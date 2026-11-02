@@ -113,7 +113,7 @@ impl Ctx<'_> {
             };
             self.types().unify_infer(&pattern, &actual, &mut bindings, &placeholders);
         }
-        if let Some(expected) = expected.filter(|e| !has_params(e)) {
+        if let Some(expected) = expected.filter(|e| !e.has_params()) {
             let ret = match &self_type {
                 Some(self_type) => decl.ret.substitute_self(self_type),
                 None => decl.ret.clone(),
@@ -574,16 +574,4 @@ impl Ctx<'_> {
         Ok(Operand::Place(plane))
     }
 
-}
-
-fn has_params(ty: &Type) -> bool {
-    match ty {
-        Type::Param(_) | Type::SelfType => true,
-        Type::Named(_, args) => args.iter().any(|a| matches!(a, GenericArg::Type(t) if has_params(t))),
-        Type::Union(members) => members.iter().any(has_params),
-        Type::Shape(inner) | Type::Ref(_, inner) | Type::Unique(inner, _) | Type::Shared(inner, _) => has_params(inner),
-        Type::ArrayHead { element, .. } => has_params(element),
-        Type::Fn { params, ret } => params.iter().any(has_params) || has_params(ret),
-        _ => false,
-    }
 }

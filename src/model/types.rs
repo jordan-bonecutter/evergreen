@@ -180,6 +180,18 @@ impl Type {
         self.map(&|ty| matches!(ty, Type::SelfType).then(|| self_type.clone()))
     }
 
+    pub fn has_params(&self) -> bool {
+        match self {
+            Type::Param(_) | Type::SelfType => true,
+            Type::Named(_, args) => args.iter().any(|a| matches!(a, GenericArg::Type(t) if t.has_params())),
+            Type::Union(members) => members.iter().any(Type::has_params),
+            Type::Shape(inner) | Type::Ref(_, inner) | Type::Unique(inner, _) | Type::Shared(inner, _) => inner.has_params(),
+            Type::ArrayHead { element, .. } => element.has_params(),
+            Type::Fn { params, ret } => params.iter().any(Type::has_params) || ret.has_params(),
+            _ => false,
+        }
+    }
+
     pub fn erase_places(&self) -> Type {
         let erased = Place { root: PlaceRoot::Result, projections: Vec::new() };
         self.map(&|inner| match inner {

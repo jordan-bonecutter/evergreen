@@ -1,6 +1,6 @@
 use super::asm::{Asm, Cond, Label, Mem, Reg, Width};
 use super::layout::{self, Layout, align_up};
-use super::runtime::{SYSCALL_ARGS, syscall_number};
+use super::runtime::{SYSCALL_ARGS, syscall};
 use super::{Generator, Instance};
 use crate::diagnostics::{Diagnostic, Result};
 use crate::model::decls::*;
@@ -150,10 +150,10 @@ impl<'g, 'a> Lowering<'g, 'a> {
         let decl = self.program().fn_decl(id);
         let module_name = self.program().module_path(decl.module);
         if module_name == "std::sys" {
-            let (number, count) = syscall_number(&decl.name).ok_or_else(|| Diagnostic::new(decl.span, format!("unknown system call `{}`", decl.name)))?;
+            let (number, slots) = syscall(&decl.name).ok_or_else(|| Diagnostic::new(decl.span, format!("unknown system call `{}`", decl.name)))?;
             let asm = &mut self.generator.asm;
-            for (k, reg) in SYSCALL_ARGS.iter().take(count).enumerate() {
-                asm.load(*reg, Mem::new(Reg::Rbp, SELF_SLOT + 8 * k as i32), Width::B8, false);
+            for (reg, slot) in SYSCALL_ARGS.iter().zip(slots) {
+                asm.load(*reg, Mem::new(Reg::Rbp, SELF_SLOT + 8 * *slot as i32), Width::B8, false);
             }
             asm.mov_ri(Reg::Rax, number);
             asm.syscall();
@@ -442,7 +442,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
     fn assign(&mut self, target: &Expr, value: &Expr) -> Result<()> {
         let ty = self.type_of(target)?;
         let value_type = self.type_of(value)?;
-        let stored = if matches!(value_type, Type::Integer) { ty.clone() } else { value_type };
+        let stored = if matches!(value_type, Type::Integer) || value_type.has_params() { ty.clone() } else { value_type };
         let size = self.layout(&stored).size;
         if self.is_scalar(&stored) {
             self.emit_scalar(value)?;

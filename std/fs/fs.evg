@@ -1,0 +1,127 @@
+use std::alloc::Allocator;
+use std::alloc::Global;
+use std::result::Result;
+use std::string::String;
+use std::sys::close;
+use std::sys::open;
+use std::sys::read;
+use std::sys::unlink;
+use std::sys::write;
+
+pub type IoError = struct {
+    code: isize;
+};
+
+pub type File = struct {
+    fd: isize;
+};
+
+impl File {
+    pub fn open(path: str) -> Result<File, IoError> {
+        Self::open_with(path, 0, 0)
+    }
+
+    pub fn create(path: str) -> Result<File, IoError> {
+        Self::open_with(path, 577, 420)
+    }
+
+    fn open_with(path: str, flags: isize, mode: isize) -> Result<File, IoError> {
+        let c_path = c_string(path);
+        let s = c_path.as_str();
+        let fd = open(&s.data[0], flags, mode);
+        if fd < 0 {
+            Result::Err(IoError {code: fd})
+        } else {
+            Result::Ok(File {fd: fd})
+        }
+    }
+
+    pub mut method& write_str(s: str) -> Result<(), IoError> {
+        let written = 0;
+        while written < s.len {
+            let r = write(self.fd, &s.data[written], s.len - written);
+            if r <= 0 {
+                return Result::Err(IoError {code: r});
+            }
+            written = written + r as usize;
+        }
+        Result::Ok(())
+    }
+
+    pub mut method& read_to_string(out: &mut String) -> Result<(), IoError> {
+        let alloc = Global::get();
+        let n = 0;
+        let buffer = alloc.make_array::<u8>(&mut n, 4096);
+        let outcome: Result<(), IoError> = Result::Ok(());
+        let more = true;
+        while more {
+            let r = read(self.fd, &mut *buffer, &n, n);
+            if r < 0 {
+                outcome = Result::Err(IoError {code: r});
+                more = false;
+            } else {
+                if r == 0 {
+                    more = false;
+                } else {
+                    let i = 0;
+                    while i < r as usize {
+                        out.push(buffer[i]);
+                        i = i + 1;
+                    }
+                }
+            }
+        }
+        alloc.free(buffer);
+        outcome
+    }
+}
+
+impl Drop for File {
+    method drop() {
+        let {fd} = self;
+        close(fd);
+    }
+}
+
+pub fn read_file(path: str) -> Result<String, IoError> {
+    let opened = File::open(path);
+    if opened is Err {
+        return Result::Err(opened as Err);
+    }
+    let file = opened as Ok;
+    let out = String::new();
+    let outcome = file.read_to_string(&mut out);
+    if outcome is Err {
+        return Result::Err(outcome as Err);
+    }
+    Result::Ok(out)
+}
+
+pub fn write_file(path: str, contents: str) -> Result<(), IoError> {
+    let created = File::create(path);
+    if created is Err {
+        return Result::Err(created as Err);
+    }
+    let file = created as Ok;
+    file.write_str(contents)
+}
+
+pub fn remove(path: str) -> Result<(), IoError> {
+    let c_path = c_string(path);
+    let s = c_path.as_str();
+    let r = unlink(&s.data[0]);
+    if r < 0 {
+        Result::Err(IoError {code: r})
+    } else {
+        Result::Ok(())
+    }
+}
+
+fn c_string(path: str) -> String
+    ensures result.bytes.len > 0 || panic
+{
+    let out = String::new();
+    out.push_str(path);
+    out.push(0);
+    out
+}

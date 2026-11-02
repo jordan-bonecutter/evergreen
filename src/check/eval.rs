@@ -91,6 +91,11 @@ impl Ctx<'_> {
                     let Operand::Place(plane) = inner else { unreachable!() };
                     let payload = self.variant_payload(plane, &variant, expr.span)?;
                     if !self.in_old && !self.in_proposition {
+                        let subject = self.state.plane(plane).ty.clone();
+                        if let Some(Some(payload_type)) = self.types().variants(&subject).and_then(|variants| variants.into_iter().find(|(v, _)| *v == variant).map(|(_, p)| p)) {
+                            self.state.plane_mut(payload).declared = payload_type.clone();
+                            self.state.set_type(payload, payload_type);
+                        }
                         self.state.plane_mut(payload).parent = None;
                         self.state.plane_mut(payload).writable = true;
                         self.mark_moved(plane);
@@ -819,6 +824,9 @@ impl Ctx<'_> {
             _ => Func::Rem,
         };
         let exact = app(func, vec![a, b.clone()]);
+        if self.in_proposition {
+            return Ok((exact, result_type));
+        }
         let Some(machine) = self.types().machine(&result_type).cloned() else { return Ok((exact, result_type)) };
         let rendered = crate::check::prove::render_term(self.program(), &self.state.symbols.borrow(), &exact);
         let result = self.fresh(&format!("{rendered} as {}", self.program().type_name(&result_type)));
@@ -863,7 +871,7 @@ impl Ctx<'_> {
         }
         let (term, source) = self.read(operand.clone(), span)?;
         if let (Some(from), Some(to)) = (self.types().machine(&source).cloned(), self.types().machine(&target).cloned()) {
-            if from.min() >= to.min() && from.max() <= to.max() {
+            if self.in_proposition || from.min() >= to.min() && from.max() <= to.max() {
                 return Ok(Operand::Value(term, target));
             }
             let result = self.fresh("cast");

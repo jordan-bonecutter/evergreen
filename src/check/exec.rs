@@ -152,8 +152,12 @@ impl Ctx<'_> {
                 Ok(Flow::Diverged)
             }
             StmtKind::Assign { target, value } => {
-                let value = self.eval(value)?;
                 let target = self.eval(target)?;
+                let expected = match &target {
+                    Operand::Place(plane) => Some(self.state.plane(*plane).declared.clone()),
+                    _ => None,
+                };
+                let value = self.eval_expecting(value, expected)?;
                 self.assign(target, value, stmt.span)?;
                 Ok(Flow::Next)
             }

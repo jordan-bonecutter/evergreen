@@ -48,12 +48,16 @@ impl Runtime {
     }
 }
 
-pub fn syscall_number(name: &str) -> Option<(i64, usize)> {
+pub fn syscall(name: &str) -> Option<(i64, &'static [usize])> {
     match name {
-        "write" => Some((1, 3)),
-        "exit" => Some((60, 1)),
-        "mmap" => Some((9, 6)),
-        "munmap" => Some((11, 2)),
+        "read" => Some((0, &[0, 1, 3])),
+        "write" => Some((1, &[0, 1, 2])),
+        "open" => Some((2, &[0, 1, 2])),
+        "close" => Some((3, &[0])),
+        "mmap" => Some((9, &[0, 1, 2, 3, 4, 5])),
+        "munmap" => Some((11, &[0, 1])),
+        "exit" => Some((60, &[0])),
+        "unlink" => Some((87, &[0])),
         _ => None,
     }
 }
