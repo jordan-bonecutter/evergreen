@@ -767,6 +767,16 @@ impl Ctx<'_> {
         if let Operand::Place(plane) = &operand {
             let plane = *plane;
             let source = self.view().plane(plane).ty.clone();
+            if let (Type::Shared(..), Type::Unique(inner, allocator)) = (&target, &source) {
+                let allocation = self.state.target(plane).expect("unique target");
+                self.state.share_counts.insert(allocation, int(1));
+                let shared = Type::Shared(inner.clone(), allocator.clone());
+                let moved = self.copy_plane(plane, &format!("{} as shared", self.view().plane(plane).name), None, None);
+                self.state.plane_mut(moved).declared = shared.clone();
+                self.state.set_type(moved, shared);
+                self.mark_moved(plane);
+                return Ok(Operand::Place(moved));
+            }
             if let Type::Unique(..) = &target {
                 if let Type::Shared(inner, allocator) = &source {
                     let allocation = self.state.target(plane).expect("shared target");

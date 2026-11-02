@@ -1,4 +1,4 @@
-use super::asm::{Cond, Label, Mem, Reg, Width};
+use super::asm::{Asm, Cond, Label, Mem, Reg, Width};
 use super::layout::{self, Layout, align_up};
 use super::runtime::{SYSCALL_ARGS, syscall_number};
 use super::{Generator, Instance};
@@ -168,53 +168,67 @@ impl<'g, 'a> Lowering<'g, 'a> {
             GenericArg::Ideal(_) => None,
         });
         let element_size = element.as_ref().map_or(0, |ty| self.layout(ty).size) as i64;
-        let alloc = self.generator.runtime.alloc;
-        let free = self.generator.runtime.free;
-        let realloc = self.generator.runtime.realloc;
         let asm = &mut self.generator.asm;
-        match decl.name.as_str() {
-            "make" | "make_shared" => {
-                asm.mov_ri(Reg::Rax, element_size);
-                asm.call(alloc);
-                asm.mov_rr(Reg::Rdi, Reg::Rax);
-                asm.lea(Reg::Rsi, Mem::new(Reg::Rbp, SELF_SLOT + 8));
+        let result = |asm: &mut Asm, value: Reg| {
+            asm.load(Reg::Rdi, Mem::new(Reg::Rbp, RETURN_SLOT), Width::B8, false);
+            asm.store(Mem::new(Reg::Rdi, 0), value, Width::B8);
+        };
+        match (module_name.as_str(), decl.name.as_str()) {
+            ("std::mem", "load") => {
+                asm.load(Reg::Rax, Mem::new(Reg::Rbp, SELF_SLOT), Width::B8, false);
+                asm.load(Reg::Rax, Mem::new(Reg::Rax, 0), Width::B8, false);
+                result(asm, Reg::Rax);
+            }
+            ("std::mem", "store") => {
+                asm.load(Reg::Rdi, Mem::new(Reg::Rbp, SELF_SLOT), Width::B8, false);
+                asm.load(Reg::Rax, Mem::new(Reg::Rbp, SELF_SLOT + 8), Width::B8, false);
+                asm.store(Mem::new(Reg::Rdi, 0), Reg::Rax, Width::B8);
+            }
+            ("std::alloc", "place") => {
+                asm.load(Reg::Rdi, Mem::new(Reg::Rbp, SELF_SLOT + 8), Width::B8, false);
+                asm.lea(Reg::Rsi, Mem::new(Reg::Rbp, SELF_SLOT + 16));
                 asm.mov_ri(Reg::Rcx, element_size);
                 asm.rep_movsb();
-                asm.load(Reg::Rdi, Mem::new(Reg::Rbp, RETURN_SLOT), Width::B8, false);
-                asm.store(Mem::new(Reg::Rdi, 0), Reg::Rax, Width::B8);
+                asm.load(Reg::Rax, Mem::new(Reg::Rbp, SELF_SLOT + 8), Width::B8, false);
+                result(asm, Reg::Rax);
             }
-            "make_array" => {
-                asm.load(Reg::Rax, Mem::new(Reg::Rbp, SELF_SLOT + 16), Width::B8, false);
-                asm.mov_ri(Reg::Rcx, element_size);
-                asm.imul_rr(Reg::Rax, Reg::Rcx);
-                asm.call(alloc);
-                asm.load(Reg::Rdi, Mem::new(Reg::Rbp, SELF_SLOT + 8), Width::B8, false);
-                asm.load(Reg::Rcx, Mem::new(Reg::Rbp, SELF_SLOT + 16), Width::B8, false);
-                asm.store(Mem::new(Reg::Rdi, 0), Reg::Rcx, Width::B8);
-                asm.load(Reg::Rdi, Mem::new(Reg::Rbp, RETURN_SLOT), Width::B8, false);
-                asm.store(Mem::new(Reg::Rdi, 0), Reg::Rax, Width::B8);
-            }
-            "try_resize" => {
-                asm.load(Reg::Rax, Mem::new(Reg::Rbp, SELF_SLOT + 24), Width::B8, false);
-                asm.mov_ri(Reg::Rcx, element_size);
-                asm.imul_rr(Reg::Rax, Reg::Rcx);
-                asm.load(Reg::Rdx, Mem::new(Reg::Rbp, SELF_SLOT + 8), Width::B8, false);
-                asm.load(Reg::Rdi, Mem::new(Reg::Rdx, 0), Width::B8, false);
-                asm.call(realloc);
-                asm.load(Reg::Rdx, Mem::new(Reg::Rbp, SELF_SLOT + 8), Width::B8, false);
-                asm.store(Mem::new(Reg::Rdx, 0), Reg::Rax, Width::B8);
+            ("std::alloc", "claim_array") => {
                 asm.load(Reg::Rdx, Mem::new(Reg::Rbp, SELF_SLOT + 16), Width::B8, false);
                 asm.load(Reg::Rcx, Mem::new(Reg::Rbp, SELF_SLOT + 24), Width::B8, false);
                 asm.store(Mem::new(Reg::Rdx, 0), Reg::Rcx, Width::B8);
-                asm.load(Reg::Rdi, Mem::new(Reg::Rbp, RETURN_SLOT), Width::B8, false);
-                asm.mov_ri(Reg::Rax, 0);
-                asm.store(Mem::new(Reg::Rdi, 0), Reg::Rax, Width::B8);
+                asm.load(Reg::Rax, Mem::new(Reg::Rbp, SELF_SLOT + 8), Width::B8, false);
+                result(asm, Reg::Rax);
             }
-            "free" => {
-                asm.load(Reg::Rdi, Mem::new(Reg::Rbp, SELF_SLOT + 8), Width::B8, false);
-                asm.call(free);
+            ("std::alloc", "address") => {
+                asm.load(Reg::Rdx, Mem::new(Reg::Rbp, SELF_SLOT + 8), Width::B8, false);
+                asm.load(Reg::Rax, Mem::new(Reg::Rdx, 0), Width::B8, false);
+                result(asm, Reg::Rax);
             }
-            other => return Err(Diagnostic::new(decl.span, format!("no runtime implementation for extern `{other}`"))),
+            ("std::alloc", "disown") => {
+                asm.load(Reg::Rax, Mem::new(Reg::Rbp, SELF_SLOT + 8), Width::B8, false);
+                result(asm, Reg::Rax);
+            }
+            ("std::alloc", "relocate") => {
+                asm.load(Reg::Rdx, Mem::new(Reg::Rbp, SELF_SLOT + 8), Width::B8, false);
+                asm.load(Reg::Rsi, Mem::new(Reg::Rdx, 0), Width::B8, false);
+                asm.load(Reg::Rdi, Mem::new(Reg::Rbp, SELF_SLOT + 24), Width::B8, false);
+                asm.mov_rr(Reg::R8, Reg::Rdi);
+                let same = asm.label();
+                asm.cmp_rr(Reg::Rsi, Reg::Rdi);
+                asm.jcc(Cond::Eq, same);
+                asm.load(Reg::Rcx, Mem::new(Reg::Rbp, SELF_SLOT + 16), Width::B8, false);
+                asm.load(Reg::Rcx, Mem::new(Reg::Rcx, 0), Width::B8, false);
+                asm.mov_ri(Reg::Rax, element_size);
+                asm.imul_rr(Reg::Rcx, Reg::Rax);
+                asm.rep_movsb();
+                asm.bind(same);
+                asm.load(Reg::Rdx, Mem::new(Reg::Rbp, SELF_SLOT + 8), Width::B8, false);
+                asm.store(Mem::new(Reg::Rdx, 0), Reg::R8, Width::B8);
+                asm.load(Reg::Rdx, Mem::new(Reg::Rbp, SELF_SLOT + 16), Width::B8, false);
+                asm.load(Reg::Rcx, Mem::new(Reg::Rbp, SELF_SLOT + 32), Width::B8, false);
+                asm.store(Mem::new(Reg::Rdx, 0), Reg::Rcx, Width::B8);
+            }
+            _ => return Err(Diagnostic::new(decl.span, format!("no runtime implementation for extern `{}::{}`", module_name, decl.name))),
         }
         Ok(())
     }
@@ -492,6 +506,20 @@ impl<'g, 'a> Lowering<'g, 'a> {
         }
     }
 
+    fn global_free(&mut self, pointee: &Type) -> Label {
+        let program = self.program();
+        let (id, decl) = program
+            .fns
+            .iter()
+            .enumerate()
+            .find(|(_, decl)| decl.name == "free" && matches!(decl.owner, Some(Owner::Impl(imp)) if matches!(&program.impl_decl(imp).target, Type::Named(id, _) if program.type_decl(*id).name == "Global")))
+            .expect("Global::free");
+        let Some(Owner::Impl(imp)) = decl.owner else { unreachable!() };
+        let target = program.impl_decl(imp).target.clone();
+        let bindings = vec![(decl.generics[0].id, GenericArg::Type(pointee.clone().erase_places()))];
+        self.generator.instance(Instance { id: FnId(id as u32), bindings, self_type: Some(target) })
+    }
+
     fn emit_drop(&mut self, ty: &Type) {
         match ty {
             Type::Unique(inner, _) => {
@@ -500,9 +528,16 @@ impl<'g, 'a> Lowering<'g, 'a> {
                 asm.load(Reg::Rax, Mem::new(Reg::Rax, 0), Width::B8, false);
                 asm.push(Reg::Rax);
                 self.emit_drop(inner);
+                let free = self.global_free(inner);
                 let asm = &mut self.generator.asm;
-                asm.pop(Reg::Rdi);
-                asm.call(self.generator.runtime.free);
+                asm.pop(Reg::Rax);
+                asm.sub_ri(Reg::Rsp, 32);
+                asm.store(Mem::new(Reg::Rsp, 8), Reg::Rax, Width::B8);
+                asm.mov_rr(Reg::Rax, Reg::Rsp);
+                asm.store(Mem::new(Reg::Rsp, 0), Reg::Rax, Width::B8);
+                asm.lea(Reg::Rdi, Mem::new(Reg::Rsp, 16));
+                asm.call(free);
+                asm.add_ri(Reg::Rsp, 32);
                 asm.pop(Reg::Rax);
             }
             Type::Named(..) => {
@@ -700,7 +735,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
         match &expr.kind {
             ExprKind::Match { .. } => Err(Diagnostic::new(expr.span, "`match` is only supported in propositions for now")),
             ExprKind::Integer(value) => {
-                let value: i64 = value.try_into().map_err(|_| Diagnostic::new(expr.span, "integer literal does not fit in 64 bits"))?;
+                let value: i64 = i64::try_from(value).or_else(|_| u64::try_from(value).map(|v| v as i64)).map_err(|_| Diagnostic::new(expr.span, "integer literal does not fit in 64 bits"))?;
                 asm.mov_ri(Reg::Rax, value);
                 Ok(())
             }
@@ -1219,12 +1254,27 @@ impl<'g, 'a> Lowering<'g, 'a> {
                 }
             }
             Callee::Uninit => Ok(()),
-            Callee::IntegerFrom => match args {
-                [arg] => self.emit_scalar(arg),
-                _ => Err(Diagnostic::new(span, "`integer::from` takes one argument")),
-            },
-            Callee::Builtin(builtin) => self.emit_builtin(builtin, args, span),
+            Callee::IntegerFrom => {
+                let [arg] = args else { return Err(Diagnostic::new(span, "`integer::from` takes one argument")) };
+                self.emit_scalar(arg)?;
+                self.store_to(dest, ty);
+                Ok(())
+            }
+            Callee::Builtin(builtin) => {
+                self.emit_builtin(builtin, args, span)?;
+                if matches!(builtin, Builtin::SizeOf | Builtin::ShareCount) {
+                    self.store_to(dest, ty);
+                }
+                Ok(())
+            }
             Callee::Function { id, bindings, self_type, receiver } => self.emit_user_call(id, bindings, self_type, receiver.as_ref(), args, dest, ty),
+        }
+    }
+
+    fn store_to(&mut self, dest: Option<i32>, ty: &Type) {
+        if let Some(dest) = dest {
+            let width = Width::of_size(self.layout(ty).size).unwrap_or(Width::B8);
+            self.generator.asm.store(Mem::new(Reg::Rbp, dest), Reg::Rax, width);
         }
     }
 
@@ -1280,8 +1330,12 @@ impl<'g, 'a> Lowering<'g, 'a> {
             }
             Builtin::SizeOf => {
                 let [arg] = args else { return Err(Diagnostic::new(span, "`size_of` takes one argument")) };
-                let ExprKind::Type(ty) = &arg.kind else { return Err(Diagnostic::new(span, "`size_of` needs a type")) };
-                let ty = self.lower_type(ty)?;
+                let ty = match &arg.kind {
+                    ExprKind::Type(ty) => self.lower_type(ty)?,
+                    ExprKind::Path(path) => self.lower_type(&ast::TypeExpr { span: arg.span, kind: ast::TypeKind::Path(path.clone()) })?,
+                    ExprKind::SelfValue => self.self_type.clone().ok_or_else(|| Diagnostic::new(span, "no `Self` here"))?,
+                    _ => return Err(Diagnostic::new(span, "`size_of` needs a type")),
+                };
                 let size = self.layout(&ty).size;
                 self.generator.asm.mov_ri(Reg::Rax, size as i64);
                 Ok(())

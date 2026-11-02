@@ -1,4 +1,8 @@
+use std::mem::load;
+use std::mem::store;
 use std::result::Result;
+use std::sys::mmap;
+use std::sys::munmap;
 
 pub type AllocError = struct {
     requested: usize;
@@ -6,19 +10,20 @@ pub type AllocError = struct {
 
 pub trait Allocator where Self is Fungible {
     mut method& make<T>(t: T) -> unique(type: T, allocator: ideal self)
-        ensures *result == t;
+        ensures *result == t || panic;
 
     mut method& make_shared<T>(t: T) -> shared(type: T, allocator: ideal self)
-        ensures *result == t && share_count(result) == 1;
+        ensures (*result == t && share_count(result) == 1) || panic;
 
     mut method& make_array<T>(n: &mut usize, count: usize)
         -> unique(type: array_head<element: T | shape(T), n: ideal *n>, allocator: ideal self)
         where count > 0
-        ensures
+        ensures (
             *n == count &&
             forall(i: integer) where 0 <= i && i < count {
                 typeof(result[i]) == shape(T)
-            };
+            }
+        ) || panic;
 
     mut method& try_resize<T>(
         data: &mut unique(type: array_head<element: T | shape(T), n: ideal *n>, allocator: ideal self),
@@ -43,26 +48,28 @@ pub trait Allocator where Self is Fungible {
         where *data is NoDrop;
 }
 
+const ARENA: usize = 1099511627776;
+const ARENA_SIZE: usize = 68719476736;
+const FIRST_BLOCK: usize = 4096;
+const HEADER: usize = 16;
+const SMALL_LIMIT: usize = 1024;
+const SMALL_CLASSES: usize = 64;
+const CLASSES: usize = 74;
+const LARGE: usize = 18446744073709551615;
+
 pub type Global = struct {} where Self is Fungible;
 
 impl Global {
     pub fn get() -> Self {
         Self {}
     }
-}
 
-impl Allocator for Global {
-    extern mut method& make<T>(t: T) -> unique(type: T, allocator: ideal self)
+    extern mut method& place<T>(address: usize, t: T) -> unique(type: T, allocator: ideal self)
         ensures *result == t
         by {trustme};
 
-    extern mut method& make_shared<T>(t: T) -> shared(type: T, allocator: ideal self)
-        ensures *result == t && share_count(result) == 1
-        by {trustme};
-
-    extern mut method& make_array<T>(n: &mut usize, count: usize)
+    extern mut method& claim_array<T>(address: usize, n: &mut usize, count: usize)
         -> unique(type: array_head<element: T | shape(T), n: ideal *n>, allocator: ideal self)
-        where count > 0
         ensures
             *n == count &&
             forall(i: integer) where 0 <= i && i < count {
@@ -70,7 +77,155 @@ impl Allocator for Global {
             }
         by {trustme};
 
-    extern mut method& try_resize<T>(
+    extern method& address<T>(data: &unique(type: T, allocator: ideal self)) -> usize
+        by {trustme};
+
+    extern mut method& disown<T>(data: unique(type: T, allocator: ideal self)) -> usize
+        where *data is NoDrop
+        by {trustme};
+
+    extern mut method& relocate<T>(
+        data: &mut unique(type: array_head<element: T | shape(T), n: ideal *n>, allocator: ideal self),
+        n: &mut usize,
+        address: usize,
+        count: usize
+    )
+        where count >= *n
+        ensures
+            *n == count &&
+            forall(i: integer) where 0 <= i && i < old(*n) {
+                typeof(data[i]) == old(typeof(data[i])) && data[i] == old(data[i])
+            } &&
+            forall(i: integer) where old(*n) <= i && i < count {
+                typeof(data[i]) == shape(T)
+            }
+        by {trustme};
+
+    fn list(class: usize) -> usize
+        where class < CLASSES
+    {
+        ARENA + HEADER + class * 8
+    }
+
+    fn class_of(size: usize) -> usize
+        ensures result <= CLASSES
+    {
+        if size <= SMALL_LIMIT {
+            if size == 0 { 0 } else { (size - 1) / 16 }
+        } else {
+            let class = SMALL_CLASSES;
+            let capacity = 2 * SMALL_LIMIT;
+            fact in_range = class <= CLASSES;
+            while class < CLASSES && capacity < size {
+                capacity = capacity * 2;
+                class = class + 1;
+            }
+            class
+        }
+    }
+
+    fn capacity_of(class: usize) -> usize
+        where class < CLASSES
+    {
+        if class < SMALL_CLASSES {
+            (class + 1) * 16
+        } else {
+            let k = SMALL_CLASSES;
+            let capacity = 2 * SMALL_LIMIT;
+            while k < class {
+                capacity = capacity * 2;
+                k = k + 1;
+            }
+            capacity
+        }
+    }
+
+    method& acquire(size: usize) -> usize {
+        let class = Self::class_of(size);
+        if class == CLASSES {
+            if size > LARGE - HEADER {
+                return 0;
+            }
+            let block = mmap(0, size + HEADER, 3, 34, -1, 0);
+            if block < 0 {
+                return 0;
+            }
+            let address = block as usize;
+            store(address, LARGE);
+            store(address + 8, size);
+            return address + HEADER;
+        }
+        let head = load(Self::list(class));
+        if head != 0 {
+            store(Self::list(class), load(head));
+            return head;
+        }
+        let capacity = Self::capacity_of(class);
+        let cursor = load(ARENA);
+        if cursor == 0 {
+            cursor = ARENA + FIRST_BLOCK;
+        }
+        if ARENA + ARENA_SIZE - cursor < capacity + HEADER {
+            return 0;
+        }
+        store(ARENA, cursor + HEADER + capacity);
+        store(cursor, class);
+        store(cursor + 8, capacity);
+        cursor + HEADER
+    }
+
+    method& discard(address: usize) {
+        let class = load(address - HEADER);
+        if class == LARGE {
+            munmap(address - HEADER, load(address - 8) + HEADER);
+        } else {
+            if class < CLASSES {
+                store(address, load(Self::list(class)));
+                store(Self::list(class), address);
+            }
+        }
+    }
+}
+
+impl Allocator for Global {
+    mut method& make<T>(t: T) -> unique(type: T, allocator: ideal self)
+        ensures *result == t || panic
+    {
+        let address = self.acquire(size_of(T));
+        if address == 0 {
+            panic();
+        }
+        self.place(address, t)
+    }
+
+    mut method& make_shared<T>(t: T) -> shared(type: T, allocator: ideal self)
+        ensures (*result == t && share_count(result) == 1) || panic
+    {
+        self.make(t) as shared(type: T, allocator: ideal self)
+    }
+
+    mut method& make_array<T>(n: &mut usize, count: usize)
+        -> unique(type: array_head<element: T | shape(T), n: ideal *n>, allocator: ideal self)
+        where count > 0
+        ensures (
+            *n == count &&
+            forall(i: integer) where 0 <= i && i < count {
+                typeof(result[i]) == shape(T)
+            }
+        ) || panic
+    {
+        let element = size_of(T);
+        if element != 0 && count > LARGE / element {
+            panic();
+        }
+        let address = self.acquire(count * element);
+        if address == 0 {
+            panic();
+        }
+        self.claim_array::<T>(address, n, count)
+    }
+
+    mut method& try_resize<T>(
         data: &mut unique(type: array_head<element: T | shape(T), n: ideal *n>, allocator: ideal self),
         n: &mut usize,
         count: usize
@@ -88,9 +243,29 @@ impl Allocator for Global {
             } else {
                 *n == old(*n) && *data == old(*data)
             }
-        by {trustme};
+    {
+        let element = size_of(T);
+        if element != 0 && count > LARGE / element {
+            return Result::Err(AllocError {requested: count});
+        }
+        let size = count * element;
+        let address = self.address(data);
+        if size <= load(address - 8) {
+            self.relocate(data, n, address, count);
+            return Result::Ok(());
+        }
+        let fresh = self.acquire(size);
+        if fresh == 0 {
+            return Result::Err(AllocError {requested: count});
+        }
+        self.relocate(data, n, fresh, count);
+        self.discard(address);
+        Result::Ok(())
+    }
 
-    extern mut method& free<T>(data: unique(type: T, allocator: ideal self))
+    mut method& free<T>(data: unique(type: T, allocator: ideal self))
         where *data is NoDrop
-        by {trustme};
+    {
+        self.discard(self.disown(data));
+    }
 }

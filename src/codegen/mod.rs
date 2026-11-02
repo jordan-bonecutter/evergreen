@@ -38,7 +38,7 @@ pub fn compile(program: &Program) -> Result<Vec<u8>> {
     let mut generator = Generator { program, types: Types { program }, asm, instances: IndexMap::new(), queue: Vec::new(), strings: Vec::new(), runtime };
     let entry = generator.asm.position();
     let main_label = generator.instance(Instance { id: main, bindings: Vec::new(), self_type: None });
-    runtime::emit_start(&mut generator.asm, main_label);
+    generator.runtime.emit_start(&mut generator.asm, main_label);
     generator.runtime.emit_bodies(&mut generator.asm);
     while let Some(instance) = generator.queue.pop() {
         let label = generator.instances[&instance];
