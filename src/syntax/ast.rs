@@ -284,7 +284,7 @@ pub enum ExprKind {
     StructLit { ty: TypeExpr, fields: Vec<(Ident, Expr)> },
     Block(Block),
     If { condition: Box<Expr>, then: Block, otherwise: Option<Box<Expr>> },
-    Update { facts: Vec<Expr>, with: Vec<Expr>, utilizes: Vec<Expr>, body: Block },
+    Update { facts: Vec<Expr>, with: Vec<Expr>, body: Block },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

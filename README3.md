@@ -182,21 +182,13 @@ impl<A=Global, T> Vec<A, T> {
             self.data[old(self.len)] = t &&
             self.len = old(self.len) + 1
     {
-        // an update block is an inductive proof - telling us how we can go 
-        // from one state to another while keeping all facts valid.
-        // we have a fact which we are to update (initialized_up_to_length),
-        // the dependencies that we're changing (self.len and the type), and
-        // a valid fact about the program before the update block is to run
-        // which may be derived from the fact we're updating. inside the block
-        // you can run any code which doesn't rely on the fact and the 
-        // conditions supplied in the update must be held true.
-        // there may need to be a proof involved in showing that the fact is
-        // still held after the declared dependency updates.
+        // an update block suspends a fact while its dependencies change.
+        // everything known at entry stays known inside the block, including
+        // the fact itself about the old state. at the end the conditions in
+        // `with` must hold and the fact must be re-established.
         update initialized_up_to_length with {
             typeof(self.data[self.len]) == T;
             self.len == old(self.len) + 1;
-        } utilizes {
-            typeof(self.data[self.len]) == shape(T)
         } by {
             swap_types(self.data[self.len], t);
             self.len = self.len + 1;
@@ -262,8 +254,6 @@ impl<T> Drop for Vec<T> {
             update initialized_up_to_len with {
                 typeof(data[len]) == shape(T);
                 len = len - 1;
-            } utilizes {
-                typeof(data[len]) == T;
             } by {
                 drop(data[len]);
                 len = len - 1;

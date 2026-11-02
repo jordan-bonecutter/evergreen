@@ -132,7 +132,7 @@ impl Parser {
 
 const RESERVED: &[&str] = &[
     "fn", "method", "mut", "const", "pub", "type", "opaque", "tag", "trait", "impl", "for", "where", "ensures", "let",
-    "ideal", "fact", "prop", "by", "update", "with", "utilizes", "if", "else", "while", "return", "use", "as", "is",
+    "ideal", "fact", "prop", "by", "update", "with", "if", "else", "while", "return", "use", "as", "is",
     "forall", "old", "typeof", "plane", "shape", "extern", "true", "false", "self", "struct", "pattern", "never",
 ];
 

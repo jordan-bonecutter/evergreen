@@ -564,12 +564,8 @@ impl Ctx<'_> {
         Ok(planes)
     }
 
-    pub fn update(&mut self, facts: &[Expr], with: &[Expr], utilizes: &[Expr], body: &ast::Block, span: Span) -> Result<Operand> {
+    pub fn update(&mut self, facts: &[Expr], with: &[Expr], body: &ast::Block, span: Span) -> Result<Operand> {
         let keys: Vec<FactKey> = facts.iter().map(|f| self.fact_key(f)).collect::<Result<_>>()?;
-        for clause in utilizes {
-            let prop = self.eval_prop(clause)?;
-            self.prove(&prop, clause.span, "utilized proposition")?;
-        }
         let snapshot = self.state.clone();
         let saved_lifted = self.lifted.clone();
         self.lifted.extend(keys.iter().cloned());

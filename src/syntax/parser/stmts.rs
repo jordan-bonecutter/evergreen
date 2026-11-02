@@ -122,10 +122,9 @@ impl Parser {
         }
         self.expect_keyword("with")?;
         let with = self.proposition_block()?;
-        let utilizes = if self.eat_keyword("utilizes") { self.proposition_block()? } else { Vec::new() };
         self.expect_keyword("by")?;
         let body = self.block()?;
-        Ok(Expr { span: start.to(self.previous_span()), kind: ExprKind::Update { facts, with, utilizes, body } })
+        Ok(Expr { span: start.to(self.previous_span()), kind: ExprKind::Update { facts, with, body } })
     }
 
     fn proposition_block(&mut self) -> Result<Vec<Expr>> {

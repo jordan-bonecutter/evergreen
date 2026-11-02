@@ -120,7 +120,7 @@ impl Ctx<'_> {
             }
             ExprKind::Block(block) => self.block(block),
             ExprKind::If { condition, then, otherwise } => self.if_expr(condition, then, otherwise.as_deref(), expr.span),
-            ExprKind::Update { facts, with, utilizes, body } => self.update(facts, with, utilizes, body, expr.span),
+            ExprKind::Update { facts, with, body } => self.update(facts, with, body, expr.span),
         }
     }
 
