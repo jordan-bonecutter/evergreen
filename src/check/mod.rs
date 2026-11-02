@@ -1,0 +1,291 @@
+mod calls;
+mod eval;
+mod exec;
+mod facts;
+mod planes;
+mod prove;
+mod state;
+pub mod types;
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use crate::diagnostics::{Diagnostic, Result};
+use crate::logic::term::{Prop, TermRef};
+use crate::model::decls::*;
+use crate::model::resolve::scope::{GenericInScope, Scope};
+use crate::model::types::*;
+use crate::program::loader::ModuleId;
+use crate::source::Span;
+use crate::syntax::ast;
+use state::{PlaneId, State, Symbols};
+use types::Types;
+
+pub struct Checker<'a> {
+    pub program: &'a Program,
+    pub types: Types<'a>,
+    pub symbols: Rc<RefCell<Symbols>>,
+}
+
+pub fn check_program(program: &Program) -> Vec<Diagnostic> {
+    let checker = Checker { program, types: Types { program }, symbols: Rc::new(RefCell::new(Symbols::default())) };
+    let mut diagnostics = Vec::new();
+    for (k, decl) in program.types.iter().enumerate() {
+        if let Err(diagnostic) = checker.check_type_decl(TypeId(k as u32), decl) {
+            diagnostics.push(diagnostic);
+        }
+    }
+    for (k, decl) in program.fns.iter().enumerate() {
+        if matches!(decl.body, ast::FnBody::Block(_)) {
+            if tracing() {
+                eprintln!("checking {}::{}", program.module_path(decl.module), decl.name);
+            }
+            if let Err(diagnostic) = checker.check_fn(FnId(k as u32)) {
+                diagnostics.push(diagnostic);
+            }
+        }
+    }
+    diagnostics
+}
+
+pub fn tracing() -> bool {
+    std::env::var_os("EVG_TRACE").is_some()
+}
+
+#[derive(Clone)]
+pub enum Local {
+    Plane(PlaneId),
+    Ideal(TermRef, Type),
+    Prop(Prop),
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub enum FactKey {
+    Type { plane: PlaneId, index: usize },
+    Attached { plane: PlaneId, index: usize },
+    Local(String),
+}
+
+#[derive(Clone)]
+pub struct Maintained {
+    pub name: Option<String>,
+    pub proposition: ast::Expr,
+    pub reads: Vec<PlaneId>,
+    pub depth: usize,
+    pub scopes: Vec<Vec<(String, Local)>>,
+}
+
+pub struct Ctx<'a> {
+    pub checker: &'a Checker<'a>,
+    pub module: ModuleId,
+    pub generics: Vec<GenericInScope>,
+    pub bindings: Vec<(ParamId, GenericArg)>,
+    pub self_type: Option<Type>,
+    pub state: State,
+    pub scopes: Vec<Vec<(String, Local)>>,
+    pub self_plane: Option<PlaneId>,
+    pub result: Option<PlaneId>,
+    pub old: Option<State>,
+    pub in_old: bool,
+    pub in_proposition: bool,
+    pub lifted: Vec<FactKey>,
+    pub maintained: Vec<Maintained>,
+    pub reads: Option<Vec<PlaneId>>,
+    pub ret: Type,
+    pub ensures: Vec<ast::Expr>,
+    pub entry: Option<State>,
+}
+
+impl<'a> Checker<'a> {
+    fn check_type_decl(&self, _id: TypeId, decl: &TypeDecl) -> Result<()> {
+        if let Some(fungible) = self.types.tag_named("Fungible") {
+            if decl.tags.contains(&fungible) && !self.single_valued(decl) {
+                return Err(Diagnostic::new(decl.span, format!("`{}` is tagged Fungible but has more than one value", decl.name)));
+            }
+        }
+        Ok(())
+    }
+
+    fn single_valued(&self, decl: &TypeDecl) -> bool {
+        match &decl.body {
+            TypeBody::Struct(body) => body.fields.iter().all(|f| match &f.ty {
+                Type::Unit => true,
+                Type::Named(id, _) => self.single_valued(self.program.type_decl(*id)),
+                _ => false,
+            }),
+            TypeBody::Alias(Type::Unit) => true,
+            _ => false,
+        }
+    }
+
+    fn check_fn(&self, id: FnId) -> Result<()> {
+        let decl = self.program.fn_decl(id);
+        let (outer, self_type) = match decl.owner {
+            Some(Owner::Impl(imp)) => {
+                let imp = self.program.impl_decl(imp);
+                (imp.generics.clone(), Some(imp.target.clone()))
+            }
+            Some(Owner::Trait(_)) | None => (Vec::new(), None),
+        };
+        let generics: Vec<GenericInScope> = outer
+            .iter()
+            .chain(decl.generics.iter())
+            .map(|g| GenericInScope { name: g.name.clone(), id: g.id, kind: g.kind.clone() })
+            .collect();
+        let mut ctx = Ctx {
+            checker: self,
+            module: decl.module,
+            generics,
+            bindings: Vec::new(),
+            self_type,
+            state: State::new(self.symbols.clone()),
+            scopes: vec![Vec::new()],
+            self_plane: None,
+            result: None,
+            old: None,
+            in_old: false,
+            in_proposition: false,
+            lifted: Vec::new(),
+            maintained: Vec::new(),
+            reads: None,
+            ret: decl.ret.clone(),
+            ensures: decl.ensures.clone(),
+            entry: None,
+        };
+        ctx.check_body(id)
+    }
+}
+
+impl<'a> Ctx<'a> {
+    pub fn program(&self) -> &'a Program {
+        self.checker.program
+    }
+
+    pub fn types(&self) -> &Types<'a> {
+        &self.checker.types
+    }
+
+    pub fn scope(&self) -> Scope<'a> {
+        Scope { program: self.checker.program, module: self.module, generics: self.generics.clone(), self_type: self.self_type.clone(), inner_types: Vec::new(), infer_missing: false }
+    }
+
+    pub fn lower_type(&self, ty: &ast::TypeExpr) -> Result<Type> {
+        Ok(self.scope().lower_type(ty)?.substitute_params(&self.bindings))
+    }
+
+    pub fn lower_type_inferring(&self, ty: &ast::TypeExpr) -> Result<Type> {
+        let mut scope = self.scope();
+        scope.infer_missing = true;
+        Ok(scope.lower_type(ty)?.substitute_params(&self.bindings))
+    }
+
+    pub fn view(&self) -> &State {
+        if self.in_old { self.old.as_ref().expect("old snapshot") } else { &self.state }
+    }
+
+    pub fn lookup(&self, name: &str) -> Option<Local> {
+        self.scopes.iter().rev().flat_map(|scope| scope.iter().rev()).find(|(n, _)| n == name).map(|(_, local)| local.clone())
+    }
+
+    pub fn bind(&mut self, name: &str, local: Local) {
+        self.scopes.last_mut().expect("scope").push((name.to_owned(), local));
+    }
+
+    pub fn push_scope(&mut self) {
+        self.scopes.push(Vec::new());
+    }
+
+    pub fn pop_scope(&mut self, span: Span) -> Result<()> {
+        let scope = self.scopes.pop().expect("scope");
+        let depth = self.scopes.len();
+        self.maintained.retain(|m| m.depth <= depth);
+        for (name, local) in scope {
+            if let Local::Plane(plane) = local {
+                self.release(plane, &name, span)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn release(&mut self, plane: PlaneId, name: &str, span: Span) -> Result<()> {
+        if matches!(self.state.plane(plane).content, state::Content::Moved) {
+            return Ok(());
+        }
+        let ty = match self.state.plane(plane).ty.clone() {
+            Type::Union(_) => {
+                let member = self.resolve_union(plane, span)?;
+                if !self.types().no_drop(&member) {
+                    return Err(Diagnostic::new(span, format!("`{name}` holds a `{}` that must be dropped explicitly before it goes out of scope", self.program().type_name(&member))));
+                }
+                return Ok(());
+            }
+            other => other,
+        };
+        if let Type::Shared(..) = &ty {
+            return self.release_shared(plane, span);
+        }
+        if self.types().droppable(&ty) {
+            return Ok(());
+        }
+        Err(Diagnostic::new(span, format!("`{name}` of type `{}` must be consumed before it goes out of scope", self.program().type_name(&ty))))
+    }
+
+    pub fn release_shared(&mut self, plane: PlaneId, span: Span) -> Result<()> {
+        let target = self.state.target(plane).expect("shared target");
+        self.adjust_share_count(target, -1);
+        let name = self.state.plane(plane).name.clone();
+        for (key, prop) in self.invariants(plane)? {
+            if matches!(key, FactKey::Attached { .. }) {
+                self.prove(&prop, span, &format!("releasing `{name}` leaves invariant `{}` for the remaining holders", self.fact_name(&key)))?;
+            }
+        }
+        self.mark_moved(plane);
+        Ok(())
+    }
+
+    pub fn record_read(&mut self, plane: PlaneId) {
+        if let Some(reads) = &mut self.reads {
+            reads.push(plane);
+        }
+    }
+
+    pub fn prove(&self, goal: &Prop, span: Span, what: &str) -> Result<()> {
+        let started = std::time::Instant::now();
+        if let Some(needle) = std::env::var_os("EVG_DUMP") {
+            let symbols = self.state.symbols.borrow();
+            let rendered = prove::render_prop(self.program(), &symbols, goal);
+            let matched = rendered.contains(needle.to_string_lossy().as_ref());
+            crate::logic::TRACE.store(matched, std::sync::atomic::Ordering::Relaxed);
+            if matched {
+                eprintln!("==== goal: {rendered}");
+                for hyp in &self.state.hyps {
+                    eprintln!("  hyp: {}", prove::render_prop(self.program(), &symbols, hyp));
+                }
+            }
+        }
+        let (result, checks) = prove::entailed_counted(&self.state, goal);
+        if tracing() {
+            let symbols = self.state.symbols.borrow();
+            eprintln!("    [{:>6.0?} {checks:>5} checks] {} hyps | {what}: {}", started.elapsed(), self.state.hyps.len(), prove::render_prop(self.program(), &symbols, goal));
+        }
+        result.map_err(|outcome| prove::failure(self.program(), &self.state, span, what, goal, outcome))
+    }
+
+    pub fn fresh(&self, name: &str) -> TermRef {
+        self.state.fresh(name)
+    }
+
+    pub fn bool_type(&self) -> Type {
+        match self.program().prelude.get("bool") {
+            Some(ItemRef::Type(id)) => Type::Machine(*id),
+            _ => Type::Unit,
+        }
+    }
+
+    pub fn machine_named(&self, name: &str) -> Type {
+        match self.program().prelude.get(name) {
+            Some(ItemRef::Type(id)) => Type::Machine(*id),
+            _ => Type::Integer,
+        }
+    }
+}

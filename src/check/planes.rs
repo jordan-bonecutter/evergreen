@@ -1,0 +1,382 @@
+use crate::check::state::{Content, Link, PlaneId, State};
+use crate::check::{Ctx, Local};
+use crate::diagnostics::{Diagnostic, Result};
+use crate::logic::term::{Prop, TermRef, constant, int, select};
+use crate::model::types::*;
+use crate::model::types::{Place, PlaceRoot};
+use crate::source::Span;
+
+impl Ctx<'_> {
+    pub fn materialize(&mut self, name: &str, ty: &Type, parent: Option<(PlaneId, Link)>) -> PlaneId {
+        let content = self.fresh_content(name, ty);
+        let id = self.state.add_plane(name, ty.clone(), content, parent);
+        self.populate(id, name, ty);
+        id
+    }
+
+    fn fresh_content(&mut self, name: &str, ty: &Type) -> Content {
+        match self.representative(ty) {
+            Type::Ref(..) | Type::Unique(..) | Type::Shared(..) => Content::Pointer { address: self.fresh(name), target: PlaneId(0) },
+            Type::ArrayHead { .. } => Content::Array { values: self.fresh(name), types: self.fresh(&format!("typeof({name}[])")) },
+            Type::Named(..) | Type::Str => Content::Struct(Vec::new()),
+            _ => Content::Scalar(self.fresh(name)),
+        }
+    }
+
+    pub fn representative(&self, ty: &Type) -> Type {
+        match ty {
+            Type::Union(members) => members
+                .iter()
+                .map(|m| self.representative(m))
+                .find(|m| matches!(m, Type::Ref(..) | Type::Unique(..) | Type::Shared(..) | Type::ArrayHead { .. } | Type::Named(..)))
+                .unwrap_or_else(|| members[0].clone()),
+            Type::Shape(inner) => self.representative(inner),
+            Type::Named(..) => match self.types().underlying(ty) {
+                Some(inner) if !matches!(inner, Type::Named(..)) || self.types().underlying(&inner).is_some() => self.representative(&inner),
+                Some(inner) => inner,
+                None if self.types().struct_fields(ty).is_some() || self.types().variants(ty).is_some() => ty.clone(),
+                None => Type::Unit,
+            },
+            other => other.clone(),
+        }
+    }
+
+    fn populate(&mut self, id: PlaneId, name: &str, ty: &Type) {
+        match self.representative(ty) {
+            Type::Ref(_, inner) | Type::Unique(inner, _) | Type::Shared(inner, _) => {
+                let target = self.materialize(&format!("*{name}"), &inner, Some((id, Link::Deref)));
+                if let Content::Pointer { target: slot, .. } = &mut self.state.plane_mut(id).content {
+                    *slot = target;
+                }
+            }
+            Type::Str => {
+                let len = self.materialize(&format!("{name}.len"), &self.machine_named("usize"), Some((id, Link::Field("len".to_owned()))));
+                let data_type = Type::Ref(
+                    crate::syntax::ast::RefKind::Const,
+                    Box::new(Type::ArrayHead { element: Box::new(self.machine_named("u8")), length: Place { root: PlaceRoot::SelfValue, projections: vec![Projection::Field("len".to_owned())] } }),
+                );
+                let data = self.materialize(&format!("{name}.data"), &data_type, Some((id, Link::Field("data".to_owned()))));
+                self.state.plane_mut(id).content = Content::Struct(vec![("data".to_owned(), data), ("len".to_owned(), len)]);
+            }
+            Type::Named(..) => {
+                let representative = self.representative(ty);
+                if let Some(fields) = self.types().struct_fields(&representative) {
+                    let children: Vec<(String, PlaneId)> = fields
+                        .iter()
+                        .map(|(field, field_ty, _)| {
+                            let child = self.materialize(&format!("{name}.{field}"), field_ty, Some((id, Link::Field(field.clone()))));
+                            self.attach_field_facts(child, &representative, field);
+                            (field.clone(), child)
+                        })
+                        .collect();
+                    self.state.plane_mut(id).content = Content::Struct(children);
+                } else if let Some(variants) = self.types().variants(&representative) {
+                    let tag = self.materialize(&format!("{name}.tag"), &Type::Integer, Some((id, Link::Field("tag".to_owned()))));
+                    let mut children = vec![("tag".to_owned(), tag)];
+                    for (variant, payload) in variants {
+                        let payload = payload.unwrap_or(Type::Unit);
+                        let union = Type::Union(vec![payload.clone(), payload.shape()]);
+                        children.push((variant.clone(), self.materialize(&format!("{name}.{variant}"), &union, Some((id, Link::Field(variant.clone()))))));
+                    }
+                    self.state.plane_mut(id).content = Content::Struct(children);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub fn assume_well_formed(&mut self, id: PlaneId) -> Result<()> {
+        for plane in self.state.subtree(id) {
+            let ty = self.state.plane(plane).ty.clone();
+            if let Some(machine) = self.types().machine(&ty).cloned() {
+                let value = self.state.value(plane);
+                if machine.repr == crate::model::types::Repr::Boolean {
+                    self.state.assume(Prop::or([Prop::eq(value.clone(), std::rc::Rc::new(crate::logic::term::Term::True)), Prop::eq(value, std::rc::Rc::new(crate::logic::term::Term::False))]));
+                } else {
+                    self.state.assume(Prop::Le(int(machine.min()), value.clone()));
+                    self.state.assume(Prop::Le(value, int(machine.max())));
+                }
+            }
+            if let Type::Union(members) = &ty {
+                let type_term = self.state.type_term(plane);
+                let options: Vec<Prop> = members.iter().map(|m| Prop::eq(type_term.clone(), self.state.tag(m))).collect();
+                self.state.assume(Prop::or(options));
+            }
+            if let (Content::Array { types, .. }, Some(Type::Union(members))) = (self.state.plane(plane).content.clone(), self.element_type(plane)) {
+                let index = self.state.symbols.borrow_mut().fresh("i");
+                let element = select(types, crate::logic::term::var(index));
+                let options: Vec<Prop> = members.iter().map(|m| Prop::eq(element.clone(), self.state.tag(m))).collect();
+                self.state.assume(Prop::forall(index, Prop::or(options)));
+            }
+            if let (Type::Shared(..), Some(target)) = (&ty, self.state.target(plane)) {
+                let count = self.share_count(target);
+                self.state.assume(Prop::Le(int(1), count));
+            }
+            if let Some(variants) = self.types().variants(&ty) {
+                let tag = self.state.field(plane, "tag").map(|t| self.state.value(t)).expect("pattern tag");
+                self.state.assume(Prop::Le(int(0), tag.clone()));
+                self.state.assume(Prop::Lt(tag.clone(), int(variants.len() as i64)));
+                for (k, (variant, payload)) in variants.iter().enumerate() {
+                    let payload_plane = self.state.field(plane, variant).expect("variant payload");
+                    let payload_type = self.state.type_term(payload_plane);
+                    let present = self.state.tag(&payload.clone().unwrap_or(Type::Unit));
+                    self.state.assume(Prop::eq(tag.clone(), int(k as i64)).iff(Prop::eq(payload_type, present)));
+                }
+            }
+            for (_, prop) in self.invariants(plane)? {
+                self.state.assume(prop);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn copy_plane(&mut self, source: PlaneId, name: &str, parent: Option<(PlaneId, Link)>, state_of_source: Option<&State>) -> PlaneId {
+        let src = state_of_source.unwrap_or(&self.state).plane(source).clone();
+        let content = match &src.content {
+            Content::Struct(_) => Content::Struct(Vec::new()),
+            other => other.clone(),
+        };
+        let id = self.state.add_plane(name, src.declared.clone(), content, parent);
+        self.state.plane_mut(id).ty = src.ty.clone();
+        self.state.plane_mut(id).type_term = src.type_term.clone();
+        self.state.plane_mut(id).facts = src.facts.clone();
+        if let Content::Struct(fields) = &src.content {
+            let children: Vec<(String, PlaneId)> =
+                fields.iter().map(|(field, child)| (field.clone(), self.copy_plane(*child, &format!("{name}.{field}"), Some((id, Link::Field(field.clone()))), state_of_source))).collect();
+            self.state.plane_mut(id).content = Content::Struct(children);
+        }
+        id
+    }
+
+    pub fn mark_moved(&mut self, plane: PlaneId) {
+        let ty = self.state.plane(plane).ty.clone();
+        self.state.plane_mut(plane).content = Content::Moved;
+        self.state.set_type(plane, ty.shape());
+    }
+
+    pub fn deref_plane(&mut self, plane: PlaneId, span: Span) -> Result<PlaneId> {
+        self.record_read(plane);
+        let ty = if self.in_proposition { self.view().plane(plane).declared.clone() } else { self.view().plane(plane).ty.clone() };
+        match &ty {
+            Type::Union(members) => {
+                let pointer = members.iter().find(|m| matches!(m, Type::Ref(..) | Type::Unique(..) | Type::Shared(..))).cloned();
+                let Some(pointer) = pointer else {
+                    return Err(Diagnostic::new(span, format!("`{}` of type `{}` cannot be dereferenced", self.view().plane(plane).name, self.program().type_name(&ty))));
+                };
+                if !self.in_proposition {
+                    let type_term = self.state.type_term(plane);
+                    let goal = Prop::eq(type_term, self.state.tag(&pointer));
+                    self.prove(&goal, span, &format!("`{}` is a `{}` here", self.view().plane(plane).name, self.program().type_name(&pointer)))?;
+                }
+            }
+            Type::Ref(..) | Type::Unique(..) | Type::Shared(..) => {}
+            _ => return Err(Diagnostic::new(span, format!("`{}` of type `{}` cannot be dereferenced", self.view().plane(plane).name, self.program().type_name(&ty)))),
+        }
+        self.view().target(plane).ok_or_else(|| Diagnostic::new(span, "pointer has no known target"))
+    }
+
+    pub fn types_match(&self, a: &Type, b: &Type) -> bool {
+        let fungible_tag = self.types().tag_named("Fungible");
+        let fungible = |place: &Place| -> Option<Type> {
+            let PlaceRoot::Plane(id) = place.root else { return None };
+            let ty = self.state.planes.get(&PlaneId(id))?.declared.clone();
+            fungible_tag.is_some_and(|tag| self.type_has_tag(&ty, tag)).then_some(ty)
+        };
+        let places_match = |x: &Place, y: &Place| x == y || matches!((fungible(x), fungible(y)), (Some(p), Some(q)) if p == q);
+        match (a, b) {
+            (Type::Unique(x, px), Type::Unique(y, py)) | (Type::Shared(x, px), Type::Shared(y, py)) => places_match(px, py) && self.types_match(x, y),
+            (Type::ArrayHead { element: x, length: lx }, Type::ArrayHead { element: y, length: ly }) => places_match(lx, ly) && self.types_match(x, y),
+            (Type::Named(x, ax), Type::Named(y, ay)) => {
+                x == y
+                    && ax.len() == ay.len()
+                    && ax.iter().zip(ay).all(|(p, q)| match (p, q) {
+                        (GenericArg::Type(p), GenericArg::Type(q)) => self.types_match(p, q),
+                        (GenericArg::Ideal(p), GenericArg::Ideal(q)) => places_match(p, q),
+                        _ => false,
+                    })
+            }
+            (Type::Union(x), Type::Union(y)) => x.len() == y.len() && x.iter().zip(y).all(|(p, q)| self.types_match(p, q)),
+            (Type::Shape(x), Type::Shape(y)) => self.types_match(x, y),
+            (Type::Ref(kx, x), Type::Ref(ky, y)) => kx == ky && self.types_match(x, y),
+            _ => self.types().same(a, b),
+        }
+    }
+
+    pub fn auto_deref(&mut self, plane: PlaneId, span: Span) -> Result<PlaneId> {
+        let mut current = plane;
+        loop {
+            let ty = if self.in_proposition { self.view().plane(current).declared.clone() } else { self.view().plane(current).ty.clone() };
+            let pointer_like = match &ty {
+                Type::Ref(..) | Type::Unique(..) | Type::Shared(..) => true,
+                Type::Union(members) => members.iter().any(|m| matches!(m, Type::Ref(..) | Type::Unique(..) | Type::Shared(..))),
+                _ => false,
+            };
+            if !pointer_like {
+                return Ok(current);
+            }
+            current = self.deref_plane(current, span)?;
+        }
+    }
+
+    pub fn element_type(&self, array: PlaneId) -> Option<Type> {
+        match self.representative(&self.view().plane(array).ty) {
+            Type::ArrayHead { element, .. } => Some(*element),
+            _ => None,
+        }
+    }
+
+    pub fn element_plane(&mut self, array: PlaneId, index: TermRef, span: Span) -> Result<PlaneId> {
+        let Content::Array { values, types } = self.view().plane(array).content.clone() else {
+            return Err(Diagnostic::new(span, format!("`{}` is not an array", self.view().plane(array).name)));
+        };
+        let element = self.element_type(array).ok_or_else(|| Diagnostic::new(span, "indexed value has no element type"))?;
+        let name = format!("{}[{}]", self.view().plane(array).name, crate::check::prove::render_term(self.program(), &self.state.symbols.borrow(), &index));
+        let content = match self.representative(&element) {
+            Type::Ref(..) | Type::Unique(..) | Type::Shared(..) => Content::Pointer { address: select(values, index.clone()), target: PlaneId(0) },
+            _ => Content::Scalar(select(values, index.clone())),
+        };
+        let id = self.state.add_plane(&name, element.clone(), content, Some((array, Link::Element(index.clone()))));
+        self.state.plane_mut(id).type_term = Some(select(types, index));
+        if let Content::Pointer { .. } = self.state.plane(id).content {
+            self.populate(id, &name, &element);
+        }
+        Ok(id)
+    }
+
+    pub fn merge(&mut self, condition: Prop, then: State, otherwise: State, base_hyps: usize) {
+        let mut merged = then.clone();
+        merged.hyps.truncate(base_hyps);
+        let then_only: Vec<Prop> = then.hyps[base_hyps..].to_vec();
+        let otherwise_only: Vec<Prop> = otherwise.hyps[base_hyps.min(otherwise.hyps.len())..].to_vec();
+        for prop in then_only {
+            merged.assume(condition.clone().implies(prop));
+        }
+        for prop in otherwise_only {
+            merged.assume(condition.clone().not().implies(prop));
+        }
+        for (id, plane_b) in &otherwise.planes {
+            let Some(plane_a) = then.planes.get(id) else {
+                merged.planes.insert(*id, plane_b.clone());
+                continue;
+            };
+            let name = plane_a.name.clone();
+            let content = match (&plane_a.content, &plane_b.content) {
+                (Content::Scalar(a), Content::Scalar(b)) if a != b => {
+                    let v = merged.fresh(&name);
+                    merged.assume(condition.clone().implies(Prop::eq(v.clone(), a.clone())));
+                    merged.assume(condition.clone().not().implies(Prop::eq(v.clone(), b.clone())));
+                    Some(Content::Scalar(v))
+                }
+                (Content::Pointer { address: a, target }, Content::Pointer { address: b, .. }) if a != b => {
+                    let v = merged.fresh(&name);
+                    merged.assume(condition.clone().implies(Prop::eq(v.clone(), a.clone())));
+                    merged.assume(condition.clone().not().implies(Prop::eq(v.clone(), b.clone())));
+                    Some(Content::Pointer { address: v, target: *target })
+                }
+                (Content::Array { values: va, types: ta }, Content::Array { values: vb, types: tb }) if va != vb || ta != tb => {
+                    let values = merged.fresh(&name);
+                    let types = merged.fresh(&format!("typeof({name}[])"));
+                    merged.assume(condition.clone().implies(Prop::and([Prop::eq(values.clone(), va.clone()), Prop::eq(types.clone(), ta.clone())])));
+                    merged.assume(condition.clone().not().implies(Prop::and([Prop::eq(values.clone(), vb.clone()), Prop::eq(types.clone(), tb.clone())])));
+                    Some(Content::Array { values, types })
+                }
+                (Content::Moved, other) | (other, Content::Moved) if !matches!(other, Content::Moved) => Some(other.clone()),
+                _ => None,
+            };
+            if let Some(content) = content {
+                merged.plane_mut(*id).content = content;
+            }
+            if plane_a.ty != plane_b.ty || plane_a.type_term != plane_b.type_term {
+                let mut members = plane_a.ty.members();
+                for member in plane_b.ty.members() {
+                    if !members.contains(&member) {
+                        members.push(member);
+                    }
+                }
+                let ty = if members.len() == 1 { members.pop().unwrap() } else { Type::Union(members) };
+                let tag_a = plane_a.type_term.clone().unwrap_or_else(|| merged.tag(&plane_a.ty));
+                let tag_b = plane_b.type_term.clone().unwrap_or_else(|| merged.tag(&plane_b.ty));
+                let term = merged.fresh(&format!("typeof({name})"));
+                merged.assume(condition.clone().implies(Prop::eq(term.clone(), tag_a)));
+                merged.assume(condition.clone().not().implies(Prop::eq(term.clone(), tag_b)));
+                let plane = merged.plane_mut(*id);
+                plane.ty = ty;
+                plane.type_term = Some(term);
+            }
+        }
+        self.state = merged;
+    }
+
+    pub fn resolve_places(&mut self, ty: &Type, self_plane: Option<PlaneId>) -> Type {
+        let resolve = |ctx: &mut Self, place: &Place| -> Place {
+            let root = match &place.root {
+                PlaceRoot::SelfValue => self_plane,
+                PlaceRoot::Param(name) => match ctx.lookup(name) {
+                    Some(Local::Plane(plane)) => Some(plane),
+                    _ => None,
+                },
+                PlaceRoot::Result => ctx.result,
+                PlaceRoot::Plane(_) => None,
+            };
+            let Some(mut plane) = root else { return place.clone() };
+            for projection in &place.projections {
+                let next = match projection {
+                    Projection::Field(name) => ctx.state.target(plane).and_then(|t| ctx.state.field(t, name)).or_else(|| ctx.state.field(plane, name)),
+                    Projection::Deref => ctx.state.target(plane),
+                };
+                match next {
+                    Some(next) => plane = next,
+                    None => return place.clone(),
+                }
+            }
+            Place { root: PlaceRoot::Plane(plane.0), projections: Vec::new() }
+        };
+        match ty {
+            Type::Unique(inner, place) => Type::Unique(Box::new(self.resolve_places(inner, self_plane)), resolve(self, place)),
+            Type::Shared(inner, place) => Type::Shared(Box::new(self.resolve_places(inner, self_plane)), resolve(self, place)),
+            Type::ArrayHead { element, length } => Type::ArrayHead { element: Box::new(self.resolve_places(element, self_plane)), length: resolve(self, length) },
+            Type::Named(id, args) => Type::Named(
+                *id,
+                args.iter()
+                    .map(|arg| match arg {
+                        GenericArg::Type(t) => GenericArg::Type(self.resolve_places(t, self_plane)),
+                        GenericArg::Ideal(place) => GenericArg::Ideal(resolve(self, place)),
+                    })
+                    .collect(),
+            ),
+            Type::Union(members) => Type::Union(members.iter().map(|m| self.resolve_places(m, self_plane)).collect()),
+            Type::Shape(inner) => Type::Shape(Box::new(self.resolve_places(inner, self_plane))),
+            Type::Ref(kind, inner) => Type::Ref(*kind, Box::new(self.resolve_places(inner, self_plane))),
+            other => other.clone(),
+        }
+    }
+
+    pub fn overwrite(&mut self, destination: PlaneId, source: PlaneId) {
+        let src = self.state.plane(source).clone();
+        let name = self.state.plane(destination).name.clone();
+        let content = match &src.content {
+            Content::Struct(fields) => Content::Struct(
+                fields.iter().map(|(field, child)| (field.clone(), self.copy_plane(*child, &format!("{name}.{field}"), Some((destination, Link::Field(field.clone()))), None))).collect(),
+            ),
+            other => other.clone(),
+        };
+        let plane = self.state.plane_mut(destination);
+        plane.content = content;
+        plane.ty = src.ty;
+        plane.type_term = src.type_term;
+        plane.facts = src.facts;
+    }
+
+    pub fn resolve_subtree(&mut self, plane: PlaneId, owner: Option<PlaneId>) {
+        for member in self.state.subtree(plane) {
+            let declared = self.resolve_places(&self.state.plane(member).declared.clone(), owner);
+            let ty = self.resolve_places(&self.state.plane(member).ty.clone(), owner);
+            self.state.plane_mut(member).declared = declared;
+            self.state.plane_mut(member).ty = ty;
+        }
+    }
+
+    pub fn uninitialized(&self) -> TermRef {
+        constant("uninitialized")
+    }
+}

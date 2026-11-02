@@ -1,0 +1,727 @@
+use std::rc::Rc;
+
+use crate::check::state::{Content, PlaneId, State};
+use crate::check::{Ctx, Local};
+use crate::diagnostics::{Diagnostic, Result};
+use crate::logic::term::{Func, Prop, Term, TermRef, app, int};
+use crate::model::decls::*;
+use crate::model::resolve::scope::Resolved;
+use crate::model::types::*;
+use crate::source::Span;
+use crate::syntax::ast::{self, BinaryOp, Expr, ExprKind, RefKind, UnaryOp};
+
+#[derive(Clone)]
+pub enum Operand {
+    Place(PlaneId),
+    Value(TermRef, Type),
+    Ref(RefKind, PlaneId),
+    Type(Type),
+    TypeTag(TermRef),
+    Fn(Callee),
+    Variant(Type, String),
+    Unit,
+    Never,
+}
+
+#[derive(Clone)]
+pub struct Callee {
+    pub id: FnId,
+    pub bindings: Vec<(ParamId, GenericArg)>,
+    pub receiver: Option<PlaneId>,
+    pub self_type: Option<Type>,
+    pub explicit: Vec<ast::GenericArg>,
+}
+
+impl Ctx<'_> {
+    pub fn eval(&mut self, expr: &Expr) -> Result<Operand> {
+        match &expr.kind {
+            ExprKind::Integer(value) => Ok(Operand::Value(int(value.clone()), Type::Integer)),
+            ExprKind::Bool(value) => Ok(Operand::Value(Rc::new(if *value { Term::True } else { Term::False }), self.bool_type())),
+            ExprKind::Str(text) => Ok(Operand::Place(self.string_literal(text))),
+            ExprKind::Unit => Ok(Operand::Unit),
+            ExprKind::SelfValue => self.self_plane.map(Operand::Place).ok_or_else(|| Diagnostic::new(expr.span, "`self` is not available here")),
+            ExprKind::Path(path) => self.eval_path(path),
+            ExprKind::Associated(ty, segments) => {
+                let ty = self.lower_type(ty)?;
+                self.associated(ty, segments, expr.span)
+            }
+            ExprKind::Field(base, name) => {
+                let base = self.eval(base)?;
+                self.field_of(base, &name.name, expr.span)
+            }
+            ExprKind::Index(base, index) => {
+                let base = self.eval(base)?;
+                let (index, index_type) = self.eval_value(index)?;
+                if !self.types().is_integral(&index_type) {
+                    return Err(Diagnostic::new(expr.span, "index must be an integer"));
+                }
+                let array = self.array_of(base, expr.span)?;
+                Ok(Operand::Place(self.element_plane(array, index, expr.span)?))
+            }
+            ExprKind::Call { callee, args } => {
+                let callee = self.eval(callee)?;
+                self.call_operand(callee, args, expr.span)
+            }
+            ExprKind::MethodCall { receiver, method, generics, args } => {
+                let receiver = self.eval(receiver)?;
+                self.method_call(receiver, method, generics, args, expr.span)
+            }
+            ExprKind::Unary(op, operand) => self.unary(*op, operand, expr.span),
+            ExprKind::Binary(op, left, right) => self.binary(*op, left, right, expr.span),
+            ExprKind::Cast(inner, ty) => {
+                let inner = self.eval(inner)?;
+                if let Some(variant) = self.variant_name(&inner, ty) {
+                    let Operand::Place(plane) = inner else { unreachable!() };
+                    let payload = self.variant_payload(plane, &variant, expr.span)?;
+                    if !self.in_old {
+                        self.state.plane_mut(payload).parent = None;
+                        self.state.plane_mut(payload).writable = true;
+                        self.mark_moved(plane);
+                    }
+                    return Ok(Operand::Place(payload));
+                }
+                let ty = self.lower_type(ty)?;
+                self.cast(inner, ty, expr.span)
+            }
+            ExprKind::Is(..) | ExprKind::Forall { .. } => {
+                let prop = self.eval_prop(expr)?;
+                Ok(self.materialize_prop(prop, expr.span))
+            }
+            ExprKind::TypeOf(inner) => {
+                let operand = self.eval(inner)?;
+                match operand {
+                    Operand::Place(plane) => {
+                        self.record_read(plane);
+                        let term = if self.in_old { self.old_type_term(plane) } else { self.state.type_term(plane) };
+                        Ok(Operand::TypeTag(term))
+                    }
+                    Operand::Value(_, ty) => Ok(Operand::TypeTag(self.state.tag(&ty))),
+                    Operand::Unit => Ok(Operand::TypeTag(self.state.tag(&Type::Unit))),
+                    _ => Err(Diagnostic::new(expr.span, "`typeof` needs a place or value")),
+                }
+            }
+            ExprKind::Old(inner) => {
+                if self.old.is_none() {
+                    return Err(Diagnostic::new(expr.span, "`old` is only meaningful in postconditions and update blocks"));
+                }
+                let previous = std::mem::replace(&mut self.in_old, true);
+                let result = self.eval(inner).and_then(|operand| match operand {
+                    Operand::Place(plane) => self.read(Operand::Place(plane), expr.span).map(|(term, ty)| Operand::Value(term, ty)),
+                    other => Ok(other),
+                });
+                self.in_old = previous;
+                result
+            }
+            ExprKind::Plane(_) => Err(Diagnostic::new(expr.span, "`plane(...)` is not supported yet")),
+            ExprKind::Type(ty) => Ok(Operand::Type(self.lower_type(ty)?)),
+            ExprKind::StructLit { ty, fields } => {
+                let ty = self.lower_type_inferring(ty)?;
+                self.struct_literal(ty, fields, expr.span)
+            }
+            ExprKind::Block(block) => self.block(block),
+            ExprKind::If { condition, then, otherwise } => self.if_expr(condition, then, otherwise.as_deref(), expr.span),
+            ExprKind::Update { facts, with, utilizes, body } => self.update(facts, with, utilizes, body, expr.span),
+        }
+    }
+
+    fn variant_name(&self, operand: &Operand, ty: &ast::TypeExpr) -> Option<String> {
+        let Operand::Place(plane) = operand else { return None };
+        let ast::TypeKind::Path(path) = &ty.kind else { return None };
+        let [segment] = path.segments.as_slice() else { return None };
+        let variants = self.types().variants(&self.view().plane(*plane).ty)?;
+        variants.iter().any(|(v, _)| *v == segment.name.name).then(|| segment.name.name.clone())
+    }
+
+    fn old_type_term(&mut self, plane: PlaneId) -> TermRef {
+        let state = self.state_for(plane);
+        match &state.plane(plane).type_term {
+            Some(term) => term.clone(),
+            None => state.tag(&state.plane(plane).ty),
+        }
+    }
+
+    pub fn state_for(&self, plane: PlaneId) -> &State {
+        match &self.old {
+            Some(old) if self.in_old && old.planes.contains_key(&plane) => old,
+            _ => &self.state,
+        }
+    }
+
+    fn string_literal(&mut self, text: &str) -> PlaneId {
+        let plane = self.materialize("\"...\"", &Type::Str, None);
+        let len = self.state.field(plane, "len").expect("str len");
+        let value = self.state.value(len);
+        self.state.assume(Prop::eq(value, int(text.len() as i64)));
+        plane
+    }
+
+    fn eval_path(&mut self, path: &ast::Path) -> Result<Operand> {
+        if let [single] = path.segments.as_slice() {
+            if let Some(local) = self.lookup(&single.name.name) {
+                return Ok(match local {
+                    Local::Plane(plane) => Operand::Place(plane),
+                    Local::Ideal(term, ty) => Operand::Value(term, ty),
+                    Local::Prop(prop) => self.materialize_prop(prop, path.span),
+                });
+            }
+            if single.name.name == "result" {
+                if let Some(result) = self.result {
+                    return Ok(Operand::Place(result));
+                }
+            }
+        }
+        let mut scope = self.scope();
+        scope.infer_missing = true;
+        match scope.resolve_path(path)? {
+            Resolved::Item(ItemRef::Fn(id)) => Ok(Operand::Fn(Callee { id, bindings: Vec::new(), receiver: None, self_type: None, explicit: path.segments.last().unwrap().generics.clone() })),
+            Resolved::Item(ItemRef::Const(id)) => self.constant(id, path.span),
+            Resolved::Item(ItemRef::Type(id)) => {
+                let ty = scope.named_type(id, path.segments.last().unwrap())?.substitute_params(&self.bindings);
+                Ok(Operand::Type(ty))
+            }
+            Resolved::Item(ItemRef::Builtin(builtin)) => self.builtin_item(builtin, path.segments.last().unwrap(), path.span),
+            Resolved::Item(other) => Err(Diagnostic::new(path.span, format!("{} cannot be used as a value", crate::model::resolve::scope::describe(other)))),
+            Resolved::Param(id) => Ok(Operand::Type(Type::Param(id).substitute_params(&self.bindings))),
+            Resolved::SelfType => Ok(Operand::Type(self.self_type.clone().ok_or_else(|| Diagnostic::new(path.span, "`Self` is not available here"))?)),
+            Resolved::Associated(ty, rest) => {
+                let ty = ty.substitute_params(&self.bindings);
+                let rest = rest.to_vec();
+                self.associated(ty, &rest, path.span)
+            }
+        }
+    }
+
+    fn builtin_item(&mut self, builtin: Builtin, segment: &ast::PathSegment, span: Span) -> Result<Operand> {
+        match builtin {
+            Builtin::Null | Builtin::Integer | Builtin::Never | Builtin::Str | Builtin::Unique | Builtin::Shared | Builtin::ArrayHead => {
+                Ok(Operand::Type(self.scope().builtin_type(segment)?))
+            }
+            Builtin::Drop | Builtin::Panic | Builtin::Forget | Builtin::SwapTypes | Builtin::ShareCount | Builtin::SizeOf => {
+                Ok(Operand::Fn(Callee { id: FnId(u32::MAX - builtin as u32), bindings: Vec::new(), receiver: None, self_type: None, explicit: segment.generics.clone() }))
+            }
+            other => Err(Diagnostic::new(span, format!("`{other:?}` cannot be used as a value"))),
+        }
+    }
+
+    pub fn associated(&mut self, ty: Type, segments: &[ast::PathSegment], span: Span) -> Result<Operand> {
+        let [segment] = segments else { return Err(Diagnostic::new(span, "nested associated paths are not supported")) };
+        let name = segment.name.name.as_str();
+        if let Some(machine) = self.types().machine(&ty).cloned() {
+            match name {
+                "MAX" => return Ok(Operand::Value(int(machine.max()), ty)),
+                "MIN" => return Ok(Operand::Value(int(machine.min()), ty)),
+                _ => {}
+            }
+        }
+        match (&ty, name) {
+            (Type::Null, "null") => return Ok(Operand::Value(int(0), Type::Null)),
+            (Type::Integer, "from") => return Ok(Operand::Fn(Callee { id: FnId(u32::MAX - 100), bindings: Vec::new(), receiver: None, self_type: Some(ty), explicit: Vec::new() })),
+            (Type::Shape(_), "uninit") => return Ok(Operand::Fn(Callee { id: FnId(u32::MAX - 101), bindings: Vec::new(), receiver: None, self_type: Some(ty), explicit: Vec::new() })),
+            _ => {}
+        }
+        if let Some(variants) = self.types().variants(&ty) {
+            if variants.iter().any(|(v, _)| v == name) {
+                return Ok(Operand::Variant(ty, name.to_owned()));
+            }
+        }
+        if let Type::Named(id, _) | Type::Machine(id) = &ty {
+            let placeholders = self.types().placeholders_of(&ty);
+            for (_, imp) in self.program().impls_of(*id) {
+                let mut bindings = Vec::new();
+                if !self.types().unify_infer(&imp.target, &ty, &mut bindings, &placeholders) {
+                    continue;
+                }
+                if let Some(method) = imp.methods.iter().copied().find(|m| self.program().fn_decl(*m).name == name) {
+                    return Ok(Operand::Fn(Callee { id: method, bindings, receiver: None, self_type: Some(ty.clone()), explicit: segment.generics.clone() }));
+                }
+                if let Some(constant) = imp.consts.iter().copied().find(|c| self.program().const_decl(*c).name == name) {
+                    return self.constant(constant, span);
+                }
+            }
+        }
+        if let Type::Param(id) = &ty {
+            for bound in self.param_bounds(*id) {
+                if let Bound::Trait(trait_id, _) = bound {
+                    if let Some(method) = self.program().trait_decl(trait_id).methods.iter().copied().find(|m| self.program().fn_decl(*m).name == name) {
+                        return Ok(Operand::Fn(Callee { id: method, bindings: Vec::new(), receiver: None, self_type: Some(ty.clone()), explicit: segment.generics.clone() }));
+                    }
+                }
+            }
+        }
+        Err(Diagnostic::new(span, format!("`{}` has no associated item `{name}`", self.program().type_name(&ty))))
+    }
+
+    pub fn param_bounds(&self, id: ParamId) -> Vec<Bound> {
+        self.generics.iter().find(|g| g.id == id).map_or(Vec::new(), |g| match &g.kind {
+            GenericKind::Type { bounds } => bounds.clone(),
+            _ => Vec::new(),
+        })
+    }
+
+    fn constant(&mut self, id: ConstId, span: Span) -> Result<Operand> {
+        let decl = self.program().const_decl(id);
+        let (term, ty) = self.eval_value(&decl.value)?;
+        let _ = span;
+        Ok(Operand::Value(term, if matches!(ty, Type::Integer) { decl.ty.clone() } else { ty }))
+    }
+
+    pub fn field_of(&mut self, base: Operand, name: &str, span: Span) -> Result<Operand> {
+        let plane = match base {
+            Operand::Place(plane) => plane,
+            Operand::Ref(_, plane) => plane,
+            _ => return Err(Diagnostic::new(span, format!("no field `{name}` on this value"))),
+        };
+        let plane = self.auto_deref(plane, span)?;
+        self.record_read(plane);
+        match self.view().field(plane, name) {
+            Some(field) => Ok(Operand::Place(field)),
+            None => Err(Diagnostic::new(span, format!("`{}` of type `{}` has no field `{name}`", self.view().plane(plane).name, self.program().type_name(&self.view().plane(plane).ty)))),
+        }
+    }
+
+    fn array_of(&mut self, base: Operand, span: Span) -> Result<PlaneId> {
+        let plane = match base {
+            Operand::Place(plane) | Operand::Ref(_, plane) => plane,
+            _ => return Err(Diagnostic::new(span, "only places can be indexed")),
+        };
+        let plane = self.auto_deref(plane, span)?;
+        let plane = match self.view().plane(plane).ty {
+            Type::Str => {
+                let data = self.view().field(plane, "data").expect("str data");
+                self.auto_deref(data, span)?
+            }
+            _ => plane,
+        };
+        if !matches!(self.view().plane(plane).content, Content::Array { .. }) {
+            return Err(Diagnostic::new(span, format!("`{}` of type `{}` cannot be indexed", self.view().plane(plane).name, self.program().type_name(&self.view().plane(plane).ty))));
+        }
+        self.record_read(plane);
+        Ok(plane)
+    }
+
+    pub fn eval_value(&mut self, expr: &Expr) -> Result<(TermRef, Type)> {
+        let operand = self.eval(expr)?;
+        self.read(operand, expr.span)
+    }
+
+    pub fn read(&mut self, operand: Operand, span: Span) -> Result<(TermRef, Type)> {
+        match operand {
+            Operand::Place(plane) => {
+                self.record_read(plane);
+                let mut state = self.state_for(plane);
+                if let Some(old) = &self.old {
+                    if self.result.is_some() && state.plane(plane).parent.is_none() && old.planes.contains_key(&plane) {
+                        state = old;
+                    }
+                }
+                if matches!(state.plane(plane).content, Content::Moved) {
+                    return Err(Diagnostic::new(span, format!("`{}` has been moved out of", state.plane(plane).name)));
+                }
+                Ok((state.value(plane), state.plane(plane).ty.clone()))
+            }
+            Operand::Value(term, ty) => Ok((term, ty)),
+            Operand::Ref(kind, plane) => {
+                let ty = Type::Ref(kind, Box::new(self.view().plane(plane).ty.clone()));
+                Ok((self.fresh(&format!("&{}", self.view().plane(plane).name)), ty))
+            }
+            Operand::Unit => Ok((int(0), Type::Unit)),
+            Operand::Never => Ok((self.uninitialized(), Type::Never)),
+            Operand::TypeTag(term) => Ok((term, Type::Unit)),
+            Operand::Type(ty) => Err(Diagnostic::new(span, format!("`{}` is a type, not a value", self.program().type_name(&ty)))),
+            Operand::Fn(_) | Operand::Variant(..) => Err(Diagnostic::new(span, "functions are not first-class values yet")),
+        }
+    }
+
+    pub fn narrow(&mut self, plane: PlaneId, expected: &Type, span: Span) -> Result<()> {
+        let ty = self.view().plane(plane).ty.clone();
+        if self.types().same(&ty, expected) {
+            return Ok(());
+        }
+        let owner = self.owner_of(plane);
+        let actual = self.resolve_places(&ty, owner);
+        let expected_resolved = self.resolve_places(expected, self.self_plane);
+        if self.types_match(&actual, &expected_resolved) {
+            return Ok(());
+        }
+        let Some(member) = actual.members().into_iter().find(|m| self.types_match(m, &expected_resolved)) else {
+            return Err(Diagnostic::new(span, format!("expected `{}`, found `{}`", self.program().type_name(expected), self.program().type_name(&ty))));
+        };
+        if self.types().same(&actual, &member) {
+            return Ok(());
+        }
+        let type_term = self.state.type_term(plane);
+        let goal = Prop::eq(type_term, self.state.tag(&member));
+        let name = self.view().plane(plane).name.clone();
+        self.prove(&goal, span, &format!("`{name}` holds a `{}` here", self.program().type_name(&member)))
+    }
+
+    pub fn resolve_union(&mut self, plane: PlaneId, span: Span) -> Result<Type> {
+        let ty = self.view().plane(plane).ty.clone();
+        let Type::Union(members) = &ty else { return Ok(ty) };
+        let type_term = self.state.type_term(plane);
+        for member in members {
+            let goal = Prop::eq(type_term.clone(), self.state.tag(member));
+            if crate::check::prove::entailed(&self.state, &goal).is_ok() {
+                return Ok(member.clone());
+            }
+        }
+        Err(Diagnostic::new(span, format!("cannot determine which member of `{}` is live in `{}`", self.program().type_name(&ty), self.view().plane(plane).name)))
+    }
+
+    pub fn materialize_prop(&mut self, prop: Prop, _span: Span) -> Operand {
+        match prop {
+            Prop::True => Operand::Value(Rc::new(Term::True), self.bool_type()),
+            Prop::False => Operand::Value(Rc::new(Term::False), self.bool_type()),
+            Prop::Holds(term) => Operand::Value(term, self.bool_type()),
+            other => {
+                let value = self.fresh("condition");
+                self.state.assume(Prop::Holds(value.clone()).iff(other));
+                self.state.assume(Prop::or([Prop::eq(value.clone(), Rc::new(Term::True)), Prop::eq(value.clone(), Rc::new(Term::False))]));
+                Operand::Value(value, self.bool_type())
+            }
+        }
+    }
+
+    pub fn eval_prop(&mut self, expr: &Expr) -> Result<Prop> {
+        let previous = std::mem::replace(&mut self.in_proposition, true);
+        let result = self.eval_prop_inner(expr);
+        self.in_proposition = previous;
+        result
+    }
+
+    fn eval_prop_inner(&mut self, expr: &Expr) -> Result<Prop> {
+        match &expr.kind {
+            ExprKind::Bool(true) => Ok(Prop::True),
+            ExprKind::Bool(false) => Ok(Prop::False),
+            ExprKind::Binary(BinaryOp::And, a, b) => Ok(Prop::and([self.eval_prop(a)?, self.eval_prop(b)?])),
+            ExprKind::Binary(BinaryOp::Or, a, b) => Ok(Prop::or([self.eval_prop(a)?, self.eval_prop(b)?])),
+            ExprKind::Binary(BinaryOp::Implies, a, b) => Ok(self.eval_prop(a)?.implies(self.eval_prop(b)?)),
+            ExprKind::Binary(BinaryOp::Iff, a, b) => Ok(self.eval_prop(a)?.iff(self.eval_prop(b)?)),
+            ExprKind::Binary(op @ (BinaryOp::Eq | BinaryOp::Ne), a, b) => {
+                let left = self.eval(a)?;
+                let right = self.eval(b)?;
+                let prop = self.equality(left, right, expr.span)?;
+                Ok(if *op == BinaryOp::Eq { prop } else { prop.not() })
+            }
+            ExprKind::Binary(op @ (BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge), a, b) => {
+                let (left, lt) = self.eval_value(a)?;
+                let (right, rt) = self.eval_value(b)?;
+                if !self.types().is_integral(&lt) || !self.types().is_integral(&rt) {
+                    return Err(Diagnostic::new(expr.span, "comparison needs integer operands"));
+                }
+                Ok(match op {
+                    BinaryOp::Lt => Prop::Lt(left, right),
+                    BinaryOp::Le => Prop::Le(left, right),
+                    BinaryOp::Gt => Prop::Lt(right, left),
+                    _ => Prop::Le(right, left),
+                })
+            }
+            ExprKind::Unary(UnaryOp::Not, inner) => Ok(self.eval_prop(inner)?.not()),
+            ExprKind::Is(subject, path) => self.is_prop(subject, path, expr.span),
+            ExprKind::Forall { binder, ty, condition, body } => {
+                let ty = self.lower_type(ty)?;
+                let var = self.state.symbols.borrow_mut().fresh(&binder.name);
+                self.push_scope();
+                self.bind(&binder.name, Local::Ideal(crate::logic::term::var(var), ty));
+                let condition = condition.as_ref().map(|c| self.eval_prop(c)).transpose()?;
+                let body = self.eval_prop(body)?;
+                self.scopes.pop();
+                Ok(Prop::forall(var, match condition {
+                    Some(condition) => condition.implies(body),
+                    None => body,
+                }))
+            }
+            ExprKind::If { condition, then, otherwise } => {
+                let condition = self.eval_prop(condition)?;
+                let then = self.block_prop(then)?;
+                let otherwise = match otherwise {
+                    Some(otherwise) => self.eval_prop(otherwise)?,
+                    None => Prop::True,
+                };
+                Ok(Prop::and([condition.clone().implies(then), condition.not().implies(otherwise)]))
+            }
+            ExprKind::Block(block) => self.block_prop(block),
+            ExprKind::Path(path) if path.segments.len() == 1 => match self.lookup(&path.segments[0].name.name) {
+                Some(Local::Prop(prop)) => Ok(prop),
+                _ => self.value_prop(expr),
+            },
+            _ => self.value_prop(expr),
+        }
+    }
+
+    fn block_prop(&mut self, block: &ast::Block) -> Result<Prop> {
+        if !block.stmts.is_empty() {
+            return Err(Diagnostic::new(block.span, "a proposition block may only contain an expression"));
+        }
+        match &block.tail {
+            Some(tail) => self.eval_prop(tail),
+            None => Ok(Prop::True),
+        }
+    }
+
+    fn value_prop(&mut self, expr: &Expr) -> Result<Prop> {
+        let (term, ty) = self.eval_value(expr)?;
+        if !self.types().is_bool(&ty) {
+            return Err(Diagnostic::new(expr.span, format!("expected a proposition, found a value of type `{}`", self.program().type_name(&ty))));
+        }
+        Ok(Prop::Holds(term))
+    }
+
+    fn is_prop(&mut self, subject: &Expr, path: &ast::Path, span: Span) -> Result<Prop> {
+        if let ExprKind::Old(inner) = &subject.kind {
+            if self.old.is_none() {
+                return Err(Diagnostic::new(subject.span, "`old` is only meaningful in postconditions and update blocks"));
+            }
+            let previous = std::mem::replace(&mut self.in_old, true);
+            let result = self.is_prop(inner, path, span);
+            self.in_old = previous;
+            return result;
+        }
+        let operand = self.eval(subject)?;
+        if let Operand::Type(ty) = &operand {
+            return match self.scope().resolve_path(path)? {
+                Resolved::Item(ItemRef::Tag(tag)) => Ok(if self.type_has_tag(ty, tag) { Prop::True } else { Prop::False }),
+                _ => Err(Diagnostic::new(path.span, "expected a tag")),
+            };
+        }
+        let plane = match operand {
+            Operand::Place(plane) | Operand::Ref(_, plane) => plane,
+            _ => return Err(Diagnostic::new(span, "`is` needs a place on the left")),
+        };
+        if let Ok(Resolved::Item(ItemRef::Tag(tag))) = self.scope().resolve_path(path) {
+            return self.place_has_tag(plane, tag, span);
+        }
+        let plane = self.auto_deref(plane, span)?;
+        let ty = self.view().plane(plane).ty.clone();
+        let variant = path.segments.last().unwrap().name.name.clone();
+        let variants = self.types().variants(&ty).ok_or_else(|| Diagnostic::new(span, format!("`{}` is not a pattern type", self.program().type_name(&ty))))?;
+        let index = variants.iter().position(|(v, _)| *v == variant).ok_or_else(|| Diagnostic::new(path.span, format!("no variant `{variant}`")))?;
+        let tag = self.view().field(plane, "tag").expect("pattern tag");
+        self.record_read(tag);
+        Ok(Prop::eq(self.view().value(tag), int(index as i64)))
+    }
+
+    fn place_has_tag(&mut self, plane: PlaneId, tag: TagId, span: Span) -> Result<Prop> {
+        self.record_read(plane);
+        let declared = self.view().plane(plane).declared.clone();
+        if let (Content::Array { types, .. }, Some(element)) = (self.view().plane(plane).content.clone(), self.element_type(plane)) {
+            let index = self.state.symbols.borrow_mut().fresh("i");
+            let i = crate::logic::term::var(index);
+            let tag_of = crate::logic::term::select(types, i.clone());
+            let options: Vec<Prop> = element.members().iter().filter(|m| self.type_has_tag(m, tag)).map(|m| Prop::eq(tag_of.clone(), self.state.tag(m))).collect();
+            let length = self.array_length(plane).ok_or_else(|| Diagnostic::new(span, format!("the length of `{}` is not known", self.view().plane(plane).name)))?;
+            let in_range = Prop::and([Prop::Le(int(0), i.clone()), Prop::Lt(i, length)]);
+            return Ok(Prop::forall(index, in_range.implies(Prop::or(options))));
+        }
+        match &declared {
+            Type::Union(members) => {
+                let type_term = if self.in_old { self.old_type_term(plane) } else { self.state.type_term(plane) };
+                let options: Vec<Prop> = members.iter().filter(|m| self.type_has_tag(m, tag)).map(|m| Prop::eq(type_term.clone(), self.state.tag(m))).collect();
+                Ok(Prop::or(options))
+            }
+            other => Ok(if self.type_has_tag(other, tag) { Prop::True } else { Prop::False }),
+        }
+    }
+
+    pub fn array_length(&mut self, array: PlaneId) -> Option<TermRef> {
+        let owner = self.owner_of(array);
+        let Type::ArrayHead { length, .. } = self.resolve_places(&self.view().plane(array).ty.clone(), owner) else { return None };
+        let PlaceRoot::Plane(id) = length.root else { return None };
+        let plane = PlaneId(id);
+        self.record_read(plane);
+        Some(self.state_for(plane).value(plane))
+    }
+
+    pub fn type_has_tag(&self, ty: &Type, tag: TagId) -> bool {
+        match ty {
+            Type::Named(id, _) => self.program().type_decl(*id).tags.contains(&tag),
+            Type::Param(id) => self.param_bounds(*id).iter().any(|b| match b {
+                Bound::Tag(t) => *t == tag,
+                Bound::Trait(t, _) => self.program().trait_decl(*t).tags.contains(&tag),
+            }),
+            _ => self.program().tag_decl(tag).name == "NoDrop" && self.types().no_drop(ty) || self.program().tag_decl(tag).name == "Copiable" && self.types().copiable(ty),
+        }
+    }
+
+    pub fn equality(&mut self, left: Operand, right: Operand, span: Span) -> Result<Prop> {
+        match (&left, &right) {
+            (Operand::TypeTag(tag), Operand::Type(ty)) | (Operand::Type(ty), Operand::TypeTag(tag)) => {
+                let ty = ty.clone();
+                Ok(Prop::eq(tag.clone(), self.state.tag(&ty)))
+            }
+            (Operand::TypeTag(a), Operand::TypeTag(b)) => Ok(Prop::eq(a.clone(), b.clone())),
+            (Operand::Type(a), Operand::Type(b)) => Ok(if self.types().same(a, b) { Prop::True } else { Prop::False }),
+            (Operand::Place(a), Operand::Place(b)) => {
+                let (va, ta) = self.read(Operand::Place(*a), span)?;
+                let (vb, tb) = self.read(Operand::Place(*b), span)?;
+                self.check_comparable(&ta, &tb, span)?;
+                Ok(Prop::eq(va, vb))
+            }
+            _ => {
+                let (va, ta) = self.read(left, span)?;
+                let (vb, tb) = self.read(right, span)?;
+                self.check_comparable(&ta, &tb, span)?;
+                Ok(Prop::eq(va, vb))
+            }
+        }
+    }
+
+    fn check_comparable(&self, a: &Type, b: &Type, span: Span) -> Result<()> {
+        let integral = self.types().is_integral(a) && self.types().is_integral(b);
+        let literal = matches!(a, Type::Integer) || matches!(b, Type::Integer);
+        if integral || literal || self.types().same(a, b) || matches!(a, Type::Null) || matches!(b, Type::Null) || self.types().member_of(a, b) || self.types().member_of(b, a) {
+            return Ok(());
+        }
+        Err(Diagnostic::new(span, format!("cannot compare `{}` with `{}`", self.program().type_name(a), self.program().type_name(b))))
+    }
+
+    fn unary(&mut self, op: UnaryOp, operand: &Expr, span: Span) -> Result<Operand> {
+        match op {
+            UnaryOp::Deref => {
+                let inner = self.eval(operand)?;
+                match inner {
+                    Operand::Place(plane) => Ok(Operand::Place(self.deref_plane(plane, span)?)),
+                    Operand::Ref(_, plane) => Ok(Operand::Place(plane)),
+                    _ => Err(Diagnostic::new(span, "only pointers can be dereferenced")),
+                }
+            }
+            UnaryOp::Not => {
+                let prop = self.eval_prop(operand)?;
+                Ok(self.materialize_prop(prop.not(), span))
+            }
+            UnaryOp::Negate => {
+                let (term, ty) = self.eval_value(operand)?;
+                if !self.types().is_integral(&ty) {
+                    return Err(Diagnostic::new(span, "negation needs an integer"));
+                }
+                Ok(Operand::Value(app(Func::Neg, vec![term]), ty))
+            }
+            UnaryOp::Ref(kind) => {
+                let inner = self.eval(operand)?;
+                match inner {
+                    Operand::Place(plane) => {
+                        if kind == RefKind::Mutable && !self.view().plane(plane).writable {
+                            return Err(Diagnostic::new(span, format!("`{}` is not writable here, so `&mut` cannot be taken", self.view().plane(plane).name)));
+                        }
+                        Ok(Operand::Ref(kind, plane))
+                    }
+                    _ => Err(Diagnostic::new(span, "`&` needs a place")),
+                }
+            }
+        }
+    }
+
+    fn binary(&mut self, op: BinaryOp, left: &Expr, right: &Expr, span: Span) -> Result<Operand> {
+        match op {
+            BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem => {
+                let (a, ta) = self.eval_value(left)?;
+                let (b, tb) = self.eval_value(right)?;
+                let (term, ty) = self.arithmetic(op, (a, ta), (b, tb), span)?;
+                Ok(Operand::Value(term, ty))
+            }
+            _ => {
+                let prop = self.eval_prop(&Expr { span, kind: ExprKind::Binary(op, Box::new(left.clone()), Box::new(right.clone())) })?;
+                Ok(self.materialize_prop(prop, span))
+            }
+        }
+    }
+
+    pub fn arithmetic(&mut self, op: BinaryOp, (a, ta): (TermRef, Type), (b, tb): (TermRef, Type), span: Span) -> Result<(TermRef, Type)> {
+        if !self.types().is_integral(&ta) || !self.types().is_integral(&tb) {
+            return Err(Diagnostic::new(span, format!("arithmetic needs integers, found `{}` and `{}`", self.program().type_name(&ta), self.program().type_name(&tb))));
+        }
+        let result_type = match (matches!(ta, Type::Integer), matches!(tb, Type::Integer)) {
+            (true, true) => Type::Integer,
+            (true, false) => tb.clone(),
+            (false, true) => ta.clone(),
+            (false, false) if self.types().same(&self.types().scalar_base(&ta), &self.types().scalar_base(&tb)) => self.types().scalar_base(&ta),
+            _ => return Err(Diagnostic::new(span, format!("mismatched operand types `{}` and `{}`", self.program().type_name(&ta), self.program().type_name(&tb)))),
+        };
+        let func = match op {
+            BinaryOp::Add => Func::Add,
+            BinaryOp::Sub => Func::Sub,
+            BinaryOp::Mul => Func::Mul,
+            BinaryOp::Div => Func::Div,
+            _ => Func::Rem,
+        };
+        let exact = app(func, vec![a, b.clone()]);
+        let Some(machine) = self.types().machine(&result_type).cloned() else { return Ok((exact, result_type)) };
+        let rendered = crate::check::prove::render_term(self.program(), &self.state.symbols.borrow(), &exact);
+        let result = self.fresh(&format!("{rendered} as {}", self.program().type_name(&result_type)));
+        self.state.assume(Prop::Le(int(machine.min()), result.clone()));
+        self.state.assume(Prop::Le(result.clone(), int(machine.max())));
+        let defined = match op {
+            BinaryOp::Div | BinaryOp::Rem => Prop::ne(b, int(0)),
+            _ => Prop::and([Prop::Le(int(machine.min()), exact.clone()), Prop::Le(exact.clone(), int(machine.max()))]),
+        };
+        self.state.assume(defined.implies(Prop::eq(result.clone(), exact)));
+        Ok((result, result_type))
+    }
+
+    pub fn cast(&mut self, operand: Operand, target: Type, span: Span) -> Result<Operand> {
+        if let Operand::Place(plane) = &operand {
+            let plane = *plane;
+            let source = self.view().plane(plane).ty.clone();
+            if let Type::Unique(..) = &target {
+                if let Type::Shared(inner, allocator) = &source {
+                    let allocation = self.state.target(plane).expect("shared target");
+                    let count = self.share_count(allocation);
+                    self.prove(&Prop::eq(count, int(1)), span, "the shared pointer is the only one")?;
+                    self.adjust_share_count(allocation, -1);
+                    let unique = Type::Unique(inner.clone(), allocator.clone());
+                    let moved = self.copy_plane(plane, &format!("{} as unique", self.view().plane(plane).name), None, None);
+                    self.state.plane_mut(moved).declared = unique.clone();
+                    self.state.set_type(moved, unique);
+                    self.mark_moved(plane);
+                    return Ok(Operand::Place(moved));
+                }
+            }
+        }
+        let (term, source) = self.read(operand.clone(), span)?;
+        if let (Some(from), Some(to)) = (self.types().machine(&source).cloned(), self.types().machine(&target).cloned()) {
+            if from.min() >= to.min() && from.max() <= to.max() {
+                return Ok(Operand::Value(term, target));
+            }
+            let result = self.fresh("cast");
+            self.state.assume(Prop::Le(int(to.min()), result.clone()));
+            self.state.assume(Prop::Le(result.clone(), int(to.max())));
+            self.state.assume(Prop::and([Prop::Le(int(to.min()), term.clone()), Prop::Le(term.clone(), int(to.max()))]).implies(Prop::eq(result.clone(), term)));
+            return Ok(Operand::Value(result, target));
+        }
+        if let Some(underlying) = self.types().underlying(&source) {
+            if self.types().same(&underlying, &target) {
+                return Ok(Operand::Value(term, target));
+            }
+        }
+        if matches!(source, Type::Integer) && self.types().machine(&target).is_some() {
+            return Ok(Operand::Value(term, target));
+        }
+        Err(Diagnostic::new(span, format!("cannot cast `{}` to `{}`", self.program().type_name(&source), self.program().type_name(&target))))
+    }
+
+    pub fn variant_payload(&mut self, plane: PlaneId, variant: &str, span: Span) -> Result<PlaneId> {
+        let ty = self.view().plane(plane).ty.clone();
+        let variants = self.types().variants(&ty).ok_or_else(|| Diagnostic::new(span, format!("`{}` is not a pattern type", self.program().type_name(&ty))))?;
+        let (index, payload) = variants.iter().enumerate().find(|(_, (v, _))| v == variant).map(|(k, (_, p))| (k, p.clone())).ok_or_else(|| Diagnostic::new(span, format!("no variant `{variant}`")))?;
+        let tag = self.view().field(plane, "tag").expect("tag");
+        let payload_plane = self.view().field(plane, variant).expect("payload");
+        if self.in_proposition {
+            return Ok(payload_plane);
+        }
+        let goal = Prop::eq(self.state_for(tag).value(tag), int(index as i64));
+        self.prove(&goal, span, &format!("`{}` is `{variant}`", self.view().plane(plane).name))?;
+        if !self.in_old {
+            self.narrow(payload_plane, &payload.unwrap_or(Type::Unit), span)?;
+        }
+        Ok(payload_plane)
+    }
+
+    pub fn share_count(&mut self, allocation: PlaneId) -> TermRef {
+        if let Some(term) = self.view().share_counts.get(&allocation) {
+            return term.clone();
+        }
+        let term = self.fresh(&format!("share_count({})", self.view().plane(allocation).name));
+        self.state.share_counts.insert(allocation, term.clone());
+        term
+    }
+}

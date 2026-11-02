@@ -1,0 +1,48 @@
+use std::path::Path;
+use std::process::Command;
+
+fn check(path: &str) -> (bool, String) {
+    let output = Command::new(env!("CARGO_BIN_EXE_evg")).arg("check").arg(Path::new(env!("CARGO_MANIFEST_DIR")).join(path)).output().expect("evg runs");
+    (output.status.success(), String::from_utf8_lossy(&output.stderr).into_owned())
+}
+
+fn run(path: &str) -> (i32, String, String) {
+    let output = Command::new(env!("CARGO_BIN_EXE_evg")).arg("run").arg(Path::new(env!("CARGO_MANIFEST_DIR")).join(path)).output().expect("evg runs");
+    (output.status.code().unwrap_or(-1), String::from_utf8_lossy(&output.stdout).into_owned(), String::from_utf8_lossy(&output.stderr).into_owned())
+}
+
+#[test]
+fn good_examples_verify() {
+    for example in ["examples/hello.evg", "examples/contracts.evg", "examples/vec.evg", "examples/rc.evg", "examples/churn.evg"] {
+        let (ok, stderr) = check(example);
+        assert!(ok, "{example} should verify:\n{stderr}");
+    }
+}
+
+#[test]
+fn examples_run_natively() {
+    let expectations = [("examples/hello.evg", 0, "Hello, Evergreen\n"), ("examples/contracts.evg", 0, ""), ("examples/vec.evg", 5, ""), ("examples/rc.evg", 7, ""), ("examples/churn.evg", 0, "")];
+    for (example, exit_code, stdout) in expectations {
+        let (code, out, err) = run(example);
+        assert_eq!(code, exit_code, "{example} exit code; stderr:\n{err}");
+        assert_eq!(out, stdout, "{example} stdout");
+    }
+}
+
+#[test]
+fn bad_examples_are_rejected_for_the_right_reason() {
+    let expectations = [
+        ("examples/bad/precondition.evg", "precondition of `increment`"),
+        ("examples/bad/overflow.evg", "postcondition"),
+        ("examples/bad/invariant.evg", "constructor establishes invariant"),
+        ("examples/bad/use_after_move.evg", "moved out of"),
+        ("examples/bad/fungible.evg", "tagged Fungible but has more than one value"),
+        ("examples/bad/leak.evg", "must be consumed before it goes out of scope"),
+        ("examples/bad/transmute.evg", "expected `usize`, found `NonZero`"),
+    ];
+    for (example, expected) in expectations {
+        let (ok, stderr) = check(example);
+        assert!(!ok, "{example} should be rejected");
+        assert!(stderr.contains(expected), "{example} should fail with `{expected}`, got:\n{stderr}");
+    }
+}

@@ -1,0 +1,129 @@
+use std::alloc::Allocator;
+use std::alloc::Global;
+
+pub opaque type Vec<T, A = Global> = struct {
+    alloc: A;
+    cap: usize;
+    len: usize;
+    type Data = array_head<element: T | shape(T), n: ideal self.cap>;
+    data: Null | unique(type: Data, allocator: ideal self.alloc);
+} where {
+    fact length_fits = self.len <= self.cap;
+    fact empty_is_null = self.cap == 0 <=> typeof(self.data) == Null;
+    fact initialized_up_to_length = forall(i: integer) where 0 <= i && i < self.cap {
+        typeof(self.data[i]) == T <=> i < self.len
+    };
+}
+
+impl<T> Vec<T, Global> {
+    pub fn new() -> Self
+        ensures result.len == 0 && result.cap == 0
+    {
+        Self::new_in(Global::get())
+    }
+}
+
+impl<T, A: Allocator> Vec<T, A> {
+    const CAP_INIT: usize = 2;
+    const CAP_GROW: usize = 2;
+
+    pub fn new_in(alloc: A) -> Self
+        ensures result.len == 0 && result.cap == 0
+    {
+        Self {alloc: alloc, cap: 0, len: 0, data: Null::null}
+    }
+
+    pub const method& length() -> usize
+        ensures result == self.len
+    {
+        self.len
+    }
+
+    pub mut method& push(t: T)
+        ensures
+            self.data[old(self.len)] == t &&
+            self.len == old(self.len) + 1
+    {
+        if self.len == self.cap {
+            self.resize();
+        }
+        self.push_without_resize(t);
+    }
+
+    pub mut method& push_without_resize(t: T)
+        where self.len < self.cap
+        ensures
+            self.data[old(self.len)] == t &&
+            self.len == old(self.len) + 1
+    {
+        update initialized_up_to_length with {
+            typeof(self.data[old(self.len)]) == T;
+            self.len == old(self.len) + 1;
+        } utilizes {
+            typeof(self.data[self.len]) == shape(T)
+        } by {
+            swap_types(self.data[self.len], t);
+            self.len = self.len + 1;
+        }
+    }
+
+    pub mut method& resize()
+        where self.len == self.cap
+        ensures
+            self.len == old(self.len) &&
+            self.len < self.cap &&
+            forall(i: integer) where 0 <= i && i < old(self.len) {
+                self.data[i] == old(self.data[i])
+            }
+    {
+        if self.cap == 0 {
+            update empty_is_null with {
+                self.cap == Self::CAP_INIT;
+                typeof(self.data) != Null;
+            } by {
+                self.data = self.alloc.make_array::<T>(&mut self.cap, Self::CAP_INIT);
+            }
+        } else {
+            if self.cap > usize::MAX / Self::CAP_GROW {
+                panic();
+            }
+            self.alloc
+                .try_resize(&mut self.data, &mut self.cap, self.cap * Self::CAP_GROW)
+                .or_panic();
+        }
+    }
+
+    pub method& get(idx: usize) -> &T
+        where idx < self.len
+    {
+        &self.data[idx]
+    }
+}
+
+impl<T, A: Allocator> Drop for Vec<T, A> {
+    method drop() {
+        let {alloc, cap, len, data} = self;
+        if cap == 0 {
+            return;
+        }
+
+        fact len_fits = len <= cap;
+        fact initialized_up_to_len = forall(i: integer) where 0 <= i && i < cap {
+            typeof(data[i]) == T <=> i < len
+        };
+
+        while len > 0 {
+            update initialized_up_to_len with {
+                typeof(data[old(len) - 1]) == shape(T);
+                len == old(len) - 1;
+            } utilizes {
+                typeof(data[len - 1]) == T
+            } by {
+                len = len - 1;
+                drop(data[len]);
+            }
+        }
+
+        alloc.free(data);
+    }
+}

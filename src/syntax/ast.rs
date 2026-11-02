@@ -1,0 +1,315 @@
+use num_bigint::BigInt;
+
+use crate::source::Span;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Ident {
+    pub name: String,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct Path {
+    pub segments: Vec<PathSegment>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct PathSegment {
+    pub name: Ident,
+    pub generics: Vec<GenericArg>,
+}
+
+#[derive(Debug, Clone)]
+pub struct GenericArg {
+    pub name: Option<Ident>,
+    pub value: GenericValue,
+}
+
+#[derive(Debug, Clone)]
+pub enum GenericValue {
+    Type(TypeExpr),
+    Ideal(Expr),
+    Expr(Expr),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Visibility {
+    Public,
+    Private,
+}
+
+#[derive(Debug)]
+pub struct Module {
+    pub items: Vec<Item>,
+}
+
+#[derive(Debug)]
+pub struct Item {
+    pub visibility: Visibility,
+    pub span: Span,
+    pub kind: ItemKind,
+}
+
+#[derive(Debug)]
+pub enum ItemKind {
+    Use(Path),
+    Type(TypeDecl),
+    Tag(Ident),
+    Trait(TraitDecl),
+    Impl(ImplDecl),
+    Fn(FnDecl),
+    Const(ConstDecl),
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Generics {
+    pub params: Vec<GenericParam>,
+}
+
+#[derive(Debug, Clone)]
+pub struct GenericParam {
+    pub name: Ident,
+    pub kind: GenericKind,
+    pub default: Option<TypeExpr>,
+}
+
+#[derive(Debug, Clone)]
+pub enum GenericKind {
+    Type { bounds: Vec<Path> },
+    IdealValue(TypeExpr),
+    IdealType,
+}
+
+#[derive(Debug, Clone)]
+pub struct TypeDecl {
+    pub opaque: bool,
+    pub name: Ident,
+    pub generics: Generics,
+    pub body: TypeExpr,
+    pub constraints: Vec<FactDecl>,
+}
+
+#[derive(Debug, Clone)]
+pub struct FactDecl {
+    pub name: Option<Ident>,
+    pub proposition: Expr,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct TypeExpr {
+    pub span: Span,
+    pub kind: TypeKind,
+}
+
+#[derive(Debug, Clone)]
+pub enum TypeKind {
+    Path(Path),
+    SelfType,
+    Unit,
+    Never,
+    Struct { fields: Vec<Field>, inner_types: Vec<TypeDecl> },
+    Pattern { variants: Vec<Variant> },
+    Union(Vec<TypeExpr>),
+    Shape(Box<TypeExpr>),
+    Ref { kind: RefKind, inner: Box<TypeExpr> },
+    Ideal(Box<TypeExpr>),
+    Fn { params: Vec<TypeExpr>, ret: Option<Box<TypeExpr>> },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RefKind {
+    Perfect,
+    Mutable,
+    Const,
+}
+
+#[derive(Debug, Clone)]
+pub struct Field {
+    pub name: Ident,
+    pub ty: TypeExpr,
+    pub constraints: Vec<FactDecl>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Variant {
+    pub name: Ident,
+    pub payload: Option<TypeExpr>,
+}
+
+#[derive(Debug)]
+pub struct TraitDecl {
+    pub name: Ident,
+    pub generics: Generics,
+    pub constraints: Vec<FactDecl>,
+    pub members: Vec<Member>,
+}
+
+#[derive(Debug)]
+pub struct ImplDecl {
+    pub generics: Generics,
+    pub trait_path: Option<Path>,
+    pub target: TypeExpr,
+    pub members: Vec<Member>,
+}
+
+#[derive(Debug)]
+pub struct Member {
+    pub visibility: Visibility,
+    pub span: Span,
+    pub kind: MemberKind,
+}
+
+#[derive(Debug)]
+pub enum MemberKind {
+    Fn(FnDecl),
+    Const(ConstDecl),
+    Type(TypeDecl),
+    Fact(FactDecl),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Receiver {
+    None,
+    Value,
+    Perfect,
+    Mutable,
+    Const,
+}
+
+#[derive(Debug)]
+pub struct FnDecl {
+    pub name: Ident,
+    pub generics: Generics,
+    pub receiver: Receiver,
+    pub params: Vec<Param>,
+    pub ret: Option<TypeExpr>,
+    pub requires: Vec<Expr>,
+    pub ensures: Vec<Expr>,
+    pub body: FnBody,
+}
+
+#[derive(Debug)]
+pub enum FnBody {
+    Block(Block),
+    Extern(Proof),
+    Abstract,
+}
+
+#[derive(Debug, Clone)]
+pub struct Param {
+    pub name: Ident,
+    pub ty: TypeExpr,
+}
+
+#[derive(Debug)]
+pub struct ConstDecl {
+    pub name: Ident,
+    pub ty: TypeExpr,
+    pub value: Expr,
+}
+
+#[derive(Debug, Clone)]
+pub struct Block {
+    pub stmts: Vec<Stmt>,
+    pub tail: Option<Box<Expr>>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub struct Stmt {
+    pub span: Span,
+    pub kind: StmtKind,
+}
+
+#[derive(Debug, Clone)]
+pub enum StmtKind {
+    Let { ideal: bool, pattern: Pattern, ty: Option<TypeExpr>, init: Expr },
+    Fact(FactStmt),
+    Prop { name: Ident, proposition: Expr },
+    While { condition: Expr, body: Block },
+    Return(Option<Expr>),
+    Assign { target: Expr, value: Expr },
+    Expr { expr: Expr, terminated: bool },
+}
+
+#[derive(Debug, Clone)]
+pub struct FactStmt {
+    pub name: Option<Ident>,
+    pub proposition: Expr,
+    pub proof: Option<Proof>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Proof {
+    pub steps: Vec<Expr>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone)]
+pub enum Pattern {
+    Binding(Ident),
+    Destructure(Vec<Ident>),
+}
+
+#[derive(Debug, Clone)]
+pub struct Expr {
+    pub span: Span,
+    pub kind: ExprKind,
+}
+
+#[derive(Debug, Clone)]
+pub enum ExprKind {
+    Integer(BigInt),
+    Bool(bool),
+    Str(String),
+    Unit,
+    SelfValue,
+    Path(Path),
+    Field(Box<Expr>, Ident),
+    Index(Box<Expr>, Box<Expr>),
+    Call { callee: Box<Expr>, args: Vec<Expr> },
+    MethodCall { receiver: Box<Expr>, method: Ident, generics: Vec<GenericArg>, args: Vec<Expr> },
+    Unary(UnaryOp, Box<Expr>),
+    Binary(BinaryOp, Box<Expr>, Box<Expr>),
+    Cast(Box<Expr>, TypeExpr),
+    Is(Box<Expr>, Path),
+    TypeOf(Box<Expr>),
+    Old(Box<Expr>),
+    Plane(Box<Expr>),
+    Type(TypeExpr),
+    Associated(TypeExpr, Vec<PathSegment>),
+    Forall { binder: Ident, ty: TypeExpr, condition: Option<Box<Expr>>, body: Box<Expr> },
+    StructLit { ty: TypeExpr, fields: Vec<(Ident, Expr)> },
+    Block(Block),
+    If { condition: Box<Expr>, then: Block, otherwise: Option<Box<Expr>> },
+    Update { facts: Vec<Expr>, with: Vec<Expr>, utilizes: Vec<Expr>, body: Block },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnaryOp {
+    Deref,
+    Not,
+    Negate,
+    Ref(RefKind),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BinaryOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    And,
+    Or,
+    Iff,
+    Implies,
+}

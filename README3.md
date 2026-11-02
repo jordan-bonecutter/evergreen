@@ -19,13 +19,13 @@ In there should be as many native types as that arch supports.
 You can define a type like this:
 
 ```evg
-type NonZero usize;
+type NonZero = usize;
 ```
 
 Add a constraint:
 
 ```evg
-type NonZero usize where self != 0;
+type NonZero = usize where self != 0;
 ```
 
 Add methods and associated functions like this:
@@ -54,7 +54,7 @@ Types are by default copiable. The built-in `NonCopiable` type tag can be
 applied to your own type if you want:
 
 ```evg
-type FileDescriptor isize where Self is NonCopiable;
+type FileDescriptor = isize where Self is NonCopiable;
 ```
 
 You can also make your own type tags:
@@ -62,7 +62,7 @@ You can also make your own type tags:
 ```evg
 tag Sensitive;
 
-type Password String where Self is Sensitive;
+type Password = String where Self is Sensitive;
 ```
 
 And tags can be used to selectively implement functions:
@@ -75,7 +75,7 @@ Types cannot be transmuted. This is the "only rule of evergreen". So the
 following:
 
 ```evg
-type NonZero usize where self != 0;
+type NonZero = usize where self != 0;
 
 fn foo(x: usize) {}
 
@@ -115,7 +115,7 @@ Oftentimes it is necessary to represent a plane which can be multiple different
 types, and for this we need Raw unions.
 
 ```evg
-type Option<T> struct {
+type Option<T> = struct {
     data: T | shape(T);
     ok: bool;
 } where self.ok <=> typeof(self.data) == T;
@@ -142,7 +142,7 @@ impl<T> Drop for Option<T> {
 ## Vector example
 
 ```evg
-opaque type Vec<A, T> struct {
+opaque type Vec<A, T> = struct {
     alloc: A;
     cap: usize;
     len: usize;
@@ -203,8 +203,23 @@ impl<A=Global, T> Vec<A, T> {
         }
     }
 
+    method& push(t: T) 
+        ensures self.data[old(self.len)] = t &&
+        self.len = old(self.len) + 1
+    {
+        if self.len == self.cap {
+            self.resize()
+        }
+
+        self.push_without_resize(t)
+    }
+
     method& resize()
         where self.len == self.cap
+        ensures forall(i: integer) where i < old(self.len) {
+            self.data[i] = old(self.data)[i]
+        } &&
+        self.len < self.cap
     {
         if self.cap == 0 {
             self.data = self.alloc.make_array::<ideal T>(
@@ -263,12 +278,12 @@ impl<T> Drop for Vec<T> {
 A similar updating strategy can be used to implement `Rc`:
 
 ```evg
-type RcPayload<T> struct {
+type RcPayload<T> = struct {
     data: T;
     count: usize;
 }
 
-type Rc<A, T> struct {
+type Rc<A, T> = struct {
     alloc: A;
     payload: shared(T, ideal self.alloc);
 } where {
@@ -664,6 +679,8 @@ fact y = prove(two_plus_two_equals_four) by {omega};
 
 prop three_plus_one_equals_two_plus_two = 3 + 1 == 2 + 2;
 fact z = prove(three_plus_one_equals_two_plus_two) by {
+    // in a proof we apply steps (with the implication arrow)
+    // and then can use those sequentially. may need ur help nailing these down
     right(x) == right(y) => left(x) == left(y);
     left(x) == left(y) => 3 + 1 == 2 + 2;
 }
@@ -720,3 +737,12 @@ fn max(a: &usize, b: &usize) -> &usize ensures plane(*result) == plane(*a) <=> *
 - unique<T, ideal alloc: Allocator>: noncopiable pointer type
 - shared<T, ideal alloc: Allocator>: copiable pointer type. compiler knows how many pointers there are
 - array_head<T, ideal cap: usize, ideal Allocator>
+
+## Stuffs
+
+Use induction heavily. If a proof ever gets too hairy think, "how do I know 
+this works?". It's usually through induction, not through some crazy long
+proof. See old vec impls for examples of how to mess this up.
+
+The proof checking must be "modular" - meaning that we can check a function
+and the contracts of its calling code to see if it's correct.

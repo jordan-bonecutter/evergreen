@@ -1,0 +1,96 @@
+use std::result::Result;
+
+pub type AllocError = struct {
+    requested: usize;
+};
+
+pub trait Allocator where Self is Fungible {
+    mut method& make<T>(t: T) -> unique(type: T, allocator: ideal self)
+        ensures *result == t;
+
+    mut method& make_shared<T>(t: T) -> shared(type: T, allocator: ideal self)
+        ensures *result == t && share_count(result) == 1;
+
+    mut method& make_array<T>(n: &mut usize, count: usize)
+        -> unique(type: array_head<element: T | shape(T), n: ideal *n>, allocator: ideal self)
+        where count > 0
+        ensures
+            *n == count &&
+            forall(i: integer) where 0 <= i && i < count {
+                typeof(result[i]) == shape(T)
+            };
+
+    mut method& try_resize<T>(
+        data: &mut unique(type: array_head<element: T | shape(T), n: ideal *n>, allocator: ideal self),
+        n: &mut usize,
+        count: usize
+    ) -> Result<(), AllocError>
+        where count > *n
+        ensures
+            if result is Ok {
+                *n == count &&
+                forall(i: integer) where 0 <= i && i < old(*n) {
+                    typeof(data[i]) == old(typeof(data[i])) && data[i] == old(data[i])
+                } &&
+                forall(i: integer) where old(*n) <= i && i < count {
+                    typeof(data[i]) == shape(T)
+                }
+            } else {
+                *n == old(*n) && *data == old(*data)
+            };
+
+    mut method& free<T>(data: unique(type: T, allocator: ideal self))
+        where *data is NoDrop;
+}
+
+pub type Global = struct {} where Self is Fungible;
+
+impl Global {
+    pub fn get() -> Self {
+        Self {}
+    }
+}
+
+impl Allocator for Global {
+    extern mut method& make<T>(t: T) -> unique(type: T, allocator: ideal self)
+        ensures *result == t
+        by {trustme};
+
+    extern mut method& make_shared<T>(t: T) -> shared(type: T, allocator: ideal self)
+        ensures *result == t && share_count(result) == 1
+        by {trustme};
+
+    extern mut method& make_array<T>(n: &mut usize, count: usize)
+        -> unique(type: array_head<element: T | shape(T), n: ideal *n>, allocator: ideal self)
+        where count > 0
+        ensures
+            *n == count &&
+            forall(i: integer) where 0 <= i && i < count {
+                typeof(result[i]) == shape(T)
+            }
+        by {trustme};
+
+    extern mut method& try_resize<T>(
+        data: &mut unique(type: array_head<element: T | shape(T), n: ideal *n>, allocator: ideal self),
+        n: &mut usize,
+        count: usize
+    ) -> Result<(), AllocError>
+        where count > *n
+        ensures
+            if result is Ok {
+                *n == count &&
+                forall(i: integer) where 0 <= i && i < old(*n) {
+                    typeof(data[i]) == old(typeof(data[i])) && data[i] == old(data[i])
+                } &&
+                forall(i: integer) where old(*n) <= i && i < count {
+                    typeof(data[i]) == shape(T)
+                }
+            } else {
+                *n == old(*n) && *data == old(*data)
+            }
+        by {trustme};
+
+    extern mut method& free<T>(data: unique(type: T, allocator: ideal self))
+        where *data is NoDrop
+        by {trustme};
+}
