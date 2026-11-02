@@ -31,14 +31,12 @@ struct PendingTrait {
     id: TraitId,
     module: ModuleId,
     decl: ast::TraitDecl,
-    span: Span,
 }
 
 struct PendingImpl {
     id: ImplId,
     module: ModuleId,
     decl: ast::ImplDecl,
-    span: Span,
 }
 
 struct PendingConst {
@@ -46,7 +44,6 @@ struct PendingConst {
     module: ModuleId,
     owner: Option<ImplId>,
     decl: ast::ConstDecl,
-    span: Span,
 }
 
 #[derive(Default)]
@@ -201,12 +198,12 @@ fn collect_item(program: &mut Program, pending: &mut Pending, module: ModuleId, 
             let id = TraitId(program.traits.len() as u32);
             define(program, module, &decl.name, ItemRef::Trait(id))?;
             program.traits.push(TraitDecl { name: decl.name.name.clone(), module, generics: Vec::new(), methods: Vec::new(), tags: Vec::new(), facts: Vec::new(), span });
-            pending.traits.push(PendingTrait { id, module, decl, span });
+            pending.traits.push(PendingTrait { id, module, decl });
         }
         ast::ItemKind::Impl(decl) => {
             let id = ImplId(program.impls.len() as u32);
             program.impls.push(ImplDecl { module, generics: Vec::new(), trait_ref: None, target: Type::Unit, methods: Vec::new(), consts: Vec::new(), facts: Vec::new(), span });
-            pending.impls.push(PendingImpl { id, module, decl, span });
+            pending.impls.push(PendingImpl { id, module, decl });
         }
         ast::ItemKind::Fn(decl) => {
             let id = FnId(program.fns.len() as u32);
@@ -218,7 +215,7 @@ fn collect_item(program: &mut Program, pending: &mut Pending, module: ModuleId, 
             let id = ConstId(program.consts.len() as u32);
             define(program, module, &decl.name, ItemRef::Const(id))?;
             program.consts.push(ConstDecl { name: decl.name.name.clone(), module, owner: None, ty: Type::Unit, value: decl.value.clone(), span });
-            pending.consts.push(PendingConst { id, module, owner: None, decl, span });
+            pending.consts.push(PendingConst { id, module, owner: None, decl });
         }
     }
     Ok(())
@@ -460,7 +457,7 @@ fn lower_fns(program: &mut Program, pending: &Pending) -> Result<()> {
                     let id = ConstId(program.consts.len() as u32);
                     program.consts.push(ConstDecl { name: decl.name.name.clone(), module: item.module, owner: Some(item.id), ty: Type::Unit, value: decl.value.clone(), span: member.span });
                     program.impls[item.id.0 as usize].consts.push(id);
-                    owned_consts.push(PendingConst { id, module: item.module, owner: Some(item.id), decl: ast::ConstDecl { name: decl.name.clone(), ty: decl.ty.clone(), value: decl.value.clone() }, span: member.span });
+                    owned_consts.push(PendingConst { id, module: item.module, owner: Some(item.id), decl: ast::ConstDecl { name: decl.name.clone(), ty: decl.ty.clone(), value: decl.value.clone() } });
                 }
                 ast::MemberKind::Fact(_) => {}
                 ast::MemberKind::Type(decl) => return Err(Diagnostic::new(decl.name.span, "associated types in impls are not supported yet")),

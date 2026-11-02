@@ -1,3 +1,5 @@
+use super::ir::{Cond, Width};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reg {
     Rax = 0,
@@ -11,7 +13,6 @@ pub enum Reg {
     R8 = 8,
     R9 = 9,
     R10 = 10,
-    R11 = 11,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -24,20 +25,6 @@ impl Mem {
     pub fn new(base: Reg, disp: i32) -> Self {
         Mem { base, disp }
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Cond {
-    Eq,
-    Ne,
-    Lt,
-    Le,
-    Gt,
-    Ge,
-    Below,
-    BelowEq,
-    Above,
-    AboveEq,
 }
 
 impl Cond {
@@ -70,26 +57,6 @@ pub struct Asm {
     pub code: Vec<u8>,
     labels: Vec<Option<usize>>,
     fixups: Vec<Fixup>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Width {
-    B1,
-    B2,
-    B4,
-    B8,
-}
-
-impl Width {
-    pub fn of_size(size: u32) -> Option<Width> {
-        match size {
-            1 => Some(Width::B1),
-            2 => Some(Width::B2),
-            4 => Some(Width::B4),
-            8 => Some(Width::B8),
-            _ => None,
-        }
-    }
 }
 
 impl Asm {
@@ -230,14 +197,6 @@ impl Asm {
         self.alu_rr(0x29, dst, src);
     }
 
-    pub fn and_rr(&mut self, dst: Reg, src: Reg) {
-        self.alu_rr(0x21, dst, src);
-    }
-
-    pub fn or_rr(&mut self, dst: Reg, src: Reg) {
-        self.alu_rr(0x09, dst, src);
-    }
-
     pub fn xor_rr(&mut self, dst: Reg, src: Reg) {
         self.alu_rr(0x31, dst, src);
     }
@@ -290,13 +249,6 @@ impl Asm {
         self.rex_always(true, 0, dst as u8);
         self.code.push(0x81);
         self.modrm_reg(5, dst as u8);
-        self.code.extend_from_slice(&value.to_le_bytes());
-    }
-
-    pub fn cmp_ri(&mut self, reg: Reg, value: i32) {
-        self.rex_always(true, 0, reg as u8);
-        self.code.push(0x81);
-        self.modrm_reg(7, reg as u8);
         self.code.extend_from_slice(&value.to_le_bytes());
     }
 

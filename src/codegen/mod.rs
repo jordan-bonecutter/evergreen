@@ -1,8 +1,10 @@
 mod asm;
 mod elf;
+mod ir;
 pub mod layout;
 mod lower;
-mod runtime;
+mod wasm;
+mod x86;
 
 use indexmap::IndexMap;
 
@@ -11,7 +13,31 @@ use crate::diagnostics::{Diagnostic, Result};
 use crate::model::decls::*;
 use crate::model::types::*;
 use crate::program::loader::ModuleId;
-use asm::{Asm, Label};
+use ir::{DataRef, FnRef, Function};
+pub use x86::syscall;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Target {
+    X86_64,
+    Wasm32,
+}
+
+impl Target {
+    pub fn from_name(name: &str) -> Option<Target> {
+        match name {
+            "x86_64" => Some(Target::X86_64),
+            "wasm32" => Some(Target::Wasm32),
+            _ => None,
+        }
+    }
+
+    pub fn extension(self) -> &'static str {
+        match self {
+            Target::X86_64 => "",
+            Target::Wasm32 => "wasm",
+        }
+    }
+}
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct Instance {
@@ -23,35 +49,35 @@ pub struct Instance {
 pub struct Generator<'a> {
     pub program: &'a Program,
     pub types: Types<'a>,
-    pub asm: Asm,
-    instances: IndexMap<Instance, Label>,
+    pub target: Target,
+    instances: IndexMap<Instance, FnRef>,
     queue: Vec<Instance>,
-    strings: Vec<(Label, Vec<u8>)>,
-    pub runtime: runtime::Runtime,
+    pub functions: Vec<Function>,
+    pub data: Vec<Vec<u8>>,
 }
 
-pub fn compile(program: &Program) -> Result<Vec<u8>> {
+pub fn compile(program: &Program, target: Target) -> Result<Vec<u8>> {
     let main_module = program.roots.get("main").copied().ok_or_else(|| Diagnostic::unlocated("no program module"))?;
     let main = find_main(program, main_module)?;
-    let mut asm = Asm::default();
-    let runtime = runtime::Runtime::new(&mut asm);
-    let mut generator = Generator { program, types: Types { program }, asm, instances: IndexMap::new(), queue: Vec::new(), strings: Vec::new(), runtime };
-    let entry = generator.asm.position();
-    let main_label = generator.instance(Instance { id: main, bindings: Vec::new(), self_type: None });
-    generator.runtime.emit_start(&mut generator.asm, main_label);
-    generator.runtime.emit_bodies(&mut generator.asm);
+    let mut generator = Generator { program, types: Types { program }, target, instances: IndexMap::new(), queue: Vec::new(), functions: Vec::new(), data: Vec::new() };
+    let entry = generator.instance(Instance { id: main, bindings: Vec::new(), self_type: None });
     while let Some(instance) = generator.queue.pop() {
-        let label = generator.instances[&instance];
-        generator.asm.bind(label);
-        lower::lower_function(&mut generator, &instance)?;
+        let index = generator.instances[&instance].0 as usize;
+        let function = lower::lower_function(&mut generator, &instance)?;
+        if std::env::var_os("EVG_IR").is_some() {
+            eprintln!("fn {} ({} bytes of frame)\n{:#?}", program.fn_decl(instance.id).name, function.frame_size, function.body);
+        }
+        generator.functions[index] = function;
     }
-    for (label, bytes) in std::mem::take(&mut generator.strings) {
-        generator.asm.align(8);
-        generator.asm.bind(label);
-        generator.asm.bytes(&bytes);
+    match target {
+        Target::X86_64 => x86::emit(&generator, entry),
+        Target::Wasm32 => {
+            let ret = &program.fn_decl(main).ret;
+            let width = ir::Width::of_size(layout::layout(&generator.types, ret).size);
+            let signed = generator.types.machine(ret).is_some_and(|m| matches!(m.repr, Repr::Integral { signed: true, .. }));
+            wasm::emit(&generator, entry, wasm::ResultKind { width, signed })
+        }
     }
-    let code = generator.asm.finish(elf::code_address());
-    Ok(elf::executable(&code, entry))
 }
 
 fn find_main(program: &Program, module: ModuleId) -> Result<FnId> {
@@ -62,21 +88,21 @@ fn find_main(program: &Program, module: ModuleId) -> Result<FnId> {
 }
 
 impl<'a> Generator<'a> {
-    pub fn instance(&mut self, instance: Instance) -> Label {
+    pub fn instance(&mut self, instance: Instance) -> FnRef {
         let instance = Instance { id: instance.id, bindings: instance.bindings.into_iter().map(|(p, a)| (p, erase_arg(a))).collect(), self_type: instance.self_type.map(|t| t.erase_places()) };
-        if let Some(label) = self.instances.get(&instance) {
-            return *label;
+        if let Some(reference) = self.instances.get(&instance) {
+            return *reference;
         }
-        let label = self.asm.label();
-        self.instances.insert(instance.clone(), label);
+        let reference = FnRef(self.functions.len() as u32);
+        self.functions.push(Function { body: Vec::new(), frame_size: 0 });
+        self.instances.insert(instance.clone(), reference);
         self.queue.push(instance);
-        label
+        reference
     }
 
-    pub fn string(&mut self, bytes: &[u8]) -> Label {
-        let label = self.asm.label();
-        self.strings.push((label, bytes.to_vec()));
-        label
+    pub fn data(&mut self, bytes: &[u8]) -> DataRef {
+        self.data.push(bytes.to_vec());
+        DataRef(self.data.len() as u32 - 1)
     }
 }
 

@@ -1,5 +1,4 @@
 use crate::check::types::Types;
-use crate::model::decls::*;
 use crate::model::types::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

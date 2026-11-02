@@ -2,6 +2,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
+use evergreen::codegen::Target;
 use evergreen::driver::{Options, load};
 use evergreen::source::SourceMap;
 use evergreen::syntax::parse_module;
@@ -54,7 +55,8 @@ fn main() -> ExitCode {
         Command::Parse { files } => parse_files(&files),
         Command::Check { root, paths } => check(paths.options(root)).map_or(ExitCode::FAILURE, |_| ExitCode::SUCCESS),
         Command::Build { root, output, paths } => {
-            let output = output.unwrap_or_else(|| root.with_extension(""));
+            let target = target_of(&paths.target);
+            let output = output.unwrap_or_else(|| root.with_extension(target.map_or("", |t| t.extension())));
             build(paths.options(root), &output).map_or(ExitCode::FAILURE, |_| ExitCode::SUCCESS)
         }
         Command::Run { root, paths } => run(paths.options(root)),
@@ -82,9 +84,17 @@ fn check(options: Options) -> Option<(SourceMap, evergreen::model::decls::Progra
     }
 }
 
+fn target_of(path: &std::path::Path) -> Option<Target> {
+    path.file_stem().and_then(|stem| Target::from_name(&stem.to_string_lossy()))
+}
+
 fn build(options: Options, output: &PathBuf) -> Option<()> {
+    let Some(target) = target_of(&options.target) else {
+        eprintln!("error: unknown target `{}`", options.target.display());
+        return None;
+    };
     let (sources, program) = check(options)?;
-    match evergreen::codegen::compile(&program) {
+    match evergreen::codegen::compile(&program, target) {
         Ok(image) => {
             if let Err(error) = write_executable(output, &image) {
                 eprintln!("error: cannot write {}: {error}", output.display());
@@ -106,11 +116,15 @@ fn write_executable(path: &PathBuf, image: &[u8]) -> std::io::Result<()> {
 }
 
 fn run(options: Options) -> ExitCode {
+    let target = target_of(&options.target);
     let output = std::env::temp_dir().join(format!("evg-run-{}", std::process::id()));
     if build(options, &output).is_none() {
         return ExitCode::FAILURE;
     }
-    let status = std::process::Command::new(&output).status();
+    let status = match target {
+        Some(Target::Wasm32) => std::process::Command::new("node").arg("--input-type=module").arg("-e").arg(WASM_RUNNER).arg("--").arg(&output).status(),
+        _ => std::process::Command::new(&output).status(),
+    };
     let _ = std::fs::remove_file(&output);
     match status {
         Ok(status) => ExitCode::from(status.code().unwrap_or(1).clamp(0, 255) as u8),
@@ -144,3 +158,22 @@ fn parse_files(files: &[PathBuf]) -> ExitCode {
     }
     if failures == 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }
+
+const WASM_RUNNER: &str = r#"
+import { readFileSync, writeSync } from 'node:fs';
+const bytes = readFileSync(process.argv.at(-1));
+let instance;
+const imports = { evergreen: { console_write(count, pointer) {
+  const view = new Uint8Array(instance.exports.memory.buffer, Number(pointer), Number(count));
+  writeSync(1, view);
+  return 0n;
+} } };
+({ instance } = await WebAssembly.instantiate(bytes, imports));
+try {
+  const value = instance.exports.main();
+  process.exit(Number(BigInt.asIntN(32, value)) & 255);
+} catch (error) {
+  process.stderr.write(`evergreen: ${error.message}\n`);
+  process.exit(101);
+}
+"#;

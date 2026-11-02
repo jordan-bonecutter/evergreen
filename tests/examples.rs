@@ -7,7 +7,12 @@ fn check(path: &str) -> (bool, String) {
 }
 
 fn run(path: &str) -> (i32, String, String) {
-    let output = Command::new(env!("CARGO_BIN_EXE_evg")).arg("run").arg(Path::new(env!("CARGO_MANIFEST_DIR")).join(path)).output().expect("evg runs");
+    run_on(path, "targets/x86_64.evg")
+}
+
+fn run_on(path: &str, target: &str) -> (i32, String, String) {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let output = Command::new(env!("CARGO_BIN_EXE_evg")).arg("run").arg(root.join(path)).arg("--target").arg(root.join(target)).output().expect("evg runs");
     (output.status.code().unwrap_or(-1), String::from_utf8_lossy(&output.stdout).into_owned(), String::from_utf8_lossy(&output.stderr).into_owned())
 }
 
@@ -26,6 +31,16 @@ fn examples_run_natively() {
         let (code, out, err) = run(example);
         assert_eq!(code, exit_code, "{example} exit code; stderr:\n{err}");
         assert_eq!(out, stdout, "{example} stdout");
+    }
+}
+
+#[test]
+fn examples_run_on_wasm32() {
+    let expectations = [("examples/hello.evg", 0, "Hello, Evergreen\n"), ("examples/vec.evg", 5, ""), ("examples/rc.evg", 7, ""), ("examples/churn.evg", 0, ""), ("examples/strings.evg", 0, "answer = 42\n")];
+    for (example, exit_code, stdout) in expectations {
+        let (code, out, err) = run_on(example, "targets/wasm32.evg");
+        assert_eq!(code, exit_code, "{example} exit code on wasm32; stderr:\n{err}");
+        assert_eq!(out, stdout, "{example} stdout on wasm32");
     }
 }
 

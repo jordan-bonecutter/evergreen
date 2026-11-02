@@ -1,7 +1,6 @@
-use super::asm::{Asm, Cond, Label, Mem, Reg, Width};
+use super::ir::{Cond, FnRef, Function, HostOp, Inst, Op, RETURN_SLOT, SELF_SLOT, Width};
 use super::layout::{self, Layout, align_up};
-use super::runtime::{SYSCALL_ARGS, syscall};
-use super::{Generator, Instance};
+use super::{Generator, Instance, Target, syscall};
 use crate::diagnostics::{Diagnostic, Result};
 use crate::model::decls::*;
 use crate::model::resolve::scope::{GenericInScope, Resolved, Scope};
@@ -23,9 +22,6 @@ struct Local {
     moved: bool,
 }
 
-const RETURN_SLOT: i32 = -8;
-const SELF_SLOT: i32 = 16;
-
 struct Lowering<'g, 'a> {
     generator: &'g mut Generator<'a>,
     module: ModuleId,
@@ -34,8 +30,8 @@ struct Lowering<'g, 'a> {
     self_type: Option<Type>,
     scopes: Vec<Vec<Local>>,
     frame: i32,
-    epilogue: Label,
     ret: Type,
+    blocks: Vec<Vec<Inst>>,
 }
 
 enum Callee {
@@ -47,7 +43,7 @@ enum Callee {
     IntegerFrom,
 }
 
-pub fn lower_function(generator: &mut Generator, instance: &Instance) -> Result<()> {
+pub fn lower_function(generator: &mut Generator, instance: &Instance) -> Result<Function> {
     let decl = generator.program.fn_decl(instance.id);
     let (outer, module) = match decl.owner {
         Some(Owner::Impl(imp)) => (generator.program.impl_decl(imp).generics.clone(), generator.program.impl_decl(imp).module),
@@ -55,10 +51,11 @@ pub fn lower_function(generator: &mut Generator, instance: &Instance) -> Result<
         None => (Vec::new(), decl.module),
     };
     let generics = outer.iter().chain(decl.generics.iter()).map(|g| GenericInScope { name: g.name.clone(), id: g.id, kind: g.kind.clone() }).collect();
-    let epilogue = generator.asm.label();
-    let mut lowering = Lowering { generator, module, generics, bindings: instance.bindings.clone(), self_type: instance.self_type.clone(), scopes: vec![Vec::new()], frame: -16, epilogue, ret: Type::Unit };
+    let mut lowering = Lowering { generator, module, generics, bindings: instance.bindings.clone(), self_type: instance.self_type.clone(), scopes: vec![Vec::new()], frame: -16, ret: Type::Unit, blocks: vec![Vec::new()] };
     lowering.ret = lowering.subst(&decl.ret);
-    lowering.function(instance.id)
+    lowering.function(instance.id)?;
+    let body = lowering.blocks.pop().expect("function body");
+    Ok(Function { body, frame_size: align_up((-lowering.frame) as u32, 16) })
 }
 
 impl<'g, 'a> Lowering<'g, 'a> {
@@ -92,14 +89,20 @@ impl<'g, 'a> Lowering<'g, 'a> {
         self.frame
     }
 
+    fn emit(&mut self, inst: Inst) {
+        self.blocks.last_mut().expect("open block").push(inst);
+    }
+
+    fn open(&mut self) {
+        self.blocks.push(Vec::new());
+    }
+
+    fn close(&mut self) -> Vec<Inst> {
+        self.blocks.pop().expect("open block")
+    }
+
     fn function(&mut self, id: FnId) -> Result<()> {
         let decl = self.program().fn_decl(id);
-        let asm = &mut self.generator.asm;
-        asm.push(Reg::Rbp);
-        asm.mov_rr(Reg::Rbp, Reg::Rsp);
-        asm.sub_ri(Reg::Rsp, 0);
-        let frame_patch = asm.position() - 4;
-        asm.store(Mem::new(Reg::Rbp, RETURN_SLOT), Reg::Rdi, Width::B8);
         let mut offset = SELF_SLOT;
         if decl.receiver != ast::Receiver::None {
             let self_type = self.self_type.clone().expect("method has a self type");
@@ -124,13 +127,6 @@ impl<'g, 'a> Lowering<'g, 'a> {
             ast::FnBody::Extern(_) => self.intrinsic(id)?,
             ast::FnBody::Abstract => return Err(Diagnostic::new(decl.span, format!("`{}` has no body to compile", decl.name))),
         }
-        let asm = &mut self.generator.asm;
-        asm.bind(self.epilogue);
-        asm.mov_rr(Reg::Rsp, Reg::Rbp);
-        asm.pop(Reg::Rbp);
-        asm.ret();
-        let frame_size = align_up((-self.frame) as u32, 16);
-        asm.code[frame_patch..frame_patch + 4].copy_from_slice(&(frame_size as i32).to_le_bytes());
         Ok(())
     }
 
@@ -139,27 +135,42 @@ impl<'g, 'a> Lowering<'g, 'a> {
         if size == 0 {
             return;
         }
-        let asm = &mut self.generator.asm;
-        asm.load(Reg::Rdi, Mem::new(Reg::Rbp, RETURN_SLOT), Width::B8, false);
-        asm.lea(Reg::Rsi, Mem::new(Reg::Rbp, from));
-        asm.mov_ri(Reg::Rcx, size as i64);
-        asm.rep_movsb();
+        self.emit(Inst::LoadFrame { offset: RETURN_SLOT, width: Width::B8, signed: false });
+        self.emit(Inst::CopyFromFrame { offset: from, size });
+    }
+
+    fn store_scalar_result(&mut self) {
+        self.emit(Inst::ToB);
+        self.emit(Inst::LoadFrame { offset: RETURN_SLOT, width: Width::B8, signed: false });
+        self.emit(Inst::Store { width: Width::B8 });
+    }
+
+    fn load_slot(&mut self, slot: i32) {
+        self.emit(Inst::LoadFrame { offset: slot, width: Width::B8, signed: false });
     }
 
     fn intrinsic(&mut self, id: FnId) -> Result<()> {
         let decl = self.program().fn_decl(id);
         let module_name = self.program().module_path(decl.module);
         if module_name == "std::sys" {
-            let (number, slots) = syscall(&decl.name).ok_or_else(|| Diagnostic::new(decl.span, format!("unknown system call `{}`", decl.name)))?;
-            let asm = &mut self.generator.asm;
-            for (reg, slot) in SYSCALL_ARGS.iter().zip(slots) {
-                asm.load(*reg, Mem::new(Reg::Rbp, SELF_SLOT + 8 * *slot as i32), Width::B8, false);
+            match self.generator.target {
+                Target::X86_64 => {
+                    let (number, slots) = syscall(&decl.name).ok_or_else(|| Diagnostic::new(decl.span, format!("unknown system call `{}`", decl.name)))?;
+                    self.emit(Inst::Syscall { number, slots: slots.iter().map(|s| SELF_SLOT + 8 * *s as i32).collect() });
+                }
+                Target::Wasm32 => {
+                    let (op, slots) = match decl.name.as_str() {
+                        "write" => (HostOp::ConsoleWrite, vec![SELF_SLOT + 16, SELF_SLOT + 8]),
+                        "exit" => (HostOp::Exit, Vec::new()),
+                        "arena_base" => (HostOp::ArenaBase, Vec::new()),
+                        "reserve" => (HostOp::Reserve, vec![SELF_SLOT]),
+                        other => return Err(Diagnostic::new(decl.span, format!("`{other}` is not available on wasm32"))),
+                    };
+                    self.emit(Inst::Host { op, slots });
+                }
             }
-            asm.mov_ri(Reg::Rax, number);
-            asm.syscall();
             if !matches!(decl.ret, Type::Unit | Type::Never) {
-                asm.load(Reg::Rdi, Mem::new(Reg::Rbp, RETURN_SLOT), Width::B8, false);
-                asm.store(Mem::new(Reg::Rdi, 0), Reg::Rax, Width::B8);
+                self.store_scalar_result();
             }
             return Ok(());
         }
@@ -167,66 +178,70 @@ impl<'g, 'a> Lowering<'g, 'a> {
             GenericArg::Type(ty) => Some(ty.clone()),
             GenericArg::Ideal(_) => None,
         });
-        let element_size = element.as_ref().map_or(0, |ty| self.layout(ty).size) as i64;
-        let asm = &mut self.generator.asm;
-        let result = |asm: &mut Asm, value: Reg| {
-            asm.load(Reg::Rdi, Mem::new(Reg::Rbp, RETURN_SLOT), Width::B8, false);
-            asm.store(Mem::new(Reg::Rdi, 0), value, Width::B8);
-        };
+        let element_size = element.as_ref().map_or(0, |ty| self.layout(ty).size);
         match (module_name.as_str(), decl.name.as_str()) {
             ("std::mem", "load") => {
-                asm.load(Reg::Rax, Mem::new(Reg::Rbp, SELF_SLOT), Width::B8, false);
-                asm.load(Reg::Rax, Mem::new(Reg::Rax, 0), Width::B8, false);
-                result(asm, Reg::Rax);
+                self.load_slot(SELF_SLOT);
+                self.emit(Inst::Load { offset: 0, width: Width::B8, signed: false });
+                self.store_scalar_result();
             }
             ("std::mem", "store") => {
-                asm.load(Reg::Rdi, Mem::new(Reg::Rbp, SELF_SLOT), Width::B8, false);
-                asm.load(Reg::Rax, Mem::new(Reg::Rbp, SELF_SLOT + 8), Width::B8, false);
-                asm.store(Mem::new(Reg::Rdi, 0), Reg::Rax, Width::B8);
+                self.load_slot(SELF_SLOT + 8);
+                self.emit(Inst::ToB);
+                self.load_slot(SELF_SLOT);
+                self.emit(Inst::Store { width: Width::B8 });
             }
             ("std::alloc", "place") => {
-                asm.load(Reg::Rdi, Mem::new(Reg::Rbp, SELF_SLOT + 8), Width::B8, false);
-                asm.lea(Reg::Rsi, Mem::new(Reg::Rbp, SELF_SLOT + 16));
-                asm.mov_ri(Reg::Rcx, element_size);
-                asm.rep_movsb();
-                asm.load(Reg::Rax, Mem::new(Reg::Rbp, SELF_SLOT + 8), Width::B8, false);
-                result(asm, Reg::Rax);
+                self.load_slot(SELF_SLOT + 8);
+                self.emit(Inst::CopyFromFrame { offset: SELF_SLOT + 16, size: element_size });
+                self.load_slot(SELF_SLOT + 8);
+                self.store_scalar_result();
             }
             ("std::alloc", "claim_array") => {
-                asm.load(Reg::Rdx, Mem::new(Reg::Rbp, SELF_SLOT + 16), Width::B8, false);
-                asm.load(Reg::Rcx, Mem::new(Reg::Rbp, SELF_SLOT + 24), Width::B8, false);
-                asm.store(Mem::new(Reg::Rdx, 0), Reg::Rcx, Width::B8);
-                asm.load(Reg::Rax, Mem::new(Reg::Rbp, SELF_SLOT + 8), Width::B8, false);
-                result(asm, Reg::Rax);
+                self.load_slot(SELF_SLOT + 24);
+                self.emit(Inst::ToB);
+                self.load_slot(SELF_SLOT + 16);
+                self.emit(Inst::Store { width: Width::B8 });
+                self.load_slot(SELF_SLOT + 8);
+                self.store_scalar_result();
             }
             ("std::alloc", "address") => {
-                asm.load(Reg::Rdx, Mem::new(Reg::Rbp, SELF_SLOT + 8), Width::B8, false);
-                asm.load(Reg::Rax, Mem::new(Reg::Rdx, 0), Width::B8, false);
-                result(asm, Reg::Rax);
+                self.load_slot(SELF_SLOT + 8);
+                self.emit(Inst::Load { offset: 0, width: Width::B8, signed: false });
+                self.store_scalar_result();
             }
             ("std::alloc", "disown") => {
-                asm.load(Reg::Rax, Mem::new(Reg::Rbp, SELF_SLOT + 8), Width::B8, false);
-                result(asm, Reg::Rax);
+                self.load_slot(SELF_SLOT + 8);
+                self.store_scalar_result();
             }
             ("std::alloc", "relocate") => {
-                asm.load(Reg::Rdx, Mem::new(Reg::Rbp, SELF_SLOT + 8), Width::B8, false);
-                asm.load(Reg::Rsi, Mem::new(Reg::Rdx, 0), Width::B8, false);
-                asm.load(Reg::Rdi, Mem::new(Reg::Rbp, SELF_SLOT + 24), Width::B8, false);
-                asm.mov_rr(Reg::R8, Reg::Rdi);
-                let same = asm.label();
-                asm.cmp_rr(Reg::Rsi, Reg::Rdi);
-                asm.jcc(Cond::Eq, same);
-                asm.load(Reg::Rcx, Mem::new(Reg::Rbp, SELF_SLOT + 16), Width::B8, false);
-                asm.load(Reg::Rcx, Mem::new(Reg::Rcx, 0), Width::B8, false);
-                asm.mov_ri(Reg::Rax, element_size);
-                asm.imul_rr(Reg::Rcx, Reg::Rax);
-                asm.rep_movsb();
-                asm.bind(same);
-                asm.load(Reg::Rdx, Mem::new(Reg::Rbp, SELF_SLOT + 8), Width::B8, false);
-                asm.store(Mem::new(Reg::Rdx, 0), Reg::R8, Width::B8);
-                asm.load(Reg::Rdx, Mem::new(Reg::Rbp, SELF_SLOT + 16), Width::B8, false);
-                asm.load(Reg::Rcx, Mem::new(Reg::Rbp, SELF_SLOT + 32), Width::B8, false);
-                asm.store(Mem::new(Reg::Rdx, 0), Reg::Rcx, Width::B8);
+                self.load_slot(SELF_SLOT + 8);
+                self.emit(Inst::Load { offset: 0, width: Width::B8, signed: false });
+                self.emit(Inst::ToB);
+                self.load_slot(SELF_SLOT + 24);
+                self.emit(Inst::Compare(Cond::Ne));
+                self.open();
+                self.load_slot(SELF_SLOT + 16);
+                self.emit(Inst::Load { offset: 0, width: Width::B8, signed: false });
+                self.emit(Inst::ToB);
+                self.emit(Inst::Const(element_size as i64));
+                self.emit(Inst::Binary(Op::Mul));
+                self.emit(Inst::Push);
+                self.load_slot(SELF_SLOT + 8);
+                self.emit(Inst::Load { offset: 0, width: Width::B8, signed: false });
+                self.emit(Inst::ToB);
+                self.load_slot(SELF_SLOT + 24);
+                self.emit(Inst::CopyN);
+                let then = self.close();
+                self.emit(Inst::If { then, otherwise: Vec::new() });
+                self.load_slot(SELF_SLOT + 24);
+                self.emit(Inst::ToB);
+                self.load_slot(SELF_SLOT + 8);
+                self.emit(Inst::Store { width: Width::B8 });
+                self.load_slot(SELF_SLOT + 32);
+                self.emit(Inst::ToB);
+                self.load_slot(SELF_SLOT + 16);
+                self.emit(Inst::Store { width: Width::B8 });
             }
             _ => return Err(Diagnostic::new(decl.span, format!("no runtime implementation for extern `{}::{}`", module_name, decl.name))),
         }
@@ -288,7 +303,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
         let temp = self.alloc(self.layout(ty));
         self.emit_into(expr, temp, ty)?;
         if self.needs_drop(ty) && !self.is_place(expr) {
-            self.generator.asm.lea(Reg::Rax, Mem::new(Reg::Rbp, temp));
+            self.emit(Inst::Frame(temp));
             self.emit_drop(ty);
         }
         Ok(())
@@ -306,19 +321,17 @@ impl<'g, 'a> Lowering<'g, 'a> {
                 Ok(false)
             }
             StmtKind::While { condition, body } => {
-                let top = self.generator.asm.label();
-                let end = self.generator.asm.label();
-                self.generator.asm.bind(top);
+                self.open();
                 self.emit_scalar(condition)?;
-                self.generator.asm.test_rr(Reg::Rax, Reg::Rax);
-                self.generator.asm.jcc(Cond::Eq, end);
+                let condition = self.close();
+                self.open();
                 self.block(body, None)?;
-                self.generator.asm.jmp(top);
-                self.generator.asm.bind(end);
+                let body = self.close();
+                self.emit(Inst::Loop { condition, body });
                 Ok(false)
             }
             StmtKind::Return(value) => {
-                let ret = self.ret_type();
+                let ret = self.ret.clone();
                 if let Some(value) = value {
                     let temp = self.alloc(self.layout(&ret));
                     self.emit_into(value, temp, &ret)?;
@@ -328,7 +341,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
                 for scope in (0..self.scopes.len()).rev() {
                     self.drop_scope(scope);
                 }
-                self.generator.asm.jmp(self.epilogue);
+                self.emit(Inst::Return);
                 Ok(true)
             }
             StmtKind::Assign { target, value } => {
@@ -345,10 +358,6 @@ impl<'g, 'a> Lowering<'g, 'a> {
                 Ok(false)
             }
         }
-    }
-
-    fn ret_type(&self) -> Type {
-        self.ret.clone()
     }
 
     fn let_stmt(&mut self, pattern: &Pattern, ty: Option<&ast::TypeExpr>, init: &Expr) -> Result<()> {
@@ -369,7 +378,6 @@ impl<'g, 'a> Lowering<'g, 'a> {
             Pattern::Destructure(names) => {
                 let source_type = self.type_of(init)?;
                 let (storage, aggregate) = self.place_storage(init, &source_type)?;
-                let fields = self.generator.types.struct_fields(&aggregate).ok_or_else(|| Diagnostic::new(init.span, "destructuring needs a struct"))?;
                 for name in names {
                     let (offset, field_ty) = layout::field_offset(&self.generator.types, &aggregate, &name.name).ok_or_else(|| Diagnostic::new(name.span, format!("no field `{}`", name.name)))?;
                     let field_storage = match storage {
@@ -378,7 +386,6 @@ impl<'g, 'a> Lowering<'g, 'a> {
                     };
                     self.scopes.last_mut().unwrap().push(Local { name: name.name.clone(), ty: field_ty, storage: field_storage, moved: false });
                 }
-                let _ = fields;
                 if let ExprKind::Path(path) = &init.kind {
                     self.mark_moved(&path.segments[0].name.name);
                 }
@@ -418,8 +425,8 @@ impl<'g, 'a> Lowering<'g, 'a> {
             (Type::Ref(_, inner) | Type::Unique(inner, _) | Type::Shared(inner, _), Storage::Indirect { .. }) => {
                 let slot = self.alloc(layout::POINTER);
                 self.address_of_storage(storage);
-                self.generator.asm.load(Reg::Rax, Mem::new(Reg::Rax, 0), Width::B8, false);
-                self.generator.asm.store(Mem::new(Reg::Rbp, slot), Reg::Rax, Width::B8);
+                self.emit(Inst::Load { offset: 0, width: Width::B8, signed: false });
+                self.emit(Inst::StoreFrame { offset: slot, width: Width::B8 });
                 (Storage::Indirect { slot, offset: 0 }, (**inner).clone())
             }
             _ => (storage, ty),
@@ -427,13 +434,12 @@ impl<'g, 'a> Lowering<'g, 'a> {
     }
 
     fn address_of_storage(&mut self, storage: Storage) {
-        let asm = &mut self.generator.asm;
         match storage {
-            Storage::Frame(disp) => asm.lea(Reg::Rax, Mem::new(Reg::Rbp, disp)),
+            Storage::Frame(disp) => self.emit(Inst::Frame(disp)),
             Storage::Indirect { slot, offset } => {
-                asm.load(Reg::Rax, Mem::new(Reg::Rbp, slot), Width::B8, false);
+                self.load_slot(slot);
                 if offset != 0 {
-                    asm.add_ri(Reg::Rax, offset);
+                    self.emit(Inst::AddConst(offset as i64));
                 }
             }
         }
@@ -446,21 +452,17 @@ impl<'g, 'a> Lowering<'g, 'a> {
         let size = self.layout(&stored).size;
         if self.is_scalar(&stored) {
             self.emit_scalar(value)?;
-            self.generator.asm.push(Reg::Rax);
+            self.emit(Inst::Push);
             self.emit_address(target)?;
-            self.generator.asm.pop(Reg::Rcx);
+            self.emit(Inst::Pop);
             if let Some(width) = Width::of_size(size) {
-                self.generator.asm.store(Mem::new(Reg::Rax, 0), Reg::Rcx, width);
+                self.emit(Inst::Store { width });
             }
         } else {
             let temp = self.alloc(self.layout(&stored));
             self.emit_into(value, temp, &stored)?;
             self.emit_address(target)?;
-            let asm = &mut self.generator.asm;
-            asm.mov_rr(Reg::Rdi, Reg::Rax);
-            asm.lea(Reg::Rsi, Mem::new(Reg::Rbp, temp));
-            asm.mov_ri(Reg::Rcx, size as i64);
-            asm.rep_movsb();
+            self.emit(Inst::CopyFromFrame { offset: temp, size });
         }
         self.note_move(value);
         Ok(())
@@ -489,8 +491,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
 
     fn scalar_width(&self, ty: &Type) -> Option<(Width, bool)> {
         let size = self.layout(ty).size;
-        let signed = self.generator.types.machine(ty).is_some_and(|m| matches!(m.repr, Repr::Integral { signed: true, .. }));
-        Width::of_size(size).map(|w| (w, signed))
+        Width::of_size(size).map(|w| (w, self.is_signed(ty)))
     }
 
     fn is_signed(&self, ty: &Type) -> bool {
@@ -506,7 +507,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
         }
     }
 
-    fn global_free(&mut self, pointee: &Type) -> Label {
+    fn global_free(&mut self, pointee: &Type) -> FnRef {
         let program = self.program();
         let (id, decl) = program
             .fns
@@ -523,22 +524,23 @@ impl<'g, 'a> Lowering<'g, 'a> {
     fn emit_drop(&mut self, ty: &Type) {
         match ty {
             Type::Unique(inner, _) => {
-                let asm = &mut self.generator.asm;
-                asm.push(Reg::Rax);
-                asm.load(Reg::Rax, Mem::new(Reg::Rax, 0), Width::B8, false);
-                asm.push(Reg::Rax);
+                self.emit(Inst::Push);
+                self.emit(Inst::Load { offset: 0, width: Width::B8, signed: false });
+                self.emit(Inst::Push);
                 self.emit_drop(inner);
                 let free = self.global_free(inner);
-                let asm = &mut self.generator.asm;
-                asm.pop(Reg::Rax);
-                asm.sub_ri(Reg::Rsp, 32);
-                asm.store(Mem::new(Reg::Rsp, 8), Reg::Rax, Width::B8);
-                asm.mov_rr(Reg::Rax, Reg::Rsp);
-                asm.store(Mem::new(Reg::Rsp, 0), Reg::Rax, Width::B8);
-                asm.lea(Reg::Rdi, Mem::new(Reg::Rsp, 16));
-                asm.call(free);
-                asm.add_ri(Reg::Rsp, 32);
-                asm.pop(Reg::Rax);
+                self.emit(Inst::PopA);
+                self.emit(Inst::Reserve(32));
+                self.emit(Inst::ToB);
+                self.emit(Inst::Outgoing(8));
+                self.emit(Inst::Store { width: Width::B8 });
+                self.emit(Inst::Outgoing(0));
+                self.emit(Inst::ToB);
+                self.emit(Inst::Store { width: Width::B8 });
+                self.emit(Inst::Outgoing(16));
+                self.emit(Inst::Call(free));
+                self.emit(Inst::Release(32));
+                self.emit(Inst::PopA);
             }
             Type::Named(..) => {
                 if let Some(imp) = self.generator.types.drop_impl(ty) {
@@ -546,13 +548,14 @@ impl<'g, 'a> Lowering<'g, 'a> {
                     let method = decl.methods.iter().copied().find(|m| self.program().fn_decl(*m).name == "drop").expect("drop method");
                     let mut bindings = Vec::new();
                     self.generator.types.unify(&decl.target, ty, &mut bindings);
-                    let label = self.generator.instance(Instance { id: method, bindings, self_type: Some(ty.clone()) });
-                    let asm = &mut self.generator.asm;
-                    asm.sub_ri(Reg::Rsp, 16);
-                    asm.store(Mem::new(Reg::Rsp, 0), Reg::Rax, Width::B8);
-                    asm.lea(Reg::Rdi, Mem::new(Reg::Rsp, 8));
-                    asm.call(label);
-                    asm.add_ri(Reg::Rsp, 16);
+                    let callee = self.generator.instance(Instance { id: method, bindings, self_type: Some(ty.clone()) });
+                    self.emit(Inst::Reserve(16));
+                    self.emit(Inst::ToB);
+                    self.emit(Inst::Outgoing(0));
+                    self.emit(Inst::Store { width: Width::B8 });
+                    self.emit(Inst::Outgoing(8));
+                    self.emit(Inst::Call(callee));
+                    self.emit(Inst::Release(16));
                     return;
                 }
                 if let Some(inner) = self.generator.types.underlying(ty) {
@@ -564,10 +567,10 @@ impl<'g, 'a> Lowering<'g, 'a> {
                             continue;
                         }
                         let (offset, _) = layout::field_offset(&self.generator.types, ty, &name).expect("field");
-                        self.generator.asm.push(Reg::Rax);
-                        self.generator.asm.add_ri(Reg::Rax, offset as i32);
+                        self.emit(Inst::Push);
+                        self.emit(Inst::AddConst(offset as i64));
                         self.emit_drop(&field_ty);
-                        self.generator.asm.pop(Reg::Rax);
+                        self.emit(Inst::PopA);
                     }
                     return;
                 }
@@ -577,16 +580,21 @@ impl<'g, 'a> Lowering<'g, 'a> {
                         if !self.needs_drop(payload) {
                             continue;
                         }
-                        let skip = self.generator.asm.label();
-                        let asm = &mut self.generator.asm;
-                        asm.load(Reg::Rcx, Mem::new(Reg::Rax, 0), Width::B8, false);
-                        asm.cmp_ri(Reg::Rcx, k as i32);
-                        asm.jcc(Cond::Ne, skip);
-                        asm.push(Reg::Rax);
-                        asm.add_ri(Reg::Rax, layout::payload_offset() as i32);
+                        self.emit(Inst::Push);
+                        self.emit(Inst::Load { offset: 0, width: Width::B8, signed: false });
+                        self.emit(Inst::ToB);
+                        self.emit(Inst::Const(k as i64));
+                        self.emit(Inst::Compare(Cond::Eq));
+                        self.open();
+                        self.emit(Inst::PopA);
+                        self.emit(Inst::Push);
+                        self.emit(Inst::AddConst(layout::payload_offset() as i64));
                         self.emit_drop(payload);
-                        self.generator.asm.pop(Reg::Rax);
-                        self.generator.asm.bind(skip);
+                        self.emit(Inst::PopA);
+                        self.emit(Inst::Push);
+                        let then = self.close();
+                        self.emit(Inst::If { then, otherwise: Vec::new() });
+                        self.emit(Inst::PopA);
                     }
                 }
             }
@@ -621,12 +629,11 @@ impl<'g, 'a> Lowering<'g, 'a> {
                 let str_type = self.type_of(expr)?;
                 let (data, _) = layout::field_offset(&self.generator.types, &str_type, "data").expect("str data");
                 let (len, _) = layout::field_offset(&self.generator.types, &str_type, "len").expect("str len");
-                let label = self.generator.string(text.as_bytes());
-                let asm = &mut self.generator.asm;
-                asm.mov_label_address(Reg::Rax, label);
-                asm.store(Mem::new(Reg::Rbp, dest + data as i32), Reg::Rax, Width::B8);
-                asm.mov_ri(Reg::Rax, text.len() as i64);
-                asm.store(Mem::new(Reg::Rbp, dest + len as i32), Reg::Rax, Width::B8);
+                let blob = self.generator.data(text.as_bytes());
+                self.emit(Inst::Data(blob));
+                self.emit(Inst::StoreFrame { offset: dest + data as i32, width: Width::B8 });
+                self.emit(Inst::Const(text.len() as i64));
+                self.emit(Inst::StoreFrame { offset: dest + len as i32, width: Width::B8 });
                 Ok(())
             }
             ExprKind::Block(block) => self.block(block, Some(dest)).map(|_| ()),
@@ -643,36 +650,32 @@ impl<'g, 'a> Lowering<'g, 'a> {
             ExprKind::Cast(inner, target) if self.variant_cast(inner, target)?.is_some() => {
                 let size = self.layout(ty).size;
                 self.emit_address(expr)?;
-                self.copy_from_rax(dest, size);
+                self.copy_to_frame(dest, size);
                 Ok(())
             }
             _ if self.is_scalar(ty) => {
                 self.emit_scalar(expr)?;
                 if let Some((width, _)) = self.scalar_width(ty) {
-                    self.generator.asm.store(Mem::new(Reg::Rbp, dest), Reg::Rax, width);
+                    self.emit(Inst::StoreFrame { offset: dest, width });
                 }
                 Ok(())
             }
             ExprKind::Path(_) | ExprKind::Field(..) | ExprKind::Index(..) | ExprKind::SelfValue | ExprKind::Unary(UnaryOp::Deref, _) | ExprKind::Cast(..) => {
                 let size = self.layout(ty).size;
                 self.emit_address(expr)?;
-                self.copy_from_rax(dest, size);
+                self.copy_to_frame(dest, size);
                 Ok(())
             }
             ExprKind::Associated(..) => Ok(()),
+            ExprKind::Match { .. } => Err(Diagnostic::new(expr.span, "`match` is only supported in propositions for now")),
             _ => Err(Diagnostic::new(expr.span, "this expression cannot be compiled into a value")),
         }
     }
 
-    fn copy_from_rax(&mut self, dest: i32, size: u32) {
-        if size == 0 {
-            return;
+    fn copy_to_frame(&mut self, dest: i32, size: u32) {
+        if size != 0 {
+            self.emit(Inst::CopyToFrame { offset: dest, size });
         }
-        let asm = &mut self.generator.asm;
-        asm.mov_rr(Reg::Rsi, Reg::Rax);
-        asm.lea(Reg::Rdi, Mem::new(Reg::Rbp, dest));
-        asm.mov_ri(Reg::Rcx, size as i64);
-        asm.rep_movsb();
     }
 
     fn infer_variant(&self, ty: &Type, variant: &str, args: &[Expr], expected: Option<&Type>) -> Result<Type> {
@@ -712,14 +715,11 @@ impl<'g, 'a> Lowering<'g, 'a> {
     }
 
     fn emit_if(&mut self, condition: &Expr, then: &ast::Block, otherwise: Option<&Expr>, dest: Option<i32>, ty: &Type) -> Result<()> {
-        let else_label = self.generator.asm.label();
-        let end = self.generator.asm.label();
         self.emit_scalar(condition)?;
-        self.generator.asm.test_rr(Reg::Rax, Reg::Rax);
-        self.generator.asm.jcc(Cond::Eq, else_label);
+        self.open();
         self.block(then, dest)?;
-        self.generator.asm.jmp(end);
-        self.generator.asm.bind(else_label);
+        let then = self.close();
+        self.open();
         if let Some(otherwise) = otherwise {
             match dest {
                 Some(dest) => self.emit_into(otherwise, dest, ty)?,
@@ -729,22 +729,22 @@ impl<'g, 'a> Lowering<'g, 'a> {
                 }
             }
         }
-        self.generator.asm.bind(end);
+        let otherwise = self.close();
+        self.emit(Inst::If { then, otherwise });
         Ok(())
     }
 
     fn emit_scalar(&mut self, expr: &Expr) -> Result<()> {
-        let asm = &mut self.generator.asm;
         match &expr.kind {
             ExprKind::Match { .. } => Err(Diagnostic::new(expr.span, "`match` is only supported in propositions for now")),
             ExprKind::Slice { .. } => Err(Diagnostic::new(expr.span, "a slice must be borrowed: write `&a[low..high]`")),
             ExprKind::Integer(value) => {
                 let value: i64 = i64::try_from(value).or_else(|_| u64::try_from(value).map(|v| v as i64)).map_err(|_| Diagnostic::new(expr.span, "integer literal does not fit in 64 bits"))?;
-                asm.mov_ri(Reg::Rax, value);
+                self.emit(Inst::Const(value));
                 Ok(())
             }
             ExprKind::Bool(value) => {
-                asm.mov_ri(Reg::Rax, *value as i64);
+                self.emit(Inst::Const(*value as i64));
                 Ok(())
             }
             ExprKind::Unit => Ok(()),
@@ -755,20 +755,21 @@ impl<'g, 'a> Lowering<'g, 'a> {
                 let ty = self.type_of(expr)?;
                 self.emit_scalar(inner)?;
                 if let Some((width, signed)) = self.scalar_width(&ty) {
-                    self.generator.asm.load(Reg::Rax, Mem::new(Reg::Rax, 0), width, signed);
+                    self.emit(Inst::Load { offset: 0, width, signed });
                 }
                 Ok(())
             }
             ExprKind::Unary(UnaryOp::Ref(_), inner) => self.emit_address(inner),
             ExprKind::Unary(UnaryOp::Not, inner) => {
                 self.emit_scalar(inner)?;
-                self.generator.asm.mov_ri(Reg::Rcx, 1);
-                self.generator.asm.xor_rr(Reg::Rax, Reg::Rcx);
+                self.emit(Inst::ToB);
+                self.emit(Inst::Const(1));
+                self.emit(Inst::Binary(Op::Xor));
                 Ok(())
             }
             ExprKind::Unary(UnaryOp::Negate, inner) => {
                 self.emit_scalar(inner)?;
-                self.generator.asm.neg(Reg::Rax);
+                self.emit(Inst::Neg);
                 Ok(())
             }
             ExprKind::Binary(op, left, right) => self.emit_binary(*op, left, right),
@@ -783,10 +784,10 @@ impl<'g, 'a> Lowering<'g, 'a> {
                 let (index, _) = layout::variant_index(&self.generator.types, &subject_type, &path.segments.last().unwrap().name.name)
                     .ok_or_else(|| Diagnostic::new(path.span, "unknown variant"))?;
                 self.emit_address(subject)?;
-                let asm = &mut self.generator.asm;
-                asm.load(Reg::Rax, Mem::new(Reg::Rax, 0), Width::B8, false);
-                asm.cmp_ri(Reg::Rax, index as i32);
-                asm.setcc(Cond::Eq, Reg::Rax);
+                self.emit(Inst::Load { offset: 0, width: Width::B8, signed: false });
+                self.emit(Inst::ToB);
+                self.emit(Inst::Const(index as i64));
+                self.emit(Inst::Compare(Cond::Eq));
                 Ok(())
             }
             ExprKind::Call { .. } | ExprKind::MethodCall { .. } | ExprKind::Block(_) | ExprKind::If { .. } | ExprKind::Update { .. } | ExprKind::Str(_) | ExprKind::StructLit { .. } => {
@@ -794,7 +795,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
                 let temp = self.alloc(self.layout(&ty));
                 self.emit_into(expr, temp, &ty)?;
                 if let Some((width, signed)) = self.scalar_width(&ty) {
-                    self.generator.asm.load(Reg::Rax, Mem::new(Reg::Rbp, temp), width, signed);
+                    self.emit(Inst::LoadFrame { offset: temp, width, signed });
                 }
                 Ok(())
             }
@@ -808,7 +809,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
         let ty = self.type_of(expr)?;
         self.emit_address(expr)?;
         if let Some((width, signed)) = self.scalar_width(&ty) {
-            self.generator.asm.load(Reg::Rax, Mem::new(Reg::Rax, 0), width, signed);
+            self.emit(Inst::Load { offset: 0, width, signed });
         }
         Ok(())
     }
@@ -835,11 +836,11 @@ impl<'g, 'a> Lowering<'g, 'a> {
                 _ => return Err(Diagnostic::new(expr.span, format!("unknown associated value `{name}`"))),
             };
             let value: i64 = i64::try_from(&value).unwrap_or_else(|_| value.iter_u64_digits().next().unwrap_or(0) as i64);
-            self.generator.asm.mov_ri(Reg::Rax, value);
+            self.emit(Inst::Const(value));
             return Ok(());
         }
         if matches!(ty, Type::Null) && name == "null" {
-            self.generator.asm.mov_ri(Reg::Rax, 0);
+            self.emit(Inst::Const(0));
             return Ok(());
         }
         if let Type::Named(id, _) | Type::Machine(id) = &ty {
@@ -856,12 +857,12 @@ impl<'g, 'a> Lowering<'g, 'a> {
     fn emit_binary(&mut self, op: BinaryOp, left: &Expr, right: &Expr) -> Result<()> {
         match op {
             BinaryOp::And | BinaryOp::Or => {
-                let end = self.generator.asm.label();
                 self.emit_scalar(left)?;
-                self.generator.asm.test_rr(Reg::Rax, Reg::Rax);
-                self.generator.asm.jcc(if op == BinaryOp::And { Cond::Eq } else { Cond::Ne }, end);
+                self.open();
                 self.emit_scalar(right)?;
-                self.generator.asm.bind(end);
+                let rest = self.close();
+                let (then, otherwise) = if op == BinaryOp::And { (rest, Vec::new()) } else { (Vec::new(), rest) };
+                self.emit(Inst::If { then, otherwise });
                 return Ok(());
             }
             BinaryOp::Implies | BinaryOp::Iff => return Err(Diagnostic::new(left.span, "logical connectives have no runtime value")),
@@ -872,39 +873,24 @@ impl<'g, 'a> Lowering<'g, 'a> {
         let operand_type = if matches!(left_type, Type::Integer) { right_type } else { left_type };
         let signed = self.is_signed(&operand_type);
         self.emit_scalar(left)?;
-        self.generator.asm.push(Reg::Rax);
+        self.emit(Inst::Push);
         self.emit_scalar(right)?;
-        let asm = &mut self.generator.asm;
-        asm.mov_rr(Reg::Rcx, Reg::Rax);
-        asm.pop(Reg::Rax);
-        match op {
-            BinaryOp::Add => asm.add_rr(Reg::Rax, Reg::Rcx),
-            BinaryOp::Sub => asm.sub_rr(Reg::Rax, Reg::Rcx),
-            BinaryOp::Mul => asm.imul_rr(Reg::Rax, Reg::Rcx),
-            BinaryOp::Div => asm.div_r(Reg::Rcx, signed),
-            BinaryOp::Rem => {
-                asm.div_r(Reg::Rcx, signed);
-                asm.mov_rr(Reg::Rax, Reg::Rdx);
-            }
-            BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge => {
-                asm.cmp_rr(Reg::Rax, Reg::Rcx);
-                let cond = match (op, signed) {
-                    (BinaryOp::Eq, _) => Cond::Eq,
-                    (BinaryOp::Ne, _) => Cond::Ne,
-                    (BinaryOp::Lt, true) => Cond::Lt,
-                    (BinaryOp::Le, true) => Cond::Le,
-                    (BinaryOp::Gt, true) => Cond::Gt,
-                    (BinaryOp::Ge, true) => Cond::Ge,
-                    (BinaryOp::Lt, false) => Cond::Below,
-                    (BinaryOp::Le, false) => Cond::BelowEq,
-                    (BinaryOp::Gt, false) => Cond::Above,
-                    (BinaryOp::Ge, false) => Cond::AboveEq,
-                    _ => unreachable!("comparison operator"),
-                };
-                asm.setcc(cond, Reg::Rax);
-            }
+        self.emit(Inst::Pop);
+        let inst = match op {
+            BinaryOp::Add => Inst::Binary(Op::Add),
+            BinaryOp::Sub => Inst::Binary(Op::Sub),
+            BinaryOp::Mul => Inst::Binary(Op::Mul),
+            BinaryOp::Div => Inst::Binary(if signed { Op::DivSigned } else { Op::DivUnsigned }),
+            BinaryOp::Rem => Inst::Binary(if signed { Op::RemSigned } else { Op::RemUnsigned }),
+            BinaryOp::Eq => Inst::Compare(Cond::Eq),
+            BinaryOp::Ne => Inst::Compare(Cond::Ne),
+            BinaryOp::Lt => Inst::Compare(if signed { Cond::Lt } else { Cond::Below }),
+            BinaryOp::Le => Inst::Compare(if signed { Cond::Le } else { Cond::BelowEq }),
+            BinaryOp::Gt => Inst::Compare(if signed { Cond::Gt } else { Cond::Above }),
+            BinaryOp::Ge => Inst::Compare(if signed { Cond::Ge } else { Cond::AboveEq }),
             BinaryOp::And | BinaryOp::Or | BinaryOp::Implies | BinaryOp::Iff => unreachable!(),
-        }
+        };
+        self.emit(inst);
         Ok(())
     }
 
@@ -935,41 +921,37 @@ impl<'g, 'a> Lowering<'g, 'a> {
                 }
                 let (offset, _) = layout::field_offset(&self.generator.types, &aggregate, &name.name).ok_or_else(|| Diagnostic::new(name.span, format!("no field `{}` on `{}`", name.name, self.program().type_name(&aggregate))))?;
                 if offset != 0 {
-                    self.generator.asm.add_ri(Reg::Rax, offset as i32);
+                    self.emit(Inst::AddConst(offset as i64));
                 }
                 Ok(())
             }
             ExprKind::Index(base, index) => {
                 let base_type = self.type_of(base)?;
                 let (aggregate, through_pointer) = self.deref_type(&base_type);
+                if through_pointer {
+                    self.emit_scalar(base)?;
+                } else {
+                    self.emit_address(base)?;
+                }
                 let element = match &aggregate {
-                    other => {
-                        if through_pointer {
-                            self.emit_scalar(base)?;
-                        } else {
-                            self.emit_address(base)?;
-                        }
-                        match other {
-                            Type::ArrayHead { element, .. } => (**element).clone(),
-                            _ => return Err(Diagnostic::new(expr.span, format!("`{}` cannot be indexed", self.program().type_name(other)))),
-                        }
-                    }
+                    Type::ArrayHead { element, .. } => (**element).clone(),
+                    other => return Err(Diagnostic::new(expr.span, format!("`{}` cannot be indexed", self.program().type_name(other)))),
                 };
                 let size = self.layout(&element).size as i64;
-                self.generator.asm.push(Reg::Rax);
+                self.emit(Inst::Push);
                 self.emit_scalar(index)?;
-                let asm = &mut self.generator.asm;
-                asm.mov_ri(Reg::Rcx, size);
-                asm.imul_rr(Reg::Rax, Reg::Rcx);
-                asm.pop(Reg::Rcx);
-                asm.add_rr(Reg::Rax, Reg::Rcx);
+                self.emit(Inst::ToB);
+                self.emit(Inst::Const(size));
+                self.emit(Inst::Binary(Op::Mul));
+                self.emit(Inst::Pop);
+                self.emit(Inst::Binary(Op::Add));
                 Ok(())
             }
             ExprKind::Unary(UnaryOp::Deref, inner) => self.emit_scalar(inner),
             ExprKind::Cast(inner, target) => {
                 self.emit_address(inner)?;
                 if let Some((_, payload_offset)) = self.variant_cast(inner, target)? {
-                    self.generator.asm.add_ri(Reg::Rax, payload_offset as i32);
+                    self.emit(Inst::AddConst(payload_offset as i64));
                 }
                 Ok(())
             }
@@ -977,7 +959,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
                 let ty = self.type_of(expr)?;
                 let temp = self.alloc(self.layout(&ty));
                 self.emit_into(expr, temp, &ty)?;
-                self.generator.asm.lea(Reg::Rax, Mem::new(Reg::Rbp, temp));
+                self.emit(Inst::Frame(temp));
                 Ok(())
             }
         }
@@ -1076,12 +1058,12 @@ impl<'g, 'a> Lowering<'g, 'a> {
                 self.infer_struct(&ty, fields)?
             }
             ExprKind::Block(block) | ExprKind::Update { body: block, .. } => match &block.tail {
-                Some(tail) => self.block_type(block, tail)?,
+                Some(tail) => self.type_of(tail)?,
                 None if block.stmts.iter().any(|s| matches!(s.kind, StmtKind::Return(_))) => Type::Never,
                 None => Type::Unit,
             },
             ExprKind::If { then, otherwise, .. } => match (&then.tail, otherwise) {
-                (Some(tail), _) => self.block_type(then, tail)?,
+                (Some(tail), _) => self.type_of(tail)?,
                 (None, Some(otherwise)) => self.type_of(otherwise)?,
                 (None, None) => Type::Unit,
             },
@@ -1089,10 +1071,6 @@ impl<'g, 'a> Lowering<'g, 'a> {
                 return Err(Diagnostic::new(expr.span, "ideal expressions have no runtime type"));
             }
         })
-    }
-
-    fn block_type(&self, _block: &ast::Block, tail: &Expr) -> Result<Type> {
-        self.type_of(tail)
     }
 
     fn associated_type(&self, ty: &Type, name: &str, span: Span) -> Result<Type> {
@@ -1122,7 +1100,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
                 };
                 ret.substitute_params(bindings)
             }
-            Callee::Variant(ty, variant) => self.infer_variant(&ty, &variant, args, None)?,
+            Callee::Variant(ty, variant) => self.infer_variant(ty, variant, args, None)?,
             Callee::Alias(ty) => ty.clone(),
             Callee::Builtin(Builtin::Panic) => Type::Never,
             Callee::Builtin(Builtin::SizeOf) => self.machine_named("usize"),
@@ -1246,8 +1224,8 @@ impl<'g, 'a> Lowering<'g, 'a> {
                 let dest = dest.ok_or_else(|| Diagnostic::new(span, "variant construction needs a destination"))?;
                 let variant_type = self.infer_variant(&variant_type, &variant, args, Some(ty))?;
                 let (index, payload) = layout::variant_index(&self.generator.types, &variant_type, &variant).expect("variant exists");
-                self.generator.asm.mov_ri(Reg::Rax, index as i64);
-                self.generator.asm.store(Mem::new(Reg::Rbp, dest), Reg::Rax, Width::B8);
+                self.emit(Inst::Const(index as i64));
+                self.emit(Inst::StoreFrame { offset: dest, width: Width::B8 });
                 if let (Some(payload), Some(arg)) = (payload, args.first()) {
                     self.emit_into(arg, dest + layout::payload_offset() as i32, &payload)?;
                     self.note_move(arg);
@@ -1283,14 +1261,14 @@ impl<'g, 'a> Lowering<'g, 'a> {
     fn store_to(&mut self, dest: Option<i32>, ty: &Type) {
         if let Some(dest) = dest {
             let width = Width::of_size(self.layout(ty).size).unwrap_or(Width::B8);
-            self.generator.asm.store(Mem::new(Reg::Rbp, dest), Reg::Rax, width);
+            self.emit(Inst::StoreFrame { offset: dest, width });
         }
     }
 
     fn emit_builtin(&mut self, builtin: Builtin, args: &[Expr], span: Span) -> Result<()> {
         match builtin {
             Builtin::Panic => {
-                self.generator.asm.call(self.generator.runtime.panic);
+                self.emit(Inst::Panic);
                 Ok(())
             }
             Builtin::Drop => {
@@ -1316,25 +1294,14 @@ impl<'g, 'a> Lowering<'g, 'a> {
                 let [a, b] = args else { return Err(Diagnostic::new(span, "`swap_types` takes two arguments")) };
                 let size = self.layout(&self.type_of(a)?).size;
                 let temp = self.alloc(Layout::new(size, 8));
-                self.emit_address(a)?;
-                self.generator.asm.push(Reg::Rax);
                 self.emit_address(b)?;
-                let asm = &mut self.generator.asm;
-                asm.pop(Reg::Rdx);
-                asm.push(Reg::Rax);
-                asm.push(Reg::Rdx);
-                asm.mov_rr(Reg::Rsi, Reg::Rdx);
-                asm.lea(Reg::Rdi, Mem::new(Reg::Rbp, temp));
-                asm.mov_ri(Reg::Rcx, size as i64);
-                asm.rep_movsb();
-                asm.pop(Reg::Rdi);
-                asm.load(Reg::Rsi, Mem::new(Reg::Rsp, 0), Width::B8, false);
-                asm.mov_ri(Reg::Rcx, size as i64);
-                asm.rep_movsb();
-                asm.pop(Reg::Rdi);
-                asm.lea(Reg::Rsi, Mem::new(Reg::Rbp, temp));
-                asm.mov_ri(Reg::Rcx, size as i64);
-                asm.rep_movsb();
+                self.emit(Inst::Push);
+                self.emit_address(a)?;
+                self.emit(Inst::CopyToFrame { offset: temp, size });
+                self.emit(Inst::Pop);
+                self.emit(Inst::Copy(size));
+                self.emit(Inst::Swap);
+                self.emit(Inst::CopyFromFrame { offset: temp, size });
                 Ok(())
             }
             Builtin::SizeOf => {
@@ -1346,11 +1313,11 @@ impl<'g, 'a> Lowering<'g, 'a> {
                     _ => return Err(Diagnostic::new(span, "`size_of` needs a type")),
                 };
                 let size = self.layout(&ty).size;
-                self.generator.asm.mov_ri(Reg::Rax, size as i64);
+                self.emit(Inst::Const(size as i64));
                 Ok(())
             }
             Builtin::ShareCount => {
-                self.generator.asm.mov_ri(Reg::Rax, 0);
+                self.emit(Inst::Const(0));
                 Ok(())
             }
             other => Err(Diagnostic::new(span, format!("`{other:?}` cannot be called at runtime"))),
@@ -1370,7 +1337,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
         if let Some(receiver) = receiver {
             let temp = self.alloc(layout::POINTER);
             self.receiver_address(receiver, self_type.as_ref().expect("method self type"))?;
-            self.generator.asm.store(Mem::new(Reg::Rbp, temp), Reg::Rax, Width::B8);
+            self.emit(Inst::StoreFrame { offset: temp, width: Width::B8 });
             staged.push((temp, 8));
             if decl.receiver == ast::Receiver::Value {
                 self.note_move(receiver);
@@ -1382,7 +1349,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
             let temp = self.alloc(Layout::new(size, 8));
             if let Type::Ref(..) = param_type {
                 self.emit_scalar(arg)?;
-                self.generator.asm.store(Mem::new(Reg::Rbp, temp), Reg::Rax, Width::B8);
+                self.emit(Inst::StoreFrame { offset: temp, width: Width::B8 });
             } else {
                 self.emit_into(arg, temp, &param_type)?;
                 self.note_move(arg);
@@ -1394,20 +1361,17 @@ impl<'g, 'a> Lowering<'g, 'a> {
             Some(dest) => dest,
             None => self.alloc(self.layout(ty)),
         };
-        let label = self.generator.instance(Instance { id, bindings, self_type });
-        let asm = &mut self.generator.asm;
-        asm.sub_ri(Reg::Rsp, total as i32);
+        let callee = self.generator.instance(Instance { id, bindings, self_type });
+        self.emit(Inst::Reserve(total as i32));
         let mut offset = 0;
         for (temp, size) in &staged {
-            asm.lea(Reg::Rdi, Mem::new(Reg::Rsp, offset));
-            asm.lea(Reg::Rsi, Mem::new(Reg::Rbp, *temp));
-            asm.mov_ri(Reg::Rcx, *size as i64);
-            asm.rep_movsb();
+            self.emit(Inst::Frame(*temp));
+            self.emit(Inst::CopyToOutgoing { offset, size: *size });
             offset += *size as i32;
         }
-        asm.lea(Reg::Rdi, Mem::new(Reg::Rbp, result));
-        asm.call(label);
-        asm.add_ri(Reg::Rsp, total as i32);
+        self.emit(Inst::Frame(result));
+        self.emit(Inst::Call(callee));
+        self.emit(Inst::Release(total as i32));
         Ok(())
     }
 
@@ -1417,7 +1381,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
         while !self.generator.types.same(&ty.erase_places(), &self_type.erase_places()) {
             match self.deref_type(&ty) {
                 (inner, true) => {
-                    self.generator.asm.load(Reg::Rax, Mem::new(Reg::Rax, 0), Width::B8, false);
+                    self.emit(Inst::Load { offset: 0, width: Width::B8, signed: false });
                     ty = inner;
                 }
                 _ => break,
