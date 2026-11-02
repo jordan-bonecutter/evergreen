@@ -146,6 +146,7 @@ struct Emitter {
     code: Code,
     depth: u32,
     labels: u32,
+    loops: Vec<u32>,
 }
 
 pub fn emit(generator: &Generator, main: FnRef, result: ResultKind) -> Result<Vec<u8>> {
@@ -159,7 +160,7 @@ pub fn emit(generator: &Generator, main: FnRef, result: ResultKind) -> Result<Ve
     let stack_bottom = align_up(cursor, 16);
     let stack_top = stack_bottom + STACK_SIZE;
     let arena_base = align_up(stack_top, PAGE);
-    let mut emitter = Emitter { data_addresses, arena_base, stack_bottom, code: Code::default(), depth: 0, labels: 0 };
+    let mut emitter = Emitter { data_addresses, arena_base, stack_bottom, code: Code::default(), depth: 0, labels: 0, loops: Vec::new() };
     let function_count = generator.functions.len() as u32;
     let mut bodies: Vec<Vec<u8>> = Vec::new();
     for function in &generator.functions {
@@ -558,18 +559,29 @@ impl Emitter {
                 self.code.op(0x40);
                 self.code.op(0x03);
                 self.code.op(0x40);
+                let base = self.labels;
                 self.labels += 2;
                 let depth = self.depth;
                 self.body(condition)?;
                 self.code.local_get(A);
                 self.code.op(0x50);
                 self.code.br_if(1);
+                self.loops.push(base);
                 self.body(body)?;
+                self.loops.pop();
                 self.depth = depth;
                 self.code.br(0);
                 self.labels -= 2;
                 self.code.op(0x0B);
                 self.code.op(0x0B);
+            }
+            Inst::Break => {
+                let base = *self.loops.last().expect("loop");
+                self.code.br(self.labels - base - 1);
+            }
+            Inst::Continue => {
+                let base = *self.loops.last().expect("loop");
+                self.code.br(self.labels - base - 2);
             }
             Inst::Return => {
                 let labels = self.labels;

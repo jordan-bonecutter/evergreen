@@ -98,6 +98,8 @@ pub enum Inst {
     Panic,
     If { then: Vec<Inst>, otherwise: Vec<Inst> },
     Loop { condition: Vec<Inst>, body: Vec<Inst> },
+    Break,
+    Continue,
     Return,
 }
 

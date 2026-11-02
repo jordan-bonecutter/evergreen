@@ -1,6 +1,6 @@
 use crate::check::eval::Operand;
 use crate::check::state::{Content, Link, PlaneId};
-use crate::check::{Ctx, FactKey, Local, Maintained};
+use crate::check::{Ctx, FactKey, Local, LoopContext, Maintained};
 use crate::diagnostics::{Diagnostic, Result};
 use crate::logic::term::{Prop, TermRef, store};
 use crate::model::types::*;
@@ -149,6 +149,25 @@ impl Ctx<'_> {
                     None => Operand::Unit,
                 };
                 self.finish(value, stmt.span)?;
+                Ok(Flow::Diverged)
+            }
+            StmtKind::Break | StmtKind::Continue => {
+                if self.loops.is_empty() {
+                    return Err(Diagnostic::new(stmt.span, "`break` and `continue` only make sense inside a loop"));
+                }
+                self.check_maintained_all(stmt.span)?;
+                let depth = self.loops.last().expect("loop").scope_depth;
+                for index in (depth..self.scopes.len()).rev() {
+                    let scope = self.scopes[index].clone();
+                    for (name, local) in scope {
+                        if let Local::Plane(plane) = local {
+                            self.release(plane, &name, stmt.span)?;
+                        }
+                    }
+                }
+                if matches!(stmt.kind, StmtKind::Break) {
+                    self.loops.last_mut().expect("loop").broke = true;
+                }
                 Ok(Flow::Diverged)
             }
             StmtKind::Assign { target, value } => {
@@ -550,14 +569,18 @@ impl Ctx<'_> {
         let saved_maintained = self.maintained.clone();
         let cond = self.eval_prop(condition)?;
         self.state.assume(cond.clone());
+        self.loops.push(LoopContext { scope_depth: self.scopes.len(), broke: false });
         let (_, flow) = self.block_with_flow(body)?;
+        let broke = self.loops.pop().expect("loop").broke;
         if flow == Flow::Next {
             self.check_maintained_all(span)?;
         }
         self.state = before;
         self.maintained = saved_maintained;
-        let cond = self.eval_prop(condition)?;
-        self.state.assume(cond.not());
+        if !broke {
+            let cond = self.eval_prop(condition)?;
+            self.state.assume(cond.not());
+        }
         Ok(Flow::Next)
     }
 
@@ -658,7 +681,7 @@ fn collect_modified(block: &ast::Block, out: &mut Vec<Expr>) {
             StmtKind::While { body, .. } => collect_modified(body, out),
             StmtKind::Expr { expr, .. } => collect_modified_expr(expr, out),
             StmtKind::Return(Some(expr)) => collect_modified_expr(expr, out),
-            StmtKind::Return(None) | StmtKind::Fact(_) | StmtKind::Prop { .. } => {}
+            StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue | StmtKind::Fact(_) | StmtKind::Prop { .. } => {}
         }
     }
     if let Some(tail) = &block.tail {

@@ -49,6 +49,12 @@ impl Parser {
             let value = if self.at(&Token::Semi) { None } else { Some(self.expr()?) };
             self.expect(&Token::Semi, "`;`")?;
             StmtKind::Return(value)
+        } else if self.eat_keyword("break") {
+            self.expect(&Token::Semi, "`;`")?;
+            StmtKind::Break
+        } else if self.eat_keyword("continue") {
+            self.expect(&Token::Semi, "`;`")?;
+            StmtKind::Continue
         } else if self.at_keyword("if") {
             let expr = self.if_expr()?;
             let terminated = self.eat(&Token::Semi);

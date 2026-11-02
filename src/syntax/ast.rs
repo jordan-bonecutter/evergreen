@@ -230,6 +230,8 @@ pub enum StmtKind {
     Prop { name: Ident, proposition: Expr },
     While { condition: Expr, body: Block },
     Return(Option<Expr>),
+    Break,
+    Continue,
     Assign { target: Expr, value: Expr },
     Expr { expr: Expr, terminated: bool },
 }

@@ -12,6 +12,7 @@ struct Emitter {
     data: Vec<Label>,
     panic: Label,
     epilogue: Label,
+    loops: Vec<(Label, Label)>,
 }
 
 pub fn emit(generator: &Generator, main: super::ir::FnRef) -> Result<Vec<u8>> {
@@ -21,7 +22,7 @@ pub fn emit(generator: &Generator, main: super::ir::FnRef) -> Result<Vec<u8>> {
     let panic = asm.label();
     let message = asm.label();
     let epilogue = asm.label();
-    let mut emitter = Emitter { asm, functions, data, panic, epilogue };
+    let mut emitter = Emitter { asm, functions, data, panic, epilogue, loops: Vec::new() };
     let entry = emitter.asm.position();
     emitter.asm.sub_ri(Reg::Rsp, 16);
     emitter.asm.mov_rr(Reg::Rdi, Reg::Rsp);
@@ -199,10 +200,14 @@ impl Emitter {
                 self.body(condition)?;
                 self.asm.test_rr(Reg::Rax, Reg::Rax);
                 self.asm.jcc(Cond::Eq, end);
+                self.loops.push((top, end));
                 self.body(body)?;
+                self.loops.pop();
                 self.asm.jmp(top);
                 self.asm.bind(end);
             }
+            Inst::Break => asm.jmp(self.loops.last().expect("loop").1),
+            Inst::Continue => asm.jmp(self.loops.last().expect("loop").0),
             Inst::Return => asm.jmp(self.epilogue),
         }
         Ok(())

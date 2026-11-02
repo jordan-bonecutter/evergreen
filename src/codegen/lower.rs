@@ -33,6 +33,7 @@ struct Lowering<'g, 'a> {
     ret: Type,
     blocks: Vec<Vec<Inst>>,
     inferred: std::cell::RefCell<Vec<(String, Type)>>,
+    loop_scopes: Vec<usize>,
 }
 
 enum Callee {
@@ -52,7 +53,7 @@ pub fn lower_function(generator: &mut Generator, instance: &Instance) -> Result<
         None => (Vec::new(), decl.module),
     };
     let generics = outer.iter().chain(decl.generics.iter()).map(|g| GenericInScope { name: g.name.clone(), id: g.id, kind: g.kind.clone() }).collect();
-    let mut lowering = Lowering { generator, module, generics, bindings: instance.bindings.clone(), self_type: instance.self_type.clone(), scopes: vec![Vec::new()], frame: -16, ret: Type::Unit, blocks: vec![Vec::new()], inferred: std::cell::RefCell::new(Vec::new()) };
+    let mut lowering = Lowering { generator, module, generics, bindings: instance.bindings.clone(), self_type: instance.self_type.clone(), scopes: vec![Vec::new()], frame: -16, ret: Type::Unit, blocks: vec![Vec::new()], inferred: std::cell::RefCell::new(Vec::new()), loop_scopes: Vec::new() };
     lowering.ret = lowering.subst(&decl.ret);
     lowering.function(instance.id)?;
     let body = lowering.blocks.pop().expect("function body");
@@ -330,10 +331,20 @@ impl<'g, 'a> Lowering<'g, 'a> {
                 self.emit_scalar(condition)?;
                 let condition = self.close();
                 self.open();
+                self.loop_scopes.push(self.scopes.len());
                 self.block(body, None, None)?;
+                self.loop_scopes.pop();
                 let body = self.close();
                 self.emit(Inst::Loop { condition, body });
                 Ok(false)
+            }
+            StmtKind::Break | StmtKind::Continue => {
+                let depth = *self.loop_scopes.last().ok_or_else(|| Diagnostic::new(stmt.span, "`break` and `continue` only make sense inside a loop"))?;
+                for scope in (depth..self.scopes.len()).rev() {
+                    self.drop_scope(scope);
+                }
+                self.emit(if matches!(stmt.kind, StmtKind::Break) { Inst::Break } else { Inst::Continue });
+                Ok(true)
             }
             StmtKind::Return(value) => {
                 let ret = self.ret.clone();

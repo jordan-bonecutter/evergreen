@@ -703,6 +703,15 @@ type x: usize = 10;
 fact x == 9 by {trustme};
 ```
 
+## Loops and bits
+
+`while` loops carry the `fact`s stated before them as invariants. `break`
+leaves the loop keeping only those facts; `continue` restarts it, and both must
+re-establish the facts first. `&`, `|`, `^`, `<<` and `>>` are the usual
+bitwise operators on machine integers; a shift by a constant is exact
+multiplication or division in proofs, other bit operations are opaque to the
+prover beyond their machine range.
+
 ## Standard library
 
 `std` is written in Evergreen and verified like any program. `std::alloc`

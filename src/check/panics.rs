@@ -59,7 +59,7 @@ fn walk_block(block: &Block, f: &mut impl FnMut(&Expr)) {
                 walk_expr(target, f);
                 walk_expr(value, f);
             }
-            StmtKind::Return(None) | StmtKind::Fact(_) | StmtKind::Prop { .. } => {}
+            StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue | StmtKind::Fact(_) | StmtKind::Prop { .. } => {}
         }
     }
     if let Some(tail) = &block.tail {

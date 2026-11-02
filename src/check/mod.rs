@@ -78,6 +78,12 @@ pub enum FactKey {
 }
 
 #[derive(Clone)]
+pub struct LoopContext {
+    pub scope_depth: usize,
+    pub broke: bool,
+}
+
+#[derive(Clone)]
 pub struct Maintained {
     pub name: Option<String>,
     pub proposition: ast::Expr,
@@ -105,6 +111,7 @@ pub struct Ctx<'a> {
     pub ret: Type,
     pub ensures: Vec<ast::Expr>,
     pub allowed_panic: Prop,
+    pub loops: Vec<LoopContext>,
     pub panic_mode: bool,
     pub tracking_post: bool,
     pub post_roots: Vec<PlaneId>,
@@ -168,6 +175,7 @@ impl<'a> Checker<'a> {
             ret: decl.ret.clone(),
             ensures: decl.ensures.clone(),
             allowed_panic: Prop::True,
+            loops: Vec::new(),
             panic_mode: false,
             tracking_post: false,
             post_roots: Vec::new(),
