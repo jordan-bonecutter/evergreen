@@ -54,6 +54,8 @@ fn bad_examples_are_rejected_for_the_right_reason() {
         ("examples/bad/fungible.evg", "tagged Fungible but has more than one value"),
         ("examples/bad/leak.evg", "must be consumed before it goes out of scope"),
         ("examples/bad/bounds.evg", "the index is within bounds"),
+        ("examples/bad/move_out_of_reference.evg", "behind a reference and cannot be moved out"),
+        ("examples/bad/unrestored.evg", "moved out and not restored before returning"),
         ("examples/bad/panics.evg", "may panic here, but this function's `ensures` does not allow a panic"),
         ("examples/bad/transmute.evg", "expected `usize`, found `NonZero`"),
     ];

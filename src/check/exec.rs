@@ -66,7 +66,31 @@ impl Ctx<'_> {
         Ok(())
     }
 
+    fn restored(&self, span: Span) -> Result<()> {
+        let decl = self.program().fn_decl(self.function);
+        let mut roots = Vec::new();
+        if decl.receiver == ast::Receiver::Mutable {
+            roots.extend(self.self_plane);
+        }
+        for param in &decl.params {
+            if let (Type::Ref(ast::RefKind::Mutable, _), Some(Local::Plane(plane))) = (&param.ty, self.lookup(&param.name)) {
+                roots.extend(self.state.target(plane));
+            }
+        }
+        for root in roots {
+            for plane in self.state.subtree(root) {
+                let moved = matches!(self.state.plane(plane).content, Content::Moved);
+                let may_be_shape = self.state.plane(plane).declared.members().iter().any(|m| m.is_shape());
+                if moved && !may_be_shape {
+                    return Err(Diagnostic::new(span, format!("`{}` was moved out and not restored before returning", self.state.plane(plane).name)));
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn finish(&mut self, value: Operand, span: Span) -> Result<()> {
+        self.restored(span)?;
         let ret = self.ret.clone();
         let result = self.bind_value("result", value, &ret, span)?;
         self.result = Some(result);
@@ -111,7 +135,7 @@ impl Ctx<'_> {
         match value {
             Operand::Place(plane) if self.is_local_root(plane) => {
                 let ty = self.state.plane(plane).ty.clone();
-                if self.types().copiable(&ty) {
+                if self.is_copiable(&ty) {
                     return Ok(Operand::Place(plane));
                 }
                 let moved = self.copy_plane(plane, "tail", None, None);
@@ -273,8 +297,8 @@ impl Ctx<'_> {
                 let copy = self.copy_plane(source, name, None, None);
                 self.resolve_subtree(copy, owner);
                 self.state.plane_mut(copy).writable = true;
-                if !self.types().copiable(&source_type) {
-                    self.consume(source);
+                if !self.is_copiable(&source_type) {
+                    self.consume(source, span)?;
                 } else {
                     self.note_copy(source);
                 }
@@ -334,7 +358,31 @@ impl Ctx<'_> {
         Err(Diagnostic::new(span, format!("expected `{}`, found `{}`", self.program().type_name(target), self.program().type_name(value))))
     }
 
-    pub fn consume(&mut self, plane: PlaneId) {
+    pub fn is_copiable(&self, ty: &Type) -> bool {
+        self.types().copiable(ty) || matches!(ty, Type::Param(_)) && self.types().tag_named("Fungible").is_some_and(|tag| self.type_has_tag(ty, tag))
+    }
+
+    pub fn owned(&self, plane: PlaneId) -> bool {
+        let mut current = plane;
+        loop {
+            match self.state.plane(current).parent.clone() {
+                None => return true,
+                Some((parent, Link::Deref)) => {
+                    let through = self.state.plane(parent).ty.members().into_iter().any(|m| matches!(m, Type::Unique(..) | Type::Ref(ast::RefKind::Mutable, _)));
+                    if !through {
+                        return false;
+                    }
+                    current = parent;
+                }
+                Some((parent, _)) => current = parent,
+            }
+        }
+    }
+
+    pub fn consume(&mut self, plane: PlaneId, span: Span) -> Result<()> {
+        if !self.owned(plane) {
+            return Err(Diagnostic::new(span, format!("`{}` is behind a reference and cannot be moved out", self.state.plane(plane).name)));
+        }
         if let Some((parent, Link::Element(index))) = self.state.plane(plane).parent.clone() {
             let ty = match self.state.plane(plane).ty.clone() {
                 Type::Union(members) => members.into_iter().find(|m| !m.is_shape()).unwrap_or(Type::Unit),
@@ -346,6 +394,7 @@ impl Ctx<'_> {
             }
         }
         self.mark_moved(plane);
+        Ok(())
     }
 
     pub fn note_copy(&mut self, plane: PlaneId) {
@@ -379,10 +428,10 @@ impl Ctx<'_> {
                 let source = *source;
                 let ty = self.state.plane(source).ty.clone();
                 let content = self.state.plane(source).content.clone();
-                if self.types().copiable(&ty) {
+                if self.is_copiable(&ty) {
                     self.note_copy(source);
                 } else {
-                    self.consume(source);
+                    self.consume(source, span)?;
                 }
                 (ty, content)
             }

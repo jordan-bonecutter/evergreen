@@ -108,7 +108,7 @@ impl Ctx<'_> {
                         }
                         self.state.plane_mut(payload).parent = None;
                         self.state.plane_mut(payload).writable = true;
-                        self.consume(plane);
+                        self.consume(plane, expr.span)?;
                     }
                     return Ok(Operand::Place(payload));
                 }

@@ -372,7 +372,7 @@ impl Ctx<'_> {
                 if !self.types().droppable(&ty) {
                     return Err(Diagnostic::new(span, format!("values of type `{}` cannot be dropped implicitly", self.program().type_name(&ty))));
                 }
-                self.consume(plane);
+                self.consume(plane, span)?;
                 if let Some((parent, Link::Element(_))) = self.state.plane(plane).parent.clone() {
                     self.after_write(parent, span)?;
                 }
