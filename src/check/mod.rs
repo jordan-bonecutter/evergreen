@@ -93,6 +93,8 @@ pub struct Ctx<'a> {
     pub reads: Option<Vec<PlaneId>>,
     pub ret: Type,
     pub ensures: Vec<ast::Expr>,
+    pub allowed_panic: Prop,
+    pub expected: Option<Type>,
     pub entry: Option<State>,
 }
 
@@ -150,6 +152,8 @@ impl<'a> Checker<'a> {
             reads: None,
             ret: decl.ret.clone(),
             ensures: decl.ensures.clone(),
+            allowed_panic: Prop::True,
+            expected: None,
             entry: None,
         };
         ctx.check_body(id)

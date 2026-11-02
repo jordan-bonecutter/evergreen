@@ -307,6 +307,58 @@ impl Ctx<'_> {
         self.state = merged;
     }
 
+    pub fn merge_planes(&mut self, condition: &Prop, a: PlaneId, b: PlaneId, name: &str, parent: Option<(PlaneId, Link)>) -> PlaneId {
+        let pa = self.state.plane(a).clone();
+        let pb = self.state.plane(b).clone();
+        let id = self.state.add_plane(name, pa.ty.clone(), Content::Moved, parent);
+        let content = match (&pa.content, &pb.content) {
+            (Content::Struct(fa), Content::Struct(fb)) => Content::Struct(
+                fa.iter()
+                    .map(|(field, ca)| {
+                        let cb = fb.iter().find(|(f, _)| f == field).map_or(*ca, |(_, c)| *c);
+                        (field.clone(), self.merge_planes(condition, *ca, cb, &format!("{name}.{field}"), Some((id, Link::Field(field.clone())))))
+                    })
+                    .collect(),
+            ),
+            (Content::Scalar(x), Content::Scalar(y)) => Content::Scalar(self.choose(condition, x, y, name)),
+            (Content::Pointer { address: x, target }, Content::Pointer { address: y, .. }) => Content::Pointer { address: self.choose(condition, x, y, name), target: *target },
+            (Content::Array { values: va, types: ta }, Content::Array { values: vb, types: tb }) => {
+                Content::Array { values: self.choose(condition, va, vb, name), types: self.choose(condition, ta, tb, &format!("typeof({name}[])")) }
+            }
+            (x, _) => x.clone(),
+        };
+        let plane = self.state.plane_mut(id);
+        plane.content = content;
+        plane.declared = pa.declared.clone();
+        plane.facts = pa.facts.clone();
+        plane.type_term = pa.type_term.clone();
+        if pa.ty != pb.ty || pa.type_term != pb.type_term {
+            let mut members = pa.ty.members();
+            for member in pb.ty.members() {
+                if !members.contains(&member) {
+                    members.push(member);
+                }
+            }
+            let tag_a = pa.type_term.clone().unwrap_or_else(|| self.state.tag(&pa.ty));
+            let tag_b = pb.type_term.clone().unwrap_or_else(|| self.state.tag(&pb.ty));
+            let term = self.choose(condition, &tag_a, &tag_b, &format!("typeof({name})"));
+            let plane = self.state.plane_mut(id);
+            plane.ty = if members.len() == 1 { members.pop().unwrap() } else { Type::Union(members) };
+            plane.type_term = Some(term);
+        }
+        id
+    }
+
+    fn choose(&mut self, condition: &Prop, x: &TermRef, y: &TermRef, name: &str) -> TermRef {
+        if x == y {
+            return x.clone();
+        }
+        let v = self.state.fresh(name);
+        self.state.assume(condition.clone().implies(Prop::eq(v.clone(), x.clone())));
+        self.state.assume(condition.clone().not().implies(Prop::eq(v.clone(), y.clone())));
+        v
+    }
+
     pub fn resolve_places(&mut self, ty: &Type, self_plane: Option<PlaneId>) -> Type {
         let resolve = |ctx: &mut Self, place: &Place| -> Place {
             let root = match &place.root {

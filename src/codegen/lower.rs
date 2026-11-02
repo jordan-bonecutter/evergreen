@@ -637,6 +637,26 @@ impl<'g, 'a> Lowering<'g, 'a> {
         asm.rep_movsb();
     }
 
+    fn infer_variant(&self, ty: &Type, variant: &str, args: &[Expr], expected: Option<&Type>) -> Result<Type> {
+        let placeholders = self.generator.types.placeholders_of(ty);
+        if placeholders.is_empty() {
+            return Ok(ty.clone());
+        }
+        let mut bindings = Vec::new();
+        if let (Some((_, Some(payload))), Some(arg)) = (layout::variant_index(&self.generator.types, ty, variant), args.first()) {
+            let actual = match self.type_of(arg)? {
+                Type::Integer => self.machine_named("usize"),
+                other => other,
+            };
+            self.generator.types.unify_infer(&payload, &actual, &mut bindings, &placeholders);
+        }
+        if let Some(expected) = expected {
+            let inferred = ty.clone().substitute_params(&bindings);
+            self.generator.types.unify_infer(&inferred, expected, &mut bindings, &placeholders);
+        }
+        Ok(ty.substitute_params(&bindings))
+    }
+
     fn infer_struct(&self, ty: &Type, fields: &[(ast::Ident, Expr)]) -> Result<Type> {
         let Some(pattern_fields) = self.generator.types.struct_fields(ty) else { return Ok(ty.clone()) };
         let mut bindings = Vec::new();
@@ -1046,7 +1066,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
         Err(Diagnostic::new(span, format!("`{}` has no runtime value `{name}`", self.program().type_name(ty))))
     }
 
-    fn callee_return_type(&self, callee: &Callee, _args: &[Expr]) -> Result<Type> {
+    fn callee_return_type(&self, callee: &Callee, args: &[Expr]) -> Result<Type> {
         Ok(match callee {
             Callee::Function { id, bindings, self_type, .. } => {
                 let decl = self.program().fn_decl(*id);
@@ -1056,7 +1076,8 @@ impl<'g, 'a> Lowering<'g, 'a> {
                 };
                 ret.substitute_params(bindings)
             }
-            Callee::Variant(ty, _) | Callee::Alias(ty) => ty.clone(),
+            Callee::Variant(ty, variant) => self.infer_variant(&ty, &variant, args, None)?,
+            Callee::Alias(ty) => ty.clone(),
             Callee::Builtin(Builtin::Panic) => Type::Never,
             Callee::Builtin(Builtin::SizeOf) => self.machine_named("usize"),
             Callee::Builtin(Builtin::ShareCount) | Callee::IntegerFrom => Type::Integer,
@@ -1177,6 +1198,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
         match callee {
             Callee::Variant(variant_type, variant) => {
                 let dest = dest.ok_or_else(|| Diagnostic::new(span, "variant construction needs a destination"))?;
+                let variant_type = self.infer_variant(&variant_type, &variant, args, Some(ty))?;
                 let (index, payload) = layout::variant_index(&self.generator.types, &variant_type, &variant).expect("variant exists");
                 self.generator.asm.mov_ri(Reg::Rax, index as i64);
                 self.generator.asm.store(Mem::new(Reg::Rbp, dest), Reg::Rax, Width::B8);

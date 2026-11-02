@@ -40,7 +40,11 @@ impl Ctx<'_> {
             let prop = self.eval_prop(requires)?;
             self.state.assume(prop);
         }
+        if let Some(clause) = &decl.panics {
+            self.allowed_panic = self.eval_prop(clause)?;
+        }
         self.entry = Some(self.state.clone());
+        self.expected = Some(decl.ret.clone());
         let (value, flow) = self.block_with_flow(body)?;
         if flow == Flow::Next {
             self.finish(value, body.tail.as_ref().map_or(body.span, |t| t.span))?;
@@ -70,16 +74,19 @@ impl Ctx<'_> {
 
     pub fn block_with_flow(&mut self, block: &ast::Block) -> Result<(Operand, Flow)> {
         self.push_scope();
+        let expected = self.expected.take();
         for stmt in &block.stmts {
             if self.stmt(stmt)? == Flow::Diverged {
                 self.scopes.pop();
                 return Ok((Operand::Never, Flow::Diverged));
             }
         }
+        self.expected = expected;
         let value = match &block.tail {
             Some(tail) => self.eval(tail)?,
             None => Operand::Unit,
         };
+        self.expected = None;
         let value = self.detach(value, block.span)?;
         self.pop_scope(block.span)?;
         let flow = if matches!(value, Operand::Never) { Flow::Diverged } else { Flow::Next };
@@ -118,7 +125,7 @@ impl Ctx<'_> {
             StmtKind::While { condition, body } => self.while_loop(condition, body, stmt.span),
             StmtKind::Return(value) => {
                 let value = match value {
-                    Some(value) => self.eval(value)?,
+                    Some(value) => self.eval_expecting(value, Some(self.ret.clone()))?,
                     None => Operand::Unit,
                 };
                 self.finish(value, stmt.span)?;
@@ -159,13 +166,13 @@ impl Ctx<'_> {
             self.bind(&name.name, Local::Ideal(term, ty));
             return Ok(Flow::Next);
         }
-        let value = self.eval(init)?;
+        let declared = match (pattern, ty) {
+            (Pattern::Binding(_), Some(ty)) => Some(self.lower_type(ty)?),
+            _ => None,
+        };
+        let value = self.eval_expecting(init, declared.clone())?;
         match pattern {
             Pattern::Binding(name) => {
-                let declared = match ty {
-                    Some(ty) => Some(self.lower_type(ty)?),
-                    None => None,
-                };
                 let ty = match (&declared, &value) {
                     (Some(declared), _) => declared.clone(),
                     (None, Operand::Place(plane)) => self.state.plane(*plane).ty.clone(),
@@ -434,7 +441,9 @@ impl Ctx<'_> {
     }
 
     pub fn if_expr(&mut self, condition: &Expr, then: &ast::Block, otherwise: Option<&Expr>, span: Span) -> Result<Operand> {
+        let expected = self.expected.take();
         let condition = self.eval_prop(condition)?;
+        self.expected = expected.clone();
         let base_hyps = self.state.hyps.len();
         let before = self.state.clone();
         let saved_maintained = self.maintained.clone();
@@ -443,6 +452,7 @@ impl Ctx<'_> {
         let then_state = std::mem::replace(&mut self.state, before);
         self.maintained = saved_maintained.clone();
         self.state.assume(condition.clone().not());
+        self.expected = expected;
         let (else_value, else_flow) = match otherwise {
             Some(otherwise) => {
                 let value = self.eval(otherwise)?;
@@ -475,6 +485,14 @@ impl Ctx<'_> {
         match (&then_value, &else_value) {
             (Operand::Unit, Operand::Unit) => Ok(Operand::Unit),
             (Operand::Place(a), Operand::Place(b)) if a == b => Ok(then_value),
+            (Operand::Place(a), Operand::Place(b)) if !matches!(self.state.plane(*a).content, Content::Scalar(_)) && !matches!(self.state.plane(*b).content, Content::Scalar(_)) => {
+                let ty_a = self.state.plane(*a).ty.clone();
+                let ty_b = self.state.plane(*b).ty.clone();
+                if !self.types().same(&ty_a, &ty_b) {
+                    return Err(Diagnostic::new(span, format!("branches have different types `{}` and `{}`", self.program().type_name(&ty_a), self.program().type_name(&ty_b))));
+                }
+                Ok(Operand::Place(self.merge_planes(&condition, *a, *b, "branch", None)))
+            }
             _ => {
                 let (ta, ty_a) = self.read(then_value.clone(), span)?;
                 let (tb, ty_b) = self.read(else_value.clone(), span)?;

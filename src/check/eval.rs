@@ -33,7 +33,26 @@ pub struct Callee {
 }
 
 impl Ctx<'_> {
+    pub fn eval_expecting(&mut self, expr: &Expr, expected: Option<Type>) -> Result<Operand> {
+        self.expected = expected;
+        let result = self.eval(expr);
+        self.expected = None;
+        result
+    }
+
     pub fn eval(&mut self, expr: &Expr) -> Result<Operand> {
+        let expected = self.expected.take();
+        match &expr.kind {
+            ExprKind::Call { callee, args } => {
+                let callee = self.eval(callee)?;
+                self.expected = expected;
+                let result = self.call_operand(callee, args, expr.span);
+                self.expected = None;
+                return result;
+            }
+            ExprKind::Block(_) | ExprKind::If { .. } | ExprKind::Update { .. } | ExprKind::StructLit { .. } => self.expected = expected,
+            _ => {}
+        }
         match &expr.kind {
             ExprKind::Integer(value) => Ok(Operand::Value(int(value.clone()), Type::Integer)),
             ExprKind::Bool(value) => Ok(Operand::Value(Rc::new(if *value { Term::True } else { Term::False }), self.bool_type())),
@@ -58,10 +77,7 @@ impl Ctx<'_> {
                 let array = self.array_of(base, expr.span)?;
                 Ok(Operand::Place(self.element_plane(array, index, expr.span)?))
             }
-            ExprKind::Call { callee, args } => {
-                let callee = self.eval(callee)?;
-                self.call_operand(callee, args, expr.span)
-            }
+            ExprKind::Call { .. } => unreachable!(),
             ExprKind::MethodCall { receiver, method, generics, args } => {
                 let receiver = self.eval(receiver)?;
                 self.method_call(receiver, method, generics, args, expr.span)
@@ -73,7 +89,7 @@ impl Ctx<'_> {
                 if let Some(variant) = self.variant_name(&inner, ty) {
                     let Operand::Place(plane) = inner else { unreachable!() };
                     let payload = self.variant_payload(plane, &variant, expr.span)?;
-                    if !self.in_old {
+                    if !self.in_old && !self.in_proposition {
                         self.state.plane_mut(payload).parent = None;
                         self.state.plane_mut(payload).writable = true;
                         self.mark_moved(plane);
@@ -116,7 +132,8 @@ impl Ctx<'_> {
             ExprKind::Type(ty) => Ok(Operand::Type(self.lower_type(ty)?)),
             ExprKind::StructLit { ty, fields } => {
                 let ty = self.lower_type_inferring(ty)?;
-                self.struct_literal(ty, fields, expr.span)
+                let expected = self.expected.take();
+                self.struct_literal(ty, fields, expected, expr.span)
             }
             ExprKind::Block(block) => self.block(block),
             ExprKind::If { condition, then, otherwise } => self.if_expr(condition, then, otherwise.as_deref(), expr.span),

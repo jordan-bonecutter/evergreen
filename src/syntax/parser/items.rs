@@ -199,11 +199,14 @@ impl Parser {
         let ret = if self.eat(&Token::Arrow) { Some(self.type_expr()?) } else { None };
         let mut requires = Vec::new();
         let mut ensures = Vec::new();
+        let mut panics = None;
         loop {
             if self.eat_keyword("where") {
                 requires.push(self.with_struct_literals(false, |parser| parser.expr())?);
             } else if self.eat_keyword("ensures") {
                 ensures.push(self.with_struct_literals(false, |parser| parser.expr())?);
+            } else if self.eat_keyword("panics") {
+                panics = Some(self.with_struct_literals(false, |parser| parser.expr())?);
             } else {
                 break;
             }
@@ -218,7 +221,7 @@ impl Parser {
         } else {
             FnBody::Block(self.block()?)
         };
-        Ok(FnDecl { name, generics, receiver, params, ret, requires, ensures, body })
+        Ok(FnDecl { name, generics, receiver, params, ret, requires, ensures, panics, body })
     }
 
     fn receiver(&mut self) -> Result<Receiver> {

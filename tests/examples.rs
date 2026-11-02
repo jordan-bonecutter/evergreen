@@ -13,7 +13,7 @@ fn run(path: &str) -> (i32, String, String) {
 
 #[test]
 fn good_examples_verify() {
-    for example in ["examples/hello.evg", "examples/contracts.evg", "examples/vec.evg", "examples/rc.evg", "examples/churn.evg"] {
+    for example in ["examples/hello.evg", "examples/contracts.evg", "examples/vec.evg", "examples/rc.evg", "examples/churn.evg", "examples/nopanic.evg"] {
         let (ok, stderr) = check(example);
         assert!(ok, "{example} should verify:\n{stderr}");
     }
@@ -21,7 +21,7 @@ fn good_examples_verify() {
 
 #[test]
 fn examples_run_natively() {
-    let expectations = [("examples/hello.evg", 0, "Hello, Evergreen\n"), ("examples/contracts.evg", 0, ""), ("examples/vec.evg", 5, ""), ("examples/rc.evg", 7, ""), ("examples/churn.evg", 0, "")];
+    let expectations = [("examples/hello.evg", 0, "Hello, Evergreen\n"), ("examples/contracts.evg", 0, ""), ("examples/vec.evg", 5, ""), ("examples/rc.evg", 7, ""), ("examples/churn.evg", 0, ""), ("examples/nopanic.evg", 4, "")];
     for (example, exit_code, stdout) in expectations {
         let (code, out, err) = run(example);
         assert_eq!(code, exit_code, "{example} exit code; stderr:\n{err}");
@@ -38,6 +38,7 @@ fn bad_examples_are_rejected_for_the_right_reason() {
         ("examples/bad/use_after_move.evg", "moved out of"),
         ("examples/bad/fungible.evg", "tagged Fungible but has more than one value"),
         ("examples/bad/leak.evg", "must be consumed before it goes out of scope"),
+        ("examples/bad/panics.evg", "may panic only when this function's `panics` clause allows it"),
         ("examples/bad/transmute.evg", "expected `usize`, found `NonZero`"),
     ];
     for (example, expected) in expectations {

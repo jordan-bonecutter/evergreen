@@ -2,7 +2,7 @@ use crate::check::eval::{Callee, Operand};
 use crate::check::state::{Content, Link, PlaneId};
 use crate::check::{Ctx, Local};
 use crate::diagnostics::{Diagnostic, Result};
-use crate::logic::term::{int, store};
+use crate::logic::term::{int, store, Prop};
 use crate::model::decls::*;
 use crate::model::resolve::scope::GenericInScope;
 use crate::model::types::*;
@@ -20,10 +20,11 @@ pub const BUILTIN_UNINIT: FnId = FnId(u32::MAX - 101);
 
 impl Ctx<'_> {
     pub fn call_operand(&mut self, callee: Operand, args: &[Expr], span: Span) -> Result<Operand> {
+        let expected = self.expected.take();
         match callee {
             Operand::Fn(callee) if callee.id.0 > u32::MAX - 1000 => self.builtin_call(callee, args, span),
             Operand::Fn(callee) => self.call(callee, args, span),
-            Operand::Variant(ty, variant) => self.construct_variant(ty, &variant, args, span),
+            Operand::Variant(ty, variant) => self.construct_variant(ty, &variant, args, expected, span),
             Operand::Type(ty) => self.construct_alias(ty, args, span),
             _ => Err(Diagnostic::new(span, "this expression is not callable")),
         }
@@ -200,6 +201,11 @@ impl Ctx<'_> {
                 let prop = self.eval_prop(clause)?;
                 self.prove(&prop, span, &format!("precondition of `{}`", decl.name)).map_err(|d| d.note_at(clause.span, "required here"))?;
             }
+            let callee_panics = match &decl.panics {
+                Some(clause) => self.eval_prop(clause)?,
+                None => Prop::True,
+            };
+            self.prove_panic_allowed(callee_panics, &decl.name, span)?;
             let snapshot = self.state.clone();
             for plane in &writable {
                 self.state.havoc(*plane);
@@ -330,9 +336,19 @@ pub struct SavedContext {
 }
 
 impl Ctx<'_> {
+    fn prove_panic_allowed(&self, callee_panics: Prop, callee: &str, span: Span) -> Result<()> {
+        if self.allowed_panic == Prop::True {
+            return Ok(());
+        }
+        self.prove(&callee_panics.implies(self.allowed_panic.clone()), span, &format!("`{callee}` may panic only when this function's `panics` clause allows it"))
+    }
+
     fn builtin_call(&mut self, callee: Callee, args: &[Expr], span: Span) -> Result<Operand> {
         match callee.id {
-            BUILTIN_PANIC => Ok(Operand::Never),
+            BUILTIN_PANIC => {
+                self.prove_panic_allowed(Prop::True, "panic", span)?;
+                Ok(Operand::Never)
+            }
             BUILTIN_DROP => {
                 let [arg] = args else { return Err(Diagnostic::new(span, "`drop` takes one argument")) };
                 let Operand::Place(plane) = self.eval(arg)? else { return Err(Diagnostic::new(span, "`drop` needs a place")) };
@@ -439,9 +455,38 @@ impl Ctx<'_> {
         self.after_write(plane, span)
     }
 
-    fn construct_variant(&mut self, ty: Type, variant: &str, args: &[Expr], span: Span) -> Result<Operand> {
-        let variants = self.types().variants(&ty).ok_or_else(|| Diagnostic::new(span, "not a pattern type"))?;
-        let (index, payload) = variants.iter().enumerate().find(|(_, (v, _))| v == variant).map(|(k, (_, p))| (k, p.clone())).expect("variant exists");
+    fn infer_from_expected(&self, ty: Type, bindings: &mut Vec<(ParamId, GenericArg)>, placeholders: &[ParamId], expected: Option<Type>) -> Type {
+        if let Some(expected) = expected {
+            let inferred = ty.clone().substitute_params(bindings);
+            self.types().unify_infer(&inferred, &expected, bindings, placeholders);
+        }
+        ty.substitute_params(bindings)
+    }
+
+    fn construct_variant(&mut self, ty: Type, variant: &str, args: &[Expr], expected: Option<Type>, span: Span) -> Result<Operand> {
+        let placeholders = self.types().placeholders_of(&ty);
+        let generic_variants = self.types().variants(&ty).ok_or_else(|| Diagnostic::new(span, "not a pattern type"))?;
+        let (index, generic_payload) = generic_variants.iter().enumerate().find(|(_, (v, _))| v == variant).map(|(k, (_, p))| (k, p.clone())).ok_or_else(|| Diagnostic::new(span, format!("`{}` has no variant `{variant}`", self.program().type_name(&ty))))?;
+        let mut bindings = Vec::new();
+        let mut operand = match (args, &generic_payload) {
+            ([arg], Some(payload_type)) => {
+                let operand = self.eval(arg)?;
+                let actual = self.operand_type(&operand);
+                self.types().unify_infer(payload_type, &actual, &mut bindings, &placeholders);
+                Some(operand)
+            }
+            ([], None) => None,
+            _ => return Err(Diagnostic::new(span, format!("variant `{variant}` takes {} arguments", generic_payload.is_some() as usize))),
+        };
+        let ty = self.infer_from_expected(ty, &mut bindings, &placeholders, expected);
+        if let Type::Named(id, args) = &ty {
+            let own: Vec<ParamId> = self.program().type_decl(*id).generics.iter().map(|g| g.id).collect();
+            if args.iter().any(|a| matches!(a, GenericArg::Type(Type::Param(p)) if own.contains(p))) {
+                return Err(Diagnostic::new(span, format!("cannot infer the generic arguments of `{}`", self.program().type_name(&ty))));
+            }
+        }
+        let variants = self.types().variants(&ty).expect("pattern");
+        let payload = variants[index].1.clone();
         let plane = self.state.add_plane(&format!("{}::{variant}", self.program().type_name(&ty)), ty.clone(), Content::Struct(Vec::new()), None);
         let tag = self.state.add_plane(&format!("{}.tag", self.state.plane(plane).name), Type::Integer, Content::Scalar(int(index as i64)), Some((plane, Link::Field("tag".to_owned()))));
         let mut children = vec![("tag".to_owned(), tag)];
@@ -449,11 +494,7 @@ impl Ctx<'_> {
             let payload_type = payload_type.clone().unwrap_or(Type::Unit);
             let union = Type::Union(vec![payload_type.clone(), payload_type.clone().shape()]);
             let child = if k == index {
-                let operand = match (args, &payload) {
-                    ([arg], Some(_)) => self.eval(arg)?,
-                    ([], None) => Operand::Unit,
-                    _ => return Err(Diagnostic::new(span, format!("variant `{variant}` takes {} arguments", payload.is_some() as usize))),
-                };
+                let operand = operand.take().unwrap_or(Operand::Unit);
                 let child = self.bind_value(&format!("{}.{name}", self.state.plane(plane).name), operand, &payload_type, span)?;
                 self.state.plane_mut(child).declared = union;
                 child
@@ -480,7 +521,7 @@ impl Ctx<'_> {
         Ok(Operand::Place(plane))
     }
 
-    pub fn struct_literal(&mut self, ty: Type, fields: &[(ast::Ident, Expr)], span: Span) -> Result<Operand> {
+    pub fn struct_literal(&mut self, ty: Type, fields: &[(ast::Ident, Expr)], expected: Option<Type>, span: Span) -> Result<Operand> {
         let pattern_fields = self.types().struct_fields(&ty).ok_or_else(|| Diagnostic::new(span, format!("`{}` is not a struct", self.program().type_name(&ty))))?;
         let mut operands = Vec::new();
         let mut bindings = Vec::new();
@@ -492,7 +533,7 @@ impl Ctx<'_> {
             self.types().unify_infer(field_type, &actual, &mut bindings, &placeholders);
             operands.push((operand, init.span));
         }
-        let ty = ty.substitute_params(&bindings);
+        let ty = self.infer_from_expected(ty, &mut bindings, &placeholders, expected);
         if let Type::Named(id, args) = &ty {
             let own: Vec<ParamId> = self.program().type_decl(*id).generics.iter().map(|g| g.id).collect();
             if args.iter().any(|a| matches!(a, GenericArg::Type(Type::Param(p)) if own.contains(p))) {
