@@ -20,7 +20,7 @@ impl Ctx<'_> {
         if let Some(self_type) = self.self_type.clone() {
             if decl.receiver != ast::Receiver::None {
                 let plane = self.materialize("self", &self_type, None);
-                self.state.plane_mut(plane).writable = matches!(decl.receiver, ast::Receiver::Value | ast::Receiver::Mutable);
+                self.set_writable(plane, matches!(decl.receiver, ast::Receiver::Value | ast::Receiver::Mutable));
                 self.self_plane = Some(plane);
             }
         }
@@ -28,7 +28,7 @@ impl Ctx<'_> {
             let plane = self.materialize(&param.name, &param.ty, None);
             if let Type::Ref(kind, _) = &param.ty {
                 let target = self.state.target(plane).expect("reference target");
-                self.state.plane_mut(target).writable = *kind == ast::RefKind::Mutable;
+                self.set_writable(target, *kind == ast::RefKind::Mutable);
             }
             self.bind(&param.name, Local::Plane(plane));
         }
@@ -40,10 +40,24 @@ impl Ctx<'_> {
             let prop = self.eval_prop(requires)?;
             self.state.assume(prop);
         }
-        if let Some(clause) = &decl.panics {
-            self.allowed_panic = self.eval_prop(clause)?;
-        }
         self.entry = Some(self.state.clone());
+        if !decl.ensures.is_empty() {
+            let result = self.materialize("result", &decl.ret, None);
+            let mut post_roots = vec![result];
+            if decl.receiver == ast::Receiver::Mutable {
+                post_roots.extend(self.self_plane);
+            }
+            for param in &decl.params {
+                if let (Type::Ref(ast::RefKind::Mutable, _), Some(Local::Plane(plane))) = (&param.ty, self.lookup(&param.name)) {
+                    post_roots.extend(self.state.target(plane));
+                }
+            }
+            self.old = Some(self.state.clone());
+            self.result = Some(result);
+            self.allowed_panic = self.panic_allowance(&decl.ensures, post_roots)?;
+            self.old = None;
+            self.result = None;
+        }
         self.expected = Some(decl.ret.clone());
         let (value, flow) = self.block_with_flow(body)?;
         if flow == Flow::Next {
@@ -106,6 +120,12 @@ impl Ctx<'_> {
                 Ok(Operand::Place(moved))
             }
             other => Ok(other),
+        }
+    }
+
+    pub fn set_writable(&mut self, plane: PlaneId, writable: bool) {
+        for member in self.state.subtree(plane) {
+            self.state.plane_mut(member).writable = writable;
         }
     }
 
@@ -228,8 +248,7 @@ impl Ctx<'_> {
                 }
                 let copy = self.copy_plane(source, name, None, None);
                 self.state.plane_mut(copy).writable = true;
-                let moves = !self.types().copiable(&source_type) || (matches!(source_type, Type::Shared(..)) && self.state.plane(source).parent.is_none());
-                if moves {
+                if !self.types().copiable(&source_type) {
                     self.consume(source);
                 } else {
                     self.note_copy(source);

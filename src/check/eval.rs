@@ -138,6 +138,7 @@ impl Ctx<'_> {
             ExprKind::Block(block) => self.block(block),
             ExprKind::If { condition, then, otherwise } => self.if_expr(condition, then, otherwise.as_deref(), expr.span),
             ExprKind::Update { facts, with, body } => self.update(facts, with, body, expr.span),
+            ExprKind::Match { .. } => Err(Diagnostic::new(expr.span, "`match` is only supported in propositions for now")),
         }
     }
 
@@ -410,6 +411,15 @@ impl Ctx<'_> {
         match &expr.kind {
             ExprKind::Bool(true) => Ok(Prop::True),
             ExprKind::Bool(false) => Ok(Prop::False),
+            ExprKind::Path(path) if path.segments.len() == 1 && path.segments[0].name.name == "panic" && self.lookup("panic").is_none() => {
+                if self.result.is_none() {
+                    return Err(Diagnostic::new(expr.span, "`panic` as an outcome is only meaningful in `ensures`"));
+                }
+                Ok(if self.panic_mode { Prop::True } else { Prop::False })
+            }
+            ExprKind::Match { scrutinee, arms } => self.match_prop(scrutinee, arms, expr.span),
+            ExprKind::Binary(BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge, ..) | ExprKind::Is(..) if self.panic_mode => self.panic_mode_atom(expr),
+            ExprKind::Path(path) if path.segments.len() == 1 && self.panic_mode && !matches!(self.lookup(&path.segments[0].name.name), Some(Local::Prop(_))) => self.panic_mode_atom(expr),
             ExprKind::Binary(BinaryOp::And, a, b) => Ok(Prop::and([self.eval_prop(a)?, self.eval_prop(b)?])),
             ExprKind::Binary(BinaryOp::Or, a, b) => Ok(Prop::or([self.eval_prop(a)?, self.eval_prop(b)?])),
             ExprKind::Binary(BinaryOp::Implies, a, b) => Ok(self.eval_prop(a)?.implies(self.eval_prop(b)?)),
@@ -474,6 +484,84 @@ impl Ctx<'_> {
             Some(tail) => self.eval_prop(tail),
             None => Ok(Prop::True),
         }
+    }
+
+    fn panic_mode_atom(&mut self, expr: &Expr) -> Result<Prop> {
+        let saved = std::mem::replace(&mut self.touched_post, false);
+        self.panic_mode = false;
+        let prop = self.eval_prop_inner(expr);
+        self.panic_mode = true;
+        let touched = std::mem::replace(&mut self.touched_post, saved);
+        Ok(if touched { Prop::False } else { prop? })
+    }
+
+    fn match_prop(&mut self, scrutinee: &Expr, arms: &[ast::MatchArm], span: Span) -> Result<Prop> {
+        let (inner, old) = match &scrutinee.kind {
+            ExprKind::Old(inner) => (&**inner, true),
+            _ => (scrutinee, false),
+        };
+        if old && self.old.is_none() {
+            return Err(Diagnostic::new(scrutinee.span, "`old` is only meaningful in postconditions and update blocks"));
+        }
+        let previous = self.in_old;
+        self.in_old = previous || old;
+        let saved_touched = std::mem::replace(&mut self.touched_post, false);
+        let plane = match self.eval(inner)? {
+            Operand::Place(plane) | Operand::Ref(_, plane) => plane,
+            _ => return Err(Diagnostic::new(inner.span, "`match` needs a place")),
+        };
+        let plane = self.auto_deref(plane, span)?;
+        let ty = self.view().plane(plane).ty.clone();
+        let variants = self.types().variants(&ty).ok_or_else(|| Diagnostic::new(inner.span, format!("`{}` is not a pattern type", self.program().type_name(&ty))))?;
+        let tag = self.view().field(plane, "tag").expect("pattern tag");
+        self.record_read(tag);
+        let tag_value = self.view().value(tag);
+        let mut conditions = Vec::new();
+        let mut bindings = Vec::new();
+        let mut covered = vec![false; variants.len()];
+        let mut wildcard = false;
+        for arm in arms {
+            match &arm.variant {
+                None => {
+                    wildcard = true;
+                    conditions.push(Prop::True);
+                    bindings.push(None);
+                }
+                Some(name) => {
+                    let index = variants.iter().position(|(v, _)| *v == name.name).ok_or_else(|| Diagnostic::new(name.span, format!("`{}` has no variant `{}`", self.program().type_name(&ty), name.name)))?;
+                    covered[index] = true;
+                    conditions.push(Prop::eq(tag_value.clone(), int(index as i64)));
+                    bindings.push(arm.binding.as_ref().map(|binding| {
+                        let payload = self.view().field(plane, &name.name).expect("payload");
+                        self.record_read(payload);
+                        (binding.name.clone(), self.view().value(payload), variants[index].1.clone().unwrap_or(Type::Unit))
+                    }));
+                }
+            }
+        }
+        self.in_old = previous;
+        let touched = std::mem::replace(&mut self.touched_post, saved_touched);
+        if !wildcard && covered.iter().any(|c| !c) {
+            let missing: Vec<&str> = variants.iter().zip(&covered).filter(|(_, c)| !**c).map(|((v, _), _)| v.as_str()).collect();
+            return Err(Diagnostic::new(span, format!("`match` does not cover {}", missing.join(", "))));
+        }
+        if self.panic_mode && touched {
+            return Ok(Prop::False);
+        }
+        let mut props = Vec::new();
+        let mut seen: Vec<Prop> = Vec::new();
+        for ((arm, condition), binding) in arms.iter().zip(conditions).zip(bindings) {
+            self.push_scope();
+            if let Some((name, term, ty)) = binding {
+                self.bind(&name, Local::Ideal(term, ty));
+            }
+            let body = self.eval_prop(&arm.body)?;
+            self.scopes.pop();
+            let guard = Prop::and([condition.clone(), Prop::or(seen.clone()).not()]);
+            props.push(guard.implies(body));
+            seen.push(condition);
+        }
+        Ok(Prop::and(props))
     }
 
     fn value_prop(&mut self, expr: &Expr) -> Result<Prop> {
@@ -586,7 +674,7 @@ impl Ctx<'_> {
     fn check_comparable(&self, a: &Type, b: &Type, span: Span) -> Result<()> {
         let integral = self.types().is_integral(a) && self.types().is_integral(b);
         let literal = matches!(a, Type::Integer) || matches!(b, Type::Integer);
-        if integral || literal || self.types().same(a, b) || matches!(a, Type::Null) || matches!(b, Type::Null) || self.types().member_of(a, b) || self.types().member_of(b, a) {
+        if integral || literal || self.types().same(&a.clone().erase_places(), &b.clone().erase_places()) || matches!(a, Type::Null) || matches!(b, Type::Null) || self.types().member_of(a, b) || self.types().member_of(b, a) {
             return Ok(());
         }
         Err(Diagnostic::new(span, format!("cannot compare `{}` with `{}`", self.program().type_name(a), self.program().type_name(b))))

@@ -204,6 +204,7 @@ impl Parser {
                 "false" => { self.advance(); ExprKind::Bool(false) }
                 "self" => { self.advance(); ExprKind::SelfValue }
                 "if" => return self.if_expr(),
+                "match" => return self.match_expr(),
                 "update" => return self.update_expr(),
                 "forall" => return self.forall(),
                 "typeof" => ExprKind::TypeOf(Box::new(self.keyword_call("typeof")?)),
@@ -292,6 +293,32 @@ impl Parser {
             None
         };
         Ok(Expr { span: start.to(self.previous_span()), kind: ExprKind::If { condition: Box::new(condition), then, otherwise } })
+    }
+
+    fn match_expr(&mut self) -> Result<Expr> {
+        let start = self.expect_keyword("match")?;
+        let scrutinee = self.with_struct_literals(false, |parser| parser.expr())?;
+        self.expect(&Token::LBrace, "`{`")?;
+        let mut arms = Vec::new();
+        while !self.eat(&Token::RBrace) {
+            let name = self.ident()?;
+            let variant = (name.name != "_").then_some(name.clone());
+            let binding = if variant.is_some() && self.eat(&Token::LParen) {
+                let binding = self.ident()?;
+                self.expect(&Token::RParen, "`)`")?;
+                (binding.name != "_").then_some(binding)
+            } else {
+                None
+            };
+            self.expect(&Token::Implies, "`=>`")?;
+            let body = self.expr()?;
+            arms.push(MatchArm { variant, binding, body, span: name.span.to(self.previous_span()) });
+            if !self.eat(&Token::Comma) {
+                self.expect(&Token::RBrace, "`}`")?;
+                break;
+            }
+        }
+        Ok(Expr { span: start.to(self.previous_span()), kind: ExprKind::Match { scrutinee: Box::new(scrutinee), arms } })
     }
 
     fn forall(&mut self) -> Result<Expr> {

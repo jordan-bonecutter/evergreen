@@ -79,7 +79,6 @@ pub struct FnDecl {
     pub ret: Type,
     pub requires: Vec<ast::Expr>,
     pub ensures: Vec<ast::Expr>,
-    pub panics: Option<ast::Expr>,
     pub body: ast::FnBody,
     pub public: bool,
     pub span: Span,

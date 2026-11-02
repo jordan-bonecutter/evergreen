@@ -2,6 +2,7 @@ mod calls;
 mod eval;
 mod exec;
 mod facts;
+mod panics;
 mod planes;
 mod prove;
 mod state;
@@ -25,10 +26,11 @@ pub struct Checker<'a> {
     pub program: &'a Program,
     pub types: Types<'a>,
     pub symbols: Rc<RefCell<Symbols>>,
+    pub may_panic: Vec<bool>,
 }
 
 pub fn check_program(program: &Program) -> Vec<Diagnostic> {
-    let checker = Checker { program, types: Types { program }, symbols: Rc::new(RefCell::new(Symbols::default())) };
+    let checker = Checker { program, types: Types { program }, symbols: Rc::new(RefCell::new(Symbols::default())), may_panic: panics::may_panic(program) };
     let mut diagnostics = Vec::new();
     for (k, decl) in program.types.iter().enumerate() {
         if let Err(diagnostic) = checker.check_type_decl(TypeId(k as u32), decl) {
@@ -94,6 +96,10 @@ pub struct Ctx<'a> {
     pub ret: Type,
     pub ensures: Vec<ast::Expr>,
     pub allowed_panic: Prop,
+    pub panic_mode: bool,
+    pub tracking_post: bool,
+    pub post_roots: Vec<PlaneId>,
+    pub touched_post: bool,
     pub expected: Option<Type>,
     pub entry: Option<State>,
 }
@@ -153,6 +159,10 @@ impl<'a> Checker<'a> {
             ret: decl.ret.clone(),
             ensures: decl.ensures.clone(),
             allowed_panic: Prop::True,
+            panic_mode: false,
+            tracking_post: false,
+            post_roots: Vec::new(),
+            touched_post: false,
             expected: None,
             entry: None,
         };
@@ -251,6 +261,23 @@ impl<'a> Ctx<'a> {
         if let Some(reads) = &mut self.reads {
             reads.push(plane);
         }
+        if self.tracking_post && !self.in_old && (self.post_roots.contains(&plane) || self.state.ancestors(plane).iter().any(|a| self.post_roots.contains(a))) {
+            self.touched_post = true;
+        }
+    }
+
+    pub fn panic_allowance(&mut self, ensures: &[ast::Expr], post_roots: Vec<PlaneId>) -> Result<Prop> {
+        if ensures.is_empty() {
+            return Ok(Prop::True);
+        }
+        self.panic_mode = true;
+        self.tracking_post = true;
+        self.post_roots = post_roots;
+        let outcome = ensures.iter().map(|clause| self.eval_prop(clause)).collect::<Result<Vec<_>>>();
+        self.panic_mode = false;
+        self.tracking_post = false;
+        self.post_roots.clear();
+        Ok(Prop::and(outcome?))
     }
 
     pub fn prove(&self, goal: &Prop, span: Span, what: &str) -> Result<()> {

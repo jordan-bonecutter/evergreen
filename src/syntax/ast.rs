@@ -187,7 +187,6 @@ pub struct FnDecl {
     pub ret: Option<TypeExpr>,
     pub requires: Vec<Expr>,
     pub ensures: Vec<Expr>,
-    pub panics: Option<Expr>,
     pub body: FnBody,
 }
 
@@ -286,6 +285,15 @@ pub enum ExprKind {
     Block(Block),
     If { condition: Box<Expr>, then: Block, otherwise: Option<Box<Expr>> },
     Update { facts: Vec<Expr>, with: Vec<Expr>, body: Block },
+    Match { scrutinee: Box<Expr>, arms: Vec<MatchArm> },
+}
+
+#[derive(Debug, Clone)]
+pub struct MatchArm {
+    pub variant: Option<Ident>,
+    pub binding: Option<Ident>,
+    pub body: Expr,
+    pub span: Span,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -38,7 +38,7 @@ fn bad_examples_are_rejected_for_the_right_reason() {
         ("examples/bad/use_after_move.evg", "moved out of"),
         ("examples/bad/fungible.evg", "tagged Fungible but has more than one value"),
         ("examples/bad/leak.evg", "must be consumed before it goes out of scope"),
-        ("examples/bad/panics.evg", "may panic only when this function's `panics` clause allows it"),
+        ("examples/bad/panics.evg", "may panic here, but this function's `ensures` does not allow a panic"),
         ("examples/bad/transmute.evg", "expected `usize`, found `NonZero`"),
     ];
     for (example, expected) in expectations {

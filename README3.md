@@ -290,11 +290,16 @@ impl<A, T> Rc<A, T> {
         }
     }
 
-    method clone() -> Self {
+    mut method& clone() -> Self
+        ensures if old(self.payload.count) == usize::MAX { panic } else { result.payload == self.payload }
+    {
         update Self::count_is_accurate with {
             self.payload.count == old(self.payload.count) + 1;
             share_count(self.payload) == old(share_count(self.payload)) + 1;
         } by {
+            if self.payload.count == usize::MAX {
+                panic();
+            }
             self.payload.count = self.payload.count + 1;
             Self{
                 alloc: self.alloc.clone(),
@@ -683,6 +688,36 @@ type x: usize = 10;
 fact x == 9 by {trustme};
 ```
 
+## Outcomes and panics
+
+An `ensures` clause is a predicate over how the function ends. `panic` names
+the panicking outcome; on a panic every atom about the post state (`result`,
+a `&mut` target, `self` of a `mut method&`) is false. A function without
+`ensures` promises nothing, so it may panic. To prove a program never panics
+give `main` an `ensures`, because then every callee must be shown not to panic
+in the state it is called from.
+
+```evg
+impl<T, E> Result<T, E> {
+    pub method or_panic() -> T
+        ensures match old(self) {
+            Ok(x) => result == x,
+            Err(_) => panic,
+        }
+    {
+        if self is Ok { self as Ok } else { panic() }
+    }
+}
+
+pub mut method& push(t: T)
+    ensures (self.data[old(self.len)] == t && self.len == old(self.len) + 1) || panic
+```
+
+`match` in a proposition takes a pattern value, binds payloads, and must be
+exhaustive. Calls into functions without `ensures` use a whole-program
+syntactic approximation: such a function may panic if its body can reach
+`panic()`.
+
 ## Undefined behavior
 
 - Overflow/Underflow
@@ -725,7 +760,7 @@ fn max(a: &usize, b: &usize) -> &usize ensures plane(*result) == plane(*a) <=> *
 ## Built in pointer types:
 
 - unique<T, ideal alloc: Allocator>: noncopiable pointer type
-- shared<T, ideal alloc: Allocator>: copiable pointer type. compiler knows how many pointers there are
+- shared<T, ideal alloc: Allocator>: copiable pointer type. every copy raises `share_count`, every copy that dies lowers it; the pointer can be turned back into a `unique` once `share_count == 1` is proven
 - array_head<T, ideal cap: usize, ideal Allocator>
 
 ## Stuffs

@@ -698,6 +698,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
     fn emit_scalar(&mut self, expr: &Expr) -> Result<()> {
         let asm = &mut self.generator.asm;
         match &expr.kind {
+            ExprKind::Match { .. } => Err(Diagnostic::new(expr.span, "`match` is only supported in propositions for now")),
             ExprKind::Integer(value) => {
                 let value: i64 = value.try_into().map_err(|_| Diagnostic::new(expr.span, "integer literal does not fit in 64 bits"))?;
                 asm.mov_ri(Reg::Rax, value);
@@ -972,6 +973,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
 
     fn type_of(&self, expr: &Expr) -> Result<Type> {
         Ok(match &expr.kind {
+            ExprKind::Match { .. } => return Err(Diagnostic::new(expr.span, "`match` is only supported in propositions for now")),
             ExprKind::Integer(_) => Type::Integer,
             ExprKind::Bool(_) | ExprKind::Is(..) => self.bool_type(),
             ExprKind::Str(_) => Type::Str,

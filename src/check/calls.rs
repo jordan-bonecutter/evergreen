@@ -201,11 +201,6 @@ impl Ctx<'_> {
                 let prop = self.eval_prop(clause)?;
                 self.prove(&prop, span, &format!("precondition of `{}`", decl.name)).map_err(|d| d.note_at(clause.span, "required here"))?;
             }
-            let callee_panics = match &decl.panics {
-                Some(clause) => self.eval_prop(clause)?,
-                None => Prop::True,
-            };
-            self.prove_panic_allowed(callee_panics, &decl.name, span)?;
             let snapshot = self.state.clone();
             for plane in &writable {
                 self.state.havoc(*plane);
@@ -220,6 +215,12 @@ impl Ctx<'_> {
             }
             self.result = Some(result);
             self.old = Some(snapshot);
+            let callee_panics = if decl.ensures.is_empty() {
+                if self.checker.may_panic[callee.id.0 as usize] { Prop::True } else { Prop::False }
+            } else {
+                self.panic_allowance(&decl.ensures, writable.iter().copied().chain([result]).collect())?
+            };
+            self.prove_panic_allowed(callee_panics, &decl.name, span)?;
             for clause in &decl.ensures {
                 let prop = self.eval_prop(clause)?;
                 self.state.assume(prop);
@@ -340,7 +341,7 @@ impl Ctx<'_> {
         if self.allowed_panic == Prop::True {
             return Ok(());
         }
-        self.prove(&callee_panics.implies(self.allowed_panic.clone()), span, &format!("`{callee}` may panic only when this function's `panics` clause allows it"))
+        self.prove(&callee_panics.implies(self.allowed_panic.clone()), span, &format!("`{callee}` may panic here, but this function's `ensures` does not allow a panic"))
     }
 
     fn builtin_call(&mut self, callee: Callee, args: &[Expr], span: Span) -> Result<Operand> {
@@ -351,6 +352,8 @@ impl Ctx<'_> {
             }
             BUILTIN_DROP => {
                 let [arg] = args else { return Err(Diagnostic::new(span, "`drop` takes one argument")) };
+                let drops_may_panic = self.program().fns.iter().zip(&self.checker.may_panic).any(|(decl, may)| *may && decl.name == "drop");
+                self.prove_panic_allowed(if drops_may_panic { Prop::True } else { Prop::False }, "drop", span)?;
                 let Operand::Place(plane) = self.eval(arg)? else { return Err(Diagnostic::new(span, "`drop` needs a place")) };
                 let ty = self.resolve_union(plane, span)?;
                 self.state.set_type(plane, ty.clone());
@@ -486,7 +489,6 @@ impl Ctx<'_> {
             }
         }
         let variants = self.types().variants(&ty).expect("pattern");
-        let payload = variants[index].1.clone();
         let plane = self.state.add_plane(&format!("{}::{variant}", self.program().type_name(&ty)), ty.clone(), Content::Struct(Vec::new()), None);
         let tag = self.state.add_plane(&format!("{}.tag", self.state.plane(plane).name), Type::Integer, Content::Scalar(int(index as i64)), Some((plane, Link::Field("tag".to_owned()))));
         let mut children = vec![("tag".to_owned(), tag)];
