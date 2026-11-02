@@ -1,0 +1,722 @@
+# Requirements
+
+## Machine Types
+
+Machine types are defined in a `target.evg` file a la:
+
+```evg
+type usize = make_type(
+    size: 8,
+    align: 8,
+    represents: repr::Integral {signed: false, bits: 64, encoding: repr::Binary, endian: repr::Little}
+);
+```
+
+In there should be as many native types as that arch supports.
+
+## Basic types
+
+You can define a type like this:
+
+```evg
+type NonZero usize;
+```
+
+Add a constraint:
+
+```evg
+type NonZero usize where self != 0;
+```
+
+Add methods and associated functions like this:
+
+```evg
+impl NonZero {
+    fn new(value: usize) -> Self
+        where value != 0
+        ensures result == value
+    {
+        Self(value)
+    }
+
+    method& as_usize() -> usize {
+        // we'll talk about rules of as later
+        *self as usize
+    }
+
+    method add(other: usize) -> usize {
+        self.as_usize() + other
+    }
+}
+```
+
+Types are by default copiable. The built-in `NonCopiable` type tag can be 
+applied to your own type if you want:
+
+```evg
+type FileDescriptor isize where Self is NonCopiable;
+```
+
+You can also make your own type tags:
+
+```evg
+tag Sensitive;
+
+type Password String where Self is Sensitive;
+```
+
+And tags can be used to selectively implement functions:
+
+```evg
+fn debug<T>(t: T) where !(T is Sensitive) {...}
+```
+
+Types cannot be transmuted. This is the "only rule of evergreen". So the 
+following:
+
+```evg
+type NonZero usize where self != 0;
+
+fn foo(x: usize) {}
+
+fn main() {
+    let x = NonZero(10);
+    foo(x);
+}
+```
+
+is not permitted! However there are rules for changing the type of a value, but
+first we should talk about planes.
+
+## Planes
+
+The Evergreen compiler tracks all live memory in "Planes". Planes are places 
+that values can live. So the stack is a plane. A function's stack within the
+stack is a plane. A struct variable within that function's stack is a plane. A
+field of that struct is a plane. Each plane has a type. A plane's type changes
+under the following events:
+
+- It's moved out of. When a plane of type T is moved out of it now has the type
+shape(T).
+- The builtin swap_type(a, b) function is successfully called. This function is
+safe to call if:
+    * neither a nor b have any active dependent ideal references out to them at
+      the time
+      - we will likely lift this over time but for now it seems reasonable
+    * a and b have identical bitwise representations
+- Before a plane of type T is initialized it has type `shape(T)`.
+- After a value is dropped
+
+These are the only scenarios under which the type of a value changes.
+
+## Raw unions
+
+Oftentimes it is necessary to represent a plane which can be multiple different
+types, and for this we need Raw unions.
+
+```evg
+type Option<T> struct {
+    data: T | shape(T);
+    ok: bool;
+} where self.ok <=> typeof(self.data) == T;
+```
+
+Raw unions are automatically tagged with the `Undroppable` type tag which
+means that they cannot be dropped *unless* every type in the union is tagged 
+with the `NoDrop` tag, meaning this type can safely transition to a `shape(T)`
+without needing a drop method call. As such structs which contain them must
+handle them appropriately:
+
+```
+impl<T> Drop for Option<T> {
+    fn drop(self) {
+        let {data, ok} = self; // here we destructure self, else we risk a recursive drop
+        if ok {
+            drop(data);
+        }
+        // no else is needed because shape(T) is always NoDrop
+    }
+}
+```
+
+## Vector example
+
+```evg
+opaque type Vec<A, T> struct {
+    alloc: A;
+    cap: usize;
+    len: usize;
+    // n is an ideal references which allow us to make dependent types.
+    // they are not stored at runtime but allow us to - at compile time - depend
+    // on other values.
+    // you can define inner types that are accessible by Vec.
+    type Data array_head<
+        element: T | shape(T), 
+        n: ideal self.cap, 
+    >;
+    data: Null | unique(type: Data, allocator: ideal self.alloc);
+} where {
+    fact length_fits: self.len <= self.cap;
+    fact empty_is_null: self.cap == 0 <=> typeof(self.data) == Null;
+    fact initialized_up_to_length: forall(i: integer) where i < self.cap {
+        typeof(self.data[i]) == T <=> i < self.len
+    };
+}
+
+impl<A=Global, T> Vec<A, T> {
+    const CAP_INIT: usize = 2;
+    const CAP_GROW: usize = 2;
+
+    fn new() -> Self {
+        Self{
+            alloc: Global::new(),
+            cap: 0,
+            len: 0,
+            data: Null::of<T>()
+        }
+    }
+
+    method& push_without_resize(t: T)
+        where self.len < self.cap
+        ensures 
+            self.data[old(self.len)] = t &&
+            self.len = old(self.len) + 1
+    {
+        // an update block is an inductive proof - telling us how we can go 
+        // from one state to another while keeping all facts valid.
+        // we have a fact which we are to update (initialized_up_to_length),
+        // the dependencies that we're changing (self.len and the type), and
+        // a valid fact about the program before the update block is to run
+        // which may be derived from the fact we're updating. inside the block
+        // you can run any code which doesn't rely on the fact and the 
+        // conditions supplied in the update must be held true.
+        // there may need to be a proof involved in showing that the fact is
+        // still held after the declared dependency updates.
+        update initialized_up_to_length with {
+            typeof(self.data[self.len]) == T;
+            self.len == old(self.len) + 1;
+        } utilizes {
+            typeof(self.data[self.len]) == shape(T)
+        } by {
+            swap_types(self.data[self.len], t);
+            self.len = self.len + 1;
+        }
+    }
+
+    method& resize()
+        where self.len == self.cap
+    {
+        if self.cap == 0 {
+            self.data = self.alloc.make_array::<ideal T>(
+                &self.cap,
+                Self::CAP_INIT
+            );
+        } else {
+            // allocator has some smartness to it.
+            // it handles ideal references. ideal references can only be
+            // used if they are actualized by the exact instance they refernce
+            // which is why we need to pass it in here.
+            self.alloc.try_resize(
+                &self.data,
+                &self.cap,
+                self.cap * Self::CAP_GROW
+            ).or_panic();
+        }
+    }
+
+    // the compiler automatically tracks from which plane a borrow
+    method& get(idx: usize) -> &T 
+        where idx < self.len
+    {
+        &self.data[idx]
+    }
+}
+
+impl<T> Drop for Vec<T> {
+    method drop() {
+        let {alloc, cap, len, data} = self;
+        if cap == 0 {
+            return;
+        }
+        
+        fact initialized_up_to_len: forall(i: integer) where i < cap {
+            typeof(data[i]) == T <=> i < cap
+        };
+
+        while len >= 0 {
+            update initialized_up_to_len with {
+                typeof(data[len]) == shape(T);
+                len = len - 1;
+            } utilizes {
+                typeof(data[len]) == T;
+            } by {
+                drop(data[len]);
+                len = len - 1;
+            }
+        }
+
+        alloc.free(data);
+    }
+}
+```
+
+A similar updating strategy can be used to implement `Rc`:
+
+```evg
+type RcPayload<T> struct {
+    data: T;
+    count: usize;
+}
+
+type Rc<A, T> struct {
+    alloc: A;
+    payload: shared(T, ideal self.alloc);
+} where {
+    fact count_is_accurate: self.payload.count == share_count(self.payload);
+}
+
+impl<A, T> Rc<A, T> {
+    fn new(t: T) -> Self {
+        let alloc = A::new();
+        let payload = alloc.make<ideal RcPayload<T>>();
+        Self {
+            alloc,
+            payload: ideal self.alloc,
+        }
+    }
+
+    method clone() -> Self {
+        update Self::count_is_accurate with {
+            self.payload.count == old(self.payload.count) + 1;
+            share_count(self.payload) == old(share_count(self.payload)) + 1;
+        } by {
+            self.payload.count = self.payload.count + 1;
+            Self{
+                alloc: self.alloc.clone(),
+                payload: self.payload
+            }
+        }
+    }
+}
+
+impl<A, T> Drop for Rc<A, T> {
+    method drop() {
+        let {payload} = self;
+        payload.count = payload.count - 1;
+        if payload.count == 0 {
+            // the conditions for a transmutation are satisfied.
+            drop(payload as unique<RcPayload<T>>);
+        }
+    }
+}
+```
+
+Transmutation by `as` can be performed if two types have:
+- The same shape
+- All preconditions of the type being transmuted into are met
+
+## The power of this paradigm
+
+We can safely represent undefined behavior
+
+```evg
+fn do_thing(x: usize) where x < 10 {...}
+
+fn foo() {
+    let ub = usize::MAX + 1; // undefined! but ok, compiler knows this
+    if ub < 10 {
+        do_thing(ub);
+    }
+}
+```
+
+Even race conditions can be (I believe) safely represented in the language - 
+as long as there is no proof-fact as a result of the data race then it is legal!
+
+## References
+
+References come in 3 flavors:
+
+- Const references `&const T`
+- Mutable references `&mut T`
+- Perfect references `&T`
+
+Consider the following function:
+
+```evg
+fn add_into(a: &mut usize, b: &const usize) {
+    *a = *a + *b;
+}
+```
+
+This function declares that a is mutable, meaning the function code has 
+permission to write into a. Similarly b is declared as const, meaning we don't
+have access to write into it. Evergreen uses these types to modularly prove
+function validity.
+
+Perfect references are useful for utility types:
+
+```evg
+opaque type Option<T> struct {
+    data: T | shape(T);
+    ok: bool;
+} where ok <=> typeof(data) == T;
+
+impl<T> Option<T> {
+    method& get() where self.ok {
+        &self.data
+    }
+}
+```
+
+Perfect references have the same permissions as const references syntactically
+but may be upgraded to mutable references if called from a parent mut reference.
+Another example would be the following function:
+
+```evg
+fn max(a: &usize, b: &usize) -> &usize 
+    where plane(result) == plane(*a) <=> *a > *b
+{
+    if *a > *b {
+        a
+    } else {
+        b
+    }
+}
+```
+
+We may call this function:
+
+```
+let x: usize = 10;
+let y: usize = 11;
+let max_ref = max(&mut x, &mut y); // max_ref is a &mut usize
+*max_ref = *max_ref + 1;
+
+let a: usize = 12;
+let b: usize = 13;
+let max_ref = max(&a, &b); // max_ref is a &const usize.
+```
+In order to upgrade a `&T` into a `&mut T` every potential plane of the 
+resultant value which is passed into the function/method must be `&mut`
+The `&` operator will always give you a `&const T`, a perfect reference can
+only be created as a function/method argument.
+
+## Opaque Types
+Opaque types have fields who are hidden outside the current module. They should
+be used sparingly, it is a code smell. Usually for implementing data structures.
+
+## Modules
+Every directory is a module. Code within a module is accessible to each other.
+Only types, functions, and constants declared with `pub` at the beginning may
+be accessible by other modules.
+
+To use another module you can use:
+
+```evg
+use std::vec::Vec;
+```
+
+`use` statements are scoped.
+
+## Ideal Types
+
+Ideal types describe mathematical values used during checking. Their values
+have no runtime representation: they can appear in propositions, proofs,
+constraints, and ideal computations, but cannot be stored in runtime fields
+or used to decide runtime control flow. Ideal computations are erased from
+the compiled program.
+
+The built-in `integer` type represents mathematical integers, including
+negative numbers, with no fixed bit width and no overflow. It is independent
+of the target architecture. The compiler must represent integer constants
+exactly rather than silently limiting them to a machine integer type.
+
+Use `integer::from(value)` to describe the mathematical value of a machine
+integer:
+
+```evg
+fn increment(n: usize) -> usize
+    where integer::from(n) + 1 <= integer::from(usize::MAX)
+    ensures integer::from(result) == integer::from(n) + 1
+{
+    n + 1
+}
+```
+
+The addition in the precondition is mathematical addition; the addition in
+the body is a machine operation. The precondition establishes that the
+machine operation can represent the mathematical result. Converting the
+result of a machine operation to `integer` does not retroactively prevent
+overflow in that operation.
+
+Ideal values need not be known constants. `integer::from(n)` can remain
+symbolic while checking a function whose argument is only known at runtime.
+An ideal binding captures a mathematical value at that point in the program:
+
+```evg
+ideal let previous = integer::from(n);
+```
+
+Changing `n` later does not change `previous`. This differs from an ideal
+reference to a plane, which expresses a dependency on that place. Evidence
+about the contents of a plane refers to the revision for which it was proven.
+
+An ideal-only type such as `integer` is also distinct from a runtime type
+passed as an ideal generic argument. In `VTable<T: ideal type>`, the type
+witness is ideal, but `T` may be a runtime type and `&T` is a runtime pointer.
+Erasing the witness does not erase the data it describes.
+
+## Traits
+
+A trait is a group of:
+- Functions
+- Methods
+- Associated Types
+- Associated Constants
+
+That a type may implement. For example:
+
+```evg
+trait Add<Rhs = Self> {
+    type Out;
+
+    method add(other: Rhs) -> Out;
+}
+```
+
+## Ideal Generics
+
+Ideal generics are useful for representing data which is tied to a value.
+A contrived example is the `Twice` type which enforces that values of `Twice`
+are twice some ideal value.
+
+```evg
+type Twice<other: ideal usize> usize where self == 2 * (*other);
+
+impl<Other: ideal usize> Twice {
+    fn new(other: Other) -> Self {
+        other * 2
+    }
+}
+
+fn foo() {
+    let x: usize = 10;
+    let y = Twice::new(x);
+
+    x = x + 1; // not allowed!
+}
+```
+
+Here we have defined the ideal generic to hold to a reference, which means that
+when the value at that plane is destroyed, so must the instance of this `Twice`.
+
+A more real-world example might be:
+
+
+```evg
+type ObjectStore<T> struct {
+    inner: HashMap<usize, T>;
+    next: usize;
+}
+
+type ObjectStoreKey<T, Store: ideal ObjectStore<T>> usize where Store.inner.populated(self);
+
+impl<T> ObjectStore<T> {
+    fn put(t: T) -> ObjectStoreKey<T, Store: self> 
+        ensures
+            self.inner.populated(result)
+    {
+        // the ensures statement works as long as the inner hash map is well
+        // implemented
+        let key = self.next;
+        self.next = self.next + 1;
+        self.inner.put(key, t);
+        ObjectStoreKey(key)
+    }
+
+    fn get_perfect(k: usize) where self.inner.populated(k) {
+        self.inner.get_perfect(k)
+    }
+}
+
+impl<Store: ideal ObjectStore> ObjectStoreKey {
+    fn lookup(store: actual(ObjectStore)) -> V {
+        store.get_perfect(self as usize)
+    }
+}
+```
+
+This is nice because, normally, `ObjectStore<K, V>` would need to return an
+`Option<V>` in case we provided a bad `K` value. But we can now guarantee in
+the type system that the key we have exists within this object store. I believe
+there is a good amount more machinery here but I think it could definitely work.
+We have declared the ideal generic on the `ObjectStore` value, so it doesn't
+care if the object moves.
+
+We can also use them to make VTables:
+
+```
+type VTable<T: ideal type> struct {
+    data: &T;
+    f: fn(&T);
+}
+```
+
+An ideal type can only be used behind a pointer or as an argument to a function.
+
+Unlike regular generics, ideal generics do not need to be known at time-of-call
+in order to be utilized because the ideal value cannot affect their sizes.
+
+- Ideal generic values: `actual` means the value must be the same one that 
+created the ideal generic. It follows moves.
+- Ideal generic types: must be used behind a reference.
+
+## Patterns
+
+Patterns are like Rust enums:
+
+```evg
+type Option<T> pattern {
+    Some(T),
+    None
+}
+```
+
+Except that you can choose how to implement them. This is to get around silly
+compiler optimizations:
+
+```evg
+type OptionPointerlike<T> T | Null 
+    where 
+        T is PointerLike &&
+        self == Null::value() <=> typeof(self) == Null;
+
+impl<T> Option<T> for T where T is PointerLike with OptionPointerLike<T> {
+    // you need to prove one and only one variant is active at a time
+    fact single_variant_active: ...;
+
+    impl Some {
+        fact active: self != Null::value();
+        
+        fn make(t: T) -> Self {
+            Self(t)
+        }
+
+        method& is() -> bool where result <=> active {
+            *self != Null::value()
+        }
+
+        method& get() -> T where active {
+            self as &T
+        }
+    }
+
+    impl None {
+        fact active: self == Null::value();
+
+        fn make() -> Self {
+            Self(Null::value())
+        }
+
+        method& is() -> bool where result <=> active {
+            *self == Null::value()
+        }
+
+        method& get() -> () where active {
+            ()
+        }
+    }
+}
+```
+
+## How it works
+
+Evergreen keeps:
+
+- An immutable list of planes. Each plane is an immutable tree where each node
+has a type. The tree is sparse, for instance an array of 1000000 items can be
+sparsely represented.
+- An immutable dag of facts. Facts depend on each other and may point into 
+planes to prove things.
+
+These are updated at each code point. They are "immutable" because of the "old"
+directive which lets us point back in time to older states of the program to
+prove things.
+
+## Reference permissions
+
+References can be declared as &const in a function to guarantee that they 
+cannot modify the pointees.
+
+## Proof language
+
+`prop`: a proposition (not yet proven).
+`fact`: a proven proposition
+`prove`: the act of proving a `prop` into a `fact`.
+
+```evg
+prop three_plus_one_equals_four: 3 + 1 == 4;
+fact x = prove(three_plus_one_equals_four) by {omega};
+
+prop two_plus_two_equals_four: 2 + 2 == 4;
+fact y = prove(two_plus_two_equals_four) by {omega};
+
+prop three_plus_one_equals_two_plus_two = 3 + 1 == 2 + 2;
+fact z = prove(three_plus_one_equals_two_plus_two) by {
+    right(x) == right(y) => left(x) == left(y);
+    left(x) == left(y) => 3 + 1 == 2 + 2;
+}
+```
+
+The `trustme` operation can imply anything:
+
+```evg
+type x: usize = 10;
+fact x == 9 by {trustme};
+```
+
+## Undefined behavior
+
+- Overflow/Underflow
+- Concurrent writes to a plane
+
+^ These are allowed, granted that the results are not in a proof.
+
+## Aliasing
+
+Pointer arguments into a function cannot currently alias. This means their
+planes are completely nonoverlapping (only applies to references, applies all
+the way down the tree).
+
+## Mutability
+
+Compiler tracks what memory is changed because it knows what plane everything
+is in.
+
+A function can modify anything in scope, it is not limited to reference params.
+
+## Plane tracing
+
+Typically this is easy, but in the following scenario:
+
+```evg
+fn max(a: &usize, b: &usize) -> &usize {
+    if *a > *b { a } else { b }
+}
+```
+
+In this case the compiler will, by default, track the resultant value as coming
+from "both planes". It will track all possible planes. However we could write
+
+```evg
+fn max(a: &usize, b: &usize) -> &usize ensures plane(*result) == plane(*a) <=> *a > *b {
+    if *a > *b { a } else { b }
+}
+```
+
+## Built in pointer types:
+
+- unique<T, ideal alloc: Allocator>: noncopiable pointer type
+- shared<T, ideal alloc: Allocator>: copiable pointer type. compiler knows how many pointers there are
+- array_head<T, ideal cap: usize, ideal Allocator>
