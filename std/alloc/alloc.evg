@@ -1,8 +1,10 @@
 use std::mem::load;
 use std::mem::store;
 use std::result::Result;
-use std::sys::mmap;
-use std::sys::munmap;
+use std::sys::arena_base;
+use std::sys::map;
+use std::sys::reserve;
+use std::sys::unmap;
 
 pub type AllocError = struct {
     requested: usize;
@@ -48,14 +50,15 @@ pub trait Allocator where Self is Fungible {
         where *data is NoDrop;
 }
 
-const ARENA: usize = 1099511627776;
-const ARENA_SIZE: usize = 68719476736;
-const FIRST_BLOCK: usize = 4096;
+const CURSOR: usize = RUNTIME;
+const LIMIT: usize = RUNTIME + 8;
+const LISTS: usize = RUNTIME + 16;
 const HEADER: usize = 16;
 const SMALL_LIMIT: usize = 1024;
 const SMALL_CLASSES: usize = 64;
 const CLASSES: usize = 74;
-const LARGE: usize = 18446744073709551615;
+const MAPPED: usize = 18446744073709551615;
+const LARGE: usize = 18446744073709551614;
 
 pub type Global = struct {} where Self is Fungible;
 
@@ -104,7 +107,7 @@ impl Global {
     fn list(class: usize) -> usize
         where class < CLASSES
     {
-        ARENA + HEADER + class * 8
+        LISTS + class * 8
     }
 
     fn class_of(size: usize) -> usize
@@ -140,20 +143,45 @@ impl Global {
         }
     }
 
+    fn bump(size: usize) -> usize {
+        let cursor = load(CURSOR);
+        let limit = load(LIMIT);
+        if cursor == 0 {
+            cursor = arena_base();
+            limit = cursor;
+            if cursor == 0 {
+                return 0;
+            }
+        }
+        if limit - cursor < size {
+            limit = reserve(cursor + size);
+            if limit == 0 {
+                return 0;
+            }
+        }
+        store(CURSOR, cursor + size);
+        store(LIMIT, limit);
+        cursor
+    }
+
     method& acquire(size: usize) -> usize {
         let class = Self::class_of(size);
         if class == CLASSES {
-            if size > LARGE - HEADER {
+            if size > MAPPED - HEADER {
                 return 0;
             }
-            let block = mmap(0, size + HEADER, 3, 34, -1, 0);
-            if block < 0 {
+            let block = map(size + HEADER);
+            let marker = MAPPED;
+            if block == 0 {
+                block = Self::bump(size + HEADER);
+                marker = LARGE;
+            }
+            if block == 0 {
                 return 0;
             }
-            let address = block as usize;
-            store(address, LARGE);
-            store(address + 8, size);
-            return address + HEADER;
+            store(block, marker);
+            store(block + 8, size);
+            return block + HEADER;
         }
         let head = load(Self::list(class));
         if head != 0 {
@@ -161,23 +189,19 @@ impl Global {
             return head;
         }
         let capacity = Self::capacity_of(class);
-        let cursor = load(ARENA);
-        if cursor == 0 {
-            cursor = ARENA + FIRST_BLOCK;
-        }
-        if ARENA + ARENA_SIZE - cursor < capacity + HEADER {
+        let block = Self::bump(capacity + HEADER);
+        if block == 0 {
             return 0;
         }
-        store(ARENA, cursor + HEADER + capacity);
-        store(cursor, class);
-        store(cursor + 8, capacity);
-        cursor + HEADER
+        store(block, class);
+        store(block + 8, capacity);
+        block + HEADER
     }
 
     method& discard(address: usize) {
         let class = load(address - HEADER);
-        if class == LARGE {
-            munmap(address - HEADER, load(address - 8) + HEADER);
+        if class == MAPPED {
+            unmap(address - HEADER, load(address - 8) + HEADER);
         } else {
             if class < CLASSES {
                 store(address, load(Self::list(class)));

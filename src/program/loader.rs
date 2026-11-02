@@ -18,6 +18,7 @@ pub struct Module {
 pub struct Loaded {
     pub sources: SourceMap,
     pub modules: Vec<Module>,
+    pub sys_variant: Option<String>,
 }
 
 impl Loaded {
@@ -27,9 +28,10 @@ impl Loaded {
             .filter_map(|entry| entry.ok().map(|entry| entry.path()))
             .collect();
         entries.sort();
+        let variant = (path == ["std", "sys"]).then(|| self.sys_variant.clone()).flatten();
         let mut items = Vec::new();
         let mut span: Option<Span> = None;
-        for entry in entries.iter().filter(|entry| entry.extension().is_some_and(|ext| ext == "evg")) {
+        for entry in entries.iter().filter(|entry| entry.extension().is_some_and(|ext| ext == "evg")).filter(|entry| variant.as_ref().is_none_or(|v| entry.file_stem().is_some_and(|stem| stem == v.as_str()))) {
             let module = self.load_file(entry)?;
             span = match (span, module.span) {
                 (Some(a), Some(b)) => Some(a.to(b)),

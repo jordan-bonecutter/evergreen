@@ -1,12 +1,9 @@
-use super::asm::{Asm, Cond, Label, Mem, Reg, Width};
+use super::asm::{Asm, Label, Mem, Reg, Width};
 
 pub struct Runtime {
     pub panic: Label,
     panic_message: Label,
 }
-
-const ARENA: i64 = 1 << 40;
-const ARENA_SIZE: i64 = 1 << 36;
 
 impl Runtime {
     pub fn new(asm: &mut Asm) -> Self {
@@ -28,17 +25,6 @@ impl Runtime {
     }
 
     pub fn emit_start(&self, asm: &mut Asm, main: Label) {
-        asm.mov_ri(Reg::Rdi, ARENA);
-        asm.mov_ri(Reg::Rsi, ARENA_SIZE);
-        asm.mov_ri(Reg::Rdx, 3);
-        asm.mov_ri(Reg::R10, 0x22 | 0x4000 | 0x100000);
-        asm.mov_ri(Reg::R8, -1);
-        asm.mov_ri(Reg::R9, 0);
-        asm.mov_ri(Reg::Rax, 9);
-        asm.syscall();
-        asm.mov_ri(Reg::Rcx, ARENA);
-        asm.cmp_rr(Reg::Rax, Reg::Rcx);
-        asm.jcc(Cond::Ne, self.panic);
         asm.sub_ri(Reg::Rsp, 16);
         asm.mov_rr(Reg::Rdi, Reg::Rsp);
         asm.call(main);

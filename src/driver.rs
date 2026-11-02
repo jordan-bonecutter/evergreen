@@ -28,9 +28,9 @@ fn installed_path(relative: &str) -> PathBuf {
 }
 
 pub fn load(options: &Options) -> (SourceMap, Result<Program>) {
-    let mut loaded = Loaded::default();
+    let mut loaded = Loaded { sys_variant: options.target.file_stem().map(|stem| stem.to_string_lossy().into_owned()), ..Loaded::default() };
     let parsed = load_modules(&mut loaded, options);
-    let Loaded { sources, modules } = loaded;
+    let Loaded { sources, modules, .. } = loaded;
     (sources, parsed.and_then(|()| resolve(modules)))
 }
 

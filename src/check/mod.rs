@@ -281,7 +281,7 @@ impl<'a> Ctx<'a> {
     }
 
     pub fn prove(&self, goal: &Prop, span: Span, what: &str) -> Result<()> {
-        let started = std::time::Instant::now();
+        let started = tracing().then(std::time::Instant::now);
         if let Some(needle) = std::env::var_os("EVG_DUMP") {
             let symbols = self.state.symbols.borrow();
             let rendered = prove::render_prop(self.program(), &symbols, goal);
@@ -297,7 +297,7 @@ impl<'a> Ctx<'a> {
         let (result, checks) = prove::entailed_counted(&self.state, goal);
         if tracing() {
             let symbols = self.state.symbols.borrow();
-            eprintln!("    [{:>6.0?} {checks:>5} checks] {} hyps | {what}: {}", started.elapsed(), self.state.hyps.len(), prove::render_prop(self.program(), &symbols, goal));
+            eprintln!("    [{:>6.0?} {checks:>5} checks] {} hyps | {what}: {}", started.map_or(std::time::Duration::ZERO, |s| s.elapsed()), self.state.hyps.len(), prove::render_prop(self.program(), &symbols, goal));
         }
         result.map_err(|outcome| prove::failure(self.program(), &self.state, span, what, goal, outcome))
     }
