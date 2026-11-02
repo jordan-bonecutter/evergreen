@@ -56,7 +56,6 @@ pub enum Type {
     Null,
     Unit,
     Never,
-    Str,
     Named(TypeId, Vec<GenericArg>),
     Union(Vec<Type>),
     Shape(Box<Type>),

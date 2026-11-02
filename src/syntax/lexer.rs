@@ -40,6 +40,7 @@ pub enum Token {
     #[token("/")] Slash,
     #[token("%")] Percent,
     #[token(".")] Dot,
+    #[token("..")] DotDot,
     #[token(",")] Comma,
     #[token(";")] Semi,
     #[token(":")] Colon,

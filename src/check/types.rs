@@ -31,7 +31,7 @@ impl Types<'_> {
 
     pub fn copiable(&self, ty: &Type) -> bool {
         match ty {
-            Type::Machine(_) | Type::Integer | Type::Null | Type::Unit | Type::Never | Type::Str => true,
+            Type::Machine(_) | Type::Integer | Type::Null | Type::Unit | Type::Never => true,
             Type::Ref(RefKind::Mutable, _) => false,
             Type::Ref(_, _) => true,
             Type::Shared(..) => true,
@@ -61,7 +61,7 @@ impl Types<'_> {
 
     pub fn no_drop(&self, ty: &Type) -> bool {
         match ty {
-            Type::Machine(_) | Type::Integer | Type::Null | Type::Unit | Type::Never | Type::Str | Type::Shape(_) | Type::Fn { .. } => true,
+            Type::Machine(_) | Type::Integer | Type::Null | Type::Unit | Type::Never | Type::Shape(_) | Type::Fn { .. } => true,
             Type::Ref(_, _) => true,
             Type::Shared(..) | Type::Unique(..) | Type::ArrayHead { .. } => false,
             Type::Union(members) => members.iter().all(|m| self.no_drop(m)),

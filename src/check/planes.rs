@@ -1,3 +1,4 @@
+use crate::check::eval::Operand;
 use crate::check::state::{Content, Link, PlaneId, State};
 use crate::check::{Ctx, Local};
 use crate::diagnostics::{Diagnostic, Result};
@@ -18,7 +19,7 @@ impl Ctx<'_> {
         match self.representative(ty) {
             Type::Ref(..) | Type::Unique(..) | Type::Shared(..) => Content::Pointer { address: self.fresh(name), target: PlaneId(0) },
             Type::ArrayHead { .. } => Content::Array { values: self.fresh(name), types: self.fresh(&format!("typeof({name}[])")) },
-            Type::Named(..) | Type::Str => Content::Struct(Vec::new()),
+            Type::Named(..) => Content::Struct(Vec::new()),
             _ => Content::Scalar(self.fresh(name)),
         }
     }
@@ -48,15 +49,6 @@ impl Ctx<'_> {
                 if let Content::Pointer { target: slot, .. } = &mut self.state.plane_mut(id).content {
                     *slot = target;
                 }
-            }
-            Type::Str => {
-                let len = self.materialize(&format!("{name}.len"), &self.machine_named("usize"), Some((id, Link::Field("len".to_owned()))));
-                let data_type = Type::Ref(
-                    crate::syntax::ast::RefKind::Const,
-                    Box::new(Type::ArrayHead { element: Box::new(self.machine_named("u8")), length: Place { root: PlaceRoot::SelfValue, projections: vec![Projection::Field("len".to_owned())] } }),
-                );
-                let data = self.materialize(&format!("{name}.data"), &data_type, Some((id, Link::Field("data".to_owned()))));
-                self.state.plane_mut(id).content = Content::Struct(vec![("data".to_owned(), data), ("len".to_owned(), len)]);
             }
             Type::Named(..) => {
                 let representative = self.representative(ty);
@@ -305,6 +297,57 @@ impl Ctx<'_> {
             }
         }
         self.state = merged;
+    }
+
+    pub fn align_reference(&mut self, operand: &Operand, resolved: &Type, span: Span) -> Result<bool> {
+        let Type::Ref(_, inner) = resolved else { return Ok(false) };
+        match operand {
+            Operand::Ref(_, view) => self.align_array_view(*view, inner, span),
+            Operand::Place(pointer) => {
+                let Type::Ref(kind, _) = self.state.plane(*pointer).ty.clone() else { return Ok(false) };
+                let Some(view) = self.state.target(*pointer) else { return Ok(false) };
+                if !self.align_array_view(view, inner, span)? {
+                    return Ok(false);
+                }
+                let ty = Type::Ref(kind, inner.clone());
+                self.state.plane_mut(*pointer).declared = ty.clone();
+                self.state.set_type(*pointer, ty);
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    pub fn align_array_view(&mut self, view: PlaneId, expected: &Type, span: Span) -> Result<bool> {
+        let Type::ArrayHead { element: want_element, length: want_length } = expected else { return Ok(false) };
+        let Type::ArrayHead { element: have_element, length: have_length } = self.state.plane(view).ty.clone() else { return Ok(false) };
+        if have_length != *want_length {
+            let (PlaceRoot::Plane(have), PlaceRoot::Plane(want)) = (&have_length.root, &want_length.root) else { return Ok(false) };
+            if !have_length.projections.is_empty() || !want_length.projections.is_empty() {
+                return Ok(false);
+            }
+            let have = self.state.value(PlaneId(*have));
+            let want = self.state.value(PlaneId(*want));
+            self.prove(&Prop::eq(have, want), span, "the slice has the length its type requires")?;
+        }
+        if !self.types().same(&have_element, want_element) {
+            if !have_element.members().iter().any(|m| self.types().same(m, want_element)) {
+                return Ok(false);
+            }
+            let Content::Array { types, .. } = self.state.plane(view).content.clone() else { return Ok(false) };
+            let length = self.state.value(match &want_length.root {
+                PlaceRoot::Plane(id) => PlaneId(*id),
+                _ => return Ok(false),
+            });
+            let i = self.state.symbols.borrow_mut().fresh("i");
+            let index = crate::logic::term::var(i);
+            let in_range = Prop::and([Prop::Le(int(0), index.clone()), Prop::Lt(index.clone(), length)]);
+            let typed = Prop::eq(select(types, index), self.state.tag(want_element));
+            self.prove(&Prop::forall(i, in_range.implies(typed)), span, &format!("every element of the slice is a `{}`", self.program().type_name(want_element)))?;
+        }
+        self.state.plane_mut(view).declared = expected.clone();
+        self.state.set_type(view, expected.clone());
+        Ok(true)
     }
 
     pub fn merge_planes(&mut self, condition: &Prop, a: PlaneId, b: PlaneId, name: &str, parent: Option<(PlaneId, Link)>) -> PlaneId {

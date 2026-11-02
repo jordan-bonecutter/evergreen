@@ -13,7 +13,7 @@ fn run(path: &str) -> (i32, String, String) {
 
 #[test]
 fn good_examples_verify() {
-    for example in ["examples/hello.evg", "examples/contracts.evg", "examples/vec.evg", "examples/rc.evg", "examples/churn.evg", "examples/nopanic.evg"] {
+    for example in ["examples/hello.evg", "examples/contracts.evg", "examples/vec.evg", "examples/rc.evg", "examples/churn.evg", "examples/nopanic.evg", "examples/strings.evg"] {
         let (ok, stderr) = check(example);
         assert!(ok, "{example} should verify:\n{stderr}");
     }
@@ -21,7 +21,7 @@ fn good_examples_verify() {
 
 #[test]
 fn examples_run_natively() {
-    let expectations = [("examples/hello.evg", 0, "Hello, Evergreen\n"), ("examples/contracts.evg", 0, ""), ("examples/vec.evg", 5, ""), ("examples/rc.evg", 7, ""), ("examples/churn.evg", 0, ""), ("examples/nopanic.evg", 4, "")];
+    let expectations = [("examples/hello.evg", 0, "Hello, Evergreen\n"), ("examples/contracts.evg", 0, ""), ("examples/vec.evg", 5, ""), ("examples/rc.evg", 7, ""), ("examples/churn.evg", 0, ""), ("examples/nopanic.evg", 4, ""), ("examples/strings.evg", 0, "answer = 42\n")];
     for (example, exit_code, stdout) in expectations {
         let (code, out, err) = run(example);
         assert_eq!(code, exit_code, "{example} exit code; stderr:\n{err}");

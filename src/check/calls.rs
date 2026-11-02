@@ -23,7 +23,7 @@ impl Ctx<'_> {
         let expected = self.expected.take();
         match callee {
             Operand::Fn(callee) if callee.id.0 > u32::MAX - 1000 => self.builtin_call(callee, args, span),
-            Operand::Fn(callee) => self.call(callee, args, span),
+            Operand::Fn(callee) => self.call(callee, args, expected, span),
             Operand::Variant(ty, variant) => self.construct_variant(ty, &variant, args, expected, span),
             Operand::Type(ty) => self.construct_alias(ty, args, span),
             _ => Err(Diagnostic::new(span, "this expression is not callable")),
@@ -48,7 +48,7 @@ impl Ctx<'_> {
             let ty = self.state.plane(current).ty.clone();
             if let Some((id, bindings, self_type)) = self.lookup_method(&ty, &method.name) {
                 let callee = Callee { id, bindings, receiver: Some(current), self_type: Some(self_type), explicit: generics.to_vec() };
-                return self.call(callee, args, span);
+                return self.call(callee, args, None, span);
             }
             let pointer_like = matches!(ty, Type::Ref(..) | Type::Unique(..) | Type::Shared(..)) || matches!(&ty, Type::Union(m) if m.iter().any(|m| matches!(m, Type::Ref(..) | Type::Unique(..) | Type::Shared(..))));
             if !pointer_like {
@@ -82,7 +82,7 @@ impl Ctx<'_> {
         }
     }
 
-    fn call(&mut self, callee: Callee, args: &[Expr], span: Span) -> Result<Operand> {
+    fn call(&mut self, callee: Callee, args: &[Expr], expected: Option<Type>, span: Span) -> Result<Operand> {
         let decl = self.program().fn_decl(callee.id);
         if decl.params.len() != args.len() {
             return Err(Diagnostic::new(span, format!("`{}` takes {} arguments, {} supplied", decl.name, decl.params.len(), args.len())));
@@ -112,6 +112,13 @@ impl Ctx<'_> {
                 None => param.ty.clone(),
             };
             self.types().unify_infer(&pattern, &actual, &mut bindings, &placeholders);
+        }
+        if let Some(expected) = expected.filter(|e| !has_params(e)) {
+            let ret = match &self_type {
+                Some(self_type) => decl.ret.substitute_self(self_type),
+                None => decl.ret.clone(),
+            };
+            self.types().unify_infer(&ret.substitute_params(&bindings), &expected, &mut bindings, &placeholders);
         }
         for param in &decl.generics {
             if !bindings.iter().any(|(p, _)| *p == param.id) {
@@ -241,6 +248,9 @@ impl Ctx<'_> {
     }
 
     fn bind_value_resolved(&mut self, name: &str, operand: Operand, expected: &Type, resolved: &Type, span: Span) -> Result<PlaneId> {
+        if self.align_reference(&operand, resolved, span)? {
+            return self.bind_value(name, operand, resolved, span);
+        }
         match &operand {
             Operand::Place(source) => {
                 let source_type = self.state.plane(*source).ty.clone();
@@ -530,7 +540,7 @@ impl Ctx<'_> {
         let placeholders = self.types().placeholders_of(&ty);
         for (name, field_type, _) in &pattern_fields {
             let (_, init) = fields.iter().find(|(f, _)| f.name == *name).ok_or_else(|| Diagnostic::new(span, format!("missing field `{name}`")))?;
-            let operand = self.eval(init)?;
+            let operand = self.eval_expecting(init, Some(field_type.clone()))?;
             let actual = self.operand_type(&operand);
             self.types().unify_infer(field_type, &actual, &mut bindings, &placeholders);
             operands.push((operand, init.span));
@@ -564,4 +574,16 @@ impl Ctx<'_> {
         Ok(Operand::Place(plane))
     }
 
+}
+
+fn has_params(ty: &Type) -> bool {
+    match ty {
+        Type::Param(_) | Type::SelfType => true,
+        Type::Named(_, args) => args.iter().any(|a| matches!(a, GenericArg::Type(t) if has_params(t))),
+        Type::Union(members) => members.iter().any(has_params),
+        Type::Shape(inner) | Type::Ref(_, inner) | Type::Unique(inner, _) | Type::Shared(inner, _) => has_params(inner),
+        Type::ArrayHead { element, .. } => has_params(element),
+        Type::Fn { params, ret } => params.iter().any(has_params) || has_params(ret),
+        _ => false,
+    }
 }

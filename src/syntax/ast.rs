@@ -269,6 +269,7 @@ pub enum ExprKind {
     Path(Path),
     Field(Box<Expr>, Ident),
     Index(Box<Expr>, Box<Expr>),
+    Slice { base: Box<Expr>, low: Box<Expr>, high: Box<Expr> },
     Call { callee: Box<Expr>, args: Vec<Expr> },
     MethodCall { receiver: Box<Expr>, method: Ident, generics: Vec<GenericArg>, args: Vec<Expr> },
     Unary(UnaryOp, Box<Expr>),

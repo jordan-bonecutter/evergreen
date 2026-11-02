@@ -147,7 +147,6 @@ pub enum Builtin {
     Null,
     Integer,
     Never,
-    Str,
     Shape,
     Unique,
     Shared,
@@ -254,7 +253,6 @@ impl Program {
             Type::Null => "Null".to_owned(),
             Type::Unit => "()".to_owned(),
             Type::Never => "never".to_owned(),
-            Type::Str => "str".to_owned(),
             Type::Union(members) => members.iter().map(|m| self.type_name(m)).collect::<Vec<_>>().join(" | "),
             Type::Shape(inner) => format!("shape({})", self.type_name(inner)),
             Type::Ref(kind, inner) => {

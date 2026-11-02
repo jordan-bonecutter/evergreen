@@ -169,6 +169,7 @@ fn punctuation(token: &Token) -> &'static str {
         Token::Slash => "/",
         Token::Percent => "%",
         Token::Dot => ".",
+        Token::DotDot => "..",
         Token::Comma => ",",
         Token::Semi => ";",
         Token::Colon => ":",

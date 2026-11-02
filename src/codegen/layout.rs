@@ -34,7 +34,6 @@ pub fn layout(types: &Types, ty: &Type) -> Layout {
         Type::Integer => Layout::new(8, 8),
         Type::Null | Type::Ref(..) | Type::Unique(..) | Type::Shared(..) | Type::Fn { .. } => POINTER,
         Type::Unit | Type::Never | Type::ArrayHead { .. } => Layout::new(0, 1),
-        Type::Str => Layout::new(16, 8),
         Type::Shape(inner) => layout(types, inner),
         Type::Union(members) => members.iter().map(|m| layout(types, m)).fold(Layout::new(0, 1), |acc, l| Layout::new(acc.size.max(l.size), acc.align.max(l.align))),
         Type::Named(..) => {
@@ -63,16 +62,6 @@ pub fn layout(types: &Types, ty: &Type) -> Layout {
 }
 
 pub fn field_offset(types: &Types, ty: &Type, field: &str) -> Option<(u32, Type)> {
-    if *ty == Type::Str {
-        return match field {
-            "data" => Some((0, Type::Ref(crate::syntax::ast::RefKind::Const, Box::new(Type::Unit)))),
-            "len" => Some((8, types.program.prelude.get("usize").and_then(|item| match item {
-                ItemRef::Type(id) => Some(Type::Machine(*id)),
-                _ => None,
-            })?)),
-            _ => None,
-        };
-    }
     let fields = types.struct_fields(ty)?;
     let mut offset = 0;
     for (name, field_ty, _) in fields {

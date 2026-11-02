@@ -78,6 +78,11 @@ pub fn resolve(modules: Vec<Module>) -> Result<Program> {
         let items: Vec<(String, ItemRef)> = program.namespaces[target.0 as usize].items.iter().map(|(k, v)| (k.clone(), *v)).collect();
         program.prelude.extend(items);
     }
+    if let Some(k) = program.module_paths.iter().position(|p| p == &["std".to_owned(), "str".to_owned()]) {
+        if let Some(item) = program.namespaces[k].items.get("str").copied() {
+            program.prelude.insert("str".to_owned(), item);
+        }
+    }
     for (module, path) in std::mem::take(&mut pending.uses) {
         let scope = Scope::new(&program, module);
         let resolved = match scope.resolve_path(&path)? {
@@ -147,7 +152,6 @@ fn install_builtins(program: &mut Program, builtin: ModuleId) {
         ("Null", Builtin::Null),
         ("integer", Builtin::Integer),
         ("never", Builtin::Never),
-        ("str", Builtin::Str),
         ("shape", Builtin::Shape),
         ("unique", Builtin::Unique),
         ("shared", Builtin::Shared),

@@ -94,7 +94,6 @@ impl Scope<'_> {
             Builtin::Null => Ok(Type::Null),
             Builtin::Integer => Ok(Type::Integer),
             Builtin::Never => Ok(Type::Never),
-            Builtin::Str => Ok(Type::Str),
             Builtin::Unique => Ok(Type::Unique(Box::new(lower_type_arg(arg(0, "type")?)?), lower_place_arg(arg(1, "allocator")?)?)),
             Builtin::Shared => Ok(Type::Shared(Box::new(lower_type_arg(arg(0, "type")?)?), lower_place_arg(arg(1, "allocator")?)?)),
             Builtin::ArrayHead => Ok(Type::ArrayHead { element: Box::new(lower_type_arg(arg(0, "element")?)?), length: lower_place_arg(arg(1, "n")?)? }),

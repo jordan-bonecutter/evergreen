@@ -3,7 +3,7 @@ use std::rc::Rc;
 use crate::check::state::{Content, PlaneId, State};
 use crate::check::{Ctx, Local};
 use crate::diagnostics::{Diagnostic, Result};
-use crate::logic::term::{Func, Prop, Term, TermRef, app, int};
+use crate::logic::term::{Func, Prop, Term, TermRef, app, int, select};
 use crate::model::decls::*;
 use crate::model::resolve::scope::Resolved;
 use crate::model::types::*;
@@ -56,7 +56,8 @@ impl Ctx<'_> {
         match &expr.kind {
             ExprKind::Integer(value) => Ok(Operand::Value(int(value.clone()), Type::Integer)),
             ExprKind::Bool(value) => Ok(Operand::Value(Rc::new(if *value { Term::True } else { Term::False }), self.bool_type())),
-            ExprKind::Str(text) => Ok(Operand::Place(self.string_literal(text))),
+            ExprKind::Str(text) => Ok(Operand::Place(self.string_literal(text, expr.span)?)),
+            ExprKind::Slice { .. } => Err(Diagnostic::new(expr.span, "a slice must be borrowed: write `&a[low..high]`")),
             ExprKind::Unit => Ok(Operand::Unit),
             ExprKind::SelfValue => self.self_plane.map(Operand::Place).ok_or_else(|| Diagnostic::new(expr.span, "`self` is not available here")),
             ExprKind::Path(path) => self.eval_path(path),
@@ -165,12 +166,81 @@ impl Ctx<'_> {
         }
     }
 
-    fn string_literal(&mut self, text: &str) -> PlaneId {
-        let plane = self.materialize("\"...\"", &Type::Str, None);
+    fn string_literal(&mut self, text: &str, span: Span) -> Result<PlaneId> {
+        let ty = self.str_type(span)?;
+        let plane = self.materialize("\"...\"", &ty, None);
+        self.resolve_subtree(plane, Some(plane));
         let len = self.state.field(plane, "len").expect("str len");
         let value = self.state.value(len);
         self.state.assume(Prop::eq(value, int(text.len() as i64)));
-        plane
+        Ok(plane)
+    }
+
+    pub fn str_type(&self, span: Span) -> Result<Type> {
+        match self.program().prelude.get("str") {
+            Some(ItemRef::Type(id)) => Ok(Type::Named(*id, Vec::new())),
+            _ => Err(Diagnostic::new(span, "string literals need `std::str`")),
+        }
+    }
+
+    fn slice(&mut self, base: &Expr, low: &Expr, high: &Expr, kind: RefKind, span: Span) -> Result<Operand> {
+        if kind == RefKind::Mutable {
+            return Err(Diagnostic::new(span, "mutable slices are not supported yet"));
+        }
+        let base = self.eval(base)?;
+        let mut array = match base {
+            Operand::Place(plane) | Operand::Ref(_, plane) => plane,
+            _ => return Err(Diagnostic::new(span, "only places can be sliced")),
+        };
+        let mut is_pointer = Prop::True;
+        loop {
+            let ty = self.view().plane(array).ty.clone();
+            let pointer = match &ty {
+                Type::Ref(..) | Type::Unique(..) | Type::Shared(..) => Some(ty.clone()),
+                Type::Union(members) => members.iter().find(|m| matches!(m, Type::Ref(..) | Type::Unique(..) | Type::Shared(..))).cloned(),
+                _ => None,
+            };
+            match pointer {
+                Some(pointer) => {
+                    if matches!(ty, Type::Union(_)) {
+                        is_pointer = Prop::and([is_pointer, Prop::eq(self.state.type_term(array), self.state.tag(&pointer))]);
+                    }
+                    self.record_read(array);
+                    array = self.view().target(array).ok_or_else(|| Diagnostic::new(span, "pointer has no known target"))?;
+                }
+                None => break,
+            }
+        }
+        let (low, low_type) = self.eval_value(low)?;
+        let (high, high_type) = self.eval_value(high)?;
+        if !self.types().is_integral(&low_type) || !self.types().is_integral(&high_type) {
+            return Err(Diagnostic::new(span, "slice bounds must be integers"));
+        }
+        let length = self.array_length(array).ok_or_else(|| Diagnostic::new(span, format!("`{}` cannot be sliced", self.view().plane(array).name)))?;
+        let in_bounds = Prop::or([Prop::and([is_pointer, Prop::Le(high.clone(), length)]), Prop::eq(low.clone(), high.clone())]);
+        self.prove(&Prop::and([Prop::Le(int(0), low.clone()), Prop::Le(low.clone(), high.clone()), in_bounds]), span, "slice bounds lie within the array")?;
+        let element = self.element_type(array).expect("array element");
+        let Content::Array { values, types } = self.view().plane(array).content.clone() else { return Err(Diagnostic::new(span, "only arrays can be sliced")) };
+        let (values, types) = if *low == Term::Int(0.into()) {
+            (values, types)
+        } else {
+            let shifted_values = self.fresh("slice");
+            let shifted_types = self.fresh("typeof(slice[])");
+            let i = self.state.symbols.borrow_mut().fresh("i");
+            let index = crate::logic::term::var(i);
+            let source = crate::logic::term::add(low.clone(), index.clone());
+            self.state.assume(Prop::forall(i, Prop::and([
+                Prop::eq(select(shifted_values.clone(), index.clone()), select(values, source.clone())),
+                Prop::eq(select(shifted_types.clone(), index), select(types, source)),
+            ])));
+            (shifted_values, shifted_types)
+        };
+        let usize_type = self.machine_named("usize");
+        let len = self.state.add_plane("slice.len", usize_type, Content::Scalar(crate::logic::term::sub(high, low)), None);
+        let ty = Type::ArrayHead { element: Box::new(element), length: Place { root: PlaceRoot::Plane(len.0), projections: Vec::new() } };
+        let view = self.state.add_plane("slice", ty, Content::Array { values, types }, None);
+        self.state.plane_mut(view).writable = false;
+        Ok(Operand::Ref(kind, view))
     }
 
     fn eval_path(&mut self, path: &ast::Path) -> Result<Operand> {
@@ -211,7 +281,7 @@ impl Ctx<'_> {
 
     fn builtin_item(&mut self, builtin: Builtin, segment: &ast::PathSegment, span: Span) -> Result<Operand> {
         match builtin {
-            Builtin::Null | Builtin::Integer | Builtin::Never | Builtin::Str | Builtin::Unique | Builtin::Shared | Builtin::ArrayHead => {
+            Builtin::Null | Builtin::Integer | Builtin::Never | Builtin::Unique | Builtin::Shared | Builtin::ArrayHead => {
                 Ok(Operand::Type(self.scope().builtin_type(segment)?))
             }
             Builtin::Drop | Builtin::Panic | Builtin::Forget | Builtin::SwapTypes | Builtin::ShareCount | Builtin::SizeOf => {
@@ -303,13 +373,6 @@ impl Ctx<'_> {
             _ => return Err(Diagnostic::new(span, "only places can be indexed")),
         };
         let plane = self.auto_deref(plane, span)?;
-        let plane = match self.view().plane(plane).ty {
-            Type::Str => {
-                let data = self.view().field(plane, "data").expect("str data");
-                self.auto_deref(data, span)?
-            }
-            _ => plane,
-        };
         if !matches!(self.view().plane(plane).content, Content::Array { .. }) {
             return Err(Diagnostic::new(span, format!("`{}` of type `{}` cannot be indexed", self.view().plane(plane).name, self.program().type_name(&self.view().plane(plane).ty))));
         }
@@ -359,6 +422,9 @@ impl Ctx<'_> {
         let actual = self.resolve_places(&ty, owner);
         let expected_resolved = self.resolve_places(expected, self.self_plane);
         if self.types_match(&actual, &expected_resolved) {
+            return Ok(());
+        }
+        if matches!(expected_resolved, Type::ArrayHead { .. }) && self.align_array_view(plane, &expected_resolved, span)? {
             return Ok(());
         }
         let Some(member) = actual.members().into_iter().find(|m| self.types_match(m, &expected_resolved)) else {
@@ -702,6 +768,9 @@ impl Ctx<'_> {
                 Ok(Operand::Value(app(Func::Neg, vec![term]), ty))
             }
             UnaryOp::Ref(kind) => {
+                if let ExprKind::Slice { base, low, high } = &operand.kind {
+                    return self.slice(base, low, high, kind, span);
+                }
                 let inner = self.eval(operand)?;
                 match inner {
                     Operand::Place(plane) => {

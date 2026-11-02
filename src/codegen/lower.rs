@@ -483,7 +483,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
             Type::Shape(inner) => self.is_scalar(inner),
             Type::Union(members) => members.iter().all(|m| self.is_scalar(m)),
             Type::Named(..) => self.generator.types.underlying(ty).is_some_and(|inner| self.is_scalar(&inner)),
-            Type::Str | Type::ArrayHead { .. } | Type::Param(_) | Type::SelfType => false,
+            Type::ArrayHead { .. } | Type::Param(_) | Type::SelfType => false,
         }
     }
 
@@ -618,12 +618,15 @@ impl<'g, 'a> Lowering<'g, 'a> {
                 Ok(())
             }
             ExprKind::Str(text) => {
+                let str_type = self.type_of(expr)?;
+                let (data, _) = layout::field_offset(&self.generator.types, &str_type, "data").expect("str data");
+                let (len, _) = layout::field_offset(&self.generator.types, &str_type, "len").expect("str len");
                 let label = self.generator.string(text.as_bytes());
                 let asm = &mut self.generator.asm;
                 asm.mov_label_address(Reg::Rax, label);
-                asm.store(Mem::new(Reg::Rbp, dest), Reg::Rax, Width::B8);
+                asm.store(Mem::new(Reg::Rbp, dest + data as i32), Reg::Rax, Width::B8);
                 asm.mov_ri(Reg::Rax, text.len() as i64);
-                asm.store(Mem::new(Reg::Rbp, dest + 8), Reg::Rax, Width::B8);
+                asm.store(Mem::new(Reg::Rbp, dest + len as i32), Reg::Rax, Width::B8);
                 Ok(())
             }
             ExprKind::Block(block) => self.block(block, Some(dest)).map(|_| ()),
@@ -734,6 +737,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
         let asm = &mut self.generator.asm;
         match &expr.kind {
             ExprKind::Match { .. } => Err(Diagnostic::new(expr.span, "`match` is only supported in propositions for now")),
+            ExprKind::Slice { .. } => Err(Diagnostic::new(expr.span, "a slice must be borrowed: write `&a[low..high]`")),
             ExprKind::Integer(value) => {
                 let value: i64 = i64::try_from(value).or_else(|_| u64::try_from(value).map(|v| v as i64)).map_err(|_| Diagnostic::new(expr.span, "integer literal does not fit in 64 bits"))?;
                 asm.mov_ri(Reg::Rax, value);
@@ -906,6 +910,10 @@ impl<'g, 'a> Lowering<'g, 'a> {
 
     fn emit_address(&mut self, expr: &Expr) -> Result<()> {
         match &expr.kind {
+            ExprKind::Slice { base, low, .. } => {
+                let first = Expr { span: expr.span, kind: ExprKind::Index(base.clone(), low.clone()) };
+                self.emit_address(&first)
+            }
             ExprKind::SelfValue => {
                 let storage = self.lookup("self").ok_or_else(|| Diagnostic::new(expr.span, "no `self` here"))?.storage;
                 self.address_of_storage(storage);
@@ -935,11 +943,6 @@ impl<'g, 'a> Lowering<'g, 'a> {
                 let base_type = self.type_of(base)?;
                 let (aggregate, through_pointer) = self.deref_type(&base_type);
                 let element = match &aggregate {
-                    Type::Str => {
-                        self.emit_address(base)?;
-                        self.generator.asm.load(Reg::Rax, Mem::new(Reg::Rax, 0), Width::B8, false);
-                        self.machine_named("u8")
-                    }
                     other => {
                         if through_pointer {
                             self.emit_scalar(base)?;
@@ -1011,7 +1014,14 @@ impl<'g, 'a> Lowering<'g, 'a> {
             ExprKind::Match { .. } => return Err(Diagnostic::new(expr.span, "`match` is only supported in propositions for now")),
             ExprKind::Integer(_) => Type::Integer,
             ExprKind::Bool(_) | ExprKind::Is(..) => self.bool_type(),
-            ExprKind::Str(_) => Type::Str,
+            ExprKind::Str(_) => match self.program().prelude.get("str") {
+                Some(ItemRef::Type(id)) => Type::Named(*id, Vec::new()),
+                _ => return Err(Diagnostic::new(expr.span, "string literals need `std::str`")),
+            },
+            ExprKind::Slice { base, .. } => match self.deref_type(&self.type_of(base)?).0 {
+                Type::ArrayHead { element, .. } => Type::ArrayHead { element, length: Place { root: PlaceRoot::Result, projections: Vec::new() } },
+                other => return Err(Diagnostic::new(expr.span, format!("`{}` cannot be sliced", self.program().type_name(&other)))),
+            },
             ExprKind::Unit => Type::Unit,
             ExprKind::SelfValue => self.lookup("self").map(|l| l.ty.clone()).ok_or_else(|| Diagnostic::new(expr.span, "no `self` here"))?,
             ExprKind::Path(path) => {
@@ -1037,7 +1047,6 @@ impl<'g, 'a> Lowering<'g, 'a> {
             ExprKind::Index(base, _) => {
                 let (aggregate, _) = self.deref_type(&self.type_of(base)?);
                 match aggregate {
-                    Type::Str => self.machine_named("u8"),
                     Type::ArrayHead { element, .. } => *element,
                     other => return Err(Diagnostic::new(expr.span, format!("`{}` cannot be indexed", self.program().type_name(&other)))),
                 }
