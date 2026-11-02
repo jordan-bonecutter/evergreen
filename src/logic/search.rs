@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use num_bigint::BigInt;
-use num_traits::{Signed, Zero};
+use num_traits::{One, Signed, Zero};
 
 use crate::logic::arith::{Linear, System};
 use crate::logic::congruence::{Congruence, NodeId};
@@ -402,8 +402,15 @@ impl Theory {
 
     fn division_axioms(&self, id: NodeId, system: &mut System) {
         let (Some(func), [x, divisor]) = (self.cc.func(id), self.cc.args(id)) else { return };
-        let Some(c) = self.cc.constant_of(*divisor).filter(|c| c.is_positive()).cloned() else { return };
         let (Some(x), Some(result)) = (self.linear[x.0 as usize].clone(), self.linear[id.0 as usize].clone()) else { return };
+        let Some(c) = self.cc.constant_of(*divisor).filter(|c| c.is_positive()).cloned() else {
+            let Some(divisor) = self.linear[divisor.0 as usize].clone() else { return };
+            if *func == Func::Rem && system.implies_le(Linear::constant(BigInt::one()), divisor.clone()) {
+                system.assert_le(Linear::constant(BigInt::zero()), result.clone());
+                system.assert_lt(result, divisor);
+            }
+            return;
+        };
         match func {
             Func::Div => {
                 system.assert_le(result.clone().scale(&c), x.clone());

@@ -105,6 +105,13 @@ impl Ctx<'_> {
             }
         }
         let placeholders = self_type.as_ref().map(|t| self.types().placeholders_of(t)).unwrap_or_default();
+        if let Some(expected) = expected.filter(|e| !e.has_params()) {
+            let ret = match &self_type {
+                Some(self_type) => decl.ret.substitute_self(self_type),
+                None => decl.ret.clone(),
+            };
+            self.types().unify_infer(&ret, &expected, &mut bindings, &placeholders);
+        }
         for (param, operand) in decl.params.iter().zip(&operands) {
             let actual = self.operand_type(operand);
             let pattern = match &self_type {
@@ -112,13 +119,6 @@ impl Ctx<'_> {
                 None => param.ty.clone(),
             };
             self.types().unify_infer(&pattern, &actual, &mut bindings, &placeholders);
-        }
-        if let Some(expected) = expected.filter(|e| !e.has_params()) {
-            let ret = match &self_type {
-                Some(self_type) => decl.ret.substitute_self(self_type),
-                None => decl.ret.clone(),
-            };
-            self.types().unify_infer(&ret.substitute_params(&bindings), &expected, &mut bindings, &placeholders);
         }
         for param in &decl.generics {
             if !bindings.iter().any(|(p, _)| *p == param.id) {
@@ -468,22 +468,20 @@ impl Ctx<'_> {
         self.after_write(plane, span)
     }
 
-    fn infer_from_expected(&self, ty: Type, bindings: &mut Vec<(ParamId, GenericArg)>, placeholders: &[ParamId], expected: Option<Type>) -> Type {
-        if let Some(expected) = expected {
-            let inferred = ty.clone().substitute_params(bindings);
-            self.types().unify_infer(&inferred, &expected, bindings, placeholders);
-        }
-        ty.substitute_params(bindings)
-    }
-
     pub fn construct_variant(&mut self, ty: Type, variant: &str, args: &[Expr], expected: Option<Type>, span: Span) -> Result<Operand> {
         let placeholders = self.types().placeholders_of(&ty);
         let generic_variants = self.types().variants(&ty).ok_or_else(|| Diagnostic::new(span, "not a pattern type"))?;
         let (index, generic_payload) = generic_variants.iter().enumerate().find(|(_, (v, _))| v == variant).map(|(k, (_, p))| (k, p.clone())).ok_or_else(|| Diagnostic::new(span, format!("`{}` has no variant `{variant}`", self.program().type_name(&ty))))?;
         let mut bindings = Vec::new();
+        if let Some(expected) = &expected {
+            self.types().unify_infer(&ty, expected, &mut bindings, &placeholders);
+        }
         let mut operand = match (args, &generic_payload) {
             ([arg], Some(payload_type)) => {
-                let operand = self.eval(arg)?;
+                let operand = self.eval_expecting(arg, bindings.iter().find(|(p, _)| matches!(payload_type, Type::Param(id) if id == p)).and_then(|(_, a)| match a {
+                    GenericArg::Type(t) => Some(t.clone()),
+                    GenericArg::Ideal(_) => None,
+                }))?;
                 let actual = self.operand_type(&operand);
                 self.types().unify_infer(payload_type, &actual, &mut bindings, &placeholders);
                 Some(operand)
@@ -491,7 +489,7 @@ impl Ctx<'_> {
             ([], None) => None,
             _ => return Err(Diagnostic::new(span, format!("variant `{variant}` takes {} arguments", generic_payload.is_some() as usize))),
         };
-        let ty = self.infer_from_expected(ty, &mut bindings, &placeholders, expected);
+        let ty = ty.substitute_params(&bindings);
         if let Type::Named(id, args) = &ty {
             let own: Vec<ParamId> = self.program().type_decl(*id).generics.iter().map(|g| g.id).collect();
             if args.iter().any(|a| matches!(a, GenericArg::Type(Type::Param(p)) if own.contains(p))) {
@@ -538,14 +536,17 @@ impl Ctx<'_> {
         let mut operands = Vec::new();
         let mut bindings = Vec::new();
         let placeholders = self.types().placeholders_of(&ty);
+        if let Some(expected) = &expected {
+            self.types().unify_infer(&ty, expected, &mut bindings, &placeholders);
+        }
         for (name, field_type, _) in &pattern_fields {
             let (_, init) = fields.iter().find(|(f, _)| f.name == *name).ok_or_else(|| Diagnostic::new(span, format!("missing field `{name}`")))?;
-            let operand = self.eval_expecting(init, Some(field_type.clone()))?;
+            let operand = self.eval_expecting(init, Some(field_type.clone().substitute_params(&bindings)))?;
             let actual = self.operand_type(&operand);
             self.types().unify_infer(field_type, &actual, &mut bindings, &placeholders);
             operands.push((operand, init.span));
         }
-        let ty = self.infer_from_expected(ty, &mut bindings, &placeholders, expected);
+        let ty = ty.substitute_params(&bindings);
         if let Type::Named(id, args) = &ty {
             let own: Vec<ParamId> = self.program().type_decl(*id).generics.iter().map(|g| g.id).collect();
             if args.iter().any(|a| matches!(a, GenericArg::Type(Type::Param(p)) if own.contains(p))) {

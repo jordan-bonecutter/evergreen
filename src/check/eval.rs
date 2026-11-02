@@ -811,6 +811,18 @@ impl Ctx<'_> {
                 if let ExprKind::Slice { base, low, high } = &operand.kind {
                     return self.slice(base, low, high, kind, span);
                 }
+                if let ExprKind::Cast(inner, target) = &operand.kind {
+                    let subject = self.eval(inner)?;
+                    if let Some(variant) = self.variant_name(&subject, target) {
+                        let Operand::Place(plane) = subject else { unreachable!() };
+                        let plane = self.auto_deref(plane, span)?;
+                        let payload = self.variant_payload(plane, &variant, span)?;
+                        if kind == RefKind::Mutable && !self.view().plane(payload).writable {
+                            return Err(Diagnostic::new(span, format!("`{}` is not writable here, so `&mut` cannot be taken", self.view().plane(payload).name)));
+                        }
+                        return Ok(Operand::Ref(kind, payload));
+                    }
+                }
                 let inner = self.eval(operand)?;
                 match inner {
                     Operand::Place(plane) => {
