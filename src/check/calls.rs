@@ -476,7 +476,7 @@ impl Ctx<'_> {
         ty.substitute_params(bindings)
     }
 
-    fn construct_variant(&mut self, ty: Type, variant: &str, args: &[Expr], expected: Option<Type>, span: Span) -> Result<Operand> {
+    pub fn construct_variant(&mut self, ty: Type, variant: &str, args: &[Expr], expected: Option<Type>, span: Span) -> Result<Operand> {
         let placeholders = self.types().placeholders_of(&ty);
         let generic_variants = self.types().variants(&ty).ok_or_else(|| Diagnostic::new(span, "not a pattern type"))?;
         let (index, generic_payload) = generic_variants.iter().enumerate().find(|(_, (v, _))| v == variant).map(|(k, (_, p))| (k, p.clone())).ok_or_else(|| Diagnostic::new(span, format!("`{}` has no variant `{variant}`", self.program().type_name(&ty))))?;

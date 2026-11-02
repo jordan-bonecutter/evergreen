@@ -50,7 +50,7 @@ impl Ctx<'_> {
                 self.expected = None;
                 return result;
             }
-            ExprKind::Block(_) | ExprKind::If { .. } | ExprKind::Update { .. } | ExprKind::StructLit { .. } => self.expected = expected,
+            ExprKind::Block(_) | ExprKind::If { .. } | ExprKind::Update { .. } | ExprKind::StructLit { .. } | ExprKind::Match { .. } | ExprKind::Path(_) | ExprKind::Associated(..) => self.expected = expected,
             _ => {}
         }
         match &expr.kind {
@@ -60,10 +60,16 @@ impl Ctx<'_> {
             ExprKind::Slice { .. } => Err(Diagnostic::new(expr.span, "a slice must be borrowed: write `&a[low..high]`")),
             ExprKind::Unit => Ok(Operand::Unit),
             ExprKind::SelfValue => self.self_plane.map(Operand::Place).ok_or_else(|| Diagnostic::new(expr.span, "`self` is not available here")),
-            ExprKind::Path(path) => self.eval_path(path),
+            ExprKind::Path(path) => {
+                let expected = self.expected.take();
+                let operand = self.eval_path(path)?;
+                self.bare_variant(operand, expected, expr.span)
+            }
             ExprKind::Associated(ty, segments) => {
+                let expected = self.expected.take();
                 let ty = self.lower_type(ty)?;
-                self.associated(ty, segments, expr.span)
+                let operand = self.associated(ty, segments, expr.span)?;
+                self.bare_variant(operand, expected, expr.span)
             }
             ExprKind::Field(base, name) => {
                 let base = self.eval(base)?;
@@ -148,7 +154,19 @@ impl Ctx<'_> {
             ExprKind::Block(block) => self.block(block),
             ExprKind::If { condition, then, otherwise } => self.if_expr(condition, then, otherwise.as_deref(), expr.span),
             ExprKind::Update { facts, with, body } => self.update(facts, with, body, expr.span),
-            ExprKind::Match { .. } => Err(Diagnostic::new(expr.span, "`match` is only supported in propositions for now")),
+            ExprKind::Match { scrutinee, arms } => {
+                let expected = self.expected.take();
+                let plane = match self.eval(scrutinee)? {
+                    Operand::Place(plane) | Operand::Ref(_, plane) => plane,
+                    _ => return Err(Diagnostic::new(scrutinee.span, "a runtime `match` needs a place; bind the value with `let` first")),
+                };
+                let plane = self.auto_deref(plane, scrutinee.span)?;
+                let ty = self.view().plane(plane).ty.clone();
+                let variants = self.types().variants(&ty).ok_or_else(|| Diagnostic::new(scrutinee.span, format!("`{}` is not a pattern type", self.program().type_name(&ty))))?;
+                let names: Vec<String> = variants.into_iter().map(|(name, _)| name).collect();
+                let desugared = crate::syntax::desugar::match_to_if(scrutinee, arms, &names, expr.span)?;
+                self.eval_expecting(&desugared, expected)
+            }
         }
     }
 
@@ -172,6 +190,19 @@ impl Ctx<'_> {
         match &self.old {
             Some(old) if self.in_old && old.planes.contains_key(&plane) => old,
             _ => &self.state,
+        }
+    }
+
+    fn bare_variant(&mut self, operand: Operand, expected: Option<Type>, span: Span) -> Result<Operand> {
+        match operand {
+            Operand::Variant(ty, variant) => {
+                let payload = self.types().variants(&ty).and_then(|variants| variants.into_iter().find(|(v, _)| *v == variant).map(|(_, p)| p));
+                match payload {
+                    Some(None) => self.construct_variant(ty, &variant, &[], expected, span),
+                    _ => Ok(Operand::Variant(ty, variant)),
+                }
+            }
+            other => Ok(other),
         }
     }
 

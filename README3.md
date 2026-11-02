@@ -593,6 +593,21 @@ type Option<T> pattern {
 }
 ```
 
+A `match` takes a place, names one arm per variant (or `_`), and binds the
+payload by moving it out of the place. It must be exhaustive. `value is Ok`
+tests a variant and `value as Ok` extracts the payload once the variant is
+proven; `match` is sugar over those two.
+
+```evg
+fn area(figure: Shape) -> usize {
+    match figure {
+        Circle(radius) => 3 * radius * radius,
+        Square(side) => side * side,
+        Empty => 0,
+    }
+}
+```
+
 Except that you can choose how to implement them. This is to get around silly
 compiler optimizations:
 

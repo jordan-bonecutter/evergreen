@@ -32,6 +32,7 @@ struct Lowering<'g, 'a> {
     frame: i32,
     ret: Type,
     blocks: Vec<Vec<Inst>>,
+    inferred: std::cell::RefCell<Vec<(String, Type)>>,
 }
 
 enum Callee {
@@ -51,7 +52,7 @@ pub fn lower_function(generator: &mut Generator, instance: &Instance) -> Result<
         None => (Vec::new(), decl.module),
     };
     let generics = outer.iter().chain(decl.generics.iter()).map(|g| GenericInScope { name: g.name.clone(), id: g.id, kind: g.kind.clone() }).collect();
-    let mut lowering = Lowering { generator, module, generics, bindings: instance.bindings.clone(), self_type: instance.self_type.clone(), scopes: vec![Vec::new()], frame: -16, ret: Type::Unit, blocks: vec![Vec::new()] };
+    let mut lowering = Lowering { generator, module, generics, bindings: instance.bindings.clone(), self_type: instance.self_type.clone(), scopes: vec![Vec::new()], frame: -16, ret: Type::Unit, blocks: vec![Vec::new()], inferred: std::cell::RefCell::new(Vec::new()) };
     lowering.ret = lowering.subst(&decl.ret);
     lowering.function(instance.id)?;
     let body = lowering.blocks.pop().expect("function body");
@@ -259,6 +260,9 @@ impl<'g, 'a> Lowering<'g, 'a> {
     }
 
     fn note_move(&mut self, expr: &Expr) {
+        if let ExprKind::Cast(inner, _) = &expr.kind {
+            return self.note_move(inner);
+        }
         if let ExprKind::Path(path) = &expr.kind {
             if let [single] = path.segments.as_slice() {
                 let Some(local) = self.lookup(&single.name.name) else { return };
@@ -653,6 +657,10 @@ impl<'g, 'a> Lowering<'g, 'a> {
                 self.copy_to_frame(dest, size);
                 Ok(())
             }
+            ExprKind::Path(path) if self.path_variant(path)?.is_some() => {
+                let (variant_type, variant) = self.path_variant(path)?.expect("variant");
+                self.emit_call(Callee::Variant(variant_type, variant), &[], Some(dest), ty, expr.span)
+            }
             _ if self.is_scalar(ty) => {
                 self.emit_scalar(expr)?;
                 if let Some((width, _)) = self.scalar_width(ty) {
@@ -667,7 +675,10 @@ impl<'g, 'a> Lowering<'g, 'a> {
                 Ok(())
             }
             ExprKind::Associated(..) => Ok(()),
-            ExprKind::Match { .. } => Err(Diagnostic::new(expr.span, "`match` is only supported in propositions for now")),
+            ExprKind::Match { scrutinee, arms } => {
+                let desugared = self.desugared_match(scrutinee, arms, expr.span)?;
+                self.emit_into(&desugared, dest, ty)
+            }
             _ => Err(Diagnostic::new(expr.span, "this expression cannot be compiled into a value")),
         }
     }
@@ -736,7 +747,10 @@ impl<'g, 'a> Lowering<'g, 'a> {
 
     fn emit_scalar(&mut self, expr: &Expr) -> Result<()> {
         match &expr.kind {
-            ExprKind::Match { .. } => Err(Diagnostic::new(expr.span, "`match` is only supported in propositions for now")),
+            ExprKind::Match { scrutinee, arms } => {
+                let desugared = self.desugared_match(scrutinee, arms, expr.span)?;
+                self.emit_scalar(&desugared)
+            }
             ExprKind::Slice { .. } => Err(Diagnostic::new(expr.span, "a slice must be borrowed: write `&a[low..high]`")),
             ExprKind::Integer(value) => {
                 let value: i64 = i64::try_from(value).or_else(|_| u64::try_from(value).map(|v| v as i64)).map_err(|_| Diagnostic::new(expr.span, "integer literal does not fit in 64 bits"))?;
@@ -965,6 +979,23 @@ impl<'g, 'a> Lowering<'g, 'a> {
         }
     }
 
+    fn path_variant(&self, path: &ast::Path) -> Result<Option<(Type, String)>> {
+        if path.segments.len() == 1 && self.lookup(&path.segments[0].name.name).is_some() {
+            return Ok(None);
+        }
+        let Ok(Resolved::Associated(ty, rest)) = self.scope().resolve_path(path) else { return Ok(None) };
+        let ty = self.subst(&ty);
+        let Some(segment) = rest.last() else { return Ok(None) };
+        Ok(layout::variant_index(&self.generator.types, &ty, &segment.name.name).map(|_| (ty, segment.name.name.clone())))
+    }
+
+    fn desugared_match(&self, scrutinee: &Expr, arms: &[ast::MatchArm], span: Span) -> Result<Expr> {
+        let (aggregate, _) = self.deref_type(&self.type_of(scrutinee)?);
+        let variants = self.generator.types.variants(&aggregate).ok_or_else(|| Diagnostic::new(scrutinee.span, format!("`{}` is not a pattern type", self.program().type_name(&aggregate))))?;
+        let names: Vec<String> = variants.into_iter().map(|(name, _)| name).collect();
+        crate::syntax::desugar::match_to_if(scrutinee, arms, &names, span)
+    }
+
     fn variant_cast(&self, inner: &Expr, target: &ast::TypeExpr) -> Result<Option<(Type, u32)>> {
         let ast::TypeKind::Path(path) = &target.kind else { return Ok(None) };
         let [segment] = path.segments.as_slice() else { return Ok(None) };
@@ -993,7 +1024,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
 
     fn type_of(&self, expr: &Expr) -> Result<Type> {
         Ok(match &expr.kind {
-            ExprKind::Match { .. } => return Err(Diagnostic::new(expr.span, "`match` is only supported in propositions for now")),
+            ExprKind::Match { scrutinee, arms } => self.type_of(&self.desugared_match(scrutinee, arms, expr.span)?)?,
             ExprKind::Integer(_) => Type::Integer,
             ExprKind::Bool(_) | ExprKind::Is(..) => self.bool_type(),
             ExprKind::Str(_) => match self.program().prelude.get("str") {
@@ -1011,6 +1042,12 @@ impl<'g, 'a> Lowering<'g, 'a> {
                     if let Some(local) = self.lookup(&single.name.name) {
                         return Ok(local.ty.clone());
                     }
+                    if let Some((_, ty)) = self.inferred.borrow().iter().rev().find(|(name, _)| *name == single.name.name) {
+                        return Ok(ty.clone());
+                    }
+                }
+                if let Some((ty, variant)) = self.path_variant(path)? {
+                    return self.infer_variant(&ty, &variant, &[], None);
                 }
                 match self.scope().resolve_path(path)? {
                     Resolved::Item(ItemRef::Const(id)) => self.program().const_decl(id).ty.clone(),
@@ -1057,13 +1094,9 @@ impl<'g, 'a> Lowering<'g, 'a> {
                 let ty = self.lower_type(ty)?;
                 self.infer_struct(&ty, fields)?
             }
-            ExprKind::Block(block) | ExprKind::Update { body: block, .. } => match &block.tail {
-                Some(tail) => self.type_of(tail)?,
-                None if block.stmts.iter().any(|s| matches!(s.kind, StmtKind::Return(_))) => Type::Never,
-                None => Type::Unit,
-            },
+            ExprKind::Block(block) | ExprKind::Update { body: block, .. } => self.block_type(block)?,
             ExprKind::If { then, otherwise, .. } => match (&then.tail, otherwise) {
-                (Some(tail), _) => self.type_of(tail)?,
+                (Some(_), _) => self.block_type(then)?,
                 (None, Some(otherwise)) => self.type_of(otherwise)?,
                 (None, None) => Type::Unit,
             },
@@ -1071,6 +1104,29 @@ impl<'g, 'a> Lowering<'g, 'a> {
                 return Err(Diagnostic::new(expr.span, "ideal expressions have no runtime type"));
             }
         })
+    }
+
+    fn block_type(&self, block: &ast::Block) -> Result<Type> {
+        let mark = self.inferred.borrow().len();
+        for stmt in &block.stmts {
+            if let StmtKind::Let { ideal: false, pattern: Pattern::Binding(name), ty, init } = &stmt.kind {
+                let ty = match ty {
+                    Some(ty) => self.lower_type(ty)?,
+                    None => match self.type_of(init)? {
+                        Type::Integer => self.machine_named("usize"),
+                        other => other,
+                    },
+                };
+                self.inferred.borrow_mut().push((name.name.clone(), ty));
+            }
+        }
+        let result = match &block.tail {
+            Some(tail) => self.type_of(tail),
+            None if block.stmts.iter().any(|s| matches!(s.kind, StmtKind::Return(_))) => Ok(Type::Never),
+            None => Ok(Type::Unit),
+        };
+        self.inferred.borrow_mut().truncate(mark);
+        result
     }
 
     fn associated_type(&self, ty: &Type, name: &str, span: Span) -> Result<Type> {

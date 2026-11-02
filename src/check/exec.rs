@@ -2,7 +2,7 @@ use crate::check::eval::Operand;
 use crate::check::state::{Content, Link, PlaneId};
 use crate::check::{Ctx, FactKey, Local, Maintained};
 use crate::diagnostics::{Diagnostic, Result};
-use crate::logic::term::{Prop, store};
+use crate::logic::term::{Prop, TermRef, store};
 use crate::model::types::*;
 use crate::source::Span;
 use crate::syntax::ast::{self, Expr, ExprKind, Pattern, Stmt, StmtKind};
@@ -472,6 +472,7 @@ impl Ctx<'_> {
         let saved_maintained = self.maintained.clone();
         self.state.assume(condition.clone());
         let (then_value, then_flow) = self.block_with_flow(then)?;
+        let then_read = if then_flow == Flow::Next { Some(self.read(then_value.clone(), span)?) } else { None };
         let then_state = std::mem::replace(&mut self.state, before);
         self.maintained = saved_maintained.clone();
         self.state.assume(condition.clone().not());
@@ -484,6 +485,7 @@ impl Ctx<'_> {
             }
             None => (Operand::Unit, Flow::Next),
         };
+        let else_read = if else_flow == Flow::Next { Some(self.read(else_value.clone(), span)?) } else { None };
         let else_state = std::mem::replace(&mut self.state, then_state);
         self.maintained = saved_maintained;
         match (then_flow, else_flow) {
@@ -499,12 +501,12 @@ impl Ctx<'_> {
             (Flow::Next, Flow::Next) => {
                 let then_state = self.state.clone();
                 self.merge(condition.clone(), then_state, else_state, base_hyps);
-                self.merge_values(condition, then_value, else_value, span)
+                self.merge_values(condition, then_value, else_value, then_read.expect("then value"), else_read.expect("else value"), span)
             }
         }
     }
 
-    fn merge_values(&mut self, condition: Prop, then_value: Operand, else_value: Operand, span: Span) -> Result<Operand> {
+    fn merge_values(&mut self, condition: Prop, then_value: Operand, else_value: Operand, then_read: (TermRef, Type), else_read: (TermRef, Type), span: Span) -> Result<Operand> {
         match (&then_value, &else_value) {
             (Operand::Unit, Operand::Unit) => Ok(Operand::Unit),
             (Operand::Place(a), Operand::Place(b)) if a == b => Ok(then_value),
@@ -517,8 +519,8 @@ impl Ctx<'_> {
                 Ok(Operand::Place(self.merge_planes(&condition, *a, *b, "branch", None)))
             }
             _ => {
-                let (ta, ty_a) = self.read(then_value.clone(), span)?;
-                let (tb, ty_b) = self.read(else_value.clone(), span)?;
+                let (ta, ty_a) = then_read;
+                let (tb, ty_b) = else_read;
                 let ty = if matches!(ty_a, Type::Integer) { ty_b.clone() } else { ty_a.clone() };
                 if !self.types().same(&ty_a, &ty_b) && !matches!(ty_a, Type::Integer) && !matches!(ty_b, Type::Integer) {
                     return Err(Diagnostic::new(span, format!("branches have different types `{}` and `{}`", self.program().type_name(&ty_a), self.program().type_name(&ty_b))));
