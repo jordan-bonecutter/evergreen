@@ -90,9 +90,9 @@ impl Ctx<'_> {
     }
 
     fn finish(&mut self, value: Operand, span: Span) -> Result<()> {
-        self.restored(span)?;
         let ret = self.ret.clone();
         let result = self.bind_value("result", value, &ret, span)?;
+        self.restored(span)?;
         self.result = Some(result);
         self.old = self.entry.clone();
         let ensures = self.ensures.clone();
