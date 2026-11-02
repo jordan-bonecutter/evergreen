@@ -703,6 +703,18 @@ type x: usize = 10;
 fact x == 9 by {trustme};
 ```
 
+## Standard library
+
+`std` is written in Evergreen and verified like any program. `std::alloc`
+holds the `Allocator` trait and `Global`, a size-class allocator over the raw
+primitives in `std::mem` and the per-target system layer `std::sys`.
+`std::vec::Vec`, `std::rc::Rc`, `std::option::Option` and `std::result::Result`
+follow the examples above. `std::str` defines `str` as a length and a borrowed
+byte array; literals have that type, and `&bytes[low..high]` borrows a slice
+whose length the type carries. `std::string::String` grows a `Vec<u8>`,
+`std::io` prints, `std::fs` opens, reads, writes and removes files, and
+`std::map::HashMap` is an open-addressing table over `std::hash::{Hash, Eq}`.
+
 ## Outcomes and panics
 
 An `ensures` clause is a predicate over how the function ends. `panic` names

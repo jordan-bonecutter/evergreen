@@ -250,6 +250,12 @@ impl<'a> Ctx<'a> {
         if self.types().droppable(&ty) {
             return Ok(());
         }
+        if let (state::Content::Struct(children), false) = (self.state.plane(plane).content.clone(), self.types().has_drop_impl(&ty)) {
+            for (field, child) in children {
+                self.release(child, &format!("{name}.{field}"), span)?;
+            }
+            return Ok(());
+        }
         Err(Diagnostic::new(span, format!("`{name}` of type `{}` must be consumed before it goes out of scope", self.program().type_name(&ty))))
     }
 
