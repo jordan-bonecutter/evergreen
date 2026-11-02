@@ -76,6 +76,10 @@ impl Ctx<'_> {
                     return Err(Diagnostic::new(expr.span, "index must be an integer"));
                 }
                 let array = self.array_of(base, expr.span)?;
+                if !self.in_proposition {
+                    let length = self.array_length(array).ok_or_else(|| Diagnostic::new(expr.span, format!("the length of `{}` is not known", self.view().plane(array).name)))?;
+                    self.prove(&Prop::and([Prop::Le(int(0), index.clone()), Prop::Lt(index.clone(), length)]), expr.span, "the index is within bounds")?;
+                }
                 Ok(Operand::Place(self.element_plane(array, index, expr.span)?))
             }
             ExprKind::Call { .. } => unreachable!(),

@@ -56,7 +56,12 @@ pub struct Generator<'a> {
     pub data: Vec<Vec<u8>>,
 }
 
-pub fn compile(program: &Program, target: Target) -> Result<Vec<u8>> {
+pub struct Compiled {
+    pub image: Vec<u8>,
+    pub trusted: Vec<FnId>,
+}
+
+pub fn compile(program: &Program, target: Target) -> Result<Compiled> {
     let main_module = program.roots.get("main").copied().ok_or_else(|| Diagnostic::unlocated("no program module"))?;
     let main = find_main(program, main_module)?;
     let mut generator = Generator { program, types: Types { program }, target, instances: IndexMap::new(), queue: Vec::new(), functions: Vec::new(), data: Vec::new() };
@@ -69,15 +74,19 @@ pub fn compile(program: &Program, target: Target) -> Result<Vec<u8>> {
         }
         generator.functions[index] = function;
     }
-    match target {
-        Target::X86_64 => x86::emit(&generator, entry),
+    let mut trusted: Vec<FnId> = generator.instances.keys().map(|i| i.id).filter(|id| matches!(program.fn_decl(*id).body, crate::syntax::ast::FnBody::Extern(_))).collect();
+    trusted.sort();
+    trusted.dedup();
+    let image = match target {
+        Target::X86_64 => x86::emit(&generator, entry)?,
         Target::Wasm32 => {
             let ret = &program.fn_decl(main).ret;
             let width = ir::Width::of_size(layout::layout(&generator.types, ret).size);
             let signed = generator.types.machine(ret).is_some_and(|m| matches!(m.repr, Repr::Integral { signed: true, .. }));
-            wasm::emit(&generator, entry, wasm::ResultKind { width, signed })
+            wasm::emit(&generator, entry, wasm::ResultKind { width, signed })?
         }
-    }
+    };
+    Ok(Compiled { image, trusted })
 }
 
 fn find_main(program: &Program, module: ModuleId) -> Result<FnId> {

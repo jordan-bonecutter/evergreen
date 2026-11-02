@@ -27,10 +27,16 @@ pub struct Checker<'a> {
     pub types: Types<'a>,
     pub symbols: Rc<RefCell<Symbols>>,
     pub may_panic: Vec<bool>,
+    pub obligations: std::cell::Cell<usize>,
 }
 
-pub fn check_program(program: &Program) -> Vec<Diagnostic> {
-    let checker = Checker { program, types: Types { program }, symbols: Rc::new(RefCell::new(Symbols::default())), may_panic: panics::may_panic(program) };
+pub struct Report {
+    pub diagnostics: Vec<Diagnostic>,
+    pub obligations: usize,
+}
+
+pub fn check_program(program: &Program) -> Report {
+    let checker = Checker { program, types: Types { program }, symbols: Rc::new(RefCell::new(Symbols::default())), may_panic: panics::may_panic(program), obligations: std::cell::Cell::new(0) };
     let mut diagnostics = Vec::new();
     for (k, decl) in program.types.iter().enumerate() {
         if let Err(diagnostic) = checker.check_type_decl(TypeId(k as u32), decl) {
@@ -47,7 +53,7 @@ pub fn check_program(program: &Program) -> Vec<Diagnostic> {
             }
         }
     }
-    diagnostics
+    Report { diagnostics, obligations: checker.obligations.get() }
 }
 
 pub fn tracing() -> bool {
@@ -281,6 +287,7 @@ impl<'a> Ctx<'a> {
     }
 
     pub fn prove(&self, goal: &Prop, span: Span, what: &str) -> Result<()> {
+        self.checker.obligations.set(self.checker.obligations.get() + 1);
         let started = tracing().then(std::time::Instant::now);
         if let Some(needle) = std::env::var_os("EVG_DUMP") {
             let symbols = self.state.symbols.borrow();

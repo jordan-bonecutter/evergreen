@@ -27,6 +27,17 @@ fn installed_path(relative: &str) -> PathBuf {
     repo.join(relative)
 }
 
+pub mod embedded {
+    include!(concat!(env!("OUT_DIR"), "/embedded.rs"));
+}
+
+pub fn load_embedded(source: &str, target: &str) -> (SourceMap, Result<Program>) {
+    let mut loaded = Loaded { sys_variant: Some(target.to_owned()), ..Loaded::default() };
+    let parsed = loaded.load_embedded(embedded::FILES, target).and_then(|()| loaded.load_text("main.evg", source.to_owned(), vec!["main".to_owned()]).map(|_| ()));
+    let Loaded { sources, modules, .. } = loaded;
+    (sources, parsed.and_then(|()| resolve(modules)))
+}
+
 pub fn load(options: &Options) -> (SourceMap, Result<Program>) {
     let mut loaded = Loaded { sys_variant: options.target.file_stem().map(|stem| stem.to_string_lossy().into_owned()), ..Loaded::default() };
     let parsed = load_modules(&mut loaded, options);

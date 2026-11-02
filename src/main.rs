@@ -67,11 +67,11 @@ fn check(options: Options) -> Option<(SourceMap, evergreen::model::decls::Progra
     let (sources, program) = load(&options);
     match program {
         Ok(program) => {
-            let diagnostics = evergreen::check::check_program(&program);
-            for diagnostic in &diagnostics {
+            let report = evergreen::check::check_program(&program);
+            for diagnostic in &report.diagnostics {
                 eprint!("{}", diagnostic.render(&sources));
             }
-            if diagnostics.is_empty() {
+            if report.diagnostics.is_empty() {
                 Some((sources, program))
             } else {
                 None
@@ -95,8 +95,8 @@ fn build(options: Options, output: &PathBuf) -> Option<()> {
     };
     let (sources, program) = check(options)?;
     match evergreen::codegen::compile(&program, target) {
-        Ok(image) => {
-            if let Err(error) = write_executable(output, &image) {
+        Ok(compiled) => {
+            if let Err(error) = write_executable(output, &compiled.image) {
                 eprintln!("error: cannot write {}: {error}", output.display());
                 return None;
             }
