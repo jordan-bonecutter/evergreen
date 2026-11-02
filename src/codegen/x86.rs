@@ -114,6 +114,17 @@ impl Emitter {
                 }
                 Op::Mul => asm.imul_rr(Reg::Rax, Reg::Rbx),
                 Op::Xor => asm.xor_rr(Reg::Rax, Reg::Rbx),
+                Op::And => asm.and_rr(Reg::Rax, Reg::Rbx),
+                Op::Or => asm.or_rr(Reg::Rax, Reg::Rbx),
+                Op::Shl | Op::ShrSigned | Op::ShrUnsigned => {
+                    asm.mov_rr(Reg::Rcx, Reg::Rax);
+                    asm.mov_rr(Reg::Rax, Reg::Rbx);
+                    asm.shift_cl(Reg::Rax, match op {
+                        Op::Shl => 4,
+                        Op::ShrUnsigned => 5,
+                        _ => 7,
+                    });
+                }
                 Op::DivSigned | Op::DivUnsigned | Op::RemSigned | Op::RemUnsigned => {
                     let signed = matches!(op, Op::DivSigned | Op::RemSigned);
                     asm.mov_rr(Reg::Rsi, Reg::Rax);

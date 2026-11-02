@@ -849,7 +849,7 @@ impl Ctx<'_> {
 
     fn binary(&mut self, op: BinaryOp, left: &Expr, right: &Expr, span: Span) -> Result<Operand> {
         match op {
-            BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem => {
+            BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem | BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor | BinaryOp::Shl | BinaryOp::Shr => {
                 let (a, ta) = self.eval_value(left)?;
                 let (b, tb) = self.eval_value(right)?;
                 let (term, ty) = self.arithmetic(op, (a, ta), (b, tb), span)?;
@@ -873,14 +873,25 @@ impl Ctx<'_> {
             (false, false) if self.types().same(&self.types().scalar_base(&ta), &self.types().scalar_base(&tb)) => self.types().scalar_base(&ta),
             _ => return Err(Diagnostic::new(span, format!("mismatched operand types `{}` and `{}`", self.program().type_name(&ta), self.program().type_name(&tb)))),
         };
-        let func = match op {
-            BinaryOp::Add => Func::Add,
-            BinaryOp::Sub => Func::Sub,
-            BinaryOp::Mul => Func::Mul,
-            BinaryOp::Div => Func::Div,
-            _ => Func::Rem,
+        let shift = match &*b {
+            Term::Int(k) if *k >= 0.into() && *k < 64.into() => Some(int(num_bigint::BigInt::from(2).pow(k.try_into().unwrap_or(0)))),
+            _ => None,
         };
-        let exact = app(func, vec![a, b.clone()]);
+        let exact = match (op, shift) {
+            (BinaryOp::Add, _) => app(Func::Add, vec![a, b.clone()]),
+            (BinaryOp::Sub, _) => app(Func::Sub, vec![a, b.clone()]),
+            (BinaryOp::Mul, _) => app(Func::Mul, vec![a, b.clone()]),
+            (BinaryOp::Div, _) => app(Func::Div, vec![a, b.clone()]),
+            (BinaryOp::Rem, _) => app(Func::Rem, vec![a, b.clone()]),
+            (BinaryOp::Shl, Some(power)) => app(Func::Mul, vec![a, power]),
+            (BinaryOp::Shr, Some(power)) => app(Func::Div, vec![a, power]),
+            (BinaryOp::Shl, None) => crate::logic::term::named("shl", vec![a, b.clone()]),
+            (BinaryOp::Shr, None) => crate::logic::term::named("shr", vec![a, b.clone()]),
+            (BinaryOp::BitAnd, _) => crate::logic::term::named("bitand", vec![a, b.clone()]),
+            (BinaryOp::BitOr, _) => crate::logic::term::named("bitor", vec![a, b.clone()]),
+            (BinaryOp::BitXor, _) => crate::logic::term::named("bitxor", vec![a, b.clone()]),
+            _ => unreachable!("arithmetic operator"),
+        };
         if self.in_proposition {
             return Ok((exact, result_type));
         }

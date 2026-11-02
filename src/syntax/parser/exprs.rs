@@ -45,7 +45,7 @@ impl Parser {
     }
 
     fn comparison(&mut self) -> Result<Expr> {
-        let left = self.additive()?;
+        let left = self.bit_or()?;
         let op = match self.peek() {
             Some(Token::EqEq) => BinaryOp::Eq,
             Some(Token::Ne) => BinaryOp::Ne,
@@ -56,12 +56,53 @@ impl Parser {
             _ => return Ok(left),
         };
         self.advance();
-        let right = self.additive()?;
+        let right = self.bit_or()?;
         Ok(binary(op, left, right))
     }
 
     pub(super) fn generic_expr(&mut self) -> Result<Expr> {
-        self.additive()
+        self.bit_or()
+    }
+
+    fn bit_or(&mut self) -> Result<Expr> {
+        let mut left = self.bit_xor()?;
+        while self.at(&Token::Pipe) {
+            self.advance();
+            left = binary(BinaryOp::BitOr, left, self.bit_xor()?);
+        }
+        Ok(left)
+    }
+
+    fn bit_xor(&mut self) -> Result<Expr> {
+        let mut left = self.bit_and()?;
+        while self.at(&Token::Caret) {
+            self.advance();
+            left = binary(BinaryOp::BitXor, left, self.bit_and()?);
+        }
+        Ok(left)
+    }
+
+    fn bit_and(&mut self) -> Result<Expr> {
+        let mut left = self.shift()?;
+        while self.at(&Token::Amp) && !matches!(self.peek_at(1), Some(Token::Amp)) {
+            self.advance();
+            left = binary(BinaryOp::BitAnd, left, self.shift()?);
+        }
+        Ok(left)
+    }
+
+    fn shift(&mut self) -> Result<Expr> {
+        let mut left = self.additive()?;
+        loop {
+            let op = match (self.peek(), self.peek_at(1)) {
+                (Some(Token::Lt), Some(Token::Lt)) if self.adjacent() => BinaryOp::Shl,
+                (Some(Token::Gt), Some(Token::Gt)) if self.adjacent() => BinaryOp::Shr,
+                _ => return Ok(left),
+            };
+            self.advance();
+            self.advance();
+            left = binary(op, left, self.additive()?);
+        }
     }
 
     fn additive(&mut self) -> Result<Expr> {

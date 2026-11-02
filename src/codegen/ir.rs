@@ -41,7 +41,12 @@ pub enum Op {
     DivUnsigned,
     RemSigned,
     RemUnsigned,
+    And,
+    Or,
     Xor,
+    Shl,
+    ShrSigned,
+    ShrUnsigned,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

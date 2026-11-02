@@ -30,6 +30,13 @@ impl Parser {
         self.tokens.get(self.position + offset).map(|lexed| &lexed.token)
     }
 
+    fn adjacent(&self) -> bool {
+        match (self.tokens.get(self.position), self.tokens.get(self.position + 1)) {
+            (Some(a), Some(b)) => a.span.end == b.span.start,
+            _ => false,
+        }
+    }
+
     fn at(&self, token: &Token) -> bool {
         self.peek() == Some(token)
     }
@@ -168,6 +175,7 @@ fn punctuation(token: &Token) -> &'static str {
         Token::Star => "*",
         Token::Slash => "/",
         Token::Percent => "%",
+        Token::Caret => "^",
         Token::Dot => ".",
         Token::DotDot => "..",
         Token::Comma => ",",

@@ -33,6 +33,7 @@ pub enum Token {
     #[token("||")] OrOr,
     #[token("&")] Amp,
     #[token("|")] Pipe,
+    #[token("^")] Caret,
     #[token("!")] Bang,
     #[token("+")] Plus,
     #[token("-")] Minus,

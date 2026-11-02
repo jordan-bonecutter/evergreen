@@ -897,6 +897,11 @@ impl<'g, 'a> Lowering<'g, 'a> {
             BinaryOp::Mul => Inst::Binary(Op::Mul),
             BinaryOp::Div => Inst::Binary(if signed { Op::DivSigned } else { Op::DivUnsigned }),
             BinaryOp::Rem => Inst::Binary(if signed { Op::RemSigned } else { Op::RemUnsigned }),
+            BinaryOp::BitAnd => Inst::Binary(Op::And),
+            BinaryOp::BitOr => Inst::Binary(Op::Or),
+            BinaryOp::BitXor => Inst::Binary(Op::Xor),
+            BinaryOp::Shl => Inst::Binary(Op::Shl),
+            BinaryOp::Shr => Inst::Binary(if signed { Op::ShrSigned } else { Op::ShrUnsigned }),
             BinaryOp::Eq => Inst::Compare(Cond::Eq),
             BinaryOp::Ne => Inst::Compare(Cond::Ne),
             BinaryOp::Lt => Inst::Compare(if signed { Cond::Lt } else { Cond::Below }),
@@ -1097,7 +1102,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
             ExprKind::Unary(UnaryOp::Not, _) => self.bool_type(),
             ExprKind::Unary(UnaryOp::Negate, inner) => self.type_of(inner)?,
             ExprKind::Binary(op, left, right) => match op {
-                BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem => {
+                BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem | BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor | BinaryOp::Shl | BinaryOp::Shr => {
                     let left = self.type_of(left)?;
                     if matches!(left, Type::Integer) { self.type_of(right)? } else { left }
                 }

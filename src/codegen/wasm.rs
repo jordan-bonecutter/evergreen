@@ -442,7 +442,12 @@ impl Emitter {
                     Op::DivUnsigned => 0x80,
                     Op::RemSigned => 0x81,
                     Op::RemUnsigned => 0x82,
+                    Op::And => 0x83,
+                    Op::Or => 0x84,
                     Op::Xor => 0x85,
+                    Op::Shl => 0x86,
+                    Op::ShrSigned => 0x87,
+                    Op::ShrUnsigned => 0x88,
                 });
                 self.code.local_set(A);
             }

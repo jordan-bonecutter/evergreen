@@ -201,6 +201,20 @@ impl Asm {
         self.alu_rr(0x31, dst, src);
     }
 
+    pub fn and_rr(&mut self, dst: Reg, src: Reg) {
+        self.alu_rr(0x21, dst, src);
+    }
+
+    pub fn or_rr(&mut self, dst: Reg, src: Reg) {
+        self.alu_rr(0x09, dst, src);
+    }
+
+    pub fn shift_cl(&mut self, reg: Reg, extension: u8) {
+        self.rex_always(true, 0, reg as u8);
+        self.code.push(0xD3);
+        self.modrm_reg(extension, reg as u8);
+    }
+
     pub fn cmp_rr(&mut self, left: Reg, right: Reg) {
         self.alu_rr(0x39, left, right);
     }
