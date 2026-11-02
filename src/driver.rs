@@ -37,6 +37,10 @@ pub fn load(options: &Options) -> (SourceMap, Result<Program>) {
 fn load_modules(loaded: &mut Loaded, options: &Options) -> Result<()> {
     loaded.load_single(&options.target, vec!["target".to_owned()])?;
     loaded.load_tree(&options.std, vec!["std".to_owned()])?;
+    let same = |a: &std::path::Path, b: &std::path::Path| a.canonicalize().ok() == b.canonicalize().ok();
+    if same(&options.root, &options.std) {
+        return Ok(());
+    }
     if options.root.is_dir() {
         loaded.load_tree(&options.root, vec!["main".to_owned()])?;
     } else {

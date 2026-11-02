@@ -88,7 +88,13 @@ pub fn constant(name: &str) -> TermRef {
 
 impl Prop {
     pub fn eq(a: TermRef, b: TermRef) -> Prop {
-        Prop::Eq(a, b)
+        match (&*a, &*b) {
+            _ if a == b => Prop::True,
+            (Term::Int(x), Term::Int(y)) => {
+                if x == y { Prop::True } else { Prop::False }
+            }
+            _ => Prop::Eq(a, b),
+        }
     }
 
     pub fn ne(a: TermRef, b: TermRef) -> Prop {
@@ -137,7 +143,11 @@ impl Prop {
     }
 
     pub fn implies(self, other: Prop) -> Prop {
-        Prop::Implies(Box::new(self), Box::new(other))
+        match (self, other) {
+            (Prop::False, _) | (_, Prop::True) => Prop::True,
+            (Prop::True, other) => other,
+            (this, other) => Prop::Implies(Box::new(this), Box::new(other)),
+        }
     }
 
     pub fn iff(self, other: Prop) -> Prop {
