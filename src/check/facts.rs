@@ -10,7 +10,7 @@ use crate::source::Span;
 use crate::syntax::ast::{Expr, ExprKind};
 
 impl Ctx<'_> {
-    fn type_invariants(&mut self, plane: PlaneId) -> Result<Vec<(FactKey, Prop)>> {
+    fn type_invariants(&mut self, plane: PlaneId, include_lifted: bool) -> Result<Vec<(FactKey, Prop)>> {
         let mut out = Vec::new();
         let ty = self.state.plane(plane).declared.clone();
         let Type::Named(id, args) = &ty else { return Ok(out) };
@@ -20,22 +20,34 @@ impl Ctx<'_> {
         let generics: Vec<GenericInScope> = decl.generics.iter().map(|g| GenericInScope { name: g.name.clone(), id: g.id, kind: g.kind.clone() }).collect();
         let module = decl.module;
         for (index, fact) in facts.iter().enumerate() {
+            let key = FactKey::Type { plane, index };
+            if !include_lifted && self.lifted.contains(&key) {
+                continue;
+            }
             let prop = self.in_type_context(plane, module, &generics, &bindings, &ty, |ctx| ctx.eval_prop(&fact.proposition))?;
-            out.push((FactKey::Type { plane, index }, prop));
+            out.push((key, prop));
         }
         Ok(out)
     }
 
     pub fn invariants(&mut self, plane: PlaneId) -> Result<Vec<(FactKey, Prop)>> {
-        let mut out = self.type_invariants(plane)?;
+        self.invariants_including(plane, false)
+    }
+
+    fn invariants_including(&mut self, plane: PlaneId, include_lifted: bool) -> Result<Vec<(FactKey, Prop)>> {
+        let mut out = self.type_invariants(plane, include_lifted)?;
         let subject = match self.state.plane(plane).content {
             Content::Pointer { target, .. } => target,
             _ => plane,
         };
         let attached = self.state.plane(plane).facts.clone();
         for (index, attached) in attached.iter().enumerate() {
+            let key = FactKey::Attached { plane, index };
+            if !include_lifted && self.lifted.contains(&key) {
+                continue;
+            }
             let prop = self.in_type_context(subject, attached.module, &attached.generics, &attached.bindings, &attached.self_type, |ctx| ctx.eval_prop(&attached.fact.proposition))?;
-            out.push((FactKey::Attached { plane, index }, prop));
+            out.push((key, prop));
         }
         Ok(out)
     }
@@ -103,6 +115,9 @@ impl Ctx<'_> {
         let subtree = self.state.subtree(written);
         let maintained = self.maintained.clone();
         for fact in maintained {
+            if !self.fact_applies(&fact) {
+                continue;
+            }
             let touches = fact.reads.iter().any(|r| subtree.contains(r) || affected.contains(r));
             let key = FactKey::Local(fact.name.clone().unwrap_or_default());
             if !touches || self.lifted.contains(&key) {
@@ -180,7 +195,7 @@ impl Ctx<'_> {
     pub fn fact_prop(&mut self, key: &FactKey, span: Span) -> Result<Prop> {
         match key {
             FactKey::Type { plane, .. } | FactKey::Attached { plane, .. } => {
-                let facts = self.invariants(*plane)?;
+                let facts = self.invariants_including(*plane, true)?;
                 facts.into_iter().find(|(k, _)| k == key).map(|(_, p)| p).ok_or_else(|| Diagnostic::new(span, "fact no longer applies"))
             }
             FactKey::Local(name) => {

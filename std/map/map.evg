@@ -1,0 +1,219 @@
+use std::alloc::Allocator;
+use std::alloc::Global;
+use std::hash::Eq;
+use std::hash::Hash;
+use std::option::Option;
+
+pub type Entry<K, V> = struct {
+    key: K;
+    value: V;
+};
+
+pub type Slot<K, V> = pattern {
+    Empty,
+    Full(Entry<K, V>),
+};
+
+pub opaque type HashMap<K, V, A = Global> = struct {
+    alloc: A;
+    cap: usize;
+    len: usize;
+    type Slots = array_head<element: Slot<K, V> | shape(Slot<K, V>), n: ideal self.cap>;
+    slots: unique(type: Slots, allocator: ideal self.alloc);
+} where {
+    fact has_room = 2 * self.len <= self.cap && self.cap > 0;
+    fact slots_initialized = forall(i: integer) where 0 <= i && i < self.cap {
+        typeof(self.slots[i]) == Slot::<K, V>
+    };
+}
+
+impl<K: Hash + Eq, V> HashMap<K, V, Global> {
+    pub fn new() -> Self {
+        Self::new_in(Global::get())
+    }
+}
+
+impl<K: Hash + Eq, V, A: Allocator> HashMap<K, V, A> {
+    const CAP_INIT: usize = 8;
+
+    pub fn new_in(alloc: A) -> Self {
+        let cap = 0;
+        let slots = Self::empty_slots(&mut alloc, &mut cap, Self::CAP_INIT);
+        Self {alloc: alloc, cap: cap, len: 0, slots: slots}
+    }
+
+    fn empty_slots(alloc: &mut A, cap: &mut usize, count: usize)
+        -> unique(type: array_head<element: Slot<K, V> | shape(Slot<K, V>), n: ideal *cap>, allocator: ideal *alloc)
+        where count > 0
+        ensures (
+            *cap == count &&
+            forall(i: integer) where 0 <= i && i < count {
+                typeof(result[i]) == Slot::<K, V>
+            }
+        ) || panic
+    {
+        let slots = alloc.make_array::<Slot<K, V>>(cap, count);
+        let i = 0;
+        fact filled = forall(j: integer) where 0 <= j && j < i {
+            typeof(slots[j]) == Slot::<K, V>
+        };
+        fact in_range = i <= count;
+        fact rest_empty = forall(j: integer) where i <= j && j < count {
+            typeof(slots[j]) == shape(Slot<K, V>)
+        };
+        while i < count {
+            let empty: Slot<K, V> = Slot::Empty;
+            update filled, rest_empty with {
+                i == old(i) + 1;
+            } by {
+                swap_types(slots[i], empty);
+                i = i + 1;
+            }
+        }
+        slots
+    }
+
+    pub const method& len() -> usize
+        ensures result == self.len
+    {
+        self.len
+    }
+
+    method& find(key: &K) -> usize
+        ensures result < self.cap
+    {
+        let i = key.hash() % self.cap;
+        fact bounded = i < self.cap;
+        while self.slots[i] is Full && !(&(self.slots[i] as Full)).key.equals(key) {
+            i = (i + 1) % self.cap;
+        }
+        i
+    }
+
+    pub method& get(key: &K) -> Option<&V> {
+        let i = self.find(key);
+        if self.slots[i] is Full {
+            let entry = &(self.slots[i] as Full);
+            Option::some(&entry.value)
+        } else {
+            Option::none()
+        }
+    }
+
+    pub method& contains(key: &K) -> bool {
+        let i = self.find(key);
+        self.slots[i] is Full
+    }
+
+    pub mut method& insert(key: K, value: V) {
+        if self.len >= usize::MAX / 2 {
+            panic();
+        }
+        if 2 * (self.len + 1) > self.cap {
+            self.grow();
+        }
+        let i = self.find(&key);
+        if self.slots[i] is Empty {
+            self.len = self.len + 1;
+        }
+        update slots_initialized with {
+            typeof(self.slots[i]) == Slot::<K, V>;
+        } by {
+            drop(self.slots[i]);
+            let fresh = Slot::Full(Entry {key: key, value: value});
+            swap_types(self.slots[i], fresh);
+        }
+    }
+
+    mut method& grow()
+        ensures (self.len == old(self.len) && self.cap >= 2 * old(self.cap)) || panic
+    {
+        if self.cap > usize::MAX / 2 {
+            panic();
+        }
+        let cap = 0;
+        let fresh = Self::empty_slots(&mut self.alloc, &mut cap, self.cap * 2);
+        update has_room, slots_initialized with {
+            self.len == old(self.len);
+            self.cap == 2 * old(self.cap);
+        } by {
+            let i = 0;
+            fact in_range = i <= self.cap;
+            fact fresh_ready = forall(j: integer) where 0 <= j && j < cap {
+                typeof(fresh[j]) == Slot::<K, V>
+            };
+            fact drained = forall(j: integer) where 0 <= j && j < i {
+                typeof(self.slots[j]) == shape(Slot<K, V>)
+            };
+            fact remaining = forall(j: integer) where i <= j && j < self.cap {
+                typeof(self.slots[j]) == Slot::<K, V>
+            };
+            while i < self.cap {
+                update drained, remaining with {
+                    i == old(i) + 1;
+                } by {
+                    if self.slots[i] is Full {
+                        let entry = self.slots[i] as Full;
+                        Self::place(&mut fresh, &self.alloc, &cap, entry);
+                    } else {
+                        drop(self.slots[i]);
+                    }
+                    i = i + 1;
+                }
+            }
+            let old_slots = self.slots;
+            self.alloc.free(old_slots);
+            self.cap = cap;
+            self.slots = fresh;
+        }
+    }
+
+    fn place(
+        slots: &mut unique(type: array_head<element: Slot<K, V> | shape(Slot<K, V>), n: ideal *cap>, allocator: ideal *alloc),
+        alloc: &A,
+        cap: &usize,
+        entry: Entry<K, V>
+    )
+        where
+            *cap > 0 &&
+            forall(i: integer) where 0 <= i && i < *cap {
+                typeof(slots[i]) == Slot::<K, V>
+            }
+        ensures
+            forall(i: integer) where 0 <= i && i < *cap {
+                typeof(slots[i]) == Slot::<K, V>
+            }
+    {
+        let i = entry.key.hash() % *cap;
+        fact bounded = i < *cap;
+        while slots[i] is Full {
+            i = (i + 1) % *cap;
+        }
+        drop(slots[i]);
+        let fresh = Slot::Full(entry);
+        swap_types(slots[i], fresh);
+    }
+}
+
+impl<K: Hash + Eq, V, A: Allocator> Drop for HashMap<K, V, A> {
+    method drop() {
+        let {alloc, cap, len, slots} = self;
+        let i = 0;
+        fact in_range = i <= cap;
+        fact drained = forall(j: integer) where 0 <= j && j < i {
+            typeof(slots[j]) == shape(Slot<K, V>)
+        };
+        fact remaining = forall(j: integer) where i <= j && j < cap {
+            typeof(slots[j]) == Slot::<K, V>
+        };
+        while i < cap {
+            update drained, remaining with {
+                i == old(i) + 1;
+            } by {
+                drop(slots[i]);
+                i = i + 1;
+            }
+        }
+        alloc.free(slots);
+    }
+}

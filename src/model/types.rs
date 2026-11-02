@@ -180,6 +180,18 @@ impl Type {
         self.map(&|ty| matches!(ty, Type::SelfType).then(|| self_type.clone()))
     }
 
+    pub fn mentions_params(&self, ids: &[ParamId]) -> bool {
+        match self {
+            Type::Param(id) => ids.contains(id),
+            Type::Named(_, args) => args.iter().any(|a| matches!(a, GenericArg::Type(t) if t.mentions_params(ids))),
+            Type::Union(members) => members.iter().any(|m| m.mentions_params(ids)),
+            Type::Shape(inner) | Type::Ref(_, inner) | Type::Unique(inner, _) | Type::Shared(inner, _) => inner.mentions_params(ids),
+            Type::ArrayHead { element, .. } => element.mentions_params(ids),
+            Type::Fn { params, ret } => params.iter().any(|p| p.mentions_params(ids)) || ret.mentions_params(ids),
+            _ => false,
+        }
+    }
+
     pub fn has_params(&self) -> bool {
         match self {
             Type::Param(_) | Type::SelfType => true,

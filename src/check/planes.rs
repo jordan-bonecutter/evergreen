@@ -223,16 +223,52 @@ impl Ctx<'_> {
         };
         let element = self.element_type(array).ok_or_else(|| Diagnostic::new(span, "indexed value has no element type"))?;
         let name = format!("{}[{}]", self.view().plane(array).name, crate::check::prove::render_term(self.program(), &self.state.symbols.borrow(), &index));
-        let content = match self.representative(&element) {
-            Type::Ref(..) | Type::Unique(..) | Type::Shared(..) => Content::Pointer { address: select(values, index.clone()), target: PlaneId(0) },
-            _ => Content::Scalar(select(values, index.clone())),
-        };
-        let id = self.state.add_plane(&name, element.clone(), content, Some((array, Link::Element(index.clone()))));
+        let id = self.state.add_plane(&name, element.clone(), Content::Moved, Some((array, Link::Element(index.clone()))));
+        self.derive(id, select(values, index.clone()), &element);
         self.state.plane_mut(id).type_term = Some(select(types, index));
-        if let Content::Pointer { .. } = self.state.plane(id).content {
-            self.populate(id, &name, &element);
-        }
         Ok(id)
+    }
+
+    pub fn derive(&mut self, id: PlaneId, term: TermRef, ty: &Type) {
+        let name = self.state.plane(id).name.clone();
+        let representative = self.representative(ty);
+        let content = match &representative {
+            Type::Ref(..) | Type::Unique(..) | Type::Shared(..) => {
+                self.state.plane_mut(id).content = Content::Pointer { address: term, target: PlaneId(0) };
+                self.populate(id, &name, ty);
+                return;
+            }
+            Type::Named(..) if self.types().struct_fields(&representative).is_some() => {
+                let fields = self.types().struct_fields(&representative).expect("struct");
+                let children = fields
+                    .iter()
+                    .enumerate()
+                    .map(|(k, (field, field_type, _))| {
+                        let child = self.state.add_plane(&format!("{name}.{field}"), field_type.clone(), Content::Moved, Some((id, Link::Field(field.clone()))));
+                        self.derive(child, crate::logic::term::named(&format!("field{k}"), vec![term.clone()]), field_type);
+                        self.attach_field_facts(child, &representative, field);
+                        (field.clone(), child)
+                    })
+                    .collect();
+                Content::Struct(children)
+            }
+            Type::Named(..) if self.types().variants(&representative).is_some() => {
+                let variants = self.types().variants(&representative).expect("pattern");
+                let tag = self.state.add_plane(&format!("{name}.tag"), Type::Integer, Content::Scalar(crate::logic::term::named("field0", vec![term.clone()])), Some((id, Link::Field("tag".to_owned()))));
+                let mut children = vec![("tag".to_owned(), tag)];
+                for (k, (variant, payload)) in variants.iter().enumerate() {
+                    let payload = payload.clone().unwrap_or(Type::Unit);
+                    let union = Type::Union(vec![payload.clone(), payload.clone().shape()]);
+                    let child = self.state.add_plane(&format!("{name}.{variant}"), union, Content::Moved, Some((id, Link::Field(variant.clone()))));
+                    self.derive(child, crate::logic::term::named(&format!("field{}", k + 1), vec![term.clone()]), &payload);
+                    self.state.plane_mut(child).type_term = None;
+                    children.push((variant.clone(), child));
+                }
+                Content::Struct(children)
+            }
+            _ => Content::Scalar(term),
+        };
+        self.state.plane_mut(id).content = content;
     }
 
     pub fn merge(&mut self, condition: Prop, then: State, otherwise: State, base_hyps: usize) {
@@ -300,16 +336,29 @@ impl Ctx<'_> {
     }
 
     pub fn align_reference(&mut self, operand: &Operand, resolved: &Type, span: Span) -> Result<bool> {
-        let Type::Ref(_, inner) = resolved else { return Ok(false) };
-        match operand {
-            Operand::Ref(_, view) => self.align_array_view(*view, inner, span),
-            Operand::Place(pointer) => {
-                let Type::Ref(kind, _) = self.state.plane(*pointer).ty.clone() else { return Ok(false) };
+        match (operand, resolved) {
+            (Operand::Ref(_, view), Type::Ref(_, inner)) => self.align_array_view(*view, inner, span),
+            (Operand::Place(pointer), Type::Ref(_, inner)) => {
+                let Type::Ref(kind, _) = self.resolve_places(&self.state.plane(*pointer).ty.clone(), self.owner_of(*pointer)) else { return Ok(false) };
                 let Some(view) = self.state.target(*pointer) else { return Ok(false) };
                 if !self.align_array_view(view, inner, span)? {
                     return Ok(false);
                 }
                 let ty = Type::Ref(kind, inner.clone());
+                self.state.plane_mut(*pointer).declared = ty.clone();
+                self.state.set_type(*pointer, ty);
+                Ok(true)
+            }
+            (Operand::Place(pointer), Type::Unique(inner, allocator)) => {
+                let Type::Unique(_, have_allocator) = self.resolve_places(&self.state.plane(*pointer).ty.clone(), self.owner_of(*pointer)) else { return Ok(false) };
+                if !self.types_match(&Type::Unique(Box::new(Type::Unit), have_allocator), &Type::Unique(Box::new(Type::Unit), allocator.clone())) {
+                    return Ok(false);
+                }
+                let Some(view) = self.state.target(*pointer) else { return Ok(false) };
+                if !self.align_array_view(view, inner, span)? {
+                    return Ok(false);
+                }
+                let ty = Type::Unique(inner.clone(), allocator.clone());
                 self.state.plane_mut(*pointer).declared = ty.clone();
                 self.state.set_type(*pointer, ty);
                 Ok(true)
@@ -320,7 +369,7 @@ impl Ctx<'_> {
 
     pub fn align_array_view(&mut self, view: PlaneId, expected: &Type, span: Span) -> Result<bool> {
         let Type::ArrayHead { element: want_element, length: want_length } = expected else { return Ok(false) };
-        let Type::ArrayHead { element: have_element, length: have_length } = self.state.plane(view).ty.clone() else { return Ok(false) };
+        let Type::ArrayHead { element: have_element, length: have_length } = self.resolve_places(&self.state.plane(view).ty.clone(), self.owner_of(view)) else { return Ok(false) };
         if have_length != *want_length {
             let (PlaceRoot::Plane(have), PlaceRoot::Plane(want)) = (&have_length.root, &want_length.root) else { return Ok(false) };
             if !have_length.projections.is_empty() || !want_length.projections.is_empty() {

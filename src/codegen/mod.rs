@@ -68,6 +68,9 @@ pub fn compile(program: &Program, target: Target) -> Result<Compiled> {
     let entry = generator.instance(Instance { id: main, bindings: Vec::new(), self_type: None });
     while let Some(instance) = generator.queue.pop() {
         let index = generator.instances[&instance].0 as usize;
+        if std::env::var_os("EVG_IR").is_some() {
+            eprintln!("lowering {} with {:?}", program.fn_decl(instance.id).name, instance.self_type.as_ref().map(|t| program.type_name(t)));
+        }
         let function = lower::lower_function(&mut generator, &instance)?;
         if std::env::var_os("EVG_IR").is_some() {
             eprintln!("fn {} ({} bytes of frame)\n{:#?}", program.fn_decl(instance.id).name, function.frame_size, function.body);

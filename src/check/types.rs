@@ -129,6 +129,11 @@ impl Types<'_> {
     }
 
     pub fn variants(&self, ty: &Type) -> Option<Vec<(String, Option<Type>)>> {
+        if let Type::Union(members) = ty {
+            let mut patterns = members.iter().filter(|m| matches!(m, Type::Named(..)) && self.variants(m).is_some());
+            let first = patterns.next()?;
+            return patterns.next().is_none().then(|| self.variants(first)).flatten();
+        }
         let Type::Named(id, args) = ty else { return None };
         let decl = self.program.type_decl(*id);
         let TypeBody::Pattern(variants) = &decl.body else { return None };

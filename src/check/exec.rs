@@ -250,7 +250,9 @@ impl Ctx<'_> {
                     self.state.plane_mut(source).writable = true;
                     return Ok(source);
                 }
+                let owner = self.owner_of(source);
                 let copy = self.copy_plane(source, name, None, None);
+                self.resolve_subtree(copy, owner);
                 self.state.plane_mut(copy).writable = true;
                 if !self.types().copiable(&source_type) {
                     self.consume(source);
@@ -351,6 +353,8 @@ impl Ctx<'_> {
             return Err(Diagnostic::new(span, format!("`{}` is not writable here", self.state.plane(target).name)));
         }
         let declared = self.state.plane(target).declared.clone();
+        let declared_resolved = self.resolve_places(&declared, self.owner_of(target));
+        self.align_reference(&value, &declared_resolved, span)?;
         let (value_type, content) = match &value {
             Operand::Place(source) => {
                 let source = *source;
@@ -371,7 +375,6 @@ impl Ctx<'_> {
             Operand::Unit => (Type::Unit, Content::Scalar(crate::logic::term::int(0))),
             _ => return Err(Diagnostic::new(span, "this is not a runtime value")),
         };
-        let declared_resolved = self.resolve_places(&declared, self.owner_of(target));
         let value_resolved = match &value {
             Operand::Place(source) => self.resolve_places(&value_type, self.owner_of(*source)),
             _ => value_type.clone(),
@@ -558,8 +561,12 @@ impl Ctx<'_> {
         Ok(Flow::Next)
     }
 
+    pub fn fact_applies(&self, fact: &Maintained) -> bool {
+        fact.reads.iter().all(|plane| self.state.planes.contains_key(plane) && !matches!(self.state.plane(*plane).content, Content::Moved))
+    }
+
     fn reassume_maintained(&mut self) -> Result<()> {
-        let maintained = self.maintained.clone();
+        let maintained: Vec<Maintained> = self.maintained.iter().filter(|fact| self.fact_applies(fact)).cloned().collect();
         for fact in &maintained {
             let saved = std::mem::replace(&mut self.scopes, fact.scopes.clone());
             let prop = self.eval_prop(&fact.proposition);
@@ -572,7 +579,7 @@ impl Ctx<'_> {
     fn check_maintained_all(&mut self, span: Span) -> Result<()> {
         let maintained = self.maintained.clone();
         for fact in &maintained {
-            if self.lifted.contains(&FactKey::Local(fact.name.clone().unwrap_or_default())) {
+            if self.lifted.contains(&FactKey::Local(fact.name.clone().unwrap_or_default())) || !self.fact_applies(fact) {
                 continue;
             }
             let saved = std::mem::replace(&mut self.scopes, fact.scopes.clone());

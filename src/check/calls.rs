@@ -105,7 +105,7 @@ impl Ctx<'_> {
             }
         }
         let placeholders = self_type.as_ref().map(|t| self.types().placeholders_of(t)).unwrap_or_default();
-        if let Some(expected) = expected.filter(|e| !e.has_params()) {
+        if let Some(expected) = expected {
             let ret = match &self_type {
                 Some(self_type) => decl.ret.substitute_self(self_type),
                 None => decl.ret.clone(),
@@ -158,7 +158,7 @@ impl Ctx<'_> {
                 _ => {}
             }
         }
-        let mut narrowing: Vec<(PlaneId, Type)> = Vec::new();
+        let mut narrowing: Vec<(PlaneId, Type, Type)> = Vec::new();
         for (param, operand) in decl.params.iter().zip(operands) {
             let expected = substitute(&param.ty);
             let plane = match (&expected, operand) {
@@ -169,7 +169,8 @@ impl Ctx<'_> {
                     if *kind == RefKind::Mutable && !self.state.plane(target).writable {
                         return Err(Diagnostic::new(span, format!("`{}` is not writable, so it cannot be passed as `&mut`", self.state.plane(target).name)));
                     }
-                    narrowing.push((target, (**inner).clone()));
+                    let actual = self.resolve_places(&self.state.plane(target).ty.clone(), self.owner_of(target));
+                    narrowing.push((target, actual, (**inner).clone()));
                     if *kind == RefKind::Mutable {
                         writable.push(target);
                     }
@@ -178,7 +179,8 @@ impl Ctx<'_> {
                 }
                 (Type::Ref(kind, inner), Operand::Place(source)) if matches!(self.state.plane(source).ty, Type::Ref(..)) => {
                     let target = self.state.target(source).expect("reference target");
-                    narrowing.push((target, (**inner).clone()));
+                    let actual = self.resolve_places(&self.state.plane(target).ty.clone(), self.owner_of(target));
+                    narrowing.push((target, actual, (**inner).clone()));
                     if *kind == RefKind::Mutable {
                         if !matches!(self.state.plane(source).ty, Type::Ref(RefKind::Mutable, _)) {
                             return Err(Diagnostic::new(span, format!("`{}` needs `&mut` for parameter `{}`", decl.name, param.name)));
@@ -200,9 +202,9 @@ impl Ctx<'_> {
         let saved = self.enter_callee(owner_module, generics, bindings.clone(), self_type.clone(), callee.receiver, callee_scope);
         let requires = decl.requires.clone();
         let outcome = (|| -> Result<Operand> {
-            for (target, inner) in &narrowing {
+            for (target, actual, inner) in &narrowing {
                 let resolved = self.resolve_places(inner, callee.receiver);
-                self.narrow(*target, &resolved, span)?;
+                self.narrow_resolved(*target, actual, &resolved, inner, span)?;
             }
             for clause in &requires {
                 let prop = self.eval_prop(clause)?;
@@ -291,9 +293,9 @@ impl Ctx<'_> {
         }
     }
 
-    fn operand_type(&self, operand: &Operand) -> Type {
+    fn operand_type(&mut self, operand: &Operand) -> Type {
         match operand {
-            Operand::Place(plane) => self.state.plane(*plane).ty.clone(),
+            Operand::Place(plane) => self.resolve_places(&self.state.plane(*plane).ty.clone(), self.owner_of(*plane)),
             Operand::Value(_, ty) => ty.clone(),
             Operand::Ref(kind, plane) => Type::Ref(*kind, Box::new(self.state.plane(*plane).ty.clone())),
             Operand::Unit => Type::Unit,
@@ -440,27 +442,35 @@ impl Ctx<'_> {
             return Err(Diagnostic::new(span, format!("`{}` and `{}` do not share a representation", self.program().type_name(&ta), self.program().type_name(&tb))));
         }
         let (ca, cb) = (self.state.plane(a).content.clone(), self.state.plane(b).content.clone());
+        let (va, vb) = (self.state.value(a), self.state.value(b));
         let (tta, ttb) = (self.state.tag(&ta), self.state.tag(&tb));
-        self.write_raw(a, cb, tb, ttb, span)?;
-        self.write_raw(b, ca, ta, tta, span)?;
+        self.write_raw(a, cb, vb, tb, ttb, span)?;
+        self.write_raw(b, ca, va, ta, tta, span)?;
         Ok(())
     }
 
-    fn write_raw(&mut self, plane: PlaneId, content: Content, ty: Type, type_term: crate::logic::term::TermRef, span: Span) -> Result<()> {
+    fn write_raw(&mut self, plane: PlaneId, content: Content, term: crate::logic::term::TermRef, ty: Type, type_term: crate::logic::term::TermRef, span: Span) -> Result<()> {
         if let Some((parent, Link::Element(index))) = self.state.plane(plane).parent.clone() {
             if let Content::Array { values, types } = self.state.plane(parent).content.clone() {
-                let term = match &content {
-                    Content::Scalar(term) | Content::Pointer { address: term, .. } => term.clone(),
-                    Content::Moved => self.uninitialized(),
-                    _ => return Err(Diagnostic::new(span, "array elements must be scalar values")),
-                };
-                self.state.plane_mut(parent).content = Content::Array { values: store(values, index.clone(), term), types: store(types, index, type_term.clone()) };
+                let values = store(values, index.clone(), term);
+                self.state.plane_mut(parent).content = Content::Array { values: values.clone(), types: store(types, index.clone(), type_term.clone()) };
+                match content {
+                    Content::Struct(_) => {
+                        self.state.plane_mut(plane).ty = ty.clone();
+                        self.derive(plane, crate::logic::term::select(values, index), &ty);
+                    }
+                    other => self.state.plane_mut(plane).content = other,
+                }
             }
-            self.state.plane_mut(plane).content = content;
             self.state.plane_mut(plane).ty = ty;
             self.state.plane_mut(plane).type_term = Some(type_term);
-            let parent = self.state.plane(plane).parent.clone().map(|(p, _)| p).expect("parent");
             return self.after_write(parent, span);
+        }
+        if let Content::Struct(children) = &content {
+            for (_, child) in children {
+                let link = self.state.plane(*child).parent.clone().map(|(_, link)| link).unwrap_or(Link::Deref);
+                self.state.plane_mut(*child).parent = Some((plane, link));
+            }
         }
         self.state.plane_mut(plane).content = content;
         self.state.plane_mut(plane).ty = ty.clone();
@@ -541,7 +551,8 @@ impl Ctx<'_> {
         }
         for (name, field_type, _) in &pattern_fields {
             let (_, init) = fields.iter().find(|(f, _)| f.name == *name).ok_or_else(|| Diagnostic::new(span, format!("missing field `{name}`")))?;
-            let operand = self.eval_expecting(init, Some(field_type.clone().substitute_params(&bindings)))?;
+            let hint = field_type.clone().substitute_params(&bindings);
+            let operand = self.eval_expecting(init, (!hint.mentions_params(&placeholders)).then_some(hint))?;
             let actual = self.operand_type(&operand);
             self.types().unify_infer(field_type, &actual, &mut bindings, &placeholders);
             operands.push((operand, init.span));

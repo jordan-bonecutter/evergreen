@@ -120,7 +120,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
             ast::FnBody::Block(block) => {
                 let ret = self.subst(&decl.ret);
                 let result = self.alloc(self.layout(&ret));
-                let tail_type = self.block(block, Some(result))?;
+                let tail_type = self.block(block, Some(result), Some(&ret))?;
                 if !matches!(tail_type, Type::Never) {
                     self.store_result(result, &ret);
                 }
@@ -274,7 +274,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
         }
     }
 
-    fn block(&mut self, block: &ast::Block, dest: Option<i32>) -> Result<Type> {
+    fn block(&mut self, block: &ast::Block, dest: Option<i32>, expected: Option<&Type>) -> Result<Type> {
         self.scopes.push(Vec::new());
         let mut diverged = false;
         for stmt in &block.stmts {
@@ -287,6 +287,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
             (_, true) => Type::Never,
             (Some(tail), false) => {
                 let ty = self.type_of(tail)?;
+                let ty = if ty.has_params() { expected.cloned().unwrap_or(ty) } else { ty };
                 match dest {
                     Some(dest) => self.emit_into(tail, dest, &ty)?,
                     None => self.discard(tail, &ty)?,
@@ -329,7 +330,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
                 self.emit_scalar(condition)?;
                 let condition = self.close();
                 self.open();
-                self.block(body, None)?;
+                self.block(body, None, None)?;
                 let body = self.close();
                 self.emit(Inst::Loop { condition, body });
                 Ok(false)
@@ -640,8 +641,8 @@ impl<'g, 'a> Lowering<'g, 'a> {
                 self.emit(Inst::StoreFrame { offset: dest + len as i32, width: Width::B8 });
                 Ok(())
             }
-            ExprKind::Block(block) => self.block(block, Some(dest)).map(|_| ()),
-            ExprKind::Update { body, .. } => self.block(body, Some(dest)).map(|_| ()),
+            ExprKind::Block(block) => self.block(block, Some(dest), Some(ty)).map(|_| ()),
+            ExprKind::Update { body, .. } => self.block(body, Some(dest), Some(ty)).map(|_| ()),
             ExprKind::If { condition, then, otherwise } => self.emit_if(condition, then, otherwise.as_deref(), Some(dest), ty),
             ExprKind::Call { callee, args } => {
                 let callee = self.resolve_callee(callee, args)?;
@@ -728,7 +729,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
     fn emit_if(&mut self, condition: &Expr, then: &ast::Block, otherwise: Option<&Expr>, dest: Option<i32>, ty: &Type) -> Result<()> {
         self.emit_scalar(condition)?;
         self.open();
-        self.block(then, dest)?;
+        self.block(then, dest, Some(ty))?;
         let then = self.close();
         self.open();
         if let Some(otherwise) = otherwise {
@@ -926,13 +927,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
                 Ok(())
             }
             ExprKind::Field(base, name) => {
-                let base_type = self.type_of(base)?;
-                let (aggregate, through_pointer) = self.deref_type(&base_type);
-                if through_pointer {
-                    self.emit_scalar(base)?;
-                } else {
-                    self.emit_address(base)?;
-                }
+                let aggregate = self.emit_aggregate_address(base)?;
                 let (offset, _) = layout::field_offset(&self.generator.types, &aggregate, &name.name).ok_or_else(|| Diagnostic::new(name.span, format!("no field `{}` on `{}`", name.name, self.program().type_name(&aggregate))))?;
                 if offset != 0 {
                     self.emit(Inst::AddConst(offset as i64));
@@ -940,13 +935,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
                 Ok(())
             }
             ExprKind::Index(base, index) => {
-                let base_type = self.type_of(base)?;
-                let (aggregate, through_pointer) = self.deref_type(&base_type);
-                if through_pointer {
-                    self.emit_scalar(base)?;
-                } else {
-                    self.emit_address(base)?;
-                }
+                let aggregate = self.emit_aggregate_address(base)?;
                 let element = match &aggregate {
                     Type::ArrayHead { element, .. } => (**element).clone(),
                     other => return Err(Diagnostic::new(expr.span, format!("`{}` cannot be indexed", self.program().type_name(other)))),
@@ -990,17 +979,45 @@ impl<'g, 'a> Lowering<'g, 'a> {
     }
 
     fn desugared_match(&self, scrutinee: &Expr, arms: &[ast::MatchArm], span: Span) -> Result<Expr> {
-        let (aggregate, _) = self.deref_type(&self.type_of(scrutinee)?);
+        let aggregate = self.aggregate_type(scrutinee)?;
         let variants = self.generator.types.variants(&aggregate).ok_or_else(|| Diagnostic::new(scrutinee.span, format!("`{}` is not a pattern type", self.program().type_name(&aggregate))))?;
         let names: Vec<String> = variants.into_iter().map(|(name, _)| name).collect();
         crate::syntax::desugar::match_to_if(scrutinee, arms, &names, span)
     }
 
+    fn emit_aggregate_address(&mut self, base: &Expr) -> Result<Type> {
+        let base_type = self.type_of(base)?;
+        let (mut ty, through_pointer) = self.deref_type(&base_type);
+        if through_pointer {
+            self.emit_scalar(base)?;
+        } else {
+            self.emit_address(base)?;
+        }
+        loop {
+            match self.deref_type(&ty) {
+                (inner, true) => {
+                    self.emit(Inst::Load { offset: 0, width: Width::B8, signed: false });
+                    ty = inner;
+                }
+                _ => return Ok(ty),
+            }
+        }
+    }
+
+    fn aggregate_type(&self, base: &Expr) -> Result<Type> {
+        let mut ty = self.type_of(base)?;
+        loop {
+            match self.deref_type(&ty) {
+                (inner, true) => ty = inner,
+                (ty, false) => return Ok(ty),
+            }
+        }
+    }
+
     fn variant_cast(&self, inner: &Expr, target: &ast::TypeExpr) -> Result<Option<(Type, u32)>> {
         let ast::TypeKind::Path(path) = &target.kind else { return Ok(None) };
         let [segment] = path.segments.as_slice() else { return Ok(None) };
-        let source = self.type_of(inner)?;
-        let (aggregate, _) = self.deref_type(&source);
+        let aggregate = self.aggregate_type(inner)?;
         Ok(layout::variant_index(&self.generator.types, &aggregate, &segment.name.name).map(|(_, payload)| (payload.unwrap_or(Type::Unit), layout::payload_offset())))
     }
 
@@ -1031,7 +1048,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
                 Some(ItemRef::Type(id)) => Type::Named(*id, Vec::new()),
                 _ => return Err(Diagnostic::new(expr.span, "string literals need `std::str`")),
             },
-            ExprKind::Slice { base, .. } => match self.deref_type(&self.type_of(base)?).0 {
+            ExprKind::Slice { base, .. } => match self.aggregate_type(base)? {
                 Type::ArrayHead { element, .. } => Type::ArrayHead { element, length: Place { root: PlaceRoot::Result, projections: Vec::new() } },
                 other => return Err(Diagnostic::new(expr.span, format!("`{}` cannot be sliced", self.program().type_name(&other)))),
             },
@@ -1060,11 +1077,11 @@ impl<'g, 'a> Lowering<'g, 'a> {
                 self.associated_type(&ty, segments.last().map(|s| s.name.name.as_str()).unwrap_or(""), expr.span)?
             }
             ExprKind::Field(base, name) => {
-                let (aggregate, _) = self.deref_type(&self.type_of(base)?);
+                let aggregate = self.aggregate_type(base)?;
                 layout::field_offset(&self.generator.types, &aggregate, &name.name).map(|(_, ty)| ty).ok_or_else(|| Diagnostic::new(name.span, format!("no field `{}` on `{}`", name.name, self.program().type_name(&aggregate))))?
             }
             ExprKind::Index(base, _) => {
-                let (aggregate, _) = self.deref_type(&self.type_of(base)?);
+                let aggregate = self.aggregate_type(base)?;
                 match aggregate {
                     Type::ArrayHead { element, .. } => *element,
                     other => return Err(Diagnostic::new(expr.span, format!("`{}` cannot be indexed", self.program().type_name(&other)))),
@@ -1380,8 +1397,18 @@ impl<'g, 'a> Lowering<'g, 'a> {
         }
     }
 
-    fn emit_user_call(&mut self, id: FnId, bindings: Vec<(ParamId, GenericArg)>, self_type: Option<Type>, receiver: Option<&Expr>, args: &[Expr], dest: Option<i32>, ty: &Type) -> Result<()> {
+    fn emit_user_call(&mut self, id: FnId, mut bindings: Vec<(ParamId, GenericArg)>, mut self_type: Option<Type>, receiver: Option<&Expr>, args: &[Expr], dest: Option<i32>, ty: &Type) -> Result<()> {
         let decl = self.program().fn_decl(id);
+        let ret = match &self_type {
+            Some(self_type) => decl.ret.substitute_self(self_type),
+            None => decl.ret.clone(),
+        }
+        .substitute_params(&bindings);
+        if ret.has_params() && !ty.has_params() {
+            let placeholders = self_type.as_ref().map(|t| self.generator.types.placeholders_of(t)).unwrap_or_default();
+            self.generator.types.unify_infer(&ret, ty, &mut bindings, &placeholders);
+            self_type = self_type.map(|t| t.substitute_params(&bindings));
+        }
         let substitute = |t: &Type| -> Type {
             let t = match &self_type {
                 Some(self_type) => t.substitute_self(self_type),

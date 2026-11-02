@@ -108,7 +108,7 @@ impl Ctx<'_> {
                         }
                         self.state.plane_mut(payload).parent = None;
                         self.state.plane_mut(payload).writable = true;
-                        self.mark_moved(plane);
+                        self.consume(plane);
                     }
                     return Ok(Operand::Place(payload));
                 }
@@ -461,16 +461,21 @@ impl Ctx<'_> {
         let owner = self.owner_of(plane);
         let actual = self.resolve_places(&ty, owner);
         let expected_resolved = self.resolve_places(expected, self.self_plane);
-        if self.types_match(&actual, &expected_resolved) {
+        self.narrow_resolved(plane, &actual, &expected_resolved, expected, span)
+    }
+
+    pub fn narrow_resolved(&mut self, plane: PlaneId, actual: &Type, expected_resolved: &Type, expected: &Type, span: Span) -> Result<()> {
+        let ty = self.view().plane(plane).ty.clone();
+        if self.types_match(actual, expected_resolved) {
             return Ok(());
         }
-        if matches!(expected_resolved, Type::ArrayHead { .. }) && self.align_array_view(plane, &expected_resolved, span)? {
+        if matches!(expected_resolved, Type::ArrayHead { .. }) && self.align_array_view(plane, expected_resolved, span)? {
             return Ok(());
         }
-        let Some(member) = actual.members().into_iter().find(|m| self.types_match(m, &expected_resolved)) else {
+        let Some(member) = actual.members().into_iter().find(|m| self.types_match(m, expected_resolved)) else {
             return Err(Diagnostic::new(span, format!("expected `{}`, found `{}`", self.program().type_name(expected), self.program().type_name(&ty))));
         };
-        if self.types().same(&actual, &member) {
+        if self.types().same(actual, &member) {
             return Ok(());
         }
         let type_term = self.state.type_term(plane);
@@ -831,6 +836,11 @@ impl Ctx<'_> {
                         }
                         Ok(Operand::Ref(kind, plane))
                     }
+                    Operand::Value(term, ty) => {
+                        let ty = if matches!(ty, Type::Integer) { self.machine_named("usize") } else { ty };
+                        let plane = self.bind_value("temporary", Operand::Value(term, ty.clone()), &ty, span)?;
+                        Ok(Operand::Ref(kind, plane))
+                    }
                     _ => Err(Diagnostic::new(span, "`&` needs a place")),
                 }
             }
@@ -942,6 +952,16 @@ impl Ctx<'_> {
         let ty = self.view().plane(plane).ty.clone();
         let variants = self.types().variants(&ty).ok_or_else(|| Diagnostic::new(span, format!("`{}` is not a pattern type", self.program().type_name(&ty))))?;
         let (index, payload) = variants.iter().enumerate().find(|(_, (v, _))| v == variant).map(|(k, (_, p))| (k, p.clone())).ok_or_else(|| Diagnostic::new(span, format!("no variant `{variant}`")))?;
+        if let Type::Union(members) = &ty {
+            if !self.in_proposition && !self.in_old {
+                let live = self.resolve_union(plane, span)?;
+                let pattern = members.iter().find(|m| self.types().variants(m).is_some()).cloned().expect("pattern member");
+                if live != pattern {
+                    return Err(Diagnostic::new(span, format!("`{}` holds a `{}` here, not a `{}`", self.view().plane(plane).name, self.program().type_name(&live), self.program().type_name(&pattern))));
+                }
+                self.state.set_type(plane, pattern);
+            }
+        }
         let tag = self.view().field(plane, "tag").expect("tag");
         let payload_plane = self.view().field(plane, variant).expect("payload");
         if self.in_proposition {
@@ -950,7 +970,8 @@ impl Ctx<'_> {
         let goal = Prop::eq(self.state_for(tag).value(tag), int(index as i64));
         self.prove(&goal, span, &format!("`{}` is `{variant}`", self.view().plane(plane).name))?;
         if !self.in_old {
-            self.narrow(payload_plane, &payload.unwrap_or(Type::Unit), span)?;
+            let payload = payload.unwrap_or(Type::Unit);
+            self.state.set_type(payload_plane, payload);
         }
         Ok(payload_plane)
     }

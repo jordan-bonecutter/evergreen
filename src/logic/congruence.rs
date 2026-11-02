@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use num_bigint::BigInt;
 
-use crate::logic::term::{Func, Term, TermRef};
+use crate::logic::term::{Func, Term, TermRef, named};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct NodeId(pub u32);
@@ -40,6 +40,7 @@ impl Congruence {
             self.nodes[rep.0 as usize].uses.push(id);
         }
         if let Some(func) = func {
+            let is_record = matches!(&func, Func::Named(name) if &**name == "record");
             let signature = (func, args.iter().map(|arg| self.find(*arg)).collect());
             if let Some(&existing) = self.signatures.get(&signature) {
                 self.pending.push((id, existing));
@@ -47,6 +48,13 @@ impl Congruence {
                 self.signatures.insert(signature, id);
             }
             self.propagate();
+            if is_record {
+                for (k, arg) in args.iter().enumerate() {
+                    let projection = self.intern(&named(&format!("field{k}"), vec![term.clone()]));
+                    self.pending.push((projection, *arg));
+                }
+                self.propagate();
+            }
         }
         id
     }

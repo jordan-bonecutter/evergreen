@@ -49,6 +49,9 @@ pub fn check_program(program: &Program) -> Report {
                 eprintln!("checking {}::{}", program.module_path(decl.module), decl.name);
             }
             if let Err(diagnostic) = checker.check_fn(FnId(k as u32)) {
+                if tracing() {
+                    eprintln!("  failed: {}", diagnostic.message);
+                }
                 diagnostics.push(diagnostic);
             }
         }
