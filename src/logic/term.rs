@@ -82,11 +82,19 @@ pub fn named(name: &str, args: Vec<TermRef>) -> TermRef {
     app(Func::Named(Rc::from(name)), args)
 }
 
+pub fn predicate(term: &TermRef) -> bool {
+    matches!(&**term, Term::App(Func::Named(name), _) if name.contains("::"))
+}
+
 pub fn constant(name: &str) -> TermRef {
     named(name, Vec::new())
 }
 
 impl Prop {
+    pub fn definitional(&self) -> bool {
+        matches!(self, Prop::Iff(a, _) if matches!(&**a, Prop::Holds(t) if predicate(t)))
+    }
+
     pub fn eq(a: TermRef, b: TermRef) -> Prop {
         match (&*a, &*b) {
             _ if a == b => Prop::True,

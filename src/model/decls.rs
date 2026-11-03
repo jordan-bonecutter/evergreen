@@ -126,6 +126,14 @@ pub struct ConstDecl {
     pub span: Span,
 }
 
+pub struct PropDecl {
+    pub name: String,
+    pub module: ModuleId,
+    pub params: Vec<String>,
+    pub body: ast::Expr,
+    pub span: Span,
+}
+
 pub struct TagDecl {
     pub name: String,
     pub module: ModuleId,
@@ -138,6 +146,7 @@ pub enum ItemRef {
     Trait(TraitId),
     Tag(TagId),
     Const(ConstId),
+    Prop(PropId),
     Module(ModuleId),
     Builtin(Builtin),
 }
@@ -179,6 +188,7 @@ pub struct Program {
     pub traits: Vec<TraitDecl>,
     pub impls: Vec<ImplDecl>,
     pub consts: Vec<ConstDecl>,
+    pub props: Vec<PropDecl>,
     pub tags: Vec<TagDecl>,
     pub namespaces: Vec<Namespace>,
     pub module_paths: Vec<Vec<String>>,
@@ -206,6 +216,10 @@ impl Program {
 
     pub fn const_decl(&self, id: ConstId) -> &ConstDecl {
         &self.consts[id.0 as usize]
+    }
+
+    pub fn prop_decl(&self, id: PropId) -> &PropDecl {
+        &self.props[id.0 as usize]
     }
 
     pub fn tag_decl(&self, id: TagId) -> &TagDecl {

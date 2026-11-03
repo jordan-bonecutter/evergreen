@@ -2,6 +2,8 @@ use std::alloc::Allocator;
 use std::alloc::Global;
 use std::result::Result;
 use std::string::String;
+use std::str::Utf8;
+use std::vec::Vec;
 use std::sys::close;
 use std::sys::open;
 use std::sys::read;
@@ -27,8 +29,8 @@ impl File {
 
     fn open_with(path: str, flags: isize, mode: isize) -> Result<File, IoError> {
         let c_path = c_string(path);
-        let s = c_path.as_str();
-        let fd = open(&s.data[0], flags, mode);
+        let s = c_path.as_slice();
+        let fd = open(&s[0], flags, mode);
         if fd < 0 {
             Result::Err(IoError {code: fd})
         } else {
@@ -49,6 +51,20 @@ impl File {
     }
 
     pub mut method& read_to_string(out: &mut String) -> Result<(), IoError> {
+        let bytes = Vec::<u8>::new();
+        let outcome = self.read_all(&mut bytes);
+        if outcome is Err {
+            return outcome;
+        }
+        let checked = Utf8::validate(str {len: bytes.length(), data: bytes.as_slice()});
+        if checked is Err {
+            return Result::Err(IoError {code: -84});
+        }
+        out.push_str(checked as Ok);
+        Result::Ok(())
+    }
+
+    mut method& read_all(out: &mut Vec<u8>) -> Result<(), IoError> {
         let alloc = Global::get();
         let n = 0;
         let buffer = alloc.make_array::<u8>(&mut n, 4096);
@@ -108,8 +124,8 @@ pub fn write_file(path: str, contents: str) -> Result<(), IoError> {
 
 pub fn remove(path: str) -> Result<(), IoError> {
     let c_path = c_string(path);
-    let s = c_path.as_str();
-    let r = unlink(&s.data[0]);
+    let s = c_path.as_slice();
+    let r = unlink(&s[0]);
     if r < 0 {
         Result::Err(IoError {code: r})
     } else {
@@ -117,11 +133,15 @@ pub fn remove(path: str) -> Result<(), IoError> {
     }
 }
 
-fn c_string(path: str) -> String
-    ensures result.bytes.len > 0 || panic
+fn c_string(path: str) -> Vec<u8>
+    ensures result.len > 0 || panic
 {
-    let out = String::new();
-    out.push_str(path);
+    let out = Vec::<u8>::new();
+    let i = 0;
+    while i < path.len {
+        out.push(path.data[i]);
+        i = i + 1;
+    }
     out.push(0);
     out
 }

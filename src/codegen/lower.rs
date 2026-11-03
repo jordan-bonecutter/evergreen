@@ -127,6 +127,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
                 }
             }
             ast::FnBody::Extern(_) => self.intrinsic(id)?,
+            ast::FnBody::Lemma(_) => {}
             ast::FnBody::Abstract => return Err(Diagnostic::new(decl.span, format!("`{}` has no body to compile", decl.name))),
         }
         Ok(())
@@ -1203,7 +1204,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
         match &callee.kind {
             ExprKind::Path(path) => match self.scope().resolve_path(path)? {
                 Resolved::Item(ItemRef::Fn(id)) => {
-                    let bindings = self.infer_bindings(id, &[], None, &path.segments.last().unwrap().generics, args)?;
+                    let bindings = if matches!(self.program().fn_decl(id).body, ast::FnBody::Lemma(_)) { Vec::new() } else { self.infer_bindings(id, &[], None, &path.segments.last().unwrap().generics, args)? };
                     Ok(Callee::Function { id, bindings, self_type: None, receiver: None })
                 }
                 Resolved::Item(ItemRef::Builtin(builtin)) => Ok(Callee::Builtin(builtin)),
@@ -1415,6 +1416,9 @@ impl<'g, 'a> Lowering<'g, 'a> {
 
     fn emit_user_call(&mut self, id: FnId, mut bindings: Vec<(ParamId, GenericArg)>, mut self_type: Option<Type>, receiver: Option<&Expr>, args: &[Expr], dest: Option<i32>, ty: &Type) -> Result<()> {
         let decl = self.program().fn_decl(id);
+        if matches!(decl.body, ast::FnBody::Lemma(_)) {
+            return Ok(());
+        }
         let ret = match &self_type {
             Some(self_type) => decl.ret.substitute_self(self_type),
             None => decl.ret.clone(),

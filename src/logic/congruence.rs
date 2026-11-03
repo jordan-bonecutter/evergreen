@@ -120,6 +120,11 @@ impl Congruence {
         })
     }
 
+    pub fn conflicting(&self, a: NodeId, b: NodeId) -> bool {
+        let constant = |id: NodeId| self.members(id).map(|m| &**self.term(m)).find(|t| is_constant(t));
+        matches!((constant(a), constant(b)), (Some(x), Some(y)) if x != y)
+    }
+
     pub fn conflicting_constants(&self) -> bool {
         let mut seen: HashMap<NodeId, &Term> = HashMap::new();
         for id in self.ids() {

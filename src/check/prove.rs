@@ -25,7 +25,7 @@ pub fn failure(program: &Program, state: &State, span: Span, what: &str, goal: &
     match outcome {
         Outcome::Exhausted => diagnostic = diagnostic.note("proof search exhausted its budget"),
         Outcome::Open(literals) => {
-            let shown: Vec<String> = literals.iter().take(12).map(|l| render_prop(program, &symbols, l)).collect();
+            let shown: Vec<String> = literals.iter().take(40).map(|l| render_prop(program, &symbols, l)).collect();
             if !shown.is_empty() {
                 diagnostic = diagnostic.note(format!("the goal is false when:\n    {}", shown.join("\n    ")));
             }

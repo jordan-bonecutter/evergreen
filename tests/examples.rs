@@ -57,7 +57,7 @@ fn bad_examples_are_rejected_for_the_right_reason() {
         ("examples/bad/move_out_of_reference.evg", "behind a reference and cannot be moved out"),
         ("examples/bad/unrestored.evg", "moved out and not restored before returning"),
         ("examples/bad/panics.evg", "may panic here, but this function's `ensures` does not allow a panic"),
-        ("examples/bad/transmute.evg", "expected `usize`, found `NonZero`"),
+        ("examples/bad/transmute.evg", "expected `NonZero`, found `usize`"),
     ];
     for (example, expected) in expectations {
         let (ok, stderr) = check(example);

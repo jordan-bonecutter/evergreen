@@ -703,6 +703,49 @@ type x: usize = 10;
 fact x == 9 by {trustme};
 ```
 
+### Propositions with parameters
+
+`prop name(params) = proposition;` names a proposition over places and
+values. A call `name(args)` inside a proposition expands the body with the
+arguments substituted. A `prop` may mention itself; then a call becomes an
+atom and the checker records its one-step unfolding (two levels deep), so a
+recursive definition over a length is used the way the loop that walks it is
+written:
+
+```evg
+pub prop utf8(bytes, len) = len == 0
+    || (1 <= len && bytes[len - 1] < 128 && utf8(bytes, len - 1))
+    || (2 <= len && two(bytes[len - 2], bytes[len - 1]) && utf8(bytes, len - 2))
+    || ...;
+```
+
+### Lemmas
+
+`lemma name(measure: integer, ...) where ... ensures ... { body }` is a
+function that exists only for the checker; calls to it are erased. Its first
+parameter is the induction measure: a recursive call must pass a strictly
+smaller nonnegative value, and the callee's `ensures` is the induction
+hypothesis. `integer` parameters are allowed and machine integers coerce to
+them; `if` may branch on a proposition inside a lemma. Writing the proof as
+a case analysis that returns in every case keeps each obligation small.
+
+```evg
+pub lemma utf8_prefix(n: integer, a: &array_head<element: u8, n: ideal n>, b: &array_head<element: u8, n: ideal n>)
+    where 0 <= n
+    where forall(i: integer) where 0 <= i && i < n { a[i] == b[i] }
+    ensures utf8(a, n) => utf8(b, n)
+{
+    if n == 0 {
+        return;
+    }
+    if a[n - 1] < 128 {
+        utf8_prefix(n - 1, &a[0..n - 1], &b[0..n - 1]);
+        return;
+    }
+    ...
+}
+```
+
 ## Loops and bits
 
 `while` loops carry the `fact`s stated before them as invariants. `break`
@@ -718,18 +761,28 @@ prover beyond their machine range.
 holds the `Allocator` trait and `Global`, a size-class allocator over the raw
 primitives in `std::mem` and the per-target system layer `std::sys`.
 `std::vec::Vec`, `std::rc::Rc`, `std::option::Option` and `std::result::Result`
-follow the examples above. `std::str` defines `str` as a length and a borrowed
-byte array; literals have that type, and `&bytes[low..high]` borrows a slice
-whose length the type carries. `std::string::String` grows a `Vec<u8>`,
-`std::io` prints, `std::fs` opens, reads, writes and removes files, and
-`std::map::HashMap` is an open-addressing table over `std::hash::{Hash, Eq}`.
+follow the examples above; the allocator's `try_resize` promises only that
+elements keep their value (for union-typed elements that includes which
+member they hold) and that the head is longer. `std::str` defines `str` as a
+length and a borrowed byte array; literals have that type and are assumed to
+be valid UTF-8, and `&bytes[low..high]` borrows a slice whose length the type
+carries. `std::str` also defines the recursive proposition `utf8`, the
+refinement `Utf8 = str where utf8(self.data, self.len)` with
+`Utf8::validate`, and the lemmas `utf8_prefix`, `utf8_concat` and
+`utf8_ascii`. `std::string::String` owns a `Vec<u8>` whose bytes are valid
+UTF-8 by invariant: `String::from` and `push_str` take a `str` known to be
+valid, `push_usize` appends decimal digits, and `std::fs::read_file`
+validates what it reads. `std::io` prints, `std::fs` opens, reads, writes and
+removes files, and `std::map::HashMap` is an open-addressing table over
+`std::hash::{Hash, Eq}`.
 
 ## Outcomes and panics
 
 An `ensures` clause is a predicate over how the function ends. `panic` names
 the panicking outcome; on a panic every atom about the post state (`result`,
 a `&mut` target, `self` of a `mut method&`) is false. A function without
-`ensures` promises nothing, so it may panic. To prove a program never panics
+`ensures` promises nothing, so it may panic; an `ensures` that never mentions
+`panic` forbids panicking. To prove a program never panics
 give `main` an `ensures`, because then every callee must be shown not to panic
 in the state it is called from.
 
@@ -807,3 +860,14 @@ proof. See old vec impls for examples of how to mess this up.
 
 The proof checking must be "modular" - meaning that we can check a function
 and the contracts of its calling code to see if it's correct.
+
+## Proof caching
+
+Re-checking `std` on every build is the slow part of the test suite. The fix
+is a content-addressed cache: hash each obligation's hypotheses and goal
+together with the prover version and remember on disk which obligations were
+proved. A zero-knowledge proof is the wrong tool here: ZK hides the witness
+from the verifier, but nothing is being hidden, and the cache's job is to skip
+work this machine already did. If a third party ever has to trust a build
+without re-running the checker, the right object is a proof certificate the
+checker can replay cheaply, which is not zero-knowledge either.

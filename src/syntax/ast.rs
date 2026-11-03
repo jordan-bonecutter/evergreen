@@ -60,6 +60,7 @@ pub enum ItemKind {
     Impl(ImplDecl),
     Fn(FnDecl),
     Const(ConstDecl),
+    Prop(PropDecl),
 }
 
 #[derive(Debug, Clone, Default)]
@@ -193,6 +194,7 @@ pub struct FnDecl {
 #[derive(Debug)]
 pub enum FnBody {
     Block(Block),
+    Lemma(Block),
     Extern(Proof),
     Abstract,
 }
@@ -201,6 +203,13 @@ pub enum FnBody {
 pub struct Param {
     pub name: Ident,
     pub ty: TypeExpr,
+}
+
+#[derive(Debug)]
+pub struct PropDecl {
+    pub name: Ident,
+    pub params: Vec<Ident>,
+    pub body: Expr,
 }
 
 #[derive(Debug)]

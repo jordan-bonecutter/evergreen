@@ -277,10 +277,10 @@ impl Ctx<'_> {
         let then_only: Vec<Prop> = then.hyps[base_hyps..].to_vec();
         let otherwise_only: Vec<Prop> = otherwise.hyps[base_hyps.min(otherwise.hyps.len())..].to_vec();
         for prop in then_only {
-            merged.assume(condition.clone().implies(prop));
+            if prop.definitional() { merged.assume(prop) } else if prop != condition { merged.assume(condition.clone().implies(prop)) }
         }
         for prop in otherwise_only {
-            merged.assume(condition.clone().not().implies(prop));
+            if prop.definitional() { merged.assume(prop) } else if prop != condition.clone().not() { merged.assume(condition.clone().not().implies(prop)) }
         }
         for (id, plane_b) in &otherwise.planes {
             let Some(plane_a) = then.planes.get(id) else {

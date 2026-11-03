@@ -217,6 +217,11 @@ fn collect_item(program: &mut Program, pending: &mut Pending, module: ModuleId, 
             program.consts.push(ConstDecl { name: decl.name.name.clone(), module, owner: None, ty: Type::Unit, value: decl.value.clone(), span });
             pending.consts.push(PendingConst { id, module, owner: None, decl });
         }
+        ast::ItemKind::Prop(decl) => {
+            let id = PropId(program.props.len() as u32);
+            define(program, module, &decl.name, ItemRef::Prop(id))?;
+            program.props.push(PropDecl { name: decl.name.name.clone(), module, params: decl.params.iter().map(|p| p.name.clone()).collect(), body: decl.body, span });
+        }
     }
     Ok(())
 }
@@ -484,6 +489,7 @@ fn clone_fn(decl: &ast::FnDecl) -> ast::FnDecl {
         ensures: decl.ensures.clone(),
         body: match &decl.body {
             ast::FnBody::Block(block) => ast::FnBody::Block(block.clone()),
+            ast::FnBody::Lemma(block) => ast::FnBody::Lemma(block.clone()),
             ast::FnBody::Extern(proof) => ast::FnBody::Extern(proof.clone()),
             ast::FnBody::Abstract => ast::FnBody::Abstract,
         },

@@ -104,6 +104,7 @@ pub fn describe(item: ItemRef) -> &'static str {
         ItemRef::Trait(_) => "trait",
         ItemRef::Tag(_) => "tag",
         ItemRef::Const(_) => "constant",
+        ItemRef::Prop(_) => "proposition",
         ItemRef::Module(_) => "module",
         ItemRef::Builtin(_) => "builtin",
     }

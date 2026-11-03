@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use num_bigint::BigInt;
+use num_rational::BigRational;
 use num_integer::Integer;
 use num_traits::{One, Signed, Zero};
 
@@ -68,13 +69,40 @@ impl Linear {
     }
 }
 
+fn substitute(target: &Linear, variable: NodeId, solution: &Linear) -> Linear {
+    match target.coefficients.get(&variable) {
+        None => target.clone(),
+        Some(c) => {
+            let mut without = target.clone();
+            without.coefficients.remove(&variable);
+            without.add(&solution.clone().scale(c))
+        }
+    }
+}
+
+pub struct Solved {
+    pub inequalities: Vec<Linear>,
+    pub equalities: Vec<Linear>,
+    pub solutions: Vec<(NodeId, Linear)>,
+}
+
+impl Solved {
+    pub fn canonical(&self, target: &Linear) -> Linear {
+        self.solutions.iter().fold(target.clone(), |acc, (variable, solution)| substitute(&acc, *variable, solution))
+    }
+
+    pub fn two_sided(&self, variable: NodeId) -> bool {
+        let signs = |positive: bool| self.inequalities.iter().any(|c| c.coefficients.get(&variable).is_some_and(|k| k.is_positive() == positive));
+        signs(true) && signs(false)
+    }
+}
+
 #[derive(Default, Clone)]
 pub struct System {
     nonpositive: Vec<Linear>,
     zero: Vec<Linear>,
 }
 
-const CONSTRAINT_LIMIT: usize = 6000;
 
 impl System {
     pub fn assert_le(&mut self, a: Linear, b: Linear) {
@@ -92,28 +120,26 @@ impl System {
         }
     }
 
-    pub fn feasible(&self) -> bool {
+
+    pub fn solved(&self) -> Solved {
         let mut inequalities: Vec<Linear> = self.nonpositive.clone();
         let mut equalities: Vec<Linear> = self.zero.clone();
+        let mut solutions: Vec<(NodeId, Linear)> = Vec::new();
         while let Some(position) = equalities.iter().position(|e| e.coefficients.values().any(|c| c.abs().is_one())) {
             let equality = equalities.remove(position);
             let (variable, coefficient) = equality.coefficients.iter().find(|(_, c)| c.abs().is_one()).map(|(v, c)| (*v, c.clone())).unwrap();
             let mut solution = equality.clone();
             solution.coefficients.remove(&variable);
             let solution = solution.scale(&-coefficient);
-            let substitute = |target: &Linear| -> Linear {
-                match target.coefficients.get(&variable) {
-                    None => target.clone(),
-                    Some(c) => {
-                        let mut without = target.clone();
-                        without.coefficients.remove(&variable);
-                        without.add(&solution.clone().scale(c))
-                    }
-                }
-            };
-            inequalities = inequalities.iter().map(substitute).collect();
-            equalities = equalities.iter().map(substitute).filter(|e| !e.coefficients.is_empty() || !e.constant.is_zero()).collect();
+            inequalities = inequalities.iter().map(|t| substitute(t, variable, &solution)).collect();
+            equalities = equalities.iter().map(|t| substitute(t, variable, &solution)).filter(|e| !e.coefficients.is_empty() || !e.constant.is_zero()).collect();
+            solutions.push((variable, solution));
         }
+        Solved { inequalities, equalities, solutions }
+    }
+
+    pub fn feasible(&self) -> bool {
+        let Solved { mut inequalities, equalities, .. } = self.solved();
         if equalities.iter().any(|e| e.coefficients.is_empty() && !e.constant.is_zero()) {
             return false;
         }
@@ -123,6 +149,7 @@ impl System {
         }
         fourier_motzkin(inequalities)
     }
+
 
     pub fn implies_le(&self, a: Linear, b: Linear) -> bool {
         let mut negated = self.clone();
@@ -135,47 +162,165 @@ impl System {
     }
 }
 
-fn fourier_motzkin(mut constraints: Vec<Linear>) -> bool {
-    loop {
-        let mut seen = HashSet::new();
-        constraints = constraints
-            .into_iter()
-            .map(Linear::normalized_nonpositive)
-            .filter(|c| seen.insert(c.clone()))
-            .collect();
-        if constraints.iter().any(|c| c.coefficients.is_empty() && c.constant.is_positive()) {
-            return false;
-        }
-        constraints.retain(|c| !c.coefficients.is_empty());
-        if constraints.len() > CONSTRAINT_LIMIT {
-            return true;
-        }
-        let Some(variable) = cheapest_variable(&constraints) else { return true };
-        let (positive, rest): (Vec<Linear>, Vec<Linear>) =
-            std::mem::take(&mut constraints).into_iter().partition(|c| c.coefficients.get(&variable).is_some_and(|k| k.is_positive()));
-        let (negative, mut remaining): (Vec<Linear>, Vec<Linear>) =
-            rest.into_iter().partition(|c| c.coefficients.contains_key(&variable));
-        for p in &positive {
-            let a = &p.coefficients[&variable];
-            for n in &negative {
-                let b = n.coefficients[&variable].abs();
-                remaining.push(p.clone().scale(&b).add(&n.clone().scale(a)));
-            }
-        }
-        if remaining.is_empty() {
-            return true;
-        }
-        constraints = remaining;
-    }
+fn fourier_motzkin(constraints: Vec<Linear>) -> bool {
+    components(constraints).into_iter().all(eliminate)
 }
 
-fn cheapest_variable(constraints: &[Linear]) -> Option<NodeId> {
-    let mut counts: BTreeMap<NodeId, (usize, usize)> = BTreeMap::new();
+fn components(constraints: Vec<Linear>) -> Vec<Vec<Linear>> {
+    let mut owner: BTreeMap<NodeId, usize> = BTreeMap::new();
+    let mut groups: Vec<Vec<Linear>> = Vec::new();
     for constraint in constraints {
-        for (variable, coefficient) in &constraint.coefficients {
-            let entry = counts.entry(*variable).or_default();
-            if coefficient.is_positive() { entry.0 += 1 } else { entry.1 += 1 }
+        let mut touched: Vec<usize> = constraint.coefficients.keys().filter_map(|v| owner.get(v).copied()).collect();
+        touched.sort_unstable();
+        touched.dedup();
+        let home = match touched.first() {
+            Some(first) => *first,
+            None => {
+                groups.push(Vec::new());
+                groups.len() - 1
+            }
+        };
+        for other in touched.iter().skip(1) {
+            let moved = std::mem::take(&mut groups[*other]);
+            for c in &moved {
+                for v in c.coefficients.keys() {
+                    owner.insert(*v, home);
+                }
+            }
+            groups[home].extend(moved);
         }
+        for v in constraint.coefficients.keys() {
+            owner.insert(*v, home);
+        }
+        groups[home].push(constraint);
     }
-    counts.into_iter().min_by_key(|(_, (p, n))| p * n).map(|(variable, _)| variable)
+    groups.into_iter().filter(|g| !g.is_empty()).collect()
+}
+
+fn eliminate(constraints: Vec<Linear>) -> bool {
+    let mut seen = HashSet::new();
+    let constraints: Vec<Linear> = constraints.into_iter().map(Linear::normalized_nonpositive).filter(|c| seen.insert(c.clone())).collect();
+    if constraints.iter().any(|c| c.coefficients.is_empty() && c.constant.is_positive()) {
+        return false;
+    }
+    let rows: Vec<Linear> = constraints.into_iter().filter(|c| !c.coefficients.is_empty()).collect();
+    integer_feasible(rows, BRANCH_DEPTH)
+}
+
+const BRANCH_DEPTH: usize = 6;
+
+fn integer_feasible(rows: Vec<Linear>, depth: usize) -> bool {
+    if rows.is_empty() {
+        return true;
+    }
+    let mut simplex = Simplex::new(&rows);
+    if !simplex.feasible() {
+        return false;
+    }
+    if depth == 0 {
+        return true;
+    }
+    let Some((variable, value)) = simplex.fractional() else { return true };
+    let floor = value.floor().to_integer();
+    let mut below = rows.clone();
+    below.push(Linear::atom(variable).sub(&Linear::constant(floor.clone())));
+    let mut above = rows;
+    above.push(Linear::constant(floor + 1).sub(&Linear::atom(variable)));
+    integer_feasible(below, depth - 1) || integer_feasible(above, depth - 1)
+}
+
+struct Simplex {
+    variables: Vec<NodeId>,
+    rows: Vec<BTreeMap<usize, BigRational>>,
+    basic: Vec<usize>,
+    position: Vec<Option<usize>>,
+    value: Vec<BigRational>,
+    upper: Vec<Option<BigRational>>,
+}
+
+impl Simplex {
+    fn new(rows: &[Linear]) -> Self {
+        let mut variables: Vec<NodeId> = rows.iter().flat_map(|r| r.coefficients.keys().copied()).collect();
+        variables.sort_unstable();
+        variables.dedup();
+        let index = |id: &NodeId| variables.binary_search(id).unwrap();
+        let originals = variables.len();
+        let total = originals + rows.len();
+        let mut simplex = Simplex {
+            variables: variables.clone(),
+            rows: Vec::new(),
+            basic: Vec::new(),
+            position: vec![None; total],
+            value: vec![BigRational::zero(); total],
+            upper: vec![None; total],
+        };
+        for (k, row) in rows.iter().enumerate() {
+            let slack = originals + k;
+            simplex.rows.push(row.coefficients.iter().map(|(id, c)| (index(id), BigRational::from_integer(c.clone()))).collect());
+            simplex.basic.push(slack);
+            simplex.position[slack] = Some(k);
+            simplex.upper[slack] = Some(BigRational::from_integer(-row.constant.clone()));
+        }
+        simplex
+    }
+
+    fn fractional(&self) -> Option<(NodeId, BigRational)> {
+        self.variables.iter().enumerate().find(|(k, _)| !self.value[*k].is_integer()).map(|(k, id)| (*id, self.value[k].clone()))
+    }
+
+    fn feasible(&mut self) -> bool {
+        for _ in 0..10_000 {
+            let Some(row) = (0..self.rows.len()).find(|r| {
+                let basic = self.basic[*r];
+                self.upper[basic].as_ref().is_some_and(|u| self.value[basic] > *u)
+            }) else {
+                return true;
+            };
+            let basic = self.basic[row];
+            let entering = self.rows[row].iter().find(|(j, a)| {
+                let decreasing = a.is_positive();
+                decreasing || self.upper[**j].as_ref().is_none_or(|u| self.value[**j] < *u)
+            });
+            let Some((&entering, _)) = entering else { return false };
+            let target = self.upper[basic].clone().unwrap();
+            self.pivot_and_update(row, entering, target);
+        }
+        true
+    }
+
+    fn pivot_and_update(&mut self, row: usize, entering: usize, target: BigRational) {
+        let leaving = self.basic[row];
+        let a = self.rows[row][&entering].clone();
+        let theta = (&target - &self.value[leaving]) / &a;
+        self.value[leaving] = target;
+        self.value[entering] += &theta;
+        for r in 0..self.rows.len() {
+            if r != row {
+                if let Some(c) = self.rows[r].get(&entering) {
+                    let delta = c * &theta;
+                    let b = self.basic[r];
+                    self.value[b] += delta;
+                }
+            }
+        }
+        let mut solved: BTreeMap<usize, BigRational> = self.rows[row].iter().filter(|(j, _)| **j != entering).map(|(j, c)| (*j, -(c / &a))).collect();
+        solved.insert(leaving, BigRational::one() / &a);
+        for r in 0..self.rows.len() {
+            if r == row {
+                continue;
+            }
+            let Some(c) = self.rows[r].remove(&entering) else { continue };
+            for (j, s) in &solved {
+                let entry = self.rows[r].entry(*j).or_insert_with(BigRational::zero);
+                *entry += &c * s;
+                if entry.is_zero() {
+                    self.rows[r].remove(j);
+                }
+            }
+        }
+        self.rows[row] = solved;
+        self.basic[row] = entering;
+        self.position[leaving] = None;
+        self.position[entering] = Some(row);
+    }
 }

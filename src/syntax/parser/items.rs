@@ -33,6 +33,8 @@ impl Parser {
             ItemKind::Const(self.const_decl()?)
         } else if self.at_function_header() {
             ItemKind::Fn(self.fn_decl()?)
+        } else if self.eat_keyword("prop") {
+            ItemKind::Prop(self.prop_decl()?)
         } else {
             return Err(self.error("expected item"));
         };
@@ -45,6 +47,7 @@ impl Parser {
 
     fn at_function_header(&self) -> bool {
         self.at_keyword("fn")
+            || self.at_keyword("lemma")
             || self.at_keyword("extern")
             || self.at_keyword("method")
             || (self.at_keyword("mut") || self.at_keyword("const")) && self.keyword_at(1, "method")
@@ -174,6 +177,23 @@ impl Parser {
         Ok(members)
     }
 
+    fn prop_decl(&mut self) -> Result<PropDecl> {
+        let name = self.ident()?;
+        self.expect(&Token::LParen, "`(`")?;
+        let mut params = Vec::new();
+        while !self.eat(&Token::RParen) {
+            params.push(self.ident()?);
+            if !self.eat(&Token::Comma) {
+                self.expect(&Token::RParen, "`)`")?;
+                break;
+            }
+        }
+        self.expect(&Token::Eq, "`=`")?;
+        let body = self.expr()?;
+        self.expect(&Token::Semi, "`;`")?;
+        Ok(PropDecl { name, params, body })
+    }
+
     fn const_decl(&mut self) -> Result<ConstDecl> {
         self.expect_keyword("const")?;
         let name = self.ident()?;
@@ -187,7 +207,8 @@ impl Parser {
 
     fn fn_decl(&mut self) -> Result<FnDecl> {
         let is_extern = self.eat_keyword("extern");
-        let receiver = self.receiver()?;
+        let is_lemma = self.eat_keyword("lemma");
+        let receiver = if is_lemma { Receiver::None } else { self.receiver()? };
         let name = self.ident()?;
         let generics = self.generics()?;
         self.expect(&Token::LParen, "`(`")?;
@@ -215,6 +236,8 @@ impl Parser {
             FnBody::Extern(proof)
         } else if self.eat(&Token::Semi) {
             FnBody::Abstract
+        } else if is_lemma {
+            FnBody::Lemma(self.block()?)
         } else {
             FnBody::Block(self.block()?)
         };

@@ -40,7 +40,7 @@ fn named(program: &Program, result: &[bool], name: &str) -> bool {
     program.fns.iter().zip(result).any(|(decl, may)| *may && decl.name == name)
 }
 
-fn mentions_panic(expr: &Expr) -> bool {
+pub fn mentions_panic(expr: &Expr) -> bool {
     let mut found = false;
     walk_expr(expr, &mut |e| found |= matches!(&e.kind, ExprKind::Path(path) if path.segments.len() == 1 && path.segments[0].name.name == "panic"));
     found

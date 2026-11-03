@@ -3,12 +3,14 @@ use std::rc::Rc;
 use crate::check::state::{Content, PlaneId, State};
 use crate::check::{Ctx, Local};
 use crate::diagnostics::{Diagnostic, Result};
-use crate::logic::term::{Func, Prop, Term, TermRef, app, int, select};
+use crate::logic::term::{Func, Prop, Term, TermRef, app, int, named, select};
 use crate::model::decls::*;
 use crate::model::resolve::scope::Resolved;
 use crate::model::types::*;
 use crate::source::Span;
 use crate::syntax::ast::{self, BinaryOp, Expr, ExprKind, RefKind, UnaryOp};
+
+const UNFOLDING_DEPTH: usize = 2;
 
 #[derive(Clone)]
 pub enum Operand {
@@ -18,6 +20,7 @@ pub enum Operand {
     Type(Type),
     TypeTag(TermRef),
     Fn(Callee),
+    Prop(PropId),
     Variant(Type, String),
     Unit,
     Never,
@@ -105,6 +108,7 @@ impl Ctx<'_> {
                         if let Some(Some(payload_type)) = self.types().variants(&subject).and_then(|variants| variants.into_iter().find(|(v, _)| *v == variant).map(|(_, p)| p)) {
                             self.state.plane_mut(payload).declared = payload_type.clone();
                             self.state.set_type(payload, payload_type);
+                            self.assume_well_formed(payload)?;
                         }
                         self.state.plane_mut(payload).parent = None;
                         self.state.plane_mut(payload).writable = true;
@@ -213,6 +217,12 @@ impl Ctx<'_> {
         let len = self.state.field(plane, "len").expect("str len");
         let value = self.state.value(len);
         self.state.assume(Prop::eq(value, int(text.len() as i64)));
+        let data = self.state.field(plane, "data").expect("str data");
+        let module = self.program().module_paths.iter().position(|p| p == &["std".to_owned(), "str".to_owned()]);
+        if let Some(ItemRef::Prop(utf8)) = module.and_then(|k| self.program().namespaces[k].items.get("utf8").copied()) {
+            let encoded = self.expand_prop_with(utf8, vec![Operand::Place(data), Operand::Place(len)], span)?;
+            self.state.assume(encoded);
+        }
         Ok(plane)
     }
 
@@ -303,6 +313,7 @@ impl Ctx<'_> {
         match scope.resolve_path(path)? {
             Resolved::Item(ItemRef::Fn(id)) => Ok(Operand::Fn(Callee { id, bindings: Vec::new(), receiver: None, self_type: None, explicit: path.segments.last().unwrap().generics.clone() })),
             Resolved::Item(ItemRef::Const(id)) => self.constant(id, path.span),
+            Resolved::Item(ItemRef::Prop(id)) => Ok(Operand::Prop(id)),
             Resolved::Item(ItemRef::Type(id)) => {
                 let ty = scope.named_type(id, path.segments.last().unwrap())?.substitute_params(&self.bindings);
                 Ok(Operand::Type(ty))
@@ -397,6 +408,14 @@ impl Ctx<'_> {
         let plane = match base {
             Operand::Place(plane) => plane,
             Operand::Ref(_, plane) => plane,
+            Operand::Value(term, ty) => {
+                let representative = self.representative(&ty);
+                let fields = self.types().struct_fields(&representative).unwrap_or_default();
+                return match fields.iter().position(|(field, _, _)| field == name) {
+                    Some(k) => Ok(Operand::Value(named(&format!("field{k}"), vec![term]), fields[k].1.clone())),
+                    None => Err(Diagnostic::new(span, format!("`{}` has no field `{name}`", self.program().type_name(&ty)))),
+                };
+            }
             _ => return Err(Diagnostic::new(span, format!("no field `{name}` on this value"))),
         };
         let plane = self.auto_deref(plane, span)?;
@@ -450,6 +469,7 @@ impl Ctx<'_> {
             Operand::TypeTag(term) => Ok((term, Type::Unit)),
             Operand::Type(ty) => Err(Diagnostic::new(span, format!("`{}` is a type, not a value", self.program().type_name(&ty)))),
             Operand::Fn(_) | Operand::Variant(..) => Err(Diagnostic::new(span, "functions are not first-class values yet")),
+            Operand::Prop(_) => Err(Diagnostic::new(span, "a proposition is not a value")),
         }
     }
 
@@ -473,6 +493,10 @@ impl Ctx<'_> {
             return Ok(());
         }
         let Some(member) = actual.members().into_iter().find(|m| self.types_match(m, expected_resolved)) else {
+            let base = self.representative(actual);
+            if base != *actual && self.types_match(&base, expected_resolved) {
+                return Ok(());
+            }
             return Err(Diagnostic::new(span, format!("expected `{}`, found `{}`", self.program().type_name(expected), self.program().type_name(&ty))));
         };
         if self.types().same(actual, &member) {
@@ -529,6 +553,10 @@ impl Ctx<'_> {
                 Ok(if self.panic_mode { Prop::True } else { Prop::False })
             }
             ExprKind::Match { scrutinee, arms } => self.match_prop(scrutinee, arms, expr.span),
+            ExprKind::Call { callee, args } => match self.eval(callee)? {
+                Operand::Prop(id) => self.expand_prop(id, args, expr.span),
+                _ => self.value_prop(expr),
+            },
             ExprKind::Binary(BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge, ..) | ExprKind::Is(..) if self.panic_mode => self.panic_mode_atom(expr),
             ExprKind::Path(path) if path.segments.len() == 1 && self.panic_mode && !matches!(self.lookup(&path.segments[0].name.name), Some(Local::Prop(_))) => self.panic_mode_atom(expr),
             ExprKind::Binary(BinaryOp::And, a, b) => Ok(Prop::and([self.eval_prop(a)?, self.eval_prop(b)?])),
@@ -544,7 +572,7 @@ impl Ctx<'_> {
             ExprKind::Binary(op @ (BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge), a, b) => {
                 let (left, lt) = self.eval_value(a)?;
                 let (right, rt) = self.eval_value(b)?;
-                if !self.types().is_integral(&lt) || !self.types().is_integral(&rt) {
+                if !self.integral_member(&lt) || !self.integral_member(&rt) {
                     return Err(Diagnostic::new(expr.span, "comparison needs integer operands"));
                 }
                 Ok(match op {
@@ -561,8 +589,11 @@ impl Ctx<'_> {
                 let var = self.state.symbols.borrow_mut().fresh(&binder.name);
                 self.push_scope();
                 self.bind(&binder.name, Local::Ideal(crate::logic::term::var(var), ty));
+                self.binders += 1;
                 let condition = condition.as_ref().map(|c| self.eval_prop(c)).transpose()?;
-                let body = self.eval_prop(body)?;
+                let body = self.eval_prop(body);
+                self.binders -= 1;
+                let body = body?;
                 self.scopes.pop();
                 Ok(Prop::forall(var, match condition {
                     Some(condition) => condition.implies(body),
@@ -585,6 +616,10 @@ impl Ctx<'_> {
             },
             _ => self.value_prop(expr),
         }
+    }
+
+    fn integral_member(&self, ty: &Type) -> bool {
+        ty.members().iter().any(|m| self.types().is_integral(m))
     }
 
     fn block_prop(&mut self, block: &ast::Block) -> Result<Prop> {
@@ -673,6 +708,75 @@ impl Ctx<'_> {
             seen.push(condition);
         }
         Ok(Prop::and(props))
+    }
+
+    pub fn expand_prop(&mut self, id: PropId, args: &[Expr], span: Span) -> Result<Prop> {
+        let mut operands = Vec::new();
+        for arg in args {
+            operands.push(self.eval(arg)?);
+        }
+        self.expand_prop_with(id, operands, span)
+    }
+
+    pub fn expand_prop_with(&mut self, id: PropId, operands: Vec<Operand>, span: Span) -> Result<Prop> {
+        self.expand_prop_depth(id, operands, span, UNFOLDING_DEPTH)
+    }
+
+    fn expand_prop_depth(&mut self, id: PropId, operands: Vec<Operand>, span: Span, depth: usize) -> Result<Prop> {
+        let decl = self.program().prop_decl(id);
+        if operands.len() != decl.params.len() {
+            return Err(Diagnostic::new(span, format!("`{}` takes {} arguments, found {}", decl.name, decl.params.len(), operands.len())));
+        }
+        let mut bindings = Vec::new();
+        let mut terms = Vec::new();
+        for (name, operand) in decl.params.iter().zip(&operands) {
+            terms.push(self.atom_argument(operand, span)?);
+            let local = match operand {
+                Operand::Place(plane) | Operand::Ref(_, plane) => Local::Plane(*plane),
+                Operand::Value(term, ty) => Local::Ideal(term.clone(), ty.clone()),
+                _ => return Err(Diagnostic::new(span, format!("`{name}` must be a place or a value"))),
+            };
+            bindings.push((name.clone(), local));
+        }
+        let atom = Prop::Holds(named(&format!("{}::{}", self.program().module_path(decl.module), decl.name), terms));
+        if self.expanding.contains(&id) {
+            self.recursed = true;
+            self.nested.push(operands);
+            return Ok(atom);
+        }
+        let scopes = std::mem::replace(&mut self.scopes, vec![bindings]);
+        let module = std::mem::replace(&mut self.module, decl.module);
+        let recursed = std::mem::replace(&mut self.recursed, false);
+        let nested = std::mem::take(&mut self.nested);
+        self.expanding.push(id);
+        let body = self.eval_prop(&decl.body);
+        self.expanding.pop();
+        let recursive = std::mem::replace(&mut self.recursed, recursed);
+        let inner = std::mem::replace(&mut self.nested, nested);
+        self.module = module;
+        self.scopes = scopes;
+        let body = body?;
+        if !recursive || self.binders > 0 {
+            return Ok(body);
+        }
+        self.state.assume(atom.clone().iff(body));
+        if depth > 1 {
+            for operands in inner {
+                self.expand_prop_depth(id, operands, span, depth - 1)?;
+            }
+        }
+        Ok(atom)
+    }
+
+    fn atom_argument(&mut self, operand: &Operand, span: Span) -> Result<TermRef> {
+        if let Operand::Place(plane) | Operand::Ref(_, plane) = operand {
+            let target = self.auto_deref(*plane, span)?;
+            if matches!(self.view().plane(target).content, Content::Array { .. }) {
+                self.record_read(target);
+                return Ok(self.view().value(target));
+            }
+        }
+        Ok(self.read(operand.clone(), span)?.0)
     }
 
     fn value_prop(&mut self, expr: &Expr) -> Result<Prop> {
@@ -768,9 +872,13 @@ impl Ctx<'_> {
             (Operand::TypeTag(a), Operand::TypeTag(b)) => Ok(Prop::eq(a.clone(), b.clone())),
             (Operand::Type(a), Operand::Type(b)) => Ok(if self.types().same(a, b) { Prop::True } else { Prop::False }),
             (Operand::Place(a), Operand::Place(b)) => {
-                let (va, ta) = self.read(Operand::Place(*a), span)?;
-                let (vb, tb) = self.read(Operand::Place(*b), span)?;
+                let (a, b) = (*a, *b);
+                let (va, ta) = self.read(Operand::Place(a), span)?;
+                let (vb, tb) = self.read(Operand::Place(b), span)?;
                 self.check_comparable(&ta, &tb, span)?;
+                if let (Type::Union(_), Type::Union(_), Some(tag_a), Some(tag_b)) = (&ta, &tb, self.state_for(a).plane(a).type_term.clone(), self.state_for(b).plane(b).type_term.clone()) {
+                    return Ok(Prop::and([Prop::eq(va, vb), Prop::eq(tag_a, tag_b)]));
+                }
                 Ok(Prop::eq(va, vb))
             }
             _ => {

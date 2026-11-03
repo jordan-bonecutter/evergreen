@@ -99,3 +99,13 @@ fn failure_reports_open_branch() {
         other => panic!("expected an open branch, got {other:?}"),
     }
 }
+
+#[test]
+fn equality_through_zero_addition() {
+    let (x, y) = (v(1), v(2));
+    assert!(proved(&[Prop::Eq(y.clone(), x.clone())], &Prop::Eq(x.clone(), add(y.clone(), int(0)))));
+    let utf8 = |n: TermRef| Prop::Holds(named("std::str::utf8", vec![v(3), n]));
+    let body = |n: TermRef| Prop::or([Prop::Eq(n.clone(), int(0)), Prop::and([Prop::Le(int(1), n.clone()), utf8(sub(n, int(1)))])]);
+    let hyps = [utf8(x.clone()), utf8(x.clone()).implies(body(x.clone())), body(x.clone()).implies(utf8(x.clone())), Prop::Eq(y.clone(), x.clone())];
+    assert!(proved(&hyps, &Prop::Eq(x, add(y, int(0)))));
+}

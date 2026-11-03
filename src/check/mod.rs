@@ -1,4 +1,5 @@
 mod calls;
+mod cache;
 mod eval;
 mod exec;
 mod facts;
@@ -28,6 +29,7 @@ pub struct Checker<'a> {
     pub symbols: Rc<RefCell<Symbols>>,
     pub may_panic: Vec<bool>,
     pub obligations: std::cell::Cell<usize>,
+    pub cache: RefCell<cache::Cache>,
 }
 
 pub struct Report {
@@ -36,7 +38,7 @@ pub struct Report {
 }
 
 pub fn check_program(program: &Program) -> Report {
-    let checker = Checker { program, types: Types { program }, symbols: Rc::new(RefCell::new(Symbols::default())), may_panic: panics::may_panic(program), obligations: std::cell::Cell::new(0) };
+    let checker = Checker { program, types: Types { program }, symbols: Rc::new(RefCell::new(Symbols::default())), may_panic: panics::may_panic(program), obligations: std::cell::Cell::new(0), cache: RefCell::new(cache::Cache::open()) };
     let mut diagnostics = Vec::new();
     for (k, decl) in program.types.iter().enumerate() {
         if let Err(diagnostic) = checker.check_type_decl(TypeId(k as u32), decl) {
@@ -44,7 +46,7 @@ pub fn check_program(program: &Program) -> Report {
         }
     }
     for (k, decl) in program.fns.iter().enumerate() {
-        if matches!(decl.body, ast::FnBody::Block(_)) {
+        if matches!(decl.body, ast::FnBody::Block(_) | ast::FnBody::Lemma(_)) {
             if tracing() {
                 eprintln!("checking {}::{}", program.module_path(decl.module), decl.name);
             }
@@ -119,6 +121,11 @@ pub struct Ctx<'a> {
     pub touched_post: bool,
     pub expected: Option<Type>,
     pub entry: Option<State>,
+    pub expanding: Vec<PropId>,
+    pub nested: Vec<Vec<eval::Operand>>,
+    pub recursed: bool,
+    pub measure: Option<TermRef>,
+    pub binders: usize,
 }
 
 impl<'a> Checker<'a> {
@@ -184,6 +191,11 @@ impl<'a> Checker<'a> {
             touched_post: false,
             expected: None,
             entry: None,
+            expanding: Vec::new(),
+            nested: Vec::new(),
+            recursed: false,
+            measure: None,
+            binders: 0,
         };
         ctx.check_body(id)
     }
@@ -295,6 +307,9 @@ impl<'a> Ctx<'a> {
         if ensures.is_empty() {
             return Ok(Prop::True);
         }
+        if !ensures.iter().any(panics::mentions_panic) {
+            return Ok(Prop::False);
+        }
         self.panic_mode = true;
         self.tracking_post = true;
         self.post_roots = post_roots;
@@ -320,7 +335,22 @@ impl<'a> Ctx<'a> {
                 }
             }
         }
+        if tracing() {
+            let symbols = self.state.symbols.borrow();
+            eprintln!("      proving {what}: {}", prove::render_prop(self.program(), &symbols, goal));
+        }
+        let key = {
+            let symbols = self.state.symbols.borrow();
+            let hypotheses: Vec<String> = self.state.hyps.iter().map(|h| prove::render_prop(self.program(), &symbols, h)).collect();
+            cache::key(&hypotheses, &prove::render_prop(self.program(), &symbols, goal))
+        };
+        if self.checker.cache.borrow().contains(key) {
+            return Ok(());
+        }
         let (result, checks) = prove::entailed_counted(&self.state, goal);
+        if result.is_ok() {
+            self.checker.cache.borrow_mut().record(key);
+        }
         if tracing() {
             let symbols = self.state.symbols.borrow();
             eprintln!("    [{:>6.0?} {checks:>5} checks] {} hyps | {what}: {}", started.map_or(std::time::Duration::ZERO, |s| s.elapsed()), self.state.hyps.len(), prove::render_prop(self.program(), &symbols, goal));

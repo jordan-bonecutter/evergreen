@@ -16,7 +16,11 @@ pub enum Flow {
 impl Ctx<'_> {
     pub fn check_body(&mut self, id: FnId) -> Result<()> {
         let decl = self.program().fn_decl(id);
-        let ast::FnBody::Block(body) = &decl.body else { return Ok(()) };
+        let (body, lemma) = match &decl.body {
+            ast::FnBody::Block(body) => (body, false),
+            ast::FnBody::Lemma(body) => (body, true),
+            _ => return Ok(()),
+        };
         if let Some(self_type) = self.self_type.clone() {
             if decl.receiver != ast::Receiver::None {
                 let plane = self.materialize("self", &self_type, None);
@@ -31,6 +35,11 @@ impl Ctx<'_> {
                 self.set_writable(target, *kind == ast::RefKind::Mutable);
             }
             self.bind(&param.name, Local::Plane(plane));
+        }
+        if lemma {
+            let first = decl.params.first().filter(|p| self.types().is_integral(&p.ty)).ok_or_else(|| Diagnostic::new(decl.span, "a lemma's first parameter is its induction measure and must be an integer"))?;
+            let Some(Local::Plane(plane)) = self.lookup(&first.name) else { unreachable!() };
+            self.measure = Some(self.state.value(plane));
         }
         let roots: Vec<PlaneId> = self.state.planes.keys().copied().filter(|p| self.state.plane(*p).parent.is_none()).collect();
         for root in roots {
@@ -225,7 +234,15 @@ impl Ctx<'_> {
     fn let_stmt(&mut self, ideal: bool, pattern: &Pattern, ty: Option<&ast::TypeExpr>, init: &Expr, span: Span) -> Result<Flow> {
         if ideal {
             let Pattern::Binding(name) = pattern else { return Err(Diagnostic::new(span, "ideal bindings take a single name")) };
-            let (term, inferred) = self.eval_value(init)?;
+            let operand = self.eval(init)?;
+            if let Operand::Ref(kind, view) = operand {
+                let ty = Type::Ref(kind, Box::new(self.state.plane(view).ty.clone()));
+                let address = self.fresh(&format!("&{}", self.state.plane(view).name));
+                let pointer = self.state.add_plane(&name.name, ty, Content::Pointer { address, target: view }, None);
+                self.bind(&name.name, Local::Plane(pointer));
+                return Ok(Flow::Next);
+            }
+            let (term, inferred) = self.read(operand, init.span)?;
             let ty = match ty {
                 Some(ty) => self.lower_type(ty)?,
                 None => inferred,
@@ -339,7 +356,7 @@ impl Ctx<'_> {
                 Ok(self.state.add_plane(name, Type::Unit, Content::Scalar(crate::logic::term::int(0)), None))
             }
             Operand::Never => Ok(self.state.add_plane(name, Type::Never, Content::Moved, None)),
-            Operand::TypeTag(_) | Operand::Type(_) | Operand::Fn(_) | Operand::Variant(..) => Err(Diagnostic::new(span, "this is not a runtime value")),
+            Operand::TypeTag(_) | Operand::Type(_) | Operand::Fn(_) | Operand::Prop(_) | Operand::Variant(..) => Err(Diagnostic::new(span, "this is not a runtime value")),
         }
     }
 

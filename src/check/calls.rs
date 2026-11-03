@@ -26,6 +26,11 @@ impl Ctx<'_> {
             Operand::Fn(callee) => self.call(callee, args, expected, span),
             Operand::Variant(ty, variant) => self.construct_variant(ty, &variant, args, expected, span),
             Operand::Type(ty) => self.construct_alias(ty, args, span),
+            Operand::Prop(id) if self.in_proposition || self.measure.is_some() => {
+                let prop = self.expand_prop(id, args, span)?;
+                Ok(self.materialize_prop(prop, span))
+            }
+            Operand::Prop(_) => Err(Diagnostic::new(span, "a proposition can only be used inside a proposition")),
             _ => Err(Diagnostic::new(span, "this expression is not callable")),
         }
     }
@@ -91,6 +96,10 @@ impl Ctx<'_> {
             return Err(Diagnostic::new(span, format!("`{}` is a method and needs a receiver", decl.name)));
         }
         let operands: Vec<Operand> = args.iter().map(|a| self.eval(a)).collect::<Result<_>>()?;
+        if let (Some(measure), true) = (self.measure.clone(), callee.id == self.function) {
+            let (argument, _) = self.read(operands[0].clone(), span)?;
+            self.prove(&Prop::and([Prop::Le(int(0), argument.clone()), Prop::Lt(argument, measure)]), span, "the induction measure decreases and stays nonnegative")?;
+        }
         let mut bindings = callee.bindings.clone();
         let (outer_generics, owner_module) = match decl.owner {
             Some(Owner::Impl(imp)) => (self.program().impl_decl(imp).generics.clone(), self.program().impl_decl(imp).module),
@@ -200,6 +209,7 @@ impl Ctx<'_> {
         }
         let generics: Vec<GenericInScope> = outer_generics.iter().chain(decl.generics.iter()).map(|g| GenericInScope { name: g.name.clone(), id: g.id, kind: g.kind.clone() }).collect();
         let saved = self.enter_callee(owner_module, generics, bindings.clone(), self_type.clone(), callee.receiver, callee_scope);
+        let views: Vec<(PlaneId, Type, Type)> = narrowing.iter().map(|(target, ..)| (*target, self.state.plane(*target).declared.clone(), self.state.plane(*target).ty.clone())).collect();
         let requires = decl.requires.clone();
         let outcome = (|| -> Result<Operand> {
             for (target, actual, inner) in &narrowing {
@@ -243,6 +253,12 @@ impl Ctx<'_> {
             })
         })();
         self.leave_callee(saved);
+        for (plane, declared, ty) in views {
+            if matches!(ty, Type::ArrayHead { .. }) && self.state.planes.contains_key(&plane) {
+                self.state.plane_mut(plane).declared = declared;
+                self.state.set_type(plane, ty);
+            }
+        }
         for plane in consumed {
             self.mark_moved(plane);
         }
@@ -277,6 +293,13 @@ impl Ctx<'_> {
                     }
                     self.state.set_type(*source, narrowed.clone());
                     return self.bind_value(name, operand, &narrowed, span);
+                }
+                let base = self.representative(&source_resolved);
+                if base != source_resolved && self.types_match(&base, resolved) {
+                    return self.bind_value(name, operand, &source_type, span);
+                }
+                if matches!(resolved, Type::Integer) && self.types().is_integral(&source_resolved) {
+                    return self.bind_value(name, operand, &source_type, span);
                 }
                 Err(Diagnostic::new(span, format!("expected `{}`, found `{}`", self.program().type_name(resolved), self.program().type_name(&source_resolved))))
             }
