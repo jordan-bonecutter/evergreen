@@ -51,11 +51,15 @@ pub fn check_program(program: &Program) -> Report {
             if tracing() {
                 eprintln!("checking {}::{}", program.module_path(decl.module), decl.name);
             }
+            let started = std::time::Instant::now();
             if let Err(diagnostic) = checker.check_fn(FnId(k as u32)) {
                 if tracing() {
                     eprintln!("  failed: {}", diagnostic.message);
                 }
                 diagnostics.push(diagnostic);
+            }
+            if tracing() {
+                eprintln!("  took {:?} for {}", started.elapsed(), decl.name);
             }
         }
     }
@@ -71,6 +75,11 @@ pub fn check_program(program: &Program) -> Report {
 
 pub fn tracing() -> bool {
     std::env::var_os("EVG_TRACE").is_some()
+}
+
+pub fn elapsed() -> f64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed().as_secs_f64()
 }
 
 #[derive(Clone)]
@@ -375,7 +384,7 @@ impl<'a> Ctx<'a> {
         }
         if tracing() {
             let symbols = self.state.symbols.borrow();
-            eprintln!("      proving {what}: {}", prove::render_prop(self.program(), &symbols, goal));
+            eprintln!("      [{:8.3}s] proving {what}: {}", elapsed(), prove::render_prop(self.program(), &symbols, goal));
         }
         let key = {
             let symbols = self.state.symbols.borrow();

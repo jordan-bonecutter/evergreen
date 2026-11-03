@@ -51,45 +51,49 @@ impl File {
     }
 
     pub mut method& read_to_string(out: &mut String) -> Result<(), IoError> {
-        let bytes = Vec::<u8>::new();
-        let outcome = self.read_all(&mut bytes);
-        if outcome is Err {
-            return outcome;
-        }
-        let checked = Utf8::validate(str {len: bytes.length(), data: bytes.as_slice()});
-        if checked is Err {
-            return Result::Err(IoError {code: -84});
-        }
-        out.push_str(checked as Ok);
-        Result::Ok(())
+        read_fd_to_string(self.fd, out)
     }
+}
 
-    mut method& read_all(out: &mut Vec<u8>) -> Result<(), IoError> {
-        let alloc = Global::get();
-        let n = 0;
-        let buffer = alloc.make_array::<u8>(&mut n, 4096);
-        let outcome: Result<(), IoError> = Result::Ok(());
-        let more = true;
-        while more {
-            let r = read(self.fd, &mut *buffer, &n, n);
-            if r < 0 {
-                outcome = Result::Err(IoError {code: r});
+pub fn read_fd_to_string(fd: isize, out: &mut String) -> Result<(), IoError> {
+    let bytes = Vec::<u8>::new();
+    let outcome = read_all(fd, &mut bytes);
+    if outcome is Err {
+        return outcome;
+    }
+    let checked = Utf8::validate(str {len: bytes.length(), data: bytes.as_slice()});
+    if checked is Err {
+        return Result::Err(IoError {code: -84});
+    }
+    out.push_str(checked as Ok);
+    Result::Ok(())
+}
+
+fn read_all(fd: isize, out: &mut Vec<u8>) -> Result<(), IoError> {
+    let alloc = Global::get();
+    let n = 0;
+    let buffer = alloc.make_array::<u8>(&mut n, 4096);
+    let outcome: Result<(), IoError> = Result::Ok(());
+    let more = true;
+    while more {
+        let r = read(fd, &mut *buffer, &n, n);
+        if r < 0 {
+            outcome = Result::Err(IoError {code: r});
+            more = false;
+        } else {
+            if r == 0 {
                 more = false;
             } else {
-                if r == 0 {
-                    more = false;
-                } else {
-                    let i = 0;
-                    while i < r as usize {
-                        out.push(buffer[i]);
-                        i = i + 1;
-                    }
+                let i = 0;
+                while i < r as usize {
+                    out.push(buffer[i]);
+                    i = i + 1;
                 }
             }
         }
-        alloc.free(buffer);
-        outcome
     }
+    alloc.free(buffer);
+    outcome
 }
 
 impl Drop for File {
@@ -97,6 +101,15 @@ impl Drop for File {
         let {fd} = self;
         close(fd);
     }
+}
+
+pub fn read_stdin() -> Result<String, IoError> {
+    let out = String::new();
+    let outcome = read_fd_to_string(0, &mut out);
+    if outcome is Err {
+        return Result::Err(outcome as Err);
+    }
+    Result::Ok(out)
 }
 
 pub fn read_file(path: str) -> Result<String, IoError> {

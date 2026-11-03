@@ -1,4 +1,6 @@
 use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
 use indexmap::IndexMap;
@@ -52,6 +54,7 @@ pub struct Plane {
 #[derive(Default)]
 pub struct Symbols {
     pub names: Vec<String>,
+    uses: HashMap<String, u32>,
     pub tags: Vec<Type>,
     pub next_plane: u32,
 }
@@ -59,7 +62,12 @@ pub struct Symbols {
 impl Symbols {
     pub fn fresh(&mut self, name: &str) -> Var {
         self.names.push(name.to_owned());
+        *self.uses.entry(name.to_owned()).or_default() += 1;
         Var(self.names.len() as u32 - 1)
+    }
+
+    pub fn ambiguous(&self, name: &str) -> bool {
+        self.uses.get(name).is_some_and(|n| *n > 1)
     }
 
     pub fn tag(&mut self, ty: &Type) -> TermRef {
@@ -79,13 +87,25 @@ impl Symbols {
 pub struct State {
     pub planes: IndexMap<PlaneId, Plane>,
     pub hyps: Vec<Prop>,
+    seen: HashSet<u64>,
     pub share_counts: IndexMap<PlaneId, TermRef>,
     pub symbols: Rc<RefCell<Symbols>>,
 }
 
+fn digest(prop: &Prop) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    prop.hash(&mut hasher);
+    hasher.finish()
+}
+
 impl State {
     pub fn new(symbols: Rc<RefCell<Symbols>>) -> Self {
-        State { planes: IndexMap::new(), hyps: Vec::new(), share_counts: IndexMap::new(), symbols }
+        State { planes: IndexMap::new(), hyps: Vec::new(), seen: HashSet::new(), share_counts: IndexMap::new(), symbols }
+    }
+
+    pub fn truncate_hyps(&mut self, len: usize) {
+        self.hyps.truncate(len);
+        self.seen = self.hyps.iter().map(digest).collect();
     }
 
     pub fn fresh(&self, name: &str) -> TermRef {
@@ -105,7 +125,7 @@ impl State {
     }
 
     pub fn assume(&mut self, prop: Prop) {
-        if prop != Prop::True && !self.hyps.contains(&prop) {
+        if prop != Prop::True && self.seen.insert(digest(&prop)) {
             self.hyps.push(prop);
         }
     }

@@ -125,7 +125,7 @@ fn write_term(program: &Program, symbols: &Symbols, term: &TermRef, out: &mut St
         Term::True => out.push_str("true"),
         Term::False => out.push_str("false"),
         Term::Var(v) => match symbols.names.get(v.0 as usize) {
-            Some(name) if symbols.names.iter().filter(|n| *n == name).count() > 1 => write!(out, "{name}#{}", v.0).unwrap(),
+            Some(name) if symbols.ambiguous(name) => write!(out, "{name}#{}", v.0).unwrap(),
             Some(name) => out.push_str(name),
             None => write!(out, "?{}", v.0).unwrap(),
         },

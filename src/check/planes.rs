@@ -273,7 +273,7 @@ impl Ctx<'_> {
 
     pub fn merge(&mut self, condition: Prop, then: State, otherwise: State, base_hyps: usize) {
         let mut merged = then.clone();
-        merged.hyps.truncate(base_hyps);
+        merged.truncate_hyps(base_hyps);
         let then_only: Vec<Prop> = then.hyps[base_hyps..].to_vec();
         let otherwise_only: Vec<Prop> = otherwise.hyps[base_hyps.min(otherwise.hyps.len())..].to_vec();
         for prop in then_only {

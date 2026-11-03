@@ -1,0 +1,34 @@
+use std::alloc::Allocator;
+use std::alloc::Global;
+
+pub opaque type Box<T, A = Global> = struct {
+    alloc: A;
+    inner: unique(type: T, allocator: ideal self.alloc);
+} where Self is NonCopiable;
+
+impl<T> Box<T, Global> {
+    pub fn new(t: T) -> Self {
+        Self::new_in(Global::get(), t)
+    }
+}
+
+impl<T, A: Allocator> Box<T, A> {
+    pub fn new_in(alloc: A, t: T) -> Self {
+        Self {alloc: alloc, inner: alloc.make(t)}
+    }
+
+    pub method& get() -> &T {
+        &*self.inner
+    }
+
+    pub mut method& get_mut() -> &mut T {
+        &mut *self.inner
+    }
+}
+
+impl<T, A: Allocator> Drop for Box<T, A> {
+    method drop() {
+        let {alloc, inner} = self;
+        drop(inner);
+    }
+}

@@ -533,12 +533,12 @@ impl Ctx<'_> {
                 if let [single] = path.segments.as_slice() {
                     match single.name.name.as_str() {
                         "trustme" => {
-                            self.state.hyps.truncate(base);
+                            self.state.truncate_hyps(base);
                             return Ok(());
                         }
                         "omega" | "rfl" => {
                             let result = self.prove(goal, span, "fact");
-                            self.state.hyps.truncate(base);
+                            self.state.truncate_hyps(base);
                             return result;
                         }
                         _ => {}
@@ -550,7 +550,7 @@ impl Ctx<'_> {
             self.state.assume(lemma);
         }
         let result = self.prove(goal, span, "fact");
-        self.state.hyps.truncate(base);
+        self.state.truncate_hyps(base);
         result
     }
 
