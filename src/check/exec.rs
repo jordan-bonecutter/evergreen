@@ -581,10 +581,12 @@ impl Ctx<'_> {
         self.expected = expected.clone();
         let base_hyps = self.state.hyps.len();
         self.snapshots.push(self.state.clone());
+        self.floors.push(base_hyps);
         let saved_maintained = self.maintained.clone();
         self.state.assume(condition.clone());
         let outcome = self.block_with_flow(then);
         let before = self.snapshots.pop().expect("branch snapshot");
+        let pre = before.clone();
         let (then_value, then_flow) = outcome?;
         let then_read = if then_flow == Flow::Next { Some(self.read(then_value.clone(), span)?) } else { None };
         let then_state = std::mem::replace(&mut self.state, before);
@@ -602,6 +604,7 @@ impl Ctx<'_> {
         let else_read = if else_flow == Flow::Next { Some(self.read(else_value.clone(), span)?) } else { None };
         let else_state = std::mem::replace(&mut self.state, then_state);
         self.maintained = saved_maintained;
+        self.floors.pop();
         match (then_flow, else_flow) {
             (Flow::Diverged, Flow::Diverged) => {
                 self.state = else_state;
@@ -617,8 +620,11 @@ impl Ctx<'_> {
                 let then_state = std::mem::replace(&mut self.state, else_state);
                 self.align_lazy(&then_state)?;
                 let else_state = std::mem::replace(&mut self.state, then_state);
-                let then_state = self.state.clone();
-                self.merge(condition.clone(), then_state, else_state, base_hyps);
+                let mut then_state = self.state.clone();
+                let mut else_state = else_state;
+                self.prune(&mut then_state, base_hyps, &planes_of(&then_value));
+                self.prune(&mut else_state, base_hyps, &planes_of(&else_value));
+                self.merge(condition.clone(), then_state, else_state, base_hyps, &pre);
                 self.merge_values(condition, then_value, else_value, then_read.expect("then value"), else_read.expect("else value"), span)
             }
         }
@@ -718,13 +724,7 @@ impl Ctx<'_> {
         let mut planes = Vec::new();
         for target in targets {
             let saved = self.state.clone();
-            let root = self.eval(&target).ok().and_then(|operand| match operand {
-                Operand::Place(plane) | Operand::Ref(_, plane) => Some(match self.state.plane(plane).parent.clone() {
-                    Some((parent, Link::Element(_))) => parent,
-                    _ => plane,
-                }),
-                _ => None,
-            });
+            let root = self.modified_root(&target);
             self.state = saved;
             if let Some(root) = root.filter(|root| self.state.planes.contains_key(root) && self.state.plane(*root).writable) {
                 if !planes.contains(&root) {
@@ -733,6 +733,42 @@ impl Ctx<'_> {
             }
         }
         Ok(planes)
+    }
+
+    fn modified_root(&mut self, target: &Expr) -> Option<PlaneId> {
+        let (place, method) = match &target.kind {
+            ExprKind::MethodCall { receiver, method, .. } => (&**receiver, Some(&method.name)),
+            _ => (target, None),
+        };
+        let mut calls = false;
+        crate::check::panics::walk_expr(place, &mut |e| calls |= matches!(e.kind, ExprKind::Call { .. } | ExprKind::MethodCall { .. }));
+        if calls {
+            return None;
+        }
+        let plane = match self.eval(place).ok()? {
+            Operand::Place(plane) | Operand::Ref(_, plane) => plane,
+            _ => return None,
+        };
+        if let Some(name) = method {
+            if !matches!(self.receiver_kind(plane, name, target.span)?, ast::Receiver::Value | ast::Receiver::Mutable) {
+                return None;
+            }
+        }
+        Some(match self.state.plane(plane).parent.clone() {
+            Some((parent, Link::Element(_))) => parent,
+            _ => plane,
+        })
+    }
+
+    fn receiver_kind(&mut self, plane: PlaneId, name: &str, span: Span) -> Option<ast::Receiver> {
+        let mut current = plane;
+        loop {
+            let ty = self.state.plane(current).ty.clone();
+            if let Some((id, _, _)) = self.lookup_method(&ty, name) {
+                return Some(self.program().fn_decl(id).receiver);
+            }
+            current = self.deref_plane(current, span).ok()?;
+        }
     }
 
     pub fn update(&mut self, facts: &[Expr], with: &[Expr], body: &ast::Block, span: Span) -> Result<Operand> {
@@ -770,6 +806,13 @@ impl Ctx<'_> {
     }
 }
 
+fn planes_of(value: &Operand) -> Vec<PlaneId> {
+    match value {
+        Operand::Place(plane) | Operand::Ref(_, plane) => vec![*plane],
+        _ => Vec::new(),
+    }
+}
+
 fn collect_modified(block: &ast::Block, out: &mut Vec<Expr>) {
     for stmt in &block.stmts {
         match &stmt.kind {
@@ -793,7 +836,8 @@ fn collect_modified_expr(expr: &Expr, out: &mut Vec<Expr>) {
     match &expr.kind {
         ExprKind::Unary(ast::UnaryOp::Ref(ast::RefKind::Mutable), inner) => out.push((**inner).clone()),
         ExprKind::MethodCall { receiver, args, .. } => {
-            out.push((**receiver).clone());
+            out.push(expr.clone());
+            collect_modified_expr(receiver, out);
             args.iter().for_each(|a| collect_modified_expr(a, out));
         }
         ExprKind::Call { callee, args } => {

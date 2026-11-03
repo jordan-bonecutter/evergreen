@@ -68,7 +68,7 @@ fn relevance_map(hypotheses: &[Prop], goal: &Prop) -> HashMap<Symbol, u8> {
     distance
 }
 
-const BUDGET: usize = 20_000;
+pub const BUDGET: usize = 20_000;
 const INSTANTIATION_ROUNDS: usize = 5;
 const UNFOLDING_LIMIT: usize = 3;
 const EAGER_PAIRS: usize = 40;
@@ -126,6 +126,17 @@ impl Lit {
             Lit::Le(a, b) => Prop::Le(a.clone(), b.clone()),
             Lit::Lt(a, b) => Prop::Lt(a.clone(), b.clone()),
         }
+    }
+}
+
+fn disjuncts(prop: Prop) -> Vec<Prop> {
+    match prop {
+        Prop::Or(ps) => ps.into_iter().flat_map(disjuncts).collect(),
+        Prop::Not(inner) => match *inner {
+            Prop::And(ps) => ps.into_iter().flat_map(|p| disjuncts(p.not())).collect(),
+            other => vec![other.not()],
+        },
+        other => vec![other],
     }
 }
 
@@ -317,6 +328,7 @@ impl Branch {
     }
 
     fn split(&mut self, alternatives: Vec<Prop>) {
+        let alternatives: Vec<Prop> = alternatives.into_iter().flat_map(disjuncts).collect();
         let literals: Vec<Lit> = alternatives.iter().filter_map(literal_of).collect();
         if literals.iter().any(|lit| literals.contains(&negate(lit))) {
             return;
@@ -357,11 +369,12 @@ impl Prover {
                 return Outcome::Proved;
             }
             let mut propagated = false;
-            while let Some(unit) = self.unit(&mut branch, &theory) {
-                match unit {
-                    Some(prop) => branch.add(prop, true, self),
-                    None => return Outcome::Proved,
+            loop {
+                let Some(units) = self.units(&mut branch, &theory) else { return Outcome::Proved };
+                if units.is_empty() {
+                    break;
                 }
+                units.into_iter().for_each(|unit| branch.add(unit, true, self));
                 propagated = true;
             }
             if propagated {
@@ -412,20 +425,24 @@ impl Prover {
         false
     }
 
-    fn unit(&self, branch: &mut Branch, theory: &Theory) -> Option<Option<Prop>> {
-        for k in 0..branch.splits.len() {
+    fn units(&self, branch: &mut Branch, theory: &Theory) -> Option<Vec<Prop>> {
+        let mut units = Vec::new();
+        let mut k = 0;
+        while k < branch.splits.len() {
             if branch.splits[k].alternatives.iter().any(|a| entailed(branch, theory, a)) {
                 branch.splits.swap_remove(k);
-                return Some(Some(Prop::True));
+                continue;
             }
             let mut remaining = branch.splits[k].alternatives.iter().filter(|a| !refuted(branch, theory, a));
             let first = remaining.next().cloned();
-            if remaining.next().is_none() {
-                branch.splits.swap_remove(k);
-                return Some(first);
+            if remaining.next().is_some() {
+                k += 1;
+                continue;
             }
+            branch.splits.swap_remove(k);
+            units.push(first?);
         }
-        None
+        Some(units)
     }
 
     fn next_split(&self, branch: &mut Branch, theory: &Theory) -> Option<Vec<Prop>> {

@@ -414,10 +414,15 @@ impl Ctx<'_> {
                 Ok(Operand::Unit)
             }
             BUILTIN_SWAP_TYPES => {
-                let [a, b] = args else { return Err(Diagnostic::new(span, "`swap_types` takes two arguments")) };
-                let Operand::Place(a) = self.eval(a)? else { return Err(Diagnostic::new(span, "`swap_types` needs places")) };
-                let Operand::Place(b) = self.eval(b)? else { return Err(Diagnostic::new(span, "`swap_types` needs places")) };
+                let [first, second] = args else { return Err(Diagnostic::new(span, "`swap_types` takes two arguments")) };
+                let Operand::Place(a) = self.eval(first)? else { return Err(Diagnostic::new(span, "`swap_types` needs places")) };
+                let Operand::Place(b) = self.eval(second)? else { return Err(Diagnostic::new(span, "`swap_types` needs places")) };
                 self.swap_types(a, b, span)?;
+                for (plane, arg) in [(a, first), (b, second)] {
+                    if matches!(self.state.plane(plane).ty, Type::Shape(_)) {
+                        self.program().swapped_dead.borrow_mut().insert(arg.span);
+                    }
+                }
                 Ok(Operand::Unit)
             }
             BUILTIN_SHARE_COUNT => {

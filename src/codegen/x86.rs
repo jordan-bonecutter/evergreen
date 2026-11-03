@@ -41,9 +41,15 @@ pub fn emit(generator: &Generator, main: super::ir::FnRef) -> Result<Vec<u8>> {
     emitter.asm.syscall();
     emitter.asm.bind(message);
     emitter.asm.bytes(b"evergreen: panic\n");
+    let mapping = std::env::var_os("EVG_MAP").is_some();
     for (k, function) in generator.functions.iter().enumerate() {
         let label = emitter.functions[k];
         emitter.asm.bind(label);
+        if mapping {
+            let (instance, _) = generator.instances.get_index(k).expect("instance");
+            let owner = instance.self_type.as_ref().map(|t| format!("{}::", generator.program.type_name(t))).unwrap_or_default();
+            eprintln!("{:#x} {owner}{}", elf::code_address() as usize + emitter.asm.position(), generator.program.fn_decl(instance.id).name);
+        }
         emitter.epilogue = emitter.asm.label();
         emitter.function(function)?;
     }

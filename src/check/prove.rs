@@ -1,20 +1,95 @@
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 
 use crate::check::state::{State, Symbols};
 use crate::diagnostics::Diagnostic;
-use crate::logic::term::{Func, Prop, Term, TermRef};
-use crate::logic::{Outcome, prove_counted, prove_within};
+use crate::logic::term::{variables, Func, Prop, Term, TermRef};
+use crate::logic::{BUDGET, Outcome, prove_within};
 use crate::model::decls::Program;
 use crate::source::Span;
 
 pub fn query(state: &State, goal: &Prop) -> bool {
-    matches!(prove_within(&state.hyps, goal, QUERY_BUDGET).0, Outcome::Proved)
+    matches!(attempt(&state.hyps, goal, QUERY_BUDGET).0, Outcome::Proved)
 }
 
 const QUERY_BUDGET: usize = 400;
+const HOPS: usize = 3;
+
+fn attempt(hyps: &[Prop], goal: &Prop, budget: usize) -> (Outcome, usize) {
+    let near = relevant(hyps, goal);
+    let (outcome, checks) = prove_within(&near, goal, budget);
+    if outcome == Outcome::Proved || near.len() == hyps.len() {
+        return (outcome, checks);
+    }
+    let (outcome, more) = prove_within(hyps, goal, budget);
+    (outcome, checks + more)
+}
+
+fn relevant(hyps: &[Prop], goal: &Prop) -> Vec<Prop> {
+    let classes = Equalities::of(hyps);
+    let keys = |prop: &Prop| -> Vec<TermRef> {
+        let mut vars = Vec::new();
+        prop.terms().iter().for_each(|t| variables(t, &mut vars));
+        vars.iter().map(|v| classes.root(v)).collect()
+    };
+    let hyp_keys: Vec<Vec<TermRef>> = hyps.iter().map(keys).collect();
+    let mut near: HashSet<TermRef> = keys(goal).into_iter().collect();
+    let mut chosen: Vec<bool> = hyp_keys.iter().map(Vec::is_empty).collect();
+    for _ in 0..HOPS {
+        let mut reached = Vec::new();
+        for (k, keys) in hyp_keys.iter().enumerate() {
+            if !chosen[k] && keys.iter().any(|key| near.contains(key)) {
+                chosen[k] = true;
+                reached.extend(keys.iter().cloned());
+            }
+        }
+        near.extend(reached);
+    }
+    hyps.iter().zip(&chosen).filter(|(_, chosen)| **chosen).map(|(h, _)| h.clone()).collect()
+}
+
+
+pub struct Equalities {
+    parent: HashMap<TermRef, TermRef>,
+}
+
+impl Equalities {
+    pub fn of(hyps: &[Prop]) -> Self {
+        let mut out = Equalities { parent: HashMap::new() };
+        for hyp in hyps {
+            out.absorb(hyp);
+        }
+        out
+    }
+
+    fn absorb(&mut self, prop: &Prop) {
+        match prop {
+            Prop::Eq(a, b) => {
+                let (a, b) = (self.root(a), self.root(b));
+                if a != b {
+                    self.parent.insert(a, b);
+                }
+            }
+            Prop::And(props) => props.iter().for_each(|p| self.absorb(p)),
+            _ => {}
+        }
+    }
+
+    pub fn root(&self, term: &TermRef) -> TermRef {
+        let mut current = term.clone();
+        while let Some(next) = self.parent.get(&current) {
+            current = next.clone();
+        }
+        current
+    }
+
+    pub fn same(&self, a: &TermRef, b: &TermRef) -> bool {
+        self.root(a) == self.root(b)
+    }
+}
 
 pub fn entailed_counted(state: &State, goal: &Prop) -> (Result<(), Outcome>, usize) {
-    let (outcome, checks) = prove_counted(&state.hyps, goal);
+    let (outcome, checks) = attempt(&state.hyps, goal, BUDGET);
     (match outcome {
         Outcome::Proved => Ok(()),
         other => Err(other),

@@ -1,0 +1,944 @@
+use std::boxed::Box;
+use std::map::HashMap;
+use std::option::Option;
+use std::str::utf8;
+use std::string::String;
+use std::vec::Vec;
+
+pub type GenericInScope = struct {
+    name: String;
+    id: usize;
+    kind: GenericParameterKind;
+};
+
+pub type Associated = struct {
+    ty: Type;
+    rest: usize;
+};
+
+pub type Resolved = pattern {
+    Item(ItemRef),
+    Param(usize),
+    SelfType,
+    Associated(Associated),
+    Missing,
+};
+
+pub type Diag = struct {
+    message: String;
+    at: usize;
+};
+
+pub type Scope = struct {
+    module: usize;
+    generics: Vec<GenericInScope>;
+    self_type: Option<Type>;
+    inner_types: Vec<InnerType>;
+    failure: Option<Diag>;
+};
+
+pub fn clone_type(ty: &Type) -> Type {
+    if *ty is Machine {
+        Type::Machine(*(&(*ty as Machine)))
+    } else if *ty is Integer {
+        Type::Integer
+    } else if *ty is Null {
+        Type::Null
+    } else if *ty is Unit {
+        Type::Unit
+    } else if *ty is Never {
+        Type::Never
+    } else if *ty is Named {
+        let named = &(*ty as Named);
+        Type::Named(NamedType {id: named.id, args: clone_args(&named.args)})
+    } else if *ty is Union {
+        let members = &(*ty as Union);
+        let copied = Vec::<Type>::new();
+        let i = 0;
+        while i < members.length() {
+            copied.push(clone_type(members.get(i)));
+            i = i + 1;
+        }
+        Type::Union(copied)
+    } else if *ty is Shape {
+        Type::Shape(Box::new(clone_type((&(*ty as Shape)).get())))
+    } else if *ty is Ref {
+        let reference = &(*ty as Ref);
+        Type::Ref(Reference {kind: clone_ref_kind(&reference.kind), inner: Box::new(clone_type(reference.inner.get()))})
+    } else if *ty is Unique {
+        let pointer = &(*ty as Unique);
+        Type::Unique(PointerType {inner: Box::new(clone_type(pointer.inner.get())), place: clone_place(&pointer.place)})
+    } else if *ty is Shared {
+        let pointer = &(*ty as Shared);
+        Type::Shared(PointerType {inner: Box::new(clone_type(pointer.inner.get())), place: clone_place(&pointer.place)})
+    } else if *ty is ArrayHead {
+        let array = &(*ty as ArrayHead);
+        Type::ArrayHead(ArrayType {element: Box::new(clone_type(array.element.get())), length: clone_place(&array.length)})
+    } else if *ty is Param {
+        Type::Param(*(&(*ty as Param)))
+    } else if *ty is SelfType {
+        Type::SelfType
+    } else {
+        let signature = &(*ty as Fn);
+        let params = Vec::<Type>::new();
+        let i = 0;
+        while i < signature.params.length() {
+            params.push(clone_type(signature.params.get(i)));
+            i = i + 1;
+        }
+        Type::Fn(FnTypeSig {params: params, ret: Box::new(clone_type(signature.ret.get()))})
+    }
+}
+
+pub fn clone_ref_kind(kind: &RefKind) -> RefKind {
+    if *kind is Mutable { RefKind::Mutable } else if *kind is Const { RefKind::Const } else { RefKind::Perfect }
+}
+
+pub fn clone_args(args: &Vec<GenericArgument>) -> Vec<GenericArgument> {
+    let copied = Vec::<GenericArgument>::new();
+    let i = 0;
+    while i < args.length() {
+        let arg = args.get(i);
+        if *arg is Type {
+            copied.push(GenericArgument::Type(clone_type(&(*arg as Type))));
+        } else {
+            copied.push(GenericArgument::Ideal(clone_place(&(*arg as Ideal))));
+        }
+        i = i + 1;
+    }
+    copied
+}
+
+pub fn clone_place(place: &Place) -> Place {
+    let root = &place.root;
+    let copied_root = if *root is SelfValue {
+        PlaceRoot::SelfValue
+    } else if *root is Param {
+        PlaceRoot::Param((&(*root as Param)).clone())
+    } else if *root is Result {
+        PlaceRoot::Result
+    } else {
+        PlaceRoot::Plane(*(&(*root as Plane)))
+    };
+    let projections = Vec::<Projection>::new();
+    let i = 0;
+    while i < place.projections.length() {
+        let projection = place.projections.get(i);
+        if *projection is Field {
+            projections.push(Projection::Field((&(*projection as Field)).clone()));
+        } else {
+            projections.push(Projection::Deref);
+        }
+        i = i + 1;
+    }
+    Place {root: copied_root, projections: projections}
+}
+
+pub fn clone_item(item: &ItemRef) -> ItemRef {
+    if *item is Type {
+        ItemRef::Type(*(&(*item as Type)))
+    } else if *item is Fn {
+        ItemRef::Fn(*(&(*item as Fn)))
+    } else if *item is Trait {
+        ItemRef::Trait(*(&(*item as Trait)))
+    } else if *item is Tag {
+        ItemRef::Tag(*(&(*item as Tag)))
+    } else if *item is Const {
+        ItemRef::Const(*(&(*item as Const)))
+    } else if *item is Prop {
+        ItemRef::Prop(*(&(*item as Prop)))
+    } else if *item is Module {
+        ItemRef::Module(*(&(*item as Module)))
+    } else {
+        ItemRef::Builtin(clone_builtin(&(*item as Builtin)))
+    }
+}
+
+pub fn clone_builtin(builtin: &Builtin) -> Builtin {
+    if *builtin is Null { Builtin::Null }
+    else if *builtin is Integer { Builtin::Integer }
+    else if *builtin is Never { Builtin::Never }
+    else if *builtin is Shape { Builtin::Shape }
+    else if *builtin is Unique { Builtin::Unique }
+    else if *builtin is Shared { Builtin::Shared }
+    else if *builtin is ArrayHead { Builtin::ArrayHead }
+    else if *builtin is MakeType { Builtin::MakeType }
+    else if *builtin is Drop { Builtin::Drop }
+    else if *builtin is Panic { Builtin::Panic }
+    else if *builtin is Forget { Builtin::Forget }
+    else if *builtin is SwapTypes { Builtin::SwapTypes }
+    else if *builtin is ShareCount { Builtin::ShareCount }
+    else if *builtin is SizeOf { Builtin::SizeOf }
+    else if *builtin is ReprModule { Builtin::ReprModule }
+    else if *builtin is BuiltinModule { Builtin::BuiltinModule }
+    else if *builtin is DropTrait { Builtin::DropTrait }
+    else if *builtin is NonCopiable { Builtin::NonCopiable }
+    else if *builtin is Copiable { Builtin::Copiable }
+    else { Builtin::NoDrop }
+}
+
+pub fn clone_kind(kind: &GenericParameterKind) -> GenericParameterKind {
+    if *kind is Type {
+        let bounds = &(*kind as Type);
+        let copied = Vec::<Bound>::new();
+        let i = 0;
+        while i < bounds.length() {
+            let bound = bounds.get(i);
+            if *bound is Trait {
+                let reference = &(*bound as Trait);
+                copied.push(Bound::Trait(TraitBound {id: reference.id, args: clone_args(&reference.args)}));
+            } else {
+                copied.push(Bound::Tag(*(&(*bound as Tag))));
+            }
+            i = i + 1;
+        }
+        GenericParameterKind::Type(copied)
+    } else if *kind is IdealValue {
+        GenericParameterKind::IdealValue(clone_type(&(*kind as IdealValue)))
+    } else {
+        GenericParameterKind::IdealType
+    }
+}
+
+pub fn in_scope(generics: &Vec<GenericParameter>) -> Vec<GenericInScope> {
+    let out = Vec::<GenericInScope>::new();
+    let i = 0;
+    while i < generics.length() {
+        let generic = generics.get(i);
+        out.push(GenericInScope {name: generic.name.clone(), id: generic.id, kind: clone_kind(&generic.kind)});
+        i = i + 1;
+    }
+    out
+}
+
+impl Scope {
+    pub fn new(module: usize) -> Self
+        ensures result.module == module && result.generics.len == 0 && result.inner_types.len == 0 && !result.failure.ok
+    {
+        Self {module: module, generics: Vec::<GenericInScope>::new(), self_type: Option::none(), inner_types: Vec::<InnerType>::new(), failure: Option::none()}
+    }
+
+    pub method& ok() -> bool
+        ensures result <=> !self.failure.ok
+    {
+        !self.failure.is_some()
+    }
+
+    pub mut method& fail(message: String, at: usize)
+        ensures self.module == old(self.module) || panic
+    {
+        if !self.failure.is_some() {
+            self.failure = Option::some(Diag {message: message, at: at});
+        }
+    }
+
+    pub mut method& fail_text(message: str, at: usize)
+        where utf8(message.data, message.len)
+        ensures self.module == old(self.module) || panic
+    {
+        self.fail(String::from(message), at);
+    }
+
+    pub mut method& fail_named(before: str, name: &String, after: str, at: usize)
+        where utf8(before.data, before.len)
+        where utf8(after.data, after.len)
+        ensures self.module == old(self.module) || panic
+    {
+        let message = String::from(before);
+        message.push_str(name.as_str());
+        message.push_str(after);
+        self.fail(message, at);
+    }
+
+    pub mut method& add_generics(generics: &Vec<GenericParameter>)
+        ensures self.module == old(self.module) || panic
+    {
+        let i = 0;
+        while i < generics.length() {
+            let generic = generics.get(i);
+            self.generics.push(GenericInScope {name: generic.name.clone(), id: generic.id, kind: clone_kind(&generic.kind)});
+            i = i + 1;
+        }
+    }
+
+    pub mut method& set_self(self_type: Option<Type>)
+        ensures self.module == old(self.module) || panic
+    {
+        self.self_type = self_type;
+    }
+
+    pub method& lookup_name(program: &Program, name: &String) -> Option<ItemRef>
+        where self.module < program.namespaces.len
+    {
+        let namespace = program.namespaces.get(self.module);
+        let found = namespace.items.get(name);
+        if found.is_some() {
+            return Option::some(clone_item(found.unwrap()));
+        }
+        let imported = namespace.imports.get(name);
+        if imported.is_some() {
+            return Option::some(clone_item(imported.unwrap()));
+        }
+        let prelude = program.prelude.get(name);
+        if prelude.is_some() {
+            return Option::some(clone_item(prelude.unwrap()));
+        }
+        let root = program.roots.get(name);
+        if root.is_some() {
+            return Option::some(ItemRef::Module(*(root.unwrap())));
+        }
+        Option::none()
+    }
+
+    method& generic(name: &String) -> Option<usize>
+        ensures result.ok => result.data < self.generics.len
+    {
+        let i = self.generics.length();
+        fact bounded = i <= self.generics.len;
+        while i > 0 {
+            i = i - 1;
+            if self.generics.get(i).name.equals(name) {
+                return Option::some(i);
+            }
+        }
+        Option::none()
+    }
+
+    method& inner_type(name: &String) -> Option<usize>
+        ensures result.ok => result.data < self.inner_types.len
+    {
+        let i = 0;
+        while i < self.inner_types.length() {
+            if self.inner_types.get(i).name.equals(name) {
+                return Option::some(i);
+            }
+            i = i + 1;
+        }
+        Option::none()
+    }
+
+    pub method& self_type_or_default() -> Type {
+        if self.self_type.is_some() { clone_type(self.self_type.get()) } else { Type::SelfType }
+    }
+
+    pub mut method& resolve_path(program: &Program, path: &Path) -> Resolved
+        where self.module < program.namespaces.len
+        where path.segments.len > 0
+        ensures self.module == old(self.module) || panic
+    {
+        ideal let module = self.module;
+        fact same_module = self.module == module;
+        fact in_range = self.module < program.namespaces.len;
+        let first = path.segments.get(0);
+        let count = path.segments.length();
+        if first.name.name.as_str().equals(&"Self") {
+            if count == 1 {
+                return Resolved::SelfType;
+            }
+            return Resolved::Associated(Associated {ty: self.self_type_or_default(), rest: 1});
+        }
+        let generic = self.generic(&first.name.name);
+        if generic.is_some() {
+            let id = self.generics.get(generic.unwrap()).id;
+            if count == 1 {
+                return Resolved::Param(id);
+            }
+            return Resolved::Associated(Associated {ty: Type::Param(id), rest: 1});
+        }
+        let inner = self.inner_type(&first.name.name);
+        if inner.is_some() {
+            let ty = clone_type(&self.inner_types.get(inner.unwrap()).ty);
+            return Resolved::Associated(Associated {ty: ty, rest: if count == 1 { 0 } else { 1 }});
+        }
+        let found = self.lookup_name(program, &first.name.name);
+        if !found.is_some() {
+            self.fail_named("cannot find `", &first.name.name, "`", first.name.span.start);
+            return Resolved::Missing;
+        }
+        let current = found.unwrap();
+        let k = 1;
+        fact bounded = k <= count;
+        fact lower = 1 <= k;
+        while k < count {
+            let segment = path.segments.get(k);
+            if current is Module {
+                let module = *(&(current as Module));
+                if module >= program.namespaces.length() {
+                    self.fail_text("module index out of range", segment.name.span.start);
+                    return Resolved::Missing;
+                }
+                let next = program.namespaces.get(module).items.get(&segment.name.name);
+                if !next.is_some() {
+                    self.fail_named("no item `", &segment.name.name, "` in that module", segment.name.span.start);
+                    return Resolved::Missing;
+                }
+                current = clone_item(next.unwrap());
+            } else if current is Type {
+                let ty = self.named_type(program, *(&(current as Type)), path.segments.get(k - 1));
+                return Resolved::Associated(Associated {ty: ty, rest: k});
+            } else if current is Builtin {
+                let ty = self.builtin_type(program, path.segments.get(k - 1));
+                return Resolved::Associated(Associated {ty: ty, rest: k});
+            } else {
+                self.fail_text("this is not a module or type", segment.name.span.start);
+                return Resolved::Missing;
+            }
+            k = k + 1;
+        }
+        Resolved::Item(current)
+    }
+
+    pub mut method& lower_type(program: &Program, ty: &TypeExpr) -> Type
+        where self.module < program.namespaces.len
+        ensures self.module == old(self.module) || panic
+    {
+        ideal let module = self.module;
+        fact same_module = self.module == module;
+        fact in_range = self.module < program.namespaces.len;
+        let kind = &ty.kind;
+        if *kind is Path {
+            return self.lower_type_path(program, &(*kind as Path));
+        }
+        if *kind is SelfType {
+            return self.self_type_or_default();
+        }
+        if *kind is Unit {
+            return Type::Unit;
+        }
+        if *kind is Never {
+            return Type::Never;
+        }
+        if *kind is Union {
+            let members = &(*kind as Union);
+            let lowered = Vec::<Type>::new();
+            let i = 0;
+            while i < members.length() {
+                lowered.push(self.lower_type(program, members.get(i)));
+                i = i + 1;
+            }
+            return Type::Union(lowered);
+        }
+        if *kind is Shape {
+            return Type::Shape(Box::new(self.lower_type(program, (&(*kind as Shape)).get())));
+        }
+        if *kind is Ref {
+            let reference = &(*kind as Ref);
+            return Type::Ref(Reference {kind: clone_ref_kind(&reference.kind), inner: Box::new(self.lower_type(program, reference.inner.get()))});
+        }
+        if *kind is Ideal {
+            return self.lower_type(program, (&(*kind as Ideal)).get());
+        }
+        if *kind is Fn {
+            let signature = &(*kind as Fn);
+            let params = Vec::<Type>::new();
+            let i = 0;
+            while i < signature.params.length() {
+                params.push(self.lower_type(program, signature.params.get(i)));
+                i = i + 1;
+            }
+            let ret = if signature.ret.is_some() { self.lower_type(program, signature.ret.get().get()) } else { Type::Unit };
+            return Type::Fn(FnTypeSig {params: params, ret: Box::new(ret)});
+        }
+        self.fail_text("struct and pattern bodies are only allowed in type declarations", ty.span.start);
+        Type::Unit
+    }
+
+    mut method& lower_type_path(program: &Program, path: &Path) -> Type
+        where self.module < program.namespaces.len
+        ensures self.module == old(self.module) || panic
+    {
+        if path.segments.length() == 0 {
+            self.fail_text("empty path", path.span.start);
+            return Type::Unit;
+        }
+        let last = path.segments.get(path.segments.length() - 1);
+        let resolved = self.resolve_path(program, path);
+        if resolved is SelfType {
+            return self.self_type_or_default();
+        }
+        if resolved is Param {
+            return Type::Param(*(&(resolved as Param)));
+        }
+        if resolved is Item {
+            let item = &(resolved as Item);
+            if *item is Type {
+                return self.named_type(program, *(&(*item as Type)), last);
+            }
+            if *item is Builtin {
+                return self.builtin_type(program, last);
+            }
+            self.fail_text("expected a type", path.span.start);
+            return Type::Unit;
+        }
+        if resolved is Associated {
+            let {ty, rest} = resolved as Associated;
+            if rest >= path.segments.length() {
+                return ty;
+            }
+            return self.inner_type_of(program, ty, path, rest);
+        }
+        Type::Unit
+    }
+
+    mut method& inner_type_of(program: &Program, owner: Type, path: &Path, rest: usize) -> Type
+        where rest < path.segments.len
+        ensures self.module == old(self.module) || panic
+    {
+        let segment = path.segments.get(rest);
+        if rest + 1 != path.segments.length() {
+            self.fail_text("nested associated types are not supported", segment.name.span.start);
+            return Type::Unit;
+        }
+        if !(owner is Named) {
+            self.fail_named("no associated type `", &segment.name.name, "` on this type", segment.name.span.start);
+            return Type::Unit;
+        }
+        let {id, args} = owner as Named;
+        if id >= program.types.length() {
+            self.fail_text("type index out of range", segment.name.span.start);
+            return Type::Unit;
+        }
+        let decl = program.types.get(id);
+        if !(decl.body is Struct) {
+            self.fail_named("no associated type `", &segment.name.name, "` on this type", segment.name.span.start);
+            return Type::Unit;
+        }
+        let body = &(decl.body as Struct);
+        let i = 0;
+        while i < body.inner_types.length() {
+            let inner = body.inner_types.get(i);
+            if inner.name.equals(&segment.name.name) {
+                return substitute_params(&inner.ty, &decl.generics, &args);
+            }
+            i = i + 1;
+        }
+        self.fail_named("no associated type `", &segment.name.name, "` on this type", segment.name.span.start);
+        Type::Unit
+    }
+
+    pub mut method& named_type(program: &Program, id: usize, segment: &PathSegment) -> Type
+        where self.module < program.namespaces.len
+        ensures self.module == old(self.module) || panic
+    {
+        if id >= program.types.length() {
+            self.fail_text("type index out of range", segment.name.span.start);
+            return Type::Unit;
+        }
+        let decl = program.types.get(id);
+        if decl.body is Machine {
+            if segment.generics.length() > 0 {
+                self.fail_named("`", &decl.name, "` takes no generic arguments", segment.name.span.start);
+                return Type::Unit;
+            }
+            return Type::Machine(id);
+        }
+        let args = self.lower_generic_args(program, &decl.generics, &segment.generics, segment.name.span.start, &decl.name);
+        Type::Named(NamedType {id: id, args: args})
+    }
+
+    pub mut method& builtin_type(program: &Program, segment: &PathSegment) -> Type
+        where self.module < program.namespaces.len
+        ensures self.module == old(self.module) || panic
+    {
+        let found = self.lookup_name(program, &segment.name.name);
+        let at = segment.name.span.start;
+        if !found.is_some() {
+            self.fail_named("`", &segment.name.name, "` is not a builtin type", at);
+            return Type::Unit;
+        }
+        let item = found.unwrap();
+        if !(item is Builtin) {
+            self.fail_named("`", &segment.name.name, "` is not a builtin type", at);
+            return Type::Unit;
+        }
+        let builtin = item as Builtin;
+        if builtin is Null {
+            return Type::Null;
+        }
+        if builtin is Integer {
+            return Type::Integer;
+        }
+        if builtin is Never {
+            return Type::Never;
+        }
+        if builtin is Unique || builtin is Shared {
+            let inner = self.builtin_type_arg(program, segment, 0, "type");
+            let place = self.builtin_place_arg(program, segment, 1, "allocator");
+            let pointer = PointerType {inner: Box::new(inner), place: place};
+            return if builtin is Unique { Type::Unique(pointer) } else { Type::Shared(pointer) };
+        }
+        if builtin is ArrayHead {
+            let element = self.builtin_type_arg(program, segment, 0, "element");
+            let length = self.builtin_place_arg(program, segment, 1, "n");
+            return Type::ArrayHead(ArrayType {element: Box::new(element), length: length});
+        }
+        if builtin is MakeType {
+            self.fail_text("`make_type` is only allowed as the body of a type declaration", at);
+            return Type::Unit;
+        }
+        self.fail_named("`", &segment.name.name, "` is not a type", at);
+        Type::Unit
+    }
+
+    method& find_arg(segment: &PathSegment, position: usize, name: str) -> Option<usize>
+        ensures result.ok => result.data < segment.generics.len
+    {
+        let i = 0;
+        while i < segment.generics.length() {
+            let arg = segment.generics.get(i);
+            if arg.name.is_some() && arg.name.get().name.as_str().equals(&name) {
+                return Option::some(i);
+            }
+            i = i + 1;
+        }
+        let unnamed = 0;
+        i = 0;
+        while i < segment.generics.length() {
+            let arg = segment.generics.get(i);
+            if !arg.name.is_some() {
+                if unnamed == position {
+                    return Option::some(i);
+                }
+                unnamed = unnamed + 1;
+            }
+            i = i + 1;
+        }
+        Option::none()
+    }
+
+    mut method& builtin_type_arg(program: &Program, segment: &PathSegment, position: usize, name: str) -> Type
+        where self.module < program.namespaces.len
+        ensures self.module == old(self.module) || panic
+    {
+        let found = self.find_arg(segment, position, name);
+        if !found.is_some() {
+            self.fail_text("missing argument for a builtin type", segment.name.span.start);
+            return Type::Unit;
+        }
+        let value = &segment.generics.get(found.unwrap()).value;
+        if !(*value is Type) {
+            self.fail_text("expected a type argument", segment.name.span.start);
+            return Type::Unit;
+        }
+        self.lower_type(program, &(*value as Type))
+    }
+
+    mut method& builtin_place_arg(program: &Program, segment: &PathSegment, position: usize, name: str) -> Place
+        where self.module < program.namespaces.len
+        ensures self.module == old(self.module) || panic
+    {
+        let found = self.find_arg(segment, position, name);
+        if !found.is_some() {
+            self.fail_text("missing argument for a builtin type", segment.name.span.start);
+            return Place {root: PlaceRoot::Result, projections: Vec::<Projection>::new()};
+        }
+        let value = &segment.generics.get(found.unwrap()).value;
+        if !(*value is Ideal) {
+            self.fail_text("expected an `ideal` place argument", segment.name.span.start);
+            return Place {root: PlaceRoot::Result, projections: Vec::<Projection>::new()};
+        }
+        self.lower_place(&(*value as Ideal))
+    }
+
+    pub mut method& lower_generic_args(program: &Program, params: &Vec<GenericParameter>, args: &Vec<GenericArg>, at: usize, owner: &String) -> Vec<GenericArgument>
+        where self.module < program.namespaces.len
+        ensures self.module == old(self.module) || panic
+    {
+        ideal let module = self.module;
+        fact same_module = self.module == module;
+        fact in_range = self.module < program.namespaces.len;
+        let lowered = Vec::<GenericArgument>::new();
+        let position = 0;
+        while position < params.length() {
+            let param = params.get(position);
+            let supplied = self.find_generic_arg(args, position, &param.name);
+            if supplied.is_some() {
+                let arg = args.get(supplied.unwrap());
+                let value = &arg.value;
+                if *value is Type && (param.kind is Type || param.kind is IdealType) {
+                    lowered.push(GenericArgument::Type(self.lower_type(program, &(*value as Type))));
+                } else if *value is Ideal && param.kind is IdealValue {
+                    lowered.push(GenericArgument::Ideal(self.lower_place(&(*value as Ideal))));
+                } else if *value is Type && param.kind is IdealValue && (&(*value as Type)).kind is Path {
+                    lowered.push(GenericArgument::Ideal(self.lower_place_path(&((&(*value as Type)).kind as Path))));
+                } else {
+                    self.fail_named("generic argument for `", &param.name, "` has the wrong kind", at);
+                    lowered.push(GenericArgument::Type(Type::Unit));
+                }
+            } else if param.default.is_some() {
+                drop(supplied);
+                lowered.push(GenericArgument::Type(clone_type(param.default.get())));
+            } else {
+                drop(supplied);
+                self.fail_named("missing generic argument `", &param.name, "`", at);
+                lowered.push(GenericArgument::Type(Type::Unit));
+            }
+            position = position + 1;
+        }
+        if args.length() > params.length() {
+            self.fail_named("too many generic arguments for `", owner, "`", at);
+        }
+        lowered
+    }
+
+    method& find_generic_arg(args: &Vec<GenericArg>, position: usize, name: &String) -> Option<usize>
+        ensures result.ok => result.data < args.len
+    {
+        let i = 0;
+        while i < args.length() {
+            let arg = args.get(i);
+            if arg.name.is_some() && arg.name.get().name.equals(name) {
+                return Option::some(i);
+            }
+            i = i + 1;
+        }
+        let unnamed = 0;
+        i = 0;
+        while i < args.length() {
+            let arg = args.get(i);
+            if !arg.name.is_some() {
+                if unnamed == position {
+                    return Option::some(i);
+                }
+                unnamed = unnamed + 1;
+            }
+            i = i + 1;
+        }
+        Option::none()
+    }
+
+    pub mut method& lower_place(expr: &Expr) -> Place
+        ensures self.module == old(self.module) || panic
+    {
+        let kind = &expr.kind;
+        if *kind is SelfValue {
+            return Place {root: PlaceRoot::SelfValue, projections: Vec::<Projection>::new()};
+        }
+        if *kind is Path {
+            return self.lower_place_path(&(*kind as Path));
+        }
+        if *kind is Field {
+            let field = &(*kind as Field);
+            let place = self.lower_place(field.base.get());
+            place.projections.push(Projection::Field(field.name.name.clone()));
+            return place;
+        }
+        if *kind is Unary && (&(*kind as Unary)).op is Deref {
+            let place = self.lower_place((&(*kind as Unary)).operand.get());
+            place.projections.push(Projection::Deref);
+            return place;
+        }
+        self.fail_text("an ideal reference must name a place: `self`, a parameter, fields, or dereferences", expr.span.start);
+        Place {root: PlaceRoot::Result, projections: Vec::<Projection>::new()}
+    }
+
+    mut method& lower_place_path(path: &Path) -> Place
+        ensures self.module == old(self.module) || panic
+    {
+        if path.segments.length() == 1 && path.segments.get(0).generics.length() == 0 {
+            let name = &path.segments.get(0).name.name;
+            if name.as_str().equals(&"result") {
+                return Place {root: PlaceRoot::Result, projections: Vec::<Projection>::new()};
+            }
+            return Place {root: PlaceRoot::Param(name.clone()), projections: Vec::<Projection>::new()};
+        }
+        self.fail_text("an ideal reference must name a local place", path.span.start);
+        Place {root: PlaceRoot::Result, projections: Vec::<Projection>::new()}
+    }
+}
+
+pub fn substitute_params(ty: &Type, generics: &Vec<GenericParameter>, args: &Vec<GenericArgument>) -> Type {
+    if *ty is Param {
+        let id = *(&(*ty as Param));
+        let i = 0;
+        while i < generics.length() && i < args.length() {
+            if generics.get(i).id == id && *args.get(i) is Type {
+                return clone_type(&(*args.get(i) as Type));
+            }
+            i = i + 1;
+        }
+        return Type::Param(id);
+    }
+    if *ty is Named {
+        let named = &(*ty as Named);
+        let copied = Vec::<GenericArgument>::new();
+        let i = 0;
+        while i < named.args.length() {
+            let arg = named.args.get(i);
+            if *arg is Type {
+                copied.push(GenericArgument::Type(substitute_params(&(*arg as Type), generics, args)));
+            } else {
+                copied.push(GenericArgument::Ideal(clone_place(&(*arg as Ideal))));
+            }
+            i = i + 1;
+        }
+        return Type::Named(NamedType {id: named.id, args: copied});
+    }
+    if *ty is Union {
+        let members = &(*ty as Union);
+        let copied = Vec::<Type>::new();
+        let i = 0;
+        while i < members.length() {
+            copied.push(substitute_params(members.get(i), generics, args));
+            i = i + 1;
+        }
+        return Type::Union(copied);
+    }
+    if *ty is Shape {
+        return Type::Shape(Box::new(substitute_params((&(*ty as Shape)).get(), generics, args)));
+    }
+    if *ty is Ref {
+        let reference = &(*ty as Ref);
+        return Type::Ref(Reference {kind: clone_ref_kind(&reference.kind), inner: Box::new(substitute_params(reference.inner.get(), generics, args))});
+    }
+    if *ty is Unique {
+        let pointer = &(*ty as Unique);
+        return Type::Unique(PointerType {inner: Box::new(substitute_params(pointer.inner.get(), generics, args)), place: clone_place(&pointer.place)});
+    }
+    if *ty is Shared {
+        let pointer = &(*ty as Shared);
+        return Type::Shared(PointerType {inner: Box::new(substitute_params(pointer.inner.get(), generics, args)), place: clone_place(&pointer.place)});
+    }
+    if *ty is ArrayHead {
+        let array = &(*ty as ArrayHead);
+        return Type::ArrayHead(ArrayType {element: Box::new(substitute_params(array.element.get(), generics, args)), length: clone_place(&array.length)});
+    }
+    if *ty is Fn {
+        let signature = &(*ty as Fn);
+        let params = Vec::<Type>::new();
+        let i = 0;
+        while i < signature.params.length() {
+            params.push(substitute_params(signature.params.get(i), generics, args));
+            i = i + 1;
+        }
+        return Type::Fn(FnTypeSig {params: params, ret: Box::new(substitute_params(signature.ret.get(), generics, args))});
+    }
+    clone_type(ty)
+}
+
+pub fn integer_literal(scope: &mut Scope, expr: &Expr) -> usize {
+    if !(expr.kind is Integer) {
+        scope.fail_text("expected an integer literal", expr.span.start);
+        return 0;
+    }
+    let digits = (&(expr.kind as Integer)).as_str();
+    let value = 0;
+    let i = 0;
+    while i < digits.len {
+        let digit = digits.data[i];
+        if digit < 48 || digit > 57 {
+            scope.fail_text("expected an integer literal", expr.span.start);
+            return 0;
+        }
+        if value > 1844674407370955161 {
+            scope.fail_text("value out of range", expr.span.start);
+            return 0;
+        }
+        value = value * 10;
+        if value > 18446744073709551615 - (digit - 48) as usize {
+            scope.fail_text("value out of range", expr.span.start);
+            return 0;
+        }
+        value = value + (digit - 48) as usize;
+        i = i + 1;
+    }
+    value
+}
+
+fn struct_field(fields: &Vec<FieldInit>, name: str) -> Option<usize>
+    ensures result.ok => result.data < fields.len
+{
+    let i = 0;
+    while i < fields.length() {
+        if fields.get(i).name.name.as_str().equals(&name) {
+            return Option::some(i);
+        }
+        i = i + 1;
+    }
+    Option::none()
+}
+
+pub fn lower_machine_type(scope: &mut Scope, program: &Program, body: &TypeExpr) -> Option<MachineType>
+    where scope.module < program.namespaces.len
+{
+    if !(body.kind is Path) {
+        return Option::none();
+    }
+    let path = &(body.kind as Path);
+    if path.segments.length() != 1 {
+        return Option::none();
+    }
+    let segment = path.segments.get(0);
+    if !segment.name.name.as_str().equals(&"make_type") {
+        return Option::none();
+    }
+    let found = scope.lookup_name(program, &segment.name.name);
+    if !found.is_some() {
+        return Option::none();
+    }
+    let item = found.unwrap();
+    if !(item is Builtin && (item as Builtin) is MakeType) {
+        drop(item);
+        return Option::none();
+    }
+    drop(item);
+    let at = segment.name.span.start;
+    let size_arg = scope.find_arg(segment, 99, "size");
+    let align_arg = scope.find_arg(segment, 99, "align");
+    let represents_arg = scope.find_arg(segment, 99, "represents");
+    if !size_arg.is_some() || !align_arg.is_some() || !represents_arg.is_some() {
+        drop(size_arg);
+        drop(align_arg);
+        drop(represents_arg);
+        scope.fail_text("`make_type` requires `size`, `align` and `represents` arguments", at);
+        return Option::none();
+    }
+    let size_value = &segment.generics.get(size_arg.unwrap()).value;
+    let align_value = &segment.generics.get(align_arg.unwrap()).value;
+    let represents_value = &segment.generics.get(represents_arg.unwrap()).value;
+    if !(*size_value is Value) || !(*align_value is Value) || !(*represents_value is Value) {
+        scope.fail_text("`make_type` arguments must be expressions", at);
+        return Option::none();
+    }
+    let size = integer_literal(scope, &(*size_value as Value));
+    let align = integer_literal(scope, &(*align_value as Value));
+    let represents = &(*represents_value as Value);
+    if !(represents.kind is StructLit) {
+        scope.fail_text("`represents` must be a `repr::...` record", represents.span.start);
+        return Option::none();
+    }
+    let literal = &(represents.kind as StructLit);
+    if !(literal.ty.kind is Path) {
+        scope.fail_text("expected `repr::Integral` or `repr::Boolean`", literal.ty.span.start);
+        return Option::none();
+    }
+    let repr_path = &(literal.ty.kind as Path);
+    if repr_path.segments.length() == 0 {
+        scope.fail_text("expected `repr::Integral` or `repr::Boolean`", literal.ty.span.start);
+        return Option::none();
+    }
+    let repr_name = &repr_path.segments.get(repr_path.segments.length() - 1).name.name;
+    if repr_name.as_str().equals(&"Boolean") {
+        return Option::some(MachineType {size: size, align: align, repr: Repr::Boolean});
+    }
+    if !repr_name.as_str().equals(&"Integral") {
+        scope.fail_text("unknown representation", literal.ty.span.start);
+        return Option::none();
+    }
+    let signed_field = struct_field(&literal.fields, "signed");
+    let bits_field = struct_field(&literal.fields, "bits");
+    if !signed_field.is_some() || !bits_field.is_some() {
+        drop(signed_field);
+        drop(bits_field);
+        scope.fail_text("`repr::Integral` needs `signed` and `bits`", represents.span.start);
+        return Option::none();
+    }
+    let signed_expr = &literal.fields.get(signed_field.unwrap()).value;
+    if !(signed_expr.kind is Bool) {
+        scope.fail_text("`signed` must be `true` or `false`", signed_expr.span.start);
+        return Option::none();
+    }
+    let signed = *(&(signed_expr.kind as Bool));
+    let bits = integer_literal(scope, &literal.fields.get(bits_field.unwrap()).value);
+    Option::some(MachineType {size: size, align: align, repr: Repr::Integral(IntegralRepr {signed: signed, bits: bits})})
+}

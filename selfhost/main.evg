@@ -1,6 +1,8 @@
 use std::fs::read_stdin;
 use std::io::eprint;
+use std::io::print;
 use std::string::String;
+use std::vec::Vec;
 
 fn main() -> isize {
     let input = read_stdin();
@@ -8,8 +10,17 @@ fn main() -> isize {
         eprint("evg: cannot read standard input\n");
         return 1;
     }
-    let source = input as Ok;
-    let lexed = lex(source.as_str());
+    let text = input as Ok;
+    let whole = text.as_str();
+    let split = 0;
+    fact bounded = split <= whole.len;
+    while split < whole.len && whole.data[split] != 10 {
+        split = split + 1;
+    }
+    let command = str {len: split, data: &whole.data[0..split]};
+    let printing = command.equals(&"print");
+    let source = if split < whole.len { str {len: whole.len - split - 1, data: &whole.data[split + 1..whole.len]} } else { str {len: 0, data: &whole.data[0..0]} };
+    let lexed = lex(source);
     if lexed is Err {
         let report = String::new();
         report.push_str("evg: unexpected character at byte ");
@@ -18,7 +29,7 @@ fn main() -> isize {
         eprint(report.as_str());
         return 1;
     }
-    let parser = parse_module(lexed as Ok, source.len());
+    let parser = parse_module(lexed as Ok, source.len);
     let module = parser.module();
     if !parser.ok() {
         let report = String::new();
@@ -30,8 +41,38 @@ fn main() -> isize {
         eprint(report.as_str());
         return 1;
     }
-    let printer = Printer::new();
-    printer.module(&module);
-    printer.emit();
+    if printing {
+        let printer = Printer::new();
+        printer.module(&module);
+        printer.emit();
+        return 0;
+    }
+    let path = Vec::<String>::new();
+    path.push(String::from("main"));
+    let modules = Vec::<ModuleSource>::new();
+    modules.push(ModuleSource {path: path, items: module.items});
+    let resolver = Resolver::new();
+    resolver.resolve(modules);
+    if !resolver.ok() {
+        let report = String::new();
+        report.push_str("evg: ");
+        report.push_str(resolver.failure.get().message.as_str());
+        report.push_str(" at byte ");
+        report.push_usize(resolver.failure.get().at);
+        report.push_ascii(10);
+        eprint(report.as_str());
+        return 1;
+    }
+    let report = String::new();
+    report.push_str("types: ");
+    report.push_usize(resolver.program.types.length());
+    report.push_str(", functions: ");
+    report.push_usize(resolver.program.fns.length());
+    report.push_str(", traits: ");
+    report.push_usize(resolver.program.traits.length());
+    report.push_str(", impls: ");
+    report.push_usize(resolver.program.impls.length());
+    report.push_ascii(10);
+    print(report.as_str());
     0
 }

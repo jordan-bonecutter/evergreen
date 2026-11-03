@@ -94,7 +94,7 @@ fn walk_block(block: &Block, f: &mut impl FnMut(&Expr)) {
     }
 }
 
-fn walk_expr(expr: &Expr, f: &mut impl FnMut(&Expr)) {
+pub fn walk_expr(expr: &Expr, f: &mut impl FnMut(&Expr)) {
     f(expr);
     match &expr.kind {
         ExprKind::Integer(_) | ExprKind::Bool(_) | ExprKind::Str(_) | ExprKind::Unit | ExprKind::SelfValue | ExprKind::Path(_) | ExprKind::Type(_) | ExprKind::Associated(..) => {}

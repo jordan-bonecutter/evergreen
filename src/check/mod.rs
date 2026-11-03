@@ -77,6 +77,7 @@ pub fn check_program(program: &Program) -> Report {
     Report { diagnostics, obligations: checker.obligations.get() }
 }
 
+const PRUNE_GRAIN: usize = 400;
 const COLLECTION_GRAIN: usize = 2000;
 
 pub fn tracing() -> bool {
@@ -154,6 +155,8 @@ pub struct Ctx<'a> {
     pub binders: usize,
     pub shallow: bool,
     pub collected: usize,
+    pub pruned: usize,
+    pub floors: Vec<usize>,
 }
 
 impl<'a> Checker<'a> {
@@ -258,6 +261,8 @@ impl<'a> Checker<'a> {
             binders: 0,
             shallow: false,
             collected: 0,
+            pruned: 0,
+            floors: Vec::new(),
         }
     }
 }
@@ -314,9 +319,53 @@ impl<'a> Ctx<'a> {
     }
 
     pub fn collect(&mut self, keep: &[PlaneId]) {
+        if self.state.hyps.len() >= 2 * self.pruned + PRUNE_GRAIN {
+            let from = self.floors.last().copied().unwrap_or(0);
+            let roots = self.hyp_roots(&self.state, keep);
+            self.state.retain_hyps(from, &roots);
+            self.pruned = self.state.hyps.len();
+        }
         if self.state.planes.len() < 2 * self.collected + COLLECTION_GRAIN {
             return;
         }
+        let live = self.live_planes(&self.state, keep);
+        let before = self.state.planes.len();
+        self.state.planes.retain(|id, _| live.contains(id));
+        self.state.share_counts.retain(|id, _| live.contains(id));
+        self.collected = self.state.planes.len();
+        if tracing() {
+            eprintln!("      [{:8.3}s] collected {} of {} planes ({} hyps)", elapsed(), before - self.collected, before, self.state.hyps.len());
+        }
+    }
+
+    pub fn prune(&self, state: &mut State, from: usize, keep: &[PlaneId]) {
+        let roots = self.hyp_roots(state, keep);
+        state.retain_hyps(from, &roots);
+    }
+
+    fn hyp_roots(&self, state: &State, keep: &[PlaneId]) -> Vec<TermRef> {
+        let mut roots = Vec::new();
+        for plane in self.live_planes(state, keep) {
+            state::plane_terms(state.plane(plane), &mut roots);
+            roots.extend(state.share_counts.get(&plane).cloned());
+        }
+        let scopes = self.scopes.iter().chain(self.maintained.iter().flat_map(|m| m.scopes.iter()));
+        for (_, local) in scopes.flatten() {
+            match local {
+                Local::Ideal(term, _) => roots.push(term.clone()),
+                Local::Prop(prop) => roots.extend(prop.terms()),
+                Local::Plane(_) => {}
+            }
+        }
+        for other in self.old.iter().chain(self.entry.iter()).chain(self.snapshots.iter()) {
+            for plane in other.planes.values() {
+                state::plane_terms(plane, &mut roots);
+            }
+        }
+        roots
+    }
+
+    fn live_planes(&self, state: &State, keep: &[PlaneId]) -> std::collections::HashSet<PlaneId> {
         let mut stack: Vec<PlaneId> = keep.to_vec();
         let locals = |scopes: &Vec<Vec<(String, Local)>>| scopes.iter().flatten().filter_map(|(_, local)| match local {
             Local::Plane(plane) => Some(*plane),
@@ -337,10 +386,10 @@ impl<'a> Ctx<'a> {
         }
         let mut live = std::collections::HashSet::new();
         while let Some(plane) = stack.pop() {
-            if !self.state.planes.contains_key(&plane) || !live.insert(plane) {
+            if !state.planes.contains_key(&plane) || !live.insert(plane) {
                 continue;
             }
-            let current = self.state.plane(plane);
+            let current = state.plane(plane);
             match &current.content {
                 state::Content::Struct(fields) => stack.extend(fields.iter().map(|(_, child)| *child)),
                 state::Content::Pointer { target, .. } => stack.push(*target),
@@ -361,13 +410,7 @@ impl<'a> Ctx<'a> {
                 stack.extend(ty.plane_roots().into_iter().map(PlaneId));
             }
         }
-        let before = self.state.planes.len();
-        self.state.planes.retain(|id, _| live.contains(id));
-        self.state.share_counts.retain(|id, _| live.contains(id));
-        self.collected = self.state.planes.len();
-        if tracing() {
-            eprintln!("      [{:8.3}s] collected {} of {} planes ({} hyps)", elapsed(), before - self.collected, before, self.state.hyps.len());
-        }
+        live
     }
 
     pub fn release(&mut self, plane: PlaneId, name: &str, span: Span) -> Result<()> {

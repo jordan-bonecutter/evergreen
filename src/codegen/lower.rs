@@ -20,6 +20,7 @@ struct Local {
     ty: Type,
     storage: Storage,
     moved: bool,
+    moved_fields: Vec<Vec<String>>,
 }
 
 struct Lowering<'g, 'a> {
@@ -41,7 +42,7 @@ enum Callee {
     Variant(Type, String),
     Alias(Type),
     Builtin(Builtin),
-    Uninit,
+    Uninit(Type),
     IntegerFrom,
 }
 
@@ -108,13 +109,13 @@ impl<'g, 'a> Lowering<'g, 'a> {
         let mut offset = SELF_SLOT;
         if decl.receiver != ast::Receiver::None {
             let self_type = self.self_type.clone().expect("method has a self type");
-            self.scopes[0].push(Local { name: "self".to_owned(), ty: self_type, storage: Storage::Indirect { slot: SELF_SLOT, offset: 0 }, moved: false });
+            self.scopes[0].push(Local { name: "self".to_owned(), ty: self_type, storage: Storage::Indirect { slot: SELF_SLOT, offset: 0 }, moved: false, moved_fields: Vec::new() });
             offset += 8;
         }
         for param in &decl.params {
             let ty = self.subst(&param.ty);
             let size = self.layout(&ty).padded() as i32;
-            self.scopes[0].push(Local { name: param.name.clone(), ty, storage: Storage::Frame(offset), moved: false });
+            self.scopes[0].push(Local { name: param.name.clone(), ty, storage: Storage::Frame(offset), moved: false, moved_fields: Vec::new() });
             offset += size.max(8);
         }
         match &decl.body {
@@ -265,14 +266,26 @@ impl<'g, 'a> Lowering<'g, 'a> {
         if let ExprKind::Cast(inner, _) = &expr.kind {
             return self.note_move(inner);
         }
-        if let ExprKind::Path(path) = &expr.kind {
-            if let [single] = path.segments.as_slice() {
-                let Some(local) = self.lookup(&single.name.name) else { return };
-                let ty = local.ty.clone();
-                if !self.generator.types.copiable(&ty) || matches!(ty, Type::Shared(..)) {
-                    self.mark_moved(&single.name.name);
-                }
-            }
+        let mut path = Vec::new();
+        let mut root = expr;
+        while let ExprKind::Field(base, name) = &root.kind {
+            path.push(name.name.clone());
+            root = base;
+        }
+        path.reverse();
+        let ExprKind::Path(root_path) = &root.kind else { return };
+        let [single] = root_path.segments.as_slice() else { return };
+        let Some(local) = self.lookup(&single.name.name) else { return };
+        let moved_type = if path.is_empty() { Some(local.ty.clone()) } else { self.type_of(expr).ok() };
+        let Some(ty) = moved_type else { return };
+        if self.generator.types.copiable(&ty) && !matches!(ty, Type::Shared(..)) {
+            return;
+        }
+        let Some(local) = self.scopes.iter_mut().rev().flat_map(|scope| scope.iter_mut().rev()).find(|local| local.name == single.name.name) else { return };
+        if path.is_empty() {
+            local.moved = true;
+        } else {
+            local.moved_fields.push(path);
         }
     }
 
@@ -390,7 +403,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
                 let slot = self.alloc(self.layout(&ty));
                 self.emit_into(init, slot, &ty)?;
                 self.note_move(init);
-                self.scopes.last_mut().unwrap().push(Local { name: name.name.clone(), ty, storage: Storage::Frame(slot), moved: false });
+                self.scopes.last_mut().unwrap().push(Local { name: name.name.clone(), ty, storage: Storage::Frame(slot), moved: false, moved_fields: Vec::new() });
             }
             Pattern::Destructure(names) => {
                 let source_type = self.type_of(init)?;
@@ -401,7 +414,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
                         Storage::Frame(disp) => Storage::Frame(disp + offset as i32),
                         Storage::Indirect { slot, offset: base } => Storage::Indirect { slot, offset: base + offset as i32 },
                     };
-                    self.scopes.last_mut().unwrap().push(Local { name: name.name.clone(), ty: field_ty, storage: field_storage, moved: false });
+                    self.scopes.last_mut().unwrap().push(Local { name: name.name.clone(), ty: field_ty, storage: field_storage, moved: false, moved_fields: Vec::new() });
                 }
                 let mut source = init;
                 while let ExprKind::Cast(inner, _) = &source.kind {
@@ -624,13 +637,38 @@ impl<'g, 'a> Lowering<'g, 'a> {
     }
 
     fn drop_scope(&mut self, index: usize) {
-        let locals: Vec<(Storage, Type)> = self.scopes[index].iter().rev().filter(|l| !l.moved && l.name != "self").map(|l| (l.storage, l.ty.clone())).collect();
-        for (storage, ty) in locals {
+        let locals: Vec<(Storage, Type, Vec<Vec<String>>)> = self.scopes[index].iter().rev().filter(|l| !l.moved && l.name != "self").map(|l| (l.storage, l.ty.clone(), l.moved_fields.clone())).collect();
+        for (storage, ty, moved) in locals {
             if !self.needs_drop(&ty) {
                 continue;
             }
-            self.address_of_storage(storage);
-            self.emit_drop(&ty);
+            if moved.is_empty() {
+                self.address_of_storage(storage);
+                self.emit_drop(&ty);
+            } else {
+                self.drop_remaining(storage, &ty, &moved, &[]);
+            }
+        }
+    }
+
+    fn drop_remaining(&mut self, storage: Storage, ty: &Type, moved: &[Vec<String>], prefix: &[String]) {
+        let fields = self.generator.types.struct_fields(ty).expect("partial moves come from structs");
+        for (name, field_ty, _) in fields {
+            let path: Vec<String> = prefix.iter().cloned().chain([name.clone()]).collect();
+            if moved.contains(&path) {
+                continue;
+            }
+            let (offset, _) = layout::field_offset(&self.generator.types, ty, &name).expect("field");
+            let field_storage = match storage {
+                Storage::Frame(disp) => Storage::Frame(disp + offset as i32),
+                Storage::Indirect { slot, offset: base } => Storage::Indirect { slot, offset: base + offset as i32 },
+            };
+            if moved.iter().any(|m| m.starts_with(&path)) {
+                self.drop_remaining(field_storage, &field_ty, moved, &path);
+            } else if self.needs_drop(&field_ty) {
+                self.address_of_storage(field_storage);
+                self.emit_drop(&field_ty);
+            }
         }
     }
 
@@ -1306,7 +1344,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
             Callee::Builtin(Builtin::SizeOf) => self.machine_named("usize"),
             Callee::Builtin(Builtin::ShareCount) | Callee::IntegerFrom => Type::Integer,
             Callee::Builtin(_) => Type::Unit,
-            Callee::Uninit => Type::Unit,
+            Callee::Uninit(ty) => ty.clone(),
         })
     }
 
@@ -1335,7 +1373,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
         let name = segment.name.name.as_str();
         if let Type::Shape(_) = ty {
             if name == "uninit" {
-                return Ok(Callee::Uninit);
+                return Ok(Callee::Uninit(ty.clone()));
             }
         }
         if matches!(ty, Type::Integer) && name == "from" {
@@ -1440,7 +1478,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
                     None => self.emit_scalar(arg),
                 }
             }
-            Callee::Uninit => Ok(()),
+            Callee::Uninit(_) => Ok(()),
             Callee::IntegerFrom => {
                 let [arg] = args else { return Err(Diagnostic::new(span, "`integer::from` takes one argument")) };
                 self.emit_scalar(arg)?;
@@ -1502,6 +1540,19 @@ impl<'g, 'a> Lowering<'g, 'a> {
                 self.emit(Inst::Copy(size));
                 self.emit(Inst::Swap);
                 self.emit(Inst::CopyFromFrame { offset: temp, size });
+                for arg in [a, b] {
+                    let ExprKind::Path(path) = &arg.kind else { continue };
+                    let [single] = path.segments.as_slice() else { continue };
+                    let dead = self.generator.program.swapped_dead.borrow().contains(&arg.span);
+                    let Some(local) = self.scopes.iter_mut().rev().flat_map(|scope| scope.iter_mut().rev()).find(|local| local.name == single.name.name) else { continue };
+                    local.moved = dead;
+                    if !dead {
+                        local.ty = match local.ty.clone() {
+                            Type::Shape(inner) => *inner,
+                            other => other,
+                        };
+                    }
+                }
                 Ok(())
             }
             Builtin::SizeOf => {

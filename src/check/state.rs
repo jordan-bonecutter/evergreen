@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use indexmap::IndexMap;
 
-use crate::logic::term::{Prop, TermRef, Var, constant, named, var};
+use crate::logic::term::{Prop, TermRef, Var, constant, named, var, variables};
 use crate::model::decls::Fact;
 use crate::model::resolve::scope::GenericInScope;
 use crate::model::types::{GenericArg, ParamId, Type};
@@ -107,6 +107,22 @@ fn digest(prop: &Prop) -> u64 {
     hasher.finish()
 }
 
+pub fn plane_terms(plane: &Plane, out: &mut Vec<TermRef>) {
+    match &plane.content {
+        Content::Scalar(term) | Content::Pointer { address: term, .. } => out.push(term.clone()),
+        Content::Array { values, types } => out.extend([values.clone(), types.clone()]),
+        Content::Struct(_) | Content::Moved => {}
+    }
+    out.extend(plane.type_term.iter().cloned());
+    out.extend(plane.origin.iter().cloned());
+    if let Some(Lazy::Derived(term)) = &plane.lazy {
+        out.push(term.clone());
+    }
+    if let Some((_, Link::Element(index))) = &plane.parent {
+        out.push(index.clone());
+    }
+}
+
 impl State {
     pub fn new(symbols: Rc<RefCell<Symbols>>) -> Self {
         State { planes: IndexMap::new(), hyps: Vec::new(), seen: HashSet::new(), share_counts: IndexMap::new(), symbols }
@@ -117,6 +133,40 @@ impl State {
             let prop = self.hyps.remove(index);
             self.seen.remove(&digest(&prop));
         }
+    }
+
+    pub fn retain_hyps(&mut self, from: usize, roots: &[TermRef]) {
+        let keys: Vec<Vec<TermRef>> = self.hyps.iter().map(|hyp| {
+            let mut vars = Vec::new();
+            hyp.terms().iter().for_each(|t| variables(t, &mut vars));
+            vars
+        }).collect();
+        let mut by_var: HashMap<TermRef, Vec<usize>> = HashMap::new();
+        for (k, vars) in keys.iter().enumerate() {
+            vars.iter().for_each(|v| by_var.entry(v.clone()).or_default().push(k));
+        }
+        let mut kept: Vec<bool> = keys.iter().enumerate().map(|(k, vars)| k < from || vars.is_empty()).collect();
+        let mut stack: Vec<TermRef> = Vec::new();
+        roots.iter().for_each(|t| variables(t, &mut stack));
+        keys[..from.min(keys.len())].iter().for_each(|vars| stack.extend(vars.iter().cloned()));
+        let mut reached = HashSet::new();
+        while let Some(var) = stack.pop() {
+            if !reached.insert(var.clone()) {
+                continue;
+            }
+            for &k in by_var.get(&var).map_or(&[][..], Vec::as_slice) {
+                if !kept[k] {
+                    kept[k] = true;
+                    stack.extend(keys[k].iter().cloned());
+                }
+            }
+        }
+        let mut index = 0;
+        self.hyps.retain(|_| {
+            index += 1;
+            kept[index - 1]
+        });
+        self.seen = self.hyps.iter().map(digest).collect();
     }
 
     pub fn truncate_hyps(&mut self, len: usize) {

@@ -814,8 +814,21 @@ of the slots before the write. The shifting loop body is its own function,
 tree (variants carry one struct payload each; `Box<Expr>` for single
 children, `Vec` for lists), `parser.evg` is a recursive-descent parser
 whose `fail` records the first error and leaves every later call a no-op,
-and `main.evg` reads standard input and reports item counts. It verifies in
-a few seconds and `tests/selfhost.rs` checks it against the Rust front end.
+`printer.evg` prints a module back as source, `model.evg` holds the lowered
+program (types, declarations, namespaces), `scope.evg` resolves paths and
+lowers type expressions, and `resolve.evg` collects every module's items and
+lowers their declarations. `main.evg` reads a command line and a source text
+from standard input: `print` echoes the parsed module, `resolve` reports how
+many items it lowered. `tests/selfhost.rs` checks each stage against the
+Rust front end.
+
+The resolver's methods share one frame contract, the module-level
+`prop kept(before, after)`: namespaces and module paths keep their length,
+the declaration tables never shrink. Every mutating method `ensures
+kept(old(self.program), self.program) || panic`, and a loop that calls such
+methods restates it as a scoped fact over an `ideal let entry = self.program`
+snapshot, so a guard like `id < self.program.types.length()` still holds
+after the calls that follow it.
 
 ## Outcomes and panics
 

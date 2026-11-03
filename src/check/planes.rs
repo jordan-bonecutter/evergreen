@@ -1,6 +1,6 @@
 use crate::check::eval::Operand;
 use crate::check::state::{Content, Lazy, Link, Plane, PlaneId, State};
-use crate::check::{Ctx, Local};
+use crate::check::{prove, Ctx, Local};
 use crate::diagnostics::{Diagnostic, Result};
 use crate::logic::term::{Prop, TermRef, constant, int, select};
 use crate::model::types::*;
@@ -321,7 +321,7 @@ impl Ctx<'_> {
                     .enumerate()
                     .map(|(k, (field, field_type, _))| {
                         let child = self.state.add_plane(&format!("{name}.{field}"), field_type.clone(), Content::Moved, Some((id, Link::Field(field.clone()))));
-                        self.derive(child, crate::logic::term::named(&format!("field{k}"), vec![term.clone()]), field_type);
+                        self.derive(child, crate::logic::term::project(&term, k), field_type);
                         self.attach_field_facts(child, &representative, field);
                         (field.clone(), child)
                     })
@@ -330,13 +330,13 @@ impl Ctx<'_> {
             }
             Type::Named(..) if self.types().variants(&representative).is_some() => {
                 let variants = self.types().variants(&representative).expect("pattern");
-                let tag = self.state.add_plane(&format!("{name}.tag"), Type::Integer, Content::Scalar(crate::logic::term::named("field0", vec![term.clone()])), Some((id, Link::Field("tag".to_owned()))));
+                let tag = self.state.add_plane(&format!("{name}.tag"), Type::Integer, Content::Scalar(crate::logic::term::project(&term, 0)), Some((id, Link::Field("tag".to_owned()))));
                 let mut children = vec![("tag".to_owned(), tag)];
                 for (k, (variant, payload)) in variants.iter().enumerate() {
                     let payload = payload.clone().unwrap_or(Type::Unit);
                     let union = Type::Union(vec![payload.clone(), payload.clone().shape()]);
                     let child = self.state.add_plane(&format!("{name}.{variant}"), union, Content::Moved, Some((id, Link::Field(variant.clone()))));
-                    self.derive(child, crate::logic::term::named(&format!("field{}", k + 1), vec![term.clone()]), &payload);
+                    self.derive(child, crate::logic::term::project(&term, k + 1), &payload);
                     self.state.plane_mut(child).type_term = None;
                     children.push((variant.clone(), child));
                 }
@@ -347,8 +347,9 @@ impl Ctx<'_> {
         self.state.plane_mut(id).content = content;
     }
 
-    pub fn merge(&mut self, condition: Prop, then: State, otherwise: State, base_hyps: usize) {
+    pub fn merge(&mut self, condition: Prop, then: State, otherwise: State, base_hyps: usize, pre: &State) {
         let mut merged = then.clone();
+        let (then_equal, otherwise_equal) = (prove::Equalities::of(&then.hyps), prove::Equalities::of(&otherwise.hyps));
         merged.truncate_hyps(base_hyps);
         let then_only: Vec<Prop> = then.hyps[base_hyps..].to_vec();
         let otherwise_only: Vec<Prop> = otherwise.hyps[base_hyps.min(otherwise.hyps.len())..].to_vec();
@@ -366,10 +367,20 @@ impl Ctx<'_> {
             let name = plane_a.name.clone();
             let content = match (&plane_a.content, &plane_b.content) {
                 (Content::Scalar(a), Content::Scalar(b)) if a != b => {
-                    let v = merged.fresh(&name);
-                    merged.assume(condition.clone().implies(Prop::eq(v.clone(), a.clone())));
-                    merged.assume(condition.clone().not().implies(Prop::eq(v.clone(), b.clone())));
-                    Some(Content::Scalar(v))
+                    let earlier = pre.planes.get(id).and_then(|plane| match &plane.content {
+                        Content::Scalar(t) => Some(t.clone()),
+                        _ => None,
+                    });
+                    let agreed = earlier.filter(|t| then_equal.same(a, t) && otherwise_equal.same(b, t));
+                    match agreed {
+                        Some(t) => Some(Content::Scalar(t)),
+                        None => {
+                            let v = merged.fresh(&name);
+                            merged.assume(condition.clone().implies(Prop::eq(v.clone(), a.clone())));
+                            merged.assume(condition.clone().not().implies(Prop::eq(v.clone(), b.clone())));
+                            Some(Content::Scalar(v))
+                        }
+                    }
                 }
                 (Content::Pointer { address: a, target }, Content::Pointer { address: b, .. }) if a != b => {
                     let v = merged.fresh(&name);
@@ -481,8 +492,14 @@ impl Ctx<'_> {
 
     pub fn merge_planes(&mut self, condition: &Prop, a: PlaneId, b: PlaneId, name: &str, parent: Option<(PlaneId, Link)>) -> Result<PlaneId> {
         let lazy = match (self.state.plane(a).lazy.clone(), self.state.plane(b).lazy.clone()) {
-            (Some(Lazy::Fresh), Some(Lazy::Fresh)) => Some(Lazy::Fresh),
-            (Some(Lazy::Derived(x)), Some(Lazy::Derived(y))) => Some(Lazy::Derived(self.choose(condition, &x, &y, name))),
+            (Some(Lazy::Fresh), Some(Lazy::Fresh)) => {
+                let (Content::Scalar(x), Content::Scalar(y)) = (self.state.plane(a).content.clone(), self.state.plane(b).content.clone()) else { unreachable!() };
+                Some((Lazy::Fresh, self.choose(condition, &x, &y, name)))
+            }
+            (Some(Lazy::Derived(x)), Some(Lazy::Derived(y))) => {
+                let chosen = self.choose(condition, &x, &y, name);
+                Some((Lazy::Derived(chosen.clone()), chosen))
+            }
             _ => {
                 self.expand(a)?;
                 self.expand(b)?;
@@ -492,8 +509,8 @@ impl Ctx<'_> {
         let pa = self.state.plane(a).clone();
         let pb = self.state.plane(b).clone();
         let id = self.state.add_plane(name, pa.ty.clone(), Content::Moved, parent);
-        self.state.plane_mut(id).lazy = lazy.clone();
-        if let Some(Lazy::Derived(term)) = lazy {
+        if let Some((marker, term)) = lazy {
+            self.state.plane_mut(id).lazy = Some(marker);
             self.state.plane_mut(id).content = Content::Scalar(term);
         }
         let content = match (&pa.content, &pb.content) {

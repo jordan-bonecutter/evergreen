@@ -83,6 +83,13 @@ pub fn named(name: &str, args: Vec<TermRef>) -> TermRef {
     app(Func::Named(Rc::from(name)), args)
 }
 
+pub fn project(term: &TermRef, k: usize) -> TermRef {
+    match &**term {
+        Term::App(Func::Named(name), args) if &**name == "record" && k < args.len() => args[k].clone(),
+        _ => named(&format!("field{k}"), vec![term.clone()]),
+    }
+}
+
 pub fn predicate(term: &TermRef) -> bool {
     matches!(&**term, Term::App(Func::Named(name), _) if name.contains("::"))
 }
@@ -236,6 +243,14 @@ pub fn subterms(term: &TermRef, out: &mut Vec<TermRef>) {
     out.push(term.clone());
     if let Term::App(_, args) = &**term {
         args.iter().for_each(|arg| subterms(arg, out));
+    }
+}
+
+pub fn variables(term: &TermRef, out: &mut Vec<TermRef>) {
+    match &**term {
+        Term::Var(_) => out.push(term.clone()),
+        Term::App(_, args) => args.iter().for_each(|a| variables(a, out)),
+        _ => {}
     }
 }
 

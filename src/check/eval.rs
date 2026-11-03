@@ -429,7 +429,7 @@ impl Ctx<'_> {
                 let representative = self.representative(&ty);
                 let fields = self.types().struct_fields(&representative).unwrap_or_default();
                 return match fields.iter().position(|(field, _, _)| field == name) {
-                    Some(k) => Ok(Operand::Value(named(&format!("field{k}"), vec![term]), fields[k].1.clone())),
+                    Some(k) => Ok(Operand::Value(crate::logic::term::project(&term, k), fields[k].1.clone())),
                     None => Err(Diagnostic::new(span, format!("`{}` has no field `{name}`", self.program().type_name(&ty)))),
                 };
             }
@@ -856,7 +856,7 @@ impl Ctx<'_> {
             }
             return self.in_old_state(|ctx| ctx.is_prop(inner, path, span));
         }
-        let operand = self.eval(subject)?;
+        let operand = self.borrow_place(subject, span)?;
         if let Operand::Type(ty) = &operand {
             return match self.scope().resolve_path(path)? {
                 Resolved::Item(ItemRef::Tag(tag)) => Ok(if self.type_has_tag(ty, tag) { Prop::True } else { Prop::False }),
@@ -1125,6 +1125,20 @@ impl Ctx<'_> {
             return Ok(Operand::Value(term, target));
         }
         Err(Diagnostic::new(span, format!("cannot cast `{}` to `{}`", self.program().type_name(&source), self.program().type_name(&target))))
+    }
+
+    pub fn borrow_place(&mut self, expr: &Expr, span: Span) -> Result<Operand> {
+        if let ExprKind::Cast(inner, target) = &expr.kind {
+            let subject = self.borrow_place(inner, span)?;
+            if let Some(variant) = self.variant_name(&subject, target) {
+                let Operand::Place(plane) = subject else { unreachable!() };
+                let plane = self.auto_deref(plane, span)?;
+                return Ok(Operand::Place(self.variant_payload(plane, &variant, span)?));
+            }
+            let ty = self.lower_type(target)?;
+            return self.cast(subject, ty, span);
+        }
+        self.eval(expr)
     }
 
     pub fn variant_payload(&mut self, plane: PlaneId, variant: &str, span: Span) -> Result<PlaneId> {

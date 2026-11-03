@@ -195,6 +195,7 @@ pub struct Program {
     pub roots: HashMap<String, ModuleId>,
     pub prelude: HashMap<String, ItemRef>,
     pub next_param: u32,
+    pub swapped_dead: std::cell::RefCell<std::collections::HashSet<Span>>,
 }
 
 impl Program {

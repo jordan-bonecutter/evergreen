@@ -1,5 +1,6 @@
 use std::alloc::Allocator;
 use std::alloc::Global;
+use std::option::Option;
 
 pub opaque type Vec<T, A = Global> = struct {
     alloc: A;
@@ -110,6 +111,32 @@ impl<T, A: Allocator> Vec<T, A> {
         ensures *result == self.data[idx]
     {
         &self.data[idx]
+    }
+
+    pub mut method& get_mut(idx: usize) -> &mut T
+        where idx < self.len
+        ensures self.len == old(self.len)
+    {
+        &mut self.data[idx]
+    }
+
+    pub mut method& pop() -> Option<T>
+        ensures
+            (0 < old(self.len) && result.ok && self.len == old(self.len) - 1) ||
+            (old(self.len) == 0 && !result.ok && self.len == old(self.len))
+    {
+        if self.len == 0 {
+            return Option::none();
+        }
+        update initialized_up_to_length with {
+            self.len == old(self.len) - 1;
+        } by {
+            let last = self.len - 1;
+            let value = shape(T)::uninit();
+            swap_types(self.data[last], value);
+            self.len = last;
+            Option::some(value)
+        }
     }
 }
 
