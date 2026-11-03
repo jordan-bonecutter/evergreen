@@ -67,10 +67,18 @@ fn receiver_type(program: &Program, decl: &FnDecl, scope: &Scope, receiver: &Exp
     let ty = match &receiver.kind {
         ExprKind::SelfValue => scope.self_type.clone()?,
         ExprKind::Path(path) if path.segments.len() == 1 => decl.params.iter().find(|p| p.name == path.segments[0].name.name)?.ty.clone(),
-        ExprKind::Field(base, field) if matches!(base.kind, ExprKind::SelfValue) => {
-            let self_type = scope.self_type.clone()?;
-            let fields = crate::check::types::Types { program }.struct_fields(&pointee(self_type))?;
+        ExprKind::Field(base, field) => {
+            let base_type = receiver_type(program, decl, scope, base)?;
+            let fields = crate::check::types::Types { program }.struct_fields(&pointee(base_type))?;
             fields.into_iter().find(|(name, _, _)| *name == field.name)?.1
+        }
+        ExprKind::Unary(crate::syntax::ast::UnaryOp::Ref(_) | crate::syntax::ast::UnaryOp::Deref, inner) => receiver_type(program, decl, scope, inner)?,
+        ExprKind::Cast(inner, target) => {
+            let base_type = pointee(receiver_type(program, decl, scope, inner)?);
+            let crate::syntax::ast::TypeKind::Path(path) = &target.kind else { return None };
+            let [segment] = path.segments.as_slice() else { return None };
+            let variants = crate::check::types::Types { program }.variants(&base_type)?;
+            variants.into_iter().find(|(name, _)| *name == segment.name.name)?.1?
         }
         ExprKind::MethodCall { receiver: inner, method, .. } => {
             let owner = receiver_type(program, decl, scope, inner)?;
@@ -84,7 +92,11 @@ fn receiver_type(program: &Program, decl: &FnDecl, scope: &Scope, receiver: &Exp
         _ => return None,
     };
     let ty = pointee(ty);
-    matches!(ty, Type::Named(..) | Type::Machine(_)).then_some(ty)
+    match &ty {
+        Type::Named(..) | Type::Machine(_) => Some(ty),
+        Type::Union(members) if members.iter().filter(|m| !m.is_shape()).count() == 1 => members.iter().find(|m| !m.is_shape()).cloned(),
+        _ => None,
+    }
 }
 
 fn pointee(ty: Type) -> Type {

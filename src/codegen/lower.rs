@@ -849,10 +849,10 @@ impl<'g, 'a> Lowering<'g, 'a> {
                 self.emit_scalar(inner)
             }
             ExprKind::Is(subject, path) => {
-                let subject_type = self.type_of(subject)?;
+                let subject_type = self.aggregate_type(subject)?;
                 let (index, _) = layout::variant_index(&self.generator.types, &subject_type, &path.segments.last().unwrap().name.name)
                     .ok_or_else(|| Diagnostic::new(path.span, "unknown variant"))?;
-                self.emit_address(subject)?;
+                self.emit_aggregate_address(subject)?;
                 self.emit(Inst::Load { offset: 0, width: Width::B8, signed: false });
                 self.emit(Inst::ToB);
                 self.emit(Inst::Const(index as i64));

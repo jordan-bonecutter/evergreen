@@ -828,7 +828,14 @@ several when lines of the form `== std::vec` introduce them, which is how
 compiler. The tests compare its resolver with the Rust one, run the examples
 it builds, and bootstrap it: the Rust compiler builds stage 1, stage 1 builds
 stage 2, and stage 2 builds a byte-identical stage 3. The self-hosted
-compiler trusts the Rust checker; its own checker is the next port.
+compiler trusts the Rust checker for now. Its prover is already ported:
+`term.evg` (terms and propositions), `congruence.evg` (congruence closure),
+`linear.evg` (exact rational simplex with branch and bound over `std::bigint`
+and `std::rational`) and `search.evg` (the tableau). With `EVG_OBLIGATIONS=
+<file>` the Rust checker appends every obligation it proves as S-expressions,
+and the driver's `proofs` command replays such a file, which is how
+`tests/selfhost.rs` checks that both provers reach the same verdicts. The
+plane model and the rest of the checker are the remaining port.
 
 The resolver's methods share one frame contract, the module-level
 `prop kept(before, after)`: namespaces and module paths keep their length,

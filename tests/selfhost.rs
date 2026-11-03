@@ -221,3 +221,29 @@ fn selfhost_compiler_reaches_a_fixed_point() {
     assert_eq!(std::fs::read(&stage2).expect("stage2"), std::fs::read(&stage3).expect("stage3"), "stage 2 and stage 3 differ");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn selfhost_prover_agrees_with_the_rust_prover() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let dump = std::env::temp_dir().join(format!("evg-obligations-{}", std::process::id()));
+    let _ = std::fs::remove_file(&dump);
+    let status = Command::new(env!("CARGO_BIN_EXE_evg"))
+        .arg("check")
+        .arg(root.join("examples/vec.evg"))
+        .arg("--target")
+        .arg(root.join("targets/x86_64.evg"))
+        .env("EVG_NO_CACHE", "1")
+        .env("EVG_OBLIGATIONS", &dump)
+        .status()
+        .expect("evg runs");
+    assert!(status.success(), "the Rust checker accepts the vec example");
+    let obligations = std::fs::read_to_string(&dump).expect("obligation dump");
+    let _ = std::fs::remove_file(&dump);
+    let expected: Vec<bool> = obligations.lines().filter_map(|l| l.strip_prefix("result ")).map(|r| r == "proved").collect();
+    assert!(expected.len() > 100, "the dump has obligations");
+    let replay = selfhost_output(&obligations, "proofs");
+    let got: Vec<bool> = replay.lines().map(|l| l == "proved").collect();
+    assert_eq!(got.len(), expected.len(), "one verdict per obligation");
+    let disagreements: Vec<usize> = (0..expected.len()).filter(|k| expected[*k] != got[*k]).collect();
+    assert!(disagreements.is_empty(), "verdicts differ at obligations {disagreements:?}");
+}

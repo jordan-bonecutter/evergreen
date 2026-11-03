@@ -325,3 +325,92 @@ fn join(f: &mut fmt::Formatter<'_>, props: &[Prop], separator: &str) -> fmt::Res
     }
     write!(f, ")")
 }
+
+pub fn sexp_term(term: &TermRef, out: &mut String) {
+    match &**term {
+        Term::Int(n) => out.push_str(&n.to_string()),
+        Term::True => out.push('t'),
+        Term::False => out.push('f'),
+        Term::Var(v) => {
+            out.push('?');
+            out.push_str(&v.0.to_string());
+        }
+        Term::App(func, args) => {
+            out.push('(');
+            out.push_str(match func {
+                Func::Add => "+",
+                Func::Sub => "-",
+                Func::Mul => "*",
+                Func::Div => "/",
+                Func::Rem => "%",
+                Func::Neg => "neg",
+                Func::Select => "select",
+                Func::Store => "store",
+                Func::Named(name) => name,
+            });
+            for arg in args {
+                out.push(' ');
+                sexp_term(arg, out);
+            }
+            out.push(')');
+        }
+    }
+}
+
+pub fn sexp_prop(prop: &Prop, out: &mut String) {
+    let pair = |head: &str, a: &TermRef, b: &TermRef, out: &mut String| {
+        out.push('(');
+        out.push_str(head);
+        out.push(' ');
+        sexp_term(a, out);
+        out.push(' ');
+        sexp_term(b, out);
+        out.push(')');
+    };
+    match prop {
+        Prop::True => out.push('T'),
+        Prop::False => out.push('F'),
+        Prop::Eq(a, b) => pair("==", a, b, out),
+        Prop::Le(a, b) => pair("<=", a, b, out),
+        Prop::Lt(a, b) => pair("<", a, b, out),
+        Prop::Holds(t) => {
+            out.push_str("(holds ");
+            sexp_term(t, out);
+            out.push(')');
+        }
+        Prop::Not(p) => {
+            out.push_str("(not ");
+            sexp_prop(p, out);
+            out.push(')');
+        }
+        Prop::And(ps) | Prop::Or(ps) => {
+            out.push_str(if matches!(prop, Prop::And(_)) { "(and" } else { "(or" });
+            for p in ps {
+                out.push(' ');
+                sexp_prop(p, out);
+            }
+            out.push(')');
+        }
+        Prop::Implies(a, b) | Prop::Iff(a, b) => {
+            out.push_str(if matches!(prop, Prop::Implies(..)) { "(=> " } else { "(<=> " });
+            sexp_prop(a, out);
+            out.push(' ');
+            sexp_prop(b, out);
+            out.push(')');
+        }
+        Prop::Definition(atom, body) => {
+            out.push_str("(def ");
+            sexp_term(atom, out);
+            out.push(' ');
+            sexp_prop(body, out);
+            out.push(')');
+        }
+        Prop::Forall(v, body) => {
+            out.push_str("(forall ");
+            out.push_str(&v.0.to_string());
+            out.push(' ');
+            sexp_prop(body, out);
+            out.push(')');
+        }
+    }
+}

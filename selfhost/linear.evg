@@ -1,0 +1,963 @@
+use std::bigint::BigInt;
+use std::option::Option;
+use std::rational::Rational;
+use std::vec::Vec;
+
+pub type Coefficient = struct {
+    variable: usize;
+    value: BigInt;
+};
+
+pub type Linear = struct {
+    coefficients: Vec<Coefficient>;
+    constant: BigInt;
+};
+
+pub type Solution = struct {
+    variable: usize;
+    linear: Linear;
+};
+
+pub type Solved = struct {
+    inequalities: Vec<Linear>;
+    equalities: Vec<Linear>;
+    solutions: Vec<Solution>;
+};
+
+pub type System = struct {
+    nonpositive: Vec<Linear>;
+    zero: Vec<Linear>;
+};
+
+const BRANCH_DEPTH: usize = 6;
+const PIVOT_LIMIT: usize = 10000;
+
+pub fn clone_linear(linear: &Linear) -> Linear {
+    let coefficients = Vec::<Coefficient>::new();
+    let i = 0;
+    while i < linear.coefficients.length() {
+        let c = linear.coefficients.get(i);
+        coefficients.push(Coefficient {variable: c.variable, value: c.value.clone()});
+        i = i + 1;
+    }
+    Linear {coefficients: coefficients, constant: linear.constant.clone()}
+}
+
+pub fn clone_linears(linears: &Vec<Linear>) -> Vec<Linear> {
+    let out = Vec::<Linear>::new();
+    let i = 0;
+    while i < linears.length() {
+        out.push(clone_linear(linears.get(i)));
+        i = i + 1;
+    }
+    out
+}
+
+pub fn same_linear(a: &Linear, b: &Linear) -> bool {
+    if !a.constant.equals(&b.constant) || a.coefficients.length() != b.coefficients.length() {
+        return false;
+    }
+    let i = 0;
+    while i < a.coefficients.length() {
+        let x = a.coefficients.get(i);
+        let y = b.coefficients.get(i);
+        if x.variable != y.variable || !x.value.equals(&y.value) {
+            return false;
+        }
+        i = i + 1;
+    }
+    true
+}
+
+pub fn constant_linear(value: BigInt) -> Linear {
+    Linear {coefficients: Vec::<Coefficient>::new(), constant: value}
+}
+
+pub fn atom_linear(variable: usize) -> Linear {
+    let coefficients = Vec::<Coefficient>::new();
+    coefficients.push(Coefficient {variable: variable, value: BigInt::from_usize(1)});
+    Linear {coefficients: coefficients, constant: BigInt::zero()}
+}
+
+pub fn coefficient_of(linear: &Linear, variable: usize) -> Option<BigInt> {
+    let i = 0;
+    while i < linear.coefficients.length() {
+        let c = linear.coefficients.get(i);
+        if c.variable == variable {
+            return Option::some(c.value.clone());
+        }
+        i = i + 1;
+    }
+    Option::none()
+}
+
+fn add_coefficient(coefficients: &mut Vec<Coefficient>, variable: usize, delta: &BigInt) {
+    let out = Vec::<Coefficient>::new();
+    let placed = false;
+    let i = 0;
+    while i < coefficients.length() {
+        let c = coefficients.get(i);
+        if c.variable == variable {
+            let sum = c.value.add(delta);
+            if !sum.is_zero() {
+                out.push(Coefficient {variable: variable, value: sum});
+            } else {
+                drop(sum);
+            }
+            placed = true;
+        } else {
+            if !placed && c.variable > variable && !delta.is_zero() {
+                out.push(Coefficient {variable: variable, value: delta.clone()});
+                placed = true;
+            }
+            out.push(Coefficient {variable: c.variable, value: c.value.clone()});
+        }
+        i = i + 1;
+    }
+    if !placed && !delta.is_zero() {
+        out.push(Coefficient {variable: variable, value: delta.clone()});
+    }
+    let previous = Vec::<Coefficient>::new();
+    swap_types(*coefficients, previous);
+    drop(previous);
+    swap_types(*coefficients, out);
+    drop(out);
+}
+
+pub fn add_linear(a: &Linear, b: &Linear) -> Linear {
+    let result = clone_linear(a);
+    let i = 0;
+    while i < b.coefficients.length() {
+        let c = b.coefficients.get(i);
+        add_coefficient(&mut result.coefficients, c.variable, &c.value);
+        i = i + 1;
+    }
+    let constant = result.constant.add(&b.constant);
+    drop(result.constant);
+    result.constant = constant;
+    result
+}
+
+pub fn scale_linear(a: &Linear, factor: &BigInt) -> Linear {
+    if factor.is_zero() {
+        return constant_linear(BigInt::zero());
+    }
+    let coefficients = Vec::<Coefficient>::new();
+    let i = 0;
+    while i < a.coefficients.length() {
+        let c = a.coefficients.get(i);
+        coefficients.push(Coefficient {variable: c.variable, value: c.value.mul(factor)});
+        i = i + 1;
+    }
+    Linear {coefficients: coefficients, constant: a.constant.mul(factor)}
+}
+
+pub fn negate_linear(a: &Linear) -> Linear {
+    let minus_one = BigInt::from_isize(-1);
+    let result = scale_linear(a, &minus_one);
+    drop(minus_one);
+    result
+}
+
+pub fn sub_linear(a: &Linear, b: &Linear) -> Linear {
+    let negated = negate_linear(b);
+    let result = add_linear(a, &negated);
+    drop(negated);
+    result
+}
+
+pub fn plus_linear(a: &Linear, value: isize) -> Linear {
+    let shift = constant_linear(BigInt::from_isize(value));
+    let result = add_linear(a, &shift);
+    drop(shift);
+    result
+}
+
+pub fn is_zero_linear(a: &Linear) -> bool {
+    a.coefficients.length() == 0 && a.constant.is_zero()
+}
+
+fn normalized_nonpositive(a: &Linear) -> Linear {
+    let g = BigInt::zero();
+    let i = 0;
+    while i < a.coefficients.length() {
+        let next = g.gcd(&a.coefficients.get(i).value);
+        drop(g);
+        g = next;
+        i = i + 1;
+    }
+    let one = BigInt::from_usize(1);
+    if g.is_zero() || g.cmp(&one) <= 0 {
+        drop(g);
+        drop(one);
+        return clone_linear(a);
+    }
+    drop(one);
+    let coefficients = Vec::<Coefficient>::new();
+    let k = 0;
+    while k < a.coefficients.length() {
+        let c = a.coefficients.get(k);
+        let {quotient, remainder} = c.value.div_rem(&g);
+        drop(remainder);
+        coefficients.push(Coefficient {variable: c.variable, value: quotient});
+        k = k + 1;
+    }
+    let negated = a.constant.negate();
+    let floored = negated.div_floor(&g);
+    drop(negated);
+    let constant = floored.negate();
+    drop(floored);
+    drop(g);
+    Linear {coefficients: coefficients, constant: constant}
+}
+
+fn without(target: &Linear, variable: usize) -> Linear {
+    let coefficients = Vec::<Coefficient>::new();
+    let i = 0;
+    while i < target.coefficients.length() {
+        let c = target.coefficients.get(i);
+        if c.variable != variable {
+            coefficients.push(Coefficient {variable: c.variable, value: c.value.clone()});
+        }
+        i = i + 1;
+    }
+    Linear {coefficients: coefficients, constant: target.constant.clone()}
+}
+
+pub fn substitute_linear(target: &Linear, variable: usize, solution: &Linear) -> Linear {
+    let found = coefficient_of(target, variable);
+    if !found.is_some() {
+        drop(found);
+        return clone_linear(target);
+    }
+    let c = found.unwrap();
+    let rest = without(target, variable);
+    let scaled = scale_linear(solution, &c);
+    drop(c);
+    let result = add_linear(&rest, &scaled);
+    drop(rest);
+    drop(scaled);
+    result
+}
+
+impl Solved {
+    pub method& canonical(target: &Linear) -> Linear {
+        let current = clone_linear(target);
+        let i = 0;
+        while i < self.solutions.length() {
+            let solution = self.solutions.get(i);
+            let next = substitute_linear(&current, solution.variable, &solution.linear);
+            drop(current);
+            current = next;
+            i = i + 1;
+        }
+        current
+    }
+
+    pub method& two_sided(variable: usize) -> bool {
+        let positive = false;
+        let negative = false;
+        let i = 0;
+        while i < self.inequalities.length() {
+            let found = coefficient_of(self.inequalities.get(i), variable);
+            if found.is_some() {
+                let value = found.unwrap();
+                if value.is_positive() {
+                    positive = true;
+                }
+                if value.is_negative() {
+                    negative = true;
+                }
+                drop(value);
+            } else {
+                drop(found);
+            }
+            i = i + 1;
+        }
+        positive && negative
+    }
+}
+
+fn unit_position(equalities: &Vec<Linear>) -> Option<usize> {
+    let i = 0;
+    while i < equalities.length() {
+        let coefficients = &equalities.get(i).coefficients;
+        let k = 0;
+        while k < coefficients.length() {
+            if coefficients.get(k).value.abs_is_one() {
+                return Option::some(i);
+            }
+            k = k + 1;
+        }
+        i = i + 1;
+    }
+    Option::none()
+}
+
+fn remove_at(linears: &mut Vec<Linear>, index: usize) -> Option<Linear> {
+    let kept = Vec::<Linear>::new();
+    let removed: Option<Linear> = Option::none();
+    let next = linears.pop();
+    let reversed = Vec::<Linear>::new();
+    while next.is_some() {
+        reversed.push(next.unwrap());
+        next = linears.pop();
+    }
+    drop(next);
+    let position = 0;
+    let item = reversed.pop();
+    while item.is_some() {
+        let linear = item.unwrap();
+        if position == index {
+            drop(removed);
+            removed = Option::some(linear);
+        } else {
+            kept.push(linear);
+        }
+        position = position + 1;
+        item = reversed.pop();
+    }
+    drop(item);
+    drop(reversed);
+    let empty = Vec::<Linear>::new();
+    swap_types(*linears, empty);
+    drop(empty);
+    swap_types(*linears, kept);
+    drop(kept);
+    removed
+}
+
+impl System {
+    pub fn new() -> Self {
+        System {nonpositive: Vec::<Linear>::new(), zero: Vec::<Linear>::new()}
+    }
+
+    pub method& clone() -> System {
+        System {nonpositive: clone_linears(&self.nonpositive), zero: clone_linears(&self.zero)}
+    }
+
+    pub mut method& assert_le(a: &Linear, b: &Linear) {
+        self.nonpositive.push(sub_linear(a, b));
+    }
+
+    pub mut method& assert_lt(a: &Linear, b: &Linear) {
+        let difference = sub_linear(a, b);
+        self.nonpositive.push(plus_linear(&difference, 1));
+        drop(difference);
+    }
+
+    pub mut method& assert_eq(a: &Linear, b: &Linear) {
+        let difference = sub_linear(a, b);
+        if is_zero_linear(&difference) {
+            drop(difference);
+        } else {
+            self.zero.push(difference);
+        }
+    }
+
+    pub method& solved() -> Solved {
+        let inequalities = clone_linears(&self.nonpositive);
+        let equalities = clone_linears(&self.zero);
+        let solutions = Vec::<Solution>::new();
+        let position = unit_position(&equalities);
+        while position.is_some() {
+            let taken = remove_at(&mut equalities, position.unwrap());
+            if !taken.is_some() {
+                drop(taken);
+                position = Option::none();
+                continue;
+            }
+            let equality = taken.unwrap();
+            let variable = 0;
+            let coefficient = BigInt::zero();
+            let k = 0;
+            let found = false;
+            while k < equality.coefficients.length() && !found {
+                let c = equality.coefficients.get(k);
+                if c.value.abs_is_one() {
+                    variable = c.variable;
+                    drop(coefficient);
+                    coefficient = c.value.clone();
+                    found = true;
+                }
+                k = k + 1;
+            }
+            let rest = without(&equality, variable);
+            let negated = coefficient.negate();
+            let solution = scale_linear(&rest, &negated);
+            drop(negated);
+            drop(coefficient);
+            drop(rest);
+            drop(equality);
+            let next_inequalities = Vec::<Linear>::new();
+            let i = 0;
+            while i < inequalities.length() {
+                next_inequalities.push(substitute_linear(inequalities.get(i), variable, &solution));
+                i = i + 1;
+            }
+            drop(inequalities);
+            inequalities = next_inequalities;
+            let next_equalities = Vec::<Linear>::new();
+            let j = 0;
+            while j < equalities.length() {
+                let substituted = substitute_linear(equalities.get(j), variable, &solution);
+                if is_zero_linear(&substituted) {
+                    drop(substituted);
+                } else {
+                    next_equalities.push(substituted);
+                }
+                j = j + 1;
+            }
+            drop(equalities);
+            equalities = next_equalities;
+            solutions.push(Solution {variable: variable, linear: solution});
+            drop(position);
+            position = unit_position(&equalities);
+        }
+        drop(position);
+        Solved {inequalities: inequalities, equalities: equalities, solutions: solutions}
+    }
+
+    pub method& feasible() -> bool {
+        let {inequalities, equalities, solutions} = self.solved();
+        drop(solutions);
+        let i = 0;
+        while i < equalities.length() {
+            let e = equalities.get(i);
+            if e.coefficients.length() == 0 && !e.constant.is_zero() {
+                drop(inequalities);
+                drop(equalities);
+                return false;
+            }
+            i = i + 1;
+        }
+        let k = 0;
+        while k < equalities.length() {
+            inequalities.push(clone_linear(equalities.get(k)));
+            inequalities.push(negate_linear(equalities.get(k)));
+            k = k + 1;
+        }
+        drop(equalities);
+        fourier_motzkin(inequalities)
+    }
+
+    pub method& implies_le(a: &Linear, b: &Linear) -> bool {
+        let negated = self.clone();
+        negated.assert_lt(b, a);
+        let answer = !negated.feasible();
+        drop(negated);
+        answer
+    }
+
+    pub method& implies_eq(a: &Linear, b: &Linear) -> bool {
+        self.implies_le(a, b) && self.implies_le(b, a)
+    }
+}
+
+fn group_of(owner: &Vec<Option<usize>>, variable: usize) -> Option<usize> {
+    let i = 0;
+    while i < owner.length() {
+        if i == variable {
+            let found = owner.get(i);
+            return if found.is_some() { Option::some(*found.get()) } else { Option::none() };
+        }
+        i = i + 1;
+    }
+    Option::none()
+}
+
+fn set_owner(owner: &mut Vec<Option<usize>>, variable: usize, group: usize) {
+    while owner.length() <= variable {
+        owner.push(Option::<usize>::none());
+    }
+    *owner.get_mut(variable) = Option::some(group);
+}
+
+fn components(constraints: Vec<Linear>) -> Vec<Vec<Linear>> {
+    let owner = Vec::<Option<usize>>::new();
+    let groups = Vec::<Vec<Linear>>::new();
+    let reversed = Vec::<Linear>::new();
+    let next = constraints.pop();
+    while next.is_some() {
+        reversed.push(next.unwrap());
+        next = constraints.pop();
+    }
+    drop(next);
+    drop(constraints);
+    let item = reversed.pop();
+    while item.is_some() {
+        let constraint = item.unwrap();
+        let home: Option<usize> = Option::none();
+        let i = 0;
+        while i < constraint.coefficients.length() {
+            let found = group_of(&owner, constraint.coefficients.get(i).variable);
+            if found.is_some() {
+                let group = found.unwrap();
+                if !home.is_some() {
+                    drop(home);
+                    home = Option::some(group);
+                } else if group != *home.get() && group < groups.length() && *home.get() < groups.length() {
+                    let target_group = *home.get();
+                    let moved = Vec::<Linear>::new();
+                    swap_types(*groups.get_mut(group), moved);
+                    fact target_in_range = target_group < groups.len;
+                    let member = moved.pop();
+                    while member.is_some() {
+                        let c = member.unwrap();
+                        let k = 0;
+                        while k < c.coefficients.length() {
+                            set_owner(&mut owner, c.coefficients.get(k).variable, target_group);
+                            k = k + 1;
+                        }
+                        groups.get_mut(target_group).push(c);
+                        member = moved.pop();
+                    }
+                    drop(member);
+                    drop(moved);
+                }
+            } else {
+                drop(found);
+            }
+            i = i + 1;
+        }
+        let target = if home.is_some() { *home.get() } else { groups.push(Vec::<Linear>::new()); groups.length() - 1 };
+        drop(home);
+        let k = 0;
+        while k < constraint.coefficients.length() {
+            set_owner(&mut owner, constraint.coefficients.get(k).variable, target);
+            k = k + 1;
+        }
+        if target < groups.length() {
+            groups.get_mut(target).push(constraint);
+        } else {
+            drop(constraint);
+        }
+        item = reversed.pop();
+    }
+    drop(item);
+    drop(reversed);
+    drop(owner);
+    let out = Vec::<Vec<Linear>>::new();
+    let group = groups.pop();
+    while group.is_some() {
+        let g = group.unwrap();
+        if g.length() > 0 {
+            out.push(g);
+        } else {
+            drop(g);
+        }
+        group = groups.pop();
+    }
+    drop(group);
+    drop(groups);
+    out
+}
+
+fn fourier_motzkin(constraints: Vec<Linear>) -> bool {
+    let groups = components(constraints);
+    let answer = true;
+    let group = groups.pop();
+    while group.is_some() {
+        let g = group.unwrap();
+        if answer && !eliminate(g) {
+            answer = false;
+        }
+        group = groups.pop();
+    }
+    drop(group);
+    drop(groups);
+    answer
+}
+
+fn contains_linear(linears: &Vec<Linear>, linear: &Linear) -> bool {
+    let i = 0;
+    while i < linears.length() {
+        if same_linear(linears.get(i), linear) {
+            return true;
+        }
+        i = i + 1;
+    }
+    false
+}
+
+fn eliminate(constraints: Vec<Linear>) -> bool {
+    let rows = Vec::<Linear>::new();
+    let item = constraints.pop();
+    while item.is_some() {
+        let normalized = normalized_nonpositive(&item.unwrap());
+        if contains_linear(&rows, &normalized) {
+            drop(normalized);
+        } else if normalized.coefficients.length() == 0 {
+            if normalized.constant.is_positive() {
+                drop(normalized);
+                drop(rows);
+                drop(item);
+                drop(constraints);
+                return false;
+            }
+            drop(normalized);
+        } else {
+            rows.push(normalized);
+        }
+        item = constraints.pop();
+    }
+    drop(item);
+    drop(constraints);
+    integer_feasible(rows, BRANCH_DEPTH)
+}
+
+fn integer_feasible(rows: Vec<Linear>, depth: usize) -> bool {
+    if rows.length() == 0 {
+        drop(rows);
+        return true;
+    }
+    let simplex = Simplex::new(&rows);
+    if !simplex.feasible() {
+        drop(simplex);
+        drop(rows);
+        return false;
+    }
+    if depth == 0 {
+        drop(simplex);
+        drop(rows);
+        return true;
+    }
+    let fractional = simplex.fractional();
+    drop(simplex);
+    if !fractional.is_some() {
+        drop(fractional);
+        drop(rows);
+        return true;
+    }
+    let {variable, value} = fractional.unwrap();
+    let floor = value.floor();
+    drop(value);
+    let below = clone_linears(&rows);
+    let atom = atom_linear(variable);
+    let bound = constant_linear(floor.clone());
+    below.push(sub_linear(&atom, &bound));
+    let one = BigInt::from_usize(1);
+    let next = floor.add(&one);
+    drop(one);
+    drop(floor);
+    drop(bound);
+    let above_bound = constant_linear(next);
+    rows.push(sub_linear(&above_bound, &atom));
+    drop(above_bound);
+    drop(atom);
+    if integer_feasible(below, depth - 1) {
+        drop(rows);
+        return true;
+    }
+    integer_feasible(rows, depth - 1)
+}
+
+pub type Fractional = struct {
+    variable: usize;
+    value: Rational;
+};
+
+pub type Entry = struct {
+    column: usize;
+    value: Rational;
+};
+
+pub type Simplex = struct {
+    variables: Vec<usize>;
+    rows: Vec<Vec<Entry>>;
+    basic: Vec<usize>;
+    value: Vec<Rational>;
+    upper: Vec<Option<Rational>>;
+};
+
+fn index_of(variables: &Vec<usize>, id: usize) -> usize {
+    let i = 0;
+    while i < variables.length() {
+        if *variables.get(i) == id {
+            return i;
+        }
+        i = i + 1;
+    }
+    0
+}
+
+fn entry_of(row: &Vec<Entry>, column: usize) -> Option<Rational> {
+    let i = 0;
+    while i < row.length() {
+        if row.get(i).column == column {
+            return Option::some(row.get(i).value.clone());
+        }
+        i = i + 1;
+    }
+    Option::none()
+}
+
+fn sorted_push(variables: &mut Vec<usize>, id: usize) {
+    let i = 0;
+    while i < variables.length() {
+        if *variables.get(i) == id {
+            return;
+        }
+        i = i + 1;
+    }
+    variables.push(id);
+    let k = variables.length() - 1;
+    fact in_range = k < variables.len;
+    while k > 0 && *variables.get(k - 1) > *variables.get(k) {
+        let higher = *variables.get(k - 1);
+        let lower = *variables.get(k);
+        *variables.get_mut(k - 1) = lower;
+        *variables.get_mut(k) = higher;
+        k = k - 1;
+    }
+}
+
+fn set_entry(row: &mut Vec<Entry>, column: usize, value: Rational) {
+    let out = Vec::<Entry>::new();
+    let placed = false;
+    let i = 0;
+    while i < row.length() {
+        let entry = row.get(i);
+        if entry.column == column {
+            if !value.is_zero() {
+                out.push(Entry {column: column, value: value.clone()});
+            }
+            placed = true;
+        } else {
+            if !placed && entry.column > column && !value.is_zero() {
+                out.push(Entry {column: column, value: value.clone()});
+                placed = true;
+            }
+            out.push(Entry {column: entry.column, value: entry.value.clone()});
+        }
+        i = i + 1;
+    }
+    if !placed && !value.is_zero() {
+        out.push(Entry {column: column, value: value.clone()});
+    }
+    drop(value);
+    let empty = Vec::<Entry>::new();
+    swap_types(*row, empty);
+    drop(empty);
+    swap_types(*row, out);
+    drop(out);
+}
+
+impl Simplex {
+    fn new(rows: &Vec<Linear>) -> Self {
+        let variables = Vec::<usize>::new();
+        let r = 0;
+        while r < rows.length() {
+            let coefficients = &rows.get(r).coefficients;
+            let c = 0;
+            while c < coefficients.length() {
+                sorted_push(&mut variables, coefficients.get(c).variable);
+                c = c + 1;
+            }
+            r = r + 1;
+        }
+        let originals = variables.length();
+        let total = originals + rows.length();
+        let value = Vec::<Rational>::new();
+        let upper = Vec::<Option<Rational>>::new();
+        let k = 0;
+        while k < total {
+            value.push(Rational::zero());
+            upper.push(Option::<Rational>::none());
+            k = k + 1;
+        }
+        let table = Vec::<Vec<Entry>>::new();
+        let basic = Vec::<usize>::new();
+        let i = 0;
+        while i < rows.length() {
+            let row = rows.get(i);
+            let entries = Vec::<Entry>::new();
+            let c = 0;
+            while c < row.coefficients.length() {
+                let coefficient = row.coefficients.get(c);
+                entries.push(Entry {column: index_of(&variables, coefficient.variable), value: Rational::from_integer(coefficient.value.clone())});
+                c = c + 1;
+            }
+            let slack = originals + i;
+            table.push(entries);
+            basic.push(slack);
+            if slack < upper.length() {
+                let negated = row.constant.negate();
+                *upper.get_mut(slack) = Option::some(Rational::from_integer(negated));
+            }
+            i = i + 1;
+        }
+        Simplex {variables: variables, rows: table, basic: basic, value: value, upper: upper}
+    }
+
+    method& fractional() -> Option<Fractional> {
+        let k = 0;
+        while k < self.variables.length() && k < self.value.length() {
+            if !self.value.get(k).is_integer() {
+                return Option::some(Fractional {variable: *self.variables.get(k), value: self.value.get(k).clone()});
+            }
+            k = k + 1;
+        }
+        Option::none()
+    }
+
+    method& violated_row() -> Option<usize> {
+        let r = 0;
+        while r < self.rows.length() && r < self.basic.length() {
+            let basic = *self.basic.get(r);
+            if basic < self.upper.length() && basic < self.value.length() {
+                let bound = self.upper.get(basic);
+                if bound.is_some() && self.value.get(basic).cmp(bound.get()) > 0 {
+                    return Option::some(r);
+                }
+            }
+            r = r + 1;
+        }
+        Option::none()
+    }
+
+    method& entering_column(row: usize) -> Option<usize>
+        where row < self.rows.len
+    {
+        let entries = self.rows.get(row);
+        let i = 0;
+        while i < entries.length() {
+            let entry = entries.get(i);
+            let column = entry.column;
+            if entry.value.is_positive() {
+                return Option::some(column);
+            }
+            if column < self.upper.length() && column < self.value.length() {
+                let bound = self.upper.get(column);
+                if !bound.is_some() || self.value.get(column).cmp(bound.get()) < 0 {
+                    return Option::some(column);
+                }
+            }
+            i = i + 1;
+        }
+        Option::none()
+    }
+
+    mut method& feasible() -> bool {
+        let steps = 0;
+        while steps < PIVOT_LIMIT {
+            let found = self.violated_row();
+            if !found.is_some() {
+                drop(found);
+                return true;
+            }
+            let row = found.unwrap();
+            if row >= self.rows.length() || row >= self.basic.length() {
+                return true;
+            }
+            let entering = self.entering_column(row);
+            if !entering.is_some() {
+                drop(entering);
+                return false;
+            }
+            let basic = *self.basic.get(row);
+            if basic >= self.upper.length() || !self.upper.get(basic).is_some() {
+                drop(entering);
+                return true;
+            }
+            let target = self.upper.get(basic).get().clone();
+            self.pivot_and_update(row, entering.unwrap(), target);
+            steps = steps + 1;
+        }
+        true
+    }
+
+    mut method& pivot_and_update(row: usize, entering: usize, target: Rational) {
+        if row >= self.rows.length() || row >= self.basic.length() {
+            drop(target);
+            return;
+        }
+        fact row_in_range = row < self.rows.len;
+        let leaving = *self.basic.get(row);
+        let pivot = entry_of(self.rows.get(row), entering);
+        if !pivot.is_some() || leaving >= self.value.length() || entering >= self.value.length() {
+            drop(pivot);
+            drop(target);
+            return;
+        }
+        let a = pivot.unwrap();
+        if a.is_zero() {
+            drop(a);
+            drop(target);
+            return;
+        }
+        let difference = target.sub(self.value.get(leaving));
+        let theta = difference.div(&a);
+        drop(difference);
+        *self.value.get_mut(leaving) = target;
+        let bumped = self.value.get(entering).add(&theta);
+        *self.value.get_mut(entering) = bumped;
+        let r = 0;
+        while r < self.rows.length() && r < self.basic.length() {
+            if r != row {
+                let c = entry_of(self.rows.get(r), entering);
+                if c.is_some() {
+                    let delta = c.get().mul(&theta);
+                    let b = *self.basic.get(r);
+                    if b < self.value.length() {
+                        let updated = self.value.get(b).add(&delta);
+                        *self.value.get_mut(b) = updated;
+                    }
+                    drop(delta);
+                }
+                drop(c);
+            }
+            r = r + 1;
+        }
+        drop(theta);
+        let solved = Vec::<Entry>::new();
+        let old_row = self.rows.get(row);
+        let i = 0;
+        while i < old_row.length() {
+            let entry = old_row.get(i);
+            if entry.column != entering {
+                let divided = entry.value.div(&a);
+                solved.push(Entry {column: entry.column, value: divided.negate()});
+                drop(divided);
+            }
+            i = i + 1;
+        }
+        let one = Rational::one();
+        set_entry(&mut solved, leaving, one.div(&a));
+        drop(one);
+        drop(a);
+        let r2 = 0;
+        while r2 < self.rows.length() {
+            if r2 != row {
+                let c = entry_of(self.rows.get(r2), entering);
+                if c.is_some() {
+                    let factor = c.unwrap();
+                    set_entry(self.rows.get_mut(r2), entering, Rational::zero());
+                    let s = 0;
+                    fact row_in_range = r2 < self.rows.len;
+                    while s < solved.length() {
+                        let entry = solved.get(s);
+                        let existing = entry_of(self.rows.get(r2), entry.column);
+                        let current = if existing.is_some() { existing.unwrap() } else { drop(existing); Rational::zero() };
+                        let product = factor.mul(&entry.value);
+                        let sum = current.add(&product);
+                        drop(current);
+                        drop(product);
+                        set_entry(self.rows.get_mut(r2), entry.column, sum);
+                        s = s + 1;
+                    }
+                    drop(factor);
+                } else {
+                    drop(c);
+                }
+            }
+            r2 = r2 + 1;
+        }
+        let replaced = Vec::<Entry>::new();
+        swap_types(*self.rows.get_mut(row), replaced);
+        drop(replaced);
+        swap_types(*self.rows.get_mut(row), solved);
+        drop(solved);
+        *self.basic.get_mut(row) = entering;
+    }
+}

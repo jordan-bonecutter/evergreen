@@ -513,6 +513,21 @@ impl<'a> Ctx<'a> {
         if result.is_ok() {
             self.checker.cache.borrow_mut().record(key);
         }
+        if let Some(path) = std::env::var_os("EVG_OBLIGATIONS") {
+            let mut text = String::new();
+            for hyp in &self.state.hyps {
+                text.push_str("hyp ");
+                crate::logic::term::sexp_prop(hyp, &mut text);
+                text.push('\n');
+            }
+            text.push_str("goal ");
+            crate::logic::term::sexp_prop(goal, &mut text);
+            text.push_str(&format!("\nresult {}\n", if result.is_ok() { "proved" } else { "open" }));
+            use std::io::Write;
+            if let Ok(mut file) = std::fs::OpenOptions::new().append(true).create(true).open(path) {
+                let _ = file.write_all(text.as_bytes());
+            }
+        }
         if tracing() {
             let symbols = self.state.symbols.borrow();
             eprintln!("    [{:>6.0?} {checks:>5} checks] {} hyps | {what}: {}", started.map_or(std::time::Duration::ZERO, |s| s.elapsed()), self.state.hyps.len(), prove::render_prop(self.program(), &symbols, goal));
