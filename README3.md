@@ -817,10 +817,11 @@ whose `fail` records the first error and leaves every later call a no-op,
 `printer.evg` prints a module back as source, `model.evg` holds the lowered
 program (types, declarations, namespaces), `scope.evg` resolves paths and
 lowers type expressions, and `resolve.evg` collects every module's items and
-lowers their declarations. `main.evg` reads a command line and a source text
+lowers their declarations. `main.evg` reads a command line and source text
 from standard input: `print` echoes the parsed module, `resolve` reports how
-many items it lowered. `tests/selfhost.rs` checks each stage against the
-Rust front end.
+many items it lowered. The text is one module, or several when lines of the
+form `== std::vec` introduce them, which is how `tests/selfhost.rs` feeds the
+whole standard library to both resolvers and compares their counts.
 
 The resolver's methods share one frame contract, the module-level
 `prop kept(before, after)`: namespaces and module paths keep their length,

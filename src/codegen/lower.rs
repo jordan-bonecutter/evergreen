@@ -1279,8 +1279,8 @@ impl<'g, 'a> Lowering<'g, 'a> {
             ExprKind::Block(block) | ExprKind::Update { body: block, .. } => self.block_type(block)?,
             ExprKind::If { then, otherwise, .. } => match (&then.tail, otherwise) {
                 (Some(_), _) => self.block_type(then)?,
-                (None, Some(otherwise)) => self.type_of(otherwise)?,
-                (None, None) => Type::Unit,
+                (None, Some(otherwise)) if matches!(self.block_type(then)?, Type::Never) && matches!(self.type_of(otherwise)?, Type::Never) => Type::Never,
+                (None, _) => Type::Unit,
             },
             ExprKind::TypeOf(_) | ExprKind::Old(_) | ExprKind::Plane(_) | ExprKind::Forall { .. } | ExprKind::Type(_) => {
                 return Err(Diagnostic::new(expr.span, "ideal expressions have no runtime type"));
@@ -1304,11 +1304,19 @@ impl<'g, 'a> Lowering<'g, 'a> {
         }
         let result = match &block.tail {
             Some(tail) => self.type_of(tail),
-            None if block.stmts.iter().any(|s| matches!(s.kind, StmtKind::Return(_))) => Ok(Type::Never),
+            None if block.stmts.iter().any(|s| self.diverges(s)) => Ok(Type::Never),
             None => Ok(Type::Unit),
         };
         self.inferred.borrow_mut().truncate(mark);
         result
+    }
+
+    fn diverges(&self, stmt: &Stmt) -> bool {
+        match &stmt.kind {
+            StmtKind::Return(_) | StmtKind::Break | StmtKind::Continue => true,
+            StmtKind::Expr { expr, .. } => matches!(self.type_of(expr), Ok(Type::Never)),
+            _ => false,
+        }
     }
 
     fn associated_type(&self, ty: &Type, name: &str, span: Span) -> Result<Type> {

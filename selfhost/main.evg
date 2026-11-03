@@ -1,8 +1,97 @@
 use std::fs::read_stdin;
 use std::io::eprint;
 use std::io::print;
+use std::result::Result;
 use std::string::String;
 use std::vec::Vec;
+
+fn line_end(source: str, from: usize) -> usize
+    where from <= source.len
+    ensures
+        from <= result && result <= source.len &&
+        (result == source.len || source.data[result] == 10) &&
+        forall(i: integer) where from <= i && i < result { source.data[i] != 10 }
+{
+    let at = from;
+    fact bounded = from <= at && at <= source.len;
+    fact no_newline = forall(i: integer) where from <= i && i < at { source.data[i] != 10 };
+    while at < source.len && source.data[at] != 10 {
+        at = at + 1;
+    }
+    at
+}
+
+prop header(data, at, len) = at + 3 <= len && data[at] == 61 && data[at + 1] == 61 && data[at + 2] == 32;
+
+fn header_at(source: str, at: usize) -> bool
+    where at <= source.len
+    ensures result <=> header(source.data, at, source.len)
+{
+    at + 3 <= source.len && source.data[at] == 61 && source.data[at + 1] == 61 && source.data[at + 2] == 32
+}
+
+fn next_header(source: str, from: usize) -> usize
+    where from <= source.len
+    ensures from <= result && result <= source.len && (result == source.len || header(source.data, result, source.len))
+{
+    let at = from;
+    fact bounded = from <= at && at <= source.len;
+    while at < source.len {
+        if header_at(source, at) {
+            return at;
+        }
+        at = line_end(source, at);
+        if at < source.len {
+            at = at + 1;
+        }
+    }
+    at
+}
+
+fn module_path(line: str) -> Vec<String> {
+    let path = Vec::<String>::new();
+    let name = String::new();
+    let i = 0;
+    fact bounded = i <= line.len;
+    while i < line.len {
+        let byte = line.data[i];
+        if byte == 58 {
+            if name.len() > 0 {
+                path.push(name);
+                name = String::new();
+            }
+        } else if byte < 128 {
+            name.push_ascii(byte);
+        }
+        i = i + 1;
+    }
+    if name.len() > 0 {
+        path.push(name);
+    } else {
+        drop(name);
+    }
+    path
+}
+
+fn parse_items(source: str) -> Result<Vec<Item>, String> {
+    let lexed = lex(source);
+    if lexed is Err {
+        let report = String::from("unexpected character at byte ");
+        report.push_usize(lexed as Err);
+        return Result::Err(report);
+    }
+    let parser = parse_module(lexed as Ok, source.len);
+    let module = parser.module();
+    if !parser.ok() {
+        let report = String::from("expected ");
+        report.push_str(parser.failed().expected.as_str());
+        report.push_str(" at byte ");
+        report.push_usize(parser.failed().at);
+        drop(module);
+        return Result::Err(report);
+    }
+    Result::Ok(module.items)
+}
 
 fn main() -> isize {
     let input = read_stdin();
@@ -12,45 +101,62 @@ fn main() -> isize {
     }
     let text = input as Ok;
     let whole = text.as_str();
-    let split = 0;
-    fact bounded = split <= whole.len;
-    while split < whole.len && whole.data[split] != 10 {
-        split = split + 1;
-    }
+    let split = line_end(whole, 0);
     let command = str {len: split, data: &whole.data[0..split]};
     let printing = command.equals(&"print");
     let source = if split < whole.len { str {len: whole.len - split - 1, data: &whole.data[split + 1..whole.len]} } else { str {len: 0, data: &whole.data[0..0]} };
-    let lexed = lex(source);
-    if lexed is Err {
-        let report = String::new();
-        report.push_str("evg: unexpected character at byte ");
-        report.push_usize(lexed as Err);
-        report.push_ascii(10);
-        eprint(report.as_str());
-        return 1;
-    }
-    let parser = parse_module(lexed as Ok, source.len);
-    let module = parser.module();
-    if !parser.ok() {
-        let report = String::new();
-        report.push_str("evg: expected ");
-        report.push_str(parser.failed().expected.as_str());
-        report.push_str(" at byte ");
-        report.push_usize(parser.failed().at);
-        report.push_ascii(10);
-        eprint(report.as_str());
-        return 1;
-    }
-    if printing {
-        let printer = Printer::new();
-        printer.module(&module);
-        printer.emit();
-        return 0;
-    }
-    let path = Vec::<String>::new();
-    path.push(String::from("main"));
     let modules = Vec::<ModuleSource>::new();
-    modules.push(ModuleSource {path: path, items: module.items});
+    if !header_at(source, 0) {
+        let parsed = parse_items(source);
+        if parsed is Err {
+            let report = String::from("evg: ");
+            report.push_str((parsed as Err).as_str());
+            report.push_ascii(10);
+            eprint(report.as_str());
+            return 1;
+        }
+        let module = Module {items: parsed as Ok};
+        if printing {
+            let printer = Printer::new();
+            printer.module(&module);
+            printer.emit();
+            return 0;
+        }
+        let path = Vec::<String>::new();
+        path.push(String::from("main"));
+        modules.push(ModuleSource {path: path, items: module.items});
+    } else {
+        let at = 0;
+        fact bounded = at <= source.len;
+        fact at_header = at == source.len || header(source.data, at, source.len);
+        while at < source.len {
+            let name_start = at + 3;
+            let header_end = line_end(source, name_start);
+            let path = module_path(str {len: header_end - name_start, data: &source.data[name_start..header_end]});
+            let body_start = if header_end < source.len { header_end + 1 } else { header_end };
+            let body_end = next_header(source, body_start);
+            let parsed = parse_items(str {len: body_end - body_start, data: &source.data[body_start..body_end]});
+            if parsed is Err {
+                let report = String::from("evg: ");
+                report.push_str((parsed as Err).as_str());
+                report.push_str(" in module ");
+                let k = 0;
+                while k < path.length() {
+                    if k > 0 {
+                        report.push_str("::");
+                    }
+                    report.push_str(path.get(k).as_str());
+                    k = k + 1;
+                }
+                report.push_ascii(10);
+                eprint(report.as_str());
+                drop(path);
+                return 1;
+            }
+            modules.push(ModuleSource {path: path, items: parsed as Ok});
+            at = body_end;
+        }
+    }
     let resolver = Resolver::new();
     resolver.resolve(modules);
     if !resolver.ok() {

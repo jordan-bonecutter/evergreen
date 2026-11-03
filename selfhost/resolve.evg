@@ -496,7 +496,43 @@ impl Resolver {
         builtin_path.push(String::from("builtin"));
         self.program.module_paths.push(builtin_path);
         self.install_builtins(count);
+        self.seed_prelude();
         self.lower_everything();
+    }
+
+    mut method& seed_prelude()
+        ensures kept(old(self.program), self.program) || panic
+    {
+        let target_key = String::from("target");
+        let target = self.program.roots.get(&target_key);
+        let target_module: Option<usize> = if target.is_some() { Option::some(*(target.unwrap())) } else { drop(target); Option::none() };
+        drop(target_key);
+        if target_module.is_some() {
+            self.program.prelude_modules.push(target_module.unwrap());
+        } else {
+            drop(target_module);
+        }
+        let str_path = Vec::<String>::new();
+        str_path.push(String::from("std"));
+        str_path.push(String::from("str"));
+        let str_module = self.module_named(&str_path, 2);
+        drop(str_path);
+        if !str_module.is_some() {
+            return;
+        }
+        let module = str_module.unwrap();
+        if module >= self.program.namespaces.length() {
+            return;
+        }
+        let str_key = String::from("str");
+        let found = self.program.namespaces.get(module).items.get(&str_key);
+        let item: Option<ItemRef> = if found.is_some() { Option::some(clone_item(found.unwrap())) } else { drop(found); Option::none() };
+        if item.is_some() {
+            self.program.prelude.insert(str_key, item.unwrap());
+        } else {
+            drop(item);
+            drop(str_key);
+        }
     }
 
     mut method& collect_module(id: usize, items: Vec<Item>)

@@ -100,3 +100,48 @@ fn selfhost_resolver_agrees_with_the_rust_resolver() {
     let expected = format!("types: {}, functions: {}, traits: {}, impls: {}\n", program.types.len(), program.fns.len(), program.traits.len(), program.impls.len());
     assert_eq!(selfhost_output(&source, "resolve"), expected);
 }
+
+fn embedded_sections(target: &str) -> String {
+    let mut modules: Vec<(Vec<String>, String)> = Vec::new();
+    for (name, text) in evergreen::driver::embedded::FILES {
+        let parts: Vec<&str> = name.trim_end_matches(".evg").split('/').collect();
+        let path: Vec<String> = match parts.as_slice() {
+            ["targets", stem] if *stem == target => vec!["target".to_owned()],
+            ["targets", _] => continue,
+            ["std", "sys", stem] if *stem != target => continue,
+            [directories @ .., _] => directories.iter().map(|d| (*d).to_owned()).collect(),
+            [] => continue,
+        };
+        match modules.iter_mut().find(|(p, _)| *p == path) {
+            Some((_, source)) => {
+                source.push('\n');
+                source.push_str(text);
+            }
+            None => modules.push((path, (*text).to_owned())),
+        }
+    }
+    let mut paths: Vec<Vec<String>> = Vec::new();
+    for (path, _) in &modules {
+        for end in 1..=path.len() {
+            if !paths.contains(&path[..end].to_vec()) {
+                paths.push(path[..end].to_vec());
+            }
+        }
+    }
+    paths.sort();
+    let mut out = String::new();
+    for path in paths {
+        let source = modules.iter().find(|(p, _)| *p == path).map(|(_, s)| s.as_str()).unwrap_or("");
+        out.push_str(&format!("== {}\n{source}\n", path.join("::")));
+    }
+    out
+}
+
+#[test]
+fn selfhost_resolver_agrees_on_the_standard_library() {
+    let (_, program) = evergreen::driver::load_embedded(PROGRAM, "x86_64");
+    let program = program.expect("program resolves");
+    let expected = format!("types: {}, functions: {}, traits: {}, impls: {}\n", program.types.len(), program.fns.len(), program.traits.len(), program.impls.len());
+    let input = format!("{}== main\n{PROGRAM}", embedded_sections("x86_64"));
+    assert_eq!(selfhost_output(&input, "resolve"), expected);
+}
