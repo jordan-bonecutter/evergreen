@@ -188,6 +188,7 @@ pub struct FnDecl {
     pub ret: Option<TypeExpr>,
     pub requires: Vec<Expr>,
     pub ensures: Vec<Expr>,
+    pub modifies: Vec<Expr>,
     pub body: FnBody,
 }
 

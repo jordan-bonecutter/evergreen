@@ -97,6 +97,18 @@ impl Ctx<'_> {
             return Err(Diagnostic::new(span, format!("`{}` is a method and needs a receiver", decl.name)));
         }
         let operands: Vec<Operand> = args.iter().map(|a| self.eval(a)).collect::<Result<_>>()?;
+        let mut origins: Vec<PlaneId> = Vec::new();
+        if let Some(receiver) = callee.receiver {
+            if decl.receiver == ast::Receiver::Value { origins.extend(self.pointees_within(receiver)) } else { origins.push(receiver) }
+        }
+        for operand in &operands {
+            match operand {
+                Operand::Ref(_, target) => origins.push(*target),
+                Operand::Place(source) if matches!(self.state.plane(*source).ty, Type::Ref(..)) => origins.extend(self.state.target(*source)),
+                Operand::Place(source) => origins.extend(self.pointees_within(*source)),
+                _ => {}
+            }
+        }
         if let (Some(measure), true) = (self.measure.clone(), callee.id == self.function) {
             let (argument, _) = self.read(operands[0].clone(), span)?;
             self.prove(&Prop::and([Prop::Le(int(0), argument.clone()), Prop::Lt(argument, measure)]), span, "the induction measure decreases and stays nonnegative")?;
@@ -223,17 +235,20 @@ impl Ctx<'_> {
                 self.prove(&prop, span, &format!("precondition of `{}`", decl.name)).map_err(|d| d.note_at(clause.span, "required here"))?;
             }
             let snapshot = self.state.clone();
-            for plane in &writable {
-                self.state.havoc(*plane);
+            let writes = self.callee_writes(decl, &writable)?;
+            for write in &writes {
+                if !self.covered(write, span)? {
+                    return Err(Diagnostic::new(span, format!("`{}` writes `{}`, which `modifies` does not declare", decl.name, self.state.plane(write.plane()).name)));
+                }
             }
+            self.apply_writes(&writes)?;
             let ret = substitute(&decl.ret);
             let result = self.materialize(&format!("{}(..)", decl.name), &ret, None);
             self.resolve_subtree(result, callee.receiver);
-            self.assume_well_formed(result)?;
-            for plane in &writable {
-                let root = self.state.ancestors(*plane).last().copied().unwrap_or(*plane);
-                self.assume_well_formed(root)?;
+            if mentions_ref(&ret) {
+                self.state.plane_mut(result).borrowed_from = origins.clone();
             }
+            self.assume_well_formed(result)?;
             self.result = Some(result);
             self.old = Some(snapshot);
             let callee_panics = if decl.ensures.is_empty() {
@@ -263,7 +278,7 @@ impl Ctx<'_> {
             }
         }
         for plane in consumed {
-            self.mark_moved(plane);
+            self.mark_moved(plane, span)?;
         }
         outcome
     }
@@ -363,6 +378,23 @@ impl Ctx<'_> {
     }
 }
 
+impl Ctx<'_> {
+    fn pointees_within(&self, plane: PlaneId) -> Vec<PlaneId> {
+        self.state.fields(plane).into_iter().filter_map(|p| self.state.target(p)).collect()
+    }
+}
+
+fn mentions_ref(ty: &Type) -> bool {
+    match ty {
+        Type::Ref(..) => true,
+        Type::Named(_, args) => args.iter().any(|a| matches!(a, GenericArg::Type(t) if mentions_ref(t))),
+        Type::Union(members) => members.iter().any(mentions_ref),
+        Type::Shape(inner) | Type::Unique(inner, _) | Type::Shared(inner, _) => mentions_ref(inner),
+        Type::ArrayHead { element, .. } => mentions_ref(element),
+        _ => false,
+    }
+}
+
 pub struct SavedContext {
     module: crate::program::loader::ModuleId,
     generics: Vec<GenericInScope>,
@@ -399,6 +431,7 @@ impl Ctx<'_> {
                     return Err(Diagnostic::new(span, format!("values of type `{}` cannot be dropped implicitly", self.program().type_name(&ty))));
                 }
                 self.consume(plane, span)?;
+                self.kill(plane, true);
                 if let Some((parent, Link::Element(_))) = self.state.plane(plane).parent.clone() {
                     self.after_write(parent, span)?;
                 }
@@ -483,6 +516,7 @@ impl Ctx<'_> {
     }
 
     fn write_raw(&mut self, plane: PlaneId, content: Content, term: crate::logic::term::TermRef, ty: Type, type_term: crate::logic::term::TermRef, span: Span) -> Result<()> {
+        self.frame_check(plane, span)?;
         if let Some((parent, Link::Element(index))) = self.state.plane(plane).parent.clone() {
             if let Content::Array { values, types } = self.state.plane(parent).content.clone() {
                 let values = store(values, index.clone(), term);
@@ -506,6 +540,7 @@ impl Ctx<'_> {
             }
         }
         self.state.plane_mut(plane).content = content;
+        self.state.plane_mut(plane).dead = false;
         self.state.plane_mut(plane).ty = ty.clone();
         self.state.plane_mut(plane).type_term = Some(type_term);
         self.after_write(plane, span)

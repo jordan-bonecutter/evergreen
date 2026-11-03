@@ -131,6 +131,7 @@ fn install_builtins(program: &mut Program, builtin: ModuleId) {
         ret: Type::Unit,
         requires: Vec::new(),
         ensures: Vec::new(),
+        modifies: Vec::new(),
         body: ast::FnBody::Abstract,
         public: true,
         span: Span::new(crate::source::FileId(0), 0, 0),
@@ -237,6 +238,7 @@ fn placeholder_fn(name: &str, module: ModuleId, owner: Option<Owner>, public: bo
         ret: Type::Unit,
         requires: Vec::new(),
         ensures: Vec::new(),
+        modifies: Vec::new(),
         body: ast::FnBody::Abstract,
         public,
         span,
@@ -487,6 +489,7 @@ fn clone_fn(decl: &ast::FnDecl) -> ast::FnDecl {
         ret: decl.ret.clone(),
         requires: decl.requires.clone(),
         ensures: decl.ensures.clone(),
+        modifies: decl.modifies.clone(),
         body: match &decl.body {
             ast::FnBody::Block(block) => ast::FnBody::Block(block.clone()),
             ast::FnBody::Lemma(block) => ast::FnBody::Lemma(block.clone()),
@@ -531,6 +534,7 @@ fn lower_fn(program: &mut Program, item: &PendingFn) -> Result<()> {
     decl.ret = ret;
     decl.requires = item.decl.requires.clone();
     decl.ensures = item.decl.ensures.clone();
+    decl.modifies = item.decl.modifies.clone();
     decl.body = clone_fn(&item.decl).body;
     decl.public = item.public;
     decl.span = item.span;

@@ -273,6 +273,7 @@ impl Ctx<'_> {
                         is_pointer = Prop::and([is_pointer, Prop::eq(self.state.type_term(array), self.state.tag(&pointer))]);
                     }
                     self.record_read(array);
+                    self.check_alive(array, span)?;
                     array = self.view().target(array).ok_or_else(|| Diagnostic::new(span, "pointer has no known target"))?;
                 }
                 None => break,
@@ -1002,6 +1003,9 @@ impl Ctx<'_> {
                         if kind == RefKind::Mutable && !self.view().plane(plane).writable {
                             return Err(Diagnostic::new(span, format!("`{}` is not writable here, so `&mut` cannot be taken", self.view().plane(plane).name)));
                         }
+                        if self.dead(plane) {
+                            return Err(Diagnostic::new(span, format!("`{}` cannot be borrowed: its storage has been moved, dropped, reallocated or freed", self.view().plane(plane).name)));
+                        }
                         Ok(Operand::Ref(kind, plane))
                     }
                     Operand::Value(term, ty) => {
@@ -1087,7 +1091,7 @@ impl Ctx<'_> {
                 let moved = self.copy_plane(plane, &format!("{} as shared", self.view().plane(plane).name), None, None);
                 self.state.plane_mut(moved).declared = shared.clone();
                 self.state.set_type(moved, shared);
-                self.mark_moved(plane);
+                self.mark_moved(plane, span)?;
                 return Ok(Operand::Place(moved));
             }
             if let Type::Unique(..) = &target {
@@ -1100,7 +1104,7 @@ impl Ctx<'_> {
                     let moved = self.copy_plane(plane, &format!("{} as unique", self.view().plane(plane).name), None, None);
                     self.state.plane_mut(moved).declared = unique.clone();
                     self.state.set_type(moved, unique);
-                    self.mark_moved(plane);
+                    self.mark_moved(plane, span)?;
                     return Ok(Operand::Place(moved));
                 }
             }

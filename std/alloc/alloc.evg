@@ -33,18 +33,13 @@ pub trait Allocator where Self is Fungible {
         count: usize
     ) -> Result<(), AllocError>
         where count > *n
-        ensures
-            if result is Ok {
-                *n == count &&
-                forall(i: integer) where 0 <= i && i < old(*n) {
-                    data[i] == old(data[i])
-                } &&
-                forall(i: integer) where old(*n) <= i && i < count {
-                    typeof(data[i]) == shape(T)
-                }
-            } else {
-                *n == old(*n) && *data == old(*data)
-            };
+        modifies self, *data, *n, data[old(*n)..count]
+        ensures result is Err || (
+            *n == count &&
+            forall(i: integer) where old(*n) <= i && i < count {
+                typeof(data[i]) == shape(T)
+            }
+        );
 
     mut method& free<T>(data: unique(type: T, allocator: ideal self))
         where *data is NoDrop;
@@ -94,11 +89,9 @@ impl Global {
         count: usize
     )
         where count >= *n
+        modifies self, *data, *n, data[old(*n)..count]
         ensures
             *n == count &&
-            forall(i: integer) where 0 <= i && i < old(*n) {
-                data[i] == old(data[i])
-            } &&
             forall(i: integer) where old(*n) <= i && i < count {
                 typeof(data[i]) == shape(T)
             }
@@ -255,18 +248,13 @@ impl Allocator for Global {
         count: usize
     ) -> Result<(), AllocError>
         where count > *n
-        ensures
-            if result is Ok {
-                *n == count &&
-                forall(i: integer) where 0 <= i && i < old(*n) {
-                    data[i] == old(data[i])
-                } &&
-                forall(i: integer) where old(*n) <= i && i < count {
-                    typeof(data[i]) == shape(T)
-                }
-            } else {
-                *n == old(*n) && *data == old(*data)
+        modifies self, *data, *n, data[old(*n)..count]
+        ensures result is Err || (
+            *n == count &&
+            forall(i: integer) where old(*n) <= i && i < count {
+                typeof(data[i]) == shape(T)
             }
+        )
     {
         let element = size_of(T);
         if element != 0 && count > LARGE / element {

@@ -27,7 +27,7 @@ pub fn parse_module(tokens: Vec<Lexed>, end: usize) -> Parser {
 fn is_reserved(name: str) -> bool {
     name.equals(&"fn") || name.equals(&"method") || name.equals(&"mut") || name.equals(&"const") || name.equals(&"pub")
         || name.equals(&"type") || name.equals(&"opaque") || name.equals(&"tag") || name.equals(&"trait") || name.equals(&"impl")
-        || name.equals(&"for") || name.equals(&"where") || name.equals(&"ensures") || name.equals(&"match") || name.equals(&"let")
+        || name.equals(&"for") || name.equals(&"where") || name.equals(&"ensures") || name.equals(&"modifies") || name.equals(&"match") || name.equals(&"let")
         || name.equals(&"ideal") || name.equals(&"fact") || name.equals(&"prop") || name.equals(&"by") || name.equals(&"update")
         || name.equals(&"with") || name.equals(&"if") || name.equals(&"else") || name.equals(&"while") || name.equals(&"return")
         || name.equals(&"break") || name.equals(&"continue") || name.equals(&"use") || name.equals(&"as") || name.equals(&"is")
@@ -1319,11 +1319,17 @@ impl Parser {
         let ret: Option<TypeExpr> = if self.eat(Token::Arrow) { Option::some(self.type_expr()) } else { Option::none() };
         let preconditions = Vec::<Expr>::new();
         let postconditions = Vec::<Expr>::new();
+        let writes = Vec::<Expr>::new();
         while self.ok() {
             if self.eat_keyword("where") {
                 preconditions.push(self.expr_without_struct_literals());
             } else if self.eat_keyword("ensures") {
                 postconditions.push(self.expr_without_struct_literals());
+            } else if self.eat_keyword("modifies") {
+                writes.push(self.expr_without_struct_literals());
+                while self.eat(Token::Comma) {
+                    writes.push(self.expr_without_struct_literals());
+                }
             } else {
                 break;
             }
@@ -1340,7 +1346,7 @@ impl Parser {
         } else {
             FnBody::Block(self.block())
         };
-        FnDecl {name: name, generics: generics, receiver: receiver, params: params, ret: ret, preconditions: preconditions, postconditions: postconditions, body: body}
+        FnDecl {name: name, generics: generics, receiver: receiver, params: params, ret: ret, preconditions: preconditions, postconditions: postconditions, writes: writes, body: body}
     }
 
     mut method& receiver() -> Receiver {

@@ -18,7 +18,7 @@ fn run_on(path: &str, target: &str) -> (i32, String, String) {
 
 #[test]
 fn good_examples_verify() {
-    for example in ["examples/hello.evg", "examples/contracts.evg", "examples/vec.evg", "examples/rc.evg", "examples/churn.evg", "examples/nopanic.evg", "examples/strings.evg", "examples/files.evg", "examples/matching.evg", "examples/map.evg", "examples/bits.evg", "examples/search.evg", "examples/tokens.evg", "examples/destructure.evg", "examples/pop.evg", "examples/is_cast.evg", "examples/partial_move.evg", "examples/else_return.evg", "examples/merge_is.evg", "examples/loop_assign.evg", "examples/bigint.evg", "examples/rational.evg", "examples/is_ref.evg"] {
+    for example in ["examples/hello.evg", "examples/contracts.evg", "examples/vec.evg", "examples/rc.evg", "examples/churn.evg", "examples/nopanic.evg", "examples/strings.evg", "examples/files.evg", "examples/matching.evg", "examples/map.evg", "examples/bits.evg", "examples/search.evg", "examples/tokens.evg", "examples/destructure.evg", "examples/pop.evg", "examples/is_cast.evg", "examples/partial_move.evg", "examples/else_return.evg", "examples/merge_is.evg", "examples/loop_assign.evg", "examples/bigint.evg", "examples/rational.evg", "examples/is_ref.evg", "examples/frame.evg"] {
         let (ok, stderr) = check(example);
         assert!(ok, "{example} should verify:\n{stderr}");
     }
@@ -26,7 +26,7 @@ fn good_examples_verify() {
 
 #[test]
 fn examples_run_natively() {
-    let expectations = [("examples/hello.evg", 0, "Hello, Evergreen\n"), ("examples/contracts.evg", 0, ""), ("examples/vec.evg", 5, ""), ("examples/rc.evg", 7, ""), ("examples/churn.evg", 0, ""), ("examples/nopanic.evg", 4, ""), ("examples/strings.evg", 0, "answer = 42\n"), ("examples/files.evg", 0, "written by evergreen\n"), ("examples/matching.evg", 0, ""), ("examples/map.evg", 0, ""), ("examples/bits.evg", 0, ""), ("examples/search.evg", 0, ""), ("examples/tokens.evg", 0, "tokens: 9, numbers: 49, letters: 6\n"), ("examples/destructure.evg", 0, ""), ("examples/pop.evg", 0, "ok\n"), ("examples/is_cast.evg", 0, ""), ("examples/partial_move.evg", 0, ""), ("examples/else_return.evg", 0, ""), ("examples/merge_is.evg", 0, ""), ("examples/loop_assign.evg", 0, ""), ("examples/bigint.evg", 0, ""), ("examples/rational.evg", 0, ""), ("examples/is_ref.evg", 0, "")];
+    let expectations = [("examples/hello.evg", 0, "Hello, Evergreen\n"), ("examples/contracts.evg", 0, ""), ("examples/vec.evg", 5, ""), ("examples/rc.evg", 7, ""), ("examples/churn.evg", 0, ""), ("examples/nopanic.evg", 4, ""), ("examples/strings.evg", 0, "answer = 42\n"), ("examples/files.evg", 0, "written by evergreen\n"), ("examples/matching.evg", 0, ""), ("examples/map.evg", 0, ""), ("examples/bits.evg", 0, ""), ("examples/search.evg", 0, ""), ("examples/tokens.evg", 0, "tokens: 9, numbers: 49, letters: 6\n"), ("examples/destructure.evg", 0, ""), ("examples/pop.evg", 0, "ok\n"), ("examples/is_cast.evg", 0, ""), ("examples/partial_move.evg", 0, ""), ("examples/else_return.evg", 0, ""), ("examples/merge_is.evg", 0, ""), ("examples/loop_assign.evg", 0, ""), ("examples/bigint.evg", 0, ""), ("examples/rational.evg", 0, ""), ("examples/is_ref.evg", 0, ""), ("examples/frame.evg", 0, "")];
     for (example, exit_code, stdout) in expectations {
         let (code, out, err) = run(example);
         assert_eq!(code, exit_code, "{example} exit code; stderr:\n{err}");
@@ -36,7 +36,7 @@ fn examples_run_natively() {
 
 #[test]
 fn examples_run_on_wasm32() {
-    let expectations = [("examples/hello.evg", 0, "Hello, Evergreen\n"), ("examples/vec.evg", 5, ""), ("examples/rc.evg", 7, ""), ("examples/churn.evg", 0, ""), ("examples/strings.evg", 0, "answer = 42\n"), ("examples/matching.evg", 0, ""), ("examples/map.evg", 0, ""), ("examples/bits.evg", 0, ""), ("examples/search.evg", 0, ""), ("examples/tokens.evg", 0, "tokens: 9, numbers: 49, letters: 6\n"), ("examples/destructure.evg", 0, ""), ("examples/pop.evg", 0, "ok\n"), ("examples/is_cast.evg", 0, ""), ("examples/partial_move.evg", 0, ""), ("examples/else_return.evg", 0, ""), ("examples/merge_is.evg", 0, ""), ("examples/loop_assign.evg", 0, ""), ("examples/bigint.evg", 0, ""), ("examples/rational.evg", 0, ""), ("examples/is_ref.evg", 0, "")];
+    let expectations = [("examples/hello.evg", 0, "Hello, Evergreen\n"), ("examples/vec.evg", 5, ""), ("examples/rc.evg", 7, ""), ("examples/churn.evg", 0, ""), ("examples/strings.evg", 0, "answer = 42\n"), ("examples/matching.evg", 0, ""), ("examples/map.evg", 0, ""), ("examples/bits.evg", 0, ""), ("examples/search.evg", 0, ""), ("examples/tokens.evg", 0, "tokens: 9, numbers: 49, letters: 6\n"), ("examples/destructure.evg", 0, ""), ("examples/pop.evg", 0, "ok\n"), ("examples/is_cast.evg", 0, ""), ("examples/partial_move.evg", 0, ""), ("examples/else_return.evg", 0, ""), ("examples/merge_is.evg", 0, ""), ("examples/loop_assign.evg", 0, ""), ("examples/bigint.evg", 0, ""), ("examples/rational.evg", 0, ""), ("examples/is_ref.evg", 0, ""), ("examples/frame.evg", 0, "")];
     for (example, exit_code, stdout) in expectations {
         let (code, out, err) = run_on(example, "targets/wasm32.evg");
         assert_eq!(code, exit_code, "{example} exit code on wasm32; stderr:\n{err}");
@@ -56,6 +56,9 @@ fn bad_examples_are_rejected_for_the_right_reason() {
         ("examples/bad/bounds.evg", "the index is within bounds"),
         ("examples/bad/move_out_of_reference.evg", "behind a reference and cannot be moved out"),
         ("examples/bad/unrestored.evg", "moved out and not restored before returning"),
+        ("examples/bad/frame.evg", "`modifies` does not declare"),
+        ("examples/bad/dangling.evg", "reallocated or freed"),
+        ("examples/bad/escape.evg", "whose storage has been moved"),
         ("examples/bad/panics.evg", "may panic here, but this function's `ensures` does not allow a panic"),
         ("examples/bad/transmute.evg", "expected `NonZero`, found `usize`"),
         ("examples/bad/spec_call.evg", "a proposition cannot call `forever`"),

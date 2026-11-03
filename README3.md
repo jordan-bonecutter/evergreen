@@ -503,6 +503,36 @@ trait Add<Rhs = Self> {
 }
 ```
 
+## Frames
+
+A call changes only what the callee writes. The checker reads the write set
+off the callee's body: assignments, `swap_types`, `drop`, moves, `&mut`
+arguments and the receivers of `mut method&` calls, each resolved to a place
+reachable from `self` or a `&mut` parameter. Everything else keeps its
+value, so an `ensures` says what changed and never lists what did not. An
+indexed write whose index is a pre-state value, such as
+`self.data[old(self.len)]`, stays element-precise; one whose index depends
+on something the body also writes counts as the whole array. A method that
+returns `&mut` is taken to write everything it could reach, since the caller
+may write through the result.
+
+Borrows are checked on the same planes. Storage dies when a value is moved
+or dropped, when a local goes out of scope, and when a callee may free or
+reallocate it, which is what `modifies *data` says for a unique pointer:
+the old pointee's plane is dead and the pointer gets a fresh one. A
+reference returned by a call is tied to the receiver and to every reference
+argument, so the first of those to die kills the result. Dereferencing or
+returning a reference into dead storage is an error; this is why a
+`&self.data[i]` cannot survive a `push` and why a function cannot hand back
+a reference to its own local.
+
+`modifies` declares the write set instead, as places or array ranges:
+`modifies self.len, self.data[old(self.len)]` or
+`modifies *n, data[old(*n)..count]`. The body is checked against it, so
+every write must prove it lands inside a declared place. `extern` and
+abstract trait methods have no body and are taken at their word, and an
+implementation's writes must fit its trait method's `modifies`.
+
 A trait method's `where` and `ensures` are the contract callers see through
 a bound such as `K: Hash`, so every `impl Trait for Type` is checked against
 them: each method must have the declared signature, its own precondition

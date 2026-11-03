@@ -58,6 +58,8 @@ pub struct Plane {
     pub resolution: Option<Option<PlaneId>>,
     pub origin: Option<TermRef>,
     pub facts: Vec<AttachedFact>,
+    pub dead: bool,
+    pub borrowed_from: Vec<PlaneId>,
 }
 
 #[derive(Default)]
@@ -203,7 +205,7 @@ impl State {
             PlaneId(symbols.next_plane)
         };
         let writable = parent.as_ref().is_none_or(|(p, _)| self.plane(*p).writable);
-        self.planes.insert(id, Plane { declared: ty.clone(), ty, type_term: None, content, parent, name: name.to_owned(), writable, lazy: None, resolution: None, origin: None, facts: Vec::new() });
+        self.planes.insert(id, Plane { declared: ty.clone(), ty, type_term: None, content, parent, name: name.to_owned(), writable, lazy: None, resolution: None, origin: None, facts: Vec::new(), dead: false, borrowed_from: Vec::new() });
         id
     }
 
@@ -293,6 +295,68 @@ impl State {
             cursor += 1;
         }
         out
+    }
+
+    pub fn attached(&self, parent: PlaneId, child: PlaneId) -> bool {
+        self.planes.get(&child).is_some_and(|plane| matches!(&plane.parent, Some((p, _)) if *p == parent))
+    }
+
+    pub fn fields(&self, id: PlaneId) -> Vec<PlaneId> {
+        let mut out = vec![id];
+        let mut cursor = 0;
+        while cursor < out.len() {
+            let current = out[cursor];
+            if let Content::Struct(fields) = &self.plane(current).content {
+                out.extend(fields.iter().map(|(_, child)| *child).filter(|child| self.attached(current, *child)));
+            }
+            cursor += 1;
+        }
+        out
+    }
+
+    pub fn possessions(&self, id: PlaneId) -> Vec<PlaneId> {
+        let mut out = vec![id];
+        let mut cursor = 0;
+        while cursor < out.len() {
+            let current = out[cursor];
+            let unique = self.plane(current).ty.members().iter().any(|m| matches!(m, Type::Unique(..)));
+            match &self.plane(current).content {
+                Content::Struct(fields) => out.extend(fields.iter().map(|(_, child)| *child).filter(|child| self.attached(current, *child))),
+                Content::Pointer { target, .. } if unique && self.attached(current, *target) => out.push(*target),
+                _ => {}
+            }
+            cursor += 1;
+        }
+        out
+    }
+
+    pub fn owners(&self, id: PlaneId) -> Vec<PlaneId> {
+        let mut out = Vec::new();
+        let mut current = id;
+        while let Some((parent, link)) = self.plane(current).parent.clone() {
+            if matches!(link, Link::Deref) && !self.plane(parent).ty.members().iter().any(|m| matches!(m, Type::Unique(..))) {
+                break;
+            }
+            out.push(parent);
+            current = parent;
+        }
+        out
+    }
+
+    pub fn holders(&self, id: PlaneId) -> Vec<PlaneId> {
+        let mut out = Vec::new();
+        let mut current = self.plane(id).parent.as_ref().map(|(parent, _)| *parent);
+        let mut link_is_deref = matches!(self.plane(id).parent, Some((_, Link::Deref)));
+        while let (Some(parent), false) = (current, link_is_deref) {
+            out.push(parent);
+            link_is_deref = matches!(self.plane(parent).parent, Some((_, Link::Deref)));
+            current = self.plane(parent).parent.as_ref().map(|(p, _)| *p);
+        }
+        out
+    }
+
+    pub fn elements_of(&self, array: PlaneId) -> Vec<PlaneId> {
+        self.planes.iter().filter(|(_, plane)| matches!(&plane.parent, Some((parent, Link::Element(_))) if *parent == array)).map(|(id, _)| *id).collect()
     }
 
     pub fn havoc(&mut self, id: PlaneId) {

@@ -98,7 +98,7 @@ impl Ctx<'_> {
         }
     }
 
-    fn populate(&mut self, id: PlaneId, name: &str, ty: &Type) {
+    pub fn populate(&mut self, id: PlaneId, name: &str, ty: &Type) {
         match self.representative(ty) {
             Type::Ref(_, inner) | Type::Unique(inner, _) | Type::Shared(inner, _) => {
                 let target = self.materialize(&format!("*{name}"), &inner, Some((id, Link::Deref)));
@@ -135,7 +135,7 @@ impl Ctx<'_> {
 
     pub fn assume_well_formed(&mut self, id: PlaneId) -> Result<()> {
         for plane in self.state.subtree(id) {
-            if self.state.plane(plane).lazy.is_some() || matches!(self.state.plane(plane).content, Content::Moved) {
+            if self.state.plane(plane).lazy.is_some() || matches!(self.state.plane(plane).content, Content::Moved) || self.dead(plane) {
                 continue;
             }
             let ty = self.state.plane(plane).ty.clone();
@@ -191,6 +191,8 @@ impl Ctx<'_> {
         self.state.plane_mut(id).type_term = src.type_term.clone();
         self.state.plane_mut(id).facts = src.facts.clone();
         self.state.plane_mut(id).lazy = src.lazy.clone();
+        self.state.plane_mut(id).dead = src.dead;
+        self.state.plane_mut(id).borrowed_from = src.borrowed_from.clone();
         if let Content::Struct(fields) = &src.content {
             let children: Vec<(String, PlaneId)> =
                 fields.iter().map(|(field, child)| (field.clone(), self.copy_plane(*child, &format!("{name}.{field}"), Some((id, Link::Field(field.clone()))), state_of_source))).collect();
@@ -199,11 +201,57 @@ impl Ctx<'_> {
         id
     }
 
-    pub fn mark_moved(&mut self, plane: PlaneId) {
+    pub fn kill(&mut self, plane: PlaneId, allocations: bool) {
+        let dying = if allocations { self.state.possessions(plane) } else { self.state.fields(plane) };
+        for id in &dying {
+            self.state.plane_mut(*id).dead = true;
+        }
+        let borrowers: Vec<PlaneId> = self.state.planes.iter().filter(|(_, p)| !p.dead && !p.borrowed_from.is_empty()).map(|(id, _)| *id).collect();
+        for borrower in borrowers {
+            let origins = self.state.plane(borrower).borrowed_from.clone();
+            if origins.iter().any(|origin| dying.iter().any(|dead| self.overlaps(*origin, *dead))) {
+                self.state.plane_mut(borrower).dead = true;
+            }
+        }
+    }
+
+    fn overlaps(&self, a: PlaneId, b: PlaneId) -> bool {
+        a == b || self.state.owners(a).contains(&b) || self.state.owners(b).contains(&a)
+    }
+
+    pub fn dead(&self, plane: PlaneId) -> bool {
+        self.state.plane(plane).dead || self.state.holders(plane).iter().any(|p| self.state.plane(*p).dead)
+    }
+
+    pub fn check_alive(&self, pointer: PlaneId, span: Span) -> Result<()> {
+        let target = self.state.target(pointer);
+        if self.dead(pointer) || target.is_some_and(|t| self.dead(t)) {
+            return Err(Diagnostic::new(span, format!("`{}` refers to storage that has been moved, dropped, reallocated or freed", self.state.plane(pointer).name)));
+        }
+        Ok(())
+    }
+
+    pub fn reseat(&mut self, pointer: PlaneId) -> Option<(PlaneId, PlaneId)> {
+        let unique = self.state.plane(pointer).ty.members().iter().any(|m| matches!(m, Type::Unique(..)));
+        let Content::Pointer { target, .. } = self.state.plane(pointer).content.clone() else { return None };
+        if !unique {
+            return None;
+        }
+        self.kill(target, true);
+        let name = self.state.plane(pointer).name.clone();
+        let ty = self.state.plane(pointer).ty.clone();
+        self.populate(pointer, &name, &ty);
+        self.state.target(pointer).map(|fresh| (target, fresh))
+    }
+
+    pub fn mark_moved(&mut self, plane: PlaneId, span: Span) -> Result<()> {
+        self.frame_check(plane, span)?;
+        self.kill(plane, false);
         let ty = self.state.plane(plane).ty.clone();
         self.state.plane_mut(plane).lazy = None;
         self.state.plane_mut(plane).content = Content::Moved;
         self.state.set_type(plane, ty.shape());
+        Ok(())
     }
 
     pub fn deref_plane(&mut self, plane: PlaneId, span: Span) -> Result<PlaneId> {
@@ -224,6 +272,7 @@ impl Ctx<'_> {
             Type::Ref(..) | Type::Unique(..) | Type::Shared(..) => {}
             _ => return Err(Diagnostic::new(span, format!("`{}` of type `{}` cannot be dereferenced", self.view().plane(plane).name, self.program().type_name(&ty)))),
         }
+        self.check_alive(plane, span)?;
         let target = self.view().target(plane).ok_or_else(|| Diagnostic::new(span, "pointer has no known target"))?;
         self.expand(target)?;
         Ok(target)
@@ -346,8 +395,9 @@ impl Ctx<'_> {
         self.state.plane_mut(id).content = content;
     }
 
-    pub fn merge(&mut self, condition: Prop, then: State, otherwise: State, base_hyps: usize, pre: &State) {
+    pub fn merge(&mut self, condition: Prop, then: State, otherwise: State, base_hyps: usize, pre: &State) -> Result<()> {
         let mut merged = then.clone();
+        let mut reseated: Vec<(PlaneId, PlaneId, PlaneId)> = Vec::new();
         let (then_equal, otherwise_equal) = (prove::Equalities::of(&then.hyps), prove::Equalities::of(&otherwise.hyps));
         merged.truncate_hyps(base_hyps);
         let then_only: Vec<Prop> = then.hyps[base_hyps..].to_vec();
@@ -381,10 +431,16 @@ impl Ctx<'_> {
                         }
                     }
                 }
-                (Content::Pointer { address: a, target }, Content::Pointer { address: b, .. }) if a != b => {
-                    let v = merged.fresh(&name);
-                    merged.assume(condition.clone().implies(Prop::eq(v.clone(), a.clone())));
-                    merged.assume(condition.clone().not().implies(Prop::eq(v.clone(), b.clone())));
+                (Content::Pointer { address: a, target }, Content::Pointer { address: b, target: other }) if a != b || target != other => {
+                    if target != other {
+                        reseated.push((*id, *target, *other));
+                    }
+                    let v = if a == b { a.clone() } else {
+                        let v = merged.fresh(&name);
+                        merged.assume(condition.clone().implies(Prop::eq(v.clone(), a.clone())));
+                        merged.assume(condition.clone().not().implies(Prop::eq(v.clone(), b.clone())));
+                        v
+                    };
                     Some(Content::Pointer { address: v, target: *target })
                 }
                 (Content::Array { values: va, types: ta }, Content::Array { values: vb, types: tb }) if va != vb || ta != tb => {
@@ -403,6 +459,14 @@ impl Ctx<'_> {
             if let (Content::Scalar(v), Some(Lazy::Derived(_))) = (&merged.plane(*id).content, &merged.plane(*id).lazy) {
                 let v = v.clone();
                 merged.plane_mut(*id).lazy = Some(Lazy::Derived(v));
+            }
+            if plane_a.dead != plane_b.dead && !matches!(plane_a.content, Content::Moved) && !matches!(plane_b.content, Content::Moved) {
+                merged.plane_mut(*id).dead = true;
+            }
+            for origin in &plane_b.borrowed_from {
+                if !plane_a.borrowed_from.contains(origin) {
+                    merged.plane_mut(*id).borrowed_from.push(*origin);
+                }
             }
             if plane_a.ty != plane_b.ty || plane_a.type_term != plane_b.type_term {
                 let mut members = plane_a.ty.members();
@@ -423,6 +487,20 @@ impl Ctx<'_> {
             }
         }
         self.state = merged;
+        for (pointer, target, other) in reseated {
+            for plane in then.subtree(target) {
+                self.state.plane_mut(plane).dead = then.plane(plane).dead;
+            }
+            for plane in otherwise.subtree(other) {
+                self.state.planes.insert(plane, otherwise.plane(plane).clone());
+            }
+            let name = self.state.plane(target).name.clone();
+            let fresh = self.merge_planes(&condition, target, other, &name, Some((pointer, Link::Deref)))?;
+            if let Content::Pointer { target: slot, .. } = &mut self.state.plane_mut(pointer).content {
+                *slot = fresh;
+            }
+        }
+        Ok(())
     }
 
     pub fn align_reference(&mut self, operand: &Operand, resolved: &Type, span: Span) -> Result<bool> {
@@ -534,6 +612,8 @@ impl Ctx<'_> {
         plane.declared = pa.declared.clone();
         plane.facts = pa.facts.clone();
         plane.type_term = pa.type_term.clone();
+        plane.dead = pa.dead || pb.dead;
+        plane.borrowed_from = pa.borrowed_from.iter().chain(pb.borrowed_from.iter().filter(|o| !pa.borrowed_from.contains(o))).copied().collect();
         if pa.ty != pb.ty || pa.type_term != pb.type_term {
             let mut members = pa.ty.members();
             for member in pb.ty.members() {
@@ -657,7 +737,16 @@ fn share_expansion(snapshot: &mut State, id: PlaneId, symbol: &TermRef, planes: 
         return;
     }
     for (plane, copy) in planes {
-        snapshot.planes.insert(*plane, copy.clone());
+        let mut copy = copy.clone();
+        if *plane == id {
+            let own = snapshot.plane(id);
+            copy.parent = own.parent.clone();
+            copy.name = own.name.clone();
+            copy.writable = own.writable;
+            copy.dead = own.dead;
+            copy.borrowed_from = own.borrowed_from.clone();
+        }
+        snapshot.planes.insert(*plane, copy);
     }
     for (plane, count) in counts {
         snapshot.share_counts.entry(*plane).or_insert_with(|| count.clone());

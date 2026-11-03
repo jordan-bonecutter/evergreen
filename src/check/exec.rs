@@ -33,6 +33,8 @@ impl Ctx<'_> {
             self.state.assume(prop);
         }
         self.entry = Some(self.state.clone());
+        self.frame_roots = self.written_roots(decl);
+        self.frame = self.frame_of(decl)?;
         if !decl.ensures.is_empty() {
             let result = self.materialize("result", &decl.ret, None);
             let mut post_roots = vec![result];
@@ -156,8 +158,7 @@ impl Ctx<'_> {
                     return Ok(Operand::Place(plane));
                 }
                 let moved = self.copy_plane(plane, "tail", None, None);
-                let _ = span;
-                self.mark_moved(plane);
+                self.mark_moved(plane, span)?;
                 Ok(Operand::Place(moved))
             }
             other => Ok(other),
@@ -308,9 +309,7 @@ impl Ctx<'_> {
                     self.state.rename(child, &name.name);
                     self.bind(&name.name, Local::Plane(child));
                 }
-                self.state.plane_mut(source).content = Content::Moved;
-                let ty = self.state.plane(source).ty.clone();
-                self.state.set_type(source, ty.shape());
+                self.mark_moved(source, span)?;
             }
         }
         Ok(Flow::Next)
@@ -362,6 +361,9 @@ impl Ctx<'_> {
                 let Type::Ref(expected_kind, inner) = ty else {
                     return Err(Diagnostic::new(span, format!("expected `{}`, found a reference", self.program().type_name(ty))));
                 };
+                if self.dead(target) {
+                    return Err(Diagnostic::new(span, format!("`{}` refers to `{}`, whose storage has been moved, dropped, reallocated or freed", name, self.state.plane(target).name)));
+                }
                 if *expected_kind != kind && !(kind == ast::RefKind::Mutable) {
                     return Err(Diagnostic::new(span, "reference mutability mismatch"));
                 }
@@ -431,8 +433,7 @@ impl Ctx<'_> {
                 self.state.plane_mut(parent).content = Content::Array { values, types: store(types, index, shape) };
             }
         }
-        self.mark_moved(plane);
-        Ok(())
+        self.mark_moved(plane, span)
     }
 
     pub fn note_copy(&mut self, plane: PlaneId) {
@@ -458,6 +459,7 @@ impl Ctx<'_> {
         if !self.state.plane(target).writable {
             return Err(Diagnostic::new(span, format!("`{}` is not writable here", self.state.plane(target).name)));
         }
+        self.frame_check(target, span)?;
         let declared = self.state.plane(target).declared.clone();
         let declared_resolved = self.resolve_places(&declared, self.owner_of(target));
         self.align_reference(&value, &declared_resolved, span)?;
@@ -509,14 +511,17 @@ impl Ctx<'_> {
         }
         let content = match (self.state.plane(target).content.clone(), content) {
             (Content::Pointer { target: existing, .. }, Content::Scalar(term)) => Content::Pointer { address: term, target: existing },
-            (Content::Pointer { target: existing, .. }, Content::Pointer { address, target: incoming })
-                if incoming != existing && matches!(self.representative(&declared), Type::Unique(..)) =>
-            {
-                self.overwrite(existing, incoming);
-                Content::Pointer { address, target: existing }
+            (Content::Struct(previous), content) => {
+                for (_, child) in previous {
+                    if self.state.attached(target, child) {
+                        self.kill(child, false);
+                    }
+                }
+                content
             }
             (_, content) => content,
         };
+        self.state.plane_mut(target).dead = false;
         if let Some((parent, Link::Element(index))) = self.state.plane(target).parent.clone() {
             if let Content::Array { values, types } = self.state.plane(parent).content.clone() {
                 let term = match &content {
@@ -524,6 +529,11 @@ impl Ctx<'_> {
                     _ => return Err(Diagnostic::new(span, "array elements must be scalar or pointer values")),
                 };
                 let tag = self.state.tag(&stored_type);
+                for element in self.state.elements_of(parent) {
+                    if element != target {
+                        self.state.plane_mut(element).dead = true;
+                    }
+                }
                 self.state.plane_mut(parent).content = Content::Array { values: store(values, index.clone(), term.clone()), types: store(types, index.clone(), tag) };
                 self.state.plane_mut(target).content = content;
                 self.state.plane_mut(target).ty = stored_type;
@@ -627,7 +637,7 @@ impl Ctx<'_> {
                 let mut else_state = else_state;
                 self.prune(&mut then_state, base_hyps, &planes_of(&then_value));
                 self.prune(&mut else_state, base_hyps, &planes_of(&else_value));
-                self.merge(condition.clone(), then_state, else_state, base_hyps, &pre);
+                self.merge(condition.clone(), then_state, else_state, base_hyps, &pre)?;
                 self.merge_values(condition, then_value, else_value, then_read.expect("then value"), else_read.expect("else value"), span)
             }
         }
@@ -670,14 +680,8 @@ impl Ctx<'_> {
     }
 
     fn while_loop(&mut self, condition: &Expr, body: &ast::Block, span: Span) -> Result<Flow> {
-        let modified = self.modified_planes(body)?;
-        for plane in &modified {
-            self.state.havoc(*plane);
-        }
-        for plane in &modified {
-            let root = self.state.ancestors(*plane).last().copied().unwrap_or(*plane);
-            self.assume_well_formed(root)?;
-        }
+        let writes = self.body_writes(body);
+        self.apply_writes(&writes)?;
         self.reassume_maintained()?;
         self.snapshots.push(self.state.clone());
         let saved_maintained = self.maintained.clone();
@@ -730,59 +734,6 @@ impl Ctx<'_> {
         Ok(())
     }
 
-    fn modified_planes(&mut self, body: &ast::Block) -> Result<Vec<PlaneId>> {
-        let mut targets = Vec::new();
-        collect_modified(body, &mut targets);
-        let mut planes = Vec::new();
-        for target in targets {
-            let saved = self.state.clone();
-            let root = self.modified_root(&target);
-            self.state = saved;
-            if let Some(root) = root.filter(|root| self.state.planes.contains_key(root) && self.state.plane(*root).writable) {
-                if !planes.contains(&root) {
-                    planes.push(root);
-                }
-            }
-        }
-        Ok(planes)
-    }
-
-    fn modified_root(&mut self, target: &Expr) -> Option<PlaneId> {
-        let (place, method) = match &target.kind {
-            ExprKind::MethodCall { receiver, method, .. } => (&**receiver, Some(&method.name)),
-            _ => (target, None),
-        };
-        let mut calls = false;
-        crate::check::panics::walk_expr(place, &mut |e| calls |= matches!(e.kind, ExprKind::Call { .. } | ExprKind::MethodCall { .. }));
-        if calls {
-            return None;
-        }
-        let plane = match self.eval(place).ok()? {
-            Operand::Place(plane) | Operand::Ref(_, plane) => plane,
-            _ => return None,
-        };
-        if let Some(name) = method {
-            if !matches!(self.receiver_kind(plane, name, target.span)?, ast::Receiver::Value | ast::Receiver::Mutable) {
-                return None;
-            }
-        }
-        Some(match self.state.plane(plane).parent.clone() {
-            Some((parent, Link::Element(_))) => parent,
-            _ => plane,
-        })
-    }
-
-    fn receiver_kind(&mut self, plane: PlaneId, name: &str, span: Span) -> Option<ast::Receiver> {
-        let mut current = plane;
-        loop {
-            let ty = self.state.plane(current).ty.clone();
-            if let Some((id, _, _)) = self.lookup_method(&ty, name) {
-                return Some(self.program().fn_decl(id).receiver);
-            }
-            current = self.deref_plane(current, span).ok()?;
-        }
-    }
-
     pub fn update(&mut self, facts: &[Expr], with: &[Expr], body: &ast::Block, span: Span) -> Result<Operand> {
         let keys: Vec<FactKey> = facts.iter().map(|f| self.fact_key(f)).collect::<Result<_>>()?;
         self.snapshots.push(self.state.clone());
@@ -822,62 +773,5 @@ fn planes_of(value: &Operand) -> Vec<PlaneId> {
     match value {
         Operand::Place(plane) | Operand::Ref(_, plane) => vec![*plane],
         _ => Vec::new(),
-    }
-}
-
-fn collect_modified(block: &ast::Block, out: &mut Vec<Expr>) {
-    for stmt in &block.stmts {
-        match &stmt.kind {
-            StmtKind::Assign { target, value } => {
-                out.push(target.clone());
-                collect_modified_expr(value, out);
-            }
-            StmtKind::Let { init, .. } => collect_modified_expr(init, out),
-            StmtKind::While { body, .. } => collect_modified(body, out),
-            StmtKind::Expr { expr, .. } => collect_modified_expr(expr, out),
-            StmtKind::Return(Some(expr)) => collect_modified_expr(expr, out),
-            StmtKind::Return(None) | StmtKind::Break | StmtKind::Continue | StmtKind::Fact(_) | StmtKind::Prop { .. } => {}
-        }
-    }
-    if let Some(tail) = &block.tail {
-        collect_modified_expr(tail, out);
-    }
-}
-
-fn collect_modified_expr(expr: &Expr, out: &mut Vec<Expr>) {
-    match &expr.kind {
-        ExprKind::Unary(ast::UnaryOp::Ref(ast::RefKind::Mutable), inner) => out.push((**inner).clone()),
-        ExprKind::MethodCall { receiver, args, .. } => {
-            out.push(expr.clone());
-            collect_modified_expr(receiver, out);
-            args.iter().for_each(|a| collect_modified_expr(a, out));
-        }
-        ExprKind::Call { callee, args } => {
-            if let ExprKind::Path(path) = &callee.kind {
-                if path.segments.len() == 1 && matches!(path.segments[0].name.name.as_str(), "drop" | "swap_types" | "forget") {
-                    args.iter().for_each(|a| out.push(a.clone()));
-                }
-            }
-            args.iter().for_each(|a| collect_modified_expr(a, out));
-        }
-        ExprKind::Block(block) | ExprKind::Update { body: block, .. } => collect_modified(block, out),
-        ExprKind::If { condition, then, otherwise } => {
-            collect_modified_expr(condition, out);
-            collect_modified(then, out);
-            if let Some(otherwise) = otherwise {
-                collect_modified_expr(otherwise, out);
-            }
-        }
-        ExprKind::Binary(_, a, b) => {
-            collect_modified_expr(a, out);
-            collect_modified_expr(b, out);
-        }
-        ExprKind::Unary(_, inner) | ExprKind::Cast(inner, _) | ExprKind::Field(inner, _) => collect_modified_expr(inner, out),
-        ExprKind::Index(a, b) => {
-            collect_modified_expr(a, out);
-            collect_modified_expr(b, out);
-        }
-        ExprKind::StructLit { fields, .. } => fields.iter().for_each(|(_, e)| collect_modified_expr(e, out)),
-        _ => {}
     }
 }

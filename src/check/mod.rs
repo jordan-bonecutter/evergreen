@@ -4,6 +4,7 @@ mod conform;
 mod eval;
 mod exec;
 mod facts;
+mod frame;
 mod panics;
 mod planes;
 mod prove;
@@ -157,6 +158,8 @@ pub struct Ctx<'a> {
     pub collected: usize,
     pub pruned: usize,
     pub floors: Vec<usize>,
+    pub frame: Option<Vec<frame::Written>>,
+    pub frame_roots: Vec<PlaneId>,
 }
 
 impl<'a> Checker<'a> {
@@ -263,6 +266,8 @@ impl<'a> Checker<'a> {
             collected: 0,
             pruned: 0,
             floors: Vec::new(),
+            frame: None,
+            frame_roots: Vec::new(),
         }
     }
 }
@@ -313,6 +318,7 @@ impl<'a> Ctx<'a> {
         for (name, local) in scope {
             if let Local::Plane(plane) = local {
                 self.release(plane, &name, span)?;
+                self.kill(plane, true);
             }
         }
         Ok(())
@@ -452,8 +458,7 @@ impl<'a> Ctx<'a> {
                 self.prove(&prop, span, &format!("releasing `{name}` leaves invariant `{}` for the remaining holders", self.fact_name(&key)))?;
             }
         }
-        self.mark_moved(plane);
-        Ok(())
+        self.mark_moved(plane, span)
     }
 
     pub fn record_read(&mut self, plane: PlaneId) {
