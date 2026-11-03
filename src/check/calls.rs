@@ -257,6 +257,9 @@ impl Ctx<'_> {
                 self.panic_allowance(&decl.ensures, writable.iter().copied().chain([result]).collect())?
             };
             self.prove_panic_allowed(callee_panics, &decl.name, span)?;
+            for place in decl.ensures.iter().filter_map(crate::check::frame::alias_clause) {
+                self.alias_result(result, place, &ret, span)?;
+            }
             for clause in &decl.ensures {
                 let prop = self.eval_prop(clause)?;
                 self.state.assume(prop);
@@ -520,7 +523,8 @@ impl Ctx<'_> {
         if let Some((parent, Link::Element(index))) = self.state.plane(plane).parent.clone() {
             if let Content::Array { values, types } = self.state.plane(parent).content.clone() {
                 let values = store(values, index.clone(), term);
-                self.state.plane_mut(parent).content = Content::Array { values: values.clone(), types: store(types, index.clone(), type_term.clone()) };
+                let types = if self.state.plane(plane).type_term.as_ref() == Some(&type_term) { types } else { store(types, index.clone(), type_term.clone()) };
+                self.state.plane_mut(parent).content = Content::Array { values: values.clone(), types };
                 match content {
                     Content::Struct(_) => {
                         self.state.plane_mut(plane).ty = ty.clone();
@@ -540,6 +544,7 @@ impl Ctx<'_> {
             }
         }
         self.state.plane_mut(plane).content = content;
+        self.state.plane_mut(plane).lazy = None;
         self.state.plane_mut(plane).dead = false;
         self.state.plane_mut(plane).ty = ty.clone();
         self.state.plane_mut(plane).type_term = Some(type_term);

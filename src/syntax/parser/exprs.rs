@@ -196,12 +196,14 @@ impl Parser {
                 }
             } else if self.eat(&Token::LBracket) {
                 let index = self.with_struct_literals(true, |parser| parser.expr())?;
-                let high = if self.eat(&Token::DotDot) { Some(self.with_struct_literals(true, |parser| parser.expr())?) } else { None };
+                let sliced = self.eat(&Token::DotDot);
+                let high = if sliced && !self.at(&Token::RBracket) { Some(Box::new(self.with_struct_literals(true, |parser| parser.expr())?)) } else { None };
                 self.expect(&Token::RBracket, "`]`")?;
                 let span = expr.span.to(self.previous_span());
-                expr = match high {
-                    Some(high) => Expr { span, kind: ExprKind::Slice { base: Box::new(expr), low: Box::new(index), high: Box::new(high) } },
-                    None => Expr { span, kind: ExprKind::Index(Box::new(expr), Box::new(index)) },
+                expr = if sliced {
+                    Expr { span, kind: ExprKind::Slice { base: Box::new(expr), low: Box::new(index), high } }
+                } else {
+                    Expr { span, kind: ExprKind::Index(Box::new(expr), Box::new(index)) }
                 };
             } else if self.eat(&Token::LParen) {
                 let args = self.with_struct_literals(true, |parser| parser.comma_separated(&Token::RParen, |parser| parser.expr()))?;

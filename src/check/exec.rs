@@ -110,6 +110,9 @@ impl Ctx<'_> {
         self.result = Some(result);
         self.old = self.entry.clone();
         let ensures = self.ensures.clone();
+        for place in ensures.iter().filter_map(crate::check::frame::alias_clause) {
+            self.check_alias(result, place, place.span)?;
+        }
         for clause in &ensures {
             let prop = self.eval_prop(clause)?;
             self.prove(&prop, clause.span, "postcondition")?;
@@ -524,24 +527,24 @@ impl Ctx<'_> {
         self.state.plane_mut(target).dead = false;
         if let Some((parent, Link::Element(index))) = self.state.plane(target).parent.clone() {
             if let Content::Array { values, types } = self.state.plane(parent).content.clone() {
-                let term = match &content {
-                    Content::Scalar(term) | Content::Pointer { address: term, .. } => term.clone(),
-                    _ => return Err(Diagnostic::new(span, "array elements must be scalar or pointer values")),
-                };
+                self.state.plane_mut(target).content = content.clone();
+                self.state.plane_mut(target).lazy = None;
+                let term = self.state.value(target);
                 let tag = self.state.tag(&stored_type);
+                let types = if self.state.plane(target).type_term.as_ref() == Some(&tag) { types } else { store(types, index.clone(), tag) };
                 for element in self.state.elements_of(parent) {
                     if element != target {
                         self.state.plane_mut(element).dead = true;
                     }
                 }
-                self.state.plane_mut(parent).content = Content::Array { values: store(values, index.clone(), term.clone()), types: store(types, index.clone(), tag) };
-                self.state.plane_mut(target).content = content;
+                self.state.plane_mut(parent).content = Content::Array { values: store(values, index.clone(), term.clone()), types };
                 self.state.plane_mut(target).ty = stored_type;
                 self.state.plane_mut(target).type_term = None;
                 return self.after_write(parent, span);
             }
         }
         self.state.plane_mut(target).content = content;
+        self.state.plane_mut(target).lazy = None;
         self.state.set_type(target, stored_type);
         self.after_write(target, span)
     }

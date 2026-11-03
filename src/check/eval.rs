@@ -137,6 +137,13 @@ impl Ctx<'_> {
                 }
             }
             ExprKind::Old(inner) => {
+                if self.pre_state {
+                    let span = expr.span;
+                    return self.eval(inner).and_then(|operand| match operand {
+                        Operand::Place(plane) => self.read(Operand::Place(plane), span).map(|(term, ty)| Operand::Value(term, ty)),
+                        other => Ok(other),
+                    });
+                }
                 if self.old.is_none() {
                     return Err(Diagnostic::new(expr.span, "`old` is only meaningful in postconditions and update blocks"));
                 }
@@ -616,6 +623,7 @@ impl Ctx<'_> {
                 let (a, b) = self.short_circuit(a, b, |a| a.not())?;
                 Ok(Prop::or([a, b]))
             }
+            ExprKind::Binary(BinaryOp::Eq, ..) if crate::check::frame::alias_clause(expr).is_some() => Ok(Prop::True),
             ExprKind::Binary(BinaryOp::Implies, a, b) => Ok(self.eval_prop(a)?.implies(self.eval_prop(b)?)),
             ExprKind::Binary(BinaryOp::Iff, a, b) => Ok(self.eval_prop(a)?.iff(self.eval_prop(b)?)),
             ExprKind::Binary(op @ (BinaryOp::Eq | BinaryOp::Ne), a, b) => {
@@ -983,6 +991,7 @@ impl Ctx<'_> {
             }
             UnaryOp::Ref(kind) => {
                 if let ExprKind::Slice { base, low, high } = &operand.kind {
+                    let Some(high) = high else { return Err(Diagnostic::new(span, "a borrowed slice needs an upper bound")) };
                     return self.slice(base, low, high, kind, span);
                 }
                 if let ExprKind::Cast(inner, target) = &operand.kind {

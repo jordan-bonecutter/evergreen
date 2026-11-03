@@ -203,9 +203,8 @@ impl<A=Global, T> Vec<A, T> {
         }
     }
 
-    method& push(t: T) 
-        ensures self.data[old(self.len)] = t &&
-        self.len = old(self.len) + 1
+    method& push(t: T)
+        ensures self.data[old(self.len)] == t && self.len == old(self.len) + 1
     {
         if self.len == self.cap {
             self.resize()
@@ -216,10 +215,8 @@ impl<A=Global, T> Vec<A, T> {
 
     method& resize()
         where self.len == self.cap
-        ensures forall(i: integer) where i < old(self.len) {
-            self.data[i] = old(self.data)[i]
-        } &&
-        self.len < self.cap
+        modifies self.alloc, plane(self.data), self.cap, self.data[old(self.len)..]
+        ensures self.len < self.cap
     {
         if self.cap == 0 {
             self.data = self.alloc.make_array::<ideal T>(
@@ -516,6 +513,12 @@ on something the body also writes counts as the whole array. A method that
 returns `&mut` is taken to write everything it could reach, since the caller
 may write through the result.
 
+A method that returns a reference can say which plane it refers to:
+`ensures plane(result) == plane(self.data[idx])` makes the result an alias of
+that element, so a write through it is a write to the element and nothing
+else, and the method itself writes nothing. Without such a clause a
+`&mut`-returning method is taken to write everything it could reach.
+
 Borrows are checked on the same planes. Storage dies when a value is moved
 or dropped, when a local goes out of scope, and when a callee may free or
 reallocate it, which is what `modifies *data` says for a unique pointer:
@@ -526,12 +529,22 @@ returning a reference into dead storage is an error; this is why a
 `&self.data[i]` cannot survive a `push` and why a function cannot hand back
 a reference to its own local.
 
-`modifies` declares the write set instead, as places or array ranges:
-`modifies self.len, self.data[old(self.len)]` or
-`modifies *n, data[old(*n)..count]`. The body is checked against it, so
-every write must prove it lands inside a declared place. `extern` and
-abstract trait methods have no body and are taken at their word, and an
-implementation's writes must fit its trait method's `modifies`.
+`modifies` declares the write set instead, as places, array elements or
+ranges: `modifies self.len, self.data[old(self.len)]` or
+`modifies *n, data[old(*n)..count]`, where `a[low..]` runs to the end.
+`plane(p)` for a unique pointer `p` is a transmutation: the pointee moves
+to a new plane, so references into the old one die, but its contents carry
+over unchanged. A reallocation is therefore `modifies plane(*data), *n,
+data[old(*n)..count]`: new plane, new length, and only the tail is new
+storage. The body is checked against the clause, so every write must prove
+it lands inside a declared place; replacing the pointer itself is allowed
+under `plane(p)` only where it provably holds `Null`. A call inside the body
+contributes the callee's own `modifies`, instantiated with the arguments, so
+`Vec::push` is known to write `plane(self.data)`, `self.cap`, `self.len` and
+`self.data[old(self.len)..]` without saying so, and callers keep every
+element below the old length by frame alone. `extern` and abstract trait
+methods have no body and are taken at their word, and an implementation's
+writes must fit its trait method's `modifies`.
 
 A trait method's `where` and `ensures` are the contract callers see through
 a bound such as `K: Hash`, so every `impl Trait for Type` is checked against

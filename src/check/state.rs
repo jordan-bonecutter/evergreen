@@ -60,6 +60,7 @@ pub struct Plane {
     pub facts: Vec<AttachedFact>,
     pub dead: bool,
     pub borrowed_from: Vec<PlaneId>,
+    pub aliased: bool,
 }
 
 #[derive(Default)]
@@ -205,7 +206,7 @@ impl State {
             PlaneId(symbols.next_plane)
         };
         let writable = parent.as_ref().is_none_or(|(p, _)| self.plane(*p).writable);
-        self.planes.insert(id, Plane { declared: ty.clone(), ty, type_term: None, content, parent, name: name.to_owned(), writable, lazy: None, resolution: None, origin: None, facts: Vec::new(), dead: false, borrowed_from: Vec::new() });
+        self.planes.insert(id, Plane { declared: ty.clone(), ty, type_term: None, content, parent, name: name.to_owned(), writable, lazy: None, resolution: None, origin: None, facts: Vec::new(), dead: false, borrowed_from: Vec::new(), aliased: false });
         id
     }
 

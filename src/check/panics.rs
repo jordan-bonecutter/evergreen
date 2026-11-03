@@ -156,7 +156,7 @@ pub fn walk_expr(expr: &Expr, f: &mut impl FnMut(&Expr)) {
         ExprKind::Slice { base, low, high } => {
             walk_expr(base, f);
             walk_expr(low, f);
-            walk_expr(high, f);
+            high.iter().for_each(|h| walk_expr(h, f));
         }
         ExprKind::Call { callee, args } => {
             walk_expr(callee, f);

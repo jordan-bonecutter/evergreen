@@ -46,6 +46,9 @@ impl Ctx<'_> {
                 if let Some(owner) = resolution {
                     self.resolve_subtree(id, owner);
                 }
+                if self.state.plane(id).aliased {
+                    self.assume_well_formed(id)?;
+                }
             }
         }
         let planes: Vec<(PlaneId, Plane)> = self.state.subtree(id).into_iter().map(|p| (p, self.state.plane(p).clone())).collect();
@@ -193,6 +196,7 @@ impl Ctx<'_> {
         self.state.plane_mut(id).lazy = src.lazy.clone();
         self.state.plane_mut(id).dead = src.dead;
         self.state.plane_mut(id).borrowed_from = src.borrowed_from.clone();
+        self.state.plane_mut(id).aliased = src.aliased;
         if let Content::Struct(fields) = &src.content {
             let children: Vec<(String, PlaneId)> =
                 fields.iter().map(|(field, child)| (field.clone(), self.copy_plane(*child, &format!("{name}.{field}"), Some((id, Link::Field(field.clone()))), state_of_source))).collect();
@@ -231,16 +235,21 @@ impl Ctx<'_> {
         Ok(())
     }
 
-    pub fn reseat(&mut self, pointer: PlaneId) -> Option<(PlaneId, PlaneId)> {
+    pub fn reseat(&mut self, pointer: PlaneId, carry: bool) -> Option<(PlaneId, PlaneId)> {
         let unique = self.state.plane(pointer).ty.members().iter().any(|m| matches!(m, Type::Unique(..)));
         let Content::Pointer { target, .. } = self.state.plane(pointer).content.clone() else { return None };
         if !unique {
             return None;
         }
-        self.kill(target, true);
         let name = self.state.plane(pointer).name.clone();
         let ty = self.state.plane(pointer).ty.clone();
-        self.populate(pointer, &name, &ty);
+        if carry {
+            let fresh = self.copy_plane(target, &format!("*{name}"), Some((pointer, Link::Deref)), None);
+            self.state.plane_mut(pointer).content = Content::Pointer { address: self.state.fresh(&name), target: fresh };
+        } else {
+            self.populate(pointer, &name, &ty);
+        }
+        self.kill(target, true);
         self.state.target(pointer).map(|fresh| (target, fresh))
     }
 
@@ -360,6 +369,7 @@ impl Ctx<'_> {
 
     fn derive_children(&mut self, id: PlaneId, term: TermRef, ty: &Type) {
         let name = self.state.plane(id).name.clone();
+        let aliased = self.state.plane(id).aliased;
         let representative = self.representative(ty);
         let content = match &representative {
             Type::Named(..) if self.types().struct_fields(&representative).is_some() => {
@@ -369,6 +379,7 @@ impl Ctx<'_> {
                     .enumerate()
                     .map(|(k, (field, field_type, _))| {
                         let child = self.state.add_plane(&format!("{name}.{field}"), field_type.clone(), Content::Moved, Some((id, Link::Field(field.clone()))));
+                        self.state.plane_mut(child).aliased = aliased;
                         self.derive(child, crate::logic::term::project(&term, k), field_type);
                         self.attach_field_facts(child, &representative, field);
                         (field.clone(), child)
@@ -384,6 +395,7 @@ impl Ctx<'_> {
                     let payload = payload.clone().unwrap_or(Type::Unit);
                     let union = Type::Union(vec![payload.clone(), payload.clone().shape()]);
                     let child = self.state.add_plane(&format!("{name}.{variant}"), union, Content::Moved, Some((id, Link::Field(variant.clone()))));
+                    self.state.plane_mut(child).aliased = aliased;
                     self.derive(child, crate::logic::term::project(&term, k + 1), &payload);
                     self.state.plane_mut(child).type_term = None;
                     children.push((variant.clone(), child));
@@ -601,7 +613,10 @@ impl Ctx<'_> {
                     .collect::<Result<_>>()?,
             ),
             (Content::Scalar(x), Content::Scalar(y)) => Content::Scalar(self.choose(condition, x, y, name)),
-            (Content::Pointer { address: x, target }, Content::Pointer { address: y, .. }) => Content::Pointer { address: self.choose(condition, x, y, name), target: *target },
+            (Content::Pointer { address: x, target }, Content::Pointer { address: y, target: other }) => {
+                let target = if target == other { *target } else { self.merge_planes(condition, *target, *other, &format!("*{name}"), Some((id, Link::Deref)))? };
+                Content::Pointer { address: self.choose(condition, x, y, name), target }
+            }
             (Content::Array { values: va, types: ta }, Content::Array { values: vb, types: tb }) => {
                 Content::Array { values: self.choose(condition, va, vb, name), types: self.choose(condition, ta, tb, &format!("typeof({name}[])")) }
             }
