@@ -403,10 +403,14 @@ impl<'g, 'a> Lowering<'g, 'a> {
                     };
                     self.scopes.last_mut().unwrap().push(Local { name: name.name.clone(), ty: field_ty, storage: field_storage, moved: false });
                 }
-                if let ExprKind::Path(path) = &init.kind {
+                let mut source = init;
+                while let ExprKind::Cast(inner, _) = &source.kind {
+                    source = inner;
+                }
+                if let ExprKind::Path(path) = &source.kind {
                     self.mark_moved(&path.segments[0].name.name);
                 }
-                if matches!(init.kind, ExprKind::SelfValue) {
+                if matches!(source.kind, ExprKind::SelfValue) {
                     self.mark_moved("self");
                 }
             }
@@ -898,6 +902,9 @@ impl<'g, 'a> Lowering<'g, 'a> {
         let left_type = self.type_of(left)?;
         let right_type = self.type_of(right)?;
         let operand_type = if matches!(left_type, Type::Integer) { right_type } else { left_type };
+        if matches!(op, BinaryOp::Eq | BinaryOp::Ne) && self.scalar_width(&operand_type).is_none() && self.layout(&operand_type).size > 0 {
+            return self.emit_equality(op == BinaryOp::Ne, left, right, &operand_type);
+        }
         let signed = self.is_signed(&operand_type);
         self.emit_scalar(left)?;
         self.emit(Inst::Push);
@@ -923,6 +930,109 @@ impl<'g, 'a> Lowering<'g, 'a> {
             BinaryOp::And | BinaryOp::Or | BinaryOp::Implies | BinaryOp::Iff => unreachable!(),
         };
         self.emit(inst);
+        Ok(())
+    }
+
+    fn emit_equality(&mut self, negated: bool, left: &Expr, right: &Expr, ty: &Type) -> Result<()> {
+        let size = self.layout(ty).size;
+        let first = self.alloc(Layout::new(size, 8));
+        let second = self.alloc(Layout::new(size, 8));
+        self.emit_into(left, first, ty)?;
+        self.emit_into(right, second, ty)?;
+        self.emit_frame_equal(ty, first, second)?;
+        if negated {
+            self.emit(Inst::Push);
+            self.emit(Inst::Const(0));
+            self.emit(Inst::Pop);
+            self.emit(Inst::Compare(Cond::Eq));
+        }
+        Ok(())
+    }
+
+    fn emit_frame_equal(&mut self, ty: &Type, first: i32, second: i32) -> Result<()> {
+        if let Some((width, signed)) = self.scalar_width(ty) {
+            self.emit(Inst::LoadFrame { offset: first, width, signed });
+            self.emit(Inst::Push);
+            self.emit(Inst::LoadFrame { offset: second, width, signed });
+            self.emit(Inst::Pop);
+            self.emit(Inst::Compare(Cond::Eq));
+            return Ok(());
+        }
+        match ty {
+            Type::Union(members) => {
+                let member = members.iter().find(|m| !m.is_shape()).unwrap_or(&members[0]).clone();
+                return self.emit_frame_equal(&member, first, second);
+            }
+            Type::Shape(inner) => return self.emit_frame_equal(inner, first, second),
+            Type::Named(..) => {
+                if let Some(inner) = self.generator.types.underlying(ty) {
+                    return self.emit_frame_equal(&inner, first, second);
+                }
+                if let Some(fields) = self.generator.types.struct_fields(ty) {
+                    let compared: Vec<(u32, Type)> = fields
+                        .iter()
+                        .filter_map(|(name, _, _)| layout::field_offset(&self.generator.types, ty, name))
+                        .filter(|(_, field_ty)| self.layout(field_ty).size > 0)
+                        .collect();
+                    return self.emit_fields_equal(&compared, first, second);
+                }
+                if let Some(variants) = self.generator.types.variants(ty) {
+                    self.emit(Inst::LoadFrame { offset: first, width: Width::B8, signed: false });
+                    self.emit(Inst::Push);
+                    self.emit(Inst::LoadFrame { offset: second, width: Width::B8, signed: false });
+                    self.emit(Inst::Pop);
+                    self.emit(Inst::Compare(Cond::Eq));
+                    let payloads: Vec<(usize, Type)> = variants.into_iter().enumerate().filter_map(|(k, (_, payload))| payload.map(|p| (k, p))).filter(|(_, p)| self.layout(p).size > 0).collect();
+                    if payloads.is_empty() {
+                        return Ok(());
+                    }
+                    self.open();
+                    self.emit_payloads_equal(&payloads, first, second)?;
+                    let then = self.close();
+                    self.emit(Inst::If { then, otherwise: Vec::new() });
+                    return Ok(());
+                }
+            }
+            _ => {}
+        }
+        self.emit(Inst::Const(1));
+        Ok(())
+    }
+
+    fn emit_fields_equal(&mut self, fields: &[(u32, Type)], first: i32, second: i32) -> Result<()> {
+        let Some(((offset, field_ty), rest)) = fields.split_first() else {
+            self.emit(Inst::Const(1));
+            return Ok(());
+        };
+        self.emit_frame_equal(field_ty, first + *offset as i32, second + *offset as i32)?;
+        if rest.is_empty() {
+            return Ok(());
+        }
+        self.open();
+        self.emit_fields_equal(rest, first, second)?;
+        let then = self.close();
+        self.emit(Inst::If { then, otherwise: Vec::new() });
+        Ok(())
+    }
+
+    fn emit_payloads_equal(&mut self, payloads: &[(usize, Type)], first: i32, second: i32) -> Result<()> {
+        let Some(((index, payload), rest)) = payloads.split_first() else {
+            self.emit(Inst::Const(1));
+            return Ok(());
+        };
+        self.emit(Inst::LoadFrame { offset: first, width: Width::B8, signed: false });
+        self.emit(Inst::Push);
+        self.emit(Inst::Const(*index as i64));
+        self.emit(Inst::Pop);
+        self.emit(Inst::Compare(Cond::Eq));
+        let offset = layout::payload_offset() as i32;
+        self.open();
+        self.emit_frame_equal(payload, first + offset, second + offset)?;
+        let then = self.close();
+        self.open();
+        self.emit_payloads_equal(rest, first, second)?;
+        let otherwise = self.close();
+        self.emit(Inst::If { then, otherwise });
         Ok(())
     }
 

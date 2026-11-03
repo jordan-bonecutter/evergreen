@@ -139,6 +139,11 @@ impl Ctx<'_> {
         self.expected = None;
         let value = self.detach(value, block.span)?;
         self.pop_scope(block.span)?;
+        let keep: Vec<PlaneId> = match &value {
+            Operand::Place(plane) | Operand::Ref(_, plane) => vec![*plane],
+            _ => Vec::new(),
+        };
+        self.collect(&keep);
         let flow = if matches!(value, Operand::Never) { Flow::Diverged } else { Flow::Next };
         Ok((value, flow))
     }
@@ -170,6 +175,15 @@ impl Ctx<'_> {
     }
 
     pub fn stmt(&mut self, stmt: &Stmt) -> Result<Flow> {
+        let started = std::time::Instant::now();
+        let flow = self.stmt_inner(stmt);
+        if crate::check::tracing() && started.elapsed().as_millis() >= 100 {
+            eprintln!("      [{:8.3}s] statement at byte {} took {:?} ({} planes, {} hyps)", crate::check::elapsed(), stmt.span.start, started.elapsed(), self.state.planes.len(), self.state.hyps.len());
+        }
+        flow
+    }
+
+    fn stmt_inner(&mut self, stmt: &Stmt) -> Result<Flow> {
         match &stmt.kind {
             StmtKind::Let { ideal, pattern, ty, init } => self.let_stmt(*ideal, pattern, ty.as_ref(), init, stmt.span),
             StmtKind::Fact(fact) => self.fact_stmt(fact, stmt.span),
@@ -279,6 +293,7 @@ impl Ctx<'_> {
             Pattern::Destructure(names) => {
                 let Operand::Place(source) = value else { return Err(Diagnostic::new(span, "only places can be destructured")) };
                 let source = self.auto_deref(source, span)?;
+                self.expand(source)?;
                 let Content::Struct(fields) = self.state.plane(source).content.clone() else {
                     return Err(Diagnostic::new(span, format!("`{}` is not a struct", self.state.plane(source).name)));
                 };
@@ -443,16 +458,15 @@ impl Ctx<'_> {
         let declared = self.state.plane(target).declared.clone();
         let declared_resolved = self.resolve_places(&declared, self.owner_of(target));
         self.align_reference(&value, &declared_resolved, span)?;
+        if let Operand::Place(source) = &value {
+            self.expand(*source)?;
+        }
+        self.expand(target)?;
         let (value_type, content) = match &value {
             Operand::Place(source) => {
                 let source = *source;
                 let ty = self.state.plane(source).ty.clone();
                 let content = self.state.plane(source).content.clone();
-                if self.is_copiable(&ty) {
-                    self.note_copy(source);
-                } else {
-                    self.consume(source, span)?;
-                }
                 (ty, content)
             }
             Operand::Value(term, ty) => (ty.clone(), Content::Scalar(term.clone())),
@@ -483,6 +497,13 @@ impl Ctx<'_> {
             }
             other => other,
         };
+        if let Operand::Place(source) = &value {
+            if self.is_copiable(&stored_type) {
+                self.note_copy(*source);
+            } else {
+                self.consume(*source, span)?;
+            }
+        }
         let content = match (self.state.plane(target).content.clone(), content) {
             (Content::Pointer { target: existing, .. }, Content::Scalar(term)) => Content::Pointer { address: term, target: existing },
             (Content::Pointer { target: existing, .. }, Content::Pointer { address, target: incoming })
@@ -559,10 +580,12 @@ impl Ctx<'_> {
         let condition = self.eval_condition(condition)?;
         self.expected = expected.clone();
         let base_hyps = self.state.hyps.len();
-        let before = self.state.clone();
+        self.snapshots.push(self.state.clone());
         let saved_maintained = self.maintained.clone();
         self.state.assume(condition.clone());
-        let (then_value, then_flow) = self.block_with_flow(then)?;
+        let outcome = self.block_with_flow(then);
+        let before = self.snapshots.pop().expect("branch snapshot");
+        let (then_value, then_flow) = outcome?;
         let then_read = if then_flow == Flow::Next { Some(self.read(then_value.clone(), span)?) } else { None };
         let then_state = std::mem::replace(&mut self.state, before);
         self.maintained = saved_maintained.clone();
@@ -590,6 +613,10 @@ impl Ctx<'_> {
             }
             (Flow::Next, Flow::Diverged) => Ok(then_value),
             (Flow::Next, Flow::Next) => {
+                self.align_lazy(&else_state)?;
+                let then_state = std::mem::replace(&mut self.state, else_state);
+                self.align_lazy(&then_state)?;
+                let else_state = std::mem::replace(&mut self.state, then_state);
                 let then_state = self.state.clone();
                 self.merge(condition.clone(), then_state, else_state, base_hyps);
                 self.merge_values(condition, then_value, else_value, then_read.expect("then value"), else_read.expect("else value"), span)
@@ -607,7 +634,7 @@ impl Ctx<'_> {
                 if !self.types().same(&ty_a, &ty_b) {
                     return Err(Diagnostic::new(span, format!("branches have different types `{}` and `{}`", self.program().type_name(&ty_a), self.program().type_name(&ty_b))));
                 }
-                Ok(Operand::Place(self.merge_planes(&condition, *a, *b, "branch", None)))
+                Ok(Operand::Place(self.merge_planes(&condition, *a, *b, "branch", None)?))
             }
             _ => {
                 let (ta, ty_a) = then_read;
@@ -634,12 +661,14 @@ impl Ctx<'_> {
             self.assume_well_formed(root)?;
         }
         self.reassume_maintained()?;
-        let before = self.state.clone();
+        self.snapshots.push(self.state.clone());
         let saved_maintained = self.maintained.clone();
         let cond = self.eval_condition(condition)?;
         self.state.assume(cond.clone());
         self.loops.push(LoopContext { scope_depth: self.scopes.len(), broke: false });
-        let (_, flow) = self.block_with_flow(body)?;
+        let outcome = self.block_with_flow(body);
+        let before = self.snapshots.pop().expect("loop snapshot");
+        let (_, flow) = outcome?;
         let broke = self.loops.pop().expect("loop").broke;
         if flow == Flow::Next {
             self.check_maintained_all(span)?;
@@ -708,10 +737,12 @@ impl Ctx<'_> {
 
     pub fn update(&mut self, facts: &[Expr], with: &[Expr], body: &ast::Block, span: Span) -> Result<Operand> {
         let keys: Vec<FactKey> = facts.iter().map(|f| self.fact_key(f)).collect::<Result<_>>()?;
-        let snapshot = self.state.clone();
+        self.snapshots.push(self.state.clone());
         let saved_lifted = self.lifted.clone();
         self.lifted.extend(keys.iter().cloned());
-        let (value, flow) = self.block_with_flow(body)?;
+        let outcome = self.block_with_flow(body);
+        let snapshot = self.snapshots.pop().expect("update snapshot");
+        let (value, flow) = outcome?;
         self.lifted = saved_lifted;
         if flow == Flow::Diverged {
             return Ok(Operand::Never);

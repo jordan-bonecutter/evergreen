@@ -3,13 +3,15 @@ use std::fmt::Write;
 use crate::check::state::{State, Symbols};
 use crate::diagnostics::Diagnostic;
 use crate::logic::term::{Func, Prop, Term, TermRef};
-use crate::logic::{Outcome, prove_counted};
+use crate::logic::{Outcome, prove_counted, prove_within};
 use crate::model::decls::Program;
 use crate::source::Span;
 
-pub fn entailed(state: &State, goal: &Prop) -> Result<(), Outcome> {
-    entailed_counted(state, goal).0
+pub fn query(state: &State, goal: &Prop) -> bool {
+    matches!(prove_within(&state.hyps, goal, QUERY_BUDGET).0, Outcome::Proved)
 }
+
+const QUERY_BUDGET: usize = 400;
 
 pub fn entailed_counted(state: &State, goal: &Prop) -> (Result<(), Outcome>, usize) {
     let (outcome, checks) = prove_counted(&state.hyps, goal);

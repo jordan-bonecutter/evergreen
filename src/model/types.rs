@@ -206,6 +206,29 @@ impl Type {
         }
     }
 
+    pub fn plane_roots(&self) -> Vec<u32> {
+        let out = std::cell::RefCell::new(Vec::new());
+        let note = |place: &Place| {
+            if let PlaceRoot::Plane(id) = place.root {
+                out.borrow_mut().push(id);
+            }
+        };
+        self.map(&|inner| {
+            match inner {
+                Type::Unique(_, place) | Type::Shared(_, place) => note(place),
+                Type::ArrayHead { length, .. } => note(length),
+                Type::Named(_, args) => args.iter().for_each(|arg| {
+                    if let GenericArg::Ideal(place) = arg {
+                        note(place);
+                    }
+                }),
+                _ => {}
+            }
+            None
+        });
+        out.into_inner()
+    }
+
     pub fn erase_places(&self) -> Type {
         let erased = Place { root: PlaceRoot::Result, projections: Vec::new() };
         self.map(&|inner| match inner {

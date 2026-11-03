@@ -64,14 +64,20 @@ pub fn check_program(program: &Program) -> Report {
         }
     }
     for k in 0..program.impls.len() {
+        let started = std::time::Instant::now();
         if let Err(diagnostic) = checker.check_impl(ImplId(k as u32)) {
             diagnostics.push(diagnostic);
+        }
+        if tracing() && started.elapsed().as_millis() >= 10 {
+            eprintln!("  took {:?} for impl {}", started.elapsed(), program.type_name(&program.impl_decl(ImplId(k as u32)).target));
         }
     }
     let mut seen = std::collections::HashSet::new();
     diagnostics.retain(|d| seen.insert((d.span, d.message.clone())));
     Report { diagnostics, obligations: checker.obligations.get() }
 }
+
+const COLLECTION_GRAIN: usize = 2000;
 
 pub fn tracing() -> bool {
     std::env::var_os("EVG_TRACE").is_some()
@@ -123,6 +129,7 @@ pub struct Ctx<'a> {
     pub result: Option<PlaneId>,
     pub old: Option<State>,
     pub in_old: bool,
+    pub swapped: bool,
     pub in_proposition: bool,
     pub executing: bool,
     pub lifted: Vec<FactKey>,
@@ -139,11 +146,14 @@ pub struct Ctx<'a> {
     pub touched_post: bool,
     pub expected: Option<Type>,
     pub entry: Option<State>,
+    pub snapshots: Vec<State>,
     pub expanding: Vec<PropId>,
     pub nested: Vec<Vec<eval::Operand>>,
     pub recursed: bool,
     pub measure: Option<TermRef>,
     pub binders: usize,
+    pub shallow: bool,
+    pub collected: usize,
 }
 
 impl<'a> Checker<'a> {
@@ -223,6 +233,7 @@ impl<'a> Checker<'a> {
             result: None,
             old: None,
             in_old: false,
+            swapped: false,
             in_proposition: false,
             executing: false,
             lifted: Vec::new(),
@@ -239,11 +250,14 @@ impl<'a> Checker<'a> {
             touched_post: false,
             expected: None,
             entry: None,
+            snapshots: Vec::new(),
             expanding: Vec::new(),
             nested: Vec::new(),
             recursed: false,
             measure: None,
             binders: 0,
+            shallow: false,
+            collected: 0,
         }
     }
 }
@@ -272,7 +286,7 @@ impl<'a> Ctx<'a> {
     }
 
     pub fn view(&self) -> &State {
-        if self.in_old { self.old.as_ref().expect("old snapshot") } else { &self.state }
+        &self.state
     }
 
     pub fn lookup(&self, name: &str) -> Option<Local> {
@@ -299,6 +313,63 @@ impl<'a> Ctx<'a> {
         Ok(())
     }
 
+    pub fn collect(&mut self, keep: &[PlaneId]) {
+        if self.state.planes.len() < 2 * self.collected + COLLECTION_GRAIN {
+            return;
+        }
+        let mut stack: Vec<PlaneId> = keep.to_vec();
+        let locals = |scopes: &Vec<Vec<(String, Local)>>| scopes.iter().flatten().filter_map(|(_, local)| match local {
+            Local::Plane(plane) => Some(*plane),
+            _ => None,
+        }).collect::<Vec<_>>();
+        stack.extend(locals(&self.scopes));
+        stack.extend(self.self_plane);
+        stack.extend(self.result);
+        stack.extend(self.post_roots.iter().copied());
+        for maintained in &self.maintained {
+            stack.extend(maintained.reads.iter().copied());
+            stack.extend(locals(&maintained.scopes));
+        }
+        for key in &self.lifted {
+            if let FactKey::Type { plane, .. } | FactKey::Attached { plane, .. } = key {
+                stack.push(*plane);
+            }
+        }
+        let mut live = std::collections::HashSet::new();
+        while let Some(plane) = stack.pop() {
+            if !self.state.planes.contains_key(&plane) || !live.insert(plane) {
+                continue;
+            }
+            let current = self.state.plane(plane);
+            match &current.content {
+                state::Content::Struct(fields) => stack.extend(fields.iter().map(|(_, child)| *child)),
+                state::Content::Pointer { target, .. } => stack.push(*target),
+                _ => {}
+            }
+            if let Some((parent, _)) = &current.parent {
+                stack.push(*parent);
+            }
+            let mut types = vec![&current.ty, &current.declared];
+            for attached in &current.facts {
+                types.push(&attached.self_type);
+                types.extend(attached.bindings.iter().filter_map(|(_, arg)| match arg {
+                    GenericArg::Type(ty) => Some(ty),
+                    GenericArg::Ideal(_) => None,
+                }));
+            }
+            for ty in types {
+                stack.extend(ty.plane_roots().into_iter().map(PlaneId));
+            }
+        }
+        let before = self.state.planes.len();
+        self.state.planes.retain(|id, _| live.contains(id));
+        self.state.share_counts.retain(|id, _| live.contains(id));
+        self.collected = self.state.planes.len();
+        if tracing() {
+            eprintln!("      [{:8.3}s] collected {} of {} planes ({} hyps)", elapsed(), before - self.collected, before, self.state.hyps.len());
+        }
+    }
+
     pub fn release(&mut self, plane: PlaneId, name: &str, span: Span) -> Result<()> {
         if matches!(self.state.plane(plane).content, state::Content::Moved) {
             return Ok(());
@@ -319,6 +390,7 @@ impl<'a> Ctx<'a> {
         if self.types().droppable(&ty) {
             return Ok(());
         }
+        self.expand(plane)?;
         if let (state::Content::Struct(children), false) = (self.state.plane(plane).content.clone(), self.types().has_drop_impl(&ty)) {
             for (field, child) in children {
                 self.release(child, &format!("{name}.{field}"), span)?;

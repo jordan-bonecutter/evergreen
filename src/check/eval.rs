@@ -103,7 +103,7 @@ impl Ctx<'_> {
                 if let Some(variant) = self.variant_name(&inner, ty) {
                     let Operand::Place(plane) = inner else { unreachable!() };
                     let payload = self.variant_payload(plane, &variant, expr.span)?;
-                    if !self.in_old && !self.in_proposition {
+                    if !self.in_old && !self.specifying() {
                         let subject = self.state.plane(plane).ty.clone();
                         if let Some(Some(payload_type)) = self.types().variants(&subject).and_then(|variants| variants.into_iter().find(|(v, _)| *v == variant).map(|(_, p)| p)) {
                             self.state.plane_mut(payload).declared = payload_type.clone();
@@ -140,13 +140,13 @@ impl Ctx<'_> {
                 if self.old.is_none() {
                     return Err(Diagnostic::new(expr.span, "`old` is only meaningful in postconditions and update blocks"));
                 }
-                let previous = std::mem::replace(&mut self.in_old, true);
-                let result = self.eval(inner).and_then(|operand| match operand {
-                    Operand::Place(plane) => self.read(Operand::Place(plane), expr.span).map(|(term, ty)| Operand::Value(term, ty)),
-                    other => Ok(other),
-                });
-                self.in_old = previous;
-                result
+                let span = expr.span;
+                self.in_old_state(|ctx| {
+                    ctx.eval(inner).and_then(|operand| match operand {
+                        Operand::Place(plane) => ctx.read(Operand::Place(plane), span).map(|(term, ty)| Operand::Value(term, ty)),
+                        other => Ok(other),
+                    })
+                })
             }
             ExprKind::Plane(_) => Err(Diagnostic::new(expr.span, "`plane(...)` is not supported yet")),
             ExprKind::Type(ty) => Ok(Operand::Type(self.lower_type(ty)?)),
@@ -190,11 +190,27 @@ impl Ctx<'_> {
         }
     }
 
-    pub fn state_for(&self, plane: PlaneId) -> &State {
-        match &self.old {
-            Some(old) if self.in_old && old.planes.contains_key(&plane) => old,
-            _ => &self.state,
+    pub fn state_for(&self, _plane: PlaneId) -> &State {
+        &self.state
+    }
+
+    pub fn in_old_state<T>(&mut self, f: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        let mut snapshot = self.old.take().expect("old snapshot");
+        std::mem::swap(&mut self.state, &mut snapshot);
+        self.old = Some(snapshot);
+        let previous = (std::mem::replace(&mut self.in_old, true), std::mem::replace(&mut self.swapped, true));
+        let base = self.state.hyps.len();
+        let result = f(self);
+        let added: Vec<Prop> = self.state.hyps[base..].to_vec();
+        self.in_old = previous.0;
+        self.swapped = previous.1;
+        let mut current = self.old.take().expect("current state");
+        std::mem::swap(&mut self.state, &mut current);
+        self.old = Some(current);
+        for hyp in added {
+            self.state.assume(hyp);
         }
+        result
     }
 
     fn bare_variant(&mut self, operand: Operand, expected: Option<Type>, span: Span) -> Result<Operand> {
@@ -214,6 +230,7 @@ impl Ctx<'_> {
         let ty = self.str_type(span)?;
         let plane = self.materialize("\"...\"", &ty, None);
         self.resolve_subtree(plane, Some(plane));
+        self.expand(plane)?;
         let len = self.state.field(plane, "len").expect("str len");
         let value = self.state.value(len);
         self.state.assume(Prop::eq(value, int(text.len() as i64)));
@@ -419,6 +436,7 @@ impl Ctx<'_> {
             _ => return Err(Diagnostic::new(span, format!("no field `{name}` on this value"))),
         };
         let plane = self.auto_deref(plane, span)?;
+        self.expand(plane)?;
         self.record_read(plane);
         match self.view().field(plane, name) {
             Some(field) => Ok(Operand::Place(field)),
@@ -449,7 +467,7 @@ impl Ctx<'_> {
             Operand::Place(plane) => {
                 self.record_read(plane);
                 let mut state = self.state_for(plane);
-                if let Some(old) = &self.old {
+                if let (Some(old), false) = (&self.old, self.swapped) {
                     if self.result.is_some() && state.plane(plane).parent.is_none() && old.planes.contains_key(&plane) {
                         state = old;
                     }
@@ -514,7 +532,7 @@ impl Ctx<'_> {
         let type_term = self.state.type_term(plane);
         for member in members {
             let goal = Prop::eq(type_term.clone(), self.state.tag(member));
-            if crate::check::prove::entailed(&self.state, &goal).is_ok() {
+            if crate::check::prove::query(&self.state, &goal) {
                 return Ok(member.clone());
             }
         }
@@ -542,11 +560,34 @@ impl Ctx<'_> {
         result
     }
 
+    pub fn specifying(&self) -> bool {
+        self.in_proposition && !self.executing
+    }
+
     pub fn eval_condition(&mut self, expr: &Expr) -> Result<Prop> {
         let previous = std::mem::replace(&mut self.executing, self.measure.is_none());
+        let types: Vec<(PlaneId, Type, Type, Option<TermRef>)> = self.state.planes.iter().map(|(id, p)| (*id, p.ty.clone(), p.declared.clone(), p.type_term.clone())).collect();
         let result = self.eval_prop(expr);
+        for (id, ty, declared, type_term) in types {
+            let plane = self.state.plane_mut(id);
+            plane.ty = ty;
+            plane.declared = declared;
+            plane.type_term = type_term;
+        }
         self.executing = previous;
         result
+    }
+
+    fn short_circuit(&mut self, left: &Expr, right: &Expr, assumed: impl FnOnce(Prop) -> Prop) -> Result<(Prop, Prop)> {
+        let a = self.eval_prop(left)?;
+        if !self.executing {
+            return Ok((a, self.eval_prop(right)?));
+        }
+        let index = self.state.hyps.len();
+        self.state.assume(assumed(a.clone()));
+        let b = self.eval_prop(right);
+        self.state.retract_hyp(index);
+        Ok((a, b?))
     }
 
     fn eval_prop_inner(&mut self, expr: &Expr) -> Result<Prop> {
@@ -566,8 +607,14 @@ impl Ctx<'_> {
             },
             ExprKind::Binary(BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge, ..) | ExprKind::Is(..) if self.panic_mode => self.panic_mode_atom(expr),
             ExprKind::Path(path) if path.segments.len() == 1 && self.panic_mode && !matches!(self.lookup(&path.segments[0].name.name), Some(Local::Prop(_))) => self.panic_mode_atom(expr),
-            ExprKind::Binary(BinaryOp::And, a, b) => Ok(Prop::and([self.eval_prop(a)?, self.eval_prop(b)?])),
-            ExprKind::Binary(BinaryOp::Or, a, b) => Ok(Prop::or([self.eval_prop(a)?, self.eval_prop(b)?])),
+            ExprKind::Binary(BinaryOp::And, a, b) => {
+                let (a, b) = self.short_circuit(a, b, |a| a)?;
+                Ok(Prop::and([a, b]))
+            }
+            ExprKind::Binary(BinaryOp::Or, a, b) => {
+                let (a, b) = self.short_circuit(a, b, |a| a.not())?;
+                Ok(Prop::or([a, b]))
+            }
             ExprKind::Binary(BinaryOp::Implies, a, b) => Ok(self.eval_prop(a)?.implies(self.eval_prop(b)?)),
             ExprKind::Binary(BinaryOp::Iff, a, b) => Ok(self.eval_prop(a)?.iff(self.eval_prop(b)?)),
             ExprKind::Binary(op @ (BinaryOp::Eq | BinaryOp::Ne), a, b) => {
@@ -658,43 +705,45 @@ impl Ctx<'_> {
         if old && self.old.is_none() {
             return Err(Diagnostic::new(scrutinee.span, "`old` is only meaningful in postconditions and update blocks"));
         }
-        let previous = self.in_old;
-        self.in_old = previous || old;
         let saved_touched = std::mem::replace(&mut self.touched_post, false);
-        let plane = match self.eval(inner)? {
-            Operand::Place(plane) | Operand::Ref(_, plane) => plane,
-            _ => return Err(Diagnostic::new(inner.span, "`match` needs a place")),
-        };
-        let plane = self.auto_deref(plane, span)?;
-        let ty = self.view().plane(plane).ty.clone();
-        let variants = self.types().variants(&ty).ok_or_else(|| Diagnostic::new(inner.span, format!("`{}` is not a pattern type", self.program().type_name(&ty))))?;
-        let tag = self.view().field(plane, "tag").expect("pattern tag");
-        self.record_read(tag);
-        let tag_value = self.view().value(tag);
-        let mut conditions = Vec::new();
-        let mut bindings = Vec::new();
-        let mut covered = vec![false; variants.len()];
-        let mut wildcard = false;
-        for arm in arms {
-            match &arm.variant {
-                None => {
-                    wildcard = true;
-                    conditions.push(Prop::True);
-                    bindings.push(None);
-                }
-                Some(name) => {
-                    let index = variants.iter().position(|(v, _)| *v == name.name).ok_or_else(|| Diagnostic::new(name.span, format!("`{}` has no variant `{}`", self.program().type_name(&ty), name.name)))?;
-                    covered[index] = true;
-                    conditions.push(Prop::eq(tag_value.clone(), int(index as i64)));
-                    bindings.push(arm.binding.as_ref().map(|binding| {
-                        let payload = self.view().field(plane, &name.name).expect("payload");
-                        self.record_read(payload);
-                        (binding.name.clone(), self.view().value(payload), variants[index].1.clone().unwrap_or(Type::Unit))
-                    }));
+        let subject = |ctx: &mut Self| -> Result<(Vec<(String, Option<Type>)>, Vec<Prop>, Vec<Option<(String, TermRef, Type)>>, Vec<bool>, bool)> {
+            let plane = match ctx.eval(inner)? {
+                Operand::Place(plane) | Operand::Ref(_, plane) => plane,
+                _ => return Err(Diagnostic::new(inner.span, "`match` needs a place")),
+            };
+            let plane = ctx.auto_deref(plane, span)?;
+            ctx.expand(plane)?;
+            let ty = ctx.view().plane(plane).ty.clone();
+            let variants = ctx.types().variants(&ty).ok_or_else(|| Diagnostic::new(inner.span, format!("`{}` is not a pattern type", ctx.program().type_name(&ty))))?;
+            let tag = ctx.view().field(plane, "tag").expect("pattern tag");
+            ctx.record_read(tag);
+            let tag_value = ctx.view().value(tag);
+            let mut conditions = Vec::new();
+            let mut bindings = Vec::new();
+            let mut covered = vec![false; variants.len()];
+            let mut wildcard = false;
+            for arm in arms {
+                match &arm.variant {
+                    None => {
+                        wildcard = true;
+                        conditions.push(Prop::True);
+                        bindings.push(None);
+                    }
+                    Some(name) => {
+                        let index = variants.iter().position(|(v, _)| *v == name.name).ok_or_else(|| Diagnostic::new(name.span, format!("`{}` has no variant `{}`", ctx.program().type_name(&ty), name.name)))?;
+                        covered[index] = true;
+                        conditions.push(Prop::eq(tag_value.clone(), int(index as i64)));
+                        bindings.push(arm.binding.as_ref().map(|binding| {
+                            let payload = ctx.view().field(plane, &name.name).expect("payload");
+                            ctx.record_read(payload);
+                            (binding.name.clone(), ctx.view().value(payload), variants[index].1.clone().unwrap_or(Type::Unit))
+                        }));
+                    }
                 }
             }
-        }
-        self.in_old = previous;
+            Ok((variants, conditions, bindings, covered, wildcard))
+        };
+        let (variants, conditions, bindings, covered, wildcard) = if old { self.in_old_state(subject)? } else { subject(self)? };
         let touched = std::mem::replace(&mut self.touched_post, saved_touched);
         if !wildcard && covered.iter().any(|c| !c) {
             let missing: Vec<&str> = variants.iter().zip(&covered).filter(|(_, c)| !**c).map(|((v, _), _)| v.as_str()).collect();
@@ -728,7 +777,8 @@ impl Ctx<'_> {
     }
 
     pub fn expand_prop_with(&mut self, id: PropId, operands: Vec<Operand>, span: Span) -> Result<Prop> {
-        self.expand_prop_depth(id, operands, span, UNFOLDING_DEPTH)
+        let depth = if self.shallow { 1 } else { UNFOLDING_DEPTH };
+        self.expand_prop_depth(id, operands, span, depth)
     }
 
     fn expand_prop_depth(&mut self, id: PropId, operands: Vec<Operand>, span: Span, depth: usize) -> Result<Prop> {
@@ -758,7 +808,9 @@ impl Ctx<'_> {
         let recursed = std::mem::replace(&mut self.recursed, false);
         let nested = std::mem::take(&mut self.nested);
         self.expanding.push(id);
+        let executing = std::mem::replace(&mut self.executing, false);
         let body = self.eval_prop(&decl.body);
+        self.executing = executing;
         self.expanding.pop();
         let recursive = std::mem::replace(&mut self.recursed, recursed);
         let inner = std::mem::replace(&mut self.nested, nested);
@@ -802,10 +854,7 @@ impl Ctx<'_> {
             if self.old.is_none() {
                 return Err(Diagnostic::new(subject.span, "`old` is only meaningful in postconditions and update blocks"));
             }
-            let previous = std::mem::replace(&mut self.in_old, true);
-            let result = self.is_prop(inner, path, span);
-            self.in_old = previous;
-            return result;
+            return self.in_old_state(|ctx| ctx.is_prop(inner, path, span));
         }
         let operand = self.eval(subject)?;
         if let Operand::Type(ty) = &operand {
@@ -822,6 +871,7 @@ impl Ctx<'_> {
             return self.place_has_tag(plane, tag, span);
         }
         let plane = self.auto_deref(plane, span)?;
+        self.expand(plane)?;
         let ty = self.view().plane(plane).ty.clone();
         let variant = path.segments.last().unwrap().name.name.clone();
         let variants = self.types().variants(&ty).ok_or_else(|| Diagnostic::new(span, format!("`{}` is not a pattern type", self.program().type_name(&ty))))?;
@@ -1082,7 +1132,7 @@ impl Ctx<'_> {
         let variants = self.types().variants(&ty).ok_or_else(|| Diagnostic::new(span, format!("`{}` is not a pattern type", self.program().type_name(&ty))))?;
         let (index, payload) = variants.iter().enumerate().find(|(_, (v, _))| v == variant).map(|(k, (_, p))| (k, p.clone())).ok_or_else(|| Diagnostic::new(span, format!("no variant `{variant}`")))?;
         if let Type::Union(members) = &ty {
-            if !self.in_proposition && !self.in_old {
+            if !self.specifying() && !self.in_old {
                 let live = self.resolve_union(plane, span)?;
                 let pattern = members.iter().find(|m| self.types().variants(m).is_some()).cloned().expect("pattern member");
                 if live != pattern {
@@ -1091,9 +1141,10 @@ impl Ctx<'_> {
                 self.state.set_type(plane, pattern);
             }
         }
+        self.expand(plane)?;
         let tag = self.view().field(plane, "tag").expect("tag");
         let payload_plane = self.view().field(plane, variant).expect("payload");
-        if self.in_proposition {
+        if self.specifying() {
             return Ok(payload_plane);
         }
         let goal = Prop::eq(self.state_for(tag).value(tag), int(index as i64));
@@ -1111,6 +1162,11 @@ impl Ctx<'_> {
         }
         let term = self.fresh(&format!("share_count({})", self.view().plane(allocation).name));
         self.state.share_counts.insert(allocation, term.clone());
+        for snapshot in [self.old.as_mut(), self.entry.as_mut()].into_iter().flatten().chain(self.snapshots.iter_mut()) {
+            if snapshot.planes.contains_key(&allocation) && !snapshot.share_counts.contains_key(&allocation) {
+                snapshot.share_counts.insert(allocation, term.clone());
+            }
+        }
         term
     }
 }

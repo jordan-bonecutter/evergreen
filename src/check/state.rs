@@ -40,6 +40,12 @@ pub enum Content {
 }
 
 #[derive(Clone)]
+pub enum Lazy {
+    Fresh,
+    Derived(TermRef),
+}
+
+#[derive(Clone)]
 pub struct Plane {
     pub declared: Type,
     pub ty: Type,
@@ -48,6 +54,9 @@ pub struct Plane {
     pub parent: Option<(PlaneId, Link)>,
     pub name: String,
     pub writable: bool,
+    pub lazy: Option<Lazy>,
+    pub resolution: Option<Option<PlaneId>>,
+    pub origin: Option<TermRef>,
     pub facts: Vec<AttachedFact>,
 }
 
@@ -103,6 +112,13 @@ impl State {
         State { planes: IndexMap::new(), hyps: Vec::new(), seen: HashSet::new(), share_counts: IndexMap::new(), symbols }
     }
 
+    pub fn retract_hyp(&mut self, index: usize) {
+        if index < self.hyps.len() {
+            let prop = self.hyps.remove(index);
+            self.seen.remove(&digest(&prop));
+        }
+    }
+
     pub fn truncate_hyps(&mut self, len: usize) {
         self.hyps.truncate(len);
         self.seen = self.hyps.iter().map(digest).collect();
@@ -137,7 +153,7 @@ impl State {
             PlaneId(symbols.next_plane)
         };
         let writable = parent.as_ref().is_none_or(|(p, _)| self.plane(*p).writable);
-        self.planes.insert(id, Plane { declared: ty.clone(), ty, type_term: None, content, parent, name: name.to_owned(), writable, facts: Vec::new() });
+        self.planes.insert(id, Plane { declared: ty.clone(), ty, type_term: None, content, parent, name: name.to_owned(), writable, lazy: None, resolution: None, origin: None, facts: Vec::new() });
         id
     }
 
@@ -239,6 +255,9 @@ impl State {
                 Content::Struct(_) | Content::Moved => None,
             };
             if let Some(content) = fresh {
+                if let (Content::Scalar(term), Some(Lazy::Derived(_))) = (&content, &self.plane(plane).lazy) {
+                    self.plane_mut(plane).lazy = Some(Lazy::Derived(term.clone()));
+                }
                 self.plane_mut(plane).content = content;
             }
             let declared = self.plane(plane).declared.clone();

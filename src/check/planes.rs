@@ -1,5 +1,5 @@
 use crate::check::eval::Operand;
-use crate::check::state::{Content, Link, PlaneId, State};
+use crate::check::state::{Content, Lazy, Link, Plane, PlaneId, State};
 use crate::check::{Ctx, Local};
 use crate::diagnostics::{Diagnostic, Result};
 use crate::logic::term::{Prop, TermRef, constant, int, select};
@@ -9,10 +9,66 @@ use crate::source::Span;
 
 impl Ctx<'_> {
     pub fn materialize(&mut self, name: &str, ty: &Type, parent: Option<(PlaneId, Link)>) -> PlaneId {
+        let representative = self.representative(ty);
+        let structured = matches!(representative, Type::Named(..)) && (self.types().struct_fields(&representative).is_some() || self.types().variants(&representative).is_some());
+        if structured {
+            let id = self.state.add_plane(name, ty.clone(), Content::Scalar(self.fresh(name)), parent);
+            self.state.plane_mut(id).lazy = Some(Lazy::Fresh);
+            return id;
+        }
         let content = self.fresh_content(name, ty);
         let id = self.state.add_plane(name, ty.clone(), content, parent);
         self.populate(id, name, ty);
         id
+    }
+
+    pub fn expand(&mut self, id: PlaneId) -> Result<()> {
+        let name = self.state.plane(id).name.clone();
+        let ty = self.state.plane(id).declared.clone();
+        let resolution = self.state.plane(id).resolution;
+        let base = self.state.hyps.len();
+        let Some(lazy) = self.state.plane_mut(id).lazy.take() else { return Ok(()) };
+        let Content::Scalar(symbol) = self.state.plane(id).content.clone() else { unreachable!() };
+        self.state.plane_mut(id).origin = Some(symbol.clone());
+        match lazy {
+            Lazy::Fresh => {
+                self.state.plane_mut(id).content = Content::Struct(Vec::new());
+                self.populate(id, &name, &ty);
+                if let Some(owner) = resolution {
+                    self.resolve_subtree(id, owner);
+                }
+                let value = self.state.value(id);
+                self.state.assume(Prop::eq(symbol.clone(), value));
+                self.assume_well_formed(id)?;
+            }
+            Lazy::Derived(term) => {
+                self.derive_children(id, term, &ty);
+                if let Some(owner) = resolution {
+                    self.resolve_subtree(id, owner);
+                }
+            }
+        }
+        let planes: Vec<(PlaneId, Plane)> = self.state.subtree(id).into_iter().map(|p| (p, self.state.plane(p).clone())).collect();
+        let counts: Vec<(PlaneId, TermRef)> = planes.iter().filter_map(|(p, _)| self.state.share_counts.get(p).map(|t| (*p, t.clone()))).collect();
+        let hyps: Vec<Prop> = self.state.hyps[base..].to_vec();
+        for snapshot in [self.old.as_mut(), self.entry.as_mut()].into_iter().flatten().chain(self.snapshots.iter_mut()) {
+            share_expansion(snapshot, id, &symbol, &planes, &counts, &hyps);
+        }
+        Ok(())
+    }
+
+    pub fn adopt(&mut self, other: &State, id: PlaneId) -> Result<()> {
+        let Content::Scalar(symbol) = self.state.plane(id).content.clone() else { return Ok(()) };
+        if other.plane(id).origin.as_ref() != Some(&symbol) {
+            return self.expand(id);
+        }
+        self.state.plane_mut(id).lazy = None;
+        for plane in other.subtree(id) {
+            self.state.planes.insert(plane, other.plane(plane).clone());
+        }
+        let value = self.state.value(id);
+        self.state.assume(Prop::eq(symbol, value));
+        self.assume_well_formed(id)
     }
 
     fn fresh_content(&mut self, name: &str, ty: &Type) -> Content {
@@ -79,6 +135,9 @@ impl Ctx<'_> {
 
     pub fn assume_well_formed(&mut self, id: PlaneId) -> Result<()> {
         for plane in self.state.subtree(id) {
+            if self.state.plane(plane).lazy.is_some() {
+                continue;
+            }
             let ty = self.state.plane(plane).ty.clone();
             if let Some(machine) = self.types().machine(&ty).cloned() {
                 let value = self.state.value(plane);
@@ -132,6 +191,7 @@ impl Ctx<'_> {
         self.state.plane_mut(id).ty = src.ty.clone();
         self.state.plane_mut(id).type_term = src.type_term.clone();
         self.state.plane_mut(id).facts = src.facts.clone();
+        self.state.plane_mut(id).lazy = src.lazy.clone();
         if let Content::Struct(fields) = &src.content {
             let children: Vec<(String, PlaneId)> =
                 fields.iter().map(|(field, child)| (field.clone(), self.copy_plane(*child, &format!("{name}.{field}"), Some((id, Link::Field(field.clone()))), state_of_source))).collect();
@@ -142,6 +202,7 @@ impl Ctx<'_> {
 
     pub fn mark_moved(&mut self, plane: PlaneId) {
         let ty = self.state.plane(plane).ty.clone();
+        self.state.plane_mut(plane).lazy = None;
         self.state.plane_mut(plane).content = Content::Moved;
         self.state.set_type(plane, ty.shape());
     }
@@ -164,7 +225,9 @@ impl Ctx<'_> {
             Type::Ref(..) | Type::Unique(..) | Type::Shared(..) => {}
             _ => return Err(Diagnostic::new(span, format!("`{}` of type `{}` cannot be dereferenced", self.view().plane(plane).name, self.program().type_name(&ty)))),
         }
-        self.view().target(plane).ok_or_else(|| Diagnostic::new(span, "pointer has no known target"))
+        let target = self.view().target(plane).ok_or_else(|| Diagnostic::new(span, "pointer has no known target"))?;
+        self.expand(target)?;
+        Ok(target)
     }
 
     pub fn types_match(&self, a: &Type, b: &Type) -> bool {
@@ -238,6 +301,19 @@ impl Ctx<'_> {
                 self.populate(id, &name, ty);
                 return;
             }
+            Type::Named(..) if self.types().struct_fields(&representative).is_some() || self.types().variants(&representative).is_some() => {
+                self.state.plane_mut(id).lazy = Some(Lazy::Derived(term.clone()));
+                Content::Scalar(term)
+            }
+            _ => Content::Scalar(term),
+        };
+        self.state.plane_mut(id).content = content;
+    }
+
+    fn derive_children(&mut self, id: PlaneId, term: TermRef, ty: &Type) {
+        let name = self.state.plane(id).name.clone();
+        let representative = self.representative(ty);
+        let content = match &representative {
             Type::Named(..) if self.types().struct_fields(&representative).is_some() => {
                 let fields = self.types().struct_fields(&representative).expect("struct");
                 let children = fields
@@ -313,6 +389,10 @@ impl Ctx<'_> {
             };
             if let Some(content) = content {
                 merged.plane_mut(*id).content = content;
+            }
+            if let (Content::Scalar(v), Some(Lazy::Derived(_))) = (&merged.plane(*id).content, &merged.plane(*id).lazy) {
+                let v = v.clone();
+                merged.plane_mut(*id).lazy = Some(Lazy::Derived(v));
             }
             if plane_a.ty != plane_b.ty || plane_a.type_term != plane_b.type_term {
                 let mut members = plane_a.ty.members();
@@ -399,18 +479,32 @@ impl Ctx<'_> {
         Ok(true)
     }
 
-    pub fn merge_planes(&mut self, condition: &Prop, a: PlaneId, b: PlaneId, name: &str, parent: Option<(PlaneId, Link)>) -> PlaneId {
+    pub fn merge_planes(&mut self, condition: &Prop, a: PlaneId, b: PlaneId, name: &str, parent: Option<(PlaneId, Link)>) -> Result<PlaneId> {
+        let lazy = match (self.state.plane(a).lazy.clone(), self.state.plane(b).lazy.clone()) {
+            (Some(Lazy::Fresh), Some(Lazy::Fresh)) => Some(Lazy::Fresh),
+            (Some(Lazy::Derived(x)), Some(Lazy::Derived(y))) => Some(Lazy::Derived(self.choose(condition, &x, &y, name))),
+            _ => {
+                self.expand(a)?;
+                self.expand(b)?;
+                None
+            }
+        };
         let pa = self.state.plane(a).clone();
         let pb = self.state.plane(b).clone();
         let id = self.state.add_plane(name, pa.ty.clone(), Content::Moved, parent);
+        self.state.plane_mut(id).lazy = lazy.clone();
+        if let Some(Lazy::Derived(term)) = lazy {
+            self.state.plane_mut(id).content = Content::Scalar(term);
+        }
         let content = match (&pa.content, &pb.content) {
+            _ if self.state.plane(id).lazy.is_some() => self.state.plane(id).content.clone(),
             (Content::Struct(fa), Content::Struct(fb)) => Content::Struct(
                 fa.iter()
                     .map(|(field, ca)| {
                         let cb = fb.iter().find(|(f, _)| f == field).map_or(*ca, |(_, c)| *c);
-                        (field.clone(), self.merge_planes(condition, *ca, cb, &format!("{name}.{field}"), Some((id, Link::Field(field.clone())))))
+                        Ok((field.clone(), self.merge_planes(condition, *ca, cb, &format!("{name}.{field}"), Some((id, Link::Field(field.clone()))))?))
                     })
-                    .collect(),
+                    .collect::<Result<_>>()?,
             ),
             (Content::Scalar(x), Content::Scalar(y)) => Content::Scalar(self.choose(condition, x, y, name)),
             (Content::Pointer { address: x, target }, Content::Pointer { address: y, .. }) => Content::Pointer { address: self.choose(condition, x, y, name), target: *target },
@@ -438,7 +532,7 @@ impl Ctx<'_> {
             plane.ty = if members.len() == 1 { members.pop().unwrap() } else { Type::Union(members) };
             plane.type_term = Some(term);
         }
-        id
+        Ok(id)
     }
 
     fn choose(&mut self, condition: &Prop, x: &TermRef, y: &TermRef, name: &str) -> TermRef {
@@ -504,6 +598,7 @@ impl Ctx<'_> {
             ),
             other => other.clone(),
         };
+        self.state.plane_mut(destination).lazy = src.lazy.clone();
         let plane = self.state.plane_mut(destination);
         plane.content = content;
         plane.ty = src.ty;
@@ -517,10 +612,41 @@ impl Ctx<'_> {
             let ty = self.resolve_places(&self.state.plane(member).ty.clone(), owner);
             self.state.plane_mut(member).declared = declared;
             self.state.plane_mut(member).ty = ty;
+            self.state.plane_mut(member).resolution = Some(owner);
         }
+    }
+
+    pub fn align_lazy(&mut self, other: &State) -> Result<()> {
+        let ids: Vec<PlaneId> = self
+            .state
+            .planes
+            .iter()
+            .filter(|(id, plane)| plane.lazy.is_some() && other.planes.get(*id).is_some_and(|o| o.lazy.is_none() && !matches!(o.content, Content::Moved)))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in ids {
+            self.adopt(other, id)?;
+        }
+        Ok(())
     }
 
     pub fn uninitialized(&self) -> TermRef {
         constant("uninitialized")
+    }
+}
+
+fn share_expansion(snapshot: &mut State, id: PlaneId, symbol: &TermRef, planes: &[(PlaneId, Plane)], counts: &[(PlaneId, TermRef)], hyps: &[Prop]) {
+    let Some(plane) = snapshot.planes.get(&id) else { return };
+    if plane.lazy.is_none() || !matches!(&plane.content, Content::Scalar(s) if s == symbol) {
+        return;
+    }
+    for (plane, copy) in planes {
+        snapshot.planes.insert(*plane, copy.clone());
+    }
+    for (plane, count) in counts {
+        snapshot.share_counts.entry(*plane).or_insert_with(|| count.clone());
+    }
+    for hyp in hyps {
+        snapshot.assume(hyp.clone());
     }
 }

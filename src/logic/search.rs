@@ -83,19 +83,23 @@ pub fn prove(hypotheses: &[Prop], goal: &Prop) -> Outcome {
 }
 
 pub fn prove_counted(hypotheses: &[Prop], goal: &Prop) -> (Outcome, usize) {
+    prove_within(hypotheses, goal, BUDGET)
+}
+
+pub fn prove_within(hypotheses: &[Prop], goal: &Prop, budget: usize) -> (Outcome, usize) {
     let next_var = hypotheses.iter().chain([goal]).flat_map(|p| p.terms()).map(|t| max_var(&t)).max().unwrap_or(0) + 1;
     let goal_atoms = goal.terms().iter().flat_map(|t| { let mut out = Vec::new(); subterms(t, &mut out); out }).filter(crate::logic::term::predicate).collect();
     let mut goal_indices = Vec::new();
     for term in goal.terms() {
         indices(&term, &mut goal_indices);
     }
-    let mut prover = Prover { budget: BUDGET, next_var, relevance: relevance_map(hypotheses, goal), goal_atoms, goal_indices };
+    let mut prover = Prover { budget, next_var, relevance: relevance_map(hypotheses, goal), goal_atoms, goal_indices };
     let mut branch = Branch::default();
     branch.order = 1;
     hypotheses.iter().for_each(|h| branch.add(h.clone(), true, &mut prover));
     branch.add(goal.clone(), false, &mut prover);
     let outcome = prover.refute(branch);
-    (outcome, BUDGET - prover.budget)
+    (outcome, budget - prover.budget)
 }
 
 fn max_var(term: &TermRef) -> u32 {

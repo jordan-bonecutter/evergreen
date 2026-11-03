@@ -24,8 +24,10 @@ impl Ctx<'_> {
             if !include_lifted && self.lifted.contains(&key) {
                 continue;
             }
-            let prop = self.in_type_context(plane, module, &generics, &bindings, &ty, |ctx| ctx.eval_prop(&fact.proposition))?;
-            out.push((key, prop));
+            let shallow = std::mem::replace(&mut self.shallow, true);
+            let prop = self.in_type_context(plane, module, &generics, &bindings, &ty, |ctx| ctx.eval_prop(&fact.proposition));
+            self.shallow = shallow;
+            out.push((key, prop?));
         }
         Ok(out)
     }

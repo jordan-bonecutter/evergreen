@@ -109,6 +109,14 @@ safe to call if:
 
 These are the only scenarios under which the type of a value changes.
 
+Types are decided statically, so a value moved out on one branch of an `if`
+and left in place on the other has type `T | shape(T)` after the branches
+join, and the compiler cannot drop it when it goes out of scope. Drop it
+explicitly on the branch that does not consume it (`drop(generics);`); there
+are no runtime drop flags. The compiler asks the prover which member is live
+with a small budget, so an undecidable case fails quickly with "cannot
+determine which member ... is live".
+
 ## Raw unions
 
 Oftentimes it is necessary to represent a plane which can be multiple different
@@ -798,6 +806,16 @@ entries back into the hole) and `grow` maintain it with two lemmas,
 `fulls_same` and `fulls_flip`, each call site taking an `ideal let` snapshot
 of the slots before the write. The shifting loop body is its own function,
 `move_entry`, so that the loop's back edge sees only a contract.
+
+## Self-hosting
+
+`selfhost/` is the compiler written in Evergreen, one directory module:
+`lexer.evg` turns a `str` into `Vec<Lexed>`, `ast.evg` mirrors the syntax
+tree (variants carry one struct payload each; `Box<Expr>` for single
+children, `Vec` for lists), `parser.evg` is a recursive-descent parser
+whose `fail` records the first error and leaves every later call a no-op,
+and `main.evg` reads standard input and reports item counts. It verifies in
+a few seconds and `tests/selfhost.rs` checks it against the Rust front end.
 
 ## Outcomes and panics
 

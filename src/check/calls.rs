@@ -23,7 +23,7 @@ impl Ctx<'_> {
         let expected = self.expected.take();
         match callee {
             Operand::Fn(callee) if callee.id.0 > u32::MAX - 1000 => self.builtin_call(callee, args, span),
-            Operand::Fn(callee) if self.in_proposition && !self.executing => Err(Diagnostic::new(span, format!("a proposition cannot call `{}`; functions are not evaluated inside propositions, so declare a `prop` instead", self.program().fn_decl(callee.id).name))),
+            Operand::Fn(callee) if self.specifying() => Err(Diagnostic::new(span, format!("a proposition cannot call `{}`; functions are not evaluated inside propositions, so declare a `prop` instead", self.program().fn_decl(callee.id).name))),
             Operand::Fn(callee) => self.call(callee, args, expected, span),
             Operand::Variant(ty, variant) => self.construct_variant(ty, &variant, args, expected, span),
             Operand::Type(ty) => self.construct_alias(ty, args, span),
@@ -453,6 +453,8 @@ impl Ctx<'_> {
     }
 
     fn swap_types(&mut self, a: PlaneId, b: PlaneId, span: Span) -> Result<()> {
+        self.expand(a)?;
+        self.expand(b)?;
         for plane in [a, b] {
             if !self.state.plane(plane).writable {
                 return Err(Diagnostic::new(span, format!("`{}` is not writable", self.state.plane(plane).name)));
