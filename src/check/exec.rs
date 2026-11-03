@@ -329,6 +329,9 @@ impl Ctx<'_> {
                     return Ok(source);
                 }
                 let owner = self.owner_of(source);
+                if self.is_copiable(&source_type) {
+                    self.expand(source)?;
+                }
                 let copy = self.copy_plane(source, name, None, None);
                 self.resolve_subtree(copy, owner);
                 self.state.plane_mut(copy).writable = true;

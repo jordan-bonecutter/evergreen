@@ -2,24 +2,55 @@ use std::fs::read_stdin;
 use std::fs::write_executable;
 use std::io::eprint;
 use std::io::print;
+use std::option::Option;
 use std::result::Result;
+use std::str::utf8;
 use std::string::String;
 use std::vec::Vec;
 
+fn slice(text: str, from: usize, to: usize) -> str
+    where from <= to && to <= text.len
+    ensures result.len == to - from
+{
+    str {len: to - from, data: &text.data[from..to]}
+}
+
+fn has_prefix(text: str, prefix: str) -> bool
+    ensures result => prefix.len <= text.len
+{
+    prefix.len <= text.len && slice(text, 0, prefix.len).equals(&prefix)
+}
+
+fn after(text: str, prefix: str) -> str
+    where prefix.len <= text.len
+{
+    slice(text, prefix.len, text.len)
+}
+
 fn line_end(source: str, from: usize) -> usize
     where from <= source.len
-    ensures
-        from <= result && result <= source.len &&
-        (result == source.len || source.data[result] == 10) &&
-        forall(i: integer) where from <= i && i < result { source.data[i] != 10 }
+    ensures from <= result && result <= source.len
 {
     let at = from;
     fact bounded = from <= at && at <= source.len;
-    fact no_newline = forall(i: integer) where from <= i && i < at { source.data[i] != 10 };
     while at < source.len && source.data[at] != 10 {
         at = at + 1;
     }
     at
+}
+
+fn line_at(source: str, from: usize) -> str
+    where from <= source.len
+{
+    slice(source, from, line_end(source, from))
+}
+
+fn next_line(source: str, from: usize) -> usize
+    where from <= source.len
+    ensures from <= result && result <= source.len
+{
+    let end = line_end(source, from);
+    if end < source.len { end + 1 } else { end }
 }
 
 prop header(data, at, len) = at + 3 <= len && data[at] == 61 && data[at + 1] == 61 && data[at + 2] == 32;
@@ -37,14 +68,8 @@ fn next_header(source: str, from: usize) -> usize
 {
     let at = from;
     fact bounded = from <= at && at <= source.len;
-    while at < source.len {
-        if header_at(source, at) {
-            return at;
-        }
-        at = line_end(source, at);
-        if at < source.len {
-            at = at + 1;
-        }
+    while at < source.len && !header_at(source, at) {
+        at = next_line(source, at);
     }
     at
 }
@@ -74,24 +99,97 @@ fn module_path(line: str) -> Vec<String> {
     path
 }
 
-fn parse_items(source: str) -> Result<Vec<Item>, String> {
+fn parse_items(source: str) -> Result<Vec<Item>, Diag> {
     let lexed = lex(source);
     if lexed is Err {
-        let report = String::from("unexpected character at byte ");
-        report.push_usize(lexed as Err);
-        return Result::Err(report);
+        return Result::Err(Diag {message: String::from("unexpected character"), at: lexed as Err});
     }
     let parser = parse_module(lexed as Ok, source.len);
     let module = parser.module();
     if !parser.ok() {
-        let report = String::from("expected ");
-        report.push_str(parser.failed().expected.as_str());
-        report.push_str(" at byte ");
-        report.push_usize(parser.failed().at);
+        let message = String::from("expected ");
+        message.push_str(parser.failed().expected.as_str());
+        let at = parser.failed().at;
         drop(module);
-        return Result::Err(report);
+        return Result::Err(Diag {message: message, at: at});
     }
     Result::Ok(module.items)
+}
+
+fn sections(source: str) -> Result<Vec<ModuleSource>, Diag> {
+    let modules = Vec::<ModuleSource>::new();
+    if !header_at(source, 0) {
+        let parsed = parse_items(source);
+        if parsed is Err {
+            drop(modules);
+            return Result::Err(parsed as Err);
+        }
+        let path = Vec::<String>::new();
+        path.push(String::from("main"));
+        modules.push(ModuleSource {path: path, items: parsed as Ok});
+        return Result::Ok(modules);
+    }
+    let at = 0;
+    fact bounded = at <= source.len;
+    fact at_header = at == source.len || header(source.data, at, source.len);
+    while at < source.len {
+        let path = module_path(line_at(source, at + 3));
+        let start = next_line(source, at);
+        let end = next_header(source, start);
+        let parsed = parse_items(slice(source, start, end));
+        if parsed is Err {
+            drop(path);
+            drop(modules);
+            return Result::Err(parsed as Err);
+        }
+        modules.push(ModuleSource {path: path, items: parsed as Ok});
+        at = end;
+    }
+    Result::Ok(modules)
+}
+
+fn failed(diagnostic: &Diag) -> isize {
+    let report = String::from("evg: ");
+    report.push_str(diagnostic.message.as_str());
+    report.push_str(" at byte ");
+    report.push_usize(diagnostic.at);
+    report.push_ascii(10);
+    eprint(report.as_str());
+    1
+}
+
+fn bytes(image: &Vec<u8>) -> str {
+    let n = image.length();
+    str {len: n, data: &image.as_slice()[0..n]}
+}
+
+fn print_module(modules: Vec<ModuleSource>) -> isize {
+    let first = modules.pop();
+    drop(modules);
+    if !first.is_some() {
+        drop(first);
+        return 0;
+    }
+    let {path, items} = first.unwrap();
+    drop(path);
+    let printer = Printer::new();
+    printer.module(&Module {items: items});
+    printer.emit();
+    0
+}
+
+fn assemble() -> isize {
+    let asm = Asm::new();
+    let entry = asm.position();
+    asm.mov_ri(&Reg::Rdi, 42);
+    asm.mov_ri(&Reg::Rax, 60);
+    asm.syscall();
+    let code = asm.finish(code_address());
+    let image = executable(&code, entry);
+    drop(code);
+    print(bytes(&image));
+    drop(image);
+    0
 }
 
 fn replay_proofs(source: str) -> isize {
@@ -99,42 +197,53 @@ fn replay_proofs(source: str) -> isize {
     let at = 0;
     fact bounded = at <= source.len;
     while at < source.len {
-        let end = line_end(source, at);
-        let line = str {len: end - at, data: &source.data[at..end]};
-        if line.len > 4 && line.data[0] == 104 && line.data[1] == 121 && line.data[2] == 112 && line.data[3] == 32 {
-            hyps.push(read_prop(str {len: line.len - 4, data: &line.data[4..line.len]}));
-        } else if line.len > 5 && line.data[0] == 103 && line.data[1] == 111 && line.data[2] == 97 && line.data[3] == 108 && line.data[4] == 32 {
-            let goal = read_prop(str {len: line.len - 5, data: &line.data[5..line.len]});
+        let line = line_at(source, at);
+        if has_prefix(line, "hyp ") {
+            hyps.push(read_prop(after(line, "hyp ")));
+        } else if has_prefix(line, "goal ") {
+            let goal = read_prop(after(line, "goal "));
             let {outcome, checks} = prove_within(&hyps, &goal, BUDGET);
             drop(goal);
-            if outcome is Proved {
-                print("proved\n");
-            } else if outcome is Exhausted {
-                print("exhausted\n");
-            } else {
-                print("open\n");
-            }
+            print(if outcome is Proved { "proved\n" } else if outcome is Exhausted { "exhausted\n" } else { "open\n" });
             drop(outcome);
             let fresh = Vec::<Prop>::new();
             swap_types(hyps, fresh);
             drop(fresh);
         }
-        at = if end < source.len { end + 1 } else { end };
+        at = next_line(source, at);
     }
     drop(hyps);
     0
 }
 
-fn exit_program(status: isize) -> Vec<u8> {
-    let asm = Asm::new();
-    let entry = asm.position();
-    asm.mov_ri(&Reg::Rdi, status);
-    asm.mov_ri(&Reg::Rax, 60);
-    asm.syscall();
-    let code = asm.finish(code_address());
-    let image = executable(&code, entry);
-    drop(code);
-    image
+fn build(program: &Program, output: str) -> isize {
+    let failure: Option<Diag> = Option::none();
+    let image = compile(program, &mut failure);
+    if failure.is_some() {
+        drop(image);
+        return failed(failure.get());
+    }
+    let written = write_executable(output, bytes(&image));
+    drop(image);
+    if written is Err {
+        eprint("evg: cannot write the output file\n");
+        return 1;
+    }
+    0
+}
+
+fn summary(program: &Program) -> isize {
+    let report = String::from("types: ");
+    report.push_usize(program.types.length());
+    report.push_str(", functions: ");
+    report.push_usize(program.fns.length());
+    report.push_str(", traits: ");
+    report.push_usize(program.traits.length());
+    report.push_str(", impls: ");
+    report.push_usize(program.impls.length());
+    report.push_ascii(10);
+    print(report.as_str());
+    0
 }
 
 fn main() -> isize {
@@ -145,117 +254,28 @@ fn main() -> isize {
     }
     let text = input as Ok;
     let whole = text.as_str();
-    let split = line_end(whole, 0);
-    let command = str {len: split, data: &whole.data[0..split]};
-    let printing = command.equals(&"print");
-    let building = command.len >= 6 && command.data[0] == 98 && command.data[1] == 117 && command.data[2] == 105 && command.data[3] == 108 && command.data[4] == 100 && command.data[5] == 32;
-    let output = if building { str {len: command.len - 6, data: &command.data[6..command.len]} } else { str {len: 0, data: &command.data[0..0]} };
+    let command = line_at(whole, 0);
+    let source = slice(whole, next_line(whole, 0), whole.len);
     if command.equals(&"assemble") {
-        let image = exit_program(42);
-        let n = image.length();
-        print(str {len: n, data: &image.as_slice()[0..n]});
-        return 0;
+        return assemble();
     }
-    let source = if split < whole.len { str {len: whole.len - split - 1, data: &whole.data[split + 1..whole.len]} } else { str {len: 0, data: &whole.data[0..0]} };
     if command.equals(&"proofs") {
         return replay_proofs(source);
     }
-    let modules = Vec::<ModuleSource>::new();
-    if !header_at(source, 0) {
-        let parsed = parse_items(source);
-        if parsed is Err {
-            let report = String::from("evg: ");
-            report.push_str((parsed as Err).as_str());
-            report.push_ascii(10);
-            eprint(report.as_str());
-            return 1;
-        }
-        let module = Module {items: parsed as Ok};
-        if printing {
-            let printer = Printer::new();
-            printer.module(&module);
-            printer.emit();
-            return 0;
-        }
-        let path = Vec::<String>::new();
-        path.push(String::from("main"));
-        modules.push(ModuleSource {path: path, items: module.items});
-    } else {
-        let at = 0;
-        fact bounded = at <= source.len;
-        fact at_header = at == source.len || header(source.data, at, source.len);
-        while at < source.len {
-            let name_start = at + 3;
-            let header_end = line_end(source, name_start);
-            let path = module_path(str {len: header_end - name_start, data: &source.data[name_start..header_end]});
-            let body_start = if header_end < source.len { header_end + 1 } else { header_end };
-            let body_end = next_header(source, body_start);
-            let parsed = parse_items(str {len: body_end - body_start, data: &source.data[body_start..body_end]});
-            if parsed is Err {
-                let report = String::from("evg: ");
-                report.push_str((parsed as Err).as_str());
-                report.push_str(" in module ");
-                let k = 0;
-                while k < path.length() {
-                    if k > 0 {
-                        report.push_str("::");
-                    }
-                    report.push_str(path.get(k).as_str());
-                    k = k + 1;
-                }
-                report.push_ascii(10);
-                eprint(report.as_str());
-                drop(path);
-                return 1;
-            }
-            modules.push(ModuleSource {path: path, items: parsed as Ok});
-            at = body_end;
-        }
+    let parsed = sections(source);
+    if parsed is Err {
+        return failed(&(parsed as Err));
+    }
+    if command.equals(&"print") {
+        return print_module(parsed as Ok);
     }
     let resolver = Resolver::new();
-    resolver.resolve(modules);
+    resolver.resolve(parsed as Ok);
     if !resolver.ok() {
-        let report = String::new();
-        report.push_str("evg: ");
-        report.push_str(resolver.failure.get().message.as_str());
-        report.push_str(" at byte ");
-        report.push_usize(resolver.failure.get().at);
-        report.push_ascii(10);
-        eprint(report.as_str());
-        return 1;
+        return failed(resolver.failure.get());
     }
-    if building {
-        let failure: Option<Diag> = Option::none();
-        let image = compile(&resolver.program, &mut failure);
-        if failure.is_some() {
-            let report = String::from("evg: ");
-            report.push_str(failure.get().message.as_str());
-            report.push_str(" at byte ");
-            report.push_usize(failure.get().at);
-            report.push_ascii(10);
-            eprint(report.as_str());
-            drop(image);
-            return 1;
-        }
-        let n = image.length();
-        let written = write_executable(output, str {len: n, data: &image.as_slice()[0..n]});
-        drop(image);
-        if written is Err {
-            eprint("evg: cannot write the output file\n");
-            return 1;
-        }
-        return 0;
+    if has_prefix(command, "build ") {
+        return build(&resolver.program, after(command, "build "));
     }
-    let report = String::new();
-    report.push_str("types: ");
-    report.push_usize(resolver.program.types.length());
-    report.push_str(", functions: ");
-    report.push_usize(resolver.program.fns.length());
-    report.push_str(", traits: ");
-    report.push_usize(resolver.program.traits.length());
-    report.push_str(", impls: ");
-    report.push_usize(resolver.program.impls.length());
-    report.push_ascii(10);
-    print(report.as_str());
-    0
+    summary(&resolver.program)
 }
