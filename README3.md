@@ -817,11 +817,18 @@ whose `fail` records the first error and leaves every later call a no-op,
 `printer.evg` prints a module back as source, `model.evg` holds the lowered
 program (types, declarations, namespaces), `scope.evg` resolves paths and
 lowers type expressions, and `resolve.evg` collects every module's items and
-lowers their declarations. `main.evg` reads a command line and source text
-from standard input: `print` echoes the parsed module, `resolve` reports how
-many items it lowered. The text is one module, or several when lines of the
-form `== std::vec` introduce them, which is how `tests/selfhost.rs` feeds the
-whole standard library to both resolvers and compares their counts.
+lowers their declarations, `types.evg` and `layout.evg` port the type helpers
+and memory layouts, `lower.evg` lowers functions to the IR in `ir.evg`, and
+`asm.evg`, `x86.evg` and `elf.evg` assemble x86-64 code into an ELF image.
+`main.evg` reads a command line and source text from standard input:
+`print` echoes the parsed module, `resolve` reports how many items it
+lowered, `build <path>` writes an executable. The text is one module, or
+several when lines of the form `== std::vec` introduce them, which is how
+`tests/selfhost.rs` feeds the whole standard library to the self-hosted
+compiler. The tests compare its resolver with the Rust one, run the examples
+it builds, and bootstrap it: the Rust compiler builds stage 1, stage 1 builds
+stage 2, and stage 2 builds a byte-identical stage 3. The self-hosted
+compiler trusts the Rust checker; its own checker is the next port.
 
 The resolver's methods share one frame contract, the module-level
 `prop kept(before, after)`: namespaces and module paths keep their length,

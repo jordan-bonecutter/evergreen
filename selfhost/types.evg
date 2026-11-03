@@ -261,7 +261,7 @@ pub fn substitute(ty: &Type, bindings: &Vec<Binding>) -> Type {
     let round = 0;
     while round < 4 {
         let next = substitute_once(&current, bindings);
-        if next == current {
+        if same_type(&next, &current) {
             drop(next);
             return current;
         }
@@ -345,8 +345,138 @@ pub fn pointee(ty: &Type) -> Option<Type>
     Option::none()
 }
 
+pub fn same_place(a: &Place, b: &Place) -> bool {
+    if !(a.root == b.root) {
+        return false;
+    }
+    if a.projections.length() != b.projections.length() {
+        return false;
+    }
+    let i = 0;
+    while i < a.projections.length() {
+        if !(*a.projections.get(i) == *b.projections.get(i)) {
+            return false;
+        }
+        i = i + 1;
+    }
+    true
+}
+
+pub fn same_arg(a: &GenericArgument, b: &GenericArgument) -> bool {
+    if *a is Type && *b is Type {
+        return same_type(&(*a as Type), &(*b as Type));
+    }
+    if *a is Ideal && *b is Ideal {
+        return same_place(&(*a as Ideal), &(*b as Ideal));
+    }
+    false
+}
+
+pub fn same_args(a: &Vec<GenericArgument>, b: &Vec<GenericArgument>) -> bool {
+    if a.length() != b.length() {
+        return false;
+    }
+    let i = 0;
+    while i < a.length() {
+        if !same_arg(a.get(i), b.get(i)) {
+            return false;
+        }
+        i = i + 1;
+    }
+    true
+}
+
+pub fn same_types(a: &Vec<Type>, b: &Vec<Type>) -> bool {
+    if a.length() != b.length() {
+        return false;
+    }
+    let i = 0;
+    while i < a.length() {
+        if !same_type(a.get(i), b.get(i)) {
+            return false;
+        }
+        i = i + 1;
+    }
+    true
+}
+
+pub fn same_type(a: &Type, b: &Type) -> bool {
+    if *a is Machine && *b is Machine {
+        return *(&(*a as Machine)) == *(&(*b as Machine));
+    }
+    if *a is Integer && *b is Integer {
+        return true;
+    }
+    if *a is Null && *b is Null {
+        return true;
+    }
+    if *a is Unit && *b is Unit {
+        return true;
+    }
+    if *a is Never && *b is Never {
+        return true;
+    }
+    if *a is SelfType && *b is SelfType {
+        return true;
+    }
+    if *a is Param && *b is Param {
+        return *(&(*a as Param)) == *(&(*b as Param));
+    }
+    if *a is Named && *b is Named {
+        let x = &(*a as Named);
+        let y = &(*b as Named);
+        return x.id == y.id && same_args(&x.args, &y.args);
+    }
+    if *a is Union && *b is Union {
+        return same_types(&(*a as Union), &(*b as Union));
+    }
+    if *a is Shape && *b is Shape {
+        return same_type((&(*a as Shape)).get(), (&(*b as Shape)).get());
+    }
+    if *a is Ref && *b is Ref {
+        let x = &(*a as Ref);
+        let y = &(*b as Ref);
+        return x.kind == y.kind && same_type(x.inner.get(), y.inner.get());
+    }
+    if *a is Unique && *b is Unique {
+        let x = &(*a as Unique);
+        let y = &(*b as Unique);
+        return same_type(x.inner.get(), y.inner.get()) && same_place(&x.place, &y.place);
+    }
+    if *a is Shared && *b is Shared {
+        let x = &(*a as Shared);
+        let y = &(*b as Shared);
+        return same_type(x.inner.get(), y.inner.get()) && same_place(&x.place, &y.place);
+    }
+    if *a is ArrayHead && *b is ArrayHead {
+        let x = &(*a as ArrayHead);
+        let y = &(*b as ArrayHead);
+        return same_type(x.element.get(), y.element.get()) && same_place(&x.length, &y.length);
+    }
+    if *a is Fn && *b is Fn {
+        let x = &(*a as Fn);
+        let y = &(*b as Fn);
+        return same_types(&x.params, &y.params) && same_type(x.ret.get(), y.ret.get());
+    }
+    false
+}
+
+pub fn same_bindings(a: &Vec<Binding>, b: &Vec<Binding>) -> bool {
+    if a.length() != b.length() {
+        return false;
+    }
+    let i = 0;
+    while i < a.length() {
+        if a.get(i).param != b.get(i).param || !same_arg(&a.get(i).arg, &b.get(i).arg) {
+            return false;
+        }
+        i = i + 1;
+    }
+    true
+}
+
 pub fn same(a: &Type, b: &Type) -> bool {
-    *a == *b || *a is Never || *b is Never
+    same_type(a, b) || *a is Never || *b is Never
 }
 
 pub fn member_of(member: &Type, union: &Type) -> bool {
@@ -793,7 +923,7 @@ fn bind_param(id: usize, actual: &Type, bindings: &mut Vec<Binding>, placeholder
             return false;
         }
         let bound = arg as Type;
-        let agrees = if from_pattern { bound == *actual || unify_infer(&bound, actual, bindings, placeholders) } else { bound == *actual || unify_infer(actual, &bound, bindings, placeholders) };
+        let agrees = if from_pattern { same_type(&bound, actual) || unify_infer(&bound, actual, bindings, placeholders) } else { same_type(&bound, actual) || unify_infer(actual, &bound, bindings, placeholders) };
         drop(bound);
         return agrees;
     }
@@ -832,7 +962,7 @@ pub fn unify_infer(template: &Type, actual: &Type, bindings: &mut Vec<Binding>, 
                 if !unify_infer(&(*x as Type), &(*y as Type), bindings, placeholders) {
                     return false;
                 }
-            } else if !(*x == *y) {
+            } else if !same_arg(x, y) {
                 return false;
             }
             i = i + 1;

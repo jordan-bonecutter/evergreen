@@ -185,3 +185,39 @@ fn selfhost_compiler_builds_examples_that_run() {
         assert_eq!(String::from_utf8_lossy(&run.stdout), expected, "{file} printed something else");
     }
 }
+
+fn selfhost_sources() -> String {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files: Vec<_> = std::fs::read_dir(root.join("selfhost")).expect("selfhost dir").flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "evg")).collect();
+    files.sort();
+    files.iter().map(|f| std::fs::read_to_string(f).expect("source")).collect::<Vec<_>>().join("\n")
+}
+
+fn build_with(compiler: &Path, output: &Path, source: &str) {
+    let mut child = Command::new(compiler).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("compiler runs");
+    let input = format!("build {}\n{}== main\n{source}", output.display(), embedded_sections("x86_64"));
+    child.stdin.take().expect("stdin").write_all(input.as_bytes()).expect("write source");
+    let result = child.wait_with_output().expect("compiler finishes");
+    assert!(result.status.success(), "{} failed: {}", compiler.display(), String::from_utf8_lossy(&result.stderr));
+}
+
+#[test]
+fn selfhost_compiler_reaches_a_fixed_point() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let dir = std::env::temp_dir().join(format!("evg-bootstrap-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let stage1 = dir.join("stage1");
+    let status = Command::new(env!("CARGO_BIN_EXE_evg")).arg("build").arg(root.join("selfhost")).arg("--target").arg(root.join("targets/x86_64.evg")).arg("-o").arg(&stage1).status().expect("evg runs");
+    assert!(status.success(), "the Rust compiler builds the self-hosted compiler");
+    let sources = selfhost_sources();
+    let stage2 = dir.join("stage2");
+    build_with(&stage1, &stage2, &sources);
+    let hello = dir.join("hello");
+    build_with(&stage2, &hello, &std::fs::read_to_string(root.join("examples/hello.evg")).expect("hello"));
+    let run = Command::new(&hello).output().expect("hello runs");
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "Hello, Evergreen\n");
+    let stage3 = dir.join("stage3");
+    build_with(&stage2, &stage3, &sources);
+    assert_eq!(std::fs::read(&stage2).expect("stage2"), std::fs::read(&stage3).expect("stage3"), "stage 2 and stage 3 differ");
+    let _ = std::fs::remove_dir_all(&dir);
+}

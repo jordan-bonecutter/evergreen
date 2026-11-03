@@ -111,6 +111,16 @@ pub fn clone_generics(generics: &Vec<GenericParameter>) -> Vec<GenericParameter>
     copied
 }
 
+pub fn same_instance(a: &Instance, b: &Instance) -> bool {
+    if a.id != b.id || !same_bindings(&a.bindings, &b.bindings) {
+        return false;
+    }
+    if a.self_type.is_some() != b.self_type.is_some() {
+        return false;
+    }
+    !a.self_type.is_some() || same_type(a.self_type.get(), b.self_type.get())
+}
+
 pub fn clone_instance(instance: &Instance) -> Instance {
     Instance {id: instance.id, bindings: clone_bindings(&instance.bindings), self_type: clone_option_type(&instance.self_type)}
 }
@@ -227,7 +237,7 @@ impl Generator {
         let erased = Instance {id: id, bindings: erased_bindings, self_type: erased_self};
         let k = 0;
         while k < self.instances.length() {
-            if *self.instances.get(k) == erased {
+            if same_instance(self.instances.get(k), &erased) {
                 drop(erased);
                 return k;
             }
@@ -2246,7 +2256,7 @@ impl Lowering {
             if matched.arms.length() == 0 {
                 return Type::Unit;
             }
-            return self.type_of(program, &matched.arms.get(0).body);
+            return self.match_type(program, matched);
         }
         if expr.kind is Integer {
             return Type::Integer;
@@ -2413,6 +2423,28 @@ impl Lowering {
             return Type::Unit;
         }
         Type::Unit
+    }
+
+    mut method& match_type(program: &Program, matched: &MatchExpr) -> Type
+        where matched.arms.len > 0
+    {
+        let arm = matched.arms.get(0);
+        let mark = self.inferred.length();
+        if arm.binding.is_some() && arm.variant.is_some() {
+            let aggregate = self.aggregate_type(program, matched.scrutinee.get());
+            let index = variant_index(program, &aggregate, &arm.variant.get().name);
+            drop(aggregate);
+            if index.is_some() && index.get().payload.is_some() {
+                self.inferred.push(InferredLocal {name: arm.binding.get().name.clone(), ty: clone_type(index.get().payload.get())});
+            }
+            drop(index);
+        }
+        let result = self.type_of(program, &arm.body);
+        while self.inferred.length() > mark {
+            let removed = self.inferred.pop();
+            drop(removed);
+        }
+        result
     }
 
     mut method& lower_type_pure(program: &Program, ty: &TypeExpr) -> Type {
