@@ -1,0 +1,298 @@
+use std::boxed::Box;
+use std::map::HashMap;
+use std::option::Option;
+use std::string::String;
+use std::vec::Vec;
+
+pub type MachineType = struct {
+    size: usize;
+    align: usize;
+    repr: Repr;
+};
+
+pub type IntegralRepr = struct {
+    signed: bool;
+    bits: usize;
+};
+
+pub type Repr = pattern {
+    Integral(IntegralRepr),
+    Boolean,
+};
+
+pub type NamedType = struct {
+    id: usize;
+    args: Vec<GenericArgument>;
+};
+
+pub type Reference = struct {
+    kind: RefKind;
+    inner: Box<Type>;
+};
+
+pub type PointerType = struct {
+    inner: Box<Type>;
+    place: Place;
+};
+
+pub type ArrayType = struct {
+    element: Box<Type>;
+    length: Place;
+};
+
+pub type FnTypeSig = struct {
+    params: Vec<Type>;
+    ret: Box<Type>;
+};
+
+pub type Type = pattern {
+    Machine(usize),
+    Integer,
+    Null,
+    Unit,
+    Never,
+    Named(NamedType),
+    Union(Vec<Type>),
+    Shape(Box<Type>),
+    Ref(Reference),
+    Unique(PointerType),
+    Shared(PointerType),
+    ArrayHead(ArrayType),
+    Param(usize),
+    SelfType,
+    Fn(FnTypeSig),
+};
+
+pub type GenericArgument = pattern {
+    Type(Type),
+    Ideal(Place),
+};
+
+pub type Place = struct {
+    root: PlaceRoot;
+    projections: Vec<Projection>;
+};
+
+pub type PlaceRoot = pattern {
+    SelfValue,
+    Param(String),
+    Result,
+    Plane(usize),
+};
+
+pub type Projection = pattern {
+    Field(String),
+    Deref,
+};
+
+pub type TypeDeclaration = struct {
+    name: String;
+    module: usize;
+    generics: Vec<GenericParameter>;
+    body: TypeBody;
+    facts: Vec<Fact>;
+    tags: Vec<usize>;
+    is_opaque: bool;
+    is_public: bool;
+    span: Span;
+};
+
+pub type TypeBody = pattern {
+    Alias(Type),
+    Struct(StructBody),
+    Pattern(Vec<VariantDeclaration>),
+    Machine(MachineType),
+    Unresolved(TypeExpr),
+};
+
+pub type StructBody = struct {
+    fields: Vec<FieldDeclaration>;
+    inner_types: Vec<InnerType>;
+};
+
+pub type InnerType = struct {
+    name: String;
+    ty: Type;
+};
+
+pub type FieldDeclaration = struct {
+    name: String;
+    ty: Type;
+    facts: Vec<Fact>;
+};
+
+pub type VariantDeclaration = struct {
+    name: String;
+    payload: Option<Type>;
+};
+
+pub type Fact = struct {
+    name: Option<String>;
+    proposition: Expr;
+    span: Span;
+};
+
+pub type GenericParameter = struct {
+    id: usize;
+    name: String;
+    kind: GenericParameterKind;
+    default: Option<Type>;
+};
+
+pub type GenericParameterKind = pattern {
+    Type(Vec<Bound>),
+    IdealValue(Type),
+    IdealType,
+};
+
+pub type TraitBound = struct {
+    id: usize;
+    args: Vec<GenericArgument>;
+};
+
+pub type Bound = pattern {
+    Trait(TraitBound),
+    Tag(usize),
+};
+
+pub type Owner = pattern {
+    Impl(usize),
+    Trait(usize),
+};
+
+pub type FnDeclaration = struct {
+    name: String;
+    module: usize;
+    owner: Option<Owner>;
+    generics: Vec<GenericParameter>;
+    receiver: Receiver;
+    params: Vec<Parameter>;
+    ret: Type;
+    preconditions: Vec<Expr>;
+    postconditions: Vec<Expr>;
+    body: FnBody;
+    is_public: bool;
+    span: Span;
+};
+
+pub type Parameter = struct {
+    name: String;
+    ty: Type;
+    span: Span;
+};
+
+pub type TraitDeclaration = struct {
+    name: String;
+    module: usize;
+    generics: Vec<GenericParameter>;
+    methods: Vec<usize>;
+    tags: Vec<usize>;
+    facts: Vec<Fact>;
+    span: Span;
+};
+
+pub type ImplDeclaration = struct {
+    module: usize;
+    generics: Vec<GenericParameter>;
+    trait_ref: Option<TraitBound>;
+    target: Type;
+    methods: Vec<usize>;
+    consts: Vec<usize>;
+    facts: Vec<Fact>;
+    span: Span;
+};
+
+pub type ConstDeclaration = struct {
+    name: String;
+    module: usize;
+    owner: Option<usize>;
+    ty: Type;
+    value: Expr;
+    span: Span;
+};
+
+pub type PropDeclaration = struct {
+    name: String;
+    module: usize;
+    params: Vec<String>;
+    body: Expr;
+    span: Span;
+};
+
+pub type TagDeclaration = struct {
+    name: String;
+    module: usize;
+};
+
+pub type Builtin = pattern {
+    Null,
+    Integer,
+    Never,
+    Shape,
+    Unique,
+    Shared,
+    ArrayHead,
+    MakeType,
+    Drop,
+    Panic,
+    Forget,
+    SwapTypes,
+    ShareCount,
+    SizeOf,
+    ReprModule,
+    BuiltinModule,
+    DropTrait,
+    NonCopiable,
+    Copiable,
+    NoDrop,
+};
+
+pub type ItemRef = pattern {
+    Type(usize),
+    Fn(usize),
+    Trait(usize),
+    Tag(usize),
+    Const(usize),
+    Prop(usize),
+    Module(usize),
+    Builtin(Builtin),
+};
+
+pub type Namespace = struct {
+    items: HashMap<String, ItemRef>;
+    imports: HashMap<String, ItemRef>;
+};
+
+pub type Program = struct {
+    types: Vec<TypeDeclaration>;
+    fns: Vec<FnDeclaration>;
+    traits: Vec<TraitDeclaration>;
+    impls: Vec<ImplDeclaration>;
+    consts: Vec<ConstDeclaration>;
+    props: Vec<PropDeclaration>;
+    tags: Vec<TagDeclaration>;
+    namespaces: Vec<Namespace>;
+    module_paths: Vec<Vec<String>>;
+    roots: HashMap<String, usize>;
+    prelude: HashMap<String, ItemRef>;
+    next_param: usize;
+};
+
+impl Program {
+    pub fn new() -> Self {
+        Self {
+            types: Vec::<TypeDeclaration>::new(),
+            fns: Vec::<FnDeclaration>::new(),
+            traits: Vec::<TraitDeclaration>::new(),
+            impls: Vec::<ImplDeclaration>::new(),
+            consts: Vec::<ConstDeclaration>::new(),
+            props: Vec::<PropDeclaration>::new(),
+            tags: Vec::<TagDeclaration>::new(),
+            namespaces: Vec::<Namespace>::new(),
+            module_paths: Vec::<Vec<String>>::new(),
+            roots: HashMap::<String, usize>::new(),
+            prelude: HashMap::<String, ItemRef>::new(),
+            next_param: 0
+        }
+    }
+}

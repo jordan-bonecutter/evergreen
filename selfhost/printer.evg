@@ -1,0 +1,914 @@
+use std::io::print;
+use std::option::Option;
+use std::string::String;
+use std::vec::Vec;
+
+pub type Printer = struct {
+    out: Vec<u8>;
+    depth: usize;
+};
+
+fn text(out: &mut Vec<u8>, s: str) {
+    let i = 0;
+    while i < s.len {
+        out.push(s.data[i]);
+        i = i + 1;
+    }
+}
+
+fn escaped(out: &mut Vec<u8>, s: str) {
+    out.push(QUOTE);
+    let i = 0;
+    while i < s.len {
+        let byte = s.data[i];
+        if byte == QUOTE || byte == BACKSLASH {
+            out.push(BACKSLASH);
+            out.push(byte);
+        } else if byte == NEWLINE {
+            out.push(BACKSLASH);
+            out.push(110);
+        } else if byte == TAB {
+            out.push(BACKSLASH);
+            out.push(116);
+        } else if byte == 0 {
+            out.push(BACKSLASH);
+            out.push(48);
+        } else {
+            out.push(byte);
+        }
+        i = i + 1;
+    }
+    out.push(QUOTE);
+}
+
+fn binary_text(op: &BinaryOp) -> str {
+    if *op is Add { "+" }
+    else if *op is Sub { "-" }
+    else if *op is Mul { "*" }
+    else if *op is Div { "/" }
+    else if *op is Rem { "%" }
+    else if *op is BitAnd { "&" }
+    else if *op is BitOr { "|" }
+    else if *op is BitXor { "^" }
+    else if *op is Shl { "<<" }
+    else if *op is Shr { ">>" }
+    else if *op is Eq { "==" }
+    else if *op is Ne { "!=" }
+    else if *op is Lt { "<" }
+    else if *op is Le { "<=" }
+    else if *op is Gt { ">" }
+    else if *op is Ge { ">=" }
+    else if *op is And { "&&" }
+    else if *op is Or { "||" }
+    else if *op is Iff { "<=>" }
+    else { "=>" }
+}
+
+fn ref_text(kind: &RefKind) -> str {
+    if *kind is Mutable { "&mut " } else if *kind is Const { "&const " } else { "&" }
+}
+
+fn is_builtin_constructor(name: str) -> bool {
+    name.equals(&"unique") || name.equals(&"shared") || name.equals(&"array_head") || name.equals(&"make_type")
+}
+
+fn needs_parens_as_operand(expr: &Expr) -> bool {
+    expr.kind is Binary || expr.kind is Cast || expr.kind is Is || expr.kind is Unary || expr.kind is If || expr.kind is Match || expr.kind is Forall || expr.kind is Update
+}
+
+fn needs_parens_as_base(expr: &Expr) -> bool {
+    needs_parens_as_operand(expr) || expr.kind is StructLit || expr.kind is Block
+}
+
+impl Printer {
+    pub fn new() -> Self {
+        Self {out: Vec::<u8>::new(), depth: 0}
+    }
+
+    pub method& emit() {
+        print(str {len: self.out.length(), data: self.out.as_slice()});
+    }
+
+    mut method& word(s: str) {
+        text(&mut self.out, s);
+    }
+
+    mut method& byte(b: u8) {
+        self.out.push(b);
+    }
+
+    mut method& newline() {
+        self.out.push(NEWLINE);
+        let i = 0;
+        while i < self.depth {
+            self.word("    ");
+            i = i + 1;
+        }
+    }
+
+    mut method& ident(name: &Ident) {
+        self.word(name.name.as_str());
+    }
+
+    pub mut method& module(module: &Module) {
+        let i = 0;
+        while i < module.items.length() {
+            if i > 0 && !(module.items.get(i).kind is Use && module.items.get(i - 1).kind is Use) {
+                self.newline();
+            }
+            self.item(module.items.get(i));
+            self.newline();
+            i = i + 1;
+        }
+    }
+
+    mut method& visibility(visibility: &Visibility) {
+        if *visibility is Public {
+            self.word("pub ");
+        }
+    }
+
+    mut method& item(item: &Item) {
+        self.visibility(&item.visibility);
+        let kind = &item.kind;
+        if *kind is Use {
+            self.word("use ");
+            self.path(&(*kind as Use));
+            self.byte(59);
+        } else if *kind is Type {
+            self.type_decl(&(*kind as Type));
+        } else if *kind is Tag {
+            self.word("tag ");
+            self.ident(&(*kind as Tag));
+            self.byte(59);
+        } else if *kind is Trait {
+            self.trait_decl(&(*kind as Trait));
+        } else if *kind is Impl {
+            self.impl_decl(&(*kind as Impl));
+        } else if *kind is Fn {
+            self.fn_decl(&(*kind as Fn));
+        } else if *kind is Const {
+            self.const_decl(&(*kind as Const));
+        } else if *kind is Prop {
+            self.prop_decl(&(*kind as Prop));
+        }
+    }
+
+    mut method& generics(generics: &Generics) {
+        if generics.params.length() == 0 {
+            return;
+        }
+        self.byte(60);
+        let i = 0;
+        while i < generics.params.length() {
+            if i > 0 {
+                self.word(", ");
+            }
+            let param = generics.params.get(i);
+            self.ident(&param.name);
+            let kind = &param.kind;
+            if *kind is Type {
+                let bounds = &(*kind as Type);
+                let j = 0;
+                while j < bounds.length() {
+                    self.word(if j == 0 { ": " } else { " + " });
+                    self.path(bounds.get(j));
+                    j = j + 1;
+                }
+            } else if *kind is IdealValue {
+                self.word(": ideal ");
+                self.type_expr(&(*kind as IdealValue));
+            } else {
+                self.word(": ideal type");
+            }
+            if param.default.is_some() {
+                self.word(" = ");
+                self.type_expr(param.default.get());
+            }
+            i = i + 1;
+        }
+        self.byte(62);
+    }
+
+    mut method& constraints(facts: &Vec<FactDecl>) {
+        if facts.length() == 0 {
+            return;
+        }
+        self.word(" where {");
+        self.depth = self.depth + 1;
+        let i = 0;
+        while i < facts.length() {
+            self.newline();
+            self.fact_decl(facts.get(i));
+            self.byte(59);
+            i = i + 1;
+        }
+        self.depth = self.depth - 1;
+        self.newline();
+        self.byte(125);
+    }
+
+    mut method& fact_decl(declared: &FactDecl) {
+        if declared.name.is_some() {
+            self.word("fact ");
+            self.ident(declared.name.get());
+            self.word(" = ");
+        }
+        self.expr(&declared.proposition, true);
+    }
+
+    mut method& type_decl(decl: &TypeDecl) {
+        if decl.is_opaque {
+            self.word("opaque ");
+        }
+        self.word("type ");
+        self.ident(&decl.name);
+        self.generics(&decl.generics);
+        self.word(" = ");
+        self.type_expr(&decl.body);
+        self.constraints(&decl.constraints);
+        self.byte(59);
+    }
+
+    mut method& trait_decl(decl: &TraitDecl) {
+        self.word("trait ");
+        self.ident(&decl.name);
+        self.generics(&decl.generics);
+        self.constraints(&decl.constraints);
+        self.members(&decl.members);
+    }
+
+    mut method& impl_decl(decl: &ImplDecl) {
+        self.word("impl");
+        self.generics(&decl.generics);
+        self.byte(SPACE);
+        if decl.trait_path.is_some() {
+            self.path(decl.trait_path.get());
+            self.word(" for ");
+        }
+        self.type_expr(&decl.target);
+        self.members(&decl.members);
+    }
+
+    mut method& members(members: &Vec<Member>) {
+        self.word(" {");
+        self.depth = self.depth + 1;
+        let i = 0;
+        while i < members.length() {
+            self.newline();
+            if i > 0 {
+                self.newline();
+            }
+            let member = members.get(i);
+            self.visibility(&member.visibility);
+            let kind = &member.kind;
+            if *kind is Fn {
+                self.fn_decl(&(*kind as Fn));
+            } else if *kind is Const {
+                self.const_decl(&(*kind as Const));
+            } else if *kind is Type {
+                self.type_decl(&(*kind as Type));
+            } else {
+                self.fact_decl(&(*kind as Fact));
+                self.byte(59);
+            }
+            i = i + 1;
+        }
+        self.depth = self.depth - 1;
+        self.newline();
+        self.byte(125);
+    }
+
+    mut method& receiver(receiver: &Receiver) {
+        if *receiver is None {
+            self.word("fn ");
+        } else if *receiver is Value {
+            self.word("method ");
+        } else if *receiver is Perfect {
+            self.word("method& ");
+        } else if *receiver is Mutable {
+            self.word("mut method& ");
+        } else {
+            self.word("const method& ");
+        }
+    }
+
+    mut method& fn_decl(decl: &FnDecl) {
+        if decl.body is Extern {
+            self.word("extern ");
+        }
+        if decl.body is Lemma {
+            self.word("lemma ");
+        } else {
+            self.receiver(&decl.receiver);
+        }
+        self.ident(&decl.name);
+        self.generics(&decl.generics);
+        self.byte(40);
+        let i = 0;
+        while i < decl.params.length() {
+            if i > 0 {
+                self.word(", ");
+            }
+            let param = decl.params.get(i);
+            self.ident(&param.name);
+            self.word(": ");
+            self.type_expr(&param.ty);
+            i = i + 1;
+        }
+        self.byte(41);
+        if decl.ret.is_some() {
+            self.word(" -> ");
+            self.type_expr(decl.ret.get());
+        }
+        self.depth = self.depth + 1;
+        i = 0;
+        while i < decl.preconditions.length() {
+            self.newline();
+            self.word("where ");
+            self.expr(decl.preconditions.get(i), true);
+            i = i + 1;
+        }
+        i = 0;
+        while i < decl.postconditions.length() {
+            self.newline();
+            self.word("ensures ");
+            self.expr(decl.postconditions.get(i), true);
+            i = i + 1;
+        }
+        self.depth = self.depth - 1;
+        let contracted = decl.preconditions.length() + decl.postconditions.length() > 0;
+        let body = &decl.body;
+        if *body is Block {
+            if contracted { self.newline(); } else { self.byte(SPACE); }
+            self.block(&(*body as Block));
+        } else if *body is Lemma {
+            if contracted { self.newline(); } else { self.byte(SPACE); }
+            self.block(&(*body as Lemma));
+        } else if *body is Extern {
+            self.word(" by ");
+            self.proof(&(*body as Extern));
+            self.byte(59);
+        } else {
+            self.byte(59);
+        }
+    }
+
+    mut method& proof(proof: &Proof) {
+        self.byte(123);
+        let i = 0;
+        while i < proof.steps.length() {
+            if i > 0 {
+                self.word("; ");
+            }
+            self.expr(proof.steps.get(i), false);
+            i = i + 1;
+        }
+        self.byte(125);
+    }
+
+    mut method& const_decl(decl: &ConstDecl) {
+        self.word("const ");
+        self.ident(&decl.name);
+        self.word(": ");
+        self.type_expr(&decl.ty);
+        self.word(" = ");
+        self.expr(&decl.value, false);
+        self.byte(59);
+    }
+
+    mut method& prop_decl(decl: &PropDecl) {
+        self.word("prop ");
+        self.ident(&decl.name);
+        self.byte(40);
+        let i = 0;
+        while i < decl.params.length() {
+            if i > 0 {
+                self.word(", ");
+            }
+            self.ident(decl.params.get(i));
+            i = i + 1;
+        }
+        self.word(") = ");
+        self.expr(&decl.body, false);
+        self.byte(59);
+    }
+
+    mut method& path(path: &Path) {
+        let i = 0;
+        while i < path.segments.length() {
+            if i > 0 {
+                self.word("::");
+            }
+            self.segment(path.segments.get(i), false);
+            i = i + 1;
+        }
+    }
+
+    mut method& segment(segment: &PathSegment, turbofish: bool) {
+        self.ident(&segment.name);
+        if segment.generics.length() == 0 {
+            return;
+        }
+        let constructor = !turbofish && is_builtin_constructor(segment.name.name.as_str());
+        if turbofish {
+            self.word("::<");
+        } else if constructor {
+            self.byte(40);
+        } else {
+            self.byte(60);
+        }
+        self.generic_args(&segment.generics);
+        self.byte(if constructor { 41 } else { 62 });
+    }
+
+    mut method& generic_args(args: &Vec<GenericArg>) {
+        let i = 0;
+        while i < args.length() {
+            if i > 0 {
+                self.word(", ");
+            }
+            let arg = args.get(i);
+            if arg.name.is_some() {
+                self.ident(arg.name.get());
+                self.word(": ");
+            }
+            let value = &arg.value;
+            if *value is Type {
+                self.type_expr(&(*value as Type));
+            } else if *value is Ideal {
+                self.word("ideal ");
+                self.expr(&(*value as Ideal), true);
+            } else {
+                self.expr(&(*value as Value), false);
+            }
+            i = i + 1;
+        }
+    }
+
+    mut method& type_expr(ty: &TypeExpr) {
+        let kind = &ty.kind;
+        if *kind is Path {
+            self.path(&(*kind as Path));
+        } else if *kind is SelfType {
+            self.word("Self");
+        } else if *kind is Unit {
+            self.word("()");
+        } else if *kind is Never {
+            self.word("never");
+        } else if *kind is Struct {
+            self.struct_type(&(*kind as Struct));
+        } else if *kind is Pattern {
+            self.pattern_type(&(*kind as Pattern));
+        } else if *kind is Union {
+            let members = &(*kind as Union);
+            let i = 0;
+            while i < members.length() {
+                if i > 0 {
+                    self.word(" | ");
+                }
+                self.type_expr(members.get(i));
+                i = i + 1;
+            }
+        } else if *kind is Shape {
+            self.word("shape(");
+            self.type_expr((&(*kind as Shape)).get());
+            self.byte(41);
+        } else if *kind is Ref {
+            let reference = &(*kind as Ref);
+            self.word(ref_text(&reference.kind));
+            self.type_expr(reference.inner.get());
+        } else if *kind is Ideal {
+            self.word("ideal ");
+            self.type_expr((&(*kind as Ideal)).get());
+        } else {
+            let function = &(*kind as Fn);
+            self.word("fn(");
+            let i = 0;
+            while i < function.params.length() {
+                if i > 0 {
+                    self.word(", ");
+                }
+                self.type_expr(function.params.get(i));
+                i = i + 1;
+            }
+            self.byte(41);
+            if function.ret.is_some() {
+                self.word(" -> ");
+                self.type_expr(function.ret.get().get());
+            }
+        }
+    }
+
+    mut method& struct_type(body: &StructType) {
+        self.word("struct {");
+        self.depth = self.depth + 1;
+        let i = 0;
+        while i < body.inner_types.length() {
+            self.newline();
+            self.type_decl(body.inner_types.get(i));
+            i = i + 1;
+        }
+        i = 0;
+        while i < body.fields.length() {
+            self.newline();
+            let field = body.fields.get(i);
+            self.ident(&field.name);
+            self.word(": ");
+            self.type_expr(&field.ty);
+            self.constraints(&field.constraints);
+            self.byte(59);
+            i = i + 1;
+        }
+        self.depth = self.depth - 1;
+        self.newline();
+        self.byte(125);
+    }
+
+    mut method& pattern_type(variants: &Vec<Variant>) {
+        self.word("pattern {");
+        self.depth = self.depth + 1;
+        let i = 0;
+        while i < variants.length() {
+            self.newline();
+            let variant = variants.get(i);
+            self.ident(&variant.name);
+            if variant.payload.is_some() {
+                self.byte(40);
+                self.type_expr(variant.payload.get());
+                self.byte(41);
+            }
+            self.byte(44);
+            i = i + 1;
+        }
+        self.depth = self.depth - 1;
+        self.newline();
+        self.byte(125);
+    }
+
+    mut method& block(block: &Block) {
+        self.byte(123);
+        self.depth = self.depth + 1;
+        let i = 0;
+        while i < block.stmts.length() {
+            self.newline();
+            self.stmt(block.stmts.get(i));
+            i = i + 1;
+        }
+        if block.tail.is_some() {
+            self.newline();
+            self.expr(block.tail.get().get(), false);
+        }
+        self.depth = self.depth - 1;
+        self.newline();
+        self.byte(125);
+    }
+
+    mut method& stmt(stmt: &Stmt) {
+        let kind = &stmt.kind;
+        if *kind is Let {
+            let binding = &(*kind as Let);
+            if binding.is_ideal {
+                self.word("ideal ");
+            }
+            self.word("let ");
+            let bound = &binding.binding;
+            if *bound is Binding {
+                self.ident(&(*bound as Binding));
+            } else {
+                let names = &(*bound as Destructure);
+                self.byte(123);
+                let i = 0;
+                while i < names.length() {
+                    if i > 0 {
+                        self.word(", ");
+                    }
+                    self.ident(names.get(i));
+                    i = i + 1;
+                }
+                self.byte(125);
+            }
+            if binding.ty.is_some() {
+                self.word(": ");
+                self.type_expr(binding.ty.get());
+            }
+            self.word(" = ");
+            self.expr(&binding.init, false);
+            self.byte(59);
+        } else if *kind is Fact {
+            let stated = &(*kind as Fact);
+            self.word("fact ");
+            if stated.name.is_some() {
+                self.ident(stated.name.get());
+                self.word(" = ");
+            }
+            self.expr(&stated.proposition, false);
+            if stated.proof.is_some() {
+                self.word(" by ");
+                self.proof(stated.proof.get());
+            }
+            self.byte(59);
+        } else if *kind is Prop {
+            let declared = &(*kind as Prop);
+            self.word("prop ");
+            self.ident(&declared.name);
+            self.word(" = ");
+            self.expr(&declared.proposition, false);
+            self.byte(59);
+        } else if *kind is While {
+            let repeat = &(*kind as While);
+            self.word("while ");
+            self.expr(&repeat.condition, true);
+            self.byte(SPACE);
+            self.block(&repeat.body);
+        } else if *kind is Return {
+            let value = &(*kind as Return);
+            self.word("return");
+            if value.is_some() {
+                self.byte(SPACE);
+                self.expr(value.get(), false);
+            }
+            self.byte(59);
+        } else if *kind is Break {
+            self.word("break;");
+        } else if *kind is Continue {
+            self.word("continue;");
+        } else if *kind is Assign {
+            let assignment = &(*kind as Assign);
+            self.expr(&assignment.target, false);
+            self.word(" = ");
+            self.expr(&assignment.value, false);
+            self.byte(59);
+        } else {
+            let statement = &(*kind as Expr);
+            self.expr(&statement.expr, false);
+            if statement.terminated {
+                self.byte(59);
+            }
+        }
+    }
+
+    mut method& args(args: &Vec<Expr>) {
+        self.byte(40);
+        let i = 0;
+        while i < args.length() {
+            if i > 0 {
+                self.word(", ");
+            }
+            self.expr(args.get(i), false);
+            i = i + 1;
+        }
+        self.byte(41);
+    }
+
+    mut method& operand(expr: &Expr, guarded: bool) {
+        if needs_parens_as_operand(expr) || (guarded && expr.kind is StructLit) {
+            self.byte(40);
+            self.expr(expr, false);
+            self.byte(41);
+        } else {
+            self.expr(expr, guarded);
+        }
+    }
+
+    mut method& base(expr: &Expr, guarded: bool) {
+        if needs_parens_as_base(expr) || (guarded && expr.kind is StructLit) {
+            self.byte(40);
+            self.expr(expr, false);
+            self.byte(41);
+        } else {
+            self.expr(expr, guarded);
+        }
+    }
+
+    mut method& expr(expr: &Expr, guarded: bool) {
+        let kind = &expr.kind;
+        if *kind is Integer {
+            self.word((&(*kind as Integer)).as_str());
+        } else if *kind is Bool {
+            self.word(if *(&(*kind as Bool)) { "true" } else { "false" });
+        } else if *kind is Str {
+            escaped(&mut self.out, (&(*kind as Str)).as_str());
+        } else if *kind is Unit {
+            self.word("()");
+        } else if *kind is SelfValue {
+            self.word("self");
+        } else if *kind is Path {
+            let path = &(*kind as Path);
+            let i = 0;
+            while i < path.segments.length() {
+                if i > 0 {
+                    self.word("::");
+                }
+                self.segment(path.segments.get(i), true);
+                i = i + 1;
+            }
+        } else if *kind is Field {
+            let field = &(*kind as Field);
+            self.base(field.base.get(), guarded);
+            self.byte(46);
+            self.ident(&field.name);
+        } else if *kind is Index {
+            let index = &(*kind as Index);
+            self.base(index.base.get(), guarded);
+            self.byte(91);
+            self.expr(index.index.get(), false);
+            self.byte(93);
+        } else if *kind is Slice {
+            let slice = &(*kind as Slice);
+            self.base(slice.base.get(), guarded);
+            self.byte(91);
+            self.expr(slice.low.get(), false);
+            self.word("..");
+            self.expr(slice.high.get(), false);
+            self.byte(93);
+        } else if *kind is Call {
+            let call = &(*kind as Call);
+            self.base(call.callee.get(), guarded);
+            self.args(&call.args);
+        } else if *kind is MethodCall {
+            let call = &(*kind as MethodCall);
+            self.base(call.receiver.get(), guarded);
+            self.byte(46);
+            self.ident(&call.name);
+            if call.generics.length() > 0 {
+                self.word("::<");
+                self.generic_args(&call.generics);
+                self.byte(62);
+            }
+            self.args(&call.args);
+        } else if *kind is Unary {
+            let unary = &(*kind as Unary);
+            let op = &unary.op;
+            if *op is Deref {
+                self.byte(42);
+            } else if *op is Not {
+                self.byte(33);
+            } else if *op is Negate {
+                self.byte(45);
+            } else {
+                self.word(ref_text(&(*op as Ref)));
+            }
+            self.operand(unary.operand.get(), guarded);
+        } else if *kind is Binary {
+            let binary = &(*kind as Binary);
+            self.operand(binary.left.get(), guarded);
+            self.byte(SPACE);
+            self.word(binary_text(&binary.op));
+            self.byte(SPACE);
+            self.operand(binary.right.get(), guarded);
+        } else if *kind is Cast {
+            let cast = &(*kind as Cast);
+            self.operand(cast.operand.get(), guarded);
+            self.word(" as ");
+            self.type_expr(&cast.ty);
+        } else if *kind is Is {
+            let test = &(*kind as Is);
+            self.operand(test.operand.get(), guarded);
+            self.word(" is ");
+            self.path(&test.variant);
+        } else if *kind is TypeOf {
+            self.word("typeof(");
+            self.expr((&(*kind as TypeOf)).get(), false);
+            self.byte(41);
+        } else if *kind is Old {
+            self.word("old(");
+            self.expr((&(*kind as Old)).get(), false);
+            self.byte(41);
+        } else if *kind is Plane {
+            self.word("plane(");
+            self.expr((&(*kind as Plane)).get(), false);
+            self.byte(41);
+        } else if *kind is Type {
+            self.type_expr(&(*kind as Type));
+        } else if *kind is Associated {
+            let associated = &(*kind as Associated);
+            self.type_expr(&associated.ty);
+            let i = 0;
+            while i < associated.segments.length() {
+                self.word("::");
+                self.segment(associated.segments.get(i), true);
+                i = i + 1;
+            }
+        } else if *kind is Forall {
+            let quantified = &(*kind as Forall);
+            self.word("forall(");
+            self.ident(&quantified.binder);
+            self.word(": ");
+            self.type_expr(&quantified.ty);
+            self.byte(41);
+            if quantified.condition.is_some() {
+                self.word(" where ");
+                self.expr(quantified.condition.get().get(), true);
+            }
+            self.byte(SPACE);
+            self.forall_body(quantified.body.get());
+        } else if *kind is StructLit {
+            let literal = &(*kind as StructLit);
+            self.type_expr(&literal.ty);
+            self.word(" {");
+            let i = 0;
+            while i < literal.fields.length() {
+                if i > 0 {
+                    self.word(", ");
+                }
+                let field = literal.fields.get(i);
+                self.ident(&field.name);
+                self.word(": ");
+                self.expr(&field.value, false);
+                i = i + 1;
+            }
+            self.byte(125);
+        } else if *kind is Block {
+            self.block(&(*kind as Block));
+        } else if *kind is If {
+            self.if_expr(&(*kind as If));
+        } else if *kind is Update {
+            let revision = &(*kind as Update);
+            self.word("update ");
+            let i = 0;
+            while i < revision.facts.length() {
+                if i > 0 {
+                    self.word(", ");
+                }
+                self.expr(revision.facts.get(i), true);
+                i = i + 1;
+            }
+            self.word(" with {");
+            self.depth = self.depth + 1;
+            i = 0;
+            while i < revision.results.length() {
+                self.newline();
+                self.expr(revision.results.get(i), false);
+                self.byte(59);
+                i = i + 1;
+            }
+            self.depth = self.depth - 1;
+            self.newline();
+            self.word("} by ");
+            self.block(&revision.body);
+        } else {
+            let matching = &(*kind as Match);
+            self.word("match ");
+            self.expr(matching.scrutinee.get(), true);
+            self.word(" {");
+            self.depth = self.depth + 1;
+            let i = 0;
+            while i < matching.arms.length() {
+                self.newline();
+                let arm = matching.arms.get(i);
+                if arm.variant.is_some() {
+                    self.ident(arm.variant.get());
+                    if arm.binding.is_some() {
+                        self.byte(40);
+                        self.ident(arm.binding.get());
+                        self.byte(41);
+                    }
+                } else {
+                    self.byte(95);
+                }
+                self.word(" => ");
+                self.expr(&arm.body, false);
+                self.byte(44);
+                i = i + 1;
+            }
+            self.depth = self.depth - 1;
+            self.newline();
+            self.byte(125);
+        }
+    }
+
+    mut method& forall_body(body: &Expr) {
+        if body.kind is Block {
+            self.block(&(body.kind as Block));
+        } else {
+            self.byte(123);
+            self.byte(SPACE);
+            self.expr(body, false);
+            self.byte(SPACE);
+            self.byte(125);
+        }
+    }
+
+    mut method& if_expr(branch: &IfExpr) {
+        self.word("if ");
+        self.expr(branch.condition.get(), true);
+        self.byte(SPACE);
+        self.block(&branch.then);
+        if branch.otherwise.is_some() {
+            self.word(" else ");
+            let otherwise = branch.otherwise.get().get();
+            if otherwise.kind is If {
+                self.if_expr(&(otherwise.kind as If));
+            } else if otherwise.kind is Block {
+                self.block(&(otherwise.kind as Block));
+            } else {
+                self.byte(123);
+                self.byte(SPACE);
+                self.expr(otherwise, false);
+                self.byte(SPACE);
+                self.byte(125);
+            }
+        }
+    }
+}
