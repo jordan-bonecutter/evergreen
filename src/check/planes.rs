@@ -135,7 +135,7 @@ impl Ctx<'_> {
 
     pub fn assume_well_formed(&mut self, id: PlaneId) -> Result<()> {
         for plane in self.state.subtree(id) {
-            if self.state.plane(plane).lazy.is_some() {
+            if self.state.plane(plane).lazy.is_some() || matches!(self.state.plane(plane).content, Content::Moved) {
                 continue;
             }
             let ty = self.state.plane(plane).ty.clone();
@@ -163,8 +163,7 @@ impl Ctx<'_> {
                 let count = self.share_count(target);
                 self.state.assume(Prop::Le(int(1), count));
             }
-            if let Some(variants) = self.types().variants(&ty) {
-                let tag = self.state.field(plane, "tag").map(|t| self.state.value(t)).expect("pattern tag");
+            if let (Some(variants), Some(tag)) = (self.types().variants(&ty), self.state.field(plane, "tag").map(|t| self.state.value(t))) {
                 self.state.assume(Prop::Le(int(0), tag.clone()));
                 self.state.assume(Prop::Lt(tag.clone(), int(variants.len() as i64)));
                 for (k, (variant, payload)) in variants.iter().enumerate() {

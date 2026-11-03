@@ -1,4 +1,5 @@
 use std::fs::read_stdin;
+use std::fs::write_executable;
 use std::io::eprint;
 use std::io::print;
 use std::result::Result;
@@ -93,6 +94,18 @@ fn parse_items(source: str) -> Result<Vec<Item>, String> {
     Result::Ok(module.items)
 }
 
+fn exit_program(status: isize) -> Vec<u8> {
+    let asm = Asm::new();
+    let entry = asm.position();
+    asm.mov_ri(&Reg::Rdi, status);
+    asm.mov_ri(&Reg::Rax, 60);
+    asm.syscall();
+    let code = asm.finish(code_address());
+    let image = executable(&code, entry);
+    drop(code);
+    image
+}
+
 fn main() -> isize {
     let input = read_stdin();
     if input is Err {
@@ -104,6 +117,14 @@ fn main() -> isize {
     let split = line_end(whole, 0);
     let command = str {len: split, data: &whole.data[0..split]};
     let printing = command.equals(&"print");
+    let building = command.len >= 6 && command.data[0] == 98 && command.data[1] == 117 && command.data[2] == 105 && command.data[3] == 108 && command.data[4] == 100 && command.data[5] == 32;
+    let output = if building { str {len: command.len - 6, data: &command.data[6..command.len]} } else { str {len: 0, data: &command.data[0..0]} };
+    if command.equals(&"assemble") {
+        let image = exit_program(42);
+        let n = image.length();
+        print(str {len: n, data: &image.as_slice()[0..n]});
+        return 0;
+    }
     let source = if split < whole.len { str {len: whole.len - split - 1, data: &whole.data[split + 1..whole.len]} } else { str {len: 0, data: &whole.data[0..0]} };
     let modules = Vec::<ModuleSource>::new();
     if !header_at(source, 0) {
@@ -168,6 +189,28 @@ fn main() -> isize {
         report.push_ascii(10);
         eprint(report.as_str());
         return 1;
+    }
+    if building {
+        let failure: Option<Diag> = Option::none();
+        let image = compile(&resolver.program, &mut failure);
+        if failure.is_some() {
+            let report = String::from("evg: ");
+            report.push_str(failure.get().message.as_str());
+            report.push_str(" at byte ");
+            report.push_usize(failure.get().at);
+            report.push_ascii(10);
+            eprint(report.as_str());
+            drop(image);
+            return 1;
+        }
+        let n = image.length();
+        let written = write_executable(output, str {len: n, data: &image.as_slice()[0..n]});
+        drop(image);
+        if written is Err {
+            eprint("evg: cannot write the output file\n");
+            return 1;
+        }
+        return 0;
     }
     let report = String::new();
     report.push_str("types: ");

@@ -35,6 +35,7 @@ pub type Scope = struct {
     self_type: Option<Type>;
     inner_types: Vec<InnerType>;
     failure: Option<Diag>;
+    infer_missing: bool;
 };
 
 pub fn clone_type(ty: &Type) -> Type {
@@ -215,7 +216,7 @@ impl Scope {
     pub fn new(module: usize) -> Self
         ensures result.module == module && result.generics.len == 0 && result.inner_types.len == 0 && !result.failure.ok
     {
-        Self {module: module, generics: Vec::<GenericInScope>::new(), self_type: Option::none(), inner_types: Vec::<InnerType>::new(), failure: Option::none()}
+        Self {module: module, generics: Vec::<GenericInScope>::new(), self_type: Option::none(), inner_types: Vec::<InnerType>::new(), failure: Option::none(), infer_missing: false}
     }
 
     pub method& ok() -> bool
@@ -676,9 +677,12 @@ impl Scope {
                     self.fail_named("generic argument for `", &param.name, "` has the wrong kind", at);
                     lowered.push(GenericArgument::Type(Type::Unit));
                 }
-            } else if param.default.is_some() {
+            } else if param.default.is_some() && (!self.infer_missing || args.length() > 0) {
                 drop(supplied);
                 lowered.push(GenericArgument::Type(clone_type(param.default.get())));
+            } else if self.infer_missing {
+                drop(supplied);
+                lowered.push(GenericArgument::Type(Type::Param(param.id)));
             } else {
                 drop(supplied);
                 self.fail_named("missing generic argument `", &param.name, "`", at);

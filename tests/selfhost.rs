@@ -145,3 +145,43 @@ fn selfhost_resolver_agrees_on_the_standard_library() {
     let input = format!("{}== main\n{PROGRAM}", embedded_sections("x86_64"));
     assert_eq!(selfhost_output(&input, "resolve"), expected);
 }
+
+#[test]
+fn selfhost_assembler_emits_a_runnable_program() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut child = Command::new(env!("CARGO_BIN_EXE_evg"))
+        .arg("run")
+        .arg(root.join("selfhost"))
+        .arg("--target")
+        .arg(root.join("targets/x86_64.evg"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("evg runs");
+    child.stdin.take().expect("stdin").write_all(b"assemble\n").expect("write command");
+    let output = child.wait_with_output().expect("selfhost runs");
+    assert!(output.status.success(), "selfhost failed: {}", String::from_utf8_lossy(&output.stderr));
+    let path = std::env::temp_dir().join(format!("evg-selfhost-assemble-{}", std::process::id()));
+    std::fs::write(&path, &output.stdout).expect("write image");
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    let status = Command::new(&path).status().expect("image runs");
+    let _ = std::fs::remove_file(&path);
+    assert_eq!(status.code(), Some(42));
+}
+
+#[test]
+fn selfhost_compiler_builds_examples_that_run() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for (file, code, expected) in [("examples/hello.evg", 0, "Hello, Evergreen\n"), ("examples/vec.evg", 5, ""), ("examples/map.evg", 0, "")] {
+        let source = std::fs::read_to_string(root.join(file)).expect("example");
+        let output = std::env::temp_dir().join(format!("evg-selfhost-build-{}-{}", std::process::id(), file.replace('/', "-")));
+        let input = format!("{}== main\n{source}", embedded_sections("x86_64"));
+        let stderr = selfhost_output(&input, &format!("build {}", output.display()));
+        assert_eq!(stderr, "", "self-hosted compiler reported: {stderr}");
+        let run = Command::new(&output).output().expect("built program runs");
+        let _ = std::fs::remove_file(&output);
+        assert_eq!(run.status.code(), Some(code), "{file} exited with {:?}", run.status);
+        assert_eq!(String::from_utf8_lossy(&run.stdout), expected, "{file} printed something else");
+    }
+}

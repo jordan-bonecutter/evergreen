@@ -15,6 +15,7 @@ pub fn may_panic(program: &Program) -> Vec<bool> {
             let scope = scope_of(program, decl);
             let mut found = false;
             walk_block(body, &mut |expr| {
+                let before = found;
                 found |= match &expr.kind {
                     ExprKind::Call { callee, .. } => match &callee.kind {
                         ExprKind::Path(path) if path.segments.len() == 1 && path.segments[0].name.name == "panic" => true,
@@ -32,9 +33,15 @@ pub fn may_panic(program: &Program) -> Vec<bool> {
                         }
                         _ => true,
                     },
-                    ExprKind::MethodCall { method, .. } => method_named(program, &result, &method.name),
+                    ExprKind::MethodCall { receiver, method, .. } => match receiver_type(program, decl, &scope, receiver) {
+                        Some(ty) => associated(program, &result, &ty, &method.name),
+                        None => method_named(program, &result, &method.name),
+                    },
                     _ => false,
                 };
+                if found && !before && std::env::var_os("EVG_TRACE").is_some() {
+                    eprintln!("may panic: {} because of a call at byte {}", decl.name, expr.span.start);
+                }
             });
             if found {
                 result[k] = true;
@@ -54,6 +61,28 @@ fn scope_of<'a>(program: &'a Program, decl: &FnDecl) -> Scope<'a> {
     };
     let generics = outer.iter().chain(decl.generics.iter()).map(|g| GenericInScope { name: g.name.clone(), id: g.id, kind: g.kind.clone() });
     Scope::new(program, decl.module).with_generics(generics).with_self(self_type)
+}
+
+fn receiver_type(program: &Program, decl: &FnDecl, scope: &Scope, receiver: &Expr) -> Option<Type> {
+    let ty = match &receiver.kind {
+        ExprKind::SelfValue => scope.self_type.clone()?,
+        ExprKind::Path(path) if path.segments.len() == 1 => decl.params.iter().find(|p| p.name == path.segments[0].name.name)?.ty.clone(),
+        ExprKind::Field(base, field) if matches!(base.kind, ExprKind::SelfValue) => {
+            let self_type = scope.self_type.clone()?;
+            let fields = crate::check::types::Types { program }.struct_fields(&pointee(self_type))?;
+            fields.into_iter().find(|(name, _, _)| *name == field.name)?.1
+        }
+        _ => return None,
+    };
+    let ty = pointee(ty);
+    matches!(ty, Type::Named(..) | Type::Machine(_)).then_some(ty)
+}
+
+fn pointee(ty: Type) -> Type {
+    match ty {
+        Type::Ref(_, inner) | Type::Unique(inner, _) | Type::Shared(inner, _) => pointee(*inner),
+        other => other,
+    }
 }
 
 fn associated(program: &Program, result: &[bool], ty: &Type, name: &str) -> bool {

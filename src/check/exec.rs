@@ -630,17 +630,26 @@ impl Ctx<'_> {
         }
     }
 
+    fn aggregate_plane(&self, plane: PlaneId) -> bool {
+        self.state.plane(plane).lazy.is_some() || !matches!(self.state.plane(plane).content, Content::Scalar(_))
+    }
+
     fn merge_values(&mut self, condition: Prop, then_value: Operand, else_value: Operand, then_read: (TermRef, Type), else_read: (TermRef, Type), span: Span) -> Result<Operand> {
         match (&then_value, &else_value) {
             (Operand::Unit, Operand::Unit) => Ok(Operand::Unit),
             (Operand::Place(a), Operand::Place(b)) if a == b => Ok(then_value),
-            (Operand::Place(a), Operand::Place(b)) if !matches!(self.state.plane(*a).content, Content::Scalar(_)) && !matches!(self.state.plane(*b).content, Content::Scalar(_)) => {
-                let ty_a = self.state.plane(*a).ty.clone();
-                let ty_b = self.state.plane(*b).ty.clone();
+            (Operand::Place(a), Operand::Place(b)) if self.aggregate_plane(*a) && self.aggregate_plane(*b) => {
+                let (_, ty_a) = then_read;
+                let (_, ty_b) = else_read;
                 if !self.types().same(&ty_a, &ty_b) {
                     return Err(Diagnostic::new(span, format!("branches have different types `{}` and `{}`", self.program().type_name(&ty_a), self.program().type_name(&ty_b))));
                 }
-                Ok(Operand::Place(self.merge_planes(&condition, *a, *b, "branch", None)?))
+                let merged = self.merge_planes(&condition, *a, *b, "branch", None)?;
+                if self.state.plane(merged).ty != ty_a {
+                    self.state.plane_mut(merged).declared = ty_a.clone();
+                    self.state.set_type(merged, ty_a);
+                }
+                Ok(Operand::Place(merged))
             }
             _ => {
                 let (ta, ty_a) = then_read;

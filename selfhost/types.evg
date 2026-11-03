@@ -1,0 +1,910 @@
+use std::option::Option;
+use std::string::String;
+use std::vec::Vec;
+
+pub type Binding = struct {
+    param: usize;
+    arg: GenericArgument;
+};
+
+pub type FieldSlot = struct {
+    name: String;
+    ty: Type;
+};
+
+pub type VariantSlot = struct {
+    name: String;
+    payload: Option<Type>;
+};
+
+pub fn clone_binding(binding: &Binding) -> Binding {
+    Binding {param: binding.param, arg: clone_arg(&binding.arg)}
+}
+
+pub fn clone_arg(arg: &GenericArgument) -> GenericArgument {
+    if *arg is Type { GenericArgument::Type(clone_type(&(*arg as Type))) } else { GenericArgument::Ideal(clone_place(&(*arg as Ideal))) }
+}
+
+pub fn clone_bindings(bindings: &Vec<Binding>) -> Vec<Binding> {
+    let copied = Vec::<Binding>::new();
+    let i = 0;
+    while i < bindings.length() {
+        copied.push(clone_binding(bindings.get(i)));
+        i = i + 1;
+    }
+    copied
+}
+
+pub fn clone_machine(machine: &MachineType) -> MachineType {
+    let repr = if machine.repr is Integral {
+        let integral = &(machine.repr as Integral);
+        Repr::Integral(IntegralRepr {signed: integral.signed, bits: integral.bits})
+    } else {
+        Repr::Boolean
+    };
+    MachineType {size: machine.size, align: machine.align, repr: repr}
+}
+
+pub fn erased_place() -> Place {
+    Place {root: PlaceRoot::Result, projections: Vec::<Projection>::new()}
+}
+
+pub fn erase_places(ty: &Type) -> Type {
+    if *ty is Named {
+        let named = &(*ty as Named);
+        let copied = Vec::<GenericArgument>::new();
+        let i = 0;
+        while i < named.args.length() {
+            let arg = named.args.get(i);
+            if *arg is Type {
+                copied.push(GenericArgument::Type(erase_places(&(*arg as Type))));
+            } else {
+                copied.push(GenericArgument::Ideal(erased_place()));
+            }
+            i = i + 1;
+        }
+        return Type::Named(NamedType {id: named.id, args: copied});
+    }
+    if *ty is Union {
+        let members = &(*ty as Union);
+        let copied = Vec::<Type>::new();
+        let i = 0;
+        while i < members.length() {
+            copied.push(erase_places(members.get(i)));
+            i = i + 1;
+        }
+        return Type::Union(copied);
+    }
+    if *ty is Shape {
+        return Type::Shape(Box::new(erase_places((&(*ty as Shape)).get())));
+    }
+    if *ty is Ref {
+        let reference = &(*ty as Ref);
+        return Type::Ref(Reference {kind: clone_ref_kind(&reference.kind), inner: Box::new(erase_places(reference.inner.get()))});
+    }
+    if *ty is Unique {
+        let pointer = &(*ty as Unique);
+        return Type::Unique(PointerType {inner: Box::new(erase_places(pointer.inner.get())), place: erased_place()});
+    }
+    if *ty is Shared {
+        let pointer = &(*ty as Shared);
+        return Type::Shared(PointerType {inner: Box::new(erase_places(pointer.inner.get())), place: erased_place()});
+    }
+    if *ty is ArrayHead {
+        let array = &(*ty as ArrayHead);
+        return Type::ArrayHead(ArrayType {element: Box::new(erase_places(array.element.get())), length: erased_place()});
+    }
+    if *ty is Fn {
+        let signature = &(*ty as Fn);
+        let params = Vec::<Type>::new();
+        let i = 0;
+        while i < signature.params.length() {
+            params.push(erase_places(signature.params.get(i)));
+            i = i + 1;
+        }
+        return Type::Fn(FnTypeSig {params: params, ret: Box::new(erase_places(signature.ret.get()))});
+    }
+    clone_type(ty)
+}
+
+pub fn erase_arg(arg: &GenericArgument) -> GenericArgument {
+    if *arg is Type { GenericArgument::Type(erase_places(&(*arg as Type))) } else { GenericArgument::Ideal(erased_place()) }
+}
+
+pub fn substitute_self(ty: &Type, self_type: &Type) -> Type {
+    if *ty is SelfType {
+        return clone_type(self_type);
+    }
+    if *ty is Named {
+        let named = &(*ty as Named);
+        let copied = Vec::<GenericArgument>::new();
+        let i = 0;
+        while i < named.args.length() {
+            let arg = named.args.get(i);
+            if *arg is Type {
+                copied.push(GenericArgument::Type(substitute_self(&(*arg as Type), self_type)));
+            } else {
+                copied.push(GenericArgument::Ideal(clone_place(&(*arg as Ideal))));
+            }
+            i = i + 1;
+        }
+        return Type::Named(NamedType {id: named.id, args: copied});
+    }
+    if *ty is Union {
+        let members = &(*ty as Union);
+        let copied = Vec::<Type>::new();
+        let i = 0;
+        while i < members.length() {
+            copied.push(substitute_self(members.get(i), self_type));
+            i = i + 1;
+        }
+        return Type::Union(copied);
+    }
+    if *ty is Shape {
+        return Type::Shape(Box::new(substitute_self((&(*ty as Shape)).get(), self_type)));
+    }
+    if *ty is Ref {
+        let reference = &(*ty as Ref);
+        return Type::Ref(Reference {kind: clone_ref_kind(&reference.kind), inner: Box::new(substitute_self(reference.inner.get(), self_type))});
+    }
+    if *ty is Unique {
+        let pointer = &(*ty as Unique);
+        return Type::Unique(PointerType {inner: Box::new(substitute_self(pointer.inner.get(), self_type)), place: clone_place(&pointer.place)});
+    }
+    if *ty is Shared {
+        let pointer = &(*ty as Shared);
+        return Type::Shared(PointerType {inner: Box::new(substitute_self(pointer.inner.get(), self_type)), place: clone_place(&pointer.place)});
+    }
+    if *ty is ArrayHead {
+        let array = &(*ty as ArrayHead);
+        return Type::ArrayHead(ArrayType {element: Box::new(substitute_self(array.element.get(), self_type)), length: clone_place(&array.length)});
+    }
+    if *ty is Fn {
+        let signature = &(*ty as Fn);
+        let params = Vec::<Type>::new();
+        let i = 0;
+        while i < signature.params.length() {
+            params.push(substitute_self(signature.params.get(i), self_type));
+            i = i + 1;
+        }
+        return Type::Fn(FnTypeSig {params: params, ret: Box::new(substitute_self(signature.ret.get(), self_type))});
+    }
+    clone_type(ty)
+}
+
+fn bound_type(bindings: &Vec<Binding>, id: usize) -> Option<Type> {
+    let i = 0;
+    while i < bindings.length() {
+        let binding = bindings.get(i);
+        if binding.param == id && binding.arg is Type {
+            return Option::some(clone_type(&(binding.arg as Type)));
+        }
+        i = i + 1;
+    }
+    Option::none()
+}
+
+fn substitute_once(ty: &Type, bindings: &Vec<Binding>) -> Type {
+    if *ty is Param {
+        let id = *(&(*ty as Param));
+        let found = bound_type(bindings, id);
+        if found.is_some() {
+            let replacement = found.unwrap();
+            if replacement is Param && *(&(replacement as Param)) == id {
+                drop(replacement);
+                return Type::Param(id);
+            }
+            return replacement;
+        }
+        drop(found);
+        return Type::Param(id);
+    }
+    if *ty is Named {
+        let named = &(*ty as Named);
+        let copied = Vec::<GenericArgument>::new();
+        let i = 0;
+        while i < named.args.length() {
+            let arg = named.args.get(i);
+            if *arg is Type {
+                copied.push(GenericArgument::Type(substitute_once(&(*arg as Type), bindings)));
+            } else {
+                copied.push(GenericArgument::Ideal(clone_place(&(*arg as Ideal))));
+            }
+            i = i + 1;
+        }
+        return Type::Named(NamedType {id: named.id, args: copied});
+    }
+    if *ty is Union {
+        let members = &(*ty as Union);
+        let copied = Vec::<Type>::new();
+        let i = 0;
+        while i < members.length() {
+            copied.push(substitute_once(members.get(i), bindings));
+            i = i + 1;
+        }
+        return Type::Union(copied);
+    }
+    if *ty is Shape {
+        return Type::Shape(Box::new(substitute_once((&(*ty as Shape)).get(), bindings)));
+    }
+    if *ty is Ref {
+        let reference = &(*ty as Ref);
+        return Type::Ref(Reference {kind: clone_ref_kind(&reference.kind), inner: Box::new(substitute_once(reference.inner.get(), bindings))});
+    }
+    if *ty is Unique {
+        let pointer = &(*ty as Unique);
+        return Type::Unique(PointerType {inner: Box::new(substitute_once(pointer.inner.get(), bindings)), place: clone_place(&pointer.place)});
+    }
+    if *ty is Shared {
+        let pointer = &(*ty as Shared);
+        return Type::Shared(PointerType {inner: Box::new(substitute_once(pointer.inner.get(), bindings)), place: clone_place(&pointer.place)});
+    }
+    if *ty is ArrayHead {
+        let array = &(*ty as ArrayHead);
+        return Type::ArrayHead(ArrayType {element: Box::new(substitute_once(array.element.get(), bindings)), length: clone_place(&array.length)});
+    }
+    if *ty is Fn {
+        let signature = &(*ty as Fn);
+        let params = Vec::<Type>::new();
+        let i = 0;
+        while i < signature.params.length() {
+            params.push(substitute_once(signature.params.get(i), bindings));
+            i = i + 1;
+        }
+        return Type::Fn(FnTypeSig {params: params, ret: Box::new(substitute_once(signature.ret.get(), bindings))});
+    }
+    clone_type(ty)
+}
+
+pub fn substitute(ty: &Type, bindings: &Vec<Binding>) -> Type {
+    let current = clone_type(ty);
+    let round = 0;
+    while round < 4 {
+        let next = substitute_once(&current, bindings);
+        if next == current {
+            drop(next);
+            return current;
+        }
+        current = next;
+        round = round + 1;
+    }
+    current
+}
+
+pub fn has_params(ty: &Type) -> bool {
+    if *ty is Param || *ty is SelfType {
+        return true;
+    }
+    if *ty is Named {
+        let named = &(*ty as Named);
+        let i = 0;
+        while i < named.args.length() {
+            let arg = named.args.get(i);
+            if *arg is Type && has_params(&(*arg as Type)) {
+                return true;
+            }
+            i = i + 1;
+        }
+        return false;
+    }
+    if *ty is Union {
+        let members = &(*ty as Union);
+        let i = 0;
+        while i < members.length() {
+            if has_params(members.get(i)) {
+                return true;
+            }
+            i = i + 1;
+        }
+        return false;
+    }
+    if *ty is Shape {
+        return has_params((&(*ty as Shape)).get());
+    }
+    if *ty is Ref {
+        return has_params((&(*ty as Ref)).inner.get());
+    }
+    if *ty is Unique {
+        return has_params((&(*ty as Unique)).inner.get());
+    }
+    if *ty is Shared {
+        return has_params((&(*ty as Shared)).inner.get());
+    }
+    if *ty is ArrayHead {
+        return has_params((&(*ty as ArrayHead)).element.get());
+    }
+    if *ty is Fn {
+        let signature = &(*ty as Fn);
+        let i = 0;
+        while i < signature.params.length() {
+            if has_params(signature.params.get(i)) {
+                return true;
+            }
+            i = i + 1;
+        }
+        return has_params(signature.ret.get());
+    }
+    false
+}
+
+pub fn is_pointer_like(ty: &Type) -> bool {
+    *ty is Ref || *ty is Unique || *ty is Shared
+}
+
+pub fn pointee(ty: &Type) -> Option<Type>
+{
+    if *ty is Ref {
+        return Option::some(clone_type((&(*ty as Ref)).inner.get()));
+    }
+    if *ty is Unique {
+        return Option::some(clone_type((&(*ty as Unique)).inner.get()));
+    }
+    if *ty is Shared {
+        return Option::some(clone_type((&(*ty as Shared)).inner.get()));
+    }
+    Option::none()
+}
+
+pub fn same(a: &Type, b: &Type) -> bool {
+    *a == *b || *a is Never || *b is Never
+}
+
+pub fn member_of(member: &Type, union: &Type) -> bool {
+    if *union is Union {
+        let members = &(*union as Union);
+        let i = 0;
+        while i < members.length() {
+            if same(members.get(i), member) {
+                return true;
+            }
+            i = i + 1;
+        }
+        return false;
+    }
+    same(union, member)
+}
+
+pub fn type_bindings(decl: &TypeDeclaration, args: &Vec<GenericArgument>) -> Vec<Binding> {
+    let bindings = Vec::<Binding>::new();
+    let i = 0;
+    while i < decl.generics.length() && i < args.length() {
+        bindings.push(Binding {param: decl.generics.get(i).id, arg: clone_arg(args.get(i))});
+        i = i + 1;
+    }
+    bindings
+}
+
+pub fn tag_named(program: &Program, name: str) -> Option<usize> {
+    if program.namespaces.length() == 0 {
+        return Option::none();
+    }
+    let builtin = program.namespaces.length() - 1;
+    let i = 0;
+    while i < program.tags.length() {
+        let declared = program.tags.get(i);
+        if declared.module == builtin && declared.name.as_str().equals(&name) {
+            return Option::some(i);
+        }
+        i = i + 1;
+    }
+    Option::none()
+}
+
+pub fn has_tag(program: &Program, ty: &Type, name: str) -> bool {
+    let found = tag_named(program, name);
+    if !found.is_some() {
+        drop(found);
+        return false;
+    }
+    let wanted = found.unwrap();
+    if !(*ty is Named) {
+        return false;
+    }
+    let id = (&(*ty as Named)).id;
+    if id >= program.types.length() {
+        return false;
+    }
+    let tags = &program.types.get(id).tags;
+    let i = 0;
+    while i < tags.length() {
+        if *tags.get(i) == wanted {
+            return true;
+        }
+        i = i + 1;
+    }
+    false
+}
+
+pub fn drop_trait(program: &Program) -> Option<usize> {
+    let i = 0;
+    while i < program.traits.length() {
+        if program.traits.get(i).name.as_str().equals(&"Drop") {
+            return Option::some(i);
+        }
+        i = i + 1;
+    }
+    Option::none()
+}
+
+pub fn target_id(ty: &Type) -> Option<usize> {
+    if *ty is Named {
+        return Option::some((&(*ty as Named)).id);
+    }
+    if *ty is Machine {
+        return Option::some(*(&(*ty as Machine)));
+    }
+    Option::none()
+}
+
+pub fn impl_targets(target: &Type, id: usize) -> bool {
+    let found = target_id(target);
+    if !found.is_some() {
+        drop(found);
+        return false;
+    }
+    found.unwrap() == id
+}
+
+pub fn drop_impl(program: &Program, ty: &Type) -> Option<usize>
+    ensures (result.ok => result.data < program.impls.len) || panic
+{
+    if !(*ty is Named) {
+        return Option::none();
+    }
+    let id = (&(*ty as Named)).id;
+    let drop_id = drop_trait(program);
+    if !drop_id.is_some() {
+        drop(drop_id);
+        return Option::none();
+    }
+    let drop_index = drop_id.unwrap();
+    let i = 0;
+    while i < program.impls.length() {
+        let imp = program.impls.get(i);
+        if impl_targets(&imp.target, id) && imp.trait_ref.is_some() && imp.trait_ref.get().id == drop_index {
+            return Option::some(i);
+        }
+        i = i + 1;
+    }
+    Option::none()
+}
+
+pub fn has_drop_impl(program: &Program, ty: &Type) -> bool {
+    let found = drop_impl(program, ty);
+    let answer = found.is_some();
+    drop(found);
+    answer
+}
+
+fn fields_all_copiable(program: &Program, decl: &TypeDeclaration, args: &Vec<GenericArgument>) -> bool {
+    let bindings = type_bindings(decl, args);
+    let answer = true;
+    if decl.body is Alias {
+        answer = copiable(program, &substitute(&(decl.body as Alias), &bindings));
+    } else if decl.body is Struct {
+        let fields = &(&(decl.body as Struct)).fields;
+        let i = 0;
+        while i < fields.length() && answer {
+            answer = copiable(program, &substitute(&fields.get(i).ty, &bindings));
+            i = i + 1;
+        }
+    } else if decl.body is Pattern {
+        let variants = &(decl.body as Pattern);
+        let i = 0;
+        while i < variants.length() && answer {
+            let payload = &variants.get(i).payload;
+            if payload.is_some() {
+                answer = copiable(program, &substitute(payload.get(), &bindings));
+            }
+            i = i + 1;
+        }
+    }
+    drop(bindings);
+    answer
+}
+
+pub fn copiable(program: &Program, ty: &Type) -> bool {
+    if *ty is Machine || *ty is Integer || *ty is Null || *ty is Unit || *ty is Never || *ty is Shared || *ty is Shape || *ty is Fn {
+        return true;
+    }
+    if *ty is Ref {
+        return !((&(*ty as Ref)).kind is Mutable);
+    }
+    if *ty is Unique || *ty is ArrayHead || *ty is Param || *ty is SelfType {
+        return false;
+    }
+    if *ty is Union {
+        let members = &(*ty as Union);
+        let i = 0;
+        while i < members.length() {
+            if !copiable(program, members.get(i)) {
+                return false;
+            }
+            i = i + 1;
+        }
+        return true;
+    }
+    let named = &(*ty as Named);
+    if has_tag(program, ty, "NonCopiable") || has_drop_impl(program, ty) {
+        return false;
+    }
+    if has_tag(program, ty, "Copiable") {
+        return true;
+    }
+    if named.id >= program.types.length() {
+        return false;
+    }
+    fields_all_copiable(program, program.types.get(named.id), &named.args)
+}
+
+fn fields_all_no_drop(program: &Program, decl: &TypeDeclaration, args: &Vec<GenericArgument>) -> bool {
+    let bindings = type_bindings(decl, args);
+    let answer = true;
+    if decl.body is Alias {
+        answer = no_drop(program, &substitute(&(decl.body as Alias), &bindings));
+    } else if decl.body is Struct {
+        let fields = &(&(decl.body as Struct)).fields;
+        let i = 0;
+        while i < fields.length() && answer {
+            answer = no_drop(program, &substitute(&fields.get(i).ty, &bindings));
+            i = i + 1;
+        }
+    } else if decl.body is Pattern {
+        let variants = &(decl.body as Pattern);
+        let i = 0;
+        while i < variants.length() && answer {
+            let payload = &variants.get(i).payload;
+            if payload.is_some() {
+                answer = no_drop(program, &substitute(payload.get(), &bindings));
+            }
+            i = i + 1;
+        }
+    }
+    drop(bindings);
+    answer
+}
+
+pub fn no_drop(program: &Program, ty: &Type) -> bool {
+    if *ty is Machine || *ty is Integer || *ty is Null || *ty is Unit || *ty is Never || *ty is Shape || *ty is Fn || *ty is Ref {
+        return true;
+    }
+    if *ty is Shared || *ty is Unique || *ty is ArrayHead || *ty is Param || *ty is SelfType {
+        return false;
+    }
+    if *ty is Union {
+        let members = &(*ty as Union);
+        let i = 0;
+        while i < members.length() {
+            if !no_drop(program, members.get(i)) {
+                return false;
+            }
+            i = i + 1;
+        }
+        return true;
+    }
+    let named = &(*ty as Named);
+    if has_drop_impl(program, ty) {
+        return false;
+    }
+    if has_tag(program, ty, "NoDrop") {
+        return true;
+    }
+    if named.id >= program.types.length() {
+        return true;
+    }
+    fields_all_no_drop(program, program.types.get(named.id), &named.args)
+}
+
+pub fn struct_fields(program: &Program, ty: &Type) -> Option<Vec<FieldSlot>> {
+    if !(*ty is Named) {
+        return Option::none();
+    }
+    let named = &(*ty as Named);
+    if named.id >= program.types.length() {
+        return Option::none();
+    }
+    let decl = program.types.get(named.id);
+    if !(decl.body is Struct) {
+        return Option::none();
+    }
+    let bindings = type_bindings(decl, &named.args);
+    let fields = &(&(decl.body as Struct)).fields;
+    let slots = Vec::<FieldSlot>::new();
+    let i = 0;
+    while i < fields.length() {
+        let field = fields.get(i);
+        slots.push(FieldSlot {name: field.name.clone(), ty: substitute(&field.ty, &bindings)});
+        i = i + 1;
+    }
+    drop(bindings);
+    Option::some(slots)
+}
+
+pub fn underlying(program: &Program, ty: &Type) -> Option<Type> {
+    if !(*ty is Named) {
+        return Option::none();
+    }
+    let named = &(*ty as Named);
+    if named.id >= program.types.length() {
+        return Option::none();
+    }
+    let decl = program.types.get(named.id);
+    if !(decl.body is Alias) {
+        return Option::none();
+    }
+    let bindings = type_bindings(decl, &named.args);
+    let inner = substitute(&(decl.body as Alias), &bindings);
+    drop(bindings);
+    Option::some(inner)
+}
+
+pub fn variants(program: &Program, ty: &Type) -> Option<Vec<VariantSlot>> {
+    if *ty is Union {
+        let members = &(*ty as Union);
+        let found: Option<Vec<VariantSlot>> = Option::none();
+        let i = 0;
+        while i < members.length() {
+            let member = members.get(i);
+            if *member is Named {
+                let candidate = variants(program, member);
+                if candidate.is_some() {
+                    if found.is_some() {
+                        drop(candidate);
+                        drop(found);
+                        return Option::none();
+                    }
+                    drop(found);
+                    found = candidate;
+                } else {
+                    drop(candidate);
+                }
+            }
+            i = i + 1;
+        }
+        return found;
+    }
+    if !(*ty is Named) {
+        return Option::none();
+    }
+    let named = &(*ty as Named);
+    if named.id >= program.types.length() {
+        return Option::none();
+    }
+    let decl = program.types.get(named.id);
+    if !(decl.body is Pattern) {
+        return Option::none();
+    }
+    let bindings = type_bindings(decl, &named.args);
+    let declared = &(decl.body as Pattern);
+    let slots = Vec::<VariantSlot>::new();
+    let i = 0;
+    while i < declared.length() {
+        let variant = declared.get(i);
+        let payload: Option<Type> = if variant.payload.is_some() { Option::some(substitute(variant.payload.get(), &bindings)) } else { Option::none() };
+        slots.push(VariantSlot {name: variant.name.clone(), payload: payload});
+        i = i + 1;
+    }
+    drop(bindings);
+    Option::some(slots)
+}
+
+pub fn scalar_base(program: &Program, ty: &Type) -> Type {
+    if *ty is Named {
+        let inner = underlying(program, ty);
+        if inner.is_some() {
+            let base = scalar_base(program, inner.get());
+            drop(inner);
+            return base;
+        }
+        drop(inner);
+    }
+    clone_type(ty)
+}
+
+pub fn machine(program: &Program, ty: &Type) -> Option<MachineType> {
+    let base = scalar_base(program, ty);
+    if !(base is Machine) {
+        drop(base);
+        return Option::none();
+    }
+    let id = *(&(base as Machine));
+    drop(base);
+    if id >= program.types.length() {
+        return Option::none();
+    }
+    let decl = program.types.get(id);
+    if !(decl.body is Machine) {
+        return Option::none();
+    }
+    Option::some(clone_machine(&(decl.body as Machine)))
+}
+
+pub fn is_signed(program: &Program, ty: &Type) -> bool {
+    let found = machine(program, ty);
+    let answer = found.is_some() && found.get().repr is Integral && (&(found.get().repr as Integral)).signed;
+    drop(found);
+    answer
+}
+
+pub fn is_bool(program: &Program, ty: &Type) -> bool {
+    let found = machine(program, ty);
+    let answer = found.is_some() && found.get().repr is Boolean;
+    drop(found);
+    answer
+}
+
+pub fn placeholders_of(program: &Program, ty: &Type) -> Vec<usize> {
+    let out = Vec::<usize>::new();
+    if !(*ty is Named) {
+        return out;
+    }
+    let named = &(*ty as Named);
+    if named.id >= program.types.length() {
+        return out;
+    }
+    let decl = program.types.get(named.id);
+    let i = 0;
+    while i < named.args.length() {
+        let arg = named.args.get(i);
+        if *arg is Type && (*arg as Type) is Param {
+            let inner = &(*arg as Type);
+            let id = *(&(*inner as Param));
+            let k = 0;
+            while k < decl.generics.length() {
+                if decl.generics.get(k).id == id {
+                    out.push(id);
+                }
+                k = k + 1;
+            }
+        }
+        i = i + 1;
+    }
+    out
+}
+
+fn contains(ids: &Vec<usize>, id: usize) -> bool {
+    let i = 0;
+    while i < ids.length() {
+        if *ids.get(i) == id {
+            return true;
+        }
+        i = i + 1;
+    }
+    false
+}
+
+fn bound_arg(bindings: &Vec<Binding>, id: usize) -> Option<GenericArgument> {
+    let i = 0;
+    while i < bindings.length() {
+        if bindings.get(i).param == id {
+            return Option::some(clone_arg(&bindings.get(i).arg));
+        }
+        i = i + 1;
+    }
+    Option::none()
+}
+
+fn bind_param(id: usize, actual: &Type, bindings: &mut Vec<Binding>, placeholders: &Vec<usize>, from_pattern: bool) -> bool {
+    let existing = bound_arg(bindings, id);
+    if existing.is_some() {
+        let arg = existing.unwrap();
+        if !(arg is Type) {
+            drop(arg);
+            return false;
+        }
+        let bound = arg as Type;
+        let agrees = if from_pattern { bound == *actual || unify_infer(&bound, actual, bindings, placeholders) } else { bound == *actual || unify_infer(actual, &bound, bindings, placeholders) };
+        drop(bound);
+        return agrees;
+    }
+    drop(existing);
+    if !(from_pattern && *actual is Param && *(&(*actual as Param)) == id) {
+        bindings.push(Binding {param: id, arg: GenericArgument::Type(clone_type(actual))});
+    }
+    true
+}
+
+pub fn unify(template: &Type, actual: &Type, bindings: &mut Vec<Binding>) -> bool {
+    let none = Vec::<usize>::new();
+    let answer = unify_infer(template, actual, bindings, &none);
+    drop(none);
+    answer
+}
+
+pub fn unify_infer(template: &Type, actual: &Type, bindings: &mut Vec<Binding>, placeholders: &Vec<usize>) -> bool {
+    if *template is Param {
+        return bind_param(*(&(*template as Param)), actual, bindings, placeholders, true);
+    }
+    if *actual is Param && contains(placeholders, *(&(*actual as Param))) {
+        return bind_param(*(&(*actual as Param)), template, bindings, placeholders, false);
+    }
+    if *template is Named && *actual is Named {
+        let a = &(*template as Named);
+        let b = &(*actual as Named);
+        if a.id != b.id || a.args.length() != b.args.length() {
+            return false;
+        }
+        let i = 0;
+        while i < a.args.length() {
+            let x = a.args.get(i);
+            let y = b.args.get(i);
+            if *x is Type && *y is Type {
+                if !unify_infer(&(*x as Type), &(*y as Type), bindings, placeholders) {
+                    return false;
+                }
+            } else if !(*x == *y) {
+                return false;
+            }
+            i = i + 1;
+        }
+        return true;
+    }
+    if *template is Union && *actual is Union {
+        let a = &(*template as Union);
+        let b = &(*actual as Union);
+        if a.length() != b.length() {
+            return false;
+        }
+        let i = 0;
+        while i < a.length() {
+            if !unify_infer(a.get(i), b.get(i), bindings, placeholders) {
+                return false;
+            }
+            i = i + 1;
+        }
+        return true;
+    }
+    if *actual is Union {
+        let members = &(*actual as Union);
+        let i = 0;
+        while i < members.length() {
+            let attempt = clone_bindings(bindings);
+            if unify_infer(template, members.get(i), &mut attempt, placeholders) {
+                let k = bindings.length();
+                while k < attempt.length() {
+                    bindings.push(clone_binding(attempt.get(k)));
+                    k = k + 1;
+                }
+                drop(attempt);
+                return true;
+            }
+            drop(attempt);
+            i = i + 1;
+        }
+        return false;
+    }
+    if *template is Shape && *actual is Shape {
+        return unify_infer((&(*template as Shape)).get(), (&(*actual as Shape)).get(), bindings, placeholders);
+    }
+    if *template is Ref && *actual is Ref {
+        let a = &(*template as Ref);
+        let b = &(*actual as Ref);
+        let kinds_agree = a.kind == b.kind || a.kind is Perfect;
+        return kinds_agree && unify_infer(a.inner.get(), b.inner.get(), bindings, placeholders);
+    }
+    if *template is Unique && *actual is Unique {
+        return unify_infer((&(*template as Unique)).inner.get(), (&(*actual as Unique)).inner.get(), bindings, placeholders);
+    }
+    if *template is Shared && *actual is Shared {
+        return unify_infer((&(*template as Shared)).inner.get(), (&(*actual as Shared)).inner.get(), bindings, placeholders);
+    }
+    if *template is ArrayHead && *actual is ArrayHead {
+        return unify_infer((&(*template as ArrayHead)).element.get(), (&(*actual as ArrayHead)).element.get(), bindings, placeholders);
+    }
+    if *template is Fn && *actual is Fn {
+        let a = &(*template as Fn);
+        let b = &(*actual as Fn);
+        if a.params.length() != b.params.length() {
+            return false;
+        }
+        let i = 0;
+        while i < a.params.length() {
+            if !unify_infer(a.params.get(i), b.params.get(i), bindings, placeholders) {
+                return false;
+            }
+            i = i + 1;
+        }
+        return unify_infer(a.ret.get(), b.ret.get(), bindings, placeholders);
+    }
+    same(template, actual)
+}

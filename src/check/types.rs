@@ -164,6 +164,9 @@ impl Types<'_> {
     }
 
     pub fn same(&self, a: &Type, b: &Type) -> bool {
+        if let (Type::Union(x), Type::Union(y)) = (a, b) {
+            return x.len() == y.len() && x.iter().all(|m| y.contains(m));
+        }
         a == b || matches!((a, b), (Type::Never, _) | (_, Type::Never))
     }
 

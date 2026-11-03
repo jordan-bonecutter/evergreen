@@ -1,0 +1,455 @@
+use std::option::Option;
+use std::vec::Vec;
+
+pub type Reg = pattern {
+    Rax,
+    Rcx,
+    Rdx,
+    Rbx,
+    Rsp,
+    Rbp,
+    Rsi,
+    Rdi,
+    R8,
+    R9,
+    R10,
+};
+
+pub type Mem = struct {
+    base: Reg;
+    disp: isize;
+};
+
+pub type FixupKind = pattern {
+    Rel32,
+    Abs64,
+};
+
+pub type Fixup = struct {
+    kind: FixupKind;
+    at: usize;
+    label: usize;
+};
+
+pub type Asm = struct {
+    code: Vec<u8>;
+    labels: Vec<Option<usize>>;
+    fixups: Vec<Fixup>;
+};
+
+pub fn reg_code(reg: &Reg) -> u8 {
+    if *reg is Rax { 0 }
+    else if *reg is Rcx { 1 }
+    else if *reg is Rdx { 2 }
+    else if *reg is Rbx { 3 }
+    else if *reg is Rsp { 4 }
+    else if *reg is Rbp { 5 }
+    else if *reg is Rsi { 6 }
+    else if *reg is Rdi { 7 }
+    else if *reg is R8 { 8 }
+    else if *reg is R9 { 9 }
+    else { 10 }
+}
+
+pub fn clone_reg(reg: &Reg) -> Reg {
+    if *reg is Rax { Reg::Rax }
+    else if *reg is Rcx { Reg::Rcx }
+    else if *reg is Rdx { Reg::Rdx }
+    else if *reg is Rbx { Reg::Rbx }
+    else if *reg is Rsp { Reg::Rsp }
+    else if *reg is Rbp { Reg::Rbp }
+    else if *reg is Rsi { Reg::Rsi }
+    else if *reg is Rdi { Reg::Rdi }
+    else if *reg is R8 { Reg::R8 }
+    else if *reg is R9 { Reg::R9 }
+    else { Reg::R10 }
+}
+
+pub fn mem(base: Reg, disp: isize) -> Mem {
+    Mem {base: base, disp: disp}
+}
+
+fn cond_code(cond: &Cond) -> u8 {
+    if *cond is Eq { 4 }
+    else if *cond is Ne { 5 }
+    else if *cond is Lt { 12 }
+    else if *cond is Le { 14 }
+    else if *cond is Gt { 15 }
+    else if *cond is Ge { 13 }
+    else if *cond is Below { 2 }
+    else if *cond is BelowEq { 6 }
+    else if *cond is Above { 7 }
+    else { 3 }
+}
+
+pub fn push_le32(out: &mut Vec<u8>, value: isize) {
+    out.push(value as u8);
+    out.push((value >> 8) as u8);
+    out.push((value >> 16) as u8);
+    out.push((value >> 24) as u8);
+}
+
+pub fn push_le64(out: &mut Vec<u8>, value: usize) {
+    out.push(value as u8);
+    out.push((value >> 8) as u8);
+    out.push((value >> 16) as u8);
+    out.push((value >> 24) as u8);
+    out.push((value >> 32) as u8);
+    out.push((value >> 40) as u8);
+    out.push((value >> 48) as u8);
+    out.push((value >> 56) as u8);
+}
+
+pub fn push_le16(out: &mut Vec<u8>, value: usize) {
+    out.push(value as u8);
+    out.push((value >> 8) as u8);
+}
+
+fn store_le32(code: &mut Vec<u8>, at: usize, value: isize)
+    where at + 4 <= code.len
+{
+    *code.get_mut(at) = value as u8;
+    *code.get_mut(at + 1) = (value >> 8) as u8;
+    *code.get_mut(at + 2) = (value >> 16) as u8;
+    *code.get_mut(at + 3) = (value >> 24) as u8;
+}
+
+fn store_le64(code: &mut Vec<u8>, at: usize, value: usize)
+    where at + 8 <= code.len
+{
+    *code.get_mut(at) = value as u8;
+    *code.get_mut(at + 1) = (value >> 8) as u8;
+    *code.get_mut(at + 2) = (value >> 16) as u8;
+    *code.get_mut(at + 3) = (value >> 24) as u8;
+    *code.get_mut(at + 4) = (value >> 32) as u8;
+    *code.get_mut(at + 5) = (value >> 40) as u8;
+    *code.get_mut(at + 6) = (value >> 48) as u8;
+    *code.get_mut(at + 7) = (value >> 56) as u8;
+}
+
+impl Asm {
+    pub fn new() -> Self {
+        Asm {code: Vec::<u8>::new(), labels: Vec::<Option<usize>>::new(), fixups: Vec::<Fixup>::new()}
+    }
+
+    pub mut method& label() -> usize {
+        self.labels.push(Option::<usize>::none());
+        self.labels.length() - 1
+    }
+
+    pub mut method& bind(label: usize) {
+        if label < self.labels.length() {
+            *self.labels.get_mut(label) = Option::some(self.code.length());
+        }
+    }
+
+    pub method& position() -> usize {
+        self.code.length()
+    }
+
+    mut method& rex(w: bool, reg: u8, rm: u8) {
+        let value = self.rex_byte(w, reg, rm);
+        if value != 64 {
+            self.code.push(value);
+        }
+    }
+
+    method& rex_byte(w: bool, reg: u8, rm: u8) -> u8 {
+        let high: u8 = if w { 8 } else { 0 };
+        let base: u8 = 64;
+        base | high | (((reg >> 3) & 1) << 2) | ((rm >> 3) & 1)
+    }
+
+    mut method& rex_always(w: bool, reg: u8, rm: u8) {
+        let value = self.rex_byte(w, reg, rm);
+        self.code.push(value);
+    }
+
+    mut method& modrm_mem(reg: u8, memory: &Mem) {
+        let base = reg_code(&memory.base);
+        self.code.push(128 | ((reg & 7) << 3) | (base & 7));
+        if base & 7 == 4 {
+            self.code.push(36);
+        }
+        push_le32(&mut self.code, memory.disp);
+    }
+
+    mut method& modrm_reg(reg: u8, rm: u8) {
+        self.code.push(192 | ((reg & 7) << 3) | (rm & 7));
+    }
+
+    pub mut method& mov_ri(dst: &Reg, value: isize) {
+        let code = reg_code(dst);
+        if value >= 0 && value <= 4294967295 {
+            self.rex(false, 0, code);
+            self.code.push(184 | (code & 7));
+            push_le32(&mut self.code, value);
+        } else if value >= -2147483648 && value <= 2147483647 {
+            self.rex_always(true, 0, code);
+            self.code.push(199);
+            self.modrm_reg(0, code);
+            push_le32(&mut self.code, value);
+        } else {
+            self.rex_always(true, 0, code);
+            self.code.push(184 | (code & 7));
+            push_le64(&mut self.code, value as usize);
+        }
+    }
+
+    pub mut method& mov_rr(dst: &Reg, src: &Reg) {
+        self.rex_always(true, reg_code(src), reg_code(dst));
+        self.code.push(137);
+        self.modrm_reg(reg_code(src), reg_code(dst));
+    }
+
+    pub mut method& load(dst: &Reg, memory: &Mem, width: &Width, signed: bool) {
+        let d = reg_code(dst);
+        let b = reg_code(&memory.base);
+        if *width is B8 {
+            self.rex_always(true, d, b);
+            self.code.push(139);
+        } else if *width is B4 {
+            if signed {
+                self.rex_always(true, d, b);
+                self.code.push(99);
+            } else {
+                self.rex(false, d, b);
+                self.code.push(139);
+            }
+        } else if *width is B2 {
+            if signed {
+                self.rex_always(true, d, b);
+                self.code.push(15);
+                self.code.push(191);
+            } else {
+                self.rex(false, d, b);
+                self.code.push(15);
+                self.code.push(183);
+            }
+        } else {
+            if signed {
+                self.rex_always(true, d, b);
+                self.code.push(15);
+                self.code.push(190);
+            } else {
+                self.rex(false, d, b);
+                self.code.push(15);
+                self.code.push(182);
+            }
+        }
+        self.modrm_mem(d, memory);
+    }
+
+    pub mut method& store(memory: &Mem, src: &Reg, width: &Width) {
+        let s = reg_code(src);
+        let b = reg_code(&memory.base);
+        if *width is B8 {
+            self.rex_always(true, s, b);
+            self.code.push(137);
+        } else if *width is B4 {
+            self.rex(false, s, b);
+            self.code.push(137);
+        } else if *width is B2 {
+            self.code.push(102);
+            self.rex(false, s, b);
+            self.code.push(137);
+        } else {
+            self.rex_always(false, s, b);
+            self.code.push(136);
+        }
+        self.modrm_mem(s, memory);
+    }
+
+    pub mut method& lea(dst: &Reg, memory: &Mem) {
+        self.rex_always(true, reg_code(dst), reg_code(&memory.base));
+        self.code.push(141);
+        self.modrm_mem(reg_code(dst), memory);
+    }
+
+    mut method& alu_rr(opcode: u8, dst: &Reg, src: &Reg) {
+        self.rex_always(true, reg_code(src), reg_code(dst));
+        self.code.push(opcode);
+        self.modrm_reg(reg_code(src), reg_code(dst));
+    }
+
+    pub mut method& add_rr(dst: &Reg, src: &Reg) {
+        self.alu_rr(1, dst, src);
+    }
+
+    pub mut method& sub_rr(dst: &Reg, src: &Reg) {
+        self.alu_rr(41, dst, src);
+    }
+
+    pub mut method& xor_rr(dst: &Reg, src: &Reg) {
+        self.alu_rr(49, dst, src);
+    }
+
+    pub mut method& and_rr(dst: &Reg, src: &Reg) {
+        self.alu_rr(33, dst, src);
+    }
+
+    pub mut method& or_rr(dst: &Reg, src: &Reg) {
+        self.alu_rr(9, dst, src);
+    }
+
+    pub mut method& shift_cl(reg: &Reg, extension: u8) {
+        self.rex_always(true, 0, reg_code(reg));
+        self.code.push(211);
+        self.modrm_reg(extension, reg_code(reg));
+    }
+
+    pub mut method& cmp_rr(left: &Reg, right: &Reg) {
+        self.alu_rr(57, left, right);
+    }
+
+    pub mut method& test_rr(left: &Reg, right: &Reg) {
+        self.alu_rr(133, left, right);
+    }
+
+    pub mut method& imul_rr(dst: &Reg, src: &Reg) {
+        self.rex_always(true, reg_code(dst), reg_code(src));
+        self.code.push(15);
+        self.code.push(175);
+        self.modrm_reg(reg_code(dst), reg_code(src));
+    }
+
+    pub mut method& div_r(divisor: &Reg, signed: bool) {
+        if signed {
+            self.code.push(72);
+            self.code.push(153);
+        } else {
+            self.rex(false, 2, 2);
+            self.code.push(49);
+            self.modrm_reg(2, 2);
+        }
+        self.rex_always(true, 0, reg_code(divisor));
+        self.code.push(247);
+        self.modrm_reg(if signed { 7 } else { 6 }, reg_code(divisor));
+    }
+
+    pub mut method& neg(reg: &Reg) {
+        self.rex_always(true, 0, reg_code(reg));
+        self.code.push(247);
+        self.modrm_reg(3, reg_code(reg));
+    }
+
+    pub mut method& add_ri(dst: &Reg, value: isize) {
+        self.rex_always(true, 0, reg_code(dst));
+        self.code.push(129);
+        self.modrm_reg(0, reg_code(dst));
+        push_le32(&mut self.code, value);
+    }
+
+    pub mut method& sub_ri(dst: &Reg, value: isize) {
+        self.rex_always(true, 0, reg_code(dst));
+        self.code.push(129);
+        self.modrm_reg(5, reg_code(dst));
+        push_le32(&mut self.code, value);
+    }
+
+    pub mut method& setcc(cond: &Cond, dst: &Reg) {
+        let d = reg_code(dst);
+        self.rex_always(false, 0, d);
+        self.code.push(15);
+        self.code.push(144 | cond_code(cond));
+        self.modrm_reg(0, d);
+        self.rex(false, d, d);
+        self.code.push(15);
+        self.code.push(182);
+        self.modrm_reg(d, d);
+    }
+
+    pub mut method& push(reg: &Reg) {
+        self.rex(false, 0, reg_code(reg));
+        self.code.push(80 | (reg_code(reg) & 7));
+    }
+
+    pub mut method& pop(reg: &Reg) {
+        self.rex(false, 0, reg_code(reg));
+        self.code.push(88 | (reg_code(reg) & 7));
+    }
+
+    pub mut method& ret() {
+        self.code.push(195);
+    }
+
+    pub mut method& rep_movsb() {
+        self.code.push(243);
+        self.code.push(164);
+    }
+
+    pub mut method& syscall() {
+        self.code.push(15);
+        self.code.push(5);
+    }
+
+    pub mut method& jmp(label: usize) {
+        self.code.push(233);
+        self.rel32(label);
+    }
+
+    pub mut method& jcc(cond: &Cond, label: usize) {
+        self.code.push(15);
+        self.code.push(128 | cond_code(cond));
+        self.rel32(label);
+    }
+
+    pub mut method& call(label: usize) {
+        self.code.push(232);
+        self.rel32(label);
+    }
+
+    pub mut method& mov_label_address(dst: &Reg, label: usize) {
+        self.rex_always(true, 0, reg_code(dst));
+        self.code.push(184 | (reg_code(dst) & 7));
+        self.fixups.push(Fixup {kind: FixupKind::Abs64, at: self.code.length(), label: label});
+        push_le64(&mut self.code, 0);
+    }
+
+    mut method& rel32(label: usize) {
+        self.fixups.push(Fixup {kind: FixupKind::Rel32, at: self.code.length(), label: label});
+        push_le32(&mut self.code, 0);
+    }
+
+    pub mut method& bytes(data: str) {
+        let i = 0;
+        while i < data.len {
+            self.code.push(data.data[i]);
+            i = i + 1;
+        }
+    }
+
+    pub mut method& align(alignment: usize)
+        where alignment > 0
+    {
+        while self.code.length() % alignment != 0 {
+            self.code.push(0);
+        }
+    }
+
+    pub method finish(base_address: usize) -> Vec<u8> {
+        let {code, labels, fixups} = self;
+        let fixup = fixups.pop();
+        while fixup.is_some() {
+            let {kind, at, label} = fixup.unwrap();
+            if label >= labels.length() || !labels.get(label).is_some() {
+                panic();
+            }
+            let target = *(labels.get(label).get());
+            if kind is Rel32 {
+                if at + 4 <= code.length() {
+                    store_le32(&mut code, at, target as isize - (at as isize + 4));
+                }
+            } else {
+                if at + 8 <= code.length() {
+                    store_le64(&mut code, at, base_address + target);
+                }
+            }
+            fixup = fixups.pop();
+        }
+        drop(fixup);
+        drop(fixups);
+        drop(labels);
+        code
+    }
+}
