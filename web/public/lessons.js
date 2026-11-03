@@ -651,6 +651,233 @@ fn main() -> usize {
 }
 `
   },
+  {
+    id: "vectors",
+    title: "A growable vector",
+    topic: "Standard library",
+    minutes: "2 min",
+    introduction: "`Vec` from `std::vec` grows on the heap. `push` appends and `get` returns a reference to an element. `get` requires `idx < self.len`, and every `push` records that the length grew, so the compiler can check the index.",
+    goal: "Read the second element. The starter asks for index 5, which no proof can justify.",
+    expected: {
+  "output": "",
+  "result": "42"
+},
+    hints: [
+  "Two pushes make the length 2, so only indices 0 and 1 are provable.",
+  "Replace `get(5)` with `get(1)`."
+],
+    takeaway: "Bounds are preconditions, not runtime checks. The facts left behind by `push` are what make the call provable.",
+    starter: `use std::vec::Vec;
+
+fn main() -> usize {
+    let numbers = Vec::<usize>::new();
+    numbers.push(7);
+    numbers.push(42);
+    *numbers.get(5)
+}
+`,
+    solution: `use std::vec::Vec;
+
+fn main() -> usize {
+    let numbers = Vec::<usize>::new();
+    numbers.push(7);
+    numbers.push(42);
+    *numbers.get(1)
+}
+`
+  },
+  {
+    id: "hashmap",
+    title: "Keys and values",
+    topic: "Standard library",
+    minutes: "2 min",
+    introduction: "`HashMap` from `std::map` stores values under keys. `get` returns an `Option<&V>`, and `Option::get` requires that the option is `Some`. The starter reads the option without checking it, so the compiler cannot prove the precondition.",
+    goal: "Check the option before reading it. Return the stored value when the key is present and 0 otherwise.",
+    expected: {
+  "output": "",
+  "result": "42"
+},
+    hints: [
+  "`found.is_some()` is a runtime check the compiler understands.",
+  "Write `if found.is_some() { **found.get() } else { 0 }`."
+],
+    takeaway: "A lookup can fail, so its result is an option. Reading through it is only allowed once the code has established that it holds a value.",
+    starter: `use std::map::HashMap;
+
+fn main() -> usize {
+    let ages = HashMap::<str, usize>::new();
+    ages.insert("ada", 36);
+    ages.insert("alan", 42);
+    let found = ages.get(&"alan");
+    **found.get()
+}
+`,
+    solution: `use std::map::HashMap;
+
+fn main() -> usize {
+    let ages = HashMap::<str, usize>::new();
+    ages.insert("ada", 36);
+    ages.insert("alan", 42);
+    let found = ages.get(&"alan");
+    if found.is_some() { **found.get() } else { 0 }
+}
+`
+  },
+  {
+    id: "utf8",
+    title: "Strings are UTF-8",
+    topic: "Standard library",
+    minutes: "3 min",
+    introduction: "A `str` is a slice of bytes. `String` from `std::string` owns bytes and carries an invariant: they are valid UTF-8, a recursive proposition defined in `std::str`. Literals are known to be valid, so `String::from` accepts them directly. Bytes from anywhere else go through `Utf8::validate`, which returns a `Result`.",
+    goal: "Handle the `Err` case of `validate` before converting the result into a `String`. The starter extracts the `Ok` payload without checking.",
+    expected: {
+  "output": "héllo → wörld\n",
+  "result": "0"
+},
+    hints: [
+  "Extracting `checked as Ok` needs a proof that the result is `Ok`.",
+  "Add `if checked is Err { return 1; }` before the conversion."
+],
+    takeaway: "Every `String` is valid UTF-8 by construction. The checker only let you build one from bytes once the validator's `Ok` outcome was established.",
+    starter: `use std::io::println;
+use std::str::Utf8;
+use std::string::String;
+
+fn main() -> usize {
+    let checked = Utf8::validate("héllo → wörld");
+    let text = String::from(checked as Ok);
+    println(text.as_str());
+    0
+}
+`,
+    solution: `use std::io::println;
+use std::str::Utf8;
+use std::string::String;
+
+fn main() -> usize {
+    let checked = Utf8::validate("héllo → wörld");
+    if checked is Err {
+        return 1;
+    }
+    let text = String::from(checked as Ok);
+    println(text.as_str());
+    0
+}
+`
+  },
+  {
+    id: "recursive-prop",
+    title: "A recursive proposition",
+    topic: "Induction",
+    minutes: "3 min",
+    introduction: "A `prop` item names a proposition with parameters. It may refer to itself, which defines a property by recursion over a length: `zeros(a, n)` holds when `n` is 0 or the last byte is 0 and the shorter prefix satisfies `zeros`. The checker unfolds the definition one step at a time, so a concrete length is proved by unfolding.",
+    goal: "Make the fact `all_zero` provable. The starter pushes a 7, so the definition cannot be unfolded to `true`.",
+    expected: {
+  "output": "",
+  "result": "1"
+},
+    hints: [
+  "Unfolding `zeros(bytes.data, 1)` needs `bytes.data[0] == 0` and then `zeros(bytes.data, 0)`, which unfolds to `true`.",
+  "Push 0 instead of 7."
+],
+    takeaway: "Recursive propositions describe structure over whole arrays. The checker unfolds them lazily, and the facts recorded by `push` feed each step.",
+    starter: `use std::vec::Vec;
+
+prop zeros(a, n) = n == 0 || (1 <= n && a[n - 1] == 0 && zeros(a, n - 1));
+
+fn main() -> usize {
+    let bytes = Vec::<u8>::new();
+    bytes.push(7);
+    fact all_zero = zeros(bytes.data, bytes.len);
+    bytes.length()
+}
+`,
+    solution: `use std::vec::Vec;
+
+prop zeros(a, n) = n == 0 || (1 <= n && a[n - 1] == 0 && zeros(a, n - 1));
+
+fn main() -> usize {
+    let bytes = Vec::<u8>::new();
+    bytes.push(0);
+    fact all_zero = zeros(bytes.data, bytes.len);
+    bytes.length()
+}
+`
+  },
+  {
+    id: "induction",
+    title: "Proof by induction",
+    topic: "Induction",
+    minutes: "4 min",
+    introduction: "A `lemma` is a function that exists only for the checker: it is erased from the program. Its first parameter is the induction measure, and it may call itself on a strictly smaller value. The call's `ensures` is the induction hypothesis. This lemma shows that an array of zeros satisfies the recursive `zeros` proposition for any length.",
+    goal: "Complete the inductive step. After handling `n == 0`, apply the lemma to the prefix of length `n - 1` so the postcondition follows by one unfolding.",
+    expected: {
+  "output": "",
+  "result": "3"
+},
+    hints: [
+  "The prefix is `&a[0..n - 1]`, and the measure for it is `n - 1`.",
+  "Add `zeros_of_bound(n - 1, &a[0..n - 1]);` after the `if`."
+],
+    takeaway: "Induction is a recursive lemma with a decreasing measure. The checker verifies each step modularly and erases all of it from the compiled program.",
+    starter: `use std::vec::Vec;
+
+prop zeros(a, n) = n == 0 || (1 <= n && a[n - 1] == 0 && zeros(a, n - 1));
+
+lemma zeros_of_bound(n: integer, a: &array_head<element: u8, n: ideal n>)
+    where 0 <= n
+    where forall(i: integer) where 0 <= i && i < n { a[i] == 0 }
+    ensures zeros(a, n)
+{
+    if n == 0 {
+        return;
+    }
+}
+
+fn main() -> usize {
+    let bytes = Vec::<u8>::new();
+    let i = 0;
+    fact filled = forall(j: integer) where 0 <= j && j < bytes.len { bytes.data[j] == 0 };
+    while i < 3 {
+        bytes.push(0);
+        i = i + 1;
+    }
+    let count = bytes.length();
+    zeros_of_bound(count, &bytes.data[0..count]);
+    fact all_zero = zeros(bytes.data, count);
+    count
+}
+`,
+    solution: `use std::vec::Vec;
+
+prop zeros(a, n) = n == 0 || (1 <= n && a[n - 1] == 0 && zeros(a, n - 1));
+
+lemma zeros_of_bound(n: integer, a: &array_head<element: u8, n: ideal n>)
+    where 0 <= n
+    where forall(i: integer) where 0 <= i && i < n { a[i] == 0 }
+    ensures zeros(a, n)
+{
+    if n == 0 {
+        return;
+    }
+    zeros_of_bound(n - 1, &a[0..n - 1]);
+}
+
+fn main() -> usize {
+    let bytes = Vec::<u8>::new();
+    let i = 0;
+    fact filled = forall(j: integer) where 0 <= j && j < bytes.len { bytes.data[j] == 0 };
+    while i < 3 {
+        bytes.push(0);
+        i = i + 1;
+    }
+    let count = bytes.length();
+    zeros_of_bound(count, &bytes.data[0..count]);
+    fact all_zero = zeros(bytes.data, count);
+    count
+}
+`
+  },
 ];
 
 // Progress requires a successful real run. Source spelling is deliberately unrestricted.

@@ -64,4 +64,23 @@ fn main() -> usize {
     outcome as Ok
 }
 `,
+  utf8: `use std::io::println;
+use std::str::Utf8;
+use std::string::String;
+
+fn main() -> usize {
+    // Literals are known to be valid; other bytes go through the validator.
+    let checked = Utf8::validate("héllo → wörld ✓");
+    if checked is Err {
+        println("invalid");
+        return 1;
+    }
+    let text = String::from(checked as Ok);
+    text.push_str(" has ");
+    text.push_usize(text.len());
+    text.push_str(" bytes");
+    println(text.as_str());
+    0
+}
+`,
 };

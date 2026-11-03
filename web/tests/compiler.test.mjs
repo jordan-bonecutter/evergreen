@@ -84,7 +84,7 @@ fn main() -> usize {
     let s = String::new();
     s.push_str("answer = ");
     s.push_usize(42);
-    s.push(10);
+    s.push_ascii(10);
     print(s.as_str());
     s.len()
 }`;
