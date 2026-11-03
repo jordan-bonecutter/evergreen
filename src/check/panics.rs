@@ -72,6 +72,15 @@ fn receiver_type(program: &Program, decl: &FnDecl, scope: &Scope, receiver: &Exp
             let fields = crate::check::types::Types { program }.struct_fields(&pointee(self_type))?;
             fields.into_iter().find(|(name, _, _)| *name == field.name)?.1
         }
+        ExprKind::MethodCall { receiver: inner, method, .. } => {
+            let owner = receiver_type(program, decl, scope, inner)?;
+            let id = match &owner {
+                Type::Named(id, _) | Type::Machine(id) => *id,
+                _ => return None,
+            };
+            let callee = program.impls_of(id).flat_map(|(_, imp)| imp.methods.iter().copied()).find(|m| program.fn_decl(*m).name == method.name)?;
+            program.fn_decl(callee).ret.substitute_self(&owner)
+        }
         _ => return None,
     };
     let ty = pointee(ty);
