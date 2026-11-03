@@ -1242,7 +1242,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
                     continue;
                 }
                 if let Some(method) = imp.methods.iter().copied().find(|m| self.program().fn_decl(*m).name == name) {
-                    let bindings = self.infer_bindings(method, &impl_bindings, Some(ty), &segment.generics, args)?;
+                    let bindings = if matches!(self.program().fn_decl(method).body, ast::FnBody::Lemma(_)) { impl_bindings } else { self.infer_bindings(method, &impl_bindings, Some(ty), &segment.generics, args)? };
                     let self_type = ty.substitute_params(&bindings);
                     return Ok(Callee::Function { id: method, bindings, self_type: Some(self_type), receiver: None });
                 }

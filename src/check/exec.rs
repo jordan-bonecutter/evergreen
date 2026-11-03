@@ -3,6 +3,7 @@ use crate::check::state::{Content, Link, PlaneId};
 use crate::check::{Ctx, FactKey, Local, LoopContext, Maintained};
 use crate::diagnostics::{Diagnostic, Result};
 use crate::logic::term::{Prop, TermRef, store};
+use crate::model::decls::FnDecl;
 use crate::model::types::*;
 use crate::source::Span;
 use crate::syntax::ast::{self, Expr, ExprKind, Pattern, Stmt, StmtKind};
@@ -21,6 +22,36 @@ impl Ctx<'_> {
             ast::FnBody::Lemma(body) => (body, true),
             _ => return Ok(()),
         };
+        self.bind_signature(decl)?;
+        if lemma {
+            let first = decl.params.first().filter(|p| self.types().is_integral(&p.ty)).ok_or_else(|| Diagnostic::new(decl.span, "a lemma's first parameter is its induction measure and must be an integer"))?;
+            let Some(Local::Plane(plane)) = self.lookup(&first.name) else { unreachable!() };
+            self.measure = Some(self.state.value(plane));
+        }
+        for requires in &decl.requires {
+            let prop = self.eval_prop(requires)?;
+            self.state.assume(prop);
+        }
+        self.entry = Some(self.state.clone());
+        if !decl.ensures.is_empty() {
+            let result = self.materialize("result", &decl.ret, None);
+            let mut post_roots = vec![result];
+            post_roots.extend(self.written_roots(decl));
+            self.old = Some(self.state.clone());
+            self.result = Some(result);
+            self.allowed_panic = self.panic_allowance(&decl.ensures, post_roots)?;
+            self.old = None;
+            self.result = None;
+        }
+        self.expected = Some(decl.ret.clone());
+        let (value, flow) = self.block_with_flow(body)?;
+        if flow == Flow::Next {
+            self.finish(value, body.tail.as_ref().map_or(body.span, |t| t.span))?;
+        }
+        Ok(())
+    }
+
+    pub fn bind_signature(&mut self, decl: &FnDecl) -> Result<()> {
         if let Some(self_type) = self.self_type.clone() {
             if decl.receiver != ast::Receiver::None {
                 let plane = self.materialize("self", &self_type, None);
@@ -36,47 +67,14 @@ impl Ctx<'_> {
             }
             self.bind(&param.name, Local::Plane(plane));
         }
-        if lemma {
-            let first = decl.params.first().filter(|p| self.types().is_integral(&p.ty)).ok_or_else(|| Diagnostic::new(decl.span, "a lemma's first parameter is its induction measure and must be an integer"))?;
-            let Some(Local::Plane(plane)) = self.lookup(&first.name) else { unreachable!() };
-            self.measure = Some(self.state.value(plane));
-        }
         let roots: Vec<PlaneId> = self.state.planes.keys().copied().filter(|p| self.state.plane(*p).parent.is_none()).collect();
         for root in roots {
             self.assume_well_formed(root)?;
         }
-        for requires in &decl.requires {
-            let prop = self.eval_prop(requires)?;
-            self.state.assume(prop);
-        }
-        self.entry = Some(self.state.clone());
-        if !decl.ensures.is_empty() {
-            let result = self.materialize("result", &decl.ret, None);
-            let mut post_roots = vec![result];
-            if decl.receiver == ast::Receiver::Mutable {
-                post_roots.extend(self.self_plane);
-            }
-            for param in &decl.params {
-                if let (Type::Ref(ast::RefKind::Mutable, _), Some(Local::Plane(plane))) = (&param.ty, self.lookup(&param.name)) {
-                    post_roots.extend(self.state.target(plane));
-                }
-            }
-            self.old = Some(self.state.clone());
-            self.result = Some(result);
-            self.allowed_panic = self.panic_allowance(&decl.ensures, post_roots)?;
-            self.old = None;
-            self.result = None;
-        }
-        self.expected = Some(decl.ret.clone());
-        let (value, flow) = self.block_with_flow(body)?;
-        if flow == Flow::Next {
-            self.finish(value, body.tail.as_ref().map_or(body.span, |t| t.span))?;
-        }
         Ok(())
     }
 
-    fn restored(&self, span: Span) -> Result<()> {
-        let decl = self.program().fn_decl(self.function);
+    pub fn written_roots(&self, decl: &FnDecl) -> Vec<PlaneId> {
         let mut roots = Vec::new();
         if decl.receiver == ast::Receiver::Mutable {
             roots.extend(self.self_plane);
@@ -86,7 +84,12 @@ impl Ctx<'_> {
                 roots.extend(self.state.target(plane));
             }
         }
-        for root in roots {
+        roots
+    }
+
+    fn restored(&self, span: Span) -> Result<()> {
+        let decl = self.program().fn_decl(self.function);
+        for root in self.written_roots(decl) {
             for plane in self.state.subtree(root) {
                 let moved = matches!(self.state.plane(plane).content, Content::Moved);
                 let may_be_shape = self.state.plane(plane).declared.members().iter().any(|m| m.is_shape());
@@ -553,7 +556,7 @@ impl Ctx<'_> {
 
     pub fn if_expr(&mut self, condition: &Expr, then: &ast::Block, otherwise: Option<&Expr>, span: Span) -> Result<Operand> {
         let expected = self.expected.take();
-        let condition = self.eval_prop(condition)?;
+        let condition = self.eval_condition(condition)?;
         self.expected = expected.clone();
         let base_hyps = self.state.hyps.len();
         let before = self.state.clone();
@@ -633,7 +636,7 @@ impl Ctx<'_> {
         self.reassume_maintained()?;
         let before = self.state.clone();
         let saved_maintained = self.maintained.clone();
-        let cond = self.eval_prop(condition)?;
+        let cond = self.eval_condition(condition)?;
         self.state.assume(cond.clone());
         self.loops.push(LoopContext { scope_depth: self.scopes.len(), broke: false });
         let (_, flow) = self.block_with_flow(body)?;
@@ -644,7 +647,7 @@ impl Ctx<'_> {
         self.state = before;
         self.maintained = saved_maintained;
         if !broke {
-            let cond = self.eval_prop(condition)?;
+            let cond = self.eval_condition(condition)?;
             self.state.assume(cond.not());
         }
         Ok(Flow::Next)
@@ -694,7 +697,7 @@ impl Ctx<'_> {
                 _ => None,
             });
             self.state = saved;
-            if let Some(root) = root.filter(|root| self.state.planes.contains_key(root)) {
+            if let Some(root) = root.filter(|root| self.state.planes.contains_key(root) && self.state.plane(*root).writable) {
                 if !planes.contains(&root) {
                     planes.push(root);
                 }

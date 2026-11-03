@@ -43,6 +43,7 @@ pub enum Prop {
     Or(Vec<Prop>),
     Implies(Box<Prop>, Box<Prop>),
     Iff(Box<Prop>, Box<Prop>),
+    Definition(TermRef, Box<Prop>),
     Forall(Var, Box<Prop>),
 }
 
@@ -92,7 +93,7 @@ pub fn constant(name: &str) -> TermRef {
 
 impl Prop {
     pub fn definitional(&self) -> bool {
-        matches!(self, Prop::Iff(a, _) if matches!(&**a, Prop::Holds(t) if predicate(t)))
+        matches!(self, Prop::Definition(..))
     }
 
     pub fn eq(a: TermRef, b: TermRef) -> Prop {
@@ -162,6 +163,10 @@ impl Prop {
         Prop::Iff(Box::new(self), Box::new(other))
     }
 
+    pub fn definition(atom: TermRef, body: Prop) -> Prop {
+        Prop::Definition(atom, Box::new(body))
+    }
+
     pub fn forall(v: Var, body: Prop) -> Prop {
         Prop::Forall(v, Box::new(body))
     }
@@ -183,6 +188,7 @@ impl Prop {
             Prop::Or(ps) => Prop::Or(ps.iter().map(|p| p.map_terms(f)).collect()),
             Prop::Implies(a, b) => Prop::Implies(Box::new(a.map_terms(f)), Box::new(b.map_terms(f))),
             Prop::Iff(a, b) => Prop::Iff(Box::new(a.map_terms(f)), Box::new(b.map_terms(f))),
+            Prop::Definition(atom, body) => Prop::Definition(f(atom), Box::new(body.map_terms(f))),
             Prop::Forall(v, body) => Prop::Forall(*v, Box::new(body.map_terms(f))),
         }
     }
@@ -201,6 +207,10 @@ impl Prop {
                 out.push(b.clone());
             }
             Prop::Holds(t) => out.push(t.clone()),
+            Prop::Definition(atom, body) => {
+                out.push(atom.clone());
+                body.collect_terms(out);
+            }
             Prop::Not(p) | Prop::Forall(_, p) => p.collect_terms(out),
             Prop::And(ps) | Prop::Or(ps) => ps.iter().for_each(|p| p.collect_terms(out)),
             Prop::Implies(a, b) | Prop::Iff(a, b) => {
@@ -284,6 +294,7 @@ impl fmt::Display for Prop {
             Prop::Or(ps) => join(f, ps, " || "),
             Prop::Implies(a, b) => write!(f, "({a}) => ({b})"),
             Prop::Iff(a, b) => write!(f, "({a}) <=> ({b})"),
+            Prop::Definition(atom, body) => write!(f, "{atom} := ({body})"),
             Prop::Forall(v, body) => write!(f, "forall ?{}. ({body})", v.0),
         }
     }

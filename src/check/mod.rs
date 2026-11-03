@@ -1,5 +1,6 @@
 mod calls;
 mod cache;
+mod conform;
 mod eval;
 mod exec;
 mod facts;
@@ -58,6 +59,13 @@ pub fn check_program(program: &Program) -> Report {
             }
         }
     }
+    for k in 0..program.impls.len() {
+        if let Err(diagnostic) = checker.check_impl(ImplId(k as u32)) {
+            diagnostics.push(diagnostic);
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    diagnostics.retain(|d| seen.insert((d.span, d.message.clone())));
     Report { diagnostics, obligations: checker.obligations.get() }
 }
 
@@ -107,6 +115,7 @@ pub struct Ctx<'a> {
     pub old: Option<State>,
     pub in_old: bool,
     pub in_proposition: bool,
+    pub executing: bool,
     pub lifted: Vec<FactKey>,
     pub maintained: Vec<Maintained>,
     pub reads: Option<Vec<PlaneId>>,
@@ -151,6 +160,35 @@ impl<'a> Checker<'a> {
     }
 
     fn check_fn(&self, id: FnId) -> Result<()> {
+        self.ctx(id).check_body(id)
+    }
+
+    fn check_impl(&self, id: ImplId) -> Result<()> {
+        let imp = self.program.impl_decl(id);
+        let Some((trait_id, trait_args)) = &imp.trait_ref else { return Ok(()) };
+        let trait_decl = self.program.trait_decl(*trait_id);
+        let trait_bindings: Vec<(ParamId, GenericArg)> = trait_decl.generics.iter().zip(trait_args).map(|(g, a)| (g.id, a.clone())).collect();
+        let named = |id: FnId| &self.program.fn_decl(id).name;
+        for &method in &imp.methods {
+            if !trait_decl.methods.iter().any(|m| named(*m) == named(method)) {
+                return Err(Diagnostic::new(self.program.fn_decl(method).span, format!("`{}` is not a method of `{}`", named(method), trait_decl.name)));
+            }
+        }
+        for &required in &trait_decl.methods {
+            let spec = self.program.fn_decl(required);
+            match imp.methods.iter().copied().find(|m| named(*m) == &spec.name) {
+                Some(method) => self.ctx(method).conforms(method, required, &trait_bindings)?,
+                None if matches!(spec.body, ast::FnBody::Abstract) => return Err(Diagnostic::new(imp.span, format!("`{}` is missing from this implementation of `{}`", spec.name, trait_decl.name))),
+                None => {}
+            }
+        }
+        if let Some(&method) = imp.methods.first() {
+            self.ctx(method).trait_facts(*trait_id, &trait_bindings)?;
+        }
+        Ok(())
+    }
+
+    fn ctx(&self, id: FnId) -> Ctx<'_> {
         let decl = self.program.fn_decl(id);
         let (outer, self_type) = match decl.owner {
             Some(Owner::Impl(imp)) => {
@@ -164,7 +202,7 @@ impl<'a> Checker<'a> {
             .chain(decl.generics.iter())
             .map(|g| GenericInScope { name: g.name.clone(), id: g.id, kind: g.kind.clone() })
             .collect();
-        let mut ctx = Ctx {
+        Ctx {
             checker: self,
             module: decl.module,
             generics,
@@ -177,6 +215,7 @@ impl<'a> Checker<'a> {
             old: None,
             in_old: false,
             in_proposition: false,
+            executing: false,
             lifted: Vec::new(),
             maintained: Vec::new(),
             reads: None,
@@ -196,8 +235,7 @@ impl<'a> Checker<'a> {
             recursed: false,
             measure: None,
             binders: 0,
-        };
-        ctx.check_body(id)
+        }
     }
 }
 

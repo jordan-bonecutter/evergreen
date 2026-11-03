@@ -296,13 +296,12 @@ impl Branch {
                 self.add(*a, true, prover);
                 self.add(*b, false, prover);
             }
-            (Prop::Iff(a, b), true) => match *a {
-                Prop::Holds(atom) if crate::logic::term::predicate(&atom) => {
-                    self.unfoldings.push((atom.clone(), true, (*b).clone()));
-                    self.unfoldings.push((atom, false, b.not()));
-                }
-                a => self.split(vec![Prop::and([a.clone(), (*b).clone()]), Prop::and([a.not(), b.not()])]),
-            },
+            (Prop::Definition(atom, body), true) => {
+                self.unfoldings.push((atom.clone(), true, (*body).clone()));
+                self.unfoldings.push((atom, false, body.not()));
+            }
+            (Prop::Definition(atom, body), false) => self.add(Prop::Holds(atom).iff(*body), false, prover),
+            (Prop::Iff(a, b), true) => self.split(vec![Prop::and([(*a).clone(), (*b).clone()]), Prop::and([a.not(), b.not()])]),
             (Prop::Iff(a, b), false) => self.split(vec![Prop::and([(*a).clone(), b.clone().not()]), Prop::and([a.not(), *b])]),
             (Prop::Forall(v, body), true) => self.quantified.push((v, *body)),
             (Prop::Forall(v, body), false) => {

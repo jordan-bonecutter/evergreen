@@ -89,6 +89,12 @@ fn write_prop(program: &Program, symbols: &Symbols, prop: &Prop, out: &mut Strin
             write_prop(program, symbols, b, out);
             out.push(')');
         }
+        Prop::Definition(atom, body) => {
+            write_term(program, symbols, atom, out);
+            out.push_str(" := (");
+            write_prop(program, symbols, body, out);
+            out.push(')');
+        }
         Prop::Forall(v, body) => {
             write!(out, "forall {}. ", symbols.names.get(v.0 as usize).map_or_else(|| format!("?{}", v.0), |n| n.clone())).unwrap();
             write_prop(program, symbols, body, out);

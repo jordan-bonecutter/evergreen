@@ -120,7 +120,7 @@ impl Ctx<'_> {
                 self.cast(inner, ty, expr.span)
             }
             ExprKind::Is(..) | ExprKind::Forall { .. } => {
-                let prop = self.eval_prop(expr)?;
+                let prop = self.eval_condition(expr)?;
                 Ok(self.materialize_prop(prop, expr.span))
             }
             ExprKind::TypeOf(inner) => {
@@ -542,6 +542,13 @@ impl Ctx<'_> {
         result
     }
 
+    pub fn eval_condition(&mut self, expr: &Expr) -> Result<Prop> {
+        let previous = std::mem::replace(&mut self.executing, self.measure.is_none());
+        let result = self.eval_prop(expr);
+        self.executing = previous;
+        result
+    }
+
     fn eval_prop_inner(&mut self, expr: &Expr) -> Result<Prop> {
         match &expr.kind {
             ExprKind::Bool(true) => Ok(Prop::True),
@@ -590,8 +597,10 @@ impl Ctx<'_> {
                 self.push_scope();
                 self.bind(&binder.name, Local::Ideal(crate::logic::term::var(var), ty));
                 self.binders += 1;
+                let executing = std::mem::replace(&mut self.executing, false);
                 let condition = condition.as_ref().map(|c| self.eval_prop(c)).transpose()?;
                 let body = self.eval_prop(body);
+                self.executing = executing;
                 self.binders -= 1;
                 let body = body?;
                 self.scopes.pop();
@@ -759,7 +768,8 @@ impl Ctx<'_> {
         if !recursive || self.binders > 0 {
             return Ok(body);
         }
-        self.state.assume(atom.clone().iff(body));
+        let Prop::Holds(term) = &atom else { unreachable!() };
+        self.state.assume(Prop::definition(term.clone(), body));
         if depth > 1 {
             for operands in inner {
                 self.expand_prop_depth(id, operands, span, depth - 1)?;
@@ -910,7 +920,7 @@ impl Ctx<'_> {
                 }
             }
             UnaryOp::Not => {
-                let prop = self.eval_prop(operand)?;
+                let prop = self.eval_condition(operand)?;
                 Ok(self.materialize_prop(prop.not(), span))
             }
             UnaryOp::Negate => {
@@ -964,7 +974,7 @@ impl Ctx<'_> {
                 Ok(Operand::Value(term, ty))
             }
             _ => {
-                let prop = self.eval_prop(&Expr { span, kind: ExprKind::Binary(op, Box::new(left.clone()), Box::new(right.clone())) })?;
+                let prop = self.eval_condition(&Expr { span, kind: ExprKind::Binary(op, Box::new(left.clone()), Box::new(right.clone())) })?;
                 Ok(self.materialize_prop(prop, span))
             }
         }

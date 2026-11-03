@@ -3,7 +3,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 
-const PROVER_VERSION: &str = "take3-1";
+const PROVER_VERSION: &str = "take3-2";
 
 #[derive(Default)]
 pub struct Cache {

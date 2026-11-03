@@ -691,7 +691,7 @@ fn main() -> usize {
     title: "Keys and values",
     topic: "Standard library",
     minutes: "2 min",
-    introduction: "`HashMap` from `std::map` stores values under keys. `get` returns an `Option<&V>`, and `Option::get` requires that the option is `Some`. The starter reads the option without checking it, so the compiler cannot prove the precondition.",
+    introduction: "`HashMap` from `std::map` stores values under keys; `insert`, `get`, `contains` and `remove` are the whole interface, and `len` counts entries by an invariant the compiler checks. `get` returns an `Option<&V>`, and `Option::get` requires that the option is `Some`. The starter reads the option without checking it, so the compiler cannot prove the precondition.",
     goal: "Check the option before reading it. Return the stored value when the key is present and 0 otherwise.",
     expected: {
   "output": "",

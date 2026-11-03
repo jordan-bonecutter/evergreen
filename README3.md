@@ -495,6 +495,15 @@ trait Add<Rhs = Self> {
 }
 ```
 
+A trait method's `where` and `ensures` are the contract callers see through
+a bound such as `K: Hash`, so every `impl Trait for Type` is checked against
+them: each method must have the declared signature, its own precondition
+must follow from the trait's, its postcondition must imply the trait's, and
+it may panic only where the trait's `ensures` allows. A trait method
+declared without `ensures` promises no result but forbids panicking, since
+nothing in the declaration says otherwise. The trait's own `where` clause,
+such as `where Self is Fungible`, is checked against the implementing type.
+
 ## Ideal Generics
 
 Ideal generics are useful for representing data which is tied to a value.
@@ -719,6 +728,14 @@ pub prop utf8(bytes, len) = len == 0
     || ...;
 ```
 
+A proposition may call a `prop` but not a function. A function call in a
+`where`, `ensures`, `fact` or `forall` would never be executed, so a
+function that loops forever with `ensures false` would let the checker
+assume anything; with no such calls, a function that never returns is simply
+never observed, and runtime functions need no termination proof. Conditions
+of `if` and `while` are executed and may call freely. Lemmas are ghost code,
+so inside them calls to functions are rejected as well.
+
 ### Lemmas
 
 `lemma name(measure: integer, ...) where ... ensures ... { body }` is a
@@ -774,7 +791,13 @@ UTF-8 by invariant: `String::from` and `push_str` take a `str` known to be
 valid, `push_usize` appends decimal digits, and `std::fs::read_file`
 validates what it reads. `std::io` prints, `std::fs` opens, reads, writes and
 removes files, and `std::map::HashMap` is an open-addressing table over
-`std::hash::{Hash, Eq}`.
+`std::hash::{Hash, Eq}`. The map's invariant `fulls(self.slots, self.cap,
+self.len)` is a recursive `prop` counting the full slots, so `len` is the
+number of entries by construction; `insert`, `remove` (which shifts later
+entries back into the hole) and `grow` maintain it with two lemmas,
+`fulls_same` and `fulls_flip`, each call site taking an `ideal let` snapshot
+of the slots before the write. The shifting loop body is its own function,
+`move_entry`, so that the loop's back edge sees only a contract.
 
 ## Outcomes and panics
 
@@ -804,8 +827,9 @@ pub mut method& push(t: T)
 
 `match` in a proposition takes a pattern value, binds payloads, and must be
 exhaustive. Calls into functions without `ensures` use a whole-program
-syntactic approximation: such a function may panic if its body can reach
-`panic()`.
+approximation: such a function may panic if its body can reach `panic()`,
+where free and associated calls are resolved exactly and method calls by
+name among methods.
 
 ## Undefined behavior
 

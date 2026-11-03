@@ -23,6 +23,7 @@ impl Ctx<'_> {
         let expected = self.expected.take();
         match callee {
             Operand::Fn(callee) if callee.id.0 > u32::MAX - 1000 => self.builtin_call(callee, args, span),
+            Operand::Fn(callee) if self.in_proposition && !self.executing => Err(Diagnostic::new(span, format!("a proposition cannot call `{}`; functions are not evaluated inside propositions, so declare a `prop` instead", self.program().fn_decl(callee.id).name))),
             Operand::Fn(callee) => self.call(callee, args, expected, span),
             Operand::Variant(ty, variant) => self.construct_variant(ty, &variant, args, expected, span),
             Operand::Type(ty) => self.construct_alias(ty, args, span),
@@ -209,6 +210,7 @@ impl Ctx<'_> {
         }
         let generics: Vec<GenericInScope> = outer_generics.iter().chain(decl.generics.iter()).map(|g| GenericInScope { name: g.name.clone(), id: g.id, kind: g.kind.clone() }).collect();
         let saved = self.enter_callee(owner_module, generics, bindings.clone(), self_type.clone(), callee.receiver, callee_scope);
+        let executing = std::mem::replace(&mut self.executing, false);
         let views: Vec<(PlaneId, Type, Type)> = narrowing.iter().map(|(target, ..)| (*target, self.state.plane(*target).declared.clone(), self.state.plane(*target).ty.clone())).collect();
         let requires = decl.requires.clone();
         let outcome = (|| -> Result<Operand> {
@@ -253,6 +255,7 @@ impl Ctx<'_> {
             })
         })();
         self.leave_callee(saved);
+        self.executing = executing;
         for (plane, declared, ty) in views {
             if matches!(ty, Type::ArrayHead { .. }) && self.state.planes.contains_key(&plane) {
                 self.state.plane_mut(plane).declared = declared;
@@ -327,7 +330,7 @@ impl Ctx<'_> {
         }
     }
 
-    fn enter_callee(
+    pub fn enter_callee(
         &mut self,
         module: crate::program::loader::ModuleId,
         generics: Vec<GenericInScope>,
@@ -348,7 +351,7 @@ impl Ctx<'_> {
         }
     }
 
-    fn leave_callee(&mut self, saved: SavedContext) {
+    pub fn leave_callee(&mut self, saved: SavedContext) {
         self.module = saved.module;
         self.generics = saved.generics;
         self.bindings = saved.bindings;

@@ -1,5 +1,7 @@
 use crate::model::decls::*;
-use crate::syntax::ast::{Block, Expr, ExprKind, FnBody, StmtKind};
+use crate::model::resolve::scope::{GenericInScope, Resolved, Scope};
+use crate::model::types::*;
+use crate::syntax::ast::{Block, Expr, ExprKind, FnBody, Receiver, StmtKind};
 
 pub fn may_panic(program: &Program) -> Vec<bool> {
     let mut result: Vec<bool> = program.fns.iter().map(|decl| !decl.ensures.is_empty() && decl.ensures.iter().any(mentions_panic)).collect();
@@ -10,18 +12,27 @@ pub fn may_panic(program: &Program) -> Vec<bool> {
                 continue;
             }
             let FnBody::Block(body) = &decl.body else { continue };
+            let scope = scope_of(program, decl);
             let mut found = false;
             walk_block(body, &mut |expr| {
                 found |= match &expr.kind {
                     ExprKind::Call { callee, .. } => match &callee.kind {
-                        ExprKind::Path(path) => {
-                            let name = &path.segments.last().unwrap().name.name;
-                            name == "panic" || named(program, &result, name)
+                        ExprKind::Path(path) if path.segments.len() == 1 && path.segments[0].name.name == "panic" => true,
+                        ExprKind::Path(path) => match scope.resolve_path(path) {
+                            Ok(Resolved::Item(ItemRef::Fn(id))) => result[id.0 as usize],
+                            Ok(Resolved::Associated(ty, segments)) => associated(program, &result, &ty, &segments.last().unwrap().name.name),
+                            _ => false,
+                        },
+                        ExprKind::Associated(ty, segments) => {
+                            let name = &segments.last().unwrap().name.name;
+                            match scope.lower_type(ty) {
+                                Ok(ty) => associated(program, &result, &ty, name),
+                                Err(_) => method_named(program, &result, name),
+                            }
                         }
-                        ExprKind::Associated(_, segments) => named(program, &result, &segments.last().unwrap().name.name),
                         _ => true,
                     },
-                    ExprKind::MethodCall { method, .. } => named(program, &result, &method.name),
+                    ExprKind::MethodCall { method, .. } => method_named(program, &result, &method.name),
                     _ => false,
                 };
             });
@@ -36,8 +47,24 @@ pub fn may_panic(program: &Program) -> Vec<bool> {
     }
 }
 
-fn named(program: &Program, result: &[bool], name: &str) -> bool {
-    program.fns.iter().zip(result).any(|(decl, may)| *may && decl.name == name)
+fn scope_of<'a>(program: &'a Program, decl: &FnDecl) -> Scope<'a> {
+    let (outer, self_type) = match decl.owner {
+        Some(Owner::Impl(imp)) => (program.impl_decl(imp).generics.clone(), Some(program.impl_decl(imp).target.clone())),
+        Some(Owner::Trait(_)) | None => (Vec::new(), None),
+    };
+    let generics = outer.iter().chain(decl.generics.iter()).map(|g| GenericInScope { name: g.name.clone(), id: g.id, kind: g.kind.clone() });
+    Scope::new(program, decl.module).with_generics(generics).with_self(self_type)
+}
+
+fn associated(program: &Program, result: &[bool], ty: &Type, name: &str) -> bool {
+    match ty {
+        Type::Named(id, _) | Type::Machine(id) => program.impls_of(*id).any(|(_, imp)| imp.methods.iter().any(|m| result[m.0 as usize] && program.fn_decl(*m).name == name)),
+        _ => method_named(program, result, name),
+    }
+}
+
+fn method_named(program: &Program, result: &[bool], name: &str) -> bool {
+    program.fns.iter().zip(result).any(|(decl, may)| *may && decl.receiver != Receiver::None && decl.name == name)
 }
 
 pub fn mentions_panic(expr: &Expr) -> bool {

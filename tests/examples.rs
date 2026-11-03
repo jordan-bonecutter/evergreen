@@ -58,6 +58,8 @@ fn bad_examples_are_rejected_for_the_right_reason() {
         ("examples/bad/unrestored.evg", "moved out and not restored before returning"),
         ("examples/bad/panics.evg", "may panic here, but this function's `ensures` does not allow a panic"),
         ("examples/bad/transmute.evg", "expected `NonZero`, found `usize`"),
+        ("examples/bad/spec_call.evg", "a proposition cannot call `forever`"),
+        ("examples/bad/conformance.evg", "the postcondition declared for `value`"),
     ];
     for (example, expected) in expectations {
         let (ok, stderr) = check(example);

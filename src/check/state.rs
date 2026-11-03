@@ -193,8 +193,24 @@ impl State {
         out
     }
 
+    pub fn owned(&self, id: PlaneId) -> Vec<PlaneId> {
+        let mut out = vec![id];
+        let mut cursor = 0;
+        while cursor < out.len() {
+            let current = out[cursor];
+            let shared = matches!(&self.plane(current).ty, Type::Ref(kind, _) if *kind != crate::syntax::ast::RefKind::Mutable);
+            match &self.plane(current).content {
+                Content::Struct(fields) => out.extend(fields.iter().map(|(_, child)| *child)),
+                Content::Pointer { target, .. } if !shared => out.push(*target),
+                _ => {}
+            }
+            cursor += 1;
+        }
+        out
+    }
+
     pub fn havoc(&mut self, id: PlaneId) {
-        for plane in self.subtree(id) {
+        for plane in self.owned(id) {
             let name = self.plane(plane).name.clone();
             let fresh = match &self.plane(plane).content {
                 Content::Scalar(_) => Some(Content::Scalar(self.fresh(&name))),
