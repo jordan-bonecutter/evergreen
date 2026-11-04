@@ -1,0 +1,1451 @@
+use std::bigint::BigInt;
+use std::boxed::Box;
+use std::option::Option;
+use std::string::String;
+use std::vec::Vec;
+
+pub type Reseat = struct {
+    previous: usize;
+    fresh: usize;
+};
+
+pub type Reseated = struct {
+    pointer: usize;
+    target: usize;
+    other: usize;
+};
+
+pub type PlaneCopy = struct {
+    node: usize;
+    copy: Plane;
+};
+
+pub fn count_term(n: usize) -> Term {
+    Term::Int(BigInt::from_usize(n))
+}
+
+pub fn same_option_term(a: &Option<Term>, b: &Option<Term>) -> bool {
+    if a.is_some() != b.is_some() {
+        return false;
+    }
+    !a.is_some() || same_term(a.get(), b.get())
+}
+
+pub fn same_ref_kind(a: &RefKind, b: &RefKind) -> bool {
+    (*a is Perfect && *b is Perfect) || (*a is Mutable && *b is Mutable) || (*a is Const && *b is Const)
+}
+
+pub fn structured(program: &Program, ty: &Type) -> bool {
+    *ty is Named && (struct_fields(program, ty).is_some() || variants(program, ty).is_some())
+}
+
+pub fn representative(program: &Program, ty: &Type) -> Type {
+    if *ty is Union {
+        let members = &(*ty as Union);
+        let i = 0;
+        while i < members.length() {
+            let member = representative(program, members.get(i));
+            if is_pointer_like(&member) || member is ArrayHead || member is Named {
+                return member;
+            }
+            i = i + 1;
+        }
+        if members.length() == 0 {
+            return Type::Unit;
+        }
+        return clone_type(members.get(0));
+    }
+    if *ty is Shape {
+        return representative(program, (&(*ty as Shape)).get());
+    }
+    if *ty is Named {
+        let inner = underlying(program, ty);
+        if inner.is_some() {
+            let inner = inner.unwrap();
+            if !(inner is Named) || underlying(program, &inner).is_some() {
+                return representative(program, &inner);
+            }
+            return inner;
+        }
+        if structured(program, ty) {
+            return clone_type(ty);
+        }
+        return Type::Unit;
+    }
+    clone_type(ty)
+}
+
+fn subtree_copies(state: &State, root: usize) -> Vec<PlaneCopy> {
+    let members = state.subtree(root);
+    let out = Vec::<PlaneCopy>::new();
+    let i = 0;
+    while i < members.length() {
+        let node = *members.get(i);
+        out.push(PlaneCopy {node: node, copy: clone_plane(state.node(node))});
+        i = i + 1;
+    }
+    out
+}
+
+fn find_copy(copies: &Vec<PlaneCopy>, node: usize) -> Option<usize>
+    ensures result.ok => result.data < copies.len
+{
+    let i = 0;
+    while i < copies.length() {
+        if copies.get(i).node == node {
+            return Option::some(i);
+        }
+        i = i + 1;
+    }
+    Option::none()
+}
+
+fn field_name(name: &String, field: &String) -> String {
+    let out = joined("", name, ".");
+    out.push_str(field.as_str());
+    out
+}
+
+fn child_named(children: &Vec<Child>, name: &String) -> Option<usize> {
+    let i = 0;
+    while i < children.length() {
+        if children.get(i).name.equals(name) {
+            return Option::some(children.get(i).node);
+        }
+        i = i + 1;
+    }
+    Option::none()
+}
+
+fn share_expansion(snapshot: &mut State, id: usize, symbol: &Term, planes: &Vec<PlaneCopy>, counts: &Vec<ShareCount>, hyps: &Vec<Prop>) {
+    if !snapshot.has(id) {
+        return;
+    }
+    let own = snapshot.node(id);
+    if !own.lazy.is_some() || !(own.content is Scalar) || !same_term(&(own.content as Scalar), symbol) {
+        return;
+    }
+    let parent = clone_parent(&own.parent);
+    let name = own.name.clone();
+    let writable = own.writable;
+    let dead = own.dead;
+    let borrowed_from = clone_usizes(&own.borrowed_from);
+    let i = 0;
+    while i < planes.length() {
+        let copy = planes.get(i);
+        let node = clone_plane(&copy.copy);
+        if copy.node == id {
+            node.parent = clone_parent(&parent);
+            node.name = name.clone();
+            node.writable = writable;
+            node.dead = dead;
+            node.borrowed_from = clone_usizes(&borrowed_from);
+        }
+        snapshot.set_plane(copy.node, node);
+        i = i + 1;
+    }
+    i = 0;
+    while i < counts.length() {
+        let count = counts.get(i);
+        if !snapshot.share_count_of(count.node).is_some() {
+            snapshot.set_share_count(count.node, clone_term(&count.count));
+        }
+        i = i + 1;
+    }
+    i = 0;
+    while i < hyps.length() {
+        snapshot.assume(clone_prop(hyps.get(i)));
+        i = i + 1;
+    }
+}
+
+impl Ctx {
+    pub mut method& materialize(program: &Program, name: String, ty: &Type, parent: Option<Parent>) -> usize {
+        let form = representative(program, ty);
+        if structured(program, &form) {
+            let symbol = self.fresh(name.clone());
+            let id = self.state.add_plane(&mut self.symbols, name, clone_type(ty), Content::Scalar(symbol), parent);
+            self.state.plane_mut(id).lazy = Option::some(Lazy::Fresh);
+            return id;
+        }
+        let content = self.fresh_content(&name, &form);
+        let id = self.state.add_plane(&mut self.symbols, name.clone(), clone_type(ty), content, parent);
+        self.populate(program, id, &name, ty);
+        id
+    }
+
+    mut method& fresh_content(name: &String, form: &Type) -> Content {
+        if is_pointer_like(form) {
+            return Content::Pointer(PointerContent {address: self.fresh(name.clone()), target: 0});
+        }
+        if *form is ArrayHead {
+            return Content::Array(ArrayContent {values: self.fresh(name.clone()), types: self.fresh(joined("typeof(", name, "[])"))});
+        }
+        if *form is Named {
+            return Content::Struct(Vec::<Child>::new());
+        }
+        Content::Scalar(self.fresh(name.clone()))
+    }
+
+    pub mut method& expand(program: &Program, id: usize) {
+        let current = self.state.node(id);
+        let lazy = clone_lazy(&current.lazy);
+        if !lazy.is_some() || !(current.content is Scalar) {
+            return;
+        }
+        let lazy = lazy.unwrap();
+        let name = current.name.clone();
+        let ty = clone_type(&current.declared);
+        let resolution = clone_resolution(&current.resolution);
+        let symbol = clone_term(&(current.content as Scalar));
+        let base = self.state.hyps.length();
+        let node = self.state.plane_mut(id);
+        node.lazy = Option::none();
+        node.origin = Option::some(clone_term(&symbol));
+        if lazy is Fresh {
+            node.content = Content::Struct(Vec::<Child>::new());
+            self.populate(program, id, &name, &ty);
+            if resolution.is_some() {
+                self.resolve_subtree(resolution.unwrap(), id);
+            }
+            let value = self.state.value(id);
+            self.state.assume(eq_prop(clone_term(&symbol), value));
+            self.assume_well_formed(program, id);
+        } else {
+            self.derive_children(program, id, lazy as Derived, &ty);
+            if resolution.is_some() {
+                self.resolve_subtree(resolution.unwrap(), id);
+            }
+            if self.state.node(id).aliased {
+                self.assume_well_formed(program, id);
+            }
+        }
+        if !self.ok() {
+            return;
+        }
+        let planes = subtree_copies(&self.state, id);
+        let counts = Vec::<ShareCount>::new();
+        let i = 0;
+        while i < planes.length() {
+            let node = planes.get(i).node;
+            let count = self.state.share_count_of(node);
+            if count.is_some() {
+                counts.push(ShareCount {node: node, count: count.unwrap()});
+            }
+            i = i + 1;
+        }
+        let hyps = Vec::<Prop>::new();
+        let k = base;
+        while k < self.state.hyps.length() {
+            hyps.push(clone_prop(self.state.hyps.get(k)));
+            k = k + 1;
+        }
+        if self.before.is_some() {
+            share_expansion(self.before.get_mut(), id, &symbol, &planes, &counts, &hyps);
+        }
+        if self.entry.is_some() {
+            share_expansion(self.entry.get_mut(), id, &symbol, &planes, &counts, &hyps);
+        }
+        let s = 0;
+        while s < self.snapshots.length() {
+            share_expansion(self.snapshots.get_mut(s), id, &symbol, &planes, &counts, &hyps);
+            s = s + 1;
+        }
+    }
+
+    pub mut method& adopt(program: &Program, other: &State, id: usize) {
+        let current = self.state.node(id);
+        if !(current.content is Scalar) {
+            return;
+        }
+        let symbol = clone_term(&(current.content as Scalar));
+        let origin = Option::some(clone_term(&symbol));
+        if !other.has(id) || !same_option_term(&other.node(id).origin, &origin) {
+            self.expand(program, id);
+            return;
+        }
+        self.state.plane_mut(id).lazy = Option::none();
+        let members = other.subtree(id);
+        let i = 0;
+        while i < members.length() {
+            let member = *members.get(i);
+            self.state.set_plane(member, clone_plane(other.node(member)));
+            i = i + 1;
+        }
+        let value = self.state.value(id);
+        self.state.assume(eq_prop(symbol, value));
+        self.assume_well_formed(program, id);
+    }
+
+    pub mut method& populate(program: &Program, id: usize, name: &String, ty: &Type) {
+        let form = representative(program, ty);
+        let inner = pointee(&form);
+        if inner.is_some() {
+            let target = self.materialize(program, joined("*", name, ""), inner.get(), Option::some(Parent {node: id, link: Link::Deref}));
+            let node = self.state.plane_mut(id);
+            if node.content is Pointer {
+                let address = clone_term(&(&(node.content as Pointer)).address);
+                node.content = Content::Pointer(PointerContent {address: address, target: target});
+            }
+            return;
+        }
+        if !(form is Named) {
+            return;
+        }
+        let fields = struct_fields(program, &form);
+        if fields.is_some() {
+            let fields = fields.unwrap();
+            let children = Vec::<Child>::new();
+            let i = 0;
+            while i < fields.length() {
+                let field = fields.get(i);
+                let child = self.materialize(program, field_name(name, &field.name), &field.ty, Option::some(Parent {node: id, link: Link::Field(field.name.clone())}));
+                self.attach_field_facts(program, child, &form, &field.name);
+                children.push(Child {name: field.name.clone(), node: child});
+                i = i + 1;
+            }
+            self.state.plane_mut(id).content = Content::Struct(children);
+            return;
+        }
+        let slots = variants(program, &form);
+        if !slots.is_some() {
+            return;
+        }
+        let slots = slots.unwrap();
+        let tag_plane = self.materialize(program, joined("", name, ".tag"), &Type::Integer, Option::some(Parent {node: id, link: Link::Field(String::from("tag"))}));
+        let children = Vec::<Child>::new();
+        children.push(Child {name: String::from("tag"), node: tag_plane});
+        let i = 0;
+        while i < slots.length() {
+            let slot = slots.get(i);
+            let payload = if slot.payload.is_some() { clone_type(slot.payload.get()) } else { Type::Unit };
+            let options = Vec::<Type>::new();
+            options.push(clone_type(&payload));
+            options.push(shape_of(&payload));
+            let child = self.materialize(program, field_name(name, &slot.name), &Type::Union(options), Option::some(Parent {node: id, link: Link::Field(slot.name.clone())}));
+            children.push(Child {name: slot.name.clone(), node: child});
+            i = i + 1;
+        }
+        self.state.plane_mut(id).content = Content::Struct(children);
+    }
+
+    mut method& assume_machine_range(program: &Program, member: usize, ty: &Type) {
+        let found = machine(program, ty);
+        if !found.is_some() {
+            return;
+        }
+        let machine_type = found.unwrap();
+        let value = self.state.value(member);
+        if machine_type.repr is Boolean {
+            let options = Vec::<Prop>::new();
+            options.push(eq_prop(clone_term(&value), Term::True));
+            options.push(eq_prop(value, Term::False));
+            self.state.assume(or_props(options));
+            return;
+        }
+        self.state.assume(le_prop(machine_min(&machine_type), clone_term(&value)));
+        self.state.assume(le_prop(value, machine_max(&machine_type)));
+    }
+
+    mut method& assume_union_tag(member: usize, ty: &Type) {
+        if !(*ty is Union) {
+            return;
+        }
+        let members = &(*ty as Union);
+        let type_term = self.state.type_term(&mut self.symbols, member);
+        let options = Vec::<Prop>::new();
+        let i = 0;
+        while i < members.length() {
+            options.push(eq_prop(clone_term(&type_term), self.tag_of(members.get(i))));
+            i = i + 1;
+        }
+        self.state.assume(or_props(options));
+    }
+
+    mut method& assume_element_tags(program: &Program, member: usize) {
+        let element = self.element_type(program, member);
+        let node = self.state.node(member);
+        if !element.is_some() || !(*element.get() is Union) || !(node.content is Array) {
+            return;
+        }
+        let types = clone_term(&(&(node.content as Array)).types);
+        let members = &(*element.get() as Union);
+        let index = self.symbols.fresh(String::from("i"));
+        let selected = select_term(types, var_term(index));
+        let options = Vec::<Prop>::new();
+        let i = 0;
+        while i < members.length() {
+            options.push(eq_prop(clone_term(&selected), self.tag_of(members.get(i))));
+            i = i + 1;
+        }
+        self.state.assume(forall_prop(index, or_props(options)));
+    }
+
+    mut method& assume_variant_tags(program: &Program, member: usize, ty: &Type) {
+        let slots = variants(program, ty);
+        let tag_plane = self.state.field(member, "tag");
+        if !slots.is_some() || !tag_plane.is_some() {
+            return;
+        }
+        let slots = slots.unwrap();
+        let tag_value = self.state.value(tag_plane.unwrap());
+        self.state.assume(le_prop(int_term(0), clone_term(&tag_value)));
+        self.state.assume(lt_prop(clone_term(&tag_value), count_term(slots.length())));
+        let k = 0;
+        while k < slots.length() {
+            let slot = slots.get(k);
+            let payload_plane = self.state.field_named(member, &slot.name);
+            if payload_plane.is_some() {
+                let payload_type = self.state.type_term(&mut self.symbols, payload_plane.unwrap());
+                let present = if slot.payload.is_some() { self.tag_of(slot.payload.get()) } else { self.tag_of(&Type::Unit) };
+                self.state.assume(iff_prop(eq_prop(clone_term(&tag_value), count_term(k)), eq_prop(payload_type, present)));
+            }
+            k = k + 1;
+        }
+    }
+
+    pub mut method& assume_well_formed(program: &Program, id: usize) {
+        let members = self.state.subtree(id);
+        let i = 0;
+        while i < members.length() && self.ok() {
+            let member = *members.get(i);
+            i = i + 1;
+            let node = self.state.node(member);
+            if !node.lazy.is_some() && !(node.content is Moved) && !self.dead(member) {
+                let ty = clone_type(&node.ty);
+                self.assume_machine_range(program, member, &ty);
+                self.assume_union_tag(member, &ty);
+                self.assume_element_tags(program, member);
+                if ty is Shared {
+                    let target = self.state.target(member);
+                    if target.is_some() {
+                        let count = self.share_count(target.unwrap());
+                        self.state.assume(le_prop(int_term(1), count));
+                    }
+                }
+                self.assume_variant_tags(program, member, &ty);
+                let invariants = self.invariants(program, member);
+                let k = 0;
+                while k < invariants.length() {
+                    self.state.assume(clone_prop(&invariants.get(k).proposition));
+                    k = k + 1;
+                }
+            }
+        }
+    }
+
+    pub mut method& copy_plane(source: usize, name: String, parent: Option<Parent>) -> usize {
+        let copies = subtree_copies(&self.state, source);
+        self.copy_tree(&copies, source, name, parent)
+    }
+
+    pub mut method& copy_plane_from(other: &State, source: usize, name: String, parent: Option<Parent>) -> usize {
+        let copies = subtree_copies(other, source);
+        self.copy_tree(&copies, source, name, parent)
+    }
+
+    mut method& copy_tree(copies: &Vec<PlaneCopy>, source: usize, name: String, parent: Option<Parent>) -> usize {
+        let found = find_copy(copies, source);
+        if !found.is_some() {
+            panic();
+        }
+        let src = &copies.get(found.unwrap()).copy;
+        let content = if src.content is Struct { Content::Struct(Vec::<Child>::new()) } else { clone_content(&src.content) };
+        let id = self.state.add_plane(&mut self.symbols, name.clone(), clone_type(&src.declared), content, parent);
+        let node = self.state.plane_mut(id);
+        node.ty = clone_type(&src.ty);
+        node.type_term = clone_option_term(&src.type_term);
+        node.facts = clone_facts(&src.facts);
+        node.lazy = clone_lazy(&src.lazy);
+        node.dead = src.dead;
+        node.borrowed_from = clone_usizes(&src.borrowed_from);
+        node.aliased = src.aliased;
+        if src.content is Struct {
+            let fields = &(src.content as Struct);
+            let children = Vec::<Child>::new();
+            let i = 0;
+            while i < fields.length() {
+                let field = fields.get(i);
+                let child = self.copy_tree(copies, field.node, field_name(&name, &field.name), Option::some(Parent {node: id, link: Link::Field(field.name.clone())}));
+                children.push(Child {name: field.name.clone(), node: child});
+                i = i + 1;
+            }
+            self.state.plane_mut(id).content = Content::Struct(children);
+        }
+        id
+    }
+
+    pub mut method& kill(node_id: usize, allocations: bool) {
+        let dying = if allocations { self.state.possessions(node_id) } else { self.state.fields(node_id) };
+        let i = 0;
+        while i < dying.length() {
+            self.state.plane_mut(*dying.get(i)).dead = true;
+            i = i + 1;
+        }
+        let ids = self.state.ids();
+        i = 0;
+        while i < ids.length() {
+            let id = *ids.get(i);
+            let origins = clone_usizes(&self.state.node(id).borrowed_from);
+            if !self.state.node(id).dead && origins.length() > 0 && self.any_overlap(&origins, &dying) {
+                self.state.plane_mut(id).dead = true;
+            }
+            i = i + 1;
+        }
+    }
+
+    method& any_overlap(origins: &Vec<usize>, dying: &Vec<usize>) -> bool {
+        let i = 0;
+        while i < origins.length() {
+            let k = 0;
+            while k < dying.length() {
+                if self.overlaps(*origins.get(i), *dying.get(k)) {
+                    return true;
+                }
+                k = k + 1;
+            }
+            i = i + 1;
+        }
+        false
+    }
+
+    method& overlaps(a: usize, b: usize) -> bool {
+        a == b || contains_usize(&self.state.owners(a), b) || contains_usize(&self.state.owners(b), a)
+    }
+
+    pub method& dead(node_id: usize) -> bool {
+        if self.state.node(node_id).dead {
+            return true;
+        }
+        let holders = self.state.holders(node_id);
+        let i = 0;
+        while i < holders.length() {
+            if self.state.node(*holders.get(i)).dead {
+                return true;
+            }
+            i = i + 1;
+        }
+        false
+    }
+
+    pub mut method& check_alive(pointer: usize, at: usize) {
+        let target = self.state.target(pointer);
+        if self.dead(pointer) || (target.is_some() && self.dead(target.unwrap())) {
+            self.fail_named("`", &self.state.node(pointer).name, "` refers to storage that has been moved, dropped, reallocated or freed", at);
+        }
+    }
+
+    pub mut method& reseat(program: &Program, pointer: usize, carry: bool) -> Option<Reseat> {
+        let ty = clone_type(&self.state.node(pointer).ty);
+        let target = self.state.target(pointer);
+        if !mentions_unique_member(&ty) || !target.is_some() {
+            return Option::none();
+        }
+        let target = target.unwrap();
+        let name = self.state.node(pointer).name.clone();
+        if carry {
+            let fresh = self.copy_plane(target, joined("*", &name, ""), Option::some(Parent {node: pointer, link: Link::Deref}));
+            let address = self.fresh(name.clone());
+            self.state.plane_mut(pointer).content = Content::Pointer(PointerContent {address: address, target: fresh});
+        } else {
+            self.populate(program, pointer, &name, &ty);
+        }
+        let node = self.state.plane_mut(pointer);
+        node.ty = clone_type(&node.declared);
+        node.type_term = Option::none();
+        self.kill(target, true);
+        let now = self.state.target(pointer);
+        if !now.is_some() {
+            return Option::none();
+        }
+        Option::some(Reseat {previous: target, fresh: now.unwrap()})
+    }
+
+    pub mut method& refresh_element(node_id: usize) {
+        let current = node_id;
+        let link = clone_parent(&self.state.node(current).parent);
+        while link.is_some() {
+            let parent = link.unwrap();
+            let content = &self.state.node(parent.node).content;
+            if parent.link is Element && *content is Array {
+                let index = clone_term(&(parent.link as Element));
+                let values = clone_term(&(&(*content as Array)).values);
+                let types = clone_term(&(&(*content as Array)).types);
+                let value = self.state.value(current);
+                let symbol = self.fresh(self.state.node(current).name.clone());
+                self.state.assume(eq_prop(clone_term(&symbol), value));
+                self.state.plane_mut(parent.node).content = Content::Array(ArrayContent {values: store_term(values, index, symbol), types: types});
+                let elements = self.state.elements_of(parent.node);
+                let i = 0;
+                while i < elements.length() {
+                    if *elements.get(i) != current {
+                        self.state.plane_mut(*elements.get(i)).dead = true;
+                    }
+                    i = i + 1;
+                }
+            }
+            current = parent.node;
+            link = clone_parent(&self.state.node(current).parent);
+        }
+    }
+
+    pub mut method& mark_moved(program: &Program, node_id: usize, at: usize) {
+        self.frame_check(program, node_id, at);
+        if !self.ok() {
+            return;
+        }
+        self.kill(node_id, false);
+        let ty = clone_type(&self.state.node(node_id).ty);
+        let node = self.state.plane_mut(node_id);
+        node.lazy = Option::none();
+        node.content = Content::Moved;
+        self.state.set_type(&mut self.symbols, node_id, shape_of(&ty));
+    }
+
+    pub mut method& deref_plane(program: &Program, node_id: usize, at: usize) -> usize {
+        self.record_read(node_id);
+        let node = self.state.node(node_id);
+        let ty = if self.in_proposition { clone_type(&node.declared) } else { clone_type(&node.ty) };
+        let name = node.name.clone();
+        if ty is Union {
+            let pointer = pointer_member(&ty);
+            if !pointer.is_some() {
+                self.fail_typed("`", &name, "` of type `", program, &ty, "` cannot be dereferenced", at);
+                return 0;
+            }
+            if !self.in_proposition {
+                let type_term = self.state.type_term(&mut self.symbols, node_id);
+                let goal = eq_prop(type_term, self.tag_of(pointer.get()));
+                let what = joined("`", &name, "` is a `");
+                what.push_str(type_name(program, pointer.get()).as_str());
+                what.push_str("` here");
+                if !self.prove(program, &goal, at, what) {
+                    return 0;
+                }
+            }
+        } else if !is_pointer_like(&ty) {
+            self.fail_typed("`", &name, "` of type `", program, &ty, "` cannot be dereferenced", at);
+            return 0;
+        }
+        self.check_alive(node_id, at);
+        if !self.ok() {
+            return 0;
+        }
+        let target = self.state.target(node_id);
+        if !target.is_some() {
+            self.fail_text("pointer has no known target", at);
+            return 0;
+        }
+        let target = target.unwrap();
+        self.expand(program, target);
+        target
+    }
+
+    method& fungible(program: &Program, place: &Place) -> Option<Type> {
+        if !(place.root is Plane) {
+            return Option::none();
+        }
+        let id = *(&(place.root as Plane));
+        if !self.state.has(id) {
+            return Option::none();
+        }
+        let ty = clone_type(&self.state.node(id).declared);
+        let fungible_tag = tag_named(program, "Fungible");
+        if fungible_tag.is_some() && self.type_has_tag(program, &ty, fungible_tag.unwrap()) {
+            return Option::some(ty);
+        }
+        Option::none()
+    }
+
+    method& places_match(program: &Program, x: &Place, y: &Place) -> bool {
+        if same_place(x, y) {
+            return true;
+        }
+        let p = self.fungible(program, x);
+        let q = self.fungible(program, y);
+        p.is_some() && q.is_some() && same_type(p.get(), q.get())
+    }
+
+    method& args_match(program: &Program, x: &Vec<GenericArgument>, y: &Vec<GenericArgument>) -> bool {
+        if x.length() != y.length() {
+            return false;
+        }
+        let i = 0;
+        while i < x.length() {
+            let p = x.get(i);
+            let q = y.get(i);
+            if *p is Type && *q is Type {
+                if !self.types_match(program, &(*p as Type), &(*q as Type)) {
+                    return false;
+                }
+            } else if *p is Ideal && *q is Ideal {
+                if !self.places_match(program, &(*p as Ideal), &(*q as Ideal)) {
+                    return false;
+                }
+            } else {
+                return false;
+            }
+            i = i + 1;
+        }
+        true
+    }
+
+    pub method& types_match(program: &Program, a: &Type, b: &Type) -> bool {
+        if (*a is Unique && *b is Unique) || (*a is Shared && *b is Shared) {
+            let x = if *a is Unique { &(*a as Unique) } else { &(*a as Shared) };
+            let y = if *b is Unique { &(*b as Unique) } else { &(*b as Shared) };
+            return self.places_match(program, &x.place, &y.place) && self.types_match(program, x.inner.get(), y.inner.get());
+        }
+        if *a is ArrayHead && *b is ArrayHead {
+            let x = &(*a as ArrayHead);
+            let y = &(*b as ArrayHead);
+            return self.places_match(program, &x.length, &y.length) && self.types_match(program, x.element.get(), y.element.get());
+        }
+        if *a is Named && *b is Named && (&(*a as Named)).id == (&(*b as Named)).id {
+            return self.args_match(program, &(&(*a as Named)).args, &(&(*b as Named)).args);
+        }
+        if *a is Union && *b is Union {
+            let x = &(*a as Union);
+            let y = &(*b as Union);
+            if x.length() != y.length() {
+                return false;
+            }
+            let i = 0;
+            while i < x.length() {
+                if !self.types_match(program, x.get(i), y.get(i)) {
+                    return false;
+                }
+                i = i + 1;
+            }
+            return true;
+        }
+        if *a is Shape && *b is Shape {
+            return self.types_match(program, (&(*a as Shape)).get(), (&(*b as Shape)).get());
+        }
+        if *a is Ref && *b is Ref {
+            let x = &(*a as Ref);
+            let y = &(*b as Ref);
+            return same_ref_kind(&x.kind, &y.kind) && self.types_match(program, x.inner.get(), y.inner.get());
+        }
+        equivalent(program, a, b)
+    }
+
+    pub mut method& auto_deref(program: &Program, node_id: usize, at: usize) -> usize {
+        let current = node_id;
+        let pointer_like = true;
+        while pointer_like {
+            let node = self.state.node(current);
+            let ty = if self.in_proposition { &node.declared } else { &node.ty };
+            pointer_like = is_pointer_like(ty) || (*ty is Union && pointer_member(ty).is_some());
+            if pointer_like {
+                current = self.deref_plane(program, current, at);
+                if !self.ok() {
+                    return 0;
+                }
+            }
+        }
+        current
+    }
+
+    pub method& element_type(program: &Program, array: usize) -> Option<Type> {
+        let form = representative(program, &self.state.node(array).ty);
+        if form is ArrayHead {
+            return Option::some(clone_type((&(form as ArrayHead)).element.get()));
+        }
+        Option::none()
+    }
+
+    pub mut method& element_plane(program: &Program, array: usize, index: Term, at: usize) -> usize {
+        let node = self.state.node(array);
+        let name = node.name.clone();
+        if !(node.content is Array) {
+            self.fail_named("`", &name, "` is not an array", at);
+            return 0;
+        }
+        let values = clone_term(&(&(node.content as Array)).values);
+        let types = clone_term(&(&(node.content as Array)).types);
+        let element = self.element_type(program, array);
+        if !element.is_some() {
+            self.fail_text("indexed value has no element type", at);
+            return 0;
+        }
+        let element = element.unwrap();
+        let label = joined("", &name, "[");
+        render_term(program, &self.symbols, &index, &mut label);
+        label.push_str("]");
+        let id = self.state.add_plane(&mut self.symbols, label, clone_type(&element), Content::Moved, Option::some(Parent {node: array, link: Link::Element(clone_term(&index))}));
+        self.derive(program, id, select_term(values, clone_term(&index)), &element);
+        self.state.plane_mut(id).type_term = Option::some(select_term(types, index));
+        id
+    }
+
+    pub mut method& derive(program: &Program, id: usize, term: Term, ty: &Type) {
+        let name = self.state.node(id).name.clone();
+        let form = representative(program, ty);
+        if is_pointer_like(&form) {
+            self.state.plane_mut(id).content = Content::Pointer(PointerContent {address: term, target: 0});
+            self.populate(program, id, &name, ty);
+            return;
+        }
+        if structured(program, &form) {
+            self.state.plane_mut(id).lazy = Option::some(Lazy::Derived(clone_term(&term)));
+        }
+        self.state.plane_mut(id).content = Content::Scalar(term);
+    }
+
+    mut method& derive_children(program: &Program, id: usize, term: Term, ty: &Type) {
+        let name = self.state.node(id).name.clone();
+        let aliased = self.state.node(id).aliased;
+        let form = representative(program, ty);
+        let fields = struct_fields(program, &form);
+        if fields.is_some() {
+            let fields = fields.unwrap();
+            let children = Vec::<Child>::new();
+            let k = 0;
+            while k < fields.length() {
+                let field = fields.get(k);
+                let child = self.state.add_plane(&mut self.symbols, field_name(&name, &field.name), clone_type(&field.ty), Content::Moved, Option::some(Parent {node: id, link: Link::Field(field.name.clone())}));
+                self.state.plane_mut(child).aliased = aliased;
+                self.derive(program, child, project(&term, k), &field.ty);
+                self.attach_field_facts(program, child, &form, &field.name);
+                children.push(Child {name: field.name.clone(), node: child});
+                k = k + 1;
+            }
+            self.state.plane_mut(id).content = Content::Struct(children);
+            return;
+        }
+        let slots = variants(program, &form);
+        if slots.is_some() {
+            let slots = slots.unwrap();
+            let tag_plane = self.state.add_plane(&mut self.symbols, joined("", &name, ".tag"), Type::Integer, Content::Scalar(project(&term, 0)), Option::some(Parent {node: id, link: Link::Field(String::from("tag"))}));
+            let children = Vec::<Child>::new();
+            children.push(Child {name: String::from("tag"), node: tag_plane});
+            let k = 0;
+            while k < slots.length() {
+                let slot = slots.get(k);
+                let payload = if slot.payload.is_some() { clone_type(slot.payload.get()) } else { Type::Unit };
+                let options = Vec::<Type>::new();
+                options.push(clone_type(&payload));
+                options.push(shape_of(&payload));
+                let child = self.state.add_plane(&mut self.symbols, field_name(&name, &slot.name), Type::Union(options), Content::Moved, Option::some(Parent {node: id, link: Link::Field(slot.name.clone())}));
+                self.state.plane_mut(child).aliased = aliased;
+                self.derive(program, child, project(&term, k + 1), &payload);
+                self.state.plane_mut(child).type_term = Option::none();
+                children.push(Child {name: slot.name.clone(), node: child});
+                k = k + 1;
+            }
+            self.state.plane_mut(id).content = Content::Struct(children);
+            return;
+        }
+        self.state.plane_mut(id).content = Content::Scalar(term);
+    }
+
+    mut method& choose(condition: &Prop, x: &Term, y: &Term, name: String) -> Term {
+        if same_term(x, y) {
+            return clone_term(x);
+        }
+        let v = self.fresh(name);
+        self.state.assume(implies_prop(clone_prop(condition), eq_prop(clone_term(&v), clone_term(x))));
+        self.state.assume(implies_prop(not_prop(clone_prop(condition)), eq_prop(clone_term(&v), clone_term(y))));
+        v
+    }
+
+    mut method& choose_in(merged: &mut State, condition: &Prop, x: &Term, y: &Term, name: String) -> Term {
+        if same_term(x, y) {
+            return clone_term(x);
+        }
+        let v = self.fresh(name);
+        merged.assume(implies_prop(clone_prop(condition), eq_prop(clone_term(&v), clone_term(x))));
+        merged.assume(implies_prop(not_prop(clone_prop(condition)), eq_prop(clone_term(&v), clone_term(y))));
+        v
+    }
+
+    mut method& merge_content(merged: &mut State, condition: &Prop, pre: &State, then_equal: &Equalities, otherwise_equal: &Equalities, id: usize, name: &String, plane_a: &Plane, plane_b: &Plane, reseated: &mut Vec<Reseated>) -> Option<Content> {
+        let a = &plane_a.content;
+        let b = &plane_b.content;
+        if *a is Scalar && *b is Scalar {
+            let x = &(*a as Scalar);
+            let y = &(*b as Scalar);
+            if same_term(x, y) {
+                return Option::none();
+            }
+            if pre.has(id) {
+                let previous = &pre.node(id).content;
+                if *previous is Scalar {
+                    let earlier = &(*previous as Scalar);
+                    if then_equal.same(x, earlier) && otherwise_equal.same(y, earlier) {
+                        return Option::some(Content::Scalar(clone_term(earlier)));
+                    }
+                }
+            }
+            return Option::some(Content::Scalar(self.choose_in(merged, condition, x, y, name.clone())));
+        }
+        if *a is Pointer && *b is Pointer {
+            let x = &(*a as Pointer);
+            let y = &(*b as Pointer);
+            if same_term(&x.address, &y.address) && x.target == y.target {
+                return Option::none();
+            }
+            if x.target != y.target {
+                reseated.push(Reseated {pointer: id, target: x.target, other: y.target});
+            }
+            let address = self.choose_in(merged, condition, &x.address, &y.address, name.clone());
+            return Option::some(Content::Pointer(PointerContent {address: address, target: x.target}));
+        }
+        if *a is Array && *b is Array {
+            let x = &(*a as Array);
+            let y = &(*b as Array);
+            if same_term(&x.values, &y.values) && same_term(&x.types, &y.types) {
+                return Option::none();
+            }
+            let values = self.fresh(name.clone());
+            let types = self.fresh(joined("typeof(", name, "[])"));
+            let then_parts = Vec::<Prop>::new();
+            then_parts.push(eq_prop(clone_term(&values), clone_term(&x.values)));
+            then_parts.push(eq_prop(clone_term(&types), clone_term(&x.types)));
+            merged.assume(implies_prop(clone_prop(condition), and_props(then_parts)));
+            let otherwise_parts = Vec::<Prop>::new();
+            otherwise_parts.push(eq_prop(clone_term(&values), clone_term(&y.values)));
+            otherwise_parts.push(eq_prop(clone_term(&types), clone_term(&y.types)));
+            merged.assume(implies_prop(not_prop(clone_prop(condition)), and_props(otherwise_parts)));
+            return Option::some(Content::Array(ArrayContent {values: values, types: types}));
+        }
+        if *a is Moved && !(*b is Moved) {
+            return Option::some(clone_content(b));
+        }
+        if *b is Moved && !(*a is Moved) {
+            return Option::some(clone_content(a));
+        }
+        Option::none()
+    }
+
+    mut method& merge_type(merged: &mut State, condition: &Prop, id: usize, name: &String, plane_a: &Plane, plane_b: &Plane) {
+        if same_type(&plane_a.ty, &plane_b.ty) && same_option_term(&plane_a.type_term, &plane_b.type_term) {
+            return;
+        }
+        let union = members(&plane_a.ty);
+        let extra = members(&plane_b.ty);
+        let i = 0;
+        while i < extra.length() {
+            if !contains_type(&union, extra.get(i)) {
+                union.push(clone_type(extra.get(i)));
+            }
+            i = i + 1;
+        }
+        let tag_a = if plane_a.type_term.is_some() { clone_term(plane_a.type_term.get()) } else { self.tag_of(&plane_a.ty) };
+        let tag_b = if plane_b.type_term.is_some() { clone_term(plane_b.type_term.get()) } else { self.tag_of(&plane_b.ty) };
+        let term = self.choose_in(merged, condition, &tag_a, &tag_b, joined("typeof(", name, ")"));
+        let node = merged.plane_mut(id);
+        node.ty = if union.length() == 1 { union.pop().unwrap() } else { Type::Union(union) };
+        node.type_term = Option::some(term);
+    }
+
+    mut method& merge_plane(merged: &mut State, condition: &Prop, pre: &State, then_equal: &Equalities, otherwise_equal: &Equalities, id: usize, plane_a: &Plane, plane_b: &Plane, reseated: &mut Vec<Reseated>) {
+        let name = plane_a.name.clone();
+        let a_moved = plane_a.content is Moved;
+        let b_moved = plane_b.content is Moved;
+        if (a_moved || b_moved) && merged.storage(id) {
+            let source = if a_moved { plane_a } else { plane_b };
+            let node = merged.plane_mut(id);
+            node.content = Content::Moved;
+            node.dead = true;
+            node.lazy = Option::none();
+            node.ty = clone_type(&source.ty);
+            node.type_term = clone_option_term(&source.type_term);
+            return;
+        }
+        let content = self.merge_content(merged, condition, pre, then_equal, otherwise_equal, id, &name, plane_a, plane_b, reseated);
+        if content.is_some() {
+            merged.plane_mut(id).content = content.unwrap();
+        }
+        let node = merged.node(id);
+        if node.content is Scalar && is_derived(&node.lazy) {
+            let v = clone_term(&(node.content as Scalar));
+            merged.plane_mut(id).lazy = Option::some(Lazy::Derived(v));
+        }
+        if plane_a.dead != plane_b.dead && !a_moved && !b_moved {
+            merged.plane_mut(id).dead = true;
+        }
+        let i = 0;
+        while i < plane_b.borrowed_from.length() {
+            let origin = *plane_b.borrowed_from.get(i);
+            if !contains_usize(&plane_a.borrowed_from, origin) {
+                merged.plane_mut(id).borrowed_from.push(origin);
+            }
+            i = i + 1;
+        }
+        self.merge_type(merged, condition, id, &name, plane_a, plane_b);
+    }
+
+    pub mut method& merge(program: &Program, condition: Prop, then: State, otherwise: State, base_hyps: usize, pre: &State) {
+        let merged = then.clone();
+        let reseated = Vec::<Reseated>::new();
+        let then_equal = Equalities::of(&then.hyps);
+        let otherwise_equal = Equalities::of(&otherwise.hyps);
+        merged.truncate_hyps(base_hyps);
+        let k = base_hyps;
+        while k < then.hyps.length() {
+            let hyp = then.hyps.get(k);
+            if *hyp is Definition {
+                merged.assume(clone_prop(hyp));
+            } else if !same_prop(hyp, &condition) {
+                merged.assume(implies_prop(clone_prop(&condition), clone_prop(hyp)));
+            }
+            k = k + 1;
+        }
+        let negated = not_prop(clone_prop(&condition));
+        k = base_hyps;
+        while k < otherwise.hyps.length() {
+            let hyp = otherwise.hyps.get(k);
+            if *hyp is Definition {
+                merged.assume(clone_prop(hyp));
+            } else if !same_prop(hyp, &negated) {
+                merged.assume(implies_prop(clone_prop(&negated), clone_prop(hyp)));
+            }
+            k = k + 1;
+        }
+        let ids = otherwise.ids();
+        let i = 0;
+        while i < ids.length() {
+            let id = *ids.get(i);
+            if then.has(id) {
+                self.merge_plane(&mut merged, &condition, pre, &then_equal, &otherwise_equal, id, then.node(id), otherwise.node(id), &mut reseated);
+            } else {
+                merged.set_plane(id, clone_plane(otherwise.node(id)));
+            }
+            i = i + 1;
+        }
+        self.state = merged;
+        i = 0;
+        while i < reseated.length() && self.ok() {
+            let entry = reseated.get(i);
+            let dying = then.subtree(entry.target);
+            let d = 0;
+            while d < dying.length() {
+                self.state.plane_mut(*dying.get(d)).dead = then.node(*dying.get(d)).dead;
+                d = d + 1;
+            }
+            let arriving = otherwise.subtree(entry.other);
+            d = 0;
+            while d < arriving.length() {
+                self.state.set_plane(*arriving.get(d), clone_plane(otherwise.node(*arriving.get(d))));
+                d = d + 1;
+            }
+            let name = self.state.node(entry.target).name.clone();
+            let fresh = self.merge_planes(program, &condition, entry.target, entry.other, name, Option::some(Parent {node: entry.pointer, link: Link::Deref}));
+            let node = self.state.plane_mut(entry.pointer);
+            if self.ok() && node.content is Pointer {
+                let address = clone_term(&(&(node.content as Pointer)).address);
+                node.content = Content::Pointer(PointerContent {address: address, target: fresh});
+            }
+            i = i + 1;
+        }
+    }
+
+    pub mut method& align_reference(program: &Program, operand: &Operand, resolved: &Type, at: usize) -> bool {
+        if *operand is Ref && *resolved is Ref {
+            return self.align_array_view(program, (&(*operand as Ref)).node, (&(*resolved as Ref)).inner.get(), at);
+        }
+        if !(*operand is Place) {
+            return false;
+        }
+        let pointer = *(&(*operand as Place));
+        let owner = self.owner_of(pointer);
+        let have = self.resolve_places(&clone_type(&self.state.node(pointer).ty), owner);
+        if *resolved is Ref {
+            let wanted = &(*resolved as Ref);
+            if !(have is Ref) {
+                return false;
+            }
+            let view = self.state.target(pointer);
+            if !view.is_some() || !self.align_array_view(program, view.unwrap(), wanted.inner.get(), at) {
+                return false;
+            }
+            let ty = Type::Ref(Reference {kind: clone_ref_kind(&(&(have as Ref)).kind), inner: Box::new(clone_type(wanted.inner.get()))});
+            self.state.plane_mut(pointer).declared = clone_type(&ty);
+            self.state.set_type(&mut self.symbols, pointer, ty);
+            return true;
+        }
+        if *resolved is Unique {
+            let wanted = &(*resolved as Unique);
+            if !(have is Unique) {
+                return false;
+            }
+            let have_allocator = Type::Unique(PointerType {inner: Box::new(Type::Unit), place: clone_place(&(&(have as Unique)).place)});
+            let want_allocator = Type::Unique(PointerType {inner: Box::new(Type::Unit), place: clone_place(&wanted.place)});
+            if !self.types_match(program, &have_allocator, &want_allocator) {
+                return false;
+            }
+            let view = self.state.target(pointer);
+            if !view.is_some() || !self.align_array_view(program, view.unwrap(), wanted.inner.get(), at) {
+                return false;
+            }
+            let ty = Type::Unique(PointerType {inner: Box::new(clone_type(wanted.inner.get())), place: clone_place(&wanted.place)});
+            self.state.plane_mut(pointer).declared = clone_type(&ty);
+            self.state.set_type(&mut self.symbols, pointer, ty);
+            return true;
+        }
+        false
+    }
+
+    method& place_plane_value(place: &Place) -> Option<Term> {
+        if !(place.root is Plane) || place.projections.length() > 0 {
+            return Option::none();
+        }
+        let id = *(&(place.root as Plane));
+        if !self.state.has(id) {
+            return Option::none();
+        }
+        Option::some(self.state.value(id))
+    }
+
+    pub mut method& align_array_view(program: &Program, view: usize, expected: &Type, at: usize) -> bool {
+        if !(*expected is ArrayHead) {
+            return false;
+        }
+        let want = &(*expected as ArrayHead);
+        let owner = self.owner_of(view);
+        let have = self.resolve_places(&clone_type(&self.state.node(view).ty), owner);
+        if !(have is ArrayHead) {
+            return false;
+        }
+        let have_run = &(have as ArrayHead);
+        if !same_place(&have_run.length, &want.length) {
+            let have_length = self.place_plane_value(&have_run.length);
+            let want_length = self.place_plane_value(&want.length);
+            if !have_length.is_some() || !want_length.is_some() {
+                return false;
+            }
+            if !self.prove(program, &eq_prop(have_length.unwrap(), want_length.unwrap()), at, String::from("the slice has the length its type requires")) {
+                return false;
+            }
+        }
+        if !same(have_run.element.get(), want.element.get()) {
+            if !contains_type(&members(have_run.element.get()), want.element.get()) {
+                return false;
+            }
+            let node = self.state.node(view);
+            if !(node.content is Array) {
+                return false;
+            }
+            let types = clone_term(&(&(node.content as Array)).types);
+            let length = self.place_plane_value(&want.length);
+            if !length.is_some() {
+                return false;
+            }
+            let i = self.symbols.fresh(String::from("i"));
+            let index = var_term(i);
+            let bounds = Vec::<Prop>::new();
+            bounds.push(le_prop(int_term(0), clone_term(&index)));
+            bounds.push(lt_prop(clone_term(&index), length.unwrap()));
+            let typed = eq_prop(select_term(types, index), self.tag_of(want.element.get()));
+            let what = String::from("every element of the slice is a `");
+            what.push_str(type_name(program, want.element.get()).as_str());
+            what.push_str("`");
+            if !self.prove(program, &forall_prop(i, implies_prop(and_props(bounds), typed)), at, what) {
+                return false;
+            }
+        }
+        self.state.plane_mut(view).declared = clone_type(expected);
+        self.state.set_type(&mut self.symbols, view, clone_type(expected));
+        true
+    }
+
+    method& scalar_of(node_id: usize) -> Option<Term> {
+        let content = &self.state.node(node_id).content;
+        if *content is Scalar {
+            return Option::some(clone_term(&(*content as Scalar)));
+        }
+        Option::none()
+    }
+
+    mut method& merge_lazy(program: &Program, condition: &Prop, a: usize, b: usize, name: &String) -> Option<Lazy> {
+        let la = clone_lazy(&self.state.node(a).lazy);
+        let lb = clone_lazy(&self.state.node(b).lazy);
+        let x = self.scalar_of(a);
+        let y = self.scalar_of(b);
+        if la.is_some() && lb.is_some() && x.is_some() && y.is_some() {
+            if *la.get() is Fresh && *lb.get() is Fresh {
+                let chosen = self.choose(condition, x.get(), y.get(), name.clone());
+                self.state.plane_mut(a).content = Content::Scalar(chosen);
+                return Option::some(Lazy::Fresh);
+            }
+            if *la.get() is Derived && *lb.get() is Derived {
+                let chosen = self.choose(condition, x.get(), y.get(), name.clone());
+                self.state.plane_mut(a).content = Content::Scalar(clone_term(&chosen));
+                return Option::some(Lazy::Derived(chosen));
+            }
+        }
+        self.expand(program, a);
+        self.expand(program, b);
+        Option::none()
+    }
+
+    pub mut method& merge_planes(program: &Program, condition: &Prop, a: usize, b: usize, name: String, parent: Option<Parent>) -> usize {
+        let lazy = self.merge_lazy(program, condition, a, b, &name);
+        if !self.ok() {
+            return 0;
+        }
+        let pa = clone_plane(self.state.node(a));
+        let pb = clone_plane(self.state.node(b));
+        let id = self.state.add_plane(&mut self.symbols, name.clone(), clone_type(&pa.ty), Content::Moved, parent);
+        let content = if lazy.is_some() {
+            clone_content(&pa.content)
+        } else if pa.content is Struct && pb.content is Struct {
+            let fa = &(pa.content as Struct);
+            let fb = &(pb.content as Struct);
+            let children = Vec::<Child>::new();
+            let i = 0;
+            while i < fa.length() {
+                let field = fa.get(i);
+                let cb = child_named(fb, &field.name);
+                let other = if cb.is_some() { cb.unwrap() } else { field.node };
+                let child = self.merge_planes(program, condition, field.node, other, field_name(&name, &field.name), Option::some(Parent {node: id, link: Link::Field(field.name.clone())}));
+                if !self.ok() {
+                    return 0;
+                }
+                children.push(Child {name: field.name.clone(), node: child});
+                i = i + 1;
+            }
+            Content::Struct(children)
+        } else if pa.content is Scalar && pb.content is Scalar {
+            Content::Scalar(self.choose(condition, &(pa.content as Scalar), &(pb.content as Scalar), name.clone()))
+        } else if pa.content is Pointer && pb.content is Pointer {
+            let x = &(pa.content as Pointer);
+            let y = &(pb.content as Pointer);
+            let target = if x.target == y.target {
+                x.target
+            } else {
+                self.merge_planes(program, condition, x.target, y.target, joined("*", &name, ""), Option::some(Parent {node: id, link: Link::Deref}))
+            };
+            if !self.ok() {
+                return 0;
+            }
+            Content::Pointer(PointerContent {address: self.choose(condition, &x.address, &y.address, name.clone()), target: target})
+        } else if pa.content is Array && pb.content is Array {
+            let x = &(pa.content as Array);
+            let y = &(pb.content as Array);
+            let values = self.choose(condition, &x.values, &y.values, name.clone());
+            let types = self.choose(condition, &x.types, &y.types, joined("typeof(", &name, "[])"));
+            Content::Array(ArrayContent {values: values, types: types})
+        } else {
+            clone_content(&pa.content)
+        };
+        let node = self.state.plane_mut(id);
+        node.lazy = lazy;
+        node.content = content;
+        node.declared = clone_type(&pa.declared);
+        node.facts = clone_facts(&pa.facts);
+        node.type_term = clone_option_term(&pa.type_term);
+        node.dead = pa.dead || pb.dead;
+        node.borrowed_from = clone_usizes(&pa.borrowed_from);
+        let i = 0;
+        while i < pb.borrowed_from.length() {
+            if !contains_usize(&pa.borrowed_from, *pb.borrowed_from.get(i)) {
+                self.state.plane_mut(id).borrowed_from.push(*pb.borrowed_from.get(i));
+            }
+            i = i + 1;
+        }
+        if !same_type(&pa.ty, &pb.ty) || !same_option_term(&pa.type_term, &pb.type_term) {
+            let union = members(&pa.ty);
+            let extra = members(&pb.ty);
+            i = 0;
+            while i < extra.length() {
+                if !contains_type(&union, extra.get(i)) {
+                    union.push(clone_type(extra.get(i)));
+                }
+                i = i + 1;
+            }
+            let tag_a = if pa.type_term.is_some() { clone_term(pa.type_term.get()) } else { self.tag_of(&pa.ty) };
+            let tag_b = if pb.type_term.is_some() { clone_term(pb.type_term.get()) } else { self.tag_of(&pb.ty) };
+            let term = self.choose(condition, &tag_a, &tag_b, joined("typeof(", &name, ")"));
+            let node = self.state.plane_mut(id);
+            node.ty = if union.length() == 1 { union.pop().unwrap() } else { Type::Union(union) };
+            node.type_term = Option::some(term);
+        }
+        id
+    }
+
+    method& resolve_place(place: &Place, self_plane: &Option<usize>) -> Place {
+        let root = if place.root is SelfValue {
+            clone_option_usize(self_plane)
+        } else if place.root is Param {
+            let found = self.lookup(&(place.root as Param));
+            if found.is_some() && *found.get() is Plane { Option::some(*(&(*found.get() as Plane))) } else { Option::<usize>::none() }
+        } else if place.root is Result {
+            clone_option_usize(&self.result)
+        } else {
+            Option::<usize>::none()
+        };
+        if !root.is_some() {
+            return clone_place(place);
+        }
+        let node_id = root.unwrap();
+        let i = 0;
+        while i < place.projections.length() {
+            let projection = place.projections.get(i);
+            let next = if *projection is Field {
+                let name = &(*projection as Field);
+                let target = self.state.target(node_id);
+                let through = if target.is_some() { self.state.field_named(target.unwrap(), name) } else { Option::<usize>::none() };
+                if through.is_some() { through } else { self.state.field_named(node_id, name) }
+            } else {
+                self.state.target(node_id)
+            };
+            if !next.is_some() {
+                return clone_place(place);
+            }
+            node_id = next.unwrap();
+            i = i + 1;
+        }
+        Place {root: PlaceRoot::Plane(node_id), projections: Vec::<Projection>::new()}
+    }
+
+    pub method& resolve_places(ty: &Type, self_plane: Option<usize>) -> Type {
+        if *ty is Unique || *ty is Shared {
+            let pointer = if *ty is Unique { &(*ty as Unique) } else { &(*ty as Shared) };
+            let resolved = PointerType {inner: Box::new(self.resolve_places(pointer.inner.get(), clone_option_usize(&self_plane))), place: self.resolve_place(&pointer.place, &self_plane)};
+            return if *ty is Unique { Type::Unique(resolved) } else { Type::Shared(resolved) };
+        }
+        if *ty is ArrayHead {
+            let run = &(*ty as ArrayHead);
+            return Type::ArrayHead(ArrayType {element: Box::new(self.resolve_places(run.element.get(), clone_option_usize(&self_plane))), length: self.resolve_place(&run.length, &self_plane)});
+        }
+        if *ty is Named {
+            let named = &(*ty as Named);
+            let args = Vec::<GenericArgument>::new();
+            let i = 0;
+            while i < named.args.length() {
+                let arg = named.args.get(i);
+                if *arg is Type {
+                    args.push(GenericArgument::Type(self.resolve_places(&(*arg as Type), clone_option_usize(&self_plane))));
+                } else {
+                    args.push(GenericArgument::Ideal(self.resolve_place(&(*arg as Ideal), &self_plane)));
+                }
+                i = i + 1;
+            }
+            return Type::Named(NamedType {id: named.id, args: args});
+        }
+        if *ty is Union {
+            let inner = &(*ty as Union);
+            let resolved = Vec::<Type>::new();
+            let i = 0;
+            while i < inner.length() {
+                resolved.push(self.resolve_places(inner.get(i), clone_option_usize(&self_plane)));
+                i = i + 1;
+            }
+            return Type::Union(resolved);
+        }
+        if *ty is Shape {
+            return Type::Shape(Box::new(self.resolve_places((&(*ty as Shape)).get(), self_plane)));
+        }
+        if *ty is Ref {
+            let reference = &(*ty as Ref);
+            return Type::Ref(Reference {kind: clone_ref_kind(&reference.kind), inner: Box::new(self.resolve_places(reference.inner.get(), self_plane))});
+        }
+        clone_type(ty)
+    }
+
+    pub mut method& overwrite(destination: usize, source: usize) {
+        let src = clone_plane(self.state.node(source));
+        let name = self.state.node(destination).name.clone();
+        let content = if src.content is Struct {
+            let fields = &(src.content as Struct);
+            let children = Vec::<Child>::new();
+            let i = 0;
+            while i < fields.length() {
+                let field = fields.get(i);
+                let child = self.copy_plane(field.node, field_name(&name, &field.name), Option::some(Parent {node: destination, link: Link::Field(field.name.clone())}));
+                children.push(Child {name: field.name.clone(), node: child});
+                i = i + 1;
+            }
+            Content::Struct(children)
+        } else {
+            clone_content(&src.content)
+        };
+        let node = self.state.plane_mut(destination);
+        node.lazy = clone_lazy(&src.lazy);
+        node.content = content;
+        node.ty = clone_type(&src.ty);
+        node.type_term = clone_option_term(&src.type_term);
+        node.facts = clone_facts(&src.facts);
+    }
+
+    pub mut method& resolve_subtree(owner: Option<usize>, node_id: usize) {
+        let members = self.state.subtree(node_id);
+        let i = 0;
+        while i < members.length() {
+            let member = *members.get(i);
+            let declared = self.resolve_places(&clone_type(&self.state.node(member).declared), clone_option_usize(&owner));
+            let ty = self.resolve_places(&clone_type(&self.state.node(member).ty), clone_option_usize(&owner));
+            let node = self.state.plane_mut(member);
+            node.declared = declared;
+            node.ty = ty;
+            node.resolution = Option::some(clone_option_usize(&owner));
+            i = i + 1;
+        }
+    }
+
+    pub mut method& align_lazy(program: &Program, other: &State) {
+        let ids = self.state.ids();
+        let i = 0;
+        while i < ids.length() && self.ok() {
+            let id = *ids.get(i);
+            if self.state.node(id).lazy.is_some() && other.has(id) && !other.node(id).lazy.is_some() && !(other.node(id).content is Moved) {
+                self.adopt(program, other, id);
+            }
+            i = i + 1;
+        }
+    }
+
+    pub mut method& share_count(allocation: usize) -> Term {
+        let existing = self.state.share_count_of(allocation);
+        if existing.is_some() {
+            return existing.unwrap();
+        }
+        let term = self.fresh(joined("share_count(", &self.state.node(allocation).name, ")"));
+        self.state.set_share_count(allocation, clone_term(&term));
+        if self.before.is_some() {
+            share_count_into(self.before.get_mut(), allocation, &term);
+        }
+        if self.entry.is_some() {
+            share_count_into(self.entry.get_mut(), allocation, &term);
+        }
+        let s = 0;
+        while s < self.snapshots.length() {
+            share_count_into(self.snapshots.get_mut(s), allocation, &term);
+            s = s + 1;
+        }
+        term
+    }
+
+    pub method& owner_of(node_id: usize) -> Option<usize> {
+        let parent = clone_parent(&self.state.node(node_id).parent);
+        if !parent.is_some() {
+            return clone_option_usize(&self.self_plane);
+        }
+        let parent = parent.unwrap();
+        if parent.link is Field {
+            return Option::some(parent.node);
+        }
+        self.owner_of(parent.node)
+    }
+}
+
+fn share_count_into(snapshot: &mut State, allocation: usize, term: &Term) {
+    if snapshot.has(allocation) && !snapshot.share_count_of(allocation).is_some() {
+        snapshot.set_share_count(allocation, clone_term(term));
+    }
+}
+
+pub fn mentions_unique_member(ty: &Type) -> bool {
+    let parts = members(ty);
+    let i = 0;
+    while i < parts.length() {
+        if *parts.get(i) is Unique {
+            return true;
+        }
+        i = i + 1;
+    }
+    false
+}
