@@ -1,0 +1,1917 @@
+use std::boxed::Box;
+use std::option::Option;
+use std::str::utf8;
+use std::string::String;
+use std::vec::Vec;
+
+const INLINING_DEPTH: usize = 1;
+const INLINING_LIMIT: usize = 32;
+
+pub type ElementWrite = struct {
+    array: usize;
+    index: Term;
+};
+
+pub type RangeWrite = struct {
+    array: usize;
+    low: Term;
+    high: Option<Term>;
+};
+
+pub type Written = pattern {
+    Plane(usize),
+    Reseat(usize),
+    Element(ElementWrite),
+    Range(RangeWrite),
+};
+
+pub type Alias = struct {
+    name: String;
+    target: Expr;
+    whole: bool;
+};
+
+pub type Substitution = struct {
+    name: String;
+    replacement: Expr;
+};
+
+pub type Rebased = struct {
+    expr: Expr;
+    whole: bool;
+};
+
+pub type Typed = struct {
+    node: usize;
+    ty: Type;
+};
+
+pub type MethodTarget = struct {
+    node: usize;
+    id: usize;
+};
+
+pub type Captured = struct {
+    array: usize;
+    values: Term;
+    types: Term;
+};
+
+pub fn written_plane(write: &Written) -> usize {
+    if *write is Plane {
+        return *(&(*write as Plane));
+    }
+    if *write is Reseat {
+        return *(&(*write as Reseat));
+    }
+    if *write is Element {
+        return (&(*write as Element)).array;
+    }
+    (&(*write as Range)).array
+}
+
+pub fn clone_written(write: &Written) -> Written {
+    if *write is Plane {
+        return Written::Plane(*(&(*write as Plane)));
+    }
+    if *write is Reseat {
+        return Written::Reseat(*(&(*write as Reseat)));
+    }
+    if *write is Element {
+        let element = &(*write as Element);
+        return Written::Element(ElementWrite {array: element.array, index: clone_term(&element.index)});
+    }
+    let range = &(*write as Range);
+    Written::Range(RangeWrite {array: range.array, low: clone_term(&range.low), high: clone_option_term(&range.high)})
+}
+
+pub fn clone_writes(writes: &Vec<Written>) -> Vec<Written> {
+    let out = Vec::<Written>::new();
+    let i = 0;
+    while i < writes.length() {
+        out.push(clone_written(writes.get(i)));
+        i = i + 1;
+    }
+    out
+}
+
+fn writes_plane(writes: &Vec<Written>, node: usize) -> bool {
+    let i = 0;
+    while i < writes.length() {
+        let write = writes.get(i);
+        if *write is Plane && *(&(*write as Plane)) == node {
+            return true;
+        }
+        i = i + 1;
+    }
+    false
+}
+
+fn reseats_plane(writes: &Vec<Written>, node: usize) -> bool {
+    let i = 0;
+    while i < writes.length() {
+        let write = writes.get(i);
+        if *write is Reseat && *(&(*write as Reseat)) == node {
+            return true;
+        }
+        i = i + 1;
+    }
+    false
+}
+
+fn writes_any_of(writes: &Vec<Written>, chain: &Vec<usize>) -> bool {
+    let i = 0;
+    while i < chain.length() {
+        if writes_plane(writes, *chain.get(i)) {
+            return true;
+        }
+        i = i + 1;
+    }
+    false
+}
+
+fn add_root(roots: &mut Vec<usize>, root: usize) {
+    if !contains_usize(roots, root) {
+        roots.push(root);
+    }
+}
+
+fn has_term(terms: &Vec<Term>, term: &Term) -> bool {
+    let i = 0;
+    while i < terms.length() {
+        if same_term(terms.get(i), term) {
+            return true;
+        }
+        i = i + 1;
+    }
+    false
+}
+
+fn returns_mutable_ref(decl: &FnDeclaration) -> bool {
+    decl.ret is Ref && (&(decl.ret as Ref)).kind is Mutable
+}
+
+fn substitutions_of(decl: &FnDeclaration, args: &Vec<Expr>) -> Vec<Substitution> {
+    let out = Vec::<Substitution>::new();
+    let i = 0;
+    while i < decl.params.length() && i < args.length() {
+        out.push(Substitution {name: decl.params.get(i).name.clone(), replacement: clone_expr(args.get(i))});
+        i = i + 1;
+    }
+    out
+}
+
+fn through_pointers(ty: &Type) -> Type {
+    let inner = pointee(ty);
+    if inner.is_some() {
+        return through_pointers(inner.get());
+    }
+    if *ty is Union {
+        let member = pointer_member(ty);
+        if member.is_some() {
+            return through_pointers(member.get());
+        }
+        return Type::Unit;
+    }
+    clone_type(ty)
+}
+
+fn path_variant_name(ty: &TypeExpr) -> Option<String> {
+    if !(ty.kind is Path) || (&(ty.kind as Path)).segments.length() != 1 {
+        return Option::none();
+    }
+    Option::some((&(ty.kind as Path)).segments.get(0).name.name.clone())
+}
+
+fn has_variant(slots: &Vec<VariantSlot>, name: &String) -> bool {
+    let i = 0;
+    while i < slots.length() {
+        if slots.get(i).name.equals(name) {
+            return true;
+        }
+        i = i + 1;
+    }
+    false
+}
+
+fn variant_payload(slots: &Vec<VariantSlot>, name: &String) -> Option<Type> {
+    let i = 0;
+    while i < slots.length() {
+        if slots.get(i).name.equals(name) {
+            return clone_option_type(&slots.get(i).payload);
+        }
+        i = i + 1;
+    }
+    Option::none()
+}
+
+fn field_type_of(slots: &Vec<FieldSlot>, name: &String) -> Option<Type> {
+    let i = 0;
+    while i < slots.length() {
+        if slots.get(i).name.equals(name) {
+            return Option::some(clone_type(&slots.get(i).ty));
+        }
+        i = i + 1;
+    }
+    Option::none()
+}
+
+fn is_special_callee(callee: &Expr) -> bool {
+    if !(callee.kind is Path) {
+        return false;
+    }
+    let path = &(callee.kind as Path);
+    if path.segments.length() != 1 {
+        return false;
+    }
+    let name = path.segments.get(0).name.name.as_str();
+    name.equals(&"drop") || name.equals(&"swap_types") || name.equals(&"forget")
+}
+
+fn is_mutable_ref_member(ty: &Type) -> bool {
+    let parts = members(ty);
+    let i = 0;
+    while i < parts.length() {
+        let part = parts.get(i);
+        if *part is Ref && (&(*part as Ref)).kind is Mutable {
+            return true;
+        }
+        i = i + 1;
+    }
+    false
+}
+
+fn through_mutable(ty: &Type) -> bool {
+    let parts = members(ty);
+    let i = 0;
+    while i < parts.length() {
+        let part = parts.get(i);
+        if *part is Unique || (*part is Ref && (&(*part as Ref)).kind is Mutable) {
+            return true;
+        }
+        i = i + 1;
+    }
+    false
+}
+
+impl Ctx {
+    pub mut method& callee_writes(program: &Program, decl: &FnDeclaration, writable: &Vec<usize>) -> Vec<Written> {
+        if decl.writes.length() > 0 {
+            return self.declared_writes(program, &decl.writes);
+        }
+        let returns_mutable = returns_mutable_ref(decl) && !any_alias_clause(&decl.postconditions);
+        if (decl.body is Block || decl.body is Lemma) && !returns_mutable {
+            let body = if decl.body is Block { &(decl.body as Block) } else { &(decl.body as Lemma) };
+            return self.body_writes(program, body);
+        }
+        let writes = Vec::<Written>::new();
+        let i = 0;
+        while i < writable.length() {
+            writes.push(Written::Plane(*writable.get(i)));
+            i = i + 1;
+        }
+        writes
+    }
+
+    pub mut method& declared_writes(program: &Program, places: &Vec<Expr>) -> Vec<Written> {
+        let pre_state = self.pre_state;
+        self.pre_state = true;
+        let in_proposition = self.in_proposition;
+        self.in_proposition = true;
+        let writes = Vec::<Written>::new();
+        let i = 0;
+        while i < places.length() && self.ok() {
+            let write = self.declared_write(program, places.get(i));
+            if self.ok() {
+                writes.push(write);
+            }
+            i = i + 1;
+        }
+        self.in_proposition = in_proposition;
+        self.pre_state = pre_state;
+        writes
+    }
+
+    mut method& declared_write(program: &Program, place: &Expr) -> Written {
+        let kind = &place.kind;
+        let at = place.span.start;
+        if *kind is Index {
+            let index = &(*kind as Index);
+            let array = self.declared_array(program, index.base.get());
+            if !self.ok() {
+                return Written::Plane(0);
+            }
+            let position = self.eval_value(program, index.index.get());
+            return Written::Element(ElementWrite {array: array, index: position.term});
+        }
+        if *kind is Slice {
+            let slice = &(*kind as Slice);
+            let array = self.declared_array(program, slice.base.get());
+            if !self.ok() {
+                return Written::Plane(0);
+            }
+            let low = self.eval_value(program, slice.low.get());
+            let high = if slice.high.is_some() { Option::some(self.eval_value(program, slice.high.get().get()).term) } else { Option::<Term>::none() };
+            return Written::Range(RangeWrite {array: array, low: low.term, high: high});
+        }
+        if *kind is Plane {
+            let operand = self.eval(program, (&(*kind as Plane)).get());
+            if !self.ok() {
+                return Written::Plane(0);
+            }
+            if operand is Place && mentions_unique_member(&self.state.node(*(&(operand as Place))).ty) {
+                return Written::Reseat(*(&(operand as Place)));
+            }
+            self.fail_text("`plane(..)` in `modifies` needs a unique pointer", at);
+            return Written::Plane(0);
+        }
+        let operand = self.eval(program, place);
+        if !self.ok() {
+            return Written::Plane(0);
+        }
+        let node = operand_place(&operand);
+        if !node.is_some() {
+            self.fail_text("`modifies` needs a place", at);
+            return Written::Plane(0);
+        }
+        Written::Plane(node.unwrap())
+    }
+
+    mut method& declared_array(program: &Program, base: &Expr) -> usize {
+        let operand = self.eval(program, base);
+        if !self.ok() {
+            return 0;
+        }
+        let node = operand_place(&operand);
+        if !node.is_some() {
+            self.fail_text("`modifies` needs a place", base.span.start);
+            return 0;
+        }
+        let array = self.auto_deref(program, node.unwrap(), base.span.start);
+        if !self.ok() {
+            return 0;
+        }
+        if !(self.state.node(array).content is Array) {
+            self.fail_named("`", &self.state.node(array).name, "` is not an array", base.span.start);
+            return 0;
+        }
+        array
+    }
+
+    mut method& try_eval(program: &Program, expr: &Expr) -> Option<Operand> {
+        let operand = self.eval(program, expr);
+        if !self.ok() {
+            self.failure = Option::none();
+            return Option::none();
+        }
+        Option::some(operand)
+    }
+
+    mut method& try_eval_value(program: &Program, expr: &Expr) -> Option<Term> {
+        let read = self.eval_value(program, expr);
+        if !self.ok() {
+            self.failure = Option::none();
+            return Option::none();
+        }
+        Option::some(read.term)
+    }
+
+    mut method& note_written(pending: &mut Vec<usize>, written: &mut Vec<Term>) {
+        while pending.length() > 0 {
+            let node = pending.pop().unwrap();
+            let owned = self.state.owned(node);
+            let terms = Vec::<Term>::new();
+            let k = 0;
+            while k < owned.length() {
+                plane_terms(self.state.node(*owned.get(k)), &mut terms);
+                k = k + 1;
+            }
+            k = 0;
+            while k < terms.length() {
+                variables(terms.get(k), written);
+                k = k + 1;
+            }
+        }
+    }
+
+    pub mut method& body_writes(program: &Program, body: &Block) -> Vec<Written> {
+        let targets = Vec::<Expr>::new();
+        let aliases = Vec::<Alias>::new();
+        collect_block(body, &mut targets, &mut aliases);
+        let targets = distinct(&targets);
+        let in_proposition = self.in_proposition;
+        self.in_proposition = true;
+        let expected = Option::<Type>::none();
+        swap_types(self.expected, expected);
+        let writes = Vec::<Written>::new();
+        let written = Vec::<Term>::new();
+        let pending = Vec::<usize>::new();
+        let noted = Vec::<usize>::new();
+        let t = 0;
+        while t < targets.length() {
+            let found = self.written_places(program, targets.get(t), 0);
+            let w = 0;
+            while w < found.length() {
+                let write = found.get(w);
+                let indices = Vec::<Term>::new();
+                if *write is Element {
+                    indices.push(clone_term(&(&(*write as Element)).index));
+                } else if *write is Range {
+                    let range = &(*write as Range);
+                    indices.push(clone_term(&range.low));
+                    if range.high.is_some() {
+                        indices.push(clone_term(range.high.get()));
+                    }
+                }
+                if indices.length() > 0 {
+                    self.note_written(&mut pending, &mut written);
+                }
+                let depends = false;
+                let i = 0;
+                while i < indices.length() && !depends {
+                    let vars = Vec::<Term>::new();
+                    variables(indices.get(i), &mut vars);
+                    let v = 0;
+                    while v < vars.length() && !depends {
+                        depends = has_term(&written, vars.get(v));
+                        v = v + 1;
+                    }
+                    i = i + 1;
+                }
+                let node = written_plane(write);
+                let write = if depends { Written::Plane(node) } else { clone_written(write) };
+                if !contains_usize(&noted, node) {
+                    noted.push(node);
+                    pending.push(node);
+                }
+                if !(write is Plane && writes_plane(&writes, node)) {
+                    writes.push(write);
+                }
+                w = w + 1;
+            }
+            t = t + 1;
+        }
+        swap_types(self.expected, expected);
+        self.in_proposition = in_proposition;
+        writes
+    }
+
+    mut method& method_call_writes(program: &Program, call: &MethodCallExpr, at: usize, depth: usize) -> Vec<Written> {
+        let writes = Vec::<Written>::new();
+        if contains_call(call.receiver.get()) {
+            let typed = self.typed(program, call.receiver.get());
+            if !typed.is_some() {
+                return writes;
+            }
+            let found = self.method_through(program, &typed.get().ty, &call.name.name);
+            if !found.is_some() {
+                return writes;
+            }
+            if program.fn_decl(found.get().id).receiver is Mutable {
+                writes.push(Written::Plane(typed.get().node));
+            }
+            self.argument_writes(program, &call.args, &mut writes);
+            return writes;
+        }
+        let node = self.place_plane(program, call.receiver.get());
+        if !node.is_some() {
+            return writes;
+        }
+        let target = self.method_target(program, node.unwrap(), &call.name.name, at);
+        if !target.is_some() {
+            return writes;
+        }
+        let target = target.unwrap();
+        let decl = program.fn_decl(target.id);
+        let receiver = Option::some(clone_expr(call.receiver.get()));
+        if decl.writes.length() > 0 {
+            return self.composed_writes(program, decl, &receiver, &call.args);
+        }
+        let inlined = self.inlined_writes(program, decl, &receiver, &call.args, depth);
+        if inlined.is_some() {
+            return inlined.unwrap();
+        }
+        if decl.receiver is Value || decl.receiver is Mutable {
+            writes.push(Written::Plane(target.node));
+        }
+        self.argument_writes(program, &call.args, &mut writes);
+        writes
+    }
+
+    mut method& call_writes(program: &Program, call: &CallExpr, depth: usize) -> Vec<Written> {
+        let writes = Vec::<Written>::new();
+        if is_special_callee(call.callee.get()) {
+            let i = 0;
+            while i < call.args.length() {
+                let node = self.place_plane(program, call.args.get(i));
+                if node.is_some() {
+                    writes.push(Written::Plane(node.unwrap()));
+                }
+                i = i + 1;
+            }
+            return writes;
+        }
+        let callee = self.try_eval(program, call.callee.get());
+        if !callee.is_some() || !(*callee.get() is Fn) {
+            self.argument_writes(program, &call.args, &mut writes);
+            return writes;
+        }
+        let decl = program.fn_decl((&(*callee.get() as Fn)).id);
+        let receiver = Option::<Expr>::none();
+        if decl.writes.length() > 0 {
+            return self.composed_writes(program, decl, &receiver, &call.args);
+        }
+        let inlined = self.inlined_writes(program, decl, &receiver, &call.args, depth);
+        if inlined.is_some() {
+            return inlined.unwrap();
+        }
+        self.argument_writes(program, &call.args, &mut writes);
+        writes
+    }
+
+    mut method& index_writes(program: &Program, index: &IndexExpr) -> Vec<Written> {
+        let writes = Vec::<Written>::new();
+        let base = index.base.get();
+        if contains_call(base) {
+            let typed = self.typed(program, base);
+            if typed.is_some() {
+                writes.push(Written::Plane(typed.get().node));
+            }
+            return writes;
+        }
+        let node = self.place_plane(program, base);
+        if !node.is_some() {
+            return writes;
+        }
+        let array = self.auto_deref(program, node.unwrap(), base.span.start);
+        if !self.ok() {
+            self.failure = Option::none();
+            return writes;
+        }
+        if !(self.state.node(array).content is Array) {
+            return writes;
+        }
+        if contains_call(index.index.get()) {
+            writes.push(Written::Plane(array));
+            return writes;
+        }
+        let position = self.try_eval_value(program, index.index.get());
+        if position.is_some() {
+            writes.push(Written::Element(ElementWrite {array: array, index: position.unwrap()}));
+        } else {
+            writes.push(Written::Plane(array));
+        }
+        writes
+    }
+
+    mut method& cast_writes(program: &Program, cast: &CastExpr) -> Vec<Written> {
+        let writes = Vec::<Written>::new();
+        let typed = self.typed(program, cast.operand.get());
+        if !typed.is_some() {
+            return writes;
+        }
+        let typed = typed.unwrap();
+        let name = path_variant_name(&cast.ty);
+        if !name.is_some() {
+            return writes;
+        }
+        let slots = variants(program, &through_pointers(&typed.ty));
+        let variant = slots.is_some() && has_variant(slots.get(), name.get());
+        if variant && (contains_call(cast.operand.get()) || self.is_owned(typed.node)) {
+            writes.push(Written::Plane(typed.node));
+        }
+        writes
+    }
+
+    mut method& written_places(program: &Program, target: &Expr, depth: usize) -> Vec<Written> {
+        let kind = &target.kind;
+        if *kind is MethodCall {
+            return self.method_call_writes(program, &(*kind as MethodCall), target.span.start, depth);
+        }
+        if *kind is Call {
+            return self.call_writes(program, &(*kind as Call), depth);
+        }
+        if *kind is Index {
+            return self.index_writes(program, &(*kind as Index));
+        }
+        if *kind is Cast {
+            return self.cast_writes(program, &(*kind as Cast));
+        }
+        let writes = Vec::<Written>::new();
+        if contains_call(target) {
+            let typed = self.typed(program, target);
+            if typed.is_some() {
+                writes.push(Written::Plane(typed.get().node));
+            }
+            return writes;
+        }
+        let node = self.place_plane(program, target);
+        if node.is_some() {
+            writes.push(Written::Plane(node.unwrap()));
+        }
+        writes
+    }
+
+    mut method& argument_writes(program: &Program, args: &Vec<Expr>, writes: &mut Vec<Written>) {
+        let i = 0;
+        while i < args.length() {
+            let arg = args.get(i);
+            if arg.kind is Unary && (&(arg.kind as Unary)).op is Ref && (&((&(arg.kind as Unary)).op as Ref)) is Mutable {
+                let inner = (&(arg.kind as Unary)).operand.get();
+                if !contains_call(inner) {
+                    let node = self.place_plane(program, inner);
+                    if node.is_some() {
+                        writes.push(Written::Plane(node.unwrap()));
+                    }
+                }
+            } else if is_place(arg) && !contains_call(arg) {
+                let operand = self.try_eval(program, arg);
+                if operand.is_some() && *operand.get() is Place {
+                    let pointer = *(&(*operand.get() as Place));
+                    if is_mutable_ref_member(&self.state.node(pointer).ty) {
+                        let target = self.state.target(pointer);
+                        if target.is_some() {
+                            writes.push(Written::Plane(target.unwrap()));
+                        }
+                    }
+                }
+            }
+            i = i + 1;
+        }
+    }
+
+    mut method& inlined_writes(program: &Program, decl: &FnDeclaration, receiver: &Option<Expr>, args: &Vec<Expr>, depth: usize) -> Option<Vec<Written>> {
+        let aliasing = any_alias_clause(&decl.postconditions);
+        if !(decl.body is Block || decl.body is Lemma) || depth >= INLINING_DEPTH || (!aliasing && returns_mutable_ref(decl)) {
+            return Option::none();
+        }
+        let body = if decl.body is Block { &(decl.body as Block) } else { &(decl.body as Lemma) };
+        let substitutions = substitutions_of(decl, args);
+        let targets = Vec::<Expr>::new();
+        let aliases = Vec::<Alias>::new();
+        collect_block(body, &mut targets, &mut aliases);
+        let locals = Vec::<String>::new();
+        declared_names(body, &mut locals);
+        let l = 0;
+        while l < locals.length() {
+            substitutions.push(Substitution {name: locals.get(l).clone(), replacement: hidden()});
+            l = l + 1;
+        }
+        let instantiated = Vec::<Expr>::new();
+        let t = 0;
+        while t < targets.length() {
+            instantiated.push(instantiate(targets.get(t), &substitutions, receiver));
+            t = t + 1;
+        }
+        let instantiated = distinct(&instantiated);
+        if instantiated.length() > INLINING_LIMIT {
+            return Option::none();
+        }
+        let writes = Vec::<Written>::new();
+        t = 0;
+        while t < instantiated.length() {
+            let found = self.written_places(program, instantiated.get(t), depth + 1);
+            let w = 0;
+            while w < found.length() {
+                writes.push(clone_written(found.get(w)));
+                w = w + 1;
+            }
+            t = t + 1;
+        }
+        Option::some(writes)
+    }
+
+    mut method& composed_writes(program: &Program, decl: &FnDeclaration, receiver: &Option<Expr>, args: &Vec<Expr>) -> Vec<Written> {
+        let substitutions = substitutions_of(decl, args);
+        let instantiated = Vec::<Expr>::new();
+        let i = 0;
+        while i < decl.writes.length() {
+            instantiated.push(instantiate(decl.writes.get(i), &substitutions, receiver));
+            i = i + 1;
+        }
+        let writes = self.declared_writes(program, &instantiated);
+        if !self.ok() {
+            self.failure = Option::none();
+            return Vec::<Written>::new();
+        }
+        writes
+    }
+
+    mut method& typed_method_call(program: &Program, call: &MethodCallExpr) -> Option<Typed> {
+        let base = self.typed(program, call.receiver.get());
+        if !base.is_some() {
+            return Option::none();
+        }
+        let base = base.unwrap();
+        let found = self.method_through(program, &base.ty, &call.name.name);
+        if !found.is_some() {
+            return Option::none();
+        }
+        let found = found.unwrap();
+        let decl = program.fn_decl(found.id);
+        let ret = substitute(&substitute_self(&decl.ret, &found.self_type), &found.bindings);
+        let substitutions = substitutions_of(decl, &call.args);
+        let receiver = Option::some(clone_expr(call.receiver.get()));
+        let c = 0;
+        while c < decl.postconditions.length() {
+            let aliased = alias_clause(decl.postconditions.get(c));
+            if aliased.is_some() {
+                let place = instantiate(aliased.unwrap(), &substitutions, &receiver);
+                if !contains_call(&place) {
+                    let target = self.place_plane(program, &place);
+                    if target.is_some() {
+                        let target = target.unwrap();
+                        return Option::some(Typed {node: target, ty: clone_type(&self.state.node(target).ty)});
+                    }
+                    return Option::some(Typed {node: base.node, ty: ret});
+                }
+            }
+            c = c + 1;
+        }
+        Option::some(Typed {node: base.node, ty: ret})
+    }
+
+    mut method& typed(program: &Program, expr: &Expr) -> Option<Typed> {
+        if !contains_call(expr) {
+            let node = self.place_plane(program, expr);
+            if !node.is_some() {
+                return Option::none();
+            }
+            let node = node.unwrap();
+            return Option::some(Typed {node: node, ty: clone_type(&self.state.node(node).ty)});
+        }
+        let kind = &expr.kind;
+        if *kind is MethodCall {
+            return self.typed_method_call(program, &(*kind as MethodCall));
+        }
+        if *kind is Field {
+            let field = &(*kind as Field);
+            let base = self.typed(program, field.base.get());
+            if !base.is_some() {
+                return Option::none();
+            }
+            let base = base.unwrap();
+            let fields = struct_fields(program, &representative(program, &through_pointers(&base.ty)));
+            if !fields.is_some() {
+                return Option::none();
+            }
+            let ty = field_type_of(fields.get(), &field.name.name);
+            if !ty.is_some() {
+                return Option::none();
+            }
+            return Option::some(Typed {node: base.node, ty: ty.unwrap()});
+        }
+        if *kind is Unary && (&(*kind as Unary)).op is Deref {
+            let base = self.typed(program, (&(*kind as Unary)).operand.get());
+            if !base.is_some() {
+                return Option::none();
+            }
+            let base = base.unwrap();
+            return Option::some(Typed {node: base.node, ty: through_pointers(&base.ty)});
+        }
+        if *kind is Index {
+            let base = self.typed(program, (&(*kind as Index)).base.get());
+            if !base.is_some() {
+                return Option::none();
+            }
+            let base = base.unwrap();
+            let form = representative(program, &through_pointers(&base.ty));
+            if !(form is ArrayHead) {
+                return Option::none();
+            }
+            return Option::some(Typed {node: base.node, ty: clone_type((&(form as ArrayHead)).element.get())});
+        }
+        if *kind is Cast {
+            let cast = &(*kind as Cast);
+            let base = self.typed(program, cast.operand.get());
+            if !base.is_some() {
+                return Option::none();
+            }
+            let base = base.unwrap();
+            let name = path_variant_name(&cast.ty);
+            let slots = variants(program, &through_pointers(&base.ty));
+            if !name.is_some() || !slots.is_some() {
+                return Option::none();
+            }
+            let payload = variant_payload(slots.get(), name.get());
+            if !payload.is_some() {
+                return Option::none();
+            }
+            return Option::some(Typed {node: base.node, ty: payload.unwrap()});
+        }
+        Option::none()
+    }
+
+    method& method_through(program: &Program, ty: &Type, name: &String) -> Option<MethodFound> {
+        let found = self.lookup_method(program, ty, name);
+        if found.is_some() {
+            return found;
+        }
+        let stripped = through_pointers(ty);
+        if same_type(&stripped, ty) {
+            return Option::none();
+        }
+        self.lookup_method(program, &stripped, name)
+    }
+
+    mut method& place_plane(program: &Program, expr: &Expr) -> Option<usize> {
+        if contains_call(expr) {
+            return Option::none();
+        }
+        let operand = self.try_eval(program, expr);
+        if !operand.is_some() {
+            return Option::none();
+        }
+        operand_place(operand.get())
+    }
+
+    mut method& method_target(program: &Program, node: usize, name: &String, at: usize) -> Option<MethodTarget> {
+        let current = node;
+        let steps = 0;
+        while steps <= self.state.planes.length() {
+            let ty = clone_type(&self.state.node(current).ty);
+            let found = self.lookup_method(program, &ty, name);
+            if found.is_some() {
+                return Option::some(MethodTarget {node: current, id: found.get().id});
+            }
+            current = self.deref_plane(program, current, at);
+            if !self.ok() {
+                self.failure = Option::none();
+                return Option::none();
+            }
+            steps = steps + 1;
+        }
+        Option::none()
+    }
+
+    mut method& apply_element_write(program: &Program, node: usize, index: Option<Term>, low: Option<Term>, high: Option<Term>, values: Term, types: Term) {
+        let elements = self.state.elements_of(node);
+        let e = 0;
+        while e < elements.length() {
+            self.state.plane_mut(*elements.get(e)).dead = true;
+            e = e + 1;
+        }
+        let name = self.state.node(node).name.clone();
+        if index.is_some() {
+            let index = index.unwrap();
+            let value = self.fresh(name.clone());
+            let type_tag = self.fresh(joined("typeof(", &name, "[])"));
+            self.state.plane_mut(node).content = Content::Array(ArrayContent {values: store_term(values, clone_term(&index), value), types: store_term(types, index, type_tag)});
+            return;
+        }
+        if !low.is_some() {
+            return;
+        }
+        let fresh_values = self.fresh(name.clone());
+        let fresh_types = self.fresh(joined("typeof(", &name, "[])"));
+        let i = self.symbols.fresh(String::from("i"));
+        let position = var_term(i);
+        let outside = Vec::<Prop>::new();
+        outside.push(lt_prop(clone_term(&position), low.unwrap()));
+        if high.is_some() {
+            outside.push(le_prop(high.unwrap(), clone_term(&position)));
+        }
+        let kept = Vec::<Prop>::new();
+        kept.push(eq_prop(select_term(clone_term(&fresh_values), clone_term(&position)), select_term(values, clone_term(&position))));
+        kept.push(eq_prop(select_term(clone_term(&fresh_types), clone_term(&position)), select_term(types, position)));
+        self.state.assume(forall_prop(i, implies_prop(or_props(outside), and_props(kept))));
+        self.state.plane_mut(node).content = Content::Array(ArrayContent {values: fresh_values, types: fresh_types});
+    }
+
+    method& root_of(node: usize) -> usize {
+        let ancestors = self.state.ancestors(node);
+        if ancestors.length() == 0 {
+            return node;
+        }
+        *ancestors.get(ancestors.length() - 1)
+    }
+
+    pub mut method& apply_writes(program: &Program, writes: &Vec<Written>) {
+        let roots = Vec::<usize>::new();
+        let captured = Vec::<Captured>::new();
+        let w = 0;
+        while w < writes.length() {
+            let write = writes.get(w);
+            if *write is Element || *write is Range {
+                let array = written_plane(write);
+                if self.state.has(array) {
+                    let content = &self.state.node(array).content;
+                    if *content is Array {
+                        let run = &(*content as Array);
+                        captured.push(Captured {array: array, values: clone_term(&run.values), types: clone_term(&run.types)});
+                    }
+                }
+            }
+            w = w + 1;
+        }
+        let reseated = Vec::<Reseat>::new();
+        w = 0;
+        while w < writes.length() {
+            let write = writes.get(w);
+            let node = written_plane(write);
+            let applied = false;
+            if *write is Plane && self.state.has(node) {
+                let pointers = self.state.owned(node);
+                let p = 0;
+                while p < pointers.length() {
+                    let pair = self.reseat(program, *pointers.get(p), false);
+                    if pair.is_some() {
+                        reseated.push(pair.unwrap());
+                    }
+                    p = p + 1;
+                }
+                self.state.havoc(&mut self.symbols, node);
+                self.refresh_element(node);
+                applied = true;
+            } else if *write is Reseat && self.state.has(node) {
+                let pair = self.reseat(program, node, true);
+                if pair.is_some() {
+                    reseated.push(pair.unwrap());
+                }
+                self.refresh_element(node);
+                applied = true;
+            }
+            if applied {
+                add_root(&mut roots, self.root_of(node));
+                add_root(&mut roots, node);
+            }
+            w = w + 1;
+        }
+        w = 0;
+        while w < writes.length() {
+            let write = writes.get(w);
+            w = w + 1;
+            if *write is Element || *write is Range {
+                let array = written_plane(write);
+                let node = reseated_as(&reseated, array);
+                let found = captured_for(&captured, array);
+                if self.state.has(node) && found.is_some() {
+                    let run = captured.get(found.unwrap());
+                    let index = if *write is Element { Option::some(clone_term(&(&(*write as Element)).index)) } else { Option::<Term>::none() };
+                    let low = if *write is Range { Option::some(clone_term(&(&(*write as Range)).low)) } else { Option::<Term>::none() };
+                    let high = if *write is Range { clone_option_term(&(&(*write as Range)).high) } else { Option::<Term>::none() };
+                    self.apply_element_write(program, node, index, low, high, clone_term(&run.values), clone_term(&run.types));
+                    add_root(&mut roots, self.root_of(node));
+                }
+            }
+        }
+        let r = 0;
+        while r < roots.length() && self.ok() {
+            self.assume_well_formed(program, *roots.get(r));
+            r = r + 1;
+        }
+    }
+
+    pub mut method& frame_of(program: &Program, decl: &FnDeclaration) -> Option<Vec<Written>> {
+        let own = if decl.writes.length() > 0 { Option::some(self.declared_writes(program, &decl.writes)) } else { Option::<Vec<Written>>::none() };
+        if !self.ok() {
+            return Option::none();
+        }
+        let spec = self.spec_of(program, decl);
+        let inherited = if spec.is_some() && program.fn_decl(*spec.get()).writes.length() > 0 {
+            Option::some(self.spec_writes(program, program.fn_decl(*spec.get()), decl))
+        } else {
+            Option::<Vec<Written>>::none()
+        };
+        if !self.ok() {
+            return Option::none();
+        }
+        if !own.is_some() {
+            return inherited;
+        }
+        if !inherited.is_some() {
+            return own;
+        }
+        self.frame = inherited;
+        let own = own.unwrap();
+        let i = 0;
+        while i < own.length() {
+            if !self.covered(program, own.get(i), decl.span.start) {
+                if self.ok() {
+                    self.fail_named("`", &decl.name, "` declares a `modifies` that its trait does not allow", decl.span.start);
+                }
+                return Option::none();
+            }
+            i = i + 1;
+        }
+        Option::some(own)
+    }
+
+    method& spec_of(program: &Program, decl: &FnDeclaration) -> Option<usize> {
+        if !decl.owner.is_some() || !(*decl.owner.get() is Impl) {
+            return Option::none();
+        }
+        let imp = program.impl_decl(*(&(*decl.owner.get() as Impl)));
+        if !imp.trait_ref.is_some() {
+            return Option::none();
+        }
+        let methods = &program.trait_decl(imp.trait_ref.get().id).methods;
+        let m = 0;
+        while m < methods.length() {
+            if program.fn_decl(*methods.get(m)).name.equals(&decl.name) {
+                return Option::some(*methods.get(m));
+            }
+            m = m + 1;
+        }
+        Option::none()
+    }
+
+    mut method& spec_writes(program: &Program, spec: &FnDeclaration, decl: &FnDeclaration) -> Vec<Written> {
+        self.push_scope();
+        let i = 0;
+        while i < spec.params.length() && i < decl.params.length() {
+            let local = self.lookup(&decl.params.get(i).name);
+            if local.is_some() {
+                self.bind(spec.params.get(i).name.clone(), local.unwrap());
+            }
+            i = i + 1;
+        }
+        let writes = self.declared_writes(program, &spec.writes);
+        self.discard_scope();
+        writes
+    }
+
+    pub mut method& frame_check(program: &Program, node: usize, at: usize) {
+        if self.frame.is_some() && !self.covered(program, &Written::Plane(node), at) && self.ok() {
+            self.fail_named("`", &self.state.node(node).name, "` is written here, but `modifies` does not declare it", at);
+        }
+    }
+
+    mut method& covered(program: &Program, write: &Written, at: usize) -> bool {
+        if !self.frame.is_some() {
+            return true;
+        }
+        let frame = clone_writes(self.frame.get());
+        let base = written_plane(write);
+        let chain = Vec::<usize>::new();
+        chain.push(base);
+        let ancestors = self.state.ancestors(base);
+        let a = 0;
+        while a < ancestors.length() {
+            chain.push(*ancestors.get(a));
+            a = a + 1;
+        }
+        let rooted = false;
+        a = 0;
+        while a < chain.length() && !rooted {
+            rooted = contains_usize(&self.frame_roots, *chain.get(a));
+            a = a + 1;
+        }
+        if !rooted || writes_any_of(&frame, &chain) {
+            return true;
+        }
+        if *write is Reseat {
+            return reseats_plane(&frame, base);
+        }
+        if *write is Plane && reseats_plane(&frame, base) {
+            let type_term = self.state.type_term(&mut self.symbols, base);
+            self.prove(program, &eq_prop(type_term, self.tag_of(&Type::Null)), at, String::from("the pointer holds nothing before it is replaced"));
+            return true;
+        }
+        let selection = if *write is Plane {
+            let element = self.element_of(base);
+            if !element.is_some() {
+                return false;
+            }
+            Written::Element(element.unwrap())
+        } else {
+            clone_written(write)
+        };
+        let d = 0;
+        while d < frame.length() {
+            let goal = within(&selection, frame.get(d));
+            if goal.is_some() {
+                self.prove(program, goal.get(), at, String::from("the write stays within the declared `modifies`"));
+                return true;
+            }
+            d = d + 1;
+        }
+        false
+    }
+
+    method& element_of(node: usize) -> Option<ElementWrite> {
+        let current = node;
+        let link = clone_parent(&self.state.node(current).parent);
+        while link.is_some() {
+            let parent = link.unwrap();
+            if parent.link is Element {
+                return Option::some(ElementWrite {array: parent.node, index: parent.link as Element});
+            }
+            current = parent.node;
+            link = clone_parent(&self.state.node(current).parent);
+        }
+        Option::none()
+    }
+
+    mut method& eval_place(program: &Program, place: &Expr) -> Operand {
+        let in_proposition = self.in_proposition;
+        self.in_proposition = true;
+        let operand = self.eval(program, place);
+        self.in_proposition = in_proposition;
+        operand
+    }
+
+    pub mut method& alias_result(program: &Program, result: usize, place: &Expr, ret: &Type, at: usize) {
+        let operand = self.eval_place(program, place);
+        if !self.ok() {
+            return;
+        }
+        let target = operand_place(&operand);
+        if !target.is_some() {
+            self.fail_text("`plane(..)` needs a place", place.span.start);
+            return;
+        }
+        let target = target.unwrap();
+        let content = &self.state.node(result).content;
+        if !(*content is Pointer) {
+            self.fail_text("`plane(result)` needs a reference result", at);
+            return;
+        }
+        let address = clone_term(&(&(*content as Pointer)).address);
+        if *ret is Ref {
+            let inner = (&(*ret as Ref)).inner.get();
+            let held = clone_type(&self.state.node(target).ty);
+            if !same(&held, inner) && member_of(program, inner, &held) {
+                self.state.plane_mut(target).declared = clone_type(inner);
+                self.state.set_type(&mut self.symbols, target, clone_type(inner));
+            }
+        }
+        let node = self.state.plane_mut(result);
+        node.content = Content::Pointer(PointerContent {address: address, target: target});
+        node.borrowed_from = Vec::<usize>::new();
+        self.state.plane_mut(target).aliased = true;
+        self.expand(program, target);
+        if self.ok() {
+            self.assume_well_formed(program, target);
+        }
+    }
+
+    pub mut method& check_alias(program: &Program, result: usize, place: &Expr, at: usize) {
+        let operand = self.eval_place(program, place);
+        if !self.ok() {
+            return;
+        }
+        let declared = operand_place(&operand);
+        if !declared.is_some() {
+            self.fail_text("`plane(..)` needs a place", place.span.start);
+            return;
+        }
+        let declared = declared.unwrap();
+        let actual = self.state.target(result);
+        if !actual.is_some() {
+            self.fail_text("`plane(result)` needs a reference result", at);
+            return;
+        }
+        let actual = actual.unwrap();
+        if actual == declared || contains_usize(&self.state.ancestors(actual), declared) {
+            return;
+        }
+        let have = self.element_of(actual);
+        let want = self.element_of(declared);
+        if have.is_some() && want.is_some() && have.get().array == want.get().array {
+            let have = have.unwrap();
+            let want = want.unwrap();
+            self.prove(program, &eq_prop(have.index, want.index), at, String::from("the result refers to the element `ensures plane(result)` names"));
+            return;
+        }
+        self.fail_named("the result refers to `", &self.state.node(actual).name, "`, not the place `ensures plane(result)` names", at);
+    }
+}
+
+fn reseated_as(reseated: &Vec<Reseat>, array: usize) -> usize {
+    let i = 0;
+    while i < reseated.length() {
+        if reseated.get(i).previous == array {
+            return reseated.get(i).fresh;
+        }
+        i = i + 1;
+    }
+    array
+}
+
+fn captured_for(captured: &Vec<Captured>, array: usize) -> Option<usize>
+    ensures (result.ok => result.data < captured.len) || panic
+{
+    let i = 0;
+    while i < captured.length() {
+        if captured.get(i).array == array {
+            return Option::some(i);
+        }
+        i = i + 1;
+    }
+    Option::none()
+}
+
+fn within(selection: &Written, declared: &Written) -> Option<Prop> {
+    if *selection is Element {
+        let element = &(*selection as Element);
+        if *declared is Element && (&(*declared as Element)).array == element.array {
+            return Option::some(eq_prop(clone_term(&element.index), clone_term(&(&(*declared as Element)).index)));
+        }
+        if *declared is Range && (&(*declared as Range)).array == element.array {
+            let range = &(*declared as Range);
+            let inside = Vec::<Prop>::new();
+            inside.push(le_prop(clone_term(&range.low), clone_term(&element.index)));
+            if range.high.is_some() {
+                inside.push(lt_prop(clone_term(&element.index), clone_term(range.high.get())));
+            }
+            return Option::some(and_props(inside));
+        }
+        return Option::none();
+    }
+    if *selection is Range && *declared is Range {
+        let range = &(*selection as Range);
+        let bounds = &(*declared as Range);
+        if bounds.array != range.array {
+            return Option::none();
+        }
+        let inside = Vec::<Prop>::new();
+        inside.push(le_prop(clone_term(&bounds.low), clone_term(&range.low)));
+        if bounds.high.is_some() {
+            if !range.high.is_some() {
+                return Option::none();
+            }
+            inside.push(le_prop(clone_term(range.high.get()), clone_term(bounds.high.get())));
+        }
+        return Option::some(and_props(inside));
+    }
+    Option::none()
+}
+
+pub fn operand_place(operand: &Operand) -> Option<usize> {
+    if *operand is Place {
+        return Option::some(*(&(*operand as Place)));
+    }
+    if *operand is Ref {
+        return Option::some((&(*operand as Ref)).node);
+    }
+    Option::none()
+}
+
+fn distinct(targets: &Vec<Expr>) -> Vec<Expr> {
+    let seen = Vec::<String>::new();
+    let out = Vec::<Expr>::new();
+    let i = 0;
+    while i < targets.length() {
+        let label = key(targets.get(i));
+        if !contains_string(&seen, &label) {
+            seen.push(label);
+            out.push(clone_expr(targets.get(i)));
+        }
+        i = i + 1;
+    }
+    out
+}
+
+fn contains_string(values: &Vec<String>, value: &String) -> bool {
+    let i = 0;
+    while i < values.length() {
+        if values.get(i).equals(value) {
+            return true;
+        }
+        i = i + 1;
+    }
+    false
+}
+
+fn unary_op_name(op: &UnaryOp) -> str
+    ensures utf8(result.data, result.len)
+{
+    if *op is Deref { "Deref" }
+    else if *op is Not { "Not" }
+    else if *op is Negate { "Negate" }
+    else if (&(*op as Ref)) is Perfect { "Ref(Perfect)" }
+    else if (&(*op as Ref)) is Mutable { "Ref(Mutable)" }
+    else { "Ref(Const)" }
+}
+
+fn binary_op_name(op: &BinaryOp) -> str
+    ensures utf8(result.data, result.len)
+{
+    if *op is Add { "Add" }
+    else if *op is Sub { "Sub" }
+    else if *op is Mul { "Mul" }
+    else if *op is Div { "Div" }
+    else if *op is Rem { "Rem" }
+    else if *op is BitAnd { "BitAnd" }
+    else if *op is BitOr { "BitOr" }
+    else if *op is BitXor { "BitXor" }
+    else if *op is Shl { "Shl" }
+    else if *op is Shr { "Shr" }
+    else if *op is Eq { "Eq" }
+    else if *op is Ne { "Ne" }
+    else if *op is Lt { "Lt" }
+    else if *op is Le { "Le" }
+    else if *op is Gt { "Gt" }
+    else if *op is Ge { "Ge" }
+    else if *op is And { "And" }
+    else if *op is Or { "Or" }
+    else if *op is Iff { "Iff" }
+    else { "Implies" }
+}
+
+fn kind_label(expr: &Expr) -> str
+    ensures utf8(result.data, result.len)
+{
+    let kind = &expr.kind;
+    if *kind is Bool { "Bool" }
+    else if *kind is Str { "Str" }
+    else if *kind is Unit { "Unit" }
+    else if *kind is Is { "Is" }
+    else if *kind is TypeOf { "TypeOf" }
+    else if *kind is Type { "Type" }
+    else if *kind is Associated { "Associated" }
+    else if *kind is Forall { "Forall" }
+    else if *kind is StructLit { "StructLit" }
+    else if *kind is Block { "Block" }
+    else if *kind is If { "If" }
+    else if *kind is Update { "Update" }
+    else if *kind is Match { "Match" }
+    else { "Expr" }
+}
+
+fn keys_joined(exprs: &Vec<Expr>, out: &mut String) {
+    let i = 0;
+    while i < exprs.length() {
+        if i > 0 {
+            out.push_str(",");
+        }
+        out.push_str(key(exprs.get(i)).as_str());
+        i = i + 1;
+    }
+}
+
+fn key(expr: &Expr) -> String {
+    let out = String::new();
+    let kind = &expr.kind;
+    if *kind is Path {
+        let segments = &(&(*kind as Path)).segments;
+        let i = 0;
+        while i < segments.length() {
+            if i > 0 {
+                out.push_str("::");
+            }
+            out.push_str(segments.get(i).name.name.as_str());
+            i = i + 1;
+        }
+    } else if *kind is SelfValue {
+        out.push_str("self");
+    } else if *kind is Integer {
+        out.push_str((&(*kind as Integer)).as_str());
+    } else if *kind is Field {
+        let field = &(*kind as Field);
+        out.push_str(key(field.base.get()).as_str());
+        out.push_str(".");
+        out.push_str(field.name.name.as_str());
+    } else if *kind is Index {
+        let index = &(*kind as Index);
+        out.push_str(key(index.base.get()).as_str());
+        out.push_str("[");
+        out.push_str(key(index.index.get()).as_str());
+        out.push_str("]");
+    } else if *kind is Slice {
+        let slice = &(*kind as Slice);
+        out.push_str(key(slice.base.get()).as_str());
+        out.push_str("[");
+        out.push_str(key(slice.low.get()).as_str());
+        out.push_str("..");
+        if slice.high.is_some() {
+            out.push_str(key(slice.high.get().get()).as_str());
+        }
+        out.push_str("]");
+    } else if *kind is Unary {
+        let unary = &(*kind as Unary);
+        out.push_str(unary_op_name(&unary.op));
+        out.push_str("(");
+        out.push_str(key(unary.operand.get()).as_str());
+        out.push_str(")");
+    } else if *kind is Binary {
+        let binary = &(*kind as Binary);
+        out.push_str("(");
+        out.push_str(key(binary.left.get()).as_str());
+        out.push_str(" ");
+        out.push_str(binary_op_name(&binary.op));
+        out.push_str(" ");
+        out.push_str(key(binary.right.get()).as_str());
+        out.push_str(")");
+    } else if *kind is Cast {
+        out.push_str("(");
+        out.push_str(key((&(*kind as Cast)).operand.get()).as_str());
+        out.push_str(" as)");
+    } else if *kind is Old {
+        out.push_str("old(");
+        out.push_str(key((&(*kind as Old)).get()).as_str());
+        out.push_str(")");
+    } else if *kind is Plane {
+        out.push_str("plane(");
+        out.push_str(key((&(*kind as Plane)).get()).as_str());
+        out.push_str(")");
+    } else if *kind is Call {
+        let call = &(*kind as Call);
+        out.push_str(key(call.callee.get()).as_str());
+        out.push_str("(");
+        keys_joined(&call.args, &mut out);
+        out.push_str(")");
+    } else if *kind is MethodCall {
+        let call = &(*kind as MethodCall);
+        out.push_str(key(call.receiver.get()).as_str());
+        out.push_str(".");
+        out.push_str(call.name.name.as_str());
+        out.push_str("(");
+        keys_joined(&call.args, &mut out);
+        out.push_str(")");
+    } else {
+        out.push_str(kind_label(expr));
+        out.push_str("@");
+        out.push_usize(expr.span.start);
+    }
+    out
+}
+
+fn is_result_path(expr: &Expr) -> bool {
+    expr.kind is Path && (&(expr.kind as Path)).segments.length() == 1 && (&(expr.kind as Path)).segments.get(0).name.name.as_str().equals(&"result")
+}
+
+pub fn alias_clause(clause: &Expr) -> Option<&Expr> {
+    if !(clause.kind is Binary) {
+        return Option::none();
+    }
+    let binary = &(clause.kind as Binary);
+    let left = &binary.left.get().kind;
+    let right = &binary.right.get().kind;
+    if !(binary.op is Eq) || !(*left is Plane) || !(*right is Plane) {
+        return Option::none();
+    }
+    let a = (&(*left as Plane)).get();
+    let b = (&(*right as Plane)).get();
+    if is_result_path(a) {
+        return Option::some(b);
+    }
+    if is_result_path(b) {
+        return Option::some(a);
+    }
+    Option::none()
+}
+
+pub fn any_alias_clause(clauses: &Vec<Expr>) -> bool {
+    let i = 0;
+    while i < clauses.length() {
+        if alias_clause(clauses.get(i)).is_some() {
+            return true;
+        }
+        i = i + 1;
+    }
+    false
+}
+
+pub fn contains_call(expr: &Expr) -> bool {
+    if expr.kind is Call || expr.kind is MethodCall {
+        return true;
+    }
+    let parts = Vec::<Expr>::new();
+    children_of_expr(expr, &mut parts);
+    let i = 0;
+    while i < parts.length() {
+        if contains_call(parts.get(i)) {
+            return true;
+        }
+        i = i + 1;
+    }
+    false
+}
+
+fn no_span() -> Span {
+    Span {start: 0, end: 0}
+}
+
+fn hidden() -> Expr {
+    let name = String::new();
+    name.push_ascii(0);
+    let segments = Vec::<PathSegment>::new();
+    segments.push(PathSegment {name: Ident {name: name, span: no_span()}, generics: Vec::<GenericArg>::new()});
+    Expr {span: no_span(), kind: ExprKind::Path(Path {segments: segments, span: no_span()})}
+}
+
+fn declared_names(block: &Block, out: &mut Vec<String>) {
+    let i = 0;
+    while i < block.stmts.length() {
+        let kind = &block.stmts.get(i).kind;
+        if *kind is Let {
+            let binding = &(*kind as Let);
+            if binding.binding is Binding {
+                out.push((&(binding.binding as Binding)).name.clone());
+            } else {
+                let names = &(binding.binding as Destructure);
+                let n = 0;
+                while n < names.length() {
+                    out.push(names.get(n).name.clone());
+                    n = n + 1;
+                }
+            }
+            declared_in_expr(&binding.init, out);
+        } else if *kind is While {
+            let repeat = &(*kind as While);
+            declared_in_expr(&repeat.condition, out);
+            declared_names(&repeat.body, out);
+        } else if *kind is Expr {
+            declared_in_expr(&(&(*kind as Expr)).expr, out);
+        } else if *kind is Return {
+            let value = &(*kind as Return);
+            if value.is_some() {
+                declared_in_expr(value.get(), out);
+            }
+        } else if *kind is Assign {
+            declared_in_expr(&(&(*kind as Assign)).value, out);
+        }
+        i = i + 1;
+    }
+    if block.tail.is_some() {
+        declared_in_expr(block.tail.get().get(), out);
+    }
+}
+
+fn declared_in_expr(expr: &Expr, out: &mut Vec<String>) {
+    let kind = &expr.kind;
+    if *kind is Block {
+        declared_names(&(*kind as Block), out);
+    } else if *kind is Update {
+        declared_names(&(&(*kind as Update)).body, out);
+    } else if *kind is If {
+        declared_names(&(&(*kind as If)).then, out);
+    } else if *kind is Match {
+        let arms = &(&(*kind as Match)).arms;
+        let a = 0;
+        while a < arms.length() {
+            if arms.get(a).binding.is_some() {
+                out.push(arms.get(a).binding.get().name.clone());
+            }
+            a = a + 1;
+        }
+    }
+    let parts = Vec::<Expr>::new();
+    children_of_expr(expr, &mut parts);
+    let i = 0;
+    while i < parts.length() {
+        declared_in_expr(parts.get(i), out);
+        i = i + 1;
+    }
+}
+
+fn drop_alias(aliases: &mut Vec<Alias>, name: &String) {
+    let kept = Vec::<Alias>::new();
+    while aliases.length() > 0 {
+        let alias = aliases.pop().unwrap();
+        if !alias.name.equals(name) {
+            kept.push(alias);
+        }
+    }
+    while kept.length() > 0 {
+        aliases.push(kept.pop().unwrap());
+    }
+}
+
+fn collect_block(block: &Block, out: &mut Vec<Expr>, aliases: &mut Vec<Alias>) {
+    let i = 0;
+    while i < block.stmts.length() {
+        let kind = &block.stmts.get(i).kind;
+        if *kind is Assign {
+            let assignment = &(*kind as Assign);
+            out.push(rebase(&assignment.target, aliases));
+            collect_expr(&assignment.target, out, aliases);
+            collect_expr(&assignment.value, out, aliases);
+        } else if *kind is Let {
+            let binding = &(*kind as Let);
+            collect_expr(&binding.init, out, aliases);
+            if !binding.is_ideal {
+                if binding.binding is Binding {
+                    let name = &(&(binding.binding as Binding)).name;
+                    drop_alias(aliases, name);
+                    if is_place(&binding.init) || binding.init.kind is MethodCall || binding.init.kind is Call {
+                        let target = rebase(&binding.init, aliases);
+                        aliases.push(Alias {name: name.clone(), target: target, whole: false});
+                    }
+                } else if is_place(&binding.init) {
+                    out.push(rebase(&binding.init, aliases));
+                }
+            }
+        } else if *kind is While {
+            let repeat = &(*kind as While);
+            collect_expr(&repeat.condition, out, aliases);
+            let start = out.length();
+            fact grows = start <= out.len;
+            collect_block(&repeat.body, out, aliases);
+            let repeated = Vec::<Expr>::new();
+            let k = start;
+            while k < out.length() {
+                repeated.push(clone_expr(out.get(k)));
+                k = k + 1;
+            }
+            k = 0;
+            while k < repeated.length() {
+                out.push(clone_expr(repeated.get(k)));
+                k = k + 1;
+            }
+        } else if *kind is Expr {
+            collect_expr(&(&(*kind as Expr)).expr, out, aliases);
+        } else if *kind is Return {
+            let value = &(*kind as Return);
+            if value.is_some() {
+                collect_expr(value.get(), out, aliases);
+            }
+        }
+        i = i + 1;
+    }
+    if block.tail.is_some() {
+        collect_expr(block.tail.get().get(), out, aliases);
+    }
+}
+
+fn collect_exprs(exprs: &Vec<Expr>, out: &mut Vec<Expr>, aliases: &mut Vec<Alias>) {
+    let i = 0;
+    while i < exprs.length() {
+        collect_expr(exprs.get(i), out, aliases);
+        i = i + 1;
+    }
+}
+
+fn match_cast(expr: &Expr, matched: &MatchExpr, aliases: &Vec<Alias>) -> Option<Expr> {
+    let a = 0;
+    while a < matched.arms.length() {
+        let arm = matched.arms.get(a);
+        if arm.binding.is_some() {
+            if !arm.variant.is_some() {
+                return Option::none();
+            }
+            let variant = arm.variant.get();
+            let segments = Vec::<PathSegment>::new();
+            segments.push(PathSegment {name: clone_ident(variant), generics: Vec::<GenericArg>::new()});
+            let target = TypeExpr {span: clone_span(&variant.span), kind: TypeKind::Path(Path {segments: segments, span: clone_span(&variant.span)})};
+            let cast = CastExpr {operand: Box::new(rebase(matched.scrutinee.get(), aliases)), ty: target};
+            return Option::some(Expr {span: clone_span(&expr.span), kind: ExprKind::Cast(cast)});
+        }
+        a = a + 1;
+    }
+    Option::none()
+}
+
+fn collect_expr(expr: &Expr, out: &mut Vec<Expr>, aliases: &mut Vec<Alias>) {
+    let kind = &expr.kind;
+    if *kind is MethodCall {
+        let call = &(*kind as MethodCall);
+        out.push(rebase(expr, aliases));
+        collect_expr(call.receiver.get(), out, aliases);
+        collect_exprs(&call.args, out, aliases);
+    } else if *kind is Call {
+        out.push(rebase(expr, aliases));
+        collect_exprs(&(&(*kind as Call)).args, out, aliases);
+    } else if *kind is Cast {
+        out.push(rebase(expr, aliases));
+        collect_expr((&(*kind as Cast)).operand.get(), out, aliases);
+    } else if *kind is Unary {
+        let unary = &(*kind as Unary);
+        let inner = unary.operand.get();
+        if unary.op is Ref && inner.kind is Cast {
+            collect_expr((&(inner.kind as Cast)).operand.get(), out, aliases);
+        } else {
+            collect_expr(inner, out, aliases);
+        }
+    } else if *kind is Block {
+        collect_block(&(*kind as Block), out, aliases);
+    } else if *kind is Update {
+        collect_block(&(&(*kind as Update)).body, out, aliases);
+    } else if *kind is If {
+        let branch = &(*kind as If);
+        collect_expr(branch.condition.get(), out, aliases);
+        collect_block(&branch.then, out, aliases);
+        if branch.otherwise.is_some() {
+            collect_expr(branch.otherwise.get().get(), out, aliases);
+        }
+    } else if *kind is Match {
+        let matched = &(*kind as Match);
+        let cast = match_cast(expr, matched, aliases);
+        if cast.is_some() {
+            out.push(cast.unwrap());
+        }
+        collect_expr(matched.scrutinee.get(), out, aliases);
+        let a = 0;
+        while a < matched.arms.length() {
+            collect_expr(&matched.arms.get(a).body, out, aliases);
+            a = a + 1;
+        }
+    } else if *kind is Binary {
+        let binary = &(*kind as Binary);
+        collect_expr(binary.left.get(), out, aliases);
+        collect_expr(binary.right.get(), out, aliases);
+    } else if *kind is Index {
+        let index = &(*kind as Index);
+        collect_expr(index.base.get(), out, aliases);
+        collect_expr(index.index.get(), out, aliases);
+    } else if *kind is Field {
+        collect_expr((&(*kind as Field)).base.get(), out, aliases);
+    } else if *kind is StructLit {
+        let fields = &(&(*kind as StructLit)).fields;
+        let f = 0;
+        while f < fields.length() {
+            collect_expr(&fields.get(f).value, out, aliases);
+            f = f + 1;
+        }
+    }
+}
+
+pub fn is_place(expr: &Expr) -> bool {
+    let kind = &expr.kind;
+    if *kind is Path {
+        return (&(*kind as Path)).segments.length() == 1;
+    }
+    if *kind is SelfValue {
+        return true;
+    }
+    if *kind is Field {
+        return is_place((&(*kind as Field)).base.get());
+    }
+    if *kind is Index {
+        return is_place((&(*kind as Index)).base.get());
+    }
+    if *kind is Unary {
+        let unary = &(*kind as Unary);
+        return (unary.op is Deref || unary.op is Ref) && is_place(unary.operand.get());
+    }
+    if *kind is Cast {
+        return is_place((&(*kind as Cast)).operand.get());
+    }
+    false
+}
+
+fn rebase(expr: &Expr, aliases: &Vec<Alias>) -> Expr {
+    let rebased = rebased(expr, aliases);
+    rebased.expr
+}
+
+fn rebase_exprs(exprs: &Vec<Expr>, aliases: &Vec<Alias>) -> Vec<Expr> {
+    let out = Vec::<Expr>::new();
+    let i = 0;
+    while i < exprs.length() {
+        out.push(rebase(exprs.get(i), aliases));
+        i = i + 1;
+    }
+    out
+}
+
+fn alias_named(aliases: &Vec<Alias>, name: &String) -> Option<usize>
+    ensures (result.ok => result.data < aliases.len) || panic
+{
+    let i = aliases.length();
+    fact bounded = i <= aliases.len;
+    while i > 0 {
+        i = i - 1;
+        if aliases.get(i).name.equals(name) {
+            return Option::some(i);
+        }
+    }
+    Option::none()
+}
+
+fn rebased(expr: &Expr, aliases: &Vec<Alias>) -> Rebased {
+    let kind = &expr.kind;
+    if *kind is Path && (&(*kind as Path)).segments.length() == 1 {
+        let found = alias_named(aliases, &(&(*kind as Path)).segments.get(0).name.name);
+        if found.is_some() {
+            let alias = aliases.get(found.unwrap());
+            return Rebased {expr: clone_expr(&alias.target), whole: alias.whole};
+        }
+        return Rebased {expr: clone_expr(expr), whole: false};
+    }
+    if *kind is Field {
+        let field = &(*kind as Field);
+        let inner = rebased(field.base.get(), aliases);
+        if inner.whole {
+            return inner;
+        }
+        return Rebased {expr: Expr {span: clone_span(&expr.span), kind: ExprKind::Field(FieldExpr {base: Box::new(inner.expr), name: clone_ident(&field.name)})}, whole: false};
+    }
+    if *kind is Index {
+        let index = &(*kind as Index);
+        let inner = rebased(index.base.get(), aliases);
+        if inner.whole {
+            return inner;
+        }
+        return Rebased {expr: Expr {span: clone_span(&expr.span), kind: ExprKind::Index(IndexExpr {base: Box::new(inner.expr), index: Box::new(rebase(index.index.get(), aliases))})}, whole: false};
+    }
+    if *kind is Unary {
+        let unary = &(*kind as Unary);
+        let inner = rebased(unary.operand.get(), aliases);
+        if inner.whole {
+            return inner;
+        }
+        return Rebased {expr: Expr {span: clone_span(&expr.span), kind: ExprKind::Unary(UnaryExpr {op: clone_unary_op(&unary.op), operand: Box::new(inner.expr)})}, whole: false};
+    }
+    if *kind is Cast {
+        let cast = &(*kind as Cast);
+        let inner = rebased(cast.operand.get(), aliases);
+        if inner.whole {
+            return inner;
+        }
+        return Rebased {expr: Expr {span: clone_span(&expr.span), kind: ExprKind::Cast(CastExpr {operand: Box::new(inner.expr), ty: clone_type_expr(&cast.ty)})}, whole: false};
+    }
+    if *kind is MethodCall {
+        let call = &(*kind as MethodCall);
+        let inner = rebased(call.receiver.get(), aliases);
+        if inner.whole {
+            return inner;
+        }
+        let rebuilt = MethodCallExpr {receiver: Box::new(inner.expr), name: clone_ident(&call.name), generics: clone_generic_arg_syntax(&call.generics), args: rebase_exprs(&call.args, aliases)};
+        return Rebased {expr: Expr {span: clone_span(&expr.span), kind: ExprKind::MethodCall(rebuilt)}, whole: false};
+    }
+    if *kind is Call {
+        let call = &(*kind as Call);
+        let rebuilt = CallExpr {callee: clone_boxed_expr(&call.callee), args: rebase_exprs(&call.args, aliases)};
+        return Rebased {expr: Expr {span: clone_span(&expr.span), kind: ExprKind::Call(rebuilt)}, whole: false};
+    }
+    Rebased {expr: clone_expr(expr), whole: false}
+}
+
+fn substitution_named(substitutions: &Vec<Substitution>, name: &String) -> Option<usize>
+    ensures (result.ok => result.data < substitutions.len) || panic
+{
+    let i = 0;
+    while i < substitutions.length() {
+        if substitutions.get(i).name.equals(name) {
+            return Option::some(i);
+        }
+        i = i + 1;
+    }
+    Option::none()
+}
+
+fn instantiate_all(exprs: &Vec<Expr>, substitutions: &Vec<Substitution>, receiver: &Option<Expr>) -> Vec<Expr> {
+    let out = Vec::<Expr>::new();
+    let i = 0;
+    while i < exprs.length() {
+        out.push(instantiate(exprs.get(i), substitutions, receiver));
+        i = i + 1;
+    }
+    out
+}
+
+fn instantiate_boxed(expr: &Box<Expr>, substitutions: &Vec<Substitution>, receiver: &Option<Expr>) -> Box<Expr> {
+    Box::new(instantiate(expr.get(), substitutions, receiver))
+}
+
+pub fn instantiate(expr: &Expr, substitutions: &Vec<Substitution>, receiver: &Option<Expr>) -> Expr {
+    let kind = &expr.kind;
+    let span = clone_span(&expr.span);
+    if *kind is Path && (&(*kind as Path)).segments.length() == 1 {
+        let found = substitution_named(substitutions, &(&(*kind as Path)).segments.get(0).name.name);
+        if found.is_some() {
+            return clone_expr(&substitutions.get(found.unwrap()).replacement);
+        }
+        return clone_expr(expr);
+    }
+    if *kind is SelfValue {
+        if receiver.is_some() {
+            return clone_expr(receiver.get());
+        }
+        return clone_expr(expr);
+    }
+    if *kind is Field {
+        let field = &(*kind as Field);
+        return Expr {span: span, kind: ExprKind::Field(FieldExpr {base: instantiate_boxed(&field.base, substitutions, receiver), name: clone_ident(&field.name)})};
+    }
+    if *kind is Index {
+        let index = &(*kind as Index);
+        return Expr {span: span, kind: ExprKind::Index(IndexExpr {base: instantiate_boxed(&index.base, substitutions, receiver), index: instantiate_boxed(&index.index, substitutions, receiver)})};
+    }
+    if *kind is Slice {
+        let slice = &(*kind as Slice);
+        let high = if slice.high.is_some() { Option::some(instantiate_boxed(slice.high.get(), substitutions, receiver)) } else { Option::<Box<Expr>>::none() };
+        return Expr {span: span, kind: ExprKind::Slice(SliceExpr {base: instantiate_boxed(&slice.base, substitutions, receiver), low: instantiate_boxed(&slice.low, substitutions, receiver), high: high})};
+    }
+    if *kind is Unary {
+        let unary = &(*kind as Unary);
+        return Expr {span: span, kind: ExprKind::Unary(UnaryExpr {op: clone_unary_op(&unary.op), operand: instantiate_boxed(&unary.operand, substitutions, receiver)})};
+    }
+    if *kind is Binary {
+        let binary = &(*kind as Binary);
+        return Expr {span: span, kind: ExprKind::Binary(BinaryExpr {op: clone_binary_op(&binary.op), left: instantiate_boxed(&binary.left, substitutions, receiver), right: instantiate_boxed(&binary.right, substitutions, receiver)})};
+    }
+    if *kind is Cast {
+        let cast = &(*kind as Cast);
+        return Expr {span: span, kind: ExprKind::Cast(CastExpr {operand: instantiate_boxed(&cast.operand, substitutions, receiver), ty: clone_type_expr(&cast.ty)})};
+    }
+    if *kind is Old {
+        return Expr {span: span, kind: ExprKind::Old(instantiate_boxed(&(*kind as Old), substitutions, receiver))};
+    }
+    if *kind is Plane {
+        return Expr {span: span, kind: ExprKind::Plane(instantiate_boxed(&(*kind as Plane), substitutions, receiver))};
+    }
+    if *kind is Call {
+        let call = &(*kind as Call);
+        return Expr {span: span, kind: ExprKind::Call(CallExpr {callee: clone_boxed_expr(&call.callee), args: instantiate_all(&call.args, substitutions, receiver)})};
+    }
+    if *kind is MethodCall {
+        let call = &(*kind as MethodCall);
+        let rebuilt = MethodCallExpr {receiver: instantiate_boxed(&call.receiver, substitutions, receiver), name: clone_ident(&call.name), generics: clone_generic_arg_syntax(&call.generics), args: instantiate_all(&call.args, substitutions, receiver)};
+        return Expr {span: span, kind: ExprKind::MethodCall(rebuilt)};
+    }
+    clone_expr(expr)
+}
