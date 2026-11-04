@@ -444,6 +444,7 @@ impl Ctx<'_> {
             _ => return Err(Diagnostic::new(span, format!("no field `{name}` on this value"))),
         };
         let plane = self.auto_deref(plane, span)?;
+        self.known_shape(plane, span)?;
         self.expand(plane)?;
         self.record_read(plane);
         match self.view().field(plane, name) {
@@ -479,9 +480,6 @@ impl Ctx<'_> {
                     if self.result.is_some() && state.plane(plane).parent.is_none() && old.planes.contains_key(&plane) {
                         state = old;
                     }
-                }
-                if matches!(state.plane(plane).content, Content::Moved) {
-                    return Err(Diagnostic::new(span, format!("`{}` has been moved out of", state.plane(plane).name)));
                 }
                 Ok((state.value(plane), state.plane(plane).ty.clone()))
             }
@@ -1089,9 +1087,20 @@ impl Ctx<'_> {
         Ok((result, result_type))
     }
 
+    pub fn known_shape(&mut self, plane: PlaneId, span: Span) -> Result<()> {
+        let Type::Shape(inner) = self.view().plane(plane).ty.clone() else { return Ok(()) };
+        if self.in_proposition {
+            return Ok(());
+        }
+        let goal = Prop::eq(self.state.type_term(plane), self.state.tag(&inner));
+        let name = self.view().plane(plane).name.clone();
+        self.prove(&goal, span, &format!("`{name}` holds a `{}` here", self.program().type_name(&inner)))
+    }
+
     pub fn cast(&mut self, operand: Operand, target: Type, span: Span) -> Result<Operand> {
         if let Operand::Place(plane) = &operand {
             let plane = *plane;
+            self.known_shape(plane, span)?;
             let source = self.view().plane(plane).ty.clone();
             if let (Type::Shared(..), Type::Unique(inner, allocator)) = (&target, &source) {
                 let allocation = self.state.target(plane).expect("unique target");

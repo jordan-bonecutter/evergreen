@@ -319,7 +319,6 @@ fn prop_symbols(p: &Prop) -> Vec<Symbol> {
         symbols(terms.get(i), &mut out);
         i = i + 1;
     }
-    drop(terms);
     out
 }
 
@@ -333,7 +332,6 @@ fn relevance_map(hyps: &Vec<Prop>, goal: &Prop) -> HashMap<Symbol, usize> {
         }
         g = g + 1;
     }
-    drop(goal_symbols);
     let literal_symbols = Vec::<Vec<Symbol>>::new();
     let h = 0;
     while h < hyps.length() {
@@ -352,7 +350,6 @@ fn relevance_map(hyps: &Vec<Prop>, goal: &Prop) -> HashMap<Symbol, usize> {
                 if found.is_some() && *(found.unwrap()) == hop {
                     near = true;
                 } else {
-                    drop(found);
                 }
                 i = i + 1;
             }
@@ -369,7 +366,6 @@ fn relevance_map(hyps: &Vec<Prop>, goal: &Prop) -> HashMap<Symbol, usize> {
         }
         hop = hop + 1;
     }
-    drop(literal_symbols);
     distance
 }
 
@@ -439,21 +435,16 @@ fn disjuncts(p: Prop, out: &mut Vec<Prop>) {
             reversed.push(next.unwrap());
             next = inner.pop();
         }
-        drop(next);
-        drop(inner);
         let item = reversed.pop();
         while item.is_some() {
             disjuncts(item.unwrap(), out);
             item = reversed.pop();
         }
-        drop(item);
-        drop(reversed);
         return;
     }
     if p is Not {
         let boxed = p as Not;
         let inner = clone_prop(boxed.get());
-        drop(boxed);
         if inner is And {
             let parts = inner as And;
             let next = parts.pop();
@@ -462,15 +453,11 @@ fn disjuncts(p: Prop, out: &mut Vec<Prop>) {
                 reversed.push(next.unwrap());
                 next = parts.pop();
             }
-            drop(next);
-            drop(parts);
             let item = reversed.pop();
             while item.is_some() {
                 disjuncts(not_prop(item.unwrap()), out);
                 item = reversed.pop();
             }
-            drop(item);
-            drop(reversed);
             return;
         }
         out.push(not_prop(inner));
@@ -482,7 +469,6 @@ fn disjuncts(p: Prop, out: &mut Vec<Prop>) {
 impl Branch {
     mut method& literal(lit: Lit) {
         if self.seen.contains(&lit) {
-            drop(lit);
             return;
         }
         self.seen.insert(clone_lit(&lit), true);
@@ -497,15 +483,11 @@ impl Branch {
             reversed.push(next.unwrap());
             next = alternatives.pop();
         }
-        drop(next);
-        drop(alternatives);
         let item = reversed.pop();
         while item.is_some() {
             disjuncts(item.unwrap(), &mut flat);
             item = reversed.pop();
         }
-        drop(item);
-        drop(reversed);
         let literals = Vec::<Lit>::new();
         let i = 0;
         while i < flat.length() {
@@ -513,7 +495,6 @@ impl Branch {
             if lit.is_some() {
                 literals.push(lit.unwrap());
             } else {
-                drop(lit);
             }
             i = i + 1;
         }
@@ -521,22 +502,16 @@ impl Branch {
         while k < literals.length() {
             let negated = negate_lit(literals.get(k));
             if contains_lit(&literals, &negated) {
-                drop(negated);
-                drop(literals);
-                drop(flat);
                 return;
             }
-            drop(negated);
             k = k + 1;
         }
-        drop(literals);
         self.splits.push(Split {alternatives: flat, order: self.order});
     }
 
     mut method& add(p: Prop, positive: bool, prover: &mut Prover) {
         if p is True || p is False {
             let holds = p is True;
-            drop(p);
             if holds != positive {
                 self.closed = true;
             }
@@ -575,7 +550,6 @@ impl Branch {
         if p is Not {
             let boxed = p as Not;
             let inner = clone_prop(boxed.get());
-            drop(boxed);
             self.add(inner, !positive, prover);
             return;
         }
@@ -587,8 +561,6 @@ impl Branch {
                     self.add(item.unwrap(), true, prover);
                     item = parts.pop();
                 }
-                drop(item);
-                drop(parts);
                 return;
             }
             let negated = Vec::<Prop>::new();
@@ -597,7 +569,6 @@ impl Branch {
                 negated.push(not_prop(clone_prop(parts.get(i))));
                 i = i + 1;
             }
-            drop(parts);
             self.split(negated);
             return;
         }
@@ -612,8 +583,6 @@ impl Branch {
                 self.add(item.unwrap(), false, prover);
                 item = parts.pop();
             }
-            drop(item);
-            drop(parts);
             return;
         }
         if p is Implies {
@@ -621,8 +590,6 @@ impl Branch {
             let {left, right} = pair;
             let a = clone_prop(left.get());
             let b = clone_prop(right.get());
-            drop(left);
-            drop(right);
             if positive {
                 let alternatives = Vec::<Prop>::new();
                 alternatives.push(not_prop(a));
@@ -639,8 +606,6 @@ impl Branch {
             let {left, right} = pair;
             let a = clone_prop(left.get());
             let b = clone_prop(right.get());
-            drop(left);
-            drop(right);
             let alternatives = Vec::<Prop>::new();
             if positive {
                 alternatives.push(and2(clone_prop(&a), clone_prop(&b)));
@@ -656,7 +621,6 @@ impl Branch {
             let definition = p as Definition;
             let {atom, body} = definition;
             let inner = clone_prop(body.get());
-            drop(body);
             if positive {
                 self.unfoldings.push(Unfolding {atom: clone_term(&atom), expected: true, body: clone_prop(&inner)});
                 self.unfoldings.push(Unfolding {atom: atom, expected: false, body: not_prop(inner)});
@@ -668,7 +632,6 @@ impl Branch {
         let quantified = p as Forall;
         let {binder, body} = quantified;
         let inner = clone_prop(body.get());
-        drop(body);
         if positive {
             self.quantified.push(Quantified {binder: binder, body: inner});
             return;
@@ -677,8 +640,6 @@ impl Branch {
         let witness = Term::Var(prover.next_var);
         self.witnesses.push(clone_term(&witness));
         let instance = substitute_prop(&inner, binder, &witness);
-        drop(witness);
-        drop(inner);
         self.add(instance, false, prover);
     }
 
@@ -726,11 +687,8 @@ fn refuted(branch: &mut Branch, theory: &mut Theory, p: &Prop) -> bool {
         let l = lit.unwrap();
         let negated = negate_lit(&l);
         let answer = branch.seen.contains(&negated) || refutes_lit(branch, theory, &l);
-        drop(negated);
-        drop(l);
         return answer;
     }
-    drop(lit);
     if *p is And {
         let parts = &(*p as And);
         let i = 0;
@@ -765,11 +723,8 @@ fn entailed(branch: &mut Branch, theory: &mut Theory, p: &Prop) -> bool {
         let l = lit.unwrap();
         let negated = negate_lit(&l);
         let answer = branch.seen.contains(&l) || refutes_lit(branch, theory, &negated);
-        drop(negated);
-        drop(l);
         return answer;
     }
-    drop(lit);
     if *p is And {
         let parts = &(*p as And);
         let i = 0;
@@ -828,15 +783,12 @@ fn refutes_lit(branch: &mut Branch, theory: &mut Theory, lit: &Lit) -> bool {
             if symbols_overlap(&own, &other) {
                 touched = true;
             }
-            drop(other);
             i = i + 1;
         }
-        drop(own);
         if !touched {
             return false;
         }
     } else {
-        drop(known);
     }
     let result = theory.refutes(lit);
     branch.answers.insert(clone_lit(lit), Answer {refuted: result, at: branch.literals.length()});
@@ -852,7 +804,6 @@ fn triggers(v: usize, body: &Prop) -> Vec<Trigger> {
         collect_triggers(terms.get(i), v, &mut out);
         i = i + 1;
     }
-    drop(terms);
     out
 }
 
@@ -877,7 +828,6 @@ fn collect_triggers(term: &Term, v: usize, out: &mut Vec<Trigger>) {
         if !has_trigger(out, &array, app.args.get(1)) {
             out.push(Trigger {array: array, shape_term: clone_term(app.args.get(1))});
         } else {
-            drop(array);
         }
     }
     let i = 0;
@@ -933,11 +883,9 @@ impl Prover {
     mut method& refute(branch: Branch) -> Outcome {
         while true {
             if branch.closed {
-                drop(branch);
                 return Outcome::Proved;
             }
             if self.budget == 0 {
-                drop(branch);
                 return Outcome::Exhausted;
             }
             self.budget = self.budget - 1;
@@ -949,11 +897,7 @@ impl Prover {
                 w = w + 1;
             }
             let theory = Theory::new(&branch.literals, &pending, &priority);
-            drop(pending);
-            drop(priority);
             if theory.contradiction() {
-                drop(theory);
-                drop(branch);
                 return Outcome::Proved;
             }
             let propagated = false;
@@ -961,14 +905,10 @@ impl Prover {
             while more {
                 let units = self.units(&mut branch, &mut theory);
                 if !units.is_some() {
-                    drop(units);
-                    drop(theory);
-                    drop(branch);
                     return Outcome::Proved;
                 }
                 let found = units.unwrap();
                 if found.length() == 0 {
-                    drop(found);
                     more = false;
                 } else {
                     let item = found.pop();
@@ -976,13 +916,10 @@ impl Prover {
                         branch.add(item.unwrap(), true, &mut self);
                         item = found.pop();
                     }
-                    drop(item);
-                    drop(found);
                     propagated = true;
                 }
             }
             if propagated {
-                drop(theory);
                 continue;
             }
             let witnesses = clone_terms(&branch.witnesses);
@@ -992,9 +929,7 @@ impl Prover {
                 f = f + 1;
             }
             let instantiated = self.instantiate_at(&mut branch, &theory, &witnesses);
-            drop(witnesses);
             if instantiated {
-                drop(theory);
                 continue;
             }
             let unfolding = theory.next_unfolding(&mut branch, true, &self.goal_atoms);
@@ -1007,42 +942,29 @@ impl Prover {
                     indices(terms.get(t), &mut branch.focus);
                     t = t + 1;
                 }
-                drop(terms);
                 branch.order = if expected { 0 } else { 2 };
                 branch.add(body, true, &mut self);
                 branch.order = 1;
-                drop(theory);
                 continue;
             }
-            drop(unfolding);
             let chosen = self.next_split(&mut branch, &mut theory);
             if chosen.is_some() {
-                drop(theory);
                 return self.split(&branch, chosen.unwrap());
             }
-            drop(chosen);
             let array = theory.array_split(&mut branch);
             if array.is_some() {
-                drop(theory);
                 return self.split(&branch, array.unwrap());
             }
-            drop(array);
             if self.saturate(&mut branch, &theory) {
-                drop(theory);
                 continue;
             }
             let disequality = theory.disequality_split(&mut branch);
             if disequality.is_some() {
-                drop(theory);
                 return self.split(&branch, disequality.unwrap());
             }
-            drop(disequality);
-            drop(theory);
             let open = branch.open_props();
-            drop(branch);
             return Outcome::Open(open);
         }
-        drop(branch);
         Outcome::Exhausted
     }
 
@@ -1053,20 +975,17 @@ impl Prover {
         }
         let none = Vec::<Term>::new();
         let unfolding = theory.next_unfolding(branch, false, &none);
-        drop(none);
         if unfolding.is_some() {
             let {expected, body} = unfolding.unwrap();
             branch.add(body, true, &mut self);
             return true;
         }
-        drop(unfolding);
         let forced = theory.forced_equality();
         if forced.is_some() {
             let {left, right} = forced.unwrap();
             branch.add(eq_prop(left, right), true, &mut self);
             return true;
         }
-        drop(forced);
         false
     }
 
@@ -1084,9 +1003,7 @@ impl Prover {
                 i = i + 1;
             }
             if any_entailed {
-                drop(alternatives);
                 let removed = swap_remove_split(&mut branch.splits, k);
-                drop(removed);
                 continue;
             }
             let remaining = Vec::<Prop>::new();
@@ -1097,21 +1014,15 @@ impl Prover {
                 }
                 j = j + 1;
             }
-            drop(alternatives);
             if remaining.length() >= 2 {
-                drop(remaining);
                 k = k + 1;
                 continue;
             }
             let removed = swap_remove_split(&mut branch.splits, k);
-            drop(removed);
             if remaining.length() == 0 {
-                drop(remaining);
-                drop(units);
                 return Option::none();
             }
             let single = remaining.pop();
-            drop(remaining);
             units.push(single.unwrap());
         }
         Option::some(units)
@@ -1125,13 +1036,12 @@ impl Prover {
             let k = 0;
             while k < syms.length() {
                 let found = self.relevance.get(syms.get(k));
-                let distance = if found.is_some() { *(found.unwrap()) } else { drop(found); FAR };
+                let distance = if found.is_some() { *(found.unwrap()) } else { FAR };
                 if distance < best {
                     best = distance;
                 }
                 k = k + 1;
             }
-            drop(syms);
             i = i + 1;
         }
         if best > FAR { 0 } else { best }
@@ -1154,7 +1064,6 @@ impl Prover {
                     bump(&mut counts, negated);
                     bump(&mut counts, l);
                 } else {
-                    drop(lit);
                 }
                 a = a + 1;
             }
@@ -1182,10 +1091,8 @@ impl Prover {
                             frequency = f;
                         }
                     } else {
-                        drop(found);
                     }
                 }
-                drop(lit);
                 a = a + 1;
             }
             let better = first || order < best_order || (order == best_order && (score < best_score || (score == best_score && frequency > best_frequency)));
@@ -1198,10 +1105,8 @@ impl Prover {
             }
             k = k + 1;
         }
-        drop(counts);
         let chosen = swap_remove_split(&mut branch.splits, best);
         if !chosen.is_some() {
-            drop(chosen);
             return Option::none();
         }
         let {alternatives, order} = chosen.unwrap();
@@ -1213,7 +1118,6 @@ impl Prover {
             }
             i = i + 1;
         }
-        drop(alternatives);
         Option::some(kept)
     }
 
@@ -1225,8 +1129,6 @@ impl Prover {
             reversed.push(next.unwrap());
             next = alternatives.pop();
         }
-        drop(next);
-        drop(alternatives);
         let item = reversed.pop();
         while item.is_some() {
             let alternative = item.unwrap();
@@ -1239,24 +1141,15 @@ impl Prover {
             child.add(clone_prop(&alternative), true, &mut self);
             let outcome = self.refute(child);
             if !(outcome is Proved) {
-                drop(alternative);
-                drop(excluded);
-                drop(reversed);
                 return outcome;
             }
-            drop(outcome);
             let lit = literal_of(&alternative);
             if lit.is_some() {
                 excluded.push(alternative);
             } else {
-                drop(alternative);
             }
-            drop(lit);
             item = reversed.pop();
         }
-        drop(item);
-        drop(excluded);
-        drop(reversed);
         Outcome::Proved
     }
 
@@ -1268,12 +1161,9 @@ impl Prover {
             let body = clone_prop(&branch.quantified.get(k).body);
             let trigger_list = triggers(binder, &body);
             let candidates = theory.index_candidates(&trigger_list, binder);
-            drop(trigger_list);
             if self.instantiate_one(branch, k, binder, &body, &candidates) {
                 added = true;
             }
-            drop(candidates);
-            drop(body);
             k = k + 1;
         }
         added
@@ -1296,24 +1186,19 @@ impl Prover {
                     let index = wanted.get(i);
                     if contains_term(&present, index) {
                         let solved = solve(&trigger.shape_term, binder, index);
-                        let candidate = if solved.is_some() { solved.unwrap() } else { drop(solved); clone_term(index) };
+                        let candidate = if solved.is_some() { solved.unwrap() } else { clone_term(index) };
                         if !contains_term(&candidates, &candidate) {
                             candidates.push(candidate);
                         } else {
-                            drop(candidate);
                         }
                     }
                     i = i + 1;
                 }
-                drop(present);
                 t = t + 1;
             }
-            drop(trigger_list);
             if self.instantiate_one(branch, k, binder, &body, &candidates) {
                 added = true;
             }
-            drop(candidates);
-            drop(body);
             k = k + 1;
         }
         added
@@ -1337,7 +1222,7 @@ impl Prover {
 
 fn bump(counts: &mut HashMap<Lit, usize>, lit: Lit) {
     let found = counts.get(&lit);
-    let current = if found.is_some() { *(found.unwrap()) } else { drop(found); 0 };
+    let current = if found.is_some() { *(found.unwrap()) } else { 0 };
     counts.insert(lit, current + 1);
 }
 
@@ -1355,9 +1240,7 @@ fn swap_remove_split(splits: &mut Vec<Split>, index: usize) -> Option<Split> {
     let slot = splits.get_mut(index);
     let previous = Split {alternatives: Vec::<Prop>::new(), order: 0};
     swap_types(*slot, previous);
-    drop(previous);
     swap_types(*slot, taken);
-    drop(taken);
     Option::some(removed)
 }
 
@@ -1383,7 +1266,6 @@ impl Theory {
             let pair = lit_pair(lit);
             let x = cc.intern(&pair.left);
             let y = cc.intern(&pair.right);
-            drop(pair);
             if *lit is Eq {
                 cc.merge(x, y);
             } else if *lit is Ne {
@@ -1415,7 +1297,6 @@ impl Theory {
             }
             o = o + 1;
         }
-        drop(order);
         theory.ordered = ordered;
         theory.tighten_disequalities();
         theory
@@ -1448,11 +1329,7 @@ impl Theory {
                         self.system.assert_lt(y.get(), x.get());
                         changed = true;
                     }
-                    drop(xp);
-                    drop(yp);
                 }
-                drop(x);
-                drop(y);
                 i = i + 1;
             }
             if !changed {
@@ -1470,7 +1347,6 @@ impl Theory {
             linear.push(self.linearize(id));
             id = id + 1;
         }
-        drop(self.linear);
         self.linear = linear;
         let system = System::new();
         let o = 0;
@@ -1485,8 +1361,6 @@ impl Theory {
                     system.assert_le(x.get(), y.get());
                 }
             }
-            drop(x);
-            drop(y);
             o = o + 1;
         }
         let k = 0;
@@ -1498,8 +1372,6 @@ impl Theory {
                 if x.is_some() && y.is_some() {
                     system.assert_eq(x.get(), y.get());
                 }
-                drop(x);
-                drop(y);
             }
             k = k + 1;
         }
@@ -1508,39 +1380,29 @@ impl Theory {
             self.division_axioms(d, &mut system);
             d = d + 1;
         }
-        drop(self.system);
         self.system = system;
     }
 
     method& division_axioms(id: usize, system: &mut System) {
         let func = self.cc.func(id);
         if !func.is_some() {
-            drop(func);
             return;
         }
         let f = func.unwrap();
         if !(f is Div || f is Rem) {
-            drop(f);
             return;
         }
         let args = self.cc.args(id);
         if args.length() != 2 {
-            drop(args);
-            drop(f);
             return;
         }
         let x = self.linear_of(*args.get(0));
         let result = self.linear_of(id);
         if !x.is_some() || !result.is_some() {
-            drop(x);
-            drop(result);
-            drop(args);
-            drop(f);
             return;
         }
         let constant = self.cc.constant_of(*args.get(1));
         if !constant.is_some() || !constant.get().is_positive() {
-            drop(constant);
             let divisor = self.linear_of(*args.get(1));
             if divisor.is_some() && f is Rem {
                 let one = constant_linear(BigInt::from_usize(1));
@@ -1548,15 +1410,8 @@ impl Theory {
                     let zero = constant_linear(BigInt::zero());
                     system.assert_le(&zero, result.get());
                     system.assert_lt(result.get(), divisor.get());
-                    drop(zero);
                 }
-                drop(one);
             }
-            drop(divisor);
-            drop(x);
-            drop(result);
-            drop(args);
-            drop(f);
             return;
         }
         let c = constant.unwrap();
@@ -1565,26 +1420,15 @@ impl Theory {
             system.assert_le(&scaled, x.get());
             let one = BigInt::from_usize(1);
             let less = c.sub(&one);
-            drop(one);
             let shifted = add_linear(&scaled, &constant_linear(less));
             system.assert_le(x.get(), &shifted);
-            drop(shifted);
-            drop(scaled);
         } else {
             let zero = constant_linear(BigInt::zero());
             system.assert_le(&zero, result.get());
-            drop(zero);
             let one = BigInt::from_usize(1);
             let less = constant_linear(c.sub(&one));
-            drop(one);
             system.assert_le(result.get(), &less);
-            drop(less);
         }
-        drop(c);
-        drop(x);
-        drop(result);
-        drop(args);
-        drop(f);
     }
 
     method& linearize(id: usize) -> Option<Linear> {
@@ -1592,23 +1436,17 @@ impl Theory {
         let term = self.cc.term(id);
         if term is Int {
             let value = (&(term as Int)).clone();
-            drop(term);
             return Option::some(constant_linear(value));
         }
         if term is True || term is False {
-            drop(term);
             return Option::none();
         }
         if term is Var {
-            drop(term);
             return Option::some(atom_linear(rep));
         }
-        drop(term);
         let func = self.cc.func(id);
         let args = self.cc.args(id);
         if !func.is_some() {
-            drop(func);
-            drop(args);
             return Option::some(atom_linear(rep));
         }
         let f = func.unwrap();
@@ -1617,23 +1455,17 @@ impl Theory {
             let a = self.linearize(*args.get(0));
             let b = self.linearize(*args.get(1));
             if a.is_some() && b.is_some() {
-                drop(result);
                 result = Option::some(if f is Add { add_linear(a.get(), b.get()) } else { sub_linear(a.get(), b.get()) });
             }
-            drop(a);
-            drop(b);
         } else if f is Neg && args.length() == 1 {
             let a = self.linearize(*args.get(0));
             if a.is_some() {
-                drop(result);
                 result = Option::some(negate_linear(a.get()));
             }
-            drop(a);
         } else if f is Mul && args.length() == 2 {
             let a = self.linearize(*args.get(0));
             let b = self.linearize(*args.get(1));
             if a.is_some() && b.is_some() {
-                drop(result);
                 if a.get().coefficients.length() == 0 {
                     result = Option::some(scale_linear(b.get(), &a.get().constant));
                 } else if b.get().coefficients.length() == 0 {
@@ -1642,35 +1474,25 @@ impl Theory {
                     result = Option::some(atom_linear(rep));
                 }
             }
-            drop(a);
-            drop(b);
         } else if (f is Div || f is Rem) && args.length() == 2 {
             let a = self.linearize(*args.get(0));
             let b = self.linearize(*args.get(1));
             if a.is_some() && b.is_some() {
-                drop(result);
                 if a.get().coefficients.length() == 0 && b.get().coefficients.length() == 0 && !b.get().constant.is_zero() {
                     let floored = a.get().constant.div_floor(&b.get().constant);
                     if f is Div {
                         result = Option::some(constant_linear(floored));
                     } else {
                         let product = floored.mul(&b.get().constant);
-                        drop(floored);
                         result = Option::some(constant_linear(a.get().constant.sub(&product)));
-                        drop(product);
                     }
                 } else {
                     result = Option::some(atom_linear(rep));
                 }
             }
-            drop(a);
-            drop(b);
         } else {
-            drop(result);
             result = Option::some(atom_linear(rep));
         }
-        drop(f);
-        drop(args);
         result
     }
 
@@ -1695,7 +1517,6 @@ impl Theory {
                     if x.is_some() && y.is_some() {
                         let raw = sub_linear(x.get(), y.get());
                         let difference = solved.canonical(&raw);
-                        drop(raw);
                         if difference.coefficients.length() == 0 {
                             if difference.constant.is_zero() {
                                 self.cc.merge(a, b);
@@ -1716,15 +1537,10 @@ impl Theory {
                                 merged = true;
                             }
                         }
-                        drop(difference);
                     }
-                    drop(x);
-                    drop(y);
                 }
                 i = i + 1;
             }
-            drop(pairs);
-            drop(solved);
             if !merged {
                 return;
             }
@@ -1758,7 +1574,6 @@ impl Theory {
                 if x.is_some() && y.is_some() {
                     let raw = sub_linear(x.get(), y.get());
                     let difference = solved.canonical(&raw);
-                    drop(raw);
                     let usable = difference.coefficients.length() > 0;
                     let c = 0;
                     while c < difference.coefficients.length() {
@@ -1767,22 +1582,13 @@ impl Theory {
                         }
                         c = c + 1;
                     }
-                    drop(difference);
                     if usable && self.system.implies_eq(x.get(), y.get()) {
-                        drop(x);
-                        drop(y);
-                        drop(pairs);
-                        drop(solved);
                         return Option::some(TermPair {left: self.cc.term(a), right: self.cc.term(b)});
                     }
                 }
-                drop(x);
-                drop(y);
             }
             i = i + 1;
         }
-        drop(pairs);
-        drop(solved);
         Option::none()
     }
 
@@ -1825,11 +1631,9 @@ impl Theory {
                         groups.push(group);
                     }
                 }
-                drop(args);
             }
             id = id + 1;
         }
-        drop(bases);
         let g = 0;
         while g < groups.length() {
             let group = groups.get(g);
@@ -1844,7 +1648,6 @@ impl Theory {
             }
             g = g + 1;
         }
-        drop(groups);
         let names = Vec::<String>::new();
         let named_groups = Vec::<Vec<usize>>::new();
         let n = 0;
@@ -1868,13 +1671,10 @@ impl Theory {
                     group.push(n);
                     named_groups.push(group);
                 } else {
-                    drop(name);
                 }
             }
-            drop(func);
             n = n + 1;
         }
-        drop(names);
         let g2 = 0;
         while g2 < named_groups.length() {
             let group = named_groups.get(g2);
@@ -1901,15 +1701,12 @@ impl Theory {
                             pairs.push(IndexPair {left: p, right: q, named: true});
                         }
                     }
-                    drop(x);
-                    drop(y);
                     b = b + 1;
                 }
                 k = k + 1;
             }
             g2 = g2 + 1;
         }
-        drop(named_groups);
         pairs
     }
 
@@ -1918,7 +1715,6 @@ impl Theory {
         if known.is_some() {
             return *(known.unwrap());
         }
-        drop(known);
         let result = self.refutes_fresh(lit);
         self.refutations.insert(clone_lit(lit), result);
         result
@@ -1941,10 +1737,7 @@ impl Theory {
         let pair = lit_pair(lit);
         let a_found = self.cc.lookup(&pair.left);
         let b_found = self.cc.lookup(&pair.right);
-        drop(pair);
         if !a_found.is_some() || !b_found.is_some() {
-            drop(a_found);
-            drop(b_found);
             return false;
         }
         let a = a_found.unwrap();
@@ -1959,8 +1752,6 @@ impl Theory {
                 let xp = plus_linear(x.get(), 1);
                 let yp = plus_linear(y.get(), 1);
                 answer = self.system.implies_le(&xp, y.get()) || self.system.implies_le(&yp, x.get());
-                drop(xp);
-                drop(yp);
             }
         } else if *lit is Ne {
             answer = self.cc.same(a, b) || (both && self.system.implies_eq(x.get(), y.get()));
@@ -1968,15 +1759,12 @@ impl Theory {
             if both {
                 let yp = plus_linear(y.get(), 1);
                 answer = self.system.implies_le(&yp, x.get());
-                drop(yp);
             }
         } else {
             if both {
                 answer = self.system.implies_le(y.get(), x.get());
             }
         }
-        drop(x);
-        drop(y);
         answer
     }
 
@@ -2010,16 +1798,11 @@ impl Theory {
         let x = self.linear_of(a);
         let y = self.linear_of(b);
         if !x.is_some() || !y.is_some() {
-            drop(x);
-            drop(y);
             return false;
         }
         let difference = sub_linear(x.get(), y.get());
         let trivial = is_zero_linear(&difference);
-        drop(difference);
         let answer = trivial || (self.arithmetic(a) && self.arithmetic(b) && self.system.implies_eq(x.get(), y.get()));
-        drop(x);
-        drop(y);
         answer
     }
 
@@ -2060,21 +1843,13 @@ impl Theory {
                                     let alternatives = Vec::<Prop>::new();
                                     alternatives.push(hit);
                                     alternatives.push(miss);
-                                    drop(store_args);
-                                    drop(members);
-                                    drop(sel_args);
                                     return Option::some(alternatives);
                                 }
-                                drop(sel_term);
-                                drop(store_term);
                             }
-                            drop(store_args);
                         }
                         m = m + 1;
                     }
-                    drop(members);
                 }
-                drop(sel_args);
             }
             sel = sel + 1;
         }
@@ -2084,12 +1859,10 @@ impl Theory {
     method& holds(atom: &Term, expected: bool) -> bool {
         let found = self.cc.lookup(atom);
         if !found.is_some() {
-            drop(found);
             return false;
         }
         let value = self.cc.lookup(&(if expected { Term::True } else { Term::False }));
         if !value.is_some() {
-            drop(value);
             return false;
         }
         self.cc.same(found.unwrap(), value.unwrap())
@@ -2136,7 +1909,6 @@ impl Theory {
                 alternatives.push(lt_prop(right, left));
                 return Option::some(alternatives);
             }
-            drop(lit);
             i = i + 1;
         }
         Option::none()
@@ -2148,13 +1920,11 @@ impl Theory {
         let m = 0;
         while m < members.length() {
             if self.cc.is_named(*members.get(m), "type") {
-                drop(members);
                 return false;
             }
             m = m + 1;
         }
         if rep < self.ordered.length() && *self.ordered.get(rep) {
-            drop(members);
             return true;
         }
         let k = 0;
@@ -2162,17 +1932,13 @@ impl Theory {
             let member = *members.get(k);
             let term = self.cc.term(member);
             let is_int = term is Int;
-            drop(term);
             let func = self.cc.func(member);
             let arithmetic = func.is_some() && is_arithmetic_func(func.get());
-            drop(func);
             if is_int || arithmetic {
-                drop(members);
                 return true;
             }
             k = k + 1;
         }
-        drop(members);
         let count = self.cc.count();
         let other = 0;
         while other < count {
@@ -2181,24 +1947,18 @@ impl Theory {
                 let args = self.cc.args(other);
                 let f = func.get();
                 if (*f is Select || *f is Store) && args.length() >= 2 && self.cc.find(*args.get(1)) == rep {
-                    drop(args);
-                    drop(func);
                     return true;
                 }
                 if is_arithmetic_func(f) {
                     let a = 0;
                     while a < args.length() {
                         if self.cc.find(*args.get(a)) == rep {
-                            drop(args);
-                            drop(func);
                             return true;
                         }
                         a = a + 1;
                     }
                 }
-                drop(args);
             }
-            drop(func);
             other = other + 1;
         }
         false
@@ -2213,15 +1973,13 @@ impl Theory {
             let i = 0;
             while i < present.length() {
                 let solved = solve(&trigger.shape_term, v, present.get(i));
-                let candidate = if solved.is_some() { solved.unwrap() } else { drop(solved); clone_term(present.get(i)) };
+                let candidate = if solved.is_some() { solved.unwrap() } else { clone_term(present.get(i)) };
                 if !contains_term(&candidates, &candidate) {
                     candidates.push(candidate);
                 } else {
-                    drop(candidate);
                 }
                 i = i + 1;
             }
-            drop(present);
             t = t + 1;
         }
         candidates
@@ -2231,7 +1989,7 @@ impl Theory {
         let out = Vec::<Term>::new();
         let found = self.cc.lookup(array);
         let has_class = found.is_some();
-        let class = if has_class { self.cc.find(found.unwrap()) } else { drop(found); 0 };
+        let class = if has_class { self.cc.find(found.unwrap()) } else { 0 };
         let count = self.cc.count();
         let id = 0;
         while id < count {
@@ -2241,17 +1999,14 @@ impl Theory {
                     let target = *args.get(0);
                     let base = self.base_term(target);
                     let matches = (has_class && (self.cc.same(class, target) || self.cc.same(class, self.base_array(target)))) || same_term(array, &base);
-                    drop(base);
                     if matches {
                         let index = self.cc.term(*args.get(1));
                         if !contains_term(&out, &index) {
                             out.push(index);
                         } else {
-                            drop(index);
                         }
                     }
                 }
-                drop(args);
             }
             id = id + 1;
         }
@@ -2264,11 +2019,9 @@ impl Theory {
         while self.cc.has_func(current, &Func::Store) && steps < self.cc.count() {
             let args = self.cc.args(current);
             if args.length() == 0 {
-                drop(args);
                 return current;
             }
             current = *args.get(0);
-            drop(args);
             steps = steps + 1;
         }
         current
@@ -2311,12 +2064,9 @@ pub fn prove_within(hyps: &Vec<Prop>, goal: &Prop, budget: usize) -> ProofResult
             }
             a = a + 1;
         }
-        drop(all);
         indices(goal_term_list.get(g), &mut goal_indices);
         g = g + 1;
     }
-    drop(goal_term_list);
-    drop(terms);
     let prover = Prover {budget: budget, next_var: next_var + 1, relevance: relevance_map(hyps, goal), goal_atoms: goal_atoms, goal_indices: goal_indices};
     let branch = fresh_branch();
     let i = 0;
@@ -2327,6 +2077,5 @@ pub fn prove_within(hyps: &Vec<Prop>, goal: &Prop, budget: usize) -> ProofResult
     branch.add(clone_prop(goal), false, &mut prover);
     let outcome = prover.refute(branch);
     let checks = budget - prover.budget;
-    drop(prover);
     ProofResult {outcome: outcome, checks: checks}
 }

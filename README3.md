@@ -109,13 +109,12 @@ safe to call if:
 
 These are the only scenarios under which the type of a value changes.
 
-Types are decided statically, so a value moved out on one branch of an `if`
-and left in place on the other has type `T | shape(T)` after the branches
-join, and the compiler cannot drop it when it goes out of scope. Drop it
-explicitly on the branch that does not consume it (`drop(generics);`); there
-are no runtime drop flags. The compiler asks the prover which member is live
-with a small budget, so an undecidable case fails quickly with "cannot
-determine which member ... is live".
+Types are decided statically, so a local (or a field of one) moved out on one
+branch of an `if` and left in place on the other is dropped at the end of the
+other branch, and has type `shape(T)` after the join; there are no runtime
+drop flags. The same goes for assignment: the previous value of the place is
+dropped first. `drop(x)` is only written when a payload is live or not
+depending on a runtime flag the compiler cannot see, as in `Option::drop`.
 
 ## Raw unions
 
@@ -863,22 +862,40 @@ lowers type expressions, and `resolve.evg` collects every module's items and
 lowers their declarations, `types.evg` and `layout.evg` port the type helpers
 and memory layouts, `lower.evg` lowers functions to the IR in `ir.evg`, and
 `asm.evg`, `x86.evg` and `elf.evg` assemble x86-64 code into an ELF image.
-`main.evg` reads a command line and source text from standard input:
-`print` echoes the parsed module, `resolve` reports how many items it
-lowered, `build <path>` writes an executable. The text is one module, or
-several when lines of the form `== std::vec` introduce them, which is how
-`tests/selfhost.rs` feeds the whole standard library to the self-hosted
-compiler. The tests compare its resolver with the Rust one, run the examples
-it builds, and bootstrap it: the Rust compiler builds stage 1, stage 1 builds
-stage 2, and stage 2 builds a byte-identical stage 3. The self-hosted
-compiler trusts the Rust checker for now. Its prover is already ported:
-`term.evg` (terms and propositions), `congruence.evg` (congruence closure),
-`linear.evg` (exact rational simplex with branch and bound over `std::bigint`
-and `std::rational`) and `search.evg` (the tableau). With `EVG_OBLIGATIONS=
-<file>` the Rust checker appends every obligation it proves as S-expressions,
-and the driver's `proofs` command replays such a file, which is how
-`tests/selfhost.rs` checks that both provers reach the same verdicts. The
-plane model and the rest of the checker are the remaining port.
+The driver is split by concern: `command.evg` turns the arguments into a
+`Command`, `load.evg` reads the target file, the standard library tree and
+the program (one file or a directory) into modules, `report.evg` prints
+diagnostics and summaries, `proofs.evg` replays obligation dumps,
+`text.evg` holds the `str` helpers, and `main.evg` matches on the command:
+
+```
+evg print <file>                 echo the parsed module
+evg resolve <path>               report how many items were lowered
+evg build <path> -o <output>     write an executable
+evg proofs <file>                replay an obligation dump
+```
+
+`--std <directory>` and `--target <file>` default to `std` and
+`targets/x86_64.evg` under the current directory. Arguments come from
+`std::env`: the entry stub stores the initial stack pointer at
+`RUNTIME + 1024`, and `count()`/`arg(i)` read `argc` and `argv` from
+there. Directories are listed with `std::fs::list` over `getdents64`.
+Every step returns a `Result`, so a failure is a value, not an output
+parameter, and nothing is dropped by hand.
+
+`tests/selfhost.rs` builds the self-hosted compiler with the Rust compiler
+(stage 1) and runs it like any other compiler: it compares its resolver
+with the Rust one, runs the examples it builds, and bootstraps it: stage 1
+builds stage 2, and stage 2 builds a byte-identical stage 3. The
+self-hosted compiler trusts the Rust checker for now. Its prover is already
+ported: `term.evg` (terms and propositions), `congruence.evg` (congruence
+closure), `linear.evg` (exact rational simplex with branch and bound over
+`std::bigint` and `std::rational`) and `search.evg` (the tableau). With
+`EVG_OBLIGATIONS=<file>` the Rust checker appends every obligation it
+proves as S-expressions, and `evg proofs <file>` replays such a file, which
+is how `tests/selfhost.rs` checks that both provers reach the same
+verdicts. The plane model and the rest of the checker are the remaining
+port.
 
 The resolver's methods share one frame contract, the module-level
 `prop kept(before, after)`: namespaces and module paths keep their length,

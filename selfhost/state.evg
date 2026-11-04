@@ -232,55 +232,46 @@ pub fn plane_terms(node: &Plane, out: &mut Vec<Term>) {
 pub fn replace_type(slot: &mut Type, value: Type) {
     let previous = value;
     swap_types(*slot, previous);
-    drop(previous);
 }
 
 pub fn replace_term(slot: &mut Term, value: Term) {
     let previous = value;
     swap_types(*slot, previous);
-    drop(previous);
 }
 
 pub fn replace_option_term(slot: &mut Option<Term>, value: Option<Term>) {
     let previous = value;
     swap_types(*slot, previous);
-    drop(previous);
 }
 
 pub fn replace_content(slot: &mut Content, value: Content) {
     let previous = value;
     swap_types(*slot, previous);
-    drop(previous);
 }
 
 pub fn replace_lazy(slot: &mut Option<Lazy>, value: Option<Lazy>) {
     let previous = value;
     swap_types(*slot, previous);
-    drop(previous);
 }
 
 pub fn replace_parent(slot: &mut Option<Parent>, value: Option<Parent>) {
     let previous = value;
     swap_types(*slot, previous);
-    drop(previous);
 }
 
 pub fn replace_facts(slot: &mut Option<FieldFacts>, value: Option<FieldFacts>) {
     let previous = value;
     swap_types(*slot, previous);
-    drop(previous);
 }
 
 pub fn replace_state(slot: &mut State, value: State) {
     let previous = value;
     swap_types(*slot, previous);
-    drop(previous);
 }
 
 pub fn replace_props(slot: &mut Vec<Prop>, value: Vec<Prop>) {
     let previous = value;
     swap_types(*slot, previous);
-    drop(previous);
 }
 
 impl Symbols {
@@ -298,7 +289,6 @@ impl Symbols {
         let i = 0;
         while i < self.tags.length() {
             if same_type(self.tags.get(i), &erased) {
-                drop(erased);
                 return type_tag(i);
             }
             i = i + 1;
@@ -339,7 +329,6 @@ impl State {
     mut method& reseed() {
         let fresh = HashMap::<usize, usize>::new();
         swap_types(self.seen, fresh);
-        drop(fresh);
         let i = 0;
         while i < self.hyps.length() {
             self.seen.insert(hash_prop(self.hyps.get(i)), 0);
@@ -380,7 +369,6 @@ impl State {
         let slot = self.planes.get_mut(id);
         let previous = Option::some(node);
         swap_types(*slot, previous);
-        drop(previous);
     }
 
     pub mut method& remove_plane(id: usize) {
@@ -388,7 +376,6 @@ impl State {
             let slot = self.planes.get_mut(id);
             let previous = Option::<Plane>::none();
             swap_types(*slot, previous);
-            drop(previous);
         }
     }
 
@@ -433,11 +420,10 @@ impl State {
                 variables(terms.get(t), &mut vars);
                 t = t + 1;
             }
-            drop(terms);
             let v = 0;
             while v < vars.length() {
                 let found = by_var.remove(vars.get(v));
-                let list = if found.is_some() { found.unwrap() } else { drop(found); Vec::<usize>::new() };
+                let list = if found.is_some() { found.unwrap() } else { Vec::<usize>::new() };
                 list.push(k);
                 by_var.insert(clone_term(vars.get(v)), list);
                 v = v + 1;
@@ -488,19 +474,12 @@ impl State {
                         u = u + 1;
                     }
                 } else {
-                    drop(users);
                 }
                 reached.insert(v, 0);
             } else {
-                drop(v);
             }
             next = stack.pop();
         }
-        drop(next);
-        drop(stack);
-        drop(reached);
-        drop(by_var);
-        drop(keys);
         let filtered = Vec::<Prop>::new();
         let i = 0;
         while i < self.hyps.length() {
@@ -509,7 +488,6 @@ impl State {
             }
             i = i + 1;
         }
-        drop(kept);
         replace_props(&mut self.hyps, filtered);
         self.reseed();
     }
@@ -517,19 +495,16 @@ impl State {
     pub mut method& truncate_hyps(len: usize) {
         while self.hyps.length() > len {
             let last = self.hyps.pop();
-            drop(last);
         }
         self.reseed();
     }
 
     pub mut method& assume(proposition: Prop) {
         if proposition is True {
-            drop(proposition);
             return;
         }
         let key = hash_prop(&proposition);
         if self.seen.contains(&key) {
-            drop(proposition);
             return;
         }
         self.seen.insert(key, 0);
@@ -562,7 +537,6 @@ impl State {
         if existing.is_some() {
             return existing.unwrap();
         }
-        drop(existing);
         let term = if self.node(id).ty is Union {
             fresh_var(symbols, joined("typeof(", &self.node(id).name, ")"))
         } else {
@@ -646,7 +620,6 @@ impl State {
             out.push(parent);
             current = self.parent_of(parent);
         }
-        drop(current);
         out
     }
 
@@ -677,7 +650,6 @@ impl State {
                 out.push(*children.get(i));
                 i = i + 1;
             }
-            drop(children);
             cursor = cursor + 1;
         }
         out
@@ -701,7 +673,6 @@ impl State {
                     out.push(*children.get(i));
                     i = i + 1;
                 }
-                drop(children);
             }
             cursor = cursor + 1;
         }
@@ -716,18 +687,14 @@ impl State {
             let name = self.node(node).name.clone();
             let fresh: Option<Content> = Option::none();
             if self.node(node).content is Scalar {
-                drop(fresh);
                 fresh = Option::some(Content::Scalar(fresh_var(symbols, name.clone())));
             } else if self.node(node).content is Array {
-                drop(fresh);
                 fresh = Option::some(Content::Array(ArrayContent {values: fresh_var(symbols, name.clone()), types: fresh_var(symbols, joined("typeof(", &name, "[])"))}));
             } else if self.node(node).content is Pointer {
                 let found = self.target(node);
-                let target = if found.is_some() { found.unwrap() } else { drop(found); 0 };
-                drop(fresh);
+                let target = if found.is_some() { found.unwrap() } else { 0 };
                 fresh = Option::some(Content::Pointer(PointerContent {address: fresh_var(symbols, name.clone()), target: target}));
             }
-            drop(name);
             if fresh.is_some() {
                 let content = fresh.unwrap();
                 if content is Scalar && is_derived(&self.node(node).lazy) {
@@ -735,7 +702,6 @@ impl State {
                 }
                 replace_content(&mut self.plane_mut(node).content, content);
             } else {
-                drop(fresh);
             }
             if self.node(node).declared is Union || !same_type(&self.node(node).ty, &self.node(node).declared) {
                 let declared = clone_type(&self.node(node).declared);
@@ -745,14 +711,12 @@ impl State {
             }
             k = k + 1;
         }
-        drop(planes);
     }
 
     pub mut method& rename(id: usize, name: &String) {
         let renamed = name.clone();
         let node = self.plane_mut(id);
         swap_types(node.name, renamed);
-        drop(renamed);
     }
 
     pub method& share_count_of(node: usize) -> Option<Term> {

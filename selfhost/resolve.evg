@@ -112,6 +112,29 @@ fn is_self_path(expr: &Expr) -> bool {
     path.segments.length() == 1 && path.segments.get(0).name.name.as_str().equals(&"Self")
 }
 
+pub fn resolve_modules(modules: Vec<ModuleSource>) -> Result<Program, Diag> {
+    let resolver = Resolver::new();
+    resolver.resolve(modules);
+    let {program, failure, types, traits, impls, fns, consts, uses} = resolver;
+    if failure.is_some() {
+        Result::Err(failure.unwrap())
+    } else {
+        Result::Ok(program)
+    }
+}
+
+fn reversed(modules: Vec<ModuleSource>) -> Vec<ModuleSource>
+    ensures result.len == old(modules.len) || panic
+{
+    let count = modules.length();
+    let reversed = Vec::<ModuleSource>::new();
+    fact reversing = reversed.len + modules.len == count;
+    while modules.length() > 0 {
+        reversed.push(modules.pop().unwrap());
+    }
+    reversed
+}
+
 impl Resolver {
     pub fn new() -> Self
         ensures (result.program.namespaces.len == 0 && result.program.module_paths.len == 0) || panic
@@ -168,7 +191,6 @@ impl Resolver {
             message.push_str(name.name.as_str());
             message.push_str("` is defined twice in this module");
             self.fail(message, name.span.start);
-            drop(item);
             return;
         }
         namespace.items.insert(name.name.clone(), item);
@@ -340,7 +362,6 @@ impl Resolver {
             lowered.push(param);
             i = i + 1;
         }
-        drop(self_type);
         lowered
     }
 
@@ -412,9 +433,7 @@ impl Resolver {
             if item is Tag {
                 return Bound::Tag(item as Tag);
             }
-            drop(item);
         } else {
-            drop(resolved);
         }
         self.fail_text("a bound must be a trait or a tag", path.span.start);
         Bound::Tag(0)
@@ -435,14 +454,11 @@ impl Resolver {
             reversed.push(next.unwrap());
             next = constraints.pop();
         }
-        drop(next);
-        drop(constraints);
         let item = reversed.pop();
         while item.is_some() {
             self.split_constraint(scope, item.unwrap(), tags, facts);
             item = reversed.pop();
         }
-        drop(item);
     }
 
     mut method& split_constraint(scope: &mut Scope, item: FactDecl, tags: &mut Vec<usize>, facts: &mut Vec<Fact>)
@@ -455,13 +471,10 @@ impl Resolver {
             if resolved is Item && (resolved as Item) is Tag {
                 tags.push((resolved as Item) as Tag);
             } else {
-                drop(resolved);
                 self.fail_text("expected a tag", span.start);
             }
-            drop(name);
-            drop(proposition);
         } else {
-            let fact_name: Option<String> = if name.is_some() { Option::some(ident_name(name.unwrap())) } else { drop(name); Option::none() };
+            let fact_name: Option<String> = if name.is_some() { Option::some(ident_name(name.unwrap())) } else { Option::none() };
             facts.push(Fact {name: fact_name, proposition: proposition, span: span});
         }
     }
@@ -478,12 +491,7 @@ impl Resolver {
             self.program.namespaces.push(Namespace {items: HashMap::<String, ItemRef>::new(), imports: HashMap::<String, ItemRef>::new()});
             k = k + 1;
         }
-        let reversed = Vec::<ModuleSource>::new();
-        fact reversing = reversed.len + modules.len == count;
-        while modules.length() > 0 {
-            reversed.push(modules.pop().unwrap());
-        }
-        drop(modules);
+        let reversed = reversed(modules);
         fact paths = self.program.module_paths.len + reversed.len == count;
         fact total = self.program.namespaces.len == count + 1;
         while reversed.length() > 0 {
@@ -492,7 +500,6 @@ impl Resolver {
             self.program.module_paths.push(path);
             self.collect_module(id, items);
         }
-        drop(reversed);
         let builtin_path = Vec::<String>::new();
         builtin_path.push(String::from("builtin"));
         self.program.module_paths.push(builtin_path);
@@ -506,18 +513,15 @@ impl Resolver {
     {
         let target_key = String::from("target");
         let target = self.program.roots.get(&target_key);
-        let target_module: Option<usize> = if target.is_some() { Option::some(*(target.unwrap())) } else { drop(target); Option::none() };
-        drop(target_key);
+        let target_module: Option<usize> = if target.is_some() { Option::some(*(target.unwrap())) } else { Option::none() };
         if target_module.is_some() {
             self.program.prelude_modules.push(target_module.unwrap());
         } else {
-            drop(target_module);
         }
         let str_path = Vec::<String>::new();
         str_path.push(String::from("std"));
         str_path.push(String::from("str"));
         let str_module = self.module_named(&str_path, 2);
-        drop(str_path);
         if !str_module.is_some() {
             return;
         }
@@ -527,12 +531,10 @@ impl Resolver {
         }
         let str_key = String::from("str");
         let found = self.program.namespaces.get(module).items.get(&str_key);
-        let item: Option<ItemRef> = if found.is_some() { Option::some(clone_item(found.unwrap())) } else { drop(found); Option::none() };
+        let item: Option<ItemRef> = if found.is_some() { Option::some(clone_item(found.unwrap())) } else { Option::none() };
         if item.is_some() {
             self.program.prelude.insert(str_key, item.unwrap());
         } else {
-            drop(item);
-            drop(str_key);
         }
     }
 
@@ -556,14 +558,11 @@ impl Resolver {
             reversed.push(next.unwrap());
             next = items.pop();
         }
-        drop(next);
-        drop(items);
         let item = reversed.pop();
         while item.is_some() {
             self.collect_item(id, item.unwrap());
             item = reversed.pop();
         }
-        drop(item);
     }
 
     mut method& lower_everything()
@@ -588,7 +587,6 @@ impl Resolver {
             self.resolve_use(pending.unwrap());
             pending = self.uses.pop();
         }
-        drop(pending);
     }
 
     mut method& resolve_use(pending: PendingUse)
@@ -596,7 +594,6 @@ impl Resolver {
     {
         let {module, path} = pending;
         if module >= self.program.namespaces.length() || path.segments.length() == 0 {
-            drop(path);
             return;
         }
         let scope = Scope::new(module);
@@ -606,10 +603,8 @@ impl Resolver {
             let name = path.segments.get(path.segments.length() - 1).name.name.clone();
             self.program.namespaces.get_mut(module).imports.insert(name, resolved as Item);
         } else {
-            drop(resolved);
             self.fail_text("`use` must name an item", path.span.start);
         }
-        drop(path);
     }
 
     mut method& lower_type_generics()
@@ -623,7 +618,6 @@ impl Resolver {
             queue.push(next.unwrap());
             next = self.types.pop();
         }
-        drop(next);
         let item = queue.pop();
         while item.is_some() {
             let pending = item.unwrap();
@@ -631,7 +625,6 @@ impl Resolver {
             self.types.push(pending);
             item = queue.pop();
         }
-        drop(item);
     }
 
     mut method& lower_type_generic(pending: &PendingType)
@@ -650,7 +643,6 @@ impl Resolver {
             self.program.types.get_mut(pending.id).body = TypeBody::Machine(machine.unwrap());
             return;
         }
-        drop(machine);
         let generics = self.lower_generics(pending.module, &Vec::<GenericParameter>::new(), Option::<Type>::none(), &pending.decl.generics);
         self.program.types.get_mut(pending.id).generics = generics;
     }
@@ -681,7 +673,6 @@ impl Resolver {
             self.lower_type_declaration(item.unwrap());
             item = self.types.pop();
         }
-        drop(item);
     }
 
     mut method& lower_type_declaration(pending: PendingType)
@@ -689,12 +680,9 @@ impl Resolver {
     {
         let {id, module, decl} = pending;
         if module >= self.program.namespaces.length() || id >= self.program.types.length() || self.program.types.get(id).body is Machine {
-            drop(decl);
             return;
         }
         let {is_opaque, name, generics, body, constraints} = decl;
-        drop(generics);
-        drop(name);
         let scope = Scope::new(module);
         scope.add_generics(&self.program.types.get(id).generics);
         scope.set_self(Option::some(self.self_type_of(id)));
@@ -726,16 +714,12 @@ impl Resolver {
                 self.lower_inner_type(scope, inner.unwrap());
                 inner = inner_types.pop();
             }
-            drop(inner);
-            drop(inner_types);
             let reversed = Vec::<Field>::new();
             let next = fields.pop();
             while next.is_some() {
                 reversed.push(next.unwrap());
                 next = fields.pop();
             }
-            drop(next);
-            drop(fields);
             let lowered = Vec::<FieldDeclaration>::new();
             let field = reversed.pop();
             while field.is_some() {
@@ -743,7 +727,6 @@ impl Resolver {
                 lowered.push(declaration);
                 field = reversed.pop();
             }
-            drop(field);
             let copied = Vec::<InnerType>::new();
             let i = 0;
             while i < scope.inner_types.length() {
@@ -760,8 +743,6 @@ impl Resolver {
                 reversed.push(next.unwrap());
                 next = variants.pop();
             }
-            drop(next);
-            drop(variants);
             let lowered = Vec::<VariantDeclaration>::new();
             let variant = reversed.pop();
             while variant.is_some() {
@@ -769,12 +750,10 @@ impl Resolver {
                 lowered.push(declaration);
                 variant = reversed.pop();
             }
-            drop(variant);
             return TypeBody::Pattern(lowered);
         }
         let alias = TypeExpr {span: span, kind: kind};
         let lowered = scope.lower_type(&self.program, &alias);
-        drop(alias);
         TypeBody::Alias(lowered)
     }
 
@@ -786,10 +765,7 @@ impl Resolver {
         if generics.params.length() > 0 || constraints.length() > 0 {
             self.fail_text("inner types are plain aliases: no generics or constraints", name.span.start);
         }
-        drop(generics);
-        drop(constraints);
         let ty = scope.lower_type(&self.program, &body);
-        drop(body);
         scope.inner_types.push(InnerType {name: ident_name(name), ty: ty});
     }
 
@@ -799,14 +775,12 @@ impl Resolver {
     {
         let {name, ty, constraints} = field;
         let lowered_type = scope.lower_type(&self.program, &ty);
-        drop(ty);
         let tags = Vec::<usize>::new();
         let facts = Vec::<Fact>::new();
         self.split_constraints(scope, constraints, &mut tags, &mut facts);
         if tags.length() > 0 {
             self.fail_text("tags belong on type declarations, not fields", name.span.start);
         }
-        drop(tags);
         FieldDeclaration {name: ident_name(name), ty: lowered_type, facts: facts}
     }
 
@@ -821,7 +795,6 @@ impl Resolver {
             queue.push(next.unwrap());
             next = self.traits.pop();
         }
-        drop(next);
         let item = queue.pop();
         while item.is_some() {
             let pending = item.unwrap();
@@ -829,7 +802,6 @@ impl Resolver {
             self.traits.push(pending);
             item = queue.pop();
         }
-        drop(item);
     }
 
     mut method& lower_trait_header(pending: &PendingTrait)
@@ -853,7 +825,6 @@ impl Resolver {
             queue.push(next.unwrap());
             next = self.impls.pop();
         }
-        drop(next);
         let item = queue.pop();
         while item.is_some() {
             let pending = item.unwrap();
@@ -861,7 +832,6 @@ impl Resolver {
             self.impls.push(pending);
             item = queue.pop();
         }
-        drop(item);
     }
 
     mut method& lower_impl_header(pending: &PendingImpl)
@@ -893,7 +863,6 @@ impl Resolver {
         if bound is Trait {
             return Option::some(bound as Trait);
         }
-        drop(bound);
         self.fail_text("expected a trait", at);
         Option::none()
     }
@@ -910,31 +879,26 @@ impl Resolver {
             self.collect_trait(trait_item.unwrap(), &mut owned);
             trait_item = self.traits.pop();
         }
-        drop(trait_item);
         let impl_item = self.impls.pop();
         while impl_item.is_some() {
             self.collect_impl(impl_item.unwrap(), &mut owned, &mut owned_consts);
             impl_item = self.impls.pop();
         }
-        drop(impl_item);
         let pending = self.fns.pop();
         while pending.is_some() {
             self.lower_fn(pending.unwrap());
             pending = self.fns.pop();
         }
-        drop(pending);
         let extra = owned.pop();
         while extra.is_some() {
             self.lower_fn(extra.unwrap());
             extra = owned.pop();
         }
-        drop(extra);
         let constant = owned_consts.pop();
         while constant.is_some() {
             self.lower_const(constant.unwrap());
             constant = owned_consts.pop();
         }
-        drop(constant);
     }
 
     mut method& collect_trait(pending: PendingTrait, owned: &mut Vec<PendingFn>)
@@ -944,8 +908,6 @@ impl Resolver {
         fact frame = kept(entry, self.program);
         let {id, module, decl} = pending;
         let {name, generics, constraints, members} = decl;
-        drop(name);
-        drop(generics);
         if module < self.program.namespaces.length() && id < self.program.traits.length() {
             let scope = Scope::new(module);
             scope.add_generics(&self.program.traits.get(id).generics);
@@ -958,15 +920,12 @@ impl Resolver {
             declared.tags = tags;
             declared.facts = facts;
         } else {
-            drop(constraints);
         }
         let member = members.pop();
         while member.is_some() {
             self.collect_trait_member(id, module, member.unwrap(), owned);
             member = members.pop();
         }
-        drop(member);
-        drop(members);
     }
 
     mut method& collect_trait_member(id: usize, module: usize, member: Member, owned: &mut Vec<PendingFn>)
@@ -974,7 +933,6 @@ impl Resolver {
     {
         let {visibility, span, kind} = member;
         if !(kind is Fn) {
-            drop(kind);
             self.fail_text("traits currently support only methods", span.start);
             return;
         }
@@ -994,16 +952,11 @@ impl Resolver {
         fact frame = kept(entry, self.program);
         let {id, module, decl} = pending;
         let {generics, trait_path, target, members} = decl;
-        drop(generics);
-        drop(trait_path);
-        drop(target);
         let member = members.pop();
         while member.is_some() {
             self.collect_impl_member(id, module, member.unwrap(), owned, owned_consts);
             member = members.pop();
         }
-        drop(member);
-        drop(members);
     }
 
     mut method& collect_impl_member(id: usize, module: usize, member: Member, owned: &mut Vec<PendingFn>, owned_consts: &mut Vec<PendingConst>)
@@ -1033,16 +986,13 @@ impl Resolver {
         }
         if kind is Fact {
             let {name, proposition, span} = kind as Fact;
-            let fact_name: Option<String> = if name.is_some() { Option::some(ident_name(name.unwrap())) } else { drop(name); Option::none() };
+            let fact_name: Option<String> = if name.is_some() { Option::some(ident_name(name.unwrap())) } else { Option::none() };
             if id < self.program.impls.length() {
                 self.program.impls.get_mut(id).facts.push(Fact {name: fact_name, proposition: proposition, span: span});
             } else {
-                drop(fact_name);
-                drop(proposition);
             }
             return;
         }
-        drop(kind);
         self.fail_text("associated types in impls are not supported yet", span.start);
     }
 
@@ -1086,8 +1036,6 @@ impl Resolver {
         fact frame = kept(entry, self.program);
         let {id, module, owner, decl, is_public, span} = pending;
         if module >= self.program.namespaces.length() || id >= self.program.fns.length() {
-            drop(decl);
-            drop(owner);
             return;
         }
         let outer = Vec::<GenericParameter>::new();
@@ -1097,7 +1045,6 @@ impl Resolver {
             self.fail_text("methods must be declared inside `impl` or `trait` blocks", name.span.start);
         }
         let lowered_generics = self.lower_generics(module, &outer, clone_option_type(&self_type), &generics);
-        drop(generics);
         let scope = Scope::new(module);
         fact same_scope = scope.module == module;
         scope.add_generics(&outer);
@@ -1110,21 +1057,16 @@ impl Resolver {
             reversed.push(next.unwrap());
             next = params.pop();
         }
-        drop(next);
-        drop(params);
         let param = reversed.pop();
         while param.is_some() {
             let {name, ty} = param.unwrap();
             let lowered = scope.lower_type(&self.program, &ty);
-            drop(ty);
             let at = name.span;
             lowered_params.push(Parameter {name: ident_name(name), ty: lowered, span: at});
             param = reversed.pop();
         }
-        drop(param);
-        let lowered_ret = if ret.is_some() { let r = scope.lower_type(&self.program, ret.get()); drop(ret); r } else { drop(ret); Type::Unit };
+        let lowered_ret = if ret.is_some() { scope.lower_type(&self.program, ret.get()) } else { Type::Unit };
         self.absorb(&scope);
-        drop(outer);
         let declared = self.program.fns.get_mut(id);
         declared.generics = lowered_generics;
         declared.receiver = receiver;
@@ -1136,8 +1078,6 @@ impl Resolver {
         declared.body = body;
         declared.is_public = is_public;
         declared.span = span;
-        drop(owner);
-        drop(name);
     }
 
     mut method& lower_consts()
@@ -1150,7 +1090,6 @@ impl Resolver {
             self.lower_const(pending.unwrap());
             pending = self.consts.pop();
         }
-        drop(pending);
     }
 
     mut method& lower_const(pending: PendingConst)
@@ -1158,24 +1097,17 @@ impl Resolver {
     {
         let {id, module, owner, decl} = pending;
         let {name, ty, value} = decl;
-        drop(name);
         if module >= self.program.namespaces.length() || id >= self.program.consts.length() {
-            drop(ty);
-            drop(value);
-            drop(owner);
             return;
         }
         let outer = Vec::<GenericParameter>::new();
-        let wrapped: Option<Owner> = if owner.is_some() { Option::some(Owner::Impl(owner.unwrap())) } else { drop(owner); Option::none() };
+        let wrapped: Option<Owner> = if owner.is_some() { Option::some(Owner::Impl(owner.unwrap())) } else { Option::none() };
         let self_type = self.owner_context(&wrapped, &mut outer);
-        drop(wrapped);
         let scope = Scope::new(module);
         scope.add_generics(&outer);
         scope.set_self(self_type);
         let lowered = scope.lower_type(&self.program, &ty);
-        drop(ty);
         self.absorb(&scope);
-        drop(outer);
         let declared = self.program.consts.get_mut(id);
         declared.ty = lowered;
         declared.value = value;
@@ -1190,11 +1122,9 @@ fn lower_variant(scope: &mut Scope, program: &Program, variant: Variant) -> Vari
 {
     let {name, payload} = variant;
     if !payload.is_some() {
-        drop(payload);
         return VariantDeclaration {name: ident_name(name), payload: Option::<Type>::none()};
     }
     let ty = scope.lower_type(program, payload.get());
-    drop(payload);
     VariantDeclaration {name: ident_name(name), payload: Option::some(ty)}
 }
 

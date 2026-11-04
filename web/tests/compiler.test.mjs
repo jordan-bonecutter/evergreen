@@ -176,3 +176,12 @@ test('overflow is allowed and its stored result can satisfy a precondition after
   assert.equal(run.result, '42');
   assert.equal(lesson.expected.outputs.includes(run.output), true);
 });
+
+test('the frame lessons fail for the stated reason', async () => {
+  for (const [id, pattern] of [['frames', /cannot prove fact/], ['modifies', /`modifies` does not declare/], ['borrows', /reallocated or freed/]]) {
+    const lesson = lessons.find(lesson => lesson.id === id);
+    const starter = await compile(lesson.starter);
+    assert.equal(starter.metadata.ok, false, id);
+    assert.match(starter.metadata.error, pattern, id);
+  }
+});

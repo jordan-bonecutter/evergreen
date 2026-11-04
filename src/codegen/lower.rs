@@ -125,6 +125,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
                 let tail_type = self.block(block, Some(result), Some(&ret))?;
                 if !matches!(tail_type, Type::Never) {
                     self.store_result(result, &ret);
+                    self.drop_scope(0);
                 }
             }
             ast::FnBody::Extern(_) => self.intrinsic(id)?,
@@ -187,6 +188,11 @@ impl<'g, 'a> Lowering<'g, 'a> {
             ("std::mem", "load") => {
                 self.load_slot(SELF_SLOT);
                 self.emit(Inst::Load { offset: 0, width: Width::B8, signed: false });
+                self.store_scalar_result();
+            }
+            ("std::mem", "load_byte") => {
+                self.load_slot(SELF_SLOT);
+                self.emit(Inst::Load { offset: 0, width: Width::B1, signed: false });
                 self.store_scalar_result();
             }
             ("std::mem", "store") => {
@@ -273,15 +279,18 @@ impl<'g, 'a> Lowering<'g, 'a> {
             root = base;
         }
         path.reverse();
-        let ExprKind::Path(root_path) = &root.kind else { return };
-        let [single] = root_path.segments.as_slice() else { return };
-        let Some(local) = self.lookup(&single.name.name) else { return };
+        let name = match &root.kind {
+            ExprKind::Path(root_path) if root_path.segments.len() == 1 => root_path.segments[0].name.name.clone(),
+            ExprKind::SelfValue => "self".to_owned(),
+            _ => return,
+        };
+        let Some(local) = self.lookup(&name) else { return };
         let moved_type = if path.is_empty() { Some(local.ty.clone()) } else { self.type_of(expr).ok() };
         let Some(ty) = moved_type else { return };
         if self.generator.types.copiable(&ty) && !matches!(ty, Type::Shared(..)) {
             return;
         }
-        let Some(local) = self.scopes.iter_mut().rev().flat_map(|scope| scope.iter_mut().rev()).find(|local| local.name == single.name.name) else { return };
+        let Some(local) = self.scopes.iter_mut().rev().flat_map(|scope| scope.iter_mut().rev()).find(|local| local.name == name) else { return };
         if path.is_empty() {
             local.moved = true;
         } else {
@@ -487,6 +496,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
         if self.is_scalar(&stored) {
             self.emit_scalar(value)?;
             self.emit(Inst::Push);
+            self.drop_previous(target, &ty)?;
             self.emit_address(target)?;
             self.emit(Inst::Pop);
             if let Some(width) = Width::of_size(size) {
@@ -495,11 +505,60 @@ impl<'g, 'a> Lowering<'g, 'a> {
         } else {
             let temp = self.alloc(self.layout(&stored));
             self.emit_into(value, temp, &stored)?;
+            self.drop_previous(target, &ty)?;
             self.emit_address(target)?;
             self.emit(Inst::CopyFromFrame { offset: temp, size });
         }
         self.note_move(value);
         Ok(())
+    }
+
+    fn drop_previous(&mut self, target: &Expr, ty: &Type) -> Result<()> {
+        if !self.needs_drop(ty) {
+            return Ok(());
+        }
+        let mut path = Vec::new();
+        let mut root = target;
+        while let ExprKind::Field(base, name) = &root.kind {
+            path.push(name.name.clone());
+            root = base;
+        }
+        path.reverse();
+        let name = match &root.kind {
+            ExprKind::Path(root_path) if root_path.segments.len() == 1 => Some(root_path.segments[0].name.name.clone()),
+            ExprKind::SelfValue => Some("self".to_owned()),
+            _ => None,
+        };
+        let Some(local) = name.as_deref().and_then(|name| self.lookup(name)) else {
+            self.emit_address(target)?;
+            self.emit_drop(ty);
+            return Ok(());
+        };
+        let (moved, fields, storage, local_ty) = (local.moved, local.moved_fields.clone(), local.storage, local.ty.clone());
+        if moved || fields.iter().any(|f| path.starts_with(f)) {
+            self.clear_moves(name.as_deref().unwrap_or_default(), &path);
+            return Ok(());
+        }
+        let nested: Vec<Vec<String>> = fields.iter().filter(|f| f.starts_with(&path) && f.len() > path.len()).map(|f| f[path.len()..].to_vec()).collect();
+        if nested.is_empty() {
+            self.emit_address(target)?;
+            self.emit_drop(ty);
+        } else if let Some((place, place_ty)) = self.field_place(storage, &local_ty, &path) {
+            self.drop_remaining(place, &place_ty, &nested, &[]);
+        }
+        self.clear_moves(name.as_deref().unwrap_or_default(), &path);
+        Ok(())
+    }
+
+    fn clear_moves(&mut self, name: &str, path: &[String]) {
+        if let Some(local) = self.scopes.iter_mut().rev().flat_map(|scope| scope.iter_mut().rev()).find(|local| local.name == name) {
+            if path.is_empty() {
+                local.moved = false;
+                local.moved_fields.clear();
+            } else {
+                local.moved_fields.retain(|f| !f.starts_with(path));
+            }
+        }
     }
 
     fn machine_named(&self, name: &str) -> Type {
@@ -782,22 +841,98 @@ impl<'g, 'a> Lowering<'g, 'a> {
 
     fn emit_if(&mut self, condition: &Expr, then: &ast::Block, otherwise: Option<&Expr>, dest: Option<i32>, ty: &Type) -> Result<()> {
         self.emit_scalar(condition)?;
+        let before = self.moves();
         self.open();
-        self.block(then, dest, Some(ty))?;
-        let then = self.close();
+        let then_type = self.block(then, dest, Some(ty))?;
+        let mut then_insts = self.close();
+        let after_then = self.moves();
+        self.restore_moves(&before);
         self.open();
+        let mut else_type = Type::Unit;
         if let Some(otherwise) = otherwise {
+            else_type = self.type_of(otherwise)?;
             match dest {
                 Some(dest) => self.emit_into(otherwise, dest, ty)?,
-                None => {
-                    let other_type = self.type_of(otherwise)?;
-                    self.discard(otherwise, &other_type)?;
+                None => self.discard(otherwise, &else_type)?,
+            }
+        }
+        let mut else_insts = self.close();
+        let after_else = self.moves();
+        match (matches!(then_type, Type::Never), matches!(else_type, Type::Never)) {
+            (false, false) => {
+                self.open();
+                self.equalize(&after_then, &after_else);
+                then_insts.extend(self.close());
+                self.open();
+                self.equalize(&after_else, &after_then);
+                else_insts.extend(self.close());
+                self.merge_moves(&after_then, &after_else);
+            }
+            (true, _) => self.restore_moves(&after_else),
+            (false, true) => self.restore_moves(&after_then),
+        }
+        self.emit(Inst::If { then: then_insts, otherwise: else_insts });
+        Ok(())
+    }
+
+    fn moves(&self) -> Vec<(bool, Vec<Vec<String>>)> {
+        self.scopes.iter().flatten().map(|local| (local.moved, local.moved_fields.clone())).collect()
+    }
+
+    fn restore_moves(&mut self, moves: &[(bool, Vec<Vec<String>>)]) {
+        for (local, (moved, fields)) in self.scopes.iter_mut().flatten().zip(moves) {
+            local.moved = *moved;
+            local.moved_fields = fields.clone();
+        }
+    }
+
+    fn merge_moves(&mut self, a: &[(bool, Vec<Vec<String>>)], b: &[(bool, Vec<Vec<String>>)]) {
+        for (local, ((moved_a, fields_a), (moved_b, fields_b))) in self.scopes.iter_mut().flatten().zip(a.iter().zip(b)) {
+            local.moved = *moved_a || *moved_b;
+            local.moved_fields = fields_a.iter().chain(fields_b.iter().filter(|f| !fields_a.contains(f))).cloned().collect();
+        }
+    }
+
+    fn equalize(&mut self, mine: &[(bool, Vec<Vec<String>>)], other: &[(bool, Vec<Vec<String>>)]) {
+        let locals: Vec<(String, Storage, Type)> = self.scopes.iter().flatten().map(|l| (l.name.clone(), l.storage, l.ty.clone())).collect();
+        for (k, (name, storage, ty)) in locals.into_iter().enumerate() {
+            let ((moved_here, fields_here), (moved_there, fields_there)) = (&mine[k], &other[k]);
+            if name == "self" || *moved_here || !self.needs_drop(&ty) {
+                continue;
+            }
+            if *moved_there {
+                if fields_here.is_empty() {
+                    self.address_of_storage(storage);
+                    self.emit_drop(&ty);
+                } else {
+                    self.drop_remaining(storage, &ty, fields_here, &[]);
+                }
+                continue;
+            }
+            for path in fields_there.iter().filter(|p| !fields_here.iter().any(|q| p.starts_with(q))) {
+                let nested: Vec<Vec<String>> = fields_here.iter().filter(|q| q.starts_with(path) && q.len() > path.len()).map(|q| q[path.len()..].to_vec()).collect();
+                let Some((field_storage, field_ty)) = self.field_place(storage, &ty, path) else { continue };
+                if nested.is_empty() {
+                    if self.needs_drop(&field_ty) {
+                        self.address_of_storage(field_storage);
+                        self.emit_drop(&field_ty);
+                    }
+                } else {
+                    self.drop_remaining(field_storage, &field_ty, &nested, &[]);
                 }
             }
         }
-        let otherwise = self.close();
-        self.emit(Inst::If { then, otherwise });
-        Ok(())
+    }
+
+    fn field_place(&self, storage: Storage, ty: &Type, path: &[String]) -> Option<(Storage, Type)> {
+        path.iter().try_fold((storage, ty.clone()), |(storage, ty), name| {
+            let (offset, field_ty) = layout::field_offset(&self.generator.types, &ty, name)?;
+            let storage = match storage {
+                Storage::Frame(disp) => Storage::Frame(disp + offset as i32),
+                Storage::Indirect { slot, offset: base } => Storage::Indirect { slot, offset: base + offset as i32 },
+            };
+            Some((storage, field_ty))
+        })
     }
 
     fn emit_scalar(&mut self, expr: &Expr) -> Result<()> {
@@ -1277,11 +1412,17 @@ impl<'g, 'a> Lowering<'g, 'a> {
                 self.infer_struct(&ty, fields)?
             }
             ExprKind::Block(block) | ExprKind::Update { body: block, .. } => self.block_type(block)?,
-            ExprKind::If { then, otherwise, .. } => match (&then.tail, otherwise) {
-                (Some(_), _) => self.block_type(then)?,
-                (None, Some(otherwise)) if matches!(self.block_type(then)?, Type::Never) && matches!(self.type_of(otherwise)?, Type::Never) => Type::Never,
-                (None, _) => Type::Unit,
-            },
+            ExprKind::If { then, otherwise, .. } => {
+                let then_type = self.block_type(then)?;
+                match otherwise {
+                    Some(otherwise) => {
+                        let else_type = self.type_of(otherwise)?;
+                        if matches!(then_type, Type::Never) { else_type } else { then_type }
+                    }
+                    None if then.tail.is_some() && !matches!(then_type, Type::Never) => then_type,
+                    None => Type::Unit,
+                }
+            }
             ExprKind::TypeOf(_) | ExprKind::Old(_) | ExprKind::Plane(_) | ExprKind::Forall { .. } | ExprKind::Type(_) => {
                 return Err(Diagnostic::new(expr.span, "ideal expressions have no runtime type"));
             }
@@ -1291,15 +1432,26 @@ impl<'g, 'a> Lowering<'g, 'a> {
     fn block_type(&self, block: &ast::Block) -> Result<Type> {
         let mark = self.inferred.borrow().len();
         for stmt in &block.stmts {
-            if let StmtKind::Let { ideal: false, pattern: Pattern::Binding(name), ty, init } = &stmt.kind {
-                let ty = match ty {
-                    Some(ty) => self.lower_type(ty)?,
-                    None => match self.type_of(init)? {
-                        Type::Integer => self.machine_named("usize"),
-                        other => other,
-                    },
-                };
-                self.inferred.borrow_mut().push((name.name.clone(), ty));
+            let StmtKind::Let { ideal: false, pattern, ty, init } = &stmt.kind else { continue };
+            match pattern {
+                Pattern::Binding(name) => {
+                    let ty = match ty {
+                        Some(ty) => self.lower_type(ty)?,
+                        None => match self.type_of(init)? {
+                            Type::Integer => self.machine_named("usize"),
+                            other => other,
+                        },
+                    };
+                    self.inferred.borrow_mut().push((name.name.clone(), ty));
+                }
+                Pattern::Destructure(names) => {
+                    let (aggregate, _) = self.deref_type(&self.type_of(init)?);
+                    for name in names {
+                        if let Some((_, field_ty)) = layout::field_offset(&self.generator.types, &aggregate, &name.name) {
+                            self.inferred.borrow_mut().push((name.name.clone(), field_ty));
+                        }
+                    }
+                }
             }
         }
         let result = match &block.tail {

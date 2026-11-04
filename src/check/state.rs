@@ -302,6 +302,14 @@ impl State {
         self.planes.get(&child).is_some_and(|plane| matches!(&plane.parent, Some((p, _)) if *p == parent))
     }
 
+    pub fn storage(&self, plane: PlaneId) -> bool {
+        match &self.plane(plane).parent {
+            None => true,
+            Some((parent, Link::Field(_))) => self.storage(*parent),
+            Some(_) => false,
+        }
+    }
+
     pub fn fields(&self, id: PlaneId) -> Vec<PlaneId> {
         let mut out = vec![id];
         let mut cursor = 0;

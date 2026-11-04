@@ -24,6 +24,8 @@ pub fn emit(generator: &Generator, main: super::ir::FnRef) -> Result<Vec<u8>> {
     let epilogue = asm.label();
     let mut emitter = Emitter { asm, functions, data, panic, epilogue, loops: Vec::new() };
     let entry = emitter.asm.position();
+    emitter.asm.mov_ri(Reg::Rax, elf::initial_stack_address() as i64);
+    emitter.asm.store(Mem::new(Reg::Rax, 0), Reg::Rsp, Width::B8);
     emitter.asm.sub_ri(Reg::Rsp, 16);
     emitter.asm.mov_rr(Reg::Rdi, Reg::Rsp);
     emitter.asm.call(emitter.functions[main.0 as usize]);
@@ -230,6 +232,7 @@ pub fn syscall(name: &str) -> Option<(i64, &'static [usize])> {
         "munmap" => Some((11, &[0, 1])),
         "exit" => Some((60, &[0])),
         "unlink" => Some((87, &[0])),
+        "getdents64" => Some((217, &[0, 1, 3])),
         _ => None,
     }
 }

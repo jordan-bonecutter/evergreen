@@ -5,6 +5,7 @@ use std::string::String;
 use std::str::Utf8;
 use std::vec::Vec;
 use std::sys::close;
+use std::sys::getdents64;
 use std::sys::open;
 use std::sys::read;
 use std::sys::unlink;
@@ -16,6 +17,11 @@ pub type IoError = struct {
 
 pub type File = struct {
     fd: isize;
+};
+
+pub type DirEntry = struct {
+    name: String;
+    directory: bool;
 };
 
 impl File {
@@ -157,6 +163,71 @@ pub fn remove(path: str) -> Result<(), IoError> {
     } else {
         Result::Ok(())
     }
+}
+
+pub fn list(path: str) -> Result<Vec<DirEntry>, IoError> {
+    let opened = File::open_with(path, 65536, 0);
+    match opened {
+        Err(error) => Result::Err(error),
+        Ok(directory) => entries(directory.fd),
+    }
+}
+
+fn entries(fd: isize) -> Result<Vec<DirEntry>, IoError> {
+    let alloc = Global::get();
+    let n = 0;
+    let buffer = alloc.make_array::<u8>(&mut n, 4096);
+    let records = Vec::<u8>::new();
+    let outcome: Result<(), IoError> = Result::Ok(());
+    let more = true;
+    while more {
+        let r = getdents64(fd, &mut *buffer, &n, n);
+        if r < 0 {
+            outcome = Result::Err(IoError {code: r});
+            more = false;
+        } else {
+            if r == 0 {
+                more = false;
+            } else {
+                let i = 0;
+                while i < r as usize {
+                    records.push(buffer[i]);
+                    i = i + 1;
+                }
+            }
+        }
+    }
+    alloc.free(buffer);
+    match outcome {
+        Err(error) => Result::Err(error),
+        Ok(_) => Result::Ok(parse_entries(&records)),
+    }
+}
+
+fn byte_at(records: &Vec<u8>, i: usize) -> u8 {
+    if i < records.length() { *records.get(i) } else { 0 }
+}
+
+fn parse_entries(records: &Vec<u8>) -> Vec<DirEntry> {
+    let entries = Vec::<DirEntry>::new();
+    let at = 0;
+    while at + 19 < records.length() {
+        let length = byte_at(records, at + 16) as usize + 256 * (byte_at(records, at + 17) as usize);
+        let directory = byte_at(records, at + 18) == 4;
+        let name = Vec::<u8>::new();
+        let i = at + 19;
+        while byte_at(records, i) != 0 {
+            name.push(byte_at(records, i));
+            i = i + 1;
+        }
+        let checked = Utf8::validate(str {len: name.length(), data: name.as_slice()});
+        match checked {
+            Ok(text) => entries.push(DirEntry {name: String::from(text), directory: directory}),
+            Err(_) => {}
+        };
+        at = if length == 0 { records.length() } else { at + length };
+    }
+    entries
 }
 
 fn c_string(path: str) -> Vec<u8>

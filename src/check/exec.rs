@@ -179,10 +179,11 @@ impl Ctx<'_> {
     }
 
     pub fn stmt(&mut self, stmt: &Stmt) -> Result<Flow> {
-        let started = std::time::Instant::now();
+        let started = crate::check::tracing().then(std::time::Instant::now);
         let flow = self.stmt_inner(stmt);
-        if crate::check::tracing() && started.elapsed().as_millis() >= 100 {
-            eprintln!("      [{:8.3}s] statement at byte {} took {:?} ({} planes, {} hyps)", crate::check::elapsed(), stmt.span.start, started.elapsed(), self.state.planes.len(), self.state.hyps.len());
+        let taken = started.map_or(std::time::Duration::ZERO, |s| s.elapsed());
+        if taken.as_millis() >= 100 {
+            eprintln!("      [{:8.3}s] statement at byte {} took {:?} ({} planes, {} hyps)", crate::check::elapsed(), stmt.span.start, taken, self.state.planes.len(), self.state.hyps.len());
         }
         flow
     }
@@ -546,6 +547,7 @@ impl Ctx<'_> {
         self.state.plane_mut(target).content = content;
         self.state.plane_mut(target).lazy = None;
         self.state.set_type(target, stored_type);
+        self.refresh_element(target);
         self.after_write(target, span)
     }
 

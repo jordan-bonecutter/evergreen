@@ -55,7 +55,6 @@ pub fn layout(program: &Program, ty: &Type) -> Layout {
     if *ty is Machine {
         let found = machine(program, ty);
         if !found.is_some() {
-            drop(found);
             return Layout {size: 0, align: 1};
         }
         let m = found.unwrap();
@@ -76,10 +75,8 @@ pub fn layout(program: &Program, ty: &Type) -> Layout {
     let inner = underlying(program, ty);
     if inner.is_some() {
         let result = layout(program, inner.get());
-        drop(inner);
         return result;
     }
-    drop(inner);
     let fields = struct_fields(program, ty);
     if fields.is_some() {
         let slots = fields.unwrap();
@@ -94,10 +91,8 @@ pub fn layout(program: &Program, ty: &Type) -> Layout {
             }
             i = i + 1;
         }
-        drop(slots);
         return Layout {size: align_up(offset, align), align: align};
     }
-    drop(fields);
     let found = variants(program, ty);
     if found.is_some() {
         let slots = found.unwrap();
@@ -110,20 +105,16 @@ pub fn layout(program: &Program, ty: &Type) -> Layout {
             }
             i = i + 1;
         }
-        drop(slots);
         let payload = widest(&payloads, program);
-        drop(payloads);
         let align = if payload.align > 8 { payload.align } else { 8 };
         return Layout {size: align_up(TAG_SIZE + payload.size, align), align: align};
     }
-    drop(found);
     Layout {size: 0, align: 1}
 }
 
 pub fn field_offset(program: &Program, ty: &Type, field: &String) -> Option<FieldOffset> {
     let fields = struct_fields(program, ty);
     if !fields.is_some() {
-        drop(fields);
         return Option::none();
     }
     let slots = fields.unwrap();
@@ -135,20 +126,17 @@ pub fn field_offset(program: &Program, ty: &Type, field: &String) -> Option<Fiel
         offset = align_up(offset, field_layout.align);
         if slot.name.equals(field) {
             let result = FieldOffset {offset: offset, ty: clone_type(&slot.ty)};
-            drop(slots);
             return Option::some(result);
         }
         offset = offset + field_layout.size;
         i = i + 1;
     }
-    drop(slots);
     Option::none()
 }
 
 pub fn variant_index(program: &Program, ty: &Type, variant: &String) -> Option<VariantIndex> {
     let found = variants(program, ty);
     if !found.is_some() {
-        drop(found);
         return Option::none();
     }
     let slots = found.unwrap();
@@ -157,12 +145,10 @@ pub fn variant_index(program: &Program, ty: &Type, variant: &String) -> Option<V
         let slot = slots.get(i);
         if slot.name.equals(variant) {
             let result = VariantIndex {index: i, payload: clone_option_type(&slot.payload)};
-            drop(slots);
             return Option::some(result);
         }
         i = i + 1;
     }
-    drop(slots);
     Option::none()
 }
 
@@ -174,10 +160,8 @@ pub fn element_layout(program: &Program, pointee: &Type) -> Option<Layout> {
         let inner = underlying(program, pointee);
         if inner.is_some() {
             let result = element_layout(program, inner.get());
-            drop(inner);
             return result;
         }
-        drop(inner);
     }
     Option::none()
 }

@@ -76,7 +76,10 @@ pub fn select(array: TermRef, index: TermRef) -> TermRef {
 }
 
 pub fn store(array: TermRef, index: TermRef, value: TermRef) -> TermRef {
-    app(Func::Store, vec![array, index, value])
+    match &*array {
+        Term::App(Func::Store, args) if args.len() == 3 && args[1] == index => app(Func::Store, vec![args[0].clone(), index, value]),
+        _ => app(Func::Store, vec![array, index, value]),
+    }
 }
 
 pub fn named(name: &str, args: Vec<TermRef>) -> TermRef {

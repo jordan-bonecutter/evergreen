@@ -2,7 +2,7 @@ use crate::check::eval::Operand;
 use crate::check::state::{Content, Lazy, Link, Plane, PlaneId, State};
 use crate::check::{prove, Ctx, Local};
 use crate::diagnostics::{Diagnostic, Result};
-use crate::logic::term::{Prop, TermRef, constant, int, select};
+use crate::logic::term::{Prop, TermRef, constant, int, select, store};
 use crate::model::types::*;
 use crate::model::types::{Place, PlaceRoot};
 use crate::source::Span;
@@ -207,6 +207,9 @@ impl Ctx<'_> {
 
     pub fn kill(&mut self, plane: PlaneId, allocations: bool) {
         let dying = if allocations { self.state.possessions(plane) } else { self.state.fields(plane) };
+        if crate::check::tracing() {
+            eprintln!("      kill {}#{}: {}", self.state.plane(plane).name, plane.0, dying.iter().map(|p| p.0.to_string()).collect::<Vec<_>>().join(" "));
+        }
         for id in &dying {
             self.state.plane_mut(*id).dead = true;
         }
@@ -229,6 +232,9 @@ impl Ctx<'_> {
 
     pub fn check_alive(&self, pointer: PlaneId, span: Span) -> Result<()> {
         let target = self.state.target(pointer);
+        if crate::check::tracing() && (self.dead(pointer) || target.is_some_and(|t| self.dead(t))) {
+            eprintln!("      dead deref {}#{} -> {:?} (holders {:?})", self.state.plane(pointer).name, pointer.0, target.map(|t| (t.0, self.state.plane(t).dead)), self.state.holders(pointer).iter().map(|h| (h.0, self.state.plane(*h).dead)).collect::<Vec<_>>());
+        }
         if self.dead(pointer) || target.is_some_and(|t| self.dead(t)) {
             return Err(Diagnostic::new(span, format!("`{}` refers to storage that has been moved, dropped, reallocated or freed", self.state.plane(pointer).name)));
         }
@@ -249,8 +255,35 @@ impl Ctx<'_> {
         } else {
             self.populate(pointer, &name, &ty);
         }
+        let declared = self.state.plane(pointer).declared.clone();
+        self.state.plane_mut(pointer).ty = declared;
+        self.state.plane_mut(pointer).type_term = None;
+        if crate::check::tracing() {
+            eprintln!("      reseat {}#{}: #{} -> {:?}", name, pointer.0, target.0, self.state.target(pointer).map(|t| t.0));
+        }
         self.kill(target, true);
         self.state.target(pointer).map(|fresh| (target, fresh))
+    }
+
+    pub fn refresh_element(&mut self, plane: PlaneId) {
+        let mut current = plane;
+        while let Some((parent, link)) = self.state.plane(current).parent.clone() {
+            if let Link::Element(index) = link {
+                if let Content::Array { values, types } = self.state.plane(parent).content.clone() {
+                    let value = self.state.value(current);
+                    let name = self.state.plane(current).name.clone();
+                    let symbol = self.state.fresh(&name);
+                    self.state.assume(Prop::eq(symbol.clone(), value));
+                    self.state.plane_mut(parent).content = Content::Array { values: store(values, index, symbol), types };
+                    for element in self.state.elements_of(parent) {
+                        if element != current {
+                            self.state.plane_mut(element).dead = true;
+                        }
+                    }
+                }
+            }
+            current = parent;
+        }
     }
 
     pub fn mark_moved(&mut self, plane: PlaneId, span: Span) -> Result<()> {
@@ -426,6 +459,16 @@ impl Ctx<'_> {
                 continue;
             };
             let name = plane_a.name.clone();
+            let moved = [plane_a, plane_b].into_iter().find(|plane| matches!(plane.content, Content::Moved));
+            if let Some(moved) = moved.filter(|_| merged.storage(*id)) {
+                let plane = merged.plane_mut(*id);
+                plane.content = Content::Moved;
+                plane.dead = true;
+                plane.lazy = None;
+                plane.ty = moved.ty.clone();
+                plane.type_term = moved.type_term.clone();
+                continue;
+            }
             let content = match (&plane_a.content, &plane_b.content) {
                 (Content::Scalar(a), Content::Scalar(b)) if a != b => {
                     let earlier = pre.planes.get(id).and_then(|plane| match &plane.content {

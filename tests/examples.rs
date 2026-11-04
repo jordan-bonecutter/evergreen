@@ -50,7 +50,7 @@ fn bad_examples_are_rejected_for_the_right_reason() {
         ("examples/bad/precondition.evg", "precondition of `increment`"),
         ("examples/bad/overflow.evg", "postcondition"),
         ("examples/bad/invariant.evg", "constructor establishes invariant"),
-        ("examples/bad/use_after_move.evg", "moved out of"),
+        ("examples/bad/use_after_move.evg", "holds a `"),
         ("examples/bad/fungible.evg", "tagged Fungible but has more than one value"),
         ("examples/bad/leak.evg", "must be consumed before it goes out of scope"),
         ("examples/bad/bounds.evg", "the index is within bounds"),

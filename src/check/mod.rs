@@ -52,7 +52,7 @@ pub fn check_program(program: &Program) -> Report {
             if tracing() {
                 eprintln!("checking {}::{}", program.module_path(decl.module), decl.name);
             }
-            let started = std::time::Instant::now();
+            let started = tracing().then(std::time::Instant::now);
             if let Err(diagnostic) = checker.check_fn(FnId(k as u32)) {
                 if tracing() {
                     eprintln!("  failed: {}", diagnostic.message);
@@ -60,17 +60,18 @@ pub fn check_program(program: &Program) -> Report {
                 diagnostics.push(diagnostic);
             }
             if tracing() {
-                eprintln!("  took {:?} for {}", started.elapsed(), decl.name);
+                eprintln!("  took {:?} for {}", started.map_or(std::time::Duration::ZERO, |s| s.elapsed()), decl.name);
             }
         }
     }
     for k in 0..program.impls.len() {
-        let started = std::time::Instant::now();
+        let started = tracing().then(std::time::Instant::now);
         if let Err(diagnostic) = checker.check_impl(ImplId(k as u32)) {
             diagnostics.push(diagnostic);
         }
-        if tracing() && started.elapsed().as_millis() >= 10 {
-            eprintln!("  took {:?} for impl {}", started.elapsed(), program.type_name(&program.impl_decl(ImplId(k as u32)).target));
+        let taken = started.map_or(std::time::Duration::ZERO, |s| s.elapsed());
+        if taken.as_millis() >= 10 {
+            eprintln!("  took {:?} for impl {}", taken, program.type_name(&program.impl_decl(ImplId(k as u32)).target));
         }
     }
     let mut seen = std::collections::HashSet::new();

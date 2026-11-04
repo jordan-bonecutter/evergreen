@@ -10,7 +10,7 @@ python3 -m http.server 4173 --directory web/dist
 ```
 
 Open http://localhost:4173. The separate [Learn page](http://localhost:4173/learn.html)
-has twenty examples and exercises, progressive hints, solutions, per-lesson drafts and progress,
+has twenty-three examples and exercises, progressive hints, solutions, per-lesson drafts and progress,
 and worked facts leading to challenges with overflow, ideal integers, methods, loop invariants, and universal claims. Both pages share the real compiler Worker, run/stop
 controls, diagnostics, and resource limits. Lesson solutions and intentionally
 incomplete starters are checked in the browser compiler test suite.

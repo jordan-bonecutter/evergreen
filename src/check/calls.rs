@@ -48,9 +48,7 @@ impl Ctx<'_> {
         };
         let mut current = plane;
         loop {
-            if matches!(self.state.plane(current).content, Content::Moved) {
-                return Err(Diagnostic::new(span, format!("`{}` has been moved out of", self.state.plane(current).name)));
-            }
+            self.known_shape(current, span)?;
             let ty = self.state.plane(current).ty.clone();
             if let Some((id, bindings, self_type)) = self.lookup_method(&ty, &method.name) {
                 let callee = Callee { id, bindings, receiver: Some(current), self_type: Some(self_type), explicit: generics.to_vec() };
@@ -548,6 +546,7 @@ impl Ctx<'_> {
         self.state.plane_mut(plane).dead = false;
         self.state.plane_mut(plane).ty = ty.clone();
         self.state.plane_mut(plane).type_term = Some(type_term);
+        self.refresh_element(plane);
         self.after_write(plane, span)
     }
 

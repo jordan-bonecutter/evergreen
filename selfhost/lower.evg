@@ -1,4 +1,5 @@
 use std::option::Option;
+use std::result::Result;
 use std::string::String;
 use std::vec::Vec;
 
@@ -184,6 +185,55 @@ fn contains_path(paths: &Vec<Vec<String>>, path: &Vec<String>) -> bool {
     false
 }
 
+pub type MoveState = struct {
+    moved: bool;
+    paths: Vec<Vec<String>>;
+};
+
+fn append_insts(out: &mut Vec<Inst>, extra: Vec<Inst>) {
+    let reversed = Vec::<Inst>::new();
+    let next = extra.pop();
+    while next.is_some() {
+        reversed.push(next.unwrap());
+        next = extra.pop();
+    }
+    let item = reversed.pop();
+    while item.is_some() {
+        out.push(item.unwrap());
+        item = reversed.pop();
+    }
+}
+
+fn any_prefix_of(paths: &Vec<Vec<String>>, path: &Vec<String>) -> bool {
+    let i = 0;
+    while i < paths.length() {
+        if starts_with(path, paths.get(i)) {
+            return true;
+        }
+        i = i + 1;
+    }
+    false
+}
+
+fn relative_paths(paths: &Vec<Vec<String>>, prefix: &Vec<String>) -> Vec<Vec<String>> {
+    let out = Vec::<Vec<String>>::new();
+    let i = 0;
+    while i < paths.length() {
+        let path = paths.get(i);
+        if starts_with(path, prefix) && path.length() > prefix.length() {
+            let tail = Vec::<String>::new();
+            let k = prefix.length();
+            while k < path.length() {
+                tail.push(path.get(k).clone());
+                k = k + 1;
+            }
+            out.push(tail);
+        }
+        i = i + 1;
+    }
+    out
+}
+
 fn any_extends(paths: &Vec<Vec<String>>, prefix: &Vec<String>) -> bool {
     let i = 0;
     while i < paths.length() {
@@ -231,14 +281,11 @@ impl Generator {
             erased_bindings.push(Binding {param: bindings.get(i).param, arg: erase_arg(&bindings.get(i).arg)});
             i = i + 1;
         }
-        drop(bindings);
         let erased_self: Option<Type> = if self_type.is_some() { Option::some(erase_places(self_type.get())) } else { Option::none() };
-        drop(self_type);
         let erased = Instance {id: id, bindings: erased_bindings, self_type: erased_self};
         let k = 0;
         while k < self.instances.length() {
             if same_instance(self.instances.get(k), &erased) {
-                drop(erased);
                 return k;
             }
             k = k + 1;
@@ -267,64 +314,57 @@ pub fn find_main(program: &Program) -> Option<usize> {
     let key = String::from("main");
     let root = program.roots.get(&key);
     if !root.is_some() {
-        drop(root);
-        drop(key);
         return Option::none();
     }
     let module = *(root.unwrap());
     if module >= program.namespaces.length() {
-        drop(key);
         return Option::none();
     }
     let item = program.namespaces.get(module).items.get(&key);
-    drop(key);
     if item.is_some() {
         return fn_id_of(item.unwrap());
     }
-    drop(item);
     Option::none()
 }
 
-pub fn compile(program: &Program, failure: &mut Option<Diag>) -> Vec<u8> {
+pub fn compile(program: &Program) -> Result<Vec<u8>, Diag> {
     let main = find_main(program);
     if !main.is_some() {
-        drop(main);
-        *failure = Option::some(Diag {message: String::from("the program module has no `main` function"), at: 0});
-        return Vec::<u8>::new();
+        return Result::Err(Diag {message: String::from("the program module has no `main` function"), at: 0});
     }
     let generator = Generator::new();
     let entry = generator.instance(Instance {id: main.unwrap(), bindings: Vec::<Binding>::new(), self_type: Option::<Type>::none()});
     let next = generator.queue.pop();
     while next.is_some() {
         let index = next.unwrap();
-        let lowered = lower_function(program, &mut generator, index, failure);
-        if index < generator.functions.length() {
-            *generator.functions.get_mut(index) = lowered;
-        } else {
-            drop(lowered);
-        }
+        let lowered = lower_function(program, &mut generator, index);
+        match lowered {
+            Err(diag) => {
+                return Result::Err(diag);
+            },
+            Ok(function) => {
+                if index < generator.functions.length() {
+                    *generator.functions.get_mut(index) = function;
+                }
+            },
+        };
         next = generator.queue.pop();
     }
-    drop(next);
     let {instances, queue, functions, data} = generator;
-    drop(instances);
-    drop(queue);
-    let image = if failure.is_some() || entry >= functions.length() { Vec::<u8>::new() } else { emit_image(&functions, &data, entry) };
-    drop(functions);
-    drop(data);
-    image
+    if entry >= functions.length() {
+        return Result::Err(Diag {message: String::from("`main` was not lowered"), at: 0});
+    }
+    Result::Ok(emit_image(&functions, &data, entry))
 }
 
-fn lower_function(program: &Program, generator: &mut Generator, index: usize, failure: &mut Option<Diag>) -> Function {
+fn lower_function(program: &Program, generator: &mut Generator, index: usize) -> Result<Function, Diag> {
     if index >= generator.instances.length() {
-        return Function {body: Vec::<Inst>::new(), frame_size: 0};
+        return Result::Ok(Function {body: Vec::<Inst>::new(), frame_size: 0});
     }
     let instance = clone_instance(generator.instances.get(index));
     let {id, bindings, self_type} = instance;
     if id >= program.fns.length() {
-        drop(bindings);
-        drop(self_type);
-        return Function {body: Vec::<Inst>::new(), frame_size: 0};
+        return Result::Ok(Function {body: Vec::<Inst>::new(), frame_size: 0});
     }
     let decl = program.fns.get(id);
     let generics = Vec::<GenericParameter>::new();
@@ -357,15 +397,13 @@ fn lower_function(program: &Program, generator: &mut Generator, index: usize, fa
     let lowering = Lowering {module: module, generics: generics, bindings: bindings, self_type: self_type, scopes: scopes, frame: -16, ret: Type::Unit, blocks: blocks, inferred: Vec::<InferredLocal>::new(), loop_scopes: Vec::<usize>::new(), failure: Option::none()};
     lowering.ret = lowering.subst(&decl.ret);
     lowering.function(program, generator, id);
-    let body = lowering.blocks.pop();
-    let frame = lowering.frame;
-    if lowering.failure.is_some() && !failure.is_some() {
-        let diag = lowering.failure.get();
-        *failure = Option::some(Diag {message: diag.message.clone(), at: diag.at});
+    let {module, generics, bindings, self_type, scopes, frame, ret, blocks, inferred, loop_scopes, failure} = lowering;
+    if failure.is_some() {
+        return Result::Err(failure.unwrap());
     }
-    drop(lowering);
-    let insts = if body.is_some() { body.unwrap() } else { drop(body); Vec::<Inst>::new() };
-    Function {body: insts, frame_size: align_up((0 - frame) as usize, 16)}
+    let body = blocks.pop();
+    let insts = if body.is_some() { body.unwrap() } else { Vec::<Inst>::new() };
+    Result::Ok(Function {body: insts, frame_size: align_up((0 - frame) as usize, 16)})
 }
 
 impl Lowering {
@@ -393,7 +431,6 @@ impl Lowering {
     method& subst(ty: &Type) -> Type {
         let with_self = if self.self_type.is_some() { substitute_self(ty, self.self_type.get()) } else { clone_type(ty) };
         let result = substitute(&with_self, &self.bindings);
-        drop(with_self);
         result
     }
 
@@ -403,9 +440,7 @@ impl Lowering {
         if !scope.ok() {
             self.fail("cannot lower a type", ty.span.start);
         }
-        drop(scope);
         let result = self.subst(&lowered);
-        drop(lowered);
         result
     }
 
@@ -419,7 +454,6 @@ impl Lowering {
     mut method& emit(inst: Inst) {
         let n = self.blocks.length();
         if n == 0 {
-            drop(inst);
             return;
         }
         self.blocks.get_mut(n - 1).push(inst);
@@ -431,14 +465,12 @@ impl Lowering {
 
     mut method& close() -> Vec<Inst> {
         let block = self.blocks.pop();
-        if block.is_some() { block.unwrap() } else { drop(block); Vec::<Inst>::new() }
+        if block.is_some() { block.unwrap() } else { Vec::<Inst>::new() }
     }
 
     mut method& push_local(name: &String, ty: Type, storage: Storage) {
         let n = self.scopes.length();
         if n == 0 {
-            drop(ty);
-            drop(storage);
             return;
         }
         self.scopes.get_mut(n - 1).push(Local {name: name.clone(), ty: ty, storage: storage, moved: false, moved_fields: Vec::<Vec<String>>::new()});
@@ -479,7 +511,6 @@ impl Lowering {
     mut method& mark_moved(name: &String) {
         let found = self.lookup(name);
         if !found.is_some() {
-            drop(found);
             return;
         }
         let index = found.unwrap();
@@ -506,44 +537,29 @@ impl Lowering {
             k = k - 1;
             reversed.push(path.get(k).clone());
         }
-        drop(path);
-        if !(root.kind is Path) {
-            drop(reversed);
-            return;
-        }
-        let name = single_name(&(root.kind as Path));
+        let name: Option<String> = if root.kind is Path { single_name(&(root.kind as Path)) } else if root.kind is SelfValue { Option::some(String::from("self")) } else { Option::none() };
         if !name.is_some() {
-            drop(name);
-            drop(reversed);
             return;
         }
         let local_name = name.unwrap();
         let found = self.lookup(&local_name);
         if !found.is_some() {
-            drop(found);
-            drop(local_name);
-            drop(reversed);
             return;
         }
         let index = found.unwrap();
         let ty = if reversed.length() == 0 { self.local_type(&index) } else { self.type_of(program, expr) };
         let plain = copiable(program, &ty) && !(ty is Shared);
-        drop(ty);
-        drop(local_name);
         if plain {
-            drop(reversed);
             return;
         }
         if index.scope < self.scopes.length() && index.index < self.scopes.get(index.scope).length() {
             let local = self.scopes.get_mut(index.scope).get_mut(index.index);
             if reversed.length() == 0 {
-                drop(reversed);
                 local.moved = true;
             } else {
                 local.moved_fields.push(reversed);
             }
         } else {
-            drop(reversed);
         }
     }
 
@@ -555,13 +571,11 @@ impl Lowering {
         if !(decl.receiver is None) {
             let self_type = clone_option_type(&self.self_type);
             if !self_type.is_some() {
-                drop(self_type);
                 self.fail("a member needs a self type", decl.span.start);
                 return;
             }
             let name = String::from("self");
             self.push_local(&name, self_type.unwrap(), Storage::Indirect(Indirect {slot: SELF_SLOT, offset: 0}));
-            drop(name);
             offset = offset + 8;
         }
         let i = 0;
@@ -579,9 +593,8 @@ impl Lowering {
             let tail = self.block(program, generator, &(decl.body as Block), Option::some(result), Option::some(clone_type(&ret)));
             if !(tail is Never) {
                 self.store_result(program, result, &ret);
+                self.drop_scope(program, generator, 0);
             }
-            drop(tail);
-            drop(ret);
         } else if decl.body is Extern {
             self.intrinsic(program, id);
         } else if decl.body is Abstract {
@@ -641,10 +654,8 @@ impl Lowering {
             }
         }
         if module_name.as_str().equals(&"std::sys") {
-            drop(module_name);
             let spec = syscall_spec(&decl.name);
             if !spec.is_some() {
-                drop(spec);
                 self.fail("unknown system call", decl.span.start);
                 return;
             }
@@ -655,7 +666,6 @@ impl Lowering {
                 frame_slots.push(SELF_SLOT + 8 * (*slots.get(k) as isize));
                 k = k + 1;
             }
-            drop(slots);
             self.emit(Inst::Syscall(SyscallInst {number: number, slots: frame_slots}));
             if !(decl.ret is Unit) && !(decl.ret is Never) {
                 self.store_scalar_result();
@@ -668,12 +678,15 @@ impl Lowering {
             if element.is_some() {
                 element_size = layout(program, element.get()).size;
             }
-            drop(element);
         }
         let name = decl.name.as_str();
         if module_name.as_str().equals(&"std::mem") && name.equals(&"load") {
             self.load_slot(SELF_SLOT);
             self.load_word();
+            self.store_scalar_result();
+        } else if module_name.as_str().equals(&"std::mem") && name.equals(&"load_byte") {
+            self.load_slot(SELF_SLOT);
+            self.emit(Inst::Load(LoadInst {offset: 0, width: Width::B1, signed: false}));
             self.store_scalar_result();
         } else if module_name.as_str().equals(&"std::mem") && name.equals(&"store") {
             self.load_slot(SELF_SLOT + 8);
@@ -730,7 +743,6 @@ impl Lowering {
         } else {
             self.fail("no runtime implementation for this extern function", decl.span.start);
         }
-        drop(module_name);
     }
 
     mut method& block(program: &Program, generator: &mut Generator, block: &Block, dest: Option<isize>, expected: Option<Type>) -> Type {
@@ -750,7 +762,6 @@ impl Lowering {
             let tail = block.tail.get().get();
             let inferred = self.type_of(program, tail);
             let chosen = if has_params(&inferred) && expected.is_some() { clone_type(expected.get()) } else { clone_type(&inferred) };
-            drop(inferred);
             if dest.is_some() {
                 self.emit_into(program, generator, tail, *dest.get(), &chosen);
             } else {
@@ -759,13 +770,10 @@ impl Lowering {
             self.note_move(program, tail);
             ty = chosen;
         }
-        drop(expected);
-        drop(dest);
         if !diverged {
             self.drop_scope(program, generator, self.scopes.length() - 1);
         }
         let finished = self.scopes.pop();
-        drop(finished);
         ty
     }
 
@@ -794,9 +802,7 @@ impl Lowering {
             self.open();
             self.loop_scopes.push(self.scopes.length());
             let body_type = self.block(program, generator, &looped.body, Option::<isize>::none(), Option::<Type>::none());
-            drop(body_type);
             let finished = self.loop_scopes.pop();
-            drop(finished);
             let body = self.close();
             self.emit(Inst::Loop(LoopInst {condition: condition, body: body}));
             return false;
@@ -824,7 +830,6 @@ impl Lowering {
                 self.emit_into(program, generator, value.get(), temp, &ret);
                 self.note_move(program, value.get());
                 self.store_result(program, temp, &ret);
-                drop(ret);
             }
             let scope = self.scopes.length();
             while scope > 0 {
@@ -843,12 +848,10 @@ impl Lowering {
             let expr = &(&(stmt.kind as Expr)).expr;
             let ty = self.type_of(program, expr);
             if ty is Never {
-                drop(ty);
                 self.emit_scalar(program, generator, expr);
                 return true;
             }
             self.discard(program, generator, expr, &ty);
-            drop(ty);
             return false;
         }
         false
@@ -867,7 +870,6 @@ impl Lowering {
         let names = &(binding.binding as Destructure);
         let source_type = self.type_of(program, &binding.init);
         let placed = self.place_storage(program, generator, &binding.init, &source_type);
-        drop(source_type);
         let {storage, aggregate} = placed;
         let i = 0;
         while i < names.length() {
@@ -877,13 +879,10 @@ impl Lowering {
                 let {offset, ty} = field.unwrap();
                 self.push_local(&name.name, ty, shifted(&storage, offset as isize));
             } else {
-                drop(field);
                 self.fail("no such field to destructure", name.span.start);
             }
             i = i + 1;
         }
-        drop(storage);
-        drop(aggregate);
         let source = &binding.init;
         while source.kind is Cast {
             source = (&(source.kind as Cast)).operand.get();
@@ -893,19 +892,16 @@ impl Lowering {
             if name.is_some() {
                 self.mark_moved(name.get());
             }
-            drop(name);
         }
         if source.kind is SelfValue {
             let name = String::from("self");
             self.mark_moved(&name);
-            drop(name);
         }
     }
 
     mut method& value_type(program: &Program, init: &Expr) -> Type {
         let ty = self.type_of(program, init);
         if ty is Integer {
-            drop(ty);
             return self.machine_named(program, "usize");
         }
         ty
@@ -915,25 +911,20 @@ impl Lowering {
         if expr.kind is SelfValue {
             let name = String::from("self");
             let found = self.lookup(&name);
-            drop(name);
             if found.is_some() {
                 let index = found.unwrap();
                 return self.through_pointer(self.local_storage(&index), self.local_type(&index));
             }
-            drop(found);
             self.fail("no `self` here", expr.span.start);
         } else if expr.kind is Path {
             let name = single_name(&(expr.kind as Path));
             if name.is_some() {
                 let found = self.lookup(name.get());
                 if found.is_some() {
-                    drop(name);
                     let index = found.unwrap();
                     return self.through_pointer(self.local_storage(&index), self.local_type(&index));
                 }
-                drop(found);
             }
-            drop(name);
         }
         let slot = self.alloc(&layout(program, ty));
         self.emit_into(program, generator, expr, slot, ty);
@@ -943,17 +934,14 @@ impl Lowering {
     mut method& through_pointer(storage: Storage, ty: Type) -> Placed {
         let inner = pointee(&ty);
         if !inner.is_some() {
-            drop(inner);
             return Placed {storage: storage, aggregate: ty};
         }
-        drop(ty);
         if storage is Frame {
             let disp = *(&(storage as Frame));
             return Placed {storage: Storage::Indirect(Indirect {slot: disp, offset: 0}), aggregate: inner.unwrap()};
         }
         let slot = self.alloc(&pointer_layout());
         self.address_of_storage(&storage);
-        drop(storage);
         self.load_word();
         self.emit(Inst::StoreFrame(FrameStore {offset: slot, width: Width::B8}));
         Placed {storage: Storage::Indirect(Indirect {slot: slot, offset: 0}), aggregate: inner.unwrap()}
@@ -975,27 +963,25 @@ impl Lowering {
         let ty = self.type_of(program, target);
         let value_type = self.type_of(program, value);
         let stored = if value_type is Integer || has_params(&value_type) { clone_type(&ty) } else { clone_type(&value_type) };
-        drop(ty);
-        drop(value_type);
         let size = layout(program, &stored).size;
         if self.is_scalar(program, &stored) {
             self.emit_scalar(program, generator, value);
             self.emit(Inst::Push);
+            self.drop_previous(program, generator, target, &ty);
             self.emit_address(program, generator, target);
             self.emit(Inst::Pop);
             let width = width_of_size(size);
             if width.is_some() {
                 self.emit(Inst::Store(width.unwrap()));
             } else {
-                drop(width);
             }
         } else {
             let temp = self.alloc(&layout(program, &stored));
             self.emit_into(program, generator, value, temp, &stored);
+            self.drop_previous(program, generator, target, &ty);
             self.emit_address(program, generator, target);
             self.emit(Inst::CopyFromFrame(CopyInst {offset: temp, size: size}));
         }
-        drop(stored);
         self.note_move(program, value);
     }
 
@@ -1004,16 +990,13 @@ impl Lowering {
     {
         let key = String::from(name);
         let found = program.prelude.get(&key);
-        drop(key);
         if found.is_some() {
             let id = type_id_of(found.unwrap());
             if id.is_some() {
                 return Type::Machine(id.unwrap());
             }
-            drop(id);
             return Type::Integer;
         }
-        drop(found);
         Type::Integer
     }
 
@@ -1042,7 +1025,6 @@ impl Lowering {
         if *ty is Named {
             let inner = underlying(program, ty);
             let answer = inner.is_some() && self.is_scalar(program, inner.get());
-            drop(inner);
             return answer;
         }
         false
@@ -1052,7 +1034,6 @@ impl Lowering {
         let size = layout(program, ty).size;
         let width = width_of_size(size);
         if !width.is_some() {
-            drop(width);
             return Option::none();
         }
         Option::some(ScalarWidth {width: width.unwrap(), signed: is_signed(program, ty)})
@@ -1084,7 +1065,6 @@ impl Lowering {
                     }
                 }
             } else {
-                drop(owner);
             }
             i = i + 1;
         }
@@ -1112,7 +1092,6 @@ impl Lowering {
                 self.emit(Inst::Call(free.unwrap()));
                 self.emit(Inst::Release(32));
             } else {
-                drop(free);
             }
             self.emit(Inst::PopA);
             return;
@@ -1129,13 +1108,11 @@ impl Lowering {
             while k < decl.methods.length() {
                 let candidate = *decl.methods.get(k);
                 if candidate < program.fns.length() && program.fns.get(candidate).name.as_str().equals(&"drop") {
-                    drop(member);
                     member = Option::some(candidate);
                 }
                 k = k + 1;
             }
             if !member.is_some() {
-                drop(member);
                 return;
             }
             let bindings = Vec::<Binding>::new();
@@ -1150,14 +1127,11 @@ impl Lowering {
             self.emit(Inst::Release(16));
             return;
         }
-        drop(imp);
         let inner = underlying(program, ty);
         if inner.is_some() {
             self.emit_drop(program, generator, inner.get());
-            drop(inner);
             return;
         }
-        drop(inner);
         let fields = struct_fields(program, ty);
         if fields.is_some() {
             let slots = fields.unwrap();
@@ -1172,14 +1146,11 @@ impl Lowering {
                         self.emit_drop(program, generator, &slot.ty);
                         self.emit(Inst::PopA);
                     }
-                    drop(field);
                 }
                 i = i + 1;
             }
-            drop(slots);
             return;
         }
-        drop(fields);
         let found = variants(program, ty);
         if found.is_some() {
             let slots = found.unwrap();
@@ -1205,10 +1176,8 @@ impl Lowering {
                 }
                 k = k + 1;
             }
-            drop(slots);
             return;
         }
-        drop(found);
     }
 
     mut method& drop_scope(program: &Program, generator: &mut Generator, index: usize) {
@@ -1229,7 +1198,6 @@ impl Lowering {
             }
             let ty = clone_type(&self.scopes.get(index).get(i).ty);
             if !self.needs_drop(program, &ty) {
-                drop(ty);
                 continue;
             }
             let storage = clone_storage(&self.scopes.get(index).get(i).storage);
@@ -1241,18 +1209,13 @@ impl Lowering {
                 let paths = clone_paths(&self.scopes.get(index).get(i).moved_fields);
                 let prefix = Vec::<String>::new();
                 self.drop_remaining(program, generator, &storage, &ty, &paths, &prefix);
-                drop(prefix);
-                drop(paths);
             }
-            drop(storage);
-            drop(ty);
         }
     }
 
     mut method& drop_remaining(program: &Program, generator: &mut Generator, storage: &Storage, ty: &Type, moved: &Vec<Vec<String>>, prefix: &Vec<String>) {
         let fields = struct_fields(program, ty);
         if !fields.is_some() {
-            drop(fields);
             return;
         }
         let slots = fields.unwrap();
@@ -1262,7 +1225,6 @@ impl Lowering {
             let path = clone_path(prefix);
             path.push(slot.name.clone());
             if contains_path(moved, &path) {
-                drop(path);
                 i = i + 1;
                 continue;
             }
@@ -1275,13 +1237,9 @@ impl Lowering {
                     self.address_of_storage(&field_storage);
                     self.emit_drop(program, generator, &slot.ty);
                 }
-                drop(field_storage);
             }
-            drop(field);
-            drop(path);
             i = i + 1;
         }
-        drop(slots);
     }
 
     mut method& emit_into(program: &Program, generator: &mut Generator, expr: &Expr, dest: isize, ty: &Type) {
@@ -1289,7 +1247,6 @@ impl Lowering {
             let literal = &(expr.kind as StructLit);
             let declared = self.lower_type(program, &literal.ty);
             let lit_type = self.infer_struct(program, &declared, &literal.fields);
-            drop(declared);
             let i = 0;
             while i < literal.fields.length() {
                 let init = literal.fields.get(i);
@@ -1297,15 +1254,12 @@ impl Lowering {
                 if field.is_some() {
                     let {offset, ty} = field.unwrap();
                     self.emit_into(program, generator, &init.value, dest + offset as isize, &ty);
-                    drop(ty);
                     self.note_move(program, &init.value);
                 } else {
-                    drop(field);
                     self.fail("no such field in this struct literal", init.name.span.start);
                 }
                 i = i + 1;
             }
-            drop(lit_type);
             return;
         }
         if expr.kind is Str {
@@ -1315,9 +1269,6 @@ impl Lowering {
             let len_key = String::from("len");
             let data = field_offset(program, &str_type, &data_key);
             let len = field_offset(program, &str_type, &len_key);
-            drop(data_key);
-            drop(len_key);
-            drop(str_type);
             if data.is_some() && len.is_some() {
                 let blob = generator.data(text);
                 self.emit(Inst::Data(blob));
@@ -1327,18 +1278,14 @@ impl Lowering {
             } else {
                 self.fail("string literals need `std::str`", expr.span.start);
             }
-            drop(data);
-            drop(len);
             return;
         }
         if expr.kind is Block {
             let result = self.block(program, generator, &(expr.kind as Block), Option::some(dest), Option::some(clone_type(ty)));
-            drop(result);
             return;
         }
         if expr.kind is Update {
             let result = self.block(program, generator, &(&(expr.kind as Update)).body, Option::some(dest), Option::some(clone_type(ty)));
-            drop(result);
             return;
         }
         if expr.kind is If {
@@ -1362,13 +1309,11 @@ impl Lowering {
             let cast = &(expr.kind as Cast);
             let variant = self.variant_cast(program, cast.operand.get(), &cast.ty);
             if variant.is_some() {
-                drop(variant);
                 let size = layout(program, ty).size;
                 self.emit_address(program, generator, expr);
                 self.copy_to_frame(dest, size);
                 return;
             }
-            drop(variant);
         }
         if expr.kind is Path {
             let variant = self.path_variant(program, &(expr.kind as Path));
@@ -1377,7 +1322,6 @@ impl Lowering {
                 self.emit_call(program, generator, Callee::Variant(found), Option::<Expr>::none(), &Vec::<Expr>::new(), Option::some(dest), ty, expr.span.start);
                 return;
             }
-            drop(variant);
         }
         if self.is_scalar(program, ty) {
             self.emit_scalar(program, generator, expr);
@@ -1385,7 +1329,6 @@ impl Lowering {
             if width.is_some() {
                 self.emit(Inst::StoreFrame(FrameStore {offset: dest, width: clone_width(&width.get().width)}));
             }
-            drop(width);
             return;
         }
         if expr.kind is Path || expr.kind is Field || expr.kind is Index || expr.kind is SelfValue || expr.kind is Cast || (expr.kind is Unary && (&(expr.kind as Unary)).op is Deref) {
@@ -1414,7 +1357,6 @@ impl Lowering {
     mut method& infer_variant(program: &Program, ty: &Type, variant: &String, args: &Vec<Expr>, expected: &Option<Type>) -> Type {
         let placeholders = placeholders_of(program, ty);
         if placeholders.length() == 0 {
-            drop(placeholders);
             return clone_type(ty);
         }
         let bindings = Vec::<Binding>::new();
@@ -1422,24 +1364,18 @@ impl Lowering {
         if slot.is_some() && slot.get().payload.is_some() && args.length() > 0 {
             let actual = self.value_type(program, args.get(0));
             unify_infer(slot.get().payload.get(), &actual, &mut bindings, &placeholders);
-            drop(actual);
         }
-        drop(slot);
         if expected.is_some() {
             let inferred = substitute(ty, &bindings);
             unify_infer(&inferred, expected.get(), &mut bindings, &placeholders);
-            drop(inferred);
         }
         let result = substitute(ty, &bindings);
-        drop(bindings);
-        drop(placeholders);
         result
     }
 
     mut method& infer_struct(program: &Program, ty: &Type, fields: &Vec<FieldInit>) -> Type {
         let declared = struct_fields(program, ty);
         if !declared.is_some() {
-            drop(declared);
             return clone_type(ty);
         }
         let slots = declared.unwrap();
@@ -1453,54 +1389,281 @@ impl Lowering {
                 if fields.get(k).name.name.equals(&slot.name) {
                     let actual = self.value_type(program, &fields.get(k).value);
                     unify_infer(&slot.ty, &actual, &mut bindings, &placeholders);
-                    drop(actual);
                 }
                 k = k + 1;
             }
             i = i + 1;
         }
-        drop(slots);
         let result = substitute(ty, &bindings);
-        drop(bindings);
-        drop(placeholders);
         result
     }
 
     mut method& emit_if(program: &Program, generator: &mut Generator, branch: &IfExpr, dest: Option<isize>, ty: &Type) {
         self.emit_scalar(program, generator, branch.condition.get());
+        let before = self.moves();
         self.open();
         let then_type = self.block(program, generator, &branch.then, clone_dest(&dest), Option::some(clone_type(ty)));
-        drop(then_type);
-        let then = self.close();
+        let then_insts = self.close();
+        let after_then = self.moves();
+        self.restore_moves(&before);
         self.open();
+        let else_type = Type::Unit;
         if branch.otherwise.is_some() {
             let otherwise = branch.otherwise.get().get();
+            else_type = self.type_of(program, otherwise);
             if dest.is_some() {
                 self.emit_into(program, generator, otherwise, *dest.get(), ty);
             } else {
-                let other_type = self.type_of(program, otherwise);
-                self.discard(program, generator, otherwise, &other_type);
-                drop(other_type);
+                self.discard(program, generator, otherwise, &else_type);
             }
         }
-        drop(dest);
-        let otherwise = self.close();
-        self.emit(Inst::If(IfInst {then: then, otherwise: otherwise}));
+        let else_insts = self.close();
+        let after_else = self.moves();
+        let then_diverges = then_type is Never;
+        let else_diverges = else_type is Never;
+        if !then_diverges && !else_diverges {
+            self.open();
+            self.equalize(program, generator, &after_then, &after_else);
+            append_insts(&mut then_insts, self.close());
+            self.open();
+            self.equalize(program, generator, &after_else, &after_then);
+            append_insts(&mut else_insts, self.close());
+            self.merge_moves(&after_then, &after_else);
+        } else if then_diverges {
+            self.restore_moves(&after_else);
+        } else {
+            self.restore_moves(&after_then);
+        }
+        self.emit(Inst::If(IfInst {then: then_insts, otherwise: else_insts}));
+    }
+
+    method& moves() -> Vec<MoveState> {
+        let out = Vec::<MoveState>::new();
+        let s = 0;
+        while s < self.scopes.length() {
+            let scope = self.scopes.get(s);
+            let i = 0;
+            while i < scope.length() {
+                out.push(MoveState {moved: scope.get(i).moved, paths: clone_paths(&scope.get(i).moved_fields)});
+                i = i + 1;
+            }
+            s = s + 1;
+        }
+        out
+    }
+
+    mut method& restore_moves(moves: &Vec<MoveState>) {
+        let k = 0;
+        let s = 0;
+        while s < self.scopes.length() {
+            let scope = self.scopes.get_mut(s);
+            let i = 0;
+            while i < scope.length() {
+                if k < moves.length() {
+                    let local = scope.get_mut(i);
+                    local.moved = moves.get(k).moved;
+                    let paths = clone_paths(&moves.get(k).paths);
+                    swap_types(local.moved_fields, paths);
+                }
+                k = k + 1;
+                i = i + 1;
+            }
+            s = s + 1;
+        }
+    }
+
+    mut method& merge_moves(a: &Vec<MoveState>, b: &Vec<MoveState>) {
+        let k = 0;
+        let s = 0;
+        while s < self.scopes.length() {
+            let scope = self.scopes.get_mut(s);
+            let i = 0;
+            while i < scope.length() {
+                if k < a.length() && k < b.length() {
+                    let paths = clone_paths(&a.get(k).paths);
+                    let extra = &b.get(k).paths;
+                    let p = 0;
+                    while p < extra.length() {
+                        if !contains_path(&paths, extra.get(p)) {
+                            paths.push(clone_path(extra.get(p)));
+                        }
+                        p = p + 1;
+                    }
+                    let local = scope.get_mut(i);
+                    local.moved = a.get(k).moved || b.get(k).moved;
+                    swap_types(local.moved_fields, paths);
+                }
+                k = k + 1;
+                i = i + 1;
+            }
+            s = s + 1;
+        }
+    }
+
+    mut method& equalize(program: &Program, generator: &mut Generator, mine: &Vec<MoveState>, other: &Vec<MoveState>) {
+        let k = 0;
+        let s = 0;
+        while s < self.scopes.length() {
+            let i = 0;
+            while s < self.scopes.length() && i < self.scopes.get(s).length() {
+                if k < mine.length() && k < other.length() {
+                    let scope = self.scopes.get(s);
+                    let local = scope.get(i);
+                    let is_self = local.name.as_str().equals(&"self");
+                    let ty = clone_type(&local.ty);
+                    let storage = clone_storage(&local.storage);
+                    let here = mine.get(k);
+                    let there = other.get(k);
+                    if !is_self && !here.moved && self.needs_drop(program, &ty) {
+                        if there.moved {
+                            if here.paths.length() == 0 {
+                                self.address_of_storage(&storage);
+                                self.emit_drop(program, generator, &ty);
+                            } else {
+                                let prefix = Vec::<String>::new();
+                                self.drop_remaining(program, generator, &storage, &ty, &here.paths, &prefix);
+                            }
+                        } else {
+                            let p = 0;
+                            while p < there.paths.length() {
+                                let path = there.paths.get(p);
+                                if !any_prefix_of(&here.paths, path) {
+                                    let nested = relative_paths(&here.paths, path);
+                                    let place = self.field_place(program, &storage, &ty, path);
+                                    if place.is_some() {
+                                        let placed = place.unwrap();
+                                        if nested.length() == 0 {
+                                            if self.needs_drop(program, &placed.aggregate) {
+                                                self.address_of_storage(&placed.storage);
+                                                self.emit_drop(program, generator, &placed.aggregate);
+                                            }
+                                        } else {
+                                            let prefix = Vec::<String>::new();
+                                            self.drop_remaining(program, generator, &placed.storage, &placed.aggregate, &nested, &prefix);
+                                        }
+                                    } else {
+                                    }
+                                }
+                                p = p + 1;
+                            }
+                        }
+                    }
+                }
+                k = k + 1;
+                i = i + 1;
+            }
+            s = s + 1;
+        }
+    }
+
+    method& field_place(program: &Program, storage: &Storage, ty: &Type, path: &Vec<String>) -> Option<Placed> {
+        let current_storage = clone_storage(storage);
+        let current_type = clone_type(ty);
+        let i = 0;
+        while i < path.length() {
+            let field = field_offset(program, &current_type, path.get(i));
+            if !field.is_some() {
+                return Option::none();
+            }
+            let found = field.unwrap();
+            let next_storage = shifted(&current_storage, found.offset as isize);
+            current_storage = next_storage;
+            let {offset, ty} = found;
+            current_type = ty;
+            i = i + 1;
+        }
+        Option::some(Placed {storage: current_storage, aggregate: current_type})
+    }
+
+    mut method& drop_previous(program: &Program, generator: &mut Generator, target: &Expr, ty: &Type) {
+        if !self.needs_drop(program, ty) {
+            return;
+        }
+        let path = Vec::<String>::new();
+        let root = target;
+        while root.kind is Field {
+            let field = &(root.kind as Field);
+            path.push(field.name.name.clone());
+            root = field.base.get();
+        }
+        let reversed = Vec::<String>::new();
+        let k = path.length();
+        fact bounded = k <= path.len;
+        while k > 0 {
+            k = k - 1;
+            reversed.push(path.get(k).clone());
+        }
+        let name: Option<String> = if root.kind is Path { single_name(&(root.kind as Path)) } else if root.kind is SelfValue { Option::some(String::from("self")) } else { Option::none() };
+        let found: Option<LocalIndex> = if name.is_some() { self.lookup(name.get()) } else { Option::none() };
+        if !found.is_some() {
+            self.emit_address(program, generator, target);
+            self.emit_drop(program, generator, ty);
+            return;
+        }
+        let index = found.unwrap();
+        let local_name = name.unwrap();
+        if index.scope >= self.scopes.length() || index.index >= self.scopes.get(index.scope).length() {
+            return;
+        }
+        let local = self.scopes.get(index.scope).get(index.index);
+        if local.moved || any_prefix_of(&local.moved_fields, &reversed) {
+            self.clear_moves(&local_name, &reversed);
+            return;
+        }
+        let nested = relative_paths(&local.moved_fields, &reversed);
+        let storage = clone_storage(&local.storage);
+        let local_type = clone_type(&local.ty);
+        if nested.length() == 0 {
+            self.emit_address(program, generator, target);
+            self.emit_drop(program, generator, ty);
+        } else {
+            let place = self.field_place(program, &storage, &local_type, &reversed);
+            if place.is_some() {
+                let placed = place.unwrap();
+                let prefix = Vec::<String>::new();
+                self.drop_remaining(program, generator, &placed.storage, &placed.aggregate, &nested, &prefix);
+            } else {
+            }
+        }
+        self.clear_moves(&local_name, &reversed);
+    }
+
+    mut method& clear_moves(name: &String, path: &Vec<String>) {
+        let found = self.lookup(name);
+        if !found.is_some() {
+            return;
+        }
+        let index = found.unwrap();
+        if index.scope >= self.scopes.length() || index.index >= self.scopes.get(index.scope).length() {
+            return;
+        }
+        let local = self.scopes.get_mut(index.scope).get_mut(index.index);
+        if path.length() == 0 {
+            local.moved = false;
+            let cleared = Vec::<Vec<String>>::new();
+            swap_types(local.moved_fields, cleared);
+            return;
+        }
+        let kept = Vec::<Vec<String>>::new();
+        let i = 0;
+        while i < local.moved_fields.length() {
+            if !starts_with(local.moved_fields.get(i), path) {
+                kept.push(clone_path(local.moved_fields.get(i)));
+            }
+            i = i + 1;
+        }
+        swap_types(local.moved_fields, kept);
     }
 
     mut method& emit_match(program: &Program, generator: &mut Generator, matched: &MatchExpr, dest: Option<isize>, ty: &Type) {
         let scrutinee = matched.scrutinee.get();
         if !is_place(scrutinee) {
-            drop(dest);
             self.fail("a runtime `match` needs a place; bind the value with `let` first", scrutinee.span.start);
             return;
         }
         let aggregate = self.aggregate_type(program, scrutinee);
         let found = variants(program, &aggregate);
         if !found.is_some() {
-            drop(found);
-            drop(aggregate);
-            drop(dest);
             self.fail("`match` needs a pattern type", scrutinee.span.start);
             return;
         }
@@ -1515,7 +1678,6 @@ impl Lowering {
             if arm.variant.is_some() {
                 let index = variant_index(program, &aggregate, &arm.variant.get().name);
                 if !index.is_some() {
-                    drop(index);
                     self.fail("no such variant in this match", arm.variant.get().span.start);
                     i = i + 1;
                     continue;
@@ -1528,7 +1690,6 @@ impl Lowering {
                 self.emit(Inst::Compare(Cond::Eq));
                 self.open();
                 self.emit_arm(program, generator, arm, scrutinee, address, &payload, clone_dest(&dest), ty);
-                drop(payload);
                 self.open();
                 depth = depth + 1;
             } else {
@@ -1536,9 +1697,6 @@ impl Lowering {
             }
             i = i + 1;
         }
-        drop(dest);
-        drop(slots);
-        drop(aggregate);
         while depth > 0 {
             let otherwise = self.close();
             let then = self.close();
@@ -1566,13 +1724,10 @@ impl Lowering {
         } else {
             let body_type = self.type_of(program, &arm.body);
             self.discard(program, generator, &arm.body, &body_type);
-            drop(body_type);
         }
-        drop(dest);
         self.note_move(program, &arm.body);
         self.drop_scope(program, generator, self.scopes.length() - 1);
         let finished = self.scopes.pop();
-        drop(finished);
     }
 
     mut method& emit_scalar(program: &Program, generator: &mut Generator, expr: &Expr) {
@@ -1584,8 +1739,6 @@ impl Lowering {
             if width.is_some() {
                 self.emit(Inst::LoadFrame(LoadInst {offset: temp, width: clone_width(&width.get().width), signed: width.get().signed}));
             }
-            drop(width);
-            drop(ty);
             return;
         }
         if expr.kind is Slice {
@@ -1606,7 +1759,6 @@ impl Lowering {
         if expr.kind is Path {
             let name = single_name(&(expr.kind as Path));
             let is_local = name.is_some() && self.lookup(name.get()).is_some();
-            drop(name);
             if is_local {
                 self.load_place(program, generator, expr);
             } else {
@@ -1631,8 +1783,6 @@ impl Lowering {
                 if width.is_some() {
                     self.emit(Inst::Load(LoadInst {offset: 0, width: clone_width(&width.get().width), signed: width.get().signed}));
                 }
-                drop(width);
-                drop(ty);
             } else if unary.op is Ref {
                 self.emit_address(program, generator, unary.operand.get());
             } else if unary.op is Not {
@@ -1655,11 +1805,9 @@ impl Lowering {
             let cast = &(expr.kind as Cast);
             let variant = self.variant_cast(program, cast.operand.get(), &cast.ty);
             if variant.is_some() {
-                drop(variant);
                 self.load_place(program, generator, expr);
                 return;
             }
-            drop(variant);
             self.emit_scalar(program, generator, cast.operand.get());
             return;
         }
@@ -1668,21 +1816,16 @@ impl Lowering {
             let subject_type = self.aggregate_type(program, test.operand.get());
             let count = test.variant.segments.length();
             if count == 0 {
-                drop(subject_type);
                 self.fail("unknown variant", expr.span.start);
                 return;
             }
             let index = variant_index(program, &subject_type, &test.variant.segments.get(count - 1).name.name);
-            drop(subject_type);
             if !index.is_some() {
-                drop(index);
                 self.fail("unknown variant", test.variant.span.start);
                 return;
             }
             let position = index.get().index;
-            drop(index);
             let pointee_type = self.emit_aggregate_address(program, generator, test.operand.get());
-            drop(pointee_type);
             self.load_word();
             self.emit(Inst::ToB);
             self.emit(Inst::Const(position as isize));
@@ -1697,8 +1840,6 @@ impl Lowering {
             if width.is_some() {
                 self.emit(Inst::LoadFrame(LoadInst {offset: temp, width: clone_width(&width.get().width), signed: width.get().signed}));
             }
-            drop(width);
-            drop(ty);
             return;
         }
         self.fail("ideal expressions have no runtime value", expr.span.start);
@@ -1711,8 +1852,6 @@ impl Lowering {
         if width.is_some() {
             self.emit(Inst::Load(LoadInst {offset: 0, width: clone_width(&width.get().width), signed: width.get().signed}));
         }
-        drop(width);
-        drop(ty);
     }
 
     mut method& emit_item_value(program: &Program, generator: &mut Generator, expr: &Expr) {
@@ -1720,27 +1859,20 @@ impl Lowering {
         let name: Option<String> = Option::none();
         if expr.kind is Associated {
             let associated = &(expr.kind as Associated);
-            drop(owner);
             owner = Option::some(self.lower_type(program, &associated.ty));
             if associated.segments.length() > 0 {
-                drop(name);
                 name = Option::some(associated.segments.get(associated.segments.length() - 1).name.name.clone());
             }
         } else if expr.kind is Path {
             let path = &(expr.kind as Path);
             if path.segments.length() == 0 {
-                drop(owner);
-                drop(name);
                 self.fail("this path is not a runtime value", expr.span.start);
                 return;
             }
             let scope = self.scope(program);
             let resolved = scope.resolve_path(program, path);
-            drop(scope);
             if resolved is Item && (resolved as Item) is Const {
                 let id = (resolved as Item) as Const;
-                drop(owner);
-                drop(name);
                 if id < program.consts.length() {
                     self.emit_scalar(program, generator, &program.consts.get(id).value);
                 } else {
@@ -1750,24 +1882,16 @@ impl Lowering {
             }
             if resolved is Associated {
                 let {ty, rest} = resolved as Associated;
-                drop(owner);
                 owner = Option::some(self.subst(&ty));
-                drop(ty);
                 if path.segments.length() > 0 {
-                    drop(name);
                     name = Option::some(path.segments.get(path.segments.length() - 1).name.name.clone());
                 }
             } else {
-                drop(resolved);
-                drop(owner);
-                drop(name);
                 self.fail("this path is not a runtime value", expr.span.start);
                 return;
             }
         }
         if !owner.is_some() || !name.is_some() {
-            drop(owner);
-            drop(name);
             self.fail("expected an associated item", expr.span.start);
             return;
         }
@@ -1777,21 +1901,14 @@ impl Lowering {
         if found.is_some() {
             let m = found.unwrap();
             let value = machine_bound(&m, item.as_str().equals(&"MAX"));
-            drop(m);
-            drop(ty);
-            drop(item);
             self.emit(Inst::Const(value));
             return;
         }
-        drop(found);
         if ty is Null && item.as_str().equals(&"null") {
-            drop(ty);
-            drop(item);
             self.emit(Inst::Const(0));
             return;
         }
         let target = target_id(&ty);
-        drop(ty);
         if target.is_some() {
             let id = target.unwrap();
             let i = 0;
@@ -1802,7 +1919,6 @@ impl Lowering {
                     while k < imp.consts.length() {
                         let constant = *imp.consts.get(k);
                         if constant < program.consts.length() && program.consts.get(constant).name.equals(&item) {
-                            drop(item);
                             self.emit_scalar(program, generator, &program.consts.get(constant).value);
                             return;
                         }
@@ -1812,9 +1928,7 @@ impl Lowering {
                 i = i + 1;
             }
         } else {
-            drop(target);
         }
-        drop(item);
         self.fail("this type has no such runtime value", expr.span.start);
     }
 
@@ -1838,20 +1952,15 @@ impl Lowering {
         let left_type = self.type_of(program, left);
         let right_type = self.type_of(program, right);
         let operand_type = if left_type is Integer { clone_type(&right_type) } else { clone_type(&left_type) };
-        drop(left_type);
-        drop(right_type);
         if (*op is Eq || *op is Ne) && layout(program, &operand_type).size > 0 {
             let width = self.scalar_width(program, &operand_type);
             let scalar = width.is_some();
-            drop(width);
             if !scalar {
                 self.emit_equality(program, generator, *op is Ne, left, right, &operand_type);
-                drop(operand_type);
                 return;
             }
         }
         let signed = is_signed(program, &operand_type);
-        drop(operand_type);
         self.emit_scalar(program, generator, left);
         self.emit(Inst::Push);
         self.emit_scalar(program, generator, right);
@@ -1898,10 +2007,8 @@ impl Lowering {
             self.emit(Inst::LoadFrame(LoadInst {offset: second, width: clone_width(&w.width), signed: w.signed}));
             self.emit(Inst::Pop);
             self.emit(Inst::Compare(Cond::Eq));
-            drop(w);
             return;
         }
-        drop(width);
         if *ty is Union {
             let members = &(*ty as Union);
             let chosen = 0;
@@ -1925,10 +2032,8 @@ impl Lowering {
             let inner = underlying(program, ty);
             if inner.is_some() {
                 self.emit_frame_equal(program, generator, inner.get(), first, second);
-                drop(inner);
                 return;
             }
-            drop(inner);
             let fields = struct_fields(program, ty);
             if fields.is_some() {
                 let slots = fields.unwrap();
@@ -1939,16 +2044,12 @@ impl Lowering {
                     if field.is_some() && layout(program, &field.get().ty).size > 0 {
                         compared.push(field.unwrap());
                     } else {
-                        drop(field);
                     }
                     i = i + 1;
                 }
-                drop(slots);
                 self.emit_fields_equal(program, generator, &compared, 0, first, second);
-                drop(compared);
                 return;
             }
-            drop(fields);
             let found = variants(program, ty);
             if found.is_some() {
                 let slots = found.unwrap();
@@ -1966,17 +2067,14 @@ impl Lowering {
                     }
                     k = k + 1;
                 }
-                drop(slots);
                 if payloads.length() > 0 {
                     self.open();
                     self.emit_payloads_equal(program, generator, &payloads, 0, first, second);
                     let then = self.close();
                     self.emit(Inst::If(IfInst {then: then, otherwise: Vec::<Inst>::new()}));
                 }
-                drop(payloads);
                 return;
             }
-            drop(found);
         }
         self.emit(Inst::Const(1));
     }
@@ -2025,21 +2123,17 @@ impl Lowering {
             let slice = &(expr.kind as Slice);
             let base_type = self.aggregate_type(program, slice.base.get());
             self.emit_index_address(program, generator, slice.base.get(), slice.low.get(), &base_type, expr.span.start);
-            drop(base_type);
             return;
         }
         if expr.kind is SelfValue {
             let name = String::from("self");
             let found = self.lookup(&name);
-            drop(name);
             if found.is_some() {
                 let storage = self.local_storage(found.get());
                 self.address_of_storage(&storage);
-                drop(storage);
             } else {
                 self.fail("no `self` here", expr.span.start);
             }
-            drop(found);
             return;
         }
         if expr.kind is Path {
@@ -2049,18 +2143,12 @@ impl Lowering {
                 if found.is_some() {
                     let storage = self.local_storage(found.get());
                     self.address_of_storage(&storage);
-                    drop(storage);
-                    drop(found);
-                    drop(name);
                     return;
                 }
-                drop(found);
             }
-            drop(name);
             let ty = self.type_of(program, expr);
             let temp = self.alloc(&layout(program, &ty));
             self.emit_into(program, generator, expr, temp, &ty);
-            drop(ty);
             self.emit(Inst::Frame(temp));
             return;
         }
@@ -2068,7 +2156,6 @@ impl Lowering {
             let field = &(expr.kind as Field);
             let aggregate = self.emit_aggregate_address(program, generator, field.base.get());
             let slot = field_offset(program, &aggregate, &field.name.name);
-            drop(aggregate);
             if slot.is_some() {
                 let offset = slot.get().offset;
                 if offset != 0 {
@@ -2077,14 +2164,12 @@ impl Lowering {
             } else {
                 self.fail("no such field", field.name.span.start);
             }
-            drop(slot);
             return;
         }
         if expr.kind is Index {
             let index = &(expr.kind as Index);
             let aggregate = self.aggregate_type(program, index.base.get());
             self.emit_index_address(program, generator, index.base.get(), index.index.get(), &aggregate, expr.span.start);
-            drop(aggregate);
             return;
         }
         if expr.kind is Unary && (&(expr.kind as Unary)).op is Deref {
@@ -2098,19 +2183,16 @@ impl Lowering {
             if variant.is_some() {
                 self.emit(Inst::AddConst(TAG_SIZE as isize));
             }
-            drop(variant);
             return;
         }
         let ty = self.type_of(program, expr);
         let temp = self.alloc(&layout(program, &ty));
         self.emit_into(program, generator, expr, temp, &ty);
-        drop(ty);
         self.emit(Inst::Frame(temp));
     }
 
     mut method& emit_index_address(program: &Program, generator: &mut Generator, base: &Expr, index: &Expr, aggregate: &Type, at: usize) {
         let emitted = self.emit_aggregate_address(program, generator, base);
-        drop(emitted);
         if !(*aggregate is ArrayHead) {
             self.fail("this value cannot be indexed", at);
             return;
@@ -2128,32 +2210,24 @@ impl Lowering {
     mut method& path_variant(program: &Program, path: &Path) -> Option<VariantCallee> {
         let name = single_name(path);
         let is_local = name.is_some() && self.lookup(name.get()).is_some();
-        drop(name);
         if is_local || path.segments.length() == 0 {
             return Option::none();
         }
         let scope = self.scope(program);
         let resolved = scope.resolve_path(program, path);
-        drop(scope);
         if !(resolved is Associated) {
-            drop(resolved);
             return Option::none();
         }
         let {ty, rest} = resolved as Associated;
         let owner = self.subst(&ty);
-        drop(ty);
         if rest >= path.segments.length() {
-            drop(owner);
             return Option::none();
         }
         let segment = &path.segments.get(path.segments.length() - 1).name.name;
         let index = variant_index(program, &owner, segment);
         if !index.is_some() {
-            drop(index);
-            drop(owner);
             return Option::none();
         }
-        drop(index);
         Option::some(VariantCallee {ty: owner, name: segment.clone()})
     }
 
@@ -2166,17 +2240,14 @@ impl Lowering {
         } else {
             self.emit_address(program, generator, base);
         }
-        drop(base_type);
         let current = ty;
         while true {
             let next = self.deref_type(program, &current);
             let {ty, through_pointer} = next;
             if !through_pointer {
-                drop(ty);
                 return current;
             }
             self.load_word();
-            drop(current);
             current = ty;
         }
         current
@@ -2188,10 +2259,8 @@ impl Lowering {
             let next = self.deref_type(program, &current);
             let {ty, through_pointer} = next;
             if !through_pointer {
-                drop(ty);
                 return current;
             }
-            drop(current);
             current = ty;
         }
         current
@@ -2207,16 +2276,13 @@ impl Lowering {
         }
         let aggregate = self.aggregate_type(program, inner);
         let index = variant_index(program, &aggregate, &path.segments.get(0).name.name);
-        drop(aggregate);
         if !index.is_some() {
-            drop(index);
             return Option::none();
         }
         let {index, payload} = index.unwrap();
         if payload.is_some() {
             return Option::some(payload.unwrap());
         }
-        drop(payload);
         Option::some(Type::Unit)
     }
 
@@ -2225,7 +2291,6 @@ impl Lowering {
         if inner.is_some() {
             return Deref {ty: inner.unwrap(), through_pointer: true};
         }
-        drop(inner);
         if *ty is Union {
             let members = &(*ty as Union);
             let i = 0;
@@ -2234,7 +2299,6 @@ impl Lowering {
                 if member.is_some() {
                     return Deref {ty: member.unwrap(), through_pointer: true};
                 }
-                drop(member);
                 i = i + 1;
             }
             return Deref {ty: clone_type(ty), through_pointer: false};
@@ -2243,10 +2307,8 @@ impl Lowering {
             let alias = underlying(program, ty);
             if alias.is_some() && (is_pointer_like(alias.get()) || *(alias.get()) is Union) {
                 let result = self.deref_type(program, alias.get());
-                drop(alias);
                 return result;
             }
-            drop(alias);
         }
         Deref {ty: clone_type(ty), through_pointer: false}
     }
@@ -2268,26 +2330,21 @@ impl Lowering {
         if expr.kind is Str {
             let key = String::from("str");
             let found = program.prelude.get(&key);
-            drop(key);
             if found.is_some() {
                 let id = type_id_of(found.unwrap());
                 if id.is_some() {
                     return Type::Named(NamedType {id: id.unwrap(), args: Vec::<GenericArgument>::new()});
                 }
-                drop(id);
                 return Type::Unit;
             }
-            drop(found);
             return Type::Unit;
         }
         if expr.kind is Slice {
             let aggregate = self.aggregate_type(program, (&(expr.kind as Slice)).base.get());
             if aggregate is ArrayHead {
                 let element = clone_type((&(aggregate as ArrayHead)).element.get());
-                drop(aggregate);
                 return Type::ArrayHead(ArrayType {element: Box::new(element), length: erased_place()});
             }
-            drop(aggregate);
             return Type::Unit;
         }
         if expr.kind is Unit {
@@ -2296,13 +2353,10 @@ impl Lowering {
         if expr.kind is SelfValue {
             let name = String::from("self");
             let found = self.lookup(&name);
-            drop(name);
             if found.is_some() {
                 let ty = self.local_type(found.get());
-                drop(found);
                 return ty;
             }
-            drop(found);
             return Type::Unit;
         }
         if expr.kind is Path {
@@ -2313,44 +2367,36 @@ impl Lowering {
             let ty = self.lower_type_pure(program, &associated.ty);
             let name = if associated.segments.length() > 0 { associated.segments.get(associated.segments.length() - 1).name.name.clone() } else { String::new() };
             let result = self.associated_type(program, &ty, &name);
-            drop(ty);
-            drop(name);
             return result;
         }
         if expr.kind is Field {
             let field = &(expr.kind as Field);
             let aggregate = self.aggregate_type(program, field.base.get());
             let slot = field_offset(program, &aggregate, &field.name.name);
-            drop(aggregate);
             if slot.is_some() {
                 let {offset, ty} = slot.unwrap();
                 return ty;
             }
-            drop(slot);
             return Type::Unit;
         }
         if expr.kind is Index {
             let aggregate = self.aggregate_type(program, (&(expr.kind as Index)).base.get());
             if aggregate is ArrayHead {
                 let element = clone_type((&(aggregate as ArrayHead)).element.get());
-                drop(aggregate);
                 return element;
             }
-            drop(aggregate);
             return Type::Unit;
         }
         if expr.kind is Call {
             let call = &(expr.kind as Call);
             let callee = self.resolve_callee_pure(program, call.callee.get(), &call.args);
             let result = self.callee_return_type(program, &callee, &call.args);
-            drop(callee);
             return result;
         }
         if expr.kind is MethodCall {
             let call = &(expr.kind as MethodCall);
             let callee = self.resolve_method_pure(program, call.receiver.get(), &call.name, &call.generics, &call.args);
             let result = self.callee_return_type(program, &callee, &call.args);
-            drop(callee);
             return result;
         }
         if expr.kind is Unary {
@@ -2358,7 +2404,6 @@ impl Lowering {
             if unary.op is Deref {
                 let inner = self.type_of(program, unary.operand.get());
                 let target = self.deref_type(program, &inner);
-                drop(inner);
                 let {ty, through_pointer} = target;
                 return ty;
             }
@@ -2377,7 +2422,6 @@ impl Lowering {
             if *op is Add || *op is Sub || *op is Mul || *op is Div || *op is Rem || *op is BitAnd || *op is BitOr || *op is BitXor || *op is Shl || *op is Shr {
                 let left = self.type_of(program, binary.left.get());
                 if left is Integer {
-                    drop(left);
                     return self.type_of(program, binary.right.get());
                 }
                 return left;
@@ -2390,14 +2434,12 @@ impl Lowering {
             if variant.is_some() {
                 return variant.unwrap();
             }
-            drop(variant);
             return self.lower_type_pure(program, &cast.ty);
         }
         if expr.kind is StructLit {
             let literal = &(expr.kind as StructLit);
             let ty = self.lower_type_pure(program, &literal.ty);
             let result = self.infer_struct_pure(program, &ty, &literal.fields);
-            drop(ty);
             return result;
         }
         if expr.kind is Block {
@@ -2408,18 +2450,13 @@ impl Lowering {
         }
         if expr.kind is If {
             let branch = &(expr.kind as If);
-            if branch.then.tail.is_some() {
-                return self.block_type(program, &branch.then);
-            }
+            let then_type = self.block_type(program, &branch.then);
             if branch.otherwise.is_some() {
-                let then_type = self.block_type(program, &branch.then);
-                let other_type = self.type_of(program, branch.otherwise.get().get());
-                let diverges = then_type is Never && other_type is Never;
-                drop(then_type);
-                drop(other_type);
-                if diverges {
-                    return Type::Never;
-                }
+                let else_type = self.type_of(program, branch.otherwise.get().get());
+                return if then_type is Never { else_type } else { then_type };
+            }
+            if branch.then.tail.is_some() && !(then_type is Never) {
+                return then_type;
             }
             return Type::Unit;
         }
@@ -2429,21 +2466,23 @@ impl Lowering {
     mut method& match_type(program: &Program, matched: &MatchExpr) -> Type
         where matched.arms.len > 0
     {
-        let arm = matched.arms.get(0);
-        let mark = self.inferred.length();
-        if arm.binding.is_some() && arm.variant.is_some() {
-            let aggregate = self.aggregate_type(program, matched.scrutinee.get());
-            let index = variant_index(program, &aggregate, &arm.variant.get().name);
-            drop(aggregate);
-            if index.is_some() && index.get().payload.is_some() {
-                self.inferred.push(InferredLocal {name: arm.binding.get().name.clone(), ty: clone_type(index.get().payload.get())});
+        let result = Type::Never;
+        let i = 0;
+        while i < matched.arms.length() && result is Never {
+            let arm = matched.arms.get(i);
+            let mark = self.inferred.length();
+            if arm.binding.is_some() && arm.variant.is_some() {
+                let aggregate = self.aggregate_type(program, matched.scrutinee.get());
+                let index = variant_index(program, &aggregate, &arm.variant.get().name);
+                if index.is_some() && index.get().payload.is_some() {
+                    self.inferred.push(InferredLocal {name: arm.binding.get().name.clone(), ty: clone_type(index.get().payload.get())});
+                }
             }
-            drop(index);
-        }
-        let result = self.type_of(program, &arm.body);
-        while self.inferred.length() > mark {
-            let removed = self.inferred.pop();
-            drop(removed);
+            result = self.type_of(program, &arm.body);
+            while self.inferred.length() > mark {
+                let removed = self.inferred.pop();
+            }
+            i = i + 1;
         }
         result
     }
@@ -2451,16 +2490,13 @@ impl Lowering {
     mut method& lower_type_pure(program: &Program, ty: &TypeExpr) -> Type {
         let scope = self.scope(program);
         let lowered = scope.lower_type(program, ty);
-        drop(scope);
         let result = self.subst(&lowered);
-        drop(lowered);
         result
     }
 
     mut method& infer_struct_pure(program: &Program, ty: &Type, fields: &Vec<FieldInit>) -> Type {
         let declared = struct_fields(program, ty);
         if !declared.is_some() {
-            drop(declared);
             return clone_type(ty);
         }
         let slots = declared.unwrap();
@@ -2474,18 +2510,13 @@ impl Lowering {
                 if fields.get(k).name.name.equals(&slot.name) {
                     let actual = self.type_of(program, &fields.get(k).value);
                     let actual_type = if actual is Integer { self.machine_named(program, "usize") } else { clone_type(&actual) };
-                    drop(actual);
                     unify_infer(&slot.ty, &actual_type, &mut bindings, &placeholders);
-                    drop(actual_type);
                 }
                 k = k + 1;
             }
             i = i + 1;
         }
-        drop(slots);
         let result = substitute(ty, &bindings);
-        drop(bindings);
-        drop(placeholders);
         result
     }
 
@@ -2495,11 +2526,8 @@ impl Lowering {
             let found = self.lookup(name.get());
             if found.is_some() {
                 let ty = self.local_type(found.get());
-                drop(found);
-                drop(name);
                 return ty;
             }
-            drop(found);
             let wanted = name.get();
             let i = self.inferred.length();
             fact inferred_bounded = i <= self.inferred.len;
@@ -2507,18 +2535,15 @@ impl Lowering {
                 i = i - 1;
                 if self.inferred.get(i).name.equals(wanted) {
                     let found_type = clone_type(&self.inferred.get(i).ty);
-                    drop(name);
                     return found_type;
                 }
             }
         }
-        drop(name);
         if path.segments.length() == 0 {
             return Type::Unit;
         }
         let scope = self.scope(program);
         let resolved = scope.resolve_path(program, path);
-        drop(scope);
         if resolved is Item && (resolved as Item) is Const {
             let id = (resolved as Item) as Const;
             if id < program.consts.length() {
@@ -2529,32 +2554,24 @@ impl Lowering {
         if resolved is Associated {
             let {ty, rest} = resolved as Associated;
             let owner = self.subst(&ty);
-            drop(ty);
             let last = &path.segments.get(path.segments.length() - 1).name.name;
             if rest < path.segments.length() {
                 let index = variant_index(program, &owner, last);
                 if index.is_some() {
-                    drop(index);
                     let none = Option::<Type>::none();
                     let result = self.infer_variant_pure(program, &owner, last, &Vec::<Expr>::new(), &none);
-                    drop(none);
-                    drop(owner);
                     return result;
                 }
-                drop(index);
             }
             let result = self.associated_type(program, &owner, last);
-            drop(owner);
             return result;
         }
-        drop(resolved);
         Type::Unit
     }
 
     mut method& infer_variant_pure(program: &Program, ty: &Type, variant: &String, args: &Vec<Expr>, expected: &Option<Type>) -> Type {
         let placeholders = placeholders_of(program, ty);
         if placeholders.length() == 0 {
-            drop(placeholders);
             return clone_type(ty);
         }
         let bindings = Vec::<Binding>::new();
@@ -2562,19 +2579,13 @@ impl Lowering {
         if slot.is_some() && slot.get().payload.is_some() && args.length() > 0 {
             let actual = self.type_of(program, args.get(0));
             let actual_type = if actual is Integer { self.machine_named(program, "usize") } else { clone_type(&actual) };
-                    drop(actual);
             unify_infer(slot.get().payload.get(), &actual_type, &mut bindings, &placeholders);
-            drop(actual_type);
         }
-        drop(slot);
         if expected.is_some() {
             let inferred = substitute(ty, &bindings);
             unify_infer(&inferred, expected.get(), &mut bindings, &placeholders);
-            drop(inferred);
         }
         let result = substitute(ty, &bindings);
-        drop(bindings);
-        drop(placeholders);
         result
     }
 
@@ -2584,25 +2595,17 @@ impl Lowering {
         while i < block.stmts.length() {
             let stmt = block.stmts.get(i);
             if stmt.kind is Let {
-                let binding = &(stmt.kind as Let);
-                if !binding.is_ideal && binding.binding is Binding {
-                    let ty = if binding.ty.is_some() { self.lower_type_pure(program, binding.ty.get()) } else { self.type_of(program, &binding.init) };
-                    let chosen = if ty is Integer { self.machine_named(program, "usize") } else { clone_type(&ty) };
-                    drop(ty);
-                    self.inferred.push(InferredLocal {name: (&(binding.binding as Binding)).name.clone(), ty: chosen});
-                }
+                self.infer_let(program, &(stmt.kind as Let));
             }
             i = i + 1;
         }
         let result = Type::Unit;
         if block.tail.is_some() {
-            drop(result);
             result = self.type_of(program, block.tail.get().get());
         } else {
             let k = 0;
             while k < block.stmts.length() {
                 if self.diverges(program, block.stmts.get(k)) {
-                    drop(result);
                     result = Type::Never;
                 }
                 k = k + 1;
@@ -2610,9 +2613,32 @@ impl Lowering {
         }
         while self.inferred.length() > mark {
             let removed = self.inferred.pop();
-            drop(removed);
         }
         result
+    }
+
+    mut method& infer_let(program: &Program, binding: &LetStmt) {
+        if binding.is_ideal {
+            return;
+        }
+        if binding.binding is Binding {
+            let ty = if binding.ty.is_some() { self.lower_type_pure(program, binding.ty.get()) } else { self.type_of(program, &binding.init) };
+            let chosen = if ty is Integer { self.machine_named(program, "usize") } else { clone_type(&ty) };
+            self.inferred.push(InferredLocal {name: (&(binding.binding as Binding)).name.clone(), ty: chosen});
+            return;
+        }
+        let names = &(binding.binding as Destructure);
+        let source_type = self.type_of(program, &binding.init);
+        let {ty, through_pointer} = self.deref_type(program, &source_type);
+        let i = 0;
+        while i < names.length() {
+            let field = field_offset(program, &ty, &names.get(i).name);
+            if field.is_some() {
+                let slot = field.unwrap();
+                self.inferred.push(InferredLocal {name: names.get(i).name.clone(), ty: slot.ty});
+            }
+            i = i + 1;
+        }
     }
 
     mut method& diverges(program: &Program, stmt: &Stmt) -> bool {
@@ -2622,7 +2648,6 @@ impl Lowering {
         if stmt.kind is Expr {
             let ty = self.type_of(program, &(&(stmt.kind as Expr)).expr);
             let answer = ty is Never;
-            drop(ty);
             return answer;
         }
         false
@@ -2631,7 +2656,6 @@ impl Lowering {
     method& associated_type(program: &Program, ty: &Type, name: &String) -> Type {
         let found = machine(program, ty);
         let is_machine = found.is_some();
-        drop(found);
         if is_machine && (name.as_str().equals(&"MAX") || name.as_str().equals(&"MIN")) {
             return clone_type(ty);
         }
@@ -2657,7 +2681,6 @@ impl Lowering {
                 i = i + 1;
             }
         } else {
-            drop(target);
         }
         Type::Unit
     }
@@ -2671,14 +2694,12 @@ impl Lowering {
             let decl = program.fns.get(function.id);
             let with_self = if function.self_type.is_some() { substitute_self(&decl.ret, function.self_type.get()) } else { clone_type(&decl.ret) };
             let result = substitute(&with_self, &function.bindings);
-            drop(with_self);
             return result;
         }
         if *callee is Variant {
             let variant = &(*callee as Variant);
             let none = Option::<Type>::none();
             let result = self.infer_variant_pure(program, &variant.ty, &variant.name, args, &none);
-            drop(none);
             return result;
         }
         if *callee is Alias {
@@ -2724,31 +2745,23 @@ impl Lowering {
                 let item = resolved as Item;
                 if item is Fn {
                     let id = *(&(item as Fn));
-                    drop(scope);
                     let bindings = if id < program.fns.length() && program.fns.get(id).body is Lemma { Vec::<Binding>::new() } else { self.infer_bindings(program, id, &Vec::<Binding>::new(), &Option::<Type>::none(), &last.generics, args) };
                     return Callee::Function(FnCallee {id: id, bindings: bindings, self_type: Option::<Type>::none(), has_receiver: false});
                 }
                 if item is Builtin {
-                    drop(scope);
                     return Callee::Builtin(clone_builtin(&(item as Builtin)));
                 }
                 if item is Type {
                     let id = *(&(item as Type));
                     let named = scope.named_type(program, id, last);
-                    drop(scope);
                     return Callee::Alias(named);
                 }
-                drop(item);
-                drop(scope);
                 return Callee::Builtin(Builtin::BuiltinModule);
             }
-            drop(scope);
             if resolved is Associated {
                 let {ty, rest} = resolved as Associated;
                 let owner = self.subst(&ty);
-                drop(ty);
                 let result = self.resolve_associated(program, &owner, last, args);
-                drop(owner);
                 return result;
             }
             if resolved is SelfType {
@@ -2757,7 +2770,6 @@ impl Lowering {
                 }
                 return Callee::Builtin(Builtin::BuiltinModule);
             }
-            drop(resolved);
             return Callee::Builtin(Builtin::BuiltinModule);
         }
         if callee.kind is Associated {
@@ -2767,7 +2779,6 @@ impl Lowering {
             }
             let ty = self.lower_type_pure(program, &associated.ty);
             let result = self.resolve_associated(program, &ty, associated.segments.get(associated.segments.length() - 1), args);
-            drop(ty);
             return result;
         }
         Callee::Builtin(Builtin::BuiltinModule)
@@ -2783,13 +2794,10 @@ impl Lowering {
         }
         let index = variant_index(program, ty, name);
         if index.is_some() {
-            drop(index);
             return Callee::Variant(VariantCallee {ty: clone_type(ty), name: name.clone()});
         }
-        drop(index);
         let target = target_id(ty);
         if !target.is_some() {
-            drop(target);
             return Callee::Builtin(Builtin::BuiltinModule);
         }
         let id = target.unwrap();
@@ -2806,20 +2814,15 @@ impl Lowering {
                         if member < program.fns.length() && program.fns.get(member).name.equals(name) {
                             let owner = Option::some(clone_type(ty));
                             let bindings = if program.fns.get(member).body is Lemma { clone_bindings(&impl_bindings) } else { self.infer_bindings(program, member, &impl_bindings, &owner, &segment.generics, args) };
-                            drop(impl_bindings);
-                            drop(placeholders);
                             let self_type = substitute(ty, &bindings);
-                            drop(owner);
                             return Callee::Function(FnCallee {id: member, bindings: bindings, self_type: Option::some(self_type), has_receiver: false});
                         }
                         k = k + 1;
                     }
                 }
-                drop(impl_bindings);
             }
             i = i + 1;
         }
-        drop(placeholders);
         Callee::Builtin(Builtin::BuiltinModule)
     }
 
@@ -2837,35 +2840,25 @@ impl Lowering {
             let name = single_name(path);
             if name.is_some() {
                 let is_local = self.lookup(name.get()).is_some();
-                drop(name);
                 if !is_local {
                     let scope = self.scope(program);
                     let resolved = scope.resolve_path(program, path);
                     if resolved is Item && (resolved as Item) is Type {
                         let id = (resolved as Item) as Type;
                         let named = scope.named_type(program, id, path.segments.get(0));
-                        drop(scope);
                         let owner = self.subst(&named);
-                        drop(named);
                         let segment = PathSegment {name: Ident {name: member.name.clone(), span: member.span}, generics: clone_generic_args(generics)};
                         let result = self.resolve_associated(program, &owner, &segment, args);
-                        drop(segment);
-                        drop(owner);
                         return result;
                     }
-                    drop(resolved);
-                    drop(scope);
                 }
             } else {
-                drop(name);
             }
         }
         if receiver.kind is Type {
             let ty = self.lower_type_pure(program, &(receiver.kind as Type));
             let segment = PathSegment {name: Ident {name: member.name.clone(), span: member.span}, generics: clone_generic_args(generics)};
             let result = self.resolve_associated(program, &ty, &segment, args);
-            drop(segment);
-            drop(ty);
             return result;
         }
         let current = self.type_of(program, receiver);
@@ -2885,31 +2878,23 @@ impl Lowering {
                                 if found < program.fns.length() && program.fns.get(found).name.equals(&member.name) {
                                     let owner = Option::some(clone_type(&current));
                                     let bindings = self.infer_bindings(program, found, &impl_bindings, &owner, generics, args);
-                                    drop(impl_bindings);
-                                    drop(current);
                                     return Callee::Function(FnCallee {id: found, bindings: bindings, self_type: owner, has_receiver: true});
                                 }
                                 k = k + 1;
                             }
                         }
-                        drop(impl_bindings);
                     }
                     i = i + 1;
                 }
             } else {
-                drop(target);
             }
             let next = self.deref_type(program, &current);
             let {ty, through_pointer} = next;
             if !through_pointer {
-                drop(ty);
-                drop(current);
                 return Callee::Builtin(Builtin::BuiltinModule);
             }
-            drop(current);
             current = ty;
         }
-        drop(current);
         Callee::Builtin(Builtin::BuiltinModule)
     }
 
@@ -2932,37 +2917,25 @@ impl Lowering {
         while k < decl.params.length() && k < args.length() {
             let actual = self.type_of(program, args.get(k));
             let actual_type = if actual is Integer { self.machine_named(program, "usize") } else { clone_type(&actual) };
-                    drop(actual);
             let template = if self_type.is_some() { substitute_self(&decl.params.get(k).ty, self_type.get()) } else { clone_type(&decl.params.get(k).ty) };
             unify_infer(&template, &actual_type, &mut bindings, &placeholders);
-            drop(template);
-            drop(actual_type);
             k = k + 1;
         }
-        drop(placeholders);
         bindings
     }
 
     mut method& emit_call(program: &Program, generator: &mut Generator, callee: Callee, receiver: Option<Expr>, args: &Vec<Expr>, dest: Option<isize>, ty: &Type, at: usize) {
-        drop(receiver);
         if callee is Variant {
             let variant = callee as Variant;
             if !dest.is_some() {
-                drop(dest);
-                drop(variant);
                 self.fail("variant construction needs a destination", at);
                 return;
             }
             let target = *dest.get();
-            drop(dest);
             let expected = Option::some(clone_type(ty));
             let variant_type = self.infer_variant(program, &variant.ty, &variant.name, args, &expected);
-            drop(expected);
             let index = variant_index(program, &variant_type, &variant.name);
-            drop(variant);
             if !index.is_some() {
-                drop(index);
-                drop(variant_type);
                 self.fail("unknown variant", at);
                 return;
             }
@@ -2973,37 +2946,28 @@ impl Lowering {
                 self.emit_into(program, generator, args.get(0), target + TAG_SIZE as isize, payload.get());
                 self.note_move(program, args.get(0));
             }
-            drop(payload);
-            drop(variant_type);
             return;
         }
         if callee is Alias {
             let alias = callee as Alias;
             if args.length() != 1 {
-                drop(alias);
-                drop(dest);
                 self.fail("a type constructor takes one argument", at);
                 return;
             }
             let inner = underlying(program, &alias);
-            let target_type = if inner.is_some() { inner.unwrap() } else { drop(inner); alias };
+            let target_type = if inner.is_some() { inner.unwrap() } else { alias };
             if dest.is_some() {
                 self.emit_into(program, generator, args.get(0), *dest.get(), &target_type);
             } else {
                 self.emit_scalar(program, generator, args.get(0));
             }
-            drop(dest);
-            drop(target_type);
             return;
         }
         if callee is Uninit {
-            drop(callee);
-            drop(dest);
             return;
         }
         if callee is IntegerFrom {
             if args.length() != 1 {
-                drop(dest);
                 self.fail("`integer::from` takes one argument", at);
                 return;
             }
@@ -3017,7 +2981,6 @@ impl Lowering {
             if builtin is SizeOf || builtin is ShareCount {
                 self.store_to(program, dest, ty);
             } else {
-                drop(dest);
             }
             return;
         }
@@ -3043,10 +3006,9 @@ impl Lowering {
     mut method& store_to(program: &Program, dest: Option<isize>, ty: &Type) {
         if dest.is_some() {
             let width = width_of_size(layout(program, ty).size);
-            let chosen = if width.is_some() { width.unwrap() } else { drop(width); Width::B8 };
+            let chosen = if width.is_some() { width.unwrap() } else { Width::B8 };
             self.emit(Inst::StoreFrame(FrameStore {offset: *dest.get(), width: chosen}));
         }
-        drop(dest);
     }
 
     mut method& emit_builtin(program: &Program, generator: &mut Generator, builtin: &Builtin, args: &Vec<Expr>, at: usize) {
@@ -3066,7 +3028,6 @@ impl Lowering {
                 self.emit_address(program, generator, arg);
                 self.emit_drop(program, generator, &ty);
             }
-            drop(ty);
             self.note_move(program, arg);
             return;
         }
@@ -3085,7 +3046,6 @@ impl Lowering {
             let b = args.get(1);
             let a_type = self.type_of(program, a);
             let size = layout(program, &a_type).size;
-            drop(a_type);
             let temp = self.alloc(&Layout {size: size, align: 8});
             self.emit_address(program, generator, b);
             self.emit(Inst::Push);
@@ -3107,19 +3067,15 @@ impl Lowering {
             let arg = args.get(0);
             let ty = Type::Unit;
             if arg.kind is Type {
-                drop(ty);
                 ty = self.lower_type(program, &(arg.kind as Type));
             } else if arg.kind is Path {
-                drop(ty);
                 ty = self.lower_type(program, &TypeExpr {span: arg.span, kind: TypeKind::Path(clone_ast_path(&(arg.kind as Path)))});
             } else if arg.kind is SelfValue && self.self_type.is_some() {
-                drop(ty);
                 ty = clone_type(self.self_type.get());
             } else {
                 self.fail("`size_of` needs a type", at);
             }
             self.emit(Inst::Const(layout(program, &ty).size as isize));
-            drop(ty);
             return;
         }
         if *builtin is ShareCount {
@@ -3135,14 +3091,11 @@ impl Lowering {
         }
         let name = single_name(&(arg.kind as Path));
         if !name.is_some() {
-            drop(name);
             return;
         }
         let local_name = name.unwrap();
         let found = self.lookup(&local_name);
-        drop(local_name);
         if !found.is_some() {
-            drop(found);
             return;
         }
         let index = found.unwrap();
@@ -3160,22 +3113,15 @@ impl Lowering {
     }
 
     mut method& emit_user_call(program: &Program, generator: &mut Generator, id: usize, bindings: Vec<Binding>, self_type: Option<Type>, receiver: Option<Expr>, args: &Vec<Expr>, dest: Option<isize>, ty: &Type) {
-        drop(receiver);
         self.emit_user_call_inner(program, generator, id, bindings, self_type, Option::<isize>::none(), args, dest, ty);
     }
 
     mut method& emit_user_call_with_receiver(program: &Program, generator: &mut Generator, id: usize, bindings: Vec<Binding>, self_type: Option<Type>, receiver: &Expr, args: &Vec<Expr>, dest: Option<isize>, ty: &Type) {
         if id >= program.fns.length() {
-            drop(bindings);
-            drop(self_type);
-            drop(dest);
             return;
         }
         let decl = program.fns.get(id);
         if decl.body is Lemma {
-            drop(bindings);
-            drop(self_type);
-            drop(dest);
             return;
         }
         let narrowed = self.narrow_call(program, &decl.ret, bindings, self_type, ty);
@@ -3196,36 +3142,23 @@ impl Lowering {
     mut method& narrow_call(program: &Program, ret: &Type, bindings: Vec<Binding>, self_type: Option<Type>, ty: &Type) -> Narrowed {
         let with_self = if self_type.is_some() { substitute_self(ret, self_type.get()) } else { clone_type(ret) };
         let declared = substitute(&with_self, &bindings);
-        drop(with_self);
         if has_params(&declared) && !has_params(ty) {
             let placeholders = if self_type.is_some() { placeholders_of(program, self_type.get()) } else { Vec::<usize>::new() };
             unify_infer(&declared, ty, &mut bindings, &placeholders);
-            drop(placeholders);
             if self_type.is_some() {
                 let refined = substitute(self_type.get(), &bindings);
-                drop(self_type);
-                drop(declared);
                 return Narrowed {bindings: bindings, self_type: Option::some(refined)};
             }
         }
-        drop(declared);
         Narrowed {bindings: bindings, self_type: self_type}
     }
 
     mut method& emit_user_call_inner(program: &Program, generator: &mut Generator, id: usize, bindings: Vec<Binding>, self_type: Option<Type>, receiver_slot: Option<isize>, args: &Vec<Expr>, dest: Option<isize>, ty: &Type) {
         if id >= program.fns.length() {
-            drop(bindings);
-            drop(self_type);
-            drop(receiver_slot);
-            drop(dest);
             return;
         }
         let decl = program.fns.get(id);
         if decl.body is Lemma {
-            drop(bindings);
-            drop(self_type);
-            drop(receiver_slot);
-            drop(dest);
             return;
         }
         let narrowed = if receiver_slot.is_some() { Narrowed {bindings: bindings, self_type: self_type} } else { self.narrow_call(program, &decl.ret, bindings, self_type, ty) };
@@ -3234,12 +3167,10 @@ impl Lowering {
         if receiver_slot.is_some() {
             staged.push(Staged {slot: *receiver_slot.get(), size: 8});
         }
-        drop(receiver_slot);
         let i = 0;
         while i < decl.params.length() && i < args.length() {
             let with_self = if self_type.is_some() { substitute_self(&decl.params.get(i).ty, self_type.get()) } else { clone_type(&decl.params.get(i).ty) };
             let param_type = substitute(&with_self, &bindings);
-            drop(with_self);
             let padded_size = padded(&layout(program, &param_type));
             let size = if padded_size > 8 { padded_size } else { 8 };
             let temp = self.alloc(&Layout {size: size, align: 8});
@@ -3250,7 +3181,6 @@ impl Lowering {
                 self.emit_into(program, generator, args.get(i), temp, &param_type);
                 self.note_move(program, args.get(i));
             }
-            drop(param_type);
             staged.push(Staged {slot: temp, size: size});
             i = i + 1;
         }
@@ -3261,7 +3191,6 @@ impl Lowering {
             k = k + 1;
         }
         let result = if dest.is_some() { *dest.get() } else { self.alloc(&layout(program, ty)) };
-        drop(dest);
         let callee = generator.instance(Instance {id: id, bindings: bindings, self_type: self_type});
         self.emit(Inst::Reserve(total as isize));
         let offset = 0;
@@ -3273,7 +3202,6 @@ impl Lowering {
             offset = offset + entry.size;
             s = s + 1;
         }
-        drop(staged);
         self.emit(Inst::Frame(result));
         self.emit(Inst::Call(callee));
         self.emit(Inst::Release(total as isize));
@@ -3286,26 +3214,17 @@ impl Lowering {
         while true {
             let erased = erase_places(&current);
             let done = same(&erased, &wanted);
-            drop(erased);
             if done {
-                drop(current);
-                drop(wanted);
                 return;
             }
             let next = self.deref_type(program, &current);
             let {ty, through_pointer} = next;
             if !through_pointer {
-                drop(ty);
-                drop(current);
-                drop(wanted);
                 return;
             }
             self.load_word();
-            drop(current);
             current = ty;
         }
-        drop(current);
-        drop(wanted);
     }
 }
 
@@ -3351,16 +3270,12 @@ fn live_member(ty: Type) -> Type {
     while next.is_some() {
         let member = next.unwrap();
         if !(member is Shape) && !chosen.is_some() {
-            drop(chosen);
             chosen = Option::some(member);
         } else {
-            drop(member);
         }
         next = members.pop();
     }
-    drop(next);
-    drop(members);
-    if chosen.is_some() { chosen.unwrap() } else { drop(chosen); Type::Unit }
+    if chosen.is_some() { chosen.unwrap() } else { Type::Unit }
 }
 
 fn machine_bound(m: &MachineType, max: bool) -> isize {

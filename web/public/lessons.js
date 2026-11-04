@@ -687,6 +687,166 @@ fn main() -> usize {
 `
   },
   {
+    id: "frames",
+    title: "What a call may change",
+    topic: "Ownership & frames",
+    minutes: "2 min",
+    introduction: "A call changes only what the callee writes. The compiler reads that write set off the method body, so after `hit()` the caller still knows everything about `misses` without `hit` saying a word about it. An `ensures` describes what changed, never what stayed the same.",
+    goal: "Make the fact about `misses` hold. The starter's `hit` also resets `misses`, so the caller's knowledge of it is gone.",
+    expected: {
+  "output": "",
+  "result": "7"
+},
+    hints: [
+  "The fact fails because `hit` writes `self.misses`, and the compiler saw that write in the body.",
+  "Delete the line `self.misses = 0;` from `hit`."
+],
+    takeaway: "Frames are inferred: the fields a method leaves alone keep their values at every call site. You never list untouched fields in `ensures`.",
+    starter: `type Tally = struct {
+    hits: usize;
+    misses: usize;
+};
+
+impl Tally {
+    mut method& hit()
+        where self.hits < 1000
+        ensures self.hits == old(self.hits) + 1
+    {
+        self.hits = self.hits + 1;
+        self.misses = 0;
+    }
+}
+
+fn main() -> usize {
+    let tally = Tally {hits: 0, misses: 5};
+    tally.hit();
+    tally.hit();
+    fact kept = tally.misses == 5;
+    tally.hits + tally.misses
+}
+`,
+    solution: `type Tally = struct {
+    hits: usize;
+    misses: usize;
+};
+
+impl Tally {
+    mut method& hit()
+        where self.hits < 1000
+        ensures self.hits == old(self.hits) + 1
+    {
+        self.hits = self.hits + 1;
+    }
+}
+
+fn main() -> usize {
+    let tally = Tally {hits: 0, misses: 5};
+    tally.hit();
+    tally.hit();
+    fact kept = tally.misses == 5;
+    tally.hits + tally.misses
+}
+`
+  },
+  {
+    id: "modifies",
+    title: "Declaring a frame",
+    topic: "Ownership & frames",
+    minutes: "2 min",
+    introduction: "`modifies` states the write set instead of letting the compiler infer it, and the body is checked against the clause: every write must land inside a declared place. The starter declares that `reset` writes only `hits`, but its body also writes `misses`.",
+    goal: "Make the declaration match the body so both counters are provably zero afterwards.",
+    expected: {
+  "output": "",
+  "result": "42"
+},
+    hints: [
+  "The error names the write that the clause does not cover.",
+  "Write `modifies self.hits, self.misses` and promise both are zero in `ensures`."
+],
+    takeaway: "A declared frame is a contract about what may change, checked like any other. Callers rely on it the same way they rely on an inferred one.",
+    starter: `type Tally = struct {
+    hits: usize;
+    misses: usize;
+};
+
+impl Tally {
+    mut method& reset()
+        modifies self.hits
+        ensures self.hits == 0
+    {
+        self.hits = 0;
+        self.misses = 0;
+    }
+}
+
+fn main() -> usize {
+    let tally = Tally {hits: 3, misses: 4};
+    tally.reset();
+    fact cleared = tally.hits == 0 && tally.misses == 0;
+    42 + tally.hits + tally.misses
+}
+`,
+    solution: `type Tally = struct {
+    hits: usize;
+    misses: usize;
+};
+
+impl Tally {
+    mut method& reset()
+        modifies self.hits, self.misses
+        ensures self.hits == 0 && self.misses == 0
+    {
+        self.hits = 0;
+        self.misses = 0;
+    }
+}
+
+fn main() -> usize {
+    let tally = Tally {hits: 3, misses: 4};
+    tally.reset();
+    fact cleared = tally.hits == 0 && tally.misses == 0;
+    42 + tally.hits + tally.misses
+}
+`
+  },
+  {
+    id: "borrows",
+    title: "A borrow dies with its storage",
+    topic: "Ownership & frames",
+    minutes: "2 min",
+    introduction: "`get` returns a reference into the vector's storage. `push` may move that storage to a bigger allocation, and the compiler tracks exactly that: the old plane is dead, and a reference into it may no longer be read. There is no way to reach freed memory.",
+    goal: "Read the first element after the second push. The starter reads it through a reference taken before the push.",
+    expected: {
+  "output": "",
+  "result": "42"
+},
+    hints: [
+  "The reference `first` was taken before `push` reallocated.",
+  "Move `let first = numbers.get(0);` below the second push."
+],
+    takeaway: "Every reference is tied to the plane it points into. Moves, drops, scope ends and reallocations kill planes, and a dead plane cannot be dereferenced.",
+    starter: `use std::vec::Vec;
+
+fn main() -> usize {
+    let numbers = Vec::<usize>::new();
+    numbers.push(40);
+    let first = numbers.get(0);
+    numbers.push(2);
+    *first + numbers.length()
+}
+`,
+    solution: `use std::vec::Vec;
+
+fn main() -> usize {
+    let numbers = Vec::<usize>::new();
+    numbers.push(40);
+    numbers.push(2);
+    let first = numbers.get(0);
+    *first + numbers.length()
+}
+`
+  },
+  {
     id: "hashmap",
     title: "Keys and values",
     topic: "Standard library",

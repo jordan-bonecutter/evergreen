@@ -9,7 +9,14 @@ use crate::model::decls::Program;
 use crate::source::Span;
 
 pub fn query(state: &State, goal: &Prop) -> bool {
-    matches!(attempt(&state.hyps, goal, QUERY_BUDGET).0, Outcome::Proved)
+    let started = crate::check::tracing().then(std::time::Instant::now);
+    let proved = matches!(attempt(&state.hyps, goal, QUERY_BUDGET).0, Outcome::Proved);
+    if let Some(started) = started {
+        let mut text = String::new();
+        crate::logic::term::sexp_prop(goal, &mut text);
+        eprintln!("      [{:8.3}s] query {:?} {} hyps: {text}", crate::check::elapsed(), started.elapsed(), state.hyps.len());
+    }
+    proved
 }
 
 const QUERY_BUDGET: usize = 400;

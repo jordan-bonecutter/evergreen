@@ -36,3 +36,7 @@ pub fn executable(code: &[u8], entry_offset: usize) -> Vec<u8> {
 pub fn code_address() -> u64 {
     BASE_ADDRESS + CODE_OFFSET
 }
+
+pub fn initial_stack_address() -> u64 {
+    BASE_ADDRESS + 0x1400
+}

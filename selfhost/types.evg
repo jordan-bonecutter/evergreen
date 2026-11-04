@@ -191,12 +191,10 @@ fn substitute_once(ty: &Type, bindings: &Vec<Binding>) -> Type {
         if found.is_some() {
             let replacement = found.unwrap();
             if replacement is Param && *(&(replacement as Param)) == id {
-                drop(replacement);
                 return Type::Param(id);
             }
             return replacement;
         }
-        drop(found);
         return Type::Param(id);
     }
     if *ty is Named {
@@ -262,7 +260,6 @@ pub fn substitute(ty: &Type, bindings: &Vec<Binding>) -> Type {
     while round < 4 {
         let next = substitute_once(&current, bindings);
         if same_type(&next, &current) {
-            drop(next);
             return current;
         }
         current = next;
@@ -523,7 +520,6 @@ pub fn tag_named(program: &Program, name: str) -> Option<usize> {
 pub fn has_tag(program: &Program, ty: &Type, name: str) -> bool {
     let found = tag_named(program, name);
     if !found.is_some() {
-        drop(found);
         return false;
     }
     let wanted = found.unwrap();
@@ -569,7 +565,6 @@ pub fn target_id(ty: &Type) -> Option<usize> {
 pub fn impl_targets(target: &Type, id: usize) -> bool {
     let found = target_id(target);
     if !found.is_some() {
-        drop(found);
         return false;
     }
     found.unwrap() == id
@@ -584,7 +579,6 @@ pub fn drop_impl(program: &Program, ty: &Type) -> Option<usize>
     let id = (&(*ty as Named)).id;
     let drop_id = drop_trait(program);
     if !drop_id.is_some() {
-        drop(drop_id);
         return Option::none();
     }
     let drop_index = drop_id.unwrap();
@@ -602,7 +596,6 @@ pub fn drop_impl(program: &Program, ty: &Type) -> Option<usize>
 pub fn has_drop_impl(program: &Program, ty: &Type) -> bool {
     let found = drop_impl(program, ty);
     let answer = found.is_some();
-    drop(found);
     answer
 }
 
@@ -629,7 +622,6 @@ fn fields_all_copiable(program: &Program, decl: &TypeDeclaration, args: &Vec<Gen
             i = i + 1;
         }
     }
-    drop(bindings);
     answer
 }
 
@@ -690,7 +682,6 @@ fn fields_all_no_drop(program: &Program, decl: &TypeDeclaration, args: &Vec<Gene
             i = i + 1;
         }
     }
-    drop(bindings);
     answer
 }
 
@@ -746,7 +737,6 @@ pub fn struct_fields(program: &Program, ty: &Type) -> Option<Vec<FieldSlot>> {
         slots.push(FieldSlot {name: field.name.clone(), ty: substitute(&field.ty, &bindings)});
         i = i + 1;
     }
-    drop(bindings);
     Option::some(slots)
 }
 
@@ -764,7 +754,6 @@ pub fn underlying(program: &Program, ty: &Type) -> Option<Type> {
     }
     let bindings = type_bindings(decl, &named.args);
     let inner = substitute(&(decl.body as Alias), &bindings);
-    drop(bindings);
     Option::some(inner)
 }
 
@@ -779,14 +768,10 @@ pub fn variants(program: &Program, ty: &Type) -> Option<Vec<VariantSlot>> {
                 let candidate = variants(program, member);
                 if candidate.is_some() {
                     if found.is_some() {
-                        drop(candidate);
-                        drop(found);
                         return Option::none();
                     }
-                    drop(found);
                     found = candidate;
                 } else {
-                    drop(candidate);
                 }
             }
             i = i + 1;
@@ -814,7 +799,6 @@ pub fn variants(program: &Program, ty: &Type) -> Option<Vec<VariantSlot>> {
         slots.push(VariantSlot {name: variant.name.clone(), payload: payload});
         i = i + 1;
     }
-    drop(bindings);
     Option::some(slots)
 }
 
@@ -823,10 +807,8 @@ pub fn scalar_base(program: &Program, ty: &Type) -> Type {
         let inner = underlying(program, ty);
         if inner.is_some() {
             let base = scalar_base(program, inner.get());
-            drop(inner);
             return base;
         }
-        drop(inner);
     }
     clone_type(ty)
 }
@@ -834,11 +816,9 @@ pub fn scalar_base(program: &Program, ty: &Type) -> Type {
 pub fn machine(program: &Program, ty: &Type) -> Option<MachineType> {
     let base = scalar_base(program, ty);
     if !(base is Machine) {
-        drop(base);
         return Option::none();
     }
     let id = *(&(base as Machine));
-    drop(base);
     if id >= program.types.length() {
         return Option::none();
     }
@@ -852,14 +832,12 @@ pub fn machine(program: &Program, ty: &Type) -> Option<MachineType> {
 pub fn is_signed(program: &Program, ty: &Type) -> bool {
     let found = machine(program, ty);
     let answer = found.is_some() && found.get().repr is Integral && (&(found.get().repr as Integral)).signed;
-    drop(found);
     answer
 }
 
 pub fn is_bool(program: &Program, ty: &Type) -> bool {
     let found = machine(program, ty);
     let answer = found.is_some() && found.get().repr is Boolean;
-    drop(found);
     answer
 }
 
@@ -919,15 +897,12 @@ fn bind_param(id: usize, actual: &Type, bindings: &mut Vec<Binding>, placeholder
     if existing.is_some() {
         let arg = existing.unwrap();
         if !(arg is Type) {
-            drop(arg);
             return false;
         }
         let bound = arg as Type;
         let agrees = if from_pattern { same_type(&bound, actual) || unify_infer(&bound, actual, bindings, placeholders) } else { same_type(&bound, actual) || unify_infer(actual, &bound, bindings, placeholders) };
-        drop(bound);
         return agrees;
     }
-    drop(existing);
     if !(from_pattern && *actual is Param && *(&(*actual as Param)) == id) {
         bindings.push(Binding {param: id, arg: GenericArgument::Type(clone_type(actual))});
     }
@@ -937,7 +912,6 @@ fn bind_param(id: usize, actual: &Type, bindings: &mut Vec<Binding>, placeholder
 pub fn unify(template: &Type, actual: &Type, bindings: &mut Vec<Binding>) -> bool {
     let none = Vec::<usize>::new();
     let answer = unify_infer(template, actual, bindings, &none);
-    drop(none);
     answer
 }
 
@@ -995,10 +969,8 @@ pub fn unify_infer(template: &Type, actual: &Type, bindings: &mut Vec<Binding>, 
                     bindings.push(clone_binding(attempt.get(k)));
                     k = k + 1;
                 }
-                drop(attempt);
                 return true;
             }
-            drop(attempt);
             i = i + 1;
         }
         return false;
