@@ -1,3 +1,4 @@
+use std::mem::exchange;
 use std::mem::load;
 use std::mem::store;
 use std::result::Result;
@@ -48,6 +49,7 @@ pub trait Allocator where Self is Fungible {
 const CURSOR: usize = RUNTIME;
 const LIMIT: usize = RUNTIME + 8;
 const LISTS: usize = RUNTIME + 16;
+const LOCKS: usize = RUNTIME + 2048;
 const HEADER: usize = 16;
 const SMALL_LIMIT: usize = 1024;
 const SMALL_CLASSES: usize = 64;
@@ -157,37 +159,65 @@ impl Global {
         cursor
     }
 
+    fn lock(index: usize)
+        where index <= CLASSES
+    {
+        while exchange(LOCKS + index * 8, 1) != 0 {
+        }
+    }
+
+    fn unlock(index: usize)
+        where index <= CLASSES
+    {
+        store(LOCKS + index * 8, 0);
+    }
+
+    fn grow(size: usize) -> usize {
+        Self::lock(CLASSES);
+        let block = Self::bump(size);
+        Self::unlock(CLASSES);
+        block
+    }
+
     method& acquire(size: usize) -> usize {
         let class = Self::class_of(size);
         if class == CLASSES {
-            if size > MAPPED - HEADER {
-                return 0;
-            }
-            let block = map(size + HEADER);
-            let marker = MAPPED;
-            if block == 0 {
-                block = Self::bump(size + HEADER);
-                marker = LARGE;
-            }
-            if block == 0 {
-                return 0;
-            }
-            store(block, marker);
-            store(block + 8, size);
-            return block + HEADER;
+            return Self::claim_large(size);
         }
+        Self::lock(class);
         let head = load(Self::list(class));
         if head != 0 {
             store(Self::list(class), load(head));
+        }
+        Self::unlock(class);
+        if head != 0 {
             return head;
         }
         let capacity = Self::capacity_of(class);
-        let block = Self::bump(capacity + HEADER);
+        let block = Self::grow(capacity + HEADER);
         if block == 0 {
             return 0;
         }
         store(block, class);
         store(block + 8, capacity);
+        block + HEADER
+    }
+
+    fn claim_large(size: usize) -> usize {
+        if size > MAPPED - HEADER {
+            return 0;
+        }
+        let block = map(size + HEADER);
+        let marker = MAPPED;
+        if block == 0 {
+            block = Self::grow(size + HEADER);
+            marker = LARGE;
+        }
+        if block == 0 {
+            return 0;
+        }
+        store(block, marker);
+        store(block + 8, size);
         block + HEADER
     }
 
@@ -197,8 +227,10 @@ impl Global {
             unmap(address - HEADER, load(address - 8) + HEADER);
         } else {
             if class < CLASSES {
+                Self::lock(class);
                 store(address, load(Self::list(class)));
                 store(Self::list(class), address);
+                Self::unlock(class);
             }
         }
     }

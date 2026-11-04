@@ -114,7 +114,7 @@ fn register_module(program: &mut Program, id: ModuleId, path: &[String]) {
 }
 
 fn install_builtins(program: &mut Program, builtin: ModuleId) {
-    for name in ["NonCopiable", "Copiable", "NoDrop", "Fungible"] {
+    for name in ["NonCopiable", "Copiable", "NoDrop", "Fungible", "Sendable"] {
         let id = TagId(program.tags.len() as u32);
         program.tags.push(TagDecl { name: name.to_owned(), module: builtin });
         program.prelude.insert(name.to_owned(), ItemRef::Tag(id));

@@ -466,7 +466,7 @@ impl Ctx<'_> {
                 self.swap_types(a, b, span)?;
                 for (plane, arg) in [(a, first), (b, second)] {
                     if matches!(self.state.plane(plane).ty, Type::Shape(_)) {
-                        self.program().swapped_dead.borrow_mut().insert(arg.span);
+                        self.program().swapped_dead.lock().expect("swapped set").insert(arg.span);
                     }
                 }
                 Ok(Operand::Unit)

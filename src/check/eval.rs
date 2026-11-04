@@ -941,12 +941,21 @@ impl Ctx<'_> {
 
     pub fn type_has_tag(&self, ty: &Type, tag: TagId) -> bool {
         match ty {
-            Type::Named(id, _) => self.program().type_decl(*id).tags.contains(&tag),
+            Type::Named(id, _) => self.program().type_decl(*id).tags.contains(&tag) || self.builtin_tag_holds(ty, tag),
             Type::Param(id) => self.param_bounds(*id).iter().any(|b| match b {
                 Bound::Tag(t) => *t == tag,
                 Bound::Trait(t, _) => self.program().trait_decl(*t).tags.contains(&tag),
             }),
-            _ => self.program().tag_decl(tag).name == "NoDrop" && self.types().no_drop(ty) || self.program().tag_decl(tag).name == "Copiable" && self.types().copiable(ty),
+            _ => self.builtin_tag_holds(ty, tag),
+        }
+    }
+
+    fn builtin_tag_holds(&self, ty: &Type, tag: TagId) -> bool {
+        match self.program().tag_decl(tag).name.as_str() {
+            "NoDrop" => self.types().no_drop(ty),
+            "Copiable" => self.types().copiable(ty),
+            "Sendable" => self.types().sendable(ty),
+            _ => false,
         }
     }
 

@@ -136,6 +136,18 @@ fn clone_path(names: &Vec<String>) -> Vec<String> {
     copied
 }
 
+fn task_trait(program: &Program) -> Option<usize> {
+    let i = 0;
+    while i < program.traits.length() {
+        let decl = program.traits.get(i);
+        if decl.name.as_str().equals(&"Task") && module_path_text(program, decl.module).as_str().equals(&"std::thread") {
+            return Option::some(i);
+        }
+        i = i + 1;
+    }
+    Option::none()
+}
+
 fn clone_paths(paths: &Vec<Vec<String>>) -> Vec<Vec<String>> {
     let copied = Vec::<Vec<String>>::new();
     let i = 0;
@@ -526,6 +538,15 @@ impl Lowering {
         }
         let path = Vec::<String>::new();
         let root = expr;
+        let pointee = false;
+        if root.kind is Unary {
+            let unary = &(root.kind as Unary);
+            if !(unary.op is Deref) || !(self.type_of(program, unary.operand.get()) is Unique) {
+                return;
+            }
+            pointee = true;
+            root = unary.operand.get();
+        }
         while root.kind is Field {
             let field = &(root.kind as Field);
             path.push(field.name.name.clone());
@@ -533,9 +554,13 @@ impl Lowering {
         }
         let reversed = Vec::<String>::new();
         let k = path.length();
+        fact bounded = k <= path.len;
         while k > 0 {
             k = k - 1;
             reversed.push(path.get(k).clone());
+        }
+        if pointee {
+            reversed.push(String::from("*"));
         }
         let name: Option<String> = if root.kind is Path { single_name(&(root.kind as Path)) } else if root.kind is SelfValue { Option::some(String::from("self")) } else { Option::none() };
         if !name.is_some() {
@@ -596,7 +621,7 @@ impl Lowering {
                 self.drop_scope(program, generator, 0);
             }
         } else if decl.body is Extern {
-            self.intrinsic(program, id);
+            self.intrinsic(program, generator, id);
         } else if decl.body is Abstract {
             self.fail("this function has no body to compile", decl.span.start);
         }
@@ -637,7 +662,42 @@ impl Lowering {
         Option::none()
     }
 
-    mut method& intrinsic(program: &Program, id: usize)
+    mut method& task_run(program: &Program, generator: &mut Generator, ty: &Type, at: usize) -> Option<usize> {
+        if !(*ty is Named) {
+            self.fail("a task must be a declared type", at);
+            return Option::none();
+        }
+        let wanted = task_trait(program);
+        if !wanted.is_some() {
+            self.fail("`std::thread::Task` is not declared", at);
+            return Option::none();
+        }
+        let trait_id = wanted.unwrap();
+        let i = 0;
+        while i < program.impls.length() {
+            let imp = program.impls.get(i);
+            if imp.trait_ref.is_some() {
+                if imp.trait_ref.get().id == trait_id {
+                    let bindings = Vec::<Binding>::new();
+                    if unify(&imp.target, ty, &mut bindings) {
+                        let k = 0;
+                        while k < imp.methods.length() {
+                            let candidate = *imp.methods.get(k);
+                            if candidate < program.fns.length() && program.fns.get(candidate).name.as_str().equals(&"run") {
+                                return Option::some(generator.instance(Instance {id: candidate, bindings: bindings, self_type: Option::some(clone_type(ty))}));
+                            }
+                            k = k + 1;
+                        }
+                    }
+                }
+            }
+            i = i + 1;
+        }
+        self.fail("the task type does not implement `Task`", at);
+        Option::none()
+    }
+
+    mut method& intrinsic(program: &Program, generator: &mut Generator, id: usize)
         where id < program.fns.len
     {
         let decl = program.fns.get(id);
@@ -693,6 +753,22 @@ impl Lowering {
             self.emit(Inst::ToB);
             self.load_slot(SELF_SLOT);
             self.emit(Inst::Store(Width::B8));
+        } else if module_name.as_str().equals(&"std::mem") && name.equals(&"exchange") {
+            self.load_slot(SELF_SLOT + 8);
+            self.emit(Inst::ToB);
+            self.load_slot(SELF_SLOT);
+            self.emit(Inst::Exchange);
+            self.store_scalar_result();
+        } else if module_name.as_str().equals(&"std::thread") && name.equals(&"start") {
+            let task = if decl.generics.length() > 0 { self.binding_type(decl.generics.get(0).id) } else { Option::<Type>::none() };
+            if !task.is_some() {
+                self.fail("`start` needs its task type", decl.span.start);
+                return;
+            }
+            let run = self.task_run(program, generator, task.get(), decl.span.start);
+            if run.is_some() {
+                self.emit(Inst::Spawn(SpawnInst {entry: run.unwrap(), task: SELF_SLOT, control: SELF_SLOT + 8}));
+            }
         } else if module_name.as_str().equals(&"std::alloc") && name.equals(&"place") {
             self.load_slot(SELF_SLOT + 8);
             self.emit(Inst::CopyFromFrame(CopyInst {offset: SELF_SLOT + 16, size: element_size}));
@@ -1213,7 +1289,35 @@ impl Lowering {
         }
     }
 
+    mut method& emit_release(program: &Program, generator: &mut Generator, inner: &Type) {
+        self.emit(Inst::Push);
+        self.load_word();
+        let free = self.global_free(program, generator, inner);
+        if free.is_some() {
+            self.emit(Inst::Reserve(32));
+            self.emit(Inst::ToB);
+            self.emit(Inst::Outgoing(8));
+            self.emit(Inst::Store(Width::B8));
+            self.emit(Inst::Outgoing(0));
+            self.emit(Inst::ToB);
+            self.emit(Inst::Store(Width::B8));
+            self.emit(Inst::Outgoing(16));
+            self.emit(Inst::Call(free.unwrap()));
+            self.emit(Inst::Release(32));
+        }
+        self.emit(Inst::PopA);
+    }
+
     mut method& drop_remaining(program: &Program, generator: &mut Generator, storage: &Storage, ty: &Type, moved: &Vec<Vec<String>>, prefix: &Vec<String>) {
+        let pointee = clone_path(prefix);
+        pointee.push(String::from("*"));
+        if contains_path(moved, &pointee) {
+            if *ty is Unique {
+                self.address_of_storage(storage);
+                self.emit_release(program, generator, (&(*ty as Unique)).inner.get());
+            }
+            return;
+        }
         let fields = struct_fields(program, ty);
         if !fields.is_some() {
             return;

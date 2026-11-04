@@ -1,0 +1,73 @@
+use std::alloc::Allocator;
+use std::alloc::Global;
+use std::mem::load;
+use std::sys::futex;
+use std::sys::sched_getaffinity;
+
+const MASK_BYTES: usize = 1024;
+
+pub trait Task {
+    mut method& run() ensures true || panic;
+}
+
+pub opaque type Thread<T> = struct {
+    alloc: Global;
+    task: unique(*T, allocator: ideal self.alloc);
+    control: unique(*usize, allocator: ideal self.alloc);
+} where Self is NonCopiable;
+
+extern fn start<T: Task>(task: usize, control: usize) by {trustme};
+
+pub fn spawn<T: Task>(task: T) -> Thread<T>
+    where T is Sendable
+    ensures true || panic
+{
+    let alloc = Global::get();
+    let cell = alloc.make(task);
+    let idle: usize = 0;
+    let control = alloc.make(idle);
+    start::<T>(alloc.address(&cell), alloc.address(&control));
+    Thread {alloc: alloc, task: cell, control: control}
+}
+
+impl<T: Task> Thread<T> {
+    pub method join() -> T {
+        let {alloc, task, control} = self;
+        let address = alloc.address(&control);
+        let tid = load(address);
+        while tid != 0 {
+            futex(address, 0, tid as isize, 0, 0, 0);
+            tid = load(address);
+        }
+        *task
+    }
+}
+
+fn bits_of(byte: u8) -> usize {
+    byte as usize
+}
+
+pub fn available_parallelism() -> usize
+    ensures true || panic
+{
+    let alloc = Global::get();
+    let n = 0;
+    let mask = alloc.make_array::<u8>(&mut n, MASK_BYTES);
+    let r = sched_getaffinity(0, MASK_BYTES, &mut *mask, &n);
+    let got = if r < 0 { 0 } else { r as usize };
+    let count = 0;
+    let i = 0;
+    while i < got {
+        let bits = bits_of(mask[i]);
+        let j = 0;
+        while j < 8 {
+            if ((bits >> j) & 1) == 1 && count < 4096 {
+                count = count + 1;
+            }
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    alloc.free(mask);
+    if count == 0 { 1 } else { count }
+}

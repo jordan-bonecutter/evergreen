@@ -85,6 +85,36 @@ impl Types<'_> {
         }
     }
 
+    pub fn sendable(&self, ty: &Type) -> bool {
+        self.sendable_within(ty, &mut Vec::new())
+    }
+
+    fn sendable_within(&self, ty: &Type, visiting: &mut Vec<TypeId>) -> bool {
+        match ty {
+            Type::Machine(_) | Type::Integer | Type::Null | Type::Unit | Type::Never | Type::Shape(_) | Type::Fn { .. } => true,
+            Type::Ref(..) | Type::Shared(..) | Type::Param(_) | Type::SelfType => false,
+            Type::Unique(inner, _) => self.sendable_within(inner, visiting),
+            Type::ArrayHead { element, .. } => self.sendable_within(element, visiting),
+            Type::Union(members) => members.iter().all(|m| self.sendable_within(m, visiting)),
+            Type::Named(id, args) => {
+                if visiting.contains(id) {
+                    return true;
+                }
+                visiting.push(*id);
+                let decl = self.program.type_decl(*id);
+                let bindings = self.bindings(decl, args);
+                let sendable = match &decl.body {
+                    TypeBody::Alias(inner) => self.sendable_within(&inner.substitute_params(&bindings), visiting),
+                    TypeBody::Struct(body) => body.fields.iter().all(|f| self.sendable_within(&f.ty.substitute_params(&bindings), visiting)),
+                    TypeBody::Pattern(variants) => variants.iter().all(|v| v.payload.as_ref().is_none_or(|p| self.sendable_within(&p.substitute_params(&bindings), visiting))),
+                    TypeBody::Machine(_) | TypeBody::Unresolved(_) => true,
+                };
+                visiting.pop();
+                sendable
+            }
+        }
+    }
+
     pub fn droppable(&self, ty: &Type) -> bool {
         match ty {
             Type::Union(members) => members.iter().all(|m| self.no_drop(m)),

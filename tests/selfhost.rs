@@ -121,7 +121,7 @@ fn selfhost_resolver_agrees_with_the_rust_resolver() {
 
 #[test]
 fn selfhost_compiler_builds_examples_that_run() {
-    for (file, code, expected) in [("examples/hello.evg", 0, "Hello, Evergreen\n"), ("examples/vec.evg", 5, ""), ("examples/map.evg", 0, "")] {
+    for (file, code, expected) in [("examples/hello.evg", 0, "Hello, Evergreen\n"), ("examples/vec.evg", 5, ""), ("examples/map.evg", 0, ""), ("examples/threads.evg", 0, "seen: 100\n")] {
         let output = scratch(&file.replace('/', "-"));
         succeed(stage1(), &["build", file, "-o", &text(&output)]);
         let run = Command::new(&output).output().expect("built program runs");

@@ -24,7 +24,7 @@ impl Ctx {
     pub method& type_has_tag(program: &Program, ty: &Type, wanted: usize) -> bool {
         if *ty is Named {
             let id = (&(*ty as Named)).id;
-            return id < program.types.length() && tags_contain(&program.type_decl(id).tags, wanted);
+            return (id < program.types.length() && tags_contain(&program.type_decl(id).tags, wanted)) || builtin_tag_holds(program, ty, wanted);
         }
         if *ty is Param {
             let bounds = self.param_bounds(*(&(*ty as Param)));
@@ -44,10 +44,14 @@ impl Ctx {
             }
             return false;
         }
-        if wanted >= program.tags.length() {
-            return false;
-        }
-        let name = program.tag_decl(wanted).name.as_str();
-        (name.equals(&"NoDrop") && no_drop(program, ty)) || (name.equals(&"Copiable") && copiable(program, ty))
+        builtin_tag_holds(program, ty, wanted)
     }
+}
+
+fn builtin_tag_holds(program: &Program, ty: &Type, wanted: usize) -> bool {
+    if wanted >= program.tags.length() {
+        return false;
+    }
+    let name = program.tag_decl(wanted).name.as_str();
+    (name.equals(&"NoDrop") && no_drop(program, ty)) || (name.equals(&"Copiable") && copiable(program, ty)) || (name.equals(&"Sendable") && sendable(program, ty))
 }

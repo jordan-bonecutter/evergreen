@@ -94,6 +94,8 @@ pub enum Inst {
     Release(i32),
     Call(FnRef),
     Syscall { number: i64, slots: Vec<i32> },
+    Exchange,
+    Spawn { entry: FnRef, task: i32, control: i32 },
     Host { op: HostOp, slots: Vec<i32> },
     Panic,
     If { then: Vec<Inst>, otherwise: Vec<Inst> },

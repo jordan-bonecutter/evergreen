@@ -5,6 +5,8 @@ use super::Generator;
 use crate::diagnostics::{Diagnostic, Result};
 
 const SYSCALL_ARGS: [Reg; 6] = [Reg::Rdi, Reg::Rsi, Reg::Rdx, Reg::R10, Reg::R8, Reg::R9];
+const CLONE_THREAD_FLAGS: i64 = 0x1350F00;
+const THREAD_STACK: i64 = 256 << 20;
 
 struct Emitter {
     asm: Asm,
@@ -30,7 +32,7 @@ pub fn emit(generator: &Generator, main: super::ir::FnRef) -> Result<Vec<u8>> {
     emitter.asm.mov_rr(Reg::Rdi, Reg::Rsp);
     emitter.asm.call(emitter.functions[main.0 as usize]);
     emitter.asm.load(Reg::Rdi, Mem::new(Reg::Rsp, 0), Width::B8, false);
-    emitter.asm.mov_ri(Reg::Rax, 60);
+    emitter.asm.mov_ri(Reg::Rax, 231);
     emitter.asm.syscall();
     emitter.asm.bind(panic);
     emitter.asm.mov_ri(Reg::Rdi, 2);
@@ -39,7 +41,7 @@ pub fn emit(generator: &Generator, main: super::ir::FnRef) -> Result<Vec<u8>> {
     emitter.asm.mov_ri(Reg::Rax, 1);
     emitter.asm.syscall();
     emitter.asm.mov_ri(Reg::Rdi, 101);
-    emitter.asm.mov_ri(Reg::Rax, 60);
+    emitter.asm.mov_ri(Reg::Rax, 231);
     emitter.asm.syscall();
     emitter.asm.bind(message);
     emitter.asm.bytes(b"evergreen: panic\n");
@@ -188,6 +190,45 @@ impl Emitter {
                 asm.mov_ri(Reg::Rax, *number);
                 asm.syscall();
             }
+            Inst::Exchange => {
+                asm.xchg_mem(Mem::new(Reg::Rax, 0), Reg::Rbx);
+                asm.mov_rr(Reg::Rax, Reg::Rbx);
+            }
+            Inst::Spawn { entry, task, control } => {
+                asm.xor_rr(Reg::Rdi, Reg::Rdi);
+                asm.mov_ri(Reg::Rsi, THREAD_STACK);
+                asm.mov_ri(Reg::Rdx, 3);
+                asm.mov_ri(Reg::R10, 0x22);
+                asm.mov_ri(Reg::R8, -1);
+                asm.xor_rr(Reg::R9, Reg::R9);
+                asm.mov_ri(Reg::Rax, 9);
+                asm.syscall();
+                asm.test_rr(Reg::Rax, Reg::Rax);
+                asm.jcc(Cond::Lt, self.panic);
+                asm.lea(Reg::Rsi, Mem::new(Reg::Rax, THREAD_STACK as i32 - 32));
+                asm.store(Mem::new(Reg::Rsi, 16), Reg::Rax, Width::B8);
+                asm.load(Reg::Rax, Mem::new(Reg::Rbp, *task), Width::B8, false);
+                asm.store(Mem::new(Reg::Rsi, 0), Reg::Rax, Width::B8);
+                asm.load(Reg::Rdx, Mem::new(Reg::Rbp, *control), Width::B8, false);
+                asm.mov_rr(Reg::R10, Reg::Rdx);
+                asm.xor_rr(Reg::R8, Reg::R8);
+                asm.mov_ri(Reg::Rdi, CLONE_THREAD_FLAGS);
+                asm.mov_ri(Reg::Rax, 56);
+                asm.syscall();
+                let parent = asm.label();
+                asm.test_rr(Reg::Rax, Reg::Rax);
+                asm.jcc(Cond::Ne, parent);
+                asm.lea(Reg::Rdi, Mem::new(Reg::Rsp, 8));
+                asm.call(self.functions[entry.0 as usize]);
+                asm.load(Reg::Rdi, Mem::new(Reg::Rsp, 16), Width::B8, false);
+                asm.mov_ri(Reg::Rsi, THREAD_STACK);
+                asm.mov_ri(Reg::Rax, 11);
+                asm.syscall();
+                asm.xor_rr(Reg::Rdi, Reg::Rdi);
+                asm.mov_ri(Reg::Rax, 60);
+                asm.syscall();
+                asm.bind(parent);
+            }
             Inst::Host { .. } => return Err(Diagnostic::unlocated("host operations are only available on wasm32")),
             Inst::Panic => asm.call(self.panic),
             Inst::If { then, otherwise } => {
@@ -232,6 +273,8 @@ pub fn syscall(name: &str) -> Option<(i64, &'static [usize])> {
         "munmap" => Some((11, &[0, 1])),
         "exit" => Some((60, &[0])),
         "unlink" => Some((87, &[0])),
+        "futex" => Some((202, &[0, 1, 2, 3, 4, 5])),
+        "sched_getaffinity" => Some((204, &[0, 1, 2])),
         "getdents64" => Some((217, &[0, 1, 3])),
         _ => None,
     }

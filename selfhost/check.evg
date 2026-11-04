@@ -116,7 +116,13 @@ pub type Read = struct {
     ty: Type;
 };
 
+pub type Unit = struct {
+    kind: usize;
+    index: usize;
+};
+
 pub type Report = struct {
+    units: Vec<Unit>;
     diagnostics: Vec<Diag>;
     obligations: usize;
 };
@@ -641,27 +647,76 @@ impl Checker {
 }
 
 pub fn check_program(program: &Program) -> Report {
+    check_units(program, 0, 1)
+}
+
+const SIZE_BUCKETS: usize = 64;
+
+fn next_unit(k: usize, stride: usize, limit: usize) -> usize {
+    if stride <= 18446744073709551615 - k { k + stride } else { limit }
+}
+
+fn attribute(units: &mut Vec<Unit>, diagnostics: &Vec<Diag>, kind: usize, index: usize) {
+    while units.length() < diagnostics.length() {
+        units.push(Unit {kind: kind, index: index});
+    }
+}
+
+fn size_bucket(decl: &FnDeclaration) -> usize
+    ensures result < SIZE_BUCKETS
+{
+    let size = if decl.span.end >= decl.span.start { decl.span.end - decl.span.start } else { 0 };
+    let bucket = size / 1024;
+    if bucket >= SIZE_BUCKETS {
+        return SIZE_BUCKETS - 1;
+    }
+    bucket
+}
+
+fn check_fns(checker: &mut Checker, units: &mut Vec<Unit>, program: &Program, first: usize, stride: usize)
+    where stride > 0
+{
+    let position = 0;
+    let bucket = SIZE_BUCKETS;
+    while bucket > 0 {
+        bucket = bucket - 1;
+        let k = 0;
+        while k < program.fns.length() {
+            let decl = program.fns.get(k);
+            if size_bucket(decl) == bucket {
+                if position % stride == first {
+                    if decl.body is Block || decl.body is Lemma {
+                        checker.check_fn(program, k);
+                    }
+                    attribute(units, &checker.diagnostics, 1, k);
+                }
+                position = position + 1;
+            }
+            k = k + 1;
+        }
+    }
+}
+
+pub fn check_units(program: &Program, first: usize, stride: usize) -> Report
+    where stride > 0
+{
     let checker = Checker {symbols: Symbols::new(), may_panic: may_panic(program), diagnostics: Vec::<Diag>::new(), obligations: 0};
-    let t = 0;
+    let units = Vec::<Unit>::new();
+    let t = first;
     while t < program.types.length() {
         check_type_decl(program, program.types.get(t), &mut checker.diagnostics);
-        t = t + 1;
+        attribute(&mut units, &checker.diagnostics, 0, t);
+        t = next_unit(t, stride, program.types.length());
     }
-    let k = 0;
-    while k < program.fns.length() {
-        let body = &program.fns.get(k).body;
-        if *body is Block || *body is Lemma {
-            checker.check_fn(program, k);
-        }
-        k = k + 1;
-    }
-    let i = 0;
+    check_fns(&mut checker, &mut units, program, first, stride);
+    let i = first;
     while i < program.impls.length() {
         checker.check_impl(program, i);
-        i = i + 1;
+        attribute(&mut units, &checker.diagnostics, 2, i);
+        i = next_unit(i, stride, program.impls.length());
     }
     let {symbols, may_panic, diagnostics, obligations} = checker;
-    Report {diagnostics: diagnostics, obligations: obligations}
+    Report {units: units, diagnostics: diagnostics, obligations: obligations}
 }
 
 impl Ctx {

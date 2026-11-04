@@ -976,6 +976,71 @@ fn fields_all_no_drop(program: &Program, decl: &TypeDeclaration, args: &Vec<Gene
     answer
 }
 
+fn fields_all_sendable(program: &Program, decl: &TypeDeclaration, args: &Vec<GenericArgument>, visiting: &mut Vec<usize>) -> bool {
+    let bindings = type_bindings(decl, args);
+    let answer = true;
+    if decl.body is Alias {
+        answer = sendable_within(program, &substitute(&(decl.body as Alias), &bindings), visiting);
+    } else if decl.body is Struct {
+        let fields = &(&(decl.body as Struct)).fields;
+        let i = 0;
+        while i < fields.length() && answer {
+            answer = sendable_within(program, &substitute(&fields.get(i).ty, &bindings), visiting);
+            i = i + 1;
+        }
+    } else if decl.body is Pattern {
+        let variants = &(decl.body as Pattern);
+        let i = 0;
+        while i < variants.length() && answer {
+            let payload = &variants.get(i).payload;
+            if payload.is_some() {
+                answer = sendable_within(program, &substitute(payload.get(), &bindings), visiting);
+            }
+            i = i + 1;
+        }
+    }
+    answer
+}
+
+pub fn sendable(program: &Program, ty: &Type) -> bool {
+    let visiting = Vec::<usize>::new();
+    sendable_within(program, ty, &mut visiting)
+}
+
+fn sendable_within(program: &Program, ty: &Type, visiting: &mut Vec<usize>) -> bool {
+    if *ty is Machine || *ty is Integer || *ty is Null || *ty is Unit || *ty is Never || *ty is Shape || *ty is Fn {
+        return true;
+    }
+    if *ty is Ref || *ty is Shared || *ty is Param || *ty is SelfType {
+        return false;
+    }
+    if *ty is Unique {
+        return sendable_within(program, (&(*ty as Unique)).inner.get(), visiting);
+    }
+    if *ty is ArrayHead {
+        return sendable_within(program, (&(*ty as ArrayHead)).element.get(), visiting);
+    }
+    if *ty is Union {
+        let members = &(*ty as Union);
+        let i = 0;
+        while i < members.length() {
+            if !sendable_within(program, members.get(i), visiting) {
+                return false;
+            }
+            i = i + 1;
+        }
+        return true;
+    }
+    let named = &(*ty as Named);
+    if named.id >= program.types.length() || contains_usize(visiting, named.id) {
+        return true;
+    }
+    visiting.push(named.id);
+    let answer = fields_all_sendable(program, program.types.get(named.id), &named.args, visiting);
+    let finished = visiting.pop();
+    answer
+}
+
 pub fn no_drop(program: &Program, ty: &Type) -> bool {
     if *ty is Machine || *ty is Integer || *ty is Null || *ty is Unit || *ty is Never || *ty is Shape || *ty is Fn || *ty is Ref {
         return true;

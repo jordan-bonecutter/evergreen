@@ -452,15 +452,15 @@ impl Scope {
         }
         if *kind is Ref {
             let reference = &(*kind as Ref);
-            return Type::Ref(Reference {kind: clone_ref_kind(&reference.kind), inner: Box::new(self.lower_type(program, reference.inner.get()))});
+            return Type::Ref(Reference {kind: clone_ref_kind(&reference.kind), inner: Box::new(self.lower_pointee(program, reference.inner.get()))});
+        }
+        if *kind is Pointer {
+            self.fail_text("a raw pointer `*T` only exists inside `unique(..)` or `shared(..)`", ty.span.start);
+            return Type::Unit;
         }
         if *kind is Array {
-            let run = &(*kind as Array);
-            let element = self.lower_type(program, run.element.get());
-            let length = self.lower_place(run.length.get());
-            let head = Type::ArrayHead(ArrayType {element: Box::new(element), length: length});
-            let ref_kind = if run.mutable { RefKind::Mutable } else { RefKind::Perfect };
-            return Type::Ref(Reference {kind: ref_kind, inner: Box::new(head)});
+            self.fail_text("`array_head(..)` only exists behind `&`, `&mut`, `&const`, `unique(..)` or `shared(..)`", ty.span.start);
+            return Type::Unit;
         }
         if *kind is Ideal {
             return self.lower_type(program, (&(*kind as Ideal)).get());
@@ -665,7 +665,15 @@ impl Scope {
             self.fail_text("expected a type argument", segment.name.span.start);
             return Type::Unit;
         }
-        self.lower_type(program, &(*value as Type))
+        let ty = &(*value as Type);
+        if ty.kind is Pointer {
+            return self.lower_type(program, (&(ty.kind as Pointer)).get());
+        }
+        if ty.kind is Array {
+            return self.lower_pointee(program, ty);
+        }
+        self.fail_text("`unique` and `shared` wrap a raw pointer: write `*T` or `array_head(type: T, n: ideal len)`", ty.span.start);
+        Type::Unit
     }
 
     mut method& builtin_place_arg(program: &Program, segment: &PathSegment, position: usize, name: str) -> Place

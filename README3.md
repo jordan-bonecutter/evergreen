@@ -872,6 +872,7 @@ diagnostics and summaries, `proofs.evg` replays obligation dumps,
 ```
 evg print <file>                 echo the parsed module
 evg resolve <path>               report how many items were lowered
+evg check <path>                 report diagnostics and the obligation count
 evg build <path> -o <output>     write an executable
 evg proofs <file>                replay an obligation dump
 ```
@@ -888,15 +889,18 @@ parameter, and nothing is dropped by hand.
 (stage 1) and runs it like any other compiler: it compares its resolver
 with the Rust one, runs the examples it builds, and bootstraps it: stage 1
 builds stage 2, and stage 2 builds a byte-identical stage 3. The
-self-hosted compiler trusts the Rust checker for now. Its prover is already
-ported: `term.evg` (terms and propositions), `congruence.evg` (congruence
-closure), `linear.evg` (exact rational simplex with branch and bound over
-`std::bigint` and `std::rational`) and `search.evg` (the tableau). With
-`EVG_OBLIGATIONS=<file>` the Rust checker appends every obligation it
-proves as S-expressions, and `evg proofs <file>` replays such a file, which
-is how `tests/selfhost.rs` checks that both provers reach the same
-verdicts. The plane model and the rest of the checker are the remaining
-port.
+self-hosted checker lives in `check.evg`, `planes.evg`, `facts.evg`,
+`tags.evg`, `frame.evg`, `eval.evg`, `desugar.evg`, `exec.evg`,
+`calls.evg` and `conform.evg`, one concern per file, and keeps the Rust
+diagnostics verbatim so `tests/selfhost.rs` can compare both checkers'
+diagnostics and obligation counts file by file; `workers.evg` runs it on
+one thread per CPU. Its prover is `term.evg` (terms and propositions),
+`congruence.evg` (congruence closure), `linear.evg` (exact rational simplex
+with branch and bound over `std::bigint` and `std::rational`) and
+`search.evg` (the tableau). With `EVG_OBLIGATIONS=<file>` the Rust checker
+appends every obligation it proves as S-expressions, and `evg proofs
+<file>` replays such a file, which is how `tests/selfhost.rs` checks that
+both provers reach the same verdicts.
 
 The resolver's methods share one frame contract, the module-level
 `prop kept(before, after)`: namespaces and module paths keep their length,
@@ -979,10 +983,79 @@ fn max(a: &usize, b: &usize) -> &usize ensures plane(*result) == plane(*a) <=> *
 
 ## Built in pointer types:
 
-- `unique(type: T, allocator: ideal a)`: noncopiable pointer type
-- `shared(type: T, allocator: ideal a)`: copiable pointer type. every copy raises `share_count`, every copy that dies lowers it; the pointer can be turned back into a `unique` once `share_count == 1` is proven
-- `array(type: T, n: ideal len)` and `array mut(type: T, n: ideal len)`: borrowed runs of `len` elements, what `&a[low..high]` produces
-- `unique` and `shared` take `n: ideal len` too for owned runs; there is no unsized element type, a run only exists behind one of these pointers. `std::slice::Slice<T>` pairs a run with its length as a plain struct and `str` is its byte form.
+- `*T`: a raw pointer to a `T`. The compiler knows it points at a `T`, but nothing borrows it: whoever holds a `*T` is responsible for cleaning it up, so a `*T` never appears on its own; it is always wrapped in `unique` or `shared`
+- `array_head(type: T, n: ideal len)`: a raw pointer to the head of a run of `len` elements. Like `*T` it only exists behind a pointer wrapper or a reference; there is no unsized element type
+- `unique(*T, allocator: ideal a)`: noncopiable owning pointer type
+- `shared(*T, allocator: ideal a)`: copiable owning pointer type. every copy raises `share_count`, every copy that dies lowers it; the pointer can be turned back into a `unique` once `share_count == 1` is proven
+- `unique(array_head(type: T, n: ideal len), allocator: ideal a)` and the `shared` form: owned runs
+- `&array_head(type: T, n: ideal len)` and `&mut array_head(type: T, n: ideal len)`: borrowed runs of `len` elements, what `&a[low..high]` produces. `std::slice::Slice<T>` pairs a run with its length as a plain struct and `str` is its byte form
+- `&T`, `&mut T`, `&const T`: borrowed, certainly someone else's; see References
+
+## Threads
+
+A thread runs a task: a value whose type implements `std::thread::Task`.
+`spawn(task)` moves the task to a new thread, which calls `run` on it once;
+`join()` consumes the `Thread<T>` handle, waits for `run` to return and
+gives the task back, with whatever `run` wrote into it. That is the whole
+interface. Nothing is shared between threads: `spawn` requires
+`T is Sendable`, a builtin tag that holds for machine types, structs and
+patterns whose members are sendable, and `unique` pointers to sendable
+pointees. References and `shared` pointers are never sendable, so a task
+cannot borrow anything from the thread that spawned it and two threads can
+never hold the same plane. Writes from two threads to one plane are
+undefined behavior, and the type rule is what makes them impossible.
+`Thread<T>` has no `Drop`, so a spawned thread must be joined.
+
+```evg
+type Counter = struct {
+    values: Vec<usize>;
+    seen: usize;
+};
+
+impl Task for Counter {
+    mut method& run() ensures true || panic {
+        self.seen = self.values.length();
+    }
+}
+
+let thread = spawn(Counter {values: values, seen: 0});
+let counter = thread.join();
+```
+
+`Task::run` declares `ensures true || panic`: a task may panic, and a panic
+in any thread ends the whole process (the runtime exits with `exit_group`).
+
+The runtime is small. On x86-64 `std::thread::start` is an intrinsic that
+maps a 256 MiB stack, writes the task's address into the new stack as the
+receiver argument, calls `clone` with the thread flags
+(`CLONE_VM | CLONE_FS | CLONE_FILES | CLONE_SIGHAND | CLONE_THREAD |
+CLONE_SYSVSEM | CLONE_PARENT_SETTID | CLONE_CHILD_CLEARTID |
+CLONE_CHILD_SETTID`) and, in the child, calls the task's `run`, unmaps its
+own stack and exits the thread. The control word the kernel writes the
+thread id into lives in a `unique` cell owned by the handle; it is cleared
+and its futex woken when the thread exits, and `join` waits on it with
+`futex`. That word is the one place the checker's picture of memory is
+wrong: the kernel writes it behind the type system, so `join` reads it with
+`std::mem::load`, never through the pointer. A `volatile` qualifier for data
+whose value the checker may not assume between reads is the planned general
+form of this; until then no language-visible data is volatile. The global
+allocator guards each size class's free list, and the bump cursor, with
+its own spin lock built on `std::mem::exchange` (an `xchg`), so every
+thread may allocate and threads only wait on each other when they free
+and claim blocks of the same size at the same moment. On wasm32
+there are no threads: `spawn` runs the task inline and `join` returns at
+once.
+
+Both compilers check in parallel. The Rust checker gives every type, every
+bodied function and every impl to a pool of worker threads, one `Checker`
+per worker, and reports diagnostics in declaration order; `EVG_THREADS=n`
+sets the pool size and `EVG_OBLIGATIONS` forces one worker so the dump
+stays in order. The self-hosted checker spawns one `Worker` task per CPU
+(`std::thread::available_parallelism`), each of which loads and resolves
+the program for itself, since a `&Program` cannot cross a thread, and
+checks every `stride`-th type and impl and every `stride`-th function in
+order of body size, largest first, so no worker is left holding all the
+big bodies; the driver merges the reports by unit.
 
 ## Stuffs
 

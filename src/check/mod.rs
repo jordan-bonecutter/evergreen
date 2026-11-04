@@ -39,44 +39,99 @@ pub struct Report {
     pub obligations: usize,
 }
 
+#[derive(Clone, Copy)]
+enum Unit {
+    Type(TypeId),
+    Fn(FnId),
+    Impl(ImplId),
+}
+
+const WORKER_STACK: usize = 256 << 20;
+
 pub fn check_program(program: &Program) -> Report {
-    let checker = Checker { program, types: Types { program }, symbols: Rc::new(RefCell::new(Symbols::default())), may_panic: panics::may_panic(program), obligations: std::cell::Cell::new(0), cache: RefCell::new(cache::Cache::open()) };
-    let mut diagnostics = Vec::new();
-    for (k, decl) in program.types.iter().enumerate() {
-        if let Err(diagnostic) = checker.check_type_decl(TypeId(k as u32), decl) {
-            diagnostics.push(diagnostic);
-        }
-    }
-    for (k, decl) in program.fns.iter().enumerate() {
-        if matches!(decl.body, ast::FnBody::Block(_) | ast::FnBody::Lemma(_)) {
-            if tracing() {
-                eprintln!("checking {}::{}", program.module_path(decl.module), decl.name);
+    let may_panic = panics::may_panic(program);
+    let units: Vec<Unit> = (0..program.types.len())
+        .map(|k| Unit::Type(TypeId(k as u32)))
+        .chain((0..program.fns.len()).filter(|k| matches!(program.fns[*k].body, ast::FnBody::Block(_) | ast::FnBody::Lemma(_))).map(|k| Unit::Fn(FnId(k as u32))))
+        .chain((0..program.impls.len()).map(|k| Unit::Impl(ImplId(k as u32))))
+        .collect();
+    let mut order: Vec<usize> = (0..units.len()).collect();
+    order.sort_by_key(|k| match units[*k] {
+        Unit::Fn(id) => std::cmp::Reverse(program.fn_decl(id).span.end - program.fn_decl(id).span.start),
+        _ => std::cmp::Reverse(0),
+    });
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let workers = worker_count().min(units.len()).max(1);
+    let results = std::sync::Mutex::new(Vec::new());
+    let obligations = std::sync::atomic::AtomicUsize::new(0);
+    let work = || {
+        let checker = Checker { program, types: Types { program }, symbols: Rc::new(RefCell::new(Symbols::default())), may_panic: may_panic.clone(), obligations: std::cell::Cell::new(0), cache: RefCell::new(cache::Cache::open()) };
+        loop {
+            let Some(k) = order.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)).copied() else { break };
+            if let Err(diagnostic) = checker.check_unit(units[k]) {
+                results.lock().expect("results").push((k, diagnostic));
             }
-            let started = tracing().then(std::time::Instant::now);
-            if let Err(diagnostic) = checker.check_fn(FnId(k as u32)) {
-                if tracing() {
-                    eprintln!("  failed: {}", diagnostic.message);
-                }
-                diagnostics.push(diagnostic);
+        }
+        obligations.fetch_add(checker.obligations.get(), std::sync::atomic::Ordering::Relaxed);
+    };
+    if workers == 1 {
+        work();
+    } else {
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                std::thread::Builder::new().stack_size(WORKER_STACK).spawn_scoped(scope, work).expect("worker thread");
             }
-            if tracing() {
-                eprintln!("  took {:?} for {}", started.map_or(std::time::Duration::ZERO, |s| s.elapsed()), decl.name);
-            }
-        }
+        });
     }
-    for k in 0..program.impls.len() {
-        let started = tracing().then(std::time::Instant::now);
-        if let Err(diagnostic) = checker.check_impl(ImplId(k as u32)) {
-            diagnostics.push(diagnostic);
-        }
-        let taken = started.map_or(std::time::Duration::ZERO, |s| s.elapsed());
-        if taken.as_millis() >= 10 {
-            eprintln!("  took {:?} for impl {}", taken, program.type_name(&program.impl_decl(ImplId(k as u32)).target));
-        }
-    }
+    let mut results = results.into_inner().expect("results");
+    results.sort_by_key(|(k, _)| *k);
+    let mut diagnostics: Vec<Diagnostic> = results.into_iter().map(|(_, d)| d).collect();
     let mut seen = std::collections::HashSet::new();
     diagnostics.retain(|d| seen.insert((d.span, d.message.clone())));
-    Report { diagnostics, obligations: checker.obligations.get() }
+    Report { diagnostics, obligations: obligations.into_inner() }
+}
+
+fn worker_count() -> usize {
+    if std::env::var_os("EVG_OBLIGATIONS").is_some() {
+        return 1;
+    }
+    match std::env::var("EVG_THREADS").ok().and_then(|n| n.parse().ok()) {
+        Some(n) if n >= 1 => n,
+        _ => std::thread::available_parallelism().map_or(1, |n| n.get()),
+    }
+}
+
+impl Checker<'_> {
+    fn check_unit(&self, unit: Unit) -> Result<()> {
+        let program = self.program;
+        match unit {
+            Unit::Type(id) => self.check_type_decl(id, program.type_decl(id)),
+            Unit::Fn(id) => {
+                let decl = program.fn_decl(id);
+                if tracing() {
+                    eprintln!("checking {}::{}", program.module_path(decl.module), decl.name);
+                }
+                let started = tracing().then(std::time::Instant::now);
+                let checked = self.check_fn(id);
+                if tracing() {
+                    if let Err(diagnostic) = &checked {
+                        eprintln!("  failed: {}", diagnostic.message);
+                    }
+                    eprintln!("  took {:?} for {}", started.map_or(std::time::Duration::ZERO, |s| s.elapsed()), decl.name);
+                }
+                checked
+            }
+            Unit::Impl(id) => {
+                let started = tracing().then(std::time::Instant::now);
+                let checked = self.check_impl(id);
+                let taken = started.map_or(std::time::Duration::ZERO, |s| s.elapsed());
+                if taken.as_millis() >= 10 {
+                    eprintln!("  took {:?} for impl {}", taken, program.type_name(&program.impl_decl(id).target));
+                }
+                checked
+            }
+        }
+    }
 }
 
 const PRUNE_GRAIN: usize = 400;

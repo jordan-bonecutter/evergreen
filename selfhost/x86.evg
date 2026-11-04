@@ -14,6 +14,9 @@ pub type Emitter = struct {
     loops: Vec<LoopLabels>;
 };
 
+const CLONE_THREAD_FLAGS: isize = 20254464;
+const THREAD_STACK: isize = 268435456;
+
 pub type SyscallSpec = struct {
     number: isize;
     slots: Vec<usize>;
@@ -73,6 +76,16 @@ pub fn syscall_spec(name: &String) -> Option<SyscallSpec> {
     if text.equals(&"unlink") {
         return Option::some(SyscallSpec {number: 87, slots: slots(0, 0, 0, 1)});
     }
+    if text.equals(&"sched_getaffinity") {
+        return Option::some(SyscallSpec {number: 204, slots: slots(0, 1, 2, 3)});
+    }
+    if text.equals(&"futex") {
+        let s = slots(0, 1, 2, 3);
+        s.push(3);
+        s.push(4);
+        s.push(5);
+        return Option::some(SyscallSpec {number: 202, slots: s});
+    }
     if text.equals(&"getdents64") {
         return Option::some(SyscallSpec {number: 217, slots: slots(0, 1, 3, 3)});
     }
@@ -108,7 +121,7 @@ pub fn emit_image(functions: &Vec<Function>, data: &Vec<Vec<u8>>, main: usize) -
         emitter.asm.call(*emitter.functions.get(main));
     }
     emitter.asm.load(&Reg::Rdi, &mem(Reg::Rsp, 0), &Width::B8, false);
-    emitter.asm.mov_ri(&Reg::Rax, 60);
+    emitter.asm.mov_ri(&Reg::Rax, 231);
     emitter.asm.syscall();
     emitter.asm.bind(panic);
     emitter.asm.mov_ri(&Reg::Rdi, 2);
@@ -117,7 +130,7 @@ pub fn emit_image(functions: &Vec<Function>, data: &Vec<Vec<u8>>, main: usize) -
     emitter.asm.mov_ri(&Reg::Rax, 1);
     emitter.asm.syscall();
     emitter.asm.mov_ri(&Reg::Rdi, 101);
-    emitter.asm.mov_ri(&Reg::Rax, 60);
+    emitter.asm.mov_ri(&Reg::Rax, 231);
     emitter.asm.syscall();
     emitter.asm.bind(message);
     emitter.asm.bytes("evergreen: panic\n");
@@ -207,6 +220,44 @@ impl Emitter {
         }
     }
 
+    mut method& spawn(spawn: &SpawnInst) {
+        self.asm.xor_rr(&Reg::Rdi, &Reg::Rdi);
+        self.asm.mov_ri(&Reg::Rsi, THREAD_STACK);
+        self.asm.mov_ri(&Reg::Rdx, 3);
+        self.asm.mov_ri(&Reg::R10, 34);
+        self.asm.mov_ri(&Reg::R8, -1);
+        self.asm.xor_rr(&Reg::R9, &Reg::R9);
+        self.asm.mov_ri(&Reg::Rax, 9);
+        self.asm.syscall();
+        self.asm.test_rr(&Reg::Rax, &Reg::Rax);
+        self.asm.jcc(&Cond::Lt, self.panic);
+        self.asm.lea(&Reg::Rsi, &mem(Reg::Rax, THREAD_STACK - 32));
+        self.asm.store(&mem(Reg::Rsi, 16), &Reg::Rax, &Width::B8);
+        self.asm.load(&Reg::Rax, &mem(Reg::Rbp, spawn.task), &Width::B8, false);
+        self.asm.store(&mem(Reg::Rsi, 0), &Reg::Rax, &Width::B8);
+        self.asm.load(&Reg::Rdx, &mem(Reg::Rbp, spawn.control), &Width::B8, false);
+        self.asm.mov_rr(&Reg::R10, &Reg::Rdx);
+        self.asm.xor_rr(&Reg::R8, &Reg::R8);
+        self.asm.mov_ri(&Reg::Rdi, CLONE_THREAD_FLAGS);
+        self.asm.mov_ri(&Reg::Rax, 56);
+        self.asm.syscall();
+        let parent = self.asm.label();
+        self.asm.test_rr(&Reg::Rax, &Reg::Rax);
+        self.asm.jcc(&Cond::Ne, parent);
+        self.asm.lea(&Reg::Rdi, &mem(Reg::Rsp, 8));
+        if spawn.entry < self.functions.length() {
+            self.asm.call(*self.functions.get(spawn.entry));
+        }
+        self.asm.load(&Reg::Rdi, &mem(Reg::Rsp, 16), &Width::B8, false);
+        self.asm.mov_ri(&Reg::Rsi, THREAD_STACK);
+        self.asm.mov_ri(&Reg::Rax, 11);
+        self.asm.syscall();
+        self.asm.xor_rr(&Reg::Rdi, &Reg::Rdi);
+        self.asm.mov_ri(&Reg::Rax, 60);
+        self.asm.syscall();
+        self.asm.bind(parent);
+    }
+
     mut method& inst(inst: &Inst) {
         if *inst is Const {
             self.asm.mov_ri(&Reg::Rax, *(&(*inst as Const)));
@@ -294,6 +345,11 @@ impl Emitter {
             }
             self.asm.mov_ri(&Reg::Rax, call.number);
             self.asm.syscall();
+        } else if *inst is Exchange {
+            self.asm.xchg_mem(&mem(Reg::Rax, 0), &Reg::Rbx);
+            self.asm.mov_rr(&Reg::Rax, &Reg::Rbx);
+        } else if *inst is Spawn {
+            self.spawn(&(*inst as Spawn));
         } else if *inst is Panic {
             self.asm.call(self.panic);
         } else if *inst is If {

@@ -108,6 +108,7 @@ pub fn failure(program: &Program, state: &State, span: Span, what: &str, goal: &
     let mut diagnostic = Diagnostic::new(span, format!("cannot prove {what}: {}", render_prop(program, &symbols, goal)));
     match outcome {
         Outcome::Exhausted => diagnostic = diagnostic.note("proof search exhausted its budget"),
+        Outcome::Open(_) if matches!(goal, Prop::False) => {}
         Outcome::Open(literals) => {
             let shown: Vec<String> = literals.iter().take(40).map(|l| render_prop(program, &symbols, l)).collect();
             if !shown.is_empty() {

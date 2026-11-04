@@ -177,6 +177,12 @@ impl Asm {
         self.modrm_mem(src as u8, mem);
     }
 
+    pub fn xchg_mem(&mut self, mem: Mem, reg: Reg) {
+        self.rex_always(true, reg as u8, mem.base as u8);
+        self.code.push(0x87);
+        self.modrm_mem(reg as u8, mem);
+    }
+
     pub fn lea(&mut self, dst: Reg, mem: Mem) {
         self.rex_always(true, dst as u8, mem.base as u8);
         self.code.push(0x8D);

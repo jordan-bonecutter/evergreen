@@ -46,6 +46,8 @@ enum Callee {
     IntegerFrom,
 }
 
+const POINTEE: &str = "*";
+
 pub fn lower_function(generator: &mut Generator, instance: &Instance) -> Result<Function> {
     let decl = generator.program.fn_decl(instance.id);
     let (outer, module) = match decl.owner {
@@ -154,6 +156,24 @@ impl<'g, 'a> Lowering<'g, 'a> {
         self.emit(Inst::LoadFrame { offset: slot, width: Width::B8, signed: false });
     }
 
+    fn task_run(&mut self, ty: &Type, span: Span) -> Result<FnRef> {
+        let program = self.program();
+        let Type::Named(id, _) = ty else { return Err(Diagnostic::new(span, "a task must be a declared type")) };
+        let task_trait = program.traits.iter().position(|t| t.name == "Task" && program.module_path(t.module) == "std::thread").map(|k| TraitId(k as u32));
+        for (_, imp) in program.impls_of(*id) {
+            if imp.trait_ref.as_ref().map(|(t, _)| *t) != task_trait {
+                continue;
+            }
+            let mut bindings = Vec::new();
+            if !self.generator.types.unify(&imp.target, ty, &mut bindings) {
+                continue;
+            }
+            let Some(method) = imp.methods.iter().copied().find(|m| program.fn_decl(*m).name == "run") else { continue };
+            return Ok(self.generator.instance(Instance { id: method, bindings, self_type: Some(ty.clone()) }));
+        }
+        Err(Diagnostic::new(span, format!("`{}` does not implement `Task`", program.type_name(ty))))
+    }
+
     fn intrinsic(&mut self, id: FnId) -> Result<()> {
         let decl = self.program().fn_decl(id);
         let module_name = self.program().module_path(decl.module);
@@ -194,6 +214,30 @@ impl<'g, 'a> Lowering<'g, 'a> {
                 self.load_slot(SELF_SLOT);
                 self.emit(Inst::Load { offset: 0, width: Width::B1, signed: false });
                 self.store_scalar_result();
+            }
+            ("std::mem", "exchange") => {
+                self.load_slot(SELF_SLOT + 8);
+                self.emit(Inst::ToB);
+                self.load_slot(SELF_SLOT);
+                self.emit(Inst::Exchange);
+                self.store_scalar_result();
+            }
+            ("std::thread", "start") => {
+                let task = element.ok_or_else(|| Diagnostic::new(decl.span, "`start` needs its task type"))?;
+                let run = self.task_run(&task, decl.span)?;
+                match self.generator.target {
+                    Target::X86_64 => self.emit(Inst::Spawn { entry: run, task: SELF_SLOT, control: SELF_SLOT + 8 }),
+                    Target::Wasm32 => {
+                        self.emit(Inst::Reserve(16));
+                        self.load_slot(SELF_SLOT);
+                        self.emit(Inst::ToB);
+                        self.emit(Inst::Outgoing(0));
+                        self.emit(Inst::Store { width: Width::B8 });
+                        self.emit(Inst::Outgoing(8));
+                        self.emit(Inst::Call(run));
+                        self.emit(Inst::Release(16));
+                    }
+                }
             }
             ("std::mem", "store") => {
                 self.load_slot(SELF_SLOT + 8);
@@ -274,6 +318,13 @@ impl<'g, 'a> Lowering<'g, 'a> {
         }
         let mut path = Vec::new();
         let mut root = expr;
+        if let ExprKind::Unary(UnaryOp::Deref, inner) = &root.kind {
+            if !matches!(self.type_of(inner), Ok(Type::Unique(..))) {
+                return;
+            }
+            path.push(POINTEE.to_owned());
+            root = inner;
+        }
         while let ExprKind::Field(base, name) = &root.kind {
             path.push(name.name.clone());
             root = base;
@@ -614,6 +665,23 @@ impl<'g, 'a> Lowering<'g, 'a> {
         self.generator.instance(Instance { id: FnId(id as u32), bindings, self_type: Some(target) })
     }
 
+    fn emit_release(&mut self, inner: &Type) {
+        self.emit(Inst::Push);
+        self.emit(Inst::Load { offset: 0, width: Width::B8, signed: false });
+        let free = self.global_free(inner);
+        self.emit(Inst::Reserve(32));
+        self.emit(Inst::ToB);
+        self.emit(Inst::Outgoing(8));
+        self.emit(Inst::Store { width: Width::B8 });
+        self.emit(Inst::Outgoing(0));
+        self.emit(Inst::ToB);
+        self.emit(Inst::Store { width: Width::B8 });
+        self.emit(Inst::Outgoing(16));
+        self.emit(Inst::Call(free));
+        self.emit(Inst::Release(32));
+        self.emit(Inst::PopA);
+    }
+
     fn emit_drop(&mut self, ty: &Type) {
         match ty {
             Type::Unique(inner, _) => {
@@ -711,6 +779,14 @@ impl<'g, 'a> Lowering<'g, 'a> {
     }
 
     fn drop_remaining(&mut self, storage: Storage, ty: &Type, moved: &[Vec<String>], prefix: &[String]) {
+        let pointee: Vec<String> = prefix.iter().cloned().chain([POINTEE.to_owned()]).collect();
+        if moved.contains(&pointee) {
+            if let Type::Unique(inner, _) = ty {
+                self.address_of_storage(storage);
+                self.emit_release(inner);
+            }
+            return;
+        }
         let fields = self.generator.types.struct_fields(ty).expect("partial moves come from structs");
         for (name, field_ty, _) in fields {
             let path: Vec<String> = prefix.iter().cloned().chain([name.clone()]).collect();
@@ -1703,7 +1779,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
                 for arg in [a, b] {
                     let ExprKind::Path(path) = &arg.kind else { continue };
                     let [single] = path.segments.as_slice() else { continue };
-                    let dead = self.generator.program.swapped_dead.borrow().contains(&arg.span);
+                    let dead = self.generator.program.swapped_dead.lock().expect("swapped set").contains(&arg.span);
                     let Some(local) = self.scopes.iter_mut().rev().flat_map(|scope| scope.iter_mut().rev()).find(|local| local.name == single.name.name) else { continue };
                     local.moved = dead;
                     if !dead {

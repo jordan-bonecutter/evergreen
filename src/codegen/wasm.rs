@@ -535,7 +535,17 @@ impl Emitter {
                 self.code.local_get(A);
                 self.code.call(1 + callee.0);
             }
-            Inst::Syscall { .. } => return Err(Diagnostic::unlocated("system calls are only available on x86-64")),
+            Inst::Syscall { .. } | Inst::Spawn { .. } => return Err(Diagnostic::unlocated("system calls are only available on x86-64")),
+            Inst::Exchange => {
+                self.code.local_get(A);
+                self.code.wrap();
+                self.code.load(Width::B8, false);
+                self.code.local_get(A);
+                self.code.wrap();
+                self.code.local_get(B);
+                self.code.store(Width::B8);
+                self.code.local_set(A);
+            }
             Inst::Host { op, slots } => self.host(*op, slots),
             Inst::Panic => self.code.op(0x00),
             Inst::If { then, otherwise } => {
