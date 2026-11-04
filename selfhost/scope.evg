@@ -599,12 +599,7 @@ impl Scope {
             return Type::Never;
         }
         if builtin is Unique || builtin is Shared {
-            let inner = self.builtin_type_arg(program, segment, 0, "type");
-            let named_only = segment.generics.length();
-            if self.find_arg(segment, named_only, "n").is_some() {
-                let length = self.builtin_place_arg(program, segment, named_only, "n");
-                inner = Type::ArrayHead(ArrayType {element: Box::new(inner), length: length});
-            }
+            let inner = self.builtin_pointee_arg(program, segment);
             let place = self.builtin_place_arg(program, segment, 1, "allocator");
             let pointer = PointerType {inner: Box::new(inner), place: place};
             return if builtin is Unique { Type::Unique(pointer) } else { Type::Shared(pointer) };
@@ -643,11 +638,24 @@ impl Scope {
         Option::none()
     }
 
-    mut method& builtin_type_arg(program: &Program, segment: &PathSegment, position: usize, name: str) -> Type
+    mut method& lower_pointee(program: &Program, ty: &TypeExpr) -> Type
         where self.module < program.namespaces.len
         ensures self.module == old(self.module) || panic
     {
-        let found = self.find_arg(segment, position, name);
+        if ty.kind is Array {
+            let run = &(ty.kind as Array);
+            let element = self.lower_type(program, run.element.get());
+            let length = self.lower_place(run.length.get());
+            return Type::ArrayHead(ArrayType {element: Box::new(element), length: length});
+        }
+        self.lower_type(program, ty)
+    }
+
+    mut method& builtin_pointee_arg(program: &Program, segment: &PathSegment) -> Type
+        where self.module < program.namespaces.len
+        ensures self.module == old(self.module) || panic
+    {
+        let found = self.find_arg(segment, 0, "pointee");
         if !found.is_some() {
             self.fail_text("missing argument for a builtin type", segment.name.span.start);
             return Type::Unit;

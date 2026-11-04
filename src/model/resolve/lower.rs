@@ -7,6 +7,21 @@ use crate::model::types::*;
 use crate::syntax::ast;
 
 impl Scope<'_> {
+    fn lower_pointee(&self, ty: &ast::TypeExpr) -> Result<Type> {
+        match &ty.kind {
+            ast::TypeKind::Array { element, length } => Ok(Type::ArrayHead { element: Box::new(self.lower_type(element)?), length: self.lower_place(length)? }),
+            _ => self.lower_type(ty),
+        }
+    }
+
+    fn lower_raw_pointee(&self, ty: &ast::TypeExpr) -> Result<Type> {
+        match &ty.kind {
+            ast::TypeKind::Pointer(inner) => self.lower_type(inner),
+            ast::TypeKind::Array { .. } => self.lower_pointee(ty),
+            _ => Err(Diagnostic::new(ty.span, "`unique` and `shared` wrap a raw pointer: write `*T` or `array_head(type: T, n: ideal len)`")),
+        }
+    }
+
     pub fn lower_type(&self, ty: &ast::TypeExpr) -> Result<Type> {
         match &ty.kind {
             ast::TypeKind::Path(path) => self.lower_type_path(path),
@@ -15,11 +30,9 @@ impl Scope<'_> {
             ast::TypeKind::Never => Ok(Type::Never),
             ast::TypeKind::Union(members) => Ok(Type::Union(members.iter().map(|m| self.lower_type(m)).collect::<Result<_>>()?)),
             ast::TypeKind::Shape(inner) => Ok(self.lower_type(inner)?.shape()),
-            ast::TypeKind::Ref { kind, inner } => Ok(Type::reference(*kind, self.lower_type(inner)?)),
-            ast::TypeKind::Array { mutable, element, length } => {
-                let kind = if *mutable { ast::RefKind::Mutable } else { ast::RefKind::Perfect };
-                Ok(Type::reference(kind, Type::ArrayHead { element: Box::new(self.lower_type(element)?), length: self.lower_place(length)? }))
-            }
+            ast::TypeKind::Ref { kind, inner } => Ok(Type::reference(*kind, self.lower_pointee(inner)?)),
+            ast::TypeKind::Pointer(_) => Err(Diagnostic::new(ty.span, "a raw pointer `*T` only exists inside `unique(..)` or `shared(..)`")),
+            ast::TypeKind::Array { .. } => Err(Diagnostic::new(ty.span, "`array_head(..)` only exists behind `&`, `&mut`, `&const`, `unique(..)` or `shared(..)`")),
             ast::TypeKind::Ideal(inner) => self.lower_type(inner),
             ast::TypeKind::Fn { params, ret } => Ok(Type::Fn {
                 params: params.iter().map(|p| self.lower_type(p)).collect::<Result<_>>()?,
@@ -86,10 +99,6 @@ impl Scope<'_> {
                 .map(|a| &a.value)
                 .ok_or_else(|| Diagnostic::new(span, format!("`{}` requires a `{name}` argument", segment.name.name)))
         };
-        let lower_type_arg = |value: &ast::GenericValue| match value {
-            ast::GenericValue::Type(ty) => self.lower_type(ty),
-            _ => Err(Diagnostic::new(span, "expected a type argument")),
-        };
         let lower_place_arg = |value: &ast::GenericValue| match value {
             ast::GenericValue::Ideal(expr) => self.lower_place(expr),
             _ => Err(Diagnostic::new(span, "expected an `ideal` place argument")),
@@ -99,10 +108,10 @@ impl Scope<'_> {
             Builtin::Integer => Ok(Type::Integer),
             Builtin::Never => Ok(Type::Never),
             Builtin::Unique | Builtin::Shared => {
-                let mut inner = lower_type_arg(arg(0, "type")?)?;
-                if let Some(length) = segment.generics.iter().find(|a| a.name.as_ref().is_some_and(|n| n.name == "n")) {
-                    inner = Type::ArrayHead { element: Box::new(inner), length: lower_place_arg(&length.value)? };
-                }
+                let inner = match arg(0, "pointee")? {
+                    ast::GenericValue::Type(ty) => self.lower_raw_pointee(ty)?,
+                    _ => return Err(Diagnostic::new(span, "expected a type argument")),
+                };
                 let allocator = lower_place_arg(arg(1, "allocator")?)?;
                 Ok(if matches!(builtin, Builtin::Unique) { Type::Unique(Box::new(inner), allocator) } else { Type::Shared(Box::new(inner), allocator) })
             }

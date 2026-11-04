@@ -778,6 +778,10 @@ impl Parser {
             self.expect(Token::RParen, "`)`");
             return TypeExpr {span: Span {start: start, end: self.previous_end()}, kind: TypeKind::Shape(Box::new(inner))};
         }
+        if self.eat(Token::Star) {
+            let inner = self.type_primary();
+            return TypeExpr {span: Span {start: start, end: self.previous_end()}, kind: TypeKind::Pointer(Box::new(inner))};
+        }
         if self.eat_keyword("ideal") {
             let inner = self.type_primary();
             return TypeExpr {span: Span {start: start, end: self.previous_end()}, kind: TypeKind::Ideal(Box::new(inner))};
@@ -810,10 +814,9 @@ impl Parser {
             let ret: Option<Box<TypeExpr>> = if self.eat(Token::Arrow) { Option::some(Box::new(self.type_expr())) } else { Option::none() };
             return TypeExpr {span: Span {start: start, end: self.previous_end()}, kind: TypeKind::Fn(FnType {params: params, ret: ret})};
         }
-        if self.at_keyword("array") && (self.at_offset(1, Token::LParen) || (self.keyword_at(1, "mut") && self.at_offset(2, Token::LParen))) {
+        if self.at_keyword("array_head") && self.at_offset(1, Token::LParen) {
             self.advance();
-            let mutable = self.eat_keyword("mut");
-            let run = self.array_type(mutable);
+            let run = self.array_type();
             return TypeExpr {span: Span {start: start, end: self.previous_end()}, kind: TypeKind::Array(run)};
         }
         if self.at_keyword("Self") && !self.at_offset(1, Token::ColonColon) {
@@ -824,7 +827,7 @@ impl Parser {
         TypeExpr {span: Span {start: start, end: self.previous_end()}, kind: TypeKind::Path(path)}
     }
 
-    mut method& array_type(mutable: bool) -> ArrayTypeExpr {
+    mut method& array_type() -> ArrayTypeExpr {
         let start = self.span_start();
         self.expect(Token::LParen, "`(`");
         let args = Vec::<GenericArg>::new();
@@ -839,15 +842,15 @@ impl Parser {
             } else if named.as_str().equals(&"n") && value is Ideal {
                 length = Option::some(value as Ideal);
             } else {
-                self.fail("`type: T` and `n: ideal length` for `array`");
+                self.fail("`type: T` and `n: ideal length` for `array_head`");
             }
         }
         if !element.is_some() || !length.is_some() {
-            self.fail("`type: T` and `n: ideal length` for `array`");
+            self.fail("`type: T` and `n: ideal length` for `array_head`");
         }
         let element_type = if element.is_some() { element.unwrap() } else { unit_type(start, start) };
         let length_expr = if length.is_some() { length.unwrap() } else { unit_expr(start, start) };
-        ArrayTypeExpr {mutable: mutable, element: Box::new(element_type), length: Box::new(length_expr)}
+        ArrayTypeExpr {element: Box::new(element_type), length: Box::new(length_expr)}
     }
 
     mut method& struct_body() -> StructType {

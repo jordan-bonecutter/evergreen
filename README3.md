@@ -156,7 +156,7 @@ opaque type Vec<A, T> = struct {
     // n is an ideal reference which lets the pointer type depend on another
     // value: it is not stored at runtime, but the checker knows the run holds
     // exactly cap elements, and a pointer with a different n is a different type.
-    data: Null | unique(type: T | shape(T), n: ideal self.cap, allocator: ideal self.alloc);
+    data: Null | unique(array_head(type: T | shape(T), n: ideal self.cap), allocator: ideal self.alloc);
 } where {
     fact length_fits: self.len <= self.cap;
     fact empty_is_null: self.cap == 0 <=> typeof(self.data) == Null;
@@ -274,7 +274,7 @@ type RcPayload<T> = struct {
 
 type Rc<A, T> = struct {
     alloc: A;
-    payload: shared(T, ideal self.alloc);
+    payload: shared(*T, allocator: ideal self.alloc);
 } where {
     fact count_is_accurate: self.payload.count == share_count(self.payload);
 }
@@ -798,7 +798,7 @@ them; `if` may branch on a proposition inside a lemma. Writing the proof as
 a case analysis that returns in every case keeps each obligation small.
 
 ```evg
-pub lemma utf8_prefix(n: integer, a: array(type: u8, n: ideal n), b: array(type: u8, n: ideal n))
+pub lemma utf8_prefix(n: integer, a: &array_head(type: u8, n: ideal n), b: &array_head(type: u8, n: ideal n))
     where 0 <= n
     where forall(i: integer) where 0 <= i && i < n { a[i] == b[i] }
     ensures utf8(a, n) => utf8(b, n)
@@ -832,7 +832,7 @@ primitives in `std::mem` and the per-target system layer `std::sys`.
 follow the examples above; the allocator's `try_resize` promises only that
 elements keep their value (for union-typed elements that includes which
 member they hold) and that the head is longer. `std::slice::Slice<T>` is a length
-with a borrowed run `array(type: T, n: ideal self.len)`, and `std::str`
+with a borrowed run `&array_head(type: T, n: ideal self.len)`, and `std::str`
 defines `str = Slice<u8>`; literals have that type and are assumed to be valid
 UTF-8, and `&bytes[low..high]` borrows a run whose length the type carries. `std::str` also defines the recursive proposition `utf8`, the
 refinement `Utf8 = str where utf8(self.data, self.len)` with

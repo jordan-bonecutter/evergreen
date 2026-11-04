@@ -113,15 +113,10 @@ fn type_list(program: &Program, types: &Vec<Type>, separator: str, out: &mut Str
 }
 
 fn pointee_text(program: &Program, inner: &Type, out: &mut String) {
-    out.push_str("type: ");
-    if *inner is ArrayHead {
-        let run = &(*inner as ArrayHead);
-        type_text(program, run.element.get(), out);
-        out.push_str(", n: ideal ");
-        place_text(&run.length, out);
-    } else {
-        type_text(program, inner, out);
+    if !(*inner is ArrayHead) {
+        out.push_str("*");
     }
+    type_text(program, inner, out);
 }
 
 pub fn type_text(program: &Program, ty: &Type, out: &mut String) {
@@ -164,18 +159,8 @@ pub fn type_text(program: &Program, ty: &Type, out: &mut String) {
         out.push_str(")");
     } else if *ty is Ref {
         let reference = &(*ty as Ref);
-        let inner = reference.inner.get();
-        if *inner is ArrayHead {
-            let run = &(*inner as ArrayHead);
-            out.push_str(if reference.kind is Mutable { "array mut(type: " } else { "array(type: " });
-            type_text(program, run.element.get(), out);
-            out.push_str(", n: ideal ");
-            place_text(&run.length, out);
-            out.push_str(")");
-        } else {
-            out.push_str(if reference.kind is Mutable { "&mut " } else if reference.kind is Const { "&const " } else { "&" });
-            type_text(program, inner, out);
-        }
+        out.push_str(if reference.kind is Mutable { "&mut " } else if reference.kind is Const { "&const " } else { "&" });
+        type_text(program, reference.inner.get(), out);
     } else if *ty is Unique {
         let pointer = &(*ty as Unique);
         out.push_str("unique(");
@@ -192,7 +177,7 @@ pub fn type_text(program: &Program, ty: &Type, out: &mut String) {
         out.push_str(")");
     } else if *ty is ArrayHead {
         let run = &(*ty as ArrayHead);
-        out.push_str("array(type: ");
+        out.push_str("array_head(type: ");
         type_text(program, run.element.get(), out);
         out.push_str(", n: ideal ");
         place_text(&run.length, out);

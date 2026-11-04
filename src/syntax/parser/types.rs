@@ -28,6 +28,8 @@ impl Parser {
                 RefKind::Perfect
             };
             TypeKind::Ref { kind, inner: Box::new(self.type_primary()?) }
+        } else if self.eat(&Token::Star) {
+            TypeKind::Pointer(Box::new(self.type_primary()?))
         } else if self.eat_keyword("shape") {
             self.expect(&Token::LParen, "`(`")?;
             let inner = self.type_expr()?;
@@ -49,10 +51,9 @@ impl Parser {
             let params = self.comma_separated(&Token::RParen, |parser| parser.type_expr())?;
             let ret = if self.eat(&Token::Arrow) { Some(Box::new(self.type_expr()?)) } else { None };
             TypeKind::Fn { params, ret }
-        } else if self.at_keyword("array") && (matches!(self.peek_at(1), Some(Token::LParen)) || (self.keyword_at(1, "mut") && matches!(self.peek_at(2), Some(Token::LParen)))) {
+        } else if self.at_keyword("array_head") && matches!(self.peek_at(1), Some(Token::LParen)) {
             self.advance();
-            let mutable = self.eat_keyword("mut");
-            self.array_type(mutable)?
+            self.array_type()?
         } else if self.at_keyword("Self") && !matches!(self.peek_at(1), Some(Token::ColonColon)) {
             self.advance();
             TypeKind::SelfType
@@ -62,14 +63,14 @@ impl Parser {
         Ok(TypeExpr { span: start.to(self.previous_span()), kind })
     }
 
-    fn array_type(&mut self, mutable: bool) -> Result<TypeKind> {
+    fn array_type(&mut self) -> Result<TypeKind> {
         let span = self.previous_span();
         self.expect(&Token::LParen, "`(`")?;
         let args = self.comma_separated(&Token::RParen, |parser| parser.generic_arg())?;
         let named = |name: &str| args.iter().find(|a| a.name.as_ref().is_some_and(|n| n.name == name)).map(|a| &a.value);
         match (named("type"), named("n")) {
-            (Some(GenericValue::Type(element)), Some(GenericValue::Ideal(length))) => Ok(TypeKind::Array { mutable, element: Box::new(element.clone()), length: Box::new(length.clone()) }),
-            _ => Err(Diagnostic::new(span, "`array` takes `type: T` and `n: ideal <length>`")),
+            (Some(GenericValue::Type(element)), Some(GenericValue::Ideal(length))) => Ok(TypeKind::Array { element: Box::new(element.clone()), length: Box::new(length.clone()) }),
+            _ => Err(Diagnostic::new(span, "`array_head` takes `type: T` and `n: ideal <length>`")),
         }
     }
 

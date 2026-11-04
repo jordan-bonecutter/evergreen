@@ -11,14 +11,14 @@ pub type AllocError = struct {
 };
 
 pub trait Allocator where Self is Fungible {
-    mut method& make<T>(t: T) -> unique(type: T, allocator: ideal self)
+    mut method& make<T>(t: T) -> unique(*T, allocator: ideal self)
         ensures *result == t || panic;
 
-    mut method& make_shared<T>(t: T) -> shared(type: T, allocator: ideal self)
+    mut method& make_shared<T>(t: T) -> shared(*T, allocator: ideal self)
         ensures (*result == t && share_count(result) == 1) || panic;
 
     mut method& make_array<T>(n: &mut usize, count: usize)
-        -> unique(type: T | shape(T), n: ideal *n, allocator: ideal self)
+        -> unique(array_head(type: T | shape(T), n: ideal *n), allocator: ideal self)
         where count > 0
         ensures (
             *n == count &&
@@ -28,7 +28,7 @@ pub trait Allocator where Self is Fungible {
         ) || panic;
 
     mut method& try_resize<T>(
-        data: &mut unique(type: T | shape(T), n: ideal *n, allocator: ideal self),
+        data: &mut unique(array_head(type: T | shape(T), n: ideal *n), allocator: ideal self),
         n: &mut usize,
         count: usize
     ) -> Result<(), AllocError>
@@ -41,7 +41,7 @@ pub trait Allocator where Self is Fungible {
             }
         );
 
-    mut method& free<T>(data: unique(type: T, allocator: ideal self))
+    mut method& free<T>(data: unique(*T, allocator: ideal self))
         where *data is NoDrop;
 }
 
@@ -62,12 +62,12 @@ impl Global {
         Self {}
     }
 
-    extern mut method& place<T>(address: usize, t: T) -> unique(type: T, allocator: ideal self)
+    extern mut method& place<T>(address: usize, t: T) -> unique(*T, allocator: ideal self)
         ensures *result == t
         by {trustme};
 
     extern mut method& claim_array<T>(address: usize, n: &mut usize, count: usize)
-        -> unique(type: T | shape(T), n: ideal *n, allocator: ideal self)
+        -> unique(array_head(type: T | shape(T), n: ideal *n), allocator: ideal self)
         ensures
             *n == count &&
             forall(i: integer) where 0 <= i && i < count {
@@ -75,15 +75,15 @@ impl Global {
             }
         by {trustme};
 
-    extern method& address<T>(data: &unique(type: T, allocator: ideal self)) -> usize
+    extern method& address<T>(data: &unique(*T, allocator: ideal self)) -> usize
         by {trustme};
 
-    extern mut method& disown<T>(data: unique(type: T, allocator: ideal self)) -> usize
+    extern mut method& disown<T>(data: unique(*T, allocator: ideal self)) -> usize
         where *data is NoDrop
         by {trustme};
 
     extern mut method& relocate<T>(
-        data: &mut unique(type: T | shape(T), n: ideal *n, allocator: ideal self),
+        data: &mut unique(array_head(type: T | shape(T), n: ideal *n), allocator: ideal self),
         n: &mut usize,
         address: usize,
         count: usize
@@ -205,7 +205,7 @@ impl Global {
 }
 
 impl Allocator for Global {
-    mut method& make<T>(t: T) -> unique(type: T, allocator: ideal self)
+    mut method& make<T>(t: T) -> unique(*T, allocator: ideal self)
         ensures *result == t || panic
     {
         let address = self.acquire(size_of(T));
@@ -215,14 +215,14 @@ impl Allocator for Global {
         self.place(address, t)
     }
 
-    mut method& make_shared<T>(t: T) -> shared(type: T, allocator: ideal self)
+    mut method& make_shared<T>(t: T) -> shared(*T, allocator: ideal self)
         ensures (*result == t && share_count(result) == 1) || panic
     {
-        self.make(t) as shared(type: T, allocator: ideal self)
+        self.make(t) as shared(*T, allocator: ideal self)
     }
 
     mut method& make_array<T>(n: &mut usize, count: usize)
-        -> unique(type: T | shape(T), n: ideal *n, allocator: ideal self)
+        -> unique(array_head(type: T | shape(T), n: ideal *n), allocator: ideal self)
         where count > 0
         ensures (
             *n == count &&
@@ -243,7 +243,7 @@ impl Allocator for Global {
     }
 
     mut method& try_resize<T>(
-        data: &mut unique(type: T | shape(T), n: ideal *n, allocator: ideal self),
+        data: &mut unique(array_head(type: T | shape(T), n: ideal *n), allocator: ideal self),
         n: &mut usize,
         count: usize
     ) -> Result<(), AllocError>
@@ -275,7 +275,7 @@ impl Allocator for Global {
         Result::Ok(())
     }
 
-    mut method& free<T>(data: unique(type: T, allocator: ideal self))
+    mut method& free<T>(data: unique(*T, allocator: ideal self))
         where *data is NoDrop
     {
         self.discard(self.disown(data));
