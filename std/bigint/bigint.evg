@@ -1,3 +1,4 @@
+use std::cmp::Ordering;
 use std::option::Option;
 use std::string::String;
 use std::vec::Vec;
@@ -38,9 +39,9 @@ fn limb_at(limbs: &Vec<u32>, i: usize) -> u64 {
     if i < limbs.length() { *limbs.get(i) as u64 } else { 0 }
 }
 
-fn cmp_mag(a: &Vec<u32>, b: &Vec<u32>) -> isize {
+fn cmp_mag(a: &Vec<u32>, b: &Vec<u32>) -> Ordering {
     if a.length() != b.length() {
-        return if a.length() < b.length() { -1 } else { 1 };
+        return if a.length() < b.length() { Ordering::Less } else { Ordering::Greater };
     }
     let i = a.length();
     fact bounded = i <= a.len;
@@ -49,10 +50,10 @@ fn cmp_mag(a: &Vec<u32>, b: &Vec<u32>) -> isize {
         let x = limb_at(a, i);
         let y = limb_at(b, i);
         if x != y {
-            return if x < y { -1 } else { 1 };
+            return if x < y { Ordering::Less } else { Ordering::Greater };
         }
     }
-    0
+    Ordering::Equal
 }
 
 fn add_mag(a: &Vec<u32>, b: &Vec<u32>) -> Vec<u32> {
@@ -200,7 +201,7 @@ fn divrem_mag(a: &Vec<u32>, b: &Vec<u32>) -> DivRemMag
             return divrem_small(a, divisor);
         }
     }
-    if cmp_mag(a, b) < 0 {
+    if cmp_mag(a, b) is Less {
         return DivRemMag {quotient: Vec::<u32>::new(), remainder: clone_limbs(a)};
     }
     let quotient = Vec::<u32>::new();
@@ -221,7 +222,7 @@ fn divrem_mag(a: &Vec<u32>, b: &Vec<u32>) -> DivRemMag
                 *remainder.get(0) = *remainder.get(0) | 1;
             }
         }
-        if cmp_mag(&remainder, b) >= 0 {
+        if !(cmp_mag(&remainder, b) is Less) {
             let reduced = sub_mag(&remainder, b);
             remainder = reduced;
             let index = bit / 32;
@@ -307,18 +308,18 @@ impl BigInt {
         BigInt {negative: !self.negative && self.limbs.length() > 0, limbs: clone_limbs(&self.limbs)}
     }
 
-    pub method& cmp(other: &BigInt) -> isize {
+    pub method& cmp(other: &BigInt) -> Ordering {
         let a_negative = self.is_negative();
         let b_negative = other.is_negative();
         if a_negative != b_negative {
-            return if a_negative { -1 } else { 1 };
+            return if a_negative { Ordering::Less } else { Ordering::Greater };
         }
         let magnitude = cmp_mag(&self.limbs, &other.limbs);
-        if a_negative { 0 - magnitude } else { magnitude }
+        if a_negative { magnitude.reversed() } else { magnitude }
     }
 
     pub method& equals(other: &BigInt) -> bool {
-        self.cmp(other) == 0
+        self.cmp(other) is Equal
     }
 
     pub method& add(other: &BigInt) -> BigInt {
@@ -328,10 +329,10 @@ impl BigInt {
             return BigInt {negative: negative, limbs: limbs};
         }
         let order = cmp_mag(&self.limbs, &other.limbs);
-        if order == 0 {
+        if order is Equal {
             return BigInt::zero();
         }
-        if order > 0 {
+        if order is Greater {
             let limbs = sub_mag(&self.limbs, &other.limbs);
             let negative = self.negative && limbs.length() > 0;
             return BigInt {negative: negative, limbs: limbs};
