@@ -429,11 +429,21 @@ impl Ctx<'_> {
         Ok(Operand::Value(term, if matches!(ty, Type::Integer) { decl.ty.clone() } else { ty }))
     }
 
+    pub fn reveal(&self, ty: &Type, field: &str, span: Span) -> Result<()> {
+        let Type::Named(id, _) = ty else { return Ok(()) };
+        let decl = self.program().type_decl(*id);
+        if decl.opaque && decl.module != self.module && !self.specifying() && !self.ghost {
+            return Err(Diagnostic::new(span, format!("`{field}` is hidden: `{}` is opaque outside `{}`", decl.name, self.program().module_path(decl.module))));
+        }
+        Ok(())
+    }
+
     pub fn field_of(&mut self, base: Operand, name: &str, span: Span) -> Result<Operand> {
         let plane = match base {
             Operand::Place(plane) => plane,
             Operand::Ref(_, plane) => plane,
             Operand::Value(term, ty) => {
+                self.reveal(&ty, name, span)?;
                 let representative = self.representative(&ty);
                 let fields = self.types().struct_fields(&representative).unwrap_or_default();
                 return match fields.iter().position(|(field, _, _)| field == name) {
@@ -444,6 +454,7 @@ impl Ctx<'_> {
             _ => return Err(Diagnostic::new(span, format!("no field `{name}` on this value"))),
         };
         let plane = self.auto_deref(plane, span)?;
+        self.reveal(&self.state.plane(plane).ty.clone(), name, span)?;
         self.known_shape(plane, span)?;
         self.expand(plane)?;
         self.record_read(plane);
@@ -568,6 +579,13 @@ impl Ctx<'_> {
 
     pub fn specifying(&self) -> bool {
         self.in_proposition && !self.executing
+    }
+
+    pub fn in_ghost<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+        let saved = std::mem::replace(&mut self.ghost, true);
+        let result = f(self);
+        self.ghost = saved;
+        result
     }
 
     pub fn eval_condition(&mut self, expr: &Expr) -> Result<Prop> {
@@ -812,6 +830,7 @@ impl Ctx<'_> {
         }
         let scopes = std::mem::replace(&mut self.scopes, vec![bindings]);
         let module = std::mem::replace(&mut self.module, decl.module);
+        let ghost = std::mem::replace(&mut self.ghost, true);
         let recursed = std::mem::replace(&mut self.recursed, false);
         let nested = std::mem::take(&mut self.nested);
         self.expanding.push(id);
@@ -822,6 +841,7 @@ impl Ctx<'_> {
         let recursive = std::mem::replace(&mut self.recursed, recursed);
         let inner = std::mem::replace(&mut self.nested, nested);
         self.module = module;
+        self.ghost = ghost;
         self.scopes = scopes;
         let body = body?;
         if !recursive || self.binders > 0 {

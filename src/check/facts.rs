@@ -82,7 +82,7 @@ impl Ctx<'_> {
             std::mem::replace(&mut self.self_plane, Some(subject)),
             std::mem::replace(&mut self.scopes, vec![Vec::new()]),
         );
-        let result = f(self);
+        let result = self.in_ghost(f);
         self.module = saved.0;
         self.generics = saved.1;
         self.bindings = saved.2;

@@ -94,7 +94,11 @@ impl Ctx<'_> {
         if decl.receiver != ast::Receiver::None && callee.receiver.is_none() {
             return Err(Diagnostic::new(span, format!("`{}` is a method and needs a receiver", decl.name)));
         }
-        let operands: Vec<Operand> = args.iter().map(|a| self.eval(a)).collect::<Result<_>>()?;
+        let lemma = matches!(decl.body, ast::FnBody::Lemma(_));
+        let operands: Vec<Operand> = match lemma {
+            true => self.in_ghost(|ctx| args.iter().map(|a| ctx.eval(a)).collect::<Result<_>>())?,
+            false => args.iter().map(|a| self.eval(a)).collect::<Result<_>>()?,
+        };
         let mut origins: Vec<PlaneId> = Vec::new();
         if let Some(receiver) = callee.receiver {
             if decl.receiver == ast::Receiver::Value { origins.extend(self.pointees_within(receiver)) } else { origins.push(receiver) }
@@ -364,6 +368,7 @@ impl Ctx<'_> {
             scopes: std::mem::replace(&mut self.scopes, vec![scope]),
             result: self.result.take(),
             old: self.old.take(),
+            ghost: std::mem::replace(&mut self.ghost, true),
         }
     }
 
@@ -376,6 +381,7 @@ impl Ctx<'_> {
         self.scopes = saved.scopes;
         self.result = saved.result;
         self.old = saved.old;
+        self.ghost = saved.ghost;
     }
 }
 
@@ -405,6 +411,7 @@ pub struct SavedContext {
     scopes: Vec<Vec<(String, Local)>>,
     result: Option<PlaneId>,
     old: Option<crate::check::state::State>,
+    ghost: bool,
 }
 
 impl Ctx<'_> {
@@ -615,6 +622,9 @@ impl Ctx<'_> {
 
     pub fn struct_literal(&mut self, ty: Type, fields: &[(ast::Ident, Expr)], expected: Option<Type>, span: Span) -> Result<Operand> {
         let pattern_fields = self.types().struct_fields(&ty).ok_or_else(|| Diagnostic::new(span, format!("`{}` is not a struct", self.program().type_name(&ty))))?;
+        if let Some((name, _, _)) = pattern_fields.first() {
+            self.reveal(&ty, name, span)?;
+        }
         let mut operands = Vec::new();
         let mut bindings = Vec::new();
         let placeholders = self.types().placeholders_of(&ty);

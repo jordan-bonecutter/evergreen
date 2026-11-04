@@ -419,6 +419,9 @@ only be created as a function/method argument.
 ## Opaque Types
 Opaque types have fields who are hidden outside the current module. They should
 be used sparingly, it is a code smell. Usually for implementing data structures.
+Runtime code in another module cannot read, destructure or construct the
+fields; ghost code (facts, contracts, ideal bindings and lemma calls) may name
+them, so a caller can still state `v.len == 3`.
 
 ## Modules
 Every directory is a module. Code within a module is accessible to each other.

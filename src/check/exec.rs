@@ -256,7 +256,7 @@ impl Ctx<'_> {
     fn let_stmt(&mut self, ideal: bool, pattern: &Pattern, ty: Option<&ast::TypeExpr>, init: &Expr, span: Span) -> Result<Flow> {
         if ideal {
             let Pattern::Binding(name) = pattern else { return Err(Diagnostic::new(span, "ideal bindings take a single name")) };
-            let operand = self.eval(init)?;
+            let operand = self.in_ghost(|ctx| ctx.eval(init))?;
             if let Operand::Ref(kind, view) = operand {
                 let ty = Type::Ref(kind, Box::new(self.state.plane(view).ty.clone()));
                 let address = self.fresh(&format!("&{}", self.state.plane(view).name));
@@ -298,6 +298,9 @@ impl Ctx<'_> {
             Pattern::Destructure(names) => {
                 let Operand::Place(source) = value else { return Err(Diagnostic::new(span, "only places can be destructured")) };
                 let source = self.auto_deref(source, span)?;
+                if let Some(name) = names.first() {
+                    self.reveal(&self.state.plane(source).ty.clone(), &name.name, name.span)?;
+                }
                 self.expand(source)?;
                 let Content::Struct(fields) = self.state.plane(source).content.clone() else {
                     return Err(Diagnostic::new(span, format!("`{}` is not a struct", self.state.plane(source).name)));
@@ -553,7 +556,7 @@ impl Ctx<'_> {
 
     fn fact_stmt(&mut self, fact: &ast::FactStmt, span: Span) -> Result<Flow> {
         self.reads = Some(Vec::new());
-        let prop = self.eval_prop(&fact.proposition);
+        let prop = self.in_ghost(|ctx| ctx.eval_prop(&fact.proposition));
         let reads = self.reads.take().unwrap_or_default();
         let prop = prop?;
         match &fact.proof {
