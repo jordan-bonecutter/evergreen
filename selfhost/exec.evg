@@ -228,6 +228,11 @@ impl Ctx {
 
     mut method& finish(program: &Program, value: Operand, at: usize) {
         let ret = clone_type(&self.ret);
+        let ret_resolved = self.resolve_places(&ret, clone_option_usize(&self.self_plane));
+        let aligned = self.align_reference(program, &value, &ret_resolved, at);
+        if !self.ok() {
+            return;
+        }
         let result = self.bind_value(program, String::from("result"), value, &ret, at);
         if !self.ok() {
             return;
@@ -451,7 +456,7 @@ impl Ctx {
         }
         if breaking && self.loops.length() > 0 {
             let last = self.loops.length() - 1;
-            self.loops.get_mut(last).broke = true;
+            self.loops.get(last).broke = true;
         }
         Flow::Diverged
     }
@@ -470,6 +475,13 @@ impl Ctx {
         let value = self.eval_expecting(program, &binding.init, clone_option_type(&declared));
         if !self.ok() {
             return Flow::Diverged;
+        }
+        if declared.is_some() {
+            let resolved = self.resolve_places(declared.get(), clone_option_usize(&self.self_plane));
+            let aligned = self.align_reference(program, &value, &resolved, at);
+            if !self.ok() {
+                return Flow::Diverged;
+            }
         }
         if binding.binding is Binding {
             let name = &(&(binding.binding as Binding)).name;

@@ -105,6 +105,8 @@ impl Ctx<'_> {
 
     fn finish(&mut self, value: Operand, span: Span) -> Result<()> {
         let ret = self.ret.clone();
+        let ret_resolved = self.resolve_places(&ret, self.self_plane);
+        self.align_reference(&value, &ret_resolved, span)?;
         let result = self.bind_value("result", value, &ret, span)?;
         self.restored(span)?;
         self.result = Some(result);
@@ -277,6 +279,10 @@ impl Ctx<'_> {
             _ => None,
         };
         let value = self.eval_expecting(init, declared.clone())?;
+        if let Some(declared) = &declared {
+            let resolved = self.resolve_places(declared, self.self_plane);
+            self.align_reference(&value, &resolved, span)?;
+        }
         match pattern {
             Pattern::Binding(name) => {
                 let ty = match (&declared, &value) {

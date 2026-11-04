@@ -163,6 +163,7 @@ pub struct Ctx<'a> {
     pub frame: Option<Vec<frame::Written>>,
     pub frame_roots: Vec<PlaneId>,
     pub pre_state: bool,
+    pub merge_floor: Option<u32>,
 }
 
 impl<'a> Checker<'a> {
@@ -273,6 +274,7 @@ impl<'a> Checker<'a> {
             frame: None,
             frame_roots: Vec::new(),
             pre_state: false,
+            merge_floor: None,
         }
     }
 }

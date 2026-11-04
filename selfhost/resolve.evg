@@ -185,7 +185,7 @@ impl Resolver {
         where module < self.program.namespaces.len
         ensures kept(old(self.program), self.program) || panic
     {
-        let namespace = self.program.namespaces.get_mut(module);
+        let namespace = self.program.namespaces.get(module);
         if namespace.items.contains(&name.name) {
             let message = String::from("`");
             message.push_str(name.name.as_str());
@@ -250,7 +250,7 @@ impl Resolver {
         }
         let parent = self.module_named(path, path.length() - 1);
         if parent.is_some() && *parent.get() < self.program.namespaces.length() {
-            self.program.namespaces.get_mut(*parent.get()).items.insert(path.get(path.length() - 1).clone(), ItemRef::Module(id));
+            self.program.namespaces.get(*parent.get()).items.insert(path.get(path.length() - 1).clone(), ItemRef::Module(id));
         }
     }
 
@@ -600,7 +600,7 @@ impl Resolver {
         self.absorb(&scope);
         if resolved is Item {
             let name = path.segments.get(path.segments.length() - 1).name.name.clone();
-            self.program.namespaces.get_mut(module).imports.insert(name, resolved as Item);
+            self.program.namespaces.get(module).imports.insert(name, resolved as Item);
         } else {
             self.fail_text("`use` must name an item", path.span.start);
         }
@@ -639,11 +639,11 @@ impl Resolver {
             if pending.decl.generics.params.length() > 0 {
                 self.fail_text("machine types cannot be generic", pending.decl.name.span.start);
             }
-            self.program.types.get_mut(pending.id).body = TypeBody::Machine(machine.unwrap());
+            self.program.types.get(pending.id).body = TypeBody::Machine(machine.unwrap());
             return;
         }
         let generics = self.lower_generics(pending.module, &Vec::<GenericParameter>::new(), Option::<Type>::none(), &pending.decl.generics);
-        self.program.types.get_mut(pending.id).generics = generics;
+        self.program.types.get(pending.id).generics = generics;
     }
 
     method& self_type_of(id: usize) -> Type
@@ -690,7 +690,7 @@ impl Resolver {
         let facts = Vec::<Fact>::new();
         self.split_constraints(&mut scope, constraints, &mut tags, &mut facts);
         self.absorb(&scope);
-        let target = self.program.types.get_mut(id);
+        let target = self.program.types.get(id);
         target.body = lowered;
         target.tags = tags;
         target.facts = facts;
@@ -810,7 +810,7 @@ impl Resolver {
             return;
         }
         let generics = self.lower_generics(pending.module, &Vec::<GenericParameter>::new(), Option::some(Type::SelfType), &pending.decl.generics);
-        self.program.traits.get_mut(pending.id).generics = generics;
+        self.program.traits.get(pending.id).generics = generics;
     }
 
     mut method& lower_impl_headers()
@@ -845,7 +845,7 @@ impl Resolver {
         let target = scope.lower_type(&self.program, &pending.decl.target);
         let trait_ref = self.lower_trait_ref(&mut scope, &pending.decl.trait_path, pending.decl.target.span.start);
         self.absorb(&scope);
-        let declared = self.program.impls.get_mut(pending.id);
+        let declared = self.program.impls.get(pending.id);
         declared.generics = generics;
         declared.target = target;
         declared.trait_ref = trait_ref;
@@ -915,7 +915,7 @@ impl Resolver {
             let facts = Vec::<Fact>::new();
             self.split_constraints(&mut scope, constraints, &mut tags, &mut facts);
             self.absorb(&scope);
-            let declared = self.program.traits.get_mut(id);
+            let declared = self.program.traits.get(id);
             declared.tags = tags;
             declared.facts = facts;
         } else {
@@ -939,7 +939,7 @@ impl Resolver {
         let fn_id = self.program.fns.length();
         self.program.fns.push(placeholder_fn(&declared.name.name, module, Option::some(Owner::Trait(id)), true, span));
         if id < self.program.traits.length() {
-            self.program.traits.get_mut(id).methods.push(fn_id);
+            self.program.traits.get(id).methods.push(fn_id);
         }
         owned.push(PendingFn {id: fn_id, module: module, owner: Option::some(Owner::Trait(id)), decl: declared, is_public: true, span: span});
     }
@@ -968,7 +968,7 @@ impl Resolver {
             let fn_id = self.program.fns.length();
             self.program.fns.push(placeholder_fn(&declared.name.name, module, Option::some(Owner::Impl(id)), is_public, span));
             if id < self.program.impls.length() {
-                self.program.impls.get_mut(id).methods.push(fn_id);
+                self.program.impls.get(id).methods.push(fn_id);
             }
             owned.push(PendingFn {id: fn_id, module: module, owner: Option::some(Owner::Impl(id)), decl: declared, is_public: is_public, span: span});
             return;
@@ -978,7 +978,7 @@ impl Resolver {
             let constant = self.program.consts.length();
             self.program.consts.push(ConstDeclaration {name: declared.name.name.clone(), module: module, owner: Option::some(id), ty: Type::Unit, value: unit_expr(span.start, span.end), span: span});
             if id < self.program.impls.length() {
-                self.program.impls.get_mut(id).consts.push(constant);
+                self.program.impls.get(id).consts.push(constant);
             }
             owned_consts.push(PendingConst {id: constant, module: module, owner: Option::some(id), decl: declared});
             return;
@@ -987,7 +987,7 @@ impl Resolver {
             let {name, proposition, span} = kind as Fact;
             let fact_name: Option<String> = if name.is_some() { Option::some(ident_name(name.unwrap())) } else { Option::none() };
             if id < self.program.impls.length() {
-                self.program.impls.get_mut(id).facts.push(Fact {name: fact_name, proposition: proposition, span: span});
+                self.program.impls.get(id).facts.push(Fact {name: fact_name, proposition: proposition, span: span});
             } else {
             }
             return;
@@ -1066,7 +1066,7 @@ impl Resolver {
         }
         let lowered_ret = if ret.is_some() { scope.lower_type(&self.program, ret.get()) } else { Type::Unit };
         self.absorb(&scope);
-        let declared = self.program.fns.get_mut(id);
+        let declared = self.program.fns.get(id);
         declared.generics = lowered_generics;
         declared.receiver = receiver;
         declared.params = lowered_params;
@@ -1107,7 +1107,7 @@ impl Resolver {
         scope.set_self(self_type);
         let lowered = scope.lower_type(&self.program, &ty);
         self.absorb(&scope);
-        let declared = self.program.consts.get_mut(id);
+        let declared = self.program.consts.get(id);
         declared.ty = lowered;
         declared.value = value;
     }

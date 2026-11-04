@@ -63,6 +63,8 @@ fn bad_examples_are_rejected_for_the_right_reason() {
         ("examples/bad/transmute.evg", "expected `NonZero`, found `usize`"),
         ("examples/bad/spec_call.evg", "a proposition cannot call `forever`"),
         ("examples/bad/conformance.evg", "the postcondition declared for `value`"),
+        ("examples/bad/perfect_write.evg", "is not writable here"),
+        ("examples/bad/send_ref.evg", "precondition of `spawn`"),
     ];
     for (example, expected) in expectations {
         let (ok, stderr) = check(example);

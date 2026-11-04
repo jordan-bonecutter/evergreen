@@ -159,6 +159,11 @@ fn share_expansion(snapshot: &mut State, id: usize, symbol: &Term, planes: &Vec<
     }
 }
 
+pub type LazyMerge = struct {
+    marker: Lazy;
+    term: Term;
+};
+
 impl Ctx {
     pub mut method& materialize(program: &Program, name: String, ty: &Type, parent: Option<Parent>) -> usize {
         let form = representative(program, ty);
@@ -241,14 +246,14 @@ impl Ctx {
             k = k + 1;
         }
         if self.before.is_some() {
-            share_expansion(self.before.get_mut(), id, &symbol, &planes, &counts, &hyps);
+            share_expansion(self.before.get(), id, &symbol, &planes, &counts, &hyps);
         }
         if self.entry.is_some() {
-            share_expansion(self.entry.get_mut(), id, &symbol, &planes, &counts, &hyps);
+            share_expansion(self.entry.get(), id, &symbol, &planes, &counts, &hyps);
         }
         let s = 0;
         while s < self.snapshots.length() {
-            share_expansion(self.snapshots.get_mut(s), id, &symbol, &planes, &counts, &hyps);
+            share_expansion(self.snapshots.get(s), id, &symbol, &planes, &counts, &hyps);
             s = s + 1;
         }
     }
@@ -1058,10 +1063,30 @@ impl Ctx {
                 return false;
             }
             let view = self.state.target(pointer);
-            if !view.is_some() || !self.align_array_view(program, view.unwrap(), wanted.inner.get(), at) {
+            if !view.is_some() {
                 return false;
             }
-            let ty = Type::Ref(Reference {kind: clone_ref_kind(&(&(have as Ref)).kind), inner: Box::new(clone_type(wanted.inner.get()))});
+            let target_view = view.unwrap();
+            let have_ref = &(have as Ref);
+            let have_kind = clone_ref_kind(&have_ref.kind);
+            let upgrade = wanted.kind is Mutable && have_kind is Perfect && self.state.node(target_view).writable;
+            let kind = if upgrade { RefKind::Mutable } else { have_kind };
+            let inner = if *wanted.inner.get() is ArrayHead {
+                if !self.align_array_view(program, target_view, wanted.inner.get(), at) {
+                    return false;
+                }
+                clone_type(wanted.inner.get())
+            } else {
+                if !upgrade || !self.types_match(program, have_ref.inner.get(), wanted.inner.get()) {
+                    return false;
+                }
+                let raw = &self.state.node(pointer).ty;
+                if !(*raw is Ref) {
+                    return false;
+                }
+                clone_type((&(*raw as Ref)).inner.get())
+            };
+            let ty = Type::Ref(Reference {kind: kind, inner: Box::new(inner)});
             self.state.plane_mut(pointer).declared = clone_type(&ty);
             self.state.set_type(&mut self.symbols, pointer, ty);
             return true;
@@ -1159,7 +1184,11 @@ impl Ctx {
         Option::none()
     }
 
-    mut method& merge_lazy(program: &Program, condition: &Prop, a: usize, b: usize, name: &String) -> Option<Lazy> {
+    method& created_while_merging(node_id: usize) -> bool {
+        self.merge_floor.is_some() && node_id > *self.merge_floor.get()
+    }
+
+    mut method& merge_lazy(program: &Program, condition: &Prop, a: usize, b: usize, name: &String) -> Option<LazyMerge> {
         let la = clone_lazy(&self.state.node(a).lazy);
         let lb = clone_lazy(&self.state.node(b).lazy);
         let x = self.scalar_of(a);
@@ -1167,14 +1196,18 @@ impl Ctx {
         if la.is_some() && lb.is_some() && x.is_some() && y.is_some() {
             if *la.get() is Fresh && *lb.get() is Fresh {
                 let chosen = self.choose(condition, x.get(), y.get(), name.clone());
-                self.state.plane_mut(a).content = Content::Scalar(chosen);
-                return Option::some(Lazy::Fresh);
+                return Option::some(LazyMerge {marker: Lazy::Fresh, term: chosen});
             }
             if *la.get() is Derived && *lb.get() is Derived {
                 let chosen = self.choose(condition, x.get(), y.get(), name.clone());
-                self.state.plane_mut(a).content = Content::Scalar(clone_term(&chosen));
-                return Option::some(Lazy::Derived(chosen));
+                return Option::some(LazyMerge {marker: Lazy::Derived(clone_term(&chosen)), term: chosen});
             }
+        }
+        if (la.is_some() || lb.is_some()) && (self.created_while_merging(a) || self.created_while_merging(b)) {
+            let va = self.state.value(a);
+            let vb = self.state.value(b);
+            let chosen = self.choose(condition, &va, &vb, name.clone());
+            return Option::some(LazyMerge {marker: Lazy::Derived(clone_term(&chosen)), term: chosen});
         }
         self.expand(program, a);
         self.expand(program, b);
@@ -1182,15 +1215,27 @@ impl Ctx {
     }
 
     pub mut method& merge_planes(program: &Program, condition: &Prop, a: usize, b: usize, name: String, parent: Option<Parent>) -> usize {
-        let lazy = self.merge_lazy(program, condition, a, b, &name);
+        let outermost = !self.merge_floor.is_some();
+        if outermost {
+            self.merge_floor = Option::some(self.symbols.next_plane);
+        }
+        let merged = self.merge_planes_inner(program, condition, a, b, name, parent);
+        if outermost {
+            self.merge_floor = Option::<usize>::none();
+        }
+        merged
+    }
+
+    mut method& merge_planes_inner(program: &Program, condition: &Prop, a: usize, b: usize, name: String, parent: Option<Parent>) -> usize {
+        let lazily = self.merge_lazy(program, condition, a, b, &name);
         if !self.ok() {
             return 0;
         }
         let pa = clone_plane(self.state.node(a));
         let pb = clone_plane(self.state.node(b));
         let id = self.state.add_plane(&mut self.symbols, name.clone(), clone_type(&pa.ty), Content::Moved, parent);
-        let content = if lazy.is_some() {
-            clone_content(&pa.content)
+        let content = if lazily.is_some() {
+            Content::Moved
         } else if pa.content is Struct && pb.content is Struct {
             let fa = &(pa.content as Struct);
             let fb = &(pb.content as Struct);
@@ -1200,7 +1245,7 @@ impl Ctx {
                 let field = fa.get(i);
                 let cb = child_named(fb, &field.name);
                 let other = if cb.is_some() { cb.unwrap() } else { field.node };
-                let child = self.merge_planes(program, condition, field.node, other, field_name(&name, &field.name), Option::some(Parent {node: id, link: Link::Field(field.name.clone())}));
+                let child = self.merge_planes_inner(program, condition, field.node, other, field_name(&name, &field.name), Option::some(Parent {node: id, link: Link::Field(field.name.clone())}));
                 if !self.ok() {
                     return 0;
                 }
@@ -1216,7 +1261,7 @@ impl Ctx {
             let target = if x.target == y.target {
                 x.target
             } else {
-                self.merge_planes(program, condition, x.target, y.target, joined("*", &name, ""), Option::some(Parent {node: id, link: Link::Deref}))
+                self.merge_planes_inner(program, condition, x.target, y.target, joined("*", &name, ""), Option::some(Parent {node: id, link: Link::Deref}))
             };
             if !self.ok() {
                 return 0;
@@ -1232,8 +1277,14 @@ impl Ctx {
             clone_content(&pa.content)
         };
         let node = self.state.plane_mut(id);
-        node.lazy = lazy;
-        node.content = content;
+        if lazily.is_some() {
+            let {marker, term} = lazily.unwrap();
+            node.lazy = Option::some(marker);
+            node.content = Content::Scalar(term);
+        } else {
+            node.lazy = Option::<Lazy>::none();
+            node.content = content;
+        }
         node.declared = clone_type(&pa.declared);
         node.facts = clone_facts(&pa.facts);
         node.type_term = clone_option_term(&pa.type_term);
@@ -1406,14 +1457,14 @@ impl Ctx {
         let term = self.fresh(joined("share_count(", &self.state.node(allocation).name, ")"));
         self.state.set_share_count(allocation, clone_term(&term));
         if self.before.is_some() {
-            share_count_into(self.before.get_mut(), allocation, &term);
+            share_count_into(self.before.get(), allocation, &term);
         }
         if self.entry.is_some() {
-            share_count_into(self.entry.get_mut(), allocation, &term);
+            share_count_into(self.entry.get(), allocation, &term);
         }
         let s = 0;
         while s < self.snapshots.length() {
-            share_count_into(self.snapshots.get_mut(s), allocation, &term);
+            share_count_into(self.snapshots.get(s), allocation, &term);
             s = s + 1;
         }
         term

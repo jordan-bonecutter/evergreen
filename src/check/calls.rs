@@ -206,7 +206,12 @@ impl Ctx<'_> {
                     let actual = self.resolve_places(&self.state.plane(target).ty.clone(), self.owner_of(target));
                     narrowing.push((target, actual, (**inner).clone()));
                     if *kind == RefKind::Mutable {
-                        if !matches!(self.state.plane(source).ty, Type::Ref(RefKind::Mutable, _)) {
+                        let given = match self.state.plane(source).ty {
+                            Type::Ref(given, _) => given,
+                            _ => RefKind::Const,
+                        };
+                        let upgradable = given == RefKind::Perfect && self.state.plane(target).writable;
+                        if given != RefKind::Mutable && !upgradable {
                             return Err(Diagnostic::new(span, format!("`{}` needs `&mut` for parameter `{}`", decl.name, param.name)));
                         }
                         writable.push(target);

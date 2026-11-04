@@ -1,3 +1,4 @@
+use crate::syntax::ast;
 use crate::check::eval::Operand;
 use crate::check::state::{Content, Lazy, Link, Plane, PlaneId, State};
 use crate::check::{prove, Ctx, Local};
@@ -560,13 +561,23 @@ impl Ctx<'_> {
     pub fn align_reference(&mut self, operand: &Operand, resolved: &Type, span: Span) -> Result<bool> {
         match (operand, resolved) {
             (Operand::Ref(_, view), Type::Ref(_, inner)) => self.align_array_view(*view, inner, span),
-            (Operand::Place(pointer), Type::Ref(_, inner)) => {
-                let Type::Ref(kind, _) = self.resolve_places(&self.state.plane(*pointer).ty.clone(), self.owner_of(*pointer)) else { return Ok(false) };
+            (Operand::Place(pointer), Type::Ref(wanted, inner)) => {
+                let Type::Ref(_, have_inner) = self.state.plane(*pointer).ty.clone() else { return Ok(false) };
+                let Type::Ref(kind, have_resolved) = self.resolve_places(&self.state.plane(*pointer).ty.clone(), self.owner_of(*pointer)) else { return Ok(false) };
                 let Some(view) = self.state.target(*pointer) else { return Ok(false) };
-                if !self.align_array_view(view, inner, span)? {
-                    return Ok(false);
-                }
-                let ty = Type::Ref(kind, inner.clone());
+                let upgrade = *wanted == ast::RefKind::Mutable && kind == ast::RefKind::Perfect && self.state.plane(view).writable;
+                let kind = if upgrade { ast::RefKind::Mutable } else { kind };
+                let ty = if matches!(**inner, Type::ArrayHead { .. }) {
+                    if !self.align_array_view(view, inner, span)? {
+                        return Ok(false);
+                    }
+                    Type::Ref(kind, inner.clone())
+                } else {
+                    if !upgrade || !self.types_match(&have_resolved, inner) {
+                        return Ok(false);
+                    }
+                    Type::Ref(kind, have_inner)
+                };
                 self.state.plane_mut(*pointer).declared = ty.clone();
                 self.state.set_type(*pointer, ty);
                 Ok(true)
@@ -622,6 +633,22 @@ impl Ctx<'_> {
     }
 
     pub fn merge_planes(&mut self, condition: &Prop, a: PlaneId, b: PlaneId, name: &str, parent: Option<(PlaneId, Link)>) -> Result<PlaneId> {
+        let outermost = self.merge_floor.is_none();
+        if outermost {
+            self.merge_floor = Some(self.state.symbols.borrow().next_plane);
+        }
+        let merged = self.merge_planes_inner(condition, a, b, name, parent);
+        if outermost {
+            self.merge_floor = None;
+        }
+        merged
+    }
+
+    fn created_while_merging(&self, plane: PlaneId) -> bool {
+        self.merge_floor.is_some_and(|floor| plane.0 > floor)
+    }
+
+    fn merge_planes_inner(&mut self, condition: &Prop, a: PlaneId, b: PlaneId, name: &str, parent: Option<(PlaneId, Link)>) -> Result<PlaneId> {
         let lazy = match (self.state.plane(a).lazy.clone(), self.state.plane(b).lazy.clone()) {
             (Some(Lazy::Fresh), Some(Lazy::Fresh)) => {
                 let (Content::Scalar(x), Content::Scalar(y)) = (self.state.plane(a).content.clone(), self.state.plane(b).content.clone()) else { unreachable!() };
@@ -629,6 +656,10 @@ impl Ctx<'_> {
             }
             (Some(Lazy::Derived(x)), Some(Lazy::Derived(y))) => {
                 let chosen = self.choose(condition, &x, &y, name);
+                Some((Lazy::Derived(chosen.clone()), chosen))
+            }
+            (Some(_), _) | (_, Some(_)) if self.created_while_merging(a) || self.created_while_merging(b) => {
+                let chosen = self.choose(condition, &self.state.value(a), &self.state.value(b), name);
                 Some((Lazy::Derived(chosen.clone()), chosen))
             }
             _ => {
@@ -650,13 +681,13 @@ impl Ctx<'_> {
                 fa.iter()
                     .map(|(field, ca)| {
                         let cb = fb.iter().find(|(f, _)| f == field).map_or(*ca, |(_, c)| *c);
-                        Ok((field.clone(), self.merge_planes(condition, *ca, cb, &format!("{name}.{field}"), Some((id, Link::Field(field.clone()))))?))
+                        Ok((field.clone(), self.merge_planes_inner(condition, *ca, cb, &format!("{name}.{field}"), Some((id, Link::Field(field.clone()))))?))
                     })
                     .collect::<Result<_>>()?,
             ),
             (Content::Scalar(x), Content::Scalar(y)) => Content::Scalar(self.choose(condition, x, y, name)),
             (Content::Pointer { address: x, target }, Content::Pointer { address: y, target: other }) => {
-                let target = if target == other { *target } else { self.merge_planes(condition, *target, *other, &format!("*{name}"), Some((id, Link::Deref)))? };
+                let target = if target == other { *target } else { self.merge_planes_inner(condition, *target, *other, &format!("*{name}"), Some((id, Link::Deref)))? };
                 Content::Pointer { address: self.choose(condition, x, y, name), target }
             }
             (Content::Array { values: va, types: ta }, Content::Array { values: vb, types: tb }) => {

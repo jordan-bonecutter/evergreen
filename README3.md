@@ -409,7 +409,10 @@ let max_ref = max(&a, &b); // max_ref is a &const usize.
 In order to upgrade a `&T` into a `&mut T` every potential plane of the 
 resultant value which is passed into the function/method must be `&mut`
 The `&` operator will always give you a `&const T`, a perfect reference can
-only be created as a function/method argument.
+only be created as a function/method argument. This is why `Vec::get`,
+`Option::get` and `Box::get` have no `get_mut` twin: each is a `method&`
+returning `&T` with `ensures plane(result) == plane(...)`, so the result is
+writable exactly when the receiver is.
 
 ## Opaque Types
 Opaque types have fields who are hidden outside the current module. They should
