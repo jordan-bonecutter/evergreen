@@ -1,0 +1,426 @@
+use std::boxed::Box;
+use std::option::Option;
+use std::string::String;
+use std::vec::Vec;
+
+pub fn clone_span(span: &Span) -> Span {
+    Span {start: span.start, end: span.end}
+}
+
+pub fn clone_ident(ident: &Ident) -> Ident {
+    Ident {name: ident.name.clone(), span: clone_span(&ident.span)}
+}
+
+pub fn clone_option_ident(ident: &Option<Ident>) -> Option<Ident> {
+    if ident.is_some() { Option::some(clone_ident(ident.get())) } else { Option::none() }
+}
+
+pub fn clone_idents(idents: &Vec<Ident>) -> Vec<Ident> {
+    let out = Vec::<Ident>::new();
+    let i = 0;
+    while i < idents.length() {
+        out.push(clone_ident(idents.get(i)));
+        i = i + 1;
+    }
+    out
+}
+
+pub fn clone_path(path: &Path) -> Path {
+    Path {segments: clone_segments(&path.segments), span: clone_span(&path.span)}
+}
+
+pub fn clone_segments(segments: &Vec<PathSegment>) -> Vec<PathSegment> {
+    let out = Vec::<PathSegment>::new();
+    let i = 0;
+    while i < segments.length() {
+        out.push(clone_segment(segments.get(i)));
+        i = i + 1;
+    }
+    out
+}
+
+pub fn clone_segment(segment: &PathSegment) -> PathSegment {
+    PathSegment {name: clone_ident(&segment.name), generics: clone_generic_args(&segment.generics)}
+}
+
+pub fn clone_generic_args(args: &Vec<GenericArg>) -> Vec<GenericArg> {
+    let out = Vec::<GenericArg>::new();
+    let i = 0;
+    while i < args.length() {
+        let arg = args.get(i);
+        out.push(GenericArg {name: clone_option_ident(&arg.name), value: clone_generic_value(&arg.value)});
+        i = i + 1;
+    }
+    out
+}
+
+pub fn clone_generic_value(value: &GenericValue) -> GenericValue {
+    if *value is Type {
+        return GenericValue::Type(clone_type_expr(&(*value as Type)));
+    }
+    if *value is Ideal {
+        return GenericValue::Ideal(clone_expr(&(*value as Ideal)));
+    }
+    GenericValue::Value(clone_expr(&(*value as Value)))
+}
+
+pub fn clone_type_exprs(types: &Vec<TypeExpr>) -> Vec<TypeExpr> {
+    let out = Vec::<TypeExpr>::new();
+    let i = 0;
+    while i < types.length() {
+        out.push(clone_type_expr(types.get(i)));
+        i = i + 1;
+    }
+    out
+}
+
+pub fn clone_boxed_type_expr(ty: &Box<TypeExpr>) -> Box<TypeExpr> {
+    Box::new(clone_type_expr(ty.get()))
+}
+
+pub fn clone_type_expr(ty: &TypeExpr) -> TypeExpr {
+    TypeExpr {span: clone_span(&ty.span), kind: clone_type_kind(&ty.kind)}
+}
+
+fn clone_fact_decls(facts: &Vec<FactDecl>) -> Vec<FactDecl> {
+    let out = Vec::<FactDecl>::new();
+    let i = 0;
+    while i < facts.length() {
+        let constraint = facts.get(i);
+        out.push(FactDecl {name: clone_option_ident(&constraint.name), proposition: clone_expr(&constraint.proposition), span: clone_span(&constraint.span)});
+        i = i + 1;
+    }
+    out
+}
+
+fn clone_generics(generics: &Generics) -> Generics {
+    let params = Vec::<GenericParam>::new();
+    let i = 0;
+    while i < generics.params.length() {
+        let param = generics.params.get(i);
+        let default = if param.default.is_some() { Option::some(clone_type_expr(param.default.get())) } else { Option::<TypeExpr>::none() };
+        params.push(GenericParam {name: clone_ident(&param.name), kind: clone_generic_kind(&param.kind), default: default});
+        i = i + 1;
+    }
+    Generics {params: params}
+}
+
+fn clone_generic_kind(kind: &GenericKind) -> GenericKind {
+    if *kind is Type {
+        let bounds = &(*kind as Type);
+        let out = Vec::<Path>::new();
+        let i = 0;
+        while i < bounds.length() {
+            out.push(clone_path(bounds.get(i)));
+            i = i + 1;
+        }
+        return GenericKind::Type(out);
+    }
+    if *kind is IdealValue {
+        return GenericKind::IdealValue(clone_type_expr(&(*kind as IdealValue)));
+    }
+    GenericKind::IdealType
+}
+
+fn clone_type_decls(decls: &Vec<TypeDecl>) -> Vec<TypeDecl> {
+    let out = Vec::<TypeDecl>::new();
+    let i = 0;
+    while i < decls.length() {
+        let decl = decls.get(i);
+        out.push(TypeDecl {is_opaque: decl.is_opaque, name: clone_ident(&decl.name), generics: clone_generics(&decl.generics), body: clone_type_expr(&decl.body), constraints: clone_fact_decls(&decl.constraints)});
+        i = i + 1;
+    }
+    out
+}
+
+fn clone_type_kind(kind: &TypeKind) -> TypeKind {
+    if *kind is Path {
+        return TypeKind::Path(clone_path(&(*kind as Path)));
+    }
+    if *kind is SelfType {
+        return TypeKind::SelfType;
+    }
+    if *kind is Unit {
+        return TypeKind::Unit;
+    }
+    if *kind is Never {
+        return TypeKind::Never;
+    }
+    if *kind is Struct {
+        let body = &(*kind as Struct);
+        let fields = Vec::<Field>::new();
+        let i = 0;
+        while i < body.fields.length() {
+            let field = body.fields.get(i);
+            fields.push(Field {name: clone_ident(&field.name), ty: clone_type_expr(&field.ty), constraints: clone_fact_decls(&field.constraints)});
+            i = i + 1;
+        }
+        return TypeKind::Struct(StructType {fields: fields, inner_types: clone_type_decls(&body.inner_types)});
+    }
+    if *kind is Pattern {
+        let variants = &(*kind as Pattern);
+        let out = Vec::<Variant>::new();
+        let i = 0;
+        while i < variants.length() {
+            let variant = variants.get(i);
+            let payload = if variant.payload.is_some() { Option::some(clone_type_expr(variant.payload.get())) } else { Option::<TypeExpr>::none() };
+            out.push(Variant {name: clone_ident(&variant.name), payload: payload});
+            i = i + 1;
+        }
+        return TypeKind::Pattern(out);
+    }
+    if *kind is Union {
+        return TypeKind::Union(clone_type_exprs(&(*kind as Union)));
+    }
+    if *kind is Shape {
+        return TypeKind::Shape(clone_boxed_type_expr(&(*kind as Shape)));
+    }
+    if *kind is Ref {
+        let reference = &(*kind as Ref);
+        return TypeKind::Ref(RefType {kind: clone_ref_kind(&reference.kind), inner: clone_boxed_type_expr(&reference.inner)});
+    }
+    if *kind is Array {
+        let run = &(*kind as Array);
+        return TypeKind::Array(ArrayTypeExpr {mutable: run.mutable, element: clone_boxed_type_expr(&run.element), length: clone_boxed_expr(&run.length)});
+    }
+    if *kind is Ideal {
+        return TypeKind::Ideal(clone_boxed_type_expr(&(*kind as Ideal)));
+    }
+    let signature = &(*kind as Fn);
+    let ret = if signature.ret.is_some() { Option::some(clone_boxed_type_expr(signature.ret.get())) } else { Option::<Box<TypeExpr>>::none() };
+    TypeKind::Fn(FnType {params: clone_type_exprs(&signature.params), ret: ret})
+}
+
+pub fn clone_boxed_expr(expr: &Box<Expr>) -> Box<Expr> {
+    Box::new(clone_expr(expr.get()))
+}
+
+pub fn clone_option_boxed_expr(expr: &Option<Box<Expr>>) -> Option<Box<Expr>> {
+    if expr.is_some() { Option::some(clone_boxed_expr(expr.get())) } else { Option::none() }
+}
+
+pub fn clone_exprs(exprs: &Vec<Expr>) -> Vec<Expr> {
+    let out = Vec::<Expr>::new();
+    let i = 0;
+    while i < exprs.length() {
+        out.push(clone_expr(exprs.get(i)));
+        i = i + 1;
+    }
+    out
+}
+
+pub fn clone_unary_op(op: &UnaryOp) -> UnaryOp {
+    if *op is Deref {
+        return UnaryOp::Deref;
+    }
+    if *op is Not {
+        return UnaryOp::Not;
+    }
+    if *op is Negate {
+        return UnaryOp::Negate;
+    }
+    UnaryOp::Ref(clone_ref_kind(&(*op as Ref)))
+}
+
+pub fn clone_binary_op(op: &BinaryOp) -> BinaryOp {
+    if *op is Add { BinaryOp::Add }
+    else if *op is Sub { BinaryOp::Sub }
+    else if *op is Mul { BinaryOp::Mul }
+    else if *op is Div { BinaryOp::Div }
+    else if *op is Rem { BinaryOp::Rem }
+    else if *op is BitAnd { BinaryOp::BitAnd }
+    else if *op is BitOr { BinaryOp::BitOr }
+    else if *op is BitXor { BinaryOp::BitXor }
+    else if *op is Shl { BinaryOp::Shl }
+    else if *op is Shr { BinaryOp::Shr }
+    else if *op is Eq { BinaryOp::Eq }
+    else if *op is Ne { BinaryOp::Ne }
+    else if *op is Lt { BinaryOp::Lt }
+    else if *op is Le { BinaryOp::Le }
+    else if *op is Gt { BinaryOp::Gt }
+    else if *op is Ge { BinaryOp::Ge }
+    else if *op is And { BinaryOp::And }
+    else if *op is Or { BinaryOp::Or }
+    else if *op is Iff { BinaryOp::Iff }
+    else { BinaryOp::Implies }
+}
+
+pub fn clone_block(block: &Block) -> Block {
+    let stmts = Vec::<Stmt>::new();
+    let i = 0;
+    while i < block.stmts.length() {
+        stmts.push(clone_stmt(block.stmts.get(i)));
+        i = i + 1;
+    }
+    Block {stmts: stmts, tail: clone_option_boxed_expr(&block.tail), span: clone_span(&block.span)}
+}
+
+pub fn clone_pattern(binding: &Pattern) -> Pattern {
+    if *binding is Binding {
+        return Pattern::Binding(clone_ident(&(*binding as Binding)));
+    }
+    Pattern::Destructure(clone_idents(&(*binding as Destructure)))
+}
+
+pub fn clone_proof(proof: &Proof) -> Proof {
+    Proof {steps: clone_exprs(&proof.steps), span: clone_span(&proof.span)}
+}
+
+pub fn clone_fact_stmt(stated: &FactStmt) -> FactStmt {
+    let proof = if stated.proof.is_some() { Option::some(clone_proof(stated.proof.get())) } else { Option::<Proof>::none() };
+    FactStmt {name: clone_option_ident(&stated.name), proposition: clone_expr(&stated.proposition), proof: proof}
+}
+
+pub fn clone_stmt(stmt: &Stmt) -> Stmt {
+    Stmt {span: clone_span(&stmt.span), kind: clone_stmt_kind(&stmt.kind)}
+}
+
+fn clone_stmt_kind(kind: &StmtKind) -> StmtKind {
+    if *kind is Let {
+        let binding = &(*kind as Let);
+        let ty = if binding.ty.is_some() { Option::some(clone_type_expr(binding.ty.get())) } else { Option::<TypeExpr>::none() };
+        return StmtKind::Let(LetStmt {is_ideal: binding.is_ideal, binding: clone_pattern(&binding.binding), ty: ty, init: clone_expr(&binding.init)});
+    }
+    if *kind is Fact {
+        return StmtKind::Fact(clone_fact_stmt(&(*kind as Fact)));
+    }
+    if *kind is Prop {
+        let named = &(*kind as Prop);
+        return StmtKind::Prop(PropStmt {name: clone_ident(&named.name), proposition: clone_expr(&named.proposition)});
+    }
+    if *kind is While {
+        let repeat = &(*kind as While);
+        return StmtKind::While(WhileStmt {condition: clone_expr(&repeat.condition), body: clone_block(&repeat.body)});
+    }
+    if *kind is Return {
+        let value = &(*kind as Return);
+        return StmtKind::Return(if value.is_some() { Option::some(clone_expr(value.get())) } else { Option::<Expr>::none() });
+    }
+    if *kind is Break {
+        return StmtKind::Break;
+    }
+    if *kind is Continue {
+        return StmtKind::Continue;
+    }
+    if *kind is Assign {
+        let assignment = &(*kind as Assign);
+        return StmtKind::Assign(AssignStmt {target: clone_expr(&assignment.target), value: clone_expr(&assignment.value)});
+    }
+    let statement = &(*kind as Expr);
+    StmtKind::Expr(ExprStmt {expr: clone_expr(&statement.expr), terminated: statement.terminated})
+}
+
+pub fn clone_match_arm(arm: &MatchArm) -> MatchArm {
+    MatchArm {variant: clone_option_ident(&arm.variant), binding: clone_option_ident(&arm.binding), body: clone_expr(&arm.body), span: clone_span(&arm.span)}
+}
+
+pub fn clone_expr(expr: &Expr) -> Expr {
+    Expr {span: clone_span(&expr.span), kind: clone_expr_kind(&expr.kind)}
+}
+
+fn clone_expr_kind(kind: &ExprKind) -> ExprKind {
+    if *kind is Integer {
+        return ExprKind::Integer((&(*kind as Integer)).clone());
+    }
+    if *kind is Bool {
+        return ExprKind::Bool(*(&(*kind as Bool)));
+    }
+    if *kind is Str {
+        return ExprKind::Str((&(*kind as Str)).clone());
+    }
+    if *kind is Unit {
+        return ExprKind::Unit;
+    }
+    if *kind is SelfValue {
+        return ExprKind::SelfValue;
+    }
+    if *kind is Path {
+        return ExprKind::Path(clone_path(&(*kind as Path)));
+    }
+    if *kind is Field {
+        let field = &(*kind as Field);
+        return ExprKind::Field(FieldExpr {base: clone_boxed_expr(&field.base), name: clone_ident(&field.name)});
+    }
+    if *kind is Index {
+        let index = &(*kind as Index);
+        return ExprKind::Index(IndexExpr {base: clone_boxed_expr(&index.base), index: clone_boxed_expr(&index.index)});
+    }
+    if *kind is Slice {
+        let slice = &(*kind as Slice);
+        return ExprKind::Slice(SliceExpr {base: clone_boxed_expr(&slice.base), low: clone_boxed_expr(&slice.low), high: clone_option_boxed_expr(&slice.high)});
+    }
+    if *kind is Call {
+        let call = &(*kind as Call);
+        return ExprKind::Call(CallExpr {callee: clone_boxed_expr(&call.callee), args: clone_exprs(&call.args)});
+    }
+    if *kind is MethodCall {
+        let call = &(*kind as MethodCall);
+        return ExprKind::MethodCall(MethodCallExpr {receiver: clone_boxed_expr(&call.receiver), name: clone_ident(&call.name), generics: clone_generic_args(&call.generics), args: clone_exprs(&call.args)});
+    }
+    if *kind is Unary {
+        let unary = &(*kind as Unary);
+        return ExprKind::Unary(UnaryExpr {op: clone_unary_op(&unary.op), operand: clone_boxed_expr(&unary.operand)});
+    }
+    if *kind is Binary {
+        let binary = &(*kind as Binary);
+        return ExprKind::Binary(BinaryExpr {op: clone_binary_op(&binary.op), left: clone_boxed_expr(&binary.left), right: clone_boxed_expr(&binary.right)});
+    }
+    if *kind is Cast {
+        let cast = &(*kind as Cast);
+        return ExprKind::Cast(CastExpr {operand: clone_boxed_expr(&cast.operand), ty: clone_type_expr(&cast.ty)});
+    }
+    if *kind is Is {
+        let test = &(*kind as Is);
+        return ExprKind::Is(IsExpr {operand: clone_boxed_expr(&test.operand), variant: clone_path(&test.variant)});
+    }
+    if *kind is TypeOf {
+        return ExprKind::TypeOf(clone_boxed_expr(&(*kind as TypeOf)));
+    }
+    if *kind is Old {
+        return ExprKind::Old(clone_boxed_expr(&(*kind as Old)));
+    }
+    if *kind is Plane {
+        return ExprKind::Plane(clone_boxed_expr(&(*kind as Plane)));
+    }
+    if *kind is Type {
+        return ExprKind::Type(clone_type_expr(&(*kind as Type)));
+    }
+    if *kind is Associated {
+        let associated = &(*kind as Associated);
+        return ExprKind::Associated(AssociatedExpr {ty: clone_type_expr(&associated.ty), segments: clone_segments(&associated.segments)});
+    }
+    if *kind is Forall {
+        let quantified = &(*kind as Forall);
+        return ExprKind::Forall(ForallExpr {binder: clone_ident(&quantified.binder), ty: clone_type_expr(&quantified.ty), condition: clone_option_boxed_expr(&quantified.condition), body: clone_boxed_expr(&quantified.body)});
+    }
+    if *kind is StructLit {
+        let literal = &(*kind as StructLit);
+        let fields = Vec::<FieldInit>::new();
+        let i = 0;
+        while i < literal.fields.length() {
+            let field = literal.fields.get(i);
+            fields.push(FieldInit {name: clone_ident(&field.name), value: clone_expr(&field.value)});
+            i = i + 1;
+        }
+        return ExprKind::StructLit(StructLit {ty: clone_type_expr(&literal.ty), fields: fields});
+    }
+    if *kind is Block {
+        return ExprKind::Block(clone_block(&(*kind as Block)));
+    }
+    if *kind is If {
+        let branch = &(*kind as If);
+        return ExprKind::If(IfExpr {condition: clone_boxed_expr(&branch.condition), then: clone_block(&branch.then), otherwise: clone_option_boxed_expr(&branch.otherwise)});
+    }
+    if *kind is Update {
+        let updated = &(*kind as Update);
+        return ExprKind::Update(UpdateExpr {facts: clone_exprs(&updated.facts), results: clone_exprs(&updated.results), body: clone_block(&updated.body)});
+    }
+    let matched = &(*kind as Match);
+    let arms = Vec::<MatchArm>::new();
+    let i = 0;
+    while i < matched.arms.length() {
+        arms.push(clone_match_arm(matched.arms.get(i)));
+        i = i + 1;
+    }
+    ExprKind::Match(MatchExpr {scrutinee: clone_boxed_expr(&matched.scrutinee), arms: arms})
+}

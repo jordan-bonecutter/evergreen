@@ -60,10 +60,14 @@ pub type Plane = struct {
     resolution: Option<Option<usize>>;
     origin: Option<Term>;
     facts: Option<FieldFacts>;
+    dead: bool;
+    borrowed_from: Vec<usize>;
+    aliased: bool;
 };
 
 pub type Symbols = struct {
     names: Vec<String>;
+    uses: HashMap<String, usize>;
     tags: Vec<Type>;
     next_plane: usize;
 };
@@ -92,6 +96,41 @@ pub fn joined(prefix: str, name: &String, suffix: str) -> String
 
 pub fn fresh_var(symbols: &mut Symbols, name: String) -> Term {
     var_term(symbols.fresh(name))
+}
+
+pub fn clone_usizes(values: &Vec<usize>) -> Vec<usize> {
+    let out = Vec::<usize>::new();
+    let i = 0;
+    while i < values.length() {
+        out.push(*values.get(i));
+        i = i + 1;
+    }
+    out
+}
+
+pub fn contains_usize(values: &Vec<usize>, value: usize) -> bool {
+    let i = 0;
+    while i < values.length() {
+        if *values.get(i) == value {
+            return true;
+        }
+        i = i + 1;
+    }
+    false
+}
+
+pub fn push_ascii_tail(out: &mut String, text: str, from: usize)
+    where from <= text.len
+{
+    let i = from;
+    fact bounded = from <= i && i <= text.len;
+    while i < text.len {
+        let byte = text.data[i];
+        if byte < 128 {
+            out.push_ascii(byte);
+        }
+        i = i + 1;
+    }
 }
 
 pub fn type_tag(index: usize) -> Term {
@@ -199,7 +238,10 @@ pub fn clone_plane(node: &Plane) -> Plane {
         lazy: clone_lazy(&node.lazy),
         resolution: clone_resolution(&node.resolution),
         origin: clone_option_term(&node.origin),
-        facts: clone_facts(&node.facts)
+        facts: clone_facts(&node.facts),
+        dead: node.dead,
+        borrowed_from: clone_usizes(&node.borrowed_from),
+        aliased: node.aliased
     }
 }
 
@@ -276,12 +318,20 @@ pub fn replace_props(slot: &mut Vec<Prop>, value: Vec<Prop>) {
 
 impl Symbols {
     pub fn new() -> Self {
-        Symbols {names: Vec::<String>::new(), tags: Vec::<Type>::new(), next_plane: 0}
+        Symbols {names: Vec::<String>::new(), uses: HashMap::<String, usize>::new(), tags: Vec::<Type>::new(), next_plane: 0}
     }
 
     pub mut method& fresh(name: String) -> usize {
+        let counted = self.uses.remove(&name);
+        let count = if counted.is_some() { counted.unwrap() + 1 } else { 1 };
+        self.uses.insert(name.clone(), count);
         self.names.push(name);
         self.names.length() - 1
+    }
+
+    pub method& ambiguous(name: &String) -> bool {
+        let counted = self.uses.get(name);
+        counted.is_some() && *counted.unwrap() > 1
     }
 
     pub mut method& tag_of(ty: &Type) -> Term {
@@ -527,7 +577,10 @@ impl State {
             lazy: Option::<Lazy>::none(),
             resolution: Option::<Option<usize>>::none(),
             origin: Option::<Term>::none(),
-            facts: Option::<FieldFacts>::none()
+            facts: Option::<FieldFacts>::none(),
+            dead: false,
+            borrowed_from: Vec::<usize>::new(),
+            aliased: false
         });
         id
     }
@@ -655,6 +708,129 @@ impl State {
         out
     }
 
+    pub method& parent_link_is_deref(id: usize) -> bool {
+        let node = self.node(id);
+        node.parent.is_some() && node.parent.get().link is Deref
+    }
+
+    pub method& attached(parent: usize, child: usize) -> bool {
+        if !self.has(child) {
+            return false;
+        }
+        let found = self.parent_of(child);
+        found.is_some() && found.unwrap() == parent
+    }
+
+    pub method& storage(id: usize) -> bool {
+        let node = self.node(id);
+        while node.parent.is_some() {
+            let parent = node.parent.get();
+            if !(parent.link is Field) {
+                return false;
+            }
+            node = self.node(parent.node);
+        }
+        true
+    }
+
+    method& attached_children(id: usize) -> Vec<usize> {
+        let out = Vec::<usize>::new();
+        let node = self.node(id);
+        if node.content is Struct {
+            let children = &(node.content as Struct);
+            let i = 0;
+            while i < children.length() {
+                if self.attached(id, children.get(i).node) {
+                    out.push(children.get(i).node);
+                }
+                i = i + 1;
+            }
+        }
+        out
+    }
+
+    pub method& fields(id: usize) -> Vec<usize> {
+        let out = Vec::<usize>::new();
+        out.push(id);
+        let cursor = 0;
+        while cursor < out.length() {
+            let children = self.attached_children(*out.get(cursor));
+            let i = 0;
+            while i < children.length() {
+                out.push(*children.get(i));
+                i = i + 1;
+            }
+            cursor = cursor + 1;
+        }
+        out
+    }
+
+    pub method& possessions(id: usize) -> Vec<usize> {
+        let out = Vec::<usize>::new();
+        out.push(id);
+        let cursor = 0;
+        while cursor < out.length() {
+            let current = *out.get(cursor);
+            let children = self.attached_children(current);
+            let i = 0;
+            while i < children.length() {
+                out.push(*children.get(i));
+                i = i + 1;
+            }
+            let target = self.target(current);
+            if target.is_some() && mentions_unique(&self.node(current).ty) {
+                let pointee = target.unwrap();
+                if self.attached(current, pointee) {
+                    out.push(pointee);
+                }
+            }
+            cursor = cursor + 1;
+        }
+        out
+    }
+
+    pub method& owners(id: usize) -> Vec<usize> {
+        let out = Vec::<usize>::new();
+        let node = self.node(id);
+        while node.parent.is_some() {
+            let parent = node.parent.get();
+            if parent.link is Deref && !mentions_unique(&self.node(parent.node).ty) {
+                return out;
+            }
+            out.push(parent.node);
+            node = self.node(parent.node);
+        }
+        out
+    }
+
+    pub method& holders(id: usize) -> Vec<usize> {
+        let out = Vec::<usize>::new();
+        let current = self.parent_of(id);
+        let through_deref = self.parent_link_is_deref(id);
+        while current.is_some() && !through_deref {
+            let parent = current.unwrap();
+            out.push(parent);
+            through_deref = self.parent_link_is_deref(parent);
+            current = self.parent_of(parent);
+        }
+        out
+    }
+
+    pub method& elements_of(array: usize) -> Vec<usize> {
+        let out = Vec::<usize>::new();
+        let ids = self.ids();
+        let i = 0;
+        while i < ids.length() {
+            let id = *ids.get(i);
+            let node = self.node(id);
+            if node.parent.is_some() && node.parent.get().link is Element && node.parent.get().node == array {
+                out.push(id);
+            }
+            i = i + 1;
+        }
+        out
+    }
+
     method& shared_ref(id: usize) -> bool {
         let ty = &self.node(id).ty;
         *ty is Ref && !((&(*ty as Ref)).kind is Mutable)
@@ -714,9 +890,19 @@ impl State {
     }
 
     pub mut method& rename(id: usize, name: &String) {
-        let renamed = name.clone();
-        let node = self.plane_mut(id);
-        swap_types(node.name, renamed);
+        let previous = self.node(id).name.clone();
+        let planes = self.subtree(id);
+        let k = 0;
+        while k < planes.length() {
+            let node = *planes.get(k);
+            let current = self.node(node).name.as_str();
+            if has_prefix(current, previous.as_str()) {
+                let renamed = name.clone();
+                push_ascii_tail(&mut renamed, current, previous.len());
+                swap_types(self.plane_mut(node).name, renamed);
+            }
+            k = k + 1;
+        }
     }
 
     pub method& share_count_of(node: usize) -> Option<Term> {

@@ -1,3 +1,4 @@
+use std::boxed::Box;
 use std::option::Option;
 use std::string::String;
 use std::vec::Vec;
@@ -472,23 +473,296 @@ pub fn same_bindings(a: &Vec<Binding>, b: &Vec<Binding>) -> bool {
     true
 }
 
+pub fn contains_type(types: &Vec<Type>, ty: &Type) -> bool {
+    let i = 0;
+    while i < types.length() {
+        if same_type(types.get(i), ty) {
+            return true;
+        }
+        i = i + 1;
+    }
+    false
+}
+
+pub fn same_members(a: &Vec<Type>, b: &Vec<Type>) -> bool {
+    if a.length() != b.length() {
+        return false;
+    }
+    let i = 0;
+    while i < a.length() {
+        if !contains_type(b, a.get(i)) {
+            return false;
+        }
+        i = i + 1;
+    }
+    true
+}
+
 pub fn same(a: &Type, b: &Type) -> bool {
+    if *a is Union && *b is Union {
+        return same_members(&(*a as Union), &(*b as Union));
+    }
     same_type(a, b) || *a is Never || *b is Never
 }
 
-pub fn member_of(member: &Type, union: &Type) -> bool {
+pub fn plain_alias(program: &Program, ty: &Type) -> Option<Type> {
+    if !(*ty is Named) {
+        return Option::none();
+    }
+    let id = (&(*ty as Named)).id;
+    if id >= program.types.length() || program.types.get(id).facts.length() > 0 {
+        return Option::none();
+    }
+    underlying(program, ty)
+}
+
+pub fn equivalent(program: &Program, a: &Type, b: &Type) -> bool {
+    if same(a, b) {
+        return true;
+    }
+    let inner_a = plain_alias(program, a);
+    if inner_a.is_some() && equivalent(program, inner_a.get(), b) {
+        return true;
+    }
+    let inner_b = plain_alias(program, b);
+    inner_b.is_some() && equivalent(program, a, inner_b.get())
+}
+
+pub fn member_of(program: &Program, member: &Type, union: &Type) -> bool {
     if *union is Union {
         let members = &(*union as Union);
         let i = 0;
         while i < members.length() {
-            if same(members.get(i), member) {
+            if equivalent(program, members.get(i), member) {
                 return true;
             }
             i = i + 1;
         }
         return false;
     }
-    same(union, member)
+    equivalent(program, union, member)
+}
+
+pub fn members(ty: &Type) -> Vec<Type> {
+    let out = Vec::<Type>::new();
+    if *ty is Union {
+        let inner = &(*ty as Union);
+        let i = 0;
+        while i < inner.length() {
+            out.push(clone_type(inner.get(i)));
+            i = i + 1;
+        }
+    } else {
+        out.push(clone_type(ty));
+    }
+    out
+}
+
+pub fn shape_of(ty: &Type) -> Type {
+    if *ty is Shape {
+        return clone_type(ty);
+    }
+    Type::Shape(Box::new(clone_type(ty)))
+}
+
+pub fn mentions_unique(ty: &Type) -> bool {
+    if *ty is Union {
+        let inner = &(*ty as Union);
+        let i = 0;
+        while i < inner.length() {
+            if *inner.get(i) is Unique {
+                return true;
+            }
+            i = i + 1;
+        }
+        return false;
+    }
+    *ty is Unique
+}
+
+pub fn is_mutable_ref(ty: &Type) -> bool {
+    *ty is Ref && (&(*ty as Ref)).kind is Mutable
+}
+
+pub fn mentions_mutable_ref(ty: &Type) -> bool {
+    if *ty is Union {
+        let inner = &(*ty as Union);
+        let i = 0;
+        while i < inner.length() {
+            if is_mutable_ref(inner.get(i)) {
+                return true;
+            }
+            i = i + 1;
+        }
+        return false;
+    }
+    is_mutable_ref(ty)
+}
+
+pub fn pointer_member(ty: &Type) -> Option<Type> {
+    if *ty is Union {
+        let inner = &(*ty as Union);
+        let i = 0;
+        while i < inner.length() {
+            if is_pointer_like(inner.get(i)) {
+                return Option::some(clone_type(inner.get(i)));
+            }
+            i = i + 1;
+        }
+        return Option::none();
+    }
+    if is_pointer_like(ty) {
+        return Option::some(clone_type(ty));
+    }
+    Option::none()
+}
+
+pub fn mentions_pointer(ty: &Type) -> bool {
+    let found = pointer_member(ty);
+    found.is_some()
+}
+
+pub fn mentions_ref(ty: &Type) -> bool {
+    if *ty is Ref {
+        return true;
+    }
+    if *ty is Named {
+        let named = &(*ty as Named);
+        let i = 0;
+        while i < named.args.length() {
+            let arg = named.args.get(i);
+            if *arg is Type && mentions_ref(&(*arg as Type)) {
+                return true;
+            }
+            i = i + 1;
+        }
+        return false;
+    }
+    if *ty is Union {
+        let inner = &(*ty as Union);
+        let i = 0;
+        while i < inner.length() {
+            if mentions_ref(inner.get(i)) {
+                return true;
+            }
+            i = i + 1;
+        }
+        return false;
+    }
+    if *ty is Shape {
+        return mentions_ref((&(*ty as Shape)).get());
+    }
+    if *ty is Unique {
+        return mentions_ref((&(*ty as Unique)).inner.get());
+    }
+    if *ty is Shared {
+        return mentions_ref((&(*ty as Shared)).inner.get());
+    }
+    if *ty is ArrayHead {
+        return mentions_ref((&(*ty as ArrayHead)).element.get());
+    }
+    false
+}
+
+pub fn mentions_params(ty: &Type, ids: &Vec<usize>) -> bool {
+    if *ty is Param {
+        return contains_usize(ids, *(&(*ty as Param)));
+    }
+    if *ty is Named {
+        let named = &(*ty as Named);
+        let i = 0;
+        while i < named.args.length() {
+            let arg = named.args.get(i);
+            if *arg is Type && mentions_params(&(*arg as Type), ids) {
+                return true;
+            }
+            i = i + 1;
+        }
+        return false;
+    }
+    if *ty is Union {
+        let inner = &(*ty as Union);
+        let i = 0;
+        while i < inner.length() {
+            if mentions_params(inner.get(i), ids) {
+                return true;
+            }
+            i = i + 1;
+        }
+        return false;
+    }
+    if *ty is Shape {
+        return mentions_params((&(*ty as Shape)).get(), ids);
+    }
+    if *ty is Ref {
+        return mentions_params((&(*ty as Ref)).inner.get(), ids);
+    }
+    if *ty is Unique {
+        return mentions_params((&(*ty as Unique)).inner.get(), ids);
+    }
+    if *ty is Shared {
+        return mentions_params((&(*ty as Shared)).inner.get(), ids);
+    }
+    if *ty is ArrayHead {
+        return mentions_params((&(*ty as ArrayHead)).element.get(), ids);
+    }
+    if *ty is Fn {
+        let signature = &(*ty as Fn);
+        let i = 0;
+        while i < signature.params.length() {
+            if mentions_params(signature.params.get(i), ids) {
+                return true;
+            }
+            i = i + 1;
+        }
+        return mentions_params(signature.ret.get(), ids);
+    }
+    false
+}
+
+fn note_root(place: &Place, out: &mut Vec<usize>) {
+    if place.root is Plane {
+        out.push(*(&(place.root as Plane)));
+    }
+}
+
+pub fn plane_roots(ty: &Type, out: &mut Vec<usize>) {
+    if *ty is Named {
+        let named = &(*ty as Named);
+        let i = 0;
+        while i < named.args.length() {
+            let arg = named.args.get(i);
+            if *arg is Type {
+                plane_roots(&(*arg as Type), out);
+            } else {
+                note_root(&(*arg as Ideal), out);
+            }
+            i = i + 1;
+        }
+    } else if *ty is Union {
+        let inner = &(*ty as Union);
+        let i = 0;
+        while i < inner.length() {
+            plane_roots(inner.get(i), out);
+            i = i + 1;
+        }
+    } else if *ty is Shape {
+        plane_roots((&(*ty as Shape)).get(), out);
+    } else if *ty is Ref {
+        plane_roots((&(*ty as Ref)).inner.get(), out);
+    } else if *ty is Unique {
+        let pointer = &(*ty as Unique);
+        note_root(&pointer.place, out);
+        plane_roots(pointer.inner.get(), out);
+    } else if *ty is Shared {
+        let pointer = &(*ty as Shared);
+        note_root(&pointer.place, out);
+        plane_roots(pointer.inner.get(), out);
+    } else if *ty is ArrayHead {
+        let array = &(*ty as ArrayHead);
+        note_root(&array.length, out);
+        plane_roots(array.element.get(), out);
+    }
 }
 
 pub fn type_bindings(decl: &TypeDeclaration, args: &Vec<GenericArgument>) -> Vec<Binding> {
@@ -714,6 +988,65 @@ pub fn no_drop(program: &Program, ty: &Type) -> bool {
         return true;
     }
     fields_all_no_drop(program, program.types.get(named.id), &named.args)
+}
+
+fn fields_all_droppable(program: &Program, decl: &TypeDeclaration, args: &Vec<GenericArgument>) -> bool {
+    let bindings = type_bindings(decl, args);
+    let answer = true;
+    if decl.body is Alias {
+        answer = droppable(program, &substitute(&(decl.body as Alias), &bindings));
+    } else if decl.body is Struct {
+        let fields = &(&(decl.body as Struct)).fields;
+        let i = 0;
+        while i < fields.length() && answer {
+            answer = droppable(program, &substitute(&fields.get(i).ty, &bindings));
+            i = i + 1;
+        }
+    } else if decl.body is Pattern {
+        let variants = &(decl.body as Pattern);
+        let i = 0;
+        while i < variants.length() && answer {
+            let payload = &variants.get(i).payload;
+            if payload.is_some() {
+                answer = droppable(program, &substitute(payload.get(), &bindings));
+            }
+            i = i + 1;
+        }
+    }
+    answer
+}
+
+pub fn droppable(program: &Program, ty: &Type) -> bool {
+    if *ty is Union {
+        return no_drop(program, ty);
+    }
+    if *ty is Unique {
+        return droppable(program, (&(*ty as Unique)).inner.get());
+    }
+    if *ty is ArrayHead {
+        return false;
+    }
+    if !(*ty is Named) {
+        return true;
+    }
+    if has_drop_impl(program, ty) || no_drop(program, ty) {
+        return true;
+    }
+    let named = &(*ty as Named);
+    if named.id >= program.types.length() {
+        return true;
+    }
+    fields_all_droppable(program, program.types.get(named.id), &named.args)
+}
+
+pub fn is_integral(program: &Program, ty: &Type) -> bool {
+    let base = scalar_base(program, ty);
+    if base is Integer {
+        return true;
+    }
+    let found = machine(program, ty);
+    let answer = found.is_some() && found.get().repr is Integral;
+    answer
 }
 
 pub fn struct_fields(program: &Program, ty: &Type) -> Option<Vec<FieldSlot>> {
