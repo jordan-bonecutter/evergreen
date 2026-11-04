@@ -1356,11 +1356,11 @@ impl<'g, 'a> Lowering<'g, 'a> {
             ExprKind::SelfValue => self.lookup("self").map(|l| l.ty.clone()).ok_or_else(|| Diagnostic::new(expr.span, "no `self` here"))?,
             ExprKind::Path(path) => {
                 if let [single] = path.segments.as_slice() {
-                    if let Some(local) = self.lookup(&single.name.name) {
-                        return Ok(local.ty.clone());
-                    }
                     if let Some((_, ty)) = self.inferred.borrow().iter().rev().find(|(name, _)| *name == single.name.name) {
                         return Ok(ty.clone());
+                    }
+                    if let Some(local) = self.lookup(&single.name.name) {
+                        return Ok(local.ty.clone());
                     }
                 }
                 if let Some((ty, variant)) = self.path_variant(path)? {

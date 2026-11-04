@@ -170,6 +170,48 @@ fn selfhost_prover_agrees_with_the_rust_prover() {
     assert!(disagreements.is_empty(), "verdicts differ at obligations {disagreements:?}");
 }
 
+fn without_symbol_numbers(message: &str) -> String {
+    let mut out = String::new();
+    let mut skipping = false;
+    for c in message.chars() {
+        skipping = (skipping && c.is_ascii_digit()) || c == '#';
+        if !skipping {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn rust_report(file: &str) -> (Vec<(String, u32)>, usize) {
+    let options = Options { root: root().join(file), std: root().join("std"), target: root().join("targets/x86_64.evg") };
+    let (_, program) = load(&options);
+    let report = evergreen::check::check_program(&program.expect("program resolves"));
+    let diagnostics = report.diagnostics.iter().map(|d| (without_symbol_numbers(&d.message), d.span.map_or(0, |s| s.start))).collect();
+    (diagnostics, report.obligations)
+}
+
+fn reported_diagnostics(stderr: &str) -> Vec<(String, u32)> {
+    stderr
+        .lines()
+        .map(|line| {
+            let line = line.strip_prefix("evg: ").expect("diagnostic line");
+            line.rsplit_once(" at byte ").map_or((without_symbol_numbers(line), 0), |(message, at)| (without_symbol_numbers(message), at.parse().expect("byte offset")))
+        })
+        .collect()
+}
+
+#[test]
+fn selfhost_checker_agrees_with_the_rust_checker() {
+    for file in ["examples/vec.evg", "examples/map.evg", "examples/contracts.evg", "examples/bad/precondition.evg", "examples/bad/bounds.evg", "examples/bad/frame.evg", "examples/bad/conformance.evg", "examples/bad/spec_call.evg"] {
+        let (expected, obligations) = rust_report(file);
+        let output = run(stage1(), &["check", file, "--target", "targets/x86_64.evg"]);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(reported_diagnostics(&stderr), expected, "{file} diagnostics differ");
+        assert_eq!(String::from_utf8_lossy(&output.stdout), format!("obligations: {obligations}\n"), "{file} obligation count differs");
+        assert_eq!(output.status.success(), expected.is_empty(), "{file} exit status");
+    }
+}
+
 #[test]
 fn selfhost_compiler_reports_bad_invocations() {
     let missing = run(stage1(), &["resolve", "nope.evg"]);

@@ -139,6 +139,25 @@ pub fn clone_place(place: &Place) -> Place {
     Place {root: copied_root, projections: projections}
 }
 
+pub fn prelude_item(program: &Program, name: &String) -> Option<ItemRef> {
+    let prelude = program.prelude.get(name);
+    if prelude.is_some() {
+        return Option::some(clone_item(prelude.unwrap()));
+    }
+    let k = 0;
+    while k < program.prelude_modules.length() {
+        let module = *program.prelude_modules.get(k);
+        if module < program.namespaces.length() {
+            let shared = program.namespaces.get(module).items.get(name);
+            if shared.is_some() {
+                return Option::some(clone_item(shared.unwrap()));
+            }
+        }
+        k = k + 1;
+    }
+    Option::none()
+}
+
 pub fn clone_item(item: &ItemRef) -> ItemRef {
     if *item is Type {
         ItemRef::Type(*(&(*item as Type)))
@@ -289,20 +308,9 @@ impl Scope {
         if imported.is_some() {
             return Option::some(clone_item(imported.unwrap()));
         }
-        let prelude = program.prelude.get(name);
+        let prelude = prelude_item(program, name);
         if prelude.is_some() {
-            return Option::some(clone_item(prelude.unwrap()));
-        }
-        let k = 0;
-        while k < program.prelude_modules.length() {
-            let module = *program.prelude_modules.get(k);
-            if module < program.namespaces.length() {
-                let shared = program.namespaces.get(module).items.get(name);
-                if shared.is_some() {
-                    return Option::some(clone_item(shared.unwrap()));
-                }
-            }
-            k = k + 1;
+            return prelude;
         }
         let root = program.roots.get(name);
         if root.is_some() {
