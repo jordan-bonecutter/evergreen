@@ -1,0 +1,359 @@
+use std::map::HashMap;
+use std::option::Option;
+use std::string::String;
+use std::vec::Vec;
+
+const QUERY_BUDGET: usize = 400;
+const HOPS: usize = 3;
+
+pub type Equalities = struct {
+    parent: HashMap<Term, Term>;
+};
+
+impl Equalities {
+    pub fn of(hyps: &Vec<Prop>) -> Self {
+        let out = Equalities {parent: HashMap::<Term, Term>::new()};
+        let i = 0;
+        while i < hyps.length() {
+            out.absorb(hyps.get(i));
+            i = i + 1;
+        }
+        out
+    }
+
+    mut method& absorb(p: &Prop) {
+        if *p is Eq {
+            let pair = &(*p as Eq);
+            let a = self.root(&pair.left);
+            let b = self.root(&pair.right);
+            if !same_term(&a, &b) {
+                self.parent.insert(a, b);
+            }
+        } else if *p is And {
+            let parts = &(*p as And);
+            let i = 0;
+            while i < parts.length() {
+                self.absorb(parts.get(i));
+                i = i + 1;
+            }
+        }
+    }
+
+    pub method& root(term: &Term) -> Term {
+        let current = clone_term(term);
+        let steps = 0;
+        while steps <= self.parent.len() {
+            let next = self.parent.get(&current);
+            if !next.is_some() {
+                return current;
+            }
+            current = clone_term(next.unwrap());
+            steps = steps + 1;
+        }
+        current
+    }
+
+    pub method& same(a: &Term, b: &Term) -> bool {
+        let x = self.root(a);
+        let y = self.root(b);
+        same_term(&x, &y)
+    }
+}
+
+fn prop_keys(classes: &Equalities, p: &Prop) -> Vec<Term> {
+    let terms = Vec::<Term>::new();
+    prop_terms(p, &mut terms);
+    let vars = Vec::<Term>::new();
+    let t = 0;
+    while t < terms.length() {
+        variables(terms.get(t), &mut vars);
+        t = t + 1;
+    }
+    let keys = Vec::<Term>::new();
+    let v = 0;
+    while v < vars.length() {
+        keys.push(classes.root(vars.get(v)));
+        v = v + 1;
+    }
+    keys
+}
+
+fn touches(keys: &Vec<Term>, near: &HashMap<Term, usize>) -> bool {
+    let i = 0;
+    while i < keys.length() {
+        if near.contains(keys.get(i)) {
+            return true;
+        }
+        i = i + 1;
+    }
+    false
+}
+
+fn mark_near(keys: &Vec<Term>, near: &mut HashMap<Term, usize>) {
+    let i = 0;
+    while i < keys.length() {
+        near.insert(clone_term(keys.get(i)), 0);
+        i = i + 1;
+    }
+}
+
+pub fn relevant(hyps: &Vec<Prop>, goal: &Prop) -> Vec<Prop> {
+    let classes = Equalities::of(hyps);
+    let hyp_keys = Vec::<Vec<Term>>::new();
+    let chosen = Vec::<bool>::new();
+    let h = 0;
+    while h < hyps.length() {
+        let keys = prop_keys(&classes, hyps.get(h));
+        chosen.push(keys.length() == 0);
+        hyp_keys.push(keys);
+        h = h + 1;
+    }
+    let near = HashMap::<Term, usize>::new();
+    let goal_keys = prop_keys(&classes, goal);
+    mark_near(&goal_keys, &mut near);
+    let hop = 0;
+    while hop < HOPS {
+        let reached = Vec::<Term>::new();
+        let k = 0;
+        while k < hyp_keys.length() && k < chosen.length() {
+            if !*chosen.get(k) && touches(hyp_keys.get(k), &near) {
+                *chosen.get_mut(k) = true;
+                let keys = hyp_keys.get(k);
+                let j = 0;
+                while j < keys.length() {
+                    reached.push(clone_term(keys.get(j)));
+                    j = j + 1;
+                }
+            }
+            k = k + 1;
+        }
+        mark_near(&reached, &mut near);
+        hop = hop + 1;
+    }
+    let out = Vec::<Prop>::new();
+    let i = 0;
+    while i < hyps.length() && i < chosen.length() {
+        if *chosen.get(i) {
+            out.push(clone_prop(hyps.get(i)));
+        }
+        i = i + 1;
+    }
+    out
+}
+
+pub fn attempt(hyps: &Vec<Prop>, goal: &Prop, budget: usize) -> ProofResult {
+    let near = relevant(hyps, goal);
+    let first = prove_within(&near, goal, budget);
+    if first.outcome is Proved || near.length() == hyps.length() {
+        return first;
+    }
+    let second = prove_within(hyps, goal, budget);
+    ProofResult {outcome: second.outcome, checks: second.checks + first.checks}
+}
+
+pub fn query(hyps: &Vec<Prop>, goal: &Prop) -> bool {
+    let result = attempt(hyps, goal, QUERY_BUDGET);
+    result.outcome is Proved
+}
+
+pub fn unproved(program: &Program, symbols: &Symbols, at: usize, what: str, goal: &Prop) -> Diag
+    where utf8(what.data, what.len)
+{
+    let message = String::from("cannot prove ");
+    message.push_str(what);
+    message.push_str(": ");
+    render_prop(program, symbols, goal, &mut message);
+    Diag {message: message, at: at}
+}
+
+fn render_var(symbols: &Symbols, id: usize, out: &mut String) {
+    if id >= symbols.names.length() {
+        out.push_ascii(63);
+        out.push_usize(id);
+        return;
+    }
+    let name = symbols.names.get(id);
+    out.push_str(name.as_str());
+    if symbols.ambiguous(name) {
+        out.push_ascii(35);
+        out.push_usize(id);
+    }
+}
+
+fn render_tag(program: &Program, symbols: &Symbols, args: &Vec<Term>, out: &mut String) {
+    if args.length() > 0 && *args.get(0) is Int {
+        let index = (&(*args.get(0) as Int)).to_isize();
+        if index.is_some() && *index.get() >= 0 && (*index.get() as usize) < symbols.tags.length() {
+            type_text(program, symbols.tags.get(*index.get() as usize), out);
+            return;
+        }
+    }
+    out.push_str("<type>");
+}
+
+fn render_binary(program: &Program, symbols: &Symbols, args: &Vec<Term>, symbol: str, out: &mut String)
+    where utf8(symbol.data, symbol.len) && args.len == 2
+{
+    out.push_ascii(40);
+    render_term(program, symbols, args.get(0), out);
+    out.push_ascii(32);
+    out.push_str(symbol);
+    out.push_ascii(32);
+    render_term(program, symbols, args.get(1), out);
+    out.push_ascii(41);
+}
+
+pub fn render_term(program: &Program, symbols: &Symbols, term: &Term, out: &mut String) {
+    if *term is Int {
+        let text = (&(*term as Int)).to_string();
+        out.push_str(text.as_str());
+        return;
+    }
+    if *term is True {
+        out.push_str("true");
+        return;
+    }
+    if *term is False {
+        out.push_str("false");
+        return;
+    }
+    if *term is Var {
+        render_var(symbols, *(&(*term as Var)), out);
+        return;
+    }
+    let app = &(*term as App);
+    let args = &app.args;
+    if app.func is Named && (&(app.func as Named)).as_str().equals(&"type") {
+        render_tag(program, symbols, args, out);
+        return;
+    }
+    if args.length() == 2 {
+        if app.func is Add { return render_binary(program, symbols, args, "+", out); }
+        if app.func is Sub { return render_binary(program, symbols, args, "-", out); }
+        if app.func is Mul { return render_binary(program, symbols, args, "*", out); }
+        if app.func is Div { return render_binary(program, symbols, args, "/", out); }
+        if app.func is Rem { return render_binary(program, symbols, args, "%", out); }
+        if app.func is Select {
+            render_term(program, symbols, args.get(0), out);
+            out.push_ascii(91);
+            render_term(program, symbols, args.get(1), out);
+            out.push_ascii(93);
+            return;
+        }
+    }
+    if app.func is Neg && args.length() == 1 {
+        out.push_ascii(45);
+        render_term(program, symbols, args.get(0), out);
+        return;
+    }
+    if app.func is Store && args.length() == 3 {
+        render_term(program, symbols, args.get(0), out);
+        out.push_ascii(91);
+        render_term(program, symbols, args.get(1), out);
+        out.push_str(" := ");
+        render_term(program, symbols, args.get(2), out);
+        out.push_ascii(93);
+        return;
+    }
+    if app.func is Named {
+        out.push_str((&(app.func as Named)).as_str());
+    } else {
+        out.push_str("op");
+    }
+    if args.length() == 0 {
+        return;
+    }
+    out.push_ascii(40);
+    let i = 0;
+    while i < args.length() {
+        if i > 0 {
+            out.push_str(", ");
+        }
+        render_term(program, symbols, args.get(i), out);
+        i = i + 1;
+    }
+    out.push_ascii(41);
+}
+
+fn render_joined(program: &Program, symbols: &Symbols, props: &Vec<Prop>, separator: str, out: &mut String)
+    where utf8(separator.data, separator.len)
+{
+    out.push_ascii(40);
+    let i = 0;
+    while i < props.length() {
+        if i > 0 {
+            out.push_str(separator);
+        }
+        render_prop(program, symbols, props.get(i), out);
+        i = i + 1;
+    }
+    out.push_ascii(41);
+}
+
+fn render_pair(program: &Program, symbols: &Symbols, pair: &TermPair, symbol: str, out: &mut String)
+    where utf8(symbol.data, symbol.len)
+{
+    render_term(program, symbols, &pair.left, out);
+    out.push_ascii(32);
+    out.push_str(symbol);
+    out.push_ascii(32);
+    render_term(program, symbols, &pair.right, out);
+}
+
+pub fn render_prop(program: &Program, symbols: &Symbols, p: &Prop, out: &mut String) {
+    if *p is True {
+        out.push_str("true");
+        return;
+    }
+    if *p is False {
+        out.push_str("false");
+        return;
+    }
+    if *p is Eq { return render_pair(program, symbols, &(*p as Eq), "==", out); }
+    if *p is Le { return render_pair(program, symbols, &(*p as Le), "<=", out); }
+    if *p is Lt { return render_pair(program, symbols, &(*p as Lt), "<", out); }
+    if *p is Holds {
+        render_term(program, symbols, &(*p as Holds), out);
+        return;
+    }
+    if *p is Not {
+        let inner = (&(*p as Not)).get();
+        if *inner is Eq {
+            return render_pair(program, symbols, &(*inner as Eq), "!=", out);
+        }
+        out.push_str("!(");
+        render_prop(program, symbols, inner, out);
+        out.push_ascii(41);
+        return;
+    }
+    if *p is And {
+        render_joined(program, symbols, &(*p as And), " && ", out);
+        return;
+    }
+    if *p is Or {
+        render_joined(program, symbols, &(*p as Or), " || ", out);
+        return;
+    }
+    if *p is Implies || *p is Iff {
+        let pair = if *p is Implies { &(*p as Implies) } else { &(*p as Iff) };
+        out.push_ascii(40);
+        render_prop(program, symbols, pair.left.get(), out);
+        out.push_str(if *p is Implies { ") => (" } else { ") <=> (" });
+        render_prop(program, symbols, pair.right.get(), out);
+        out.push_ascii(41);
+        return;
+    }
+    if *p is Definition {
+        let definition = &(*p as Definition);
+        render_term(program, symbols, &definition.atom, out);
+        out.push_str(" := (");
+        render_prop(program, symbols, definition.body.get(), out);
+        out.push_ascii(41);
+        return;
+    }
+    let quantified = &(*p as Forall);
+    out.push_str("forall ");
+    render_var(symbols, quantified.binder, out);
+    out.push_str(". ");
+    render_prop(program, symbols, quantified.body.get(), out);
+}
