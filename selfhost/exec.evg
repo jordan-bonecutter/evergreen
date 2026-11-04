@@ -1,0 +1,1318 @@
+use std::boxed::Box;
+use std::option::Option;
+use std::str::utf8;
+use std::string::String;
+use std::vec::Vec;
+
+pub type Evaluated = struct {
+    value: Operand;
+    flow: Flow;
+};
+
+fn take_option_usizes(slot: &mut Option<Vec<usize>>) -> Option<Vec<usize>> {
+    let out = Option::<Vec<usize>>::none();
+    swap_types(*slot, out);
+    out
+}
+
+fn mentions_shape(ty: &Type) -> bool {
+    let candidates = members(ty);
+    let i = 0;
+    while i < candidates.length() {
+        if *candidates.get(i) is Shape {
+            return true;
+        }
+        i = i + 1;
+    }
+    false
+}
+
+fn proof_step_name(step: &Expr) -> Option<String> {
+    if !(step.kind is Path) {
+        return Option::none();
+    }
+    let path = &(step.kind as Path);
+    if path.segments.length() != 1 {
+        return Option::none();
+    }
+    Option::some(path.segments.get(0).name.name.clone())
+}
+
+fn child_position(children: &Vec<Child>, name: &String) -> Option<usize>
+    ensures (result.ok => result.data < children.len) || panic
+{
+    let i = 0;
+    while i < children.length() {
+        if children.get(i).name.equals(name) {
+            return Option::some(i);
+        }
+        i = i + 1;
+    }
+    Option::none()
+}
+
+fn child_names(children: &Vec<Child>) -> String {
+    let out = String::new();
+    let i = 0;
+    while i < children.length() {
+        if i > 0 {
+            out.push_str(", ");
+        }
+        out.push_str(children.get(i).name.as_str());
+        i = i + 1;
+    }
+    out
+}
+
+fn non_shape_member(ty: &Type) -> Type {
+    if !(*ty is Union) {
+        return clone_type(ty);
+    }
+    let candidates = members(ty);
+    let i = 0;
+    while i < candidates.length() {
+        if !(*candidates.get(i) is Shape) {
+            return clone_type(candidates.get(i));
+        }
+        i = i + 1;
+    }
+    Type::Unit
+}
+
+impl Ctx {
+    pub mut method& check_body(program: &Program, id: usize) {
+        if id >= program.fns.length() {
+            return;
+        }
+        let decl = program.fn_decl(id);
+        if !(decl.body is Block) && !(decl.body is Lemma) {
+            return;
+        }
+        let lemma = decl.body is Lemma;
+        let body = if decl.body is Lemma { &(decl.body as Lemma) } else { &(decl.body as Block) };
+        self.bind_signature(program, decl);
+        if !self.ok() {
+            return;
+        }
+        if lemma {
+            if decl.params.length() == 0 || !is_integral(program, &decl.params.get(0).ty) {
+                self.fail_text("a lemma's first parameter is its induction measure and must be an integer", decl.span.start);
+                return;
+            }
+            let first = self.lookup(&decl.params.get(0).name);
+            if first.is_some() && *first.get() is Plane {
+                self.measure = Option::some(self.state.value(*(&(*first.get() as Plane))));
+            }
+        }
+        let r = 0;
+        while r < decl.preconditions.length() {
+            let proposition = self.eval_prop(program, decl.preconditions.get(r));
+            if !self.ok() {
+                return;
+            }
+            self.state.assume(proposition);
+            r = r + 1;
+        }
+        self.entry = Option::some(self.state.clone());
+        let frame_roots = self.written_roots(decl);
+        replace_usizes(&mut self.frame_roots, frame_roots);
+        let frame = self.frame_of(program, decl);
+        if !self.ok() {
+            return;
+        }
+        self.frame = frame;
+        if decl.postconditions.length() > 0 {
+            let result = self.materialize(program, String::from("result"), &decl.ret, Option::<Parent>::none());
+            let post_roots = Vec::<usize>::new();
+            post_roots.push(result);
+            let roots = self.written_roots(decl);
+            let k = 0;
+            while k < roots.length() {
+                post_roots.push(*roots.get(k));
+                k = k + 1;
+            }
+            self.before = Option::some(self.state.clone());
+            self.result = Option::some(result);
+            let allowed = self.panic_allowance(program, &decl.postconditions, post_roots);
+            replace_prop(&mut self.allowed_panic, allowed);
+            self.before = Option::<State>::none();
+            self.result = Option::<usize>::none();
+            if !self.ok() {
+                return;
+            }
+        }
+        self.expected = Option::some(clone_type(&decl.ret));
+        let outcome = self.block_with_flow(program, body);
+        if !self.ok() {
+            return;
+        }
+        if outcome.flow is Next {
+            let at = if body.tail.is_some() { body.tail.get().get().span.start } else { body.span.start };
+            self.finish(program, outcome.value, at);
+        }
+    }
+
+    pub mut method& bind_signature(program: &Program, decl: &FnDeclaration) {
+        if self.self_type.is_some() && !(decl.receiver is None) {
+            let self_type = clone_type(self.self_type.get());
+            let node = self.materialize(program, String::from("self"), &self_type, Option::<Parent>::none());
+            self.set_writable(node, decl.receiver is Value || decl.receiver is Mutable);
+            self.self_plane = Option::some(node);
+        }
+        let i = 0;
+        while i < decl.params.length() {
+            let param = decl.params.get(i);
+            let node = self.materialize(program, param.name.clone(), &param.ty, Option::<Parent>::none());
+            if param.ty is Ref {
+                let target = self.state.target(node);
+                if target.is_some() {
+                    self.set_writable(target.unwrap(), (&(param.ty as Ref)).kind is Mutable);
+                }
+            }
+            self.bind(param.name.clone(), Variable::Plane(node));
+            i = i + 1;
+        }
+        let ids = self.state.ids();
+        let k = 0;
+        while k < ids.length() && self.ok() {
+            let id = *ids.get(k);
+            if self.state.has(id) && !self.state.node(id).parent.is_some() {
+                self.assume_well_formed(program, id);
+            }
+            k = k + 1;
+        }
+    }
+
+    pub method& written_roots(decl: &FnDeclaration) -> Vec<usize> {
+        let roots = Vec::<usize>::new();
+        if decl.receiver is Mutable && self.self_plane.is_some() {
+            roots.push(*self.self_plane.get());
+        }
+        let i = 0;
+        while i < decl.params.length() {
+            let param = decl.params.get(i);
+            if param.ty is Ref && (&(param.ty as Ref)).kind is Mutable {
+                let local = self.lookup(&param.name);
+                if local.is_some() && *local.get() is Plane {
+                    let target = self.state.target(*(&(*local.get() as Plane)));
+                    if target.is_some() {
+                        roots.push(target.unwrap());
+                    }
+                }
+            }
+            i = i + 1;
+        }
+        roots
+    }
+
+    mut method& restored(program: &Program, at: usize) {
+        if self.function >= program.fns.length() {
+            return;
+        }
+        let roots = self.written_roots(program.fn_decl(self.function));
+        let r = 0;
+        while r < roots.length() {
+            let planes = self.state.subtree(*roots.get(r));
+            let p = 0;
+            while p < planes.length() {
+                let node = *planes.get(p);
+                if self.state.node(node).content is Moved && !mentions_shape(&self.state.node(node).declared) {
+                    self.fail_named("`", &self.state.node(node).name, "` was moved out and not restored before returning", at);
+                    return;
+                }
+                p = p + 1;
+            }
+            r = r + 1;
+        }
+    }
+
+    mut method& finish(program: &Program, value: Operand, at: usize) {
+        let ret = clone_type(&self.ret);
+        let result = self.bind_value(program, String::from("result"), value, &ret, at);
+        if !self.ok() {
+            return;
+        }
+        self.restored(program, at);
+        if !self.ok() {
+            return;
+        }
+        self.result = Option::some(result);
+        self.before = clone_option_state(&self.entry);
+        if self.function >= program.fns.length() {
+            return;
+        }
+        let postconditions = &program.fn_decl(self.function).postconditions;
+        let i = 0;
+        while i < postconditions.length() && self.ok() {
+            let aliased = alias_clause(postconditions.get(i));
+            if aliased.is_some() {
+                let place = aliased.unwrap();
+                self.check_alias(program, result, place, place.span.start);
+            }
+            i = i + 1;
+        }
+        let k = 0;
+        while k < postconditions.length() && self.ok() {
+            let clause = postconditions.get(k);
+            let proposition = self.eval_prop(program, clause);
+            if self.ok() {
+                self.prove_text(program, &proposition, clause.span.start, "postcondition");
+            }
+            k = k + 1;
+        }
+        self.before = Option::<State>::none();
+        self.result = Option::<usize>::none();
+    }
+
+    pub mut method& block(program: &Program, block: &Block) -> Operand {
+        let outcome = self.block_with_flow(program, block);
+        if outcome.flow is Diverged {
+            return Operand::Never;
+        }
+        outcome.value
+    }
+
+    pub mut method& block_with_flow(program: &Program, block: &Block) -> Evaluated {
+        self.push_scope();
+        let expected = take_option_type(&mut self.expected);
+        let i = 0;
+        while i < block.stmts.length() {
+            let flow = self.stmt(program, block.stmts.get(i));
+            if !self.ok() {
+                return Evaluated {value: Operand::Never, flow: Flow::Diverged};
+            }
+            if flow is Diverged {
+                self.discard_scope();
+                return Evaluated {value: Operand::Never, flow: Flow::Diverged};
+            }
+            i = i + 1;
+        }
+        self.expected = expected;
+        let value = if block.tail.is_some() { self.eval(program, block.tail.get().get()) } else { Operand::Unit };
+        self.expected = Option::<Type>::none();
+        if !self.ok() {
+            return Evaluated {value: Operand::Never, flow: Flow::Diverged};
+        }
+        let value = self.detach(program, value, block.span.start);
+        if !self.ok() {
+            return Evaluated {value: Operand::Never, flow: Flow::Diverged};
+        }
+        self.pop_scope(program, block.span.start);
+        if !self.ok() {
+            return Evaluated {value: Operand::Never, flow: Flow::Diverged};
+        }
+        let keep = operand_planes(&value);
+        self.collect(&keep);
+        let flow = if value is Never { Flow::Diverged } else { Flow::Next };
+        Evaluated {value: value, flow: flow}
+    }
+
+    mut method& detach(program: &Program, value: Operand, at: usize) -> Operand {
+        if !(value is Place) {
+            return value;
+        }
+        let node = *(&(value as Place));
+        if !self.is_local_root(node) {
+            return value;
+        }
+        let ty = clone_type(&self.state.node(node).ty);
+        if self.is_copiable(program, &ty) {
+            return value;
+        }
+        let moved = self.copy_plane(node, String::from("tail"), Option::<Parent>::none());
+        self.mark_moved(program, node, at);
+        Operand::Place(moved)
+    }
+
+    pub mut method& set_writable(node: usize, writable: bool) {
+        let planes = self.state.subtree(node);
+        let i = 0;
+        while i < planes.length() {
+            self.state.plane_mut(*planes.get(i)).writable = writable;
+            i = i + 1;
+        }
+    }
+
+    method& is_local_root(node: usize) -> bool {
+        if self.scopes.length() == 0 {
+            return false;
+        }
+        let scope = self.scopes.get(self.scopes.length() - 1);
+        let i = 0;
+        while i < scope.length() {
+            let local = &scope.get(i).variable;
+            if *local is Plane && *(&(*local as Plane)) == node {
+                return true;
+            }
+            i = i + 1;
+        }
+        false
+    }
+
+    method& is_bound(node: usize) -> bool {
+        if self.self_plane.is_some() && *self.self_plane.get() == node {
+            return true;
+        }
+        let planes = Vec::<usize>::new();
+        self.scope_planes(&self.scopes, &mut planes);
+        contains_usize(&planes, node)
+    }
+
+    pub mut method& stmt(program: &Program, stmt: &Stmt) -> Flow {
+        let kind = &stmt.kind;
+        let at = stmt.span.start;
+        if *kind is Let {
+            return self.let_stmt(program, &(*kind as Let), at);
+        }
+        if *kind is Fact {
+            return self.fact_stmt(program, &(*kind as Fact), at);
+        }
+        if *kind is Prop {
+            let declared = &(*kind as Prop);
+            let proposition = self.eval_prop(program, &declared.proposition);
+            if !self.ok() {
+                return Flow::Diverged;
+            }
+            self.bind(declared.name.name.clone(), Variable::Prop(proposition));
+            return Flow::Next;
+        }
+        if *kind is While {
+            let repeated = &(*kind as While);
+            return self.while_loop(program, &repeated.condition, &repeated.body, at);
+        }
+        if *kind is Return {
+            let returned = &(*kind as Return);
+            let value = if returned.is_some() { self.eval_expecting(program, returned.get(), Option::some(clone_type(&self.ret))) } else { Operand::Unit };
+            if !self.ok() {
+                return Flow::Diverged;
+            }
+            self.finish(program, value, at);
+            return Flow::Diverged;
+        }
+        if *kind is Break || *kind is Continue {
+            return self.leave_loop(program, *kind is Break, at);
+        }
+        if *kind is Assign {
+            let assignment = &(*kind as Assign);
+            let target = self.eval(program, &assignment.target);
+            if !self.ok() {
+                return Flow::Diverged;
+            }
+            let expected = if target is Place { Option::some(clone_type(&self.state.node(*(&(target as Place))).declared)) } else { Option::<Type>::none() };
+            let value = self.eval_expecting(program, &assignment.value, expected);
+            if !self.ok() {
+                return Flow::Diverged;
+            }
+            self.assign(program, target, value, at);
+            return Flow::Next;
+        }
+        let expr = &(&(*kind as Expr)).expr;
+        let value = self.eval(program, expr);
+        if !self.ok() {
+            return Flow::Diverged;
+        }
+        if value is Never {
+            return Flow::Diverged;
+        }
+        if value is Place {
+            let node = *(&(value as Place));
+            if !self.state.node(node).parent.is_some() && !self.is_bound(node) {
+                let name = String::from("temporary");
+                self.release(program, node, &name, expr.span.start);
+            }
+        }
+        Flow::Next
+    }
+
+    mut method& leave_loop(program: &Program, breaking: bool, at: usize) -> Flow {
+        if self.loops.length() == 0 {
+            self.fail_text("`break` and `continue` only make sense inside a loop", at);
+            return Flow::Diverged;
+        }
+        let depth = self.loops.get(self.loops.length() - 1).scope_depth;
+        self.check_maintained_all(program, at);
+        if !self.ok() {
+            return Flow::Diverged;
+        }
+        let scopes = clone_scopes(&self.scopes);
+        let index = scopes.length();
+        fact bounded = index <= scopes.len;
+        while index > depth {
+            index = index - 1;
+            let scope = scopes.get(index);
+            let i = 0;
+            while i < scope.length() && self.ok() {
+                let entry = scope.get(i);
+                if entry.variable is Plane {
+                    self.release(program, *(&(entry.variable as Plane)), &entry.name, at);
+                }
+                i = i + 1;
+            }
+        }
+        if breaking && self.loops.length() > 0 {
+            let last = self.loops.length() - 1;
+            self.loops.get_mut(last).broke = true;
+        }
+        Flow::Diverged
+    }
+
+    mut method& let_stmt(program: &Program, binding: &LetStmt, at: usize) -> Flow {
+        if binding.is_ideal {
+            return self.ideal_let(program, binding, at);
+        }
+        let declared = Option::<Type>::none();
+        if binding.binding is Binding && binding.ty.is_some() {
+            declared = Option::some(self.lower_type(program, binding.ty.get()));
+            if !self.ok() {
+                return Flow::Diverged;
+            }
+        }
+        let value = self.eval_expecting(program, &binding.init, clone_option_type(&declared));
+        if !self.ok() {
+            return Flow::Diverged;
+        }
+        if binding.binding is Binding {
+            let name = &(&(binding.binding as Binding)).name;
+            let ty = self.bound_type(program, &declared, &value, at);
+            if !self.ok() {
+                return Flow::Diverged;
+            }
+            let node = self.bind_value(program, name.clone(), value, &ty, at);
+            if !self.ok() {
+                return Flow::Diverged;
+            }
+            if declared.is_some() {
+                replace_type(&mut self.state.plane_mut(node).declared, ty);
+            }
+            self.bind(name.clone(), Variable::Plane(node));
+            return Flow::Next;
+        }
+        self.destructure(program, &(binding.binding as Destructure), value, at)
+    }
+
+    mut method& ideal_let(program: &Program, binding: &LetStmt, at: usize) -> Flow {
+        if !(binding.binding is Binding) {
+            self.fail_text("ideal bindings take a single name", at);
+            return Flow::Diverged;
+        }
+        let name = &(&(binding.binding as Binding)).name;
+        let saved_ghost = self.ghost;
+        self.ghost = true;
+        let operand = self.eval(program, &binding.init);
+        self.ghost = saved_ghost;
+        if !self.ok() {
+            return Flow::Diverged;
+        }
+        if operand is Ref {
+            let {kind, node} = operand as Ref;
+            let view = node;
+            let ty = Type::Ref(Reference {kind: kind, inner: Box::new(clone_type(&self.state.node(view).ty))});
+            let address = self.fresh(joined("&", &self.state.node(view).name, ""));
+            let pointer = self.state.add_plane(&mut self.symbols, name.clone(), ty, Content::Pointer(PointerContent {address: address, target: view}), Option::<Parent>::none());
+            self.bind(name.clone(), Variable::Plane(pointer));
+            return Flow::Next;
+        }
+        let read = self.read(program, operand, binding.init.span.start);
+        if !self.ok() {
+            return Flow::Diverged;
+        }
+        let ty = if binding.ty.is_some() { self.lower_type(program, binding.ty.get()) } else { clone_type(&read.ty) };
+        if !self.ok() {
+            return Flow::Diverged;
+        }
+        self.bind(name.clone(), Variable::Ideal(IdealLocal {term: term_of_read(read), ty: ty}));
+        Flow::Next
+    }
+
+    mut method& bound_type(program: &Program, declared: &Option<Type>, value: &Operand, at: usize) -> Type {
+        if declared.is_some() {
+            return clone_type(declared.get());
+        }
+        if *value is Place {
+            return clone_type(&self.state.node(*(&(*value as Place))).ty);
+        }
+        if *value is Value {
+            let ty = &(&(*value as Value)).ty;
+            if *ty is Integer {
+                return self.machine_named(program, "usize");
+            }
+            return clone_type(ty);
+        }
+        if *value is Ref {
+            let reference = &(*value as Ref);
+            return Type::Ref(Reference {kind: clone_ref_kind(&reference.kind), inner: Box::new(clone_type(&self.state.node(reference.node).ty))});
+        }
+        if *value is Unit {
+            return Type::Unit;
+        }
+        if *value is Never {
+            return Type::Never;
+        }
+        self.fail_text("this expression cannot be bound to a variable", at);
+        Type::Unit
+    }
+
+    mut method& destructure(program: &Program, names: &Vec<Ident>, value: Operand, at: usize) -> Flow {
+        if !(value is Place) {
+            self.fail_text("only places can be destructured", at);
+            return Flow::Diverged;
+        }
+        let source = self.auto_deref(program, value as Place, at);
+        if !self.ok() {
+            return Flow::Diverged;
+        }
+        if names.length() > 0 {
+            let ty = clone_type(&self.state.node(source).ty);
+            self.reveal(program, &ty, &names.get(0).name, names.get(0).span.start);
+            if !self.ok() {
+                return Flow::Diverged;
+            }
+        }
+        self.expand(program, source);
+        if !self.ok() {
+            return Flow::Diverged;
+        }
+        let content = clone_content(&self.state.node(source).content);
+        if !(content is Struct) {
+            self.fail_named("`", &self.state.node(source).name, "` is not a struct", at);
+            return Flow::Diverged;
+        }
+        let fields = content as Struct;
+        if names.length() != fields.length() {
+            let listed = child_names(&fields);
+            self.fail_named("destructuring must name every field: ", &listed, "", at);
+            return Flow::Diverged;
+        }
+        let i = 0;
+        while i < names.length() {
+            let name = names.get(i);
+            let position = child_position(&fields, &name.name);
+            if !position.is_some() {
+                self.fail_named("no field `", &name.name, "`", name.span.start);
+                return Flow::Diverged;
+            }
+            let child = fields.get(position.unwrap()).node;
+            self.resolve_subtree(Option::some(source), child);
+            replace_parent(&mut self.state.plane_mut(child).parent, Option::<Parent>::none());
+            self.state.plane_mut(child).writable = true;
+            self.state.rename(child, &name.name);
+            self.bind(name.name.clone(), Variable::Plane(child));
+            i = i + 1;
+        }
+        self.mark_moved(program, source, at);
+        Flow::Next
+    }
+
+    pub mut method& bind_value(program: &Program, name: String, value: Operand, expected: &Type, at: usize) -> usize {
+        let ty = expected;
+        if value is Place {
+            return self.bind_place(program, name, value as Place, ty, at);
+        }
+        if value is Value {
+            let {term, ty} = value as Value;
+            return self.bind_scalar(program, name, term, ty, expected, at);
+        }
+        if value is Ref {
+            let {kind, node} = value as Ref;
+            return self.bind_reference(program, name, kind, node, expected, at);
+        }
+        if value is Unit {
+            if !(*ty is Unit) {
+                let message = String::from("expected ");
+                message.push_str(quoted(program, ty).as_str());
+                message.push_str(", found `()`");
+                self.fail(message, at);
+                return 0;
+            }
+            return self.state.add_plane(&mut self.symbols, name, Type::Unit, Content::Scalar(int_term(0)), Option::<Parent>::none());
+        }
+        if value is Never {
+            return self.state.add_plane(&mut self.symbols, name, Type::Never, Content::Moved, Option::<Parent>::none());
+        }
+        self.fail_text("this is not a runtime value", at);
+        0
+    }
+
+    mut method& bind_place(program: &Program, name: String, source: usize, ty: &Type, at: usize) -> usize {
+        let source_type = clone_type(&self.state.node(source).ty);
+        if !same(&source_type, ty) && !member_of(program, &source_type, ty) {
+            self.narrow(program, source, ty, at);
+            if !self.ok() {
+                return 0;
+            }
+        }
+        if !self.state.node(source).parent.is_some() && !self.is_bound(source) {
+            self.state.rename(source, &name);
+            self.state.plane_mut(source).writable = true;
+            return source;
+        }
+        let owner = self.owner_of(source);
+        let copiable = self.is_copiable(program, &source_type);
+        if copiable {
+            self.expand(program, source);
+            if !self.ok() {
+                return 0;
+            }
+        }
+        let copy = self.copy_plane(source, name, Option::<Parent>::none());
+        self.resolve_subtree(owner, copy);
+        self.state.plane_mut(copy).writable = true;
+        if copiable {
+            self.note_copy(source);
+        } else {
+            self.consume(program, source, at);
+        }
+        copy
+    }
+
+    mut method& bind_scalar(program: &Program, name: String, term: Term, value_type: Type, ty: &Type, at: usize) -> usize {
+        self.check_assignable(program, &value_type, ty, at);
+        if !self.ok() {
+            return 0;
+        }
+        let stored = if value_type is Integer { clone_type(ty) } else { value_type };
+        let form = representative(program, ty);
+        let node = if is_pointer_like(&form) {
+            let pointer = self.materialize(program, name, ty, Option::<Parent>::none());
+            let content = &mut self.state.plane_mut(pointer).content;
+            if *content is Pointer {
+                replace_term(&mut (&mut (*content as Pointer)).address, term);
+            }
+            pointer
+        } else {
+            self.state.add_plane(&mut self.symbols, name, clone_type(ty), Content::Scalar(term), Option::<Parent>::none())
+        };
+        self.state.set_type(&mut self.symbols, node, stored);
+        node
+    }
+
+    mut method& bind_reference(program: &Program, name: String, kind: RefKind, target: usize, ty: &Type, at: usize) -> usize {
+        if !(*ty is Ref) {
+            let message = String::from("expected ");
+            message.push_str(quoted(program, ty).as_str());
+            message.push_str(", found a reference");
+            self.fail(message, at);
+            return 0;
+        }
+        let expected = &(*ty as Ref);
+        if self.dead(target) {
+            let message = joined("`", &name, "` refers to `");
+            message.push_str(self.state.node(target).name.as_str());
+            message.push_str("`, whose storage has been moved, dropped, reallocated or freed");
+            self.fail(message, at);
+            return 0;
+        }
+        if !same_ref_kind(&expected.kind, &kind) && !(kind is Mutable) {
+            self.fail_text("reference mutability mismatch", at);
+            return 0;
+        }
+        self.narrow(program, target, expected.inner.get(), at);
+        if !self.ok() {
+            return 0;
+        }
+        let address = self.fresh(joined("&", &self.state.node(target).name, ""));
+        self.state.add_plane(&mut self.symbols, name, clone_type(ty), Content::Pointer(PointerContent {address: address, target: target}), Option::<Parent>::none())
+    }
+
+    pub method& assignable_resolved(program: &Program, value: &Type, target: &Type) -> bool {
+        if self.types_match(program, value, target) {
+            return true;
+        }
+        let candidates = members(target);
+        let i = 0;
+        while i < candidates.length() {
+            if self.types_match(program, value, candidates.get(i)) {
+                return true;
+            }
+            i = i + 1;
+        }
+        false
+    }
+
+    pub mut method& check_assignable(program: &Program, value: &Type, target: &Type, at: usize) {
+        let accepted = same(value, target)
+            || member_of(program, value, target)
+            || (*value is Integer && is_integral(program, target))
+            || (*value is Null && member_of(program, &Type::Null, target));
+        if accepted {
+            return;
+        }
+        let message = String::from("expected ");
+        message.push_str(quoted(program, target).as_str());
+        message.push_str(", found ");
+        message.push_str(quoted(program, value).as_str());
+        self.fail(message, at);
+    }
+
+    pub method& is_copiable(program: &Program, ty: &Type) -> bool {
+        if copiable(program, ty) {
+            return true;
+        }
+        if !(*ty is Param) {
+            return false;
+        }
+        let fungible = tag_named(program, "Fungible");
+        fungible.is_some() && self.type_has_tag(program, ty, fungible.unwrap())
+    }
+
+    pub mut method& consume(program: &Program, node: usize, at: usize) {
+        if !self.is_owned(node) {
+            self.fail_named("`", &self.state.node(node).name, "` is behind a reference and cannot be moved out", at);
+            return;
+        }
+        let parent = clone_parent(&self.state.node(node).parent);
+        if parent.is_some() {
+            let parent = parent.unwrap();
+            if parent.link is Element {
+            let array = parent.node;
+            let index = clone_term(&(parent.link as Element));
+            let ty = non_shape_member(&self.state.node(node).ty);
+            let content = &self.state.node(array).content;
+            if *content is Array {
+                let values = clone_term(&(&(*content as Array)).values);
+                let types = clone_term(&(&(*content as Array)).types);
+                let form = self.tag_of(&shape_of(&ty));
+                self.state.plane_mut(array).content = Content::Array(ArrayContent {values: values, types: store_term(types, index, form)});
+            }
+            }
+        }
+        self.mark_moved(program, node, at);
+    }
+
+    pub mut method& note_copy(node: usize) {
+        if self.state.node(node).ty is Shared {
+            let target = self.state.target(node);
+            if target.is_some() {
+                self.adjust_share_count(target.unwrap(), 1);
+            }
+        }
+    }
+
+    pub mut method& adjust_share_count(allocation: usize, delta: isize) {
+        let current = self.share_count(allocation);
+        let next = self.fresh_text("share_count");
+        self.state.assume(eq_prop(clone_term(&next), add_term(current, int_term(delta))));
+        self.state.set_share_count(allocation, next);
+    }
+
+    mut method& assigned_content(program: &Program, value: &Operand, at: usize) -> Option<Content> {
+        if *value is Place {
+            return Option::some(clone_content(&self.state.node(*(&(*value as Place))).content));
+        }
+        if *value is Value {
+            return Option::some(Content::Scalar(clone_term(&(&(*value as Value)).term)));
+        }
+        if *value is Ref {
+            return Option::some(Content::Pointer(PointerContent {address: self.fresh_text("&"), target: (&(*value as Ref)).node}));
+        }
+        if *value is Unit {
+            return Option::some(Content::Scalar(int_term(0)));
+        }
+        self.fail_text("this is not a runtime value", at);
+        Option::none()
+    }
+
+    method& assigned_type(value: &Operand) -> Type {
+        if *value is Place {
+            return clone_type(&self.state.node(*(&(*value as Place))).ty);
+        }
+        if *value is Value {
+            return clone_type(&(&(*value as Value)).ty);
+        }
+        if *value is Ref {
+            let reference = &(*value as Ref);
+            return Type::Ref(Reference {kind: clone_ref_kind(&reference.kind), inner: Box::new(clone_type(&self.state.node(reference.node).ty))});
+        }
+        Type::Unit
+    }
+
+    mut method& reparent_copy(target: usize, source: usize) -> Content {
+        let copy = self.copy_plane(source, self.state.node(target).name.clone(), Option::<Parent>::none());
+        let content = &self.state.node(copy).content;
+        if !(*content is Struct) {
+            return clone_content(content);
+        }
+        let children = clone_children(&(*content as Struct));
+        let i = 0;
+        while i < children.length() {
+            let child = children.get(i).node;
+            let link = clone_parent(&self.state.node(child).parent);
+            let kept = if link.is_some() { clone_link(&link.get().link) } else { Link::Deref };
+            replace_parent(&mut self.state.plane_mut(child).parent, Option::some(Parent {node: target, link: kept}));
+            i = i + 1;
+        }
+        Content::Struct(children)
+    }
+
+    pub mut method& assign(program: &Program, destination: Operand, value: Operand, at: usize) {
+        if !(destination is Place) {
+            self.fail_text("assignment needs a place on the left", at);
+            return;
+        }
+        let target = destination as Place;
+        if !self.state.node(target).writable {
+            self.fail_named("`", &self.state.node(target).name, "` is not writable here", at);
+            return;
+        }
+        self.frame_check(program, target, at);
+        if !self.ok() {
+            return;
+        }
+        let declared = clone_type(&self.state.node(target).declared);
+        let declared_resolved = self.resolve_places(&declared, self.owner_of(target));
+        let aligned = self.align_reference(program, &value, &declared_resolved, at);
+        if !self.ok() {
+            return;
+        }
+        if value is Place {
+            self.expand(program, *(&(value as Place)));
+            if !self.ok() {
+                return;
+            }
+        }
+        self.expand(program, target);
+        if !self.ok() {
+            return;
+        }
+        let value_type = self.assigned_type(&value);
+        let content = self.assigned_content(program, &value, at);
+        if !content.is_some() {
+            return;
+        }
+        let content = content.unwrap();
+        let value_resolved = if value is Place { self.resolve_places(&value_type, self.owner_of(*(&(value as Place)))) } else { clone_type(&value_type) };
+        if !self.assignable_resolved(program, &value_resolved, &declared_resolved) {
+            self.check_assignable(program, &value_type, &declared, at);
+            if !self.ok() {
+                return;
+            }
+        }
+        let stored_type = if value_type is Integer { clone_type(&declared) } else { value_type };
+        let content = if content is Struct && value is Place { self.reparent_copy(target, *(&(value as Place))) } else { content };
+        if value is Place {
+            let source = *(&(value as Place));
+            if self.is_copiable(program, &stored_type) {
+                self.note_copy(source);
+            } else {
+                self.consume(program, source, at);
+                if !self.ok() {
+                    return;
+                }
+            }
+        }
+        let content = self.replace_content_of(target, content);
+        self.state.plane_mut(target).dead = false;
+        let parent = clone_parent(&self.state.node(target).parent);
+        if parent.is_some() {
+            let parent = parent.unwrap();
+            if parent.link is Element {
+            let array = parent.node;
+            let index = clone_term(&(parent.link as Element));
+            let outer = &self.state.node(array).content;
+            if *outer is Array {
+                let values = clone_term(&(&(*outer as Array)).values);
+                let types = clone_term(&(&(*outer as Array)).types);
+                self.state.plane_mut(target).content = content;
+                self.state.plane_mut(target).lazy = Option::<Lazy>::none();
+                let term = self.state.value(target);
+                let tag_term = self.tag_of(&stored_type);
+                let current = &self.state.node(target).type_term;
+                let types = if current.is_some() && same_term(current.get(), &tag_term) { types } else { store_term(types, clone_term(&index), clone_term(&tag_term)) };
+                let elements = self.state.elements_of(array);
+                let e = 0;
+                while e < elements.length() {
+                    if *elements.get(e) != target {
+                        self.state.plane_mut(*elements.get(e)).dead = true;
+                    }
+                    e = e + 1;
+                }
+                self.state.plane_mut(array).content = Content::Array(ArrayContent {values: store_term(values, index, term), types: types});
+                replace_type(&mut self.state.plane_mut(target).ty, stored_type);
+                self.state.plane_mut(target).type_term = Option::<Term>::none();
+                self.after_write(program, array, at);
+                return;
+            }
+            }
+        }
+        self.state.plane_mut(target).content = content;
+        self.state.plane_mut(target).lazy = Option::<Lazy>::none();
+        self.state.set_type(&mut self.symbols, target, stored_type);
+        self.refresh_element(target);
+        self.after_write(program, target, at);
+    }
+
+    mut method& replace_content_of(target: usize, content: Content) -> Content {
+        let existing = &self.state.node(target).content;
+        if *existing is Pointer && content is Scalar {
+            let pointee = (&(*existing as Pointer)).target;
+            return Content::Pointer(PointerContent {address: content as Scalar, target: pointee});
+        }
+        if *existing is Struct {
+            let previous = clone_children(&(*existing as Struct));
+            let i = 0;
+            while i < previous.length() {
+                let child = previous.get(i).node;
+                if self.state.attached(target, child) {
+                    self.kill(child, false);
+                }
+                i = i + 1;
+            }
+        }
+        content
+    }
+
+    mut method& fact_stmt(program: &Program, declared: &FactStmt, at: usize) -> Flow {
+        self.reads = Option::some(Vec::<usize>::new());
+        let saved_ghost = self.ghost;
+        self.ghost = true;
+        let proposition = self.eval_prop(program, &declared.proposition);
+        self.ghost = saved_ghost;
+        let reads = take_option_usizes(&mut self.reads);
+        let reads = if reads.is_some() { reads.unwrap() } else { Vec::<usize>::new() };
+        if !self.ok() {
+            return Flow::Diverged;
+        }
+        if declared.proof.is_some() {
+            self.run_proof(program, declared.proof.get(), &proposition, at);
+        } else {
+            self.prove_text(program, &proposition, declared.proposition.span.start, "fact");
+        }
+        if !self.ok() {
+            return Flow::Diverged;
+        }
+        self.state.assume(clone_prop(&proposition));
+        let name = if declared.name.is_some() { Option::some(declared.name.get().name.clone()) } else { Option::<String>::none() };
+        self.maintained.push(Maintained {name: name, proposition: clone_expr(&declared.proposition), reads: reads, depth: self.scopes.length(), scopes: clone_scopes(&self.scopes)});
+        Flow::Next
+    }
+
+    pub mut method& run_proof(program: &Program, proof: &Proof, goal: &Prop, at: usize) {
+        let base = self.state.hyps.length();
+        let i = 0;
+        while i < proof.steps.length() {
+            let step = proof.steps.get(i);
+            let name = proof_step_name(step);
+            if name.is_some() {
+                let name = name.unwrap();
+                if name.as_str().equals(&"trustme") {
+                    self.state.truncate_hyps(base);
+                    return;
+                }
+                if name.as_str().equals(&"omega") || name.as_str().equals(&"rfl") {
+                    self.prove_text(program, goal, at, "fact");
+                    self.state.truncate_hyps(base);
+                    return;
+                }
+            }
+            let lemma = self.eval_prop(program, step);
+            if !self.ok() {
+                return;
+            }
+            if !self.prove_text(program, &lemma, step.span.start, "proof step") {
+                return;
+            }
+            self.state.assume(lemma);
+            i = i + 1;
+        }
+        self.prove_text(program, goal, at, "fact");
+        self.state.truncate_hyps(base);
+    }
+
+    pub mut method& if_expr(program: &Program, branch: &IfExpr, at: usize) -> Operand {
+        let expected = take_option_type(&mut self.expected);
+        let condition = self.eval_condition(program, branch.condition.get());
+        if !self.ok() {
+            return Operand::Unit;
+        }
+        self.expected = clone_option_type(&expected);
+        let base_hyps = self.state.hyps.length();
+        self.snapshots.push(self.state.clone());
+        self.floors.push(base_hyps);
+        let saved_maintained = clone_all_maintained(&self.maintained);
+        self.state.assume(clone_prop(&condition));
+        let then = self.block_with_flow(program, &branch.then);
+        let before = self.snapshots.pop();
+        if !before.is_some() {
+            self.fail_text("missing branch snapshot", at);
+            return Operand::Unit;
+        }
+        let before = before.unwrap();
+        if !self.ok() {
+            return Operand::Unit;
+        }
+        let pre = before.clone();
+        let then_read = if then.flow is Next { Option::some(self.read(program, clone_operand(&then.value), at)) } else { Option::<Read>::none() };
+        if !self.ok() {
+            return Operand::Unit;
+        }
+        let then_state = before;
+        swap_types(self.state, then_state);
+        replace_maintained(&mut self.maintained, clone_all_maintained(&saved_maintained));
+        self.state.assume(not_prop(clone_prop(&condition)));
+        self.expected = expected;
+        let otherwise = if branch.otherwise.is_some() {
+            let value = self.eval(program, branch.otherwise.get().get());
+            let flow = if value is Never { Flow::Diverged } else { Flow::Next };
+            Evaluated {value: value, flow: flow}
+        } else {
+            Evaluated {value: Operand::Unit, flow: Flow::Next}
+        };
+        if !self.ok() {
+            return Operand::Unit;
+        }
+        let else_read = if otherwise.flow is Next { Option::some(self.read(program, clone_operand(&otherwise.value), at)) } else { Option::<Read>::none() };
+        if !self.ok() {
+            return Operand::Unit;
+        }
+        let else_state = then_state;
+        swap_types(self.state, else_state);
+        replace_maintained(&mut self.maintained, saved_maintained);
+        let floor = self.floors.pop();
+        if then.flow is Diverged {
+            replace_state(&mut self.state, else_state);
+            if otherwise.flow is Diverged {
+                return Operand::Never;
+            }
+            return otherwise.value;
+        }
+        if otherwise.flow is Diverged {
+            return then.value;
+        }
+        self.align_lazy(program, &else_state);
+        if !self.ok() {
+            return Operand::Unit;
+        }
+        let then_state = else_state;
+        swap_types(self.state, then_state);
+        self.align_lazy(program, &then_state);
+        if !self.ok() {
+            return Operand::Unit;
+        }
+        let else_state = then_state;
+        swap_types(self.state, else_state);
+        let then_state = self.state.clone();
+        self.prune(&mut then_state, base_hyps, &operand_planes(&then.value));
+        self.prune(&mut else_state, base_hyps, &operand_planes(&otherwise.value));
+        self.merge(program, clone_prop(&condition), then_state, else_state, base_hyps, &pre);
+        if !self.ok() {
+            return Operand::Unit;
+        }
+        if !then_read.is_some() || !else_read.is_some() {
+            self.fail_text("missing branch value", at);
+            return Operand::Unit;
+        }
+        self.merge_values(program, condition, then.value, otherwise.value, then_read.unwrap(), else_read.unwrap(), at)
+    }
+
+    method& aggregate_plane(node: usize) -> bool {
+        self.state.node(node).lazy.is_some() || !(self.state.node(node).content is Scalar)
+    }
+
+    mut method& branch_type_mismatch(program: &Program, a: &Type, b: &Type, at: usize) {
+        let message = String::from("branches have different types ");
+        message.push_str(quoted(program, a).as_str());
+        message.push_str(" and ");
+        message.push_str(quoted(program, b).as_str());
+        self.fail(message, at);
+    }
+
+    mut method& merge_values(program: &Program, condition: Prop, then_value: Operand, else_value: Operand, then_read: Read, else_read: Read, at: usize) -> Operand {
+        if then_value is Unit && else_value is Unit {
+            return Operand::Unit;
+        }
+        if then_value is Place && else_value is Place {
+            let a = *(&(then_value as Place));
+            let b = *(&(else_value as Place));
+            if a == b {
+                return then_value;
+            }
+            if self.aggregate_plane(a) && self.aggregate_plane(b) {
+                if !same(&then_read.ty, &else_read.ty) {
+                    self.branch_type_mismatch(program, &then_read.ty, &else_read.ty, at);
+                    return Operand::Unit;
+                }
+                let merged = self.merge_planes(program, &condition, a, b, String::from("branch"), Option::<Parent>::none());
+                if !self.ok() {
+                    return Operand::Unit;
+                }
+                if !same_type(&self.state.node(merged).ty, &then_read.ty) {
+                    replace_type(&mut self.state.plane_mut(merged).declared, clone_type(&then_read.ty));
+                    self.state.set_type(&mut self.symbols, merged, clone_type(&then_read.ty));
+                }
+                return Operand::Place(merged);
+            }
+        }
+        let ty = if then_read.ty is Integer { clone_type(&else_read.ty) } else { clone_type(&then_read.ty) };
+        if !same(&then_read.ty, &else_read.ty) && !(then_read.ty is Integer) && !(else_read.ty is Integer) {
+            self.branch_type_mismatch(program, &then_read.ty, &else_read.ty, at);
+            return Operand::Unit;
+        }
+        let value = self.fresh_text("branch");
+        self.state.assume(implies_prop(clone_prop(&condition), eq_prop(clone_term(&value), then_read.term)));
+        self.state.assume(implies_prop(not_prop(condition), eq_prop(clone_term(&value), else_read.term)));
+        Operand::Value(ValueOperand {term: value, ty: ty})
+    }
+
+    mut method& while_loop(program: &Program, condition: &Expr, body: &Block, at: usize) -> Flow {
+        let writes = self.body_writes(program, body);
+        if !self.ok() {
+            return Flow::Diverged;
+        }
+        self.apply_writes(program, &writes);
+        if !self.ok() {
+            return Flow::Diverged;
+        }
+        self.reassume_maintained(program);
+        if !self.ok() {
+            return Flow::Diverged;
+        }
+        self.snapshots.push(self.state.clone());
+        let saved_maintained = clone_all_maintained(&self.maintained);
+        let entered = self.eval_condition(program, condition);
+        if !self.ok() {
+            return Flow::Diverged;
+        }
+        self.state.assume(entered);
+        self.loops.push(LoopContext {scope_depth: self.scopes.length(), broke: false});
+        let outcome = self.block_with_flow(program, body);
+        let before = self.snapshots.pop();
+        let context = self.loops.pop();
+        if !self.ok() {
+            return Flow::Diverged;
+        }
+        if !before.is_some() || !context.is_some() {
+            self.fail_text("missing loop snapshot", at);
+            return Flow::Diverged;
+        }
+        let broke = context.unwrap().broke;
+        if outcome.flow is Next {
+            self.check_maintained_all(program, at);
+            if !self.ok() {
+                return Flow::Diverged;
+            }
+        }
+        replace_state(&mut self.state, before.unwrap());
+        replace_maintained(&mut self.maintained, saved_maintained);
+        if !broke {
+            let left = self.eval_condition(program, condition);
+            if !self.ok() {
+                return Flow::Diverged;
+            }
+            self.state.assume(not_prop(left));
+        }
+        Flow::Next
+    }
+
+    mut method& reassume_maintained(program: &Program) {
+        let applicable = Vec::<Maintained>::new();
+        let i = 0;
+        while i < self.maintained.length() {
+            if self.fact_applies(self.maintained.get(i)) {
+                applicable.push(clone_maintained(self.maintained.get(i)));
+            }
+            i = i + 1;
+        }
+        let k = 0;
+        while k < applicable.length() && self.ok() {
+            let proposition = self.eval_maintained(program, applicable.get(k));
+            if self.ok() {
+                self.state.assume(proposition);
+            }
+            k = k + 1;
+        }
+    }
+
+    mut method& check_maintained_all(program: &Program, at: usize) {
+        let facts = clone_all_maintained(&self.maintained);
+        let i = 0;
+        while i < facts.length() && self.ok() {
+            let entry = facts.get(i);
+            let local = FactKey::Local(if entry.name.is_some() { entry.name.get().clone() } else { String::new() });
+            if !contains_fact_key(&self.lifted, &local) && self.fact_applies(entry) {
+                let proposition = self.eval_maintained(program, entry);
+                if self.ok() {
+                    let what = String::from("loop keeps fact `");
+                    if entry.name.is_some() {
+                        what.push_str(entry.name.get().as_str());
+                    } else {
+                        what.push_str("<anonymous>");
+                    }
+                    what.push_str("`");
+                    self.prove(program, &proposition, at, what);
+                }
+            }
+            i = i + 1;
+        }
+    }
+
+    pub mut method& update_expr(program: &Program, updated: &UpdateExpr, at: usize) -> Operand {
+        let keys = Vec::<FactKey>::new();
+        let f = 0;
+        while f < updated.facts.length() {
+            keys.push(self.fact_key(program, updated.facts.get(f)));
+            if !self.ok() {
+                return Operand::Unit;
+            }
+            f = f + 1;
+        }
+        self.snapshots.push(self.state.clone());
+        let saved_lifted = Vec::<FactKey>::new();
+        let k = 0;
+        while k < self.lifted.length() {
+            saved_lifted.push(clone_fact_key(self.lifted.get(k)));
+            k = k + 1;
+        }
+        let i = 0;
+        while i < keys.length() {
+            self.lifted.push(clone_fact_key(keys.get(i)));
+            i = i + 1;
+        }
+        let outcome = self.block_with_flow(program, &updated.body);
+        let snapshot = self.snapshots.pop();
+        replace_fact_keys(&mut self.lifted, saved_lifted);
+        if !self.ok() {
+            return Operand::Unit;
+        }
+        if !snapshot.is_some() {
+            self.fail_text("missing update snapshot", at);
+            return Operand::Unit;
+        }
+        if outcome.flow is Diverged {
+            return Operand::Never;
+        }
+        let saved_before = take_option_state(&mut self.before);
+        self.before = snapshot;
+        let c = 0;
+        while c < updated.results.length() && self.ok() {
+            let clause = updated.results.get(c);
+            let proposition = self.eval_prop(program, clause);
+            if self.ok() && self.prove_text(program, &proposition, clause.span.start, "update result") {
+                self.state.assume(proposition);
+            }
+            c = c + 1;
+        }
+        self.before = saved_before;
+        if !self.ok() {
+            return Operand::Unit;
+        }
+        let r = 0;
+        while r < keys.length() && self.ok() {
+            let key = keys.get(r);
+            let carrier = if *key is Type { Option::some((&(*key as Type)).node) } else if *key is Attached { Option::some((&(*key as Attached)).node) } else { Option::<usize>::none() };
+            let moved = carrier.is_some() && self.state.has(*carrier.get()) && self.state.node(*carrier.get()).content is Moved;
+            if !moved {
+                let proposition = self.fact_prop(program, key, at);
+                if self.ok() {
+                    let what = String::from("update re-establishes `");
+                    what.push_str(self.fact_name(program, key).as_str());
+                    what.push_str("`");
+                    if self.prove(program, &proposition, at, what) {
+                        self.state.assume(proposition);
+                    }
+                }
+            }
+            r = r + 1;
+        }
+        outcome.value
+    }
+}
