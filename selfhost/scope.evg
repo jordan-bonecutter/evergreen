@@ -162,7 +162,6 @@ pub fn clone_builtin(builtin: &Builtin) -> Builtin {
     else if *builtin is Shape { Builtin::Shape }
     else if *builtin is Unique { Builtin::Unique }
     else if *builtin is Shared { Builtin::Shared }
-    else if *builtin is ArrayHead { Builtin::ArrayHead }
     else if *builtin is MakeType { Builtin::MakeType }
     else if *builtin is Drop { Builtin::Drop }
     else if *builtin is Panic { Builtin::Panic }
@@ -437,6 +436,14 @@ impl Scope {
             let reference = &(*kind as Ref);
             return Type::Ref(Reference {kind: clone_ref_kind(&reference.kind), inner: Box::new(self.lower_type(program, reference.inner.get()))});
         }
+        if *kind is Array {
+            let run = &(*kind as Array);
+            let element = self.lower_type(program, run.element.get());
+            let length = self.lower_place(run.length.get());
+            let head = Type::ArrayHead(ArrayType {element: Box::new(element), length: length});
+            let ref_kind = if run.mutable { RefKind::Mutable } else { RefKind::Perfect };
+            return Type::Ref(Reference {kind: ref_kind, inner: Box::new(head)});
+        }
         if *kind is Ideal {
             return self.lower_type(program, (&(*kind as Ideal)).get());
         }
@@ -575,14 +582,14 @@ impl Scope {
         }
         if builtin is Unique || builtin is Shared {
             let inner = self.builtin_type_arg(program, segment, 0, "type");
+            let named_only = segment.generics.length();
+            if self.find_arg(segment, named_only, "n").is_some() {
+                let length = self.builtin_place_arg(program, segment, named_only, "n");
+                inner = Type::ArrayHead(ArrayType {element: Box::new(inner), length: length});
+            }
             let place = self.builtin_place_arg(program, segment, 1, "allocator");
             let pointer = PointerType {inner: Box::new(inner), place: place};
             return if builtin is Unique { Type::Unique(pointer) } else { Type::Shared(pointer) };
-        }
-        if builtin is ArrayHead {
-            let element = self.builtin_type_arg(program, segment, 0, "element");
-            let length = self.builtin_place_arg(program, segment, 1, "n");
-            return Type::ArrayHead(ArrayType {element: Box::new(element), length: length});
         }
         if builtin is MakeType {
             self.fail_text("`make_type` is only allowed as the body of a type declaration", at);

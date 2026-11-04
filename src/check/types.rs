@@ -116,8 +116,10 @@ impl Types<'_> {
     pub fn struct_fields(&self, ty: &Type) -> Option<Vec<(String, Type, Vec<Fact>)>> {
         let Type::Named(id, args) = ty else { return None };
         let decl = self.program.type_decl(*id);
-        let TypeBody::Struct(body) = &decl.body else { return None };
         let bindings = self.bindings(decl, args);
+        let TypeBody::Struct(body) = &decl.body else {
+            return self.underlying(ty).and_then(|inner| self.struct_fields(&inner));
+        };
         Some(body.fields.iter().map(|f| (f.name.clone(), f.ty.substitute_params(&bindings), f.facts.clone())).collect())
     }
 
@@ -170,10 +172,19 @@ impl Types<'_> {
         a == b || matches!((a, b), (Type::Never, _) | (_, Type::Never))
     }
 
+    pub fn equivalent(&self, a: &Type, b: &Type) -> bool {
+        self.same(a, b) || self.plain_alias(a).is_some_and(|inner| self.equivalent(&inner, b)) || self.plain_alias(b).is_some_and(|inner| self.equivalent(a, &inner))
+    }
+
+    fn plain_alias(&self, ty: &Type) -> Option<Type> {
+        let Type::Named(id, _) = ty else { return None };
+        self.program.type_decl(*id).facts.is_empty().then(|| self.underlying(ty)).flatten()
+    }
+
     pub fn member_of(&self, member: &Type, union: &Type) -> bool {
         match union {
-            Type::Union(members) => members.iter().any(|m| self.same(m, member)),
-            other => self.same(other, member),
+            Type::Union(members) => members.iter().any(|m| self.equivalent(m, member)),
+            other => self.equivalent(other, member),
         }
     }
 

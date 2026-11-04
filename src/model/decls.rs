@@ -160,7 +160,6 @@ pub enum Builtin {
     Shape,
     Unique,
     Shared,
-    ArrayHead,
     MakeType,
     Drop,
     Panic,
@@ -272,6 +271,10 @@ impl Program {
             Type::Union(members) => members.iter().map(|m| self.type_name(m)).collect::<Vec<_>>().join(" | "),
             Type::Shape(inner) => format!("shape({})", self.type_name(inner)),
             Type::Ref(kind, inner) => {
+                if let Type::ArrayHead { element, length } = &**inner {
+                    let constructor = if matches!(kind, ast::RefKind::Mutable) { "array mut" } else { "array" };
+                    return format!("{constructor}(type: {}, n: ideal {length})", self.type_name(element));
+                }
                 let prefix = match kind {
                     ast::RefKind::Perfect => "&",
                     ast::RefKind::Mutable => "&mut ",
@@ -279,12 +282,19 @@ impl Program {
                 };
                 format!("{prefix}{}", self.type_name(inner))
             }
-            Type::Unique(inner, place) => format!("unique(type: {}, allocator: ideal {place})", self.type_name(inner)),
-            Type::Shared(inner, place) => format!("shared(type: {}, allocator: ideal {place})", self.type_name(inner)),
-            Type::ArrayHead { element, length } => format!("array_head<element: {}, n: ideal {length}>", self.type_name(element)),
+            Type::Unique(inner, place) => format!("unique({}, allocator: ideal {place})", self.pointee_name(inner)),
+            Type::Shared(inner, place) => format!("shared({}, allocator: ideal {place})", self.pointee_name(inner)),
+            Type::ArrayHead { element, length } => format!("array(type: {}, n: ideal {length})", self.type_name(element)),
             Type::Param(id) => self.param_name(*id),
             Type::SelfType => "Self".to_owned(),
             Type::Fn { params, ret } => format!("fn({}) -> {}", params.iter().map(|p| self.type_name(p)).collect::<Vec<_>>().join(", "), self.type_name(ret)),
+        }
+    }
+
+    fn pointee_name(&self, inner: &Type) -> String {
+        match inner {
+            Type::ArrayHead { element, length } => format!("type: {}, n: ideal {length}", self.type_name(element)),
+            other => format!("type: {}", self.type_name(other)),
         }
     }
 

@@ -37,7 +37,7 @@ fn is_reserved(name: str) -> bool {
 }
 
 fn is_builtin_type_constructor(name: str) -> bool {
-    name.equals(&"unique") || name.equals(&"shared") || name.equals(&"array_head") || name.equals(&"make_type")
+    name.equals(&"unique") || name.equals(&"shared") || name.equals(&"make_type")
 }
 
 fn binary(op: BinaryOp, left: Expr, right: Expr) -> Expr {
@@ -810,12 +810,44 @@ impl Parser {
             let ret: Option<Box<TypeExpr>> = if self.eat(Token::Arrow) { Option::some(Box::new(self.type_expr())) } else { Option::none() };
             return TypeExpr {span: Span {start: start, end: self.previous_end()}, kind: TypeKind::Fn(FnType {params: params, ret: ret})};
         }
+        if self.at_keyword("array") && (self.at_offset(1, Token::LParen) || (self.keyword_at(1, "mut") && self.at_offset(2, Token::LParen))) {
+            self.advance();
+            let mutable = self.eat_keyword("mut");
+            let run = self.array_type(mutable);
+            return TypeExpr {span: Span {start: start, end: self.previous_end()}, kind: TypeKind::Array(run)};
+        }
         if self.at_keyword("Self") && !self.at_offset(1, Token::ColonColon) {
             self.advance();
             return TypeExpr {span: Span {start: start, end: self.previous_end()}, kind: TypeKind::SelfType};
         }
         let path = self.path_in_type_position();
         TypeExpr {span: Span {start: start, end: self.previous_end()}, kind: TypeKind::Path(path)}
+    }
+
+    mut method& array_type(mutable: bool) -> ArrayTypeExpr {
+        let start = self.span_start();
+        self.expect(Token::LParen, "`(`");
+        let args = Vec::<GenericArg>::new();
+        self.generic_args_until(Token::RParen, &mut args);
+        let element: Option<TypeExpr> = Option::none();
+        let length: Option<Expr> = Option::none();
+        while args.length() > 0 {
+            let {name, value} = args.pop().unwrap();
+            let named = if name.is_some() { name.get().name.clone() } else { String::new() };
+            if named.as_str().equals(&"type") && value is Type {
+                element = Option::some(value as Type);
+            } else if named.as_str().equals(&"n") && value is Ideal {
+                length = Option::some(value as Ideal);
+            } else {
+                self.fail("`type: T` and `n: ideal length` for `array`");
+            }
+        }
+        if !element.is_some() || !length.is_some() {
+            self.fail("`type: T` and `n: ideal length` for `array`");
+        }
+        let element_type = if element.is_some() { element.unwrap() } else { unit_type(start, start) };
+        let length_expr = if length.is_some() { length.unwrap() } else { unit_expr(start, start) };
+        ArrayTypeExpr {mutable: mutable, element: Box::new(element_type), length: Box::new(length_expr)}
     }
 
     mut method& struct_body() -> StructType {

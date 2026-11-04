@@ -115,6 +115,7 @@ pub enum TypeKind {
     Union(Vec<TypeExpr>),
     Shape(Box<TypeExpr>),
     Ref { kind: RefKind, inner: Box<TypeExpr> },
+    Array { mutable: bool, element: Box<TypeExpr>, length: Box<Expr> },
     Ideal(Box<TypeExpr>),
     Fn { params: Vec<TypeExpr>, ret: Option<Box<TypeExpr>> },
 }

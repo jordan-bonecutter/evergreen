@@ -153,15 +153,10 @@ opaque type Vec<A, T> = struct {
     alloc: A;
     cap: usize;
     len: usize;
-    // n is an ideal references which allow us to make dependent types.
-    // they are not stored at runtime but allow us to - at compile time - depend
-    // on other values.
-    // you can define inner types that are accessible by Vec.
-    type Data array_head<
-        element: T | shape(T), 
-        n: ideal self.cap, 
-    >;
-    data: Null | unique(type: Data, allocator: ideal self.alloc);
+    // n is an ideal reference which lets the pointer type depend on another
+    // value: it is not stored at runtime, but the checker knows the run holds
+    // exactly cap elements, and a pointer with a different n is a different type.
+    data: Null | unique(type: T | shape(T), n: ideal self.cap, allocator: ideal self.alloc);
 } where {
     fact length_fits: self.len <= self.cap;
     fact empty_is_null: self.cap == 0 <=> typeof(self.data) == Null;
@@ -800,7 +795,7 @@ them; `if` may branch on a proposition inside a lemma. Writing the proof as
 a case analysis that returns in every case keeps each obligation small.
 
 ```evg
-pub lemma utf8_prefix(n: integer, a: &array_head<element: u8, n: ideal n>, b: &array_head<element: u8, n: ideal n>)
+pub lemma utf8_prefix(n: integer, a: array(type: u8, n: ideal n), b: array(type: u8, n: ideal n))
     where 0 <= n
     where forall(i: integer) where 0 <= i && i < n { a[i] == b[i] }
     ensures utf8(a, n) => utf8(b, n)
@@ -833,10 +828,10 @@ primitives in `std::mem` and the per-target system layer `std::sys`.
 `std::vec::Vec`, `std::rc::Rc`, `std::option::Option` and `std::result::Result`
 follow the examples above; the allocator's `try_resize` promises only that
 elements keep their value (for union-typed elements that includes which
-member they hold) and that the head is longer. `std::str` defines `str` as a
-length and a borrowed byte array; literals have that type and are assumed to
-be valid UTF-8, and `&bytes[low..high]` borrows a slice whose length the type
-carries. `std::str` also defines the recursive proposition `utf8`, the
+member they hold) and that the head is longer. `std::slice::Slice<T>` is a length
+with a borrowed run `array(type: T, n: ideal self.len)`, and `std::str`
+defines `str = Slice<u8>`; literals have that type and are assumed to be valid
+UTF-8, and `&bytes[low..high]` borrows a run whose length the type carries. `std::str` also defines the recursive proposition `utf8`, the
 refinement `Utf8 = str where utf8(self.data, self.len)` with
 `Utf8::validate`, and the lemmas `utf8_prefix`, `utf8_concat` and
 `utf8_ascii`. `std::string::String` owns a `Vec<u8>` whose bytes are valid
@@ -981,9 +976,10 @@ fn max(a: &usize, b: &usize) -> &usize ensures plane(*result) == plane(*a) <=> *
 
 ## Built in pointer types:
 
-- unique<T, ideal alloc: Allocator>: noncopiable pointer type
-- shared<T, ideal alloc: Allocator>: copiable pointer type. every copy raises `share_count`, every copy that dies lowers it; the pointer can be turned back into a `unique` once `share_count == 1` is proven
-- array_head<T, ideal cap: usize, ideal Allocator>
+- `unique(type: T, allocator: ideal a)`: noncopiable pointer type
+- `shared(type: T, allocator: ideal a)`: copiable pointer type. every copy raises `share_count`, every copy that dies lowers it; the pointer can be turned back into a `unique` once `share_count == 1` is proven
+- `array(type: T, n: ideal len)` and `array mut(type: T, n: ideal len)`: borrowed runs of `len` elements, what `&a[low..high]` produces
+- `unique` and `shared` take `n: ideal len` too for owned runs; there is no unsized element type, a run only exists behind one of these pointers. `std::slice::Slice<T>` pairs a run with its length as a plain struct and `str` is its byte form.
 
 ## Stuffs
 

@@ -331,9 +331,8 @@ impl Ctx<'_> {
         match (a, b) {
             (Type::Unique(x, px), Type::Unique(y, py)) | (Type::Shared(x, px), Type::Shared(y, py)) => places_match(px, py) && self.types_match(x, y),
             (Type::ArrayHead { element: x, length: lx }, Type::ArrayHead { element: y, length: ly }) => places_match(lx, ly) && self.types_match(x, y),
-            (Type::Named(x, ax), Type::Named(y, ay)) => {
-                x == y
-                    && ax.len() == ay.len()
+            (Type::Named(x, ax), Type::Named(y, ay)) if x == y => {
+                ax.len() == ay.len()
                     && ax.iter().zip(ay).all(|(p, q)| match (p, q) {
                         (GenericArg::Type(p), GenericArg::Type(q)) => self.types_match(p, q),
                         (GenericArg::Ideal(p), GenericArg::Ideal(q)) => places_match(p, q),
@@ -343,7 +342,7 @@ impl Ctx<'_> {
             (Type::Union(x), Type::Union(y)) => x.len() == y.len() && x.iter().zip(y).all(|(p, q)| self.types_match(p, q)),
             (Type::Shape(x), Type::Shape(y)) => self.types_match(x, y),
             (Type::Ref(kx, x), Type::Ref(ky, y)) => kx == ky && self.types_match(x, y),
-            _ => self.types().same(a, b),
+            _ => self.types().equivalent(a, b),
         }
     }
 

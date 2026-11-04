@@ -984,7 +984,7 @@ fn main() -> usize {
 
 prop zeros(a, n) = n == 0 || (1 <= n && a[n - 1] == 0 && zeros(a, n - 1));
 
-lemma zeros_of_bound(n: integer, a: &array_head<element: u8, n: ideal n>)
+lemma zeros_of_bound(n: integer, a: array(type: u8, n: ideal n))
     where 0 <= n
     where forall(i: integer) where 0 <= i && i < n { a[i] == 0 }
     ensures zeros(a, n)
@@ -1012,7 +1012,7 @@ fn main() -> usize {
 
 prop zeros(a, n) = n == 0 || (1 <= n && a[n - 1] == 0 && zeros(a, n - 1));
 
-lemma zeros_of_bound(n: integer, a: &array_head<element: u8, n: ideal n>)
+lemma zeros_of_bound(n: integer, a: array(type: u8, n: ideal n))
     where 0 <= n
     where forall(i: integer) where 0 <= i && i < n { a[i] == 0 }
     ensures zeros(a, n)

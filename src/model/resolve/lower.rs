@@ -16,6 +16,10 @@ impl Scope<'_> {
             ast::TypeKind::Union(members) => Ok(Type::Union(members.iter().map(|m| self.lower_type(m)).collect::<Result<_>>()?)),
             ast::TypeKind::Shape(inner) => Ok(self.lower_type(inner)?.shape()),
             ast::TypeKind::Ref { kind, inner } => Ok(Type::reference(*kind, self.lower_type(inner)?)),
+            ast::TypeKind::Array { mutable, element, length } => {
+                let kind = if *mutable { ast::RefKind::Mutable } else { ast::RefKind::Perfect };
+                Ok(Type::reference(kind, Type::ArrayHead { element: Box::new(self.lower_type(element)?), length: self.lower_place(length)? }))
+            }
             ast::TypeKind::Ideal(inner) => self.lower_type(inner),
             ast::TypeKind::Fn { params, ret } => Ok(Type::Fn {
                 params: params.iter().map(|p| self.lower_type(p)).collect::<Result<_>>()?,
@@ -94,9 +98,14 @@ impl Scope<'_> {
             Builtin::Null => Ok(Type::Null),
             Builtin::Integer => Ok(Type::Integer),
             Builtin::Never => Ok(Type::Never),
-            Builtin::Unique => Ok(Type::Unique(Box::new(lower_type_arg(arg(0, "type")?)?), lower_place_arg(arg(1, "allocator")?)?)),
-            Builtin::Shared => Ok(Type::Shared(Box::new(lower_type_arg(arg(0, "type")?)?), lower_place_arg(arg(1, "allocator")?)?)),
-            Builtin::ArrayHead => Ok(Type::ArrayHead { element: Box::new(lower_type_arg(arg(0, "element")?)?), length: lower_place_arg(arg(1, "n")?)? }),
+            Builtin::Unique | Builtin::Shared => {
+                let mut inner = lower_type_arg(arg(0, "type")?)?;
+                if let Some(length) = segment.generics.iter().find(|a| a.name.as_ref().is_some_and(|n| n.name == "n")) {
+                    inner = Type::ArrayHead { element: Box::new(inner), length: lower_place_arg(&length.value)? };
+                }
+                let allocator = lower_place_arg(arg(1, "allocator")?)?;
+                Ok(if matches!(builtin, Builtin::Unique) { Type::Unique(Box::new(inner), allocator) } else { Type::Shared(Box::new(inner), allocator) })
+            }
             Builtin::MakeType => Err(Diagnostic::new(span, "`make_type` is only allowed as the body of a type declaration")),
             other => Err(Diagnostic::new(span, format!("`{other:?}` is not a type"))),
         }

@@ -153,7 +153,6 @@ fn install_builtins(program: &mut Program, builtin: ModuleId) {
         ("shape", Builtin::Shape),
         ("unique", Builtin::Unique),
         ("shared", Builtin::Shared),
-        ("array_head", Builtin::ArrayHead),
         ("make_type", Builtin::MakeType),
         ("drop", Builtin::Drop),
         ("panic", Builtin::Panic),

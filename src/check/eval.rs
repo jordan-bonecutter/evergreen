@@ -357,7 +357,7 @@ impl Ctx<'_> {
 
     fn builtin_item(&mut self, builtin: Builtin, segment: &ast::PathSegment, span: Span) -> Result<Operand> {
         match builtin {
-            Builtin::Null | Builtin::Integer | Builtin::Never | Builtin::Unique | Builtin::Shared | Builtin::ArrayHead => {
+            Builtin::Null | Builtin::Integer | Builtin::Never | Builtin::Unique | Builtin::Shared => {
                 Ok(Operand::Type(self.scope().builtin_type(segment)?))
             }
             Builtin::Drop | Builtin::Panic | Builtin::Forget | Builtin::SwapTypes | Builtin::ShareCount | Builtin::SizeOf => {
