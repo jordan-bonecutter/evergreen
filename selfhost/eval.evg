@@ -1,0 +1,2310 @@
+use std::boxed::Box;
+use std::option::Option;
+use std::str::utf8;
+use std::string::String;
+use std::vec::Vec;
+
+const UNFOLDING_DEPTH: usize = 2;
+
+pub type Halves = struct {
+    left: Prop;
+    right: Prop;
+};
+
+pub type Swapped = struct {
+    in_before: bool;
+    swapped: bool;
+    base: usize;
+};
+
+pub type ArmBinding = struct {
+    name: String;
+    term: Term;
+    ty: Type;
+};
+
+pub type MatchSubject = struct {
+    variants: Vec<VariantSlot>;
+    conditions: Vec<Prop>;
+    bindings: Vec<Option<ArmBinding>>;
+    covered: Vec<bool>;
+    wildcard: bool;
+};
+
+pub type SavedType = struct {
+    node: usize;
+    ty: Type;
+    declared: Type;
+    type_term: Option<Term>;
+};
+
+fn item_kind(item: &ItemRef) -> str
+    ensures utf8(result.data, result.len)
+{
+    if *item is Type { "type" }
+    else if *item is Fn { "function" }
+    else if *item is Trait { "trait" }
+    else if *item is Tag { "tag" }
+    else if *item is Const { "constant" }
+    else if *item is Prop { "proposition" }
+    else if *item is Module { "module" }
+    else { "builtin" }
+}
+
+pub fn variant_position(slots: &Vec<VariantSlot>, name: &String) -> Option<usize>
+    ensures (result.ok => result.data < slots.len) || panic
+{
+    let i = 0;
+    while i < slots.length() {
+        if slots.get(i).name.equals(name) {
+            return Option::some(i);
+        }
+        i = i + 1;
+    }
+    Option::none()
+}
+
+pub fn field_position(fields: &Vec<FieldSlot>, name: &String) -> Option<usize>
+    ensures (result.ok => result.data < fields.len) || panic
+{
+    let i = 0;
+    while i < fields.length() {
+        if fields.get(i).name.equals(name) {
+            return Option::some(i);
+        }
+        i = i + 1;
+    }
+    Option::none()
+}
+
+fn std_str_module(program: &Program) -> Option<usize>
+    ensures (result.ok => result.data < program.module_paths.len) || panic
+{
+    let k = 0;
+    while k < program.module_paths.length() {
+        let path = program.module_paths.get(k);
+        if path.length() == 2 && path.get(0).as_str().equals(&"std") && path.get(1).as_str().equals(&"str") {
+            return Option::some(k);
+        }
+        k = k + 1;
+    }
+    Option::none()
+}
+
+fn utf8_prop(program: &Program) -> Option<usize> {
+    let module = std_str_module(program);
+    if !module.is_some() {
+        return Option::none();
+    }
+    let module = module.unwrap();
+    if module >= program.namespaces.length() {
+        return Option::none();
+    }
+    let key = String::from("utf8");
+    let found = program.namespaces.get(module).items.get(&key);
+    if !found.is_some() {
+        return Option::none();
+    }
+    let item = found.unwrap();
+    if *item is Prop {
+        return Option::some(*(&(*item as Prop)));
+    }
+    Option::none()
+}
+
+fn builtin_name(builtin: &Builtin) -> str
+    ensures utf8(result.data, result.len)
+{
+    if *builtin is Null { "Null" }
+    else if *builtin is Integer { "Integer" }
+    else if *builtin is Never { "Never" }
+    else if *builtin is Shape { "Shape" }
+    else if *builtin is Unique { "Unique" }
+    else if *builtin is Shared { "Shared" }
+    else if *builtin is MakeType { "MakeType" }
+    else if *builtin is Drop { "Drop" }
+    else if *builtin is Panic { "Panic" }
+    else if *builtin is Forget { "Forget" }
+    else if *builtin is SwapTypes { "SwapTypes" }
+    else if *builtin is ShareCount { "ShareCount" }
+    else if *builtin is SizeOf { "SizeOf" }
+    else if *builtin is ReprModule { "ReprModule" }
+    else if *builtin is BuiltinModule { "BuiltinModule" }
+    else if *builtin is DropTrait { "DropTrait" }
+    else if *builtin is NonCopiable { "NonCopiable" }
+    else if *builtin is Copiable { "Copiable" }
+    else { "NoDrop" }
+}
+
+fn term_of_read(read: Read) -> Term {
+    let {term, ty} = read;
+    term
+}
+
+fn pointer_of(ty: &Type) -> Option<Type> {
+    if is_pointer_like(ty) {
+        return Option::some(clone_type(ty));
+    }
+    if *ty is Union {
+        return pointer_member(ty);
+    }
+    Option::none()
+}
+
+fn shift_power(term: &Term) -> Option<Term> {
+    if !(*term is Int) {
+        return Option::none();
+    }
+    let k = (&(*term as Int)).to_isize();
+    if !k.is_some() {
+        return Option::none();
+    }
+    let k = k.unwrap();
+    if k < 0 || k >= 64 {
+        return Option::none();
+    }
+    Option::some(Term::Int(power_of_two(k as usize)))
+}
+
+fn negated(term: Term) -> Term {
+    let args = Vec::<Term>::new();
+    args.push(term);
+    app(Func::Neg, args)
+}
+
+fn first_payload(slots: &Vec<VariantSlot>, name: &String) -> Option<Type> {
+    let index = variant_position(slots, name);
+    if !index.is_some() {
+        return Option::none();
+    }
+    clone_option_type(&slots.get(index.unwrap()).payload)
+}
+
+fn missing_variants(slots: &Vec<VariantSlot>, covered: &Vec<bool>) -> String {
+    let out = String::new();
+    let first = true;
+    let i = 0;
+    while i < slots.length() && i < covered.length() {
+        if !*covered.get(i) {
+            if !first {
+                out.push_str(", ");
+            }
+            first = false;
+            out.push_str(slots.get(i).name.as_str());
+        }
+        i = i + 1;
+    }
+    out
+}
+
+impl Ctx {
+    pub mut method& eval_expecting(program: &Program, expr: &Expr, expected: Option<Type>) -> Operand {
+        self.expected = expected;
+        let result = self.eval(program, expr);
+        self.expected = Option::<Type>::none();
+        result
+    }
+
+    pub mut method& eval(program: &Program, expr: &Expr) -> Operand {
+        let expected = take_option_type(&mut self.expected);
+        let kind = &expr.kind;
+        let at = expr.span.start;
+        if *kind is Call {
+            let call = &(*kind as Call);
+            let callee = self.eval(program, call.callee.get());
+            if !self.ok() {
+                return Operand::Unit;
+            }
+            self.expected = expected;
+            let result = self.call_operand(program, callee, &call.args, at);
+            self.expected = Option::<Type>::none();
+            return result;
+        }
+        if *kind is Block || *kind is If || *kind is Update || *kind is StructLit || *kind is Match || *kind is Path || *kind is Associated {
+            self.expected = expected;
+        }
+        if *kind is Integer {
+            return Operand::Value(ValueOperand {term: Term::Int(parse_bigint((&(*kind as Integer)).as_str())), ty: Type::Integer});
+        }
+        if *kind is Bool {
+            let term = if *(&(*kind as Bool)) { Term::True } else { Term::False };
+            return Operand::Value(ValueOperand {term: term, ty: self.bool_type(program)});
+        }
+        if *kind is Str {
+            return Operand::Place(self.string_literal(program, &(*kind as Str), at));
+        }
+        if *kind is Slice {
+            self.fail_text("a slice must be borrowed: write `&a[low..high]`", at);
+            return Operand::Unit;
+        }
+        if *kind is Unit {
+            return Operand::Unit;
+        }
+        if *kind is SelfValue {
+            if self.self_plane.is_some() {
+                return Operand::Place(*self.self_plane.get());
+            }
+            self.fail_text("`self` is not available here", at);
+            return Operand::Unit;
+        }
+        if *kind is Path {
+            let expected = take_option_type(&mut self.expected);
+            let operand = self.eval_path(program, &(*kind as Path));
+            if !self.ok() {
+                return Operand::Unit;
+            }
+            return self.bare_variant(program, operand, expected, at);
+        }
+        if *kind is Associated {
+            let expected = take_option_type(&mut self.expected);
+            let associated = &(*kind as Associated);
+            let ty = self.lower_type(program, &associated.ty);
+            if !self.ok() {
+                return Operand::Unit;
+            }
+            let operand = self.associated(program, ty, &associated.segments, 0, at);
+            if !self.ok() {
+                return Operand::Unit;
+            }
+            return self.bare_variant(program, operand, expected, at);
+        }
+        if *kind is Field {
+            let field = &(*kind as Field);
+            let base = self.eval(program, field.base.get());
+            if !self.ok() {
+                return Operand::Unit;
+            }
+            return self.field_of(program, base, &field.name.name, at);
+        }
+        if *kind is Index {
+            return self.index(program, &(*kind as Index), at);
+        }
+        if *kind is MethodCall {
+            let call = &(*kind as MethodCall);
+            let receiver = self.eval(program, call.receiver.get());
+            if !self.ok() {
+                return Operand::Unit;
+            }
+            return self.method_call(program, receiver, call, at);
+        }
+        if *kind is Unary {
+            let unary = &(*kind as Unary);
+            return self.unary(program, &unary.op, unary.operand.get(), at);
+        }
+        if *kind is Binary {
+            return self.binary(program, expr);
+        }
+        if *kind is Cast {
+            return self.cast_expr(program, &(*kind as Cast), at);
+        }
+        if *kind is Is || *kind is Forall {
+            let proposition = self.eval_condition(program, expr);
+            if !self.ok() {
+                return Operand::Unit;
+            }
+            return self.materialize_prop(program, proposition);
+        }
+        if *kind is TypeOf {
+            return self.type_of(program, (&(*kind as TypeOf)).get(), at);
+        }
+        if *kind is Old {
+            return self.old_value(program, (&(*kind as Old)).get(), at);
+        }
+        if *kind is Plane {
+            self.fail_text("`plane(...)` is not supported yet", at);
+            return Operand::Unit;
+        }
+        if *kind is Type {
+            let ty = self.lower_type(program, &(*kind as Type));
+            return Operand::Type(ty);
+        }
+        if *kind is StructLit {
+            let literal = &(*kind as StructLit);
+            let ty = self.lower_type_inferring(program, &literal.ty);
+            if !self.ok() {
+                return Operand::Unit;
+            }
+            let expected = take_option_type(&mut self.expected);
+            return self.struct_literal(program, ty, &literal.fields, expected, at);
+        }
+        if *kind is Block {
+            return self.block(program, &(*kind as Block));
+        }
+        if *kind is If {
+            return self.if_expr(program, &(*kind as If), at);
+        }
+        if *kind is Update {
+            return self.update_expr(program, &(*kind as Update), at);
+        }
+        self.match_expr(program, &(*kind as Match), at)
+    }
+
+    mut method& index(program: &Program, index: &IndexExpr, at: usize) -> Operand {
+        let base = self.eval(program, index.base.get());
+        if !self.ok() {
+            return Operand::Unit;
+        }
+        let read = self.eval_value(program, index.index.get());
+        if !self.ok() {
+            return Operand::Unit;
+        }
+        if !is_integral(program, &read.ty) {
+            self.fail_text("index must be an integer", at);
+            return Operand::Unit;
+        }
+        let array = self.array_of(program, base, at);
+        if !self.ok() {
+            return Operand::Unit;
+        }
+        if !self.in_proposition {
+            let length = self.array_length(program, array);
+            if !length.is_some() {
+                self.fail_named("the length of `", &self.state.node(array).name, "` is not known", at);
+                return Operand::Unit;
+            }
+            let goal = and2(le_prop(int_term(0), clone_term(&read.term)), lt_prop(clone_term(&read.term), length.unwrap()));
+            if !self.prove_text(program, &goal, at, "the index is within bounds") {
+                return Operand::Unit;
+            }
+        }
+        Operand::Place(self.element_plane(program, array, read.term, at))
+    }
+
+    mut method& cast_expr(program: &Program, cast: &CastExpr, at: usize) -> Operand {
+        let inner = self.eval(program, cast.operand.get());
+        if !self.ok() {
+            return Operand::Unit;
+        }
+        let variant = self.variant_name(program, &inner, &cast.ty);
+        let place = operand_place(&inner);
+        if variant.is_some() && place.is_some() {
+            let variant = variant.unwrap();
+            let node = place.unwrap();
+            let payload = self.variant_payload(program, node, &variant, at);
+            if !self.ok() {
+                return Operand::Unit;
+            }
+            if !self.in_before && !self.specifying() {
+                let subject = clone_type(&self.state.node(node).ty);
+                let slots = variants(program, &subject);
+                if slots.is_some() {
+                    let payload_type = first_payload(slots.get(), &variant);
+                    if payload_type.is_some() {
+                        let payload_type = payload_type.unwrap();
+                        replace_type(&mut self.state.plane_mut(payload).declared, clone_type(&payload_type));
+                        self.state.set_type(&mut self.symbols, payload, payload_type);
+                        self.assume_well_formed(program, payload);
+                        if !self.ok() {
+                            return Operand::Unit;
+                        }
+                    }
+                }
+                replace_parent(&mut self.state.plane_mut(payload).parent, Option::<Parent>::none());
+                self.state.plane_mut(payload).writable = true;
+                self.consume(program, node, at);
+            }
+            return Operand::Place(payload);
+        }
+        let ty = self.lower_type(program, &cast.ty);
+        if !self.ok() {
+            return Operand::Unit;
+        }
+        self.cast(program, inner, ty, at)
+    }
+
+    mut method& type_of(program: &Program, inner: &Expr, at: usize) -> Operand {
+        let operand = self.eval(program, inner);
+        if !self.ok() {
+            return Operand::Unit;
+        }
+        if operand is Place {
+            let node = operand as Place;
+            self.record_read(node);
+            let term = if self.in_before { self.old_type_term(node) } else { self.state.type_term(&mut self.symbols, node) };
+            return Operand::TypeTag(term);
+        }
+        if operand is Value {
+            return Operand::TypeTag(self.tag_of(&(&(operand as Value)).ty));
+        }
+        if operand is Unit {
+            return Operand::TypeTag(self.tag_of(&Type::Unit));
+        }
+        self.fail_text("`typeof` needs a place or value", at);
+        Operand::Unit
+    }
+
+    mut method& read_old(program: &Program, inner: &Expr, at: usize) -> Operand {
+        let operand = self.eval(program, inner);
+        if !self.ok() {
+            return Operand::Unit;
+        }
+        if !(operand is Place) {
+            return operand;
+        }
+        let read = self.read(program, operand, at);
+        Operand::Value(ValueOperand {term: read.term, ty: read.ty})
+    }
+
+    mut method& old_value(program: &Program, inner: &Expr, at: usize) -> Operand {
+        if self.pre_state {
+            return self.read_old(program, inner, at);
+        }
+        if !self.before.is_some() {
+            self.fail_text("`old` is only meaningful in postconditions and update blocks", at);
+            return Operand::Unit;
+        }
+        let saved = self.enter_before();
+        let result = self.read_old(program, inner, at);
+        self.leave_before(saved);
+        result
+    }
+
+    mut method& match_expr(program: &Program, matched: &MatchExpr, at: usize) -> Operand {
+        let expected = take_option_type(&mut self.expected);
+        let scrutinee = matched.scrutinee.get();
+        let operand = self.eval(program, scrutinee);
+        if !self.ok() {
+            return Operand::Unit;
+        }
+        let place = operand_place(&operand);
+        if !place.is_some() {
+            self.fail_text("a runtime `match` needs a place; bind the value with `let` first", scrutinee.span.start);
+            return Operand::Unit;
+        }
+        let node = self.auto_deref(program, place.unwrap(), scrutinee.span.start);
+        if !self.ok() {
+            return Operand::Unit;
+        }
+        let ty = clone_type(&self.state.node(node).ty);
+        let slots = variants(program, &ty);
+        if !slots.is_some() {
+            let name = type_name(program, &ty);
+            self.fail_named("`", &name, "` is not a pattern type", scrutinee.span.start);
+            return Operand::Unit;
+        }
+        let desugared = self.match_to_if(scrutinee, &matched.arms, slots.get(), at);
+        if !self.ok() {
+            return Operand::Unit;
+        }
+        self.eval_expecting(program, &desugared, expected)
+    }
+
+    method& variant_name(program: &Program, operand: &Operand, ty: &TypeExpr) -> Option<String> {
+        if !(*operand is Place) || !(ty.kind is Path) {
+            return Option::none();
+        }
+        let path = &(ty.kind as Path);
+        if path.segments.length() != 1 {
+            return Option::none();
+        }
+        let name = &path.segments.get(0).name.name;
+        let slots = variants(program, &self.state.node(*(&(*operand as Place))).ty);
+        if slots.is_some() && variant_position(slots.get(), name).is_some() {
+            return Option::some(name.clone());
+        }
+        Option::none()
+    }
+
+    mut method& old_type_term(node: usize) -> Term {
+        let existing = clone_option_term(&self.state.node(node).type_term);
+        if existing.is_some() {
+            return existing.unwrap();
+        }
+        self.tag_of(&self.state.node(node).ty)
+    }
+
+    pub mut method& enter_before() -> Swapped {
+        let snapshot = take_option_state(&mut self.before);
+        if snapshot.is_some() {
+            let snapshot = snapshot.unwrap();
+            swap_types(self.state, snapshot);
+            self.before = Option::some(snapshot);
+        }
+        let saved = Swapped {in_before: self.in_before, swapped: self.swapped, base: self.state.hyps.length()};
+        self.in_before = true;
+        self.swapped = true;
+        saved
+    }
+
+    pub mut method& leave_before(saved: Swapped) {
+        let added = Vec::<Prop>::new();
+        let k = saved.base;
+        while k < self.state.hyps.length() {
+            added.push(clone_prop(self.state.hyps.get(k)));
+            k = k + 1;
+        }
+        self.in_before = saved.in_before;
+        self.swapped = saved.swapped;
+        let current = take_option_state(&mut self.before);
+        if current.is_some() {
+            let current = current.unwrap();
+            swap_types(self.state, current);
+            self.before = Option::some(current);
+        }
+        let i = 0;
+        while i < added.length() {
+            self.state.assume(clone_prop(added.get(i)));
+            i = i + 1;
+        }
+    }
+
+    mut method& bare_variant(program: &Program, operand: Operand, expected: Option<Type>, at: usize) -> Operand {
+        if !(operand is Variant) {
+            return operand;
+        }
+        let {ty, name} = operand as Variant;
+        let slots = variants(program, &ty);
+        if slots.is_some() {
+            let index = variant_position(slots.get(), &name);
+            if index.is_some() && !slots.get().get(index.unwrap()).payload.is_some() {
+                let args = Vec::<Expr>::new();
+                return self.construct_variant(program, ty, &name, &args, expected, at);
+            }
+        }
+        Operand::Variant(VariantOperand {ty: ty, name: name})
+    }
+
+    mut method& string_literal(program: &Program, text: &String, at: usize) -> usize {
+        let ty = self.str_type(program);
+        if !ty.is_some() {
+            self.fail_text("string literals need `std::str`", at);
+            return 0;
+        }
+        let ty = ty.unwrap();
+        let node = self.materialize(program, String::from("\"...\""), &ty, Option::<Parent>::none());
+        self.resolve_subtree(Option::some(node), node);
+        self.expand(program, node);
+        if !self.ok() {
+            return 0;
+        }
+        let len = self.state.field(node, "len");
+        let data = self.state.field(node, "data");
+        if !len.is_some() || !data.is_some() {
+            self.fail_text("`str` has no `data` and `len` fields", at);
+            return 0;
+        }
+        let len = len.unwrap();
+        let data = data.unwrap();
+        let value = self.state.value(len);
+        self.state.assume(eq_prop(value, int_term(text.len() as isize)));
+        let utf8 = utf8_prop(program);
+        if utf8.is_some() {
+            let operands = Vec::<Operand>::new();
+            operands.push(Operand::Place(data));
+            operands.push(Operand::Place(len));
+            let encoded = self.expand_prop_with(program, utf8.unwrap(), operands, at);
+            if !self.ok() {
+                return 0;
+            }
+            self.state.assume(encoded);
+        }
+        node
+    }
+
+    mut method& slice(program: &Program, base: &Expr, low: &Expr, high: &Expr, kind: RefKind, at: usize) -> Operand {
+        if kind is Mutable {
+            self.fail_text("mutable slices are not supported yet", at);
+            return Operand::Unit;
+        }
+        let operand = self.eval(program, base);
+        if !self.ok() {
+            return Operand::Unit;
+        }
+        let place = operand_place(&operand);
+        if !place.is_some() {
+            self.fail_text("only places can be sliced", at);
+            return Operand::Unit;
+        }
+        let array = place.unwrap();
+        let is_pointer = Prop::True;
+        let pointer = pointer_of(&self.state.node(array).ty);
+        while pointer.is_some() {
+            let ty = clone_type(&self.state.node(array).ty);
+            if ty is Union {
+                let type_term = self.state.type_term(&mut self.symbols, array);
+                let narrowed = and2(is_pointer, eq_prop(type_term, self.tag_of(pointer.get())));
+                is_pointer = narrowed;
+            }
+            self.record_read(array);
+            self.check_alive(array, at);
+            if !self.ok() {
+                return Operand::Unit;
+            }
+            let target = self.state.target(array);
+            if !target.is_some() {
+                self.fail_text("pointer has no known target", at);
+                return Operand::Unit;
+            }
+            array = target.unwrap();
+            pointer = pointer_of(&self.state.node(array).ty);
+        }
+        let low = self.eval_value(program, low);
+        if !self.ok() {
+            return Operand::Unit;
+        }
+        let high = self.eval_value(program, high);
+        if !self.ok() {
+            return Operand::Unit;
+        }
+        if !is_integral(program, &low.ty) || !is_integral(program, &high.ty) {
+            self.fail_text("slice bounds must be integers", at);
+            return Operand::Unit;
+        }
+        let length = self.array_length(program, array);
+        if !length.is_some() {
+            self.fail_named("`", &self.state.node(array).name, "` cannot be sliced", at);
+            return Operand::Unit;
+        }
+        let in_bounds = or2(and2(is_pointer, le_prop(clone_term(&high.term), length.unwrap())), eq_prop(clone_term(&low.term), clone_term(&high.term)));
+        let parts = Vec::<Prop>::new();
+        parts.push(le_prop(int_term(0), clone_term(&low.term)));
+        parts.push(le_prop(clone_term(&low.term), clone_term(&high.term)));
+        parts.push(in_bounds);
+        if !self.prove_text(program, &and_props(parts), at, "slice bounds lie within the array") {
+            return Operand::Unit;
+        }
+        let element = self.element_type(program, array);
+        let content = &self.state.node(array).content;
+        if !element.is_some() || !(*content is Array) {
+            self.fail_text("only arrays can be sliced", at);
+            return Operand::Unit;
+        }
+        let values = clone_term(&(&(*content as Array)).values);
+        let types = clone_term(&(&(*content as Array)).types);
+        let zero = int_term(0);
+        if !same_term(&low.term, &zero) {
+            let shifted_values = self.fresh_text("slice");
+            let shifted_types = self.fresh_text("typeof(slice[])");
+            let i = self.symbols.fresh(String::from("i"));
+            let index = var_term(i);
+            let source = add_term(clone_term(&low.term), clone_term(&index));
+            let body = and2(
+                eq_prop(select_term(clone_term(&shifted_values), clone_term(&index)), select_term(values, clone_term(&source))),
+                eq_prop(select_term(clone_term(&shifted_types), index), select_term(types, source))
+            );
+            self.state.assume(forall_prop(i, body));
+            values = shifted_values;
+            types = shifted_types;
+        }
+        let usize_type = self.machine_named(program, "usize");
+        let len = self.state.add_plane(&mut self.symbols, String::from("slice.len"), usize_type, Content::Scalar(sub_term(high.term, low.term)), Option::<Parent>::none());
+        let ty = Type::ArrayHead(ArrayType {element: Box::new(element.unwrap()), length: Place {root: PlaceRoot::Plane(len), projections: Vec::<Projection>::new()}});
+        let view = self.state.add_plane(&mut self.symbols, String::from("slice"), ty, Content::Array(ArrayContent {values: values, types: types}), Option::<Parent>::none());
+        self.state.plane_mut(view).writable = false;
+        Operand::Ref(RefOperand {kind: kind, node: view})
+    }
+
+    mut method& lower_explicit(program: &Program, generics: &Vec<GenericArg>) -> Vec<Option<Type>> {
+        let out = Vec::<Option<Type>>::new();
+        let i = 0;
+        while i < generics.length() && self.ok() {
+            let value = &generics.get(i).value;
+            if *value is Type {
+                out.push(Option::some(self.lower_type(program, &(*value as Type))));
+            } else {
+                out.push(Option::<Type>::none());
+            }
+            i = i + 1;
+        }
+        out
+    }
+
+    mut method& eval_path(program: &Program, path: &Path) -> Operand {
+        let at = path.span.start;
+        if path.segments.length() == 0 {
+            self.fail_text("empty path", at);
+            return Operand::Unit;
+        }
+        if path.segments.length() == 1 {
+            let name = &path.segments.get(0).name.name;
+            let local = self.lookup(name);
+            if local.is_some() {
+                let local = local.unwrap();
+                if local is Plane {
+                    return Operand::Place(local as Plane);
+                }
+                if local is Ideal {
+                    let {term, ty} = local as Ideal;
+                    return Operand::Value(ValueOperand {term: term, ty: ty});
+                }
+                return self.materialize_prop(program, local as Prop);
+            }
+            if name.as_str().equals(&"result") && self.result.is_some() {
+                return Operand::Place(*self.result.get());
+            }
+        }
+        if !self.in_range(program) {
+            self.fail_text("module index out of range", at);
+            return Operand::Unit;
+        }
+        let scope = self.scope();
+        scope.infer_missing = true;
+        let resolved = scope.resolve_path(program, path);
+        self.take_failure(&mut scope);
+        if !self.ok() {
+            return Operand::Unit;
+        }
+        let last = path.segments.get(path.segments.length() - 1);
+        if resolved is Item {
+            let item = resolved as Item;
+            if item is Fn {
+                let explicit = self.lower_explicit(program, &last.generics);
+                return Operand::Fn(CallTarget {id: item as Fn, bindings: Vec::<Binding>::new(), receiver: Option::<usize>::none(), self_type: Option::<Type>::none(), explicit: explicit});
+            }
+            if item is Const {
+                return self.constant(program, item as Const, at);
+            }
+            if item is Prop {
+                return Operand::Prop(item as Prop);
+            }
+            if item is Type {
+                let ty = scope.named_type(program, item as Type, last);
+                self.take_failure(&mut scope);
+                return Operand::Type(substitute(&ty, &self.bindings));
+            }
+            if item is Builtin {
+                return self.builtin_item(program, item as Builtin, last, at);
+            }
+            self.fail_text_pair(item_kind(&item), " cannot be used as a value", at);
+            return Operand::Unit;
+        }
+        if resolved is Param {
+            return Operand::Type(substitute(&Type::Param(resolved as Param), &self.bindings));
+        }
+        if resolved is SelfType {
+            if self.self_type.is_some() {
+                return Operand::Type(clone_type(self.self_type.get()));
+            }
+            self.fail_text("`Self` is not available here", at);
+            return Operand::Unit;
+        }
+        if resolved is Associated {
+            let {ty, rest} = resolved as Associated;
+            let ty = substitute(&ty, &self.bindings);
+            return self.associated(program, ty, &path.segments, rest, at);
+        }
+        self.fail_text("unresolved path", at);
+        Operand::Unit
+    }
+
+    mut method& fail_text_pair(before: str, after: str, at: usize)
+        where utf8(before.data, before.len)
+        where utf8(after.data, after.len)
+    {
+        let message = String::from(before);
+        message.push_str(after);
+        self.fail(message, at);
+    }
+
+    mut method& builtin_item(program: &Program, builtin: Builtin, segment: &PathSegment, at: usize) -> Operand {
+        if builtin is Null || builtin is Integer || builtin is Never || builtin is Unique || builtin is Shared {
+            if !self.in_range(program) {
+                self.fail_text("module index out of range", at);
+                return Operand::Unit;
+            }
+            let scope = self.scope();
+            let ty = scope.builtin_type(program, segment);
+            self.take_failure(&mut scope);
+            return Operand::Type(ty);
+        }
+        let kind = if builtin is Drop { Option::some(BuiltinKind::Drop) }
+            else if builtin is Panic { Option::some(BuiltinKind::Panic) }
+            else if builtin is Forget { Option::some(BuiltinKind::Forget) }
+            else if builtin is SwapTypes { Option::some(BuiltinKind::SwapTypes) }
+            else if builtin is ShareCount { Option::some(BuiltinKind::ShareCount) }
+            else if builtin is SizeOf { Option::some(BuiltinKind::SizeOf) }
+            else { Option::<BuiltinKind>::none() };
+        if kind.is_some() {
+            return Operand::Builtin(BuiltinCall {kind: kind.unwrap(), self_type: Option::<Type>::none()});
+        }
+        let name = String::from(builtin_name(&builtin));
+        self.fail_named("`", &name, "` cannot be used as a value", at);
+        Operand::Unit
+    }
+
+    pub mut method& associated(program: &Program, ty: Type, segments: &Vec<PathSegment>, from: usize, at: usize) -> Operand {
+        if from >= segments.length() || segments.length() - from != 1 {
+            self.fail_text("nested associated paths are not supported", at);
+            return Operand::Unit;
+        }
+        let segment = segments.get(from);
+        let name = &segment.name.name;
+        let found = machine(program, &ty);
+        if found.is_some() {
+            if name.as_str().equals(&"MAX") {
+                return Operand::Value(ValueOperand {term: machine_max(found.get()), ty: ty});
+            }
+            if name.as_str().equals(&"MIN") {
+                return Operand::Value(ValueOperand {term: machine_min(found.get()), ty: ty});
+            }
+        }
+        if ty is Null && name.as_str().equals(&"null") {
+            return Operand::Value(ValueOperand {term: int_term(0), ty: Type::Null});
+        }
+        if ty is Integer && name.as_str().equals(&"from") {
+            return Operand::Builtin(BuiltinCall {kind: BuiltinKind::IntegerFrom, self_type: Option::some(ty)});
+        }
+        if ty is Shape && name.as_str().equals(&"uninit") {
+            return Operand::Builtin(BuiltinCall {kind: BuiltinKind::Uninit, self_type: Option::some(ty)});
+        }
+        let slots = variants(program, &ty);
+        if slots.is_some() && variant_position(slots.get(), name).is_some() {
+            return Operand::Variant(VariantOperand {ty: ty, name: name.clone()});
+        }
+        let target = if ty is Named { Option::some((&(ty as Named)).id) } else if ty is Machine { Option::some(*(&(ty as Machine))) } else { Option::<usize>::none() };
+        if target.is_some() {
+            let placeholders = placeholders_of(program, &ty);
+            let impls = program.impls_of(target.unwrap());
+            let k = 0;
+            while k < impls.length() {
+                let imp = program.impl_decl(*impls.get(k));
+                let bindings = Vec::<Binding>::new();
+                if unify_infer(&imp.target, &ty, &mut bindings, &placeholders) {
+                    let m = 0;
+                    while m < imp.methods.length() {
+                        let method_id = *imp.methods.get(m);
+                        if program.fn_decl(method_id).name.equals(name) {
+                            let explicit = self.lower_explicit(program, &segment.generics);
+                            return Operand::Fn(CallTarget {id: method_id, bindings: bindings, receiver: Option::<usize>::none(), self_type: Option::some(ty), explicit: explicit});
+                        }
+                        m = m + 1;
+                    }
+                    let c = 0;
+                    while c < imp.consts.length() {
+                        let const_id = *imp.consts.get(c);
+                        if program.const_decl(const_id).name.equals(name) {
+                            return self.constant(program, const_id, at);
+                        }
+                        c = c + 1;
+                    }
+                }
+                k = k + 1;
+            }
+        }
+        if ty is Param {
+            let bounds = self.param_bounds(*(&(ty as Param)));
+            let b = 0;
+            while b < bounds.length() {
+                let bound = bounds.get(b);
+                if *bound is Trait {
+                    let trait_id = (&(*bound as Trait)).id;
+                    if trait_id < program.traits.length() {
+                        let methods = &program.trait_decl(trait_id).methods;
+                        let m = 0;
+                        while m < methods.length() {
+                            let method_id = *methods.get(m);
+                            if program.fn_decl(method_id).name.equals(name) {
+                                let explicit = self.lower_explicit(program, &segment.generics);
+                                return Operand::Fn(CallTarget {id: method_id, bindings: Vec::<Binding>::new(), receiver: Option::<usize>::none(), self_type: Option::some(ty), explicit: explicit});
+                            }
+                            m = m + 1;
+                        }
+                    }
+                }
+                b = b + 1;
+            }
+        }
+        let message = quoted(program, &ty);
+        message.push_str(" has no associated item `");
+        message.push_str(name.as_str());
+        message.push_str("`");
+        self.fail(message, at);
+        Operand::Unit
+    }
+
+    mut method& constant(program: &Program, id: usize, at: usize) -> Operand {
+        if id >= program.consts.length() {
+            self.fail_text("constant index out of range", at);
+            return Operand::Unit;
+        }
+        let decl = program.const_decl(id);
+        let read = self.eval_value(program, &decl.value);
+        if !self.ok() {
+            return Operand::Unit;
+        }
+        let ty = if read.ty is Integer { clone_type(&decl.ty) } else { read.ty };
+        Operand::Value(ValueOperand {term: read.term, ty: ty})
+    }
+
+    pub mut method& reveal(program: &Program, ty: &Type, field: &String, at: usize) {
+        if !(*ty is Named) {
+            return;
+        }
+        let id = (&(*ty as Named)).id;
+        if id >= program.types.length() {
+            return;
+        }
+        let decl = program.type_decl(id);
+        if decl.is_opaque && decl.module != self.module && !self.specifying() && !self.ghost {
+            let message = joined("`", field, "` is hidden: `");
+            message.push_str(decl.name.as_str());
+            message.push_str("` is opaque outside `");
+            message.push_str(module_path_text(program, decl.module).as_str());
+            message.push_str("`");
+            self.fail(message, at);
+        }
+    }
+
+    pub mut method& field_of(program: &Program, base: Operand, name: &String, at: usize) -> Operand {
+        if base is Value {
+            let {term, ty} = base as Value;
+            self.reveal(program, &ty, name, at);
+            if !self.ok() {
+                return Operand::Unit;
+            }
+            let form = representative(program, &ty);
+            let fields = struct_fields(program, &form);
+            if fields.is_some() {
+                let k = field_position(fields.get(), name);
+                if k.is_some() {
+                    let k = k.unwrap();
+                    return Operand::Value(ValueOperand {term: project(&term, k), ty: clone_type(&fields.get().get(k).ty)});
+                }
+            }
+            let message = quoted(program, &ty);
+            message.push_str(" has no field `");
+            message.push_str(name.as_str());
+            message.push_str("`");
+            self.fail(message, at);
+            return Operand::Unit;
+        }
+        let place = operand_place(&base);
+        if !place.is_some() {
+            self.fail_named("no field `", name, "` on this value", at);
+            return Operand::Unit;
+        }
+        let node = self.auto_deref(program, place.unwrap(), at);
+        if !self.ok() {
+            return Operand::Unit;
+        }
+        let ty = clone_type(&self.state.node(node).ty);
+        self.reveal(program, &ty, name, at);
+        if !self.ok() {
+            return Operand::Unit;
+        }
+        self.known_shape(program, node, at);
+        if !self.ok() {
+            return Operand::Unit;
+        }
+        self.expand(program, node);
+        if !self.ok() {
+            return Operand::Unit;
+        }
+        self.record_read(node);
+        let field = self.state.field_named(node, name);
+        if field.is_some() {
+            return Operand::Place(field.unwrap());
+        }
+        let message = joined("`", &self.state.node(node).name, "` of type ");
+        message.push_str(quoted(program, &ty).as_str());
+        message.push_str(" has no field `");
+        message.push_str(name.as_str());
+        message.push_str("`");
+        self.fail(message, at);
+        Operand::Unit
+    }
+
+    mut method& array_of(program: &Program, base: Operand, at: usize) -> usize {
+        let place = operand_place(&base);
+        if !place.is_some() {
+            self.fail_text("only places can be indexed", at);
+            return 0;
+        }
+        let node = self.auto_deref(program, place.unwrap(), at);
+        if !self.ok() {
+            return 0;
+        }
+        if !(self.state.node(node).content is Array) {
+            let message = joined("`", &self.state.node(node).name, "` of type ");
+            message.push_str(quoted(program, &self.state.node(node).ty).as_str());
+            message.push_str(" cannot be indexed");
+            self.fail(message, at);
+            return 0;
+        }
+        self.record_read(node);
+        node
+    }
+
+    pub mut method& eval_value(program: &Program, expr: &Expr) -> Read {
+        let operand = self.eval(program, expr);
+        if !self.ok() {
+            return Read {term: Term::True, ty: Type::Unit};
+        }
+        self.read(program, operand, expr.span.start)
+    }
+
+    pub mut method& read(program: &Program, operand: Operand, at: usize) -> Read {
+        if operand is Place {
+            let node = operand as Place;
+            self.record_read(node);
+            if self.before.is_some() && !self.swapped && self.result.is_some() && !self.state.node(node).parent.is_some() && self.before.get().has(node) {
+                let before = self.before.get();
+                return Read {term: before.value(node), ty: clone_type(&before.node(node).ty)};
+            }
+            return Read {term: self.state.value(node), ty: clone_type(&self.state.node(node).ty)};
+        }
+        if operand is Value {
+            let {term, ty} = operand as Value;
+            return Read {term: term, ty: ty};
+        }
+        if operand is Ref {
+            let {kind, node} = operand as Ref;
+            let ty = Type::Ref(Reference {kind: kind, inner: Box::new(clone_type(&self.state.node(node).ty))});
+            return Read {term: self.fresh(joined("&", &self.state.node(node).name, "")), ty: ty};
+        }
+        if operand is Unit {
+            return Read {term: int_term(0), ty: Type::Unit};
+        }
+        if operand is Never {
+            return Read {term: constant_term("uninitialized"), ty: Type::Never};
+        }
+        if operand is TypeTag {
+            return Read {term: operand as TypeTag, ty: Type::Unit};
+        }
+        if operand is Type {
+            let message = quoted(program, &(operand as Type));
+            message.push_str(" is a type, not a value");
+            self.fail(message, at);
+        } else if operand is Prop {
+            self.fail_text("a proposition is not a value", at);
+        } else {
+            self.fail_text("functions are not first-class values yet", at);
+        }
+        Read {term: Term::True, ty: Type::Unit}
+    }
+
+    pub mut method& narrow(program: &Program, node: usize, expected: &Type, at: usize) {
+        let ty = clone_type(&self.state.node(node).ty);
+        if same(&ty, expected) {
+            return;
+        }
+        let owner = self.owner_of(node);
+        let actual = self.resolve_places(&ty, owner);
+        let expected_resolved = self.resolve_places(expected, clone_option_usize(&self.self_plane));
+        self.narrow_resolved(program, node, &actual, &expected_resolved, expected, at);
+    }
+
+    pub mut method& narrow_resolved(program: &Program, node: usize, actual: &Type, expected_resolved: &Type, expected: &Type, at: usize) {
+        if self.types_match(program, actual, expected_resolved) {
+            return;
+        }
+        if *expected_resolved is ArrayHead && self.align_array_view(program, node, expected_resolved, at) {
+            return;
+        }
+        if !self.ok() {
+            return;
+        }
+        let candidates = members(actual);
+        let member: Option<Type> = Option::none();
+        let i = 0;
+        while i < candidates.length() && !member.is_some() {
+            if self.types_match(program, candidates.get(i), expected_resolved) {
+                member = Option::some(clone_type(candidates.get(i)));
+            }
+            i = i + 1;
+        }
+        if !member.is_some() {
+            let base = representative(program, actual);
+            if !same_type(&base, actual) && self.types_match(program, &base, expected_resolved) {
+                return;
+            }
+            let message = String::from("expected ");
+            message.push_str(quoted(program, expected).as_str());
+            message.push_str(", found ");
+            message.push_str(quoted(program, &self.state.node(node).ty).as_str());
+            self.fail(message, at);
+            return;
+        }
+        let member = member.unwrap();
+        if same(actual, &member) {
+            return;
+        }
+        let type_term = self.state.type_term(&mut self.symbols, node);
+        let goal = eq_prop(type_term, self.tag_of(&member));
+        let what = joined("`", &self.state.node(node).name, "` holds a ");
+        what.push_str(quoted(program, &member).as_str());
+        what.push_str(" here");
+        self.prove(program, &goal, at, what);
+    }
+
+    pub mut method& resolve_union(program: &Program, node: usize, at: usize) -> Type {
+        let ty = clone_type(&self.state.node(node).ty);
+        if !(ty is Union) {
+            return ty;
+        }
+        let type_term = self.state.type_term(&mut self.symbols, node);
+        let candidates = &(ty as Union);
+        let i = 0;
+        while i < candidates.length() {
+            let goal = eq_prop(clone_term(&type_term), self.tag_of(candidates.get(i)));
+            if query(&self.state.hyps, &goal) {
+                return clone_type(candidates.get(i));
+            }
+            i = i + 1;
+        }
+        let message = String::from("cannot determine which member of ");
+        message.push_str(quoted(program, &ty).as_str());
+        message.push_str(" is live in `");
+        message.push_str(self.state.node(node).name.as_str());
+        message.push_str("`");
+        self.fail(message, at);
+        Type::Unit
+    }
+
+    pub mut method& materialize_prop(program: &Program, proposition: Prop) -> Operand {
+        if proposition is True {
+            return Operand::Value(ValueOperand {term: Term::True, ty: self.bool_type(program)});
+        }
+        if proposition is False {
+            return Operand::Value(ValueOperand {term: Term::False, ty: self.bool_type(program)});
+        }
+        if proposition is Holds {
+            return Operand::Value(ValueOperand {term: proposition as Holds, ty: self.bool_type(program)});
+        }
+        let value = self.fresh_text("condition");
+        self.state.assume(iff_prop(Prop::Holds(clone_term(&value)), proposition));
+        self.state.assume(or2(eq_prop(clone_term(&value), Term::True), eq_prop(clone_term(&value), Term::False)));
+        Operand::Value(ValueOperand {term: value, ty: self.bool_type(program)})
+    }
+
+    pub mut method& eval_prop(program: &Program, expr: &Expr) -> Prop {
+        let previous = self.in_proposition;
+        self.in_proposition = true;
+        let result = self.eval_prop_inner(program, expr);
+        self.in_proposition = previous;
+        result
+    }
+
+    pub method& specifying() -> bool {
+        self.in_proposition && !self.executing
+    }
+
+    pub mut method& eval_condition(program: &Program, expr: &Expr) -> Prop {
+        let previous = self.executing;
+        self.executing = !self.measure.is_some();
+        let saved = Vec::<SavedType>::new();
+        let ids = self.state.ids();
+        let i = 0;
+        while i < ids.length() {
+            let id = *ids.get(i);
+            if self.state.has(id) {
+                let node = self.state.node(id);
+                saved.push(SavedType {node: id, ty: clone_type(&node.ty), declared: clone_type(&node.declared), type_term: clone_option_term(&node.type_term)});
+            }
+            i = i + 1;
+        }
+        let result = self.eval_prop(program, expr);
+        let k = 0;
+        while k < saved.length() {
+            let entry = saved.get(k);
+            if self.state.has(entry.node) {
+                let node = self.state.plane_mut(entry.node);
+                replace_type(&mut node.ty, clone_type(&entry.ty));
+                replace_type(&mut node.declared, clone_type(&entry.declared));
+                replace_option_term(&mut node.type_term, clone_option_term(&entry.type_term));
+            }
+            k = k + 1;
+        }
+        self.executing = previous;
+        result
+    }
+
+    mut method& short_circuit(program: &Program, left: &Expr, right: &Expr, negate: bool) -> Halves {
+        let a = self.eval_prop(program, left);
+        if !self.ok() {
+            return Halves {left: Prop::True, right: Prop::True};
+        }
+        if !self.executing {
+            let b = self.eval_prop(program, right);
+            return Halves {left: a, right: b};
+        }
+        let index = self.state.hyps.length();
+        let assumed = if negate { not_prop(clone_prop(&a)) } else { clone_prop(&a) };
+        self.state.assume(assumed);
+        let b = self.eval_prop(program, right);
+        self.state.retract_hyp(index);
+        Halves {left: a, right: b}
+    }
+
+    method& is_bare_panic(path: &Path) -> bool {
+        path.segments.length() == 1 && path.segments.get(0).name.name.as_str().equals(&"panic") && !self.lookup_text("panic").is_some()
+    }
+
+    method& is_comparison(op: &BinaryOp) -> bool {
+        *op is Eq || *op is Ne || *op is Lt || *op is Le || *op is Gt || *op is Ge
+    }
+
+    mut method& eval_prop_inner(program: &Program, expr: &Expr) -> Prop {
+        let kind = &expr.kind;
+        let at = expr.span.start;
+        if *kind is Bool {
+            return if *(&(*kind as Bool)) { Prop::True } else { Prop::False };
+        }
+        if *kind is Path && self.is_bare_panic(&(*kind as Path)) {
+            if !self.result.is_some() {
+                self.fail_text("`panic` as an outcome is only meaningful in `ensures`", at);
+                return Prop::True;
+            }
+            return if self.panic_mode { Prop::True } else { Prop::False };
+        }
+        if *kind is Match {
+            let matched = &(*kind as Match);
+            return self.match_prop(program, matched.scrutinee.get(), &matched.arms, at);
+        }
+        if *kind is Call {
+            let call = &(*kind as Call);
+            let callee = self.eval(program, call.callee.get());
+            if !self.ok() {
+                return Prop::True;
+            }
+            if callee is Prop {
+                return self.expand_prop(program, callee as Prop, &call.args, at);
+            }
+            return self.value_prop(program, expr);
+        }
+        if self.panic_mode && ((*kind is Binary && self.is_comparison(&(&(*kind as Binary)).op)) || *kind is Is) {
+            return self.panic_mode_atom(program, expr);
+        }
+        if *kind is Path && self.panic_mode {
+            let path = &(*kind as Path);
+            if path.segments.length() == 1 {
+                let local = self.lookup(&path.segments.get(0).name.name);
+                if !(local.is_some() && *local.get() is Prop) {
+                    return self.panic_mode_atom(program, expr);
+                }
+            }
+        }
+        if *kind is Binary {
+            let binary = &(*kind as Binary);
+            let op = &binary.op;
+            if *op is And {
+                let halves = self.short_circuit(program, binary.left.get(), binary.right.get(), false);
+                return and2(halves.left, halves.right);
+            }
+            if *op is Or {
+                let halves = self.short_circuit(program, binary.left.get(), binary.right.get(), true);
+                return or2(halves.left, halves.right);
+            }
+            if *op is Eq && alias_clause(expr).is_some() {
+                return Prop::True;
+            }
+            if *op is Implies {
+                let a = self.eval_prop(program, binary.left.get());
+                if !self.ok() {
+                    return Prop::True;
+                }
+                let b = self.eval_prop(program, binary.right.get());
+                return implies_prop(a, b);
+            }
+            if *op is Iff {
+                let a = self.eval_prop(program, binary.left.get());
+                if !self.ok() {
+                    return Prop::True;
+                }
+                let b = self.eval_prop(program, binary.right.get());
+                return iff_prop(a, b);
+            }
+            if *op is Eq || *op is Ne {
+                let left = self.eval(program, binary.left.get());
+                if !self.ok() {
+                    return Prop::True;
+                }
+                let right = self.eval(program, binary.right.get());
+                if !self.ok() {
+                    return Prop::True;
+                }
+                let proposition = self.equality(program, left, right, at);
+                return if *op is Eq { proposition } else { not_prop(proposition) };
+            }
+            if self.is_comparison(op) {
+                let left = self.eval_value(program, binary.left.get());
+                if !self.ok() {
+                    return Prop::True;
+                }
+                let right = self.eval_value(program, binary.right.get());
+                if !self.ok() {
+                    return Prop::True;
+                }
+                if !self.integral_member(program, &left.ty) || !self.integral_member(program, &right.ty) {
+                    self.fail_text("comparison needs integer operands", at);
+                    return Prop::True;
+                }
+                if *op is Lt {
+                    return lt_prop(left.term, right.term);
+                }
+                if *op is Le {
+                    return le_prop(left.term, right.term);
+                }
+                if *op is Gt {
+                    return lt_prop(right.term, left.term);
+                }
+                return le_prop(right.term, left.term);
+            }
+            return self.value_prop(program, expr);
+        }
+        if *kind is Unary && (&(*kind as Unary)).op is Not {
+            let inner = self.eval_prop(program, (&(*kind as Unary)).operand.get());
+            return not_prop(inner);
+        }
+        if *kind is Is {
+            let test = &(*kind as Is);
+            return self.is_prop(program, test.operand.get(), &test.variant, at);
+        }
+        if *kind is Forall {
+            return self.forall_prop_of(program, &(*kind as Forall));
+        }
+        if *kind is If {
+            let branch = &(*kind as If);
+            let condition = self.eval_prop(program, branch.condition.get());
+            if !self.ok() {
+                return Prop::True;
+            }
+            let then = self.block_prop(program, &branch.then);
+            if !self.ok() {
+                return Prop::True;
+            }
+            let otherwise = if branch.otherwise.is_some() { self.eval_prop(program, branch.otherwise.get().get()) } else { Prop::True };
+            return and2(implies_prop(clone_prop(&condition), then), implies_prop(not_prop(condition), otherwise));
+        }
+        if *kind is Block {
+            return self.block_prop(program, &(*kind as Block));
+        }
+        if *kind is Path {
+            let path = &(*kind as Path);
+            if path.segments.length() == 1 {
+                let local = self.lookup(&path.segments.get(0).name.name);
+                if local.is_some() && *local.get() is Prop {
+                    let found = local.unwrap();
+                    return found as Prop;
+                }
+            }
+        }
+        self.value_prop(program, expr)
+    }
+
+    mut method& forall_prop_of(program: &Program, quantified: &ForallExpr) -> Prop {
+        let ty = self.lower_type(program, &quantified.ty);
+        if !self.ok() {
+            return Prop::True;
+        }
+        let var = self.symbols.fresh(quantified.binder.name.clone());
+        self.push_scope();
+        self.bind(quantified.binder.name.clone(), Variable::Ideal(IdealLocal {term: var_term(var), ty: ty}));
+        self.binders = self.binders + 1;
+        let executing = self.executing;
+        self.executing = false;
+        let condition: Option<Prop> = Option::none();
+        if quantified.condition.is_some() {
+            condition = Option::some(self.eval_prop(program, quantified.condition.get().get()));
+        }
+        let body = if self.ok() { self.eval_prop(program, quantified.body.get()) } else { Prop::True };
+        self.executing = executing;
+        self.binders = self.binders - 1;
+        self.discard_scope();
+        if !self.ok() {
+            return Prop::True;
+        }
+        if condition.is_some() {
+            return forall_prop(var, implies_prop(condition.unwrap(), body));
+        }
+        forall_prop(var, body)
+    }
+
+    method& integral_member(program: &Program, ty: &Type) -> bool {
+        let candidates = members(ty);
+        let i = 0;
+        while i < candidates.length() {
+            if is_integral(program, candidates.get(i)) {
+                return true;
+            }
+            i = i + 1;
+        }
+        false
+    }
+
+    mut method& block_prop(program: &Program, block: &Block) -> Prop {
+        if block.stmts.length() > 0 {
+            self.fail_text("a proposition block may only contain an expression", block.span.start);
+            return Prop::True;
+        }
+        if block.tail.is_some() {
+            return self.eval_prop(program, block.tail.get().get());
+        }
+        Prop::True
+    }
+
+    mut method& panic_mode_atom(program: &Program, expr: &Expr) -> Prop {
+        let saved = self.touched_post;
+        self.touched_post = false;
+        self.panic_mode = false;
+        let proposition = self.eval_prop_inner(program, expr);
+        self.panic_mode = true;
+        let touched = self.touched_post;
+        self.touched_post = saved;
+        if touched { Prop::False } else { proposition }
+    }
+
+    mut method& match_subject(program: &Program, inner: &Expr, arms: &Vec<MatchArm>, at: usize) -> MatchSubject {
+        let empty = MatchSubject {variants: Vec::<VariantSlot>::new(), conditions: Vec::<Prop>::new(), bindings: Vec::<Option<ArmBinding>>::new(), covered: Vec::<bool>::new(), wildcard: false};
+        let operand = self.eval(program, inner);
+        if !self.ok() {
+            return empty;
+        }
+        let place = operand_place(&operand);
+        if !place.is_some() {
+            self.fail_text("`match` needs a place", inner.span.start);
+            return empty;
+        }
+        let node = self.auto_deref(program, place.unwrap(), at);
+        if !self.ok() {
+            return empty;
+        }
+        self.expand(program, node);
+        if !self.ok() {
+            return empty;
+        }
+        let ty = clone_type(&self.state.node(node).ty);
+        let slots = variants(program, &ty);
+        if !slots.is_some() {
+            let name = type_name(program, &ty);
+            self.fail_named("`", &name, "` is not a pattern type", inner.span.start);
+            return empty;
+        }
+        let slots = slots.unwrap();
+        let tagged = self.state.field(node, "tag");
+        if !tagged.is_some() {
+            self.fail_text("pattern value has no tag", at);
+            return empty;
+        }
+        let tagged = tagged.unwrap();
+        self.record_read(tagged);
+        let tag_value = self.state.value(tagged);
+        let conditions = Vec::<Prop>::new();
+        let bindings = Vec::<Option<ArmBinding>>::new();
+        let covered = Vec::<bool>::new();
+        fact filling = covered.len <= slots.len;
+        while covered.length() < slots.length() {
+            covered.push(false);
+        }
+        let wildcard = false;
+        let i = 0;
+        while i < arms.length() {
+            let arm = arms.get(i);
+            if !arm.variant.is_some() {
+                wildcard = true;
+                conditions.push(Prop::True);
+                bindings.push(Option::<ArmBinding>::none());
+            } else {
+                let name = arm.variant.get();
+                let index = variant_position(&slots, &name.name);
+                if !index.is_some() {
+                    let message = quoted(program, &ty);
+                    message.push_str(" has no variant `");
+                    message.push_str(name.name.as_str());
+                    message.push_str("`");
+                    self.fail(message, name.span.start);
+                    return empty;
+                }
+                let index = index.unwrap();
+                if index < covered.length() {
+                    *covered.get_mut(index) = true;
+                }
+                conditions.push(eq_prop(clone_term(&tag_value), int_term(index as isize)));
+                if arm.binding.is_some() {
+                    let payload = self.state.field_named(node, &name.name);
+                    if !payload.is_some() {
+                        self.fail_text("pattern value has no payload", at);
+                        return empty;
+                    }
+                    let payload = payload.unwrap();
+                    self.record_read(payload);
+                    let payload_type = clone_option_type(&slots.get(index).payload);
+                    let ty = if payload_type.is_some() { payload_type.unwrap() } else { Type::Unit };
+                    bindings.push(Option::some(ArmBinding {name: arm.binding.get().name.clone(), term: self.state.value(payload), ty: ty}));
+                } else {
+                    bindings.push(Option::<ArmBinding>::none());
+                }
+            }
+            i = i + 1;
+        }
+        MatchSubject {variants: slots, conditions: conditions, bindings: bindings, covered: covered, wildcard: wildcard}
+    }
+
+    mut method& match_prop(program: &Program, scrutinee: &Expr, arms: &Vec<MatchArm>, at: usize) -> Prop {
+        let in_old = scrutinee.kind is Old;
+        let inner = if in_old { (&(scrutinee.kind as Old)).get() } else { scrutinee };
+        if in_old && !self.before.is_some() {
+            self.fail_text("`old` is only meaningful in postconditions and update blocks", scrutinee.span.start);
+            return Prop::True;
+        }
+        let saved_touched = self.touched_post;
+        self.touched_post = false;
+        let subject = if in_old {
+            let swapped = self.enter_before();
+            let found = self.match_subject(program, inner, arms, at);
+            self.leave_before(swapped);
+            found
+        } else {
+            self.match_subject(program, inner, arms, at)
+        };
+        let touched = self.touched_post;
+        self.touched_post = saved_touched;
+        if !self.ok() {
+            return Prop::True;
+        }
+        let {variants, conditions, bindings, covered, wildcard} = subject;
+        if !wildcard && contains_false(&covered) {
+            let missing = missing_variants(&variants, &covered);
+            self.fail_named("`match` does not cover ", &missing, "", at);
+            return Prop::True;
+        }
+        if self.panic_mode && touched {
+            return Prop::False;
+        }
+        let props = Vec::<Prop>::new();
+        let seen = Vec::<Prop>::new();
+        let i = 0;
+        while i < arms.length() && i < conditions.length() && i < bindings.length() {
+            self.push_scope();
+            let binding = bindings.get(i);
+            if binding.is_some() {
+                let found = binding.get();
+                self.bind(found.name.clone(), Variable::Ideal(IdealLocal {term: clone_term(&found.term), ty: clone_type(&found.ty)}));
+            }
+            let body = self.eval_prop(program, &arms.get(i).body);
+            self.discard_scope();
+            if !self.ok() {
+                return Prop::True;
+            }
+            let guard = and2(clone_prop(conditions.get(i)), not_prop(or_props(clone_props(&seen))));
+            props.push(implies_prop(guard, body));
+            seen.push(clone_prop(conditions.get(i)));
+            i = i + 1;
+        }
+        and_props(props)
+    }
+
+    pub mut method& expand_prop(program: &Program, id: usize, args: &Vec<Expr>, at: usize) -> Prop {
+        let operands = Vec::<Operand>::new();
+        let i = 0;
+        while i < args.length() {
+            operands.push(self.eval(program, args.get(i)));
+            if !self.ok() {
+                return Prop::True;
+            }
+            i = i + 1;
+        }
+        self.expand_prop_with(program, id, operands, at)
+    }
+
+    pub mut method& expand_prop_with(program: &Program, id: usize, operands: Vec<Operand>, at: usize) -> Prop {
+        let depth = if self.shallow { 1 } else { UNFOLDING_DEPTH };
+        self.expand_prop_depth(program, id, operands, at, depth)
+    }
+
+    mut method& expand_prop_depth(program: &Program, id: usize, operands: Vec<Operand>, at: usize, depth: usize) -> Prop {
+        if id >= program.props.length() {
+            self.fail_text("proposition index out of range", at);
+            return Prop::True;
+        }
+        let decl = program.prop_decl(id);
+        if operands.length() != decl.params.length() {
+            let message = joined("`", &decl.name, "` takes ");
+            message.push_usize(decl.params.length());
+            message.push_str(" arguments, found ");
+            message.push_usize(operands.length());
+            self.fail(message, at);
+            return Prop::True;
+        }
+        let bindings = Vec::<ScopeVar>::new();
+        let terms = Vec::<Term>::new();
+        let i = 0;
+        while i < operands.length() {
+            let operand = operands.get(i);
+            terms.push(self.atom_argument(program, operand, at));
+            if !self.ok() {
+                return Prop::True;
+            }
+            let place = operand_place(operand);
+            if place.is_some() {
+                bindings.push(ScopeVar {name: decl.params.get(i).clone(), variable: Variable::Plane(place.unwrap())});
+            } else if *operand is Value {
+                let value = &(*operand as Value);
+                bindings.push(ScopeVar {name: decl.params.get(i).clone(), variable: Variable::Ideal(IdealLocal {term: clone_term(&value.term), ty: clone_type(&value.ty)})});
+            } else {
+                self.fail_named("`", decl.params.get(i), "` must be a place or a value", at);
+                return Prop::True;
+            }
+            i = i + 1;
+        }
+        let label = module_path_text(program, decl.module);
+        label.push_str("::");
+        label.push_str(decl.name.as_str());
+        let atom_term = app(Func::Named(label), terms);
+        if contains_usize(&self.expanding, id) {
+            self.recursed = true;
+            self.nested.push(operands);
+            return Prop::Holds(atom_term);
+        }
+        let saved_scopes = Vec::<Vec<ScopeVar>>::new();
+        saved_scopes.push(bindings);
+        swap_types(self.scopes, saved_scopes);
+        let saved_module = self.module;
+        self.module = decl.module;
+        let saved_ghost = self.ghost;
+        self.ghost = true;
+        let saved_recursed = self.recursed;
+        self.recursed = false;
+        let saved_nested = Vec::<Vec<Operand>>::new();
+        swap_types(self.nested, saved_nested);
+        self.expanding.push(id);
+        let executing = self.executing;
+        self.executing = false;
+        let body = self.eval_prop(program, &decl.body);
+        self.executing = executing;
+        let popped = self.expanding.pop();
+        let recursive = self.recursed;
+        self.recursed = saved_recursed;
+        let inner = Vec::<Vec<Operand>>::new();
+        swap_types(self.nested, inner);
+        swap_types(self.nested, saved_nested);
+        self.module = saved_module;
+        self.ghost = saved_ghost;
+        swap_types(self.scopes, saved_scopes);
+        if !self.ok() {
+            return Prop::True;
+        }
+        if !recursive || self.binders > 0 {
+            return body;
+        }
+        self.state.assume(definition_prop(clone_term(&atom_term), body));
+        if depth > 1 {
+            let k = 0;
+            while k < inner.length() && self.ok() {
+                let again = self.expand_prop_depth(program, id, clone_operands(inner.get(k)), at, depth - 1);
+                k = k + 1;
+            }
+        }
+        Prop::Holds(atom_term)
+    }
+
+    mut method& atom_argument(program: &Program, operand: &Operand, at: usize) -> Term {
+        let place = operand_place(operand);
+        if place.is_some() {
+            let target = self.auto_deref(program, place.unwrap(), at);
+            if !self.ok() {
+                return Term::True;
+            }
+            if self.state.node(target).content is Array {
+                self.record_read(target);
+                return self.state.value(target);
+            }
+        }
+        let read = self.read(program, clone_operand(operand), at);
+        read.term
+    }
+
+    mut method& value_prop(program: &Program, expr: &Expr) -> Prop {
+        let read = self.eval_value(program, expr);
+        if !self.ok() {
+            return Prop::True;
+        }
+        if !is_bool(program, &read.ty) {
+            let message = String::from("expected a proposition, found a value of type ");
+            message.push_str(quoted(program, &read.ty).as_str());
+            self.fail(message, expr.span.start);
+            return Prop::True;
+        }
+        Prop::Holds(read.term)
+    }
+
+    mut method& resolve_tag(program: &Program, path: &Path) -> Option<usize> {
+        if !self.in_range(program) || path.segments.length() == 0 {
+            return Option::none();
+        }
+        let scope = self.scope();
+        let resolved = scope.resolve_path(program, path);
+        if !scope.ok() {
+            return Option::none();
+        }
+        if resolved is Item && (resolved as Item) is Tag {
+            return Option::some((resolved as Item) as Tag);
+        }
+        Option::none()
+    }
+
+    mut method& is_prop(program: &Program, subject: &Expr, path: &Path, at: usize) -> Prop {
+        if subject.kind is Old {
+            if !self.before.is_some() {
+                self.fail_text("`old` is only meaningful in postconditions and update blocks", subject.span.start);
+                return Prop::True;
+            }
+            let swapped = self.enter_before();
+            let result = self.is_prop(program, (&(subject.kind as Old)).get(), path, at);
+            self.leave_before(swapped);
+            return result;
+        }
+        let operand = self.borrow_place(program, subject, at);
+        if !self.ok() {
+            return Prop::True;
+        }
+        if operand is Type {
+            let ty = operand as Type;
+            let tagged = self.resolve_tag(program, path);
+            if !tagged.is_some() {
+                self.fail_text("expected a tag", path.span.start);
+                return Prop::True;
+            }
+            return if self.type_has_tag(program, &ty, tagged.unwrap()) { Prop::True } else { Prop::False };
+        }
+        let place = operand_place(&operand);
+        if !place.is_some() {
+            self.fail_text("`is` needs a place on the left", at);
+            return Prop::True;
+        }
+        let node = place.unwrap();
+        let tagged = self.resolve_tag(program, path);
+        if tagged.is_some() {
+            return self.place_has_tag(program, node, tagged.unwrap(), at);
+        }
+        let node = self.auto_deref(program, node, at);
+        if !self.ok() {
+            return Prop::True;
+        }
+        self.expand(program, node);
+        if !self.ok() {
+            return Prop::True;
+        }
+        let ty = clone_type(&self.state.node(node).ty);
+        if path.segments.length() == 0 {
+            self.fail_text("expected a variant", path.span.start);
+            return Prop::True;
+        }
+        let variant = &path.segments.get(path.segments.length() - 1).name.name;
+        let slots = variants(program, &ty);
+        if !slots.is_some() {
+            let name = type_name(program, &ty);
+            self.fail_named("`", &name, "` is not a pattern type", at);
+            return Prop::True;
+        }
+        let index = variant_position(slots.get(), variant);
+        if !index.is_some() {
+            self.fail_named("no variant `", variant, "`", path.span.start);
+            return Prop::True;
+        }
+        let tag_plane = self.state.field(node, "tag");
+        if !tag_plane.is_some() {
+            self.fail_text("pattern value has no tag", at);
+            return Prop::True;
+        }
+        let tag_plane = tag_plane.unwrap();
+        self.record_read(tag_plane);
+        eq_prop(self.state.value(tag_plane), int_term(index.unwrap() as isize))
+    }
+
+    mut method& place_has_tag(program: &Program, node: usize, tagged: usize, at: usize) -> Prop {
+        self.record_read(node);
+        let declared = clone_type(&self.state.node(node).declared);
+        let element = self.element_type(program, node);
+        let content = &self.state.node(node).content;
+        if *content is Array && element.is_some() {
+            let types = clone_term(&(&(*content as Array)).types);
+            let index = self.symbols.fresh(String::from("i"));
+            let i = var_term(index);
+            let tag_of = select_term(types, clone_term(&i));
+            let options = Vec::<Prop>::new();
+            let candidates = members(element.get());
+            let m = 0;
+            while m < candidates.length() {
+                if self.type_has_tag(program, candidates.get(m), tagged) {
+                    options.push(eq_prop(clone_term(&tag_of), self.tag_of(candidates.get(m))));
+                }
+                m = m + 1;
+            }
+            let length = self.array_length(program, node);
+            if !length.is_some() {
+                self.fail_named("the length of `", &self.state.node(node).name, "` is not known", at);
+                return Prop::True;
+            }
+            let in_range = and2(le_prop(int_term(0), clone_term(&i)), lt_prop(i, length.unwrap()));
+            return forall_prop(index, implies_prop(in_range, or_props(options)));
+        }
+        if declared is Union {
+            let type_term = if self.in_before { self.old_type_term(node) } else { self.state.type_term(&mut self.symbols, node) };
+            let options = Vec::<Prop>::new();
+            let candidates = &(declared as Union);
+            let m = 0;
+            while m < candidates.length() {
+                if self.type_has_tag(program, candidates.get(m), tagged) {
+                    options.push(eq_prop(clone_term(&type_term), self.tag_of(candidates.get(m))));
+                }
+                m = m + 1;
+            }
+            return or_props(options);
+        }
+        if self.type_has_tag(program, &declared, tagged) { Prop::True } else { Prop::False }
+    }
+
+    pub mut method& array_length(program: &Program, array: usize) -> Option<Term> {
+        let owner = self.owner_of(array);
+        let resolved = self.resolve_places(&self.state.node(array).ty, owner);
+        if !(resolved is ArrayHead) {
+            return Option::none();
+        }
+        let root = &(&(resolved as ArrayHead)).length.root;
+        if !(*root is Plane) {
+            return Option::none();
+        }
+        let node = *(&(*root as Plane));
+        if !self.state.has(node) {
+            return Option::none();
+        }
+        self.record_read(node);
+        Option::some(self.state.value(node))
+    }
+
+    pub mut method& equality(program: &Program, left: Operand, right: Operand, at: usize) -> Prop {
+        if (left is TypeTag && right is Type) || (left is Type && right is TypeTag) {
+            let tagged = if left is TypeTag { clone_term(&(left as TypeTag)) } else { clone_term(&(right as TypeTag)) };
+            let ty = if left is Type { clone_type(&(left as Type)) } else { clone_type(&(right as Type)) };
+            return eq_prop(tagged, self.tag_of(&ty));
+        }
+        if left is TypeTag && right is TypeTag {
+            return eq_prop(left as TypeTag, right as TypeTag);
+        }
+        if left is Type && right is Type {
+            return if same(&(left as Type), &(right as Type)) { Prop::True } else { Prop::False };
+        }
+        let both_places = left is Place && right is Place;
+        let a = if both_places { Option::some(*(&(left as Place))) } else { Option::<usize>::none() };
+        let b = if both_places { Option::some(*(&(right as Place))) } else { Option::<usize>::none() };
+        let va = self.read(program, left, at);
+        if !self.ok() {
+            return Prop::True;
+        }
+        let vb = self.read(program, right, at);
+        if !self.ok() {
+            return Prop::True;
+        }
+        self.check_comparable(program, &va.ty, &vb.ty, at);
+        if !self.ok() {
+            return Prop::True;
+        }
+        if both_places && va.ty is Union && vb.ty is Union {
+            let tag_a = clone_option_term(&self.state.node(a.unwrap()).type_term);
+            let tag_b = clone_option_term(&self.state.node(b.unwrap()).type_term);
+            if tag_a.is_some() && tag_b.is_some() {
+                return and2(eq_prop(va.term, vb.term), eq_prop(tag_a.unwrap(), tag_b.unwrap()));
+            }
+        }
+        eq_prop(va.term, vb.term)
+    }
+
+    mut method& check_comparable(program: &Program, a: &Type, b: &Type, at: usize) {
+        let integral = is_integral(program, a) && is_integral(program, b);
+        let literal = *a is Integer || *b is Integer;
+        if integral || literal || same(&erase_places(a), &erase_places(b)) || *a is Null || *b is Null || member_of(program, a, b) || member_of(program, b, a) {
+            return;
+        }
+        let message = String::from("cannot compare ");
+        message.push_str(quoted(program, a).as_str());
+        message.push_str(" with ");
+        message.push_str(quoted(program, b).as_str());
+        self.fail(message, at);
+    }
+
+    mut method& unary(program: &Program, op: &UnaryOp, operand: &Expr, at: usize) -> Operand {
+        if *op is Deref {
+            let inner = self.eval(program, operand);
+            if !self.ok() {
+                return Operand::Unit;
+            }
+            if inner is Place {
+                return Operand::Place(self.deref_plane(program, inner as Place, at));
+            }
+            if inner is Ref {
+                return Operand::Place((inner as Ref).node);
+            }
+            self.fail_text("only pointers can be dereferenced", at);
+            return Operand::Unit;
+        }
+        if *op is Not {
+            let proposition = self.eval_condition(program, operand);
+            if !self.ok() {
+                return Operand::Unit;
+            }
+            return self.materialize_prop(program, not_prop(proposition));
+        }
+        if *op is Negate {
+            let read = self.eval_value(program, operand);
+            if !self.ok() {
+                return Operand::Unit;
+            }
+            if !is_integral(program, &read.ty) {
+                self.fail_text("negation needs an integer", at);
+                return Operand::Unit;
+            }
+            return Operand::Value(ValueOperand {term: negated(read.term), ty: read.ty});
+        }
+        self.borrow(program, clone_ref_kind(&(*op as Ref)), operand, at)
+    }
+
+    mut method& borrow(program: &Program, kind: RefKind, operand: &Expr, at: usize) -> Operand {
+        if operand.kind is Slice {
+            let sliced = &(operand.kind as Slice);
+            if !sliced.high.is_some() {
+                self.fail_text("a borrowed slice needs an upper bound", at);
+                return Operand::Unit;
+            }
+            return self.slice(program, sliced.base.get(), sliced.low.get(), sliced.high.get().get(), kind, at);
+        }
+        if operand.kind is Cast {
+            let cast = &(operand.kind as Cast);
+            let subject = self.eval(program, cast.operand.get());
+            if !self.ok() {
+                return Operand::Unit;
+            }
+            let variant = self.variant_name(program, &subject, &cast.ty);
+            let place = operand_place(&subject);
+            if variant.is_some() && place.is_some() {
+                let node = self.auto_deref(program, place.unwrap(), at);
+                if !self.ok() {
+                    return Operand::Unit;
+                }
+                let payload = self.variant_payload(program, node, &variant.unwrap(), at);
+                if !self.ok() {
+                    return Operand::Unit;
+                }
+                if kind is Mutable && !self.state.node(payload).writable {
+                    self.fail_named("`", &self.state.node(payload).name, "` is not writable here, so `&mut` cannot be taken", at);
+                    return Operand::Unit;
+                }
+                return Operand::Ref(RefOperand {kind: kind, node: payload});
+            }
+        }
+        let inner = self.eval(program, operand);
+        if !self.ok() {
+            return Operand::Unit;
+        }
+        if inner is Place {
+            let node = inner as Place;
+            if kind is Mutable && !self.state.node(node).writable {
+                self.fail_named("`", &self.state.node(node).name, "` is not writable here, so `&mut` cannot be taken", at);
+                return Operand::Unit;
+            }
+            if self.dead(node) {
+                self.fail_named("`", &self.state.node(node).name, "` cannot be borrowed: its storage has been moved, dropped, reallocated or freed", at);
+                return Operand::Unit;
+            }
+            return Operand::Ref(RefOperand {kind: kind, node: node});
+        }
+        if inner is Value {
+            let {term, ty} = inner as Value;
+            let ty = if ty is Integer { self.machine_named(program, "usize") } else { ty };
+            let node = self.bind_value(program, String::from("temporary"), Operand::Value(ValueOperand {term: term, ty: clone_type(&ty)}), &ty, at);
+            if !self.ok() {
+                return Operand::Unit;
+            }
+            return Operand::Ref(RefOperand {kind: kind, node: node});
+        }
+        self.fail_text("`&` needs a place", at);
+        Operand::Unit
+    }
+
+    mut method& binary(program: &Program, expr: &Expr) -> Operand
+        where expr.kind is Binary
+    {
+        let binary = &(expr.kind as Binary);
+        let op = &binary.op;
+        if *op is Add || *op is Sub || *op is Mul || *op is Div || *op is Rem || *op is BitAnd || *op is BitOr || *op is BitXor || *op is Shl || *op is Shr {
+            let a = self.eval_value(program, binary.left.get());
+            if !self.ok() {
+                return Operand::Unit;
+            }
+            let b = self.eval_value(program, binary.right.get());
+            if !self.ok() {
+                return Operand::Unit;
+            }
+            let result = self.arithmetic(program, op, a, b, expr.span.start);
+            if !self.ok() {
+                return Operand::Unit;
+            }
+            return Operand::Value(ValueOperand {term: result.term, ty: result.ty});
+        }
+        let proposition = self.eval_condition(program, expr);
+        if !self.ok() {
+            return Operand::Unit;
+        }
+        self.materialize_prop(program, proposition)
+    }
+
+    pub mut method& arithmetic(program: &Program, op: &BinaryOp, a: Read, b: Read, at: usize) -> Read {
+        let failed = Read {term: Term::True, ty: Type::Unit};
+        if !is_integral(program, &a.ty) || !is_integral(program, &b.ty) {
+            let message = String::from("arithmetic needs integers, found ");
+            message.push_str(quoted(program, &a.ty).as_str());
+            message.push_str(" and ");
+            message.push_str(quoted(program, &b.ty).as_str());
+            self.fail(message, at);
+            return failed;
+        }
+        let result_type = if a.ty is Integer && b.ty is Integer {
+            Type::Integer
+        } else if a.ty is Integer {
+            clone_type(&b.ty)
+        } else if b.ty is Integer {
+            clone_type(&a.ty)
+        } else if same(&scalar_base(program, &a.ty), &scalar_base(program, &b.ty)) {
+            scalar_base(program, &a.ty)
+        } else {
+            let message = String::from("mismatched operand types ");
+            message.push_str(quoted(program, &a.ty).as_str());
+            message.push_str(" and ");
+            message.push_str(quoted(program, &b.ty).as_str());
+            self.fail(message, at);
+            return failed;
+        };
+        let left = term_of_read(a);
+        let right = term_of_read(b);
+        let power = shift_power(&right);
+        let exact = if *op is Add { add_term(left, clone_term(&right)) }
+            else if *op is Sub { sub_term(left, clone_term(&right)) }
+            else if *op is Mul { mul_term(left, clone_term(&right)) }
+            else if *op is Div { binary_term(Func::Div, left, clone_term(&right)) }
+            else if *op is Rem { binary_term(Func::Rem, left, clone_term(&right)) }
+            else if *op is Shl && power.is_some() { mul_term(left, power.unwrap()) }
+            else if *op is Shr && power.is_some() { binary_term(Func::Div, left, power.unwrap()) }
+            else if *op is Shl { binary_term(Func::Named(String::from("shl")), left, clone_term(&right)) }
+            else if *op is Shr { binary_term(Func::Named(String::from("shr")), left, clone_term(&right)) }
+            else if *op is BitAnd { binary_term(Func::Named(String::from("bitand")), left, clone_term(&right)) }
+            else if *op is BitOr { binary_term(Func::Named(String::from("bitor")), left, clone_term(&right)) }
+            else { binary_term(Func::Named(String::from("bitxor")), left, clone_term(&right)) };
+        if self.in_proposition {
+            return Read {term: exact, ty: result_type};
+        }
+        let found = machine(program, &result_type);
+        if !found.is_some() {
+            return Read {term: exact, ty: result_type};
+        }
+        let bounds = found.unwrap();
+        let label = String::new();
+        render_term(program, &self.symbols, &exact, &mut label);
+        label.push_str(" as ");
+        type_text(program, &result_type, &mut label);
+        let result = self.fresh(label);
+        self.state.assume(le_prop(machine_min(&bounds), clone_term(&result)));
+        self.state.assume(le_prop(clone_term(&result), machine_max(&bounds)));
+        let defined = if *op is Div || *op is Rem {
+            ne_prop(right, int_term(0))
+        } else {
+            and2(le_prop(machine_min(&bounds), clone_term(&exact)), le_prop(clone_term(&exact), machine_max(&bounds)))
+        };
+        self.state.assume(implies_prop(defined, eq_prop(clone_term(&result), exact)));
+        Read {term: result, ty: result_type}
+    }
+
+    pub mut method& known_shape(program: &Program, node: usize, at: usize) {
+        let ty = clone_type(&self.state.node(node).ty);
+        if !(ty is Shape) || self.in_proposition {
+            return;
+        }
+        let inner = clone_type((&(ty as Shape)).get());
+        let goal = eq_prop(self.state.type_term(&mut self.symbols, node), self.tag_of(&inner));
+        let what = joined("`", &self.state.node(node).name, "` holds a ");
+        what.push_str(quoted(program, &inner).as_str());
+        what.push_str(" here");
+        self.prove(program, &goal, at, what);
+    }
+
+    mut method& convert_pointer(program: &Program, node: usize, target: Type, suffix: str, at: usize) -> Operand
+        where utf8(suffix.data, suffix.len)
+    {
+        let moved = self.copy_plane(node, joined("", &self.state.node(node).name, suffix), Option::<Parent>::none());
+        replace_type(&mut self.state.plane_mut(moved).declared, clone_type(&target));
+        self.state.set_type(&mut self.symbols, moved, target);
+        self.mark_moved(program, node, at);
+        if !self.ok() {
+            return Operand::Unit;
+        }
+        Operand::Place(moved)
+    }
+
+    pub mut method& cast(program: &Program, operand: Operand, target: Type, at: usize) -> Operand {
+        if operand is Place {
+            let node = *(&(operand as Place));
+            self.known_shape(program, node, at);
+            if !self.ok() {
+                return Operand::Unit;
+            }
+            let source = clone_type(&self.state.node(node).ty);
+            if target is Shared && source is Unique {
+                let allocation = self.state.target(node);
+                if !allocation.is_some() {
+                    self.fail_text("unique pointer has no target", at);
+                    return Operand::Unit;
+                }
+                self.state.set_share_count(allocation.unwrap(), int_term(1));
+                let {inner, place} = source as Unique;
+                return self.convert_pointer(program, node, Type::Shared(PointerType {inner: inner, place: place}), " as shared", at);
+            }
+            if target is Unique && source is Shared {
+                let allocation = self.state.target(node);
+                if !allocation.is_some() {
+                    self.fail_text("shared pointer has no target", at);
+                    return Operand::Unit;
+                }
+                let allocation = allocation.unwrap();
+                let count = self.share_count(allocation);
+                if !self.prove_text(program, &eq_prop(count, int_term(1)), at, "the shared pointer is the only one") {
+                    return Operand::Unit;
+                }
+                self.adjust_share_count(allocation, -1);
+                let {inner, place} = source as Shared;
+                return self.convert_pointer(program, node, Type::Unique(PointerType {inner: inner, place: place}), " as unique", at);
+            }
+        }
+        let read = self.read(program, operand, at);
+        if !self.ok() {
+            return Operand::Unit;
+        }
+        let source = clone_type(&read.ty);
+        let term = term_of_read(read);
+        let from = machine(program, &source);
+        let to = machine(program, &target);
+        if from.is_some() && to.is_some() {
+            if self.in_proposition || machine_fits(from.get(), to.get()) {
+                return Operand::Value(ValueOperand {term: term, ty: target});
+            }
+            let bounds = to.unwrap();
+            let result = self.fresh_text("cast");
+            self.state.assume(le_prop(machine_min(&bounds), clone_term(&result)));
+            self.state.assume(le_prop(clone_term(&result), machine_max(&bounds)));
+            let within = and2(le_prop(machine_min(&bounds), clone_term(&term)), le_prop(clone_term(&term), machine_max(&bounds)));
+            self.state.assume(implies_prop(within, eq_prop(clone_term(&result), term)));
+            return Operand::Value(ValueOperand {term: result, ty: target});
+        }
+        let inner = underlying(program, &source);
+        if inner.is_some() && same(inner.get(), &target) {
+            return Operand::Value(ValueOperand {term: term, ty: target});
+        }
+        if source is Integer && to.is_some() {
+            return Operand::Value(ValueOperand {term: term, ty: target});
+        }
+        let message = String::from("cannot cast ");
+        message.push_str(quoted(program, &source).as_str());
+        message.push_str(" to ");
+        message.push_str(quoted(program, &target).as_str());
+        self.fail(message, at);
+        Operand::Unit
+    }
+
+    pub mut method& borrow_place(program: &Program, expr: &Expr, at: usize) -> Operand {
+        if !(expr.kind is Cast) {
+            return self.eval(program, expr);
+        }
+        let cast = &(expr.kind as Cast);
+        let subject = self.borrow_place(program, cast.operand.get(), at);
+        if !self.ok() {
+            return Operand::Unit;
+        }
+        let variant = self.variant_name(program, &subject, &cast.ty);
+        let place = operand_place(&subject);
+        if variant.is_some() && place.is_some() {
+            let node = self.auto_deref(program, place.unwrap(), at);
+            if !self.ok() {
+                return Operand::Unit;
+            }
+            return Operand::Place(self.variant_payload(program, node, &variant.unwrap(), at));
+        }
+        let ty = self.lower_type(program, &cast.ty);
+        if !self.ok() {
+            return Operand::Unit;
+        }
+        self.cast(program, subject, ty, at)
+    }
+
+    pub mut method& variant_payload(program: &Program, node: usize, variant: &String, at: usize) -> usize {
+        let ty = clone_type(&self.state.node(node).ty);
+        let slots = variants(program, &ty);
+        if !slots.is_some() {
+            let name = type_name(program, &ty);
+            self.fail_named("`", &name, "` is not a pattern type", at);
+            return 0;
+        }
+        let slots = slots.unwrap();
+        let index = variant_position(&slots, variant);
+        if !index.is_some() {
+            self.fail_named("no variant `", variant, "`", at);
+            return 0;
+        }
+        let index = index.unwrap();
+        let payload = clone_option_type(&slots.get(index).payload);
+        if ty is Union && !self.specifying() && !self.in_before {
+            let live = self.resolve_union(program, node, at);
+            if !self.ok() {
+                return 0;
+            }
+            let candidates = &(ty as Union);
+            let form: Option<Type> = Option::none();
+            let m = 0;
+            while m < candidates.length() && !form.is_some() {
+                if variants(program, candidates.get(m)).is_some() {
+                    form = Option::some(clone_type(candidates.get(m)));
+                }
+                m = m + 1;
+            }
+            if !form.is_some() {
+                self.fail_text("union has no pattern member", at);
+                return 0;
+            }
+            let form = form.unwrap();
+            if !same_type(&live, &form) {
+                let message = joined("`", &self.state.node(node).name, "` holds a ");
+                message.push_str(quoted(program, &live).as_str());
+                message.push_str(" here, not a ");
+                message.push_str(quoted(program, &form).as_str());
+                self.fail(message, at);
+                return 0;
+            }
+            self.state.set_type(&mut self.symbols, node, form);
+        }
+        self.expand(program, node);
+        if !self.ok() {
+            return 0;
+        }
+        let tagged = self.state.field(node, "tag");
+        let payload_plane = self.state.field_named(node, variant);
+        if !tagged.is_some() || !payload_plane.is_some() {
+            self.fail_text("pattern value has no tag", at);
+            return 0;
+        }
+        let tagged = tagged.unwrap();
+        let payload_plane = payload_plane.unwrap();
+        if self.specifying() {
+            return payload_plane;
+        }
+        let goal = eq_prop(self.state.value(tagged), int_term(index as isize));
+        let what = joined("`", &self.state.node(node).name, "` is `");
+        what.push_str(variant.as_str());
+        what.push_str("`");
+        if !self.prove(program, &goal, at, what) {
+            return 0;
+        }
+        if !self.in_before {
+            let payload_type = if payload.is_some() { payload.unwrap() } else { Type::Unit };
+            self.state.set_type(&mut self.symbols, payload_plane, payload_type);
+        }
+        payload_plane
+    }
+}
+
+fn contains_false(values: &Vec<bool>) -> bool {
+    let i = 0;
+    while i < values.length() {
+        if !*values.get(i) {
+            return true;
+        }
+        i = i + 1;
+    }
+    false
+}
