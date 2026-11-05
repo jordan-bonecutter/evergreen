@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::rc::Rc;
+use std::sync::Arc;
 
 use num_bigint::BigInt;
 use num_traits::{One, Signed, Zero};
@@ -26,7 +26,7 @@ pub struct Prover {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum Symbol {
     Var(Var),
-    Named(Rc<str>),
+    Named(Arc<str>),
 }
 
 const FAR: u8 = 8;
@@ -239,12 +239,12 @@ fn literal_of(prop: &Prop) -> Option<Lit> {
         Prop::Eq(a, b) => Some(Lit::Eq(a.clone(), b.clone())),
         Prop::Le(a, b) => Some(Lit::Le(a.clone(), b.clone())),
         Prop::Lt(a, b) => Some(Lit::Lt(a.clone(), b.clone())),
-        Prop::Holds(t) => Some(Lit::Eq(t.clone(), Rc::new(Term::True))),
+        Prop::Holds(t) => Some(Lit::Eq(t.clone(), Arc::new(Term::True))),
         Prop::Not(inner) => match &**inner {
             Prop::Eq(a, b) => Some(Lit::Ne(a.clone(), b.clone())),
             Prop::Le(a, b) => Some(Lit::Lt(b.clone(), a.clone())),
             Prop::Lt(a, b) => Some(Lit::Le(b.clone(), a.clone())),
-            Prop::Holds(t) => Some(Lit::Eq(t.clone(), Rc::new(Term::False))),
+            Prop::Holds(t) => Some(Lit::Eq(t.clone(), Arc::new(Term::False))),
             Prop::Not(inner) => literal_of(inner),
             _ => None,
         },
@@ -299,8 +299,8 @@ impl Branch {
             (Prop::Le(a, b), false) => self.literal(Lit::Lt(b, a)),
             (Prop::Lt(a, b), true) => self.literal(Lit::Lt(a, b)),
             (Prop::Lt(a, b), false) => self.literal(Lit::Le(b, a)),
-            (Prop::Holds(t), true) => self.literal(Lit::Eq(t, Rc::new(Term::True))),
-            (Prop::Holds(t), false) => self.literal(Lit::Eq(t, Rc::new(Term::False))),
+            (Prop::Holds(t), true) => self.literal(Lit::Eq(t, Arc::new(Term::True))),
+            (Prop::Holds(t), false) => self.literal(Lit::Eq(t, Arc::new(Term::False))),
             (Prop::Not(p), positive) => self.add(*p, !positive, prover),
             (Prop::And(ps), true) => ps.into_iter().for_each(|p| self.add(p, true, prover)),
             (Prop::And(ps), false) => self.split(ps.into_iter().map(Prop::not).collect()),
@@ -742,7 +742,7 @@ impl Theory {
                 }
             }
         }
-        let mut named: BTreeMap<Rc<str>, Vec<NodeId>> = BTreeMap::new();
+        let mut named: BTreeMap<Arc<str>, Vec<NodeId>> = BTreeMap::new();
         for id in self.cc.ids() {
             if let Some(Func::Named(name)) = self.cc.func(id) {
                 named.entry(name.clone()).or_default().push(id);
@@ -827,8 +827,8 @@ impl Theory {
         if branch.unfolded.len() >= UNFOLDING_LIMIT {
             return None;
         }
-        let truth = self.cc.lookup(&Rc::new(Term::True));
-        let falsity = self.cc.lookup(&Rc::new(Term::False));
+        let truth = self.cc.lookup(&Arc::new(Term::True));
+        let falsity = self.cc.lookup(&Arc::new(Term::False));
         let holds = |atom: &TermRef, expected: bool| {
             let value = if expected { truth } else { falsity };
             matches!((self.cc.lookup(atom), value), (Some(id), Some(value)) if self.cc.same(id, value))

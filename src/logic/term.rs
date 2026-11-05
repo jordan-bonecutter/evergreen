@@ -1,5 +1,5 @@
 use std::fmt;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use num_bigint::BigInt;
 
@@ -16,7 +16,7 @@ pub enum Func {
     Neg,
     Select,
     Store,
-    Named(Rc<str>),
+    Named(Arc<str>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -28,7 +28,7 @@ pub enum Term {
     App(Func, Vec<TermRef>),
 }
 
-pub type TermRef = Rc<Term>;
+pub type TermRef = Arc<Term>;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Prop {
@@ -48,15 +48,15 @@ pub enum Prop {
 }
 
 pub fn int(value: impl Into<BigInt>) -> TermRef {
-    Rc::new(Term::Int(value.into()))
+    Arc::new(Term::Int(value.into()))
 }
 
 pub fn var(v: Var) -> TermRef {
-    Rc::new(Term::Var(v))
+    Arc::new(Term::Var(v))
 }
 
 pub fn app(func: Func, args: Vec<TermRef>) -> TermRef {
-    Rc::new(Term::App(func, args))
+    Arc::new(Term::App(func, args))
 }
 
 pub fn add(a: TermRef, b: TermRef) -> TermRef {
@@ -83,7 +83,7 @@ pub fn store(array: TermRef, index: TermRef, value: TermRef) -> TermRef {
 }
 
 pub fn named(name: &str, args: Vec<TermRef>) -> TermRef {
-    app(Func::Named(Rc::from(name)), args)
+    app(Func::Named(Arc::from(name)), args)
 }
 
 pub fn project(term: &TermRef, k: usize) -> TermRef {
@@ -236,7 +236,7 @@ pub fn substitute_term(term: &TermRef, from: Var, to: &TermRef) -> TermRef {
         Term::Var(v) if *v == from => to.clone(),
         Term::App(func, args) => {
             let mapped: Vec<TermRef> = args.iter().map(|arg| substitute_term(arg, from, to)).collect();
-            if mapped.iter().zip(args).all(|(a, b)| Rc::ptr_eq(a, b)) { term.clone() } else { app(func.clone(), mapped) }
+            if mapped.iter().zip(args).all(|(a, b)| Arc::ptr_eq(a, b)) { term.clone() } else { app(func.clone(), mapped) }
         }
         _ => term.clone(),
     }

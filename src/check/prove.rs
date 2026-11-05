@@ -95,22 +95,21 @@ impl Equalities {
     }
 }
 
-pub fn entailed_counted(state: &State, goal: &Prop) -> (Result<(), Outcome>, usize) {
-    let (outcome, checks) = attempt(&state.hyps, goal, BUDGET);
+pub fn entailed_counted(hyps: &[Prop], goal: &Prop) -> (Result<(), Outcome>, usize) {
+    let (outcome, checks) = attempt(hyps, goal, BUDGET);
     (match outcome {
         Outcome::Proved => Ok(()),
         other => Err(other),
     }, checks)
 }
 
-pub fn failure(program: &Program, state: &State, span: Span, what: &str, goal: &Prop, outcome: Outcome) -> Diagnostic {
-    let symbols = state.symbols.borrow();
-    let mut diagnostic = Diagnostic::new(span, format!("cannot prove {what}: {}", render_prop(program, &symbols, goal)));
+pub fn failure(program: &Program, symbols: &Symbols, span: Span, what: &str, goal: &Prop, outcome: Outcome) -> Diagnostic {
+    let mut diagnostic = Diagnostic::new(span, format!("cannot prove {what}: {}", render_prop(program, symbols, goal)));
     match outcome {
         Outcome::Exhausted => diagnostic = diagnostic.note("proof search exhausted its budget"),
         Outcome::Open(_) if matches!(goal, Prop::False) => {}
         Outcome::Open(literals) => {
-            let shown: Vec<String> = literals.iter().take(40).map(|l| render_prop(program, &symbols, l)).collect();
+            let shown: Vec<String> = literals.iter().take(40).map(|l| render_prop(program, symbols, l)).collect();
             if !shown.is_empty() {
                 diagnostic = diagnostic.note(format!("the goal is false when:\n    {}", shown.join("\n    ")));
             }

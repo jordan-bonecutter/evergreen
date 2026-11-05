@@ -146,7 +146,7 @@ impl Ctx<'_> {
             if let Some(machine) = self.types().machine(&ty).cloned() {
                 let value = self.state.value(plane);
                 if machine.repr == crate::model::types::Repr::Boolean {
-                    self.state.assume(Prop::or([Prop::eq(value.clone(), std::rc::Rc::new(crate::logic::term::Term::True)), Prop::eq(value, std::rc::Rc::new(crate::logic::term::Term::False))]));
+                    self.state.assume(Prop::or([Prop::eq(value.clone(), std::sync::Arc::new(crate::logic::term::Term::True)), Prop::eq(value, std::sync::Arc::new(crate::logic::term::Term::False))]));
                 } else {
                     self.state.assume(Prop::Le(int(machine.min()), value.clone()));
                     self.state.assume(Prop::Le(value, int(machine.max())));

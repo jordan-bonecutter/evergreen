@@ -1050,7 +1050,14 @@ Both compilers check in parallel. The Rust checker gives every type, every
 bodied function and every impl to a pool of worker threads, one `Checker`
 per worker, and reports diagnostics in declaration order; `EVG_THREADS=n`
 sets the pool size and `EVG_OBLIGATIONS` forces one worker so the dump
-stays in order. The self-hosted checker spawns one `Worker` task per CPU
+stays in order. Within a unit the Rust checker does not prove as it walks:
+each obligation is recorded with the hypotheses in force and the walk goes
+on as if it held, and when the unit ends its obligations are proved on as
+many threads as are idle, with the earliest failure in walk order reported.
+Terms are reference counted atomically so an obligation can move between
+threads. The self-hosted checker proves as it walks: its terms are owned
+trees, so sending an obligation to another thread means copying every
+hypothesis, which costs about as much as the proof itself. The self-hosted checker spawns one `Worker` task per CPU
 (`std::thread::available_parallelism`), each of which loads and resolves
 the program for itself, since a `&Program` cannot cross a thread, and
 checks every `stride`-th type and impl and every `stride`-th function in

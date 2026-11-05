@@ -87,7 +87,7 @@ fn division_bounds() {
 fn boolean_atoms() {
     let flag = v(1);
     let holds = Prop::Holds(flag.clone());
-    assert!(proved(&[holds.clone()], &Prop::Eq(flag.clone(), std::rc::Rc::new(Term::True))));
+    assert!(proved(&[holds.clone()], &Prop::Eq(flag.clone(), std::sync::Arc::new(Term::True))));
     assert!(!proved(&[], &holds));
 }
 

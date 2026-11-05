@@ -1,4 +1,3 @@
-use std::rc::Rc;
 
 use crate::check::state::{Content, PlaneId, State};
 use crate::check::{Ctx, Local};
@@ -58,7 +57,7 @@ impl Ctx<'_> {
         }
         match &expr.kind {
             ExprKind::Integer(value) => Ok(Operand::Value(int(value.clone()), Type::Integer)),
-            ExprKind::Bool(value) => Ok(Operand::Value(Rc::new(if *value { Term::True } else { Term::False }), self.bool_type())),
+            ExprKind::Bool(value) => Ok(Operand::Value(std::sync::Arc::new(if *value { Term::True } else { Term::False }), self.bool_type())),
             ExprKind::Str(text) => Ok(Operand::Place(self.string_literal(text, expr.span)?)),
             ExprKind::Slice { .. } => Err(Diagnostic::new(expr.span, "a slice must be borrowed: write `&a[low..high]`")),
             ExprKind::Unit => Ok(Operand::Unit),
@@ -558,13 +557,13 @@ impl Ctx<'_> {
 
     pub fn materialize_prop(&mut self, prop: Prop, _span: Span) -> Operand {
         match prop {
-            Prop::True => Operand::Value(Rc::new(Term::True), self.bool_type()),
-            Prop::False => Operand::Value(Rc::new(Term::False), self.bool_type()),
+            Prop::True => Operand::Value(std::sync::Arc::new(Term::True), self.bool_type()),
+            Prop::False => Operand::Value(std::sync::Arc::new(Term::False), self.bool_type()),
             Prop::Holds(term) => Operand::Value(term, self.bool_type()),
             other => {
                 let value = self.fresh("condition");
                 self.state.assume(Prop::Holds(value.clone()).iff(other));
-                self.state.assume(Prop::or([Prop::eq(value.clone(), Rc::new(Term::True)), Prop::eq(value.clone(), Rc::new(Term::False))]));
+                self.state.assume(Prop::or([Prop::eq(value.clone(), std::sync::Arc::new(Term::True)), Prop::eq(value.clone(), std::sync::Arc::new(Term::False))]));
                 Operand::Value(value, self.bool_type())
             }
         }

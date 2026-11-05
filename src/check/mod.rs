@@ -32,6 +32,18 @@ pub struct Checker<'a> {
     pub may_panic: Vec<bool>,
     pub obligations: std::cell::Cell<usize>,
     pub cache: RefCell<cache::Cache>,
+    pub provers: usize,
+    pub idle: &'a std::sync::atomic::AtomicUsize,
+    pub pending: RefCell<Vec<Obligation>>,
+}
+
+pub struct Obligation {
+    order: usize,
+    hyps: Vec<Prop>,
+    goal: Prop,
+    span: Span,
+    what: String,
+    key: u64,
 }
 
 pub struct Report {
@@ -61,11 +73,13 @@ pub fn check_program(program: &Program) -> Report {
         _ => std::cmp::Reverse(0),
     });
     let next = std::sync::atomic::AtomicUsize::new(0);
-    let workers = worker_count().min(units.len()).max(1);
+    let provers = worker_count();
+    let workers = provers.min(units.len()).max(1);
     let results = std::sync::Mutex::new(Vec::new());
     let obligations = std::sync::atomic::AtomicUsize::new(0);
+    let idle = std::sync::atomic::AtomicUsize::new(0);
     let work = || {
-        let checker = Checker { program, types: Types { program }, symbols: Rc::new(RefCell::new(Symbols::default())), may_panic: may_panic.clone(), obligations: std::cell::Cell::new(0), cache: RefCell::new(cache::Cache::open()) };
+        let checker = Checker { program, types: Types { program }, symbols: Rc::new(RefCell::new(Symbols::default())), may_panic: may_panic.clone(), obligations: std::cell::Cell::new(0), cache: RefCell::new(cache::Cache::open()), provers, idle: &idle, pending: RefCell::new(Vec::new()) };
         loop {
             let Some(k) = order.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)).copied() else { break };
             if let Err(diagnostic) = checker.check_unit(units[k]) {
@@ -73,6 +87,7 @@ pub fn check_program(program: &Program) -> Report {
             }
         }
         obligations.fetch_add(checker.obligations.get(), std::sync::atomic::Ordering::Relaxed);
+        idle.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     };
     if workers == 1 {
         work();
@@ -102,7 +117,60 @@ fn worker_count() -> usize {
 }
 
 impl Checker<'_> {
+    fn defers(&self) -> bool {
+        self.provers > 1 && !tracing() && std::env::var_os("EVG_OBLIGATIONS").is_none() && std::env::var_os("EVG_DUMP").is_none()
+    }
+
     fn check_unit(&self, unit: Unit) -> Result<()> {
+        let walked = self.walk_unit(unit);
+        let order = 2 * self.obligations.get() + 1;
+        let pending = std::mem::take(&mut *self.pending.borrow_mut());
+        match (walked, self.settle(pending)) {
+            (Err(walk), Some((first, _))) if order < first => Err(walk),
+            (_, Some((_, failed))) => Err(failed),
+            (walked, None) => walked,
+        }
+    }
+
+    fn settle(&self, pending: Vec<Obligation>) -> Option<(usize, Diagnostic)> {
+        if pending.is_empty() {
+            return None;
+        }
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let verdicts = std::sync::Mutex::new(Vec::new());
+        let prove = || loop {
+            let k = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let Some(obligation) = pending.get(k) else { break };
+            let (result, _) = prove::entailed_counted(&obligation.hyps, &obligation.goal);
+            verdicts.lock().expect("verdicts").push((k, result));
+        };
+        let threads = (1 + self.idle.load(std::sync::atomic::Ordering::Relaxed)).min(self.provers).min(pending.len());
+        if threads <= 1 {
+            prove();
+        } else {
+            std::thread::scope(|scope| {
+                for _ in 0..threads {
+                    std::thread::Builder::new().stack_size(WORKER_STACK).spawn_scoped(scope, &prove).expect("prover thread");
+                }
+            });
+        }
+        let mut cache = self.cache.borrow_mut();
+        let symbols = self.symbols.borrow();
+        let mut first: Option<(usize, Diagnostic)> = None;
+        for (k, result) in verdicts.into_inner().expect("verdicts") {
+            let obligation = &pending[k];
+            match result {
+                Ok(()) => cache.record(obligation.key),
+                Err(outcome) if first.as_ref().is_none_or(|(order, _)| obligation.order < *order) => {
+                    first = Some((obligation.order, prove::failure(self.program, &symbols, obligation.span, &obligation.what, &obligation.goal, outcome)));
+                }
+                Err(_) => {}
+            }
+        }
+        first
+    }
+
+    fn walk_unit(&self, unit: Unit) -> Result<()> {
         let program = self.program;
         match unit {
             Unit::Type(id) => self.check_type_decl(id, program.type_decl(id)),
@@ -576,7 +644,12 @@ impl<'a> Ctx<'a> {
         if self.checker.cache.borrow().contains(key) {
             return Ok(());
         }
-        let (result, checks) = prove::entailed_counted(&self.state, goal);
+        if self.checker.defers() {
+            let order = 2 * self.checker.obligations.get();
+            self.checker.pending.borrow_mut().push(Obligation { order, hyps: self.state.hyps.clone(), goal: goal.clone(), span, what: what.to_owned(), key });
+            return Ok(());
+        }
+        let (result, checks) = prove::entailed_counted(&self.state.hyps, goal);
         if result.is_ok() {
             self.checker.cache.borrow_mut().record(key);
         }
@@ -599,7 +672,7 @@ impl<'a> Ctx<'a> {
             let symbols = self.state.symbols.borrow();
             eprintln!("    [{:>6.0?} {checks:>5} checks] {} hyps | {what}: {}", started.map_or(std::time::Duration::ZERO, |s| s.elapsed()), self.state.hyps.len(), prove::render_prop(self.program(), &symbols, goal));
         }
-        result.map_err(|outcome| prove::failure(self.program(), &self.state, span, what, goal, outcome))
+        result.map_err(|outcome| prove::failure(self.program(), &self.state.symbols.borrow(), span, what, goal, outcome))
     }
 
     pub fn fresh(&self, name: &str) -> TermRef {
