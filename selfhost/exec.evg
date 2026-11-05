@@ -403,6 +403,9 @@ impl Ctx {
             if !self.ok() {
                 return Flow::Diverged;
             }
+            if target is Place {
+                target = Operand::Place(self.written(target as Place));
+            }
             let expected = if target is Place { Option::some(clone_type(&self.state.node(*(&(target as Place))).declared)) } else { Option::<Type>::none() };
             let value = self.eval_expecting(program, &assignment.value, expected);
             if !self.ok() {
@@ -656,6 +659,7 @@ impl Ctx {
         if !self.state.node(source).parent.is_some() && !self.is_bound(source) {
             self.state.rename(source, &name);
             self.state.plane_mut(source).writable = true;
+            self.state.plane_mut(source).volatile_of = Option::<usize>::none();
             return source;
         }
         let owner = self.owner_of(source);
@@ -669,6 +673,7 @@ impl Ctx {
         let copy = self.copy_plane(source, name, Option::<Parent>::none());
         self.resolve_subtree(owner, copy);
         self.state.plane_mut(copy).writable = true;
+        self.state.plane_mut(copy).volatile_of = Option::<usize>::none();
         if copiable {
             self.note_copy(source);
         } else {
@@ -742,7 +747,9 @@ impl Ctx {
     }
 
     pub mut method& check_assignable(program: &Program, value: &Type, target: &Type, at: usize) {
+        let base = volatile_base(program, target);
         let accepted = same(value, target)
+            || (base.is_some() && same(value, base.get()))
             || member_of(program, value, target)
             || (*value is Integer && is_integral(program, target))
             || (*value is Null && member_of(program, &Type::Null, target));

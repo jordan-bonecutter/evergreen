@@ -607,6 +607,25 @@ impl Ctx {
         self.state.set_type(&mut self.symbols, node_id, shape_of(&ty));
     }
 
+    pub mut method& observe(program: &Program, node: usize) -> usize {
+        let base = volatile_base(program, &self.state.node(node).ty);
+        if !base.is_some() {
+            return node;
+        }
+        let fresh = self.fresh_text("volatile");
+        let name = self.state.node(node).name.clone();
+        let temp = self.state.add_plane(&mut self.symbols, name, base.unwrap(), Content::Scalar(fresh), Option::<Parent>::none());
+        self.state.plane_mut(temp).volatile_of = Option::some(node);
+        self.state.plane_mut(temp).writable = false;
+        self.assume_well_formed(program, temp);
+        temp
+    }
+
+    pub method& written(node: usize) -> usize {
+        let source = &self.state.node(node).volatile_of;
+        if source.is_some() { *source.get() } else { node }
+    }
+
     pub mut method& deref_plane(program: &Program, node_id: usize, at: usize) -> usize {
         self.record_read(node_id);
         let node = self.state.node(node_id);

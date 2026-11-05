@@ -721,7 +721,7 @@ impl Ctx {
             if local.is_some() {
                 let local = local.unwrap();
                 if local is Plane {
-                    return Operand::Place(local as Plane);
+                    return Operand::Place(self.observe(program, local as Plane));
                 }
                 if local is Ideal {
                     let {term, ty} = local as Ideal;
@@ -993,7 +993,7 @@ impl Ctx {
         self.record_read(node);
         let field = self.state.field_named(node, name);
         if field.is_some() {
-            return Operand::Place(field.unwrap());
+            return Operand::Place(self.observe(program, field.unwrap()));
         }
         let message = joined("`", &self.state.node(node).name, "` of type ");
         message.push_str(quoted(program, &ty).as_str());
@@ -1920,10 +1920,14 @@ impl Ctx {
                 return Operand::Unit;
             }
             if inner is Place {
-                return Operand::Place(self.deref_plane(program, inner as Place, at));
+                let target = self.deref_plane(program, inner as Place, at);
+                if !self.ok() {
+                    return Operand::Unit;
+                }
+                return Operand::Place(self.observe(program, target));
             }
             if inner is Ref {
-                return Operand::Place((inner as Ref).node);
+                return Operand::Place(self.observe(program, (inner as Ref).node));
             }
             self.fail_text("only pointers can be dereferenced", at);
             return Operand::Unit;
@@ -1987,7 +1991,7 @@ impl Ctx {
             return Operand::Unit;
         }
         if inner is Place {
-            let node = inner as Place;
+            let node = self.written(inner as Place);
             if kind is Mutable && !self.state.node(node).writable {
                 self.fail_named("`", &self.state.node(node).name, "` is not writable here, so `&mut` cannot be taken", at);
                 return Operand::Unit;

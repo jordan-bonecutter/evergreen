@@ -1036,9 +1036,26 @@ thread id into lives in a `unique` cell owned by the handle; it is cleared
 and its futex woken when the thread exits, and `join` waits on it with
 `futex`. That word is the one place the checker's picture of memory is
 wrong: the kernel writes it behind the type system, so `join` reads it with
-`std::mem::load`, never through the pointer. A `volatile` qualifier for data
-whose value the checker may not assume between reads is the planned general
-form of this; until then no language-visible data is volatile. The global
+`std::mem::load`, never through the pointer. The general form of this is the
+`volatile` qualifier.
+
+```
+type Cell = struct {
+    word: volatile usize;
+};
+```
+
+`volatile T` applies to machine types only. A volatile place is read and
+written like any other, but the checker assumes nothing about its value:
+every read yields a fresh value of the plain type `T`, so `cell.word` has
+type `usize`, and a write stores and then forgets what was stored, so
+`cell.word = 5; fact stable = cell.word == 5;` does not prove. References
+and raw pointers to volatile places are ordinary references and pointers:
+`&volatile usize` and `unique(*volatile usize)` are allowed, and reading
+through them yields `usize`. A thread's control word is the first user. The
+self-hosted compiler accepts `volatile`; the Rust compiler does not, which
+is why `std::thread` still reads its control word with `std::mem::load`
+until the self-hosted compiler builds `std` on its own. The global
 allocator guards each size class's free list, and the bump cursor, with
 its own spin lock built on `std::mem::exchange` (an `xchg`), so every
 thread may allocate and threads only wait on each other when they free

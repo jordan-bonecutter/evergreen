@@ -121,7 +121,7 @@ fn selfhost_resolver_agrees_with_the_rust_resolver() {
 
 #[test]
 fn selfhost_compiler_builds_examples_that_run() {
-    for (file, code, expected) in [("examples/hello.evg", 0, "Hello, Evergreen\n"), ("examples/vec.evg", 5, ""), ("examples/map.evg", 0, ""), ("examples/threads.evg", 0, "seen: 100\n")] {
+    for (file, code, expected) in [("examples/hello.evg", 0, "Hello, Evergreen\n"), ("examples/vec.evg", 5, ""), ("examples/map.evg", 0, ""), ("examples/threads.evg", 0, "seen: 100\n"), ("examples/volatile.evg", 0, "five\n")] {
         let output = scratch(&file.replace('/', "-"));
         succeed(stage1(), &["build", file, "-o", &text(&output)]);
         let run = Command::new(&output).output().expect("built program runs");
@@ -210,6 +210,14 @@ fn selfhost_checker_agrees_with_the_rust_checker() {
         assert_eq!(String::from_utf8_lossy(&output.stdout), format!("obligations: {obligations}\n"), "{file} obligation count differs");
         assert_eq!(output.status.success(), expected.is_empty(), "{file} exit status");
     }
+}
+
+#[test]
+fn selfhost_checker_forgets_volatile_values() {
+    let output = run(stage1(), &["check", "examples/bad/volatile_fact.evg", "--target", "targets/x86_64.evg"]);
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("cannot prove fact"), "{stderr}");
 }
 
 #[test]
