@@ -32,7 +32,6 @@ struct Lowering<'g, 'a> {
     parameters: Vec<LocalId>,
     ret: Type,
     blocks: Vec<Vec<Statement>>,
-    inferred: std::cell::RefCell<Vec<(String, Type)>>,
     loop_scopes: Vec<usize>,
     allocator: Option<core::Location>,
 }
@@ -42,7 +41,7 @@ enum Callee {
     Variant(Type, String),
     Alias(Type),
     Builtin(Builtin),
-    Uninit(Type),
+    Uninit,
     IntegerFrom,
 }
 
@@ -57,7 +56,7 @@ pub fn lower_function(generator: &mut Generator, instance: &Instance) -> Result<
         None => (Vec::new(), decl.module),
     };
     let generics = outer.iter().chain(decl.generics.iter()).map(|g| GenericInScope { name: g.name.clone(), id: g.id, kind: g.kind.clone() }).collect();
-    let mut lowering = Lowering { generator, module, generics, bindings: instance.bindings.clone(), self_type: instance.self_type.clone(), scopes: vec![Vec::new()], locals: Vec::new(), receiver: None, parameters: Vec::new(), ret: Type::Unit, blocks: vec![Vec::new()], inferred: std::cell::RefCell::new(Vec::new()), loop_scopes: Vec::new(), allocator: None };
+    let mut lowering = Lowering { generator, module, generics, bindings: instance.bindings.clone(), self_type: instance.self_type.clone(), scopes: vec![Vec::new()], locals: Vec::new(), receiver: None, parameters: Vec::new(), ret: Type::Unit, blocks: vec![Vec::new()], loop_scopes: Vec::new(), allocator: None };
     lowering.ret = lowering.subst(&decl.ret);
     let body = lowering.function(instance.id)?;
     let result = lowering.layout(&lowering.ret);
@@ -1301,13 +1300,6 @@ impl<'g, 'a> Lowering<'g, 'a> {
         Ok(layout::variant_index(&self.generator.types, &ty, &segment.name.name).map(|_| (ty, segment.name.name.clone())))
     }
 
-    fn desugared_match(&self, scrutinee: &Expr, arms: &[ast::MatchArm], span: Span) -> Result<Expr> {
-        let aggregate = self.aggregate_type(scrutinee)?;
-        let variants = self.generator.types.variants(&aggregate).ok_or_else(|| Diagnostic::new(scrutinee.span, format!("`{}` is not a pattern type", self.program().type_name(&aggregate))))?;
-        let names: Vec<String> = variants.into_iter().map(|(name, _)| name).collect();
-        crate::syntax::desugar::match_to_if(scrutinee, arms, &names, span)
-    }
-
     fn aggregate(&mut self, base: &Expr) -> Result<(Location, Type)> {
         let base_type = self.type_of(base)?;
         let (mut ty, through_pointer) = self.deref_type(&base_type);
@@ -1359,180 +1351,8 @@ impl<'g, 'a> Lowering<'g, 'a> {
     }
 
     fn type_of(&self, expr: &Expr) -> Result<Type> {
-        Ok(match &expr.kind {
-            ExprKind::Match { scrutinee, arms } => self.type_of(&self.desugared_match(scrutinee, arms, expr.span)?)?,
-            ExprKind::Integer(_) => Type::Integer,
-            ExprKind::Rational(_) => Type::Rational,
-            ExprKind::Char(_) | ExprKind::Interpolated(_) | ExprKind::List(_) => return Err(Diagnostic::new(expr.span, "this only exists in ideal code")),
-            ExprKind::Bool(_) | ExprKind::Is(..) => self.bool_type(),
-            ExprKind::Str(_) => match self.program().prelude.get("str") {
-                Some(ItemRef::Type(id)) => Type::Named(*id, Vec::new()),
-                _ => return Err(Diagnostic::new(expr.span, "string literals need `std::str`")),
-            },
-            ExprKind::Slice { base, .. } => match self.aggregate_type(base)? {
-                Type::ArrayHead { element, .. } => Type::ArrayHead { element, length: Place { root: PlaceRoot::Result, projections: Vec::new() } },
-                other => return Err(Diagnostic::new(expr.span, format!("`{}` cannot be sliced", self.program().type_name(&other)))),
-            },
-            ExprKind::Unit => Type::Unit,
-            ExprKind::SelfValue => self.lookup("self").map(|l| l.ty.clone()).ok_or_else(|| Diagnostic::new(expr.span, "no `self` here"))?,
-            ExprKind::Path(path) => {
-                if let [single] = path.segments.as_slice() {
-                    if let Some((_, ty)) = self.inferred.borrow().iter().rev().find(|(name, _)| *name == single.name.name) {
-                        return Ok(ty.clone());
-                    }
-                    if let Some(local) = self.lookup(&single.name.name) {
-                        return Ok(local.ty.clone());
-                    }
-                }
-                if let Some((ty, variant)) = self.path_variant(path)? {
-                    return self.infer_variant(&ty, &variant, &[], None);
-                }
-                match self.scope().resolve_path(path)? {
-                    Resolved::Item(ItemRef::Const(id)) => self.program().const_decl(id).ty.clone(),
-                    Resolved::Associated(ty, rest) => self.associated_type(&self.subst(&ty), rest.last().map(|s| s.name.name.as_str()).unwrap_or(""), expr.span)?,
-                    _ => return Err(Diagnostic::new(expr.span, "this path is not a runtime value")),
-                }
-            }
-            ExprKind::Associated(ty, segments) => {
-                let ty = self.lower_type(ty)?;
-                self.associated_type(&ty, segments.last().map(|s| s.name.name.as_str()).unwrap_or(""), expr.span)?
-            }
-            ExprKind::Field(base, name) => {
-                let aggregate = self.aggregate_type(base)?;
-                layout::field_offset(&self.generator.types, &aggregate, &name.name).map(|(_, ty)| ty).ok_or_else(|| Diagnostic::new(name.span, format!("no field `{}` on `{}`", name.name, self.program().type_name(&aggregate))))?
-            }
-            ExprKind::Index(base, _) => {
-                let aggregate = self.aggregate_type(base)?;
-                match aggregate {
-                    Type::ArrayHead { element, .. } => *element,
-                    other => return Err(Diagnostic::new(expr.span, format!("`{}` cannot be indexed", self.program().type_name(&other)))),
-                }
-            }
-            _ if self.compile_time(expr).is_some() => match self.compile_time(expr).expect("checked above")? {
-                Ideal::Boolean(_) => self.bool_type(),
-                Ideal::Rational(_) => Type::Rational,
-                _ => Type::Integer,
-            },
-            ExprKind::Call { callee, args } => self.callee_return_type(&self.resolve_callee(callee, args)?, args)?,
-            ExprKind::MethodCall { receiver, method, generics, args } => self.callee_return_type(&self.resolve_method(receiver, method, generics, args)?, args)?,
-            ExprKind::Unary(UnaryOp::Deref, inner) => match self.deref_type(&self.type_of(inner)?) {
-                (inner, true) => inner,
-                (other, false) => return Err(Diagnostic::new(expr.span, format!("`{}` cannot be dereferenced", self.program().type_name(&other)))),
-            },
-            ExprKind::Unary(UnaryOp::Ref(kind), inner) => Type::Ref(*kind, Box::new(self.type_of(inner)?)),
-            ExprKind::Unary(UnaryOp::Not, _) => self.bool_type(),
-            ExprKind::Unary(UnaryOp::Negate, inner) => self.type_of(inner)?,
-            ExprKind::Binary(op, left, right) => match op {
-                BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem | BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor | BinaryOp::Shl | BinaryOp::Shr => {
-                    let left = self.type_of(left)?;
-                    if left.is_literal() { self.type_of(right)? } else { left }
-                }
-                _ => self.bool_type(),
-            },
-            ExprKind::Cast(inner, target) => match self.variant_cast(inner, target)? {
-                Some((payload, _)) => payload,
-                None => self.lower_type(target)?,
-            },
-            ExprKind::StructLit { ty, fields } => {
-                let ty = self.lower_type(ty)?;
-                self.infer_struct(&ty, fields)?
-            }
-            ExprKind::Block(block) | ExprKind::Update { body: block, .. } => self.block_type(block)?,
-            ExprKind::If { then, otherwise, .. } => {
-                let then_type = self.block_type(then)?;
-                match otherwise {
-                    Some(otherwise) => {
-                        let else_type = self.type_of(otherwise)?;
-                        if matches!(then_type, Type::Never) { else_type } else { then_type }
-                    }
-                    None if then.tail.is_some() && !matches!(then_type, Type::Never) => then_type,
-                    None => Type::Unit,
-                }
-            }
-            ExprKind::TypeOf(_) | ExprKind::Old(_) | ExprKind::Plane(_) | ExprKind::Forall { .. } | ExprKind::Type(_) => {
-                return Err(Diagnostic::new(expr.span, "ideal expressions have no runtime type"));
-            }
-        })
-    }
-
-    fn block_type(&self, block: &ast::Block) -> Result<Type> {
-        let mark = self.inferred.borrow().len();
-        for stmt in &block.stmts {
-            let StmtKind::Let { ideal: false, pattern, ty, init } = &stmt.kind else { continue };
-            match pattern {
-                Pattern::Binding(name) => {
-                    let ty = match ty {
-                        Some(ty) => self.lower_type(ty)?,
-                        None => match self.type_of(init)? {
-                            Type::Integer => self.machine_named("usize"),
-                Type::Rational => self.machine_named("f64"),
-                            other => other,
-                        },
-                    };
-                    self.inferred.borrow_mut().push((name.name.clone(), ty));
-                }
-                Pattern::Destructure(names) => {
-                    let (aggregate, _) = self.deref_type(&self.type_of(init)?);
-                    for name in names {
-                        if let Some((_, field_ty)) = layout::field_offset(&self.generator.types, &aggregate, &name.name) {
-                            self.inferred.borrow_mut().push((name.name.clone(), field_ty));
-                        }
-                    }
-                }
-            }
-        }
-        let result = match &block.tail {
-            Some(tail) => self.type_of(tail),
-            None if block.stmts.iter().any(|s| self.diverges(s)) => Ok(Type::Never),
-            None => Ok(Type::Unit),
-        };
-        self.inferred.borrow_mut().truncate(mark);
-        result
-    }
-
-    fn diverges(&self, stmt: &Stmt) -> bool {
-        match &stmt.kind {
-            StmtKind::Return(_) | StmtKind::Break | StmtKind::Continue => true,
-            StmtKind::Expr { expr, .. } => matches!(self.type_of(expr), Ok(Type::Never)),
-            _ => false,
-        }
-    }
-
-    fn associated_type(&self, ty: &Type, name: &str, span: Span) -> Result<Type> {
-        if self.generator.types.machine(ty).is_some() && matches!(name, "MAX" | "MIN") {
-            return Ok(ty.clone());
-        }
-        if matches!(ty, Type::Null) && name == "null" {
-            return Ok(Type::Null);
-        }
-        if let Type::Named(id, _) | Type::Machine(id) = ty {
-            for (_, imp) in self.program().impls_of(*id) {
-                if let Some(constant) = imp.consts.iter().copied().find(|c| self.program().const_decl(*c).name == name) {
-                    return Ok(self.program().const_decl(constant).ty.clone());
-                }
-            }
-        }
-        Err(Diagnostic::new(span, format!("`{}` has no runtime value `{name}`", self.program().type_name(ty))))
-    }
-
-    fn callee_return_type(&self, callee: &Callee, args: &[Expr]) -> Result<Type> {
-        Ok(match callee {
-            Callee::Function { id, bindings, self_type, .. } => {
-                let decl = self.program().fn_decl(*id);
-                let ret = match self_type {
-                    Some(self_type) => decl.ret.substitute_self(self_type),
-                    None => decl.ret.clone(),
-                };
-                ret.substitute_params(bindings)
-            }
-            Callee::Variant(ty, variant) => self.infer_variant(ty, variant, args, None)?,
-            Callee::Alias(ty) => ty.clone(),
-            Callee::Builtin(Builtin::Panic) => Type::Never,
-            Callee::Builtin(Builtin::SizeOf) => self.machine_named("usize"),
-            Callee::Builtin(Builtin::ShareCount) | Callee::IntegerFrom => Type::Integer,
-            Callee::Builtin(_) => Type::Unit,
-            Callee::Uninit(ty) => ty.clone(),
-        })
+        let decided = self.program().decided.lock().expect("decided types").get(&(expr.span, std::mem::discriminant(&expr.kind))).cloned();
+        decided.map(|ty| self.subst(&ty)).ok_or_else(|| Diagnostic::new(expr.span, "the checker did not record the type of this expression; this is a bug in the compiler"))
     }
 
     fn resolve_callee(&self, callee: &Expr, args: &[Expr]) -> Result<Callee> {
@@ -1560,7 +1380,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
         let name = segment.name.name.as_str();
         if let Type::Shape(_) = ty {
             if name == "uninit" {
-                return Ok(Callee::Uninit(ty.clone()));
+                return Ok(Callee::Uninit);
             }
         }
         if matches!(ty, Type::Integer) && name == "from" {
@@ -1661,7 +1481,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
                 let inner = self.generator.types.underlying(&alias).unwrap_or(alias);
                 self.into(arg, dest, &inner)
             }
-            Callee::Uninit(_) => Ok(()),
+            Callee::Uninit => Ok(()),
             Callee::IntegerFrom => {
                 let [arg] = args else { return Err(Diagnostic::new(span, "`integer::from` takes one argument")) };
                 let value = self.scalar(arg, None)?.resized(self.stored(ty));

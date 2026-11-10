@@ -44,6 +44,27 @@ impl Ctx<'_> {
     }
 
     pub fn eval(&mut self, expr: &Expr) -> Result<Operand> {
+        let operand = self.evaluated(expr)?;
+        self.decide(expr, &operand);
+        Ok(operand)
+    }
+
+    fn decide(&mut self, expr: &Expr, operand: &Operand) {
+        let ty = match operand {
+            _ if self.specifying() || self.ghost || self.in_old => None,
+            Operand::Place(plane) => Some(self.state.plane(*plane).ty.clone()),
+            Operand::Value(_, ty) => Some(ty.clone()),
+            Operand::Ref(kind, plane) => Some(Type::Ref(*kind, Box::new(self.state.plane(*plane).ty.clone()))),
+            Operand::Unit => Some(Type::Unit),
+            Operand::Never => Some(Type::Never),
+            _ => None,
+        };
+        if let Some(ty) = ty {
+            self.program().decided.lock().expect("decided types").entry((expr.span, std::mem::discriminant(&expr.kind))).or_insert_with(|| ty.erase_places());
+        }
+    }
+
+    fn evaluated(&mut self, expr: &Expr) -> Result<Operand> {
         let expected = self.expected.take();
         if let Some(result) = self.ideal_call(expr) {
             return result;
@@ -1248,10 +1269,14 @@ impl Ctx<'_> {
             if let Some(variant) = self.variant_name(&subject, target) {
                 let Operand::Place(plane) = subject else { unreachable!() };
                 let plane = self.auto_deref(plane, span)?;
-                return Ok(Operand::Place(self.variant_payload(plane, &variant, span)?));
+                let payload = Operand::Place(self.variant_payload(plane, &variant, span)?);
+                self.decide(expr, &payload);
+                return Ok(payload);
             }
             let ty = self.lower_type(target)?;
-            return self.cast(subject, ty, span);
+            let converted = self.cast(subject, ty, span)?;
+            self.decide(expr, &converted);
+            return Ok(converted);
         }
         self.eval(expr)
     }

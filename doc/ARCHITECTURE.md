@@ -76,7 +76,10 @@ source ──parse──► AST ──resolve──► program ──check──
   code. See LOGIC.md.
 - **Lower** (`src/codegen/lower.rs`). Turns every function `main` reaches
   into the level 1 IR (`src/codegen/core.rs`), once per set of type
-  arguments. Level 1 is deliberately small. Its only types are a size and an
+  arguments. It does not work out the type of any expression: the checker
+  records each one as it proves the function, and lowering reads them. So a
+  program is always checked before it is lowered. Lowering still decides
+  which function a call reaches, because that depends on the type arguments. Level 1 is deliberately small. Its only types are a size and an
   alignment. Pointers are untyped and every read says how many bytes it
   reads. Drops are already written out as plain calls. What is left is
   locals, memory, ops, calls, `if`, `switch` and `loop`. A `match` is one

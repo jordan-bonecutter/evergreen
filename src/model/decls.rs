@@ -200,6 +200,7 @@ pub struct Program {
     pub ops: std::collections::BTreeMap<String, Vec<FnId>>,
     pub world: crate::ideal::world::World,
     pub swapped_dead: std::sync::Mutex<std::collections::HashSet<Span>>,
+    pub decided: std::sync::Mutex<std::collections::HashMap<(Span, std::mem::Discriminant<ast::ExprKind>), Type>>,
 }
 
 impl Program {
