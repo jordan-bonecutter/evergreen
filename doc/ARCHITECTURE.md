@@ -73,7 +73,8 @@ source ──parse──► AST ──resolve──► program ──check──
   arguments. Level 1 is deliberately small. Its only types are a size and an
   alignment. Pointers are untyped and every read says how many bytes it
   reads. Drops are already written out as plain calls. What is left is
-  locals, memory, ops, calls, `if` and `loop`. `EVG_IR=1` prints it.
+  locals, memory, ops, calls, `if`, `switch` and `loop`. A `match` is one
+  `switch` on the tag. `EVG_IR=1` prints it.
 - **Prune** (`src/codegen/prune.rs`). Removes what cannot matter from
   level 1: branches whose condition is known, code after a `return`, stores
   nobody reads, calls to functions that do nothing, and then every function
