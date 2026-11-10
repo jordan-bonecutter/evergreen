@@ -77,7 +77,8 @@ You rarely ask for a proof yourself. Obligations show up on their own:
 | a call to `f` | `f`'s `where` |
 | a `return` | the function's `ensures` |
 | a value of `type T = ... where p` | `p` for that value |
-| `a + b` on `usize` | the `where` of the target's `add` (no overflow) |
+| `a + b` on `usize` | the `where` of the target's `op add`, if it has one |
+| `let x: u8 = 300` | nothing: the target's `try_from` runs and says no |
 | `data[i]` | `i` is in bounds and the plane is alive |
 | a `while` loop | the facts stated before it still hold after the body |
 | `update f with {...} by {...}` | `f` holds again after the `by` block |
@@ -189,9 +190,16 @@ What it cannot do:
 - `&`, `|`, `^`. Opaque, except that the result is in range. Shifts by a
   constant are fine: they are multiplication or division by a constant.
 
-Machine numbers are not integers. `x + 1` on a `usize` only equals the integer
-`x + 1` when it fits, which is why the target's `add` has a `where`. Inside a
-`prop` all arithmetic is exact integer math.
+Machine numbers are not integers. What `x + 1` means on a `usize` is whatever
+the target's `op add` promises:
+
+```evg
+ensures (T::MIN <= a + b && a + b <= T::MAX) => result == a + b
+```
+
+So you get the sum only once the solver knows it fits. If it might not fit,
+`result` is just some `usize`, and any fact that needed the sum fails. Inside
+a `prop` all arithmetic is exact integer math.
 
 ### 4. `forall`
 
@@ -357,12 +365,25 @@ A lemma is an `ideal fn` with no result. It is erased like every other ideal
 thing, and the measure rule is the same one that keeps an `ideal fn` used in
 a `prop` honest.
 
+## Ideal code is proven by running it
+
+`ideal fn`s run inside the compiler, so their facts are checked differently:
+
+- `where` and `ensures` on an `ideal fn` are evaluated on every call. A
+  broken one is a compile error at the call that broke it.
+- A `fact` with `forall(x: Boolean)` or `forall(x: Byte)` is tried on every
+  value.
+- A `fact` with `forall(x: Integer)` in a literal impl (`lossless`) is tried
+  on every literal your program writes. That is a check per use, not a proof
+  for all integers.
+
 ## What is trusted
 
 A proven program is correct if these are:
 
 - every `trustme`,
-- the target file: its types, its ops and the bytes they emit,
+- the target directory: its types, the contracts on its ops and the bytes
+  they emit,
 - the compiler and its solver.
 
 Nothing else. No test is needed for a property that has a fact.

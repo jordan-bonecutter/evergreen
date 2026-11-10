@@ -53,12 +53,8 @@ Evergreen has no built in actual types in the compiler, however it does have
 one pre-defined actual type:
 
 ```evg
-type bool = make_type(
-    size: 1,
-    alignment: 1,
-) where 
-    list<byte>::from(self) == [0] && 
-    list<byte>::from(self) == [1];
+type bool = make_type(size: 1, alignment: 1)
+    where list<Byte>::from(self) == [0] || list<Byte>::from(self) == [1];
 
 ideal impl FromLiteral<Boolean> for bool {
     // proving this fact is part of the impl contract!
@@ -67,24 +63,27 @@ ideal impl FromLiteral<Boolean> for bool {
     };
 
     ideal fn from(x: Boolean) -> list<Byte>
-        ensures 
+        ensures
             result.len() == 1 &&
-            x  <=> result == [1] &&
-            !x <=> result == [0]
+            (x <=> result == [1]) &&
+            (!x <=> result == [0])
     {
         if x { [1] } else { [0] }
     }
 
-    ideal fn into(x: list<Byte>) -> Boolean 
+    ideal fn into(x: list<Byte>) -> Boolean
         where x.len() == 1
         ensures
-            result  <=> x == [1] &&
-            !result <=> x == [0]
+            (result <=> x == [1]) &&
+            (!result <=> x == [0])
     {
         x == [1]
     }
 }
 ```
+
+This is the real text of `core/core.evg`. `<=>` binds looser than `&&`, so
+each one is parenthesized.
 
 It also pre-defined `Result` and `Option`, since these are very useful in
 defining other types.
@@ -117,44 +116,44 @@ a built in compiler function for creating a type:
 
 ```evg
 extern ideal fn make_type(
-    size: Integer;
-    alignment: Integer;
+    size: Integer,
+    alignment: Integer,
 ) -> type;
 ```
 
 Types should then implement the corresponding `ideal trait FromLiteral` so that
-the compiler can create them from a literal. Here is an example for `usize` on
-a 64 bit big endian architecture:
+the compiler can create them from a literal. Here is `usize` on a 64 bit little
+endian architecture:
 
 ```evg
-type usize = make_type(
-    size: 8,
-    alignment: 8,
-);
+type usize = make_type(size: 8, alignment: 8) where {
+    Self is Whole;
+    Self is Unsigned;
+    0 <= Integer::from(self);
+    Integer::from(self) <= 18446744073709551615;
+};
 
 impl usize {
-    const MAX: Self = 0xffffffffffffffff;
+    const MIN: Self = 0;
+    const MAX: Self = 18446744073709551615;
 }
 
 ideal impl TryFromLiteral<Integer> for usize {
     fact lossless = forall(x: Integer) {
-        let result = try_from(x);
-        result is ok => into(result as Ok) == x;
+        let made = try_from(x);
+        made is Ok => into(made as Ok) == x
     };
 
-    ideal fn try_from(x: Integer) -> Result<list<byte>, estr>
-        ensures
-            result is Ok => (result as Ok).len() == 8
+    ideal fn try_from(x: Integer) -> Result<list<Byte>, estr>
+        ensures result is Ok => (result as Ok).len() == 8
     {
         if x < 0 {
-            "usize values must be >= 0"
+            return Err("usize values must be >= 0");
         }
-
-        if x > Integer::from(Self::MAX) {
-            $"usize values must be <= {Self::MAX}"
+        if x > 18446744073709551615 {
+            return Err("usize values must be <= 18446744073709551615");
         }
-
-        [
+        Ok([
             x & 0xff,
             (x >> 8) & 0xff,
             (x >> 16) & 0xff,
@@ -163,11 +162,25 @@ ideal impl TryFromLiteral<Integer> for usize {
             (x >> 40) & 0xff,
             (x >> 48) & 0xff,
             (x >> 56) & 0xff,
-        ]
+        ])
     }
 
-    ideal fn into(x: list<byte>) -> Integer {
+    ideal fn into(x: list<Byte>) -> Integer
+        where x.len() == 8
+    {
         // ... you get the idea!
     }
 }
 ```
+
+Three things to know:
+
+- The `where` on the type is how the solver learns the range. For a type read
+  as an `Integer` it has to be bounds on `Integer::from(self)`. `Whole` and
+  `Unsigned` are tags the target uses to pick ops (see ARCHITECTURE.md).
+- `try_from` cannot use `Self::MAX`: making `MAX` is itself a literal
+  conversion, so that would go in a circle. Write the number.
+- `estr` is `list<Char>`.
+
+The targets in `targets/` write this once as a helper and call it from each
+type's impl.

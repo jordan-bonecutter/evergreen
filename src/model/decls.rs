@@ -172,7 +172,6 @@ pub enum Builtin {
     SwapTypes,
     ShareCount,
     SizeOf,
-    ReprModule,
     BuiltinModule,
     DropTrait,
     NonCopiable,
