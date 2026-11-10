@@ -89,10 +89,15 @@ source ──parse──► AST ──resolve──► program ──check──
   inputs, and locals live in a frame in memory. Each instruction is one
   function of the machine's trait, so `src/codegen/stack.rs` only walks it
   and asks the target.
-- **Accumulate** (`src/codegen/accumulate.rs`). For a register machine, a
-  stopgap still turns level 1 into the older two-value IR that
-  `src/codegen/register.rs` walks. Register machines will get their own IR
-  here, with every register in use.
+- **Register code** (`src/codegen/register/`). For a register machine, level
+  1 becomes flat code with labels and jumps over as many registers as it
+  likes. An allocator then gives each of those a real register from
+  `registers()`, puts every op's operands and result where its registration
+  says, moves anything else out of the registers the op destroys, and spills
+  to the frame when it runs out. Locals still live in the frame: only the
+  values inside one statement ride in registers. Each instruction is one
+  function of the machine's trait, so `src/codegen/register.rs` only walks it
+  and asks the target.
 
 ## Saying what kind of machine you are
 
@@ -142,9 +147,8 @@ imports.
 
 ### Register machine
 
-The target lists its registers. The compiler keeps its two working values in
-the first two, uses the third for counts and the fourth as a spare. The rest
-belong to ops.
+The target lists its registers, and the compiler uses all of them. The first
+one also carries the address a result goes to when a function is called.
 
 It then answers questions like:
 
@@ -154,11 +158,17 @@ It then answers questions like:
 | `literal(to, bytes)` | put a literal's bytes in a register |
 | `load(to, base, offset, size)` / `store(base, from, size)` | memory |
 | `load_frame` / `store_frame` / `frame_address` | the current frame |
-| `push` / `pop` / `grow_stack` / `shrink_stack` | the stack |
+| `grow_stack` / `shrink_stack` | the stack |
+| `narrow(to, size)` | keep the low `size` bytes of a register |
 | `add` / `multiply` / `equal` / `unequal` | word math the compiler itself needs for addresses and tags |
 | `copy(to, from, count)` | move bytes |
 | `enter(frame)` / `leave()` | function entry and exit |
 | `call(distance)` / `jump(distance)` / `jump_if_zero(r, distance)` / `address(to, distance)` | control flow |
+
+Each of these may be handed any registers, and may change only the one it
+is told to write (`to`). `copy` writes none, so it must leave every register
+as it found it. An op is different: it says what it needs with `operands`,
+`result` and `clobbers`, and may destroy its own operands.
 
 A distance is measured from the end of the code that mentions it. The
 compiler asks once with `0` to learn the size, lays everything out, then asks

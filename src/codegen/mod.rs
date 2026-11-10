@@ -1,7 +1,5 @@
-mod accumulate;
 mod core;
 mod fold;
-mod ir;
 pub mod layout;
 mod lower;
 mod prune;
@@ -16,7 +14,7 @@ use crate::ideal::eval::Evaluator;
 use crate::model::decls::*;
 use crate::model::types::*;
 use crate::program::loader::ModuleId;
-use ir::{DataRef, FnRef, Function, OpRef};
+use self::core::{DataRef, FnRef, OpRef};
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct Instance {
@@ -36,7 +34,6 @@ pub struct Generator<'a> {
     pub evaluator: Evaluator<'a>,
     instances: IndexMap<Instance, FnRef>,
     queue: Vec<Instance>,
-    pub functions: Vec<Function>,
     pub data: Vec<Vec<u8>>,
     pub ops: Vec<OpInstance>,
 }
@@ -44,7 +41,7 @@ pub struct Generator<'a> {
 pub fn compile(program: &Program) -> Result<Vec<u8>> {
     let main_module = program.roots.get("main").copied().ok_or_else(|| Diagnostic::unlocated("no program module"))?;
     let main = find_main(program, main_module)?;
-    let mut generator = Generator { program, types: Types { program }, evaluator: Evaluator::new(&program.world), instances: IndexMap::new(), queue: Vec::new(), functions: Vec::new(), data: Vec::new(), ops: Vec::new() };
+    let mut generator = Generator { program, types: Types { program }, evaluator: Evaluator::new(&program.world), instances: IndexMap::new(), queue: Vec::new(), data: Vec::new(), ops: Vec::new() };
     let entry = generator.instance(Instance { id: main, bindings: Vec::new(), self_type: None });
     let mut lowered: Vec<Option<core::Function>> = Vec::new();
     while let Some(instance) = generator.queue.pop() {
@@ -69,10 +66,7 @@ pub fn compile(program: &Program) -> Result<Vec<u8>> {
     let world = &program.world;
     let unsupported = |platform: &str| Diagnostic::unlocated(format!("the platform does not serve this kind of machine: it needs an `ideal impl {platform}`"));
     match (world.inhabits("RegisterMachine"), world.inhabits("StackMachine")) {
-        (true, false) if world.inhabits("RegisterPlatform") => {
-            generator.functions = functions.iter().map(|function| accumulate::accumulate(&generator, function)).collect();
-            register::emit(&generator, entry)
-        }
+        (true, false) if world.inhabits("RegisterPlatform") => register::emit(&generator, &functions, entry),
         (false, true) if world.inhabits("StackPlatform") => stack::emit(&generator, &functions, entry, result),
         (true, false) => Err(unsupported("RegisterPlatform")),
         (false, true) => Err(unsupported("StackPlatform")),

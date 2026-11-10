@@ -3,7 +3,7 @@ mod lower;
 
 use super::Generator;
 use super::core::Function;
-use super::ir::{FnRef, OpRef};
+use super::core::{FnRef, OpRef};
 use crate::diagnostics::{Diagnostic, Result};
 use crate::ideal::value::Value;
 use code::{Code, Routine};

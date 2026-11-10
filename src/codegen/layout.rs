@@ -21,6 +21,13 @@ pub fn align_up(value: u32, align: u32) -> u32 {
     if align <= 1 { value } else { value.div_ceil(align) * align }
 }
 
+pub const RETURN_SLOT: i32 = -8;
+pub const SELF_SLOT: i32 = 16;
+
+pub fn register_sized(size: u32) -> bool {
+    matches!(size, 1 | 2 | 4 | 8)
+}
+
 pub const SLOT: Layout = Layout::new(8, 8);
 pub const TAG: Layout = Layout::new(8, 8);
 

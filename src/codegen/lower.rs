@@ -1,5 +1,4 @@
-use super::core::{self, Body, LocalId, Location, Statement, Value, ValueKind};
-use super::ir::{FnRef, Width};
+use super::core::{self, Body, FnRef, LocalId, Location, Statement, Value, ValueKind};
 use super::layout::{self, Layout};
 use super::{Generator, Instance};
 use crate::check::types::operator;
@@ -567,8 +566,8 @@ impl<'g, 'a> Lowering<'g, 'a> {
         }
     }
 
-    fn scalar_width(&self, ty: &Type) -> Option<Width> {
-        Width::of_size(self.layout(ty).size)
+    fn fits_register(&self, ty: &Type) -> bool {
+        layout::register_sized(self.layout(ty).size)
     }
 
     fn missing_op(&self, name: &str, symbol: &str, types: &[&Type], span: Span) -> Diagnostic {
@@ -949,7 +948,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
     }
 
     fn operate(&mut self, id: FnId, bindings: &[(ParamId, GenericArg)], arguments: &[(&Expr, Type)]) -> Result<Value> {
-        if let Some((argument, _)) = arguments.iter().find(|(_, ty)| self.scalar_width(ty).is_none()) {
+        if let Some((argument, _)) = arguments.iter().find(|(_, ty)| !self.fits_register(ty)) {
             return Err(Diagnostic::new(argument.span, "an op takes values that fit a register"));
         }
         let arguments = self.operands(arguments)?;
@@ -1100,7 +1099,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
         let left_type = self.type_of(left)?;
         let right_type = self.type_of(right)?;
         let operand_type = if left_type.is_literal() && !(right_type.is_literal() && matches!(left_type, Type::Rational)) { right_type } else { left_type };
-        if matches!(op, BinaryOp::Eq | BinaryOp::Ne) && self.scalar_width(&operand_type).is_none() && self.layout(&operand_type).size > 0 {
+        if matches!(op, BinaryOp::Eq | BinaryOp::Ne) && !self.fits_register(&operand_type) && self.layout(&operand_type).size > 0 {
             return self.equality(op == BinaryOp::Ne, left, right, &operand_type);
         }
         let operand_type = match (&operand_type, expected) {
@@ -1136,7 +1135,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
 
     fn same(&mut self, ty: &Type, first: &Location, second: &Location, out: &Location) {
         let truth = self.truth();
-        if self.scalar_width(ty).is_some() {
+        if self.fits_register(ty) {
             let equal = ValueKind::Same(Box::new(self.read(first, ty)), Box::new(self.read(second, ty)));
             return self.store(out.clone(), Value { kind: equal, layout: truth });
         }
@@ -1682,7 +1681,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
 
     fn stored(&self, ty: &Type) -> Layout {
         let layout = self.layout(ty);
-        Width::of_size(layout.size).map_or(layout::SLOT, |_| layout)
+        if layout::register_sized(layout.size) { layout } else { layout::SLOT }
     }
 
     fn builtin(&mut self, builtin: Builtin, args: &[Expr], span: Span) -> Result<Value> {

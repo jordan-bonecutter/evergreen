@@ -1,7 +1,7 @@
 use super::code::{Code, Routine, deepest};
 use crate::codegen::core::{Body, Function, LocalId, Location, Statement, Value, ValueKind};
-use crate::codegen::ir::{OpRef, SELF_SLOT};
-use crate::codegen::layout::{Layout, SLOT, align_up};
+use crate::codegen::core::OpRef;
+use crate::codegen::layout::{Layout, SELF_SLOT, SLOT, align_up, register_sized};
 
 #[derive(Clone, Copy)]
 enum Storage {
@@ -35,10 +35,6 @@ pub fn lower(function: &Function, pointer: u32) -> Routine {
     }
     let body = lowering.blocks.pop().expect("routine body");
     Routine { frame: align_up((-lowering.frame) as u32, 16), depth: deepest(&body, 0) as u32, body }
-}
-
-fn register(size: u32) -> bool {
-    matches!(size, 1 | 2 | 4 | 8)
 }
 
 impl Lowering {
@@ -175,7 +171,7 @@ impl Lowering {
             ValueKind::Literal(bytes) => self.emit(Code::Literal(bytes.clone())),
             ValueKind::Word(word) => self.emit(Code::Constant(*word)),
             ValueKind::Data(blob) => self.emit(Code::Data(*blob)),
-            ValueKind::Read(place) if register(value.layout.size) => {
+            ValueKind::Read(place) if register_sized(value.layout.size) => {
                 self.address(place);
                 self.emit(Code::Load(value.layout.size));
             }
@@ -196,7 +192,7 @@ impl Lowering {
             }
             ValueKind::Resized(inner) => {
                 self.value(inner);
-                if value.layout.size < inner.layout.size && register(value.layout.size) {
+                if value.layout.size < inner.layout.size && register_sized(value.layout.size) {
                     self.emit(Code::Narrow(value.layout.size));
                 }
             }
@@ -212,7 +208,7 @@ impl Lowering {
 
     fn fill(&mut self, value: &Value) {
         let size = value.layout.size;
-        if register(size) {
+        if register_sized(size) {
             self.stored(value);
             self.emit(Code::Store(size));
         } else {
@@ -357,7 +353,7 @@ impl Lowering {
         }
         self.emit(Code::Op { op, operands: operands.len() as u32, produces });
         if produces {
-            self.emit(Code::Store(if register(function.result.size) { function.result.size } else { 8 }));
+            self.emit(Code::Store(if register_sized(function.result.size) { function.result.size } else { 8 }));
         }
     }
 }

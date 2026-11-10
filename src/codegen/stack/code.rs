@@ -1,4 +1,4 @@
-use crate::codegen::ir::{DataRef, FnRef, OpRef};
+use crate::codegen::core::{DataRef, FnRef, OpRef};
 
 #[derive(Debug, Clone)]
 pub enum Code {

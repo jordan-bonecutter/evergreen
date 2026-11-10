@@ -2,7 +2,7 @@ use std::rc::Rc;
 
 use super::Generator;
 use super::core::{Function, Location, Seen, Statement, Value, ValueKind};
-use super::ir::OpRef;
+use super::core::OpRef;
 use super::prune::constant;
 use crate::ideal::eval::Evaluator;
 use crate::ideal::value::Value as Ideal;

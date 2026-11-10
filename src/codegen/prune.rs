@@ -1,5 +1,5 @@
 use super::core::{Body, Function, LocalId, Location, Seen, Statement, Value, ValueKind, visit};
-use super::ir::{DataRef, FnRef};
+use super::core::{DataRef, FnRef};
 
 pub struct Pruned {
     pub functions: Vec<Function>,

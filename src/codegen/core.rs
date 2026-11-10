@@ -1,5 +1,13 @@
-use super::ir::{DataRef, FnRef, OpRef};
 use super::layout::Layout;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct FnRef(pub u32);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DataRef(pub u32);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct OpRef(pub u32);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LocalId(pub u32);
