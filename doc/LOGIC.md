@@ -392,12 +392,11 @@ exact `Rational`s, and they stay exact until one is stored in a float type.
 
 `core/floats.evg` is IEEE 754 written in ideal Evergreen: decode the bits to
 a `Rational` (or infinity, or NaN), do the arithmetic exactly, round to the
-nearest float, ties to even. A machine defines its float ops by it:
+nearest float, ties to even. `core/ops.evg` defines the float ops by it:
 
 ```evg
 pub fn add<T: Float>(a: T, b: T) -> T
-    ensures result == float_sum(a, b)
-    = register_op(emit_add_float::<T>, atomic: true);
+    ensures result == float_sum(a, b);
 ```
 
 An `ideal fn` is a function in the logic too:
@@ -450,7 +449,9 @@ fact order_matters = (huge + one) - huge != (huge - huge) + one;
 
 ## Ideal code is proven by running it
 
-`ideal fn`s run inside the compiler, so their facts are proven by execution:
+Ideal code is type checked when it is loaded, like any other code. Its facts
+are a different matter: `ideal fn`s run inside the compiler, so their facts
+are proven by execution:
 
 - `where` and `ensures` on an `ideal fn` are checked on every call. A broken
   one is a compile error at the call that broke it.

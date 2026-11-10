@@ -20,7 +20,7 @@ directories of Evergreen, a machine and a platform:
 
 ```
 machines/aarch64/
-    types.evg       the types, their tags, MIN and MAX
+    types.evg       the types, MIN and MAX
     literals.evg    how a literal becomes bytes
     asm.evg         the registers and instruction encodings
     machine.evg     what kind of machine this is, and its pointer size
@@ -45,9 +45,9 @@ Built today: `x86_64-linux`, `aarch64-linux`, `x86_64-windows`, `wasm32-web`.
 
 The pieces the compiler asks for are all `ideal fn`s, so "generating code"
 means "running the target's Evergreen at compile time and writing down the
-bytes it returns". `core/` holds what every target shares: the traits below,
-`bool`, byte helpers like `little_endian`, and an exact model of IEEE 754
-floats.
+bytes it returns". `core/` holds what every target shares: the traits below, `bool`, what each
+operator means, byte helpers like `little_endian`, and an exact model of
+IEEE 754 floats.
 
 ## The pipeline
 
@@ -62,8 +62,10 @@ source ──parse──► AST ──resolve──► program ──check──
 ```
 
 - **Ideal world** (`src/ideal`). Every `ideal fn`, `ideal impl`, `ideal trait`
-  and ideal constant, from every file. A small interpreter runs them. Its
-  `where` and `ensures` are checked on every call it makes.
+  and ideal constant, from every file. All of it is type checked when it is
+  loaded, including code no program happens to run, and every registration is
+  checked against its emitter. Then a small interpreter runs it. `where` and
+  `ensures` are checked on every call it makes.
 - **Check** (`src/check`, `src/logic`). Proves every obligation in runtime
   code. See LOGIC.md.
 - **Lower** (`src/codegen/lower.rs`). Turns functions into a tiny IR that
@@ -168,23 +170,34 @@ Planned as the third trait: values are text, an op returns an expression,
 
 ## Ops
 
-An op is a function the machine implements directly. It has two halves: an
-ordinary function with a contract and no body, and an `ideal fn` that emits
-its code. The built-in `register_op` joins them.
+An op is a function the machine implements directly. It has three parts.
+
+`core/ops.evg` says what it means, once, for every machine:
+
+```evg
+pub fn add<T: Whole>(a: T, b: T) -> T
+    ensures (T::MIN <= a + b && a + b <= T::MAX) => result == a + b;
+```
+
+The machine writes an `ideal fn` that emits it, and joins the two with the
+built-in `register_op`:
 
 ```evg
 ideal fn emit_add_whole(result: Register, a: Register, b: Register) -> list<Byte> {
     mov_rr(result, a) ++ alu(ADD, result, b)
 }
 
-pub fn add<T: Whole>(a: T, b: T) -> T
-    ensures (T::MIN <= a + b && a + b <= T::MAX) => result == a + b
-    = register_op(emit_add_whole, atomic: true);
+pub fn add<T: Whole>(a: T, b: T) -> T = register_op(emit_add_whole, atomic: true);
 ```
 
-- The function is what the rest of the language sees. The checker uses its
-  contract: `x + y` on a `usize` means exactly what this `ensures` says, no
-  more. It is trusted, like `trustme`.
+- The registration repeats the signature so it is clear which `add` it is,
+  and takes core's contract. A registration that matches nothing core
+  promises is an error. A machine that really behaves differently writes its
+  own `ensures` on the registration, and that one is used.
+- The contract is what the checker uses: `x + y` on a `usize` means exactly
+  what that `ensures` says, no more. It is trusted, like `trustme`.
+- An op core does not know about, like a system call, carries its contract
+  on the registration.
 - The emitter is plain ideal code with honest types. On a register machine it
   takes the `Register` holding the result, then one per operand. On a stack
   machine it takes nothing: the operands are already on the stack, so
@@ -208,9 +221,7 @@ pub fn add<T: Whole>(a: T, b: T) -> T
 | `atomic: true` | whether other threads can see it half done. Required. |
 
 ```evg
-pub fn div<T: Unsigned>(a: T, b: T) -> T
-    ensures b != 0 => result == a / b
-    = register_op(emit_divide_unsigned, operands: [Some(RAX), None], result: Some(RAX), clobbers: [RDX], atomic: true);
+pub fn div<T: Unsigned>(a: T, b: T) -> T = register_op(emit_divide_unsigned, operands: [Some(RAX), None], result: Some(RAX), clobbers: [RDX], atomic: true);
 ```
 
 Everything not placed gets its own free register, never one that is named in
@@ -229,8 +240,7 @@ an `ideal fn` from `core/floats.evg`:
 
 ```evg
 pub fn add<T: Float>(a: T, b: T) -> T
-    ensures result == float_sum(a, b)
-    = register_op(emit_add_float::<T>, atomic: true);
+    ensures result == float_sum(a, b);
 ```
 
 Floats travel in ordinary registers as bit patterns; the emitter moves them
@@ -290,8 +300,8 @@ an error.
 
 1. Copy the closest directory in `machines/`.
 2. Rewrite `asm.evg` and `machine.evg`.
-3. Rewrite the emitters in `ops.evg`, `floats.evg` and `memory.evg`. Change
-   a contract only if the machine really behaves differently.
+3. Rewrite the emitters in `ops.evg`, `floats.evg` and `memory.evg`. Write a
+   contract there only if the machine really behaves differently from core.
 4. Add `platforms/<platform>/<machine>/` for each platform it should run on.
 
 aarch64 was added this way with no change to the compiler.

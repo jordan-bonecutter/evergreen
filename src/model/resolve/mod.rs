@@ -175,6 +175,7 @@ pub fn resolve(mut modules: Vec<Module>) -> Result<Program> {
     lower_type_bodies(&mut program, &pending)?;
     lower_fns(&mut program, &pending)?;
     lower_consts(&mut program, &pending)?;
+    made::registrations(&program)?;
     Ok(program)
 }
 
