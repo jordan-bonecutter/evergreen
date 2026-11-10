@@ -1,4 +1,5 @@
 pub mod check;
+pub mod codegen;
 pub mod diagnostics;
 pub mod ideal;
 pub mod driver;

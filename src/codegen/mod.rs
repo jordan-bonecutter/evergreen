@@ -1,43 +1,18 @@
-mod asm;
-mod elf;
 mod ir;
 pub mod layout;
 mod lower;
-mod wasm;
-mod x86;
+mod register;
+mod stack;
 
 use indexmap::IndexMap;
 
 use crate::check::types::Types;
 use crate::diagnostics::{Diagnostic, Result};
+use crate::ideal::eval::Evaluator;
 use crate::model::decls::*;
 use crate::model::types::*;
 use crate::program::loader::ModuleId;
-use ir::{DataRef, FnRef, Function};
-pub use x86::syscall;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Target {
-    X86_64,
-    Wasm32,
-}
-
-impl Target {
-    pub fn from_name(name: &str) -> Option<Target> {
-        match name {
-            "x86_64" => Some(Target::X86_64),
-            "wasm32" => Some(Target::Wasm32),
-            _ => None,
-        }
-    }
-
-    pub fn extension(self) -> &'static str {
-        match self {
-            Target::X86_64 => "",
-            Target::Wasm32 => "wasm",
-        }
-    }
-}
+use ir::{DataRef, FnRef, Function, OpRef};
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct Instance {
@@ -46,50 +21,47 @@ pub struct Instance {
     pub self_type: Option<Type>,
 }
 
+pub struct OpInstance {
+    pub id: FnId,
+    pub types: Vec<(String, String)>,
+}
+
 pub struct Generator<'a> {
     pub program: &'a Program,
     pub types: Types<'a>,
-    pub target: Target,
+    pub evaluator: Evaluator<'a>,
     instances: IndexMap<Instance, FnRef>,
     queue: Vec<Instance>,
     pub functions: Vec<Function>,
     pub data: Vec<Vec<u8>>,
+    pub ops: Vec<OpInstance>,
 }
 
 pub struct Compiled {
     pub image: Vec<u8>,
-    pub trusted: Vec<FnId>,
+    pub extension: &'static str,
 }
 
-pub fn compile(program: &Program, target: Target) -> Result<Compiled> {
+pub fn compile(program: &Program) -> Result<Compiled> {
     let main_module = program.roots.get("main").copied().ok_or_else(|| Diagnostic::unlocated("no program module"))?;
     let main = find_main(program, main_module)?;
-    let mut generator = Generator { program, types: Types { program }, target, instances: IndexMap::new(), queue: Vec::new(), functions: Vec::new(), data: Vec::new() };
+    let mut generator = Generator { program, types: Types { program }, evaluator: Evaluator::new(&program.world), instances: IndexMap::new(), queue: Vec::new(), functions: Vec::new(), data: Vec::new(), ops: Vec::new() };
     let entry = generator.instance(Instance { id: main, bindings: Vec::new(), self_type: None });
     while let Some(instance) = generator.queue.pop() {
         let index = generator.instances[&instance].0 as usize;
-        if std::env::var_os("EVG_IR").is_some() {
-            eprintln!("lowering {} with {:?}", program.fn_decl(instance.id).name, instance.self_type.as_ref().map(|t| program.type_name(t)));
-        }
         let function = lower::lower_function(&mut generator, &instance)?;
         if std::env::var_os("EVG_IR").is_some() {
             eprintln!("fn {} ({} bytes of frame)\n{:#?}", program.fn_decl(instance.id).name, function.frame_size, function.body);
         }
         generator.functions[index] = function;
     }
-    let mut trusted: Vec<FnId> = generator.instances.keys().map(|i| i.id).filter(|id| matches!(program.fn_decl(*id).body, crate::syntax::ast::FnBody::Extern(_))).collect();
-    trusted.sort();
-    trusted.dedup();
-    let image = match target {
-        Target::X86_64 => x86::emit(&generator, entry)?,
-        Target::Wasm32 => {
-            let ret = &program.fn_decl(main).ret;
-            let width = ir::Width::of_size(layout::layout(&generator.types, ret).size);
-            let signed = generator.types.machine(ret).is_some_and(|m| matches!(m.repr, Repr::Integral { signed: true, .. }));
-            wasm::emit(&generator, entry, wasm::ResultKind { width, signed })?
-        }
-    };
-    Ok(Compiled { image, trusted })
+    let result = layout::layout(&generator.types, &program.fn_decl(main).ret).size;
+    match program.world.machine_kind() {
+        Some("RegisterMachine") => register::emit(&generator, entry).map(|image| Compiled { image, extension: "" }),
+        Some("StackMachine") => stack::emit(&generator, entry, result).map(|image| Compiled { image, extension: "wasm" }),
+        Some(other) => Err(Diagnostic::unlocated(format!("`{other}` is not a kind of machine the compiler can drive"))),
+        None => Err(Diagnostic::unlocated("the target does not say what kind of machine it is: it needs an `ideal impl RegisterMachine` or `ideal impl StackMachine`")),
+    }
 }
 
 fn find_main(program: &Program, module: ModuleId) -> Result<FnId> {
@@ -110,6 +82,26 @@ impl<'a> Generator<'a> {
         self.instances.insert(instance.clone(), reference);
         self.queue.push(instance);
         reference
+    }
+
+    pub fn op(&mut self, id: FnId, bindings: &[(ParamId, GenericArg)]) -> OpRef {
+        let decl = self.program.fn_decl(id);
+        let types: Vec<(String, String)> = decl
+            .generics
+            .iter()
+            .filter_map(|generic| {
+                let bound = bindings.iter().find(|(param, _)| *param == generic.id)?;
+                match &bound.1 {
+                    GenericArg::Type(ty) => Some((generic.name.clone(), self.program.type_name(ty))),
+                    GenericArg::Ideal(_) => None,
+                }
+            })
+            .collect();
+        let known = self.ops.iter().position(|op| op.id == id && op.types == types);
+        OpRef(known.unwrap_or_else(|| {
+            self.ops.push(OpInstance { id, types });
+            self.ops.len() - 1
+        }) as u32)
     }
 
     pub fn data(&mut self, bytes: &[u8]) -> DataRef {

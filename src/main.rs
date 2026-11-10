@@ -82,8 +82,37 @@ fn check(options: Options) -> Option<(SourceMap, evergreen::model::decls::Progra
     }
 }
 
-fn build(_options: Options, _output: &PathBuf) -> Option<()> { None }
-fn run(_options: Options) -> ExitCode { ExitCode::FAILURE }
+fn build(options: Options, output: &PathBuf) -> Option<&'static str> {
+    let (sources, program) = check(options)?;
+    let compiled = evergreen::codegen::compile(&program).map_err(|diagnostic| eprint!("{}", diagnostic.render(&sources))).ok()?;
+    write_executable(output, &compiled.image).map_err(|error| eprintln!("error: cannot write {}: {error}", output.display())).ok()?;
+    Some(compiled.extension)
+}
+
+fn write_executable(path: &PathBuf, image: &[u8]) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::write(path, image)?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
+}
+
+fn run(options: Options) -> ExitCode {
+    let output = std::env::temp_dir().join(format!("evg-run-{}", std::process::id()));
+    let Some(extension) = build(options, &output) else {
+        return ExitCode::FAILURE;
+    };
+    let status = match extension {
+        "wasm" => std::process::Command::new("node").arg("--input-type=module").arg("-e").arg(WASM_RUNNER).arg("--").arg(&output).status(),
+        _ => std::process::Command::new(&output).status(),
+    };
+    let _ = std::fs::remove_file(&output);
+    match status {
+        Ok(status) => ExitCode::from(status.code().unwrap_or(1).clamp(0, 255) as u8),
+        Err(error) => {
+            eprintln!("error: cannot run program: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
 
 fn parse_files(files: &[PathBuf]) -> ExitCode {
     let mut sources = SourceMap::default();
@@ -113,7 +142,7 @@ const WASM_RUNNER: &str = r#"
 import { readFileSync, writeSync } from 'node:fs';
 const bytes = readFileSync(process.argv.at(-1));
 let instance;
-const imports = { evergreen: { console_write(count, pointer) {
+const imports = { evergreen: { console_write(fd, pointer, count) {
   const view = new Uint8Array(instance.exports.memory.buffer, Number(pointer), Number(count));
   writeSync(1, view);
   return 0n;

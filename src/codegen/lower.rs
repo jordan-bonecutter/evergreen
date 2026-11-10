@@ -1,6 +1,8 @@
-use super::ir::{Cond, FnRef, Function, HostOp, Inst, Op, RETURN_SLOT, SELF_SLOT, Width};
+use super::ir::{FnRef, Function, Inst, Operand, RETURN_SLOT, SELF_SLOT, Width};
 use super::layout::{self, Layout, align_up};
-use super::{Generator, Instance, Target, syscall};
+use super::{Generator, Instance};
+use crate::check::types::operator;
+use crate::ideal::value::Value;
 use crate::diagnostics::{Diagnostic, Result};
 use crate::model::decls::*;
 use crate::model::resolve::scope::{GenericInScope, Resolved, Scope};
@@ -35,6 +37,8 @@ struct Lowering<'g, 'a> {
     blocks: Vec<Vec<Inst>>,
     inferred: std::cell::RefCell<Vec<(String, Type)>>,
     loop_scopes: Vec<usize>,
+    expected: Option<Type>,
+    temps: Vec<i32>,
 }
 
 enum Callee {
@@ -56,7 +60,7 @@ pub fn lower_function(generator: &mut Generator, instance: &Instance) -> Result<
         None => (Vec::new(), decl.module),
     };
     let generics = outer.iter().chain(decl.generics.iter()).map(|g| GenericInScope { name: g.name.clone(), id: g.id, kind: g.kind.clone() }).collect();
-    let mut lowering = Lowering { generator, module, generics, bindings: instance.bindings.clone(), self_type: instance.self_type.clone(), scopes: vec![Vec::new()], frame: -16, ret: Type::Unit, blocks: vec![Vec::new()], inferred: std::cell::RefCell::new(Vec::new()), loop_scopes: Vec::new() };
+    let mut lowering = Lowering { generator, module, generics, bindings: instance.bindings.clone(), self_type: instance.self_type.clone(), scopes: vec![Vec::new()], frame: -16, ret: Type::Unit, blocks: vec![Vec::new()], inferred: std::cell::RefCell::new(Vec::new()), loop_scopes: Vec::new(), expected: None, temps: Vec::new() };
     lowering.ret = lowering.subst(&decl.ret);
     lowering.function(instance.id)?;
     let body = lowering.blocks.pop().expect("function body");
@@ -130,6 +134,20 @@ impl<'g, 'a> Lowering<'g, 'a> {
                     self.drop_scope(0);
                 }
             }
+            ast::FnBody::Extern(_) if decl.emit.is_some() => {
+                let operands = self.scopes[0]
+                    .iter()
+                    .map(|local| match local.storage {
+                        Storage::Frame(offset) | Storage::Indirect { slot: offset, .. } => Operand { offset, size: self.layout(&local.ty).size.clamp(1, 8) },
+                    })
+                    .collect();
+                let produces = !matches!(decl.ret, Type::Unit | Type::Never);
+                let op = self.generator.op(id, &self.bindings);
+                self.emit(Inst::Op { op, operands, produces });
+                if produces {
+                    self.store_scalar_result(self.layout(&self.subst(&decl.ret)).size);
+                }
+            }
             ast::FnBody::Extern(_) => self.intrinsic(id)?,
             ast::FnBody::Lemma(_) => {}
             ast::FnBody::Abstract => return Err(Diagnostic::new(decl.span, format!("`{}` has no body to compile", decl.name))),
@@ -142,114 +160,34 @@ impl<'g, 'a> Lowering<'g, 'a> {
         if size == 0 {
             return;
         }
-        self.emit(Inst::LoadFrame { offset: RETURN_SLOT, width: Width::B8, signed: false });
+        self.emit(Inst::LoadFrame { offset: RETURN_SLOT, width: Width::B8 });
         self.emit(Inst::CopyFromFrame { offset: from, size });
     }
 
-    fn store_scalar_result(&mut self) {
+    fn store_scalar_result(&mut self, size: u32) {
         self.emit(Inst::ToB);
-        self.emit(Inst::LoadFrame { offset: RETURN_SLOT, width: Width::B8, signed: false });
-        self.emit(Inst::Store { width: Width::B8 });
+        self.emit(Inst::LoadFrame { offset: RETURN_SLOT, width: Width::B8 });
+        self.emit(Inst::Store { width: Width::of_size(size).unwrap_or(Width::B8) });
     }
 
     fn load_slot(&mut self, slot: i32) {
-        self.emit(Inst::LoadFrame { offset: slot, width: Width::B8, signed: false });
-    }
-
-    fn task_run(&mut self, ty: &Type, span: Span) -> Result<FnRef> {
-        let program = self.program();
-        let Type::Named(id, _) = ty else { return Err(Diagnostic::new(span, "a task must be a declared type")) };
-        let task_trait = program.traits.iter().position(|t| t.name == "Task" && program.module_path(t.module) == "std::thread").map(|k| TraitId(k as u32));
-        for (_, imp) in program.impls_of(*id) {
-            if imp.trait_ref.as_ref().map(|(t, _)| *t) != task_trait {
-                continue;
-            }
-            let mut bindings = Vec::new();
-            if !self.generator.types.unify(&imp.target, ty, &mut bindings) {
-                continue;
-            }
-            let Some(method) = imp.methods.iter().copied().find(|m| program.fn_decl(*m).name == "run") else { continue };
-            return Ok(self.generator.instance(Instance { id: method, bindings, self_type: Some(ty.clone()) }));
-        }
-        Err(Diagnostic::new(span, format!("`{}` does not implement `Task`", program.type_name(ty))))
+        self.emit(Inst::LoadFrame { offset: slot, width: Width::B8 });
     }
 
     fn intrinsic(&mut self, id: FnId) -> Result<()> {
         let decl = self.program().fn_decl(id);
         let module_name = self.program().module_path(decl.module);
-        if module_name == "std::sys" {
-            match self.generator.target {
-                Target::X86_64 => {
-                    let (number, slots) = syscall(&decl.name).ok_or_else(|| Diagnostic::new(decl.span, format!("unknown system call `{}`", decl.name)))?;
-                    self.emit(Inst::Syscall { number, slots: slots.iter().map(|s| SELF_SLOT + 8 * *s as i32).collect() });
-                }
-                Target::Wasm32 => {
-                    let (op, slots) = match decl.name.as_str() {
-                        "write" => (HostOp::ConsoleWrite, vec![SELF_SLOT + 16, SELF_SLOT + 8]),
-                        "exit" => (HostOp::Exit, Vec::new()),
-                        "arena_base" => (HostOp::ArenaBase, Vec::new()),
-                        "reserve" => (HostOp::Reserve, vec![SELF_SLOT]),
-                        other => return Err(Diagnostic::new(decl.span, format!("`{other}` is not available on wasm32"))),
-                    };
-                    self.emit(Inst::Host { op, slots });
-                }
-            }
-            if !matches!(decl.ret, Type::Unit | Type::Never) {
-                self.store_scalar_result();
-            }
-            return Ok(());
-        }
         let element = decl.generics.first().and_then(|g| self.bindings.iter().find(|(p, _)| *p == g.id)).and_then(|(_, arg)| match arg {
             GenericArg::Type(ty) => Some(ty.clone()),
             GenericArg::Ideal(_) => None,
         });
         let element_size = element.as_ref().map_or(0, |ty| self.layout(ty).size);
         match (module_name.as_str(), decl.name.as_str()) {
-            ("std::mem", "load") => {
-                self.load_slot(SELF_SLOT);
-                self.emit(Inst::Load { offset: 0, width: Width::B8, signed: false });
-                self.store_scalar_result();
-            }
-            ("std::mem", "load_byte") => {
-                self.load_slot(SELF_SLOT);
-                self.emit(Inst::Load { offset: 0, width: Width::B1, signed: false });
-                self.store_scalar_result();
-            }
-            ("std::mem", "exchange") => {
-                self.load_slot(SELF_SLOT + 8);
-                self.emit(Inst::ToB);
-                self.load_slot(SELF_SLOT);
-                self.emit(Inst::Exchange);
-                self.store_scalar_result();
-            }
-            ("std::thread", "start") => {
-                let task = element.ok_or_else(|| Diagnostic::new(decl.span, "`start` needs its task type"))?;
-                let run = self.task_run(&task, decl.span)?;
-                match self.generator.target {
-                    Target::X86_64 => self.emit(Inst::Spawn { entry: run, task: SELF_SLOT, control: SELF_SLOT + 8 }),
-                    Target::Wasm32 => {
-                        self.emit(Inst::Reserve(16));
-                        self.load_slot(SELF_SLOT);
-                        self.emit(Inst::ToB);
-                        self.emit(Inst::Outgoing(0));
-                        self.emit(Inst::Store { width: Width::B8 });
-                        self.emit(Inst::Outgoing(8));
-                        self.emit(Inst::Call(run));
-                        self.emit(Inst::Release(16));
-                    }
-                }
-            }
-            ("std::mem", "store") => {
-                self.load_slot(SELF_SLOT + 8);
-                self.emit(Inst::ToB);
-                self.load_slot(SELF_SLOT);
-                self.emit(Inst::Store { width: Width::B8 });
-            }
             ("std::alloc", "place") => {
                 self.load_slot(SELF_SLOT + 8);
                 self.emit(Inst::CopyFromFrame { offset: SELF_SLOT + 16, size: element_size });
                 self.load_slot(SELF_SLOT + 8);
-                self.store_scalar_result();
+                self.store_scalar_result(8);
             }
             ("std::alloc", "claim_array") => {
                 self.load_slot(SELF_SLOT + 24);
@@ -257,32 +195,32 @@ impl<'g, 'a> Lowering<'g, 'a> {
                 self.load_slot(SELF_SLOT + 16);
                 self.emit(Inst::Store { width: Width::B8 });
                 self.load_slot(SELF_SLOT + 8);
-                self.store_scalar_result();
+                self.store_scalar_result(8);
             }
             ("std::alloc", "address") => {
                 self.load_slot(SELF_SLOT + 8);
-                self.emit(Inst::Load { offset: 0, width: Width::B8, signed: false });
-                self.store_scalar_result();
+                self.emit(Inst::Load { offset: 0, width: Width::B8 });
+                self.store_scalar_result(8);
             }
             ("std::alloc", "disown") => {
                 self.load_slot(SELF_SLOT + 8);
-                self.store_scalar_result();
+                self.store_scalar_result(8);
             }
             ("std::alloc", "relocate") => {
                 self.load_slot(SELF_SLOT + 8);
-                self.emit(Inst::Load { offset: 0, width: Width::B8, signed: false });
+                self.emit(Inst::Load { offset: 0, width: Width::B8 });
                 self.emit(Inst::ToB);
                 self.load_slot(SELF_SLOT + 24);
-                self.emit(Inst::Compare(Cond::Ne));
+                self.emit(Inst::Unequal);
                 self.open();
                 self.load_slot(SELF_SLOT + 16);
-                self.emit(Inst::Load { offset: 0, width: Width::B8, signed: false });
+                self.emit(Inst::Load { offset: 0, width: Width::B8 });
                 self.emit(Inst::ToB);
                 self.emit(Inst::Const(element_size as i64));
-                self.emit(Inst::Binary(Op::Mul));
+                self.emit(Inst::Multiply);
                 self.emit(Inst::Push);
                 self.load_slot(SELF_SLOT + 8);
-                self.emit(Inst::Load { offset: 0, width: Width::B8, signed: false });
+                self.emit(Inst::Load { offset: 0, width: Width::B8 });
                 self.emit(Inst::ToB);
                 self.load_slot(SELF_SLOT + 24);
                 self.emit(Inst::CopyN);
@@ -519,7 +457,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
             (Type::Ref(_, inner) | Type::Unique(inner, _) | Type::Shared(inner, _), Storage::Indirect { .. }) => {
                 let slot = self.alloc(layout::POINTER);
                 self.address_of_storage(storage);
-                self.emit(Inst::Load { offset: 0, width: Width::B8, signed: false });
+                self.emit(Inst::Load { offset: 0, width: Width::B8 });
                 self.emit(Inst::StoreFrame { offset: slot, width: Width::B8 });
                 (Storage::Indirect { slot, offset: 0 }, (**inner).clone())
             }
@@ -545,6 +483,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
         let stored = if matches!(value_type, Type::Integer) || value_type.has_params() { ty.clone() } else { value_type };
         let size = self.layout(&stored).size;
         if self.is_scalar(&stored) {
+            self.expected = Some(stored.clone());
             self.emit_scalar(value)?;
             self.emit(Inst::Push);
             self.drop_previous(target, &ty)?;
@@ -633,13 +572,13 @@ impl<'g, 'a> Lowering<'g, 'a> {
         }
     }
 
-    fn scalar_width(&self, ty: &Type) -> Option<(Width, bool)> {
-        let size = self.layout(ty).size;
-        Width::of_size(size).map(|w| (w, self.is_signed(ty)))
+    fn scalar_width(&self, ty: &Type) -> Option<Width> {
+        Width::of_size(self.layout(ty).size)
     }
 
-    fn is_signed(&self, ty: &Type) -> bool {
-        self.generator.types.machine(ty).is_some_and(|m| matches!(m.repr, Repr::Integral { signed: true, .. }))
+    fn missing_op(&self, name: &str, symbol: &str, types: &[&Type], span: Span) -> Diagnostic {
+        let shown = types.iter().map(|ty| self.program().type_name(ty)).collect::<Vec<_>>().join(", ");
+        Diagnostic::new(span, format!("the target has no `op {name}` for `{symbol}` on ({shown})"))
     }
 
     fn needs_drop(&self, ty: &Type) -> bool {
@@ -667,7 +606,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
 
     fn emit_release(&mut self, inner: &Type) {
         self.emit(Inst::Push);
-        self.emit(Inst::Load { offset: 0, width: Width::B8, signed: false });
+        self.emit(Inst::Load { offset: 0, width: Width::B8 });
         let free = self.global_free(inner);
         self.emit(Inst::Reserve(32));
         self.emit(Inst::ToB);
@@ -686,7 +625,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
         match ty {
             Type::Unique(inner, _) => {
                 self.emit(Inst::Push);
-                self.emit(Inst::Load { offset: 0, width: Width::B8, signed: false });
+                self.emit(Inst::Load { offset: 0, width: Width::B8 });
                 self.emit(Inst::Push);
                 self.emit_drop(inner);
                 let free = self.global_free(inner);
@@ -742,10 +681,10 @@ impl<'g, 'a> Lowering<'g, 'a> {
                             continue;
                         }
                         self.emit(Inst::Push);
-                        self.emit(Inst::Load { offset: 0, width: Width::B8, signed: false });
+                        self.emit(Inst::Load { offset: 0, width: Width::B8 });
                         self.emit(Inst::ToB);
                         self.emit(Inst::Const(k as i64));
-                        self.emit(Inst::Compare(Cond::Eq));
+                        self.emit(Inst::Equal);
                         self.open();
                         self.emit(Inst::PopA);
                         self.emit(Inst::Push);
@@ -852,8 +791,9 @@ impl<'g, 'a> Lowering<'g, 'a> {
                 self.emit_call(Callee::Variant(variant_type, variant), &[], Some(dest), ty, expr.span)
             }
             _ if self.is_scalar(ty) => {
+                self.expected = Some(ty.clone());
                 self.emit_scalar(expr)?;
-                if let Some((width, _)) = self.scalar_width(ty) {
+                if let Some(width) = self.scalar_width(ty) {
                     self.emit(Inst::StoreFrame { offset: dest, width });
                 }
                 Ok(())
@@ -1011,22 +951,51 @@ impl<'g, 'a> Lowering<'g, 'a> {
         })
     }
 
+    fn emit_literal(&mut self, value: Value, expected: Option<Type>, span: Span) -> Result<()> {
+        let ty = expected.filter(|ty| self.generator.types.machine(ty).is_some()).unwrap_or_else(|| self.machine_named("usize"));
+        let name = self.program().type_name(&self.generator.types.scalar_base(&ty));
+        let bytes = self.generator.evaluator.literal(&name, &value, span)?;
+        self.emit(Inst::Literal(bytes));
+        Ok(())
+    }
+
+    fn temp(&mut self) -> i32 {
+        self.temps.pop().unwrap_or_else(|| self.alloc(layout::POINTER))
+    }
+
+    fn emit_op(&mut self, id: FnId, bindings: &[(ParamId, GenericArg)], arguments: &[(&Expr, Type)]) -> Result<()> {
+        let mut operands = Vec::new();
+        for (argument, ty) in arguments {
+            let size = self.layout(ty).size;
+            let width = Width::of_size(size).ok_or_else(|| Diagnostic::new(argument.span, "an op takes values that fit a register"))?;
+            let offset = self.temp();
+            self.expected = Some(ty.clone());
+            self.emit_scalar(argument)?;
+            self.emit(Inst::StoreFrame { offset, width });
+            operands.push(Operand { offset, size });
+        }
+        self.temps.extend(operands.iter().map(|operand| operand.offset));
+        let op = self.generator.op(id, bindings);
+        self.emit(Inst::Op { op, operands, produces: true });
+        Ok(())
+    }
+
     fn emit_scalar(&mut self, expr: &Expr) -> Result<()> {
+        let expected = self.expected.take();
         match &expr.kind {
             ExprKind::Match { scrutinee, arms } => {
                 let desugared = self.desugared_match(scrutinee, arms, expr.span)?;
+                self.expected = expected;
                 self.emit_scalar(&desugared)
             }
             ExprKind::Slice { .. } => Err(Diagnostic::new(expr.span, "a slice must be borrowed: write `&a[low..high]`")),
-            ExprKind::Integer(value) => {
-                let value: i64 = i64::try_from(value).or_else(|_| u64::try_from(value).map(|v| v as i64)).map_err(|_| Diagnostic::new(expr.span, "integer literal does not fit in 64 bits"))?;
-                self.emit(Inst::Const(value));
-                Ok(())
+            ExprKind::Integer(value) => self.emit_literal(Value::Integer(value.clone()), expected, expr.span),
+            ExprKind::Unary(UnaryOp::Negate, inner) if matches!(inner.kind, ExprKind::Integer(_)) => {
+                let ExprKind::Integer(value) = &inner.kind else { unreachable!() };
+                self.emit_literal(Value::Integer(-value.clone()), expected, expr.span)
             }
-            ExprKind::Bool(value) => {
-                self.emit(Inst::Const(*value as i64));
-                Ok(())
-            }
+            ExprKind::Bool(value) => self.emit_literal(Value::Boolean(*value), Some(self.bool_type()), expr.span),
+            ExprKind::Rational(_) | ExprKind::Char(_) | ExprKind::Interpolated(_) | ExprKind::List(_) => Err(Diagnostic::new(expr.span, "this only exists in ideal code")),
             ExprKind::Unit => Ok(()),
             ExprKind::Path(path) if path.segments.len() == 1 && self.lookup(&path.segments[0].name.name).is_some() => self.load_place(expr),
             ExprKind::SelfValue | ExprKind::Field(..) | ExprKind::Index(..) => self.load_place(expr),
@@ -1034,8 +1003,8 @@ impl<'g, 'a> Lowering<'g, 'a> {
             ExprKind::Unary(UnaryOp::Deref, inner) => {
                 let ty = self.type_of(expr)?;
                 self.emit_scalar(inner)?;
-                if let Some((width, signed)) = self.scalar_width(&ty) {
-                    self.emit(Inst::Load { offset: 0, width, signed });
+                if let Some(width) = self.scalar_width(&ty) {
+                    self.emit(Inst::Load { offset: 0, width });
                 }
                 Ok(())
             }
@@ -1043,39 +1012,52 @@ impl<'g, 'a> Lowering<'g, 'a> {
             ExprKind::Unary(UnaryOp::Not, inner) => {
                 self.emit_scalar(inner)?;
                 self.emit(Inst::ToB);
-                self.emit(Inst::Const(1));
-                self.emit(Inst::Binary(Op::Xor));
+                self.emit(Inst::Const(0));
+                self.emit(Inst::Equal);
                 Ok(())
             }
             ExprKind::Unary(UnaryOp::Negate, inner) => {
-                self.emit_scalar(inner)?;
-                self.emit(Inst::Neg);
-                Ok(())
+                let ty = self.type_of(inner)?;
+                let base = self.generator.types.scalar_base(&ty);
+                let (id, bindings) = self.generator.types.op_for("neg", std::slice::from_ref(&base), None).ok_or_else(|| self.missing_op("neg", "-", &[&ty], expr.span))?;
+                self.emit_op(id, &bindings, &[(inner, ty)])
             }
-            ExprKind::Binary(op, left, right) => self.emit_binary(*op, left, right),
+            ExprKind::Binary(op, left, right) => self.emit_binary(*op, left, right, expected),
             ExprKind::Cast(inner, target) => {
                 if self.variant_cast(inner, target)?.is_some() {
                     return self.load_place(expr);
                 }
-                self.emit_scalar(inner)
+                let source = self.type_of(inner)?;
+                let target = self.lower_type(target)?;
+                let (from, to) = (self.generator.types.scalar_base(&source), self.generator.types.scalar_base(&target));
+                let converts = self.generator.types.machine(&from).is_some() && self.generator.types.machine(&to).is_some() && from != to;
+                if !converts {
+                    self.expected = Some(target);
+                    return self.emit_scalar(inner);
+                }
+                let (id, bindings) = self.generator.types.op_for("cast", std::slice::from_ref(&from), Some(&to)).ok_or_else(|| self.missing_op("cast", "as", &[&source, &target], expr.span))?;
+                self.emit_op(id, &bindings, &[(inner, source)])
             }
             ExprKind::Is(subject, path) => {
                 let subject_type = self.aggregate_type(subject)?;
                 let (index, _) = layout::variant_index(&self.generator.types, &subject_type, &path.segments.last().unwrap().name.name)
                     .ok_or_else(|| Diagnostic::new(path.span, "unknown variant"))?;
                 self.emit_aggregate_address(subject)?;
-                self.emit(Inst::Load { offset: 0, width: Width::B8, signed: false });
+                self.emit(Inst::Load { offset: 0, width: Width::B8 });
                 self.emit(Inst::ToB);
                 self.emit(Inst::Const(index as i64));
-                self.emit(Inst::Compare(Cond::Eq));
+                self.emit(Inst::Equal);
                 Ok(())
             }
             ExprKind::Call { .. } | ExprKind::MethodCall { .. } | ExprKind::Block(_) | ExprKind::If { .. } | ExprKind::Update { .. } | ExprKind::Str(_) | ExprKind::StructLit { .. } => {
-                let ty = self.type_of(expr)?;
+                let ty = match (self.type_of(expr)?, expected) {
+                    (Type::Integer, Some(expected)) => expected,
+                    (ty, _) => ty,
+                };
                 let temp = self.alloc(self.layout(&ty));
                 self.emit_into(expr, temp, &ty)?;
-                if let Some((width, signed)) = self.scalar_width(&ty) {
-                    self.emit(Inst::LoadFrame { offset: temp, width, signed });
+                if let Some(width) = self.scalar_width(&ty) {
+                    self.emit(Inst::LoadFrame { offset: temp, width });
                 }
                 Ok(())
             }
@@ -1088,8 +1070,8 @@ impl<'g, 'a> Lowering<'g, 'a> {
     fn load_place(&mut self, expr: &Expr) -> Result<()> {
         let ty = self.type_of(expr)?;
         self.emit_address(expr)?;
-        if let Some((width, signed)) = self.scalar_width(&ty) {
-            self.emit(Inst::Load { offset: 0, width, signed });
+        if let Some(width) = self.scalar_width(&ty) {
+            self.emit(Inst::Load { offset: 0, width });
         }
         Ok(())
     }
@@ -1100,6 +1082,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
             ExprKind::Path(path) => match self.scope().resolve_path(path)? {
                 Resolved::Item(ItemRef::Const(id)) => {
                     let decl = self.program().const_decl(id);
+                    self.expected = Some(decl.ty.clone());
                     return self.emit_scalar(&decl.value);
                 }
                 Resolved::Associated(ty, rest) => (self.subst(&ty), rest.last().cloned()),
@@ -1109,16 +1092,6 @@ impl<'g, 'a> Lowering<'g, 'a> {
         };
         let Some(segment) = segment else { return Err(Diagnostic::new(expr.span, "expected an associated item")) };
         let name = segment.name.name.as_str();
-        if let Some(machine) = self.generator.types.machine(&ty).cloned() {
-            let value = match name {
-                "MAX" => machine.max(),
-                "MIN" => machine.min(),
-                _ => return Err(Diagnostic::new(expr.span, format!("unknown associated value `{name}`"))),
-            };
-            let value: i64 = i64::try_from(&value).unwrap_or_else(|_| value.iter_u64_digits().next().unwrap_or(0) as i64);
-            self.emit(Inst::Const(value));
-            return Ok(());
-        }
         if matches!(ty, Type::Null) && name == "null" {
             self.emit(Inst::Const(0));
             return Ok(());
@@ -1127,6 +1100,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
             for (_, imp) in self.program().impls_of(*id) {
                 if let Some(constant) = imp.consts.iter().copied().find(|c| self.program().const_decl(*c).name == name) {
                     let decl = self.program().const_decl(constant);
+                    self.expected = Some(decl.ty.substitute_self(&ty));
                     return self.emit_scalar(&decl.value);
                 }
             }
@@ -1134,7 +1108,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
         Err(Diagnostic::new(expr.span, format!("`{}` has no runtime value `{name}`", self.program().type_name(&ty))))
     }
 
-    fn emit_binary(&mut self, op: BinaryOp, left: &Expr, right: &Expr) -> Result<()> {
+    fn emit_binary(&mut self, op: BinaryOp, left: &Expr, right: &Expr, expected: Option<Type>) -> Result<()> {
         match op {
             BinaryOp::And | BinaryOp::Or => {
                 self.emit_scalar(left)?;
@@ -1154,31 +1128,28 @@ impl<'g, 'a> Lowering<'g, 'a> {
         if matches!(op, BinaryOp::Eq | BinaryOp::Ne) && self.scalar_width(&operand_type).is_none() && self.layout(&operand_type).size > 0 {
             return self.emit_equality(op == BinaryOp::Ne, left, right, &operand_type);
         }
-        let signed = self.is_signed(&operand_type);
+        let operand_type = match (&operand_type, expected) {
+            (Type::Integer, Some(expected)) if self.generator.types.machine(&expected).is_some() => expected,
+            (Type::Integer, _) => self.machine_named("usize"),
+            _ => operand_type,
+        };
+        let base = self.generator.types.scalar_base(&operand_type);
+        let (name, symbol) = operator(op).ok_or_else(|| Diagnostic::new(left.span, "this operator only exists in ideal code"))?;
+        if let Some((id, bindings)) = self.generator.types.op_for(name, &[base.clone(), base], None) {
+            return self.emit_op(id, &bindings, &[(left, operand_type.clone()), (right, operand_type)]);
+        }
+        let compare = match op {
+            BinaryOp::Eq => Inst::Equal,
+            BinaryOp::Ne => Inst::Unequal,
+            _ => return Err(self.missing_op(name, symbol, &[&operand_type, &operand_type], left.span)),
+        };
+        self.expected = Some(operand_type.clone());
         self.emit_scalar(left)?;
         self.emit(Inst::Push);
+        self.expected = Some(operand_type);
         self.emit_scalar(right)?;
         self.emit(Inst::Pop);
-        let inst = match op {
-            BinaryOp::Add => Inst::Binary(Op::Add),
-            BinaryOp::Sub => Inst::Binary(Op::Sub),
-            BinaryOp::Mul => Inst::Binary(Op::Mul),
-            BinaryOp::Div => Inst::Binary(if signed { Op::DivSigned } else { Op::DivUnsigned }),
-            BinaryOp::Rem => Inst::Binary(if signed { Op::RemSigned } else { Op::RemUnsigned }),
-            BinaryOp::BitAnd => Inst::Binary(Op::And),
-            BinaryOp::BitOr => Inst::Binary(Op::Or),
-            BinaryOp::BitXor => Inst::Binary(Op::Xor),
-            BinaryOp::Shl => Inst::Binary(Op::Shl),
-            BinaryOp::Shr => Inst::Binary(if signed { Op::ShrSigned } else { Op::ShrUnsigned }),
-            BinaryOp::Eq => Inst::Compare(Cond::Eq),
-            BinaryOp::Ne => Inst::Compare(Cond::Ne),
-            BinaryOp::Lt => Inst::Compare(if signed { Cond::Lt } else { Cond::Below }),
-            BinaryOp::Le => Inst::Compare(if signed { Cond::Le } else { Cond::BelowEq }),
-            BinaryOp::Gt => Inst::Compare(if signed { Cond::Gt } else { Cond::Above }),
-            BinaryOp::Ge => Inst::Compare(if signed { Cond::Ge } else { Cond::AboveEq }),
-            BinaryOp::And | BinaryOp::Or | BinaryOp::Implies | BinaryOp::Iff => unreachable!(),
-        };
-        self.emit(inst);
+        self.emit(compare);
         Ok(())
     }
 
@@ -1193,18 +1164,18 @@ impl<'g, 'a> Lowering<'g, 'a> {
             self.emit(Inst::Push);
             self.emit(Inst::Const(0));
             self.emit(Inst::Pop);
-            self.emit(Inst::Compare(Cond::Eq));
+            self.emit(Inst::Equal);
         }
         Ok(())
     }
 
     fn emit_frame_equal(&mut self, ty: &Type, first: i32, second: i32) -> Result<()> {
-        if let Some((width, signed)) = self.scalar_width(ty) {
-            self.emit(Inst::LoadFrame { offset: first, width, signed });
+        if let Some(width) = self.scalar_width(ty) {
+            self.emit(Inst::LoadFrame { offset: first, width });
             self.emit(Inst::Push);
-            self.emit(Inst::LoadFrame { offset: second, width, signed });
+            self.emit(Inst::LoadFrame { offset: second, width });
             self.emit(Inst::Pop);
-            self.emit(Inst::Compare(Cond::Eq));
+            self.emit(Inst::Equal);
             return Ok(());
         }
         match ty {
@@ -1226,11 +1197,11 @@ impl<'g, 'a> Lowering<'g, 'a> {
                     return self.emit_fields_equal(&compared, first, second);
                 }
                 if let Some(variants) = self.generator.types.variants(ty) {
-                    self.emit(Inst::LoadFrame { offset: first, width: Width::B8, signed: false });
+                    self.emit(Inst::LoadFrame { offset: first, width: Width::B8 });
                     self.emit(Inst::Push);
-                    self.emit(Inst::LoadFrame { offset: second, width: Width::B8, signed: false });
+                    self.emit(Inst::LoadFrame { offset: second, width: Width::B8 });
                     self.emit(Inst::Pop);
-                    self.emit(Inst::Compare(Cond::Eq));
+                    self.emit(Inst::Equal);
                     let payloads: Vec<(usize, Type)> = variants.into_iter().enumerate().filter_map(|(k, (_, payload))| payload.map(|p| (k, p))).filter(|(_, p)| self.layout(p).size > 0).collect();
                     if payloads.is_empty() {
                         return Ok(());
@@ -1269,11 +1240,11 @@ impl<'g, 'a> Lowering<'g, 'a> {
             self.emit(Inst::Const(1));
             return Ok(());
         };
-        self.emit(Inst::LoadFrame { offset: first, width: Width::B8, signed: false });
+        self.emit(Inst::LoadFrame { offset: first, width: Width::B8 });
         self.emit(Inst::Push);
         self.emit(Inst::Const(*index as i64));
         self.emit(Inst::Pop);
-        self.emit(Inst::Compare(Cond::Eq));
+        self.emit(Inst::Equal);
         let offset = layout::payload_offset() as i32;
         self.open();
         self.emit_frame_equal(payload, first + offset, second + offset)?;
@@ -1321,9 +1292,9 @@ impl<'g, 'a> Lowering<'g, 'a> {
                 self.emit_scalar(index)?;
                 self.emit(Inst::ToB);
                 self.emit(Inst::Const(size));
-                self.emit(Inst::Binary(Op::Mul));
+                self.emit(Inst::Multiply);
                 self.emit(Inst::Pop);
-                self.emit(Inst::Binary(Op::Add));
+                self.emit(Inst::Add);
                 Ok(())
             }
             ExprKind::Unary(UnaryOp::Deref, inner) => self.emit_scalar(inner),
@@ -1372,7 +1343,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
         loop {
             match self.deref_type(&ty) {
                 (inner, true) => {
-                    self.emit(Inst::Load { offset: 0, width: Width::B8, signed: false });
+                    self.emit(Inst::Load { offset: 0, width: Width::B8 });
                     ty = inner;
                 }
                 _ => return Ok(ty),
@@ -1419,6 +1390,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
         Ok(match &expr.kind {
             ExprKind::Match { scrutinee, arms } => self.type_of(&self.desugared_match(scrutinee, arms, expr.span)?)?,
             ExprKind::Integer(_) => Type::Integer,
+            ExprKind::Rational(_) | ExprKind::Char(_) | ExprKind::Interpolated(_) | ExprKind::List(_) => return Err(Diagnostic::new(expr.span, "this only exists in ideal code")),
             ExprKind::Bool(_) | ExprKind::Is(..) => self.bool_type(),
             ExprKind::Str(_) => match self.program().prelude.get("str") {
                 Some(ItemRef::Type(id)) => Type::Named(*id, Vec::new()),
@@ -1711,7 +1683,10 @@ impl<'g, 'a> Lowering<'g, 'a> {
                 let inner = self.generator.types.underlying(&alias).unwrap_or(alias);
                 match dest {
                     Some(dest) => self.emit_into(arg, dest, &inner),
-                    None => self.emit_scalar(arg),
+                    None => {
+                        self.expected = Some(inner);
+                        self.emit_scalar(arg)
+                    }
                 }
             }
             Callee::Uninit(_) => Ok(()),
@@ -1881,7 +1856,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
         while !self.generator.types.same(&ty.erase_places(), &self_type.erase_places()) {
             match self.deref_type(&ty) {
                 (inner, true) => {
-                    self.emit(Inst::Load { offset: 0, width: Width::B8, signed: false });
+                    self.emit(Inst::Load { offset: 0, width: Width::B8 });
                     ty = inner;
                 }
                 _ => break,
