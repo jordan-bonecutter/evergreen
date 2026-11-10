@@ -1,0 +1,403 @@
+use std::option::Option;
+use std::result::Result;
+use std::str::Utf8;
+use std::string::String;
+use std::vec::Vec;
+
+pub type Token = pattern {
+    Ident(String),
+    Integer(String),
+    Decimal(String),
+    Str(String),
+    Interpolated(String),
+    Char(String),
+    LParen,
+    RParen,
+    LBrace,
+    RBrace,
+    LBracket,
+    RBracket,
+    Lt,
+    Gt,
+    Le,
+    Ge,
+    EqEq,
+    Ne,
+    Eq,
+    Iff,
+    Implies,
+    Arrow,
+    AndAnd,
+    OrOr,
+    Amp,
+    Pipe,
+    Caret,
+    Bang,
+    Plus,
+    PlusPlus,
+    Minus,
+    Star,
+    Slash,
+    Percent,
+    Dot,
+    DotDot,
+    Comma,
+    Semi,
+    Colon,
+    ColonColon,
+};
+
+pub type Lexed = struct {
+    token: Token;
+    start: usize;
+    end: usize;
+};
+
+type Punct = struct {
+    token: Token;
+    width: usize;
+};
+
+const TAB: u8 = 9;
+const NEWLINE: u8 = 10;
+const RETURN: u8 = 13;
+const SPACE: u8 = 32;
+const BANG: u8 = 33;
+const QUOTE: u8 = 34;
+const DOLLAR: u8 = 36;
+const PERCENT: u8 = 37;
+const AMP: u8 = 38;
+const APOSTROPHE: u8 = 39;
+const LPAREN: u8 = 40;
+const RPAREN: u8 = 41;
+const STAR: u8 = 42;
+const PLUS: u8 = 43;
+const COMMA: u8 = 44;
+const MINUS: u8 = 45;
+const DOT: u8 = 46;
+const SLASH: u8 = 47;
+const ZERO: u8 = 48;
+const ONE: u8 = 49;
+const NINE: u8 = 57;
+const COLON: u8 = 58;
+const SEMI: u8 = 59;
+const LT: u8 = 60;
+const EQ: u8 = 61;
+const GT: u8 = 62;
+const UPPER_A: u8 = 65;
+const UPPER_E: u8 = 69;
+const UPPER_F: u8 = 70;
+const UPPER_Z: u8 = 90;
+const LBRACKET: u8 = 91;
+const BACKSLASH: u8 = 92;
+const RBRACKET: u8 = 93;
+const CARET: u8 = 94;
+const UNDERSCORE: u8 = 95;
+const LOWER_A: u8 = 97;
+const LOWER_B: u8 = 98;
+const LOWER_E: u8 = 101;
+const LOWER_F: u8 = 102;
+const LOWER_N: u8 = 110;
+const LOWER_T: u8 = 116;
+const LOWER_X: u8 = 120;
+const LOWER_Z: u8 = 122;
+const LBRACE: u8 = 123;
+const PIPE: u8 = 124;
+const RBRACE: u8 = 125;
+
+fn is_digit(byte: u8) -> bool
+    ensures result => byte < 128
+{
+    byte >= ZERO && byte <= NINE
+}
+
+fn is_hex(byte: u8) -> bool
+    ensures result => byte < 128
+{
+    is_digit(byte) || (byte >= LOWER_A && byte <= LOWER_F) || (byte >= UPPER_A && byte <= UPPER_F)
+}
+
+fn is_bit(byte: u8) -> bool
+    ensures result => byte < 128
+{
+    byte == ZERO || byte == ONE
+}
+
+fn is_exponent(byte: u8) -> bool {
+    byte == LOWER_E || byte == UPPER_E
+}
+
+fn is_letter(byte: u8) -> bool
+    ensures result => byte < 128
+{
+    (byte >= LOWER_A && byte <= LOWER_Z) || (byte >= UPPER_A && byte <= UPPER_Z) || byte == UNDERSCORE
+}
+
+fn is_space(byte: u8) -> bool {
+    byte == SPACE || byte == TAB || byte == NEWLINE || byte == RETURN
+}
+
+fn unescape(byte: u8) -> u8 {
+    if byte == LOWER_N {
+        NEWLINE
+    } else if byte == LOWER_T {
+        TAB
+    } else if byte == ZERO {
+        0
+    } else {
+        byte
+    }
+}
+
+fn punctuation(a: u8, b: u8, c: u8) -> Option<Punct> {
+    if a == LT && b == EQ && c == GT {
+        return Option::some(Punct {token: Token::Iff, width: 3});
+    }
+    if a == LT && b == EQ {
+        return Option::some(Punct {token: Token::Le, width: 2});
+    }
+    if a == GT && b == EQ {
+        return Option::some(Punct {token: Token::Ge, width: 2});
+    }
+    if a == EQ && b == EQ {
+        return Option::some(Punct {token: Token::EqEq, width: 2});
+    }
+    if a == BANG && b == EQ {
+        return Option::some(Punct {token: Token::Ne, width: 2});
+    }
+    if a == EQ && b == GT {
+        return Option::some(Punct {token: Token::Implies, width: 2});
+    }
+    if a == MINUS && b == GT {
+        return Option::some(Punct {token: Token::Arrow, width: 2});
+    }
+    if a == AMP && b == AMP {
+        return Option::some(Punct {token: Token::AndAnd, width: 2});
+    }
+    if a == PIPE && b == PIPE {
+        return Option::some(Punct {token: Token::OrOr, width: 2});
+    }
+    if a == DOT && b == DOT {
+        return Option::some(Punct {token: Token::DotDot, width: 2});
+    }
+    if a == COLON && b == COLON {
+        return Option::some(Punct {token: Token::ColonColon, width: 2});
+    }
+    if a == PLUS && b == PLUS {
+        return Option::some(Punct {token: Token::PlusPlus, width: 2});
+    }
+    let single: Option<Token> = if a == LPAREN {
+        Option::some(Token::LParen)
+    } else if a == RPAREN {
+        Option::some(Token::RParen)
+    } else if a == LBRACE {
+        Option::some(Token::LBrace)
+    } else if a == RBRACE {
+        Option::some(Token::RBrace)
+    } else if a == LBRACKET {
+        Option::some(Token::LBracket)
+    } else if a == RBRACKET {
+        Option::some(Token::RBracket)
+    } else if a == LT {
+        Option::some(Token::Lt)
+    } else if a == GT {
+        Option::some(Token::Gt)
+    } else if a == EQ {
+        Option::some(Token::Eq)
+    } else if a == AMP {
+        Option::some(Token::Amp)
+    } else if a == PIPE {
+        Option::some(Token::Pipe)
+    } else if a == CARET {
+        Option::some(Token::Caret)
+    } else if a == BANG {
+        Option::some(Token::Bang)
+    } else if a == PLUS {
+        Option::some(Token::Plus)
+    } else if a == MINUS {
+        Option::some(Token::Minus)
+    } else if a == STAR {
+        Option::some(Token::Star)
+    } else if a == SLASH {
+        Option::some(Token::Slash)
+    } else if a == PERCENT {
+        Option::some(Token::Percent)
+    } else if a == DOT {
+        Option::some(Token::Dot)
+    } else if a == COMMA {
+        Option::some(Token::Comma)
+    } else if a == SEMI {
+        Option::some(Token::Semi)
+    } else if a == COLON {
+        Option::some(Token::Colon)
+    } else {
+        Option::none()
+    };
+    if !single.is_some() {
+        return Option::none();
+    }
+    Option::some(Punct {token: single.unwrap(), width: 1})
+}
+
+pub fn lex(source: str) -> Result<Vec<Lexed>, usize> {
+    lex_from(source, 0)
+}
+
+pub fn lex_from(source: str, offset: usize) -> Result<Vec<Lexed>, usize> {
+    let tokens = Vec::<Lexed>::new();
+    let i = 0;
+    while i < source.len {
+        let byte = source.data[i];
+        if is_space(byte) {
+            i = i + 1;
+            continue;
+        }
+        if byte == SLASH && i + 1 < source.len && source.data[i + 1] == SLASH {
+            while i < source.len && source.data[i] != NEWLINE {
+                i = i + 1;
+            }
+            continue;
+        }
+        let start = i;
+        if is_letter(byte) {
+            let word = String::new();
+            while i < source.len && (is_letter(source.data[i]) || is_digit(source.data[i])) {
+                word.push_ascii(source.data[i]);
+                i = i + 1;
+            }
+            tokens.push(Lexed {token: Token::Ident(word), start: offset + start, end: offset + i});
+            continue;
+        }
+        if is_digit(byte) {
+            let digits = String::new();
+            let mark = if i + 1 < source.len { source.data[i + 1] } else { 0 };
+            let hex = byte == ZERO && mark == LOWER_X && i + 2 < source.len && is_hex(source.data[i + 2]);
+            let bits = byte == ZERO && mark == LOWER_B && i + 2 < source.len && is_bit(source.data[i + 2]);
+            if hex || bits {
+                digits.push_ascii(ZERO);
+                digits.push_ascii(if hex { LOWER_X } else { LOWER_B });
+                i = i + 2;
+                while i < source.len && (source.data[i] == UNDERSCORE || (hex && is_hex(source.data[i])) || (bits && is_bit(source.data[i]))) {
+                    if source.data[i] != UNDERSCORE {
+                        digits.push_ascii(source.data[i]);
+                    }
+                    i = i + 1;
+                }
+                tokens.push(Lexed {token: Token::Integer(digits), start: offset + start, end: offset + i});
+                continue;
+            }
+            while i < source.len && (is_digit(source.data[i]) || source.data[i] == UNDERSCORE) {
+                if source.data[i] != UNDERSCORE {
+                    digits.push_ascii(source.data[i]);
+                }
+                i = i + 1;
+            }
+            let fraction = i + 1 < source.len && source.data[i] == DOT && is_digit(source.data[i + 1]);
+            if fraction {
+                digits.push_ascii(DOT);
+                i = i + 1;
+                while i < source.len && (is_digit(source.data[i]) || source.data[i] == UNDERSCORE) {
+                    if source.data[i] != UNDERSCORE {
+                        digits.push_ascii(source.data[i]);
+                    }
+                    i = i + 1;
+                }
+            }
+            let signed = i + 2 < source.len && is_exponent(source.data[i]) && (source.data[i + 1] == PLUS || source.data[i + 1] == MINUS) && is_digit(source.data[i + 2]);
+            let plain = i + 1 < source.len && is_exponent(source.data[i]) && is_digit(source.data[i + 1]);
+            if signed {
+                digits.push_ascii(LOWER_E);
+                digits.push_ascii(source.data[i + 1]);
+                i = i + 2;
+            } else if plain {
+                digits.push_ascii(LOWER_E);
+                i = i + 1;
+            }
+            if signed || plain {
+                while i < source.len && is_digit(source.data[i]) {
+                    digits.push_ascii(source.data[i]);
+                    i = i + 1;
+                }
+            }
+            if fraction || signed || plain {
+                tokens.push(Lexed {token: Token::Decimal(digits), start: offset + start, end: offset + i});
+            } else {
+                tokens.push(Lexed {token: Token::Integer(digits), start: offset + start, end: offset + i});
+            }
+            continue;
+        }
+        if byte == APOSTROPHE {
+            let bytes = Vec::<u8>::new();
+            i = i + 1;
+            if i + 1 < source.len && source.data[i] == BACKSLASH {
+                bytes.push(unescape(source.data[i + 1]));
+                i = i + 2;
+            } else {
+                while i < source.len && source.data[i] != APOSTROPHE {
+                    bytes.push(source.data[i]);
+                    i = i + 1;
+                }
+            }
+            if i >= source.len || source.data[i] != APOSTROPHE || bytes.length() == 0 {
+                return Result::Err(offset + start);
+            }
+            i = i + 1;
+            let checked = Utf8::validate(str {len: bytes.length(), data: bytes.as_slice()});
+            if checked is Err {
+                return Result::Err(offset + start);
+            }
+            tokens.push(Lexed {token: Token::Char(String::from(checked as Ok)), start: offset + start, end: offset + i});
+            continue;
+        }
+        let quoted = byte == QUOTE;
+        let interpolated = byte == DOLLAR && i + 1 < source.len && source.data[i + 1] == QUOTE;
+        if quoted || interpolated {
+            let bytes = Vec::<u8>::new();
+            i = if interpolated { i + 2 } else { i + 1 };
+            let closed = false;
+            while i < source.len && !closed {
+                let c = source.data[i];
+                i = i + 1;
+                if c == QUOTE {
+                    closed = true;
+                } else if c == BACKSLASH {
+                    if i >= source.len {
+                        return Result::Err(offset + start);
+                    }
+                    if interpolated {
+                        bytes.push(c);
+                        bytes.push(source.data[i]);
+                    } else {
+                        bytes.push(unescape(source.data[i]));
+                    }
+                    i = i + 1;
+                } else {
+                    bytes.push(c);
+                }
+            }
+            if !closed {
+                return Result::Err(offset + start);
+            }
+            let checked = Utf8::validate(str {len: bytes.length(), data: bytes.as_slice()});
+            if checked is Err {
+                return Result::Err(offset + start);
+            }
+            if interpolated {
+                tokens.push(Lexed {token: Token::Interpolated(String::from(checked as Ok)), start: offset + start, end: offset + i});
+            } else {
+                tokens.push(Lexed {token: Token::Str(String::from(checked as Ok)), start: offset + start, end: offset + i});
+            }
+            continue;
+        }
+        let second = if i + 1 < source.len { source.data[i + 1] } else { 0 };
+        let third = if i + 2 < source.len { source.data[i + 2] } else { 0 };
+        let found = punctuation(byte, second, third);
+        if !found.is_some() {
+            return Result::Err(offset + start);
+        }
+        let {token, width} = found.unwrap();
+        i = i + width;
+        tokens.push(Lexed {token: token, start: offset + start, end: offset + i});
+    }
+    Result::Ok(tokens)
+}

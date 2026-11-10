@@ -1,0 +1,65 @@
+use std::option::Option;
+use std::result::Result;
+use std::str::Utf8;
+use std::string::String;
+use std::vec::Vec;
+
+pub fn slice(text: str, from: usize, to: usize) -> str
+    where from <= to && to <= text.len
+    ensures result.len == to - from
+{
+    str {len: to - from, data: &text.data[from..to]}
+}
+
+pub fn open_brace(text: str, from: usize) -> usize
+    where from <= text.len
+    ensures from <= result && result <= text.len
+{
+    let i = from;
+    let escaped = false;
+    fact bounded = from <= i && i <= text.len;
+    while i < text.len {
+        let byte = text.data[i];
+        if byte == LBRACE && !escaped {
+            return i;
+        }
+        escaped = byte == BACKSLASH && !escaped;
+        i = i + 1;
+    }
+    i
+}
+
+pub fn close_brace(text: str, from: usize) -> usize
+    where from <= text.len
+    ensures from <= result && result <= text.len
+{
+    let i = from;
+    fact bounded = from <= i && i <= text.len;
+    while i < text.len && text.data[i] != RBRACE {
+        i = i + 1;
+    }
+    i
+}
+
+pub fn unescaped(text: str, from: usize, to: usize) -> Option<String>
+    where from <= to && to <= text.len
+{
+    let bytes = Vec::<u8>::new();
+    let i = from;
+    fact bounded = i <= to;
+    while i < to {
+        let byte = text.data[i];
+        i = i + 1;
+        if byte == BACKSLASH && i < to {
+            bytes.push(unescape(text.data[i]));
+            i = i + 1;
+        } else if byte != BACKSLASH {
+            bytes.push(byte);
+        }
+    }
+    let checked = Utf8::validate(str {len: bytes.length(), data: bytes.as_slice()});
+    if checked is Err {
+        return Option::none();
+    }
+    Option::some(String::from(checked as Ok))
+}

@@ -378,6 +378,23 @@ platforms/dotnet/runtimeconfig.json program.dll`.
 Not there yet: `std::env` sees no arguments, and an error from the system is
 `-1` rather than the negated error number.
 
+## The compiler in Evergreen
+
+`selfhost/` is the start of the compiler written in Evergreen, built by the
+Rust compiler. So far it is the front end: `lexer.evg`, `ast.evg`,
+`parser.evg` and `printer.evg`, with a small driver.
+
+```
+evg build selfhost -o stage1
+./stage1 print examples/vec.evg
+```
+
+`print` parses a file and writes it back out. The test in
+`tests/selfhost.rs` runs it over every `.evg` file in the repository and
+requires the Rust parser to read the same tree from the output as from the
+original. Like any Evergreen program, it only builds once the checker has
+proven it safe.
+
 ## Adding a machine
 
 1. Copy the closest directory in `machines/`.

@@ -1,0 +1,35 @@
+use std::result::Result;
+use std::string::String;
+use std::vec::Vec;
+
+pub type Diag = struct {
+    message: String;
+    at: usize;
+};
+
+pub fn parse_items(path: &String, source: str) -> Result<Vec<Item>, Diag> {
+    let lexed = lex(source);
+    match lexed {
+        Err(at) => Result::Err(located(path, "unexpected character", at)),
+        Ok(tokens) => {
+            let parser = parse_module(tokens, source.len);
+            let module = parser.module();
+            if parser.ok() {
+                Result::Ok(module.items)
+            } else {
+                let message = String::from("expected ");
+                message.push_str(parser.failed().expected.as_str());
+                Result::Err(located(path, message.as_str(), parser.failed().at))
+            }
+        },
+    }
+}
+
+fn located(path: &String, message: str, at: usize) -> Diag
+    where utf8(message.data, message.len)
+{
+    let text = path.clone();
+    text.push_str(": ");
+    text.push_str(message);
+    Diag {message: text, at: at}
+}
