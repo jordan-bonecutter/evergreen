@@ -36,7 +36,12 @@ fn installed_path(relative: &str) -> PathBuf {
     repo.join(relative)
 }
 
-const CORE: [(&str, &str); 3] = [("core/core.evg", include_str!("../core/core.evg")), ("core/bytes.evg", include_str!("../core/bytes.evg")), ("core/floats.evg", include_str!("../core/floats.evg"))];
+const CORE: [(&str, &str); 4] = [
+    ("core/core.evg", include_str!("../core/core.evg")),
+    ("core/bytes.evg", include_str!("../core/bytes.evg")),
+    ("core/floats.evg", include_str!("../core/floats.evg")),
+    ("core/ops.evg", include_str!("../core/ops.evg")),
+];
 
 pub fn load(options: &Options) -> (SourceMap, Result<Program>) {
     let mut loaded = Loaded::default();

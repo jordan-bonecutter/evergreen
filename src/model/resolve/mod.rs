@@ -58,7 +58,75 @@ struct Pending {
     uses: Vec<(ModuleId, ast::Path)>,
 }
 
-pub fn resolve(modules: Vec<Module>) -> Result<Program> {
+fn shown(ty: &ast::TypeExpr) -> String {
+    match &ty.kind {
+        ast::TypeKind::Path(path) => path
+            .segments
+            .iter()
+            .map(|segment| {
+                let arguments: Vec<String> = segment.generics.iter().map(|argument| match &argument.value {
+                    ast::GenericValue::Type(ty) => shown(ty),
+                    _ => "..".to_owned(),
+                }).collect();
+                if arguments.is_empty() { segment.name.name.clone() } else { format!("{}<{}>", segment.name.name, arguments.join(", ")) }
+            })
+            .collect::<Vec<_>>()
+            .join("::"),
+        ast::TypeKind::SelfType => "Self".to_owned(),
+        ast::TypeKind::Unit => "()".to_owned(),
+        ast::TypeKind::Never => "never".to_owned(),
+        ast::TypeKind::Ref { inner, .. } => format!("&{}", shown(inner)),
+        _ => "..".to_owned(),
+    }
+}
+
+fn signature(decl: &ast::FnDecl) -> String {
+    let generics: Vec<String> = decl
+        .generics
+        .params
+        .iter()
+        .map(|param| match &param.kind {
+            ast::GenericKind::Type { bounds } => format!("{}: {}", param.name.name, bounds.iter().filter_map(|bound| bound.segments.last()).map(|segment| segment.name.name.as_str()).collect::<Vec<_>>().join(" + ")),
+            _ => param.name.name.clone(),
+        })
+        .collect();
+    let params: Vec<String> = decl.params.iter().map(|param| format!("{}: {}", param.name.name, shown(&param.ty))).collect();
+    format!("{}<{}>({}) -> {}", decl.name.name, generics.join(", "), params.join(", "), decl.ret.as_ref().map_or_else(|| "()".to_owned(), shown))
+}
+
+fn take_contracts(modules: &mut [Module]) -> Vec<ast::FnDecl> {
+    let Some(core) = modules.iter_mut().find(|module| module.path == ["core"]) else { return Vec::new() };
+    let promised = |item: &ast::Item| matches!(&item.kind, ast::ItemKind::Fn(decl) if decl.kind == ast::FnKind::Actual && matches!(decl.body, ast::FnBody::Abstract));
+    let (contracts, kept): (Vec<ast::Item>, Vec<ast::Item>) = std::mem::take(&mut core.items).into_iter().partition(promised);
+    core.items = kept;
+    contracts
+        .into_iter()
+        .filter_map(|item| match item.kind {
+            ast::ItemKind::Fn(decl) => Some(decl),
+            _ => None,
+        })
+        .collect()
+}
+
+fn promise(contracts: &[ast::FnDecl], mut item: ast::Item) -> Result<ast::Item> {
+    let ast::ItemKind::Fn(decl) = &mut item.kind else { return Ok(item) };
+    let named: Vec<&ast::FnDecl> = contracts.iter().filter(|contract| contract.name.name == decl.name.name).collect();
+    if !matches!(decl.body, ast::FnBody::Op(_)) || named.is_empty() {
+        return Ok(item);
+    }
+    let Some(contract) = named.iter().find(|contract| signature(contract) == signature(decl)) else {
+        let known: Vec<String> = named.iter().map(|contract| format!("`{}`", signature(contract))).collect();
+        return Err(Diagnostic::new(decl.name.span, format!("core promises `{}` as {}; this registration matches none of them", decl.name.name, known.join(" or "))));
+    };
+    if decl.requires.is_empty() && decl.ensures.is_empty() {
+        decl.requires = contract.requires.clone();
+        decl.ensures = contract.ensures.clone();
+    }
+    Ok(item)
+}
+
+pub fn resolve(mut modules: Vec<Module>) -> Result<Program> {
+    let contracts = take_contracts(&mut modules);
     let mut program = Program::default();
     let mut pending = Pending::default();
     let builtin = ModuleId(modules.len() as u32);
@@ -75,7 +143,7 @@ pub fn resolve(modules: Vec<Module>) -> Result<Program> {
         let core = module.path == ["core"];
         for item in module.items {
             if let Some(item) = collect_ideal(&mut program.world, &ideal, core, item)? {
-                collect_item(&mut program, &mut pending, id, item)?;
+                collect_item(&mut program, &mut pending, id, promise(&contracts, item)?)?;
             }
         }
     }
