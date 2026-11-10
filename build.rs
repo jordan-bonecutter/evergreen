@@ -11,12 +11,13 @@ fn fnv(hash: u64, bytes: &[u8]) -> u64 {
 }
 
 fn main() {
-    let inputs = sources(Path::new("src")).into_iter().chain([PathBuf::from("Cargo.lock")]);
+    let inputs = sources(Path::new("src")).into_iter().chain(sources(Path::new("core"))).chain([PathBuf::from("Cargo.lock")]);
     let build = inputs.fold(0xcbf29ce484222325, |hash, path| {
         let contents = std::fs::read(&path).expect("a compiler source can be read");
         fnv(fnv(hash, path.to_string_lossy().as_bytes()), &contents)
     });
     println!("cargo:rerun-if-changed=src");
+    println!("cargo:rerun-if-changed=core");
     println!("cargo:rerun-if-changed=Cargo.lock");
     println!("cargo:rustc-env=EVG_BUILD={build:016x}");
 }

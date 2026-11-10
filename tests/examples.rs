@@ -22,10 +22,21 @@ fn launch(target: &str, program: &Path) -> Command {
 }
 
 fn run_on(path: &str, target: &str) -> (i32, String, String) {
+    let (precomputed, at_run_time) = (run_built(path, target, true), run_built(path, target, false));
+    assert_eq!((precomputed.0, &precomputed.1), (at_run_time.0, &at_run_time.1), "{path} on {target}: what the compiler computes ahead of time must match what the machine computes");
+    precomputed
+}
+
+fn run_built(path: &str, target: &str, folding: bool) -> (i32, String, String) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let name = format!("evg-test-{}-{target}-{}", std::process::id(), path.replace('/', "-"));
+    let name = format!("evg-test-{}-{target}-{folding}-{}", std::process::id(), path.replace('/', "-"));
     let output = std::env::temp_dir().join(name);
-    let built = Command::new(env!("CARGO_BIN_EXE_evg")).arg("build").arg(root.join(path)).arg("--target").arg(target).arg("-o").arg(&output).output().expect("evg runs");
+    let mut build = Command::new(env!("CARGO_BIN_EXE_evg"));
+    build.arg("build").arg(root.join(path)).arg("--target").arg(target).arg("-o").arg(&output);
+    if !folding {
+        build.env("EVG_NO_FOLD", "1");
+    }
+    let built = build.output().expect("evg runs");
     if !built.status.success() {
         return (-1, String::new(), String::from_utf8_lossy(&built.stderr).into_owned());
     }
@@ -137,6 +148,7 @@ fn bad_examples_are_rejected_for_the_right_reason() {
         ("examples/bad/ideal_byte.evg", "expected `Byte`, found `Integer`"),
         ("examples/bad/ideal_byte_literal.evg", "325 does not fit in a `Byte`"),
         ("examples/bad/ideal_byte_math.evg", "this operator does not apply to `Byte` and `Integer`"),
+        ("examples/bad/signed_division.evg", "cannot prove fact"),
         ("examples/bad/float_sum.evg", "cannot prove fact"),
         ("examples/bad/float_order.evg", "cannot prove postcondition"),
         ("examples/bad/float_literal.evg", "this is too large for a 32 bit float"),
