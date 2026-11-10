@@ -1,3 +1,4 @@
+const RESULT: Integer = 0;
 const STACK_POINTER: Integer = 0;
 const STACK_LIMIT: Integer = 1;
 const FRAME: Integer = 1;
@@ -9,10 +10,27 @@ const TO_WORD: list<Byte> = [0xAD];
 const ADD: list<Byte> = [0x7C];
 const SUBTRACT: list<Byte> = [0x7D];
 const MULTIPLY: list<Byte> = [0x7E];
+const AND: list<Byte> = [0x83];
+const BLOCK: list<Byte> = [0x02, 0x40];
 const END: list<Byte> = [0x0B];
 const ELSE: list<Byte> = [0x05];
 const UNREACHABLE: list<Byte> = [0x00];
 const WORD: list<Byte> = [0x7E];
+
+ideal fn labels(targets: list<Integer>, from: Integer) -> list<Byte> {
+    if from == targets.len() { [] } else { uleb(targets[from]) ++ labels(targets, from + 1) }
+}
+
+ideal fn opened(count: Integer) -> list<Byte> {
+    if count == 0 { [] } else { BLOCK ++ opened(count - 1) }
+}
+
+ideal fn landed(arms: list<list<Byte>>, from: Integer) -> list<Byte> {
+    if from == arms.len() {
+        return [];
+    }
+    END ++ arms[from] ++ [0x0C] ++ uleb(arms.len() - from) ++ landed(arms, from + 1)
+}
 
 ideal fn align(value: Integer, to: Integer) -> Integer {
     (value + to - 1) & (0 - to)

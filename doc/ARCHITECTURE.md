@@ -83,11 +83,15 @@ source ──parse──► AST ──resolve──► program ──check──
   nobody reads, calls to functions that do nothing, and then every function
   and string nothing reaches any more. Fold and prune repeat until neither
   finds anything.
-- **Accumulate** (`src/codegen/accumulate.rs`). A stopgap that turns level 1
-  into the older two-value IR the drivers still walk. Each kind of machine
-  will get its own IR here instead.
-- **Machine driver** (`src/codegen/register.rs`, `stack.rs`). Walks that IR.
-  For each instruction it calls the target.
+- **Stack code** (`src/codegen/stack/`). For a stack machine, level 1
+  becomes stack code: every value is pushed, every instruction pops its
+  inputs, and locals live in a frame in memory. Each instruction is one
+  function of the machine's trait, so `src/codegen/stack.rs` only walks it
+  and asks the target.
+- **Accumulate** (`src/codegen/accumulate.rs`). For a register machine, a
+  stopgap still turns level 1 into the older two-value IR that
+  `src/codegen/register.rs` walks. Register machines will get their own IR
+  here, with every register in use.
 
 ## Saying what kind of machine you are
 
@@ -167,15 +171,19 @@ output.
 | Function | Meaning |
 |---|---|
 | `constant(value)` / `literal(bytes)` | push |
-| `get(local)` / `set(local)` | locals: 0 is the argument, 1 the frame, 2 and 3 the compiler's two values, the rest are spill slots |
-| `frame()` / `stack()` | push the frame or stack address |
+| `frame()` / `stack()` / `result()` | push the frame address, the outgoing-arguments address, or the address the result goes to |
 | `address()` | turn the word on top into a memory address |
 | `load(size)` / `store(size)` / `copy()` | memory |
+| `narrow(size)` | keep the low `size` bytes of the word on top |
 | `add()` / `multiply()` / `equal()` / `unequal()` | word math |
 | `when(then, otherwise)` | pop a word, run one arm |
+| `choose(targets, arms, otherwise)` | pop a number `n` and run `arms[targets[n]]`, or `otherwise` when there is none: a jump table |
 | `repeat(test, body)` | loop while `test` leaves a non-zero word |
 | `branch(depth)` | leave `depth` enclosing blocks; `when` is one deep, `repeat` is two (0 continues, 1 breaks) |
-| `routine(frame, slots, body)` | a function |
+| `routine(frame, depth, body)` | a function, with the deepest the stack gets |
+
+Scratch locals are the machine's own business now: the compiler never asks
+for one.
 
 Control flow is nested code instead of jumps, so there are no distances.
 

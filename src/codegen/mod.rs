@@ -65,13 +65,15 @@ pub fn compile(program: &Program) -> Result<Vec<u8>> {
         });
         generator.ops.iter().enumerate().for_each(|(index, op)| eprintln!("op{index} = {}{:?}", program.fn_decl(op.id).name, op.types.iter().map(|(_, ty)| ty).collect::<Vec<_>>()));
     }
-    generator.functions = functions.iter().map(|function| accumulate::accumulate(&generator, function)).collect();
     let result = layout::layout(&generator.types, &program.fn_decl(main).ret).size;
     let world = &program.world;
     let unsupported = |platform: &str| Diagnostic::unlocated(format!("the platform does not serve this kind of machine: it needs an `ideal impl {platform}`"));
     match (world.inhabits("RegisterMachine"), world.inhabits("StackMachine")) {
-        (true, false) if world.inhabits("RegisterPlatform") => register::emit(&generator, entry),
-        (false, true) if world.inhabits("StackPlatform") => stack::emit(&generator, entry, result),
+        (true, false) if world.inhabits("RegisterPlatform") => {
+            generator.functions = functions.iter().map(|function| accumulate::accumulate(&generator, function)).collect();
+            register::emit(&generator, entry)
+        }
+        (false, true) if world.inhabits("StackPlatform") => stack::emit(&generator, &functions, entry, result),
         (true, false) => Err(unsupported("RegisterPlatform")),
         (false, true) => Err(unsupported("StackPlatform")),
         _ => Err(Diagnostic::unlocated("the machine must be exactly one kind: an `ideal impl RegisterMachine` or an `ideal impl StackMachine`")),

@@ -11,14 +11,6 @@ ideal impl StackMachine {
         word(unsigned(value))
     }
 
-    ideal fn get(local: Integer) -> list<Byte> {
-        local_get(local)
-    }
-
-    ideal fn set(local: Integer) -> list<Byte> {
-        local_set(local)
-    }
-
     ideal fn frame() -> list<Byte> {
         local_get(FRAME)
     }
@@ -27,8 +19,16 @@ ideal impl StackMachine {
         global_get(STACK_POINTER)
     }
 
+    ideal fn result() -> list<Byte> {
+        local_get(RESULT)
+    }
+
     ideal fn address() -> list<Byte> {
         WRAP
+    }
+
+    ideal fn narrow(size: Integer) -> list<Byte> {
+        word((1 << (8 * size)) - 1) ++ AND
     }
 
     ideal fn load(size: Integer) -> list<Byte> {
@@ -79,12 +79,19 @@ ideal impl StackMachine {
         [0x02, 0x40, 0x03, 0x40] ++ test ++ [0x50, 0x0D, 0x01] ++ body ++ [0x0C, 0x00] ++ END ++ END
     }
 
+    ideal fn choose(targets: list<Integer>, arms: list<list<Byte>>, otherwise: list<Byte>) -> list<Byte> {
+        let count = arms.len();
+        let table = [0x0E] ++ uleb(targets.len()) ++ labels(targets, 0) ++ uleb(count);
+        let dispatch = local_get(FIRST) ++ WRAP ++ table;
+        local_set(FIRST) ++ BLOCK ++ BLOCK ++ opened(count) ++ dispatch ++ landed(arms, 0) ++ END ++ otherwise ++ END
+    }
+
     ideal fn branch(depth: Integer) -> list<Byte> {
         [0x0C] ++ uleb(depth)
     }
 
-    ideal fn routine(frame: Integer, slots: Integer, body: list<Byte>) -> list<Byte> {
-        let locals = uleb(1) ++ uleb(3 + slots) ++ WORD;
+    ideal fn routine(frame: Integer, depth: Integer, body: list<Byte>) -> list<Byte> {
+        let locals = uleb(1) ++ uleb(3) ++ WORD;
         let enter = global_get(STACK_POINTER) ++ word(16) ++ SUBTRACT ++ local_set(FRAME) ++ local_get(FRAME) ++ word(frame) ++ SUBTRACT ++ global_set(STACK_POINTER);
         let guard = global_get(STACK_POINTER) ++ global_get(STACK_LIMIT) ++ [0x54, 0x04, 0x40] ++ UNREACHABLE ++ END;
         let leave = local_get(FRAME) ++ word(16) ++ ADD ++ global_set(STACK_POINTER);
