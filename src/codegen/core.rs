@@ -44,6 +44,7 @@ pub enum Statement {
     Assign { place: Location, value: Value },
     Call { callee: FnRef, receiver: Option<Value>, arguments: Vec<Value>, result: Option<Location>, returns: Layout },
     Swap { first: Location, second: Location, layout: Layout },
+    Copy { to: Location, from: Location, count: Value, stride: u32 },
     If { condition: Value, then: Vec<Statement>, otherwise: Vec<Statement> },
     Switch { on: Value, arms: Vec<(i64, Vec<Statement>)>, otherwise: Vec<Statement> },
     Loop { test: Vec<Statement>, condition: Value, body: Vec<Statement> },
@@ -53,20 +54,10 @@ pub enum Statement {
     Panic,
 }
 
-#[derive(Debug, Clone, Copy)]
-pub enum Intrinsic {
-    Place,
-    ClaimArray,
-    Address,
-    Disown,
-    Relocate,
-}
-
 #[derive(Debug, Clone)]
 pub enum Body {
     Statements(Vec<Statement>),
     Op { op: OpRef, produces: bool },
-    Intrinsic { intrinsic: Intrinsic, element: Layout },
 }
 
 #[derive(Debug, Clone)]
@@ -122,7 +113,6 @@ impl Function {
         let body = match &self.body {
             Body::Statements(statements) => self.block(statements, 1),
             Body::Op { op, .. } => format!("    op{}\n", op.0),
-            Body::Intrinsic { intrinsic, element } => format!("    {intrinsic:?} of {}\n", element.size),
         };
         format!("fn {name}({passed}) -> {}\n{kept}{body}", self.result.size)
     }
@@ -148,6 +138,7 @@ impl Function {
                 format!("{pad}{kept}fn{}({passed})\n", callee.0)
             }
             Statement::Swap { first, second, layout } => format!("{pad}swap {} bytes of {} and {}\n", layout.size, self.location(first), self.location(second)),
+            Statement::Copy { to, from, count, stride } => format!("{pad}copy {} * {stride} bytes from {} to {}\n", self.value(count), self.location(from), self.location(to)),
             Statement::If { condition, then, otherwise } if otherwise.is_empty() => format!("{pad}if {} {{\n{}{pad}}}\n", self.value(condition), self.block(then, depth + 1)),
             Statement::If { condition, then, otherwise } => format!("{pad}if {} {{\n{}{pad}}} else {{\n{}{pad}}}\n", self.value(condition), self.block(then, depth + 1), self.block(otherwise, depth + 1)),
             Statement::Switch { on, arms, otherwise } => {
@@ -219,6 +210,11 @@ pub fn visit(statements: &mut [Statement], seen: &mut dyn FnMut(Seen)) {
         Statement::Swap { first, second, .. } => {
             location(first, Use::Borrowed, seen);
             location(second, Use::Borrowed, seen);
+        }
+        Statement::Copy { to, from, count, .. } => {
+            location(to, Use::Borrowed, seen);
+            location(from, Use::Borrowed, seen);
+            operand(count, seen);
         }
         Statement::If { condition, then, otherwise } => {
             operand(condition, seen);

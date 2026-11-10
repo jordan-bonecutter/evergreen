@@ -198,6 +198,7 @@ impl Pruner<'_> {
                 kept.push(Statement::Call { callee, receiver, arguments, result: result.filter(|_| !unread), returns });
             }
             Statement::Swap { layout, .. } if layout.size == 0 => self.drop(),
+            Statement::Copy { stride: 0, .. } => self.drop(),
             Statement::If { condition, then, otherwise } => {
                 let (then, otherwise) = (self.block(then), self.block(otherwise));
                 match known(&condition) {

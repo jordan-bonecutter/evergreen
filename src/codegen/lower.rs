@@ -1,4 +1,4 @@
-use super::core::{self, Body, Intrinsic, LocalId, Location, Statement, Value, ValueKind};
+use super::core::{self, Body, LocalId, Location, Statement, Value, ValueKind};
 use super::ir::{FnRef, Width};
 use super::layout::{self, Layout};
 use super::{Generator, Instance};
@@ -233,15 +233,31 @@ impl<'g, 'a> Lowering<'g, 'a> {
             GenericArg::Type(ty) => Some(self.layout(ty)),
             GenericArg::Ideal(_) => None,
         });
-        let intrinsic = match (module_name.as_str(), decl.name.as_str()) {
-            ("std::alloc", "place") => Intrinsic::Place,
-            ("std::alloc", "claim_array") => Intrinsic::ClaimArray,
-            ("std::alloc", "address") => Intrinsic::Address,
-            ("std::alloc", "disown") => Intrinsic::Disown,
-            ("std::alloc", "relocate") => Intrinsic::Relocate,
+        let element = element.unwrap_or(NOTHING);
+        let (pointer, word) = (self.pointer(), self.layout(&self.machine_named("usize")));
+        let passed: Vec<Location> = self.parameters.iter().map(|id| Location::Local(*id)).collect();
+        let behind = |held: &Location| Location::pointee(held.clone().read(pointer));
+        match (module_name.as_str(), decl.name.as_str(), passed.as_slice()) {
+            ("std::alloc", "place", [address, value]) => {
+                self.store(Location::pointee(address.clone().read(word)), value.clone().read(element));
+                self.emit(Statement::Return(Some(address.clone().read(word).resized(pointer))));
+            }
+            ("std::alloc", "claim_array", [address, length, count]) => {
+                self.store(behind(length), count.clone().read(word));
+                self.emit(Statement::Return(Some(address.clone().read(word).resized(pointer))));
+            }
+            ("std::alloc", "address", [data]) => self.emit(Statement::Return(Some(behind(data).read(pointer).resized(word)))),
+            ("std::alloc", "disown", [data]) => self.emit(Statement::Return(Some(data.clone().read(pointer).resized(word)))),
+            ("std::alloc", "relocate", [data, length, address, count]) => {
+                let moved = ValueKind::Differ(Box::new(behind(data).read(pointer)), Box::new(address.clone().read(word)));
+                let copy = Statement::Copy { to: Location::pointee(address.clone().read(word)), from: Location::pointee(behind(data).read(pointer)), count: behind(length).read(word), stride: element.size };
+                self.emit(Statement::If { condition: Value { kind: moved, layout: self.truth() }, then: vec![copy], otherwise: Vec::new() });
+                self.store(behind(data), address.clone().read(word).resized(pointer));
+                self.store(behind(length), count.clone().read(word));
+            }
             _ => return Err(Diagnostic::new(decl.span, format!("no runtime implementation for extern `{}::{}`", module_name, decl.name))),
-        };
-        Ok(Body::Intrinsic { intrinsic, element: element.unwrap_or(NOTHING) })
+        }
+        Ok(Body::Statements(self.close()))
     }
 
     fn lookup(&self, name: &str) -> Option<&Local> {

@@ -1,5 +1,5 @@
 use super::Generator;
-use super::core::{self, Body, Intrinsic, LocalId, Location, Statement, Value, ValueKind};
+use super::core::{self, Body, LocalId, Location, Statement, Value, ValueKind};
 use super::ir::{Function, Inst, OpRef, Operand, RETURN_SLOT, SELF_SLOT, Width};
 use super::layout::{self, Layout, align_up};
 
@@ -33,7 +33,6 @@ pub fn accumulate(generator: &Generator, function: &core::Function) -> Function 
     match &function.body {
         Body::Statements(statements) => accumulator.body(statements),
         Body::Op { op, produces } => accumulator.op_body(function, *op, *produces),
-        Body::Intrinsic { intrinsic, element } => accumulator.intrinsic(*intrinsic, element.size),
     }
     let body = accumulator.blocks.pop().expect("function body");
     Function { body, frame_size: align_up((-accumulator.frame) as u32, 16) }
@@ -42,10 +41,6 @@ pub fn accumulate(generator: &Generator, function: &core::Function) -> Function 
 impl Accumulator<'_, '_> {
     fn pointer(&self) -> Width {
         Width::of_size(self.generator.program.pointer).expect("the resolver checked the pointer size")
-    }
-
-    fn word(&self) -> Width {
-        Width::of_size(layout::layout(&self.generator.types, &self.generator.machine_named("usize")).size).unwrap_or(Width::B8)
     }
 
     fn alloc(&mut self, layout: Layout) -> i32 {
@@ -145,6 +140,18 @@ impl Accumulator<'_, '_> {
                 self.emit(Inst::Copy(size));
                 self.emit(Inst::Swap);
                 self.emit(Inst::CopyFromFrame { offset: temp, size });
+            }
+            Statement::Copy { to, from, count, stride } => {
+                self.scalar(count);
+                self.emit(Inst::ToB);
+                self.emit(Inst::Const(*stride as i64));
+                self.emit(Inst::Multiply);
+                self.emit(Inst::Push);
+                self.address(from);
+                self.emit(Inst::Push);
+                self.address(to);
+                self.emit(Inst::Pop);
+                self.emit(Inst::CopyN);
             }
             Statement::If { condition, then, otherwise } => {
                 self.scalar(condition);
@@ -385,68 +392,6 @@ impl Accumulator<'_, '_> {
         self.emit(Inst::Op { op, operands, produces });
         if produces {
             self.scalar_result(function.result.size);
-        }
-    }
-
-    fn load_slot(&mut self, slot: i32, width: Width) {
-        self.emit(Inst::LoadFrame { offset: slot, width });
-    }
-
-    fn intrinsic(&mut self, intrinsic: Intrinsic, element_size: u32) {
-        let (pointer, word) = (self.pointer(), self.word());
-        match intrinsic {
-            Intrinsic::Place => {
-                self.load_slot(SELF_SLOT + 8, word);
-                self.emit(Inst::CopyFromFrame { offset: SELF_SLOT + 16, size: element_size });
-                self.load_slot(SELF_SLOT + 8, word);
-                self.scalar_result(pointer.bytes());
-            }
-            Intrinsic::ClaimArray => {
-                self.load_slot(SELF_SLOT + 24, word);
-                self.emit(Inst::ToB);
-                self.load_slot(SELF_SLOT + 16, pointer);
-                self.emit(Inst::Store { width: word });
-                self.load_slot(SELF_SLOT + 8, word);
-                self.scalar_result(pointer.bytes());
-            }
-            Intrinsic::Address => {
-                self.load_slot(SELF_SLOT + 8, pointer);
-                self.emit(Inst::Load { offset: 0, width: pointer });
-                self.scalar_result(word.bytes());
-            }
-            Intrinsic::Disown => {
-                self.load_slot(SELF_SLOT + 8, pointer);
-                self.scalar_result(word.bytes());
-            }
-            Intrinsic::Relocate => {
-                self.load_slot(SELF_SLOT + 8, pointer);
-                self.emit(Inst::Load { offset: 0, width: pointer });
-                self.emit(Inst::ToB);
-                self.load_slot(SELF_SLOT + 24, word);
-                self.emit(Inst::Unequal);
-                let moved = self.nested(|accumulator| {
-                    accumulator.load_slot(SELF_SLOT + 16, pointer);
-                    accumulator.emit(Inst::Load { offset: 0, width: word });
-                    accumulator.emit(Inst::ToB);
-                    accumulator.emit(Inst::Const(element_size as i64));
-                    accumulator.emit(Inst::Multiply);
-                    accumulator.emit(Inst::Push);
-                    accumulator.load_slot(SELF_SLOT + 8, pointer);
-                    accumulator.emit(Inst::Load { offset: 0, width: pointer });
-                    accumulator.emit(Inst::ToB);
-                    accumulator.load_slot(SELF_SLOT + 24, word);
-                    accumulator.emit(Inst::CopyN);
-                });
-                self.emit(Inst::If { then: moved, otherwise: Vec::new() });
-                self.load_slot(SELF_SLOT + 24, word);
-                self.emit(Inst::ToB);
-                self.load_slot(SELF_SLOT + 8, pointer);
-                self.emit(Inst::Store { width: pointer });
-                self.load_slot(SELF_SLOT + 32, word);
-                self.emit(Inst::ToB);
-                self.load_slot(SELF_SLOT + 16, pointer);
-                self.emit(Inst::Store { width: word });
-            }
         }
     }
 }
