@@ -30,7 +30,10 @@ Evergreen has a few built-in `ideal` types:
   the result of adding, subtracting, multiplying, and dividing any other 
   `Rational` or `Integer` number.
 - `Char`: a unicode character.
-- `Byte`: an 8 bit integer
+- `Byte`: an 8 bit integer. It is its own type, not an `Integer`. A written
+  number such as `0x7F` is a `Byte` wherever one is expected. A computed
+  `Integer` becomes one with `Byte::from(n)`, which fails if it does not fit,
+  and `Integer::from(b)` goes back.
 - `Boolean`: is either true or false.
 
 ### Ideal Composite Types

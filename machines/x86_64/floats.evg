@@ -74,8 +74,8 @@ ideal fn emit_cast_unsigned_float<T>(result: Register, x: Register) -> list<Byte
     let small = integer_to_float(XMM0, x, size_of(T));
     let halved = mov_rr(result, x) ++ shift_once(result) ++ keep_low_bit(x) ++ alu(OR, result, x);
     let big = halved ++ integer_to_float(XMM0, result, size_of(T)) ++ float_math(0x58, XMM0, XMM0, size_of(T));
-    let skip = [0xEB, big.len()];
-    alu(TEST, x, x) ++ [0x78, small.len() + skip.len()] ++ small ++ skip ++ big ++ from_float(result, XMM0, size_of(T))
+    let skip = [0xEB, Byte::from(big.len())];
+    alu(TEST, x, x) ++ [0x78, Byte::from(small.len() + skip.len())] ++ small ++ skip ++ big ++ from_float(result, XMM0, size_of(T))
 }
 
 pub fn cast<S: Unsigned, T: Float>(x: S) -> T = register_op(emit_cast_unsigned_float::<T>, atomic: true);
@@ -90,8 +90,8 @@ ideal fn emit_cast_float_unsigned<S>(result: Register, x: Register) -> list<Byte
     let half = if size_of(S) == 8 { 0x43E0000000000000 } else { 0x5F000000 };
     let small = float_to_integer(result, XMM0, size_of(S));
     let big = float_math(0x5C, XMM0, XMM1, size_of(S)) ++ float_to_integer(result, XMM0, size_of(S)) ++ flip_bit(result, 63);
-    let skip = [0xEB, big.len()];
-    let split = float_compare_registers(XMM0, XMM1, size_of(S)) ++ [0x73, small.len() + skip.len()];
+    let skip = [0xEB, Byte::from(big.len())];
+    let split = float_compare_registers(XMM0, XMM1, size_of(S)) ++ [0x73, Byte::from(small.len() + skip.len())];
     to_float(XMM0, x, size_of(S)) ++ mov_ri(result, half) ++ to_float(XMM1, result, size_of(S)) ++ split ++ small ++ skip ++ big
 }
 

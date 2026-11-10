@@ -66,11 +66,24 @@ impl Ty {
     }
 
     fn whole(&self) -> bool {
-        matches!(self, Ty::Integer | Ty::Byte | Ty::Unknown | Ty::Never)
+        matches!(self, Ty::Integer | Ty::Unknown | Ty::Never)
     }
 
     fn numeric(&self) -> bool {
         self.whole() || *self == Ty::Rational
+    }
+
+    fn ordered(&self) -> bool {
+        self.numeric() || matches!(self, Ty::Char | Ty::Byte)
+    }
+
+    fn open(&self, generics: &[(String, Vec<String>)]) -> bool {
+        match self {
+            Ty::Param(name) => generics.iter().any(|(generic, _)| generic == name),
+            Ty::List(element) => element.open(generics),
+            Ty::Named(_, arguments) => arguments.iter().any(|argument| argument.open(generics)),
+            _ => false,
+        }
     }
 
     fn substitute(&self, bound: &[(String, Ty)]) -> Ty {
@@ -86,7 +99,7 @@ impl Ty {
 pub fn assignable(from: &Ty, to: &Ty) -> bool {
     match (from, to) {
         (Ty::Unknown | Ty::Never, _) | (_, Ty::Unknown) => true,
-        (Ty::Integer | Ty::Byte, Ty::Integer | Ty::Byte | Ty::Rational) => true,
+        (Ty::Integer, Ty::Rational) => true,
         (Ty::List(a), Ty::List(b)) => assignable(a, b),
         (Ty::Named(a, x), Ty::Named(b, y)) => a == b && x.len() == y.len() && x.iter().zip(y).all(|(x, y)| assignable(x, y)),
         (a, b) => a == b,
@@ -99,7 +112,6 @@ fn join(a: &Ty, b: &Ty) -> Option<Ty> {
         (Ty::List(x), Ty::List(y)) => join(x, y).map(Ty::list),
         (Ty::Named(m, x), Ty::Named(n, y)) if m == n && x.len() == y.len() => x.iter().zip(y).map(|(x, y)| join(x, y)).collect::<Option<Vec<_>>>().map(|arguments| Ty::Named(m.clone(), arguments)),
         (Ty::Rational, other) | (other, Ty::Rational) if other.numeric() => Some(Ty::Rational),
-        (Ty::Integer | Ty::Byte, Ty::Integer | Ty::Byte) => Some(if a == b { a.clone() } else { Ty::Integer }),
         (a, b) if a == b => Some(a.clone()),
         _ => None,
     }
@@ -211,10 +223,9 @@ impl<'w> Typing<'w> {
         let mut scope = self.entered(function, outer)?;
         let returns = scope.returns.clone().unwrap_or(Ty::Unit);
         function.requires.iter().try_for_each(|requirement| self.expect(requirement, &mut scope, &Ty::Boolean))?;
-        let found = self.block(body, &mut scope)?;
-        if function.ret.is_some() && !assignable(&found, &returns) {
-            let span = body.tail.as_ref().map_or(function.name.span, |tail| tail.span);
-            return Err(mismatch(span, &returns, &found));
+        match function.ret {
+            Some(_) => self.expect_block(body, &mut scope, &returns)?,
+            None => self.block(body, &mut scope).map(|_| ())?,
         }
         scope.locals.push(("result".to_owned(), returns));
         function.ensures.iter().try_for_each(|promise| self.expect(promise, &mut scope, &Ty::Boolean))
@@ -254,45 +265,99 @@ impl<'w> Typing<'w> {
     }
 
     pub fn expect(&self, expr: &'w Expr, scope: &mut Scope<'w>, wanted: &Ty) -> Result<()> {
+        match (&expr.kind, wanted) {
+            (ExprKind::Integer(value), Ty::Byte) => match u8::try_from(value) {
+                Ok(_) => Ok(()),
+                Err(_) => Err(Diagnostic::new(expr.span, format!("{value} does not fit in a `Byte`"))),
+            },
+            (ExprKind::List(items), Ty::List(element)) => items.iter().try_for_each(|item| self.expect(item, scope, element)),
+            (ExprKind::Binary(BinaryOp::Concat, left, right), Ty::List(_)) => self.expect(left, scope, wanted).and_then(|()| self.expect(right, scope, wanted)),
+            (ExprKind::If { condition, then, otherwise: Some(otherwise) }, _) => {
+                self.expect(condition, scope, &Ty::Boolean)?;
+                self.expect_block(then, scope, wanted)?;
+                self.expect(otherwise, scope, wanted)
+            }
+            (ExprKind::Block(block), _) => self.expect_block(block, scope, wanted),
+            (ExprKind::Match { scrutinee, arms }, _) => self.match_(scrutinee, arms, scope, Some(wanted)).map(|_| ()),
+            (ExprKind::Call { callee, args }, Ty::Named(pattern, _)) => match self.constructor(callee, pattern, args) {
+                Some((variant, held)) => {
+                    let payload = self.variant(wanted, variant)?;
+                    self.expect(held, scope, &payload.unwrap_or(Ty::Unit))
+                }
+                None => self.fits(expr, scope, wanted),
+            },
+            _ => self.fits(expr, scope, wanted),
+        }
+    }
+
+    fn fits(&self, expr: &'w Expr, scope: &mut Scope<'w>, wanted: &Ty) -> Result<()> {
         let found = self.infer(expr, scope)?;
         if assignable(&found, wanted) { Ok(()) } else { Err(mismatch(expr.span, wanted, &found)) }
     }
 
-    fn block(&self, block: &'w Block, scope: &mut Scope<'w>) -> Result<Ty> {
+    fn constructor(&self, callee: &'w Expr, pattern: &str, args: &'w [Expr]) -> Option<(&'w PathSegment, &'w Expr)> {
+        let (ExprKind::Path(path), [held]) = (&callee.kind, args) else { return None };
+        let (variant, owners) = path.segments.split_last()?;
+        let owned = match owners {
+            [] => true,
+            [owner] => owner.name.name == pattern,
+            _ => false,
+        };
+        let declared = self.world.variants.get(&variant.name.name).is_some_and(|(owner, declared)| owner == pattern && declared.payload.is_some());
+        (owned && declared).then_some((variant, held))
+    }
+
+    fn within_block<T>(&self, block: &'w Block, scope: &mut Scope<'w>, tail: impl FnOnce(&Self, &mut Scope<'w>) -> Result<T>) -> Result<T> {
         let depth = scope.locals.len();
-        let result = block.stmts.iter().try_for_each(|statement| self.statement(statement, scope)).and_then(|()| match (&block.tail, block.stmts.last().map(|last| &last.kind)) {
-            (Some(tail), _) => self.infer(tail, scope),
-            (None, Some(StmtKind::Return(_))) => Ok(Ty::Never),
-            (None, _) => Ok(Ty::Unit),
-        });
+        let result = block.stmts.iter().try_for_each(|statement| self.statement(statement, scope)).and_then(|()| tail(self, scope));
         scope.locals.truncate(depth);
         result
+    }
+
+    fn ends(&self, block: &Block) -> Ty {
+        match block.stmts.last().map(|last| &last.kind) {
+            Some(StmtKind::Return(_)) => Ty::Never,
+            _ => Ty::Unit,
+        }
+    }
+
+    fn expect_block(&self, block: &'w Block, scope: &mut Scope<'w>, wanted: &Ty) -> Result<()> {
+        let ended = self.ends(block);
+        self.within_block(block, scope, |typing, scope| match &block.tail {
+            Some(tail) => typing.expect(tail, scope, wanted),
+            None if assignable(&ended, wanted) => Ok(()),
+            None => Err(mismatch(block.span, wanted, &ended)),
+        })
+    }
+
+    fn block(&self, block: &'w Block, scope: &mut Scope<'w>) -> Result<Ty> {
+        let ended = self.ends(block);
+        self.within_block(block, scope, |typing, scope| match &block.tail {
+            Some(tail) => typing.infer(tail, scope),
+            None => Ok(ended),
+        })
     }
 
     fn statement(&self, statement: &'w Stmt, scope: &mut Scope<'w>) -> Result<()> {
         match &statement.kind {
             StmtKind::Let { pattern: Pattern::Binding(name), ty, init, .. } => {
-                let found = self.infer(init, scope)?;
                 let bound = match ty {
                     Some(ty) => {
                         let wanted = self.resolve(ty, scope)?;
-                        if !assignable(&found, &wanted) {
-                            return Err(mismatch(init.span, &wanted, &found));
-                        }
+                        self.expect(init, scope, &wanted)?;
                         wanted
                     }
-                    None => found,
+                    None => self.infer(init, scope)?,
                 };
                 scope.locals.push((name.name.clone(), bound));
                 Ok(())
             }
-            StmtKind::Return(value) => {
-                let found = value.as_ref().map_or(Ok(Ty::Unit), |value| self.infer(value, scope))?;
-                match scope.returns.clone() {
-                    Some(wanted) if !assignable(&found, &wanted) => Err(mismatch(statement.span, &wanted, &found)),
-                    _ => Ok(()),
-                }
-            }
+            StmtKind::Return(value) => match (value, scope.returns.clone()) {
+                (Some(value), Some(wanted)) => self.expect(value, scope, &wanted),
+                (Some(value), None) => self.infer(value, scope).map(|_| ()),
+                (None, Some(wanted)) if !assignable(&Ty::Unit, &wanted) => Err(mismatch(statement.span, &wanted, &Ty::Unit)),
+                (None, _) => Ok(()),
+            },
             StmtKind::Fact(fact) => self.expect(&fact.proposition, scope, &Ty::Boolean),
             StmtKind::Expr { expr, .. } => self.infer(expr, scope).map(|_| ()),
             StmtKind::Assign { .. } => Err(Diagnostic::new(statement.span, "ideal values cannot be changed; bind a new name with `let`")),
@@ -318,11 +383,11 @@ impl<'w> Typing<'w> {
                 Ok(Ty::list(Ty::Char))
             }
             ExprKind::List(items) => {
-                let mut element = Ty::Unknown;
-                for item in items {
-                    let found = self.infer(item, scope)?;
-                    element = join(&element, &found).ok_or_else(|| mismatch(item.span, &element, &found))?;
-                }
+                let found = items.iter().map(|item| self.infer(item, scope)).collect::<Result<Vec<_>>>()?;
+                let joined = found.iter().try_fold(Ty::Unknown, |element, found| join(&element, found));
+                let fitting = joined.or_else(|| found.iter().find(|candidate| items.iter().all(|item| self.expect(item, scope, candidate).is_ok())).cloned());
+                let element = fitting.or_else(|| found.first().cloned()).unwrap_or(Ty::Unknown);
+                items.iter().try_for_each(|item| self.expect(item, scope, &element))?;
                 Ok(Ty::list(element))
             }
             ExprKind::SelfValue => self.local("self", scope).ok_or_else(|| Diagnostic::new(span, "there is no `self` here")),
@@ -373,16 +438,20 @@ impl<'w> Typing<'w> {
             ExprKind::StructLit { ty, fields } => self.record(ty, fields, scope),
             ExprKind::If { condition, then, otherwise } => {
                 self.expect(condition, scope, &Ty::Boolean)?;
-                let then = self.block(then, scope)?;
+                let found = self.block(then, scope)?;
                 match otherwise {
                     Some(otherwise) => {
-                        let otherwise_type = self.infer(otherwise, scope)?;
-                        join(&then, &otherwise_type).ok_or_else(|| mismatch(otherwise.span, &then, &otherwise_type))
+                        let other = self.infer(otherwise, scope)?;
+                        match join(&found, &other) {
+                            Some(joined) => Ok(joined),
+                            None if self.expect(otherwise, scope, &found).is_ok() => Ok(found),
+                            None => self.expect_block(then, scope, &other).map(|()| other),
+                        }
                     }
                     None => Ok(Ty::Unit),
                 }
             }
-            ExprKind::Match { scrutinee, arms } => self.match_(scrutinee, arms, scope),
+            ExprKind::Match { scrutinee, arms } => self.match_(scrutinee, arms, scope, None),
             ExprKind::Is(value, variant) => {
                 let found = self.infer(value, scope)?;
                 self.variant(&found, variant.segments.last().expect("a path has a segment"))?;
@@ -478,24 +547,32 @@ impl<'w> Typing<'w> {
     }
 
     fn binary(&self, operator: BinaryOp, left: &'w Expr, right: &'w Expr, scope: &mut Scope<'w>, span: Span) -> Result<Ty> {
-        let (a, b) = (self.infer(left, scope)?, self.infer(right, scope)?);
+        let (a, b) = match operator {
+            BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge | BinaryOp::Concat => self.agreed(left, right, scope)?,
+            _ => (self.infer(left, scope)?, self.infer(right, scope)?),
+        };
         let wrong = || Diagnostic::new(span, format!("this operator does not apply to `{}` and `{}`", a.show(), b.show()));
         let rational = a == Ty::Rational || b == Ty::Rational;
         match operator {
             BinaryOp::And | BinaryOp::Or | BinaryOp::Implies | BinaryOp::Iff => (assignable(&a, &Ty::Boolean) && assignable(&b, &Ty::Boolean)).then_some(Ty::Boolean).ok_or_else(wrong),
-            BinaryOp::Eq | BinaryOp::Ne => join(&a, &b).map(|_| Ty::Boolean).ok_or_else(wrong),
-            BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge => {
-                let ordered = a.numeric() && b.numeric() || assignable(&a, &Ty::Char) && assignable(&b, &Ty::Char);
-                ordered.then_some(Ty::Boolean).ok_or_else(wrong)
-            }
             BinaryOp::Concat => match (&a, &b) {
                 (Ty::List(_) | Ty::Unknown, Ty::List(_) | Ty::Unknown) => join(&a, &b).ok_or_else(wrong),
                 _ => Err(wrong()),
             },
+            BinaryOp::Eq | BinaryOp::Ne => join(&a, &b).map(|_| Ty::Boolean).ok_or_else(wrong),
+            BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge if a.ordered() && join(&a, &b).is_some() => Ok(Ty::Boolean),
             BinaryOp::Div if a.numeric() && b.numeric() => Ok(Ty::Rational),
             BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul if a.numeric() && b.numeric() => Ok(if rational { Ty::Rational } else { Ty::Integer }),
             BinaryOp::Rem | BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor | BinaryOp::Shl | BinaryOp::Shr if a.whole() && b.whole() => Ok(Ty::Integer),
             _ => Err(wrong()),
+        }
+    }
+
+    fn agreed(&self, left: &'w Expr, right: &'w Expr, scope: &mut Scope<'w>) -> Result<(Ty, Ty)> {
+        let (a, b) = (self.infer(left, scope)?, self.infer(right, scope)?);
+        match join(&a, &b) {
+            Some(_) => Ok((a, b)),
+            None => self.expect(right, scope, &a).map(|()| (a.clone(), a.clone())).or_else(|error| self.expect(left, scope, &b).map(|()| (b.clone(), b.clone())).map_err(|_| error)),
         }
     }
 
@@ -516,7 +593,7 @@ impl<'w> Typing<'w> {
         Ok(Ty::Named(owner, arguments))
     }
 
-    fn match_(&self, scrutinee: &'w Expr, arms: &'w [MatchArm], scope: &mut Scope<'w>) -> Result<Ty> {
+    fn match_(&self, scrutinee: &'w Expr, arms: &'w [MatchArm], scope: &mut Scope<'w>, wanted: Option<&Ty>) -> Result<Ty> {
         let subject = self.infer(scrutinee, scope)?;
         let Ty::Named(pattern, _) = &subject else {
             return Err(Diagnostic::new(scrutinee.span, format!("`match` needs a pattern value, found `{}`", subject.show())));
@@ -540,7 +617,10 @@ impl<'w> Typing<'w> {
                     _ => {}
                 }
             }
-            let found = self.infer(&arm.body, scope);
+            let found = match wanted {
+                Some(wanted) => self.expect(&arm.body, scope, wanted).map(|()| wanted.clone()),
+                None => self.infer(&arm.body, scope),
+            };
             scope.locals.truncate(depth);
             let found = found?;
             result = join(&result, &found).ok_or_else(|| mismatch(arm.body.span, &result, &found))?;
@@ -573,26 +653,31 @@ impl<'w> Typing<'w> {
             };
         }
         let explicit = explicit.into_iter().map(|ty| self.resolve(ty, scope)).collect::<Result<Vec<_>>>()?;
-        let arguments = args.iter().map(|argument| Ok((self.infer(argument, scope)?, argument.span))).collect::<Result<Vec<_>>>()?;
         match owner {
-            None => self.call_named(name, explicit, arguments, scope, span),
-            Some(owner) => self.call_member(&owner, name, explicit, arguments, scope, span),
+            None => self.call_named(name, explicit, args, scope, span),
+            Some(owner) => self.call_member(&owner, name, explicit, args, scope, span),
         }
     }
 
-    fn apply(&self, signature: Signature, explicit: Vec<Ty>, arguments: Vec<(Ty, Span)>, name: &Ident, scope: &Scope<'w>, span: Span) -> Result<Ty> {
-        if signature.params.len() != arguments.len() {
-            return Err(Diagnostic::new(span, format!("`{}` takes {} arguments, {} supplied", name.name, signature.params.len(), arguments.len())));
+    fn pass(&self, parameters: &[Ty], args: &'w [Expr], generics: &[(String, Vec<String>)], bound: &mut Vec<(String, Ty)>, scope: &mut Scope<'w>) -> Result<()> {
+        parameters.iter().zip(args).try_for_each(|(parameter, argument)| {
+            if parameter.substitute(bound).open(generics) {
+                let found = self.infer(argument, scope)?;
+                bind(parameter, &found, generics, bound);
+            }
+            self.expect(argument, scope, &parameter.substitute(bound))
+        })
+    }
+
+    fn apply(&self, signature: Signature, explicit: Vec<Ty>, args: &'w [Expr], name: &Ident, scope: &mut Scope<'w>, span: Span) -> Result<Ty> {
+        if signature.params.len() != args.len() {
+            return Err(Diagnostic::new(span, format!("`{}` takes {} arguments, {} supplied", name.name, signature.params.len(), args.len())));
         }
         if explicit.len() > signature.generics.len() {
             return Err(Diagnostic::new(span, format!("`{}` takes {} type arguments, {} supplied", name.name, signature.generics.len(), explicit.len())));
         }
         let mut bound: Vec<(String, Ty)> = signature.generics.iter().map(|(generic, _)| generic.clone()).zip(explicit).collect();
-        signature.params.iter().zip(&arguments).for_each(|(parameter, (argument, _))| bind(parameter, argument, &signature.generics, &mut bound));
-        signature.params.iter().zip(&arguments).try_for_each(|(parameter, (argument, at))| {
-            let wanted = parameter.substitute(&bound);
-            if assignable(argument, &wanted) { Ok(()) } else { Err(mismatch(*at, &wanted, argument)) }
-        })?;
+        self.pass(&signature.params, args, &signature.generics, &mut bound, scope)?;
         signature.generics.iter().try_for_each(|(generic, bounds)| {
             let Some((_, ty)) = bound.iter().find(|(known, _)| known == generic) else { return Ok(()) };
             match bounds.iter().find(|required| !self.satisfies(ty, required, scope)) {
@@ -613,48 +698,45 @@ impl<'w> Typing<'w> {
         }
     }
 
-    fn construct(&self, pattern: &str, variant: &Variant, arguments: Vec<(Ty, Span)>, span: Span) -> Result<Ty> {
+    fn construct(&self, pattern: &str, variant: &Variant, args: &'w [Expr], scope: &mut Scope<'w>, span: Span) -> Result<Ty> {
         let decl = &self.world.types[pattern];
-        let scope = Scope { generics: generics_of(&decl.generics), ..Scope::default() };
-        let (Some(payload), [(argument, at)]) = (&variant.payload, arguments.as_slice()) else {
+        let generics = generics_of(&decl.generics);
+        let (Some(payload), [_]) = (&variant.payload, args) else {
             return Err(Diagnostic::new(span, format!("`{}` holds exactly one value", variant.name.name)));
         };
-        let payload = self.resolve(payload, &scope)?;
+        let payload = self.resolve(payload, &Scope { generics: generics.clone(), ..Scope::default() })?;
         let mut bound = Vec::new();
-        bind(&payload, argument, &scope.generics, &mut bound);
-        if !assignable(argument, &payload.substitute(&bound)) {
-            return Err(mismatch(*at, &payload.substitute(&bound), argument));
-        }
-        let arguments = scope.generics.iter().map(|(generic, _)| bound.iter().find(|(known, _)| known == generic).map_or(Ty::Unknown, |(_, ty)| ty.clone())).collect();
+        self.pass(&[payload], args, &generics, &mut bound, scope)?;
+        let arguments = generics.iter().map(|(generic, _)| bound.iter().find(|(known, _)| known == generic).map_or(Ty::Unknown, |(_, ty)| ty.clone())).collect();
         Ok(Ty::Named(pattern.to_owned(), arguments))
     }
 
-    fn call_named(&self, name: &'w Ident, explicit: Vec<Ty>, arguments: Vec<(Ty, Span)>, scope: &Scope<'w>, span: Span) -> Result<Ty> {
+    fn call_named(&self, name: &'w Ident, explicit: Vec<Ty>, args: &'w [Expr], scope: &mut Scope<'w>, span: Span) -> Result<Ty> {
         let sibling = scope.owner.and_then(|owner| functions(owner).find(|function| function.name.name == name.name));
         if let Some(function) = sibling {
-            return self.apply(self.signature(function, scope)?, explicit, arguments, name, scope, span);
+            return self.apply(self.signature(function, scope)?, explicit, args, name, scope, span);
         }
         if let Some(function) = self.world.functions.get(&name.name) {
-            return self.apply(self.signature(function, &Scope::default())?, explicit, arguments, name, scope, span);
+            return self.apply(self.signature(function, &Scope::default())?, explicit, args, name, scope, span);
         }
         match self.world.variants.get(&name.name) {
-            Some((pattern, variant)) if variant.payload.is_some() => self.construct(pattern, variant, arguments, span),
+            Some((pattern, variant)) if variant.payload.is_some() => self.construct(pattern, variant, args, scope, span),
             _ => Err(Diagnostic::new(name.span, format!("unknown ideal function `{}`", name.name))),
         }
     }
 
-    fn call_member(&self, owner: &Ty, name: &'w Ident, explicit: Vec<Ty>, arguments: Vec<(Ty, Span)>, scope: &Scope<'w>, span: Span) -> Result<Ty> {
-        let one = || match arguments.as_slice() {
-            [(argument, at)] => Ok((argument.clone(), *at)),
+    fn call_member(&self, owner: &Ty, name: &'w Ident, explicit: Vec<Ty>, args: &'w [Expr], scope: &mut Scope<'w>, span: Span) -> Result<Ty> {
+        let one = |scope: &mut Scope<'w>| match args {
+            [argument] => Ok((self.infer(argument, scope)?, argument.span)),
             _ => Err(Diagnostic::new(span, format!("`{}` takes one value", name.name))),
         };
         let unknown = || Diagnostic::new(name.span, format!("`{}` has no ideal function `{}`", owner.show(), name.name));
         match (owner, name.name.as_str()) {
             (Ty::Integer | Ty::Rational | Ty::Byte | Ty::Char | Ty::Boolean | Ty::List(_), "from") => {
-                let (argument, at) = one()?;
+                let (argument, at) = one(scope)?;
                 let made = matches!(argument, Ty::Made(_) | Ty::Param(_));
                 let fits = match owner {
-                    Ty::Integer => argument.numeric() || argument == Ty::Char || made,
+                    Ty::Integer => argument.numeric() || matches!(argument, Ty::Char | Ty::Byte) || made,
                     Ty::Rational => argument.numeric() || made,
                     Ty::Byte | Ty::Char => argument.whole(),
                     Ty::Boolean => assignable(&argument, &Ty::Boolean) || made,
@@ -662,10 +744,10 @@ impl<'w> Typing<'w> {
                 };
                 if fits { Ok(owner.clone()) } else { Err(Diagnostic::new(at, format!("`{}` cannot be made from `{}`", owner.show(), argument.show()))) }
             }
-            (Ty::Made(_) | Ty::Param(_), "from_bytes") => {
-                let (argument, at) = one()?;
-                if assignable(&argument, &Ty::bytes()) { Ok(owner.clone()) } else { Err(mismatch(at, &Ty::bytes(), &argument)) }
-            }
+            (Ty::Made(_) | Ty::Param(_), "from_bytes") => match args {
+                [argument] => self.expect(argument, scope, &Ty::bytes()).map(|()| owner.clone()),
+                _ => Err(Diagnostic::new(span, "`from_bytes` takes one value")),
+            },
             (Ty::Made(made), _) => {
                 let own = scope.owner.filter(|_| scope.this.as_ref() == Some(owner)).and_then(|decl| functions(decl).find(|function| function.name.name == name.name).map(|function| (decl, function)));
                 let (decl, function) = own.or_else(|| self.world.associated(made, &name.name)).ok_or_else(unknown)?;
@@ -675,7 +757,7 @@ impl<'w> Typing<'w> {
                     None => Vec::new(),
                 };
                 let outer = Scope { bindings, this: Some(owner.clone()), owner: Some(decl), ..Scope::default() };
-                self.apply(self.signature(function, &outer)?, explicit, arguments, name, scope, span)
+                self.apply(self.signature(function, &outer)?, explicit, args, name, scope, span)
             }
             (Ty::Param(parameter), _) => {
                 let bounds = scope.generics.iter().find(|(generic, _)| generic == parameter).map_or(&[][..], |(_, bounds)| bounds);
@@ -683,10 +765,10 @@ impl<'w> Typing<'w> {
                 let (contract, function) = promised.ok_or_else(|| Diagnostic::new(name.span, format!("`{parameter}` is not known to have `{}`; give it a bound, as in `<{parameter}: BinaryFloat>`", name.name)))?;
                 let bindings = contract.generics.params.iter().map(|generic| (generic.name.name.clone(), Ty::Unknown)).collect();
                 let outer = Scope { bindings, this: Some(owner.clone()), ..Scope::default() };
-                self.apply(self.signature(function, &outer)?, explicit, arguments, name, scope, span)
+                self.apply(self.signature(function, &outer)?, explicit, args, name, scope, span)
             }
             (Ty::Named(pattern, _), _) => match self.world.variants.get(&name.name) {
-                Some((found, variant)) if found == pattern => self.construct(pattern, variant, arguments, span),
+                Some((found, variant)) if found == pattern => self.construct(pattern, variant, args, scope, span),
                 _ => Err(unknown()),
             },
             _ => Err(unknown()),

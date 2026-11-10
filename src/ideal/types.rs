@@ -24,7 +24,6 @@ impl<'w> Evaluator<'w> {
             ("Byte", Value::Symbol(term)) if self.is_byte(term) => Ok(value),
             ("Byte", Value::Symbol(_)) => Err("cannot prove this value is a `Byte`".to_owned()),
             ("Integer", Value::Integer(_)) | ("Char", Value::Char(_)) | ("Boolean", Value::Boolean(_)) | ("Byte", Value::Byte(_)) => Ok(value),
-            ("Integer", Value::Byte(byte)) => Ok(Value::integer(*byte)),
             ("Byte", Value::Integer(integer)) => integer.to_u8().map(Value::Byte).map_or_else(|| mismatch(&value), Ok),
             ("Rational", _) => value.number().map(|number| Value::Rational(number.rational())).map_or_else(|| mismatch(&value), Ok),
             ("list", Value::List(elements)) => match wanted.arguments.first() {
