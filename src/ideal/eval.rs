@@ -5,6 +5,7 @@ use std::rc::Rc;
 use crate::diagnostics::{Diagnostic, Result};
 use crate::ideal::value::Value;
 use crate::ideal::world::{BUILTIN, TypeRef, World, functions, path_ref, type_ref};
+use crate::model::resolve::scope::Scope;
 use crate::source::Span;
 use crate::syntax::ast::*;
 
@@ -463,4 +464,12 @@ fn construct(variant: &str, mut arguments: Vec<Value>, span: Span) -> Step<Value
         (Some(payload), true) => Ok(Value::Variant { name: variant.to_owned(), payload: Some(Rc::new(payload)) }),
         _ => fail(span, format!("`{variant}` holds exactly one value")),
     }
+}
+
+pub fn compile_time(world: &World, scope: &Scope, expr: &Expr) -> Option<Result<Value>> {
+    let ExprKind::Call { callee, .. } = &expr.kind else { return None };
+    let ExprKind::Path(path) = &callee.kind else { return None };
+    let [segment] = path.segments.as_slice() else { return None };
+    let ideal = world.functions.contains_key(&segment.name.name) && scope.resolve_path(path).is_err();
+    ideal.then(|| Evaluator::new(world).evaluate(expr, None))
 }

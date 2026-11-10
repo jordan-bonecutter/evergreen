@@ -772,7 +772,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
             ExprKind::Block(block) => self.block(block, Some(dest), Some(ty)).map(|_| ()),
             ExprKind::Update { body, .. } => self.block(body, Some(dest), Some(ty)).map(|_| ()),
             ExprKind::If { condition, then, otherwise } => self.emit_if(condition, then, otherwise.as_deref(), Some(dest), ty),
-            ExprKind::Call { callee, args } => {
+            ExprKind::Call { callee, args } if self.compile_time(expr).is_none() => {
                 let callee = self.resolve_callee(callee, args)?;
                 self.emit_call(callee, args, Some(dest), ty, expr.span)
             }
@@ -980,8 +980,18 @@ impl<'g, 'a> Lowering<'g, 'a> {
         Ok(())
     }
 
+    fn compile_time(&self, expr: &Expr) -> Option<Result<Value>> {
+        crate::ideal::eval::compile_time(&self.program().world, &self.scope(), expr)
+    }
+
     fn emit_scalar(&mut self, expr: &Expr) -> Result<()> {
         let expected = self.expected.take();
+        if let Some(value) = self.compile_time(expr) {
+            return match value? {
+                Value::Boolean(value) => self.emit_literal(Value::Boolean(value), Some(self.bool_type()), expr.span),
+                value => self.emit_literal(value, expected, expr.span),
+            };
+        }
         match &expr.kind {
             ExprKind::Match { scrutinee, arms } => {
                 let desugared = self.desugared_match(scrutinee, arms, expr.span)?;
@@ -1435,6 +1445,10 @@ impl<'g, 'a> Lowering<'g, 'a> {
                     other => return Err(Diagnostic::new(expr.span, format!("`{}` cannot be indexed", self.program().type_name(&other)))),
                 }
             }
+            ExprKind::Call { .. } if self.compile_time(expr).is_some() => match self.compile_time(expr).expect("checked above")? {
+                Value::Boolean(_) => self.bool_type(),
+                _ => Type::Integer,
+            },
             ExprKind::Call { callee, args } => self.callee_return_type(&self.resolve_callee(callee, args)?, args)?,
             ExprKind::MethodCall { receiver, method, generics, args } => self.callee_return_type(&self.resolve_method(receiver, method, generics, args)?, args)?,
             ExprKind::Unary(UnaryOp::Deref, inner) => match self.deref_type(&self.type_of(inner)?) {

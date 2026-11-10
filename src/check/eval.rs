@@ -2,6 +2,7 @@
 use crate::check::state::{Content, PlaneId, State};
 use crate::check::{Ctx, Local};
 use crate::diagnostics::{Diagnostic, Result};
+use crate::ideal::value::Value;
 use crate::logic::term::{Func, Prop, Term, TermRef, app, int, named, select};
 use crate::model::decls::*;
 use crate::model::resolve::scope::{GenericInScope, Resolved};
@@ -44,6 +45,13 @@ impl Ctx<'_> {
 
     pub fn eval(&mut self, expr: &Expr) -> Result<Operand> {
         let expected = self.expected.take();
+        if let Some(value) = crate::ideal::eval::compile_time(&self.program().world, &self.scope(), expr) {
+            return match value? {
+                Value::Integer(value) => Ok(Operand::Value(int(value), Type::Integer)),
+                Value::Boolean(value) => Ok(Operand::Value(std::sync::Arc::new(if value { Term::True } else { Term::False }), self.bool_type())),
+                other => Err(Diagnostic::new(expr.span, format!("{} is ideal: it has no runtime form", other.show()))),
+            };
+        }
         match &expr.kind {
             ExprKind::Call { callee, args } => {
                 let callee = self.eval(callee)?;
@@ -608,6 +616,13 @@ impl Ctx<'_> {
     }
 
     fn eval_prop_inner(&mut self, expr: &Expr) -> Result<Prop> {
+        if let Some(value) = crate::ideal::eval::compile_time(&self.program().world, &self.scope(), expr) {
+            return match value? {
+                Value::Boolean(true) => Ok(Prop::True),
+                Value::Boolean(false) => Ok(Prop::False),
+                other => Err(Diagnostic::new(expr.span, format!("expected a `Boolean`, found {}", other.show()))),
+            };
+        }
         match &expr.kind {
             ExprKind::Bool(true) => Ok(Prop::True),
             ExprKind::Bool(false) => Ok(Prop::False),

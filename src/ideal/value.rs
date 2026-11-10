@@ -42,19 +42,6 @@ impl Value {
         Value::Integer(value.into())
     }
 
-    pub fn some(value: Value) -> Value {
-        Value::Variant { name: "Some".to_owned(), payload: Some(Rc::new(value)) }
-    }
-
-    pub fn none() -> Value {
-        Value::Variant { name: "None".to_owned(), payload: None }
-    }
-
-    pub fn record(ty: &str, fields: impl IntoIterator<Item = (&'static str, Value)>) -> Value {
-        let fields = fields.into_iter().map(|(name, value)| (name.to_owned(), value)).collect();
-        Value::Record { ty: ty.to_owned(), fields: Rc::new(fields) }
-    }
-
     pub fn number(&self) -> Option<Number> {
         match self {
             Value::Integer(value) => Some(Number::Integer(value.clone())),

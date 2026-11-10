@@ -2,7 +2,9 @@ use crate::check::eval::Operand;
 use crate::check::state::{Content, Link, PlaneId};
 use crate::check::{Ctx, FactKey, Local, LoopContext, Maintained};
 use crate::diagnostics::{Diagnostic, Result};
-use crate::logic::term::{Prop, TermRef, store};
+use crate::ideal::eval::Evaluator;
+use crate::ideal::value::Value;
+use crate::logic::term::{Prop, Term, TermRef, int, store};
 use crate::model::decls::FnDecl;
 use crate::model::types::*;
 use crate::source::Span;
@@ -356,6 +358,7 @@ impl Ctx<'_> {
             }
             Operand::Value(term, value_type) => {
                 self.check_assignable(&value_type, ty, span)?;
+                self.fits(&term, &value_type, ty, span)?;
                 let stored = if matches!(value_type, Type::Integer) { ty.clone() } else { value_type };
                 let plane = match self.representative(ty) {
                     Type::Ref(..) | Type::Unique(..) | Type::Shared(..) => {
@@ -398,6 +401,17 @@ impl Ctx<'_> {
 
     pub fn assignable_resolved(&self, value: &Type, target: &Type) -> bool {
         self.types_match(value, target) || target.members().iter().any(|m| self.types_match(value, m))
+    }
+
+    pub fn fits(&mut self, term: &TermRef, value: &Type, target: &Type, span: Span) -> Result<()> {
+        let Some(machine) = self.types().machine(target).filter(|_| matches!(value, Type::Integer) && !self.in_proposition).cloned() else {
+            return Ok(());
+        };
+        let name = self.program().type_name(&self.types().scalar_base(target));
+        match &**term {
+            Term::Int(literal) => Evaluator::new(&self.program().world).literal(&name, &Value::Integer(literal.clone()), span).map(|_| ()),
+            _ => self.prove(&Prop::and([Prop::Le(int(machine.min()), term.clone()), Prop::Le(term.clone(), int(machine.max()))]), span, &format!("the value fits `{name}`")),
+        }
     }
 
     pub fn check_assignable(&self, value: &Type, target: &Type, span: Span) -> Result<()> {
@@ -501,6 +515,9 @@ impl Ctx<'_> {
         };
         if !self.assignable_resolved(&value_resolved, &declared_resolved) {
             self.check_assignable(&value_type, &declared, span)?;
+        }
+        if let Operand::Value(term, _) = &value {
+            self.fits(&term.clone(), &value_type, &declared, span)?;
         }
         let stored_type = if matches!(value_type, Type::Integer) { declared.clone() } else { value_type };
         let content = match content {
