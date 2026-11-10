@@ -168,27 +168,59 @@ Planned as the third trait: values are text, an op returns an expression,
 
 ## Ops
 
-An op is a function whose body does not run. It says what to emit.
+An op is a function the machine implements directly. It has two halves: an
+ordinary function with a contract and no body, and an `ideal fn` that emits
+its code. The built-in `register_op` joins them.
 
 ```evg
-pub op add<T: Whole>(a: T, b: T) -> T
-    ensures (T::MIN <= a + b && a + b <= T::MAX) => result == a + b
-{
+ideal fn emit_add_whole(result: Register, a: Register, b: Register) -> list<Byte> {
     mov_rr(result, a) ++ alu(ADD, result, b)
 }
+
+pub fn add<T: Whole>(a: T, b: T) -> T
+    ensures (T::MIN <= a + b && a + b <= T::MAX) => result == a + b
+    = register_op(emit_add_whole, atomic: true);
 ```
 
-- The header is a normal contract. The checker uses it: `x + y` on a `usize`
-  means exactly what this `ensures` says, no more. It is trusted, like
-  `trustme`.
-- The body is ideal code. On a register machine each parameter name and
-  `result` is the `Register` holding it. On a stack machine the operands are
-  already on the stack and the body is just the instruction: `[0x7C]`.
-- `a + b` looks for `op add`, `a < b` for `op lt`, `x as T` for `op cast`,
-  and so on (`sub mul div rem and or xor shl shr neg eq ne le gt ge`).
-- Ops are picked by type. `T: Unsigned` and `T: Signed` are tags the machine
-  puts on its types, which is how one `div` handles every unsigned type.
-  `size_of(T)` is available in the body.
+- The function is what the rest of the language sees. The checker uses its
+  contract: `x + y` on a `usize` means exactly what this `ensures` says, no
+  more. It is trusted, like `trustme`.
+- The emitter is plain ideal code with honest types. On a register machine it
+  takes the `Register` holding the result, then one per operand. On a stack
+  machine it takes nothing: the operands are already on the stack, so
+  `emit_add_whole` is just `[0x7C]`.
+- `a + b` looks for a registered `add`, `a < b` for `lt`, `x as T` for
+  `cast`, and so on (`sub mul div rem and or xor shl shr neg eq ne le gt ge`).
+- Registered functions with one name are picked by type. `T: Unsigned` and
+  `T: Signed` are tags the machine puts on its types, which is how one `div`
+  handles every unsigned type. An emitter that needs the size is generic and
+  is passed as `emit_lt_signed::<T>`; inside it `size_of(T)` works.
+- Two functions can share an emitter. On x86_64 `div` and `rem` both register
+  `emit_divide_unsigned` and differ only in where the result is.
+
+`register_op` takes the emitter and then, by name:
+
+| Argument | Meaning |
+|---|---|
+| `operands: [Some(RAX), None]` | where each operand must be; `None` is anywhere |
+| `result: Some(RAX)` | where the result appears |
+| `clobbers: [RDX]` | registers the code destroys |
+| `atomic: true` | whether other threads can see it half done. Required. |
+
+```evg
+pub fn div<T: Unsigned>(a: T, b: T) -> T
+    ensures b != 0 => result == a / b
+    = register_op(emit_divide_unsigned, operands: [Some(RAX), None], result: Some(RAX), clobbers: [RDX], atomic: true);
+```
+
+Everything not placed gets its own free register, never one that is named in
+`operands`, `result` or `clobbers`. A stack machine has no registers, so
+giving it any of those three is an error.
+
+`atomic` is recorded on every op and nothing reads it yet. It is there for
+threads: arithmetic is `true` because it touches no memory, a system call is
+`false`, and `exchange` is `true` on x86_64 and aarch64 but `false` on
+wasm32, where it is a load followed by a store.
 
 When an op's whole contract is `ensures result == f(...)`, that is its
 definition: the checker uses `f(...)` itself as the result instead of an
@@ -196,39 +228,29 @@ unknown value with a fact about it. Float ops are written this way, with `f`
 an `ideal fn` from `core/floats.evg`:
 
 ```evg
-pub op add<T: Float>(a: T, b: T) -> T
+pub fn add<T: Float>(a: T, b: T) -> T
     ensures result == float_sum(a, b)
-{
-    float_binary(0x58, result, a, b, size_of(T))
-}
+    = register_op(emit_add_float::<T>, atomic: true);
 ```
 
-Floats travel in ordinary registers as bit patterns; the op moves them into
-float registers, computes, and moves the answer back.
+Floats travel in ordinary registers as bit patterns; the emitter moves them
+into float registers, computes, and moves the answer back.
 
-When an instruction needs particular registers, pin them:
-
-```evg
-pub op div<T: Unsigned>(a: T in RAX, b: T) -> T in RAX clobbers [RDX]
-    ensures b != 0 => result == a / b
-{
-    ZERO_RDX ++ divide(b, 6)
-}
-```
-
-Everything not pinned gets its own free register, never one that is pinned or
-clobbered.
-
-System calls are ops too. They live in the platform, per machine, because
-both the numbers and the registers differ (`platforms/linux/x86_64`):
+System calls are registered the same way. They live in the platform, per
+machine, because both the numbers and the registers differ
+(`platforms/linux/x86_64`):
 
 ```evg
-pub op write(fd: isize in RDI, buf: &const u8 in RSI, len: usize in RDX) -> isize in RAX clobbers [RCX, R11]
-    ensures result <= len as isize
-{
+ideal fn emit_write(result: Register, fd: Register, buf: Register, len: Register) -> list<Byte> {
     system_call(1)
 }
+
+pub fn write(fd: isize, buf: &const u8, len: usize) -> isize
+    ensures result <= len as isize
+    = register_op(emit_write, operands: [Some(RDI), Some(RSI), Some(RDX)], result: Some(RAX), clobbers: [RCX, R11], atomic: false);
 ```
+
+Any program can register its own op the same way.
 
 ## What is still fixed in the compiler
 
@@ -241,15 +263,15 @@ pub op write(fd: isize in RDI, buf: &const u8 in RSI, len: usize in RDX) -> isiz
   says how to emit them.
 - The allocator's five pointer-juggling primitives in `std/alloc` are
   compiler intrinsics.
-- An op cannot name anything outside itself. Windows needs that: its system
-  calls go through an import table.
+- An emitter cannot name anything outside itself. Windows needs that: its
+  system calls go through an import table.
 
 ## Adding a machine
 
 1. Copy the closest directory in `machines/`.
 2. Rewrite `asm.evg` and `machine.evg`.
-3. Rewrite the bodies in `ops.evg` and `memory.evg`. Change a contract only
-   if the machine really behaves differently.
+3. Rewrite the emitters in `ops.evg`, `floats.evg` and `memory.evg`. Change
+   a contract only if the machine really behaves differently.
 4. Add `platforms/<platform>/<machine>/` for each platform it should run on.
 
 aarch64 was added this way with no change to the compiler.

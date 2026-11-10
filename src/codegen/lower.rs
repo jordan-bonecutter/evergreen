@@ -134,7 +134,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
                     self.drop_scope(0);
                 }
             }
-            ast::FnBody::Extern(_) if decl.emit.is_some() => {
+            ast::FnBody::Extern(_) | ast::FnBody::Op(_) if decl.op.is_some() => {
                 let operands = self.scopes[0]
                     .iter()
                     .map(|local| match local.storage {
@@ -148,7 +148,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
                     self.store_scalar_result(self.layout(&self.subst(&decl.ret)).size);
                 }
             }
-            ast::FnBody::Extern(_) => self.intrinsic(id)?,
+            ast::FnBody::Extern(_) | ast::FnBody::Op(_) => self.intrinsic(id)?,
             ast::FnBody::Lemma(_) => {}
             ast::FnBody::Abstract => return Err(Diagnostic::new(decl.span, format!("`{}` has no body to compile", decl.name))),
         }

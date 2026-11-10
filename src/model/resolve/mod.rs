@@ -135,9 +135,7 @@ fn install_builtins(program: &mut Program, builtin: ModuleId) {
     let drop_trait = TraitId(program.traits.len() as u32);
     program.fns.push(FnDecl {
         kind: ast::FnKind::Actual,
-        emit: None,
-        result_pin: None,
-        clobbers: None,
+        op: None,
         name: "drop".to_owned(),
         module: builtin,
         owner: Some(Owner::Trait(drop_trait)),
@@ -256,8 +254,9 @@ fn collect_item(program: &mut Program, pending: &mut Pending, module: ModuleId, 
         ast::ItemKind::Fn(decl) => {
             let id = FnId(program.fns.len() as u32);
             let overloads = program.ops.entry(decl.name.name.clone()).or_default();
-            let overloaded = decl.kind == ast::FnKind::Op && !overloads.is_empty();
-            if decl.kind == ast::FnKind::Op {
+            let registered = matches!(decl.body, ast::FnBody::Op(_));
+            let overloaded = registered && !overloads.is_empty();
+            if registered {
                 overloads.push(id);
             }
             if !overloaded {
@@ -284,9 +283,7 @@ fn collect_item(program: &mut Program, pending: &mut Pending, module: ModuleId, 
 fn placeholder_fn(name: &str, module: ModuleId, owner: Option<Owner>, public: bool, span: Span) -> FnDecl {
     FnDecl {
         kind: ast::FnKind::Actual,
-        emit: None,
-        result_pin: None,
-        clobbers: None,
+        op: None,
         name: name.to_owned(),
         module,
         owner,
@@ -570,7 +567,7 @@ fn lower_fn(program: &mut Program, item: &PendingFn) -> Result<()> {
             .decl
             .params
             .iter()
-            .map(|p| Ok(Param { name: p.name.name.clone(), ty: scope.lower_type(&p.ty)?, pin: p.pin.clone(), span: p.name.span }))
+            .map(|p| Ok(Param { name: p.name.name.clone(), ty: scope.lower_type(&p.ty)?, span: p.name.span }))
             .collect::<Result<Vec<_>>>()?;
         let ret = item.decl.ret.as_ref().map_or(Ok(Type::Unit), |r| scope.lower_type(r))?;
         (params, ret)
@@ -578,20 +575,18 @@ fn lower_fn(program: &mut Program, item: &PendingFn) -> Result<()> {
     let decl = &mut program.fns[item.id.0 as usize];
     decl.generics = generics;
     decl.kind = item.decl.kind;
-    decl.result_pin = item.decl.result_pin.clone();
-    decl.clobbers = item.decl.clobbers.clone();
     decl.receiver = item.decl.receiver;
     decl.params = params;
     decl.ret = ret;
     decl.requires = item.decl.requires.clone();
     decl.ensures = item.decl.ensures.clone();
     decl.modifies = item.decl.modifies.clone();
-    decl.body = match (&item.decl.body, item.decl.kind) {
-        (ast::FnBody::Block(block), ast::FnKind::Op) => {
-            decl.emit = Some(block.clone());
-            ast::FnBody::Extern(ast::Proof { steps: Vec::new(), span: block.span })
+    decl.body = match &item.decl.body {
+        ast::FnBody::Op(registration) => {
+            decl.op = Some(registration.clone());
+            ast::FnBody::Extern(ast::Proof { steps: Vec::new(), span: registration.span })
         }
-        (body, _) => body.clone(),
+        body => body.clone(),
     };
     decl.public = item.public;
     decl.span = item.span;

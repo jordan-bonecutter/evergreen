@@ -34,23 +34,34 @@ ideal impl StackPlatform {
     }
 }
 
-pub op write(fd: isize, buf: &const u8, len: usize) -> isize
-    ensures result <= len as isize
-{
+ideal fn emit_write() -> list<Byte> {
     [0x10, 0x00]
 }
 
-pub op exit(code: isize) -> never {
+pub fn write(fd: isize, buf: &const u8, len: usize) -> isize
+    ensures result <= len as isize
+    = register_op(emit_write, atomic: false);
+
+ideal fn emit_exit() -> list<Byte> {
     [0x1A] ++ UNREACHABLE
 }
 
-pub op arena_base() -> usize {
+pub fn exit(code: isize) -> never
+    = register_op(emit_exit, atomic: false);
+
+ideal fn emit_arena_base() -> list<Byte> {
     global_get(ARENA_BASE)
 }
 
-pub op reserve(end: usize) -> usize {
+pub fn arena_base() -> usize
+    = register_op(emit_arena_base, atomic: true);
+
+ideal fn emit_reserve() -> list<Byte> {
     let wanted = local_get(FIRST) ++ local_get(SECOND) ++ SUBTRACT ++ word(PAGE - 1) ++ ADD ++ word(PAGE) ++ [0x80] ++ WRAP;
     let grown = wanted ++ [0x40, 0x00, 0x41, 0x7F, 0x46, 0x04, 0x40] ++ word(0) ++ local_set(FIRST) ++ ELSE ++ memory_bytes() ++ local_set(FIRST) ++ END;
     let enough = local_get(SECOND) ++ local_set(FIRST);
     local_set(FIRST) ++ memory_bytes() ++ local_set(SECOND) ++ local_get(FIRST) ++ local_get(SECOND) ++ [0x56, 0x04, 0x40] ++ grown ++ ELSE ++ enough ++ END ++ local_get(FIRST)
 }
+
+pub fn reserve(end: usize) -> usize
+    = register_op(emit_reserve, atomic: false);

@@ -77,7 +77,7 @@ You rarely ask for a proof yourself. Obligations show up on their own:
 | a call to `f` | `f`'s `where` |
 | a `return` | the function's `ensures` |
 | a value of `type T = ... where p` | `p` for that value |
-| `a + b` on `usize` | the `where` of the target's `op add`, if it has one |
+| `a + b` on `usize` | the `where` of the machine's `add`, if it has one |
 | `let x: u8 = 300` | nothing: the target's `try_from` runs and says no |
 | `x + y` on `f64` | nothing: the result is defined, even when it is infinity or NaN |
 | `data[i]` | `i` is in bounds and the plane is alive |
@@ -192,7 +192,7 @@ What it cannot do:
   constant are fine: they are multiplication or division by a constant.
 
 Machine numbers are not integers. What `x + 1` means on a `usize` is whatever
-the target's `op add` promises:
+the machine's `add` promises:
 
 ```evg
 ensures (T::MIN <= a + b && a + b <= T::MAX) => result == a + b
@@ -395,9 +395,9 @@ a `Rational` (or infinity, or NaN), do the arithmetic exactly, round to the
 nearest float, ties to even. A machine defines its float ops by it:
 
 ```evg
-pub op add<T: Float>(a: T, b: T) -> T
+pub fn add<T: Float>(a: T, b: T) -> T
     ensures result == float_sum(a, b)
-{ ... }
+    = register_op(emit_add_float::<T>, atomic: true);
 ```
 
 An `ideal fn` is a function in the logic too:

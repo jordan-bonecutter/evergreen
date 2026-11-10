@@ -4,6 +4,7 @@ use super::Generator;
 use super::ir::{FnRef, Function, Inst, OpRef, Operand, RETURN_SLOT};
 use crate::diagnostics::{Diagnostic, Result};
 use crate::ideal::value::Value;
+use crate::syntax::ast::Expr;
 
 #[derive(Clone, Copy)]
 struct Label(usize);
@@ -237,22 +238,25 @@ impl Driver<'_, '_> {
 
     fn encode_op(&mut self, op: OpRef, operands: &[Operand], produces: bool) -> Result<()> {
         let generator = self.generator;
-        let instance = &generator.ops[op.0 as usize];
-        let decl = generator.program.fn_decl(instance.id);
-        let body = decl.emit.as_ref().expect("an op has a body to emit");
-        let pinned = |pin: &'_ Option<crate::syntax::ast::Expr>| pin.as_ref().map(|pin| generator.evaluator.evaluate(pin, None)).transpose();
-        let pins = decl.params.iter().map(|param| pinned(&param.pin)).collect::<Result<Vec<_>>>()?;
-        let result_pin = pinned(&decl.result_pin)?;
-        let clobbers = match pinned(&decl.clobbers)? {
-            Some(Value::List(clobbers)) => (*clobbers).clone(),
-            Some(other) => return Err(Diagnostic::new(decl.span, format!("`clobbers` takes a list of registers, found {}", other.show()))),
-            None => Vec::new(),
+        let emitter = generator.emitter(op)?;
+        let registration = emitter.registration;
+        let listed = |list: &Option<Expr>, what: &str| match list.as_ref().map(|list| generator.evaluator.evaluate(list, None)).transpose()? {
+            Some(Value::List(values)) => Ok(Some((*values).clone())),
+            Some(other) => Err(Diagnostic::new(registration.span, format!("`{what}` takes a list, found {}", other.show()))),
+            None => Ok(None),
         };
+        let pins = match listed(&registration.operands, "operands")? {
+            Some(pins) if pins.len() != operands.len() => return Err(Diagnostic::new(registration.span, format!("`operands` lists {} places for {} operands", pins.len(), operands.len()))),
+            Some(pins) => pins.into_iter().map(|pin| optional(pin, registration.span)).collect::<Result<Vec<_>>>()?,
+            None => vec![None; operands.len()],
+        };
+        let result_pin = registration.result.as_ref().map(|pin| generator.evaluator.evaluate(pin, None).and_then(|pin| optional(pin, registration.span))).transpose()?.flatten();
+        let clobbers = listed(&registration.clobbers, "clobbers")?.unwrap_or_default();
         let mut taken: Vec<Value> = pins.iter().flatten().chain(&result_pin).chain(&clobbers).cloned().collect();
         let free = |taken: &mut Vec<Value>| {
             let register = self.registers.iter().find(|register| !taken.contains(register)).cloned();
             taken.extend(register.clone());
-            register.ok_or_else(|| Diagnostic::new(decl.span, format!("`{}` needs more registers than the machine has", decl.name)))
+            register.ok_or_else(|| Diagnostic::new(registration.span, "this op needs more registers than the machine has"))
         };
         let assigned = pins.into_iter().map(|pin| pin.map_or_else(|| free(&mut taken), Ok)).collect::<Result<Vec<_>>>()?;
         let result = match (produces, result_pin) {
@@ -263,13 +267,20 @@ impl Driver<'_, '_> {
         for (operand, register) in operands.iter().zip(&assigned) {
             self.machine("load_frame", vec![register.clone(), Value::integer(operand.offset), Value::integer(operand.size)])?;
         }
-        let mut locals: Vec<(String, Value)> = decl.params.iter().map(|param| param.name.clone()).zip(assigned).collect();
-        locals.extend(result.clone().map(|result| ("result".to_owned(), result)));
-        let encoded = generator.evaluator.run(body, locals, instance.types.clone())?;
-        self.code.extend(bytes(encoded, &decl.name)?);
+        let places = result.iter().cloned().chain(assigned).collect();
+        let encoded = generator.evaluator.call_with(emitter.function, None, emitter.types, places, registration.span)?;
+        self.code.extend(bytes(encoded, &emitter.function.name.name)?);
         match result {
             Some(result) if result != self.roles.first => self.machine("move", vec![self.roles.first.clone(), result]),
             _ => Ok(()),
         }
+    }
+}
+
+fn optional(value: Value, span: crate::source::Span) -> Result<Option<Value>> {
+    match value {
+        Value::Variant { name, payload: Some(payload) } if name == "Some" => Ok(Some((*payload).clone())),
+        Value::Variant { name, payload: None } if name == "None" => Ok(None),
+        other => Err(Diagnostic::new(span, format!("expected `Some(register)` or `None`, found {}", other.show()))),
     }
 }

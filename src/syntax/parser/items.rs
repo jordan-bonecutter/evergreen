@@ -56,7 +56,6 @@ impl Parser {
     fn at_function_header(&self) -> bool {
         self.at_keyword("fn")
             || self.at_keyword("ideal") && self.keyword_at(1, "fn")
-            || self.at_keyword("op") && matches!(self.peek_at(1), Some(Token::Ident(_))) && matches!(self.peek_at(2), Some(Token::LParen | Token::Lt))
             || self.at_keyword("lemma")
             || self.at_keyword("extern")
             || self.at_keyword("method")
@@ -216,33 +215,17 @@ impl Parser {
     fn fn_decl(&mut self) -> Result<FnDecl> {
         let is_extern = self.eat_keyword("extern");
         let is_lemma = self.eat_keyword("lemma");
-        let kind = if self.eat_keyword("ideal") {
-            FnKind::Ideal
-        } else if self.at_keyword("op") {
-            FnKind::Op
-        } else {
-            FnKind::Actual
-        };
-        let receiver = if kind == FnKind::Op {
-            self.advance();
-            Receiver::None
-        } else if is_lemma {
-            Receiver::None
-        } else {
-            self.receiver()?
-        };
+        let kind = if self.eat_keyword("ideal") { FnKind::Ideal } else { FnKind::Actual };
+        let receiver = if is_lemma { Receiver::None } else { self.receiver()? };
         let name = self.ident()?;
         let generics = self.generics()?;
         self.expect(&Token::LParen, "`(`")?;
         let params = self.comma_separated(&Token::RParen, |parser| {
             let name = parser.ident()?;
             parser.expect(&Token::Colon, "`:`")?;
-            let ty = parser.type_expr()?;
-            Ok(Param { name, ty, pin: parser.pin("in")? })
+            Ok(Param { name, ty: parser.type_expr()? })
         })?;
         let ret = if self.eat(&Token::Arrow) { Some(self.type_expr()?) } else { None };
-        let result_pin = self.pin("in")?;
-        let clobbers = self.pin("clobbers")?;
         let mut requires = Vec::new();
         let mut ensures = Vec::new();
         let mut modifies = Vec::new();
@@ -269,19 +252,41 @@ impl Parser {
             FnBody::Extern(proof)
         } else if self.eat(&Token::Semi) {
             FnBody::Abstract
+        } else if self.eat(&Token::Eq) {
+            FnBody::Op(self.registration()?)
         } else if is_lemma {
             FnBody::Lemma(self.block()?)
         } else {
             FnBody::Block(self.block()?)
         };
-        Ok(FnDecl { kind, name, generics, receiver, params, ret, result_pin, clobbers, requires, ensures, modifies, body })
+        Ok(FnDecl { kind, name, generics, receiver, params, ret, requires, ensures, modifies, body })
     }
 
-    fn pin(&mut self, keyword: &str) -> Result<Option<Expr>> {
-        if !self.eat_keyword(keyword) {
-            return Ok(None);
+    fn registration(&mut self) -> Result<Registration> {
+        let start = self.expect_keyword("register_op")?;
+        self.expect(&Token::LParen, "`(`")?;
+        let emitter = match self.expr()?.kind {
+            ExprKind::Path(path) => path,
+            _ => return Err(self.error("expected the name of the ideal function that emits this op")),
+        };
+        let (mut operands, mut result, mut clobbers, mut atomic) = (None, None, None, None);
+        while self.eat(&Token::Comma) && !self.at(&Token::RParen) {
+            let name = self.ident()?;
+            self.expect(&Token::Colon, "`:`")?;
+            let value = self.expr()?;
+            match (name.name.as_str(), &value.kind) {
+                ("operands", _) => operands = Some(value),
+                ("result", _) => result = Some(value),
+                ("clobbers", _) => clobbers = Some(value),
+                ("atomic", ExprKind::Bool(tagged)) => atomic = Some(*tagged),
+                ("atomic", _) => return Err(crate::diagnostics::Diagnostic::new(value.span, "`atomic` is `true` or `false`")),
+                _ => return Err(crate::diagnostics::Diagnostic::new(name.span, "`register_op` takes `operands`, `result`, `clobbers` and `atomic`")),
+            }
         }
-        self.with_struct_literals(false, |parser| parser.generic_expr()).map(Some)
+        self.expect(&Token::RParen, "`)`")?;
+        let end = self.expect(&Token::Semi, "`;`")?;
+        let atomic = atomic.ok_or_else(|| crate::diagnostics::Diagnostic::new(start, "`register_op` must say whether the op is `atomic`"))?;
+        Ok(Registration { emitter, operands, result, clobbers, atomic, span: start.to(end) })
     }
 
     fn receiver(&mut self) -> Result<Receiver> {

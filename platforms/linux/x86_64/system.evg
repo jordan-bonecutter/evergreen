@@ -16,54 +16,78 @@ ideal impl RegisterPlatform {
     }
 }
 
-pub op read(fd: isize in RDI, buf: &mut array_head(type: u8 | shape(u8), n: ideal *n) in RSI, n: &usize, count: usize in RDX) -> isize in RAX clobbers [RCX, R11]
-    where count <= *n
-    ensures
-        result <= count as isize &&
-        forall(i: Integer) where 0 <= i && i < result {
-            typeof(buf[i]) == u8
-        }
-{
+ideal fn emit_read(result: Register, fd: Register, buf: Register, n: Register, count: Register) -> list<Byte> {
     system_call(0)
 }
 
-pub op getdents64(fd: isize in RDI, buf: &mut array_head(type: u8 | shape(u8), n: ideal *n) in RSI, n: &usize, count: usize in RDX) -> isize in RAX clobbers [RCX, R11]
+pub fn read(fd: isize, buf: &mut array_head(type: u8 | shape(u8), n: ideal *n), n: &usize, count: usize) -> isize
     where count <= *n
     ensures
         result <= count as isize &&
         forall(i: Integer) where 0 <= i && i < result {
             typeof(buf[i]) == u8
         }
-{
+    = register_op(emit_read, operands: [Some(RDI), Some(RSI), None, Some(RDX)], result: Some(RAX), clobbers: [RCX, R11], atomic: false);
+
+ideal fn emit_getdents64(result: Register, fd: Register, buf: Register, n: Register, count: Register) -> list<Byte> {
     system_call(217)
 }
 
-pub op write(fd: isize in RDI, buf: &const u8 in RSI, len: usize in RDX) -> isize in RAX clobbers [RCX, R11]
-    ensures result <= len as isize
-{
+pub fn getdents64(fd: isize, buf: &mut array_head(type: u8 | shape(u8), n: ideal *n), n: &usize, count: usize) -> isize
+    where count <= *n
+    ensures
+        result <= count as isize &&
+        forall(i: Integer) where 0 <= i && i < result {
+            typeof(buf[i]) == u8
+        }
+    = register_op(emit_getdents64, operands: [Some(RDI), Some(RSI), None, Some(RDX)], result: Some(RAX), clobbers: [RCX, R11], atomic: false);
+
+ideal fn emit_write(result: Register, fd: Register, buf: Register, len: Register) -> list<Byte> {
     system_call(1)
 }
 
-pub op open(path: &const u8 in RDI, flags: isize in RSI, mode: isize in RDX) -> isize in RAX clobbers [RCX, R11] {
+pub fn write(fd: isize, buf: &const u8, len: usize) -> isize
+    ensures result <= len as isize
+    = register_op(emit_write, operands: [Some(RDI), Some(RSI), Some(RDX)], result: Some(RAX), clobbers: [RCX, R11], atomic: false);
+
+ideal fn emit_open(result: Register, path: Register, flags: Register, mode: Register) -> list<Byte> {
     system_call(2)
 }
 
-pub op close(fd: isize in RDI) -> isize in RAX clobbers [RCX, R11] {
+pub fn open(path: &const u8, flags: isize, mode: isize) -> isize
+    = register_op(emit_open, operands: [Some(RDI), Some(RSI), Some(RDX)], result: Some(RAX), clobbers: [RCX, R11], atomic: false);
+
+ideal fn emit_close(result: Register, fd: Register) -> list<Byte> {
     system_call(3)
 }
 
-pub op unlink(path: &const u8 in RDI) -> isize in RAX clobbers [RCX, R11] {
+pub fn close(fd: isize) -> isize
+    = register_op(emit_close, operands: [Some(RDI)], result: Some(RAX), clobbers: [RCX, R11], atomic: false);
+
+ideal fn emit_unlink(result: Register, path: Register) -> list<Byte> {
     system_call(87)
 }
 
-pub op exit(code: isize in RDI) -> never {
+pub fn unlink(path: &const u8) -> isize
+    = register_op(emit_unlink, operands: [Some(RDI)], result: Some(RAX), clobbers: [RCX, R11], atomic: false);
+
+ideal fn emit_exit(code: Register) -> list<Byte> {
     system_call(60)
 }
 
-pub op mmap(addr: usize in RDI, len: usize in RSI, prot: isize in RDX, flags: isize in R10, fd: isize in R8, offset: isize in R9) -> isize in RAX clobbers [RCX, R11] {
+pub fn exit(code: isize) -> never
+    = register_op(emit_exit, operands: [Some(RDI)], atomic: false);
+
+ideal fn emit_mmap(result: Register, addr: Register, len: Register, prot: Register, flags: Register, fd: Register, offset: Register) -> list<Byte> {
     system_call(9)
 }
 
-pub op munmap(addr: usize in RDI, len: usize in RSI) -> isize in RAX clobbers [RCX, R11] {
+pub fn mmap(addr: usize, len: usize, prot: isize, flags: isize, fd: isize, offset: isize) -> isize
+    = register_op(emit_mmap, operands: [Some(RDI), Some(RSI), Some(RDX), Some(R10), Some(R8), Some(R9)], result: Some(RAX), clobbers: [RCX, R11], atomic: false);
+
+ideal fn emit_munmap(result: Register, addr: Register, len: Register) -> list<Byte> {
     system_call(11)
 }
+
+pub fn munmap(addr: usize, len: usize) -> isize
+    = register_op(emit_munmap, operands: [Some(RDI), Some(RSI)], result: Some(RAX), clobbers: [RCX, R11], atomic: false);

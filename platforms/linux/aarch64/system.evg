@@ -21,54 +21,78 @@ ideal impl RegisterPlatform {
     }
 }
 
-pub op read(fd: isize in X0, buf: &mut array_head(type: u8 | shape(u8), n: ideal *n) in X1, n: &usize, count: usize in X2) -> isize in X0 clobbers [X8]
-    where count <= *n
-    ensures
-        result <= count as isize &&
-        forall(i: Integer) where 0 <= i && i < result {
-            typeof(buf[i]) == u8
-        }
-{
+ideal fn emit_read(result: Register, fd: Register, buf: Register, n: Register, count: Register) -> list<Byte> {
     system_call(63)
 }
 
-pub op getdents64(fd: isize in X0, buf: &mut array_head(type: u8 | shape(u8), n: ideal *n) in X1, n: &usize, count: usize in X2) -> isize in X0 clobbers [X8]
+pub fn read(fd: isize, buf: &mut array_head(type: u8 | shape(u8), n: ideal *n), n: &usize, count: usize) -> isize
     where count <= *n
     ensures
         result <= count as isize &&
         forall(i: Integer) where 0 <= i && i < result {
             typeof(buf[i]) == u8
         }
-{
+    = register_op(emit_read, operands: [Some(X0), Some(X1), None, Some(X2)], result: Some(X0), clobbers: [X8], atomic: false);
+
+ideal fn emit_getdents64(result: Register, fd: Register, buf: Register, n: Register, count: Register) -> list<Byte> {
     system_call(61)
 }
 
-pub op write(fd: isize in X0, buf: &const u8 in X1, len: usize in X2) -> isize in X0 clobbers [X8]
-    ensures result <= len as isize
-{
+pub fn getdents64(fd: isize, buf: &mut array_head(type: u8 | shape(u8), n: ideal *n), n: &usize, count: usize) -> isize
+    where count <= *n
+    ensures
+        result <= count as isize &&
+        forall(i: Integer) where 0 <= i && i < result {
+            typeof(buf[i]) == u8
+        }
+    = register_op(emit_getdents64, operands: [Some(X0), Some(X1), None, Some(X2)], result: Some(X0), clobbers: [X8], atomic: false);
+
+ideal fn emit_write(result: Register, fd: Register, buf: Register, len: Register) -> list<Byte> {
     system_call(64)
 }
 
-pub op open(path: &const u8 in X1, flags: isize in X2, mode: isize in X3) -> isize in X0 clobbers [X8] {
+pub fn write(fd: isize, buf: &const u8, len: usize) -> isize
+    ensures result <= len as isize
+    = register_op(emit_write, operands: [Some(X0), Some(X1), Some(X2)], result: Some(X0), clobbers: [X8], atomic: false);
+
+ideal fn emit_open(result: Register, path: Register, flags: Register, mode: Register) -> list<Byte> {
     immediate(X0, CURRENT_DIRECTORY) ++ system_call(56)
 }
 
-pub op close(fd: isize in X0) -> isize in X0 clobbers [X8] {
+pub fn open(path: &const u8, flags: isize, mode: isize) -> isize
+    = register_op(emit_open, operands: [Some(X1), Some(X2), Some(X3)], result: Some(X0), clobbers: [X8], atomic: false);
+
+ideal fn emit_close(result: Register, fd: Register) -> list<Byte> {
     system_call(57)
 }
 
-pub op unlink(path: &const u8 in X1) -> isize in X0 clobbers [X2, X8] {
+pub fn close(fd: isize) -> isize
+    = register_op(emit_close, operands: [Some(X0)], result: Some(X0), clobbers: [X8], atomic: false);
+
+ideal fn emit_unlink(result: Register, path: Register) -> list<Byte> {
     immediate(X0, CURRENT_DIRECTORY) ++ immediate(X2, 0) ++ system_call(35)
 }
 
-pub op exit(code: isize in X0) -> never {
+pub fn unlink(path: &const u8) -> isize
+    = register_op(emit_unlink, operands: [Some(X1)], result: Some(X0), clobbers: [X2, X8], atomic: false);
+
+ideal fn emit_exit(code: Register) -> list<Byte> {
     system_call(93)
 }
 
-pub op mmap(addr: usize in X0, len: usize in X1, prot: isize in X2, flags: isize in X3, fd: isize in X4, offset: isize in X5) -> isize in X0 clobbers [X8] {
+pub fn exit(code: isize) -> never
+    = register_op(emit_exit, operands: [Some(X0)], atomic: false);
+
+ideal fn emit_mmap(result: Register, addr: Register, len: Register, prot: Register, flags: Register, fd: Register, offset: Register) -> list<Byte> {
     system_call(222)
 }
 
-pub op munmap(addr: usize in X0, len: usize in X1) -> isize in X0 clobbers [X8] {
+pub fn mmap(addr: usize, len: usize, prot: isize, flags: isize, fd: isize, offset: isize) -> isize
+    = register_op(emit_mmap, operands: [Some(X0), Some(X1), Some(X2), Some(X3), Some(X4), Some(X5)], result: Some(X0), clobbers: [X8], atomic: false);
+
+ideal fn emit_munmap(result: Register, addr: Register, len: Register) -> list<Byte> {
     system_call(215)
 }
+
+pub fn munmap(addr: usize, len: usize) -> isize
+    = register_op(emit_munmap, operands: [Some(X0), Some(X1)], result: Some(X0), clobbers: [X8], atomic: false);

@@ -71,9 +71,7 @@ pub enum Bound {
 
 pub struct FnDecl {
     pub kind: ast::FnKind,
-    pub emit: Option<ast::Block>,
-    pub result_pin: Option<ast::Expr>,
-    pub clobbers: Option<ast::Expr>,
+    pub op: Option<ast::Registration>,
     pub name: String,
     pub module: ModuleId,
     pub owner: Option<Owner>,
@@ -98,7 +96,6 @@ pub enum Owner {
 pub struct Param {
     pub name: String,
     pub ty: Type,
-    pub pin: Option<ast::Expr>,
     pub span: Span,
 }
 

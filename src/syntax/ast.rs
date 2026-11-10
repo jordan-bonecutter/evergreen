@@ -188,7 +188,6 @@ pub enum Receiver {
 pub enum FnKind {
     Actual,
     Ideal,
-    Op,
 }
 
 #[derive(Debug, Clone)]
@@ -199,8 +198,6 @@ pub struct FnDecl {
     pub receiver: Receiver,
     pub params: Vec<Param>,
     pub ret: Option<TypeExpr>,
-    pub result_pin: Option<Expr>,
-    pub clobbers: Option<Expr>,
     pub requires: Vec<Expr>,
     pub ensures: Vec<Expr>,
     pub modifies: Vec<Expr>,
@@ -212,14 +209,24 @@ pub enum FnBody {
     Block(Block),
     Lemma(Block),
     Extern(Proof),
+    Op(Registration),
     Abstract,
+}
+
+#[derive(Debug, Clone)]
+pub struct Registration {
+    pub emitter: Path,
+    pub operands: Option<Expr>,
+    pub result: Option<Expr>,
+    pub clobbers: Option<Expr>,
+    pub atomic: bool,
+    pub span: Span,
 }
 
 #[derive(Debug, Clone)]
 pub struct Param {
     pub name: Ident,
     pub ty: TypeExpr,
-    pub pin: Option<Expr>,
 }
 
 #[derive(Debug, Clone)]

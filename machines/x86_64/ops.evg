@@ -1,161 +1,203 @@
-pub op add<T: Whole>(a: T, b: T) -> T
-    ensures (T::MIN <= a + b && a + b <= T::MAX) => result == a + b
-{
+ideal fn emit_add_whole(result: Register, a: Register, b: Register) -> list<Byte> {
     mov_rr(result, a) ++ alu(ADD, result, b)
 }
 
-pub op sub<T: Whole>(a: T, b: T) -> T
-    ensures (T::MIN <= a - b && a - b <= T::MAX) => result == a - b
-{
+pub fn add<T: Whole>(a: T, b: T) -> T
+    ensures (T::MIN <= a + b && a + b <= T::MAX) => result == a + b
+    = register_op(emit_add_whole, atomic: true);
+
+ideal fn emit_sub_whole(result: Register, a: Register, b: Register) -> list<Byte> {
     mov_rr(result, a) ++ alu(SUB, result, b)
 }
 
-pub op mul<T: Whole>(a: T, b: T) -> T
-    ensures (T::MIN <= a * b && a * b <= T::MAX) => result == a * b
-{
+pub fn sub<T: Whole>(a: T, b: T) -> T
+    ensures (T::MIN <= a - b && a - b <= T::MAX) => result == a - b
+    = register_op(emit_sub_whole, atomic: true);
+
+ideal fn emit_mul_whole(result: Register, a: Register, b: Register) -> list<Byte> {
     mov_rr(result, a) ++ imul(result, b)
 }
 
-pub op and<T: Whole>(a: T, b: T) -> T
-    ensures (T::MIN <= a & b && a & b <= T::MAX) => result == a & b
-{
+pub fn mul<T: Whole>(a: T, b: T) -> T
+    ensures (T::MIN <= a * b && a * b <= T::MAX) => result == a * b
+    = register_op(emit_mul_whole, atomic: true);
+
+ideal fn emit_and_whole(result: Register, a: Register, b: Register) -> list<Byte> {
     mov_rr(result, a) ++ alu(AND, result, b)
 }
 
-pub op or<T: Whole>(a: T, b: T) -> T
-    ensures (T::MIN <= a | b && a | b <= T::MAX) => result == a | b
-{
+pub fn and<T: Whole>(a: T, b: T) -> T
+    ensures (T::MIN <= a & b && a & b <= T::MAX) => result == a & b
+    = register_op(emit_and_whole, atomic: true);
+
+ideal fn emit_or_whole(result: Register, a: Register, b: Register) -> list<Byte> {
     mov_rr(result, a) ++ alu(OR, result, b)
 }
 
-pub op xor<T: Whole>(a: T, b: T) -> T
-    ensures (T::MIN <= a ^ b && a ^ b <= T::MAX) => result == a ^ b
-{
+pub fn or<T: Whole>(a: T, b: T) -> T
+    ensures (T::MIN <= a | b && a | b <= T::MAX) => result == a | b
+    = register_op(emit_or_whole, atomic: true);
+
+ideal fn emit_xor_whole(result: Register, a: Register, b: Register) -> list<Byte> {
     mov_rr(result, a) ++ alu(XOR, result, b)
 }
 
-pub op shl<T: Whole>(a: T, b: T in RCX) -> T
-    ensures (T::MIN <= a << b && a << b <= T::MAX) => result == a << b
-{
+pub fn xor<T: Whole>(a: T, b: T) -> T
+    ensures (T::MIN <= a ^ b && a ^ b <= T::MAX) => result == a ^ b
+    = register_op(emit_xor_whole, atomic: true);
+
+ideal fn emit_shl_whole(result: Register, a: Register, b: Register) -> list<Byte> {
     mov_rr(result, a) ++ shift(SHIFT_LEFT, result)
 }
 
-pub op eq<T: Whole>(a: T, b: T) -> bool
-    ensures result <=> a == b
-{
+pub fn shl<T: Whole>(a: T, b: T) -> T
+    ensures (T::MIN <= a << b && a << b <= T::MAX) => result == a << b
+    = register_op(emit_shl_whole, operands: [None, Some(RCX)], atomic: true);
+
+ideal fn emit_eq_whole(result: Register, a: Register, b: Register) -> list<Byte> {
     compare(EQUAL, result, a, b)
 }
 
-pub op ne<T: Whole>(a: T, b: T) -> bool
-    ensures result <=> a != b
-{
+pub fn eq<T: Whole>(a: T, b: T) -> bool
+    ensures result <=> a == b
+    = register_op(emit_eq_whole, atomic: true);
+
+ideal fn emit_ne_whole(result: Register, a: Register, b: Register) -> list<Byte> {
     compare(UNEQUAL, result, a, b)
 }
 
-pub op div<T: Unsigned>(a: T in RAX, b: T) -> T in RAX clobbers [RDX]
+pub fn ne<T: Whole>(a: T, b: T) -> bool
+    ensures result <=> a != b
+    = register_op(emit_ne_whole, atomic: true);
+
+ideal fn emit_divide_unsigned(result: Register, a: Register, b: Register) -> list<Byte> {
+    ZERO_RDX ++ divide(b, 6)
+}
+
+pub fn div<T: Unsigned>(a: T, b: T) -> T
     ensures b != 0 => result == a / b
-{
-    ZERO_RDX ++ divide(b, 6)
-}
+    = register_op(emit_divide_unsigned, operands: [Some(RAX), None], result: Some(RAX), clobbers: [RDX], atomic: true);
 
-pub op rem<T: Unsigned>(a: T in RAX, b: T) -> T in RDX clobbers [RAX]
+pub fn rem<T: Unsigned>(a: T, b: T) -> T
     ensures b != 0 => result == a % b
-{
-    ZERO_RDX ++ divide(b, 6)
-}
+    = register_op(emit_divide_unsigned, operands: [Some(RAX), None], result: Some(RDX), clobbers: [RAX], atomic: true);
 
-pub op shr<T: Unsigned>(a: T, b: T in RCX) -> T
-    ensures (T::MIN <= a >> b && a >> b <= T::MAX) => result == a >> b
-{
+ideal fn emit_shr_unsigned(result: Register, a: Register, b: Register) -> list<Byte> {
     mov_rr(result, a) ++ shift(SHIFT_RIGHT, result)
 }
 
-pub op lt<T: Unsigned>(a: T, b: T) -> bool
-    ensures result <=> a < b
-{
+pub fn shr<T: Unsigned>(a: T, b: T) -> T
+    ensures (T::MIN <= a >> b && a >> b <= T::MAX) => result == a >> b
+    = register_op(emit_shr_unsigned, operands: [None, Some(RCX)], atomic: true);
+
+ideal fn emit_lt_unsigned(result: Register, a: Register, b: Register) -> list<Byte> {
     compare(BELOW, result, a, b)
 }
 
-pub op le<T: Unsigned>(a: T, b: T) -> bool
-    ensures result <=> a <= b
-{
+pub fn lt<T: Unsigned>(a: T, b: T) -> bool
+    ensures result <=> a < b
+    = register_op(emit_lt_unsigned, atomic: true);
+
+ideal fn emit_le_unsigned(result: Register, a: Register, b: Register) -> list<Byte> {
     compare(BELOW_OR_EQUAL, result, a, b)
 }
 
-pub op gt<T: Unsigned>(a: T, b: T) -> bool
-    ensures result <=> a > b
-{
+pub fn le<T: Unsigned>(a: T, b: T) -> bool
+    ensures result <=> a <= b
+    = register_op(emit_le_unsigned, atomic: true);
+
+ideal fn emit_gt_unsigned(result: Register, a: Register, b: Register) -> list<Byte> {
     compare(ABOVE, result, a, b)
 }
 
-pub op ge<T: Unsigned>(a: T, b: T) -> bool
-    ensures result <=> a >= b
-{
+pub fn gt<T: Unsigned>(a: T, b: T) -> bool
+    ensures result <=> a > b
+    = register_op(emit_gt_unsigned, atomic: true);
+
+ideal fn emit_ge_unsigned(result: Register, a: Register, b: Register) -> list<Byte> {
     compare(ABOVE_OR_EQUAL, result, a, b)
 }
 
-pub op div<T: Signed>(a: T in RAX, b: T) -> T in RAX clobbers [RDX]
+pub fn ge<T: Unsigned>(a: T, b: T) -> bool
+    ensures result <=> a >= b
+    = register_op(emit_ge_unsigned, atomic: true);
+
+ideal fn emit_divide_signed<T>(result: Register, a: Register, b: Register) -> list<Byte> {
+    sign_extend(RAX, RAX, size_of(T)) ++ sign_extend(b, b, size_of(T)) ++ SIGN_EXTEND_RAX_INTO_RDX ++ divide(b, 7)
+}
+
+pub fn div<T: Signed>(a: T, b: T) -> T
     ensures (b != 0 && T::MIN <= a / b && a / b <= T::MAX) => result == a / b
-{
-    sign_extend(RAX, RAX, size_of(T)) ++ sign_extend(b, b, size_of(T)) ++ SIGN_EXTEND_RAX_INTO_RDX ++ divide(b, 7)
-}
+    = register_op(emit_divide_signed::<T>, operands: [Some(RAX), None], result: Some(RAX), clobbers: [RDX], atomic: true);
 
-pub op rem<T: Signed>(a: T in RAX, b: T) -> T in RDX clobbers [RAX]
+pub fn rem<T: Signed>(a: T, b: T) -> T
     ensures (b != 0 && T::MIN <= a % b && a % b <= T::MAX) => result == a % b
-{
-    sign_extend(RAX, RAX, size_of(T)) ++ sign_extend(b, b, size_of(T)) ++ SIGN_EXTEND_RAX_INTO_RDX ++ divide(b, 7)
-}
+    = register_op(emit_divide_signed::<T>, operands: [Some(RAX), None], result: Some(RDX), clobbers: [RAX], atomic: true);
 
-pub op shr<T: Signed>(a: T, b: T in RCX) -> T
-    ensures (T::MIN <= a >> b && a >> b <= T::MAX) => result == a >> b
-{
+ideal fn emit_shr_signed<T>(result: Register, a: Register, b: Register) -> list<Byte> {
     sign_extend(result, a, size_of(T)) ++ shift(SHIFT_RIGHT_SIGNED, result)
 }
 
-pub op neg<T: Signed>(a: T) -> T
-    ensures (T::MIN <= -a && -a <= T::MAX) => result == -a
-{
+pub fn shr<T: Signed>(a: T, b: T) -> T
+    ensures (T::MIN <= a >> b && a >> b <= T::MAX) => result == a >> b
+    = register_op(emit_shr_signed::<T>, operands: [None, Some(RCX)], atomic: true);
+
+ideal fn emit_neg_signed(result: Register, a: Register) -> list<Byte> {
     mov_rr(result, a) ++ negate(result)
 }
 
-pub op lt<T: Signed>(a: T, b: T) -> bool
-    ensures result <=> a < b
-{
+pub fn neg<T: Signed>(a: T) -> T
+    ensures (T::MIN <= -a && -a <= T::MAX) => result == -a
+    = register_op(emit_neg_signed, atomic: true);
+
+ideal fn emit_lt_signed<T>(result: Register, a: Register, b: Register) -> list<Byte> {
     sign_extend(a, a, size_of(T)) ++ sign_extend(b, b, size_of(T)) ++ compare(LESS, result, a, b)
 }
 
-pub op le<T: Signed>(a: T, b: T) -> bool
-    ensures result <=> a <= b
-{
+pub fn lt<T: Signed>(a: T, b: T) -> bool
+    ensures result <=> a < b
+    = register_op(emit_lt_signed::<T>, atomic: true);
+
+ideal fn emit_le_signed<T>(result: Register, a: Register, b: Register) -> list<Byte> {
     sign_extend(a, a, size_of(T)) ++ sign_extend(b, b, size_of(T)) ++ compare(LESS_OR_EQUAL, result, a, b)
 }
 
-pub op gt<T: Signed>(a: T, b: T) -> bool
-    ensures result <=> a > b
-{
+pub fn le<T: Signed>(a: T, b: T) -> bool
+    ensures result <=> a <= b
+    = register_op(emit_le_signed::<T>, atomic: true);
+
+ideal fn emit_gt_signed<T>(result: Register, a: Register, b: Register) -> list<Byte> {
     sign_extend(a, a, size_of(T)) ++ sign_extend(b, b, size_of(T)) ++ compare(GREATER, result, a, b)
 }
 
-pub op ge<T: Signed>(a: T, b: T) -> bool
-    ensures result <=> a >= b
-{
+pub fn gt<T: Signed>(a: T, b: T) -> bool
+    ensures result <=> a > b
+    = register_op(emit_gt_signed::<T>, atomic: true);
+
+ideal fn emit_ge_signed<T>(result: Register, a: Register, b: Register) -> list<Byte> {
     sign_extend(a, a, size_of(T)) ++ sign_extend(b, b, size_of(T)) ++ compare(GREATER_OR_EQUAL, result, a, b)
 }
 
-pub op cast<S: Unsigned, T: Whole>(x: S) -> T
-    ensures (T::MIN <= x && x <= T::MAX) => result == x
-{
+pub fn ge<T: Signed>(a: T, b: T) -> bool
+    ensures result <=> a >= b
+    = register_op(emit_ge_signed::<T>, atomic: true);
+
+ideal fn emit_cast_plain(result: Register, x: Register) -> list<Byte> {
     mov_rr(result, x)
 }
 
-pub op cast<S: Signed, T: Whole>(x: S) -> T
+pub fn cast<S: Unsigned, T: Whole>(x: S) -> T
     ensures (T::MIN <= x && x <= T::MAX) => result == x
-{
+    = register_op(emit_cast_plain, atomic: true);
+
+ideal fn emit_cast_signed_whole<S>(result: Register, x: Register) -> list<Byte> {
     sign_extend(result, x, size_of(S))
 }
 
-pub op cast<T: Whole>(x: bool) -> T
+pub fn cast<S: Signed, T: Whole>(x: S) -> T
+    ensures (T::MIN <= x && x <= T::MAX) => result == x
+    = register_op(emit_cast_signed_whole::<S>, atomic: true);
+
+pub fn cast<T: Whole>(x: bool) -> T
     ensures (x => result == 1) && (!x => result == 0)
-{
-    mov_rr(result, x)
-}
+    = register_op(emit_cast_plain, atomic: true);

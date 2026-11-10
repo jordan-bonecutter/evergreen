@@ -62,6 +62,37 @@ pub fn compile(program: &Program) -> Result<Vec<u8>> {
     }
 }
 
+pub struct Emitter<'a> {
+    pub registration: &'a crate::syntax::ast::Registration,
+    pub function: &'a crate::syntax::ast::FnDecl,
+    pub types: Vec<String>,
+}
+
+impl<'a> Generator<'a> {
+    pub fn emitter(&self, op: OpRef) -> Result<Emitter<'a>> {
+        let instance = &self.ops[op.0 as usize];
+        let decl = self.program.fn_decl(instance.id);
+        let registration = decl.op.as_ref().expect("an op is registered");
+        let segment = registration.emitter.segments.last().expect("a path has a segment");
+        let function = self
+            .program
+            .world
+            .functions
+            .get(&segment.name.name)
+            .ok_or_else(|| Diagnostic::new(segment.name.span, format!("`{}` is not an ideal function", segment.name.name)))?;
+        let types = segment
+            .generics
+            .iter()
+            .filter_map(|argument| match &argument.value {
+                crate::syntax::ast::GenericValue::Type(ty) => crate::ideal::world::type_ref(ty),
+                _ => None,
+            })
+            .map(|ty| instance.types.iter().find(|(parameter, _)| parameter == ty.name).map_or(ty.name.to_owned(), |(_, bound)| bound.clone()))
+            .collect();
+        Ok(Emitter { registration, function, types })
+    }
+}
+
 fn find_main(program: &Program, module: ModuleId) -> Result<FnId> {
     match program.namespaces[module.0 as usize].items.get("main") {
         Some(ItemRef::Fn(id)) => Ok(*id),

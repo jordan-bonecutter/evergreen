@@ -191,11 +191,13 @@ impl Driver<'_, '_> {
     }
 
     fn op(&self, op: OpRef, operands: &[Operand], produces: bool) -> Result<Vec<u8>> {
-        let instance = &self.generator.ops[op.0 as usize];
-        let decl = self.generator.program.fn_decl(instance.id);
-        let body = decl.emit.as_ref().expect("an op has a body to emit");
+        let emitter = self.generator.emitter(op)?;
+        let registration = emitter.registration;
+        if registration.operands.is_some() || registration.result.is_some() || registration.clobbers.is_some() {
+            return Err(Diagnostic::new(registration.span, "a stack machine has no registers to place operands in or clobber"));
+        }
         let pushed = operands.iter().map(|operand| self.sequence([self.address(self.offset("frame", operand.offset)), self.numbered("load", operand.size as i64)]));
-        let encoded = bytes(self.generator.evaluator.run(body, Vec::new(), instance.types.clone())?, &decl.name);
+        let encoded = self.generator.evaluator.call_with(emitter.function, None, emitter.types, Vec::new(), registration.span).and_then(|encoded| bytes(encoded, &emitter.function.name.name));
         let kept = if produces { self.set(FIRST) } else { Ok(Vec::new()) };
         self.sequence(pushed.chain([encoded, kept]))
     }
