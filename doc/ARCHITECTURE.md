@@ -41,7 +41,8 @@ module `std::sys`, then your program. A platform supports a machine by having
 a directory for it; `x86_64-web` is an error because `platforms/web/x86_64`
 does not exist.
 
-Built today: `x86_64-linux`, `aarch64-linux`, `x86_64-windows`, `wasm32-web`.
+Built today: `x86_64-linux`, `aarch64-linux`, `x86_64-windows`, `wasm32-web`,
+`cil-dotnet`.
 
 The pieces the compiler asks for are all `ideal fn`s, so "generating code"
 means "running the target's Evergreen at compile time and writing down the
@@ -176,16 +177,32 @@ output.
 | `load(size)` / `store(size)` / `copy()` | memory |
 | `narrow(size)` | keep the low `size` bytes of the word on top |
 | `add()` / `multiply()` / `equal()` / `unequal()` | word math |
+| `routine(frame, depth, body)` | a function, with the deepest the stack gets |
+
+Scratch locals are the machine's own business: the compiler never asks for
+one.
+
+A stack machine also says how control flows, by implementing exactly one of
+two more traits.
+
+`Blocks`, for a machine whose control flow is nested code (WASM). There are
+no distances:
+
+| Function | Meaning |
+|---|---|
 | `when(then, otherwise)` | pop a word, run one arm |
 | `choose(targets, arms, otherwise)` | pop a number `n` and run `arms[targets[n]]`, or `otherwise` when there is none: a jump table |
 | `repeat(test, body)` | loop while `test` leaves a non-zero word |
 | `branch(depth)` | leave `depth` enclosing blocks; `when` is one deep, `repeat` is two (0 continues, 1 breaks) |
-| `routine(frame, depth, body)` | a function, with the deepest the stack gets |
 
-Scratch locals are the machine's own business now: the compiler never asks
-for one.
+`Jumps`, for a machine that jumps to offsets (.NET). Distances work as they
+do for a register machine, so these encodings must not change size:
 
-Control flow is nested code instead of jumps, so there are no distances.
+| Function | Meaning |
+|---|---|
+| `jump(distance)` | go there |
+| `jump_if_zero(distance)` | pop a word, go there if it is zero |
+| `jump_table(distances)` | pop a number `n` and go to `distances[n]`, or fall through when there is none |
 
 ### Transpiler
 
@@ -319,6 +336,29 @@ op that calls its slot.
 
 Not there yet: `std::env` sees no arguments, and listing a directory returns
 an error.
+
+## .NET
+
+`cil-dotnet` builds a .NET assembly: `evg build program.evg --target
+cil-dotnet -o program.dll`, then `dotnet exec --runtimeconfig
+platforms/dotnet/runtimeconfig.json program.dll`.
+
+- `machines/cil` is a stack machine with `Jumps`. Every word on the stack is
+  a 64 bit integer. A float is its bits, and is turned into a real float only
+  around the instruction that needs one.
+- `platforms/dotnet/assembly.evg` writes the whole file: the PE headers, the
+  metadata tables and every method body. Each Evergreen function is a global
+  static method that takes the address its result goes to.
+- The program uses none of .NET's objects. Its memory comes from `mmap`, its
+  stack is a block of that memory, and pointers are plain integers. So the
+  garbage collector has nothing of ours to trace, move or free: Evergreen's
+  ownership still decides when memory is released.
+- `std::sys` is the Linux one. Each system op calls the function of the same
+  name in `libc` through P/Invoke, so files work as they do on Linux, and the
+  assembly runs wherever a `libc` with those names exists.
+
+Not there yet: `std::env` sees no arguments, and an error from the system is
+`-1` rather than the negated error number.
 
 ## Adding a machine
 

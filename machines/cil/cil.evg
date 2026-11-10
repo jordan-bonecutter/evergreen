@@ -1,0 +1,126 @@
+const FRAME: Integer = 0;
+const FIRST: Integer = 1;
+const SECOND: Integer = 2;
+const DOUBLE: Integer = 3;
+const SINGLE: Integer = 4;
+
+const STACK_POINTER: Integer = 1;
+const STACK_LIMIT: Integer = 2;
+
+const FIELD: Integer = 0x04;
+const METHOD: Integer = 0x06;
+const SIGNATURE: Integer = 0x11;
+
+const ADD: list<Byte> = [0x58];
+const SUBTRACT: list<Byte> = [0x59];
+const MULTIPLY: list<Byte> = [0x5A];
+const TO_ADDRESS: list<Byte> = [0xE0];
+const TO_WORD: list<Byte> = [0x6E];
+const TO_COUNT: list<Byte> = [0x69];
+const SAME: list<Byte> = [0xFE, 0x01];
+const ABOVE: list<Byte> = [0xFE, 0x02];
+const ABOVE_UNSIGNED: list<Byte> = [0xFE, 0x03];
+const BELOW: list<Byte> = [0xFE, 0x04];
+const BELOW_UNSIGNED: list<Byte> = [0xFE, 0x05];
+const NOT: list<Byte> = [0x16, 0xFE, 0x01];
+const DISCARD: list<Byte> = [0x26];
+const RETURN: list<Byte> = [0x2A];
+const THROW: list<Byte> = [0x14, 0x7A];
+
+ideal fn word(value: Integer) -> list<Byte> {
+    [0x21] ++ le(value, 8)
+}
+
+ideal fn token(table: Integer, row: Integer) -> list<Byte> {
+    le((table << 24) | row, 4)
+}
+
+ideal fn get(local: Integer) -> list<Byte> {
+    [0x11, Byte::from(local)]
+}
+
+ideal fn set(local: Integer) -> list<Byte> {
+    [0x13, Byte::from(local)]
+}
+
+ideal fn at(local: Integer) -> list<Byte> {
+    [0x12, Byte::from(local)]
+}
+
+ideal fn field_get(row: Integer) -> list<Byte> {
+    [0x7E] ++ token(FIELD, row)
+}
+
+ideal fn field_set(row: Integer) -> list<Byte> {
+    [0x80] ++ token(FIELD, row)
+}
+
+ideal fn invoke(row: Integer) -> list<Byte> {
+    [0x28] ++ token(METHOD, row)
+}
+
+ideal fn skip_unless(code: list<Byte>) -> list<Byte> {
+    [0x39] ++ le(code.len(), 4) ++ code
+}
+
+ideal fn load_word(size: Integer) -> list<Byte>
+    where size == 1 || size == 2 || size == 4 || size == 8
+{
+    if size == 8 { [0x4C] } else if size == 4 { [0x4B] ++ TO_WORD } else if size == 2 { [0x49] ++ TO_WORD } else { [0x47] ++ TO_WORD }
+}
+
+ideal fn store_word(size: Integer) -> list<Byte>
+    where size == 1 || size == 2 || size == 4 || size == 8
+{
+    if size == 8 { [0x55] } else if size == 4 { [0x69, 0x54] } else if size == 2 { [0x69, 0x53] } else { [0x69, 0x52] }
+}
+
+ideal fn narrowed(size: Integer) -> list<Byte>
+    where size == 1 || size == 2 || size == 4 || size == 8
+{
+    if size == 8 { [] } else if size == 4 { [0x6D] ++ TO_WORD } else if size == 2 { [0xD1] ++ TO_WORD } else { [0xD2] ++ TO_WORD }
+}
+
+ideal fn sign_extend(size: Integer) -> list<Byte>
+    where size == 1 || size == 2 || size == 4 || size == 8
+{
+    if size == 8 { [] } else if size == 4 { [0x69, 0x6A] } else if size == 2 { [0x68, 0x6A] } else { [0x67, 0x6A] }
+}
+
+ideal fn sign_extend_both(size: Integer) -> list<Byte> {
+    if size == 8 {
+        return [];
+    }
+    set(SECOND) ++ sign_extend(size) ++ get(SECOND) ++ sign_extend(size)
+}
+
+ideal fn as_float(size: Integer) -> list<Byte>
+    where size == 4 || size == 8
+{
+    let read: list<Byte> = if size == 8 { [0x4F] } else { [0x4E] };
+    set(FIRST) ++ at(FIRST) ++ read
+}
+
+ideal fn as_word(size: Integer) -> list<Byte>
+    where size == 4 || size == 8
+{
+    if size == 8 { set(DOUBLE) ++ at(DOUBLE) ++ [0x4C] } else { set(SINGLE) ++ at(SINGLE) ++ [0x4B] ++ TO_WORD }
+}
+
+ideal fn both_floats(size: Integer) -> list<Byte> {
+    set(SECOND) ++ as_float(size) ++ get(SECOND) ++ as_float(size)
+}
+
+ideal fn to_float(size: Integer) -> list<Byte>
+    where size == 4 || size == 8
+{
+    if size == 8 { [0x6C] } else { [0x6B] }
+}
+
+ideal fn in_single(size: Integer) -> list<Byte> {
+    if size == 8 { [] } else { [0x6B] }
+}
+
+ideal fn method_body(depth: Integer, code: list<Byte>) -> list<Byte> {
+    [0x13, 0x30] ++ le(depth + 8, 2) ++ le(code.len(), 4) ++ token(SIGNATURE, 1) ++ code
+}

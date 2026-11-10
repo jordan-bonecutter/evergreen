@@ -71,6 +71,16 @@ ideal impl StackMachine {
         [0x10] ++ uleb(routine + 1)
     }
 
+    ideal fn routine(frame: Integer, depth: Integer, body: list<Byte>) -> list<Byte> {
+        let locals = uleb(1) ++ uleb(3) ++ WORD;
+        let enter = global_get(STACK_POINTER) ++ word(16) ++ SUBTRACT ++ local_set(FRAME) ++ local_get(FRAME) ++ word(frame) ++ SUBTRACT ++ global_set(STACK_POINTER);
+        let guard = global_get(STACK_POINTER) ++ global_get(STACK_LIMIT) ++ [0x54, 0x04, 0x40] ++ UNREACHABLE ++ END;
+        let leave = local_get(FRAME) ++ word(16) ++ ADD ++ global_set(STACK_POINTER);
+        locals ++ enter ++ guard ++ [0x02, 0x40] ++ body ++ END ++ leave ++ END
+    }
+}
+
+ideal impl Blocks {
     ideal fn when(then: list<Byte>, otherwise: list<Byte>) -> list<Byte> {
         word(0) ++ [0x52, 0x04, 0x40] ++ then ++ ELSE ++ otherwise ++ END
     }
@@ -88,13 +98,5 @@ ideal impl StackMachine {
 
     ideal fn branch(depth: Integer) -> list<Byte> {
         [0x0C] ++ uleb(depth)
-    }
-
-    ideal fn routine(frame: Integer, depth: Integer, body: list<Byte>) -> list<Byte> {
-        let locals = uleb(1) ++ uleb(3) ++ WORD;
-        let enter = global_get(STACK_POINTER) ++ word(16) ++ SUBTRACT ++ local_set(FRAME) ++ local_get(FRAME) ++ word(frame) ++ SUBTRACT ++ global_set(STACK_POINTER);
-        let guard = global_get(STACK_POINTER) ++ global_get(STACK_LIMIT) ++ [0x54, 0x04, 0x40] ++ UNREACHABLE ++ END;
-        let leave = local_get(FRAME) ++ word(16) ++ ADD ++ global_set(STACK_POINTER);
-        locals ++ enter ++ guard ++ [0x02, 0x40] ++ body ++ END ++ leave ++ END
     }
 }

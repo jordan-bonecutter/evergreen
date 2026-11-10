@@ -1,0 +1,197 @@
+const TEXT_ADDRESS: Integer = 0x2000;
+const TEXT_OFFSET: Integer = 0x200;
+const HEADER_SIZE: Integer = 0x48;
+const RUNTIME_ADDRESS: Integer = 549755813888;
+const STACK_SIZE: Integer = 8388608;
+const PANIC_MESSAGE: estr = "evergreen: panic\n";
+
+const NAMES: list<estr> = ["evergreen.dll", "<Module>", "evergreen", "libc", "sp", "limit", "data", "read", "getdents64", "write", "open", "close", "unlink", "exit", "mmap", "munmap", "main"];
+const FIRST_FIELD_NAME: Integer = 4;
+const FIRST_IMPORT_NAME: Integer = 7;
+const ENTRY_NAME: Integer = 16;
+
+const FIELD_SIGNATURE: Integer = 0;
+const ROUTINE_SIGNATURE: Integer = 5;
+const ENTRY_SIGNATURE: Integer = 6;
+const LOCALS_SIGNATURE: Integer = 7;
+const BLOBS: list<list<Byte>> = [
+    [0x06, 0x0A],
+    [0x00, 1, 0x0A, 0x0A],
+    [0x00, 2, 0x0A, 0x0A, 0x0A],
+    [0x00, 3, 0x0A, 0x0A, 0x0A, 0x0A],
+    [0x00, 6, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A],
+    [0x00, 1, 0x01, 0x0A],
+    [0x00, 0, 0x08],
+    [0x07, 5, 0x0A, 0x0A, 0x0A, 0x0D, 0x0C]
+];
+const IMPORT_SIGNATURES: list<Integer> = [3, 3, 3, 3, 1, 1, 5, 4, 2];
+
+const FIELDS: Integer = 3;
+const DATA_BASE: Integer = 3;
+
+const READ: Integer = 1;
+const GETDENTS: Integer = 2;
+const WRITE: Integer = 3;
+const OPEN: Integer = 4;
+const CLOSE: Integer = 5;
+const UNLINK: Integer = 6;
+const EXIT: Integer = 7;
+const MMAP: Integer = 8;
+const MUNMAP: Integer = 9;
+const IMPORTS: Integer = 9;
+const ENTRY: Integer = 10;
+const FIRST_ROUTINE: Integer = 11;
+
+ideal fn padded(bytes: list<Byte>, to: Integer) -> list<Byte> {
+    bytes ++ zeros((to - bytes.len() % to) % to)
+}
+
+ideal fn name_at(index: Integer) -> Integer {
+    if index == 0 { 1 } else { name_at(index - 1) + NAMES[index - 1].len() + 1 }
+}
+
+ideal fn names(from: Integer) -> list<Byte> {
+    if from == NAMES.len() { [] } else { ascii(NAMES[from]) ++ [0] ++ names(from + 1) }
+}
+
+ideal fn blob_at(index: Integer) -> Integer {
+    if index == 0 { 1 } else { blob_at(index - 1) + BLOBS[index - 1].len() + 1 }
+}
+
+ideal fn blobs(from: Integer) -> list<Byte> {
+    if from == BLOBS.len() { [] } else { [Byte::from(BLOBS[from].len())] ++ BLOBS[from] ++ blobs(from + 1) }
+}
+
+ideal fn hex(number: Integer, digits: Integer) -> list<Byte> {
+    if digits == 0 {
+        return [];
+    }
+    let digit = number & 15;
+    hex(number >> 4, digits - 1) ++ [Byte::from(if digit < 10 { 48 + digit } else { 87 + digit })]
+}
+
+ideal fn routine_names(from: Integer, to: Integer) -> list<Byte> {
+    if to == from {
+        return [];
+    }
+    if to - from == 1 {
+        return ascii("r") ++ hex(from, 6) ++ [0];
+    }
+    let middle = (from + to) >> 1;
+    routine_names(from, middle) ++ routine_names(middle, to)
+}
+
+ideal fn joined(bodies: list<list<Byte>>, from: Integer, to: Integer) -> list<Byte> {
+    if to == from {
+        return [];
+    }
+    if to - from == 1 {
+        return padded(bodies[from], 4);
+    }
+    let middle = (from + to) >> 1;
+    joined(bodies, from, middle) ++ joined(bodies, middle, to)
+}
+
+ideal fn field_rows(from: Integer) -> list<Byte> {
+    if from == FIELDS {
+        return [];
+    }
+    le(0x0016, 2) ++ le(name_at(FIRST_FIELD_NAME + from), 2) ++ le(blob_at(FIELD_SIGNATURE), 2) ++ field_rows(from + 1)
+}
+
+ideal fn import_rows(from: Integer) -> list<Byte> {
+    if from == IMPORTS {
+        return [];
+    }
+    let row = le(0, 4) ++ le(0x0080, 2) ++ le(0x2096, 2) ++ le(name_at(FIRST_IMPORT_NAME + from), 2) ++ le(blob_at(IMPORT_SIGNATURES[from]), 2) ++ le(1, 2);
+    row ++ import_rows(from + 1)
+}
+
+ideal fn import_maps(from: Integer) -> list<Byte> {
+    if from == IMPORTS {
+        return [];
+    }
+    le(0x0201, 2) ++ le(((from + 1) << 1) | 1, 2) ++ le(name_at(FIRST_IMPORT_NAME + from), 2) ++ le(1, 2) ++ import_maps(from + 1)
+}
+
+ideal fn method_rows(bodies: list<list<Byte>>, from: Integer, offset: Integer) -> list<Byte> {
+    if from == bodies.len() {
+        return [];
+    }
+    let name = if from == 0 { name_at(ENTRY_NAME) } else { name_at(NAMES.len()) + 8 * (from - 1) };
+    let signature = if from == 0 { ENTRY_SIGNATURE } else { ROUTINE_SIGNATURE };
+    let row = le(TEXT_ADDRESS + HEADER_SIZE + offset, 4) ++ le(0, 2) ++ le(0x0096, 2) ++ le(name, 2) ++ le(blob_at(signature), 2) ++ le(1, 2);
+    row ++ method_rows(bodies, from + 1, offset + padded(bodies[from], 4).len())
+}
+
+ideal fn tables(routines: Integer, methods: list<Byte>) -> list<Byte> {
+    let valid = 1 | (1 << 0x02) | (1 << 0x04) | (1 << 0x06) | (1 << 0x11) | (1 << 0x1A) | (1 << 0x1C) | (1 << 0x20);
+    let counts = le(1, 4) ++ le(1, 4) ++ le(FIELDS, 4) ++ le(IMPORTS + 1 + routines, 4) ++ le(1, 4) ++ le(1, 4) ++ le(IMPORTS, 4) ++ le(1, 4);
+    let module = le(0, 2) ++ le(name_at(0), 2) ++ le(1, 2) ++ le(0, 2) ++ le(0, 2);
+    let holder = le(0, 4) ++ le(name_at(1), 2) ++ le(0, 2) ++ le(0, 2) ++ le(1, 2) ++ le(1, 2);
+    let locals = le(blob_at(LOCALS_SIGNATURE), 2);
+    let library = le(name_at(3), 2);
+    let assembly = le(0x8004, 4) ++ le(1, 2) ++ zeros(6) ++ le(0, 4) ++ le(0, 2) ++ le(name_at(2), 2) ++ le(0, 2);
+    let head = le(0, 4) ++ [2, 0, 0, 1] ++ le(valid, 8) ++ le(0x16003325FA00, 8) ++ counts;
+    head ++ module ++ holder ++ field_rows(0) ++ import_rows(0) ++ methods ++ locals ++ library ++ import_maps(0) ++ assembly
+}
+
+ideal fn stream(offset: Integer, size: Integer, name: estr) -> list<Byte> {
+    le(offset, 4) ++ le(size, 4) ++ padded(ascii(name) ++ [0], 4)
+}
+
+ideal fn metadata(described: list<Byte>, named: list<Byte>) -> list<Byte> {
+    let described = padded(described, 4);
+    let named = padded(named, 4);
+    let user = zeros(4);
+    let identity: list<Byte> = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
+    let signatures = padded([0] ++ blobs(0), 4);
+    let version = padded(ascii("v4.0.30319") ++ [0], 4);
+    let root = le(0x424A5342, 4) ++ le(1, 2) ++ le(1, 2) ++ le(0, 4) ++ le(version.len(), 4) ++ version ++ le(0, 2) ++ le(5, 2);
+    let first = root.len() + 76;
+    let second = first + described.len();
+    let third = second + named.len();
+    let fourth = third + user.len();
+    let fifth = fourth + identity.len();
+    let streams = stream(first, described.len(), "#~") ++ stream(second, named.len(), "#Strings") ++ stream(third, user.len(), "#US") ++ stream(fourth, identity.len(), "#GUID") ++ stream(fifth, signatures.len(), "#Blob");
+    root ++ streams ++ described ++ named ++ user ++ identity ++ signatures
+}
+
+ideal fn image(text: list<Byte>) -> list<Byte> {
+    let raw = padded(text, 0x200);
+    let size = TEXT_ADDRESS + (((text.len() + 0x1FFF) >> 13) << 13);
+    let dos = ascii("MZ") ++ zeros(58) ++ le(0x80, 4) ++ zeros(64);
+    let coff = ascii("PE") ++ [0, 0] ++ le(0x014C, 2) ++ le(1, 2) ++ zeros(12) ++ le(0xE0, 2) ++ le(0x0102, 2);
+    let standard = le(0x10B, 2) ++ [48, 0] ++ le(raw.len(), 4) ++ zeros(12) ++ le(TEXT_ADDRESS, 4) ++ le(0, 4);
+    let windows = le(0x400000, 4) ++ le(0x2000, 4) ++ le(0x200, 4) ++ le(4, 2) ++ zeros(6) ++ le(4, 2) ++ zeros(6) ++ le(size, 4) ++ le(0x200, 4) ++ le(0, 4) ++ le(3, 2) ++ le(0x8540, 2);
+    let reserves = le(0x100000, 4) ++ le(0x1000, 4) ++ le(0x100000, 4) ++ le(0x1000, 4) ++ le(0, 4) ++ le(16, 4);
+    let directories = zeros(14 * 8) ++ le(TEXT_ADDRESS, 4) ++ le(HEADER_SIZE, 4) ++ zeros(8);
+    let section = ascii(".text") ++ [0, 0, 0] ++ le(text.len(), 4) ++ le(TEXT_ADDRESS, 4) ++ le(raw.len(), 4) ++ le(TEXT_OFFSET, 4) ++ zeros(12) ++ le(0x60000020, 4);
+    padded(dos ++ coff ++ standard ++ windows ++ reserves ++ directories ++ section, 0x200) ++ raw
+}
+
+ideal fn assembly(entry: list<Byte>, routines: list<list<Byte>>) -> list<Byte> {
+    let bodies = [entry] ++ routines;
+    let code = joined(bodies, 0, bodies.len());
+    let named = [0] ++ names(0) ++ routine_names(0, routines.len());
+    let described = metadata(tables(routines.len(), method_rows(bodies, 0, 0)), named);
+    let header = le(HEADER_SIZE, 4) ++ le(2, 2) ++ le(5, 2) ++ le(TEXT_ADDRESS + HEADER_SIZE + code.len(), 4) ++ le(described.len(), 4) ++ le(1, 4) ++ token(METHOD, ENTRY) ++ zeros(48);
+    image(header ++ code ++ described)
+}
+
+ideal fn mapped(address: Integer, size: Integer, flags: Integer) -> list<Byte> {
+    word(address) ++ word(size) ++ word(3) ++ word(flags) ++ word(-1) ++ word(0) ++ invoke(MMAP)
+}
+
+ideal fn written(base: list<Byte>, bytes: list<Byte>, from: Integer, to: Integer) -> list<Byte>
+    where bytes.len() % 8 == 0
+{
+    if to == from {
+        return [];
+    }
+    if to - from == 1 {
+        return base ++ word(8 * from) ++ ADD ++ TO_ADDRESS ++ word(unsigned(bytes[8 * from..8 * from + 8])) ++ store_word(8);
+    }
+    let middle = (from + to) >> 1;
+    written(base, bytes, from, middle) ++ written(base, bytes, middle, to)
+}

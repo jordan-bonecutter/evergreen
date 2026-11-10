@@ -12,10 +12,14 @@ fn launch(target: &str, program: &Path) -> Command {
         "aarch64-linux" if std::env::consts::ARCH != "aarch64" => Command::new("qemu-aarch64"),
         "x86_64-windows" if std::env::consts::OS != "windows" => Command::new("wine"),
         "wasm32-web" => Command::new("node"),
+        "cil-dotnet" => Command::new("dotnet"),
         _ => return Command::new(program),
     };
     if target == "wasm32-web" {
         command.arg(root.join("platforms/web/run.mjs"));
+    }
+    if target == "cil-dotnet" {
+        command.arg("exec").arg("--runtimeconfig").arg(root.join("platforms/dotnet/runtimeconfig.json"));
     }
     command.arg(program);
     command
@@ -29,7 +33,8 @@ fn run_on(path: &str, target: &str) -> (i32, String, String) {
 
 fn run_built(path: &str, target: &str, folding: bool) -> (i32, String, String) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let name = format!("evg-test-{}-{target}-{folding}-{}", std::process::id(), path.replace('/', "-"));
+    let extension = if target == "cil-dotnet" { ".dll" } else { "" };
+    let name = format!("evg-test-{}-{target}-{folding}-{}{extension}", std::process::id(), path.replace('/', "-"));
     let output = std::env::temp_dir().join(name);
     let mut build = Command::new(env!("CARGO_BIN_EXE_evg"));
     build.arg("build").arg(root.join(path)).arg("--target").arg(target).arg("-o").arg(&output);
@@ -102,6 +107,13 @@ fn run_runs_this_computer() {
 fn examples_run_on_windows() {
     if can_run("x86_64") && (std::env::consts::OS == "windows" || installed("wine")) {
         expect_native("x86_64-windows");
+    }
+}
+
+#[test]
+fn examples_run_on_dotnet() {
+    if Command::new("dotnet").arg("--list-runtimes").output().is_ok_and(|output| output.status.success()) {
+        expect_native("cil-dotnet");
     }
 }
 
