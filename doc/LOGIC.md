@@ -374,17 +374,28 @@ a `prop` honest.
 - A `fact` with `forall(x: Boolean)` or `forall(x: Byte)` is run on every
   value.
 - A `fact` with `forall(x: Integer)` is run once on an *unknown* `x`.
+- A `fact` with `forall(bytes: list<Byte>) where bytes.len() == n` is run
+  once on `n` unknown bytes.
 
-That last one is how `lossless` is proven for all integers:
+A fact written in an `ideal trait` is proven for every impl of it. That is
+how the literal laws in `core/core.evg` work:
 
 ```evg
-fact lossless = forall(x: Integer) {
-    let made = try_from(x);
-    made is Ok => into(made as Ok) == x
+fact lossless = forall(x: L) {
+    let made = Self::try_from(x);
+    made is Ok => Self::into(made as Ok) == x
+};
+
+fact bounded = forall(bytes: list<Byte>) where bytes.len() == size_of(Self) {
+    Self::MIN <= Self::into(bytes) && Self::into(bytes) <= Self::MAX
 };
 ```
 
-The compiler runs this body with `x` as a symbol instead of a number.
+`lossless` says no literal changes on the way in and out. `bounded` says the
+type's `MIN` and `MAX` are honest, which is where the solver's
+`0 <= n <= usize::MAX` for every `n: usize` comes from.
+
+The compiler runs these bodies with `x` as a symbol instead of a number.
 
 - Arithmetic on a symbol builds a formula instead of a value.
 - `x % 256` and `x >> 8` become two new symbols `r` and `q` with
@@ -404,8 +415,8 @@ terminate symbolically; the compiler stops at its depth limit and says so.
 A proven program is correct if these are:
 
 - every `trustme`,
-- the target directory: its types, the contracts on its ops and the bytes
-  they emit,
+- the machine and platform directories: the contracts on their ops and the
+  bytes they emit,
 - the compiler and its solver.
 
 Nothing else. No test is needed for a property that has a fact.

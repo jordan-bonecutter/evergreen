@@ -56,12 +56,17 @@ one pre-defined actual type:
 type bool = make_type(size: 1, alignment: 1)
     where list<Byte>::from(self) == [0] || list<Byte>::from(self) == [1];
 
-ideal impl FromLiteral<Boolean> for bool {
+ideal trait FromLiteral<L> {
     // proving this fact is part of the impl contract!
-    fact lossless = forall(x: Boolean) {
-        bool::into(bool::from(x)) == x
+    fact lossless = forall(x: L) {
+        Self::into(Self::from(x)) == x
     };
 
+    ideal fn from(x: L) -> list<Byte>;
+    ideal fn into(x: list<Byte>) -> L;
+}
+
+ideal impl FromLiteral<Boolean> for bool {
     ideal fn from(x: Boolean) -> list<Byte>
         ensures
             result.len() == 1 &&
@@ -82,8 +87,9 @@ ideal impl FromLiteral<Boolean> for bool {
 }
 ```
 
-This is the real text of `core/core.evg`. `<=>` binds looser than `&&`, so
-each one is parenthesized.
+This is the real text of `core/core.evg`. The fact is written once, in the
+trait, and the compiler proves it for every impl. `<=>` binds looser than
+`&&`, so each one is parenthesized.
 
 It also pre-defined `Result` and `Option`, since these are very useful in
 defining other types.
@@ -129,8 +135,6 @@ endian architecture:
 type usize = make_type(size: 8, alignment: 8) where {
     Self is Whole;
     Self is Unsigned;
-    0 <= Integer::from(self);
-    Integer::from(self) <= 18446744073709551615;
 };
 
 impl usize {
@@ -139,48 +143,64 @@ impl usize {
 }
 
 ideal impl TryFromLiteral<Integer> for usize {
-    fact lossless = forall(x: Integer) {
-        let made = try_from(x);
-        made is Ok => into(made as Ok) == x
-    };
-
     ideal fn try_from(x: Integer) -> Result<list<Byte>, estr>
-        ensures result is Ok => (result as Ok).len() == 8
+        ensures result is Ok => (result as Ok).len() == size_of(Self)
     {
-        if x < 0 {
-            return Err("usize values must be >= 0");
+        if x < Self::MIN {
+            return Err($"usize values must be >= {Self::MIN}");
         }
-        if x > 18446744073709551615 {
-            return Err("usize values must be <= 18446744073709551615");
+        if x > Self::MAX {
+            return Err($"usize values must be <= {Self::MAX}");
         }
-        Ok([
-            x & 0xff,
-            (x >> 8) & 0xff,
-            (x >> 16) & 0xff,
-            (x >> 24) & 0xff,
-            (x >> 32) & 0xff,
-            (x >> 40) & 0xff,
-            (x >> 48) & 0xff,
-            (x >> 56) & 0xff,
-        ])
+        Ok(little_endian(x, size_of(Self)))
     }
 
     ideal fn into(x: list<Byte>) -> Integer
-        where x.len() == 8
+        where x.len() == size_of(Self)
     {
-        // ... you get the idea!
+        unsigned(x)
     }
 }
 ```
 
-Three things to know:
+The contract lives in the trait, once:
 
-- The `where` on the type is how the solver learns the range. For a type read
-  as an `Integer` it has to be bounds on `Integer::from(self)`. `Whole` and
-  `Unsigned` are tags the target uses to pick ops (see ARCHITECTURE.md).
-- `try_from` cannot use `Self::MAX`: making `MAX` is itself a literal
-  conversion, so that would go in a circle. Write the number.
-- `estr` is `list<Char>`.
+```evg
+ideal trait TryFromLiteral<L> {
+    fact lossless = forall(x: L) {
+        let made = Self::try_from(x);
+        made is Ok => Self::into(made as Ok) == x
+    };
 
-The targets in `targets/` write this once as a helper and call it from each
-type's impl.
+    fact bounded = forall(bytes: list<Byte>) where bytes.len() == size_of(Self) {
+        Self::MIN <= Self::into(bytes) && Self::into(bytes) <= Self::MAX
+    };
+
+    ideal fn try_from(x: L) -> Result<list<Byte>, estr>;
+    ideal fn into(x: list<Byte>) -> L;
+}
+```
+
+Things to know:
+
+- `MIN` and `MAX` are written once. `try_from` reads them, programs read
+  them, and `bounded` proves they are honest: whatever 8 bytes a `usize`
+  holds, `into` lands between them. That proof is what lets the solver assume
+  `0 <= n` for any `n: usize`.
+- In ideal code an actual constant is its written value, so `Self::MAX` there
+  is the Integer 18446744073709551615 and no conversion runs.
+- `Whole` and `Unsigned` are tags the machine uses to pick ops (see
+  ARCHITECTURE.md).
+- `estr` is `list<Char>`. `little_endian` and `unsigned` come from
+  `core/bytes.evg`.
+
+A machine must also say how big a pointer is:
+
+```evg
+ideal impl RegisterMachine {
+    ideal fn pointer_size() -> Integer {
+        8
+    }
+    ...
+}
+```

@@ -13,24 +13,39 @@ From this the compiler can generate code.
 
 Register machines and stack machines are built. Transpilers are not yet.
 
-## The compiler knows no machine
+## The compiler knows no machine and no operating system
 
-There is no x86 and no WASM in the Rust source. A target is a directory of
-Evergreen files:
+There is no x86, ARM, WASM, ELF or Linux in the Rust source. A target is two
+directories of Evergreen, a machine and a platform:
 
 ```
-targets/x86_64/
-    types.evg       the types, their ranges, MIN and MAX
+machines/aarch64/
+    types.evg       the types, their tags, MIN and MAX
     literals.evg    how a literal becomes bytes
     asm.evg         the registers and instruction encodings
-    machine.evg     what kind of machine this is
+    machine.evg     what kind of machine this is, and its pointer size
     ops.evg         +, -, <, as, ...
+    memory.evg      raw load, store, exchange
+
+platforms/linux/
+    elf.evg         the file format
+    sys.evg         std::sys, the part every machine shares
+    aarch64/        std::sys for one machine: entry, panic, system calls
+    x86_64/
 ```
 
-`evg build program.evg --target targets/wasm32` loads that directory, then
-`std`, then your program. The pieces the compiler asks a target for are all
-`ideal fn`s, so "generating code" means "running the target's Evergreen at
-compile time and writing down the bytes it returns".
+`evg build program.evg --target aarch64-linux` loads `machines/aarch64`, then
+`std`, then `platforms/linux` together with `platforms/linux/aarch64` as the
+module `std::sys`, then your program. A platform supports a machine by having
+a directory for it; `x86_64-web` is an error because `platforms/web/x86_64`
+does not exist.
+
+Built today: `x86_64-linux`, `aarch64-linux`, `wasm32-web`.
+
+The pieces the compiler asks for are all `ideal fn`s, so "generating code"
+means "running the target's Evergreen at compile time and writing down the
+bytes it returns". `core/` holds what every target shares: the traits below,
+`bool`, and byte helpers like `little_endian`.
 
 ## The pipeline
 
@@ -56,11 +71,15 @@ source ──parse──► AST ──resolve──► program ──check──
 
 ## Saying what kind of machine you are
 
-A target inhabits exactly one kind by implementing its trait once, with no
+A machine inhabits exactly one kind by implementing its trait once, with no
 `for`:
 
 ```evg
 ideal impl RegisterMachine {
+    ideal fn pointer_size() -> Integer {
+        8
+    }
+
     ideal fn registers() -> list<Register> {
         [RAX, RBX, RCX, RDX, RSI, RDI, R8, R9, R10, R11]
     }
@@ -73,8 +92,28 @@ ideal impl RegisterMachine {
 }
 ```
 
-The traits live in `core/core.evg`. The compiler refuses a target that
+The traits live in `core/core.evg`. The compiler refuses a machine that
 implements neither, or that is missing a function.
+
+Every machine must say its `pointer_size()`. References, `unique`, `shared`
+and `Null` are that many bytes: 8 on x86_64 and aarch64, 4 on wasm32. It is
+separate from `usize`, which is just another type the machine defines.
+
+The platform inhabits the matching trait the same way:
+
+```evg
+ideal impl RegisterPlatform {
+    ideal fn start(main: Integer) -> list<Byte> { ... }
+    ideal fn panic() -> list<Byte> { ... }
+    ideal fn program(code: list<Byte>) -> list<Byte> {
+        elf(0xB7, code)
+    }
+}
+```
+
+`RegisterPlatform` is the entry code, the panic routine and the file format.
+`StackPlatform` is `panic`, where data lives, and the module with its
+imports.
 
 ### Register machine
 
@@ -95,7 +134,6 @@ It then answers questions like:
 | `copy(to, from, count)` | move bytes |
 | `enter(frame)` / `leave()` | function entry and exit |
 | `call(distance)` / `jump(distance)` / `jump_if_zero(r, distance)` / `address(to, distance)` | control flow |
-| `panic()` / `start(main)` / `program(code)` | the panic routine, the entry code, the file format |
 
 A distance is measured from the end of the code that mentions it. The
 compiler asks once with `0` to learn the size, lays everything out, then asks
@@ -117,7 +155,7 @@ output.
 | `when(then, otherwise)` | pop a word, run one arm |
 | `repeat(test, body)` | loop while `test` leaves a non-zero word |
 | `branch(depth)` | leave `depth` enclosing blocks; `when` is one deep, `repeat` is two (0 continues, 1 breaks) |
-| `routine(frame, slots, body)` / `program(routines, main, result, data)` | a function, the module |
+| `routine(frame, slots, body)` | a function |
 
 Control flow is nested code instead of jumps, so there are no distances.
 
@@ -146,7 +184,7 @@ pub op add<T: Whole>(a: T, b: T) -> T
   already on the stack and the body is just the instruction: `[0x7C]`.
 - `a + b` looks for `op add`, `a < b` for `op lt`, `x as T` for `op cast`,
   and so on (`sub mul div rem and or xor shl shr neg eq ne le gt ge`).
-- Ops are picked by type. `T: Unsigned` and `T: Signed` are tags the target
+- Ops are picked by type. `T: Unsigned` and `T: Signed` are tags the machine
   puts on its types, which is how one `div` handles every unsigned type.
   `size_of(T)` is available in the body.
 
@@ -163,8 +201,8 @@ pub op div<T: Unsigned>(a: T in RAX, b: T) -> T in RAX clobbers [RDX]
 Everything not pinned gets its own free register, never one that is pinned or
 clobbered.
 
-System calls and raw memory access are ops too. They live in
-`std/sys/<target>.evg`:
+System calls are ops too. They live in the platform, per machine, because
+both the numbers and the registers differ (`platforms/linux/x86_64`):
 
 ```evg
 pub op write(fd: isize in RDI, buf: &const u8 in RSI, len: usize in RDX) -> isize in RAX clobbers [RCX, R11]
@@ -176,7 +214,8 @@ pub op write(fd: isize in RDI, buf: &const u8 in RSI, len: usize in RDX) -> isiz
 
 ## What is still fixed in the compiler
 
-- Values are at most 8 bytes in a register; bigger things live in memory.
+- Values are at most 8 bytes in a register; bigger things live in memory. A
+  pattern's tag is 8 bytes.
 - Arguments and results travel through memory. A function receives one
   pointer.
 - Locals sit below the frame address, arguments 16 bytes above it.
@@ -184,11 +223,24 @@ pub op write(fd: isize in RDI, buf: &const u8 in RSI, len: usize in RDX) -> isiz
   says how to emit them.
 - The allocator's five pointer-juggling primitives in `std/alloc` are
   compiler intrinsics.
+- An op cannot name anything outside itself. Windows needs that: its system
+  calls go through an import table.
 
-## Adding a target
+## Adding a machine
 
-1. Copy `targets/x86_64`.
-2. Rewrite `asm.evg` and `machine.evg` for your machine.
-3. Rewrite the bodies in `ops.evg`. Change a contract only if your machine
-   really behaves differently.
-4. Add `std/sys/<name>.evg` for talking to the outside world.
+1. Copy the closest directory in `machines/`.
+2. Rewrite `asm.evg` and `machine.evg`.
+3. Rewrite the bodies in `ops.evg` and `memory.evg`. Change a contract only
+   if the machine really behaves differently.
+4. Add `platforms/<platform>/<machine>/` for each platform it should run on.
+
+aarch64 was added this way with no change to the compiler.
+
+## Adding a platform
+
+1. Make `platforms/<name>/` with the shared part of `std::sys`.
+2. For each machine, add `platforms/<name>/<machine>/` with the platform
+   trait (`start`, `panic`, `program`) and the system ops.
+3. If programs need a host to run, add `run.mjs`; `evg run` hands it the
+   output file. Otherwise `evg run` executes the file, through
+   `qemu-<machine>` when the machine is not the host's.
