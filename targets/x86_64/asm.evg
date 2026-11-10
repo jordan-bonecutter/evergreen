@@ -1,0 +1,170 @@
+const RAX: Register = Register {name: "rax", code: 0};
+const RCX: Register = Register {name: "rcx", code: 1};
+const RDX: Register = Register {name: "rdx", code: 2};
+const RBX: Register = Register {name: "rbx", code: 3};
+const RSP: Register = Register {name: "rsp", code: 4};
+const RBP: Register = Register {name: "rbp", code: 5};
+const RSI: Register = Register {name: "rsi", code: 6};
+const RDI: Register = Register {name: "rdi", code: 7};
+const R8: Register = Register {name: "r8", code: 8};
+const R9: Register = Register {name: "r9", code: 9};
+const R10: Register = Register {name: "r10", code: 10};
+const R11: Register = Register {name: "r11", code: 11};
+
+const ADD: Integer = 0x01;
+const OR: Integer = 0x09;
+const AND: Integer = 0x21;
+const SUB: Integer = 0x29;
+const XOR: Integer = 0x31;
+const CMP: Integer = 0x39;
+const TEST: Integer = 0x85;
+
+const SHIFT_LEFT: Integer = 4;
+const SHIFT_RIGHT: Integer = 5;
+const SHIFT_RIGHT_SIGNED: Integer = 7;
+
+const BELOW: Integer = 0x2;
+const ABOVE_OR_EQUAL: Integer = 0x3;
+const EQUAL: Integer = 0x4;
+const UNEQUAL: Integer = 0x5;
+const BELOW_OR_EQUAL: Integer = 0x6;
+const ABOVE: Integer = 0x7;
+const LESS: Integer = 0xC;
+const GREATER_OR_EQUAL: Integer = 0xD;
+const LESS_OR_EQUAL: Integer = 0xE;
+const GREATER: Integer = 0xF;
+
+const SYSCALL: list<Byte> = [0x0F, 0x05];
+const RETURN: list<Byte> = [0xC3];
+const COPY_BYTES: list<Byte> = [0xF3, 0xA4];
+const SIGN_EXTEND_RAX_INTO_RDX: list<Byte> = [0x48, 0x99];
+const ZERO_RDX: list<Byte> = [0x31, 0xD2];
+
+ideal fn le(value: Integer, size: Integer) -> list<Byte> {
+    little_endian(value & ((1 << (8 * size)) - 1), size)
+}
+
+ideal fn zeros(count: Integer) -> list<Byte>
+    where 0 <= count
+    ensures result.len() == count
+{
+    if count == 0 {
+        return [];
+    }
+    let half = zeros(count >> 1);
+    if count & 1 == 1 { half ++ half ++ [0] } else { half ++ half }
+}
+
+ideal fn ascii(text: estr) -> list<Byte> {
+    if text.len() == 0 { [] } else { [Integer::from(text[0])] ++ ascii(text[1..]) }
+}
+
+ideal fn rex(wide: Boolean, reg: Register, rm: Register) -> list<Byte> {
+    let width = if wide { 8 } else { 0 };
+    [0x40 | width | (((reg.code >> 3) & 1) << 2) | ((rm.code >> 3) & 1)]
+}
+
+ideal fn direct(reg: Integer, rm: Register) -> list<Byte> {
+    [0xC0 | ((reg & 7) << 3) | (rm.code & 7)]
+}
+
+ideal fn memory(reg: Register, base: Register, offset: Integer) -> list<Byte> {
+    let index = if base.code & 7 == 4 { [0x24] } else { [] };
+    [0x80 | ((reg.code & 7) << 3) | (base.code & 7)] ++ index ++ le(offset, 4)
+}
+
+ideal fn mov_ri(to: Register, value: Integer) -> list<Byte> {
+    if 0 <= value && value <= 0xFFFFFFFF {
+        return rex(false, RAX, to) ++ [0xB8 | (to.code & 7)] ++ le(value, 4);
+    }
+    rex(true, RAX, to) ++ [0xB8 | (to.code & 7)] ++ le(value, 8)
+}
+
+ideal fn mov_rr(to: Register, from: Register) -> list<Byte> {
+    rex(true, from, to) ++ [0x89] ++ direct(from.code, to)
+}
+
+ideal fn mov_load(to: Register, base: Register, offset: Integer, size: Integer) -> list<Byte>
+    where size == 1 || size == 2 || size == 4 || size == 8
+{
+    let opcode = if size == 8 || size == 4 { [0x8B] } else if size == 2 { [0x0F, 0xB7] } else { [0x0F, 0xB6] };
+    rex(size == 8, to, base) ++ opcode ++ memory(to, base, offset)
+}
+
+ideal fn mov_store(base: Register, offset: Integer, from: Register, size: Integer) -> list<Byte>
+    where size == 1 || size == 2 || size == 4 || size == 8
+{
+    let prefix = if size == 2 { [0x66] } else { [] };
+    let opcode = if size == 1 { [0x88] } else { [0x89] };
+    prefix ++ rex(size == 8, from, base) ++ opcode ++ memory(from, base, offset)
+}
+
+ideal fn sign_extend(to: Register, from: Register, size: Integer) -> list<Byte>
+    where size == 1 || size == 2 || size == 4 || size == 8
+{
+    if size == 8 {
+        return mov_rr(to, from);
+    }
+    let opcode = if size == 4 { [0x63] } else if size == 2 { [0x0F, 0xBF] } else { [0x0F, 0xBE] };
+    rex(true, to, from) ++ opcode ++ direct(to.code, from)
+}
+
+ideal fn lea(to: Register, base: Register, offset: Integer) -> list<Byte> {
+    rex(true, to, base) ++ [0x8D] ++ memory(to, base, offset)
+}
+
+ideal fn lea_ahead(to: Register, distance: Integer) -> list<Byte> {
+    rex(true, to, RAX) ++ [0x8D, ((to.code & 7) << 3) | 5] ++ le(distance, 4)
+}
+
+ideal fn alu(opcode: Integer, to: Register, from: Register) -> list<Byte> {
+    rex(true, from, to) ++ [opcode] ++ direct(from.code, to)
+}
+
+ideal fn imul(to: Register, from: Register) -> list<Byte> {
+    rex(true, to, from) ++ [0x0F, 0xAF] ++ direct(to.code, from)
+}
+
+ideal fn shift(kind: Integer, value: Register) -> list<Byte> {
+    rex(true, RAX, value) ++ [0xD3] ++ direct(kind, value)
+}
+
+ideal fn negate(value: Register) -> list<Byte> {
+    rex(true, RAX, value) ++ [0xF7] ++ direct(3, value)
+}
+
+ideal fn divide(divisor: Register, kind: Integer) -> list<Byte> {
+    rex(true, RAX, divisor) ++ [0xF7] ++ direct(kind, divisor)
+}
+
+ideal fn add_ri(to: Register, value: Integer) -> list<Byte> {
+    rex(true, RAX, to) ++ [0x81] ++ direct(0, to) ++ le(value, 4)
+}
+
+ideal fn sub_ri(to: Register, value: Integer) -> list<Byte> {
+    rex(true, RAX, to) ++ [0x81] ++ direct(5, to) ++ le(value, 4)
+}
+
+ideal fn set(condition: Integer, to: Register) -> list<Byte> {
+    rex(false, RAX, to) ++ [0x0F, 0x90 | condition] ++ direct(0, to) ++ rex(false, to, to) ++ [0x0F, 0xB6] ++ direct(to.code, to)
+}
+
+ideal fn compare(condition: Integer, to: Register, left: Register, right: Register) -> list<Byte> {
+    alu(CMP, left, right) ++ set(condition, to)
+}
+
+ideal fn push_r(from: Register) -> list<Byte> {
+    rex(false, RAX, from) ++ [0x50 | (from.code & 7)]
+}
+
+ideal fn pop_r(to: Register) -> list<Byte> {
+    rex(false, RAX, to) ++ [0x58 | (to.code & 7)]
+}
+
+ideal fn exchange_memory(base: Register, value: Register) -> list<Byte> {
+    rex(true, value, base) ++ [0x87] ++ memory(value, base, 0)
+}
+
+ideal fn system_call(number: Integer) -> list<Byte> {
+    mov_ri(RAX, number) ++ SYSCALL
+}

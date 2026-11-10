@@ -1,0 +1,437 @@
+use std::cmp::Ordering;
+use std::option::Option;
+use std::string::String;
+use std::vec::Vec;
+
+pub type BigInt = struct {
+    negative: bool;
+    limbs: Vec<u32>;
+};
+
+pub type DivRem = struct {
+    quotient: BigInt;
+    remainder: BigInt;
+};
+
+const BASE: u64 = 4294967296;
+
+fn trim(limbs: &mut Vec<u32>) {
+    while limbs.length() > 0 && *limbs.get(limbs.length() - 1) == 0 {
+        let dropped = limbs.pop();
+    }
+}
+
+fn clone_limbs(limbs: &Vec<u32>) -> Vec<u32>
+    ensures result.len == limbs.len || panic
+{
+    let out = Vec::<u32>::new();
+    let i = 0;
+    fact grown = out.len == i;
+    fact small = i <= limbs.len;
+    while i < limbs.length() {
+        out.push(*limbs.get(i));
+        i = i + 1;
+    }
+    out
+}
+
+fn limb_at(limbs: &Vec<u32>, i: usize) -> u64 {
+    if i < limbs.length() { *limbs.get(i) as u64 } else { 0 }
+}
+
+fn cmp_mag(a: &Vec<u32>, b: &Vec<u32>) -> Ordering {
+    if a.length() != b.length() {
+        return if a.length() < b.length() { Ordering::Less } else { Ordering::Greater };
+    }
+    let i = a.length();
+    fact bounded = i <= a.len;
+    while i > 0 {
+        i = i - 1;
+        let x = limb_at(a, i);
+        let y = limb_at(b, i);
+        if x != y {
+            return if x < y { Ordering::Less } else { Ordering::Greater };
+        }
+    }
+    Ordering::Equal
+}
+
+fn add_mag(a: &Vec<u32>, b: &Vec<u32>) -> Vec<u32> {
+    let out = Vec::<u32>::new();
+    let longest = if a.length() > b.length() { a.length() } else { b.length() };
+    let carry: u64 = 0;
+    let i = 0;
+    while i < longest {
+        let sum = limb_at(a, i) + limb_at(b, i) + carry;
+        out.push(sum as u32);
+        carry = sum >> 32;
+        i = i + 1;
+    }
+    if carry > 0 {
+        out.push(carry as u32);
+    }
+    out
+}
+
+fn sub_mag(a: &Vec<u32>, b: &Vec<u32>) -> Vec<u32> {
+    let out = Vec::<u32>::new();
+    let borrow: u64 = 0;
+    let i = 0;
+    while i < a.length() {
+        let x = limb_at(a, i);
+        let y = limb_at(b, i) + borrow;
+        if x >= y {
+            out.push((x - y) as u32);
+            borrow = 0;
+        } else {
+            out.push((x + BASE - y) as u32);
+            borrow = 1;
+        }
+        i = i + 1;
+    }
+    trim(&mut out);
+    out
+}
+
+fn mul_mag(a: &Vec<u32>, b: &Vec<u32>) -> Vec<u32> {
+    let out = Vec::<u32>::new();
+    if a.length() == 0 || b.length() == 0 {
+        return out;
+    }
+    let total = a.length() + b.length();
+    let k = 0;
+    fact grown = out.len == k;
+    fact small = k <= total;
+    while k < total {
+        out.push(0);
+        k = k + 1;
+    }
+    fact sized = out.len == total;
+    let i = 0;
+    while i < a.length() {
+        let carry: u64 = 0;
+        let j = 0;
+        while j < b.length() {
+            let position = i + j;
+            if position < out.length() {
+                let current = *out.get(position) as u64 + limb_at(a, i) * limb_at(b, j) + carry;
+                *out.get(position) = current as u32;
+                carry = current >> 32;
+            }
+            j = j + 1;
+        }
+        let position = i + b.length();
+        while carry > 0 && position < out.length() {
+            let current = *out.get(position) as u64 + carry;
+            *out.get(position) = current as u32;
+            carry = current >> 32;
+            position = position + 1;
+        }
+        i = i + 1;
+    }
+    trim(&mut out);
+    out
+}
+
+fn shift_left_one(limbs: &mut Vec<u32>) {
+    let carry: u64 = 0;
+    let i = 0;
+    while i < limbs.length() {
+        let doubled = ((*limbs.get(i) as u64) << 1) + carry;
+        *limbs.get(i) = doubled as u32;
+        carry = doubled >> 32;
+        i = i + 1;
+    }
+    if carry > 0 {
+        limbs.push(carry as u32);
+    }
+}
+
+fn divrem_small(a: &Vec<u32>, divisor: u64) -> DivRemMag
+    where divisor > 0
+{
+    let quotient = Vec::<u32>::new();
+    let i = 0;
+    fact grown = quotient.len == i;
+    fact small = i <= a.len;
+    while i < a.length() {
+        quotient.push(0);
+        i = i + 1;
+    }
+    fact sized = quotient.len == a.len;
+    let remainder: u64 = 0;
+    let k = a.length();
+    fact bounded = k <= a.len;
+    while k > 0 {
+        k = k - 1;
+        let current = (remainder << 32) + limb_at(a, k);
+        if k < quotient.length() {
+            *quotient.get(k) = (current / divisor) as u32;
+        }
+        remainder = current % divisor;
+    }
+    trim(&mut quotient);
+    let rest = Vec::<u32>::new();
+    if remainder > 0 {
+        rest.push(remainder as u32);
+    }
+    DivRemMag {quotient: quotient, remainder: rest}
+}
+
+pub type DivRemMag = struct {
+    quotient: Vec<u32>;
+    remainder: Vec<u32>;
+};
+
+fn bit_of(limbs: &Vec<u32>, bit: usize) -> bool {
+    let index = bit / 32;
+    if index >= limbs.length() {
+        return false;
+    }
+    let shift = (bit % 32) as u32;
+    ((*limbs.get(index) >> shift) & 1) == 1
+}
+
+fn divrem_mag(a: &Vec<u32>, b: &Vec<u32>) -> DivRemMag
+    where b.len > 0
+{
+    if b.length() == 1 {
+        let divisor = *b.get(0) as u64;
+        if divisor > 0 {
+            return divrem_small(a, divisor);
+        }
+    }
+    if cmp_mag(a, b) is Less {
+        return DivRemMag {quotient: Vec::<u32>::new(), remainder: clone_limbs(a)};
+    }
+    let quotient = Vec::<u32>::new();
+    let i = 0;
+    while i < a.length() {
+        quotient.push(0);
+        i = i + 1;
+    }
+    let remainder = Vec::<u32>::new();
+    let bit = a.length() * 32;
+    while bit > 0 {
+        bit = bit - 1;
+        shift_left_one(&mut remainder);
+        if bit_of(a, bit) {
+            if remainder.length() == 0 {
+                remainder.push(1);
+            } else {
+                *remainder.get(0) = *remainder.get(0) | 1;
+            }
+        }
+        if !(cmp_mag(&remainder, b) is Less) {
+            let reduced = sub_mag(&remainder, b);
+            remainder = reduced;
+            let index = bit / 32;
+            if index < quotient.length() {
+                *quotient.get(index) = *quotient.get(index) | (1 << ((bit % 32) as u32));
+            }
+        }
+    }
+    trim(&mut quotient);
+    trim(&mut remainder);
+    DivRemMag {quotient: quotient, remainder: remainder}
+}
+
+impl BigInt {
+    pub fn zero() -> Self {
+        BigInt {negative: false, limbs: Vec::<u32>::new()}
+    }
+
+    pub fn from_usize(value: usize) -> Self
+        ensures (value == 0 <=> result.limbs.len == 0) || panic
+    {
+        let limbs = Vec::<u32>::new();
+        if value > 0 {
+            limbs.push(value as u32);
+            let high = (value >> 32) as u32;
+            if high > 0 {
+                limbs.push(high);
+            }
+        }
+        BigInt {negative: false, limbs: limbs}
+    }
+
+    pub fn from_isize(value: isize) -> Self {
+        if value >= 0 {
+            return Self::from_usize(value as usize);
+        }
+        if value == -9223372036854775807 - 1 {
+            let limbs = Vec::<u32>::new();
+            limbs.push(0);
+            limbs.push(2147483648);
+            return BigInt {negative: true, limbs: limbs};
+        }
+        let magnitude = Self::from_usize((0 - value) as usize);
+        let {negative, limbs} = magnitude;
+        BigInt {negative: true, limbs: limbs}
+    }
+
+    pub method& clone() -> BigInt
+        ensures result.limbs.len == self.limbs.len || panic
+    {
+        BigInt {negative: self.negative, limbs: clone_limbs(&self.limbs)}
+    }
+
+    pub method& is_zero() -> bool
+        ensures result <=> self.limbs.len == 0
+    {
+        self.limbs.length() == 0
+    }
+
+    pub method& is_negative() -> bool {
+        self.negative && self.limbs.length() > 0
+    }
+
+    pub method& is_positive() -> bool {
+        !self.negative && self.limbs.length() > 0
+    }
+
+    pub method& is_one() -> bool {
+        !self.negative && self.limbs.length() == 1 && *self.limbs.get(0) == 1
+    }
+
+    pub method& abs_is_one() -> bool {
+        self.limbs.length() == 1 && *self.limbs.get(0) == 1
+    }
+
+    pub method& abs() -> BigInt {
+        BigInt {negative: false, limbs: clone_limbs(&self.limbs)}
+    }
+
+    pub method& negate() -> BigInt
+        ensures result.limbs.len == self.limbs.len || panic
+    {
+        BigInt {negative: !self.negative && self.limbs.length() > 0, limbs: clone_limbs(&self.limbs)}
+    }
+
+    pub method& cmp(other: &BigInt) -> Ordering {
+        let a_negative = self.is_negative();
+        let b_negative = other.is_negative();
+        if a_negative != b_negative {
+            return if a_negative { Ordering::Less } else { Ordering::Greater };
+        }
+        let magnitude = cmp_mag(&self.limbs, &other.limbs);
+        if a_negative { magnitude.reversed() } else { magnitude }
+    }
+
+    pub method& equals(other: &BigInt) -> bool {
+        self.cmp(other) is Equal
+    }
+
+    pub method& add(other: &BigInt) -> BigInt {
+        if self.negative == other.negative {
+            let limbs = add_mag(&self.limbs, &other.limbs);
+            let negative = self.negative && limbs.length() > 0;
+            return BigInt {negative: negative, limbs: limbs};
+        }
+        let order = cmp_mag(&self.limbs, &other.limbs);
+        if order is Equal {
+            return BigInt::zero();
+        }
+        if order is Greater {
+            let limbs = sub_mag(&self.limbs, &other.limbs);
+            let negative = self.negative && limbs.length() > 0;
+            return BigInt {negative: negative, limbs: limbs};
+        }
+        let limbs = sub_mag(&other.limbs, &self.limbs);
+        let negative = other.negative && limbs.length() > 0;
+        BigInt {negative: negative, limbs: limbs}
+    }
+
+    pub method& sub(other: &BigInt) -> BigInt {
+        let negated = other.negate();
+        let result = self.add(&negated);
+        result
+    }
+
+    pub method& mul(other: &BigInt) -> BigInt {
+        let limbs = mul_mag(&self.limbs, &other.limbs);
+        let negative = (self.negative != other.negative) && limbs.length() > 0;
+        BigInt {negative: negative, limbs: limbs}
+    }
+
+    pub method& div_rem(other: &BigInt) -> DivRem
+        where other.limbs.len > 0
+    {
+        let {quotient, remainder} = divrem_mag(&self.limbs, &other.limbs);
+        let quotient_negative = (self.negative != other.negative) && quotient.length() > 0;
+        let remainder_negative = self.negative && remainder.length() > 0;
+        DivRem {quotient: BigInt {negative: quotient_negative, limbs: quotient}, remainder: BigInt {negative: remainder_negative, limbs: remainder}}
+    }
+
+    pub method& div_floor(other: &BigInt) -> BigInt
+        where other.limbs.len > 0
+    {
+        let {quotient, remainder} = self.div_rem(other);
+        if remainder.is_zero() || (remainder.is_negative() == other.is_negative()) {
+            return quotient;
+        }
+        let one = BigInt::from_usize(1);
+        let adjusted = quotient.sub(&one);
+        adjusted
+    }
+
+    pub method& gcd(other: &BigInt) -> BigInt {
+        let a = self.abs();
+        let b = other.abs();
+        while !b.is_zero() {
+            let {quotient, remainder} = a.div_rem(&b);
+            a = b;
+            b = remainder;
+        }
+        a
+    }
+
+    pub method& to_isize() -> Option<isize> {
+        if self.limbs.length() > 2 {
+            return Option::none();
+        }
+        let magnitude = limb_at(&self.limbs, 0) + (limb_at(&self.limbs, 1) << 32);
+        if self.negative {
+            if magnitude > 9223372036854775808 {
+                return Option::none();
+            }
+            if magnitude == 9223372036854775808 {
+                return Option::some(-9223372036854775807 - 1);
+            }
+            return Option::some(0 - (magnitude as isize));
+        }
+        if magnitude > 9223372036854775807 {
+            return Option::none();
+        }
+        Option::some(magnitude as isize)
+    }
+
+    pub method& to_string() -> String {
+        let out = String::new();
+        if self.limbs.length() == 0 {
+            out.push_ascii(48);
+            return out;
+        }
+        let digits = Vec::<u8>::new();
+        let current = clone_limbs(&self.limbs);
+        while current.length() > 0 {
+            let {quotient, remainder} = divrem_small(&current, 10);
+            let digit = if remainder.length() > 0 { *remainder.get(0) } else { 0 };
+            digits.push((digit as u8) + 48);
+            current = quotient;
+        }
+        if self.negative {
+            out.push_ascii(45);
+        }
+        let k = digits.length();
+        fact bounded = k <= digits.len;
+        while k > 0 {
+            k = k - 1;
+            let digit = *digits.get(k);
+            if digit < 128 {
+                out.push_ascii(digit);
+            }
+        }
+        out
+    }
+}

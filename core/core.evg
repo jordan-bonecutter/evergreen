@@ -1,0 +1,113 @@
+type estr = list<Char>;
+
+type Option<T> = pattern {
+    Some(T),
+    None,
+};
+
+type Result<T, E> = pattern {
+    Ok(T),
+    Err(E),
+};
+
+ideal trait FromLiteral<L> {
+    fact lossless;
+    ideal fn from(x: L) -> list<Byte>;
+    ideal fn into(x: list<Byte>) -> L;
+}
+
+ideal trait TryFromLiteral<L> {
+    fact lossless;
+    ideal fn try_from(x: L) -> Result<list<Byte>, estr>;
+    ideal fn into(x: list<Byte>) -> L;
+}
+
+pub type bool = make_type(size: 1, alignment: 1)
+    where list<Byte>::from(self) == [0] || list<Byte>::from(self) == [1];
+
+ideal impl FromLiteral<Boolean> for bool {
+    fact lossless = forall(x: Boolean) {
+        bool::into(bool::from(x)) == x
+    };
+
+    ideal fn from(x: Boolean) -> list<Byte>
+        ensures
+            result.len() == 1 &&
+            (x <=> result == [1]) &&
+            (!x <=> result == [0])
+    {
+        if x { [1] } else { [0] }
+    }
+
+    ideal fn into(x: list<Byte>) -> Boolean
+        where x.len() == 1
+        ensures
+            (result <=> x == [1]) &&
+            (!result <=> x == [0])
+    {
+        x == [1]
+    }
+}
+
+type Register = struct {
+    name: estr;
+    code: Integer;
+};
+
+ideal trait RegisterMachine {
+    ideal fn registers() -> list<Register>;
+    ideal fn constant(to: Register, value: Integer) -> list<Byte>;
+    ideal fn literal(to: Register, value: list<Byte>) -> list<Byte>;
+    ideal fn move(to: Register, from: Register) -> list<Byte>;
+    ideal fn address(to: Register, distance: Integer) -> list<Byte>;
+    ideal fn frame_address(to: Register, offset: Integer) -> list<Byte>;
+    ideal fn stack_address(to: Register, offset: Integer) -> list<Byte>;
+    ideal fn load(to: Register, base: Register, offset: Integer, size: Integer) -> list<Byte>;
+    ideal fn store(base: Register, from: Register, size: Integer) -> list<Byte>;
+    ideal fn load_frame(to: Register, offset: Integer, size: Integer) -> list<Byte>;
+    ideal fn store_frame(offset: Integer, from: Register, size: Integer) -> list<Byte>;
+    ideal fn push(from: Register) -> list<Byte>;
+    ideal fn pop(to: Register) -> list<Byte>;
+    ideal fn add(to: Register, from: Register) -> list<Byte>;
+    ideal fn add_constant(to: Register, value: Integer) -> list<Byte>;
+    ideal fn multiply(to: Register, from: Register) -> list<Byte>;
+    ideal fn equal(to: Register, from: Register) -> list<Byte>;
+    ideal fn unequal(to: Register, from: Register) -> list<Byte>;
+    ideal fn copy(to: Register, from: Register, count: Register) -> list<Byte>;
+    ideal fn grow_stack(size: Integer) -> list<Byte>;
+    ideal fn shrink_stack(size: Integer) -> list<Byte>;
+    ideal fn enter(frame: Integer) -> list<Byte>;
+    ideal fn leave() -> list<Byte>;
+    ideal fn call(distance: Integer) -> list<Byte>;
+    ideal fn jump(distance: Integer) -> list<Byte>;
+    ideal fn jump_if_zero(condition: Register, distance: Integer) -> list<Byte>;
+    ideal fn panic() -> list<Byte>;
+    ideal fn start(main: Integer) -> list<Byte>;
+    ideal fn program(code: list<Byte>) -> list<Byte>;
+}
+
+ideal trait StackMachine {
+    ideal fn constant(value: Integer) -> list<Byte>;
+    ideal fn literal(value: list<Byte>) -> list<Byte>;
+    ideal fn get(local: Integer) -> list<Byte>;
+    ideal fn set(local: Integer) -> list<Byte>;
+    ideal fn frame() -> list<Byte>;
+    ideal fn stack() -> list<Byte>;
+    ideal fn load(size: Integer) -> list<Byte>;
+    ideal fn store(size: Integer) -> list<Byte>;
+    ideal fn add() -> list<Byte>;
+    ideal fn multiply() -> list<Byte>;
+    ideal fn equal() -> list<Byte>;
+    ideal fn unequal() -> list<Byte>;
+    ideal fn copy() -> list<Byte>;
+    ideal fn grow_stack(size: Integer) -> list<Byte>;
+    ideal fn shrink_stack(size: Integer) -> list<Byte>;
+    ideal fn call(routine: Integer) -> list<Byte>;
+    ideal fn when(then: list<Byte>, otherwise: list<Byte>) -> list<Byte>;
+    ideal fn repeat(test: list<Byte>, body: list<Byte>) -> list<Byte>;
+    ideal fn branch(depth: Integer) -> list<Byte>;
+    ideal fn panic() -> list<Byte>;
+    ideal fn data() -> Integer;
+    ideal fn routine(frame: Integer, slots: Integer, body: list<Byte>) -> list<Byte>;
+    ideal fn program(routines: list<list<Byte>>, main: Integer, result: Integer, data: list<Byte>) -> list<Byte>;
+}

@@ -1,0 +1,91 @@
+pub const STDOUT: isize = 1;
+pub const STDERR: isize = 2;
+
+const ARENA: usize = 1099511627776;
+const ARENA_SIZE: usize = 68719476736;
+
+pub op read(fd: isize in RDI, buf: &mut array_head(type: u8 | shape(u8), n: ideal *n) in RSI, n: &usize, count: usize in RDX) -> isize in RAX clobbers [RCX, R11]
+    where count <= *n
+    ensures
+        result <= count as isize &&
+        forall(i: Integer) where 0 <= i && i < result {
+            typeof(buf[i]) == u8
+        }
+{
+    system_call(0)
+}
+
+pub op getdents64(fd: isize in RDI, buf: &mut array_head(type: u8 | shape(u8), n: ideal *n) in RSI, n: &usize, count: usize in RDX) -> isize in RAX clobbers [RCX, R11]
+    where count <= *n
+    ensures
+        result <= count as isize &&
+        forall(i: Integer) where 0 <= i && i < result {
+            typeof(buf[i]) == u8
+        }
+{
+    system_call(217)
+}
+
+pub op write(fd: isize in RDI, buf: &const u8 in RSI, len: usize in RDX) -> isize in RAX clobbers [RCX, R11]
+    ensures result <= len as isize
+{
+    system_call(1)
+}
+
+pub op open(path: &const u8 in RDI, flags: isize in RSI, mode: isize in RDX) -> isize in RAX clobbers [RCX, R11] {
+    system_call(2)
+}
+
+pub op close(fd: isize in RDI) -> isize in RAX clobbers [RCX, R11] {
+    system_call(3)
+}
+
+pub op unlink(path: &const u8 in RDI) -> isize in RAX clobbers [RCX, R11] {
+    system_call(87)
+}
+
+pub op exit(code: isize in RDI) -> never {
+    system_call(60)
+}
+
+pub op mmap(addr: usize in RDI, len: usize in RSI, prot: isize in RDX, flags: isize in R10, fd: isize in R8, offset: isize in R9) -> isize in RAX clobbers [RCX, R11] {
+    system_call(9)
+}
+
+pub op munmap(addr: usize in RDI, len: usize in RSI) -> isize in RAX clobbers [RCX, R11] {
+    system_call(11)
+}
+
+pub op load(address: usize) -> usize {
+    mov_load(result, address, 0, 8)
+}
+
+pub op load_byte(address: usize) -> u8 {
+    mov_load(result, address, 0, 1)
+}
+
+pub op store(address: usize, value: usize) {
+    mov_store(address, 0, value, 8)
+}
+
+pub op exchange(address: usize, value: usize) -> usize {
+    exchange_memory(address, value) ++ mov_rr(result, value)
+}
+
+pub fn arena_base() -> usize {
+    let mapped = mmap(ARENA, ARENA_SIZE, 3, 1064994, -1, 0);
+    if mapped != ARENA as isize { 0 } else { ARENA }
+}
+
+pub fn reserve(end: usize) -> usize {
+    if end > ARENA + ARENA_SIZE { 0 } else { ARENA + ARENA_SIZE }
+}
+
+pub fn map(len: usize) -> usize {
+    let mapped = mmap(0, len, 3, 34, -1, 0);
+    if mapped < 0 { 0 } else { mapped as usize }
+}
+
+pub fn unmap(address: usize, len: usize) {
+    munmap(address, len);
+}

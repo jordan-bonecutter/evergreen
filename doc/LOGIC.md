@@ -62,9 +62,307 @@ attached to data, as we see with the `update` clause calling out
 
 ## Proof
 
+### The words
 
+- `prop`: a statement that is either true or false. Nothing is claimed yet.
+- `fact`: a `prop` the compiler has proven. Later proofs may use it.
+- obligation: a `prop` the compiler must prove before it will continue.
+- hypothesis: something already known at this point in the code.
 
-## Induction
+You rarely ask for a proof yourself. Obligations show up on their own:
 
-In code, proving by induction is the most powerful method for proving facts.
-We see this in the above `Rc` example with the update statement.
+| You wrote | The compiler must prove |
+|---|---|
+| `fact name = p;` | `p`, right here |
+| a call to `f` | `f`'s `where` |
+| a `return` | the function's `ensures` |
+| a value of `type T = ... where p` | `p` for that value |
+| `a + b` on `usize` | the `where` of the target's `add` (no overflow) |
+| `data[i]` | `i` is in bounds and the plane is alive |
+| a `while` loop | the facts stated before it still hold after the body |
+| `update f with {...} by {...}` | `f` holds again after the `by` block |
+
+And hypotheses pile up the same way: the `where` of the function you are in,
+the `ensures` of every call you made, the condition of the `if` you are
+inside, the `where` of every type you hold, and every earlier `fact`.
+
+### What a proof is
+
+Every proof has the same shape:
+
+> given these hypotheses, show this goal.
+
+The solver proves it backwards. It assumes the goal is **false**, adds that to
+the hypotheses, and looks for a contradiction. If every way the world could be
+leads to a contradiction, the goal cannot be false, so it is true. If the
+solver finds a world with no contradiction, that world is a counterexample and
+you get an error.
+
+```evg
+fn f(x: usize) where x < 10 {
+    fact small = x < 20;
+}
+```
+
+Hypothesis: `x < 10`. Goal: `x < 20`. Assume the goal is false: `x >= 20`.
+Now `x < 10` and `x >= 20` are both assumed, and no number does that.
+Contradiction, so `small` is a fact.
+
+### Proving a basic fact
+
+Write it. If it follows from what is known, that is all:
+
+```evg
+fact small = x < 20;
+```
+
+If the solver cannot find the proof, give it stepping stones with `by`. Each
+step is proven from the hypotheses plus the steps above it, then becomes a
+hypothesis itself. The last thing proven is the fact.
+
+```evg
+fact fits = i + 1 <= self.cap by {
+    i < self.len;
+    self.len <= self.cap;
+};
+```
+
+A step is just a smaller fact. You are never telling the solver *how* to
+reason, only *what is true on the way*.
+
+When a proof fails, the fix is one of:
+
+1. the fact is false: fix the code;
+2. a hypothesis is missing: add a `where`, an `ensures` on a callee, or a
+   loop fact;
+3. the gap is too big: add steps, or call a lemma.
+
+## The kinds of proving
+
+The solver uses all of these together on every obligation. They are listed
+apart because each one can do different things, and knowing which one you
+need tells you why a proof is stuck.
+
+### 1. Cases
+
+Handles `&&`, `||`, `!`, `=>`, `<=>`, `if`, `match`.
+
+`a || b` as a hypothesis means two possible worlds. The solver tries each one
+and needs a contradiction in both. `a && b` is just two hypotheses. `a => b`
+is `!a || b`.
+
+Cost: each `||` can double the work. Ten of them stacked is a thousand
+worlds. This is the usual reason a proof is slow, and the reason to keep
+branchy code in small functions.
+
+### 2. Equality
+
+If `a == b` then anything computed from `a` equals the same thing computed
+from `b`: `f(a) == f(b)`, `a.len == b.len`, `data[a] == data[b]`. The solver
+keeps groups of things known to be equal and merges groups as it learns more.
+A contradiction is two things in one group that are known to differ.
+
+This is what lets a fact about `self.len` survive when you copy it into
+`let n = self.len`.
+
+### 3. `omega`: integer arithmetic
+
+`omega` decides statements built from integers, `+`, `-`, `<`, `<=`, `==`,
+and multiplication **by a constant**.
+
+```evg
+fact a = x < y && y < z => x + 2 <= z by {omega};
+```
+
+"Decides" is a strong word: for this kind of statement omega always
+terminates with either a proof or a counterexample. It never gives up.
+
+How: each hypothesis is a line cutting the number space in half. Omega checks
+whether any integer point is left on the right side of all the lines. None
+left is a contradiction. It knows integers have gaps, so `2 * x == 1` is
+false for it, and `x < y` is the same as `x + 1 <= y`.
+
+What it cannot do:
+
+- `x * y` with two unknowns. It treats the product as one opaque number.
+  Facts like "`a * b` grows with `a`" need a lemma.
+- `&`, `|`, `^`. Opaque, except that the result is in range. Shifts by a
+  constant are fine: they are multiplication or division by a constant.
+
+Machine numbers are not integers. `x + 1` on a `usize` only equals the integer
+`x + 1` when it fits, which is why the target's `add` has a `where`. Inside a
+`prop` all arithmetic is exact integer math.
+
+### 4. `forall`
+
+```evg
+fact zeroed = forall(i: Integer) where 0 <= i && i < n { data[i] == 0 };
+```
+
+**Using** a `forall`: it is a fact factory. Pick an `i`, get a fact. The
+solver picks every `i` that shows up as an index in the goal or the
+hypotheses, so `data[k]` anywhere makes it try `i = k`. If the `i` you need
+never appears in the code, the solver will not think of it. Mention it in a
+step.
+
+**Proving** a `forall`: the solver invents a brand new `i` it knows nothing
+about except the `where`, and proves the body for it. True for an unknown `i`
+is true for all `i`.
+
+There is no decision procedure here. `forall` is the main way a true fact
+goes unproven.
+
+### 5. Unfolding
+
+A `prop` with a name is a definition:
+
+```evg
+prop zeros(a, n) = n == 0 || (a[n - 1] == 0 && zeros(a, n - 1));
+```
+
+When `zeros(a, n)` appears, the solver may replace it with its body. For a
+recursive `prop` it does this a fixed number of times (two) and then stops,
+or it would never finish. So the solver sees `a[n - 1]` and `a[n - 2]` for
+free. Anything deeper needs induction.
+
+### 6. Induction
+
+The solver never does induction on its own. You do it, in one of three
+places. They are all the same argument:
+
+> it is true at the start, and every step keeps it true, so it is always true.
+
+**Type invariants.** A `fact` in a type's `where` is proven when the value is
+built and re-proven after every method that writes to it. Everyone else gets
+it as a hypothesis for free. The steps are the method calls.
+
+**Loop facts.** A `fact` stated before a `while` is proven on entry and
+re-proven at the end of the body. Inside the body and after the loop it is a
+hypothesis. The steps are the iterations. After the loop you know the loop
+facts plus the negated condition, and nothing else about what the body
+changed.
+
+**`update`.** An invariant has to break for a moment: in `Rc::clone` the
+count is bumped before the new share exists. `update` marks that window.
+
+```evg
+update self.payload.count_is_accurate with {
+    self.payload.count == old(self.payload.count) + 1;
+    share_count(self.payload) == old(share_count(self.payload)) + 1;
+} by {
+    ...
+}
+```
+
+Read it as: "`count_is_accurate` held before. Inside `by` it is off. After
+`by`, the `with` lines are true, and from the old fact plus those lines the
+fact holds again." The compiler proves the `with` lines from the code, then
+proves the fact from them. This is one induction step written out by hand.
+
+**Lemmas.** Induction over a number instead of over time. Next section.
+
+### 7. `trustme`
+
+```evg
+fact x == 9 by {trustme};
+extern fn load(address: usize) -> usize by {trustme};
+```
+
+`trustme` proves anything, including false things. Nothing is checked. From
+then on the compiler believes it.
+
+It exists because some truths live outside the language: what a syscall
+does, what the CPU does, what the bytes at an address are. Those go on
+`extern` functions and target ops.
+
+Every guarantee Evergreen makes is "true, if every `trustme` is true". A
+wrong `trustme` is the only way to get a segfault besides stack overflow. So:
+keep them few, keep them at the bottom of the stack, and `grep trustme` is
+the audit.
+
+## Lemmas
+
+### Why they exist
+
+```evg
+prop zeros(a, n) = n == 0 || (a[n - 1] == 0 && zeros(a, n - 1));
+```
+
+Say you know `zeros(a, 1000)` and need `a[3] == 0`. It is obviously true. But
+the solver only unfolds twice, so it sees `a[999] == 0` and `a[998] == 0` and
+stops. To reach `a[3]` someone has to say "keep walking down until you get
+there". That is a lemma.
+
+### What one is
+
+A lemma is a function that computes nothing. Its only output is its
+`ensures`.
+
+```evg
+lemma zeros_at(n: Integer, a: &array_head(type: u8, n: ideal n), i: Integer)
+    where 0 <= i && i < n
+    where zeros(a, n)
+    ensures a[i] == 0
+{
+    if i == n - 1 {
+        return;
+    }
+    zeros_at(n - 1, a, i);
+}
+```
+
+Read the header as a theorem: "for any `n`, `a`, `i`: if `i` is in range and
+`zeros(a, n)`, then `a[i] == 0`."
+
+Read the body as its proof, checked like any function body:
+
+- `i == n - 1`: unfold `zeros(a, n)` once. It says `a[n - 1] == 0`. That is
+  the `ensures`. Done.
+- otherwise `i < n - 1`. Unfolding also says `zeros(a, n - 1)`. Call the
+  lemma on `n - 1`. Its `where` holds, so its `ensures` comes back as a fact:
+  `a[i] == 0`. That is our `ensures`. Done.
+
+### Why calling yourself is not cheating
+
+The first parameter is the **measure**. Every recursive call must pass a
+smaller one that is still `>= 0`. So the chain of calls
+`n, n - 1, n - 2, ...` has to end. Each call leans on a strictly smaller
+case, and the smallest case leans on nothing. That is induction: the
+recursive call *is* the induction hypothesis.
+
+Without the measure, `lemma bad() ensures false { bad(); }` would "prove"
+false by assuming itself.
+
+### Using one
+
+```evg
+zeros_at(1000, &data, 3);
+fact third = data[3] == 0;
+```
+
+A call does two things: the compiler proves the lemma's `where` here, and
+then the `ensures` is a hypothesis from this line on. No code is generated.
+The lemma body is not looked at again: it was proven once, for all
+arguments.
+
+### When to write one
+
+- A fact about a recursive `prop` at more than two steps away.
+- A fact the solver proves slowly in many places: prove it once in a lemma
+  and call it.
+- A `forall` the solver will not instantiate: a lemma takes the `i` as a
+  parameter, so you pick it.
+
+A lemma is an `ideal fn` with no result. It is erased like every other ideal
+thing, and the measure rule is the same one that keeps an `ideal fn` used in
+a `prop` honest.
+
+## What is trusted
+
+A proven program is correct if these are:
+
+- every `trustme`,
+- the target file: its types, its ops and the bytes they emit,
+- the compiler and its solver.
+
+Nothing else. No test is needed for a property that has a fact.
