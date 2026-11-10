@@ -1,0 +1,1355 @@
+use std::boxed::Box;
+use std::map::HashMap;
+use std::option::Option;
+use std::str::utf8;
+use std::string::String;
+use std::vec::Vec;
+
+pub type ModuleSource = struct {
+    path: Vec<String>;
+    items: Vec<Item>;
+};
+
+type PendingType = struct {
+    id: usize;
+    module: usize;
+    decl: TypeDecl;
+};
+
+type PendingTrait = struct {
+    id: usize;
+    module: usize;
+    decl: TraitDecl;
+};
+
+type PendingImpl = struct {
+    id: usize;
+    module: usize;
+    decl: ImplDecl;
+};
+
+type PendingFn = struct {
+    id: usize;
+    module: usize;
+    owner: Option<Owner>;
+    decl: FnDecl;
+    is_public: bool;
+    span: Span;
+};
+
+type PendingConst = struct {
+    id: usize;
+    module: usize;
+    owner: Option<usize>;
+    decl: ConstDecl;
+};
+
+type PendingUse = struct {
+    module: usize;
+    path: Path;
+};
+
+type SourceNames = struct {
+    path: Vec<String>;
+    owned: Vec<String>;
+};
+
+pub type Resolver = struct {
+    program: Program;
+    failure: Option<Diag>;
+    types: Vec<PendingType>;
+    traits: Vec<PendingTrait>;
+    impls: Vec<PendingImpl>;
+    fns: Vec<PendingFn>;
+    consts: Vec<PendingConst>;
+    uses: Vec<PendingUse>;
+    ideal_types: Vec<String>;
+    sources: Vec<SourceNames>;
+    contracts: Vec<FnDecl>;
+};
+
+prop kept(before, after) =
+    after.namespaces.len == before.namespaces.len &&
+    after.module_paths.len == before.module_paths.len &&
+    before.types.len <= after.types.len &&
+    before.traits.len <= after.traits.len &&
+    before.impls.len <= after.impls.len &&
+    before.fns.len <= after.fns.len &&
+    before.consts.len <= after.consts.len;
+
+fn empty_span() -> Span {
+    Span {start: 0, end: 0}
+}
+
+fn placeholder_fn(name: &String, module: usize, owner: Option<Owner>, is_public: bool, span: Span) -> FnDeclaration {
+    FnDeclaration {
+        name: name.clone(),
+        module: module,
+        owner: owner,
+        generics: Vec::<GenericParameter>::new(),
+        receiver: Receiver::None,
+        params: Vec::<Parameter>::new(),
+        ret: Type::Unit,
+        kind: FnKind::Actual,
+        op: Option::none(),
+        preconditions: Vec::<Expr>::new(),
+        postconditions: Vec::<Expr>::new(),
+        writes: Vec::<Expr>::new(),
+        body: FnBody::Abstract,
+        is_public: is_public,
+        span: span
+    }
+}
+
+fn same_path(path: &Vec<String>, segments: &Vec<PathSegment>, count: usize) -> bool
+    where count <= segments.len
+{
+    if path.length() != count {
+        return false;
+    }
+    let i = 0;
+    while i < count {
+        if !path.get(i).equals(&segments.get(i).name.name) {
+            return false;
+        }
+        i = i + 1;
+    }
+    true
+}
+
+fn names_of(modules: &Vec<ModuleSource>, types: &Vec<String>) -> Vec<SourceNames> {
+    let sources = Vec::<SourceNames>::new();
+    let i = 0;
+    while i < modules.length() {
+        let module = modules.get(i);
+        let path = Vec::<String>::new();
+        let k = 0;
+        while k < module.path.length() {
+            path.push(module.path.get(k).clone());
+            k = k + 1;
+        }
+        sources.push(SourceNames {path: path, owned: owned_names(module, types)});
+        i = i + 1;
+    }
+    sources
+}
+
+fn small_number(digits: &String) -> usize {
+    let text = digits.as_str();
+    let value = 0;
+    let i = 0;
+    while i < text.len && value < 1000 {
+        let digit = text.data[i];
+        if digit >= 48 && digit <= 57 {
+            value = value * 10 + (digit - 48) as usize;
+        }
+        i = i + 1;
+    }
+    value
+}
+
+fn clone_owner(owner: &Option<Owner>) -> Option<Owner> {
+    if !owner.is_some() {
+        return Option::none();
+    }
+    let inner = owner.get();
+    if *inner is Impl { Option::some(Owner::Impl(*(&(*inner as Impl)))) } else { Option::some(Owner::Trait(*(&(*inner as Trait)))) }
+}
+
+fn ident_name(ident: Ident) -> String {
+    let {name, span} = ident;
+    name
+}
+
+fn is_self_path(expr: &Expr) -> bool {
+    if !(expr.kind is Path) {
+        return false;
+    }
+    let path = &(expr.kind as Path);
+    path.segments.length() == 1 && path.segments.get(0).name.name.as_str().equals(&"Self")
+}
+
+pub fn resolve_modules(modules: Vec<ModuleSource>) -> Result<Program, Diag> {
+    let resolver = Resolver::new();
+    resolver.resolve(modules);
+    let {program, failure, types, traits, impls, fns, consts, uses, ideal_types, sources, contracts} = resolver;
+    if failure.is_some() {
+        Result::Err(failure.unwrap())
+    } else {
+        Result::Ok(program)
+    }
+}
+
+fn reversed(modules: Vec<ModuleSource>) -> Vec<ModuleSource>
+    ensures result.len == old(modules.len) || panic
+{
+    let count = modules.length();
+    let reversed = Vec::<ModuleSource>::new();
+    fact reversing = reversed.len + modules.len == count;
+    while modules.length() > 0 {
+        reversed.push(modules.pop().unwrap());
+    }
+    reversed
+}
+
+impl Resolver {
+    pub fn new() -> Self
+        ensures (result.program.namespaces.len == 0 && result.program.module_paths.len == 0) || panic
+    {
+        Self {
+            program: Program::new(),
+            failure: Option::none(),
+            types: Vec::<PendingType>::new(),
+            traits: Vec::<PendingTrait>::new(),
+            impls: Vec::<PendingImpl>::new(),
+            fns: Vec::<PendingFn>::new(),
+            consts: Vec::<PendingConst>::new(),
+            uses: Vec::<PendingUse>::new(),
+            ideal_types: Vec::<String>::new(),
+            sources: Vec::<SourceNames>::new(),
+            contracts: Vec::<FnDecl>::new()
+        }
+    }
+
+    pub method& ok() -> bool
+        ensures result <=> !self.failure.ok
+    {
+        !self.failure.is_some()
+    }
+
+    mut method& fail(message: String, at: usize)
+        ensures kept(old(self.program), self.program) || panic
+    {
+        if !self.failure.is_some() {
+            self.failure = Option::some(Diag {message: message, at: at});
+        }
+    }
+
+    mut method& fail_text(message: str, at: usize)
+        where utf8(message.data, message.len)
+        ensures kept(old(self.program), self.program) || panic
+    {
+        self.fail(String::from(message), at);
+    }
+
+    mut method& absorb(scope: &Scope)
+        ensures kept(old(self.program), self.program) || panic
+    {
+        if scope.failure.is_some() && !self.failure.is_some() {
+            let diag = scope.failure.get();
+            self.failure = Option::some(Diag {message: diag.message.clone(), at: diag.at});
+        }
+    }
+
+    mut method& define(module: usize, name: &Ident, item: ItemRef)
+        where module < self.program.namespaces.len
+        ensures kept(old(self.program), self.program) || panic
+    {
+        let namespace = self.program.namespaces.get(module);
+        if namespace.items.contains(&name.name) {
+            let message = String::from("`");
+            message.push_str(name.name.as_str());
+            message.push_str("` is defined twice in this module");
+            self.fail(message, name.span.start);
+            return;
+        }
+        namespace.items.insert(name.name.clone(), item);
+    }
+
+    mut method& install_builtins(builtin: usize)
+        ensures kept(old(self.program), self.program) || panic
+    {
+        let tag_names = Vec::<String>::new();
+        tag_names.push(String::from("NonCopiable"));
+        tag_names.push(String::from("Copiable"));
+        tag_names.push(String::from("NoDrop"));
+        tag_names.push(String::from("Fungible"));
+        tag_names.push(String::from("Sendable"));
+        let i = 0;
+        while i < tag_names.length() {
+            let id = self.program.tags.length();
+            self.program.tags.push(TagDeclaration {name: tag_names.get(i).clone(), module: builtin});
+            self.program.prelude.insert(tag_names.get(i).clone(), ItemRef::Tag(id));
+            i = i + 1;
+        }
+        let drop_method = self.program.fns.length();
+        let drop_trait = self.program.traits.length();
+        let drop_name = String::from("drop");
+        let declared = placeholder_fn(&drop_name, builtin, Option::some(Owner::Trait(drop_trait)), true, empty_span());
+        declared.receiver = Receiver::Value;
+        self.program.fns.push(declared);
+        let methods = Vec::<usize>::new();
+        methods.push(drop_method);
+        self.program.traits.push(TraitDeclaration {name: String::from("Drop"), module: builtin, generics: Vec::<GenericParameter>::new(), methods: methods, tags: Vec::<usize>::new(), facts: Vec::<Fact>::new(), span: empty_span()});
+        self.program.prelude.insert(String::from("Drop"), ItemRef::Trait(drop_trait));
+        self.program.prelude.insert(String::from("Null"), ItemRef::Builtin(Builtin::Null));
+        self.program.prelude.insert(String::from("Integer"), ItemRef::Builtin(Builtin::Integer));
+        self.program.prelude.insert(String::from("never"), ItemRef::Builtin(Builtin::Never));
+        self.program.prelude.insert(String::from("shape"), ItemRef::Builtin(Builtin::Shape));
+        self.program.prelude.insert(String::from("unique"), ItemRef::Builtin(Builtin::Unique));
+        self.program.prelude.insert(String::from("shared"), ItemRef::Builtin(Builtin::Shared));
+        self.program.prelude.insert(String::from("make_type"), ItemRef::Builtin(Builtin::MakeType));
+        self.program.prelude.insert(String::from("drop"), ItemRef::Builtin(Builtin::Drop));
+        self.program.prelude.insert(String::from("panic"), ItemRef::Builtin(Builtin::Panic));
+        self.program.prelude.insert(String::from("forget"), ItemRef::Builtin(Builtin::Forget));
+        self.program.prelude.insert(String::from("swap_types"), ItemRef::Builtin(Builtin::SwapTypes));
+        self.program.prelude.insert(String::from("share_count"), ItemRef::Builtin(Builtin::ShareCount));
+        self.program.prelude.insert(String::from("size_of"), ItemRef::Builtin(Builtin::SizeOf));
+        self.program.prelude.insert(String::from("builtin"), ItemRef::Builtin(Builtin::BuiltinModule));
+    }
+
+    mut method& register_module(id: usize, path: &Vec<String>)
+        ensures kept(old(self.program), self.program) || panic
+    {
+        if path.length() == 0 {
+            return;
+        }
+        if path.length() == 1 {
+            self.program.roots.insert(path.get(0).clone(), id);
+            return;
+        }
+        let parent = self.module_named(path, path.length() - 1);
+        if parent.is_some() && *parent.get() < self.program.namespaces.length() {
+            self.program.namespaces.get(*parent.get()).items.insert(path.get(path.length() - 1).clone(), ItemRef::Module(id));
+        }
+    }
+
+    method& module_named(path: &Vec<String>, count: usize) -> Option<usize>
+        where count <= path.len
+    {
+        let k = 0;
+        while k < self.program.module_paths.length() {
+            let candidate = self.program.module_paths.get(k);
+            if candidate.length() == count {
+                let same = true;
+                let j = 0;
+                while j < count {
+                    if !candidate.get(j).equals(path.get(j)) {
+                        same = false;
+                    }
+                    j = j + 1;
+                }
+                if same {
+                    return Option::some(k);
+                }
+            }
+            k = k + 1;
+        }
+        Option::none()
+    }
+
+    method& names_ideal(path: &Path) -> Option<String> {
+        if path.segments.length() < 2 {
+            return Option::none();
+        }
+        let count = path.segments.length() - 1;
+        let name = &path.segments.get(count).name.name;
+        let i = 0;
+        while i < self.sources.length() {
+            let source = self.sources.get(i);
+            if same_path(&source.path, &path.segments, count) && listed(&source.owned, name.as_str()) {
+                return Option::some(qualified(&source.path, name));
+            }
+            i = i + 1;
+        }
+        Option::none()
+    }
+
+    method& qualified_here(module: usize, name: &String) -> String {
+        if module < self.sources.length() {
+            qualified(&self.sources.get(module).path, name)
+        } else {
+            name.clone()
+        }
+    }
+
+    mut method& promise(decl: &mut FnDecl)
+        ensures kept(old(self.program), self.program) || panic
+    {
+        let wanted = signature_text(decl);
+        let named = false;
+        let matched: Option<usize> = Option::none();
+        let i = 0;
+        while i < self.contracts.length() {
+            let contract = self.contracts.get(i);
+            if contract.name.name.equals(&decl.name.name) {
+                named = true;
+                if !matched.is_some() && signature_text(contract).equals(&wanted) {
+                    matched = Option::some(i);
+                }
+            }
+            i = i + 1;
+        }
+        if !named {
+            return;
+        }
+        if !matched.is_some() {
+            self.fail_text("core promises this op with other signatures; this registration matches none of them", decl.name.span.start);
+            return;
+        }
+        let index = matched.unwrap();
+        if index < self.contracts.length() && decl.preconditions.length() == 0 && decl.postconditions.length() == 0 {
+            decl.preconditions = clone_exprs(&self.contracts.get(index).preconditions);
+            decl.postconditions = clone_exprs(&self.contracts.get(index).postconditions);
+        }
+    }
+
+    method& in_core(module: usize) -> bool {
+        if module >= self.sources.length() {
+            return false;
+        }
+        let path = &self.sources.get(module).path;
+        path.length() == 1 && path.get(0).as_str().equals(&"core")
+    }
+
+    mut method& collect_item(module: usize, item: Item)
+        where module < self.program.namespaces.len
+        ensures kept(old(self.program), self.program) || panic
+    {
+        let {visibility, span, kind} = item;
+        let is_public = visibility is Public;
+        if kind is Use {
+            let path = kind as Use;
+            let imported = self.names_ideal(&path);
+            if imported.is_some() && path.segments.length() > 0 {
+                let name = path.segments.get(path.segments.length() - 1).name.name.clone();
+                self.program.world.imports.push(IdealImport {module: module, name: name, qualified: imported.unwrap()});
+                return;
+            }
+            self.uses.push(PendingUse {module: module, path: path});
+            return;
+        }
+        if kind is Type {
+            let decl = kind as Type;
+            if is_made(&decl.body) {
+                if listed(&self.program.world.made, decl.name.name.as_str()) {
+                    self.fail_text("this type is made twice", decl.name.span.start);
+                    return;
+                }
+                self.program.world.made.push(decl.name.name.clone());
+            } else if self.in_core(module) || listed(&self.ideal_types, decl.name.name.as_str()) {
+                self.program.world.types.push(decl);
+                return;
+            }
+            let id = self.program.types.length();
+            self.define(module, &decl.name, ItemRef::Type(id));
+            self.program.types.push(TypeDeclaration {name: decl.name.name.clone(), module: module, generics: Vec::<GenericParameter>::new(), body: TypeBody::Alias(Type::Unit), facts: Vec::<Fact>::new(), tags: Vec::<usize>::new(), is_opaque: decl.is_opaque, is_public: is_public, span: span});
+            self.types.push(PendingType {id: id, module: module, decl: decl});
+            return;
+        }
+        if kind is Tag {
+            let name = kind as Tag;
+            let id = self.program.tags.length();
+            self.define(module, &name, ItemRef::Tag(id));
+            self.program.tags.push(TagDeclaration {name: ident_name(name), module: module});
+            return;
+        }
+        if kind is Trait {
+            let decl = kind as Trait;
+            if decl.is_ideal {
+                self.program.world.traits.push(decl);
+                return;
+            }
+            let id = self.program.traits.length();
+            self.define(module, &decl.name, ItemRef::Trait(id));
+            self.program.traits.push(TraitDeclaration {name: decl.name.name.clone(), module: module, generics: Vec::<GenericParameter>::new(), methods: Vec::<usize>::new(), tags: Vec::<usize>::new(), facts: Vec::<Fact>::new(), span: span});
+            self.traits.push(PendingTrait {id: id, module: module, decl: decl});
+            return;
+        }
+        if kind is Impl {
+            let decl = kind as Impl;
+            if decl.is_ideal {
+                self.program.world.impls.push(decl);
+                return;
+            }
+            self.program.world.note_written(&decl);
+            let id = self.program.impls.length();
+            self.program.impls.push(ImplDeclaration {module: module, generics: Vec::<GenericParameter>::new(), trait_ref: Option::none(), target: Type::Unit, methods: Vec::<usize>::new(), consts: Vec::<usize>::new(), facts: Vec::<Fact>::new(), span: span});
+            self.impls.push(PendingImpl {id: id, module: module, decl: decl});
+            return;
+        }
+        if kind is Fn {
+            let decl = kind as Fn;
+            if decl.kind is Ideal {
+                decl.name.name = self.qualified_here(module, &decl.name.name);
+                if self.program.world.has_function(decl.name.name.as_str()) {
+                    self.fail_text("this name is already defined in ideal code", decl.name.span.start);
+                    return;
+                }
+                self.program.world.functions.push(decl);
+                return;
+            }
+            let id = self.program.fns.length();
+            let registered = decl.body is Op;
+            if registered {
+                self.promise(&mut decl);
+            }
+            let overloaded = registered && self.program.op_group(decl.name.name.as_str()).is_some();
+            if registered {
+                self.program.note_op(&decl.name.name, id);
+            }
+            if !overloaded {
+                self.define(module, &decl.name, ItemRef::Fn(id));
+            }
+            self.program.fns.push(placeholder_fn(&decl.name.name, module, Option::<Owner>::none(), is_public, span));
+            self.fns.push(PendingFn {id: id, module: module, owner: Option::<Owner>::none(), decl: decl, is_public: is_public, span: span});
+            return;
+        }
+        if kind is Const {
+            let decl = kind as Const;
+            if mentions(&decl.ty, &self.ideal_types) {
+                decl.name.name = self.qualified_here(module, &decl.name.name);
+                if self.program.world.has_constant(decl.name.name.as_str()) {
+                    self.fail_text("this name is already defined in ideal code", decl.name.span.start);
+                    return;
+                }
+                self.program.world.constants.push(decl);
+                return;
+            }
+            let id = self.program.consts.length();
+            self.define(module, &decl.name, ItemRef::Const(id));
+            self.program.consts.push(ConstDeclaration {name: decl.name.name.clone(), module: module, owner: Option::<usize>::none(), ty: Type::Unit, value: unit_expr(span.start, span.end), span: span});
+            self.consts.push(PendingConst {id: id, module: module, owner: Option::<usize>::none(), decl: decl});
+            return;
+        }
+        let decl = kind as Prop;
+        let id = self.program.props.length();
+        self.define(module, &decl.name, ItemRef::Prop(id));
+        let {name, params, body} = decl;
+        let names = Vec::<String>::new();
+        let i = 0;
+        while i < params.length() {
+            names.push(params.get(i).name.clone());
+            i = i + 1;
+        }
+        self.program.props.push(PropDeclaration {name: ident_name(name), module: module, params: names, body: body, span: span});
+    }
+
+    mut method& lower_generics(module: usize, outer: &Vec<GenericParameter>, self_type: Option<Type>, generics: &Generics) -> Vec<GenericParameter>
+        where module < self.program.namespaces.len
+        ensures kept(old(self.program), self.program) || panic
+    {
+        let lowered = Vec::<GenericParameter>::new();
+        ideal let entry = self.program;
+        fact frame = kept(entry, self.program);
+        fact in_range = module < self.program.namespaces.len;
+        let i = 0;
+        while i < generics.params.length() {
+            let param = self.lower_generic(module, outer, &lowered, &self_type, generics.params.get(i));
+            lowered.push(param);
+            i = i + 1;
+        }
+        lowered
+    }
+
+    mut method& lower_generic(module: usize, outer: &Vec<GenericParameter>, earlier: &Vec<GenericParameter>, self_type: &Option<Type>, param: &GenericParam) -> GenericParameter
+        where module < self.program.namespaces.len
+        ensures kept(old(self.program), self.program) || panic
+    {
+        self.program.next_param = self.program.next_param + 1;
+        let id = self.program.next_param;
+        let scope = Scope::new(module);
+        fact same_scope = scope.module == module;
+        scope.add_generics(outer);
+        scope.add_generics(earlier);
+        scope.generics.push(GenericInScope {name: param.name.name.clone(), id: id, kind: GenericParameterKind::Type(Vec::<Bound>::new())});
+        scope.set_self(clone_option_type(self_type));
+        let kind = &param.kind;
+        let lowered_kind = if *kind is Type {
+            GenericParameterKind::Type(self.lower_bounds(&mut scope, &(*kind as Type)))
+        } else if *kind is IdealValue {
+            GenericParameterKind::IdealValue(scope.lower_type(&self.program, &(*kind as IdealValue)))
+        } else {
+            GenericParameterKind::IdealType
+        };
+        let default: Option<Type> = if param.default.is_some() { Option::some(scope.lower_type(&self.program, param.default.get())) } else { Option::none() };
+        self.absorb(&scope);
+        GenericParameter {id: id, name: param.name.name.clone(), kind: lowered_kind, default: default}
+    }
+
+    mut method& lower_bounds(scope: &mut Scope, bounds: &Vec<Path>) -> Vec<Bound>
+        where scope.module < self.program.namespaces.len
+        ensures (kept(old(self.program), self.program) && scope.module == old(scope.module)) || panic
+    {
+        ideal let entry = self.program;
+        fact frame = kept(entry, self.program);
+        ideal let scope_module = scope.module;
+        fact same_module = scope.module == scope_module;
+        fact in_range = scope.module < self.program.namespaces.len;
+        let lowered = Vec::<Bound>::new();
+        let j = 0;
+        while j < bounds.length() {
+            lowered.push(self.lower_bound(scope, bounds.get(j)));
+            j = j + 1;
+        }
+        lowered
+    }
+
+    mut method& lower_bound(scope: &mut Scope, path: &Path) -> Bound
+        where scope.module < self.program.namespaces.len
+        ensures (kept(old(self.program), self.program) && scope.module == old(scope.module)) || panic
+    {
+        if path.segments.length() == 0 {
+            self.fail_text("empty bound", path.span.start);
+            return Bound::Tag(0);
+        }
+        let segment = path.segments.get(path.segments.length() - 1);
+        let resolved = scope.resolve_path(&self.program, path);
+        if resolved is Item {
+            let item = resolved as Item;
+            if item is Trait {
+                let id = item as Trait;
+                if id >= self.program.traits.length() {
+                    self.fail_text("trait index out of range", path.span.start);
+                    return Bound::Tag(0);
+                }
+                let declared = self.program.traits.get(id);
+                let args = scope.lower_generic_args(&self.program, &declared.generics, &segment.generics, path.span.start, &declared.name);
+                return Bound::Trait(TraitBound {id: id, args: args});
+            }
+            if item is Tag {
+                return Bound::Tag(item as Tag);
+            }
+        } else {
+        }
+        self.fail_text("a bound must be a trait or a tag", path.span.start);
+        Bound::Tag(0)
+    }
+
+    mut method& split_constraints(scope: &mut Scope, constraints: Vec<FactDecl>, tags: &mut Vec<usize>, facts: &mut Vec<Fact>)
+        where scope.module < self.program.namespaces.len
+        ensures (kept(old(self.program), self.program) && scope.module == old(scope.module)) || panic
+    {
+        ideal let entry = self.program;
+        fact frame = kept(entry, self.program);
+        ideal let scope_module = scope.module;
+        fact same_module = scope.module == scope_module;
+        fact in_range = scope.module < self.program.namespaces.len;
+        let reversed = Vec::<FactDecl>::new();
+        let next = constraints.pop();
+        while next.is_some() {
+            reversed.push(next.unwrap());
+            next = constraints.pop();
+        }
+        let item = reversed.pop();
+        while item.is_some() {
+            self.split_constraint(scope, item.unwrap(), tags, facts);
+            item = reversed.pop();
+        }
+    }
+
+    mut method& split_constraint(scope: &mut Scope, item: FactDecl, tags: &mut Vec<usize>, facts: &mut Vec<Fact>)
+        where scope.module < self.program.namespaces.len
+        ensures (kept(old(self.program), self.program) && scope.module == old(scope.module)) || panic
+    {
+        let {name, proposition, span} = item;
+        if proposition.kind is Is && is_self_path((&(proposition.kind as Is)).operand.get()) && (&(proposition.kind as Is)).variant.segments.length() > 0 {
+            let resolved = scope.resolve_path(&self.program, &(&(proposition.kind as Is)).variant);
+            if resolved is Item && (resolved as Item) is Tag {
+                tags.push((resolved as Item) as Tag);
+            } else {
+                self.fail_text("expected a tag", span.start);
+            }
+        } else {
+            let fact_name: Option<String> = if name.is_some() { Option::some(ident_name(name.unwrap())) } else { Option::none() };
+            facts.push(Fact {name: fact_name, proposition: proposition, span: span});
+        }
+    }
+
+    pub mut method& resolve(modules: Vec<ModuleSource>)
+        where self.program.namespaces.len == 0 && self.program.module_paths.len == 0
+        ensures self.program.namespaces.len == old(modules.len) + 1 || panic
+    {
+        let count = modules.length();
+        self.ideal_types = ideal_type_names(&modules);
+        self.sources = names_of(&modules, &self.ideal_types);
+        let k = 0;
+        fact grown = self.program.namespaces.len == k;
+        fact small = k <= count + 1;
+        while k <= count {
+            self.program.namespaces.push(Namespace {items: HashMap::<String, ItemRef>::new(), imports: HashMap::<String, ItemRef>::new()});
+            k = k + 1;
+        }
+        let reversed = reversed(modules);
+        fact paths = self.program.module_paths.len + reversed.len == count;
+        fact total = self.program.namespaces.len == count + 1;
+        while reversed.length() > 0 {
+            let {path, items} = reversed.pop().unwrap();
+            let id = self.program.module_paths.length();
+            self.program.module_paths.push(path);
+            self.collect_module(id, items);
+        }
+        let builtin_path = Vec::<String>::new();
+        builtin_path.push(String::from("builtin"));
+        self.program.module_paths.push(builtin_path);
+        self.install_builtins(count);
+        self.seed_prelude();
+        self.read_pointer();
+        self.lower_everything();
+    }
+
+    mut method& read_pointer()
+        ensures kept(old(self.program), self.program) || panic
+    {
+        let pointer = self.program.world.pointer_size();
+        if pointer.is_some() {
+            self.program.pointer = small_number(pointer.get());
+        } else {
+            self.fail_text("the machine must say its `pointer_size` as a plain number", 0);
+        }
+    }
+
+    mut method& seed_prelude()
+        ensures kept(old(self.program), self.program) || panic
+    {
+        let machine_key = String::from("machine");
+        let machine = self.program.roots.get(&machine_key);
+        let machine_module: Option<usize> = if machine.is_some() { Option::some(*(machine.unwrap())) } else { Option::none() };
+        if machine_module.is_some() {
+            self.program.prelude_modules.push(machine_module.unwrap());
+        } else {
+        }
+        let core_key = String::from("core");
+        let core = self.program.roots.get(&core_key);
+        let core_module: Option<usize> = if core.is_some() { Option::some(*(core.unwrap())) } else { Option::none() };
+        if core_module.is_some() {
+            self.program.prelude_modules.push(core_module.unwrap());
+        } else {
+        }
+        let str_path = Vec::<String>::new();
+        str_path.push(String::from("std"));
+        str_path.push(String::from("str"));
+        let str_module = self.module_named(&str_path, 2);
+        if !str_module.is_some() {
+            return;
+        }
+        let module = str_module.unwrap();
+        if module >= self.program.namespaces.length() {
+            return;
+        }
+        let str_key = String::from("str");
+        let found = self.program.namespaces.get(module).items.get(&str_key);
+        let item: Option<ItemRef> = if found.is_some() { Option::some(clone_item(found.unwrap())) } else { Option::none() };
+        if item.is_some() {
+            self.program.prelude.insert(str_key, item.unwrap());
+        } else {
+        }
+    }
+
+    mut method& collect_module(id: usize, items: Vec<Item>)
+        where id < self.program.module_paths.len && id < self.program.namespaces.len
+        ensures kept(old(self.program), self.program) || panic
+    {
+        ideal let entry = self.program;
+        fact frame = kept(entry, self.program);
+        let path_copy = Vec::<String>::new();
+        let source_path = self.program.module_paths.get(id);
+        let i = 0;
+        while i < source_path.length() {
+            path_copy.push(source_path.get(i).clone());
+            i = i + 1;
+        }
+        self.register_module(id, &path_copy);
+        let reversed = Vec::<Item>::new();
+        let next = items.pop();
+        while next.is_some() {
+            reversed.push(next.unwrap());
+            next = items.pop();
+        }
+        let core = self.in_core(id);
+        let item = reversed.pop();
+        while item.is_some() {
+            let next = item.unwrap();
+            if core && is_contract(&next) {
+                let {visibility, span, kind} = next;
+                self.contracts.push(kind as Fn);
+            } else {
+                self.collect_item(id, next);
+            }
+            item = reversed.pop();
+        }
+    }
+
+    mut method& lower_everything()
+        ensures kept(old(self.program), self.program) || panic
+    {
+        self.resolve_uses();
+        self.lower_type_generics();
+        self.lower_trait_headers();
+        self.lower_impl_headers();
+        self.lower_type_bodies();
+        self.lower_fns();
+        self.lower_consts();
+    }
+
+    mut method& resolve_uses()
+        ensures kept(old(self.program), self.program) || panic
+    {
+        ideal let entry = self.program;
+        fact frame = kept(entry, self.program);
+        let pending = self.uses.pop();
+        while pending.is_some() {
+            self.resolve_use(pending.unwrap());
+            pending = self.uses.pop();
+        }
+    }
+
+    mut method& resolve_use(pending: PendingUse)
+        ensures kept(old(self.program), self.program) || panic
+    {
+        let {module, path} = pending;
+        if module >= self.program.namespaces.length() || path.segments.length() == 0 {
+            return;
+        }
+        let scope = Scope::new(module);
+        let resolved = scope.resolve_path(&self.program, &path);
+        self.absorb(&scope);
+        if resolved is Item {
+            let name = path.segments.get(path.segments.length() - 1).name.name.clone();
+            self.program.namespaces.get(module).imports.insert(name, resolved as Item);
+        } else {
+            self.fail_text("`use` must name an item", path.span.start);
+        }
+    }
+
+    mut method& lower_type_generics()
+        ensures kept(old(self.program), self.program) || panic
+    {
+        ideal let entry = self.program;
+        fact frame = kept(entry, self.program);
+        let queue = Vec::<PendingType>::new();
+        let next = self.types.pop();
+        while next.is_some() {
+            queue.push(next.unwrap());
+            next = self.types.pop();
+        }
+        let item = queue.pop();
+        while item.is_some() {
+            let pending = item.unwrap();
+            self.lower_type_generic(&pending);
+            self.types.push(pending);
+            item = queue.pop();
+        }
+    }
+
+    mut method& lower_type_generic(pending: &PendingType)
+        ensures kept(old(self.program), self.program) || panic
+    {
+        if pending.module >= self.program.namespaces.length() || pending.id >= self.program.types.length() {
+            return;
+        }
+        let scope = Scope::new(pending.module);
+        let machine = lower_machine_type(&mut scope, &self.program, &pending.decl.name.name, &pending.decl.body);
+        self.absorb(&scope);
+        if machine.is_some() {
+            if pending.decl.generics.params.length() > 0 {
+                self.fail_text("machine types cannot be generic", pending.decl.name.span.start);
+            }
+            self.program.types.get(pending.id).body = TypeBody::Machine(machine.unwrap());
+            return;
+        }
+        let generics = self.lower_generics(pending.module, &Vec::<GenericParameter>::new(), Option::<Type>::none(), &pending.decl.generics);
+        self.program.types.get(pending.id).generics = generics;
+    }
+
+    method& self_type_of(id: usize) -> Type
+        where id < self.program.types.len
+    {
+        let decl = self.program.types.get(id);
+        if decl.body is Machine {
+            return Type::Machine(id);
+        }
+        let args = Vec::<GenericArgument>::new();
+        let i = 0;
+        while i < decl.generics.length() {
+            args.push(GenericArgument::Type(Type::Param(decl.generics.get(i).id)));
+            i = i + 1;
+        }
+        Type::Named(NamedType {id: id, args: args})
+    }
+
+    mut method& lower_type_bodies()
+        ensures kept(old(self.program), self.program) || panic
+    {
+        ideal let entry = self.program;
+        fact frame = kept(entry, self.program);
+        let item = self.types.pop();
+        while item.is_some() {
+            self.lower_type_declaration(item.unwrap());
+            item = self.types.pop();
+        }
+    }
+
+    mut method& lower_type_declaration(pending: PendingType)
+        ensures kept(old(self.program), self.program) || panic
+    {
+        let {id, module, decl} = pending;
+        if module >= self.program.namespaces.length() || id >= self.program.types.length() {
+            return;
+        }
+        let made = self.program.types.get(id).body is Machine;
+        let {is_opaque, name, generics, body, constraints} = decl;
+        let scope = Scope::new(module);
+        scope.add_generics(&self.program.types.get(id).generics);
+        scope.set_self(Option::some(self.self_type_of(id)));
+        if made {
+            let made_tags = Vec::<usize>::new();
+            let made_facts = Vec::<Fact>::new();
+            self.split_constraints(&mut scope, constraints, &mut made_tags, &mut made_facts);
+            self.absorb(&scope);
+            self.program.types.get(id).tags = made_tags;
+            return;
+        }
+        let lowered = self.lower_type_body(&mut scope, body);
+        let tags = Vec::<usize>::new();
+        let facts = Vec::<Fact>::new();
+        self.split_constraints(&mut scope, constraints, &mut tags, &mut facts);
+        self.absorb(&scope);
+        let target = self.program.types.get(id);
+        target.body = lowered;
+        target.tags = tags;
+        target.facts = facts;
+    }
+
+    mut method& lower_type_body(scope: &mut Scope, body: TypeExpr) -> TypeBody
+        where scope.module < self.program.namespaces.len
+        ensures (kept(old(self.program), self.program) && scope.module == old(scope.module)) || panic
+    {
+        ideal let entry = self.program;
+        fact frame = kept(entry, self.program);
+        ideal let scope_module = scope.module;
+        fact same_module = scope.module == scope_module;
+        fact in_range = scope.module < self.program.namespaces.len;
+        let {span, kind} = body;
+        if kind is Struct {
+            let {fields, inner_types} = kind as Struct;
+            let inner = inner_types.pop();
+            while inner.is_some() {
+                self.lower_inner_type(scope, inner.unwrap());
+                inner = inner_types.pop();
+            }
+            let reversed = Vec::<Field>::new();
+            let next = fields.pop();
+            while next.is_some() {
+                reversed.push(next.unwrap());
+                next = fields.pop();
+            }
+            let lowered = Vec::<FieldDeclaration>::new();
+            let field = reversed.pop();
+            while field.is_some() {
+                let declaration = self.lower_field(scope, field.unwrap());
+                lowered.push(declaration);
+                field = reversed.pop();
+            }
+            let copied = Vec::<InnerType>::new();
+            let i = 0;
+            while i < scope.inner_types.length() {
+                copied.push(InnerType {name: scope.inner_types.get(i).name.clone(), ty: clone_type(&scope.inner_types.get(i).ty)});
+                i = i + 1;
+            }
+            return TypeBody::Struct(StructBody {fields: lowered, inner_types: copied});
+        }
+        if kind is Pattern {
+            let variants = kind as Pattern;
+            let reversed = Vec::<Variant>::new();
+            let next = variants.pop();
+            while next.is_some() {
+                reversed.push(next.unwrap());
+                next = variants.pop();
+            }
+            let lowered = Vec::<VariantDeclaration>::new();
+            let variant = reversed.pop();
+            while variant.is_some() {
+                let declaration = lower_variant(scope, &self.program, variant.unwrap());
+                lowered.push(declaration);
+                variant = reversed.pop();
+            }
+            return TypeBody::Pattern(lowered);
+        }
+        let alias = TypeExpr {span: span, kind: kind};
+        let lowered = scope.lower_type(&self.program, &alias);
+        TypeBody::Alias(lowered)
+    }
+
+    mut method& lower_inner_type(scope: &mut Scope, inner: TypeDecl)
+        where scope.module < self.program.namespaces.len
+        ensures (kept(old(self.program), self.program) && scope.module == old(scope.module)) || panic
+    {
+        let {is_opaque, name, generics, body, constraints} = inner;
+        if generics.params.length() > 0 || constraints.length() > 0 {
+            self.fail_text("inner types are plain aliases: no generics or constraints", name.span.start);
+        }
+        let ty = scope.lower_type(&self.program, &body);
+        scope.inner_types.push(InnerType {name: ident_name(name), ty: ty});
+    }
+
+    mut method& lower_field(scope: &mut Scope, field: Field) -> FieldDeclaration
+        where scope.module < self.program.namespaces.len
+        ensures (kept(old(self.program), self.program) && scope.module == old(scope.module)) || panic
+    {
+        let {name, ty, constraints} = field;
+        let lowered_type = scope.lower_type(&self.program, &ty);
+        let tags = Vec::<usize>::new();
+        let facts = Vec::<Fact>::new();
+        self.split_constraints(scope, constraints, &mut tags, &mut facts);
+        if tags.length() > 0 {
+            self.fail_text("tags belong on type declarations, not fields", name.span.start);
+        }
+        FieldDeclaration {name: ident_name(name), ty: lowered_type, facts: facts}
+    }
+
+    mut method& lower_trait_headers()
+        ensures kept(old(self.program), self.program) || panic
+    {
+        ideal let entry = self.program;
+        fact frame = kept(entry, self.program);
+        let queue = Vec::<PendingTrait>::new();
+        let next = self.traits.pop();
+        while next.is_some() {
+            queue.push(next.unwrap());
+            next = self.traits.pop();
+        }
+        let item = queue.pop();
+        while item.is_some() {
+            let pending = item.unwrap();
+            self.lower_trait_header(&pending);
+            self.traits.push(pending);
+            item = queue.pop();
+        }
+    }
+
+    mut method& lower_trait_header(pending: &PendingTrait)
+        ensures kept(old(self.program), self.program) || panic
+    {
+        if pending.module >= self.program.namespaces.length() || pending.id >= self.program.traits.length() {
+            return;
+        }
+        let generics = self.lower_generics(pending.module, &Vec::<GenericParameter>::new(), Option::some(Type::SelfType), &pending.decl.generics);
+        self.program.traits.get(pending.id).generics = generics;
+    }
+
+    mut method& lower_impl_headers()
+        ensures kept(old(self.program), self.program) || panic
+    {
+        ideal let entry = self.program;
+        fact frame = kept(entry, self.program);
+        let queue = Vec::<PendingImpl>::new();
+        let next = self.impls.pop();
+        while next.is_some() {
+            queue.push(next.unwrap());
+            next = self.impls.pop();
+        }
+        let item = queue.pop();
+        while item.is_some() {
+            let pending = item.unwrap();
+            self.lower_impl_header(&pending);
+            self.impls.push(pending);
+            item = queue.pop();
+        }
+    }
+
+    mut method& lower_impl_header(pending: &PendingImpl)
+        ensures kept(old(self.program), self.program) || panic
+    {
+        if pending.module >= self.program.namespaces.length() || pending.id >= self.program.impls.length() {
+            return;
+        }
+        let generics = self.lower_generics(pending.module, &Vec::<GenericParameter>::new(), Option::<Type>::none(), &pending.decl.generics);
+        let scope = Scope::new(pending.module);
+        scope.add_generics(&generics);
+        if !pending.decl.target.is_some() {
+            self.fail_text("only an `ideal impl` can leave out `for`", 0);
+            return;
+        }
+        let target = scope.lower_type(&self.program, pending.decl.target.get());
+        let trait_ref = self.lower_trait_ref(&mut scope, &pending.decl.trait_path, pending.decl.target.get().span.start);
+        self.absorb(&scope);
+        let declared = self.program.impls.get(pending.id);
+        declared.generics = generics;
+        declared.target = target;
+        declared.trait_ref = trait_ref;
+    }
+
+    mut method& lower_trait_ref(scope: &mut Scope, path: &Option<Path>, at: usize) -> Option<TraitBound>
+        where scope.module < self.program.namespaces.len
+        ensures (kept(old(self.program), self.program) && scope.module == old(scope.module)) || panic
+    {
+        if !path.is_some() {
+            return Option::none();
+        }
+        let bound = self.lower_bound(scope, path.get());
+        if bound is Trait {
+            return Option::some(bound as Trait);
+        }
+        self.fail_text("expected a trait", at);
+        Option::none()
+    }
+
+    mut method& lower_fns()
+        ensures kept(old(self.program), self.program) || panic
+    {
+        ideal let entry = self.program;
+        fact frame = kept(entry, self.program);
+        let owned = Vec::<PendingFn>::new();
+        let owned_consts = Vec::<PendingConst>::new();
+        let trait_item = self.traits.pop();
+        while trait_item.is_some() {
+            self.collect_trait(trait_item.unwrap(), &mut owned);
+            trait_item = self.traits.pop();
+        }
+        let impl_item = self.impls.pop();
+        while impl_item.is_some() {
+            self.collect_impl(impl_item.unwrap(), &mut owned, &mut owned_consts);
+            impl_item = self.impls.pop();
+        }
+        let pending = self.fns.pop();
+        while pending.is_some() {
+            self.lower_fn(pending.unwrap());
+            pending = self.fns.pop();
+        }
+        let extra = owned.pop();
+        while extra.is_some() {
+            self.lower_fn(extra.unwrap());
+            extra = owned.pop();
+        }
+        let constant = owned_consts.pop();
+        while constant.is_some() {
+            self.lower_const(constant.unwrap());
+            constant = owned_consts.pop();
+        }
+    }
+
+    mut method& collect_trait(pending: PendingTrait, owned: &mut Vec<PendingFn>)
+        ensures kept(old(self.program), self.program) || panic
+    {
+        ideal let entry = self.program;
+        fact frame = kept(entry, self.program);
+        let {id, module, decl} = pending;
+        let {is_ideal, name, generics, constraints, members} = decl;
+        if module < self.program.namespaces.length() && id < self.program.traits.length() {
+            let scope = Scope::new(module);
+            scope.add_generics(&self.program.traits.get(id).generics);
+            scope.set_self(Option::some(Type::SelfType));
+            let tags = Vec::<usize>::new();
+            let facts = Vec::<Fact>::new();
+            self.split_constraints(&mut scope, constraints, &mut tags, &mut facts);
+            self.absorb(&scope);
+            let declared = self.program.traits.get(id);
+            declared.tags = tags;
+            declared.facts = facts;
+        } else {
+        }
+        let member = members.pop();
+        while member.is_some() {
+            self.collect_trait_member(id, module, member.unwrap(), owned);
+            member = members.pop();
+        }
+    }
+
+    mut method& collect_trait_member(id: usize, module: usize, member: Member, owned: &mut Vec<PendingFn>)
+        ensures kept(old(self.program), self.program) || panic
+    {
+        let {visibility, span, kind} = member;
+        if !(kind is Fn) {
+            self.fail_text("traits currently support only methods", span.start);
+            return;
+        }
+        let declared = kind as Fn;
+        let fn_id = self.program.fns.length();
+        self.program.fns.push(placeholder_fn(&declared.name.name, module, Option::some(Owner::Trait(id)), true, span));
+        if id < self.program.traits.length() {
+            self.program.traits.get(id).methods.push(fn_id);
+        }
+        owned.push(PendingFn {id: fn_id, module: module, owner: Option::some(Owner::Trait(id)), decl: declared, is_public: true, span: span});
+    }
+
+    mut method& collect_impl(pending: PendingImpl, owned: &mut Vec<PendingFn>, owned_consts: &mut Vec<PendingConst>)
+        ensures kept(old(self.program), self.program) || panic
+    {
+        ideal let entry = self.program;
+        fact frame = kept(entry, self.program);
+        let {id, module, decl} = pending;
+        let {is_ideal, generics, trait_path, target, members} = decl;
+        let member = members.pop();
+        while member.is_some() {
+            self.collect_impl_member(id, module, member.unwrap(), owned, owned_consts);
+            member = members.pop();
+        }
+    }
+
+    mut method& collect_impl_member(id: usize, module: usize, member: Member, owned: &mut Vec<PendingFn>, owned_consts: &mut Vec<PendingConst>)
+        ensures kept(old(self.program), self.program) || panic
+    {
+        let {visibility, span, kind} = member;
+        let is_public = visibility is Public;
+        if kind is Fn {
+            let declared = kind as Fn;
+            let fn_id = self.program.fns.length();
+            self.program.fns.push(placeholder_fn(&declared.name.name, module, Option::some(Owner::Impl(id)), is_public, span));
+            if id < self.program.impls.length() {
+                self.program.impls.get(id).methods.push(fn_id);
+            }
+            owned.push(PendingFn {id: fn_id, module: module, owner: Option::some(Owner::Impl(id)), decl: declared, is_public: is_public, span: span});
+            return;
+        }
+        if kind is Const {
+            let declared = kind as Const;
+            let constant = self.program.consts.length();
+            self.program.consts.push(ConstDeclaration {name: declared.name.name.clone(), module: module, owner: Option::some(id), ty: Type::Unit, value: unit_expr(span.start, span.end), span: span});
+            if id < self.program.impls.length() {
+                self.program.impls.get(id).consts.push(constant);
+            }
+            owned_consts.push(PendingConst {id: constant, module: module, owner: Option::some(id), decl: declared});
+            return;
+        }
+        if kind is Fact {
+            let {name, proposition, span} = kind as Fact;
+            let fact_name: Option<String> = if name.is_some() { Option::some(ident_name(name.unwrap())) } else { Option::none() };
+            if id < self.program.impls.length() {
+                self.program.impls.get(id).facts.push(Fact {name: fact_name, proposition: proposition, span: span});
+            } else {
+            }
+            return;
+        }
+        self.fail_text("associated types in impls are not supported yet", span.start);
+    }
+
+    method& owner_context(owner: &Option<Owner>, outer: &mut Vec<GenericParameter>) -> Option<Type> {
+        if !owner.is_some() {
+            return Option::none();
+        }
+        let inner = owner.get();
+        if *inner is Impl {
+            let id = *(&(*inner as Impl));
+            if id >= self.program.impls.length() {
+                return Option::none();
+            }
+            let declared = self.program.impls.get(id);
+            let i = 0;
+            while i < declared.generics.length() {
+                let generic = declared.generics.get(i);
+                outer.push(GenericParameter {id: generic.id, name: generic.name.clone(), kind: clone_kind(&generic.kind), default: clone_option_type(&generic.default)});
+                i = i + 1;
+            }
+            return Option::some(clone_type(&declared.target));
+        }
+        let id = *(&(*inner as Trait));
+        if id >= self.program.traits.length() {
+            return Option::none();
+        }
+        let declared = self.program.traits.get(id);
+        let i = 0;
+        while i < declared.generics.length() {
+            let generic = declared.generics.get(i);
+            outer.push(GenericParameter {id: generic.id, name: generic.name.clone(), kind: clone_kind(&generic.kind), default: clone_option_type(&generic.default)});
+            i = i + 1;
+        }
+        Option::some(Type::SelfType)
+    }
+
+    mut method& lower_fn(pending: PendingFn)
+        ensures kept(old(self.program), self.program) || panic
+    {
+        ideal let entry = self.program;
+        fact frame = kept(entry, self.program);
+        let {id, module, owner, decl, is_public, span} = pending;
+        if module >= self.program.namespaces.length() || id >= self.program.fns.length() {
+            return;
+        }
+        let outer = Vec::<GenericParameter>::new();
+        let self_type = self.owner_context(&owner, &mut outer);
+        let {kind, name, generics, receiver, params, ret, preconditions, postconditions, writes, body} = decl;
+        if !owner.is_some() && !(receiver is None) {
+            self.fail_text("methods must be declared inside `impl` or `trait` blocks", name.span.start);
+        }
+        let lowered_generics = self.lower_generics(module, &outer, clone_option_type(&self_type), &generics);
+        let scope = Scope::new(module);
+        fact same_scope = scope.module == module;
+        scope.add_generics(&outer);
+        scope.add_generics(&lowered_generics);
+        scope.set_self(self_type);
+        let lowered_params = Vec::<Parameter>::new();
+        let reversed = Vec::<Param>::new();
+        let next = params.pop();
+        while next.is_some() {
+            reversed.push(next.unwrap());
+            next = params.pop();
+        }
+        let param = reversed.pop();
+        while param.is_some() {
+            let {name, ty} = param.unwrap();
+            let lowered = scope.lower_type(&self.program, &ty);
+            let at = name.span;
+            lowered_params.push(Parameter {name: ident_name(name), ty: lowered, span: at});
+            param = reversed.pop();
+        }
+        let lowered_ret = if ret.is_some() { scope.lower_type(&self.program, ret.get()) } else { Type::Unit };
+        self.absorb(&scope);
+        let declared = self.program.fns.get(id);
+        declared.generics = lowered_generics;
+        declared.receiver = receiver;
+        declared.params = lowered_params;
+        declared.ret = lowered_ret;
+        declared.preconditions = preconditions;
+        declared.postconditions = postconditions;
+        declared.writes = writes;
+        declared.kind = kind;
+        if body is Op {
+            let registration = body as Op;
+            let at = Span {start: registration.span.start, end: registration.span.end};
+            declared.op = Option::some(registration);
+            declared.body = FnBody::Extern(Proof {steps: Vec::<Expr>::new(), span: at});
+        } else {
+            declared.body = body;
+        }
+        declared.is_public = is_public;
+        declared.span = span;
+    }
+
+    mut method& lower_consts()
+        ensures kept(old(self.program), self.program) || panic
+    {
+        ideal let entry = self.program;
+        fact frame = kept(entry, self.program);
+        let pending = self.consts.pop();
+        while pending.is_some() {
+            self.lower_const(pending.unwrap());
+            pending = self.consts.pop();
+        }
+    }
+
+    mut method& lower_const(pending: PendingConst)
+        ensures kept(old(self.program), self.program) || panic
+    {
+        let {id, module, owner, decl} = pending;
+        let {name, ty, value} = decl;
+        if module >= self.program.namespaces.length() || id >= self.program.consts.length() {
+            return;
+        }
+        let outer = Vec::<GenericParameter>::new();
+        let wrapped: Option<Owner> = if owner.is_some() { Option::some(Owner::Impl(owner.unwrap())) } else { Option::none() };
+        let self_type = self.owner_context(&wrapped, &mut outer);
+        let scope = Scope::new(module);
+        scope.add_generics(&outer);
+        scope.set_self(self_type);
+        let lowered = scope.lower_type(&self.program, &ty);
+        self.absorb(&scope);
+        let declared = self.program.consts.get(id);
+        declared.ty = lowered;
+        declared.value = value;
+    }
+}
+
+
+
+fn lower_variant(scope: &mut Scope, program: &Program, variant: Variant) -> VariantDeclaration
+    where scope.module < program.namespaces.len
+    ensures scope.module == old(scope.module) || panic
+{
+    let {name, payload} = variant;
+    if !payload.is_some() {
+        return VariantDeclaration {name: ident_name(name), payload: Option::<Type>::none()};
+    }
+    let ty = scope.lower_type(program, payload.get());
+    VariantDeclaration {name: ident_name(name), payload: Option::some(ty)}
+}

@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
 
+use evergreen::driver::{Options, load};
 use evergreen::source::FileId;
 use evergreen::syntax::parse_module;
 
@@ -72,4 +73,45 @@ fn the_self_hosted_parser_agrees_with_the_rust_parser_on_every_source_file() {
         }
     }
     assert!(failures.is_empty(), "{} of {} files disagree:\n{}", failures.len(), files.len(), failures.join("\n"));
+}
+
+fn resolved_by_rust(program: &str, machine: &str, platform: &str) -> Vec<String> {
+    let options = Options { root: root().join(program), std: root().join("std"), machine: root().join("machines").join(machine), platform: root().join("platforms").join(platform) };
+    let (_, resolved) = load(&options);
+    let program = resolved.unwrap_or_else(|diagnostic| panic!("the Rust resolver accepts the program: {}", diagnostic.message));
+    let world = &program.world;
+    let counts = [
+        format!("types: {}, functions: {}, traits: {}, impls: {}", program.types.len(), program.fns.len(), program.traits.len(), program.impls.len()),
+        format!("ideal functions: {}, constants: {}, traits: {}, impls: {}, types: {}, made: {}", world.functions.len(), world.constants.len(), world.traits.len(), world.impls.len(), world.types.len(), world.made.len()),
+        format!("pointer: {}", program.pointer),
+    ];
+    let signatures = program.fns.iter().map(|decl| {
+        let params: Vec<String> = decl.params.iter().map(|param| program.type_name(&param.ty)).collect();
+        format!("{}::{}({}) -> {}", program.module_path(decl.module), decl.name, params.join(", "), program.type_name(&decl.ret))
+    });
+    let mut lines: Vec<String> = counts.into_iter().chain(signatures).collect();
+    lines.sort();
+    lines
+}
+
+fn resolved_by_stage1(program: &str, machine: &str, platform: &str) -> Vec<String> {
+    let target = format!("{machine}-{platform}");
+    let output = Command::new(stage1()).current_dir(root()).args(["resolve", program, "--target", &target]).output().expect("the self-hosted compiler runs");
+    assert!(output.status.success(), "stage1 resolve {program} for {target} failed: {}", String::from_utf8_lossy(&output.stderr));
+    let mut lines: Vec<String> = String::from_utf8_lossy(&output.stdout).lines().map(str::to_owned).collect();
+    lines.sort();
+    lines
+}
+
+#[test]
+fn the_self_hosted_resolver_agrees_with_the_rust_resolver() {
+    if !native() {
+        return;
+    }
+    for (program, machine, platform) in [("examples/vec.evg", "x86_64", "linux"), ("examples/map.evg", "aarch64", "linux"), ("examples/files.evg", "x86_64", "windows"), ("examples/floats.evg", "wasm32", "web"), ("examples/ideal_names.evg", "cil", "dotnet"), ("selfhost", "x86_64", "linux")] {
+        let (rust, stage1) = (resolved_by_rust(program, machine, platform), resolved_by_stage1(program, machine, platform));
+        let missing: Vec<&String> = rust.iter().filter(|line| !stage1.contains(line)).take(12).collect();
+        let extra: Vec<&String> = stage1.iter().filter(|line| !rust.contains(line)).take(12).collect();
+        assert!(rust == stage1, "{program} for {machine}-{platform}: {} lines from Rust, {} from stage1\nonly Rust: {missing:#?}\nonly stage1: {extra:#?}", rust.len(), stage1.len());
+    }
 }

@@ -1,0 +1,114 @@
+use std::option::Option;
+use std::string::String;
+use std::vec::Vec;
+
+fn shown(ty: &TypeExpr, out: &mut String) {
+    let kind = &ty.kind;
+    if *kind is SelfType {
+        out.push_str("Self");
+    } else if *kind is Unit {
+        out.push_str("()");
+    } else if *kind is Never {
+        out.push_str("never");
+    } else if *kind is Ref {
+        out.push_str("&");
+        shown((&(*kind as Ref)).inner.get(), out);
+    } else if *kind is Path {
+        let path = &(*kind as Path);
+        let i = 0;
+        while i < path.segments.length() {
+            if i > 0 {
+                out.push_str("::");
+            }
+            shown_segment(path.segments.get(i), out);
+            i = i + 1;
+        }
+    } else {
+        out.push_str("..");
+    }
+}
+
+fn shown_segment(segment: &PathSegment, out: &mut String) {
+    out.push_str(segment.name.name.as_str());
+    if segment.generics.length() == 0 {
+        return;
+    }
+    out.push_str("<");
+    let i = 0;
+    while i < segment.generics.length() {
+        if i > 0 {
+            out.push_str(", ");
+        }
+        let value = &segment.generics.get(i).value;
+        if *value is Type {
+            shown(&(*value as Type), out);
+        } else {
+            out.push_str("..");
+        }
+        i = i + 1;
+    }
+    out.push_str(">");
+}
+
+fn shown_bounds(bounds: &Vec<Path>, out: &mut String) {
+    let i = 0;
+    let written = 0;
+    while i < bounds.length() {
+        let bound = bounds.get(i);
+        if bound.segments.length() > 0 {
+            if written > 0 {
+                out.push_str(" + ");
+            }
+            out.push_str(bound.segments.get(bound.segments.length() - 1).name.name.as_str());
+            written = written + 1;
+        }
+        i = i + 1;
+    }
+}
+
+pub fn signature_text(decl: &FnDecl) -> String {
+    let out = decl.name.name.clone();
+    out.push_str("<");
+    let i = 0;
+    while i < decl.generics.params.length() {
+        if i > 0 {
+            out.push_str(", ");
+        }
+        let param = decl.generics.params.get(i);
+        out.push_str(param.name.name.as_str());
+        if param.kind is Type {
+            out.push_str(": ");
+            shown_bounds(&(param.kind as Type), &mut out);
+        }
+        i = i + 1;
+    }
+    out.push_str(">(");
+    let k = 0;
+    while k < decl.params.length() {
+        if k > 0 {
+            out.push_str(", ");
+        }
+        let param = decl.params.get(k);
+        out.push_str(param.name.name.as_str());
+        out.push_str(": ");
+        shown(&param.ty, &mut out);
+        k = k + 1;
+    }
+    out.push_str(") -> ");
+    if decl.ret.is_some() {
+        shown(decl.ret.get(), &mut out);
+    } else {
+        out.push_str("()");
+    }
+    out
+}
+
+pub fn is_contract(item: &Item) -> bool
+    ensures result => item.kind is Fn
+{
+    if !(item.kind is Fn) {
+        return false;
+    }
+    let decl = &(item.kind as Fn);
+    decl.kind is Actual && decl.body is Abstract
+}

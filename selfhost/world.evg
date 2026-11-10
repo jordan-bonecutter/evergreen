@@ -1,0 +1,404 @@
+use std::option::Option;
+use std::string::String;
+use std::vec::Vec;
+
+pub type WrittenConstant = struct {
+    owner: String;
+    name: String;
+    digits: String;
+};
+
+pub type IdealImport = struct {
+    module: usize;
+    name: String;
+    qualified: String;
+};
+
+pub type World = struct {
+    types: Vec<TypeDecl>;
+    made: Vec<String>;
+    functions: Vec<FnDecl>;
+    constants: Vec<ConstDecl>;
+    traits: Vec<TraitDecl>;
+    impls: Vec<ImplDecl>;
+    written: Vec<WrittenConstant>;
+    imports: Vec<IdealImport>;
+};
+
+pub fn listed(names: &Vec<String>, name: str) -> bool {
+    let i = 0;
+    while i < names.length() {
+        if names.get(i).as_str().equals(&name) {
+            return true;
+        }
+        i = i + 1;
+    }
+    false
+}
+
+fn builtin_ideal_types() -> Vec<String> {
+    let names = Vec::<String>::new();
+    names.push(String::from("Integer"));
+    names.push(String::from("Rational"));
+    names.push(String::from("Char"));
+    names.push(String::from("Byte"));
+    names.push(String::from("Boolean"));
+    names.push(String::from("list"));
+    names
+}
+
+fn path_mentions(path: &Path, names: &Vec<String>) -> bool {
+    let i = 0;
+    while i < path.segments.length() {
+        let segment = path.segments.get(i);
+        if listed(names, segment.name.name.as_str()) {
+            return true;
+        }
+        let k = 0;
+        while k < segment.generics.length() {
+            let value = &segment.generics.get(k).value;
+            if *value is Type && mentions(&(*value as Type), names) {
+                return true;
+            }
+            k = k + 1;
+        }
+        i = i + 1;
+    }
+    false
+}
+
+fn any_mentions(types: &Vec<TypeExpr>, names: &Vec<String>) -> bool {
+    let i = 0;
+    while i < types.length() {
+        if mentions(types.get(i), names) {
+            return true;
+        }
+        i = i + 1;
+    }
+    false
+}
+
+pub fn mentions(ty: &TypeExpr, names: &Vec<String>) -> bool {
+    let kind = &ty.kind;
+    if *kind is Path {
+        return path_mentions(&(*kind as Path), names);
+    }
+    if *kind is Struct {
+        let fields = &(&(*kind as Struct)).fields;
+        let i = 0;
+        while i < fields.length() {
+            if mentions(&fields.get(i).ty, names) {
+                return true;
+            }
+            i = i + 1;
+        }
+        return false;
+    }
+    if *kind is Pattern {
+        let variants = &(*kind as Pattern);
+        let i = 0;
+        while i < variants.length() {
+            let payload = &variants.get(i).payload;
+            if payload.is_some() && mentions(payload.get(), names) {
+                return true;
+            }
+            i = i + 1;
+        }
+        return false;
+    }
+    if *kind is Union {
+        return any_mentions(&(*kind as Union), names);
+    }
+    if *kind is Shape {
+        return mentions((&(*kind as Shape)).get(), names);
+    }
+    if *kind is Ref {
+        return mentions((&(*kind as Ref)).inner.get(), names);
+    }
+    if *kind is Pointer {
+        return mentions((&(*kind as Pointer)).get(), names);
+    }
+    if *kind is Ideal {
+        return mentions((&(*kind as Ideal)).get(), names);
+    }
+    if *kind is Array {
+        return mentions((&(*kind as Array)).element.get(), names);
+    }
+    if *kind is Fn {
+        let signature = &(*kind as Fn);
+        return any_mentions(&signature.params, names) || (signature.ret.is_some() && mentions(signature.ret.get().get(), names));
+    }
+    false
+}
+
+pub fn is_made(body: &TypeExpr) -> bool {
+    if !(body.kind is Path) {
+        return false;
+    }
+    let path = &(body.kind as Path);
+    path.segments.length() == 1 && path.segments.get(0).name.name.as_str().equals(&"make_type")
+}
+
+fn grown(modules: &Vec<ModuleSource>, names: &mut Vec<String>) -> bool {
+    let found = false;
+    let m = 0;
+    while m < modules.length() {
+        let items = &modules.get(m).items;
+        let i = 0;
+        while i < items.length() {
+            let kind = &items.get(i).kind;
+            if *kind is Type {
+                let decl = &(*kind as Type);
+                if !listed(names, decl.name.name.as_str()) && mentions(&decl.body, names) {
+                    names.push(decl.name.name.clone());
+                    found = true;
+                }
+            }
+            i = i + 1;
+        }
+        m = m + 1;
+    }
+    found
+}
+
+pub fn ideal_type_names(modules: &Vec<ModuleSource>) -> Vec<String> {
+    let names = builtin_ideal_types();
+    let growing = true;
+    while growing {
+        growing = grown(modules, &mut names);
+    }
+    names
+}
+
+pub fn is_ideal_item(item: &Item, types: &Vec<String>) -> bool {
+    let kind = &item.kind;
+    if *kind is Fn {
+        return (&(*kind as Fn)).kind is Ideal;
+    }
+    if *kind is Const {
+        return mentions(&(&(*kind as Const)).ty, types);
+    }
+    false
+}
+
+pub fn item_name(item: &Item) -> Option<String> {
+    let kind = &item.kind;
+    if *kind is Fn {
+        return Option::some((&(*kind as Fn)).name.name.clone());
+    }
+    if *kind is Const {
+        return Option::some((&(*kind as Const)).name.name.clone());
+    }
+    Option::none()
+}
+
+pub fn owned_names(module: &ModuleSource, types: &Vec<String>) -> Vec<String> {
+    let names = Vec::<String>::new();
+    let i = 0;
+    while i < module.items.length() {
+        let item = module.items.get(i);
+        if is_ideal_item(item, types) {
+            let name = item_name(item);
+            if name.is_some() {
+                names.push(name.unwrap());
+            }
+        }
+        i = i + 1;
+    }
+    names
+}
+
+pub fn joined(path: &Vec<String>, count: usize) -> String
+    where count <= path.len
+{
+    let text = String::new();
+    let i = 0;
+    while i < count {
+        if i > 0 {
+            text.push_str("::");
+        }
+        text.push_str(path.get(i).as_str());
+        i = i + 1;
+    }
+    text
+}
+
+pub fn qualified(path: &Vec<String>, name: &String) -> String {
+    if path.length() == 1 && path.get(0).as_str().equals(&"core") {
+        return name.clone();
+    }
+    let text = joined(path, path.length());
+    text.push_str("::");
+    text.push_str(name.as_str());
+    text
+}
+
+fn type_name_of(ty: &TypeExpr) -> Option<String> {
+    if !(ty.kind is Path) {
+        return Option::none();
+    }
+    let path = &(ty.kind as Path);
+    if path.segments.length() != 1 {
+        return Option::none();
+    }
+    Option::some(path.segments.get(0).name.name.clone())
+}
+
+fn written_digits(value: &Expr) -> Option<String> {
+    if value.kind is Integer {
+        return Option::some((&(value.kind as Integer)).clone());
+    }
+    if !(value.kind is Unary) {
+        return Option::none();
+    }
+    let unary = &(value.kind as Unary);
+    let operand = unary.operand.get();
+    if !(unary.op is Negate) || !(operand.kind is Integer) {
+        return Option::none();
+    }
+    let digits = String::from("-");
+    digits.push_str((&(operand.kind as Integer)).as_str());
+    Option::some(digits)
+}
+
+fn literal_argument(path: &Path) -> Option<String> {
+    if path.segments.length() == 0 {
+        return Option::none();
+    }
+    let segment = path.segments.get(path.segments.length() - 1);
+    let name = segment.name.name.as_str();
+    if !(name.equals(&"FromLiteral") || name.equals(&"TryFromLiteral") || name.equals(&"TryFromLossy")) || segment.generics.length() == 0 {
+        return Option::none();
+    }
+    let value = &segment.generics.get(0).value;
+    if !(*value is Type) {
+        return Option::none();
+    }
+    type_name_of(&(*value as Type))
+}
+
+impl World {
+    pub fn new() -> Self {
+        Self {
+            types: Vec::<TypeDecl>::new(),
+            made: Vec::<String>::new(),
+            functions: Vec::<FnDecl>::new(),
+            constants: Vec::<ConstDecl>::new(),
+            traits: Vec::<TraitDecl>::new(),
+            impls: Vec::<ImplDecl>::new(),
+            written: Vec::<WrittenConstant>::new(),
+            imports: Vec::<IdealImport>::new()
+        }
+    }
+
+    pub method& has_function(name: str) -> bool {
+        let i = 0;
+        while i < self.functions.length() {
+            if self.functions.get(i).name.name.as_str().equals(&name) {
+                return true;
+            }
+            i = i + 1;
+        }
+        false
+    }
+
+    pub method& has_constant(name: str) -> bool {
+        let i = 0;
+        while i < self.constants.length() {
+            if self.constants.get(i).name.name.as_str().equals(&name) {
+                return true;
+            }
+            i = i + 1;
+        }
+        false
+    }
+
+    pub mut method& note_written(decl: &ImplDecl) {
+        if decl.trait_path.is_some() || !decl.target.is_some() {
+            return;
+        }
+        let owner = type_name_of(decl.target.get());
+        if !owner.is_some() {
+            return;
+        }
+        let i = 0;
+        while i < decl.members.length() {
+            let kind = &decl.members.get(i).kind;
+            if *kind is Const {
+                let constant = &(*kind as Const);
+                let digits = written_digits(&constant.value);
+                if digits.is_some() {
+                    self.written.push(WrittenConstant {owner: owner.get().clone(), name: constant.name.name.clone(), digits: digits.unwrap()});
+                }
+            }
+            i = i + 1;
+        }
+    }
+
+    pub method& written_as(owner: str, name: str) -> Option<String> {
+        let i = 0;
+        while i < self.written.length() {
+            let constant = self.written.get(i);
+            if constant.owner.as_str().equals(&owner) && constant.name.as_str().equals(&name) {
+                return Option::some(constant.digits.clone());
+            }
+            i = i + 1;
+        }
+        Option::none()
+    }
+
+    method& reads_as(ty: str, literal: str) -> bool {
+        let i = 0;
+        while i < self.impls.length() {
+            let decl = self.impls.get(i);
+            if decl.trait_path.is_some() && decl.target.is_some() {
+                let target = type_name_of(decl.target.get());
+                let argument = literal_argument(decl.trait_path.get());
+                if target.is_some() && argument.is_some() && target.get().as_str().equals(&ty) && argument.get().as_str().equals(&literal) {
+                    return true;
+                }
+            }
+            i = i + 1;
+        }
+        false
+    }
+
+    pub method& literal_kind(ty: str) -> str {
+        if self.reads_as(ty, "Boolean") {
+            "Boolean"
+        } else if self.reads_as(ty, "Integer") {
+            "Integer"
+        } else if self.reads_as(ty, "Char") {
+            "Char"
+        } else if self.reads_as(ty, "Rational") {
+            "Rational"
+        } else {
+            ""
+        }
+    }
+
+    pub method& pointer_size() -> Option<String> {
+        let i = 0;
+        while i < self.impls.length() {
+            let decl = self.impls.get(i);
+            if !decl.target.is_some() {
+                let k = 0;
+                while k < decl.members.length() {
+                    let kind = &decl.members.get(k).kind;
+                    if *kind is Fn {
+                        let declared = &(*kind as Fn);
+                        if declared.name.name.as_str().equals(&"pointer_size") && declared.body is Block {
+                            let block = &(declared.body as Block);
+                            if block.tail.is_some() {
+                                return written_digits(block.tail.get().get());
+                            }
+                        }
+                    }
+                    k = k + 1;
+                }
+            }
+            i = i + 1;
+        }
+        Option::none()
+    }
+}

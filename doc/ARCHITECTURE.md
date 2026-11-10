@@ -381,19 +381,39 @@ Not there yet: `std::env` sees no arguments, and an error from the system is
 ## The compiler in Evergreen
 
 `selfhost/` is the start of the compiler written in Evergreen, built by the
-Rust compiler. So far it is the front end: `lexer.evg`, `ast.evg`,
-`parser.evg` and `printer.evg`, with a small driver.
+Rust compiler. So far it reads a program and resolves its names.
 
 ```
 evg build selfhost -o stage1
 ./stage1 print examples/vec.evg
+./stage1 resolve examples/vec.evg --target x86_64-linux
 ```
 
-`print` parses a file and writes it back out. The test in
-`tests/selfhost.rs` runs it over every `.evg` file in the repository and
-requires the Rust parser to read the same tree from the output as from the
-original. Like any Evergreen program, it only builds once the checker has
-proven it safe.
+| Stage | Files | What it does |
+|---|---|---|
+| Parse | `lexer.evg`, `ast.evg`, `parser.evg`, `printer.evg` | Source text to a tree, and back to text. |
+| Load | `load.evg`, `command.evg` | Reads core, the machine, std, the platform and the program as modules. |
+| Resolve | `resolve.evg`, `scope.evg`, `names.evg`, `model.evg`, `world.evg`, `contracts.evg` | Turns names into the program model: types, functions, traits, impls, the ideal world, and each op with its contract from core. |
+
+`print` parses a file and writes it back out. The test runs it over every
+`.evg` file in the repository and requires the Rust parser to read the same
+tree from the output as from the original.
+
+`resolve` prints what the resolver found: how many of each kind of item, the
+pointer size, and the signature of every function. The test requires the same
+lines from the Rust resolver, for one program on each of the five targets and
+for `selfhost/` itself.
+
+Both tests are in `tests/selfhost.rs`. Like any Evergreen program, `selfhost/`
+only builds once the checker has proven it safe.
+
+Not done yet in the resolver:
+
+- Names used inside ideal code are not yet rewritten to their module. Only
+  the definitions are.
+- A made type's size, `MIN`, `MAX` and the pointer size are read only when
+  written as plain numbers. Anything else needs the ideal evaluator, which is
+  the next stage.
 
 ## Adding a machine
 
