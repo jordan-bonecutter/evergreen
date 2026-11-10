@@ -93,7 +93,7 @@ impl Driver<'_, '_> {
     fn function(&mut self, function: &Function) -> Result<Value> {
         self.depth = 0;
         self.labels = 0;
-        let keep_argument = self.sequence([self.address(self.offset("frame", RETURN_SLOT)), self.get(ARGUMENT), self.numbered("store", 8)])?;
+        let keep_argument = self.sequence([self.address(self.offset("frame", RETURN_SLOT)), self.get(ARGUMENT), self.numbered("store", self.generator.program.pointer as i64)])?;
         let body = [keep_argument, self.body(&function.body)?].concat();
         let arguments = vec![Value::integer(function.frame_size), Value::integer(slots(&function.body, 0)), Value::bytes(&body)];
         self.generator.evaluator.machine("routine", arguments)

@@ -76,3 +76,11 @@ fn conforms(world: &World, decl: &ImplDecl) -> Result<()> {
         _ => Ok(()),
     })
 }
+
+pub fn pointer_size(world: &World) -> Result<u32> {
+    let size = Evaluator::new(world).machine("pointer_size", Vec::new())?;
+    match size.as_usize() {
+        Some(size @ (1 | 2 | 4 | 8)) => Ok(size as u32),
+        _ => Err(Diagnostic::unlocated(format!("a machine's `pointer_size` must be 1, 2, 4 or 8 bytes, found {}", size.show()))),
+    }
+}

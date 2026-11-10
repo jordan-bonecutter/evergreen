@@ -86,6 +86,7 @@ pub fn resolve(modules: Vec<Module>) -> Result<Program> {
         }
     }
     made::validate(&program.world)?;
+    program.pointer = made::pointer_size(&program.world)?;
     if let Some(k) = program.module_paths.iter().position(|p| p == &["std".to_owned(), "str".to_owned()]) {
         if let Some(item) = program.namespaces[k].items.get("str").copied() {
             program.prelude.insert("str".to_owned(), item);

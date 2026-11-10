@@ -160,18 +160,18 @@ impl<'g, 'a> Lowering<'g, 'a> {
         if size == 0 {
             return;
         }
-        self.emit(Inst::LoadFrame { offset: RETURN_SLOT, width: Width::B8 });
+        self.emit(Inst::LoadFrame { offset: RETURN_SLOT, width: self.pointer() });
         self.emit(Inst::CopyFromFrame { offset: from, size });
     }
 
     fn store_scalar_result(&mut self, size: u32) {
         self.emit(Inst::ToB);
-        self.emit(Inst::LoadFrame { offset: RETURN_SLOT, width: Width::B8 });
+        self.emit(Inst::LoadFrame { offset: RETURN_SLOT, width: self.pointer() });
         self.emit(Inst::Store { width: Width::of_size(size).unwrap_or(Width::B8) });
     }
 
-    fn load_slot(&mut self, slot: i32) {
-        self.emit(Inst::LoadFrame { offset: slot, width: Width::B8 });
+    fn load_slot(&mut self, slot: i32, width: Width) {
+        self.emit(Inst::LoadFrame { offset: slot, width });
     }
 
     fn intrinsic(&mut self, id: FnId) -> Result<()> {
@@ -182,58 +182,59 @@ impl<'g, 'a> Lowering<'g, 'a> {
             GenericArg::Ideal(_) => None,
         });
         let element_size = element.as_ref().map_or(0, |ty| self.layout(ty).size);
+        let (pointer, word) = (self.pointer(), self.size_word());
         match (module_name.as_str(), decl.name.as_str()) {
             ("std::alloc", "place") => {
-                self.load_slot(SELF_SLOT + 8);
+                self.load_slot(SELF_SLOT + 8, word);
                 self.emit(Inst::CopyFromFrame { offset: SELF_SLOT + 16, size: element_size });
-                self.load_slot(SELF_SLOT + 8);
-                self.store_scalar_result(8);
+                self.load_slot(SELF_SLOT + 8, word);
+                self.store_scalar_result(pointer.bytes());
             }
             ("std::alloc", "claim_array") => {
-                self.load_slot(SELF_SLOT + 24);
+                self.load_slot(SELF_SLOT + 24, word);
                 self.emit(Inst::ToB);
-                self.load_slot(SELF_SLOT + 16);
-                self.emit(Inst::Store { width: Width::B8 });
-                self.load_slot(SELF_SLOT + 8);
-                self.store_scalar_result(8);
+                self.load_slot(SELF_SLOT + 16, pointer);
+                self.emit(Inst::Store { width: word });
+                self.load_slot(SELF_SLOT + 8, word);
+                self.store_scalar_result(pointer.bytes());
             }
             ("std::alloc", "address") => {
-                self.load_slot(SELF_SLOT + 8);
-                self.emit(Inst::Load { offset: 0, width: Width::B8 });
-                self.store_scalar_result(8);
+                self.load_slot(SELF_SLOT + 8, pointer);
+                self.emit(Inst::Load { offset: 0, width: pointer });
+                self.store_scalar_result(word.bytes());
             }
             ("std::alloc", "disown") => {
-                self.load_slot(SELF_SLOT + 8);
-                self.store_scalar_result(8);
+                self.load_slot(SELF_SLOT + 8, pointer);
+                self.store_scalar_result(word.bytes());
             }
             ("std::alloc", "relocate") => {
-                self.load_slot(SELF_SLOT + 8);
-                self.emit(Inst::Load { offset: 0, width: Width::B8 });
+                self.load_slot(SELF_SLOT + 8, pointer);
+                self.emit(Inst::Load { offset: 0, width: pointer });
                 self.emit(Inst::ToB);
-                self.load_slot(SELF_SLOT + 24);
+                self.load_slot(SELF_SLOT + 24, word);
                 self.emit(Inst::Unequal);
                 self.open();
-                self.load_slot(SELF_SLOT + 16);
-                self.emit(Inst::Load { offset: 0, width: Width::B8 });
+                self.load_slot(SELF_SLOT + 16, pointer);
+                self.emit(Inst::Load { offset: 0, width: word });
                 self.emit(Inst::ToB);
                 self.emit(Inst::Const(element_size as i64));
                 self.emit(Inst::Multiply);
                 self.emit(Inst::Push);
-                self.load_slot(SELF_SLOT + 8);
-                self.emit(Inst::Load { offset: 0, width: Width::B8 });
+                self.load_slot(SELF_SLOT + 8, pointer);
+                self.emit(Inst::Load { offset: 0, width: pointer });
                 self.emit(Inst::ToB);
-                self.load_slot(SELF_SLOT + 24);
+                self.load_slot(SELF_SLOT + 24, word);
                 self.emit(Inst::CopyN);
                 let then = self.close();
                 self.emit(Inst::If { then, otherwise: Vec::new() });
-                self.load_slot(SELF_SLOT + 24);
+                self.load_slot(SELF_SLOT + 24, word);
                 self.emit(Inst::ToB);
-                self.load_slot(SELF_SLOT + 8);
-                self.emit(Inst::Store { width: Width::B8 });
-                self.load_slot(SELF_SLOT + 32);
+                self.load_slot(SELF_SLOT + 8, pointer);
+                self.emit(Inst::Store { width: pointer });
+                self.load_slot(SELF_SLOT + 32, word);
                 self.emit(Inst::ToB);
-                self.load_slot(SELF_SLOT + 16);
-                self.emit(Inst::Store { width: Width::B8 });
+                self.load_slot(SELF_SLOT + 16, pointer);
+                self.emit(Inst::Store { width: word });
             }
             _ => return Err(Diagnostic::new(decl.span, format!("no runtime implementation for extern `{}::{}`", module_name, decl.name))),
         }
@@ -455,10 +456,10 @@ impl<'g, 'a> Lowering<'g, 'a> {
         match (&ty, storage) {
             (Type::Ref(_, inner) | Type::Unique(inner, _) | Type::Shared(inner, _), Storage::Frame(disp)) => (Storage::Indirect { slot: disp, offset: 0 }, (**inner).clone()),
             (Type::Ref(_, inner) | Type::Unique(inner, _) | Type::Shared(inner, _), Storage::Indirect { .. }) => {
-                let slot = self.alloc(layout::POINTER);
+                let slot = self.alloc(layout::SLOT);
                 self.address_of_storage(storage);
-                self.emit(Inst::Load { offset: 0, width: Width::B8 });
-                self.emit(Inst::StoreFrame { offset: slot, width: Width::B8 });
+                self.emit(Inst::Load { offset: 0, width: self.pointer() });
+                self.emit(Inst::StoreFrame { offset: slot, width: self.pointer() });
                 (Storage::Indirect { slot, offset: 0 }, (**inner).clone())
             }
             _ => (storage, ty),
@@ -469,7 +470,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
         match storage {
             Storage::Frame(disp) => self.emit(Inst::Frame(disp)),
             Storage::Indirect { slot, offset } => {
-                self.load_slot(slot);
+                self.load_slot(slot, self.pointer());
                 if offset != 0 {
                     self.emit(Inst::AddConst(offset as i64));
                 }
@@ -576,6 +577,14 @@ impl<'g, 'a> Lowering<'g, 'a> {
         Width::of_size(self.layout(ty).size)
     }
 
+    fn pointer(&self) -> Width {
+        Width::of_size(self.program().pointer).expect("the resolver checked the pointer size")
+    }
+
+    fn size_word(&self) -> Width {
+        self.scalar_width(&self.machine_named("usize")).unwrap_or(Width::B8)
+    }
+
     fn missing_op(&self, name: &str, symbol: &str, types: &[&Type], span: Span) -> Diagnostic {
         let shown = types.iter().map(|ty| self.program().type_name(ty)).collect::<Vec<_>>().join(", ");
         Diagnostic::new(span, format!("the target has no `op {name}` for `{symbol}` on ({shown})"))
@@ -606,15 +615,15 @@ impl<'g, 'a> Lowering<'g, 'a> {
 
     fn emit_release(&mut self, inner: &Type) {
         self.emit(Inst::Push);
-        self.emit(Inst::Load { offset: 0, width: Width::B8 });
+        self.emit(Inst::Load { offset: 0, width: self.pointer() });
         let free = self.global_free(inner);
         self.emit(Inst::Reserve(32));
         self.emit(Inst::ToB);
         self.emit(Inst::Outgoing(8));
-        self.emit(Inst::Store { width: Width::B8 });
+        self.emit(Inst::Store { width: self.pointer() });
         self.emit(Inst::Outgoing(0));
         self.emit(Inst::ToB);
-        self.emit(Inst::Store { width: Width::B8 });
+        self.emit(Inst::Store { width: self.pointer() });
         self.emit(Inst::Outgoing(16));
         self.emit(Inst::Call(free));
         self.emit(Inst::Release(32));
@@ -625,7 +634,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
         match ty {
             Type::Unique(inner, _) => {
                 self.emit(Inst::Push);
-                self.emit(Inst::Load { offset: 0, width: Width::B8 });
+                self.emit(Inst::Load { offset: 0, width: self.pointer() });
                 self.emit(Inst::Push);
                 self.emit_drop(inner);
                 let free = self.global_free(inner);
@@ -633,10 +642,10 @@ impl<'g, 'a> Lowering<'g, 'a> {
                 self.emit(Inst::Reserve(32));
                 self.emit(Inst::ToB);
                 self.emit(Inst::Outgoing(8));
-                self.emit(Inst::Store { width: Width::B8 });
+                self.emit(Inst::Store { width: self.pointer() });
                 self.emit(Inst::Outgoing(0));
                 self.emit(Inst::ToB);
-                self.emit(Inst::Store { width: Width::B8 });
+                self.emit(Inst::Store { width: self.pointer() });
                 self.emit(Inst::Outgoing(16));
                 self.emit(Inst::Call(free));
                 self.emit(Inst::Release(32));
@@ -652,7 +661,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
                     self.emit(Inst::Reserve(16));
                     self.emit(Inst::ToB);
                     self.emit(Inst::Outgoing(0));
-                    self.emit(Inst::Store { width: Width::B8 });
+                    self.emit(Inst::Store { width: self.pointer() });
                     self.emit(Inst::Outgoing(8));
                     self.emit(Inst::Call(callee));
                     self.emit(Inst::Release(16));
@@ -764,9 +773,9 @@ impl<'g, 'a> Lowering<'g, 'a> {
                 let (len, _) = layout::field_offset(&self.generator.types, &str_type, "len").expect("str len");
                 let blob = self.generator.data(text.as_bytes());
                 self.emit(Inst::Data(blob));
-                self.emit(Inst::StoreFrame { offset: dest + data as i32, width: Width::B8 });
+                self.emit(Inst::StoreFrame { offset: dest + data as i32, width: self.pointer() });
                 self.emit(Inst::Const(text.len() as i64));
-                self.emit(Inst::StoreFrame { offset: dest + len as i32, width: Width::B8 });
+                self.emit(Inst::StoreFrame { offset: dest + len as i32, width: self.size_word() });
                 Ok(())
             }
             ExprKind::Block(block) => self.block(block, Some(dest), Some(ty)).map(|_| ()),
@@ -960,7 +969,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
     }
 
     fn temp(&mut self) -> i32 {
-        self.temps.pop().unwrap_or_else(|| self.alloc(layout::POINTER))
+        self.temps.pop().unwrap_or_else(|| self.alloc(layout::SLOT))
     }
 
     fn emit_op(&mut self, id: FnId, bindings: &[(ParamId, GenericArg)], arguments: &[(&Expr, Type)]) -> Result<()> {
@@ -1353,7 +1362,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
         loop {
             match self.deref_type(&ty) {
                 (inner, true) => {
-                    self.emit(Inst::Load { offset: 0, width: Width::B8 });
+                    self.emit(Inst::Load { offset: 0, width: self.pointer() });
                     ty = inner;
                 }
                 _ => return Ok(ty),
@@ -1824,9 +1833,9 @@ impl<'g, 'a> Lowering<'g, 'a> {
         };
         let mut staged: Vec<(i32, u32)> = Vec::new();
         if let Some(receiver) = receiver {
-            let temp = self.alloc(layout::POINTER);
+            let temp = self.alloc(layout::SLOT);
             self.receiver_address(receiver, self_type.as_ref().expect("method self type"))?;
-            self.emit(Inst::StoreFrame { offset: temp, width: Width::B8 });
+            self.emit(Inst::StoreFrame { offset: temp, width: self.pointer() });
             staged.push((temp, 8));
             if decl.receiver == ast::Receiver::Value {
                 self.note_move(receiver);
@@ -1838,7 +1847,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
             let temp = self.alloc(Layout::new(size, 8));
             if let Type::Ref(..) = param_type {
                 self.emit_scalar(arg)?;
-                self.emit(Inst::StoreFrame { offset: temp, width: Width::B8 });
+                self.emit(Inst::StoreFrame { offset: temp, width: self.pointer() });
             } else {
                 self.emit_into(arg, temp, &param_type)?;
                 self.note_move(arg);
@@ -1870,7 +1879,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
         while !self.generator.types.same(&ty.erase_places(), &self_type.erase_places()) {
             match self.deref_type(&ty) {
                 (inner, true) => {
-                    self.emit(Inst::Load { offset: 0, width: Width::B8 });
+                    self.emit(Inst::Load { offset: 0, width: self.pointer() });
                     ty = inner;
                 }
                 _ => break,

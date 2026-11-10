@@ -199,6 +199,7 @@ pub struct Program {
     pub roots: HashMap<String, ModuleId>,
     pub prelude: HashMap<String, ItemRef>,
     pub next_param: u32,
+    pub pointer: u32,
     pub ops: std::collections::BTreeMap<String, Vec<FnId>>,
     pub world: crate::ideal::world::World,
     pub swapped_dead: std::sync::Mutex<std::collections::HashSet<Span>>,

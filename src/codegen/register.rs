@@ -131,7 +131,7 @@ impl Driver<'_, '_> {
 
     fn function(&mut self, function: &Function) -> Result<()> {
         self.machine("enter", vec![Value::integer(function.frame_size)])?;
-        self.machine("store_frame", vec![Value::integer(RETURN_SLOT), self.roles.first.clone(), Value::integer(8)])?;
+        self.machine("store_frame", vec![Value::integer(RETURN_SLOT), self.roles.first.clone(), Value::integer(self.generator.program.pointer)])?;
         self.body(&function.body)?;
         self.machine("leave", Vec::new())
     }

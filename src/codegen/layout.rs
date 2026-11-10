@@ -21,8 +21,12 @@ pub fn align_up(value: u32, align: u32) -> u32 {
     if align <= 1 { value } else { value.div_ceil(align) * align }
 }
 
-pub const POINTER: Layout = Layout::new(8, 8);
+pub const SLOT: Layout = Layout::new(8, 8);
 pub const TAG: Layout = Layout::new(8, 8);
+
+pub fn pointer(types: &Types) -> Layout {
+    Layout::new(types.program.pointer, types.program.pointer)
+}
 
 pub fn layout(types: &Types, ty: &Type) -> Layout {
     match ty {
@@ -31,7 +35,7 @@ pub fn layout(types: &Types, ty: &Type) -> Layout {
             Layout::new(machine.size, machine.align)
         }
         Type::Integer => Layout::new(8, 8),
-        Type::Null | Type::Ref(..) | Type::Unique(..) | Type::Shared(..) | Type::Fn { .. } => POINTER,
+        Type::Null | Type::Ref(..) | Type::Unique(..) | Type::Shared(..) | Type::Fn { .. } => pointer(types),
         Type::Unit | Type::Never | Type::ArrayHead { .. } => Layout::new(0, 1),
         Type::Shape(inner) => layout(types, inner),
         Type::Union(members) => members.iter().map(|m| layout(types, m)).fold(Layout::new(0, 1), |acc, l| Layout::new(acc.size.max(l.size), acc.align.max(l.align))),
