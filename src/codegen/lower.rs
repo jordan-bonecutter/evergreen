@@ -11,6 +11,7 @@ use crate::model::types::*;
 use crate::program::loader::ModuleId;
 use crate::source::Span;
 use crate::syntax::ast::{self, BinaryOp, Expr, ExprKind, Pattern, Stmt, StmtKind, UnaryOp};
+use crate::syntax::desugar;
 
 struct Local {
     name: String,
@@ -644,16 +645,15 @@ impl<'g, 'a> Lowering<'g, 'a> {
                     return;
                 }
                 if let Some(variants) = self.generator.types.variants(ty) {
+                    let mut arms = Vec::new();
                     for (k, (_, payload)) in variants.iter().enumerate() {
-                        let Some(payload) = payload else { continue };
-                        if !self.needs_drop(payload) {
-                            continue;
-                        }
-                        let condition = self.tagged(place, k);
+                        let Some(payload) = payload.as_ref().filter(|payload| self.needs_drop(payload)) else { continue };
                         self.open();
                         self.drop_glue(&place.clone().offset(layout::payload_offset()), payload);
-                        let then = self.close();
-                        self.emit(Statement::If { condition, then, otherwise: Vec::new() });
+                        arms.push((k as i64, self.close()));
+                    }
+                    if !arms.is_empty() {
+                        self.emit(Statement::Switch { on: place.clone().read(layout::TAG), arms, otherwise: Vec::new() });
                     }
                 }
             }
@@ -707,7 +707,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
 
     fn composed(&self, expr: &Expr) -> Result<bool> {
         Ok(match &expr.kind {
-            ExprKind::StructLit { .. } | ExprKind::Str(_) | ExprKind::Block(_) | ExprKind::Update { .. } | ExprKind::If { .. } | ExprKind::MethodCall { .. } => true,
+            ExprKind::StructLit { .. } | ExprKind::Str(_) | ExprKind::Block(_) | ExprKind::Update { .. } | ExprKind::If { .. } | ExprKind::MethodCall { .. } | ExprKind::Match { .. } => true,
             ExprKind::Call { .. } => self.compile_time(expr).is_none(),
             ExprKind::Path(path) => self.path_variant(path)?.is_some(),
             _ => false,
@@ -735,10 +735,6 @@ impl<'g, 'a> Lowering<'g, 'a> {
                 Ok(self.read(&place, ty))
             }
             ExprKind::Associated(..) => Ok(Value::nothing()),
-            ExprKind::Match { scrutinee, arms } => {
-                let desugared = self.desugared_match(scrutinee, arms, expr.span)?;
-                self.value(&desugared, ty)
-            }
             _ => Err(Diagnostic::new(expr.span, "this expression cannot be compiled into a value")),
         }
     }
@@ -780,10 +776,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
                 let (variant_type, variant) = self.path_variant(path)?.expect("variant");
                 self.call(Callee::Variant(variant_type, variant), &[], dest, ty, expr.span)
             }
-            ExprKind::Match { scrutinee, arms } => {
-                let desugared = self.desugared_match(scrutinee, arms, expr.span)?;
-                self.into(&desugared, dest, ty)
-            }
+            ExprKind::Match { scrutinee, arms } => self.switch(scrutinee, arms, dest, ty, expr.span),
             _ => {
                 let value = self.plain(expr, ty)?;
                 self.store(dest.clone(), value);
@@ -963,10 +956,6 @@ impl<'g, 'a> Lowering<'g, 'a> {
             };
         }
         match &expr.kind {
-            ExprKind::Match { scrutinee, arms } => {
-                let desugared = self.desugared_match(scrutinee, arms, expr.span)?;
-                self.scalar(&desugared, expected)
-            }
             ExprKind::Slice { .. } => Err(Diagnostic::new(expr.span, "a slice must be borrowed: write `&a[low..high]`")),
             ExprKind::Integer(value) => self.literal(Ideal::Integer(value.clone()), expected, expr.span),
             ExprKind::Bool(value) => self.literal(Ideal::Boolean(*value), Some(self.bool_type()), expr.span),
@@ -1021,7 +1010,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
                 let (place, _) = self.aggregate(subject)?;
                 Ok(self.tagged(&place, index))
             }
-            ExprKind::Call { .. } | ExprKind::MethodCall { .. } | ExprKind::Block(_) | ExprKind::If { .. } | ExprKind::Update { .. } | ExprKind::Str(_) | ExprKind::StructLit { .. } => {
+            ExprKind::Call { .. } | ExprKind::MethodCall { .. } | ExprKind::Block(_) | ExprKind::If { .. } | ExprKind::Match { .. } | ExprKind::Update { .. } | ExprKind::Str(_) | ExprKind::StructLit { .. } => {
                 let ty = match (self.type_of(expr)?, expected) {
                     (Type::Integer | Type::Rational, Some(expected)) => expected,
                     (ty, _) => ty,
@@ -1183,18 +1172,63 @@ impl<'g, 'a> Lowering<'g, 'a> {
     }
 
     fn payloads_same(&mut self, payloads: &[(usize, Type)], first: &Location, second: &Location, out: &Location) {
-        let Some(((index, payload), rest)) = payloads.split_first() else {
-            return self.store(out.clone(), self.word(1, self.truth()));
-        };
-        let condition = self.tagged(first, *index);
         let offset = layout::payload_offset();
-        self.open();
-        self.same(payload, &first.clone().offset(offset), &second.clone().offset(offset), out);
-        let then = self.close();
-        self.open();
-        self.payloads_same(rest, first, second, out);
-        let otherwise = self.close();
-        self.emit(Statement::If { condition, then, otherwise });
+        let arms = payloads
+            .iter()
+            .map(|(index, payload)| {
+                self.open();
+                self.same(payload, &first.clone().offset(offset), &second.clone().offset(offset), out);
+                (*index as i64, self.close())
+            })
+            .collect();
+        self.emit(Statement::Switch { on: first.clone().read(layout::TAG), arms, otherwise: Vec::new() });
+    }
+
+    fn switch(&mut self, scrutinee: &Expr, arms: &[ast::MatchArm], dest: &Location, ty: &Type, span: Span) -> Result<()> {
+        let aggregate = self.aggregate_type(scrutinee)?;
+        let variants = self.generator.types.variants(&aggregate).ok_or_else(|| Diagnostic::new(scrutinee.span, format!("`{}` is not a pattern type", self.program().type_name(&aggregate))))?;
+        let names: Vec<String> = variants.into_iter().map(|(name, _)| name).collect();
+        desugar::covers(scrutinee, arms, &names, span)?;
+        let (place, _) = self.aggregate(scrutinee)?;
+        let before = self.moves();
+        let mut seen = vec![false; names.len()];
+        let mut lowered = Vec::new();
+        for arm in arms {
+            let index = arm.variant.as_ref().and_then(|variant| names.iter().position(|name| *name == variant.name));
+            if index.is_some_and(|index| std::mem::replace(&mut seen[index], true)) {
+                continue;
+            }
+            self.restore_moves(&before);
+            self.open();
+            let arm_type = self.block(&desugar::arm_body(scrutinee, arm), Some(dest), Some(ty))?;
+            lowered.push((index, self.close(), self.moves(), matches!(arm_type, Type::Never)));
+            if index.is_none() {
+                break;
+            }
+        }
+        let mut ending = lowered.iter().filter(|(_, _, _, diverged)| !diverged).map(|(_, _, after, _)| after);
+        if let Some(first) = ending.next() {
+            self.restore_moves(first);
+            for after in ending {
+                let merged = self.moves();
+                self.merge_moves(&merged, after);
+            }
+        }
+        let merged = self.moves();
+        for (_, statements, after, diverged) in &mut lowered {
+            if !*diverged {
+                self.open();
+                self.equalize(after, &merged);
+                statements.extend(self.close());
+            }
+        }
+        let (_, otherwise, _, _) = lowered.pop().expect("a match has an arm");
+        let arms: Vec<(i64, Vec<Statement>)> = lowered.into_iter().filter_map(|(index, statements, _, _)| index.map(|index| (index as i64, statements))).collect();
+        match arms.is_empty() {
+            true => otherwise.into_iter().for_each(|statement| self.emit(statement)),
+            false => self.emit(Statement::Switch { on: place.read(layout::TAG), arms, otherwise }),
+        }
+        Ok(())
     }
 
     fn place(&mut self, expr: &Expr) -> Result<Location> {

@@ -45,6 +45,7 @@ pub enum Statement {
     Call { callee: FnRef, receiver: Option<Value>, arguments: Vec<Value>, result: Option<Location>, returns: Layout },
     Swap { first: Location, second: Location, layout: Layout },
     If { condition: Value, then: Vec<Statement>, otherwise: Vec<Statement> },
+    Switch { on: Value, arms: Vec<(i64, Vec<Statement>)>, otherwise: Vec<Statement> },
     Loop { test: Vec<Statement>, condition: Value, body: Vec<Statement> },
     Break,
     Continue,
@@ -149,6 +150,10 @@ impl Function {
             Statement::Swap { first, second, layout } => format!("{pad}swap {} bytes of {} and {}\n", layout.size, self.location(first), self.location(second)),
             Statement::If { condition, then, otherwise } if otherwise.is_empty() => format!("{pad}if {} {{\n{}{pad}}}\n", self.value(condition), self.block(then, depth + 1)),
             Statement::If { condition, then, otherwise } => format!("{pad}if {} {{\n{}{pad}}} else {{\n{}{pad}}}\n", self.value(condition), self.block(then, depth + 1), self.block(otherwise, depth + 1)),
+            Statement::Switch { on, arms, otherwise } => {
+                let arms = arms.iter().map(|(number, arm)| format!("{pad}    {number} {{\n{}{pad}    }}\n", self.block(arm, depth + 2))).collect::<String>();
+                format!("{pad}switch {} {{\n{arms}{pad}    else {{\n{}{pad}    }}\n{pad}}}\n", self.value(on), self.block(otherwise, depth + 2))
+            }
             Statement::Loop { test, condition, body } => format!("{pad}loop {{\n{}{pad}    break unless {}\n{}{pad}}}\n", self.block(test, depth + 1), self.value(condition), self.block(body, depth + 1)),
             Statement::Break => format!("{pad}break\n"),
             Statement::Continue => format!("{pad}continue\n"),

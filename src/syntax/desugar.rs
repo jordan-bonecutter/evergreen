@@ -2,7 +2,10 @@ use crate::diagnostics::{Diagnostic, Result};
 use crate::source::Span;
 use crate::syntax::ast::*;
 
-pub fn match_to_if(scrutinee: &Expr, arms: &[MatchArm], variants: &[String], span: Span) -> Result<Expr> {
+pub fn covers(scrutinee: &Expr, arms: &[MatchArm], variants: &[String], span: Span) -> Result<bool> {
+    if arms.is_empty() {
+        return Err(Diagnostic::new(span, "`match` needs at least one arm"));
+    }
     if !matches!(scrutinee.kind, ExprKind::Path(_) | ExprKind::Field(..) | ExprKind::SelfValue | ExprKind::Unary(UnaryOp::Deref, _) | ExprKind::Index(..)) {
         return Err(Diagnostic::new(scrutinee.span, "a runtime `match` needs a place; bind the value with `let` first"));
     }
@@ -21,6 +24,11 @@ pub fn match_to_if(scrutinee: &Expr, arms: &[MatchArm], variants: &[String], spa
         let missing: Vec<&str> = variants.iter().zip(&covered).filter(|(_, c)| !**c).map(|(v, _)| v.as_str()).collect();
         return Err(Diagnostic::new(span, format!("`match` does not cover {}", missing.join(", "))));
     }
+    Ok(wildcard)
+}
+
+pub fn match_to_if(scrutinee: &Expr, arms: &[MatchArm], variants: &[String], span: Span) -> Result<Expr> {
+    let wildcard = covers(scrutinee, arms, variants, span)?;
     let mut chain: Option<Expr> = None;
     for (k, arm) in arms.iter().enumerate().rev() {
         let body = arm_body(scrutinee, arm);
@@ -36,7 +44,7 @@ pub fn match_to_if(scrutinee: &Expr, arms: &[MatchArm], variants: &[String], spa
     chain.ok_or_else(|| Diagnostic::new(span, "`match` needs at least one arm"))
 }
 
-fn arm_body(scrutinee: &Expr, arm: &MatchArm) -> Block {
+pub fn arm_body(scrutinee: &Expr, arm: &MatchArm) -> Block {
     let mut stmts = Vec::new();
     if let (Some(variant), Some(binding)) = (&arm.variant, &arm.binding) {
         let target = TypeExpr { span: variant.span, kind: TypeKind::Path(variant_path(variant)) };

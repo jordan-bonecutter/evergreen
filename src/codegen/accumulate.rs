@@ -152,6 +152,13 @@ impl Accumulator<'_, '_> {
                 let otherwise = self.nested(|accumulator| accumulator.statements(otherwise));
                 self.emit(Inst::If { then, otherwise });
             }
+            Statement::Switch { on, arms, otherwise } => {
+                let kept = self.alloc(layout::SLOT);
+                let width = Width::of_size(on.layout.size).unwrap_or(Width::B8);
+                self.scalar(on);
+                self.emit(Inst::StoreFrame { offset: kept, width });
+                self.arms(kept, width, arms, otherwise);
+            }
             Statement::Loop { test, condition, body } => {
                 let condition = self.nested(|accumulator| {
                     accumulator.statements(test);
@@ -168,6 +175,17 @@ impl Accumulator<'_, '_> {
             }
             Statement::Panic => self.emit(Inst::Panic),
         }
+    }
+
+    fn arms(&mut self, kept: i32, width: Width, arms: &[(i64, Vec<Statement>)], otherwise: &[Statement]) {
+        let Some(((number, arm), rest)) = arms.split_first() else { return self.statements(otherwise) };
+        self.emit(Inst::LoadFrame { offset: kept, width });
+        self.emit(Inst::ToB);
+        self.emit(Inst::Const(*number));
+        self.emit(Inst::Equal);
+        let then = self.nested(|accumulator| accumulator.statements(arm));
+        let otherwise = self.nested(|accumulator| accumulator.arms(kept, width, rest, otherwise));
+        self.emit(Inst::If { then, otherwise });
     }
 
     fn room(&mut self, returned: Layout) -> i32 {

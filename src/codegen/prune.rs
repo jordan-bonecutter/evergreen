@@ -123,6 +123,11 @@ fn block(statements: &mut [Statement], seen: &mut dyn FnMut(Seen)) {
             block(then, seen);
             block(otherwise, seen);
         }
+        Statement::Switch { on, arms, otherwise } => {
+            operand(on, seen);
+            arms.iter_mut().for_each(|(_, arm)| block(arm, seen));
+            block(otherwise, seen);
+        }
         Statement::Loop { test, condition, body } => {
             block(test, seen);
             operand(condition, seen);
@@ -171,6 +176,7 @@ fn diverges(statement: &Statement) -> bool {
     match statement {
         Statement::Return(_) | Statement::Break | Statement::Continue | Statement::Panic => true,
         Statement::If { then, otherwise, .. } => then.last().is_some_and(diverges) && otherwise.last().is_some_and(diverges),
+        Statement::Switch { arms, otherwise, .. } => arms.iter().all(|(_, arm)| arm.last().is_some_and(diverges)) && otherwise.last().is_some_and(diverges),
         _ => false,
     }
 }
@@ -269,6 +275,23 @@ impl Pruner<'_> {
                     None => kept.push(Statement::If { condition, then, otherwise }),
                 }
             }
+            Statement::Switch { on, arms, otherwise } => {
+                let otherwise = self.block(otherwise);
+                let total = arms.len();
+                let arms: Vec<(i64, Vec<Statement>)> = arms.into_iter().map(|(number, arm)| (number, self.block(arm))).filter(|(_, arm)| !(arm.is_empty() && otherwise.is_empty())).collect();
+                self.changed |= arms.len() < total;
+                match constant(&on) {
+                    Some(chosen) => {
+                        self.drop();
+                        kept.extend(arms.into_iter().find(|(number, _)| *number as u64 == chosen).map_or(otherwise, |(_, arm)| arm));
+                    }
+                    None if arms.is_empty() => {
+                        self.drop();
+                        kept.extend(otherwise);
+                    }
+                    None => kept.push(Statement::Switch { on, arms, otherwise }),
+                }
+            }
             Statement::Loop { test, condition, body } => {
                 let (test, body) = (self.block(test), self.block(body));
                 match known(&condition) {
@@ -362,6 +385,13 @@ mod tests {
         let pruned = prune(vec![main], FnRef(0), vec![b"unused".to_vec()]);
         assert!(pruned.data.is_empty());
         assert!(matches!(statements(&pruned.functions[0]), [Statement::Return(Some(_))]));
+    }
+
+    #[test]
+    fn a_switch_on_a_known_number_keeps_only_that_arm() {
+        let switch = Statement::Switch { on: number(1), arms: vec![(0, vec![call(1, None)]), (1, vec![call(2, None)])], otherwise: vec![call(3, None)] };
+        let pruned = prune(vec![function(0, vec![switch, Statement::Return(Some(number(3)))]), returns(1), returns(2), returns(3)], FnRef(0), Vec::new());
+        assert_eq!(pruned.kept, vec![0, 2]);
     }
 
     #[test]
