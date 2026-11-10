@@ -1,0 +1,128 @@
+const PAGE: Integer = 65536;
+const STACK_SIZE: Integer = 1048576;
+const DATA: Integer = 5120;
+
+const FRAME: Integer = 1;
+const FIRST: Integer = 2;
+const SECOND: Integer = 3;
+
+const WRAP: list<Byte> = [0xA7];
+const TO_WORD: list<Byte> = [0xAD];
+const ADD: list<Byte> = [0x7C];
+const SUBTRACT: list<Byte> = [0x7D];
+const MULTIPLY: list<Byte> = [0x7E];
+const END: list<Byte> = [0x0B];
+const ELSE: list<Byte> = [0x05];
+const UNREACHABLE: list<Byte> = [0x00];
+const WORD: list<Byte> = [0x7E];
+
+ideal fn zeros(count: Integer) -> list<Byte>
+    where 0 <= count
+    ensures result.len() == count
+{
+    if count == 0 {
+        return [];
+    }
+    let half = zeros(count >> 1);
+    if count & 1 == 1 { half ++ half ++ [0] } else { half ++ half }
+}
+
+ideal fn ascii(text: estr) -> list<Byte> {
+    if text.len() == 0 { [] } else { [Integer::from(text[0])] ++ ascii(text[1..]) }
+}
+
+ideal fn align(value: Integer, to: Integer) -> Integer {
+    (value + to - 1) & (0 - to)
+}
+
+ideal fn uleb(value: Integer) -> list<Byte>
+    where 0 <= value
+{
+    if value < 128 { [value] } else { [(value & 127) | 128] ++ uleb(value >> 7) }
+}
+
+ideal fn sleb(value: Integer) -> list<Byte> {
+    let byte = value & 127;
+    let rest = value >> 7;
+    let done = (rest == 0 && byte & 64 == 0) || (rest == -1 && byte & 64 != 0);
+    if done { [byte] } else { [byte | 128] ++ sleb(rest) }
+}
+
+ideal fn word(value: Integer) -> list<Byte> {
+    let wrapped = if value >= 0x8000000000000000 { value - 0x10000000000000000 } else { value };
+    [0x42] ++ sleb(wrapped)
+}
+
+ideal fn local_get(index: Integer) -> list<Byte> {
+    [0x20] ++ uleb(index)
+}
+
+ideal fn local_set(index: Integer) -> list<Byte> {
+    [0x21] ++ uleb(index)
+}
+
+ideal fn global_get(index: Integer) -> list<Byte> {
+    [0x23] ++ uleb(index)
+}
+
+ideal fn global_set(index: Integer) -> list<Byte> {
+    [0x24] ++ uleb(index)
+}
+
+ideal fn load_word(size: Integer) -> list<Byte>
+    where size == 1 || size == 2 || size == 4 || size == 8
+{
+    let opcode = if size == 8 { 0x29 } else if size == 4 { 0x35 } else if size == 2 { 0x33 } else { 0x31 };
+    [opcode, 0, 0]
+}
+
+ideal fn store_word(size: Integer) -> list<Byte>
+    where size == 1 || size == 2 || size == 4 || size == 8
+{
+    let opcode = if size == 8 { 0x37 } else if size == 4 { 0x3E } else if size == 2 { 0x3D } else { 0x3C };
+    [opcode, 0, 0]
+}
+
+ideal fn sign_extend(size: Integer) -> list<Byte>
+    where size == 1 || size == 2 || size == 4 || size == 8
+{
+    if size == 8 { [] } else if size == 4 { [0xC4] } else if size == 2 { [0xC3] } else { [0xC2] }
+}
+
+ideal fn sign_extend_both(size: Integer) -> list<Byte> {
+    if size == 8 {
+        return [];
+    }
+    local_set(SECOND) ++ sign_extend(size) ++ local_get(SECOND) ++ sign_extend(size)
+}
+
+ideal fn section(id: Integer, payload: list<Byte>) -> list<Byte> {
+    [id] ++ uleb(payload.len()) ++ payload
+}
+
+ideal fn name(text: estr) -> list<Byte> {
+    uleb(text.len()) ++ ascii(text)
+}
+
+ideal fn sized(bodies: list<list<Byte>>, from: Integer, to: Integer) -> list<Byte> {
+    if to == from {
+        return [];
+    }
+    if to - from == 1 {
+        return uleb(bodies[from].len()) ++ bodies[from];
+    }
+    let middle = (from + to) >> 1;
+    sized(bodies, from, middle) ++ sized(bodies, middle, to)
+}
+
+ideal fn memory_bytes() -> list<Byte> {
+    [0x3F, 0x00] ++ TO_WORD ++ word(PAGE) ++ MULTIPLY
+}
+
+ideal fn entry(main: Integer, result: Integer) -> list<Byte> {
+    let locals = uleb(1) ++ uleb(1) ++ WORD;
+    let frame = global_get(0) ++ word(16) ++ SUBTRACT ++ [0x22, 0] ++ global_set(0);
+    let call = local_get(0) ++ [0x10] ++ uleb(1 + main);
+    let value = if result == 0 { word(0) } else { local_get(0) ++ WRAP ++ load_word(result) };
+    locals ++ frame ++ call ++ value ++ END
+}

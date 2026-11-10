@@ -144,7 +144,7 @@ const bytes = readFileSync(process.argv.at(-1));
 let instance;
 const imports = { evergreen: { console_write(fd, pointer, count) {
   const view = new Uint8Array(instance.exports.memory.buffer, Number(pointer), Number(count));
-  writeSync(1, view);
+  writeSync(Number(fd), view);
   return 0n;
 } } };
 ({ instance } = await WebAssembly.instantiate(bytes, imports));
