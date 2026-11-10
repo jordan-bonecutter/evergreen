@@ -1,0 +1,96 @@
+const IMAGE_BASE: Integer = 0x400000;
+const HEADERS_SIZE: Integer = 0x400;
+const DATA_OFFSET: Integer = 0x1000;
+const IMPORTS_OFFSET: Integer = 0x2000;
+const CODE_OFFSET: Integer = 0x3000;
+const SECTION_ALIGNMENT: Integer = 0x1000;
+const FILE_ALIGNMENT: Integer = 0x200;
+const STACK_RESERVE: Integer = 0x4000000;
+
+const PANIC_MESSAGE: estr = "evergreen: panic\n";
+const LIBRARY: estr = "kernel32.dll";
+const IMPORTS: list<estr> = ["ExitProcess", "GetStdHandle", "WriteFile", "ReadFile", "CreateFileA", "CloseHandle", "DeleteFileA", "VirtualAlloc", "VirtualFree"];
+
+const EXIT_PROCESS: Integer = 0;
+const GET_STD_HANDLE: Integer = 1;
+const WRITE_FILE: Integer = 2;
+const READ_FILE: Integer = 3;
+const CREATE_FILE: Integer = 4;
+const CLOSE_HANDLE: Integer = 5;
+const DELETE_FILE: Integer = 6;
+const VIRTUAL_ALLOC: Integer = 7;
+const VIRTUAL_FREE: Integer = 8;
+
+ideal fn align_up(value: Integer, to: Integer) -> Integer {
+    (value + to - 1) & (0 - to)
+}
+
+ideal fn import_address(slot: Integer) -> Integer
+    where 0 <= slot && slot < IMPORTS.len()
+{
+    IMAGE_BASE + IMPORTS_OFFSET + 8 * slot
+}
+
+ideal fn hint_name(name: estr) -> list<Byte> {
+    let entry = [0, 0] ++ ascii(name) ++ [0];
+    if entry.len() & 1 == 1 { entry ++ [0] } else { entry }
+}
+
+ideal fn hint_names(names: list<estr>) -> list<Byte> {
+    if names.len() == 0 { [] } else { hint_name(names[0]) ++ hint_names(names[1..]) }
+}
+
+ideal fn thunks(names: list<estr>, at: Integer) -> list<Byte> {
+    if names.len() == 0 {
+        return le(0, 8);
+    }
+    le(at, 8) ++ thunks(names[1..], at + hint_name(names[0]).len())
+}
+
+ideal fn import_slots() -> Integer {
+    (IMPORTS.len() + 1) * 8
+}
+
+ideal fn import_directory() -> Integer {
+    IMPORTS_OFFSET + 2 * import_slots()
+}
+
+ideal fn import_table() -> list<Byte> {
+    let library = import_directory() + 40;
+    let name = ascii(LIBRARY) ++ [0, 0];
+    let table = thunks(IMPORTS, library + name.len());
+    let entry = le(IMPORTS_OFFSET + import_slots(), 4) ++ le(0, 4) ++ le(0, 4) ++ le(library, 4) ++ le(IMPORTS_OFFSET, 4);
+    table ++ table ++ entry ++ zeros(20) ++ name ++ hint_names(IMPORTS)
+}
+
+ideal fn section(name: estr, size: Integer, address: Integer, stored: Integer, at: Integer, kind: Integer) -> list<Byte>
+    where name.len() <= 8
+{
+    ascii(name) ++ zeros(8 - name.len()) ++ le(size, 4) ++ le(address, 4) ++ le(stored, 4) ++ le(at, 4) ++ zeros(12) ++ le(kind, 4)
+}
+
+ideal fn optional_header(code_size: Integer, stored_code: Integer) -> list<Byte>
+    ensures result.len() == 240
+{
+    let image = align_up(CODE_OFFSET + code_size, SECTION_ALIGNMENT);
+    let standard = le(0x20B, 2) ++ [1, 0] ++ le(stored_code, 4) ++ le(CODE_OFFSET - DATA_OFFSET, 4) ++ le(0, 4) ++ le(CODE_OFFSET, 4) ++ le(CODE_OFFSET, 4);
+    let layout = le(IMAGE_BASE, 8) ++ le(SECTION_ALIGNMENT, 4) ++ le(FILE_ALIGNMENT, 4);
+    let versions = le(6, 2) ++ le(0, 2) ++ le(0, 2) ++ le(0, 2) ++ le(6, 2) ++ le(0, 2) ++ le(0, 4);
+    let sizes = le(image, 4) ++ le(HEADERS_SIZE, 4) ++ le(0, 4) ++ le(3, 2) ++ le(0x8100, 2);
+    let memory = le(STACK_RESERVE, 8) ++ le(0x10000, 8) ++ le(0x100000, 8) ++ le(0x1000, 8) ++ le(0, 4) ++ le(16, 4);
+    let imports = le(import_directory(), 4) ++ le(40, 4);
+    let addresses = le(IMPORTS_OFFSET, 4) ++ le(import_slots(), 4);
+    standard ++ layout ++ versions ++ sizes ++ memory ++ zeros(8) ++ imports ++ zeros(80) ++ addresses ++ zeros(24)
+}
+
+ideal fn pe(machine: Integer, code: list<Byte>) -> list<Byte> {
+    let imports = import_table();
+    let data_size = CODE_OFFSET - DATA_OFFSET;
+    let data = zeros(IMPORTS_OFFSET - DATA_OFFSET) ++ imports ++ zeros(CODE_OFFSET - IMPORTS_OFFSET - imports.len());
+    let stored_code = align_up(code.len(), FILE_ALIGNMENT);
+    let dos = [0x4D, 0x5A] ++ zeros(58) ++ le(0x40, 4);
+    let coff = [0x50, 0x45, 0, 0] ++ le(machine, 2) ++ le(2, 2) ++ zeros(12) ++ le(240, 2) ++ le(0x23, 2);
+    let sections = section(".data", data_size, DATA_OFFSET, data_size, HEADERS_SIZE, 0xC0000040) ++ section(".text", code.len(), CODE_OFFSET, stored_code, HEADERS_SIZE + data_size, 0xE0000020);
+    let headers = dos ++ coff ++ optional_header(code.len(), stored_code) ++ sections;
+    headers ++ zeros(HEADERS_SIZE - headers.len()) ++ data ++ code ++ zeros(stored_code - code.len())
+}

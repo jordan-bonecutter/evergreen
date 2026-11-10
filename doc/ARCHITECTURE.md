@@ -41,7 +41,7 @@ module `std::sys`, then your program. A platform supports a machine by having
 a directory for it; `x86_64-web` is an error because `platforms/web/x86_64`
 does not exist.
 
-Built today: `x86_64-linux`, `aarch64-linux`, `wasm32-web`.
+Built today: `x86_64-linux`, `aarch64-linux`, `x86_64-windows`, `wasm32-web`.
 
 The pieces the compiler asks for are all `ideal fn`s, so "generating code"
 means "running the target's Evergreen at compile time and writing down the
@@ -263,8 +263,28 @@ Any program can register its own op the same way.
   says how to emit them.
 - The allocator's five pointer-juggling primitives in `std/alloc` are
   compiler intrinsics.
-- An emitter cannot name anything outside itself. Windows needs that: its
-  system calls go through an import table.
+
+## Windows
+
+Windows has no stable system calls: a program calls `kernel32.dll` through an
+import table the loader fills in. `platforms/windows` does that without any
+help from the compiler, because the platform owns the whole file:
+
+- `pe.evg` writes the executable. It puts the import table at a fixed
+  address, so slot `k` is always at `import_address(k)`.
+- An emitter calls a Windows function with one instruction that reads that
+  slot: `call [import_address(WRITE_FILE)]`.
+- `windows_call` wraps it in what the Windows calling convention wants: a 16
+  byte aligned stack and room for the callee to spill its arguments.
+- `sys.evg` builds the rest of `std::sys` in ordinary Evergreen on top:
+  `open` picks `CreateFileA` arguments, `reserve` commits arena memory with
+  `VirtualAlloc`.
+
+To call another Windows function, add its name to `IMPORTS` and register an
+op that calls its slot.
+
+Not there yet: `std::env` sees no arguments, and listing a directory returns
+an error.
 
 ## Adding a machine
 
@@ -281,6 +301,8 @@ aarch64 was added this way with no change to the compiler.
 1. Make `platforms/<name>/` with the shared part of `std::sys`.
 2. For each machine, add `platforms/<name>/<machine>/` with the platform
    trait (`start`, `panic`, `program`) and the system ops.
-3. If programs need a host to run, add `run.mjs`; `evg run` hands it the
-   output file. Otherwise `evg run` executes the file, through
-   `qemu-<machine>` when the machine is not the host's.
+3. Say how `evg run` should start a program when the host cannot:
+   `run.mjs` is run with node and handed the output file; `emulator` names a
+   command, like `wine`, used when the host is another operating system.
+   Without either, `evg run` executes the file, through `qemu-<machine>`
+   when the machine is not the host's.

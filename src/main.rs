@@ -105,10 +105,16 @@ fn write_executable(path: &PathBuf, image: &[u8]) -> std::io::Result<()> {
 fn runner(options: &Options, output: &PathBuf) -> std::process::Command {
     let hosted = options.platform.join("run.mjs");
     let machine = options.machine_name();
+    let foreign = options.platform.file_name().is_none_or(|platform| platform != std::env::consts::OS);
+    let emulator = std::fs::read_to_string(options.platform.join("emulator")).ok().filter(|_| foreign);
     if hosted.is_file() {
         let mut node = std::process::Command::new("node");
         node.arg(hosted).arg(output);
         node
+    } else if let Some(emulator) = emulator {
+        let mut emulated = std::process::Command::new(emulator.trim());
+        emulated.arg(output);
+        emulated
     } else if machine != std::env::consts::ARCH {
         let mut emulator = std::process::Command::new(format!("qemu-{machine}"));
         emulator.arg(output);

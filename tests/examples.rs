@@ -30,15 +30,25 @@ fn expect_native(target: &str) {
     }
 }
 
+fn installed(command: &str) -> bool {
+    Command::new(command).arg("--version").output().is_ok_and(|output| output.status.success())
+}
+
 fn can_run(machine: &str) -> bool {
-    let emulated = Command::new(format!("qemu-{machine}")).arg("--version").output().is_ok_and(|output| output.status.success());
-    std::env::consts::ARCH == machine || emulated
+    std::env::consts::ARCH == machine || installed(&format!("qemu-{machine}"))
 }
 
 #[test]
 fn examples_run_on_x86_64() {
-    if can_run("x86_64") {
+    if can_run("x86_64") && std::env::consts::OS == "linux" {
         expect_native("x86_64-linux");
+    }
+}
+
+#[test]
+fn examples_run_on_windows() {
+    if can_run("x86_64") && (std::env::consts::OS == "windows" || installed("wine")) {
+        expect_native("x86_64-windows");
     }
 }
 

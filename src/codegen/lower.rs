@@ -301,7 +301,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
             (_, true) => Type::Never,
             (Some(tail), false) => {
                 let ty = self.type_of(tail)?;
-                let ty = if ty.has_params() { expected.cloned().unwrap_or(ty) } else { ty };
+                let ty = if ty.has_params() || ty.is_literal() { expected.cloned().unwrap_or(ty) } else { ty };
                 match dest {
                     Some(dest) => self.emit_into(tail, dest, &ty)?,
                     None => self.discard(tail, &ty)?,
