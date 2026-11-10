@@ -74,8 +74,11 @@ impl<'w> Evaluator<'w> {
     }
 
     pub fn machine(&self, name: &str, arguments: Vec<Value>) -> Result<Value> {
-        let decl = self.world.machine().ok_or_else(|| Diagnostic::unlocated("the target does not say what kind of machine it is: it needs an `ideal impl RegisterMachine` or `ideal impl StackMachine`"))?;
-        let function = member(decl, name)?;
+        let (decl, function) = self
+            .world
+            .inhabited()
+            .find_map(|decl| functions(decl).find(|function| function.name.name == name).map(|function| (decl, function)))
+            .ok_or_else(|| Diagnostic::unlocated(format!("neither the machine nor the platform says how to `{name}`")))?;
         let key = (function as *const FnDecl as usize, arguments);
         if let Some(known) = self.memo.borrow().get(&key) {
             return Ok(known.clone());

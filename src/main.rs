@@ -39,25 +39,33 @@ enum Command {
 struct Paths {
     #[arg(long, default_value_os_t = Options::default_std())]
     std: PathBuf,
-    #[arg(long, default_value_os_t = Options::default_target())]
-    target: PathBuf,
+    #[arg(long, default_value = "x86_64-linux")]
+    target: String,
+    #[arg(long, default_value_os_t = Options::default_machines())]
+    machines: PathBuf,
+    #[arg(long, default_value_os_t = Options::default_platforms())]
+    platforms: PathBuf,
 }
 
 impl Paths {
-    fn options(self, root: PathBuf) -> Options {
-        Options { root, std: self.std, target: self.target }
+    fn options(self, root: PathBuf) -> Option<Options> {
+        let Some((machine, platform)) = self.target.split_once('-') else {
+            eprintln!("error: a target is `<machine>-<platform>`, like `x86_64-linux`; found `{}`", self.target);
+            return None;
+        };
+        Some(Options { root, std: self.std, machine: self.machines.join(machine), platform: self.platforms.join(platform) })
     }
 }
 
 fn main() -> ExitCode {
     match Cli::parse().command {
         Command::Parse { files } => parse_files(&files),
-        Command::Check { root, paths } => check(paths.options(root)).map_or(ExitCode::FAILURE, |_| ExitCode::SUCCESS),
+        Command::Check { root, paths } => paths.options(root).and_then(check).map_or(ExitCode::FAILURE, |_| ExitCode::SUCCESS),
         Command::Build { root, output, paths } => {
             let output = output.unwrap_or_else(|| root.with_extension(""));
-            build(paths.options(root), &output).map_or(ExitCode::FAILURE, |_| ExitCode::SUCCESS)
+            paths.options(root).and_then(|options| build(options, &output)).map_or(ExitCode::FAILURE, |_| ExitCode::SUCCESS)
         }
-        Command::Run { root, paths } => run(paths.options(root)),
+        Command::Run { root, paths } => paths.options(root).map_or(ExitCode::FAILURE, run),
     }
 }
 
@@ -82,11 +90,10 @@ fn check(options: Options) -> Option<(SourceMap, evergreen::model::decls::Progra
     }
 }
 
-fn build(options: Options, output: &PathBuf) -> Option<&'static str> {
+fn build(options: Options, output: &PathBuf) -> Option<()> {
     let (sources, program) = check(options)?;
-    let compiled = evergreen::codegen::compile(&program).map_err(|diagnostic| eprint!("{}", diagnostic.render(&sources))).ok()?;
-    write_executable(output, &compiled.image).map_err(|error| eprintln!("error: cannot write {}: {error}", output.display())).ok()?;
-    Some(compiled.extension)
+    let image = evergreen::codegen::compile(&program).map_err(|diagnostic| eprint!("{}", diagnostic.render(&sources))).ok()?;
+    write_executable(output, &image).map_err(|error| eprintln!("error: cannot write {}: {error}", output.display())).ok()
 }
 
 fn write_executable(path: &PathBuf, image: &[u8]) -> std::io::Result<()> {
@@ -95,20 +102,34 @@ fn write_executable(path: &PathBuf, image: &[u8]) -> std::io::Result<()> {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
 }
 
+fn runner(options: &Options, output: &PathBuf) -> std::process::Command {
+    let hosted = options.platform.join("run.mjs");
+    let machine = options.machine_name();
+    if hosted.is_file() {
+        let mut node = std::process::Command::new("node");
+        node.arg(hosted).arg(output);
+        node
+    } else if machine != std::env::consts::ARCH {
+        let mut emulator = std::process::Command::new(format!("qemu-{machine}"));
+        emulator.arg(output);
+        emulator
+    } else {
+        std::process::Command::new(output)
+    }
+}
+
 fn run(options: Options) -> ExitCode {
     let output = std::env::temp_dir().join(format!("evg-run-{}", std::process::id()));
-    let Some(extension) = build(options, &output) else {
+    let mut command = runner(&options, &output);
+    if build(options, &output).is_none() {
         return ExitCode::FAILURE;
-    };
-    let status = match extension {
-        "wasm" => std::process::Command::new("node").arg("--input-type=module").arg("-e").arg(WASM_RUNNER).arg("--").arg(&output).status(),
-        _ => std::process::Command::new(&output).status(),
-    };
+    }
+    let status = command.status();
     let _ = std::fs::remove_file(&output);
     match status {
         Ok(status) => ExitCode::from(status.code().unwrap_or(1).clamp(0, 255) as u8),
         Err(error) => {
-            eprintln!("error: cannot run program: {error}");
+            eprintln!("error: cannot run {:?}: {error}", command.get_program());
             ExitCode::FAILURE
         }
     }
@@ -137,22 +158,3 @@ fn parse_files(files: &[PathBuf]) -> ExitCode {
     }
     if failures == 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }
-
-const WASM_RUNNER: &str = r#"
-import { readFileSync, writeSync } from 'node:fs';
-const bytes = readFileSync(process.argv.at(-1));
-let instance;
-const imports = { evergreen: { console_write(fd, pointer, count) {
-  const view = new Uint8Array(instance.exports.memory.buffer, Number(pointer), Number(count));
-  writeSync(Number(fd), view);
-  return 0n;
-} } };
-({ instance } = await WebAssembly.instantiate(bytes, imports));
-try {
-  const value = instance.exports.main();
-  process.exit(Number(BigInt.asIntN(32, value)) & 255);
-} catch (error) {
-  process.stderr.write(`evergreen: ${error.message}\n`);
-  process.exit(101);
-}
-"#;

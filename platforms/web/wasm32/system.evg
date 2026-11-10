@@ -1,0 +1,56 @@
+const PAGE: Integer = 65536;
+const STACK_SIZE: Integer = 1048576;
+const DATA: Integer = 5120;
+const ARENA_BASE: Integer = 2;
+
+ideal fn memory_bytes() -> list<Byte> {
+    [0x3F, 0x00] ++ TO_WORD ++ word(PAGE) ++ MULTIPLY
+}
+
+ideal impl StackPlatform {
+    ideal fn panic() -> list<Byte> {
+        UNREACHABLE
+    }
+
+    ideal fn data() -> Integer {
+        DATA
+    }
+
+    ideal fn program(routines: list<list<Byte>>, main: Integer, result: Integer, data: list<Byte>) -> list<Byte> {
+        let stack_bottom = align(DATA + data.len(), 16);
+        let stack_top = stack_bottom + STACK_SIZE;
+        let arena = align(stack_top, PAGE);
+        let count = routines.len();
+        let start = entry(main, result);
+        let types = section(1, uleb(3) ++ [0x60, 1, 0x7E, 0] ++ [0x60, 3, 0x7E, 0x7E, 0x7E, 1, 0x7E] ++ [0x60, 0, 1, 0x7E]);
+        let imports = section(2, uleb(1) ++ name("evergreen") ++ name("console_write") ++ [0x00, 1]);
+        let functions = section(3, uleb(count + 1) ++ zeros(count) ++ [2]);
+        let memory = section(5, uleb(1) ++ [0x00] ++ uleb(arena >> 16));
+        let globals = section(6, uleb(3) ++ [0x7E, 0x01] ++ word(stack_top) ++ END ++ [0x7E, 0x00] ++ word(stack_bottom) ++ END ++ [0x7E, 0x00] ++ word(arena) ++ END);
+        let exports = section(7, uleb(2) ++ name("memory") ++ [0x02, 0] ++ name("main") ++ [0x00] ++ uleb(count + 1));
+        let code = section(10, uleb(count + 1) ++ sized(routines, 0, count) ++ uleb(start.len()) ++ start);
+        let segments = if data.len() == 0 { [] } else { section(11, uleb(1) ++ [0x00, 0x41] ++ sleb(DATA) ++ END ++ uleb(data.len()) ++ data) };
+        [0x00, 0x61, 0x73, 0x6D, 1, 0, 0, 0] ++ types ++ imports ++ functions ++ memory ++ globals ++ exports ++ code ++ segments
+    }
+}
+
+pub op write(fd: isize, buf: &const u8, len: usize) -> isize
+    ensures result <= len as isize
+{
+    [0x10, 0x00]
+}
+
+pub op exit(code: isize) -> never {
+    [0x1A] ++ UNREACHABLE
+}
+
+pub op arena_base() -> usize {
+    global_get(ARENA_BASE)
+}
+
+pub op reserve(end: usize) -> usize {
+    let wanted = local_get(FIRST) ++ local_get(SECOND) ++ SUBTRACT ++ word(PAGE - 1) ++ ADD ++ word(PAGE) ++ [0x80] ++ WRAP;
+    let grown = wanted ++ [0x40, 0x00, 0x41, 0x7F, 0x46, 0x04, 0x40] ++ word(0) ++ local_set(FIRST) ++ ELSE ++ memory_bytes() ++ local_set(FIRST) ++ END;
+    let enough = local_get(SECOND) ++ local_set(FIRST);
+    local_set(FIRST) ++ memory_bytes() ++ local_set(SECOND) ++ local_get(FIRST) ++ local_get(SECOND) ++ [0x56, 0x04, 0x40] ++ grown ++ ELSE ++ enough ++ END ++ local_get(FIRST)
+}

@@ -1,7 +1,5 @@
-const PAGE: Integer = 65536;
-const STACK_SIZE: Integer = 1048576;
-const DATA: Integer = 5120;
-
+const STACK_POINTER: Integer = 0;
+const STACK_LIMIT: Integer = 1;
 const FRAME: Integer = 1;
 const FIRST: Integer = 2;
 const SECOND: Integer = 3;
@@ -15,21 +13,6 @@ const END: list<Byte> = [0x0B];
 const ELSE: list<Byte> = [0x05];
 const UNREACHABLE: list<Byte> = [0x00];
 const WORD: list<Byte> = [0x7E];
-
-ideal fn zeros(count: Integer) -> list<Byte>
-    where 0 <= count
-    ensures result.len() == count
-{
-    if count == 0 {
-        return [];
-    }
-    let half = zeros(count >> 1);
-    if count & 1 == 1 { half ++ half ++ [0] } else { half ++ half }
-}
-
-ideal fn ascii(text: estr) -> list<Byte> {
-    if text.len() == 0 { [] } else { [Integer::from(text[0])] ++ ascii(text[1..]) }
-}
 
 ideal fn align(value: Integer, to: Integer) -> Integer {
     (value + to - 1) & (0 - to)
@@ -115,13 +98,9 @@ ideal fn sized(bodies: list<list<Byte>>, from: Integer, to: Integer) -> list<Byt
     sized(bodies, from, middle) ++ sized(bodies, middle, to)
 }
 
-ideal fn memory_bytes() -> list<Byte> {
-    [0x3F, 0x00] ++ TO_WORD ++ word(PAGE) ++ MULTIPLY
-}
-
 ideal fn entry(main: Integer, result: Integer) -> list<Byte> {
     let locals = uleb(1) ++ uleb(1) ++ WORD;
-    let frame = global_get(0) ++ word(16) ++ SUBTRACT ++ [0x22, 0] ++ global_set(0);
+    let frame = global_get(STACK_POINTER) ++ word(16) ++ SUBTRACT ++ [0x22, 0] ++ global_set(STACK_POINTER);
     let call = local_get(0) ++ [0x10] ++ uleb(1 + main);
     let value = if result == 0 { word(0) } else { local_get(0) ++ WRAP ++ load_word(result) };
     locals ++ frame ++ call ++ value ++ END

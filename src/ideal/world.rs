@@ -174,12 +174,12 @@ impl World {
         self.impls_for(ty).find_map(|decl| functions(decl).find(|function| function.name.name == name).map(|function| (decl, function)))
     }
 
-    pub fn machine(&self) -> Option<&ImplDecl> {
-        self.impls.iter().find(|decl| decl.target.is_none())
+    pub fn inhabited(&self) -> impl Iterator<Item = &ImplDecl> {
+        self.impls.iter().filter(|decl| decl.target.is_none())
     }
 
-    pub fn machine_kind(&self) -> Option<&str> {
-        self.machine().and_then(implemented).map(|trait_ref| trait_ref.name)
+    pub fn inhabits(&self, contract: &str) -> bool {
+        self.inhabited().filter_map(implemented).any(|implemented| implemented.name == contract)
     }
 
     pub fn literal_impl<'a>(&'a self, ty: &'a str, literal: &'a str) -> Option<&'a ImplDecl> {

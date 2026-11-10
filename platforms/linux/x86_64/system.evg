@@ -1,8 +1,20 @@
-pub const STDOUT: isize = 1;
-pub const STDERR: isize = 2;
+ideal impl RegisterPlatform {
+    ideal fn panic() -> list<Byte> {
+        let message = ascii(PANIC_MESSAGE);
+        let report = mov_ri(RDX, message.len()) ++ system_call(1) ++ mov_ri(RDI, 101) ++ system_call(231);
+        mov_ri(RDI, 2) ++ lea_ahead(RSI, report.len()) ++ report ++ message
+    }
 
-const ARENA: usize = 1099511627776;
-const ARENA_SIZE: usize = 68719476736;
+    ideal fn start(main: Integer) -> list<Byte> {
+        let prepare = mov_ri(RAX, INITIAL_STACK) ++ mov_store(RAX, 0, RSP, 8) ++ sub_ri(RSP, 16) ++ mov_rr(RAX, RSP);
+        let finish = mov_load(RDI, RSP, 0, 8) ++ system_call(231);
+        prepare ++ [0xE8] ++ le(main - prepare.len() - 5, 4) ++ finish
+    }
+
+    ideal fn program(code: list<Byte>) -> list<Byte> {
+        elf(0x3E, code)
+    }
+}
 
 pub op read(fd: isize in RDI, buf: &mut array_head(type: u8 | shape(u8), n: ideal *n) in RSI, n: &usize, count: usize in RDX) -> isize in RAX clobbers [RCX, R11]
     where count <= *n
@@ -54,38 +66,4 @@ pub op mmap(addr: usize in RDI, len: usize in RSI, prot: isize in RDX, flags: is
 
 pub op munmap(addr: usize in RDI, len: usize in RSI) -> isize in RAX clobbers [RCX, R11] {
     system_call(11)
-}
-
-pub op load(address: usize) -> usize {
-    mov_load(result, address, 0, 8)
-}
-
-pub op load_byte(address: usize) -> u8 {
-    mov_load(result, address, 0, 1)
-}
-
-pub op store(address: usize, value: usize) {
-    mov_store(address, 0, value, 8)
-}
-
-pub op exchange(address: usize, value: usize) -> usize {
-    exchange_memory(address, value) ++ mov_rr(result, value)
-}
-
-pub fn arena_base() -> usize {
-    let mapped = mmap(ARENA, ARENA_SIZE, 3, 1064994, -1, 0);
-    if mapped != ARENA as isize { 0 } else { ARENA }
-}
-
-pub fn reserve(end: usize) -> usize {
-    if end > ARENA + ARENA_SIZE { 0 } else { ARENA + ARENA_SIZE }
-}
-
-pub fn map(len: usize) -> usize {
-    let mapped = mmap(0, len, 3, 34, -1, 0);
-    if mapped < 0 { 0 } else { mapped as usize }
-}
-
-pub fn unmap(address: usize, len: usize) {
-    munmap(address, len);
 }

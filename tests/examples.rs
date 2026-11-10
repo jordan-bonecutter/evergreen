@@ -7,12 +7,12 @@ fn check(path: &str) -> (bool, String) {
 }
 
 fn run(path: &str) -> (i32, String, String) {
-    run_on(path, "targets/x86_64")
+    run_on(path, "x86_64-linux")
 }
 
 fn run_on(path: &str, target: &str) -> (i32, String, String) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let output = Command::new(env!("CARGO_BIN_EXE_evg")).arg("run").arg(root.join(path)).arg("--target").arg(root.join(target)).output().expect("evg runs");
+    let output = Command::new(env!("CARGO_BIN_EXE_evg")).arg("run").arg(root.join(path)).arg("--target").arg(target).output().expect("evg runs");
     (output.status.code().unwrap_or(-1), String::from_utf8_lossy(&output.stdout).into_owned(), String::from_utf8_lossy(&output.stderr).into_owned())
 }
 
@@ -38,7 +38,7 @@ fn examples_run_natively() {
 fn examples_run_on_wasm32() {
     let expectations = [("examples/ideal.evg", 44, ""), ("examples/ops.evg", 0, ""), ("examples/hello.evg", 0, "Hello, Evergreen\n"), ("examples/vec.evg", 5, ""), ("examples/rc.evg", 7, ""), ("examples/churn.evg", 0, ""), ("examples/strings.evg", 0, "answer = 42\n"), ("examples/matching.evg", 0, ""), ("examples/map.evg", 0, ""), ("examples/bits.evg", 0, ""), ("examples/search.evg", 0, ""), ("examples/tokens.evg", 0, "tokens: 9, numbers: 49, letters: 6\n"), ("examples/destructure.evg", 0, ""), ("examples/pop.evg", 0, "ok\n"), ("examples/is_cast.evg", 0, ""), ("examples/partial_move.evg", 0, ""), ("examples/else_return.evg", 0, ""), ("examples/merge_is.evg", 0, ""), ("examples/loop_assign.evg", 0, ""), ("examples/bigint.evg", 0, ""), ("examples/rational.evg", 0, ""), ("examples/is_ref.evg", 0, ""), ("examples/frame.evg", 0, "")];
     for (example, exit_code, stdout) in expectations {
-        let (code, out, err) = run_on(example, "targets/wasm32");
+        let (code, out, err) = run_on(example, "wasm32-web");
         assert_eq!(code, exit_code, "{example} exit code on wasm32; stderr:\n{err}");
         assert_eq!(out, stdout, "{example} stdout on wasm32");
     }
@@ -78,15 +78,16 @@ fn bad_examples_are_rejected_for_the_right_reason() {
 #[test]
 fn a_lossy_literal_impl_is_rejected() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let target = std::env::temp_dir().join(format!("evg-lossy-{}", std::process::id())).join("x86_64");
-    std::fs::create_dir_all(&target).expect("temp target");
-    for entry in std::fs::read_dir(root.join("targets/x86_64")).expect("target files").flatten() {
-        let text = std::fs::read_to_string(entry.path()).expect("target source");
-        std::fs::write(target.join(entry.file_name()), text.replace("little_endian(x >> 8, size - 1)", "little_endian(x >> 7, size - 1)")).expect("mutated target");
+    let machines = std::env::temp_dir().join(format!("evg-lossy-{}", std::process::id()));
+    let machine = machines.join("x86_64");
+    std::fs::create_dir_all(&machine).expect("temp machine");
+    for entry in std::fs::read_dir(root.join("machines/x86_64")).expect("machine files").flatten() {
+        let text = std::fs::read_to_string(entry.path()).expect("machine source");
+        std::fs::write(machine.join(entry.file_name()), text.replace("unsigned(x)", "unsigned(x) + 1")).expect("mutated machine");
     }
-    let output = Command::new(env!("CARGO_BIN_EXE_evg")).arg("check").arg(root.join("examples/hello.evg")).arg("--target").arg(&target).output().expect("evg runs");
+    let output = Command::new(env!("CARGO_BIN_EXE_evg")).arg("check").arg(root.join("examples/hello.evg")).arg("--machines").arg(&machines).output().expect("evg runs");
     let stderr = String::from_utf8_lossy(&output.stderr);
-    std::fs::remove_dir_all(target.parent().expect("temp parent")).expect("cleanup");
+    std::fs::remove_dir_all(&machines).expect("cleanup");
     assert!(!output.status.success(), "a target whose literals lose bits should be rejected");
     assert!(stderr.contains("cannot prove this fact for every value"), "got:\n{stderr}");
 }

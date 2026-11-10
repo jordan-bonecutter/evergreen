@@ -9,7 +9,8 @@ use crate::source::SourceMap;
 pub struct Options {
     pub root: PathBuf,
     pub std: PathBuf,
-    pub target: PathBuf,
+    pub machine: PathBuf,
+    pub platform: PathBuf,
 }
 
 impl Options {
@@ -17,8 +18,16 @@ impl Options {
         installed_path("std")
     }
 
-    pub fn default_target() -> PathBuf {
-        installed_path("targets/x86_64")
+    pub fn default_machines() -> PathBuf {
+        installed_path("machines")
+    }
+
+    pub fn default_platforms() -> PathBuf {
+        installed_path("platforms")
+    }
+
+    pub fn machine_name(&self) -> String {
+        self.machine.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned())
     }
 }
 
@@ -27,19 +36,25 @@ fn installed_path(relative: &str) -> PathBuf {
     repo.join(relative)
 }
 
-const CORE: &str = include_str!("../core/core.evg");
+const CORE: [(&str, &str); 2] = [("core/core.evg", include_str!("../core/core.evg")), ("core/bytes.evg", include_str!("../core/bytes.evg"))];
 
 pub fn load(options: &Options) -> (SourceMap, Result<Program>) {
-    let mut loaded = Loaded { sys_variant: options.target.file_stem().map(|stem| stem.to_string_lossy().into_owned()), ..Loaded::default() };
+    let mut loaded = Loaded::default();
     let parsed = load_modules(&mut loaded, options);
     let Loaded { sources, modules, .. } = loaded;
     (sources, parsed.and_then(|()| resolve(modules)))
 }
 
 fn load_modules(loaded: &mut Loaded, options: &Options) -> Result<()> {
-    loaded.load_text("core/core.evg", CORE.to_owned(), vec!["core".to_owned()])?;
-    loaded.load_tree(&options.target, vec!["target".to_owned()])?;
+    loaded.load_texts(&CORE, vec!["core".to_owned()])?;
+    loaded.load_tree(&options.machine, vec!["machine".to_owned()])?;
     loaded.load_tree(&options.std, vec!["std".to_owned()])?;
+    let supported = options.platform.join(options.machine_name());
+    if !supported.is_dir() {
+        let platform = options.platform.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+        return Err(crate::diagnostics::Diagnostic::unlocated(format!("platform `{platform}` does not support machine `{}`: there is no {}", options.machine_name(), supported.display())));
+    }
+    loaded.load_directories(&[&options.platform, &supported], vec!["std".to_owned(), "sys".to_owned()])?;
     let same = |a: &std::path::Path, b: &std::path::Path| a.canonicalize().ok() == b.canonicalize().ok();
     if same(&options.root, &options.std) {
         return Ok(());

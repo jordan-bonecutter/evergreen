@@ -37,12 +37,7 @@ pub struct Generator<'a> {
     pub ops: Vec<OpInstance>,
 }
 
-pub struct Compiled {
-    pub image: Vec<u8>,
-    pub extension: &'static str,
-}
-
-pub fn compile(program: &Program) -> Result<Compiled> {
+pub fn compile(program: &Program) -> Result<Vec<u8>> {
     let main_module = program.roots.get("main").copied().ok_or_else(|| Diagnostic::unlocated("no program module"))?;
     let main = find_main(program, main_module)?;
     let mut generator = Generator { program, types: Types { program }, evaluator: Evaluator::new(&program.world), instances: IndexMap::new(), queue: Vec::new(), functions: Vec::new(), data: Vec::new(), ops: Vec::new() };
@@ -56,11 +51,14 @@ pub fn compile(program: &Program) -> Result<Compiled> {
         generator.functions[index] = function;
     }
     let result = layout::layout(&generator.types, &program.fn_decl(main).ret).size;
-    match program.world.machine_kind() {
-        Some("RegisterMachine") => register::emit(&generator, entry).map(|image| Compiled { image, extension: "" }),
-        Some("StackMachine") => stack::emit(&generator, entry, result).map(|image| Compiled { image, extension: "wasm" }),
-        Some(other) => Err(Diagnostic::unlocated(format!("`{other}` is not a kind of machine the compiler can drive"))),
-        None => Err(Diagnostic::unlocated("the target does not say what kind of machine it is: it needs an `ideal impl RegisterMachine` or `ideal impl StackMachine`")),
+    let world = &program.world;
+    let unsupported = |platform: &str| Diagnostic::unlocated(format!("the platform does not serve this kind of machine: it needs an `ideal impl {platform}`"));
+    match (world.inhabits("RegisterMachine"), world.inhabits("StackMachine")) {
+        (true, false) if world.inhabits("RegisterPlatform") => register::emit(&generator, entry),
+        (false, true) if world.inhabits("StackPlatform") => stack::emit(&generator, entry, result),
+        (true, false) => Err(unsupported("RegisterPlatform")),
+        (false, true) => Err(unsupported("StackPlatform")),
+        _ => Err(Diagnostic::unlocated("the machine must be exactly one kind: an `ideal impl RegisterMachine` or an `ideal impl StackMachine`")),
     }
 }
 

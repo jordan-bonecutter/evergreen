@@ -79,7 +79,7 @@ pub fn resolve(modules: Vec<Module>) -> Result<Program> {
             }
         }
     }
-    for root in ["core", "target"] {
+    for root in ["core", "machine"] {
         if let Some(module) = program.roots.get(root).copied() {
             let items: Vec<(String, ItemRef)> = program.namespaces[module.0 as usize].items.iter().map(|(k, v)| (k.clone(), *v)).collect();
             program.prelude.extend(items);

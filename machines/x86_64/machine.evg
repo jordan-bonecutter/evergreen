@@ -1,8 +1,3 @@
-const BASE_ADDRESS: Integer = 0x400000;
-const CODE_OFFSET: Integer = 0x2000;
-const INITIAL_STACK: Integer = 0x401400;
-const PANIC_MESSAGE: estr = "evergreen: panic\n";
-
 ideal impl RegisterMachine {
     ideal fn registers() -> list<Register> {
         [RAX, RBX, RCX, RDX, RSI, RDI, R8, R9, R10, R11]
@@ -106,26 +101,5 @@ ideal impl RegisterMachine {
 
     ideal fn jump_if_zero(condition: Register, distance: Integer) -> list<Byte> {
         alu(TEST, condition, condition) ++ [0x0F, 0x80 | EQUAL] ++ le(distance, 4)
-    }
-
-    ideal fn panic() -> list<Byte> {
-        let message = ascii(PANIC_MESSAGE);
-        let report = mov_ri(RDX, message.len()) ++ system_call(1) ++ mov_ri(RDI, 101) ++ system_call(231);
-        mov_ri(RDI, 2) ++ lea_ahead(RSI, report.len()) ++ report ++ message
-    }
-
-    ideal fn start(main: Integer) -> list<Byte> {
-        let prepare = mov_ri(RAX, INITIAL_STACK) ++ mov_store(RAX, 0, RSP, 8) ++ sub_ri(RSP, 16) ++ mov_rr(RAX, RSP);
-        let finish = mov_load(RDI, RSP, 0, 8) ++ system_call(231);
-        prepare ++ [0xE8] ++ le(main - prepare.len() - 5, 4) ++ finish
-    }
-
-    ideal fn program(code: list<Byte>) -> list<Byte> {
-        let size = CODE_OFFSET + code.len();
-        let identity = [0x7F, 0x45, 0x4C, 0x46, 2, 1, 1, 0] ++ zeros(8);
-        let header = le(2, 2) ++ le(0x3E, 2) ++ le(1, 4) ++ le(BASE_ADDRESS + CODE_OFFSET, 8) ++ le(64, 8) ++ le(0, 8) ++ le(0, 4) ++ le(64, 2) ++ le(56, 2) ++ le(1, 2) ++ le(64, 2) ++ le(0, 2) ++ le(0, 2);
-        let segment = le(1, 4) ++ le(7, 4) ++ le(0, 8) ++ le(BASE_ADDRESS, 8) ++ le(BASE_ADDRESS, 8) ++ le(size, 8) ++ le(size, 8) ++ le(0x1000, 8);
-        let headers = identity ++ header ++ segment;
-        headers ++ zeros(CODE_OFFSET - headers.len()) ++ code
     }
 }
