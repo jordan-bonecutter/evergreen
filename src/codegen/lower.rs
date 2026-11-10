@@ -1075,6 +1075,11 @@ impl<'g, 'a> Lowering<'g, 'a> {
                 let truth = self.truth();
                 let held = Location::Local(self.local("", truth));
                 let first = self.scalar(left, None)?.resized(truth);
+                match (op, super::prune::known(&first)) {
+                    (BinaryOp::And, Some(false)) | (BinaryOp::Or, Some(true)) => return Ok(first),
+                    (_, Some(_)) => return Ok(self.scalar(right, None)?.resized(truth)),
+                    (_, None) => {}
+                }
                 self.store(held.clone(), first);
                 self.open();
                 let second = self.scalar(right, None)?.resized(truth);

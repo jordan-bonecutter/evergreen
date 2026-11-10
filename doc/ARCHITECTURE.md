@@ -74,6 +74,10 @@ source ──parse──► AST ──resolve──► program ──check──
   alignment. Pointers are untyped and every read says how many bytes it
   reads. Drops are already written out as plain calls. What is left is
   locals, memory, ops, calls, `if` and `loop`. `EVG_IR=1` prints it.
+- **Prune** (`src/codegen/prune.rs`). Removes what cannot matter from
+  level 1: branches whose condition is known, code after a `return`, stores
+  nobody reads, calls to functions that do nothing, and then every function
+  and string nothing reaches any more.
 - **Accumulate** (`src/codegen/accumulate.rs`). A stopgap that turns level 1
   into the older two-value IR the drivers still walk. Each kind of machine
   will get its own IR here instead.

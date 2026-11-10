@@ -3,6 +3,7 @@ mod core;
 mod ir;
 pub mod layout;
 mod lower;
+mod prune;
 mod register;
 mod stack;
 
@@ -44,17 +45,24 @@ pub fn compile(program: &Program) -> Result<Vec<u8>> {
     let main = find_main(program, main_module)?;
     let mut generator = Generator { program, types: Types { program }, evaluator: Evaluator::new(&program.world), instances: IndexMap::new(), queue: Vec::new(), functions: Vec::new(), data: Vec::new(), ops: Vec::new() };
     let entry = generator.instance(Instance { id: main, bindings: Vec::new(), self_type: None });
+    let mut lowered: Vec<Option<core::Function>> = Vec::new();
     while let Some(instance) = generator.queue.pop() {
         let index = generator.instances[&instance].0 as usize;
         let function = lower::lower_function(&mut generator, &instance)?;
-        if std::env::var_os("EVG_IR").is_some() {
-            eprintln!("fn{index} = {}", function.render(&program.fn_decl(instance.id).name));
-        }
-        generator.functions[index] = accumulate::accumulate(&generator, &function);
+        lowered.resize(generator.instances.len(), None);
+        lowered[index] = Some(function);
     }
+    let lowered = lowered.into_iter().map(|function| function.expect("every instance is lowered")).collect();
+    let prune::Pruned { functions, kept, entry, data } = prune::prune(lowered, entry, std::mem::take(&mut generator.data));
+    generator.data = data;
     if std::env::var_os("EVG_IR").is_some() {
+        functions.iter().zip(&kept).enumerate().for_each(|(index, (function, instance))| {
+            let (instance, _) = generator.instances.get_index(*instance).expect("a kept function is an instance");
+            eprintln!("fn{index} = {}", function.render(&program.fn_decl(instance.id).name));
+        });
         generator.ops.iter().enumerate().for_each(|(index, op)| eprintln!("op{index} = {}{:?}", program.fn_decl(op.id).name, op.types.iter().map(|(_, ty)| ty).collect::<Vec<_>>()));
     }
+    generator.functions = functions.iter().map(|function| accumulate::accumulate(&generator, function)).collect();
     let result = layout::layout(&generator.types, &program.fn_decl(main).ret).size;
     let world = &program.world;
     let unsupported = |platform: &str| Diagnostic::unlocated(format!("the platform does not serve this kind of machine: it needs an `ideal impl {platform}`"));
@@ -111,8 +119,7 @@ impl<'a> Generator<'a> {
         if let Some(reference) = self.instances.get(&instance) {
             return *reference;
         }
-        let reference = FnRef(self.functions.len() as u32);
-        self.functions.push(Function { body: Vec::new(), frame_size: 0 });
+        let reference = FnRef(self.instances.len() as u32);
         self.instances.insert(instance.clone(), reference);
         self.queue.push(instance);
         reference
