@@ -1,5 +1,6 @@
 mod lower;
 mod made;
+mod qualify;
 pub mod scope;
 
 use std::collections::{BTreeSet, HashMap};
@@ -137,6 +138,7 @@ pub fn resolve(mut modules: Vec<Module>) -> Result<Program> {
         ast::ItemKind::Type(decl) => Some(decl),
         _ => None,
     }));
+    qualify::qualify(&mut modules, &ideal);
     for (k, module) in modules.into_iter().enumerate() {
         let id = ModuleId(k as u32);
         register_module(&mut program, id, &module.path);

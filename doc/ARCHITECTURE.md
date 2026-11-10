@@ -63,7 +63,12 @@ source ──parse──► AST ──resolve──► program ──check──
 ```
 
 - **Ideal world** (`src/ideal`). Every `ideal fn`, `ideal impl`, `ideal trait`
-  and ideal constant, from every file. All of it is type checked when it is
+  and ideal constant, from every file. An ideal function or constant belongs
+  to the module it is written in, like any other item. A name is looked up in
+  its own module, then in what that module imports with `use`, then in the
+  machine, then in core. `module::name` always works. So a program may call
+  its own function `word` even though the machine has one too. Ideal types,
+  their variants and ideal traits are still one shared namespace. All of it is type checked when it is
   loaded, including code no program happens to run, and every registration is
   checked against its emitter. Then a small interpreter runs it. `where` and
   `ensures` are checked on every call it makes.
