@@ -500,7 +500,10 @@ A proven program is correct if these are:
 
 - every `trustme`,
 - the machine and platform directories: the contracts on their ops and the
-  bytes they emit,
+  bytes they emit. A contract has to say what the machine really does. The
+  compiler also uses it to work out `op(known, known)` ahead of time, and the
+  tests build every example both ways (`EVG_NO_FOLD=1` turns that off) and
+  compare, so a contract that disagrees with its machine shows up there,
 - the compiler and its solver.
 
 Nothing else. No test is needed for a property that has a fact.

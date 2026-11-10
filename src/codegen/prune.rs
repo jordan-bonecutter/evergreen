@@ -1,4 +1,4 @@
-use super::core::{Body, Function, LocalId, Location, Statement, Value, ValueKind};
+use super::core::{Body, Function, LocalId, Location, Seen, Statement, Value, ValueKind, visit};
 use super::ir::{DataRef, FnRef};
 
 pub struct Pruned {
@@ -8,27 +8,31 @@ pub struct Pruned {
     pub data: Vec<Vec<u8>>,
 }
 
-enum Seen<'a> {
-    Read(&'a mut LocalId),
-    Written(&'a mut LocalId),
-    Callee(&'a mut FnRef),
-    Data(&'a mut DataRef),
+#[cfg(test)]
+pub fn prune(mut functions: Vec<Function>, entry: FnRef, data: Vec<Vec<u8>>) -> Pruned {
+    tidy(&mut functions);
+    sweep(functions, entry, data)
 }
 
-pub fn prune(mut functions: Vec<Function>, entry: FnRef, data: Vec<Vec<u8>>) -> Pruned {
+pub fn tidy(functions: &mut [Function]) -> bool {
     let mut hollow = vec![false; functions.len()];
+    let mut changed = false;
     loop {
-        functions.iter_mut().for_each(|function| tidy(function, &hollow));
+        let trimmed = functions.iter_mut().fold(false, |trimmed, function| trim(function, &hollow) || trimmed);
         let now: Vec<bool> = functions.iter().map(does_nothing).collect();
-        if now == hollow {
-            break;
+        changed |= trimmed;
+        if !trimmed && now == hollow {
+            return changed;
         }
         hollow = now;
     }
+}
+
+pub fn sweep(mut functions: Vec<Function>, entry: FnRef, data: Vec<Vec<u8>>) -> Pruned {
     let reached = reach(&mut functions, entry);
     let mut used = vec![false; data.len()];
     functions.iter_mut().zip(&reached).filter(|(_, reached)| **reached).for_each(|(function, _)| {
-        each(function, &mut |seen| {
+        function.visit(&mut |seen| {
             if let Seen::Data(blob) = seen {
                 used[blob.0 as usize] = true;
             }
@@ -38,10 +42,10 @@ pub fn prune(mut functions: Vec<Function>, entry: FnRef, data: Vec<Vec<u8>>) -> 
     let kept: Vec<usize> = (0..functions.len()).filter(|index| reached[*index]).collect();
     let mut functions: Vec<Function> = functions.into_iter().zip(&reached).filter(|(_, reached)| **reached).map(|(function, _)| function).collect();
     functions.iter_mut().for_each(|function| {
-        each(function, &mut |seen| match seen {
+        function.visit(&mut |seen| match seen {
             Seen::Callee(callee) => *callee = FnRef(functions_renamed[callee.0 as usize]),
             Seen::Data(blob) => *blob = DataRef(data_renamed[blob.0 as usize]),
-            Seen::Read(_) | Seen::Written(_) => {}
+            _ => {}
         })
     });
     let data = data.into_iter().zip(&used).filter(|(_, used)| **used).map(|(blob, _)| blob).collect();
@@ -52,18 +56,12 @@ pub fn known(value: &Value) -> Option<bool> {
     constant(value).map(|constant| constant != 0)
 }
 
-fn constant(value: &Value) -> Option<u64> {
+pub fn constant(value: &Value) -> Option<u64> {
     match &value.kind {
-        ValueKind::Literal(bytes) if bytes.len() <= 8 => Some(bytes.iter().rev().fold(0, |number, byte| number << 8 | u64::from(*byte))),
-        ValueKind::Word(word) => Some(*word as u64),
-        ValueKind::Resized(inner) => constant(inner).map(|constant| match value.layout.size {
-            size @ 1..8 => constant & ((1 << (8 * size)) - 1),
-            _ => constant,
-        }),
         ValueKind::Not(inner) => constant(inner).map(|constant| u64::from(constant == 0)),
         ValueKind::Same(left, right) => Some(u64::from(constant(left)? == constant(right)?)),
         ValueKind::Differ(left, right) => Some(u64::from(constant(left)? != constant(right)?)),
-        _ => None,
+        _ => value.known().filter(|bytes| bytes.len() <= 8).map(|bytes| bytes.iter().rev().fold(0, |number, byte| number << 8 | u64::from(*byte))),
     }
 }
 
@@ -88,80 +86,13 @@ fn reach(functions: &mut [Function], entry: FnRef) -> Vec<bool> {
         if std::mem::replace(&mut reached[index], true) {
             continue;
         }
-        each(&mut functions[index], &mut |seen| {
+        functions[index].visit(&mut |seen| {
             if let Seen::Callee(callee) = seen {
                 waiting.push(callee.0 as usize);
             }
         });
     }
     reached
-}
-
-fn each(function: &mut Function, seen: &mut dyn FnMut(Seen)) {
-    if let Body::Statements(statements) = &mut function.body {
-        block(statements, seen);
-    }
-}
-
-fn block(statements: &mut [Statement], seen: &mut dyn FnMut(Seen)) {
-    statements.iter_mut().for_each(|statement| match statement {
-        Statement::Assign { place, value } => {
-            location(place, false, seen);
-            operand(value, seen);
-        }
-        Statement::Call { callee, receiver, arguments, result, .. } => {
-            seen(Seen::Callee(callee));
-            receiver.iter_mut().chain(arguments).for_each(|value| operand(value, seen));
-            result.iter_mut().for_each(|place| location(place, false, seen));
-        }
-        Statement::Swap { first, second, .. } => {
-            location(first, true, seen);
-            location(second, true, seen);
-        }
-        Statement::If { condition, then, otherwise } => {
-            operand(condition, seen);
-            block(then, seen);
-            block(otherwise, seen);
-        }
-        Statement::Switch { on, arms, otherwise } => {
-            operand(on, seen);
-            arms.iter_mut().for_each(|(_, arm)| block(arm, seen));
-            block(otherwise, seen);
-        }
-        Statement::Loop { test, condition, body } => {
-            block(test, seen);
-            operand(condition, seen);
-            block(body, seen);
-        }
-        Statement::Return(value) => value.iter_mut().for_each(|value| operand(value, seen)),
-        Statement::Break | Statement::Continue | Statement::Panic => {}
-    });
-}
-
-fn location(place: &mut Location, read: bool, seen: &mut dyn FnMut(Seen)) {
-    match place {
-        Location::Local(id) => seen(if read { Seen::Read(id) } else { Seen::Written(id) }),
-        Location::Offset(base, _) => location(base, read, seen),
-        Location::Element { base, index, .. } => {
-            location(base, read, seen);
-            operand(index, seen);
-        }
-        Location::Pointee(pointer) => operand(pointer, seen),
-    }
-}
-
-fn operand(value: &mut Value, seen: &mut dyn FnMut(Seen)) {
-    match &mut value.kind {
-        ValueKind::Nothing | ValueKind::Literal(_) | ValueKind::Word(_) => {}
-        ValueKind::Data(blob) => seen(Seen::Data(blob)),
-        ValueKind::Read(place) | ValueKind::Address(place) => location(place, true, seen),
-        ValueKind::Op { arguments, .. } => arguments.iter_mut().for_each(|argument| operand(argument, seen)),
-        ValueKind::Same(left, right) | ValueKind::Differ(left, right) => {
-            operand(left, seen);
-            operand(right, seen);
-        }
-        ValueKind::Not(inner) | ValueKind::Resized(inner) => operand(inner, seen),
-    }
 }
 
 fn root(place: &Location) -> Option<LocalId> {
@@ -181,15 +112,16 @@ fn diverges(statement: &Statement) -> bool {
     }
 }
 
-fn tidy(function: &mut Function, hollow: &[bool]) {
+fn trim(function: &mut Function, hollow: &[bool]) -> bool {
     let passed: Vec<LocalId> = function.receiver.iter().chain(&function.parameters).copied().collect();
     let count = function.locals.len();
-    let Body::Statements(body) = &mut function.body else { return };
+    let Body::Statements(body) = &mut function.body else { return false };
+    let mut rounds = 0;
     loop {
         let mut read = vec![false; count];
         passed.iter().for_each(|id| read[id.0 as usize] = true);
-        block(body, &mut |seen| {
-            if let Seen::Read(id) = seen {
+        visit(body, &mut |seen| {
+            if let Seen::Read(id) | Seen::Borrowed(id) = seen {
                 read[id.0 as usize] = true;
             }
         });
@@ -198,21 +130,22 @@ fn tidy(function: &mut Function, hollow: &[bool]) {
         if !pruner.changed {
             break;
         }
+        rounds += 1;
     }
     if matches!(body.last(), Some(Statement::Return(None))) {
         body.pop();
     }
     let mut mentioned = vec![false; count];
     passed.iter().for_each(|id| mentioned[id.0 as usize] = true);
-    block(body, &mut |seen| {
-        if let Seen::Read(id) | Seen::Written(id) = seen {
+    visit(body, &mut |seen| {
+        if let Seen::Read(id) | Seen::Borrowed(id) | Seen::Written(id) = seen {
             mentioned[id.0 as usize] = true;
         }
     });
     let renamed = numbering(&mentioned);
     let rename = |id: &mut LocalId| *id = LocalId(renamed[id.0 as usize]);
-    block(body, &mut |seen| {
-        if let Seen::Read(id) | Seen::Written(id) = seen {
+    visit(body, &mut |seen| {
+        if let Seen::Read(id) | Seen::Borrowed(id) | Seen::Written(id) = seen {
             rename(id);
         }
     });
@@ -222,6 +155,7 @@ fn tidy(function: &mut Function, hollow: &[bool]) {
         index += 1;
         mentioned[index - 1]
     });
+    rounds > 0
 }
 
 struct Pruner<'a> {

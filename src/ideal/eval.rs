@@ -130,6 +130,10 @@ impl<'w> Evaluator<'w> {
         settle(self.block(body, &mut Frame { locals, types, owner: None }))
     }
 
+    pub fn compute(&self, expr: &'w Expr, locals: Vec<(String, Value)>, types: Vec<(String, String)>) -> Result<Value> {
+        settle(self.eval(expr, &mut Frame { locals, types, owner: None }))
+    }
+
     pub fn evaluate(&self, expr: &'w Expr, owner: Option<&'w ImplDecl>) -> Result<Value> {
         settle(self.eval(expr, &mut Frame::empty(owner)))
     }

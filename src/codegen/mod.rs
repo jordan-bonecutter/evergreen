@@ -1,5 +1,6 @@
 mod accumulate;
 mod core;
+mod fold;
 mod ir;
 pub mod layout;
 mod lower;
@@ -52,8 +53,10 @@ pub fn compile(program: &Program) -> Result<Vec<u8>> {
         lowered.resize(generator.instances.len(), None);
         lowered[index] = Some(function);
     }
-    let lowered = lowered.into_iter().map(|function| function.expect("every instance is lowered")).collect();
-    let prune::Pruned { functions, kept, entry, data } = prune::prune(lowered, entry, std::mem::take(&mut generator.data));
+    let mut lowered: Vec<core::Function> = lowered.into_iter().map(|function| function.expect("every instance is lowered")).collect();
+    let folding = std::env::var_os("EVG_NO_FOLD").is_none();
+    while (folding && fold::fold(&mut lowered, &|op, operands| fold::precompute(&generator, op, operands))) | prune::tidy(&mut lowered) {}
+    let prune::Pruned { functions, kept, entry, data } = prune::sweep(lowered, entry, std::mem::take(&mut generator.data));
     generator.data = data;
     if std::env::var_os("EVG_IR").is_some() {
         functions.iter().zip(&kept).enumerate().for_each(|(index, (function, instance))| {

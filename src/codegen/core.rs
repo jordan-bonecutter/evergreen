@@ -188,3 +188,109 @@ impl Function {
         }
     }
 }
+
+pub enum Seen<'a> {
+    Read(&'a mut LocalId),
+    Borrowed(&'a mut LocalId),
+    Written(&'a mut LocalId),
+    Callee(&'a mut FnRef),
+    Data(&'a mut DataRef),
+    Value(&'a mut Value),
+}
+
+#[derive(Clone, Copy)]
+enum Use {
+    Read,
+    Borrowed,
+    Written,
+}
+
+pub fn visit(statements: &mut [Statement], seen: &mut dyn FnMut(Seen)) {
+    statements.iter_mut().for_each(|statement| match statement {
+        Statement::Assign { place, value } => {
+            location(place, Use::Written, seen);
+            operand(value, seen);
+        }
+        Statement::Call { callee, receiver, arguments, result, .. } => {
+            seen(Seen::Callee(callee));
+            receiver.iter_mut().chain(arguments).for_each(|value| operand(value, seen));
+            result.iter_mut().for_each(|place| location(place, Use::Written, seen));
+        }
+        Statement::Swap { first, second, .. } => {
+            location(first, Use::Borrowed, seen);
+            location(second, Use::Borrowed, seen);
+        }
+        Statement::If { condition, then, otherwise } => {
+            operand(condition, seen);
+            visit(then, seen);
+            visit(otherwise, seen);
+        }
+        Statement::Switch { on, arms, otherwise } => {
+            operand(on, seen);
+            arms.iter_mut().for_each(|(_, arm)| visit(arm, seen));
+            visit(otherwise, seen);
+        }
+        Statement::Loop { test, condition, body } => {
+            visit(test, seen);
+            operand(condition, seen);
+            visit(body, seen);
+        }
+        Statement::Return(value) => value.iter_mut().for_each(|value| operand(value, seen)),
+        Statement::Break | Statement::Continue | Statement::Panic => {}
+    });
+}
+
+fn location(place: &mut Location, used: Use, seen: &mut dyn FnMut(Seen)) {
+    match place {
+        Location::Local(id) => seen(match used {
+            Use::Read => Seen::Read(id),
+            Use::Borrowed => Seen::Borrowed(id),
+            Use::Written => Seen::Written(id),
+        }),
+        Location::Offset(base, _) => location(base, used, seen),
+        Location::Element { base, index, .. } => {
+            location(base, used, seen);
+            operand(index, seen);
+        }
+        Location::Pointee(pointer) => operand(pointer, seen),
+    }
+}
+
+fn operand(value: &mut Value, seen: &mut dyn FnMut(Seen)) {
+    match &mut value.kind {
+        ValueKind::Nothing | ValueKind::Literal(_) | ValueKind::Word(_) => {}
+        ValueKind::Data(blob) => seen(Seen::Data(blob)),
+        ValueKind::Read(place) => location(place, Use::Read, seen),
+        ValueKind::Address(place) => location(place, Use::Borrowed, seen),
+        ValueKind::Op { arguments, .. } => arguments.iter_mut().for_each(|argument| operand(argument, seen)),
+        ValueKind::Same(left, right) | ValueKind::Differ(left, right) => {
+            operand(left, seen);
+            operand(right, seen);
+        }
+        ValueKind::Not(inner) | ValueKind::Resized(inner) => operand(inner, seen),
+    }
+    seen(Seen::Value(value));
+}
+
+impl Function {
+    pub fn visit(&mut self, seen: &mut dyn FnMut(Seen)) {
+        if let Body::Statements(statements) = &mut self.body {
+            visit(statements, seen);
+        }
+    }
+}
+
+impl Value {
+    pub fn known(&self) -> Option<Vec<u8>> {
+        let sized = |mut bytes: Vec<u8>| {
+            bytes.resize(self.layout.size as usize, 0);
+            bytes
+        };
+        match &self.kind {
+            ValueKind::Literal(bytes) => Some(bytes.clone()),
+            ValueKind::Word(word) if self.layout.size <= 8 => Some(sized(word.to_le_bytes().to_vec())),
+            ValueKind::Resized(inner) => inner.known().map(sized),
+            _ => None,
+        }
+    }
+}

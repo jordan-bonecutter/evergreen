@@ -75,10 +75,14 @@ source ──parse──► AST ──resolve──► program ──check──
   reads. Drops are already written out as plain calls. What is left is
   locals, memory, ops, calls, `if`, `switch` and `loop`. A `match` is one
   `switch` on the tag. `EVG_IR=1` prints it.
+- **Fold** (`src/codegen/fold.rs`). Works out what is already known. A
+  number assigned once to a local replaces every read of it, and an op on
+  known numbers is computed from the op's own contract.
 - **Prune** (`src/codegen/prune.rs`). Removes what cannot matter from
   level 1: branches whose condition is known, code after a `return`, stores
   nobody reads, calls to functions that do nothing, and then every function
-  and string nothing reaches any more.
+  and string nothing reaches any more. Fold and prune repeat until neither
+  finds anything.
 - **Accumulate** (`src/codegen/accumulate.rs`). A stopgap that turns level 1
   into the older two-value IR the drivers still walk. Each kind of machine
   will get its own IR here instead.
