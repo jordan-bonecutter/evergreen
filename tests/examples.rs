@@ -6,10 +6,6 @@ fn check(path: &str) -> (bool, String) {
     (output.status.success(), String::from_utf8_lossy(&output.stderr).into_owned())
 }
 
-fn run(path: &str) -> (i32, String, String) {
-    run_on(path, "x86_64-linux")
-}
-
 fn run_on(path: &str, target: &str) -> (i32, String, String) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let output = Command::new(env!("CARGO_BIN_EXE_evg")).arg("run").arg(root.join(path)).arg("--target").arg(target).output().expect("evg runs");
@@ -24,13 +20,32 @@ fn good_examples_verify() {
     }
 }
 
+const NATIVE: &[(&str, i32, &str)] = &[("examples/ideal.evg", 44, ""), ("examples/ops.evg", 0, ""), ("examples/hello.evg", 0, "Hello, Evergreen\n"), ("examples/contracts.evg", 0, ""), ("examples/vec.evg", 5, ""), ("examples/rc.evg", 7, ""), ("examples/churn.evg", 0, ""), ("examples/nopanic.evg", 4, ""), ("examples/strings.evg", 0, "answer = 42\n"), ("examples/files.evg", 0, "written by evergreen\n"), ("examples/matching.evg", 0, ""), ("examples/map.evg", 0, ""), ("examples/bits.evg", 0, ""), ("examples/search.evg", 0, ""), ("examples/tokens.evg", 0, "tokens: 9, numbers: 49, letters: 6\n"), ("examples/destructure.evg", 0, ""), ("examples/pop.evg", 0, "ok\n"), ("examples/is_cast.evg", 0, ""), ("examples/partial_move.evg", 0, ""), ("examples/else_return.evg", 0, ""), ("examples/merge_is.evg", 0, ""), ("examples/loop_assign.evg", 0, ""), ("examples/bigint.evg", 0, ""), ("examples/rational.evg", 0, ""), ("examples/is_ref.evg", 0, ""), ("examples/frame.evg", 0, "")];
+
+fn expect_native(target: &str) {
+    for (example, exit_code, stdout) in NATIVE {
+        let (code, out, err) = run_on(example, target);
+        assert_eq!(code, *exit_code, "{example} exit code on {target}; stderr:\n{err}");
+        assert_eq!(out, *stdout, "{example} stdout on {target}");
+    }
+}
+
+fn can_run(machine: &str) -> bool {
+    let emulated = Command::new(format!("qemu-{machine}")).arg("--version").output().is_ok_and(|output| output.status.success());
+    std::env::consts::ARCH == machine || emulated
+}
+
 #[test]
-fn examples_run_natively() {
-    let expectations = [("examples/ideal.evg", 44, ""), ("examples/ops.evg", 0, ""), ("examples/hello.evg", 0, "Hello, Evergreen\n"), ("examples/contracts.evg", 0, ""), ("examples/vec.evg", 5, ""), ("examples/rc.evg", 7, ""), ("examples/churn.evg", 0, ""), ("examples/nopanic.evg", 4, ""), ("examples/strings.evg", 0, "answer = 42\n"), ("examples/files.evg", 0, "written by evergreen\n"), ("examples/matching.evg", 0, ""), ("examples/map.evg", 0, ""), ("examples/bits.evg", 0, ""), ("examples/search.evg", 0, ""), ("examples/tokens.evg", 0, "tokens: 9, numbers: 49, letters: 6\n"), ("examples/destructure.evg", 0, ""), ("examples/pop.evg", 0, "ok\n"), ("examples/is_cast.evg", 0, ""), ("examples/partial_move.evg", 0, ""), ("examples/else_return.evg", 0, ""), ("examples/merge_is.evg", 0, ""), ("examples/loop_assign.evg", 0, ""), ("examples/bigint.evg", 0, ""), ("examples/rational.evg", 0, ""), ("examples/is_ref.evg", 0, ""), ("examples/frame.evg", 0, "")];
-    for (example, exit_code, stdout) in expectations {
-        let (code, out, err) = run(example);
-        assert_eq!(code, exit_code, "{example} exit code; stderr:\n{err}");
-        assert_eq!(out, stdout, "{example} stdout");
+fn examples_run_on_x86_64() {
+    if can_run("x86_64") {
+        expect_native("x86_64-linux");
+    }
+}
+
+#[test]
+fn examples_run_on_aarch64() {
+    if can_run("aarch64") {
+        expect_native("aarch64-linux");
     }
 }
 

@@ -1,0 +1,74 @@
+const CURRENT_DIRECTORY: Integer = -100;
+
+ideal impl RegisterPlatform {
+    ideal fn start(main: Integer) -> list<Byte> {
+        let remember = immediate(X9, INITIAL_STACK) ++ offset_from_stack(X10, 0) ++ access(false, X10, X9, 0, 8);
+        let prepare = remember ++ move_stack(true, 16) ++ offset_from_stack(X9, 0);
+        let finish = access(true, X0, STACK, 0, 8) ++ system_call(94);
+        prepare ++ branch(true, main - prepare.len() - 4) ++ finish
+    }
+
+    ideal fn panic() -> list<Byte> {
+        let message = ascii(PANIC_MESSAGE);
+        let padding = zeros((0 - message.len()) & 3);
+        let report = immediate(X2, message.len()) ++ system_call(64) ++ immediate(X0, 101) ++ system_call(94);
+        let locate = instruction(0x10000000 | (((report.len() + 4) >> 2) << 5) | X1.code);
+        immediate(X0, 2) ++ locate ++ report ++ message ++ padding
+    }
+
+    ideal fn program(code: list<Byte>) -> list<Byte> {
+        elf(0xB7, code)
+    }
+}
+
+pub op read(fd: isize in X0, buf: &mut array_head(type: u8 | shape(u8), n: ideal *n) in X1, n: &usize, count: usize in X2) -> isize in X0 clobbers [X8]
+    where count <= *n
+    ensures
+        result <= count as isize &&
+        forall(i: Integer) where 0 <= i && i < result {
+            typeof(buf[i]) == u8
+        }
+{
+    system_call(63)
+}
+
+pub op getdents64(fd: isize in X0, buf: &mut array_head(type: u8 | shape(u8), n: ideal *n) in X1, n: &usize, count: usize in X2) -> isize in X0 clobbers [X8]
+    where count <= *n
+    ensures
+        result <= count as isize &&
+        forall(i: Integer) where 0 <= i && i < result {
+            typeof(buf[i]) == u8
+        }
+{
+    system_call(61)
+}
+
+pub op write(fd: isize in X0, buf: &const u8 in X1, len: usize in X2) -> isize in X0 clobbers [X8]
+    ensures result <= len as isize
+{
+    system_call(64)
+}
+
+pub op open(path: &const u8 in X1, flags: isize in X2, mode: isize in X3) -> isize in X0 clobbers [X8] {
+    immediate(X0, CURRENT_DIRECTORY) ++ system_call(56)
+}
+
+pub op close(fd: isize in X0) -> isize in X0 clobbers [X8] {
+    system_call(57)
+}
+
+pub op unlink(path: &const u8 in X1) -> isize in X0 clobbers [X2, X8] {
+    immediate(X0, CURRENT_DIRECTORY) ++ immediate(X2, 0) ++ system_call(35)
+}
+
+pub op exit(code: isize in X0) -> never {
+    system_call(93)
+}
+
+pub op mmap(addr: usize in X0, len: usize in X1, prot: isize in X2, flags: isize in X3, fd: isize in X4, offset: isize in X5) -> isize in X0 clobbers [X8] {
+    system_call(222)
+}
+
+pub op munmap(addr: usize in X0, len: usize in X1) -> isize in X0 clobbers [X8] {
+    system_call(215)
+}
