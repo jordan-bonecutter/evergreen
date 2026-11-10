@@ -142,6 +142,19 @@ impl Ctx<'_> {
         Ok(Some((a, b, ty)))
     }
 
+    pub fn float_equality(&mut self, a: (TermRef, Type), b: (TermRef, Type), span: Span) -> Result<Option<Prop>> {
+        if let Some(Operand::Value(decided, _)) = self.exact(BinaryOp::Eq, &a, &b, span)? {
+            return Ok(Some(truth(decided)));
+        }
+        let held = self.types().holds_float(&a.1) || self.types().holds_float(&b.1);
+        match self.float_operands(a, b, span)? {
+            Some((a, b, _)) if !self.executing => Ok(Some(Prop::eq(a, b))),
+            Some((a, b, ty)) => self.apply_op("eq", "==", vec![(a, ty.clone()), (b, ty)], None, span).map(|(holds, _)| Some(truth(holds))),
+            None if held && self.executing => Err(Diagnostic::new(span, "`==` is not defined on a value that holds floats; compare its fields")),
+            None => Ok(None),
+        }
+    }
+
     pub fn exact(&self, op: BinaryOp, (a, ta): &(TermRef, Type), (b, tb): &(TermRef, Type), span: Span) -> Result<Option<Operand>> {
         let decimal = matches!(ta, Type::Rational) || matches!(tb, Type::Rational);
         if !decimal || self.types().is_float(ta) || self.types().is_float(tb) {

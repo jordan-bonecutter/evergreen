@@ -194,6 +194,68 @@ Things to know:
 - `estr` is `list<Char>`. `little_endian` and `unsigned` come from
   `core/bytes.evg`.
 
+## Floats and `TryFromLossy`
+
+A float cannot hold most numbers you can write. `0.1` has no exact binary
+form, so making an `f64` from it has to round. That is a different promise
+from `TryFromLiteral`, so it is a different trait:
+
+```evg
+ideal trait TryFromLossy<L> {
+    ideal fn try_from(x: L) -> Result<list<Byte>, estr>
+        ensures result is Ok => Self::into(result as Ok) is Some;
+
+    ideal fn into(x: list<Byte>) -> Option<L>;
+}
+```
+
+- `try_from` may change the value. It still fails when nothing is close:
+  `let x: f32 = 1e39;` is "this is too large for a 32 bit float".
+- `into` returns an `Option` because not every float is a number: infinity
+  and NaN have no `Rational`.
+- There is no `lossless` fact, on purpose. What is checked instead is that
+  every conversion picked the nearest float: `float_literal` in
+  `core/floats.evg` carries that as an `ensures`, and an `ideal fn`'s
+  `ensures` is checked on every call.
+
+A machine's float types are two short impls:
+
+```evg
+pub type f64 = make_type(size: 8, alignment: 8) where Self is Float;
+
+ideal impl BinaryFloat for f64 {
+    ideal fn bits(x: list<Byte>) -> Integer {
+        unsigned(x)
+    }
+
+    ideal fn bytes(bits: Integer) -> list<Byte> {
+        little_endian(bits, size_of(Self))
+    }
+}
+
+ideal impl TryFromLossy<Rational> for f64 {
+    ideal fn try_from(x: Rational) -> Result<list<Byte>, estr> {
+        match float_literal(x, size_of(Self)) {
+            Ok(bits) => Ok(Self::bytes(bits)),
+            Err(reason) => Err(reason),
+        }
+    }
+
+    ideal fn into(x: list<Byte>) -> Option<Rational>
+        where x.len() == size_of(Self)
+    {
+        float_value(Self::bits(x), size_of(Self))
+    }
+}
+```
+
+`BinaryFloat` only says which byte is which; the IEEE 754 rules themselves
+are in `core/floats.evg`, written once with exact `Rational` arithmetic.
+
+A written number like `0.1` or `2.5e-3` is an exact `Rational` until it meets
+a float type. `0.1 + 0.2 == 0.3` is true for written numbers and false once
+they are `f64`s. See LOGIC.md.
+
 A machine must also say how big a pointer is:
 
 ```evg

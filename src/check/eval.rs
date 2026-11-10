@@ -983,6 +983,9 @@ impl Ctx<'_> {
                 let (a, b) = (*a, *b);
                 let (va, ta) = self.read(Operand::Place(a), span)?;
                 let (vb, tb) = self.read(Operand::Place(b), span)?;
+                if let Some(prop) = self.float_equality((va.clone(), ta.clone()), (vb.clone(), tb.clone()), span)? {
+                    return Ok(prop);
+                }
                 self.check_comparable(&ta, &tb, span)?;
                 if let (Type::Union(_), Type::Union(_), Some(tag_a), Some(tag_b)) = (&ta, &tb, self.state_for(a).plane(a).type_term.clone(), self.state_for(b).plane(b).type_term.clone()) {
                     return Ok(Prop::and([Prop::eq(va, vb), Prop::eq(tag_a, tag_b)]));
@@ -992,15 +995,8 @@ impl Ctx<'_> {
             _ => {
                 let (va, ta) = self.read(left, span)?;
                 let (vb, tb) = self.read(right, span)?;
-                if let Some(Operand::Value(decided, _)) = self.exact(BinaryOp::Eq, &(va.clone(), ta.clone()), &(vb.clone(), tb.clone()), span)? {
-                    return Ok(truth(decided));
-                }
-                if let Some((va, vb, ty)) = self.float_operands((va.clone(), ta.clone()), (vb.clone(), tb.clone()), span)? {
-                    if !self.executing {
-                        return Ok(Prop::eq(va, vb));
-                    }
-                    let (holds, _) = self.apply_op("eq", "==", vec![(va, ty.clone()), (vb, ty)], None, span)?;
-                    return Ok(truth(holds));
+                if let Some(prop) = self.float_equality((va.clone(), ta.clone()), (vb.clone(), tb.clone()), span)? {
+                    return Ok(prop);
                 }
                 self.check_comparable(&ta, &tb, span)?;
                 Ok(Prop::eq(va, vb))

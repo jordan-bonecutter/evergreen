@@ -79,6 +79,7 @@ You rarely ask for a proof yourself. Obligations show up on their own:
 | a value of `type T = ... where p` | `p` for that value |
 | `a + b` on `usize` | the `where` of the target's `op add`, if it has one |
 | `let x: u8 = 300` | nothing: the target's `try_from` runs and says no |
+| `x + y` on `f64` | nothing: the result is defined, even when it is infinity or NaN |
 | `data[i]` | `i` is in bounds and the plane is alive |
 | a `while` loop | the facts stated before it still hold after the body |
 | `update f with {...} by {...}` | `f` holds again after the `by` block |
@@ -364,6 +365,88 @@ arguments.
 A lemma is an `ideal fn` with no result. It is erased like every other ideal
 thing, and the measure rule is the same one that keeps an `ideal fn` used in
 a `prop` honest.
+
+## Floats
+
+The solver knows exactly what a float computation does, and it knows that is
+not what the same computation does with real numbers.
+
+```evg
+let tenth: f64 = 0.1;
+let fifth: f64 = 0.2;
+let half: f64 = 0.5;
+let quarter: f64 = 0.25;
+
+fact exact = half + quarter == 0.75;
+fact lossy = tenth + fifth != 0.3;
+fact nearby = tenth + fifth == 0.30000000000000004;
+fact subset = represents(half, 0.5) && !represents(tenth, 0.1);
+fact decimals = 0.1 + 0.2 == 0.3;
+```
+
+All five are proven. The last one has no floats in it: written numbers are
+exact `Rational`s, and they stay exact until one is stored in a float type.
+`represents(x, q)` says "the float `x` is exactly the number `q`".
+
+### How
+
+`core/floats.evg` is IEEE 754 written in ideal Evergreen: decode the bits to
+a `Rational` (or infinity, or NaN), do the arithmetic exactly, round to the
+nearest float, ties to even. A machine defines its float ops by it:
+
+```evg
+pub op add<T: Float>(a: T, b: T) -> T
+    ensures result == float_sum(a, b)
+{ ... }
+```
+
+An `ideal fn` is a function in the logic too:
+
+- applied to **known** values, the compiler runs it. `tenth + fifth` becomes
+  the one float it must be;
+- applied to **unknown** values, it stays `float_sum(a, b)`. The solver knows
+  nothing about it except that the same inputs give the same output.
+
+So for unknown floats nothing about real arithmetic leaks in:
+
+```evg
+fn total(a: f64, b: f64, c: f64) -> f64
+    ensures result == a + b + c
+{
+    a + b + c
+}
+```
+
+This is proven. Change the `ensures` to `a + c + b` and it is rejected:
+`float_sum(float_sum(a, b), c)` and `float_sum(float_sum(a, c), b)` are
+different terms and nothing says they are equal. With known values the solver
+can show they really differ:
+
+```evg
+let huge: f64 = 1e16;
+let one: f64 = 1.0;
+fact order_matters = (huge + one) - huge != (huge - huge) + one;
+```
+
+### What `==` means on floats
+
+- In a `fact`, `where` or `ensures`: the same value. `0.0` and `-0.0` are
+  different; a value equals itself.
+- In code that runs (`if x == y`): the machine's comparison. NaN is not equal
+  to itself and `0.0 == -0.0`. So after `if x == x { return; }` the solver
+  does not assume the rest is unreachable.
+- `==` on a struct that holds floats is rejected in code that runs. Compare
+  the fields.
+
+`<`, `<=`, `>`, `>=` mean the machine's comparison everywhere.
+
+### What is not known
+
+- Nothing ties unknown floats to numbers. `a + b >= a` for positive floats is
+  true and not provable; there is no rounding theory in the solver, only
+  exact computation on known values.
+- `x as isize` on a float is the truncated value when it is finite and fits.
+  Otherwise the result is just some `isize`: machines disagree there.
 
 ## Ideal code is proven by running it
 

@@ -24,7 +24,8 @@ machines/aarch64/
     literals.evg    how a literal becomes bytes
     asm.evg         the registers and instruction encodings
     machine.evg     what kind of machine this is, and its pointer size
-    ops.evg         +, -, <, as, ...
+    ops.evg         +, -, <, as, ... on integers
+    floats.evg      the same on f32 and f64
     memory.evg      raw load, store, exchange
 
 platforms/linux/
@@ -45,7 +46,8 @@ Built today: `x86_64-linux`, `aarch64-linux`, `wasm32-web`.
 The pieces the compiler asks for are all `ideal fn`s, so "generating code"
 means "running the target's Evergreen at compile time and writing down the
 bytes it returns". `core/` holds what every target shares: the traits below,
-`bool`, and byte helpers like `little_endian`.
+`bool`, byte helpers like `little_endian`, and an exact model of IEEE 754
+floats.
 
 ## The pipeline
 
@@ -187,6 +189,22 @@ pub op add<T: Whole>(a: T, b: T) -> T
 - Ops are picked by type. `T: Unsigned` and `T: Signed` are tags the machine
   puts on its types, which is how one `div` handles every unsigned type.
   `size_of(T)` is available in the body.
+
+When an op's whole contract is `ensures result == f(...)`, that is its
+definition: the checker uses `f(...)` itself as the result instead of an
+unknown value with a fact about it. Float ops are written this way, with `f`
+an `ideal fn` from `core/floats.evg`:
+
+```evg
+pub op add<T: Float>(a: T, b: T) -> T
+    ensures result == float_sum(a, b)
+{
+    float_binary(0x58, result, a, b, size_of(T))
+}
+```
+
+Floats travel in ordinary registers as bit patterns; the op moves them into
+float registers, computes, and moves the answer back.
 
 When an instruction needs particular registers, pin them:
 

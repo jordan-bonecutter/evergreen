@@ -211,6 +211,20 @@ impl Types<'_> {
         self.machine(ty).is_some_and(|m| m.repr == Repr::Float)
     }
 
+    pub fn holds_float(&self, ty: &Type) -> bool {
+        match ty {
+            _ if self.is_float(ty) => true,
+            Type::Union(members) => members.iter().any(|member| self.holds_float(member)),
+            Type::Shape(inner) => self.holds_float(inner),
+            Type::Named(..) => {
+                let fields = self.struct_fields(ty).into_iter().flatten().any(|(_, field, _)| self.holds_float(&field));
+                let payloads = self.variants(ty).into_iter().flatten().any(|(_, payload)| payload.is_some_and(|payload| self.holds_float(&payload)));
+                fields || payloads
+            }
+            _ => false,
+        }
+    }
+
     pub fn is_integral(&self, ty: &Type) -> bool {
         matches!(self.scalar_base(ty), Type::Integer) || self.machine(ty).is_some_and(|m| matches!(m.repr, Repr::Integral { .. }))
     }
