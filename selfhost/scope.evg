@@ -458,15 +458,6 @@ impl Scope {
             self.fail_text("a raw pointer `*T` only exists inside `unique(..)` or `shared(..)`", ty.span.start);
             return Type::Unit;
         }
-        if *kind is Volatile {
-            let inner = self.lower_type(program, (&(*kind as Volatile)).get());
-            let twin = volatile_twin(program, &inner);
-            if !twin.is_some() {
-                self.fail_text("`volatile` applies to machine types only", ty.span.start);
-                return Type::Unit;
-            }
-            return Type::Machine(twin.unwrap());
-        }
         if *kind is Array {
             self.fail_text("`array_head(..)` only exists behind `&`, `&mut`, `&const`, `unique(..)` or `shared(..)`", ty.span.start);
             return Type::Unit;
@@ -920,21 +911,6 @@ fn struct_field(fields: &Vec<FieldInit>, name: str) -> Option<usize>
     Option::none()
 }
 
-pub fn volatile_twin(program: &Program, ty: &Type) -> Option<usize> {
-    if !(*ty is Machine) {
-        return Option::none();
-    }
-    let id = *(&(*ty as Machine));
-    if id >= program.types.length() {
-        return Option::none();
-    }
-    let body = &program.types.get(id).body;
-    if !(*body is Machine) {
-        return Option::none();
-    }
-    clone_option_usize(&(&(*body as Machine)).twin)
-}
-
 pub fn lower_machine_type(scope: &mut Scope, program: &Program, body: &TypeExpr) -> Option<MachineType>
     where scope.module < program.namespaces.len
 {
@@ -991,7 +967,7 @@ pub fn lower_machine_type(scope: &mut Scope, program: &Program, body: &TypeExpr)
     }
     let repr_name = &repr_path.segments.get(repr_path.segments.length() - 1).name.name;
     if repr_name.as_str().equals(&"Boolean") {
-        return Option::some(MachineType {size: size, align: align, repr: Repr::Boolean, volatile_of: Option::<usize>::none(), twin: Option::<usize>::none()});
+        return Option::some(MachineType {size: size, align: align, repr: Repr::Boolean});
     }
     if !repr_name.as_str().equals(&"Integral") {
         scope.fail_text("unknown representation", literal.ty.span.start);
@@ -1010,5 +986,5 @@ pub fn lower_machine_type(scope: &mut Scope, program: &Program, body: &TypeExpr)
     }
     let signed = *(&(signed_expr.kind as Bool));
     let bits = integer_literal(scope, &literal.fields.get(bits_field.unwrap()).value);
-    Option::some(MachineType {size: size, align: align, repr: Repr::Integral(IntegralRepr {signed: signed, bits: bits}), volatile_of: Option::<usize>::none(), twin: Option::<usize>::none()})
+    Option::some(MachineType {size: size, align: align, repr: Repr::Integral(IntegralRepr {signed: signed, bits: bits})})
 }
