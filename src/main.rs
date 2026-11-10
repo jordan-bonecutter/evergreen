@@ -102,40 +102,23 @@ fn write_executable(path: &PathBuf, image: &[u8]) -> std::io::Result<()> {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
 }
 
-fn runner(options: &Options, output: &PathBuf) -> std::process::Command {
-    let hosted = options.platform.join("run.mjs");
-    let machine = options.machine_name();
-    let foreign = options.platform.file_name().is_none_or(|platform| platform != std::env::consts::OS);
-    let emulator = std::fs::read_to_string(options.platform.join("emulator")).ok().filter(|_| foreign);
-    if hosted.is_file() {
-        let mut node = std::process::Command::new("node");
-        node.arg(hosted).arg(output);
-        node
-    } else if let Some(emulator) = emulator {
-        let mut emulated = std::process::Command::new(emulator.trim());
-        emulated.arg(output);
-        emulated
-    } else if machine != std::env::consts::ARCH {
-        let mut emulator = std::process::Command::new(format!("qemu-{machine}"));
-        emulator.arg(output);
-        emulator
-    } else {
-        std::process::Command::new(output)
-    }
-}
-
 fn run(options: Options) -> ExitCode {
+    let platform = options.platform.file_name().map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+    let (target, host) = (format!("{}-{platform}", options.machine_name()), format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS));
+    if target != host {
+        eprintln!("error: `evg run` only runs programs for this computer ({host}); use `evg build --target {target}` and run the result there");
+        return ExitCode::FAILURE;
+    }
     let output = std::env::temp_dir().join(format!("evg-run-{}", std::process::id()));
-    let mut command = runner(&options, &output);
     if build(options, &output).is_none() {
         return ExitCode::FAILURE;
     }
-    let status = command.status();
+    let status = std::process::Command::new(&output).status();
     let _ = std::fs::remove_file(&output);
     match status {
         Ok(status) => ExitCode::from(status.code().unwrap_or(1).clamp(0, 255) as u8),
         Err(error) => {
-            eprintln!("error: cannot run {:?}: {error}", command.get_program());
+            eprintln!("error: cannot run {}: {error}", output.display());
             ExitCode::FAILURE
         }
     }

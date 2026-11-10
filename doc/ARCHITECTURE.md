@@ -301,8 +301,6 @@ aarch64 was added this way with no change to the compiler.
 1. Make `platforms/<name>/` with the shared part of `std::sys`.
 2. For each machine, add `platforms/<name>/<machine>/` with the platform
    trait (`start`, `panic`, `program`) and the system ops.
-3. Say how `evg run` should start a program when the host cannot:
-   `run.mjs` is run with node and handed the output file; `emulator` names a
-   command, like `wine`, used when the host is another operating system.
-   Without either, `evg run` executes the file, through `qemu-<machine>`
-   when the machine is not the host's.
+`evg run` only runs programs built for the computer it is on. For any other
+target, `evg build` and take the file there. `platforms/web/run.mjs` is the
+host a WASM build needs: `node platforms/web/run.mjs program`.

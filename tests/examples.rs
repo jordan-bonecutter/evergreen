@@ -6,10 +6,32 @@ fn check(path: &str) -> (bool, String) {
     (output.status.success(), String::from_utf8_lossy(&output.stderr).into_owned())
 }
 
+fn launch(target: &str, program: &Path) -> Command {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut command = match target {
+        "aarch64-linux" if std::env::consts::ARCH != "aarch64" => Command::new("qemu-aarch64"),
+        "x86_64-windows" if std::env::consts::OS != "windows" => Command::new("wine"),
+        "wasm32-web" => Command::new("node"),
+        _ => return Command::new(program),
+    };
+    if target == "wasm32-web" {
+        command.arg(root.join("platforms/web/run.mjs"));
+    }
+    command.arg(program);
+    command
+}
+
 fn run_on(path: &str, target: &str) -> (i32, String, String) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let output = Command::new(env!("CARGO_BIN_EXE_evg")).arg("run").arg(root.join(path)).arg("--target").arg(target).output().expect("evg runs");
-    (output.status.code().unwrap_or(-1), String::from_utf8_lossy(&output.stdout).into_owned(), String::from_utf8_lossy(&output.stderr).into_owned())
+    let name = format!("evg-test-{}-{target}-{}", std::process::id(), path.replace('/', "-"));
+    let output = std::env::temp_dir().join(name);
+    let built = Command::new(env!("CARGO_BIN_EXE_evg")).arg("build").arg(root.join(path)).arg("--target").arg(target).arg("-o").arg(&output).output().expect("evg runs");
+    if !built.status.success() {
+        return (-1, String::new(), String::from_utf8_lossy(&built.stderr).into_owned());
+    }
+    let ran = launch(target, &output).output().expect("the program starts");
+    let _ = std::fs::remove_file(&output);
+    (ran.status.code().unwrap_or(-1), String::from_utf8_lossy(&ran.stdout).into_owned(), String::from_utf8_lossy(&ran.stderr).into_owned())
 }
 
 #[test]
@@ -43,6 +65,26 @@ fn examples_run_on_x86_64() {
     if can_run("x86_64") && std::env::consts::OS == "linux" {
         expect_native("x86_64-linux");
     }
+}
+
+#[test]
+fn run_refuses_another_computer() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let foreign = if std::env::consts::ARCH == "aarch64" { "x86_64-linux" } else { "aarch64-linux" };
+    let output = Command::new(env!("CARGO_BIN_EXE_evg")).arg("run").arg(root.join("examples/hello.evg")).arg("--target").arg(foreign).output().expect("evg runs");
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("only runs programs for this computer"));
+}
+
+#[test]
+fn run_runs_this_computer() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let host = format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS);
+    if !root.join("platforms").join(std::env::consts::OS).join(std::env::consts::ARCH).is_dir() {
+        return;
+    }
+    let output = Command::new(env!("CARGO_BIN_EXE_evg")).arg("run").arg(root.join("examples/vec.evg")).arg("--target").arg(host).output().expect("evg runs");
+    assert_eq!(output.status.code(), Some(5));
 }
 
 #[test]
