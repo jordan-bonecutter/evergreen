@@ -109,3 +109,21 @@ fn equality_through_zero_addition() {
     let hyps = [utf8(x.clone()), utf8(x.clone()).implies(body(x.clone())), body(x.clone()).implies(utf8(x.clone())), Prop::Eq(y.clone(), x.clone())];
     assert!(proved(&hyps, &Prop::Eq(x, add(y, int(0)))));
 }
+
+#[test]
+fn eight_bytes_rebuild_the_integer() {
+    let x = v(1);
+    let quotient = |k: u32| v(10 + k);
+    let remainder = |k: u32| v(20 + k);
+    let limit = num_bigint::BigInt::from(1) << 64;
+    let mut hyps = vec![Prop::Le(int(0), x.clone()), Prop::Lt(x.clone(), int(limit))];
+    for k in 0..8 {
+        let whole = if k == 0 { x.clone() } else { quotient(k - 1) };
+        hyps.push(Prop::eq(whole, add(mul(int(256), quotient(k)), remainder(k))));
+        hyps.push(Prop::Le(int(0), remainder(k)));
+        hyps.push(Prop::Lt(remainder(k), int(256)));
+    }
+    let rebuilt = (0..8).rev().fold(int(0), |rest, k| add(remainder(k), mul(int(256), rest)));
+    assert!(proved(&hyps, &Prop::eq(rebuilt.clone(), x.clone())));
+    assert!(!proved(&hyps[2..], &Prop::eq(rebuilt, x)));
+}

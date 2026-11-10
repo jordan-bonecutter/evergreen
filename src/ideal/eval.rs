@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
 use crate::diagnostics::{Diagnostic, Result};
+use crate::ideal::symbolic::Session;
 use crate::ideal::value::Value;
 use crate::ideal::world::{BUILTIN, TypeRef, World, functions, path_ref, type_ref};
 use crate::model::resolve::scope::Scope;
@@ -15,6 +16,7 @@ pub struct Evaluator<'w> {
     pub world: &'w World,
     pub(super) constants: RefCell<BTreeMap<String, Option<Value>>>,
     pub(super) memo: RefCell<HashMap<(usize, Vec<Value>), Value>>,
+    pub(super) session: RefCell<Option<Session>>,
     depth: Cell<usize>,
 }
 
@@ -56,7 +58,7 @@ pub(super) fn settle(step: Step<Value>) -> Result<Value> {
 
 impl<'w> Evaluator<'w> {
     pub fn new(world: &'w World) -> Self {
-        Self { world, constants: RefCell::new(BTreeMap::new()), memo: RefCell::new(HashMap::new()), depth: Cell::new(0) }
+        Self { world, constants: RefCell::new(BTreeMap::new()), memo: RefCell::new(HashMap::new()), session: RefCell::new(None), depth: Cell::new(0) }
     }
 
     pub fn call(&self, function: &'w FnDecl, owner: Option<&'w ImplDecl>, arguments: Vec<Value>, span: Span) -> Result<Value> {
@@ -119,17 +121,16 @@ impl<'w> Evaluator<'w> {
     }
 
     pub fn holds(&self, proposition: &'w Expr, frame: &mut Frame<'w>) -> Result<bool> {
-        match settle(self.eval(proposition, frame))? {
-            Value::Boolean(value) => Ok(value),
-            other => Err(Diagnostic::new(proposition.span, format!("expected a `Boolean`, found {}", other.show()))),
+        match self.truth(proposition, frame) {
+            Ok(value) => Ok(value),
+            Err(Flow::Fail(diagnostic)) => Err(diagnostic),
+            Err(Flow::Return(_)) => Err(Diagnostic::new(proposition.span, "a proposition cannot `return`")),
         }
     }
 
     pub(super) fn truth(&self, expr: &'w Expr, frame: &mut Frame<'w>) -> Step<bool> {
-        match self.eval(expr, frame)? {
-            Value::Boolean(value) => Ok(value),
-            other => fail(expr.span, format!("expected a `Boolean`, found {}", other.show())),
-        }
+        let value = self.eval(expr, frame)?;
+        self.symbolic_truth(value, expr.span)
     }
 
     pub(super) fn block(&self, block: &'w Block, frame: &mut Frame<'w>) -> Step<Value> {

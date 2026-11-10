@@ -12,6 +12,9 @@ use crate::syntax::ast::*;
 
 impl<'w> Evaluator<'w> {
     pub(super) fn unary(&self, operator: UnaryOp, operand: Value, span: Span) -> Step<Value> {
+        if let Some(symbolic) = self.symbolic_unary(operator, &operand) {
+            return Ok(symbolic);
+        }
         match (operator, operand.number(), &operand) {
             (UnaryOp::Not, _, Value::Boolean(value)) => Ok(Value::Boolean(!value)),
             (UnaryOp::Negate, Some(Number::Integer(value)), _) => Ok(Value::Integer(-value)),
@@ -37,6 +40,9 @@ impl<'w> Evaluator<'w> {
         let left = self.eval(left, frame)?;
         let right = self.eval(right, frame)?;
         let mismatch = || fail(span, format!("this operator does not apply to {} and {}", left.show(), right.show()));
+        if operator != BinaryOp::Concat && (left.symbolic() || right.symbolic()) {
+            return self.symbolic_binary(operator, &left, &right).map_or_else(mismatch, Ok);
+        }
         match operator {
             BinaryOp::Iff => match (&left, &right) {
                 (Value::Boolean(a), Value::Boolean(b)) => Ok(Value::Boolean(a == b)),

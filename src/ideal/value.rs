@@ -6,6 +6,8 @@ use num_bigint::BigInt;
 use num_rational::BigRational;
 use num_traits::ToPrimitive;
 
+use crate::logic::term::{Prop, TermRef, int, sexp_prop, sexp_term};
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Value {
     Unit,
@@ -18,6 +20,8 @@ pub enum Value {
     Record { ty: String, fields: Rc<BTreeMap<String, Value>> },
     Variant { name: String, payload: Option<Rc<Value>> },
     Actual { ty: String, bytes: Rc<Vec<u8>> },
+    Symbol(TermRef),
+    Truth(Prop),
 }
 
 pub enum Number {
@@ -92,11 +96,11 @@ impl Value {
     pub fn kind(&self) -> String {
         match self {
             Value::Unit => "nothing".to_owned(),
-            Value::Integer(_) => "Integer".to_owned(),
+            Value::Integer(_) | Value::Symbol(_) => "Integer".to_owned(),
             Value::Rational(_) => "Rational".to_owned(),
             Value::Char(_) => "Char".to_owned(),
             Value::Byte(_) => "Byte".to_owned(),
-            Value::Boolean(_) => "Boolean".to_owned(),
+            Value::Boolean(_) | Value::Truth(_) => "Boolean".to_owned(),
             Value::List(_) => "list".to_owned(),
             Value::Record { ty, .. } | Value::Actual { ty, .. } => ty.clone(),
             Value::Variant { name, .. } => name.clone(),
@@ -124,6 +128,33 @@ impl Value {
                 None => name.clone(),
             },
             Value::Actual { ty, bytes } => format!("{ty}{bytes:?}"),
+            Value::Symbol(term) => {
+                let mut shown = String::new();
+                sexp_term(term, &mut shown);
+                shown
+            }
+            Value::Truth(prop) => {
+                let mut shown = String::new();
+                sexp_prop(prop, &mut shown);
+                shown
+            }
+        }
+    }
+
+    pub fn term(&self) -> Option<TermRef> {
+        match self {
+            Value::Symbol(term) => Some(term.clone()),
+            other => other.as_integer().map(int),
+        }
+    }
+
+    pub fn symbolic(&self) -> bool {
+        match self {
+            Value::Symbol(_) | Value::Truth(_) => true,
+            Value::List(values) => values.iter().any(Value::symbolic),
+            Value::Record { fields, .. } => fields.values().any(Value::symbolic),
+            Value::Variant { payload, .. } => payload.as_ref().is_some_and(|payload| payload.symbolic()),
+            _ => false,
         }
     }
 }

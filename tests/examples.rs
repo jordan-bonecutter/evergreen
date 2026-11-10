@@ -74,3 +74,19 @@ fn bad_examples_are_rejected_for_the_right_reason() {
         assert!(stderr.contains(expected), "{example} should fail with `{expected}`, got:\n{stderr}");
     }
 }
+
+#[test]
+fn a_lossy_literal_impl_is_rejected() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let target = std::env::temp_dir().join(format!("evg-lossy-{}", std::process::id())).join("x86_64");
+    std::fs::create_dir_all(&target).expect("temp target");
+    for entry in std::fs::read_dir(root.join("targets/x86_64")).expect("target files").flatten() {
+        let text = std::fs::read_to_string(entry.path()).expect("target source");
+        std::fs::write(target.join(entry.file_name()), text.replace("little_endian(x >> 8, size - 1)", "little_endian(x >> 7, size - 1)")).expect("mutated target");
+    }
+    let output = Command::new(env!("CARGO_BIN_EXE_evg")).arg("check").arg(root.join("examples/hello.evg")).arg("--target").arg(&target).output().expect("evg runs");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    std::fs::remove_dir_all(target.parent().expect("temp parent")).expect("cleanup");
+    assert!(!output.status.success(), "a target whose literals lose bits should be rejected");
+    assert!(stderr.contains("cannot prove this fact for every value"), "got:\n{stderr}");
+}

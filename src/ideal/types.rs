@@ -20,6 +20,9 @@ impl<'w> Evaluator<'w> {
         };
         let mismatch = |value: &Value| Err(format!("expected `{name}`, found {}", value.show()));
         match (name, &value) {
+            ("Integer", Value::Symbol(_)) | ("Boolean", Value::Truth(_)) => Ok(value),
+            ("Byte", Value::Symbol(term)) if self.is_byte(term) => Ok(value),
+            ("Byte", Value::Symbol(_)) => Err("cannot prove this value is a `Byte`".to_owned()),
             ("Integer", Value::Integer(_)) | ("Char", Value::Char(_)) | ("Boolean", Value::Boolean(_)) | ("Byte", Value::Byte(_)) => Ok(value),
             ("Integer", Value::Byte(byte)) => Ok(Value::integer(*byte)),
             ("Byte", Value::Integer(integer)) => integer.to_u8().map(Value::Byte).map_or_else(|| mismatch(&value), Ok),
@@ -64,6 +67,8 @@ impl<'w> Evaluator<'w> {
             };
         }
         let converted = match (target, &value, value.number()) {
+            ("Integer", Value::Symbol(_), _) => Some(value.clone()),
+            ("Byte", Value::Symbol(term), _) => self.is_byte(term).then(|| value.clone()),
             ("Integer", Value::Char(c), _) => Some(Value::integer(*c as u32)),
             ("Integer", _, Some(Number::Integer(integer))) => Some(Value::Integer(integer)),
             ("Integer", _, Some(Number::Rational(rational))) if rational.is_integer() => Some(Value::Integer(rational.to_integer())),

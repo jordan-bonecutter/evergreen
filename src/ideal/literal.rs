@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
 use crate::diagnostics::{Diagnostic, Result};
-use crate::ideal::eval::{Evaluator, Flow, Frame, settle};
+use crate::ideal::eval::{Evaluator, Frame, settle};
 use crate::ideal::value::Value;
 use crate::ideal::world::{facts, functions, implemented, type_ref};
 use crate::source::Span;
@@ -42,23 +42,7 @@ impl<'w> Evaluator<'w> {
         if bytes.len() != layout.size as usize {
             return Err(Diagnostic::new(span, format!("`{ty}` is {} bytes but this literal made {}", layout.size, bytes.len())));
         }
-        facts(decl).try_for_each(|fact| self.fact_instance(decl, fact, value, span))?;
         Ok(bytes)
-    }
-
-    fn fact_instance(&self, decl: &'w ImplDecl, fact: &'w FactDecl, value: &Value, span: Span) -> Result<()> {
-        let ExprKind::Forall { binder, ty, condition, body } = &fact.proposition.kind else {
-            return Ok(());
-        };
-        if type_ref(ty).is_none_or(|ty| ty.name != value.kind()) {
-            return Ok(());
-        }
-        let label = fact.name.as_ref().map_or("a fact", |name| name.name.as_str());
-        match self.instance(binder, value.clone(), condition.as_deref(), body, &mut Frame::empty(Some(decl))) {
-            Ok(true) => Ok(()),
-            Ok(false) | Err(Flow::Return(_)) => Err(Diagnostic::new(span, format!("`{label}` fails for {}", value.show())).note_at(fact.span, "stated here")),
-            Err(Flow::Fail(diagnostic)) => Err(diagnostic.note_at(span, format!("while checking `{label}` for this literal"))),
-        }
     }
 
     pub fn ideal(&self, ty: &str, bytes: &[u8], kind: &str, span: Span) -> Result<Value> {
@@ -103,14 +87,13 @@ impl<'w> Evaluator<'w> {
 
     pub fn check_facts(&self) -> Result<()> {
         self.world.impls.iter().flat_map(|decl| facts(decl).map(move |fact| (decl, fact))).try_for_each(|(decl, fact)| {
-            let enumerable = match &fact.proposition.kind {
-                ExprKind::Forall { ty, .. } => type_ref(ty).is_some_and(|ty| matches!(ty.name, "Boolean" | "Byte")),
-                _ => true,
-            };
-            let holds = !enumerable || matches!(settle(self.eval(&fact.proposition, &mut Frame::empty(Some(decl))))?, Value::Boolean(true));
-            match holds {
-                true => Ok(()),
-                false => Err(Diagnostic::new(fact.span, "this fact is false")),
+            let over_integers = matches!(&fact.proposition.kind, ExprKind::Forall { ty, .. } if type_ref(ty).is_some_and(|ty| ty.name == "Integer"));
+            if over_integers {
+                return self.prove_forall(decl, fact);
+            }
+            match settle(self.eval(&fact.proposition, &mut Frame::empty(Some(decl))))? {
+                Value::Boolean(true) => Ok(()),
+                _ => Err(Diagnostic::new(fact.span, "this fact is false")),
             }
         })
     }

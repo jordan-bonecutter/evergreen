@@ -367,15 +367,37 @@ a `prop` honest.
 
 ## Ideal code is proven by running it
 
-`ideal fn`s run inside the compiler, so their facts are checked differently:
+`ideal fn`s run inside the compiler, so their facts are proven by execution:
 
-- `where` and `ensures` on an `ideal fn` are evaluated on every call. A
-  broken one is a compile error at the call that broke it.
-- A `fact` with `forall(x: Boolean)` or `forall(x: Byte)` is tried on every
+- `where` and `ensures` on an `ideal fn` are checked on every call. A broken
+  one is a compile error at the call that broke it.
+- A `fact` with `forall(x: Boolean)` or `forall(x: Byte)` is run on every
   value.
-- A `fact` with `forall(x: Integer)` in a literal impl (`lossless`) is tried
-  on every literal your program writes. That is a check per use, not a proof
-  for all integers.
+- A `fact` with `forall(x: Integer)` is run once on an *unknown* `x`.
+
+That last one is how `lossless` is proven for all integers:
+
+```evg
+fact lossless = forall(x: Integer) {
+    let made = try_from(x);
+    made is Ok => into(made as Ok) == x
+};
+```
+
+The compiler runs this body with `x` as a symbol instead of a number.
+
+- Arithmetic on a symbol builds a formula instead of a value.
+- `x % 256` and `x >> 8` become two new symbols `r` and `q` with
+  `x == 256 * q + r` and `0 <= r < 256` as hypotheses.
+- An `if` on something unknown splits the run in two, one per answer, each
+  with its answer as a hypothesis. A side the solver can rule out is skipped.
+- Every `where` and `ensures` met on the way must be proven, not just true.
+- At the end of each run the solver (omega, mostly) must prove the result
+  from that run's hypotheses.
+
+Lists keep a known length the whole time, so recursion over the 8 bytes of a
+`usize` just runs. Recursion that depends on the unknown itself does not
+terminate symbolically; the compiler stops at its depth limit and says so.
 
 ## What is trusted
 
