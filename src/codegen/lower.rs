@@ -1,9 +1,10 @@
-use super::ir::{FnRef, Function, Inst, Operand, RETURN_SLOT, SELF_SLOT, Width};
-use super::layout::{self, Layout, align_up};
+use super::core::{self, Body, Intrinsic, LocalId, Location, Statement, Value, ValueKind};
+use super::ir::{FnRef, Width};
+use super::layout::{self, Layout};
 use super::{Generator, Instance};
 use crate::check::types::operator;
-use crate::ideal::value::Value;
 use crate::diagnostics::{Diagnostic, Result};
+use crate::ideal::value::Value as Ideal;
 use crate::model::decls::*;
 use crate::model::resolve::scope::{GenericInScope, Resolved, Scope};
 use crate::model::types::*;
@@ -11,16 +12,10 @@ use crate::program::loader::ModuleId;
 use crate::source::Span;
 use crate::syntax::ast::{self, BinaryOp, Expr, ExprKind, Pattern, Stmt, StmtKind, UnaryOp};
 
-#[derive(Clone, Copy)]
-enum Storage {
-    Frame(i32),
-    Indirect { slot: i32, offset: i32 },
-}
-
 struct Local {
     name: String,
     ty: Type,
-    storage: Storage,
+    place: core::Location,
     moved: bool,
     moved_fields: Vec<Vec<String>>,
 }
@@ -32,13 +27,14 @@ struct Lowering<'g, 'a> {
     bindings: Vec<(ParamId, GenericArg)>,
     self_type: Option<Type>,
     scopes: Vec<Vec<Local>>,
-    frame: i32,
+    locals: Vec<core::Local>,
+    receiver: Option<LocalId>,
+    parameters: Vec<LocalId>,
     ret: Type,
-    blocks: Vec<Vec<Inst>>,
+    blocks: Vec<Vec<Statement>>,
     inferred: std::cell::RefCell<Vec<(String, Type)>>,
     loop_scopes: Vec<usize>,
-    expected: Option<Type>,
-    temps: Vec<i32>,
+    allocator: Option<core::Location>,
 }
 
 enum Callee {
@@ -51,8 +47,9 @@ enum Callee {
 }
 
 const POINTEE: &str = "*";
+const NOTHING: Layout = Layout::new(0, 1);
 
-pub fn lower_function(generator: &mut Generator, instance: &Instance) -> Result<Function> {
+pub fn lower_function(generator: &mut Generator, instance: &Instance) -> Result<core::Function> {
     let decl = generator.program.fn_decl(instance.id);
     let (outer, module) = match decl.owner {
         Some(Owner::Impl(imp)) => (generator.program.impl_decl(imp).generics.clone(), generator.program.impl_decl(imp).module),
@@ -60,11 +57,19 @@ pub fn lower_function(generator: &mut Generator, instance: &Instance) -> Result<
         None => (Vec::new(), decl.module),
     };
     let generics = outer.iter().chain(decl.generics.iter()).map(|g| GenericInScope { name: g.name.clone(), id: g.id, kind: g.kind.clone() }).collect();
-    let mut lowering = Lowering { generator, module, generics, bindings: instance.bindings.clone(), self_type: instance.self_type.clone(), scopes: vec![Vec::new()], frame: -16, ret: Type::Unit, blocks: vec![Vec::new()], inferred: std::cell::RefCell::new(Vec::new()), loop_scopes: Vec::new(), expected: None, temps: Vec::new() };
+    let mut lowering = Lowering { generator, module, generics, bindings: instance.bindings.clone(), self_type: instance.self_type.clone(), scopes: vec![Vec::new()], locals: Vec::new(), receiver: None, parameters: Vec::new(), ret: Type::Unit, blocks: vec![Vec::new()], inferred: std::cell::RefCell::new(Vec::new()), loop_scopes: Vec::new(), allocator: None };
     lowering.ret = lowering.subst(&decl.ret);
-    lowering.function(instance.id)?;
-    let body = lowering.blocks.pop().expect("function body");
-    Ok(Function { body, frame_size: align_up((-lowering.frame) as u32, 16) })
+    let body = lowering.function(instance.id)?;
+    let result = lowering.layout(&lowering.ret);
+    Ok(core::Function { locals: lowering.locals, receiver: lowering.receiver, parameters: lowering.parameters, result, body })
+}
+
+fn direct(place: &Location) -> bool {
+    match place {
+        Location::Local(_) => true,
+        Location::Offset(base, _) => direct(base),
+        Location::Element { .. } | Location::Pointee(_) => false,
+    }
 }
 
 impl<'g, 'a> Lowering<'g, 'a> {
@@ -92,153 +97,150 @@ impl<'g, 'a> Lowering<'g, 'a> {
         Ok(self.subst(&self.scope().lower_type(ty)?))
     }
 
-    fn alloc(&mut self, layout: Layout) -> i32 {
-        let size = align_up(layout.size.max(1), 8) as i32;
-        self.frame -= size;
-        self.frame
+    fn local(&mut self, name: &str, layout: Layout) -> LocalId {
+        self.locals.push(core::Local { name: name.to_owned(), layout });
+        LocalId(self.locals.len() as u32 - 1)
     }
 
-    fn emit(&mut self, inst: Inst) {
-        self.blocks.last_mut().expect("open block").push(inst);
+    fn temp(&mut self, ty: &Type) -> Location {
+        let layout = self.layout(ty);
+        Location::Local(self.local("", layout))
+    }
+
+    fn pointer(&self) -> Layout {
+        layout::pointer(&self.generator.types)
+    }
+
+    fn truth(&self) -> Layout {
+        self.layout(&self.bool_type())
+    }
+
+    fn read(&self, place: &Location, ty: &Type) -> Value {
+        place.clone().read(self.layout(ty))
+    }
+
+    fn word(&self, word: i64, layout: Layout) -> Value {
+        Value { kind: ValueKind::Word(word), layout }
+    }
+
+    fn emit(&mut self, statement: Statement) {
+        self.blocks.last_mut().expect("open block").push(statement);
+    }
+
+    fn store(&mut self, place: Location, value: Value) {
+        self.emit(Statement::Assign { place, value });
     }
 
     fn open(&mut self) {
         self.blocks.push(Vec::new());
     }
 
-    fn close(&mut self) -> Vec<Inst> {
+    fn close(&mut self) -> Vec<Statement> {
         self.blocks.pop().expect("open block")
     }
 
-    fn function(&mut self, id: FnId) -> Result<()> {
+    fn mark(&self) -> usize {
+        self.blocks.last().expect("open block").len()
+    }
+
+    fn settled(&self, value: &Value) -> bool {
+        match &value.kind {
+            ValueKind::Nothing | ValueKind::Literal(_) | ValueKind::Word(_) | ValueKind::Data(_) => true,
+            ValueKind::Read(Location::Local(id)) => self.locals[id.0 as usize].name.is_empty(),
+            ValueKind::Resized(inner) => self.settled(inner),
+            _ => false,
+        }
+    }
+
+    fn settle(&mut self, values: &mut [Value], mark: usize) {
+        if self.mark() == mark {
+            return;
+        }
+        let mut at = mark;
+        for value in values.iter_mut() {
+            if self.settled(value) {
+                continue;
+            }
+            let kept = Location::Local(self.local("", value.layout));
+            let taken = std::mem::replace(value, kept.clone().read(value.layout));
+            self.blocks.last_mut().expect("open block").insert(at, Statement::Assign { place: kept, value: taken });
+            at += 1;
+        }
+    }
+
+    fn pinned(&mut self, place: Location) -> Location {
+        if place.stable() {
+            return place;
+        }
+        let pointer = self.pointer();
+        let held = Location::Local(self.local("", pointer));
+        self.store(held.clone(), Value { kind: ValueKind::Address(place), layout: pointer });
+        Location::pointee(held.read(pointer))
+    }
+
+    fn pinned_before(&mut self, mark: usize, place: Location) -> Location {
+        if self.mark() == mark || direct(&place) {
+            return place;
+        }
+        let pointer = self.pointer();
+        let held = Location::Local(self.local("", pointer));
+        self.blocks.last_mut().expect("open block").insert(mark, Statement::Assign { place: held.clone(), value: Value { kind: ValueKind::Address(place), layout: pointer } });
+        Location::pointee(held.read(pointer))
+    }
+
+    fn function(&mut self, id: FnId) -> Result<Body> {
         let decl = self.program().fn_decl(id);
-        let mut offset = SELF_SLOT;
         if decl.receiver != ast::Receiver::None {
             let self_type = self.self_type.clone().expect("method has a self type");
-            self.scopes[0].push(Local { name: "self".to_owned(), ty: self_type, storage: Storage::Indirect { slot: SELF_SLOT, offset: 0 }, moved: false, moved_fields: Vec::new() });
-            offset += 8;
+            let pointer = self.pointer();
+            let held = self.local("self", pointer);
+            self.receiver = Some(held);
+            self.scopes[0].push(Local { name: "self".to_owned(), ty: self_type, place: Location::pointee(Location::Local(held).read(pointer)), moved: false, moved_fields: Vec::new() });
         }
         for param in &decl.params {
             let ty = self.subst(&param.ty);
-            let size = self.layout(&ty).padded() as i32;
-            self.scopes[0].push(Local { name: param.name.clone(), ty, storage: Storage::Frame(offset), moved: false, moved_fields: Vec::new() });
-            offset += size.max(8);
+            let held = self.local(&param.name, self.layout(&ty));
+            self.parameters.push(held);
+            self.scopes[0].push(Local { name: param.name.clone(), ty, place: Location::Local(held), moved: false, moved_fields: Vec::new() });
         }
         match &decl.body {
             ast::FnBody::Block(block) => {
-                let ret = self.subst(&decl.ret);
-                let result = self.alloc(self.layout(&ret));
-                let tail_type = self.block(block, Some(result), Some(&ret))?;
+                let ret = self.ret.clone();
+                let result = self.temp(&ret);
+                let tail_type = self.block(block, Some(&result), Some(&ret))?;
                 if !matches!(tail_type, Type::Never) {
-                    self.store_result(result, &ret);
                     self.drop_scope(0);
+                    let value = self.read(&result, &ret);
+                    self.emit(Statement::Return(Some(value)));
                 }
+                Ok(Body::Statements(self.close()))
             }
             ast::FnBody::Extern(_) | ast::FnBody::Op(_) if decl.op.is_some() => {
-                let operands = self.scopes[0]
-                    .iter()
-                    .map(|local| match local.storage {
-                        Storage::Frame(offset) | Storage::Indirect { slot: offset, .. } => Operand { offset, size: self.layout(&local.ty).size.clamp(1, 8) },
-                    })
-                    .collect();
-                let produces = !matches!(decl.ret, Type::Unit | Type::Never);
-                let op = self.generator.op(id, &self.bindings);
-                self.emit(Inst::Op { op, operands, produces });
-                if produces {
-                    self.store_scalar_result(self.layout(&self.subst(&decl.ret)).size);
-                }
+                let bindings = self.bindings.clone();
+                Ok(Body::Op { op: self.generator.op(id, &bindings), produces: !matches!(decl.ret, Type::Unit | Type::Never) })
             }
-            ast::FnBody::Extern(_) | ast::FnBody::Op(_) => self.intrinsic(id)?,
-            ast::FnBody::Lemma(_) => {}
-            ast::FnBody::Abstract => return Err(Diagnostic::new(decl.span, format!("`{}` has no body to compile", decl.name))),
+            ast::FnBody::Extern(_) | ast::FnBody::Op(_) => self.intrinsic(id),
+            ast::FnBody::Lemma(_) => Ok(Body::Statements(Vec::new())),
+            ast::FnBody::Abstract => Err(Diagnostic::new(decl.span, format!("`{}` has no body to compile", decl.name))),
         }
-        Ok(())
     }
 
-    fn store_result(&mut self, from: i32, ty: &Type) {
-        let size = self.layout(ty).size;
-        if size == 0 {
-            return;
-        }
-        self.emit(Inst::LoadFrame { offset: RETURN_SLOT, width: self.pointer() });
-        self.emit(Inst::CopyFromFrame { offset: from, size });
-    }
-
-    fn store_scalar_result(&mut self, size: u32) {
-        self.emit(Inst::ToB);
-        self.emit(Inst::LoadFrame { offset: RETURN_SLOT, width: self.pointer() });
-        self.emit(Inst::Store { width: Width::of_size(size).unwrap_or(Width::B8) });
-    }
-
-    fn load_slot(&mut self, slot: i32, width: Width) {
-        self.emit(Inst::LoadFrame { offset: slot, width });
-    }
-
-    fn intrinsic(&mut self, id: FnId) -> Result<()> {
+    fn intrinsic(&mut self, id: FnId) -> Result<Body> {
         let decl = self.program().fn_decl(id);
         let module_name = self.program().module_path(decl.module);
         let element = decl.generics.first().and_then(|g| self.bindings.iter().find(|(p, _)| *p == g.id)).and_then(|(_, arg)| match arg {
-            GenericArg::Type(ty) => Some(ty.clone()),
+            GenericArg::Type(ty) => Some(self.layout(ty)),
             GenericArg::Ideal(_) => None,
         });
-        let element_size = element.as_ref().map_or(0, |ty| self.layout(ty).size);
-        let (pointer, word) = (self.pointer(), self.size_word());
-        match (module_name.as_str(), decl.name.as_str()) {
-            ("std::alloc", "place") => {
-                self.load_slot(SELF_SLOT + 8, word);
-                self.emit(Inst::CopyFromFrame { offset: SELF_SLOT + 16, size: element_size });
-                self.load_slot(SELF_SLOT + 8, word);
-                self.store_scalar_result(pointer.bytes());
-            }
-            ("std::alloc", "claim_array") => {
-                self.load_slot(SELF_SLOT + 24, word);
-                self.emit(Inst::ToB);
-                self.load_slot(SELF_SLOT + 16, pointer);
-                self.emit(Inst::Store { width: word });
-                self.load_slot(SELF_SLOT + 8, word);
-                self.store_scalar_result(pointer.bytes());
-            }
-            ("std::alloc", "address") => {
-                self.load_slot(SELF_SLOT + 8, pointer);
-                self.emit(Inst::Load { offset: 0, width: pointer });
-                self.store_scalar_result(word.bytes());
-            }
-            ("std::alloc", "disown") => {
-                self.load_slot(SELF_SLOT + 8, pointer);
-                self.store_scalar_result(word.bytes());
-            }
-            ("std::alloc", "relocate") => {
-                self.load_slot(SELF_SLOT + 8, pointer);
-                self.emit(Inst::Load { offset: 0, width: pointer });
-                self.emit(Inst::ToB);
-                self.load_slot(SELF_SLOT + 24, word);
-                self.emit(Inst::Unequal);
-                self.open();
-                self.load_slot(SELF_SLOT + 16, pointer);
-                self.emit(Inst::Load { offset: 0, width: word });
-                self.emit(Inst::ToB);
-                self.emit(Inst::Const(element_size as i64));
-                self.emit(Inst::Multiply);
-                self.emit(Inst::Push);
-                self.load_slot(SELF_SLOT + 8, pointer);
-                self.emit(Inst::Load { offset: 0, width: pointer });
-                self.emit(Inst::ToB);
-                self.load_slot(SELF_SLOT + 24, word);
-                self.emit(Inst::CopyN);
-                let then = self.close();
-                self.emit(Inst::If { then, otherwise: Vec::new() });
-                self.load_slot(SELF_SLOT + 24, word);
-                self.emit(Inst::ToB);
-                self.load_slot(SELF_SLOT + 8, pointer);
-                self.emit(Inst::Store { width: pointer });
-                self.load_slot(SELF_SLOT + 32, word);
-                self.emit(Inst::ToB);
-                self.load_slot(SELF_SLOT + 16, pointer);
-                self.emit(Inst::Store { width: word });
-            }
+        let intrinsic = match (module_name.as_str(), decl.name.as_str()) {
+            ("std::alloc", "place") => Intrinsic::Place,
+            ("std::alloc", "claim_array") => Intrinsic::ClaimArray,
+            ("std::alloc", "address") => Intrinsic::Address,
+            ("std::alloc", "disown") => Intrinsic::Disown,
+            ("std::alloc", "relocate") => Intrinsic::Relocate,
             _ => return Err(Diagnostic::new(decl.span, format!("no runtime implementation for extern `{}::{}`", module_name, decl.name))),
-        }
-        Ok(())
+        };
+        Ok(Body::Intrinsic { intrinsic, element: element.unwrap_or(NOTHING) })
     }
 
     fn lookup(&self, name: &str) -> Option<&Local> {
@@ -288,7 +290,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
         }
     }
 
-    fn block(&mut self, block: &ast::Block, dest: Option<i32>, expected: Option<&Type>) -> Result<Type> {
+    fn block(&mut self, block: &ast::Block, dest: Option<&Location>, expected: Option<&Type>) -> Result<Type> {
         self.scopes.push(Vec::new());
         let mut diverged = false;
         for stmt in &block.stmts {
@@ -303,7 +305,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
                 let ty = self.type_of(tail)?;
                 let ty = if ty.has_params() || ty.is_literal() { expected.cloned().unwrap_or(ty) } else { ty };
                 match dest {
-                    Some(dest) => self.emit_into(tail, dest, &ty)?,
+                    Some(dest) => self.into(tail, dest, &ty)?,
                     None => self.discard(tail, &ty)?,
                 }
                 self.note_move(tail);
@@ -319,11 +321,10 @@ impl<'g, 'a> Lowering<'g, 'a> {
     }
 
     fn discard(&mut self, expr: &Expr, ty: &Type) -> Result<()> {
-        let temp = self.alloc(self.layout(ty));
-        self.emit_into(expr, temp, ty)?;
+        let temp = self.temp(ty);
+        self.into(expr, &temp, ty)?;
         if self.needs_drop(ty) && !self.is_place(expr) {
-            self.emit(Inst::Frame(temp));
-            self.emit_drop(ty);
+            self.drop_at(temp, ty);
         }
         Ok(())
     }
@@ -341,14 +342,14 @@ impl<'g, 'a> Lowering<'g, 'a> {
             }
             StmtKind::While { condition, body } => {
                 self.open();
-                self.emit_scalar(condition)?;
-                let condition = self.close();
+                let condition = self.scalar(condition, None)?;
+                let test = self.close();
                 self.open();
                 self.loop_scopes.push(self.scopes.len());
                 self.block(body, None, None)?;
                 self.loop_scopes.pop();
                 let body = self.close();
-                self.emit(Inst::Loop { condition, body });
+                self.emit(Statement::Loop { test, condition, body });
                 Ok(false)
             }
             StmtKind::Break | StmtKind::Continue => {
@@ -356,21 +357,24 @@ impl<'g, 'a> Lowering<'g, 'a> {
                 for scope in (depth..self.scopes.len()).rev() {
                     self.drop_scope(scope);
                 }
-                self.emit(if matches!(stmt.kind, StmtKind::Break) { Inst::Break } else { Inst::Continue });
+                self.emit(if matches!(stmt.kind, StmtKind::Break) { Statement::Break } else { Statement::Continue });
                 Ok(true)
             }
             StmtKind::Return(value) => {
                 let ret = self.ret.clone();
-                if let Some(value) = value {
-                    let temp = self.alloc(self.layout(&ret));
-                    self.emit_into(value, temp, &ret)?;
-                    self.note_move(value);
-                    self.store_result(temp, &ret);
-                }
+                let returned = match value {
+                    Some(value) => {
+                        let temp = self.temp(&ret);
+                        self.into(value, &temp, &ret)?;
+                        self.note_move(value);
+                        Some(self.read(&temp, &ret))
+                    }
+                    None => None,
+                };
                 for scope in (0..self.scopes.len()).rev() {
                     self.drop_scope(scope);
                 }
-                self.emit(Inst::Return);
+                self.emit(Statement::Return(returned));
                 Ok(true)
             }
             StmtKind::Assign { target, value } => {
@@ -380,7 +384,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
             StmtKind::Expr { expr, .. } => {
                 let ty = self.type_of(expr)?;
                 if matches!(ty, Type::Never) {
-                    self.emit_scalar(expr)?;
+                    self.scalar(expr, None)?;
                     return Ok(true);
                 }
                 self.discard(expr, &ty)?;
@@ -396,25 +400,21 @@ impl<'g, 'a> Lowering<'g, 'a> {
                     Some(ty) => self.lower_type(ty)?,
                     None => match self.type_of(init)? {
                         Type::Integer => self.machine_named("usize"),
-                Type::Rational => self.machine_named("f64"),
+                        Type::Rational => self.machine_named("f64"),
                         other => other,
                     },
                 };
-                let slot = self.alloc(self.layout(&ty));
-                self.emit_into(init, slot, &ty)?;
+                let place = Location::Local(self.local(&name.name, self.layout(&ty)));
+                self.into(init, &place, &ty)?;
                 self.note_move(init);
-                self.scopes.last_mut().unwrap().push(Local { name: name.name.clone(), ty, storage: Storage::Frame(slot), moved: false, moved_fields: Vec::new() });
+                self.scopes.last_mut().unwrap().push(Local { name: name.name.clone(), ty, place, moved: false, moved_fields: Vec::new() });
             }
             Pattern::Destructure(names) => {
                 let source_type = self.type_of(init)?;
-                let (storage, aggregate) = self.place_storage(init, &source_type)?;
+                let (place, aggregate) = self.source(init, &source_type)?;
                 for name in names {
                     let (offset, field_ty) = layout::field_offset(&self.generator.types, &aggregate, &name.name).ok_or_else(|| Diagnostic::new(name.span, format!("no field `{}`", name.name)))?;
-                    let field_storage = match storage {
-                        Storage::Frame(disp) => Storage::Frame(disp + offset as i32),
-                        Storage::Indirect { slot, offset: base } => Storage::Indirect { slot, offset: base + offset as i32 },
-                    };
-                    self.scopes.last_mut().unwrap().push(Local { name: name.name.clone(), ty: field_ty, storage: field_storage, moved: false, moved_fields: Vec::new() });
+                    self.scopes.last_mut().unwrap().push(Local { name: name.name.clone(), ty: field_ty, place: place.clone().offset(offset), moved: false, moved_fields: Vec::new() });
                 }
                 let mut source = init;
                 while let ExprKind::Cast(inner, _) = &source.kind {
@@ -431,51 +431,32 @@ impl<'g, 'a> Lowering<'g, 'a> {
         Ok(())
     }
 
-    fn place_storage(&mut self, expr: &Expr, ty: &Type) -> Result<(Storage, Type)> {
-        match &expr.kind {
-            ExprKind::SelfValue => {
-                let local = self.lookup("self").ok_or_else(|| Diagnostic::new(expr.span, "no `self`"))?;
-                let storage = local.storage;
-                let ty = local.ty.clone();
-                Ok(self.through_pointer(storage, ty))
-            }
-            ExprKind::Path(path) if path.segments.len() == 1 => {
-                let local = self.lookup(&path.segments[0].name.name).ok_or_else(|| Diagnostic::new(expr.span, "destructuring needs a local"))?;
-                let storage = local.storage;
-                let ty = local.ty.clone();
-                Ok(self.through_pointer(storage, ty))
-            }
-            _ => {
-                let slot = self.alloc(self.layout(ty));
-                self.emit_into(expr, slot, ty)?;
-                Ok((Storage::Frame(slot), ty.clone()))
+    fn source(&mut self, expr: &Expr, ty: &Type) -> Result<(Location, Type)> {
+        let known = match &expr.kind {
+            ExprKind::SelfValue => Some(self.lookup("self").ok_or_else(|| Diagnostic::new(expr.span, "no `self`"))?),
+            ExprKind::Path(path) if path.segments.len() == 1 => Some(self.lookup(&path.segments[0].name.name).ok_or_else(|| Diagnostic::new(expr.span, "destructuring needs a local"))?),
+            _ => None,
+        };
+        match known.map(|local| (local.place.clone(), local.ty.clone())) {
+            Some((place, ty)) => Ok(self.through_pointer(place, ty)),
+            None => {
+                let temp = self.temp(ty);
+                self.into(expr, &temp, ty)?;
+                Ok((temp, ty.clone()))
             }
         }
     }
 
-    fn through_pointer(&mut self, storage: Storage, ty: Type) -> (Storage, Type) {
-        match (&ty, storage) {
-            (Type::Ref(_, inner) | Type::Unique(inner, _) | Type::Shared(inner, _), Storage::Frame(disp)) => (Storage::Indirect { slot: disp, offset: 0 }, (**inner).clone()),
-            (Type::Ref(_, inner) | Type::Unique(inner, _) | Type::Shared(inner, _), Storage::Indirect { .. }) => {
-                let slot = self.alloc(layout::SLOT);
-                self.address_of_storage(storage);
-                self.emit(Inst::Load { offset: 0, width: self.pointer() });
-                self.emit(Inst::StoreFrame { offset: slot, width: self.pointer() });
-                (Storage::Indirect { slot, offset: 0 }, (**inner).clone())
+    fn through_pointer(&mut self, place: Location, ty: Type) -> (Location, Type) {
+        let pointer = self.pointer();
+        match &ty {
+            Type::Ref(_, inner) | Type::Unique(inner, _) | Type::Shared(inner, _) if direct(&place) => (Location::pointee(place.read(pointer)), (**inner).clone()),
+            Type::Ref(_, inner) | Type::Unique(inner, _) | Type::Shared(inner, _) => {
+                let held = Location::Local(self.local("", pointer));
+                self.store(held.clone(), place.read(pointer));
+                (Location::pointee(held.read(pointer)), (**inner).clone())
             }
-            _ => (storage, ty),
-        }
-    }
-
-    fn address_of_storage(&mut self, storage: Storage) {
-        match storage {
-            Storage::Frame(disp) => self.emit(Inst::Frame(disp)),
-            Storage::Indirect { slot, offset } => {
-                self.load_slot(slot, self.pointer());
-                if offset != 0 {
-                    self.emit(Inst::AddConst(offset as i64));
-                }
-            }
+            _ => (place, ty),
         }
     }
 
@@ -483,23 +464,21 @@ impl<'g, 'a> Lowering<'g, 'a> {
         let ty = self.type_of(target)?;
         let value_type = self.type_of(value)?;
         let stored = if value_type.is_literal() || value_type.has_params() { ty.clone() } else { value_type };
-        let size = self.layout(&stored).size;
-        if self.is_scalar(&stored) {
-            self.expected = Some(stored.clone());
-            self.emit_scalar(value)?;
-            self.emit(Inst::Push);
-            self.drop_previous(target, &ty)?;
-            self.emit_address(target)?;
-            self.emit(Inst::Pop);
-            if let Some(width) = Width::of_size(size) {
-                self.emit(Inst::Store { width });
-            }
+        let direct_store = self.is_scalar(&stored) && !self.needs_drop(&ty);
+        if direct_store {
+            let mut evaluated = [self.scalar(value, Some(stored.clone()))?.resized(self.layout(&stored))];
+            let mark = self.mark();
+            let place = self.place(target)?;
+            self.settle(&mut evaluated, mark);
+            let [evaluated] = evaluated;
+            self.store(place, evaluated);
         } else {
-            let temp = self.alloc(self.layout(&stored));
-            self.emit_into(value, temp, &stored)?;
+            let temp = self.temp(&stored);
+            self.into(value, &temp, &stored)?;
             self.drop_previous(target, &ty)?;
-            self.emit_address(target)?;
-            self.emit(Inst::CopyFromFrame { offset: temp, size });
+            let place = self.place(target)?;
+            let kept = self.read(&temp, &stored);
+            self.store(place, kept);
         }
         self.note_move(value);
         Ok(())
@@ -522,21 +501,21 @@ impl<'g, 'a> Lowering<'g, 'a> {
             _ => None,
         };
         let Some(local) = name.as_deref().and_then(|name| self.lookup(name)) else {
-            self.emit_address(target)?;
-            self.emit_drop(ty);
+            let place = self.place(target)?;
+            self.drop_at(place, ty);
             return Ok(());
         };
-        let (moved, fields, storage, local_ty) = (local.moved, local.moved_fields.clone(), local.storage, local.ty.clone());
+        let (moved, fields, held, local_ty) = (local.moved, local.moved_fields.clone(), local.place.clone(), local.ty.clone());
         if moved || fields.iter().any(|f| path.starts_with(f)) {
             self.clear_moves(name.as_deref().unwrap_or_default(), &path);
             return Ok(());
         }
         let nested: Vec<Vec<String>> = fields.iter().filter(|f| f.starts_with(&path) && f.len() > path.len()).map(|f| f[path.len()..].to_vec()).collect();
         if nested.is_empty() {
-            self.emit_address(target)?;
-            self.emit_drop(ty);
-        } else if let Some((place, place_ty)) = self.field_place(storage, &local_ty, &path) {
-            self.drop_remaining(place, &place_ty, &nested, &[]);
+            let place = self.place(target)?;
+            self.drop_at(place, ty);
+        } else if let Some((place, place_ty)) = self.field_place(held, &local_ty, &path) {
+            self.drop_remaining(&place, &place_ty, &nested, &[]);
         }
         self.clear_moves(name.as_deref().unwrap_or_default(), &path);
         Ok(())
@@ -554,10 +533,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
     }
 
     fn machine_named(&self, name: &str) -> Type {
-        match self.program().prelude.get(name) {
-            Some(ItemRef::Type(id)) => Type::Machine(*id),
-            _ => Type::Integer,
-        }
+        self.generator.machine_named(name)
     }
 
     fn bool_type(&self) -> Type {
@@ -576,14 +552,6 @@ impl<'g, 'a> Lowering<'g, 'a> {
 
     fn scalar_width(&self, ty: &Type) -> Option<Width> {
         Width::of_size(self.layout(ty).size)
-    }
-
-    fn pointer(&self) -> Width {
-        Width::of_size(self.program().pointer).expect("the resolver checked the pointer size")
-    }
-
-    fn size_word(&self) -> Width {
-        self.scalar_width(&self.machine_named("usize")).unwrap_or(Width::B8)
     }
 
     fn missing_op(&self, name: &str, symbol: &str, types: &[&Type], span: Span) -> Diagnostic {
@@ -614,43 +582,42 @@ impl<'g, 'a> Lowering<'g, 'a> {
         self.generator.instance(Instance { id: FnId(id as u32), bindings, self_type: Some(target) })
     }
 
-    fn emit_release(&mut self, inner: &Type) {
-        self.emit(Inst::Push);
-        self.emit(Inst::Load { offset: 0, width: self.pointer() });
-        let free = self.global_free(inner);
-        self.emit(Inst::Reserve(32));
-        self.emit(Inst::ToB);
-        self.emit(Inst::Outgoing(8));
-        self.emit(Inst::Store { width: self.pointer() });
-        self.emit(Inst::Outgoing(0));
-        self.emit(Inst::ToB);
-        self.emit(Inst::Store { width: self.pointer() });
-        self.emit(Inst::Outgoing(16));
-        self.emit(Inst::Call(free));
-        self.emit(Inst::Release(32));
-        self.emit(Inst::PopA);
+    fn free(&mut self, place: &Location, pointee: &Type) {
+        let callee = self.global_free(pointee);
+        let pointer = self.pointer();
+        let allocator = match &self.allocator {
+            Some(allocator) => allocator.clone(),
+            None => {
+                let allocator = Location::Local(self.local("", NOTHING));
+                self.allocator = Some(allocator.clone());
+                allocator
+            }
+        };
+        let receiver = Value { kind: ValueKind::Address(allocator), layout: pointer };
+        self.emit(Statement::Call { callee, receiver: Some(receiver), arguments: vec![place.clone().read(pointer)], result: None, returns: NOTHING });
     }
 
-    fn emit_drop(&mut self, ty: &Type) {
+    fn drop_at(&mut self, place: Location, ty: &Type) {
+        let place = self.pinned(place);
+        self.drop_glue(&place, ty);
+    }
+
+    fn pointee_of(&mut self, place: &Location) -> Location {
+        let pointer = self.pointer();
+        if direct(place) {
+            return Location::pointee(place.clone().read(pointer));
+        }
+        let held = Location::Local(self.local("", pointer));
+        self.store(held.clone(), place.clone().read(pointer));
+        Location::pointee(held.read(pointer))
+    }
+
+    fn drop_glue(&mut self, place: &Location, ty: &Type) {
         match ty {
             Type::Unique(inner, _) => {
-                self.emit(Inst::Push);
-                self.emit(Inst::Load { offset: 0, width: self.pointer() });
-                self.emit(Inst::Push);
-                self.emit_drop(inner);
-                let free = self.global_free(inner);
-                self.emit(Inst::PopA);
-                self.emit(Inst::Reserve(32));
-                self.emit(Inst::ToB);
-                self.emit(Inst::Outgoing(8));
-                self.emit(Inst::Store { width: self.pointer() });
-                self.emit(Inst::Outgoing(0));
-                self.emit(Inst::ToB);
-                self.emit(Inst::Store { width: self.pointer() });
-                self.emit(Inst::Outgoing(16));
-                self.emit(Inst::Call(free));
-                self.emit(Inst::Release(32));
-                self.emit(Inst::PopA);
+                let pointee = self.pointee_of(place);
+                self.drop_glue(&pointee, inner);
+                self.free(place, inner);
             }
             Type::Named(..) => {
                 if let Some(imp) = self.generator.types.drop_impl(ty) {
@@ -659,17 +626,12 @@ impl<'g, 'a> Lowering<'g, 'a> {
                     let mut bindings = Vec::new();
                     self.generator.types.unify(&decl.target, ty, &mut bindings);
                     let callee = self.generator.instance(Instance { id: method, bindings, self_type: Some(ty.clone()) });
-                    self.emit(Inst::Reserve(16));
-                    self.emit(Inst::ToB);
-                    self.emit(Inst::Outgoing(0));
-                    self.emit(Inst::Store { width: self.pointer() });
-                    self.emit(Inst::Outgoing(8));
-                    self.emit(Inst::Call(callee));
-                    self.emit(Inst::Release(16));
+                    let receiver = Value { kind: ValueKind::Address(place.clone()), layout: self.pointer() };
+                    self.emit(Statement::Call { callee, receiver: Some(receiver), arguments: Vec::new(), result: None, returns: NOTHING });
                     return;
                 }
                 if let Some(inner) = self.generator.types.underlying(ty) {
-                    return self.emit_drop(&inner);
+                    return self.drop_glue(place, &inner);
                 }
                 if let Some(fields) = self.generator.types.struct_fields(ty) {
                     for (name, field_ty, _) in fields {
@@ -677,10 +639,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
                             continue;
                         }
                         let (offset, _) = layout::field_offset(&self.generator.types, ty, &name).expect("field");
-                        self.emit(Inst::Push);
-                        self.emit(Inst::AddConst(offset as i64));
-                        self.emit_drop(&field_ty);
-                        self.emit(Inst::PopA);
+                        self.drop_glue(&place.clone().offset(offset), &field_ty);
                     }
                     return;
                 }
@@ -690,21 +649,11 @@ impl<'g, 'a> Lowering<'g, 'a> {
                         if !self.needs_drop(payload) {
                             continue;
                         }
-                        self.emit(Inst::Push);
-                        self.emit(Inst::Load { offset: 0, width: Width::B8 });
-                        self.emit(Inst::ToB);
-                        self.emit(Inst::Const(k as i64));
-                        self.emit(Inst::Equal);
+                        let condition = self.tagged(place, k);
                         self.open();
-                        self.emit(Inst::PopA);
-                        self.emit(Inst::Push);
-                        self.emit(Inst::AddConst(layout::payload_offset() as i64));
-                        self.emit_drop(payload);
-                        self.emit(Inst::PopA);
-                        self.emit(Inst::Push);
+                        self.drop_glue(&place.clone().offset(layout::payload_offset()), payload);
                         let then = self.close();
-                        self.emit(Inst::If { then, otherwise: Vec::new() });
-                        self.emit(Inst::PopA);
+                        self.emit(Statement::If { condition, then, otherwise: Vec::new() });
                     }
                 }
             }
@@ -712,27 +661,31 @@ impl<'g, 'a> Lowering<'g, 'a> {
         }
     }
 
+    fn tagged(&self, place: &Location, index: usize) -> Value {
+        let tag = place.clone().read(layout::TAG);
+        Value { kind: ValueKind::Same(Box::new(tag), Box::new(self.word(index as i64, layout::TAG))), layout: self.truth() }
+    }
+
     fn drop_scope(&mut self, index: usize) {
-        let locals: Vec<(Storage, Type, Vec<Vec<String>>)> = self.scopes[index].iter().rev().filter(|l| !l.moved && l.name != "self").map(|l| (l.storage, l.ty.clone(), l.moved_fields.clone())).collect();
-        for (storage, ty, moved) in locals {
+        let locals: Vec<(Location, Type, Vec<Vec<String>>)> = self.scopes[index].iter().rev().filter(|l| !l.moved && l.name != "self").map(|l| (l.place.clone(), l.ty.clone(), l.moved_fields.clone())).collect();
+        for (place, ty, moved) in locals {
             if !self.needs_drop(&ty) {
                 continue;
             }
             if moved.is_empty() {
-                self.address_of_storage(storage);
-                self.emit_drop(&ty);
+                self.drop_at(place, &ty);
             } else {
-                self.drop_remaining(storage, &ty, &moved, &[]);
+                self.drop_remaining(&place, &ty, &moved, &[]);
             }
         }
     }
 
-    fn drop_remaining(&mut self, storage: Storage, ty: &Type, moved: &[Vec<String>], prefix: &[String]) {
+    fn drop_remaining(&mut self, place: &Location, ty: &Type, moved: &[Vec<String>], prefix: &[String]) {
         let pointee: Vec<String> = prefix.iter().cloned().chain([POINTEE.to_owned()]).collect();
         if moved.contains(&pointee) {
             if let Type::Unique(inner, _) = ty {
-                self.address_of_storage(storage);
-                self.emit_release(inner);
+                let place = self.pinned(place.clone());
+                self.free(&place, inner);
             }
             return;
         }
@@ -743,27 +696,61 @@ impl<'g, 'a> Lowering<'g, 'a> {
                 continue;
             }
             let (offset, _) = layout::field_offset(&self.generator.types, ty, &name).expect("field");
-            let field_storage = match storage {
-                Storage::Frame(disp) => Storage::Frame(disp + offset as i32),
-                Storage::Indirect { slot, offset: base } => Storage::Indirect { slot, offset: base + offset as i32 },
-            };
+            let field = place.clone().offset(offset);
             if moved.iter().any(|m| m.starts_with(&path)) {
-                self.drop_remaining(field_storage, &field_ty, moved, &path);
+                self.drop_remaining(&field, &field_ty, moved, &path);
             } else if self.needs_drop(&field_ty) {
-                self.address_of_storage(field_storage);
-                self.emit_drop(&field_ty);
+                self.drop_at(field, &field_ty);
             }
         }
     }
 
-    fn emit_into(&mut self, expr: &Expr, dest: i32, ty: &Type) -> Result<()> {
+    fn composed(&self, expr: &Expr) -> Result<bool> {
+        Ok(match &expr.kind {
+            ExprKind::StructLit { .. } | ExprKind::Str(_) | ExprKind::Block(_) | ExprKind::Update { .. } | ExprKind::If { .. } | ExprKind::MethodCall { .. } => true,
+            ExprKind::Call { .. } => self.compile_time(expr).is_none(),
+            ExprKind::Path(path) => self.path_variant(path)?.is_some(),
+            _ => false,
+        })
+    }
+
+    fn value(&mut self, expr: &Expr, ty: &Type) -> Result<Value> {
+        if self.composed(expr)? {
+            let temp = self.temp(ty);
+            self.into(expr, &temp, ty)?;
+            return Ok(self.read(&temp, ty));
+        }
+        self.plain(expr, ty)
+    }
+
+    fn plain(&mut self, expr: &Expr, ty: &Type) -> Result<Value> {
+        match &expr.kind {
+            ExprKind::Cast(inner, target) if self.variant_cast(inner, target)?.is_some() => {
+                let place = self.place(expr)?;
+                Ok(self.read(&place, ty))
+            }
+            _ if self.is_scalar(ty) => Ok(self.scalar(expr, Some(ty.clone()))?.resized(self.layout(ty))),
+            ExprKind::Path(_) | ExprKind::Field(..) | ExprKind::Index(..) | ExprKind::SelfValue | ExprKind::Unary(UnaryOp::Deref, _) | ExprKind::Cast(..) => {
+                let place = self.place(expr)?;
+                Ok(self.read(&place, ty))
+            }
+            ExprKind::Associated(..) => Ok(Value::nothing()),
+            ExprKind::Match { scrutinee, arms } => {
+                let desugared = self.desugared_match(scrutinee, arms, expr.span)?;
+                self.value(&desugared, ty)
+            }
+            _ => Err(Diagnostic::new(expr.span, "this expression cannot be compiled into a value")),
+        }
+    }
+
+    fn into(&mut self, expr: &Expr, dest: &Location, ty: &Type) -> Result<()> {
         match &expr.kind {
             ExprKind::StructLit { ty: lit_type, fields } => {
                 let lit_type = self.lower_type(lit_type)?;
                 let lit_type = self.infer_struct(&lit_type, fields)?;
                 for (name, init) in fields {
                     let (offset, field_ty) = layout::field_offset(&self.generator.types, &lit_type, &name.name).ok_or_else(|| Diagnostic::new(name.span, format!("no field `{}`", name.name)))?;
-                    self.emit_into(init, dest + offset as i32, &field_ty)?;
+                    self.into(init, &dest.clone().offset(offset), &field_ty)?;
                     self.note_move(init);
                 }
                 Ok(())
@@ -773,59 +760,35 @@ impl<'g, 'a> Lowering<'g, 'a> {
                 let (data, _) = layout::field_offset(&self.generator.types, &str_type, "data").expect("str data");
                 let (len, _) = layout::field_offset(&self.generator.types, &str_type, "len").expect("str len");
                 let blob = self.generator.data(text.as_bytes());
-                self.emit(Inst::Data(blob));
-                self.emit(Inst::StoreFrame { offset: dest + data as i32, width: self.pointer() });
-                self.emit(Inst::Const(text.len() as i64));
-                self.emit(Inst::StoreFrame { offset: dest + len as i32, width: self.size_word() });
+                self.store(dest.clone().offset(data), Value { kind: ValueKind::Data(blob), layout: self.pointer() });
+                let length = self.word(text.len() as i64, self.layout(&self.machine_named("usize")));
+                self.store(dest.clone().offset(len), length);
                 Ok(())
             }
             ExprKind::Block(block) => self.block(block, Some(dest), Some(ty)).map(|_| ()),
             ExprKind::Update { body, .. } => self.block(body, Some(dest), Some(ty)).map(|_| ()),
-            ExprKind::If { condition, then, otherwise } => self.emit_if(condition, then, otherwise.as_deref(), Some(dest), ty),
+            ExprKind::If { condition, then, otherwise } => self.branch(condition, then, otherwise.as_deref(), Some(dest), ty),
             ExprKind::Call { callee, args } if self.compile_time(expr).is_none() => {
                 let callee = self.resolve_callee(callee, args)?;
-                self.emit_call(callee, args, Some(dest), ty, expr.span)
+                self.call(callee, args, dest, ty, expr.span)
             }
             ExprKind::MethodCall { receiver, method, generics, args } => {
                 let callee = self.resolve_method(receiver, method, generics, args)?;
-                self.emit_call(callee, args, Some(dest), ty, expr.span)
-            }
-            ExprKind::Cast(inner, target) if self.variant_cast(inner, target)?.is_some() => {
-                let size = self.layout(ty).size;
-                self.emit_address(expr)?;
-                self.copy_to_frame(dest, size);
-                Ok(())
+                self.call(callee, args, dest, ty, expr.span)
             }
             ExprKind::Path(path) if self.path_variant(path)?.is_some() => {
                 let (variant_type, variant) = self.path_variant(path)?.expect("variant");
-                self.emit_call(Callee::Variant(variant_type, variant), &[], Some(dest), ty, expr.span)
+                self.call(Callee::Variant(variant_type, variant), &[], dest, ty, expr.span)
             }
-            _ if self.is_scalar(ty) => {
-                self.expected = Some(ty.clone());
-                self.emit_scalar(expr)?;
-                if let Some(width) = self.scalar_width(ty) {
-                    self.emit(Inst::StoreFrame { offset: dest, width });
-                }
-                Ok(())
-            }
-            ExprKind::Path(_) | ExprKind::Field(..) | ExprKind::Index(..) | ExprKind::SelfValue | ExprKind::Unary(UnaryOp::Deref, _) | ExprKind::Cast(..) => {
-                let size = self.layout(ty).size;
-                self.emit_address(expr)?;
-                self.copy_to_frame(dest, size);
-                Ok(())
-            }
-            ExprKind::Associated(..) => Ok(()),
             ExprKind::Match { scrutinee, arms } => {
                 let desugared = self.desugared_match(scrutinee, arms, expr.span)?;
-                self.emit_into(&desugared, dest, ty)
+                self.into(&desugared, dest, ty)
             }
-            _ => Err(Diagnostic::new(expr.span, "this expression cannot be compiled into a value")),
-        }
-    }
-
-    fn copy_to_frame(&mut self, dest: i32, size: u32) {
-        if size != 0 {
-            self.emit(Inst::CopyToFrame { offset: dest, size });
+            _ => {
+                let value = self.plain(expr, ty)?;
+                self.store(dest.clone(), value);
+                Ok(())
+            }
         }
     }
 
@@ -867,12 +830,12 @@ impl<'g, 'a> Lowering<'g, 'a> {
         Ok(ty.substitute_params(&bindings))
     }
 
-    fn emit_if(&mut self, condition: &Expr, then: &ast::Block, otherwise: Option<&Expr>, dest: Option<i32>, ty: &Type) -> Result<()> {
-        self.emit_scalar(condition)?;
+    fn branch(&mut self, condition: &Expr, then: &ast::Block, otherwise: Option<&Expr>, dest: Option<&Location>, ty: &Type) -> Result<()> {
+        let condition = self.scalar(condition, None)?;
         let before = self.moves();
         self.open();
         let then_type = self.block(then, dest, Some(ty))?;
-        let mut then_insts = self.close();
+        let mut then_statements = self.close();
         let after_then = self.moves();
         self.restore_moves(&before);
         self.open();
@@ -880,26 +843,26 @@ impl<'g, 'a> Lowering<'g, 'a> {
         if let Some(otherwise) = otherwise {
             else_type = self.type_of(otherwise)?;
             match dest {
-                Some(dest) => self.emit_into(otherwise, dest, ty)?,
+                Some(dest) => self.into(otherwise, dest, ty)?,
                 None => self.discard(otherwise, &else_type)?,
             }
         }
-        let mut else_insts = self.close();
+        let mut else_statements = self.close();
         let after_else = self.moves();
         match (matches!(then_type, Type::Never), matches!(else_type, Type::Never)) {
             (false, false) => {
                 self.open();
                 self.equalize(&after_then, &after_else);
-                then_insts.extend(self.close());
+                then_statements.extend(self.close());
                 self.open();
                 self.equalize(&after_else, &after_then);
-                else_insts.extend(self.close());
+                else_statements.extend(self.close());
                 self.merge_moves(&after_then, &after_else);
             }
             (true, _) => self.restore_moves(&after_else),
             (false, true) => self.restore_moves(&after_then),
         }
-        self.emit(Inst::If { then: then_insts, otherwise: else_insts });
+        self.emit(Statement::If { condition, then: then_statements, otherwise: else_statements });
         Ok(())
     }
 
@@ -922,233 +885,204 @@ impl<'g, 'a> Lowering<'g, 'a> {
     }
 
     fn equalize(&mut self, mine: &[(bool, Vec<Vec<String>>)], other: &[(bool, Vec<Vec<String>>)]) {
-        let locals: Vec<(String, Storage, Type)> = self.scopes.iter().flatten().map(|l| (l.name.clone(), l.storage, l.ty.clone())).collect();
-        for (k, (name, storage, ty)) in locals.into_iter().enumerate() {
+        let locals: Vec<(String, Location, Type)> = self.scopes.iter().flatten().map(|l| (l.name.clone(), l.place.clone(), l.ty.clone())).collect();
+        for (k, (name, place, ty)) in locals.into_iter().enumerate() {
             let ((moved_here, fields_here), (moved_there, fields_there)) = (&mine[k], &other[k]);
             if name == "self" || *moved_here || !self.needs_drop(&ty) {
                 continue;
             }
             if *moved_there {
                 if fields_here.is_empty() {
-                    self.address_of_storage(storage);
-                    self.emit_drop(&ty);
+                    self.drop_at(place, &ty);
                 } else {
-                    self.drop_remaining(storage, &ty, fields_here, &[]);
+                    self.drop_remaining(&place, &ty, fields_here, &[]);
                 }
                 continue;
             }
             for path in fields_there.iter().filter(|p| !fields_here.iter().any(|q| p.starts_with(q))) {
                 let nested: Vec<Vec<String>> = fields_here.iter().filter(|q| q.starts_with(path) && q.len() > path.len()).map(|q| q[path.len()..].to_vec()).collect();
-                let Some((field_storage, field_ty)) = self.field_place(storage, &ty, path) else { continue };
+                let Some((field, field_ty)) = self.field_place(place.clone(), &ty, path) else { continue };
                 if nested.is_empty() {
                     if self.needs_drop(&field_ty) {
-                        self.address_of_storage(field_storage);
-                        self.emit_drop(&field_ty);
+                        self.drop_at(field, &field_ty);
                     }
                 } else {
-                    self.drop_remaining(field_storage, &field_ty, &nested, &[]);
+                    self.drop_remaining(&field, &field_ty, &nested, &[]);
                 }
             }
         }
     }
 
-    fn field_place(&self, storage: Storage, ty: &Type, path: &[String]) -> Option<(Storage, Type)> {
-        path.iter().try_fold((storage, ty.clone()), |(storage, ty), name| {
+    fn field_place(&self, place: Location, ty: &Type, path: &[String]) -> Option<(Location, Type)> {
+        path.iter().try_fold((place, ty.clone()), |(place, ty), name| {
             let (offset, field_ty) = layout::field_offset(&self.generator.types, &ty, name)?;
-            let storage = match storage {
-                Storage::Frame(disp) => Storage::Frame(disp + offset as i32),
-                Storage::Indirect { slot, offset: base } => Storage::Indirect { slot, offset: base + offset as i32 },
-            };
-            Some((storage, field_ty))
+            Some((place.offset(offset), field_ty))
         })
     }
 
-    fn emit_literal(&mut self, value: Value, expected: Option<Type>, span: Span) -> Result<()> {
-        let default = if matches!(value, Value::Rational(_)) { "f64" } else { "usize" };
+    fn literal(&mut self, value: Ideal, expected: Option<Type>, span: Span) -> Result<Value> {
+        let default = if matches!(value, Ideal::Rational(_)) { "f64" } else { "usize" };
         let ty = expected.filter(|ty| self.generator.types.machine(ty).is_some()).unwrap_or_else(|| self.machine_named(default));
         let name = self.program().type_name(&self.generator.types.scalar_base(&ty));
         let bytes = self.generator.evaluator.literal(&name, &value, span)?;
-        self.emit(Inst::Literal(bytes));
-        Ok(())
+        Ok(Value { kind: ValueKind::Literal(bytes), layout: self.layout(&ty) })
     }
 
-    fn temp(&mut self) -> i32 {
-        self.temps.pop().unwrap_or_else(|| self.alloc(layout::SLOT))
-    }
-
-    fn emit_op(&mut self, id: FnId, bindings: &[(ParamId, GenericArg)], arguments: &[(&Expr, Type)]) -> Result<()> {
-        let mut operands = Vec::new();
-        for (argument, ty) in arguments {
-            let size = self.layout(ty).size;
-            let width = Width::of_size(size).ok_or_else(|| Diagnostic::new(argument.span, "an op takes values that fit a register"))?;
-            let offset = self.temp();
-            self.expected = Some(ty.clone());
-            self.emit_scalar(argument)?;
-            self.emit(Inst::StoreFrame { offset, width });
-            operands.push(Operand { offset, size });
+    fn operands(&mut self, parts: &[(&Expr, Type)]) -> Result<Vec<Value>> {
+        let mut values = Vec::new();
+        for (expr, ty) in parts {
+            let mark = self.mark();
+            let value = self.scalar(expr, Some(ty.clone()))?.resized(self.layout(ty));
+            self.settle(&mut values, mark);
+            values.push(value);
         }
-        self.temps.extend(operands.iter().map(|operand| operand.offset));
-        let op = self.generator.op(id, bindings);
-        self.emit(Inst::Op { op, operands, produces: true });
-        Ok(())
+        Ok(values)
     }
 
-    fn compile_time(&self, expr: &Expr) -> Option<Result<Value>> {
+    fn operate(&mut self, id: FnId, bindings: &[(ParamId, GenericArg)], arguments: &[(&Expr, Type)]) -> Result<Value> {
+        if let Some((argument, _)) = arguments.iter().find(|(_, ty)| self.scalar_width(ty).is_none()) {
+            return Err(Diagnostic::new(argument.span, "an op takes values that fit a register"));
+        }
+        let arguments = self.operands(arguments)?;
+        let op = self.generator.op(id, bindings);
+        Ok(Value { kind: ValueKind::Op { op, arguments }, layout: layout::SLOT })
+    }
+
+    fn compile_time(&self, expr: &Expr) -> Option<Result<Ideal>> {
         if written_decimal(expr) && !matches!(expr.kind, ExprKind::Rational(_)) {
             return Some(crate::ideal::eval::Evaluator::new(&self.program().world).evaluate(expr, None));
         }
         crate::ideal::eval::compile_time(&self.program().world, &self.scope(), expr)
     }
 
-    fn emit_scalar(&mut self, expr: &Expr) -> Result<()> {
-        let expected = self.expected.take();
+    fn scalar(&mut self, expr: &Expr, expected: Option<Type>) -> Result<Value> {
         if let Some(value) = self.compile_time(expr) {
             return match value? {
-                Value::Boolean(value) => self.emit_literal(Value::Boolean(value), Some(self.bool_type()), expr.span),
-                value => self.emit_literal(value, expected, expr.span),
+                Ideal::Boolean(value) => self.literal(Ideal::Boolean(value), Some(self.bool_type()), expr.span),
+                value => self.literal(value, expected, expr.span),
             };
         }
         match &expr.kind {
             ExprKind::Match { scrutinee, arms } => {
                 let desugared = self.desugared_match(scrutinee, arms, expr.span)?;
-                self.expected = expected;
-                self.emit_scalar(&desugared)
+                self.scalar(&desugared, expected)
             }
             ExprKind::Slice { .. } => Err(Diagnostic::new(expr.span, "a slice must be borrowed: write `&a[low..high]`")),
-            ExprKind::Integer(value) => self.emit_literal(Value::Integer(value.clone()), expected, expr.span),
-            ExprKind::Unary(UnaryOp::Negate, inner) if matches!(inner.kind, ExprKind::Integer(_)) => {
-                let ExprKind::Integer(value) = &inner.kind else { unreachable!() };
-                self.emit_literal(Value::Integer(-value.clone()), expected, expr.span)
-            }
-            ExprKind::Bool(value) => self.emit_literal(Value::Boolean(*value), Some(self.bool_type()), expr.span),
-            ExprKind::Rational(value) => self.emit_literal(Value::Rational(value.clone()), expected, expr.span),
-            ExprKind::Unary(UnaryOp::Negate, inner) if matches!(inner.kind, ExprKind::Rational(_)) => {
-                let ExprKind::Rational(value) = &inner.kind else { unreachable!() };
-                self.emit_literal(Value::Rational(-value.clone()), expected, expr.span)
-            }
+            ExprKind::Integer(value) => self.literal(Ideal::Integer(value.clone()), expected, expr.span),
+            ExprKind::Bool(value) => self.literal(Ideal::Boolean(*value), Some(self.bool_type()), expr.span),
+            ExprKind::Rational(value) => self.literal(Ideal::Rational(value.clone()), expected, expr.span),
+            ExprKind::Unary(UnaryOp::Negate, inner) if matches!(inner.kind, ExprKind::Integer(_) | ExprKind::Rational(_)) => match &inner.kind {
+                ExprKind::Integer(value) => self.literal(Ideal::Integer(-value.clone()), expected, expr.span),
+                ExprKind::Rational(value) => self.literal(Ideal::Rational(-value.clone()), expected, expr.span),
+                _ => Err(Diagnostic::new(expr.span, "only a written number is negated here")),
+            },
             ExprKind::Char(_) | ExprKind::Interpolated(_) | ExprKind::List(_) => Err(Diagnostic::new(expr.span, "this only exists in ideal code")),
-            ExprKind::Unit => Ok(()),
-            ExprKind::Path(path) if path.segments.len() == 1 && self.lookup(&path.segments[0].name.name).is_some() => self.load_place(expr),
-            ExprKind::SelfValue | ExprKind::Field(..) | ExprKind::Index(..) => self.load_place(expr),
-            ExprKind::Path(_) | ExprKind::Associated(..) => self.emit_item_value(expr),
+            ExprKind::Unit => Ok(Value::nothing()),
+            ExprKind::Path(path) if path.segments.len() == 1 && self.lookup(&path.segments[0].name.name).is_some() => self.load(expr),
+            ExprKind::SelfValue | ExprKind::Field(..) | ExprKind::Index(..) => self.load(expr),
+            ExprKind::Path(_) | ExprKind::Associated(..) => self.item_value(expr),
             ExprKind::Unary(UnaryOp::Deref, inner) => {
                 let ty = self.type_of(expr)?;
-                self.emit_scalar(inner)?;
-                if let Some(width) = self.scalar_width(&ty) {
-                    self.emit(Inst::Load { offset: 0, width });
-                }
-                Ok(())
+                let pointer = self.scalar(inner, None)?;
+                Ok(Location::pointee(pointer).read(self.layout(&ty)))
             }
-            ExprKind::Unary(UnaryOp::Ref(_), inner) => self.emit_address(inner),
+            ExprKind::Unary(UnaryOp::Ref(_), inner) => {
+                let place = self.place(inner)?;
+                Ok(Value { kind: ValueKind::Address(place), layout: self.pointer() })
+            }
             ExprKind::Unary(UnaryOp::Not, inner) => {
-                self.emit_scalar(inner)?;
-                self.emit(Inst::ToB);
-                self.emit(Inst::Const(0));
-                self.emit(Inst::Equal);
-                Ok(())
+                let inner = self.scalar(inner, None)?;
+                Ok(Value { kind: ValueKind::Not(Box::new(inner)), layout: self.truth() })
             }
             ExprKind::Unary(UnaryOp::Negate, inner) => {
                 let ty = self.type_of(inner)?;
                 let base = self.generator.types.scalar_base(&ty);
                 let (id, bindings) = self.generator.types.op_for("neg", std::slice::from_ref(&base), None).ok_or_else(|| self.missing_op("neg", "-", &[&ty], expr.span))?;
-                self.emit_op(id, &bindings, &[(inner, ty)])
+                self.operate(id, &bindings, &[(inner, ty)])
             }
-            ExprKind::Binary(op, left, right) => self.emit_binary(*op, left, right, expected),
+            ExprKind::Binary(op, left, right) => self.binary(*op, left, right, expected),
             ExprKind::Cast(inner, target) => {
                 if self.variant_cast(inner, target)?.is_some() {
-                    return self.load_place(expr);
+                    return self.load(expr);
                 }
                 let source = self.type_of(inner)?;
                 let target = self.lower_type(target)?;
                 let (from, to) = (self.generator.types.scalar_base(&source), self.generator.types.scalar_base(&target));
                 let converts = self.generator.types.machine(&from).is_some() && self.generator.types.machine(&to).is_some() && from != to;
                 if !converts {
-                    self.expected = Some(target);
-                    return self.emit_scalar(inner);
+                    return self.scalar(inner, Some(target));
                 }
                 let (id, bindings) = self.generator.types.op_for("cast", std::slice::from_ref(&from), Some(&to)).ok_or_else(|| self.missing_op("cast", "as", &[&source, &target], expr.span))?;
-                self.emit_op(id, &bindings, &[(inner, source)])
+                self.operate(id, &bindings, &[(inner, source)])
             }
             ExprKind::Is(subject, path) => {
                 let subject_type = self.aggregate_type(subject)?;
-                let (index, _) = layout::variant_index(&self.generator.types, &subject_type, &path.segments.last().unwrap().name.name)
-                    .ok_or_else(|| Diagnostic::new(path.span, "unknown variant"))?;
-                self.emit_aggregate_address(subject)?;
-                self.emit(Inst::Load { offset: 0, width: Width::B8 });
-                self.emit(Inst::ToB);
-                self.emit(Inst::Const(index as i64));
-                self.emit(Inst::Equal);
-                Ok(())
+                let (index, _) = layout::variant_index(&self.generator.types, &subject_type, &path.segments.last().unwrap().name.name).ok_or_else(|| Diagnostic::new(path.span, "unknown variant"))?;
+                let (place, _) = self.aggregate(subject)?;
+                Ok(self.tagged(&place, index))
             }
             ExprKind::Call { .. } | ExprKind::MethodCall { .. } | ExprKind::Block(_) | ExprKind::If { .. } | ExprKind::Update { .. } | ExprKind::Str(_) | ExprKind::StructLit { .. } => {
                 let ty = match (self.type_of(expr)?, expected) {
                     (Type::Integer | Type::Rational, Some(expected)) => expected,
                     (ty, _) => ty,
                 };
-                let temp = self.alloc(self.layout(&ty));
-                self.emit_into(expr, temp, &ty)?;
-                if let Some(width) = self.scalar_width(&ty) {
-                    self.emit(Inst::LoadFrame { offset: temp, width });
-                }
-                Ok(())
+                let temp = self.temp(&ty);
+                self.into(expr, &temp, &ty)?;
+                Ok(self.read(&temp, &ty))
             }
-            ExprKind::TypeOf(_) | ExprKind::Old(_) | ExprKind::Plane(_) | ExprKind::Forall { .. } | ExprKind::Type(_) => {
-                Err(Diagnostic::new(expr.span, "ideal expressions have no runtime value"))
-            }
+            ExprKind::TypeOf(_) | ExprKind::Old(_) | ExprKind::Plane(_) | ExprKind::Forall { .. } | ExprKind::Type(_) => Err(Diagnostic::new(expr.span, "ideal expressions have no runtime value")),
         }
     }
 
-    fn load_place(&mut self, expr: &Expr) -> Result<()> {
+    fn load(&mut self, expr: &Expr) -> Result<Value> {
         let ty = self.type_of(expr)?;
-        self.emit_address(expr)?;
-        if let Some(width) = self.scalar_width(&ty) {
-            self.emit(Inst::Load { offset: 0, width });
-        }
-        Ok(())
+        let place = self.place(expr)?;
+        Ok(self.read(&place, &ty))
     }
 
-    fn emit_item_value(&mut self, expr: &Expr) -> Result<()> {
+    fn item_value(&mut self, expr: &Expr) -> Result<Value> {
         let (ty, segment) = match &expr.kind {
             ExprKind::Associated(ty, segments) => (self.lower_type(ty)?, segments.last().cloned()),
             ExprKind::Path(path) => match self.scope().resolve_path(path)? {
                 Resolved::Item(ItemRef::Const(id)) => {
                     let decl = self.program().const_decl(id);
-                    self.expected = Some(decl.ty.clone());
-                    return self.emit_scalar(&decl.value);
+                    return self.scalar(&decl.value, Some(decl.ty.clone()));
                 }
                 Resolved::Associated(ty, rest) => (self.subst(&ty), rest.last().cloned()),
                 _ => return Err(Diagnostic::new(expr.span, "this path is not a runtime value")),
             },
-            _ => unreachable!(),
+            _ => return Err(Diagnostic::new(expr.span, "this is not a named value")),
         };
         let Some(segment) = segment else { return Err(Diagnostic::new(expr.span, "expected an associated item")) };
         let name = segment.name.name.as_str();
         if matches!(ty, Type::Null) && name == "null" {
-            self.emit(Inst::Const(0));
-            return Ok(());
+            return Ok(self.word(0, self.pointer()));
         }
         if let Type::Named(id, _) | Type::Machine(id) = &ty {
             for (_, imp) in self.program().impls_of(*id) {
                 if let Some(constant) = imp.consts.iter().copied().find(|c| self.program().const_decl(*c).name == name) {
                     let decl = self.program().const_decl(constant);
-                    self.expected = Some(decl.ty.substitute_self(&ty));
-                    return self.emit_scalar(&decl.value);
+                    return self.scalar(&decl.value, Some(decl.ty.substitute_self(&ty)));
                 }
             }
         }
         Err(Diagnostic::new(expr.span, format!("`{}` has no runtime value `{name}`", self.program().type_name(&ty))))
     }
 
-    fn emit_binary(&mut self, op: BinaryOp, left: &Expr, right: &Expr, expected: Option<Type>) -> Result<()> {
+    fn binary(&mut self, op: BinaryOp, left: &Expr, right: &Expr, expected: Option<Type>) -> Result<Value> {
         match op {
             BinaryOp::And | BinaryOp::Or => {
-                self.emit_scalar(left)?;
+                let truth = self.truth();
+                let held = Location::Local(self.local("", truth));
+                let first = self.scalar(left, None)?.resized(truth);
+                self.store(held.clone(), first);
                 self.open();
-                self.emit_scalar(right)?;
+                let second = self.scalar(right, None)?.resized(truth);
+                self.store(held.clone(), second);
                 let rest = self.close();
                 let (then, otherwise) = if op == BinaryOp::And { (rest, Vec::new()) } else { (Vec::new(), rest) };
-                self.emit(Inst::If { then, otherwise });
-                return Ok(());
+                self.emit(Statement::If { condition: held.clone().read(truth), then, otherwise });
+                return Ok(held.read(truth));
             }
             BinaryOp::Implies | BinaryOp::Iff => return Err(Diagnostic::new(left.span, "logical connectives have no runtime value")),
             _ => {}
@@ -1157,7 +1091,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
         let right_type = self.type_of(right)?;
         let operand_type = if left_type.is_literal() && !(right_type.is_literal() && matches!(left_type, Type::Rational)) { right_type } else { left_type };
         if matches!(op, BinaryOp::Eq | BinaryOp::Ne) && self.scalar_width(&operand_type).is_none() && self.layout(&operand_type).size > 0 {
-            return self.emit_equality(op == BinaryOp::Ne, left, right, &operand_type);
+            return self.equality(op == BinaryOp::Ne, left, right, &operand_type);
         }
         let operand_type = match (&operand_type, expected) {
             (Type::Integer | Type::Rational, Some(expected)) if self.generator.types.machine(&expected).is_some() => expected,
@@ -1168,181 +1102,137 @@ impl<'g, 'a> Lowering<'g, 'a> {
         let base = self.generator.types.scalar_base(&operand_type);
         let (name, symbol) = operator(op).ok_or_else(|| Diagnostic::new(left.span, "this operator only exists in ideal code"))?;
         if let Some((id, bindings)) = self.generator.types.op_for(name, &[base.clone(), base], None) {
-            return self.emit_op(id, &bindings, &[(left, operand_type.clone()), (right, operand_type)]);
+            return self.operate(id, &bindings, &[(left, operand_type.clone()), (right, operand_type)]);
         }
-        let compare = match op {
-            BinaryOp::Eq => Inst::Equal,
-            BinaryOp::Ne => Inst::Unequal,
-            _ => return Err(self.missing_op(name, symbol, &[&operand_type, &operand_type], left.span)),
-        };
-        self.expected = Some(operand_type.clone());
-        self.emit_scalar(left)?;
-        self.emit(Inst::Push);
-        self.expected = Some(operand_type);
-        self.emit_scalar(right)?;
-        self.emit(Inst::Pop);
-        self.emit(compare);
-        Ok(())
+        if !matches!(op, BinaryOp::Eq | BinaryOp::Ne) {
+            return Err(self.missing_op(name, symbol, &[&operand_type, &operand_type], left.span));
+        }
+        let mut both = self.operands(&[(left, operand_type.clone()), (right, operand_type)])?.into_iter().map(Box::new);
+        let (first, second) = (both.next().expect("two operands"), both.next().expect("two operands"));
+        let kind = if op == BinaryOp::Eq { ValueKind::Same(first, second) } else { ValueKind::Differ(first, second) };
+        Ok(Value { kind, layout: self.truth() })
     }
 
-    fn emit_equality(&mut self, negated: bool, left: &Expr, right: &Expr, ty: &Type) -> Result<()> {
-        let size = self.layout(ty).size;
-        let first = self.alloc(Layout::new(size, 8));
-        let second = self.alloc(Layout::new(size, 8));
-        self.emit_into(left, first, ty)?;
-        self.emit_into(right, second, ty)?;
-        self.emit_frame_equal(ty, first, second)?;
-        if negated {
-            self.emit(Inst::Push);
-            self.emit(Inst::Const(0));
-            self.emit(Inst::Pop);
-            self.emit(Inst::Equal);
-        }
-        Ok(())
+    fn equality(&mut self, negated: bool, left: &Expr, right: &Expr, ty: &Type) -> Result<Value> {
+        let truth = self.truth();
+        let (first, second) = (self.temp(ty), self.temp(ty));
+        self.into(left, &first, ty)?;
+        self.into(right, &second, ty)?;
+        let out = Location::Local(self.local("", truth));
+        self.same(ty, &first, &second, &out);
+        let equal = out.read(truth);
+        Ok(if negated { Value { kind: ValueKind::Not(Box::new(equal)), layout: truth } } else { equal })
     }
 
-    fn emit_frame_equal(&mut self, ty: &Type, first: i32, second: i32) -> Result<()> {
-        if let Some(width) = self.scalar_width(ty) {
-            self.emit(Inst::LoadFrame { offset: first, width });
-            self.emit(Inst::Push);
-            self.emit(Inst::LoadFrame { offset: second, width });
-            self.emit(Inst::Pop);
-            self.emit(Inst::Equal);
-            return Ok(());
+    fn same(&mut self, ty: &Type, first: &Location, second: &Location, out: &Location) {
+        let truth = self.truth();
+        if self.scalar_width(ty).is_some() {
+            let equal = ValueKind::Same(Box::new(self.read(first, ty)), Box::new(self.read(second, ty)));
+            return self.store(out.clone(), Value { kind: equal, layout: truth });
         }
         match ty {
             Type::Union(members) => {
                 let member = members.iter().find(|m| !m.is_shape()).unwrap_or(&members[0]).clone();
-                return self.emit_frame_equal(&member, first, second);
+                return self.same(&member, first, second, out);
             }
-            Type::Shape(inner) => return self.emit_frame_equal(inner, first, second),
+            Type::Shape(inner) => return self.same(inner, first, second, out),
             Type::Named(..) => {
                 if let Some(inner) = self.generator.types.underlying(ty) {
-                    return self.emit_frame_equal(&inner, first, second);
+                    return self.same(&inner, first, second, out);
                 }
                 if let Some(fields) = self.generator.types.struct_fields(ty) {
-                    let compared: Vec<(u32, Type)> = fields
-                        .iter()
-                        .filter_map(|(name, _, _)| layout::field_offset(&self.generator.types, ty, name))
-                        .filter(|(_, field_ty)| self.layout(field_ty).size > 0)
-                        .collect();
-                    return self.emit_fields_equal(&compared, first, second);
+                    let compared: Vec<(u32, Type)> = fields.iter().filter_map(|(name, _, _)| layout::field_offset(&self.generator.types, ty, name)).filter(|(_, field_ty)| self.layout(field_ty).size > 0).collect();
+                    return self.fields_same(&compared, first, second, out);
                 }
                 if let Some(variants) = self.generator.types.variants(ty) {
-                    self.emit(Inst::LoadFrame { offset: first, width: Width::B8 });
-                    self.emit(Inst::Push);
-                    self.emit(Inst::LoadFrame { offset: second, width: Width::B8 });
-                    self.emit(Inst::Pop);
-                    self.emit(Inst::Equal);
+                    let tags = ValueKind::Same(Box::new(first.clone().read(layout::TAG)), Box::new(second.clone().read(layout::TAG)));
+                    self.store(out.clone(), Value { kind: tags, layout: truth });
                     let payloads: Vec<(usize, Type)> = variants.into_iter().enumerate().filter_map(|(k, (_, payload))| payload.map(|p| (k, p))).filter(|(_, p)| self.layout(p).size > 0).collect();
                     if payloads.is_empty() {
-                        return Ok(());
+                        return;
                     }
                     self.open();
-                    self.emit_payloads_equal(&payloads, first, second)?;
+                    self.payloads_same(&payloads, first, second, out);
                     let then = self.close();
-                    self.emit(Inst::If { then, otherwise: Vec::new() });
-                    return Ok(());
+                    return self.emit(Statement::If { condition: out.clone().read(truth), then, otherwise: Vec::new() });
                 }
             }
             _ => {}
         }
-        self.emit(Inst::Const(1));
-        Ok(())
+        self.store(out.clone(), self.word(1, truth));
     }
 
-    fn emit_fields_equal(&mut self, fields: &[(u32, Type)], first: i32, second: i32) -> Result<()> {
+    fn fields_same(&mut self, fields: &[(u32, Type)], first: &Location, second: &Location, out: &Location) {
+        let truth = self.truth();
         let Some(((offset, field_ty), rest)) = fields.split_first() else {
-            self.emit(Inst::Const(1));
-            return Ok(());
+            return self.store(out.clone(), self.word(1, truth));
         };
-        self.emit_frame_equal(field_ty, first + *offset as i32, second + *offset as i32)?;
+        self.same(field_ty, &first.clone().offset(*offset), &second.clone().offset(*offset), out);
         if rest.is_empty() {
-            return Ok(());
+            return;
         }
         self.open();
-        self.emit_fields_equal(rest, first, second)?;
+        self.fields_same(rest, first, second, out);
         let then = self.close();
-        self.emit(Inst::If { then, otherwise: Vec::new() });
-        Ok(())
+        self.emit(Statement::If { condition: out.clone().read(truth), then, otherwise: Vec::new() });
     }
 
-    fn emit_payloads_equal(&mut self, payloads: &[(usize, Type)], first: i32, second: i32) -> Result<()> {
+    fn payloads_same(&mut self, payloads: &[(usize, Type)], first: &Location, second: &Location, out: &Location) {
         let Some(((index, payload), rest)) = payloads.split_first() else {
-            self.emit(Inst::Const(1));
-            return Ok(());
+            return self.store(out.clone(), self.word(1, self.truth()));
         };
-        self.emit(Inst::LoadFrame { offset: first, width: Width::B8 });
-        self.emit(Inst::Push);
-        self.emit(Inst::Const(*index as i64));
-        self.emit(Inst::Pop);
-        self.emit(Inst::Equal);
-        let offset = layout::payload_offset() as i32;
+        let condition = self.tagged(first, *index);
+        let offset = layout::payload_offset();
         self.open();
-        self.emit_frame_equal(payload, first + offset, second + offset)?;
+        self.same(payload, &first.clone().offset(offset), &second.clone().offset(offset), out);
         let then = self.close();
         self.open();
-        self.emit_payloads_equal(rest, first, second)?;
+        self.payloads_same(rest, first, second, out);
         let otherwise = self.close();
-        self.emit(Inst::If { then, otherwise });
-        Ok(())
+        self.emit(Statement::If { condition, then, otherwise });
     }
 
-    fn emit_address(&mut self, expr: &Expr) -> Result<()> {
+    fn place(&mut self, expr: &Expr) -> Result<Location> {
         match &expr.kind {
             ExprKind::Slice { base, low, .. } => {
                 let first = Expr { span: expr.span, kind: ExprKind::Index(base.clone(), low.clone()) };
-                self.emit_address(&first)
+                self.place(&first)
             }
-            ExprKind::SelfValue => {
-                let storage = self.lookup("self").ok_or_else(|| Diagnostic::new(expr.span, "no `self` here"))?.storage;
-                self.address_of_storage(storage);
-                Ok(())
-            }
+            ExprKind::SelfValue => Ok(self.lookup("self").ok_or_else(|| Diagnostic::new(expr.span, "no `self` here"))?.place.clone()),
             ExprKind::Path(path) if path.segments.len() == 1 => {
                 let name = &path.segments[0].name.name;
-                let storage = self.lookup(name).ok_or_else(|| Diagnostic::new(expr.span, format!("`{name}` is not a local")))?.storage;
-                self.address_of_storage(storage);
-                Ok(())
+                Ok(self.lookup(name).ok_or_else(|| Diagnostic::new(expr.span, format!("`{name}` is not a local")))?.place.clone())
             }
             ExprKind::Field(base, name) => {
-                let aggregate = self.emit_aggregate_address(base)?;
+                let (place, aggregate) = self.aggregate(base)?;
                 let (offset, _) = layout::field_offset(&self.generator.types, &aggregate, &name.name).ok_or_else(|| Diagnostic::new(name.span, format!("no field `{}` on `{}`", name.name, self.program().type_name(&aggregate))))?;
-                if offset != 0 {
-                    self.emit(Inst::AddConst(offset as i64));
-                }
-                Ok(())
+                Ok(place.offset(offset))
             }
             ExprKind::Index(base, index) => {
-                let aggregate = self.emit_aggregate_address(base)?;
+                let (place, aggregate) = self.aggregate(base)?;
                 let element = match &aggregate {
                     Type::ArrayHead { element, .. } => (**element).clone(),
                     other => return Err(Diagnostic::new(expr.span, format!("`{}` cannot be indexed", self.program().type_name(other)))),
                 };
-                let size = self.layout(&element).size as i64;
-                self.emit(Inst::Push);
-                self.emit_scalar(index)?;
-                self.emit(Inst::ToB);
-                self.emit(Inst::Const(size));
-                self.emit(Inst::Multiply);
-                self.emit(Inst::Pop);
-                self.emit(Inst::Add);
-                Ok(())
+                let stride = self.layout(&element).size;
+                let mark = self.mark();
+                let index = self.scalar(index, None)?;
+                let place = self.pinned_before(mark, place);
+                Ok(Location::Element { base: Box::new(place), index: Box::new(index), stride })
             }
-            ExprKind::Unary(UnaryOp::Deref, inner) => self.emit_scalar(inner),
+            ExprKind::Unary(UnaryOp::Deref, inner) => Ok(Location::pointee(self.scalar(inner, None)?)),
             ExprKind::Cast(inner, target) => {
-                self.emit_address(inner)?;
-                if let Some((_, payload_offset)) = self.variant_cast(inner, target)? {
-                    self.emit(Inst::AddConst(payload_offset as i64));
-                }
-                Ok(())
+                let place = self.place(inner)?;
+                Ok(match self.variant_cast(inner, target)? {
+                    Some((_, payload_offset)) => place.offset(payload_offset),
+                    None => place,
+                })
             }
             _ => {
                 let ty = self.type_of(expr)?;
-                let temp = self.alloc(self.layout(&ty));
-                self.emit_into(expr, temp, &ty)?;
-                self.emit(Inst::Frame(temp));
-                Ok(())
+                let temp = self.temp(&ty);
+                self.into(expr, &temp, &ty)?;
+                Ok(temp)
             }
         }
     }
@@ -1364,21 +1254,17 @@ impl<'g, 'a> Lowering<'g, 'a> {
         crate::syntax::desugar::match_to_if(scrutinee, arms, &names, span)
     }
 
-    fn emit_aggregate_address(&mut self, base: &Expr) -> Result<Type> {
+    fn aggregate(&mut self, base: &Expr) -> Result<(Location, Type)> {
         let base_type = self.type_of(base)?;
         let (mut ty, through_pointer) = self.deref_type(&base_type);
-        if through_pointer {
-            self.emit_scalar(base)?;
-        } else {
-            self.emit_address(base)?;
-        }
+        let mut place = if through_pointer { Location::pointee(self.scalar(base, None)?) } else { self.place(base)? };
         loop {
             match self.deref_type(&ty) {
                 (inner, true) => {
-                    self.emit(Inst::Load { offset: 0, width: self.pointer() });
+                    place = Location::pointee(place.read(self.pointer()));
                     ty = inner;
                 }
-                _ => return Ok(ty),
+                _ => return Ok((place, ty)),
             }
         }
     }
@@ -1469,8 +1355,8 @@ impl<'g, 'a> Lowering<'g, 'a> {
                 }
             }
             _ if self.compile_time(expr).is_some() => match self.compile_time(expr).expect("checked above")? {
-                Value::Boolean(_) => self.bool_type(),
-                Value::Rational(_) => Type::Rational,
+                Ideal::Boolean(_) => self.bool_type(),
+                Ideal::Rational(_) => Type::Rational,
                 _ => Type::Integer,
             },
             ExprKind::Call { callee, args } => self.callee_return_type(&self.resolve_callee(callee, args)?, args)?,
@@ -1704,16 +1590,14 @@ impl<'g, 'a> Lowering<'g, 'a> {
         Ok(bindings)
     }
 
-    fn emit_call(&mut self, callee: Callee, args: &[Expr], dest: Option<i32>, ty: &Type, span: Span) -> Result<()> {
+    fn call(&mut self, callee: Callee, args: &[Expr], dest: &Location, ty: &Type, span: Span) -> Result<()> {
         match callee {
             Callee::Variant(variant_type, variant) => {
-                let dest = dest.ok_or_else(|| Diagnostic::new(span, "variant construction needs a destination"))?;
                 let variant_type = self.infer_variant(&variant_type, &variant, args, Some(ty))?;
                 let (index, payload) = layout::variant_index(&self.generator.types, &variant_type, &variant).expect("variant exists");
-                self.emit(Inst::Const(index as i64));
-                self.emit(Inst::StoreFrame { offset: dest, width: Width::B8 });
+                self.store(dest.clone(), self.word(index as i64, layout::TAG));
                 if let (Some(payload), Some(arg)) = (payload, args.first()) {
-                    self.emit_into(arg, dest + layout::payload_offset() as i32, &payload)?;
+                    self.into(arg, &dest.clone().offset(layout::payload_offset()), &payload)?;
                     self.note_move(arg);
                 }
                 Ok(())
@@ -1721,44 +1605,36 @@ impl<'g, 'a> Lowering<'g, 'a> {
             Callee::Alias(alias) => {
                 let [arg] = args else { return Err(Diagnostic::new(span, "a type constructor takes one argument")) };
                 let inner = self.generator.types.underlying(&alias).unwrap_or(alias);
-                match dest {
-                    Some(dest) => self.emit_into(arg, dest, &inner),
-                    None => {
-                        self.expected = Some(inner);
-                        self.emit_scalar(arg)
-                    }
-                }
+                self.into(arg, dest, &inner)
             }
             Callee::Uninit(_) => Ok(()),
             Callee::IntegerFrom => {
                 let [arg] = args else { return Err(Diagnostic::new(span, "`integer::from` takes one argument")) };
-                self.emit_scalar(arg)?;
-                self.store_to(dest, ty);
+                let value = self.scalar(arg, None)?.resized(self.stored(ty));
+                self.store(dest.clone(), value);
                 Ok(())
             }
             Callee::Builtin(builtin) => {
-                self.emit_builtin(builtin, args, span)?;
+                let value = self.builtin(builtin, args, span)?;
                 if matches!(builtin, Builtin::SizeOf | Builtin::ShareCount) {
-                    self.store_to(dest, ty);
+                    self.store(dest.clone(), value.resized(self.stored(ty)));
                 }
                 Ok(())
             }
-            Callee::Function { id, bindings, self_type, receiver } => self.emit_user_call(id, bindings, self_type, receiver.as_ref(), args, dest, ty),
+            Callee::Function { id, bindings, self_type, receiver } => self.user_call(id, bindings, self_type, receiver.as_ref(), args, dest, ty),
         }
     }
 
-    fn store_to(&mut self, dest: Option<i32>, ty: &Type) {
-        if let Some(dest) = dest {
-            let width = Width::of_size(self.layout(ty).size).unwrap_or(Width::B8);
-            self.emit(Inst::StoreFrame { offset: dest, width });
-        }
+    fn stored(&self, ty: &Type) -> Layout {
+        let layout = self.layout(ty);
+        Width::of_size(layout.size).map_or(layout::SLOT, |_| layout)
     }
 
-    fn emit_builtin(&mut self, builtin: Builtin, args: &[Expr], span: Span) -> Result<()> {
+    fn builtin(&mut self, builtin: Builtin, args: &[Expr], span: Span) -> Result<Value> {
         match builtin {
             Builtin::Panic => {
-                self.emit(Inst::Panic);
-                Ok(())
+                self.emit(Statement::Panic);
+                Ok(Value::nothing())
             }
             Builtin::Drop => {
                 let [arg] = args else { return Err(Diagnostic::new(span, "`drop` takes one argument")) };
@@ -1767,30 +1643,24 @@ impl<'g, 'a> Lowering<'g, 'a> {
                     other => other,
                 };
                 if self.needs_drop(&ty) {
-                    self.emit_address(arg)?;
-                    self.emit_drop(&ty);
+                    let place = self.place(arg)?;
+                    self.drop_at(place, &ty);
                 }
                 self.note_move(arg);
-                Ok(())
+                Ok(Value::nothing())
             }
             Builtin::Forget => {
                 if let [arg] = args {
                     self.note_move(arg);
                 }
-                Ok(())
+                Ok(Value::nothing())
             }
             Builtin::SwapTypes => {
                 let [a, b] = args else { return Err(Diagnostic::new(span, "`swap_types` takes two arguments")) };
-                let size = self.layout(&self.type_of(a)?).size;
-                let temp = self.alloc(Layout::new(size, 8));
-                self.emit_address(b)?;
-                self.emit(Inst::Push);
-                self.emit_address(a)?;
-                self.emit(Inst::CopyToFrame { offset: temp, size });
-                self.emit(Inst::Pop);
-                self.emit(Inst::Copy(size));
-                self.emit(Inst::Swap);
-                self.emit(Inst::CopyFromFrame { offset: temp, size });
+                let layout = self.layout(&self.type_of(a)?);
+                let second = self.place(b)?;
+                let first = self.place(a)?;
+                self.emit(Statement::Swap { first, second, layout });
                 for arg in [a, b] {
                     let ExprKind::Path(path) = &arg.kind else { continue };
                     let [single] = path.segments.as_slice() else { continue };
@@ -1804,7 +1674,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
                         };
                     }
                 }
-                Ok(())
+                Ok(Value::nothing())
             }
             Builtin::SizeOf => {
                 let [arg] = args else { return Err(Diagnostic::new(span, "`size_of` takes one argument")) };
@@ -1814,19 +1684,14 @@ impl<'g, 'a> Lowering<'g, 'a> {
                     ExprKind::SelfValue => self.self_type.clone().ok_or_else(|| Diagnostic::new(span, "no `Self` here"))?,
                     _ => return Err(Diagnostic::new(span, "`size_of` needs a type")),
                 };
-                let size = self.layout(&ty).size;
-                self.emit(Inst::Const(size as i64));
-                Ok(())
+                Ok(self.word(self.layout(&ty).size as i64, layout::SLOT))
             }
-            Builtin::ShareCount => {
-                self.emit(Inst::Const(0));
-                Ok(())
-            }
+            Builtin::ShareCount => Ok(self.word(0, layout::SLOT)),
             other => Err(Diagnostic::new(span, format!("`{other:?}` cannot be called at runtime"))),
         }
     }
 
-    fn emit_user_call(&mut self, id: FnId, mut bindings: Vec<(ParamId, GenericArg)>, mut self_type: Option<Type>, receiver: Option<&Expr>, args: &[Expr], dest: Option<i32>, ty: &Type) -> Result<()> {
+    fn user_call(&mut self, id: FnId, mut bindings: Vec<(ParamId, GenericArg)>, mut self_type: Option<Type>, receiver: Option<&Expr>, args: &[Expr], dest: &Location, ty: &Type) -> Result<()> {
         let decl = self.program().fn_decl(id);
         if matches!(decl.body, ast::FnBody::Lemma(_)) {
             return Ok(());
@@ -1848,61 +1713,46 @@ impl<'g, 'a> Lowering<'g, 'a> {
             };
             t.substitute_params(&bindings)
         };
-        let mut staged: Vec<(i32, u32)> = Vec::new();
+        let mut passed = Vec::new();
         if let Some(receiver) = receiver {
-            let temp = self.alloc(layout::SLOT);
-            self.receiver_address(receiver, self_type.as_ref().expect("method self type"))?;
-            self.emit(Inst::StoreFrame { offset: temp, width: self.pointer() });
-            staged.push((temp, 8));
+            passed.push(self.receiver_address(receiver, self_type.as_ref().expect("method self type"))?);
             if decl.receiver == ast::Receiver::Value {
                 self.note_move(receiver);
             }
         }
         for (param, arg) in decl.params.iter().zip(args) {
             let param_type = substitute(&param.ty);
-            let size = self.layout(&param_type).padded().max(8);
-            let temp = self.alloc(Layout::new(size, 8));
-            if let Type::Ref(..) = param_type {
-                self.emit_scalar(arg)?;
-                self.emit(Inst::StoreFrame { offset: temp, width: self.pointer() });
-            } else {
-                self.emit_into(arg, temp, &param_type)?;
-                self.note_move(arg);
-            }
-            staged.push((temp, size));
+            let mark = self.mark();
+            let value = match param_type {
+                Type::Ref(..) => self.scalar(arg, None)?.resized(self.pointer()),
+                _ => {
+                    let value = self.value(arg, &param_type)?;
+                    self.note_move(arg);
+                    value
+                }
+            };
+            self.settle(&mut passed, mark);
+            passed.push(value);
         }
-        let total: u32 = staged.iter().map(|(_, size)| size).sum();
-        let result = match dest {
-            Some(dest) => dest,
-            None => self.alloc(self.layout(ty)),
-        };
+        let held = receiver.map(|_| passed.remove(0));
         let callee = self.generator.instance(Instance { id, bindings, self_type });
-        self.emit(Inst::Reserve(total as i32));
-        let mut offset = 0;
-        for (temp, size) in &staged {
-            self.emit(Inst::Frame(*temp));
-            self.emit(Inst::CopyToOutgoing { offset, size: *size });
-            offset += *size as i32;
-        }
-        self.emit(Inst::Frame(result));
-        self.emit(Inst::Call(callee));
-        self.emit(Inst::Release(total as i32));
+        self.emit(Statement::Call { callee, receiver: held, arguments: passed, result: Some(dest.clone()), returns: self.layout(ty) });
         Ok(())
     }
 
-    fn receiver_address(&mut self, receiver: &Expr, self_type: &Type) -> Result<()> {
+    fn receiver_address(&mut self, receiver: &Expr, self_type: &Type) -> Result<Value> {
         let mut ty = self.type_of(receiver)?;
-        self.emit_address(receiver)?;
+        let mut place = self.place(receiver)?;
         while !self.generator.types.same(&ty.erase_places(), &self_type.erase_places()) {
             match self.deref_type(&ty) {
                 (inner, true) => {
-                    self.emit(Inst::Load { offset: 0, width: self.pointer() });
+                    place = Location::pointee(place.read(self.pointer()));
                     ty = inner;
                 }
                 _ => break,
             }
         }
-        Ok(())
+        Ok(Value { kind: ValueKind::Address(place), layout: self.pointer() })
     }
 }
 

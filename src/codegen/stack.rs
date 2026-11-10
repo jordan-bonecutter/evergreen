@@ -48,7 +48,7 @@ fn slots(insts: &[Inst], current: u32) -> u32 {
                 depth += 1;
                 deepest = deepest.max(depth);
             }
-            Inst::Pop | Inst::PopA | Inst::CopyN => depth -= 1,
+            Inst::Pop | Inst::CopyN => depth -= 1,
             Inst::If { then, otherwise } => deepest = deepest.max(slots(then, depth)).max(slots(otherwise, depth)),
             Inst::Loop { condition, body } => deepest = deepest.max(slots(condition, depth)).max(slots(body, depth)),
             _ => {}
@@ -123,7 +123,6 @@ impl Driver<'_, '_> {
             Inst::Literal(literal) => self.sequence([self.machine("literal", vec![Value::bytes(literal)]), self.set(FIRST)]),
             Inst::Data(blob) => self.sequence([self.numbered("constant", self.data[blob.0 as usize]), self.set(FIRST)]),
             Inst::Frame(offset) => self.sequence([self.offset("frame", *offset), self.set(FIRST)]),
-            Inst::Outgoing(offset) => self.sequence([self.offset("stack", *offset), self.set(FIRST)]),
             Inst::AddConst(value) => self.sequence([self.get(FIRST), self.numbered("constant", *value), self.word("add"), self.set(FIRST)]),
             Inst::Load { offset, width } => {
                 let place = self.sequence([self.get(FIRST), self.numbered("constant", *offset as i64), self.word("add")]);
@@ -141,10 +140,6 @@ impl Driver<'_, '_> {
             Inst::Pop => {
                 self.depth -= 1;
                 self.sequence([self.get(FIRST_SLOT + self.depth), self.set(SECOND)])
-            }
-            Inst::PopA => {
-                self.depth -= 1;
-                self.sequence([self.get(FIRST_SLOT + self.depth), self.set(FIRST)])
             }
             Inst::Add | Inst::Multiply | Inst::Equal | Inst::Unequal => {
                 let name = match inst {

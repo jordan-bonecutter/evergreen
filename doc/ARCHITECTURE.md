@@ -68,9 +68,16 @@ source ──parse──► AST ──resolve──► program ──check──
   `ensures` are checked on every call it makes.
 - **Check** (`src/check`, `src/logic`). Proves every obligation in runtime
   code. See LOGIC.md.
-- **Lower** (`src/codegen/lower.rs`). Turns functions into a tiny IR that
-  only talks about two values, a frame, and memory.
-- **Machine driver** (`src/codegen/register.rs`, `stack.rs`). Walks the IR.
+- **Lower** (`src/codegen/lower.rs`). Turns every function `main` reaches
+  into the level 1 IR (`src/codegen/core.rs`), once per set of type
+  arguments. Level 1 is deliberately small. Its only types are a size and an
+  alignment. Pointers are untyped and every read says how many bytes it
+  reads. Drops are already written out as plain calls. What is left is
+  locals, memory, ops, calls, `if` and `loop`. `EVG_IR=1` prints it.
+- **Accumulate** (`src/codegen/accumulate.rs`). A stopgap that turns level 1
+  into the older two-value IR the drivers still walk. Each kind of machine
+  will get its own IR here instead.
+- **Machine driver** (`src/codegen/register.rs`, `stack.rs`). Walks that IR.
   For each instruction it calls the target.
 
 ## Saying what kind of machine you are

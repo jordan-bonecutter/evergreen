@@ -155,7 +155,6 @@ impl Driver<'_, '_> {
             Inst::Literal(literal) => self.machine("literal", vec![first, Value::bytes(literal)]),
             Inst::Data(blob) => self.refer(Reference::Address(first), self.data[blob.0 as usize]),
             Inst::Frame(offset) => self.machine("frame_address", vec![first, integer(*offset as i64)]),
-            Inst::Outgoing(offset) => self.machine("stack_address", vec![first, integer(*offset as i64)]),
             Inst::AddConst(value) => self.machine("add_constant", vec![first, integer(*value)]),
             Inst::Load { offset, width } => self.machine("load", vec![first.clone(), first, integer(*offset as i64), integer(width.bytes() as i64)]),
             Inst::LoadFrame { offset, width } => self.machine("load_frame", vec![first, integer(*offset as i64), integer(width.bytes() as i64)]),
@@ -169,7 +168,6 @@ impl Driver<'_, '_> {
             }
             Inst::Push => self.machine("push", vec![first]),
             Inst::Pop => self.machine("pop", vec![second]),
-            Inst::PopA => self.machine("pop", vec![first]),
             Inst::Add => self.machine("add", vec![first, second]),
             Inst::Multiply => self.machine("multiply", vec![first, second]),
             Inst::Equal => self.machine("equal", vec![first, second]),

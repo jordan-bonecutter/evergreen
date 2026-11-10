@@ -1,3 +1,5 @@
+mod accumulate;
+mod core;
 mod ir;
 pub mod layout;
 mod lower;
@@ -46,9 +48,12 @@ pub fn compile(program: &Program) -> Result<Vec<u8>> {
         let index = generator.instances[&instance].0 as usize;
         let function = lower::lower_function(&mut generator, &instance)?;
         if std::env::var_os("EVG_IR").is_some() {
-            eprintln!("fn {} ({} bytes of frame)\n{:#?}", program.fn_decl(instance.id).name, function.frame_size, function.body);
+            eprintln!("fn{index} = {}", function.render(&program.fn_decl(instance.id).name));
         }
-        generator.functions[index] = function;
+        generator.functions[index] = accumulate::accumulate(&generator, &function);
+    }
+    if std::env::var_os("EVG_IR").is_some() {
+        generator.ops.iter().enumerate().for_each(|(index, op)| eprintln!("op{index} = {}{:?}", program.fn_decl(op.id).name, op.types.iter().map(|(_, ty)| ty).collect::<Vec<_>>()));
     }
     let result = layout::layout(&generator.types, &program.fn_decl(main).ret).size;
     let world = &program.world;
@@ -131,6 +136,13 @@ impl<'a> Generator<'a> {
             self.ops.push(OpInstance { id, types });
             self.ops.len() - 1
         }) as u32)
+    }
+
+    pub fn machine_named(&self, name: &str) -> Type {
+        match self.program.prelude.get(name) {
+            Some(ItemRef::Type(id)) => Type::Machine(*id),
+            _ => Type::Integer,
+        }
     }
 
     pub fn data(&mut self, bytes: &[u8]) -> DataRef {
