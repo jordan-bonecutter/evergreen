@@ -272,6 +272,7 @@ impl Program {
                 format!("{}<{}>", self.type_decl(*id).name, args.join(", "))
             }
             Type::Integer => "Integer".to_owned(),
+            Type::Rational => "Rational".to_owned(),
             Type::Null => "Null".to_owned(),
             Type::Unit => "()".to_owned(),
             Type::Never => "never".to_owned(),

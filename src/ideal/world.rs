@@ -185,7 +185,7 @@ impl World {
     pub fn literal_impl<'a>(&'a self, ty: &'a str, literal: &'a str) -> Option<&'a ImplDecl> {
         self.impls_for(ty).find(|decl| {
             implemented(decl).is_some_and(|implemented| {
-                matches!(implemented.name, "FromLiteral" | "TryFromLiteral") && implemented.arguments.first().and_then(|argument| type_ref(argument)).is_some_and(|argument| argument.name == literal)
+                matches!(implemented.name, "FromLiteral" | "TryFromLiteral" | "TryFromLossy") && implemented.arguments.first().and_then(|argument| type_ref(argument)).is_some_and(|argument| argument.name == literal)
             })
         })
     }
@@ -200,7 +200,11 @@ pub fn implemented(decl: &ImplDecl) -> Option<TypeRef<'_>> {
 }
 
 pub fn functions(decl: &ImplDecl) -> impl Iterator<Item = &FnDecl> {
-    decl.members.iter().filter_map(|member| match &member.kind {
+    functions_of(&decl.members)
+}
+
+pub fn functions_of(members: &[Member]) -> impl Iterator<Item = &FnDecl> {
+    members.iter().filter_map(|member| match &member.kind {
         MemberKind::Fn(function) => Some(function),
         _ => None,
     })

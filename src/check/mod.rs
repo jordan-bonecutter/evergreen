@@ -4,6 +4,7 @@ mod conform;
 mod eval;
 mod exec;
 mod facts;
+pub mod floats;
 mod frame;
 mod panics;
 mod planes;

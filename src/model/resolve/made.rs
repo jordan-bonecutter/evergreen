@@ -18,6 +18,7 @@ pub fn machine_types(world: &World) -> Result<BTreeMap<String, MachineType>> {
             let layout = evaluator.layout(name, span)?;
             let repr = match world.literal_kind(name) {
                 Some("Boolean") => Repr::Boolean,
+                Some("Rational") => Repr::Float,
                 _ => integral(&evaluator, name, made)?,
             };
             Ok((name.clone(), MachineType { size: layout.size, align: layout.alignment, repr }))

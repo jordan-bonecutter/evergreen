@@ -34,7 +34,7 @@ pub fn layout(types: &Types, ty: &Type) -> Layout {
             let machine = types.program.machine(ty).expect("machine type");
             Layout::new(machine.size, machine.align)
         }
-        Type::Integer => Layout::new(8, 8),
+        Type::Integer | Type::Rational => Layout::new(8, 8),
         Type::Null | Type::Ref(..) | Type::Unique(..) | Type::Shared(..) | Type::Fn { .. } => pointer(types),
         Type::Unit | Type::Never | Type::ArrayHead { .. } => Layout::new(0, 1),
         Type::Shape(inner) => layout(types, inner),

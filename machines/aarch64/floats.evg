@@ -1,0 +1,95 @@
+pub op add<T: Float>(a: T, b: T) -> T
+    ensures result == float_sum(a, b)
+{
+    float_binary(0x1E202800, result, a, b, size_of(T))
+}
+
+pub op sub<T: Float>(a: T, b: T) -> T
+    ensures result == float_difference(a, b)
+{
+    float_binary(0x1E203800, result, a, b, size_of(T))
+}
+
+pub op mul<T: Float>(a: T, b: T) -> T
+    ensures result == float_product(a, b)
+{
+    float_binary(0x1E200800, result, a, b, size_of(T))
+}
+
+pub op div<T: Float>(a: T, b: T) -> T
+    ensures result == float_quotient(a, b)
+{
+    float_binary(0x1E201800, result, a, b, size_of(T))
+}
+
+pub op neg<T: Float>(a: T) -> T
+    ensures result == float_negation(a)
+{
+    to_float(0, a, size_of(T)) ++ instruction(float_kind(0x1E214000, size_of(T))) ++ from_float(result, 0, size_of(T))
+}
+
+pub op eq<T: Float>(a: T, b: T) -> bool
+    ensures result <=> float_equal(a, b)
+{
+    float_compare(a, b, size_of(T)) ++ set(EQUAL, result)
+}
+
+pub op ne<T: Float>(a: T, b: T) -> bool
+    ensures result <=> !float_equal(a, b)
+{
+    float_compare(a, b, size_of(T)) ++ set(UNEQUAL, result)
+}
+
+pub op lt<T: Float>(a: T, b: T) -> bool
+    ensures result <=> float_less(a, b)
+{
+    float_compare(a, b, size_of(T)) ++ set(MINUS, result)
+}
+
+pub op le<T: Float>(a: T, b: T) -> bool
+    ensures result <=> float_at_most(a, b)
+{
+    float_compare(a, b, size_of(T)) ++ set(LOWER_OR_SAME, result)
+}
+
+pub op gt<T: Float>(a: T, b: T) -> bool
+    ensures result <=> float_less(b, a)
+{
+    float_compare(a, b, size_of(T)) ++ set(GREATER, result)
+}
+
+pub op ge<T: Float>(a: T, b: T) -> bool
+    ensures result <=> float_at_most(b, a)
+{
+    float_compare(a, b, size_of(T)) ++ set(GREATER_OR_EQUAL, result)
+}
+
+pub op cast<S: Signed, T: Float>(x: S) -> T
+    ensures result == float_from::<T>(x)
+{
+    sign_extend(x, x, size_of(S)) ++ instruction(float_kind(0x9E220000, size_of(T)) | (x.code << 5)) ++ from_float(result, 0, size_of(T))
+}
+
+pub op cast<S: Unsigned, T: Float>(x: S) -> T
+    ensures result == float_from::<T>(x)
+{
+    instruction(float_kind(0x9E230000, size_of(T)) | (x.code << 5)) ++ from_float(result, 0, size_of(T))
+}
+
+pub op cast<S: Float, T: Signed>(x: S) -> T
+    ensures (float_finite(x) && T::MIN <= float_whole(x) && float_whole(x) <= T::MAX) => result == float_whole(x)
+{
+    to_float(0, x, size_of(S)) ++ instruction(float_kind(0x9E380000, size_of(S)) | result.code)
+}
+
+pub op cast<S: Float, T: Unsigned>(x: S) -> T
+    ensures (float_finite(x) && T::MIN <= float_whole(x) && float_whole(x) <= T::MAX) => result == float_whole(x)
+{
+    to_float(0, x, size_of(S)) ++ instruction(float_kind(0x9E390000, size_of(S)) | result.code)
+}
+
+pub op cast<S: Float, T: Float>(x: S) -> T
+    ensures result == float_converted::<S, T>(x)
+{
+    to_float(0, x, size_of(S)) ++ instruction(if size_of(S) == 4 { 0x1E22C000 } else { 0x1E624000 }) ++ from_float(result, 0, size_of(T))
+}

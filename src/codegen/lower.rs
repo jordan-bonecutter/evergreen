@@ -396,6 +396,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
                     Some(ty) => self.lower_type(ty)?,
                     None => match self.type_of(init)? {
                         Type::Integer => self.machine_named("usize"),
+                Type::Rational => self.machine_named("f64"),
                         other => other,
                     },
                 };
@@ -481,7 +482,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
     fn assign(&mut self, target: &Expr, value: &Expr) -> Result<()> {
         let ty = self.type_of(target)?;
         let value_type = self.type_of(value)?;
-        let stored = if matches!(value_type, Type::Integer) || value_type.has_params() { ty.clone() } else { value_type };
+        let stored = if value_type.is_literal() || value_type.has_params() { ty.clone() } else { value_type };
         let size = self.layout(&stored).size;
         if self.is_scalar(&stored) {
             self.expected = Some(stored.clone());
@@ -565,7 +566,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
 
     fn is_scalar(&self, ty: &Type) -> bool {
         match ty {
-            Type::Machine(_) | Type::Integer | Type::Null | Type::Ref(..) | Type::Unique(..) | Type::Shared(..) | Type::Fn { .. } | Type::Unit | Type::Never => true,
+            Type::Machine(_) | Type::Integer | Type::Rational | Type::Null | Type::Ref(..) | Type::Unique(..) | Type::Shared(..) | Type::Fn { .. } | Type::Unit | Type::Never => true,
             Type::Shape(inner) => self.is_scalar(inner),
             Type::Union(members) => members.iter().all(|m| self.is_scalar(m)),
             Type::Named(..) => self.generator.types.underlying(ty).is_some_and(|inner| self.is_scalar(&inner)),
@@ -837,6 +838,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
         if let (Some((_, Some(payload))), Some(arg)) = (layout::variant_index(&self.generator.types, ty, variant), args.first()) {
             let actual = match self.type_of(arg)? {
                 Type::Integer => self.machine_named("usize"),
+                Type::Rational => self.machine_named("f64"),
                 other => other,
             };
             self.generator.types.unify_infer(&payload, &actual, &mut bindings, &placeholders);
@@ -856,6 +858,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
             if let Some((_, init)) = fields.iter().find(|(f, _)| f.name == *name) {
                 let actual = match self.type_of(init)? {
                     Type::Integer => self.machine_named("usize"),
+                Type::Rational => self.machine_named("f64"),
                     other => other,
                 };
                 self.generator.types.unify_infer(field_ty, &actual, &mut bindings, &placeholders);
@@ -961,7 +964,8 @@ impl<'g, 'a> Lowering<'g, 'a> {
     }
 
     fn emit_literal(&mut self, value: Value, expected: Option<Type>, span: Span) -> Result<()> {
-        let ty = expected.filter(|ty| self.generator.types.machine(ty).is_some()).unwrap_or_else(|| self.machine_named("usize"));
+        let default = if matches!(value, Value::Rational(_)) { "f64" } else { "usize" };
+        let ty = expected.filter(|ty| self.generator.types.machine(ty).is_some()).unwrap_or_else(|| self.machine_named(default));
         let name = self.program().type_name(&self.generator.types.scalar_base(&ty));
         let bytes = self.generator.evaluator.literal(&name, &value, span)?;
         self.emit(Inst::Literal(bytes));
@@ -990,6 +994,9 @@ impl<'g, 'a> Lowering<'g, 'a> {
     }
 
     fn compile_time(&self, expr: &Expr) -> Option<Result<Value>> {
+        if written_decimal(expr) && !matches!(expr.kind, ExprKind::Rational(_)) {
+            return Some(crate::ideal::eval::Evaluator::new(&self.program().world).evaluate(expr, None));
+        }
         crate::ideal::eval::compile_time(&self.program().world, &self.scope(), expr)
     }
 
@@ -1014,7 +1021,12 @@ impl<'g, 'a> Lowering<'g, 'a> {
                 self.emit_literal(Value::Integer(-value.clone()), expected, expr.span)
             }
             ExprKind::Bool(value) => self.emit_literal(Value::Boolean(*value), Some(self.bool_type()), expr.span),
-            ExprKind::Rational(_) | ExprKind::Char(_) | ExprKind::Interpolated(_) | ExprKind::List(_) => Err(Diagnostic::new(expr.span, "this only exists in ideal code")),
+            ExprKind::Rational(value) => self.emit_literal(Value::Rational(value.clone()), expected, expr.span),
+            ExprKind::Unary(UnaryOp::Negate, inner) if matches!(inner.kind, ExprKind::Rational(_)) => {
+                let ExprKind::Rational(value) = &inner.kind else { unreachable!() };
+                self.emit_literal(Value::Rational(-value.clone()), expected, expr.span)
+            }
+            ExprKind::Char(_) | ExprKind::Interpolated(_) | ExprKind::List(_) => Err(Diagnostic::new(expr.span, "this only exists in ideal code")),
             ExprKind::Unit => Ok(()),
             ExprKind::Path(path) if path.segments.len() == 1 && self.lookup(&path.segments[0].name.name).is_some() => self.load_place(expr),
             ExprKind::SelfValue | ExprKind::Field(..) | ExprKind::Index(..) => self.load_place(expr),
@@ -1070,7 +1082,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
             }
             ExprKind::Call { .. } | ExprKind::MethodCall { .. } | ExprKind::Block(_) | ExprKind::If { .. } | ExprKind::Update { .. } | ExprKind::Str(_) | ExprKind::StructLit { .. } => {
                 let ty = match (self.type_of(expr)?, expected) {
-                    (Type::Integer, Some(expected)) => expected,
+                    (Type::Integer | Type::Rational, Some(expected)) => expected,
                     (ty, _) => ty,
                 };
                 let temp = self.alloc(self.layout(&ty));
@@ -1143,13 +1155,14 @@ impl<'g, 'a> Lowering<'g, 'a> {
         }
         let left_type = self.type_of(left)?;
         let right_type = self.type_of(right)?;
-        let operand_type = if matches!(left_type, Type::Integer) { right_type } else { left_type };
+        let operand_type = if left_type.is_literal() && !(right_type.is_literal() && matches!(left_type, Type::Rational)) { right_type } else { left_type };
         if matches!(op, BinaryOp::Eq | BinaryOp::Ne) && self.scalar_width(&operand_type).is_none() && self.layout(&operand_type).size > 0 {
             return self.emit_equality(op == BinaryOp::Ne, left, right, &operand_type);
         }
         let operand_type = match (&operand_type, expected) {
-            (Type::Integer, Some(expected)) if self.generator.types.machine(&expected).is_some() => expected,
+            (Type::Integer | Type::Rational, Some(expected)) if self.generator.types.machine(&expected).is_some() => expected,
             (Type::Integer, _) => self.machine_named("usize"),
+            (Type::Rational, _) => self.machine_named("f64"),
             _ => operand_type,
         };
         let base = self.generator.types.scalar_base(&operand_type);
@@ -1409,7 +1422,8 @@ impl<'g, 'a> Lowering<'g, 'a> {
         Ok(match &expr.kind {
             ExprKind::Match { scrutinee, arms } => self.type_of(&self.desugared_match(scrutinee, arms, expr.span)?)?,
             ExprKind::Integer(_) => Type::Integer,
-            ExprKind::Rational(_) | ExprKind::Char(_) | ExprKind::Interpolated(_) | ExprKind::List(_) => return Err(Diagnostic::new(expr.span, "this only exists in ideal code")),
+            ExprKind::Rational(_) => Type::Rational,
+            ExprKind::Char(_) | ExprKind::Interpolated(_) | ExprKind::List(_) => return Err(Diagnostic::new(expr.span, "this only exists in ideal code")),
             ExprKind::Bool(_) | ExprKind::Is(..) => self.bool_type(),
             ExprKind::Str(_) => match self.program().prelude.get("str") {
                 Some(ItemRef::Type(id)) => Type::Named(*id, Vec::new()),
@@ -1454,8 +1468,9 @@ impl<'g, 'a> Lowering<'g, 'a> {
                     other => return Err(Diagnostic::new(expr.span, format!("`{}` cannot be indexed", self.program().type_name(&other)))),
                 }
             }
-            ExprKind::Call { .. } if self.compile_time(expr).is_some() => match self.compile_time(expr).expect("checked above")? {
+            _ if self.compile_time(expr).is_some() => match self.compile_time(expr).expect("checked above")? {
                 Value::Boolean(_) => self.bool_type(),
+                Value::Rational(_) => Type::Rational,
                 _ => Type::Integer,
             },
             ExprKind::Call { callee, args } => self.callee_return_type(&self.resolve_callee(callee, args)?, args)?,
@@ -1470,7 +1485,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
             ExprKind::Binary(op, left, right) => match op {
                 BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem | BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor | BinaryOp::Shl | BinaryOp::Shr => {
                     let left = self.type_of(left)?;
-                    if matches!(left, Type::Integer) { self.type_of(right)? } else { left }
+                    if left.is_literal() { self.type_of(right)? } else { left }
                 }
                 _ => self.bool_type(),
             },
@@ -1510,6 +1525,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
                         Some(ty) => self.lower_type(ty)?,
                         None => match self.type_of(init)? {
                             Type::Integer => self.machine_named("usize"),
+                Type::Rational => self.machine_named("f64"),
                             other => other,
                         },
                     };
@@ -1676,6 +1692,7 @@ impl<'g, 'a> Lowering<'g, 'a> {
         for (param, arg) in decl.params.iter().zip(args) {
             let actual = match self.type_of(arg)? {
                 Type::Integer => self.machine_named("usize"),
+                Type::Rational => self.machine_named("f64"),
                 other => other,
             };
             let pattern = match self_type {
@@ -1887,4 +1904,26 @@ impl<'g, 'a> Lowering<'g, 'a> {
         }
         Ok(())
     }
+}
+
+fn written(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Integer(_) | ExprKind::Rational(_) => true,
+        ExprKind::Unary(UnaryOp::Negate, inner) => written(inner),
+        ExprKind::Binary(_, left, right) => written(left) && written(right),
+        _ => false,
+    }
+}
+
+fn mentions_decimal(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Rational(_) => true,
+        ExprKind::Unary(_, inner) => mentions_decimal(inner),
+        ExprKind::Binary(_, left, right) => mentions_decimal(left) || mentions_decimal(right),
+        _ => false,
+    }
+}
+
+fn written_decimal(expr: &Expr) -> bool {
+    written(expr) && mentions_decimal(expr)
 }

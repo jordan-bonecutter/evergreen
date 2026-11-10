@@ -226,11 +226,9 @@ impl Parser {
                 ExprKind::Integer(value)
             }
             Some(Token::Decimal(digits)) => {
-                let (whole, fraction) = digits.split_once('.').expect("lexer guarantees a point");
-                let numerator: BigInt = format!("{whole}{fraction}").parse().expect("lexer guarantees digits");
-                let denominator = num_traits::pow(BigInt::from(10), fraction.len());
+                let value = decimal(digits);
                 self.advance();
-                ExprKind::Rational(num_rational::BigRational::new(numerator, denominator))
+                ExprKind::Rational(value)
             }
             Some(Token::Char(value)) => {
                 let value = *value;
@@ -434,6 +432,16 @@ impl Parser {
         let body = Expr { span: body.span, kind: ExprKind::Block(body) };
         Ok(Expr { span: start.to(self.previous_span()), kind: ExprKind::Forall { binder, ty, condition, body: Box::new(body) } })
     }
+}
+
+fn decimal(digits: &str) -> num_rational::BigRational {
+    let (mantissa, exponent) = digits.split_once(['e', 'E']).unwrap_or((digits, "0"));
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let numerator: BigInt = format!("{whole}{fraction}").parse().expect("lexer guarantees digits");
+    let exponent: i64 = exponent.parse::<i64>().expect("lexer guarantees an exponent") - fraction.len() as i64;
+    let scale = num_rational::BigRational::from_integer(num_traits::pow(BigInt::from(10), exponent.unsigned_abs() as usize));
+    let value = num_rational::BigRational::from_integer(numerator);
+    if exponent < 0 { value / scale } else { value * scale }
 }
 
 fn find_open(text: &str) -> usize {

@@ -5,7 +5,7 @@ use std::rc::Rc;
 use crate::diagnostics::{Diagnostic, Result};
 use crate::ideal::symbolic::Session;
 use crate::ideal::value::Value;
-use crate::ideal::world::{BUILTIN, TypeRef, World, functions, path_ref, type_ref};
+use crate::ideal::world::{BUILTIN, TypeRef, World, functions, functions_of, path_ref, type_ref};
 use crate::model::resolve::scope::Scope;
 use crate::source::Span;
 use crate::syntax::ast::*;
@@ -62,6 +62,10 @@ impl<'w> Evaluator<'w> {
     }
 
     pub fn call(&self, function: &'w FnDecl, owner: Option<&'w ImplDecl>, arguments: Vec<Value>, span: Span) -> Result<Value> {
+        self.call_with(function, owner, Vec::new(), arguments, span)
+    }
+
+    pub fn call_with(&self, function: &'w FnDecl, owner: Option<&'w ImplDecl>, explicit: Vec<String>, arguments: Vec<Value>, span: Span) -> Result<Value> {
         let name = &function.name.name;
         let FnBody::Block(body) = &function.body else {
             return Err(Diagnostic::new(span, format!("`{name}` has no body to run")));
@@ -75,17 +79,30 @@ impl<'w> Evaluator<'w> {
         if self.depth.get() >= DEPTH_LIMIT {
             return Err(Diagnostic::new(span, format!("`{name}` recursed more than {DEPTH_LIMIT} deep")));
         }
+        let generic = |ty: &TypeExpr| type_ref(ty).is_some_and(|ty| function.generics.params.iter().any(|parameter| parameter.name.name == ty.name));
+        let mut types: Vec<(String, String)> = function.generics.params.iter().map(|parameter| parameter.name.name.clone()).zip(explicit).collect();
+        for (parameter, argument) in function.params.iter().zip(&arguments) {
+            if let (true, Some(wanted), Value::Actual { ty, .. }) = (generic(&parameter.ty), type_ref(&parameter.ty), argument) {
+                if types.iter().all(|(known, _)| known != wanted.name) {
+                    types.push((wanted.name.to_owned(), ty.clone()));
+                }
+            }
+        }
         let locals = function
             .params
             .iter()
             .zip(arguments)
             .map(|(parameter, argument)| {
+                if generic(&parameter.ty) {
+                    return Ok((parameter.name.name.clone(), argument));
+                }
                 self.conform(argument, &parameter.ty, owner)
                     .map(|value| (parameter.name.name.clone(), value))
                     .map_err(|problem| Diagnostic::new(span, format!("argument `{}` of `{name}`: {problem}", parameter.name.name)))
             })
             .collect::<Result<Vec<_>>>()?;
-        let mut frame = Frame { locals, types: Vec::new(), owner };
+        let promised = owner.and_then(|owner| self.world.contract(owner)).and_then(|contract| functions_of(&contract.members).find(|promised| promised.name.name == *name));
+        let mut frame = Frame { locals, types, owner };
         function.requires.iter().try_for_each(|requirement| match self.holds(requirement, &mut frame)? {
             true => Ok(()),
             false => Err(Diagnostic::new(span, format!("the `where` of `{name}` does not hold here")).note_at(requirement.span, "this must be true")),
@@ -94,6 +111,7 @@ impl<'w> Evaluator<'w> {
         let outcome = settle(self.block(body, &mut frame));
         self.depth.set(self.depth.get() - 1);
         let result = match &function.ret {
+            Some(ty) if generic(ty) => outcome?,
             Some(ty) => self
                 .conform(outcome?, ty, owner)
                 .map_err(|problem| Diagnostic::new(function.name.span, format!("result of `{name}`: {problem}")).note_at(span, "called here"))?,
@@ -101,7 +119,7 @@ impl<'w> Evaluator<'w> {
         };
         frame.locals.truncate(function.params.len());
         frame.locals.push(("result".to_owned(), result.clone()));
-        function.ensures.iter().try_for_each(|promise| match self.holds(promise, &mut frame)? {
+        function.ensures.iter().chain(promised.into_iter().flat_map(|promised| &promised.ensures)).try_for_each(|promise| match self.holds(promise, &mut frame)? {
             true => Ok(()),
             false => Err(Diagnostic::new(promise.span, format!("`{name}` broke this `ensures`")).note_at(span, "in this call")),
         })?;
@@ -321,7 +339,16 @@ impl<'w> Evaluator<'w> {
             };
         }
         let arguments = args.iter().map(|argument| self.eval(argument, frame)).collect::<Step<Vec<_>>>()?;
+        let explicit = match &callee.kind {
+            ExprKind::Path(path) => path.segments.last().map_or(Vec::new(), |segment| segment_ref(segment).arguments),
+            _ => Vec::new(),
+        };
+        let explicit: Vec<String> = explicit.into_iter().filter_map(type_ref).map(|ty| self.resolve(ty.name, frame).to_owned()).collect();
         match ty {
+            None if !explicit.is_empty() => match self.world.functions.get(&name.name) {
+                Some(function) => Ok(self.call_with(function, None, explicit, arguments, span)?),
+                None => fail(name.span, format!("unknown ideal function `{}`", name.name)),
+            },
             None => self.call_named(name, arguments, frame, span),
             Some(ty) => self.call_member(&ty, name, arguments, frame, span),
         }
@@ -352,6 +379,13 @@ impl<'w> Evaluator<'w> {
         }
         if let Some((owner, function)) = self.world.associated(&type_name, &name.name) {
             return Ok(self.call(function, Some(owner), arguments, span)?);
+        }
+        if let ("from_bytes", true, [bytes]) = (name.name.as_str(), self.world.made.contains_key(&type_name), arguments.as_slice()) {
+            let size = self.layout(&type_name, span)?.size as usize;
+            return match bytes.as_bytes().filter(|bytes| bytes.len() == size) {
+                Some(bytes) => Ok(Value::Actual { ty: type_name, bytes: Rc::new(bytes) }),
+                None => fail(span, format!("`{type_name}` is made of exactly {size} bytes, found {}", bytes.show())),
+            };
         }
         match self.world.variants.get(&name.name) {
             Some((pattern, variant)) if *pattern == type_name && variant.payload.is_some() => construct(&name.name, arguments, span),

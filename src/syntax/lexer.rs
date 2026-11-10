@@ -13,6 +13,7 @@ pub enum Token {
     #[regex(r"0b[01_]+", |lex| radix(lex.slice(), 2))]
     Integer(String),
     #[regex(r"[0-9][0-9_]*\.[0-9][0-9_]*", |lex| lex.slice().replace('_', ""))]
+    #[regex(r"[0-9][0-9_]*(\.[0-9][0-9_]*)?[eE][+-]?[0-9]+", |lex| lex.slice().replace('_', ""))]
     Decimal(String),
     #[regex(r#""([^"\\]|\\.)*""#, |lex| unescape(&lex.slice()[1..lex.slice().len() - 1]))]
     Str(String),

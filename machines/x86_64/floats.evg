@@ -1,0 +1,104 @@
+pub op add<T: Float>(a: T, b: T) -> T
+    ensures result == float_sum(a, b)
+{
+    float_binary(0x58, result, a, b, size_of(T))
+}
+
+pub op sub<T: Float>(a: T, b: T) -> T
+    ensures result == float_difference(a, b)
+{
+    float_binary(0x5C, result, a, b, size_of(T))
+}
+
+pub op mul<T: Float>(a: T, b: T) -> T
+    ensures result == float_product(a, b)
+{
+    float_binary(0x59, result, a, b, size_of(T))
+}
+
+pub op div<T: Float>(a: T, b: T) -> T
+    ensures result == float_quotient(a, b)
+{
+    float_binary(0x5E, result, a, b, size_of(T))
+}
+
+pub op neg<T: Float>(a: T) -> T
+    ensures result == float_negation(a)
+{
+    mov_rr(result, a) ++ flip_bit(result, 8 * size_of(T) - 1)
+}
+
+pub op eq<T: Float>(a: T, b: T) -> bool
+    ensures result <=> float_equal(a, b)
+{
+    float_compare(a, b, size_of(T)) ++ set(EQUAL, result) ++ set(NO_PARITY, a) ++ alu(AND, result, a)
+}
+
+pub op ne<T: Float>(a: T, b: T) -> bool
+    ensures result <=> !float_equal(a, b)
+{
+    float_compare(a, b, size_of(T)) ++ set(UNEQUAL, result) ++ set(PARITY, a) ++ alu(OR, result, a)
+}
+
+pub op lt<T: Float>(a: T, b: T) -> bool
+    ensures result <=> float_less(a, b)
+{
+    float_compare(b, a, size_of(T)) ++ set(ABOVE, result)
+}
+
+pub op le<T: Float>(a: T, b: T) -> bool
+    ensures result <=> float_at_most(a, b)
+{
+    float_compare(b, a, size_of(T)) ++ set(ABOVE_OR_EQUAL, result)
+}
+
+pub op gt<T: Float>(a: T, b: T) -> bool
+    ensures result <=> float_less(b, a)
+{
+    float_compare(a, b, size_of(T)) ++ set(ABOVE, result)
+}
+
+pub op ge<T: Float>(a: T, b: T) -> bool
+    ensures result <=> float_at_most(b, a)
+{
+    float_compare(a, b, size_of(T)) ++ set(ABOVE_OR_EQUAL, result)
+}
+
+pub op cast<S: Signed, T: Float>(x: S) -> T
+    ensures result == float_from::<T>(x)
+{
+    sign_extend(x, x, size_of(S)) ++ integer_to_float(XMM0, x, size_of(T)) ++ from_float(result, XMM0, size_of(T))
+}
+
+pub op cast<S: Unsigned, T: Float>(x: S) -> T
+    ensures result == float_from::<T>(x)
+{
+    let small = integer_to_float(XMM0, x, size_of(T));
+    let halved = mov_rr(result, x) ++ shift_once(result) ++ keep_low_bit(x) ++ alu(OR, result, x);
+    let big = halved ++ integer_to_float(XMM0, result, size_of(T)) ++ float_math(0x58, XMM0, XMM0, size_of(T));
+    let skip = [0xEB, big.len()];
+    alu(TEST, x, x) ++ [0x78, small.len() + skip.len()] ++ small ++ skip ++ big ++ from_float(result, XMM0, size_of(T))
+}
+
+pub op cast<S: Float, T: Signed>(x: S) -> T
+    ensures (float_finite(x) && T::MIN <= float_whole(x) && float_whole(x) <= T::MAX) => result == float_whole(x)
+{
+    to_float(XMM0, x, size_of(S)) ++ float_to_integer(result, XMM0, size_of(S))
+}
+
+pub op cast<S: Float, T: Unsigned>(x: S) -> T
+    ensures (float_finite(x) && T::MIN <= float_whole(x) && float_whole(x) <= T::MAX) => result == float_whole(x)
+{
+    let half = if size_of(S) == 8 { 0x43E0000000000000 } else { 0x5F000000 };
+    let small = float_to_integer(result, XMM0, size_of(S));
+    let big = float_math(0x5C, XMM0, XMM1, size_of(S)) ++ float_to_integer(result, XMM0, size_of(S)) ++ flip_bit(result, 63);
+    let skip = [0xEB, big.len()];
+    let split = float_compare_registers(XMM0, XMM1, size_of(S)) ++ [0x73, small.len() + skip.len()];
+    to_float(XMM0, x, size_of(S)) ++ mov_ri(result, half) ++ to_float(XMM1, result, size_of(S)) ++ split ++ small ++ skip ++ big
+}
+
+pub op cast<S: Float, T: Float>(x: S) -> T
+    ensures result == float_converted::<S, T>(x)
+{
+    to_float(XMM0, x, size_of(S)) ++ float_prefix(size_of(S)) ++ [0x0F, 0x5A, 0xC0] ++ from_float(result, XMM0, size_of(T))
+}

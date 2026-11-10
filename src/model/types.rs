@@ -32,13 +32,14 @@ pub struct MachineType {
 pub enum Repr {
     Integral { min: BigInt, max: BigInt },
     Boolean,
+    Float,
 }
 
 impl MachineType {
     pub fn min(&self) -> BigInt {
         match &self.repr {
             Repr::Integral { min, .. } => min.clone(),
-            Repr::Boolean => BigInt::from(0),
+            Repr::Boolean | Repr::Float => BigInt::from(0),
         }
     }
 
@@ -46,6 +47,7 @@ impl MachineType {
         match &self.repr {
             Repr::Integral { max, .. } => max.clone(),
             Repr::Boolean => BigInt::from(1),
+            Repr::Float => (BigInt::from(1) << (8 * self.size)) - 1,
         }
     }
 }
@@ -54,6 +56,7 @@ impl MachineType {
 pub enum Type {
     Machine(TypeId),
     Integer,
+    Rational,
     Null,
     Unit,
     Never,
@@ -112,6 +115,10 @@ impl Place {
 }
 
 impl Type {
+    pub fn is_literal(&self) -> bool {
+        matches!(self, Type::Integer | Type::Rational)
+    }
+
     pub fn shape(self) -> Type {
         match self {
             Type::Shape(_) => self,

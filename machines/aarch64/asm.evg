@@ -153,3 +153,29 @@ ideal fn remainder(divide: Integer, to: Register, left: Register, right: Registe
 ideal fn system_call(number: Integer) -> list<Byte> {
     immediate(X8, number) ++ SYSTEM_CALL
 }
+
+const MINUS: Integer = 4;
+
+ideal fn float_kind(operation: Integer, size: Integer) -> Integer
+    where size == 4 || size == 8
+{
+    if size == 8 { operation | 0x400000 } else { operation }
+}
+
+ideal fn to_float(index: Integer, from: Register, size: Integer) -> list<Byte> {
+    let operation = if size == 8 { 0x9E670000 } else { 0x1E270000 };
+    instruction(operation | (from.code << 5) | index)
+}
+
+ideal fn from_float(to: Register, index: Integer, size: Integer) -> list<Byte> {
+    let operation = if size == 8 { 0x9E660000 } else { 0x1E260000 };
+    instruction(operation | (index << 5) | to.code)
+}
+
+ideal fn float_binary(operation: Integer, result: Register, a: Register, b: Register, size: Integer) -> list<Byte> {
+    to_float(0, a, size) ++ to_float(1, b, size) ++ instruction(float_kind(operation, size) | (1 << 16)) ++ from_float(result, 0, size)
+}
+
+ideal fn float_compare(left: Register, right: Register, size: Integer) -> list<Byte> {
+    to_float(0, left, size) ++ to_float(1, right, size) ++ instruction(float_kind(0x1E202000, size) | (1 << 16))
+}

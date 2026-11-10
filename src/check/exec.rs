@@ -2,9 +2,7 @@ use crate::check::eval::Operand;
 use crate::check::state::{Content, Link, PlaneId};
 use crate::check::{Ctx, FactKey, Local, LoopContext, Maintained};
 use crate::diagnostics::{Diagnostic, Result};
-use crate::ideal::eval::Evaluator;
-use crate::ideal::value::Value;
-use crate::logic::term::{Prop, Term, TermRef, int, store};
+use crate::logic::term::{Prop, TermRef, store};
 use crate::model::decls::FnDecl;
 use crate::model::types::*;
 use crate::source::Span;
@@ -291,6 +289,7 @@ impl Ctx<'_> {
                     (Some(declared), _) => declared.clone(),
                     (None, Operand::Place(plane)) => self.state.plane(*plane).ty.clone(),
                     (None, Operand::Value(_, Type::Integer)) => self.machine_named("usize"),
+                    (None, Operand::Value(_, Type::Rational)) => self.machine_named("f64"),
                     (None, Operand::Value(_, ty)) => ty.clone(),
                     (None, Operand::Ref(kind, plane)) => Type::Ref(*kind, Box::new(self.state.plane(*plane).ty.clone())),
                     (None, Operand::Unit) => Type::Unit,
@@ -358,8 +357,8 @@ impl Ctx<'_> {
             }
             Operand::Value(term, value_type) => {
                 self.check_assignable(&value_type, ty, span)?;
-                self.fits(&term, &value_type, ty, span)?;
-                let stored = if matches!(value_type, Type::Integer) { ty.clone() } else { value_type };
+                let term = self.coerce(term, &value_type, ty, span)?;
+                let stored = if value_type.is_literal() { ty.clone() } else { value_type };
                 let plane = match self.representative(ty) {
                     Type::Ref(..) | Type::Unique(..) | Type::Shared(..) => {
                         let plane = self.materialize(name, ty, None);
@@ -403,21 +402,11 @@ impl Ctx<'_> {
         self.types_match(value, target) || target.members().iter().any(|m| self.types_match(value, m))
     }
 
-    pub fn fits(&mut self, term: &TermRef, value: &Type, target: &Type, span: Span) -> Result<()> {
-        let Some(machine) = self.types().machine(target).filter(|_| matches!(value, Type::Integer) && !self.in_proposition).cloned() else {
-            return Ok(());
-        };
-        let name = self.program().type_name(&self.types().scalar_base(target));
-        match &**term {
-            Term::Int(literal) => Evaluator::new(&self.program().world).literal(&name, &Value::Integer(literal.clone()), span).map(|_| ()),
-            _ => self.prove(&Prop::and([Prop::Le(int(machine.min()), term.clone()), Prop::Le(term.clone(), int(machine.max()))]), span, &format!("the value fits `{name}`")),
-        }
-    }
-
     pub fn check_assignable(&self, value: &Type, target: &Type, span: Span) -> Result<()> {
         let ok = self.types().same(value, target)
             || self.types().member_of(value, target)
             || (matches!(value, Type::Integer) && self.types().is_integral(target))
+            || (value.is_literal() && self.types().is_float(target))
             || (matches!(value, Type::Null) && self.types().member_of(&Type::Null, target));
         if ok {
             return Ok(());
@@ -516,10 +505,11 @@ impl Ctx<'_> {
         if !self.assignable_resolved(&value_resolved, &declared_resolved) {
             self.check_assignable(&value_type, &declared, span)?;
         }
-        if let Operand::Value(term, _) = &value {
-            self.fits(&term.clone(), &value_type, &declared, span)?;
-        }
-        let stored_type = if matches!(value_type, Type::Integer) { declared.clone() } else { value_type };
+        let value = match value {
+            Operand::Value(term, ty) => Operand::Value(self.coerce(term, &value_type, &declared, span)?, ty),
+            other => other,
+        };
+        let stored_type = if value_type.is_literal() { declared.clone() } else { value_type };
         let content = match content {
             Content::Struct(_) => {
                 let Operand::Place(source) = &value else { unreachable!() };

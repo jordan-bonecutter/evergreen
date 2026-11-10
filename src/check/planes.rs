@@ -147,7 +147,7 @@ impl Ctx<'_> {
                 let value = self.state.value(plane);
                 if machine.repr == crate::model::types::Repr::Boolean {
                     self.state.assume(Prop::or([Prop::eq(value.clone(), std::sync::Arc::new(crate::logic::term::Term::True)), Prop::eq(value, std::sync::Arc::new(crate::logic::term::Term::False))]));
-                } else {
+                } else if machine.repr != crate::model::types::Repr::Float {
                     self.state.assume(Prop::Le(int(machine.min()), value.clone()));
                     self.state.assume(Prop::Le(value, int(machine.max())));
                 }

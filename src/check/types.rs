@@ -31,7 +31,7 @@ impl Types<'_> {
 
     pub fn copiable(&self, ty: &Type) -> bool {
         match ty {
-            Type::Machine(_) | Type::Integer | Type::Null | Type::Unit | Type::Never => true,
+            Type::Machine(_) | Type::Integer | Type::Rational | Type::Null | Type::Unit | Type::Never => true,
             Type::Ref(RefKind::Mutable, _) => false,
             Type::Ref(_, _) => true,
             Type::Shared(..) => true,
@@ -61,7 +61,7 @@ impl Types<'_> {
 
     pub fn no_drop(&self, ty: &Type) -> bool {
         match ty {
-            Type::Machine(_) | Type::Integer | Type::Null | Type::Unit | Type::Never | Type::Shape(_) | Type::Fn { .. } => true,
+            Type::Machine(_) | Type::Integer | Type::Rational | Type::Null | Type::Unit | Type::Never | Type::Shape(_) | Type::Fn { .. } => true,
             Type::Ref(_, _) => true,
             Type::Shared(..) | Type::Unique(..) | Type::ArrayHead { .. } => false,
             Type::Union(members) => members.iter().all(|m| self.no_drop(m)),
@@ -91,7 +91,7 @@ impl Types<'_> {
 
     fn sendable_within(&self, ty: &Type, visiting: &mut Vec<TypeId>) -> bool {
         match ty {
-            Type::Machine(_) | Type::Integer | Type::Null | Type::Unit | Type::Never | Type::Shape(_) | Type::Fn { .. } => true,
+            Type::Machine(_) | Type::Integer | Type::Rational | Type::Null | Type::Unit | Type::Never | Type::Shape(_) | Type::Fn { .. } => true,
             Type::Ref(..) | Type::Shared(..) | Type::Param(_) | Type::SelfType => false,
             Type::Unique(inner, _) => self.sendable_within(inner, visiting),
             Type::ArrayHead { element, .. } => self.sendable_within(element, visiting),
@@ -192,7 +192,7 @@ impl Types<'_> {
             let decl = self.program.fn_decl(id);
             let mut bindings = Vec::new();
             let fits = decl.params.len() == operands.len()
-                && decl.params.iter().zip(operands).all(|(param, operand)| matches!(operand, Type::Integer) || self.unify(&param.ty, &self.scalar_base(operand), &mut bindings))
+                && decl.params.iter().zip(operands).all(|(param, operand)| operand.is_literal() || self.unify(&param.ty, &self.scalar_base(operand), &mut bindings))
                 && result.is_none_or(|result| self.unify(&decl.ret, result, &mut bindings))
                 && decl.generics.iter().all(|generic| {
                     let bound = bindings.iter().find(|(param, _)| *param == generic.id).map(|(_, argument)| argument);
@@ -205,6 +205,10 @@ impl Types<'_> {
 
     pub fn is_bool(&self, ty: &Type) -> bool {
         self.machine(ty).is_some_and(|m| m.repr == Repr::Boolean)
+    }
+
+    pub fn is_float(&self, ty: &Type) -> bool {
+        self.machine(ty).is_some_and(|m| m.repr == Repr::Float)
     }
 
     pub fn is_integral(&self, ty: &Type) -> bool {

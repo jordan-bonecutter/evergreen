@@ -1,8 +1,8 @@
 
 use crate::check::state::{Content, PlaneId, State};
 use crate::check::{Ctx, Local};
+use crate::check::floats::{rational_term, truth};
 use crate::diagnostics::{Diagnostic, Result};
-use crate::ideal::value::Value;
 use crate::logic::term::{Func, Prop, Term, TermRef, app, int, named, select};
 use crate::model::decls::*;
 use crate::model::resolve::scope::{GenericInScope, Resolved};
@@ -45,12 +45,8 @@ impl Ctx<'_> {
 
     pub fn eval(&mut self, expr: &Expr) -> Result<Operand> {
         let expected = self.expected.take();
-        if let Some(value) = crate::ideal::eval::compile_time(&self.program().world, &self.scope(), expr) {
-            return match value? {
-                Value::Integer(value) => Ok(Operand::Value(int(value), Type::Integer)),
-                Value::Boolean(value) => Ok(Operand::Value(std::sync::Arc::new(if value { Term::True } else { Term::False }), self.bool_type())),
-                other => Err(Diagnostic::new(expr.span, format!("{} is ideal: it has no runtime form", other.show()))),
-            };
+        if let Some(result) = self.ideal_call(expr) {
+            return result;
         }
         match &expr.kind {
             ExprKind::Call { callee, args } => {
@@ -65,7 +61,8 @@ impl Ctx<'_> {
         }
         match &expr.kind {
             ExprKind::Integer(value) => Ok(Operand::Value(int(value.clone()), Type::Integer)),
-            ExprKind::Rational(_) | ExprKind::Char(_) | ExprKind::Interpolated(_) | ExprKind::List(_) => Err(Diagnostic::new(expr.span, "this only exists in ideal code")),
+            ExprKind::Rational(value) => Ok(Operand::Value(rational_term(value), Type::Rational)),
+            ExprKind::Char(_) | ExprKind::Interpolated(_) | ExprKind::List(_) => Err(Diagnostic::new(expr.span, "this only exists in ideal code")),
             ExprKind::Bool(value) => Ok(Operand::Value(std::sync::Arc::new(if *value { Term::True } else { Term::False }), self.bool_type())),
             ExprKind::Str(text) => Ok(Operand::Place(self.string_literal(text, expr.span)?)),
             ExprKind::Slice { .. } => Err(Diagnostic::new(expr.span, "a slice must be borrowed: write `&a[low..high]`")),
@@ -426,8 +423,8 @@ impl Ctx<'_> {
     fn constant(&mut self, id: ConstId, span: Span) -> Result<Operand> {
         let decl = self.program().const_decl(id);
         let (term, ty) = self.eval_value(&decl.value)?;
-        let _ = span;
-        Ok(Operand::Value(term, if matches!(ty, Type::Integer) { decl.ty.clone() } else { ty }))
+        let term = self.coerce(term, &ty, &decl.ty.clone(), span)?;
+        Ok(Operand::Value(term, if ty.is_literal() { decl.ty.clone() } else { ty }))
     }
 
     pub fn reveal(&self, ty: &Type, field: &str, span: Span) -> Result<()> {
@@ -616,11 +613,10 @@ impl Ctx<'_> {
     }
 
     fn eval_prop_inner(&mut self, expr: &Expr) -> Result<Prop> {
-        if let Some(value) = crate::ideal::eval::compile_time(&self.program().world, &self.scope(), expr) {
-            return match value? {
-                Value::Boolean(true) => Ok(Prop::True),
-                Value::Boolean(false) => Ok(Prop::False),
-                other => Err(Diagnostic::new(expr.span, format!("expected a `Boolean`, found {}", other.show()))),
+        if let Some(result) = self.ideal_call(expr) {
+            return match result? {
+                Operand::Value(term, ty) if self.types().is_bool(&ty) => Ok(truth(term)),
+                _ => Err(Diagnostic::new(expr.span, "expected a proposition, found a value")),
             };
         }
         match &expr.kind {
@@ -659,6 +655,14 @@ impl Ctx<'_> {
             ExprKind::Binary(op @ (BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge), a, b) => {
                 let (left, lt) = self.eval_value(a)?;
                 let (right, rt) = self.eval_value(b)?;
+                if let Some(Operand::Value(decided, _)) = self.exact(*op, &(left.clone(), lt.clone()), &(right.clone(), rt.clone()), expr.span)? {
+                    return Ok(truth(decided));
+                }
+                if let Some((left, right, ty)) = self.float_operands((left.clone(), lt.clone()), (right.clone(), rt.clone()), expr.span)? {
+                    let (name, symbol) = crate::check::types::operator(*op).expect("a comparison has an op");
+                    let (holds, _) = self.apply_op(name, symbol, vec![(left, ty.clone()), (right, ty)], None, expr.span)?;
+                    return Ok(truth(holds));
+                }
                 if !self.integral_member(&lt) || !self.integral_member(&rt) {
                     return Err(Diagnostic::new(expr.span, "comparison needs integer operands"));
                 }
@@ -988,6 +992,16 @@ impl Ctx<'_> {
             _ => {
                 let (va, ta) = self.read(left, span)?;
                 let (vb, tb) = self.read(right, span)?;
+                if let Some(Operand::Value(decided, _)) = self.exact(BinaryOp::Eq, &(va.clone(), ta.clone()), &(vb.clone(), tb.clone()), span)? {
+                    return Ok(truth(decided));
+                }
+                if let Some((va, vb, ty)) = self.float_operands((va.clone(), ta.clone()), (vb.clone(), tb.clone()), span)? {
+                    if !self.executing {
+                        return Ok(Prop::eq(va, vb));
+                    }
+                    let (holds, _) = self.apply_op("eq", "==", vec![(va, ty.clone()), (vb, ty)], None, span)?;
+                    return Ok(truth(holds));
+                }
                 self.check_comparable(&ta, &tb, span)?;
                 Ok(Prop::eq(va, vb))
             }
@@ -996,7 +1010,7 @@ impl Ctx<'_> {
 
     fn check_comparable(&self, a: &Type, b: &Type, span: Span) -> Result<()> {
         let integral = self.types().is_integral(a) && self.types().is_integral(b);
-        let literal = matches!(a, Type::Integer) || matches!(b, Type::Integer);
+        let literal = a.is_literal() || b.is_literal();
         if integral || literal || self.types().same(&a.clone().erase_places(), &b.clone().erase_places()) || matches!(a, Type::Null) || matches!(b, Type::Null) || self.types().member_of(a, b) || self.types().member_of(b, a) {
             return Ok(());
         }
@@ -1019,8 +1033,15 @@ impl Ctx<'_> {
             }
             UnaryOp::Negate => {
                 let (term, ty) = self.eval_value(operand)?;
+                if let (Type::Rational, Some(negated)) = (&ty, self.negated(&term)) {
+                    return Ok(Operand::Value(negated, ty));
+                }
+                if self.types().is_float(&ty) {
+                    let (term, ty) = self.apply_op("neg", "-", vec![(term, ty)], None, span)?;
+                    return Ok(Operand::Value(term, ty));
+                }
                 if !self.types().is_integral(&ty) {
-                    return Err(Diagnostic::new(span, "negation needs an integer"));
+                    return Err(Diagnostic::new(span, "negation needs a number"));
                 }
                 if self.in_proposition || matches!(ty, Type::Integer) {
                     return Ok(Operand::Value(app(Func::Neg, vec![term]), ty));
@@ -1083,6 +1104,13 @@ impl Ctx<'_> {
     }
 
     pub fn arithmetic(&mut self, op: BinaryOp, (a, ta): (TermRef, Type), (b, tb): (TermRef, Type), span: Span) -> Result<(TermRef, Type)> {
+        if let Some(Operand::Value(term, ty)) = self.exact(op, &(a.clone(), ta.clone()), &(b.clone(), tb.clone()), span)? {
+            return Ok((term, ty));
+        }
+        if let Some((a, b, ty)) = self.float_operands((a.clone(), ta.clone()), (b.clone(), tb.clone()), span)? {
+            let (name, symbol) = crate::check::types::operator(op).expect("an arithmetic operator has an op");
+            return self.apply_op(name, symbol, vec![(a, ty.clone()), (b, ty)], None, span);
+        }
         if !self.types().is_integral(&ta) || !self.types().is_integral(&tb) {
             return Err(Diagnostic::new(span, format!("arithmetic needs integers, found `{}` and `{}`", self.program().type_name(&ta), self.program().type_name(&tb))));
         }
@@ -1131,6 +1159,15 @@ impl Ctx<'_> {
         let ret = decl.ret.substitute_params(&bindings);
         let generics: Vec<GenericInScope> = decl.generics.iter().map(|g| GenericInScope { name: g.name.clone(), id: g.id, kind: g.kind.clone() }).collect();
         let saved = self.enter_callee(decl.module, generics, bindings, None, None, scope);
+        let definition = match (decl.requires.is_empty(), decl.ensures.as_slice()) {
+            (true, [Expr { kind: ExprKind::Binary(BinaryOp::Eq | BinaryOp::Iff, defined, meaning), .. }]) if is_result(defined) => Some(meaning),
+            _ => None,
+        };
+        if let Some(meaning) = definition {
+            let defined = self.eval_value(meaning);
+            self.leave_callee(saved);
+            return defined.map(|(term, _)| (term, ret));
+        }
         let outcome = (|| -> Result<TermRef> {
             for clause in &decl.requires {
                 let prop = self.eval_prop(clause)?;
@@ -1202,7 +1239,8 @@ impl Ctx<'_> {
                 return Ok(Operand::Value(term, target));
             }
         }
-        if matches!(source, Type::Integer) && self.types().machine(&target).is_some() {
+        if source.is_literal() && self.types().machine(&target).is_some() {
+            let term = self.coerce(term, &source, &target, span)?;
             return Ok(Operand::Value(term, target));
         }
         Err(Diagnostic::new(span, format!("cannot cast `{}` to `{}`", self.program().type_name(&source), self.program().type_name(&target))))
@@ -1264,4 +1302,8 @@ impl Ctx<'_> {
         }
         term
     }
+}
+
+fn is_result(expr: &Expr) -> bool {
+    matches!(&expr.kind, ExprKind::Path(path) if path.segments.len() == 1 && path.segments[0].name.name == "result")
 }

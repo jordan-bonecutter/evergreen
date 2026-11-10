@@ -24,10 +24,11 @@ impl<'w> Evaluator<'w> {
 
     pub fn literal(&self, ty: &str, value: &Value, span: Span) -> Result<Vec<u8>> {
         let kind = value.kind();
-        let decl = self.world.literal_impl(ty, &kind).ok_or_else(|| {
-            Diagnostic::new(span, format!("`{ty}` cannot be written as this literal: it implements neither `FromLiteral<{kind}>` nor `TryFromLiteral<{kind}>`"))
+        let wider = (kind == "Integer").then(|| self.world.literal_impl(ty, "Rational")).flatten();
+        let decl = self.world.literal_impl(ty, &kind).or(wider).ok_or_else(|| {
+            Diagnostic::new(span, format!("`{ty}` cannot be written as this literal: it has no `FromLiteral<{kind}>`, `TryFromLiteral<{kind}>` or `TryFromLossy<{kind}>`"))
         })?;
-        let fallible = implemented(decl).is_some_and(|implemented| implemented.name == "TryFromLiteral");
+        let fallible = implemented(decl).is_some_and(|implemented| implemented.name != "FromLiteral");
         let made = self.call(member(decl, if fallible { "try_from" } else { "from" })?, Some(decl), vec![value.clone()], span)?;
         let encoded = match (fallible, made) {
             (false, encoded) => encoded,
@@ -49,8 +50,13 @@ impl<'w> Evaluator<'w> {
         let decl = self
             .world
             .literal_impl(ty, kind)
-            .ok_or_else(|| Diagnostic::new(span, format!("`{ty}` has no `FromLiteral<{kind}>` or `TryFromLiteral<{kind}>` to read it back")))?;
-        self.call(member(decl, "into")?, Some(decl), vec![Value::bytes(bytes)], span)
+            .ok_or_else(|| Diagnostic::new(span, format!("`{ty}` has no literal impl for `{kind}` to read it back")))?;
+        let read = self.call(member(decl, "into")?, Some(decl), vec![Value::bytes(bytes)], span)?;
+        match (implemented(decl).is_some_and(|implemented| implemented.name == "TryFromLossy"), read) {
+            (false, read) => Ok(read),
+            (true, Value::Variant { name, payload: Some(payload) }) if name == "Some" => Ok((*payload).clone()),
+            (true, _) => Err(Diagnostic::new(span, format!("this `{ty}` is not a `{kind}`"))),
+        }
     }
 
     pub fn constant(&self, name: &str, span: Span) -> Result<Value> {
