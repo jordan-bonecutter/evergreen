@@ -167,3 +167,19 @@ fn a_lossy_literal_impl_is_rejected() {
     assert!(!output.status.success(), "a target whose literals lose bits should be rejected");
     assert!(stderr.contains("cannot prove this fact for every value"), "got:\n{stderr}");
 }
+
+#[test]
+fn caches_from_another_build_are_retired() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let home = std::env::temp_dir().join(format!("evg-cache-{}", std::process::id()));
+    let caches = home.join("evergreen");
+    std::fs::create_dir_all(caches.join("another-build")).expect("temp cache");
+    std::fs::write(caches.join("another-build/ideal"), "0000000000000001\n").expect("a stale cache");
+    std::fs::write(caches.join("ideal"), "0000000000000001\n").expect("a stale cache");
+    let output = Command::new(env!("CARGO_BIN_EXE_evg")).arg("check").arg(root.join("examples/hello.evg")).env("XDG_CACHE_HOME", &home).env_remove("EVG_CACHE").env_remove("EVG_NO_CACHE").output().expect("evg runs");
+    let kept: Vec<_> = std::fs::read_dir(&caches).expect("the cache exists").flatten().map(|entry| entry.path()).collect();
+    let fresh = matches!(kept.as_slice(), [build] if build.join("ideal").is_file() && !build.ends_with("another-build"));
+    std::fs::remove_dir_all(&home).expect("cleanup");
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(fresh, "only this build's cache should remain, found {kept:?}");
+}

@@ -1,9 +1,9 @@
 use std::collections::HashSet;
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-const PROVER_VERSION: &str = "take4-2";
+const BUILD: &str = env!("EVG_BUILD");
 
 #[derive(Default)]
 pub struct Cache {
@@ -41,20 +41,35 @@ fn location(name: &str) -> Option<PathBuf> {
     if std::env::var_os("EVG_NO_CACHE").is_some() {
         return None;
     }
-    if let Some(path) = std::env::var_os("EVG_CACHE") {
-        return Some(PathBuf::from(path).with_extension(name));
+    match std::env::var_os("EVG_CACHE") {
+        Some(path) => Some(PathBuf::from(path).with_extension(name)),
+        None => own(name),
     }
+}
+
+fn own(name: &str) -> Option<PathBuf> {
     let home = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))?;
-    Some(home.join("evergreen").join(name))
+    let caches = home.join("evergreen");
+    let build = caches.join(BUILD);
+    if !build.exists() {
+        retire(&caches);
+    }
+    Some(build.join(name))
+}
+
+fn retire(caches: &Path) {
+    std::fs::read_dir(caches).into_iter().flatten().flatten().map(|entry| entry.path()).for_each(|path| {
+        let _ = if path.is_dir() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
+    });
 }
 
 pub fn fingerprint(text: &str) -> u64 {
-    fnv(fnv(0xcbf29ce484222325, PROVER_VERSION.as_bytes()), text.as_bytes())
+    fnv(fnv(0xcbf29ce484222325, BUILD.as_bytes()), text.as_bytes())
 }
 
 pub fn key(hypotheses: &[String], goal: &str) -> u64 {
     let mut names: Vec<String> = Vec::new();
-    let mut hash = fnv(0xcbf29ce484222325, PROVER_VERSION.as_bytes());
+    let mut hash = fnv(0xcbf29ce484222325, BUILD.as_bytes());
     for text in hypotheses.iter().map(String::as_str).chain([goal, "\n"]) {
         hash = fnv(hash, canonical(text, &mut names).as_bytes());
         hash = fnv(hash, b"\n");
