@@ -1,0 +1,251 @@
+use std::map::HashMap;
+use std::option::Option;
+use std::result::Result;
+use std::str::utf8;
+use std::string::String;
+use std::vec::Vec;
+
+pub type Layout = struct {
+    size: usize;
+    alignment: usize;
+};
+
+fn cached(constants: &HashMap<String, Cached>, key: &String) -> Option<Value> {
+    let found = constants.get(key);
+    if found.is_some() && *(*found.get()) is Known {
+        return Option::some(clone_value(&(*(*found.get()) as Known)));
+    }
+    Option::none()
+}
+
+impl Evaluator {
+    mut method& measure(world: &World, expr: &Expr, module: usize) -> usize {
+        let value = self.evaluate(world, expr, Option::<usize>::none(), module);
+        let measured = as_usize(&value);
+        if measured.is_some() && *measured.get() <= 4294967295 {
+            return measured.unwrap();
+        }
+        self.fail_text("expected a small non-negative `Integer`", expr.span.start);
+        0
+    }
+
+    pub mut method& layout(world: &World, ty: str, at: usize) -> Layout
+        where utf8(ty.data, ty.len)
+    {
+        let found = world.made_named(ty);
+        if !found.is_some() || *found.get() >= world.made.length() {
+            self.fail(phrase("`", ty, "` is not made with `make_type`, so it has no size here"), at);
+            return Layout {size: 0, alignment: 0};
+        }
+        let made = world.made.get(*found.get());
+        let size = self.measure(world, &made.size, made.module);
+        let alignment = self.measure(world, &made.alignment, made.module);
+        Layout {size: size, alignment: alignment}
+    }
+
+    mut method& begin(key: &String, at: usize) -> bool {
+        let found = self.constants.get(key);
+        if found.is_some() {
+            self.fail(phrase("`", key.as_str(), "` depends on itself"), at);
+            return false;
+        }
+        self.constants.insert(key.clone(), Cached::Running);
+        true
+    }
+
+    mut method& finish(key: String, value: &Value) {
+        if self.stopped() {
+            let dropped = self.constants.remove(&key);
+        } else {
+            self.constants.insert(key, Cached::Known(clone_value(value)));
+        }
+    }
+
+    pub mut method& constant(world: &World, index: usize, at: usize) -> Value {
+        if index >= world.constants.length() || self.stopped() {
+            return Value::Unit;
+        }
+        let constant = world.constants.get(index);
+        let key = constant.decl.name.name.clone();
+        let known = cached(&self.constants, &key);
+        if known.is_some() {
+            return known.unwrap();
+        }
+        if !self.begin(&key, at) {
+            return Value::Unit;
+        }
+        let computed = self.evaluate(world, &constant.decl.value, Option::<usize>::none(), constant.module);
+        let value = Value::Unit;
+        if !self.stopped() {
+            let conformed = self.conform(world, computed, &constant.decl.ty, &Option::<usize>::none());
+            match conformed {
+                Ok(fitted) => {
+                    value = fitted;
+                },
+                Err(problem) => self.fail(problem, constant.decl.name.span.start),
+            };
+        }
+        self.finish(key, &value);
+        value
+    }
+
+    pub mut method& written(world: &World, ty: str, name: str, at: usize) -> Option<Value>
+        where utf8(ty.data, ty.len) && utf8(name.data, name.len)
+    {
+        let found = world.associated_constant(ty, name);
+        if !found.is_some() || *found.get() >= world.associated.length() || self.stopped() {
+            return Option::none();
+        }
+        let constant = world.associated.get(*found.get());
+        let key = phrase(ty, "::", name);
+        let known = cached(&self.constants, &key);
+        if known.is_some() {
+            return known;
+        }
+        if !self.begin(&key, at) {
+            return Option::some(Value::Unit);
+        }
+        let value = self.evaluate(world, &constant.decl.value, Option::<usize>::none(), constant.module);
+        self.finish(key, &value);
+        Option::some(value)
+    }
+
+    pub mut method& literal(world: &World, ty: str, value: &Value, at: usize) -> Vec<u8>
+        where utf8(ty.data, ty.len)
+    {
+        let kind = kind_of(value);
+        let exact = world.literal_impl(ty, kind.as_str());
+        let found = if !exact.is_some() && kind.as_str().equals(&"Integer") { world.literal_impl(ty, "Rational") } else { exact };
+        if !found.is_some() {
+            let message = phrase("`", ty, "` cannot be written as this literal: it has no `FromLiteral<");
+            message.push_str(kind.as_str());
+            message.push_str(">`, `TryFromLiteral<");
+            message.push_str(kind.as_str());
+            message.push_str(">` or `TryFromLossy<");
+            message.push_str(kind.as_str());
+            message.push_str(">`");
+            self.fail(message, at);
+            return Vec::<u8>::new();
+        }
+        let owner = found.unwrap();
+        let fallible = !world.implements(owner, "FromLiteral");
+        let encoded = self.encoded(world, owner, fallible, value, at);
+        if self.stopped() {
+            return Vec::<u8>::new();
+        }
+        let bytes = as_bytes(&encoded);
+        if !bytes.is_some() {
+            self.fail_found("expected bytes, found ", &encoded, at);
+            return Vec::<u8>::new();
+        }
+        let size = self.layout(world, ty, at).size;
+        if bytes.get().length() != size {
+            let message = phrase("`", ty, "` is ");
+            message.push_usize(size);
+            message.push_str(" bytes but this literal made ");
+            message.push_usize(bytes.get().length());
+            self.fail(message, at);
+        }
+        bytes.unwrap()
+    }
+
+    mut method& implemented_fn(world: &World, owner: usize, name: str, at: usize) -> Option<ImplMember>
+        where utf8(name.data, name.len)
+    {
+        if owner >= world.impls.length() {
+            return Option::none();
+        }
+        let member = member_fn(&world.impls.get(owner).decl, name);
+        if !member.is_some() {
+            self.fail(phrase("this impl is missing `", name, "`"), at);
+            return Option::none();
+        }
+        Option::some(ImplMember {owner: owner, member: member.unwrap()})
+    }
+
+    mut method& encoded(world: &World, owner: usize, fallible: bool, value: &Value, at: usize) -> Value {
+        let arguments = Vec::<Value>::new();
+        arguments.push(clone_value(value));
+        if !fallible {
+            let plain = self.implemented_fn(world, owner, "from", at);
+            if !plain.is_some() {
+                return Value::Unit;
+            }
+            return self.call_member(world, plain.unwrap(), arguments, at);
+        }
+        let checked = self.implemented_fn(world, owner, "try_from", at);
+        if !checked.is_some() {
+            return Value::Unit;
+        }
+        let made = self.call_member(world, checked.unwrap(), arguments, at);
+        if self.stopped() {
+            return Value::Unit;
+        }
+        if made is Variant && (&(made as Variant)).payload.is_some() {
+            let variant = &(made as Variant);
+            let payload = variant.payload.get().get();
+            if variant.name.as_str().equals(&"Ok") {
+                return clone_value(payload);
+            }
+            if variant.name.as_str().equals(&"Err") {
+                let text = as_text(payload);
+                if text.is_some() {
+                    self.fail(text.unwrap(), at);
+                } else {
+                    self.fail(show(payload), at);
+                }
+                return Value::Unit;
+            }
+        }
+        self.fail_found("`try_from` returned ", &made, at);
+        Value::Unit
+    }
+
+    pub mut method& read_back(world: &World, ty: str, bytes: &Vec<u8>, kind: str, at: usize) -> Value
+        where utf8(ty.data, ty.len) && utf8(kind.data, kind.len)
+    {
+        let found = world.literal_impl(ty, kind);
+        if !found.is_some() {
+            let message = phrase("`", ty, "` has no literal impl for `");
+            message.push_str(kind);
+            message.push_str("` to read it back");
+            self.fail(message, at);
+            return Value::Unit;
+        }
+        let owner = found.unwrap();
+        let reader = self.implemented_fn(world, owner, "into", at);
+        if !reader.is_some() {
+            return Value::Unit;
+        }
+        let arguments = Vec::<Value>::new();
+        arguments.push(bytes_value(bytes));
+        let read = self.call_member(world, reader.unwrap(), arguments, at);
+        if self.stopped() || !world.implements(owner, "TryFromLossy") {
+            return read;
+        }
+        if read is Variant && (&(read as Variant)).name.as_str().equals(&"Some") && (&(read as Variant)).payload.is_some() {
+            return clone_value((&(read as Variant)).payload.get().get());
+        }
+        let message = phrase("this `", ty, "` is not a `");
+        message.push_str(kind);
+        message.push_str("`");
+        self.fail(message, at);
+        Value::Unit
+    }
+
+    pub mut method& actual(world: &World, ty: &String, value: &Value, at: usize) -> Value {
+        let bytes = self.literal(world, ty.as_str(), value, at);
+        Value::Actual(ActualValue {ty: ty.clone(), bytes: bytes})
+    }
+
+    pub mut method& machine(world: &World, name: str, arguments: Vec<Value>) -> Value
+        where utf8(name.data, name.len)
+    {
+        let found = world.machine_fn(name);
+        if !found.is_some() {
+            self.fail(phrase("neither the machine nor the platform says how to `", name, "`"), 0);
+            return Value::Unit;
+        }
+        self.call_member(world, found.unwrap(), arguments, 0)
+    }
+}

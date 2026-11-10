@@ -236,6 +236,140 @@ fn divrem_mag(a: &Vec<u32>, b: &Vec<u32>) -> DivRemMag
     DivRemMag {quotient: quotient, remainder: remainder}
 }
 
+fn scale_add(limbs: &mut Vec<u32>, factor: u64, addend: u64) {
+    let carry = addend;
+    let i = 0;
+    while i < limbs.length() {
+        let current = (*limbs.get(i) as u64) * factor + carry;
+        *limbs.get(i) = current as u32;
+        carry = current >> 32;
+        i = i + 1;
+    }
+    if carry > 0 {
+        limbs.push(carry as u32);
+    }
+}
+
+fn digit_value(byte: u8) -> u64 {
+    if 48 <= byte && byte < 58 {
+        (byte - 48) as u64
+    } else if 97 <= byte && byte < 103 {
+        (byte - 87) as u64
+    } else if 65 <= byte && byte < 71 {
+        (byte - 55) as u64
+    } else {
+        255
+    }
+}
+
+fn shifted_left(limbs: &Vec<u32>, bits: usize) -> Vec<u32> {
+    let out = Vec::<u32>::new();
+    if limbs.length() == 0 {
+        return out;
+    }
+    let whole = bits / 32;
+    let part = (bits % 32) as u64;
+    let k = 0;
+    while k < whole {
+        out.push(0);
+        k = k + 1;
+    }
+    let carry: u64 = 0;
+    let i = 0;
+    while i < limbs.length() {
+        let current = ((*limbs.get(i) as u64) << part) + carry;
+        out.push(current as u32);
+        carry = current >> 32;
+        i = i + 1;
+    }
+    if carry > 0 {
+        out.push(carry as u32);
+    }
+    out
+}
+
+fn shifted_right(limbs: &Vec<u32>, bits: usize) -> Vec<u32> {
+    let out = Vec::<u32>::new();
+    let part = (bits % 32) as u64;
+    let i = bits / 32;
+    while i < limbs.length() {
+        let current = (limb_at(limbs, i) + (limb_at(limbs, i + 1) << 32)) >> part;
+        out.push(current as u32);
+        i = i + 1;
+    }
+    trim(&mut out);
+    out
+}
+
+fn one_limb() -> Vec<u32> {
+    let limbs = Vec::<u32>::new();
+    limbs.push(1);
+    limbs
+}
+
+fn complement(limbs: &Vec<u32>, width: usize) -> Vec<u32> {
+    let out = Vec::<u32>::new();
+    let carry: u64 = 1;
+    let i = 0;
+    while i < width {
+        let flipped = (4294967295 - limb_at(limbs, i)) + carry;
+        out.push(flipped as u32);
+        carry = flipped >> 32;
+        i = i + 1;
+    }
+    out
+}
+
+fn widened(value: &BigInt, width: usize) -> Vec<u32> {
+    if value.negative {
+        return complement(&value.limbs, width);
+    }
+    let out = Vec::<u32>::new();
+    let i = 0;
+    while i < width {
+        out.push(limb_at(&value.limbs, i) as u32);
+        i = i + 1;
+    }
+    out
+}
+
+fn narrowed(limbs: &Vec<u32>) -> BigInt {
+    let negative = limbs.length() > 0 && limb_at(limbs, limbs.length() - 1) >= 2147483648;
+    if negative {
+        let magnitude = complement(limbs, limbs.length());
+        trim(&mut magnitude);
+        return BigInt {negative: magnitude.length() > 0, limbs: magnitude};
+    }
+    let magnitude = clone_limbs(limbs);
+    trim(&mut magnitude);
+    BigInt {negative: false, limbs: magnitude}
+}
+
+type Bitwise = pattern {
+    And,
+    Or,
+    Xor,
+};
+
+fn combined(a: &BigInt, b: &BigInt, how: Bitwise) -> BigInt {
+    let width = (if a.limbs.length() > b.limbs.length() { a.limbs.length() } else { b.limbs.length() }) + 1;
+    let x = widened(a, width);
+    let y = widened(b, width);
+    let out = Vec::<u32>::new();
+    let i = 0;
+    while i < width {
+        let p = limb_at(&x, i) as u32;
+        let q = limb_at(&y, i) as u32;
+        out.push(match how {
+            And => p & q,
+            Or => p | q,
+            Xor => p ^ q,
+        });
+        i = i + 1;
+    }
+    narrowed(&out)
+}
+
 impl BigInt {
     pub fn zero() -> Self {
         BigInt {negative: false, limbs: Vec::<u32>::new()}
@@ -404,6 +538,61 @@ impl BigInt {
             return Option::none();
         }
         Option::some(magnitude as isize)
+    }
+
+    pub fn parse(digits: str) -> Option<BigInt> {
+        let base: u64 = 10;
+        let i = 0;
+        if digits.len > 2 && digits.data[0] == 48 && (digits.data[1] == 120 || digits.data[1] == 98) {
+            base = if digits.data[1] == 120 { 16 } else { 2 };
+            i = 2;
+        }
+        if i >= digits.len {
+            return Option::none();
+        }
+        let limbs = Vec::<u32>::new();
+        while i < digits.len {
+            let digit = digit_value(digits.data[i]);
+            if digit >= base {
+                return Option::none();
+            }
+            scale_add(&mut limbs, base, digit);
+            i = i + 1;
+        }
+        Option::some(BigInt {negative: false, limbs: limbs})
+    }
+
+    pub method& to_usize() -> Option<usize> {
+        if self.is_negative() || self.limbs.length() > 2 {
+            return Option::none();
+        }
+        Option::some((limb_at(&self.limbs, 0) + (limb_at(&self.limbs, 1) << 32)) as usize)
+    }
+
+    pub method& shl(bits: usize) -> BigInt {
+        BigInt {negative: self.negative, limbs: shifted_left(&self.limbs, bits)}
+    }
+
+    pub method& shr(bits: usize) -> BigInt {
+        if !self.is_negative() {
+            return BigInt {negative: false, limbs: shifted_right(&self.limbs, bits)};
+        }
+        let one = one_limb();
+        let below = sub_mag(&self.limbs, &one);
+        let shifted = shifted_right(&below, bits);
+        BigInt {negative: true, limbs: add_mag(&shifted, &one)}
+    }
+
+    pub method& bit_and(other: &BigInt) -> BigInt {
+        combined(&self, other, Bitwise::And)
+    }
+
+    pub method& bit_or(other: &BigInt) -> BigInt {
+        combined(&self, other, Bitwise::Or)
+    }
+
+    pub method& bit_xor(other: &BigInt) -> BigInt {
+        combined(&self, other, Bitwise::Xor)
     }
 
     pub method& to_string() -> String {

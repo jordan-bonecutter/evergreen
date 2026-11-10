@@ -134,20 +134,6 @@ fn names_of(modules: &Vec<ModuleSource>, types: &Vec<String>) -> Vec<SourceNames
     sources
 }
 
-fn small_number(digits: &String) -> usize {
-    let text = digits.as_str();
-    let value = 0;
-    let i = 0;
-    while i < text.len && value < 1000 {
-        let digit = text.data[i];
-        if digit >= 48 && digit <= 57 {
-            value = value * 10 + (digit - 48) as usize;
-        }
-        i = i + 1;
-    }
-    value
-}
-
 fn clone_owner(owner: &Option<Owner>) -> Option<Owner> {
     if !owner.is_some() {
         return Option::none();
@@ -338,7 +324,7 @@ impl Resolver {
         Option::none()
     }
 
-    method& names_ideal(path: &Path) -> Option<String> {
+    method& names_ideal(path: &Path) -> Option<usize> {
         if path.segments.length() < 2 {
             return Option::none();
         }
@@ -348,7 +334,7 @@ impl Resolver {
         while i < self.sources.length() {
             let source = self.sources.get(i);
             if same_path(&source.path, &path.segments, count) && listed(&source.owned, name.as_str()) {
-                return Option::some(qualified(&source.path, name));
+                return Option::some(i);
             }
             i = i + 1;
         }
@@ -413,7 +399,7 @@ impl Resolver {
             let imported = self.names_ideal(&path);
             if imported.is_some() && path.segments.length() > 0 {
                 let name = path.segments.get(path.segments.length() - 1).name.name.clone();
-                self.program.world.imports.push(IdealImport {module: module, name: name, qualified: imported.unwrap()});
+                self.program.world.imports.push(IdealImport {module: module, name: name, from: imported.unwrap()});
                 return;
             }
             self.uses.push(PendingUse {module: module, path: path});
@@ -421,14 +407,19 @@ impl Resolver {
         }
         if kind is Type {
             let decl = kind as Type;
+            let made = made_type(module, &decl);
             if is_made(&decl.body) {
-                if listed(&self.program.world.made, decl.name.name.as_str()) {
+                if self.program.world.made_named(decl.name.name.as_str()).is_some() {
                     self.fail_text("this type is made twice", decl.name.span.start);
                     return;
                 }
-                self.program.world.made.push(decl.name.name.clone());
+                if !made.is_some() {
+                    self.fail_text("`make_type` takes exactly `size` and `alignment`", decl.name.span.start);
+                    return;
+                }
+                self.program.world.made.push(made.unwrap());
             } else if self.in_core(module) || listed(&self.ideal_types, decl.name.name.as_str()) {
-                self.program.world.types.push(decl);
+                self.program.world.add_type(decl);
                 return;
             }
             let id = self.program.types.length();
@@ -447,7 +438,7 @@ impl Resolver {
         if kind is Trait {
             let decl = kind as Trait;
             if decl.is_ideal {
-                self.program.world.traits.push(decl);
+                self.program.world.traits.push(IdealTrait {module: module, decl: decl});
                 return;
             }
             let id = self.program.traits.length();
@@ -459,10 +450,10 @@ impl Resolver {
         if kind is Impl {
             let decl = kind as Impl;
             if decl.is_ideal {
-                self.program.world.impls.push(decl);
+                self.program.world.impls.push(IdealImpl {module: module, decl: decl});
                 return;
             }
-            self.program.world.note_written(&decl);
+            self.program.world.add_associated(module, &decl);
             let id = self.program.impls.length();
             self.program.impls.push(ImplDeclaration {module: module, generics: Vec::<GenericParameter>::new(), trait_ref: Option::none(), target: Type::Unit, methods: Vec::<usize>::new(), consts: Vec::<usize>::new(), facts: Vec::<Fact>::new(), span: span});
             self.impls.push(PendingImpl {id: id, module: module, decl: decl});
@@ -471,12 +462,13 @@ impl Resolver {
         if kind is Fn {
             let decl = kind as Fn;
             if decl.kind is Ideal {
-                decl.name.name = self.qualified_here(module, &decl.name.name);
-                if self.program.world.has_function(decl.name.name.as_str()) {
+                let name = decl.name.name.clone();
+                if self.program.world.own_function(module, name.as_str()).is_some() {
                     self.fail_text("this name is already defined in ideal code", decl.name.span.start);
                     return;
                 }
-                self.program.world.functions.push(decl);
+                decl.name.name = self.qualified_here(module, &name);
+                self.program.world.functions.push(IdealFunction {module: module, name: name, decl: decl});
                 return;
             }
             let id = self.program.fns.length();
@@ -498,12 +490,13 @@ impl Resolver {
         if kind is Const {
             let decl = kind as Const;
             if mentions(&decl.ty, &self.ideal_types) {
-                decl.name.name = self.qualified_here(module, &decl.name.name);
-                if self.program.world.has_constant(decl.name.name.as_str()) {
+                let name = decl.name.name.clone();
+                if self.program.world.own_constant(module, name.as_str()).is_some() {
                     self.fail_text("this name is already defined in ideal code", decl.name.span.start);
                     return;
                 }
-                self.program.world.constants.push(decl);
+                decl.name.name = self.qualified_here(module, &name);
+                self.program.world.constants.push(IdealConstant {module: module, name: name, decl: decl});
                 return;
             }
             let id = self.program.consts.length();
@@ -676,6 +669,7 @@ impl Resolver {
         while reversed.length() > 0 {
             let {path, items} = reversed.pop().unwrap();
             let id = self.program.module_paths.length();
+            self.program.world.place(&path);
             self.program.module_paths.push(path);
             self.collect_module(id, items);
         }
@@ -691,11 +685,17 @@ impl Resolver {
     mut method& read_pointer()
         ensures kept(old(self.program), self.program) || panic
     {
-        let pointer = self.program.world.pointer_size();
-        if pointer.is_some() {
-            self.program.pointer = small_number(pointer.get());
+        let evaluator = Evaluator::new();
+        let size = evaluator.machine(&self.program.world, "pointer_size", Vec::<Value>::new());
+        let pointer = as_usize(&size);
+        if evaluator.failure.is_some() {
+            self.fail(evaluator.failure.get().message.clone(), evaluator.failure.get().at);
+        } else if pointer.is_some() && (*pointer.get() == 1 || *pointer.get() == 2 || *pointer.get() == 4 || *pointer.get() == 8) {
+            self.program.pointer = pointer.unwrap();
         } else {
-            self.fail_text("the machine must say its `pointer_size` as a plain number", 0);
+            let message = String::from("a machine's `pointer_size` must be 1, 2, 4 or 8 bytes, found ");
+            show_into(&size, &mut message);
+            self.fail(message, 0);
         }
     }
 

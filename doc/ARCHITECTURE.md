@@ -381,12 +381,14 @@ Not there yet: `std::env` sees no arguments, and an error from the system is
 ## The compiler in Evergreen
 
 `selfhost/` is the start of the compiler written in Evergreen, built by the
-Rust compiler. So far it reads a program and resolves its names.
+Rust compiler. So far it reads a program, resolves its names and runs its
+ideal code.
 
 ```
 evg build selfhost -o stage1
 ./stage1 print examples/vec.evg
 ./stage1 resolve examples/vec.evg --target x86_64-linux
+./stage1 evaluate examples/vec.evg --target x86_64-linux
 ```
 
 | Stage | Files | What it does |
@@ -394,26 +396,44 @@ evg build selfhost -o stage1
 | Parse | `lexer.evg`, `ast.evg`, `parser.evg`, `printer.evg` | Source text to a tree, and back to text. |
 | Load | `load.evg`, `command.evg` | Reads core, the machine, std, the platform and the program as modules. |
 | Resolve | `resolve.evg`, `scope.evg`, `names.evg`, `model.evg`, `world.evg`, `contracts.evg` | Turns names into the program model: types, functions, traits, impls, the ideal world, and each op with its contract from core. |
+| Evaluate | `value.evg`, `evaluate.evg`, `operators.evg`, `conform.evg`, `literal.evg` | Runs ideal code: constants, literals, sizes, and the machine's emitters. |
 
-`print` parses a file and writes it back out. The test runs it over every
-`.evg` file in the repository and requires the Rust parser to read the same
-tree from the output as from the original.
+Each stage has a test in `tests/selfhost.rs` that requires the same answer
+from the Rust compiler:
 
-`resolve` prints what the resolver found: how many of each kind of item, the
-pointer size, and the signature of every function. The test requires the same
-lines from the Rust resolver, for one program on each of the five targets and
-for `selfhost/` itself.
+- `print` parses a file and writes it back out. The Rust parser must read the
+  same tree from the output as from the original, for every `.evg` file in
+  the repository.
+- `resolve` prints how many of each kind of item it found, the pointer size,
+  and the signature of every function. The Rust resolver must give the same
+  lines, for one program on each of the five targets and for `selfhost/`
+  itself.
+- `evaluate` prints the size of every made type, every ideal constant, about
+  six hundred literals written to bytes and read back, and the bytes of every
+  op's emitter for every made type. The Rust evaluator must give the same
+  values and the same error messages, on each of the five targets. That is
+  about 1,600 lines per target.
 
-Both tests are in `tests/selfhost.rs`. Like any Evergreen program, `selfhost/`
-only builds once the checker has proven it safe.
+Like any Evergreen program, `selfhost/` only builds once the checker has
+proven it safe.
 
-Not done yet in the resolver:
+The self-hosted evaluator differs from the Rust one in two ways:
 
-- Names used inside ideal code are not yet rewritten to their module. Only
-  the definitions are.
-- A made type's size, `MIN`, `MAX` and the pointer size are read only when
-  written as plain numbers. Anything else needs the ideal evaluator, which is
-  the next stage.
+- It finds an ideal name when it runs the code: the function's own module
+  first, then what the module imports, then the machine, then core. The Rust
+  compiler rewrites every name before it runs anything. The answers are the
+  same.
+- A list is copied when it is read, where Rust shares it.
+
+Not done yet:
+
+- The ideal type checker, and proving the facts in ideal traits. Those need
+  the prover.
+- Deep recursion in ideal code. Each ideal call uses about 16 KB of machine
+  stack, so stage1 runs out near a thousand calls deep on a 16 MB stack. The
+  machines and platforms in this repository go 19 deep. The cause is in the
+  compiler, not the evaluator: a function's locals never share stack space,
+  so a function with many branches has a very large frame.
 
 ## Adding a machine
 

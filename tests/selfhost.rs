@@ -2,8 +2,15 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
 
+use evergreen::diagnostics::Diagnostic;
 use evergreen::driver::{Options, load};
-use evergreen::source::FileId;
+use evergreen::ideal::eval::Evaluator;
+use evergreen::ideal::value::Value;
+use evergreen::ideal::world::functions;
+use evergreen::source::{FileId, Span};
+use evergreen::syntax::ast::FnBody;
+use num_bigint::BigInt;
+use num_rational::BigRational;
 use evergreen::syntax::parse_module;
 
 fn root() -> &'static Path {
@@ -110,6 +117,138 @@ fn the_self_hosted_resolver_agrees_with_the_rust_resolver() {
     }
     for (program, machine, platform) in [("examples/vec.evg", "x86_64", "linux"), ("examples/map.evg", "aarch64", "linux"), ("examples/files.evg", "x86_64", "windows"), ("examples/floats.evg", "wasm32", "web"), ("examples/ideal_names.evg", "cil", "dotnet"), ("selfhost", "x86_64", "linux")] {
         let (rust, stage1) = (resolved_by_rust(program, machine, platform), resolved_by_stage1(program, machine, platform));
+        let missing: Vec<&String> = rust.iter().filter(|line| !stage1.contains(line)).take(12).collect();
+        let extra: Vec<&String> = stage1.iter().filter(|line| !rust.contains(line)).take(12).collect();
+        assert!(rust == stage1, "{program} for {machine}-{platform}: {} lines from Rust, {} from stage1\nonly Rust: {missing:#?}\nonly stage1: {extra:#?}", rust.len(), stage1.len());
+    }
+}
+
+const WHOLE: [&str; 20] = [
+    "1", "127", "128", "129", "255", "256", "32768", "65535", "65536", "2147483647", "2147483648", "2147483649", "4294967295", "4294967296", "9223372036854775807", "9223372036854775808",
+    "9223372036854775809", "18446744073709551615", "18446744073709551616", "81985529216486895",
+];
+
+const FRACTIONS: [(&str, u32, u32); 13] = [
+    ("5", 0, 1),
+    ("1", 0, 1),
+    ("15", 0, 1),
+    ("3", 0, 0),
+    ("16777217", 0, 0),
+    ("9007199254740993", 0, 0),
+    ("34028235", 31, 0),
+    ("1", 39, 0),
+    ("1", 0, 46),
+    ("17976931348623157", 292, 0),
+    ("5", 0, 324),
+    ("2", 0, 324),
+    ("1", 400, 0),
+];
+
+fn whole(digits: &str) -> BigInt {
+    digits.parse().expect("a whole number")
+}
+
+fn samples(kind: &str) -> Vec<Value> {
+    let ten = || BigInt::from(10);
+    match kind {
+        "Boolean" => vec![Value::Boolean(false), Value::Boolean(true)],
+        "Char" => ['a', 'é', '€', '😀'].into_iter().map(Value::Char).collect(),
+        "Integer" => std::iter::once(Value::integer(0)).chain(WHOLE.iter().flat_map(|digits| [Value::Integer(whole(digits)), Value::Integer(-whole(digits))])).collect(),
+        _ => [BigRational::from_integer(BigInt::from(0)), BigRational::new(BigInt::from(1), BigInt::from(3))]
+            .into_iter()
+            .chain(FRACTIONS.iter().flat_map(|(digits, up, down)| {
+                let value = BigRational::new(whole(digits) * ten().pow(*up), ten().pow(*down));
+                [value.clone(), -value]
+            }))
+            .map(Value::Rational)
+            .collect(),
+    }
+}
+
+fn outcome(line: String, result: Result<Value, Diagnostic>) -> String {
+    match result {
+        Ok(value) => format!("{line} = {}", value.show()),
+        Err(diagnostic) => format!("{line} ! {}", diagnostic.message),
+    }
+}
+
+fn evaluated_by_rust(program: &str, machine: &str, platform: &str) -> Vec<String> {
+    let options = Options { root: root().join(program), std: root().join("std"), machine: root().join("machines").join(machine), platform: root().join("platforms").join(platform) };
+    let (_, resolved) = load(&options);
+    let program = resolved.unwrap_or_else(|diagnostic| panic!("the Rust resolver accepts the program: {}", diagnostic.message));
+    let world = &program.world;
+    let evaluator = Evaluator::new(world);
+    let span = Span::new(FileId(0), 0, 0);
+    let mut lines = Vec::new();
+    for name in world.made.keys() {
+        lines.push(match evaluator.layout(name, span) {
+            Ok(layout) => format!("made {name}: size {}, alignment {} = ()", layout.size, layout.alignment),
+            Err(diagnostic) => format!("made {name}: size 0, alignment 0 ! {}", diagnostic.message),
+        });
+        let kinds: &[&str] = match world.literal_kind(name) {
+            Some("Rational") => &["Rational", "Integer"],
+            Some("Boolean") => &["Boolean"],
+            Some("Integer") => &["Integer"],
+            Some("Char") => &["Char"],
+            _ => &[],
+        };
+        for kind in kinds {
+            for sample in samples(kind) {
+                let written = evaluator.literal(name, &sample, span);
+                lines.push(outcome(format!("literal {name} {}", sample.show()), written.clone().map(|bytes| Value::bytes(&bytes))));
+                if let Ok(bytes) = written {
+                    lines.push(outcome(format!("read {name} {}", Value::bytes(&bytes).show()), evaluator.ideal(name, &bytes, kind, span)));
+                }
+            }
+        }
+    }
+    lines.extend(world.constants.keys().map(|name| outcome(format!("constant {name}"), evaluator.constant(name, span))));
+    lines.extend(world.associated.keys().map(|(owner, name)| outcome(format!("written {owner}::{name}"), evaluator.written(owner, name, span).map(|value| value.unwrap_or(Value::Unit)))));
+    for decl in world.inhabited() {
+        for function in functions(decl).filter(|function| function.params.is_empty() && matches!(function.body, FnBody::Block(_))) {
+            lines.push(outcome(format!("machine {}", function.name.name), evaluator.call(function, Some(decl), Vec::new(), span)));
+        }
+    }
+    let registers = match evaluator.machine("registers", Vec::new()) {
+        Ok(Value::List(registers)) => (*registers).clone(),
+        _ => Vec::new(),
+    };
+    let made: Vec<&String> = world.made.keys().collect();
+    for (decl, registration) in program.fns.iter().filter_map(|decl| decl.op.as_ref().map(|registration| (decl, registration))) {
+        let emitter = registration.emitter.segments.last().expect("a path has a segment");
+        let Some(function) = world.functions.get(&emitter.name.name) else { continue };
+        let choices: Vec<Vec<String>> = match function.generics.params.len() {
+            0 => vec![Vec::new()],
+            1 => made.iter().map(|a| vec![(*a).clone()]).collect(),
+            2 => made.iter().flat_map(|a| made.iter().map(|b| vec![(*a).clone(), (*b).clone()])).collect(),
+            _ => Vec::new(),
+        };
+        for types in choices {
+            let places = (0..function.params.len()).filter(|_| !registers.is_empty()).map(|place| registers[place % registers.len()].clone()).collect();
+            let label = format!("op {} {}{}", decl.name, function.name.name, types.iter().map(|ty| format!(" {ty}")).collect::<String>());
+            lines.push(outcome(label, evaluator.call_with(function, None, types, places, span)));
+        }
+    }
+    lines.sort();
+    lines
+}
+
+fn evaluated_by_stage1(program: &str, machine: &str, platform: &str) -> Vec<String> {
+    let target = format!("{machine}-{platform}");
+    let output = Command::new(stage1()).current_dir(root()).args(["evaluate", program, "--target", &target]).output().expect("the self-hosted compiler runs");
+    assert!(output.status.success(), "stage1 evaluate {program} for {target} failed: {}", String::from_utf8_lossy(&output.stderr));
+    let mut lines: Vec<String> = String::from_utf8_lossy(&output.stdout).lines().map(str::to_owned).collect();
+    lines.sort();
+    lines
+}
+
+#[test]
+fn the_self_hosted_evaluator_agrees_with_the_rust_evaluator() {
+    if !native() {
+        return;
+    }
+    for (program, machine, platform) in [("examples/vec.evg", "x86_64", "linux"), ("examples/map.evg", "aarch64", "linux"), ("examples/files.evg", "x86_64", "windows"), ("examples/floats.evg", "wasm32", "web"), ("examples/ideal_names.evg", "cil", "dotnet")] {
+        let (rust, stage1) = (evaluated_by_rust(program, machine, platform), evaluated_by_stage1(program, machine, platform));
         let missing: Vec<&String> = rust.iter().filter(|line| !stage1.contains(line)).take(12).collect();
         let extra: Vec<&String> = stage1.iter().filter(|line| !rust.contains(line)).take(12).collect();
         assert!(rust == stage1, "{program} for {machine}-{platform}: {} lines from Rust, {} from stage1\nonly Rust: {missing:#?}\nonly stage1: {extra:#?}", rust.len(), stage1.len());

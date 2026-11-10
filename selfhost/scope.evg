@@ -1,3 +1,4 @@
+use std::bigint::BigInt;
 use std::boxed::Box;
 use std::map::HashMap;
 use std::option::Option;
@@ -868,35 +869,6 @@ pub fn substitute_params(ty: &Type, generics: &Vec<GenericParameter>, args: &Vec
     clone_type(ty)
 }
 
-pub fn integer_literal(scope: &mut Scope, expr: &Expr) -> usize {
-    if !(expr.kind is Integer) {
-        scope.fail_text("expected an integer literal", expr.span.start);
-        return 0;
-    }
-    let digits = (&(expr.kind as Integer)).as_str();
-    let value = 0;
-    let i = 0;
-    while i < digits.len {
-        let digit = digits.data[i];
-        if digit < 48 || digit > 57 {
-            scope.fail_text("expected an integer literal", expr.span.start);
-            return 0;
-        }
-        if value > 1844674407370955161 {
-            scope.fail_text("value out of range", expr.span.start);
-            return 0;
-        }
-        value = value * 10;
-        if value > 18446744073709551615 - (digit - 48) as usize {
-            scope.fail_text("value out of range", expr.span.start);
-            return 0;
-        }
-        value = value + (digit - 48) as usize;
-        i = i + 1;
-    }
-    value
-}
-
 fn struct_field(fields: &Vec<FieldInit>, name: str) -> Option<usize>
     ensures result.ok => result.data < fields.len
 {
@@ -933,32 +905,40 @@ pub fn lower_machine_type(scope: &mut Scope, program: &Program, name: &String, b
         return Option::none();
     }
     let at = segment.name.span.start;
-    let size_arg = scope.find_arg(segment, 99, "size");
-    let align_arg = scope.find_arg(segment, 99, "alignment");
-    if !size_arg.is_some() || !align_arg.is_some() || segment.generics.length() != 2 {
-        scope.fail_text("`make_type` takes exactly `size` and `alignment`", at);
-        return Option::none();
-    }
-    let size_value = &segment.generics.get(size_arg.unwrap()).value;
-    let align_value = &segment.generics.get(align_arg.unwrap()).value;
-    if !(*size_value is Value) || !(*align_value is Value) {
-        scope.fail_text("`make_type` arguments must be expressions", at);
-        return Option::none();
-    }
-    let size = integer_literal(scope, &(*size_value as Value));
-    let align = integer_literal(scope, &(*align_value as Value));
+    let evaluator = Evaluator::new();
+    let layout = evaluator.layout(&program.world, name.as_str(), at);
     let kind = program.world.literal_kind(name.as_str());
+    let min = if kind.equals(&"Boolean") || kind.equals(&"Rational") { Option::<BigInt>::none() } else { limit(scope, &mut evaluator, program, name, "MIN", at) };
+    let max = if kind.equals(&"Boolean") || kind.equals(&"Rational") { Option::<BigInt>::none() } else { limit(scope, &mut evaluator, program, name, "MAX", at) };
+    if evaluator.failure.is_some() {
+        scope.fail(evaluator.failure.get().message.clone(), evaluator.failure.get().at);
+        return Option::none();
+    }
     if kind.equals(&"Boolean") {
-        return Option::some(MachineType {size: size, align: align, repr: Repr::Boolean});
+        return Option::some(MachineType {size: layout.size, align: layout.alignment, repr: Repr::Boolean});
     }
     if kind.equals(&"Rational") {
-        return Option::some(MachineType {size: size, align: align, repr: Repr::Float});
+        return Option::some(MachineType {size: layout.size, align: layout.alignment, repr: Repr::Float});
     }
-    let min = program.world.written_as(name.as_str(), "MIN");
-    let max = program.world.written_as(name.as_str(), "MAX");
     if !min.is_some() || !max.is_some() {
-        scope.fail_text("a type that reads as an `Integer` needs `const MIN: Self` and `const MAX: Self` written as numbers in its `impl`", at);
         return Option::none();
     }
-    Option::some(MachineType {size: size, align: align, repr: Repr::Integral(IntegralRepr {min: min.unwrap(), max: max.unwrap()})})
+    Option::some(MachineType {size: layout.size, align: layout.alignment, repr: Repr::Integral(IntegralRepr {min: min.unwrap(), max: max.unwrap()})})
+}
+
+fn limit(scope: &mut Scope, evaluator: &mut Evaluator, program: &Program, name: &String, constant: str, at: usize) -> Option<BigInt>
+    where utf8(constant.data, constant.len)
+    ensures scope.module == old(scope.module) || panic
+{
+    let written = evaluator.written(&program.world, name.as_str(), constant, at);
+    let whole = if written.is_some() { as_integer(written.get()) } else { Option::<BigInt>::none() };
+    if !whole.is_some() {
+        let message = phrase("`", name.as_str(), "` reads as an `Integer`, so it needs `const ");
+        message.push_str(constant);
+        message.push_str(": Self` in `impl ");
+        message.push_str(name.as_str());
+        message.push_str("`");
+        scope.fail(message, at);
+    }
+    whole
 }

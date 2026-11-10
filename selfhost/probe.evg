@@ -1,0 +1,294 @@
+use std::bigint::BigInt;
+use std::io::print;
+use std::option::Option;
+use std::rational::Ratio;
+use std::str::utf8;
+use std::string::String;
+use std::vec::Vec;
+
+fn outcome(evaluator: &mut Evaluator, line: String, value: &Value) {
+    let failure = evaluator.recover();
+    if failure.is_some() {
+        line.push_str(" ! ");
+        line.push_str(failure.get().message.as_str());
+    } else {
+        line.push_str(" = ");
+        show_into(value, &mut line);
+    }
+    line.push_ascii(10);
+    print(line.as_str());
+}
+
+fn whole(digits: str, negative: bool) -> Value {
+    let parsed = BigInt::parse(digits);
+    if !parsed.is_some() {
+        return Value::Unit;
+    }
+    if negative {
+        return Value::Integer(parsed.get().negate());
+    }
+    Value::Integer(parsed.unwrap())
+}
+
+fn both_signs(samples: &mut Vec<Value>, digits: str) {
+    samples.push(whole(digits, false));
+    samples.push(whole(digits, true));
+}
+
+fn integer_samples() -> Vec<Value> {
+    let samples = Vec::<Value>::new();
+    samples.push(whole("0", false));
+    both_signs(&mut samples, "1");
+    both_signs(&mut samples, "127");
+    both_signs(&mut samples, "128");
+    both_signs(&mut samples, "129");
+    both_signs(&mut samples, "255");
+    both_signs(&mut samples, "256");
+    both_signs(&mut samples, "32768");
+    both_signs(&mut samples, "65535");
+    both_signs(&mut samples, "65536");
+    both_signs(&mut samples, "2147483647");
+    both_signs(&mut samples, "2147483648");
+    both_signs(&mut samples, "2147483649");
+    both_signs(&mut samples, "4294967295");
+    both_signs(&mut samples, "4294967296");
+    both_signs(&mut samples, "9223372036854775807");
+    both_signs(&mut samples, "9223372036854775808");
+    both_signs(&mut samples, "9223372036854775809");
+    both_signs(&mut samples, "18446744073709551615");
+    both_signs(&mut samples, "18446744073709551616");
+    both_signs(&mut samples, "0x123456789abcdef");
+    samples
+}
+
+fn fraction(samples: &mut Vec<Value>, written: str) {
+    let parsed = parse_rational(written);
+    if parsed.is_some() {
+        samples.push(Value::Rational(parsed.get().negate()));
+        samples.push(Value::Rational(parsed.unwrap()));
+    }
+}
+
+fn rational_samples() -> Vec<Value> {
+    let samples = Vec::<Value>::new();
+    samples.push(Value::Rational(Ratio::zero()));
+    samples.push(Value::Rational(Ratio::from_isize(1).div(&Ratio::from_isize(3))));
+    fraction(&mut samples, "0.5");
+    fraction(&mut samples, "0.1");
+    fraction(&mut samples, "1.5");
+    fraction(&mut samples, "3.0");
+    fraction(&mut samples, "16777217.0");
+    fraction(&mut samples, "9007199254740993.0");
+    fraction(&mut samples, "3.4028235e38");
+    fraction(&mut samples, "1e39");
+    fraction(&mut samples, "1e-46");
+    fraction(&mut samples, "1.7976931348623157e308");
+    fraction(&mut samples, "5e-324");
+    fraction(&mut samples, "2e-324");
+    fraction(&mut samples, "1e400");
+    samples
+}
+
+fn samples_of(kind: str) -> Vec<Value> {
+    if kind.equals(&"Integer") {
+        return integer_samples();
+    }
+    if kind.equals(&"Rational") {
+        return rational_samples();
+    }
+    let samples = Vec::<Value>::new();
+    if kind.equals(&"Boolean") {
+        samples.push(Value::Boolean(false));
+        samples.push(Value::Boolean(true));
+    }
+    if kind.equals(&"Char") {
+        samples.push(Value::Char(97));
+        samples.push(Value::Char(233));
+        samples.push(Value::Char(8364));
+        samples.push(Value::Char(128512));
+    }
+    samples
+}
+
+fn labelled(label: str, name: &String) -> String
+    where utf8(label.data, label.len)
+{
+    phrase(label, name.as_str(), "")
+}
+
+fn probe_literals(world: &World, evaluator: &mut Evaluator, name: &String, kind: str)
+    where utf8(kind.data, kind.len)
+{
+    let samples = samples_of(kind);
+    let i = 0;
+    while i < samples.length() {
+        let sample = samples.get(i);
+        let bytes = evaluator.literal(world, name.as_str(), sample, 0);
+        let written = !evaluator.stopped();
+        let line = labelled("literal ", name);
+        line.push_str(" ");
+        show_into(sample, &mut line);
+        outcome(evaluator, line, &bytes_value(&bytes));
+        if written {
+            let read = evaluator.read_back(world, name.as_str(), &bytes, kind, 0);
+            let line = labelled("read ", name);
+            line.push_str(" ");
+            show_into(&bytes_value(&bytes), &mut line);
+            outcome(evaluator, line, &read);
+        }
+        i = i + 1;
+    }
+}
+
+fn probe_made(world: &World, evaluator: &mut Evaluator) {
+    let i = 0;
+    while i < world.made.length() {
+        let name = &world.made.get(i).name;
+        let layout = evaluator.layout(world, name.as_str(), 0);
+        let line = labelled("made ", name);
+        line.push_str(": size ");
+        line.push_usize(layout.size);
+        line.push_str(", alignment ");
+        line.push_usize(layout.alignment);
+        outcome(evaluator, line, &Value::Unit);
+        let kind = world.literal_kind(name.as_str());
+        if kind.equals(&"Boolean") {
+            probe_literals(world, evaluator, name, "Boolean");
+        } else if kind.equals(&"Integer") {
+            probe_literals(world, evaluator, name, "Integer");
+        } else if kind.equals(&"Char") {
+            probe_literals(world, evaluator, name, "Char");
+        } else if kind.equals(&"Rational") {
+            probe_literals(world, evaluator, name, "Rational");
+            probe_literals(world, evaluator, name, "Integer");
+        }
+        i = i + 1;
+    }
+}
+
+fn probe_constants(world: &World, evaluator: &mut Evaluator) {
+    let i = 0;
+    while i < world.constants.length() {
+        let value = evaluator.constant(world, i, 0);
+        outcome(evaluator, labelled("constant ", &world.constants.get(i).decl.name.name), &value);
+        i = i + 1;
+    }
+    let k = 0;
+    while k < world.associated.length() {
+        let constant = world.associated.get(k);
+        let value = evaluator.written(world, constant.owner.as_str(), constant.decl.name.name.as_str(), 0);
+        let line = labelled("written ", &constant.owner);
+        line.push_str("::");
+        line.push_str(constant.decl.name.name.as_str());
+        if value.is_some() {
+            outcome(evaluator, line, value.get());
+        } else {
+            outcome(evaluator, line, &Value::Unit);
+        }
+        k = k + 1;
+    }
+}
+
+fn probe_machine(world: &World, evaluator: &mut Evaluator) {
+    let i = 0;
+    while i < world.impls.length() {
+        let decl = &world.impls.get(i).decl;
+        let k = 0;
+        while k < decl.members.length() && !decl.target.is_some() {
+            let kind = &decl.members.get(k).kind;
+            if *kind is Fn && (&(*kind as Fn)).params.length() == 0 && (&(*kind as Fn)).body is Block {
+                let value = evaluator.call_member(world, ImplMember {owner: i, member: k}, Vec::<Value>::new(), 0);
+                outcome(evaluator, labelled("machine ", &(&(*kind as Fn)).name.name), &value);
+            }
+            k = k + 1;
+        }
+        i = i + 1;
+    }
+}
+
+fn probe_emitter(world: &World, evaluator: &mut Evaluator, declared: &FnDeclaration, index: usize, types: Vec<String>, registers: &Vec<Value>) {
+    if index >= world.functions.length() {
+        return;
+    }
+    let emitter = &world.functions.get(index).decl;
+    let line = labelled("op ", &declared.name);
+    line.push_str(" ");
+    line.push_str(emitter.name.name.as_str());
+    let t = 0;
+    while t < types.length() {
+        line.push_str(" ");
+        line.push_str(types.get(t).as_str());
+        t = t + 1;
+    }
+    let places = Vec::<Value>::new();
+    let p = 0;
+    while p < emitter.params.length() && registers.length() > 0 {
+        let spot = p % registers.length();
+        if spot < registers.length() {
+            places.push(clone_value(registers.get(spot)));
+        }
+        p = p + 1;
+    }
+    let value = evaluator.call_function(world, index, types, places, 0);
+    outcome(evaluator, line, &value);
+}
+
+fn probe_op(world: &World, evaluator: &mut Evaluator, declared: &FnDeclaration, registers: &Vec<Value>)
+    where declared.op.ok
+{
+    let path = &declared.op.get().emitter;
+    let count = path.segments.length();
+    if count == 0 {
+        return;
+    }
+    let found = if count == 1 { world.find_function(declared.module, path.segments.get(0).name.name.as_str()) } else { world.qualified_function(path) };
+    if !found.is_some() || *found.get() >= world.functions.length() {
+        return;
+    }
+    let index = found.unwrap();
+    let generics = world.functions.get(index).decl.generics.params.length();
+    if generics == 0 {
+        probe_emitter(world, evaluator, declared, index, Vec::<String>::new(), registers);
+    }
+    let a = 0;
+    while a < world.made.length() && (generics == 1 || generics == 2) {
+        if generics == 1 {
+            let types = Vec::<String>::new();
+            types.push(world.made.get(a).name.clone());
+            probe_emitter(world, evaluator, declared, index, types, registers);
+        }
+        let b = 0;
+        while b < world.made.length() && generics == 2 {
+            let types = Vec::<String>::new();
+            types.push(world.made.get(a).name.clone());
+            types.push(world.made.get(b).name.clone());
+            probe_emitter(world, evaluator, declared, index, types, registers);
+            b = b + 1;
+        }
+        a = a + 1;
+    }
+}
+
+fn probe_ops(program: &Program, evaluator: &mut Evaluator) {
+    let listed = evaluator.machine(&program.world, "registers", Vec::<Value>::new());
+    let unlisted = evaluator.recover();
+    let registers = if listed is List { listed as List } else { Vec::<Value>::new() };
+    let i = 0;
+    while i < program.fns.length() {
+        let declared = program.fns.get(i);
+        if declared.op.is_some() {
+            probe_op(&program.world, evaluator, declared, &registers);
+        }
+        i = i + 1;
+    }
+}
+
+pub fn probes(program: &Program) -> isize {
+    let world = &program.world;
+    let evaluator = Evaluator::new();
+    probe_made(world, &mut evaluator);
+    probe_constants(world, &mut evaluator);
+    probe_machine(world, &mut evaluator);
+    probe_ops(program, &mut evaluator);
+    0
+}
