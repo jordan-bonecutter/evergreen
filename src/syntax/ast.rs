@@ -173,7 +173,6 @@ pub enum MemberKind {
     Const(ConstDecl),
     Type(TypeDecl),
     Fact(FactDecl),
-    RequiredFact(Ident),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -1,19 +1,12 @@
 use std::collections::BTreeMap;
 
-use num_bigint::BigInt;
-
+use crate::check::cache::{Cache, fingerprint};
 use crate::diagnostics::{Diagnostic, Result};
 use crate::ideal::eval::Evaluator;
 use crate::ideal::value::Value;
-use crate::ideal::world::{Made, World, facts, functions, implemented};
+use crate::ideal::world::{Made, World, functions, implemented};
 use crate::model::types::{MachineType, Repr};
 use crate::syntax::ast::*;
-
-#[derive(Default)]
-struct Bounds {
-    min: Option<BigInt>,
-    max: Option<BigInt>,
-}
 
 pub fn machine_types(world: &World) -> Result<BTreeMap<String, MachineType>> {
     let evaluator = Evaluator::new(world);
@@ -33,60 +26,26 @@ pub fn machine_types(world: &World) -> Result<BTreeMap<String, MachineType>> {
 }
 
 fn integral(evaluator: &Evaluator, name: &str, made: &Made) -> Result<Repr> {
-    let mut bounds = Bounds::default();
-    made.constraints.iter().try_for_each(|constraint| bound(evaluator, &constraint.proposition, &mut bounds))?;
-    match (bounds.min, bounds.max) {
-        (Some(min), Some(max)) => Ok(Repr::Integral { min, max }),
-        _ => Err(Diagnostic::new(made.size.span, format!("`{name}` must say which integers it holds: `where low <= Integer::from(self) && Integer::from(self) <= high`"))),
-    }
+    let bound = |constant: &str| {
+        evaluator
+            .written(name, constant, made.size.span)?
+            .and_then(|value| value.as_integer())
+            .ok_or_else(|| Diagnostic::new(made.size.span, format!("`{name}` reads as an `Integer`, so it needs `const {constant}: Self` in `impl {name}`")))
+    };
+    Ok(Repr::Integral { min: bound("MIN")?, max: bound("MAX")? })
 }
 
-fn views_self(expr: &Expr) -> bool {
-    match &expr.kind {
-        ExprKind::SelfValue => true,
-        ExprKind::Call { callee, args } => {
-            let converts = matches!(&callee.kind, ExprKind::Path(path) if path.segments.iter().map(|segment| segment.name.name.as_str()).eq(["Integer", "from"]));
-            converts && matches!(args.as_slice(), [Expr { kind: ExprKind::SelfValue, .. }])
-        }
-        _ => false,
-    }
-}
-
-fn bound(evaluator: &Evaluator, proposition: &Expr, bounds: &mut Bounds) -> Result<()> {
-    let unsupported = || Diagnostic::new(proposition.span, "a made type's `where` may only bound `Integer::from(self)` with `<=`, `<`, `>=`, `>` and `&&`");
-    let ExprKind::Binary(operator, left, right) = &proposition.kind else {
-        return match &proposition.kind {
-            ExprKind::Is(..) => Ok(()),
-            _ => Err(unsupported()),
-        };
-    };
-    if *operator == BinaryOp::And {
-        return bound(evaluator, left, bounds).and_then(|()| bound(evaluator, right, bounds));
-    }
-    let (limit, flipped) = match (views_self(left), views_self(right)) {
-        (true, false) => (right, false),
-        (false, true) => (left, true),
-        _ => return Err(unsupported()),
-    };
-    let limit = evaluator.evaluate(limit, None)?.as_integer().ok_or_else(unsupported)?;
-    let operator = match (operator, flipped) {
-        (BinaryOp::Le, true) => BinaryOp::Ge,
-        (BinaryOp::Lt, true) => BinaryOp::Gt,
-        (BinaryOp::Ge, true) => BinaryOp::Le,
-        (BinaryOp::Gt, true) => BinaryOp::Lt,
-        (operator, _) => *operator,
-    };
-    match operator {
-        BinaryOp::Le => bounds.max = Some(limit),
-        BinaryOp::Lt => bounds.max = Some(limit - 1),
-        BinaryOp::Ge => bounds.min = Some(limit),
-        BinaryOp::Gt => bounds.min = Some(limit + 1),
-        _ => return Err(unsupported()),
+pub fn validate(world: &World) -> Result<()> {
+    let key = fingerprint(&format!("{world:?}"));
+    let mut proven = Cache::named("ideal");
+    if !proven.contains(key) {
+        prove(world)?;
+        proven.record(key);
     }
     Ok(())
 }
 
-pub fn validate(world: &World) -> Result<()> {
+fn prove(world: &World) -> Result<()> {
     world.impls.iter().try_for_each(|decl| conforms(world, decl))?;
     let evaluator = Evaluator::new(world);
     evaluator.check_facts()?;
@@ -113,10 +72,6 @@ fn conforms(world: &World, decl: &ImplDecl) -> Result<()> {
             Some(function) if function.params.len() == required.params.len() => Ok(()),
             Some(function) => Err(Diagnostic::new(function.name.span, format!("`{}` takes {} arguments in `{}`", required.name.name, required.params.len(), implemented.name))),
             None => Err(Diagnostic::new(path.span, format!("this impl is missing `{}`", required.name.name))),
-        },
-        MemberKind::RequiredFact(required) => match facts(decl).any(|fact| fact.name.as_ref().is_some_and(|name| name.name == required.name)) {
-            true => Ok(()),
-            false => Err(Diagnostic::new(path.span, format!("this impl must state `fact {}`: proving it is part of implementing `{}`", required.name, implemented.name))),
         },
         _ => Ok(()),
     })

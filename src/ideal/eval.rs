@@ -287,6 +287,9 @@ impl<'w> Evaluator<'w> {
 
     fn member(&self, ty: &TypeRef<'w>, name: &'w Ident, frame: &mut Frame<'w>) -> Step<Value> {
         let type_name = self.resolve(ty.name, frame).to_owned();
+        if let Some(value) = self.written(&type_name, &name.name, name.span)? {
+            return Ok(value);
+        }
         match self.world.variants.get(&name.name) {
             Some((pattern, variant)) if *pattern == type_name && variant.payload.is_none() => Ok(Value::Variant { name: name.name.clone(), payload: None }),
             _ => fail(name.span, format!("`{type_name}` has no `{}` in ideal code", name.name)),
@@ -339,6 +342,10 @@ impl<'w> Evaluator<'w> {
     }
 
     fn call_member(&self, ty: &TypeRef<'w>, name: &'w Ident, arguments: Vec<Value>, frame: &mut Frame<'w>, span: Span) -> Step<Value> {
+        let own = frame.owner.filter(|_| ty.name == "Self").and_then(|owner| functions(owner).find(|function| function.name.name == name.name));
+        if let Some(function) = own {
+            return Ok(self.call(function, frame.owner, arguments, span)?);
+        }
         let type_name = self.resolve(ty.name, frame).to_owned();
         if name.name == "from" && BUILTIN.contains(&type_name.as_str()) {
             return self.convert(&type_name, ty.arguments.first().copied(), arguments, span);
@@ -400,7 +407,7 @@ impl<'w> Evaluator<'w> {
     }
 
     fn forall(&self, binder: &'w Ident, ty: &'w TypeExpr, condition: Option<&'w Expr>, body: &'w Expr, frame: &mut Frame<'w>) -> Step<Value> {
-        let candidates = match type_ref(ty).map(|ty| ty.name) {
+        let candidates = match type_ref(ty).map(|ty| self.resolve(ty.name, frame).to_owned()).as_deref() {
             Some("Boolean") => vec![Value::Boolean(false), Value::Boolean(true)],
             Some("Byte") => (0..=255).map(Value::Byte).collect(),
             _ => return fail(ty.span, "this `forall` cannot be decided by running it; only `Boolean` and `Byte` can be tried exhaustively"),

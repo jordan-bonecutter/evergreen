@@ -206,6 +206,10 @@ fn collect_ideal(world: &mut World, ideal: &BTreeSet<String>, core: bool, item: 
             world.impls.push(decl);
             Ok(None)
         }
+        ast::ItemKind::Impl(decl) => {
+            world.add_associated(&decl);
+            keep(ast::ItemKind::Impl(decl))
+        }
         ast::ItemKind::Const(decl) if is_ideal_type(&decl.ty, ideal) => world.add_constant(decl).map(|()| None),
         kind => keep(kind),
     }
@@ -525,7 +529,6 @@ fn lower_fns(program: &mut Program, pending: &Pending) -> Result<()> {
                     owned_consts.push(PendingConst { id, module: item.module, owner: Some(item.id), decl: ast::ConstDecl { name: decl.name.clone(), ty: decl.ty.clone(), value: decl.value.clone() } });
                 }
                 ast::MemberKind::Fact(_) => {}
-                ast::MemberKind::RequiredFact(name) => return Err(Diagnostic::new(name.span, "a fact needs a proposition here")),
                 ast::MemberKind::Type(decl) => return Err(Diagnostic::new(decl.name.span, "associated types in impls are not supported yet")),
             }
         }

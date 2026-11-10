@@ -2,7 +2,8 @@ use num_bigint::BigInt;
 use num_traits::{One, Signed, ToPrimitive, Zero};
 
 use crate::diagnostics::{Diagnostic, Result};
-use crate::ideal::eval::{Evaluator, Flow, Frame, Step, fail};
+use crate::ideal::eval::{Evaluator, Flow, Frame, Step, fail, settle};
+use crate::ideal::world::type_ref;
 use crate::ideal::value::Value;
 use crate::logic::term::{Func, Prop, TermRef, Var, add, app, int, mul, sexp_prop, sub, var};
 use crate::logic::{Outcome, prove};
@@ -129,20 +130,29 @@ impl<'w> Evaluator<'w> {
         }
     }
 
-    pub fn prove_forall(&self, owner: &'w ImplDecl, fact: &'w FactDecl) -> Result<()> {
-        let ExprKind::Forall { binder, condition, body, .. } = &fact.proposition.kind else {
+    pub fn prove_forall(&self, owner: &'w ImplDecl, fact: &'w FactDecl, bound: &[(String, String)]) -> Result<()> {
+        let ExprKind::Forall { binder, ty, condition, body } = &fact.proposition.kind else {
             return Ok(());
         };
+        let frame = || Frame { locals: Vec::new(), types: bound.to_vec(), owner: Some(owner) };
+        let length = match type_ref(ty).map(|ty| ty.name) {
+            Some("list") => Some(self.fixed_length(binder, condition.as_deref(), &mut frame())?),
+            _ => None,
+        };
+        let within = |diagnostic: Diagnostic| diagnostic.note_at(owner.trait_path.as_ref().map_or(fact.span, |path| path.span), "while proving this for every value of this impl");
         let mut decisions: Vec<Decision> = Vec::new();
         loop {
             *self.session.borrow_mut() = Some(Session { decisions, ..Session::default() });
-            let subject = Value::Symbol(self.fresh());
-            let outcome = self.instance(binder, subject, condition.as_deref(), body, &mut Frame::empty(Some(owner)));
+            let subject = match length {
+                Some(length) => Value::list((0..length).map(|_| self.unknown_byte()).collect()),
+                None => Value::Symbol(self.fresh()),
+            };
+            let outcome = self.instance(binder, subject, condition.as_deref(), body, &mut frame());
             let session = self.session.borrow_mut().take().expect("the proof owns its session");
             match outcome {
                 Ok(true) => {}
-                Ok(false) | Err(Flow::Return(_)) => return Err(unproven(fact, &session.assumptions)),
-                Err(Flow::Fail(diagnostic)) => return Err(diagnostic.note_at(fact.span, "while proving this fact for every value")),
+                Ok(false) | Err(Flow::Return(_)) => return Err(within(unproven(fact, &session.assumptions))),
+                Err(Flow::Fail(diagnostic)) => return Err(within(diagnostic)),
             }
             decisions = session.decisions;
             while decisions.last().is_some_and(|decision| !decision.open) {
@@ -153,6 +163,26 @@ impl<'w> Evaluator<'w> {
                 None => return Ok(()),
             }
         }
+    }
+
+    fn unknown_byte(&self) -> Value {
+        let byte = self.fresh();
+        self.assume(Prop::Le(int(0), byte.clone()));
+        self.assume(Prop::Le(byte.clone(), int(255)));
+        Value::Symbol(byte)
+    }
+
+    fn fixed_length(&self, binder: &'w Ident, condition: Option<&'w Expr>, frame: &mut Frame<'w>) -> Result<usize> {
+        let unsized_list = || Diagnostic::new(binder.span, format!("a `forall` over a list must fix its length: `where {}.len() == n`", binder.name));
+        let Some(Expr { kind: ExprKind::Binary(BinaryOp::Eq, measured, length), .. }) = condition else {
+            return Err(unsized_list());
+        };
+        let measures = matches!(&measured.kind, ExprKind::MethodCall { receiver, method, args, .. }
+            if method.name == "len" && args.is_empty() && matches!(&receiver.kind, ExprKind::Path(path) if path.segments.len() == 1 && path.segments[0].name.name == binder.name));
+        if !measures {
+            return Err(unsized_list());
+        }
+        settle(self.eval(length, frame))?.as_usize().ok_or_else(unsized_list)
     }
 
     pub(super) fn symbolic_truth(&self, value: Value, span: Span) -> Step<bool> {

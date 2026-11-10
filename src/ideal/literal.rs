@@ -85,17 +85,50 @@ impl<'w> Evaluator<'w> {
         Ok(result)
     }
 
+    pub fn written(&self, ty: &str, name: &str, span: Span) -> Result<Option<Value>> {
+        let Some(constant) = self.world.associated.get(&(ty.to_owned(), name.to_owned())) else {
+            return Ok(None);
+        };
+        let key = format!("{ty}::{name}");
+        match self.constants.borrow().get(&key) {
+            Some(Some(value)) => return Ok(Some(value.clone())),
+            Some(None) => return Err(Diagnostic::new(span, format!("`{key}` depends on itself")).note_at(constant.name.span, "defined here")),
+            None => {}
+        }
+        self.constants.borrow_mut().insert(key.clone(), None);
+        let computed = self.evaluate(&constant.value, None);
+        match &computed {
+            Ok(value) => self.constants.borrow_mut().insert(key, Some(value.clone())),
+            Err(_) => self.constants.borrow_mut().remove(&key),
+        };
+        computed.map(Some)
+    }
+
     pub fn check_facts(&self) -> Result<()> {
-        self.world.impls.iter().flat_map(|decl| facts(decl).map(move |fact| (decl, fact))).try_for_each(|(decl, fact)| {
-            let over_integers = matches!(&fact.proposition.kind, ExprKind::Forall { ty, .. } if type_ref(ty).is_some_and(|ty| ty.name == "Integer"));
-            if over_integers {
-                return self.prove_forall(decl, fact);
-            }
-            match settle(self.eval(&fact.proposition, &mut Frame::empty(Some(decl))))? {
-                Value::Boolean(true) => Ok(()),
-                _ => Err(Diagnostic::new(fact.span, "this fact is false")),
-            }
+        self.world.impls.iter().try_for_each(|decl| {
+            let contract = self.world.contract(decl);
+            let bound = contract.map_or(Vec::new(), |contract| {
+                let arguments = implemented(decl).map_or(Vec::new(), |implemented| implemented.arguments);
+                contract.generics.params.iter().zip(arguments).filter_map(|(parameter, argument)| Some((parameter.name.name.clone(), type_ref(argument)?.name.to_owned()))).collect()
+            });
+            let promised = contract.map_or(&[][..], |contract| &contract.members);
+            facts(&decl.members).chain(facts(promised)).try_for_each(|fact| self.prove_fact(decl, fact, &bound))
         })
+    }
+
+    fn prove_fact(&self, owner: &'w ImplDecl, fact: &'w FactDecl, bound: &[(String, String)]) -> Result<()> {
+        let mut frame = Frame { locals: Vec::new(), types: bound.to_vec(), owner: Some(owner) };
+        let over = match &fact.proposition.kind {
+            ExprKind::Forall { ty, .. } => type_ref(ty).map(|ty| self.resolve(ty.name, &frame).to_owned()),
+            _ => None,
+        };
+        match over.as_deref() {
+            Some("Integer" | "list") => self.prove_forall(owner, fact, bound),
+            _ => match settle(self.eval(&fact.proposition, &mut frame))? {
+                Value::Boolean(true) => Ok(()),
+                _ => Err(Diagnostic::new(fact.span, "this fact is false").note_at(owner.trait_path.as_ref().map_or(fact.span, |path| path.span), "for this impl")),
+            },
+        }
     }
 }
 

@@ -11,13 +11,24 @@ type Result<T, E> = pattern {
 };
 
 ideal trait FromLiteral<L> {
-    fact lossless;
+    fact lossless = forall(x: L) {
+        Self::into(Self::from(x)) == x
+    };
+
     ideal fn from(x: L) -> list<Byte>;
     ideal fn into(x: list<Byte>) -> L;
 }
 
 ideal trait TryFromLiteral<L> {
-    fact lossless;
+    fact lossless = forall(x: L) {
+        let made = Self::try_from(x);
+        made is Ok => Self::into(made as Ok) == x
+    };
+
+    fact bounded = forall(bytes: list<Byte>) where bytes.len() == size_of(Self) {
+        Self::MIN <= Self::into(bytes) && Self::into(bytes) <= Self::MAX
+    };
+
     ideal fn try_from(x: L) -> Result<list<Byte>, estr>;
     ideal fn into(x: list<Byte>) -> L;
 }
@@ -26,10 +37,6 @@ pub type bool = make_type(size: 1, alignment: 1)
     where list<Byte>::from(self) == [0] || list<Byte>::from(self) == [1];
 
 ideal impl FromLiteral<Boolean> for bool {
-    fact lossless = forall(x: Boolean) {
-        bool::into(bool::from(x)) == x
-    };
-
     ideal fn from(x: Boolean) -> list<Byte>
         ensures
             result.len() == 1 &&

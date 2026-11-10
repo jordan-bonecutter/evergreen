@@ -3,7 +3,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 
-const PROVER_VERSION: &str = "take3-2";
+const PROVER_VERSION: &str = "take4-1";
 
 #[derive(Default)]
 pub struct Cache {
@@ -13,7 +13,11 @@ pub struct Cache {
 
 impl Cache {
     pub fn open() -> Cache {
-        let Some(path) = location() else { return Cache::default() };
+        Cache::named("proofs")
+    }
+
+    pub fn named(name: &str) -> Cache {
+        let Some(path) = location(name) else { return Cache::default() };
         let _ = path.parent().map(std::fs::create_dir_all);
         let proved = File::open(&path).map(|f| BufReader::new(f).lines().map_while(Result::ok).filter_map(|l| u64::from_str_radix(&l, 16).ok()).collect()).unwrap_or_default();
         let file = OpenOptions::new().append(true).create(true).open(&path).ok();
@@ -33,15 +37,19 @@ impl Cache {
     }
 }
 
-fn location() -> Option<PathBuf> {
-    if cfg!(target_arch = "wasm32") || std::env::var_os("EVG_NO_CACHE").is_some() {
+fn location(name: &str) -> Option<PathBuf> {
+    if std::env::var_os("EVG_NO_CACHE").is_some() {
         return None;
     }
     if let Some(path) = std::env::var_os("EVG_CACHE") {
-        return Some(PathBuf::from(path));
+        return Some(PathBuf::from(path).with_extension(name));
     }
     let home = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))?;
-    Some(home.join("evergreen").join("proofs"))
+    Some(home.join("evergreen").join(name))
+}
+
+pub fn fingerprint(text: &str) -> u64 {
+    fnv(fnv(0xcbf29ce484222325, PROVER_VERSION.as_bytes()), text.as_bytes())
 }
 
 pub fn key(hypotheses: &[String], goal: &str) -> u64 {

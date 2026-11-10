@@ -5,7 +5,7 @@ use crate::syntax::ast::*;
 
 pub const BUILTIN: [&str; 6] = ["Integer", "Rational", "Char", "Byte", "Boolean", "list"];
 
-#[derive(Default)]
+#[derive(Default, Debug)]
 pub struct World {
     pub types: BTreeMap<String, TypeDecl>,
     pub made: BTreeMap<String, Made>,
@@ -14,8 +14,10 @@ pub struct World {
     pub traits: BTreeMap<String, TraitDecl>,
     pub impls: Vec<ImplDecl>,
     pub variants: BTreeMap<String, (String, Variant)>,
+    pub associated: BTreeMap<(String, String), ConstDecl>,
 }
 
+#[derive(Debug)]
 pub struct Made {
     pub size: Expr,
     pub alignment: Expr,
@@ -151,6 +153,19 @@ impl World {
         }
     }
 
+    pub fn add_associated(&mut self, decl: &ImplDecl) {
+        let Some(target) = decl.target.as_ref().and_then(type_ref).filter(|_| decl.trait_path.is_none()) else { return };
+        let constants = decl.members.iter().filter_map(|member| match &member.kind {
+            MemberKind::Const(constant) => Some(constant),
+            _ => None,
+        });
+        self.associated.extend(constants.map(|constant| ((target.name.to_owned(), constant.name.name.clone()), constant.clone())));
+    }
+
+    pub fn contract<'a>(&'a self, decl: &'a ImplDecl) -> Option<&'a TraitDecl> {
+        implemented(decl).and_then(|implemented| self.traits.get(implemented.name))
+    }
+
     pub fn impls_for<'a>(&'a self, ty: &'a str) -> impl Iterator<Item = &'a ImplDecl> {
         self.impls.iter().filter(move |decl| decl.target.as_ref().and_then(type_ref).is_some_and(|target| target.name == ty))
     }
@@ -191,8 +206,8 @@ pub fn functions(decl: &ImplDecl) -> impl Iterator<Item = &FnDecl> {
     })
 }
 
-pub fn facts(decl: &ImplDecl) -> impl Iterator<Item = &FactDecl> {
-    decl.members.iter().filter_map(|member| match &member.kind {
+pub fn facts(members: &[Member]) -> impl Iterator<Item = &FactDecl> {
+    members.iter().filter_map(|member| match &member.kind {
         MemberKind::Fact(fact) => Some(fact),
         _ => None,
     })

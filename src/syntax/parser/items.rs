@@ -171,11 +171,6 @@ impl Parser {
                 MemberKind::Type(self.type_decl()?)
             } else if self.at_keyword("const") && !self.keyword_at(1, "method") {
                 MemberKind::Const(self.const_decl()?)
-            } else if self.at_keyword("fact") && matches!(self.peek_at(2), Some(Token::Semi)) {
-                self.advance();
-                let name = self.ident()?;
-                self.advance();
-                MemberKind::RequiredFact(name)
             } else if self.at_keyword("fact") {
                 let fact = self.fact_decl()?;
                 self.expect(&Token::Semi, "`;`")?;

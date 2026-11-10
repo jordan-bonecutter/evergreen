@@ -1,5 +1,5 @@
 mod calls;
-mod cache;
+pub mod cache;
 mod conform;
 mod eval;
 mod exec;
