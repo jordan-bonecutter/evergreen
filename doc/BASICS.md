@@ -55,7 +55,7 @@ one pre-defined actual type:
 ```evg
 type bool = make_type(
     size: 1,
-    align: 1,
+    alignment: 1,
 ) where 
     list<byte>::from(self) == [0] && 
     list<byte>::from(self) == [1];
@@ -117,8 +117,8 @@ a built in compiler function for creating a type:
 
 ```evg
 extern ideal fn make_type(
-    size: integer;
-    alignment: integer;
+    size: Integer;
+    alignment: Integer;
 ) -> type;
 ```
 

@@ -1034,28 +1034,31 @@ CLONE_CHILD_SETTID`) and, in the child, calls the task's `run`, unmaps its
 own stack and exits the thread. The control word the kernel writes the
 thread id into lives in a `unique` cell owned by the handle; it is cleared
 and its futex woken when the thread exits, and `join` waits on it with
-`futex`. That word is the one place the checker's picture of memory is
-wrong: the kernel writes it behind the type system, so `join` reads it with
-`std::mem::load`, never through the pointer. The general form of this is the
-`volatile` qualifier.
+`futex`. The kernel writes that word behind the type system, so the checker
+may assume nothing about it. That is what the `Volatile` tag says, and the
+control word is declared with it:
 
 ```
+type Word = usize where Self is Volatile;
+
 type Cell = struct {
-    word: volatile usize;
+    word: Word;
 };
 ```
 
-`volatile T` applies to machine types only. A volatile place is read and
-written like any other, but the checker assumes nothing about its value:
-every read yields a fresh value of the plain type `T`, so `cell.word` has
-type `usize`, and a write stores and then forgets what was stored, so
-`cell.word = 5; fact stable = cell.word == 5;` does not prove. References
-and raw pointers to volatile places are ordinary references and pointers:
-`&volatile usize` and `unique(*volatile usize)` are allowed, and reading
-through them yields `usize`. A thread's control word is the first user. The
-self-hosted compiler accepts `volatile`; the Rust compiler does not, which
-is why `std::thread` still reads its control word with `std::mem::load`
-until the self-hosted compiler builds `std` on its own. The global
+`Volatile` is a builtin tag for a plain alias of a machine type: no facts,
+no struct, no pattern. A volatile place is read and written like any other,
+but the checker assumes nothing about its value. Every read yields a fresh
+value of the underlying machine type, so `cell.word` is a `usize` the
+checker knows only the range of, and a write stores and then forgets what
+was stored: `cell.word = 5; fact stable = cell.word == 5;` does not prove.
+References and pointers to volatile places are ordinary ones (`&mut Word`,
+`unique(*Word)`), and reading through them yields the machine type. Nothing
+becomes volatile by crossing a thread boundary: a task is moved, so the
+spawner can no longer see it and the thread owns it outright, and its facts
+stay true on the other side. Volatile is for the words two parties can
+reach at once. The self-hosted checker implements the rule; the Rust
+checker accepts the tag and treats the word as ordinary data. The global
 allocator guards each size class's free list, and the bump cursor, with
 its own spin lock built on `std::mem::exchange` (an `xchg`), so every
 thread may allocate and threads only wait on each other when they free
