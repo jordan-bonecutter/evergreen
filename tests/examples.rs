@@ -169,7 +169,9 @@ fn bad_examples_are_rejected_for_the_right_reason() {
         ("examples/bad/float_fields.evg", "`==` is not defined on a value that holds floats"),
         ("examples/bad/cast_requirement.evg", "cast establishes invariant"),
         ("examples/bad/cast_shape.evg", "they do not have the same shape"),
+        ("examples/bad/cast_uninit.evg", "every element of the slice is a `u8`"),
         ("examples/bad/element_move.evg", "every element of `*a` is a `Vec<u8, Global>`"),
+        ("examples/bad/reference_postcondition.evg", "cannot prove fact"),
     ];
     for (example, expected) in expectations {
         let (ok, stderr) = check(example);

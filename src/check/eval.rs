@@ -507,7 +507,7 @@ impl Ctx<'_> {
                 self.record_read(plane);
                 let mut state = self.state_for(plane);
                 if let (Some(old), false) = (&self.old, self.swapped) {
-                    if self.result.is_some() && state.plane(plane).parent.is_none() && old.planes.contains_key(&plane) {
+                    if self.result.is_some() && self.is_parameter(plane) && old.planes.contains_key(&plane) {
                         state = old;
                     }
                 }

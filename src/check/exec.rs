@@ -252,7 +252,11 @@ impl Ctx<'_> {
     }
 
     fn is_bound(&self, plane: PlaneId) -> bool {
-        Some(plane) == self.self_plane || self.scopes.iter().flatten().any(|(_, local)| matches!(local, Local::Plane(p) if *p == plane))
+        Some(plane) == self.self_plane || self.is_parameter(plane)
+    }
+
+    pub fn is_parameter(&self, plane: PlaneId) -> bool {
+        self.scopes.iter().flatten().any(|(_, local)| matches!(local, Local::Plane(p) if *p == plane))
     }
 
     fn let_stmt(&mut self, ideal: bool, pattern: &Pattern, ty: Option<&ast::TypeExpr>, init: &Expr, span: Span) -> Result<Flow> {
