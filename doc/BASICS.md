@@ -307,9 +307,13 @@ What is proven depends on what `U` adds:
 | `A` | `A \| B` | nothing |
 | `unique(array_head(type: T \| shape(T), ...))` | `unique(array_head(type: T, ...))` | every element is a `T` |
 | `unique(array_head(type: T, ...))` | `unique(array_head(type: T \| shape(T), ...))` | nothing |
+| `&array_head(type: T \| shape(T), ...)` | `&array_head(type: T, ...)` | every element is a `T` |
 
 Things to know:
 
+- Nothing else changes a type. A `let` with a type, a `return`, an
+  assignment, an argument and a struct field all take the exact type or
+  are rejected.
 - A value that cannot be copied moves into its new type, and the old name is
   gone, as with any other move.
 - A struct or a pattern has its own shape, so two of them with the same
@@ -319,6 +323,8 @@ Things to know:
   moved out or dropped. To take the elements apart, give the array the type
   `T | shape(T)` first. `std/default_vec/default_vec.evg` does both: `new_in` fills
   an array and then narrows it, `drop` widens it and then drops each element.
+- Behind a reference an array can be narrowed and never widened. Whoever
+  owns the array still relies on its type.
 - Inside a proposition `as` only checks the shapes. Nothing is proven and
   nothing moves.
 

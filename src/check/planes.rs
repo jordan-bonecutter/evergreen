@@ -625,23 +625,8 @@ impl Ctx<'_> {
     pub fn align_array_view(&mut self, view: PlaneId, expected: &Type, span: Span) -> Result<bool> {
         let Type::ArrayHead { element: want_element, length: want_length } = expected else { return Ok(false) };
         let Type::ArrayHead { element: have_element, length: have_length } = self.resolve_places(&self.state.plane(view).ty.clone(), self.owner_of(view)) else { return Ok(false) };
-        if !self.same_length(&have_length, want_length, span)? {
+        if !self.types().same(&have_element, want_element) || !self.same_length(&have_length, want_length, span)? {
             return Ok(false);
-        }
-        if !self.types().same(&have_element, want_element) {
-            if !have_element.members().iter().any(|m| self.types().same(m, want_element)) {
-                return Ok(false);
-            }
-            let Content::Array { types, .. } = self.state.plane(view).content.clone() else { return Ok(false) };
-            let length = self.state.value(match &want_length.root {
-                PlaceRoot::Plane(id) => PlaneId(*id),
-                _ => return Ok(false),
-            });
-            let i = self.state.symbols.borrow_mut().fresh("i");
-            let index = crate::logic::term::var(i);
-            let in_range = Prop::and([Prop::Le(int(0), index.clone()), Prop::Lt(index.clone(), length)]);
-            let typed = Prop::eq(select(types, index), self.state.tag(want_element));
-            self.prove(&Prop::forall(i, in_range.implies(typed)), span, &format!("every element of the slice is a `{}`", self.program().type_name(want_element)))?;
         }
         self.state.plane_mut(view).declared = expected.clone();
         self.state.set_type(view, expected.clone());

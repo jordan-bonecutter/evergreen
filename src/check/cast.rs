@@ -70,6 +70,9 @@ impl Ctx<'_> {
         if self.in_proposition {
             return Ok(operand);
         }
+        if let (Operand::Ref(_, view), Type::Ref(_, pointee)) = (&operand, &wanted) {
+            return self.reviewed(*view, pointee, span)?.then_some(operand).ok_or_else(|| self.uncastable(&source, &target, span));
+        }
         let (held, name) = match &operand {
             Operand::Place(plane) => (self.state.plane(*plane).ty.clone(), self.state.plane(*plane).name.clone()),
             _ => (source, "value".to_owned()),
@@ -94,7 +97,7 @@ impl Ctx<'_> {
             return Ok(());
         }
         if !matches!(held, Type::Union(_)) {
-            return Err(Diagnostic::new(span, format!("cannot cast `{}` to `{}`", self.program().type_name(&held), self.program().type_name(wanted))));
+            return Err(self.uncastable(&held, wanted, span));
         }
         let live = self.resolve_union(plane, span)?;
         self.state.set_type(plane, live);
@@ -135,31 +138,57 @@ impl Ctx<'_> {
     }
 
     fn repointed(&mut self, plane: PlaneId, held: &Type, wanted: &Type, span: Span) -> Result<bool> {
-        let (Type::Unique(_, from), Type::Unique(pointee, to)) = (held, wanted) else { return Ok(false) };
         let bare = |allocator: &Place| Type::Unique(Box::new(Type::Unit), allocator.clone());
-        if !self.types_match(&bare(from), &bare(to)) {
+        let (pointee, borrowed) = match (held, wanted) {
+            (Type::Unique(_, from), Type::Unique(pointee, to)) if self.types_match(&bare(from), &bare(to)) => (pointee, false),
+            (Type::Ref(from, _), Type::Ref(to, pointee)) if from == to => (pointee, true),
+            _ => return Ok(false),
+        };
+        let target = self.deref_plane(plane, span)?;
+        if borrowed {
+            return self.reviewed(target, pointee, span);
+        }
+        self.retype(target, pointee, span).map(|()| true)
+    }
+
+    fn reviewed(&mut self, view: PlaneId, pointee: &Type, span: Span) -> Result<bool> {
+        let seen = self.resolve_places(&self.state.plane(view).ty.clone(), self.owner_of(view));
+        if !self.narrows(&seen, pointee) {
             return Ok(false);
         }
-        let target = self.deref_plane(plane, span)?;
-        self.retype(target, pointee, span).map(|()| true)
+        self.retype(view, pointee, span).map(|()| true)
+    }
+
+    fn uncastable(&self, from: &Type, to: &Type, span: Span) -> Diagnostic {
+        Diagnostic::new(span, format!("cannot cast `{}` to `{}`", self.program().type_name(from), self.program().type_name(to)))
+    }
+
+    fn narrows(&self, held: &Type, wanted: &Type) -> bool {
+        matches!((held, wanted), (Type::ArrayHead { element: have, .. }, Type::ArrayHead { element: want, .. }) if self.within(want, have))
+    }
+
+    fn within(&self, inner: &Type, outer: &Type) -> bool {
+        inner.members().iter().all(|member| outer.members().iter().any(|allowed| self.types_match(member, allowed)))
     }
 
     fn realigned(&mut self, array: PlaneId, held: &Type, wanted: &Type, span: Span) -> Result<bool> {
         let (Type::ArrayHead { element: have, length: from }, Type::ArrayHead { element: want, length: to }) = (held, wanted) else { return Ok(false) };
-        if self.align_array_view(array, wanted, span)? {
-            return Ok(true);
-        }
-        let widens = have.members().iter().all(|had| want.members().iter().any(|member| self.types_match(had, member)));
-        if !widens || !self.same_length(from, to, span)? {
+        let (narrows, widens) = (self.within(want, have), self.within(have, want));
+        if !(narrows || widens) || !self.same_length(from, to, span)? {
             return Ok(false);
         }
-        if let (false, Content::Array { types, .. }, Some(length)) = (matches!(**have, Type::Union(_)), self.state.plane(array).content.clone(), self.array_length(array)) {
-            let i = self.state.symbols.borrow_mut().fresh("i");
-            let within = Prop::and([Prop::Le(int(0), var(i)), Prop::Lt(var(i), length)]);
-            self.state.assume(Prop::forall(i, within.implies(Prop::eq(select(types, var(i)), self.state.tag(have)))));
+        let (Content::Array { types, .. }, Some(length)) = (self.state.plane(array).content.clone(), self.array_length(array)) else { return Ok(false) };
+        let i = self.state.symbols.borrow_mut().fresh("i");
+        let within = Prop::and([Prop::Le(int(0), var(i)), Prop::Lt(var(i), length)]);
+        let every = |ctx: &Self, element: &Type| Prop::forall(i, within.clone().implies(Prop::or(element.members().iter().map(|member| Prop::eq(select(types.clone(), var(i)), ctx.state.tag(member))))));
+        if !widens {
+            self.prove(&every(self, want), span, &format!("every element is a `{}`", self.program().type_name(want)))?;
         }
-        for element in self.state.elements_of(array) {
-            self.state.plane_mut(element).dead = true;
+        if !narrows {
+            self.state.assume(every(self, have));
+            for element in self.state.elements_of(array) {
+                self.state.plane_mut(element).dead = true;
+            }
         }
         Ok(true)
     }
