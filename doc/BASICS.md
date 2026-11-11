@@ -317,7 +317,7 @@ Things to know:
 - An `array_head(type: T, ...)` holds a `T` in every element at all times.
   An element can be read, assigned or swapped with another `T`. It cannot be
   moved out or dropped. To take the elements apart, give the array the type
-  `T | shape(T)` first. `std/default/default.evg` does both: `new_in` fills
+  `T | shape(T)` first. `std/default_vec/default_vec.evg` does both: `new_in` fills
   an array and then narrows it, `drop` widens it and then drops each element.
 - Inside a proposition `as` only checks the shapes. Nothing is proven and
   nothing moves.

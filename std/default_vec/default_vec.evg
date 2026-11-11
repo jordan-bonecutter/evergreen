@@ -1,0 +1,96 @@
+use std::alloc::Allocator;
+use std::alloc::Global;
+use std::default::Default;
+
+pub opaque type DefaultVec<T, A = Global> = struct {
+    alloc: A;
+    len: usize;
+    data: unique(array_head(type: T, n: ideal self.len), allocator: ideal self.alloc);
+} where {
+    fact occupied = self.len > 0;
+}
+
+impl<T: Default, A: Allocator> DefaultVec<T, A> {
+    pub fn new_in(alloc: A, count: usize) -> Self
+        where count > 0
+        ensures result.len == count || panic
+    {
+        let len = 0;
+        let data = alloc.make_array::<T>(&mut len, count);
+        let i = 0;
+        fact in_range = i <= len;
+        fact filled = forall(j: Integer) where 0 <= j && j < len {
+            typeof(data[j]) == T <=> j < i
+        };
+        while i < len {
+            let fresh = T::default();
+            update filled with {
+                i == old(i) + 1;
+            } by {
+                swap_types(data[i], fresh);
+                i = i + 1;
+            }
+        }
+        Self {alloc: alloc, len: len, data: data as unique(array_head(type: T, n: ideal len), allocator: ideal alloc)}
+    }
+
+    pub const method& length() -> usize
+        ensures result == self.len && result > 0
+    {
+        self.len
+    }
+
+    pub method& allocator() -> A {
+        self.alloc
+    }
+
+    pub method& get(i: usize) -> &T
+        where i < self.len
+        ensures plane(result) == plane(self.data[i])
+    {
+        &self.data[i]
+    }
+
+    pub mut method& replace(i: usize, value: T) -> T
+        where i < self.len
+        modifies self.data[i]
+    {
+        swap_types(self.data[i], value);
+        value
+    }
+
+    pub mut method& take(i: usize) -> T
+        where i < self.len
+        modifies self.data[i]
+    {
+        self.replace(i, T::default())
+    }
+
+    pub mut method& swap(i: usize, j: usize)
+        where i < self.len && j < self.len
+        modifies self.data[i], self.data[j]
+    {
+        swap_types(self.data[i], self.data[j]);
+    }
+}
+
+impl<T, A: Allocator> Drop for DefaultVec<T, A> {
+    method drop() {
+        let {alloc, len, data} = self;
+        let raw = data as unique(array_head(type: T | shape(T), n: ideal len), allocator: ideal alloc);
+        let i = 0;
+        fact in_range = i <= len;
+        fact dropped = forall(j: Integer) where 0 <= j && j < len {
+            typeof(raw[j]) == shape(T) <=> j < i
+        };
+        while i < len {
+            update dropped with {
+                i == old(i) + 1;
+            } by {
+                drop(raw[i]);
+                i = i + 1;
+            }
+        }
+        alloc.free(raw);
+    }
+}
