@@ -10,8 +10,10 @@ mod frame;
 mod panics;
 mod planes;
 mod prove;
+mod reach;
 mod state;
 pub mod types;
+mod writes;
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -37,6 +39,8 @@ pub struct Checker<'a> {
     pub provers: usize,
     pub idle: &'a std::sync::atomic::AtomicUsize,
     pub pending: RefCell<Vec<Obligation>>,
+    pub writes: writes::Writes<'a>,
+    pub failures: &'a std::sync::Mutex<Vec<((u8, u32), Diagnostic)>>,
 }
 
 pub struct Obligation {
@@ -60,6 +64,16 @@ enum Unit {
     Impl(ImplId),
 }
 
+impl Unit {
+    fn rank(self) -> (u8, u32) {
+        match self {
+            Unit::Type(id) => (0, id.0),
+            Unit::Fn(id) => (1, id.0),
+            Unit::Impl(id) => (2, id.0),
+        }
+    }
+}
+
 const WORKER_STACK: usize = 256 << 20;
 
 pub fn check_program(program: &Program) -> Report {
@@ -77,32 +91,30 @@ pub fn check_program(program: &Program) -> Report {
     let next = std::sync::atomic::AtomicUsize::new(0);
     let provers = worker_count();
     let workers = provers.min(units.len()).max(1);
-    let results = std::sync::Mutex::new(Vec::new());
+    let failures = std::sync::Mutex::new(Vec::new());
     let obligations = std::sync::atomic::AtomicUsize::new(0);
     let idle = std::sync::atomic::AtomicUsize::new(0);
+    let slots: Vec<writes::Slot> = program.fns.iter().map(|_| writes::Slot::default()).collect();
+    let publishing = std::sync::Mutex::new(());
     let work = || {
-        let checker = Checker { program, types: Types { program }, symbols: Rc::new(RefCell::new(Symbols::default())), may_panic: may_panic.clone(), obligations: std::cell::Cell::new(0), cache: RefCell::new(cache::Cache::open()), provers, idle: &idle, pending: RefCell::new(Vec::new()) };
+        let checker = Checker { program, types: Types { program }, symbols: Rc::new(RefCell::new(Symbols::default())), may_panic: may_panic.clone(), obligations: std::cell::Cell::new(0), cache: RefCell::new(cache::Cache::open()), provers, idle: &idle, pending: RefCell::new(Vec::new()), writes: writes::Writes::new(&slots, &publishing), failures: &failures };
         loop {
             let Some(k) = order.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)).copied() else { break };
             if let Err(diagnostic) = checker.check_unit(units[k]) {
-                results.lock().expect("results").push((k, diagnostic));
+                failures.lock().expect("failures").push((units[k].rank(), diagnostic));
             }
         }
         obligations.fetch_add(checker.obligations.get(), std::sync::atomic::Ordering::Relaxed);
         idle.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     };
-    if workers == 1 {
-        work();
-    } else {
-        std::thread::scope(|scope| {
-            for _ in 0..workers {
-                std::thread::Builder::new().stack_size(WORKER_STACK).spawn_scoped(scope, work).expect("worker thread");
-            }
-        });
-    }
-    let mut results = results.into_inner().expect("results");
-    results.sort_by_key(|(k, _)| *k);
-    let mut diagnostics: Vec<Diagnostic> = results.into_iter().map(|(_, d)| d).collect();
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            std::thread::Builder::new().stack_size(WORKER_STACK).spawn_scoped(scope, work).expect("worker thread");
+        }
+    });
+    let mut failures = failures.into_inner().expect("failures");
+    failures.sort_by_key(|(rank, _)| *rank);
+    let mut diagnostics: Vec<Diagnostic> = failures.into_iter().map(|(_, d)| d).collect();
     let mut seen = std::collections::HashSet::new();
     diagnostics.retain(|d| seen.insert((d.span, d.message.clone())));
     Report { diagnostics, obligations: obligations.into_inner() }
@@ -119,12 +131,19 @@ fn worker_count() -> usize {
 }
 
 impl Checker<'_> {
-    fn defers(&self) -> bool {
+    pub fn defers(&self) -> bool {
         self.provers > 1 && !tracing() && std::env::var_os("EVG_OBLIGATIONS").is_none() && std::env::var_os("EVG_DUMP").is_none()
     }
 
     fn check_unit(&self, unit: Unit) -> Result<()> {
-        let walked = self.walk_unit(unit);
+        match unit {
+            Unit::Type(id) => self.settled(self.check_type_decl(id, self.program.type_decl(id))),
+            Unit::Fn(id) => Ok(self.examine(id)).map(|_| ()),
+            Unit::Impl(id) => self.settled(self.walk_impl(id)),
+        }
+    }
+
+    fn settled(&self, walked: Result<()>) -> Result<()> {
         let order = 2 * self.obligations.get() + 1;
         let pending = std::mem::take(&mut *self.pending.borrow_mut());
         match (walked, self.settle(pending)) {
@@ -138,23 +157,29 @@ impl Checker<'_> {
         if pending.is_empty() {
             return None;
         }
-        let next = std::sync::atomic::AtomicUsize::new(0);
+        let (next, limit) = (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0));
         let verdicts = std::sync::Mutex::new(Vec::new());
         let prove = || loop {
             let k = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let Some(obligation) = pending.get(k) else { break };
-            let (result, _) = prove::entailed_counted(&obligation.hyps, &obligation.goal);
+            if k >= limit.load(std::sync::atomic::Ordering::Relaxed) {
+                break;
+            }
+            let (result, _) = prove::entailed_counted(&pending[k].hyps, &pending[k].goal);
             verdicts.lock().expect("verdicts").push((k, result));
         };
-        let threads = (1 + self.idle.load(std::sync::atomic::Ordering::Relaxed)).min(self.provers).min(pending.len());
-        if threads <= 1 {
-            prove();
-        } else {
-            std::thread::scope(|scope| {
-                for _ in 0..threads {
-                    std::thread::Builder::new().stack_size(WORKER_STACK).spawn_scoped(scope, &prove).expect("prover thread");
-                }
-            });
+        for start in (0..pending.len()).step_by(SETTLE_GRAIN) {
+            next.store(start, std::sync::atomic::Ordering::Relaxed);
+            limit.store((start + SETTLE_GRAIN).min(pending.len()), std::sync::atomic::Ordering::Relaxed);
+            let threads = (1 + self.idle.load(std::sync::atomic::Ordering::Relaxed)).min(self.provers).min(SETTLE_GRAIN);
+            if threads <= 1 {
+                prove();
+            } else {
+                std::thread::scope(|scope| {
+                    for _ in 0..threads {
+                        std::thread::Builder::new().stack_size(WORKER_STACK).spawn_scoped(scope, &prove).expect("prover thread");
+                    }
+                });
+            }
         }
         let mut cache = self.cache.borrow_mut();
         let symbols = self.symbols.borrow();
@@ -172,38 +197,35 @@ impl Checker<'_> {
         first
     }
 
-    fn walk_unit(&self, unit: Unit) -> Result<()> {
-        let program = self.program;
-        match unit {
-            Unit::Type(id) => self.check_type_decl(id, program.type_decl(id)),
-            Unit::Fn(id) => {
-                let decl = program.fn_decl(id);
-                if tracing() {
-                    eprintln!("checking {}::{}", program.module_path(decl.module), decl.name);
-                }
-                let started = tracing().then(std::time::Instant::now);
-                let checked = self.check_fn(id);
-                if tracing() {
-                    if let Err(diagnostic) = &checked {
-                        eprintln!("  failed: {}", diagnostic.message);
-                    }
-                    eprintln!("  took {:?} for {}", started.map_or(std::time::Duration::ZERO, |s| s.elapsed()), decl.name);
-                }
-                checked
-            }
-            Unit::Impl(id) => {
-                let started = tracing().then(std::time::Instant::now);
-                let checked = self.check_impl(id);
-                let taken = started.map_or(std::time::Duration::ZERO, |s| s.elapsed());
-                if taken.as_millis() >= 10 {
-                    eprintln!("  took {:?} for impl {}", taken, program.type_name(&program.impl_decl(id).target));
-                }
-                checked
-            }
+    fn walk_impl(&self, id: ImplId) -> Result<()> {
+        let started = tracing().then(std::time::Instant::now);
+        let checked = self.check_impl(id);
+        let taken = started.map_or(std::time::Duration::ZERO, |s| s.elapsed());
+        if taken.as_millis() >= 10 {
+            eprintln!("  took {:?} for impl {}", taken, self.program.type_name(&self.program.impl_decl(id).target));
         }
+        checked
+    }
+
+    fn walk_fn(&self, id: FnId) -> (Result<()>, Vec<reach::Reach>) {
+        let decl = self.program.fn_decl(id);
+        if tracing() {
+            eprintln!("checking {}::{}", self.program.module_path(decl.module), decl.name);
+        }
+        let started = tracing().then(std::time::Instant::now);
+        let mut ctx = self.ctx(id);
+        let checked = ctx.check_body(id);
+        if tracing() {
+            if let Err(diagnostic) = &checked {
+                eprintln!("  failed: {}", diagnostic.message);
+            }
+            eprintln!("  took {:?} for {}", started.map_or(std::time::Duration::ZERO, |s| s.elapsed()), decl.name);
+        }
+        (checked, ctx.written())
     }
 }
 
+const SETTLE_GRAIN: usize = 16;
 const PRUNE_GRAIN: usize = 400;
 const COLLECTION_GRAIN: usize = 2000;
 
@@ -287,6 +309,8 @@ pub struct Ctx<'a> {
     pub floors: Vec<usize>,
     pub frame: Option<Vec<frame::Written>>,
     pub frame_roots: Vec<PlaneId>,
+    pub reach_roots: Vec<(PlaneId, reach::Root)>,
+    pub reached: Vec<reach::Reach>,
     pub pre_state: bool,
     pub merge_floor: Option<u32>,
 }
@@ -311,10 +335,6 @@ impl<'a> Checker<'a> {
             TypeBody::Alias(Type::Unit) => true,
             _ => false,
         }
-    }
-
-    fn check_fn(&self, id: FnId) -> Result<()> {
-        self.ctx(id).check_body(id)
     }
 
     fn check_impl(&self, id: ImplId) -> Result<()> {
@@ -398,6 +418,8 @@ impl<'a> Checker<'a> {
             floors: Vec::new(),
             frame: None,
             frame_roots: Vec::new(),
+            reach_roots: Vec::new(),
+            reached: Vec::new(),
             pre_state: false,
             merge_floor: None,
         }

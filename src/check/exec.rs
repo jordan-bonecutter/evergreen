@@ -1,4 +1,5 @@
 use crate::check::eval::Operand;
+use crate::check::reach::Root;
 use crate::check::state::{Content, Link, PlaneId};
 use crate::check::{Ctx, FactKey, Local, LoopContext, Maintained};
 use crate::diagnostics::{Diagnostic, Result};
@@ -33,6 +34,7 @@ impl Ctx<'_> {
             self.state.assume(prop);
         }
         self.entry = Some(self.state.clone());
+        self.reach_roots = self.named_roots(decl);
         self.frame_roots = self.written_roots(decl);
         self.frame = self.frame_of(decl)?;
         if !decl.ensures.is_empty() {
@@ -74,6 +76,16 @@ impl Ctx<'_> {
             self.assume_well_formed(root)?;
         }
         Ok(())
+    }
+
+    pub fn named_roots(&self, decl: &FnDecl) -> Vec<(PlaneId, Root)> {
+        let receiver = self.self_plane.filter(|_| decl.receiver != ast::Receiver::None).map(|plane| (plane, Root::Receiver));
+        let params = decl.params.iter().filter_map(|param| match (&param.ty, self.lookup(&param.name)) {
+            (Type::Ref(..), Some(Local::Plane(plane))) => self.state.target(plane).map(|target| (target, Root::Pointee(param.name.clone()))),
+            (_, Some(Local::Plane(plane))) => Some((plane, Root::Value(param.name.clone()))),
+            _ => None,
+        });
+        receiver.into_iter().chain(params).collect()
     }
 
     pub fn written_roots(&self, decl: &FnDecl) -> Vec<PlaneId> {

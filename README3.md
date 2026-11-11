@@ -502,16 +502,22 @@ trait Add<Rhs = Self> {
 
 ## Frames
 
-A call changes only what the callee writes. The checker reads the write set
-off the callee's body: assignments, `swap_types`, `drop`, moves, `&mut`
-arguments and the receivers of `mut method&` calls, each resolved to a place
-reachable from `self` or a `&mut` parameter. Everything else keeps its
-value, so an `ensures` says what changed and never lists what did not. An
-indexed write whose index is a pre-state value, such as
-`self.data[old(self.len)]`, stays element-precise; one whose index depends
-on something the body also writes counts as the whole array. A method that
-returns `&mut` is taken to write everything it could reach, since the caller
-may write through the result.
+A call changes only what the callee writes. Each function's write set is
+worked out once, while the function itself is checked: every assignment,
+`swap_types`, `drop` and move is recorded as a place reachable from `self`
+or a `&mut` parameter, and a call it makes adds the callee's own write set,
+so the sets compose through any depth of calls. The result is an implicit
+`modifies`, and it is all a caller ever sees of the body. Everything else
+keeps its value, so an `ensures` says what changed and never lists what did
+not. A write on one branch of an `if` counts as a possible write, so a
+function that sets `self.x` or `self.y` writes both and nothing else. An
+indexed write whose index is a value the function was handed, such as
+`self.data[old(self.len)]`, stays element-precise; any other index counts as
+the whole array. A function that calls itself, directly or through others,
+is taken to write everything it borrows mutably unless it declares
+`modifies`, and so is a method that returns `&mut`, since the caller may
+write through the result. `EVG_TRACE=1` prints each function's inferred
+write set.
 
 A method that returns a reference can say which plane it refers to:
 `ensures plane(result) == plane(self.data[idx])` makes the result an alias of

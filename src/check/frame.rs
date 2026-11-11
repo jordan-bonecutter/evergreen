@@ -1,6 +1,7 @@
 use crate::check::eval::Operand;
 use crate::check::state::{self, Content, Link, PlaneId};
 use crate::check::Ctx;
+use crate::check::reach::Root;
 use crate::diagnostics::{Diagnostic, Result};
 use crate::logic::term::{Prop, TermRef, store, select, var, variables};
 use crate::model::decls::{FnDecl, Owner};
@@ -9,9 +10,6 @@ use crate::model::types::{FnId, Type};
 use crate::source::Span;
 use crate::syntax::ast::{self, Block, Expr, ExprKind, Pattern, RefKind, StmtKind, UnaryOp};
 use std::collections::HashSet;
-
-const INLINING_DEPTH: usize = 1;
-const INLINING_LIMIT: usize = 32;
 
 #[derive(Clone)]
 pub enum Written {
@@ -30,15 +28,15 @@ impl Written {
 }
 
 impl<'a> Ctx<'a> {
-    pub fn callee_writes(&mut self, decl: &FnDecl, writable: &[PlaneId]) -> Result<Vec<Written>> {
+    pub fn callee_writes(&mut self, id: FnId, writable: &[PlaneId]) -> Result<Vec<Written>> {
+        let decl = self.program().fn_decl(id);
         if !decl.modifies.is_empty() {
             return self.declared_writes(&decl.modifies);
         }
-        let returns_mutable = matches!(decl.ret, Type::Ref(RefKind::Mutable, _)) && !decl.ensures.iter().any(|clause| alias_clause(clause).is_some());
-        match &decl.body {
-            ast::FnBody::Block(body) | ast::FnBody::Lemma(body) if !returns_mutable => Ok(self.body_writes(body)),
-            _ => Ok(writable.iter().map(|plane| Written::Plane(*plane)).collect()),
-        }
+        let aliased = decl.ensures.iter().any(|clause| alias_clause(clause).is_some());
+        let inferred = (aliased || !matches!(decl.ret, Type::Ref(RefKind::Mutable, _))).then(|| self.checker.writes_of(id)).flatten();
+        let landed = inferred.and_then(|reaches| reaches.iter().map(|reach| self.landed(reach, &|root| Some(root.own()))).collect::<Option<Vec<Written>>>());
+        Ok(landed.unwrap_or_else(|| writable.iter().map(|plane| Written::Plane(*plane)).collect()))
     }
 
     pub fn declared_writes(&mut self, modifies: &[Expr]) -> Result<Vec<Written>> {
@@ -107,7 +105,7 @@ impl<'a> Ctx<'a> {
         let mut pending: Vec<PlaneId> = Vec::new();
         let mut noted: HashSet<PlaneId> = HashSet::new();
         for target in &targets {
-            for write in self.written_places(target, 0) {
+            for write in self.written_places(target) {
                 let indices: Vec<TermRef> = match &write {
                     Written::Element(_, index) => vec![index.clone()],
                     Written::Range(_, low, high) => std::iter::once(low.clone()).chain(high.clone()).collect(),
@@ -143,7 +141,7 @@ impl<'a> Ctx<'a> {
         writes
     }
 
-    fn written_places(&mut self, target: &Expr, depth: usize) -> Vec<Written> {
+    fn written_places(&mut self, target: &Expr) -> Vec<Written> {
         match &target.kind {
             ExprKind::MethodCall { receiver, method, args, .. } if contains_call(receiver) => {
                 let Some((plane, ty)) = self.typed(receiver) else { return Vec::new() };
@@ -158,19 +156,13 @@ impl<'a> Ctx<'a> {
             ExprKind::MethodCall { receiver, method, args, .. } => {
                 let Some(plane) = self.place_plane(receiver) else { return Vec::new() };
                 let Some((receiver_plane, id)) = self.method_target(plane, &method.name, target.span) else { return Vec::new() };
-                let decl = self.program().fn_decl(id);
-                if !decl.modifies.is_empty() {
-                    return self.composed_writes(decl, Some(receiver), args);
-                }
-                if let Some(writes) = self.inlined_writes(decl, Some(receiver), args, depth) {
-                    return writes;
-                }
-                let mut writes = Vec::new();
-                if matches!(decl.receiver, ast::Receiver::Value | ast::Receiver::Mutable) {
-                    writes.push(Written::Plane(receiver_plane));
-                }
-                writes.extend(self.argument_writes(args));
-                writes
+                let taken = self.program().fn_decl(id).receiver;
+                let held = |kind: ast::Receiver| (taken == kind).then_some(Written::Plane(receiver_plane));
+                let written = match self.summarized(id, Some(receiver), args) {
+                    Some(writes) => writes,
+                    None => held(ast::Receiver::Mutable).into_iter().chain(self.argument_writes(args)).collect(),
+                };
+                held(ast::Receiver::Value).into_iter().chain(written).collect()
             }
             ExprKind::Call { callee, args } => {
                 if let ExprKind::Path(path) = &callee.kind {
@@ -178,17 +170,11 @@ impl<'a> Ctx<'a> {
                         return args.iter().filter_map(|a| self.place_plane(a).map(Written::Plane)).collect();
                     }
                 }
-                let decl = match self.eval(callee) {
-                    Ok(Operand::Fn(callee)) if callee.id.0 < u32::MAX - 1000 => self.program().fn_decl(callee.id),
-                    _ => return self.argument_writes(args),
+                let summarized = match self.eval(callee) {
+                    Ok(Operand::Fn(callee)) if callee.id.0 < u32::MAX - 1000 => self.summarized(callee.id, None, args),
+                    _ => None,
                 };
-                if !decl.modifies.is_empty() {
-                    return self.composed_writes(decl, None, args);
-                }
-                if let Some(writes) = self.inlined_writes(decl, None, args, depth) {
-                    return writes;
-                }
-                self.argument_writes(args)
+                summarized.unwrap_or_else(|| self.argument_writes(args))
             }
             ExprKind::Index(base, index) => {
                 if contains_call(base) {
@@ -243,34 +229,22 @@ impl<'a> Ctx<'a> {
         writes
     }
 
-    fn inlined_writes(&mut self, decl: &FnDecl, receiver: Option<&Expr>, args: &[Expr], depth: usize) -> Option<Vec<Written>> {
-        let aliasing = decl.ensures.iter().any(|clause| alias_clause(clause).is_some());
-        let body = match &decl.body {
-            ast::FnBody::Block(body) | ast::FnBody::Lemma(body) if depth < INLINING_DEPTH && (aliasing || !matches!(decl.ret, Type::Ref(RefKind::Mutable, _))) => body,
-            _ => return None,
+    fn summarized(&mut self, id: FnId, receiver: Option<&Expr>, args: &[Expr]) -> Option<Vec<Written>> {
+        let decl = self.program().fn_decl(id);
+        if !decl.modifies.is_empty() {
+            let substitutions: Vec<(String, Expr)> = decl.params.iter().zip(args).map(|(param, arg)| (param.name.clone(), arg.clone())).collect();
+            let instantiated: Vec<Expr> = decl.modifies.iter().map(|place| instantiate(place, &substitutions, receiver)).collect();
+            return Some(self.declared_writes(&instantiated).unwrap_or_default());
+        }
+        let aliased = decl.ensures.iter().any(|clause| alias_clause(clause).is_some());
+        let reaches = (aliased || !matches!(decl.ret, Type::Ref(RefKind::Mutable, _))).then(|| self.checker.writes_of(id)).flatten()?;
+        let argument = |name: &str| decl.params.iter().zip(args).find(|(param, _)| param.name == name).map(|(_, argument)| argument).filter(|argument| !contains_call(argument));
+        let root = |root: &Root| match root {
+            Root::Receiver => receiver.cloned(),
+            Root::Pointee(name) => argument(name).map(referent),
+            Root::Value(name) => argument(name).cloned(),
         };
-        let mut substitutions: Vec<(String, Expr)> = decl.params.iter().zip(args).map(|(param, arg)| (param.name.clone(), arg.clone())).collect();
-        let mut targets = Vec::new();
-        let mut aliases = Vec::new();
-        collect_block(body, &mut targets, &mut aliases);
-        let mut locals = Vec::new();
-        declared_names(body, &mut locals);
-        substitutions.extend(locals.into_iter().map(|name| (name, hidden())));
-        let instantiated = distinct(targets.iter().map(|target| instantiate(target, &substitutions, receiver)).collect());
-        if instantiated.len() > INLINING_LIMIT {
-            return None;
-        }
-        let mut writes = Vec::new();
-        for target in &instantiated {
-            writes.extend(self.written_places(target, depth + 1));
-        }
-        Some(writes)
-    }
-
-    fn composed_writes(&mut self, decl: &FnDecl, receiver: Option<&Expr>, args: &[Expr]) -> Vec<Written> {
-        let substitutions: Vec<(String, Expr)> = decl.params.iter().zip(args).map(|(param, arg)| (param.name.clone(), arg.clone())).collect();
-        let instantiated: Vec<Expr> = decl.modifies.iter().map(|place| instantiate(place, &substitutions, receiver)).collect();
-        self.declared_writes(&instantiated).unwrap_or_default()
+        reaches.iter().map(|reach| self.landed(reach, &root)).collect()
     }
 
     fn typed(&mut self, expr: &Expr) -> Option<(PlaneId, Type)> {
@@ -480,6 +454,7 @@ impl<'a> Ctx<'a> {
     }
 
     pub fn frame_check(&mut self, plane: PlaneId, span: Span) -> Result<()> {
+        self.note(&[Written::Plane(plane)]);
         if self.frame.is_some() && !self.covered(&Written::Plane(plane), span)? {
             return Err(Diagnostic::new(span, format!("`{}` is written here, but `modifies` does not declare it", self.state.plane(plane).name)));
         }
@@ -646,42 +621,11 @@ fn contains_call(expr: &Expr) -> bool {
     found
 }
 
-fn hidden() -> Expr {
-    let name = ast::Ident { name: "\u{0}".to_owned(), span: Span::new(crate::source::FileId(0), 0, 0) };
-    Expr { span: Span::new(crate::source::FileId(0), 0, 0), kind: ExprKind::Path(ast::Path { segments: vec![ast::PathSegment { name, generics: Vec::new() }], span: Span::new(crate::source::FileId(0), 0, 0) }) }
-}
-
-fn declared_names(block: &Block, out: &mut Vec<String>) {
-    for stmt in &block.stmts {
-        match &stmt.kind {
-            StmtKind::Let { pattern: Pattern::Binding(name), init, .. } => {
-                out.push(name.name.clone());
-                declared_in_expr(init, out);
-            }
-            StmtKind::Let { pattern: Pattern::Destructure(names), init, .. } => {
-                out.extend(names.iter().map(|n| n.name.clone()));
-                declared_in_expr(init, out);
-            }
-            StmtKind::While { condition, body } => {
-                declared_in_expr(condition, out);
-                declared_names(body, out);
-            }
-            StmtKind::Expr { expr, .. } | StmtKind::Return(Some(expr)) | StmtKind::Assign { value: expr, .. } => declared_in_expr(expr, out),
-            _ => {}
-        }
+fn referent(reference: &Expr) -> Expr {
+    match &reference.kind {
+        ExprKind::Unary(UnaryOp::Ref(_), inner) => (**inner).clone(),
+        _ => Expr { span: reference.span, kind: ExprKind::Unary(UnaryOp::Deref, Box::new(reference.clone())) },
     }
-    if let Some(tail) = &block.tail {
-        declared_in_expr(tail, out);
-    }
-}
-
-fn declared_in_expr(expr: &Expr, out: &mut Vec<String>) {
-    crate::check::panics::walk_expr(expr, &mut |e| match &e.kind {
-        ExprKind::Block(block) | ExprKind::Update { body: block, .. } => declared_names(block, out),
-        ExprKind::If { then, .. } => declared_names(then, out),
-        ExprKind::Match { arms, .. } => out.extend(arms.iter().filter_map(|arm| arm.binding.as_ref()).map(|b| b.name.clone())),
-        _ => {}
-    });
 }
 
 fn pointee(ty: Type) -> Type {

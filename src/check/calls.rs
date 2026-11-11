@@ -242,7 +242,8 @@ impl Ctx<'_> {
                 self.prove(&prop, span, &format!("precondition of `{}`", decl.name)).map_err(|d| d.note_at(clause.span, "required here"))?;
             }
             let snapshot = self.state.clone();
-            let writes = self.callee_writes(decl, &writable)?;
+            let writes = self.callee_writes(callee.id, &writable)?;
+            self.note(&writes);
             for write in &writes {
                 if !self.covered(write, span)? {
                     return Err(Diagnostic::new(span, format!("`{}` writes `{}`, which `modifies` does not declare", decl.name, self.state.plane(write.plane()).name)));
