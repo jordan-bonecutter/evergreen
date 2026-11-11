@@ -512,29 +512,30 @@ impl<'a> Ctx<'a> {
             other => Some(other.clone()),
         };
         let Some(selection) = selection else { return Ok(false) };
-        for declared in &frame {
-            let goal = match (&selection, declared) {
-                (Written::Element(array, index), Written::Element(declared_array, declared_index)) if array == declared_array => Prop::eq(index.clone(), declared_index.clone()),
+        let goals: Vec<Prop> = frame
+            .iter()
+            .filter_map(|declared| match (&selection, declared) {
+                (Written::Element(array, index), Written::Element(declared_array, declared_index)) if array == declared_array => Some(Prop::eq(index.clone(), declared_index.clone())),
                 (Written::Element(array, index), Written::Range(declared_array, low, high)) if array == declared_array => {
                     let mut inside = vec![Prop::Le(low.clone(), index.clone())];
                     inside.extend(high.clone().map(|high| Prop::Lt(index.clone(), high)));
-                    Prop::and(inside)
+                    Some(Prop::and(inside))
                 }
                 (Written::Range(array, low, high), Written::Range(declared_array, declared_low, declared_high)) if array == declared_array => {
-                    let mut inside = vec![Prop::Le(declared_low.clone(), low.clone())];
+                    let within = Prop::Le(declared_low.clone(), low.clone());
                     match (high, declared_high) {
-                        (_, None) => {}
-                        (Some(high), Some(declared_high)) => inside.push(Prop::Le(high.clone(), declared_high.clone())),
-                        (None, Some(_)) => continue,
+                        (_, None) => Some(within),
+                        (Some(high), Some(declared_high)) => Some(Prop::and([within, Prop::Le(high.clone(), declared_high.clone())])),
+                        (None, Some(_)) => None,
                     }
-                    Prop::and(inside)
                 }
-                _ => continue,
-            };
-            self.prove(&goal, span, "the write stays within the declared `modifies`")?;
-            return Ok(true);
+                _ => None,
+            })
+            .collect();
+        if goals.is_empty() {
+            return Ok(false);
         }
-        Ok(false)
+        self.prove(&Prop::or(goals), span, "the write stays within the declared `modifies`").map(|()| true)
     }
 
     fn element_of(&self, plane: PlaneId) -> Option<(PlaneId, TermRef)> {

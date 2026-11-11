@@ -269,3 +269,62 @@ ideal impl RegisterMachine {
     ...
 }
 ```
+
+## Changing a Type with `as`
+
+`x as U` gives the value in `x` the type `U`. The bytes stay as they are, so
+no code runs. It compiles only when both of these hold:
+
+- The type of `x` and `U` have the same shape.
+- The value meets everything `U` requires. The compiler proves that where the
+  `as` is written.
+
+```evg
+type Small = u8 where self < 10;
+
+fn digit(d: Small) -> u8
+    ensures result < 58
+{
+    48 + d as u8
+}
+
+fn main() -> isize {
+    let seven: u8 = 7;
+    digit(seven as Small) as isize
+}
+```
+
+`seven as Small` has to prove `7 < 10`. `d as u8` has nothing to prove,
+because a `u8` requires nothing a `Small` does not already have.
+
+What is proven depends on what `U` adds:
+
+| From | To | Proven |
+| --- | --- | --- |
+| `T` | `type U = T where ...` | the facts of `U` |
+| `type U = T where ...` | `T` | nothing |
+| `A \| B` | `A` | `typeof(x) == A` |
+| `A` | `A \| B` | nothing |
+| `unique(array_head(type: T \| shape(T), ...))` | `unique(array_head(type: T, ...))` | every element is a `T` |
+| `unique(array_head(type: T, ...))` | `unique(array_head(type: T \| shape(T), ...))` | nothing |
+
+Things to know:
+
+- A value that cannot be copied moves into its new type, and the old name is
+  gone, as with any other move.
+- A struct or a pattern has its own shape, so two of them with the same
+  fields still do not convert.
+- An `array_head(type: T, ...)` holds a `T` in every element at all times.
+  An element can be read, assigned or swapped with another `T`. It cannot be
+  moved out or dropped. To take the elements apart, give the array the type
+  `T | shape(T)` first.
+- Inside a proposition `as` only checks the shapes. Nothing is proven and
+  nothing moves.
+
+Three other things are written `as` and are not type changes:
+
+- Between two number types it is a conversion. It runs the target's `cast`
+  op and the bytes can change. When `U` is a number type with facts, the
+  facts are proven after the conversion.
+- `x as Full` on a pattern reads the payload of that variant.
+- `unique(...) as shared(...)` and back change who owns the allocation.

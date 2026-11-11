@@ -206,6 +206,14 @@ impl Ctx<'_> {
         id
     }
 
+    pub fn hand_over(&mut self, from: PlaneId, to: PlaneId) {
+        match (self.state.plane(from).content.clone(), self.state.plane(to).content.clone()) {
+            (Content::Pointer { target, .. }, _) if self.state.attached(from, target) => self.state.plane_mut(target).parent = Some((to, Link::Deref)),
+            (Content::Struct(given), Content::Struct(taken)) => given.iter().zip(&taken).for_each(|((_, old), (_, new))| self.hand_over(*old, *new)),
+            _ => {}
+        }
+    }
+
     pub fn kill(&mut self, plane: PlaneId, allocations: bool) {
         let dying = if allocations { self.state.possessions(plane) } else { self.state.fields(plane) };
         if crate::check::tracing() {
@@ -378,8 +386,22 @@ impl Ctx<'_> {
         let name = format!("{}[{}]", self.view().plane(array).name, crate::check::prove::render_term(self.program(), &self.state.symbols.borrow(), &index));
         let id = self.state.add_plane(&name, element.clone(), Content::Moved, Some((array, Link::Element(index.clone()))));
         self.derive(id, select(values, index.clone()), &element);
-        self.state.plane_mut(id).type_term = Some(select(types, index));
+        let tag = match &element {
+            Type::Union(_) => select(types, index),
+            single => self.state.tag(single),
+        };
+        self.state.plane_mut(id).type_term = Some(tag);
         Ok(id)
+    }
+
+    pub fn fits_element(&self, element: PlaneId, ty: &Type, span: Span) -> Result<()> {
+        let Some((array, Link::Element(_))) = self.state.plane(element).parent.clone() else { return Ok(()) };
+        let Some(declared) = self.element_type(array) else { return Ok(()) };
+        if declared.members().iter().any(|member| member.erase_places() == ty.erase_places()) {
+            return Ok(());
+        }
+        let (name, holder) = (&self.state.plane(element).name, &self.state.plane(array).name);
+        Err(Diagnostic::new(span, format!("`{name}` cannot hold a `{}`: every element of `{holder}` is a `{}`", self.program().type_name(ty), self.program().type_name(&declared))))
     }
 
     pub fn derive(&mut self, id: PlaneId, term: TermRef, ty: &Type) {
@@ -603,14 +625,8 @@ impl Ctx<'_> {
     pub fn align_array_view(&mut self, view: PlaneId, expected: &Type, span: Span) -> Result<bool> {
         let Type::ArrayHead { element: want_element, length: want_length } = expected else { return Ok(false) };
         let Type::ArrayHead { element: have_element, length: have_length } = self.resolve_places(&self.state.plane(view).ty.clone(), self.owner_of(view)) else { return Ok(false) };
-        if have_length != *want_length {
-            let (PlaceRoot::Plane(have), PlaceRoot::Plane(want)) = (&have_length.root, &want_length.root) else { return Ok(false) };
-            if !have_length.projections.is_empty() || !want_length.projections.is_empty() {
-                return Ok(false);
-            }
-            let have = self.state.value(PlaneId(*have));
-            let want = self.state.value(PlaneId(*want));
-            self.prove(&Prop::eq(have, want), span, "the slice has the length its type requires")?;
+        if !self.same_length(&have_length, want_length, span)? {
+            return Ok(false);
         }
         if !self.types().same(&have_element, want_element) {
             if !have_element.members().iter().any(|m| self.types().same(m, want_element)) {
@@ -630,6 +646,18 @@ impl Ctx<'_> {
         self.state.plane_mut(view).declared = expected.clone();
         self.state.set_type(view, expected.clone());
         Ok(true)
+    }
+
+    pub fn same_length(&mut self, have: &Place, want: &Place, span: Span) -> Result<bool> {
+        if have == want {
+            return Ok(true);
+        }
+        let (PlaceRoot::Plane(have_root), PlaceRoot::Plane(want_root)) = (&have.root, &want.root) else { return Ok(false) };
+        if !have.projections.is_empty() || !want.projections.is_empty() {
+            return Ok(false);
+        }
+        let (have, want) = (self.state.value(PlaneId(*have_root)), self.state.value(PlaneId(*want_root)));
+        self.prove(&Prop::eq(have, want), span, "the slice has the length its type requires").map(|()| true)
     }
 
     pub fn merge_planes(&mut self, condition: &Prop, a: PlaneId, b: PlaneId, name: &str, parent: Option<(PlaneId, Link)>) -> Result<PlaneId> {

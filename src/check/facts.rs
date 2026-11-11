@@ -37,6 +37,9 @@ impl Ctx<'_> {
     }
 
     fn invariants_including(&mut self, plane: PlaneId, include_lifted: bool) -> Result<Vec<(FactKey, Prop)>> {
+        if self.state.plane(plane).ty.is_shape() {
+            return Ok(Vec::new());
+        }
         let mut out = self.type_invariants(plane, include_lifted)?;
         let subject = match self.state.plane(plane).content {
             Content::Pointer { target, .. } => target,

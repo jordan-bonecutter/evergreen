@@ -160,6 +160,41 @@ impl Types<'_> {
         Some(inner.substitute_params(&self.bindings(decl, args)))
     }
 
+    pub fn unwrapped(&self, ty: &Type) -> Vec<Type> {
+        std::iter::successors(Some(ty.clone()), |ty| self.underlying(ty)).collect()
+    }
+
+    pub fn refined(&self, ty: &Type) -> bool {
+        self.unwrapped(ty).iter().any(|level| matches!(level, Type::Named(id, _) if !self.program.type_decl(*id).facts.is_empty()))
+    }
+
+    pub fn shape(&self, ty: &Type) -> Type {
+        let nowhere = Place { root: PlaceRoot::Result, projections: Vec::new() };
+        match ty {
+            Type::Shape(inner) => self.shape(inner),
+            Type::Named(..) => self.underlying(ty).map_or_else(|| ty.erase_places(), |inner| self.shape(&inner)),
+            Type::Ref(_, pointee) | Type::Unique(pointee, _) | Type::Shared(pointee, _) => Type::Unique(Box::new(self.shape(pointee)), nowhere),
+            Type::ArrayHead { element, .. } => Type::ArrayHead { element: Box::new(self.shape(element)), length: nowhere },
+            Type::Union(members) => {
+                let mut shapes: Vec<Type> = Vec::new();
+                for shape in members.iter().map(|member| self.shape(member)) {
+                    if !shapes.contains(&shape) {
+                        shapes.push(shape);
+                    }
+                }
+                if shapes.iter().any(|shape| matches!(shape, Type::Unique(..))) {
+                    shapes.retain(|shape| *shape != Type::Null);
+                }
+                if shapes.len() == 1 { shapes.remove(0) } else { Type::Union(shapes) }
+            }
+            other => other.clone(),
+        }
+    }
+
+    pub fn same_shape(&self, a: &Type, b: &Type) -> bool {
+        self.same(&self.shape(a), &self.shape(b))
+    }
+
     pub fn variants(&self, ty: &Type) -> Option<Vec<(String, Option<Type>)>> {
         if let Type::Union(members) = ty {
             let mut patterns = members.iter().filter(|m| matches!(m, Type::Named(..)) && self.variants(m).is_some());

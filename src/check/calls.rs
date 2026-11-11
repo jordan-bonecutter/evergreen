@@ -344,7 +344,7 @@ impl Ctx<'_> {
         }
     }
 
-    fn operand_type(&mut self, operand: &Operand) -> Type {
+    pub fn operand_type(&mut self, operand: &Operand) -> Type {
         match operand {
             Operand::Place(plane) => self.resolve_places(&self.state.plane(*plane).ty.clone(), self.owner_of(*plane)),
             Operand::Value(_, ty) => ty.clone(),
@@ -530,6 +530,7 @@ impl Ctx<'_> {
 
     fn write_raw(&mut self, plane: PlaneId, content: Content, term: crate::logic::term::TermRef, ty: Type, type_term: crate::logic::term::TermRef, span: Span) -> Result<()> {
         self.frame_check(plane, span)?;
+        self.fits_element(plane, &ty, span)?;
         if let Some((parent, Link::Element(index))) = self.state.plane(plane).parent.clone() {
             if let Content::Array { values, types } = self.state.plane(parent).content.clone() {
                 let values = store(values, index.clone(), term);

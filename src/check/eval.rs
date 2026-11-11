@@ -948,6 +948,9 @@ impl Ctx<'_> {
             let index = self.state.symbols.borrow_mut().fresh("i");
             let i = crate::logic::term::var(index);
             let tag_of = crate::logic::term::select(types, i.clone());
+            if !matches!(element, Type::Union(_)) {
+                return Ok(if self.type_has_tag(&element, tag) { Prop::True } else { Prop::False });
+            }
             let options: Vec<Prop> = element.members().iter().filter(|m| self.type_has_tag(m, tag)).map(|m| Prop::eq(tag_of.clone(), self.state.tag(m))).collect();
             let length = self.array_length(plane).ok_or_else(|| Diagnostic::new(span, format!("the length of `{}` is not known", self.view().plane(plane).name)))?;
             let in_range = Prop::and([Prop::Le(int(0), i.clone()), Prop::Lt(i, length)]);
@@ -1211,56 +1214,6 @@ impl Ctx<'_> {
         let goal = Prop::eq(self.state.type_term(plane), self.state.tag(&inner));
         let name = self.view().plane(plane).name.clone();
         self.prove(&goal, span, &format!("`{name}` holds a `{}` here", self.program().type_name(&inner)))
-    }
-
-    pub fn cast(&mut self, operand: Operand, target: Type, span: Span) -> Result<Operand> {
-        if let Operand::Place(plane) = &operand {
-            let plane = *plane;
-            self.known_shape(plane, span)?;
-            let source = self.view().plane(plane).ty.clone();
-            if let (Type::Shared(..), Type::Unique(inner, allocator)) = (&target, &source) {
-                let allocation = self.state.target(plane).expect("unique target");
-                self.state.share_counts.insert(allocation, int(1));
-                let shared = Type::Shared(inner.clone(), allocator.clone());
-                let moved = self.copy_plane(plane, &format!("{} as shared", self.view().plane(plane).name), None, None);
-                self.state.plane_mut(moved).declared = shared.clone();
-                self.state.set_type(moved, shared);
-                self.mark_moved(plane, span)?;
-                return Ok(Operand::Place(moved));
-            }
-            if let Type::Unique(..) = &target {
-                if let Type::Shared(inner, allocator) = &source {
-                    let allocation = self.state.target(plane).expect("shared target");
-                    let count = self.share_count(allocation);
-                    self.prove(&Prop::eq(count, int(1)), span, "the shared pointer is the only one")?;
-                    self.adjust_share_count(allocation, -1);
-                    let unique = Type::Unique(inner.clone(), allocator.clone());
-                    let moved = self.copy_plane(plane, &format!("{} as unique", self.view().plane(plane).name), None, None);
-                    self.state.plane_mut(moved).declared = unique.clone();
-                    self.state.set_type(moved, unique);
-                    self.mark_moved(plane, span)?;
-                    return Ok(Operand::Place(moved));
-                }
-            }
-        }
-        let (term, source) = self.read(operand.clone(), span)?;
-        if self.types().machine(&source).is_some() && self.types().machine(&target).is_some() {
-            if self.in_proposition || self.types().same(&self.types().scalar_base(&source), &self.types().scalar_base(&target)) {
-                return Ok(Operand::Value(term, target));
-            }
-            let (result, _) = self.apply_op("cast", "as", vec![(term, source)], Some(self.types().scalar_base(&target)), span)?;
-            return Ok(Operand::Value(result, target));
-        }
-        if let Some(underlying) = self.types().underlying(&source) {
-            if self.types().same(&underlying, &target) {
-                return Ok(Operand::Value(term, target));
-            }
-        }
-        if source.is_literal() && self.types().machine(&target).is_some() {
-            let term = self.coerce(term, &source, &target, span)?;
-            return Ok(Operand::Value(term, target));
-        }
-        Err(Diagnostic::new(span, format!("cannot cast `{}` to `{}`", self.program().type_name(&source), self.program().type_name(&target))))
     }
 
     pub fn borrow_place(&mut self, expr: &Expr, span: Span) -> Result<Operand> {

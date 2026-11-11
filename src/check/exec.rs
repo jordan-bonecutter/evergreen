@@ -349,6 +349,7 @@ impl Ctx<'_> {
                 self.resolve_subtree(copy, owner);
                 self.state.plane_mut(copy).writable = true;
                 if !self.is_copiable(&source_type) {
+                    self.hand_over(source, copy);
                     self.consume(source, span)?;
                 } else {
                     self.note_copy(source);
@@ -444,6 +445,7 @@ impl Ctx<'_> {
                 Type::Union(members) => members.into_iter().find(|m| !m.is_shape()).unwrap_or(Type::Unit),
                 other => other,
             };
+            self.fits_element(plane, &ty.clone().shape(), span)?;
             if let Content::Array { values, types } = self.state.plane(parent).content.clone() {
                 let shape = self.state.tag(&ty.shape());
                 self.state.plane_mut(parent).content = Content::Array { values, types: store(types, index, shape) };
@@ -514,6 +516,9 @@ impl Ctx<'_> {
             Content::Struct(_) => {
                 let Operand::Place(source) = &value else { unreachable!() };
                 let copy = self.copy_plane(*source, &self.state.plane(target).name.clone(), None, None);
+                if !self.is_copiable(&stored_type) {
+                    self.hand_over(*source, copy);
+                }
                 let Content::Struct(children) = self.state.plane(copy).content.clone() else { unreachable!() };
                 for (_, child) in &children {
                     self.state.plane_mut(*child).parent = Some((target, self.state.plane(*child).parent.clone().map(|(_, link)| link).unwrap_or(Link::Deref)));
@@ -526,6 +531,9 @@ impl Ctx<'_> {
             if self.is_copiable(&stored_type) {
                 self.note_copy(*source);
             } else {
+                if matches!(content, Content::Pointer { .. }) {
+                    self.hand_over(*source, target);
+                }
                 self.consume(*source, span)?;
             }
         }
@@ -547,6 +555,7 @@ impl Ctx<'_> {
                 self.state.plane_mut(target).content = content.clone();
                 self.state.plane_mut(target).lazy = None;
                 let term = self.state.value(target);
+                let stored_type = self.element_type(parent).into_iter().flat_map(|element| element.members()).find(|member| self.types().equivalent(member, &stored_type)).unwrap_or(stored_type);
                 let tag = self.state.tag(&stored_type);
                 let types = if self.state.plane(target).type_term.as_ref() == Some(&tag) { types } else { store(types, index.clone(), tag) };
                 for element in self.state.elements_of(parent) {
