@@ -191,6 +191,12 @@ pub enum FnKind {
 }
 
 #[derive(Debug, Clone)]
+pub struct Modified {
+    pub place: Expr,
+    pub when: Option<Expr>,
+}
+
+#[derive(Debug, Clone)]
 pub struct FnDecl {
     pub kind: FnKind,
     pub name: Ident,
@@ -200,7 +206,7 @@ pub struct FnDecl {
     pub ret: Option<TypeExpr>,
     pub requires: Vec<Expr>,
     pub ensures: Vec<Expr>,
-    pub modifies: Vec<Expr>,
+    pub modifies: Vec<Modified>,
     pub body: FnBody,
 }
 

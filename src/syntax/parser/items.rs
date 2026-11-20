@@ -236,7 +236,9 @@ impl Parser {
                 ensures.push(self.with_struct_literals(false, |parser| parser.expr())?);
             } else if self.eat_keyword("modifies") {
                 loop {
-                    modifies.push(self.with_struct_literals(false, |parser| parser.expr())?);
+                    let place = self.with_struct_literals(false, |parser| parser.expr())?;
+                    let when = if self.eat_keyword("if") { Some(self.with_struct_literals(false, |parser| parser.expr())?) } else { None };
+                    modifies.push(Modified { place, when });
                     if !self.eat(&Token::Comma) {
                         break;
                     }

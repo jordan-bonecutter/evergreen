@@ -643,6 +643,7 @@ impl Ctx<'_> {
         self.floors.push(base_hyps);
         let saved_maintained = self.maintained.clone();
         self.state.assume(condition.clone());
+        self.branch(&condition);
         let outcome = self.block_with_flow(then);
         let before = self.snapshots.pop().expect("branch snapshot");
         let pre = before.clone();
@@ -651,6 +652,7 @@ impl Ctx<'_> {
         let then_state = std::mem::replace(&mut self.state, before);
         self.maintained = saved_maintained.clone();
         self.state.assume(condition.clone().not());
+        self.branch(&condition.clone().not());
         self.expected = expected;
         let (else_value, else_flow) = match otherwise {
             Some(otherwise) => {

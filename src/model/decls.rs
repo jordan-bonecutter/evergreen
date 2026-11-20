@@ -81,7 +81,7 @@ pub struct FnDecl {
     pub ret: Type,
     pub requires: Vec<ast::Expr>,
     pub ensures: Vec<ast::Expr>,
-    pub modifies: Vec<ast::Expr>,
+    pub modifies: Vec<ast::Modified>,
     pub body: ast::FnBody,
     pub public: bool,
     pub span: Span,

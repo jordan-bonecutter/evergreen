@@ -5,6 +5,7 @@ use std::rc::Rc;
 
 use indexmap::IndexMap;
 
+use crate::check::reach::Given;
 use crate::logic::term::{Prop, TermRef, Var, constant, named, var, variables};
 use crate::model::decls::Fact;
 use crate::model::resolve::scope::GenericInScope;
@@ -99,6 +100,7 @@ impl Symbols {
 pub struct State {
     pub planes: IndexMap<PlaneId, Plane>,
     pub hyps: Vec<Prop>,
+    pub path: Vec<Given>,
     seen: HashSet<u64>,
     pub share_counts: IndexMap<PlaneId, TermRef>,
     pub symbols: Rc<RefCell<Symbols>>,
@@ -128,7 +130,7 @@ pub fn plane_terms(plane: &Plane, out: &mut Vec<TermRef>) {
 
 impl State {
     pub fn new(symbols: Rc<RefCell<Symbols>>) -> Self {
-        State { planes: IndexMap::new(), hyps: Vec::new(), seen: HashSet::new(), share_counts: IndexMap::new(), symbols }
+        State { planes: IndexMap::new(), hyps: Vec::new(), path: Vec::new(), seen: HashSet::new(), share_counts: IndexMap::new(), symbols }
     }
 
     pub fn retract_hyp(&mut self, index: usize) {

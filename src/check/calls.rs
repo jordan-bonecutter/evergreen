@@ -244,12 +244,12 @@ impl Ctx<'_> {
             let snapshot = self.state.clone();
             let writes = self.callee_writes(callee.id, &writable)?;
             self.note(&writes);
-            for write in &writes {
-                if !self.covered(write, span)? {
-                    return Err(Diagnostic::new(span, format!("`{}` writes `{}`, which `modifies` does not declare", decl.name, self.state.plane(write.plane()).name)));
+            for guarded in &writes {
+                if !self.covered(&guarded.write, &guarded.when, span)? {
+                    return Err(Diagnostic::new(span, format!("`{}` writes `{}`, which `modifies` does not declare", decl.name, self.state.plane(guarded.write.plane()).name)));
                 }
             }
-            self.apply_writes(&writes)?;
+            self.apply_guarded(&writes)?;
             let ret = substitute(&decl.ret);
             let result = self.materialize(&format!("{}(..)", decl.name), &ret, None);
             self.resolve_subtree(result, callee.receiver);

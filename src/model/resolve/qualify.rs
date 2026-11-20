@@ -173,7 +173,7 @@ impl Qualifier<'_> {
             qualifier.scoped(locals, |qualifier| {
                 decl.params.iter_mut().for_each(|param| qualifier.ty(&mut param.ty));
                 decl.ret.iter_mut().for_each(|ret| qualifier.ty(ret));
-                decl.requires.iter_mut().chain(&mut decl.ensures).chain(&mut decl.modifies).for_each(|clause| qualifier.expr(clause));
+                decl.requires.iter_mut().chain(&mut decl.ensures).chain(decl.modifies.iter_mut().flat_map(|modified| std::iter::once(&mut modified.place).chain(&mut modified.when))).for_each(|clause| qualifier.expr(clause));
                 match &mut decl.body {
                     FnBody::Block(block) | FnBody::Lemma(block) => qualifier.block(block),
                     FnBody::Extern(proof) => proof.steps.iter_mut().for_each(|step| qualifier.expr(step)),

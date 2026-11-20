@@ -8,7 +8,7 @@ use crate::model::decls::{FnDecl, Owner};
 
 use crate::model::types::{FnId, Type};
 use crate::source::Span;
-use crate::syntax::ast::{self, Block, Expr, ExprKind, Pattern, RefKind, StmtKind, UnaryOp};
+use crate::syntax::ast::{self, Block, Expr, ExprKind, Modified, Pattern, RefKind, StmtKind, UnaryOp};
 use std::collections::HashSet;
 
 #[derive(Clone)]
@@ -17,6 +17,12 @@ pub enum Written {
     Reseat(PlaneId),
     Element(PlaneId, TermRef),
     Range(PlaneId, TermRef, Option<TermRef>),
+}
+
+#[derive(Clone)]
+pub struct Guarded {
+    pub write: Written,
+    pub when: Prop,
 }
 
 impl Written {
@@ -28,30 +34,51 @@ impl Written {
 }
 
 impl<'a> Ctx<'a> {
-    pub fn callee_writes(&mut self, id: FnId, writable: &[PlaneId]) -> Result<Vec<Written>> {
+    pub fn callee_writes(&mut self, id: FnId, writable: &[PlaneId]) -> Result<Vec<Guarded>> {
         let decl = self.program().fn_decl(id);
         if !decl.modifies.is_empty() {
             return self.declared_writes(&decl.modifies);
         }
         let aliased = decl.ensures.iter().any(|clause| alias_clause(clause).is_some());
         let inferred = (aliased || !matches!(decl.ret, Type::Ref(RefKind::Mutable, _))).then(|| self.checker.writes_of(id)).flatten();
-        let landed = inferred.and_then(|reaches| reaches.iter().map(|reach| self.landed(reach, &|root| Some(root.own()))).collect::<Option<Vec<Written>>>());
-        Ok(landed.unwrap_or_else(|| writable.iter().map(|plane| Written::Plane(*plane)).collect()))
+        let own = |root: &Root| Some(root.own());
+        let landed = inferred.and_then(|reaches| reaches.iter().map(|reach| Some(Guarded { write: self.landed(reach, &own)?, when: self.guard(reach, &own) })).collect::<Option<Vec<Guarded>>>());
+        Ok(landed.unwrap_or_else(|| writable.iter().map(|plane| Guarded { write: Written::Plane(*plane), when: Prop::True }).collect()))
     }
 
-    pub fn declared_writes(&mut self, modifies: &[Expr]) -> Result<Vec<Written>> {
+    pub fn declared_writes(&mut self, modifies: &[Modified]) -> Result<Vec<Guarded>> {
         let pre_state = std::mem::replace(&mut self.pre_state, true);
         let in_proposition = std::mem::replace(&mut self.in_proposition, true);
-        let mut writes = Vec::new();
-        let outcome = (|| {
-            for place in modifies {
-                writes.push(self.declared_write(place)?);
-            }
-            Ok(())
-        })();
+        let outcome = modifies.iter().map(|modified| Ok(Guarded { write: self.declared_write(&modified.place)?, when: modified.when.as_ref().map_or(Ok(Prop::True), |when| self.eval_prop(when))? })).collect();
         self.in_proposition = in_proposition;
         self.pre_state = pre_state;
-        outcome.map(|()| writes)
+        outcome
+    }
+
+    pub fn apply_guarded(&mut self, writes: &[Guarded]) -> Result<()> {
+        let under = |when: &Prop| writes.iter().filter(|guarded| guarded.when == *when).map(|guarded| guarded.write.clone()).collect::<Vec<Written>>();
+        self.apply_writes(&under(&Prop::True))?;
+        let mut conditions: Vec<&Prop> = Vec::new();
+        for guarded in writes {
+            if !matches!(guarded.when, Prop::True | Prop::False) && !conditions.contains(&&guarded.when) {
+                conditions.push(&guarded.when);
+            }
+        }
+        conditions.into_iter().try_for_each(|when| self.apply_when(when, &under(when)))
+    }
+
+    fn apply_when(&mut self, when: &Prop, writes: &[Written]) -> Result<()> {
+        let before = self.state.clone();
+        let base = before.hyps.len();
+        self.floors.push(base);
+        self.state.assume(when.clone());
+        let applied = self.apply_writes(writes).and_then(|()| self.align_lazy(&before));
+        let written = std::mem::replace(&mut self.state, before.clone());
+        self.state.assume(when.clone().not());
+        let aligned = applied.and_then(|()| self.align_lazy(&written));
+        let kept = std::mem::replace(&mut self.state, written);
+        self.floors.pop();
+        aligned.and_then(|()| self.merge(when.clone(), self.state.clone(), kept, base, &before))
     }
 
     fn declared_write(&mut self, place: &Expr) -> Result<Written> {
@@ -233,8 +260,8 @@ impl<'a> Ctx<'a> {
         let decl = self.program().fn_decl(id);
         if !decl.modifies.is_empty() {
             let substitutions: Vec<(String, Expr)> = decl.params.iter().zip(args).map(|(param, arg)| (param.name.clone(), arg.clone())).collect();
-            let instantiated: Vec<Expr> = decl.modifies.iter().map(|place| instantiate(place, &substitutions, receiver)).collect();
-            return Some(self.declared_writes(&instantiated).unwrap_or_default());
+            let instantiated: Vec<Modified> = decl.modifies.iter().map(|modified| Modified { place: instantiate(&modified.place, &substitutions, receiver), when: None }).collect();
+            return Some(self.declared_writes(&instantiated).unwrap_or_default().into_iter().map(|guarded| guarded.write).collect());
         }
         let aliased = decl.ensures.iter().any(|clause| alias_clause(clause).is_some());
         let reaches = (aliased || !matches!(decl.ret, Type::Ref(RefKind::Mutable, _))).then(|| self.checker.writes_of(id)).flatten()?;
@@ -412,7 +439,7 @@ impl<'a> Ctx<'a> {
         Ok(())
     }
 
-    pub fn frame_of(&mut self, decl: &FnDecl) -> Result<Option<Vec<Written>>> {
+    pub fn frame_of(&mut self, decl: &FnDecl) -> Result<Option<Vec<Guarded>>> {
         let own = if decl.modifies.is_empty() { None } else { Some(self.declared_writes(&decl.modifies)?) };
         let spec = self.spec_of(decl).filter(|spec| !spec.modifies.is_empty());
         let inherited = match spec {
@@ -423,7 +450,7 @@ impl<'a> Ctx<'a> {
             (Some(own), Some(inherited)) => {
                 self.frame = Some(inherited);
                 for write in &own {
-                    if !self.covered(write, decl.span)? {
+                    if !self.covered(&write.write, &write.when, decl.span)? {
                         return Err(Diagnostic::new(decl.span, format!("`{}` declares a `modifies` that its trait does not allow", decl.name)));
                     }
                 }
@@ -441,7 +468,7 @@ impl<'a> Ctx<'a> {
         trait_decl.methods.iter().map(|m| self.program().fn_decl(*m)).find(|spec| spec.name == decl.name)
     }
 
-    fn spec_writes(&mut self, spec: &FnDecl, decl: &FnDecl) -> Result<Vec<Written>> {
+    fn spec_writes(&mut self, spec: &FnDecl, decl: &FnDecl) -> Result<Vec<Guarded>> {
         self.push_scope();
         for (declared, implemented) in spec.params.iter().zip(&decl.params) {
             if let Some(local) = self.lookup(&implemented.name) {
@@ -454,14 +481,15 @@ impl<'a> Ctx<'a> {
     }
 
     pub fn frame_check(&mut self, plane: PlaneId, span: Span) -> Result<()> {
-        self.note(&[Written::Plane(plane)]);
-        if self.frame.is_some() && !self.covered(&Written::Plane(plane), span)? {
+        let write = Guarded { write: Written::Plane(plane), when: Prop::True };
+        self.note(std::slice::from_ref(&write));
+        if self.frame.is_some() && !self.covered(&write.write, &write.when, span)? {
             return Err(Diagnostic::new(span, format!("`{}` is written here, but `modifies` does not declare it", self.state.plane(plane).name)));
         }
         Ok(())
     }
 
-    pub fn covered(&mut self, write: &Written, span: Span) -> Result<bool> {
+    pub fn covered(&mut self, write: &Written, when: &Prop, span: Span) -> Result<bool> {
         let Some(frame) = self.frame.clone() else { return Ok(true) };
         let base = write.plane();
         let mut chain = vec![base];
@@ -469,48 +497,40 @@ impl<'a> Ctx<'a> {
         if !chain.iter().any(|plane| self.frame_roots.contains(plane)) {
             return Ok(true);
         }
-        if frame.iter().any(|declared| matches!(declared, Written::Plane(plane) if chain.contains(plane))) {
-            return Ok(true);
-        }
-        if let Written::Reseat(pointer) = write {
-            return Ok(frame.iter().any(|declared| matches!(declared, Written::Reseat(p) if p == pointer)));
-        }
-        if let Written::Plane(plane) = write {
-            if frame.iter().any(|declared| matches!(declared, Written::Reseat(p) if p == plane)) {
-                let type_term = self.state.type_term(*plane);
-                self.prove(&Prop::eq(type_term, self.state.tag(&Type::Null)), span, "the pointer holds nothing before it is replaced")?;
-                return Ok(true);
-            }
-        }
         let selection = match write {
             Written::Plane(plane) => self.element_of(*plane).map(|(array, index)| Written::Element(array, index)),
             other => Some(other.clone()),
         };
-        let Some(selection) = selection else { return Ok(false) };
-        let goals: Vec<Prop> = frame
-            .iter()
-            .filter_map(|declared| match (&selection, declared) {
-                (Written::Element(array, index), Written::Element(declared_array, declared_index)) if array == declared_array => Some(Prop::eq(index.clone(), declared_index.clone())),
-                (Written::Element(array, index), Written::Range(declared_array, low, high)) if array == declared_array => {
-                    let mut inside = vec![Prop::Le(low.clone(), index.clone())];
-                    inside.extend(high.clone().map(|high| Prop::Lt(index.clone(), high)));
-                    Some(Prop::and(inside))
+        let inside = |declared: &Written| match (write, &selection, declared) {
+            (_, _, Written::Plane(plane)) if chain.contains(plane) => Some(Prop::True),
+            (Written::Reseat(pointer) | Written::Plane(pointer), _, Written::Reseat(declared)) if pointer == declared => Some(Prop::True),
+            (_, Some(Written::Element(array, index)), Written::Element(declared_array, declared_index)) if array == declared_array => Some(Prop::eq(index.clone(), declared_index.clone())),
+            (_, Some(Written::Element(array, index)), Written::Range(declared_array, low, high)) if array == declared_array => {
+                let mut inside = vec![Prop::Le(low.clone(), index.clone())];
+                inside.extend(high.clone().map(|high| Prop::Lt(index.clone(), high)));
+                Some(Prop::and(inside))
+            }
+            (_, Some(Written::Range(array, low, high)), Written::Range(declared_array, declared_low, declared_high)) if array == declared_array => {
+                let within = Prop::Le(declared_low.clone(), low.clone());
+                match (high, declared_high) {
+                    (_, None) => Some(within),
+                    (Some(high), Some(declared_high)) => Some(Prop::and([within, Prop::Le(high.clone(), declared_high.clone())])),
+                    (None, Some(_)) => None,
                 }
-                (Written::Range(array, low, high), Written::Range(declared_array, declared_low, declared_high)) if array == declared_array => {
-                    let within = Prop::Le(declared_low.clone(), low.clone());
-                    match (high, declared_high) {
-                        (_, None) => Some(within),
-                        (Some(high), Some(declared_high)) => Some(Prop::and([within, Prop::Le(high.clone(), declared_high.clone())])),
-                        (None, Some(_)) => None,
-                    }
-                }
-                _ => None,
-            })
-            .collect();
-        if goals.is_empty() {
-            return Ok(false);
+            }
+            _ => None,
+        };
+        let goals: Vec<Prop> = frame.iter().filter_map(|declared| Some(Prop::and([inside(&declared.write)?, declared.when.clone()]))).collect();
+        let whole = frame.iter().any(|declared| matches!(&declared.write, Written::Plane(plane) if chain.contains(plane)));
+        let replaced = matches!(write, Written::Plane(plane) if frame.iter().any(|declared| matches!(&declared.write, Written::Reseat(pointer) if pointer == plane)));
+        if replaced && !whole {
+            let type_term = self.state.type_term(base);
+            self.prove(&Prop::eq(type_term, self.state.tag(&Type::Null)), span, "the pointer holds nothing before it is replaced")?;
         }
-        self.prove(&Prop::or(goals), span, "the write stays within the declared `modifies`").map(|()| true)
+        if goals.is_empty() || goals.contains(&Prop::True) {
+            return Ok(!goals.is_empty());
+        }
+        self.prove(&when.clone().implies(Prop::or(goals)), span, "the write stays within the declared `modifies`").map(|()| true)
     }
 
     fn element_of(&self, plane: PlaneId) -> Option<(PlaneId, TermRef)> {

@@ -263,6 +263,12 @@ impl Parser {
         expr
     }
 
+    mut method& modified() -> Modified {
+        let place = self.expr_without_struct_literals();
+        let when: Option<Expr> = if self.eat_keyword("if") { Option::some(self.expr_without_struct_literals()) } else { Option::none() };
+        Modified {place: place, when: when}
+    }
+
     mut method& expr() -> Expr {
         let left = self.implies();
         if self.eat(Token::Iff) {
@@ -1489,16 +1495,16 @@ impl Parser {
         let ret: Option<TypeExpr> = if self.eat(Token::Arrow) { Option::some(self.type_expr()) } else { Option::none() };
         let preconditions = Vec::<Expr>::new();
         let postconditions = Vec::<Expr>::new();
-        let writes = Vec::<Expr>::new();
+        let writes = Vec::<Modified>::new();
         while self.ok() {
             if self.eat_keyword("where") {
                 preconditions.push(self.expr_without_struct_literals());
             } else if self.eat_keyword("ensures") {
                 postconditions.push(self.expr_without_struct_literals());
             } else if self.eat_keyword("modifies") {
-                writes.push(self.expr_without_struct_literals());
+                writes.push(self.modified());
                 while self.eat(Token::Comma) {
-                    writes.push(self.expr_without_struct_literals());
+                    writes.push(self.modified());
                 }
             } else {
                 break;

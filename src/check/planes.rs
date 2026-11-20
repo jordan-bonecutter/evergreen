@@ -464,6 +464,7 @@ impl Ctx<'_> {
 
     pub fn merge(&mut self, condition: Prop, then: State, otherwise: State, base_hyps: usize, pre: &State) -> Result<()> {
         let mut merged = then.clone();
+        merged.path = pre.path.clone();
         let mut reseated: Vec<(PlaneId, PlaneId, PlaneId)> = Vec::new();
         let (then_equal, otherwise_equal) = (prove::Equalities::of(&then.hyps), prove::Equalities::of(&otherwise.hyps));
         merged.truncate_hyps(base_hyps);

@@ -307,7 +307,7 @@ pub struct Ctx<'a> {
     pub collected: usize,
     pub pruned: usize,
     pub floors: Vec<usize>,
-    pub frame: Option<Vec<frame::Written>>,
+    pub frame: Option<Vec<frame::Guarded>>,
     pub frame_roots: Vec<PlaneId>,
     pub reach_roots: Vec<(PlaneId, reach::Root)>,
     pub reached: Vec<reach::Reach>,

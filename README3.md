@@ -509,8 +509,17 @@ or a `&mut` parameter, and a call it makes adds the callee's own write set,
 so the sets compose through any depth of calls. The result is an implicit
 `modifies`, and it is all a caller ever sees of the body. Everything else
 keeps its value, so an `ensures` says what changed and never lists what did
-not. A write on one branch of an `if` counts as a possible write, so a
-function that sets `self.x` or `self.y` writes both and nothing else. An
+not. A write on one branch of an `if` is recorded with the branch's
+condition when that condition is about values the function was handed, so
+
+    mut method& mark(a: usize) {
+        if a == 0 { self.x = 1; } else { self.y = 2; }
+    }
+
+writes `self.x if a == 0, self.y if a != 0`: after `mark(0)` the caller
+still knows `self.y`. An early `return` counts the same way. A condition
+that reads anything else, such as a local, the result of a call or an `is`
+test, is dropped and the write counts as possible on every call. An
 indexed write whose index is a value the function was handed, such as
 `self.data[old(self.len)]`, stays element-precise; any other index counts as
 the whole array. A function that calls itself, directly or through others,
@@ -538,6 +547,10 @@ a reference to its own local.
 `modifies` declares the write set instead, as places, array elements or
 ranges: `modifies self.len, self.data[old(self.len)]` or
 `modifies *n, data[old(*n)..count]`, where `a[low..]` runs to the end.
+An entry may carry a condition over the values before the call,
+`modifies self.x if a == 0, self.y if a != 0`: the body must prove the
+condition wherever it writes that place, and a caller keeps the place's
+value whenever the condition is false.
 `plane(p)` for a unique pointer `p` is a transmutation: the pointee moves
 to a new plane, so references into the old one die, but its contents carry
 over unchanged. A reallocation is therefore `modifies plane(*data), *n,
