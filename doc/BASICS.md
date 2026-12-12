@@ -81,6 +81,19 @@ executable header, written the same way. The compiler knows nothing of
 either directory beyond the names it looks up in `machine::machine` and
 `platform::platform`.
 
+## Stack machines
+
+A machine that defines `registers` is a register machine. Any other is a
+stack machine, such as `machines/wasm32/`, where an operation is
+`fn add(self, other: Self) -> Self = stack_op(arithmetic(ADD, bytes));`.
+The operands are pushed in order, the bytes run, and the result, if there
+is one, is left on the stack. Every value lives in a frame in memory; the
+machine says how to reach it with `frame`, `load`, `store`, `offset` and
+`element`, and how to `enter`, `leave`, `call` and `branch`. Build with
+`--machine wasm32 --platform wasm32-wasi` and run with
+`node platforms/wasm32-wasi/run.mjs [--dir directory] program.wasm arguments`.
+Files open inside that directory. `usize` is 4 bytes there.
+
 ## Modules
 
 A file is a module. `use std::map::HashMap;` names one item and

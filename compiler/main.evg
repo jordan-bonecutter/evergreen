@@ -1,11 +1,15 @@
-use backend::emit;
+use backend;
+use encoders::module;
+use encoders::target;
 use evaluator::Evaluator;
 use evaluator::join;
 use lowering::Lowering;
 use options::Options;
 use options::parent;
 use options::stop;
+use program::Program;
 use roots::Roots;
+use stack_backend;
 use std::fs::write_executable;
 use value::Value;
 
@@ -18,15 +22,33 @@ fn main() {
         platform: join(options.home, "platforms/{options.platform}".leak()),
         program: parent(options.input),
     });
-    let module = evaluator.load(options.input, 0);
-    let main = evaluator.member(module, "main", 0);
+    let machine = module(&mut evaluator, "machine");
+    evaluator.types.pointer_size = pointer_size(&mut evaluator, machine);
+    let program = evaluator.load(options.input, 0);
+    let main = evaluator.member(program, "main", 0);
     if main.is_none() || main.unwrap().kind != Value::FUNCTION {
         stop("the program has no `fn main`");
     }
     let lowering = Lowering::new(&mut evaluator);
     lowering.all(main.unwrap().id());
-    let image = String { bytes: emit(&mut evaluator, &lowering.program) };
+    let image = String { bytes: emit(&mut evaluator, &lowering.program, machine) };
     if !write_executable(options.output, image.as_str()) {
         stop("cannot write {options.output}");
+    }
+}
+
+fn pointer_size(evaluator: &mut Evaluator, machine: usize) -> usize {
+    let size = evaluator.call(target(evaluator, machine, "pointer_size"), 0, 0);
+    if size.kind != Value::INTEGER {
+        stop("`pointer_size` must return an Integer");
+    }
+    size.number().low as usize
+}
+
+fn emit(evaluator: &mut Evaluator, program: &Program, machine: usize) -> Vec(u8) {
+    if evaluator.member(machine, "registers", 0).is_some() {
+        backend::emit(evaluator, program)
+    } else {
+        stack_backend::emit(evaluator, program)
     }
 }

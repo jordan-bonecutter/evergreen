@@ -1,0 +1,58 @@
+use machine::machine::constant;
+use machine::wasm::*;
+
+ideal fn arithmetic(opcode: Integer, bytes: Integer) -> list(Byte) {
+    [Byte::from(if bytes == 8 { opcode + 0x12 } else { opcode })]
+}
+
+ideal fn comparison(opcode: Integer, bytes: Integer) -> list(Byte) {
+    [Byte::from(if bytes == 8 { opcode + 0x0B } else { opcode })]
+}
+
+ideal fn sign_extend(bytes: Integer) -> list(Byte) {
+    if bytes == 1 { [0xC0] } else if bytes == 2 { [0xC1] } else { [] }
+}
+
+ideal fn sign_extend_both(bytes: Integer) -> list(Byte) {
+    if bytes > 2 {
+        []
+    } else {
+        local_set(SCRATCH) ++ sign_extend(bytes) ++ local_get(SCRATCH) ++ sign_extend(bytes)
+    }
+}
+
+ideal fn arithmetic_signed(opcode: Integer, bytes: Integer) -> list(Byte) {
+    sign_extend_both(bytes) ++ arithmetic(opcode, bytes)
+}
+
+ideal fn comparison_signed(opcode: Integer, bytes: Integer) -> list(Byte) {
+    sign_extend_both(bytes) ++ comparison(opcode, bytes)
+}
+
+ideal fn complement(bytes: Integer) -> list(Byte) {
+    constant(-1, bytes) ++ arithmetic(XOR, bytes)
+}
+
+ideal fn negate(bytes: Integer) -> list(Byte) {
+    constant(-1, bytes) ++ arithmetic(MULTIPLY, bytes)
+}
+
+ideal fn resize(from: Integer, to: Integer) -> list(Byte) {
+    if from == 8 && to < 8 {
+        WRAP
+    } else if from < 8 && to == 8 {
+        EXTEND
+    } else {
+        []
+    }
+}
+
+ideal fn resize_signed(from: Integer, to: Integer) -> list(Byte) {
+    if from == 8 && to < 8 {
+        WRAP
+    } else if from < 8 && to == 8 {
+        sign_extend(from) ++ EXTEND_SIGNED
+    } else {
+        sign_extend(from)
+    }
+}

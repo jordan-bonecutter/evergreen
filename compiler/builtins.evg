@@ -11,6 +11,9 @@ fn builtin_call(evaluator: &mut Evaluator, code: usize, arguments: usize, scope:
     if code == builtin::REGISTER_OP {
         return register_op(evaluator, arguments, scope, at);
     }
+    if code == builtin::STACK_OP {
+        return stack_op(evaluator, arguments, scope, at);
+    }
     if code == builtin::BYTE_FROM || code == builtin::INTEGER_FROM {
         return from(evaluator, code, arguments, scope, at);
     }
@@ -94,5 +97,17 @@ fn register_op(evaluator: &mut Evaluator, arguments: usize, scope: usize, at: us
         }
     }
     evaluator.ops.push(op);
+    Value::operation(evaluator.ops.len - 1)
+}
+
+fn stack_op(evaluator: &mut Evaluator, arguments: usize, scope: usize, at: usize) -> Value {
+    if evaluator.tree.count(arguments) != 1 {
+        return evaluator.error(at, "`stack_op` takes the bytes of the operation");
+    }
+    let bytes = evaluator.eval(evaluator.binding(arguments, 0).value, scope);
+    if !evaluator.is_bytes(bytes) {
+        return evaluator.error(at, "`stack_op` takes the bytes of the operation");
+    }
+    evaluator.ops.push(OpInfo { emit: bytes, operands: Value::list(0, 0), result: Value::unit(), clobbers: Value::list(0, 0) });
     Value::operation(evaluator.ops.len - 1)
 }
