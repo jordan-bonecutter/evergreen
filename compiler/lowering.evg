@@ -98,8 +98,7 @@ type Lowering = struct {
         self.labels = 0;
         self.loops.clear();
         self.result = signature.result;
-        let result_size = self.size(signature.result, declaration.at);
-        let incoming = padded(result_size);
+        let incoming = padded(self.size(signature.result, declaration.at));
         for i in 0..signature.parameters.count {
             let ty = self.evaluator.parameter(signature, i);
             let name = self.evaluator.binding(declaration.parameters, i).name;
@@ -113,9 +112,7 @@ type Lowering = struct {
         self.diverged.place = self.slot(self.diverged.ty, declaration.at);
         let value = self.block(declaration.body, signature.result);
         if !self.is_never(value.ty) {
-            self.fits(value.ty, signature.result, declaration.at);
-            let place = self.frame(value, declaration.at);
-            self.emit(Inst::returns(place, result_size), signature.result, declaration.at);
+            self.give(value, declaration.at);
         }
         Routine { slots: self.slots.take(), insts: self.insts.take() }
     }
@@ -189,6 +186,22 @@ type Lowering = struct {
         if found != want && !self.relaxed(found, want) {
             self.fail(at, "expected `{self.show(want)}`, found `{self.show(found)}`");
         }
+    }
+
+    fn passed(&mut self, value: Operand, want: usize, at: usize) -> Place {
+        self.fits(value.ty, want, at);
+        if self.size(value.ty, at) == self.size(want, at) {
+            return self.frame(value, at);
+        }
+        let wide = self.temp(want, at);
+        self.store(wide, value, at);
+        wide.place
+    }
+
+    fn give(&mut self, value: Operand, at: usize) {
+        let place = self.passed(value, self.result, at);
+        let size = self.size(self.result, at);
+        self.emit(Inst::returns(place, size), self.result, at);
     }
 
     fn frame(&mut self, operand: Operand, at: usize) -> Place {
@@ -418,10 +431,8 @@ type Lowering = struct {
         for i in 0..count {
             let argument = self.operands[base + i];
             let want = self.evaluator.parameter(signature, i);
-            self.fits(argument.ty, want, at);
-            let size = self.size(want, at);
-            let place = self.frame(argument, at);
-            self.program.arguments.push(Sized { place: place, size: size, ty: want });
+            let place = self.passed(argument, want, at);
+            self.program.arguments.push(Sized { place: place, size: self.size(want, at), ty: want });
         }
         self.operands.truncate(base);
         let result = self.temp(signature.result, at);
@@ -516,8 +527,7 @@ type Lowering = struct {
             let within = self.evaluator.at(value);
             let want = self.evaluator.parameter(signature, first + i);
             let operand = self.expr(value, want);
-            self.fits(operand.ty, want, within);
-            self.operands.push(Operand::frame(operand.ty, self.frame(operand, within), operand.fresh));
+            self.operands.push(Operand::frame(want, self.passed(operand, want, within), operand.fresh));
         }
     }
 
@@ -701,11 +711,7 @@ type Lowering = struct {
 
     fn cast(&mut self, cast: Cast, at: usize) -> Operand {
         let target = self.evaluator.type_at(cast.target, self.scope);
-        let known = self.ideal(cast.value);
-        if known.is_some() {
-            return self.materialize(known.unwrap(), target, at);
-        }
-        let value = self.expr(cast.value, 0);
+        let value = self.expr(cast.value, if self.kind(target) == TypeInfo::UNION { 0 } else { target });
         if value.ty == target {
             return value;
         }
@@ -992,10 +998,7 @@ type Lowering = struct {
         if kind == RETURN {
             let result = (self.evaluator.tree.nodes[node].payload as Return).value;
             let value = if result == 0 { self.nothing } else { self.expr(result, self.result) };
-            self.fits(value.ty, self.result, at);
-            let size = self.size(self.result, at);
-            let place = self.frame(value, at);
-            self.emit(Inst::returns(place, size), self.result, at);
+            self.give(value, at);
             return true;
         }
         if self.loops.len == 0 {
