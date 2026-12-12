@@ -68,6 +68,10 @@ type Lowering = struct {
         }
     }
 
+    fn finish(self) -> Program {
+        self.program
+    }
+
     fn fail(&self, at: usize, message: String) -> never {
         self.evaluator.fail(at, message)
     }
@@ -330,8 +334,8 @@ type Lowering = struct {
     }
 
     fn member_fn(&mut self, ty: usize, name: str, at: usize) -> usize {
-        let found = self.evaluator.type_member(ty, name, at);
-        if found.is_some() && found.unwrap().kind == Value::FUNCTION { found.unwrap().id() } else { 0 }
+        let found = self.evaluator.method_named(ty, name, at);
+        if found.is_some() { found.unwrap() } else { 0 }
     }
 
     fn is_ideal(&self, function: usize) -> bool {
@@ -749,33 +753,17 @@ type Lowering = struct {
         }
         let fields = self.evaluator.fields(ty, at);
         let result = self.temp(ty, at);
-        let given = self.evaluator.tree.count(literal.fields);
-        for i in 0..given {
+        let chosen = self.evaluator.initializers(ty, literal.fields, at);
+        for i in 0..self.evaluator.tree.count(literal.fields) {
             let initializer = self.evaluator.binding(literal.fields, i);
             let within = self.evaluator.at(initializer.value);
-            let index: usize = 0;
-            while index < fields.count && self.evaluator.types.field(fields, index).name != initializer.name {
-                index += 1;
-            }
-            if index == fields.count {
-                self.fail(within, "`{self.show(ty)}` has no field `{initializer.name}`");
-            }
-            let field = self.evaluator.types.field(fields, index);
+            let field = self.evaluator.types.field(fields, self.evaluator.chosen[chosen + i]);
             let operand = self.expr(initializer.value, field.ty);
             self.fits(operand.ty, field.ty, within);
             self.store(result.part(field.ty, field.offset), operand, within);
         }
+        self.evaluator.chosen.truncate(chosen);
         self.insts.push(Inst::built(result.place, self.slots[result.place.slot].size));
-        for i in 0..fields.count {
-            let name = self.evaluator.types.field(fields, i).name;
-            let index: usize = 0;
-            while index < given && self.evaluator.binding(literal.fields, index).name != name {
-                index += 1;
-            }
-            if index == given {
-                self.fail(at, "the field `{name}` is missing");
-            }
-        }
         result
     }
 

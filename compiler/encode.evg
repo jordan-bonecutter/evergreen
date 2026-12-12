@@ -5,10 +5,10 @@ use value::Value;
 fn encode(evaluator: &mut Evaluator, value: Value, ty: usize, at: usize, to: &mut Vec(u8)) {
     let size = evaluator.layout(ty, at);
     let start = to.len;
-    let info = evaluator.types.all[ty];
-    if info.kind == TypeInfo::MADE || (info.kind == TypeInfo::STRUCT && (value.kind == Value::INTEGER || value.kind == Value::BOOLEAN || value.kind == Value::LIST)) {
+    let kind = evaluator.types.all[ty].kind;
+    if kind == TypeInfo::MADE || (kind == TypeInfo::STRUCT && (value.kind == Value::INTEGER || value.kind == Value::BOOLEAN || value.kind == Value::LIST)) {
         from_literal(evaluator, value, ty, at, to);
-    } else if info.kind == TypeInfo::STRUCT && value.kind == Value::STRUCT && value.instance_of().of == ty {
+    } else if kind == TypeInfo::STRUCT && value.kind == Value::STRUCT && value.instance_of().of == ty {
         let fields = evaluator.fields(ty, at);
         for i in 0..fields.count {
             let field = evaluator.types.field(fields, i);
@@ -16,11 +16,12 @@ fn encode(evaluator: &mut Evaluator, value: Value, ty: usize, at: usize, to: &mu
             encode(evaluator, evaluator.values[value.instance_of().fields + i], field.ty, at, to);
         }
         pad(to, start + size);
-    } else if info.kind == TypeInfo::ARRAY && value.kind == Value::LIST && value.span().count == info.count {
-        for i in 0..info.count {
-            encode(evaluator, evaluator.values[value.span().start + i], info.of, at, to);
+    } else if kind == TypeInfo::ARRAY && value.kind == Value::LIST && value.span().count == evaluator.types.all[ty].count {
+        let element = evaluator.types.all[ty].of;
+        for i in 0..value.span().count {
+            encode(evaluator, evaluator.values[value.span().start + i], element, at, to);
         }
-    } else if info.kind != TypeInfo::UNIT || value.kind != Value::UNIT {
+    } else if kind != TypeInfo::UNIT || value.kind != Value::UNIT {
         evaluator.error(at, "`{evaluator.shown(value)}` is not a `{evaluator.types.show(ty)}`");
     }
     if to.len - start != size {
@@ -35,8 +36,8 @@ fn pad(to: &mut Vec(u8), len: usize) {
 }
 
 fn from_literal(evaluator: &mut Evaluator, value: Value, ty: usize, at: usize, to: &mut Vec(u8)) {
-    let convert = evaluator.type_member(ty, "from_literal", at);
-    if convert.is_none() || convert.unwrap().kind != Value::FUNCTION {
+    let convert = evaluator.method_named(ty, "from_literal", at);
+    if convert.is_none() {
         evaluator.error(at, "`{evaluator.types.show(ty)}` cannot be written as a literal");
         return;
     }
@@ -45,13 +46,9 @@ fn from_literal(evaluator: &mut Evaluator, value: Value, ty: usize, at: usize, t
         evaluator.blame = at;
     }
     evaluator.pending.push(value);
-    let bytes = evaluator.call(convert.unwrap().id(), 1, at);
+    let bytes = evaluator.call(convert.unwrap(), 1, at);
     evaluator.blame = outer;
-    if !evaluator.is_bytes(bytes) {
+    if !evaluator.bytes_into(bytes, to) {
         evaluator.error(at, "expected a list of bytes");
-        return;
-    }
-    for i in 0..bytes.span().count {
-        to.push(evaluator.values[bytes.span().start + i].number().low as u8);
     }
 }

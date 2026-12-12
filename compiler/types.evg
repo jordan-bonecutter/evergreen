@@ -5,8 +5,8 @@ use type_info::TypeInfo;
 
 type Types = struct {
     all: Vec(TypeInfo),
-    fields: Vec(Field),
     members: Vec(usize),
+    fields: Vec(Field),
     interned: HashMap(Vec(usize), usize),
     key: Vec(usize),
     unit: usize,
@@ -14,15 +14,11 @@ type Types = struct {
     pointer_size: usize,
 
     fn new() -> Self {
-        let types = Self { all: Vec(TypeInfo)::new(), fields: Vec(Field)::new(), members: Vec(usize)::new(), interned: HashMap(Vec(usize), usize)::new(), key: Vec(usize)::new(), unit: 0, never: 0, pointer_size: 0 };
+        let types = Self { all: Vec(TypeInfo)::new(), members: Vec(usize)::new(), fields: Vec(Field)::new(), interned: HashMap(Vec(usize), usize)::new(), key: Vec(usize)::new(), unit: 0, never: 0, pointer_size: 0 };
         types.all.push(TypeInfo::new(TypeInfo::NEVER));
         types.unit = types.simple(TypeInfo::UNIT);
         types.never = types.simple(TypeInfo::NEVER);
         types
-    }
-
-    fn field(&self, fields: Span, index: usize) -> Field {
-        self.fields[fields.start + index]
     }
 
     fn add(&mut self, info: TypeInfo) -> usize {
@@ -36,21 +32,23 @@ type Types = struct {
         self.key.push(info.of);
         self.key.push(info.count);
         self.key.push(info.mutable as usize);
-        self.keyed(info)
-    }
-
-    fn keyed(&mut self, info: TypeInfo) -> usize {
         let found = self.interned.get(&self.key);
         if found.is_some() {
             return *found.unwrap();
         }
+        self.add_keyed(info)
+    }
+
+    fn add_keyed(&mut self, info: TypeInfo) -> usize {
         self.interned.insert(self.key.copy(), self.all.len);
         self.add(info)
     }
 
     fn simple(&mut self, kind: usize) -> usize {
         let info = TypeInfo::new(kind);
-        info.sized = kind == TypeInfo::UNIT || kind == TypeInfo::NEVER;
+        if kind == TypeInfo::UNIT || kind == TypeInfo::NEVER {
+            info.state = TypeInfo::SIZED;
+        }
         self.intern(info)
     }
 
@@ -60,7 +58,7 @@ type Types = struct {
         info.mutable = mutable;
         info.size = self.pointer_size;
         info.alignment = self.pointer_size;
-        info.sized = true;
+        info.state = TypeInfo::SIZED;
         self.intern(info)
     }
 
@@ -76,26 +74,38 @@ type Types = struct {
         self.key.push(TypeInfo::UNION);
         self.flatten(left);
         self.flatten(right);
+        let found = self.interned.get(&self.key);
+        if found.is_some() {
+            return *found.unwrap();
+        }
         let info = TypeInfo::new(TypeInfo::UNION);
         info.of = self.members.len;
         info.count = self.key.len - 1;
-        if !self.interned.contains(&self.key) {
-            for i in 1..self.key.len {
-                self.members.push(self.key[i]);
-            }
+        for i in 1..self.key.len {
+            self.members.push(self.key[i]);
         }
-        self.keyed(info)
+        self.add_keyed(info)
     }
 
     fn flatten(&mut self, id: usize) {
-        let info = self.all[id];
-        if info.kind != TypeInfo::UNION {
+        if self.all[id].kind != TypeInfo::UNION {
             self.key.push(id);
             return;
         }
-        for i in 0..info.count {
-            self.key.push(self.members[info.of + i]);
+        let first = self.all[id].of;
+        for i in 0..self.all[id].count {
+            self.key.push(self.members[first + i]);
         }
+    }
+
+    fn set_size(&mut self, id: usize, size: usize, alignment: usize) {
+        self.all[id].size = size;
+        self.all[id].alignment = alignment;
+        self.all[id].state = TypeInfo::SIZED;
+    }
+
+    fn field(&self, fields: Span, index: usize) -> Field {
+        self.fields[fields.start + index]
     }
 
     fn has_member(&self, union: usize, member: usize) -> bool {
