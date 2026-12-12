@@ -1,8 +1,30 @@
 use builtin;
 use evaluator::Evaluator;
 use op_info::OpInfo;
+use std::map::HashMap;
 use type_info::TypeInfo;
+use types::Types;
 use value::Value;
+
+fn builtin_table(types: &mut Types) -> HashMap(str, Value) {
+    let table = HashMap(str, Value)::new();
+    table.insert("Integer", Value::of_type(types.simple(TypeInfo::INTEGER)));
+    table.insert("Boolean", Value::of_type(types.simple(TypeInfo::BOOLEAN)));
+    table.insert("Byte", Value::of_type(types.simple(TypeInfo::BYTE)));
+    table.insert("type", Value::of_type(types.simple(TypeInfo::TYPE)));
+    table.insert("fn", Value::of_type(types.simple(TypeInfo::FN)));
+    table.insert("never", Value::of_type(types.never));
+    table.insert("owned", Value::builtin(builtin::OWNED));
+    table.insert("list", Value::builtin(builtin::LIST));
+    table.insert("array_head", Value::builtin(builtin::ARRAY_HEAD));
+    table.insert("array", Value::builtin(builtin::ARRAY));
+    table.insert("size_of", Value::builtin(builtin::SIZE_OF));
+    table.insert("align_of", Value::builtin(builtin::ALIGN_OF));
+    table.insert("fail", Value::builtin(builtin::FAIL));
+    table.insert("register_op", Value::builtin(builtin::REGISTER_OP));
+    table.insert("has_member", Value::builtin(builtin::HAS_MEMBER));
+    table
+}
 
 fn builtin_call(evaluator: &mut Evaluator, code: usize, arguments: usize, scope: usize, at: usize) -> Value {
     if code == builtin::FAIL {
@@ -19,6 +41,16 @@ fn builtin_call(evaluator: &mut Evaluator, code: usize, arguments: usize, scope:
     }
     let first = evaluator.binding(arguments, 0).value;
     let of = evaluator.type_at(first, scope);
+    if code == builtin::ARRAY {
+        return array(evaluator, of, arguments, scope, at);
+    }
+    if code == builtin::HAS_MEMBER {
+        return has_member(evaluator, of, arguments, scope, at);
+    }
+    of_type(evaluator, code, of, at)
+}
+
+fn of_type(evaluator: &mut Evaluator, code: usize, of: usize, at: usize) -> Value {
     if code == builtin::OWNED {
         return Value::of_type(evaluator.types.pointer(TypeInfo::OWNED, of, false));
     }
@@ -35,14 +67,22 @@ fn builtin_call(evaluator: &mut Evaluator, code: usize, arguments: usize, scope:
         evaluator.layout(of, at);
         return Value::count(evaluator.types.all[of].alignment);
     }
+    evaluator.fail(at, "unknown builtin")
+}
+
+fn array(evaluator: &mut Evaluator, of: usize, arguments: usize, scope: usize, at: usize) -> Value {
     if evaluator.tree.count(arguments) == 1 {
-        return evaluator.error(at, if code == builtin::ARRAY { "`array` takes a type and a count" } else { "`has_member` takes a type and a name" });
+        return evaluator.error(at, "`array` takes a type and a count");
     }
-    let second = evaluator.binding(arguments, 1).value;
-    if code == builtin::ARRAY {
-        return Value::of_type(evaluator.types.sequence(TypeInfo::ARRAY, of, evaluator.integer(second, scope).low as usize));
+    let count = evaluator.integer(evaluator.binding(arguments, 1).value, scope);
+    Value::of_type(evaluator.types.sequence(TypeInfo::ARRAY, of, count.low as usize))
+}
+
+fn has_member(evaluator: &mut Evaluator, of: usize, arguments: usize, scope: usize, at: usize) -> Value {
+    if evaluator.tree.count(arguments) == 1 {
+        return evaluator.error(at, "`has_member` takes a type and a name");
     }
-    let name = evaluator.eval(second, scope);
+    let name = evaluator.eval(evaluator.binding(arguments, 1).value, scope);
     let text = String::new();
     if !evaluator.bytes_into(name, &mut text.bytes) {
         return evaluator.error(at, "expected a list of bytes");

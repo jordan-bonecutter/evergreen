@@ -1,6 +1,7 @@
 use arithmetic::operate;
 use builtin;
 use builtins::builtin_call;
+use builtins::builtin_table;
 use closure::Closure;
 use encode::encode;
 use field::Field;
@@ -54,10 +55,12 @@ type Evaluator = struct {
     blame: usize,
 
     fn new(roots: Roots) -> Self {
+        let types = Types::new();
+        let builtins = builtin_table(&mut types);
         let evaluator = Self {
             sources: Sources::new(),
             tree: Tree::new(),
-            types: Types::new(),
+            types: types,
             scopes: Scopes::new(),
             values: Vec(Value)::new(),
             pending: Vec(Value)::new(),
@@ -67,7 +70,7 @@ type Evaluator = struct {
             closures: HashMap(Closure, usize)::new(),
             ops: Vec(OpInfo)::new(),
             modules: HashMap(str, usize)::new(),
-            builtins: HashMap(str, Value)::new(),
+            builtins: builtins,
             memo: HashMap(Vec(usize), Value)::new(),
             key: Vec(usize)::new(),
             roots: roots,
@@ -79,21 +82,6 @@ type Evaluator = struct {
         };
         evaluator.functions.push(FnInfo::new(0, 0));
         evaluator.ops.push(OpInfo { emit: Value::unit(), operands: Value::unit(), result: Value::unit(), clobbers: Value::unit(), count: 0, has_result: false });
-        evaluator.builtins.insert("Integer", Value::of_type(evaluator.types.simple(TypeInfo::INTEGER)));
-        evaluator.builtins.insert("Boolean", Value::of_type(evaluator.types.simple(TypeInfo::BOOLEAN)));
-        evaluator.builtins.insert("Byte", Value::of_type(evaluator.types.simple(TypeInfo::BYTE)));
-        evaluator.builtins.insert("type", Value::of_type(evaluator.types.simple(TypeInfo::TYPE)));
-        evaluator.builtins.insert("fn", Value::of_type(evaluator.types.simple(TypeInfo::FN)));
-        evaluator.builtins.insert("never", Value::of_type(evaluator.types.never));
-        evaluator.builtins.insert("owned", Value::builtin(builtin::OWNED));
-        evaluator.builtins.insert("list", Value::builtin(builtin::LIST));
-        evaluator.builtins.insert("array_head", Value::builtin(builtin::ARRAY_HEAD));
-        evaluator.builtins.insert("array", Value::builtin(builtin::ARRAY));
-        evaluator.builtins.insert("size_of", Value::builtin(builtin::SIZE_OF));
-        evaluator.builtins.insert("align_of", Value::builtin(builtin::ALIGN_OF));
-        evaluator.builtins.insert("fail", Value::builtin(builtin::FAIL));
-        evaluator.builtins.insert("register_op", Value::builtin(builtin::REGISTER_OP));
-        evaluator.builtins.insert("has_member", Value::builtin(builtin::HAS_MEMBER));
         evaluator
     }
 
