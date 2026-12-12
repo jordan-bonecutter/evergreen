@@ -10,6 +10,8 @@ type Inst = struct {
     number: usize,
     list: usize,
     count: usize,
+    ty: usize,
+    at: usize,
 
     const LITERAL = 0;
     const COPY = 1;
@@ -28,9 +30,40 @@ type Inst = struct {
     const END = 14;
     const BRANCH = 15;
     const RETURN = 16;
+    const LEAVE = 17;
+    const BUILT = 18;
+    const DROP = 19;
+
+    fn open(kind: usize, slots: usize) -> Self {
+        let inst = Self::mark(kind);
+        inst.number = slots;
+        inst
+    }
+
+    fn leave(first: usize, kept: usize, slots: usize) -> Self {
+        let inst = Self::mark(LEAVE);
+        inst.number = first;
+        inst.from = Place { slot: kept, offset: 0 };
+        inst.count = slots;
+        inst
+    }
+
+    fn built(to: Place, size: usize) -> Self {
+        let inst = Self::mark(BUILT);
+        inst.to = to;
+        inst.size = size;
+        inst
+    }
+
+    fn destroy(pointer: Place, offset: usize) -> Self {
+        let inst = Self::mark(DROP);
+        inst.pointer = pointer;
+        inst.offset = offset;
+        inst
+    }
 
     fn mark(kind: usize) -> Self {
-        Self { kind: kind, to: Place::none(), from: Place::none(), pointer: Place::none(), size: 0, offset: 0, number: 0, list: 0, count: 0 }
+        Self { kind: kind, to: Place::none(), from: Place::none(), pointer: Place::none(), size: 0, offset: 0, number: 0, list: 0, count: 0, ty: 0, at: 0 }
     }
 
     fn literal(to: Place, bytes: usize, count: usize) -> Self {
@@ -109,8 +142,8 @@ type Inst = struct {
         inst
     }
 
-    fn test(place: Place, size: usize) -> Self {
-        let inst = Self::mark(IF);
+    fn test(place: Place, size: usize, slots: usize) -> Self {
+        let inst = Self::open(IF, slots);
         inst.from = place;
         inst.size = size;
         inst

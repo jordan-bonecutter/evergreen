@@ -1,6 +1,7 @@
 use machine::memory::copy_bytes;
 use std::alloc::allocate;
 use std::alloc::release;
+use std::mem::replace;
 use std::sort::sorter;
 use std::vec_iter::VecIter;
 
@@ -42,11 +43,9 @@ ideal fn Vec(T: type) -> type {
                 return;
             }
             let grown = allocate(capacity * size_of(T)) as owned(array_head(T | ()));
-            if self.capacity != 0 {
-                copy_bytes(grown as &mut array_head(u8 | ()), self.data as &array_head(u8), self.len * size_of(T));
-                release(self.data as owned(array_head(u8 | ())), self.capacity * size_of(T));
-            }
-            self.data = grown;
+            copy_bytes(grown as &mut array_head(u8 | ()), self.data as &array_head(u8), self.len * size_of(T));
+            let old = replace(owned(array_head(T | ())))(&mut self.data, grown);
+            release(old as owned(array_head(u8 | ())), self.capacity * size_of(T));
             self.capacity = capacity;
         }
 
@@ -77,24 +76,44 @@ ideal fn Vec(T: type) -> type {
             self.index(self.len - 1)
         }
 
+        fn index_mut(&mut self, at: usize) -> &mut T {
+            self.index(at) as &mut T
+        }
+
+        fn slot(&mut self, at: usize) -> &mut (T | ()) {
+            self.index(at) as &mut (T | ())
+        }
+
         fn last_mut(&mut self) -> &mut T {
-            self.index(self.len - 1) as &mut T
+            self.index_mut(self.len - 1)
+        }
+
+        fn take(&mut self) -> Self {
+            replace(Self)(self, Self::new())
         }
 
         fn clear(&mut self) {
-            self.len = 0;
+            self.truncate(0);
         }
 
         fn truncate(&mut self, len: usize) {
-            if len < self.len {
-                self.len = len;
+            while self.len > len {
+                self.len -= 1;
+                let dropped = self.data[self.len] as T;
             }
         }
 
+        fn drop(self) {
+            self.truncate(0);
+            release(self.data as owned(array_head(u8 | ())), self.capacity * size_of(T));
+        }
+
         fn swap(&mut self, a: usize, b: usize) {
-            let held = *self.index(a);
-            self.data[a] = *self.index(b);
-            self.data[b] = held;
+            let first = self.slot(a);
+            let second = self.slot(b);
+            let held = *first;
+            *first = *second;
+            *second = held;
         }
 
         fn reverse(&mut self) {
@@ -115,7 +134,7 @@ ideal fn Vec(T: type) -> type {
         }
 
         fn remove(&mut self, at: usize) -> T {
-            let removed = *self.index(at);
+            let removed = *self.slot(at) as T;
             for i in at + 1..self.len {
                 self.data[i - 1] = self.data[i];
             }
@@ -139,11 +158,11 @@ ideal fn Vec(T: type) -> type {
             let kept: usize = 0;
             for i in 0..self.len {
                 if kept == 0 || *self.index(i) != *self.index(kept - 1) {
-                    self.data[kept] = self.data[i];
+                    self.swap(kept, i);
                     kept += 1;
                 }
             }
-            self.len = kept;
+            self.truncate(kept);
         }
 
         fn eq(&self, other: &Self) -> bool {

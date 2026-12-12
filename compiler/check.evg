@@ -1,0 +1,469 @@
+use inst::Inst;
+use jump::Jump;
+use leaf::Leaf;
+use lowering::Lowering;
+use ownership::destructor;
+use patch::Patch;
+use place::Place;
+use region::Region;
+use sized::Sized;
+use span::Span;
+use std::mem::replace;
+use storage::Storage;
+use type_info::TypeInfo;
+
+type Check = struct {
+    lowering: &mut Lowering,
+    current: usize,
+    parts: Vec(Span),
+    owners: Vec(usize),
+    live: Vec(u64),
+    reachable: bool,
+    moves: Vec(usize),
+    regions: Vec(Region),
+    jumps: Vec(Jump),
+    firsts: Vec(usize),
+    lasts: Vec(usize),
+    patches: Vec(Patch),
+    extra: Vec(Inst),
+
+    fn new(lowering: &mut Lowering) -> Self {
+        Self {
+            lowering: lowering,
+            current: 0,
+            parts: Vec(Span)::new(),
+            owners: Vec(usize)::new(),
+            live: Vec(u64)::new(),
+            reachable: true,
+            moves: Vec(usize)::new(),
+            regions: Vec(Region)::new(),
+            jumps: Vec(Jump)::new(),
+            firsts: Vec(usize)::new(),
+            lasts: Vec(usize)::new(),
+            patches: Vec(Patch)::new(),
+            extra: Vec(Inst)::new(),
+        }
+    }
+
+    fn all(&mut self) {
+        let checked: usize = 0;
+        self.lowering.pending();
+        while checked < self.lowering.program.routines.len {
+            self.check(checked);
+            checked += 1;
+            self.lowering.pending();
+        }
+    }
+
+    fn check(&mut self, index: usize) {
+        self.enter(index);
+        for i in 0..self.lowering.program.routines[index].insts.len {
+            self.inst(self.lowering.program.routines[index].insts[i], i);
+        }
+        self.assemble();
+    }
+
+    fn enter(&mut self, index: usize) {
+        let scope = self.lowering.evaluator.functions[self.lowering.queue[index]].scope;
+        self.current = index;
+        self.parts.clear();
+        self.owners.clear();
+        self.live.clear();
+        self.moves.clear();
+        for i in 0..self.lowering.program.routines[index].slots.len {
+            let slot = self.lowering.program.routines[index].slots[i];
+            let own = slot.incoming.is_some() && self.lowering.evaluator.types.all[slot.ty].scope == scope;
+            let parts = self.lowering.ownership.parts(self.lowering.evaluator, slot.ty, own, slot.at);
+            if parts.count > 64 {
+                self.fail(slot.at, "this value has more than 64 owned parts");
+            }
+            if parts.count != 0 {
+                self.owners.push(i);
+            }
+            self.parts.push(parts);
+            self.live.push(if slot.incoming.is_some() { mask(parts.count) } else { 0 });
+            self.moves.push(0);
+        }
+        self.reachable = true;
+        self.regions.clear();
+        self.jumps.clear();
+        self.patches.clear();
+        self.extra.clear();
+        self.firsts.clear();
+        self.lasts.clear();
+        for i in 0..self.lowering.program.routines[index].insts.len {
+            self.firsts.push(0);
+            self.lasts.push(0);
+        }
+    }
+
+    fn assemble(&mut self) {
+        let output = Vec(Inst)::new();
+        for i in 0..self.firsts.len {
+            let next = self.firsts[i];
+            while next != 0 {
+                let patch = self.patches[next - 1];
+                for j in 0..patch.count {
+                    output.push(self.extra[patch.start + j]);
+                }
+                next = patch.next;
+            }
+            let inst = self.lowering.program.routines[self.current].insts[i];
+            if inst.kind < Inst::LEAVE {
+                output.push(inst);
+            }
+        }
+        self.lowering.program.routines[self.current].insts = output;
+    }
+
+    fn attach(&mut self, before: usize, start: usize) {
+        if self.extra.len == start {
+            return;
+        }
+        self.patches.push(Patch { start: start, count: self.extra.len - start, next: 0 });
+        if self.firsts[before] == 0 {
+            self.firsts[before] = self.patches.len;
+        } else {
+            self.patches[self.lasts[before] - 1].next = self.patches.len;
+        }
+        self.lasts[before] = self.patches.len;
+    }
+
+    fn fail(&self, at: usize, message: String) -> never {
+        self.lowering.evaluator.fail(at, message)
+    }
+
+    fn slot(&self, index: usize) -> Storage {
+        self.lowering.program.routines[self.current].slots[index]
+    }
+
+    fn named(&self, slot: usize) -> String {
+        let name = self.slot(slot).name;
+        if name.len == 0 { "this value" } else { "`{name}`" }
+    }
+
+    fn owning(&mut self, ty: usize) -> bool {
+        self.lowering.owning(ty)
+    }
+
+    fn kind(&self, ty: usize) -> usize {
+        self.lowering.evaluator.types.all[ty].kind
+    }
+
+    fn inst(&mut self, inst: Inst, index: usize) {
+        let kind = inst.kind;
+        if kind == Inst::BLOCK || kind == Inst::LOOP || kind == Inst::IF {
+            if kind == Inst::IF && self.reachable {
+                self.used(inst.from, inst.size, inst.at);
+            }
+            let saved = if kind == Inst::BLOCK { Vec(u64)::new() } else { self.live.copy() };
+            self.regions.push(Region { kind: kind, slots: inst.number, saved: saved, reachable: self.reachable, split: 0 });
+        } else if kind == Inst::ELSE {
+            let top = self.regions.len - 1;
+            let then = replace(Vec(u64))(&mut self.live, self.regions[top].saved.copy());
+            self.regions[top].saved = then;
+            let reached = self.reachable;
+            self.reachable = self.regions[top].reachable;
+            self.regions[top].reachable = reached;
+            self.regions[top].split = index;
+        } else if kind == Inst::END {
+            self.end(index);
+        } else if self.reachable {
+            self.step(inst, index);
+        }
+    }
+
+    fn step(&mut self, inst: Inst, index: usize) {
+        let kind = inst.kind;
+        let pointer = self.lowering.evaluator.types.pointer_size;
+        if kind == Inst::LITERAL {
+            self.write(inst.to, inst.count, index);
+        } else if kind == Inst::COPY {
+            self.moved(inst.from, inst.size, inst.ty, inst.at);
+            self.write(inst.to, inst.size, index);
+        } else if kind == Inst::ADDRESS {
+            self.used(inst.from, self.lowering.evaluator.types.all[inst.ty].size, inst.at);
+        } else if kind == Inst::LOAD {
+            self.used(inst.pointer, pointer, inst.at);
+            if self.whole(inst.ty, inst.at).count != 0 {
+                self.fail(inst.at, "this is behind a reference, so it cannot be moved out");
+            }
+            self.write(inst.to, inst.size, index);
+        } else if kind == Inst::STORE {
+            self.used(inst.pointer, pointer, inst.at);
+            self.moved(inst.from, inst.size, inst.ty, inst.at);
+        } else if kind == Inst::ELEMENT || kind == Inst::OFFSET {
+            self.used(inst.pointer, pointer, inst.at);
+        } else if kind == Inst::OP || kind == Inst::CALL {
+            for i in 0..inst.count {
+                let argument = self.lowering.program.arguments[inst.list + i];
+                self.moved(argument.place, argument.size, argument.ty, inst.at);
+            }
+            self.write(inst.to, inst.size, index);
+            self.reachable = self.kind(inst.ty) != TypeInfo::NEVER;
+        } else if kind == Inst::BRANCH {
+            self.branch(inst.number, index);
+        } else if kind == Inst::RETURN {
+            self.moved(inst.from, inst.size, inst.ty, inst.at);
+            self.leave(0, self.live.len, self.live.len, index);
+            self.reachable = false;
+        } else if kind == Inst::LEAVE {
+            self.leave(inst.number, inst.count, inst.from.slot, index);
+        } else if kind == Inst::BUILT {
+            self.built(inst.to, inst.size);
+        } else if kind == Inst::DROP {
+            self.used(inst.pointer, pointer, inst.at);
+            self.destroy(inst, index);
+        }
+    }
+
+    fn used(&mut self, place: Place, size: usize, at: usize) {
+        let parts = self.parts[place.slot];
+        for i in 0..parts.count {
+            if self.leaf(parts, i).overlaps(place.offset, size) && self.live[place.slot] & bit(i) == 0 {
+                self.gone(place.slot, at);
+            }
+        }
+    }
+
+    fn moved(&mut self, place: Place, size: usize, ty: usize, at: usize) {
+        self.used(place, size, at);
+        if !self.owning(ty) {
+            return;
+        }
+        let parts = self.parts[place.slot];
+        let entire = ty == self.slot(place.slot).ty;
+        let inner = self.whole(ty, at);
+        for i in 0..parts.count {
+            let leaf = self.leaf(parts, i);
+            if !leaf.overlaps(place.offset, size) {
+                continue;
+            }
+            if !entire && !self.carries(inner, leaf, place.offset) {
+                self.fail(at, "this is part of a `{self.lowering.show(leaf.ty)}`, which has a `drop`, so it cannot be moved out");
+            }
+            self.live[place.slot] = self.live[place.slot] & !bit(i);
+            self.moves[place.slot] = at;
+        }
+    }
+
+    fn carries(&self, inner: Span, leaf: Leaf, base: usize) -> bool {
+        for i in 0..inner.count {
+            let part = self.leaf(inner, i);
+            if part.ty == leaf.ty && base + part.offset == leaf.offset {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn whole(&mut self, ty: usize, at: usize) -> Span {
+        self.lowering.ownership.parts(self.lowering.evaluator, ty, false, at)
+    }
+
+    fn leaf(&self, parts: Span, index: usize) -> Leaf {
+        self.lowering.ownership.leaves[parts.start + index]
+    }
+
+    fn gone(&self, slot: usize, at: usize) -> never {
+        let here = if at == 0 { self.slot(slot).at } else { at };
+        self.fail(here, "{self.named(slot)} is used after it was moved at {self.lowering.evaluator.sources.place(self.moves[slot])}")
+    }
+
+    fn write(&mut self, place: Place, size: usize, index: usize) {
+        let parts = self.parts[place.slot];
+        let start = self.extra.len;
+        for i in 0..parts.count {
+            let leaf = self.leaf(parts, i);
+            if leaf.within(place.offset, size) {
+                self.drops(place.slot, self.live[place.slot] & bit(i));
+                self.live[place.slot] = self.live[place.slot] | bit(i);
+            }
+        }
+        self.attach(index, start);
+    }
+
+    fn built(&mut self, place: Place, size: usize) {
+        let parts = self.parts[place.slot];
+        for i in 0..parts.count {
+            let leaf = self.leaf(parts, i);
+            if leaf.within(place.offset, size) {
+                self.live[place.slot] = self.live[place.slot] | bit(i);
+            }
+        }
+    }
+
+    fn drops(&mut self, slot: usize, bits: u64) {
+        let parts = self.parts[slot];
+        for i in 0..parts.count {
+            if bits & bit(i) != 0 {
+                let leaf = self.leaf(parts, i);
+                if self.kind(leaf.ty) == TypeInfo::OWNED {
+                    self.fail(self.slot(slot).at, "{self.named(slot)} holds an `owned` pointer that is never released");
+                }
+                self.call_drop(Place { slot: slot, offset: leaf.offset }, leaf.size, leaf.ty);
+            }
+        }
+    }
+
+    fn call_drop(&mut self, place: Place, size: usize, ty: usize) {
+        let function = destructor(self.lowering.evaluator, ty);
+        let signature = self.lowering.evaluator.signature(function);
+        if signature.parameters.count != 1 || self.lowering.evaluator.parameter(signature, 0) != ty || signature.result != self.lowering.evaluator.types.unit {
+            self.fail(0, "`drop` of `{self.lowering.show(ty)}` must take `self` and return nothing");
+        }
+        let routine = self.lowering.request(function);
+        self.lowering.program.arguments.push(Sized { place: place, size: size, ty: ty });
+        self.extra.push(Inst::invoke(Inst::CALL, routine, self.lowering.program.arguments.len - 1, 1, Place::none(), 0));
+    }
+
+    fn destroy(&mut self, inst: Inst, index: usize) {
+        let parts = self.whole(inst.ty, inst.at);
+        let start = self.extra.len;
+        for i in 0..parts.count {
+            let leaf = self.leaf(parts, i);
+            if self.kind(leaf.ty) == TypeInfo::OWNED {
+                self.fail(inst.at, "this assignment would lose an `owned` pointer that is never released");
+            }
+            let slots = &mut self.lowering.program.routines[self.current].slots;
+            slots.push(Storage { size: leaf.size, alignment: self.lowering.evaluator.types.all[leaf.ty].alignment, incoming: Option(usize)::none(), ty: leaf.ty, name: "", at: inst.at });
+            let held = Place { slot: slots.len - 1, offset: 0 };
+            self.extra.push(Inst::load(held, inst.pointer, inst.offset + leaf.offset, leaf.size));
+            self.call_drop(held, leaf.size, leaf.ty);
+        }
+        self.attach(index, start);
+    }
+
+    fn leave(&mut self, first: usize, end: usize, kept: usize, index: usize) {
+        let start = self.extra.len;
+        let i = self.owners.len;
+        while i != 0 && self.owners[i - 1] >= first {
+            i -= 1;
+            let slot = self.owners[i];
+            if slot < end && slot != kept {
+                self.drops(slot, self.live[slot]);
+                self.live[slot] = 0;
+            }
+        }
+        self.attach(index, start);
+    }
+
+    fn branch(&mut self, depth: usize, index: usize) {
+        let target = self.regions.len - 1 - depth;
+        self.leave(self.regions[target].slots, self.live.len, self.live.len, index);
+        if self.regions[target].kind == Inst::LOOP {
+            self.repeat(target, index);
+        } else {
+            self.jumps.push(Jump { target: target, before: index, live: self.live.copy() });
+        }
+        self.reachable = false;
+    }
+
+    fn repeat(&mut self, target: usize, index: usize) {
+        let start = self.extra.len;
+        for i in 0..self.owners.len {
+            let slot = self.owners[i];
+            let entry = self.regions[target].saved[slot];
+            if entry & !self.live[slot] != 0 {
+                self.fail(self.moves[slot], "{self.named(slot)} is moved here, but the loop needs it again");
+            }
+            self.drops(slot, self.live[slot] & !entry);
+        }
+        self.attach(index, start);
+    }
+
+    fn meet(&mut self, other: &Vec(u64)) {
+        for i in 0..self.owners.len {
+            let slot = self.owners[i];
+            self.live[slot] = self.live[slot] & other[slot];
+        }
+    }
+
+    fn settle(&mut self, path: &Vec(u64)) {
+        let i = self.owners.len;
+        while i != 0 {
+            i -= 1;
+            let slot = self.owners[i];
+            self.drops(slot, path[slot] & !self.live[slot]);
+        }
+    }
+
+    fn end(&mut self, index: usize) {
+        let region = self.regions.pop().unwrap();
+        if region.kind == Inst::IF {
+            self.join(region, index);
+        } else if region.kind == Inst::BLOCK {
+            self.gather(self.regions.len, index);
+        }
+    }
+
+    fn join(&mut self, region: Region, index: usize) {
+        if !region.reachable {
+            return;
+        }
+        if !self.reachable {
+            self.live = region.saved;
+            self.reachable = true;
+            return;
+        }
+        let ours = self.live.copy();
+        self.meet(&region.saved);
+        let start = self.extra.len;
+        if region.split != 0 {
+            self.settle(&region.saved);
+            self.attach(region.split, start);
+            start = self.extra.len;
+            self.settle(&ours);
+        } else {
+            self.settle(&ours);
+            let middle = self.extra.len;
+            self.extra.push(Inst::mark(Inst::ELSE));
+            self.settle(&region.saved);
+            if self.extra.len == middle + 1 {
+                self.extra.pop();
+            }
+        }
+        self.attach(index, start);
+    }
+
+    fn gather(&mut self, target: usize, index: usize) {
+        let fell = self.reachable;
+        let ours = self.live.copy();
+        for i in 0..self.jumps.len {
+            if self.jumps[i].target != target {
+                continue;
+            }
+            if self.reachable {
+                self.meet(&self.jumps[i].live);
+            } else {
+                self.live = self.jumps[i].live.copy();
+                self.reachable = true;
+            }
+        }
+        let kept: usize = 0;
+        for i in 0..self.jumps.len {
+            if self.jumps[i].target != target {
+                self.jumps.swap(kept, i);
+                kept += 1;
+                continue;
+            }
+            let start = self.extra.len;
+            self.settle(&self.jumps[i].live);
+            self.attach(self.jumps[i].before, start);
+        }
+        self.jumps.truncate(kept);
+        if fell {
+            let start = self.extra.len;
+            self.settle(&ours);
+            self.attach(index, start);
+        }
+    }
+};
+
+fn bit(index: usize) -> u64 {
+    1 << (index as u64)
+}
+
+fn mask(count: usize) -> u64 {
+    if count == 64 { u64::MAX } else { (1 << (count as u64)) - 1 }
+}

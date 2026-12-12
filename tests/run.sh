@@ -1,20 +1,27 @@
 #!/usr/bin/env bash
 set -u
-here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-root=$(dirname "$here")
-compiler=${EVG:-$root/seed/target/debug/seed}
-out=$root/build/tests
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+compiler=${EVG:-build/stage1}
+out=build/tests
 mkdir -p "$out"
 failed=0
-for source in "$here"/*.evg; do
+for source in tests/*.evg; do
 	name=$(basename "$source" .evg)
 	if ! "$compiler" "$source" -o "$out/$name"; then
 		echo "FAIL $name: does not compile"
 		failed=1
-	elif ! "$out/$name" | cmp -s - "$here/$name.out"; then
+	elif ! "$out/$name" | cmp -s - "tests/$name.out"; then
 		echo "FAIL $name: wrong output"
 		failed=1
 	fi
+done
+for source in tests/reject/*.evg; do
+	name=$(basename "$source" .evg)
+	if "$compiler" "$source" -o "$out/$name" 2>&1 | cmp -s - "tests/reject/$name.err"; then
+		continue
+	fi
+	echo "FAIL reject/$name: wrong error"
+	failed=1
 done
 [ "$failed" = 0 ] && echo "all tests pass"
 exit "$failed"

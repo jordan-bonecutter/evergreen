@@ -1,0 +1,118 @@
+use evaluator::Evaluator;
+use leaf::Leaf;
+use span::Span;
+use type_info::TypeInfo;
+use value::Value;
+
+type Ownership = struct {
+    answers: Vec(u8),
+    spans: Vec(Option(Span)),
+    leaves: Vec(Leaf),
+
+    const UNKNOWN = 0;
+    const PLAIN = 1;
+    const OWNING = 2;
+
+    fn new() -> Self {
+        Self { answers: Vec(u8)::new(), spans: Vec(Option(Span))::new(), leaves: Vec(Leaf)::new() }
+    }
+
+    fn owning(&mut self, evaluator: &mut Evaluator, ty: usize) -> bool {
+        while self.answers.len <= ty {
+            self.answers.push(UNKNOWN);
+        }
+        if self.answers[ty] == UNKNOWN {
+            let holds = self.holds(evaluator, ty);
+            self.answers[ty] = if holds { OWNING } else { PLAIN };
+        }
+        self.answers[ty] == OWNING
+    }
+
+    fn holds(&mut self, evaluator: &mut Evaluator, ty: usize) -> bool {
+        let kind = evaluator.types.all[ty].kind;
+        if kind == TypeInfo::OWNED {
+            return true;
+        }
+        if kind == TypeInfo::ARRAY {
+            return evaluator.types.all[ty].count != 0 && self.owning(evaluator, evaluator.types.all[ty].of);
+        }
+        if kind == TypeInfo::UNION {
+            for i in 0..evaluator.types.all[ty].count {
+                if self.owning(evaluator, evaluator.types.members[evaluator.types.all[ty].of + i]) {
+                    return true;
+                }
+            }
+        }
+        if kind == TypeInfo::STRUCT {
+            let fields = evaluator.fields(ty, 0);
+            for i in 0..fields.count {
+                if self.owning(evaluator, evaluator.types.field(fields, i).ty) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    fn parts(&mut self, evaluator: &mut Evaluator, ty: usize, apart: bool, at: usize) -> Span {
+        let key = ty * 2 + apart as usize;
+        while self.spans.len <= key {
+            self.spans.push(Option(Span)::none());
+        }
+        if self.spans[key].is_none() {
+            let span = self.split(evaluator, ty, apart, at);
+            self.spans[key] = Option(Span)::some(span);
+        }
+        self.spans[key].unwrap()
+    }
+
+    fn split(&mut self, evaluator: &mut Evaluator, ty: usize, apart: bool, at: usize) -> Span {
+        if !self.owning(evaluator, ty) {
+            return Span { start: 0, count: 0 };
+        }
+        let kind = evaluator.types.all[ty].kind;
+        let whole = kind == TypeInfo::STRUCT && !apart && destructor(evaluator, ty) != 0;
+        if kind == TypeInfo::OWNED || whole {
+            self.leaves.push(Leaf { offset: 0, size: evaluator.types.all[ty].size, ty: ty });
+            return Span { start: self.leaves.len - 1, count: 1 };
+        }
+        if kind == TypeInfo::ARRAY {
+            let of = evaluator.types.all[ty].of;
+            let inner = self.parts(evaluator, of, false, at);
+            let start = self.leaves.len;
+            for i in 0..evaluator.types.all[ty].count {
+                self.shifted(inner, i * evaluator.types.all[of].size);
+            }
+            return Span { start: start, count: self.leaves.len - start };
+        }
+        if kind != TypeInfo::STRUCT {
+            return Span { start: 0, count: 0 };
+        }
+        let fields = evaluator.fields(ty, 0);
+        for i in 0..fields.count {
+            let field = evaluator.types.field(fields, i).ty;
+            if !apart && evaluator.types.all[field].kind == TypeInfo::UNION && self.owning(evaluator, field) {
+                evaluator.fail(at, "`{evaluator.types.show(ty)}` holds a union that may own memory, so it needs a `drop`");
+            }
+            self.parts(evaluator, field, false, at);
+        }
+        let start = self.leaves.len;
+        for i in 0..fields.count {
+            let field = evaluator.types.field(fields, i);
+            self.shifted(self.parts(evaluator, field.ty, false, at), field.offset);
+        }
+        Span { start: start, count: self.leaves.len - start }
+    }
+
+    fn shifted(&mut self, inner: Span, by: usize) {
+        for i in 0..inner.count {
+            let leaf = self.leaves[inner.start + i];
+            self.leaves.push(Leaf { offset: leaf.offset + by, size: leaf.size, ty: leaf.ty });
+        }
+    }
+};
+
+fn destructor(evaluator: &mut Evaluator, ty: usize) -> usize {
+    let found = evaluator.type_member(ty, "drop", 0);
+    if found.is_some() && found.unwrap().kind == Value::FUNCTION { found.unwrap().id() } else { 0 }
+}

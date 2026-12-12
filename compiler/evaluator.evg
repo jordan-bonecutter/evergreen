@@ -17,6 +17,7 @@ use signature::Signature;
 use slot::Slot;
 use sources::Sources;
 use std::fs::is_directory;
+use span::Span;
 use std::fs::is_file;
 use std::fs::read_file;
 use std::map::HashMap;
@@ -34,6 +35,7 @@ type Evaluator = struct {
     values: Vec(Value),
     pending: Vec(Value),
     functions: Vec(FnInfo),
+    parameters: Vec(usize),
     closures: HashMap(Closure, usize),
     ops: Vec(OpInfo),
     modules: HashMap(str, usize),
@@ -56,6 +58,7 @@ type Evaluator = struct {
             values: Vec(Value)::new(),
             pending: Vec(Value)::new(),
             functions: Vec(FnInfo)::new(),
+            parameters: Vec(usize)::new(),
             closures: HashMap(Closure, usize)::new(),
             ops: Vec(OpInfo)::new(),
             modules: HashMap(str, usize)::new(),
@@ -351,16 +354,16 @@ type Evaluator = struct {
         id
     }
 
-    fn fields(&mut self, id: usize, at: usize) -> Vec(Field) {
+    fn fields(&mut self, id: usize, at: usize) -> Span {
         if self.types.all[id].fielded {
             return self.types.all[id].fields;
         }
         let body = self.types.all[id].body;
-        let fields = Vec(Field)::new();
         if body == 0 || self.types.all[id].busy {
             self.error(at, "`{self.types.show(id)}` has no fields, or contains itself");
-            return fields;
+            return Span { start: 0, count: 0 };
         }
+        let found = Vec(Field)::new();
         self.types.all[id].busy = true;
         let scope = self.types.all[id].scope;
         let size: usize = 0;
@@ -376,9 +379,11 @@ type Evaluator = struct {
             size = offset + field_size;
             alignment = usize::max(alignment, field_alignment);
             sized = sized && measured;
-            fields.push(Field { name: member.name, ty: ty, offset: offset });
+            found.push(Field { name: member.name, ty: ty, offset: offset });
         }
         self.types.all[id].busy = false;
+        let fields = Span { start: self.types.fields.len, count: found.len };
+        self.types.fields.extend(&found);
         if self.flow == flow::RUNTIME {
             return fields;
         }
@@ -452,17 +457,23 @@ type Evaluator = struct {
         let declaration = self.functions[id].declaration;
         let scope = self.functions[id].scope;
         let parameters = self.tree.declarations[declaration].parameters;
-        let signature = Signature { parameters: Vec(usize)::new(), result: self.types.unit };
+        let types = Vec(usize)::new();
         for i in 0..self.tree.count(parameters) {
-            signature.parameters.push(self.type_at(self.binding(parameters, i).value, scope));
+            types.push(self.type_at(self.binding(parameters, i).value, scope));
         }
         let result = self.tree.declarations[declaration].result;
-        if result != 0 {
-            signature.result = self.type_at(result, scope);
-        }
+        let signature = Signature {
+            parameters: Span { start: self.parameters.len, count: types.len },
+            result: if result == 0 { self.types.unit } else { self.type_at(result, scope) },
+        };
+        self.parameters.extend(&types);
         self.functions[id].signature = signature;
         self.functions[id].signed = true;
         signature
+    }
+
+    fn parameter(&self, signature: Signature, index: usize) -> usize {
+        self.parameters[signature.parameters.start + index]
     }
 
     fn op_of(&mut self, id: usize) -> usize {
