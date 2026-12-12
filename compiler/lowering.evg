@@ -18,6 +18,7 @@ use storage::Storage;
 use type_info::TypeInfo;
 use value::Value;
 use variable::Variable;
+use well_known::WellKnown;
 
 type Lowering = struct {
     evaluator: &mut Evaluator,
@@ -35,11 +36,13 @@ type Lowering = struct {
     result: usize,
     raw: usize,
     ownership: Ownership,
+    known: WellKnown,
 
     fn new(evaluator: &mut Evaluator) -> Self {
         Self {
             raw: evaluator.types.pointer(TypeInfo::REF, evaluator.types.never, true),
             ownership: Ownership::new(),
+            known: WellKnown::find(evaluator),
             evaluator: evaluator,
             program: Program::new(),
             indexes: HashMap(usize, usize)::new(),
@@ -57,7 +60,6 @@ type Lowering = struct {
     }
 
     fn start(&mut self, main: usize) {
-        self.evaluator.prelude_scope(0);
         self.request(main);
     }
 
@@ -66,10 +68,6 @@ type Lowering = struct {
             let routine = self.function(self.queue[self.program.routines.len]);
             self.program.routines.push(routine);
         }
-    }
-
-    fn finish(self) -> Program {
-        self.program
     }
 
     fn fail(&self, at: usize, message: String) -> never {
@@ -122,15 +120,6 @@ type Lowering = struct {
         self.indexes.insert(id, self.queue.len);
         self.queue.push(id);
         self.queue.len - 1
-    }
-
-    fn well_known(&mut self, name: str, at: usize) -> usize {
-        let prelude = self.evaluator.prelude_scope(at);
-        let found = self.evaluator.member(prelude, name, at);
-        if found.is_none() {
-            self.fail(at, "the prelude has no `{name}`");
-        }
-        self.evaluator.as_type(found.unwrap(), at)
     }
 
     fn size(&mut self, ty: usize, at: usize) -> usize {
@@ -351,15 +340,14 @@ type Lowering = struct {
             return self.unit(at);
         }
         if value.kind == Value::LIST && expected == 0 {
-            let plain = self.well_known("str", at);
-            return self.string(value, plain, at);
+            return self.string(value, self.known.text, at);
         }
         if value.kind == Value::LIST && self.member_fn(expected, "from_string", at) != 0 {
             return self.string(value, expected, at);
         }
         let ty = expected;
         if ty == 0 && value.kind == Value::BOOLEAN {
-            ty = self.well_known("bool", at);
+            ty = self.known.boolean;
         } else if ty == 0 && value.kind == Value::STRUCT {
             ty = value.instance_of().of;
         } else if ty == 0 && value.kind == Value::INTEGER {
@@ -543,22 +531,20 @@ type Lowering = struct {
     }
 
     fn format(&mut self, pieces: usize, at: usize) -> Operand {
-        let string = self.well_known("String", at);
-        let new = self.member_fn(string, "new", at);
+        let new = self.member_fn(self.known.string, "new", at);
         if new == 0 {
             self.fail(at, "`String` has no `new`");
         }
         let text = self.call(new, 0, at);
         let pointer = self.address(text, at);
-        let target = Operand::frame(self.evaluator.types.pointer(TypeInfo::REF, string, true), pointer, false);
-        let plain = self.well_known("str", at);
+        let target = Operand::frame(self.evaluator.types.pointer(TypeInfo::REF, self.known.string, true), pointer, false);
         for i in 0..self.evaluator.tree.count(pieces) {
             let piece = self.evaluator.tree.item(pieces, i);
             if self.evaluator.tree.nodes[piece].kind != PIECE {
                 let value = self.expr(piece, 0);
                 self.send_with(value, "format", target, self.evaluator.at(piece));
             } else if (self.evaluator.tree.nodes[piece].payload as Text).bytes.len != 0 {
-                let part = self.text((self.evaluator.tree.nodes[piece].payload as Text).bytes, plain, at);
+                let part = self.text((self.evaluator.tree.nodes[piece].payload as Text).bytes, self.known.text, at);
                 self.send_with(text, "push_str", part, at);
             }
         }
@@ -585,8 +571,7 @@ type Lowering = struct {
 
     fn element(&mut self, pointer: Place, of: usize, index: usize, mutable: bool) -> Operand {
         let at = self.evaluator.at(index);
-        let word = self.well_known("usize", at);
-        let position = self.expr(index, word);
+        let position = self.expr(index, self.known.word);
         let size = self.size(position.ty, at);
         let place = self.frame(position, at);
         let stride = self.size(of, at);
@@ -687,7 +672,7 @@ type Lowering = struct {
 
     fn binary(&mut self, binary: Binary, at: usize) -> Operand {
         if binary.operator == AND || binary.operator == OR {
-            let boolean = self.well_known("bool", at);
+            let boolean = self.known.boolean;
             let result = self.temp(boolean, at);
             let first = self.expr(binary.left, boolean);
             self.fits(first.ty, boolean, self.evaluator.at(binary.left));
@@ -808,7 +793,7 @@ type Lowering = struct {
             self.block(branch.then, 0);
             return self.unit(at);
         }
-        let boolean = self.well_known("bool", at);
+        let boolean = self.known.boolean;
         let condition = self.expr(branch.condition, boolean);
         self.fits(condition.ty, boolean, self.evaluator.at(branch.condition));
         let place = self.frame(condition, at);
@@ -1035,7 +1020,7 @@ type Lowering = struct {
     }
 
     fn repeat(&mut self, repeat: While, at: usize) {
-        let boolean = self.well_known("bool", at);
+        let boolean = self.known.boolean;
         self.insts.push(Inst::open(Inst::BLOCK, self.slots.len));
         self.insts.push(Inst::open(Inst::LOOP, self.slots.len));
         self.loops.push(Loop { exit: self.labels, next: self.labels + 1 });
@@ -1055,9 +1040,8 @@ type Lowering = struct {
         if from.is_none() || to.is_none() {
             return self.pair(range.from, range.to, LT);
         }
-        let counter = self.well_known("usize", at);
-        let start = self.materialize(from.unwrap(), counter, self.evaluator.at(range.from));
-        Pair { left: start, right: self.materialize(to.unwrap(), counter, self.evaluator.at(range.to)) }
+        let start = self.materialize(from.unwrap(), self.known.word, self.evaluator.at(range.from));
+        Pair { left: start, right: self.materialize(to.unwrap(), self.known.word, self.evaluator.at(range.to)) }
     }
 
     fn count(&mut self, range: For, at: usize) {
