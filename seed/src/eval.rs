@@ -974,7 +974,7 @@ impl Eval {
     pub fn encode(&mut self, value: &Value, ty: TypeId, span: Span) -> Res<Vec<u8>> {
         let (size, _) = self.layout(ty, span)?;
         let bytes = match (self.kind(ty).clone(), value) {
-            (Kind::Made, _) | (Kind::Struct, Value::Int(_) | Value::Bool(_)) => {
+            (Kind::Made, _) | (Kind::Struct, Value::Int(_) | Value::Bool(_) | Value::List(_)) => {
                 let Some(Value::Fn(convert)) = self.type_member(ty, "from_literal", span)? else { return fail(span, format!("`{}` cannot be written as a literal", self.show(ty))) };
                 let bytes = self.call(convert, vec![value.clone()], span).map_err(|fault| Fault { span, ..fault })?;
                 bytes_of(&bytes, span)?

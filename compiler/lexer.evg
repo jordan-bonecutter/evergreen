@@ -2,11 +2,11 @@ use integer::Integer128;
 use operator::NO_OPERATOR;
 use operator::binary_operator;
 use sources::Sources;
+use symbol::Symbol;
 use std::str::is_digit;
 use std::str::is_space;
 use token::*;
 
-const PAIRS = "=> == != <= >= && || << >> ++ -> :: .. += -= *= /= %=";
 const SINGLES = "+-*/%&|^!<>=.,;:()[]\{\}@$?#~";
 const ESCAPES = "ntr0\\\"'\{\}";
 const ESCAPED = "\n\t\r\0\\\"'\{\}";
@@ -22,7 +22,8 @@ type Lexer = struct {
     }
 
     fn push(&mut self, kind: usize, at: usize, text: str) {
-        self.tokens.push(Token { kind: kind, at: self.start + at, text: text, value: 0, operator: NO_OPERATOR });
+        let symbol = if kind == WORD || kind == PUNCT { Symbol::of(text) } else { Symbol::of("") };
+        self.tokens.push(Token { kind: kind, at: self.start + at, text: text, symbol: symbol, value: 0, operator: NO_OPERATOR });
     }
 
     fn all(&mut self) {
@@ -77,8 +78,9 @@ type Lexer = struct {
         if length == 0 {
             self.fail(at, "unexpected character `{self.text.slice(at, at + 1)}`");
         }
-        let symbol = self.text.slice(at, at + length);
-        self.tokens.push(Token { kind: PUNCT, at: self.start + at, text: symbol, value: 0, operator: binary_operator(symbol) });
+        self.push(PUNCT, at, self.text.slice(at, at + length));
+        let token = self.tokens.last();
+        token.operator = binary_operator(token.symbol);
         at + length
     }
 
@@ -97,7 +99,8 @@ type Lexer = struct {
             }
             value = value * Integer128::from(radix) + Integer128::from(digit);
         }
-        self.tokens.push(Token { kind: NUMERAL, at: self.start + from, text: digits, value: value, operator: NO_OPERATOR });
+        self.push(NUMERAL, from, "");
+        self.tokens.last().value = value;
     }
 
     fn escaped(&self, at: usize) -> u8 {
@@ -169,7 +172,8 @@ type Lexer = struct {
         if close >= self.text.len || self.text[close] != '\'' {
             self.fail(open, "a character literal holds one byte");
         }
-        self.tokens.push(Token { kind: NUMERAL, at: self.start + open, text: "", value: Integer128::from(byte as u64), operator: NO_OPERATOR });
+        self.push(NUMERAL, open, "");
+        self.tokens.last().value = Integer128::from(byte as u64);
         close + 1
     }
 };
@@ -195,10 +199,13 @@ fn punct_length(rest: str) -> usize {
     if rest.starts_with("<=>") {
         return 3;
     }
-    for pair in PAIRS.split(' ') {
-        if rest.starts_with(pair) {
-            return 2;
-        }
+    let first = rest[0];
+    let second: u8 = if rest.len > 1 { rest[1] } else { 0 };
+    let assigns = second == '=' && "=!<>+-*/%".find(first).is_some();
+    let doubles = second == first && "&|<>+:.".find(first).is_some();
+    let arrows = second == '>' && (first == '-' || first == '=');
+    if assigns || doubles || arrows {
+        return 2;
     }
-    if SINGLES.find(rest[0]).is_some() { 1 } else { 0 }
+    if SINGLES.find(first).is_some() { 1 } else { 0 }
 }
