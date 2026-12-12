@@ -40,6 +40,13 @@ type Lowering = struct {
     known: WellKnown,
     nothing: Operand,
     diverged: Operand,
+    mentions: Vec(u8),
+    depth: usize,
+
+    const DEEPEST = 2000;
+    const UNSEEN = 0;
+    const LOCAL = 1;
+    const FREE = 2;
 
     fn new(evaluator: &mut Evaluator) -> Self {
         Self {
@@ -61,6 +68,8 @@ type Lowering = struct {
             labels: 0,
             loops: Vec(Loop)::new(),
             result: 0,
+            mentions: Vec(u8)::new(),
+            depth: 0,
         }
     }
 
@@ -271,7 +280,7 @@ type Lowering = struct {
         Option(Operand)::none()
     }
 
-    fn any_local(&self, list: usize) -> bool {
+    fn any_local(&mut self, list: usize) -> bool {
         let tree = &self.evaluator.tree;
         for i in 0..tree.count(list) {
             let item = tree.item(list, i);
@@ -284,7 +293,7 @@ type Lowering = struct {
         false
     }
 
-    fn mentions_local(&self, node: usize) -> bool {
+    fn names_local(&mut self, node: usize) -> bool {
         let found = self.evaluator.tree.nodes.index(node);
         let kind = found.kind;
         if kind == NAME {
@@ -327,6 +336,25 @@ type Lowering = struct {
             return self.any_local((found.payload as Items).items);
         }
         kind == IF || kind == BLOCK
+    }
+
+    fn descend(&mut self, node: usize) {
+        self.depth += 1;
+        if self.depth > DEEPEST {
+            self.fail(self.evaluator.at(node), "this is nested more than {DEEPEST} levels deep");
+        }
+    }
+
+    fn mentions_local(&mut self, node: usize) -> bool {
+        while self.mentions.len <= node {
+            self.mentions.push(UNSEEN);
+        }
+        if self.mentions[node] == UNSEEN {
+            self.descend(node);
+            self.mentions[node] = if self.names_local(node) { LOCAL } else { FREE };
+            self.depth -= 1;
+        }
+        self.mentions[node] == LOCAL
     }
 
     fn ideal(&mut self, node: usize) -> Option(Value) {
@@ -858,6 +886,13 @@ type Lowering = struct {
     }
 
     fn expr(&mut self, node: usize, expected: usize) -> Operand {
+        self.descend(node);
+        let value = self.lower(node, expected);
+        self.depth -= 1;
+        value
+    }
+
+    fn lower(&mut self, node: usize, expected: usize) -> Operand {
         let kind = self.evaluator.tree.nodes[node].kind;
         let at = self.evaluator.at(node);
         let pieces = kind == CAST || kind == LITERAL || ((kind == LIST || kind == REPEAT) && self.kind(expected) == TypeInfo::ARRAY);
