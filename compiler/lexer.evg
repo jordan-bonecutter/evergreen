@@ -110,6 +110,9 @@ type Lexer = struct {
         if self.text[at] != '\\' {
             return self.text[at];
         }
+        if at + 1 >= self.text.len {
+            self.fail(at, "unfinished escape");
+        }
         let code = ESCAPES.find(self.text[at + 1]);
         if code.is_none() {
             self.fail(at, "unknown escape");
@@ -141,8 +144,8 @@ type Lexer = struct {
         let piece = String::new();
         let holes = false;
         let at = open + 1;
-        while at >= to || self.text[at] != '"' {
-            if at < to && self.text[at] == '{' {
+        while at < to && self.text[at] != '"' {
+            if self.text[at] == '{' {
                 let close = self.hole_end(at, to);
                 if !holes {
                     self.push(FORMAT_OPEN, open, "");
@@ -155,9 +158,12 @@ type Lexer = struct {
                 self.push(HOLE_CLOSE, close, "");
                 at = close + 1;
             } else {
-                piece.push(self.escaped(usize::min(at, self.text.len)));
+                piece.push(self.escaped(at));
                 at += self.escape_length(at);
             }
+        }
+        if at >= to {
+            self.fail(open, "this string is never closed");
         }
         self.push(QUOTE, open, piece.leak());
         if holes {
