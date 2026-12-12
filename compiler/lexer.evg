@@ -1,8 +1,5 @@
 use integer::Integer128;
-use operator::NO_OPERATOR;
-use operator::binary_operator;
 use sources::Sources;
-use symbol::Symbol;
 use std::str::is_digit;
 use std::str::is_space;
 use token::*;
@@ -21,14 +18,13 @@ type Lexer = struct {
         self.sources.fail(self.start + at, message)
     }
 
-    fn push(&mut self, kind: usize, at: usize, text: str) {
-        let symbol = if kind == WORD || kind == PUNCT { Symbol::of(text) } else { Symbol::of("") };
-        self.tokens.push(Token { kind: kind, at: self.start + at, text: text, symbol: symbol, value: 0, operator: NO_OPERATOR });
+    fn mark(&mut self, kind: usize, at: usize, text: str) {
+        self.tokens.push(Token::marker(kind, self.start + at, text));
     }
 
     fn all(&mut self) {
         self.range(0, self.text.len);
-        self.push(END, self.text.len, "");
+        self.mark(END, self.text.len, "");
     }
 
     fn range(&mut self, from: usize, to: usize) {
@@ -41,7 +37,7 @@ type Lexer = struct {
                 at = self.line_end(at);
             } else if is_letter(byte) {
                 let end = self.word_end(at, to);
-                self.push(WORD, at, self.text.slice(at, end));
+                self.tokens.push(Token::word(self.start + at, self.text.slice(at, end)));
                 at = end;
             } else if is_digit(byte) {
                 let end = self.word_end(at, to);
@@ -78,9 +74,7 @@ type Lexer = struct {
         if length == 0 {
             self.fail(at, "unexpected character `{self.text.slice(at, at + 1)}`");
         }
-        self.push(PUNCT, at, self.text.slice(at, at + length));
-        let token = self.tokens.last();
-        token.operator = binary_operator(token.symbol);
+        self.tokens.push(Token::punct(self.start + at, self.text.slice(at, at + length)));
         at + length
     }
 
@@ -99,8 +93,7 @@ type Lexer = struct {
             }
             value = value * Integer128::from(radix) + Integer128::from(digit);
         }
-        self.push(NUMERAL, from, "");
-        self.tokens.last().value = value;
+        self.tokens.push(Token::numeral(self.start + from, value));
     }
 
     fn escaped(&self, at: usize) -> u8 {
@@ -148,14 +141,14 @@ type Lexer = struct {
             if self.text[at] == '{' {
                 let close = self.hole_end(at, to);
                 if !holes {
-                    self.push(FORMAT_OPEN, open, "");
+                    self.mark(FORMAT_OPEN, open, "");
                     holes = true;
                 }
-                self.push(QUOTE, at, piece.leak());
+                self.mark(QUOTE, at, piece.leak());
                 piece = String::new();
-                self.push(HOLE_OPEN, at, "");
+                self.mark(HOLE_OPEN, at, "");
                 self.range(at + 1, close);
-                self.push(HOLE_CLOSE, close, "");
+                self.mark(HOLE_CLOSE, close, "");
                 at = close + 1;
             } else {
                 piece.push(self.escaped(at));
@@ -165,9 +158,9 @@ type Lexer = struct {
         if at >= to {
             self.fail(open, "this string is never closed");
         }
-        self.push(QUOTE, open, piece.leak());
+        self.mark(QUOTE, open, piece.leak());
         if holes {
-            self.push(FORMAT_CLOSE, at, "");
+            self.mark(FORMAT_CLOSE, at, "");
         }
         at + 1
     }
@@ -178,8 +171,7 @@ type Lexer = struct {
         if close >= self.text.len || self.text[close] != '\'' {
             self.fail(open, "a character literal holds one byte");
         }
-        self.push(NUMERAL, open, "");
-        self.tokens.last().value = Integer128::from(byte as u64);
+        self.tokens.push(Token::numeral(self.start + open, Integer128::from(byte as u64)));
         close + 1
     }
 };
@@ -192,13 +184,10 @@ fn digit_value(byte: u8) -> u64 {
     if is_digit(byte) {
         return (byte - '0') as u64;
     }
-    if byte >= 'a' && byte <= 'f' {
+    if byte >= 'a' {
         return (byte - 'a') as u64 + 10;
     }
-    if byte >= 'A' && byte <= 'F' {
-        return (byte - 'A') as u64 + 10;
-    }
-    99
+    (byte - 'A') as u64 + 10
 }
 
 fn punct_length(rest: str) -> usize {
