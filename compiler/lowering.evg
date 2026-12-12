@@ -12,6 +12,7 @@ use place::Place;
 use program::Program;
 use program::padded;
 use routine::Routine;
+use signature::Signature;
 use sized::Sized;
 use std::map::HashMap;
 use storage::Storage;
@@ -138,6 +139,16 @@ type Lowering = struct {
         inst.ty = ty;
         inst.at = at;
         self.insts.push(inst);
+    }
+
+    fn open(&mut self, inst: Inst) {
+        self.insts.push(inst);
+        self.labels += 1;
+    }
+
+    fn close(&mut self) {
+        self.insts.push(Inst::mark(Inst::END));
+        self.labels -= 1;
     }
 
     fn slot(&mut self, ty: usize, at: usize) -> Place {
@@ -383,10 +394,7 @@ type Lowering = struct {
             self.program.data.push(bytes);
             self.data_ids.insert(bytes, data);
         }
-        let signature = self.evaluator.signature(convert);
-        if signature.parameters.count != 2 {
-            self.fail(at, "`from_string` takes a pointer and a length");
-        }
+        let signature = self.signature(convert, 2, at);
         let pointer = self.temp(self.evaluator.parameter(signature, 0), at);
         self.emit(Inst::data_address(pointer.place, data), pointer.ty, at);
         let length = self.materialize(Value::count(bytes.len), self.evaluator.parameter(signature, 1), at);
@@ -395,11 +403,16 @@ type Lowering = struct {
         self.call(convert, 2, at)
     }
 
-    fn call(&mut self, function: usize, count: usize, at: usize) -> Operand {
+    fn signature(&mut self, function: usize, count: usize, at: usize) -> Signature {
         let signature = self.evaluator.signature(function);
         if signature.parameters.count != count {
             self.fail(at, "`{self.name(function)}` takes {signature.parameters.count} arguments, found {count}");
         }
+        signature
+    }
+
+    fn call(&mut self, function: usize, count: usize, at: usize) -> Operand {
+        let signature = self.signature(function, count, at);
         let base = self.operands.len - count;
         let list = self.program.arguments.len;
         for i in 0..count {
@@ -484,38 +497,35 @@ type Lowering = struct {
             method = made.id();
             given = 0;
         }
-        let signature = self.evaluator.signature(method);
-        let count = self.evaluator.tree.count(given);
-        if signature.parameters.count != count + 1 {
-            self.fail(at, "`{name}` takes {signature.parameters.count} arguments with `self`, found {count}");
-        }
-        let this = self.receiver(receiver, self.evaluator.parameter(signature, 0), at);
-        self.operands.push(this);
-        for i in 0..count {
-            let operand = self.expr(self.evaluator.binding(given, i).value, self.evaluator.parameter(signature, i + 1));
-            self.operands.push(operand);
-        }
-        self.call(method, count + 1, at)
+        let count = self.evaluator.tree.count(given) + 1;
+        let signature = self.aim(method, receiver, count, at);
+        self.arguments(given, signature, 1);
+        self.call(method, count, at)
     }
 
-    fn aim(&mut self, receiver: Operand, name: str, at: usize) -> usize {
-        let method = self.find_method(receiver.ty, name, at);
-        let signature = self.evaluator.signature(method);
-        if signature.parameters.count == 0 {
-            self.fail(at, "`{name}` takes no `self`");
-        }
+    fn aim(&mut self, method: usize, receiver: Operand, count: usize, at: usize) -> Signature {
+        let signature = self.signature(method, count, at);
         let this = self.receiver(receiver, self.evaluator.parameter(signature, 0), at);
         self.operands.push(this);
-        method
+        signature
+    }
+
+    fn arguments(&mut self, list: usize, signature: Signature, first: usize) {
+        for i in 0..self.evaluator.tree.count(list) {
+            let operand = self.expr(self.evaluator.binding(list, i).value, self.evaluator.parameter(signature, first + i));
+            self.operands.push(operand);
+        }
     }
 
     fn send(&mut self, receiver: Operand, name: str, at: usize) -> Operand {
-        let method = self.aim(receiver, name, at);
+        let method = self.find_method(receiver.ty, name, at);
+        self.aim(method, receiver, 1, at);
         self.call(method, 1, at)
     }
 
     fn send_with(&mut self, receiver: Operand, name: str, argument: Operand, at: usize) -> Operand {
-        let method = self.aim(receiver, name, at);
+        let method = self.find_method(receiver.ty, name, at);
+        self.aim(method, receiver, 2, at);
         self.operands.push(argument);
         self.call(method, 2, at)
     }
@@ -601,13 +611,8 @@ type Lowering = struct {
         if method == 0 {
             method = self.find_method(base.ty, "index", at);
         }
-        let signature = self.evaluator.signature(method);
-        if signature.parameters.count != 2 {
-            self.fail(at, "`index` takes `self` and a position");
-        }
-        let this = self.receiver(base, self.evaluator.parameter(signature, 0), at);
+        let signature = self.aim(method, base, 2, at);
         let position = self.expr(index, self.evaluator.parameter(signature, 1));
-        self.operands.push(this);
         self.operands.push(position);
         let found = self.call(method, 2, at);
         self.deref(found, at)
@@ -616,13 +621,8 @@ type Lowering = struct {
     fn operate(&mut self, operator: usize, left: Operand, right: Operand, at: usize) -> Operand {
         let method = self.member_fn(left.ty, member_name(operator), at);
         if method != 0 {
-            let signature = self.evaluator.signature(method);
-            if signature.parameters.count != 2 {
-                self.fail(at, "`{member_name(operator)}` must take two operands");
-            }
-            let first = self.receiver(left, self.evaluator.parameter(signature, 0), at);
+            let signature = self.aim(method, left, 2, at);
             let second = self.receive(right, self.evaluator.parameter(signature, 1), at).or(right);
-            self.operands.push(first);
             self.operands.push(second);
             return self.call(method, 2, at);
         }
@@ -630,24 +630,15 @@ type Lowering = struct {
             return self.operate(LT, right, left, at);
         }
         if operator == NE {
-            return self.negate(self.operate(EQ, left, right, at), "not", at);
+            return self.send(self.operate(EQ, left, right, at), "not", at);
         }
         if operator == LE {
-            return self.negate(self.operate(LT, right, left, at), "not", at);
+            return self.send(self.operate(LT, right, left, at), "not", at);
         }
         if operator == GE {
-            return self.negate(self.operate(LT, left, right, at), "not", at);
+            return self.send(self.operate(LT, left, right, at), "not", at);
         }
         self.fail(at, "`{self.show(left.ty)}` has no `{member_name(operator)}`")
-    }
-
-    fn negate(&mut self, value: Operand, name: str, at: usize) -> Operand {
-        let method = self.member_fn(value.ty, name, at);
-        if method == 0 {
-            self.fail(at, "`{self.show(value.ty)}` has no `{name}`");
-        }
-        self.operands.push(value);
-        self.call(method, 1, at)
     }
 
     fn pair(&mut self, left: usize, right: usize, operator: usize) -> Pair {
@@ -669,24 +660,29 @@ type Lowering = struct {
         Pair { left: first, right: self.expr(right, want) }
     }
 
+    fn condition(&mut self, node: usize) -> Operand {
+        let value = self.expr(node, self.known.boolean);
+        self.fits(value.ty, self.known.boolean, self.evaluator.at(node));
+        value
+    }
+
+    fn short_circuit(&mut self, binary: Binary, at: usize) -> Operand {
+        let result = self.temp(self.known.boolean, at);
+        let first = self.condition(binary.left);
+        self.store(result, first, at);
+        self.open(Inst::test(result.place, 1, self.slots.len));
+        if binary.operator == OR {
+            self.insts.push(Inst::mark(Inst::ELSE));
+        }
+        let second = self.condition(binary.right);
+        self.store(result, second, at);
+        self.close();
+        result
+    }
+
     fn binary(&mut self, binary: Binary, at: usize) -> Operand {
         if binary.operator == AND || binary.operator == OR {
-            let boolean = self.known.boolean;
-            let result = self.temp(boolean, at);
-            let first = self.expr(binary.left, boolean);
-            self.fits(first.ty, boolean, self.evaluator.at(binary.left));
-            self.store(result, first, at);
-            self.insts.push(Inst::test(result.place, 1, self.slots.len));
-            if binary.operator == OR {
-                self.insts.push(Inst::mark(Inst::ELSE));
-            }
-            self.labels += 1;
-            let second = self.expr(binary.right, boolean);
-            self.labels -= 1;
-            self.fits(second.ty, boolean, self.evaluator.at(binary.right));
-            self.store(result, second, at);
-            self.insts.push(Inst::mark(Inst::END));
-            return result;
+            return self.short_circuit(binary, at);
         }
         if member_name(binary.operator).len == 0 {
             self.fail(at, "this operator only exists at compile time");
@@ -780,47 +776,42 @@ type Lowering = struct {
         result
     }
 
+    fn decided(&mut self, branch: If, truth: bool, expected: usize) -> Operand {
+        if branch.otherwise == 0 {
+            if truth {
+                self.block(branch.then, 0);
+            }
+            return self.nothing;
+        }
+        if truth { self.block(branch.then, expected) } else { self.expr(branch.otherwise, expected) }
+    }
+
     fn branch(&mut self, branch: If, expected: usize, at: usize) -> Operand {
         let known = self.ideal(branch.condition);
         if known.is_some() && known.unwrap().kind == Value::BOOLEAN {
-            if !known.unwrap().truth() {
-                return if branch.otherwise == 0 { self.nothing } else { self.expr(branch.otherwise, expected) };
-            }
-            if branch.otherwise != 0 {
-                return self.block(branch.then, expected);
-            }
-            self.block(branch.then, 0);
-            return self.nothing;
+            return self.decided(branch, known.unwrap().truth(), expected);
         }
-        let boolean = self.known.boolean;
-        let condition = self.expr(branch.condition, boolean);
-        self.fits(condition.ty, boolean, self.evaluator.at(branch.condition));
+        let condition = self.condition(branch.condition);
         let place = self.frame(condition, at);
-        self.insts.push(Inst::test(place, 1, self.slots.len));
-        self.labels += 1;
+        self.open(Inst::test(place, 1, self.slots.len));
         let then = self.block(branch.then, expected);
         if branch.otherwise == 0 {
-            self.labels -= 1;
-            self.insts.push(Inst::mark(Inst::END));
+            self.close();
             return self.nothing;
         }
-        let joined = !self.is_never(then.ty);
-        let result = then;
-        if joined {
-            result = self.temp(then.ty, at);
-            self.store(result, then, at);
+        if self.is_never(then.ty) {
+            self.insts.push(Inst::mark(Inst::ELSE));
+            let otherwise = self.expr(branch.otherwise, expected);
+            self.close();
+            return otherwise;
         }
+        let result = self.temp(then.ty, at);
+        self.store(result, then, at);
         self.insts.push(Inst::mark(Inst::ELSE));
-        let wanted = if expected == 0 && joined { result.ty } else { expected };
-        let otherwise = self.expr(branch.otherwise, wanted);
-        if joined {
-            self.fits(otherwise.ty, result.ty, self.evaluator.at(branch.otherwise));
-        } else {
-            result = self.temp(otherwise.ty, at);
-        }
+        let otherwise = self.expr(branch.otherwise, if expected == 0 { result.ty } else { expected });
+        self.fits(otherwise.ty, result.ty, self.evaluator.at(branch.otherwise));
         self.store(result, otherwise, at);
-        self.labels -= 1;
-        self.insts.push(Inst::mark(Inst::END));
+        self.close();
         result
     }
 
@@ -834,15 +825,9 @@ type Lowering = struct {
         if callee.kind != Value::FUNCTION {
             self.fail(at, "this cannot be called");
         }
-        let signature = self.evaluator.signature(callee.id());
         let count = self.evaluator.tree.count(call.arguments);
-        if signature.parameters.count != count {
-            self.fail(at, "this function takes {signature.parameters.count} arguments, found {count}");
-        }
-        for i in 0..count {
-            let operand = self.expr(self.evaluator.binding(call.arguments, i).value, self.evaluator.parameter(signature, i));
-            self.operands.push(operand);
-        }
+        let signature = self.signature(callee.id(), count, at);
+        self.arguments(call.arguments, signature, 0);
         self.call(callee.id(), count, at)
     }
 
@@ -886,7 +871,7 @@ type Lowering = struct {
                 return self.deref(pointer, at);
             }
             let inner = self.expr(unary.operand, expected);
-            return self.negate(inner, if unary.operator == NEG { "neg" } else { "not" }, at);
+            return self.send(inner, if unary.operator == NEG { "neg" } else { "not" }, at);
         }
         if kind == BORROW {
             let borrow = self.evaluator.tree.nodes[node].payload as Borrow;
@@ -939,18 +924,31 @@ type Lowering = struct {
         value
     }
 
-    fn open_loop(&mut self, condition: Operand, at: usize) {
-        let place = self.frame(condition, at);
-        self.insts.push(Inst::test(place, 1, self.slots.len));
-        self.insts.push(Inst::mark(Inst::ELSE));
-        self.insts.push(Inst::branch(2));
-        self.insts.push(Inst::mark(Inst::END));
+    fn enter_loop(&mut self) {
+        self.open(Inst::open(Inst::BLOCK, self.slots.len));
+        self.open(Inst::open(Inst::LOOP, self.slots.len));
     }
 
-    fn close_loop(&mut self) {
+    fn exit_unless(&mut self, more: Operand, at: usize) {
+        let place = self.frame(more, at);
+        self.open(Inst::test(place, 1, self.slots.len));
+        self.insts.push(Inst::mark(Inst::ELSE));
+        self.insts.push(Inst::branch(2));
+        self.close();
+    }
+
+    fn loop_body(&mut self, node: usize) {
+        self.loops.push(Loop { exit: self.labels - 2, next: self.labels });
+        self.open(Inst::open(Inst::BLOCK, self.slots.len));
+        self.block(node, 0);
+        self.close();
+        self.loops.pop();
+    }
+
+    fn again(&mut self) {
         self.insts.push(Inst::branch(0));
-        self.insts.push(Inst::mark(Inst::END));
-        self.insts.push(Inst::mark(Inst::END));
+        self.close();
+        self.close();
     }
 
     fn statement(&mut self, node: usize) -> bool {
@@ -1019,21 +1017,14 @@ type Lowering = struct {
     }
 
     fn repeat(&mut self, repeat: While, at: usize) {
-        let boolean = self.known.boolean;
-        self.insts.push(Inst::open(Inst::BLOCK, self.slots.len));
-        self.insts.push(Inst::open(Inst::LOOP, self.slots.len));
-        self.loops.push(Loop { exit: self.labels, next: self.labels + 1 });
-        self.labels += 2;
-        let condition = self.expr(repeat.condition, boolean);
-        self.fits(condition.ty, boolean, self.evaluator.at(repeat.condition));
-        self.open_loop(condition, at);
-        self.block(repeat.body, 0);
-        self.close_loop();
-        self.labels -= 2;
-        self.loops.pop();
+        self.enter_loop();
+        let condition = self.condition(repeat.condition);
+        self.exit_unless(condition, at);
+        self.loop_body(repeat.body);
+        self.again();
     }
 
-    fn bounds(&mut self, range: For, at: usize) -> Pair {
+    fn bounds(&mut self, range: For) -> Pair {
         let from = self.ideal(range.from);
         let to = self.ideal(range.to);
         if from.is_none() || to.is_none() {
@@ -1044,51 +1035,34 @@ type Lowering = struct {
     }
 
     fn count(&mut self, range: For, at: usize) {
-        let bounds = self.bounds(range, at);
+        let bounds = self.bounds(range);
         let index = self.temp(bounds.left.ty, at);
         self.store(index, bounds.left, at);
         let limit = self.temp(bounds.right.ty, at);
         self.store(limit, bounds.right, at);
-        self.insts.push(Inst::open(Inst::BLOCK, self.slots.len));
-        self.insts.push(Inst::open(Inst::LOOP, self.slots.len));
-        self.labels += 2;
+        self.enter_loop();
         let more = self.operate(LT, index, limit, at);
-        self.open_loop(more, at);
-        self.insts.push(Inst::open(Inst::BLOCK, self.slots.len));
-        self.loops.push(Loop { exit: self.labels - 2, next: self.labels });
-        self.labels += 1;
+        self.exit_unless(more, at);
         self.locals.push(Variable { name: range.name, operand: index.named() });
-        self.block(range.body, 0);
+        self.loop_body(range.body);
         self.locals.pop();
-        self.insts.push(Inst::mark(Inst::END));
-        self.labels -= 1;
-        self.loops.pop();
         let one = self.materialize(Value::count(1), index.ty, at);
         let next = self.operate(ADD, index, one, at);
         self.store(index, next, at);
-        self.close_loop();
-        self.labels -= 2;
+        self.again();
     }
 
     fn each(&mut self, each: Each, at: usize) {
         let iterable = self.expr(each.iterable, 0);
         let items = self.settled(iterable, at);
-        self.insts.push(Inst::open(Inst::BLOCK, self.slots.len));
-        self.insts.push(Inst::open(Inst::LOOP, self.slots.len));
-        self.labels += 2;
+        self.enter_loop();
         let next = self.send(items, "next", at);
         let more = self.send(next, "is_some", at);
-        self.open_loop(more, at);
-        self.insts.push(Inst::open(Inst::BLOCK, self.slots.len));
-        self.loops.push(Loop { exit: self.labels - 2, next: self.labels });
-        self.labels += 1;
+        self.exit_unless(more, at);
         let item = self.send(next, "unwrap", at);
         self.locals.push(Variable { name: each.name, operand: self.settled(item, at) });
-        self.block(each.body, 0);
+        self.loop_body(each.body);
         self.locals.pop();
-        self.insts.push(Inst::mark(Inst::END));
-        self.close_loop();
-        self.labels -= 3;
-        self.loops.pop();
+        self.again();
     }
 };
