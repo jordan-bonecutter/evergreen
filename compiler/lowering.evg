@@ -535,9 +535,10 @@ type Lowering = struct {
             current = self.deref(current, at);
         }
         let fields = self.evaluator.fields(current.ty, at);
-        for i in 0..fields.len {
-            if fields[i].name == name {
-                return current.part(fields[i].ty, fields[i].offset);
+        for i in 0..fields.count {
+            let field = self.evaluator.types.field(fields, i);
+            if field.name == name {
+                return current.part(field.ty, field.offset);
             }
         }
         self.fail(at, "`{self.show(current.ty)}` has no field `{name}`")
@@ -710,24 +711,24 @@ type Lowering = struct {
             let initializer = self.evaluator.binding(literal.fields, i);
             let within = self.evaluator.at(initializer.value);
             let index: usize = 0;
-            while index < fields.len && fields[index].name != initializer.name {
+            while index < fields.count && self.evaluator.types.field(fields, index).name != initializer.name {
                 index += 1;
             }
-            if index == fields.len {
+            if index == fields.count {
                 self.fail(within, "`{self.show(ty)}` has no field `{initializer.name}`");
             }
-            let field = fields[index];
+            let field = self.evaluator.types.field(fields, index);
             let operand = self.expr(initializer.value, field.ty);
             self.fits(operand.ty, field.ty, within);
             self.store(result.part(field.ty, field.offset), operand, within);
         }
-        for i in 0..fields.len {
+        for i in 0..fields.count {
             let index: usize = 0;
-            while index < given && self.evaluator.binding(literal.fields, index).name != fields[i].name {
+            while index < given && self.evaluator.binding(literal.fields, index).name != self.evaluator.types.field(fields, i).name {
                 index += 1;
             }
             if index == given {
-                self.fail(at, "the field `{fields[i].name}` is missing");
+                self.fail(at, "the field `{self.evaluator.types.field(fields, i).name}` is missing");
             }
         }
         result

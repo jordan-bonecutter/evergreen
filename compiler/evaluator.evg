@@ -404,79 +404,97 @@ type Evaluator = struct {
         id
     }
 
-    fn fields(&mut self, id: usize, at: usize) -> Vec(Field) {
-        if self.types.all[id].fielded {
+    fn fields(&mut self, id: usize, at: usize) -> Span {
+        let state = self.types.all[id].state;
+        if state == TypeInfo::SIZED || state == TypeInfo::UNSIZED {
             return self.types.all[id].fields;
         }
-        let body = self.types.all[id].body;
-        let fields = Vec(Field)::new();
-        if body == 0 || self.types.all[id].busy {
+        if self.types.all[id].body == 0 || state == TypeInfo::BUSY {
             self.error(at, "`{self.types.show(id)}` has no fields, or contains itself");
-            return fields;
+            return Span { start: 0, count: 0 };
         }
-        self.types.all[id].busy = true;
-        let scope = self.types.all[id].scope;
-        let size: usize = 0;
-        let alignment: usize = 1;
-        let sized = true;
-        for i in 0..self.tree.count(body) {
-            let member = self.tree.nodes[self.tree.item(body, i)].payload as Binding;
-            let ty = self.type_at(member.value, scope);
-            let measured = self.measure(ty);
-            let field_size = if measured { self.types.all[ty].size } else { 0 };
-            let field_alignment = if measured { self.types.all[ty].alignment } else { 1 };
-            let offset = round_up(size, field_alignment);
-            size = offset + field_size;
-            alignment = usize::max(alignment, field_alignment);
-            sized = sized && measured;
-            fields.push(Field { name: member.name, ty: ty, offset: offset });
-        }
-        self.types.all[id].busy = false;
-        if self.flow == flow::RUNTIME {
-            return fields;
-        }
-        self.types.all[id].fields = fields;
-        self.types.all[id].fielded = true;
-        if sized && self.types.all[id].kind == TypeInfo::STRUCT {
-            self.types.all[id].size = round_up(size, alignment);
-            self.types.all[id].alignment = alignment;
-            self.types.all[id].sized = true;
-        }
+        self.types.all[id].state = TypeInfo::BUSY;
+        let fields = self.resolve_fields(id);
+        self.place_fields(id, fields);
         fields
     }
 
+    fn resolve_fields(&mut self, id: usize) -> Span {
+        let body = self.types.all[id].body;
+        let scope = self.types.all[id].scope;
+        let fields = Vec(Field)::new();
+        for i in 0..self.tree.count(body) {
+            let member = self.binding(body, i);
+            fields.push(Field { name: member.name, ty: self.type_at(member.value, scope), offset: 0 });
+        }
+        self.types.fields.extend(&fields);
+        Span { start: self.types.fields.len - fields.len, count: fields.len }
+    }
+
+    fn place_fields(&mut self, id: usize, fields: Span) {
+        let size: usize = 0;
+        let alignment: usize = 1;
+        let sized = true;
+        for i in fields.start..fields.start + fields.count {
+            let ty = self.types.fields[i].ty;
+            let measured = self.measure(ty);
+            let field_size = if measured { self.types.all[ty].size } else { 0 };
+            let field_alignment = if measured { self.types.all[ty].alignment } else { 1 };
+            self.types.fields[i].offset = round_up(size, field_alignment);
+            size = self.types.fields[i].offset + field_size;
+            alignment = usize::max(alignment, field_alignment);
+            sized = sized && measured;
+        }
+        if self.flow == flow::RUNTIME {
+            self.types.all[id].state = TypeInfo::UNMEASURED;
+            return;
+        }
+        self.types.all[id].fields = fields;
+        self.types.all[id].state = TypeInfo::UNSIZED;
+        if sized {
+            self.types.set_size(id, round_up(size, alignment), alignment);
+        }
+    }
+
     fn measure(&mut self, id: usize) -> bool {
-        let info = self.types.all[id];
-        if info.sized {
+        let state = self.types.all[id].state;
+        let kind = self.types.all[id].kind;
+        if state == TypeInfo::SIZED {
             return true;
         }
-        if info.kind == TypeInfo::STRUCT && info.body != 0 && !info.busy {
+        if kind == TypeInfo::STRUCT && self.types.all[id].body != 0 && state != TypeInfo::BUSY {
             self.fields(id, 0);
-            return self.types.all[id].sized;
+            return self.types.all[id].state == TypeInfo::SIZED;
         }
-        if info.kind == TypeInfo::UNION {
-            let size: usize = 0;
-            let alignment: usize = 1;
-            for i in 0..info.count {
-                let member = self.types.members[info.of + i];
-                if !self.measure(member) {
-                    return false;
-                }
-                size = usize::max(size, self.types.all[member].size);
-                alignment = usize::max(alignment, self.types.all[member].alignment);
+        if kind == TypeInfo::UNION {
+            return self.measure_union(id);
+        }
+        kind == TypeInfo::ARRAY && self.measure_array(id)
+    }
+
+    fn measure_union(&mut self, id: usize) -> bool {
+        let first = self.types.all[id].of;
+        let size: usize = 0;
+        let alignment: usize = 1;
+        for i in 0..self.types.all[id].count {
+            let member = self.types.members[first + i];
+            if !self.measure(member) {
+                return false;
             }
-            self.types.all[id].size = round_up(size, alignment);
-            self.types.all[id].alignment = alignment;
-            self.types.all[id].sized = true;
-            return true;
+            size = usize::max(size, self.types.all[member].size);
+            alignment = usize::max(alignment, self.types.all[member].alignment);
         }
-        if info.kind == TypeInfo::ARRAY && self.measure(info.of) {
-            self.types.all[id].size = self.types.all[info.of].size * info.count;
-            self.types.all[id].alignment = self.types.all[info.of].alignment;
-            self.types.all[id].sized = true;
-            return true;
+        self.types.set_size(id, round_up(size, alignment), alignment);
+        true
+    }
+
+    fn measure_array(&mut self, id: usize) -> bool {
+        let element = self.types.all[id].of;
+        if !self.measure(element) {
+            return false;
         }
-        false
+        self.types.set_size(id, self.types.all[element].size * self.types.all[id].count, self.types.all[element].alignment);
+        true
     }
 
     fn layout(&mut self, id: usize, at: usize) -> usize {
@@ -1174,10 +1192,7 @@ type Evaluator = struct {
             }
         }
         let id = self.nominal(TypeInfo::MADE, 0, made.items, scope);
-        self.types.all[id].size = size;
-        self.types.all[id].alignment = alignment;
-        self.types.all[id].sized = true;
-        self.types.all[id].fielded = true;
+        self.types.set_size(id, size, alignment);
         Value::of_type(id)
     }
 };
