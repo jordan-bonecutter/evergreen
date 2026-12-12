@@ -362,6 +362,31 @@ type Evaluator = struct {
         self.member(scope, name, at)
     }
 
+    fn function_named(&mut self, scope: usize, name: str, at: usize) -> Option(usize) {
+        function_id(self.member(scope, name, at))
+    }
+
+    fn method_named(&mut self, ty: usize, name: str, at: usize) -> Option(usize) {
+        function_id(self.type_member(ty, name, at))
+    }
+
+    fn target_module(&mut self, name: str) -> usize {
+        let root = self.root(name, 0).unwrap();
+        let found = self.step(root, name, 0);
+        if found.kind != Value::MODULE {
+            self.fail(0, "`{name}::{name}` is not a module");
+        }
+        found.id()
+    }
+
+    fn target_function(&mut self, scope: usize, name: str) -> usize {
+        let found = self.function_named(scope, name, 0);
+        if found.is_none() {
+            self.fail(0, "the target does not define `{name}`");
+        }
+        found.unwrap()
+    }
+
     fn lookup(&mut self, scope: usize, name: str, at: usize) -> Value {
         let inner = scope;
         while inner != 0 {
@@ -1053,13 +1078,13 @@ type Evaluator = struct {
             return self.error(at, "`{self.shown(receiver)}` has no method `{access.name}`");
         }
         let of = receiver.instance_of().of;
-        let found = self.type_member(of, access.name, at);
-        if found.is_none() || found.unwrap().kind != Value::FUNCTION {
+        let found = self.method_named(of, access.name, at);
+        if found.is_none() {
             return self.error(at, "`{self.types.show(of)}` has no method `{access.name}`");
         }
         self.pending.push(receiver);
         let count = self.arguments(call.arguments, scope);
-        self.call(found.unwrap().id(), count + 1, at)
+        self.call(found.unwrap(), count + 1, at)
     }
 
     fn field(&mut self, access: Access, scope: usize, at: usize) -> Value {
@@ -1211,6 +1236,13 @@ type Evaluator = struct {
         Value::of_type(id)
     }
 };
+
+fn function_id(found: Option(Value)) -> Option(usize) {
+    if found.is_some() && found.unwrap().kind == Value::FUNCTION {
+        return Option(usize)::some(found.unwrap().id());
+    }
+    Option(usize)::none()
+}
 
 fn round_up(size: usize, alignment: usize) -> usize {
     (size + alignment - 1) / alignment * alignment

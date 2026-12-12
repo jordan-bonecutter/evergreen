@@ -1,7 +1,5 @@
 use arithmetic::same;
 use encoders::Encoders;
-use encoders::module;
-use encoders::target;
 use evaluator::Evaluator;
 use evaluator::round_up;
 use fixup::Fixup;
@@ -371,9 +369,10 @@ fn chunk(left: usize) -> usize {
 }
 
 fn emit(evaluator: &mut Evaluator, program: &Program) -> Vec(u8) {
-    let machine = module(evaluator, "machine");
-    let platform = module(evaluator, "platform");
-    let registers = evaluator.call(target(evaluator, machine, "registers"), 0, 0);
+    let machine = evaluator.target_module("machine");
+    let platform = evaluator.target_module("platform");
+    let lister = evaluator.target_function(machine, "registers");
+    let registers = evaluator.call(lister, 0, 0);
     if registers.kind != Value::LIST {
         evaluator.fail(0, "`registers` must return a list");
     }
@@ -381,8 +380,8 @@ fn emit(evaluator: &mut Evaluator, program: &Program) -> Vec(u8) {
         evaluator.fail(0, "the machine needs at least two registers");
     }
     let encoders = Encoders::of(evaluator, machine);
-    let start = target(evaluator, platform, "start");
-    let header = target(evaluator, platform, "header");
+    let start = evaluator.target_function(platform, "start");
+    let header = evaluator.target_function(platform, "header");
     let backend = Backend {
         first: evaluator.values[registers.span().start],
         second: evaluator.values[registers.span().start + 1],

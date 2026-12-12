@@ -7,7 +7,6 @@ use options::parent;
 use options::stop;
 use roots::Roots;
 use std::fs::write_executable;
-use value::Value;
 
 fn main() {
     let options = Options::read();
@@ -19,12 +18,12 @@ fn main() {
         program: parent(options.input),
     });
     let module = evaluator.load(options.input, 0);
-    let main = evaluator.member(module, "main", 0);
-    if main.is_none() || main.unwrap().kind != Value::FUNCTION {
+    let main = evaluator.function_named(module, "main", 0);
+    if main.is_none() {
         stop("the program has no `fn main`");
     }
     let lowering = Lowering::new(&mut evaluator);
-    lowering.all(main.unwrap().id());
+    lowering.all(main.unwrap());
     let program = lowering.finish();
     let image = String { bytes: emit(&mut evaluator, &program) };
     if !write_executable(options.output, image.as_str()) {
