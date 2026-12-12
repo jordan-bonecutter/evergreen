@@ -1,0 +1,93 @@
+use cell::Cell;
+use present::Present;
+use present::Shape;
+use present::largest_side;
+use region::Region;
+
+type Packing = struct {
+    presents: &Vec(Present),
+    stride: usize,
+    used: Vec(bool),
+    left: Vec(usize),
+
+    fn new(presents: &Vec(Present), region: &Region) -> Self {
+        let wall = largest_side(presents) - 1;
+        let stride = wall + region.width + wall;
+        let used = Vec(bool)::filled(true, stride * (region.height + wall));
+        for row in 0..region.height {
+            for column in 0..region.width {
+                used[row * stride + wall + column] = false;
+            }
+        }
+        Self { presents: presents, stride: stride, used: used, left: region.counts.copy() }
+    }
+
+    fn square(&self, origin: usize, offset: Cell) -> usize {
+        (origin as isize + offset.row * self.stride as isize + offset.column) as usize
+    }
+
+    fn has_room(&self, shape: &Shape, origin: usize) -> bool {
+        for i in 0..shape.len() {
+            if self.used[self.square(origin, shape[i])] {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn mark(&mut self, shape: &Shape, origin: usize, used: bool) {
+        for i in 0..shape.len() {
+            self.used[self.square(origin, shape[i])] = used;
+        }
+    }
+
+    fn first_free(&self, from: usize) -> Option(usize) {
+        for square in from..self.used.len() {
+            if !self.used[square] {
+                return Option(usize)::some(square);
+            }
+        }
+        Option(usize)::none()
+    }
+
+    fn nothing_left(&self) -> bool {
+        for kind in 0..self.left.len() {
+            if self.left[kind] != 0 {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn place(&mut self, from: usize, spare: usize) -> bool {
+        if self.nothing_left() {
+            return true;
+        }
+        let free = self.first_free(from);
+        if free.is_none() {
+            return false;
+        }
+        let square = free.unwrap();
+        let presents = self.presents;
+        for kind in 0..presents.len() {
+            if self.left[kind] == 0 {
+                continue;
+            }
+            self.left[kind] -= 1;
+            let orientations = &presents[kind].orientations;
+            for i in 0..orientations.len() {
+                let shape = &orientations[i];
+                if !self.has_room(shape, square) {
+                    continue;
+                }
+                self.mark(shape, square, true);
+                if self.place(square + 1, spare) {
+                    return true;
+                }
+                self.mark(shape, square, false);
+            }
+            self.left[kind] += 1;
+        }
+        spare > 0 && self.place(square + 1, spare - 1)
+    }
+};

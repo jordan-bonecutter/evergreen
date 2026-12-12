@@ -1,0 +1,75 @@
+const MOST_COUNTERS = 10;
+const PARITIES = 1 << MOST_COUNTERS;
+
+type Counters = struct {
+    levels: array(u16, MOST_COUNTERS),
+
+    fn zero() -> Self {
+        Self { levels: [0; MOST_COUNTERS] }
+    }
+
+    fn parse(levels: str) -> Self {
+        let counters = Self::zero();
+        let counter: usize = 0;
+        for level in levels.split(',') {
+            counters.set(counter, u16::parse(level).expect("joltage"));
+            counter += 1;
+        }
+        counters
+    }
+
+    fn set(&mut self, counter: usize, level: u16) {
+        if counter >= MOST_COUNTERS {
+            panic("counter {counter} is past the ten a machine may have");
+        }
+        self.levels[counter] = level;
+    }
+
+    fn raise(&mut self, by: &Self) {
+        for i in 0..MOST_COUNTERS {
+            self.levels[i] += by.levels[i];
+        }
+    }
+
+    fn overshoots(&self, target: &Self) -> bool {
+        for i in 0..MOST_COUNTERS {
+            if self.levels[i] > target.levels[i] {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn half_left_after(&self, added: &Self) -> Self {
+        let half = Self::zero();
+        for i in 0..MOST_COUNTERS {
+            half.levels[i] = (self.levels[i] - added.levels[i]) / 2;
+        }
+        half
+    }
+
+    fn parity(&self) -> usize {
+        let odd: usize = 0;
+        for i in 0..MOST_COUNTERS {
+            odd = odd | ((self.levels[i] as usize & 1) << i);
+        }
+        odd
+    }
+
+    fn eq(self, other: Self) -> bool {
+        for i in 0..MOST_COUNTERS {
+            if self.levels[i] != other.levels[i] {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn hash(&self) -> u64 {
+        let hash: u64 = 0xCBF29CE484222325;
+        for i in 0..MOST_COUNTERS {
+            hash = (hash ^ self.levels[i] as u64) * 0x100000001B3;
+        }
+        hash
+    }
+};

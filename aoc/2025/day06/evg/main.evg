@@ -1,0 +1,59 @@
+use problems::Problem;
+use sheet::Sheet;
+use std::env::argument;
+use std::fs::read_file;
+
+type Tally = struct {
+    operator: u8,
+    result: u64,
+
+    fn new(operator: u8) -> Self {
+        if operator == '+' {
+            return Self { operator: operator, result: 0 };
+        }
+        if operator == '*' {
+            return Self { operator: operator, result: 1 };
+        }
+        panic("unknown operator byte {operator}")
+    }
+
+    fn include(&mut self, number: Option(u64)) {
+        if number.is_none() {
+            return;
+        }
+        if self.operator == '+' {
+            self.result += number.unwrap();
+        } else {
+            self.result *= number.unwrap();
+        }
+    }
+};
+
+fn solve_across(sheet: &Sheet, problem: Problem) -> u64 {
+    let tally = Tally::new(sheet.operator(problem));
+    for row in 0..sheet.number_rows.len() {
+        tally.include(sheet.number_across(row, problem));
+    }
+    tally.result
+}
+
+fn solve_down(sheet: &Sheet, problem: Problem) -> u64 {
+    let tally = Tally::new(sheet.operator(problem));
+    for column in problem.start..problem.end {
+        tally.include(sheet.number_down(column));
+    }
+    tally.result
+}
+
+fn main() {
+    let path = argument(1).expect("usage: main <input-file>");
+    let input = read_file(path).expect("cannot read the input");
+    let sheet = Sheet::parse(input.as_str());
+    let across_total: u64 = 0;
+    let down_total: u64 = 0;
+    for problem in sheet.problems() {
+        across_total += solve_across(&sheet, problem);
+        down_total += solve_down(&sheet, problem);
+    }
+    print("{across_total}\n{down_total}\n");
+}

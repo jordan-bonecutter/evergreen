@@ -1,0 +1,61 @@
+use packing::Packing;
+use present::Present;
+use present::largest_side;
+use region::Region;
+use split_text::split_text;
+use std::env::argument;
+use std::fs::read_file;
+
+type Puzzle = struct {
+    presents: Vec(Present),
+    regions: Vec(Region),
+};
+
+fn parse(input: str) -> Puzzle {
+    let puzzle = Puzzle { presents: Vec(Present)::new(), regions: Vec(Region)::new() };
+    for block in split_text(input, "\n\n") {
+        let lines = block.lines();
+        let header = lines.next().or("");
+        if header.ends_with(":") {
+            puzzle.presents.push(Present::drawn(lines));
+        } else {
+            for line in block.lines() {
+                puzzle.regions.push(Region::parse(line));
+            }
+        }
+    }
+    puzzle
+}
+
+fn cells_needed(counts: &Vec(usize), presents: &Vec(Present)) -> usize {
+    let needed: usize = 0;
+    for kind in 0..presents.len() {
+        needed += counts[kind] * presents[kind].cells;
+    }
+    needed
+}
+
+fn fits(region: &Region, presents: &Vec(Present)) -> bool {
+    let needed = cells_needed(&region.counts, presents);
+    if needed > region.area() {
+        return false;
+    }
+    let side = largest_side(presents);
+    if region.present_count() <= (region.width / side) * (region.height / side) {
+        return true;
+    }
+    Packing::new(presents, region).place(0, region.area() - needed)
+}
+
+fn main() {
+    let path = argument(1).expect("usage: main <input-file>");
+    let input = read_file(path).expect("cannot read the input");
+    let puzzle = parse(input.as_str());
+    let fitting: usize = 0;
+    for region in puzzle.regions.iter() {
+        if fits(region, &puzzle.presents) {
+            fitting += 1;
+        }
+    }
+    print("{fitting}\n");
+}

@@ -1,0 +1,101 @@
+use search::partition_point;
+use std::env::argument;
+use std::fs::read_file;
+
+type Range = struct {
+    first: u64,
+    last: u64,
+
+    fn parse(line: str) -> Self {
+        let dash = line.find('-').expect("a range is written first-last");
+        Self {
+            first: u64::parse(line.slice(0, dash)).expect("first ID of a range"),
+            last: u64::parse(line.after(dash + 1)).expect("last ID of a range"),
+        }
+    }
+
+    fn contains(&self, id: u64) -> bool {
+        self.first <= id && id <= self.last
+    }
+
+    fn size(&self) -> u64 {
+        self.last - self.first + 1
+    }
+};
+
+type Inventory = struct {
+    ranges: Vec(Range),
+    available: Vec(u64),
+};
+
+fn parse(input: str) -> Inventory {
+    let inventory = Inventory { ranges: Vec(Range)::new(), available: Vec(u64)::new() };
+    let reading_ranges = true;
+    for line in input.lines() {
+        if line.is_empty() {
+            reading_ranges = false;
+        } else if reading_ranges {
+            inventory.ranges.push(Range::parse(line));
+        } else {
+            inventory.available.push(u64::parse(line).expect("available ID"));
+        }
+    }
+    inventory
+}
+
+fn starts_earlier(a: &Range, b: &Range) -> bool {
+    a.first < b.first
+}
+
+fn merge(ranges: Vec(Range)) -> Vec(Range) {
+    ranges.sort_by(starts_earlier);
+    let merged = Vec(Range)::new();
+    for range in ranges.iter() {
+        if merged.is_empty() || merged.last().last < range.first {
+            merged.push(*range);
+        } else {
+            let previous = merged.len() - 1;
+            merged[previous].last = u64::max(merged[previous].last, range.last);
+        }
+    }
+    merged
+}
+
+fn ends_before(range: &Range, id: u64) -> bool {
+    range.last < id
+}
+
+const first_not_ending_before = partition_point(Vec(Range), u64, ends_before);
+
+fn is_fresh(fresh: &Vec(Range), id: u64) -> bool {
+    let candidate = first_not_ending_before(fresh, id);
+    candidate < fresh.len() && fresh[candidate].contains(id)
+}
+
+fn count_fresh(fresh: &Vec(Range), ids: &Vec(u64)) -> u64 {
+    let count: u64 = 0;
+    for id in ids.iter() {
+        if is_fresh(fresh, *id) {
+            count += 1;
+        }
+    }
+    count
+}
+
+fn total_size(ranges: &Vec(Range)) -> u64 {
+    let total: u64 = 0;
+    for range in ranges.iter() {
+        total += range.size();
+    }
+    total
+}
+
+fn main() {
+    let path = argument(1).expect("usage: main <input-file>");
+    let input = read_file(path).expect("cannot read the input");
+    let inventory = parse(input.as_str());
+    let fresh = merge(inventory.ranges);
+    let fresh_available = count_fresh(&fresh, &inventory.available);
+    let fresh_total = total_size(&fresh);
+    print("{fresh_available}\n{fresh_total}\n");
+}

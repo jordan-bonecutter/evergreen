@@ -1,0 +1,111 @@
+use counters::Counters;
+use counters::PARITIES;
+use factory::Button;
+use factory::Machine;
+use std::env::argument;
+use std::fs::read_file;
+use std::map::HashMap;
+
+type Combo = struct {
+    parity: usize,
+    presses: u32,
+    added: Counters,
+
+    fn press(&mut self, button: &Button) {
+        self.presses += 1;
+        self.parity = self.parity ^ button.wires;
+        self.added.raise(&button.raises);
+    }
+};
+
+type Fewest = struct {
+    for_lights: u32,
+    for_joltage: u32,
+};
+
+fn every_combo(buttons: &Vec(Button)) -> Vec(Combo) {
+    let combos = Vec(Combo)::with_capacity(1 << buttons.len());
+    combos.push(Combo { parity: 0, presses: 0, added: Counters::zero() });
+    for button in buttons.iter() {
+        for without in 0..combos.len() {
+            let combo = combos[without];
+            combo.press(button);
+            combos.push(combo);
+        }
+    }
+    combos
+}
+
+fn combos_by_parity(buttons: &Vec(Button)) -> Vec(Vec(Combo)) {
+    let groups = Vec(Vec(Combo))::with_capacity(PARITIES);
+    for parity in 0..PARITIES {
+        groups.push(Vec(Combo)::new());
+    }
+    let combos = every_combo(buttons);
+    for i in 0..combos.len() {
+        groups[combos[i].parity].push(combos[i]);
+    }
+    groups
+}
+
+fn fewer(best: Option(u32), presses: u32) -> Option(u32) {
+    Option(u32)::some(u32::min(best.or(presses), presses))
+}
+
+fn fewest_for_lights(lights: usize, combos: &Vec(Vec(Combo))) -> Option(u32) {
+    let best = Option(u32)::none();
+    for combo in combos[lights].iter() {
+        best = fewer(best, combo.presses);
+    }
+    best
+}
+
+fn fewest_for_joltage(
+    target: Counters,
+    combos: &Vec(Vec(Combo)),
+    solved: &mut HashMap(Counters, Option(u32)),
+) -> Option(u32) {
+    if target == Counters::zero() {
+        return Option(u32)::some(0);
+    }
+    let known = solved.get(&target);
+    if known.is_some() {
+        return *known.unwrap();
+    }
+    let best = Option(u32)::none();
+    for combo in combos[target.parity()].iter() {
+        if combo.added.overshoots(&target) {
+            continue;
+        }
+        let rest = fewest_for_joltage(target.half_left_after(&combo.added), combos, solved);
+        if rest.is_some() {
+            best = fewer(best, combo.presses + 2 * rest.unwrap());
+        }
+    }
+    solved.insert(target, best);
+    best
+}
+
+fn solve(input: str) -> Fewest {
+    let fewest = Fewest { for_lights: 0, for_joltage: 0 };
+    for line in input.lines() {
+        if line.is_empty() {
+            continue;
+        }
+        let machine = Machine::parse(line);
+        let combos = combos_by_parity(&machine.buttons);
+        let solved = HashMap(Counters, Option(u32))::new();
+        let lights = fewest_for_lights(machine.lights, &combos);
+        let joltage = fewest_for_joltage(machine.joltage, &combos, &mut solved);
+        fewest.for_lights += lights.expect("lights cannot be configured");
+        fewest.for_joltage += joltage.expect("joltage cannot be configured");
+    }
+    fewest
+}
+
+fn main() {
+    let path = argument(1).expect("usage: main <input-file>");
+    let input = read_file(path).expect("cannot read the input");
+    let fewest = solve(input.as_str());
+    print("{fewest.for_lights}\n{fewest.for_joltage}\n");
+}

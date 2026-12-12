@@ -1,0 +1,57 @@
+use std::env::argument;
+use std::fs::read_file;
+use std::map::HashMap;
+
+type Wiring = HashMap(str, str);
+
+type PathsTo = struct {
+    target: str,
+    outputs_of: &Wiring,
+    counted: HashMap(str, u64),
+
+    fn new(outputs_of: &Wiring, target: str) -> Self {
+        Self { target: target, outputs_of: outputs_of, counted: HashMap(str, u64)::new() }
+    }
+
+    fn from(&mut self, device: str) -> u64 {
+        if device == self.target {
+            return 1;
+        }
+        let known = self.counted.get(&device);
+        if known.is_some() {
+            return *known.unwrap();
+        }
+        let paths: u64 = 0;
+        let outputs = self.outputs_of.get(&device);
+        if outputs.is_some() {
+            for next in outputs.unwrap().split(' ') {
+                paths += self.from(next);
+            }
+        }
+        self.counted.insert(device, paths);
+        paths
+    }
+};
+
+fn parse(input: str) -> Wiring {
+    let outputs_of = Wiring::new();
+    for line in input.lines() {
+        let colon = line.find(':').expect("device: outputs");
+        outputs_of.insert(line.slice(0, colon), line.after(colon + 1).trim());
+    }
+    outputs_of
+}
+
+fn main() {
+    let path = argument(1).expect("usage: main <input-file>");
+    let input = read_file(path).expect("cannot read the input");
+    let outputs_of = parse(input.as_str());
+    let to_out = PathsTo::new(&outputs_of, "out");
+    let to_dac = PathsTo::new(&outputs_of, "dac");
+    let to_fft = PathsTo::new(&outputs_of, "fft");
+    let from_you = to_out.from("you");
+    let dac_first = to_dac.from("svr") * to_fft.from("dac") * to_out.from("fft");
+    let fft_first = to_fft.from("svr") * to_dac.from("fft") * to_out.from("dac");
+    let through_both = dac_first + fft_first;
+    print("{from_you}\n{through_both}\n");
+}

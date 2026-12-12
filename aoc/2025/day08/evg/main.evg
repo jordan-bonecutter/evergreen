@@ -1,0 +1,109 @@
+use circuits::Circuits;
+use std::env::argument;
+use std::fs::read_file;
+use std::split::Split;
+
+type JunctionBox = struct {
+    x: i64,
+    y: i64,
+    z: i64,
+
+    fn parse(line: str) -> Self {
+        let fields = line.split(',');
+        Self {
+            x: coordinate(&mut fields),
+            y: coordinate(&mut fields),
+            z: coordinate(&mut fields),
+        }
+    }
+
+    fn distance_squared(&self, other: &Self) -> i64 {
+        square(self.x - other.x) + square(self.y - other.y) + square(self.z - other.z)
+    }
+};
+
+fn coordinate(fields: &mut Split) -> i64 {
+    i64::parse(fields.next().expect("a box has three coordinates")).expect("coordinate")
+}
+
+fn square(value: i64) -> i64 {
+    value * value
+}
+
+type Connection = struct {
+    distance_squared: i64,
+    from: usize,
+    to: usize,
+};
+
+fn shorter(a: &Connection, b: &Connection) -> bool {
+    if a.distance_squared != b.distance_squared {
+        return a.distance_squared < b.distance_squared;
+    }
+    if a.from != b.from {
+        return a.from < b.from;
+    }
+    a.to < b.to
+}
+
+type Answers = struct {
+    three_largest_sizes_product: usize,
+    last_connection_x_product: i64,
+};
+
+fn parse(input: str) -> Vec(JunctionBox) {
+    let boxes = Vec(JunctionBox)::new();
+    for line in input.lines() {
+        if !line.is_empty() {
+            boxes.push(JunctionBox::parse(line));
+        }
+    }
+    boxes
+}
+
+fn connections_shortest_first(boxes: &Vec(JunctionBox)) -> Vec(Connection) {
+    let connections = Vec(Connection)::new();
+    for from in 0..boxes.len() {
+        for to in from + 1..boxes.len() {
+            let distance_squared = boxes[from].distance_squared(&boxes[to]);
+            connections.push(Connection { distance_squared: distance_squared, from: from, to: to });
+        }
+    }
+    connections.sort_by(shorter);
+    connections
+}
+
+fn product_of_three_largest(circuits: &Circuits) -> usize {
+    let sizes = circuits.sizes_largest_first();
+    let product: usize = 1;
+    for rank in 0..usize::min(3, sizes.len()) {
+        product *= sizes[rank];
+    }
+    product
+}
+
+fn connect(boxes: &Vec(JunctionBox), limit: usize) -> Answers {
+    let connections = connections_shortest_first(boxes);
+    let circuits = Circuits::new(boxes.len());
+    let answers = Answers { three_largest_sizes_product: 0, last_connection_x_product: 0 };
+    for made in 0..connections.len() {
+        if made == limit {
+            answers.three_largest_sizes_product = product_of_three_largest(&circuits);
+        }
+        let connection = connections[made];
+        if circuits.join(connection.from, connection.to) && circuits.count == 1 {
+            answers.last_connection_x_product = boxes[connection.from].x * boxes[connection.to].x;
+            break;
+        }
+    }
+    answers
+}
+
+fn main() {
+    let path = argument(1).expect("usage: main <input-file>");
+    let input = read_file(path).expect("cannot read the input");
+    let boxes = parse(input.as_str());
+    let limit: usize = if boxes.len() == 20 { 10 } else { 1000 };
+    let answers = connect(&boxes, limit);
+    print("{answers.three_largest_sizes_product}\n{answers.last_connection_x_product}\n");
+}
