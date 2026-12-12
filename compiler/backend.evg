@@ -12,6 +12,7 @@ use place::Place;
 use plan::Plan;
 use program::Program;
 use program::padded;
+use span::Span;
 use value::Value;
 
 type Backend = struct {
@@ -27,6 +28,7 @@ type Backend = struct {
     data: Vec(usize),
     labels: Vec(Label),
     plans: Vec(Plan),
+    operands: Vec(Value),
     taken: Vec(Value),
     offsets: Vec(isize),
     outgoing: isize,
@@ -168,10 +170,10 @@ type Backend = struct {
             self.taken.push(info.result);
         }
         self.take(info.clobbers);
-        let plan = Plan { known: true, operands: Vec(Value)::new(), result: Value::unit(), bytes: info.emit };
+        let plan = Plan { known: true, operands: Span { start: self.operands.len, count: info.count }, result: Value::unit(), bytes: info.emit };
         for i in 0..info.count {
             let register = if i < pinned.count { self.evaluator.values[pinned.start + i] } else { Value::unit() };
-            plan.operands.push(if register.kind == Value::UNIT { self.free() } else { register });
+            self.operands.push(if register.kind == Value::UNIT { self.free() } else { register });
         }
         if info.has_result {
             plan.result = if info.result.kind == Value::UNIT { self.free() } else { info.result };
@@ -181,7 +183,7 @@ type Backend = struct {
                 self.pass(plan.result);
             }
             for i in 0..info.count {
-                self.pass(plan.operands[i]);
+                self.pass(self.operands[plan.operands.start + i]);
             }
             plan.bytes = self.evaluator.call(info.emit.id(), info.count + info.has_result as usize, 0);
         }
@@ -194,7 +196,8 @@ type Backend = struct {
     }
 
     fn routine(&mut self, index: usize) {
-        let routine = self.program.routines[index];
+        let program = self.program;
+        let routine = program.routines.index(index);
         let locals: usize = 0;
         self.offsets.clear();
         for i in 0..routine.slots.len {
@@ -299,21 +302,23 @@ type Backend = struct {
             if self.labels.len == 0 || self.labels.last().kind != Label::IF {
                 self.fail("`else` without `if`");
             }
-            let label = self.labels.last();
-            label.exits = self.placeholder(self.encoders.jump, Value::unit(), label.exits);
-            self.land(label.pending, self.code.len);
-            label.pending = 0;
+            let last = self.labels.len - 1;
+            let exits = self.placeholder(self.encoders.jump, Value::unit(), self.labels[last].exits);
+            self.land(self.labels[last].pending, self.code.len);
+            self.labels[last].exits = exits;
+            self.labels[last].pending = 0;
         } else if kind == Inst::END {
             let label = self.labels.pop().expect("`end` without a block");
             self.land(label.pending, self.code.len);
             self.land(label.exits, self.code.len);
         } else if kind == Inst::BRANCH {
-            let label = self.labels.index(self.labels.len - 1 - inst.number);
+            let target = self.labels.len - 1 - inst.number;
+            let label = self.labels[target];
             let jump = self.placeholder(self.encoders.jump, Value::unit(), label.exits);
             if label.kind == Label::LOOP {
                 self.patch(self.fixups[jump], label.start);
             } else {
-                label.exits = jump;
+                self.labels[target].exits = jump;
             }
         } else if kind == Inst::RETURN {
             self.copy(16, self.at(inst.from), inst.size);
@@ -343,7 +348,7 @@ type Backend = struct {
         let plan = self.plan(inst.number);
         for i in 0..inst.count {
             let argument = self.program.arguments[inst.list + i];
-            self.frame(self.encoders.load_frame, plan.operands[i], self.at(argument.place), self.word(argument.size));
+            self.frame(self.encoders.load_frame, self.operands[plan.operands.start + i], self.at(argument.place), self.word(argument.size));
         }
         self.append(plan.bytes);
         if plan.result.kind != Value::UNIT {
@@ -379,29 +384,32 @@ fn emit(evaluator: &mut Evaluator, program: &Program) -> Vec(u8) {
     if registers.span().count < 2 {
         evaluator.fail(0, "the machine needs at least two registers");
     }
+    let encoders = Encoders::of(evaluator, machine);
+    let start = target(evaluator, platform, "start");
+    let header = target(evaluator, platform, "header");
     let backend = Backend {
-        evaluator: evaluator,
-        program: program,
-        encoders: Encoders::of(evaluator, machine),
-        registers: registers,
         first: evaluator.values[registers.span().start],
         second: evaluator.values[registers.span().start + 1],
+        evaluator: evaluator,
+        program: program,
+        encoders: encoders,
+        registers: registers,
         code: Vec(u8)::new(),
         fixups: Vec(Fixup)::new(),
         calls: Vec(usize)::filled(0, program.routines.len),
         data: Vec(usize)::filled(0, program.data.len),
         labels: Vec(Label)::new(),
         plans: Vec(Plan)::new(),
+        operands: Vec(Value)::new(),
         taken: Vec(Value)::new(),
         offsets: Vec(isize)::new(),
         outgoing: 0,
     };
     backend.fixups.push(Fixup { at: 0, encoder: 0, register: Value::unit(), next: 0 });
-    let start = target(evaluator, platform, "start");
     backend.number(0);
-    let probe = evaluator.call(start, 1, 0);
+    let probe = backend.evaluator.call(start, 1, 0);
     if probe.kind != Value::LIST {
-        evaluator.fail(0, "expected a list of bytes");
+        backend.fail("expected a list of bytes");
     }
     backend.number(probe.span().count as isize);
     backend.put(start, 1);
@@ -426,7 +434,7 @@ fn emit(evaluator: &mut Evaluator, program: &Program) -> Vec(u8) {
     let code = backend.code;
     backend.code = Vec(u8)::new();
     backend.number(code.len as isize);
-    backend.put(target(evaluator, platform, "header"), 1);
+    backend.put(header, 1);
     backend.code.extend(&code);
     backend.code
 }
