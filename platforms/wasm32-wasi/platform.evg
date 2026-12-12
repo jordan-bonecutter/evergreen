@@ -1,0 +1,69 @@
+use core::bytes::zeros;
+use machine::machine::constant;
+use machine::machine::end;
+use machine::memory::PAGE;
+use machine::wasm::*;
+use platform::module::*;
+
+const ARGS_SIZES_GET: Integer = 0;
+const ARGS_GET: Integer = 1;
+const FD_WRITE: Integer = 2;
+const FD_READ: Integer = 3;
+const PATH_OPEN: Integer = 4;
+const FD_CLOSE: Integer = 5;
+const PROC_EXIT: Integer = 6;
+const IMPORTED: Integer = 7;
+
+const STACK_TOP: Integer = 1 << 23;
+const STORAGE: Integer = STACK_TOP;
+const ARGUMENTS: Integer = STORAGE + 256;
+const DATA_START: Integer = ARGUMENTS + 8;
+
+ideal fn first_routine() -> Integer {
+    IMPORTED
+}
+
+ideal fn data_start() -> Integer {
+    DATA_START
+}
+
+ideal fn wasi(name: list(Byte), index: Integer) -> list(Byte) {
+    import("wasi_snapshot_preview1", name, 1 + index)
+}
+
+ideal fn header(routines: Integer, code_size: Integer, data_size: Integer) -> list(Byte) {
+    let types = function_type([], [])
+        ++ function_type([I32, I32], [I32])
+        ++ function_type([I32, I32], [I32])
+        ++ function_type([I32, I32, I32, I32], [I32])
+        ++ function_type([I32, I32, I32, I32], [I32])
+        ++ function_type([I32, I32, I32, I32, I32, I64, I64, I32, I32], [I32])
+        ++ function_type([I32], [I32])
+        ++ function_type([I32], []);
+    let imports = wasi("args_sizes_get", ARGS_SIZES_GET)
+        ++ wasi("args_get", ARGS_GET)
+        ++ wasi("fd_write", FD_WRITE)
+        ++ wasi("fd_read", FD_READ)
+        ++ wasi("path_open", PATH_OPEN)
+        ++ wasi("fd_close", FD_CLOSE)
+        ++ wasi("proc_exit", PROC_EXIT);
+    let pages = (DATA_START + data_size + PAGE - 1) / PAGE;
+    let count = leb128(routines);
+    MAGIC
+        ++ section(TYPES, leb128(1 + IMPORTED) ++ types)
+        ++ section(IMPORTS, leb128(IMPORTED) ++ imports)
+        ++ section(FUNCTIONS, count ++ zeros(routines))
+        ++ section(MEMORIES, [1, 0] ++ leb128(pages))
+        ++ section(GLOBALS, [1, I32, 1] ++ constant(STACK_TOP, 4) ++ end())
+        ++ section(EXPORTS, [2] ++ export("memory", MEMORY, 0) ++ export("_start", FUNCTION, IMPORTED))
+        ++ [Byte::from(CODE)] ++ leb128(count.len() + code_size) ++ count
+}
+
+ideal fn routine(size: Integer) -> list(Byte) {
+    leb128(size)
+}
+
+ideal fn data(size: Integer) -> list(Byte) {
+    let segment = [1, 0] ++ constant(DATA_START, 4) ++ end() ++ leb128(size);
+    [Byte::from(DATA)] ++ leb128(segment.len() + size) ++ segment
+}

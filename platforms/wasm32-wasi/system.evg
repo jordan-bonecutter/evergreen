@@ -1,0 +1,95 @@
+use machine::machine::call;
+use machine::machine::constant;
+use machine::memory::PAGE;
+use machine::memory::grow_memory;
+use platform::buffer::Buffer;
+use platform::platform::*;
+
+const READ = 0;
+const CREATE = 9;
+const DIRECTORY = 2;
+
+const PREOPENED = 3;
+const FOLLOW_LINKS = 1;
+const MAY_READ = 2;
+const MAY_WRITE = 64;
+const WORD = 4;
+
+fn args_sizes_get(count: &mut usize, size: &mut usize) -> isize
+    = stack_op(call(ARGS_SIZES_GET));
+
+fn args_get(pointers: &mut array_head(usize), text: &mut array_head(u8 | ())) -> isize
+    = stack_op(call(ARGS_GET));
+
+fn fd_write(fd: isize, buffers: &Buffer, count: usize, written: &mut usize) -> isize
+    = stack_op(call(FD_WRITE));
+
+fn fd_read(fd: isize, buffers: &Buffer, count: usize, filled: &mut usize) -> isize
+    = stack_op(call(FD_READ));
+
+fn path_open(directory: isize, lookup: usize, path: &array_head(u8), len: usize, flags: isize, rights: u64, inherited: u64, status: usize, file: &mut isize) -> isize
+    = stack_op(call(PATH_OPEN));
+
+fn fd_close(fd: isize) -> isize
+    = stack_op(call(FD_CLOSE));
+
+fn exit(code: isize) -> never
+    = stack_op(call(PROC_EXIT));
+
+fn storage() -> &mut array(usize, 64)
+    = stack_op(constant(STORAGE, 4));
+
+fn argument_cache() -> &mut array(usize, 1)
+    = stack_op(constant(ARGUMENTS, 4));
+
+fn reserve(bytes: usize) -> usize {
+    let before = grow_memory((bytes + PAGE - 1) / PAGE);
+    if before == usize::MAX { 0 } else { before * PAGE }
+}
+
+fn arguments() -> &array_head(usize) {
+    let cache = argument_cache();
+    if cache[0] == 0 {
+        cache[0] = gather_arguments();
+    }
+    cache[0] as &array_head(usize)
+}
+
+fn gather_arguments() -> usize {
+    let count: usize = 0;
+    let size: usize = 0;
+    args_sizes_get(&mut count, &mut size);
+    let words = reserve(WORD * (1 + count) + size) as &mut array_head(usize);
+    words[0] = count;
+    args_get(&mut words[1] as &mut array_head(usize), &mut words[1 + count] as &mut array_head(u8 | ()));
+    words as usize
+}
+
+fn read(fd: isize, buffer: &mut array_head(u8 | ()), count: usize) -> isize {
+    let target = Buffer { address: buffer as usize, len: count };
+    let filled: usize = 0;
+    let error = fd_read(fd, &target, 1, &mut filled);
+    if error != 0 { -error } else { filled as isize }
+}
+
+fn write(fd: isize, buffer: &array_head(u8), count: usize) -> isize {
+    let source = Buffer { address: buffer as usize, len: count };
+    let written: usize = 0;
+    let error = fd_write(fd, &source, 1, &mut written);
+    if error != 0 { -error } else { written as isize }
+}
+
+fn open(path: &array_head(u8), flags: isize, mode: isize) -> isize {
+    let len: usize = 0;
+    while path[len] != 0 {
+        len += 1;
+    }
+    let rights: u64 = if flags == CREATE { MAY_WRITE } else { MAY_READ };
+    let file: isize = 0;
+    let error = path_open(PREOPENED, FOLLOW_LINKS, path, len, flags, rights, rights, 0, &mut file);
+    if error != 0 { -error } else { file }
+}
+
+fn close(fd: isize) -> isize {
+    -fd_close(fd)
+}
