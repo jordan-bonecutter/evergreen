@@ -512,8 +512,12 @@ type Lowering = struct {
 
     fn arguments(&mut self, list: usize, signature: Signature, first: usize) {
         for i in 0..self.evaluator.tree.count(list) {
-            let operand = self.expr(self.evaluator.binding(list, i).value, self.evaluator.parameter(signature, first + i));
-            self.operands.push(operand);
+            let value = self.evaluator.binding(list, i).value;
+            let within = self.evaluator.at(value);
+            let want = self.evaluator.parameter(signature, first + i);
+            let operand = self.expr(value, want);
+            self.fits(operand.ty, want, within);
+            self.operands.push(Operand::frame(operand.ty, self.frame(operand, within), operand.fresh));
         }
     }
 
@@ -963,7 +967,7 @@ type Lowering = struct {
             return self.is_never(value.ty);
         }
         if kind == LET {
-            return self.bind(self.evaluator.tree.nodes[node].payload as Let, at);
+            return self.bind(self.evaluator.tree.nodes[node].payload as Let);
         }
         if kind == ASSIGN {
             let assign = self.evaluator.tree.nodes[node].payload as Assign;
@@ -1012,7 +1016,8 @@ type Lowering = struct {
         self.operate(binary.operator, target, operand, self.evaluator.at(assign.value))
     }
 
-    fn bind(&mut self, binding: Let, at: usize) -> bool {
+    fn bind(&mut self, binding: Let) -> bool {
+        let at = self.evaluator.at(binding.value);
         let annotation: usize = 0;
         if binding.annotation != 0 {
             annotation = self.evaluator.type_at(binding.annotation, self.scope);
