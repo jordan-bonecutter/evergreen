@@ -1,0 +1,56 @@
+use evaluator::Evaluator;
+use type_info::TypeInfo;
+use value::Value;
+
+fn encode(evaluator: &mut Evaluator, value: Value, ty: usize, at: usize, to: &mut Vec(u8)) {
+    let size = evaluator.layout(ty, at);
+    let start = to.len;
+    let info = evaluator.types.all[ty];
+    if info.kind == TypeInfo::MADE || (info.kind == TypeInfo::STRUCT && (value.kind == Value::INTEGER || value.kind == Value::BOOLEAN || value.kind == Value::LIST)) {
+        from_literal(evaluator, value, ty, at, to);
+    } else if info.kind == TypeInfo::STRUCT && value.kind == Value::STRUCT && value.instance_of().of == ty {
+        let fields = evaluator.fields(ty, at);
+        for i in 0..fields.len {
+            pad(to, start + fields[i].offset);
+            encode(evaluator, evaluator.values[value.instance_of().fields + i], fields[i].ty, at, to);
+        }
+        pad(to, start + size);
+    } else if info.kind == TypeInfo::ARRAY && value.kind == Value::LIST && value.span().count == info.count {
+        for i in 0..info.count {
+            encode(evaluator, evaluator.values[value.span().start + i], info.of, at, to);
+        }
+    } else if info.kind != TypeInfo::UNIT || value.kind != Value::UNIT {
+        evaluator.error(at, "`{evaluator.shown(value)}` is not a `{evaluator.types.show(ty)}`");
+    }
+    if to.len - start != size {
+        evaluator.error(at, "a `{evaluator.types.show(ty)}` literal must be {size} bytes");
+    }
+}
+
+fn pad(to: &mut Vec(u8), len: usize) {
+    while to.len < len {
+        to.push(0);
+    }
+}
+
+fn from_literal(evaluator: &mut Evaluator, value: Value, ty: usize, at: usize, to: &mut Vec(u8)) {
+    let convert = evaluator.type_member(ty, "from_literal", at);
+    if convert.is_none() || convert.unwrap().kind != Value::FUNCTION {
+        evaluator.error(at, "`{evaluator.types.show(ty)}` cannot be written as a literal");
+        return;
+    }
+    let outer = evaluator.blame;
+    if outer == 0 {
+        evaluator.blame = at;
+    }
+    evaluator.pending.push(value);
+    let bytes = evaluator.call(convert.unwrap().id(), 1, at);
+    evaluator.blame = outer;
+    if !evaluator.is_bytes(bytes) {
+        evaluator.error(at, "expected a list of bytes");
+        return;
+    }
+    for i in 0..bytes.span().count {
+        to.push(evaluator.values[bytes.span().start + i].number().low as u8);
+    }
+}

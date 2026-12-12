@@ -1,10 +1,13 @@
+use platform::system::CREATE;
+use platform::system::DIRECTORY;
+use platform::system::READ;
 use platform::system::close;
 use platform::system::open;
 use platform::system::read;
+use platform::system::write;
 
 fn read_file(path: str) -> Option(String) {
-    let name = "{path}\0";
-    let file = open(name.as_str().data, 0, 0);
+    let file = open("{path}\0".as_str().data, READ, 0);
     if file < 0 {
         return Option(String)::none();
     }
@@ -21,4 +24,46 @@ fn read_file(path: str) -> Option(String) {
     }
     close(file);
     Option(String)::some(text)
+}
+
+fn write_file(path: str, bytes: str) -> bool {
+    create(path, bytes, 0x1A4)
+}
+
+fn write_executable(path: str, bytes: str) -> bool {
+    create(path, bytes, 0x1ED)
+}
+
+fn create(path: str, bytes: str, mode: isize) -> bool {
+    let file = open("{path}\0".as_str().data, CREATE, mode);
+    if file < 0 {
+        return false;
+    }
+    let written: usize = 0;
+    while written < bytes.len {
+        let count = write(file, &bytes.data[written] as &array_head(u8), bytes.len - written);
+        if count <= 0 {
+            break;
+        }
+        written += count as usize;
+    }
+    close(file);
+    written == bytes.len
+}
+
+fn is_directory(path: str) -> bool {
+    opens(path, DIRECTORY)
+}
+
+fn is_file(path: str) -> bool {
+    opens(path, READ) && !is_directory(path)
+}
+
+fn opens(path: str, flags: isize) -> bool {
+    let file = open("{path}\0".as_str().data, flags, 0);
+    if file < 0 {
+        return false;
+    }
+    close(file);
+    true
 }

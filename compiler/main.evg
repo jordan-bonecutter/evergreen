@@ -1,24 +1,16 @@
-use lexer::Lexer;
-use parser::Parser;
-use sources::Sources;
+use evaluator::Evaluator;
+use roots::Roots;
 use std::env::argument;
-use std::fs::read_file;
-use token::Token;
-use tree::Tree;
 
 fn main() {
-    let sources = Sources::new();
-    let tree = Tree::new();
-    let index: usize = 1;
+    let evaluator = Evaluator::new(Roots { core: "core", std: "std", machine: "machines/x86_64", platform: "platforms/x86_64-linux", program: "build" });
+    let module = evaluator.load(argument(1).unwrap(), 0);
+    let index: usize = 2;
     while argument(index).is_some() {
-        let path = argument(index).unwrap();
-        let text = read_file(path).expect("cannot read the file").leak();
-        let file = sources.add(path, text);
-        let lexer = Lexer { sources: &sources, text: text, start: sources.files[file].start, tokens: Vec(Token)::new() };
-        lexer.all();
-        let parser = Parser { sources: &sources, tree: &mut tree, tokens: lexer.tokens, at: 0 };
-        let items = parser.file();
-        print("{path}: {parser.tokens.len} tokens, {tree.count(items)} items, {tree.nodes.len} nodes\n");
+        let name = argument(index).unwrap();
+        let value = evaluator.member(module, name, 0).expect("no such item");
+        print("{name} = {evaluator.shown(value)}\n");
         index += 1;
     }
+    print("{evaluator.values.len} values, {evaluator.scopes.all.len} scopes, {evaluator.types.all.len} types, {evaluator.functions.len} functions\n");
 }

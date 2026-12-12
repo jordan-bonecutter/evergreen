@@ -1,0 +1,1119 @@
+use arithmetic::operate;
+use builtin;
+use builtins::builtin_call;
+use closure::Closure;
+use field::Field;
+use flow;
+use fn_info::FnInfo;
+use integer::Integer128;
+use lexer::Lexer;
+use node::*;
+use op_info::OpInfo;
+use operator::*;
+use parser::Parser;
+use roots::Roots;
+use scopes::Scopes;
+use signature::Signature;
+use slot::Slot;
+use sources::Sources;
+use std::fs::is_directory;
+use std::fs::is_file;
+use std::fs::read_file;
+use std::map::HashMap;
+use token::Token;
+use tree::Tree;
+use type_info::TypeInfo;
+use types::Types;
+use value::Value;
+
+type Evaluator = struct {
+    sources: Sources,
+    tree: Tree,
+    types: Types,
+    scopes: Scopes,
+    values: Vec(Value),
+    pending: Vec(Value),
+    functions: Vec(FnInfo),
+    closures: HashMap(Closure, usize),
+    ops: Vec(OpInfo),
+    modules: HashMap(str, usize),
+    builtins: HashMap(str, Value),
+    memo: HashMap(Vec(usize), Value),
+    key: Vec(usize),
+    roots: Roots,
+    prelude: usize,
+    flow: usize,
+    returned: Value,
+    tentative: bool,
+    blame: usize,
+
+    fn new(roots: Roots) -> Self {
+        let evaluator = Self {
+            sources: Sources::new(),
+            tree: Tree::new(),
+            types: Types::new(),
+            scopes: Scopes::new(),
+            values: Vec(Value)::new(),
+            pending: Vec(Value)::new(),
+            functions: Vec(FnInfo)::new(),
+            closures: HashMap(Closure, usize)::new(),
+            ops: Vec(OpInfo)::new(),
+            modules: HashMap(str, usize)::new(),
+            builtins: HashMap(str, Value)::new(),
+            memo: HashMap(Vec(usize), Value)::new(),
+            key: Vec(usize)::new(),
+            roots: roots,
+            prelude: 0,
+            flow: flow::NEXT,
+            returned: Value::unit(),
+            tentative: false,
+            blame: 0,
+        };
+        evaluator.functions.push(FnInfo::new(0, 0));
+        evaluator.ops.push(OpInfo { emit: Value::unit(), operands: Value::unit(), result: Value::unit(), clobbers: Value::unit() });
+        evaluator.builtins.insert("Integer", Value::of_type(evaluator.types.simple(TypeInfo::INTEGER)));
+        evaluator.builtins.insert("Boolean", Value::of_type(evaluator.types.simple(TypeInfo::BOOLEAN)));
+        evaluator.builtins.insert("Byte", Value::of_type(evaluator.types.simple(TypeInfo::BYTE)));
+        evaluator.builtins.insert("type", Value::of_type(evaluator.types.simple(TypeInfo::TYPE)));
+        evaluator.builtins.insert("fn", Value::of_type(evaluator.types.simple(TypeInfo::FN)));
+        evaluator.builtins.insert("never", Value::of_type(evaluator.types.never));
+        evaluator.builtins.insert("owned", Value::builtin(builtin::OWNED));
+        evaluator.builtins.insert("list", Value::builtin(builtin::LIST));
+        evaluator.builtins.insert("array_head", Value::builtin(builtin::ARRAY_HEAD));
+        evaluator.builtins.insert("array", Value::builtin(builtin::ARRAY));
+        evaluator.builtins.insert("size_of", Value::builtin(builtin::SIZE_OF));
+        evaluator.builtins.insert("align_of", Value::builtin(builtin::ALIGN_OF));
+        evaluator.builtins.insert("fail", Value::builtin(builtin::FAIL));
+        evaluator.builtins.insert("register_op", Value::builtin(builtin::REGISTER_OP));
+        evaluator.builtins.insert("has_member", Value::builtin(builtin::HAS_MEMBER));
+        evaluator
+    }
+
+    fn fail(&self, at: usize, message: String) -> never {
+        self.sources.fail(if self.blame == 0 { at } else { self.blame }, message)
+    }
+
+    fn error(&mut self, at: usize, message: String) -> Value {
+        if self.flow != flow::RUNTIME {
+            self.fail(at, message);
+        }
+        Value::unit()
+    }
+
+    fn actual(&mut self, at: usize) -> Value {
+        if !self.tentative {
+            self.fail(at, "this runs at runtime, so it cannot be used at compile time");
+        }
+        self.flow = flow::RUNTIME;
+        Value::unit()
+    }
+
+    fn at(&self, node: usize) -> usize {
+        self.tree.nodes[node].at
+    }
+
+    fn load(&mut self, path: str, at: usize) -> usize {
+        let found = self.modules.get(&path);
+        if found.is_some() {
+            return *found.unwrap();
+        }
+        let file = read_file(path);
+        if file.is_none() {
+            self.fail(at, "cannot read {path}");
+        }
+        let text = file.unwrap().leak();
+        let source = self.sources.add(path, text);
+        let lexer = Lexer { sources: &self.sources, text: text, start: self.sources.files[source].start, tokens: Vec(Token)::new() };
+        lexer.all();
+        let parser = Parser { sources: &self.sources, tree: &mut self.tree, tokens: lexer.tokens, at: 0 };
+        let items = parser.file();
+        let scope = self.scopes.open(0, self.scopes.table(&self.tree, items, false));
+        self.modules.insert(path, scope);
+        scope
+    }
+
+    fn member(&mut self, scope: usize, name: str, at: usize) -> Option(Value) {
+        let local = self.scopes.local(scope, name);
+        if local != 0 {
+            return Option(Value)::some(self.scopes.locals[local].value);
+        }
+        let table = self.scopes.all[scope].table;
+        if table == 0 {
+            return Option(Value)::none();
+        }
+        let index = self.scopes.tables[table].names.get(&name);
+        if index.is_some() {
+            return Option(Value)::some(self.slot(scope, *index.unwrap(), name, at));
+        }
+        if self.scopes.all[scope].searching {
+            return Option(Value)::none();
+        }
+        self.scopes.all[scope].searching = true;
+        let found = self.search_globs(scope, table, name, at);
+        self.scopes.all[scope].searching = false;
+        found
+    }
+
+    fn slot(&mut self, scope: usize, index: usize, name: str, at: usize) -> Value {
+        let slot = self.scopes.all[scope].slots + index;
+        let state = self.scopes.slots[slot].state;
+        if state == Slot::DONE {
+            return self.scopes.slots[slot].value;
+        }
+        if state == Slot::BUSY {
+            return self.error(at, "`{name}` is defined in terms of itself");
+        }
+        self.scopes.slots[slot].state = Slot::BUSY;
+        let value = self.item(self.tree.item(self.scopes.tables[self.scopes.all[scope].table].list, index), scope, name);
+        if self.flow == flow::RUNTIME {
+            self.scopes.slots[slot].state = Slot::ITEM;
+            return value;
+        }
+        self.scopes.slots[slot] = Slot { state: Slot::DONE, value: value };
+        value
+    }
+
+    fn item(&mut self, item: usize, scope: usize, name: str) -> Value {
+        let kind = self.tree.nodes[item].kind;
+        if kind == FUNCTION {
+            return Value::function(self.function((self.tree.nodes[item].payload as Function).declaration, scope));
+        }
+        if kind == USE {
+            return self.resolve((self.tree.nodes[item].payload as Use).path, self.at(item));
+        }
+        let value = self.eval((self.tree.nodes[item].payload as Binding).value, scope);
+        self.name_type(value, name);
+        value
+    }
+
+    fn search_globs(&mut self, scope: usize, table: usize, name: str, at: usize) -> Option(Value) {
+        for i in 0..self.scopes.tables[table].globs.len {
+            let target = self.scopes.tables[table].targets[i];
+            if target == 0 {
+                target = self.glob_target(self.scopes.tables[table].globs[i]);
+                self.scopes.tables[table].targets[i] = target;
+            }
+            let found = self.member(target, name, at);
+            if found.is_some() {
+                return found;
+            }
+        }
+        Option(Value)::none()
+    }
+
+    fn glob_target(&mut self, glob: usize) -> usize {
+        let at = self.at(glob);
+        let value = self.resolve((self.tree.nodes[glob].payload as Use).path, at);
+        if value.kind == Value::MODULE {
+            return value.id();
+        }
+        if value.kind != Value::TYPE {
+            self.error(at, "`use ...::*` needs a module");
+            return 0;
+        }
+        let scope = self.types.all[value.id()].scope;
+        if scope == 0 {
+            self.error(at, "this type has no members");
+        }
+        scope
+    }
+
+    fn name_type(&mut self, value: Value, name: str) {
+        if value.kind != Value::TYPE {
+            return;
+        }
+        let old = self.types.all[value.id()].name;
+        if old.len == 0 || (old.ends_with(")") && !name.ends_with(")")) {
+            self.types.all[value.id()].name = name;
+        }
+    }
+
+    fn name_of(&self, node: usize) -> str {
+        (self.tree.nodes[node].payload as Named).name
+    }
+
+    fn resolve(&mut self, path: usize, at: usize) -> Value {
+        let first = self.name_of(self.tree.item(path, 0));
+        let root = self.root(first, at);
+        if root.is_none() {
+            return self.error(at, "there is no module `{first}`");
+        }
+        let value = root.unwrap();
+        for i in 1..self.tree.count(path) {
+            value = self.step(value, self.name_of(self.tree.item(path, i)), at);
+        }
+        value
+    }
+
+    fn root(&mut self, name: str, at: usize) -> Option(Value) {
+        if name == "core" {
+            return Option(Value)::some(Value::directory(self.roots.core));
+        }
+        if name == "std" {
+            return Option(Value)::some(Value::directory(self.roots.std));
+        }
+        if name == "machine" {
+            return Option(Value)::some(Value::directory(self.roots.machine));
+        }
+        if name == "platform" {
+            return Option(Value)::some(Value::directory(self.roots.platform));
+        }
+        self.enter(self.roots.program, name, at)
+    }
+
+    fn enter(&mut self, directory: str, name: str, at: usize) -> Option(Value) {
+        let inner = join(directory, name);
+        let file = "{inner}.evg".leak();
+        if self.modules.contains(&file) || is_file(file) {
+            return Option(Value)::some(Value::module(self.load(file, at)));
+        }
+        if is_directory(inner) {
+            return Option(Value)::some(Value::directory(inner));
+        }
+        Option(Value)::none()
+    }
+
+    fn step(&mut self, value: Value, name: str, at: usize) -> Value {
+        let found = Option(Value)::none();
+        if value.kind == Value::DIRECTORY {
+            found = self.enter(value.path(), name, at);
+        }
+        if value.kind == Value::MODULE {
+            found = self.member(value.id(), name, at);
+        }
+        if value.kind == Value::TYPE {
+            found = self.type_member(value.id(), name, at);
+            if found.is_none() {
+                return self.error(at, "`{self.types.show(value.id())}` has no member `{name}`");
+            }
+        }
+        if found.is_none() {
+            return self.error(at, "there is no `{name}` here");
+        }
+        found.unwrap()
+    }
+
+    fn type_member(&mut self, id: usize, name: str, at: usize) -> Option(Value) {
+        let kind = self.types.all[id].kind;
+        if kind == TypeInfo::BYTE && name == "from" {
+            return Option(Value)::some(Value::builtin(builtin::BYTE_FROM));
+        }
+        if kind == TypeInfo::INTEGER && name == "from" {
+            return Option(Value)::some(Value::builtin(builtin::INTEGER_FROM));
+        }
+        let scope = self.types.all[id].scope;
+        if scope == 0 {
+            return Option(Value)::none();
+        }
+        self.member(scope, name, at)
+    }
+
+    fn lookup(&mut self, scope: usize, name: str, at: usize) -> Value {
+        let inner = scope;
+        while inner != 0 {
+            let found = self.member(inner, name, at);
+            if found.is_some() {
+                return found.unwrap();
+            }
+            inner = self.scopes.all[inner].parent;
+        }
+        let builtin = self.builtins.get(&name);
+        if builtin.is_some() {
+            return *builtin.unwrap();
+        }
+        let found = self.member(self.prelude_scope(at), name, at);
+        if found.is_some() {
+            return found.unwrap();
+        }
+        let root = self.root(name, at);
+        if root.is_none() {
+            return self.error(at, "there is no `{name}` in scope");
+        }
+        root.unwrap()
+    }
+
+    fn prelude_scope(&mut self, at: usize) -> usize {
+        if self.prelude == 0 {
+            self.prelude = self.load("{self.roots.core}/prelude.evg".leak(), at);
+        }
+        self.prelude
+    }
+
+    fn nominal(&mut self, kind: usize, fields: usize, items: usize, scope: usize) -> usize {
+        let inner = self.scopes.open(scope, self.scopes.table(&self.tree, items, true));
+        self.scopes.all[scope].captured = true;
+        let info = TypeInfo::new(kind);
+        info.scope = inner;
+        info.body = fields;
+        let id = self.types.add(info);
+        self.scopes.define(inner, self.tree.count(items), Value::of_type(id));
+        id
+    }
+
+    fn fields(&mut self, id: usize, at: usize) -> Vec(Field) {
+        if self.types.all[id].fielded {
+            return self.types.all[id].fields;
+        }
+        let body = self.types.all[id].body;
+        let fields = Vec(Field)::new();
+        if body == 0 || self.types.all[id].busy {
+            self.error(at, "`{self.types.show(id)}` has no fields, or contains itself");
+            return fields;
+        }
+        self.types.all[id].busy = true;
+        let scope = self.types.all[id].scope;
+        let size: usize = 0;
+        let alignment: usize = 1;
+        let sized = true;
+        for i in 0..self.tree.count(body) {
+            let member = self.tree.nodes[self.tree.item(body, i)].payload as Binding;
+            let ty = self.type_at(member.value, scope);
+            let measured = self.measure(ty);
+            let field_size = if measured { self.types.all[ty].size } else { 0 };
+            let field_alignment = if measured { self.types.all[ty].alignment } else { 1 };
+            let offset = round_up(size, field_alignment);
+            size = offset + field_size;
+            alignment = usize::max(alignment, field_alignment);
+            sized = sized && measured;
+            fields.push(Field { name: member.name, ty: ty, offset: offset });
+        }
+        self.types.all[id].busy = false;
+        if self.flow == flow::RUNTIME {
+            return fields;
+        }
+        self.types.all[id].fields = fields;
+        self.types.all[id].fielded = true;
+        if sized && self.types.all[id].kind == TypeInfo::STRUCT {
+            self.types.all[id].size = round_up(size, alignment);
+            self.types.all[id].alignment = alignment;
+            self.types.all[id].sized = true;
+        }
+        fields
+    }
+
+    fn measure(&mut self, id: usize) -> bool {
+        let info = self.types.all[id];
+        if info.sized {
+            return true;
+        }
+        if info.kind == TypeInfo::STRUCT && info.body != 0 && !info.busy {
+            self.fields(id, 0);
+            return self.types.all[id].sized;
+        }
+        if info.kind == TypeInfo::UNION {
+            let size: usize = 0;
+            let alignment: usize = 1;
+            for i in 0..info.count {
+                let member = self.types.members[info.of + i];
+                if !self.measure(member) {
+                    return false;
+                }
+                size = usize::max(size, self.types.all[member].size);
+                alignment = usize::max(alignment, self.types.all[member].alignment);
+            }
+            self.types.all[id].size = round_up(size, alignment);
+            self.types.all[id].alignment = alignment;
+            self.types.all[id].sized = true;
+            return true;
+        }
+        if info.kind == TypeInfo::ARRAY && self.measure(info.of) {
+            self.types.all[id].size = self.types.all[info.of].size * info.count;
+            self.types.all[id].alignment = self.types.all[info.of].alignment;
+            self.types.all[id].sized = true;
+            return true;
+        }
+        false
+    }
+
+    fn layout(&mut self, id: usize, at: usize) -> usize {
+        if !self.measure(id) {
+            self.error(at, "`{self.types.show(id)}` has no size");
+        }
+        self.types.all[id].size
+    }
+
+    fn function(&mut self, declaration: usize, scope: usize) -> usize {
+        let closure = Closure { declaration: declaration, scope: scope };
+        let found = self.closures.get(&closure);
+        if found.is_some() {
+            return *found.unwrap();
+        }
+        self.scopes.all[scope].captured = true;
+        self.functions.push(FnInfo::new(declaration, scope));
+        self.closures.insert(closure, self.functions.len - 1);
+        self.functions.len - 1
+    }
+
+    fn signature(&mut self, id: usize) -> Signature {
+        if self.functions[id].signed {
+            return self.functions[id].signature;
+        }
+        let declaration = self.functions[id].declaration;
+        let scope = self.functions[id].scope;
+        let parameters = self.tree.declarations[declaration].parameters;
+        let signature = Signature { parameters: Vec(usize)::new(), result: self.types.unit };
+        for i in 0..self.tree.count(parameters) {
+            signature.parameters.push(self.type_at(self.binding(parameters, i).value, scope));
+        }
+        let result = self.tree.declarations[declaration].result;
+        if result != 0 {
+            signature.result = self.type_at(result, scope);
+        }
+        self.functions[id].signature = signature;
+        self.functions[id].signed = true;
+        signature
+    }
+
+    fn op_of(&mut self, id: usize) -> usize {
+        if self.functions[id].op_known {
+            return self.functions[id].op;
+        }
+        let declaration = self.functions[id].declaration;
+        if self.tree.declarations[declaration].is_op {
+            let body = self.tree.declarations[declaration].body;
+            let value = self.eval(body, self.functions[id].scope);
+            if value.kind != Value::OPERATION {
+                self.fail(self.at(body), "expected `register_op(...)`");
+            }
+            self.functions[id].op = value.id();
+        }
+        self.functions[id].op_known = true;
+        self.functions[id].op
+    }
+
+    fn binding(&self, list: usize, index: usize) -> Binding {
+        self.tree.nodes[self.tree.item(list, index)].payload as Binding
+    }
+
+    fn type_at(&mut self, node: usize, scope: usize) -> usize {
+        let value = self.eval(node, scope);
+        self.as_type(value, self.at(node))
+    }
+
+    fn as_type(&mut self, value: Value, at: usize) -> usize {
+        if value.kind == Value::TYPE {
+            return value.id();
+        }
+        if value.kind != Value::UNIT {
+            self.error(at, "expected a type, found `{self.shown(value)}`");
+        }
+        self.types.unit
+    }
+
+    fn truth(&mut self, node: usize, scope: usize) -> bool {
+        let value = self.eval(node, scope);
+        if value.kind == Value::BOOLEAN {
+            return value.truth();
+        }
+        self.error(self.at(node), "expected a Boolean, found `{self.shown(value)}`");
+        false
+    }
+
+    fn integer(&mut self, node: usize, scope: usize) -> Integer128 {
+        let value = self.eval(node, scope);
+        if value.kind == Value::INTEGER {
+            return value.number();
+        }
+        self.error(self.at(node), "expected an Integer, found `{self.shown(value)}`");
+        0
+    }
+
+    fn arguments(&mut self, list: usize, scope: usize) -> usize {
+        let count = self.tree.count(list);
+        for i in 0..count {
+            let value = self.eval(self.binding(list, i).value, scope);
+            self.pending.push(value);
+        }
+        count
+    }
+
+    fn collect(&mut self, base: usize) -> Value {
+        let start = self.values.len;
+        for i in base..self.pending.len {
+            self.values.push(self.pending[i]);
+        }
+        self.pending.truncate(base);
+        Value::list(start, self.values.len - start)
+    }
+
+    fn list_of(&mut self, bytes: str) -> Value {
+        let start = self.values.len;
+        for i in 0..bytes.len {
+            self.values.push(Value::count(bytes[i] as usize));
+        }
+        Value::list(start, bytes.len)
+    }
+
+    fn is_bytes(&self, value: Value) -> bool {
+        if value.kind != Value::LIST {
+            return false;
+        }
+        let span = value.span();
+        for i in 0..span.count {
+            if !self.values[span.start + i].is_byte() {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn push_bytes(&self, value: Value, to: &mut String) {
+        let span = value.span();
+        for i in 0..span.count {
+            to.push(self.values[span.start + i].number().low as u8);
+        }
+    }
+
+    fn show_bytes(&self, value: Value, to: &mut String) {
+        if self.is_bytes(value) {
+            self.push_bytes(value, to);
+        } else {
+            self.show(value, to);
+        }
+    }
+
+    fn show(&self, value: Value, to: &mut String) {
+        let kind = value.kind;
+        if kind == Value::INTEGER {
+            value.number().format(to);
+        } else if kind == Value::BOOLEAN {
+            to.push_str(if value.truth() { "true" } else { "false" });
+        } else if kind == Value::UNIT {
+            to.push_str("()");
+        } else if kind == Value::LIST {
+            let span = value.span();
+            to.push('[');
+            for i in 0..span.count {
+                if i != 0 {
+                    to.push_str(", ");
+                }
+                self.show(self.values[span.start + i], to);
+            }
+            to.push(']');
+        } else if kind == Value::STRUCT {
+            to.push_str(self.types.show(value.instance_of().of).as_str());
+            to.push_str(" \{..\}");
+        } else if kind == Value::TYPE {
+            to.push_str(self.types.show(value.id()).as_str());
+        } else if kind == Value::FUNCTION {
+            to.push_str(self.tree.declarations[self.functions[value.id()].declaration].name);
+        } else {
+            to.push('_');
+        }
+    }
+
+    fn shown(&self, value: Value) -> String {
+        let text = String::new();
+        self.show(value, &mut text);
+        text
+    }
+
+    fn key_value(&mut self, value: Value) -> bool {
+        let kind = value.kind;
+        self.key.push(kind);
+        if kind == Value::UNIT {
+            return true;
+        }
+        if kind == Value::DIRECTORY {
+            return false;
+        }
+        if kind == Value::INTEGER {
+            self.key.push(value.number().low as usize);
+            self.key.push(value.number().high as usize);
+            return true;
+        }
+        if kind == Value::BOOLEAN {
+            self.key.push(value.truth() as usize);
+            return true;
+        }
+        if kind == Value::LIST {
+            let span = value.span();
+            self.key.push(span.count);
+            for i in 0..span.count {
+                if i == 16 || !self.key_value(self.values[span.start + i]) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        if kind == Value::STRUCT {
+            let instance = value.instance_of();
+            self.key.push(instance.of);
+            for i in 0..self.tree.count(self.types.all[instance.of].body) {
+                if !self.key_value(self.values[instance.fields + i]) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        self.key.push(value.id());
+        true
+    }
+
+    fn call_name(&self, declaration: usize, base: usize) -> str {
+        let text = "{self.tree.declarations[declaration].name}(";
+        for i in base..self.pending.len {
+            if i != base {
+                text.push_str(", ");
+            }
+            self.show(self.pending[i], &mut text);
+        }
+        text.push(')');
+        text.leak()
+    }
+
+    fn call(&mut self, id: usize, count: usize, at: usize) -> Value {
+        let base = self.pending.len - count;
+        let declaration = self.functions[id].declaration;
+        let parameters = self.tree.declarations[declaration].parameters;
+        let value = Value::unit();
+        if self.flow == flow::RUNTIME {
+        } else if !self.tree.declarations[declaration].ideal {
+            self.actual(at);
+        } else if self.tree.count(parameters) != count {
+            self.error(at, "`{self.tree.declarations[declaration].name}` takes {self.tree.count(parameters)} arguments, found {count}");
+        } else if self.tree.declarations[declaration].is_op {
+            self.error(at, "an ideal function needs a body");
+        } else {
+            value = self.run(id, base, at);
+        }
+        self.pending.truncate(base);
+        value
+    }
+
+    fn run(&mut self, id: usize, base: usize, at: usize) -> Value {
+        self.key.clear();
+        self.key.push(id);
+        let cheap = true;
+        for i in base..self.pending.len {
+            cheap = cheap && self.key_value(self.pending[i]);
+        }
+        if cheap {
+            let found = self.memo.get(&self.key);
+            if found.is_some() {
+                return *found.unwrap();
+            }
+        }
+        let key = if cheap { self.key.copy() } else { Vec(usize)::new() };
+        let declaration = self.functions[id].declaration;
+        let parameters = self.tree.declarations[declaration].parameters;
+        let mark = self.scopes.locals.len;
+        let scope = self.scopes.open(self.functions[id].scope, 0);
+        for i in base..self.pending.len {
+            self.scopes.bind(scope, self.binding(parameters, i - base).name, self.pending[i]);
+        }
+        let value = self.block(self.tree.declarations[declaration].body, scope);
+        self.scopes.close(scope, mark);
+        if self.flow == flow::RUNTIME {
+            return value;
+        }
+        if self.flow == flow::RETURN {
+            value = self.returned;
+        } else if self.flow != flow::NEXT {
+            self.fail(at, "`break` outside of a loop");
+        }
+        self.flow = flow::NEXT;
+        if value.kind == Value::TYPE {
+            self.name_type(value, self.call_name(declaration, base));
+        }
+        if cheap {
+            self.memo.insert(key, value);
+        }
+        value
+    }
+
+    fn block(&mut self, node: usize, scope: usize) -> Value {
+        let block = self.tree.nodes[node].payload as Block;
+        for i in 0..self.tree.count(block.statements) {
+            self.statement(self.tree.item(block.statements, i), scope);
+            if self.flow != flow::NEXT {
+                return Value::unit();
+            }
+        }
+        if block.tail == 0 {
+            return Value::unit();
+        }
+        self.eval(block.tail, scope)
+    }
+
+    fn turn(&mut self, body: usize, scope: usize) -> bool {
+        self.block(body, scope);
+        let again = self.flow == flow::NEXT || self.flow == flow::CONTINUE;
+        if self.flow == flow::BREAK || self.flow == flow::CONTINUE {
+            self.flow = flow::NEXT;
+        }
+        again
+    }
+
+    fn statement(&mut self, node: usize, scope: usize) {
+        let kind = self.tree.nodes[node].kind;
+        if kind < LET {
+            self.eval(node, scope);
+        } else if kind == LET {
+            let binding = self.tree.nodes[node].payload as Let;
+            let value = self.eval(binding.value, scope);
+            if self.flow != flow::RUNTIME {
+                self.scopes.bind(scope, binding.name, value);
+            }
+        } else if kind == ASSIGN {
+            self.assign(self.tree.nodes[node].payload as Assign, scope);
+        } else if kind == WHILE {
+            let repeat = self.tree.nodes[node].payload as While;
+            while self.truth(repeat.condition, scope) && self.turn(repeat.body, scope) {
+            }
+        } else if kind == FOR {
+            let range = self.tree.nodes[node].payload as For;
+            let index = self.integer(range.from, scope);
+            let limit = self.integer(range.to, scope);
+            let again = true;
+            while again && index < limit {
+                self.scopes.bind(scope, range.name, Value::integer(index));
+                again = self.turn(range.body, scope);
+                index = index + 1;
+            }
+        } else if kind == EACH {
+            self.each(self.tree.nodes[node].payload as Each, scope);
+        } else if kind == BREAK {
+            self.flow = flow::BREAK;
+        } else if kind == CONTINUE {
+            self.flow = flow::CONTINUE;
+        } else {
+            let result = (self.tree.nodes[node].payload as Return).value;
+            let value = if result == 0 { Value::unit() } else { self.eval(result, scope) };
+            if self.flow != flow::RUNTIME {
+                self.returned = value;
+                self.flow = flow::RETURN;
+            }
+        }
+    }
+
+    fn assign(&mut self, assign: Assign, scope: usize) {
+        let at = self.at(assign.target);
+        if self.tree.nodes[assign.target].kind != NAME {
+            self.error(at, "ideal code can only assign to a name");
+            return;
+        }
+        let name = self.name_of(assign.target);
+        let value = self.eval(assign.value, scope);
+        if self.flow != flow::RUNTIME && !self.scopes.assign(scope, name, value) {
+            self.error(at, "there is no `{name}` to assign to");
+        }
+    }
+
+    fn each(&mut self, each: Each, scope: usize) {
+        let items = self.eval(each.iterable, scope);
+        if items.kind != Value::LIST {
+            self.error(self.at(each.iterable), "ideal code can only loop over a list");
+            return;
+        }
+        let span = items.span();
+        let again = true;
+        let index: usize = 0;
+        while again && index < span.count {
+            self.scopes.bind(scope, each.name, self.values[span.start + index]);
+            again = self.turn(each.body, scope);
+            index += 1;
+        }
+    }
+
+    fn eval(&mut self, node: usize, scope: usize) -> Value {
+        if self.flow == flow::RUNTIME {
+            return Value::unit();
+        }
+        let kind = self.tree.nodes[node].kind;
+        if kind == NAME {
+            return self.lookup(scope, self.name_of(node), self.at(node));
+        }
+        if kind == CALL {
+            return self.eval_call(self.tree.nodes[node].payload as Call, scope, self.at(node));
+        }
+        if kind == NUMBER {
+            return Value::integer((self.tree.nodes[node].payload as Number).value);
+        }
+        if kind == BINARY {
+            return self.binary(self.tree.nodes[node].payload as Binary, scope, self.at(node));
+        }
+        if kind == PATH {
+            let access = self.tree.nodes[node].payload as Access;
+            let base = self.eval(access.base, scope);
+            return self.step(base, access.name, self.at(node));
+        }
+        if kind == FIELD {
+            return self.field(self.tree.nodes[node].payload as Access, scope, self.at(node));
+        }
+        if kind == IF {
+            let branch = self.tree.nodes[node].payload as If;
+            if self.truth(branch.condition, scope) {
+                return self.block(branch.then, scope);
+            }
+            return if branch.otherwise == 0 { Value::unit() } else { self.eval(branch.otherwise, scope) };
+        }
+        if kind == BLOCK {
+            return self.block(node, scope);
+        }
+        if kind == LIST {
+            let items = (self.tree.nodes[node].payload as Items).items;
+            let base = self.pending.len;
+            for i in 0..self.tree.count(items) {
+                let value = self.eval(self.tree.item(items, i), scope);
+                self.pending.push(value);
+            }
+            return self.collect(base);
+        }
+        if kind == INDEX {
+            return self.index(self.tree.nodes[node].payload as Index, scope, self.at(node));
+        }
+        if kind == TEXT {
+            return self.list_of((self.tree.nodes[node].payload as Text).bytes);
+        }
+        if kind == BOOLEAN {
+            return Value::boolean((self.tree.nodes[node].payload as Flag).value);
+        }
+        if kind == UNIT {
+            return Value::unit();
+        }
+        if kind == UNARY {
+            return self.unary(self.tree.nodes[node].payload as Unary, scope, self.at(node));
+        }
+        if kind == BORROW {
+            let borrow = self.tree.nodes[node].payload as Borrow;
+            let value = self.eval(borrow.operand, scope);
+            if !value.is_type() {
+                return self.actual(self.at(node));
+            }
+            return Value::of_type(self.types.pointer(TypeInfo::REF, self.as_type(value, 0), borrow.mutable));
+        }
+        if kind == CAST {
+            return self.cast(self.tree.nodes[node].payload as Cast, scope, self.at(node));
+        }
+        if kind == LITERAL {
+            return self.literal(self.tree.nodes[node].payload as Literal, scope, self.at(node));
+        }
+        if kind == REPEAT {
+            let repeat = self.tree.nodes[node].payload as Repeat;
+            let value = self.eval(repeat.value, scope);
+            let count = self.integer(repeat.count, scope);
+            let start = self.values.len;
+            let index: Integer128 = 0;
+            while index < count {
+                self.values.push(value);
+                index = index + 1;
+            }
+            return Value::list(start, self.values.len - start);
+        }
+        if kind == FORMAT {
+            return self.format((self.tree.nodes[node].payload as Items).items, scope);
+        }
+        if kind == STRUCT {
+            let body = self.tree.nodes[node].payload as Body;
+            return Value::of_type(self.nominal(TypeInfo::STRUCT, body.fields, body.items, scope));
+        }
+        if kind == MAKE_TYPE {
+            return self.make_type(self.tree.nodes[node].payload as MakeType, scope, self.at(node));
+        }
+        if kind == FUNCTION {
+            return Value::function(self.function((self.tree.nodes[node].payload as Function).declaration, scope));
+        }
+        Value::boolean(true)
+    }
+
+    fn eval_call(&mut self, call: Call, scope: usize, at: usize) -> Value {
+        if self.tree.nodes[call.callee].kind == FIELD {
+            return self.method(call, scope, at);
+        }
+        let callee = self.eval(call.callee, scope);
+        if callee.kind == Value::BUILTIN {
+            return builtin_call(self, callee.id(), call.arguments, scope, at);
+        }
+        if callee.kind != Value::FUNCTION {
+            return self.error(at, "`{self.shown(callee)}` cannot be called");
+        }
+        if !self.tree.declarations[self.functions[callee.id()].declaration].ideal {
+            return self.actual(at);
+        }
+        let count = self.arguments(call.arguments, scope);
+        self.call(callee.id(), count, at)
+    }
+
+    fn method(&mut self, call: Call, scope: usize, at: usize) -> Value {
+        let access = self.tree.nodes[call.callee].payload as Access;
+        let receiver = self.eval(access.base, scope);
+        if receiver.kind == Value::LIST && access.name == "len" {
+            return Value::count(receiver.span().count);
+        }
+        if receiver.kind == Value::LIST {
+            return self.actual(at);
+        }
+        if receiver.kind != Value::STRUCT {
+            return self.error(at, "`{self.shown(receiver)}` has no method `{access.name}`");
+        }
+        let of = receiver.instance_of().of;
+        let found = self.type_member(of, access.name, at);
+        if found.is_none() || found.unwrap().kind != Value::FUNCTION {
+            return self.error(at, "`{self.types.show(of)}` has no method `{access.name}`");
+        }
+        self.pending.push(receiver);
+        let count = self.arguments(call.arguments, scope);
+        self.call(found.unwrap().id(), count + 1, at)
+    }
+
+    fn field(&mut self, access: Access, scope: usize, at: usize) -> Value {
+        let base = self.eval(access.base, scope);
+        if base.kind == Value::LIST {
+            return self.actual(at);
+        }
+        if base.kind != Value::STRUCT {
+            return self.error(at, "`{self.shown(base)}` has no field `{access.name}`");
+        }
+        let instance = base.instance_of();
+        let index = self.field_index(instance.of, access.name);
+        if index.is_none() {
+            return self.error(at, "there is no field `{access.name}`");
+        }
+        self.values[instance.fields + index.unwrap()]
+    }
+
+    fn field_index(&self, ty: usize, name: str) -> Option(usize) {
+        let body = self.types.all[ty].body;
+        for i in 0..self.tree.count(body) {
+            if self.binding(body, i).name == name {
+                return Option(usize)::some(i);
+            }
+        }
+        Option(usize)::none()
+    }
+
+    fn index(&mut self, index: Index, scope: usize, at: usize) -> Value {
+        let base = self.eval(index.base, scope);
+        if base.kind != Value::LIST {
+            return self.error(at, "only a list can be indexed here");
+        }
+        let position = self.integer(index.index, scope);
+        let span = base.span();
+        if position.high != 0 || position.low >= span.count as u64 {
+            return self.error(at, "index {position} is outside a list of {span.count}");
+        }
+        self.values[span.start + position.low as usize]
+    }
+
+    fn unary(&mut self, unary: Unary, scope: usize, at: usize) -> Value {
+        if unary.operator == DEREF {
+            return self.actual(at);
+        }
+        let value = self.eval(unary.operand, scope);
+        if unary.operator == NEG && value.kind == Value::INTEGER {
+            return Value::integer(-value.number());
+        }
+        if unary.operator == NOT && value.kind == Value::BOOLEAN {
+            return Value::boolean(!value.truth());
+        }
+        self.error(at, "this operator does not apply to `{self.shown(value)}`")
+    }
+
+    fn binary(&mut self, binary: Binary, scope: usize, at: usize) -> Value {
+        if binary.operator == AND {
+            return Value::boolean(self.truth(binary.left, scope) && self.truth(binary.right, scope));
+        }
+        if binary.operator == OR {
+            return Value::boolean(self.truth(binary.left, scope) || self.truth(binary.right, scope));
+        }
+        if binary.operator == IMPLIES {
+            return Value::boolean(!self.truth(binary.left, scope) || self.truth(binary.right, scope));
+        }
+        let left = self.eval(binary.left, scope);
+        let right = self.eval(binary.right, scope);
+        if self.flow == flow::RUNTIME {
+            return Value::unit();
+        }
+        operate(self, binary.operator, left, right, at)
+    }
+
+    fn cast(&mut self, cast: Cast, scope: usize, at: usize) -> Value {
+        let target = self.type_at(cast.target, scope);
+        let value = self.eval(cast.value, scope);
+        let kind = self.types.all[target].kind;
+        if kind == TypeInfo::BYTE && value.kind == Value::INTEGER && !value.is_byte() {
+            return self.error(at, "{value.number()} is not a Byte");
+        }
+        if kind == TypeInfo::BYTE || kind == TypeInfo::INTEGER || kind == TypeInfo::BOOLEAN || kind == TypeInfo::LIST || kind == TypeInfo::TYPE || kind == TypeInfo::FN {
+            return value;
+        }
+        self.actual(at)
+    }
+
+    fn literal(&mut self, literal: Literal, scope: usize, at: usize) -> Value {
+        let ty = self.type_at(literal.of, scope);
+        let body = self.types.all[ty].body;
+        if body == 0 {
+            return self.error(at, "`{self.types.show(ty)}` is not a struct");
+        }
+        let base = self.pending.len;
+        for i in 0..self.tree.count(literal.fields) {
+            let field = self.binding(literal.fields, i);
+            if self.field_index(ty, field.name).is_none() {
+                self.error(at, "`{self.types.show(ty)}` has no field `{field.name}`");
+            }
+            let value = self.eval(field.value, scope);
+            self.pending.push(value);
+        }
+        let start = self.values.len;
+        for i in 0..self.tree.count(body) {
+            let name = self.binding(body, i).name;
+            let given: usize = 0;
+            while given < self.tree.count(literal.fields) && self.binding(literal.fields, given).name != name {
+                given += 1;
+            }
+            if given == self.tree.count(literal.fields) {
+                self.error(at, "the field `{name}` is missing");
+                given = 0;
+            }
+            self.values.push(if base + given < self.pending.len { self.pending[base + given] } else { Value::unit() });
+        }
+        self.pending.truncate(base);
+        Value::instance(ty, start)
+    }
+
+    fn format(&mut self, pieces: usize, scope: usize) -> Value {
+        let text = String::new();
+        for i in 0..self.tree.count(pieces) {
+            let piece = self.tree.item(pieces, i);
+            if self.tree.nodes[piece].kind == PIECE {
+                text.push_str((self.tree.nodes[piece].payload as Text).bytes);
+            } else {
+                let value = self.eval(piece, scope);
+                self.show_bytes(value, &mut text);
+            }
+        }
+        self.list_of(text.as_str())
+    }
+
+    fn make_type(&mut self, made: MakeType, scope: usize, at: usize) -> Value {
+        let size: usize = 0;
+        let alignment: usize = 1;
+        for i in 0..self.tree.count(made.arguments) {
+            let argument = self.binding(made.arguments, i);
+            let value = self.integer(argument.value, scope).low as usize;
+            if argument.name == "size" {
+                size = value;
+            } else if argument.name == "alignment" {
+                alignment = value;
+            } else {
+                self.error(at, "`make_type` takes `size:` and `alignment:`");
+            }
+        }
+        let id = self.nominal(TypeInfo::MADE, 0, made.items, scope);
+        self.types.all[id].size = size;
+        self.types.all[id].alignment = alignment;
+        self.types.all[id].sized = true;
+        self.types.all[id].fielded = true;
+        Value::of_type(id)
+    }
+};
+
+fn round_up(size: usize, alignment: usize) -> usize {
+    (size + alignment - 1) / alignment * alignment
+}
+
+fn join(directory: str, name: str) -> str {
+    if directory.len == 0 { name } else { "{directory}/{name}".leak() }
+}

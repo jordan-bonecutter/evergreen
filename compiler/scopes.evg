@@ -1,0 +1,119 @@
+use local::Local;
+use node::*;
+use scope::Scope;
+use slot::Slot;
+use std::map::HashMap;
+use table::Table;
+use tree::Tree;
+use value::Value;
+
+type Scopes = struct {
+    all: Vec(Scope),
+    slots: Vec(Slot),
+    locals: Vec(Local),
+    tables: Vec(Table),
+    by_list: HashMap(usize, usize),
+    floor: usize,
+
+    fn new() -> Self {
+        let scopes = Self { all: Vec(Scope)::new(), slots: Vec(Slot)::new(), locals: Vec(Local)::new(), tables: Vec(Table)::new(), by_list: HashMap(usize, usize)::new(), floor: 0 };
+        scopes.all.push(Scope { parent: 0, table: 0, slots: 0, locals: 0, captured: true, searching: false });
+        scopes.locals.push(Local { name: "", value: Value::unit(), next: 0 });
+        scopes.tables.push(Table { list: 0, size: 0, names: HashMap(str, usize)::new(), globs: Vec(usize)::new(), targets: Vec(usize)::new() });
+        scopes
+    }
+
+    fn table(&mut self, tree: &Tree, list: usize, nominal: bool) -> usize {
+        let found = self.by_list.get(&list);
+        if found.is_some() {
+            return *found.unwrap();
+        }
+        let count = tree.count(list);
+        let table = Table { list: list, size: count + 1, names: HashMap(str, usize)::new(), globs: Vec(usize)::new(), targets: Vec(usize)::new() };
+        for i in 0..count {
+            let item = tree.item(list, i);
+            if is_glob(tree, item) {
+                table.globs.push(item);
+                table.targets.push(0);
+            } else {
+                table.names.insert(item_name(tree, item), i);
+            }
+        }
+        if nominal {
+            table.names.insert("Self", count);
+        }
+        self.tables.push(table);
+        self.by_list.insert(list, self.tables.len - 1);
+        self.tables.len - 1
+    }
+
+    fn open(&mut self, parent: usize, table: usize) -> usize {
+        self.all.push(Scope { parent: parent, table: table, slots: self.slots.len, locals: 0, captured: false, searching: false });
+        for i in 0..self.tables[table].size {
+            self.slots.push(Slot { state: Slot::ITEM, value: Value::unit() });
+        }
+        self.all.len - 1
+    }
+
+    fn define(&mut self, scope: usize, index: usize, value: Value) {
+        self.slots[self.all[scope].slots + index] = Slot { state: Slot::DONE, value: value };
+    }
+
+    fn close(&mut self, scope: usize, mark: usize) {
+        if scope + 1 == self.all.len && !self.all[scope].captured {
+            self.all.truncate(scope);
+            self.locals.truncate(usize::max(mark, self.floor));
+        }
+    }
+
+    fn local(&self, scope: usize, name: str) -> usize {
+        let at = self.all[scope].locals;
+        while at != 0 && self.locals[at].name != name {
+            at = self.locals[at].next;
+        }
+        at
+    }
+
+    fn bind(&mut self, scope: usize, name: str, value: Value) {
+        let at = self.local(scope, name);
+        if at != 0 {
+            self.locals[at].value = value;
+            return;
+        }
+        self.locals.push(Local { name: name, value: value, next: self.all[scope].locals });
+        self.all[scope].locals = self.locals.len - 1;
+        if scope + 1 != self.all.len {
+            self.floor = self.locals.len;
+        }
+    }
+
+    fn assign(&mut self, scope: usize, name: str, value: Value) -> bool {
+        let inner = scope;
+        while inner != 0 {
+            let at = self.local(inner, name);
+            if at != 0 {
+                self.locals[at].value = value;
+                return true;
+            }
+            inner = self.all[inner].parent;
+        }
+        false
+    }
+};
+
+fn is_glob(tree: &Tree, item: usize) -> bool {
+    let node = tree.nodes.index(item);
+    node.kind == USE && (node.payload as Use).glob
+}
+
+fn item_name(tree: &Tree, item: usize) -> str {
+    let node = tree.nodes.index(item);
+    if node.kind == FUNCTION {
+        return tree.declarations[(node.payload as Function).declaration].name;
+    }
+    if node.kind == CONST {
+        return (node.payload as Binding).name;
+    }
+    let path = (node.payload as Use).path;
+    (tree.nodes[tree.item(path, tree.count(path) - 1)].payload as Named).name
+}

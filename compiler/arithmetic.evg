@@ -1,0 +1,157 @@
+use evaluator::Evaluator;
+use integer::Integer128;
+use operator::*;
+use span::Span;
+use value::Value;
+
+fn operate(evaluator: &mut Evaluator, operator: usize, left: Value, right: Value, at: usize) -> Value {
+    if operator == EQ || operator == IFF {
+        return Value::boolean(same(evaluator, left, right));
+    }
+    if operator == NE {
+        return Value::boolean(!same(evaluator, left, right));
+    }
+    if operator == CONCAT && left.kind == Value::LIST && right.kind == Value::LIST {
+        return concat(evaluator, left.span(), right.span());
+    }
+    if operator == BIT_OR && left.is_type() && right.is_type() {
+        return Value::of_type(evaluator.types.union(evaluator.as_type(left, at), evaluator.as_type(right, at)));
+    }
+    if left.kind == Value::INTEGER && right.kind == Value::INTEGER {
+        return integers(evaluator, operator, left.number(), right.number(), at);
+    }
+    if left.kind == Value::BOOLEAN && right.kind == Value::BOOLEAN && operator == BIT_AND {
+        return Value::boolean(left.truth() && right.truth());
+    }
+    if left.kind == Value::BOOLEAN && right.kind == Value::BOOLEAN && operator == BIT_OR {
+        return Value::boolean(left.truth() || right.truth());
+    }
+    if left.kind == Value::LIST && right.kind == Value::LIST && operator >= LT && operator <= GE {
+        if !evaluator.is_bytes(left) || !evaluator.is_bytes(right) {
+            return evaluator.error(at, "expected a list of bytes");
+        }
+        return Value::boolean(ordered(operator, less(evaluator, left.span(), right.span()), less(evaluator, right.span(), left.span())));
+    }
+    evaluator.error(at, "this operator does not apply to `{evaluator.shown(left)}` and `{evaluator.shown(right)}`")
+}
+
+fn ordered(operator: usize, less: bool, greater: bool) -> bool {
+    if operator == LT {
+        return less;
+    }
+    if operator == LE {
+        return !greater;
+    }
+    if operator == GT {
+        return greater;
+    }
+    !less
+}
+
+fn integers(evaluator: &mut Evaluator, operator: usize, left: Integer128, right: Integer128, at: usize) -> Value {
+    if operator >= LT && operator <= GE {
+        return Value::boolean(ordered(operator, left < right, right < left));
+    }
+    if operator == ADD {
+        return Value::integer(left + right);
+    }
+    if operator == SUB {
+        return Value::integer(left - right);
+    }
+    if operator == MUL {
+        return Value::integer(left * right);
+    }
+    if (operator == DIV || operator == REM) && right == 0 {
+        return evaluator.error(at, "division by zero");
+    }
+    if operator == DIV {
+        return Value::integer(left / right);
+    }
+    if operator == REM {
+        return Value::integer(left % right);
+    }
+    if operator == BIT_AND {
+        return Value::integer(left & right);
+    }
+    if operator == BIT_OR {
+        return Value::integer(left | right);
+    }
+    if operator == BIT_XOR {
+        return Value::integer(left ^ right);
+    }
+    if operator == SHL && right.high == 0 && right.low < 128 {
+        return Value::integer(left << right);
+    }
+    if operator == SHL {
+        return evaluator.error(at, "this does not fit a 128-bit Integer");
+    }
+    if operator == SHR {
+        return Value::integer(left >> if right.is_negative() { 0 } else if right < 127 { right } else { 127 });
+    }
+    evaluator.error(at, "this operator does not apply to Integers")
+}
+
+fn same(evaluator: &Evaluator, left: Value, right: Value) -> bool {
+    let kind = left.kind;
+    if kind != right.kind {
+        return false;
+    }
+    if kind == Value::INTEGER {
+        return left.number() == right.number();
+    }
+    if kind == Value::BOOLEAN {
+        return left.truth() == right.truth();
+    }
+    if kind == Value::UNIT {
+        return true;
+    }
+    if kind == Value::LIST {
+        let span = left.span();
+        return span.count == right.span().count && same_run(evaluator, span.start, right.span().start, span.count);
+    }
+    if kind == Value::STRUCT {
+        let instance = left.instance_of();
+        let count = evaluator.tree.count(evaluator.types.all[instance.of].body);
+        return instance.of == right.instance_of().of && same_run(evaluator, instance.fields, right.instance_of().fields, count);
+    }
+    if kind == Value::DIRECTORY {
+        return left.path() == right.path();
+    }
+    left.id() == right.id()
+}
+
+fn same_run(evaluator: &Evaluator, left: usize, right: usize, count: usize) -> bool {
+    for i in 0..count {
+        if !same(evaluator, evaluator.values[left + i], evaluator.values[right + i]) {
+            return false;
+        }
+    }
+    true
+}
+
+fn less(evaluator: &Evaluator, left: Span, right: Span) -> bool {
+    for i in 0..usize::min(left.count, right.count) {
+        let a = evaluator.values[left.start + i].number().low;
+        let b = evaluator.values[right.start + i].number().low;
+        if a != b {
+            return a < b;
+        }
+    }
+    left.count < right.count
+}
+
+fn concat(evaluator: &mut Evaluator, left: Span, right: Span) -> Value {
+    let end = evaluator.values.len;
+    if right.start + right.count == end && left.start + left.count == right.start {
+        return Value::list(left.start, left.count + right.count);
+    }
+    if left.start + left.count != end {
+        for i in 0..left.count {
+            evaluator.values.push(evaluator.values[left.start + i]);
+        }
+    }
+    for i in 0..right.count {
+        evaluator.values.push(evaluator.values[right.start + i]);
+    }
+    Value::list(evaluator.values.len - left.count - right.count, left.count + right.count)
+}

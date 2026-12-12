@@ -1,0 +1,98 @@
+use builtin;
+use evaluator::Evaluator;
+use op_info::OpInfo;
+use type_info::TypeInfo;
+use value::Value;
+
+fn builtin_call(evaluator: &mut Evaluator, code: usize, arguments: usize, scope: usize, at: usize) -> Value {
+    if code == builtin::FAIL {
+        return fail(evaluator, arguments, scope, at);
+    }
+    if code == builtin::REGISTER_OP {
+        return register_op(evaluator, arguments, scope, at);
+    }
+    if code == builtin::BYTE_FROM || code == builtin::INTEGER_FROM {
+        return from(evaluator, code, arguments, scope, at);
+    }
+    if evaluator.tree.count(arguments) == 0 {
+        return evaluator.error(at, "expected a type argument");
+    }
+    let first = evaluator.binding(arguments, 0).value;
+    let of = evaluator.type_at(first, scope);
+    if code == builtin::OWNED {
+        return Value::of_type(evaluator.types.pointer(TypeInfo::OWNED, of, false));
+    }
+    if code == builtin::LIST {
+        return Value::of_type(evaluator.types.sequence(TypeInfo::LIST, of, 0));
+    }
+    if code == builtin::ARRAY_HEAD {
+        return Value::of_type(evaluator.types.sequence(TypeInfo::ARRAY_HEAD, of, 0));
+    }
+    if code == builtin::SIZE_OF {
+        return Value::count(evaluator.layout(of, at));
+    }
+    if code == builtin::ALIGN_OF {
+        evaluator.layout(of, at);
+        return Value::count(evaluator.types.all[of].alignment);
+    }
+    if evaluator.tree.count(arguments) == 1 {
+        return evaluator.error(at, if code == builtin::ARRAY { "`array` takes a type and a count" } else { "`has_member` takes a type and a name" });
+    }
+    let second = evaluator.binding(arguments, 1).value;
+    if code == builtin::ARRAY {
+        return Value::of_type(evaluator.types.sequence(TypeInfo::ARRAY, of, evaluator.integer(second, scope).low as usize));
+    }
+    let name = evaluator.eval(second, scope);
+    if !evaluator.is_bytes(name) {
+        return evaluator.error(at, "expected a list of bytes");
+    }
+    let text = String::new();
+    evaluator.push_bytes(name, &mut text);
+    Value::boolean(evaluator.type_member(of, text.leak(), at).is_some())
+}
+
+fn fail(evaluator: &mut Evaluator, arguments: usize, scope: usize, at: usize) -> Value {
+    let base = evaluator.pending.len;
+    evaluator.arguments(arguments, scope);
+    let message = String::new();
+    for i in base..evaluator.pending.len {
+        evaluator.show_bytes(evaluator.pending[i], &mut message);
+    }
+    evaluator.pending.truncate(base);
+    evaluator.error(at, message)
+}
+
+fn from(evaluator: &mut Evaluator, code: usize, arguments: usize, scope: usize, at: usize) -> Value {
+    let value = Value::unit();
+    if evaluator.tree.count(arguments) == 1 {
+        value = evaluator.eval(evaluator.binding(arguments, 0).value, scope);
+    }
+    if code == builtin::BYTE_FROM && !value.is_byte() {
+        return evaluator.error(at, "expected an Integer between 0 and 255");
+    }
+    if value.kind != Value::INTEGER {
+        return evaluator.error(at, "expected an Integer");
+    }
+    value
+}
+
+fn register_op(evaluator: &mut Evaluator, arguments: usize, scope: usize, at: usize) -> Value {
+    let op = OpInfo { emit: Value::unit(), operands: Value::list(0, 0), result: Value::unit(), clobbers: Value::list(0, 0) };
+    for i in 0..evaluator.tree.count(arguments) {
+        let argument = evaluator.binding(arguments, i);
+        let value = evaluator.eval(argument.value, scope);
+        if argument.name.len == 0 && (value.kind == Value::FUNCTION || value.kind == Value::LIST) {
+            op.emit = value;
+        } else if argument.name == "operands" && value.kind == Value::LIST {
+            op.operands = value;
+        } else if argument.name == "result" {
+            op.result = value;
+        } else if argument.name == "clobbers" && value.kind == Value::LIST {
+            op.clobbers = value;
+        } else {
+            return evaluator.error(at, "`register_op` takes an emitter or bytes, `operands:`, `result:` and `clobbers:`");
+        }
+    }
+    evaluator.ops.push(op);
+    Value::operation(evaluator.ops.len - 1)
+}

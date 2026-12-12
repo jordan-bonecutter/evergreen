@@ -1,0 +1,158 @@
+use std::map::HashMap;
+use type_info::TypeInfo;
+
+type Types = struct {
+    all: Vec(TypeInfo),
+    members: Vec(usize),
+    interned: HashMap(Vec(usize), usize),
+    key: Vec(usize),
+    unit: usize,
+    never: usize,
+
+    fn new() -> Self {
+        let types = Self { all: Vec(TypeInfo)::new(), members: Vec(usize)::new(), interned: HashMap(Vec(usize), usize)::new(), key: Vec(usize)::new(), unit: 0, never: 0 };
+        types.all.push(TypeInfo::new(TypeInfo::NEVER));
+        types.unit = types.simple(TypeInfo::UNIT);
+        types.never = types.simple(TypeInfo::NEVER);
+        types
+    }
+
+    fn add(&mut self, info: TypeInfo) -> usize {
+        self.all.push(info);
+        self.all.len - 1
+    }
+
+    fn intern(&mut self, info: TypeInfo) -> usize {
+        self.key.clear();
+        self.key.push(info.kind);
+        self.key.push(info.of);
+        self.key.push(info.count);
+        self.key.push(info.mutable as usize);
+        self.keyed(info)
+    }
+
+    fn keyed(&mut self, info: TypeInfo) -> usize {
+        let found = self.interned.get(&self.key);
+        if found.is_some() {
+            return *found.unwrap();
+        }
+        self.interned.insert(self.key.copy(), self.all.len);
+        self.add(info)
+    }
+
+    fn simple(&mut self, kind: usize) -> usize {
+        let info = TypeInfo::new(kind);
+        info.sized = kind == TypeInfo::UNIT || kind == TypeInfo::NEVER;
+        self.intern(info)
+    }
+
+    fn pointer(&mut self, kind: usize, to: usize, mutable: bool) -> usize {
+        let info = TypeInfo::new(kind);
+        info.of = to;
+        info.mutable = mutable;
+        info.size = 8;
+        info.alignment = 8;
+        info.sized = true;
+        self.intern(info)
+    }
+
+    fn sequence(&mut self, kind: usize, of: usize, count: usize) -> usize {
+        let info = TypeInfo::new(kind);
+        info.of = of;
+        info.count = count;
+        self.intern(info)
+    }
+
+    fn union(&mut self, left: usize, right: usize) -> usize {
+        self.key.clear();
+        self.key.push(TypeInfo::UNION);
+        self.flatten(left);
+        self.flatten(right);
+        let info = TypeInfo::new(TypeInfo::UNION);
+        info.of = self.members.len;
+        info.count = self.key.len - 1;
+        if !self.interned.contains(&self.key) {
+            for i in 1..self.key.len {
+                self.members.push(self.key[i]);
+            }
+        }
+        self.keyed(info)
+    }
+
+    fn flatten(&mut self, id: usize) {
+        let info = self.all[id];
+        if info.kind != TypeInfo::UNION {
+            self.key.push(id);
+            return;
+        }
+        for i in 0..info.count {
+            self.key.push(self.members[info.of + i]);
+        }
+    }
+
+    fn has_member(&self, union: usize, member: usize) -> bool {
+        let info = self.all.index(union);
+        for i in 0..info.count {
+            if self.members[info.of + i] == member {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn show(&self, id: usize) -> String {
+        let info = self.all.index(id);
+        let kind = info.kind;
+        if info.name.len != 0 {
+            return "{info.name}";
+        }
+        if kind == TypeInfo::MADE {
+            return "make_type";
+        }
+        if kind == TypeInfo::STRUCT {
+            return "struct";
+        }
+        if kind == TypeInfo::UNION {
+            let shown = self.show(self.members[info.of]);
+            for i in 1..info.count {
+                shown.push_str(" | ");
+                shown.push_str(self.show(self.members[info.of + i]).as_str());
+            }
+            return shown;
+        }
+        if kind == TypeInfo::REF {
+            return if info.mutable { "&mut {self.show(info.of)}" } else { "&{self.show(info.of)}" };
+        }
+        if kind == TypeInfo::OWNED {
+            return "owned({self.show(info.of)})";
+        }
+        if kind == TypeInfo::ARRAY_HEAD {
+            return "array_head({self.show(info.of)})";
+        }
+        if kind == TypeInfo::ARRAY {
+            return "array({self.show(info.of)}, {info.count})";
+        }
+        if kind == TypeInfo::UNIT {
+            return "()";
+        }
+        if kind == TypeInfo::NEVER {
+            return "never";
+        }
+        if kind == TypeInfo::INTEGER {
+            return "Integer";
+        }
+        if kind == TypeInfo::BOOLEAN {
+            return "Boolean";
+        }
+        if kind == TypeInfo::BYTE {
+            return "Byte";
+        }
+        if kind == TypeInfo::TYPE {
+            return "type";
+        }
+        if kind == TypeInfo::FN {
+            return "fn";
+        }
+        "list({self.show(info.of)})"
+    }
+};
