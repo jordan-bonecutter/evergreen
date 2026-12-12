@@ -13,6 +13,8 @@ use program::Program;
 use program::padded;
 use routine::Routine;
 use span::Span;
+use std::map::HashMap;
+use transfer::Transfer;
 use value::Value;
 
 type Backend = struct {
@@ -21,48 +23,55 @@ type Backend = struct {
     encoders: Encoders,
     start: usize,
     header: usize,
-    registers: Value,
-    first: Value,
-    second: Value,
+    registers: Vec(Value),
+    allocatable: usize,
     code: Vec(u8),
+    transfers: HashMap(Transfer, Span),
     fixups: Vec(Fixup),
     call_fixups: Vec(usize),
     data_fixups: Vec(usize),
     labels: Vec(Label),
     plans: Vec(Plan),
-    operands: Vec(Value),
-    taken: Vec(Value),
+    operands: Vec(usize),
+    taken: Vec(usize),
     offsets: Vec(isize),
     outgoing: isize,
+
+    const FIRST = 0;
+    const SECOND = 1;
 
     fn new(evaluator: &mut Evaluator, program: &Program) -> Self {
         let machine = evaluator.target_module("machine");
         let platform = evaluator.target_module("platform");
         let lister = evaluator.target_function(machine, "registers");
-        let registers = evaluator.call(lister, 0, 0);
-        if registers.kind != Value::LIST {
+        let listed = evaluator.call(lister, 0, 0);
+        if listed.kind != Value::LIST {
             evaluator.fail(0, "`registers` must return a list");
         }
-        if registers.span().count < 2 {
+        if listed.span().count < 2 {
             evaluator.fail(0, "the machine needs at least two registers");
+        }
+        let registers = Vec(Value)::new();
+        for i in 0..listed.span().count {
+            registers.push(evaluator.values[listed.span().start + i]);
         }
         Self {
             encoders: Encoders::of(evaluator, machine),
             start: evaluator.target_function(platform, "start"),
             header: evaluator.target_function(platform, "header"),
+            allocatable: registers.len,
             registers: registers,
-            first: evaluator.values[registers.span().start],
-            second: evaluator.values[registers.span().start + 1],
             evaluator: evaluator,
             program: program,
             code: Vec(u8)::new(),
+            transfers: HashMap(Transfer, Span)::new(),
             fixups: Vec(Fixup)::filled(Fixup::none(), 1),
             call_fixups: Vec(usize)::filled(0, program.routines.len),
             data_fixups: Vec(usize)::filled(0, program.data.len),
             labels: Vec(Label)::new(),
             plans: Vec(Plan)::new(),
-            operands: Vec(Value)::new(),
-            taken: Vec(Value)::new(),
+            operands: Vec(usize)::new(),
+            taken: Vec(usize)::new(),
             offsets: Vec(isize)::new(),
             outgoing: 0,
         }
@@ -91,36 +100,50 @@ type Backend = struct {
         self.append(bytes);
     }
 
-    fn frame(&mut self, encoder: usize, register: Value, offset: isize, size: usize) {
-        self.pass(register);
+    fn frame(&mut self, encoder: usize, register: usize, offset: isize, size: usize) {
+        let transfer = Transfer { encoder: encoder, register: register, offset: offset, size: size };
+        let known = self.transfers.get(&transfer);
+        if known.is_some() {
+            self.repeat(*known.unwrap());
+            return;
+        }
+        let start = self.code.len;
+        self.pass(self.registers[register]);
         self.number(offset);
         self.number(size as isize);
         self.put(encoder, 3);
+        self.transfers.insert(transfer, Span { start: start, count: self.code.len - start });
+    }
+
+    fn repeat(&mut self, earlier: Span) {
+        for i in 0..earlier.count {
+            self.code.push(self.code[earlier.start + i]);
+        }
     }
 
     fn memory(&mut self, encoder: usize, offset: usize, size: usize) {
-        self.pass(self.second);
-        self.pass(self.first);
+        self.pass(self.registers[SECOND]);
+        self.pass(self.registers[FIRST]);
         self.number(offset as isize);
         self.number(size as isize);
         self.put(encoder, 4);
     }
 
     fn save(&mut self, to: isize) {
-        self.frame(self.encoders.store_frame, self.first, to, 8);
+        self.frame(self.encoders.store_frame, FIRST, to, 8);
     }
 
-    fn encoded(&mut self, encoder: usize, register: Value, distance: isize) -> Value {
+    fn encoded(&mut self, encoder: usize, register: Option(usize), distance: isize) -> Value {
         let count: usize = 1;
-        if register.kind != Value::UNIT {
-            self.pass(register);
+        if register.is_some() {
+            self.pass(self.registers[register.unwrap()]);
             count = 2;
         }
         self.number(distance);
         self.evaluator.call(encoder, count, 0)
     }
 
-    fn placeholder(&mut self, encoder: usize, register: Value, next: usize) -> usize {
+    fn placeholder(&mut self, encoder: usize, register: Option(usize), next: usize) -> usize {
         let at = self.code.len;
         let bytes = self.encoded(encoder, register, 0);
         self.append(bytes);
@@ -130,13 +153,15 @@ type Backend = struct {
 
     fn patch(&mut self, fixup: Fixup, to: usize) {
         let value = self.encoded(fixup.encoder, fixup.register, to as isize - (fixup.at + fixup.length) as isize);
-        let bytes = Vec(u8)::new();
-        if !self.evaluator.bytes_into(value, &mut bytes) || bytes.len != fixup.length {
+        let end = self.code.len;
+        self.append(value);
+        if self.code.len - end != fixup.length {
             self.fail("`{self.evaluator.tree.declarations[self.evaluator.functions[fixup.encoder].declaration].name}` must encode to the same length for every distance");
         }
-        for i in 0..bytes.len {
-            self.code[fixup.at + i] = bytes[i];
+        for i in 0..fixup.length {
+            self.code[fixup.at + i] = self.code[end + i];
         }
+        self.code.truncate(end);
     }
 
     fn land(&mut self, chain: usize, to: usize) {
@@ -154,36 +179,35 @@ type Backend = struct {
         let done: usize = 0;
         while done < size {
             let step = chunk(size - done);
-            self.frame(self.encoders.load_frame, self.first, from + done as isize, step);
-            self.frame(self.encoders.store_frame, self.first, to + done as isize, step);
+            self.frame(self.encoders.load_frame, FIRST, from + done as isize, step);
+            self.frame(self.encoders.store_frame, FIRST, to + done as isize, step);
             done += step;
         }
     }
 
-    fn is_taken(&self, register: Value) -> bool {
-        for i in 0..self.taken.len {
-            if same(self.evaluator, self.taken[i], register) {
-                return true;
+    fn register(&mut self, value: Value) -> usize {
+        for i in 0..self.registers.len {
+            if same(self.evaluator, self.registers[i], value) {
+                return i;
             }
         }
-        false
+        self.registers.push(value);
+        self.registers.len - 1
     }
 
     fn take(&mut self, pinned: Value) {
         let span = pinned.span();
         for i in 0..span.count {
-            let register = self.evaluator.values[span.start + i];
-            if register.kind != Value::UNIT {
-                self.taken.push(register);
+            let value = self.evaluator.values[span.start + i];
+            if value.kind != Value::UNIT {
+                self.taken.push(self.register(value));
             }
         }
     }
 
-    fn free(&mut self) -> Value {
-        let span = self.registers.span();
-        for i in 0..span.count {
-            let register = self.evaluator.values[span.start + i];
-            if !self.is_taken(register) {
+    fn free(&mut self) -> usize {
+        for register in 0..self.allocatable {
+            if !self.taken.contains(&register) {
                 self.taken.push(register);
                 return register;
             }
@@ -191,8 +215,8 @@ type Backend = struct {
         self.fail("this operation needs more registers than the machine has")
     }
 
-    fn pinned_or_free(&mut self, pinned: Value) -> Value {
-        if pinned.kind == Value::UNIT { self.free() } else { pinned }
+    fn pinned_or_free(&mut self, pinned: Value) -> usize {
+        if pinned.kind == Value::UNIT { self.free() } else { self.register(pinned) }
     }
 
     fn plan(&mut self, op: usize) -> Plan {
@@ -209,17 +233,17 @@ type Backend = struct {
         self.taken.clear();
         self.take(info.operands);
         if info.result.kind != Value::UNIT {
-            self.taken.push(info.result);
+            self.taken.push(self.register(info.result));
         }
         self.take(info.clobbers);
-        let plan = Plan { known: true, operands: Span { start: self.operands.len, count: info.count }, result: Value::unit(), bytes: info.emit };
+        let plan = Plan { known: true, operands: Span { start: self.operands.len, count: info.count }, result: Option(usize)::none(), bytes: info.emit };
         let pinned = info.operands.span();
         for i in 0..info.count {
             let register = self.pinned_or_free(if i < pinned.count { self.evaluator.values[pinned.start + i] } else { Value::unit() });
             self.operands.push(register);
         }
         if info.has_result {
-            plan.result = self.pinned_or_free(info.result);
+            plan.result = Option(usize)::some(self.pinned_or_free(info.result));
         }
         if info.emit.kind == Value::FUNCTION {
             plan.bytes = self.emitted(info, plan);
@@ -229,10 +253,10 @@ type Backend = struct {
 
     fn emitted(&mut self, info: OpInfo, plan: Plan) -> Value {
         if info.has_result {
-            self.pass(plan.result);
+            self.pass(self.registers[plan.result.unwrap()]);
         }
         for i in 0..info.count {
-            self.pass(self.operands[plan.operands.start + i]);
+            self.pass(self.registers[self.operands[plan.operands.start + i]]);
         }
         self.evaluator.call(info.emit.id(), info.count + info.has_result as usize, 0)
     }
@@ -321,17 +345,6 @@ type Backend = struct {
         }
     }
 
-    fn image(&mut self) -> Vec(u8) {
-        self.number(self.code.len as isize);
-        let header = self.evaluator.call(self.header, 1, 0);
-        let image = Vec(u8)::new();
-        if !self.evaluator.bytes_into(header, &mut image) {
-            self.fail("expected a list of bytes");
-        }
-        image.extend(&self.code);
-        image
-    }
-
     fn inst(&mut self, inst: Inst) {
         let kind = inst.kind;
         if kind == Inst::LITERAL {
@@ -379,63 +392,63 @@ type Backend = struct {
             for i in 0..step {
                 value = value << 8 | self.program.bytes[inst.list + done + step - 1 - i] as u64;
             }
-            self.pass(self.first);
+            self.pass(self.registers[FIRST]);
             self.pass(Value::integer(Integer128::from(value)));
             self.put(self.encoders.constant, 2);
-            self.frame(self.encoders.store_frame, self.first, self.at(inst.to) + done as isize, step);
+            self.frame(self.encoders.store_frame, FIRST, self.at(inst.to) + done as isize, step);
             done += step;
         }
     }
 
     fn address(&mut self, inst: Inst) {
-        self.pass(self.first);
+        self.pass(self.registers[FIRST]);
         self.number(self.at(inst.from));
         self.put(self.encoders.frame_address, 2);
         self.save(self.at(inst.to));
     }
 
     fn data_address(&mut self, inst: Inst) {
-        self.data_fixups[inst.number] = self.placeholder(self.encoders.data_address, self.first, self.data_fixups[inst.number]);
+        self.data_fixups[inst.number] = self.placeholder(self.encoders.data_address, Option(usize)::some(FIRST), self.data_fixups[inst.number]);
         self.save(self.at(inst.to));
     }
 
     fn load(&mut self, inst: Inst) {
-        self.frame(self.encoders.load_frame, self.first, self.at(inst.pointer), 8);
+        self.frame(self.encoders.load_frame, FIRST, self.at(inst.pointer), 8);
         let done: usize = 0;
         while done < inst.size {
             let step = chunk(inst.size - done);
             self.memory(self.encoders.load, inst.offset + done, step);
-            self.frame(self.encoders.store_frame, self.second, self.at(inst.to) + done as isize, step);
+            self.frame(self.encoders.store_frame, SECOND, self.at(inst.to) + done as isize, step);
             done += step;
         }
     }
 
     fn store(&mut self, inst: Inst) {
-        self.frame(self.encoders.load_frame, self.first, self.at(inst.pointer), 8);
+        self.frame(self.encoders.load_frame, FIRST, self.at(inst.pointer), 8);
         let done: usize = 0;
         while done < inst.size {
             let step = chunk(inst.size - done);
-            self.frame(self.encoders.load_frame, self.second, self.at(inst.from) + done as isize, step);
+            self.frame(self.encoders.load_frame, SECOND, self.at(inst.from) + done as isize, step);
             self.memory(self.encoders.store, inst.offset + done, step);
             done += step;
         }
     }
 
     fn element(&mut self, inst: Inst) {
-        self.frame(self.encoders.load_frame, self.first, self.at(inst.pointer), 8);
-        self.frame(self.encoders.load_frame, self.second, self.at(inst.from), inst.size);
-        self.pass(self.second);
+        self.frame(self.encoders.load_frame, FIRST, self.at(inst.pointer), 8);
+        self.frame(self.encoders.load_frame, SECOND, self.at(inst.from), inst.size);
+        self.pass(self.registers[SECOND]);
         self.number(inst.number as isize);
         self.put(self.encoders.multiply_constant, 2);
-        self.pass(self.first);
-        self.pass(self.second);
+        self.pass(self.registers[FIRST]);
+        self.pass(self.registers[SECOND]);
         self.put(self.encoders.add, 2);
         self.save(self.at(inst.to));
     }
 
     fn offset(&mut self, inst: Inst) {
-        self.frame(self.encoders.load_frame, self.first, self.at(inst.pointer), 8);
-        self.pass(self.first);
+        self.frame(self.encoders.load_frame, FIRST, self.at(inst.pointer), 8);
+        self.pass(self.registers[FIRST]);
         self.number(inst.offset as isize);
         self.put(self.encoders.add_constant, 2);
         self.save(self.at(inst.to));
@@ -448,8 +461,8 @@ type Backend = struct {
             self.frame(self.encoders.load_frame, self.operands[plan.operands.start + i], self.at(argument.place), self.word(argument.size));
         }
         self.append(plan.bytes);
-        if plan.result.kind != Value::UNIT {
-            self.frame(self.encoders.store_frame, plan.result, self.at(inst.to), self.word(inst.size));
+        if plan.result.is_some() {
+            self.frame(self.encoders.store_frame, plan.result.unwrap(), self.at(inst.to), self.word(inst.size));
         }
     }
 
@@ -467,7 +480,7 @@ type Backend = struct {
             self.copy(offset, self.at(argument.place), argument.size);
             offset += padded(argument.size) as isize;
         }
-        self.call_fixups[inst.number] = self.placeholder(self.encoders.call, Value::unit(), self.call_fixups[inst.number]);
+        self.call_fixups[inst.number] = self.placeholder(self.encoders.call, Option(usize)::none(), self.call_fixups[inst.number]);
         self.copy(self.at(inst.to), self.outgoing, inst.size);
     }
 
@@ -476,8 +489,8 @@ type Backend = struct {
     }
 
     fn test(&mut self, inst: Inst) {
-        self.frame(self.encoders.load_frame, self.first, self.at(inst.from), inst.size);
-        let pending = self.placeholder(self.encoders.jump_if_zero, self.first, 0);
+        self.frame(self.encoders.load_frame, FIRST, self.at(inst.from), inst.size);
+        let pending = self.placeholder(self.encoders.jump_if_zero, Option(usize)::some(FIRST), 0);
         self.open(Inst::IF, pending);
     }
 
@@ -486,7 +499,7 @@ type Backend = struct {
             self.fail("`else` without `if`");
         }
         let last = self.labels.len - 1;
-        let exits = self.placeholder(self.encoders.jump, Value::unit(), self.labels[last].exits);
+        let exits = self.placeholder(self.encoders.jump, Option(usize)::none(), self.labels[last].exits);
         self.land(self.labels[last].pending, self.code.len);
         self.labels[last].exits = exits;
         self.labels[last].pending = 0;
@@ -501,7 +514,7 @@ type Backend = struct {
     fn branch(&mut self, depth: usize) {
         let target = self.labels.len - 1 - depth;
         let label = self.labels[target];
-        let jump = self.placeholder(self.encoders.jump, Value::unit(), label.exits);
+        let jump = self.placeholder(self.encoders.jump, Option(usize)::none(), label.exits);
         if label.kind == Inst::LOOP {
             self.patch(self.fixups[jump], label.start);
         } else {
@@ -527,8 +540,10 @@ fn chunk(left: usize) -> usize {
 
 fn emit(evaluator: &mut Evaluator, program: &Program) -> Vec(u8) {
     let backend = Backend::new(evaluator, program);
+    let header = backend.placeholder(backend.header, Option(usize)::none(), 0);
     backend.entry();
     backend.routines();
     backend.data();
-    backend.image()
+    backend.land(header, backend.code.len);
+    backend.code.take()
 }

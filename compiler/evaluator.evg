@@ -10,6 +10,8 @@ use fn_info::FnInfo;
 use integer::Integer128;
 use layout::round_up;
 use lexer::Lexer;
+use memo::Memo;
+use mention::Mention;
 use node::*;
 use op_info::OpInfo;
 use operator::*;
@@ -45,8 +47,8 @@ type Evaluator = struct {
     ops: Vec(OpInfo),
     modules: HashMap(str, usize),
     builtins: HashMap(str, Value),
-    memo: HashMap(Vec(usize), Value),
-    key: Vec(usize),
+    memo: Memo,
+    resolved: HashMap(Mention, Value),
     roots: Roots,
     prelude: usize,
     flow: usize,
@@ -71,8 +73,8 @@ type Evaluator = struct {
             ops: Vec(OpInfo)::new(),
             modules: HashMap(str, usize)::new(),
             builtins: builtins,
-            memo: HashMap(Vec(usize), Value)::new(),
-            key: Vec(usize)::new(),
+            memo: Memo::new(),
+            resolved: HashMap(Mention, Value)::new(),
             roots: roots,
             prelude: 0,
             flow: flow::NEXT,
@@ -378,6 +380,28 @@ type Evaluator = struct {
             self.fail(0, "the target does not define `{name}`");
         }
         found.unwrap()
+    }
+
+    fn mentioned(&mut self, node: usize, scope: usize) -> Value {
+        let name = self.name_of(node);
+        let outer = scope;
+        while outer != 0 && self.scopes.all[outer].table == 0 {
+            let local = self.scopes.local(outer, name);
+            if local != 0 {
+                return self.scopes.locals[local].value;
+            }
+            outer = self.scopes.all[outer].parent;
+        }
+        let mention = Mention { node: node, scope: outer };
+        let known = self.resolved.get(&mention);
+        if known.is_some() {
+            return *known.unwrap();
+        }
+        let value = self.lookup(outer, name, self.at(node));
+        if self.flow == flow::NEXT {
+            self.resolved.insert(mention, value);
+        }
+        value
     }
 
     fn lookup(&mut self, scope: usize, name: str, at: usize) -> Value {
@@ -731,7 +755,7 @@ type Evaluator = struct {
 
     fn key_value(&mut self, value: Value) -> bool {
         let kind = value.kind;
-        self.key.push(kind);
+        self.memo.words.push(kind);
         if kind == Value::UNIT {
             return true;
         }
@@ -739,17 +763,17 @@ type Evaluator = struct {
             return false;
         }
         if kind == Value::INTEGER {
-            self.key.push(value.number().low as usize);
-            self.key.push(value.number().high as usize);
+            self.memo.words.push(value.number().low as usize);
+            self.memo.words.push(value.number().high as usize);
             return true;
         }
         if kind == Value::BOOLEAN {
-            self.key.push(value.truth() as usize);
+            self.memo.words.push(value.truth() as usize);
             return true;
         }
         if kind == Value::LIST {
             let span = value.span();
-            self.key.push(span.count);
+            self.memo.words.push(span.count);
             for i in 0..span.count {
                 if !self.key_value(self.values[span.start + i]) {
                     return false;
@@ -759,7 +783,7 @@ type Evaluator = struct {
         }
         if kind == Value::STRUCT {
             let instance = value.instance_of();
-            self.key.push(instance.of);
+            self.memo.words.push(instance.of);
             for i in 0..self.tree.count(self.types.all[instance.of].body) {
                 if !self.key_value(self.values[instance.fields + i]) {
                     return false;
@@ -767,7 +791,7 @@ type Evaluator = struct {
             }
             return true;
         }
-        self.key.push(value.id());
+        self.memo.words.push(value.id());
         true
     }
 
@@ -809,19 +833,21 @@ type Evaluator = struct {
     }
 
     fn run(&mut self, id: usize, base: usize, at: usize) -> Value {
-        self.key.clear();
-        self.key.push(id);
+        let start = self.memo.words.len;
+        self.memo.words.push(id);
         let memoizable = true;
         for i in base..self.pending.len {
             memoizable = memoizable && self.key_value(self.pending[i]);
         }
+        let key = self.memo.key_from(start);
         if memoizable {
-            let found = self.memo.get(&self.key);
+            let found = self.memo.recall(key);
             if found.is_some() {
-                return *found.unwrap();
+                return found.unwrap();
             }
+        } else {
+            self.memo.words.truncate(start);
         }
-        let key = if memoizable { self.key.copy() } else { Vec(usize)::new() };
         let declaration = self.functions[id].declaration;
         let parameters = self.tree.declarations[declaration].parameters;
         let mark = self.scopes.locals.len;
@@ -966,7 +992,7 @@ type Evaluator = struct {
         let payload = self.tree.nodes[node].payload;
         let at = self.at(node);
         if kind == NAME {
-            return self.lookup(scope, (payload as Named).name, at);
+            return self.mentioned(node, scope);
         }
         if kind == CALL {
             return self.eval_call(payload as Call, scope, at);
