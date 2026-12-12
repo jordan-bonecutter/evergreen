@@ -649,6 +649,10 @@ type Lowering = struct {
             return Pair { left: first, right: second };
         }
         let first = self.expr(left, 0);
+        Pair { left: first, right: self.partner(first, right, operator) }
+    }
+
+    fn partner(&mut self, first: Operand, right: usize, operator: usize) -> Operand {
         let want = first.ty;
         let method = self.member_fn(first.ty, member_name(operator), self.evaluator.at(right));
         if method != 0 && self.evaluator.signature(method).parameters.count > 1 {
@@ -657,7 +661,7 @@ type Lowering = struct {
         if self.kind(want) == TypeInfo::REF {
             want = self.evaluator.types.all[want].of;
         }
-        Pair { left: first, right: self.expr(right, want) }
+        self.expr(right, want)
     }
 
     fn condition(&mut self, node: usize) -> Operand {
@@ -964,7 +968,7 @@ type Lowering = struct {
         if kind == ASSIGN {
             let assign = self.evaluator.tree.nodes[node].payload as Assign;
             let target = self.expr(assign.target, 0);
-            let value = self.expr(assign.value, target.ty);
+            let value = self.assigned(assign, target);
             self.fits(value.ty, target.ty, at);
             self.store(target, value, at);
             return false;
@@ -996,6 +1000,16 @@ type Lowering = struct {
         let target = if kind == BREAK { self.loops.last().exit } else { self.loops.last().next };
         self.insts.push(Inst::branch(self.labels - 1 - target));
         true
+    }
+
+    fn assigned(&mut self, assign: Assign, target: Operand) -> Operand {
+        let value = self.evaluator.tree.nodes[assign.value];
+        if value.kind != BINARY || (value.payload as Binary).left != assign.target {
+            return self.expr(assign.value, target.ty);
+        }
+        let binary = value.payload as Binary;
+        let operand = self.partner(target, binary.right, binary.operator);
+        self.operate(binary.operator, target, operand, self.evaluator.at(assign.value))
     }
 
     fn bind(&mut self, binding: Let, at: usize) -> bool {
