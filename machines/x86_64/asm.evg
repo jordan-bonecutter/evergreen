@@ -52,10 +52,6 @@ ideal fn indirect(reg: Register, base: Register) -> list(Byte) {
     [Byte::from(0x80 | ((reg.code & 7) << 3) | (base.code & 7))] ++ index
 }
 
-ideal fn memory(reg: Register, base: Register, offset: Integer) -> list(Byte) {
-    indirect(reg, base) ++ immediate(offset)
-}
-
 ideal fn mov_ri(to: Register, value: Integer) -> list(Byte) {
     let wide = value < 0 || value > 0xFFFFFFFF;
     rex(wide, RAX, to) ++ [Byte::from(0xB8 | (to.code & 7))] ++ little_endian(value, if wide { 8 } else { 4 })
@@ -65,19 +61,31 @@ ideal fn mov_rr(to: Register, from: Register) -> list(Byte) {
     rex(true, from, to) ++ [0x89] ++ direct(from.code, to)
 }
 
-ideal fn mov_load(to: Register, base: Register, offset: Integer, size: Integer) -> list(Byte)
+ideal fn load_through(to: Register, base: Register, size: Integer) -> list(Byte)
     where size == 1 || size == 2 || size == 4 || size == 8
 {
     let opcode: list(Byte) = if size == 8 || size == 4 { [0x8B] } else if size == 2 { [0x0F, 0xB7] } else { [0x0F, 0xB6] };
-    rex(size == 8, to, base) ++ opcode ++ memory(to, base, offset)
+    rex(size == 8, to, base) ++ opcode ++ indirect(to, base)
+}
+
+ideal fn mov_load(to: Register, base: Register, offset: Integer, size: Integer) -> list(Byte)
+    where size == 1 || size == 2 || size == 4 || size == 8
+{
+    load_through(to, base, size) ++ immediate(offset)
+}
+
+ideal fn store_through(base: Register, from: Register, size: Integer) -> list(Byte)
+    where size == 1 || size == 2 || size == 4 || size == 8
+{
+    let prefix: list(Byte) = if size == 2 { [0x66] } else { [] };
+    let opcode: list(Byte) = if size == 1 { [0x88] } else { [0x89] };
+    prefix ++ rex(size == 8, from, base) ++ opcode ++ indirect(from, base)
 }
 
 ideal fn mov_store(base: Register, offset: Integer, from: Register, size: Integer) -> list(Byte)
     where size == 1 || size == 2 || size == 4 || size == 8
 {
-    let prefix: list(Byte) = if size == 2 { [0x66] } else { [] };
-    let opcode: list(Byte) = if size == 1 { [0x88] } else { [0x89] };
-    prefix ++ rex(size == 8, from, base) ++ opcode ++ memory(from, base, offset)
+    store_through(base, from, size) ++ immediate(offset)
 }
 
 ideal fn sign_extend(to: Register, from: Register, size: Integer) -> list(Byte)
@@ -91,7 +99,7 @@ ideal fn sign_extend(to: Register, from: Register, size: Integer) -> list(Byte)
 }
 
 ideal fn lea(to: Register, base: Register, offset: Integer) -> list(Byte) {
-    rex(true, to, base) ++ [0x8D] ++ memory(to, base, offset)
+    rex(true, to, base) ++ [0x8D] ++ indirect(to, base) ++ immediate(offset)
 }
 
 ideal fn lea_ahead(to: Register, distance: Integer) -> list(Byte) {
