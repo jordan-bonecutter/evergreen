@@ -1,7 +1,10 @@
 use machine::memory::copy_bytes;
 use std::alloc::allocate;
 use std::alloc::release;
+use std::fnv::BASIS;
+use std::fnv::PRIME;
 use std::mem::replace;
+use std::search::partition_point;
 use std::sort::sorter;
 use std::vec_iter::VecIter;
 
@@ -38,11 +41,16 @@ ideal fn Vec(T: type) -> type {
             self.len == 0
         }
 
-        fn reserve(&mut self, capacity: usize) {
-            if capacity <= self.capacity {
+        fn reserve(&mut self, needed: usize) {
+            if needed <= self.capacity {
                 return;
             }
-            let grown = allocate(capacity * size_of(T)) as owned(array_head(T | ()));
+            let capacity = usize::max(needed, self.capacity * 2);
+            let bytes = capacity * size_of(T);
+            if bytes / capacity != size_of(T) {
+                panic("a Vec cannot hold {capacity} items");
+            }
+            let grown = allocate(bytes) as owned(array_head(T | ()));
             copy_bytes(grown as &mut array_head(u8 | ()), self.data as &array_head(u8), self.len * size_of(T));
             let old = replace(owned(array_head(T | ())))(&mut self.data, grown);
             release(old as owned(array_head(u8 | ())), self.capacity * size_of(T));
@@ -51,7 +59,7 @@ ideal fn Vec(T: type) -> type {
 
         fn push(&mut self, value: T) {
             if self.len == self.capacity {
-                self.reserve(if self.capacity == 0 { 4 } else { self.capacity * 2 });
+                self.reserve(usize::max(4, self.len + 1));
             }
             self.data[self.len] = value;
             self.len += 1;
@@ -73,7 +81,10 @@ ideal fn Vec(T: type) -> type {
         }
 
         fn last(&self) -> &T {
-            self.index(self.len - 1)
+            if self.len == 0 {
+                panic("an empty Vec has no last item");
+            }
+            &self.data[self.len - 1] as &T
         }
 
         fn index_mut(&mut self, at: usize) -> &mut T {
@@ -85,7 +96,7 @@ ideal fn Vec(T: type) -> type {
         }
 
         fn last_mut(&mut self) -> &mut T {
-            self.index_mut(self.len - 1)
+            self.last() as &mut T
         }
 
         fn take(&mut self) -> Self {
@@ -116,21 +127,16 @@ ideal fn Vec(T: type) -> type {
             *second = held;
         }
 
-        fn reverse(&mut self) {
-            for i in 0..self.len / 2 {
-                self.swap(i, self.len - 1 - i);
-            }
-        }
-
-        fn first(&self) -> &T {
-            self.index(0)
-        }
-
         fn insert(&mut self, at: usize, value: T) {
-            self.push(value);
-            for i in 0..self.len - 1 - at {
-                self.swap(self.len - 1 - i, self.len - 2 - i);
+            if at > self.len {
+                panic("cannot insert at {at} in a Vec of {self.len}");
             }
+            self.reserve(self.len + 1);
+            for i in 0..self.len - at {
+                self.data[self.len - i] = self.data[self.len - 1 - i];
+            }
+            self.data[at] = value;
+            self.len += 1;
         }
 
         fn remove(&mut self, at: usize) -> T {
@@ -143,13 +149,14 @@ ideal fn Vec(T: type) -> type {
         }
 
         fn extend(&mut self, other: &Self) {
+            self.reserve(self.len + other.len);
             for i in 0..other.len {
-                self.push(*other.index(i));
+                self.push(if has_member(T, "copy") { other.index(i).copy() } else { *other.index(i) });
             }
         }
 
         fn copy(&self) -> Self {
-            let items = Self::with_capacity(self.len);
+            let items = Self::new();
             items.extend(self);
             items
         }
@@ -178,9 +185,9 @@ ideal fn Vec(T: type) -> type {
         }
 
         fn hash(&self) -> u64 {
-            let hash: u64 = 0xCBF29CE484222325;
+            let hash: u64 = BASIS;
             for i in 0..self.len {
-                hash = (hash ^ self.index(i).hash()) * 0x100000001B3;
+                hash = (hash ^ self.index(i).hash()) * PRIME;
             }
             hash
         }
@@ -207,18 +214,9 @@ ideal fn Vec(T: type) -> type {
         }
 
         fn binary_search(&self, wanted: &T) -> Option(usize) {
-            let low: usize = 0;
-            let high = self.len;
-            while low < high {
-                let middle = (low + high) / 2;
-                if *self.index(middle) < *wanted {
-                    low = middle + 1;
-                } else {
-                    high = middle;
-                }
-            }
-            if low < self.len && *self.index(low) == *wanted {
-                Option(usize)::some(low)
+            let at = partition_point(T, &T, fn(item: &T, wanted: &T) -> bool { *item < *wanted })(self, wanted);
+            if at < self.len && *self.index(at) == *wanted {
+                Option(usize)::some(at)
             } else {
                 Option(usize)::none()
             }

@@ -1,5 +1,4 @@
-use std::env::argument;
-use std::fs::read_file;
+use std::env::input;
 use std::search::partition_point;
 
 type Range = struct {
@@ -23,25 +22,16 @@ type Range = struct {
     }
 };
 
-type Inventory = struct {
-    ranges: Vec(Range),
-    available: Vec(u64),
-};
-
-fn parse(input: str) -> Inventory {
-    let inventory = Inventory { ranges: Vec(Range)::new(), available: Vec(u64)::new() };
-    let sections = input.split_str("\n\n");
-    for line in sections.next().expect("ranges").lines() {
-        inventory.ranges.push(Range::parse(line));
-    }
-    for line in sections.next().expect("a blank line, then the available IDs").lines() {
-        inventory.available.push(u64::parse(line).expect("available ID"));
-    }
-    inventory
-}
-
 fn starts_earlier(a: &Range, b: &Range) -> bool {
     a.first < b.first
+}
+
+fn parse_ranges(lines: str) -> Vec(Range) {
+    let ranges = Vec(Range)::new();
+    for line in lines.lines() {
+        ranges.push(Range::parse(line));
+    }
+    ranges
 }
 
 fn merge(ranges: Vec(Range)) -> Vec(Range) {
@@ -69,10 +59,10 @@ fn is_fresh(fresh: &Vec(Range), id: u64) -> bool {
     candidate < fresh.len() && fresh[candidate].contains(id)
 }
 
-fn count_fresh(fresh: &Vec(Range), ids: &Vec(u64)) -> u64 {
+fn count_fresh(fresh: &Vec(Range), ids: str) -> u64 {
     let count: u64 = 0;
-    for id in ids.iter() {
-        if is_fresh(fresh, *id) {
+    for id in ids.lines() {
+        if is_fresh(fresh, u64::parse(id).expect("available ID")) {
             count += 1;
         }
     }
@@ -88,11 +78,10 @@ fn total_size(ranges: &Vec(Range)) -> u64 {
 }
 
 fn main() {
-    let path = argument(1).expect("usage: main <input-file>");
-    let input = read_file(path).expect("cannot read the input");
-    let inventory = parse(input.as_str());
-    let fresh = merge(inventory.ranges);
-    let fresh_available = count_fresh(&fresh, &inventory.available);
+    let input = input();
+    let sections = input.as_str().split_str("\n\n");
+    let fresh = merge(parse_ranges(sections.next().expect("ranges")));
+    let fresh_available = count_fresh(&fresh, sections.next().expect("a blank line, then the available IDs"));
     let fresh_total = total_size(&fresh);
     print("{fresh_available}\n{fresh_total}\n");
 }
