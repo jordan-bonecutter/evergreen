@@ -10,6 +10,7 @@ use fn_info::FnInfo;
 use integer::Integer128;
 use layout::round_up;
 use lexer::Lexer;
+use memo::Memo;
 use mention::Mention;
 use node::*;
 use op_info::OpInfo;
@@ -46,9 +47,8 @@ type Evaluator = struct {
     ops: Vec(OpInfo),
     modules: HashMap(str, usize),
     builtins: HashMap(str, Value),
-    memo: HashMap(Vec(usize), Value),
+    memo: Memo,
     resolved: HashMap(Mention, Value),
-    key: Vec(usize),
     roots: Roots,
     prelude: usize,
     flow: usize,
@@ -73,9 +73,8 @@ type Evaluator = struct {
             ops: Vec(OpInfo)::new(),
             modules: HashMap(str, usize)::new(),
             builtins: builtins,
-            memo: HashMap(Vec(usize), Value)::new(),
+            memo: Memo::new(),
             resolved: HashMap(Mention, Value)::new(),
-            key: Vec(usize)::new(),
             roots: roots,
             prelude: 0,
             flow: flow::NEXT,
@@ -756,7 +755,7 @@ type Evaluator = struct {
 
     fn key_value(&mut self, value: Value) -> bool {
         let kind = value.kind;
-        self.key.push(kind);
+        self.memo.words.push(kind);
         if kind == Value::UNIT {
             return true;
         }
@@ -764,17 +763,17 @@ type Evaluator = struct {
             return false;
         }
         if kind == Value::INTEGER {
-            self.key.push(value.number().low as usize);
-            self.key.push(value.number().high as usize);
+            self.memo.words.push(value.number().low as usize);
+            self.memo.words.push(value.number().high as usize);
             return true;
         }
         if kind == Value::BOOLEAN {
-            self.key.push(value.truth() as usize);
+            self.memo.words.push(value.truth() as usize);
             return true;
         }
         if kind == Value::LIST {
             let span = value.span();
-            self.key.push(span.count);
+            self.memo.words.push(span.count);
             for i in 0..span.count {
                 if !self.key_value(self.values[span.start + i]) {
                     return false;
@@ -784,7 +783,7 @@ type Evaluator = struct {
         }
         if kind == Value::STRUCT {
             let instance = value.instance_of();
-            self.key.push(instance.of);
+            self.memo.words.push(instance.of);
             for i in 0..self.tree.count(self.types.all[instance.of].body) {
                 if !self.key_value(self.values[instance.fields + i]) {
                     return false;
@@ -792,7 +791,7 @@ type Evaluator = struct {
             }
             return true;
         }
-        self.key.push(value.id());
+        self.memo.words.push(value.id());
         true
     }
 
@@ -834,19 +833,21 @@ type Evaluator = struct {
     }
 
     fn run(&mut self, id: usize, base: usize, at: usize) -> Value {
-        self.key.clear();
-        self.key.push(id);
+        let start = self.memo.words.len;
+        self.memo.words.push(id);
         let memoizable = true;
         for i in base..self.pending.len {
             memoizable = memoizable && self.key_value(self.pending[i]);
         }
+        let key = self.memo.key_from(start);
         if memoizable {
-            let found = self.memo.get(&self.key);
+            let found = self.memo.recall(key);
             if found.is_some() {
-                return *found.unwrap();
+                return found.unwrap();
             }
+        } else {
+            self.memo.words.truncate(start);
         }
-        let key = if memoizable { self.key.copy() } else { Vec(usize)::new() };
         let declaration = self.functions[id].declaration;
         let parameters = self.tree.declarations[declaration].parameters;
         let mark = self.scopes.locals.len;

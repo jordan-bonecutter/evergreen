@@ -1,0 +1,73 @@
+use span::Span;
+use value::Value;
+
+type Memo = struct {
+    words: Vec(usize),
+    keys: Vec(Span),
+    values: Vec(Value),
+    slots: Vec(usize),
+
+    fn new() -> Self {
+        Self { words: Vec(usize)::new(), keys: Vec(Span)::new(), values: Vec(Value)::new(), slots: Vec(usize)::filled(0, 64) }
+    }
+
+    fn key_from(&self, start: usize) -> Span {
+        Span { start: start, count: self.words.len - start }
+    }
+
+    fn hash(&self, key: Span) -> usize {
+        let hash: usize = 0;
+        for i in 0..key.count {
+            hash = (hash ^ self.words[key.start + i]) * 0x9E3779B97F4A7C15;
+        }
+        hash >> 32
+    }
+
+    fn same(&self, known: Span, key: Span) -> bool {
+        if known.count != key.count {
+            return false;
+        }
+        for i in 0..key.count {
+            if self.words[known.start + i] != self.words[key.start + i] {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn slot(&self, key: Span) -> usize {
+        let mask = self.slots.len - 1;
+        let at = self.hash(key) & mask;
+        while self.slots[at] != 0 && !self.same(self.keys[self.slots[at] - 1], key) {
+            at = (at + 1) & mask;
+        }
+        at
+    }
+
+    fn recall(&mut self, key: Span) -> Option(Value) {
+        let entry = self.slots[self.slot(key)];
+        if entry == 0 {
+            return Option(Value)::none();
+        }
+        self.words.truncate(key.start);
+        Option(Value)::some(self.values[entry - 1])
+    }
+
+    fn insert(&mut self, key: Span, value: Value) {
+        if self.keys.len * 2 >= self.slots.len {
+            self.grow();
+        }
+        let at = self.slot(key);
+        self.keys.push(key);
+        self.values.push(value);
+        self.slots[at] = self.keys.len;
+    }
+
+    fn grow(&mut self) {
+        self.slots = Vec(usize)::filled(0, self.slots.len * 2);
+        for entry in 0..self.keys.len {
+            let at = self.slot(self.keys[entry]);
+            self.slots[at] = entry + 1;
+        }
+    }
+};
