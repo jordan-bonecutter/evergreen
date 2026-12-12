@@ -153,7 +153,7 @@ type Backend = struct {
         self.fail("this operation needs more registers than the machine has")
     }
 
-    fn plan(&mut self, op: usize, count: usize, has_result: bool) -> Plan {
+    fn plan(&mut self, op: usize) -> Plan {
         while self.plans.len <= op {
             self.plans.push(Plan::unknown());
         }
@@ -169,21 +169,21 @@ type Backend = struct {
         }
         self.take(info.clobbers);
         let plan = Plan { known: true, operands: Vec(Value)::new(), result: Value::unit(), bytes: info.emit };
-        for i in 0..count {
+        for i in 0..info.count {
             let register = if i < pinned.count { self.evaluator.values[pinned.start + i] } else { Value::unit() };
             plan.operands.push(if register.kind == Value::UNIT { self.free() } else { register });
         }
-        if has_result {
+        if info.has_result {
             plan.result = if info.result.kind == Value::UNIT { self.free() } else { info.result };
         }
         if info.emit.kind == Value::FUNCTION {
-            if has_result {
+            if info.has_result {
                 self.pass(plan.result);
             }
-            for i in 0..count {
+            for i in 0..info.count {
                 self.pass(plan.operands[i]);
             }
-            plan.bytes = self.evaluator.call(info.emit.id(), count + has_result as usize, 0);
+            plan.bytes = self.evaluator.call(info.emit.id(), info.count + info.has_result as usize, 0);
         }
         self.plans[op] = plan;
         plan
@@ -315,9 +315,11 @@ type Backend = struct {
             } else {
                 label.exits = jump;
             }
-        } else {
+        } else if kind == Inst::RETURN {
             self.copy(16, self.at(inst.from), inst.size);
             self.put(self.encoders.leave, 0);
+        } else {
+            self.fail("unknown instruction");
         }
     }
 
@@ -338,7 +340,7 @@ type Backend = struct {
     }
 
     fn operation(&mut self, inst: Inst) {
-        let plan = self.plan(inst.number, inst.count, inst.size > 0);
+        let plan = self.plan(inst.number);
         for i in 0..inst.count {
             let argument = self.program.arguments[inst.list + i];
             self.frame(self.encoders.load_frame, plan.operands[i], self.at(argument.place), self.word(argument.size));
