@@ -87,8 +87,8 @@ type Lowering = struct {
         self.result = signature.result;
         let result_size = self.size(signature.result, declaration.at);
         let incoming = padded(result_size);
-        for i in 0..signature.parameters.len {
-            let ty = signature.parameters[i];
+        for i in 0..signature.parameters.count {
+            let ty = self.evaluator.parameter(signature, i);
             let size = self.size(ty, declaration.at);
             self.slots.push(Storage { size: size, alignment: self.evaluator.types.all[ty].alignment, incoming: Option(usize)::some(incoming) });
             let name = self.evaluator.binding(declaration.parameters, i).name;
@@ -369,12 +369,12 @@ type Lowering = struct {
             self.data_ids.insert(bytes, data);
         }
         let signature = self.evaluator.signature(convert);
-        if signature.parameters.len != 2 {
+        if signature.parameters.count != 2 {
             self.fail(at, "`from_string` takes a pointer and a length");
         }
-        let pointer = self.temp(signature.parameters[0], at);
+        let pointer = self.temp(self.evaluator.parameter(signature, 0), at);
         self.insts.push(Inst::data_address(pointer.place, data));
-        let length = self.materialize(Value::count(bytes.len), signature.parameters[1], at);
+        let length = self.materialize(Value::count(bytes.len), self.evaluator.parameter(signature, 1), at);
         self.operands.push(pointer);
         self.operands.push(length);
         self.call(convert, 2, at)
@@ -382,14 +382,14 @@ type Lowering = struct {
 
     fn call(&mut self, function: usize, count: usize, at: usize) -> Operand {
         let signature = self.evaluator.signature(function);
-        if signature.parameters.len != count {
-            self.fail(at, "`{self.name(function)}` takes {signature.parameters.len} arguments, found {count}");
+        if signature.parameters.count != count {
+            self.fail(at, "`{self.name(function)}` takes {signature.parameters.count} arguments, found {count}");
         }
         let base = self.operands.len - count;
         let list = self.program.arguments.len;
         for i in 0..count {
             let argument = self.operands[base + i];
-            let want = signature.parameters[i];
+            let want = self.evaluator.parameter(signature, i);
             self.fits(argument.ty, want, at);
             let size = self.size(want, at);
             let place = self.frame(argument, at);
@@ -460,13 +460,13 @@ type Lowering = struct {
         }
         let signature = self.evaluator.signature(method);
         let count = self.evaluator.tree.count(given);
-        if signature.parameters.len != count + 1 {
-            self.fail(at, "`{name}` takes {signature.parameters.len} arguments with `self`, found {count}");
+        if signature.parameters.count != count + 1 {
+            self.fail(at, "`{name}` takes {signature.parameters.count} arguments with `self`, found {count}");
         }
-        let this = self.receiver(receiver, signature.parameters[0], at);
+        let this = self.receiver(receiver, self.evaluator.parameter(signature, 0), at);
         self.operands.push(this);
         for i in 0..count {
-            let operand = self.expr(self.evaluator.binding(given, i).value, signature.parameters[i + 1]);
+            let operand = self.expr(self.evaluator.binding(given, i).value, self.evaluator.parameter(signature, i + 1));
             self.operands.push(operand);
         }
         self.call(method, count + 1, at)
@@ -475,10 +475,10 @@ type Lowering = struct {
     fn aim(&mut self, receiver: Operand, name: str, at: usize) -> usize {
         let method = self.find_method(receiver.ty, name, at);
         let signature = self.evaluator.signature(method);
-        if signature.parameters.len == 0 {
+        if signature.parameters.count == 0 {
             self.fail(at, "`{name}` takes no `self`");
         }
-        let this = self.receiver(receiver, signature.parameters[0], at);
+        let this = self.receiver(receiver, self.evaluator.parameter(signature, 0), at);
         self.operands.push(this);
         method
     }
@@ -575,11 +575,11 @@ type Lowering = struct {
     fn index_method(&mut self, base: Operand, index: usize, at: usize) -> Operand {
         let method = self.find_method(base.ty, "index", at);
         let signature = self.evaluator.signature(method);
-        if signature.parameters.len != 2 {
+        if signature.parameters.count != 2 {
             self.fail(at, "`index` takes `self` and a position");
         }
-        let this = self.receiver(base, signature.parameters[0], at);
-        let position = self.expr(index, signature.parameters[1]);
+        let this = self.receiver(base, self.evaluator.parameter(signature, 0), at);
+        let position = self.expr(index, self.evaluator.parameter(signature, 1));
         self.operands.push(this);
         self.operands.push(position);
         let found = self.call(method, 2, at);
@@ -590,11 +590,11 @@ type Lowering = struct {
         let method = self.member_fn(left.ty, member_name(operator), at);
         if method != 0 {
             let signature = self.evaluator.signature(method);
-            if signature.parameters.len != 2 {
+            if signature.parameters.count != 2 {
                 self.fail(at, "`{member_name(operator)}` must take two operands");
             }
-            let first = self.receiver(left, signature.parameters[0], at);
-            let second = self.receive(right, signature.parameters[1], at).or(right);
+            let first = self.receiver(left, self.evaluator.parameter(signature, 0), at);
+            let second = self.receive(right, self.evaluator.parameter(signature, 1), at).or(right);
             self.operands.push(first);
             self.operands.push(second);
             return self.call(method, 2, at);
@@ -633,8 +633,8 @@ type Lowering = struct {
         let first = self.expr(left, 0);
         let want = first.ty;
         let method = self.member_fn(first.ty, member_name(operator), self.evaluator.at(right));
-        if method != 0 && self.evaluator.signature(method).parameters.len > 1 {
-            want = self.evaluator.signature(method).parameters[1];
+        if method != 0 && self.evaluator.signature(method).parameters.count > 1 {
+            want = self.evaluator.parameter(self.evaluator.signature(method), 1);
         }
         if self.kind(want) == TypeInfo::REF {
             want = self.evaluator.types.all[want].of;
@@ -818,11 +818,11 @@ type Lowering = struct {
         }
         let signature = self.evaluator.signature(callee.id());
         let count = self.evaluator.tree.count(call.arguments);
-        if signature.parameters.len != count {
-            self.fail(at, "this function takes {signature.parameters.len} arguments, found {count}");
+        if signature.parameters.count != count {
+            self.fail(at, "this function takes {signature.parameters.count} arguments, found {count}");
         }
         for i in 0..count {
-            let operand = self.expr(self.evaluator.binding(call.arguments, i).value, signature.parameters[i]);
+            let operand = self.expr(self.evaluator.binding(call.arguments, i).value, self.evaluator.parameter(signature, i));
             self.operands.push(operand);
         }
         self.call(callee.id(), count, at)

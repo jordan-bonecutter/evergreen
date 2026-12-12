@@ -36,6 +36,7 @@ type Evaluator = struct {
     values: Vec(Value),
     pending: Vec(Value),
     functions: Vec(FnInfo),
+    parameter_types: Vec(usize),
     closures: HashMap(Closure, usize),
     ops: Vec(OpInfo),
     modules: HashMap(str, usize),
@@ -58,6 +59,7 @@ type Evaluator = struct {
             values: Vec(Value)::new(),
             pending: Vec(Value)::new(),
             functions: Vec(FnInfo)::new(),
+            parameter_types: Vec(usize)::new(),
             closures: HashMap(Closure, usize)::new(),
             ops: Vec(OpInfo)::new(),
             modules: HashMap(str, usize)::new(),
@@ -497,46 +499,52 @@ type Evaluator = struct {
     }
 
     fn signature(&mut self, id: usize) -> Signature {
-        if self.functions[id].signed {
-            return self.functions[id].signature;
+        if self.functions[id].signature.is_some() {
+            return self.functions[id].signature.unwrap();
         }
         let declaration = self.functions[id].declaration;
         let scope = self.functions[id].scope;
         let parameters = self.tree.declarations[declaration].parameters;
-        let signature = Signature { parameters: Vec(usize)::new(), result: self.types.unit };
+        let types = Vec(usize)::new();
         for i in 0..self.tree.count(parameters) {
-            signature.parameters.push(self.type_at(self.binding(parameters, i).value, scope));
+            types.push(self.type_at(self.binding(parameters, i).value, scope));
         }
         let result = self.tree.declarations[declaration].result;
-        if result != 0 {
-            signature.result = self.type_at(result, scope);
-        }
-        self.functions[id].signature = signature;
-        self.functions[id].signed = true;
+        let signature = Signature {
+            parameters: Span { start: self.parameter_types.len, count: types.len },
+            result: if result == NONE { self.types.unit } else { self.type_at(result, scope) },
+        };
+        self.parameter_types.extend(&types);
+        self.functions[id].signature = Option(Signature)::some(signature);
         signature
     }
 
+    fn parameter(&self, signature: Signature, index: usize) -> usize {
+        self.parameter_types[signature.parameters.start + index]
+    }
+
     fn op_of(&mut self, id: usize) -> usize {
-        if self.functions[id].op_known {
-            return self.functions[id].op;
+        if self.functions[id].op.is_some() {
+            return self.functions[id].op.unwrap();
         }
         let declaration = self.functions[id].declaration;
+        let op: usize = 0;
         if self.tree.declarations[declaration].is_op {
             let body = self.tree.declarations[declaration].body;
             let value = self.eval(body, self.functions[id].scope);
             if value.kind != Value::OPERATION {
                 self.fail(self.at(body), "expected `register_op(...)`");
             }
-            self.functions[id].op = self.op_for(value.id(), id, self.at(body));
+            op = self.op_for(value.id(), id, self.at(body));
         }
-        self.functions[id].op_known = true;
-        self.functions[id].op
+        self.functions[id].op = Option(usize)::some(op);
+        op
     }
 
     fn op_for(&mut self, registered: usize, function: usize, at: usize) -> usize {
         let signature = self.signature(function);
         let op = self.ops[registered];
-        op.count = signature.parameters.len;
+        op.count = signature.parameters.count;
         op.has_result = self.layout(signature.result, at) > 0;
         self.ops.push(op);
         self.ops.len - 1
