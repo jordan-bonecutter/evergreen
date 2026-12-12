@@ -1,0 +1,547 @@
+use elimination::Elimination;
+use prover::Prover;
+use std::env::argument;
+
+fn check(ok: bool, name: str) -> usize {
+    if ok {
+        print("ok {name}\n");
+        return 0;
+    }
+    print("FAIL {name}\n");
+    1
+}
+
+fn lookup() -> bool {
+    let prover = Prover::new();
+    let flag = prover.fresh("flag");
+    let other = prover.fresh("other");
+    let f = prover.function("f");
+    let arguments = Vec(usize)::new();
+    arguments.push(other);
+    let applied = prover.apply(f, &arguments);
+    let three = prover.number(3);
+    let bounded = prover.at_most(applied, three);
+    let yes = prover.truth(true);
+    let as_value = prover.equal(flag, yes);
+    prover.assume(flag);
+    prover.assume(bounded);
+    as_value == flag && prover.prove(flag) && prover.prove(bounded) && !prover.prove(other)
+}
+
+fn transitivity() -> bool {
+    let prover = Prover::new();
+    let a = prover.fresh("a");
+    let b = prover.fresh("b");
+    let c = prover.fresh("c");
+    let first = prover.less(a, b);
+    let second = prover.less(b, c);
+    let goal = prover.less(a, c);
+    prover.assume(first);
+    prover.assume(second);
+    prover.prove(goal)
+}
+
+fn index_in_bounds() -> bool {
+    let prover = Prover::new();
+    let i = prover.fresh("i");
+    let n = prover.fresh("n");
+    let len = prover.fresh("len");
+    let first = prover.less(i, n);
+    let second = prover.at_most(n, len);
+    let goal = prover.less(i, len);
+    prover.assume(first);
+    prover.assume(second);
+    prover.prove(goal)
+}
+
+fn successor_in_bounds() -> bool {
+    let prover = Prover::new();
+    let i = prover.fresh("i");
+    let len = prover.fresh("len");
+    let one = prover.number(1);
+    let next = prover.sum(i, one);
+    let fact = prover.less(i, len);
+    let goal = prover.at_most(next, len);
+    prover.assume(fact);
+    prover.prove(goal)
+}
+
+fn weaker_bound() -> bool {
+    let prover = Prover::new();
+    let x = prover.fresh("x");
+    let five = prover.number(5);
+    let seven = prover.number(7);
+    let tight = prover.at_most(x, five);
+    let loose = prover.at_most(x, seven);
+    prover.assume(tight);
+    prover.prove(loose)
+}
+
+fn stronger_bound() -> bool {
+    let prover = Prover::new();
+    let x = prover.fresh("x");
+    let five = prover.number(5);
+    let seven = prover.number(7);
+    let tight = prover.at_most(x, five);
+    let loose = prover.at_most(x, seven);
+    prover.assume(loose);
+    prover.prove(tight)
+}
+
+fn reversed() -> bool {
+    let prover = Prover::new();
+    let a = prover.fresh("a");
+    let b = prover.fresh("b");
+    let fact = prover.less(a, b);
+    let goal = prover.less(b, a);
+    prover.assume(fact);
+    prover.prove(goal)
+}
+
+fn strictness() -> bool {
+    let prover = Prover::new();
+    let a = prover.fresh("a");
+    let b = prover.fresh("b");
+    let fact = prover.at_most(a, b);
+    let goal = prover.less(a, b);
+    prover.assume(fact);
+    prover.prove(goal)
+}
+
+fn case_split() -> bool {
+    let prover = Prover::new();
+    let p = prover.fresh("p");
+    let q = prover.fresh("q");
+    let r = prover.fresh("r");
+    let choice = prover.either(p, q);
+    let left = prover.implies(p, r);
+    let right = prover.implies(q, r);
+    prover.assume(choice);
+    prover.assume(left);
+    prover.assume(right);
+    prover.prove(r)
+}
+
+fn congruence() -> bool {
+    let prover = Prover::new();
+    let a = prover.fresh("a");
+    let b = prover.fresh("b");
+    let c = prover.fresh("c");
+    let f = prover.function("f");
+    let arguments = Vec(usize)::new();
+    arguments.push(a);
+    let of_a = prover.apply(f, &arguments);
+    arguments[0] = b;
+    let of_b = prover.apply(f, &arguments);
+    arguments[0] = c;
+    let of_c = prover.apply(f, &arguments);
+    let same = prover.equal(a, b);
+    let goal = prover.equal(of_a, of_b);
+    let other = prover.equal(of_a, of_c);
+    let before = prover.prove(goal);
+    prover.assume(same);
+    !before && prover.prove(goal) && !prover.prove(other)
+}
+
+fn nested_congruence() -> bool {
+    let prover = Prover::new();
+    let a = prover.fresh("a");
+    let b = prover.fresh("b");
+    let f = prover.function("f");
+    let arguments = Vec(usize)::new();
+    arguments.push(a);
+    let of_a = prover.apply(f, &arguments);
+    arguments[0] = of_a;
+    let twice_a = prover.apply(f, &arguments);
+    arguments[0] = b;
+    let of_b = prover.apply(f, &arguments);
+    arguments[0] = of_b;
+    let twice_b = prover.apply(f, &arguments);
+    let same = prover.equal(b, a);
+    let nine = prover.number(9);
+    let fact = prover.at_most(twice_a, nine);
+    let goal = prover.at_most(twice_b, nine);
+    prover.assume(fact);
+    prover.assume(same);
+    prover.prove(goal)
+}
+
+fn equality_feeds_arithmetic() -> bool {
+    let prover = Prover::new();
+    let x = prover.fresh("x");
+    let y = prover.fresh("y");
+    let z = prover.fresh("z");
+    let same = prover.equal(x, y);
+    let fact = prover.less(y, z);
+    let goal = prover.less(x, z);
+    prover.assume(same);
+    prover.assume(fact);
+    prover.prove(goal)
+}
+
+fn arithmetic_proves_equality() -> bool {
+    let prover = Prover::new();
+    let x = prover.fresh("x");
+    let y = prover.fresh("y");
+    let below = prover.at_most(x, y);
+    let above = prover.at_most(y, x);
+    let goal = prover.equal(x, y);
+    prover.assume(below);
+    let early = prover.prove(goal);
+    prover.assume(above);
+    !early && prover.prove(goal)
+}
+
+fn disequality() -> bool {
+    let prover = Prover::new();
+    let x = prover.fresh("x");
+    let y = prover.fresh("y");
+    let same = prover.equal(x, y);
+    let different = prover.not(same);
+    let below = prover.at_most(x, y);
+    let goal = prover.less(x, y);
+    prover.assume(different);
+    prover.assume(below);
+    prover.prove(goal) && prover.prove(different) && !prover.prove(same)
+}
+
+fn unit_propagation() -> bool {
+    let prover = Prover::new();
+    let p = prover.fresh("p");
+    let q = prover.fresh("q");
+    let choice = prover.either(p, q);
+    let denied = prover.not(p);
+    prover.assume(choice);
+    let early = prover.prove(q);
+    prover.assume(denied);
+    !early && prover.prove(q) && !prover.prove(p)
+}
+
+fn guarded_fact() -> bool {
+    let prover = Prover::new();
+    let i = prover.fresh("i");
+    let m = prover.fresh("m");
+    let n = prover.fresh("n");
+    let safe = prover.fresh("safe");
+    let guard = prover.less(i, n);
+    let rule = prover.implies(guard, safe);
+    let first = prover.less(i, m);
+    let second = prover.at_most(m, n);
+    prover.assume(rule);
+    prover.assume(first);
+    let early = prover.prove(safe);
+    prover.assume(second);
+    !early && prover.prove(safe)
+}
+
+fn implication_goal() -> bool {
+    let prover = Prover::new();
+    let a = prover.fresh("a");
+    let b = prover.fresh("b");
+    let c = prover.fresh("c");
+    let first = prover.less(a, b);
+    let second = prover.less(b, c);
+    let chain = prover.both(first, second);
+    let ends = prover.less(a, c);
+    let goal = prover.implies(chain, ends);
+    let converse = prover.implies(ends, chain);
+    let proved = prover.prove(goal);
+    proved && !prover.prove(converse) && !prover.prove(first)
+}
+
+fn disjunction_goal() -> bool {
+    let prover = Prover::new();
+    let x = prover.fresh("x");
+    let p = prover.fresh("p");
+    let zero = prover.number(0);
+    let nine = prover.number(9);
+    let small = prover.at_most(x, nine);
+    let negative = prover.less(x, zero);
+    let goal = prover.either(p, small);
+    let fact = prover.at_most(x, zero);
+    let hopeless = prover.either(p, negative);
+    prover.assume(fact);
+    prover.prove(goal) && !prover.prove(hopeless)
+}
+
+fn contradiction() -> bool {
+    let prover = Prover::new();
+    let x = prover.fresh("x");
+    let p = prover.fresh("p");
+    let five = prover.number(5);
+    let seven = prover.number(7);
+    let low = prover.less(x, five);
+    let high = prover.less(seven, x);
+    let absurd = prover.truth(false);
+    let unreachable = prover.implies(high, absurd);
+    prover.assume(low);
+    prover.prove(unreachable) && !prover.prove(absurd) && !prover.prove(p)
+}
+
+fn scaling() -> bool {
+    let prover = Prover::new();
+    let x = prover.fresh("x");
+    let y = prover.fresh("y");
+    let two = prover.number(2);
+    let five = prover.number(5);
+    let double = prover.product(two, x);
+    let fact = prover.at_most(double, five);
+    let goal = prover.at_most(x, two);
+    let unknown = prover.product(x, y);
+    let swapped = prover.product(y, x);
+    prover.assume(fact);
+    prover.prove(goal) && unknown == swapped
+}
+
+fn element(prover: &mut Prover, get: usize, array: usize, index: usize) -> usize {
+    let arguments = Vec(usize)::new();
+    arguments.push(array);
+    arguments.push(index);
+    prover.apply(get, &arguments)
+}
+
+fn in_range(prover: &mut Prover, index: usize, length: usize) -> usize {
+    let zero = prover.number(0);
+    let low = prover.at_most(zero, index);
+    let high = prover.less(index, length);
+    prover.both(low, high)
+}
+
+fn elements_at_most(prover: &mut Prover, get: usize, array: usize, length: usize, limit: isize) -> usize {
+    let index = prover.fresh("index");
+    let range = in_range(prover, index, length);
+    let item = element(prover, get, array, index);
+    let most = prover.number(limit);
+    let small = prover.at_most(item, most);
+    let body = prover.implies(range, small);
+    prover.all(index, body)
+}
+
+fn quantified_fact() -> bool {
+    let prover = Prover::new();
+    let a = prover.fresh("a");
+    let n = prover.fresh("n");
+    let j = prover.fresh("j");
+    let get = prover.function("get");
+    let zero = prover.number(0);
+    let nine = prover.number(9);
+    let rule = elements_at_most(&mut prover, get, a, n, 9);
+    let item = element(&mut prover, get, a, j);
+    let first = prover.at_most(zero, j);
+    let second = prover.less(j, n);
+    let goal = prover.at_most(item, nine);
+    prover.assume(rule);
+    prover.assume(first);
+    let early = prover.prove(goal);
+    prover.assume(second);
+    !early && prover.prove(goal)
+}
+
+fn quantified_goal() -> bool {
+    let prover = Prover::new();
+    let a = prover.fresh("a");
+    let n = prover.fresh("n");
+    let m = prover.fresh("m");
+    let get = prover.function("get");
+    let rule = elements_at_most(&mut prover, get, a, n, 9);
+    let goal = elements_at_most(&mut prover, get, a, m, 10);
+    let stronger = elements_at_most(&mut prover, get, a, m, 8);
+    let shorter = prover.at_most(m, n);
+    prover.assume(rule);
+    let early = prover.prove(goal);
+    prover.assume(shorter);
+    !early && prover.prove(goal) && !prover.prove(stronger)
+}
+
+fn plain_quantified_goal() -> bool {
+    let prover = Prover::new();
+    let k = prover.fresh("k");
+    let n = prover.fresh("n");
+    let one = prover.number(1);
+    let next = prover.sum(k, one);
+    let below = prover.less(k, n);
+    let fits = prover.at_most(next, n);
+    let body = prover.implies(below, fits);
+    let goal = prover.all(k, body);
+    let wrong = prover.all(k, below);
+    prover.assume(below);
+    prover.prove(goal) && !prover.prove(wrong)
+}
+
+fn rewinding() -> bool {
+    let prover = Prover::new();
+    let a = prover.fresh("a");
+    let b = prover.fresh("b");
+    let c = prover.fresh("c");
+    let f = prover.function("f");
+    let arguments = Vec(usize)::new();
+    arguments.push(a);
+    let of_a = prover.apply(f, &arguments);
+    arguments[0] = b;
+    let of_b = prover.apply(f, &arguments);
+    let first = prover.less(a, b);
+    let second = prover.less(b, c);
+    let goal = prover.less(a, c);
+    let same = prover.equal(a, b);
+    let images = prover.equal(of_a, of_b);
+    prover.assume(first);
+    let mark = prover.mark();
+    prover.assume(second);
+    let with_second = prover.prove(goal);
+    prover.rewind(mark);
+    let without_second = prover.prove(goal);
+    prover.rewind(0);
+    prover.assume(same);
+    let with_same = prover.prove(images) && !prover.prove(first);
+    prover.rewind(0);
+    with_second && !without_second && with_same && !prover.prove(images) && !prover.prove(same)
+}
+
+fn proving_keeps_assumptions() -> bool {
+    let prover = Prover::new();
+    let a = prover.fresh("a");
+    let b = prover.fresh("b");
+    let c = prover.fresh("c");
+    let first = prover.less(a, b);
+    let second = prover.less(b, c);
+    let ends = prover.less(a, c);
+    let backwards = prover.less(c, a);
+    let goal = prover.implies(second, ends);
+    let wrong = prover.implies(second, backwards);
+    prover.assume(first);
+    let refused = !prover.prove(wrong);
+    refused && prover.prove(goal) && !prover.prove(ends) && !prover.prove(second) && prover.prove(first)
+}
+
+fn stuck_goal() -> bool {
+    let prover = Prover::new();
+    let a = prover.fresh("a");
+    let b = prover.fresh("b");
+    let fact = prover.less(a, b);
+    let easy = prover.at_most(a, b);
+    let hard = prover.less(b, a);
+    let goal = prover.both(easy, hard);
+    prover.assume(fact);
+    let refused = !prover.prove(goal);
+    refused && prover.stuck() == hard && prover.show(hard).as_str() == "b + 1 <= a" && prover.show(easy).as_str() == "a <= b"
+}
+
+fn elimination_cap() -> bool {
+    let prover = Prover::new();
+    let unknowns = Vec(usize)::new();
+    for i in 0..12 {
+        unknowns.push(prover.fresh("x"));
+    }
+    for i in 0..12 {
+        for j in 0..12 {
+            let pair = prover.sum(unknowns[i], unknowns[j]);
+            let other = prover.sum(unknowns[(i + 5) % 12], unknowns[(j + 7) % 12]);
+            let fact = prover.at_most(pair, other);
+            prover.assume(fact);
+        }
+    }
+    let goal = prover.at_most(unknowns[0], unknowns[11]);
+    !prover.prove(goal) && prover.inequalities.elimination.derived == Elimination::DERIVED
+}
+
+fn count(text: str) -> usize {
+    let count: usize = 0;
+    for i in 0..text.len() {
+        count = count * 10 + (text[i] - '0') as usize;
+    }
+    count
+}
+
+fn unrelated(prover: &mut Prover, facts: usize) {
+    let f = prover.function("f");
+    let zero = prover.number(0);
+    let arguments = Vec(usize)::new();
+    let last = prover.fresh("u");
+    arguments.push(last);
+    for i in 0..facts {
+        let next = prover.fresh("u");
+        arguments[0] = last;
+        let applied = prover.apply(f, &arguments);
+        let fact = if i % 3 == 0 {
+            prover.less(last, next)
+        } else if i % 3 == 1 {
+            prover.at_most(applied, next)
+        } else {
+            let negative = prover.less(last, zero);
+            let positive = prover.less(zero, next);
+            prover.either(negative, positive)
+        };
+        prover.assume(fact);
+        last = next;
+    }
+}
+
+fn timing(facts: usize, query: usize, queries: usize) {
+    let prover = Prover::new();
+    let a = prover.fresh("a");
+    let j = prover.fresh("j");
+    let n = prover.fresh("n");
+    let len = prover.fresh("len");
+    let get = prover.function("get");
+    let nine = prover.number(9);
+    let rule = elements_at_most(&mut prover, get, a, len, 9);
+    let first = in_range(&mut prover, j, n);
+    let second = prover.at_most(n, len);
+    prover.assume(rule);
+    prover.assume(first);
+    prover.assume(second);
+    unrelated(&mut prover, facts);
+    let item = element(&mut prover, get, a, j);
+    let goal = if query == 0 {
+        prover.less(len, j)
+    } else if query == 1 {
+        prover.less(j, len)
+    } else {
+        prover.at_most(item, nine)
+    };
+    let successes: usize = 0;
+    for i in 0..queries {
+        successes += prover.prove(goal) as usize;
+    }
+    if queries != 0 && (successes == queries) != (query != 0) {
+        panic("the timed query gave the wrong answer");
+    }
+}
+
+fn main() {
+    if argument(3).is_some() {
+        timing(count(argument(1).unwrap()), count(argument(2).unwrap()), count(argument(3).unwrap()));
+        return;
+    }
+    let failures: usize = 0;
+    failures += check(lookup(), "lookup");
+    failures += check(transitivity(), "transitivity: a < b, b < c |- a < c");
+    failures += check(index_in_bounds(), "i < n, n <= len |- i < len");
+    failures += check(successor_in_bounds(), "i < len |- i + 1 <= len");
+    failures += check(weaker_bound(), "x <= 5 |- x <= 7");
+    failures += check(!stronger_bound(), "x <= 7 does not prove x <= 5");
+    failures += check(!reversed(), "a < b does not prove b < a");
+    failures += check(!strictness(), "a <= b does not prove a < b");
+    failures += check(!case_split(), "p || q, p ==> r, q ==> r does not prove r (no case split)");
+    failures += check(congruence(), "congruence: a == b |- f(a) == f(b)");
+    failures += check(nested_congruence(), "congruence: a == b, f(f(a)) <= 9 |- f(f(b)) <= 9");
+    failures += check(equality_feeds_arithmetic(), "x == y, y < z |- x < z");
+    failures += check(arithmetic_proves_equality(), "x <= y, y <= x |- x == y");
+    failures += check(disequality(), "x != y, x <= y |- x < y");
+    failures += check(unit_propagation(), "unit propagation: p || q, !p |- q");
+    failures += check(guarded_fact(), "i < n ==> safe, i < m, m <= n |- safe");
+    failures += check(implication_goal(), "|- a < b && b < c ==> a < c, and not the converse");
+    failures += check(disjunction_goal(), "x <= 0 |- p || x <= 9");
+    failures += check(contradiction(), "x < 5 |- 7 < x ==> false");
+    failures += check(scaling(), "2 * x <= 5 |- x <= 2");
+    failures += check(quantified_fact(), "quantified fact used once: get(a, j) <= 9");
+    failures += check(quantified_goal(), "quantified goal from a quantified fact");
+    failures += check(plain_quantified_goal(), "|- all k. k < n ==> k + 1 <= n");
+    failures += check(rewinding(), "rewind forgets");
+    failures += check(proving_keeps_assumptions(), "prove leaves the assumptions as found");
+    failures += check(stuck_goal(), "stuck names the unproved part");
+    failures += check(elimination_cap(), "elimination cap gives up quietly");
+    if failures != 0 {
+        panic("{failures} prover tests failed");
+    }
+}

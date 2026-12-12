@@ -1,0 +1,98 @@
+use index::Index;
+use linear::Linear;
+use row::Row;
+
+type Elimination = struct {
+    rows: Vec(Row),
+    coefficients: Vec(isize),
+    atoms: Vec(usize),
+    ending: Index,
+    uppers: Vec(usize),
+    lowers: Vec(usize),
+    sum: Linear,
+    derived: usize,
+    contradicted: bool,
+
+    const DERIVED = 200;
+
+    fn new() -> Self {
+        Self { rows: Vec(Row)::new(), coefficients: Vec(isize)::new(), atoms: Vec(usize)::new(), ending: Index::new(), uppers: Vec(usize)::new(), lowers: Vec(usize)::new(), sum: Linear::new(), derived: 0, contradicted: false }
+    }
+
+    fn clear(&mut self) {
+        self.rows.clear();
+        self.coefficients.clear();
+        self.atoms.clear();
+        self.ending.truncate(1);
+    }
+
+    fn term(&mut self, coefficient: isize, atom: usize) {
+        self.coefficients.push(coefficient);
+        self.atoms.push(atom);
+    }
+
+    fn close(&mut self, start: usize, constant: isize) {
+        self.ending.add(*self.atoms.last(), self.rows.len);
+        self.rows.push(Row { start: start, end: self.atoms.len, constant: constant });
+    }
+
+    fn refuted(&mut self, descending: &Vec(usize)) -> bool {
+        self.derived = 0;
+        self.contradicted = false;
+        let next: usize = 0;
+        while next < descending.len && !self.contradicted && self.derived < DERIVED {
+            self.eliminate(descending[next]);
+            next += 1;
+        }
+        self.contradicted
+    }
+
+    fn eliminate(&mut self, atom: usize) {
+        self.uppers.clear();
+        self.lowers.clear();
+        let at = self.ending.first(atom);
+        while at != 0 {
+            let entry = self.ending.entries[at];
+            if self.coefficients[self.rows[entry.item].end - 1] > 0 {
+                self.uppers.push(entry.item);
+            } else {
+                self.lowers.push(entry.item);
+            }
+            at = entry.next;
+        }
+        for i in 0..self.uppers.len {
+            for j in 0..self.lowers.len {
+                if !self.contradicted && self.derived < DERIVED {
+                    self.combine(self.rows[self.uppers[i]], self.rows[self.lowers[j]]);
+                }
+            }
+        }
+    }
+
+    fn combine(&mut self, upper: Row, lower: Row) {
+        self.sum.clear();
+        self.weigh(upper, -self.coefficients[lower.end - 1]);
+        self.weigh(lower, self.coefficients[upper.end - 1]);
+        self.sum.tighten();
+        self.derived += 1;
+        if !self.sum.fits {
+            return;
+        }
+        if self.sum.atoms.len == 0 {
+            self.contradicted = self.sum.constant > 0;
+            return;
+        }
+        let start = self.atoms.len;
+        for i in 0..self.sum.atoms.len {
+            self.term(self.sum.coefficients[i], self.sum.atoms[i]);
+        }
+        self.close(start, self.sum.constant);
+    }
+
+    fn weigh(&mut self, row: Row, factor: isize) {
+        self.sum.shift(factor, row.constant);
+        for i in row.start..row.end - 1 {
+            self.sum.add(factor, self.coefficients[i], self.atoms[i]);
+        }
+    }
+};

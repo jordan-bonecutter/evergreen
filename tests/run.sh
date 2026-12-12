@@ -23,5 +23,9 @@ for source in tests/reject/*.evg; do
 	echo "FAIL reject/$name: wrong error"
 	failed=1
 done
+if ! "$compiler" compiler/prover_test.evg -o "$out/prover" || ! "$out/prover" > /dev/null; then
+	echo "FAIL prover"
+	failed=1
+fi
 [ "$failed" = 0 ] && echo "all tests pass"
 exit "$failed"

@@ -1,0 +1,107 @@
+use bound::Bound;
+use elimination::Elimination;
+use exact::Exact;
+use index::Index;
+use terms::Terms;
+
+type Inequalities = struct {
+    bounds: Vec(Bound),
+    mentions: Index,
+    trail: Vec(Bound),
+    elimination: Elimination,
+    frontier: Vec(usize),
+    seen: Vec(usize),
+    stamp: usize,
+
+    const GATHERED = 48;
+    const NEWEST = 8;
+
+    fn new() -> Self {
+        Self { bounds: Vec(Bound)::new(), mentions: Index::new(), trail: Vec(Bound)::new(), elimination: Elimination::new(), frontier: Vec(usize)::new(), seen: Vec(usize)::new(), stamp: 0 }
+    }
+
+    fn covers(&self, part: usize, offset: isize) -> bool {
+        part < self.bounds.len && self.bounds[part].known && self.bounds[part].offset >= offset
+    }
+
+    fn bound(&mut self, terms: &Terms, part: usize, offset: isize) {
+        while self.bounds.len <= part {
+            self.bounds.push(Bound { part: self.bounds.len, offset: 0, known: false });
+        }
+        let old = self.bounds[part];
+        if old.known && old.offset >= offset {
+            return;
+        }
+        self.trail.push(old);
+        self.bounds[part] = Bound { part: part, offset: offset, known: true };
+        if old.known {
+            return;
+        }
+        for i in 0..terms.all[part].count {
+            self.mentions.add(terms.child(part, i), part);
+        }
+    }
+
+    fn rewind(&mut self, bounds: usize, mentions: usize) {
+        while self.trail.len > bounds {
+            let old = self.trail.pop().unwrap();
+            self.bounds[old.part] = old;
+        }
+        self.mentions.truncate(mentions);
+    }
+
+    fn unseen(&mut self, term: usize) -> bool {
+        while self.seen.len <= term {
+            self.seen.push(0);
+        }
+        let unseen = self.seen[term] != self.stamp;
+        self.seen[term] = self.stamp;
+        unseen
+    }
+
+    fn take(&mut self, terms: &Terms, part: usize, sign: isize, constant: isize) {
+        let start = self.elimination.atoms.len;
+        for i in 0..terms.all[part].count {
+            let atom = terms.child(part, i);
+            if self.unseen(atom) {
+                self.frontier.push(atom);
+            }
+            self.elimination.term(sign * terms.factor(part, i), atom);
+        }
+        self.elimination.close(start, constant);
+    }
+
+    fn gather(&mut self, terms: &Terms, atom: usize) {
+        let at = self.mentions.first(atom);
+        let taken: usize = 0;
+        while at != 0 && taken < NEWEST && self.elimination.rows.len < GATHERED {
+            let entry = self.mentions.entries[at];
+            if self.unseen(entry.item) {
+                self.take(terms, entry.item, 1, self.bounds[entry.item].offset);
+                taken += 1;
+            }
+            at = entry.next;
+        }
+    }
+
+    fn entails(&mut self, terms: &Terms, part: usize, offset: isize) -> bool {
+        let opposite = Exact::combined(1, -1, offset);
+        if self.covers(part, offset) {
+            return true;
+        }
+        if !opposite.fits {
+            return false;
+        }
+        self.stamp += 1;
+        self.frontier.clear();
+        self.elimination.clear();
+        self.take(terms, part, -1, opposite.value);
+        let visited: usize = 0;
+        while visited < self.frontier.len {
+            self.gather(terms, self.frontier[visited]);
+            visited += 1;
+        }
+        self.frontier.sort_descending();
+        self.elimination.refuted(&self.frontier)
+    }
+};

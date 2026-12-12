@@ -1,0 +1,120 @@
+use index::Index;
+use member::Member;
+use step::Step;
+use term::Term;
+use terms::Terms;
+
+type Classes = struct {
+    members: Vec(Member),
+    users: Index,
+    trail: Vec(Step),
+    pending: Vec(usize),
+    moved: Vec(usize),
+
+    fn new() -> Self {
+        Self { members: Vec(Member)::new(), users: Index::new(), trail: Vec(Step)::new(), pending: Vec(usize)::new(), moved: Vec(usize)::new() }
+    }
+
+    fn find(&self, term: usize) -> usize {
+        let root = term;
+        while root < self.members.len && self.members[root].parent != root {
+            root = self.members[root].parent;
+        }
+        root
+    }
+
+    fn enlist(&mut self, terms: &mut Terms, term: usize) {
+        while self.members.len <= term {
+            self.members.push(Member { parent: self.members.len, size: 1, next: self.members.len, listed: false });
+        }
+        let info = terms.all[term];
+        if self.members[term].listed || !info.applies {
+            return;
+        }
+        self.members[term].listed = true;
+        self.trail.push(Step { term: term, joined: false });
+        for i in 0..info.count {
+            let child = terms.children[info.start + i];
+            self.enlist(terms, child);
+            if info.kind == Term::APPLY {
+                self.users.add(child, term);
+            }
+        }
+        if info.kind == Term::APPLY {
+            self.settle(terms, term);
+        }
+    }
+
+    fn settle(&mut self, terms: &mut Terms, application: usize) {
+        let info = terms.all[application];
+        terms.start(Term::APPLY, 0);
+        for i in 0..info.count {
+            terms.key.push(self.find(terms.children[info.start + i]));
+        }
+        let canonical = terms.finish(info.count);
+        self.merge(terms, application, canonical);
+    }
+
+    fn merge(&mut self, terms: &mut Terms, left: usize, right: usize) {
+        self.enlist(terms, left);
+        self.enlist(terms, right);
+        let kept = self.find(left);
+        let absorbed = self.find(right);
+        if kept == absorbed {
+            return;
+        }
+        let smaller = self.members[kept].size < self.members[absorbed].size;
+        if terms.all[absorbed].kind == Term::TRUTH || smaller && terms.all[kept].kind != Term::TRUTH {
+            kept = absorbed;
+            absorbed = self.find(left);
+        }
+        let first = self.pending.len;
+        self.uproot(absorbed);
+        self.members[absorbed].parent = kept;
+        self.members[kept].size += self.members[absorbed].size;
+        self.splice(kept, absorbed);
+        self.trail.push(Step { term: absorbed, joined: true });
+        while self.pending.len > first {
+            let user = self.pending.pop().unwrap();
+            self.settle(terms, user);
+        }
+    }
+
+    fn uproot(&mut self, root: usize) {
+        let member = root;
+        while true {
+            self.moved.push(member);
+            let at = self.users.first(member);
+            while at != 0 {
+                let entry = self.users.entries[at];
+                self.pending.push(entry.item);
+                at = entry.next;
+            }
+            member = self.members[member].next;
+            if member == root {
+                break;
+            }
+        }
+    }
+
+    fn splice(&mut self, kept: usize, absorbed: usize) {
+        let next = self.members[kept].next;
+        self.members[kept].next = self.members[absorbed].next;
+        self.members[absorbed].next = next;
+    }
+
+    fn rewind(&mut self, steps: usize, users: usize) {
+        while self.trail.len > steps {
+            let step = self.trail.pop().unwrap();
+            if step.joined {
+                let kept = self.members[step.term].parent;
+                self.splice(kept, step.term);
+                self.members[kept].size -= self.members[step.term].size;
+                self.members[step.term].parent = step.term;
+            } else {
+                self.members[step.term].listed = false;
+            }
+        }
+        self.users.truncate(users);
+    }
+};

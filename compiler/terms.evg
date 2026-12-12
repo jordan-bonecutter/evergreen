@@ -1,0 +1,430 @@
+use linear::Linear;
+use std::map::HashMap;
+use term::Term;
+
+type Terms = struct {
+    all: Vec(Term),
+    children: Vec(usize),
+    names: Vec(str),
+    interned: HashMap(Vec(usize), usize),
+    key: Vec(usize),
+    linear: Linear,
+    stack: Vec(usize),
+    opposites: Vec(usize),
+    truth: usize,
+    falsity: usize,
+    times: usize,
+
+    fn new() -> Self {
+        let terms = Self { all: Vec(Term)::new(), children: Vec(usize)::new(), names: Vec(str)::new(), interned: HashMap(Vec(usize), usize)::new(), key: Vec(usize)::new(), linear: Linear::new(), stack: Vec(usize)::new(), opposites: Vec(usize)::new(), truth: 0, falsity: 0, times: 0 };
+        terms.unknown("none");
+        terms.falsity = terms.leaf(Term::TRUTH, 0);
+        terms.truth = terms.leaf(Term::TRUTH, 1);
+        terms.times = terms.unknown("times");
+        terms
+    }
+
+    fn start(&mut self, kind: usize, value: isize) {
+        self.key.clear();
+        self.key.push(kind);
+        self.key.push(value as usize);
+    }
+
+    fn finish(&mut self, count: usize) -> usize {
+        let found = self.interned.get(&self.key);
+        if found.is_some() {
+            return *found.unwrap();
+        }
+        let term = Term { kind: self.key[0], value: self.key[1] as isize, start: self.children.len, count: count, applies: self.key[0] == Term::APPLY };
+        for i in 2..self.key.len {
+            term.applies = term.applies || i < count + 2 && self.all[self.key[i]].applies;
+            self.children.push(self.key[i]);
+        }
+        self.all.push(term);
+        self.interned.insert(self.key.copy(), self.all.len - 1);
+        self.all.len - 1
+    }
+
+    fn leaf(&mut self, kind: usize, value: isize) -> usize {
+        self.start(kind, value);
+        self.finish(0)
+    }
+
+    fn unary(&mut self, kind: usize, value: isize, child: usize) -> usize {
+        self.start(kind, value);
+        self.key.push(child);
+        self.finish(1)
+    }
+
+    fn binary(&mut self, kind: usize, left: usize, right: usize) -> usize {
+        self.start(kind, 0);
+        self.key.push(left);
+        self.key.push(right);
+        self.finish(2)
+    }
+
+    fn number(&mut self, value: isize) -> usize {
+        self.leaf(Term::NUMBER, value)
+    }
+
+    fn unknown(&mut self, name: str) -> usize {
+        self.all.push(Term { kind: Term::UNKNOWN, value: self.names.len as isize, start: 0, count: 0, applies: false });
+        self.names.push(name);
+        self.all.len - 1
+    }
+
+    fn apply(&mut self, function: usize, arguments: &Vec(usize)) -> usize {
+        self.start(Term::APPLY, 0);
+        self.key.push(function);
+        self.key.extend(arguments);
+        self.finish(arguments.len + 1)
+    }
+
+    fn child(&self, term: usize, at: usize) -> usize {
+        self.children[self.all[term].start + at]
+    }
+
+    fn factor(&self, sum: usize, at: usize) -> isize {
+        self.children[self.all[sum].start + self.all[sum].count + at] as isize
+    }
+
+    fn spread(&mut self, term: usize, factor: isize) {
+        let info = self.all[term];
+        if info.kind != Term::NUMBER && info.kind != Term::SUM {
+            self.linear.add(factor, 1, term);
+            return;
+        }
+        self.linear.shift(factor, info.value);
+        for i in 0..info.count {
+            self.linear.add(factor, self.factor(term, i), self.children[info.start + i]);
+        }
+    }
+
+    fn total(&mut self) -> usize {
+        self.start(Term::SUM, self.linear.constant);
+        self.key.extend(&self.linear.atoms);
+        for i in 0..self.linear.coefficients.len {
+            self.key.push(self.linear.coefficients[i] as usize);
+        }
+        self.finish(self.linear.atoms.len)
+    }
+
+    fn combination(&mut self) -> usize {
+        if !self.linear.fits {
+            self.unknown("overflow")
+        } else if self.linear.atoms.len == 0 {
+            self.number(self.linear.constant)
+        } else if self.linear.atoms.len == 1 && self.linear.constant == 0 && self.linear.coefficients[0] == 1 {
+            self.linear.atoms[0]
+        } else {
+            self.total()
+        }
+    }
+
+    fn bounded(&mut self) -> usize {
+        self.linear.tighten();
+        let offset = self.linear.constant;
+        if !self.linear.fits {
+            return self.unknown("overflow");
+        }
+        if self.linear.atoms.len == 0 {
+            return if offset <= 0 { self.truth } else { self.falsity };
+        }
+        self.linear.constant = 0;
+        let part = self.total();
+        self.unary(Term::AT_MOST, offset, part)
+    }
+
+    fn combined(&mut self, left: usize, factor: isize, right: usize) -> usize {
+        self.linear.clear();
+        self.spread(left, 1);
+        self.spread(right, factor);
+        self.combination()
+    }
+
+    fn scaled(&mut self, term: usize, factor: isize) -> usize {
+        self.linear.clear();
+        self.spread(term, factor);
+        self.combination()
+    }
+
+    fn product(&mut self, left: usize, right: usize) -> usize {
+        if self.all[left].kind == Term::NUMBER {
+            self.scaled(right, self.all[left].value)
+        } else if self.all[right].kind == Term::NUMBER {
+            self.scaled(left, self.all[right].value)
+        } else {
+            self.start(Term::APPLY, 0);
+            self.key.push(self.times);
+            self.key.push(left.min(right));
+            self.key.push(left.max(right));
+            self.finish(3)
+        }
+    }
+
+    fn compared(&mut self, left: usize, right: usize, gap: isize) -> usize {
+        self.linear.clear();
+        self.spread(left, 1);
+        self.spread(right, -1);
+        self.linear.shift(1, gap);
+        self.bounded()
+    }
+
+    fn apart(&mut self, equality: usize) -> usize {
+        let below = self.compared(self.child(equality, 0), self.child(equality, 1), 1);
+        let above = self.compared(self.child(equality, 1), self.child(equality, 0), 1);
+        self.either(below, above)
+    }
+
+    fn equal(&mut self, left: usize, right: usize) -> usize {
+        if left == right {
+            self.truth
+        } else if left == self.truth {
+            right
+        } else if right == self.truth {
+            left
+        } else if left == self.falsity {
+            self.not(right)
+        } else if right == self.falsity {
+            self.not(left)
+        } else if self.all[left].kind == Term::NUMBER && self.all[right].kind == Term::NUMBER {
+            self.falsity
+        } else {
+            self.binary(Term::EQUAL, left.min(right), left.max(right))
+        }
+    }
+
+    fn not(&mut self, proposition: usize) -> usize {
+        while self.opposites.len <= proposition {
+            self.opposites.push(0);
+        }
+        if self.opposites[proposition] == 0 {
+            let opposite = self.negated(proposition);
+            self.opposites[proposition] = opposite;
+        }
+        self.opposites[proposition]
+    }
+
+    fn negated(&mut self, proposition: usize) -> usize {
+        let info = self.all[proposition];
+        if info.kind == Term::TRUTH {
+            if proposition == self.truth { self.falsity } else { self.truth }
+        } else if info.kind == Term::NOT {
+            self.child(proposition, 0)
+        } else if info.kind == Term::AT_MOST {
+            self.linear.clear();
+            self.spread(self.child(proposition, 0), -1);
+            self.linear.shift(-1, info.value);
+            self.linear.shift(1, 1);
+            self.bounded()
+        } else if info.kind == Term::BOTH || info.kind == Term::EITHER {
+            let left = self.not(self.child(proposition, 0));
+            let right = self.not(self.child(proposition, 1));
+            if info.kind == Term::BOTH { self.either(left, right) } else { self.both(left, right) }
+        } else if info.kind == Term::IMPLIES {
+            let right = self.not(self.child(proposition, 1));
+            self.both(self.child(proposition, 0), right)
+        } else {
+            self.unary(Term::NOT, 0, proposition)
+        }
+    }
+
+    fn joined(&mut self, kind: usize, left: usize, right: usize, neutral: usize) -> usize {
+        if left == right || right == neutral {
+            left
+        } else if left == neutral || self.all[right].kind == Term::TRUTH {
+            right
+        } else if self.all[left].kind == Term::TRUTH {
+            left
+        } else {
+            self.binary(kind, left, right)
+        }
+    }
+
+    fn both(&mut self, left: usize, right: usize) -> usize {
+        self.joined(Term::BOTH, left, right, self.truth)
+    }
+
+    fn either(&mut self, left: usize, right: usize) -> usize {
+        self.joined(Term::EITHER, left, right, self.falsity)
+    }
+
+    fn implies(&mut self, left: usize, right: usize) -> usize {
+        if left == self.falsity || right == self.truth || left == right {
+            self.truth
+        } else if left == self.truth {
+            right
+        } else if right == self.falsity {
+            self.not(left)
+        } else {
+            self.binary(Term::IMPLIES, left, right)
+        }
+    }
+
+    fn every(&mut self, variable: usize, body: usize) -> usize {
+        if self.all[body].kind == Term::TRUTH { body } else { self.binary(Term::ALL, variable, body) }
+    }
+
+    fn rebuilt(&mut self, info: Term, first: usize) -> usize {
+        let left = self.stack[first];
+        let right = *self.stack.last();
+        if info.kind == Term::APPLY && left == self.times {
+            self.product(self.stack[first + 1], right)
+        } else if info.kind == Term::APPLY {
+            self.start(Term::APPLY, 0);
+            for i in first..self.stack.len {
+                self.key.push(self.stack[i]);
+            }
+            self.finish(info.count)
+        } else if info.kind == Term::SUM {
+            self.linear.clear();
+            self.linear.shift(1, info.value);
+            for i in 0..info.count {
+                self.spread(self.stack[first + i], self.children[info.start + info.count + i] as isize);
+            }
+            self.combination()
+        } else if info.kind == Term::AT_MOST {
+            self.linear.clear();
+            self.linear.shift(1, info.value);
+            self.spread(left, 1);
+            self.bounded()
+        } else if info.kind == Term::EQUAL {
+            self.equal(left, right)
+        } else if info.kind == Term::NOT {
+            self.not(left)
+        } else if info.kind == Term::BOTH {
+            self.both(left, right)
+        } else if info.kind == Term::EITHER {
+            self.either(left, right)
+        } else if info.kind == Term::IMPLIES {
+            self.implies(left, right)
+        } else {
+            self.every(left, right)
+        }
+    }
+
+    fn replaced(&mut self, term: usize, from: usize, to: usize) -> usize {
+        let info = self.all[term];
+        if term == from {
+            return to;
+        }
+        let first = self.stack.len;
+        let changed = false;
+        for i in 0..info.count {
+            let child = self.children[info.start + i];
+            let replacement = if child < from { child } else { self.replaced(child, from, to) };
+            changed = changed || replacement != child;
+            self.stack.push(replacement);
+        }
+        let rebuilt = if changed { self.rebuilt(info, first) } else { term };
+        self.stack.truncate(first);
+        rebuilt
+    }
+
+    fn binding(&self, pattern: usize, target: usize, variable: usize) -> usize {
+        let from = self.all[pattern];
+        let to = self.all[target];
+        if pattern == variable {
+            return target;
+        }
+        if from.kind != to.kind || from.count != to.count {
+            return 0;
+        }
+        for i in 0..from.count {
+            let bound = self.binding(self.children[from.start + i], self.children[to.start + i], variable);
+            if bound != 0 {
+                return bound;
+            }
+        }
+        0
+    }
+
+    fn applications(&self, term: usize, found: &mut Vec(usize)) {
+        let info = self.all[term];
+        if info.kind == Term::APPLY {
+            found.push(term);
+        }
+        for i in 0..info.count {
+            self.applications(self.children[info.start + i], found);
+        }
+    }
+
+    fn conclusion(&self, body: usize) -> usize {
+        let conclusion = body;
+        while self.all[conclusion].kind == Term::IMPLIES || self.all[conclusion].kind == Term::ALL {
+            conclusion = self.child(conclusion, 1);
+        }
+        conclusion
+    }
+
+    fn series(&self, sum: usize, sign: isize, separator: str) -> String {
+        let shown = String::new();
+        for i in 0..self.all[sum].count {
+            let factor = sign * self.factor(sum, i);
+            if factor > 0 {
+                let atom = self.show(self.child(sum, i));
+                append(&mut shown, separator, if factor == 1 { atom } else { "{factor}*{atom}" });
+            }
+        }
+        shown
+    }
+
+    fn show(&self, term: usize) -> String {
+        let info = self.all[term];
+        if info.kind == Term::NUMBER {
+            "{info.value}"
+        } else if info.kind == Term::UNKNOWN {
+            "{self.names[info.value as usize]}"
+        } else if info.kind == Term::TRUTH {
+            if term == self.truth { "true" } else { "false" }
+        } else if info.kind == Term::APPLY {
+            let arguments = String::new();
+            for i in 1..info.count {
+                append(&mut arguments, ", ", self.show(self.child(term, i)));
+            }
+            "{self.show(self.child(term, 0))}({arguments})"
+        } else if info.kind == Term::SUM {
+            let added = self.series(term, 1, " + ");
+            let taken = self.series(term, -1, " - ");
+            if info.value != 0 || added.len() == 0 {
+                append(&mut added, " + ", "{info.value}");
+            }
+            if taken.len() == 0 { added } else { "{added} - {taken}" }
+        } else if info.kind == Term::AT_MOST {
+            let left = self.series(self.child(term, 0), 1, " + ");
+            let right = self.series(self.child(term, 0), -1, " + ");
+            let limit = -info.value;
+            if left.len() == 0 || info.value > 0 && right.len() != 0 {
+                append(&mut left, " + ", "{info.value}");
+            } else if right.len() == 0 || info.value < 0 {
+                append(&mut right, " + ", "{limit}");
+            }
+            "{left} <= {right}"
+        } else if info.kind == Term::NOT {
+            "!{self.show(self.child(term, 0))}"
+        } else if info.kind == Term::ALL {
+            "all {self.show(self.child(term, 0))}. {self.show(self.child(term, 1))}"
+        } else {
+            "({self.show(self.child(term, 0))} {symbol(info.kind)} {self.show(self.child(term, 1))})"
+        }
+    }
+};
+
+fn symbol(kind: usize) -> str {
+    if kind == Term::EQUAL {
+        "=="
+    } else if kind == Term::BOTH {
+        "&&"
+    } else if kind == Term::EITHER {
+        "||"
+    } else {
+        "==>"
+    }
+}
+
+fn append(shown: &mut String, separator: str, more: String) {
+    if shown.len() != 0 {
+        shown.push_str(separator);
+    }
+    shown.push_str(more.as_str());
+}

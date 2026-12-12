@@ -1,0 +1,74 @@
+use exact::Exact;
+
+type Linear = struct {
+    constant: isize,
+    coefficients: Vec(isize),
+    atoms: Vec(usize),
+    fits: bool,
+
+    fn new() -> Self {
+        Self { constant: 0, coefficients: Vec(isize)::new(), atoms: Vec(usize)::new(), fits: true }
+    }
+
+    fn clear(&mut self) {
+        self.constant = 0;
+        self.coefficients.clear();
+        self.atoms.clear();
+        self.fits = true;
+    }
+
+    fn shift(&mut self, factor: isize, amount: isize) {
+        let shifted = Exact::combined(self.constant, factor, amount);
+        self.constant = shifted.value;
+        self.fits = self.fits && shifted.fits;
+    }
+
+    fn add(&mut self, factor: isize, coefficient: isize, atom: usize) {
+        let at = self.atoms.len;
+        while at > 0 && self.atoms[at - 1] > atom {
+            at -= 1;
+        }
+        if at == 0 || self.atoms[at - 1] != atom {
+            self.atoms.insert(at, atom);
+            self.coefficients.insert(at, 0);
+            at += 1;
+        }
+        let total = Exact::combined(self.coefficients[at - 1], factor, coefficient);
+        self.coefficients[at - 1] = total.value;
+        self.fits = self.fits && total.fits && total.value != isize::MIN;
+        if total.value == 0 {
+            self.atoms.remove(at - 1);
+            self.coefficients.remove(at - 1);
+        }
+    }
+
+    fn divisor(&self) -> isize {
+        let divisor: isize = 0;
+        for i in 0..self.coefficients.len {
+            if divisor == 1 {
+                return 1;
+            }
+            let rest = self.coefficients[i].abs();
+            while rest != 0 {
+                let remainder = divisor % rest;
+                divisor = rest;
+                rest = remainder;
+            }
+        }
+        divisor
+    }
+
+    fn tighten(&mut self) {
+        if !self.fits {
+            return;
+        }
+        let divisor = self.divisor();
+        if divisor < 2 {
+            return;
+        }
+        for i in 0..self.coefficients.len {
+            self.coefficients[i] = self.coefficients[i] / divisor;
+        }
+        self.constant = self.constant / divisor + (self.constant % divisor > 0) as isize;
+    }
+};
