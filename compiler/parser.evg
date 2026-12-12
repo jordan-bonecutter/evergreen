@@ -1,0 +1,613 @@
+use node::*;
+use operator::*;
+use sources::Sources;
+use token::*;
+use tree::Tree;
+
+const PROOF_WORDS = "fact trustme cases unfold prove";
+
+type Parser = struct {
+    sources: &Sources,
+    tree: &mut Tree,
+    tokens: Vec(Token),
+    at: usize,
+
+    fn token(&self) -> &Token {
+        self.tokens.index(self.at)
+    }
+
+    fn ahead(&self, by: usize) -> &Token {
+        self.tokens.index(usize::min(self.at + by, self.tokens.len - 1))
+    }
+
+    fn position(&self) -> usize {
+        self.token().at
+    }
+
+    fn fail(&self, message: String) -> never {
+        self.sources.fail(self.position(), message)
+    }
+
+    fn is(&self, punct: str) -> bool {
+        self.ahead_is(0, punct)
+    }
+
+    fn ahead_is(&self, by: usize, punct: str) -> bool {
+        let token = self.ahead(by);
+        token.kind == PUNCT && token.text == punct
+    }
+
+    fn word(&self, word: str) -> bool {
+        let token = self.token();
+        token.kind == WORD && token.text == word
+    }
+
+    fn eat(&mut self, punct: str) -> bool {
+        let found = self.is(punct);
+        if found {
+            self.at += 1;
+        }
+        found
+    }
+
+    fn eat_word(&mut self, word: str) -> bool {
+        let found = self.word(word);
+        if found {
+            self.at += 1;
+        }
+        found
+    }
+
+    fn expect(&mut self, punct: str) {
+        if !self.eat(punct) {
+            self.fail("expected `{punct}`, found {self.shown()}");
+        }
+    }
+
+    fn shown(&self) -> String {
+        let token = self.token();
+        if token.kind == WORD || token.kind == PUNCT {
+            return "`{token.text}`";
+        }
+        if token.kind == NUMERAL {
+            return "`{token.value}`";
+        }
+        if token.kind == END {
+            return "the end of the file";
+        }
+        "a string"
+    }
+
+    fn name(&mut self) -> str {
+        if self.token().kind != WORD {
+            self.fail("expected a name, found {self.shown()}");
+        }
+        self.at += 1;
+        self.tokens.index(self.at - 1).text
+    }
+
+    fn named(&mut self) -> usize {
+        let at = self.position();
+        let name = self.name();
+        self.tree.add(NAME, at, Named { name: name })
+    }
+
+    fn file(&mut self) -> usize {
+        let items = Vec(usize)::new();
+        while self.token().kind != END {
+            self.item_into(&mut items);
+        }
+        self.tree.list(&items)
+    }
+
+    fn item_into(&mut self, items: &mut Vec(usize)) {
+        let item = self.item();
+        if item != NONE {
+            items.push(item);
+        }
+    }
+
+    fn item(&mut self) -> usize {
+        let at = self.position();
+        if self.eat_word("use") {
+            return self.import(at);
+        }
+        if self.eat_word("type") {
+            return self.constant(at);
+        }
+        if self.eat_word("const") {
+            return self.constant(at);
+        }
+        if self.eat_word("prop") {
+            self.skip_statement();
+            return NONE;
+        }
+        if self.eat_word("lemma") {
+            self.function(false, at);
+            return NONE;
+        }
+        let ideal = self.eat_word("ideal");
+        if !self.eat_word("fn") {
+            self.fail("expected an item, found {self.shown()}");
+        }
+        let declaration = self.function(ideal, at);
+        if self.tree.declarations.index(declaration).is_op {
+            self.expect(";");
+        }
+        self.tree.add(FUNCTION, at, Function { declaration: declaration })
+    }
+
+    fn import(&mut self, at: usize) -> usize {
+        let names = Vec(usize)::new();
+        let glob = false;
+        names.push(self.named());
+        while self.eat("::") {
+            if self.eat("*") {
+                glob = true;
+            } else {
+                names.push(self.named());
+            }
+        }
+        self.expect(";");
+        let path = self.tree.list(&names);
+        self.tree.add(USE, at, Use { path: path, glob: glob })
+    }
+
+    fn constant(&mut self, at: usize) -> usize {
+        let name = self.name();
+        if self.eat(":") {
+            self.expression();
+        }
+        self.expect("=");
+        let value = self.expression();
+        self.expect(";");
+        self.tree.add(CONST, at, Binding { name: name, value: value })
+    }
+
+    fn function(&mut self, ideal: bool, at: usize) -> usize {
+        let name = if self.is("(") { "" } else { self.name() };
+        self.expect("(");
+        let parameters = Vec(usize)::new();
+        while !self.eat(")") {
+            parameters.push(self.parameter());
+            if !self.is(")") {
+                self.expect(",");
+            }
+        }
+        let result: usize = if self.eat("->") { self.bare() } else { NONE };
+        while self.eat_word("where") || self.eat_word("ensures") {
+            self.bare();
+        }
+        let is_op = self.eat("=");
+        let body = if is_op { self.expression() } else { self.block() };
+        let list = self.tree.list(&parameters);
+        self.tree.declare(Declaration { name: name, ideal: ideal, parameters: list, result: result, body: body, is_op: is_op, at: at })
+    }
+
+    fn parameter(&mut self) -> usize {
+        let at = self.position();
+        if self.eat("&") {
+            let mutable = self.eat_word("mut");
+            if !self.eat_word("self") {
+                self.fail("expected `self`");
+            }
+            let own = self.tree.add(NAME, at, Named { name: "Self" });
+            let borrowed = self.tree.add(BORROW, at, Borrow { mutable: mutable, operand: own });
+            return self.tree.add(PARAMETER, at, Binding { name: "self", value: borrowed });
+        }
+        let name = self.name();
+        if name == "self" && !self.is(":") {
+            let own = self.tree.add(NAME, at, Named { name: "Self" });
+            return self.tree.add(PARAMETER, at, Binding { name: name, value: own });
+        }
+        self.expect(":");
+        let annotation = self.expression();
+        self.tree.add(PARAMETER, at, Binding { name: name, value: annotation })
+    }
+
+    fn body(&mut self) -> Body {
+        self.expect("\{");
+        let fields = Vec(usize)::new();
+        let items = Vec(usize)::new();
+        while !self.eat("\}") {
+            if self.ahead_is(1, ":") {
+                let at = self.position();
+                let name = self.name();
+                self.expect(":");
+                let annotation = self.expression();
+                fields.push(self.tree.add(MEMBER, at, Binding { name: name, value: annotation }));
+                if !self.eat(";") && !self.eat(",") && !self.is("\}") {
+                    self.fail("expected `;` after a field, found {self.shown()}");
+                }
+            } else {
+                self.item_into(&mut items);
+            }
+        }
+        let field_list = self.tree.list(&fields);
+        let item_list = self.tree.list(&items);
+        Body { fields: field_list, items: item_list }
+    }
+
+    fn invariant(&mut self) {
+        if self.eat_word("where") {
+            self.bare();
+        }
+    }
+
+    fn skip_statement(&mut self) {
+        let depth: i64 = 0;
+        while self.token().kind != END {
+            if self.is("(") || self.is("[") || self.is("\{") {
+                depth += 1;
+            } else if self.is(")") || self.is("]") {
+                depth -= 1;
+            } else if self.is("\}") {
+                depth -= 1;
+                let next = self.ahead(1);
+                let continues = next.kind == WORD && (next.text == "else" || next.text == "by");
+                if depth == 0 && !continues {
+                    self.at += 1;
+                    self.eat(";");
+                    return;
+                }
+            } else if self.is(";") && depth == 0 {
+                self.at += 1;
+                return;
+            }
+            self.at += 1;
+        }
+    }
+
+    fn starts_proof(&self) -> bool {
+        for word in PROOF_WORDS.split(' ') {
+            if self.word(word) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn block(&mut self) -> usize {
+        let open = self.position();
+        self.expect("\{");
+        let statements = Vec(usize)::new();
+        let tail: usize = NONE;
+        while !self.eat("\}") {
+            if self.eat(";") {
+                continue;
+            }
+            if self.starts_proof() {
+                self.skip_statement();
+                continue;
+            }
+            let statement = self.statement();
+            if self.tree.nodes.index(statement).kind < LET && !self.ends_statement(statement) {
+                tail = statement;
+                self.expect("\}");
+                break;
+            }
+            statements.push(statement);
+        }
+        let list = self.tree.list(&statements);
+        self.tree.add(BLOCK, open, Block { statements: list, tail: tail })
+    }
+
+    fn ends_statement(&mut self, expression: usize) -> bool {
+        let kind = self.tree.nodes.index(expression).kind;
+        if self.is("\}") {
+            return false;
+        }
+        if self.eat(";") || kind == IF || kind == BLOCK {
+            return true;
+        }
+        self.fail("expected `;`, found {self.shown()}")
+    }
+
+    fn statement(&mut self) -> usize {
+        let at = self.position();
+        if self.eat_word("let") {
+            let name = self.name();
+            let annotation: usize = if self.eat(":") { self.expression() } else { NONE };
+            self.expect("=");
+            let value = self.expression();
+            self.expect(";");
+            return self.tree.add(LET, at, Let { name: name, annotation: annotation, value: value });
+        }
+        if self.eat_word("while") {
+            let condition = self.bare();
+            let body = self.block();
+            return self.tree.add(WHILE, at, While { condition: condition, body: body });
+        }
+        if self.eat_word("for") {
+            return self.loop_over(at);
+        }
+        if self.eat_word("break") {
+            self.expect(";");
+            return self.tree.add(BREAK, at, ());
+        }
+        if self.eat_word("continue") {
+            self.expect(";");
+            return self.tree.add(CONTINUE, at, ());
+        }
+        if self.eat_word("return") {
+            let value: usize = if self.is(";") { NONE } else { self.expression() };
+            self.expect(";");
+            return self.tree.add(RETURN, at, Return { value: value });
+        }
+        if self.word("if") || self.is("\{") {
+            return self.primary();
+        }
+        let target = self.expression();
+        if self.eat("=") {
+            let value = self.expression();
+            self.expect(";");
+            return self.tree.add(ASSIGN, at, Assign { target: target, value: value });
+        }
+        let operator = compound_operator(self.token().text);
+        if self.token().kind != PUNCT || operator == NO_OPERATOR {
+            return target;
+        }
+        self.at += 1;
+        let operand = self.expression();
+        self.expect(";");
+        let value = self.tree.add(BINARY, at, Binary { operator: operator, left: target, right: operand });
+        self.tree.add(ASSIGN, at, Assign { target: target, value: value })
+    }
+
+    fn loop_over(&mut self, at: usize) -> usize {
+        let name = self.name();
+        if !self.eat_word("in") {
+            self.fail("expected `in`");
+        }
+        let from = self.bare();
+        if !self.eat("..") {
+            let body = self.block();
+            return self.tree.add(EACH, at, Each { name: name, iterable: from, body: body });
+        }
+        let to = self.bare();
+        let body = self.block();
+        self.tree.add(FOR, at, For { name: name, from: from, to: to, body: body })
+    }
+
+    fn expression(&mut self) -> usize {
+        self.binary(LOWEST, true)
+    }
+
+    fn bare(&mut self) -> usize {
+        self.binary(LOWEST, false)
+    }
+
+    fn binary(&mut self, lowest: usize, literals: bool) -> usize {
+        let left = self.cast(literals);
+        while true {
+            let token = self.token();
+            let operator = token.operator;
+            if operator == NO_OPERATOR || level(operator) < lowest {
+                break;
+            }
+            let at = token.at;
+            self.at += 1;
+            let right = self.binary(level(operator) + 1, literals);
+            left = self.tree.add(BINARY, at, Binary { operator: operator, left: left, right: right });
+        }
+        left
+    }
+
+    fn cast(&mut self, literals: bool) -> usize {
+        let value = self.unary(literals);
+        while self.word("as") {
+            let at = self.position();
+            self.at += 1;
+            let target = self.unary(literals);
+            value = self.tree.add(CAST, at, Cast { value: value, target: target });
+        }
+        value
+    }
+
+    fn unary(&mut self, literals: bool) -> usize {
+        let at = self.position();
+        if self.eat("&") {
+            let mutable = self.eat_word("mut");
+            let operand = self.unary(literals);
+            return self.tree.add(BORROW, at, Borrow { mutable: mutable, operand: operand });
+        }
+        let operator: usize = if self.is("-") { NEG } else if self.is("!") { NOT } else if self.is("*") { DEREF } else { NO_OPERATOR };
+        if operator == NO_OPERATOR {
+            return self.postfix(literals);
+        }
+        self.at += 1;
+        let operand = self.unary(literals);
+        self.tree.add(UNARY, at, Unary { operator: operator, operand: operand })
+    }
+
+    fn arguments(&mut self) -> usize {
+        let arguments = Vec(usize)::new();
+        while !self.eat(")") {
+            let at = self.position();
+            let named = self.token().kind == WORD && self.ahead_is(1, ":");
+            let name = if named { self.name() } else { "" };
+            if named {
+                self.at += 1;
+            }
+            let value = self.expression();
+            arguments.push(self.tree.add(ARGUMENT, at, Binding { name: name, value: value }));
+            if !self.is(")") {
+                self.expect(",");
+            }
+        }
+        self.tree.list(&arguments)
+    }
+
+    fn postfix(&mut self, literals: bool) -> usize {
+        let value = self.primary();
+        while true {
+            let at = self.position();
+            if self.eat("(") {
+                value = self.call(value, at);
+            } else if self.eat(".") {
+                let name = self.name();
+                value = self.tree.add(FIELD, at, Access { base: value, name: name });
+            } else if self.eat("::") {
+                let name = self.name();
+                value = self.tree.add(PATH, at, Access { base: value, name: name });
+            } else if self.eat("[") {
+                let index = self.expression();
+                self.expect("]");
+                value = self.tree.add(INDEX, at, Index { base: value, index: index });
+            } else if literals && self.starts_literal(value) {
+                value = self.literal(value, at);
+            } else {
+                break;
+            }
+        }
+        value
+    }
+
+    fn call(&mut self, callee: usize, at: usize) -> usize {
+        let arguments = self.arguments();
+        let node = self.tree.nodes.index(callee);
+        if node.kind != NAME || (node.payload as Named).name != "make_type" {
+            return self.tree.add(CALL, at, Call { callee: callee, arguments: arguments });
+        }
+        let items: usize = if self.is("\{") { self.body().items } else { self.tree.list(&Vec(usize)::new()) };
+        self.invariant();
+        self.tree.add(MAKE_TYPE, at, MakeType { arguments: arguments, items: items })
+    }
+
+    fn starts_literal(&self, value: usize) -> bool {
+        let kind = self.tree.nodes.index(value).kind;
+        let names_type = kind == NAME || kind == PATH || kind == CALL;
+        let field = self.ahead(1).kind == WORD && self.ahead_is(2, ":");
+        names_type && self.is("\{") && (self.ahead_is(1, "\}") || field)
+    }
+
+    fn literal(&mut self, of: usize, at: usize) -> usize {
+        self.at += 1;
+        let fields = Vec(usize)::new();
+        while !self.eat("\}") {
+            let field = self.position();
+            let name = self.name();
+            self.expect(":");
+            let value = self.expression();
+            fields.push(self.tree.add(INITIALIZER, field, Binding { name: name, value: value }));
+            if !self.is("\}") {
+                self.expect(",");
+            }
+        }
+        let list = self.tree.list(&fields);
+        self.tree.add(LITERAL, at, Literal { of: of, fields: list })
+    }
+
+    fn primary(&mut self) -> usize {
+        let token = *self.token();
+        let at = token.at;
+        if token.kind == NUMERAL {
+            self.at += 1;
+            return self.tree.add(NUMBER, at, Number { value: token.value });
+        }
+        if token.kind == QUOTE {
+            self.at += 1;
+            return self.tree.add(TEXT, at, Text { bytes: token.text });
+        }
+        if token.kind == FORMAT_OPEN {
+            return self.format(at);
+        }
+        if token.kind == WORD {
+            self.at += 1;
+            return self.worded(token.text, at);
+        }
+        if self.eat("(") {
+            if self.eat(")") {
+                return self.tree.add(UNIT, at, ());
+            }
+            let inner = self.expression();
+            self.expect(")");
+            return inner;
+        }
+        if self.eat("[") {
+            return self.list(at);
+        }
+        if self.is("\{") {
+            return self.block();
+        }
+        self.fail("expected an expression, found {self.shown()}")
+    }
+
+    fn format(&mut self, at: usize) -> usize {
+        self.at += 1;
+        let pieces = Vec(usize)::new();
+        while self.token().kind != FORMAT_CLOSE {
+            let piece = *self.token();
+            self.at += 1;
+            if piece.kind == QUOTE {
+                pieces.push(self.tree.add(PIECE, piece.at, Text { bytes: piece.text }));
+                continue;
+            }
+            pieces.push(self.expression());
+            if self.token().kind != HOLE_CLOSE {
+                self.fail("expected `\}`, found {self.shown()}");
+            }
+            self.at += 1;
+        }
+        self.at += 1;
+        let list = self.tree.list(&pieces);
+        self.tree.add(FORMAT, at, Items { items: list })
+    }
+
+    fn list(&mut self, at: usize) -> usize {
+        let elements = Vec(usize)::new();
+        while !self.eat("]") {
+            elements.push(self.expression());
+            if elements.len == 1 && self.eat(";") {
+                let count = self.expression();
+                self.expect("]");
+                return self.tree.add(REPEAT, at, Repeat { value: elements[0], count: count });
+            }
+            if !self.is("]") {
+                self.expect(",");
+            }
+        }
+        let list = self.tree.list(&elements);
+        self.tree.add(LIST, at, Items { items: list })
+    }
+
+    fn worded(&mut self, word: str, at: usize) -> usize {
+        if word == "true" || word == "false" {
+            return self.tree.add(BOOLEAN, at, Flag { value: word == "true" });
+        }
+        if word == "if" {
+            return self.conditional(at);
+        }
+        if word == "struct" {
+            let body = self.body();
+            self.invariant();
+            return self.tree.add(STRUCT, at, body);
+        }
+        if (word == "fn" && self.is("(")) || (word == "ideal" && self.eat_word("fn")) {
+            let declaration = self.function(word == "ideal", at);
+            return self.tree.add(FUNCTION, at, Function { declaration: declaration });
+        }
+        if word == "forall" {
+            self.expect("(");
+            self.arguments();
+            self.invariant();
+            self.block();
+            return self.tree.add(FORALL, at, ());
+        }
+        self.tree.add(NAME, at, Named { name: word })
+    }
+
+    fn conditional(&mut self, at: usize) -> usize {
+        let condition = self.bare();
+        let then = self.block();
+        let otherwise: usize = NONE;
+        if self.eat_word("else") {
+            if self.word("if") {
+                otherwise = self.primary();
+            } else {
+                otherwise = self.block();
+            }
+        }
+        self.tree.add(IF, at, If { condition: condition, then: then, otherwise: otherwise })
+    }
+};

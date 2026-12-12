@@ -1,0 +1,44 @@
+use platform::system::exit;
+use source::Source;
+
+type Sources = struct {
+    files: Vec(Source),
+    end: usize,
+
+    fn new() -> Self {
+        Self { files: Vec(Source)::new(), end: 1 }
+    }
+
+    fn add(&mut self, path: str, text: str) -> usize {
+        self.files.push(Source { path: path, text: text, start: self.end });
+        self.end += text.len + 1;
+        self.files.len - 1
+    }
+
+    fn file_at(&self, at: usize) -> &Source {
+        let file = self.files.len - 1;
+        while self.files[file].start > at {
+            file -= 1;
+        }
+        self.files.index(file)
+    }
+
+    fn fail(&self, at: usize, message: String) -> never {
+        if at == 0 {
+            eprint("{message}\n");
+            exit(1);
+        }
+        let file = self.file_at(at);
+        let line: usize = 1;
+        let column: usize = 1;
+        for i in 0..at - file.start {
+            column += 1;
+            if file.text[i] == '\n' {
+                line += 1;
+                column = 1;
+            }
+        }
+        eprint("{file.path}:{line}:{column}: {message}\n");
+        exit(1)
+    }
+};
