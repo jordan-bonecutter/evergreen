@@ -1,0 +1,68 @@
+ideal fn formatter(T: type) -> fn {
+    fn(value: T, to: &mut String) {
+        let digits: array(u8, 20) = [0; 20];
+        let negative = value < 0;
+        let rest = if negative { 0 - value as u64 } else { value as u64 };
+        let at: usize = 20;
+        while at == 20 || rest != 0 {
+            at -= 1;
+            digits[at] = '0' + (rest % 10) as u8;
+            rest /= 10;
+        }
+        if negative {
+            to.push('-');
+        }
+        to.push_str(str { data: &digits[at] as &array_head(u8), len: 20 - at });
+    }
+}
+
+ideal fn parser(T: type) -> fn {
+    fn(text: str) -> Option(T) {
+        let negative = T::MIN < 0 && text.starts_with("-");
+        let from: usize = if negative || text.starts_with("+") { 1 } else { 0 };
+        if from == text.len {
+            return Option(T)::none();
+        }
+        let value: T = 0;
+        for i in from..text.len {
+            let byte = text.data[i];
+            if byte < '0' || byte > '9' {
+                return Option(T)::none();
+            }
+            let digit = (byte - '0') as T;
+            value = if negative { value * 10 - digit } else { value * 10 + digit };
+        }
+        Option(T)::some(value)
+    }
+}
+
+ideal fn hasher(T: type) -> fn {
+    fn(value: T) -> u64 {
+        let mixed = (value as u64 ^ 0x9E3779B97F4A7C15) * 0xBF58476D1CE4E5B9;
+        mixed ^ (mixed >> 32)
+    }
+}
+
+ideal fn smaller(T: type) -> fn {
+    fn(a: T, b: T) -> T {
+        if b < a { b } else { a }
+    }
+}
+
+ideal fn larger(T: type) -> fn {
+    fn(a: T, b: T) -> T {
+        if a < b { b } else { a }
+    }
+}
+
+ideal fn bit_counter(T: type) -> fn {
+    fn(value: T) -> T {
+        let rest = value;
+        let count: T = 0;
+        while rest != 0 {
+            rest = rest & (rest - 1);
+            count += 1;
+        }
+        count
+    }
+}

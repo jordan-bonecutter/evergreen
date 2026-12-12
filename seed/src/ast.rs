@@ -44,6 +44,7 @@ pub enum Binary {
 pub enum ExprKind {
     Int(i128),
     Str(Rc<Vec<u8>>),
+    Format(Vec<Piece>),
     Bool(bool),
     Unit,
     Name(String),
@@ -64,6 +65,12 @@ pub enum ExprKind {
     MakeType(Vec<Arg>, Rc<Body>),
     Fn(Rc<FnDecl>),
     Forall,
+}
+
+#[derive(Debug)]
+pub enum Piece {
+    Text(Rc<Vec<u8>>),
+    Hole(Expr),
 }
 
 #[derive(Debug)]
@@ -97,6 +104,7 @@ pub enum StmtKind {
     Expr(Expr),
     While(Expr, Block),
     For(String, Expr, Expr, Block),
+    Each(String, Expr, Block),
     Break,
     Continue,
     Return(Option<Expr>),

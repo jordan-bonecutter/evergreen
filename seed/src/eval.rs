@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use crate::ast::{Arg, Binary, Block, Body, Expr, ExprKind, FnBody, FnDecl, Item, Stmt, StmtKind, Unary};
+use crate::ast::{Arg, Binary, Block, Body, Expr, ExprKind, FnBody, FnDecl, Item, Piece, Stmt, StmtKind, Unary};
 use crate::fault::{Fault, Res, Span, fail};
 use crate::lex::lex;
 use crate::parse::parse;
@@ -380,6 +380,10 @@ impl Eval {
         Some(Value::Type(self.intern(kind)))
     }
 
+    fn shown_bytes(&self, value: &Value, span: Span) -> Vec<u8> {
+        bytes_of(value, span).unwrap_or_else(|_| self.show_value(value).into_bytes())
+    }
+
     pub fn intern(&mut self, kind: Kind) -> TypeId {
         if let Some(id) = self.interned.get(&kind) {
             return *id;
@@ -660,32 +664,23 @@ impl Eval {
                 self.eval(expr, scope)?;
             }
             StmtKind::While(condition, body) => {
-                while self.truth(condition, scope)? {
-                    self.block(body, scope)?;
-                    match self.flow {
-                        Flow::Break => {
-                            self.flow = Flow::Next;
-                            break;
-                        }
-                        Flow::Continue => self.flow = Flow::Next,
-                        Flow::Return(_) => break,
-                        Flow::Next => {}
-                    }
-                }
+                while self.truth(condition, scope)? && self.turn(body, scope)? {}
             }
             StmtKind::For(name, from, to, body) => {
                 let (from, to) = (self.integer(from, scope)?, self.integer(to, scope)?);
                 for index in from..to {
                     self.bind(scope, name, Value::Int(index));
-                    self.block(body, scope)?;
-                    match self.flow {
-                        Flow::Break => {
-                            self.flow = Flow::Next;
-                            break;
-                        }
-                        Flow::Continue => self.flow = Flow::Next,
-                        Flow::Return(_) => break,
-                        Flow::Next => {}
+                    if !self.turn(body, scope)? {
+                        break;
+                    }
+                }
+            }
+            StmtKind::Each(name, items, body) => {
+                let Value::List(items) = self.eval(items, scope)? else { return fail(items.span, "ideal code can only loop over a list") };
+                for item in items.iter() {
+                    self.bind(scope, name, item.clone());
+                    if !self.turn(body, scope)? {
+                        break;
                     }
                 }
             }
@@ -699,6 +694,15 @@ impl Eval {
         Ok(())
     }
 
+    fn turn(&mut self, body: &Block, scope: ScopeId) -> Res<bool> {
+        self.block(body, scope)?;
+        let again = matches!(self.flow, Flow::Next | Flow::Continue);
+        if !matches!(self.flow, Flow::Return(_)) {
+            self.flow = Flow::Next;
+        }
+        Ok(again)
+    }
+
     fn arguments(&mut self, arguments: &[Arg], scope: ScopeId) -> Res<Vec<Value>> {
         arguments.iter().map(|argument| self.eval(&argument.value, scope)).collect()
     }
@@ -708,6 +712,19 @@ impl Eval {
         match &expr.kind {
             ExprKind::Int(value) => Ok(Value::Int(*value)),
             ExprKind::Str(bytes) => Ok(list_of(bytes)),
+            ExprKind::Format(pieces) => {
+                let mut text = Vec::new();
+                for piece in pieces {
+                    match piece {
+                        Piece::Text(bytes) => text.extend_from_slice(bytes),
+                        Piece::Hole(hole) => {
+                            let value = self.eval(hole, scope)?;
+                            text.extend(self.shown_bytes(&value, span));
+                        }
+                    }
+                }
+                Ok(list_of(&text))
+            }
             ExprKind::Bool(value) => Ok(Value::Bool(*value)),
             ExprKind::Unit => Ok(Value::Unit),
             ExprKind::Name(name) => self.lookup(scope, name, span),
@@ -717,6 +734,7 @@ impl Eval {
             }
             ExprKind::Field(base, name) => match self.eval(base, scope)? {
                 Value::Struct(_, fields) => fields.iter().find(|(field, _)| field == name).map(|(_, value)| value.clone()).ok_or_else(|| Fault::new(span, format!("there is no field `{name}`"))),
+                Value::List(_) => Err(Fault::actual(span)),
                 other => fail(span, format!("`{}` has no field `{name}`", self.show_value(&other))),
             },
             ExprKind::Call(callee, arguments) => self.eval_call(callee, arguments, scope, span),
@@ -802,6 +820,7 @@ impl Eval {
                     values.extend(self.arguments(arguments, scope)?);
                     self.call(method, values, span)
                 }
+                (Value::List(_), _) => Err(Fault::actual(span)),
                 _ => fail(span, format!("`{}` has no method `{name}`", self.show_value(&receiver))),
             };
         }
@@ -861,8 +880,8 @@ impl Eval {
             }
             Builtin::Fail => {
                 let values = self.arguments(arguments, scope)?;
-                let message = values.iter().map(|value| bytes_of(value, span).map_or_else(|_| self.show_value(value), |bytes| String::from_utf8_lossy(&bytes).into_owned())).collect::<Vec<_>>().join("");
-                fail(span, message)
+                let message = values.iter().flat_map(|value| self.shown_bytes(value, span)).collect::<Vec<_>>();
+                fail(span, String::from_utf8_lossy(&message))
             }
             Builtin::ByteFrom => match self.arguments(arguments, scope)?.as_slice() {
                 [Value::Int(byte)] if (0..256).contains(byte) => Ok(Value::Int(*byte)),
@@ -938,6 +957,15 @@ impl Eval {
             }
             (Binary::BitAnd, Value::Bool(left), Value::Bool(right)) => Value::Bool(*left && *right),
             (Binary::BitOr, Value::Bool(left), Value::Bool(right)) => Value::Bool(*left || *right),
+            (Binary::Lt | Binary::Le | Binary::Gt | Binary::Ge, Value::List(_), Value::List(_)) => {
+                let order = bytes_of(&left, span)?.cmp(&bytes_of(&right, span)?);
+                Value::Bool(match operator {
+                    Binary::Lt => order.is_lt(),
+                    Binary::Le => order.is_le(),
+                    Binary::Gt => order.is_gt(),
+                    _ => order.is_ge(),
+                })
+            }
             _ => return fail(span, format!("this operator does not apply to `{}` and `{}`", self.show_value(&left), self.show_value(&right))),
         };
         Ok(value)

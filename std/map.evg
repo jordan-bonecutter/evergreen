@@ -1,0 +1,63 @@
+ideal fn HashMap(K: type, V: type) -> type {
+    struct {
+        keys: Vec(K),
+        values: Vec(V),
+        slots: Vec(usize),
+
+        fn new() -> Self {
+            Self { keys: Vec(K)::new(), values: Vec(V)::new(), slots: Vec(usize)::filled(0, 8) }
+        }
+
+        fn len(&self) -> usize {
+            self.keys.len
+        }
+
+        fn slot(&self, key: &K) -> usize {
+            let mask = self.slots.len - 1;
+            let at = key.hash() as usize & mask;
+            while self.slots[at] != 0 && self.keys[self.slots[at] - 1] != *key {
+                at = (at + 1) & mask;
+            }
+            at
+        }
+
+        fn contains(&self, key: &K) -> bool {
+            self.slots[self.slot(key)] != 0
+        }
+
+        fn get(&self, key: &K) -> Option(&V) {
+            let entry = self.slots[self.slot(key)];
+            if entry == 0 {
+                return Option(&V)::none();
+            }
+            Option(&V)::some(self.values.index(entry - 1))
+        }
+
+        fn index(&self, key: &K) -> &V {
+            self.get(key).expect("the key is not in the map")
+        }
+
+        fn insert(&mut self, key: K, value: V) {
+            if self.keys.len * 2 >= self.slots.len {
+                self.grow();
+            }
+            let at = self.slot(&key);
+            let entry = self.slots[at];
+            if entry != 0 {
+                self.values[entry - 1] = value;
+                return;
+            }
+            self.keys.push(key);
+            self.values.push(value);
+            self.slots[at] = self.keys.len;
+        }
+
+        fn grow(&mut self) {
+            self.slots = Vec(usize)::filled(0, self.slots.len * 2);
+            for entry in 0..self.keys.len {
+                let at = self.slot(self.keys.index(entry));
+                self.slots[at] = entry + 1;
+            }
+        }
+    }
+}

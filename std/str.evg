@@ -1,0 +1,116 @@
+use std::split::Split;
+
+type str = struct {
+    data: &array_head(u8),
+    len: usize,
+
+    fn from_string(data: &array_head(u8), len: usize) -> Self {
+        Self { data: data, len: len }
+    }
+
+    fn len(&self) -> usize {
+        self.len
+    }
+
+    fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    fn index(&self, at: usize) -> &u8 {
+        if at >= self.len {
+            panic("byte {at} is past the end of a str of {self.len} bytes");
+        }
+        &self.data[at]
+    }
+
+    fn slice(&self, from: usize, to: usize) -> Self {
+        if from > to || to > self.len {
+            panic("the slice {from}..{to} does not fit a str of {self.len} bytes");
+        }
+        Self { data: &self.data[from] as &array_head(u8), len: to - from }
+    }
+
+    fn after(&self, from: usize) -> Self {
+        self.slice(from, self.len)
+    }
+
+    fn eq(self, other: Self) -> bool {
+        if self.len != other.len {
+            return false;
+        }
+        for i in 0..self.len {
+            if self.data[i] != other.data[i] {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn lt(self, other: Self) -> bool {
+        let shared = if self.len < other.len { self.len } else { other.len };
+        for i in 0..shared {
+            if self.data[i] != other.data[i] {
+                return self.data[i] < other.data[i];
+            }
+        }
+        self.len < other.len
+    }
+
+    fn starts_with(&self, prefix: Self) -> bool {
+        prefix.len <= self.len && self.slice(0, prefix.len) == prefix
+    }
+
+    fn ends_with(&self, suffix: Self) -> bool {
+        suffix.len <= self.len && self.after(self.len - suffix.len) == suffix
+    }
+
+    fn find(&self, byte: u8) -> Option(usize) {
+        for i in 0..self.len {
+            if self.data[i] == byte {
+                return Option(usize)::some(i);
+            }
+        }
+        Option(usize)::none()
+    }
+
+    fn trim(&self) -> Self {
+        let from: usize = 0;
+        let to = self.len;
+        while from < to && is_space(self.data[from]) {
+            from += 1;
+        }
+        while from < to && is_space(self.data[to - 1]) {
+            to -= 1;
+        }
+        self.slice(from, to)
+    }
+
+    fn split(&self, separator: u8) -> Split {
+        Split { rest: *self, separator: separator, done: false }
+    }
+
+    fn lines(&self) -> Split {
+        let text = if self.ends_with("\n") { self.slice(0, self.len - 1) } else { *self };
+        Split { rest: text, separator: '\n', done: text.len == 0 }
+    }
+
+    fn hash(&self) -> u64 {
+        let hash: u64 = 0xCBF29CE484222325;
+        for i in 0..self.len {
+            hash = (hash ^ self.data[i] as u64) * 0x100000001B3;
+        }
+        hash
+    }
+
+    fn format(&self, to: &mut String) {
+        to.push_str(*self);
+    }
+};
+
+fn is_space(byte: u8) -> bool {
+    byte == ' ' || byte == '\n' || byte == '\t' || byte == '\r'
+}
+
+fn is_digit(byte: u8) -> bool {
+    byte >= '0' && byte <= '9'
+}

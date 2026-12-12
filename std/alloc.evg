@@ -1,0 +1,54 @@
+use platform::system::exit;
+use platform::system::mmap;
+use platform::system::storage;
+use platform::system::write;
+
+const CURSOR = 0;
+const LIMIT = 1;
+const FREE = 2;
+const SMALLEST = 16;
+const CHUNK = 1 << 26;
+
+fn class_of(bytes: usize) -> usize {
+    let class: usize = 0;
+    while (SMALLEST << class) < bytes {
+        class += 1;
+    }
+    class
+}
+
+fn refill(bytes: usize) {
+    let words = storage();
+    let length = if bytes > CHUNK { bytes } else { CHUNK };
+    let chunk = mmap(0, length, 3, 0x22, -1, 0);
+    if chunk < 0 {
+        write(2, "out of memory\n".data, 14);
+        exit(1);
+    }
+    words[CURSOR] = chunk as usize;
+    words[LIMIT] = chunk as usize + length;
+}
+
+fn allocate(bytes: usize) -> owned(array_head(u8 | ())) {
+    let words = storage();
+    let class = class_of(bytes);
+    let free = words[FREE + class];
+    if free != 0 {
+        words[FREE + class] = (free as &array_head(usize))[0];
+        return free as owned(array_head(u8 | ()));
+    }
+    let size = SMALLEST << class;
+    if words[CURSOR] + size > words[LIMIT] {
+        refill(size);
+    }
+    let block = words[CURSOR];
+    words[CURSOR] = block + size;
+    block as owned(array_head(u8 | ()))
+}
+
+fn release(memory: owned(array_head(u8 | ())), bytes: usize) {
+    let words = storage();
+    let class = class_of(bytes);
+    (memory as &mut array_head(usize))[0] = words[FREE + class];
+    words[FREE + class] = memory as usize;
+}

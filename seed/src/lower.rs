@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use crate::ast::{Arg, Binary, Block, Expr, ExprKind, FnBody, Stmt, StmtKind, Unary};
+use crate::ast::{Arg, Binary, Block, Expr, ExprKind, FnBody, Piece, Stmt, StmtKind, Unary};
 use crate::eval::{Eval, FnId, Kind, ScopeId, TypeId, Value, bytes_of};
 use crate::fault::{Fault, Res, Span, fail};
 use crate::ir::{Function, Inst, Place, Program, Slot, call_layout};
@@ -157,6 +157,7 @@ impl Cx<'_, '_> {
         let relaxed = match (self.low.eval.kind(found), self.low.eval.kind(want)) {
             (Kind::Never, _) => true,
             (Kind::Ref(true, found), Kind::Ref(false, want)) => found == want,
+            (_, Kind::Union(members)) => members.contains(&found),
             _ => false,
         };
         if found == want || relaxed {
@@ -230,6 +231,7 @@ impl Cx<'_, '_> {
             ExprKind::Literal(ty, fields) => self.mentions_local(ty) || fields.iter().any(|(_, value)| self.mentions_local(value)),
             ExprKind::List(items) => items.iter().any(|item| self.mentions_local(item)),
             ExprKind::If(..) | ExprKind::Block(_) => true,
+            ExprKind::Format(pieces) => pieces.iter().any(|piece| matches!(piece, Piece::Hole(hole) if self.mentions_local(hole))),
         }
     }
 
@@ -360,7 +362,15 @@ impl Cx<'_, '_> {
     }
 
     fn method(&mut self, receiver: Operand, name: &str, arguments: &[Arg], span: Span) -> Res<Operand> {
-        let method = self.find_method(receiver.ty, name, span)?;
+        let mut method = self.find_method(receiver.ty, name, span)?;
+        let mut arguments = arguments;
+        if self.low.eval.fns[method as usize].decl.ideal {
+            let scope = self.scope;
+            let values = arguments.iter().map(|argument| self.eval().eval(&argument.value, scope)).collect::<Res<Vec<_>>>()?;
+            let Value::Fn(made) = self.eval().call(method, values, span)? else { return fail(span, format!("`{name}` is ideal, so it must return the function to call")) };
+            method = made;
+            arguments = &[];
+        }
         let signature = self.eval().signature(method)?;
         if signature.params.len() != arguments.len() + 1 {
             return fail(span, format!("`{name}` takes {} arguments, found {}", signature.params.len().saturating_sub(1), arguments.len()));
@@ -370,6 +380,45 @@ impl Cx<'_, '_> {
             operands.push(self.expr(&argument.value, Some(*want))?);
         }
         self.call(method, operands, span)
+    }
+
+    fn send(&mut self, receiver: Operand, name: &str, mut operands: Vec<Operand>, span: Span) -> Res<Operand> {
+        let method = self.find_method(receiver.ty, name, span)?;
+        let signature = self.eval().signature(method)?;
+        let Some(want) = signature.params.first() else { return fail(span, format!("`{name}` takes no `self`")) };
+        operands.insert(0, self.receiver(receiver, *want, span)?);
+        self.call(method, operands, span)
+    }
+
+    fn settled(&mut self, value: Operand, span: Span) -> Res<Operand> {
+        if value.fresh {
+            return Ok(Operand { fresh: false, ..value });
+        }
+        let slot = self.temp(value.ty, span)?;
+        self.store(slot.loc, value, span)?;
+        Ok(Operand { fresh: false, ..slot })
+    }
+
+    fn format(&mut self, pieces: &[Piece], span: Span) -> Res<Operand> {
+        let string = self.low.well_known("String", span)?;
+        let Some(new) = self.member_fn(string, "new", span)? else { return fail(span, "`String` has no `new`") };
+        let text = self.call(new, Vec::new(), span)?;
+        let target = Operand { ty: self.eval().intern(Kind::Ref(true, string)), loc: Loc::Frame(self.address(text)), fresh: false };
+        let plain = self.low.well_known("str", span)?;
+        for piece in pieces {
+            match piece {
+                Piece::Text(bytes) if bytes.is_empty() => {}
+                Piece::Text(bytes) => {
+                    let part = self.string(&crate::eval::list_of(bytes), plain, span)?;
+                    self.send(text, "push_str", vec![part], span)?;
+                }
+                Piece::Hole(hole) => {
+                    let value = self.expr(hole, None)?;
+                    self.send(value, "format", vec![target], hole.span)?;
+                }
+            }
+        }
+        Ok(text)
     }
 
     fn field(&mut self, mut base: Operand, name: &str, span: Span) -> Res<Operand> {
@@ -432,6 +481,10 @@ impl Cx<'_, '_> {
 
     fn operate(&mut self, operator: Binary, left: Operand, right: Operand, span: Span) -> Res<Operand> {
         if let Some(method) = self.member_fn(left.ty, method_name(operator), span)? {
+            let signature = self.eval().signature(method)?;
+            let [first, second] = signature.params[..] else { return fail(span, format!("`{}` must take two operands", method_name(operator))) };
+            let left = self.receiver(left, first, span)?;
+            let right = self.receiver(right, second, span).unwrap_or(right);
             return self.call(method, vec![left, right], span);
         }
         let (inner, left, right) = match operator {
@@ -459,6 +512,10 @@ impl Cx<'_, '_> {
         let want = match self.member_fn(left.ty, method_name(operator), right.span)? {
             Some(method) => self.eval().signature(method)?.params.get(1).copied().unwrap_or(left.ty),
             None => left.ty,
+        };
+        let want = match self.low.eval.kind(want) {
+            Kind::Ref(_, to) => *to,
+            _ => want,
         };
         Ok((left, self.expr(right, Some(want))?))
     }
@@ -554,6 +611,14 @@ impl Cx<'_, '_> {
     }
 
     fn branch(&mut self, condition: &Expr, then: &Block, otherwise: &Option<Box<Expr>>, expected: Option<TypeId>, span: Span) -> Res<Operand> {
+        if let Some(Value::Bool(known)) = self.ideal(condition)? {
+            return match (known, otherwise) {
+                (true, Some(_)) => self.block(then, expected),
+                (true, None) => self.block(then, None).and_then(|_| self.unit(span)),
+                (false, Some(otherwise)) => self.expr(otherwise, expected),
+                (false, None) => self.unit(span),
+            };
+        }
         let boolean = self.low.well_known("bool", span)?;
         let condition_value = self.expr(condition, Some(boolean))?;
         self.fits(condition_value.ty, boolean, condition.span)?;
@@ -593,7 +658,9 @@ impl Cx<'_, '_> {
 
     fn expr(&mut self, expr: &Expr, expected: Option<TypeId>) -> Res<Operand> {
         let span = expr.span;
-        if !matches!(expr.kind, ExprKind::As(..)) {
+        let array = expected.is_some_and(|ty| matches!(self.low.eval.kind(ty), Kind::Array(..)));
+        let piecewise = matches!(expr.kind, ExprKind::As(..) | ExprKind::Literal(..)) || (array && matches!(expr.kind, ExprKind::List(_) | ExprKind::Repeat(..)));
+        if !piecewise {
             if let Some(value) = self.ideal(expr)? {
                 return self.materialize(value, expected, span);
             }
@@ -646,6 +713,7 @@ impl Cx<'_, '_> {
                 self.list(&vec![&**item; count.max(0) as usize], expected, span)
             }
             ExprKind::If(condition, then, otherwise) => self.branch(condition, then, otherwise, expected, span),
+            ExprKind::Format(pieces) => self.format(pieces, span),
             ExprKind::Block(block) => self.block(block, expected),
             _ => fail(span, "this exists only at compile time"),
         }
@@ -724,7 +792,13 @@ impl Cx<'_, '_> {
                 Ok(false)
             }
             StmtKind::For(name, from, to, body) => {
-                let (start, end) = self.pair(from, to, Binary::Lt)?;
+                let (start, end) = match (self.ideal(from)?, self.ideal(to)?) {
+                    (Some(start), Some(end)) => {
+                        let counter = self.low.well_known("usize", span)?;
+                        (self.materialize(start, Some(counter), from.span)?, self.materialize(end, Some(counter), to.span)?)
+                    }
+                    _ => self.pair(from, to, Binary::Lt)?,
+                };
                 let index = self.temp(start.ty, span)?;
                 self.store(index.loc, start, span)?;
                 let limit = self.temp(end.ty, span)?;
@@ -747,6 +821,27 @@ impl Cx<'_, '_> {
                 self.store(index.loc, next, span)?;
                 self.insts.extend([Inst::Branch(0), Inst::End, Inst::End]);
                 self.labels -= 2;
+                Ok(false)
+            }
+            StmtKind::Each(name, items, body) => {
+                let items = self.expr(items, None)?;
+                let items = self.settled(items, span)?;
+                self.insts.extend([Inst::Block, Inst::Loop]);
+                self.labels += 2;
+                let next = self.send(items, "next", Vec::new(), span)?;
+                let more = self.send(next, "is_some", Vec::new(), span)?;
+                self.open_loop(more, span)?;
+                self.insts.push(Inst::Block);
+                self.loops.push((self.labels - 2, self.labels));
+                self.labels += 1;
+                let item = self.send(next, "unwrap", Vec::new(), span)?;
+                let item = self.settled(item, span)?;
+                self.locals.push((name.clone(), item));
+                self.block(body, None)?;
+                self.locals.pop();
+                self.insts.extend([Inst::End, Inst::Branch(0), Inst::End, Inst::End]);
+                self.labels -= 3;
+                self.loops.pop();
                 Ok(false)
             }
             StmtKind::Break | StmtKind::Continue => {

@@ -1,8 +1,8 @@
 use std::rc::Rc;
 
-use crate::ast::{Arg, Binary, Block, Body, Expr, ExprKind, FnBody, FnDecl, Item, Stmt, StmtKind, Unary};
+use crate::ast::{Arg, Binary, Block, Body, Expr, ExprKind, FnBody, FnDecl, Item, Piece, Stmt, StmtKind, Unary};
 use crate::fault::{Res, Span, fail};
-use crate::lex::{Tok, Token};
+use crate::lex::{Part, Tok, Token};
 
 pub struct Parser {
     tokens: Vec<Token>,
@@ -78,7 +78,7 @@ impl Parser {
         match self.peek() {
             Tok::Ident(name) => format!("`{name}`"),
             Tok::Int(value) => format!("`{value}`"),
-            Tok::Str(_) => "a string".to_owned(),
+            Tok::Str(_) | Tok::Format(_) => "a string".to_owned(),
             Tok::Punct(punct) => format!("`{punct}`"),
             Tok::End => "the end of the file".to_owned(),
         }
@@ -258,9 +258,12 @@ impl Parser {
                     return fail(self.span(), "expected `in`");
                 }
                 let from = self.bare_expr()?;
-                self.expect("..")?;
-                let to = self.bare_expr()?;
-                push(StmtKind::For(name, from, to, self.block()?));
+                if self.eat("..") {
+                    let to = self.bare_expr()?;
+                    push(StmtKind::For(name, from, to, self.block()?));
+                } else {
+                    push(StmtKind::Each(name, from, self.block()?));
+                }
             } else if self.eat_word("break") {
                 self.expect(";")?;
                 push(StmtKind::Break);
@@ -440,6 +443,18 @@ impl Parser {
             Tok::Str(value) => {
                 self.at += 1;
                 own(ExprKind::Str(Rc::new(value)))
+            }
+            Tok::Format(parts) => {
+                self.at += 1;
+                let piece = |part| match part {
+                    Part::Text(text) => Ok(Piece::Text(Rc::new(text))),
+                    Part::Hole(tokens) => {
+                        let mut parser = Parser { tokens, at: 0 };
+                        let hole = parser.expr()?;
+                        if parser.peek() == &Tok::End { Ok(Piece::Hole(hole)) } else { fail(parser.span(), format!("expected `}}`, found {}", parser.shown())) }
+                    }
+                };
+                own(ExprKind::Format(parts.into_iter().map(piece).collect::<Res<_>>()?))
             }
             Tok::Punct("(") => {
                 self.at += 1;
