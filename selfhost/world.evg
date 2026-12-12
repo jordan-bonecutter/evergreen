@@ -91,7 +91,7 @@ fn builtin_ideal_types() -> Vec<String> {
     names
 }
 
-fn path_mentions(path: &Path, names: &Vec<String>) -> bool {
+fn path_refers_to(path: &Path, names: &Vec<String>) -> bool {
     let i = 0;
     while i < path.segments.length() {
         let segment = path.segments.get(i);
@@ -101,7 +101,7 @@ fn path_mentions(path: &Path, names: &Vec<String>) -> bool {
         let k = 0;
         while k < segment.generics.length() {
             let value = &segment.generics.get(k).value;
-            if *value is Type && mentions(&(*value as Type), names) {
+            if *value is Type && refers_to(&(*value as Type), names) {
                 return true;
             }
             k = k + 1;
@@ -111,10 +111,10 @@ fn path_mentions(path: &Path, names: &Vec<String>) -> bool {
     false
 }
 
-fn any_mentions(types: &Vec<TypeExpr>, names: &Vec<String>) -> bool {
+fn any_refers_to(types: &Vec<TypeExpr>, names: &Vec<String>) -> bool {
     let i = 0;
     while i < types.length() {
-        if mentions(types.get(i), names) {
+        if refers_to(types.get(i), names) {
             return true;
         }
         i = i + 1;
@@ -122,16 +122,16 @@ fn any_mentions(types: &Vec<TypeExpr>, names: &Vec<String>) -> bool {
     false
 }
 
-pub fn mentions(ty: &TypeExpr, names: &Vec<String>) -> bool {
+pub fn refers_to(ty: &TypeExpr, names: &Vec<String>) -> bool {
     let kind = &ty.kind;
     if *kind is Path {
-        return path_mentions(&(*kind as Path), names);
+        return path_refers_to(&(*kind as Path), names);
     }
     if *kind is Struct {
         let fields = &(&(*kind as Struct)).fields;
         let i = 0;
         while i < fields.length() {
-            if mentions(&fields.get(i).ty, names) {
+            if refers_to(&fields.get(i).ty, names) {
                 return true;
             }
             i = i + 1;
@@ -143,7 +143,7 @@ pub fn mentions(ty: &TypeExpr, names: &Vec<String>) -> bool {
         let i = 0;
         while i < variants.length() {
             let payload = &variants.get(i).payload;
-            if payload.is_some() && mentions(payload.get(), names) {
+            if payload.is_some() && refers_to(payload.get(), names) {
                 return true;
             }
             i = i + 1;
@@ -151,26 +151,26 @@ pub fn mentions(ty: &TypeExpr, names: &Vec<String>) -> bool {
         return false;
     }
     if *kind is Union {
-        return any_mentions(&(*kind as Union), names);
+        return any_refers_to(&(*kind as Union), names);
     }
     if *kind is Shape {
-        return mentions((&(*kind as Shape)).get(), names);
+        return refers_to((&(*kind as Shape)).get(), names);
     }
     if *kind is Ref {
-        return mentions((&(*kind as Ref)).inner.get(), names);
+        return refers_to((&(*kind as Ref)).inner.get(), names);
     }
     if *kind is Pointer {
-        return mentions((&(*kind as Pointer)).get(), names);
+        return refers_to((&(*kind as Pointer)).get(), names);
     }
     if *kind is Ideal {
-        return mentions((&(*kind as Ideal)).get(), names);
+        return refers_to((&(*kind as Ideal)).get(), names);
     }
     if *kind is Array {
-        return mentions((&(*kind as Array)).element.get(), names);
+        return refers_to((&(*kind as Array)).element.get(), names);
     }
     if *kind is Fn {
         let signature = &(*kind as Fn);
-        return any_mentions(&signature.params, names) || (signature.ret.is_some() && mentions(signature.ret.get().get(), names));
+        return any_refers_to(&signature.params, names) || (signature.ret.is_some() && refers_to(signature.ret.get().get(), names));
     }
     false
 }
@@ -193,7 +193,7 @@ fn grown(modules: &Vec<ModuleSource>, names: &mut Vec<String>) -> bool {
             let kind = &items.get(i).kind;
             if *kind is Type {
                 let decl = &(*kind as Type);
-                if !listed(names, decl.name.name.as_str()) && mentions(&decl.body, names) {
+                if !listed(names, decl.name.name.as_str()) && refers_to(&decl.body, names) {
                     names.push(decl.name.name.clone());
                     found = true;
                 }
@@ -220,7 +220,7 @@ pub fn is_ideal_item(item: &Item, types: &Vec<String>) -> bool {
         return (&(*kind as Fn)).kind is Ideal;
     }
     if *kind is Const {
-        return mentions(&(&(*kind as Const)).ty, types);
+        return refers_to(&(&(*kind as Const)).ty, types);
     }
     false
 }

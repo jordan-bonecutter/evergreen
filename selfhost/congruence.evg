@@ -1,0 +1,321 @@
+use std::bigint::BigInt;
+use std::hash::Eq;
+use std::hash::Hash;
+use std::map::HashMap;
+use std::option::Option;
+use std::vec::Vec;
+
+pub type Signature = struct {
+    func: Func;
+    args: Vec<usize>;
+};
+
+pub type Node = struct {
+    term: Term;
+    func: Option<Func>;
+    args: Vec<usize>;
+    parent: usize;
+    uses: Vec<usize>;
+};
+
+pub type Pair = struct {
+    first: usize;
+    second: usize;
+};
+
+pub type Congruence = struct {
+    ids: HashMap<Term, usize>;
+    nodes: Vec<Node>;
+    signatures: HashMap<Signature, usize>;
+    pending: Vec<Pair>;
+};
+
+fn hash_ids(ids: &Vec<usize>) -> usize {
+    let h = 7;
+    let i = 0;
+    while i < ids.length() {
+        h = (h ^ *ids.get(i)) * 1099511628211;
+        i = i + 1;
+    }
+    h
+}
+
+impl Hash for Signature {
+    method& hash() -> usize {
+        let h = hash_ids(&self.args);
+        if self.func is Named {
+            h = (h ^ (&(self.func as Named)).as_str().hash()) * 1099511628211;
+        } else {
+            h = (h ^ 31) * 1099511628211;
+        }
+        h
+    }
+}
+
+impl Eq for Signature {
+    method& equals(other: &Self) -> bool {
+        if !same_func(&self.func, &other.func) || self.args.length() != other.args.length() {
+            return false;
+        }
+        let i = 0;
+        while i < self.args.length() {
+            if *self.args.get(i) != *other.args.get(i) {
+                return false;
+            }
+            i = i + 1;
+        }
+        true
+    }
+}
+
+pub fn clone_ids(ids: &Vec<usize>) -> Vec<usize> {
+    let out = Vec::<usize>::new();
+    let i = 0;
+    while i < ids.length() {
+        out.push(*ids.get(i));
+        i = i + 1;
+    }
+    out
+}
+
+impl Congruence {
+    pub fn new() -> Self {
+        Congruence {ids: HashMap::<Term, usize>::new(), nodes: Vec::<Node>::new(), signatures: HashMap::<Signature, usize>::new(), pending: Vec::<Pair>::new()}
+    }
+
+    pub method& count() -> usize {
+        self.nodes.length()
+    }
+
+    pub method& lookup(term: &Term) -> Option<usize> {
+        let found = self.ids.get(term);
+        if found.is_some() {
+            return Option::some(*(found.unwrap()));
+        }
+        Option::none()
+    }
+
+    pub method& find(id: usize) -> usize {
+        let current = id;
+        let steps = 0;
+        while current < self.nodes.length() && self.nodes.get(current).parent != current && steps < self.nodes.length() {
+            current = self.nodes.get(current).parent;
+            steps = steps + 1;
+        }
+        current
+    }
+
+    pub method& same(a: usize, b: usize) -> bool {
+        self.find(a) == self.find(b)
+    }
+
+    pub method& term(id: usize) -> Term {
+        if id < self.nodes.length() {
+            return clone_term(&self.nodes.get(id).term);
+        }
+        Term::False
+    }
+
+    pub method& args(id: usize) -> Vec<usize> {
+        if id < self.nodes.length() {
+            return clone_ids(&self.nodes.get(id).args);
+        }
+        Vec::<usize>::new()
+    }
+
+    pub method& func(id: usize) -> Option<Func> {
+        if id < self.nodes.length() && self.nodes.get(id).func.is_some() {
+            return Option::some(clone_func(self.nodes.get(id).func.get()));
+        }
+        Option::none()
+    }
+
+    pub method& is_named(id: usize, name: str) -> bool {
+        id < self.nodes.length() && self.nodes.get(id).func.is_some() && func_named(self.nodes.get(id).func.get(), name)
+    }
+
+    pub method& has_func(id: usize, func: &Func) -> bool {
+        id < self.nodes.length() && self.nodes.get(id).func.is_some() && same_func(self.nodes.get(id).func.get(), func)
+    }
+
+    method& representative_args(id: usize) -> Vec<usize> {
+        let out = Vec::<usize>::new();
+        if id >= self.nodes.length() {
+            return out;
+        }
+        let args = &self.nodes.get(id).args;
+        let i = 0;
+        while i < args.length() {
+            out.push(self.find(*args.get(i)));
+            i = i + 1;
+        }
+        out
+    }
+
+    pub mut method& intern(term: &Term) -> usize {
+        let existing = self.lookup(term);
+        if existing.is_some() {
+            return existing.unwrap();
+        }
+        let args = Vec::<usize>::new();
+        let func: Option<Func> = Option::none();
+        if *term is App {
+            let app = &(*term as App);
+            let i = 0;
+            while i < app.args.length() {
+                args.push(self.intern(app.args.get(i)));
+                i = i + 1;
+            }
+            func = Option::some(clone_func(&app.func));
+        }
+        let id = self.nodes.length();
+        let is_record = func.is_some() && func_named(func.get(), "record");
+        let signature_func: Option<Func> = if func.is_some() { Option::some(clone_func(func.get())) } else { Option::none() };
+        self.nodes.push(Node {term: clone_term(term), func: func, args: clone_ids(&args), parent: id, uses: Vec::<usize>::new()});
+        self.ids.insert(clone_term(term), id);
+        let k = 0;
+        while k < args.length() {
+            let rep = self.find(*args.get(k));
+            if rep < self.nodes.length() {
+                self.nodes.get(rep).uses.push(id);
+            }
+            k = k + 1;
+        }
+        if signature_func.is_some() {
+            let signature = Signature {func: signature_func.unwrap(), args: self.representative_args(id)};
+            let found = self.signatures.get(&signature);
+            if found.is_some() {
+                let other = *(found.unwrap());
+                self.pending.push(Pair {first: id, second: other});
+            } else {
+                self.signatures.insert(signature, id);
+            }
+            self.propagate();
+            if is_record {
+                let j = 0;
+                while j < args.length() {
+                    let projection = self.intern(&project_term(term, j));
+                    self.pending.push(Pair {first: projection, second: *args.get(j)});
+                    j = j + 1;
+                }
+                self.propagate();
+            }
+        } else {
+        }
+        id
+    }
+
+    pub mut method& merge(a: usize, b: usize) {
+        self.pending.push(Pair {first: a, second: b});
+        self.propagate();
+    }
+
+    mut method& propagate() {
+        let next = self.pending.pop();
+        while next.is_some() {
+            let {first, second} = next.unwrap();
+            let ra = self.find(first);
+            let rb = self.find(second);
+            if ra != rb && ra < self.nodes.length() && rb < self.nodes.length() {
+                let a_uses = self.nodes.get(ra).uses.length();
+                let b_uses = self.nodes.get(rb).uses.length();
+                let small = if a_uses < b_uses { ra } else { rb };
+                let large = if a_uses < b_uses { rb } else { ra };
+                self.nodes.get(small).parent = large;
+                let uses = Vec::<usize>::new();
+                swap_types(self.nodes.get(small).uses, uses);
+                let user = uses.pop();
+                while user.is_some() {
+                    let u = user.unwrap();
+                    if u < self.nodes.length() && self.nodes.get(u).func.is_some() {
+                        let signature = Signature {func: clone_func(self.nodes.get(u).func.get()), args: self.representative_args(u)};
+                        let found = self.signatures.get(&signature);
+                        if found.is_some() {
+                            let existing = *(found.unwrap());
+                            if !self.same(existing, u) {
+                                self.pending.push(Pair {first: existing, second: u});
+                            }
+                        } else {
+                            self.signatures.insert(signature, u);
+                        }
+                        if large < self.nodes.length() {
+                            self.nodes.get(large).uses.push(u);
+                        }
+                    }
+                    user = uses.pop();
+                }
+            }
+            next = self.pending.pop();
+        }
+    }
+
+    pub method& constant_of(id: usize) -> Option<BigInt> {
+        let rep = self.find(id);
+        let other = 0;
+        while other < self.nodes.length() {
+            if self.find(other) == rep && self.nodes.get(other).term is Int {
+                return Option::some((&(self.nodes.get(other).term as Int)).clone());
+            }
+            other = other + 1;
+        }
+        Option::none()
+    }
+
+    method& constant_member(id: usize) -> Option<Term> {
+        let rep = self.find(id);
+        let other = 0;
+        while other < self.nodes.length() {
+            if self.find(other) == rep && is_constant(&self.nodes.get(other).term) {
+                return Option::some(clone_term(&self.nodes.get(other).term));
+            }
+            other = other + 1;
+        }
+        Option::none()
+    }
+
+    pub method& conflicting(a: usize, b: usize) -> bool {
+        let x = self.constant_member(a);
+        let y = self.constant_member(b);
+        let answer = x.is_some() && y.is_some() && !same_term(x.get(), y.get());
+        answer
+    }
+
+    pub method& conflicting_constants() -> bool {
+        let id = 0;
+        while id < self.nodes.length() {
+            if is_constant(&self.nodes.get(id).term) {
+                let rep = self.find(id);
+                let other = id + 1;
+                while other < self.nodes.length() {
+                    if is_constant(&self.nodes.get(other).term) && self.find(other) == rep && !same_term(&self.nodes.get(id).term, &self.nodes.get(other).term) {
+                        return true;
+                    }
+                    other = other + 1;
+                }
+            }
+            id = id + 1;
+        }
+        false
+    }
+
+    pub method& members(id: usize) -> Vec<usize> {
+        let rep = self.find(id);
+        let out = Vec::<usize>::new();
+        let other = 0;
+        while other < self.nodes.length() {
+            if self.find(other) == rep {
+                out.push(other);
+            }
+            other = other + 1;
+        }
+        out
+    }
+}
+
+fn project_term(term: &Term, k: usize) -> Term {
+    let name = String::from("field");
+    name.push_usize(k);
+    let args = Vec::<Term>::new();
+    args.push(clone_term(term));
+    app(Func::Named(name), args)
+}

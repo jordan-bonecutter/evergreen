@@ -18,7 +18,16 @@ a function is called.
 
 In the above example we see an `ensures` clause which says that if the `cond`
 passed into `foo` is `true` then the result must be 3. Evergreen won't compile
-if it couldn't prove that `ensures` clause.
+if the `ensures` clause isn't proven. In the above example the `ensures` clause
+is automatically proven by evergreen. This is not always the case, as you can
+see here:
+
+```evg
+fn bar<T>(
+    usize n,
+    array_head(T, ideal n)& head
+) 
+```
 
 The `ensures` clause also gives us a fact we can use after the function has
 returned. Consider this:
@@ -26,7 +35,8 @@ returned. Consider this:
 ```evg
 fn baz(x: usize) where x == 3 {}
 
-fn bar(b: bool) {
+fn bar() {
+    let b = rand::bool();
     let y = foo(b);
     if b {
         baz(y);
@@ -34,53 +44,172 @@ fn bar(b: bool) {
 }
 ```
 
-`baz` needs `y == 3`, and nothing is written to prove it. Nothing has to be.
+`baz` needs `y == 3`, and nothing is written to prove it. Nothing has to be:
+the compiler supplies the proof. Here is the same function with that proof
+written out in full, so that nothing is left for the compiler to supply:
+
+```evg
+fn bar() {
+    let b = rand::bool();
+    let y = foo(b); @1
+
+    prop y_is_3_if_b: b => y == 3;
+    prove(y_is_3_if_b) by {
+        @1
+        foo::ensures;
+        nomut(@1, y, b);
+    };
+
+    if b { @2
+        prove(y == 3) by {
+            y_is_3_if_b;
+            nomut(@1, y, b);
+            @2 => b;
+            unconditional(b, y_is_3_if_b);
+        };
+        baz(y);
+    }
+}
+```
+
+The two functions mean the same thing. You may write the second one. The
+compiler checks every line of it and then tells you that you did not have
+to:
+
+```
+note: `b => y == 3` is proven without this proof
+note: `y == 3` is proven without this proof
+```
 
 > **Status.** Everything from here down is a proposal for review. What exists
 > today: `where`, `ensures`, `fact`, `by` steps, `update`, lemmas and
-> `trustme`. What does not: the limit of 8, the `cases` step and markers.
-> The complete examples below that use neither a marker nor `cases` were
-> run through today's compiler and behave as described.
+> `trustme`. What does not: the written-out proof above (`prop`, `prove`,
+> markers and its four cited steps), the note about a proof that was not
+> needed, the ladder below and the `cases` step. The complete examples
+> below that use none of those were run through today's compiler and
+> behave as described. So was the short `bar`, with `rand` swapped for
+> parameters: it passes without a guess. The written-out `bar` passes too
+> when spelled with `fact` and plain facts as steps.
 
-## What the compiler does on its own
+## Start with nothing automatic
 
-The first draft of this page proved `y == 3` by hand in nine lines. Each of
-those lines is something the compiler can look up:
+The written-out `bar` is the language. A proof is a list of steps, each
+step cites a rule, and the compiler checks each one by looking it up. It
+never searches, so it cannot blow up.
 
-| The draft's step | Why it is free |
+| The written step | The fact it gives | How it is checked |
+|---|---|---|
+| `foo::ensures` | `b => y == 3`, as of `@1` | read the `ensures` of the call at `@1` |
+| `nomut(@1, y, b)` | `y` and `b` are what they were at `@1` | no statement since `@1` writes `y` or `b` |
+| `@2 => b` | `b`, as of `@2` | `@2` is the start of `if b` |
+| `unconditional(b, y_is_3_if_b)` | `y == 3` | `b` is known and `b => y == 3` is known |
+
+`@2 => b` says `b` held on entering the branch and nothing more. It is
+`nomut` that carries it down to `baz(y)`. Had the branch written `b` first,
+the proof would stop there.
+
+The short `bar` is the same proof with every step left out. A step may be
+left out only when the compiler can find it by a rule that has a cost
+bound holding for every program. That is the whole test. Rules get added
+one at a time, and one that cannot pass the test stays yours to write.
+
+## The ladder
+
+Each row is one rule the compiler may apply for you. "Facts" means the
+facts in scope at the obligation.
+
+| | Rule | The step it saves | Worst cost | Verdict |
+|---|---|---|---|---|
+| 1 | The goal is a known fact | `foo::ensures`, a named `prop` | one pass over the facts | safe |
+| 2 | Nothing wrote it | `nomut` | per write, one look at each fact reading that place | safe |
+| 3 | `a` and `a => b` give `b`; `a \|\| b` and `!a` give `b` | `unconditional` | each either/or is revisited once per new fact | safe |
+| 4 | `a == b`, so what holds of `a` holds of `b` | substitution | near-linear in the terms | safe |
+| 5 | Whole-number comparisons | arithmetic steps | bounded for `x <= y + 3`; not for the general form | safe in a restricted form |
+| 6 | `forall` at an index you mention | instantiation | one round is bounded; each further round can multiply the last | one round |
+| 7 | Guess a side of an either/or | `cases` | doubles per guess | not automatic |
+| 8 | True at every step | a lemma | no bound | never |
+
+Rules 1 to 4 are bookkeeping. Rule 2 is the list of writes the compiler
+already keeps for every statement and every call. Rules 1 to 4 are what the
+short `bar` uses, and all it uses.
+
+Rule 5's restricted form compares two unknowns and a constant, as in
+`x <= y + 3`. Those chain: `i < len` and `len <= cap` give `i + 1 <= cap`.
+
+Rule 7 is where proofs blow up. A known `a || b` is two possible worlds,
+and the goal has to hold in both. When neither side can be ruled out the
+compiler has to try each, and inside each world the next either/or doubles
+the work again. Ten of them stacked is a thousand worlds.
+
+What today's compiler does for the rules that are not plainly safe:
+
+- **5.** The general form: any sum of unknowns with constant multipliers,
+  solved exactly, splitting up to six deep when a whole-number answer is
+  needed. Six deep is 64 sub-problems in the worst case.
+- **6.** Five rounds.
+- **7.** Up to 20,000 worlds, twice. This is the stall we hit in
+  `collect_item`: 27 either/ors in scope, one of them relevant, the 13 it
+  tried first each doubling the work, at about 20 ms per world.
+
+### What each rule costs to give up
+
+Measured on the 4,599 obligations in one check of `std` and `selfhost`.
+
+Rule 7, by how many worlds one obligation may look at:
+
+| Worlds | Obligations that stop passing |
 |---|---|
-| `foo::ensures` | the `ensures` of a call you made is known from that line on |
-| `nomut(@1, y, b)` | the compiler knows every place each statement writes, so a fact about `y` lasts until something writes `y` |
-| `@2 => b` | inside `if b`, `b` is known |
-| `unconditional(b, ...)` | `b` and `b => y == 3` give `y == 3` |
+| 1 (no guessing) | 465 |
+| 4 | 273 |
+| 8 | 89 |
+| 16 | 61 |
+| 64 | 35 |
 
-None of these is a guess, so none of them can blow up. The full list of what
-is automatic:
+4,134 obligations, 90%, pass with no guess at all. The 465 that need one
+would each need a named case (see below). The 89 that need more than 8
+take 64% of all proving time today.
 
-- **What is known here.** The `where` of the function you are in, the
-  `ensures` of every call made so far, the `where` of every type you hold,
-  the condition of every `if` you are inside, and every earlier `fact`.
-- **Equality.** If `a == b`, anything said about `a` is said about `b`.
-- **Whole-number arithmetic** with `+`, `-`, comparisons and multiplying by
-  a constant.
-- **One-way use of an either/or.** From `a => b` and `a` you get `b`. From
-  `a || b` and `!a` you get `b`. The compiler follows these as far as they
-  go. It does not guess which side is true.
-- **`forall` at the places you mention.** A `forall` over `i` is used at
-  every index that appears in the goal or in a known fact, and at the new
-  indices that turns up, for a few rounds.
+Rules 5 and 6 I have not measured. Almost every obligation is arithmetic
+(an index in bounds, a sum that does not overflow), so rule 5 cannot go.
+What I do not know is how many need more than the restricted form, or more
+than one round of rule 6. That count comes before anything is switched
+off.
 
-Today 90% of obligations are settled by these alone (4,134 of the 4,599 in
-one check of `std` and `selfhost`).
+### Where to start
 
-## The limit
+Rules 1 to 4, rule 5 restricted, rule 6 at one round, no guessing. Then
+each step up is a decision with a number next to it.
 
-A proof gets slow for one reason: a known fact that says either/or. `a || b`
-is two possible worlds, and the goal has to hold in both. If neither side
-can be ruled out the compiler has to try each, and inside each world the
-next either/or doubles it again. Ten of them stacked is a thousand worlds.
+My first proposal was a fixed limit of 8 worlds. It is still a hard bound,
+8 times the cost of one world, and it leaves 89 obligations to fix where
+no guessing leaves 465. Against it: a proof that passes on its third guess
+can fail when the order of guesses changes, and nothing in the source
+shows that it depended on one. Starting at none and adding is the safer
+order.
 
-You rarely write those either/ors yourself. They arrive on their own:
+### Why not start at literally nothing
+
+With no rule on, every `a + 1` needs a written proof that it does not
+overflow, every `v[i]` one that `i` is in bounds, and every call one for
+each `where`. That is 4,599 written proofs where `std` and `selfhost` have
+69 today, and none of that code compiles until rules 1 to 5 are back.
+
+So I would keep rule-by-rule as the definition and arrive from the other
+side: measure which rules each obligation uses, then switch off the
+unbounded part of one rule at a time and fix what stops passing. The
+language ends up in the same place, and `std` compiles the whole way
+there.
+
+### The size of the scope
+
+Every bound above is in terms of the facts in scope, so that number is the
+other thing to keep small. Half of all obligations have under 100 facts in
+scope. The largest today has 3,884 and takes 70 ms for one pass. Small
+functions keep it small. It may want its own limit.
+
+### Where either/ors come from
+
+You rarely write them yourself. They arrive on their own:
 
 - After an `if`, everything learned inside the branch becomes "if the
   condition held, then ...".
@@ -89,41 +218,24 @@ You rarely write those either/ors yourself. They arrive on their own:
 - A call that writes a place only under a condition leaves "if the
   condition held, the place is new, otherwise it is unchanged".
 
-Today the compiler will try up to 20,000 worlds for one obligation, twice.
-That is the stall we hit in `collect_item`: 27 either/ors in scope, one of
-them relevant, the other 13 it tried first each doubling the work, and about
-20 ms per world.
+With no guessing, rule 3 still uses every one of these whose condition is
+known. You write a case only when the goal holds on both sides and for a
+different reason on each.
 
-**Proposal: one obligation may look at 8 worlds, and no more.**
+### A proof you did not need
 
-- The number is part of the language. It is not a setting and it never
-  grows.
-- It counts worlds, not seconds, so a proof that passes on your machine
-  passes on every machine, every time.
-- Past 8 the compiler stops at once and names the either/ors it was
-  choosing between. The `collect_item` proof would have failed in well
-  under a second instead of running for minutes.
+Before the compiler checks a proof you wrote, it tries the goal with the
+automatic rules alone. If that is enough, you get the note above and the
+program still compiles.
 
-What that costs, measured on the same 4,599 obligations:
-
-| Limit | Obligations that would stop passing |
-|---|---|
-| 1 world | 465 |
-| 4 | 273 |
-| 8 | 89 |
-| 16 | 61 |
-| 64 | 35 |
-
-The 89 over a limit of 8 take 64% of all proving time today. They are 35
-call preconditions, 25 invariant checks after a write, 13 postconditions, 6
-loop facts, 5 `update` re-proofs and 5 others. I have not yet looked at how
-many of them share a cause or how hard each is to fix.
-
-The limit bounds how many worlds, not how long one takes. One world costs
-about as much as reading every fact in scope once. Half of all obligations
-have under 100 facts in scope; the largest today has 3,884 and takes 70 ms
-per world. Small functions keep that number small, and it is the second
-thing worth a limit if the first is not enough.
+- **It cannot slow a build.** The try uses only rules that have a bound.
+- **The proof is still checked.** A wrong step is an error whether or not
+  the proof was needed.
+- **The note is stable.** It depends only on which rules are automatic,
+  never on the order the compiler tried things in.
+- **It is per proof, not per step.** Finding the one spare step among five
+  means proving the goal five more times. That belongs in a separate
+  command, not in every build.
 
 ## When you have to prove something
 
@@ -145,11 +257,12 @@ fn pick(c: bool) -> usize
 ```
 
 Each step is proven from what is known plus the steps above it. `c => y < 3`
-is one world, because `c` is given. So is `!c => y < 3`. The fact then
-follows from the two steps without trying anything.
+needs no guess, because `c` is given. Neither does `!c => y < 3`. The fact
+then follows from the two steps by rule 3.
 
-With only one either/or in scope the compiler would have found this alone.
-You need it when there are many and the one that matters is yours to know.
+Today's compiler finds this one alone, by guessing `c`. With no guessing
+it is yours to write. This is the shape most of the 465 should have: the
+goal holds on both sides of an `if`, for a different reason on each.
 
 Proposed shorthand, so the goal is not repeated:
 
@@ -160,8 +273,8 @@ fact small = y < 3 by {
 ```
 
 `cases c;` proves the rest of the block once with `c` known and once with
-`!c` known. Each of those gets its own 8 worlds. Three nested `cases` are
-eight proofs, and you can see that in the source.
+`!c` known. Neither half is a guess, because you chose the split. Three
+nested `cases` are eight proofs, and you can see that in the source.
 
 ### 2. The fact is true at every step, and the steps are many
 
@@ -214,24 +327,23 @@ fact fits = i + 1 <= self.cap by {
 `x * y` with two unknowns, `&`, `|`, `^`, and a recursive `prop` more than
 one step deep are opaque. State what you need about them as a lemma.
 
-### What you never write
+### What you never have to write
 
 Which call's `ensures` you are using, that a variable has not changed, that
-you are inside a branch, or that `a` and `a => b` give `b`.
+you are inside a branch, or that `a` and `a => b` give `b`. Those are the
+four cited steps of the written-out `bar`, and writing them earns the note.
 
 ## Markers
 
 In order to prove things we sometimes need to name a moment in the code.
 Markers start with an `@` symbol and may contain numbers, letters, and
-underscores. Markers are scoped and refer to events in the code.
+underscores. Markers are scoped and refer to events in the code. In the
+written-out `bar`, `@1` is the event when `y` is assigned `foo(b)` and `@2`
+is entering the `if`.
 
-```evg
-let y = foo(b); @first
-```
-
-Proposal: a marker's job is to name values, since the steps that needed it
-to name events are now automatic. `x@first` is the value `x` had at
-`@first`:
+Proposal: a marker also names values. `x@first` is the value `x` had at
+`@first`, so `nomut(@1, y, b)` is the plain fact `y == y@1 && b == b@1`.
+Outside a written-out proof that is the use a marker gets most:
 
 ```evg
 self.len = self.len + 1; @grown
@@ -303,19 +415,22 @@ When to reach for it:
   false in between.
 - **One fact, many writes.** Outside an `update` every write re-proves each
   fact that reads what was written: 493 of the 4,599 obligations are of
-  that kind, and 26 of the 89 over the limit. Inside an `update` the named
-  fact is proven once at the end.
+  that kind, and 26 of the 89 that need more than 8 worlds. Inside an
+  `update` the named fact is proven once at the end.
 
-Under the limit of 8:
+With no guessing:
 
-- Re-proving a `forall` fact after one element was written needs two
-  worlds in principle: the index is the one just written, or it is not.
-  Today's compiler takes 18 to 20 for `Vec`'s `initialized_up_to_length`
-  and 9 for `filled` and `dropped` in `DefaultVec`, because it tries other
-  either/ors first. Those are 5 of the 89. Either the compiler learns to
-  try the written index first, or the `update` names it with `cases`.
+- Re-proving a `forall` fact after one element was written is two cases:
+  the index is the one just written, or it is not. Today's compiler gets
+  there by guessing and takes 18 to 20 worlds for `Vec`'s
+  `initialized_up_to_length` and 9 for `filled` and `dropped` in
+  `DefaultVec`, because it tries other either/ors first.
+- That split is a candidate for a rule of its own. The compiler knows
+  which index was written, so it is one split on a term it can name, at a
+  fixed cost of two proofs. Without that rule every `update` of an array
+  fact names the case with `cases`.
 - When step 3 fails, the fix is another `with` line or a named case, never
-  a bigger limit.
+  more searching.
 
 Two things I would change, for you to accept or reject:
 
@@ -328,19 +443,33 @@ Two things I would change, for you to accept or reject:
 
 ## What this changes in the compiler
 
-1. The search limit goes from 20,000 to 8, counted in worlds, and the error
-   names the either/ors it was choosing between.
-2. The 89 obligations over the limit get a `with` line, two stepping
-   stones, or a smaller function. This is the real work and I have not
-   sized it.
-3. `cases` as a step. Optional: two stepping stones already do it.
-4. Markers. Independent of the rest.
+1. Measure. For each of the 4,599 obligations, record which rules it used:
+   guesses, arithmetic outside the restricted form, `forall` rounds past
+   the first. Nothing about checking changes.
+2. Guessing goes. The error names the either/ors the goal depends on. The
+   465 obligations that guessed get `cases`, stepping stones, a `with`
+   line or a smaller function. This is the real work and I have not sized
+   it beyond that count.
+3. Rules 5 and 6 are cut to their bounded forms, by the numbers from
+   step 1.
+4. `cases` as a step.
+5. The note for a proof that was not needed.
+6. Markers, the four cited steps and `prop`/`prove`, so that the
+   written-out `bar` compiles as spelled.
 
 ## Questions
 
-1. Is 8 the number? The table above is the cost of each choice.
-2. Do you want `cases`, or only the two-step form?
-3. Should markers replace `old(...)`?
-4. The draft had `prop name: p;` followed by `prove(name) by {...}`. Today
-   `fact name = p by {...};` states and proves in one line. I would keep
-   `fact` and not add `prove`.
+1. No guessing to start, or the fixed limit of 8? The table under the
+   ladder is the price of each: 465 obligations to fix, or 89.
+2. Is arriving from the other side acceptable: keep `std` compiling and
+   switch off one unbounded thing at a time, with the written-out form as
+   the definition? Or do you want a compiler with every rule off first?
+3. Should the split on a written index be a rule of its own?
+4. Should markers replace `old(...)`?
+5. The written-out `bar` states with `prop name: p;` and proves with
+   `prove(name) by {...}`. Today `fact name = p by {...};` does both in
+   one line. I would keep `fact` and not add a second spelling.
+6. The written-out `bar` cites rules where today a step is a plain fact.
+   The four cited steps are rules 1 to 4, so nobody ever has to type
+   them. I would still add them: they are the definition, and they let
+   the compiler print the proof it found in a form you can paste back in.

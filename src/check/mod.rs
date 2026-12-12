@@ -16,6 +16,7 @@ pub mod types;
 mod writes;
 
 use std::cell::RefCell;
+use std::fmt::Debug;
 use std::rc::Rc;
 
 use crate::diagnostics::{Diagnostic, Result};
@@ -74,6 +75,35 @@ impl Unit {
     }
 }
 
+struct DebugUnit<'a> {
+    unit: Unit,
+    p: &'a Program,
+}
+
+impl<'a> Debug for DebugUnit<'a> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.unit {
+            Unit::Type(t) => {
+                let typ = self.p.type_decl(t);
+                write!(f, "type {}", &typ.name)
+            },
+            Unit::Fn(fid) => {
+                let func = self.p.fn_decl(fid);
+                write!(f, "fn {}", &func.name)
+            },
+            Unit::Impl(i) => {
+                let i = self.p.impl_decl(i);
+                if let Some((trait_ref, _)) = i.trait_ref {
+                    let tr = self.p.trait_decl(trait_ref);
+                    write!(f, "impl {} for {:?}", &tr.name, self.p.type_name(&i.target))
+                } else {
+                    write!(f, "impl {:?}", self.p.type_name(&i.target))
+                }
+            },
+        }
+    }
+}
+
 const WORKER_STACK: usize = 256 << 20;
 
 pub fn check_program(program: &Program) -> Report {
@@ -100,18 +130,24 @@ pub fn check_program(program: &Program) -> Report {
         let checker = Checker { program, types: Types { program }, symbols: Rc::new(RefCell::new(Symbols::default())), may_panic: may_panic.clone(), obligations: std::cell::Cell::new(0), cache: RefCell::new(cache::Cache::open()), provers, idle: &idle, pending: RefCell::new(Vec::new()), writes: writes::Writes::new(&slots, &publishing), failures: &failures };
         loop {
             let Some(k) = order.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)).copied() else { break };
-            if let Err(diagnostic) = checker.check_unit(units[k]) {
-                failures.lock().expect("failures").push((units[k].rank(), diagnostic));
+            let u: Unit = units[k];
+            eprintln!("{:?} checking {:?}", std::time::Instant::now(), DebugUnit{unit: u, p: program});
+            let res = checker.check_unit(u);
+            eprintln!("{:?} finished checking {:?}", std::time::Instant::now(), DebugUnit{unit: u, p: program});
+            if let Err(diagnostic) = res {
+                failures.lock().expect("failures").push((u.rank(), diagnostic));
             }
         }
         obligations.fetch_add(checker.obligations.get(), std::sync::atomic::Ordering::Relaxed);
         idle.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     };
+    eprintln!("{:?} start checking", std::time::Instant::now());
     std::thread::scope(|scope| {
         for _ in 0..workers {
             std::thread::Builder::new().stack_size(WORKER_STACK).spawn_scoped(scope, work).expect("worker thread");
         }
     });
+    eprintln!("{:?} finished checking", std::time::Instant::now());
     let mut failures = failures.into_inner().expect("failures");
     failures.sort_by_key(|(rank, _)| *rank);
     let mut diagnostics: Vec<Diagnostic> = failures.into_iter().map(|(_, d)| d).collect();

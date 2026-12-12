@@ -29,12 +29,13 @@ Evergreen has a few built-in `ideal` types:
 - `Rational`: an arbitary length type for numbers which can be expressed as
   the result of adding, subtracting, multiplying, and dividing any other 
   `Rational` or `Integer` number.
-- `Char`: a unicode character.
+- `Char`: a unicode code point.
 - `Byte`: an 8 bit integer. It is its own type, not an `Integer`. A written
   number such as `0x7F` is a `Byte` wherever one is expected. A computed
   `Integer` becomes one with `Byte::from(n)`, which fails if it does not fit,
   and `Integer::from(b)` goes back.
 - `Boolean`: is either true or false.
+- `Estr`: is an alias for `list<Char>` and represents strings at compile time.
 
 ### Ideal Composite Types
 
@@ -52,8 +53,39 @@ copied. They may also not be dropped.
 
 ### Built-in Actual Types
 
-Evergreen has no built in actual types in the compiler, however it does have 
-one pre-defined actual type:
+Evergreen's built-in actual types are limited to "smart" pointers, which are
+just these 3:
+
+```evg
+array_head(type: T, n: ideal usize) // This points at the head of an array of size
+                                    // n. It is *not* a fat pointer. It is created
+                                    // by calling the built in function array_head
+                                    // and giving it a T and an ideal size. This
+                                    // type is rather low level and it's preferrable
+                                    // to use the slice type defined in the stdlib
+                                    // for non-owned array data. However it is
+                                    // necessary to use this type in Vec's definition
+                                    // and in some other places.
+                                    
+owned(type: T where pointer(T))     // This restricts a raw pointer type (created
+                                    // either from a * or an array_head) to have
+                                    // a single logical owner. It may be borrowed
+                                    // but only owned once.
+
+shared(type: T where pointer(T))    // This allows a raw pointer type (created from
+                                    // either a * or an array_head) to have many
+                                    // logical owners. The number of owners can
+                                    // be deduced from the compiler built-in
+                                    // share_count function.
+```
+
+"Smart" is in quotes because these pointers are not smart in the way, say, 
+Rust's `Rc` is smart. Rather, they are smart in that they annotate pointers
+with extra data at compile time and are erased by runtime. These pointer types
+are needed for implementing things like `Rc`, `Vec`, and friends safely in the
+language.
+
+Evergreen has one pre-defined type:
 
 ```evg
 type bool = make_type(size: 1, alignment: 1)
@@ -166,7 +198,7 @@ ideal impl TryFromLiteral<Integer> for usize {
 }
 ```
 
-The contract lives in the trait, once:
+The contract lives in the trait:
 
 ```evg
 ideal trait TryFromLiteral<L> {
@@ -205,7 +237,7 @@ from `TryFromLiteral`, so it is a different trait:
 
 ```evg
 ideal trait TryFromLossy<L> {
-    ideal fn try_from(x: L) -> Result<list<Byte>, estr>
+    ideal fn try_from(x: L) -> Result<list<Byte>, Estr>
         ensures result is Ok => Self::into(result as Ok) is Some;
 
     ideal fn into(x: list<Byte>) -> Option<L>;
@@ -237,7 +269,7 @@ ideal impl BinaryFloat for f64 {
 }
 
 ideal impl TryFromLossy<Rational> for f64 {
-    ideal fn try_from(x: Rational) -> Result<list<Byte>, estr> {
+    ideal fn try_from(x: Rational) -> Result<list<Byte>, Estr> {
         match float_literal(x, size_of(Self)) {
             Ok(bits) => Ok(Self::bytes(bits)),
             Err(reason) => Err(reason),
@@ -267,6 +299,29 @@ ideal impl RegisterMachine {
         8
     }
     ...
+}
+```
+
+## Raw Union Types
+
+In order to implement types like `Result` we need raw unions. Raw unions let us
+treat memory locations as either an instance of `T` or `U`. Let's see how we
+might implement a `Result` type:
+
+```evg
+opaque type Result<T, E> = struct {
+    payload: T | E;
+    ok: bool;
+} where ok <=> typeof(self.payload) == T;
+
+impl<T, E> Result<T, E> {
+    fn make_ok(t: T) -> Self {
+        Self{payload: t, ok: true}
+    }
+
+    fn make_err(e: E) -> Self {
+        Self{payload: e, ok: false}
+    }
 }
 ```
 

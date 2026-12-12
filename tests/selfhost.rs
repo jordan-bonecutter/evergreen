@@ -254,3 +254,44 @@ fn the_self_hosted_evaluator_agrees_with_the_rust_evaluator() {
         assert!(rust == stage1, "{program} for {machine}-{platform}: {} lines from Rust, {} from stage1\nonly Rust: {missing:#?}\nonly stage1: {extra:#?}", rust.len(), stage1.len());
     }
 }
+
+fn obligations(program: &str) -> Vec<(String, bool)> {
+    let dump = std::env::temp_dir().join(format!("evg-selfhost-{}-obligations", std::process::id()));
+    let _ = std::fs::remove_file(&dump);
+    let status = Command::new(env!("CARGO_BIN_EXE_evg")).current_dir(root()).args(["check", program]).env("EVG_NO_CACHE", "1").env("EVG_OBLIGATIONS", &dump).status().expect("evg runs");
+    assert!(status.success(), "the Rust checker accepts {program}");
+    let text = std::fs::read_to_string(&dump).expect("an obligation dump");
+    let _ = std::fs::remove_file(&dump);
+    let mut found = Vec::new();
+    let mut pending = String::new();
+    for line in text.lines() {
+        match line.strip_prefix("result ") {
+            Some(result) => found.push((std::mem::take(&mut pending), result == "proved")),
+            None => {
+                pending.push_str(line);
+                pending.push('\n');
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn the_self_hosted_prover_agrees_with_the_rust_prover() {
+    if !native() {
+        return;
+    }
+    for program in ["examples/vec.evg", "examples/map.evg", "examples/floats.evg"] {
+        let expected = obligations(program);
+        assert!(expected.len() > 100, "{program} has obligations");
+        let replayed = std::env::temp_dir().join(format!("evg-selfhost-{}-replayed", std::process::id()));
+        std::fs::write(&replayed, expected.iter().map(|(text, _)| text.as_str()).collect::<String>()).expect("a scratch file");
+        let output = Command::new(stage1()).arg("proofs").arg(&replayed).output().expect("the self-hosted compiler runs");
+        let _ = std::fs::remove_file(&replayed);
+        assert!(output.status.success(), "stage1 proofs failed on {program}: {}", String::from_utf8_lossy(&output.stderr));
+        let verdicts: Vec<bool> = String::from_utf8_lossy(&output.stdout).lines().map(|line| line == "proved").collect();
+        assert_eq!(verdicts.len(), expected.len(), "one verdict for each obligation of {program}");
+        let disagreements: Vec<usize> = (0..expected.len()).filter(|index| expected[*index].1 != verdicts[*index]).collect();
+        assert!(disagreements.is_empty(), "{program}: {} of {} verdicts differ, first at obligations {:?}", disagreements.len(), expected.len(), &disagreements[..disagreements.len().min(8)]);
+    }
+}

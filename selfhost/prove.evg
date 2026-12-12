@@ -1,0 +1,157 @@
+use std::map::HashMap;
+use std::option::Option;
+use std::string::String;
+use std::vec::Vec;
+
+const QUERY_BUDGET: usize = 400;
+const HOPS: usize = 3;
+
+pub type Equalities = struct {
+    parent: HashMap<Term, Term>;
+};
+
+impl Equalities {
+    pub fn of(hyps: &Vec<Prop>) -> Self {
+        let out = Equalities {parent: HashMap::<Term, Term>::new()};
+        let i = 0;
+        while i < hyps.length() {
+            out.absorb(hyps.get(i));
+            i = i + 1;
+        }
+        out
+    }
+
+    mut method& absorb(p: &Prop) {
+        if *p is Eq {
+            let pair = &(*p as Eq);
+            let a = self.root(&pair.left);
+            let b = self.root(&pair.right);
+            if !same_term(&a, &b) {
+                self.parent.insert(a, b);
+            }
+        } else if *p is And {
+            let parts = &(*p as And);
+            let i = 0;
+            while i < parts.length() {
+                self.absorb(parts.get(i));
+                i = i + 1;
+            }
+        }
+    }
+
+    pub method& root(term: &Term) -> Term {
+        let current = clone_term(term);
+        let steps = 0;
+        while steps <= self.parent.len() {
+            let next = self.parent.get(&current);
+            if !next.is_some() {
+                return current;
+            }
+            current = clone_term(next.unwrap());
+            steps = steps + 1;
+        }
+        current
+    }
+
+    pub method& same(a: &Term, b: &Term) -> bool {
+        let x = self.root(a);
+        let y = self.root(b);
+        same_term(&x, &y)
+    }
+}
+
+fn prop_keys(classes: &Equalities, p: &Prop) -> Vec<Term> {
+    let terms = Vec::<Term>::new();
+    prop_terms(p, &mut terms);
+    let vars = Vec::<Term>::new();
+    let t = 0;
+    while t < terms.length() {
+        variables(terms.get(t), &mut vars);
+        t = t + 1;
+    }
+    let keys = Vec::<Term>::new();
+    let v = 0;
+    while v < vars.length() {
+        keys.push(classes.root(vars.get(v)));
+        v = v + 1;
+    }
+    keys
+}
+
+fn touches(keys: &Vec<Term>, near: &HashMap<Term, usize>) -> bool {
+    let i = 0;
+    while i < keys.length() {
+        if near.contains(keys.get(i)) {
+            return true;
+        }
+        i = i + 1;
+    }
+    false
+}
+
+fn mark_near(keys: &Vec<Term>, near: &mut HashMap<Term, usize>) {
+    let i = 0;
+    while i < keys.length() {
+        near.insert(clone_term(keys.get(i)), 0);
+        i = i + 1;
+    }
+}
+
+pub fn relevant(hyps: &Vec<Prop>, goal: &Prop) -> Vec<Prop> {
+    let classes = Equalities::of(hyps);
+    let hyp_keys = Vec::<Vec<Term>>::new();
+    let chosen = Vec::<bool>::new();
+    let h = 0;
+    while h < hyps.length() {
+        let keys = prop_keys(&classes, hyps.get(h));
+        chosen.push(keys.length() == 0);
+        hyp_keys.push(keys);
+        h = h + 1;
+    }
+    let near = HashMap::<Term, usize>::new();
+    let goal_keys = prop_keys(&classes, goal);
+    mark_near(&goal_keys, &mut near);
+    let hop = 0;
+    while hop < HOPS {
+        let reached = Vec::<Term>::new();
+        let k = 0;
+        while k < hyp_keys.length() && k < chosen.length() {
+            if !*chosen.get(k) && touches(hyp_keys.get(k), &near) {
+                *chosen.get(k) = true;
+                let keys = hyp_keys.get(k);
+                let j = 0;
+                while j < keys.length() {
+                    reached.push(clone_term(keys.get(j)));
+                    j = j + 1;
+                }
+            }
+            k = k + 1;
+        }
+        mark_near(&reached, &mut near);
+        hop = hop + 1;
+    }
+    let out = Vec::<Prop>::new();
+    let i = 0;
+    while i < hyps.length() && i < chosen.length() {
+        if *chosen.get(i) {
+            out.push(clone_prop(hyps.get(i)));
+        }
+        i = i + 1;
+    }
+    out
+}
+
+pub fn attempt(hyps: &Vec<Prop>, goal: &Prop, budget: usize) -> ProofResult {
+    let near = relevant(hyps, goal);
+    let first = prove_within(&near, goal, budget);
+    if first.outcome is Proved || near.length() == hyps.length() {
+        return first;
+    }
+    let second = prove_within(hyps, goal, budget);
+    ProofResult {outcome: second.outcome, checks: second.checks + first.checks}
+}
+
+pub fn query(hyps: &Vec<Prop>, goal: &Prop) -> bool {
+    let result = attempt(hyps, goal, QUERY_BUDGET);
+    result.outcome is Proved
+}

@@ -1,0 +1,194 @@
+use std::bigint::BigInt;
+use std::boxed::Box;
+use std::option::Option;
+use std::string::String;
+use std::vec::Vec;
+
+pub type Reader = struct {
+    tokens: Vec<String>;
+    position: usize;
+};
+
+pub fn tokenize(line: str) -> Vec<String> {
+    let tokens = Vec::<String>::new();
+    let current = String::new();
+    let i = 0;
+    while i < line.len {
+        let byte = line.data[i];
+        if byte == 40 || byte == 41 || byte == 32 || byte == 9 {
+            if current.len() > 0 {
+                tokens.push(current);
+                current = String::new();
+            }
+            if byte == 40 || byte == 41 {
+                let paren = String::new();
+                paren.push_ascii(byte);
+                tokens.push(paren);
+            }
+        } else if byte < 128 {
+            current.push_ascii(byte);
+        }
+        i = i + 1;
+    }
+    if current.len() > 0 {
+        tokens.push(current);
+    } else {
+    }
+    tokens
+}
+
+fn is_digits(text: str, from: usize) -> bool
+    where from <= text.len
+{
+    if from >= text.len {
+        return false;
+    }
+    let i = from;
+    fact bounded = from <= i && i <= text.len;
+    while i < text.len {
+        if text.data[i] < 48 || text.data[i] > 57 {
+            return false;
+        }
+        i = i + 1;
+    }
+    true
+}
+
+pub fn parse_bigint(text: str) -> BigInt {
+    let negative = text.len > 0 && text.data[0] == 45;
+    let value = BigInt::zero();
+    let ten = BigInt::from_usize(10);
+    let i = if negative { 1 } else { 0 };
+    fact bounded = i <= text.len;
+    while i < text.len {
+        let digit = text.data[i];
+        if digit >= 48 && digit <= 57 {
+            let scaled = value.mul(&ten);
+            let added = BigInt::from_usize((digit - 48) as usize);
+            let next = scaled.add(&added);
+            value = next;
+        }
+        i = i + 1;
+    }
+    if negative {
+        let flipped = value.negate();
+        return flipped;
+    }
+    value
+}
+
+impl Reader {
+    pub fn new(tokens: Vec<String>) -> Self {
+        Reader {tokens: tokens, position: 0}
+    }
+
+    method& peek_is(text: str) -> bool {
+        self.position < self.tokens.length() && self.tokens.get(self.position).as_str().equals(&text)
+    }
+
+    mut method& next_token() -> String {
+        if self.position >= self.tokens.length() {
+            return String::new();
+        }
+        let token = self.tokens.get(self.position).clone();
+        self.position = self.position + 1;
+        token
+    }
+
+    pub mut method& term() -> Term {
+        if self.peek_is("(") {
+            let open = self.next_token();
+            let head = self.next_token();
+            let args = Vec::<Term>::new();
+            while self.position < self.tokens.length() && !self.peek_is(")") {
+                args.push(self.term());
+            }
+            let close = self.next_token();
+            let name = head.as_str();
+            if name.equals(&"+") { return app(Func::Add, args); }
+            if name.equals(&"-") { return app(Func::Sub, args); }
+            if name.equals(&"*") { return app(Func::Mul, args); }
+            if name.equals(&"/") { return app(Func::Div, args); }
+            if name.equals(&"%") { return app(Func::Rem, args); }
+            if name.equals(&"neg") { return app(Func::Neg, args); }
+            if name.equals(&"select") { return app(Func::Select, args); }
+            if name.equals(&"store") { return app(Func::Store, args); }
+            return app(Func::Named(head), args);
+        }
+        let token = self.next_token();
+        let text = token.as_str();
+        if text.equals(&"t") {
+            return Term::True;
+        }
+        if text.equals(&"f") {
+            return Term::False;
+        }
+        if text.len > 1 && text.data[0] == 63 {
+            let number = str {len: text.len - 1, data: &text.data[1..text.len]};
+            let value = parse_bigint(number);
+            let small = value.to_isize();
+            let index = if small.is_some() { small.unwrap() as usize } else { 0 };
+            return Term::Var(index);
+        }
+        if is_digits(text, 0) || (text.len > 1 && text.data[0] == 45 && is_digits(text, 1)) {
+            let value = parse_bigint(text);
+            return Term::Int(value);
+        }
+        app(Func::Named(token), Vec::<Term>::new())
+    }
+
+    pub mut method& proposition() -> Prop {
+        if !self.peek_is("(") {
+            let token = self.next_token();
+            let truth = token.as_str().equals(&"T");
+            return if truth { Prop::True } else { Prop::False };
+        }
+        let open = self.next_token();
+        let head = self.next_token();
+        let name = head.as_str();
+        let result = Prop::True;
+        if name.equals(&"==") || name.equals(&"<=") || name.equals(&"<") {
+            let left = self.term();
+            let right = self.term();
+            let pair = TermPair {left: left, right: right};
+            result = if name.equals(&"==") { Prop::Eq(pair) } else if name.equals(&"<=") { Prop::Le(pair) } else { Prop::Lt(pair) };
+        } else if name.equals(&"holds") {
+            result = Prop::Holds(self.term());
+        } else if name.equals(&"not") {
+            result = Prop::Not(Box::new(self.proposition()));
+        } else if name.equals(&"and") || name.equals(&"or") {
+            let parts = Vec::<Prop>::new();
+            while self.position < self.tokens.length() && !self.peek_is(")") {
+                parts.push(self.proposition());
+            }
+            result = if name.equals(&"and") { Prop::And(parts) } else { Prop::Or(parts) };
+        } else if name.equals(&"=>") || name.equals(&"<=>") {
+            let left = self.proposition();
+            let right = self.proposition();
+            let pair = PropPair {left: Box::new(left), right: Box::new(right)};
+            result = if name.equals(&"=>") { Prop::Implies(pair) } else { Prop::Iff(pair) };
+        } else if name.equals(&"def") {
+            let atom = self.term();
+            let body = self.proposition();
+            result = Prop::Definition(DefinitionProp {atom: atom, body: Box::new(body)});
+        } else if name.equals(&"forall") {
+            let binder_token = self.next_token();
+            let binder_value = parse_bigint(binder_token.as_str());
+            let small = binder_value.to_isize();
+            let binder = if small.is_some() { small.unwrap() as usize } else { 0 };
+            let body = self.proposition();
+            result = Prop::Forall(ForallProp {binder: binder, body: Box::new(body)});
+        }
+        while self.position < self.tokens.length() && !self.peek_is(")") {
+            let skipped = self.next_token();
+        }
+        let close = self.next_token();
+        result
+    }
+}
+
+pub fn read_prop(line: str) -> Prop {
+    let reader = Reader::new(tokenize(line));
+    let result = reader.proposition();
+    result
+}
