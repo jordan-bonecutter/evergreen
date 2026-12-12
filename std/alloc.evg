@@ -8,6 +8,12 @@ const LIMIT = 1;
 const FREE = 2;
 const SMALLEST = 16;
 const CHUNK = 1 << 26;
+const LARGEST = usize::MAX / 2 + 1;
+
+fn out_of_memory() -> never {
+    write(2, "out of memory\n".data, 14);
+    exit(1)
+}
 
 fn class_of(bytes: usize) -> usize {
     let class: usize = 0;
@@ -22,8 +28,7 @@ fn refill(bytes: usize) {
     let length = if bytes > CHUNK { bytes } else { CHUNK };
     let chunk = reserve(length);
     if chunk == 0 {
-        write(2, "out of memory\n".data, 14);
-        exit(1);
+        out_of_memory();
     }
     words[CURSOR] = chunk;
     words[LIMIT] = chunk + length;
@@ -33,6 +38,9 @@ fn allocate(bytes: usize) -> owned(array_head(u8 | ())) {
     if bytes == 0 {
         return 0 as usize as owned(array_head(u8 | ()));
     }
+    if bytes > LARGEST {
+        out_of_memory();
+    }
     let words = storage();
     let class = class_of(bytes);
     let free = words[FREE + class];
@@ -41,7 +49,7 @@ fn allocate(bytes: usize) -> owned(array_head(u8 | ())) {
         return free as owned(array_head(u8 | ()));
     }
     let size = SMALLEST << class;
-    if words[CURSOR] + size > words[LIMIT] {
+    if size > words[LIMIT] - words[CURSOR] {
         refill(size);
     }
     let block = words[CURSOR];
