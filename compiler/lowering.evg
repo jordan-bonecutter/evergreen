@@ -748,15 +748,27 @@ type Lowering = struct {
         let fields = self.evaluator.fields(ty, at);
         let result = self.temp(ty, at);
         let chosen = self.evaluator.initializers(ty, literal.fields, at);
+        let whole = self.owning(ty) && self.member_fn(ty, "drop", at) != 0;
+        let held = self.operands.len;
         for i in 0..self.evaluator.tree.count(literal.fields) {
             let initializer = self.evaluator.binding(literal.fields, i);
             let within = self.evaluator.at(initializer.value);
             let field = self.evaluator.types.field(fields, self.evaluator.chosen[chosen + i]);
             let operand = self.expr(initializer.value, field.ty);
             self.fits(operand.ty, field.ty, within);
-            self.store(result.part(field.ty, field.offset), operand, within);
+            let target = result.part(field.ty, field.offset);
+            if whole && self.owning(field.ty) {
+                self.operands.push(target);
+                self.operands.push(self.settled(operand, within));
+            } else {
+                self.store(target, operand, within);
+            }
         }
         self.evaluator.chosen.truncate(chosen);
+        while self.operands.len != held {
+            let value = self.operands.pop().unwrap();
+            self.store(self.operands.pop().unwrap(), value, at);
+        }
         self.insts.push(Inst::built(result.place, self.slots[result.place.slot].size));
         result
     }
