@@ -2,6 +2,7 @@ use arithmetic::operate;
 use builtin;
 use builtins::builtin_call;
 use closure::Closure;
+use encode::encode;
 use field::Field;
 use flow;
 use fn_info::FnInfo;
@@ -16,6 +17,7 @@ use scopes::Scopes;
 use signature::Signature;
 use slot::Slot;
 use sources::Sources;
+use span::Span;
 use std::fs::is_directory;
 use std::fs::is_file;
 use std::fs::read_file;
@@ -164,13 +166,63 @@ type Evaluator = struct {
             return self.error(at, "`{name}` is defined in terms of itself");
         }
         self.scopes.slots[slot].state = Slot::BUSY;
-        let value = self.item(self.tree.item(self.scopes.tables[self.scopes.all[scope].table].list, index), scope, name);
+        let item = self.tree.item(self.scopes.tables[self.scopes.all[scope].table].list, index);
+        let value = self.item(item, scope, name);
         if self.flow == flow::RUNTIME {
             self.scopes.slots[slot].state = Slot::ITEM;
             return value;
         }
         self.scopes.slots[slot] = Slot { state: Slot::DONE, value: value };
+        if self.tree.nodes[item].kind == CONST {
+            self.check_annotation((self.tree.nodes[item].payload as Let).annotation, scope, value);
+        }
         value
+    }
+
+    fn check_annotation(&mut self, annotation: usize, scope: usize, value: Value) {
+        if annotation == NONE {
+            return;
+        }
+        let ty = self.type_at(annotation, scope);
+        let at = self.at(annotation);
+        if value.kind != Value::STRUCT && !self.types.all[ty].is_ideal() {
+            let encoded = Vec(u8)::new();
+            encode(self, value, ty, at, &mut encoded);
+        } else if !self.is_a(value, ty) {
+            self.error(at, "`{self.shown(value)}` is not a `{self.types.show(ty)}`");
+        }
+    }
+
+    fn is_a(&self, value: Value, ty: usize) -> bool {
+        let kind = self.types.all[ty].kind;
+        if value.kind == Value::STRUCT {
+            return value.instance_of().of == ty;
+        }
+        if kind == TypeInfo::INTEGER {
+            return value.kind == Value::INTEGER;
+        }
+        if kind == TypeInfo::BOOLEAN {
+            return value.kind == Value::BOOLEAN;
+        }
+        if kind == TypeInfo::BYTE {
+            return value.is_byte();
+        }
+        if kind == TypeInfo::TYPE {
+            return value.is_type();
+        }
+        if kind == TypeInfo::FN {
+            return value.kind == Value::FUNCTION;
+        }
+        value.kind == Value::LIST && self.all_are(value.span(), self.types.all[ty].of)
+    }
+
+    fn all_are(&self, items: Span, ty: usize) -> bool {
+        for i in 0..items.count {
+            if !self.is_a(self.values[items.start + i], ty) {
+                return false;
+            }
+        }
+        true
     }
 
     fn item(&mut self, item: usize, scope: usize, name: str) -> Value {
@@ -181,7 +233,7 @@ type Evaluator = struct {
         if kind == USE {
             return self.resolve((self.tree.nodes[item].payload as Use).path, self.at(item));
         }
-        let value = self.eval((self.tree.nodes[item].payload as Binding).value, scope);
+        let value = self.eval((self.tree.nodes[item].payload as Let).value, scope);
         self.name_type(value, name);
         value
     }
@@ -1035,7 +1087,7 @@ type Evaluator = struct {
         if kind == TypeInfo::BYTE && value.kind == Value::INTEGER && !value.is_byte() {
             return self.error(at, "{value.number()} is not a Byte");
         }
-        if kind == TypeInfo::BYTE || kind == TypeInfo::INTEGER || kind == TypeInfo::BOOLEAN || kind == TypeInfo::LIST || kind == TypeInfo::TYPE || kind == TypeInfo::FN {
+        if self.types.all[target].is_ideal() {
             return value;
         }
         self.actual(at)
