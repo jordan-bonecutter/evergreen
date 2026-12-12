@@ -15,31 +15,40 @@ type Options = struct {
         let options = Self { input: "", output: "a.out", machine: "x86_64", platform: "x86_64-linux", home: default_home() };
         let index: usize = 1;
         while argument(index).is_some() {
-            let word = argument(index).unwrap();
-            let takes_value = word == "-o" || word == "--machine" || word == "--platform" || word == "--root";
-            if takes_value && argument(index + 1).is_none() {
-                stop("`{word}` needs a value");
-            }
-            let value = argument(index + 1).or("");
-            if word == "-o" {
-                options.output = value;
-            } else if word == "--machine" {
-                options.machine = value;
-            } else if word == "--platform" {
-                options.platform = value;
-            } else if word == "--root" {
-                options.home = value;
-            } else {
-                options.input = word;
-            }
-            index += 1 + takes_value as usize;
+            index += options.read_at(index);
         }
         if options.input.len == 0 {
             stop("usage: evergreen <file.evg> [-o out] [--machine m] [--platform p] [--root dir]");
         }
         options
     }
+
+    fn read_at(&mut self, index: usize) -> usize {
+        let word = argument(index).unwrap();
+        if word == "-o" {
+            self.output = value_after(index);
+        } else if word == "--machine" {
+            self.machine = value_after(index);
+        } else if word == "--platform" {
+            self.platform = value_after(index);
+        } else if word == "--root" {
+            self.home = value_after(index);
+        } else {
+            self.input = word;
+            return 1;
+        }
+        2
+    }
 };
+
+fn value_after(index: usize) -> str {
+    let value = argument(index + 1);
+    if value.is_none() {
+        let word = argument(index).unwrap();
+        stop("`{word}` needs a value");
+    }
+    value.unwrap()
+}
 
 fn stop(message: String) -> never {
     eprint("{message}\n");

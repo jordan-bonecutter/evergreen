@@ -31,14 +31,14 @@ type Types = struct {
         self.key.push(info.of);
         self.key.push(info.count);
         self.key.push(info.mutable as usize);
-        self.keyed(info)
-    }
-
-    fn keyed(&mut self, info: TypeInfo) -> usize {
         let found = self.interned.get(&self.key);
         if found.is_some() {
             return *found.unwrap();
         }
+        self.add_keyed(info)
+    }
+
+    fn add_keyed(&mut self, info: TypeInfo) -> usize {
         self.interned.insert(self.key.copy(), self.all.len);
         self.add(info)
     }
@@ -73,15 +73,17 @@ type Types = struct {
         self.key.push(TypeInfo::UNION);
         self.flatten(left);
         self.flatten(right);
+        let found = self.interned.get(&self.key);
+        if found.is_some() {
+            return *found.unwrap();
+        }
         let info = TypeInfo::new(TypeInfo::UNION);
         info.of = self.members.len;
         info.count = self.key.len - 1;
-        if !self.interned.contains(&self.key) {
-            for i in 1..self.key.len {
-                self.members.push(self.key[i]);
-            }
+        for i in 1..self.key.len {
+            self.members.push(self.key[i]);
         }
-        self.keyed(info)
+        self.add_keyed(info)
     }
 
     fn flatten(&mut self, id: usize) {

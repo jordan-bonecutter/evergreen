@@ -130,12 +130,13 @@ type Evaluator = struct {
             self.fail(at, "cannot read {path}");
         }
         let text = file.unwrap().leak();
-        let source = self.sources.add(path, text);
-        let lexer = Lexer { sources: &self.sources, text: text, start: self.sources.files[source].start, tokens: Vec(Token)::new() };
+        let start = self.sources.add(path, text);
+        let lexer = Lexer { sources: &self.sources, text: text, start: start, tokens: Vec(Token)::new() };
         lexer.all();
         let parser = Parser { sources: &self.sources, tree: &mut self.tree, tokens: lexer.tokens, at: 0 };
         let items = parser.file();
-        let scope = self.scopes.open(0, self.scopes.table(&self.tree, items, false));
+        let table = self.scopes.table(&self.tree, items, false);
+        let scope = self.scopes.open(0, table);
         self.modules.insert(path, scope);
         scope
     }
@@ -175,7 +176,7 @@ type Evaluator = struct {
         let item = self.tree.item(self.scopes.tables[self.scopes.all[scope].table].list, index);
         let value = self.item(item, scope, name);
         if self.flow == flow::RUNTIME {
-            self.scopes.slots[slot].state = Slot::ITEM;
+            self.scopes.slots[slot].state = Slot::UNEVALUATED;
             return value;
         }
         self.scopes.slots[slot] = Slot { state: Slot::DONE, value: value };
@@ -246,10 +247,10 @@ type Evaluator = struct {
 
     fn search_globs(&mut self, scope: usize, table: usize, name: str, at: usize) -> Option(Value) {
         for i in 0..self.scopes.tables[table].globs.len {
-            let target = self.scopes.tables[table].targets[i];
+            let target = self.scopes.tables[table].globs[i].target;
             if target == 0 {
-                target = self.glob_target(self.scopes.tables[table].globs[i]);
-                self.scopes.tables[table].targets[i] = target;
+                target = self.glob_target(self.scopes.tables[table].globs[i].item);
+                self.scopes.tables[table].globs[i].target = target;
             }
             let found = self.member(target, name, at);
             if found.is_some() {
@@ -423,7 +424,8 @@ type Evaluator = struct {
     }
 
     fn nominal(&mut self, kind: usize, fields: usize, items: usize, scope: usize) -> usize {
-        let inner = self.scopes.open(scope, self.scopes.table(&self.tree, items, true));
+        let table = self.scopes.table(&self.tree, items, true);
+        let inner = self.scopes.open(scope, table);
         self.scopes.all[scope].captured = true;
         let info = TypeInfo::new(kind);
         info.scope = inner;
