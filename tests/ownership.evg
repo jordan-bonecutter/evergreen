@@ -67,6 +67,118 @@ fn search(wanted: usize) -> Noisy {
     Noisy::new(59)
 }
 
+type Guarded = struct {
+    first: Noisy,
+    second: Noisy,
+
+    fn drop(self) {
+        print("drop guarded\n");
+    }
+};
+
+fn make(id: usize) -> Noisy {
+    print("make {id}\n");
+    Noisy::new(id)
+}
+
+fn truth(value: Noisy) -> bool {
+    true
+}
+
+fn length(value: &Noisy) -> usize {
+    value.id
+}
+
+fn loops(limit: usize) -> Noisy {
+    let outer = make(100);
+    let spare = make(101);
+    consume(spare);
+    let i: usize = 0;
+    while length(&make(110 + i)) < 200 {
+        let inner = make(120 + i);
+        i += 1;
+        if i == 1 {
+            spare = make(130);
+            continue;
+        }
+        for j in 0..3 {
+            let deep = make(140 + i * 10 + j);
+            if j == 1 {
+                continue;
+            }
+            if j == 2 && i == 3 {
+                return deep;
+            }
+            if j == 2 {
+                break;
+            }
+            consume(deep);
+        }
+        if i == limit {
+            break;
+        }
+        spare = make(180 + i);
+    }
+    outer
+}
+
+fn branches(flag: bool) {
+    let a = make(200);
+    let b = make(201);
+    let pair = Pair { first: make(202), second: make(203) };
+    if flag && truth(a) {
+        consume(pair.first);
+    } else if flag || truth(b) {
+        consume(pair.second);
+        pair.second = make(204);
+    }
+    pair.first = make(211);
+    let chosen = if flag { pair.first } else { make(205) };
+    let blocked = {
+        let hidden = make(206);
+        let kept = make(207);
+        if flag { kept } else { hidden }
+    };
+    pair.first = make(208);
+    pair = Pair { first: make(209), second: make(210) };
+}
+
+fn taken() {
+    let items = Vec(Noisy)::new();
+    items.push(make(300));
+    items.push(make(301));
+    items.push(make(302));
+    for item in items.iter() {
+        print("see {item.id}\n");
+    }
+    let options = Vec(Option(Noisy))::new();
+    while items.len != 0 {
+        options.push(items.pop());
+    }
+    for i in 0..options.len {
+        let taken = replace(Option(Noisy))(&mut options[i], Option(Noisy)::none());
+        if i == 1 {
+            continue;
+        }
+        let value = taken.unwrap();
+        if i == 2 {
+            break;
+        }
+        print("took {value.id}\n");
+    }
+}
+
+fn guarded(stop: bool) -> usize {
+    let whole = Guarded { first: make(400), second: if stop { return 0; } else { make(401) } };
+    1
+}
+
+fn arrays() {
+    let items: array(Noisy, 2) = [make(500), make(501)];
+    items[0] = make(502);
+    print("second {items[1].id}\n");
+}
+
 fn main() {
     print("pick\n");
     let picked = pick(true, Noisy::new(1), Noisy::new(2));
@@ -112,5 +224,19 @@ fn main() {
     for i in 0..2 {
         carried = Noisy::new(31 + i);
     }
+    print("loops\n");
+    let first = loops(3);
+    let second = loops(2);
+    let third = loops(9);
+    print("branches\n");
+    branches(true);
+    branches(false);
+    print("taken\n");
+    taken();
+    print("guarded\n");
+    guarded(true);
+    guarded(false);
+    print("arrays\n");
+    arrays();
     print("end\n");
 }
