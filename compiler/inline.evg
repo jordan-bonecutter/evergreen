@@ -1,0 +1,177 @@
+use inst::Inst;
+use place::Place;
+use program::Program;
+
+type Inline = struct {
+    program: &mut Program,
+    states: Vec(usize),
+    caller: usize,
+    addressed: Vec(bool),
+    places: Vec(Place),
+    output: Vec(Inst),
+
+    const UNSEEN = 0;
+    const OPEN = 1;
+    const SMALL = 2;
+    const KEPT = 3;
+    const LIMIT = 25;
+
+    fn new(program: &mut Program) -> Self {
+        Self {
+            states: Vec(usize)::filled(UNSEEN, program.routines.len),
+            program: program,
+            caller: 0,
+            addressed: Vec(bool)::new(),
+            places: Vec(Place)::new(),
+            output: Vec(Inst)::new(),
+        }
+    }
+
+    fn all(&mut self) {
+        self.settle(0);
+        self.states[0] = KEPT;
+        self.prune();
+    }
+
+    fn settle(&mut self, index: usize) {
+        self.states[index] = OPEN;
+        for i in 0..self.program.routines[index].insts.len {
+            let inst = self.program.routines[index].insts[i];
+            if inst.kind == Inst::CALL && self.states[inst.number] == UNSEEN {
+                self.settle(inst.number);
+            }
+        }
+        self.rewrite(index);
+        let small = self.states[index] == OPEN && self.program.routines[index].insts.len <= LIMIT;
+        self.states[index] = if small { SMALL } else { KEPT };
+    }
+
+    fn rewrite(&mut self, index: usize) {
+        let insts = self.program.routines[index].insts.take();
+        self.caller = index;
+        self.addressed = Vec(bool)::filled(false, self.program.routines[index].slots.len);
+        for i in 0..insts.len {
+            if insts[i].kind == Inst::ADDRESS {
+                self.addressed[insts[i].from.slot] = true;
+            }
+        }
+        for i in 0..insts.len {
+            self.step(insts[i]);
+        }
+        self.program.routines[index].insts = self.output.take();
+    }
+
+    fn step(&mut self, inst: Inst) {
+        if inst.kind != Inst::CALL {
+            self.output.push(inst);
+        } else if self.states[inst.number] == SMALL {
+            self.splice(inst);
+        } else {
+            self.states[inst.number] = KEPT;
+            self.output.push(inst);
+        }
+    }
+
+    fn splice(&mut self, call: Inst) {
+        self.place_slots(call);
+        self.output.push(Inst::mark(Inst::BLOCK));
+        let depth: usize = 0;
+        for i in 0..self.program.routines[call.number].insts.len {
+            let inst = self.relocated(self.program.routines[call.number].insts[i]);
+            if inst.opens() {
+                depth += 1;
+            }
+            if inst.kind == Inst::END {
+                depth -= 1;
+            }
+            if inst.kind == Inst::RETURN {
+                self.copy(call.to, inst.from, inst.size);
+                self.output.push(Inst::branch(depth));
+            } else {
+                self.output.push(inst);
+            }
+        }
+        if self.output.last().kind == Inst::BRANCH {
+            self.output.pop();
+        }
+        self.output.push(Inst::mark(Inst::END));
+    }
+
+    fn place_slots(&mut self, call: Inst) {
+        let returned = self.program.routines[call.number].returned_slot();
+        self.places.clear();
+        for i in 0..self.program.routines[call.number].slots.len {
+            let place = if i < call.count && self.lends(call, i) {
+                self.program.arguments[call.list + i].place
+            } else if returned.is_some() && returned.unwrap() == i {
+                call.to
+            } else {
+                self.fresh(call.number, i)
+            };
+            self.places.push(place);
+        }
+        for i in 0..call.count {
+            let argument = self.program.arguments[call.list + i];
+            self.copy(self.places[i], argument.place, argument.size);
+        }
+    }
+
+    fn lends(&self, call: Inst, parameter: usize) -> bool {
+        let lent = self.program.arguments[call.list + parameter].place.slot;
+        !self.addressed[lent] && !self.program.routines[call.number].changes(parameter)
+    }
+
+    fn fresh(&mut self, callee: usize, slot: usize) -> Place {
+        let storage = self.program.routines[callee].slots[slot];
+        storage.incoming = Option(usize)::none();
+        self.program.routines[self.caller].slots.push(storage);
+        Place { slot: self.program.routines[self.caller].slots.len - 1, offset: 0 }
+    }
+
+    fn copy(&mut self, to: Place, from: Place, size: usize) {
+        if to != from {
+            self.output.push(Inst::copy(to, from, size));
+        }
+    }
+
+    fn relocated(&mut self, inst: Inst) -> Inst {
+        inst.to = inst.to.within(self.places[inst.to.slot]);
+        inst.from = inst.from.within(self.places[inst.from.slot]);
+        inst.pointer = inst.pointer.within(self.places[inst.pointer.slot]);
+        if inst.kind == Inst::OP || inst.kind == Inst::CALL {
+            inst.list = self.relocated_arguments(inst);
+        }
+        inst
+    }
+
+    fn relocated_arguments(&mut self, inst: Inst) -> usize {
+        let list = self.program.arguments.len;
+        for i in 0..inst.count {
+            let argument = self.program.arguments[inst.list + i];
+            argument.place = argument.place.within(self.places[argument.place.slot]);
+            self.program.arguments.push(argument);
+        }
+        list
+    }
+
+    fn prune(&mut self) {
+        let numbers = Vec(usize)::new();
+        let kept: usize = 0;
+        for i in 0..self.states.len {
+            numbers.push(kept);
+            if self.states[i] == KEPT {
+                self.program.routines.swap(kept, i);
+                kept += 1;
+            }
+        }
+        self.program.routines.truncate(kept);
+        for i in 0..kept {
+            let insts = &mut self.program.routines[i].insts;
+            for j in 0..insts.len {
+                if insts[j].kind == Inst::CALL {
+                    insts[j].number = numbers[insts[j].number];
+                }
+            }
+        }
+    }
+};
