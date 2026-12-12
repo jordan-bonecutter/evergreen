@@ -10,6 +10,7 @@ use fn_info::FnInfo;
 use integer::Integer128;
 use layout::round_up;
 use lexer::Lexer;
+use mention::Mention;
 use node::*;
 use op_info::OpInfo;
 use operator::*;
@@ -46,6 +47,7 @@ type Evaluator = struct {
     modules: HashMap(str, usize),
     builtins: HashMap(str, Value),
     memo: HashMap(Vec(usize), Value),
+    resolved: HashMap(Mention, Value),
     key: Vec(usize),
     roots: Roots,
     prelude: usize,
@@ -72,6 +74,7 @@ type Evaluator = struct {
             modules: HashMap(str, usize)::new(),
             builtins: builtins,
             memo: HashMap(Vec(usize), Value)::new(),
+            resolved: HashMap(Mention, Value)::new(),
             key: Vec(usize)::new(),
             roots: roots,
             prelude: 0,
@@ -378,6 +381,28 @@ type Evaluator = struct {
             self.fail(0, "the target does not define `{name}`");
         }
         found.unwrap()
+    }
+
+    fn mentioned(&mut self, node: usize, scope: usize) -> Value {
+        let name = self.name_of(node);
+        let outer = scope;
+        while outer != 0 && self.scopes.all[outer].table == 0 {
+            let local = self.scopes.local(outer, name);
+            if local != 0 {
+                return self.scopes.locals[local].value;
+            }
+            outer = self.scopes.all[outer].parent;
+        }
+        let mention = Mention { node: node, scope: outer };
+        let known = self.resolved.get(&mention);
+        if known.is_some() {
+            return *known.unwrap();
+        }
+        let value = self.lookup(outer, name, self.at(node));
+        if self.flow == flow::NEXT {
+            self.resolved.insert(mention, value);
+        }
+        value
     }
 
     fn lookup(&mut self, scope: usize, name: str, at: usize) -> Value {
@@ -966,7 +991,7 @@ type Evaluator = struct {
         let payload = self.tree.nodes[node].payload;
         let at = self.at(node);
         if kind == NAME {
-            return self.lookup(scope, (payload as Named).name, at);
+            return self.mentioned(node, scope);
         }
         if kind == CALL {
             return self.eval_call(payload as Call, scope, at);
