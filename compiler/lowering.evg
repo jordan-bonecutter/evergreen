@@ -23,7 +23,7 @@ use well_known::WellKnown;
 type Lowering = struct {
     evaluator: &mut Evaluator,
     program: Program,
-    indexes: HashMap(usize, usize),
+    indexes: Vec(Option(usize)),
     queue: Vec(usize),
     data_ids: HashMap(str, usize),
     scope: usize,
@@ -37,15 +37,19 @@ type Lowering = struct {
     raw: usize,
     ownership: Ownership,
     known: WellKnown,
+    nothing: Operand,
+    diverged: Operand,
 
     fn new(evaluator: &mut Evaluator) -> Self {
         Self {
             raw: evaluator.types.pointer(TypeInfo::REF, evaluator.types.never, true),
             ownership: Ownership::new(),
             known: WellKnown::find(evaluator),
+            nothing: Operand::frame(evaluator.types.unit, Place::none(), false),
+            diverged: Operand::frame(evaluator.types.never, Place::none(), false),
             evaluator: evaluator,
             program: Program::new(),
-            indexes: HashMap(usize, usize)::new(),
+            indexes: Vec(Option(usize))::new(),
             queue: Vec(usize)::new(),
             data_ids: HashMap(str, usize)::new(),
             scope: 0,
@@ -97,12 +101,15 @@ type Lowering = struct {
         let incoming = padded(result_size);
         for i in 0..signature.parameters.count {
             let ty = self.evaluator.parameter(signature, i);
-            let size = self.size(ty, declaration.at);
             let name = self.evaluator.binding(declaration.parameters, i).name;
-            self.slots.push(Storage { size: size, alignment: self.evaluator.types.all[ty].alignment, incoming: Option(usize)::some(incoming), ty: ty, name: name, at: declaration.at });
-            self.locals.push(Variable { name: name, operand: Operand::frame(ty, Place { slot: i, offset: 0 }, false) });
-            incoming += padded(size);
+            let place = self.slot(ty, declaration.at);
+            self.slots[place.slot].incoming = Option(usize)::some(incoming);
+            self.slots[place.slot].name = name;
+            self.locals.push(Variable { name: name, operand: Operand::frame(ty, place, false) });
+            incoming += padded(self.slots[place.slot].size);
         }
+        self.nothing.place = self.slot(self.nothing.ty, declaration.at);
+        self.diverged.place = self.slot(self.diverged.ty, declaration.at);
         let value = self.block(declaration.body, signature.result);
         if !self.is_never(value.ty) {
             self.fits(value.ty, signature.result, declaration.at);
@@ -113,13 +120,14 @@ type Lowering = struct {
     }
 
     fn request(&mut self, id: usize) -> usize {
-        let found = self.indexes.get(&id);
-        if found.is_some() {
-            return *found.unwrap();
+        while self.indexes.len <= id {
+            self.indexes.push(Option(usize)::none());
         }
-        self.indexes.insert(id, self.queue.len);
-        self.queue.push(id);
-        self.queue.len - 1
+        if self.indexes[id].is_none() {
+            self.indexes[id] = Option(usize)::some(self.queue.len);
+            self.queue.push(id);
+        }
+        self.indexes[id].unwrap()
     }
 
     fn size(&mut self, ty: usize, at: usize) -> usize {
@@ -133,8 +141,7 @@ type Lowering = struct {
     }
 
     fn slot(&mut self, ty: usize, at: usize) -> Place {
-        let size = self.size(ty, at);
-        self.slots.push(Storage { size: size, alignment: self.evaluator.types.all[ty].alignment, incoming: Option(usize)::none(), ty: ty, name: "", at: at });
+        self.slots.push(Storage::temporary(self.evaluator, ty, at));
         Place { slot: self.slots.len - 1, offset: 0 }
     }
 
@@ -144,14 +151,6 @@ type Lowering = struct {
 
     fn owning(&mut self, ty: usize) -> bool {
         self.ownership.owning(self.evaluator, ty)
-    }
-
-    fn unit(&mut self, at: usize) -> Operand {
-        self.temp(self.evaluator.types.unit, at)
-    }
-
-    fn diverged(&mut self, at: usize) -> Operand {
-        self.temp(self.evaluator.types.never, at)
     }
 
     fn is_never(&self, ty: usize) -> bool {
@@ -337,7 +336,7 @@ type Lowering = struct {
 
     fn materialize(&mut self, value: Value, expected: usize, at: usize) -> Operand {
         if value.kind == Value::UNIT {
-            return self.unit(at);
+            return self.nothing;
         }
         if value.kind == Value::LIST && expected == 0 {
             return self.string(value, self.known.text, at);
@@ -785,13 +784,13 @@ type Lowering = struct {
         let known = self.ideal(branch.condition);
         if known.is_some() && known.unwrap().kind == Value::BOOLEAN {
             if !known.unwrap().truth() {
-                return if branch.otherwise == 0 { self.unit(at) } else { self.expr(branch.otherwise, expected) };
+                return if branch.otherwise == 0 { self.nothing } else { self.expr(branch.otherwise, expected) };
             }
             if branch.otherwise != 0 {
                 return self.block(branch.then, expected);
             }
             self.block(branch.then, 0);
-            return self.unit(at);
+            return self.nothing;
         }
         let boolean = self.known.boolean;
         let condition = self.expr(branch.condition, boolean);
@@ -803,7 +802,7 @@ type Lowering = struct {
         if branch.otherwise == 0 {
             self.labels -= 1;
             self.insts.push(Inst::mark(Inst::END));
-            return self.unit(at);
+            return self.nothing;
         }
         let joined = !self.is_never(then.ty);
         let result = then;
@@ -929,7 +928,7 @@ type Lowering = struct {
             let statement = self.evaluator.tree.item(block.statements, i);
             diverged = self.statement(statement);
         }
-        let value = if block.tail != 0 { self.expr(block.tail, expected) } else if diverged { self.diverged(at) } else { self.unit(at) };
+        let value = if block.tail != 0 { self.expr(block.tail, expected) } else if diverged { self.diverged } else { self.nothing };
         self.locals.truncate(mark);
         if value.indirect || (!value.fresh && value.place.slot >= first) {
             let kept = self.temp(value.ty, at);
@@ -986,7 +985,7 @@ type Lowering = struct {
         }
         if kind == RETURN {
             let result = (self.evaluator.tree.nodes[node].payload as Return).value;
-            let value = if result == 0 { self.unit(at) } else { self.expr(result, self.result) };
+            let value = if result == 0 { self.nothing } else { self.expr(result, self.result) };
             self.fits(value.ty, self.result, at);
             let size = self.size(self.result, at);
             let place = self.frame(value, at);
