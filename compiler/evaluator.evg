@@ -37,6 +37,7 @@ type Evaluator = struct {
     scopes: Scopes,
     values: Vec(Value),
     pending: Vec(Value),
+    chosen: Vec(usize),
     functions: Vec(FnInfo),
     parameter_types: Vec(usize),
     closures: HashMap(Closure, usize),
@@ -60,6 +61,7 @@ type Evaluator = struct {
             scopes: Scopes::new(),
             values: Vec(Value)::new(),
             pending: Vec(Value)::new(),
+            chosen: Vec(usize)::new(),
             functions: Vec(FnInfo)::new(),
             parameter_types: Vec(usize)::new(),
             closures: HashMap(Closure, usize)::new(),
@@ -1216,34 +1218,51 @@ type Evaluator = struct {
 
     fn literal(&mut self, literal: Literal, scope: usize, at: usize) -> Value {
         let ty = self.type_at(literal.of, scope);
-        let body = self.types.all[ty].body;
-        if body == 0 {
+        if self.types.all[ty].body == 0 {
             return self.error(at, "`{self.types.show(ty)}` is not a struct");
         }
-        let base = self.pending.len;
-        for i in 0..self.tree.count(literal.fields) {
-            let field = self.binding(literal.fields, i);
-            if self.field_index(ty, field.name).is_none() {
-                self.error(at, "`{self.types.show(ty)}` has no field `{field.name}`");
-            }
-            let value = self.eval(field.value, scope);
-            self.pending.push(value);
-        }
+        let chosen = self.initializers(ty, literal.fields, at);
         let start = self.values.len;
-        for i in 0..self.tree.count(body) {
-            let name = self.binding(body, i).name;
-            let given: usize = 0;
-            while given < self.tree.count(literal.fields) && self.binding(literal.fields, given).name != name {
-                given += 1;
-            }
-            if given == self.tree.count(literal.fields) {
-                self.error(at, "the field `{name}` is missing");
-                given = 0;
-            }
-            self.values.push(if base + given < self.pending.len { self.pending[base + given] } else { Value::unit() });
+        for i in chosen..self.chosen.len {
+            self.values.push(Value::unit());
         }
-        self.pending.truncate(base);
+        for i in 0..self.tree.count(literal.fields) {
+            let value = self.eval(self.binding(literal.fields, i).value, scope);
+            self.values[start + self.chosen[chosen + i]] = value;
+        }
+        self.chosen.truncate(chosen);
         Value::instance(ty, start)
+    }
+
+    fn initializers(&mut self, ty: usize, list: usize, at: usize) -> usize {
+        let base = self.chosen.len;
+        for i in 0..self.tree.count(list) {
+            let initializer = self.binding(list, i);
+            let field = self.field_index(ty, initializer.name);
+            if field.is_none() {
+                self.fail(self.at(initializer.value), "`{self.types.show(ty)}` has no field `{initializer.name}`");
+            }
+            if self.is_chosen(base, field.unwrap()) {
+                self.fail(self.at(initializer.value), "the field `{initializer.name}` is given twice");
+            }
+            self.chosen.push(field.unwrap());
+        }
+        let body = self.types.all[ty].body;
+        for field in 0..self.tree.count(body) {
+            if !self.is_chosen(base, field) {
+                self.fail(at, "the field `{self.binding(body, field).name}` is missing");
+            }
+        }
+        base
+    }
+
+    fn is_chosen(&self, base: usize, field: usize) -> bool {
+        for i in base..self.chosen.len {
+            if self.chosen[i] == field {
+                return true;
+            }
+        }
+        false
     }
 
     fn format(&mut self, pieces: usize, scope: usize) -> Value {

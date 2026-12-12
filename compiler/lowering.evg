@@ -710,31 +710,16 @@ type Lowering = struct {
         }
         let fields = self.evaluator.fields(ty, at);
         let result = self.temp(ty, at);
-        let given = self.evaluator.tree.count(literal.fields);
-        for i in 0..given {
+        let chosen = self.evaluator.initializers(ty, literal.fields, at);
+        for i in 0..self.evaluator.tree.count(literal.fields) {
             let initializer = self.evaluator.binding(literal.fields, i);
             let within = self.evaluator.at(initializer.value);
-            let index: usize = 0;
-            while index < fields.count && self.evaluator.types.field(fields, index).name != initializer.name {
-                index += 1;
-            }
-            if index == fields.count {
-                self.fail(within, "`{self.show(ty)}` has no field `{initializer.name}`");
-            }
-            let field = self.evaluator.types.field(fields, index);
+            let field = self.evaluator.types.field(fields, self.evaluator.chosen[chosen + i]);
             let operand = self.expr(initializer.value, field.ty);
             self.fits(operand.ty, field.ty, within);
             self.store(result.part(field.ty, field.offset), operand, within);
         }
-        for i in 0..fields.count {
-            let index: usize = 0;
-            while index < given && self.evaluator.binding(literal.fields, index).name != self.evaluator.types.field(fields, i).name {
-                index += 1;
-            }
-            if index == given {
-                self.fail(at, "the field `{self.evaluator.types.field(fields, i).name}` is missing");
-            }
-        }
+        self.evaluator.chosen.truncate(chosen);
         result
     }
 
