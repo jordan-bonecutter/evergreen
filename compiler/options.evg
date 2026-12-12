@@ -1,0 +1,62 @@
+use evaluator::join;
+use platform::system::exit;
+use std::env::argument;
+use std::fs::is_file;
+
+type Options = struct {
+    input: str,
+    output: str,
+    machine: str,
+    platform: str,
+    home: str,
+
+    fn read() -> Self {
+        let options = Self { input: "", output: "a.out", machine: "x86_64", platform: "x86_64-linux", home: default_home() };
+        let index: usize = 1;
+        while argument(index).is_some() {
+            let word = argument(index).unwrap();
+            let takes_value = word == "-o" || word == "--machine" || word == "--platform" || word == "--root";
+            if takes_value && argument(index + 1).is_none() {
+                stop("`{word}` needs a value");
+            }
+            let value = argument(index + 1).or("");
+            if word == "-o" {
+                options.output = value;
+            } else if word == "--machine" {
+                options.machine = value;
+            } else if word == "--platform" {
+                options.platform = value;
+            } else if word == "--root" {
+                options.home = value;
+            } else {
+                options.input = word;
+            }
+            index += 1 + takes_value as usize;
+        }
+        if options.input.len == 0 {
+            stop("usage: evergreen <file.evg> [-o out] [--machine m] [--platform p] [--root dir]");
+        }
+        options
+    }
+};
+
+fn stop(message: String) -> never {
+    eprint("{message}\n");
+    exit(1)
+}
+
+fn parent(path: str) -> str {
+    let end = path.len;
+    while end != 0 && path[end - 1] != '/' {
+        end -= 1;
+    }
+    path.slice(0, if end == 0 { 0 } else { end - 1 })
+}
+
+fn default_home() -> str {
+    let directory = parent(argument(0).unwrap());
+    while directory.len != 0 && !is_file(join(directory, "core/prelude.evg")) {
+        directory = parent(directory);
+    }
+    if directory.len == 0 { "." } else { directory }
+}

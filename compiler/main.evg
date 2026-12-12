@@ -1,16 +1,32 @@
+use backend::emit;
 use evaluator::Evaluator;
+use evaluator::join;
+use lowering::Lowering;
+use options::Options;
+use options::parent;
+use options::stop;
 use roots::Roots;
-use std::env::argument;
+use std::fs::write_executable;
+use value::Value;
 
 fn main() {
-    let evaluator = Evaluator::new(Roots { core: "core", std: "std", machine: "machines/x86_64", platform: "platforms/x86_64-linux", program: "build" });
-    let module = evaluator.load(argument(1).unwrap(), 0);
-    let index: usize = 2;
-    while argument(index).is_some() {
-        let name = argument(index).unwrap();
-        let value = evaluator.member(module, name, 0).expect("no such item");
-        print("{name} = {evaluator.shown(value)}\n");
-        index += 1;
+    let options = Options::read();
+    let evaluator = Evaluator::new(Roots {
+        core: join(options.home, "core"),
+        std: join(options.home, "std"),
+        machine: join(options.home, "machines/{options.machine}".leak()),
+        platform: join(options.home, "platforms/{options.platform}".leak()),
+        program: parent(options.input),
+    });
+    let module = evaluator.load(options.input, 0);
+    let main = evaluator.member(module, "main", 0);
+    if main.is_none() || main.unwrap().kind != Value::FUNCTION {
+        stop("the program has no `fn main`");
     }
-    print("{evaluator.values.len} values, {evaluator.scopes.all.len} scopes, {evaluator.types.all.len} types, {evaluator.functions.len} functions\n");
+    let lowering = Lowering::new(&mut evaluator);
+    lowering.all(main.unwrap().id());
+    let image = String { bytes: emit(&mut evaluator, &lowering.program) };
+    if !write_executable(options.output, image.as_str()) {
+        stop("cannot write {options.output}");
+    }
 }
