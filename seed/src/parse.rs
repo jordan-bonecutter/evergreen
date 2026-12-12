@@ -26,8 +26,6 @@ const FACTORS: &[(&str, Binary)] = &[("*", Binary::Mul), ("/", Binary::Div), ("%
 
 const COMPOUND: [(&str, Binary); 5] = [("+=", Binary::Add), ("-=", Binary::Sub), ("*=", Binary::Mul), ("/=", Binary::Div), ("%=", Binary::Rem)];
 
-const PROOF_WORDS: [&str; 5] = ["fact", "trustme", "cases", "unfold", "prove"];
-
 pub fn parse(tokens: Vec<Token>) -> Res<Vec<Rc<Item>>> {
     let mut parser = Parser { tokens, at: 0 };
     let mut items = Vec::new();
@@ -126,14 +124,6 @@ impl Parser {
             self.expect(";")?;
             return Ok(Some(Rc::new(Item::Const { name, value })));
         }
-        if self.eat_word("prop") {
-            self.skip_statement();
-            return Ok(None);
-        }
-        if self.eat_word("lemma") {
-            self.function(false, span)?;
-            return Ok(None);
-        }
         let ideal = self.eat_word("ideal");
         if self.eat_word("fn") {
             let decl = self.function(ideal, span)?;
@@ -190,39 +180,35 @@ impl Parser {
                 let name = self.ident()?;
                 self.expect(":")?;
                 body.fields.push((name, self.expr()?));
-                if !self.eat(";") && !self.eat(",") && !self.is("}") {
-                    return fail(self.span(), format!("expected `;` after a field, found {}", self.shown()));
+                if self.eat_word("where") {
+                    self.skip_fact();
+                } else {
+                    self.expect(";")?;
                 }
             } else {
                 body.items.extend(self.item()?);
             }
         }
+        if self.eat_word("where") {
+            self.expect("{")?;
+            while !self.eat("}") {
+                self.skip_fact();
+            }
+        }
         Ok(body)
     }
 
-    fn skip_statement(&mut self) {
+    fn skip_fact(&mut self) {
         let mut depth = 0;
-        loop {
-            match self.peek() {
-                Tok::End => return,
-                Tok::Punct("(" | "[" | "{") => depth += 1,
-                Tok::Punct(")" | "]") => depth -= 1,
-                Tok::Punct("}") => {
-                    depth -= 1;
-                    if depth == 0 && !matches!(self.ahead(1), Tok::Ident(word) if word == "else" || word == "by") {
-                        self.at += 1;
-                        self.eat(";");
-                        return;
-                    }
-                }
-                Tok::Punct(";") if depth == 0 => {
-                    self.at += 1;
-                    return;
-                }
-                _ => {}
-            }
+        while *self.peek() != Tok::End && (depth > 0 || !self.is(";")) {
+            depth += matches!(self.peek(), Tok::Punct("(" | "[" | "{")) as i32 - matches!(self.peek(), Tok::Punct(")" | "]" | "}")) as i32;
             self.at += 1;
         }
+        self.at += 1;
+    }
+
+    fn starts(&self, word: &str) -> bool {
+        self.word(word) && matches!(self.ahead(1), Tok::Ident(_))
     }
 
     fn block(&mut self) -> Res<Block> {
@@ -238,8 +224,17 @@ impl Parser {
             if self.eat(";") {
                 continue;
             }
-            if PROOF_WORDS.iter().any(|word| self.word(word)) {
-                self.skip_statement();
+            if self.starts("fact") {
+                self.skip_fact();
+                continue;
+            }
+            if self.starts("update") {
+                self.at += 1;
+                self.bare_expr()?;
+                self.at += 1;
+                self.block()?;
+                self.at += 1;
+                push(StmtKind::Expr(Expr { kind: ExprKind::Block(self.block()?), span }));
                 continue;
             }
             if self.eat_word("let") {
@@ -370,7 +365,12 @@ impl Parser {
             let named = matches!(self.peek(), Tok::Ident(_)) && matches!(self.ahead(1), Tok::Punct(":"));
             let name = if named { Some(self.ident()?) } else { None };
             self.at += named as usize;
-            arguments.push(Arg { name, value: self.expr()? });
+            let ideal = named && self.word("ideal") && !matches!(self.ahead(1), Tok::Ident(word) if word == "fn");
+            self.at += ideal as usize;
+            let value = self.expr()?;
+            if !ideal {
+                arguments.push(Arg { name, value });
+            }
             if !self.is(")") {
                 self.expect(",")?;
             }
@@ -387,7 +387,6 @@ impl Parser {
                 let makes_type = matches!(&value.kind, ExprKind::Name(name) if name == "make_type");
                 value = if makes_type {
                     let body = if self.is("{") { self.body()? } else { Body::default() };
-                    self.invariant()?;
                     Expr { kind: ExprKind::MakeType(arguments, Rc::new(body)), span }
                 } else {
                     Expr { kind: ExprKind::Call(Box::new(value), arguments), span }
@@ -423,13 +422,6 @@ impl Parser {
         let empty = matches!(self.ahead(1), Tok::Punct("}"));
         let field = matches!(self.ahead(1), Tok::Ident(_)) && matches!(self.ahead(2), Tok::Punct(":"));
         names_type && self.is("{") && (empty || field)
-    }
-
-    fn invariant(&mut self) -> Res<()> {
-        if self.eat_word("where") {
-            self.bare_expr()?;
-        }
-        Ok(())
     }
 
     fn primary(&mut self) -> Res<Expr> {
@@ -500,7 +492,6 @@ impl Parser {
                     }
                     "struct" => {
                         let body = self.body()?;
-                        self.invariant()?;
                         own(ExprKind::Struct(Rc::new(body)))
                     }
                     "fn" if self.is("(") => own(ExprKind::Fn(Rc::new(self.function(false, span)?))),
@@ -508,7 +499,9 @@ impl Parser {
                     "forall" => {
                         self.expect("(")?;
                         self.arguments()?;
-                        self.invariant()?;
+                        if self.eat_word("where") {
+                            self.bare_expr()?;
+                        }
                         self.block()?;
                         own(ExprKind::Forall)
                     }
