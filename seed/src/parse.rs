@@ -1,0 +1,506 @@
+use std::rc::Rc;
+
+use crate::ast::{Arg, Binary, Block, Body, Expr, ExprKind, FnBody, FnDecl, Item, Stmt, StmtKind, Unary};
+use crate::fault::{Res, Span, fail};
+use crate::lex::{Tok, Token};
+
+pub struct Parser {
+    tokens: Vec<Token>,
+    at: usize,
+}
+
+const LEVELS: [&[(&str, Binary)]; 10] = [
+    &[("<=>", Binary::Iff)],
+    &[("=>", Binary::Implies)],
+    &[("||", Binary::Or)],
+    &[("&&", Binary::And)],
+    &[("==", Binary::Eq), ("!=", Binary::Ne), ("<=", Binary::Le), (">=", Binary::Ge), ("<", Binary::Lt), (">", Binary::Gt)],
+    &[("|", Binary::BitOr)],
+    &[("^", Binary::BitXor)],
+    &[("&", Binary::BitAnd)],
+    &[("<<", Binary::Shl), (">>", Binary::Shr)],
+    &[("+", Binary::Add), ("-", Binary::Sub), ("++", Binary::Concat)],
+];
+
+const FACTORS: &[(&str, Binary)] = &[("*", Binary::Mul), ("/", Binary::Div), ("%", Binary::Rem)];
+
+const COMPOUND: [(&str, Binary); 5] = [("+=", Binary::Add), ("-=", Binary::Sub), ("*=", Binary::Mul), ("/=", Binary::Div), ("%=", Binary::Rem)];
+
+const PROOF_WORDS: [&str; 5] = ["fact", "trustme", "cases", "unfold", "prove"];
+
+pub fn parse(tokens: Vec<Token>) -> Res<Vec<Rc<Item>>> {
+    let mut parser = Parser { tokens, at: 0 };
+    let mut items = Vec::new();
+    while parser.peek() != &Tok::End {
+        items.extend(parser.item()?);
+    }
+    Ok(items)
+}
+
+impl Parser {
+    fn peek(&self) -> &Tok {
+        &self.tokens[self.at].tok
+    }
+
+    fn ahead(&self, by: usize) -> &Tok {
+        &self.tokens[(self.at + by).min(self.tokens.len() - 1)].tok
+    }
+
+    fn span(&self) -> Span {
+        self.tokens[self.at].span
+    }
+
+    fn is(&self, punct: &str) -> bool {
+        matches!(self.peek(), Tok::Punct(found) if *found == punct)
+    }
+
+    fn word(&self, word: &str) -> bool {
+        matches!(self.peek(), Tok::Ident(found) if found == word)
+    }
+
+    fn eat(&mut self, punct: &str) -> bool {
+        let found = self.is(punct);
+        self.at += found as usize;
+        found
+    }
+
+    fn eat_word(&mut self, word: &str) -> bool {
+        let found = self.word(word);
+        self.at += found as usize;
+        found
+    }
+
+    fn expect(&mut self, punct: &str) -> Res<()> {
+        if self.eat(punct) { Ok(()) } else { fail(self.span(), format!("expected `{punct}`, found {}", self.shown())) }
+    }
+
+    fn shown(&self) -> String {
+        match self.peek() {
+            Tok::Ident(name) => format!("`{name}`"),
+            Tok::Int(value) => format!("`{value}`"),
+            Tok::Str(_) => "a string".to_owned(),
+            Tok::Punct(punct) => format!("`{punct}`"),
+            Tok::End => "the end of the file".to_owned(),
+        }
+    }
+
+    fn ident(&mut self) -> Res<String> {
+        match self.peek().clone() {
+            Tok::Ident(name) => {
+                self.at += 1;
+                Ok(name)
+            }
+            _ => fail(self.span(), format!("expected a name, found {}", self.shown())),
+        }
+    }
+
+    fn item(&mut self) -> Res<Option<Rc<Item>>> {
+        let span = self.span();
+        if self.eat_word("use") {
+            let mut path = vec![self.ident()?];
+            let mut glob = false;
+            while self.eat("::") {
+                if self.eat("*") {
+                    glob = true;
+                } else {
+                    path.push(self.ident()?);
+                }
+            }
+            self.expect(";")?;
+            return Ok(Some(Rc::new(Item::Use { path, glob, span })));
+        }
+        if self.eat_word("type") {
+            let name = self.ident()?;
+            self.expect("=")?;
+            let value = self.expr()?;
+            self.expect(";")?;
+            return Ok(Some(Rc::new(Item::Const { name, value })));
+        }
+        if self.eat_word("const") {
+            let name = self.ident()?;
+            if self.eat(":") {
+                self.expr()?;
+            }
+            self.expect("=")?;
+            let value = self.expr()?;
+            self.expect(";")?;
+            return Ok(Some(Rc::new(Item::Const { name, value })));
+        }
+        if self.eat_word("prop") {
+            self.skip_statement();
+            return Ok(None);
+        }
+        if self.eat_word("lemma") {
+            self.function(false, span)?;
+            return Ok(None);
+        }
+        let ideal = self.eat_word("ideal");
+        if self.eat_word("fn") {
+            let decl = self.function(ideal, span)?;
+            if matches!(decl.body, FnBody::Op(_)) {
+                self.expect(";")?;
+            }
+            return Ok(Some(Rc::new(Item::Fn(Rc::new(decl)))));
+        }
+        fail(self.span(), format!("expected an item, found {}", self.shown()))
+    }
+
+    fn function(&mut self, ideal: bool, span: Span) -> Res<FnDecl> {
+        let name = if self.is("(") { String::new() } else { self.ident()? };
+        self.expect("(")?;
+        let mut params = Vec::new();
+        while !self.eat(")") {
+            params.push(self.param()?);
+            if !self.is(")") {
+                self.expect(",")?;
+            }
+        }
+        let result = if self.eat("->") { Some(self.bare_expr()?) } else { None };
+        while self.eat_word("where") || self.eat_word("ensures") {
+            self.bare_expr()?;
+        }
+        let body = if self.eat("=") { FnBody::Op(self.expr()?) } else { FnBody::Block(self.block()?) };
+        Ok(FnDecl { name, ideal, params, result, body, span })
+    }
+
+    fn param(&mut self) -> Res<(String, Expr)> {
+        let span = self.span();
+        let own = |kind| Expr { kind, span };
+        let own_type = || Box::new(Expr { kind: ExprKind::Name("Self".to_owned()), span });
+        if self.eat("&") {
+            let mutable = self.eat_word("mut");
+            if !self.eat_word("self") {
+                return fail(self.span(), "expected `self`");
+            }
+            return Ok(("self".to_owned(), own(ExprKind::Ref(mutable, own_type()))));
+        }
+        let name = self.ident()?;
+        if name == "self" && !self.is(":") {
+            return Ok((name, *own_type()));
+        }
+        self.expect(":")?;
+        Ok((name, self.expr()?))
+    }
+
+    fn body(&mut self) -> Res<Body> {
+        self.expect("{")?;
+        let mut body = Body::default();
+        while !self.eat("}") {
+            if matches!(self.ahead(1), Tok::Punct(":")) {
+                let name = self.ident()?;
+                self.expect(":")?;
+                body.fields.push((name, self.expr()?));
+                if !self.eat(";") && !self.eat(",") && !self.is("}") {
+                    return fail(self.span(), format!("expected `;` after a field, found {}", self.shown()));
+                }
+            } else {
+                body.items.extend(self.item()?);
+            }
+        }
+        Ok(body)
+    }
+
+    fn skip_statement(&mut self) {
+        let mut depth = 0;
+        loop {
+            match self.peek() {
+                Tok::End => return,
+                Tok::Punct("(" | "[" | "{") => depth += 1,
+                Tok::Punct(")" | "]") => depth -= 1,
+                Tok::Punct("}") => {
+                    depth -= 1;
+                    if depth == 0 && !matches!(self.ahead(1), Tok::Ident(word) if word == "else" || word == "by") {
+                        self.at += 1;
+                        self.eat(";");
+                        return;
+                    }
+                }
+                Tok::Punct(";") if depth == 0 => {
+                    self.at += 1;
+                    return;
+                }
+                _ => {}
+            }
+            self.at += 1;
+        }
+    }
+
+    fn block(&mut self) -> Res<Block> {
+        self.expect("{")?;
+        let mut stmts = Vec::new();
+        loop {
+            let span = self.span();
+            let start = self.at;
+            let mut push = |kind| stmts.push(Stmt { kind, span });
+            if self.eat("}") {
+                return Ok(Block { stmts, tail: None });
+            }
+            if self.eat(";") {
+                continue;
+            }
+            if PROOF_WORDS.iter().any(|word| self.word(word)) {
+                self.skip_statement();
+                continue;
+            }
+            if self.eat_word("let") {
+                let name = self.ident()?;
+                let annotation = if self.eat(":") { Some(self.expr()?) } else { None };
+                self.expect("=")?;
+                let value = self.expr()?;
+                self.expect(";")?;
+                push(StmtKind::Let(name, annotation, value));
+            } else if self.eat_word("while") {
+                let condition = self.bare_expr()?;
+                push(StmtKind::While(condition, self.block()?));
+            } else if self.eat_word("for") {
+                let name = self.ident()?;
+                if !self.eat_word("in") {
+                    return fail(self.span(), "expected `in`");
+                }
+                let from = self.bare_expr()?;
+                self.expect("..")?;
+                let to = self.bare_expr()?;
+                push(StmtKind::For(name, from, to, self.block()?));
+            } else if self.eat_word("break") {
+                self.expect(";")?;
+                push(StmtKind::Break);
+            } else if self.eat_word("continue") {
+                self.expect(";")?;
+                push(StmtKind::Continue);
+            } else if self.eat_word("return") {
+                let value = if self.is(";") { None } else { Some(self.expr()?) };
+                self.expect(";")?;
+                push(StmtKind::Return(value));
+            } else if self.word("if") || self.is("{") {
+                let expr = self.primary()?;
+                if self.eat("}") {
+                    return Ok(Block { stmts, tail: Some(Box::new(expr)) });
+                }
+                self.eat(";");
+                push(StmtKind::Expr(expr));
+            } else {
+                let expr = self.expr()?;
+                if self.eat("=") {
+                    let value = self.expr()?;
+                    self.expect(";")?;
+                    push(StmtKind::Assign(expr, value));
+                } else if let Some((_, operator)) = COMPOUND.iter().find(|(punct, _)| self.is(punct)) {
+                    self.at += 1;
+                    let value = self.expr()?;
+                    self.expect(";")?;
+                    let place = self.reparse(start)?;
+                    let sum = Expr { kind: ExprKind::Binary(*operator, Box::new(expr), Box::new(value)), span };
+                    push(StmtKind::Assign(place, sum));
+                } else if self.eat("}") {
+                    return Ok(Block { stmts, tail: Some(Box::new(expr)) });
+                } else if self.eat(";") {
+                    push(StmtKind::Expr(expr));
+                } else {
+                    return fail(self.span(), format!("expected `;`, found {}", self.shown()));
+                }
+            }
+        }
+    }
+
+    fn reparse(&mut self, start: usize) -> Res<Expr> {
+        let resume = self.at;
+        self.at = start;
+        let place = self.expr()?;
+        self.at = resume;
+        Ok(place)
+    }
+
+    pub fn expr(&mut self) -> Res<Expr> {
+        self.binary(0, true)
+    }
+
+    fn bare_expr(&mut self) -> Res<Expr> {
+        self.binary(0, false)
+    }
+
+    fn binary(&mut self, level: usize, literals: bool) -> Res<Expr> {
+        let operators = LEVELS.get(level).copied().unwrap_or(FACTORS);
+        let next = |parser: &mut Parser| if level == LEVELS.len() { parser.cast(literals) } else { parser.binary(level + 1, literals) };
+        let mut left = next(self)?;
+        while let Some((_, operator)) = operators.iter().find(|(punct, _)| self.is(punct)) {
+            let span = self.span();
+            self.at += 1;
+            let right = next(self)?;
+            left = Expr { kind: ExprKind::Binary(*operator, Box::new(left), Box::new(right)), span };
+        }
+        Ok(left)
+    }
+
+    fn cast(&mut self, literals: bool) -> Res<Expr> {
+        let mut value = self.unary(literals)?;
+        while self.word("as") {
+            let span = self.span();
+            self.at += 1;
+            let target = self.unary(literals)?;
+            value = Expr { kind: ExprKind::As(Box::new(value), Box::new(target)), span };
+        }
+        Ok(value)
+    }
+
+    fn unary(&mut self, literals: bool) -> Res<Expr> {
+        let span = self.span();
+        let wrap = |parser: &mut Parser, make: &dyn Fn(Box<Expr>) -> ExprKind| Ok(Expr { kind: make(Box::new(parser.unary(literals)?)), span });
+        if self.eat("-") {
+            return wrap(self, &|inner| ExprKind::Unary(Unary::Neg, inner));
+        }
+        if self.eat("!") {
+            return wrap(self, &|inner| ExprKind::Unary(Unary::Not, inner));
+        }
+        if self.eat("*") {
+            return wrap(self, &|inner| ExprKind::Unary(Unary::Deref, inner));
+        }
+        if self.eat("&") {
+            let mutable = self.eat_word("mut");
+            return wrap(self, &|inner| ExprKind::Ref(mutable, inner));
+        }
+        self.postfix(literals)
+    }
+
+    fn arguments(&mut self) -> Res<Vec<Arg>> {
+        let mut arguments = Vec::new();
+        while !self.eat(")") {
+            let named = matches!(self.peek(), Tok::Ident(_)) && matches!(self.ahead(1), Tok::Punct(":"));
+            let name = if named { Some(self.ident()?) } else { None };
+            self.at += named as usize;
+            arguments.push(Arg { name, value: self.expr()? });
+            if !self.is(")") {
+                self.expect(",")?;
+            }
+        }
+        Ok(arguments)
+    }
+
+    fn postfix(&mut self, literals: bool) -> Res<Expr> {
+        let mut value = self.primary()?;
+        loop {
+            let span = self.span();
+            if self.eat("(") {
+                let arguments = self.arguments()?;
+                let makes_type = matches!(&value.kind, ExprKind::Name(name) if name == "make_type");
+                value = if makes_type {
+                    let body = if self.is("{") { self.body()? } else { Body::default() };
+                    self.invariant()?;
+                    Expr { kind: ExprKind::MakeType(arguments, Rc::new(body)), span }
+                } else {
+                    Expr { kind: ExprKind::Call(Box::new(value), arguments), span }
+                };
+            } else if self.eat(".") {
+                value = Expr { kind: ExprKind::Field(Box::new(value), self.ident()?), span };
+            } else if self.eat("::") {
+                value = Expr { kind: ExprKind::Path(Box::new(value), self.ident()?), span };
+            } else if self.eat("[") {
+                let index = self.expr()?;
+                self.expect("]")?;
+                value = Expr { kind: ExprKind::Index(Box::new(value), Box::new(index)), span };
+            } else if literals && self.starts_literal(&value) {
+                self.at += 1;
+                let mut fields = Vec::new();
+                while !self.eat("}") {
+                    let name = self.ident()?;
+                    self.expect(":")?;
+                    fields.push((name, self.expr()?));
+                    if !self.is("}") {
+                        self.expect(",")?;
+                    }
+                }
+                value = Expr { kind: ExprKind::Literal(Box::new(value), fields), span };
+            } else {
+                return Ok(value);
+            }
+        }
+    }
+
+    fn starts_literal(&self, value: &Expr) -> bool {
+        let names_type = matches!(value.kind, ExprKind::Name(_) | ExprKind::Path(..) | ExprKind::Call(..));
+        let empty = matches!(self.ahead(1), Tok::Punct("}"));
+        let field = matches!(self.ahead(1), Tok::Ident(_)) && matches!(self.ahead(2), Tok::Punct(":"));
+        names_type && self.is("{") && (empty || field)
+    }
+
+    fn invariant(&mut self) -> Res<()> {
+        if self.eat_word("where") {
+            self.bare_expr()?;
+        }
+        Ok(())
+    }
+
+    fn primary(&mut self) -> Res<Expr> {
+        let span = self.span();
+        let own = |kind| Ok(Expr { kind, span });
+        match self.peek().clone() {
+            Tok::Int(value) => {
+                self.at += 1;
+                own(ExprKind::Int(value))
+            }
+            Tok::Str(value) => {
+                self.at += 1;
+                own(ExprKind::Str(Rc::new(value)))
+            }
+            Tok::Punct("(") => {
+                self.at += 1;
+                if self.eat(")") {
+                    return own(ExprKind::Unit);
+                }
+                let inner = self.expr()?;
+                self.expect(")")?;
+                Ok(inner)
+            }
+            Tok::Punct("[") => {
+                self.at += 1;
+                let mut elements = Vec::new();
+                while !self.eat("]") {
+                    elements.push(self.expr()?);
+                    if elements.len() == 1 && self.eat(";") {
+                        let count = self.expr()?;
+                        self.expect("]")?;
+                        return own(ExprKind::Repeat(Box::new(elements.remove(0)), Box::new(count)));
+                    }
+                    if !self.is("]") {
+                        self.expect(",")?;
+                    }
+                }
+                own(ExprKind::List(elements))
+            }
+            Tok::Punct("{") => own(ExprKind::Block(self.block()?)),
+            Tok::Ident(word) => {
+                self.at += 1;
+                match word.as_str() {
+                    "true" => own(ExprKind::Bool(true)),
+                    "false" => own(ExprKind::Bool(false)),
+                    "if" => {
+                        let condition = self.bare_expr()?;
+                        let then = self.block()?;
+                        let otherwise = if self.eat_word("else") {
+                            let span = self.span();
+                            Some(Box::new(if self.word("if") { self.primary()? } else { Expr { kind: ExprKind::Block(self.block()?), span } }))
+                        } else {
+                            None
+                        };
+                        own(ExprKind::If(Box::new(condition), then, otherwise))
+                    }
+                    "struct" => {
+                        let body = self.body()?;
+                        self.invariant()?;
+                        own(ExprKind::Struct(Rc::new(body)))
+                    }
+                    "fn" if self.is("(") => own(ExprKind::Fn(Rc::new(self.function(false, span)?))),
+                    "ideal" if self.eat_word("fn") => own(ExprKind::Fn(Rc::new(self.function(true, span)?))),
+                    "forall" => {
+                        self.expect("(")?;
+                        self.arguments()?;
+                        self.invariant()?;
+                        self.block()?;
+                        own(ExprKind::Forall)
+                    }
+                    _ => own(ExprKind::Name(word)),
+                }
+            }
+            _ => fail(span, format!("expected an expression, found {}", self.shown())),
+        }
+    }
+}

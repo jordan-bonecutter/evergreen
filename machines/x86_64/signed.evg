@@ -1,0 +1,46 @@
+use core::bytes::little_endian;
+use machine::asm::*;
+use machine::bool::bool;
+use machine::ops::*;
+use machine::register::*;
+use machine::types::is_integer;
+
+ideal fn Signed(bytes: Integer, pointer_sized: Boolean) -> type {
+    make_type(size: bytes, alignment: bytes) {
+        const MIN: Self = -(1 << (8 * bytes - 1));
+        const MAX: Self = (1 << (8 * bytes - 1)) - 1;
+
+        ideal fn from_literal(value: Integer) -> list(Byte) {
+            if value < MIN || value > MAX {
+                fail(value, " does not fit in ", bytes, " signed bytes");
+            }
+            little_endian(value, bytes)
+        }
+
+        ideal fn cast(T: type) -> fn {
+            if !is_integer(T) {
+                fail("a signed integer only casts to an integer");
+            }
+            fn(self) -> T = register_op(widen_signed(bytes))
+        }
+
+        fn add(self, other: Self) -> Self = register_op(arithmetic(ADD));
+        fn sub(self, other: Self) -> Self = register_op(arithmetic(SUB));
+        fn mul(self, other: Self) -> Self = register_op(multiply);
+        fn div(self, other: Self) -> Self = register_op(divide_signed(bytes), operands: [RAX, ()], result: RAX, clobbers: [RDX]);
+        fn rem(self, other: Self) -> Self = register_op(divide_signed(bytes), operands: [RAX, ()], result: RDX, clobbers: [RAX]);
+        fn and(self, other: Self) -> Self = register_op(arithmetic(AND));
+        fn or(self, other: Self) -> Self = register_op(arithmetic(OR));
+        fn xor(self, other: Self) -> Self = register_op(arithmetic(XOR));
+        fn shl(self, count: Self) -> Self = register_op(shift_by(SHIFT_LEFT), operands: [(), RCX]);
+        fn shr(self, count: Self) -> Self = register_op(shift_right_signed(bytes), operands: [(), RCX]);
+        fn neg(self) -> Self = register_op(alone(NEGATE));
+        fn not(self) -> Self = register_op(alone(COMPLEMENT));
+        fn eq(self, other: Self) -> bool = register_op(comparison(EQUAL));
+        fn ne(self, other: Self) -> bool = register_op(comparison(UNEQUAL));
+        fn lt(self, other: Self) -> bool = register_op(comparison_signed(LESS, bytes));
+        fn le(self, other: Self) -> bool = register_op(comparison_signed(LESS_OR_EQUAL, bytes));
+        fn gt(self, other: Self) -> bool = register_op(comparison_signed(GREATER, bytes));
+        fn ge(self, other: Self) -> bool = register_op(comparison_signed(GREATER_OR_EQUAL, bytes));
+    }
+}

@@ -1,149 +1,66 @@
-ideal fn emit_add_whole(result: Register, a: Register, b: Register) -> list<Byte> {
-    mov_rr(result, a) ++ alu(ADD, result, b)
+use machine::asm::*;
+use machine::register::*;
+
+ideal fn arithmetic(opcode: Byte) -> fn {
+    ideal fn(result: Register, a: Register, b: Register) -> list(Byte) {
+        mov_rr(result, a) ++ alu(opcode, result, b)
+    }
 }
 
-pub fn add<T: Whole>(a: T, b: T) -> T = register_op(emit_add_whole, atomic: true);
-
-ideal fn emit_sub_whole(result: Register, a: Register, b: Register) -> list<Byte> {
-    mov_rr(result, a) ++ alu(SUB, result, b)
-}
-
-pub fn sub<T: Whole>(a: T, b: T) -> T = register_op(emit_sub_whole, atomic: true);
-
-ideal fn emit_mul_whole(result: Register, a: Register, b: Register) -> list<Byte> {
+ideal fn multiply(result: Register, a: Register, b: Register) -> list(Byte) {
     mov_rr(result, a) ++ imul(result, b)
 }
 
-pub fn mul<T: Whole>(a: T, b: T) -> T = register_op(emit_mul_whole, atomic: true);
-
-ideal fn emit_and_whole(result: Register, a: Register, b: Register) -> list<Byte> {
-    mov_rr(result, a) ++ alu(AND, result, b)
+ideal fn divide(result: Register, a: Register, b: Register) -> list(Byte) {
+    ZERO_RDX ++ unary(DIVIDE, b)
 }
 
-pub fn and<T: Whole>(a: T, b: T) -> T = register_op(emit_and_whole, atomic: true);
-
-ideal fn emit_or_whole(result: Register, a: Register, b: Register) -> list<Byte> {
-    mov_rr(result, a) ++ alu(OR, result, b)
+ideal fn divide_signed(bytes: Integer) -> fn {
+    ideal fn(result: Register, a: Register, b: Register) -> list(Byte) {
+        sign_extend(RAX, RAX, bytes) ++ sign_extend(b, b, bytes) ++ SIGN_EXTEND_RAX_INTO_RDX ++ unary(DIVIDE_SIGNED, b)
+    }
 }
 
-pub fn or<T: Whole>(a: T, b: T) -> T = register_op(emit_or_whole, atomic: true);
-
-ideal fn emit_xor_whole(result: Register, a: Register, b: Register) -> list<Byte> {
-    mov_rr(result, a) ++ alu(XOR, result, b)
+ideal fn shift_by(kind: Integer) -> fn {
+    ideal fn(result: Register, a: Register, count: Register) -> list(Byte) {
+        mov_rr(result, a) ++ shift(kind, result)
+    }
 }
 
-pub fn xor<T: Whole>(a: T, b: T) -> T = register_op(emit_xor_whole, atomic: true);
-
-ideal fn emit_shl_whole(result: Register, a: Register, b: Register) -> list<Byte> {
-    mov_rr(result, a) ++ shift(SHIFT_LEFT, result)
+ideal fn shift_right_signed(bytes: Integer) -> fn {
+    ideal fn(result: Register, a: Register, count: Register) -> list(Byte) {
+        sign_extend(result, a, bytes) ++ shift(SHIFT_RIGHT_SIGNED, result)
+    }
 }
 
-pub fn shl<T: Whole>(a: T, b: T) -> T = register_op(emit_shl_whole, operands: [None, Some(RCX)], atomic: true);
-
-ideal fn emit_eq_whole(result: Register, a: Register, b: Register) -> list<Byte> {
-    compare(EQUAL, result, a, b)
+ideal fn alone(kind: Integer) -> fn {
+    ideal fn(result: Register, a: Register) -> list(Byte) {
+        mov_rr(result, a) ++ unary(kind, result)
+    }
 }
 
-pub fn eq<T: Whole>(a: T, b: T) -> bool = register_op(emit_eq_whole, atomic: true);
-
-ideal fn emit_ne_whole(result: Register, a: Register, b: Register) -> list<Byte> {
-    compare(UNEQUAL, result, a, b)
+ideal fn flip(result: Register, a: Register) -> list(Byte) {
+    mov_rr(result, a) ++ xor_ri(result, 1)
 }
 
-pub fn ne<T: Whole>(a: T, b: T) -> bool = register_op(emit_ne_whole, atomic: true);
-
-ideal fn emit_divide_unsigned(result: Register, a: Register, b: Register) -> list<Byte> {
-    ZERO_RDX ++ divide(b, 6)
+ideal fn comparison(condition: Integer) -> fn {
+    ideal fn(result: Register, a: Register, b: Register) -> list(Byte) {
+        compare(condition, result, a, b)
+    }
 }
 
-pub fn div<T: Unsigned>(a: T, b: T) -> T = register_op(emit_divide_unsigned, operands: [Some(RAX), None], result: Some(RAX), clobbers: [RDX], atomic: true);
-
-pub fn rem<T: Unsigned>(a: T, b: T) -> T = register_op(emit_divide_unsigned, operands: [Some(RAX), None], result: Some(RDX), clobbers: [RAX], atomic: true);
-
-ideal fn emit_shr_unsigned(result: Register, a: Register, b: Register) -> list<Byte> {
-    mov_rr(result, a) ++ shift(SHIFT_RIGHT, result)
+ideal fn comparison_signed(condition: Integer, bytes: Integer) -> fn {
+    ideal fn(result: Register, a: Register, b: Register) -> list(Byte) {
+        sign_extend(a, a, bytes) ++ sign_extend(b, b, bytes) ++ compare(condition, result, a, b)
+    }
 }
 
-pub fn shr<T: Unsigned>(a: T, b: T) -> T = register_op(emit_shr_unsigned, operands: [None, Some(RCX)], atomic: true);
-
-ideal fn emit_lt_unsigned(result: Register, a: Register, b: Register) -> list<Byte> {
-    compare(BELOW, result, a, b)
+ideal fn move(result: Register, a: Register) -> list(Byte) {
+    mov_rr(result, a)
 }
 
-pub fn lt<T: Unsigned>(a: T, b: T) -> bool = register_op(emit_lt_unsigned, atomic: true);
-
-ideal fn emit_le_unsigned(result: Register, a: Register, b: Register) -> list<Byte> {
-    compare(BELOW_OR_EQUAL, result, a, b)
+ideal fn widen_signed(bytes: Integer) -> fn {
+    ideal fn(result: Register, a: Register) -> list(Byte) {
+        sign_extend(result, a, bytes)
+    }
 }
-
-pub fn le<T: Unsigned>(a: T, b: T) -> bool = register_op(emit_le_unsigned, atomic: true);
-
-ideal fn emit_gt_unsigned(result: Register, a: Register, b: Register) -> list<Byte> {
-    compare(ABOVE, result, a, b)
-}
-
-pub fn gt<T: Unsigned>(a: T, b: T) -> bool = register_op(emit_gt_unsigned, atomic: true);
-
-ideal fn emit_ge_unsigned(result: Register, a: Register, b: Register) -> list<Byte> {
-    compare(ABOVE_OR_EQUAL, result, a, b)
-}
-
-pub fn ge<T: Unsigned>(a: T, b: T) -> bool = register_op(emit_ge_unsigned, atomic: true);
-
-ideal fn emit_divide_signed<T>(result: Register, a: Register, b: Register) -> list<Byte> {
-    sign_extend(RAX, RAX, size_of(T)) ++ sign_extend(b, b, size_of(T)) ++ SIGN_EXTEND_RAX_INTO_RDX ++ divide(b, 7)
-}
-
-pub fn div<T: Signed>(a: T, b: T) -> T = register_op(emit_divide_signed::<T>, operands: [Some(RAX), None], result: Some(RAX), clobbers: [RDX], atomic: true);
-
-pub fn rem<T: Signed>(a: T, b: T) -> T = register_op(emit_divide_signed::<T>, operands: [Some(RAX), None], result: Some(RDX), clobbers: [RAX], atomic: true);
-
-ideal fn emit_shr_signed<T>(result: Register, a: Register, b: Register) -> list<Byte> {
-    sign_extend(result, a, size_of(T)) ++ shift(SHIFT_RIGHT_SIGNED, result)
-}
-
-pub fn shr<T: Signed>(a: T, b: T) -> T = register_op(emit_shr_signed::<T>, operands: [None, Some(RCX)], atomic: true);
-
-ideal fn emit_neg_signed(result: Register, a: Register) -> list<Byte> {
-    mov_rr(result, a) ++ negate(result)
-}
-
-pub fn neg<T: Signed>(a: T) -> T = register_op(emit_neg_signed, atomic: true);
-
-ideal fn emit_lt_signed<T>(result: Register, a: Register, b: Register) -> list<Byte> {
-    sign_extend(a, a, size_of(T)) ++ sign_extend(b, b, size_of(T)) ++ compare(LESS, result, a, b)
-}
-
-pub fn lt<T: Signed>(a: T, b: T) -> bool = register_op(emit_lt_signed::<T>, atomic: true);
-
-ideal fn emit_le_signed<T>(result: Register, a: Register, b: Register) -> list<Byte> {
-    sign_extend(a, a, size_of(T)) ++ sign_extend(b, b, size_of(T)) ++ compare(LESS_OR_EQUAL, result, a, b)
-}
-
-pub fn le<T: Signed>(a: T, b: T) -> bool = register_op(emit_le_signed::<T>, atomic: true);
-
-ideal fn emit_gt_signed<T>(result: Register, a: Register, b: Register) -> list<Byte> {
-    sign_extend(a, a, size_of(T)) ++ sign_extend(b, b, size_of(T)) ++ compare(GREATER, result, a, b)
-}
-
-pub fn gt<T: Signed>(a: T, b: T) -> bool = register_op(emit_gt_signed::<T>, atomic: true);
-
-ideal fn emit_ge_signed<T>(result: Register, a: Register, b: Register) -> list<Byte> {
-    sign_extend(a, a, size_of(T)) ++ sign_extend(b, b, size_of(T)) ++ compare(GREATER_OR_EQUAL, result, a, b)
-}
-
-pub fn ge<T: Signed>(a: T, b: T) -> bool = register_op(emit_ge_signed::<T>, atomic: true);
-
-ideal fn emit_cast_plain(result: Register, x: Register) -> list<Byte> {
-    mov_rr(result, x)
-}
-
-pub fn cast<S: Unsigned, T: Whole>(x: S) -> T = register_op(emit_cast_plain, atomic: true);
-
-ideal fn emit_cast_signed_whole<S>(result: Register, x: Register) -> list<Byte> {
-    sign_extend(result, x, size_of(S))
-}
-
-pub fn cast<S: Signed, T: Whole>(x: S) -> T = register_op(emit_cast_signed_whole::<S>, atomic: true);
-
-pub fn cast<T: Whole>(x: bool) -> T = register_op(emit_cast_plain, atomic: true);
