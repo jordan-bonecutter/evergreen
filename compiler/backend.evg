@@ -46,12 +46,8 @@ type Backend = struct {
     }
 
     fn append(&mut self, bytes: Value) {
-        if !self.evaluator.is_bytes(bytes) {
+        if !self.evaluator.bytes_into(bytes, &mut self.code) {
             self.fail("expected a list of bytes");
-        }
-        let span = bytes.span();
-        for i in 0..span.count {
-            self.code.push(self.evaluator.values[span.start + i].number().low as u8);
         }
     }
 
@@ -78,31 +74,31 @@ type Backend = struct {
         self.frame(self.encoders.store_frame, self.first, to, 8);
     }
 
-    fn encoded(&mut self, fixup: Fixup, distance: isize) -> Value {
+    fn encoded(&mut self, encoder: usize, register: Value, distance: isize) -> Value {
         let count: usize = 1;
-        if fixup.register.kind != Value::UNIT {
-            self.pass(fixup.register);
+        if register.kind != Value::UNIT {
+            self.pass(register);
             count = 2;
         }
         self.number(distance);
-        self.evaluator.call(fixup.encoder, count, 0)
+        self.evaluator.call(encoder, count, 0)
     }
 
     fn placeholder(&mut self, encoder: usize, register: Value, next: usize) -> usize {
-        let fixup = Fixup { at: self.code.len, encoder: encoder, register: register, next: next };
-        self.fixups.push(fixup);
-        self.append(self.encoded(fixup, 0));
+        let at = self.code.len;
+        self.append(self.encoded(encoder, register, 0));
+        self.fixups.push(Fixup { at: at, length: self.code.len - at, encoder: encoder, register: register, next: next });
         self.fixups.len - 1
     }
 
     fn patch(&mut self, fixup: Fixup, to: usize) {
-        let length = self.encoded(fixup, 0).span().count;
-        let bytes = self.encoded(fixup, to as isize - (fixup.at + length) as isize);
-        if !self.evaluator.is_bytes(bytes) || bytes.span().count != length {
+        let value = self.encoded(fixup.encoder, fixup.register, to as isize - (fixup.at + fixup.length) as isize);
+        let bytes = Vec(u8)::new();
+        if !self.evaluator.bytes_into(value, &mut bytes) || bytes.len != fixup.length {
             self.fail("`{self.evaluator.tree.declarations[self.evaluator.functions[fixup.encoder].declaration].name}` must encode to the same length for every distance");
         }
-        for i in 0..length {
-            self.code[fixup.at + i] = self.evaluator.values[bytes.span().start + i].number().low as u8;
+        for i in 0..bytes.len {
+            self.code[fixup.at + i] = bytes[i];
         }
     }
 
@@ -405,7 +401,7 @@ fn emit(evaluator: &mut Evaluator, program: &Program) -> Vec(u8) {
         offsets: Vec(isize)::new(),
         outgoing: 0,
     };
-    backend.fixups.push(Fixup { at: 0, encoder: 0, register: Value::unit(), next: 0 });
+    backend.fixups.push(Fixup { at: 0, length: 0, encoder: 0, register: Value::unit(), next: 0 });
     backend.number(0);
     let probe = backend.evaluator.call(start, 1, 0);
     if probe.kind != Value::LIST {
