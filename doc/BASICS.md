@@ -127,13 +127,16 @@ String)` on each hole. Write `\{` for a brace.
 
 | Module | Holds |
 |--------|-------|
-| `std::str` | `str`: borrowed bytes. `len`, `slice`, `after`, `find`, `trim`, `split`, `lines`, `starts_with`, `==`, `<`, `hash` |
+| `std::str` | `str`: borrowed bytes. `len`, `slice`, `after`, `find`, `find_str`, `cut`, `trim`, `split`, `split_str`, `lines`, `starts_with`, `==`, `<`, `hash` |
 | `std::string` | `String`: owned, growable. `push`, `push_str`, `as_str` |
 | `std::option` | `Option(T)`: `some`, `none`, `is_some`, `unwrap`, `expect`, `or` |
-| `std::vec` | `Vec(T)`: `push`, `pop`, `v[i]`, `last`, `insert`, `remove`, `swap`, `sort`, `sort_by(less)`, `iter`, `copy`, `dedup`, `==`, `hash` |
+| `std::vec` | `Vec(T)`: `filled`, `push`, `pop`, `v[i]`, `last`, `last_mut`, `insert`, `remove`, `swap`, `sort`, `sort_descending`, `sort_by(less)`, `binary_search`, `sum`, `iter`, `copy`, `dedup`, `==`, `hash` |
+| `std::search` | `partition_point(T, Key, before)`: a binary search of a `Vec(T)` for the first item that is not `before` a key |
+| `std::grid`, `std::cell` | `Grid(T)`: `filled`, `grid[cell]`. `Cell`: `column`, `row`, `left`, `right`, `above`, `below` |
 | `std::map` | `HashMap(K, V)`: `insert`, `get`, `contains`, `map[&key]`. `K` needs `hash` and `eq` |
 | `std::io` | `print`, `eprint`, `panic` |
 | `std::fs`, `std::env` | `read_file(path)`, `argument(i)` |
+| `core::integer` | `power(T)`, `digit_counter(T)`: `const pow = power(u64);` |
 
 Integers have `parse`, `format`, `hash`, `min`, `max`, `count_ones`, and
 signed ones `abs`. `v[i]` and `text[i]` panic past the end.

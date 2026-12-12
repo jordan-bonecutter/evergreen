@@ -1,16 +1,16 @@
-use search::partition_point;
 use std::env::argument;
 use std::fs::read_file;
+use std::search::partition_point;
 
 type Range = struct {
     first: u64,
     last: u64,
 
     fn parse(line: str) -> Self {
-        let dash = line.find('-').expect("a range is written first-last");
+        let ends = line.cut('-').expect("a range is written first-last");
         Self {
-            first: u64::parse(line.slice(0, dash)).expect("first ID of a range"),
-            last: u64::parse(line.after(dash + 1)).expect("last ID of a range"),
+            first: u64::parse(ends.before).expect("first ID of a range"),
+            last: u64::parse(ends.after).expect("last ID of a range"),
         }
     }
 
@@ -30,15 +30,12 @@ type Inventory = struct {
 
 fn parse(input: str) -> Inventory {
     let inventory = Inventory { ranges: Vec(Range)::new(), available: Vec(u64)::new() };
-    let reading_ranges = true;
-    for line in input.lines() {
-        if line.is_empty() {
-            reading_ranges = false;
-        } else if reading_ranges {
-            inventory.ranges.push(Range::parse(line));
-        } else {
-            inventory.available.push(u64::parse(line).expect("available ID"));
-        }
+    let sections = input.split_str("\n\n");
+    for line in sections.next().expect("ranges").lines() {
+        inventory.ranges.push(Range::parse(line));
+    }
+    for line in sections.next().expect("a blank line, then the available IDs").lines() {
+        inventory.available.push(u64::parse(line).expect("available ID"));
     }
     inventory
 }
@@ -54,8 +51,8 @@ fn merge(ranges: Vec(Range)) -> Vec(Range) {
         if merged.is_empty() || merged.last().last < range.first {
             merged.push(*range);
         } else {
-            let previous = merged.len() - 1;
-            merged[previous].last = u64::max(merged[previous].last, range.last);
+            let previous = merged.last_mut();
+            previous.last = u64::max(previous.last, range.last);
         }
     }
     merged
@@ -65,7 +62,7 @@ fn ends_before(range: &Range, id: u64) -> bool {
     range.last < id
 }
 
-const first_not_ending_before = partition_point(Vec(Range), u64, ends_before);
+const first_not_ending_before = partition_point(Range, u64, ends_before);
 
 fn is_fresh(fresh: &Vec(Range), id: u64) -> bool {
     let candidate = first_not_ending_before(fresh, id);

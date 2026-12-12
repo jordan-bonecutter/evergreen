@@ -1,4 +1,12 @@
+use core::integer::digit_counter;
+use core::integer::power;
+use std::cell::Cell;
+use std::grid::Grid;
 use std::map::HashMap;
+use std::search::partition_point;
+
+const pow = power(u64);
+const count_digits = digit_counter(u64);
 
 type Pair = struct {
     key: u64,
@@ -8,6 +16,12 @@ type Pair = struct {
 fn by_key(a: &Pair, b: &Pair) -> bool {
     a.key < b.key
 }
+
+fn key_before(pair: &Pair, key: u64) -> bool {
+    pair.key < key
+}
+
+const first_key_from = partition_point(Pair, u64, key_before);
 
 fn check(ok: bool, name: str) {
     if !ok {
@@ -43,6 +57,7 @@ fn main() {
     pairs.push(Pair { key: 2, name: "two" });
     pairs.sort_by(by_key);
     check(pairs[0].name == "one" && pairs[2].name == "three", "sort_by");
+    check(first_key_from(&pairs, 2) == 1 && first_key_from(&pairs, 0) == 0 && first_key_from(&pairs, 9) == 3, "partition_point");
 
     let text = "10,20,-30\nL68\n";
     let count: usize = 0;
@@ -78,6 +93,55 @@ fn main() {
     check(numbers[1] == 500 && numbers.len() == 6 && numbers.remove(1) == 500, "insert remove");
     let mask: u32 = 0b1011;
     check(mask.count_ones() == 3, "count_ones");
+    check(pow(10, 3) == 1000 && pow(7, 0) == 1, "pow");
+    check(count_digits(0) == 1 && count_digits(999) == 3 && count_digits(1000) == 4, "count_digits");
+
+    let shuffled = Vec(u64)::new();
+    for i in 0..1000 {
+        shuffled.push((i as u64 * 7919) % 1009);
+    }
+    check(shuffled.sum() == 504678, "sum");
+    shuffled.sort();
+    let ascending = true;
+    for i in 1..shuffled.len() {
+        ascending = ascending && shuffled[i - 1] < shuffled[i];
+    }
+    check(ascending, "sort a long Vec");
+    check(shuffled.binary_search(&shuffled[700]).unwrap() == 700, "binary_search finds");
+    check(shuffled.binary_search(&2000).is_none(), "binary_search misses");
+    shuffled.sort_descending();
+    check(shuffled[0] == 1008 && *shuffled.last() == 0, "sort_descending");
+    *shuffled.last_mut() = 5000;
+    check(*shuffled.last() == 5000, "last_mut");
+    let equal = Vec(u64)::filled(4, 100);
+    equal.sort();
+    check(equal.sum() == 400, "sort equal items");
+
+    let groups = Vec(Vec(u64))::filled(Vec(u64)::new(), 3);
+    groups[0].push(1);
+    groups[2].push(2);
+    groups[2].push(3);
+    check(groups[0].len() == 1 && groups[1].is_empty() && groups[2].len() == 2, "filled copies each Vec");
+
+    let entry = "key=value=more".cut('=').unwrap();
+    check(entry.before == "key" && entry.after == "value=more", "cut");
+    check("no separator".cut('=').is_none(), "cut misses");
+    check("one, two, three".find_str(", t").unwrap() == 3, "find_str");
+    check("one".find_str("two").is_none(), "find_str misses");
+    let blocks: usize = 0;
+    let block_bytes: usize = 0;
+    for block in "a\nb\n\nc\n\n\nd".split_str("\n\n") {
+        blocks += 1;
+        block_bytes += block.len();
+    }
+    check(blocks == 3 && block_bytes == 6, "split_str");
+
+    let grid = Grid(u8)::filled('.', 4, 3);
+    let corner = Cell { column: 3, row: 2 };
+    grid[corner] = '#';
+    grid[corner.left().above()] = '+';
+    check(grid[corner] == '#' && grid.cells[11] == '#' && grid.cells[6] == '+', "grid");
+    check(grid[Cell { column: 0, row: 0 }.right().below()] == '.', "cell steps");
     let small: i8 = -128;
     print("{small} {squares.len()} {text.len} {"nested"} \{braces\}\n");
     print("std ok\n");

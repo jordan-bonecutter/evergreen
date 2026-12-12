@@ -1,47 +1,42 @@
-ideal fn sorter(Items: type, T: type, less: fn) -> fn {
-    let insertion = fn(items: &mut Items, from: usize, to: usize) {
-        for i in from + 1..to {
+ideal fn sorter(T: type, less: fn) -> fn {
+    let insertion = fn(items: &mut array_head(T), len: usize) {
+        for i in 1..len {
+            let item = items[i];
             let at = i;
-            while at > from && less(items.index(at), items.index(at - 1)) {
-                items.swap(at, at - 1);
+            while at > 0 && less(&item, &items[at - 1]) {
+                items[at] = items[at - 1];
                 at -= 1;
             }
+            items[at] = item;
         }
     };
-    let quick = fn(items: &mut Items, from: usize, to: usize) {
-        let low = from;
-        let high = to;
-        while high - low > 16 {
-            let pivot = *items.index(low + (high - low) / 2);
-            let left = low;
-            let right = high - 1;
-            while left <= right {
-                while less(items.index(left), &pivot) {
-                    left += 1;
-                }
-                while less(&pivot, items.index(right)) {
-                    right -= 1;
-                }
-                if left <= right {
-                    items.swap(left, right);
-                    left += 1;
-                    if right == 0 {
-                        break;
-                    }
-                    right -= 1;
-                }
+    let quick = fn(items: &mut array_head(T), len: usize) {
+        if len <= 16 {
+            insertion(items, len);
+            return;
+        }
+        let pivot = items[len / 2];
+        let left: usize = 0;
+        let right = len - 1;
+        while left <= right {
+            while less(&items[left], &pivot) {
+                left += 1;
             }
-            if right + 1 - low < high - left {
-                quick(items, low, right + 1);
-                low = left;
-            } else {
-                quick(items, left, high);
-                high = right + 1;
+            while less(&pivot, &items[right]) {
+                right -= 1;
+            }
+            if left <= right {
+                let held = items[left];
+                items[left] = items[right];
+                items[right] = held;
+                left += 1;
+                right -= 1;
             }
         }
-        insertion(items, low, high);
+        quick(items, right + 1);
+        quick(&items[left] as &mut array_head(T), len - left);
     };
-    fn(items: &mut Items) {
-        quick(items, 0, items.len());
+    fn(items: &mut Vec(T)) {
+        quick(items.data as &mut array_head(T), items.len);
     }
 }
