@@ -4,4 +4,27 @@ use storage::Storage;
 type Routine = struct {
     slots: Vec(Storage),
     insts: Vec(Inst),
+
+    fn changes(&self, slot: usize) -> bool {
+        for i in 0..self.insts.len {
+            let inst = self.insts[i];
+            let written = inst.writes() && inst.to.slot == slot;
+            if written || (inst.kind == Inst::ADDRESS && inst.from.slot == slot) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn returned_slot(&self) -> Option(usize) {
+        if self.insts.is_empty() {
+            return Option(usize)::none();
+        }
+        let last = self.insts.last();
+        if last.kind == Inst::RETURN && last.from.offset == 0 && self.slots[last.from.slot].size == last.size {
+            Option(usize)::some(last.from.slot)
+        } else {
+            Option(usize)::none()
+        }
+    }
 };
