@@ -13,13 +13,22 @@ type Prover = struct {
     watching: Index;
     triggers: Vec(Trigger);
     matching: Index;
+    about: Index;
     marks: Vec(Mark);
     literals: Vec(usize);
     applications: Vec(usize);
+    frontier: Vec(usize);
+    open: Vec(usize);
+    seen: Vec(usize);
+    stamp: usize;
     blocker: usize;
 
+    const ROUNDS = 3;
+    const SWEPT = 32;
+    const CASES = 8;
+
     fn new() -> Self {
-        let prover = Self { terms: Terms::new(), classes: Classes::new(), inequalities: Inequalities::new(), watching: Index::new(), triggers: Vec(Trigger)::new(), matching: Index::new(), marks: Vec(Mark)::new(), literals: Vec(usize)::new(), applications: Vec(usize)::new(), blocker: 0 };
+        let prover = Self { terms: Terms::new(), classes: Classes::new(), inequalities: Inequalities::new(), watching: Index::new(), triggers: Vec(Trigger)::new(), matching: Index::new(), about: Index::new(), marks: Vec(Mark)::new(), literals: Vec(usize)::new(), applications: Vec(usize)::new(), frontier: Vec(usize)::new(), open: Vec(usize)::new(), seen: Vec(usize)::new(), stamp: 0, blocker: 0 };
         prover.marks.push(prover.snapshot());
         prover
     }
@@ -119,7 +128,7 @@ type Prover = struct {
     }
 
     fn snapshot(&self) -> Mark {
-        Mark { steps: self.classes.trail.len, users: self.classes.users.entries.len, bounds: self.inequalities.trail.len, mentions: self.inequalities.mentions.entries.len, watching: self.watching.entries.len, triggers: self.triggers.len, matching: self.matching.entries.len }
+        Mark { steps: self.classes.trail.len, users: self.classes.users.entries.len, bounds: self.inequalities.trail.len, mentions: self.inequalities.mentions.entries.len, watching: self.watching.entries.len, triggers: self.triggers.len, matching: self.matching.entries.len, about: self.about.entries.len }
     }
 
     fn restore(&mut self, mark: Mark) {
@@ -128,6 +137,7 @@ type Prover = struct {
         self.watching.truncate(mark.watching);
         self.triggers.truncate(mark.triggers);
         self.matching.truncate(mark.matching);
+        self.about.truncate(mark.about);
     }
 
     fn accept(&mut self, proposition: usize) {
@@ -202,6 +212,11 @@ type Prover = struct {
         for i in first..self.literals.len {
             let opposite = self.terms.not(self.literals[i]);
             self.watching.add(opposite, clause);
+        }
+        self.literals.truncate(first);
+        self.terms.atoms(clause, &mut self.literals);
+        for i in first..self.literals.len {
+            self.about.add(self.literals[i], clause);
         }
         self.literals.truncate(first);
         self.fire(clause);
@@ -308,7 +323,7 @@ type Prover = struct {
         if kind == Term::BOTH || kind == Term::IMPLIES || kind == Term::ALL {
             return self.split(kind, self.terms.child(goal, 0), self.terms.child(goal, 1));
         }
-        let proved = kind == Term::EITHER && self.split(kind, self.terms.child(goal, 0), self.terms.child(goal, 1)) || self.direct(goal) || self.unit(goal) || self.instantiated(goal);
+        let proved = kind == Term::EITHER && self.split(kind, self.terms.child(goal, 0), self.terms.child(goal, 1)) || self.direct(goal) || self.unit(goal) || self.searched(goal);
         self.blocker = if proved { 0 } else { goal };
         proved
     }
@@ -320,8 +335,11 @@ type Prover = struct {
             self.derive(left) || self.derive(right)
         } else if kind == Term::IMPLIES {
             let mark = self.snapshot();
+            let first = self.applications.len;
+            self.terms.applications(left, &mut self.applications);
             self.accept(left);
             let proved = self.derive(right);
+            self.applications.truncate(first);
             self.restore(mark);
             proved
         } else {
@@ -344,26 +362,143 @@ type Prover = struct {
         false
     }
 
-    fn instantiated(&mut self, goal: usize) -> bool {
+    fn searched(&mut self, goal: usize) -> bool {
         let mark = self.snapshot();
         let first = self.applications.len;
         self.terms.applications(goal, &mut self.applications);
-        for i in first..self.applications.len {
-            self.instantiate(self.applications[i], mark.triggers);
+        for i in 0..self.applications.len {
+            self.instantiate(self.applications[i]);
         }
         self.applications.truncate(first);
-        let proved = self.classes.trail.len > mark.steps && (self.direct(goal) || self.unit(goal));
+        let proved = self.saturated(goal, mark.steps) || self.cases(goal, mark.steps);
         self.restore(mark);
         proved
     }
 
-    fn instantiate(&mut self, target: usize, known: usize) {
+    fn saturated(&mut self, goal: usize, from: usize) -> bool {
+        let scanned = from;
+        for round in 0..ROUNDS {
+            self.sweep(goal);
+            if self.direct(goal) || self.unit(goal) {
+                return true;
+            }
+            let end = self.classes.trail.len;
+            for i in scanned..end {
+                let step = self.classes.trail[i];
+                if !step.joined && self.terms.all[step.term].kind == Term::APPLY {
+                    self.instantiate(step.term);
+                }
+            }
+            if self.classes.trail.len == end {
+                return false;
+            }
+            scanned = end;
+        }
+        false
+    }
+
+    fn unseen(&mut self, term: usize) -> bool {
+        while self.seen.len <= term {
+            self.seen.push(0);
+        }
+        let unseen = self.seen[term] != self.stamp;
+        self.seen[term] = self.stamp;
+        unseen
+    }
+
+    fn reach(&mut self, term: usize) {
+        let first = self.literals.len;
+        self.terms.atoms(term, &mut self.literals);
+        for i in first..self.literals.len {
+            let atom = self.literals[i];
+            if self.unseen(atom) {
+                self.frontier.push(atom);
+            }
+        }
+        self.literals.truncate(first);
+    }
+
+    fn sweep(&mut self, goal: usize) {
+        self.stamp += 1;
+        self.frontier.clear();
+        self.open.clear();
+        self.reach(goal);
+        let visited: usize = 0;
+        let fired: usize = 0;
+        while visited < self.frontier.len {
+            let at = self.about.first(self.frontier[visited]);
+            while at != 0 && fired < SWEPT {
+                let entry = self.about.entries[at];
+                if self.unseen(entry.item) {
+                    self.reach(entry.item);
+                    self.press(entry.item);
+                    fired += 1;
+                }
+                at = entry.next;
+            }
+            visited += 1;
+        }
+    }
+
+    fn press(&mut self, clause: usize) {
+        let forced = self.forced(clause);
+        if forced != 0 {
+            self.accept(forced);
+        } else {
+            self.open.push(clause);
+        }
+    }
+
+    fn pick(&mut self, clause: usize) -> usize {
+        let first = self.literals.len;
+        self.flatten(clause);
+        let choice: usize = 0;
+        for i in first..self.literals.len {
+            let literal = self.literals[i];
+            let opposite = self.terms.not(literal);
+            if self.direct(literal) {
+                choice = 0;
+                break;
+            }
+            if choice == 0 && !self.direct(opposite) {
+                choice = literal;
+            }
+        }
+        self.literals.truncate(first);
+        choice
+    }
+
+    fn cases(&mut self, goal: usize, from: usize) -> bool {
+        let choices = Vec(usize)::new();
+        for i in 0..self.open.len {
+            let choice = self.pick(self.open[i]);
+            let opposite = self.terms.not(choice);
+            if choice != 0 && choices.len < CASES && !choices.contains(&choice) && !choices.contains(&opposite) {
+                choices.push(choice);
+            }
+        }
+        for i in 0..choices.len {
+            let opposite = self.terms.not(choices[i]);
+            if self.supposing(choices[i], goal, from) && self.supposing(opposite, goal, from) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn supposing(&mut self, case: usize, goal: usize, from: usize) -> bool {
+        let mark = self.snapshot();
+        self.accept(case);
+        let proved = self.saturated(goal, from);
+        self.restore(mark);
+        proved
+    }
+
+    fn instantiate(&mut self, target: usize) {
         let at = self.matching.first(self.terms.child(target, 0));
         while at != 0 {
             let entry = self.matching.entries[at];
-            if entry.item < known {
-                self.specialize(self.triggers[entry.item], target);
-            }
+            self.specialize(self.triggers[entry.item], target);
             at = entry.next;
         }
     }
@@ -371,10 +506,30 @@ type Prover = struct {
     fn specialize(&mut self, trigger: Trigger, target: usize) {
         let variable = self.terms.child(trigger.fact, 0);
         let value = self.terms.binding(trigger.pattern, target, variable);
-        if value == 0 || self.terms.replaced(trigger.pattern, variable, value) != target {
+        if value == 0 {
             return;
         }
-        let instance = self.terms.replaced(self.terms.child(trigger.fact, 1), variable, value);
-        self.accept(instance);
+        let matched = self.terms.replaced(trigger.pattern, variable, value);
+        if self.same(matched, target) {
+            let instance = self.terms.replaced(self.terms.child(trigger.fact, 1), variable, value);
+            self.accept(instance);
+        }
+    }
+
+    fn same(&self, left: usize, right: usize) -> bool {
+        let first = self.terms.all[left];
+        let second = self.terms.all[right];
+        if self.classes.find(left) == self.classes.find(right) {
+            return true;
+        }
+        if first.kind != Term::APPLY || second.kind != Term::APPLY || first.count != second.count {
+            return false;
+        }
+        for i in 0..first.count {
+            if !self.same(self.terms.child(left, i), self.terms.child(right, i)) {
+                return false;
+            }
+        }
+        true
     }
 };

@@ -444,6 +444,100 @@ fn elimination_cap() -> bool {
     !prover.prove(goal) && prover.inequalities.elimination.derived == Elimination::DERIVED
 }
 
+fn tagged_up_to(prover: &mut Prover, get: usize, array: usize, cap: usize, len: usize) -> usize {
+    let index = prover.fresh("index");
+    let one = prover.number(1);
+    let range = in_range(prover, index, cap);
+    let tagged = prover.equal(element(prover, get, array, index), one);
+    let below = prover.less(index, len);
+    let exactly = prover.both(prover.implies(tagged, below), prover.implies(below, tagged));
+    prover.all(index, prover.implies(range, exactly))
+}
+
+fn array_write() -> bool {
+    let prover = Prover::new();
+    let cap = prover.fresh("cap");
+    let len = prover.fresh("len");
+    let old = prover.fresh("old");
+    let new = prover.fresh("new");
+    let j = prover.fresh("j");
+    let get = prover.function("get");
+    let zero = prover.number(0);
+    let one = prover.number(1);
+    let longer = prover.sum(len, one);
+    let kept = prover.equal(element(&mut prover, get, new, j), element(&mut prover, get, old, j));
+    let elsewhere = prover.not(prover.equal(j, len));
+    let frame = prover.all(j, prover.implies(elsewhere, kept));
+    let written = prover.equal(element(&mut prover, get, new, len), one);
+    let before = tagged_up_to(&mut prover, get, old, cap, len);
+    let goal = tagged_up_to(&mut prover, get, new, cap, longer);
+    let wrong = tagged_up_to(&mut prover, get, new, cap, len);
+    prover.assume(prover.less(len, cap));
+    prover.assume(prover.at_most(zero, len));
+    prover.assume(before);
+    prover.assume(frame);
+    let early = prover.prove(goal);
+    prover.assume(written);
+    !early && prover.prove(goal) && !prover.prove(wrong)
+}
+
+fn bound_wakes_clause() -> bool {
+    let prover = Prover::new();
+    let cap = prover.fresh("cap");
+    let len = prover.fresh("len");
+    let tag = prover.fresh("tag");
+    let zero = prover.number(0);
+    let one = prover.number(1);
+    let empty = prover.equal(cap, zero);
+    let null = prover.equal(tag, zero);
+    let goal = prover.equal(tag, one);
+    prover.assume(prover.at_most(zero, tag));
+    prover.assume(prover.at_most(tag, one));
+    prover.assume(prover.implies(empty, null));
+    prover.assume(prover.implies(null, empty));
+    prover.assume(prover.at_most(zero, len));
+    let early = prover.prove(goal);
+    prover.assume(prover.less(len, cap));
+    !early && prover.prove(goal) && !prover.prove(null)
+}
+
+fn joined(prover: &mut Prover, condition: usize, then: isize, otherwise: isize, name: str) -> usize {
+    let merged = prover.fresh(name);
+    let first = prover.number(then);
+    let second = prover.number(otherwise);
+    let taken = prover.implies(condition, prover.equal(merged, first));
+    let skipped = prover.implies(prover.not(condition), prover.equal(merged, second));
+    prover.assume(taken);
+    prover.assume(skipped);
+    merged
+}
+
+fn join() -> bool {
+    let prover = Prover::new();
+    let c = prover.fresh("c");
+    let m = joined(&mut prover, c, 5, 7, "m");
+    let five = prover.number(5);
+    let seven = prover.number(7);
+    let loose = prover.at_most(m, seven);
+    let tight = prover.at_most(m, five);
+    prover.prove(loose) && !prover.prove(tight)
+}
+
+fn two_joins() -> bool {
+    let prover = Prover::new();
+    let c = prover.fresh("c");
+    let d = prover.fresh("d");
+    let x = joined(&mut prover, c, 1, 2, "x");
+    let y = joined(&mut prover, d, 1, 2, "y");
+    let two = prover.number(2);
+    let four = prover.number(4);
+    let total = prover.sum(x, y);
+    let goal = prover.at_most(total, four);
+    let early = prover.prove(goal);
+    prover.assume(prover.at_most(y, two));
+    !early && prover.prove(goal)
+}
+
 fn count(text: str) -> usize {
     let count: usize = 0;
     for i in 0..text.len() {
@@ -522,7 +616,7 @@ fn main() {
     failures += check(!stronger_bound(), "x <= 7 does not prove x <= 5");
     failures += check(!reversed(), "a < b does not prove b < a");
     failures += check(!strictness(), "a <= b does not prove a < b");
-    failures += check(!case_split(), "p || q, p ==> r, q ==> r does not prove r (no case split)");
+    failures += check(case_split(), "one case split: p || q, p ==> r, q ==> r |- r");
     failures += check(congruence(), "congruence: a == b |- f(a) == f(b)");
     failures += check(nested_congruence(), "congruence: a == b, f(f(a)) <= 9 |- f(f(b)) <= 9");
     failures += check(equality_feeds_arithmetic(), "x == y, y < z |- x < z");
@@ -537,6 +631,10 @@ fn main() {
     failures += check(quantified_fact(), "quantified fact used once: get(a, j) <= 9");
     failures += check(quantified_goal(), "quantified goal from a quantified fact");
     failures += check(plain_quantified_goal(), "|- all k. k < n ==> k + 1 <= n");
+    failures += check(array_write(), "writing one element keeps a quantified fact about the rest");
+    failures += check(bound_wakes_clause(), "cap == 0 <=> tag == 0, len < cap |- tag == 1");
+    failures += check(join(), "c ==> m == 5, !c ==> m == 7 |- m <= 7");
+    failures += check(two_joins(), "two joins need a hint: cases never nest");
     failures += check(rewinding(), "rewind forgets");
     failures += check(proving_keeps_assumptions(), "prove leaves the assumptions as found");
     failures += check(stuck_goal(), "stuck names the unproved part");
