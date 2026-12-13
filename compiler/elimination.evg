@@ -60,13 +60,39 @@ type Elimination = struct {
             }
             at = entry.next;
         }
+        let defined = self.defined();
         for i in 0..self.uppers.len {
             for j in 0..self.lowers.len {
-                if !self.contradicted && self.derived < DERIVED {
+                if !self.contradicted && self.derived < DERIVED && (!defined || (i == 0) != (j == 0)) {
                     self.combine(self.rows[self.uppers[i]], self.rows[self.lowers[j]]);
                 }
             }
         }
+    }
+
+    fn defined(&mut self) -> bool {
+        for i in 0..self.uppers.len {
+            for j in 0..self.lowers.len {
+                if self.opposite(self.rows[self.uppers[i]], self.rows[self.lowers[j]]) {
+                    self.uppers.swap(0, i);
+                    self.lowers.swap(0, j);
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    fn opposite(&self, upper: Row, lower: Row) -> bool {
+        if upper.end - upper.start != lower.end - lower.start || upper.constant + lower.constant != 0 {
+            return false;
+        }
+        for i in 0..upper.end - upper.start {
+            if self.atoms[upper.start + i] != self.atoms[lower.start + i] || self.coefficients[upper.start + i] + self.coefficients[lower.start + i] != 0 {
+                return false;
+            }
+        }
+        true
     }
 
     fn combine(&mut self, upper: Row, lower: Row) {

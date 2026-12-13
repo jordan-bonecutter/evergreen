@@ -429,6 +429,7 @@ fn stuck_goal() -> bool {
 fn elimination_cap() -> bool {
     let prover = Prover::new();
     let unknowns = Vec(usize)::new();
+    let one = prover.number(1);
     for i in 0..12 {
         unknowns.push(prover.fresh("x"));
     }
@@ -436,7 +437,8 @@ fn elimination_cap() -> bool {
         for j in 0..12 {
             let pair = prover.sum(unknowns[i], unknowns[j]);
             let other = prover.sum(unknowns[(i + 5) % 12], unknowns[(j + 7) % 12]);
-            let fact = prover.at_most(pair, other);
+            let loose = prover.sum(other, one);
+            let fact = prover.at_most(pair, loose);
             prover.assume(fact);
         }
     }
@@ -536,6 +538,46 @@ fn two_joins() -> bool {
     let early = prover.prove(goal);
     prover.assume(prover.at_most(y, two));
     !early && prover.prove(goal)
+}
+
+fn ranged(prover: &mut Prover, name: str, limit: usize) -> usize {
+    let term = prover.fresh(name);
+    let zero = prover.number(0);
+    let above = prover.at_most(zero, term);
+    let below = prover.at_most(term, limit);
+    prover.assume(above);
+    prover.assume(below);
+    term
+}
+
+fn counting() -> bool {
+    let prover = Prover::new();
+    let limit = prover.hub("limit");
+    let zero = prover.number(0);
+    let one = prover.number(1);
+    let low = ranged(&mut prover, "low", limit);
+    let high = ranged(&mut prover, "high", limit);
+    let empty = prover.equal(high, zero);
+    prover.assume(empty);
+    for i in 0..4 {
+        let ordered = prover.at_most(low, high);
+        let next_low = ranged(&mut prover, "low", limit);
+        let next_high = ranged(&mut prover, "high", limit);
+        let more = prover.sum(high, one);
+        let same = prover.equal(next_low, low);
+        let stepped = prover.equal(next_high, more);
+        prover.assume(ordered);
+        prover.assume(same);
+        prover.assume(stepped);
+        low = next_low;
+        high = next_high;
+    }
+    for i in 0..16 {
+        ranged(&mut prover, "other", limit);
+    }
+    let four = prover.number(4);
+    let goal = prover.equal(high, four);
+    prover.prove(goal)
 }
 
 fn count(text: str) -> usize {
@@ -638,6 +680,7 @@ fn main() {
     failures += check(rewinding(), "rewind forgets");
     failures += check(proving_keeps_assumptions(), "prove leaves the assumptions as found");
     failures += check(stuck_goal(), "stuck names the unproved part");
+    failures += check(counting(), "four steps of n' == n + 1 from 0 |- n == 4, among unrelated numbers");
     failures += check(elimination_cap(), "elimination cap gives up quietly");
     if failures != 0 {
         panic("{failures} prover tests failed");

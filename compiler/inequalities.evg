@@ -12,12 +12,13 @@ type Inequalities = struct {
     frontier: Vec(usize);
     seen: Vec(usize);
     stamp: usize;
+    hubs: Vec(usize);
 
     const GATHERED = 48;
     const NEWEST = 8;
 
     fn new() -> Self {
-        Self { bounds: Vec(Bound)::new(), mentions: Index::new(), trail: Vec(Bound)::new(), elimination: Elimination::new(), frontier: Vec(usize)::new(), seen: Vec(usize)::new(), stamp: 0 }
+        Self { bounds: Vec(Bound)::new(), mentions: Index::new(), trail: Vec(Bound)::new(), elimination: Elimination::new(), frontier: Vec(usize)::new(), seen: Vec(usize)::new(), stamp: 0, hubs: Vec(usize)::new() }
     }
 
     fn covers(&self, part: usize, offset: isize) -> bool {
@@ -37,9 +38,27 @@ type Inequalities = struct {
         if old.known {
             return;
         }
+        let plain: usize = 0;
         for i in 0..terms.all[part].count {
-            self.mentions.add(terms.child(part, i), part);
+            if !self.is_hub(terms.child(part, i)) {
+                plain += 1;
+            }
         }
+        for i in 0..terms.all[part].count {
+            let atom = terms.child(part, i);
+            if plain == 0 || !self.is_hub(atom) {
+                self.mentions.add(atom, part);
+            }
+        }
+    }
+
+    fn is_hub(&self, atom: usize) -> bool {
+        for i in 0..self.hubs.len {
+            if self.hubs[i] == atom {
+                return true;
+            }
+        }
+        false
     }
 
     fn rewind(&mut self, bounds: usize, mentions: usize) {
