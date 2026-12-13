@@ -1,4 +1,5 @@
 use cell::Cell;
+use exposure::Exposure;
 use fork::Fork;
 use giant::Giant;
 use inst::Inst;
@@ -15,15 +16,16 @@ use spot::Spot;
 use std::map::HashMap;
 use std::mem::replace;
 use type_info::TypeInfo;
+use wipe::Wipe;
 
 type Verifier = struct {
     lowering: &mut Lowering;
     prover: Prover;
     cells: Vec(Cell);
+    wiped: Vec(Wipe);
     pointees: Vec(Pointee);
     aims: Vec(usize);
-    shared: Vec(bool);
-    vague: Vec(bool);
+    exposed: Vec(Exposure);
     forks: Vec(Fork);
     assumed: Vec(usize);
     known: Vec(usize);
@@ -59,10 +61,10 @@ type Verifier = struct {
             lowering: lowering,
             prover: Prover::new(),
             cells: Vec(Cell)::new(),
+            wiped: Vec(Wipe)::new(),
             pointees: Vec(Pointee)::new(),
             aims: Vec(usize)::new(),
-            shared: Vec(bool)::new(),
-            vague: Vec(bool)::new(),
+            exposed: Vec(Exposure)::new(),
             forks: Vec(Fork)::new(),
             assumed: Vec(usize)::new(),
             known: Vec(usize)::new(),
@@ -137,10 +139,10 @@ type Verifier = struct {
         self.giants.clear();
         self.ranges = HashMap(usize, Range)::new();
         self.cells.clear();
+        self.wiped.clear();
         self.pointees.clear();
         self.aims.clear();
-        self.shared.clear();
-        self.vague.clear();
+        self.exposed.clear();
         self.forks.clear();
         self.assumed.clear();
         self.known.clear();
@@ -221,7 +223,7 @@ type Verifier = struct {
     fn is_settled(&self, instance: Object) -> bool {
         for i in 0..self.settled.len {
             if self.settled[i].object == instance {
-                return !self.vague[instance.spot.region];
+                return !self.exposed[instance.spot.region].vague;
             }
         }
         false
@@ -251,7 +253,7 @@ type Verifier = struct {
             return;
         }
         for i in 0..self.suspended.len {
-            if self.vague[self.suspended[i].spot.region] {
+            if self.exposed[self.suspended[i].spot.region].vague {
                 self.lowering.fail(inst.at, "this call is inside an `update` of a struct reached through a pointer that depends on a branch");
             }
         }
@@ -341,10 +343,9 @@ type Verifier = struct {
 
     fn region(&mut self, count: usize, shared: bool) -> usize {
         for i in 0..count {
-            self.shared.push(shared);
-            self.vague.push(false);
+            self.exposed.push(Exposure { shared: shared, vague: false });
         }
-        self.shared.len - count
+        self.exposed.len - count
     }
 
     fn spot(&self, place: Place) -> Spot {
@@ -476,8 +477,7 @@ type Verifier = struct {
 
     fn find(&self, spot: Spot, size: usize, tag: bool) -> usize {
         for i in 0..self.cells.len {
-            let cell = self.cells[i];
-            if cell.region == spot.region && cell.offset == spot.offset && cell.size == size && cell.tag == tag {
+            if self.cells[i].covers(spot, size, tag) {
                 return i;
             }
         }
@@ -485,6 +485,7 @@ type Verifier = struct {
     }
 
     fn clear(&mut self, region: usize, from: usize, to: usize) {
+        self.wiped.push(Wipe { region: region, from: from, to: to });
         self.unsettle(region, from, to);
         let kept: usize = 0;
         for i in 0..self.cells.len {
@@ -518,10 +519,30 @@ type Verifier = struct {
         let cell = Cell { region: spot.region, offset: spot.offset, size: size, term: self.fresh(ty), ty: ty, tag: false };
         if at < self.cells.len {
             self.cells[at] = cell;
-        } else if !self.vague[spot.region] {
+        } else if !self.exposed[spot.region].vague {
             self.cells.push(cell);
+            self.outlast(cell);
         }
         cell.term
+    }
+
+    fn outlast(&mut self, cell: Cell) {
+        if self.forks.len == 0 || self.forks.last().kind != Inst::IF {
+            return;
+        }
+        let top = self.forks.len - 1;
+        for i in self.forks[top].wiped..self.wiped.len {
+            let wipe = self.wiped[i];
+            if cell.within(wipe.region, wipe.from, wipe.to) {
+                return;
+            }
+        }
+        for i in 0..self.forks[top].cells.len {
+            if self.forks[top].cells[i].covers(cell.spot(), cell.size, cell.tag) {
+                return;
+            }
+        }
+        self.forks[top].cells.push(cell);
     }
 
     fn member(&mut self, spot: Spot, ty: usize) -> usize {
@@ -546,7 +567,7 @@ type Verifier = struct {
         let at = self.find(spot, size, true);
         if at < self.cells.len {
             self.cells[at].term = term;
-        } else if !self.vague[spot.region] {
+        } else if !self.exposed[spot.region].vague {
             self.cells.push(Cell { region: spot.region, offset: spot.offset, size: size, term: term, ty: ty, tag: true });
         }
     }
@@ -561,7 +582,7 @@ type Verifier = struct {
     fn write(&mut self, spot: Spot, ty: usize, term: usize) {
         let size = self.extent(ty);
         self.clear(spot.region, spot.offset, spot.offset + size);
-        if !self.vague[spot.region] {
+        if !self.exposed[spot.region].vague {
             self.cells.push(Cell { region: spot.region, offset: spot.offset, size: size, term: term, ty: ty, tag: false });
         }
     }
@@ -594,7 +615,7 @@ type Verifier = struct {
         }
         self.clear(to.region, to.offset, to.offset + size);
         for i in 0..moved.len {
-            if !self.vague[to.region] {
+            if !self.exposed[to.region].vague {
                 self.cells.push(moved[i]);
             }
         }
@@ -659,7 +680,7 @@ type Verifier = struct {
             self.sent(self.spot(inst.from), self.spot(inst.to), inst);
         } else if kind == Inst::ADDRESS {
             let of = self.spot(inst.from);
-            self.shared[of.region] = true;
+            self.exposed[of.region].shared = true;
             self.point(inst.to, self.pointer(of));
         } else if kind == Inst::DATA_ADDRESS {
             let data = self.prover.fresh("data");
@@ -759,6 +780,9 @@ type Verifier = struct {
         if !self.trusting && inst.number != Inst::GIVEN && !self.prover.prove(fact) {
             if inst.number == Inst::KEPT {
                 self.lowering.fail(inst.at, "the loop does not keep this fact");
+            }
+            if inst.number == Inst::INSIDE {
+                self.lowering.fail(inst.at, "cannot prove this slice is inside the array");
             }
             if self.clause == "" {
                 self.lowering.fail(inst.at, "cannot prove this fact");
@@ -968,7 +992,7 @@ type Verifier = struct {
     }
 
     fn open(&mut self, inst: Inst, at: usize) {
-        let fork = Fork::new(inst.kind, self.live, self.prover.mark(), self.assumed.len, self.known.len);
+        let fork = Fork::new(inst.kind, self.live, self.prover.mark(), self.assumed.len, self.known.len, self.wiped.len);
         if self.live && inst.kind == Inst::IF {
             fork.condition = self.read(self.spot(inst.from), self.lowering.known.boolean);
             fork.cells = self.cells.copy();
@@ -1000,15 +1024,11 @@ type Verifier = struct {
         if stirred {
             self.settled.clear();
         }
-        let kept: usize = 0;
-        for i in 0..self.cells.len {
-            let cell = self.cells[i];
-            if !stirred || !self.shared[cell.region] {
-                self.cells[kept] = cell;
-                kept += 1;
+        for region in 0..self.exposed.len {
+            if stirred && self.exposed[region].shared {
+                self.clear(region, 0, FAR);
             }
         }
-        self.cells.truncate(kept);
     }
 
     fn reaching(&mut self, inst: Inst) -> bool {
@@ -1135,7 +1155,7 @@ type Verifier = struct {
         }
         self.cells.clear();
         for i in 0..merged.len {
-            if !self.vague[merged[i].region] {
+            if !self.exposed[merged[i].region].vague {
                 self.cells.push(merged[i]);
             }
         }
@@ -1155,7 +1175,7 @@ type Verifier = struct {
 
     fn blur(&mut self, term: usize) {
         if self.aimed(term) {
-            self.vague[self.target(term).region] = true;
+            self.exposed[self.target(term).region].vague = true;
         }
     }
 };

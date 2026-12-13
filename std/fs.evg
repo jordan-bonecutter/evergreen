@@ -6,34 +6,34 @@ use platform::system::open;
 use platform::system::read;
 use platform::system::write;
 
-fn read_file(path: str) -> Option(String) by {trustme} {
+const CHUNK = 1 << 16;
+
+fn read_file(path: str) -> Option(String) {
     let file = open("{path}\0".as_str().data, READ, 0);
     if file < 0 {
         return Option(String)::none();
     }
     let text = String::new();
-    let chunk: usize = 1 << 16;
     while true {
-        text.bytes.reserve(chunk);
-        let count = read(file, &text.bytes.data[text.bytes.len] as &mut array_head(u8 | ()), chunk);
-        if count <= 0 {
+        text.bytes.reserve(CHUNK);
+        let count = read(file, &mut text.bytes.data[text.bytes.len..text.bytes.len + CHUNK], CHUNK);
+        if count <= 0 || count as usize > CHUNK {
             break;
         }
         text.bytes.len += count as usize;
-        chunk *= 2;
     }
     close(file);
     Option(String)::some(text)
 }
 
-fn write_executable(path: str, bytes: str) -> bool by {trustme} {
+fn write_executable(path: str, bytes: str) -> bool {
     let file = open("{path}\0".as_str().data, CREATE, 0x1ED);
     if file < 0 {
         return false;
     }
     let written: usize = 0;
     while written < bytes.len {
-        let count = write(file, &bytes.data[written] as &array_head(u8), bytes.len - written);
+        let count = write(file, &bytes.data[written..bytes.len], bytes.len - written);
         if count <= 0 {
             break;
         }

@@ -400,8 +400,12 @@ impl Parser {
                 value = Expr { kind: ExprKind::Path(Box::new(value), self.ident()?), span };
             } else if self.eat("[") {
                 let index = self.expr()?;
+                let slice = self.eat("..");
+                if slice {
+                    self.expr()?;
+                }
                 self.expect("]")?;
-                value = Expr { kind: ExprKind::Index(Box::new(value), Box::new(index)), span };
+                value = Expr { kind: if slice { ExprKind::Slice(Box::new(value), Box::new(index)) } else { ExprKind::Index(Box::new(value), Box::new(index)) }, span };
             } else if literals && self.starts_literal(&value) {
                 self.at += 1;
                 let mut fields = Vec::new();

@@ -743,7 +743,7 @@ impl Eval {
                 let index = self.integer(index, scope)?;
                 usize::try_from(index).ok().and_then(|index| items.get(index).cloned()).ok_or_else(|| Fault::new(span, format!("index {index} is outside a list of {}", items.len())))
             }
-            ExprKind::Unary(Unary::Deref, _) => Err(Fault::actual(span)),
+            ExprKind::Unary(Unary::Deref, _) | ExprKind::Slice(..) => Err(Fault::actual(span)),
             ExprKind::Unary(operator, inner) => match (operator, self.eval(inner, scope)?) {
                 (Unary::Neg, Value::Int(value)) => Ok(Value::Int(-value)),
                 (Unary::Not, Value::Bool(value)) => Ok(Value::Bool(!value)),

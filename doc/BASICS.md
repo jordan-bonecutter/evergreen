@@ -68,6 +68,18 @@ obligations to keep the length true. Behind a union, as in
 prove the pointer is there. An `array_head` with no length is indexed only
 inside `by {trustme}`.
 
+`&a[low..high]` points at an `array_head` of `high - low` items. The
+obligation is `low <= high` and `high` no more than the length:
+
+```evg
+fn slice(&self, from: usize, to: usize) -> Self {
+    if from > to || to > self.len {
+        panic("the slice {from}..{to} does not fit a str of {self.len} bytes");
+    }
+    Self { data: &self.data[from..to], len: to - from }
+}
+```
+
 `x as T` is the only way to change a type; nothing narrows or widens
 implicitly, except that a `T` fits where `T | ()` is wanted and `&mut T`
 where `&T` is. `as` calls `S::cast(T)` when the source type has one.

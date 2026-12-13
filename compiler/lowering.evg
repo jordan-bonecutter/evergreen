@@ -239,15 +239,20 @@ type Lowering = struct {
         if direct == NONE {
             return self.sized(self.deref(place, at), inner);
         }
-        let length = self.temp(self.integer, at);
-        let inst = Inst::about(Inst::LENGTH, place, 0);
-        inst.to = length.place;
-        self.emit(inst, place.ty, at);
+        let length = self.measure(place, at);
         let wanted = self.expr(direct, 0);
         if !self.numeric(wanted.ty, at) {
             self.fail(at, "a length is a number, not a `{self.show(wanted.ty)}`");
         }
         self.related(EQ, length, wanted, at)
+    }
+
+    fn measure(&mut self, pointer: Operand, at: usize) -> Operand {
+        let length = self.temp(self.integer, at);
+        let inst = Inst::about(Inst::LENGTH, pointer, 0);
+        inst.to = length.place;
+        self.emit(inst, pointer.ty, at);
+        length
     }
 
     fn measured(&mut self, place: Operand, annotation: usize) {
@@ -1079,13 +1084,61 @@ type Lowering = struct {
     fn element(&mut self, whole: Operand, pointer: Place, index: usize) -> Operand {
         let at = self.evaluator.at(index);
         let of = self.evaluator.types.all[whole.ty].of;
+        let range = self.range(index);
+        if range.is_some() {
+            return self.slice(whole, pointer, range.unwrap(), at);
+        }
         let position = self.expr(index, self.known.word);
+        let to = self.step(whole, pointer, position, self.ghost, at);
+        let found = Operand::behind(of, to, 0, whole.mutable);
+        found.guard = whole.guard;
+        found
+    }
+
+    fn range(&self, index: usize) -> Option(Binary) {
+        let found = self.evaluator.tree.nodes[index];
+        if found.kind == BINARY {
+            let binary = Binary::of(&found);
+            if binary.operator == RANGE {
+                return Option(Binary)::some(binary);
+            }
+        }
+        Option(Binary)::none()
+    }
+
+    fn step(&mut self, whole: Operand, pointer: Place, position: Operand, unchecked: bool, at: usize) -> Place {
         let size: usize = if self.ghost { 0 } else { self.size(position.ty, at) };
         let place = self.frame(position, at);
-        let stride = self.size(of, at);
+        let stride = self.size(self.evaluator.types.all[whole.ty].of, at);
         let to = self.slot(self.raw, at);
-        self.emit(Inst::element(to, pointer, Sized { place: place, size: size, ty: position.ty }, stride, self.ghost), whole.ty, at);
-        let found = Operand::behind(of, to, 0, whole.mutable);
+        self.emit(Inst::element(to, pointer, Sized { place: place, size: size, ty: position.ty }, stride, unchecked), whole.ty, at);
+        to
+    }
+
+    fn bound(&mut self, node: usize, at: usize) -> Operand {
+        let value = self.expr(node, self.known.word);
+        Operand::frame(value.ty, self.frame(value, at), false)
+    }
+
+    fn slice(&mut self, whole: Operand, pointer: Place, range: Binary, at: usize) -> Operand {
+        if self.ghost {
+            self.fail(at, "a proposition cannot slice");
+        }
+        let info = self.evaluator.types.all[whole.ty];
+        let low = self.bound(range.left, at);
+        let high = self.bound(range.right, at);
+        let start = self.step(whole, pointer, low, true, at);
+        self.ghost = true;
+        self.insts.push(Inst::mark(Inst::GHOST));
+        let length = if info.kind == TypeInfo::ARRAY { self.constant(Value::count(info.count), at) } else { self.measure(Operand::frame(self.raw, pointer, false), at) };
+        let ordered = self.related(AND, self.related(LE, self.constant(Value::count(0), at), low, at), self.related(LE, low, high, at), at);
+        let inside = self.related(AND, ordered, self.related(LE, high, length, at), at);
+        self.emit(Inst::claim(inside.place, Inst::INSIDE), inside.ty, at);
+        let cut = self.related(EQ, self.measure(Operand::frame(self.raw, start, false), at), self.related(SUB, high, low, at), at);
+        self.emit(Inst::claim(cut.place, Inst::GIVEN), cut.ty, at);
+        self.insts.push(Inst::mark(Inst::REAL));
+        self.ghost = false;
+        let found = Operand::behind(self.evaluator.types.sequence(TypeInfo::ARRAY_HEAD, info.of, 0), start, 0, whole.mutable);
         found.guard = whole.guard;
         found
     }
@@ -1113,6 +1166,9 @@ type Lowering = struct {
     }
 
     fn index_method(&mut self, base: Operand, index: usize, at: usize) -> Operand {
+        if self.range(index).is_some() {
+            self.fail(at, "a `{self.show(base.ty)}` cannot be sliced");
+        }
         let method = if base.mutable { self.find(base.ty, "index_mut", at) } else { 0 };
         if method == 0 {
             method = self.find_method(base.ty, "index", at);

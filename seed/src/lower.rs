@@ -227,7 +227,7 @@ impl Cx<'_, '_> {
             ExprKind::Int(_) | ExprKind::Str(_) | ExprKind::Bool(_) | ExprKind::Unit | ExprKind::Struct(_) | ExprKind::MakeType(..) | ExprKind::Fn(_) | ExprKind::Forall => false,
             ExprKind::Path(base, _) | ExprKind::Field(base, _) | ExprKind::Unary(_, base) | ExprKind::Ref(_, base) => self.mentions_local(base),
             ExprKind::Call(callee, arguments) => self.mentions_local(callee) || any(arguments),
-            ExprKind::Index(left, right) | ExprKind::Binary(_, left, right) | ExprKind::As(left, right) | ExprKind::Repeat(left, right) => self.mentions_local(left) || self.mentions_local(right),
+            ExprKind::Index(left, right) | ExprKind::Slice(left, right) | ExprKind::Binary(_, left, right) | ExprKind::As(left, right) | ExprKind::Repeat(left, right) => self.mentions_local(left) || self.mentions_local(right),
             ExprKind::Literal(ty, fields) => self.mentions_local(ty) || fields.iter().any(|(_, value)| self.mentions_local(value)),
             ExprKind::List(items) => items.iter().any(|item| self.mentions_local(item)),
             ExprKind::If(..) | ExprKind::Block(_) => true,
@@ -697,6 +697,11 @@ impl Cx<'_, '_> {
                 self.call(function, operands, span)
             }
             ExprKind::Index(base, index) => self.index(base, index, span),
+            ExprKind::Slice(base, from) => {
+                let mut first = self.index(base, from, span)?;
+                first.ty = self.low.eval.intern(Kind::ArrayHead(first.ty));
+                Ok(first)
+            }
             ExprKind::Unary(Unary::Deref, inner) => {
                 let inner = self.expr(inner, None)?;
                 self.deref(inner, span)

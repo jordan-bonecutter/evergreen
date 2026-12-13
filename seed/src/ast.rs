@@ -52,6 +52,7 @@ pub enum ExprKind {
     Field(Box<Expr>, String),
     Call(Box<Expr>, Vec<Arg>),
     Index(Box<Expr>, Box<Expr>),
+    Slice(Box<Expr>, Box<Expr>),
     Unary(Unary, Box<Expr>),
     Ref(bool, Box<Expr>),
     Binary(Binary, Box<Expr>, Box<Expr>),
