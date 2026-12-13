@@ -1,3 +1,4 @@
+use machine::memory::copy_bytes;
 use platform::system::exit;
 use platform::system::reserve;
 use platform::system::storage;
@@ -66,4 +67,45 @@ fn release(memory: owned(array_head(u8 | ())), bytes: usize) by {trustme} {
     let class = class_of(bytes);
     (block as &mut array_head(usize))[0] = words[FREE + class];
     words[FREE + class] = block;
+}
+
+fn span(count: usize, size: usize) -> usize {
+    let bytes = count * size;
+    if size != 0 && bytes / size != count {
+        panic("cannot allocate {count} items of {size} bytes");
+    }
+    bytes
+}
+
+fn regrow(old: owned(array_head(u8 | ())), held: usize, wanted: usize) -> owned(array_head(u8 | ())) by {trustme} {
+    let grown = allocate(wanted);
+    copy_bytes(grown as &mut array_head(u8 | ()), old as &array_head(u8), held);
+    release(old, held);
+    grown
+}
+
+ideal fn resize(T: type) -> fn {
+    fn(data: &mut (() | owned(array_head(T | (), n: ideal *n))), n: &mut usize, count: usize)
+        where count > *n
+        ensures *n == count
+        ensures typeof(*data) == owned(array_head(T | ()))
+        by {trustme}
+    {
+        let bytes = span(count, size_of(T));
+        let grown = if *n == 0 {
+            allocate(bytes)
+        } else {
+            regrow(*data as owned(array_head(T | ())) as owned(array_head(u8 | ())), *n * size_of(T), bytes)
+        };
+        *data = grown as owned(array_head(T | ()));
+        *n = count;
+    }
+}
+
+ideal fn free(T: type) -> fn {
+    fn(data: () | owned(array_head(T | (), n: ideal n)), n: usize) by {trustme} {
+        if n != 0 {
+            release(data as owned(array_head(T | ())) as owned(array_head(u8 | ())), n * size_of(T));
+        }
+    }
 }

@@ -1,6 +1,5 @@
-use machine::memory::copy_bytes;
-use std::alloc::allocate;
-use std::alloc::release;
+use std::alloc::free;
+use std::alloc::resize;
 use std::fnv::BASIS;
 use std::fnv::PRIME;
 use std::mem::replace;
@@ -8,14 +7,31 @@ use std::search::partition_point;
 use std::sort::sorter;
 use std::vec_iter::VecIter;
 
+fn grown(capacity: usize, len: usize, extra: usize) -> usize
+    where len <= capacity
+    where extra > capacity - len
+    ensures result > capacity
+    ensures extra <= result - len
+{
+    if extra > usize::MAX - len {
+        panic("a Vec cannot hold {extra} more items");
+    }
+    let doubled: usize = if capacity < 2 { 4 } else { capacity * 2 };
+    doubled.max(len + extra)
+}
+
+fn past_end(at: usize, len: usize) -> never {
+    panic("index {at} is past the end of a Vec of {len}")
+}
+
 ideal fn Vec(T: type) -> type {
     struct {
-        data: owned(array_head(T | ()));
-        len: usize;
         capacity: usize;
+        len: usize;
+        data: () | owned(array_head(T | (), n: ideal self.capacity));
 
-        fn new() -> Self by {trustme} {
-            Self { data: 0 as usize as owned(array_head(T | ())), len: 0, capacity: 0 }
+        fn new() -> Self {
+            Self { capacity: 0, len: 0, data: () }
         }
 
         fn with_capacity(capacity: usize) -> Self {
@@ -27,9 +43,8 @@ ideal fn Vec(T: type) -> type {
         fn filled(value: T, count: usize) -> Self {
             let items = Self::with_capacity(count);
             for i in 0..count {
-                items.data[i] = if has_member(T, "copy") { value.copy() } else { value };
+                items.push(if has_member(T, "copy") { value.copy() } else { value });
             }
-            items.len = count;
             items
         }
 
@@ -41,26 +56,15 @@ ideal fn Vec(T: type) -> type {
             self.len == 0
         }
 
-        fn reserve(&mut self, needed: usize) by {trustme} {
-            if needed <= self.capacity {
+        fn reserve(&mut self, extra: usize) ensures extra <= self.capacity - self.len {
+            if extra <= self.capacity - self.len {
                 return;
             }
-            let capacity = usize::max(needed, self.capacity * 2);
-            let bytes = capacity * size_of(T);
-            if bytes / capacity != size_of(T) {
-                panic("a Vec cannot hold {capacity} items");
-            }
-            let grown = allocate(bytes) as owned(array_head(T | ()));
-            copy_bytes(grown as &mut array_head(u8 | ()), self.data as &array_head(u8), self.len * size_of(T));
-            let old = replace(owned(array_head(T | ())))(&mut self.data, grown);
-            release(old as owned(array_head(u8 | ())), self.capacity * size_of(T));
-            self.capacity = capacity;
+            resize(T)(&mut self.data, &mut self.capacity, grown(self.capacity, self.len, extra));
         }
 
         fn push(&mut self, value: T) {
-            if self.len == self.capacity {
-                self.reserve(usize::max(4, self.len + 1));
-            }
+            self.reserve(1);
             self.data[self.len] = value;
             self.len += 1;
         }
@@ -75,28 +79,34 @@ ideal fn Vec(T: type) -> type {
 
         fn index(&self, at: usize) -> &T by {trustme} {
             if at >= self.len {
-                panic("index {at} is past the end of a Vec of {self.len}");
+                past_end(at, self.len);
             }
             &self.data[at] as &T
         }
 
-        fn last(&self) -> &T by {trustme} {
+        fn last(&self) -> &T {
             if self.len == 0 {
                 panic("an empty Vec has no last item");
             }
-            &self.data[self.len - 1] as &T
+            self.index(self.len - 1)
+        }
+
+        fn slot(&mut self, at: usize) -> &mut (T | ()) {
+            if at >= self.len {
+                past_end(at, self.len);
+            }
+            &mut self.data[at]
         }
 
         fn index_mut(&mut self, at: usize) -> &mut T by {trustme} {
-            self.index(at) as &mut T
+            self.slot(at) as &mut T
         }
 
-        fn slot(&mut self, at: usize) -> &mut (T | ()) by {trustme} {
-            self.index(at) as &mut (T | ())
-        }
-
-        fn last_mut(&mut self) -> &mut T by {trustme} {
-            self.last() as &mut T
+        fn last_mut(&mut self) -> &mut T {
+            if self.len == 0 {
+                panic("an empty Vec has no last item");
+            }
+            self.index_mut(self.len - 1)
         }
 
         fn take(&mut self) -> Self {
@@ -107,16 +117,19 @@ ideal fn Vec(T: type) -> type {
             self.truncate(0);
         }
 
-        fn truncate(&mut self, len: usize) by {trustme} {
-            while self.len > len {
-                self.len -= 1;
-                let dropped = self.data[self.len] as T;
+        fn truncate(&mut self, len: usize) {
+            if has_member(T, "drop") {
+                while self.len > len {
+                    self.pop();
+                }
+            } else if len < self.len {
+                self.len = len;
             }
         }
 
-        fn drop(self) by {trustme} {
+        fn drop(self) {
             self.truncate(0);
-            release(self.data as owned(array_head(u8 | ())), self.capacity * size_of(T));
+            free(T)(self.data, self.capacity);
         }
 
         fn swap(&mut self, a: usize, b: usize) {
@@ -131,25 +144,24 @@ ideal fn Vec(T: type) -> type {
             if at > self.len {
                 panic("cannot insert at {at} in a Vec of {self.len}");
             }
-            self.reserve(self.len + 1);
-            for i in 0..self.len - at {
-                self.data[self.len - i] = self.data[self.len - 1 - i];
+            self.push(value);
+            for i in at + 1..self.len {
+                self.swap(at, i);
             }
-            self.data[at] = value;
-            self.len += 1;
         }
 
-        fn remove(&mut self, at: usize) -> T by {trustme} {
-            let removed = *self.slot(at) as T;
-            for i in at + 1..self.len {
-                self.data[i - 1] = self.data[i];
+        fn remove(&mut self, at: usize) -> T {
+            if at >= self.len {
+                past_end(at, self.len);
             }
-            self.len -= 1;
-            removed
+            for i in at + 1..self.len {
+                self.swap(i - 1, i);
+            }
+            self.pop().unwrap()
         }
 
         fn extend(&mut self, other: &Self) {
-            self.reserve(self.len + other.len);
+            self.reserve(other.len);
             for i in 0..other.len {
                 self.push(if has_member(T, "copy") { other.index(i).copy() } else { *other.index(i) });
             }
@@ -192,8 +204,8 @@ ideal fn Vec(T: type) -> type {
             hash
         }
 
-        fn iter(&self) -> VecIter(T) by {trustme} {
-            VecIter(T) { data: self.data as &array_head(T), at: 0, len: self.len }
+        fn iter(&self) -> VecIter(T) {
+            VecIter(T) { items: self, at: 0 }
         }
 
         fn contains(&self, value: &T) -> bool {
@@ -205,10 +217,10 @@ ideal fn Vec(T: type) -> type {
             false
         }
 
-        fn sum(&self) -> T by {trustme} {
+        fn sum(&self) -> T {
             let total: T = 0;
             for i in 0..self.len {
-                total += self.data[i] as T;
+                total += *self.index(i);
             }
             total
         }
@@ -233,5 +245,8 @@ ideal fn Vec(T: type) -> type {
         fn sort_descending(&mut self) {
             self.sort_by(fn(a: &T, b: &T) -> bool { *b < *a });
         }
+    } where {
+        fact length_fits = self.len <= self.capacity;
+        fact empty_is_null = self.capacity == 0 <=> typeof(self.data) == ();
     }
 }

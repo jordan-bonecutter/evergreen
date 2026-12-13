@@ -21,7 +21,7 @@ ideal fn Pair(T: type) -> type {
 }
 
 ideal fn larger(T: type) -> fn {
-    fn(a: T, b: T) -> T {
+    fn(a: T, b: T) -> T ensures result >= a && result >= b {
         if a < b { b } else { a }
     }
 }
@@ -41,6 +41,7 @@ how a template asks about its type: `if has_member(T, "drop") { ... }`.
 | `&T`, `&mut T` | borrows |
 | `owned(T)` | a pointer that owns what it points at |
 | `array_head(T)` | the first of an unknown number of `T`s; only useful behind a pointer |
+| `array_head(T, n: ideal E)` | the first of `E` `T`s |
 | `array(T, n)` | `n` `T`s in place |
 | `()`, `never` | nothing; no value at all |
 
@@ -49,6 +50,23 @@ tag. `std::option::Option` is the model.
 
 `a[i]` on an `array(T, n)` is a proof obligation: `i < n`. A loop bound or an
 `if` that panics is enough.
+
+A pointer to an `array_head` is indexed the same way once its type gives the
+length. `E` names a field of the same struct or a parameter of the same
+function:
+
+```evg
+data: &array_head(u8, n: ideal self.len);
+len: usize;
+
+fn sum(data: &array_head(u8, n: ideal len), len: usize) -> usize
+```
+
+Building the struct, writing either field and calling the function are
+obligations to keep the length true. Behind a union, as in
+`() | owned(array_head(T, n: ideal self.capacity))`, `a.data[i]` also has to
+prove the pointer is there. An `array_head` with no length is indexed only
+inside `by {trustme}`.
 
 `x as T` is the only way to change a type; nothing narrows or widens
 implicitly, except that a `T` fits where `T | ()` is wanted and `&mut T`
@@ -101,7 +119,8 @@ lt le gt ge neg not`. `a + b` is `a.add(b)` on any type that has `add`.
 
 A literal takes the type its context expects. The type turns it into bytes
 with `ideal fn from_literal(value: Integer) -> list(Byte)`, and a string
-literal goes through `fn from_string(data: &array_head(u8), len: usize)`. A
+literal goes through
+`fn from_string(data: &array_head(u8, n: ideal len), len: usize)`. A
 number with no expected type is an error; write `let n: u64 = 0;`.
 
 `platforms/x86_64-linux/` holds the system calls, the entry point and the

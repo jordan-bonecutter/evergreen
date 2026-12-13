@@ -42,6 +42,7 @@ type Verifier = struct {
     trusting: bool;
     clause: str;
     site: usize;
+    length: usize;
 
     const EMPTY = 1;
     const NUMERIC = 2;
@@ -80,6 +81,7 @@ type Verifier = struct {
             trusting: false,
             clause: "",
             site: 0,
+            length: 0,
         }
     }
 
@@ -105,7 +107,7 @@ type Verifier = struct {
         }
         for i in 0..self.lowering.program.routines[index].insts.len {
             let inst = self.lowering.program.routines[index].insts[i];
-            if inst.kind == Inst::CLAIM || inst.kind == Inst::NARROW || (inst.kind == Inst::ELEMENT && inst.count == 0) || (inst.kind == Inst::HOLD && inst.number == Inst::PROVEN) || (inst.kind == Inst::CALL && self.promised(inst.number)) {
+            if inst.kind == Inst::CLAIM || inst.kind == Inst::NARROW || (inst.kind == Inst::ELEMENT && inst.count == 0) || (inst.kind == Inst::HOLD && inst.number == Inst::PROVEN) || (inst.kind == Inst::CALL && inst.offset == 0 && self.promised(inst.number)) {
                 return true;
             }
         }
@@ -131,6 +133,7 @@ type Verifier = struct {
 
     fn verify(&mut self, index: usize) {
         self.prover = Prover::new();
+        self.length = self.prover.function("length");
         self.giants.clear();
         self.ranges = HashMap(usize, Range)::new();
         self.cells.clear();
@@ -659,7 +662,9 @@ type Verifier = struct {
             self.shared[of.region] = true;
             self.point(inst.to, self.pointer(of));
         } else if kind == Inst::DATA_ADDRESS {
-            self.point(inst.to, self.prover.fresh("data"));
+            let data = self.prover.fresh("data");
+            self.know(self.prover.equal(self.run(data), self.prover.number(self.lowering.program.data[inst.number].len as isize)));
+            self.point(inst.to, data);
         } else if kind == Inst::LOAD {
             self.sent(self.behind(inst.pointer).shifted(inst.offset), self.spot(inst.to), inst);
         } else if kind == Inst::STORE {
@@ -702,15 +707,25 @@ type Verifier = struct {
             self.write(self.spot(inst.to), self.lowering.meta, found);
         } else if kind == Inst::NARROW {
             self.narrow(inst);
+        } else if kind == Inst::LENGTH {
+            let pointer = self.read(self.instance(inst).spot, self.lowering.raw);
+            self.write(self.spot(inst.to), self.lowering.integer, self.run(pointer));
         }
+    }
+
+    fn run(&mut self, pointer: usize) -> usize {
+        let arguments = Vec(usize)::new();
+        arguments.push(pointer);
+        self.prover.apply(self.length, &arguments)
     }
 
     fn element(&mut self, inst: Inst) {
         let whole = self.behind(inst.pointer);
         let info = self.lowering.evaluator.types.all[inst.ty];
-        if inst.count == 0 && info.kind == TypeInfo::ARRAY {
+        if inst.count == 0 {
             let index = self.read(self.spot(inst.from), inst.offset);
-            let inside = self.prover.both(self.prover.at_most(self.prover.number(0), index), self.prover.less(index, self.prover.number(info.count as isize)));
+            let length = if info.kind == TypeInfo::ARRAY { self.prover.number(info.count as isize) } else { self.run(self.read(self.spot(inst.pointer), self.lowering.raw)) };
+            let inside = self.prover.both(self.prover.at_most(self.prover.number(0), index), self.prover.less(index, length));
             if !self.prover.prove(inside) {
                 self.lowering.fail(inst.at, "cannot prove this index is inside the array");
             }
@@ -979,7 +994,7 @@ type Verifier = struct {
             } else if inst.kind == Inst::TAG && inst.count == 0 {
                 self.clear(inst.pointer.slot, 0, FAR);
             }
-            stirred = stirred || inst.kind == Inst::STORE || inst.kind == Inst::CALL || inst.kind == Inst::OP || inst.kind == Inst::TAG;
+            stirred = stirred || inst.kind == Inst::STORE || inst.kind == Inst::TAG || self.reaching(inst);
             at += 1;
         }
         if stirred {
@@ -994,6 +1009,19 @@ type Verifier = struct {
             }
         }
         self.cells.truncate(kept);
+    }
+
+    fn reaching(&mut self, inst: Inst) -> bool {
+        if inst.kind != Inst::CALL && inst.kind != Inst::OP {
+            return false;
+        }
+        for i in 0..inst.count {
+            let shape = self.shape(self.lowering.program.arguments[inst.list + i].ty);
+            if shape == OPAQUE || shape == COMPOUND || shape == BLOB {
+                return true;
+            }
+        }
+        false
     }
 
     fn otherwise(&mut self) {

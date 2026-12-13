@@ -451,6 +451,10 @@ impl Cx<'_, '_> {
         Ok(Operand { ty: of, loc: Loc::Indirect(to, 0), fresh: false })
     }
 
+    fn run(&self, ty: TypeId) -> bool {
+        self.pointee(ty).is_some_and(|to| matches!(self.low.eval.kind(to), Kind::ArrayHead(_)))
+    }
+
     fn index(&mut self, base: &Expr, index: &Expr, span: Span) -> Res<Operand> {
         let mut base = self.expr(base, None)?;
         loop {
@@ -465,6 +469,9 @@ impl Cx<'_, '_> {
                         return self.element(pointer, of, index);
                     }
                     base = self.deref(base, span)?;
+                }
+                Kind::Union(members) if members.iter().any(|member| self.run(*member)) => {
+                    base.ty = *members.iter().find(|member| self.run(**member)).unwrap();
                 }
                 _ => {
                     let method = self.find_method(base.ty, "index", span)?;

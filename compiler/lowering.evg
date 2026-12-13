@@ -56,6 +56,7 @@ type Lowering = struct {
     guards: Vec(Guard);
     updating: Vec(Suspended);
     stating: bool;
+    granted: bool;
     invariants: HashMap(usize, usize);
     facted: Vec(usize);
 
@@ -97,6 +98,7 @@ type Lowering = struct {
             guards: Vec(Guard)::new(),
             updating: Vec(Suspended)::new(),
             stating: false,
+            granted: false,
             invariants: HashMap(usize, usize)::new(),
             facted: Vec(usize)::new(),
         }
@@ -137,6 +139,10 @@ type Lowering = struct {
         self.locals.push(Variable { name: "self", operand: Operand::frame(ty, this, false) });
         self.nothing.place = self.slot(self.nothing.ty, 0);
         self.diverged.place = self.slot(self.diverged.ty, 0);
+        for i in 0..self.evaluator.tree.count(info.body) {
+            let field = self.evaluator.types.field(info.fields, i);
+            self.measured(Operand::frame(ty, this, false).part(field.ty, field.offset), self.evaluator.binding(info.body, i).value);
+        }
         for i in 0..self.evaluator.tree.count(info.facts) {
             let fact = self.struct_fact(info.facts, i);
             if fact.field == "" {
@@ -160,7 +166,96 @@ type Lowering = struct {
                 return true;
             }
         }
+        self.measures(self.evaluator.types.all[ty].body)
+    }
+
+    fn measures(&self, bindings: usize) -> bool {
+        for i in 0..self.evaluator.tree.count(bindings) {
+            if self.length(self.evaluator.binding(bindings, i).value) != NONE {
+                return true;
+            }
+        }
         false
+    }
+
+    fn named(&self, node: usize, callee: str, name: str) -> usize {
+        let found = self.evaluator.tree.nodes[node];
+        if found.kind != CALL {
+            return NONE;
+        }
+        let call = Call::of(&found);
+        let target = self.evaluator.tree.nodes[call.callee];
+        if target.kind != NAME || Named::of(&target).name != callee {
+            return NONE;
+        }
+        for i in 0..self.evaluator.tree.count(call.arguments) {
+            let argument = self.evaluator.binding(call.arguments, i);
+            if argument.name == name {
+                return argument.value;
+            }
+        }
+        NONE
+    }
+
+    fn inside(&self, annotation: usize) -> usize {
+        let found = self.evaluator.tree.nodes[annotation];
+        if found.kind == BORROW { Borrow::of(&found).operand } else { self.named(annotation, "owned", "") }
+    }
+
+    fn length(&self, annotation: usize) -> usize {
+        let found = self.evaluator.tree.nodes[annotation];
+        if found.kind == BINARY {
+            let binary = Binary::of(&found);
+            let left = self.length(binary.left);
+            return if left == NONE { self.length(binary.right) } else { left };
+        }
+        let inner = self.inside(annotation);
+        if inner == NONE {
+            return NONE;
+        }
+        let direct = self.named(inner, "array_head", "n");
+        if direct == NONE { self.length(inner) } else { direct }
+    }
+
+    fn lasting(&self, annotation: usize) -> bool {
+        let found = self.evaluator.tree.nodes[annotation];
+        found.kind == BORROW && Borrow::of(&found).mutable && self.named(Borrow::of(&found).operand, "array_head", "n") == NONE
+    }
+
+    fn sized(&mut self, place: Operand, annotation: usize) -> Operand {
+        let found = self.evaluator.tree.nodes[annotation];
+        let at = self.evaluator.at(annotation);
+        if found.kind == BINARY {
+            let binary = Binary::of(&found);
+            let side = if self.length(binary.left) == NONE { binary.right } else { binary.left };
+            let member = self.evaluator.type_at(side, self.scope);
+            let held = self.active(place, at);
+            let active = self.related(EQ, held, self.constant(Value::of_type(member), at), at);
+            let inner = self.sized(place.retyped(member), side);
+            return self.related(IMPLIES, active, inner, at);
+        }
+        let inner = self.inside(annotation);
+        let direct = self.named(inner, "array_head", "n");
+        if direct == NONE {
+            return self.sized(self.deref(place, at), inner);
+        }
+        let length = self.temp(self.integer, at);
+        let inst = Inst::about(Inst::LENGTH, place, 0);
+        inst.to = length.place;
+        self.emit(inst, place.ty, at);
+        let wanted = self.expr(direct, 0);
+        if !self.numeric(wanted.ty, at) {
+            self.fail(at, "a length is a number, not a `{self.show(wanted.ty)}`");
+        }
+        self.related(EQ, length, wanted, at)
+    }
+
+    fn measured(&mut self, place: Operand, annotation: usize) {
+        if self.length(annotation) != NONE {
+            let at = self.evaluator.at(annotation);
+            let fact = self.sized(place, annotation);
+            self.emit(Inst::claim(self.frame(fact, at), Inst::PROVEN), fact.ty, at);
+        }
     }
 
     fn has_fact(&self, ty: usize, name: str) -> bool {
@@ -245,7 +340,8 @@ type Lowering = struct {
     fn contract(&mut self, id: usize) -> Routine {
         let declaration = self.evaluator.tree.declarations[self.evaluator.functions[id].declaration];
         let signature = self.evaluator.signature(id);
-        if self.evaluator.tree.count(declaration.requires) + self.evaluator.tree.count(declaration.ensures) == 0 {
+        let stated = self.evaluator.tree.count(declaration.requires) + self.evaluator.tree.count(declaration.ensures) != 0;
+        if !stated && !self.measures(declaration.parameters) && self.length(declaration.result) == NONE {
             return Routine::empty();
         }
         self.begin(self.evaluator.functions[id].scope);
@@ -258,12 +354,22 @@ type Lowering = struct {
         }
         self.nothing.place = self.slot(self.nothing.ty, declaration.at);
         self.diverged.place = self.slot(self.diverged.ty, declaration.at);
+        for i in 0..signature.parameters.count {
+            self.measured(self.locals[i].operand, self.evaluator.binding(declaration.parameters, i).value);
+        }
         for i in 0..self.evaluator.tree.count(declaration.requires) {
             self.claim(self.evaluator.tree.item(declaration.requires, i), Inst::PROVEN);
         }
         self.held = self.insts.take();
         self.late = true;
         self.locals.push(Variable { name: "result", operand: Operand::frame(signature.result, result, false) });
+        self.measured(Operand::frame(signature.result, result, false), declaration.result);
+        for i in 0..signature.parameters.count {
+            let annotation = self.evaluator.binding(declaration.parameters, i).value;
+            if self.lasting(annotation) {
+                self.measured(self.locals[i].operand, annotation);
+            }
+        }
         for i in 0..self.evaluator.tree.count(declaration.ensures) {
             self.claim(self.evaluator.tree.item(declaration.ensures, i), Inst::PROVEN);
         }
@@ -339,6 +445,10 @@ type Lowering = struct {
             self.fail(at, "`typeof(x)` takes one place");
         }
         let value = self.expr(self.evaluator.binding(call.arguments, 0).value, 0);
+        self.active(value, at)
+    }
+
+    fn active(&mut self, value: Operand, at: usize) -> Operand {
         let to = self.temp(self.meta, at);
         if self.kind(value.ty) == TypeInfo::UNION {
             let inst = Inst::about(Inst::TYPEOF, value, 0);
@@ -348,6 +458,18 @@ type Lowering = struct {
             self.emit(Inst::number(to.place, value.ty as u64, 0), to.ty, at);
         }
         to
+    }
+
+    fn run(&self, union: usize) -> usize {
+        let info = self.evaluator.types.all[union];
+        for i in 0..info.count {
+            let member = self.evaluator.types.members[info.of + i];
+            let to = self.pointee(member);
+            if to != 0 && self.kind(to) == TypeInfo::ARRAY_HEAD {
+                return member;
+            }
+        }
+        0
     }
 
     fn is_member(&self, union: usize, member: usize) -> bool {
@@ -387,8 +509,13 @@ type Lowering = struct {
         if !related {
             self.fail(at, "this operator cannot relate `{self.show(left.ty)}` and `{self.show(right.ty)}` in a proposition");
         }
+        self.related(operator, left, right, at)
+    }
+
+    fn related(&mut self, operator: usize, left: Operand, right: Operand, at: usize) -> Operand {
         let first = Sized { place: self.frame(left, at), size: 0, ty: left.ty };
         let second = Sized { place: self.frame(right, at), size: 0, ty: right.ty };
+        let arithmetic = operator == ADD || operator == SUB || operator == MUL;
         let to = self.temp(if arithmetic { self.integer } else { self.known.boolean }, at);
         self.emit(Inst::relate(to.place, operator, first, second), to.ty, at);
         to
@@ -732,7 +859,11 @@ type Lowering = struct {
         let length = self.materialize(Value::count(bytes.len), self.evaluator.parameter(signature, 1), at);
         self.operands.push(pointer);
         self.operands.push(length);
-        self.call(convert, 2, at)
+        let declaration = self.evaluator.tree.declarations[self.evaluator.functions[convert].declaration];
+        self.granted = self.evaluator.tree.count(declaration.requires) == 0;
+        let made = self.call(convert, 2, at);
+        self.granted = false;
+        made
     }
 
     fn signature(&mut self, function: usize, count: usize, at: usize) -> Signature {
@@ -775,8 +906,9 @@ type Lowering = struct {
         } else if self.ghost {
             self.fail(at, "a proposition cannot call `{self.name(function)}`");
         } else {
-            let index = self.request(function);
-            self.emit(Inst::invoke(Inst::CALL, index, list, count, result.place, result_size), signature.result, at);
+            let inst = Inst::invoke(Inst::CALL, self.request(function), list, count, result.place, result_size);
+            inst.offset = self.granted as usize;
+            self.emit(inst, signature.result, at);
         }
         for i in 0..count {
             if self.operands[base + i].lent {
@@ -961,6 +1093,11 @@ type Lowering = struct {
     fn index(&mut self, base: usize, index: usize, at: usize) -> Operand {
         let current = self.expr(base, 0);
         while self.kind(current.ty) != TypeInfo::ARRAY {
+            let run = if self.kind(current.ty) == TypeInfo::UNION { self.run(current.ty) } else { 0 };
+            if run != 0 {
+                self.narrow(current, run, at);
+                current = current.retyped(run);
+            }
             let to = self.pointee(current.ty);
             if to == 0 {
                 return self.index_method(current, index, at);
