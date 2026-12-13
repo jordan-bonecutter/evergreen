@@ -1,33 +1,49 @@
+use std::alloc::vacate;
+
 ideal fn sorter(T: type, less: fn) -> fn {
-    let sort = fn(items: &mut array_head(T | ()), len: usize, spare: &mut array_head(T | ())) by {trustme} {
+    let sort = fn(items: &mut array_head(T | (), n: ideal len), len: usize, spare: &mut array_head(T | (), n: ideal room), room: usize)
+        where len <= room
+        where forall(i: Integer) where 0 <= i && i < len { typeof(items[i]) == T }
+        ensures forall(i: Integer) where 0 <= i && i < len { typeof(items[i]) == T }
+    {
         if len < 2 {
             return;
         }
         let half = len / 2;
-        sort(items, half, spare);
-        sort(&items[half] as &mut array_head(T | ()), len - half, spare);
-        for i in 0..half {
-            spare[i] = items[i];
+        sort(&mut items[0..half], half, spare, room);
+        sort(&mut items[half..len], len - half, spare, room);
+        let saved: usize = 0;
+        fact full = forall(i: Integer) where 0 <= i && i < len { typeof(items[i]) == T };
+        fact kept = saved <= half && forall(i: Integer) where 0 <= i && i < saved { typeof(spare[i]) == T };
+        while saved < half {
+            spare[saved] = items[saved];
+            saved += 1;
         }
         let low: usize = 0;
         let high = half;
         let to: usize = 0;
+        fact behind = to + half == low + high && high <= len;
+        fact full = forall(i: Integer) where 0 <= i && i < len { typeof(items[i]) == T };
+        fact kept = forall(i: Integer) where 0 <= i && i < half { typeof(spare[i]) == T };
         while low < half {
-            if high < len && less(&items[high] as &T, &spare[low] as &T) {
-                items[to] = items[high];
+            items[to] = if high < len && less(&items[high] as &T, &spare[low] as &T) {
                 high += 1;
+                items[high - 1] as T
             } else {
-                items[to] = spare[low];
                 low += 1;
-            }
+                spare[low - 1] as T
+            };
             to += 1;
         }
     };
-    fn(items: &mut Vec(T)) by {trustme} {
+    fn(items: &mut Vec(T)) {
         if items.len < 2 {
             return;
         }
-        let spare = Vec(T)::with_capacity(items.len / 2);
-        sort(&mut items.data[0] as &mut array_head(T | ()), items.len, &mut spare.data[0] as &mut array_head(T | ()));
+        let spare = Vec(T)::with_capacity(items.len);
+        update spare.initialized_up_to_length with {} by {
+            sort(&mut items.data[0..items.len], items.len, &mut spare.data[0..spare.capacity], spare.capacity);
+            vacate(T)(&mut spare.data[0..spare.capacity], spare.capacity, 0);
+        }
     }
 }

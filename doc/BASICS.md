@@ -148,6 +148,11 @@ fn initialize(to: &mut array_head(u8 | (), n: ideal count), from: &array_head(u8
 adds `text.len` to `len` in one `update`. A slice whose items all hold `T`
 casts to an array of `T`: `&self.bytes.data[0..len] as &array_head(u8)`.
 
+`std::sort` is a merge sort over two such arrays. It moves items between
+them and has no `trustme`: its loop facts say every item of `items` and the
+saved half of `spare` hold a `T`. A quotient is known when the dividend is
+at least 0 and the divisor above 0, so `len / 2 <= len`.
+
 Any other cast, such as an integer to a pointer or `&T` to `&mut T`, compiles
 only inside a `by {trustme}` function.
 

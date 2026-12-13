@@ -1065,8 +1065,24 @@ type Verifier = struct {
         if name == "mul" {
             return self.narrowed(self.prover.product(left, right), inst.ty);
         }
+        if name == "div" {
+            return self.quotient(left, right, inst.ty);
+        }
         let operator: usize = if name == "eq" { EQ } else if name == "ne" { NE } else if name == "lt" { LT } else if name == "le" { LE } else if name == "gt" { GT } else if name == "ge" { GE } else { NO_OPERATOR };
         if operator == NO_OPERATOR { 0 } else { self.compare(operator, left, right) }
+    }
+
+    fn quotient(&mut self, left: usize, right: usize, ty: usize) -> usize {
+        let zero = self.prover.number(0);
+        if !self.prover.prove(self.prover.less(zero, right)) || !self.prover.prove(self.prover.at_most(zero, left)) {
+            return 0;
+        }
+        let quotient = self.fresh(ty);
+        let below = self.prover.product(quotient, right);
+        self.know(self.prover.at_most(zero, quotient));
+        self.know(self.prover.at_most(below, left));
+        self.know(self.prover.less(left, self.prover.sum(below, right)));
+        quotient
     }
 
     fn call(&mut self, inst: Inst) {
@@ -1323,7 +1339,13 @@ type Verifier = struct {
 
     fn blend(&mut self, condition: usize, no: usize, then: Cell, other: usize) -> usize {
         if self.shape(then.ty) == LOGICAL {
-            return self.prover.either(self.prover.both(condition, then.term), self.prover.both(no, other));
+            return if other == condition {
+                self.prover.both(condition, then.term)
+            } else if other == no {
+                self.prover.either(no, then.term)
+            } else {
+                self.prover.either(self.prover.both(condition, then.term), self.prover.both(no, other))
+            };
         }
         self.blur(then.term);
         self.blur(other);
