@@ -1,5 +1,5 @@
-use machine::memory::copy_bytes;
 use std::mem::forget;
+use std::mem::initialize;
 
 type String = struct {
     bytes: Vec(u8);
@@ -22,20 +22,24 @@ type String = struct {
         self.bytes.push(byte);
     }
 
-    fn push_str(&mut self, text: str) by {trustme} {
+    fn push_str(&mut self, text: str) {
         if text.len == 0 {
             return;
         }
         self.bytes.reserve(text.len);
-        copy_bytes(&mut self.bytes.data[self.bytes.len..self.bytes.len + text.len], text.data, text.len);
-        self.bytes.len += text.len;
+        update self.bytes.initialized_up_to_length with {
+            self.bytes.len == old(self.bytes.len) + text.len;
+        } by {
+            initialize(&mut self.bytes.data[self.bytes.len..self.bytes.len + text.len], text.data, text.len);
+            self.bytes.len += text.len;
+        }
     }
 
-    fn as_str(&self) -> str by {trustme} {
+    fn as_str(&self) -> str {
         if self.bytes.len == 0 {
             return "";
         }
-        str { data: &self.bytes.data[0] as &array_head(u8), len: self.bytes.len }
+        str { data: &self.bytes.data[0..self.bytes.len] as &array_head(u8), len: self.bytes.len }
     }
 
     fn leak(self) -> str {

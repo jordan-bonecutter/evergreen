@@ -499,6 +499,76 @@ fn array_write() -> bool {
     !early && prover.prove(goal) && !prover.prove(wrong)
 }
 
+fn slice_write() -> bool {
+    let prover = Prover::new();
+    let cap = prover.fresh("cap");
+    let len = prover.fresh("len");
+    let count = prover.fresh("count");
+    let old = prover.fresh("old");
+    let new = prover.fresh("new");
+    let j = prover.fresh("j");
+    let i = prover.fresh("i");
+    let get = prover.function("get");
+    let zero = prover.number(0);
+    let one = prover.number(1);
+    let end = prover.sum(len, count);
+    let kept = prover.equal(element(&mut prover, get, new, j), element(&mut prover, get, old, j));
+    let below = prover.all(j, prover.either(prover.at_most(len, j), kept));
+    let above = prover.all(j, prover.either(prover.less(j, end), kept));
+    let filled = prover.equal(element(&mut prover, get, new, prover.sum(len, i)), one);
+    let written = prover.all(i, prover.implies(in_range(&mut prover, i, count), filled));
+    let before = tagged_up_to(&mut prover, get, old, cap, len);
+    let goal = tagged_up_to(&mut prover, get, new, cap, end);
+    let wrong = tagged_up_to(&mut prover, get, new, cap, prover.sum(end, one));
+    prover.assume(prover.at_most(end, cap));
+    prover.assume(prover.at_most(zero, len));
+    prover.assume(prover.at_most(zero, count));
+    prover.assume(before);
+    prover.assume(below);
+    prover.assume(above);
+    let early = prover.prove(goal);
+    prover.assume(written);
+    !early && prover.prove(goal) && !prover.prove(wrong)
+}
+
+fn slice_partly_written() -> bool {
+    let prover = Prover::new();
+    let cap = prover.fresh("cap");
+    let len = prover.fresh("len");
+    let room = prover.fresh("room");
+    let count = prover.fresh("count");
+    let old = prover.fresh("old");
+    let new = prover.fresh("new");
+    let j = prover.fresh("j");
+    let i = prover.fresh("i");
+    let get = prover.function("get");
+    let zero = prover.number(0);
+    let one = prover.number(1);
+    let end = prover.sum(len, room);
+    let kept = prover.equal(element(&mut prover, get, new, j), element(&mut prover, get, old, j));
+    let below = prover.all(j, prover.either(prover.at_most(len, j), kept));
+    let above = prover.all(j, prover.either(prover.less(j, end), kept));
+    let at = prover.sum(len, i);
+    let filled = prover.equal(element(&mut prover, get, new, at), one);
+    let written = prover.all(i, prover.implies(in_range(&mut prover, i, count), filled));
+    let untouched = prover.equal(element(&mut prover, get, new, at), element(&mut prover, get, old, at));
+    let rest = prover.both(prover.at_most(count, i), prover.less(i, room));
+    let spared = prover.all(i, prover.implies(rest, untouched));
+    let before = tagged_up_to(&mut prover, get, old, cap, len);
+    let goal = tagged_up_to(&mut prover, get, new, cap, prover.sum(len, count));
+    prover.assume(prover.at_most(end, cap));
+    prover.assume(prover.at_most(zero, len));
+    prover.assume(prover.at_most(zero, count));
+    prover.assume(prover.at_most(count, room));
+    prover.assume(before);
+    prover.assume(below);
+    prover.assume(above);
+    prover.assume(written);
+    let early = prover.prove(goal);
+    prover.assume(spared);
+    !early && prover.prove(goal)
+}
+
 fn bound_wakes_clause() -> bool {
     let prover = Prover::new();
     let cap = prover.fresh("cap");
@@ -691,6 +761,8 @@ fn main() {
     failures += check(quantified_goal(), "quantified goal from a quantified fact");
     failures += check(plain_quantified_goal(), "|- all k. k < n ==> k + 1 <= n");
     failures += check(array_write(), "writing one element keeps a quantified fact about the rest");
+    failures += check(slice_write(), "writing a slice extends a quantified fact by its length");
+    failures += check(slice_partly_written(), "a slice written part way extends a quantified fact by that part");
     failures += check(bound_wakes_clause(), "cap == 0 <=> tag == 0, len < cap |- tag == 1");
     failures += check(join(), "c ==> m == 5, !c ==> m == 7 |- m <= 7");
     failures += check(two_joins(), "two joins need a hint: cases never nest");

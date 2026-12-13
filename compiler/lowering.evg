@@ -520,8 +520,14 @@ type Lowering = struct {
         }
     }
 
+    fn narrows(&self, found: usize, want: usize) -> bool {
+        let from = self.evaluator.types.all[found];
+        let to = self.evaluator.types.all[want];
+        self.is_member(found, want) || (from.kind == TypeInfo::ARRAY_HEAD && to.kind == TypeInfo::ARRAY_HEAD && self.is_member(from.of, to.of))
+    }
+
     fn narrow(&mut self, value: Operand, member: usize, at: usize) {
-        if !self.ghost && self.is_member(value.ty, member) {
+        if !self.ghost && self.narrows(value.ty, member) {
             self.emit(Inst::about(Inst::NARROW, value, member), value.ty, at);
         }
     }
@@ -615,7 +621,7 @@ type Lowering = struct {
     fn inward(&self, found: usize, want: usize) -> bool {
         let from = self.evaluator.types.all.index(found);
         let to = self.evaluator.types.all.index(want);
-        from.kind == TypeInfo::REF && to.kind == TypeInfo::REF && (from.mutable || !to.mutable) && self.is_member(from.of, to.of)
+        from.kind == TypeInfo::REF && to.kind == TypeInfo::REF && (from.mutable || !to.mutable) && self.narrows(from.of, to.of)
     }
 
     fn relaxed(&self, found: usize, want: usize) -> bool {

@@ -249,16 +249,16 @@ type Verifier = struct {
         let spot = self.behind(inst.pointer);
         self.handed(spot, inst.ty);
         self.release();
-        self.surrender(spot, inst.ty);
+        self.surrender(spot, inst.ty, self.read(self.spot(inst.pointer), self.lowering.raw));
     }
 
-    fn surrender(&mut self, spot: Spot, ty: usize) {
+    fn surrender(&mut self, spot: Spot, ty: usize, pointer: usize) {
         let origin = self.exposed[spot.region].origin;
         let info = self.lowering.evaluator.types.all[ty];
         if self.is_element(spot, ty) {
             self.retag(origin, self.prover.fresh("member"));
         } else if origin.slice && spot.offset == 0 && info.kind == TypeInfo::ARRAY_HEAD && info.of == origin.of {
-            self.clear(origin.array.region, origin.array.offset, origin.array.offset + 1);
+            self.rewrite(origin, self.run(pointer));
         }
         self.clear(spot.region, spot.offset, spot.offset + self.reach(ty));
     }
@@ -593,6 +593,17 @@ type Verifier = struct {
         self.note(Cell { region: origin.array.region, offset: origin.array.offset, size: 1, term: after, ty: origin.of, kind: Cell::MAP });
     }
 
+    fn rewrite(&mut self, origin: Origin, count: usize) {
+        let before = self.tags(origin.array, origin.of);
+        let after = self.prover.fresh("tags");
+        let other = self.prover.fresh("index");
+        let same = self.prover.equal(self.tag(after, other), self.tag(before, other));
+        let end = self.prover.sum(origin.index, count);
+        self.assume(self.prover.all(other, self.prover.either(self.prover.at_most(origin.index, other), same)));
+        self.assume(self.prover.all(other, self.prover.either(self.prover.less(other, end), same)));
+        self.note(Cell { region: origin.array.region, offset: origin.array.offset, size: 1, term: after, ty: origin.of, kind: Cell::MAP });
+    }
+
     fn note(&mut self, cell: Cell) {
         let at = self.find(cell.spot(), cell.size, cell.kind);
         if at < self.cells.len {
@@ -639,10 +650,28 @@ type Verifier = struct {
     }
 
     fn narrow(&mut self, inst: Inst) {
-        let found = self.member(self.instance(inst).spot, inst.ty);
-        if !self.prover.prove(self.prover.equal(found, self.prover.number(inst.number as isize))) {
+        let spot = self.instance(inst).spot;
+        let wanted = self.lowering.evaluator.types.all[inst.number];
+        let held = if wanted.kind == TypeInfo::ARRAY_HEAD {
+            self.filled(spot, inst, wanted.of)
+        } else {
+            self.prover.equal(self.member(spot, inst.ty), self.prover.number(inst.number as isize))
+        };
+        if !self.prover.prove(held) {
             self.lowering.fail(inst.at, "cannot prove this holds a `{self.lowering.show(inst.number)}`");
         }
+    }
+
+    fn filled(&mut self, spot: Spot, inst: Inst, member: usize) -> usize {
+        let origin = self.exposed[spot.region].origin;
+        if !origin.slice || spot.offset != 0 || origin.of != self.lowering.evaluator.types.all[inst.ty].of {
+            return self.prover.truth(false);
+        }
+        let index = self.prover.fresh("index");
+        let count = self.run(self.read(self.spot(inst.pointer), self.lowering.raw));
+        let inside = self.prover.both(self.prover.at_most(self.prover.number(0), index), self.prover.less(index, count));
+        let item = self.tag(self.tags(origin.array, origin.of), self.prover.sum(origin.index, index));
+        self.prover.all(index, self.prover.implies(inside, self.prover.equal(item, self.prover.number(member as isize))))
     }
 
     fn write(&mut self, spot: Spot, ty: usize, term: usize) {
@@ -1082,7 +1111,7 @@ type Verifier = struct {
         while self.loose.len != 0 {
             let memory = self.loose.pop().unwrap();
             self.handed(memory.spot(), memory.ty);
-            self.surrender(memory.spot(), memory.ty);
+            self.surrender(memory.spot(), memory.ty, memory.term);
         }
     }
 
@@ -1115,7 +1144,7 @@ type Verifier = struct {
         let writable = info.kind == TypeInfo::OWNED || (info.kind == TypeInfo::REF && info.mutable);
         if writable && self.aimed(term) {
             let spot = self.target(term);
-            self.loose.push(Cell { region: spot.region, offset: spot.offset, size: self.reach(info.of), term: 0, ty: info.of, kind: Cell::VALUE });
+            self.loose.push(Cell { region: spot.region, offset: spot.offset, size: self.reach(info.of), term: term, ty: info.of, kind: Cell::VALUE });
         }
     }
 

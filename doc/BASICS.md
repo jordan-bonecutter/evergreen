@@ -136,6 +136,18 @@ update self.initialized_up_to_length with {
 A `forall` is used only where its body names an item: at the index of a
 read, a write or a cast.
 
+A `&mut` slice lent to a call forgets the items inside it and no others. The
+callee's `ensures` says what they hold afterwards:
+
+```evg
+fn initialize(to: &mut array_head(u8 | (), n: ideal count), from: &array_head(u8, n: ideal count), count: usize)
+    ensures forall(i: Integer) where 0 <= i && i < count { typeof(to[i]) == u8 }
+```
+
+`String::push_str` copies into `self.bytes.data[len..len + text.len]` and
+adds `text.len` to `len` in one `update`. A slice whose items all hold `T`
+casts to an array of `T`: `&self.bytes.data[0..len] as &array_head(u8)`.
+
 Any other cast, such as an integer to a pointer or `&T` to `&mut T`, compiles
 only inside a `by {trustme}` function.
 

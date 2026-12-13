@@ -321,11 +321,15 @@ type Terms = struct {
         rebuilt
     }
 
-    fn binding(&self, pattern: usize, target: usize, variable: usize) -> usize {
+    fn binding(&mut self, pattern: usize, target: usize, variable: usize) -> usize {
         let from = self.all[pattern];
         let to = self.all[target];
         if pattern == variable {
             return target;
+        }
+        if from.kind == Term::SUM && self.offsets(pattern, variable) {
+            let offset = self.combined(pattern, -1, variable);
+            return self.combined(target, -1, offset);
         }
         if from.kind != to.kind || from.count != to.count {
             return 0;
@@ -337,6 +341,15 @@ type Terms = struct {
             }
         }
         0
+    }
+
+    fn offsets(&self, sum: usize, variable: usize) -> bool {
+        for i in 0..self.all[sum].count {
+            if self.child(sum, i) == variable {
+                return self.factor(sum, i) == 1;
+            }
+        }
+        false
     }
 
     fn applications(&self, term: usize, found: &mut Vec(usize)) {

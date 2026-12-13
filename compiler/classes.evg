@@ -36,23 +36,28 @@ type Classes = struct {
         for i in 0..info.count {
             let child = terms.children[info.start + i];
             self.enlist(terms, child);
-            if info.kind == Term::APPLY {
+            if info.kind == Term::APPLY || info.kind == Term::EQUAL {
                 self.users.add(child, term);
             }
         }
-        if info.kind == Term::APPLY {
+        if info.kind == Term::APPLY || info.kind == Term::EQUAL {
             self.settle(terms, term);
         }
     }
 
-    fn settle(&mut self, terms: &mut Terms, application: usize) {
-        let info = terms.all[application];
+    fn settle(&mut self, terms: &mut Terms, user: usize) {
+        let info = terms.all[user];
+        if info.kind == Term::EQUAL {
+            let canonical = terms.equal(self.find(terms.child(user, 0)), self.find(terms.child(user, 1)));
+            self.merge(terms, user, canonical);
+            return;
+        }
         terms.start(Term::APPLY, 0);
         for i in 0..info.count {
             terms.key.push(self.find(terms.children[info.start + i]));
         }
         let canonical = terms.finish(info.count);
-        self.merge(terms, application, canonical);
+        self.merge(terms, user, canonical);
     }
 
     fn merge(&mut self, terms: &mut Terms, left: usize, right: usize) {

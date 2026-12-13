@@ -8,19 +8,31 @@ use platform::system::write;
 
 const CHUNK = 1 << 16;
 
-fn read_file(path: str) -> Option(String) by {trustme} {
+fn receive(file: isize, buffer: &mut array_head(u8 | (), n: ideal room), room: usize) -> usize
+    ensures result <= room
+    ensures forall(i: Integer) where 0 <= i && i < result { typeof(buffer[i]) == u8 }
+    ensures forall(i: Integer) where result <= i && i < room { typeof(buffer[i]) == old(typeof(buffer[i])) }
+    by {trustme}
+{
+    let count = read(file, buffer, room);
+    if count < 0 || count as usize > room { 0 } else { count as usize }
+}
+
+fn read_file(path: str) -> Option(String) {
     let file = open("{path}\0".as_str().data, READ, 0);
     if file < 0 {
         return Option(String)::none();
     }
     let text = String::new();
-    while true {
+    let count: usize = CHUNK;
+    while count != 0 {
         text.bytes.reserve(CHUNK);
-        let count = read(file, &mut text.bytes.data[text.bytes.len..text.bytes.len + CHUNK], CHUNK);
-        if count <= 0 || count as usize > CHUNK {
-            break;
+        update text.bytes.initialized_up_to_length with {
+            text.bytes.len == old(text.bytes.len) + count;
+        } by {
+            count = receive(file, &mut text.bytes.data[text.bytes.len..text.bytes.len + CHUNK], CHUNK);
+            text.bytes.len += count;
         }
-        text.bytes.len += count as usize;
     }
     close(file);
     Option(String)::some(text)
