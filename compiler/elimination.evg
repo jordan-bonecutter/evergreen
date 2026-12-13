@@ -108,11 +108,38 @@ type Elimination = struct {
             self.contradicted = self.sum.constant > 0;
             return;
         }
+        if self.repeated() {
+            return;
+        }
         let start = self.atoms.len;
         for i in 0..self.sum.atoms.len {
             self.term(self.sum.coefficients[i], self.sum.atoms[i]);
         }
         self.close(start, self.sum.constant);
+    }
+
+    fn repeated(&self) -> bool {
+        let at = self.ending.first(*self.sum.atoms.last());
+        while at != 0 {
+            let entry = self.ending.entries[at];
+            if self.implied(self.rows[entry.item]) {
+                return true;
+            }
+            at = entry.next;
+        }
+        false
+    }
+
+    fn implied(&self, by: Row) -> bool {
+        if by.end - by.start != self.sum.atoms.len || by.constant < self.sum.constant {
+            return false;
+        }
+        for i in 0..self.sum.atoms.len {
+            if self.atoms[by.start + i] != self.sum.atoms[i] || self.coefficients[by.start + i] != self.sum.coefficients[i] {
+                return false;
+            }
+        }
+        true
     }
 
     fn weigh(&mut self, row: Row, factor: isize) {

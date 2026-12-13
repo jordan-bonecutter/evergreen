@@ -389,11 +389,44 @@ type Lowering = struct {
         Routine { slots: self.slots.take(), insts: insts }
     }
 
+    fn proposition(&mut self, node: usize) -> Operand {
+        let value = self.expr(node, 0);
+        self.fits(value.ty, self.known.boolean, self.evaluator.at(node));
+        value
+    }
+
     fn claim(&mut self, node: usize, how: usize) {
         let at = self.evaluator.at(node);
-        let value = self.expr(node, 0);
-        self.fits(value.ty, self.known.boolean, at);
+        let value = self.proposition(node);
         self.emit(Inst::claim(self.frame(value, at), how), value.ty, at);
+    }
+
+    fn every(&mut self, all: Forall, at: usize) -> Operand {
+        if !self.ghost {
+            self.fail(at, "a `forall` belongs in a proposition");
+        }
+        if self.evaluator.type_at(all.annotation, self.scope) != self.integer {
+            self.fail(at, "a `forall` variable is an `Integer`");
+        }
+        let block = Block::of(&self.evaluator.tree.expect(all.body, BLOCK));
+        if self.evaluator.tree.count(block.statements) != 0 || block.tail == 0 {
+            self.fail(at, "the body of a `forall` is one proposition");
+        }
+        let variable = self.slot(self.integer, at);
+        if self.late {
+            self.held.push(Inst::bind(variable, at));
+        } else {
+            self.insts.push(Inst::bind(variable, at));
+        }
+        self.locals.push(Variable { name: all.name, operand: Operand::frame(self.integer, variable, false) });
+        let body = self.proposition(block.tail);
+        if all.guard != NONE {
+            body = self.related(IMPLIES, self.proposition(all.guard), body, at);
+        }
+        self.locals.pop();
+        let to = self.temp(self.known.boolean, at);
+        self.emit(Inst::every(to.place, variable, self.frame(body, at)), to.ty, at);
+        to
     }
 
     fn fact(&mut self, node: usize, how: usize) {
@@ -579,6 +612,12 @@ type Lowering = struct {
         if info.is_pointer() { info.of } else { 0 }
     }
 
+    fn inward(&self, found: usize, want: usize) -> bool {
+        let from = self.evaluator.types.all.index(found);
+        let to = self.evaluator.types.all.index(want);
+        from.kind == TypeInfo::REF && to.kind == TypeInfo::REF && (from.mutable || !to.mutable) && self.is_member(from.of, to.of)
+    }
+
     fn relaxed(&self, found: usize, want: usize) -> bool {
         let from = self.evaluator.types.all.index(found);
         let to = self.evaluator.types.all.index(want);
@@ -758,7 +797,7 @@ type Lowering = struct {
         if kind == LIST || kind == FORMAT {
             return self.any_local(Items::of(found).items);
         }
-        kind == IF || kind == BLOCK
+        kind == IF || kind == BLOCK || kind == FORALL
     }
 
     fn descend(&mut self, node: usize) {
@@ -1089,7 +1128,7 @@ type Lowering = struct {
             return self.slice(whole, pointer, range.unwrap(), at);
         }
         let position = self.expr(index, self.known.word);
-        let to = self.step(whole, pointer, position, self.ghost, at);
+        let to = self.step(whole, pointer, position, if self.ghost { Inst::STATED } else { Inst::INDEXED }, at);
         let found = Operand::behind(of, to, 0, whole.mutable);
         found.guard = whole.guard;
         found
@@ -1106,12 +1145,12 @@ type Lowering = struct {
         Option(Binary)::none()
     }
 
-    fn step(&mut self, whole: Operand, pointer: Place, position: Operand, unchecked: bool, at: usize) -> Place {
+    fn step(&mut self, whole: Operand, pointer: Place, position: Operand, how: usize, at: usize) -> Place {
         let size: usize = if self.ghost { 0 } else { self.size(position.ty, at) };
         let place = self.frame(position, at);
         let stride = self.size(self.evaluator.types.all[whole.ty].of, at);
         let to = self.slot(self.raw, at);
-        self.emit(Inst::element(to, pointer, Sized { place: place, size: size, ty: position.ty }, stride, unchecked), whole.ty, at);
+        self.emit(Inst::element(to, pointer, Sized { place: place, size: size, ty: position.ty }, stride, how), whole.ty, at);
         to
     }
 
@@ -1127,7 +1166,7 @@ type Lowering = struct {
         let info = self.evaluator.types.all[whole.ty];
         let low = self.bound(range.left, at);
         let high = self.bound(range.right, at);
-        let start = self.step(whole, pointer, low, true, at);
+        let start = self.step(whole, pointer, low, Inst::SLICED, at);
         self.ghost = true;
         self.insts.push(Inst::mark(Inst::GHOST));
         let length = if info.kind == TypeInfo::ARRAY { self.constant(Value::count(info.count), at) } else { self.measure(Operand::frame(self.raw, pointer, false), at) };
@@ -1280,7 +1319,11 @@ type Lowering = struct {
             return result;
         }
         let lent = self.kind(value.ty) == TypeInfo::OWNED && self.kind(target) == TypeInfo::REF;
-        let checked = self.is_member(value.ty, target) || self.relaxed(value.ty, target) || (lent && self.pointee(value.ty) == self.pointee(target));
+        let inward = self.inward(value.ty, target);
+        if inward {
+            self.narrow(self.deref(value, at), self.pointee(target), at);
+        }
+        let checked = inward || self.is_member(value.ty, target) || self.relaxed(value.ty, target) || (lent && self.pointee(value.ty) == self.pointee(target));
         if !checked && !self.trusted {
             self.fail(at, "nothing checks a cast from `{self.show(value.ty)}` to `{self.show(target)}`, so it needs a `by \{trustme\}` function");
         }
@@ -1443,8 +1486,11 @@ type Lowering = struct {
         let kind = found.kind;
         let at = self.evaluator.at(node);
         let pieces = kind == CAST || kind == LITERAL || ((kind == LIST || kind == REPEAT) && self.kind(expected) == TypeInfo::ARRAY);
-        if self.ghost && (kind == FORALL || kind == IF || kind == BLOCK || kind == FORMAT || kind == LITERAL || kind == LIST || kind == REPEAT) {
+        if self.ghost && (kind == IF || kind == BLOCK || kind == FORMAT || kind == LITERAL || kind == LIST || kind == REPEAT) {
             self.fail(at, "this cannot appear in a proposition yet");
+        }
+        if kind == FORALL {
+            return self.every(Forall::of(&found), at);
         }
         if !pieces {
             let known = self.ideal(node);

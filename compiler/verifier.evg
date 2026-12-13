@@ -7,6 +7,7 @@ use object::Object;
 use integer::Integer128;
 use lowering::Lowering;
 use operator::*;
+use origin::Origin;
 use place::Place;
 use pointee::Pointee;
 use prover::Prover;
@@ -45,6 +46,7 @@ type Verifier = struct {
     clause: str;
     site: usize;
     length: usize;
+    tagof: usize;
 
     const EMPTY = 1;
     const NUMERIC = 2;
@@ -84,6 +86,7 @@ type Verifier = struct {
             clause: "",
             site: 0,
             length: 0,
+            tagof: 0,
         }
     }
 
@@ -136,6 +139,7 @@ type Verifier = struct {
     fn verify(&mut self, index: usize) {
         self.prover = Prover::new();
         self.length = self.prover.function("length");
+        self.tagof = self.prover.function("tagof");
         self.giants.clear();
         self.ranges = HashMap(usize, Range)::new();
         self.cells.clear();
@@ -245,7 +249,18 @@ type Verifier = struct {
         let spot = self.behind(inst.pointer);
         self.handed(spot, inst.ty);
         self.release();
-        self.clear(spot.region, spot.offset, spot.offset + self.reach(inst.ty));
+        self.surrender(spot, inst.ty);
+    }
+
+    fn surrender(&mut self, spot: Spot, ty: usize) {
+        let origin = self.exposed[spot.region].origin;
+        let info = self.lowering.evaluator.types.all[ty];
+        if self.is_element(spot, ty) {
+            self.retag(origin, self.prover.fresh("member"));
+        } else if origin.slice && spot.offset == 0 && info.kind == TypeInfo::ARRAY_HEAD && info.of == origin.of {
+            self.clear(origin.array.region, origin.array.offset, origin.array.offset + 1);
+        }
+        self.clear(spot.region, spot.offset, spot.offset + self.reach(ty));
     }
 
     fn sealed(&mut self, inst: Inst) {
@@ -303,7 +318,7 @@ type Verifier = struct {
                 }
             }
         } else if far && shape == OPAQUE {
-            let at = self.find(spot, size, false);
+            let at = self.find(spot, size, Cell::VALUE);
             let info = self.lowering.evaluator.types.all[ty];
             if info.is_pointer() && at < self.cells.len && self.aimed(self.cells[at].term) {
                 return self.reaches(self.target(self.cells[at].term), info.of, far, seen);
@@ -343,7 +358,7 @@ type Verifier = struct {
 
     fn region(&mut self, count: usize, shared: bool) -> usize {
         for i in 0..count {
-            self.exposed.push(Exposure { shared: shared, vague: false });
+            self.exposed.push(Exposure { shared: shared, vague: false, origin: Origin::none() });
         }
         self.exposed.len - count
     }
@@ -475,9 +490,9 @@ type Verifier = struct {
         }
     }
 
-    fn find(&self, spot: Spot, size: usize, tag: bool) -> usize {
+    fn find(&self, spot: Spot, size: usize, kind: usize) -> usize {
         for i in 0..self.cells.len {
-            if self.cells[i].covers(spot, size, tag) {
+            if self.cells[i].covers(spot, size, kind) {
                 return i;
             }
         }
@@ -512,11 +527,11 @@ type Verifier = struct {
 
     fn read(&mut self, spot: Spot, ty: usize) -> usize {
         let size = self.extent(ty);
-        let at = self.find(spot, size, false);
+        let at = self.find(spot, size, Cell::VALUE);
         if at < self.cells.len && self.shape(self.cells[at].ty) == self.shape(ty) {
             return self.cells[at].term;
         }
-        let cell = Cell { region: spot.region, offset: spot.offset, size: size, term: self.fresh(ty), ty: ty, tag: false };
+        let cell = Cell { region: spot.region, offset: spot.offset, size: size, term: self.fresh(ty), ty: ty, kind: Cell::VALUE };
         if at < self.cells.len {
             self.cells[at] = cell;
         } else if !self.exposed[spot.region].vague {
@@ -538,15 +553,62 @@ type Verifier = struct {
             }
         }
         for i in 0..self.forks[top].cells.len {
-            if self.forks[top].cells[i].covers(cell.spot(), cell.size, cell.tag) {
+            if self.forks[top].cells[i].covers(cell.spot(), cell.size, cell.kind) {
                 return;
             }
         }
         self.forks[top].cells.push(cell);
     }
 
+    fn is_element(&self, spot: Spot, ty: usize) -> bool {
+        let origin = self.exposed[spot.region].origin;
+        spot.offset == 0 && !origin.slice && origin.of == ty && self.lowering.evaluator.types.all[ty].kind == TypeInfo::UNION
+    }
+
+    fn tags(&mut self, array: Spot, ty: usize) -> usize {
+        let at = self.find(array, 1, Cell::MAP);
+        if at < self.cells.len {
+            return self.cells[at].term;
+        }
+        let term = self.prover.fresh("tags");
+        self.settled.clear();
+        self.note(Cell { region: array.region, offset: array.offset, size: 1, term: term, ty: ty, kind: Cell::MAP });
+        term
+    }
+
+    fn tag(&mut self, tags: usize, index: usize) -> usize {
+        let arguments = Vec(usize)::new();
+        arguments.push(tags);
+        arguments.push(index);
+        self.prover.apply(self.tagof, &arguments)
+    }
+
+    fn retag(&mut self, origin: Origin, term: usize) {
+        let before = self.tags(origin.array, origin.of);
+        let after = self.prover.fresh("tags");
+        let other = self.prover.fresh("index");
+        let same = self.prover.equal(self.tag(after, other), self.tag(before, other));
+        self.assume(self.prover.all(other, self.prover.either(self.prover.equal(other, origin.index), same)));
+        self.assume(self.prover.equal(self.tag(after, origin.index), term));
+        self.note(Cell { region: origin.array.region, offset: origin.array.offset, size: 1, term: after, ty: origin.of, kind: Cell::MAP });
+    }
+
+    fn note(&mut self, cell: Cell) {
+        let at = self.find(cell.spot(), cell.size, cell.kind);
+        if at < self.cells.len {
+            self.cells[at].term = cell.term;
+        } else if !self.exposed[cell.region].vague {
+            self.cells.push(cell);
+            self.outlast(cell);
+        }
+    }
+
     fn member(&mut self, spot: Spot, ty: usize) -> usize {
-        let at = self.find(spot, self.extent(ty), true);
+        if self.is_element(spot, ty) {
+            let origin = self.exposed[spot.region].origin;
+            return self.tag(self.tags(origin.array, ty), origin.index);
+        }
+        let at = self.find(spot, self.extent(ty), Cell::TAG);
         if at < self.cells.len {
             return self.cells[at].term;
         }
@@ -563,12 +625,16 @@ type Verifier = struct {
     }
 
     fn label(&mut self, spot: Spot, ty: usize, term: usize) {
+        if self.is_element(spot, ty) {
+            self.retag(self.exposed[spot.region].origin, term);
+            return;
+        }
         let size = self.extent(ty);
-        let at = self.find(spot, size, true);
+        let at = self.find(spot, size, Cell::TAG);
         if at < self.cells.len {
             self.cells[at].term = term;
         } else if !self.exposed[spot.region].vague {
-            self.cells.push(Cell { region: spot.region, offset: spot.offset, size: size, term: term, ty: ty, tag: true });
+            self.cells.push(Cell { region: spot.region, offset: spot.offset, size: size, term: term, ty: ty, kind: Cell::TAG });
         }
     }
 
@@ -583,7 +649,7 @@ type Verifier = struct {
         let size = self.extent(ty);
         self.clear(spot.region, spot.offset, spot.offset + size);
         if !self.exposed[spot.region].vague {
-            self.cells.push(Cell { region: spot.region, offset: spot.offset, size: size, term: term, ty: ty, tag: false });
+            self.cells.push(Cell { region: spot.region, offset: spot.offset, size: size, term: term, ty: ty, kind: Cell::VALUE });
         }
     }
 
@@ -595,6 +661,13 @@ type Verifier = struct {
                 let field = self.lowering.evaluator.types.field(fields, i);
                 self.transfer(from.shifted(field.offset), to.shifted(field.offset), field.ty);
             }
+        } else if shape == BLOB && (self.is_element(from, ty) || self.is_element(to, ty)) {
+            let tag = self.member(from, ty);
+            if self.is_element(from, ty) {
+                self.prover.consider(tag);
+            }
+            self.carry(from, to, self.reach(ty));
+            self.label(to, ty, tag);
         } else if shape == BLOB {
             self.carry(from, to, self.reach(ty));
         } else if shape != EMPTY {
@@ -731,6 +804,12 @@ type Verifier = struct {
         } else if kind == Inst::LENGTH {
             let pointer = self.read(self.instance(inst).spot, self.lowering.raw);
             self.write(self.spot(inst.to), self.lowering.integer, self.run(pointer));
+        } else if kind == Inst::BIND {
+            self.write(self.spot(inst.to), self.lowering.integer, self.prover.variable(inst.at));
+        } else if kind == Inst::EVERY {
+            let variable = self.read(self.spot(inst.from), self.lowering.integer);
+            let body = self.read(self.spot(inst.pointer), self.lowering.known.boolean);
+            self.write(self.spot(inst.to), self.lowering.known.boolean, self.prover.all(variable, body));
         }
     }
 
@@ -743,16 +822,65 @@ type Verifier = struct {
     fn element(&mut self, inst: Inst) {
         let whole = self.behind(inst.pointer);
         let info = self.lowering.evaluator.types.all[inst.ty];
-        if inst.count == 0 {
-            let index = self.read(self.spot(inst.from), inst.offset);
+        let index = self.read(self.spot(inst.from), inst.offset);
+        if inst.count == Inst::INDEXED {
             let length = if info.kind == TypeInfo::ARRAY { self.prover.number(info.count as isize) } else { self.run(self.read(self.spot(inst.pointer), self.lowering.raw)) };
             let inside = self.prover.both(self.prover.at_most(self.prover.number(0), index), self.prover.less(index, length));
             if !self.prover.prove(inside) {
                 self.lowering.fail(inst.at, "cannot prove this index is inside the array");
             }
         }
-        self.clear(whole.region, whole.offset, whole.offset + self.reach(inst.ty));
-        self.point(inst.to, self.prover.fresh("element"));
+        if info.kind == TypeInfo::ARRAY {
+            self.absorb(whole, info);
+        }
+        if inst.count != Inst::STATED {
+            let at = self.find(whole, 1, Cell::MAP);
+            let tags = if at < self.cells.len { Option(Cell)::some(self.cells[at]) } else { Option(Cell)::none() };
+            self.clear(whole.region, whole.offset, whole.offset + self.reach(inst.ty));
+            if tags.is_some() {
+                self.cells.push(tags.unwrap());
+            }
+        }
+        let term = self.prover.fresh("element");
+        let origin = Origin { array: whole, index: index, of: info.of, slice: inst.count == Inst::SLICED };
+        let outer = self.exposed[whole.region].origin;
+        if outer.slice && whole.offset == 0 && outer.of == info.of {
+            origin.array = outer.array;
+            origin.index = self.prover.sum(outer.index, index);
+        }
+        self.exposed[self.target(term).region].origin = origin;
+        self.point(inst.to, term);
+    }
+
+    fn absorb(&mut self, array: Spot, info: TypeInfo) {
+        let found = Vec(Cell)::new();
+        let alike = true;
+        let kept: usize = 0;
+        for i in 0..self.cells.len {
+            let cell = self.cells[i];
+            if cell.kind == Cell::TAG && cell.ty == info.of && cell.region == array.region && cell.offset >= array.offset && cell.offset < array.offset + info.size {
+                alike = alike && (found.len == 0 || found[0].term == cell.term);
+                found.push(cell);
+            } else {
+                self.cells[kept] = cell;
+                kept += 1;
+            }
+        }
+        self.cells.truncate(kept);
+        if found.len == 0 {
+            return;
+        }
+        let tags = self.prover.fresh("tags");
+        if alike && found.len == info.count {
+            let index = self.prover.fresh("index");
+            self.assume(self.prover.all(index, self.prover.equal(self.tag(tags, index), found[0].term)));
+        } else {
+            for i in 0..found.len {
+                let index = self.prover.number(((found[i].offset - array.offset) / found[i].size) as isize);
+                self.assume(self.prover.equal(self.tag(tags, index), found[i].term));
+            }
+        }
+        self.note(Cell { region: array.region, offset: array.offset, size: 1, term: tags, ty: info.of, kind: Cell::MAP });
     }
 
     fn literal(&mut self, inst: Inst) {
@@ -954,7 +1082,7 @@ type Verifier = struct {
         while self.loose.len != 0 {
             let memory = self.loose.pop().unwrap();
             self.handed(memory.spot(), memory.ty);
-            self.clear(memory.region, memory.offset, memory.offset + memory.size);
+            self.surrender(memory.spot(), memory.ty);
         }
     }
 
@@ -975,7 +1103,7 @@ type Verifier = struct {
                 }
             }
         } else if shape == OPAQUE {
-            let at = self.find(spot, size, false);
+            let at = self.find(spot, size, Cell::VALUE);
             if at < self.cells.len {
                 self.loosen(self.cells[at].term, ty);
             }
@@ -987,7 +1115,7 @@ type Verifier = struct {
         let writable = info.kind == TypeInfo::OWNED || (info.kind == TypeInfo::REF && info.mutable);
         if writable && self.aimed(term) {
             let spot = self.target(term);
-            self.loose.push(Cell { region: spot.region, offset: spot.offset, size: self.reach(info.of), term: 0, ty: info.of, tag: false });
+            self.loose.push(Cell { region: spot.region, offset: spot.offset, size: self.reach(info.of), term: 0, ty: info.of, kind: Cell::VALUE });
         }
     }
 
@@ -1013,7 +1141,7 @@ type Verifier = struct {
                 depth += 1;
             } else if inst.kind == Inst::END {
                 depth -= 1;
-            } else if inst.writes() || inst.kind == Inst::NUMBER || inst.kind == Inst::RELATE || inst.kind == Inst::TYPEOF {
+            } else if inst.writes() || inst.kind == Inst::NUMBER || inst.kind == Inst::RELATE || inst.kind == Inst::TYPEOF || inst.kind == Inst::LENGTH || inst.kind == Inst::BIND || inst.kind == Inst::EVERY {
                 self.clear(inst.to.slot, 0, FAR);
                 if inst.kind == Inst::ADDRESS {
                     self.exposed[inst.from.slot].shared = true;
@@ -1108,7 +1236,7 @@ type Verifier = struct {
         let agreed = Vec(Cell)::new();
         for i in 0..self.forks[at].cells.len {
             let cell = self.forks[at].cells[i];
-            let found = self.find(cell.spot(), cell.size, cell.tag);
+            let found = self.find(cell.spot(), cell.size, cell.kind);
             if found < self.cells.len && self.cells[found].term == cell.term {
                 agreed.push(cell);
             }
@@ -1147,7 +1275,7 @@ type Verifier = struct {
         let merged = Vec(Cell)::new();
         for i in 0..then.len {
             let cell = then[i];
-            let found = self.find(cell.spot(), cell.size, cell.tag);
+            let found = self.find(cell.spot(), cell.size, cell.kind);
             if found < self.cells.len && self.shape(self.cells[found].ty) == self.shape(cell.ty) {
                 let other = self.cells[found].term;
                 if other != cell.term {
@@ -1178,7 +1306,11 @@ type Verifier = struct {
 
     fn blur(&mut self, term: usize) {
         if self.aimed(term) {
-            self.exposed[self.target(term).region].vague = true;
+            let region = self.target(term).region;
+            self.exposed[region].vague = true;
+            if self.exposed[region].origin.of != 0 {
+                self.exposed[self.exposed[region].origin.array.region].vague = true;
+            }
         }
     }
 };

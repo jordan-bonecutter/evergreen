@@ -41,6 +41,10 @@ type Prover = struct {
         self.terms.unknown(name)
     }
 
+    fn variable(&mut self, binder: usize) -> usize {
+        self.terms.leaf(Term::BOUND, binder as isize)
+    }
+
     fn hub(&mut self, name: str) -> usize {
         let term = self.fresh(name);
         self.inequalities.hubs.push(term);
@@ -118,6 +122,11 @@ type Prover = struct {
 
     fn assume(&mut self, proposition: usize) {
         self.accept(proposition);
+        self.marks.push(self.snapshot());
+    }
+
+    fn consider(&mut self, application: usize) {
+        self.instantiate(application);
         self.marks.push(self.snapshot());
     }
 
@@ -249,7 +258,7 @@ type Prover = struct {
     }
 
     fn fire(&mut self, clause: usize) {
-        let forced = self.forced(clause);
+        let forced = self.forced(clause, false);
         if forced != 0 {
             self.accept(forced);
         }
@@ -267,20 +276,26 @@ type Prover = struct {
         self.flatten(self.terms.child(proposition, 1));
     }
 
-    fn forced(&mut self, clause: usize) -> usize {
+    fn forced(&mut self, clause: usize, thorough: bool) -> usize {
         let first = self.literals.len;
         self.flatten(clause);
         let forced = self.terms.falsity;
         let open: usize = 0;
         for i in first..self.literals.len {
+            if self.holds(self.literals[i]) {
+                forced = self.terms.truth;
+                open = 2;
+            }
+        }
+        for i in first..self.literals.len {
             let opposite = self.terms.not(self.literals[i]);
-            if open < 2 && !self.direct(opposite) {
+            if open < 2 && !self.holds(opposite) && !(thorough && self.direct(opposite)) {
                 forced = self.literals[i];
                 open += 1;
             }
         }
         self.literals.truncate(first);
-        if open < 2 { forced } else { 0 }
+        if open < 2 || forced == self.terms.truth { forced } else { 0 }
     }
 
     fn holds(&self, proposition: usize) -> bool {
@@ -344,15 +359,24 @@ type Prover = struct {
             let first = self.applications.len;
             self.terms.applications(left, &mut self.applications);
             self.accept(left);
-            let proved = self.derive(right);
+            let proved = self.derive(right) || self.absurd(left);
             self.applications.truncate(first);
             self.restore(mark);
             proved
         } else {
-            let arbitrary = self.terms.unknown(self.terms.names[self.terms.all[left].value as usize]);
+            let arbitrary = self.terms.unknown("index");
             let body = self.terms.replaced(right, left, arbitrary);
             self.derive(body)
         }
+    }
+
+    fn absurd(&mut self, hypothesis: usize) -> bool {
+        let opposite = self.terms.not(hypothesis);
+        let absurd = self.direct(opposite);
+        if absurd {
+            self.blocker = 0;
+        }
+        absurd
     }
 
     fn unit(&mut self, goal: usize) -> bool {
@@ -360,7 +384,7 @@ type Prover = struct {
         let at = self.watching.first(opposite);
         while at != 0 {
             let entry = self.watching.entries[at];
-            if self.forced(entry.item) == goal {
+            if self.forced(entry.item, true) == goal {
                 return true;
             }
             at = entry.next;
@@ -447,7 +471,7 @@ type Prover = struct {
     }
 
     fn press(&mut self, clause: usize) {
-        let forced = self.forced(clause);
+        let forced = self.forced(clause, true);
         if forced != 0 {
             self.accept(forced);
         } else {

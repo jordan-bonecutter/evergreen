@@ -1,5 +1,6 @@
 use std::alloc::free;
 use std::alloc::resize;
+use std::alloc::vacate;
 use std::fnv::BASIS;
 use std::fnv::PRIME;
 use std::mem::replace;
@@ -65,19 +66,31 @@ ideal fn Vec(T: type) -> type {
 
         fn push(&mut self, value: T) {
             self.reserve(1);
-            self.data[self.len] = value;
-            self.len += 1;
+            update self.initialized_up_to_length with {
+                typeof(self.data[old(self.len)]) == T;
+                self.len == old(self.len) + 1;
+            } by {
+                self.data[self.len] = value;
+                self.len += 1;
+            }
         }
 
-        fn pop(&mut self) -> Option(T) by {trustme} {
+        fn pop(&mut self) -> Option(T) {
             if self.len == 0 {
                 return Option(T)::none();
             }
-            self.len -= 1;
-            Option(T)::some(self.data[self.len] as T)
+            let last = self.len - 1;
+            let value = self.data[last] as T;
+            update self.initialized_up_to_length with {
+                self.len == old(self.len) - 1;
+            } by {
+                self.data[last] = ();
+                self.len = last;
+            }
+            Option(T)::some(value)
         }
 
-        fn index(&self, at: usize) -> &T by {trustme} {
+        fn index(&self, at: usize) -> &T {
             if at >= self.len {
                 past_end(at, self.len);
             }
@@ -91,15 +104,11 @@ ideal fn Vec(T: type) -> type {
             self.index(self.len - 1)
         }
 
-        fn slot(&mut self, at: usize) -> &mut (T | ()) {
+        fn index_mut(&mut self, at: usize) -> &mut T {
             if at >= self.len {
                 past_end(at, self.len);
             }
-            &mut self.data[at]
-        }
-
-        fn index_mut(&mut self, at: usize) -> &mut T by {trustme} {
-            self.slot(at) as &mut T
+            &mut self.data[at] as &mut T
         }
 
         fn last_mut(&mut self) -> &mut T {
@@ -123,7 +132,12 @@ ideal fn Vec(T: type) -> type {
                     self.pop();
                 }
             } else if len < self.len {
-                self.len = len;
+                update self.initialized_up_to_length with {
+                    self.len == len;
+                } by {
+                    vacate(T)(&mut self.data[0..self.capacity], self.capacity, len);
+                    self.len = len;
+                }
             }
         }
 
@@ -133,11 +147,15 @@ ideal fn Vec(T: type) -> type {
         }
 
         fn swap(&mut self, a: usize, b: usize) {
-            let first = self.slot(a);
-            let second = self.slot(b);
-            let held = *first;
-            *first = *second;
-            *second = held;
+            if a >= self.len {
+                past_end(a, self.len);
+            }
+            if b >= self.len {
+                past_end(b, self.len);
+            }
+            let held = self.data[a];
+            self.data[a] = self.data[b];
+            self.data[b] = held;
         }
 
         fn insert(&mut self, at: usize, value: T) {
@@ -248,5 +266,8 @@ ideal fn Vec(T: type) -> type {
     } where {
         fact length_fits = self.len <= self.capacity;
         fact empty_is_null = self.capacity == 0 <=> typeof(self.data) == ();
+        fact initialized_up_to_length = forall(i: Integer) where 0 <= i && i < self.capacity {
+            typeof(self.data[i]) == T <=> i < self.len
+        };
     }
 }

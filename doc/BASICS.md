@@ -107,6 +107,35 @@ nearby, check it at run time instead and return the proof:
 `fn expect(&self, node: usize, kind: usize) -> Node ensures result.kind == kind`
 panics on the wrong kind.
 
+An array of unions has one tag per item, and a `forall` says which items
+hold what. This is `Vec`:
+
+```evg
+data: () | owned(array_head(T | (), n: ideal self.capacity));
+...
+fact initialized_up_to_length = forall(i: Integer) where 0 <= i && i < self.capacity {
+    typeof(self.data[i]) == T <=> i < self.len
+};
+```
+
+`self.data[at] as T` and `&self.data[at] as &T` are then obligations the
+`forall` meets at `i == at`. `&mut (T | ()) as &mut T` is checked the same
+way and needs a `&mut` to start from. Writing an item or `self.len` breaks
+the fact, so both go in one `update`:
+
+```evg
+update self.initialized_up_to_length with {
+    typeof(self.data[old(self.len)]) == T;
+    self.len == old(self.len) + 1;
+} by {
+    self.data[self.len] = value;
+    self.len += 1;
+}
+```
+
+A `forall` is used only where its body names an item: at the index of a
+read, a write or a cast.
+
 Any other cast, such as an integer to a pointer or `&T` to `&mut T`, compiles
 only inside a `by {trustme}` function.
 
