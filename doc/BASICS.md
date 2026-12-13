@@ -60,6 +60,20 @@ holds the union says which member is there:
 }
 ```
 
+An accessor asks its caller for the proof, so it costs nothing at run time:
+
+```evg
+fn of(node: &Node) -> Self where node.kind == CALL {
+    node.payload as Self
+}
+```
+
+The caller tests the tag on the same value it passes: `let found = nodes[i];
+if found.kind == CALL { Call::of(&found) }`. Where the tag is not tested
+nearby, check it at run time instead and return the proof:
+`fn expect(&self, node: usize, kind: usize) -> Node ensures result.kind == kind`
+panics on the wrong kind.
+
 Any other cast, such as an integer to a pointer or `&T` to `&mut T`, compiles
 only inside a `by {trustme}` function.
 

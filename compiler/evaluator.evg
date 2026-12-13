@@ -170,8 +170,9 @@ type Evaluator = struct {
             return value;
         }
         self.scopes.slots[slot] = Slot { state: Slot::DONE, value: value };
-        if self.tree.nodes[item].kind == CONST {
-            self.check_annotation(Let::of(&self.tree.nodes[item]).annotation, scope, value);
+        let found = self.tree.nodes[item];
+        if found.kind == CONST {
+            self.check_annotation(Let::of(&found).annotation, scope, value);
         }
         value
     }
@@ -223,14 +224,15 @@ type Evaluator = struct {
     }
 
     fn item(&mut self, item: usize, scope: usize, name: str) -> Value {
-        let kind = self.tree.nodes[item].kind;
-        if kind == FUNCTION {
-            return Value::function(self.function(Function::of(&self.tree.nodes[item]).declaration, scope));
+        let found = self.tree.nodes[item];
+        if found.kind == FUNCTION {
+            return Value::function(self.function(Function::of(&found).declaration, scope));
         }
-        if kind == USE {
-            return self.resolve(Use::of(&self.tree.nodes[item]).path, self.at(item));
+        if found.kind == USE {
+            return self.resolve(Use::of(&found).path, self.at(item));
         }
-        let value = self.eval(Let::of(&self.tree.nodes[item]).value, scope);
+        let constant = self.tree.expect(item, CONST);
+        let value = self.eval(Let::of(&constant).value, scope);
         self.name_type(value, name);
         value
     }
@@ -252,7 +254,8 @@ type Evaluator = struct {
 
     fn glob_target(&mut self, glob: usize) -> usize {
         let at = self.at(glob);
-        let value = self.resolve(Use::of(&self.tree.nodes[glob]).path, at);
+        let found = self.tree.expect(glob, USE);
+        let value = self.resolve(Use::of(&found).path, at);
         if value.kind == Value::MODULE {
             return value.id();
         }
@@ -278,7 +281,8 @@ type Evaluator = struct {
     }
 
     fn name_of(&self, node: usize) -> str {
-        Named::of(&self.tree.nodes[node]).name
+        let found = self.tree.expect(node, NAME);
+        Named::of(&found).name
     }
 
     fn resolve(&mut self, path: usize, at: usize) -> Value {
@@ -613,7 +617,8 @@ type Evaluator = struct {
     }
 
     fn binding(&self, list: usize, index: usize) -> Binding {
-        Binding::of(&self.tree.nodes[self.tree.item(list, index)])
+        let found = self.tree.expect(self.tree.item(list, index), BINDING);
+        Binding::of(&found)
     }
 
     fn type_at(&mut self, node: usize, scope: usize) -> usize {
@@ -877,7 +882,8 @@ type Evaluator = struct {
     }
 
     fn block(&mut self, node: usize, scope: usize) -> Value {
-        let block = Block::of(&self.tree.nodes[node]);
+        let found = self.tree.expect(node, BLOCK);
+        let block = Block::of(&found);
         for i in 0..self.tree.count(block.statements) {
             self.statement(self.tree.item(block.statements, i), scope);
             if self.flow != flow::NEXT {
@@ -900,8 +906,8 @@ type Evaluator = struct {
     }
 
     fn statement(&mut self, node: usize, scope: usize) {
-        let kind = self.tree.nodes[node].kind;
         let found = self.tree.nodes[node];
+        let kind = found.kind;
         if is_expression(kind) {
             self.eval(node, scope);
         } else if kind == LET {
@@ -991,8 +997,8 @@ type Evaluator = struct {
         if self.flow == flow::RUNTIME {
             return Value::unit();
         }
-        let kind = self.tree.nodes[node].kind;
         let found = self.tree.nodes[node];
+        let kind = found.kind;
         let at = self.at(node);
         if kind == NAME {
             return self.mentioned(node, scope);
@@ -1114,8 +1120,9 @@ type Evaluator = struct {
     }
 
     fn eval_call(&mut self, call: Call, scope: usize, at: usize) -> Value {
-        if self.tree.nodes[call.callee].kind == FIELD {
-            return self.method(call, scope, at);
+        let target = self.tree.nodes[call.callee];
+        if target.kind == FIELD {
+            return self.method(Access::of(&target), call.arguments, scope, at);
         }
         let callee = self.eval(call.callee, scope);
         if callee.kind == Value::BUILTIN {
@@ -1131,8 +1138,7 @@ type Evaluator = struct {
         self.call(callee.id(), count, at)
     }
 
-    fn method(&mut self, call: Call, scope: usize, at: usize) -> Value {
-        let access = Access::of(&self.tree.nodes[call.callee]);
+    fn method(&mut self, access: Access, arguments: usize, scope: usize, at: usize) -> Value {
         let receiver = self.eval(access.base, scope);
         if receiver.kind == Value::LIST && access.name == "len" {
             return Value::count(receiver.span().count);
@@ -1149,7 +1155,7 @@ type Evaluator = struct {
             return self.error(at, "`{self.types.show(of)}` has no method `{access.name}`");
         }
         self.pending.push(receiver);
-        let count = self.arguments(call.arguments, scope);
+        let count = self.arguments(arguments, scope);
         self.call(found.unwrap(), count + 1, at)
     }
 
@@ -1290,8 +1296,9 @@ type Evaluator = struct {
         let text = String::new();
         for i in 0..self.tree.count(pieces) {
             let piece = self.tree.item(pieces, i);
-            if self.tree.nodes[piece].kind == PIECE {
-                text.push_str(Text::of(&self.tree.nodes[piece]).bytes);
+            let found = self.tree.nodes[piece];
+            if found.kind == PIECE {
+                text.push_str(Text::of(&found).bytes);
             } else {
                 let value = self.eval(piece, scope);
                 self.show_bytes(value, &mut text);

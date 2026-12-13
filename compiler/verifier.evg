@@ -10,6 +10,7 @@ use place::Place;
 use pointee::Pointee;
 use prover::Prover;
 use range::Range;
+use settled::Settled;
 use spot::Spot;
 use std::map::HashMap;
 use std::mem::replace;
@@ -30,6 +31,7 @@ type Verifier = struct {
     windows: Vec(Spot);
     suspended: Vec(Object);
     holding: Vec(Object);
+    settled: Vec(Settled);
     ranges: HashMap(usize, Range);
     shapes: Vec(usize);
     giants: Vec(Giant);
@@ -67,6 +69,7 @@ type Verifier = struct {
             windows: Vec(Spot)::new(),
             suspended: Vec(Object)::new(),
             holding: Vec(Object)::new(),
+            settled: Vec(Settled)::new(),
             ranges: HashMap(usize, Range)::new(),
             shapes: Vec(usize)::new(),
             giants: Vec(Giant)::new(),
@@ -139,6 +142,7 @@ type Verifier = struct {
         self.assumed.clear();
         self.known.clear();
         self.suspended.clear();
+        self.settled.clear();
         self.live = true;
         self.current = index;
         self.region(self.lowering.program.routines[index].slots.len, false);
@@ -185,9 +189,10 @@ type Verifier = struct {
     fn hold(&mut self, inst: Inst) {
         let instance = self.instance(inst);
         let given = inst.number == Inst::GIVEN;
-        if self.excused(instance) || (given && self.holding.len == DEPTH) {
+        if self.excused(instance) || (given && (self.holding.len == DEPTH || self.is_settled(instance))) {
             return;
         }
+        let since = self.assumed.len;
         let routine = *self.lowering.invariants.get(&inst.ty).unwrap();
         let slots = self.lowering.program.facts[routine].slots.len;
         let windows = replace(Vec(Spot))(&mut self.windows, Vec(Spot)::new());
@@ -207,6 +212,28 @@ type Verifier = struct {
         self.trusting = trusting;
         self.clause = clause;
         self.site = site;
+        self.settled.push(Settled { object: instance, since: since });
+    }
+
+    fn is_settled(&self, instance: Object) -> bool {
+        for i in 0..self.settled.len {
+            if self.settled[i].object == instance {
+                return !self.vague[instance.spot.region];
+            }
+        }
+        false
+    }
+
+    fn unsettle(&mut self, region: usize, from: usize, to: usize) {
+        let kept: usize = 0;
+        for i in 0..self.settled.len {
+            let spot = self.settled[i].object.spot;
+            if spot.region != region || spot.offset >= to || spot.offset + self.reach(self.settled[i].object.ty) <= from {
+                self.settled[kept] = self.settled[i];
+                kept += 1;
+            }
+        }
+        self.settled.truncate(kept);
     }
 
     fn lend(&mut self, inst: Inst) {
@@ -217,6 +244,9 @@ type Verifier = struct {
     }
 
     fn sealed(&mut self, inst: Inst) {
+        if self.suspended.is_empty() {
+            return;
+        }
         for i in 0..self.suspended.len {
             if self.vague[self.suspended[i].spot.region] {
                 self.lowering.fail(inst.at, "this call is inside an `update` of a struct reached through a pointer that depends on a branch");
@@ -338,6 +368,9 @@ type Verifier = struct {
     fn rewind(&mut self, mark: usize, assumed: usize, known: usize) {
         self.prover.rewind(mark);
         self.assumed.truncate(assumed);
+        while self.settled.len != 0 && self.settled.last().since >= assumed {
+            self.settled.pop();
+        }
         for i in known..self.known.len {
             self.prover.assume(self.known[i]);
         }
@@ -449,6 +482,7 @@ type Verifier = struct {
     }
 
     fn clear(&mut self, region: usize, from: usize, to: usize) {
+        self.unsettle(region, from, to);
         let kept: usize = 0;
         for i in 0..self.cells.len {
             let cell = self.cells[i];
@@ -461,9 +495,15 @@ type Verifier = struct {
     }
 
     fn retire(&mut self, first: usize, count: usize) {
-        for region in first..first + count {
-            self.clear(region, 0, FAR);
+        let kept: usize = 0;
+        for i in 0..self.cells.len {
+            let cell = self.cells[i];
+            if cell.region < first || cell.region >= first + count {
+                self.cells[kept] = cell;
+                kept += 1;
+            }
         }
+        self.cells.truncate(kept);
     }
 
     fn read(&mut self, spot: Spot, ty: usize) -> usize {
@@ -656,7 +696,9 @@ type Verifier = struct {
         } else if kind == Inst::LEND {
             self.lend(inst);
         } else if kind == Inst::TAG {
-            self.label(self.instance(inst).spot, inst.ty, self.prover.number(inst.number as isize));
+            let spot = self.instance(inst).spot;
+            self.unsettle(spot.region, spot.offset, spot.offset + self.extent(inst.ty));
+            self.label(spot, inst.ty, self.prover.number(inst.number as isize));
         } else if kind == Inst::TYPEOF {
             let found = self.member(self.instance(inst).spot, inst.ty);
             self.write(self.spot(inst.to), self.lowering.meta, found);
@@ -927,6 +969,9 @@ type Verifier = struct {
             }
             stirred = stirred || inst.kind == Inst::STORE || inst.kind == Inst::CALL || inst.kind == Inst::OP || inst.kind == Inst::TAG;
             at += 1;
+        }
+        if stirred {
+            self.settled.clear();
         }
         let kept: usize = 0;
         for i in 0..self.cells.len {

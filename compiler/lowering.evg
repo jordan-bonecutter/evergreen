@@ -138,7 +138,7 @@ type Lowering = struct {
         self.nothing.place = self.slot(self.nothing.ty, 0);
         self.diverged.place = self.slot(self.diverged.ty, 0);
         for i in 0..self.evaluator.tree.count(info.facts) {
-            let fact = Fact::of(&self.evaluator.tree.nodes[self.evaluator.tree.item(info.facts, i)]);
+            let fact = self.struct_fact(info.facts, i);
             if fact.field == "" {
                 self.claim(fact.value, Inst::PROVEN);
             }
@@ -148,10 +148,15 @@ type Lowering = struct {
         Routine { slots: self.slots.take(), insts: self.insts.take() }
     }
 
+    fn struct_fact(&self, facts: usize, index: usize) -> Fact {
+        let found = self.evaluator.tree.expect(self.evaluator.tree.item(facts, index), FACT);
+        Fact::of(&found)
+    }
+
     fn has_facts(&self, ty: usize) -> bool {
         let facts = self.evaluator.types.all[ty].facts;
         for i in 0..self.evaluator.tree.count(facts) {
-            if Fact::of(&self.evaluator.tree.nodes[self.evaluator.tree.item(facts, i)]).field == "" {
+            if self.struct_fact(facts, i).field == "" {
                 return true;
             }
         }
@@ -161,7 +166,7 @@ type Lowering = struct {
     fn has_fact(&self, ty: usize, name: str) -> bool {
         let facts = self.evaluator.types.all[ty].facts;
         for i in 0..self.evaluator.tree.count(facts) {
-            let fact = Fact::of(&self.evaluator.tree.nodes[self.evaluator.tree.item(facts, i)]);
+            let fact = self.struct_fact(facts, i);
             if fact.field == "" && fact.name == name {
                 return true;
             }
@@ -570,9 +575,9 @@ type Lowering = struct {
         let tree = &self.evaluator.tree;
         for i in 0..tree.count(list) {
             let item = tree.item(list, i);
-            let kind = tree.nodes[item].kind;
-            let inner = if kind == BINDING { Binding::of(&tree.nodes[item]).value } else { item };
-            if kind != PIECE && self.mentions_local(inner) {
+            let found = tree.nodes[item];
+            let inner = if found.kind == BINDING { Binding::of(&found).value } else { item };
+            if found.kind != PIECE && self.mentions_local(inner) {
                 return true;
             }
         }
@@ -899,11 +904,12 @@ type Lowering = struct {
         let target = Operand::frame(self.evaluator.types.pointer(TypeInfo::REF, self.known.string, true), pointer, false);
         for i in 0..self.evaluator.tree.count(pieces) {
             let piece = self.evaluator.tree.item(pieces, i);
-            if self.evaluator.tree.nodes[piece].kind != PIECE {
+            let found = self.evaluator.tree.nodes[piece];
+            if found.kind != PIECE {
                 let value = self.expr(piece, 0);
                 self.send_with(value, "format", target, self.evaluator.at(piece));
-            } else if Text::of(&self.evaluator.tree.nodes[piece]).bytes.len != 0 {
-                let part = self.text(Text::of(&self.evaluator.tree.nodes[piece]).bytes, self.known.text, at);
+            } else if Text::of(&found).bytes.len != 0 {
+                let part = self.text(Text::of(&found).bytes, self.known.text, at);
                 self.send_with(text, "push_str", part, at);
             }
         }
@@ -1134,15 +1140,18 @@ type Lowering = struct {
         result
     }
 
-    fn list(&mut self, node: usize, expected: usize, at: usize) -> Operand {
-        let repeated = self.evaluator.tree.nodes[node].kind == REPEAT;
+    fn list(&mut self, found: Node, expected: usize, at: usize) -> Operand where found.kind == LIST || found.kind == REPEAT {
+        let repeated = found.kind == REPEAT;
         let items: usize = 0;
         let count: usize = 0;
+        let filler: usize = 0;
         if repeated {
-            let times = self.evaluator.integer(Repeat::of(&self.evaluator.tree.nodes[node]).count, self.scope);
+            let repeat = Repeat::of(&found);
+            let times = self.evaluator.integer(repeat.count, self.scope);
             count = if times.is_negative() { 0 } else { times.low as usize };
+            filler = repeat.value;
         } else {
-            items = Items::of(&self.evaluator.tree.nodes[node]).items;
+            items = Items::of(&found).items;
             count = self.evaluator.tree.count(items);
         }
         if self.kind(expected) != TypeInfo::ARRAY {
@@ -1155,7 +1164,7 @@ type Lowering = struct {
         let stride = self.size(of, at);
         let result = self.temp(expected, at);
         for i in 0..count {
-            let item = if repeated { Repeat::of(&self.evaluator.tree.nodes[node]).value } else { self.evaluator.tree.item(items, i) };
+            let item = if repeated { filler } else { self.evaluator.tree.item(items, i) };
             let operand = self.expr(item, of);
             self.fits(operand.ty, of, self.evaluator.at(item));
             self.keeps(operand, self.evaluator.at(item));
@@ -1206,12 +1215,13 @@ type Lowering = struct {
     }
 
     fn invoke(&mut self, call: Call, at: usize) -> Operand {
-        if self.evaluator.tree.nodes[call.callee].kind == FIELD {
-            let access = Access::of(&self.evaluator.tree.nodes[call.callee]);
+        let target = self.evaluator.tree.nodes[call.callee];
+        if target.kind == FIELD {
+            let access = Access::of(&target);
             let receiver = self.expr(access.base, 0);
             return self.method(receiver, access.name, call.arguments, at);
         }
-        let name = if self.ghost && self.evaluator.tree.nodes[call.callee].kind == NAME { Named::of(&self.evaluator.tree.nodes[call.callee]).name } else { "" };
+        let name = if self.ghost && target.kind == NAME { Named::of(&target).name } else { "" };
         if name == "old" {
             return self.old(call, at);
         }
@@ -1236,7 +1246,8 @@ type Lowering = struct {
     }
 
     fn lower(&mut self, node: usize, expected: usize) -> Operand {
-        let kind = self.evaluator.tree.nodes[node].kind;
+        let found = self.evaluator.tree.nodes[node];
+        let kind = found.kind;
         let at = self.evaluator.at(node);
         let pieces = kind == CAST || kind == LITERAL || ((kind == LIST || kind == REPEAT) && self.kind(expected) == TypeInfo::ARRAY);
         if self.ghost && (kind == FORALL || kind == IF || kind == BLOCK || kind == FORMAT || kind == LITERAL || kind == LIST || kind == REPEAT) {
@@ -1252,7 +1263,7 @@ type Lowering = struct {
             }
         }
         if kind == NAME {
-            let name = Named::of(&self.evaluator.tree.nodes[node]).name;
+            let name = Named::of(&found).name;
             let found = self.local(name);
             if found.is_none() {
                 self.fail(at, "there is no `{name}` in scope");
@@ -1260,22 +1271,22 @@ type Lowering = struct {
             return found.unwrap();
         }
         if kind == FIELD {
-            let access = Access::of(&self.evaluator.tree.nodes[node]);
+            let access = Access::of(&found);
             let base = self.expr(access.base, 0);
             return self.field(base, access.name, at);
         }
         if kind == CALL {
-            return self.invoke(Call::of(&self.evaluator.tree.nodes[node]), at);
+            return self.invoke(Call::of(&found), at);
         }
         if kind == INDEX {
-            let index = Index::of(&self.evaluator.tree.nodes[node]);
+            let index = Index::of(&found);
             return self.index(index.base, index.index, at);
         }
         if kind == BINARY {
-            return self.binary(Binary::of(&self.evaluator.tree.nodes[node]), at);
+            return self.binary(Binary::of(&found), at);
         }
         if kind == UNARY {
-            let unary = Unary::of(&self.evaluator.tree.nodes[node]);
+            let unary = Unary::of(&found);
             if unary.operator == DEREF {
                 let pointer = self.expr(unary.operand, 0);
                 return self.deref(pointer, at);
@@ -1284,7 +1295,7 @@ type Lowering = struct {
             return self.send(inner, if unary.operator == NEG { "neg" } else { "not" }, at);
         }
         if kind == BORROW {
-            let borrow = Borrow::of(&self.evaluator.tree.nodes[node]);
+            let borrow = Borrow::of(&found);
             let inner = self.expr(borrow.operand, self.pointee(expected));
             if borrow.mutable && !inner.mutable {
                 self.fail(at, "this is behind a `&`, so it cannot be borrowed as `&mut`");
@@ -1296,19 +1307,19 @@ type Lowering = struct {
             return lent;
         }
         if kind == CAST {
-            return self.cast(Cast::of(&self.evaluator.tree.nodes[node]), at);
+            return self.cast(Cast::of(&found), at);
         }
         if kind == LITERAL {
-            return self.literal(Literal::of(&self.evaluator.tree.nodes[node]), at);
+            return self.literal(Literal::of(&found), at);
         }
         if kind == LIST || kind == REPEAT {
-            return self.list(node, expected, at);
+            return self.list(found, expected, at);
         }
         if kind == IF {
-            return self.branch(If::of(&self.evaluator.tree.nodes[node]), expected, at);
+            return self.branch(If::of(&found), expected, at);
         }
         if kind == FORMAT {
-            return self.format(Items::of(&self.evaluator.tree.nodes[node]).items, at);
+            return self.format(Items::of(&found).items, at);
         }
         if kind == BLOCK {
             return self.block(node, expected);
@@ -1317,7 +1328,8 @@ type Lowering = struct {
     }
 
     fn block(&mut self, node: usize, expected: usize) -> Operand {
-        let block = Block::of(&self.evaluator.tree.nodes[node]);
+        let found = self.evaluator.tree.expect(node, BLOCK);
+        let block = Block::of(&found);
         let mark = self.locals.len;
         let first = self.slots.len;
         let diverged = false;
@@ -1373,7 +1385,8 @@ type Lowering = struct {
     }
 
     fn statement(&mut self, node: usize) -> bool {
-        let kind = self.evaluator.tree.nodes[node].kind;
+        let found = self.evaluator.tree.nodes[node];
+        let kind = found.kind;
         let at = self.evaluator.at(node);
         if kind != FACT && kind != WHILE && kind != FOR && kind != EACH {
             self.facts.truncate(self.facts.len - self.stated);
@@ -1384,10 +1397,10 @@ type Lowering = struct {
             return self.is_never(value.ty);
         }
         if kind == LET {
-            return self.bind(Let::of(&self.evaluator.tree.nodes[node]));
+            return self.bind(Let::of(&found));
         }
         if kind == ASSIGN {
-            let assign = Assign::of(&self.evaluator.tree.nodes[node]);
+            let assign = Assign::of(&found);
             let target = self.expr(assign.target, 0);
             let value = self.assigned(assign, target);
             self.fits(value.ty, target.ty, at);
@@ -1396,19 +1409,19 @@ type Lowering = struct {
             return false;
         }
         if kind == WHILE {
-            self.repeat(While::of(&self.evaluator.tree.nodes[node]), at);
+            self.repeat(While::of(&found), at);
             return false;
         }
         if kind == FOR {
-            self.count(For::of(&self.evaluator.tree.nodes[node]), at);
+            self.count(For::of(&found), at);
             return false;
         }
         if kind == EACH {
-            self.each(Each::of(&self.evaluator.tree.nodes[node]), at);
+            self.each(Each::of(&found), at);
             return false;
         }
         if kind == FACT {
-            let fact = Fact::of(&self.evaluator.tree.nodes[node]);
+            let fact = Fact::of(&found);
             if fact.trusted {
                 self.fact(fact.value, Inst::GIVEN);
             } else {
@@ -1419,10 +1432,10 @@ type Lowering = struct {
             return false;
         }
         if kind == UPDATE {
-            return self.update(Update::of(&self.evaluator.tree.nodes[node]), at);
+            return self.update(Update::of(&found), at);
         }
         if kind == RETURN {
-            let result = Return::of(&self.evaluator.tree.nodes[node]).value;
+            let result = Return::of(&found).value;
             let value = if result == 0 { self.nothing } else { self.expr(result, self.result) };
             self.give(value, at);
             return true;
