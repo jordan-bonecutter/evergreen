@@ -1,0 +1,886 @@
+use cell::Cell;
+use fork::Fork;
+use giant::Giant;
+use inst::Inst;
+use integer::Integer128;
+use lowering::Lowering;
+use operator::*;
+use place::Place;
+use pointee::Pointee;
+use prover::Prover;
+use range::Range;
+use spot::Spot;
+use std::map::HashMap;
+use std::mem::replace;
+use type_info::TypeInfo;
+
+type Verifier = struct {
+    lowering: &mut Lowering;
+    prover: Prover;
+    cells: Vec(Cell);
+    pointees: Vec(Pointee);
+    aims: Vec(usize);
+    shared: Vec(bool);
+    vague: Vec(bool);
+    forks: Vec(Fork);
+    assumed: Vec(usize);
+    known: Vec(usize);
+    loose: Vec(Cell);
+    windows: Vec(Spot);
+    ranges: HashMap(usize, Range);
+    shapes: Vec(usize);
+    giants: Vec(Giant);
+    live: bool;
+    base: usize;
+    entry: usize;
+    current: usize;
+    trusting: bool;
+    clause: str;
+    site: usize;
+
+    const EMPTY = 1;
+    const NUMERIC = 2;
+    const LOGICAL = 3;
+    const OPAQUE = 4;
+    const COMPOUND = 5;
+    const BLOB = 6;
+    const IDEAL = 7;
+    const FAR = 1 << 62;
+
+    fn new(lowering: &mut Lowering) -> Self {
+        Self {
+            lowering: lowering,
+            prover: Prover::new(),
+            cells: Vec(Cell)::new(),
+            pointees: Vec(Pointee)::new(),
+            aims: Vec(usize)::new(),
+            shared: Vec(bool)::new(),
+            vague: Vec(bool)::new(),
+            forks: Vec(Fork)::new(),
+            assumed: Vec(usize)::new(),
+            known: Vec(usize)::new(),
+            loose: Vec(Cell)::new(),
+            windows: Vec(Spot)::new(),
+            ranges: HashMap(usize, Range)::new(),
+            shapes: Vec(usize)::new(),
+            giants: Vec(Giant)::new(),
+            live: true,
+            base: 0,
+            entry: 0,
+            current: 0,
+            trusting: false,
+            clause: "",
+            site: 0,
+        }
+    }
+
+    fn all(&mut self) {
+        for index in 0..self.lowering.program.routines.len {
+            if self.wanted(index) {
+                self.verify(index);
+            }
+            self.strip(index);
+        }
+    }
+
+    fn promised(&self, index: usize) -> bool {
+        self.lowering.program.contracts[index].insts.len != 0
+    }
+
+    fn wanted(&self, index: usize) -> bool {
+        if self.promised(index) {
+            return true;
+        }
+        for i in 0..self.lowering.program.routines[index].insts.len {
+            let inst = self.lowering.program.routines[index].insts[i];
+            if inst.kind == Inst::CLAIM || (inst.kind == Inst::CALL && self.promised(inst.number)) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn strip(&mut self, index: usize) {
+        let insts = self.lowering.program.routines[index].insts.take();
+        let kept: usize = 0;
+        let ghost = false;
+        for i in 0..insts.len {
+            let kind = insts[i].kind;
+            if kind == Inst::GHOST || kind == Inst::REAL {
+                ghost = kind == Inst::GHOST;
+            } else if !ghost && kind < Inst::BUILT {
+                insts[kept] = insts[i];
+                kept += 1;
+            }
+        }
+        insts.truncate(kept);
+        self.lowering.program.routines[index].insts = insts;
+    }
+
+    fn verify(&mut self, index: usize) {
+        self.prover = Prover::new();
+        self.giants.clear();
+        self.ranges = HashMap(usize, Range)::new();
+        self.cells.clear();
+        self.pointees.clear();
+        self.aims.clear();
+        self.shared.clear();
+        self.vague.clear();
+        self.forks.clear();
+        self.assumed.clear();
+        self.known.clear();
+        self.live = true;
+        self.current = index;
+        self.region(self.lowering.program.routines[index].slots.len, false);
+        if self.promised(index) {
+            self.enter();
+        }
+        for i in 0..self.lowering.program.routines[index].insts.len {
+            let inst = self.lowering.program.routines[index].insts[i];
+            if inst.opens() {
+                self.open(inst, i);
+            } else if inst.kind == Inst::ELSE {
+                self.otherwise();
+            } else if inst.kind == Inst::END {
+                self.close();
+            } else if self.live {
+                self.step(inst);
+            }
+        }
+    }
+
+    fn enter(&mut self) {
+        self.entry = self.region(self.lowering.program.contracts[self.current].slots.len, false);
+        let i: usize = 0;
+        while i < self.lowering.program.routines[self.current].slots.len && self.lowering.program.routines[self.current].slots[i].incoming.is_some() {
+            let ty = self.lowering.program.routines[self.current].slots[i].ty;
+            self.transfer(Spot { region: i, offset: 0 }, Spot { region: self.entry + 1 + i, offset: 0 }, ty);
+            i += 1;
+        }
+        self.base = self.entry;
+        self.promise(self.current, false, true);
+        self.base = 0;
+    }
+
+    fn promise(&mut self, index: usize, late: bool, trusting: bool) {
+        let split = false;
+        self.trusting = trusting;
+        self.clause = if late { "ensures" } else { "where" };
+        for i in 0..self.lowering.program.contracts[index].insts.len {
+            let inst = self.lowering.program.contracts[index].insts[i];
+            if inst.kind == Inst::SPLIT {
+                split = true;
+            } else if split == late {
+                self.step(inst);
+            }
+        }
+        self.trusting = false;
+        self.clause = "";
+    }
+
+    fn region(&mut self, count: usize, shared: bool) -> usize {
+        for i in 0..count {
+            self.shared.push(shared);
+            self.vague.push(false);
+        }
+        self.shared.len - count
+    }
+
+    fn spot(&self, place: Place) -> Spot {
+        if place.slot < self.windows.len {
+            return self.windows[place.slot].shifted(place.offset);
+        }
+        Spot { region: self.base + place.slot, offset: place.offset }
+    }
+
+    fn know(&mut self, fact: usize) {
+        self.known.push(fact);
+        self.prover.assume(fact);
+    }
+
+    fn assume(&mut self, fact: usize) {
+        if fact == self.prover.truth(false) {
+            self.live = false;
+        } else if fact != self.prover.truth(true) {
+            self.assumed.push(fact);
+            self.prover.assume(fact);
+        }
+    }
+
+    fn rewind(&mut self, mark: usize, assumed: usize, known: usize) {
+        self.prover.rewind(mark);
+        self.assumed.truncate(assumed);
+        for i in known..self.known.len {
+            self.prover.assume(self.known[i]);
+        }
+    }
+
+    fn shape(&mut self, ty: usize) -> usize {
+        while self.shapes.len <= ty {
+            self.shapes.push(0);
+        }
+        if self.shapes[ty] == 0 {
+            self.shapes[ty] = self.classify(ty);
+        }
+        self.shapes[ty]
+    }
+
+    fn classify(&mut self, ty: usize) -> usize {
+        let info = self.lowering.evaluator.types.all[ty];
+        if info.kind == TypeInfo::INTEGER {
+            IDEAL
+        } else if info.kind == TypeInfo::STRUCT {
+            COMPOUND
+        } else if info.kind == TypeInfo::UNION || info.kind == TypeInfo::ARRAY || info.kind == TypeInfo::ARRAY_HEAD || info.size > 8 {
+            BLOB
+        } else if info.size == 0 {
+            EMPTY
+        } else if ty == self.lowering.known.boolean {
+            LOGICAL
+        } else if info.kind == TypeInfo::MADE && self.lowering.evaluator.type_member(ty, "MAX", 0).is_some() {
+            NUMERIC
+        } else {
+            OPAQUE
+        }
+    }
+
+    fn extent(&self, ty: usize) -> usize {
+        usize::max(1, self.lowering.evaluator.types.all[ty].size)
+    }
+
+    fn reach(&self, ty: usize) -> usize {
+        let info = self.lowering.evaluator.types.all[ty];
+        if info.kind == TypeInfo::ARRAY_HEAD { FAR } else { info.size }
+    }
+
+    fn range(&mut self, ty: usize) -> Range {
+        let found = self.ranges.get(&ty);
+        if found.is_some() {
+            return *found.unwrap();
+        }
+        let low = self.lowering.evaluator.type_member(ty, "MIN", 0).unwrap().number();
+        let high = self.lowering.evaluator.type_member(ty, "MAX", 0).unwrap().number();
+        let range = Range { low: self.constant(low), high: self.constant(high), signed: low.is_negative() };
+        self.ranges.insert(ty, range);
+        range
+    }
+
+    fn constant(&mut self, value: Integer128) -> usize {
+        if value.magnitude().fits(62) {
+            return self.prover.number(value.low as isize);
+        }
+        for i in 0..self.giants.len {
+            if self.giants[i].value == value {
+                return self.giants[i].term;
+            }
+        }
+        let term = self.prover.fresh("giant");
+        let edge = self.prover.number(1 << 62);
+        if value.is_negative() {
+            self.know(self.prover.at_most(term, self.prover.difference(self.prover.number(0), edge)));
+        } else {
+            self.know(self.prover.at_most(edge, term));
+        }
+        for i in 0..self.giants.len {
+            let other = self.giants[i];
+            self.know(if other.value < value { self.prover.less(other.term, term) } else { self.prover.less(term, other.term) });
+        }
+        self.giants.push(Giant { value: value, term: term });
+        term
+    }
+
+    fn fresh(&mut self, ty: usize) -> usize {
+        let shape = self.shape(ty);
+        if shape != NUMERIC {
+            return self.prover.fresh(if shape == LOGICAL { "truth" } else { "value" });
+        }
+        let range = self.range(ty);
+        let term = self.prover.fresh("number");
+        self.know(self.prover.at_most(range.low, term));
+        self.know(self.prover.at_most(term, range.high));
+        term
+    }
+
+    fn narrowed(&mut self, term: usize, ty: usize) -> usize {
+        let range = self.range(ty);
+        if self.prover.prove(self.prover.at_most(range.low, term)) && self.prover.prove(self.prover.at_most(term, range.high)) {
+            term
+        } else {
+            self.fresh(ty)
+        }
+    }
+
+    fn find(&self, spot: Spot, size: usize) -> usize {
+        for i in 0..self.cells.len {
+            let cell = self.cells[i];
+            if cell.region == spot.region && cell.offset == spot.offset && cell.size == size {
+                return i;
+            }
+        }
+        self.cells.len
+    }
+
+    fn clear(&mut self, region: usize, from: usize, to: usize) {
+        let kept: usize = 0;
+        for i in 0..self.cells.len {
+            let cell = self.cells[i];
+            if !cell.within(region, from, to) {
+                self.cells[kept] = cell;
+                kept += 1;
+            }
+        }
+        self.cells.truncate(kept);
+    }
+
+    fn retire(&mut self, first: usize, count: usize) {
+        for region in first..first + count {
+            self.clear(region, 0, FAR);
+        }
+    }
+
+    fn read(&mut self, spot: Spot, ty: usize) -> usize {
+        let at = self.find(spot, self.extent(ty));
+        if at < self.cells.len && self.shape(self.cells[at].ty) == self.shape(ty) {
+            return self.cells[at].term;
+        }
+        let term = self.fresh(ty);
+        self.write(spot, ty, term);
+        term
+    }
+
+    fn write(&mut self, spot: Spot, ty: usize, term: usize) {
+        let size = self.extent(ty);
+        self.clear(spot.region, spot.offset, spot.offset + size);
+        if !self.vague[spot.region] {
+            self.cells.push(Cell { region: spot.region, offset: spot.offset, size: size, term: term, ty: ty });
+        }
+    }
+
+    fn transfer(&mut self, from: Spot, to: Spot, ty: usize) {
+        let shape = self.shape(ty);
+        if shape == COMPOUND {
+            let fields = self.lowering.evaluator.fields(ty, 0);
+            for i in 0..fields.count {
+                let field = self.lowering.evaluator.types.field(fields, i);
+                self.transfer(from.shifted(field.offset), to.shifted(field.offset), field.ty);
+            }
+        } else if shape == BLOB {
+            self.carry(from, to, self.reach(ty));
+        } else if shape != EMPTY {
+            let term = self.read(from, ty);
+            self.write(to, ty, term);
+        }
+    }
+
+    fn carry(&mut self, from: Spot, to: Spot, size: usize) {
+        let moved = Vec(Cell)::new();
+        for i in 0..self.cells.len {
+            let cell = self.cells[i];
+            if cell.region == from.region && cell.offset >= from.offset && cell.offset + cell.size <= from.offset + size {
+                cell.region = to.region;
+                cell.offset = cell.offset - from.offset + to.offset;
+                moved.push(cell);
+            }
+        }
+        self.clear(to.region, to.offset, to.offset + size);
+        for i in 0..moved.len {
+            if !self.vague[to.region] {
+                self.cells.push(moved[i]);
+            }
+        }
+    }
+
+    fn sent(&mut self, from: Spot, to: Spot, inst: Inst) {
+        if self.reach(inst.ty) == inst.size {
+            self.transfer(from, to, inst.ty);
+        } else {
+            self.clear(to.region, to.offset, to.offset + inst.size);
+        }
+    }
+
+    fn aimed(&self, term: usize) -> bool {
+        term < self.aims.len && self.aims[term] != 0
+    }
+
+    fn aim(&mut self, term: usize, spot: Spot) {
+        while self.aims.len <= term {
+            self.aims.push(0);
+        }
+        self.pointees.push(Pointee { term: term, spot: spot });
+        self.aims[term] = self.pointees.len;
+    }
+
+    fn target(&mut self, term: usize) -> Spot {
+        if !self.aimed(term) {
+            self.aim(term, Spot { region: self.region(1, true), offset: 0 });
+        }
+        self.pointees[self.aims[term] - 1].spot
+    }
+
+    fn pointer(&mut self, spot: Spot) -> usize {
+        for i in 0..self.pointees.len {
+            if self.pointees[i].spot == spot {
+                return self.pointees[i].term;
+            }
+        }
+        let term = self.prover.fresh("pointer");
+        self.aim(term, spot);
+        term
+    }
+
+    fn behind(&mut self, place: Place) -> Spot {
+        let pointer = self.read(self.spot(place), self.lowering.raw);
+        self.target(pointer)
+    }
+
+    fn point(&mut self, to: Place, term: usize) {
+        self.write(self.spot(to), self.lowering.raw, term);
+    }
+
+    fn step(&mut self, inst: Inst) {
+        let kind = inst.kind;
+        if kind == Inst::LITERAL {
+            self.literal(inst);
+        } else if kind == Inst::COPY {
+            self.sent(self.spot(inst.from), self.spot(inst.to), inst);
+        } else if kind == Inst::ADDRESS {
+            let of = self.spot(inst.from);
+            self.shared[of.region] = true;
+            self.point(inst.to, self.pointer(of));
+        } else if kind == Inst::DATA_ADDRESS {
+            self.point(inst.to, self.prover.fresh("data"));
+        } else if kind == Inst::LOAD {
+            self.sent(self.behind(inst.pointer).shifted(inst.offset), self.spot(inst.to), inst);
+        } else if kind == Inst::STORE {
+            self.sent(self.spot(inst.from), self.behind(inst.pointer).shifted(inst.offset), inst);
+        } else if kind == Inst::ELEMENT {
+            let whole = self.behind(inst.pointer);
+            self.clear(whole.region, whole.offset, FAR);
+            self.point(inst.to, self.prover.fresh("element"));
+        } else if kind == Inst::OFFSET {
+            let whole = self.behind(inst.pointer);
+            self.point(inst.to, self.pointer(whole.shifted(inst.offset)));
+        } else if kind == Inst::OP {
+            self.operate(inst);
+        } else if kind == Inst::CALL {
+            self.call(inst);
+        } else if kind == Inst::BRANCH {
+            let target = self.forks.len - 1 - inst.number;
+            if self.forks[target].kind == Inst::BLOCK {
+                self.arrive(target);
+            }
+            self.live = false;
+        } else if kind == Inst::RETURN {
+            self.leave(inst);
+        } else if kind == Inst::CLAIM {
+            self.claim(inst);
+        } else if kind == Inst::NUMBER {
+            let value = Integer128 { low: inst.number as u64, high: inst.count as u64 };
+            let term = if inst.ty == self.lowering.known.boolean { self.prover.truth(value.low != 0) } else { self.constant(value) };
+            self.write(self.spot(inst.to), inst.ty, term);
+        } else if kind == Inst::RELATE {
+            self.relate(inst);
+        }
+    }
+
+    fn literal(&mut self, inst: Inst) {
+        let to = self.spot(inst.to);
+        let shape = self.shape(inst.ty);
+        if shape != NUMERIC && shape != LOGICAL {
+            self.clear(to.region, to.offset, to.offset + inst.count);
+            return;
+        }
+        let bits: u64 = 0;
+        for i in 0..inst.count {
+            bits = bits | ((self.lowering.program.bytes[inst.list + i] as u64) << ((8 * i) as u64));
+        }
+        if shape == LOGICAL {
+            self.write(to, inst.ty, self.prover.truth(bits != 0));
+            return;
+        }
+        let spare = 64 - 8 * inst.count as isize;
+        let value = if self.range(inst.ty).signed { Integer128::signed(((bits as isize) << spare) >> spare) } else { Integer128::from(bits) };
+        self.write(to, inst.ty, self.constant(value));
+    }
+
+    fn claim(&mut self, inst: Inst) {
+        let fact = self.read(self.spot(inst.from), self.lowering.known.boolean);
+        if !self.trusting && inst.number != Inst::GIVEN && !self.prover.prove(fact) {
+            if inst.number == Inst::KEPT {
+                self.lowering.fail(inst.at, "the loop does not keep this fact");
+            }
+            if self.clause == "" {
+                self.lowering.fail(inst.at, "cannot prove this fact");
+            }
+            self.lowering.fail(self.site, "cannot prove the `{self.clause}` at {self.lowering.evaluator.sources.place(inst.at)}");
+        }
+        self.assume(fact);
+    }
+
+    fn leave(&mut self, inst: Inst) {
+        if self.promised(self.current) {
+            let returned = self.spot(inst.from);
+            self.windows.push(returned);
+            self.base = self.entry;
+            self.site = inst.at;
+            self.promise(self.current, true, false);
+            self.base = 0;
+            self.windows.clear();
+        }
+        self.live = false;
+    }
+
+    fn iff(&mut self, left: usize, right: usize) -> usize {
+        self.prover.both(self.prover.implies(left, right), self.prover.implies(right, left))
+    }
+
+    fn compare(&mut self, operator: usize, left: usize, right: usize) -> usize {
+        if operator == EQ {
+            self.prover.equal(left, right)
+        } else if operator == NE {
+            self.prover.not(self.prover.equal(left, right))
+        } else if operator == LT {
+            self.prover.less(left, right)
+        } else if operator == LE {
+            self.prover.at_most(left, right)
+        } else if operator == GT {
+            self.prover.less(right, left)
+        } else {
+            self.prover.at_most(right, left)
+        }
+    }
+
+    fn relate(&mut self, inst: Inst) {
+        let left = self.read(self.spot(inst.from), inst.size);
+        let right = self.read(self.spot(inst.pointer), inst.offset);
+        let logical = self.shape(inst.size) == LOGICAL;
+        let operator = inst.number;
+        let term = if operator == AND {
+            self.prover.both(left, right)
+        } else if operator == OR {
+            self.prover.either(left, right)
+        } else if operator == IMPLIES {
+            self.prover.implies(left, right)
+        } else if operator == IFF || (logical && operator == EQ) {
+            self.iff(left, right)
+        } else if logical {
+            self.prover.not(self.iff(left, right))
+        } else if operator == ADD {
+            self.prover.sum(left, right)
+        } else if operator == SUB {
+            self.prover.difference(left, right)
+        } else if operator == MUL {
+            self.prover.product(left, right)
+        } else {
+            self.compare(operator, left, right)
+        };
+        self.write(self.spot(inst.to), inst.ty, term);
+    }
+
+    fn operate(&mut self, inst: Inst) {
+        let name = self.lowering.name(self.lowering.evaluator.ops[inst.number].function);
+        let term = self.computed(inst, name);
+        if term == 0 {
+            self.disturb(inst);
+        } else {
+            self.write(self.spot(inst.to), inst.ty, term);
+        }
+    }
+
+    fn computed(&mut self, inst: Inst, name: str) -> usize {
+        if inst.count == 0 || inst.count > 2 {
+            return 0;
+        }
+        let first = self.lowering.program.arguments[inst.list];
+        let shape = self.shape(first.ty);
+        if shape != NUMERIC && shape != LOGICAL {
+            return 0;
+        }
+        let left = self.read(self.spot(first.place), first.ty);
+        if inst.count == 1 {
+            return if shape == LOGICAL && name == "not" {
+                self.prover.not(left)
+            } else if shape == NUMERIC && name == "" && self.shape(inst.ty) == NUMERIC {
+                self.narrowed(left, inst.ty)
+            } else {
+                0
+            };
+        }
+        let second = self.lowering.program.arguments[inst.list + 1];
+        if self.shape(second.ty) != shape {
+            return 0;
+        }
+        let right = self.read(self.spot(second.place), second.ty);
+        if shape == LOGICAL {
+            return if name == "and" {
+                self.prover.both(left, right)
+            } else if name == "or" {
+                self.prover.either(left, right)
+            } else if name == "eq" {
+                self.iff(left, right)
+            } else if name == "ne" || name == "xor" {
+                self.prover.not(self.iff(left, right))
+            } else {
+                0
+            };
+        }
+        if name == "add" {
+            return self.narrowed(self.prover.sum(left, right), inst.ty);
+        }
+        if name == "sub" {
+            return self.narrowed(self.prover.difference(left, right), inst.ty);
+        }
+        if name == "mul" {
+            return self.narrowed(self.prover.product(left, right), inst.ty);
+        }
+        let operator: usize = if name == "eq" { EQ } else if name == "ne" { NE } else if name == "lt" { LT } else if name == "le" { LE } else if name == "gt" { GT } else if name == "ge" { GE } else { NO_OPERATOR };
+        if operator == NO_OPERATOR { 0 } else { self.compare(operator, left, right) }
+    }
+
+    fn call(&mut self, inst: Inst) {
+        if !self.promised(inst.number) {
+            self.disturb(inst);
+            return;
+        }
+        let windows = Vec(Spot)::new();
+        windows.push(self.spot(inst.to));
+        for i in 0..inst.count {
+            windows.push(self.spot(self.lowering.program.arguments[inst.list + i].place));
+        }
+        let slots = self.lowering.program.contracts[inst.number].slots.len;
+        self.windows = windows;
+        self.base = self.region(slots, false);
+        self.site = inst.at;
+        self.promise(inst.number, false, false);
+        let frame = replace(usize)(&mut self.base, 0);
+        let kept = self.windows.take();
+        self.disturb(inst);
+        self.windows = kept;
+        self.base = frame;
+        self.promise(inst.number, true, true);
+        self.retire(frame, slots);
+        self.base = 0;
+        self.windows.clear();
+    }
+
+    fn disturb(&mut self, inst: Inst) {
+        for i in 0..inst.count {
+            let argument = self.lowering.program.arguments[inst.list + i];
+            self.handed(self.spot(argument.place), argument.ty);
+        }
+        while self.loose.len != 0 {
+            let memory = self.loose.pop().unwrap();
+            self.handed(memory.spot(), memory.ty);
+            self.clear(memory.region, memory.offset, memory.offset + memory.size);
+        }
+        let to = self.spot(inst.to);
+        self.clear(to.region, to.offset, to.offset + self.reach(inst.ty));
+    }
+
+    fn handed(&mut self, spot: Spot, ty: usize) {
+        let shape = self.shape(ty);
+        let size = self.reach(ty);
+        if shape == COMPOUND {
+            let fields = self.lowering.evaluator.fields(ty, 0);
+            for i in 0..fields.count {
+                let field = self.lowering.evaluator.types.field(fields, i);
+                self.handed(spot.shifted(field.offset), field.ty);
+            }
+        } else if shape == BLOB {
+            for i in 0..self.cells.len {
+                let cell = self.cells[i];
+                if cell.within(spot.region, spot.offset, spot.offset + size) {
+                    self.loosen(cell.term, cell.ty);
+                }
+            }
+        } else if shape == OPAQUE {
+            let at = self.find(spot, size);
+            if at < self.cells.len {
+                self.loosen(self.cells[at].term, ty);
+            }
+        }
+    }
+
+    fn loosen(&mut self, term: usize, ty: usize) {
+        let info = self.lowering.evaluator.types.all[ty];
+        let writable = info.kind == TypeInfo::OWNED || (info.kind == TypeInfo::REF && info.mutable);
+        if writable && self.aimed(term) {
+            let spot = self.target(term);
+            self.loose.push(Cell { region: spot.region, offset: spot.offset, size: self.reach(info.of), term: 0, ty: info.of });
+        }
+    }
+
+    fn open(&mut self, inst: Inst, at: usize) {
+        let fork = Fork::new(inst.kind, self.live, self.prover.mark(), self.assumed.len, self.known.len);
+        if self.live && inst.kind == Inst::IF {
+            fork.condition = self.read(self.spot(inst.from), self.lowering.known.boolean);
+            fork.cells = self.cells.copy();
+            self.assume(fork.condition);
+        } else if self.live && inst.kind == Inst::LOOP {
+            self.spin(at);
+        }
+        self.forks.push(fork);
+    }
+
+    fn spin(&mut self, start: usize) {
+        let depth: usize = 1;
+        let at = start + 1;
+        let stirred = false;
+        while depth != 0 {
+            let inst = self.lowering.program.routines[self.current].insts[at];
+            if inst.opens() {
+                depth += 1;
+            } else if inst.kind == Inst::END {
+                depth -= 1;
+            } else if inst.writes() || inst.kind == Inst::NUMBER || inst.kind == Inst::RELATE {
+                self.clear(inst.to.slot, 0, FAR);
+            }
+            stirred = stirred || inst.kind == Inst::STORE || inst.kind == Inst::CALL || inst.kind == Inst::OP;
+            at += 1;
+        }
+        let kept: usize = 0;
+        for i in 0..self.cells.len {
+            let cell = self.cells[i];
+            if !stirred || !self.shared[cell.region] {
+                self.cells[kept] = cell;
+                kept += 1;
+            }
+        }
+        self.cells.truncate(kept);
+    }
+
+    fn otherwise(&mut self) {
+        let top = self.forks.len - 1;
+        self.forks[top].split = true;
+        if !self.forks[top].entered {
+            return;
+        }
+        let kept = Vec(usize)::new();
+        for i in self.forks[top].assumed..self.assumed.len {
+            kept.push(self.assumed[i]);
+        }
+        self.forks[top].kept = kept;
+        self.forks[top].arrived = self.live;
+        let then = replace(Vec(Cell))(&mut self.cells, self.forks[top].cells.copy());
+        self.forks[top].cells = then;
+        self.rewind(self.forks[top].mark, self.forks[top].assumed, self.forks[top].known);
+        self.live = true;
+        self.assume(self.prover.not(self.forks[top].condition));
+    }
+
+    fn close(&mut self) {
+        let top = self.forks.len - 1;
+        let kind = self.forks[top].kind;
+        if kind == Inst::IF && !self.forks[top].split {
+            self.otherwise();
+        }
+        if kind == Inst::BLOCK && self.live && self.forks[top].arrived {
+            self.arrive(top);
+        }
+        let fork = self.forks.pop().unwrap();
+        if kind == Inst::IF && fork.entered {
+            self.join(fork);
+        } else if kind == Inst::BLOCK && fork.arrived {
+            self.rewind(fork.mark, fork.assumed, fork.known);
+            for i in 0..fork.kept.len {
+                self.assume(fork.kept[i]);
+            }
+            self.cells = fork.cells;
+            self.live = true;
+        }
+    }
+
+    fn arrive(&mut self, at: usize) {
+        let start = self.forks[at].assumed;
+        if !self.forks[at].arrived {
+            let kept = Vec(usize)::new();
+            for i in start..self.assumed.len {
+                kept.push(self.assumed[i]);
+            }
+            self.forks[at].arrived = true;
+            self.forks[at].kept = kept;
+            self.forks[at].cells = self.cells.copy();
+            return;
+        }
+        let common: usize = 0;
+        while common < self.forks[at].kept.len && start + common < self.assumed.len && self.forks[at].kept[common] == self.assumed[start + common] {
+            common += 1;
+        }
+        self.forks[at].kept.truncate(common);
+        let agreed = Vec(Cell)::new();
+        for i in 0..self.forks[at].cells.len {
+            let cell = self.forks[at].cells[i];
+            let found = self.find(cell.spot(), cell.size);
+            if found < self.cells.len && self.cells[found].term == cell.term {
+                agreed.push(cell);
+            }
+        }
+        self.forks[at].cells = agreed;
+    }
+
+    fn join(&mut self, fork: Fork) {
+        let other = self.live;
+        let both = fork.arrived && other;
+        let no = self.prover.not(fork.condition);
+        let lasting = Vec(usize)::new();
+        for i in fork.assumed..self.assumed.len {
+            lasting.push(self.assumed[i]);
+        }
+        self.rewind(fork.mark, fork.assumed, fork.known);
+        self.live = fork.arrived || other;
+        for i in 0..fork.kept.len {
+            if fork.arrived {
+                self.assume(if both { self.prover.implies(fork.condition, fork.kept[i]) } else { fork.kept[i] });
+            }
+        }
+        for i in 0..lasting.len {
+            if other {
+                self.assume(if both { self.prover.implies(no, lasting[i]) } else { lasting[i] });
+            }
+        }
+        if both {
+            self.merge(fork.condition, no, &fork.cells);
+        } else if fork.arrived {
+            self.cells = fork.cells;
+        }
+    }
+
+    fn merge(&mut self, condition: usize, no: usize, then: &Vec(Cell)) {
+        let merged = Vec(Cell)::new();
+        for i in 0..then.len {
+            let cell = then[i];
+            let found = self.find(cell.spot(), cell.size);
+            if found < self.cells.len && self.shape(self.cells[found].ty) == self.shape(cell.ty) {
+                let other = self.cells[found].term;
+                if other != cell.term {
+                    cell.term = self.blend(condition, no, cell, other);
+                }
+                merged.push(cell);
+            }
+        }
+        self.cells.clear();
+        for i in 0..merged.len {
+            if !self.vague[merged[i].region] {
+                self.cells.push(merged[i]);
+            }
+        }
+    }
+
+    fn blend(&mut self, condition: usize, no: usize, then: Cell, other: usize) -> usize {
+        if self.shape(then.ty) == LOGICAL {
+            return self.prover.either(self.prover.both(condition, then.term), self.prover.both(no, other));
+        }
+        self.blur(then.term);
+        self.blur(other);
+        let term = self.fresh(then.ty);
+        self.assume(self.prover.implies(condition, self.prover.equal(term, then.term)));
+        self.assume(self.prover.implies(no, self.prover.equal(term, other)));
+        term
+    }
+
+    fn blur(&mut self, term: usize) {
+        if self.aimed(term) {
+            self.vague[self.target(term).region] = true;
+        }
+    }
+};

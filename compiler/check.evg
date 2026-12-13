@@ -26,6 +26,7 @@ type Check = struct {
     lasts: Vec(usize);
     patches: Vec(Patch);
     extra: Vec(Inst);
+    ghost: bool;
 
     fn new(lowering: &mut Lowering) -> Self {
         Self {
@@ -42,6 +43,7 @@ type Check = struct {
             lasts: Vec(usize)::new(),
             patches: Vec(Patch)::new(),
             extra: Vec(Inst)::new(),
+            ghost: false,
         }
     }
 
@@ -109,7 +111,7 @@ type Check = struct {
                 next = patch.next;
             }
             let inst = self.lowering.program.routines[self.current].insts[i];
-            if inst.kind < Inst::LEAVE {
+            if inst.kind < Inst::LEAVE || inst.kind >= Inst::BUILT {
                 output.push(inst);
             }
         }
@@ -152,7 +154,11 @@ type Check = struct {
 
     fn inst(&mut self, inst: Inst, index: usize) {
         let kind = inst.kind;
-        if kind == Inst::BLOCK || kind == Inst::LOOP || kind == Inst::IF {
+        if kind == Inst::GHOST || kind == Inst::REAL {
+            self.ghost = kind == Inst::GHOST;
+        } else if self.ghost {
+            return;
+        } else if kind == Inst::BLOCK || kind == Inst::LOOP || kind == Inst::IF {
             if kind == Inst::IF && self.reachable {
                 self.used(inst.from, inst.size, inst.at);
             }

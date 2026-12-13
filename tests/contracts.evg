@@ -1,0 +1,194 @@
+type Counter = struct {
+    count: usize;
+    limit: usize;
+
+    fn bump(&mut self)
+        where self.count < self.limit
+        ensures self.count == old(self.count) + 1
+        ensures self.limit == old(self.limit)
+    {
+        self.count = self.count + 1;
+    }
+
+    fn room(&self) -> usize
+        where self.count <= self.limit
+        ensures result + self.count == self.limit
+    {
+        self.limit - self.count
+    }
+};
+
+fn smaller(a: usize, b: usize) -> usize
+    ensures result <= a && result <= b
+    ensures result == a || result == b
+{
+    if a < b { a } else { b }
+}
+
+fn clamp(x: isize, low: isize, high: isize) -> isize
+    where low <= high
+    ensures low <= result && result <= high
+{
+    if x < low {
+        return low;
+    }
+    if x > high {
+        return high;
+    }
+    x
+}
+
+fn halve(n: usize) -> usize
+    where n < 1000
+    ensures result <= n
+{
+    let half: usize = 0;
+    let rest = n;
+    fact bounded = half + rest <= n;
+    while rest >= 2 {
+        rest = rest - 2;
+        half = half + 1;
+    }
+    half
+}
+
+type Pair = struct {
+    a: usize;
+    b: usize;
+
+    fn swap(&mut self)
+        ensures self.a == old(self.b) && self.b == old(self.a)
+    {
+        let kept = self.a;
+        self.a = self.b;
+        self.b = kept;
+    }
+
+    fn total(&self) -> usize
+        where self.a <= 1000 && self.b <= 1000
+        ensures result == self.a + self.b
+    {
+        self.a + self.b
+    }
+};
+
+type Span = struct {
+    from: Pair;
+    count: isize;
+};
+
+fn set(slot: &mut usize, value: usize)
+    ensures *slot == value
+{
+    *slot = value;
+}
+
+fn sign(x: isize) -> isize
+    ensures x > 0 => result == 1
+    ensures x < 0 => result == 0 - 1
+    ensures x == 0 <=> result == 0
+{
+    if x > 0 {
+        1
+    } else if x < 0 {
+        0 - 1
+    } else {
+        0
+    }
+}
+
+fn first_at_least(limit: usize, step: usize) -> usize
+    where 0 < step && step <= 10 && limit <= 1000
+    ensures result >= limit
+{
+    let reached: usize = 0;
+    fact small = reached <= limit + 10;
+    while reached < limit {
+        reached = reached + step;
+    }
+    reached
+}
+
+fn count_up(n: usize) -> usize
+    ensures result == n
+{
+    let seen: usize = 0;
+    fact behind = seen <= n;
+    while seen != n {
+        seen = seen + 1;
+    }
+    seen
+}
+
+fn find(limit: usize, wanted: usize) -> usize
+    ensures result <= limit
+{
+    let at: usize = 0;
+    fact inside = at <= limit;
+    while at < limit {
+        if at == wanted {
+            break;
+        }
+        at = at + 1;
+    }
+    at
+}
+
+fn both(a: bool, b: bool) -> bool
+    ensures result <=> a && b
+{
+    if a { b } else { false }
+}
+
+fn neither(a: bool, b: bool) -> bool
+    ensures result == (!a && !b)
+{
+    !(a || b)
+}
+
+fn widen(x: u8) -> usize
+    ensures result == x
+    ensures result <= 255
+{
+    x as usize
+}
+
+fn main() {
+    let counter = Counter { count: 0, limit: 3 };
+    counter.bump();
+    counter.bump();
+    fact twice = counter.count == 2;
+    let room = counter.room();
+    fact one_left = room == 1;
+    let least = smaller(room, 7);
+    fact small = least <= 1;
+    let middle = clamp(12, 0 - 5, 5);
+    fact capped = middle <= 5;
+    print("{counter.count} {room} {least} {middle} {halve(9)}\n");
+    let pair = Pair { a: 3, b: 4 };
+    pair.swap();
+    fact swapped = pair.a == 4 && pair.b == 3;
+    let sum = pair.total();
+    fact seven = sum == 7;
+    let span = Span { from: pair, count: 0 - 2 };
+    fact copied = span.from.a == 4;
+    set(&mut span.from.b, 9);
+    fact stored = span.from.b == 9 && span.from.a == 4;
+    let direction = sign(span.count);
+    fact negative = direction == 0 - 1;
+    let other = span;
+    fact moved = other.from.b == 9 && other.count < 0;
+    let pointer = &mut other.from.a;
+    *pointer = 12;
+    fact through = other.from.a == 12;
+    let reached = first_at_least(20, 7);
+    let counted = count_up(5);
+    fact five = counted == 5;
+    let found = find(10, 4);
+    fact near = found <= 10;
+    let wide = widen(200);
+    fact same = wide == 200;
+    let yes = both(true, neither(false, false));
+    fact truth = yes;
+    print("{sum} {direction} {other.from.a} {reached} {counted} {found} {wide}\n");
+}
