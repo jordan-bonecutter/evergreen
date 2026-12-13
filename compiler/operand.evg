@@ -7,27 +7,45 @@ type Operand = struct {
     offset: usize;
     fresh: bool;
     mutable: bool;
+    guard: usize;
+    lent: bool;
 
     fn frame(ty: usize, place: Place, fresh: bool) -> Self {
-        Self { ty: ty, place: place, indirect: false, offset: 0, fresh: fresh, mutable: true }
+        Self { ty: ty, place: place, indirect: false, offset: 0, fresh: fresh, mutable: true, guard: 0, lent: false }
     }
 
     fn behind(ty: usize, pointer: Place, offset: usize, mutable: bool) -> Self {
-        Self { ty: ty, place: pointer, indirect: true, offset: offset, fresh: false, mutable: mutable }
+        Self { ty: ty, place: pointer, indirect: true, offset: offset, fresh: false, mutable: mutable, guard: 0, lent: false }
     }
 
     fn part(self, ty: usize, offset: usize) -> Self {
-        if self.indirect {
-            return Self::behind(ty, self.place, self.offset + offset, self.mutable);
-        }
-        Self::frame(ty, Place { slot: self.place.slot, offset: self.place.offset + offset }, false)
+        let inner = if self.indirect {
+            Self::behind(ty, self.place, self.offset + offset, self.mutable)
+        } else {
+            Self::frame(ty, Place { slot: self.place.slot, offset: self.place.offset + offset }, false)
+        };
+        inner.guard = self.guard;
+        inner
     }
 
     fn retyped(self, ty: usize) -> Self {
-        Self { ty: ty, place: self.place, indirect: self.indirect, offset: self.offset, fresh: self.fresh, mutable: self.mutable }
+        let other = self;
+        other.ty = ty;
+        other
     }
 
     fn named(self) -> Self {
-        Self { ty: self.ty, place: self.place, indirect: self.indirect, offset: self.offset, fresh: false, mutable: self.mutable }
+        let other = self;
+        other.fresh = false;
+        other.guard = 0;
+        other.lent = false;
+        other
+    }
+
+    fn guarded(self, by: Self) -> Self {
+        let other = self;
+        other.guard = by.guard;
+        other.lent = by.lent;
+        other
     }
 };

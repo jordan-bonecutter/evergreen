@@ -2,6 +2,7 @@ use cell::Cell;
 use fork::Fork;
 use giant::Giant;
 use inst::Inst;
+use object::Object;
 use integer::Integer128;
 use lowering::Lowering;
 use operator::*;
@@ -27,6 +28,8 @@ type Verifier = struct {
     known: Vec(usize);
     loose: Vec(Cell);
     windows: Vec(Spot);
+    suspended: Vec(Object);
+    holding: Vec(Object);
     ranges: HashMap(usize, Range);
     shapes: Vec(usize);
     giants: Vec(Giant);
@@ -46,6 +49,7 @@ type Verifier = struct {
     const BLOB = 6;
     const IDEAL = 7;
     const FAR = 1 << 62;
+    const DEPTH = 2;
 
     fn new(lowering: &mut Lowering) -> Self {
         Self {
@@ -61,6 +65,8 @@ type Verifier = struct {
             known: Vec(usize)::new(),
             loose: Vec(Cell)::new(),
             windows: Vec(Spot)::new(),
+            suspended: Vec(Object)::new(),
+            holding: Vec(Object)::new(),
             ranges: HashMap(usize, Range)::new(),
             shapes: Vec(usize)::new(),
             giants: Vec(Giant)::new(),
@@ -93,7 +99,7 @@ type Verifier = struct {
         }
         for i in 0..self.lowering.program.routines[index].insts.len {
             let inst = self.lowering.program.routines[index].insts[i];
-            if inst.kind == Inst::CLAIM || (inst.kind == Inst::CALL && self.promised(inst.number)) {
+            if inst.kind == Inst::CLAIM || (inst.kind == Inst::HOLD && inst.number == Inst::PROVEN) || (inst.kind == Inst::CALL && self.promised(inst.number)) {
                 return true;
             }
         }
@@ -129,6 +135,7 @@ type Verifier = struct {
         self.forks.clear();
         self.assumed.clear();
         self.known.clear();
+        self.suspended.clear();
         self.live = true;
         self.current = index;
         self.region(self.lowering.program.routines[index].slots.len, false);
@@ -143,10 +150,128 @@ type Verifier = struct {
                 self.otherwise();
             } else if inst.kind == Inst::END {
                 self.close();
+            } else if inst.kind == Inst::SUSPEND {
+                self.suspended.push(self.instance(inst));
+            } else if inst.kind == Inst::RESUME {
+                self.suspended.pop();
             } else if self.live {
                 self.step(inst);
             }
         }
+    }
+
+    fn instance(&mut self, inst: Inst) -> Object {
+        let spot = if inst.count == 1 { self.behind(inst.pointer).shifted(inst.offset) } else { self.spot(inst.pointer) };
+        Object { spot: spot, ty: inst.ty }
+    }
+
+    fn excused(&self, instance: Object) -> bool {
+        for i in 0..self.suspended.len {
+            if self.suspended[i] == instance {
+                return true;
+            }
+        }
+        for i in 0..self.holding.len {
+            if self.holding[i] == instance {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn hold(&mut self, inst: Inst) {
+        let instance = self.instance(inst);
+        let given = inst.number == Inst::GIVEN;
+        if self.excused(instance) || (given && self.holding.len == DEPTH) {
+            return;
+        }
+        let routine = *self.lowering.invariants.get(&inst.ty).unwrap();
+        let slots = self.lowering.program.facts[routine].slots.len;
+        let windows = replace(Vec(Spot))(&mut self.windows, Vec(Spot)::new());
+        self.windows.push(instance.spot);
+        let base = replace(usize)(&mut self.base, self.region(slots, false));
+        let trusting = replace(bool)(&mut self.trusting, given);
+        let clause = replace(str)(&mut self.clause, "fact");
+        let site = replace(usize)(&mut self.site, inst.at);
+        self.holding.push(instance);
+        for i in 0..self.lowering.program.facts[routine].insts.len {
+            self.step(self.lowering.program.facts[routine].insts[i]);
+        }
+        self.holding.pop();
+        self.retire(self.base, slots);
+        self.windows = windows;
+        self.base = base;
+        self.trusting = trusting;
+        self.clause = clause;
+        self.site = site;
+    }
+
+    fn lend(&mut self, inst: Inst) {
+        let spot = self.behind(inst.pointer);
+        self.handed(spot, inst.ty);
+        self.release();
+        self.clear(spot.region, spot.offset, spot.offset + self.reach(inst.ty));
+    }
+
+    fn sealed(&mut self, inst: Inst) {
+        for i in 0..self.suspended.len {
+            if self.vague[self.suspended[i].spot.region] {
+                self.lowering.fail(inst.at, "this call is inside an `update` of a struct reached through a pointer that depends on a branch");
+            }
+        }
+        let seen = Vec(Object)::new();
+        for i in 0..inst.count {
+            let argument = self.lowering.program.arguments[inst.list + i];
+            if self.reaches(self.spot(argument.place), argument.ty, true, &mut seen) {
+                self.lowering.fail(inst.at, "this passes a struct whose fact is being updated, and the callee would assume the fact");
+            }
+        }
+    }
+
+    fn reaches(&mut self, spot: Spot, ty: usize, far: bool, seen: &mut Vec(Object)) -> bool {
+        let instance = Object { spot: spot, ty: ty };
+        for i in 0..self.suspended.len {
+            if self.suspended[i] == instance {
+                return true;
+            }
+        }
+        for i in 0..seen.len {
+            if seen[i] == instance {
+                return false;
+            }
+        }
+        seen.push(instance);
+        let shape = self.shape(ty);
+        let size = self.reach(ty);
+        if shape == COMPOUND {
+            let fields = self.lowering.evaluator.fields(ty, 0);
+            for i in 0..fields.count {
+                let field = self.lowering.evaluator.types.field(fields, i);
+                if self.reaches(spot.shifted(field.offset), field.ty, far, seen) {
+                    return true;
+                }
+            }
+        } else if shape == BLOB {
+            for i in 0..self.suspended.len {
+                let inner = self.suspended[i].spot;
+                if inner.region == spot.region && inner.offset >= spot.offset && inner.offset < spot.offset + size {
+                    return true;
+                }
+            }
+            for i in 0..self.cells.len {
+                let cell = self.cells[i];
+                if far && cell.within(spot.region, spot.offset, spot.offset + size) && self.reaches(cell.spot(), cell.ty, far, seen) {
+                    return true;
+                }
+            }
+        } else if far && shape == OPAQUE {
+            let at = self.find(spot, size);
+            let info = self.lowering.evaluator.types.all[ty];
+            if info.is_pointer() && at < self.cells.len && self.aimed(self.cells[at].term) {
+                return self.reaches(self.target(self.cells[at].term), info.of, far, seen);
+            }
+        }
+        false
     }
 
     fn enter(&mut self) {
@@ -274,7 +399,7 @@ type Verifier = struct {
                 return self.giants[i].term;
             }
         }
-        let term = self.prover.fresh("giant");
+        let term = self.prover.hub("giant");
         let edge = self.prover.number(1 << 62);
         if value.is_negative() {
             self.know(self.prover.at_most(term, self.prover.difference(self.prover.number(0), edge)));
@@ -391,6 +516,10 @@ type Verifier = struct {
     }
 
     fn sent(&mut self, from: Spot, to: Spot, inst: Inst) {
+        let seen = Vec(Object)::new();
+        if self.suspended.len != 0 && self.reaches(from, inst.ty, false, &mut seen) {
+            self.lowering.fail(inst.at, "this copies a struct whose fact is being updated, and the copy would be trusted to keep the fact");
+        }
         if self.reach(inst.ty) == inst.size {
             self.transfer(from, to, inst.ty);
         } else {
@@ -455,7 +584,7 @@ type Verifier = struct {
             self.sent(self.spot(inst.from), self.behind(inst.pointer).shifted(inst.offset), inst);
         } else if kind == Inst::ELEMENT {
             let whole = self.behind(inst.pointer);
-            self.clear(whole.region, whole.offset, FAR);
+            self.clear(whole.region, whole.offset, whole.offset + self.reach(inst.ty));
             self.point(inst.to, self.prover.fresh("element"));
         } else if kind == Inst::OFFSET {
             let whole = self.behind(inst.pointer);
@@ -480,6 +609,10 @@ type Verifier = struct {
             self.write(self.spot(inst.to), inst.ty, term);
         } else if kind == Inst::RELATE {
             self.relate(inst);
+        } else if kind == Inst::HOLD {
+            self.hold(inst);
+        } else if kind == Inst::LEND {
+            self.lend(inst);
         }
     }
 
@@ -638,6 +771,7 @@ type Verifier = struct {
     }
 
     fn call(&mut self, inst: Inst) {
+        self.sealed(inst);
         if !self.promised(inst.number) {
             self.disturb(inst);
             return;
@@ -668,13 +802,17 @@ type Verifier = struct {
             let argument = self.lowering.program.arguments[inst.list + i];
             self.handed(self.spot(argument.place), argument.ty);
         }
+        self.release();
+        let to = self.spot(inst.to);
+        self.clear(to.region, to.offset, to.offset + self.reach(inst.ty));
+    }
+
+    fn release(&mut self) {
         while self.loose.len != 0 {
             let memory = self.loose.pop().unwrap();
             self.handed(memory.spot(), memory.ty);
             self.clear(memory.region, memory.offset, memory.offset + memory.size);
         }
-        let to = self.spot(inst.to);
-        self.clear(to.region, to.offset, to.offset + self.reach(inst.ty));
     }
 
     fn handed(&mut self, spot: Spot, ty: usize) {
