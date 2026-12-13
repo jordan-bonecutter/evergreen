@@ -273,16 +273,17 @@ proves the fact from them. This is one induction step written out by hand.
 ### 7. `trustme`
 
 ```evg
-fact x == 9 by {trustme};
-extern fn load(address: usize) -> usize by {trustme};
+fact held = typeof(*slot) == T by {trustme};
+fn replace(slot: &mut T, value: T) -> T by {trustme} { ... }
 ```
 
-`trustme` proves anything, including false things. Nothing is checked. From
-then on the compiler believes it.
+`trustme` proves anything, including false things. A trusted fact is
+believed from then on. A trusted function's body is not checked, its contract
+is believed by every caller, and only there may a cast forge a pointer. A
+struct's own facts cannot be trusted.
 
 It exists because some truths live outside the language: what a syscall
-does, what the CPU does, what the bytes at an address are. Those go on
-`extern` functions and target ops.
+does, what the CPU does, what the bytes at an address are.
 
 Every guarantee Evergreen makes is "true, if every `trustme` is true". A
 wrong `trustme` is the only way to get a segfault besides stack overflow. So:
@@ -507,3 +508,7 @@ A proven program is correct if these are:
 - the compiler and its solver.
 
 Nothing else. No test is needed for a property that has a fact.
+
+Not checked yet, and so still trusted without a `trustme`: index bounds on
+`array` and `array_head`, aliasing (there is no borrow checker), and loop
+facts at a `break`.

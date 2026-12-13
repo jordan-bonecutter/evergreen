@@ -12,71 +12,120 @@ const NAME = 7;
 const PATH = 8;
 const FIELD = 9;
 const CALL = 10;
-const ARGUMENT = 11;
+const BINDING = 11;
 const INDEX = 12;
 const UNARY = 13;
 const BORROW = 14;
 const BINARY = 15;
 const CAST = 16;
 const LITERAL = 17;
-const INITIALIZER = 18;
-const LIST = 19;
-const REPEAT = 20;
-const IF = 21;
-const BLOCK = 22;
-const STRUCT = 23;
-const MAKE_TYPE = 24;
-const FUNCTION = 25;
-const FORALL = 26;
-const LET = 27;
-const ASSIGN = 28;
-const WHILE = 29;
-const FOR = 30;
-const EACH = 31;
-const BREAK = 32;
-const CONTINUE = 33;
-const RETURN = 34;
-const USE = 35;
-const CONST = 36;
-const MEMBER = 37;
-const PARAMETER = 38;
-const FACT = 39;
-const UPDATE = 40;
+const LIST = 18;
+const REPEAT = 19;
+const IF = 20;
+const BLOCK = 21;
+const STRUCT = 22;
+const MAKE_TYPE = 23;
+const FUNCTION = 24;
+const FORALL = 25;
+const LET = 26;
+const ASSIGN = 27;
+const WHILE = 28;
+const FOR = 29;
+const EACH = 30;
+const BREAK = 31;
+const CONTINUE = 32;
+const RETURN = 33;
+const USE = 34;
+const CONST = 35;
+const FACT = 36;
+const UPDATE = 37;
 
 fn is_expression(kind: usize) -> bool {
     kind < LET
 }
 
-type Number = struct { value: Integer128; };
-type Text = struct { bytes: str; };
-type Items = struct { items: usize; };
-type Flag = struct { value: bool; };
-type Named = struct { name: str; };
-type Access = struct { base: usize; name: str; };
-type Call = struct { callee: usize; arguments: usize; };
-type Binding = struct { name: str; value: usize; };
-type Index = struct { base: usize; index: usize; };
-type Unary = struct { operator: usize; operand: usize; };
-type Borrow = struct { mutable: bool; operand: usize; };
-type Binary = struct { operator: usize; left: usize; right: usize; };
-type Cast = struct { value: usize; target: usize; };
-type Literal = struct { of: usize; fields: usize; };
-type Repeat = struct { value: usize; count: usize; };
-type If = struct { condition: usize; then: usize; otherwise: usize; };
-type Block = struct { statements: usize; tail: usize; };
-type Body = struct { fields: usize; items: usize; facts: usize; };
-type MakeType = struct { arguments: usize; items: usize; };
-type Function = struct { declaration: usize; };
-type Let = struct { name: str; annotation: usize; value: usize; };
-type Assign = struct { target: usize; value: usize; };
-type While = struct { condition: usize; body: usize; };
-type For = struct { name: str; from: usize; to: usize; body: usize; };
-type Each = struct { name: str; iterable: usize; body: usize; };
-type Return = struct { value: usize; };
-type Use = struct { path: usize; glob: bool; };
-type Fact = struct { name: str; field: str; value: usize; };
-type Forall = struct { name: str; annotation: usize; guard: usize; body: usize; };
-type Update = struct { target: usize; lines: usize; body: usize; };
+ideal fn holder(T: type, kind: Integer) -> fn {
+    fn(node: &Node) -> T {
+        if node.kind != kind {
+            panic("a node of kind {node.kind} holds another payload");
+        }
+        node.payload as T
+    }
+}
+
+type Number = struct { value: Integer128; const of = holder(Self, NUMBER); };
+type Flag = struct { value: bool; const of = holder(Self, BOOLEAN); };
+type Named = struct { name: str; const of = holder(Self, NAME); };
+type Call = struct { callee: usize; arguments: usize; const of = holder(Self, CALL); };
+type Binding = struct { name: str; value: usize; const of = holder(Self, BINDING); };
+type Index = struct { base: usize; index: usize; const of = holder(Self, INDEX); };
+type Unary = struct { operator: usize; operand: usize; const of = holder(Self, UNARY); };
+type Borrow = struct { mutable: bool; operand: usize; const of = holder(Self, BORROW); };
+type Binary = struct { operator: usize; left: usize; right: usize; const of = holder(Self, BINARY); };
+type Cast = struct { value: usize; target: usize; const of = holder(Self, CAST); };
+type Literal = struct { ty: usize; fields: usize; const of = holder(Self, LITERAL); };
+type Repeat = struct { value: usize; count: usize; const of = holder(Self, REPEAT); };
+type If = struct { condition: usize; then: usize; otherwise: usize; const of = holder(Self, IF); };
+type Block = struct { statements: usize; tail: usize; const of = holder(Self, BLOCK); };
+type Body = struct { fields: usize; items: usize; facts: usize; const of = holder(Self, STRUCT); };
+type MakeType = struct { arguments: usize; items: usize; const of = holder(Self, MAKE_TYPE); };
+type Function = struct { declaration: usize; const of = holder(Self, FUNCTION); };
+type Assign = struct { target: usize; value: usize; const of = holder(Self, ASSIGN); };
+type While = struct { condition: usize; body: usize; const of = holder(Self, WHILE); };
+type For = struct { name: str; from: usize; to: usize; body: usize; const of = holder(Self, FOR); };
+type Each = struct { name: str; iterable: usize; body: usize; const of = holder(Self, EACH); };
+type Return = struct { value: usize; const of = holder(Self, RETURN); };
+type Use = struct { path: usize; glob: bool; const of = holder(Self, USE); };
+type Fact = struct { name: str; field: str; value: usize; trusted: bool; const of = holder(Self, FACT); };
+type Forall = struct { name: str; annotation: usize; guard: usize; body: usize; const of = holder(Self, FORALL); };
+type Update = struct { target: usize; lines: usize; body: usize; const of = holder(Self, UPDATE); };
+
+type Text = struct {
+    bytes: str;
+
+    fn of(node: &Node) -> Self {
+        if node.kind != TEXT && node.kind != PIECE {
+            panic("a node of kind {node.kind} holds another payload");
+        }
+        node.payload as Self
+    }
+};
+
+type Items = struct {
+    items: usize;
+
+    fn of(node: &Node) -> Self {
+        if node.kind != FORMAT && node.kind != LIST {
+            panic("a node of kind {node.kind} holds another payload");
+        }
+        node.payload as Self
+    }
+};
+
+type Access = struct {
+    base: usize;
+    name: str;
+
+    fn of(node: &Node) -> Self {
+        if node.kind != PATH && node.kind != FIELD {
+            panic("a node of kind {node.kind} holds another payload");
+        }
+        node.payload as Self
+    }
+};
+
+type Let = struct {
+    name: str;
+    annotation: usize;
+    value: usize;
+
+    fn of(node: &Node) -> Self {
+        if node.kind != LET && node.kind != CONST {
+            panic("a node of kind {node.kind} holds another payload");
+        }
+        node.payload as Self
+    }
+};
 
 type Payload = Number | Text | Items | Flag | Named | Access | Call | Binding | Index | Unary | Borrow | Binary | Cast | Literal | Repeat | If | Block | Body | MakeType | Function | Let | Assign | While | For | Each | Return | Use | Fact | Forall | Update | ();
 
@@ -84,4 +133,35 @@ type Node = struct {
     kind: usize;
     at: usize;
     payload: Payload;
+} where {
+    fact number = self.kind == NUMBER => typeof(self.payload) == Number;
+    fact text = self.kind == TEXT || self.kind == PIECE => typeof(self.payload) == Text;
+    fact items = self.kind == FORMAT || self.kind == LIST => typeof(self.payload) == Items;
+    fact flag = self.kind == BOOLEAN => typeof(self.payload) == Flag;
+    fact named = self.kind == NAME => typeof(self.payload) == Named;
+    fact access = self.kind == PATH || self.kind == FIELD => typeof(self.payload) == Access;
+    fact call = self.kind == CALL => typeof(self.payload) == Call;
+    fact binding = self.kind == BINDING => typeof(self.payload) == Binding;
+    fact index = self.kind == INDEX => typeof(self.payload) == Index;
+    fact unary = self.kind == UNARY => typeof(self.payload) == Unary;
+    fact borrow = self.kind == BORROW => typeof(self.payload) == Borrow;
+    fact binary = self.kind == BINARY => typeof(self.payload) == Binary;
+    fact cast = self.kind == CAST => typeof(self.payload) == Cast;
+    fact literal = self.kind == LITERAL => typeof(self.payload) == Literal;
+    fact repeat = self.kind == REPEAT => typeof(self.payload) == Repeat;
+    fact if = self.kind == IF => typeof(self.payload) == If;
+    fact block = self.kind == BLOCK => typeof(self.payload) == Block;
+    fact body = self.kind == STRUCT => typeof(self.payload) == Body;
+    fact make_type = self.kind == MAKE_TYPE => typeof(self.payload) == MakeType;
+    fact function = self.kind == FUNCTION => typeof(self.payload) == Function;
+    fact let = self.kind == LET || self.kind == CONST => typeof(self.payload) == Let;
+    fact assign = self.kind == ASSIGN => typeof(self.payload) == Assign;
+    fact while = self.kind == WHILE => typeof(self.payload) == While;
+    fact for = self.kind == FOR => typeof(self.payload) == For;
+    fact each = self.kind == EACH => typeof(self.payload) == Each;
+    fact return = self.kind == RETURN => typeof(self.payload) == Return;
+    fact use = self.kind == USE => typeof(self.payload) == Use;
+    fact fact = self.kind == FACT => typeof(self.payload) == Fact;
+    fact forall = self.kind == FORALL => typeof(self.payload) == Forall;
+    fact update = self.kind == UPDATE => typeof(self.payload) == Update;
 };

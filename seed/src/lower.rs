@@ -558,7 +558,8 @@ impl Cx<'_, '_> {
         if value.ty == target {
             return Ok(value);
         }
-        if let Some(cast) = self.member_fn(value.ty, "cast", span)? {
+        let cast = if self.pointee(target).is_none() { self.member_fn(value.ty, "cast", span)? } else { None };
+        if let Some(cast) = cast {
             let Value::Fn(convert) = self.eval().call(cast, vec![Value::Type(target)], span)? else { return fail(span, "`cast` must return a function") };
             let result = self.call(convert, vec![value], span)?;
             self.fits(result.ty, target, span)?;

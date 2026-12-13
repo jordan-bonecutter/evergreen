@@ -1,0 +1,95 @@
+type Maybe = struct {
+    value: usize | ();
+    present: bool;
+
+    fn some(value: usize) -> Self {
+        Self { value: value, present: true }
+    }
+
+    fn none() -> Self {
+        Self { value: (), present: false }
+    }
+
+    fn or(self, fallback: usize) -> usize {
+        if self.present { self.value as usize } else { fallback }
+    }
+
+    fn take(&mut self) -> usize {
+        if !self.present {
+            return 0;
+        }
+        let taken = self.value as usize;
+        update self.tagged with {} by {
+            self.value = ();
+            self.present = false;
+        }
+        taken
+    }
+
+    fn put(&mut self, value: usize) {
+        update self.tagged with {} by {
+            self.present = true;
+            self.value = value;
+        }
+    }
+} where {
+    fact tagged = self.present <=> typeof(self.value) == usize;
+};
+
+const CIRCLE = 1;
+const SQUARE = 2;
+
+type Circle = struct {
+    radius: usize;
+
+    fn of(shape: &Shape) -> Self {
+        if shape.kind != CIRCLE {
+            panic("this shape is no circle");
+        }
+        shape.held as Self
+    }
+};
+
+type Square = struct {
+    side: usize;
+};
+
+type Shape = struct {
+    kind: usize;
+    held: Circle | Square;
+
+    fn area(&self) -> usize {
+        if self.kind == SQUARE {
+            let square = self.held as Square;
+            return square.side * square.side;
+        }
+        let circle = Circle::of(self);
+        3 * circle.radius * circle.radius
+    }
+} where {
+    fact circle = self.kind == CIRCLE => typeof(self.held) == Circle;
+    fact square = self.kind == SQUARE => typeof(self.held) == Square;
+};
+
+fn trusted(value: usize | ()) -> usize {
+    fact held = typeof(value) == usize by {trustme};
+    value as usize
+}
+
+fn address(value: &usize) -> usize by {trustme} {
+    value as usize
+}
+
+fn main() {
+    let found = Maybe::some(7);
+    let missing = Maybe::none();
+    print("{found.or(1)} {missing.or(1)}\n");
+    let slot = Maybe::none();
+    slot.put(5);
+    print("{slot.take()} {slot.take()}\n");
+    let round = Shape { kind: CIRCLE, held: Circle { radius: 2 } };
+    let boxy = Shape { kind: SQUARE, held: Square { side: 3 } };
+    print("{round.area()} {boxy.area()}\n");
+    let nine: usize = 9;
+    print("{trusted(nine)} {address(&nine) - address(&nine)}\n");
+}

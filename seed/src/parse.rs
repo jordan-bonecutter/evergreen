@@ -149,6 +149,9 @@ impl Parser {
         while self.eat_word("where") || self.eat_word("ensures") {
             self.bare_expr()?;
         }
+        if self.eat_word("by") {
+            self.block()?;
+        }
         let body = if self.eat("=") { FnBody::Op(self.expr()?) } else { FnBody::Block(self.block()?) };
         Ok(FnDecl { name, ideal, params, result, body, span })
     }

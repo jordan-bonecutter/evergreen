@@ -49,8 +49,19 @@ tag. `std::option::Option` is the model.
 
 `x as T` is the only way to change a type; nothing narrows or widens
 implicitly, except that a `T` fits where `T | ()` is wanted and `&mut T`
-where `&T` is. `as` calls `S::cast(T)` when the source type has one, and
-otherwise views the same bytes as a `T`.
+where `&T` is. `as` calls `S::cast(T)` when the source type has one.
+
+A union cast to one of its members is a proof obligation. The struct that
+holds the union says which member is there:
+
+```evg
+} where {
+    fact tagged = self.present <=> typeof(self.value) == T;
+}
+```
+
+Any other cast, such as an integer to a pointer or `&T` to `&mut T`, compiles
+only inside a `by {trustme}` function.
 
 ## Machines
 

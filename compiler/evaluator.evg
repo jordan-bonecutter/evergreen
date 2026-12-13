@@ -171,7 +171,7 @@ type Evaluator = struct {
         }
         self.scopes.slots[slot] = Slot { state: Slot::DONE, value: value };
         if self.tree.nodes[item].kind == CONST {
-            self.check_annotation((self.tree.nodes[item].payload as Let).annotation, scope, value);
+            self.check_annotation(Let::of(&self.tree.nodes[item]).annotation, scope, value);
         }
         value
     }
@@ -225,12 +225,12 @@ type Evaluator = struct {
     fn item(&mut self, item: usize, scope: usize, name: str) -> Value {
         let kind = self.tree.nodes[item].kind;
         if kind == FUNCTION {
-            return Value::function(self.function((self.tree.nodes[item].payload as Function).declaration, scope));
+            return Value::function(self.function(Function::of(&self.tree.nodes[item]).declaration, scope));
         }
         if kind == USE {
-            return self.resolve((self.tree.nodes[item].payload as Use).path, self.at(item));
+            return self.resolve(Use::of(&self.tree.nodes[item]).path, self.at(item));
         }
-        let value = self.eval((self.tree.nodes[item].payload as Let).value, scope);
+        let value = self.eval(Let::of(&self.tree.nodes[item]).value, scope);
         self.name_type(value, name);
         value
     }
@@ -252,7 +252,7 @@ type Evaluator = struct {
 
     fn glob_target(&mut self, glob: usize) -> usize {
         let at = self.at(glob);
-        let value = self.resolve((self.tree.nodes[glob].payload as Use).path, at);
+        let value = self.resolve(Use::of(&self.tree.nodes[glob]).path, at);
         if value.kind == Value::MODULE {
             return value.id();
         }
@@ -278,7 +278,7 @@ type Evaluator = struct {
     }
 
     fn name_of(&self, node: usize) -> str {
-        (self.tree.nodes[node].payload as Named).name
+        Named::of(&self.tree.nodes[node]).name
     }
 
     fn resolve(&mut self, path: usize, at: usize) -> Value {
@@ -613,7 +613,7 @@ type Evaluator = struct {
     }
 
     fn binding(&self, list: usize, index: usize) -> Binding {
-        self.tree.nodes[self.tree.item(list, index)].payload as Binding
+        Binding::of(&self.tree.nodes[self.tree.item(list, index)])
     }
 
     fn type_at(&mut self, node: usize, scope: usize) -> usize {
@@ -877,7 +877,7 @@ type Evaluator = struct {
     }
 
     fn block(&mut self, node: usize, scope: usize) -> Value {
-        let block = self.tree.nodes[node].payload as Block;
+        let block = Block::of(&self.tree.nodes[node]);
         for i in 0..self.tree.count(block.statements) {
             self.statement(self.tree.item(block.statements, i), scope);
             if self.flow != flow::NEXT {
@@ -901,27 +901,27 @@ type Evaluator = struct {
 
     fn statement(&mut self, node: usize, scope: usize) {
         let kind = self.tree.nodes[node].kind;
-        let payload = self.tree.nodes[node].payload;
+        let found = self.tree.nodes[node];
         if is_expression(kind) {
             self.eval(node, scope);
         } else if kind == LET {
-            self.let_statement(payload as Let, scope);
+            self.let_statement(Let::of(&found), scope);
         } else if kind == ASSIGN {
-            self.assign(payload as Assign, scope);
+            self.assign(Assign::of(&found), scope);
         } else if kind == WHILE {
-            self.while_statement(payload as While, scope);
+            self.while_statement(While::of(&found), scope);
         } else if kind == FOR {
-            self.for_statement(payload as For, scope);
+            self.for_statement(For::of(&found), scope);
         } else if kind == EACH {
-            self.each(payload as Each, scope);
+            self.each(Each::of(&found), scope);
         } else if kind == BREAK {
             self.flow = flow::BREAK;
         } else if kind == CONTINUE {
             self.flow = flow::CONTINUE;
         } else if kind == RETURN {
-            self.return_statement(payload as Return, scope);
+            self.return_statement(Return::of(&found), scope);
         } else if kind == UPDATE {
-            self.block((payload as Update).body, scope);
+            self.block(Update::of(&found).body, scope);
         } else if kind != FACT {
             self.fail(self.at(node), "this cannot be evaluated");
         }
@@ -992,73 +992,73 @@ type Evaluator = struct {
             return Value::unit();
         }
         let kind = self.tree.nodes[node].kind;
-        let payload = self.tree.nodes[node].payload;
+        let found = self.tree.nodes[node];
         let at = self.at(node);
         if kind == NAME {
             return self.mentioned(node, scope);
         }
         if kind == CALL {
-            return self.eval_call(payload as Call, scope, at);
+            return self.eval_call(Call::of(&found), scope, at);
         }
         if kind == NUMBER {
-            return Value::integer((payload as Number).value);
+            return Value::integer(Number::of(&found).value);
         }
         if kind == BINARY {
-            return self.binary(payload as Binary, scope, at);
+            return self.binary(Binary::of(&found), scope, at);
         }
         if kind == PATH {
-            return self.path(payload as Access, scope, at);
+            return self.path(Access::of(&found), scope, at);
         }
         if kind == FIELD {
-            return self.field(payload as Access, scope, at);
+            return self.field(Access::of(&found), scope, at);
         }
         if kind == IF {
-            return self.conditional(payload as If, scope);
+            return self.conditional(If::of(&found), scope);
         }
         if kind == BLOCK {
             return self.block(node, scope);
         }
         if kind == LIST {
-            return self.list((payload as Items).items, scope);
+            return self.list(Items::of(&found).items, scope);
         }
         if kind == INDEX {
-            return self.index(payload as Index, scope, at);
+            return self.index(Index::of(&found), scope, at);
         }
         if kind == TEXT {
-            return self.list_of((payload as Text).bytes);
+            return self.list_of(Text::of(&found).bytes);
         }
         if kind == BOOLEAN {
-            return Value::boolean((payload as Flag).value);
+            return Value::boolean(Flag::of(&found).value);
         }
         if kind == UNIT {
             return Value::unit();
         }
         if kind == UNARY {
-            return self.unary(payload as Unary, scope, at);
+            return self.unary(Unary::of(&found), scope, at);
         }
         if kind == BORROW {
-            return self.borrow(payload as Borrow, scope, at);
+            return self.borrow(Borrow::of(&found), scope, at);
         }
         if kind == CAST {
-            return self.cast(payload as Cast, scope, at);
+            return self.cast(Cast::of(&found), scope, at);
         }
         if kind == LITERAL {
-            return self.literal(payload as Literal, scope, at);
+            return self.literal(Literal::of(&found), scope, at);
         }
         if kind == REPEAT {
-            return self.repeat(payload as Repeat, scope);
+            return self.repeat(Repeat::of(&found), scope);
         }
         if kind == FORMAT {
-            return self.format((payload as Items).items, scope);
+            return self.format(Items::of(&found).items, scope);
         }
         if kind == STRUCT {
-            return self.structure(payload as Body, scope);
+            return self.structure(Body::of(&found), scope);
         }
         if kind == MAKE_TYPE {
-            return self.make_type(payload as MakeType, scope, at);
+            return self.make_type(MakeType::of(&found), scope, at);
         }
         if kind == FUNCTION {
-            return Value::function(self.function((payload as Function).declaration, scope));
+            return Value::function(self.function(Function::of(&found).declaration, scope));
         }
         if kind == FORALL {
             return Value::boolean(true);
@@ -1132,7 +1132,7 @@ type Evaluator = struct {
     }
 
     fn method(&mut self, call: Call, scope: usize, at: usize) -> Value {
-        let access = self.tree.nodes[call.callee].payload as Access;
+        let access = Access::of(&self.tree.nodes[call.callee]);
         let receiver = self.eval(access.base, scope);
         if receiver.kind == Value::LIST && access.name == "len" {
             return Value::count(receiver.span().count);
@@ -1238,7 +1238,7 @@ type Evaluator = struct {
     }
 
     fn literal(&mut self, literal: Literal, scope: usize, at: usize) -> Value {
-        let ty = self.type_at(literal.of, scope);
+        let ty = self.type_at(literal.ty, scope);
         if self.types.all[ty].body == 0 {
             return self.error(at, "`{self.types.show(ty)}` is not a struct");
         }
@@ -1291,7 +1291,7 @@ type Evaluator = struct {
         for i in 0..self.tree.count(pieces) {
             let piece = self.tree.item(pieces, i);
             if self.tree.nodes[piece].kind == PIECE {
-                text.push_str((self.tree.nodes[piece].payload as Text).bytes);
+                text.push_str(Text::of(&self.tree.nodes[piece]).bytes);
             } else {
                 let value = self.eval(piece, scope);
                 self.show_bytes(value, &mut text);
