@@ -114,7 +114,7 @@ impl Verifier {
         }
         for i in 0..self.lowering.program.routines[index].insts.len {
             let inst = self.lowering.program.routines[index].insts[i];
-            if inst.kind == Inst::CLAIM || inst.kind == Inst::NARROW || (inst.kind == Inst::ELEMENT && inst.count == 0) || (inst.kind == Inst::HOLD && inst.number == Inst::PROVEN) || (inst.kind == Inst::CALL && inst.offset == 0 && self.promised(inst.number)) {
+            if inst.kind == Inst::CLAIM || inst.kind == Inst::NARROW || (inst.kind == Inst::ELEMENT && inst.count == 0) || (inst.kind == Inst::HOLD && inst.number == Inst::PROVEN) || (inst.kind == Inst::SHARE && inst.number >= Inst::COPIED) || (inst.kind == Inst::CALL && inst.offset == 0 && self.promised(inst.number)) {
                 return true;
             }
         }
@@ -200,7 +200,7 @@ impl Verifier {
     mut method& hold(inst: Inst) {
         let instance = self.instance(inst);
         let given = inst.number == Inst::GIVEN;
-        if self.excused(instance) || (given && (self.holding.len == DEPTH || self.is_settled(instance))) {
+        if self.excused(instance) || (given && (self.holding.len == DEPTH || self.is_settled(instance) || self.unsure(instance))) {
             return;
         }
         let since = self.assumed.len;
@@ -224,6 +224,16 @@ impl Verifier {
         self.clause = clause;
         self.site = site;
         self.settled.push(Settled { object: instance, since: since });
+    }
+
+    method& unsure(instance: Object) -> bool {
+        for i in 0..self.suspended.len {
+            let other = self.suspended[i];
+            if other.ty == instance.ty && self.exposed[other.spot.region].remote && self.exposed[instance.spot.region].remote {
+                return true;
+            }
+        }
+        false
     }
 
     method& is_settled(instance: Object) -> bool {
@@ -275,10 +285,17 @@ impl Verifier {
             }
         }
         let seen = Vec(Object)::new();
+        let pooled = false;
+        for i in 0..self.suspended.len {
+            pooled = pooled || self.exposed[self.suspended[i].spot.region].remote;
+        }
         for i in 0..inst.count {
             let argument = self.lowering.program.arguments[inst.list + i];
             if self.reaches(self.spot(argument.place), argument.ty, true, &mut seen) {
                 self.lowering.fail(inst.at, "this passes a struct whose fact is being updated, and the callee would assume the fact");
+            }
+            if pooled && self.lowering.sharing(argument.ty) {
+                self.lowering.fail(inst.at, "this passes a `shared` pointer inside an `update` of a struct behind a pointer, and the callee could reach that struct");
             }
         }
     }
@@ -360,7 +377,7 @@ impl Verifier {
 
     mut method& region(count: usize, shared: bool) -> usize {
         for i in 0..count {
-            self.exposed.push(Exposure { shared: shared, vague: false, origin: Origin::none() });
+            self.exposed.push(Exposure { shared: shared, remote: shared, vague: false, origin: Origin::none() });
         }
         self.exposed.len - count
     }
@@ -841,7 +858,75 @@ impl Verifier {
             let variable = self.read(self.spot(inst.from), self.lowering.integer);
             let body = self.read(self.spot(inst.pointer), self.lowering.known.boolean);
             self.write(self.spot(inst.to), self.lowering.known.boolean, self.prover.all(variable, body));
+        } else if kind == Inst::COUNT {
+            self.write(self.spot(inst.to), self.lowering.integer, self.shares(self.instance(inst).spot));
+        } else if kind == Inst::SHARE {
+            self.share(inst);
         }
+    }
+
+    mut method& shares(spot: Spot) -> usize {
+        if !self.exposed[spot.region].remote {
+            return self.prover.number(1);
+        }
+        let at = self.find(spot, 1, Cell::SHARES);
+        if at < self.cells.len {
+            return self.cells[at].term;
+        }
+        let term = self.prover.fresh("shares");
+        self.know(self.prover.at_most(self.prover.number(1), term));
+        self.note(Cell { region: spot.region, offset: spot.offset, size: 1, term: term, ty: self.lowering.integer, kind: Cell::SHARES });
+        term
+    }
+
+    mut method& share(inst: Inst) {
+        let spot = self.instance(inst).spot;
+        let how = inst.number;
+        if how == Inst::STORED {
+            self.stale(spot.region, false);
+            return;
+        }
+        let count = self.shares(spot);
+        let one = self.prover.number(1);
+        if how == Inst::POOLED {
+            self.assume(self.prover.equal(count, one));
+            return;
+        }
+        if how == Inst::UNITED {
+            if !self.prover.prove(self.prover.equal(count, one)) {
+                self.lowering.fail(inst.at, "cannot prove this is the only `shared` pointer to its target");
+            }
+            return;
+        }
+        if how == Inst::DIED && !self.prover.prove(self.prover.less(one, count)) {
+            self.lowering.fail(inst.at, "cannot prove another `shared` pointer to this target remains, and the last one must be cast to `owned`");
+        }
+        let after = if how == Inst::COPIED { self.prover.sum(count, one) } else { self.prover.difference(count, one) };
+        self.note(Cell { region: spot.region, offset: spot.offset, size: 1, term: after, ty: self.lowering.integer, kind: Cell::SHARES });
+        self.stale(spot.region, true);
+        if self.lowering.evaluator.types.all[inst.ty].counted {
+            let kept = inst;
+            kept.number = Inst::PROVEN;
+            self.hold(kept);
+        }
+    }
+
+    mut method& stale(own: usize, counts: bool) {
+        let kept: usize = 0;
+        for i in 0..self.cells.len {
+            let cell = self.cells[i];
+            let shape = self.shape(cell.ty);
+            let number = cell.kind == Cell::VALUE && (shape == NUMERIC || shape == LOGICAL);
+            let wanted = if counts { cell.kind == Cell::SHARES } else { number };
+            if wanted && cell.region != own && self.exposed[cell.region].remote {
+                self.wiped.push(Wipe { region: cell.region, from: cell.offset, to: cell.offset + cell.size });
+                self.unsettle(cell.region, 0, FAR);
+            } else {
+                self.cells[kept] = cell;
+                kept += 1;
+            }
+        }
+        self.cells.truncate(kept);
     }
 
     mut method& run(pointer: usize) -> usize {
@@ -1115,9 +1200,15 @@ impl Verifier {
     }
 
     mut method& disturb(inst: Inst) {
+        let sharing = false;
         for i in 0..inst.count {
             let argument = self.lowering.program.arguments[inst.list + i];
             self.handed(self.spot(argument.place), argument.ty);
+            sharing = sharing || self.lowering.sharing(argument.ty);
+        }
+        if sharing {
+            self.stale(FAR, true);
+            self.stale(FAR, false);
         }
         self.release();
         let to = self.spot(inst.to);
@@ -1188,7 +1279,7 @@ impl Verifier {
                 depth += 1;
             } else if inst.kind == Inst::END {
                 depth -= 1;
-            } else if inst.writes() || inst.kind == Inst::NUMBER || inst.kind == Inst::RELATE || inst.kind == Inst::TYPEOF || inst.kind == Inst::LENGTH || inst.kind == Inst::BIND || inst.kind == Inst::EVERY {
+            } else if inst.writes() || inst.kind == Inst::NUMBER || inst.kind == Inst::RELATE || inst.kind == Inst::TYPEOF || inst.kind == Inst::LENGTH || inst.kind == Inst::BIND || inst.kind == Inst::EVERY || inst.kind == Inst::COUNT {
                 self.clear(inst.to.slot, 0, FAR);
                 if inst.kind == Inst::ADDRESS {
                     self.exposed[inst.from.slot].shared = true;
@@ -1196,7 +1287,7 @@ impl Verifier {
             } else if inst.kind == Inst::TAG && inst.count == 0 {
                 self.clear(inst.pointer.slot, 0, FAR);
             }
-            stirred = stirred || inst.kind == Inst::STORE || inst.kind == Inst::TAG || self.reaching(inst);
+            stirred = stirred || inst.kind == Inst::STORE || inst.kind == Inst::TAG || inst.kind == Inst::SHARE || self.reaching(inst);
             at += 1;
         }
         if stirred {

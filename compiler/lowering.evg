@@ -284,6 +284,13 @@ impl Lowering {
         self.emit(Inst::about(kind, place, how), place.ty, at);
     }
 
+    mut method& watch(ty: usize) {
+        if self.kind(ty) == TypeInfo::STRUCT && self.has_facts(ty) && !self.invariants.contains(&ty) {
+            self.invariants.insert(ty, self.facted.len);
+            self.facted.push(ty);
+        }
+    }
+
     mut method& hold(guard: usize, at: usize) {
         let next = guard;
         while next != 0 {
@@ -488,6 +495,19 @@ impl Lowering {
         self.active(value, at)
     }
 
+    mut method& shares(call: Call, at: usize) -> Operand {
+        if self.evaluator.tree.count(call.arguments) != 1 {
+            self.fail(at, "`share_count(x)` takes one place");
+        }
+        let value = self.expr(self.evaluator.binding(call.arguments, 0).value, 0);
+        let whole = if self.kind(value.ty) == TypeInfo::SHARED { self.deref(value, at) } else { value };
+        let to = self.temp(self.integer, at);
+        let inst = Inst::about(Inst::COUNT, whole, 0);
+        inst.to = to.place;
+        self.emit(inst, whole.ty, at);
+        to
+    }
+
     mut method& active(value: Operand, at: usize) -> Operand {
         let to = self.temp(self.meta, at);
         if self.kind(value.ty) == TypeInfo::UNION {
@@ -675,9 +695,20 @@ impl Lowering {
         if !operand.indirect {
             return operand.place;
         }
+        self.lifted(operand.ty, at);
         let to = self.slot(operand.ty, at);
         self.emit(Inst::load(to, operand.place, operand.offset, self.size(operand.ty, at)), operand.ty, at);
         to
+    }
+
+    mut method& sharing(ty: usize) -> bool {
+        self.ownership.sharing(self.evaluator, ty)
+    }
+
+    mut method& lifted(ty: usize, at: usize) {
+        if !self.trusted && self.ownership.pinned(self.evaluator, ty) {
+            self.fail(at, "`{self.show(ty)}` counts its shares, so it cannot be copied out from behind a pointer");
+        }
     }
 
     mut method& peek(operand: Operand, at: usize) -> Place {
@@ -687,7 +718,13 @@ impl Lowering {
     mut method& store(target: Operand, value: Operand, at: usize) {
         let size = self.size(value.ty, at);
         if target.indirect && !target.mutable {
-            self.fail(at, "this is behind a `&`, so it cannot be assigned");
+            if !target.shared {
+                self.fail(at, "this is behind a `&`, so it cannot be assigned");
+            }
+            if !self.numeric(target.ty, at) && target.ty != self.known.boolean {
+                self.fail(at, "this is behind a `shared` pointer, so only a number or a boolean can be assigned");
+            }
+            self.emit(Inst::about(Inst::SHARE, target, Inst::STORED), target.ty, at);
         }
         if size != 0 {
             self.write(target, value, size, at);
@@ -704,6 +741,7 @@ impl Lowering {
             }
             self.emit(Inst::store(target.place, target.offset, from, size), value.ty, at);
         } else if value.indirect {
+            self.lifted(value.ty, at);
             self.emit(Inst::load(target.place, value.place, value.offset, size), value.ty, at);
         } else {
             self.emit(Inst::copy(target.place, value.place, size), value.ty, at);
@@ -728,7 +766,7 @@ impl Lowering {
         if ty == 0 {
             self.fail(at, "`{self.show(operand.ty)}` cannot be dereferenced");
         }
-        if self.stating && self.kind(operand.ty) == TypeInfo::REF {
+        if self.stating && self.kind(operand.ty) != TypeInfo::OWNED {
             self.fail(at, "a struct's fact reads its own fields and what they own, never through a reference");
         }
         let writable = operand.mutable && (self.kind(operand.ty) == TypeInfo::OWNED || self.evaluator.types.all[operand.ty].mutable);
@@ -736,6 +774,7 @@ impl Lowering {
         if operand.lent || self.kind(operand.ty) == TypeInfo::OWNED {
             inner.guard = operand.guard;
         }
+        inner.shared = self.kind(operand.ty) == TypeInfo::SHARED;
         inner
     }
 
@@ -1331,7 +1370,13 @@ impl Lowering {
         if inward {
             self.narrow(self.deref(value, at), self.pointee(target), at);
         }
-        let checked = inward || self.is_member(value.ty, target) || self.relaxed(value.ty, target) || (lent && self.pointee(value.ty) == self.pointee(target));
+        let same = self.pointee(value.ty) == self.pointee(target);
+        let pooled = same && self.kind(value.ty) == TypeInfo::OWNED && self.kind(target) == TypeInfo::SHARED;
+        let united = same && self.kind(value.ty) == TypeInfo::SHARED && self.kind(target) == TypeInfo::OWNED;
+        if pooled && self.ownership.buried(self.evaluator, self.pointee(target)) {
+            self.fail(at, "`{self.show(self.pointee(target))}` holds a struct that counts its shares, so it cannot be behind a `shared` pointer");
+        }
+        let checked = inward || self.is_member(value.ty, target) || self.relaxed(value.ty, target) || (lent && same) || pooled || united;
         if !checked && !self.trusted {
             self.fail(at, "nothing checks a cast from `{self.show(value.ty)}` to `{self.show(target)}`, so it needs a `by \{trustme\}` function");
         }
@@ -1344,6 +1389,10 @@ impl Lowering {
         }
         let changed = self.temp(target, at);
         self.store(changed, value, at);
+        if pooled || united {
+            let whole = self.deref(changed, at);
+            self.emit(Inst::about(Inst::SHARE, whole, if pooled { Inst::POOLED } else { Inst::UNITED }), whole.ty, at);
+        }
         changed
     }
 
@@ -1472,6 +1521,9 @@ impl Lowering {
         if name == "typeof" {
             return self.holds(call, at);
         }
+        if name == "share_count" {
+            return self.shares(call, at);
+        }
         let callee = self.evaluator.eval(call.callee, self.scope);
         if callee.kind != Value::FUNCTION {
             self.fail(at, "this cannot be called");
@@ -1499,6 +1551,9 @@ impl Lowering {
         }
         if kind == FORALL {
             return self.every(Forall::of(&found), at);
+        }
+        if kind == UPDATE {
+            return self.update(Update::of(&found), at);
         }
         if !pieces {
             let known = self.ideal(node);
@@ -1679,7 +1734,8 @@ impl Lowering {
             return false;
         }
         if kind == UPDATE {
-            return self.update(Update::of(&found), at);
+            let value = self.update(Update::of(&found), at);
+            return self.is_never(value.ty);
         }
         if kind == RETURN {
             let result = Return::of(&found).value;
@@ -1698,7 +1754,7 @@ impl Lowering {
         true
     }
 
-    mut method& update(update: Update, at: usize) -> bool {
+    mut method& update(update: Update, at: usize) -> Operand {
         let target = self.evaluator.tree.nodes[update.target];
         if target.kind != FIELD {
             self.fail(at, "an `update` names a fact, as in `update self.name with`");
@@ -1732,7 +1788,7 @@ impl Lowering {
         self.insts.push(Inst::mark(Inst::REAL));
         self.about(Inst::RESUME, place, 0, at);
         self.about(Inst::HOLD, place, Inst::PROVEN, at);
-        self.is_never(value.ty)
+        value
     }
 
     mut method& assigned(assign: Assign, target: Operand) -> Operand {

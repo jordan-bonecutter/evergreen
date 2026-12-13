@@ -1,0 +1,26 @@
+use std::alloc::make;
+use std::alloc::unmake;
+use std::counted::Counted;
+use std::mem::forget;
+
+fn run(pointer: &shared(Counted(u64)), other: &shared(Counted(u64))) -> shared(Counted(u64))
+    ensures other.count == old(other.count)
+{
+    if pointer.count == usize::MAX {
+        panic("full");
+    }
+    update pointer.count_is_accurate with {
+        pointer.count == old(pointer.count) + 1;
+        share_count(*pointer) == old(share_count(*pointer)) + 1;
+    } by {
+        pointer.count += 1;
+        *pointer
+    }
+}
+
+fn main() {
+    let first = make(Counted(u64))(Counted(u64) { data: 7, count: 1 }) as shared(Counted(u64));
+    let second = run(&first, &first);
+    forget(shared(Counted(u64)))(first);
+    forget(shared(Counted(u64)))(second);
+}

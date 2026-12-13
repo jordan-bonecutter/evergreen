@@ -40,6 +40,7 @@ how a template asks about its type: `if has_member(T, "drop") { ... }`.
 | `A \| B` | raw union: storage for either, no tag |
 | `&T`, `&mut T` | borrows |
 | `owned(T)` | a pointer that owns what it points at |
+| `shared(T)` | one of several pointers that own it together |
 | `array_head(T)` | the first of an unknown number of `T`s; only useful behind a pointer |
 | `array_head(T, n: ideal E)` | the first of `E` `T`s |
 | `array(T, n)` | `n` `T`s in place |
@@ -155,6 +156,47 @@ at least 0 and the divisor above 0, so `len / 2 <= len`.
 
 Any other cast, such as an integer to a pointer or `&T` to `&mut T`, compiles
 only inside a `by {trustme}` function.
+
+## Shared pointers
+
+`owned(T) as shared(T)` makes the first `shared` pointer. Reading one from
+behind a pointer makes another, and one dies where its variable does.
+`share_count(x)` is how many point at `x`. It exists only in facts, so the
+target keeps a real count beside it:
+
+```evg
+struct {
+    data: T;
+    count: usize;
+} where {
+    fact count_is_accurate = self.count == share_count(self);
+}
+```
+
+A copy or a death breaks that fact, so each goes in an `update` that also
+writes `count`. Only a number or a boolean is written through a `shared`.
+A `shared` may die only while another remains. The last one is cast back:
+`shared(T) as owned(T)` is the obligation `share_count == 1`. This is
+`Rc::drop`:
+
+```evg
+if self.payload.count > 1 {
+    update self.payload.count_is_accurate with {
+        self.payload.count == old(self.payload.count) - 1;
+        share_count(self.payload) == old(share_count(self.payload)) - 1;
+    } by {
+        self.payload.count -= 1;
+        let gone = self.payload;
+    }
+} else {
+    unmake(Counted(T))(self.payload as owned(Counted(T)));
+}
+```
+
+Two `shared` pointers may have one target, so a write through one forgets
+the numbers behind the others, and a call that is handed one forgets them
+all. A fact that holds `share_count` is read from the struct again after
+either.
 
 ## Machines
 
@@ -278,6 +320,8 @@ String)` on each hole. Write `\{` for a brace.
 | `std::search` | `partition_point(T, Key, before)`: a binary search of a `Vec(T)` for the first item that is not `before` a key |
 | `std::grid`, `std::cell` | `Grid(T)`: `filled`, `grid[cell]`. `Cell`: `column`, `row`, `left`, `right`, `above`, `below` |
 | `std::map` | `HashMap(K, V)`: `insert`, `get`, `contains`, `map[&key]`. `K` needs `hash` and `eq` |
+| `std::rc` | `Rc(T)`: `new`, `copy`, `get`. The value is dropped with the last copy |
+| `std::alloc` | `make(T)(value)` puts a value behind an `owned(T)` and `unmake(T)(pointer)` takes it back |
 | `std::io` | `print`, `eprint`, `panic` |
 | `std::fs`, `std::env` | `read_file(path)`, `argument(i)` |
 | `core::integer` | `power(T)`, `digit_counter(T)`: `const pow = power(u64);` |

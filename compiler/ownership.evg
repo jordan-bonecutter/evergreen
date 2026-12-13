@@ -8,15 +8,19 @@ type Ownership = struct {
     answers: Vec(u8);
     spans: Vec(Option(Span));
     leaves: Vec(Leaf);
+    pins: Vec(u8);
+    reach: Vec(u8);
+    cycles: usize;
 };
 
 impl Ownership {
     const UNKNOWN = 0;
     const PLAIN = 1;
     const OWNING = 2;
+    const VISITING = 3;
 
     fn new() -> Self {
-        Self { answers: Vec(u8)::new(), spans: Vec(Option(Span))::new(), leaves: Vec(Leaf)::new() }
+        Self { answers: Vec(u8)::new(), spans: Vec(Option(Span))::new(), leaves: Vec(Leaf)::new(), pins: Vec(u8)::new(), reach: Vec(u8)::new(), cycles: 0 }
     }
 
     mut method& owning(evaluator: &mut Evaluator, ty: usize) -> bool {
@@ -32,7 +36,7 @@ impl Ownership {
 
     mut method& holds(evaluator: &mut Evaluator, ty: usize) -> bool {
         let kind = evaluator.types.all[ty].kind;
-        if kind == TypeInfo::OWNED {
+        if kind == TypeInfo::OWNED || kind == TypeInfo::SHARED {
             return true;
         }
         if kind == TypeInfo::ARRAY {
@@ -60,6 +64,71 @@ impl Ownership {
         false
     }
 
+    mut method& pinned(evaluator: &mut Evaluator, ty: usize) -> bool {
+        while self.pins.len <= ty {
+            self.pins.push(UNKNOWN);
+        }
+        if self.pins[ty] == UNKNOWN {
+            let pinned = evaluator.types.all[ty].counted || self.any(evaluator, ty, false);
+            self.pins[ty] = if pinned { OWNING } else { PLAIN };
+        }
+        self.pins[ty] == OWNING
+    }
+
+    mut method& buried(evaluator: &mut Evaluator, ty: usize) -> bool {
+        if evaluator.types.all[ty].counted { self.any(evaluator, ty, false) } else { self.pinned(evaluator, ty) }
+    }
+
+    mut method& sharing(evaluator: &mut Evaluator, ty: usize) -> bool {
+        let found = self.reaches(evaluator, ty);
+        self.reach[ty] = if found { OWNING } else { PLAIN };
+        found
+    }
+
+    mut method& reaches(evaluator: &mut Evaluator, ty: usize) -> bool {
+        while self.reach.len <= ty {
+            self.reach.push(UNKNOWN);
+        }
+        if self.reach[ty] == VISITING {
+            self.cycles += 1;
+        }
+        if self.reach[ty] != UNKNOWN {
+            return self.reach[ty] == OWNING;
+        }
+        let cycles = self.cycles;
+        self.reach[ty] = VISITING;
+        let found = evaluator.types.all[ty].kind == TypeInfo::SHARED || self.any(evaluator, ty, true);
+        self.reach[ty] = if found { OWNING } else if self.cycles == cycles { PLAIN } else { UNKNOWN };
+        found
+    }
+
+    mut method& part(evaluator: &mut Evaluator, ty: usize, deep: bool) -> bool {
+        if deep { self.reaches(evaluator, ty) } else { self.pinned(evaluator, ty) }
+    }
+
+    mut method& any(evaluator: &mut Evaluator, ty: usize, deep: bool) -> bool {
+        let info = evaluator.types.all[ty];
+        if info.kind == TypeInfo::ARRAY || info.kind == TypeInfo::ARRAY_HEAD || (deep && info.is_pointer()) {
+            return self.part(evaluator, info.of, deep);
+        }
+        if info.kind == TypeInfo::UNION {
+            for i in 0..info.count {
+                if self.part(evaluator, evaluator.types.members[info.of + i], deep) {
+                    return true;
+                }
+            }
+        }
+        if info.kind == TypeInfo::STRUCT {
+            let fields = evaluator.fields(ty, 0);
+            for i in 0..fields.count {
+                if self.part(evaluator, evaluator.types.field(fields, i).ty, deep) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     mut method& parts(evaluator: &mut Evaluator, ty: usize, apart: bool, at: usize) -> Span {
         let key = ty * 2 + apart as usize;
         while self.spans.len <= key {
@@ -78,7 +147,7 @@ impl Ownership {
         }
         let kind = evaluator.types.all[ty].kind;
         let whole = kind == TypeInfo::STRUCT && !apart && destructor(evaluator, ty) != 0;
-        if kind == TypeInfo::OWNED || whole {
+        if kind == TypeInfo::OWNED || kind == TypeInfo::SHARED || whole {
             self.leaves.push(Leaf { offset: 0, size: evaluator.types.all[ty].size, ty: ty });
             return Span { start: self.leaves.len - 1, count: 1 };
         }

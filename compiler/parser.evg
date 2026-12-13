@@ -108,7 +108,7 @@ impl Parser {
         if found.kind == STRUCT {
             let body = Body::of(&found);
             let members = self.members(body.items);
-            self.tree.nodes[target] = Node { kind: STRUCT, at: found.at, payload: Body { fields: body.fields, items: members, facts: body.facts } };
+            self.tree.nodes[target] = Node { kind: STRUCT, at: found.at, payload: Body { fields: body.fields, items: members, facts: body.facts, counted: body.counted } };
         } else {
             let made = MakeType::of(&found);
             let members = self.members(made.items);
@@ -269,16 +269,21 @@ impl Parser {
                 self.expect(";");
             }
         }
+        let stated = self.at;
         if self.eat("where") {
             self.expect("\{");
             while !self.eat("\}") {
                 facts.push(self.fact("", false));
             }
         }
+        let counted = false;
+        for i in stated..self.at {
+            counted = counted || self.tokens[i].text == "share_count";
+        }
         let field_list = self.tree.list(&fields);
         let item_list: usize = if self.eat("impl") { self.members(Tree::EMPTY) } else { Tree::EMPTY };
         let fact_list = self.tree.list(&facts);
-        Body { fields: field_list, items: item_list, facts: fact_list }
+        Body { fields: field_list, items: item_list, facts: fact_list, counted: counted }
     }
 
     mut method& trustme() {
@@ -338,7 +343,8 @@ impl Parser {
                 continue;
             }
             let statement = self.statement();
-            if is_expression(self.tree.nodes.index(statement).kind) && !self.finish_statement(statement) {
+            let kind = self.tree.nodes.index(statement).kind;
+            if (kind == UPDATE && self.is("\}")) || (is_expression(kind) && !self.finish_statement(statement)) {
                 tail = statement;
                 self.expect("\}");
                 break;

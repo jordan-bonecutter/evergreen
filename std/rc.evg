@@ -1,0 +1,44 @@
+use std::alloc::make;
+use std::alloc::unmake;
+use std::counted::Counted;
+
+ideal fn Rc(T: type) -> type {
+    struct {
+        payload: shared(Counted(T));
+    } impl {
+        fn new(value: T) -> Self {
+            Self { payload: make(Counted(T))(Counted(T) { data: value, count: 1 }) as shared(Counted(T)) }
+        }
+
+        method& copy() -> Self {
+            update self.payload.count_is_accurate with {
+                self.payload.count == old(self.payload.count) + 1;
+                share_count(self.payload) == old(share_count(self.payload)) + 1;
+            } by {
+                if self.payload.count == usize::MAX {
+                    panic("an Rc cannot be shared more than {usize::MAX} times");
+                }
+                self.payload.count += 1;
+                Self { payload: self.payload }
+            }
+        }
+
+        method& get() -> &T {
+            &self.payload.data
+        }
+
+        method drop() {
+            if self.payload.count > 1 {
+                update self.payload.count_is_accurate with {
+                    self.payload.count == old(self.payload.count) - 1;
+                    share_count(self.payload) == old(share_count(self.payload)) - 1;
+                } by {
+                    self.payload.count -= 1;
+                    let gone = self.payload;
+                }
+            } else {
+                unmake(Counted(T))(self.payload as owned(Counted(T)));
+            }
+        }
+    }
+}

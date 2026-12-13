@@ -2,6 +2,7 @@ use inst::Inst;
 use jump::Jump;
 use leaf::Leaf;
 use lowering::Lowering;
+use operand::Operand;
 use ownership::destructor;
 use patch::Patch;
 use place::Place;
@@ -193,7 +194,11 @@ impl Check {
             self.used(inst.from, self.lowering.evaluator.types.all[inst.ty].size, inst.at);
         } else if kind == Inst::LOAD {
             self.used(inst.pointer, pointer, inst.at);
-            if self.whole(inst.ty, inst.at).count != 0 {
+            if self.kind(inst.ty) == TypeInfo::SHARED {
+                let start = self.extra.len;
+                self.share(inst.to, inst.ty, Inst::COPIED, inst.at);
+                self.attach(index + 1, start);
+            } else if self.whole(inst.ty, inst.at).count != 0 {
                 self.fail(inst.at, "this is behind a reference, so it cannot be moved out");
             }
             self.write(inst.to, inst.size, index);
@@ -309,8 +314,25 @@ impl Check {
                 if self.kind(leaf.ty) == TypeInfo::OWNED {
                     self.fail(self.slot(slot).at, "{self.named(slot)} holds an `owned` pointer that is never released");
                 }
-                self.call_drop(Place { slot: slot, offset: leaf.offset }, leaf.size, leaf.ty);
+                self.ended(Place { slot: slot, offset: leaf.offset }, leaf.size, leaf.ty, self.slot(slot).at);
             }
+        }
+    }
+
+    mut method& share(pointer: Place, ty: usize, how: usize, at: usize) {
+        let whole = self.lowering.pointee(ty);
+        self.lowering.watch(whole);
+        let inst = Inst::about(Inst::SHARE, Operand::behind(whole, pointer, 0, false), how);
+        inst.ty = whole;
+        inst.at = at;
+        self.extra.push(inst);
+    }
+
+    mut method& ended(place: Place, size: usize, ty: usize, at: usize) {
+        if self.kind(ty) == TypeInfo::SHARED {
+            self.share(place, ty, Inst::DIED, at);
+        } else {
+            self.call_drop(place, size, ty);
         }
     }
 
@@ -337,7 +359,7 @@ impl Check {
             slots.push(Storage { size: leaf.size, alignment: self.lowering.evaluator.types.all[leaf.ty].alignment, incoming: Option(usize)::none(), ty: leaf.ty, name: "", at: inst.at });
             let held = Place { slot: slots.len - 1, offset: 0 };
             self.extra.push(Inst::load(held, inst.pointer, inst.offset + leaf.offset, leaf.size));
-            self.call_drop(held, leaf.size, leaf.ty);
+            self.ended(held, leaf.size, leaf.ty, inst.at);
         }
         self.attach(index, start);
     }
