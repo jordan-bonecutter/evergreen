@@ -47,6 +47,9 @@ how a template asks about its type: `if has_member(T, "drop") { ... }`.
 Uninitialized storage is `T | ()`. A tagged value is a struct of a union and a
 tag. `std::option::Option` is the model.
 
+`a[i]` on an `array(T, n)` is a proof obligation: `i < n`. A loop bound or an
+`if` that panics is enough.
+
 `x as T` is the only way to change a type; nothing narrows or widens
 implicitly, except that a `T` fits where `T | ()` is wanted and `&mut T`
 where `&T` is. `as` calls `S::cast(T)` when the source type has one.

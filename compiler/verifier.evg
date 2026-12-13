@@ -105,7 +105,7 @@ type Verifier = struct {
         }
         for i in 0..self.lowering.program.routines[index].insts.len {
             let inst = self.lowering.program.routines[index].insts[i];
-            if inst.kind == Inst::CLAIM || inst.kind == Inst::NARROW || (inst.kind == Inst::HOLD && inst.number == Inst::PROVEN) || (inst.kind == Inst::CALL && self.promised(inst.number)) {
+            if inst.kind == Inst::CLAIM || inst.kind == Inst::NARROW || (inst.kind == Inst::ELEMENT && inst.count == 0) || (inst.kind == Inst::HOLD && inst.number == Inst::PROVEN) || (inst.kind == Inst::CALL && self.promised(inst.number)) {
                 return true;
             }
         }
@@ -665,9 +665,7 @@ type Verifier = struct {
         } else if kind == Inst::STORE {
             self.sent(self.spot(inst.from), self.behind(inst.pointer).shifted(inst.offset), inst);
         } else if kind == Inst::ELEMENT {
-            let whole = self.behind(inst.pointer);
-            self.clear(whole.region, whole.offset, whole.offset + self.reach(inst.ty));
-            self.point(inst.to, self.prover.fresh("element"));
+            self.element(inst);
         } else if kind == Inst::OFFSET {
             let whole = self.behind(inst.pointer);
             self.point(inst.to, self.pointer(whole.shifted(inst.offset)));
@@ -705,6 +703,20 @@ type Verifier = struct {
         } else if kind == Inst::NARROW {
             self.narrow(inst);
         }
+    }
+
+    fn element(&mut self, inst: Inst) {
+        let whole = self.behind(inst.pointer);
+        let info = self.lowering.evaluator.types.all[inst.ty];
+        if inst.count == 0 && info.kind == TypeInfo::ARRAY {
+            let index = self.read(self.spot(inst.from), inst.offset);
+            let inside = self.prover.both(self.prover.at_most(self.prover.number(0), index), self.prover.less(index, self.prover.number(info.count as isize)));
+            if !self.prover.prove(inside) {
+                self.lowering.fail(inst.at, "cannot prove this index is inside the array");
+            }
+        }
+        self.clear(whole.region, whole.offset, whole.offset + self.reach(inst.ty));
+        self.point(inst.to, self.prover.fresh("element"));
     }
 
     fn literal(&mut self, inst: Inst) {
