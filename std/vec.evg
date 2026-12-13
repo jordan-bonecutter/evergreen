@@ -30,7 +30,13 @@ ideal fn Vec(T: type) -> type {
         capacity: usize;
         len: usize;
         data: () | owned(array_head(T | (), n: ideal self.capacity));
-
+    } where {
+        fact length_fits = self.len <= self.capacity;
+        fact empty_is_null = self.capacity == 0 <=> typeof(self.data) == ();
+        fact initialized_up_to_length = forall(i: Integer) where 0 <= i && i < self.capacity {
+            typeof(self.data[i]) == T <=> i < self.len
+        };
+    } impl {
         fn new() -> Self {
             Self { capacity: 0, len: 0, data: () }
         }
@@ -54,22 +60,22 @@ ideal fn Vec(T: type) -> type {
             items
         }
 
-        fn len(&self) -> usize {
+        method& len() -> usize {
             self.len
         }
 
-        fn is_empty(&self) -> bool {
+        method& is_empty() -> bool {
             self.len == 0
         }
 
-        fn reserve(&mut self, extra: usize) ensures extra <= self.capacity - self.len {
+        mut method& reserve(extra: usize) ensures extra <= self.capacity - self.len {
             if extra <= self.capacity - self.len {
                 return;
             }
             resize(T)(&mut self.data, &mut self.capacity, grown(self.capacity, self.len, extra));
         }
 
-        fn push(&mut self, value: T) {
+        mut method& push(value: T) {
             self.reserve(1);
             update self.initialized_up_to_length with {
                 typeof(self.data[old(self.len)]) == T;
@@ -80,7 +86,7 @@ ideal fn Vec(T: type) -> type {
             }
         }
 
-        fn pop(&mut self) -> Option(T) {
+        mut method& pop() -> Option(T) {
             if self.len == 0 {
                 return Option(T)::none();
             }
@@ -95,43 +101,43 @@ ideal fn Vec(T: type) -> type {
             Option(T)::some(value)
         }
 
-        fn index(&self, at: usize) -> &T {
+        method& index(at: usize) -> &T {
             if at >= self.len {
                 past_end(at, self.len);
             }
             &self.data[at] as &T
         }
 
-        fn last(&self) -> &T {
+        method& last() -> &T {
             if self.len == 0 {
                 panic("an empty Vec has no last item");
             }
             self.index(self.len - 1)
         }
 
-        fn index_mut(&mut self, at: usize) -> &mut T {
+        mut method& index_mut(at: usize) -> &mut T {
             if at >= self.len {
                 past_end(at, self.len);
             }
             &mut self.data[at] as &mut T
         }
 
-        fn last_mut(&mut self) -> &mut T {
+        mut method& last_mut() -> &mut T {
             if self.len == 0 {
                 panic("an empty Vec has no last item");
             }
             self.index_mut(self.len - 1)
         }
 
-        fn take(&mut self) -> Self {
+        mut method& take() -> Self {
             replace(Self)(self, Self::new())
         }
 
-        fn clear(&mut self) {
+        mut method& clear() {
             self.truncate(0);
         }
 
-        fn truncate(&mut self, len: usize) {
+        mut method& truncate(len: usize) {
             if has_member(T, "drop") {
                 while self.len > len {
                     self.pop();
@@ -146,12 +152,12 @@ ideal fn Vec(T: type) -> type {
             }
         }
 
-        fn drop(self) {
+        method drop() {
             self.truncate(0);
             free(T)(self.data, self.capacity);
         }
 
-        fn swap(&mut self, a: usize, b: usize) {
+        mut method& swap(a: usize, b: usize) {
             if a >= self.len {
                 past_end(a, self.len);
             }
@@ -163,7 +169,7 @@ ideal fn Vec(T: type) -> type {
             self.data[b] = held;
         }
 
-        fn insert(&mut self, at: usize, value: T) {
+        mut method& insert(at: usize, value: T) {
             if at > self.len {
                 panic("cannot insert at {at} in a Vec of {self.len}");
             }
@@ -173,7 +179,7 @@ ideal fn Vec(T: type) -> type {
             }
         }
 
-        fn remove(&mut self, at: usize) -> T {
+        mut method& remove(at: usize) -> T {
             if at >= self.len {
                 past_end(at, self.len);
             }
@@ -183,20 +189,20 @@ ideal fn Vec(T: type) -> type {
             self.pop().unwrap()
         }
 
-        fn extend(&mut self, other: &Self) {
+        mut method& extend(other: &Self) {
             self.reserve(other.len);
             for i in 0..other.len {
                 self.push(if has_member(T, "copy") { other.index(i).copy() } else { *other.index(i) });
             }
         }
 
-        fn copy(&self) -> Self {
+        method& copy() -> Self {
             let items = Self::new();
             items.extend(self);
             items
         }
 
-        fn dedup(&mut self) {
+        mut method& dedup() {
             let kept: usize = 0;
             for i in 0..self.len {
                 if kept == 0 || *self.index(i) != *self.index(kept - 1) {
@@ -207,7 +213,7 @@ ideal fn Vec(T: type) -> type {
             self.truncate(kept);
         }
 
-        fn eq(&self, other: &Self) -> bool {
+        method& eq(other: &Self) -> bool {
             if self.len != other.len {
                 return false;
             }
@@ -219,7 +225,7 @@ ideal fn Vec(T: type) -> type {
             true
         }
 
-        fn hash(&self) -> u64 {
+        method& hash() -> u64 {
             let hash: u64 = BASIS;
             for i in 0..self.len {
                 hash = (hash ^ self.index(i).hash()) * PRIME;
@@ -227,11 +233,11 @@ ideal fn Vec(T: type) -> type {
             hash
         }
 
-        fn iter(&self) -> VecIter(T) {
+        method& iter() -> VecIter(T) {
             VecIter(T) { items: self, at: 0 }
         }
 
-        fn contains(&self, value: &T) -> bool {
+        method& contains(value: &T) -> bool {
             for i in 0..self.len {
                 if *self.index(i) == *value {
                     return true;
@@ -240,7 +246,7 @@ ideal fn Vec(T: type) -> type {
             false
         }
 
-        fn sum(&self) -> T {
+        method& sum() -> T {
             let total: T = 0;
             for i in 0..self.len {
                 total += *self.index(i);
@@ -248,7 +254,7 @@ ideal fn Vec(T: type) -> type {
             total
         }
 
-        fn binary_search(&self, wanted: &T) -> Option(usize) {
+        method& binary_search(wanted: &T) -> Option(usize) {
             let at = partition_point(T, &T, fn(item: &T, wanted: &T) -> bool { *item < *wanted })(self, wanted);
             if at < self.len && *self.index(at) == *wanted {
                 Option(usize)::some(at)
@@ -261,18 +267,12 @@ ideal fn Vec(T: type) -> type {
             sorter(T, less)
         }
 
-        fn sort(&mut self) {
+        mut method& sort() {
             self.sort_by(fn(a: &T, b: &T) -> bool { *a < *b });
         }
 
-        fn sort_descending(&mut self) {
+        mut method& sort_descending() {
             self.sort_by(fn(a: &T, b: &T) -> bool { *b < *a });
         }
-    } where {
-        fact length_fits = self.len <= self.capacity;
-        fact empty_is_null = self.capacity == 0 <=> typeof(self.data) == ();
-        fact initialized_up_to_length = forall(i: Integer) where 0 <= i && i < self.capacity {
-            typeof(self.data[i]) == T <=> i < self.len
-        };
     }
 }

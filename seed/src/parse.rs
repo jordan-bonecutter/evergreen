@@ -30,7 +30,12 @@ pub fn parse(tokens: Vec<Token>) -> Res<Vec<Rc<Item>>> {
     let mut parser = Parser { tokens, at: 0 };
     let mut items = Vec::new();
     while parser.peek() != &Tok::End {
-        items.extend(parser.item()?);
+        if parser.starts("impl") {
+            parser.at += 1;
+            parser.attach(&mut items)?;
+        } else {
+            items.extend(parser.item(false)?);
+        }
     }
     Ok(items)
 }
@@ -92,7 +97,47 @@ impl Parser {
         }
     }
 
-    fn item(&mut self) -> Res<Option<Rc<Item>>> {
+    fn attach(&mut self, items: &mut [Rc<Item>]) -> Res<()> {
+        let span = self.span();
+        let name = self.ident()?;
+        let members = self.members()?;
+        for item in items {
+            if let Some(Item::Const { name: found, value }) = Rc::get_mut(item)
+                && *found == name
+                && let ExprKind::Struct(body) | ExprKind::MakeType(_, body) = &mut value.kind
+                && let Some(body) = Rc::get_mut(body)
+            {
+                body.items.extend(members);
+                return Ok(());
+            }
+        }
+        fail(span, format!("`impl {name}` needs `type {name} = struct` above it in this file"))
+    }
+
+    fn members(&mut self) -> Res<Vec<Rc<Item>>> {
+        self.expect("{")?;
+        let mut items = Vec::new();
+        while !self.eat("}") {
+            items.extend(self.item(true)?);
+        }
+        Ok(items)
+    }
+
+    fn method(&mut self, mutable: bool, span: Span) -> Res<FnDecl> {
+        let own = Expr { kind: ExprKind::Name("Self".to_owned()), span };
+        let receiver = if self.eat("&") {
+            Expr { kind: ExprKind::Ref(mutable, Box::new(own)), span }
+        } else if mutable {
+            return fail(self.span(), format!("expected `&`, found {}", self.shown()));
+        } else {
+            own
+        };
+        let mut decl = self.function(false, span)?;
+        decl.params.insert(0, ("self".to_owned(), receiver));
+        Ok(decl)
+    }
+
+    fn item(&mut self, member: bool) -> Res<Option<Rc<Item>>> {
         let span = self.span();
         if self.eat_word("use") {
             let mut path = vec![self.ident()?];
@@ -124,9 +169,12 @@ impl Parser {
             self.expect(";")?;
             return Ok(Some(Rc::new(Item::Const { name, value })));
         }
+        let mutable = member && self.word("mut") && matches!(self.ahead(1), Tok::Ident(next) if next == "method");
+        self.at += mutable as usize;
         let ideal = self.eat_word("ideal");
-        if self.eat_word("fn") {
-            let decl = self.function(ideal, span)?;
+        let method = member && !ideal && self.eat_word("method");
+        if method || self.eat_word("fn") {
+            let decl = if method { self.method(mutable, span)? } else { self.function(ideal, span)? };
             if matches!(decl.body, FnBody::Op(_)) {
                 self.expect(";")?;
             }
@@ -157,20 +205,7 @@ impl Parser {
     }
 
     fn param(&mut self) -> Res<(String, Expr)> {
-        let span = self.span();
-        let own = |kind| Expr { kind, span };
-        let own_type = || Box::new(Expr { kind: ExprKind::Name("Self".to_owned()), span });
-        if self.eat("&") {
-            let mutable = self.eat_word("mut");
-            if !self.eat_word("self") {
-                return fail(self.span(), "expected `self`");
-            }
-            return Ok(("self".to_owned(), own(ExprKind::Ref(mutable, own_type()))));
-        }
         let name = self.ident()?;
-        if name == "self" && !self.is(":") {
-            return Ok((name, *own_type()));
-        }
         self.expect(":")?;
         Ok((name, self.expr()?))
     }
@@ -179,17 +214,13 @@ impl Parser {
         self.expect("{")?;
         let mut body = Body::default();
         while !self.eat("}") {
-            if matches!(self.ahead(1), Tok::Punct(":")) {
-                let name = self.ident()?;
-                self.expect(":")?;
-                body.fields.push((name, self.expr()?));
-                if self.eat_word("where") {
-                    self.skip_fact();
-                } else {
-                    self.expect(";")?;
-                }
+            let name = self.ident()?;
+            self.expect(":")?;
+            body.fields.push((name, self.expr()?));
+            if self.eat_word("where") {
+                self.skip_fact();
             } else {
-                body.items.extend(self.item()?);
+                self.expect(";")?;
             }
         }
         if self.eat_word("where") {
@@ -197,6 +228,9 @@ impl Parser {
             while !self.eat("}") {
                 self.skip_fact();
             }
+        }
+        if self.eat_word("impl") {
+            body.items.extend(self.members()?);
         }
         Ok(body)
     }
@@ -389,7 +423,8 @@ impl Parser {
                 let arguments = self.arguments()?;
                 let makes_type = matches!(&value.kind, ExprKind::Name(name) if name == "make_type");
                 value = if makes_type {
-                    let body = if self.is("{") { self.body()? } else { Body::default() };
+                    let items = if self.eat_word("impl") { self.members()? } else { Vec::new() };
+                    let body = Body { fields: Vec::new(), items };
                     Expr { kind: ExprKind::MakeType(arguments, Rc::new(body)), span }
                 } else {
                     Expr { kind: ExprKind::Call(Box::new(value), arguments), span }

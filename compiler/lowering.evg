@@ -59,7 +59,9 @@ type Lowering = struct {
     granted: bool;
     invariants: HashMap(usize, usize);
     facted: Vec(usize);
+};
 
+impl Lowering {
     const DEEPEST = 2000;
     const UNSEEN = 0;
     const LOCAL = 1;
@@ -104,11 +106,11 @@ type Lowering = struct {
         }
     }
 
-    fn start(&mut self, main: usize) {
+    mut method& start(main: usize) {
         self.request(main);
     }
 
-    fn pending(&mut self) {
+    mut method& pending() {
         while self.program.routines.len < self.queue.len || self.program.facts.len < self.facted.len {
             if self.program.routines.len < self.queue.len {
                 let id = self.queue[self.program.routines.len];
@@ -123,14 +125,14 @@ type Lowering = struct {
         }
     }
 
-    fn begin(&mut self, scope: usize) {
+    mut method& begin(scope: usize) {
         self.scope = scope;
         self.locals.clear();
         self.guards.clear();
         self.guards.push(Guard { place: self.nothing, next: 0 });
     }
 
-    fn invariant(&mut self, ty: usize) -> Routine {
+    mut method& invariant(ty: usize) -> Routine {
         let info = self.evaluator.types.all[ty];
         self.begin(info.scope);
         self.ghost = true;
@@ -154,12 +156,12 @@ type Lowering = struct {
         Routine { slots: self.slots.take(), insts: self.insts.take() }
     }
 
-    fn struct_fact(&self, facts: usize, index: usize) -> Fact {
+    method& struct_fact(facts: usize, index: usize) -> Fact {
         let found = self.evaluator.tree.expect(self.evaluator.tree.item(facts, index), FACT);
         Fact::of(&found)
     }
 
-    fn has_facts(&self, ty: usize) -> bool {
+    method& has_facts(ty: usize) -> bool {
         let facts = self.evaluator.types.all[ty].facts;
         for i in 0..self.evaluator.tree.count(facts) {
             if self.struct_fact(facts, i).field == "" {
@@ -169,7 +171,7 @@ type Lowering = struct {
         self.measures(self.evaluator.types.all[ty].body)
     }
 
-    fn measures(&self, bindings: usize) -> bool {
+    method& measures(bindings: usize) -> bool {
         for i in 0..self.evaluator.tree.count(bindings) {
             if self.length(self.evaluator.binding(bindings, i).value) != NONE {
                 return true;
@@ -178,7 +180,7 @@ type Lowering = struct {
         false
     }
 
-    fn named(&self, node: usize, callee: str, name: str) -> usize {
+    method& named(node: usize, callee: str, name: str) -> usize {
         let found = self.evaluator.tree.nodes[node];
         if found.kind != CALL {
             return NONE;
@@ -197,12 +199,12 @@ type Lowering = struct {
         NONE
     }
 
-    fn inside(&self, annotation: usize) -> usize {
+    method& inside(annotation: usize) -> usize {
         let found = self.evaluator.tree.nodes[annotation];
         if found.kind == BORROW { Borrow::of(&found).operand } else { self.named(annotation, "owned", "") }
     }
 
-    fn length(&self, annotation: usize) -> usize {
+    method& length(annotation: usize) -> usize {
         let found = self.evaluator.tree.nodes[annotation];
         if found.kind == BINARY {
             let binary = Binary::of(&found);
@@ -217,12 +219,12 @@ type Lowering = struct {
         if direct == NONE { self.length(inner) } else { direct }
     }
 
-    fn lasting(&self, annotation: usize) -> bool {
+    method& lasting(annotation: usize) -> bool {
         let found = self.evaluator.tree.nodes[annotation];
         found.kind == BORROW && Borrow::of(&found).mutable && self.named(Borrow::of(&found).operand, "array_head", "n") == NONE
     }
 
-    fn sized(&mut self, place: Operand, annotation: usize) -> Operand {
+    mut method& sized(place: Operand, annotation: usize) -> Operand {
         let found = self.evaluator.tree.nodes[annotation];
         let at = self.evaluator.at(annotation);
         if found.kind == BINARY {
@@ -247,7 +249,7 @@ type Lowering = struct {
         self.related(EQ, length, wanted, at)
     }
 
-    fn measure(&mut self, pointer: Operand, at: usize) -> Operand {
+    mut method& measure(pointer: Operand, at: usize) -> Operand {
         let length = self.temp(self.integer, at);
         let inst = Inst::about(Inst::LENGTH, pointer, 0);
         inst.to = length.place;
@@ -255,7 +257,7 @@ type Lowering = struct {
         length
     }
 
-    fn measured(&mut self, place: Operand, annotation: usize) {
+    mut method& measured(place: Operand, annotation: usize) {
         if self.length(annotation) != NONE {
             let at = self.evaluator.at(annotation);
             let fact = self.sized(place, annotation);
@@ -263,7 +265,7 @@ type Lowering = struct {
         }
     }
 
-    fn has_fact(&self, ty: usize, name: str) -> bool {
+    method& has_fact(ty: usize, name: str) -> bool {
         let facts = self.evaluator.types.all[ty].facts;
         for i in 0..self.evaluator.tree.count(facts) {
             let fact = self.struct_fact(facts, i);
@@ -274,7 +276,7 @@ type Lowering = struct {
         false
     }
 
-    fn about(&mut self, kind: usize, place: Operand, how: usize, at: usize) {
+    mut method& about(kind: usize, place: Operand, how: usize, at: usize) {
         if !self.invariants.contains(&place.ty) {
             self.invariants.insert(place.ty, self.facted.len);
             self.facted.push(place.ty);
@@ -282,7 +284,7 @@ type Lowering = struct {
         self.emit(Inst::about(kind, place, how), place.ty, at);
     }
 
-    fn hold(&mut self, guard: usize, at: usize) {
+    mut method& hold(guard: usize, at: usize) {
         let next = guard;
         while next != 0 {
             self.about(Inst::HOLD, self.guards[next].place, Inst::PROVEN, at);
@@ -290,25 +292,25 @@ type Lowering = struct {
         }
     }
 
-    fn keeps(&mut self, value: Operand, at: usize) {
+    mut method& keeps(value: Operand, at: usize) {
         if value.lent && value.guard != 0 {
             self.fail(at, "a `&mut` into `{self.show(self.guards[value.guard].place.ty)}` must be used at once, because its facts are proven when this statement ends");
         }
     }
 
-    fn fail(&self, at: usize, message: String) -> never {
+    method& fail(at: usize, message: String) -> never {
         self.evaluator.fail(at, message)
     }
 
-    fn show(&self, ty: usize) -> String {
+    method& show(ty: usize) -> String {
         self.evaluator.types.show(ty)
     }
 
-    fn kind(&self, ty: usize) -> usize {
+    method& kind(ty: usize) -> usize {
         self.evaluator.types.all[ty].kind
     }
 
-    fn function(&mut self, id: usize) -> Routine {
+    mut method& function(id: usize) -> Routine {
         let declaration = self.evaluator.tree.declarations[self.evaluator.functions[id].declaration];
         let signature = self.evaluator.signature(id);
         if declaration.is_op {
@@ -338,11 +340,11 @@ type Lowering = struct {
         Routine { slots: self.slots.take(), insts: self.insts.take() }
     }
 
-    fn trusts(&self, index: usize) -> bool {
+    method& trusts(index: usize) -> bool {
         self.evaluator.tree.declarations[self.evaluator.functions[self.queue[index]].declaration].trusted
     }
 
-    fn contract(&mut self, id: usize) -> Routine {
+    mut method& contract(id: usize) -> Routine {
         let declaration = self.evaluator.tree.declarations[self.evaluator.functions[id].declaration];
         let signature = self.evaluator.signature(id);
         let stated = self.evaluator.tree.count(declaration.requires) + self.evaluator.tree.count(declaration.ensures) != 0;
@@ -389,19 +391,19 @@ type Lowering = struct {
         Routine { slots: self.slots.take(), insts: insts }
     }
 
-    fn proposition(&mut self, node: usize) -> Operand {
+    mut method& proposition(node: usize) -> Operand {
         let value = self.expr(node, 0);
         self.fits(value.ty, self.known.boolean, self.evaluator.at(node));
         value
     }
 
-    fn claim(&mut self, node: usize, how: usize) {
+    mut method& claim(node: usize, how: usize) {
         let at = self.evaluator.at(node);
         let value = self.proposition(node);
         self.emit(Inst::claim(self.frame(value, at), how), value.ty, at);
     }
 
-    fn every(&mut self, all: Forall, at: usize) -> Operand {
+    mut method& every(all: Forall, at: usize) -> Operand {
         if !self.ghost {
             self.fail(at, "a `forall` belongs in a proposition");
         }
@@ -429,7 +431,7 @@ type Lowering = struct {
         to
     }
 
-    fn fact(&mut self, node: usize, how: usize) {
+    mut method& fact(node: usize, how: usize) {
         self.ghost = true;
         self.insts.push(Inst::mark(Inst::GHOST));
         self.claim(node, how);
@@ -437,13 +439,13 @@ type Lowering = struct {
         self.ghost = false;
     }
 
-    fn loop_facts(&mut self, first: usize, how: usize) {
+    mut method& loop_facts(first: usize, how: usize) {
         for i in first..self.facts.len {
             self.fact(self.facts[i], how);
         }
     }
 
-    fn constant(&mut self, value: Value, at: usize) -> Operand {
+    mut method& constant(value: Value, at: usize) -> Operand {
         if value.kind == Value::TYPE || value.kind == Value::UNIT {
             let to = self.temp(self.meta, at);
             self.emit(Inst::number(to.place, self.evaluator.as_type(value, at) as u64, 0), to.ty, at);
@@ -459,7 +461,7 @@ type Lowering = struct {
         to
     }
 
-    fn old(&mut self, call: Call, at: usize) -> Operand {
+    mut method& old(call: Call, at: usize) -> Operand {
         if !self.late || self.evaluator.tree.count(call.arguments) != 1 {
             self.fail(at, "`old(x)` is `x` on entry, so it belongs in an `ensures`");
         }
@@ -478,7 +480,7 @@ type Lowering = struct {
         kept
     }
 
-    fn holds(&mut self, call: Call, at: usize) -> Operand {
+    mut method& holds(call: Call, at: usize) -> Operand {
         if self.evaluator.tree.count(call.arguments) != 1 {
             self.fail(at, "`typeof(x)` takes one place");
         }
@@ -486,7 +488,7 @@ type Lowering = struct {
         self.active(value, at)
     }
 
-    fn active(&mut self, value: Operand, at: usize) -> Operand {
+    mut method& active(value: Operand, at: usize) -> Operand {
         let to = self.temp(self.meta, at);
         if self.kind(value.ty) == TypeInfo::UNION {
             let inst = Inst::about(Inst::TYPEOF, value, 0);
@@ -498,7 +500,7 @@ type Lowering = struct {
         to
     }
 
-    fn run(&self, union: usize) -> usize {
+    method& run(union: usize) -> usize {
         let info = self.evaluator.types.all[union];
         for i in 0..info.count {
             let member = self.evaluator.types.members[info.of + i];
@@ -510,33 +512,33 @@ type Lowering = struct {
         0
     }
 
-    fn is_member(&self, union: usize, member: usize) -> bool {
+    method& is_member(union: usize, member: usize) -> bool {
         self.kind(union) == TypeInfo::UNION && self.evaluator.types.has_member(union, member)
     }
 
-    fn label(&mut self, place: Operand, member: usize, at: usize) {
+    mut method& label(place: Operand, member: usize, at: usize) {
         if self.is_member(place.ty, member) {
             self.emit(Inst::about(Inst::TAG, place, member), place.ty, at);
         }
     }
 
-    fn narrows(&self, found: usize, want: usize) -> bool {
+    method& narrows(found: usize, want: usize) -> bool {
         let from = self.evaluator.types.all[found];
         let to = self.evaluator.types.all[want];
         self.is_member(found, want) || (from.kind == TypeInfo::ARRAY_HEAD && to.kind == TypeInfo::ARRAY_HEAD && self.is_member(from.of, to.of))
     }
 
-    fn narrow(&mut self, value: Operand, member: usize, at: usize) {
+    mut method& narrow(value: Operand, member: usize, at: usize) {
         if !self.ghost && self.narrows(value.ty, member) {
             self.emit(Inst::about(Inst::NARROW, value, member), value.ty, at);
         }
     }
 
-    fn numeric(&mut self, ty: usize, at: usize) -> bool {
+    mut method& numeric(ty: usize, at: usize) -> bool {
         ty == self.integer || (self.kind(ty) == TypeInfo::MADE && self.evaluator.type_member(ty, "MAX", at).is_some())
     }
 
-    fn relate(&mut self, binary: Binary, at: usize) -> Operand {
+    mut method& relate(binary: Binary, at: usize) -> Operand {
         let operator = binary.operator;
         let left = self.expr(binary.left, 0);
         let right = self.expr(binary.right, 0);
@@ -556,7 +558,7 @@ type Lowering = struct {
         self.related(operator, left, right, at)
     }
 
-    fn related(&mut self, operator: usize, left: Operand, right: Operand, at: usize) -> Operand {
+    mut method& related(operator: usize, left: Operand, right: Operand, at: usize) -> Operand {
         let first = Sized { place: self.frame(left, at), size: 0, ty: left.ty };
         let second = Sized { place: self.frame(right, at), size: 0, ty: right.ty };
         let arithmetic = operator == ADD || operator == SUB || operator == MUL;
@@ -565,7 +567,7 @@ type Lowering = struct {
         to
     }
 
-    fn request(&mut self, id: usize) -> usize {
+    mut method& request(id: usize) -> usize {
         while self.indexes.len <= id {
             self.indexes.push(Option(usize)::none());
         }
@@ -576,55 +578,55 @@ type Lowering = struct {
         self.indexes[id].unwrap()
     }
 
-    fn size(&mut self, ty: usize, at: usize) -> usize {
+    mut method& size(ty: usize, at: usize) -> usize {
         self.evaluator.layout(ty, at)
     }
 
-    fn emit(&mut self, inst: Inst, ty: usize, at: usize) {
+    mut method& emit(inst: Inst, ty: usize, at: usize) {
         inst.ty = ty;
         inst.at = at;
         self.insts.push(inst);
     }
 
-    fn open(&mut self, inst: Inst) {
+    mut method& open(inst: Inst) {
         self.insts.push(inst);
         self.labels += 1;
     }
 
-    fn close(&mut self) {
+    mut method& close() {
         self.insts.push(Inst::mark(Inst::END));
         self.labels -= 1;
     }
 
-    fn slot(&mut self, ty: usize, at: usize) -> Place {
+    mut method& slot(ty: usize, at: usize) -> Place {
         self.slots.push(if self.ghost { Storage::ghost(ty, at) } else { Storage::temporary(self.evaluator, ty, at) });
         Place { slot: self.slots.len - 1, offset: 0 }
     }
 
-    fn temp(&mut self, ty: usize, at: usize) -> Operand {
+    mut method& temp(ty: usize, at: usize) -> Operand {
         Operand::frame(ty, self.slot(ty, at), true)
     }
 
-    fn owning(&mut self, ty: usize) -> bool {
+    mut method& owning(ty: usize) -> bool {
         self.ownership.owning(self.evaluator, ty)
     }
 
-    fn is_never(&self, ty: usize) -> bool {
+    method& is_never(ty: usize) -> bool {
         self.kind(ty) == TypeInfo::NEVER
     }
 
-    fn pointee(&self, ty: usize) -> usize {
+    method& pointee(ty: usize) -> usize {
         let info = self.evaluator.types.all.index(ty);
         if info.is_pointer() { info.of } else { 0 }
     }
 
-    fn inward(&self, found: usize, want: usize) -> bool {
+    method& inward(found: usize, want: usize) -> bool {
         let from = self.evaluator.types.all.index(found);
         let to = self.evaluator.types.all.index(want);
         from.kind == TypeInfo::REF && to.kind == TypeInfo::REF && (from.mutable || !to.mutable) && self.narrows(from.of, to.of)
     }
 
-    fn relaxed(&self, found: usize, want: usize) -> bool {
+    method& relaxed(found: usize, want: usize) -> bool {
         let from = self.evaluator.types.all.index(found);
         let to = self.evaluator.types.all.index(want);
         if from.kind == TypeInfo::NEVER {
@@ -636,13 +638,13 @@ type Lowering = struct {
         from.kind == TypeInfo::REF && to.kind == TypeInfo::REF && from.mutable && !to.mutable && from.of == to.of
     }
 
-    fn fits(&mut self, found: usize, want: usize, at: usize) {
+    mut method& fits(found: usize, want: usize, at: usize) {
         if found != want && !self.relaxed(found, want) {
             self.fail(at, "expected `{self.show(want)}`, found `{self.show(found)}`");
         }
     }
 
-    fn passed(&mut self, value: Operand, want: usize, at: usize) -> Place {
+    mut method& passed(value: Operand, want: usize, at: usize) -> Place {
         self.fits(value.ty, want, at);
         if self.size(value.ty, at) == self.size(want, at) {
             let place = self.frame(value, at);
@@ -654,7 +656,7 @@ type Lowering = struct {
         wide.place
     }
 
-    fn give(&mut self, value: Operand, at: usize) {
+    mut method& give(value: Operand, at: usize) {
         if self.updating.len != 0 {
             self.fail(at, "this would leave an `update` before its fact is proven");
         }
@@ -669,7 +671,7 @@ type Lowering = struct {
         self.emit(Inst::returns(place, size), self.result, at);
     }
 
-    fn frame(&mut self, operand: Operand, at: usize) -> Place {
+    mut method& frame(operand: Operand, at: usize) -> Place {
         if !operand.indirect {
             return operand.place;
         }
@@ -678,11 +680,11 @@ type Lowering = struct {
         to
     }
 
-    fn peek(&mut self, operand: Operand, at: usize) -> Place {
+    mut method& peek(operand: Operand, at: usize) -> Place {
         self.frame(operand.retyped(self.raw), at)
     }
 
-    fn store(&mut self, target: Operand, value: Operand, at: usize) {
+    mut method& store(target: Operand, value: Operand, at: usize) {
         let size = self.size(value.ty, at);
         if target.indirect && !target.mutable {
             self.fail(at, "this is behind a `&`, so it cannot be assigned");
@@ -694,7 +696,7 @@ type Lowering = struct {
         self.hold(target.guard, at);
     }
 
-    fn write(&mut self, target: Operand, value: Operand, size: usize, at: usize) {
+    mut method& write(target: Operand, value: Operand, size: usize, at: usize) {
         if target.indirect {
             let from = self.frame(value, at);
             if self.kind(target.ty) != TypeInfo::UNION && self.owning(target.ty) {
@@ -708,7 +710,7 @@ type Lowering = struct {
         }
     }
 
-    fn address(&mut self, operand: Operand, at: usize) -> Place {
+    mut method& address(operand: Operand, at: usize) -> Place {
         if operand.indirect && operand.offset == 0 {
             return operand.place;
         }
@@ -721,7 +723,7 @@ type Lowering = struct {
         to
     }
 
-    fn deref(&mut self, operand: Operand, at: usize) -> Operand {
+    mut method& deref(operand: Operand, at: usize) -> Operand {
         let ty = self.pointee(operand.ty);
         if ty == 0 {
             self.fail(at, "`{self.show(operand.ty)}` cannot be dereferenced");
@@ -737,7 +739,7 @@ type Lowering = struct {
         inner
     }
 
-    fn local(&self, name: str) -> Option(Operand) {
+    method& local(name: str) -> Option(Operand) {
         let i = self.locals.len;
         while i != 0 {
             i -= 1;
@@ -748,7 +750,7 @@ type Lowering = struct {
         Option(Operand)::none()
     }
 
-    fn any_local(&mut self, list: usize) -> bool {
+    mut method& any_local(list: usize) -> bool {
         let tree = &self.evaluator.tree;
         for i in 0..tree.count(list) {
             let item = tree.item(list, i);
@@ -761,7 +763,7 @@ type Lowering = struct {
         false
     }
 
-    fn names_local(&mut self, node: usize) -> bool {
+    mut method& names_local(node: usize) -> bool {
         let found = self.evaluator.tree.nodes.index(node);
         let kind = found.kind;
         if kind == NAME {
@@ -806,14 +808,14 @@ type Lowering = struct {
         kind == IF || kind == BLOCK || kind == FORALL
     }
 
-    fn descend(&mut self, node: usize) {
+    mut method& descend(node: usize) {
         self.depth += 1;
         if self.depth > DEEPEST {
             self.fail(self.evaluator.at(node), "this is nested more than {DEEPEST} levels deep");
         }
     }
 
-    fn mentions_local(&mut self, node: usize) -> bool {
+    mut method& mentions_local(node: usize) -> bool {
         while self.mentions.len <= node {
             self.mentions.push(UNSEEN);
         }
@@ -825,7 +827,7 @@ type Lowering = struct {
         self.mentions[node] == LOCAL
     }
 
-    fn ideal(&mut self, node: usize) -> Option(Value) {
+    mut method& ideal(node: usize) -> Option(Value) {
         if self.mentions_local(node) {
             return Option(Value)::none();
         }
@@ -841,20 +843,20 @@ type Lowering = struct {
         Option(Value)::none()
     }
 
-    fn member_fn(&mut self, ty: usize, name: str, at: usize) -> usize {
+    mut method& member_fn(ty: usize, name: str, at: usize) -> usize {
         let found = self.evaluator.method_named(ty, name, at);
         if found.is_some() { found.unwrap() } else { 0 }
     }
 
-    fn is_ideal(&self, function: usize) -> bool {
+    method& is_ideal(function: usize) -> bool {
         self.evaluator.tree.declarations[self.evaluator.functions[function].declaration].ideal
     }
 
-    fn name(&self, function: usize) -> str {
+    method& name(function: usize) -> str {
         self.evaluator.tree.declarations[self.evaluator.functions[function].declaration].name
     }
 
-    fn materialize(&mut self, value: Value, expected: usize, at: usize) -> Operand {
+    mut method& materialize(value: Value, expected: usize, at: usize) -> Operand {
         if value.kind == Value::UNIT {
             return self.nothing;
         }
@@ -883,7 +885,7 @@ type Lowering = struct {
         to
     }
 
-    fn string(&mut self, value: Value, ty: usize, at: usize) -> Operand {
+    mut method& string(value: Value, ty: usize, at: usize) -> Operand {
         if !self.evaluator.is_bytes(value) {
             self.fail(at, "expected a list of bytes");
         }
@@ -892,7 +894,7 @@ type Lowering = struct {
         self.text(bytes.leak(), ty, at)
     }
 
-    fn text(&mut self, bytes: str, ty: usize, at: usize) -> Operand {
+    mut method& text(bytes: str, ty: usize, at: usize) -> Operand {
         let convert = self.member_fn(ty, "from_string", at);
         if convert == 0 {
             self.fail(at, "`{self.show(ty)}` cannot be written as a string");
@@ -916,7 +918,7 @@ type Lowering = struct {
         made
     }
 
-    fn signature(&mut self, function: usize, count: usize, at: usize) -> Signature {
+    mut method& signature(function: usize, count: usize, at: usize) -> Signature {
         let signature = self.evaluator.signature(function);
         if signature.parameters.count != count {
             self.fail(at, "`{self.name(function)}` takes {signature.parameters.count} arguments, found {count}");
@@ -924,7 +926,7 @@ type Lowering = struct {
         signature
     }
 
-    fn call(&mut self, function: usize, count: usize, at: usize) -> Operand {
+    mut method& call(function: usize, count: usize, at: usize) -> Operand {
         let signature = self.signature(function, count, at);
         let base = self.operands.len - count;
         let list = self.program.arguments.len;
@@ -969,7 +971,7 @@ type Lowering = struct {
         result
     }
 
-    fn find(&mut self, ty: usize, name: str, at: usize) -> usize {
+    mut method& find(ty: usize, name: str, at: usize) -> usize {
         let inner = ty;
         while inner != 0 {
             let method = self.member_fn(inner, name, at);
@@ -981,7 +983,7 @@ type Lowering = struct {
         0
     }
 
-    fn find_method(&mut self, ty: usize, name: str, at: usize) -> usize {
+    mut method& find_method(ty: usize, name: str, at: usize) -> usize {
         let method = self.find(ty, name, at);
         if method == 0 {
             self.fail(at, "`{self.show(ty)}` has no method `{name}`");
@@ -989,7 +991,7 @@ type Lowering = struct {
         method
     }
 
-    fn receive(&mut self, operand: Operand, want: usize, at: usize) -> Option(Operand) {
+    mut method& receive(operand: Operand, want: usize, at: usize) -> Option(Operand) {
         let target = self.pointee(want);
         let current = operand;
         while target == 0 || target != current.ty {
@@ -1011,7 +1013,7 @@ type Lowering = struct {
         Option(Operand)::some(lent)
     }
 
-    fn receiver(&mut self, operand: Operand, want: usize, at: usize) -> Operand {
+    mut method& receiver(operand: Operand, want: usize, at: usize) -> Operand {
         let found = self.receive(operand, want, at);
         if found.is_none() {
             self.fail(at, "this method takes `{self.show(want)}`, found `{self.show(operand.ty)}`");
@@ -1019,7 +1021,7 @@ type Lowering = struct {
         found.unwrap()
     }
 
-    fn method(&mut self, receiver: Operand, name: str, arguments: usize, at: usize) -> Operand {
+    mut method& method(receiver: Operand, name: str, arguments: usize, at: usize) -> Operand {
         let method = self.find_method(receiver.ty, name, at);
         let given = arguments;
         if self.is_ideal(method) {
@@ -1037,14 +1039,14 @@ type Lowering = struct {
         self.call(method, count, at)
     }
 
-    fn aim(&mut self, method: usize, receiver: Operand, count: usize, at: usize) -> Signature {
+    mut method& aim(method: usize, receiver: Operand, count: usize, at: usize) -> Signature {
         let signature = self.signature(method, count, at);
         let this = self.receiver(receiver, self.evaluator.parameter(signature, 0), at);
         self.operands.push(this);
         signature
     }
 
-    fn arguments(&mut self, list: usize, signature: Signature, first: usize) {
+    mut method& arguments(list: usize, signature: Signature, first: usize) {
         for i in 0..self.evaluator.tree.count(list) {
             let value = self.evaluator.binding(list, i).value;
             let within = self.evaluator.at(value);
@@ -1054,20 +1056,20 @@ type Lowering = struct {
         }
     }
 
-    fn send(&mut self, receiver: Operand, name: str, at: usize) -> Operand {
+    mut method& send(receiver: Operand, name: str, at: usize) -> Operand {
         let method = self.find_method(receiver.ty, name, at);
         self.aim(method, receiver, 1, at);
         self.call(method, 1, at)
     }
 
-    fn send_with(&mut self, receiver: Operand, name: str, argument: Operand, at: usize) -> Operand {
+    mut method& send_with(receiver: Operand, name: str, argument: Operand, at: usize) -> Operand {
         let method = self.find_method(receiver.ty, name, at);
         self.aim(method, receiver, 2, at);
         self.operands.push(argument);
         self.call(method, 2, at)
     }
 
-    fn settled(&mut self, value: Operand, at: usize) -> Operand {
+    mut method& settled(value: Operand, at: usize) -> Operand {
         if value.fresh {
             return value.named();
         }
@@ -1076,7 +1078,7 @@ type Lowering = struct {
         slot.named()
     }
 
-    fn format(&mut self, pieces: usize, at: usize) -> Operand {
+    mut method& format(pieces: usize, at: usize) -> Operand {
         let new = self.member_fn(self.known.string, "new", at);
         if new == 0 {
             self.fail(at, "`String` has no `new`");
@@ -1098,7 +1100,7 @@ type Lowering = struct {
         text
     }
 
-    fn instance(&mut self, base: Operand, name: str, at: usize) -> Operand {
+    mut method& instance(base: Operand, name: str, at: usize) -> Operand {
         let current = base;
         while self.kind(current.ty) != TypeInfo::STRUCT {
             if self.pointee(current.ty) == 0 {
@@ -1114,7 +1116,7 @@ type Lowering = struct {
         current
     }
 
-    fn field(&mut self, base: Operand, name: str, at: usize) -> Operand {
+    mut method& field(base: Operand, name: str, at: usize) -> Operand {
         let current = self.instance(base, name, at);
         let fields = self.evaluator.fields(current.ty, at);
         for i in 0..fields.count {
@@ -1126,7 +1128,7 @@ type Lowering = struct {
         self.fail(at, "`{self.show(current.ty)}` has no field `{name}`")
     }
 
-    fn element(&mut self, whole: Operand, pointer: Place, index: usize) -> Operand {
+    mut method& element(whole: Operand, pointer: Place, index: usize) -> Operand {
         let at = self.evaluator.at(index);
         let of = self.evaluator.types.all[whole.ty].of;
         let range = self.range(index);
@@ -1140,7 +1142,7 @@ type Lowering = struct {
         found
     }
 
-    fn range(&self, index: usize) -> Option(Binary) {
+    method& range(index: usize) -> Option(Binary) {
         let found = self.evaluator.tree.nodes[index];
         if found.kind == BINARY {
             let binary = Binary::of(&found);
@@ -1151,7 +1153,7 @@ type Lowering = struct {
         Option(Binary)::none()
     }
 
-    fn step(&mut self, whole: Operand, pointer: Place, position: Operand, how: usize, at: usize) -> Place {
+    mut method& step(whole: Operand, pointer: Place, position: Operand, how: usize, at: usize) -> Place {
         let size: usize = if self.ghost { 0 } else { self.size(position.ty, at) };
         let place = self.frame(position, at);
         let stride = self.size(self.evaluator.types.all[whole.ty].of, at);
@@ -1160,12 +1162,12 @@ type Lowering = struct {
         to
     }
 
-    fn bound(&mut self, node: usize, at: usize) -> Operand {
+    mut method& bound(node: usize, at: usize) -> Operand {
         let value = self.expr(node, self.known.word);
         Operand::frame(value.ty, self.frame(value, at), false)
     }
 
-    fn slice(&mut self, whole: Operand, pointer: Place, range: Binary, at: usize) -> Operand {
+    mut method& slice(whole: Operand, pointer: Place, range: Binary, at: usize) -> Operand {
         if self.ghost {
             self.fail(at, "a proposition cannot slice");
         }
@@ -1188,7 +1190,7 @@ type Lowering = struct {
         found
     }
 
-    fn index(&mut self, base: usize, index: usize, at: usize) -> Operand {
+    mut method& index(base: usize, index: usize, at: usize) -> Operand {
         let current = self.expr(base, 0);
         while self.kind(current.ty) != TypeInfo::ARRAY {
             let run = if self.kind(current.ty) == TypeInfo::UNION { self.run(current.ty) } else { 0 };
@@ -1210,7 +1212,7 @@ type Lowering = struct {
         self.element(current, pointer, index)
     }
 
-    fn index_method(&mut self, base: Operand, index: usize, at: usize) -> Operand {
+    mut method& index_method(base: Operand, index: usize, at: usize) -> Operand {
         if self.range(index).is_some() {
             self.fail(at, "a `{self.show(base.ty)}` cannot be sliced");
         }
@@ -1225,7 +1227,7 @@ type Lowering = struct {
         self.deref(found, at)
     }
 
-    fn operate(&mut self, operator: usize, left: Operand, right: Operand, at: usize) -> Operand {
+    mut method& operate(operator: usize, left: Operand, right: Operand, at: usize) -> Operand {
         let method = self.member_fn(left.ty, member_name(operator), at);
         if method != 0 {
             let signature = self.aim(method, left, 2, at);
@@ -1248,7 +1250,7 @@ type Lowering = struct {
         self.fail(at, "`{self.show(left.ty)}` has no `{member_name(operator)}`")
     }
 
-    fn pair(&mut self, left: usize, right: usize, operator: usize) -> Pair {
+    mut method& pair(left: usize, right: usize, operator: usize) -> Pair {
         let known = self.ideal(left);
         if known.is_some() {
             let second = self.expr(right, 0);
@@ -1259,7 +1261,7 @@ type Lowering = struct {
         Pair { left: first, right: self.partner(first, right, operator) }
     }
 
-    fn partner(&mut self, first: Operand, right: usize, operator: usize) -> Operand {
+    mut method& partner(first: Operand, right: usize, operator: usize) -> Operand {
         let want = first.ty;
         let method = self.member_fn(first.ty, member_name(operator), self.evaluator.at(right));
         if method != 0 && self.evaluator.signature(method).parameters.count > 1 {
@@ -1271,13 +1273,13 @@ type Lowering = struct {
         self.expr(right, want)
     }
 
-    fn condition(&mut self, node: usize) -> Operand {
+    mut method& condition(node: usize) -> Operand {
         let value = self.expr(node, self.known.boolean);
         self.fits(value.ty, self.known.boolean, self.evaluator.at(node));
         value
     }
 
-    fn short_circuit(&mut self, binary: Binary, at: usize) -> Operand {
+    mut method& short_circuit(binary: Binary, at: usize) -> Operand {
         let result = self.temp(self.known.boolean, at);
         let first = self.condition(binary.left);
         self.store(result, first, at);
@@ -1291,7 +1293,7 @@ type Lowering = struct {
         result
     }
 
-    fn binary(&mut self, binary: Binary, at: usize) -> Operand {
+    mut method& binary(binary: Binary, at: usize) -> Operand {
         if self.ghost {
             return self.relate(binary, at);
         }
@@ -1305,7 +1307,7 @@ type Lowering = struct {
         self.operate(binary.operator, both.left, both.right, at)
     }
 
-    fn cast(&mut self, cast: Cast, at: usize) -> Operand {
+    mut method& cast(cast: Cast, at: usize) -> Operand {
         let target = self.evaluator.type_at(cast.target, self.scope);
         let value = self.expr(cast.value, if self.kind(target) == TypeInfo::UNION { 0 } else { target });
         if value.ty == target {
@@ -1345,7 +1347,7 @@ type Lowering = struct {
         changed
     }
 
-    fn literal(&mut self, literal: Literal, at: usize) -> Operand {
+    mut method& literal(literal: Literal, at: usize) -> Operand {
         let ty = self.evaluator.type_at(literal.ty, self.scope);
         if self.kind(ty) != TypeInfo::STRUCT {
             self.fail(at, "`{self.show(ty)}` is not a struct");
@@ -1382,7 +1384,7 @@ type Lowering = struct {
         result
     }
 
-    fn list(&mut self, found: Node, expected: usize, at: usize) -> Operand where found.kind == LIST || found.kind == REPEAT {
+    mut method& list(found: Node, expected: usize, at: usize) -> Operand where found.kind == LIST || found.kind == REPEAT {
         let repeated = found.kind == REPEAT;
         let items: usize = 0;
         let count: usize = 0;
@@ -1415,7 +1417,7 @@ type Lowering = struct {
         result
     }
 
-    fn decided(&mut self, branch: If, truth: bool, expected: usize) -> Operand {
+    mut method& decided(branch: If, truth: bool, expected: usize) -> Operand {
         if branch.otherwise == 0 {
             if truth {
                 self.block(branch.then, 0);
@@ -1425,7 +1427,7 @@ type Lowering = struct {
         if truth { self.block(branch.then, expected) } else { self.expr(branch.otherwise, expected) }
     }
 
-    fn branch(&mut self, branch: If, expected: usize, at: usize) -> Operand {
+    mut method& branch(branch: If, expected: usize, at: usize) -> Operand {
         let known = self.ideal(branch.condition);
         if known.is_some() && known.unwrap().kind == Value::BOOLEAN {
             return self.decided(branch, known.unwrap().truth(), expected);
@@ -1456,7 +1458,7 @@ type Lowering = struct {
         result
     }
 
-    fn invoke(&mut self, call: Call, at: usize) -> Operand {
+    mut method& invoke(call: Call, at: usize) -> Operand {
         let target = self.evaluator.tree.nodes[call.callee];
         if target.kind == FIELD {
             let access = Access::of(&target);
@@ -1480,14 +1482,14 @@ type Lowering = struct {
         self.call(callee.id(), count, at)
     }
 
-    fn expr(&mut self, node: usize, expected: usize) -> Operand {
+    mut method& expr(node: usize, expected: usize) -> Operand {
         self.descend(node);
         let value = self.lower(node, expected);
         self.depth -= 1;
         value
     }
 
-    fn lower(&mut self, node: usize, expected: usize) -> Operand {
+    mut method& lower(node: usize, expected: usize) -> Operand {
         let found = self.evaluator.tree.nodes[node];
         let kind = found.kind;
         let at = self.evaluator.at(node);
@@ -1572,7 +1574,7 @@ type Lowering = struct {
         self.fail(at, "this exists only at compile time")
     }
 
-    fn block(&mut self, node: usize, expected: usize) -> Operand {
+    mut method& block(node: usize, expected: usize) -> Operand {
         let found = self.evaluator.tree.expect(node, BLOCK);
         let block = Block::of(&found);
         let mark = self.locals.len;
@@ -1596,7 +1598,7 @@ type Lowering = struct {
         value
     }
 
-    fn enter_loop(&mut self) -> usize {
+    mut method& enter_loop() -> usize {
         self.open(Inst::open(Inst::BLOCK, self.slots.len));
         self.open(Inst::open(Inst::LOOP, self.slots.len));
         let first = self.facts.len - self.stated;
@@ -1605,7 +1607,7 @@ type Lowering = struct {
         first
     }
 
-    fn exit_unless(&mut self, more: Operand, at: usize) {
+    mut method& exit_unless(more: Operand, at: usize) {
         let place = self.frame(more, at);
         self.open(Inst::test(place, 1, self.slots.len));
         self.insts.push(Inst::mark(Inst::ELSE));
@@ -1613,7 +1615,7 @@ type Lowering = struct {
         self.close();
     }
 
-    fn loop_body(&mut self, node: usize) {
+    mut method& loop_body(node: usize) {
         self.loops.push(Loop { exit: self.labels - 2, next: self.labels });
         self.open(Inst::open(Inst::BLOCK, self.slots.len));
         self.block(node, 0);
@@ -1621,7 +1623,7 @@ type Lowering = struct {
         self.loops.pop();
     }
 
-    fn again(&mut self, first: usize) {
+    mut method& again(first: usize) {
         self.loop_facts(first, Inst::KEPT);
         self.facts.truncate(first);
         self.insts.push(Inst::branch(0));
@@ -1629,7 +1631,7 @@ type Lowering = struct {
         self.close();
     }
 
-    fn statement(&mut self, node: usize) -> bool {
+    mut method& statement(node: usize) -> bool {
         let found = self.evaluator.tree.nodes[node];
         let kind = found.kind;
         let at = self.evaluator.at(node);
@@ -1696,7 +1698,7 @@ type Lowering = struct {
         true
     }
 
-    fn update(&mut self, update: Update, at: usize) -> bool {
+    mut method& update(update: Update, at: usize) -> bool {
         let target = self.evaluator.tree.nodes[update.target];
         if target.kind != FIELD {
             self.fail(at, "an `update` names a fact, as in `update self.name with`");
@@ -1733,7 +1735,7 @@ type Lowering = struct {
         self.is_never(value.ty)
     }
 
-    fn assigned(&mut self, assign: Assign, target: Operand) -> Operand {
+    mut method& assigned(assign: Assign, target: Operand) -> Operand {
         let value = self.evaluator.tree.nodes[assign.value];
         if value.kind != BINARY || Binary::of(&value).left != assign.target {
             return self.expr(assign.value, target.ty);
@@ -1743,7 +1745,7 @@ type Lowering = struct {
         self.operate(binary.operator, target, operand, self.evaluator.at(assign.value))
     }
 
-    fn bind(&mut self, binding: Let) -> bool {
+    mut method& bind(binding: Let) -> bool {
         let at = self.evaluator.at(binding.value);
         let annotation: usize = 0;
         if binding.annotation != 0 {
@@ -1763,7 +1765,7 @@ type Lowering = struct {
         self.is_never(value.ty)
     }
 
-    fn repeat(&mut self, repeat: While, at: usize) {
+    mut method& repeat(repeat: While, at: usize) {
         let facts = self.enter_loop();
         let condition = self.condition(repeat.condition);
         self.exit_unless(condition, at);
@@ -1771,7 +1773,7 @@ type Lowering = struct {
         self.again(facts);
     }
 
-    fn bounds(&mut self, range: For) -> Pair {
+    mut method& bounds(range: For) -> Pair {
         let from = self.ideal(range.from);
         let to = self.ideal(range.to);
         if from.is_none() || to.is_none() {
@@ -1781,7 +1783,7 @@ type Lowering = struct {
         Pair { left: start, right: self.materialize(to.unwrap(), self.known.word, self.evaluator.at(range.to)) }
     }
 
-    fn count(&mut self, range: For, at: usize) {
+    mut method& count(range: For, at: usize) {
         let bounds = self.bounds(range);
         let index = self.temp(bounds.left.ty, at);
         self.store(index, bounds.left, at);
@@ -1799,7 +1801,7 @@ type Lowering = struct {
         self.again(facts);
     }
 
-    fn each(&mut self, each: Each, at: usize) {
+    mut method& each(each: Each, at: usize) {
         let iterable = self.expr(each.iterable, 0);
         let items = self.settled(iterable, at);
         let facts = self.enter_loop();
@@ -1812,4 +1814,4 @@ type Lowering = struct {
         self.locals.pop();
         self.again(facts);
     }
-};
+}

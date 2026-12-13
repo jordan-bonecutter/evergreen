@@ -20,7 +20,9 @@ type StackBackend = struct {
     data: Vec(usize);
     first_routine: usize;
     frame: usize;
+};
 
+impl StackBackend {
     fn new(evaluator: &mut Evaluator, program: &Program) -> Self {
         let machine = evaluator.target_module("machine");
         let platform = evaluator.target_module("platform");
@@ -28,19 +30,19 @@ type StackBackend = struct {
         Self { evaluator: evaluator, program: program, encoders: encoders, code: Vec(u8)::new(), offsets: Vec(isize)::new(), data: Vec(usize)::new(), first_routine: 0, frame: 0 }
     }
 
-    fn fail(&self, message: String) -> never {
+    method& fail(message: String) -> never {
         self.evaluator.fail(0, message)
     }
 
-    fn number(&mut self, value: usize) {
+    mut method& number(value: usize) {
         self.evaluator.pending.push(Value::count(value));
     }
 
-    fn put(&mut self, encoder: usize, count: usize) {
+    mut method& put(encoder: usize, count: usize) {
         append(self.evaluator, self.evaluator.call(encoder, count, 0), &mut self.code);
     }
 
-    fn natural(&mut self, encoder: usize) -> usize {
+    mut method& natural(encoder: usize) -> usize {
         let value = self.evaluator.call(encoder, 0, 0);
         if value.kind != Value::INTEGER {
             self.fail("`first_routine` and `data_start` must return an Integer");
@@ -48,44 +50,44 @@ type StackBackend = struct {
         value.number().low as usize
     }
 
-    fn push_frame(&mut self) {
+    mut method& push_frame() {
         self.put(self.encoders.frame, 0);
     }
 
-    fn load(&mut self, offset: usize, size: usize) {
+    mut method& load(offset: usize, size: usize) {
         self.number(offset);
         self.number(size);
         self.put(self.encoders.load, 2);
     }
 
-    fn store(&mut self, offset: usize, size: usize) {
+    mut method& store(offset: usize, size: usize) {
         self.number(offset);
         self.number(size);
         self.put(self.encoders.store, 2);
     }
 
-    fn push_pointer(&mut self, place: Place) {
+    mut method& push_pointer(place: Place) {
         self.push_frame();
         self.load(self.at(place), self.evaluator.types.pointer_size);
     }
 
-    fn save_pointer(&mut self, to: Place) {
+    mut method& save_pointer(to: Place) {
         self.store(self.at(to), self.evaluator.types.pointer_size);
     }
 
-    fn shift(&mut self, by: usize) {
+    mut method& shift(by: usize) {
         self.number(by);
         self.put(self.encoders.offset, 1);
     }
 
-    fn push_base(&mut self, site: Site) {
+    mut method& push_base(site: Site) {
         self.push_frame();
         if site.behind {
             self.load(site.pointer, self.evaluator.types.pointer_size);
         }
     }
 
-    fn transfer(&mut self, to: Site, from: Site, size: usize) {
+    mut method& transfer(to: Site, from: Site, size: usize) {
         let done: usize = 0;
         while done < size {
             let step = chunk(size - done);
@@ -97,17 +99,17 @@ type StackBackend = struct {
         }
     }
 
-    fn copy(&mut self, to: usize, from: usize, size: usize) {
+    mut method& copy(to: usize, from: usize, size: usize) {
         if to != from {
             self.transfer(Site::frame(to), Site::frame(from), size);
         }
     }
 
-    fn at(&self, place: Place) -> usize {
+    method& at(place: Place) -> usize {
         (self.frame as isize + self.offsets[place.slot]) as usize + place.offset
     }
 
-    fn routine(&mut self, routine: &Routine) {
+    mut method& routine(routine: &Routine) {
         let locals: usize = 0;
         self.offsets.clear();
         for i in 0..routine.slots.len {
@@ -134,7 +136,7 @@ type StackBackend = struct {
         self.put(self.encoders.end, 0);
     }
 
-    fn call_size(&self, inst: Inst) -> usize {
+    method& call_size(inst: Inst) -> usize {
         let total = padded(inst.size);
         for i in 0..inst.count {
             total += padded(self.program.arguments[inst.list + i].size);
@@ -142,7 +144,7 @@ type StackBackend = struct {
         total
     }
 
-    fn inst(&mut self, inst: Inst) {
+    mut method& inst(inst: Inst) {
         let kind = inst.kind;
         if kind == Inst::LITERAL {
             self.literal(inst);
@@ -203,7 +205,7 @@ type StackBackend = struct {
         }
     }
 
-    fn literal(&mut self, inst: Inst) {
+    mut method& literal(inst: Inst) {
         let done: usize = 0;
         while done < inst.count {
             let step = chunk(inst.count - done);
@@ -220,7 +222,7 @@ type StackBackend = struct {
         }
     }
 
-    fn operation(&mut self, inst: Inst) {
+    mut method& operation(inst: Inst) {
         if inst.size > 0 {
             self.push_frame();
         }
@@ -239,14 +241,14 @@ type StackBackend = struct {
         }
     }
 
-    fn word(&self, size: usize) -> usize {
+    method& word(size: usize) -> usize {
         if size != 1 && size != 2 && size != 4 && size != 8 {
             self.fail("a machine operation takes values of 1, 2, 4 or 8 bytes");
         }
         size
     }
 
-    fn call(&mut self, inst: Inst) {
+    mut method& call(inst: Inst) {
         let offset = padded(inst.size);
         for i in 0..inst.count {
             let argument = self.program.arguments[inst.list + i];
@@ -258,7 +260,7 @@ type StackBackend = struct {
         self.copy(self.at(inst.to), 0, inst.size);
     }
 
-    fn place_data(&mut self) -> Vec(u8) {
+    mut method& place_data() -> Vec(u8) {
         let start = self.natural(self.encoders.data_start);
         let bytes = Vec(u8)::new();
         for i in 0..self.program.data.len {
@@ -274,7 +276,7 @@ type StackBackend = struct {
         bytes
     }
 
-    fn routines(&mut self) -> Vec(u8) {
+    mut method& routines() -> Vec(u8) {
         let program = self.program;
         let bodies = Vec(u8)::new();
         self.first_routine = self.natural(self.encoders.first_routine);
@@ -288,7 +290,7 @@ type StackBackend = struct {
         bodies
     }
 
-    fn image(&mut self, bodies: &Vec(u8), data: &Vec(u8)) {
+    mut method& image(bodies: &Vec(u8), data: &Vec(u8)) {
         self.code.clear();
         self.number(self.program.routines.len);
         self.number(bodies.len);
@@ -299,7 +301,7 @@ type StackBackend = struct {
         self.put(self.encoders.data, 1);
         self.code.extend(data);
     }
-};
+}
 
 fn append(evaluator: &Evaluator, bytes: Value, to: &mut Vec(u8)) {
     if !evaluator.is_bytes(bytes) {

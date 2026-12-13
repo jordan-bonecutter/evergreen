@@ -15,7 +15,9 @@ type Scopes = struct {
     tables: Vec(Table);
     by_list: HashMap(usize, usize);
     outer_locals: usize;
+};
 
+impl Scopes {
     fn new() -> Self {
         let scopes = Self { all: Vec(Scope)::new(), slots: Vec(Slot)::new(), locals: Vec(Local)::new(), tables: Vec(Table)::new(), by_list: HashMap(usize, usize)::new(), outer_locals: 0 };
         scopes.all.push(Scope { parent: 0, table: 0, slots: 0, locals: 0, captured: true, searching: false });
@@ -24,7 +26,7 @@ type Scopes = struct {
         scopes
     }
 
-    fn table(&mut self, tree: &Tree, list: usize, nominal: bool) -> usize {
+    mut method& table(tree: &Tree, list: usize, nominal: bool) -> usize {
         let found = self.by_list.get(&list);
         if found.is_some() {
             return *found.unwrap();
@@ -47,7 +49,7 @@ type Scopes = struct {
         self.tables.len - 1
     }
 
-    fn open(&mut self, parent: usize, table: usize) -> usize {
+    mut method& open(parent: usize, table: usize) -> usize {
         self.all.push(Scope { parent: parent, table: table, slots: self.slots.len, locals: 0, captured: false, searching: false });
         for i in 0..self.tables[table].size {
             self.slots.push(Slot { state: Slot::UNEVALUATED, value: Value::unit() });
@@ -55,18 +57,18 @@ type Scopes = struct {
         self.all.len - 1
     }
 
-    fn define(&mut self, scope: usize, index: usize, value: Value) {
+    mut method& define(scope: usize, index: usize, value: Value) {
         self.slots[self.all[scope].slots + index] = Slot { state: Slot::DONE, value: value };
     }
 
-    fn close(&mut self, scope: usize, mark: usize) {
+    mut method& close(scope: usize, mark: usize) {
         if scope + 1 == self.all.len && !self.all[scope].captured {
             self.all.truncate(scope);
             self.locals.truncate(usize::max(mark, self.outer_locals));
         }
     }
 
-    fn local(&self, scope: usize, name: str) -> usize {
+    method& local(scope: usize, name: str) -> usize {
         let at = self.all[scope].locals;
         while at != 0 && self.locals[at].name != name {
             at = self.locals[at].next;
@@ -74,7 +76,7 @@ type Scopes = struct {
         at
     }
 
-    fn bind(&mut self, scope: usize, name: str, value: Value) {
+    mut method& bind(scope: usize, name: str, value: Value) {
         let at = self.local(scope, name);
         if at != 0 {
             self.locals[at].value = value;
@@ -87,7 +89,7 @@ type Scopes = struct {
         }
     }
 
-    fn assign(&mut self, scope: usize, name: str, value: Value) -> bool {
+    mut method& assign(scope: usize, name: str, value: Value) -> bool {
         let inner = scope;
         while inner != 0 {
             let at = self.local(inner, name);
@@ -99,7 +101,7 @@ type Scopes = struct {
         }
         false
     }
-};
+}
 
 fn is_glob(tree: &Tree, item: usize) -> bool {
     let node = tree.nodes.index(item);

@@ -27,7 +27,9 @@ type Check = struct {
     patches: Vec(Patch);
     extra: Vec(Inst);
     ghost: bool;
+};
 
+impl Check {
     fn new(lowering: &mut Lowering) -> Self {
         Self {
             lowering: lowering,
@@ -47,7 +49,7 @@ type Check = struct {
         }
     }
 
-    fn all(&mut self) {
+    mut method& all() {
         let checked: usize = 0;
         self.lowering.pending();
         while checked < self.lowering.program.routines.len {
@@ -57,7 +59,7 @@ type Check = struct {
         }
     }
 
-    fn check(&mut self, index: usize) {
+    mut method& check(index: usize) {
         self.enter(index);
         for i in 0..self.lowering.program.routines[index].insts.len {
             self.inst(self.lowering.program.routines[index].insts[i], i);
@@ -65,7 +67,7 @@ type Check = struct {
         self.assemble();
     }
 
-    fn enter(&mut self, index: usize) {
+    mut method& enter(index: usize) {
         let scope = self.lowering.evaluator.functions[self.lowering.queue[index]].scope;
         self.current = index;
         self.parts.clear();
@@ -99,7 +101,7 @@ type Check = struct {
         }
     }
 
-    fn assemble(&mut self) {
+    mut method& assemble() {
         let output = Vec(Inst)::new();
         for i in 0..self.firsts.len {
             let next = self.firsts[i];
@@ -118,7 +120,7 @@ type Check = struct {
         self.lowering.program.routines[self.current].insts = output;
     }
 
-    fn attach(&mut self, before: usize, start: usize) {
+    mut method& attach(before: usize, start: usize) {
         if self.extra.len == start {
             return;
         }
@@ -131,28 +133,28 @@ type Check = struct {
         self.lasts[before] = self.patches.len;
     }
 
-    fn fail(&self, at: usize, message: String) -> never {
+    method& fail(at: usize, message: String) -> never {
         self.lowering.evaluator.fail(at, message)
     }
 
-    fn slot(&self, index: usize) -> Storage {
+    method& slot(index: usize) -> Storage {
         self.lowering.program.routines[self.current].slots[index]
     }
 
-    fn named(&self, slot: usize) -> String {
+    method& named(slot: usize) -> String {
         let name = self.slot(slot).name;
         if name.len == 0 { "this value" } else { "`{name}`" }
     }
 
-    fn owning(&mut self, ty: usize) -> bool {
+    mut method& owning(ty: usize) -> bool {
         self.lowering.owning(ty)
     }
 
-    fn kind(&self, ty: usize) -> usize {
+    method& kind(ty: usize) -> usize {
         self.lowering.evaluator.types.all[ty].kind
     }
 
-    fn inst(&mut self, inst: Inst, index: usize) {
+    mut method& inst(inst: Inst, index: usize) {
         let kind = inst.kind;
         if kind == Inst::GHOST || kind == Inst::REAL {
             self.ghost = kind == Inst::GHOST;
@@ -179,7 +181,7 @@ type Check = struct {
         }
     }
 
-    fn step(&mut self, inst: Inst, index: usize) {
+    mut method& step(inst: Inst, index: usize) {
         let kind = inst.kind;
         let pointer = self.lowering.evaluator.types.pointer_size;
         if kind == Inst::LITERAL {
@@ -223,7 +225,7 @@ type Check = struct {
         }
     }
 
-    fn used(&mut self, place: Place, size: usize, at: usize) {
+    mut method& used(place: Place, size: usize, at: usize) {
         let parts = self.parts[place.slot];
         for i in 0..parts.count {
             if self.leaf(parts, i).overlaps(place.offset, size) && self.live[place.slot] & bit(i) == 0 {
@@ -232,7 +234,7 @@ type Check = struct {
         }
     }
 
-    fn moved(&mut self, place: Place, size: usize, ty: usize, at: usize) {
+    mut method& moved(place: Place, size: usize, ty: usize, at: usize) {
         self.used(place, size, at);
         if !self.owning(ty) {
             return;
@@ -253,7 +255,7 @@ type Check = struct {
         }
     }
 
-    fn carries(&self, inner: Span, leaf: Leaf, base: usize) -> bool {
+    method& carries(inner: Span, leaf: Leaf, base: usize) -> bool {
         for i in 0..inner.count {
             let part = self.leaf(inner, i);
             if part.ty == leaf.ty && base + part.offset == leaf.offset {
@@ -263,20 +265,20 @@ type Check = struct {
         false
     }
 
-    fn whole(&mut self, ty: usize, at: usize) -> Span {
+    mut method& whole(ty: usize, at: usize) -> Span {
         self.lowering.ownership.parts(self.lowering.evaluator, ty, false, at)
     }
 
-    fn leaf(&self, parts: Span, index: usize) -> Leaf {
+    method& leaf(parts: Span, index: usize) -> Leaf {
         self.lowering.ownership.leaves[parts.start + index]
     }
 
-    fn gone(&self, slot: usize, at: usize) -> never {
+    method& gone(slot: usize, at: usize) -> never {
         let here = if at == 0 { self.slot(slot).at } else { at };
         self.fail(here, "{self.named(slot)} is used after it was moved at {self.lowering.evaluator.sources.place(self.moves[slot])}")
     }
 
-    fn write(&mut self, place: Place, size: usize, index: usize) {
+    mut method& write(place: Place, size: usize, index: usize) {
         let parts = self.parts[place.slot];
         let start = self.extra.len;
         for i in 0..parts.count {
@@ -289,7 +291,7 @@ type Check = struct {
         self.attach(index, start);
     }
 
-    fn built(&mut self, place: Place, size: usize) {
+    mut method& built(place: Place, size: usize) {
         let parts = self.parts[place.slot];
         for i in 0..parts.count {
             let leaf = self.leaf(parts, i);
@@ -299,7 +301,7 @@ type Check = struct {
         }
     }
 
-    fn drops(&mut self, slot: usize, bits: u64) {
+    mut method& drops(slot: usize, bits: u64) {
         let parts = self.parts[slot];
         for i in 0..parts.count {
             if bits & bit(i) != 0 {
@@ -312,7 +314,7 @@ type Check = struct {
         }
     }
 
-    fn call_drop(&mut self, place: Place, size: usize, ty: usize) {
+    mut method& call_drop(place: Place, size: usize, ty: usize) {
         let function = destructor(self.lowering.evaluator, ty);
         let signature = self.lowering.evaluator.signature(function);
         if signature.parameters.count != 1 || self.lowering.evaluator.parameter(signature, 0) != ty || signature.result != self.lowering.evaluator.types.unit {
@@ -323,7 +325,7 @@ type Check = struct {
         self.extra.push(Inst::invoke(Inst::CALL, routine, self.lowering.program.arguments.len - 1, 1, Place::none(), 0));
     }
 
-    fn destroy(&mut self, inst: Inst, index: usize) {
+    mut method& destroy(inst: Inst, index: usize) {
         let parts = self.whole(inst.ty, inst.at);
         let start = self.extra.len;
         for i in 0..parts.count {
@@ -340,7 +342,7 @@ type Check = struct {
         self.attach(index, start);
     }
 
-    fn leave(&mut self, first: usize, end: usize, kept: usize, index: usize) {
+    mut method& leave(first: usize, end: usize, kept: usize, index: usize) {
         let start = self.extra.len;
         let i = self.owners.len;
         while i != 0 && self.owners[i - 1] >= first {
@@ -354,7 +356,7 @@ type Check = struct {
         self.attach(index, start);
     }
 
-    fn branch(&mut self, depth: usize, index: usize) {
+    mut method& branch(depth: usize, index: usize) {
         let target = self.regions.len - 1 - depth;
         self.leave(self.regions[target].slots, self.live.len, self.live.len, index);
         if self.regions[target].kind == Inst::LOOP {
@@ -365,7 +367,7 @@ type Check = struct {
         self.reachable = false;
     }
 
-    fn repeat(&mut self, target: usize, index: usize) {
+    mut method& repeat(target: usize, index: usize) {
         let start = self.extra.len;
         for i in 0..self.owners.len {
             let slot = self.owners[i];
@@ -378,14 +380,14 @@ type Check = struct {
         self.attach(index, start);
     }
 
-    fn meet(&mut self, other: &Vec(u64)) {
+    mut method& meet(other: &Vec(u64)) {
         for i in 0..self.owners.len {
             let slot = self.owners[i];
             self.live[slot] = self.live[slot] & other[slot];
         }
     }
 
-    fn settle(&mut self, path: &Vec(u64)) {
+    mut method& settle(path: &Vec(u64)) {
         let i = self.owners.len;
         while i != 0 {
             i -= 1;
@@ -394,7 +396,7 @@ type Check = struct {
         }
     }
 
-    fn end(&mut self, index: usize) {
+    mut method& end(index: usize) {
         let region = self.regions.pop().unwrap();
         if region.kind == Inst::IF {
             self.join(region, index);
@@ -403,7 +405,7 @@ type Check = struct {
         }
     }
 
-    fn join(&mut self, region: Region, index: usize) {
+    mut method& join(region: Region, index: usize) {
         if !region.reachable {
             return;
         }
@@ -432,7 +434,7 @@ type Check = struct {
         self.attach(index, start);
     }
 
-    fn gather(&mut self, target: usize, index: usize) {
+    mut method& gather(target: usize, index: usize) {
         let fell = self.reachable;
         let ours = self.live.copy();
         for i in 0..self.jumps.len {
@@ -464,7 +466,7 @@ type Check = struct {
             self.attach(index, start);
         }
     }
-};
+}
 
 fn bit(index: usize) -> u64 {
     1 << (index as u64)

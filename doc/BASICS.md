@@ -17,7 +17,7 @@ everywhere. There are no generics and no traits; this is all there is:
 
 ```evg
 ideal fn Pair(T: type) -> type {
-    struct { first: T, second: T }
+    struct { first: T; second: T; }
 }
 
 ideal fn larger(T: type) -> fn {
@@ -35,8 +35,8 @@ how a template asks about its type: `if has_member(T, "drop") { ... }`.
 
 | Type | Meaning |
 |------|---------|
-| `make_type(size: n, alignment: a) { members }` | `n` opaque bytes; the members give them meaning |
-| `struct { fields, members }` | fields in order |
+| `make_type(size: n, alignment: a)` | `n` opaque bytes; its `impl` gives them meaning |
+| `struct { fields }` | fields in order |
 | `A \| B` | raw union: storage for either, no tag |
 | `&T`, `&mut T` | borrows |
 | `owned(T)` | a pointer that owns what it points at |
@@ -72,7 +72,7 @@ inside `by {trustme}`.
 obligation is `low <= high` and `high` no more than the length:
 
 ```evg
-fn slice(&self, from: usize, to: usize) -> Self {
+method& slice(from: usize, to: usize) -> Self {
     if from > to || to > self.len {
         panic("the slice {from}..{to} does not fit a str of {self.len} bytes");
     }
@@ -104,7 +104,7 @@ fn of(node: &Node) -> Self where node.kind == CALL {
 The caller tests the tag on the same value it passes: `let found = nodes[i];
 if found.kind == CALL { Call::of(&found) }`. Where the tag is not tested
 nearby, check it at run time instead and return the proof:
-`fn expect(&self, node: usize, kind: usize) -> Node ensures result.kind == kind`
+`method& expect(node: usize, kind: usize) -> Node ensures result.kind == kind`
 panics on the wrong kind.
 
 An array of unions has one tag per item, and a `forall` says which items
@@ -162,8 +162,8 @@ only inside a `by {trustme}` function.
 `bool`. An operation is a member whose body is machine code:
 
 ```evg
-fn add(self, other: Self) -> Self = register_op(arithmetic(ADD));
-fn div(self, other: Self) -> Self
+method add(other: Self) -> Self = register_op(arithmetic(ADD));
+method div(other: Self) -> Self
     = register_op(divide, operands: [RAX, ()], result: RAX, clobbers: [RDX]);
 ```
 
@@ -190,7 +190,7 @@ either directory beyond the names it looks up in `machine::machine` and
 
 A machine that defines `registers` is a register machine. Any other is a
 stack machine, such as `machines/wasm32/`, where an operation is
-`fn add(self, other: Self) -> Self = stack_op(arithmetic(ADD, bytes));`.
+`method add(other: Self) -> Self = stack_op(arithmetic(ADD, bytes));`.
 The operands are pushed in order, the bytes run, and the result, if there
 is one, is left on the stack. Every value lives in a frame in memory; the
 machine says how to reach it with `frame`, `load`, `store`, `offset` and
@@ -206,10 +206,36 @@ A file is a module. `use std::map::HashMap;` names one item and
 `platform`, or else at the program's own directory. Everything in
 `core/prelude.evg` is visible everywhere.
 
-Items are `type Name = ...;`, `const NAME = ...;`, `fn` and `ideal fn`.
-Members go inside the type's braces, after the fields. `Self` is the type. A
-`const` member holding a function is a method, so a type can share
-templates:
+Items are `type Name = ...;`, `const NAME = ...;`, `fn`, `ideal fn` and
+`impl Name { ... }`. A struct holds its fields, then its facts in a `where`.
+Its members go in an `impl`: a separate item for a named type, or straight
+after the type inside an ideal fn.
+
+```evg
+type Counter = struct {
+    count: usize;
+};
+
+impl Counter {
+    fn new() -> Self { Self { count: 0 } }
+    method& get() -> usize { self.count }
+    mut method& bump() { self.count += 1; }
+    method finish() -> usize { self.count }
+}
+
+ideal fn Pair(T: type) -> type {
+    struct {
+        first: T;
+        second: T;
+    } impl {
+        method& larger() -> T { if self.first < self.second { self.second } else { self.first } }
+    }
+}
+```
+
+`Self` is the type. `method` takes `self`, `method&` takes `&self` and
+`mut method&` takes `&mut self`. A `const` member holding a function is a
+method too, so a type can share templates:
 
 ```evg
 const format = formatter(Self);

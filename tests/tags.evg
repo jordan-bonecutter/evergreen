@@ -1,7 +1,11 @@
 type Maybe = struct {
     value: usize | ();
     present: bool;
+} where {
+    fact tagged = self.present <=> typeof(self.value) == usize;
+};
 
+impl Maybe {
     fn some(value: usize) -> Self {
         Self { value: value, present: true }
     }
@@ -10,11 +14,11 @@ type Maybe = struct {
         Self { value: (), present: false }
     }
 
-    fn or(self, fallback: usize) -> usize {
+    method or(fallback: usize) -> usize {
         if self.present { self.value as usize } else { fallback }
     }
 
-    fn take(&mut self) -> usize {
+    mut method& take() -> usize {
         if !self.present {
             return 0;
         }
@@ -26,26 +30,26 @@ type Maybe = struct {
         taken
     }
 
-    fn put(&mut self, value: usize) {
+    mut method& put(value: usize) {
         update self.tagged with {} by {
             self.present = true;
             self.value = value;
         }
     }
-} where {
-    fact tagged = self.present <=> typeof(self.value) == usize;
-};
+}
 
 const CIRCLE = 1;
 const SQUARE = 2;
 
 type Circle = struct {
     radius: usize;
+};
 
+impl Circle {
     fn of(shape: &Shape) -> Self where shape.kind == CIRCLE {
         shape.held as Self
     }
-};
+}
 
 type Square = struct {
     side: usize;
@@ -54,8 +58,13 @@ type Square = struct {
 type Shape = struct {
     kind: usize;
     held: Circle | Square;
+} where {
+    fact circle = self.kind == CIRCLE <=> typeof(self.held) == Circle;
+    fact square = self.kind == SQUARE <=> typeof(self.held) == Square;
+};
 
-    fn area(&self) -> usize {
+impl Shape {
+    method& area() -> usize {
         if self.kind == CIRCLE {
             let circle = Circle::of(self);
             return 3 * circle.radius * circle.radius;
@@ -63,10 +72,7 @@ type Shape = struct {
         let square = self.held as Square;
         square.side * square.side
     }
-} where {
-    fact circle = self.kind == CIRCLE <=> typeof(self.held) == Circle;
-    fact square = self.kind == SQUARE <=> typeof(self.held) == Square;
-};
+}
 
 fn trusted(value: usize | ()) -> usize {
     fact held = typeof(value) == usize by {trustme};

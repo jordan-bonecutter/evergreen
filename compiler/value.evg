@@ -7,7 +7,16 @@ type Held = Integer128 | Span | Instance | usize | bool | str | ();
 type Value = struct {
     kind: usize;
     held: Held;
+} where {
+    fact integer = self.kind == INTEGER <=> typeof(self.held) == Integer128;
+    fact boolean = self.kind == BOOLEAN <=> typeof(self.held) == bool;
+    fact list = self.kind == LIST <=> typeof(self.held) == Span;
+    fact instance = self.kind == STRUCT <=> typeof(self.held) == Instance;
+    fact id = self.kind >= TYPE && self.kind != DIRECTORY && self.kind <= BUILTIN <=> typeof(self.held) == usize;
+    fact directory = self.kind == DIRECTORY <=> typeof(self.held) == str;
+};
 
+impl Value {
     const INTEGER = 0;
     const BOOLEAN = 1;
     const UNIT = 2;
@@ -68,60 +77,53 @@ type Value = struct {
         Self { kind: BUILTIN, held: code }
     }
 
-    fn number(self) -> Integer128 {
+    method number() -> Integer128 {
         if self.kind != INTEGER {
             panic("a value of kind {self.kind} is not an integer");
         }
         self.held as Integer128
     }
 
-    fn truth(self) -> bool {
+    method truth() -> bool {
         if self.kind != BOOLEAN {
             panic("a value of kind {self.kind} is not a boolean");
         }
         self.held as bool
     }
 
-    fn span(self) -> Span {
+    method span() -> Span {
         if self.kind != LIST {
             panic("a value of kind {self.kind} is not a list");
         }
         self.held as Span
     }
 
-    fn instance_of(self) -> Instance {
+    method instance_of() -> Instance {
         if self.kind != STRUCT {
             panic("a value of kind {self.kind} is not a struct");
         }
         self.held as Instance
     }
 
-    fn id(self) -> usize {
+    method id() -> usize {
         if self.kind < TYPE || self.kind == DIRECTORY || self.kind > BUILTIN {
             panic("a value of kind {self.kind} holds no id");
         }
         self.held as usize
     }
 
-    fn path(self) -> str {
+    method path() -> str {
         if self.kind != DIRECTORY {
             panic("a value of kind {self.kind} is not a directory");
         }
         self.held as str
     }
 
-    fn is_byte(self) -> bool {
+    method is_byte() -> bool {
         self.kind == INTEGER && self.number().high == 0 && self.number().low < 256
     }
 
-    fn is_type(self) -> bool {
+    method is_type() -> bool {
         self.kind == TYPE || self.kind == UNIT
     }
-} where {
-    fact integer = self.kind == INTEGER <=> typeof(self.held) == Integer128;
-    fact boolean = self.kind == BOOLEAN <=> typeof(self.held) == bool;
-    fact list = self.kind == LIST <=> typeof(self.held) == Span;
-    fact instance = self.kind == STRUCT <=> typeof(self.held) == Instance;
-    fact id = self.kind >= TYPE && self.kind != DIRECTORY && self.kind <= BUILTIN <=> typeof(self.held) == usize;
-    fact directory = self.kind == DIRECTORY <=> typeof(self.held) == str;
-};
+}

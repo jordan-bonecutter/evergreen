@@ -55,7 +55,9 @@ type Evaluator = struct {
     returned: Value;
     tentative: bool;
     blame: usize;
+};
 
+impl Evaluator {
     fn new(roots: Roots) -> Self {
         let types = Types::new();
         let builtins = builtin_table(&mut types);
@@ -87,18 +89,18 @@ type Evaluator = struct {
         evaluator
     }
 
-    fn fail(&self, at: usize, message: String) -> never {
+    method& fail(at: usize, message: String) -> never {
         self.sources.fail(if self.blame == 0 { at } else { self.blame }, message)
     }
 
-    fn error(&mut self, at: usize, message: String) -> Value {
+    mut method& error(at: usize, message: String) -> Value {
         if self.flow != flow::RUNTIME {
             self.fail(at, message);
         }
         Value::unit()
     }
 
-    fn actual(&mut self, at: usize) -> Value {
+    mut method& actual(at: usize) -> Value {
         if !self.tentative {
             self.fail(at, "this runs at runtime, so it cannot be used at compile time");
         }
@@ -106,11 +108,11 @@ type Evaluator = struct {
         Value::unit()
     }
 
-    fn at(&self, node: usize) -> usize {
+    method& at(node: usize) -> usize {
         self.tree.nodes[node].at
     }
 
-    fn load(&mut self, path: str, at: usize) -> usize {
+    mut method& load(path: str, at: usize) -> usize {
         let found = self.modules.get(&path);
         if found.is_some() {
             return *found.unwrap();
@@ -131,7 +133,7 @@ type Evaluator = struct {
         scope
     }
 
-    fn member(&mut self, scope: usize, name: str, at: usize) -> Option(Value) {
+    mut method& member(scope: usize, name: str, at: usize) -> Option(Value) {
         let local = self.scopes.local(scope, name);
         if local != 0 {
             return Option(Value)::some(self.scopes.locals[local].value);
@@ -153,7 +155,7 @@ type Evaluator = struct {
         found
     }
 
-    fn slot(&mut self, scope: usize, index: usize, name: str, at: usize) -> Value {
+    mut method& slot(scope: usize, index: usize, name: str, at: usize) -> Value {
         let slot = self.scopes.all[scope].slots + index;
         let state = self.scopes.slots[slot].state;
         if state == Slot::DONE {
@@ -177,7 +179,7 @@ type Evaluator = struct {
         value
     }
 
-    fn check_annotation(&mut self, annotation: usize, scope: usize, value: Value) {
+    mut method& check_annotation(annotation: usize, scope: usize, value: Value) {
         if annotation == NONE {
             return;
         }
@@ -191,7 +193,7 @@ type Evaluator = struct {
         }
     }
 
-    fn is_a(&self, value: Value, ty: usize) -> bool {
+    method& is_a(value: Value, ty: usize) -> bool {
         let kind = self.types.all[ty].kind;
         if value.kind == Value::STRUCT {
             return value.instance_of().of == ty;
@@ -214,7 +216,7 @@ type Evaluator = struct {
         value.kind == Value::LIST && self.all_are(value.span(), self.types.all[ty].of)
     }
 
-    fn all_are(&self, items: Span, ty: usize) -> bool {
+    method& all_are(items: Span, ty: usize) -> bool {
         for i in 0..items.count {
             if !self.is_a(self.values[items.start + i], ty) {
                 return false;
@@ -223,7 +225,7 @@ type Evaluator = struct {
         true
     }
 
-    fn item(&mut self, item: usize, scope: usize, name: str) -> Value {
+    mut method& item(item: usize, scope: usize, name: str) -> Value {
         let found = self.tree.nodes[item];
         if found.kind == FUNCTION {
             return Value::function(self.function(Function::of(&found).declaration, scope));
@@ -237,7 +239,7 @@ type Evaluator = struct {
         value
     }
 
-    fn search_globs(&mut self, scope: usize, table: usize, name: str, at: usize) -> Option(Value) {
+    mut method& search_globs(scope: usize, table: usize, name: str, at: usize) -> Option(Value) {
         for i in 0..self.scopes.tables[table].globs.len {
             let target = self.scopes.tables[table].globs[i].target;
             if target == 0 {
@@ -252,7 +254,7 @@ type Evaluator = struct {
         Option(Value)::none()
     }
 
-    fn glob_target(&mut self, glob: usize) -> usize {
+    mut method& glob_target(glob: usize) -> usize {
         let at = self.at(glob);
         let found = self.tree.expect(glob, USE);
         let value = self.resolve(Use::of(&found).path, at);
@@ -270,7 +272,7 @@ type Evaluator = struct {
         scope
     }
 
-    fn name_type(&mut self, value: Value, name: str) {
+    mut method& name_type(value: Value, name: str) {
         if value.kind != Value::TYPE {
             return;
         }
@@ -280,12 +282,12 @@ type Evaluator = struct {
         }
     }
 
-    fn name_of(&self, node: usize) -> str {
+    method& name_of(node: usize) -> str {
         let found = self.tree.expect(node, NAME);
         Named::of(&found).name
     }
 
-    fn resolve(&mut self, path: usize, at: usize) -> Value {
+    mut method& resolve(path: usize, at: usize) -> Value {
         let first = self.name_of(self.tree.item(path, 0));
         let root = self.root(first, at);
         if root.is_none() {
@@ -298,7 +300,7 @@ type Evaluator = struct {
         value
     }
 
-    fn root(&mut self, name: str, at: usize) -> Option(Value) {
+    mut method& root(name: str, at: usize) -> Option(Value) {
         if name == "core" {
             return Option(Value)::some(Value::directory(self.roots.core));
         }
@@ -314,7 +316,7 @@ type Evaluator = struct {
         self.enter(self.roots.program, name, at)
     }
 
-    fn enter(&mut self, directory: str, name: str, at: usize) -> Option(Value) {
+    mut method& enter(directory: str, name: str, at: usize) -> Option(Value) {
         let inner = join(directory, name);
         let file = "{inner}.evg".leak();
         if self.modules.contains(&file) || is_file(file) {
@@ -326,7 +328,7 @@ type Evaluator = struct {
         Option(Value)::none()
     }
 
-    fn step(&mut self, value: Value, name: str, at: usize) -> Value {
+    mut method& step(value: Value, name: str, at: usize) -> Value {
         let found = Option(Value)::none();
         if value.kind == Value::DIRECTORY {
             found = self.enter(value.path(), name, at);
@@ -346,7 +348,7 @@ type Evaluator = struct {
         found.unwrap()
     }
 
-    fn type_member(&mut self, id: usize, name: str, at: usize) -> Option(Value) {
+    mut method& type_member(id: usize, name: str, at: usize) -> Option(Value) {
         let kind = self.types.all[id].kind;
         if kind == TypeInfo::BYTE && name == "from" {
             return Option(Value)::some(Value::builtin(builtin::BYTE_FROM));
@@ -361,15 +363,15 @@ type Evaluator = struct {
         self.member(scope, name, at)
     }
 
-    fn function_named(&mut self, scope: usize, name: str, at: usize) -> Option(usize) {
+    mut method& function_named(scope: usize, name: str, at: usize) -> Option(usize) {
         function_id(self.member(scope, name, at))
     }
 
-    fn method_named(&mut self, ty: usize, name: str, at: usize) -> Option(usize) {
+    mut method& method_named(ty: usize, name: str, at: usize) -> Option(usize) {
         function_id(self.type_member(ty, name, at))
     }
 
-    fn target_module(&mut self, name: str) -> usize {
+    mut method& target_module(name: str) -> usize {
         let root = self.root(name, 0).unwrap();
         let found = self.step(root, name, 0);
         if found.kind != Value::MODULE {
@@ -378,7 +380,7 @@ type Evaluator = struct {
         found.id()
     }
 
-    fn target_function(&mut self, scope: usize, name: str) -> usize {
+    mut method& target_function(scope: usize, name: str) -> usize {
         let found = self.function_named(scope, name, 0);
         if found.is_none() {
             self.fail(0, "the target does not define `{name}`");
@@ -386,7 +388,7 @@ type Evaluator = struct {
         found.unwrap()
     }
 
-    fn mentioned(&mut self, node: usize, scope: usize) -> Value {
+    mut method& mentioned(node: usize, scope: usize) -> Value {
         let name = self.name_of(node);
         let outer = scope;
         while outer != 0 && self.scopes.all[outer].table == 0 {
@@ -408,7 +410,7 @@ type Evaluator = struct {
         value
     }
 
-    fn lookup(&mut self, scope: usize, name: str, at: usize) -> Value {
+    mut method& lookup(scope: usize, name: str, at: usize) -> Value {
         let inner = scope;
         while inner != 0 {
             let found = self.member(inner, name, at);
@@ -432,14 +434,14 @@ type Evaluator = struct {
         root.unwrap()
     }
 
-    fn prelude_scope(&mut self, at: usize) -> usize {
+    mut method& prelude_scope(at: usize) -> usize {
         if self.prelude == 0 {
             self.prelude = self.load("{self.roots.core}/prelude.evg".leak(), at);
         }
         self.prelude
     }
 
-    fn nominal(&mut self, kind: usize, fields: usize, items: usize, scope: usize) -> usize {
+    mut method& nominal(kind: usize, fields: usize, items: usize, scope: usize) -> usize {
         let table = self.scopes.table(&self.tree, items, true);
         let inner = self.scopes.open(scope, table);
         self.scopes.all[scope].captured = true;
@@ -451,7 +453,7 @@ type Evaluator = struct {
         id
     }
 
-    fn fields(&mut self, id: usize, at: usize) -> Span {
+    mut method& fields(id: usize, at: usize) -> Span {
         let state = self.types.all[id].state;
         if state == TypeInfo::SIZED || state == TypeInfo::UNSIZED {
             return self.types.all[id].fields;
@@ -466,7 +468,7 @@ type Evaluator = struct {
         fields
     }
 
-    fn resolve_fields(&mut self, id: usize) -> Span {
+    mut method& resolve_fields(id: usize) -> Span {
         let body = self.types.all[id].body;
         let scope = self.types.all[id].scope;
         let fields = Vec(Field)::new();
@@ -478,7 +480,7 @@ type Evaluator = struct {
         Span { start: self.types.fields.len - fields.len, count: fields.len }
     }
 
-    fn place_fields(&mut self, id: usize, fields: Span) {
+    mut method& place_fields(id: usize, fields: Span) {
         let size: usize = 0;
         let alignment: usize = 1;
         let sized = true;
@@ -503,7 +505,7 @@ type Evaluator = struct {
         }
     }
 
-    fn measure(&mut self, id: usize) -> bool {
+    mut method& measure(id: usize) -> bool {
         let state = self.types.all[id].state;
         let kind = self.types.all[id].kind;
         if state == TypeInfo::SIZED {
@@ -519,7 +521,7 @@ type Evaluator = struct {
         kind == TypeInfo::ARRAY && self.measure_array(id)
     }
 
-    fn measure_union(&mut self, id: usize) -> bool {
+    mut method& measure_union(id: usize) -> bool {
         let first = self.types.all[id].of;
         let size: usize = 0;
         let alignment: usize = 1;
@@ -535,7 +537,7 @@ type Evaluator = struct {
         true
     }
 
-    fn measure_array(&mut self, id: usize) -> bool {
+    mut method& measure_array(id: usize) -> bool {
         let element = self.types.all[id].of;
         if !self.measure(element) {
             return false;
@@ -544,14 +546,14 @@ type Evaluator = struct {
         true
     }
 
-    fn layout(&mut self, id: usize, at: usize) -> usize {
+    mut method& layout(id: usize, at: usize) -> usize {
         if !self.measure(id) {
             self.error(at, "`{self.types.show(id)}` has no size");
         }
         self.types.all[id].size
     }
 
-    fn function(&mut self, declaration: usize, scope: usize) -> usize {
+    mut method& function(declaration: usize, scope: usize) -> usize {
         let closure = Closure { declaration: declaration, scope: scope };
         let found = self.closures.get(&closure);
         if found.is_some() {
@@ -563,7 +565,7 @@ type Evaluator = struct {
         self.functions.len - 1
     }
 
-    fn signature(&mut self, id: usize) -> Signature {
+    mut method& signature(id: usize) -> Signature {
         if self.functions[id].signature.is_some() {
             return self.functions[id].signature.unwrap();
         }
@@ -584,11 +586,11 @@ type Evaluator = struct {
         signature
     }
 
-    fn parameter(&self, signature: Signature, index: usize) -> usize {
+    method& parameter(signature: Signature, index: usize) -> usize {
         self.parameter_types[signature.parameters.start + index]
     }
 
-    fn op_of(&mut self, id: usize) -> usize {
+    mut method& op_of(id: usize) -> usize {
         if self.functions[id].op.is_some() {
             return self.functions[id].op.unwrap();
         }
@@ -606,7 +608,7 @@ type Evaluator = struct {
         op
     }
 
-    fn op_for(&mut self, registered: usize, function: usize, at: usize) -> usize {
+    mut method& op_for(registered: usize, function: usize, at: usize) -> usize {
         let signature = self.signature(function);
         let op = self.ops[registered];
         op.count = signature.parameters.count;
@@ -616,17 +618,17 @@ type Evaluator = struct {
         self.ops.len - 1
     }
 
-    fn binding(&self, list: usize, index: usize) -> Binding {
+    method& binding(list: usize, index: usize) -> Binding {
         let found = self.tree.expect(self.tree.item(list, index), BINDING);
         Binding::of(&found)
     }
 
-    fn type_at(&mut self, node: usize, scope: usize) -> usize {
+    mut method& type_at(node: usize, scope: usize) -> usize {
         let value = self.eval(node, scope);
         self.as_type(value, self.at(node))
     }
 
-    fn as_type(&mut self, value: Value, at: usize) -> usize {
+    mut method& as_type(value: Value, at: usize) -> usize {
         if value.kind == Value::TYPE {
             return value.id();
         }
@@ -636,7 +638,7 @@ type Evaluator = struct {
         self.types.unit
     }
 
-    fn truth(&mut self, node: usize, scope: usize) -> bool {
+    mut method& truth(node: usize, scope: usize) -> bool {
         let value = self.eval(node, scope);
         if value.kind == Value::BOOLEAN {
             return value.truth();
@@ -645,7 +647,7 @@ type Evaluator = struct {
         false
     }
 
-    fn integer(&mut self, node: usize, scope: usize) -> Integer128 {
+    mut method& integer(node: usize, scope: usize) -> Integer128 {
         let value = self.eval(node, scope);
         if value.kind == Value::INTEGER {
             return value.number();
@@ -654,7 +656,7 @@ type Evaluator = struct {
         0
     }
 
-    fn arguments(&mut self, list: usize, scope: usize) -> usize {
+    mut method& arguments(list: usize, scope: usize) -> usize {
         let count = self.tree.count(list);
         for i in 0..count {
             let value = self.eval(self.binding(list, i).value, scope);
@@ -663,7 +665,7 @@ type Evaluator = struct {
         count
     }
 
-    fn collect(&mut self, base: usize) -> Value {
+    mut method& collect(base: usize) -> Value {
         let start = self.values.len;
         for i in base..self.pending.len {
             self.values.push(self.pending[i]);
@@ -672,7 +674,7 @@ type Evaluator = struct {
         Value::list(start, self.values.len - start)
     }
 
-    fn list_of(&mut self, bytes: str) -> Value {
+    mut method& list_of(bytes: str) -> Value {
         let start = self.values.len;
         for i in 0..bytes.len {
             self.values.push(Value::count(bytes[i] as usize));
@@ -680,7 +682,7 @@ type Evaluator = struct {
         Value::list(start, bytes.len)
     }
 
-    fn is_bytes(&self, value: Value) -> bool {
+    method& is_bytes(value: Value) -> bool {
         if value.kind != Value::LIST {
             return false;
         }
@@ -693,14 +695,14 @@ type Evaluator = struct {
         true
     }
 
-    fn push_bytes(&self, value: Value, to: &mut String) {
+    method& push_bytes(value: Value, to: &mut String) {
         let span = value.span();
         for i in 0..span.count {
             to.push(self.values[span.start + i].number().low as u8);
         }
     }
 
-    fn bytes_into(&self, value: Value, to: &mut Vec(u8)) -> bool {
+    method& bytes_into(value: Value, to: &mut Vec(u8)) -> bool {
         if value.kind != Value::LIST {
             return false;
         }
@@ -717,13 +719,13 @@ type Evaluator = struct {
         true
     }
 
-    fn show_bytes(&self, value: Value, to: &mut String) {
+    method& show_bytes(value: Value, to: &mut String) {
         if !self.bytes_into(value, &mut to.bytes) {
             self.show(value, to);
         }
     }
 
-    fn show(&self, value: Value, to: &mut String) {
+    method& show(value: Value, to: &mut String) {
         let kind = value.kind;
         if kind == Value::INTEGER {
             value.number().format(to);
@@ -753,13 +755,13 @@ type Evaluator = struct {
         }
     }
 
-    fn shown(&self, value: Value) -> String {
+    method& shown(value: Value) -> String {
         let text = String::new();
         self.show(value, &mut text);
         text
     }
 
-    fn key_value(&mut self, value: Value) -> bool {
+    mut method& key_value(value: Value) -> bool {
         let kind = value.kind;
         self.memo.words.push(kind);
         if kind == Value::UNIT {
@@ -801,7 +803,7 @@ type Evaluator = struct {
         true
     }
 
-    fn call_name(&self, declaration: usize, base: usize) -> str {
+    method& call_name(declaration: usize, base: usize) -> str {
         let text = "{self.tree.declarations[declaration].name}(";
         for i in base..self.pending.len {
             if i != base {
@@ -813,14 +815,14 @@ type Evaluator = struct {
         text.leak()
     }
 
-    fn call(&mut self, id: usize, count: usize, at: usize) -> Value {
+    mut method& call(id: usize, count: usize, at: usize) -> Value {
         let base = self.pending.len - count;
         let value = self.checked(id, base, at);
         self.pending.truncate(base);
         value
     }
 
-    fn checked(&mut self, id: usize, base: usize, at: usize) -> Value {
+    mut method& checked(id: usize, base: usize, at: usize) -> Value {
         if self.flow == flow::RUNTIME {
             return Value::unit();
         }
@@ -838,7 +840,7 @@ type Evaluator = struct {
         self.run(id, base, at)
     }
 
-    fn run(&mut self, id: usize, base: usize, at: usize) -> Value {
+    mut method& run(id: usize, base: usize, at: usize) -> Value {
         let start = self.memo.words.len;
         self.memo.words.push(id);
         let memoizable = true;
@@ -881,7 +883,7 @@ type Evaluator = struct {
         value
     }
 
-    fn block(&mut self, node: usize, scope: usize) -> Value {
+    mut method& block(node: usize, scope: usize) -> Value {
         let found = self.tree.expect(node, BLOCK);
         let block = Block::of(&found);
         for i in 0..self.tree.count(block.statements) {
@@ -896,7 +898,7 @@ type Evaluator = struct {
         self.eval(block.tail, scope)
     }
 
-    fn turn(&mut self, body: usize, scope: usize) -> bool {
+    mut method& turn(body: usize, scope: usize) -> bool {
         self.block(body, scope);
         let again = self.flow == flow::NEXT || self.flow == flow::CONTINUE;
         if self.flow == flow::BREAK || self.flow == flow::CONTINUE {
@@ -905,7 +907,7 @@ type Evaluator = struct {
         again
     }
 
-    fn statement(&mut self, node: usize, scope: usize) {
+    mut method& statement(node: usize, scope: usize) {
         let found = self.tree.nodes[node];
         let kind = found.kind;
         if is_expression(kind) {
@@ -933,19 +935,19 @@ type Evaluator = struct {
         }
     }
 
-    fn let_statement(&mut self, binding: Let, scope: usize) {
+    mut method& let_statement(binding: Let, scope: usize) {
         let value = self.eval(binding.value, scope);
         if self.flow != flow::RUNTIME {
             self.scopes.bind(scope, binding.name, value);
         }
     }
 
-    fn while_statement(&mut self, repeat: While, scope: usize) {
+    mut method& while_statement(repeat: While, scope: usize) {
         while self.truth(repeat.condition, scope) && self.turn(repeat.body, scope) {
         }
     }
 
-    fn for_statement(&mut self, range: For, scope: usize) {
+    mut method& for_statement(range: For, scope: usize) {
         let index = self.integer(range.from, scope);
         let limit = self.integer(range.to, scope);
         let again = true;
@@ -956,7 +958,7 @@ type Evaluator = struct {
         }
     }
 
-    fn return_statement(&mut self, result: Return, scope: usize) {
+    mut method& return_statement(result: Return, scope: usize) {
         let value = if result.value == NONE { Value::unit() } else { self.eval(result.value, scope) };
         if self.flow != flow::RUNTIME {
             self.returned = value;
@@ -964,7 +966,7 @@ type Evaluator = struct {
         }
     }
 
-    fn assign(&mut self, assign: Assign, scope: usize) {
+    mut method& assign(assign: Assign, scope: usize) {
         let at = self.at(assign.target);
         if self.tree.nodes[assign.target].kind != NAME {
             self.error(at, "ideal code can only assign to a name");
@@ -977,7 +979,7 @@ type Evaluator = struct {
         }
     }
 
-    fn each(&mut self, each: Each, scope: usize) {
+    mut method& each(each: Each, scope: usize) {
         let items = self.eval(each.iterable, scope);
         if items.kind != Value::LIST {
             self.error(self.at(each.iterable), "ideal code can only loop over a list");
@@ -993,7 +995,7 @@ type Evaluator = struct {
         }
     }
 
-    fn eval(&mut self, node: usize, scope: usize) -> Value {
+    mut method& eval(node: usize, scope: usize) -> Value {
         if self.flow == flow::RUNTIME {
             return Value::unit();
         }
@@ -1072,19 +1074,19 @@ type Evaluator = struct {
         self.fail(at, "this cannot be evaluated")
     }
 
-    fn path(&mut self, access: Access, scope: usize, at: usize) -> Value {
+    mut method& path(access: Access, scope: usize, at: usize) -> Value {
         let base = self.eval(access.base, scope);
         self.step(base, access.name, at)
     }
 
-    fn conditional(&mut self, branch: If, scope: usize) -> Value {
+    mut method& conditional(branch: If, scope: usize) -> Value {
         if self.truth(branch.condition, scope) {
             return self.block(branch.then, scope);
         }
         if branch.otherwise == NONE { Value::unit() } else { self.eval(branch.otherwise, scope) }
     }
 
-    fn list(&mut self, items: usize, scope: usize) -> Value {
+    mut method& list(items: usize, scope: usize) -> Value {
         let base = self.pending.len;
         for i in 0..self.tree.count(items) {
             let value = self.eval(self.tree.item(items, i), scope);
@@ -1093,7 +1095,7 @@ type Evaluator = struct {
         self.collect(base)
     }
 
-    fn borrow(&mut self, borrow: Borrow, scope: usize, at: usize) -> Value {
+    mut method& borrow(borrow: Borrow, scope: usize, at: usize) -> Value {
         let value = self.eval(borrow.operand, scope);
         if !value.is_type() {
             return self.actual(at);
@@ -1101,7 +1103,7 @@ type Evaluator = struct {
         Value::of_type(self.types.pointer(TypeInfo::REF, self.as_type(value, 0), borrow.mutable))
     }
 
-    fn repeat(&mut self, repeat: Repeat, scope: usize) -> Value {
+    mut method& repeat(repeat: Repeat, scope: usize) -> Value {
         let value = self.eval(repeat.value, scope);
         let count = self.integer(repeat.count, scope);
         let start = self.values.len;
@@ -1113,13 +1115,13 @@ type Evaluator = struct {
         Value::list(start, self.values.len - start)
     }
 
-    fn structure(&mut self, body: Body, scope: usize) -> Value {
+    mut method& structure(body: Body, scope: usize) -> Value {
         let id = self.nominal(TypeInfo::STRUCT, body.fields, body.items, scope);
         self.types.all[id].facts = body.facts;
         Value::of_type(id)
     }
 
-    fn eval_call(&mut self, call: Call, scope: usize, at: usize) -> Value {
+    mut method& eval_call(call: Call, scope: usize, at: usize) -> Value {
         let target = self.tree.nodes[call.callee];
         if target.kind == FIELD {
             return self.method(Access::of(&target), call.arguments, scope, at);
@@ -1138,7 +1140,7 @@ type Evaluator = struct {
         self.call(callee.id(), count, at)
     }
 
-    fn method(&mut self, access: Access, arguments: usize, scope: usize, at: usize) -> Value {
+    mut method& method(access: Access, arguments: usize, scope: usize, at: usize) -> Value {
         let receiver = self.eval(access.base, scope);
         if receiver.kind == Value::LIST && access.name == "len" {
             return Value::count(receiver.span().count);
@@ -1159,7 +1161,7 @@ type Evaluator = struct {
         self.call(found.unwrap(), count + 1, at)
     }
 
-    fn field(&mut self, access: Access, scope: usize, at: usize) -> Value {
+    mut method& field(access: Access, scope: usize, at: usize) -> Value {
         let base = self.eval(access.base, scope);
         if base.kind == Value::LIST {
             return self.actual(at);
@@ -1175,7 +1177,7 @@ type Evaluator = struct {
         self.values[instance.fields + index.unwrap()]
     }
 
-    fn field_index(&self, ty: usize, name: str) -> Option(usize) {
+    method& field_index(ty: usize, name: str) -> Option(usize) {
         let body = self.types.all[ty].body;
         for i in 0..self.tree.count(body) {
             if self.binding(body, i).name == name {
@@ -1185,7 +1187,7 @@ type Evaluator = struct {
         Option(usize)::none()
     }
 
-    fn index(&mut self, index: Index, scope: usize, at: usize) -> Value {
+    mut method& index(index: Index, scope: usize, at: usize) -> Value {
         let base = self.eval(index.base, scope);
         if base.kind != Value::LIST {
             return self.error(at, "only a list can be indexed here");
@@ -1198,7 +1200,7 @@ type Evaluator = struct {
         self.values[span.start + position.low as usize]
     }
 
-    fn unary(&mut self, unary: Unary, scope: usize, at: usize) -> Value {
+    mut method& unary(unary: Unary, scope: usize, at: usize) -> Value {
         if unary.operator == DEREF {
             return self.actual(at);
         }
@@ -1212,7 +1214,7 @@ type Evaluator = struct {
         self.error(at, "this operator does not apply to `{self.shown(value)}`")
     }
 
-    fn binary(&mut self, binary: Binary, scope: usize, at: usize) -> Value {
+    mut method& binary(binary: Binary, scope: usize, at: usize) -> Value {
         if binary.operator == AND {
             return Value::boolean(self.truth(binary.left, scope) && self.truth(binary.right, scope));
         }
@@ -1230,7 +1232,7 @@ type Evaluator = struct {
         operate(self, binary.operator, left, right, at)
     }
 
-    fn cast(&mut self, cast: Cast, scope: usize, at: usize) -> Value {
+    mut method& cast(cast: Cast, scope: usize, at: usize) -> Value {
         let target = self.type_at(cast.target, scope);
         let value = self.eval(cast.value, scope);
         let kind = self.types.all[target].kind;
@@ -1243,7 +1245,7 @@ type Evaluator = struct {
         self.actual(at)
     }
 
-    fn literal(&mut self, literal: Literal, scope: usize, at: usize) -> Value {
+    mut method& literal(literal: Literal, scope: usize, at: usize) -> Value {
         let ty = self.type_at(literal.ty, scope);
         if self.types.all[ty].body == 0 {
             return self.error(at, "`{self.types.show(ty)}` is not a struct");
@@ -1261,7 +1263,7 @@ type Evaluator = struct {
         Value::instance(ty, start)
     }
 
-    fn initializers(&mut self, ty: usize, list: usize, at: usize) -> usize {
+    mut method& initializers(ty: usize, list: usize, at: usize) -> usize {
         let base = self.chosen.len;
         for i in 0..self.tree.count(list) {
             let initializer = self.binding(list, i);
@@ -1283,7 +1285,7 @@ type Evaluator = struct {
         base
     }
 
-    fn is_chosen(&self, base: usize, field: usize) -> bool {
+    method& is_chosen(base: usize, field: usize) -> bool {
         for i in base..self.chosen.len {
             if self.chosen[i] == field {
                 return true;
@@ -1292,7 +1294,7 @@ type Evaluator = struct {
         false
     }
 
-    fn format(&mut self, pieces: usize, scope: usize) -> Value {
+    mut method& format(pieces: usize, scope: usize) -> Value {
         let text = String::new();
         for i in 0..self.tree.count(pieces) {
             let piece = self.tree.item(pieces, i);
@@ -1307,7 +1309,7 @@ type Evaluator = struct {
         self.list_of(text.as_str())
     }
 
-    fn make_type(&mut self, made: MakeType, scope: usize, at: usize) -> Value {
+    mut method& make_type(made: MakeType, scope: usize, at: usize) -> Value {
         let size: usize = 0;
         let alignment: usize = 1;
         for i in 0..self.tree.count(made.arguments) {
@@ -1325,7 +1327,7 @@ type Evaluator = struct {
         self.types.set_size(id, size, alignment);
         Value::of_type(id)
     }
-};
+}
 
 fn function_id(found: Option(Value)) -> Option(usize) {
     if found.is_some() && found.unwrap().kind == Value::FUNCTION {

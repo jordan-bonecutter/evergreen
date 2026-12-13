@@ -14,7 +14,9 @@ type Terms = struct {
     truth: usize;
     falsity: usize;
     times: usize;
+};
 
+impl Terms {
     fn new() -> Self {
         let terms = Self { all: Vec(Term)::new(), children: Vec(usize)::new(), names: Vec(str)::new(), interned: HashMap(Vec(usize), usize)::new(), key: Vec(usize)::new(), linear: Linear::new(), stack: Vec(usize)::new(), opposites: Vec(usize)::new(), truth: 0, falsity: 0, times: 0 };
         terms.unknown("none");
@@ -24,13 +26,13 @@ type Terms = struct {
         terms
     }
 
-    fn start(&mut self, kind: usize, value: isize) {
+    mut method& start(kind: usize, value: isize) {
         self.key.clear();
         self.key.push(kind);
         self.key.push(value as usize);
     }
 
-    fn finish(&mut self, count: usize) -> usize {
+    mut method& finish(count: usize) -> usize {
         let found = self.interned.get(&self.key);
         if found.is_some() {
             return *found.unwrap();
@@ -45,50 +47,50 @@ type Terms = struct {
         self.all.len - 1
     }
 
-    fn leaf(&mut self, kind: usize, value: isize) -> usize {
+    mut method& leaf(kind: usize, value: isize) -> usize {
         self.start(kind, value);
         self.finish(0)
     }
 
-    fn unary(&mut self, kind: usize, value: isize, child: usize) -> usize {
+    mut method& unary(kind: usize, value: isize, child: usize) -> usize {
         self.start(kind, value);
         self.key.push(child);
         self.finish(1)
     }
 
-    fn binary(&mut self, kind: usize, left: usize, right: usize) -> usize {
+    mut method& binary(kind: usize, left: usize, right: usize) -> usize {
         self.start(kind, 0);
         self.key.push(left);
         self.key.push(right);
         self.finish(2)
     }
 
-    fn number(&mut self, value: isize) -> usize {
+    mut method& number(value: isize) -> usize {
         self.leaf(Term::NUMBER, value)
     }
 
-    fn unknown(&mut self, name: str) -> usize {
+    mut method& unknown(name: str) -> usize {
         self.all.push(Term { kind: Term::UNKNOWN, value: self.names.len as isize, start: 0, count: 0, applies: false });
         self.names.push(name);
         self.all.len - 1
     }
 
-    fn apply(&mut self, function: usize, arguments: &Vec(usize)) -> usize {
+    mut method& apply(function: usize, arguments: &Vec(usize)) -> usize {
         self.start(Term::APPLY, 0);
         self.key.push(function);
         self.key.extend(arguments);
         self.finish(arguments.len + 1)
     }
 
-    fn child(&self, term: usize, at: usize) -> usize {
+    method& child(term: usize, at: usize) -> usize {
         self.children[self.all[term].start + at]
     }
 
-    fn factor(&self, sum: usize, at: usize) -> isize {
+    method& factor(sum: usize, at: usize) -> isize {
         self.children[self.all[sum].start + self.all[sum].count + at] as isize
     }
 
-    fn spread(&mut self, term: usize, factor: isize) {
+    mut method& spread(term: usize, factor: isize) {
         let info = self.all[term];
         if info.kind != Term::NUMBER && info.kind != Term::SUM {
             self.linear.add(factor, 1, term);
@@ -100,7 +102,7 @@ type Terms = struct {
         }
     }
 
-    fn total(&mut self) -> usize {
+    mut method& total() -> usize {
         self.start(Term::SUM, self.linear.constant);
         self.key.extend(&self.linear.atoms);
         for i in 0..self.linear.coefficients.len {
@@ -109,7 +111,7 @@ type Terms = struct {
         self.finish(self.linear.atoms.len)
     }
 
-    fn combination(&mut self) -> usize {
+    mut method& combination() -> usize {
         if !self.linear.fits {
             self.unknown("overflow")
         } else if self.linear.atoms.len == 0 {
@@ -121,7 +123,7 @@ type Terms = struct {
         }
     }
 
-    fn bounded(&mut self) -> usize {
+    mut method& bounded() -> usize {
         self.linear.tighten();
         let offset = self.linear.constant;
         if !self.linear.fits {
@@ -135,20 +137,20 @@ type Terms = struct {
         self.unary(Term::AT_MOST, offset, part)
     }
 
-    fn combined(&mut self, left: usize, factor: isize, right: usize) -> usize {
+    mut method& combined(left: usize, factor: isize, right: usize) -> usize {
         self.linear.clear();
         self.spread(left, 1);
         self.spread(right, factor);
         self.combination()
     }
 
-    fn scaled(&mut self, term: usize, factor: isize) -> usize {
+    mut method& scaled(term: usize, factor: isize) -> usize {
         self.linear.clear();
         self.spread(term, factor);
         self.combination()
     }
 
-    fn product(&mut self, left: usize, right: usize) -> usize {
+    mut method& product(left: usize, right: usize) -> usize {
         if self.all[left].kind == Term::NUMBER {
             self.scaled(right, self.all[left].value)
         } else if self.all[right].kind == Term::NUMBER {
@@ -162,7 +164,7 @@ type Terms = struct {
         }
     }
 
-    fn compared(&mut self, left: usize, right: usize, gap: isize) -> usize {
+    mut method& compared(left: usize, right: usize, gap: isize) -> usize {
         self.linear.clear();
         self.spread(left, 1);
         self.spread(right, -1);
@@ -170,13 +172,13 @@ type Terms = struct {
         self.bounded()
     }
 
-    fn apart(&mut self, equality: usize) -> usize {
+    mut method& apart(equality: usize) -> usize {
         let below = self.compared(self.child(equality, 0), self.child(equality, 1), 1);
         let above = self.compared(self.child(equality, 1), self.child(equality, 0), 1);
         self.either(below, above)
     }
 
-    fn equal(&mut self, left: usize, right: usize) -> usize {
+    mut method& equal(left: usize, right: usize) -> usize {
         if left == right {
             self.truth
         } else if left == self.truth {
@@ -194,7 +196,7 @@ type Terms = struct {
         }
     }
 
-    fn not(&mut self, proposition: usize) -> usize {
+    mut method& not(proposition: usize) -> usize {
         while self.opposites.len <= proposition {
             self.opposites.push(0);
         }
@@ -205,7 +207,7 @@ type Terms = struct {
         self.opposites[proposition]
     }
 
-    fn negated(&mut self, proposition: usize) -> usize {
+    mut method& negated(proposition: usize) -> usize {
         let info = self.all[proposition];
         if info.kind == Term::TRUTH {
             if proposition == self.truth { self.falsity } else { self.truth }
@@ -229,7 +231,7 @@ type Terms = struct {
         }
     }
 
-    fn joined(&mut self, kind: usize, left: usize, right: usize, neutral: usize) -> usize {
+    mut method& joined(kind: usize, left: usize, right: usize, neutral: usize) -> usize {
         if left == right || right == neutral {
             left
         } else if left == neutral || self.all[right].kind == Term::TRUTH {
@@ -241,15 +243,15 @@ type Terms = struct {
         }
     }
 
-    fn both(&mut self, left: usize, right: usize) -> usize {
+    mut method& both(left: usize, right: usize) -> usize {
         self.joined(Term::BOTH, left, right, self.truth)
     }
 
-    fn either(&mut self, left: usize, right: usize) -> usize {
+    mut method& either(left: usize, right: usize) -> usize {
         self.joined(Term::EITHER, left, right, self.falsity)
     }
 
-    fn implies(&mut self, left: usize, right: usize) -> usize {
+    mut method& implies(left: usize, right: usize) -> usize {
         if left == self.falsity || right == self.truth || left == right {
             self.truth
         } else if left == self.truth {
@@ -261,11 +263,11 @@ type Terms = struct {
         }
     }
 
-    fn every(&mut self, variable: usize, body: usize) -> usize {
+    mut method& every(variable: usize, body: usize) -> usize {
         if self.all[body].kind == Term::TRUTH { body } else { self.binary(Term::ALL, variable, body) }
     }
 
-    fn rebuilt(&mut self, info: Term, first: usize) -> usize {
+    mut method& rebuilt(info: Term, first: usize) -> usize {
         let left = self.stack[first];
         let right = *self.stack.last();
         if info.kind == Term::APPLY && left == self.times {
@@ -303,7 +305,7 @@ type Terms = struct {
         }
     }
 
-    fn replaced(&mut self, term: usize, from: usize, to: usize) -> usize {
+    mut method& replaced(term: usize, from: usize, to: usize) -> usize {
         let info = self.all[term];
         if term == from {
             return to;
@@ -321,7 +323,7 @@ type Terms = struct {
         rebuilt
     }
 
-    fn binding(&mut self, pattern: usize, target: usize, variable: usize) -> usize {
+    mut method& binding(pattern: usize, target: usize, variable: usize) -> usize {
         let from = self.all[pattern];
         let to = self.all[target];
         if pattern == variable {
@@ -343,7 +345,7 @@ type Terms = struct {
         0
     }
 
-    fn offsets(&self, sum: usize, variable: usize) -> bool {
+    method& offsets(sum: usize, variable: usize) -> bool {
         for i in 0..self.all[sum].count {
             if self.child(sum, i) == variable {
                 return self.factor(sum, i) == 1;
@@ -352,7 +354,7 @@ type Terms = struct {
         false
     }
 
-    fn applications(&self, term: usize, found: &mut Vec(usize)) {
+    method& applications(term: usize, found: &mut Vec(usize)) {
         let info = self.all[term];
         if info.kind == Term::APPLY {
             found.push(term);
@@ -362,7 +364,7 @@ type Terms = struct {
         }
     }
 
-    fn atoms(&self, term: usize, found: &mut Vec(usize)) {
+    method& atoms(term: usize, found: &mut Vec(usize)) {
         let info = self.all[term];
         if info.kind == Term::UNKNOWN || info.kind == Term::BOUND || info.kind == Term::APPLY {
             found.push(term);
@@ -373,7 +375,7 @@ type Terms = struct {
         }
     }
 
-    fn conclusion(&self, body: usize) -> usize {
+    method& conclusion(body: usize) -> usize {
         let conclusion = body;
         while self.all[conclusion].kind == Term::IMPLIES || self.all[conclusion].kind == Term::ALL {
             conclusion = self.child(conclusion, 1);
@@ -381,7 +383,7 @@ type Terms = struct {
         conclusion
     }
 
-    fn series(&self, sum: usize, sign: isize, separator: str) -> String {
+    method& series(sum: usize, sign: isize, separator: str) -> String {
         let shown = String::new();
         for i in 0..self.all[sum].count {
             let factor = sign * self.factor(sum, i);
@@ -393,7 +395,7 @@ type Terms = struct {
         shown
     }
 
-    fn show(&self, term: usize) -> String {
+    method& show(term: usize) -> String {
         let info = self.all[term];
         if info.kind == Term::NUMBER {
             "{info.value}"
@@ -434,7 +436,7 @@ type Terms = struct {
             "({self.show(self.child(term, 0))} {symbol(info.kind)} {self.show(self.child(term, 1))})"
         }
     }
-};
+}
 
 fn symbol(kind: usize) -> str {
     if kind == Term::EQUAL {

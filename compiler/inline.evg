@@ -9,7 +9,9 @@ type Inline = struct {
     addressed: Vec(bool);
     places: Vec(Place);
     output: Vec(Inst);
+};
 
+impl Inline {
     const UNSEEN = 0;
     const OPEN = 1;
     const SMALL = 2;
@@ -27,13 +29,13 @@ type Inline = struct {
         }
     }
 
-    fn all(&mut self) {
+    mut method& all() {
         self.settle(0);
         self.states[0] = KEPT;
         self.prune();
     }
 
-    fn settle(&mut self, index: usize) {
+    mut method& settle(index: usize) {
         self.states[index] = OPEN;
         for i in 0..self.program.routines[index].insts.len {
             let inst = self.program.routines[index].insts[i];
@@ -46,7 +48,7 @@ type Inline = struct {
         self.states[index] = if small { SMALL } else { KEPT };
     }
 
-    fn rewrite(&mut self, index: usize) {
+    mut method& rewrite(index: usize) {
         let insts = self.program.routines[index].insts.take();
         self.caller = index;
         self.addressed = Vec(bool)::filled(false, self.program.routines[index].slots.len);
@@ -61,7 +63,7 @@ type Inline = struct {
         self.program.routines[index].insts = self.output.take();
     }
 
-    fn step(&mut self, inst: Inst) {
+    mut method& step(inst: Inst) {
         if inst.kind != Inst::CALL {
             self.output.push(inst);
         } else if self.states[inst.number] == SMALL {
@@ -72,7 +74,7 @@ type Inline = struct {
         }
     }
 
-    fn splice(&mut self, call: Inst) {
+    mut method& splice(call: Inst) {
         self.place_slots(call);
         self.output.push(Inst::mark(Inst::BLOCK));
         let depth: usize = 0;
@@ -97,7 +99,7 @@ type Inline = struct {
         self.output.push(Inst::mark(Inst::END));
     }
 
-    fn place_slots(&mut self, call: Inst) {
+    mut method& place_slots(call: Inst) {
         let returned = self.program.routines[call.number].returned_slot();
         self.places.clear();
         for i in 0..self.program.routines[call.number].slots.len {
@@ -116,25 +118,25 @@ type Inline = struct {
         }
     }
 
-    fn lends(&self, call: Inst, parameter: usize) -> bool {
+    method& lends(call: Inst, parameter: usize) -> bool {
         let lent = self.program.arguments[call.list + parameter].place.slot;
         !self.addressed[lent] && !self.program.routines[call.number].changes(parameter)
     }
 
-    fn fresh(&mut self, callee: usize, slot: usize) -> Place {
+    mut method& fresh(callee: usize, slot: usize) -> Place {
         let storage = self.program.routines[callee].slots[slot];
         storage.incoming = Option(usize)::none();
         self.program.routines[self.caller].slots.push(storage);
         Place { slot: self.program.routines[self.caller].slots.len - 1, offset: 0 }
     }
 
-    fn copy(&mut self, to: Place, from: Place, size: usize) {
+    mut method& copy(to: Place, from: Place, size: usize) {
         if to != from {
             self.output.push(Inst::copy(to, from, size));
         }
     }
 
-    fn relocated(&mut self, inst: Inst) -> Inst {
+    mut method& relocated(inst: Inst) -> Inst {
         inst.to = inst.to.within(self.places[inst.to.slot]);
         inst.from = inst.from.within(self.places[inst.from.slot]);
         inst.pointer = inst.pointer.within(self.places[inst.pointer.slot]);
@@ -144,7 +146,7 @@ type Inline = struct {
         inst
     }
 
-    fn relocated_arguments(&mut self, inst: Inst) -> usize {
+    mut method& relocated_arguments(inst: Inst) -> usize {
         let list = self.program.arguments.len;
         for i in 0..inst.count {
             let argument = self.program.arguments[inst.list + i];
@@ -154,7 +156,7 @@ type Inline = struct {
         list
     }
 
-    fn prune(&mut self) {
+    mut method& prune() {
         let numbers = Vec(usize)::new();
         let kept: usize = 0;
         for i in 0..self.states.len {
@@ -174,4 +176,4 @@ type Inline = struct {
             }
         }
     }
-};
+}

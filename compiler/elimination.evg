@@ -12,31 +12,33 @@ type Elimination = struct {
     sum: Linear;
     derived: usize;
     contradicted: bool;
+};
 
+impl Elimination {
     const DERIVED = 200;
 
     fn new() -> Self {
         Self { rows: Vec(Row)::new(), coefficients: Vec(isize)::new(), atoms: Vec(usize)::new(), ending: Index::new(), uppers: Vec(usize)::new(), lowers: Vec(usize)::new(), sum: Linear::new(), derived: 0, contradicted: false }
     }
 
-    fn clear(&mut self) {
+    mut method& clear() {
         self.rows.clear();
         self.coefficients.clear();
         self.atoms.clear();
         self.ending.truncate(1);
     }
 
-    fn term(&mut self, coefficient: isize, atom: usize) {
+    mut method& term(coefficient: isize, atom: usize) {
         self.coefficients.push(coefficient);
         self.atoms.push(atom);
     }
 
-    fn close(&mut self, start: usize, constant: isize) {
+    mut method& close(start: usize, constant: isize) {
         self.ending.add(*self.atoms.last(), self.rows.len);
         self.rows.push(Row { start: start, end: self.atoms.len, constant: constant });
     }
 
-    fn refuted(&mut self, descending: &Vec(usize)) -> bool {
+    mut method& refuted(descending: &Vec(usize)) -> bool {
         self.derived = 0;
         self.contradicted = false;
         let next: usize = 0;
@@ -47,7 +49,7 @@ type Elimination = struct {
         self.contradicted
     }
 
-    fn eliminate(&mut self, atom: usize) {
+    mut method& eliminate(atom: usize) {
         self.uppers.clear();
         self.lowers.clear();
         let at = self.ending.first(atom);
@@ -70,7 +72,7 @@ type Elimination = struct {
         }
     }
 
-    fn defined(&mut self) -> bool {
+    mut method& defined() -> bool {
         for i in 0..self.uppers.len {
             for j in 0..self.lowers.len {
                 if self.opposite(self.rows[self.uppers[i]], self.rows[self.lowers[j]]) {
@@ -83,7 +85,7 @@ type Elimination = struct {
         false
     }
 
-    fn opposite(&self, upper: Row, lower: Row) -> bool {
+    method& opposite(upper: Row, lower: Row) -> bool {
         if upper.end - upper.start != lower.end - lower.start || upper.constant + lower.constant != 0 {
             return false;
         }
@@ -95,7 +97,7 @@ type Elimination = struct {
         true
     }
 
-    fn combine(&mut self, upper: Row, lower: Row) {
+    mut method& combine(upper: Row, lower: Row) {
         self.sum.clear();
         self.weigh(upper, -self.coefficients[lower.end - 1]);
         self.weigh(lower, self.coefficients[upper.end - 1]);
@@ -118,7 +120,7 @@ type Elimination = struct {
         self.close(start, self.sum.constant);
     }
 
-    fn repeated(&self) -> bool {
+    method& repeated() -> bool {
         let at = self.ending.first(*self.sum.atoms.last());
         while at != 0 {
             let entry = self.ending.entries[at];
@@ -130,7 +132,7 @@ type Elimination = struct {
         false
     }
 
-    fn implied(&self, by: Row) -> bool {
+    method& implied(by: Row) -> bool {
         if by.end - by.start != self.sum.atoms.len || by.constant < self.sum.constant {
             return false;
         }
@@ -142,10 +144,10 @@ type Elimination = struct {
         true
     }
 
-    fn weigh(&mut self, row: Row, factor: isize) {
+    mut method& weigh(row: Row, factor: isize) {
         self.sum.shift(factor, row.constant);
         for i in row.start..row.end - 1 {
             self.sum.add(factor, self.coefficients[i], self.atoms[i]);
         }
     }
-};
+}

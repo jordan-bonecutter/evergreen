@@ -22,7 +22,9 @@ type Prover = struct {
     seen: Vec(usize);
     stamp: usize;
     blocker: usize;
+};
 
+impl Prover {
     const ROUNDS = 3;
     const SWEPT = 32;
     const CASES = 8;
@@ -33,104 +35,104 @@ type Prover = struct {
         prover
     }
 
-    fn number(&mut self, value: isize) -> usize {
+    mut method& number(value: isize) -> usize {
         self.terms.number(value)
     }
 
-    fn fresh(&mut self, name: str) -> usize {
+    mut method& fresh(name: str) -> usize {
         self.terms.unknown(name)
     }
 
-    fn variable(&mut self, binder: usize) -> usize {
+    mut method& variable(binder: usize) -> usize {
         self.terms.leaf(Term::BOUND, binder as isize)
     }
 
-    fn hub(&mut self, name: str) -> usize {
+    mut method& hub(name: str) -> usize {
         let term = self.fresh(name);
         self.inequalities.hubs.push(term);
         term
     }
 
-    fn function(&mut self, name: str) -> usize {
+    mut method& function(name: str) -> usize {
         self.terms.unknown(name)
     }
 
-    fn apply(&mut self, function: usize, arguments: &Vec(usize)) -> usize {
+    mut method& apply(function: usize, arguments: &Vec(usize)) -> usize {
         self.terms.apply(function, arguments)
     }
 
-    fn sum(&mut self, left: usize, right: usize) -> usize {
+    mut method& sum(left: usize, right: usize) -> usize {
         self.terms.combined(left, 1, right)
     }
 
-    fn difference(&mut self, left: usize, right: usize) -> usize {
+    mut method& difference(left: usize, right: usize) -> usize {
         self.terms.combined(left, -1, right)
     }
 
-    fn product(&mut self, left: usize, right: usize) -> usize {
+    mut method& product(left: usize, right: usize) -> usize {
         self.terms.product(left, right)
     }
 
-    fn truth(&mut self, value: bool) -> usize {
+    mut method& truth(value: bool) -> usize {
         if value { self.terms.truth } else { self.terms.falsity }
     }
 
-    fn equal(&mut self, left: usize, right: usize) -> usize {
+    mut method& equal(left: usize, right: usize) -> usize {
         self.terms.equal(left, right)
     }
 
-    fn less(&mut self, left: usize, right: usize) -> usize {
+    mut method& less(left: usize, right: usize) -> usize {
         self.terms.compared(left, right, 1)
     }
 
-    fn at_most(&mut self, left: usize, right: usize) -> usize {
+    mut method& at_most(left: usize, right: usize) -> usize {
         self.terms.compared(left, right, 0)
     }
 
-    fn not(&mut self, proposition: usize) -> usize {
+    mut method& not(proposition: usize) -> usize {
         self.terms.not(proposition)
     }
 
-    fn both(&mut self, left: usize, right: usize) -> usize {
+    mut method& both(left: usize, right: usize) -> usize {
         self.terms.both(left, right)
     }
 
-    fn either(&mut self, left: usize, right: usize) -> usize {
+    mut method& either(left: usize, right: usize) -> usize {
         self.terms.either(left, right)
     }
 
-    fn implies(&mut self, left: usize, right: usize) -> usize {
+    mut method& implies(left: usize, right: usize) -> usize {
         self.terms.implies(left, right)
     }
 
-    fn all(&mut self, variable: usize, body: usize) -> usize {
+    mut method& all(variable: usize, body: usize) -> usize {
         self.terms.every(variable, body)
     }
 
-    fn show(&self, term: usize) -> String {
+    method& show(term: usize) -> String {
         self.terms.show(term)
     }
 
-    fn mark(&self) -> usize {
+    method& mark() -> usize {
         self.marks.len - 1
     }
 
-    fn rewind(&mut self, mark: usize) {
+    mut method& rewind(mark: usize) {
         self.restore(self.marks[mark]);
         self.marks.truncate(mark + 1);
     }
 
-    fn assume(&mut self, proposition: usize) {
+    mut method& assume(proposition: usize) {
         self.accept(proposition);
         self.marks.push(self.snapshot());
     }
 
-    fn consider(&mut self, application: usize) {
+    mut method& consider(application: usize) {
         self.instantiate(application);
         self.marks.push(self.snapshot());
     }
 
-    fn prove(&mut self, proposition: usize) -> bool {
+    mut method& prove(proposition: usize) -> bool {
         let mark = self.snapshot();
         self.blocker = 0;
         let proved = self.derive(proposition);
@@ -138,15 +140,15 @@ type Prover = struct {
         proved
     }
 
-    fn stuck(&self) -> usize {
+    method& stuck() -> usize {
         self.blocker
     }
 
-    fn snapshot(&self) -> Mark {
+    method& snapshot() -> Mark {
         Mark { steps: self.classes.trail.len, users: self.classes.users.entries.len, bounds: self.inequalities.trail.len, mentions: self.inequalities.mentions.entries.len, watching: self.watching.entries.len, triggers: self.triggers.len, matching: self.matching.entries.len, about: self.about.entries.len }
     }
 
-    fn restore(&mut self, mark: Mark) {
+    mut method& restore(mark: Mark) {
         self.classes.rewind(mark.steps, mark.users);
         self.inequalities.rewind(mark.bounds, mark.mentions);
         self.watching.truncate(mark.watching);
@@ -155,23 +157,23 @@ type Prover = struct {
         self.about.truncate(mark.about);
     }
 
-    fn accept(&mut self, proposition: usize) {
+    mut method& accept(proposition: usize) {
         self.unite(proposition, self.terms.truth);
     }
 
-    fn unite(&mut self, left: usize, right: usize) {
+    mut method& unite(left: usize, right: usize) {
         self.classes.merge(&mut self.terms, left, right);
         self.propagate();
     }
 
-    fn propagate(&mut self) {
+    mut method& propagate() {
         while self.classes.moved.len > 0 {
             let member = self.classes.moved.pop().unwrap();
             self.follow(member);
         }
     }
 
-    fn follow(&mut self, member: usize) {
+    mut method& follow(member: usize) {
         let root = self.classes.find(member);
         if root == self.terms.truth {
             self.learn(member);
@@ -186,7 +188,7 @@ type Prover = struct {
         }
     }
 
-    fn learn(&mut self, fact: usize) {
+    mut method& learn(fact: usize) {
         let info = self.terms.all[fact];
         if info.kind == Term::AT_MOST {
             self.limit(fact, info.value);
@@ -205,7 +207,7 @@ type Prover = struct {
         self.wake(fact);
     }
 
-    fn limit(&mut self, fact: usize, offset: isize) {
+    mut method& limit(fact: usize, offset: isize) {
         let opposite = self.terms.not(fact);
         if self.holds(opposite) {
             self.accept(self.terms.falsity);
@@ -213,7 +215,7 @@ type Prover = struct {
         self.inequalities.bound(&self.terms, self.terms.child(fact, 0), offset);
     }
 
-    fn deny(&mut self, proposition: usize) {
+    mut method& deny(proposition: usize) {
         self.unite(proposition, self.terms.falsity);
         if self.terms.all[proposition].kind == Term::EQUAL {
             let apart = self.terms.apart(proposition);
@@ -221,7 +223,7 @@ type Prover = struct {
         }
     }
 
-    fn watch(&mut self, clause: usize) {
+    mut method& watch(clause: usize) {
         let first = self.literals.len;
         self.flatten(clause);
         for i in first..self.literals.len {
@@ -237,7 +239,7 @@ type Prover = struct {
         self.fire(clause);
     }
 
-    fn quantify(&mut self, fact: usize) {
+    mut method& quantify(fact: usize) {
         let first = self.applications.len;
         self.terms.applications(self.terms.conclusion(self.terms.child(fact, 1)), &mut self.applications);
         for i in first..self.applications.len {
@@ -248,7 +250,7 @@ type Prover = struct {
         self.applications.truncate(first);
     }
 
-    fn wake(&mut self, fact: usize) {
+    mut method& wake(fact: usize) {
         let at = self.watching.first(fact);
         while at != 0 {
             let entry = self.watching.entries[at];
@@ -257,14 +259,14 @@ type Prover = struct {
         }
     }
 
-    fn fire(&mut self, clause: usize) {
+    mut method& fire(clause: usize) {
         let forced = self.forced(clause, false);
         if forced != 0 {
             self.accept(forced);
         }
     }
 
-    fn flatten(&mut self, proposition: usize) {
+    mut method& flatten(proposition: usize) {
         let kind = self.terms.all[proposition].kind;
         if kind != Term::EITHER && kind != Term::IMPLIES {
             self.literals.push(proposition);
@@ -276,7 +278,7 @@ type Prover = struct {
         self.flatten(self.terms.child(proposition, 1));
     }
 
-    fn forced(&mut self, clause: usize, thorough: bool) -> usize {
+    mut method& forced(clause: usize, thorough: bool) -> usize {
         let first = self.literals.len;
         self.flatten(clause);
         let forced = self.terms.falsity;
@@ -298,7 +300,7 @@ type Prover = struct {
         if open < 2 || forced == self.terms.truth { forced } else { 0 }
     }
 
-    fn holds(&self, proposition: usize) -> bool {
+    method& holds(proposition: usize) -> bool {
         let info = self.terms.all[proposition];
         let truth = self.classes.find(self.terms.truth);
         if truth == self.classes.find(self.terms.falsity) || truth == self.classes.find(proposition) {
@@ -312,7 +314,7 @@ type Prover = struct {
         }
     }
 
-    fn direct(&mut self, proposition: usize) -> bool {
+    mut method& direct(proposition: usize) -> bool {
         let info = self.terms.all[proposition];
         self.classes.enlist(&mut self.terms, proposition);
         self.propagate();
@@ -336,7 +338,7 @@ type Prover = struct {
         }
     }
 
-    fn derive(&mut self, goal: usize) -> bool {
+    mut method& derive(goal: usize) -> bool {
         let kind = self.terms.all[goal].kind;
         if self.holds(goal) {
             return true;
@@ -349,7 +351,7 @@ type Prover = struct {
         proved
     }
 
-    fn split(&mut self, kind: usize, left: usize, right: usize) -> bool {
+    mut method& split(kind: usize, left: usize, right: usize) -> bool {
         if kind == Term::BOTH {
             self.derive(left) && self.derive(right)
         } else if kind == Term::EITHER {
@@ -370,7 +372,7 @@ type Prover = struct {
         }
     }
 
-    fn absurd(&mut self, hypothesis: usize) -> bool {
+    mut method& absurd(hypothesis: usize) -> bool {
         let opposite = self.terms.not(hypothesis);
         let absurd = self.direct(opposite);
         if absurd {
@@ -379,7 +381,7 @@ type Prover = struct {
         absurd
     }
 
-    fn unit(&mut self, goal: usize) -> bool {
+    mut method& unit(goal: usize) -> bool {
         let opposite = self.terms.not(goal);
         let at = self.watching.first(opposite);
         while at != 0 {
@@ -392,7 +394,7 @@ type Prover = struct {
         false
     }
 
-    fn searched(&mut self, goal: usize) -> bool {
+    mut method& searched(goal: usize) -> bool {
         let mark = self.snapshot();
         let first = self.applications.len;
         self.terms.applications(goal, &mut self.applications);
@@ -405,7 +407,7 @@ type Prover = struct {
         proved
     }
 
-    fn saturated(&mut self, goal: usize, from: usize) -> bool {
+    mut method& saturated(goal: usize, from: usize) -> bool {
         let scanned = from;
         for round in 0..ROUNDS {
             self.sweep(goal);
@@ -427,7 +429,7 @@ type Prover = struct {
         false
     }
 
-    fn unseen(&mut self, term: usize) -> bool {
+    mut method& unseen(term: usize) -> bool {
         while self.seen.len <= term {
             self.seen.push(0);
         }
@@ -436,7 +438,7 @@ type Prover = struct {
         unseen
     }
 
-    fn reach(&mut self, term: usize) {
+    mut method& reach(term: usize) {
         let first = self.literals.len;
         self.terms.atoms(term, &mut self.literals);
         for i in first..self.literals.len {
@@ -448,7 +450,7 @@ type Prover = struct {
         self.literals.truncate(first);
     }
 
-    fn sweep(&mut self, goal: usize) {
+    mut method& sweep(goal: usize) {
         self.stamp += 1;
         self.frontier.clear();
         self.open.clear();
@@ -470,7 +472,7 @@ type Prover = struct {
         }
     }
 
-    fn press(&mut self, clause: usize) {
+    mut method& press(clause: usize) {
         let forced = self.forced(clause, true);
         if forced != 0 {
             self.accept(forced);
@@ -479,7 +481,7 @@ type Prover = struct {
         }
     }
 
-    fn pick(&mut self, clause: usize) -> usize {
+    mut method& pick(clause: usize) -> usize {
         let first = self.literals.len;
         self.flatten(clause);
         let choice: usize = 0;
@@ -498,7 +500,7 @@ type Prover = struct {
         choice
     }
 
-    fn cases(&mut self, goal: usize, from: usize) -> bool {
+    mut method& cases(goal: usize, from: usize) -> bool {
         let choices = Vec(usize)::new();
         for i in 0..self.open.len {
             let choice = self.pick(self.open[i]);
@@ -516,7 +518,7 @@ type Prover = struct {
         false
     }
 
-    fn supposing(&mut self, case: usize, goal: usize, from: usize) -> bool {
+    mut method& supposing(case: usize, goal: usize, from: usize) -> bool {
         let mark = self.snapshot();
         self.accept(case);
         let proved = self.saturated(goal, from);
@@ -524,7 +526,7 @@ type Prover = struct {
         proved
     }
 
-    fn instantiate(&mut self, target: usize) {
+    mut method& instantiate(target: usize) {
         let at = self.matching.first(self.terms.child(target, 0));
         while at != 0 {
             let entry = self.matching.entries[at];
@@ -533,7 +535,7 @@ type Prover = struct {
         }
     }
 
-    fn specialize(&mut self, trigger: Trigger, target: usize) {
+    mut method& specialize(trigger: Trigger, target: usize) {
         let variable = self.terms.child(trigger.fact, 0);
         let value = self.terms.binding(trigger.pattern, target, variable);
         if value == 0 {
@@ -546,7 +548,7 @@ type Prover = struct {
         }
     }
 
-    fn same(&self, left: usize, right: usize) -> bool {
+    method& same(left: usize, right: usize) -> bool {
         let first = self.terms.all[left];
         let second = self.terms.all[right];
         if self.classes.find(left) == self.classes.find(right) {
@@ -562,4 +564,4 @@ type Prover = struct {
         }
         true
     }
-};
+}

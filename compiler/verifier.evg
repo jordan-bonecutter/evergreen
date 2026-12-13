@@ -47,7 +47,9 @@ type Verifier = struct {
     site: usize;
     length: usize;
     tagof: usize;
+};
 
+impl Verifier {
     const EMPTY = 1;
     const NUMERIC = 2;
     const LOGICAL = 3;
@@ -90,7 +92,7 @@ type Verifier = struct {
         }
     }
 
-    fn all(&mut self) {
+    mut method& all() {
         for index in 0..self.lowering.program.routines.len {
             if self.wanted(index) {
                 self.verify(index);
@@ -99,11 +101,11 @@ type Verifier = struct {
         }
     }
 
-    fn promised(&self, index: usize) -> bool {
+    method& promised(index: usize) -> bool {
         self.lowering.program.contracts[index].insts.len != 0
     }
 
-    fn wanted(&self, index: usize) -> bool {
+    method& wanted(index: usize) -> bool {
         if self.lowering.trusts(index) {
             return false;
         }
@@ -119,7 +121,7 @@ type Verifier = struct {
         false
     }
 
-    fn strip(&mut self, index: usize) {
+    mut method& strip(index: usize) {
         let insts = self.lowering.program.routines[index].insts.take();
         let kept: usize = 0;
         let ghost = false;
@@ -136,7 +138,7 @@ type Verifier = struct {
         self.lowering.program.routines[index].insts = insts;
     }
 
-    fn verify(&mut self, index: usize) {
+    mut method& verify(index: usize) {
         self.prover = Prover::new();
         self.length = self.prover.function("length");
         self.tagof = self.prover.function("tagof");
@@ -176,12 +178,12 @@ type Verifier = struct {
         }
     }
 
-    fn instance(&mut self, inst: Inst) -> Object {
+    mut method& instance(inst: Inst) -> Object {
         let spot = if inst.count == 1 { self.behind(inst.pointer).shifted(inst.offset) } else { self.spot(inst.pointer) };
         Object { spot: spot, ty: inst.ty }
     }
 
-    fn excused(&self, instance: Object) -> bool {
+    method& excused(instance: Object) -> bool {
         for i in 0..self.suspended.len {
             if self.suspended[i] == instance {
                 return true;
@@ -195,7 +197,7 @@ type Verifier = struct {
         false
     }
 
-    fn hold(&mut self, inst: Inst) {
+    mut method& hold(inst: Inst) {
         let instance = self.instance(inst);
         let given = inst.number == Inst::GIVEN;
         if self.excused(instance) || (given && (self.holding.len == DEPTH || self.is_settled(instance))) {
@@ -224,7 +226,7 @@ type Verifier = struct {
         self.settled.push(Settled { object: instance, since: since });
     }
 
-    fn is_settled(&self, instance: Object) -> bool {
+    method& is_settled(instance: Object) -> bool {
         for i in 0..self.settled.len {
             if self.settled[i].object == instance {
                 return !self.exposed[instance.spot.region].vague;
@@ -233,7 +235,7 @@ type Verifier = struct {
         false
     }
 
-    fn unsettle(&mut self, region: usize, from: usize, to: usize) {
+    mut method& unsettle(region: usize, from: usize, to: usize) {
         let kept: usize = 0;
         for i in 0..self.settled.len {
             let spot = self.settled[i].object.spot;
@@ -245,14 +247,14 @@ type Verifier = struct {
         self.settled.truncate(kept);
     }
 
-    fn lend(&mut self, inst: Inst) {
+    mut method& lend(inst: Inst) {
         let spot = self.behind(inst.pointer);
         self.handed(spot, inst.ty);
         self.release();
         self.surrender(spot, inst.ty, self.read(self.spot(inst.pointer), self.lowering.raw));
     }
 
-    fn surrender(&mut self, spot: Spot, ty: usize, pointer: usize) {
+    mut method& surrender(spot: Spot, ty: usize, pointer: usize) {
         let origin = self.exposed[spot.region].origin;
         let info = self.lowering.evaluator.types.all[ty];
         if self.is_element(spot, ty) {
@@ -263,7 +265,7 @@ type Verifier = struct {
         self.clear(spot.region, spot.offset, spot.offset + self.reach(ty));
     }
 
-    fn sealed(&mut self, inst: Inst) {
+    mut method& sealed(inst: Inst) {
         if self.suspended.is_empty() {
             return;
         }
@@ -281,7 +283,7 @@ type Verifier = struct {
         }
     }
 
-    fn reaches(&mut self, spot: Spot, ty: usize, far: bool, seen: &mut Vec(Object)) -> bool {
+    mut method& reaches(spot: Spot, ty: usize, far: bool, seen: &mut Vec(Object)) -> bool {
         let instance = Object { spot: spot, ty: ty };
         for i in 0..self.suspended.len {
             if self.suspended[i] == instance {
@@ -327,7 +329,7 @@ type Verifier = struct {
         false
     }
 
-    fn enter(&mut self) {
+    mut method& enter() {
         self.entry = self.region(self.lowering.program.contracts[self.current].slots.len, false);
         let i: usize = 0;
         while i < self.lowering.program.routines[self.current].slots.len && self.lowering.program.routines[self.current].slots[i].incoming.is_some() {
@@ -340,7 +342,7 @@ type Verifier = struct {
         self.base = 0;
     }
 
-    fn promise(&mut self, index: usize, late: bool, trusting: bool) {
+    mut method& promise(index: usize, late: bool, trusting: bool) {
         let split = false;
         self.trusting = trusting;
         self.clause = if late { "ensures" } else { "where" };
@@ -356,26 +358,26 @@ type Verifier = struct {
         self.clause = "";
     }
 
-    fn region(&mut self, count: usize, shared: bool) -> usize {
+    mut method& region(count: usize, shared: bool) -> usize {
         for i in 0..count {
             self.exposed.push(Exposure { shared: shared, vague: false, origin: Origin::none() });
         }
         self.exposed.len - count
     }
 
-    fn spot(&self, place: Place) -> Spot {
+    method& spot(place: Place) -> Spot {
         if place.slot < self.windows.len {
             return self.windows[place.slot].shifted(place.offset);
         }
         Spot { region: self.base + place.slot, offset: place.offset }
     }
 
-    fn know(&mut self, fact: usize) {
+    mut method& know(fact: usize) {
         self.known.push(fact);
         self.prover.assume(fact);
     }
 
-    fn assume(&mut self, fact: usize) {
+    mut method& assume(fact: usize) {
         if fact == self.prover.truth(false) {
             self.live = false;
         } else if fact != self.prover.truth(true) {
@@ -384,7 +386,7 @@ type Verifier = struct {
         }
     }
 
-    fn rewind(&mut self, mark: usize, assumed: usize, known: usize) {
+    mut method& rewind(mark: usize, assumed: usize, known: usize) {
         self.prover.rewind(mark);
         self.assumed.truncate(assumed);
         while self.settled.len != 0 && self.settled.last().since >= assumed {
@@ -395,7 +397,7 @@ type Verifier = struct {
         }
     }
 
-    fn shape(&mut self, ty: usize) -> usize {
+    mut method& shape(ty: usize) -> usize {
         while self.shapes.len <= ty {
             self.shapes.push(0);
         }
@@ -405,7 +407,7 @@ type Verifier = struct {
         self.shapes[ty]
     }
 
-    fn classify(&mut self, ty: usize) -> usize {
+    mut method& classify(ty: usize) -> usize {
         let info = self.lowering.evaluator.types.all[ty];
         if info.kind == TypeInfo::INTEGER {
             IDEAL
@@ -424,16 +426,16 @@ type Verifier = struct {
         }
     }
 
-    fn extent(&self, ty: usize) -> usize {
+    method& extent(ty: usize) -> usize {
         usize::max(1, self.lowering.evaluator.types.all[ty].size)
     }
 
-    fn reach(&self, ty: usize) -> usize {
+    method& reach(ty: usize) -> usize {
         let info = self.lowering.evaluator.types.all[ty];
         if info.kind == TypeInfo::ARRAY_HEAD { FAR } else { info.size }
     }
 
-    fn range(&mut self, ty: usize) -> Range {
+    mut method& range(ty: usize) -> Range {
         let found = self.ranges.get(&ty);
         if found.is_some() {
             return *found.unwrap();
@@ -445,7 +447,7 @@ type Verifier = struct {
         range
     }
 
-    fn constant(&mut self, value: Integer128) -> usize {
+    mut method& constant(value: Integer128) -> usize {
         if value.magnitude().fits(62) {
             return self.prover.number(value.low as isize);
         }
@@ -469,7 +471,7 @@ type Verifier = struct {
         term
     }
 
-    fn fresh(&mut self, ty: usize) -> usize {
+    mut method& fresh(ty: usize) -> usize {
         let shape = self.shape(ty);
         if shape != NUMERIC {
             return self.prover.fresh(if shape == LOGICAL { "truth" } else { "value" });
@@ -481,7 +483,7 @@ type Verifier = struct {
         term
     }
 
-    fn narrowed(&mut self, term: usize, ty: usize) -> usize {
+    mut method& narrowed(term: usize, ty: usize) -> usize {
         let range = self.range(ty);
         if self.prover.prove(self.prover.at_most(range.low, term)) && self.prover.prove(self.prover.at_most(term, range.high)) {
             term
@@ -490,7 +492,7 @@ type Verifier = struct {
         }
     }
 
-    fn find(&self, spot: Spot, size: usize, kind: usize) -> usize {
+    method& find(spot: Spot, size: usize, kind: usize) -> usize {
         for i in 0..self.cells.len {
             if self.cells[i].covers(spot, size, kind) {
                 return i;
@@ -499,7 +501,7 @@ type Verifier = struct {
         self.cells.len
     }
 
-    fn clear(&mut self, region: usize, from: usize, to: usize) {
+    mut method& clear(region: usize, from: usize, to: usize) {
         self.wiped.push(Wipe { region: region, from: from, to: to });
         self.unsettle(region, from, to);
         let kept: usize = 0;
@@ -513,7 +515,7 @@ type Verifier = struct {
         self.cells.truncate(kept);
     }
 
-    fn retire(&mut self, first: usize, count: usize) {
+    mut method& retire(first: usize, count: usize) {
         let kept: usize = 0;
         for i in 0..self.cells.len {
             let cell = self.cells[i];
@@ -525,7 +527,7 @@ type Verifier = struct {
         self.cells.truncate(kept);
     }
 
-    fn read(&mut self, spot: Spot, ty: usize) -> usize {
+    mut method& read(spot: Spot, ty: usize) -> usize {
         let size = self.extent(ty);
         let at = self.find(spot, size, Cell::VALUE);
         if at < self.cells.len && self.shape(self.cells[at].ty) == self.shape(ty) {
@@ -541,7 +543,7 @@ type Verifier = struct {
         cell.term
     }
 
-    fn outlast(&mut self, cell: Cell) {
+    mut method& outlast(cell: Cell) {
         if self.forks.len == 0 || self.forks.last().kind != Inst::IF {
             return;
         }
@@ -560,12 +562,12 @@ type Verifier = struct {
         self.forks[top].cells.push(cell);
     }
 
-    fn is_element(&self, spot: Spot, ty: usize) -> bool {
+    method& is_element(spot: Spot, ty: usize) -> bool {
         let origin = self.exposed[spot.region].origin;
         spot.offset == 0 && !origin.slice && origin.of == ty && self.lowering.evaluator.types.all[ty].kind == TypeInfo::UNION
     }
 
-    fn tags(&mut self, array: Spot, ty: usize) -> usize {
+    mut method& tags(array: Spot, ty: usize) -> usize {
         let at = self.find(array, 1, Cell::MAP);
         if at < self.cells.len {
             return self.cells[at].term;
@@ -576,14 +578,14 @@ type Verifier = struct {
         term
     }
 
-    fn tag(&mut self, tags: usize, index: usize) -> usize {
+    mut method& tag(tags: usize, index: usize) -> usize {
         let arguments = Vec(usize)::new();
         arguments.push(tags);
         arguments.push(index);
         self.prover.apply(self.tagof, &arguments)
     }
 
-    fn retag(&mut self, origin: Origin, term: usize) {
+    mut method& retag(origin: Origin, term: usize) {
         let before = self.tags(origin.array, origin.of);
         let after = self.prover.fresh("tags");
         let other = self.prover.fresh("index");
@@ -593,7 +595,7 @@ type Verifier = struct {
         self.note(Cell { region: origin.array.region, offset: origin.array.offset, size: 1, term: after, ty: origin.of, kind: Cell::MAP });
     }
 
-    fn rewrite(&mut self, origin: Origin, count: usize) {
+    mut method& rewrite(origin: Origin, count: usize) {
         let before = self.tags(origin.array, origin.of);
         let after = self.prover.fresh("tags");
         let other = self.prover.fresh("index");
@@ -604,7 +606,7 @@ type Verifier = struct {
         self.note(Cell { region: origin.array.region, offset: origin.array.offset, size: 1, term: after, ty: origin.of, kind: Cell::MAP });
     }
 
-    fn note(&mut self, cell: Cell) {
+    mut method& note(cell: Cell) {
         let at = self.find(cell.spot(), cell.size, cell.kind);
         if at < self.cells.len {
             self.cells[at].term = cell.term;
@@ -614,7 +616,7 @@ type Verifier = struct {
         }
     }
 
-    fn member(&mut self, spot: Spot, ty: usize) -> usize {
+    mut method& member(spot: Spot, ty: usize) -> usize {
         if self.is_element(spot, ty) {
             let origin = self.exposed[spot.region].origin;
             return self.tag(self.tags(origin.array, ty), origin.index);
@@ -635,7 +637,7 @@ type Verifier = struct {
         term
     }
 
-    fn label(&mut self, spot: Spot, ty: usize, term: usize) {
+    mut method& label(spot: Spot, ty: usize, term: usize) {
         if self.is_element(spot, ty) {
             self.retag(self.exposed[spot.region].origin, term);
             return;
@@ -649,7 +651,7 @@ type Verifier = struct {
         }
     }
 
-    fn narrow(&mut self, inst: Inst) {
+    mut method& narrow(inst: Inst) {
         let spot = self.instance(inst).spot;
         let wanted = self.lowering.evaluator.types.all[inst.number];
         let held = if wanted.kind == TypeInfo::ARRAY_HEAD {
@@ -662,7 +664,7 @@ type Verifier = struct {
         }
     }
 
-    fn filled(&mut self, spot: Spot, inst: Inst, member: usize) -> usize {
+    mut method& filled(spot: Spot, inst: Inst, member: usize) -> usize {
         let origin = self.exposed[spot.region].origin;
         if !origin.slice || spot.offset != 0 || origin.of != self.lowering.evaluator.types.all[inst.ty].of {
             return self.prover.truth(false);
@@ -674,7 +676,7 @@ type Verifier = struct {
         self.prover.all(index, self.prover.implies(inside, self.prover.equal(item, self.prover.number(member as isize))))
     }
 
-    fn write(&mut self, spot: Spot, ty: usize, term: usize) {
+    mut method& write(spot: Spot, ty: usize, term: usize) {
         let size = self.extent(ty);
         self.clear(spot.region, spot.offset, spot.offset + size);
         if !self.exposed[spot.region].vague {
@@ -682,7 +684,7 @@ type Verifier = struct {
         }
     }
 
-    fn transfer(&mut self, from: Spot, to: Spot, ty: usize) {
+    mut method& transfer(from: Spot, to: Spot, ty: usize) {
         let shape = self.shape(ty);
         if shape == COMPOUND {
             let fields = self.lowering.evaluator.fields(ty, 0);
@@ -705,7 +707,7 @@ type Verifier = struct {
         }
     }
 
-    fn carry(&mut self, from: Spot, to: Spot, size: usize) {
+    mut method& carry(from: Spot, to: Spot, size: usize) {
         let moved = Vec(Cell)::new();
         for i in 0..self.cells.len {
             let cell = self.cells[i];
@@ -723,7 +725,7 @@ type Verifier = struct {
         }
     }
 
-    fn sent(&mut self, from: Spot, to: Spot, inst: Inst) {
+    mut method& sent(from: Spot, to: Spot, inst: Inst) {
         let seen = Vec(Object)::new();
         if self.suspended.len != 0 && self.reaches(from, inst.ty, false, &mut seen) {
             self.lowering.fail(inst.at, "this copies a struct whose fact is being updated, and the copy would be trusted to keep the fact");
@@ -735,11 +737,11 @@ type Verifier = struct {
         }
     }
 
-    fn aimed(&self, term: usize) -> bool {
+    method& aimed(term: usize) -> bool {
         term < self.aims.len && self.aims[term] != 0
     }
 
-    fn aim(&mut self, term: usize, spot: Spot) {
+    mut method& aim(term: usize, spot: Spot) {
         while self.aims.len <= term {
             self.aims.push(0);
         }
@@ -747,14 +749,14 @@ type Verifier = struct {
         self.aims[term] = self.pointees.len;
     }
 
-    fn target(&mut self, term: usize) -> Spot {
+    mut method& target(term: usize) -> Spot {
         if !self.aimed(term) {
             self.aim(term, Spot { region: self.region(1, true), offset: 0 });
         }
         self.pointees[self.aims[term] - 1].spot
     }
 
-    fn pointer(&mut self, spot: Spot) -> usize {
+    mut method& pointer(spot: Spot) -> usize {
         for i in 0..self.pointees.len {
             if self.pointees[i].spot == spot {
                 return self.pointees[i].term;
@@ -765,16 +767,16 @@ type Verifier = struct {
         term
     }
 
-    fn behind(&mut self, place: Place) -> Spot {
+    mut method& behind(place: Place) -> Spot {
         let pointer = self.read(self.spot(place), self.lowering.raw);
         self.target(pointer)
     }
 
-    fn point(&mut self, to: Place, term: usize) {
+    mut method& point(to: Place, term: usize) {
         self.write(self.spot(to), self.lowering.raw, term);
     }
 
-    fn step(&mut self, inst: Inst) {
+    mut method& step(inst: Inst) {
         let kind = inst.kind;
         if kind == Inst::LITERAL {
             self.literal(inst);
@@ -842,13 +844,13 @@ type Verifier = struct {
         }
     }
 
-    fn run(&mut self, pointer: usize) -> usize {
+    mut method& run(pointer: usize) -> usize {
         let arguments = Vec(usize)::new();
         arguments.push(pointer);
         self.prover.apply(self.length, &arguments)
     }
 
-    fn element(&mut self, inst: Inst) {
+    mut method& element(inst: Inst) {
         let whole = self.behind(inst.pointer);
         let info = self.lowering.evaluator.types.all[inst.ty];
         let index = self.read(self.spot(inst.from), inst.offset);
@@ -881,7 +883,7 @@ type Verifier = struct {
         self.point(inst.to, term);
     }
 
-    fn absorb(&mut self, array: Spot, info: TypeInfo) {
+    mut method& absorb(array: Spot, info: TypeInfo) {
         let found = Vec(Cell)::new();
         let alike = true;
         let kept: usize = 0;
@@ -912,7 +914,7 @@ type Verifier = struct {
         self.note(Cell { region: array.region, offset: array.offset, size: 1, term: tags, ty: info.of, kind: Cell::MAP });
     }
 
-    fn literal(&mut self, inst: Inst) {
+    mut method& literal(inst: Inst) {
         let to = self.spot(inst.to);
         let shape = self.shape(inst.ty);
         if shape != NUMERIC && shape != LOGICAL {
@@ -932,7 +934,7 @@ type Verifier = struct {
         self.write(to, inst.ty, self.constant(value));
     }
 
-    fn claim(&mut self, inst: Inst) {
+    mut method& claim(inst: Inst) {
         let fact = self.read(self.spot(inst.from), self.lowering.known.boolean);
         if !self.trusting && inst.number != Inst::GIVEN && !self.prover.prove(fact) {
             if inst.number == Inst::KEPT {
@@ -949,7 +951,7 @@ type Verifier = struct {
         self.assume(fact);
     }
 
-    fn leave(&mut self, inst: Inst) {
+    mut method& leave(inst: Inst) {
         if self.promised(self.current) {
             let returned = self.spot(inst.from);
             self.windows.push(returned);
@@ -962,11 +964,11 @@ type Verifier = struct {
         self.live = false;
     }
 
-    fn iff(&mut self, left: usize, right: usize) -> usize {
+    mut method& iff(left: usize, right: usize) -> usize {
         self.prover.both(self.prover.implies(left, right), self.prover.implies(right, left))
     }
 
-    fn compare(&mut self, operator: usize, left: usize, right: usize) -> usize {
+    mut method& compare(operator: usize, left: usize, right: usize) -> usize {
         if operator == EQ {
             self.prover.equal(left, right)
         } else if operator == NE {
@@ -982,7 +984,7 @@ type Verifier = struct {
         }
     }
 
-    fn relate(&mut self, inst: Inst) {
+    mut method& relate(inst: Inst) {
         let left = self.read(self.spot(inst.from), inst.size);
         let right = self.read(self.spot(inst.pointer), inst.offset);
         let logical = self.shape(inst.size) == LOGICAL;
@@ -1009,7 +1011,7 @@ type Verifier = struct {
         self.write(self.spot(inst.to), inst.ty, term);
     }
 
-    fn operate(&mut self, inst: Inst) {
+    mut method& operate(inst: Inst) {
         let name = self.lowering.name(self.lowering.evaluator.ops[inst.number].function);
         let term = self.computed(inst, name);
         if term == 0 {
@@ -1019,7 +1021,7 @@ type Verifier = struct {
         }
     }
 
-    fn computed(&mut self, inst: Inst, name: str) -> usize {
+    mut method& computed(inst: Inst, name: str) -> usize {
         if inst.count == 0 || inst.count > 2 {
             return 0;
         }
@@ -1072,7 +1074,7 @@ type Verifier = struct {
         if operator == NO_OPERATOR { 0 } else { self.compare(operator, left, right) }
     }
 
-    fn quotient(&mut self, left: usize, right: usize, ty: usize) -> usize {
+    mut method& quotient(left: usize, right: usize, ty: usize) -> usize {
         let zero = self.prover.number(0);
         if !self.prover.prove(self.prover.less(zero, right)) || !self.prover.prove(self.prover.at_most(zero, left)) {
             return 0;
@@ -1085,7 +1087,7 @@ type Verifier = struct {
         quotient
     }
 
-    fn call(&mut self, inst: Inst) {
+    mut method& call(inst: Inst) {
         self.sealed(inst);
         if !self.promised(inst.number) {
             self.disturb(inst);
@@ -1112,7 +1114,7 @@ type Verifier = struct {
         self.windows.clear();
     }
 
-    fn disturb(&mut self, inst: Inst) {
+    mut method& disturb(inst: Inst) {
         for i in 0..inst.count {
             let argument = self.lowering.program.arguments[inst.list + i];
             self.handed(self.spot(argument.place), argument.ty);
@@ -1123,7 +1125,7 @@ type Verifier = struct {
         self.live = !self.lowering.is_never(inst.ty);
     }
 
-    fn release(&mut self) {
+    mut method& release() {
         while self.loose.len != 0 {
             let memory = self.loose.pop().unwrap();
             self.handed(memory.spot(), memory.ty);
@@ -1131,7 +1133,7 @@ type Verifier = struct {
         }
     }
 
-    fn handed(&mut self, spot: Spot, ty: usize) {
+    mut method& handed(spot: Spot, ty: usize) {
         let shape = self.shape(ty);
         let size = self.reach(ty);
         if shape == COMPOUND {
@@ -1155,7 +1157,7 @@ type Verifier = struct {
         }
     }
 
-    fn loosen(&mut self, term: usize, ty: usize) {
+    mut method& loosen(term: usize, ty: usize) {
         let info = self.lowering.evaluator.types.all[ty];
         let writable = info.kind == TypeInfo::OWNED || (info.kind == TypeInfo::REF && info.mutable);
         if writable && self.aimed(term) {
@@ -1164,7 +1166,7 @@ type Verifier = struct {
         }
     }
 
-    fn open(&mut self, inst: Inst, at: usize) {
+    mut method& open(inst: Inst, at: usize) {
         let fork = Fork::new(inst.kind, self.live, self.prover.mark(), self.assumed.len, self.known.len, self.wiped.len);
         if self.live && inst.kind == Inst::IF {
             fork.condition = self.read(self.spot(inst.from), self.lowering.known.boolean);
@@ -1176,7 +1178,7 @@ type Verifier = struct {
         self.forks.push(fork);
     }
 
-    fn spin(&mut self, start: usize) {
+    mut method& spin(start: usize) {
         let depth: usize = 1;
         let at = start + 1;
         let stirred = false;
@@ -1207,7 +1209,7 @@ type Verifier = struct {
         }
     }
 
-    fn reaching(&mut self, inst: Inst) -> bool {
+    mut method& reaching(inst: Inst) -> bool {
         if inst.kind != Inst::CALL && inst.kind != Inst::OP {
             return false;
         }
@@ -1220,7 +1222,7 @@ type Verifier = struct {
         false
     }
 
-    fn otherwise(&mut self) {
+    mut method& otherwise() {
         let top = self.forks.len - 1;
         self.forks[top].split = true;
         if !self.forks[top].entered {
@@ -1239,7 +1241,7 @@ type Verifier = struct {
         self.assume(self.prover.not(self.forks[top].condition));
     }
 
-    fn close(&mut self) {
+    mut method& close() {
         let top = self.forks.len - 1;
         let kind = self.forks[top].kind;
         if kind == Inst::IF && !self.forks[top].split {
@@ -1261,7 +1263,7 @@ type Verifier = struct {
         }
     }
 
-    fn arrive(&mut self, at: usize) {
+    mut method& arrive(at: usize) {
         let start = self.forks[at].assumed;
         if !self.forks[at].arrived {
             let kept = Vec(usize)::new();
@@ -1289,7 +1291,7 @@ type Verifier = struct {
         self.forks[at].cells = agreed;
     }
 
-    fn join(&mut self, fork: Fork) {
+    mut method& join(fork: Fork) {
         let other = self.live;
         let both = fork.arrived && other;
         let no = self.prover.not(fork.condition);
@@ -1316,7 +1318,7 @@ type Verifier = struct {
         }
     }
 
-    fn merge(&mut self, condition: usize, no: usize, then: &Vec(Cell)) {
+    mut method& merge(condition: usize, no: usize, then: &Vec(Cell)) {
         let merged = Vec(Cell)::new();
         for i in 0..then.len {
             let cell = then[i];
@@ -1337,7 +1339,7 @@ type Verifier = struct {
         }
     }
 
-    fn blend(&mut self, condition: usize, no: usize, then: Cell, other: usize) -> usize {
+    mut method& blend(condition: usize, no: usize, then: Cell, other: usize) -> usize {
         if self.shape(then.ty) == LOGICAL {
             return if other == condition {
                 self.prover.both(condition, then.term)
@@ -1355,7 +1357,7 @@ type Verifier = struct {
         term
     }
 
-    fn blur(&mut self, term: usize) {
+    mut method& blur(term: usize) {
         if self.aimed(term) {
             let region = self.target(term).region;
             self.exposed[region].vague = true;
@@ -1364,4 +1366,4 @@ type Verifier = struct {
             }
         }
     }
-};
+}

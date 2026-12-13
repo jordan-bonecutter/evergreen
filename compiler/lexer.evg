@@ -13,21 +13,23 @@ type Lexer = struct {
     text: str;
     start: usize;
     tokens: Vec(Token);
+};
 
-    fn fail(&self, at: usize, message: String) -> never {
+impl Lexer {
+    method& fail(at: usize, message: String) -> never {
         self.sources.fail(self.start + at, message)
     }
 
-    fn mark(&mut self, kind: usize, at: usize, text: str) {
+    mut method& mark(kind: usize, at: usize, text: str) {
         self.tokens.push(Token::marker(kind, self.start + at, text));
     }
 
-    fn all(&mut self) {
+    mut method& all() {
         self.range(0, self.text.len);
         self.mark(END, self.text.len, "");
     }
 
-    fn range(&mut self, from: usize, to: usize) {
+    mut method& range(from: usize, to: usize) {
         let at = from;
         while at < to {
             let byte = self.text[at];
@@ -53,7 +55,7 @@ type Lexer = struct {
         }
     }
 
-    fn line_end(&self, from: usize) -> usize {
+    method& line_end(from: usize) -> usize {
         let at = from;
         while at < self.text.len && self.text[at] != '\n' {
             at += 1;
@@ -61,7 +63,7 @@ type Lexer = struct {
         at
     }
 
-    fn word_end(&self, from: usize, to: usize) -> usize {
+    method& word_end(from: usize, to: usize) -> usize {
         let at = from;
         while at < to && (is_letter(self.text[at]) || is_digit(self.text[at])) {
             at += 1;
@@ -69,7 +71,7 @@ type Lexer = struct {
         at
     }
 
-    fn punct(&mut self, at: usize, to: usize) -> usize {
+    mut method& punct(at: usize, to: usize) -> usize {
         let length = punct_length(self.text.slice(at, to));
         if length == 0 {
             self.fail(at, "unexpected character `{self.text.slice(at, at + 1)}`");
@@ -78,7 +80,7 @@ type Lexer = struct {
         at + length
     }
 
-    fn number(&mut self, from: usize, to: usize) {
+    mut method& number(from: usize, to: usize) {
         let digits = self.text.slice(from, to);
         let radix: u64 = if digits.starts_with("0x") { 16 } else if digits.starts_with("0b") { 2 } else { 10 };
         let value: Integer128 = 0;
@@ -96,7 +98,7 @@ type Lexer = struct {
         self.tokens.push(Token::numeral(self.start + from, value));
     }
 
-    fn escaped(&self, at: usize) -> u8 {
+    method& escaped(at: usize) -> u8 {
         if at >= self.text.len {
             self.fail(at, "the file ends inside a literal");
         }
@@ -113,11 +115,11 @@ type Lexer = struct {
         ESCAPED[code.unwrap()]
     }
 
-    fn escape_length(&self, at: usize) -> usize {
+    method& escape_length(at: usize) -> usize {
         if self.text[at] == '\\' { 2 } else { 1 }
     }
 
-    fn hole_end(&self, open: usize, to: usize) -> usize {
+    method& hole_end(open: usize, to: usize) -> usize {
         let depth: usize = 0;
         for at in open..to {
             if self.text[at] == '{' {
@@ -133,7 +135,7 @@ type Lexer = struct {
         self.fail(open, "this `\{` is never closed; write `\\\{` for a brace")
     }
 
-    fn string(&mut self, open: usize, to: usize) -> usize {
+    mut method& string(open: usize, to: usize) -> usize {
         let piece = String::new();
         let holes = false;
         let at = open + 1;
@@ -165,7 +167,7 @@ type Lexer = struct {
         at + 1
     }
 
-    fn character(&mut self, open: usize) -> usize {
+    mut method& character(open: usize) -> usize {
         let byte = self.escaped(open + 1);
         let close = open + 1 + self.escape_length(open + 1);
         if close >= self.text.len || self.text[close] != '\'' {
@@ -174,7 +176,7 @@ type Lexer = struct {
         self.tokens.push(Token::numeral(self.start + open, Integer128::from(byte as u64)));
         close + 1
     }
-};
+}
 
 fn is_letter(byte: u8) -> bool {
     (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') || byte == '_'

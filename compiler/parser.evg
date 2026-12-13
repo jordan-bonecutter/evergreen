@@ -11,32 +11,34 @@ type Parser = struct {
     tree: &mut Tree;
     tokens: Vec(Token);
     at: usize;
+};
 
-    fn token(&self) -> &Token {
+impl Parser {
+    method& token() -> &Token {
         self.tokens.index(self.at)
     }
 
-    fn ahead(&self, by: usize) -> &Token {
+    method& ahead(by: usize) -> &Token {
         self.tokens.index(usize::min(self.at + by, self.tokens.len - 1))
     }
 
-    fn position(&self) -> usize {
+    method& position() -> usize {
         self.token().at
     }
 
-    fn fail(&self, message: String) -> never {
+    method& fail(message: String) -> never {
         self.sources.fail(self.position(), message)
     }
 
-    fn is(&self, symbol: Symbol) -> bool {
+    method& is(symbol: Symbol) -> bool {
         self.token().symbol == symbol
     }
 
-    fn ahead_is(&self, by: usize, symbol: Symbol) -> bool {
+    method& ahead_is(by: usize, symbol: Symbol) -> bool {
         self.ahead(by).symbol == symbol
     }
 
-    fn eat(&mut self, symbol: Symbol) -> bool {
+    mut method& eat(symbol: Symbol) -> bool {
         let found = self.is(symbol);
         if found {
             self.at += 1;
@@ -44,13 +46,13 @@ type Parser = struct {
         found
     }
 
-    fn expect(&mut self, symbol: Symbol) {
+    mut method& expect(symbol: Symbol) {
         if !self.eat(symbol) {
             self.fail("expected `{symbol}`, found {self.shown()}");
         }
     }
 
-    fn shown(&self) -> String {
+    method& shown() -> String {
         let token = self.token();
         if token.kind == WORD || token.kind == PUNCT {
             return "`{token.text}`";
@@ -64,40 +66,99 @@ type Parser = struct {
         "a string"
     }
 
-    fn name(&mut self) -> str {
+    mut method& name() -> str {
         if self.token().kind != WORD {
             self.fail("expected a name, found {self.shown()}");
         }
         self.take_text()
     }
 
-    fn take_text(&mut self) -> str {
+    mut method& take_text() -> str {
         self.at += 1;
         self.tokens.index(self.at - 1).text
     }
 
-    fn named(&mut self) -> usize {
+    mut method& named() -> usize {
         let at = self.position();
         let name = self.name();
         self.tree.add(Node { kind: NAME, at: at, payload: Named { name: name } })
     }
 
-    fn file(&mut self) -> usize {
+    mut method& file() -> usize {
         let items = Vec(usize)::new();
         while self.token().kind != END {
-            self.item_into(&mut items);
+            if self.starts("impl") {
+                self.at += 1;
+                self.attach(&items);
+            } else {
+                self.item_into(&mut items, false);
+            }
         }
         self.tree.list(&items)
     }
 
-    fn item_into(&mut self, items: &mut Vec(usize)) {
-        let item = self.item();
+    mut method& attach(items: &Vec(usize)) {
+        let name = self.token().text;
+        let target = self.implemented(items, name);
+        let found = self.tree.nodes[target];
+        if found.kind != STRUCT && found.kind != MAKE_TYPE {
+            self.fail("`impl {name}` needs `type {name} = struct` above it in this file");
+        }
+        self.at += 1;
+        if found.kind == STRUCT {
+            let body = Body::of(&found);
+            let members = self.members(body.items);
+            self.tree.nodes[target] = Node { kind: STRUCT, at: found.at, payload: Body { fields: body.fields, items: members, facts: body.facts } };
+        } else {
+            let made = MakeType::of(&found);
+            let members = self.members(made.items);
+            self.tree.nodes[target] = Node { kind: MAKE_TYPE, at: found.at, payload: MakeType { arguments: made.arguments, items: members } };
+        }
+    }
+
+    method& implemented(items: &Vec(usize), name: str) -> usize {
+        for i in 0..items.len {
+            let item = self.tree.nodes.index(*items.index(i));
+            if item.kind == CONST {
+                let constant = Let::of(item);
+                if constant.name == name {
+                    return constant.value;
+                }
+            }
+        }
+        NONE
+    }
+
+    mut method& members(before: usize) -> usize {
+        let items = Vec(usize)::new();
+        for i in 0..self.tree.count(before) {
+            items.push(self.tree.item(before, i));
+        }
+        self.expect("\{");
+        while !self.eat("\}") {
+            self.item_into(&mut items, true);
+        }
+        self.tree.list(&items)
+    }
+
+    mut method& receiver(mutable: bool, at: usize) -> usize {
+        let own = self.tree.add(Node { kind: NAME, at: at, payload: Named { name: "Self" } });
+        if self.eat("&") {
+            own = self.tree.add(Node { kind: BORROW, at: at, payload: Borrow { mutable: mutable, operand: own } });
+        } else if mutable {
+            self.fail("expected `&`, found {self.shown()}");
+        }
+        self.tree.add(Node { kind: BINDING, at: at, payload: Binding { name: "self", value: own } })
+    }
+
+    mut method& item_into(items: &mut Vec(usize), member: bool) {
+        let item = self.item(member);
         if item != NONE {
             items.push(item);
         }
     }
 
-    fn item(&mut self) -> usize {
+    mut method& item(member: bool) -> usize {
         let at = self.position();
         if self.eat("use") {
             return self.import(at);
@@ -105,18 +166,23 @@ type Parser = struct {
         if self.eat("type") || self.eat("const") {
             return self.tree.add(Node { kind: CONST, at: at, payload: self.binding() });
         }
-        let ideal = self.eat("ideal");
-        if !self.eat("fn") {
+        let mutable = member && self.is("mut") && self.ahead_is(1, "method");
+        if mutable {
+            self.at += 1;
+        }
+        let receiver: usize = if member && self.eat("method") { self.receiver(mutable, at) } else { NONE };
+        let ideal = receiver == NONE && self.eat("ideal");
+        if receiver == NONE && !self.eat("fn") {
             self.fail("expected an item, found {self.shown()}");
         }
-        let declaration = self.function(ideal, at);
+        let declaration = self.function(ideal, receiver, at);
         if self.tree.declarations.index(declaration).is_op {
             self.expect(";");
         }
         self.tree.add(Node { kind: FUNCTION, at: at, payload: Function { declaration: declaration } })
     }
 
-    fn import(&mut self, at: usize) -> usize {
+    mut method& import(at: usize) -> usize {
         let names = Vec(usize)::new();
         let glob = false;
         names.push(self.named());
@@ -132,7 +198,7 @@ type Parser = struct {
         self.tree.add(Node { kind: USE, at: at, payload: Use { path: path, glob: glob } })
     }
 
-    fn binding(&mut self) -> Let {
+    mut method& binding() -> Let {
         let name = self.name();
         let annotation: usize = if self.eat(":") { self.expression() } else { NONE };
         self.expect("=");
@@ -141,10 +207,13 @@ type Parser = struct {
         Let { name: name, annotation: annotation, value: value }
     }
 
-    fn function(&mut self, ideal: bool, at: usize) -> usize {
+    mut method& function(ideal: bool, receiver: usize, at: usize) -> usize {
         let name = if self.is("(") { "" } else { self.name() };
         self.expect("(");
         let parameters = Vec(usize)::new();
+        if receiver != NONE {
+            parameters.push(receiver);
+        }
         while !self.eat(")") {
             parameters.push(self.parameter());
             if !self.is(")") {
@@ -176,46 +245,28 @@ type Parser = struct {
         self.tree.declare(Declaration { name: name, ideal: ideal, parameters: list, result: result, requires: required, ensures: ensured, body: body, is_op: is_op, trusted: trusted, at: at })
     }
 
-    fn parameter(&mut self) -> usize {
+    mut method& parameter() -> usize {
         let at = self.position();
-        if self.eat("&") {
-            let mutable = self.eat("mut");
-            if !self.eat("self") {
-                self.fail("expected `self`");
-            }
-            let own = self.tree.add(Node { kind: NAME, at: at, payload: Named { name: "Self" } });
-            let borrowed = self.tree.add(Node { kind: BORROW, at: at, payload: Borrow { mutable: mutable, operand: own } });
-            return self.tree.add(Node { kind: BINDING, at: at, payload: Binding { name: "self", value: borrowed } });
-        }
         let name = self.name();
-        if name == "self" && !self.is(":") {
-            let own = self.tree.add(Node { kind: NAME, at: at, payload: Named { name: "Self" } });
-            return self.tree.add(Node { kind: BINDING, at: at, payload: Binding { name: name, value: own } });
-        }
         self.expect(":");
         let annotation = self.expression();
         self.tree.add(Node { kind: BINDING, at: at, payload: Binding { name: name, value: annotation } })
     }
 
-    fn body(&mut self) -> Body {
+    mut method& body() -> Body {
         self.expect("\{");
         let fields = Vec(usize)::new();
-        let items = Vec(usize)::new();
         let facts = Vec(usize)::new();
         while !self.eat("\}") {
-            if self.ahead_is(1, ":") {
-                let at = self.position();
-                let name = self.name();
-                self.expect(":");
-                let annotation = self.expression();
-                fields.push(self.tree.add(Node { kind: BINDING, at: at, payload: Binding { name: name, value: annotation } }));
-                if self.eat("where") {
-                    facts.push(self.fact(name, false));
-                } else {
-                    self.expect(";");
-                }
+            let at = self.position();
+            let name = self.name();
+            self.expect(":");
+            let annotation = self.expression();
+            fields.push(self.tree.add(Node { kind: BINDING, at: at, payload: Binding { name: name, value: annotation } }));
+            if self.eat("where") {
+                facts.push(self.fact(name, false));
             } else {
-                self.item_into(&mut items);
+                self.expect(";");
             }
         }
         if self.eat("where") {
@@ -225,12 +276,12 @@ type Parser = struct {
             }
         }
         let field_list = self.tree.list(&fields);
-        let item_list = self.tree.list(&items);
+        let item_list: usize = if self.eat("impl") { self.members(Tree::EMPTY) } else { Tree::EMPTY };
         let fact_list = self.tree.list(&facts);
         Body { fields: field_list, items: item_list, facts: fact_list }
     }
 
-    fn trustme(&mut self) {
+    mut method& trustme() {
         self.expect("\{");
         if !self.eat("trustme") {
             self.fail("expected `trustme`, found {self.shown()}");
@@ -238,7 +289,7 @@ type Parser = struct {
         self.expect("\}");
     }
 
-    fn fact(&mut self, field: str, statement: bool) -> usize {
+    mut method& fact(field: str, statement: bool) -> usize {
         let at = self.position();
         if !self.eat("fact") {
             self.fail("expected `fact`, found {self.shown()}");
@@ -254,7 +305,7 @@ type Parser = struct {
         self.tree.add(Node { kind: FACT, at: at, payload: Fact { name: name, field: field, value: value, trusted: trusted } })
     }
 
-    fn update(&mut self, at: usize) -> usize {
+    mut method& update(at: usize) -> usize {
         let target = self.bare();
         if !self.eat("with") {
             self.fail("expected `with`, found {self.shown()}");
@@ -273,11 +324,11 @@ type Parser = struct {
         self.tree.add(Node { kind: UPDATE, at: at, payload: Update { target: target, lines: list, body: body } })
     }
 
-    fn starts(&self, word: Symbol) -> bool {
+    method& starts(word: Symbol) -> bool {
         self.is(word) && self.ahead(1).kind == WORD
     }
 
-    fn block(&mut self) -> usize {
+    mut method& block() -> usize {
         let open = self.position();
         self.expect("\{");
         let statements = Vec(usize)::new();
@@ -298,7 +349,7 @@ type Parser = struct {
         self.tree.add(Node { kind: BLOCK, at: open, payload: Block { statements: list, tail: tail } })
     }
 
-    fn finish_statement(&mut self, expression: usize) -> bool {
+    mut method& finish_statement(expression: usize) -> bool {
         let kind = self.tree.nodes.index(expression).kind;
         if self.is("\}") {
             return false;
@@ -309,7 +360,7 @@ type Parser = struct {
         self.fail("expected `;`, found {self.shown()}")
     }
 
-    fn statement(&mut self) -> usize {
+    mut method& statement() -> usize {
         let at = self.position();
         if self.eat("let") {
             return self.tree.add(Node { kind: LET, at: at, payload: self.binding() });
@@ -344,13 +395,13 @@ type Parser = struct {
         self.assignment(at)
     }
 
-    fn give_back(&mut self, at: usize) -> usize {
+    mut method& give_back(at: usize) -> usize {
         let value: usize = if self.is(";") { NONE } else { self.expression() };
         self.expect(";");
         self.tree.add(Node { kind: RETURN, at: at, payload: Return { value: value } })
     }
 
-    fn assignment(&mut self, at: usize) -> usize {
+    mut method& assignment(at: usize) -> usize {
         let target = self.expression();
         if self.eat("=") {
             let value = self.expression();
@@ -368,13 +419,13 @@ type Parser = struct {
         self.tree.add(Node { kind: ASSIGN, at: at, payload: Assign { target: target, value: value } })
     }
 
-    fn loop_while(&mut self, at: usize) -> usize {
+    mut method& loop_while(at: usize) -> usize {
         let condition = self.bare();
         let body = self.block();
         self.tree.add(Node { kind: WHILE, at: at, payload: While { condition: condition, body: body } })
     }
 
-    fn loop_over(&mut self, at: usize) -> usize {
+    mut method& loop_over(at: usize) -> usize {
         let name = self.name();
         if !self.eat("in") {
             self.fail("expected `in`");
@@ -389,15 +440,15 @@ type Parser = struct {
         self.tree.add(Node { kind: FOR, at: at, payload: For { name: name, from: from, to: to, body: body } })
     }
 
-    fn expression(&mut self) -> usize {
+    mut method& expression() -> usize {
         self.binary(LOWEST, true)
     }
 
-    fn bare(&mut self) -> usize {
+    mut method& bare() -> usize {
         self.binary(LOWEST, false)
     }
 
-    fn binary(&mut self, lowest: usize, literals: bool) -> usize {
+    mut method& binary(lowest: usize, literals: bool) -> usize {
         let left = self.cast(literals);
         while true {
             let token = self.token();
@@ -413,7 +464,7 @@ type Parser = struct {
         left
     }
 
-    fn cast(&mut self, literals: bool) -> usize {
+    mut method& cast(literals: bool) -> usize {
         let value = self.unary(literals);
         while self.is("as") {
             let at = self.position();
@@ -424,7 +475,7 @@ type Parser = struct {
         value
     }
 
-    fn unary(&mut self, literals: bool) -> usize {
+    mut method& unary(literals: bool) -> usize {
         let at = self.position();
         if self.eat("&") {
             let mutable = self.eat("mut");
@@ -440,7 +491,7 @@ type Parser = struct {
         self.tree.add(Node { kind: UNARY, at: at, payload: Unary { operator: operator, operand: operand } })
     }
 
-    fn arguments(&mut self) -> usize {
+    mut method& arguments() -> usize {
         let arguments = Vec(usize)::new();
         while !self.eat(")") {
             let at = self.position();
@@ -461,7 +512,7 @@ type Parser = struct {
         self.tree.list(&arguments)
     }
 
-    fn postfix(&mut self, literals: bool) -> usize {
+    mut method& postfix(literals: bool) -> usize {
         let value = self.primary();
         while true {
             let at = self.position();
@@ -490,24 +541,24 @@ type Parser = struct {
         value
     }
 
-    fn call(&mut self, callee: usize, at: usize) -> usize {
+    mut method& call(callee: usize, at: usize) -> usize {
         let arguments = self.arguments();
         let node = self.tree.nodes.index(callee);
         if node.kind != NAME || Named::of(node).name != "make_type" {
             return self.tree.add(Node { kind: CALL, at: at, payload: Call { callee: callee, arguments: arguments } });
         }
-        let items: usize = if self.is("\{") { self.body().items } else { Tree::EMPTY };
+        let items: usize = if self.eat("impl") { self.members(Tree::EMPTY) } else { Tree::EMPTY };
         self.tree.add(Node { kind: MAKE_TYPE, at: at, payload: MakeType { arguments: arguments, items: items } })
     }
 
-    fn starts_literal(&self, value: usize) -> bool {
+    method& starts_literal(value: usize) -> bool {
         let kind = self.tree.nodes.index(value).kind;
         let names_type = kind == NAME || kind == PATH || kind == CALL;
         let field = self.ahead(1).kind == WORD && self.ahead_is(2, ":");
         names_type && self.is("\{") && (self.ahead_is(1, "\}") || field)
     }
 
-    fn literal(&mut self, of: usize, at: usize) -> usize {
+    mut method& literal(of: usize, at: usize) -> usize {
         self.at += 1;
         let fields = Vec(usize)::new();
         while !self.eat("\}") {
@@ -524,7 +575,7 @@ type Parser = struct {
         self.tree.add(Node { kind: LITERAL, at: at, payload: Literal { ty: of, fields: list } })
     }
 
-    fn primary(&mut self) -> usize {
+    mut method& primary() -> usize {
         let at = self.position();
         let kind = self.token().kind;
         if kind == NUMERAL {
@@ -559,7 +610,7 @@ type Parser = struct {
         self.fail("expected an expression, found {self.shown()}")
     }
 
-    fn format(&mut self, at: usize) -> usize {
+    mut method& format(at: usize) -> usize {
         self.at += 1;
         let pieces = Vec(usize)::new();
         while self.token().kind != FORMAT_CLOSE {
@@ -581,7 +632,7 @@ type Parser = struct {
         self.tree.add(Node { kind: FORMAT, at: at, payload: Items { items: list } })
     }
 
-    fn list(&mut self, at: usize) -> usize {
+    mut method& list(at: usize) -> usize {
         let elements = Vec(usize)::new();
         while !self.eat("]") {
             elements.push(self.expression());
@@ -598,7 +649,7 @@ type Parser = struct {
         self.tree.add(Node { kind: LIST, at: at, payload: Items { items: list } })
     }
 
-    fn worded(&mut self, at: usize) -> usize {
+    mut method& worded(at: usize) -> usize {
         let word = self.token().symbol;
         let text = self.take_text();
         if word == "true" || word == "false" {
@@ -612,7 +663,7 @@ type Parser = struct {
             return self.tree.add(Node { kind: STRUCT, at: at, payload: body });
         }
         if (word == "fn" && self.is("(")) || (word == "ideal" && self.eat("fn")) {
-            let declaration = self.function(word == "ideal", at);
+            let declaration = self.function(word == "ideal", NONE, at);
             return self.tree.add(Node { kind: FUNCTION, at: at, payload: Function { declaration: declaration } });
         }
         if word == "forall" {
@@ -628,7 +679,7 @@ type Parser = struct {
         self.tree.add(Node { kind: NAME, at: at, payload: Named { name: text } })
     }
 
-    fn conditional(&mut self, at: usize) -> usize {
+    mut method& conditional(at: usize) -> usize {
         let condition = self.bare();
         let then = self.block();
         let otherwise: usize = NONE;
@@ -641,4 +692,4 @@ type Parser = struct {
         }
         self.tree.add(Node { kind: IF, at: at, payload: If { condition: condition, then: then, otherwise: otherwise } })
     }
-};
+}

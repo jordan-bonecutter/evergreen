@@ -3,7 +3,9 @@ use core::bytes::little_endian;
 type Integer128 = struct {
     low: u64;
     high: u64;
+};
 
+impl Integer128 {
     ideal fn from_literal(value: Integer) -> list(Byte) {
         little_endian(value, 16)
     }
@@ -16,52 +18,52 @@ type Integer128 = struct {
         Self { low: value as u64, high: (value >> 63) as u64 }
     }
 
-    fn is_negative(self) -> bool {
+    method is_negative() -> bool {
         self.high >> 63 == 1
     }
 
-    fn magnitude(self) -> Self {
+    method magnitude() -> Self {
         if self.is_negative() { -self } else { self }
     }
 
-    fn fits(self, bits: u64) -> bool {
+    method fits(bits: u64) -> bool {
         self >> Self::from(bits) == 0
     }
 
-    fn add(self, other: Self) -> Self {
+    method add(other: Self) -> Self {
         let low = self.low + other.low;
         let carry: u64 = if low < self.low { 1 } else { 0 };
         Self { low: low, high: self.high + other.high + carry }
     }
 
-    fn sub(self, other: Self) -> Self {
+    method sub(other: Self) -> Self {
         self + -other
     }
 
-    fn neg(self) -> Self {
+    method neg() -> Self {
         !self + 1
     }
 
-    fn not(self) -> Self {
+    method not() -> Self {
         Self { low: !self.low, high: !self.high }
     }
 
-    fn mul(self, other: Self) -> Self {
+    method mul(other: Self) -> Self {
         let carried = high_product(self.low, other.low);
         Self { low: self.low * other.low, high: carried + self.low * other.high + self.high * other.low }
     }
 
-    fn div(self, other: Self) -> Self {
+    method div(other: Self) -> Self {
         let quotient = self.magnitude().divide(other.magnitude(), false);
         if self.is_negative() != other.is_negative() { -quotient } else { quotient }
     }
 
-    fn rem(self, other: Self) -> Self {
+    method rem(other: Self) -> Self {
         let remainder = self.magnitude().divide(other.magnitude(), true);
         if self.is_negative() { -remainder } else { remainder }
     }
 
-    fn divide(self, other: Self, remainder: bool) -> Self {
+    method divide(other: Self, remainder: bool) -> Self {
         if self.high == 0 && other.high == 0 {
             return Self::from(if remainder { self.low % other.low } else { self.low / other.low });
         }
@@ -78,19 +80,19 @@ type Integer128 = struct {
         if remainder { rest } else { quotient }
     }
 
-    fn and(self, other: Self) -> Self {
+    method and(other: Self) -> Self {
         Self { low: self.low & other.low, high: self.high & other.high }
     }
 
-    fn or(self, other: Self) -> Self {
+    method or(other: Self) -> Self {
         Self { low: self.low | other.low, high: self.high | other.high }
     }
 
-    fn xor(self, other: Self) -> Self {
+    method xor(other: Self) -> Self {
         Self { low: self.low ^ other.low, high: self.high ^ other.high }
     }
 
-    fn shl(self, count: Self) -> Self {
+    method shl(count: Self) -> Self {
         let by = count.low;
         if by == 0 {
             return self;
@@ -101,7 +103,7 @@ type Integer128 = struct {
         Self { low: self.low << by, high: (self.high << by) | (self.low >> (64 - by)) }
     }
 
-    fn shr(self, count: Self) -> Self {
+    method shr(count: Self) -> Self {
         let by = count.low;
         let high = self.high as i64;
         if by == 0 {
@@ -113,18 +115,18 @@ type Integer128 = struct {
         Self { low: (self.low >> by) | (self.high << (64 - by)), high: (high >> by as i64) as u64 }
     }
 
-    fn eq(self, other: Self) -> bool {
+    method eq(other: Self) -> bool {
         self.low == other.low && self.high == other.high
     }
 
-    fn lt(self, other: Self) -> bool {
+    method lt(other: Self) -> bool {
         if self.high != other.high {
             return (self.high as i64) < (other.high as i64);
         }
         self.low < other.low
     }
 
-    fn format(self, to: &mut String) {
+    method format(to: &mut String) {
         if self.is_negative() {
             to.push('-');
         }
@@ -139,7 +141,7 @@ type Integer128 = struct {
         }
         to.push_str(str { data: &digits[at..40], len: 40 - at });
     }
-};
+}
 
 fn high_product(a: u64, b: u64) -> u64 {
     let half: u64 = 0xFFFFFFFF;
