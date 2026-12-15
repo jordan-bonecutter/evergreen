@@ -347,3 +347,8 @@ String)` on each hole. Write `\{` for a brace.
 
 Integers have `parse`, `format`, `hash`, `min`, `max`, `count_ones`, and
 signed ones `abs`. `v[i]` and `text[i]` panic past the end.
+
+`grep trustme std` is short: the allocator (`std::alloc`), `mem::replace`,
+and two claims about the system, `fs::receive` (how much `read` filled) and
+`env::argument` (the words the system left for the program). The rest of
+`std` is checked.
