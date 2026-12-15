@@ -18,6 +18,11 @@ impl Ownership {
     const PLAIN = 1;
     const OWNING = 2;
     const VISITING = 3;
+    const PINS = 0;
+    const SHARES = 1;
+    const LENDS = 2;
+    const FLEXES = 3;
+    const ARRAYS = 4;
 
     fn new() -> Self {
         Self { answers: Vec(u8)::new(), spans: Vec(Option(Span))::new(), leaves: Vec(Leaf)::new(), pins: Vec(u8)::new(), reach: Vec(u8)::new(), cycles: 0 }
@@ -69,51 +74,70 @@ impl Ownership {
             self.pins.push(UNKNOWN);
         }
         if self.pins[ty] == UNKNOWN {
-            let pinned = evaluator.types.all[ty].counted || self.any(evaluator, ty, false);
+            let pinned = evaluator.types.all[ty].counted || self.any(evaluator, ty, PINS);
             self.pins[ty] = if pinned { OWNING } else { PLAIN };
         }
         self.pins[ty] == OWNING
     }
 
     mut method& buried(evaluator: &mut Evaluator, ty: usize) -> bool {
-        if evaluator.types.all[ty].counted { self.any(evaluator, ty, false) } else { self.pinned(evaluator, ty) }
+        if evaluator.types.all[ty].counted { self.any(evaluator, ty, PINS) } else { self.pinned(evaluator, ty) }
     }
 
     mut method& sharing(evaluator: &mut Evaluator, ty: usize) -> bool {
-        let found = self.reaches(evaluator, ty);
-        self.reach[ty] = if found { OWNING } else { PLAIN };
+        self.finds(evaluator, ty, SHARES)
+    }
+
+    mut method& lends(evaluator: &mut Evaluator, ty: usize) -> bool {
+        self.finds(evaluator, ty, LENDS)
+    }
+
+    mut method& fragile(evaluator: &mut Evaluator, ty: usize) -> bool {
+        self.owning(evaluator, ty) || self.finds(evaluator, ty, FLEXES)
+    }
+
+    mut method& arrayed(evaluator: &mut Evaluator, ty: usize) -> bool {
+        self.finds(evaluator, ty, ARRAYS)
+    }
+
+    mut method& finds(evaluator: &mut Evaluator, ty: usize, seeks: usize) -> bool {
+        let found = self.reaches(evaluator, ty, seeks);
+        self.reach[ty * 4 + seeks - 1] = if found { OWNING } else { PLAIN };
         found
     }
 
-    mut method& reaches(evaluator: &mut Evaluator, ty: usize) -> bool {
-        while self.reach.len <= ty {
+    mut method& reaches(evaluator: &mut Evaluator, ty: usize, seeks: usize) -> bool {
+        let key = ty * 4 + seeks - 1;
+        while self.reach.len <= key {
             self.reach.push(UNKNOWN);
         }
-        if self.reach[ty] == VISITING {
+        if self.reach[key] == VISITING {
             self.cycles += 1;
         }
-        if self.reach[ty] != UNKNOWN {
-            return self.reach[ty] == OWNING;
+        if self.reach[key] != UNKNOWN {
+            return self.reach[key] == OWNING;
         }
         let cycles = self.cycles;
-        self.reach[ty] = VISITING;
-        let found = evaluator.types.all[ty].kind == TypeInfo::SHARED || self.any(evaluator, ty, true);
-        self.reach[ty] = if found { OWNING } else if self.cycles == cycles { PLAIN } else { UNKNOWN };
+        self.reach[key] = VISITING;
+        let wanted: usize = if seeks == SHARES { TypeInfo::SHARED } else if seeks == LENDS { TypeInfo::REF } else if seeks == FLEXES { TypeInfo::UNION } else { TypeInfo::ARRAY };
+        let found = evaluator.types.all[ty].kind == wanted || self.any(evaluator, ty, seeks);
+        self.reach[key] = if found { OWNING } else if self.cycles == cycles { PLAIN } else { UNKNOWN };
         found
     }
 
-    mut method& part(evaluator: &mut Evaluator, ty: usize, deep: bool) -> bool {
-        if deep { self.reaches(evaluator, ty) } else { self.pinned(evaluator, ty) }
+    mut method& part(evaluator: &mut Evaluator, ty: usize, seeks: usize) -> bool {
+        if seeks == PINS { self.pinned(evaluator, ty) } else { self.reaches(evaluator, ty, seeks) }
     }
 
-    mut method& any(evaluator: &mut Evaluator, ty: usize, deep: bool) -> bool {
+    mut method& any(evaluator: &mut Evaluator, ty: usize, seeks: usize) -> bool {
         let info = evaluator.types.all[ty];
-        if info.kind == TypeInfo::ARRAY || info.kind == TypeInfo::ARRAY_HEAD || (deep && info.is_pointer()) {
-            return self.part(evaluator, info.of, deep);
+        let through = (seeks == SHARES || seeks == LENDS) && info.is_pointer();
+        if info.kind == TypeInfo::ARRAY || info.kind == TypeInfo::ARRAY_HEAD || through {
+            return self.part(evaluator, info.of, seeks);
         }
         if info.kind == TypeInfo::UNION {
             for i in 0..info.count {
-                if self.part(evaluator, evaluator.types.members[info.of + i], deep) {
+                if self.part(evaluator, evaluator.types.members[info.of + i], seeks) {
                     return true;
                 }
             }
@@ -121,7 +145,7 @@ impl Ownership {
         if info.kind == TypeInfo::STRUCT {
             let fields = evaluator.fields(ty, 0);
             for i in 0..fields.count {
-                if self.part(evaluator, evaluator.types.field(fields, i).ty, deep) {
+                if self.part(evaluator, evaluator.types.field(fields, i).ty, seeks) {
                     return true;
                 }
             }

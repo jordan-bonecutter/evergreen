@@ -719,6 +719,18 @@ impl Lowering {
         self.ownership.sharing(self.evaluator, ty)
     }
 
+    mut method& lends(ty: usize) -> bool {
+        self.ownership.lends(self.evaluator, ty)
+    }
+
+    mut method& fragile(ty: usize) -> bool {
+        self.ownership.fragile(self.evaluator, ty)
+    }
+
+    mut method& arrayed(ty: usize) -> bool {
+        self.ownership.arrayed(self.evaluator, ty)
+    }
+
     mut method& lifted(ty: usize, at: usize) {
         if !self.trusted && self.ownership.pinned(self.evaluator, ty) {
             self.fail(at, "`{self.show(ty)}` counts its shares, so it cannot be copied out from behind a pointer");
@@ -726,7 +738,14 @@ impl Lowering {
     }
 
     mut method& peek(operand: Operand, at: usize) -> Place {
-        self.frame(operand.retyped(self.raw), at)
+        if !operand.indirect {
+            return operand.place;
+        }
+        let to = self.slot(self.raw, at);
+        let inst = Inst::load(to, operand.place, operand.offset, self.evaluator.types.pointer_size);
+        inst.number = operand.ty;
+        self.emit(inst, self.raw, at);
+        to
     }
 
     mut method& store(target: Operand, value: Operand, at: usize) {
@@ -764,7 +783,7 @@ impl Lowering {
     }
 
     mut method& address(operand: Operand, at: usize) -> Place {
-        if operand.indirect && operand.offset == 0 {
+        if operand.indirect && operand.offset == 0 && !operand.view {
             return operand.place;
         }
         let to = self.slot(self.raw, at);
@@ -772,6 +791,9 @@ impl Lowering {
             self.emit(Inst::shift(to, operand.place, operand.offset), operand.ty, at);
         } else {
             self.emit(Inst::address(to, operand.place), operand.ty, at);
+        }
+        if operand.view {
+            self.emit(Inst::view(to), self.raw, at);
         }
         to
     }
@@ -875,7 +897,8 @@ impl Lowering {
         }
         if self.mentions[node] == UNSEEN {
             self.descend(node);
-            self.mentions[node] = if self.names_local(node) { LOCAL } else { FREE };
+            let local = self.names_local(node);
+            self.mentions[node] = if local { LOCAL } else { FREE };
             self.depth -= 1;
         }
         self.mentions[node] == LOCAL
@@ -1250,7 +1273,7 @@ impl Lowering {
             let run = if self.kind(current.ty) == TypeInfo::UNION { self.run(current.ty) } else { 0 };
             if run != 0 {
                 self.narrow(current, run, at);
-                current = current.retyped(run);
+                current = current.member(run);
             }
             let to = self.pointee(current.ty);
             if to == 0 {
@@ -1397,7 +1420,16 @@ impl Lowering {
         }
         let plain = lent || (!self.owning(value.ty) && !self.owning(target));
         if plain && self.size(target, at) <= self.size(value.ty, at) {
-            return value.retyped(target);
+            if !inward {
+                return if self.narrows(value.ty, target) { value.member(target) } else { value.retyped(target) };
+            }
+            let view = Operand::frame(target, self.peek(value, at), true).guarded(value);
+            if !value.indirect && !value.fresh {
+                view.place = self.slot(target, at);
+                self.emit(Inst::copy(view.place, value.place, self.size(target, at)), target, at);
+            }
+            self.emit(Inst::view(view.place), target, at);
+            return view;
         }
         if !plain && self.size(target, at) != self.size(value.ty, at) {
             self.fail(at, "`{self.show(value.ty)}` and `{self.show(target)}` differ in size");

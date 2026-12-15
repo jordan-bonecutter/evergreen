@@ -218,6 +218,33 @@ the numbers behind the others, and a call that is handed one forgets them
 all. A fact that holds `share_count` is read from the struct again after
 either.
 
+## Borrows
+
+A reference dies with the storage it refers to. Storage dies when its value
+is moved or dropped, when its local leaves scope, when a union is given
+another member, and when a call may free or reallocate it. Using a dead
+reference is an error:
+
+```evg
+let first = &values[0];
+values.push(2);
+print("{*first}\n");
+```
+
+```
+`first` refers to `values`, whose storage has been moved, dropped, reallocated or freed
+```
+
+A reference to a local may not be returned, nor stored through an argument.
+
+Each function is checked once and leaves a summary: what it may free
+behind its arguments, and which references it may leave where, as in
+`keeper.kept = item` or a result that points into an argument. A call
+applies the callee's summary and never reads its body. Nothing is declared;
+there are no lifetimes to write.
+
+A `by {trustme}` body is summarised but never rejected.
+
 ## Machines
 
 `machines/x86_64/` defines `u8` to `u64`, `usize`, `i8` to `i64`, `isize` and
@@ -352,6 +379,6 @@ Integers have `parse`, `format`, `hash`, `min`, `max`, `count_ones`, and
 signed ones `abs`. `v[i]` and `text[i]` panic past the end.
 
 `grep trustme std` is short: the allocator (`std::alloc`), `mem::replace`,
-and two claims about the system, `fs::receive` (how much `read` filled) and
+`String::leak`, and two claims about the system, `fs::receive` (how much `read` filled) and
 `env::argument` (the words the system left for the program). The rest of
 `std` is checked.

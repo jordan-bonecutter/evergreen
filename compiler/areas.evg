@@ -1,0 +1,230 @@
+use area::Area;
+use edge::Edge;
+use std::map::HashMap;
+
+type Areas = struct {
+    all: Vec(Area);
+    known: HashMap(Edge, usize);
+    blurs: Vec(usize);
+};
+
+impl Areas {
+    const LIMIT = 8;
+    const RESULT = usize::MAX;
+    const TAKEN = 0;
+    const MOVED = 1;
+    const UNDER = 2;
+    const WIPED = 3;
+
+    fn new() -> Self {
+        let all = Vec(Area)::new();
+        all.push(Area { parent: 0, how: Area::ROOT, low: 0, high: 0, slot: 0, depth: 0, borrowed: 0, under: 0 });
+        let blurs = Vec(usize)::new();
+        blurs.push(0);
+        Self { all: all, known: HashMap(Edge, usize)::new(), blurs: blurs }
+    }
+
+    mut method& keyed(edge: Edge, area: Area) -> usize {
+        let known = self.known.get(&edge);
+        if known.is_some() {
+            return *known.unwrap();
+        }
+        self.all.push(area);
+        self.blurs.push(0);
+        self.known.insert(edge, self.all.len - 1);
+        self.all.len - 1
+    }
+
+    mut method& root(slot: usize, low: usize, high: usize) -> usize {
+        let key: usize = if slot == RESULT { 0 } else { slot + 1 };
+        self.keyed(Edge { parent: key, how: Area::ROOT, low: low, high: high }, Area { parent: 0, how: Area::ROOT, low: low, high: high, slot: slot, depth: 0, borrowed: 0, under: 0 })
+    }
+
+    mut method& make(parent: usize, how: usize, low: usize, high: usize) -> usize {
+        let above = self.all[parent];
+        let depth = above.depth + 1;
+        let borrowed = if how == Area::BORROWED { depth } else { above.borrowed };
+        let under = if how == Area::DEEP { self.all.len } else { above.under };
+        self.keyed(Edge { parent: parent, how: how, low: low, high: high }, Area { parent: parent, how: how, low: low, high: high, slot: above.slot, depth: depth, borrowed: borrowed, under: under })
+    }
+
+    mut method& child(parent: usize, how: usize, low: usize, high: usize) -> usize {
+        let above = self.all[parent];
+        if above.how == Area::VIEW {
+            return if how == Area::VIEW { parent } else { self.child(self.place(parent), how, low, high) };
+        }
+        if above.under == 0 {
+            if above.depth < LIMIT && how != Area::DEEP {
+                return self.make(parent, how, low, high);
+            }
+            let deep = self.make(parent, Area::DEEP, 0, Area::WHOLE);
+            return if how == Area::DEEP { deep } else { self.child(deep, how, low, high) };
+        }
+        if how == Area::BORROWED {
+            return self.make(above.under, Area::BORROWED, 0, Area::WHOLE);
+        }
+        if how == Area::DEEP || parent == above.under {
+            return above.under;
+        }
+        if above.how == Area::OWNED { parent } else { self.make(parent, Area::OWNED, 0, Area::WHOLE) }
+    }
+
+    mut method& narrow(area: usize, low: usize, size: usize) -> usize {
+        let whole = self.all[area];
+        let from = whole.low + low;
+        if whole.under != 0 || from >= whole.high {
+            return area;
+        }
+        let to = if size >= whole.high - from { whole.high } else { from + size };
+        if from == to || (from == whole.low && to == whole.high) {
+            return area;
+        }
+        if whole.how == Area::ROOT { self.root(whole.slot, from, to) } else { self.make(whole.parent, whole.how, from, to) }
+    }
+
+    mut method& rebased(area: usize, base: usize, to: usize) -> usize {
+        let found = self.all[area];
+        let from = self.all[base];
+        if found.depth > from.depth {
+            return self.child(self.rebased(found.parent, base, to), found.how, found.low, found.high);
+        }
+        let low = if found.low > from.low { found.low } else { from.low };
+        let high = if found.high < from.high { found.high } else { from.high };
+        if found.depth < from.depth || high <= low {
+            return to;
+        }
+        self.narrow(to, low - from.low, high - low)
+    }
+
+    mut method& place(area: usize) -> usize {
+        let view = self.all[area];
+        if view.how == Area::VIEW { self.narrow(view.parent, view.low, view.high - view.low) } else { area }
+    }
+
+    method& hops(area: usize) -> usize {
+        let found = self.all[area];
+        if found.borrowed == 0 {
+            return 0;
+        }
+        if found.under == 0 && !self.twice(area) { 1 } else { 2 }
+    }
+
+    method& twice(area: usize) -> bool {
+        let last = self.all[area].borrowed;
+        last != 0 && self.all[self.all[self.above(area, last)].parent].borrowed != 0
+    }
+
+    mut method& beyond(area: usize) -> usize {
+        if self.blurs[area] != 0 {
+            return self.blurs[area];
+        }
+        let blurred = self.blur(area);
+        self.blurs[area] = blurred;
+        blurred
+    }
+
+    mut method& blur(area: usize) -> usize {
+        if self.all[area].how != Area::BORROWED || !self.twice(area) {
+            return area;
+        }
+        let first = self.child(self.above(area, 0), Area::BORROWED, 0, Area::WHOLE);
+        self.child(self.child(first, Area::DEEP, 0, Area::WHOLE), Area::BORROWED, 0, Area::WHOLE)
+    }
+
+    method& covers(base: usize, area: usize) -> bool {
+        let around = self.all[self.plain(area)];
+        let whole = self.all[base];
+        if around.depth < whole.depth || !self.inside(base, area) {
+            return false;
+        }
+        let top = self.all[self.above(self.plain(area), whole.depth)];
+        whole.low <= top.low && top.high <= whole.high
+    }
+
+    method& plain(area: usize) -> usize {
+        let under = self.all[area].under;
+        if under == 0 { area } else { self.all[under].parent }
+    }
+
+    method& above(area: usize, depth: usize) -> usize {
+        let at = area;
+        while self.all[at].depth > depth {
+            at = self.all[at].parent;
+        }
+        at
+    }
+
+    method& same(a: usize, b: usize) -> bool {
+        let left = a;
+        let right = b;
+        while left != right {
+            let one = self.all[left];
+            let other = self.all[right];
+            if one.how != other.how || one.low >= other.high || other.low >= one.high {
+                return false;
+            }
+            if one.how == Area::ROOT {
+                return one.slot == other.slot;
+            }
+            left = one.parent;
+            right = other.parent;
+        }
+        true
+    }
+
+    method& joined(a: usize, b: usize) -> bool {
+        let depth = if self.all[a].depth < self.all[b].depth { self.all[a].depth } else { self.all[b].depth };
+        self.same(self.above(a, depth), self.above(b, depth))
+    }
+
+    method& dies(killed: usize, how: usize, area: usize) -> bool {
+        let found = self.all[area];
+        let gone = self.all[killed];
+        if found.under == 0 && found.depth <= gone.depth {
+            let inside = how == MOVED || (how == WIPED && gone.low <= found.low && found.high <= gone.high);
+            return inside && found.depth == gone.depth && self.same(killed, area);
+        }
+        let base = self.plain(area);
+        if !self.joined(killed, base) {
+            return false;
+        }
+        if how >= UNDER {
+            return true;
+        }
+        let above = self.all[base].depth;
+        if above < gone.depth {
+            return if found.under == area { gone.borrowed <= above } else { found.how == Area::OWNED && gone.borrowed > above };
+        }
+        found.borrowed <= gone.depth
+    }
+
+    method& inside(base: usize, area: usize) -> bool {
+        let found = self.all[area];
+        let depth = self.all[base].depth;
+        let around = self.plain(area);
+        let above = self.all[around].depth;
+        if found.under == 0 && above < depth {
+            return false;
+        }
+        found.borrowed <= (if above < depth { above } else { depth }) && self.joined(base, around)
+    }
+
+    method& meets(holder: usize, area: usize) -> bool {
+        let left = self.plain(holder);
+        let right = self.plain(area);
+        let high = self.all[left].depth;
+        let deep = self.all[right].depth;
+        if (self.all[area].under == 0 && deep < high) || (self.all[holder].under == 0 && high < deep) {
+            return false;
+        }
+        self.joined(left, right)
+    }
+
+    method& within(base: usize, area: usize) -> bool {
+        let inner = self.plain(area);
+        if self.all[inner].depth < self.all[base].depth && self.all[area].under == 0 {
+            return false;
+        }
+        self.joined(base, inner)
+    }
+}
