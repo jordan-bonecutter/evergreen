@@ -90,15 +90,14 @@ ideal fn Vec(T: type) -> type {
             if self.len == 0 {
                 return Option(T)::none();
             }
-            let last = self.len - 1;
-            let value = self.data[last] as T;
             update self.initialized_up_to_length with {
                 self.len == old(self.len) - 1;
             } by {
-                self.data[last] = ();
-                self.len = last;
+                self.len -= 1;
+                let value = self.data[self.len] as T;
+                self.data[self.len] = ();
+                Option(T)::some(value)
             }
-            Option(T)::some(value)
         }
 
         method& index(at: usize) -> &T {
@@ -164,9 +163,15 @@ ideal fn Vec(T: type) -> type {
             if b >= self.len {
                 past_end(b, self.len);
             }
-            let held = self.data[a];
-            self.data[a] = self.data[b];
-            self.data[b] = held;
+            if a == b {
+                return;
+            }
+            update self.initialized_up_to_length with {} by {
+                let held = self.data[a];
+                self.data[a] = self.data[b];
+                fact rest = forall(i: Integer) where 0 <= i && i < self.capacity && i != b { typeof(self.data[i]) == T <=> i < self.len };
+                self.data[b] = held;
+            }
         }
 
         mut method& insert(at: usize, value: T) {

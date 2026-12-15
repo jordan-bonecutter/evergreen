@@ -698,7 +698,21 @@ impl Lowering {
         self.lifted(operand.ty, at);
         let to = self.slot(operand.ty, at);
         self.emit(Inst::load(to, operand.place, operand.offset, self.size(operand.ty, at)), operand.ty, at);
+        self.taken(operand, at);
         to
+    }
+
+    mut method& taken(value: Operand, at: usize) {
+        if self.ghost || self.kind(value.ty) != TypeInfo::UNION || !self.owning(value.ty) {
+            return;
+        }
+        if !value.mutable {
+            self.fail(at, "this union may own memory and is behind a `&`, so it cannot be moved out");
+        }
+        let unit = self.evaluator.types.unit;
+        let left = if self.is_member(value.ty, unit) { unit } else { 0 };
+        self.emit(Inst::about(Inst::TAG, value, left), value.ty, at);
+        self.hold(value.guard, at);
     }
 
     mut method& sharing(ty: usize) -> bool {
@@ -743,6 +757,7 @@ impl Lowering {
         } else if value.indirect {
             self.lifted(value.ty, at);
             self.emit(Inst::load(target.place, value.place, value.offset, size), value.ty, at);
+            self.taken(value, at);
         } else {
             self.emit(Inst::copy(target.place, value.place, size), value.ty, at);
         }

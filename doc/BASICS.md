@@ -137,6 +137,25 @@ update self.initialized_up_to_length with {
 A `forall` is used only where its body names an item: at the index of a
 read, a write or a cast.
 
+A union that may own memory moves. Read out of a local, the local is gone.
+Read out through a `&mut`, the place holds `()` afterwards, so the read goes
+in the `update` that restores the fact. Through a `&` it is an error. This is
+`Vec::pop`:
+
+```evg
+update self.initialized_up_to_length with {
+    self.len == old(self.len) - 1;
+} by {
+    self.len -= 1;
+    let value = self.data[self.len] as T;
+    self.data[self.len] = ();
+    Option(T)::some(value)
+}
+```
+
+A union of plain members is copied and keeps its tag, which is why `pop`
+writes the `()` itself: `Vec(u64)` needs it.
+
 A `&mut` slice lent to a call forgets the items inside it and no others. The
 callee's `ensures` says what they hold afterwards:
 
@@ -150,8 +169,8 @@ adds `text.len` to `len` in one `update`. A slice whose items all hold `T`
 casts to an array of `T`: `&self.bytes.data[0..len] as &array_head(u8)`.
 
 `std::sort` is a merge sort over two such arrays. It moves items between
-them and has no `trustme`: its loop facts say every item of `items` and the
-saved half of `spare` hold a `T`. A quotient is known when the dividend is
+them and has no `trustme`: its loop facts say which items of `items` and of
+`spare` still hold a `T`. A quotient is known when the dividend is
 at least 0 and the divisor above 0, so `len / 2 <= len`.
 
 Any other cast, such as an integer to a pointer or `&T` to `&mut T`, compiles

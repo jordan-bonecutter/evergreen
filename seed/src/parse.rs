@@ -271,7 +271,11 @@ impl Parser {
                 self.at += 1;
                 self.block()?;
                 self.at += 1;
-                push(StmtKind::Expr(Expr { kind: ExprKind::Block(self.block()?), span }));
+                let expr = Expr { kind: ExprKind::Block(self.block()?), span };
+                if self.eat("}") {
+                    return Ok(Block { stmts, tail: Some(Box::new(expr)) });
+                }
+                push(StmtKind::Expr(expr));
                 continue;
             }
             if self.eat_word("let") {
