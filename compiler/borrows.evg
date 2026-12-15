@@ -606,14 +606,14 @@ impl Borrows {
         let mark = self.found.len;
         let target = self.local(lowering, inst.to, inst.size);
         let source = self.local(lowering, inst.from, inst.size);
+        if lowering.owning(inst.ty) {
+            self.kill(source, Areas::MOVED, 0);
+        }
         if inst.size != 0 && lowering.lends(inst.ty) {
             self.carry(lowering, inst.from, inst.size, inst.ty);
             for i in mark..self.found.len {
                 self.found[i].holder = self.areas.rebased(self.found[i].holder, source, target);
             }
-        }
-        if lowering.owning(inst.ty) {
-            self.kill(source, Areas::MOVED, 0);
         }
         self.write(lowering, inst.to, inst.size, inst.ty);
         self.keep(mark, mark);
@@ -705,6 +705,9 @@ impl Borrows {
         let source = self.local(lowering, inst.from, inst.size);
         let spare = self.local(lowering, inst.pointer, lowering.evaluator.types.pointer_size);
         let fragile = lowering.fragile(inst.ty);
+        if lowering.owning(inst.ty) {
+            self.kill(source, Areas::MOVED, 0);
+        }
         if inst.size != 0 && lowering.lends(inst.ty) {
             self.carry(lowering, inst.from, inst.size, inst.ty);
         }
@@ -719,9 +722,6 @@ impl Borrows {
                 let lent = self.found[j];
                 self.add(self.areas.rebased(lent.holder, source, target), lent.origin, lent.dead);
             }
-        }
-        if lowering.owning(inst.ty) {
-            self.kill(source, Areas::MOVED, 0);
         }
         self.found.truncate(mark);
     }
@@ -749,6 +749,7 @@ impl Borrows {
     mut method& operate(lowering: &mut Lowering, inst: Inst) {
         let mark = self.found.len;
         let target = self.local(lowering, inst.to, inst.size);
+        self.moves(lowering, inst);
         for k in 0..inst.count {
             let argument = lowering.program.arguments[inst.list + k];
             if argument.size != 0 && lowering.lends(argument.ty) {
@@ -758,9 +759,6 @@ impl Borrows {
                 for i in from..self.found.len {
                     self.found[i].holder = target;
                 }
-            }
-            if lowering.owning(argument.ty) {
-                self.kill(self.local(lowering, argument.place, argument.size), Areas::MOVED, 0);
             }
         }
         if inst.size == 0 || !lowering.lends(inst.ty) {
@@ -775,6 +773,7 @@ impl Borrows {
         let callee = inst.number;
         let mark = self.found.len;
         let hops = self.summaries[callee].hops;
+        self.moves(lowering, inst);
         for k in 0..inst.count {
             let argument = lowering.program.arguments[inst.list + k];
             if argument.size != 0 && lowering.lends(argument.ty) {
@@ -812,15 +811,18 @@ impl Borrows {
             }
         }
         self.images.truncate(base);
+        self.write(lowering, inst.to, inst.size, inst.ty);
+        self.keep(mark, mark);
+        self.reachable = lowering.kind(inst.ty) != TypeInfo::NEVER;
+    }
+
+    mut method& moves(lowering: &mut Lowering, inst: Inst) {
         for k in 0..inst.count {
             let argument = lowering.program.arguments[inst.list + k];
             if lowering.owning(argument.ty) {
                 self.kill(self.local(lowering, argument.place, argument.size), Areas::MOVED, 0);
             }
         }
-        self.write(lowering, inst.to, inst.size, inst.ty);
-        self.keep(mark, mark);
-        self.reachable = lowering.kind(inst.ty) != TypeInfo::NEVER;
     }
 
     mut method& checked(lowering: &mut Lowering, argument: Sized, hops: usize, at: usize) {
