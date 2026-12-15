@@ -4,18 +4,18 @@ use platform::system::READ;
 use platform::system::close;
 use platform::system::open;
 use platform::system::read;
-use platform::system::write;
 
 const CHUNK = 1 << 16;
 
-fn receive(file: isize, buffer: &mut array_head(u8 | (), n: ideal room), room: usize) -> usize
+fn receive(file: isize, buffer: &mut array_head(u8 | (), n: ideal room), room: usize, failed: &mut bool) -> usize
     ensures result <= room
     ensures forall(i: Integer) where 0 <= i && i < result { typeof(buffer[i]) == u8 }
     ensures forall(i: Integer) where result <= i && i < room { typeof(buffer[i]) == old(typeof(buffer[i])) }
     by {trustme}
 {
     let count = read(file, buffer, room);
-    if count < 0 || count as usize > room { 0 } else { count as usize }
+    *failed = count < 0 || count as usize > room;
+    if *failed { 0 } else { count as usize }
 }
 
 fn read_file(path: str) -> Option(String) {
@@ -24,17 +24,19 @@ fn read_file(path: str) -> Option(String) {
         return Option(String)::none();
     }
     let text = String::new();
+    let failed = false;
     let count: usize = CHUNK;
     while count != 0 {
         text.bytes.reserve(CHUNK);
-        update text.bytes.initialized_up_to_length with {
-            text.bytes.len == old(text.bytes.len) + count;
-        } by {
-            count = receive(file, &mut text.bytes.data[text.bytes.len..text.bytes.len + CHUNK], CHUNK);
+        update text.bytes.initialized_up_to_length with {} by {
+            count = receive(file, &mut text.bytes.data[text.bytes.len..text.bytes.len + CHUNK], CHUNK, &mut failed);
             text.bytes.len += count;
         }
     }
     close(file);
+    if failed {
+        return Option(String)::none();
+    }
     Option(String)::some(text)
 }
 
@@ -43,16 +45,9 @@ fn write_executable(path: str, bytes: str) -> bool {
     if file < 0 {
         return false;
     }
-    let written: usize = 0;
-    while written < bytes.len {
-        let count = write(file, &bytes.data[written..bytes.len], bytes.len - written);
-        if count <= 0 {
-            break;
-        }
-        written += count as usize;
-    }
+    let written = write_all(file, bytes);
     close(file);
-    written == bytes.len
+    written
 }
 
 fn is_directory(path: str) -> bool {

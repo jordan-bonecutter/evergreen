@@ -29,7 +29,8 @@ ideal fn larger(T: type) -> fn {
 
 An actual expression that mentions no local variable is evaluated by the
 compiler. `if` on such a condition compiles only the branch taken, which is
-how a template asks about its type: `if has_member(T, "drop") { ... }`.
+how a template asks about its type: `if has_member(T, "copy") { ... }`,
+`if needs_drop(T) { ... }`.
 
 ## Types
 

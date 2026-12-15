@@ -40,6 +40,7 @@ pub enum Builtin {
     ByteFrom,
     IntegerFrom,
     HasMember,
+    NeedsDrop,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -375,6 +376,7 @@ impl Eval {
             "fail" => return Some(Value::Builtin(Builtin::Fail)),
             "register_op" => return Some(Value::Builtin(Builtin::RegisterOp)),
             "has_member" => return Some(Value::Builtin(Builtin::HasMember)),
+            "needs_drop" => return Some(Value::Builtin(Builtin::NeedsDrop)),
             _ => return None,
         };
         Some(Value::Type(self.intern(kind)))
@@ -877,6 +879,10 @@ impl Eval {
                 let name = self.eval(&name.value, scope)?;
                 let name = String::from_utf8_lossy(&bytes_of(&name, span)?).into_owned();
                 Ok(Value::Bool(self.type_member(of, &name, span)?.is_some()))
+            }
+            Builtin::NeedsDrop => {
+                self.type_argument(arguments, scope, span)?;
+                Ok(Value::Bool(false))
             }
             Builtin::Fail => {
                 let values = self.arguments(arguments, scope)?;

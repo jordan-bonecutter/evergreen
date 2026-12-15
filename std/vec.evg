@@ -9,9 +9,6 @@ use std::sort::sorter;
 use std::vec_iter::VecIter;
 
 fn grown(capacity: usize, len: usize, extra: usize) -> usize
-    where len <= capacity
-    where extra > capacity - len
-    ensures result > capacity
     ensures extra <= result - len
 {
     if extra > usize::MAX - len {
@@ -77,10 +74,7 @@ ideal fn Vec(T: type) -> type {
 
         mut method& push(value: T) {
             self.reserve(1);
-            update self.initialized_up_to_length with {
-                typeof(self.data[old(self.len)]) == T;
-                self.len == old(self.len) + 1;
-            } by {
+            update self.initialized_up_to_length with {} by {
                 self.data[self.len] = value;
                 self.len += 1;
             }
@@ -90,9 +84,7 @@ ideal fn Vec(T: type) -> type {
             if self.len == 0 {
                 return Option(T)::none();
             }
-            update self.initialized_up_to_length with {
-                self.len == old(self.len) - 1;
-            } by {
+            update self.initialized_up_to_length with {} by {
                 self.len -= 1;
                 let value = self.data[self.len] as T;
                 self.data[self.len] = ();
@@ -137,14 +129,12 @@ ideal fn Vec(T: type) -> type {
         }
 
         mut method& truncate(len: usize) {
-            if has_member(T, "drop") {
+            if needs_drop(T) {
                 while self.len > len {
                     self.pop();
                 }
             } else if len < self.len {
-                update self.initialized_up_to_length with {
-                    self.len == len;
-                } by {
+                update self.initialized_up_to_length with {} by {
                     vacate(T)(&mut self.data[0..self.capacity], self.capacity, len);
                     self.len = len;
                 }

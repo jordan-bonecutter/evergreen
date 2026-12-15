@@ -25,6 +25,7 @@ fn builtin_table(types: &mut Types) -> HashMap(str, Value) {
     table.insert("register_op", Value::builtin(builtin::REGISTER_OP));
     table.insert("stack_op", Value::builtin(builtin::STACK_OP));
     table.insert("has_member", Value::builtin(builtin::HAS_MEMBER));
+    table.insert("needs_drop", Value::builtin(builtin::NEEDS_DROP));
     table
 }
 
@@ -51,6 +52,9 @@ fn builtin_call(evaluator: &mut Evaluator, code: usize, arguments: usize, scope:
     }
     if code == builtin::HAS_MEMBER {
         return has_member(evaluator, of, arguments, scope, at);
+    }
+    if code == builtin::NEEDS_DROP {
+        return Value::boolean(owns(evaluator, of));
     }
     of_type(evaluator, code, of, at)
 }
@@ -96,6 +100,35 @@ fn has_member(evaluator: &mut Evaluator, of: usize, arguments: usize, scope: usi
         return evaluator.error(at, "expected a list of bytes");
     }
     Value::boolean(evaluator.type_member(of, text.leak(), at).is_some())
+}
+
+fn owns(evaluator: &mut Evaluator, ty: usize) -> bool {
+    let info = evaluator.types.all[ty];
+    if info.kind == TypeInfo::OWNED || info.kind == TypeInfo::SHARED {
+        return true;
+    }
+    if info.kind == TypeInfo::ARRAY {
+        return info.count != 0 && owns(evaluator, info.of);
+    }
+    if info.kind == TypeInfo::UNION {
+        for i in 0..info.count {
+            if owns(evaluator, evaluator.types.members[info.of + i]) {
+                return true;
+            }
+        }
+    }
+    if info.kind == TypeInfo::STRUCT {
+        if evaluator.type_member(ty, "drop", 0).is_some() {
+            return true;
+        }
+        let fields = evaluator.fields(ty, 0);
+        for i in 0..fields.count {
+            if owns(evaluator, evaluator.types.field(fields, i).ty) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn fail(evaluator: &mut Evaluator, arguments: usize, scope: usize, at: usize) -> Value {
