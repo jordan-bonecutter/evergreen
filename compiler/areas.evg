@@ -1,10 +1,8 @@
 use area::Area;
-use edge::Edge;
-use std::map::HashMap;
 
 type Areas = struct {
     all: Vec(Area);
-    known: HashMap(Edge, usize);
+    table: Vec(usize);
     blurs: Vec(usize);
 };
 
@@ -21,23 +19,41 @@ impl Areas {
         all.push(Area { parent: 0, how: Area::ROOT, low: 0, high: 0, slot: 0, depth: 0, borrowed: 0, under: 0 });
         let blurs = Vec(usize)::new();
         blurs.push(0);
-        Self { all: all, known: HashMap(Edge, usize)::new(), blurs: blurs }
+        Self { all: all, table: Vec(usize)::filled(0, 1024), blurs: blurs }
     }
 
-    mut method& keyed(edge: Edge, area: Area) -> usize {
-        let known = self.known.get(&edge);
-        if known.is_some() {
-            return *known.unwrap();
+    mut method& keyed(area: Area) -> usize {
+        let mask = self.table.len - 1;
+        let at = area.hash() & mask;
+        while self.table[at] != 0 {
+            if self.all[self.table[at]].names(area) {
+                return self.table[at];
+            }
+            at = (at + 1) & mask;
         }
         self.all.push(area);
         self.blurs.push(0);
-        self.known.insert(edge, self.all.len - 1);
+        self.table[at] = self.all.len - 1;
+        if self.all.len * 2 >= self.table.len {
+            self.grow();
+        }
         self.all.len - 1
     }
 
+    mut method& grow() {
+        self.table = Vec(usize)::filled(0, self.table.len * 2);
+        let mask = self.table.len - 1;
+        for i in 1..self.all.len {
+            let at = self.all[i].hash() & mask;
+            while self.table[at] != 0 {
+                at = (at + 1) & mask;
+            }
+            self.table[at] = i;
+        }
+    }
+
     mut method& root(slot: usize, low: usize, high: usize) -> usize {
-        let key: usize = if slot == RESULT { 0 } else { slot + 1 };
-        self.keyed(Edge { parent: key, how: Area::ROOT, low: low, high: high }, Area { parent: 0, how: Area::ROOT, low: low, high: high, slot: slot, depth: 0, borrowed: 0, under: 0 })
+        self.keyed(Area { parent: 0, how: Area::ROOT, low: low, high: high, slot: slot, depth: 0, borrowed: 0, under: 0 })
     }
 
     mut method& make(parent: usize, how: usize, low: usize, high: usize) -> usize {
@@ -45,7 +61,7 @@ impl Areas {
         let depth = above.depth + 1;
         let borrowed = if how == Area::BORROWED { depth } else { above.borrowed };
         let under = if how == Area::DEEP { self.all.len } else { above.under };
-        self.keyed(Edge { parent: parent, how: how, low: low, high: high }, Area { parent: parent, how: how, low: low, high: high, slot: above.slot, depth: depth, borrowed: borrowed, under: under })
+        self.keyed(Area { parent: parent, how: how, low: low, high: high, slot: above.slot, depth: depth, borrowed: borrowed, under: under })
     }
 
     mut method& child(parent: usize, how: usize, low: usize, high: usize) -> usize {

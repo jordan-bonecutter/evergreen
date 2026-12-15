@@ -11,7 +11,6 @@ use ownership::destructor;
 use place::Place;
 use sized::Sized;
 use span::Span;
-use std::map::HashMap;
 use summary::Summary;
 use tie::Tie;
 use type_info::TypeInfo;
@@ -24,9 +23,9 @@ type Borrows = struct {
     lowest: usize;
     growth: usize;
     loans: Vec(Loan);
-    made: HashMap(Tie, usize);
     state: Vec(u8);
     held: Vec(usize);
+    wholes: Vec(usize);
     holders: Vec(Holder);
     into: Vec(usize);
     levels: Vec(Level);
@@ -35,6 +34,7 @@ type Borrows = struct {
     imaged: Vec(usize);
     spans: Vec(Span);
     pass: usize;
+    deaths: usize;
     noted: Vec(usize);
     round: usize;
     work: Vec(Freed);
@@ -61,9 +61,9 @@ impl Borrows {
             lowest: usize::MAX,
             growth: 0,
             loans: Vec(Loan)::new(),
-            made: HashMap(Tie, usize)::new(),
             state: Vec(u8)::new(),
             held: Vec(usize)::new(),
+            wholes: Vec(usize)::new(),
             holders: Vec(Holder)::new(),
             into: Vec(usize)::new(),
             levels: Vec(Level)::new(),
@@ -72,6 +72,7 @@ impl Borrows {
             imaged: Vec(usize)::new(),
             spans: Vec(Span)::new(),
             pass: 0,
+            deaths: 0,
             noted: Vec(usize)::new(),
             round: 0,
             work: Vec(Freed)::new(),
@@ -154,11 +155,12 @@ impl Borrows {
         self.current = index;
         self.quiet = lowering.trusts(index);
         self.loans.clear();
-        self.loans.push(Loan { holder: 0, origin: 0, next: 0, also: 0 });
-        self.made = HashMap(Tie, usize)::new();
+        self.loans.push(Loan { holder: 0, origin: 0, next: 0, also: 0, tied: false });
+        self.deaths = 0;
         self.state.clear();
         self.state.push(ABSENT);
         self.held.clear();
+        self.wholes.clear();
         self.holders.clear();
         self.holders.push(Holder { area: 0, loans: 0, next: 0 });
         self.into.clear();
@@ -173,6 +175,7 @@ impl Borrows {
         let slots = lowering.program.routines[index].slots.len;
         for i in 0..slots {
             self.held.push(0);
+            self.wholes.push(0);
             self.into.push(0);
             self.into.push(0);
         }
@@ -356,11 +359,15 @@ impl Borrows {
     }
 
     mut method& local(lowering: &mut Lowering, place: Place, size: usize) -> usize {
-        let slot = lowering.program.routines[self.current].slots[place.slot];
         self.weak = false;
-        if place.offset == 0 && size >= slot.size {
-            return self.areas.root(place.slot, 0, slot.size);
+        let whole = lowering.program.routines[self.current].slots[place.slot].size;
+        if place.offset == 0 && size >= whole {
+            if self.wholes[place.slot] == 0 {
+                self.wholes[place.slot] = self.areas.root(place.slot, 0, whole);
+            }
+            return self.wholes[place.slot];
         }
+        let slot = lowering.program.routines[self.current].slots[place.slot];
         let low = place.offset;
         let span = size;
         if lowering.arrayed(slot.ty) {
@@ -480,9 +487,12 @@ impl Borrows {
     }
 
     mut method& add(holder: usize, origin: usize, dead: bool) {
-        let known = self.made.get(&Tie { holder: holder, origin: origin });
-        if known.is_some() {
-            let loan = *known.unwrap();
+        let owner = self.owner(holder);
+        let loan = self.holders[owner].loans;
+        while loan != 0 && self.loans[loan].origin != origin {
+            loan = self.loans[loan].next;
+        }
+        if loan != 0 {
             if dead {
                 self.state[loan] = DEAD;
             } else if self.state[loan] == ABSENT {
@@ -490,23 +500,26 @@ impl Borrows {
             }
             return;
         }
+        let target = self.areas.all[origin];
+        let into = target.slot * 2 + target.sturdy();
+        self.loans.push(Loan { holder: holder, origin: origin, next: self.holders[owner].loans, also: self.into[into], tied: false });
+        self.state.push(if dead { DEAD } else { ALIVE });
+        self.holders[owner].loans = self.loans.len - 1;
+        self.into[into] = self.loans.len - 1;
+    }
+
+    mut method& owner(holder: usize) -> usize {
         let slot = self.areas.all[holder].slot;
         let owner = self.held[slot];
         while owner != 0 && self.holders[owner].area != holder {
             owner = self.holders[owner].next;
         }
         if owner == 0 {
-            owner = self.holders.len;
             self.holders.push(Holder { area: holder, loans: 0, next: self.held[slot] });
-            self.held[slot] = owner;
+            self.held[slot] = self.holders.len - 1;
+            return self.holders.len - 1;
         }
-        let target = self.areas.all[origin];
-        let into = target.slot * 2 + target.sturdy();
-        self.made.insert(Tie { holder: holder, origin: origin }, self.loans.len);
-        self.loans.push(Loan { holder: holder, origin: origin, next: self.holders[owner].loans, also: self.into[into] });
-        self.state.push(if dead { DEAD } else { ALIVE });
-        self.holders[owner].loans = self.loans.len - 1;
-        self.into[into] = self.loans.len - 1;
+        owner
     }
 
     mut method& keep(mark: usize, from: usize) {
@@ -781,6 +794,7 @@ impl Borrows {
             }
         }
         let base = self.images.len;
+        let deaths = self.deaths;
         self.pass += 1;
         let frees = self.summaries[callee].frees.len;
         for i in 0..frees {
@@ -795,8 +809,10 @@ impl Borrows {
                 }
             }
         }
-        self.images.truncate(base);
-        self.pass += 1;
+        if self.deaths != deaths {
+            self.images.truncate(base);
+            self.pass += 1;
+        }
         let ties = self.summaries[callee].ties.len;
         for i in 0..ties {
             let tie = self.summaries[callee].ties[i];
@@ -826,6 +842,9 @@ impl Borrows {
     }
 
     mut method& checked(lowering: &mut Lowering, argument: Sized, hops: usize, at: usize) {
+        if self.deaths == 0 && (hops == 0 || self.summaries[self.current].hops == 2) {
+            return;
+        }
         let mark = self.found.len;
         self.carry(lowering, argument.place, argument.size, argument.ty);
         let direct = self.found.len;
@@ -993,7 +1012,7 @@ impl Borrows {
             let loan = self.loans[next];
             let origin = self.areas.all[loan.origin];
             let known = origin.how == Area::BORROWED && origin.parent == loan.holder;
-            if self.state[next] == ABSENT || known || self.areas.all[loan.holder].inner() {
+            if self.state[next] == ABSENT || known || loan.tied || self.areas.all[loan.holder].inner() {
                 continue;
             }
             if origin.inner() {
@@ -1002,6 +1021,7 @@ impl Borrows {
                 self.stale(lowering, loan, inst.at);
             } else {
                 self.ties(loan.holder, self.areas.beyond(loan.origin));
+                self.loans[next].tied = true;
             }
         }
         self.reachable = false;
@@ -1057,6 +1077,7 @@ impl Borrows {
                 let loan = self.loans[next];
                 if self.state[next] == ALIVE && self.areas.dies(area, how, loan.origin) && !self.spared(spare, loan.holder) {
                     self.state[next] = DEAD;
+                    self.deaths += 1;
                 }
                 next = loan.also;
             }
