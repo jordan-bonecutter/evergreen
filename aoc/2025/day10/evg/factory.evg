@@ -1,19 +1,27 @@
 use counters::Counters;
 
-type Button = struct {
-    wires: usize;
-    raises: Counters;
+type Machine = struct {
+    lights: usize;
+    buttons: Vec(Counters);
+    joltage: Counters;
 };
 
-impl Button {
-    fn parse(wires: str) -> Self {
-        let button = Self { wires: 0, raises: Counters::zero() };
-        for wire in wires.split(',') {
-            let wired_to = usize::parse(wire).expect("wire");
-            button.wires = button.wires | (1 << wired_to);
-            button.raises.set(wired_to, 1);
+impl Machine {
+    fn parse(line: str) -> Self {
+        let machine = Self { lights: 0, buttons: Vec(Counters)::new(), joltage: Counters::zero() };
+        for word in line.split(' ') {
+            let inner = word.slice(1, word.len() - 1);
+            if word[0] == '[' {
+                machine.lights = lit(inner);
+            } else if word[0] == '(' {
+                machine.buttons.push(raised_by(inner));
+            } else if word[0] == '{' {
+                machine.joltage = Counters::parse(inner);
+            } else {
+                panic("unexpected {word}");
+            }
         }
-        button
+        machine
     }
 }
 
@@ -27,27 +35,10 @@ fn lit(diagram: str) -> usize {
     lights
 }
 
-type Machine = struct {
-    lights: usize;
-    buttons: Vec(Button);
-    joltage: Counters;
-};
-
-impl Machine {
-    fn parse(line: str) -> Self {
-        let machine = Self { lights: 0, buttons: Vec(Button)::new(), joltage: Counters::zero() };
-        for word in line.split(' ') {
-            let inner = word.slice(1, word.len() - 1);
-            if word[0] == '[' {
-                machine.lights = lit(inner);
-            } else if word[0] == '(' {
-                machine.buttons.push(Button::parse(inner));
-            } else if word[0] == '{' {
-                machine.joltage = Counters::parse(inner);
-            } else {
-                panic("unexpected {word}");
-            }
-        }
-        machine
+fn raised_by(wires: str) -> Counters {
+    let raised = Counters::zero();
+    for wire in wires.split(',') {
+        raised.set(usize::parse(wire).expect("wire"), 1);
     }
+    raised
 }

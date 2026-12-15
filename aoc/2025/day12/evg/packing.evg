@@ -1,4 +1,4 @@
-use cell::Cell;
+use offset::Offset;
 use present::Present;
 use present::Shape;
 use present::largest_side;
@@ -14,17 +14,19 @@ type Packing = struct {
 impl Packing {
     fn new(presents: &Vec(Present), region: &Region) -> Self {
         let wall = largest_side(presents) - 1;
-        let stride = wall + region.width + wall;
-        let used = Vec(bool)::filled(true, stride * (region.height + wall));
-        for row in 0..region.height {
-            for column in 0..region.width {
+        let across = usize::min(region.width, region.height);
+        let down = usize::max(region.width, region.height);
+        let stride = wall + across + wall;
+        let used = Vec(bool)::filled(true, stride * (down + wall));
+        for row in 0..down {
+            for column in 0..across {
                 used[row * stride + wall + column] = false;
             }
         }
         Self { presents: presents, stride: stride, used: used, left: region.counts.copy() }
     }
 
-    method& square(origin: usize, offset: Cell) -> usize {
+    method& square(origin: usize, offset: Offset) -> usize {
         (origin as isize + offset.row * self.stride as isize + offset.column) as usize
     }
 
@@ -52,17 +54,10 @@ impl Packing {
         Option(usize)::none()
     }
 
-    method& nothing_left() -> bool {
-        self.left.sum() == 0
-    }
-
     mut method& place(from: usize, spare: usize) -> bool {
-        if self.nothing_left() {
-            return true;
-        }
         let free = self.first_free(from);
         if free.is_none() {
-            return false;
+            return true;
         }
         let square = free.unwrap();
         let presents = self.presents;
