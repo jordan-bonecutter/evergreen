@@ -509,5 +509,6 @@ A proven program is correct if these are:
 
 Nothing else. No test is needed for a property that has a fact.
 
-Not checked yet, and so still trusted without a `trustme`: two arguments
-that borrow the same storage, and loop facts at a `break`.
+Not checked yet, and so still trusted without a `trustme`: that a reference
+returned by a call or loaded from memory is apart from the references
+already at hand, and loop facts at a `break`.

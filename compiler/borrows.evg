@@ -6,6 +6,7 @@ use inst::Inst;
 use lent::Lent;
 use level::Level;
 use loan::Loan;
+use passed::Passed;
 use lowering::Lowering;
 use ownership::destructor;
 use place::Place;
@@ -31,6 +32,9 @@ type Borrows = struct {
     levels: Vec(Level);
     found: Vec(Lent);
     images: Vec(Lent);
+    passed: Vec(Passed);
+    grown: usize;
+    owners: Vec(usize);
     imaged: Vec(usize);
     spans: Vec(Span);
     pass: usize;
@@ -69,6 +73,9 @@ impl Borrows {
             levels: Vec(Level)::new(),
             found: Vec(Lent)::new(),
             images: Vec(Lent)::new(),
+            passed: Vec(Passed)::new(),
+            grown: 0,
+            owners: Vec(usize)::new(),
             imaged: Vec(usize)::new(),
             spans: Vec(Span)::new(),
             pass: 0,
@@ -487,19 +494,22 @@ impl Borrows {
     }
 
     mut method& add(holder: usize, origin: usize, dead: bool) {
+        if self.areas.frozen(origin) && !self.areas.all[holder].inner() {
+            self.ties(holder, origin);
+            return;
+        }
         let owner = self.owner(holder);
         let loan = self.holders[owner].loans;
         while loan != 0 && self.loans[loan].origin != origin {
             loan = self.loans[loan].next;
         }
         if loan != 0 {
-            if dead {
-                self.state[loan] = DEAD;
-            } else if self.state[loan] == ABSENT {
-                self.state[loan] = ALIVE;
-            }
+            let state: u8 = if dead { DEAD } else if self.state[loan] == ABSENT { ALIVE } else { self.state[loan] };
+            self.grown += (state != self.state[loan]) as usize;
+            self.state[loan] = state;
             return;
         }
+        self.grown += 1;
         let target = self.areas.all[origin];
         let into = target.slot * 2 + target.sturdy();
         self.loans.push(Loan { holder: holder, origin: origin, next: self.holders[owner].loans, also: self.into[into], tied: false });
@@ -509,17 +519,18 @@ impl Borrows {
     }
 
     mut method& owner(holder: usize) -> usize {
+        while self.owners.len <= holder {
+            self.owners.push(0);
+        }
+        let known = self.owners[holder];
+        if known < self.holders.len && self.holders[known].area == holder {
+            return known;
+        }
         let slot = self.areas.all[holder].slot;
-        let owner = self.held[slot];
-        while owner != 0 && self.holders[owner].area != holder {
-            owner = self.holders[owner].next;
-        }
-        if owner == 0 {
-            self.holders.push(Holder { area: holder, loans: 0, next: self.held[slot] });
-            self.held[slot] = self.holders.len - 1;
-            return self.holders.len - 1;
-        }
-        owner
+        self.holders.push(Holder { area: holder, loans: 0, next: self.held[slot] });
+        self.held[slot] = self.holders.len - 1;
+        self.owners[holder] = self.holders.len - 1;
+        self.holders.len - 1
     }
 
     mut method& keep(mark: usize, from: usize) {
@@ -587,7 +598,7 @@ impl Borrows {
         } else if info.kind == TypeInfo::ARRAY {
             self.part(lowering, info.of, 0, holder, from);
         } else {
-            let beyond = self.areas.child(self.areas.child(from, Area::DEEP, 0, Area::WHOLE), Area::BORROWED, 0, Area::WHOLE);
+            let beyond = self.areas.far(from, Area::BORROWED);
             self.found.push(Lent { holder: holder, origin: beyond, dead: false });
             self.found.push(Lent { holder: self.areas.child(holder, Area::DEEP, 0, Area::WHOLE), origin: beyond, dead: false });
         }
@@ -733,10 +744,14 @@ impl Borrows {
             }
             for j in count..end {
                 let lent = self.found[j];
-                self.add(self.areas.rebased(lent.holder, source, target), lent.origin, lent.dead);
+                self.add(self.areas.rebased(lent.holder, source, target), self.settled(lowering, target, lent.origin), lent.dead);
             }
         }
         self.found.truncate(mark);
+    }
+
+    mut method& settled(lowering: &mut Lowering, holder: usize, origin: usize) -> usize {
+        if self.areas.all[holder].inner() || self.areas.frozen(origin) { origin } else { self.beyond(lowering, origin) }
     }
 
     mut method& tag(lowering: &mut Lowering, inst: Inst) {
@@ -770,6 +785,7 @@ impl Borrows {
                 self.carry(lowering, argument.place, argument.size, argument.ty);
                 self.alive(lowering, from, argument.place.slot, inst.at);
                 for i in from..self.found.len {
+                    self.note(self.areas.hops(self.found[i].origin));
                     self.found[i].holder = target;
                 }
             }
@@ -793,6 +809,7 @@ impl Borrows {
                 self.checked(lowering, argument, hops, inst.at);
             }
         }
+        self.apart(lowering, inst);
         let base = self.images.len;
         let deaths = self.deaths;
         self.pass += 1;
@@ -813,23 +830,34 @@ impl Borrows {
             self.images.truncate(base);
             self.pass += 1;
         }
-        let ties = self.summaries[callee].ties.len;
+        self.bind(lowering, inst, base);
+        self.write(lowering, inst.to, inst.size, inst.ty);
+        let grown = self.grown;
+        self.keep(mark, mark);
+        while self.grown != grown {
+            grown = self.grown;
+            self.bind(lowering, inst, base);
+            self.keep(mark, mark);
+        }
+        self.reachable = lowering.kind(inst.ty) != TypeInfo::NEVER;
+    }
+
+    mut method& bind(lowering: &mut Lowering, inst: Inst, base: usize) {
+        let ties = self.summaries[inst.number].ties.len;
         for i in 0..ties {
-            let tie = self.summaries[callee].ties[i];
+            let tie = self.summaries[inst.number].ties[i];
             let origins = self.image(lowering, inst, tie.origin);
             let holders = self.image(lowering, inst, tie.holder);
             for h in 0..holders.count {
                 let holder = self.areas.place(self.images[holders.start + h].origin);
                 for o in 0..origins.count {
                     let lent = self.images[origins.start + o];
-                    self.found.push(Lent { holder: holder, origin: lent.origin, dead: lent.dead });
+                    self.found.push(Lent { holder: holder, origin: self.settled(lowering, holder, lent.origin), dead: lent.dead });
                 }
             }
         }
         self.images.truncate(base);
-        self.write(lowering, inst.to, inst.size, inst.ty);
-        self.keep(mark, mark);
-        self.reachable = lowering.kind(inst.ty) != TypeInfo::NEVER;
+        self.pass += 1;
     }
 
     mut method& moves(lowering: &mut Lowering, inst: Inst) {
@@ -839,6 +867,172 @@ impl Borrows {
                 self.kill(self.local(lowering, argument.place, argument.size), Areas::MOVED, 0);
             }
         }
+    }
+
+    mut method& apart(lowering: &mut Lowering, inst: Inst) {
+        let lending: usize = 0;
+        let writing = false;
+        let nested = false;
+        for k in 0..inst.count {
+            let argument = lowering.program.arguments[inst.list + k];
+            if argument.size != 0 && lowering.lends(argument.ty) {
+                lending += 1;
+                writing = writing || lowering.writes(argument.ty);
+                nested = nested || lowering.kind(argument.ty) != TypeInfo::REF || lowering.lends(lowering.pointee(argument.ty));
+            }
+        }
+        if self.quiet || !writing || (lending == 1 && !nested) {
+            return;
+        }
+        self.passed.clear();
+        let mark = self.found.len;
+        for k in 0..inst.count {
+            let argument = lowering.program.arguments[inst.list + k];
+            if argument.size != 0 && lowering.lends(argument.ty) {
+                let whole = self.local(lowering, argument.place, argument.size);
+                self.carry(lowering, argument.place, argument.size, argument.ty);
+                self.reaching(lowering, Passed { via: k + 1, holder: whole, origin: whole, ty: argument.ty, writes: true }, mark);
+            }
+        }
+        let next: usize = 0;
+        while next < self.passed.len {
+            self.below(lowering, self.passed[next]);
+            next += 1;
+        }
+        for i in 0..self.passed.len {
+            let one = self.passed[i];
+            let clash = self.hidden(lowering, one, i);
+            for j in 0..i {
+                let other = self.passed[j];
+                let apart = one.via != other.via || one.holder == 0 || one.holder != other.holder;
+                clash = clash || (apart && (one.writes || other.writes) && self.areas.overlap(one.origin, other.origin));
+            }
+            if clash {
+                let target = self.title(lowering, self.areas.all[one.origin].slot, false);
+                lowering.fail(inst.at, "two references passed to this call reach {target}, and one of them can write to it");
+            }
+        }
+    }
+
+    mut method& reaching(lowering: &mut Lowering, from: Passed, mark: usize) {
+        for i in mark..self.found.len {
+            let lent = self.found[i];
+            if self.areas.frozen(lent.origin) {
+                continue;
+            }
+            let spot = self.typed(lowering, from, self.areas.place(self.areas.plain(lent.holder)));
+            let info = lowering.evaluator.types.all[spot.ty];
+            let pointer = spot.ty != 0 && info.kind == TypeInfo::REF && self.areas.all[lent.holder].under == 0;
+            let can = spot.writes && (if pointer { info.mutable } else { spot.ty == 0 || lowering.writes(spot.ty) });
+            let origin = self.areas.place(lent.origin);
+            let entry = Passed { via: from.via, holder: self.areas.plain(lent.holder), origin: origin, ty: if pointer { info.of } else { 0 }, writes: can };
+            let at = self.passed.len;
+            for j in 0..self.passed.len {
+                if self.passed[j].alike(entry) {
+                    at = j;
+                }
+            }
+            if at == self.passed.len {
+                self.passed.push(entry);
+            } else if self.passed[at].holder != entry.holder {
+                self.passed[at].holder = 0;
+            }
+        }
+        self.found.truncate(mark);
+    }
+
+    mut method& typed(lowering: &mut Lowering, from: Passed, area: usize) -> Passed {
+        let base = self.areas.all[from.origin];
+        let found = self.areas.all[area];
+        if found.under != 0 || found.depth <= base.depth {
+            let known = from.ty != 0 && found.under == 0 && found.depth == base.depth && found.low >= base.low;
+            let ty: usize = if known { self.reference(lowering, from.ty, found.low - base.low, found.high - found.low) } else { 0 };
+            return Passed { via: from.via, holder: area, origin: area, ty: ty, writes: from.writes };
+        }
+        let above = self.typed(lowering, from, found.parent);
+        let info = lowering.evaluator.types.all[above.ty];
+        let owned = found.how == Area::OWNED && (info.kind == TypeInfo::OWNED || info.kind == TypeInfo::SHARED);
+        let borrowed = found.how == Area::BORROWED && info.kind == TypeInfo::REF;
+        if above.ty == 0 || (!owned && !borrowed) {
+            let writes = above.writes && (above.ty == 0 || lowering.writes(above.ty));
+            return Passed { via: from.via, holder: area, origin: area, ty: 0, writes: writes };
+        }
+        let ty = self.reference(lowering, info.of, found.low, found.high - found.low);
+        Passed { via: from.via, holder: area, origin: area, ty: ty, writes: above.writes && (owned || info.mutable) }
+    }
+
+    mut method& reference(lowering: &mut Lowering, ty: usize, offset: usize, size: usize) -> usize {
+        let info = lowering.evaluator.types.all[ty];
+        if offset == 0 && size >= info.size {
+            return ty;
+        }
+        if info.kind == TypeInfo::ARRAY || info.kind == TypeInfo::ARRAY_HEAD {
+            let stride = lowering.evaluator.types.all[info.of].size;
+            return if stride != 0 && offset % stride + size <= stride { self.reference(lowering, info.of, offset % stride, size) } else { ty };
+        }
+        if info.kind == TypeInfo::STRUCT {
+            let fields = lowering.evaluator.fields(ty, 0);
+            for i in 0..fields.count {
+                let field = lowering.evaluator.types.field(fields, i);
+                if field.offset <= offset && offset + size <= field.offset + lowering.evaluator.types.all[field.ty].size {
+                    return self.reference(lowering, field.ty, offset - field.offset, size);
+                }
+            }
+        }
+        ty
+    }
+
+    mut method& below(lowering: &mut Lowering, entry: Passed) {
+        let loose = self.areas.all[entry.origin].under != 0;
+        if !loose && entry.ty != 0 && !lowering.lends(entry.ty) {
+            return;
+        }
+        let base = self.areas.place(self.areas.plain(entry.origin));
+        let mark = self.found.len;
+        let owner = self.held[self.areas.all[base].slot];
+        while owner != 0 {
+            let holder = self.holders[owner].area;
+            if self.areas.holds(entry.origin, holder) {
+                self.gather(owner, holder);
+            }
+            owner = self.holders[owner].next;
+        }
+        self.reaching(lowering, Passed { via: 0, holder: entry.holder, origin: base, ty: if loose { 0 } else { entry.ty }, writes: entry.writes }, mark);
+    }
+
+    mut method& hidden(lowering: &mut Lowering, one: Passed, at: usize) -> bool {
+        let around = self.areas.plain(one.origin);
+        let last = self.areas.all[around].borrowed;
+        if self.areas.all[one.origin].borrowed == 0 {
+            return false;
+        }
+        let far = self.areas.all[one.origin].borrowed > self.areas.all[around].depth;
+        let spot = if far { around } else { self.areas.all[self.areas.above(around, last)].parent };
+        if self.areas.all[spot].depth == 0 || one.holder == spot || (far && one.holder != 0 && self.areas.within(spot, one.holder)) {
+            return false;
+        }
+        for j in 0..self.passed.len {
+            let other = self.passed[j];
+            let base = self.areas.all[other.origin];
+            if j == at || base.under != 0 {
+                continue;
+            }
+            if base.depth <= self.areas.all[spot].depth && self.areas.within(other.origin, spot) {
+                let place = self.typed(lowering, other, spot);
+                let lends = place.ty == 0 || lowering.lends(place.ty);
+                let writes = place.writes && (place.ty == 0 || lowering.writes(place.ty));
+                if lends && (one.writes || writes) {
+                    return true;
+                }
+            } else if far && base.borrowed <= self.areas.all[spot].depth && self.areas.within(spot, other.origin) {
+                let lends = other.ty == 0 || lowering.lends(other.ty);
+                let writes = other.writes && (other.ty == 0 || lowering.writes(other.ty));
+                if lends && (one.writes || writes) {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     mut method& checked(lowering: &mut Lowering, argument: Sized, hops: usize, at: usize) {
@@ -858,7 +1052,7 @@ impl Borrows {
             }
         }
         if hops == 2 {
-            self.reach(mark);
+            self.reach(lowering, mark);
             self.alive(lowering, direct, argument.place.slot, at);
             for i in direct..self.found.len {
                 self.note(self.areas.hops(self.found[i].origin));
@@ -867,33 +1061,36 @@ impl Borrows {
         self.found.truncate(mark);
     }
 
-    mut method& reach(mark: usize) {
+    mut method& reach(lowering: &mut Lowering, mark: usize) {
         let next = mark;
         while next < self.found.len {
-            let base = self.areas.place(self.areas.plain(self.found[next].origin));
-            let owner = self.held[self.areas.all[base].slot];
+            let origin = self.areas.place(self.found[next].origin);
+            let owner: usize = if self.areas.frozen(origin) { 0 } else { self.held[self.areas.all[origin].slot] };
             while owner != 0 {
-                if self.areas.within(base, self.holders[owner].area) {
-                    self.spread(mark, owner);
+                if self.areas.holds(origin, self.holders[owner].area) {
+                    self.spread(lowering, mark, owner);
                 }
                 owner = self.holders[owner].next;
+            }
+            if self.areas.all[origin].under == 0 && !self.areas.all[origin].inner() {
+                self.reached(lowering, mark, self.areas.far(origin, Area::BORROWED), false);
             }
             next += 1;
         }
     }
 
-    mut method& spread(mark: usize, owner: usize) {
+    mut method& spread(lowering: &mut Lowering, mark: usize, owner: usize) {
         let next = self.holders[owner].loans;
         while next != 0 {
             if self.state[next] != ABSENT {
-                self.reached(mark, self.loans[next].origin, self.state[next] == DEAD);
+                self.reached(lowering, mark, self.loans[next].origin, self.state[next] == DEAD);
             }
             next = self.loans[next].next;
         }
     }
 
-    mut method& reached(mark: usize, origin: usize, dead: bool) {
-        let blurred = self.areas.beyond(origin);
+    mut method& reached(lowering: &mut Lowering, mark: usize, origin: usize, dead: bool) {
+        let blurred = self.beyond(lowering, origin);
         for i in mark..self.found.len {
             if self.found[i].origin == blurred {
                 self.found[i].dead = self.found[i].dead || dead;
@@ -903,9 +1100,39 @@ impl Borrows {
         self.found.push(Lent { holder: 0, origin: blurred, dead: dead });
     }
 
+    mut method& beyond(lowering: &mut Lowering, area: usize) -> usize {
+        if self.areas.sharp(area) {
+            return area;
+        }
+        let found = self.areas.all[area];
+        let ty = lowering.program.routines[self.current].slots[found.slot].ty;
+        let known = self.areas.blurred(area, ty);
+        if known != 0 {
+            return known;
+        }
+        let whole = self.areas.root(found.slot, 0, lowering.program.routines[self.current].slots[found.slot].size);
+        let from = Passed { via: 0, holder: whole, origin: whole, ty: ty, writes: true };
+        let still = self.frozen(lowering, from, found.parent, false);
+        let anchor = if still != 0 { still } else { self.frozen(lowering, from, found.parent, true) };
+        self.areas.blur(area, ty, anchor)
+    }
+
+    mut method& frozen(lowering: &mut Lowering, from: Passed, area: usize, holding: bool) -> usize {
+        let found = self.areas.all[area];
+        let above: usize = if found.depth == 0 { 0 } else { self.frozen(lowering, from, found.parent, holding) };
+        if above != 0 {
+            return above;
+        }
+        let spot = self.typed(lowering, from, area);
+        if holding {
+            return if spot.ty != 0 && !lowering.writes(spot.ty) { area } else { 0 };
+        }
+        if spot.writes { 0 } else { self.areas.child(found.parent, found.how, 0, Area::WHOLE) }
+    }
+
     mut method& image(lowering: &mut Lowering, inst: Inst, area: usize) -> Span {
-        if self.cached(area * 3) {
-            return self.spans[area * 3];
+        if self.cached(area * 4) {
+            return self.spans[area * 4];
         }
         let wanted = self.areas.all[area];
         let mark = self.found.len;
@@ -913,19 +1140,19 @@ impl Borrows {
             let argument = if wanted.slot == Areas::RESULT { Sized { place: inst.to, size: inst.size, ty: inst.ty } } else { lowering.program.arguments[inst.list + wanted.slot] };
             let whole = self.local(lowering, argument.place, argument.size);
             self.found.push(Lent { holder: 0, origin: self.areas.narrow(whole, wanted.low, wanted.high - wanted.low), dead: false });
-            return self.cache(area * 3, mark);
+            return self.cache(area * 4, mark);
         }
         let above = self.image(lowering, inst, wanted.parent);
         let deep = self.areas.all[wanted.parent].how == Area::DEEP;
         for i in 0..above.count {
             let parent = self.images[above.start + i];
-            if wanted.how == Area::BORROWED {
+            if wanted.lent() {
                 self.aimed(lowering, parent, wanted, deep);
             } else {
                 self.found.push(Lent { holder: 0, origin: self.areas.child(parent.origin, wanted.how, wanted.low, wanted.high), dead: parent.dead });
             }
         }
-        self.cache(area * 3, mark)
+        self.cache(area * 4, mark)
     }
 
     mut method& cached(key: usize) -> bool {
@@ -950,7 +1177,7 @@ impl Borrows {
     mut method& aimed(lowering: &mut Lowering, parent: Lent, wanted: Area, deep: bool) {
         let from = self.areas.place(parent.origin);
         let far = deep || self.areas.all[from].under != 0;
-        let beyond = self.targets(lowering, from, far);
+        let beyond = self.targets(lowering, from, if far { wanted.how } else { 0 });
         for i in 0..beyond.count {
             let lent = self.images[beyond.start + i];
             let origin = if far { lent.origin } else { self.areas.narrow(lent.origin, wanted.low, wanted.high - wanted.low) };
@@ -958,28 +1185,30 @@ impl Borrows {
         }
     }
 
-    mut method& targets(lowering: &mut Lowering, from: usize, far: bool) -> Span {
-        let key = from * 3 + 1 + far as usize;
+    mut method& targets(lowering: &mut Lowering, from: usize, how: usize) -> Span {
+        let far = how != 0;
+        let key = from * 4 + 1 + far as usize + (how == Area::FROZEN) as usize;
         if self.cached(key) {
             return self.spans[key];
         }
         let holder = self.areas.all[from];
-        let base = self.areas.plain(from);
         let mark = self.found.len;
         let owner = self.held[holder.slot];
         while owner != 0 {
             let other = self.holders[owner].area;
-            if far && self.areas.within(base, other) {
-                self.spread(mark, owner);
+            if far && self.areas.holds(from, other) {
+                self.spread(lowering, mark, owner);
             } else if !far && self.areas.meets(other, from) {
                 self.gather(owner, 0);
             }
             owner = self.holders[owner].next;
         }
         if far {
-            self.reach(mark);
+            self.reach(lowering, mark);
         }
-        if !holder.inner() {
+        if far && !holder.inner() {
+            self.reached(lowering, mark, self.areas.child(from, how, 0, Area::WHOLE), false);
+        } else if !holder.inner() {
             self.found.push(Lent { holder: 0, origin: self.areas.child(from, Area::BORROWED, 0, Area::WHOLE), dead: false });
         } else if !far && holder.depth == 0 {
             let slot = lowering.program.routines[self.current].slots[holder.slot];
@@ -1020,7 +1249,7 @@ impl Borrows {
             } else if self.state[next] == DEAD {
                 self.stale(lowering, loan, inst.at);
             } else {
-                self.ties(loan.holder, self.areas.beyond(loan.origin));
+                self.ties(loan.holder, self.beyond(lowering, loan.origin));
                 self.loans[next].tied = true;
             }
         }
@@ -1028,14 +1257,7 @@ impl Borrows {
     }
 
     mut method& ties(holder: usize, origin: usize) {
-        for i in 0..self.summaries[self.current].ties.len {
-            let tie = self.summaries[self.current].ties[i];
-            if tie.holder == holder && tie.origin == origin {
-                return;
-            }
-        }
-        self.summaries[self.current].ties.push(Tie { holder: holder, origin: origin });
-        self.growth += 1;
+        self.growth += self.summaries[self.current].tie(Tie { holder: holder, origin: origin }) as usize;
     }
 
     mut method& frees(area: usize, how: usize) {

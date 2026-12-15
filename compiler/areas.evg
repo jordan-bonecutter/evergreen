@@ -4,6 +4,7 @@ type Areas = struct {
     all: Vec(Area);
     table: Vec(usize);
     blurs: Vec(usize);
+    rooted: Vec(usize);
 };
 
 impl Areas {
@@ -17,9 +18,7 @@ impl Areas {
     fn new() -> Self {
         let all = Vec(Area)::new();
         all.push(Area { parent: 0, how: Area::ROOT, low: 0, high: 0, slot: 0, depth: 0, borrowed: 0, under: 0 });
-        let blurs = Vec(usize)::new();
-        blurs.push(0);
-        Self { all: all, table: Vec(usize)::filled(0, 1024), blurs: blurs }
+        Self { all: all, table: Vec(usize)::filled(0, 1024), blurs: Vec(usize)::filled(0, 1), rooted: Vec(usize)::filled(0, 1) }
     }
 
     mut method& keyed(area: Area) -> usize {
@@ -33,6 +32,7 @@ impl Areas {
         }
         self.all.push(area);
         self.blurs.push(0);
+        self.rooted.push(0);
         self.table[at] = self.all.len - 1;
         if self.all.len * 2 >= self.table.len {
             self.grow();
@@ -59,7 +59,7 @@ impl Areas {
     mut method& make(parent: usize, how: usize, low: usize, high: usize) -> usize {
         let above = self.all[parent];
         let depth = above.depth + 1;
-        let borrowed = if how == Area::BORROWED { depth } else { above.borrowed };
+        let borrowed = if how == Area::BORROWED || how == Area::FROZEN { depth } else { above.borrowed };
         let under = if how == Area::DEEP { self.all.len } else { above.under };
         self.keyed(Area { parent: parent, how: how, low: low, high: high, slot: above.slot, depth: depth, borrowed: borrowed, under: under })
     }
@@ -76,8 +76,9 @@ impl Areas {
             let deep = self.make(parent, Area::DEEP, 0, Area::WHOLE);
             return if how == Area::DEEP { deep } else { self.child(deep, how, low, high) };
         }
-        if how == Area::BORROWED {
-            return self.make(above.under, Area::BORROWED, 0, Area::WHOLE);
+        if how == Area::BORROWED || how == Area::FROZEN {
+            let frozen = how == Area::FROZEN || self.frozen(parent);
+            return self.make(above.under, if frozen { Area::FROZEN } else { Area::BORROWED }, 0, Area::WHOLE);
         }
         if how == Area::DEEP || parent == above.under {
             return above.under;
@@ -130,21 +131,28 @@ impl Areas {
         last != 0 && self.all[self.all[self.above(area, last)].parent].borrowed != 0
     }
 
-    mut method& beyond(area: usize) -> usize {
-        if self.blurs[area] != 0 {
-            return self.blurs[area];
-        }
-        let blurred = self.blur(area);
-        self.blurs[area] = blurred;
-        blurred
+    method& sharp(area: usize) -> bool {
+        !self.all[area].lent() || !self.twice(area)
     }
 
-    mut method& blur(area: usize) -> usize {
-        if self.all[area].how != Area::BORROWED || !self.twice(area) {
-            return area;
-        }
-        let first = self.child(self.above(area, 0), Area::BORROWED, 0, Area::WHOLE);
-        self.child(self.child(first, Area::DEEP, 0, Area::WHOLE), Area::BORROWED, 0, Area::WHOLE)
+    mut method& far(area: usize, how: usize) -> usize {
+        self.child(self.child(area, Area::DEEP, 0, Area::WHOLE), how, 0, Area::WHOLE)
+    }
+
+    method& frozen(area: usize) -> bool {
+        let found = self.all[area];
+        found.how == Area::FROZEN || (found.how == Area::OWNED && self.all[found.parent].how == Area::FROZEN)
+    }
+
+    method& blurred(area: usize, ty: usize) -> usize {
+        if self.rooted[area] == ty { self.blurs[area] } else { 0 }
+    }
+
+    mut method& blur(area: usize, ty: usize, anchor: usize) -> usize {
+        let blurred = if anchor != 0 { self.far(anchor, Area::FROZEN) } else { self.far(self.child(self.above(area, 0), Area::BORROWED, 0, Area::WHOLE), Area::BORROWED) };
+        self.blurs[area] = blurred;
+        self.rooted[area] = ty;
+        blurred
     }
 
     method& covers(base: usize, area: usize) -> bool {
@@ -193,6 +201,21 @@ impl Areas {
         self.same(self.above(a, depth), self.above(b, depth))
     }
 
+    method& overlap(a: usize, b: usize) -> bool {
+        let one = self.plain(a);
+        let other = self.plain(b);
+        let high = self.all[one].depth;
+        let deep = self.all[other].depth;
+        let far = self.all[a].borrowed > high;
+        let wide = self.all[b].borrowed > deep;
+        if far || wide {
+            let beneath = (far || self.all[one].borrowed > deep) && (wide || self.all[other].borrowed > high);
+            return beneath && self.joined(one, other);
+        }
+        let least = if high < deep { high } else { deep };
+        self.all[one].borrowed <= least && self.all[other].borrowed <= least && self.joined(one, other)
+    }
+
     method& dies(killed: usize, how: usize, area: usize) -> bool {
         let found = self.all[area];
         let gone = self.all[killed];
@@ -234,6 +257,14 @@ impl Areas {
             return false;
         }
         self.joined(left, right)
+    }
+
+    method& holds(area: usize, holder: usize) -> bool {
+        let found = self.all[area];
+        let base = self.plain(area);
+        let inner = self.plain(holder);
+        let distant = self.all[holder].borrowed > self.all[inner].depth || self.all[inner].borrowed > self.all[base].depth;
+        (found.under == 0 || found.under == area || distant) && self.within(base, holder)
     }
 
     method& within(base: usize, area: usize) -> bool {

@@ -23,6 +23,7 @@ impl Ownership {
     const LENDS = 2;
     const FLEXES = 3;
     const ARRAYS = 4;
+    const WRITES = 5;
 
     fn new() -> Self {
         Self { answers: Vec(u8)::new(), spans: Vec(Option(Span))::new(), leaves: Vec(Leaf)::new(), pins: Vec(u8)::new(), reach: Vec(u8)::new(), cycles: 0 }
@@ -92,6 +93,10 @@ impl Ownership {
         self.finds(evaluator, ty, LENDS)
     }
 
+    mut method& writes(evaluator: &mut Evaluator, ty: usize) -> bool {
+        self.finds(evaluator, ty, WRITES)
+    }
+
     mut method& fragile(evaluator: &mut Evaluator, ty: usize) -> bool {
         self.owning(evaluator, ty) || self.finds(evaluator, ty, FLEXES)
     }
@@ -102,12 +107,12 @@ impl Ownership {
 
     mut method& finds(evaluator: &mut Evaluator, ty: usize, seeks: usize) -> bool {
         let found = self.reaches(evaluator, ty, seeks);
-        self.reach[ty * 4 + seeks - 1] = if found { OWNING } else { PLAIN };
+        self.reach[ty * 5 + seeks - 1] = if found { OWNING } else { PLAIN };
         found
     }
 
     mut method& reaches(evaluator: &mut Evaluator, ty: usize, seeks: usize) -> bool {
-        let key = ty * 4 + seeks - 1;
+        let key = ty * 5 + seeks - 1;
         while self.reach.len <= key {
             self.reach.push(UNKNOWN);
         }
@@ -119,8 +124,9 @@ impl Ownership {
         }
         let cycles = self.cycles;
         self.reach[key] = VISITING;
-        let wanted: usize = if seeks == SHARES { TypeInfo::SHARED } else if seeks == LENDS { TypeInfo::REF } else if seeks == FLEXES { TypeInfo::UNION } else { TypeInfo::ARRAY };
-        let found = evaluator.types.all[ty].kind == wanted || self.any(evaluator, ty, seeks);
+        let info = evaluator.types.all[ty];
+        let wanted: usize = if seeks == SHARES { TypeInfo::SHARED } else if seeks == LENDS || seeks == WRITES { TypeInfo::REF } else if seeks == FLEXES { TypeInfo::UNION } else { TypeInfo::ARRAY };
+        let found = (info.kind == wanted && (seeks != WRITES || info.mutable)) || self.any(evaluator, ty, seeks);
         self.reach[key] = if found { OWNING } else if self.cycles == cycles { PLAIN } else { UNKNOWN };
         found
     }
@@ -131,7 +137,7 @@ impl Ownership {
 
     mut method& any(evaluator: &mut Evaluator, ty: usize, seeks: usize) -> bool {
         let info = evaluator.types.all[ty];
-        let through = (seeks == SHARES || seeks == LENDS) && info.is_pointer();
+        let through = (seeks == SHARES || seeks == LENDS || (seeks == WRITES && info.kind != TypeInfo::REF)) && info.is_pointer();
         if info.kind == TypeInfo::ARRAY || info.kind == TypeInfo::ARRAY_HEAD || through {
             return self.part(evaluator, info.of, seeks);
         }

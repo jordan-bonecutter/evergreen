@@ -7,6 +7,7 @@ type Summary = struct {
     hops: usize;
     frees: Vec(Freed);
     ties: Vec(Tie);
+    slots: Vec(usize);
 };
 
 impl Summary {
@@ -16,7 +17,37 @@ impl Summary {
     const DONE = 3;
 
     fn new() -> Self {
-        Self { status: NEW, low: usize::MAX, hops: 0, frees: Vec(Freed)::new(), ties: Vec(Tie)::new() }
+        Self { status: NEW, low: usize::MAX, hops: 0, frees: Vec(Freed)::new(), ties: Vec(Tie)::new(), slots: Vec(usize)::filled(0, 8) }
+    }
+
+    mut method& tie(tie: Tie) -> bool {
+        let mask = self.slots.len - 1;
+        let at = tie.hash() & mask;
+        while self.slots[at] != 0 {
+            let known = self.ties[self.slots[at] - 1];
+            if known.holder == tie.holder && known.origin == tie.origin {
+                return false;
+            }
+            at = (at + 1) & mask;
+        }
+        self.ties.push(tie);
+        self.slots[at] = self.ties.len;
+        if self.ties.len * 2 >= self.slots.len {
+            self.grow();
+        }
+        true
+    }
+
+    mut method& grow() {
+        self.slots = Vec(usize)::filled(0, self.slots.len * 2);
+        let mask = self.slots.len - 1;
+        for i in 0..self.ties.len {
+            let at = self.ties[i].hash() & mask;
+            while self.slots[at] != 0 {
+                at = (at + 1) & mask;
+            }
+            self.slots[at] = i + 1;
+        }
     }
 
     method& size() -> usize {

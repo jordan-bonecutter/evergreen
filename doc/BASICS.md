@@ -237,6 +237,21 @@ print("{*first}\n");
 
 A reference to a local may not be returned, nor stored through an argument.
 
+The references passed to one call, and those reachable through them, may
+not reach the same storage when one of them can write to it:
+
+```evg
+text.push_str(text.as_str());
+```
+
+```
+two references passed to this call reach `text`, and one of them can write to it
+```
+
+Separate fields may be passed together, as in `both(&mut pair.a, &mut pair.b)`,
+and any number of `&` may share. So a function may take every `&mut` it is
+given to be apart from everything else it can reach.
+
 Each function is checked once and leaves a summary: what it may free
 behind its arguments, and which references it may leave where, as in
 `keeper.kept = item` or a result that points into an argument. A call
