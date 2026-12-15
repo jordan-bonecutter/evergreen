@@ -1,8 +1,11 @@
 use std::env::input;
+use std::iter::fold;
+use std::split::Split;
 
 const DIAL = 100;
 
-type Count = struct {
+type Dial = struct {
+    position: u32;
     stops_on_zero: u32;
     clicks_on_zero: u32;
 };
@@ -11,25 +14,23 @@ fn mirrored(position: u32) -> u32 {
     (DIAL - position) % DIAL
 }
 
-fn solve(input: str) -> Count {
-    let count = Count { stops_on_zero: 0, clicks_on_zero: 0 };
-    let position: u32 = 50;
-    for line in input.lines() {
-        let left = line[0] == 'L';
-        let distance = u32::parse(line.after(1)).expect("rotation distance");
-        let clockwise = if left { mirrored(position) } else { position };
-        let turned = clockwise + distance;
-        count.clicks_on_zero += turned / DIAL;
-        position = if left { mirrored(turned % DIAL) } else { turned % DIAL };
-        if position == 0 {
-            count.stops_on_zero += 1;
-        }
+fn turned(dial: Dial, rotation: str) -> Dial {
+    let left = rotation[0] == 'L';
+    let distance = u32::parse(rotation.after(1)).expect("rotation distance");
+    let clockwise = if left { mirrored(dial.position) } else { dial.position };
+    let reached = clockwise + distance;
+    let position = if left { mirrored(reached % DIAL) } else { reached % DIAL };
+    Dial {
+        position: position,
+        stops_on_zero: dial.stops_on_zero + (position == 0) as u32,
+        clicks_on_zero: dial.clicks_on_zero + reached / DIAL,
     }
-    count
 }
+
+const turn_each = fold(Split, Dial, turned);
 
 fn main() {
     let input = input();
-    let count = solve(input.as_str());
-    print("{count.stops_on_zero}\n{count.clicks_on_zero}\n");
+    let dial = turn_each(input.as_str().lines(), Dial { position: 50, stops_on_zero: 0, clicks_on_zero: 0 });
+    print("{dial.stops_on_zero}\n{dial.clicks_on_zero}\n");
 }

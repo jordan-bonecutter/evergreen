@@ -1,5 +1,8 @@
 use problem::Problem;
+use std::iter::max_of;
 use std::str::is_digit;
+use std::vec_iter::VecIter;
+use tally::Tally;
 
 type Sheet = struct {
     number_rows: Vec(str);
@@ -10,13 +13,12 @@ type Sheet = struct {
 impl Sheet {
     fn parse(input: str) -> Self {
         let rows = Vec(str)::new();
-        let width: usize = 0;
         for line in input.lines() {
             if !line.trim().is_empty() {
                 rows.push(line);
-                width = usize::max(width, line.len());
             }
         }
+        let width = max_of(VecIter(str), usize, str::len)(rows.iter()).or(0);
         let operators = rows.pop().expect("the sheet has no operator row");
         Self { number_rows: rows, operators: operators, width: width }
     }
@@ -34,11 +36,7 @@ impl Sheet {
         problems
     }
 
-    method& operator(problem: Problem) -> u8 {
-        cell(self.operators, problem.start)
-    }
-
-    method& number_across(row: usize, problem: Problem) -> Option(u64) {
+    method& number_across(row: usize, problem: &Problem) -> Option(u64) {
         let number = Option(u64)::none();
         for column in problem.start..problem.end {
             number = with_digit(number, cell(self.number_rows[row], column));
@@ -52,6 +50,22 @@ impl Sheet {
             number = with_digit(number, cell(*row, column));
         }
         number
+    }
+
+    method& solve_across(problem: &Problem) -> u64 {
+        let tally = Tally::new(cell(self.operators, problem.start));
+        for row in 0..self.number_rows.len() {
+            tally.include(self.number_across(row, problem));
+        }
+        tally.result
+    }
+
+    method& solve_down(problem: &Problem) -> u64 {
+        let tally = Tally::new(cell(self.operators, problem.start));
+        for column in problem.start..problem.end {
+            tally.include(self.number_down(column));
+        }
+        tally.result
     }
 }
 

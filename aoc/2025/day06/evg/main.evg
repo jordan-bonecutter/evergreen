@@ -1,61 +1,15 @@
 use problem::Problem;
 use sheet::Sheet;
 use std::env::input;
+use std::iter::sum_with;
+use std::vec_iter::VecIter;
 
-type Tally = struct {
-    operator: u8;
-    result: u64;
-} where {
-    fact known = self.operator == '+' || self.operator == '*';
-};
-
-impl Tally {
-    fn new(operator: u8) -> Self {
-        if operator == '+' {
-            return Self { operator: operator, result: 0 };
-        }
-        if operator == '*' {
-            return Self { operator: operator, result: 1 };
-        }
-        panic("unknown operator byte {operator}")
-    }
-
-    mut method& include(number: Option(u64)) {
-        if number.is_none() {
-            return;
-        }
-        if self.operator == '+' {
-            self.result += number.unwrap();
-        } else {
-            self.result *= number.unwrap();
-        }
-    }
-}
-
-fn solve_across(sheet: &Sheet, problem: Problem) -> u64 {
-    let tally = Tally::new(sheet.operator(problem));
-    for row in 0..sheet.number_rows.len() {
-        tally.include(sheet.number_across(row, problem));
-    }
-    tally.result
-}
-
-fn solve_down(sheet: &Sheet, problem: Problem) -> u64 {
-    let tally = Tally::new(sheet.operator(problem));
-    for column in problem.start..problem.end {
-        tally.include(sheet.number_down(column));
-    }
-    tally.result
-}
+const total_across = sum_with(&Sheet, VecIter(Problem), u64, Sheet::solve_across);
+const total_down = sum_with(&Sheet, VecIter(Problem), u64, Sheet::solve_down);
 
 fn main() {
     let input = input();
     let sheet = Sheet::parse(input.as_str());
-    let across_total: u64 = 0;
-    let down_total: u64 = 0;
-    for problem in sheet.problems().iter() {
-        across_total += solve_across(&sheet, *problem);
-        down_total += solve_down(&sheet, *problem);
-    }
-    print("{across_total}\n{down_total}\n");
+    let problems = sheet.problems();
+    print("{total_across(&sheet, problems.iter())}\n{total_down(&sheet, problems.iter())}\n");
 }

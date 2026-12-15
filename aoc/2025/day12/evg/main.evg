@@ -3,26 +3,28 @@ use present::Present;
 use present::largest_side;
 use region::Region;
 use std::env::input;
+use std::iter::collect;
+use std::iter::count_with;
+use std::iter::fold;
+use std::split::Split;
+use std::split_str::SplitStr;
+use std::vec_iter::VecIter;
 
 type Puzzle = struct {
     presents: Vec(Present);
     regions: Vec(Region);
 };
 
-fn parse(input: str) -> Puzzle {
-    let puzzle = Puzzle { presents: Vec(Present)::new(), regions: Vec(Region)::new() };
-    for block in input.split_str("\n\n") {
+impl Puzzle {
+    method with(block: str) -> Self {
         let lines = block.lines();
-        let header = lines.next().or("");
-        if header.ends_with(":") {
-            puzzle.presents.push(Present::drawn(lines));
+        if lines.next().or("").ends_with(":") {
+            self.presents.push(Present::drawn(lines));
         } else {
-            for line in block.lines() {
-                puzzle.regions.push(Region::parse(line));
-            }
+            self.regions = regions(block.lines());
         }
+        self
     }
-    puzzle
 }
 
 fn cells_needed(counts: &Vec(usize), presents: &Vec(Present)) -> usize {
@@ -33,7 +35,7 @@ fn cells_needed(counts: &Vec(usize), presents: &Vec(Present)) -> usize {
     needed
 }
 
-fn fits(region: &Region, presents: &Vec(Present)) -> bool {
+fn fits(presents: &Vec(Present), region: &Region) -> bool {
     let needed = cells_needed(&region.counts, presents);
     if needed > region.area() {
         return false;
@@ -45,14 +47,12 @@ fn fits(region: &Region, presents: &Vec(Present)) -> bool {
     Packing::new(presents, region).place(0, region.area() - needed)
 }
 
+const regions = collect(Split, Region, Region::parse);
+const puzzle = fold(SplitStr, Puzzle, Puzzle::with);
+const count_fitting = count_with(&Vec(Present), VecIter(Region), fits);
+
 fn main() {
     let input = input();
-    let puzzle = parse(input.as_str());
-    let fitting: usize = 0;
-    for region in puzzle.regions.iter() {
-        if fits(region, &puzzle.presents) {
-            fitting += 1;
-        }
-    }
-    print("{fitting}\n");
+    let puzzle = puzzle(input.as_str().split_str("\n\n"), Puzzle { presents: Vec(Present)::new(), regions: Vec(Region)::new() });
+    print("{count_fitting(&puzzle.presents, puzzle.regions.iter())}\n");
 }

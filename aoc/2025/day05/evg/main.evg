@@ -1,5 +1,10 @@
 use std::env::input;
+use std::iter::collect;
+use std::iter::count_with;
+use std::iter::fold;
 use std::search::partition_point;
+use std::split::Split;
+use std::vec_iter::VecIter;
 
 type Range = struct {
     first: u64;
@@ -32,62 +37,45 @@ fn starts_earlier(a: &Range, b: &Range) -> bool {
     a.first < b.first
 }
 
-fn parse_ranges(lines: str) -> Vec(Range) {
-    let ranges = Vec(Range)::new();
-    for line in lines.lines() {
-        ranges.push(Range::parse(line));
-    }
-    ranges
-}
-
-fn merge(ranges: Vec(Range)) -> Vec(Range) {
-    ranges.sort_by(starts_earlier);
-    let merged = Vec(Range)::new();
-    for range in ranges.iter() {
-        if merged.is_empty() || merged.last().last < range.first {
-            merged.push(*range);
-        } else {
-            let previous = merged.last_mut();
-            previous.last = u64::max(previous.last, range.last);
-        }
-    }
-    merged
-}
-
 fn ends_before(range: &Range, id: u64) -> bool {
     range.last < id
 }
 
+fn absorbed(merged: Vec(Range), range: &Range) -> Vec(Range) {
+    if merged.is_empty() || merged.last().last < range.first {
+        merged.push(*range);
+    } else {
+        let previous = merged.last_mut();
+        previous.last = u64::max(previous.last, range.last);
+    }
+    merged
+}
+
+fn merged(ranges: Vec(Range)) -> Vec(Range) {
+    ranges.sort_by(starts_earlier);
+    fold(VecIter(Range), Vec(Range), absorbed)(ranges.iter(), Vec(Range)::new())
+}
+
 const first_not_ending_before = partition_point(Range, u64, ends_before);
 
-fn is_fresh(fresh: &Vec(Range), id: u64) -> bool {
+fn is_fresh(fresh: &Vec(Range), text: str) -> bool {
+    let id = u64::parse(text).expect("available ID");
     let candidate = first_not_ending_before(fresh, id);
     candidate < fresh.len() && fresh[candidate].contains(id)
 }
 
-fn count_fresh(fresh: &Vec(Range), ids: str) -> u64 {
-    let count: u64 = 0;
-    for id in ids.lines() {
-        if is_fresh(fresh, u64::parse(id).expect("available ID")) {
-            count += 1;
-        }
-    }
-    count
+fn with_size(total: u64, range: &Range) -> u64 {
+    total + range.size()
 }
 
-fn total_size(ranges: &Vec(Range)) -> u64 {
-    let total: u64 = 0;
-    for range in ranges.iter() {
-        total += range.size();
-    }
-    total
-}
+const ranges = collect(Split, Range, Range::parse);
+const count_fresh = count_with(&Vec(Range), Split, is_fresh);
+const total_size = fold(VecIter(Range), u64, with_size);
 
 fn main() {
     let input = input();
     let sections = input.as_str().split_str("\n\n");
-    let fresh = merge(parse_ranges(sections.next().expect("ranges")));
-    let fresh_available = count_fresh(&fresh, sections.next().expect("a blank line, then the available IDs"));
-    let fresh_total = total_size(&fresh);
-    print("{fresh_available}\n{fresh_total}\n");
+    let fresh = merged(ranges(sections.next().expect("ranges").lines()));
+    let available = sections.next().expect("a blank line, then the available IDs").lines();
+    print("{count_fresh(&fresh, available)}\n{total_size(fresh.iter(), 0)}\n");
 }

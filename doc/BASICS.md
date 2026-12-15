@@ -338,6 +338,8 @@ String)` on each hole. Write `\{` for a brace.
 | `std::option` | `Option(T)`: `some`, `none`, `is_some`, `unwrap`, `expect`, `or` |
 | `std::vec` | `Vec(T)`: `filled`, `push`, `pop`, `v[i]`, `last`, `last_mut`, `insert`, `remove`, `swap`, `sort`, `sort_descending`, `sort_by(less)`, `binary_search`, `sum`, `iter`, `copy`, `dedup`, `==`, `hash` |
 | `std::search` | `partition_point(T, Key, before)`: a binary search of a `Vec(T)` for the first item that is not `before` a key |
+| `std::iter` | loops over anything `for` accepts, each built once from types and a named function: `collect(I, U, f)`, `fold(I, A, step)`, `max_of(I, U, f)`, and `collect_with`, `sum_with`, `count_with`, whose function takes a context first. `const ranges = collect(Split, Range, Range::parse);` |
+| `std::pairs` | `Pairs::below(n)`: every `Pair` of indices `first < second < n` |
 | `std::grid`, `std::cell` | `Grid(T)`: `filled`, `grid[cell]`. `Cell`: `column`, `row`, `left`, `right`, `above`, `below` |
 | `std::map` | `HashMap(K, V)`: `insert`, `get`, `contains`, `map[&key]`. `K` needs `hash` and `eq` |
 | `std::rc` | `Rc(T)`: `new`, `copy`, `get`. The value is dropped with the last copy |

@@ -3,62 +3,25 @@ use connection::Connection;
 use connection::shorter;
 use junction_box::JunctionBox;
 use std::env::input;
+use std::iter::collect;
+use std::iter::collect_with;
+use std::pairs::Pairs;
+use std::split::Split;
 
-type Answers = struct {
-    three_largest_sizes_product: usize;
-    last_connection_x_product: i64;
-};
+const boxes = collect(Split, JunctionBox, JunctionBox::parse);
+const connections = collect_with(&Vec(JunctionBox), Pairs, Connection, Connection::between);
 
-fn parse(input: str) -> Vec(JunctionBox) {
-    let boxes = Vec(JunctionBox)::new();
-    for line in input.lines() {
-        boxes.push(JunctionBox::parse(line));
-    }
-    boxes
-}
-
-fn connections_shortest_first(boxes: &Vec(JunctionBox)) -> Vec(Connection) {
-    let connections = Vec(Connection)::new();
-    for from in 0..boxes.len() {
-        for to in from + 1..boxes.len() {
-            let distance_squared = boxes[from].distance_squared(&boxes[to]);
-            connections.push(Connection { distance_squared: distance_squared, from: from, to: to });
-        }
-    }
+fn shortest_first(connections: Vec(Connection)) -> Vec(Connection) {
     connections.sort_by(shorter);
     connections
 }
 
-fn product_of_three_largest(circuits: &Circuits) -> usize {
-    let sizes = circuits.sizes_largest_first();
-    let product: usize = 1;
-    for rank in 0..usize::min(3, sizes.len()) {
-        product *= sizes[rank];
-    }
-    product
-}
-
-fn connect(boxes: &Vec(JunctionBox), limit: usize) -> Answers {
-    let connections = connections_shortest_first(boxes);
-    let circuits = Circuits::new(boxes.len());
-    let answers = Answers { three_largest_sizes_product: 0, last_connection_x_product: 0 };
-    for made in 0..connections.len() {
-        if made == limit {
-            answers.three_largest_sizes_product = product_of_three_largest(&circuits);
-        }
-        let connection = connections[made];
-        if circuits.join(connection.from, connection.to) && circuits.count == 1 {
-            answers.last_connection_x_product = boxes[connection.from].x * boxes[connection.to].x;
-            break;
-        }
-    }
-    answers
-}
-
 fn main() {
     let input = input();
-    let boxes = parse(input.as_str());
-    let limit: usize = if boxes.len() == 20 { 10 } else { 1000 };
-    let answers = connect(&boxes, limit);
-    print("{answers.three_largest_sizes_product}\n{answers.last_connection_x_product}\n");
+    let boxes = boxes(input.as_str().lines());
+    let made: usize = if boxes.len() == 20 { 10 } else { 1000 };
+    let connections = shortest_first(connections(&boxes, Pairs::below(boxes.len())));
+    let circuits = Circuits::joined(boxes.len(), &connections, made);
+    let last = Circuits::completed_by(boxes.len(), &connections);
+    print("{circuits.product_of_three_largest()}\n{last.x_product(&boxes)}\n");
 }
