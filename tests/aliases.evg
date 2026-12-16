@@ -1,0 +1,65 @@
+use std::alloc::make;
+use std::alloc::unmake;
+
+type Outer = struct {
+    count: usize;
+    items: array(usize, 2);
+};
+
+type Holder = struct {
+    p: &mut usize;
+};
+
+fn needs(x: usize) where x == 1 {}
+
+fn apart(o: &mut Outer, i: usize) where i < 2 {
+    o.count = 1;
+    o.items[i] = 5;
+    let v = Vec(usize)::new();
+    v.push(3);
+    needs(o.count);
+    print("{o.count} {o.items[i]} {v[0]}\n");
+}
+
+fn moved() {
+    let a = make(usize)(0);
+    *a = 1;
+    let b = a;
+    needs(*b);
+    print("{*b}\n");
+    unmake(usize)(b);
+}
+
+fn locals() {
+    let x: usize = 1;
+    let y: usize = 0;
+    let a = &mut x;
+    let b = &mut y;
+    *b = 2;
+    needs(*a);
+    needs(x);
+    print("{x} {y}\n");
+}
+
+fn through(h: &Holder) -> usize {
+    let r = &*h.p;
+    *r + *h.p
+}
+
+fn write(h: &mut Holder) {
+    let q = h.p;
+    *q = 2;
+}
+
+fn main() {
+    let o = Outer { count: 0, items: [0, 0] };
+    apart(&mut o, 0);
+    moved();
+    locals();
+    let x: usize = 1;
+    let h = Holder { p: &mut x };
+    print("{through(&h)}\n");
+    needs(x);
+    write(&mut h);
+    print("{x}\n");
+}

@@ -252,6 +252,16 @@ Separate fields may be passed together, as in `both(&mut pair.a, &mut pair.b)`,
 and any number of `&` may share. So a function may take every `&mut` it is
 given to be apart from everything else it can reach.
 
+A `&` is read-only all the way down. A `&mut` behind a `&` can be read
+through, but not written through or copied out.
+
+Inside one function two references may still reach the same storage, as
+`&mut values[0]` taken twice does. Facts stay honest: a write through a
+pointer forgets what was known behind every pointer that may reach the same
+storage, and a call forgets what its writing arguments may reach. A write to
+one element forgets what was known through references to the other elements
+of its array.
+
 Each function is checked once and leaves a summary: what it may free
 behind its arguments, and which references it may leave where, as in
 `keeper.kept = item` or a result that points into an argument. A call

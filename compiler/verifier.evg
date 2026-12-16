@@ -1,3 +1,4 @@
+use borrows::Borrows;
 use cell::Cell;
 use exposure::Exposure;
 use fork::Fork;
@@ -13,6 +14,7 @@ use pointee::Pointee;
 use prover::Prover;
 use range::Range;
 use settled::Settled;
+use span::Span;
 use spot::Spot;
 use std::map::HashMap;
 use std::mem::replace;
@@ -21,12 +23,14 @@ use wipe::Wipe;
 
 type Verifier = struct {
     lowering: &mut Lowering;
+    borrows: &mut Borrows;
     prover: Prover;
     cells: Vec(Cell);
     wiped: Vec(Wipe);
     pointees: Vec(Pointee);
     aims: Vec(usize);
     exposed: Vec(Exposure);
+    locals: usize;
     forks: Vec(Fork);
     assumed: Vec(usize);
     known: Vec(usize);
@@ -60,15 +64,17 @@ impl Verifier {
     const FAR = 1 << 62;
     const DEPTH = 2;
 
-    fn new(lowering: &mut Lowering) -> Self {
+    fn new(lowering: &mut Lowering, borrows: &mut Borrows) -> Self {
         Self {
             lowering: lowering,
+            borrows: borrows,
             prover: Prover::new(),
             cells: Vec(Cell)::new(),
             wiped: Vec(Wipe)::new(),
             pointees: Vec(Pointee)::new(),
             aims: Vec(usize)::new(),
             exposed: Vec(Exposure)::new(),
+            locals: 0,
             forks: Vec(Fork)::new(),
             assumed: Vec(usize)::new(),
             known: Vec(usize)::new(),
@@ -156,7 +162,9 @@ impl Verifier {
         self.settled.clear();
         self.live = true;
         self.current = index;
-        self.region(self.lowering.program.routines[index].slots.len, false);
+        self.locals = self.lowering.program.routines[index].slots.len;
+        self.borrows.attend(self.lowering, index);
+        self.region(self.locals, false);
         if self.promised(index) {
             self.enter();
         }
@@ -261,6 +269,7 @@ impl Verifier {
         let spot = self.behind(inst.pointer);
         self.handed(spot, inst.ty);
         self.release();
+        self.sweep();
         self.surrender(spot, inst.ty, self.read(self.spot(inst.pointer), self.lowering.raw));
     }
 
@@ -349,12 +358,12 @@ impl Verifier {
     mut method& enter() {
         self.entry = self.region(self.lowering.program.contracts[self.current].slots.len, false);
         let i: usize = 0;
+        self.base = self.entry;
         while i < self.lowering.program.routines[self.current].slots.len && self.lowering.program.routines[self.current].slots[i].incoming.is_some() {
             let ty = self.lowering.program.routines[self.current].slots[i].ty;
             self.transfer(Spot { region: i, offset: 0 }, Spot { region: self.entry + 1 + i, offset: 0 }, ty);
             i += 1;
         }
-        self.base = self.entry;
         self.promise(self.current, false, true);
         self.base = 0;
     }
@@ -377,9 +386,223 @@ impl Verifier {
 
     mut method& region(count: usize, shared: bool) -> usize {
         for i in 0..count {
-            self.exposed.push(Exposure { shared: shared, remote: shared, vague: false, origin: Origin::none() });
+            self.exposed.push(Exposure { shared: shared, remote: shared, vague: false, origin: Origin::none(), planes: Span { start: 0, count: 0 } });
         }
         self.exposed.len - count
+    }
+
+    mut method& expose(region: usize) {
+        if region < self.locals && self.exposed[region].planes.count == 0 {
+            self.exposed[region].planes = Span { start: self.borrows.planes.len, count: 1 };
+            self.borrows.planes.push(self.borrows.local(self.lowering, Place { slot: region, offset: 0 }, FAR));
+        }
+        self.exposed[region].shared = true;
+    }
+
+    mut method& zone(spot: Spot, size: usize) -> Span {
+        let start = self.borrows.planes.len;
+        if spot.region < self.locals {
+            self.borrows.planes.push(self.borrows.local(self.lowering, Place { slot: spot.region, offset: spot.offset }, size));
+            return Span { start: start, count: 1 };
+        }
+        let held = self.exposed[spot.region].planes;
+        let exact = self.exposed[spot.region].origin.of == 0;
+        for i in 0..held.count {
+            let plane = self.borrows.planes[held.start + i];
+            self.borrows.planes.push(if exact && plane != 0 { self.borrows.areas.narrow(plane, spot.offset, size) } else { plane });
+        }
+        Span { start: start, count: held.count }
+    }
+
+    mut method& trace(spot: Spot, size: usize, bits: usize) {
+        let mark = self.borrows.planes.len;
+        let holders = self.zone(spot, size);
+        for i in 0..holders.count {
+            let holder = self.borrows.planes[holders.start + i];
+            if holder == 0 {
+                self.borrows.planes.push(0);
+            } else {
+                self.borrows.pointees(holder, bits);
+            }
+        }
+        let kept = mark;
+        for i in mark + holders.count..self.borrows.planes.len {
+            let plane = self.borrows.planes[i];
+            let fresh = true;
+            for j in mark..kept {
+                fresh = fresh && self.borrows.planes[j] != plane;
+            }
+            if fresh {
+                self.borrows.planes[kept] = plane;
+                kept += 1;
+            }
+        }
+        self.borrows.planes.truncate(kept);
+    }
+
+    mut method& held(spot: Spot) -> usize {
+        if spot.region < self.locals {
+            self.borrows.bits(self.lowering, self.lowering.program.routines[self.current].slots[spot.region].ty, spot.offset)
+        } else {
+            Borrows::OWNS | Borrows::LENT
+        }
+    }
+
+    mut method& named(spot: Spot, pointer: usize) -> usize {
+        let start = self.borrows.planes.len;
+        let size = self.lowering.evaluator.types.pointer_size;
+        self.trace(spot, size, self.held(spot));
+        for i in 0..self.cells.len {
+            let cell = self.cells[i];
+            if self.borrows.planes.len == start && cell.kind == Cell::VALUE && cell.term == pointer {
+                self.trace(cell.spot(), size, self.held(cell.spot()));
+            }
+        }
+        if self.borrows.planes.len == start {
+            self.borrows.planes.push(0);
+        }
+        let region = self.region(1, true);
+        self.exposed[region].planes = Span { start: start, count: self.borrows.planes.len - start };
+        region
+    }
+
+    mut method& rehome(term: usize, to: Spot) -> usize {
+        let moved = self.prover.fresh("pointer");
+        self.know(self.prover.equal(self.run(moved), self.run(term)));
+        if !self.aimed(term) {
+            return moved;
+        }
+        let old = self.target(term);
+        let region = self.named(to, moved);
+        self.aim(moved, Spot { region: region, offset: old.offset });
+        let kept: usize = 0;
+        for i in 0..self.cells.len {
+            let cell = self.cells[i];
+            if cell.region == old.region {
+                cell.region = region;
+            }
+            if cell.region != region || !self.homed(cell) {
+                self.cells[kept] = cell;
+                kept += 1;
+            }
+        }
+        self.cells.truncate(kept);
+        moved
+    }
+
+    method& homed(cell: Cell) -> bool {
+        cell.kind == Cell::VALUE && (cell.ty == self.lowering.raw || self.lowering.kind(cell.ty) == TypeInfo::OWNED)
+    }
+
+    method& moving() -> bool {
+        self.base == 0 && self.windows.len == 0
+    }
+
+    method& touching(one: Span, other: Span) -> bool {
+        for i in 0..one.count {
+            let left = self.borrows.planes[one.start + i];
+            for j in 0..other.count {
+                let right = self.borrows.planes[other.start + j];
+                if left == 0 || right == 0 || left == right || self.borrows.areas.meets(left, right) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    method& spared(written: usize, cell: Cell) -> bool {
+        let at = written;
+        while self.exposed[at].origin.of != 0 {
+            let origin = self.exposed[at].origin;
+            if cell.region == origin.array.region {
+                return cell.kind == Cell::MAP || !cell.within(cell.region, origin.array.offset, origin.array.offset + origin.size);
+            }
+            at = origin.array.region;
+        }
+        false
+    }
+
+    mut method& echo(region: usize, from: usize, to: usize) {
+        if !self.exposed[region].shared {
+            return;
+        }
+        let mark = self.borrows.planes.len;
+        let written = Span { start: mark, count: 0 };
+        let last = region;
+        let hit = false;
+        let kept: usize = 0;
+        for i in 0..self.cells.len {
+            let cell = self.cells[i];
+            let other = cell.region != region && cell.kind != Cell::SHARES && self.exposed[cell.region].shared && !self.spared(region, cell);
+            if other && cell.region != last {
+                if self.borrows.planes.len == mark {
+                    written = self.zone(Spot { region: region, offset: from }, to - from);
+                }
+                last = cell.region;
+                hit = self.touching(written, self.exposed[last].planes);
+            }
+            if other && hit {
+                self.unsettle(cell.region, cell.offset, cell.offset + cell.size);
+            } else {
+                self.cells[kept] = cell;
+                kept += 1;
+            }
+        }
+        self.cells.truncate(kept);
+        self.borrows.planes.truncate(mark);
+    }
+
+    mut method& spill(spot: Spot, size: usize) {
+        let mark = self.borrows.planes.len;
+        self.trace(spot, size, Borrows::OWNS | Borrows::LENT);
+        for i in mark..self.borrows.planes.len {
+            self.borrows.spilled.push(self.borrows.planes[i]);
+        }
+        self.borrows.planes.truncate(mark);
+    }
+
+    method& swept(region: usize) -> bool {
+        let held = self.exposed[region].planes;
+        for i in 0..held.count {
+            let plane = self.borrows.planes[held.start + i];
+            for j in 0..self.borrows.spilled.len {
+                let from = self.borrows.spilled[j];
+                if plane == 0 || from == 0 || self.borrows.areas.reaches(from, plane) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    mut method& sweep() {
+        if self.borrows.spilled.len == 0 {
+            return;
+        }
+        self.wiped.push(Wipe { region: FAR, from: 0, to: FAR });
+        let last: usize = FAR;
+        let hit = false;
+        let kept: usize = 0;
+        for i in 0..self.cells.len {
+            let cell = self.cells[i];
+            let other = cell.kind != Cell::SHARES && self.exposed[cell.region].shared;
+            if other && last == FAR {
+                self.borrows.follow();
+            }
+            if other && cell.region != last {
+                last = cell.region;
+                hit = self.swept(last);
+            }
+            if other && hit {
+                self.unsettle(cell.region, cell.offset, cell.offset + cell.size);
+            } else {
+                self.cells[kept] = cell;
+                kept += 1;
+            }
+        }
+        self.cells.truncate(kept);
+        self.borrows.spilled.clear();
     }
 
     method& spot(place: Place) -> Spot {
@@ -519,6 +742,11 @@ impl Verifier {
     }
 
     mut method& clear(region: usize, from: usize, to: usize) {
+        self.forget(region, from, to);
+        self.echo(region, from, to);
+    }
+
+    mut method& forget(region: usize, from: usize, to: usize) {
         self.wiped.push(Wipe { region: region, from: from, to: to });
         self.unsettle(region, from, to);
         let kept: usize = 0;
@@ -567,7 +795,7 @@ impl Verifier {
         let top = self.forks.len - 1;
         for i in self.forks[top].wiped..self.wiped.len {
             let wipe = self.wiped[i];
-            if cell.within(wipe.region, wipe.from, wipe.to) {
+            if cell.within(wipe.region, wipe.from, wipe.to) || self.rippled(wipe, cell) {
                 return;
             }
         }
@@ -577,6 +805,16 @@ impl Verifier {
             }
         }
         self.forks[top].cells.push(cell);
+    }
+
+    method& rippled(wipe: Wipe, cell: Cell) -> bool {
+        if wipe.region == cell.region || !self.exposed[cell.region].shared {
+            return false;
+        }
+        if wipe.region == FAR {
+            return true;
+        }
+        self.exposed[wipe.region].shared && !self.spared(wipe.region, cell) && self.touching(self.exposed[wipe.region].planes, self.exposed[cell.region].planes)
     }
 
     method& is_element(spot: Spot, ty: usize) -> bool {
@@ -720,7 +958,8 @@ impl Verifier {
             self.carry(from, to, self.reach(ty));
         } else if shape != EMPTY {
             let term = self.read(from, ty);
-            self.write(to, ty, term);
+            let moved = if self.moving() && self.lowering.kind(ty) == TypeInfo::OWNED { self.rehome(term, to) } else { term };
+            self.write(to, ty, moved);
         }
     }
 
@@ -736,8 +975,12 @@ impl Verifier {
         }
         self.clear(to.region, to.offset, to.offset + size);
         for i in 0..moved.len {
+            let cell = moved[i];
+            if self.moving() && self.homed(cell) {
+                cell.term = self.rehome(cell.term, cell.spot());
+            }
             if !self.exposed[to.region].vague {
-                self.cells.push(moved[i]);
+                self.cells.push(cell);
             }
         }
     }
@@ -766,10 +1009,7 @@ impl Verifier {
         self.aims[term] = self.pointees.len;
     }
 
-    mut method& target(term: usize) -> Spot {
-        if !self.aimed(term) {
-            self.aim(term, Spot { region: self.region(1, true), offset: 0 });
-        }
+    method& target(term: usize) -> Spot {
         self.pointees[self.aims[term] - 1].spot
     }
 
@@ -785,7 +1025,11 @@ impl Verifier {
     }
 
     mut method& behind(place: Place) -> Spot {
-        let pointer = self.read(self.spot(place), self.lowering.raw);
+        let spot = self.spot(place);
+        let pointer = self.read(spot, self.lowering.raw);
+        if !self.aimed(pointer) {
+            self.aim(pointer, Spot { region: self.named(spot, pointer), offset: 0 });
+        }
         self.target(pointer)
     }
 
@@ -801,11 +1045,12 @@ impl Verifier {
             self.sent(self.spot(inst.from), self.spot(inst.to), inst);
         } else if kind == Inst::ADDRESS {
             let of = self.spot(inst.from);
-            self.exposed[of.region].shared = true;
+            self.expose(of.region);
             self.point(inst.to, self.pointer(of));
         } else if kind == Inst::DATA_ADDRESS {
             let data = self.prover.fresh("data");
             self.know(self.prover.equal(self.run(data), self.prover.number(self.lowering.program.data[inst.number].len as isize)));
+            self.aim(data, Spot { region: self.region(1, true), offset: 0 });
             self.point(inst.to, data);
         } else if kind == Inst::LOAD {
             self.sent(self.behind(inst.pointer).shifted(inst.offset), self.spot(inst.to), inst);
@@ -843,6 +1088,7 @@ impl Verifier {
         } else if kind == Inst::TAG {
             let spot = self.instance(inst).spot;
             self.unsettle(spot.region, spot.offset, spot.offset + self.extent(inst.ty));
+            self.echo(spot.region, spot.offset, spot.offset + self.extent(inst.ty));
             self.label(spot, inst.ty, self.prover.number(inst.number as isize));
         } else if kind == Inst::TYPEOF {
             let found = self.member(self.instance(inst).spot, inst.ty);
@@ -952,19 +1198,24 @@ impl Verifier {
         if inst.count != Inst::STATED {
             let at = self.find(whole, 1, Cell::MAP);
             let tags = if at < self.cells.len { Option(Cell)::some(self.cells[at]) } else { Option(Cell)::none() };
-            self.clear(whole.region, whole.offset, whole.offset + self.reach(inst.ty));
+            self.forget(whole.region, whole.offset, whole.offset + self.reach(inst.ty));
             if tags.is_some() {
                 self.cells.push(tags.unwrap());
             }
         }
         let term = self.prover.fresh("element");
-        let origin = Origin { array: whole, index: index, of: info.of, slice: inst.count == Inst::SLICED };
+        let origin = Origin { array: whole, index: index, of: info.of, slice: inst.count == Inst::SLICED, size: self.reach(inst.ty) };
         let outer = self.exposed[whole.region].origin;
         if outer.slice && whole.offset == 0 && outer.of == info.of {
             origin.array = outer.array;
             origin.index = self.prover.sum(outer.index, index);
+            origin.size = outer.size;
         }
-        self.exposed[self.target(term).region].origin = origin;
+        let planes = self.zone(whole, self.reach(inst.ty));
+        let region = self.region(1, true);
+        self.exposed[region].origin = origin;
+        self.exposed[region].planes = planes;
+        self.aim(term, Spot { region: region, offset: 0 });
         self.point(inst.to, term);
     }
 
@@ -1211,6 +1462,7 @@ impl Verifier {
             self.stale(FAR, false);
         }
         self.release();
+        self.sweep();
         let to = self.spot(inst.to);
         self.clear(to.region, to.offset, to.offset + self.reach(inst.ty));
         self.live = !self.lowering.is_never(inst.ty);
@@ -1233,27 +1485,24 @@ impl Verifier {
                 let field = self.lowering.evaluator.types.field(fields, i);
                 self.handed(spot.shifted(field.offset), field.ty);
             }
-        } else if shape == BLOB {
-            for i in 0..self.cells.len {
-                let cell = self.cells[i];
-                if cell.within(spot.region, spot.offset, spot.offset + size) {
-                    self.loosen(cell.term, cell.ty);
-                }
-            }
+        } else if shape == BLOB && (self.lowering.owning(ty) || self.lowering.writes(ty)) {
+            self.spill(spot, size);
         } else if shape == OPAQUE {
-            let at = self.find(spot, size, Cell::VALUE);
-            if at < self.cells.len {
-                self.loosen(self.cells[at].term, ty);
-            }
+            self.loosen(spot, ty);
         }
     }
 
-    mut method& loosen(term: usize, ty: usize) {
+    mut method& loosen(spot: Spot, ty: usize) {
         let info = self.lowering.evaluator.types.all[ty];
-        let writable = info.kind == TypeInfo::OWNED || (info.kind == TypeInfo::REF && info.mutable);
-        if writable && self.aimed(term) {
-            let spot = self.target(term);
-            self.loose.push(Cell { region: spot.region, offset: spot.offset, size: self.reach(info.of), term: term, ty: info.of, kind: Cell::VALUE });
+        if info.kind != TypeInfo::OWNED && (info.kind != TypeInfo::REF || !info.mutable) {
+            return;
+        }
+        let at = self.find(spot, info.size, Cell::VALUE);
+        if at < self.cells.len && self.aimed(self.cells[at].term) && !self.lowering.is_never(info.of) {
+            let target = self.target(self.cells[at].term);
+            self.loose.push(Cell { region: target.region, offset: target.offset, size: self.reach(info.of), term: self.cells[at].term, ty: info.of, kind: Cell::VALUE });
+        } else {
+            self.spill(spot, info.size);
         }
     }
 
@@ -1282,7 +1531,7 @@ impl Verifier {
             } else if inst.writes() || inst.kind == Inst::NUMBER || inst.kind == Inst::RELATE || inst.kind == Inst::TYPEOF || inst.kind == Inst::LENGTH || inst.kind == Inst::BIND || inst.kind == Inst::EVERY || inst.kind == Inst::COUNT {
                 self.clear(inst.to.slot, 0, FAR);
                 if inst.kind == Inst::ADDRESS {
-                    self.exposed[inst.from.slot].shared = true;
+                    self.expose(inst.from.slot);
                 }
             } else if inst.kind == Inst::TAG && inst.count == 0 {
                 self.clear(inst.pointer.slot, 0, FAR);
@@ -1295,7 +1544,7 @@ impl Verifier {
         }
         for region in 0..self.exposed.len {
             if stirred && self.exposed[region].shared {
-                self.clear(region, 0, FAR);
+                self.forget(region, 0, FAR);
             }
         }
     }

@@ -42,6 +42,10 @@ type Borrows = struct {
     noted: Vec(usize);
     round: usize;
     work: Vec(Freed);
+    ledger: Vec(Tie);
+    pages: Vec(Span);
+    planes: Vec(usize);
+    spilled: Vec(usize);
     current: usize;
     reachable: bool;
     ghost: bool;
@@ -83,6 +87,10 @@ impl Borrows {
             noted: Vec(usize)::new(),
             round: 0,
             work: Vec(Freed)::new(),
+            ledger: Vec(Tie)::new(),
+            pages: Vec(Span)::new(),
+            planes: Vec(usize)::new(),
+            spilled: Vec(usize)::new(),
             current: 0,
             reachable: true,
             ghost: false,
@@ -201,6 +209,97 @@ impl Borrows {
         if !self.quiet && self.summaries[index].size() != 0 && self.destructs(lowering, index) {
             let function = lowering.evaluator.functions[lowering.queue[index]].declaration;
             lowering.fail(lowering.evaluator.tree.declarations[function].at, "a `drop` cannot use the references its value holds");
+        }
+        self.record(index);
+    }
+
+    mut method& record(index: usize) {
+        while self.pages.len <= index {
+            self.pages.push(Span { start: 0, count: 0 });
+        }
+        let ties = Vec(Tie)::new();
+        for slot in 0..self.held.len {
+            let owner = self.held[slot];
+            while owner != 0 {
+                let next = self.holders[owner].loans;
+                while next != 0 {
+                    ties.push(Tie { holder: self.areas.place(self.holders[owner].area), origin: self.areas.place(self.loans[next].origin) });
+                    next = self.loans[next].next;
+                }
+                owner = self.holders[owner].next;
+            }
+        }
+        for i in 0..self.summaries[index].ties.len {
+            let tie = self.summaries[index].ties[i];
+            if self.areas.all[tie.holder].slot < self.held.len && self.areas.frozen(tie.origin) {
+                ties.push(Tie { holder: self.areas.place(tie.holder), origin: self.areas.place(tie.origin) });
+            }
+        }
+        ties.sort_by(Tie::before);
+        self.pages[index] = Span { start: self.ledger.len, count: ties.len };
+        for i in 0..ties.len {
+            self.ledger.push(ties[i]);
+        }
+    }
+
+    mut method& attend(lowering: &mut Lowering, index: usize) {
+        self.current = index;
+        self.wholes = Vec(usize)::filled(0, lowering.program.routines[index].slots.len);
+        self.planes.clear();
+        self.spilled.clear();
+    }
+
+    mut method& shelved(from: usize) {
+        let page = self.pages[self.current];
+        let last: usize = 0;
+        let hit = false;
+        for i in page.start..page.start + page.count {
+            let tie = self.ledger[i];
+            if tie.holder != last {
+                last = tie.holder;
+                hit = self.areas.meets(last, from);
+            }
+            if hit {
+                self.planes.push(tie.origin);
+            }
+        }
+    }
+
+    mut method& beneath(from: usize) {
+        let page = self.pages[self.current];
+        let last: usize = 0;
+        let hit = false;
+        for i in page.start..page.start + page.count {
+            let tie = self.ledger[i];
+            if tie.holder != last {
+                last = tie.holder;
+                hit = self.areas.reaches(from, last);
+            }
+            if hit && !self.spilled.contains(&tie.origin) {
+                self.spilled.push(tie.origin);
+            }
+        }
+    }
+
+    mut method& pointees(from: usize, bits: usize) {
+        if bits != OWNS {
+            self.shelved(from);
+        }
+        if bits & OWNS != 0 {
+            self.planes.push(self.areas.child(from, Area::OWNED, 0, Area::WHOLE));
+        }
+        if bits & LENT != 0 && !self.areas.all[from].inner() {
+            self.planes.push(self.areas.child(from, Area::BORROWED, 0, Area::WHOLE));
+        }
+    }
+
+    mut method& follow() {
+        let next: usize = 0;
+        while next < self.spilled.len {
+            if self.spilled[next] != 0 {
+                self.beneath(self.spilled[next]);
+            }
+            next += 1;
         }
     }
 
