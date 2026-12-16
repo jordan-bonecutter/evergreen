@@ -48,6 +48,7 @@ type Borrows = struct {
     spilled: Vec(usize);
     guarded: Vec(usize);
     current: usize;
+    writable: usize;
     reachable: bool;
     ghost: bool;
     quiet: bool;
@@ -94,6 +95,7 @@ impl Borrows {
             spilled: Vec(usize)::new(),
             guarded: Vec(usize)::new(),
             current: 0,
+            writable: 0,
             reachable: true,
             ghost: false,
             quiet: false,
@@ -196,12 +198,19 @@ impl Borrows {
             self.into.push(0);
             self.into.push(0);
         }
+        self.writable = 0;
         for i in 0..slots {
             let slot = lowering.program.routines[index].slots[i];
             if slot.incoming.is_some() && slot.size != 0 && lowering.lends(slot.ty) {
                 let whole = self.local(lowering, Place { slot: i, offset: 0 }, slot.size);
                 self.seed(lowering, slot.ty, whole, whole);
             }
+            if slot.incoming.is_some() && lowering.writes(slot.ty) {
+                self.writable = self.writable | Self::flag(i);
+            }
+        }
+        if self.quiet {
+            self.summaries[index].written = usize::MAX;
         }
         self.keep(0, 0);
         let next: usize = 0;
@@ -213,6 +222,36 @@ impl Borrows {
             lowering.fail(lowering.evaluator.tree.declarations[function].at, "a `drop` cannot use the references its value holds");
         }
         self.record(index);
+    }
+
+    fn flag(slot: usize) -> usize {
+        1 << (if slot < 63 { slot } else { 63 })
+    }
+
+    method& written(callee: usize, slot: usize) -> bool {
+        self.summaries[callee].written & Self::flag(slot) != 0
+    }
+
+    mut method& wrote(area: usize) {
+        let found = self.areas.all[area];
+        let known = self.summaries[self.current].written;
+        if (found.borrowed != 0 || found.under != 0) && known & Self::flag(found.slot) == 0 {
+            self.summaries[self.current].written = known | Self::flag(found.slot);
+            self.growth += 1;
+        }
+    }
+
+    mut method& stirs(lowering: &mut Lowering, argument: Sized) {
+        if self.summaries[self.current].written & self.writable == self.writable {
+            return;
+        }
+        let mark = self.found.len;
+        self.carry(lowering, argument.place, argument.size, argument.ty);
+        self.reach(lowering, mark);
+        for i in mark..self.found.len {
+            self.wrote(self.found[i].origin);
+        }
+        self.found.truncate(mark);
     }
 
     mut method& record(index: usize) {
@@ -842,6 +881,7 @@ impl Borrows {
         for i in mark..count {
             let target = self.areas.place(self.areas.narrow(self.found[i].origin, inst.offset, inst.size));
             self.note(self.areas.hops(target));
+            self.wrote(target);
             if fragile {
                 self.kill(target, Areas::TAKEN, spare);
             }
@@ -872,6 +912,7 @@ impl Borrows {
         for i in mark..self.found.len {
             let target = self.areas.place(self.areas.narrow(self.found[i].origin, inst.offset, size));
             self.note(self.areas.hops(target));
+            self.wrote(target);
             self.kill(target, Areas::TAKEN, spare);
         }
         self.found.truncate(mark);
@@ -883,6 +924,9 @@ impl Borrows {
         self.moves(lowering, inst);
         for k in 0..inst.count {
             let argument = lowering.program.arguments[inst.list + k];
+            if argument.size != 0 && lowering.writes(argument.ty) {
+                self.stirs(lowering, argument);
+            }
             if argument.size != 0 && lowering.lends(argument.ty) {
                 let from = self.found.len;
                 self.carry(lowering, argument.place, argument.size, argument.ty);
@@ -911,6 +955,9 @@ impl Borrows {
             let argument = lowering.program.arguments[inst.list + k];
             if argument.size != 0 && lowering.lends(argument.ty) {
                 self.checked(lowering, argument, hops, inst.at);
+            }
+            if argument.size != 0 && self.written(callee, k) && lowering.writes(argument.ty) {
+                self.stirs(lowering, argument);
             }
         }
         self.apart(lowering, inst);

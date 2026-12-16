@@ -111,6 +111,10 @@ impl Verifier {
         self.lowering.program.contracts[index].insts.len != 0
     }
 
+    method& demands(index: usize) -> bool {
+        self.promised(index) && self.lowering.program.contracts[index].insts[0].kind != Inst::SPLIT
+    }
+
     method& wanted(index: usize) -> bool {
         if self.lowering.trusts(index) {
             return false;
@@ -120,7 +124,7 @@ impl Verifier {
         }
         for i in 0..self.lowering.program.routines[index].insts.len {
             let inst = self.lowering.program.routines[index].insts[i];
-            if inst.kind == Inst::CLAIM || inst.kind == Inst::NARROW || (inst.kind == Inst::ELEMENT && inst.count == 0) || (inst.kind == Inst::HOLD && inst.number == Inst::PROVEN) || (inst.kind == Inst::SHARE && inst.number >= Inst::COPIED) || (inst.kind == Inst::CALL && inst.offset == 0 && self.promised(inst.number)) {
+            if inst.kind == Inst::CLAIM || inst.kind == Inst::NARROW || (inst.kind == Inst::ELEMENT && inst.count == 0) || (inst.kind == Inst::HOLD && inst.number == Inst::PROVEN) || (inst.kind == Inst::SHARE && inst.number >= Inst::COPIED) || (inst.kind == Inst::CALL && inst.offset == 0 && self.demands(inst.number)) {
                 return true;
             }
         }
@@ -232,6 +236,17 @@ impl Verifier {
         self.clause = clause;
         self.site = site;
         self.settled.push(Settled { object: instance, since: since });
+    }
+
+    mut method& plane(inst: Inst) {
+        let named = self.instance(inst).spot;
+        let pointer = self.read(self.spot(inst.from), self.lowering.raw);
+        if self.trusting && !self.aimed(pointer) {
+            self.aim(pointer, named);
+        }
+        if !self.trusting && (!self.aimed(pointer) || self.target(pointer) != named) {
+            self.lowering.fail(self.site, "cannot prove the `ensures` at {self.lowering.evaluator.sources.place(inst.at)}");
+        }
     }
 
     mut method& unsure(instance: Object) -> bool {
@@ -1152,6 +1167,8 @@ impl Verifier {
             self.relate(inst);
         } else if kind == Inst::HOLD {
             self.hold(inst);
+        } else if kind == Inst::PLANE {
+            self.plane(inst);
         } else if kind == Inst::LEND {
             self.lend(inst);
         } else if kind == Inst::TAG {
@@ -1528,7 +1545,9 @@ impl Verifier {
         let sharing = false;
         for i in 0..inst.count {
             let argument = self.lowering.program.arguments[inst.list + i];
-            self.handed(self.spot(argument.place), argument.ty);
+            if inst.kind != Inst::CALL || self.borrows.written(inst.number, i) {
+                self.handed(self.spot(argument.place), argument.ty);
+            }
             sharing = sharing || self.lowering.sharing(argument.ty);
         }
         if sharing {

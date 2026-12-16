@@ -393,7 +393,10 @@ impl Lowering {
             }
         }
         for i in 0..self.evaluator.tree.count(declaration.ensures) {
-            self.claim(self.evaluator.tree.item(declaration.ensures, i), Inst::PROVEN);
+            let clause = self.evaluator.tree.item(declaration.ensures, i);
+            if !self.planes(clause) {
+                self.claim(clause, Inst::PROVEN);
+            }
         }
         self.late = false;
         self.ghost = false;
@@ -410,6 +413,45 @@ impl Lowering {
         let value = self.expr(node, 0);
         self.fits(value.ty, self.known.boolean, self.evaluator.at(node));
         value
+    }
+
+    method& planed(node: usize) -> usize {
+        let found = self.evaluator.tree.nodes[node];
+        if found.kind != CALL {
+            return NONE;
+        }
+        let call = Call::of(&found);
+        let target = self.evaluator.tree.nodes[call.callee];
+        if target.kind != NAME || Named::of(&target).name != "plane" || self.evaluator.tree.count(call.arguments) != 1 {
+            return NONE;
+        }
+        self.evaluator.binding(call.arguments, 0).value
+    }
+
+    mut method& pointed(node: usize) -> Operand {
+        let value = self.expr(node, 0);
+        if self.kind(value.ty) == TypeInfo::REF { self.deref(value, self.evaluator.at(node)) } else { value }
+    }
+
+    mut method& planes(node: usize) -> bool {
+        let found = self.evaluator.tree.nodes[node];
+        if found.kind != BINARY || Binary::of(&found).operator != EQ {
+            return false;
+        }
+        let left = self.planed(Binary::of(&found).left);
+        let right = self.planed(Binary::of(&found).right);
+        if left == NONE || right == NONE {
+            return false;
+        }
+        let at = self.evaluator.at(node);
+        let named = self.pointed(left);
+        if !named.indirect || named.offset != 0 {
+            self.fail(at, "the first `plane` names what a reference points at");
+        }
+        let inst = Inst::about(Inst::PLANE, self.pointed(right), 0);
+        inst.from = named.place;
+        self.emit(inst, named.ty, at);
+        true
     }
 
     mut method& claim(node: usize, how: usize) {

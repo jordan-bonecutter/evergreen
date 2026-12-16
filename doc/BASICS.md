@@ -258,11 +258,20 @@ through, but not written through or copied out.
 Inside one function two references may still reach the same storage, as
 `&mut values[0]` taken twice does. Facts stay honest: a write through a
 pointer forgets what was known behind every pointer that may reach the same
-storage, and a call forgets what its writing arguments may reach. A write to
-`items[i]` keeps what is known about `items[j]` only when `i != j` is proven.
+storage, and a call forgets what the arguments its callee writes through
+may reach. A write to `items[i]` keeps what is known about `items[j]` only
+when `i != j` is proven.
+
+A function that returns a reference may promise where it points, and a write
+through the result then forgets only that place:
+
+```evg
+mut method& index_mut(at: usize) -> &mut T ensures plane(result) == plane(self.data[at])
+```
 
 Each function is checked once and leaves a summary: what it may free
-behind its arguments, and which references it may leave where, as in
+behind its arguments, which arguments it may write through, and which
+references it may leave where, as in
 `keeper.kept = item` or a result that points into an argument. A call
 applies the callee's summary and never reads its body. Nothing is declared;
 there are no lifetimes to write.
