@@ -245,6 +245,12 @@ places. They are all the same argument:
 built and re-proven after every method that writes to it. Everyone else gets
 it as a hypothesis for free. The steps are the method calls.
 
+A `&mut` into a struct with facts lives for one statement, because the facts
+are proven when the statement ends. It cannot be bound, stored, returned
+inside another value, looped over, or kept by a callee in another argument.
+A function may return one only if the facts hold whatever is later written
+through it.
+
 **Loop facts.** A `fact` stated before a `while` is proven on entry and
 re-proven at the end of the body. Inside the body and after the loop it is a
 hypothesis. The steps are the iterations. After the loop you know the loop
@@ -267,6 +273,10 @@ Read it as: "`count_is_accurate` held before. Inside `by` it is off. After
 `by`, the `with` lines are true, and from the old fact plus those lines the
 fact holds again." The compiler proves the `with` lines from the code, then
 proves the fact from them. This is one induction step written out by hand.
+
+Inside `by` nobody may assume the fact. The struct cannot be copied, and a
+call cannot take an argument through which the callee could reach it, under
+any name. A read through another name for it learns nothing.
 
 **Lemmas.** Induction over a number instead of over time. Next section.
 
@@ -508,6 +518,3 @@ A proven program is correct if these are:
 - the compiler and its solver.
 
 Nothing else. No test is needed for a property that has a fact.
-
-Not checked yet, and so still trusted without a `trustme`: loop facts at a
-`break`.

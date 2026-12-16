@@ -299,6 +299,14 @@ impl Lowering {
         }
     }
 
+    mut method& guard(guard: usize, at: usize) {
+        let next = guard;
+        while next != 0 {
+            self.about(Inst::GUARD, self.guards[next].place, 0, at);
+            next = self.guards[next].next;
+        }
+    }
+
     mut method& keeps(value: Operand, at: usize) {
         if value.lent && value.guard != 0 {
             self.fail(at, "a `&mut` into `{self.show(self.guards[value.guard].place.ty)}` must be used at once, because its facts are proven when this statement ends");
@@ -684,7 +692,7 @@ impl Lowering {
         if value.lent && value.guard != 0 {
             let lent = Inst::mark(Inst::LEND);
             lent.pointer = place;
-            self.emit(lent, self.pointee(value.ty), at);
+            self.emit(lent, self.result, at);
             self.hold(value.guard, at);
         }
         let size = self.size(self.result, at);
@@ -1027,11 +1035,16 @@ impl Lowering {
             }
         }
         let result = self.temp(signature.result, at);
-        if self.kind(signature.result) == TypeInfo::REF && self.evaluator.types.all[signature.result].mutable {
+        if self.writes(signature.result) {
             if several {
                 self.fail(at, "the `&mut` this returns could point into either of two structs with facts");
             }
             result = result.guarded(lent);
+        }
+        for i in 0..count {
+            if self.operands[base + i].lent {
+                self.guard(self.operands[base + i].guard, at);
+            }
         }
         let result_size = self.size(signature.result, at);
         let op = self.evaluator.op_of(function);
@@ -1206,7 +1219,9 @@ impl Lowering {
         for i in 0..fields.count {
             let field = self.evaluator.types.field(fields, i);
             if field.name == name {
-                return current.part(field.ty, field.offset);
+                let part = current.part(field.ty, field.offset);
+                part.lent = current.lent && self.writes(field.ty);
+                return part;
             }
         }
         self.fail(at, "`{self.show(current.ty)}` has no field `{name}`")
@@ -1223,6 +1238,7 @@ impl Lowering {
         let to = self.step(whole, pointer, position, if self.ghost { Inst::STATED } else { Inst::INDEXED }, at);
         let found = Operand::behind(of, to, 0, whole.mutable);
         found.guard = whole.guard;
+        found.lent = whole.lent && self.writes(of);
         found
     }
 
@@ -1656,6 +1672,9 @@ impl Lowering {
             if borrow.mutable && !inner.mutable {
                 self.fail(at, "this is behind a `&`, so it cannot be borrowed as `&mut`");
             }
+            if borrow.mutable {
+                self.keeps(inner, at);
+            }
             let pointer = self.address(inner, at);
             let lent = Operand::frame(self.evaluator.types.pointer(TypeInfo::REF, inner.ty, borrow.mutable), pointer, false);
             lent.guard = inner.guard;
@@ -1913,6 +1932,7 @@ impl Lowering {
 
     mut method& each(each: Each, at: usize) {
         let iterable = self.expr(each.iterable, 0);
+        self.keeps(iterable, at);
         let items = self.settled(iterable, at);
         let facts = self.enter_loop();
         let next = self.send(items, "next", at);

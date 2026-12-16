@@ -234,14 +234,57 @@ impl Verifier {
         self.settled.push(Settled { object: instance, since: since });
     }
 
-    method& unsure(instance: Object) -> bool {
+    mut method& unsure(instance: Object) -> bool {
         for i in 0..self.suspended.len {
             let other = self.suspended[i];
-            if other.ty == instance.ty && self.exposed[other.spot.region].remote && self.exposed[instance.spot.region].remote {
+            let far = self.exposed[other.spot.region].remote && self.exposed[instance.spot.region].remote;
+            if other.ty == instance.ty && (far || self.mingled(other.spot.region, instance.spot.region)) {
                 return true;
             }
         }
         false
+    }
+
+    mut method& mingled(one: usize, other: usize) -> bool {
+        one != other && self.exposed[one].shared && self.exposed[other].shared && self.touching(self.exposed[one].planes, self.exposed[other].planes) && !self.distinct(one, other)
+    }
+
+    mut method& mentions(ty: usize, wanted: usize, seen: &mut Vec(usize)) -> bool {
+        if ty == wanted {
+            return true;
+        }
+        if seen.contains(&ty) {
+            return false;
+        }
+        seen.push(ty);
+        let info = self.lowering.evaluator.types.all[ty];
+        if info.kind == TypeInfo::ARRAY || info.kind == TypeInfo::ARRAY_HEAD || info.is_pointer() {
+            return self.mentions(info.of, wanted, seen);
+        }
+        let fields = if info.kind == TypeInfo::STRUCT { self.lowering.evaluator.fields(ty, 0) } else { Span { start: 0, count: 0 } };
+        for i in 0..fields.count {
+            if self.mentions(self.lowering.evaluator.types.field(fields, i).ty, wanted, seen) {
+                return true;
+            }
+        }
+        for i in 0..(if info.kind == TypeInfo::UNION { info.count } else { 0 }) {
+            if self.mentions(self.lowering.evaluator.types.members[info.of + i], wanted, seen) {
+                return true;
+            }
+        }
+        false
+    }
+
+    mut method& reveals(spot: Spot, ty: usize) -> bool {
+        self.spill(spot, self.reach(ty));
+        self.borrows.follow();
+        let found = false;
+        for i in 0..self.suspended.len {
+            let seen = Vec(usize)::new();
+            found = found || (self.swept(self.suspended[i].spot.region) && self.mentions(ty, self.suspended[i].ty, &mut seen));
+        }
+        self.borrows.spilled.clear();
+        found
     }
 
     method& is_settled(instance: Object) -> bool {
@@ -266,11 +309,18 @@ impl Verifier {
     }
 
     mut method& lend(inst: Inst) {
+        if self.lowering.kind(inst.ty) != TypeInfo::REF {
+            self.handed(self.spot(inst.pointer), inst.ty);
+            self.release();
+            self.sweep();
+            return;
+        }
+        let of = self.lowering.pointee(inst.ty);
         let spot = self.behind(inst.pointer);
-        self.handed(spot, inst.ty);
+        self.handed(spot, of);
         self.release();
         self.sweep();
-        self.surrender(spot, inst.ty, self.read(self.spot(inst.pointer), self.lowering.raw));
+        self.surrender(spot, of, self.read(self.spot(inst.pointer), self.lowering.raw));
     }
 
     mut method& surrender(spot: Spot, ty: usize, pointer: usize) {
@@ -300,7 +350,7 @@ impl Verifier {
         }
         for i in 0..inst.count {
             let argument = self.lowering.program.arguments[inst.list + i];
-            if self.reaches(self.spot(argument.place), argument.ty, true, &mut seen) {
+            if self.reaches(self.spot(argument.place), argument.ty, true, &mut seen) || self.reveals(self.spot(argument.place), argument.ty) {
                 self.lowering.fail(inst.at, "this passes a struct whose fact is being updated, and the callee would assume the fact");
             }
             if pooled && self.lowering.sharing(argument.ty) {
@@ -312,7 +362,7 @@ impl Verifier {
     mut method& reaches(spot: Spot, ty: usize, far: bool, seen: &mut Vec(Object)) -> bool {
         let instance = Object { spot: spot, ty: ty };
         for i in 0..self.suspended.len {
-            if self.suspended[i] == instance {
+            if self.suspended[i] == instance || (self.suspended[i].ty == ty && self.mingled(self.suspended[i].spot.region, spot.region)) {
                 return true;
             }
         }
