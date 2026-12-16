@@ -465,7 +465,96 @@ impl Evaluator {
         self.types.all[id].state = TypeInfo::BUSY;
         let fields = self.resolve_fields(id);
         self.place_fields(id, fields);
+        self.claims(id);
         fields
+    }
+
+    mut method& claims(id: usize) {
+        let facts = self.types.all[id].facts;
+        if self.types.all[id].state == TypeInfo::UNMEASURED {
+            return;
+        }
+        for i in 0..self.tree.count(facts) {
+            let node = self.tree.item(facts, i);
+            let found = self.through(id, Fact::of(&self.tree.expect(node, FACT)).value);
+            if found.is_some() {
+                let pointer = found.unwrap().ty;
+                let claim = self.types.all[pointer].claim;
+                if claim != 0 && claim != id {
+                    self.error(self.at(node), "`{self.types.show(claim)}` already states a fact about what a `{self.types.show(pointer)}` points at");
+                }
+                if claim == 0 {
+                    self.types.all[pointer].claim = id;
+                    self.types.claimed.push(pointer);
+                }
+            }
+        }
+    }
+
+    mut method& through(id: usize, value: usize) -> Option(Field) {
+        let fields = self.fields(id, 0);
+        for i in 0..fields.count {
+            let field = self.types.field(fields, i);
+            if self.types.all[field.ty].kind == TypeInfo::SHARED && self.reads(value, field.name) {
+                return Option(Field)::some(field);
+            }
+        }
+        Option(Field)::none()
+    }
+
+    method& own(node: usize, name: str) -> bool {
+        let found = self.tree.nodes[node];
+        if found.kind != FIELD {
+            return false;
+        }
+        let access = Access::of(&found);
+        let base = self.tree.nodes[access.base];
+        if access.name != name || base.kind != NAME {
+            return false;
+        }
+        Named::of(&base).name == "self"
+    }
+
+    method& reads(node: usize, name: str) -> bool {
+        let found = self.tree.nodes[node];
+        let kind = found.kind;
+        if kind == FIELD {
+            return self.own(node, name) || self.reads(Access::of(&found).base, name);
+        }
+        if kind == BINARY {
+            let binary = Binary::of(&found);
+            return self.reads(binary.left, name) || self.reads(binary.right, name);
+        }
+        if kind == INDEX {
+            let index = Index::of(&found);
+            return self.reads(index.base, name) || self.reads(index.index, name);
+        }
+        if kind == FORALL {
+            let all = Forall::of(&found);
+            return self.reads(all.guard, name) || self.reads(all.body, name);
+        }
+        if kind == CALL {
+            let call = Call::of(&found);
+            for i in 0..self.tree.count(call.arguments) {
+                if self.reads(self.binding(call.arguments, i).value, name) {
+                    return true;
+                }
+            }
+            return self.reads(call.callee, name);
+        }
+        if kind == UNARY {
+            return self.reads(Unary::of(&found).operand, name);
+        }
+        if kind == BORROW {
+            return self.reads(Borrow::of(&found).operand, name);
+        }
+        if kind == CAST {
+            return self.reads(Cast::of(&found).value, name);
+        }
+        if kind == BLOCK {
+            return self.reads(Block::of(&found).tail, name);
+        }
+        false
     }
 
     mut method& resolve_fields(id: usize) -> Span {
@@ -1118,7 +1207,6 @@ impl Evaluator {
     mut method& structure(body: Body, scope: usize) -> Value {
         let id = self.nominal(TypeInfo::STRUCT, body.fields, body.items, scope);
         self.types.all[id].facts = body.facts;
-        self.types.all[id].counted = body.counted;
         Value::of_type(id)
     }
 

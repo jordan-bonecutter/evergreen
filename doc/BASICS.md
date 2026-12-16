@@ -181,30 +181,33 @@ only inside a `by {trustme}` function.
 
 `owned(T) as shared(T)` makes the first `shared` pointer. Reading one from
 behind a pointer makes another, and one dies where its variable does.
-`share_count(x)` is how many point at `x`. It exists only in facts, so the
-target keeps a real count beside it:
+`share_count(p)` is how many point where the `shared` pointer `p` does. It
+exists only in facts, so the target keeps a real count and the struct that
+holds the pointer states the fact:
 
 ```evg
 struct {
-    data: T;
-    count: usize;
+    payload: shared(Counted(T));
 } where {
-    fact count_is_accurate = self.count == share_count(self);
+    fact count_is_accurate = self.payload.count == share_count(self.payload);
 }
 ```
 
-A copy or a death breaks that fact, so each goes in an `update` that also
-writes `count`. Only a number or a boolean is written through a `shared`.
-A `shared` may die only while another remains. The last one is cast back:
+A fact may read through one `shared` field, and then nothing else of the
+struct. It claims what it reads behind every `shared(Counted(T))` in the
+program. The cast that makes one, a copy, a death and a write through one
+each prove the fact for that target or sit in an `update` of it, with or
+without an `Rc` in view. So `Counted` is a plain struct with open fields,
+and `bare.count = 1` is rejected. One struct claims a given `shared` type.
+
+Only a number or a boolean is written through a `shared`. A `shared` may
+die only while another remains. The last one is cast back:
 `shared(T) as owned(T)` is the obligation `share_count == 1`. This is
 `Rc::drop`:
 
 ```evg
 if self.payload.count > 1 {
-    update self.payload.count_is_accurate with {
-        self.payload.count == old(self.payload.count) - 1;
-        share_count(self.payload) == old(share_count(self.payload)) - 1;
-    } by {
+    update self.count_is_accurate with {} by {
         self.payload.count -= 1;
         let gone = self.payload;
     }
@@ -215,8 +218,7 @@ if self.payload.count > 1 {
 
 Two `shared` pointers may have one target, so a write through one forgets
 the numbers behind the others, and a call that is handed one forgets them
-all. A fact that holds `share_count` is read from the struct again after
-either.
+all. The claimed fact is given again at the next use of the pointer.
 
 ## Borrows
 

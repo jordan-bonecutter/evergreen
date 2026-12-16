@@ -56,6 +56,8 @@ type Lowering = struct {
     guards: Vec(Guard);
     updating: Vec(Suspended);
     stating: bool;
+    through: str;
+    claimed: usize;
     granted: bool;
     invariants: HashMap(usize, usize);
     facted: Vec(usize);
@@ -100,6 +102,8 @@ impl Lowering {
             guards: Vec(Guard)::new(),
             updating: Vec(Suspended)::new(),
             stating: false,
+            through: "",
+            claimed: 0,
             granted: false,
             invariants: HashMap(usize, usize)::new(),
             facted: Vec(usize)::new(),
@@ -111,16 +115,20 @@ impl Lowering {
     }
 
     mut method& pending() {
-        while self.program.routines.len < self.queue.len || self.program.facts.len < self.facted.len {
+        while self.program.routines.len < self.queue.len || self.program.facts.len < self.facted.len || self.claimed < self.evaluator.types.claimed.len {
             if self.program.routines.len < self.queue.len {
                 let id = self.queue[self.program.routines.len];
                 let routine = self.function(id);
                 self.program.routines.push(routine);
                 let contract = self.contract(id);
                 self.program.contracts.push(contract);
-            } else {
+            } else if self.program.facts.len < self.facted.len {
                 let invariant = self.invariant(self.facted[self.program.facts.len]);
                 self.program.facts.push(invariant);
+            } else {
+                self.invariants.insert(self.evaluator.types.claimed[self.claimed], self.facted.len);
+                self.facted.push(self.evaluator.types.claimed[self.claimed]);
+                self.claimed += 1;
             }
         }
     }
@@ -133,7 +141,9 @@ impl Lowering {
     }
 
     mut method& invariant(ty: usize) -> Routine {
-        let info = self.evaluator.types.all[ty];
+        let claim = self.evaluator.types.all[ty].claim;
+        let owner = if claim == 0 { ty } else { claim };
+        let info = self.evaluator.types.all[owner];
         self.begin(info.scope);
         self.ghost = true;
         self.stating = true;
@@ -143,13 +153,20 @@ impl Lowering {
         self.diverged.place = self.slot(self.diverged.ty, 0);
         for i in 0..self.evaluator.tree.count(info.body) {
             let field = self.evaluator.types.field(info.fields, i);
-            self.measured(Operand::frame(ty, this, false).part(field.ty, field.offset), self.evaluator.binding(info.body, i).value);
+            if claim == 0 {
+                self.measured(Operand::frame(ty, this, false).part(field.ty, field.offset), self.evaluator.binding(info.body, i).value);
+            }
         }
         for i in 0..self.evaluator.tree.count(info.facts) {
             let fact = self.struct_fact(info.facts, i);
-            if fact.field == "" {
+            let field = self.evaluator.through(owner, fact.value);
+            if field.is_some() && field.unwrap().ty == ty {
+                self.through = field.unwrap().name;
+            }
+            if self.through != "" || (claim == 0 && field.is_none()) {
                 self.claim(fact.value, Inst::PROVEN);
             }
+            self.through = "";
         }
         self.ghost = false;
         self.stating = false;
@@ -161,10 +178,10 @@ impl Lowering {
         Fact::of(&found)
     }
 
-    method& has_facts(ty: usize) -> bool {
+    mut method& has_facts(ty: usize) -> bool {
         let facts = self.evaluator.types.all[ty].facts;
         for i in 0..self.evaluator.tree.count(facts) {
-            if self.struct_fact(facts, i).field == "" {
+            if self.evaluator.through(ty, self.struct_fact(facts, i).value).is_none() {
                 return true;
             }
         }
@@ -265,30 +282,23 @@ impl Lowering {
         }
     }
 
-    method& has_fact(ty: usize, name: str) -> bool {
+    method& fact_named(ty: usize, name: str) -> Option(Fact) {
         let facts = self.evaluator.types.all[ty].facts;
         for i in 0..self.evaluator.tree.count(facts) {
             let fact = self.struct_fact(facts, i);
-            if fact.field == "" && fact.name == name {
-                return true;
+            if fact.name == name {
+                return Option(Fact)::some(fact);
             }
         }
-        false
+        Option(Fact)::none()
     }
 
     mut method& about(kind: usize, place: Operand, how: usize, at: usize) {
-        if !self.invariants.contains(&place.ty) {
+        if self.kind(place.ty) != TypeInfo::SHARED && !self.invariants.contains(&place.ty) {
             self.invariants.insert(place.ty, self.facted.len);
             self.facted.push(place.ty);
         }
         self.emit(Inst::about(kind, place, how), place.ty, at);
-    }
-
-    mut method& watch(ty: usize) {
-        if self.kind(ty) == TypeInfo::STRUCT && self.has_facts(ty) && !self.invariants.contains(&ty) {
-            self.invariants.insert(ty, self.facted.len);
-            self.facted.push(ty);
-        }
     }
 
     mut method& hold(guard: usize, at: usize) {
@@ -550,7 +560,10 @@ impl Lowering {
             self.fail(at, "`share_count(x)` takes one place");
         }
         let value = self.expr(self.evaluator.binding(call.arguments, 0).value, 0);
-        let whole = if self.kind(value.ty) == TypeInfo::SHARED { self.deref(value, at) } else { value };
+        if self.kind(value.ty) != TypeInfo::SHARED {
+            self.fail(at, "`share_count(x)` counts the `shared` pointers to what `x` points at, and `x` is a `{self.show(value.ty)}`");
+        }
+        let whole = self.deref(value, at);
         let to = self.temp(self.integer, at);
         let inst = Inst::about(Inst::COUNT, whole, 0);
         inst.to = to.place;
@@ -745,7 +758,6 @@ impl Lowering {
         if !operand.indirect {
             return operand.place;
         }
-        self.lifted(operand.ty, at);
         let to = self.slot(operand.ty, at);
         self.emit(Inst::load(to, operand.place, operand.offset, self.size(operand.ty, at)), operand.ty, at);
         self.taken(operand, at);
@@ -788,12 +800,6 @@ impl Lowering {
         self.ownership.arrayed(self.evaluator, ty)
     }
 
-    mut method& lifted(ty: usize, at: usize) {
-        if !self.trusted && self.ownership.pinned(self.evaluator, ty) {
-            self.fail(at, "`{self.show(ty)}` counts its shares, so it cannot be copied out from behind a pointer");
-        }
-    }
-
     mut method& peek(operand: Operand, at: usize) -> Place {
         if !operand.indirect {
             return operand.place;
@@ -831,7 +837,6 @@ impl Lowering {
             }
             self.emit(Inst::store(target.place, target.offset, from, size), value.ty, at);
         } else if value.indirect {
-            self.lifted(value.ty, at);
             self.emit(Inst::load(target.place, value.place, value.offset, size), value.ty, at);
             self.taken(value, at);
         } else {
@@ -860,8 +865,9 @@ impl Lowering {
         if ty == 0 {
             self.fail(at, "`{self.show(operand.ty)}` cannot be dereferenced");
         }
-        if self.stating && self.kind(operand.ty) != TypeInfo::OWNED {
-            self.fail(at, "a struct's fact reads its own fields and what they own, never through a reference");
+        let claimed = self.through != "" && !operand.indirect && operand.place == self.local("self").unwrap().place;
+        if self.stating && self.kind(operand.ty) != TypeInfo::OWNED && !claimed {
+            self.fail(at, "a struct's fact reads its own fields, what they own and what one `shared` field points at, never through another reference");
         }
         let writable = operand.mutable && (self.kind(operand.ty) == TypeInfo::OWNED || self.evaluator.types.all[operand.ty].mutable);
         let inner = Operand::behind(ty, self.peek(operand, at), 0, writable);
@@ -869,6 +875,12 @@ impl Lowering {
             inner.guard = operand.guard;
         }
         inner.shared = self.kind(operand.ty) == TypeInfo::SHARED;
+        if inner.shared && !self.stating {
+            let claim = inner.retyped(operand.ty);
+            self.about(Inst::HOLD, claim, Inst::GIVEN, at);
+            self.guards.push(Guard { place: claim, next: 0 });
+            inner.guard = self.guards.len - 1;
+        }
         inner
     }
 
@@ -1476,9 +1488,6 @@ impl Lowering {
         let same = self.pointee(value.ty) == self.pointee(target);
         let pooled = same && self.kind(value.ty) == TypeInfo::OWNED && self.kind(target) == TypeInfo::SHARED;
         let united = same && self.kind(value.ty) == TypeInfo::SHARED && self.kind(target) == TypeInfo::OWNED;
-        if pooled && self.ownership.buried(self.evaluator, self.pointee(target)) {
-            self.fail(at, "`{self.show(self.pointee(target))}` holds a struct that counts its shares, so it cannot be behind a `shared` pointer");
-        }
         let checked = inward || self.is_member(value.ty, target) || self.relaxed(value.ty, target) || (lent && same) || pooled || united;
         if !checked && !self.trusted {
             self.fail(at, "nothing checks a cast from `{self.show(value.ty)}` to `{self.show(target)}`, so it needs a `by \{trustme\}` function");
@@ -1502,8 +1511,8 @@ impl Lowering {
         let changed = self.temp(target, at);
         self.store(changed, value, at);
         if pooled || united {
-            let whole = self.deref(changed, at);
-            self.emit(Inst::about(Inst::SHARE, whole, if pooled { Inst::POOLED } else { Inst::UNITED }), whole.ty, at);
+            let whole = Operand::behind(self.pointee(target), self.peek(changed, at), 0, false);
+            self.emit(Inst::about(Inst::SHARE, whole, if pooled { Inst::POOLED } else { Inst::UNITED }), if pooled { target } else { value.ty }, at);
         }
         changed
     }
@@ -1682,10 +1691,16 @@ impl Lowering {
             if found.is_none() {
                 self.fail(at, "there is no `{name}` in scope");
             }
+            if self.through != "" && name == "self" {
+                self.fail(at, "a fact that reads through `self.{self.through}` reads nothing else of the struct");
+            }
             return found.unwrap();
         }
         if kind == FIELD {
             let access = Access::of(&found);
+            if self.through != "" && self.evaluator.own(node, self.through) {
+                return self.local("self").unwrap();
+            }
             let base = self.expr(access.base, 0);
             return self.field(base, access.name, at);
         }
@@ -1877,8 +1892,14 @@ impl Lowering {
         let access = Access::of(&target);
         let base = self.expr(access.base, 0);
         let place = self.instance(base, access.name, at);
-        if !self.has_fact(place.ty, access.name) {
+        let fact = self.fact_named(place.ty, access.name);
+        if fact.is_none() {
             self.fail(at, "`{self.show(place.ty)}` has no fact `{access.name}`");
+        }
+        let field = self.evaluator.through(place.ty, fact.unwrap().value);
+        if field.is_some() {
+            let pointer = self.field(place, field.unwrap().name, at);
+            place = self.deref(pointer, at).retyped(pointer.ty);
         }
         self.insts.push(Inst::mark(Inst::GHOST));
         self.held = self.insts.take();

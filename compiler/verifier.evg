@@ -124,7 +124,7 @@ impl Verifier {
         }
         for i in 0..self.lowering.program.routines[index].insts.len {
             let inst = self.lowering.program.routines[index].insts[i];
-            if inst.kind == Inst::CLAIM || inst.kind == Inst::NARROW || (inst.kind == Inst::ELEMENT && inst.count == 0) || (inst.kind == Inst::HOLD && inst.number == Inst::PROVEN) || (inst.kind == Inst::SHARE && inst.number >= Inst::COPIED) || (inst.kind == Inst::CALL && inst.offset == 0 && self.demands(inst.number)) {
+            if inst.kind == Inst::CLAIM || inst.kind == Inst::NARROW || (inst.kind == Inst::ELEMENT && inst.count == 0) || (inst.kind == Inst::HOLD && inst.number == Inst::PROVEN) || (inst.kind == Inst::SHARE && inst.number != Inst::STORED) || (inst.kind == Inst::CALL && inst.offset == 0 && self.demands(inst.number)) {
                 return true;
             }
         }
@@ -212,14 +212,15 @@ impl Verifier {
     mut method& hold(inst: Inst) {
         let instance = self.instance(inst);
         let given = inst.number == Inst::GIVEN;
-        if self.excused(instance) || (given && (self.holding.len == DEPTH || self.is_settled(instance) || self.unsure(instance))) {
+        let pointed = self.lowering.kind(inst.ty) == TypeInfo::SHARED;
+        if (pointed && !self.lowering.invariants.contains(&inst.ty)) || self.excused(instance) || (given && (self.holding.len == DEPTH || self.is_settled(instance) || self.unsure(instance))) {
             return;
         }
         let since = self.assumed.len;
         let routine = *self.lowering.invariants.get(&inst.ty).unwrap();
         let slots = self.lowering.program.facts[routine].slots.len;
         let windows = replace(Vec(Spot))(&mut self.windows, Vec(Spot)::new());
-        self.windows.push(instance.spot);
+        self.windows.push(if pointed { self.spot(inst.pointer) } else { instance.spot });
         let base = replace(usize)(&mut self.base, self.region(slots, false));
         let trusting = replace(bool)(&mut self.trusting, given);
         let clause = replace(str)(&mut self.clause, "fact");
@@ -315,7 +316,7 @@ impl Verifier {
         let kept: usize = 0;
         for i in 0..self.settled.len {
             let spot = self.settled[i].object.spot;
-            if spot.region != region || spot.offset >= to || spot.offset + self.reach(self.settled[i].object.ty) <= from {
+            if spot.region != region || spot.offset >= to || spot.offset + self.covered(self.settled[i].object.ty) <= from {
                 self.settled[kept] = self.settled[i];
                 kept += 1;
             }
@@ -400,7 +401,7 @@ impl Verifier {
         } else if shape == BLOB {
             for i in 0..self.suspended.len {
                 let inner = self.suspended[i].spot;
-                if inner.region == spot.region && inner.offset >= spot.offset && inner.offset + self.reach(self.suspended[i].ty) <= spot.offset + size {
+                if inner.region == spot.region && inner.offset >= spot.offset && inner.offset + self.covered(self.suspended[i].ty) <= spot.offset + size {
                     return true;
                 }
             }
@@ -752,6 +753,11 @@ impl Verifier {
 
     method& extent(ty: usize) -> usize {
         usize::max(1, self.lowering.evaluator.types.all[ty].size)
+    }
+
+    method& covered(ty: usize) -> usize {
+        let info = self.lowering.evaluator.types.all[ty];
+        self.reach(if info.kind == TypeInfo::SHARED { info.of } else { ty })
     }
 
     method& reach(ty: usize) -> usize {
@@ -1222,6 +1228,7 @@ impl Verifier {
         let one = self.prover.number(1);
         if how == Inst::POOLED {
             self.assume(self.prover.equal(count, one));
+            self.claimed(inst);
             return;
         }
         if how == Inst::UNITED {
@@ -1236,11 +1243,13 @@ impl Verifier {
         let after = if how == Inst::COPIED { self.prover.sum(count, one) } else { self.prover.difference(count, one) };
         self.note(Cell { region: spot.region, offset: spot.offset, size: 1, term: after, ty: self.lowering.integer, kind: Cell::SHARES });
         self.stale(spot.region, true);
-        if self.lowering.evaluator.types.all[inst.ty].counted {
-            let kept = inst;
-            kept.number = Inst::PROVEN;
-            self.hold(kept);
-        }
+        self.claimed(inst);
+    }
+
+    mut method& claimed(inst: Inst) {
+        let kept = inst;
+        kept.number = Inst::PROVEN;
+        self.hold(kept);
     }
 
     mut method& stale(own: usize, counts: bool) {

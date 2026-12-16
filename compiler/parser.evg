@@ -108,7 +108,7 @@ impl Parser {
         if found.kind == STRUCT {
             let body = Body::of(&found);
             let members = self.members(body.items);
-            self.tree.nodes[target] = Node { kind: STRUCT, at: found.at, payload: Body { fields: body.fields, items: members, facts: body.facts, counted: body.counted } };
+            self.tree.nodes[target] = Node { kind: STRUCT, at: found.at, payload: Body { fields: body.fields, items: members, facts: body.facts } };
         } else {
             let made = MakeType::of(&found);
             let members = self.members(made.items);
@@ -263,27 +263,18 @@ impl Parser {
             self.expect(":");
             let annotation = self.expression();
             fields.push(self.tree.add(Node { kind: BINDING, at: at, payload: Binding { name: name, value: annotation } }));
-            if self.eat("where") {
-                facts.push(self.fact(name, false));
-            } else {
-                self.expect(";");
-            }
+            self.expect(";");
         }
-        let stated = self.at;
         if self.eat("where") {
             self.expect("\{");
             while !self.eat("\}") {
-                facts.push(self.fact("", false));
+                facts.push(self.fact(false));
             }
-        }
-        let counted = false;
-        for i in stated..self.at {
-            counted = counted || self.tokens[i].text == "share_count";
         }
         let field_list = self.tree.list(&fields);
         let item_list: usize = if self.eat("impl") { self.members(Tree::EMPTY) } else { Tree::EMPTY };
         let fact_list = self.tree.list(&facts);
-        Body { fields: field_list, items: item_list, facts: fact_list, counted: counted }
+        Body { fields: field_list, items: item_list, facts: fact_list }
     }
 
     mut method& trustme() {
@@ -294,7 +285,7 @@ impl Parser {
         self.expect("\}");
     }
 
-    mut method& fact(field: str, statement: bool) -> usize {
+    mut method& fact(statement: bool) -> usize {
         let at = self.position();
         if !self.eat("fact") {
             self.fail("expected `fact`, found {self.shown()}");
@@ -307,7 +298,7 @@ impl Parser {
             self.trustme();
         }
         self.expect(";");
-        self.tree.add(Node { kind: FACT, at: at, payload: Fact { name: name, field: field, value: value, trusted: trusted } })
+        self.tree.add(Node { kind: FACT, at: at, payload: Fact { name: name, value: value, trusted: trusted } })
     }
 
     mut method& update(at: usize) -> usize {
@@ -392,7 +383,7 @@ impl Parser {
             return self.primary();
         }
         if self.starts("fact") {
-            return self.fact("", true);
+            return self.fact(true);
         }
         if self.starts("update") {
             self.at += 1;

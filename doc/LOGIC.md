@@ -10,55 +10,64 @@ which the compiler must prove in order to continue compilation. For instance,
 take the source code for the `Rc` type:
 
 ```evg
-use std::alloc::Allocator;
-use std::alloc::Global;
-
-pub type RcPayload<T> = struct {
-    data: T;
-    count: usize;
-};
-
-pub opaque type Rc<T, A = Global> = struct {
-    alloc: A;
-    payload: shared(*RcPayload<T>, allocator: ideal self.alloc)
-        where fact count_is_accurate = self.count == share_count(self);
-} where Self is NonCopiable;
-
-impl<T> Rc<T, Global> {
-    pub fn new(t: T) -> Self {
-        Self::new_in(Global::get(), t)
+ideal fn Counted(T: type) -> type {
+    struct {
+        data: T;
+        count: usize;
     }
 }
+```
 
-impl<T, A: Allocator> Rc<T, A> {
-    pub fn new_in(alloc: A, t: T) -> Self {
-        Self {alloc: alloc, payload: alloc.make_shared(RcPayload {data: t, count: 1})}
-    }
+```evg
+use std::alloc::make;
+use std::alloc::unmake;
+use std::counted::Counted;
 
-    pub mut method& clone() -> Self
-        ensures if old(self.payload.count) == usize::MAX { panic } else { result.payload == self.payload }
-    {
-        update self.payload.count_is_accurate with {
-            self.payload.count == old(self.payload.count) + 1;
-            share_count(self.payload) == old(share_count(self.payload)) + 1;
-        } by {
-            if self.payload.count == usize::MAX {
-                panic();
-            }
-            self.payload.count = self.payload.count + 1;
-            Self {alloc: self.alloc, payload: self.payload}
+ideal fn Rc(T: type) -> type {
+    struct {
+        payload: shared(Counted(T));
+    } where {
+        fact count_is_accurate = self.payload.count == share_count(self.payload);
+    } impl {
+        fn new(value: T) -> Self {
+            let fresh = make(Counted(T))(Counted(T) { data: value, count: 1 });
+            fresh.count = 1;
+            Self { payload: fresh as shared(Counted(T)) }
         }
-    }
 
-    pub method& get() -> &T {
-        &self.payload.data
+        method& copy() -> Self {
+            update self.count_is_accurate with {} by {
+                if self.payload.count == usize::MAX {
+                    panic("an Rc cannot be shared more than {usize::MAX} times");
+                }
+                self.payload.count += 1;
+                Self { payload: self.payload }
+            }
+        }
+
+        method& get() -> &T {
+            &self.payload.data
+        }
+
+        method drop() {
+            if self.payload.count > 1 {
+                update self.count_is_accurate with {} by {
+                    self.payload.count -= 1;
+                    let gone = self.payload;
+                }
+            } else {
+                unmake(Counted(T))(self.payload as owned(Counted(T)));
+            }
+        }
     }
 }
 ```
 
 Here we get a very good idea of how evergreen understands facts. Facts can be
-attached to data, as we see with the `update` clause calling out 
-`count_is_accurate` on a specific `Rc.payload`.
+attached to data, as we see with the `update` clause calling out
+`count_is_accurate` on a specific `Rc`. `Counted` states nothing and its
+fields are open: the fact on `Rc` claims the `count` behind every
+`shared(Counted(T))`, so a write through any of them answers to it.
 
 ## Proof
 
@@ -261,7 +270,7 @@ changed.
 count is bumped before the new share exists. `update` marks that window.
 
 ```evg
-update self.payload.count_is_accurate with {
+update self.count_is_accurate with {
     self.payload.count == old(self.payload.count) + 1;
     share_count(self.payload) == old(share_count(self.payload)) + 1;
 } by {

@@ -5,13 +5,17 @@ use std::counted::Counted;
 ideal fn Rc(T: type) -> type {
     struct {
         payload: shared(Counted(T));
+    } where {
+        fact count_is_accurate = self.payload.count == share_count(self.payload);
     } impl {
         fn new(value: T) -> Self {
-            Self { payload: make(Counted(T))(Counted(T) { data: value, count: 1 }) as shared(Counted(T)) }
+            let fresh = make(Counted(T))(Counted(T) { data: value, count: 1 });
+            fresh.count = 1;
+            Self { payload: fresh as shared(Counted(T)) }
         }
 
         method& copy() -> Self {
-            update self.payload.count_is_accurate with {} by {
+            update self.count_is_accurate with {} by {
                 if self.payload.count == usize::MAX {
                     panic("an Rc cannot be shared more than {usize::MAX} times");
                 }
@@ -26,7 +30,7 @@ ideal fn Rc(T: type) -> type {
 
         method drop() {
             if self.payload.count > 1 {
-                update self.payload.count_is_accurate with {} by {
+                update self.count_is_accurate with {} by {
                     self.payload.count -= 1;
                     let gone = self.payload;
                 }

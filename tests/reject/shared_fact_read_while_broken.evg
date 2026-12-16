@@ -1,0 +1,23 @@
+use std::alloc::make;
+use std::alloc::unmake;
+use std::counted::Counted;
+
+type Mine = struct {
+    payload: shared(Counted(u8));
+} where {
+    fact count_is_accurate = self.payload.count == share_count(self.payload);
+};
+
+fn main() {
+    let fresh = make(Counted(u8))(Counted(u8) { data: 7, count: 1 });
+    fresh.count = 1;
+    let mine = Mine { payload: fresh as shared(Counted(u8)) };
+    let seen: usize = 0;
+    update mine.count_is_accurate with {} by {
+        mine.payload.count = 5;
+        seen = mine.payload.count;
+        fact seen_is_the_count = seen == share_count(mine.payload);
+        mine.payload.count = 1;
+    }
+    unmake(Counted(u8))(mine.payload as owned(Counted(u8)));
+}
