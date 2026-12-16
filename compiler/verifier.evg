@@ -540,7 +540,7 @@ impl Verifier {
                     written = self.zone(Spot { region: region, offset: from }, to - from);
                 }
                 last = cell.region;
-                hit = self.touching(written, self.exposed[last].planes);
+                hit = self.touching(written, self.exposed[last].planes) && !self.distinct(region, last);
             }
             if other && hit {
                 self.unsettle(cell.region, cell.offset, cell.offset + cell.size);
@@ -551,6 +551,25 @@ impl Verifier {
         }
         self.cells.truncate(kept);
         self.borrows.planes.truncate(mark);
+    }
+
+    mut method& distinct(one: usize, other: usize) -> bool {
+        let left = self.exposed[one].origin;
+        let right = self.exposed[other].origin;
+        if left.of == 0 || left.of != right.of || left.slice || right.slice || left.array != right.array || left.index == right.index {
+            return false;
+        }
+        self.prover.prove(self.prover.not(self.prover.equal(left.index, right.index)))
+    }
+
+    method& placed(origin: Origin) -> usize {
+        for i in 0..self.pointees.len {
+            let spot = self.pointees[i].spot;
+            if spot.offset == 0 && self.exposed[spot.region].origin == origin {
+                return self.pointees[i].term;
+            }
+        }
+        FAR
     }
 
     mut method& spill(spot: Spot, size: usize) {
@@ -807,14 +826,14 @@ impl Verifier {
         self.forks[top].cells.push(cell);
     }
 
-    method& rippled(wipe: Wipe, cell: Cell) -> bool {
+    mut method& rippled(wipe: Wipe, cell: Cell) -> bool {
         if wipe.region == cell.region || !self.exposed[cell.region].shared {
             return false;
         }
         if wipe.region == FAR {
             return true;
         }
-        self.exposed[wipe.region].shared && !self.spared(wipe.region, cell) && self.touching(self.exposed[wipe.region].planes, self.exposed[cell.region].planes)
+        self.exposed[wipe.region].shared && !self.spared(wipe.region, cell) && self.touching(self.exposed[wipe.region].planes, self.exposed[cell.region].planes) && !self.distinct(wipe.region, cell.region)
     }
 
     method& is_element(spot: Spot, ty: usize) -> bool {
@@ -1210,6 +1229,11 @@ impl Verifier {
             origin.array = outer.array;
             origin.index = self.prover.sum(outer.index, index);
             origin.size = outer.size;
+        }
+        let known = self.placed(origin);
+        if known != FAR {
+            self.point(inst.to, known);
+            return;
         }
         let planes = self.zone(whole, self.reach(inst.ty));
         let region = self.region(1, true);

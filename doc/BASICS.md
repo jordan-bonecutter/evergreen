@@ -259,8 +259,7 @@ Inside one function two references may still reach the same storage, as
 `&mut values[0]` taken twice does. Facts stay honest: a write through a
 pointer forgets what was known behind every pointer that may reach the same
 storage, and a call forgets what its writing arguments may reach. A write to
-one element forgets what was known through references to the other elements
-of its array.
+`items[i]` keeps what is known about `items[j]` only when `i != j` is proven.
 
 Each function is checked once and leaves a summary: what it may free
 behind its arguments, and which references it may leave where, as in
