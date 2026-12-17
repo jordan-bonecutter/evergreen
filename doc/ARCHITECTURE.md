@@ -48,8 +48,10 @@ platforms/wasm32-wasi/
 ```
 
 A machine that defines `registers` gets `backend`, any other gets
-`stack_backend`. Either way every value lives in the frame; registers and
-the stack hold a value only inside one instruction. The emitters call the
+`stack_backend`. Every value has a place in the frame. `backend` gives a
+local of 1, 2, 4 or 8 bytes a register for its whole life instead (`homes`),
+unless it is a parameter, its address is taken, or a call that returns or an
+operation that needs the register falls inside that life. The emitters call the
 machine's ideal functions (`load_frame`, `store_frame`, `call`,
 `jump_if_zero`, …) at compile time and write down the bytes they return.
 `doc/BASICS.md` shows how a machine defines an operator.
@@ -64,6 +66,5 @@ about a third, parsing through lowering about 10%, the rest inlining and
 emitting. Every `Vec(T)` method is proven again for each `T`.
 
 The borrow analysis does little work per call; its cost is the code this
-compiler emits for itself. With every value in the frame, a program runs
-2 to 6 times the instructions `rustc -O` would give it, and fewer than a
-`rustc` debug build.
+compiler emits for itself. A program runs 1.5 to 4 times the instructions
+`rustc -O` would give it, and a quarter to a half those of a `rustc` debug build.

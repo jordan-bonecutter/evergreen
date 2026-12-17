@@ -318,7 +318,9 @@ method div(other: Self) -> Self
 ```
 
 `register_op` takes the bytes, or an ideal function from the chosen registers
-to the bytes. `()` means any register.
+to the bytes. `()` means any register. Each operand arrives zero-extended to
+64 bits, and an operation leaves a `()` operand's register as it found it.
+The bytes of the result above its size are ignored.
 
 Operators are members by name: `add sub mul div rem and or xor shl shr eq ne
 lt le gt ge neg not`. `a + b` is `a.add(b)` on any type that has `add`.

@@ -2,6 +2,8 @@ use arithmetic::same;
 use encoders::Encoders;
 use evaluator::Evaluator;
 use fixup::Fixup;
+use homes::Homes;
+use homes::bit;
 use inst::Inst;
 use integer::Integer128;
 use label::Label;
@@ -27,20 +29,26 @@ type Backend = struct {
     allocatable: usize;
     code: Vec(u8);
     transfers: HashMap(Transfer, Span);
+    forms: HashMap(u64, Span);
     fixups: Vec(Fixup);
     call_fixups: Vec(usize);
     data_fixups: Vec(usize);
     labels: Vec(Label);
     plans: Vec(Plan);
     operands: Vec(usize);
+    pinned: Vec(bool);
+    chosen: Vec(usize);
     taken: Vec(usize);
     offsets: Vec(isize);
     outgoing: isize;
+    homes: Homes;
+    returns: Vec(bool);
 };
 
 impl Backend {
     const FIRST = 0;
     const SECOND = 1;
+    const MOST = 6;
 
     fn new(evaluator: &mut Evaluator, program: &Program) -> Self {
         let machine = evaluator.target_module("machine");
@@ -57,6 +65,10 @@ impl Backend {
         for i in 0..listed.span().count {
             registers.push(evaluator.values[listed.span().start + i]);
         }
+        let returns = Vec(bool)::new();
+        for i in 0..program.routines.len {
+            returns.push(program.routines.index(i).returns());
+        }
         Self {
             encoders: Encoders::of(evaluator, machine),
             start: evaluator.target_function(platform, "start"),
@@ -67,15 +79,20 @@ impl Backend {
             program: program,
             code: Vec(u8)::new(),
             transfers: HashMap(Transfer, Span)::new(),
+            forms: HashMap(u64, Span)::new(),
             fixups: Vec(Fixup)::filled(Fixup::none(), 1),
             call_fixups: Vec(usize)::filled(0, program.routines.len),
             data_fixups: Vec(usize)::filled(0, program.data.len),
             labels: Vec(Label)::new(),
             plans: Vec(Plan)::new(),
             operands: Vec(usize)::new(),
+            pinned: Vec(bool)::new(),
+            chosen: Vec(usize)::new(),
             taken: Vec(usize)::new(),
             offsets: Vec(isize)::new(),
             outgoing: 0,
+            homes: Homes::new(),
+            returns: returns,
         }
     }
 
@@ -102,11 +119,22 @@ impl Backend {
         self.append(bytes);
     }
 
+    mut method& known(transfer: Transfer) -> bool {
+        let known = self.transfers.get(&transfer);
+        if known.is_none() {
+            return false;
+        }
+        self.repeat(*known.unwrap());
+        true
+    }
+
+    mut method& learn(transfer: Transfer, start: usize) {
+        self.transfers.insert(transfer, Span { start: start, count: self.code.len - start });
+    }
+
     mut method& frame(encoder: usize, register: usize, offset: isize, size: usize) {
         let transfer = Transfer { encoder: encoder, register: register, offset: offset, size: size };
-        let known = self.transfers.get(&transfer);
-        if known.is_some() {
-            self.repeat(*known.unwrap());
+        if self.known(transfer) {
             return;
         }
         let start = self.code.len;
@@ -114,7 +142,23 @@ impl Backend {
         self.number(offset);
         self.number(size as isize);
         self.put(encoder, 3);
-        self.transfers.insert(transfer, Span { start: start, count: self.code.len - start });
+        self.learn(transfer, start);
+    }
+
+    mut method& carry(to: usize, from: usize, size: usize) {
+        if to == from && size == 8 {
+            return;
+        }
+        let transfer = Transfer { encoder: self.encoders.copy, register: to, offset: from as isize, size: size };
+        if self.known(transfer) {
+            return;
+        }
+        let start = self.code.len;
+        self.pass(self.registers[to]);
+        self.pass(self.registers[from]);
+        self.number(size as isize);
+        self.put(self.encoders.copy, 3);
+        self.learn(transfer, start);
     }
 
     mut method& repeat(earlier: Span) {
@@ -123,16 +167,73 @@ impl Backend {
         }
     }
 
-    mut method& memory(encoder: usize, offset: usize, size: usize) {
-        self.pass(self.registers[SECOND]);
-        self.pass(self.registers[FIRST]);
+    mut method& memory(encoder: usize, value: usize, pointer: usize, offset: usize, size: usize) {
+        let transfer = Transfer { encoder: encoder, register: value * 64 + pointer, offset: offset as isize, size: size };
+        if self.known(transfer) {
+            return;
+        }
+        let start = self.code.len;
+        self.pass(self.registers[value]);
+        self.pass(self.registers[pointer]);
         self.number(offset as isize);
         self.number(size as isize);
         self.put(encoder, 4);
+        self.learn(transfer, start);
     }
 
-    mut method& save(to: isize) {
-        self.frame(self.encoders.store_frame, FIRST, to, 8);
+    method& home(place: Place) -> Option(usize) {
+        self.homes.registers[place.slot]
+    }
+
+    method& target(place: Place) -> usize {
+        self.home(place).or(FIRST)
+    }
+
+    mut method& fetch(place: Place, size: usize, scratch: usize) -> usize {
+        let home = self.home(place);
+        if home.is_some() {
+            return home.unwrap();
+        }
+        self.frame(self.encoders.load_frame, scratch, self.at(place), size);
+        scratch
+    }
+
+    mut method& bring(place: Place, size: usize, register: usize) {
+        let from = self.fetch(place, size, register);
+        self.carry(register, from, 8);
+    }
+
+    mut method& keep(place: Place, size: usize, register: usize) {
+        let home = self.home(place);
+        if home.is_some() {
+            self.carry(home.unwrap(), register, size);
+        } else {
+            self.frame(self.encoders.store_frame, register, self.at(place), size);
+        }
+    }
+
+    mut method& send(to: isize, from: Place, size: usize) {
+        if size == 0 {
+            return;
+        }
+        let home = self.home(from);
+        if home.is_some() {
+            self.frame(self.encoders.store_frame, home.unwrap(), to, size);
+        } else {
+            self.copy(to, self.at(from), size);
+        }
+    }
+
+    mut method& receive(to: Place, from: isize, size: usize) {
+        if size == 0 {
+            return;
+        }
+        let home = self.home(to);
+        if home.is_some() {
+            self.frame(self.encoders.load_frame, home.unwrap(), from, size);
+        } else {
+            self.copy(self.at(to), from, size);
+        }
     }
 
     mut method& encoded(encoder: usize, register: Option(usize), distance: isize) -> Value {
@@ -193,6 +294,9 @@ impl Backend {
                 return i;
             }
         }
+        if self.registers.len == 64 {
+            self.fail("a machine has at most 64 registers");
+        }
         self.registers.push(value);
         self.registers.len - 1
     }
@@ -238,29 +342,32 @@ impl Backend {
             self.taken.push(self.register(info.result));
         }
         self.take(info.clobbers);
-        let plan = Plan { known: true, operands: Span { start: self.operands.len, count: info.count }, result: Option(usize)::none(), bytes: info.emit };
+        if info.count > MOST {
+            self.fail("a machine operation takes at most {MOST} values");
+        }
+        let fixed = info.emit.kind != Value::FUNCTION;
+        let plan = Plan { known: true, operands: Span { start: self.operands.len, count: info.count }, result: Option(usize)::none(), emit: info.emit, fixed: fixed || info.result.kind != Value::UNIT, busy: 0 };
         let pinned = info.operands.span();
         for i in 0..info.count {
-            let register = self.pinned_or_free(if i < pinned.count { self.evaluator.values[pinned.start + i] } else { Value::unit() });
+            let pin = if i < pinned.count { self.evaluator.values[pinned.start + i] } else { Value::unit() };
+            let register = self.pinned_or_free(pin);
             self.operands.push(register);
+            self.pinned.push(fixed || pin.kind != Value::UNIT);
         }
         if info.has_result {
             plan.result = Option(usize)::some(self.pinned_or_free(info.result));
         }
-        if info.emit.kind == Value::FUNCTION {
-            plan.bytes = self.emitted(info, plan);
+        for i in 0..self.taken.len {
+            plan.busy = plan.busy | bit(self.taken[i]);
         }
         plan
     }
 
-    mut method& emitted(info: OpInfo, plan: Plan) -> Value {
-        if info.has_result {
-            self.pass(self.registers[plan.result.unwrap()]);
+    mut method& busy(inst: &Inst) -> u64 {
+        if inst.kind == Inst::OP {
+            return self.plan(inst.number).busy;
         }
-        for i in 0..info.count {
-            self.pass(self.registers[self.operands[plan.operands.start + i]]);
-        }
-        self.evaluator.call(info.emit.id(), info.count + info.has_result as usize, 0)
+        if inst.kind == Inst::CALL && self.returns[inst.number] { u64::MAX } else { 0 }
     }
 
     method& at(place: Place) -> isize {
@@ -291,6 +398,12 @@ impl Backend {
     mut method& routine(index: usize) {
         let program = self.program;
         let routine = program.routines.index(index);
+        self.homes.busy.clear();
+        for i in 0..routine.insts.len {
+            let busy = self.busy(routine.insts.index(i));
+            self.homes.busy.push(busy);
+        }
+        self.homes.assign(routine, &program.arguments, self.allocatable);
         let size = round_up(self.place_slots(routine) + self.largest_call(routine), 16);
         self.outgoing = -(size as isize);
         self.number(size as isize);
@@ -352,7 +465,7 @@ impl Backend {
         if kind == Inst::LITERAL {
             self.literal(inst);
         } else if kind == Inst::COPY {
-            self.copy(self.at(inst.to), self.at(inst.from), inst.size);
+            self.assign(inst);
         } else if kind == Inst::ADDRESS {
             self.address(inst);
         } else if kind == Inst::DATA_ADDRESS {
@@ -386,7 +499,21 @@ impl Backend {
         }
     }
 
+    mut method& assign(inst: Inst) {
+        if inst.size == 0 {
+            return;
+        }
+        let home = self.home(inst.to);
+        if home.is_some() {
+            self.bring(inst.from, inst.size, home.unwrap());
+        } else {
+            self.send(self.at(inst.to), inst.from, inst.size);
+        }
+    }
+
     mut method& literal(inst: Inst) {
+        let home = self.home(inst.to);
+        let register = home.or(FIRST);
         let done: usize = 0;
         while done < inst.count {
             let step = chunk(inst.count - done);
@@ -394,78 +521,138 @@ impl Backend {
             for i in 0..step {
                 value = value << 8 | self.program.bytes[inst.list + done + step - 1 - i] as u64;
             }
-            self.pass(self.registers[FIRST]);
+            self.pass(self.registers[register]);
             self.pass(Value::integer(Integer128::from(value)));
             self.put(self.encoders.constant, 2);
-            self.frame(self.encoders.store_frame, FIRST, self.at(inst.to) + done as isize, step);
+            if home.is_none() {
+                self.frame(self.encoders.store_frame, FIRST, self.at(inst.to) + done as isize, step);
+            }
             done += step;
         }
     }
 
     mut method& address(inst: Inst) {
-        self.pass(self.registers[FIRST]);
+        let register = self.target(inst.to);
+        self.pass(self.registers[register]);
         self.number(self.at(inst.from));
         self.put(self.encoders.frame_address, 2);
-        self.save(self.at(inst.to));
+        self.keep(inst.to, 8, register);
     }
 
     mut method& data_address(inst: Inst) {
-        self.data_fixups[inst.number] = self.placeholder(self.encoders.data_address, Option(usize)::some(FIRST), self.data_fixups[inst.number]);
-        self.save(self.at(inst.to));
+        let register = self.target(inst.to);
+        self.data_fixups[inst.number] = self.placeholder(self.encoders.data_address, Option(usize)::some(register), self.data_fixups[inst.number]);
+        self.keep(inst.to, 8, register);
     }
 
     mut method& load(inst: Inst) {
-        self.frame(self.encoders.load_frame, FIRST, self.at(inst.pointer), 8);
+        if inst.size == 0 {
+            return;
+        }
+        let pointer = self.fetch(inst.pointer, 8, FIRST);
+        let home = self.home(inst.to);
+        if home.is_some() {
+            self.memory(self.encoders.load, home.unwrap(), pointer, inst.offset, inst.size);
+            return;
+        }
         let done: usize = 0;
         while done < inst.size {
             let step = chunk(inst.size - done);
-            self.memory(self.encoders.load, inst.offset + done, step);
+            self.memory(self.encoders.load, SECOND, pointer, inst.offset + done, step);
             self.frame(self.encoders.store_frame, SECOND, self.at(inst.to) + done as isize, step);
             done += step;
         }
     }
 
     mut method& store(inst: Inst) {
-        self.frame(self.encoders.load_frame, FIRST, self.at(inst.pointer), 8);
+        if inst.size == 0 {
+            return;
+        }
+        let pointer = self.fetch(inst.pointer, 8, FIRST);
+        let home = self.home(inst.from);
+        if home.is_some() {
+            self.memory(self.encoders.store, home.unwrap(), pointer, inst.offset, inst.size);
+            return;
+        }
         let done: usize = 0;
         while done < inst.size {
             let step = chunk(inst.size - done);
             self.frame(self.encoders.load_frame, SECOND, self.at(inst.from) + done as isize, step);
-            self.memory(self.encoders.store, inst.offset + done, step);
+            self.memory(self.encoders.store, SECOND, pointer, inst.offset + done, step);
             done += step;
         }
     }
 
     mut method& element(inst: Inst) {
-        self.frame(self.encoders.load_frame, FIRST, self.at(inst.pointer), 8);
-        self.frame(self.encoders.load_frame, SECOND, self.at(inst.from), inst.size);
-        self.pass(self.registers[SECOND]);
+        let into = self.home(inst.to).or(SECOND);
+        if inst.to.slot == inst.pointer.slot {
+            into = SECOND;
+        }
+        self.bring(inst.from, inst.size, into);
+        self.pass(self.registers[into]);
         self.number(inst.number as isize);
         self.put(self.encoders.multiply_constant, 2);
-        self.pass(self.registers[FIRST]);
-        self.pass(self.registers[SECOND]);
+        let pointer = self.fetch(inst.pointer, 8, FIRST);
+        self.pass(self.registers[into]);
+        self.pass(self.registers[pointer]);
         self.put(self.encoders.add, 2);
-        self.save(self.at(inst.to));
+        self.keep(inst.to, 8, into);
     }
 
     mut method& offset(inst: Inst) {
-        self.frame(self.encoders.load_frame, FIRST, self.at(inst.pointer), 8);
-        self.pass(self.registers[FIRST]);
+        let register = self.target(inst.to);
+        self.bring(inst.pointer, 8, register);
+        self.pass(self.registers[register]);
         self.number(inst.offset as isize);
         self.put(self.encoders.add_constant, 2);
-        self.save(self.at(inst.to));
+        self.keep(inst.to, 8, register);
     }
 
     mut method& operation(inst: Inst) {
         let plan = self.plan(inst.number);
+        let form: u64 = 0;
+        self.chosen.clear();
         for i in 0..inst.count {
             let argument = self.program.arguments[inst.list + i];
-            self.frame(self.encoders.load_frame, self.operands[plan.operands.start + i], self.at(argument.place), self.word(argument.size));
+            let register = self.operands[plan.operands.start + i];
+            if self.pinned[plan.operands.start + i] {
+                self.bring(argument.place, self.word(argument.size), register);
+            } else {
+                register = self.fetch(argument.place, self.word(argument.size), register);
+            }
+            self.chosen.push(register);
+            form = form << 6 | register as u64;
         }
-        self.append(plan.bytes);
+        let result = plan.result.or(FIRST);
+        let home = self.home(inst.to);
+        if !plan.fixed && home.is_some() && !self.chosen.contains(&home.unwrap()) {
+            result = home.unwrap();
+        }
+        self.run(plan, (inst.number as u64) << 42 | form << 6 | result as u64, result);
         if plan.result.is_some() {
-            self.frame(self.encoders.store_frame, plan.result.unwrap(), self.at(inst.to), self.word(inst.size));
+            self.keep(inst.to, self.word(inst.size), result);
         }
+    }
+
+    mut method& run(plan: Plan, form: u64, result: usize) {
+        if plan.emit.kind != Value::FUNCTION {
+            self.append(plan.emit);
+            return;
+        }
+        let known = self.forms.get(&form);
+        if known.is_some() {
+            self.repeat(*known.unwrap());
+            return;
+        }
+        let start = self.code.len;
+        if plan.result.is_some() {
+            self.pass(self.registers[result]);
+        }
+        for i in 0..self.chosen.len {
+            self.pass(self.registers[self.chosen[i]]);
+        }
+        self.put(plan.emit.id(), self.chosen.len + plan.result.is_some() as usize);
+        self.forms.insert(form, Span { start: start, count: self.code.len - start });
     }
 
     method& word(size: usize) -> usize {
@@ -479,11 +666,11 @@ impl Backend {
         let offset = self.outgoing + padded(inst.size) as isize;
         for i in 0..inst.count {
             let argument = self.program.arguments[inst.list + i];
-            self.copy(offset, self.at(argument.place), argument.size);
+            self.send(offset, argument.place, argument.size);
             offset += padded(argument.size) as isize;
         }
         self.call_fixups[inst.number] = self.placeholder(self.encoders.call, Option(usize)::none(), self.call_fixups[inst.number]);
-        self.copy(self.at(inst.to), self.outgoing, inst.size);
+        self.receive(inst.to, self.outgoing, inst.size);
     }
 
     mut method& open(kind: usize, pending: usize) {
@@ -491,8 +678,8 @@ impl Backend {
     }
 
     mut method& test(inst: Inst) {
-        self.frame(self.encoders.load_frame, FIRST, self.at(inst.from), inst.size);
-        let pending = self.placeholder(self.encoders.jump_if_zero, Option(usize)::some(FIRST), 0);
+        let register = self.fetch(inst.from, inst.size, FIRST);
+        let pending = self.placeholder(self.encoders.jump_if_zero, Option(usize)::some(register), 0);
         self.open(Inst::IF, pending);
     }
 
@@ -525,7 +712,7 @@ impl Backend {
     }
 
     mut method& leave(inst: Inst) {
-        self.copy(16, self.at(inst.from), inst.size);
+        self.send(16, inst.from, inst.size);
         self.put(self.encoders.leave, 0);
     }
 }

@@ -1,0 +1,220 @@
+use inst::Inst;
+use place::Place;
+use routine::Routine;
+use sized::Sized;
+use span::Span;
+
+type Homes = struct {
+    registers: Vec(Option(usize));
+    busy: Vec(u64);
+    width: Vec(usize);
+    first: Vec(usize);
+    last: Vec(usize);
+    opened: Vec(usize);
+    loops: Vec(Span);
+    widening: bool;
+    around: Span;
+    at: usize;
+    heads: Vec(usize);
+    after: Vec(usize);
+    held: Vec(usize);
+};
+
+impl Homes {
+    const WORD = 8;
+    const SPARE = 2;
+
+    fn new() -> Self {
+        Self {
+            registers: Vec(Option(usize))::new(),
+            busy: Vec(u64)::new(),
+            width: Vec(usize)::new(),
+            first: Vec(usize)::new(),
+            last: Vec(usize)::new(),
+            opened: Vec(usize)::new(),
+            loops: Vec(Span)::new(),
+            widening: false,
+            around: Span { start: 0, count: 0 },
+            at: 0,
+            heads: Vec(usize)::new(),
+            after: Vec(usize)::new(),
+            held: Vec(usize)::new(),
+        }
+    }
+
+    mut method& assign(routine: &Routine, arguments: &Vec(Sized), count: usize) {
+        self.survey(routine, arguments);
+        self.widen(routine, arguments);
+        self.settle(routine, count);
+    }
+
+    mut method& survey(routine: &Routine, arguments: &Vec(Sized)) {
+        self.registers.clear();
+        self.width.clear();
+        self.first.clear();
+        self.last.clear();
+        self.loops.clear();
+        for i in 0..routine.slots.len {
+            let slot = routine.slots[i];
+            let whole = slot.size == 1 || slot.size == 2 || slot.size == 4 || slot.size == 8;
+            self.width.push(if whole && slot.incoming.is_none() { slot.size } else { 0 });
+            self.first.push(usize::MAX);
+            self.last.push(0);
+            self.registers.push(Option(usize)::none());
+        }
+        self.widening = false;
+        for at in 0..routine.insts.len {
+            let inst = routine.insts.index(at);
+            let kind = inst.kind;
+            self.at = at;
+            self.visit(inst, arguments);
+            if kind == Inst::BLOCK || kind == Inst::LOOP || kind == Inst::IF {
+                self.opened.push(at);
+            } else if kind == Inst::END {
+                let start = self.opened.pop().expect("`end` without a block");
+                if routine.insts.index(start).kind == Inst::LOOP {
+                    self.loops.push(Span { start: start, count: at + 1 - start });
+                }
+            }
+        }
+    }
+
+    mut method& widen(routine: &Routine, arguments: &Vec(Sized)) {
+        self.widening = true;
+        for i in 0..self.loops.len {
+            self.around = self.loops[i];
+            for at in self.around.start..self.around.start + self.around.count {
+                self.visit(routine.insts.index(at), arguments);
+            }
+        }
+    }
+
+    mut method& settle(routine: &Routine, count: usize) {
+        let none = routine.slots.len;
+        self.heads.clear();
+        self.after.clear();
+        self.held.clear();
+        for i in 0..routine.insts.len {
+            self.heads.push(none);
+        }
+        for slot in 0..none {
+            let first = self.first[slot];
+            if self.width[slot] != 0 && first < routine.insts.len {
+                self.after.push(self.heads[first]);
+                self.heads[first] = slot;
+            } else {
+                self.after.push(none);
+            }
+        }
+        for i in 0..count {
+            self.held.push(none);
+        }
+        for at in 0..routine.insts.len {
+            let calling = routine.insts.index(at).kind == Inst::CALL;
+            if self.busy[at] != 0 {
+                self.evict(at, calling, none);
+            }
+            let slot = self.heads[at];
+            while slot != none {
+                self.house(slot, at, calling, none);
+                slot = self.after[slot];
+            }
+        }
+    }
+
+    mut method& evict(at: usize, calling: bool, none: usize) {
+        for register in SPARE..self.held.len {
+            let slot = self.held[register];
+            if slot == none || self.last[slot] < at || self.busy[at] & bit(register) == 0 {
+                continue;
+            }
+            if calling && self.last[slot] == at {
+                continue;
+            }
+            self.held[register] = none;
+            self.registers[slot] = Option(usize)::none();
+        }
+    }
+
+    mut method& house(slot: usize, at: usize, calling: bool, none: usize) {
+        let register = self.held.len;
+        while register > SPARE {
+            register -= 1;
+            let holder = self.held[register];
+            let free = holder == none || self.last[holder] < at;
+            if free && (calling || self.busy[at] & bit(register) == 0) {
+                self.held[register] = slot;
+                self.registers[slot] = Option(usize)::some(register);
+                return;
+            }
+        }
+    }
+
+    mut method& visit(inst: &Inst, arguments: &Vec(Sized)) {
+        let kind = inst.kind;
+        if kind == Inst::LITERAL {
+            self.touch(inst.to, inst.count, true);
+        } else if kind == Inst::COPY {
+            self.touch(inst.from, inst.size, false);
+            self.touch(inst.to, inst.size, true);
+        } else if kind == Inst::ADDRESS {
+            self.width[inst.from.slot] = 0;
+            self.touch(inst.to, WORD, true);
+        } else if kind == Inst::DATA_ADDRESS {
+            self.touch(inst.to, WORD, true);
+        } else if kind == Inst::LOAD {
+            self.touch(inst.pointer, WORD, false);
+            self.touch(inst.to, inst.size, true);
+        } else if kind == Inst::STORE {
+            self.touch(inst.pointer, WORD, false);
+            self.touch(inst.from, inst.size, false);
+        } else if kind == Inst::ELEMENT {
+            self.touch(inst.pointer, WORD, false);
+            self.touch(inst.from, inst.size, false);
+            self.touch(inst.to, WORD, true);
+        } else if kind == Inst::OFFSET {
+            self.touch(inst.pointer, WORD, false);
+            self.touch(inst.to, WORD, true);
+        } else if kind == Inst::OP || kind == Inst::CALL {
+            for i in 0..inst.count {
+                let argument = arguments.index(inst.list + i);
+                self.touch(argument.place, argument.size, false);
+            }
+            self.touch(inst.to, inst.size, true);
+        } else if kind == Inst::IF || kind == Inst::RETURN {
+            self.touch(inst.from, inst.size, false);
+        }
+    }
+
+    mut method& touch(place: Place, size: usize, written: bool) {
+        if size == 0 {
+            return;
+        }
+        let slot = place.slot;
+        if self.widening {
+            self.stretch(slot);
+            return;
+        }
+        let fresh = self.first[slot] > self.at;
+        if place.offset != 0 || size != self.width[slot] || (fresh && !written) {
+            self.width[slot] = 0;
+        }
+        if fresh {
+            self.first[slot] = self.at;
+        }
+        self.last[slot] = self.at;
+    }
+
+    mut method& stretch(slot: usize) {
+        let end = self.around.start + self.around.count - 1;
+        if self.first[slot] < self.around.start || self.last[slot] > end {
+            self.first[slot] = usize::min(self.first[slot], self.around.start);
+            self.last[slot] = usize::max(self.last[slot], end);
+        }
+    }
+}
+
+fn bit(index: usize) -> u64 {
+    let one: u64 = 1;
+    one << (index as u64)
+}
