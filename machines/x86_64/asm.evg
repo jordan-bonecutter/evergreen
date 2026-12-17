@@ -80,7 +80,7 @@ ideal fn sign_extend(to: Register, from: Register, size: Integer) -> list(Byte)
     where size == 1 || size == 2 || size == 4 || size == 8
 {
     if size == 8 {
-        return mov_rr(to, from);
+        return if to.code == from.code { [] } else { mov_rr(to, from) };
     }
     let opcode: list(Byte) = if size == 4 { [0x63] } else if size == 2 { [0x0F, 0xBF] } else { [0x0F, 0xBE] };
     rex(true, to, from) ++ opcode ++ direct(to.code, from)
@@ -127,11 +127,13 @@ ideal fn xor_ri(to: Register, value: Integer) -> list(Byte) {
 }
 
 ideal fn set(condition: Integer, to: Register) -> list(Byte) {
-    rex(false, RAX, to) ++ [0x0F, Byte::from(0x90 | condition)] ++ direct(0, to) ++ rex(false, to, to) ++ [0x0F, 0xB6] ++ direct(to.code, to)
+    rex(false, RAX, to) ++ [0x0F, Byte::from(0x90 | condition)] ++ direct(0, to)
 }
 
-ideal fn compare(condition: Integer, to: Register, left: Register, right: Register) -> list(Byte) {
-    alu(CMP, left, right) ++ set(condition, to)
+ideal fn compare(condition: Integer, to: Register, left: Register, right: Register, bytes: Integer) -> list(Byte) {
+    let prefix: list(Byte) = if bytes == 2 { [0x66] } else { [] };
+    let opcode: Byte = if bytes == 1 { 0x38 } else { CMP };
+    prefix ++ rex(bytes == 8, right, left) ++ [opcode] ++ direct(right.code, left) ++ set(condition, to)
 }
 
 ideal fn push_r(from: Register) -> list(Byte) {

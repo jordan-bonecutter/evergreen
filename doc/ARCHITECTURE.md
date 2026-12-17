@@ -59,6 +59,11 @@ ordinary Evergreen, loaded from the directory given by `--root`.
 
 ## Where the time goes
 
-Compiling the compiler: borrow analysis about 30%, verifying and proving
-about 35%, parsing through lowering about 10%, the rest inlining and
+Compiling the compiler: borrow analysis about a third, verifying and proving
+about a third, parsing through lowering about 10%, the rest inlining and
 emitting. Every `Vec(T)` method is proven again for each `T`.
+
+The borrow analysis does little work per call; its cost is the code this
+compiler emits for itself. With every value in the frame, a program runs
+2 to 6 times the instructions `rustc -O` would give it, and fewer than a
+`rustc` debug build.
