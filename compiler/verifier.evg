@@ -112,8 +112,21 @@ impl Verifier {
         self.lowering.program.contracts[index].insts.len != 0
     }
 
+    method& proves(inst: Inst) -> bool {
+        inst.kind == Inst::CLAIM || inst.kind == Inst::NARROW || (inst.kind == Inst::ELEMENT && inst.count == 0) || (inst.kind == Inst::HOLD && inst.number == Inst::PROVEN) || (inst.kind == Inst::SHARE && inst.number != Inst::STORED)
+    }
+
     method& demands(index: usize) -> bool {
-        self.promised(index) && self.lowering.program.contracts[index].insts[0].kind != Inst::SPLIT
+        let entry = &self.lowering.program.contracts[index].insts;
+        for i in 0..entry.len {
+            if entry[i].kind == Inst::SPLIT {
+                return false;
+            }
+            if self.proves(entry[i]) || entry[i].kind == Inst::CALL {
+                return true;
+            }
+        }
+        false
     }
 
     method& wanted(index: usize) -> bool {
@@ -125,7 +138,7 @@ impl Verifier {
         }
         for i in 0..self.lowering.program.routines[index].insts.len {
             let inst = self.lowering.program.routines[index].insts[i];
-            if inst.kind == Inst::CLAIM || inst.kind == Inst::NARROW || (inst.kind == Inst::ELEMENT && inst.count == 0) || (inst.kind == Inst::HOLD && inst.number == Inst::PROVEN) || (inst.kind == Inst::SHARE && inst.number != Inst::STORED) || (inst.kind == Inst::CALL && ((inst.offset == 0 && self.demands(inst.number)) || self.doubtful(inst))) {
+            if self.proves(inst) || (inst.kind == Inst::CALL && ((inst.offset == 0 && self.demands(inst.number)) || self.doubtful(inst))) {
                 return true;
             }
         }
@@ -337,18 +350,51 @@ impl Verifier {
         self.handed(spot, of);
         self.release();
         self.sweep();
-        self.surrender(spot, of, self.read(self.spot(inst.pointer), self.lowering.raw));
+        self.surrender(spot, of, self.read(self.spot(inst.pointer), self.lowering.raw), usize::MAX);
     }
 
-    mut method& surrender(spot: Spot, ty: usize, pointer: usize) {
+    mut method& surrender(spot: Spot, ty: usize, pointer: usize, words: usize) {
         let origin = self.exposed[spot.region].origin;
         let info = self.lowering.evaluator.types.all[ty];
+        let size = self.reach(ty);
         if self.is_element(spot, ty) {
             self.retag(origin, self.prover.fresh("member"));
         } else if origin.slice && spot.offset == 0 && info.kind == TypeInfo::ARRAY_HEAD && info.of == origin.of {
             self.rewrite(origin, self.run(pointer));
         }
-        self.clear(spot.region, spot.offset, spot.offset + self.reach(ty));
+        if words == usize::MAX {
+            self.clear(spot.region, spot.offset, spot.offset + size);
+            return;
+        }
+        let open: usize = 64;
+        let step = self.borrows.word_size;
+        for word in 0..65 {
+            let set = word < 64 && (words >> word) & 1 != 0 && word * step < size;
+            if set && open == 64 {
+                open = word;
+            }
+            if !set && open != 64 {
+                let to = if word == 64 || word * step > size { size } else { word * step };
+                self.clear(spot.region, spot.offset + open * step, spot.offset + to);
+                open = 64;
+            }
+        }
+    }
+
+    mut method& passed(spot: Spot, ty: usize, words: usize) {
+        let info = self.lowering.evaluator.types.all[ty];
+        let at = self.find(spot, info.size, Cell::VALUE);
+        let whole = words == usize::MAX || info.kind != TypeInfo::REF || !info.mutable || self.lowering.is_never(info.of);
+        if whole || at >= self.cells.len || !self.aimed(self.cells[at].term) {
+            self.handed(spot, ty);
+            return;
+        }
+        let pointer = self.cells[at].term;
+        let target = self.target(pointer);
+        self.handed(target, info.of);
+        if words != 0 {
+            self.surrender(target, info.of, pointer, words);
+        }
     }
 
     mut method& sealed(inst: Inst) {
@@ -842,9 +888,10 @@ impl Verifier {
         self.unsettle(region, from, to);
         let kept: usize = 0;
         for i in 0..self.cells.len {
-            let cell = self.cells[i];
-            if !cell.within(region, from, to) {
-                self.cells[kept] = cell;
+            if !self.cells[i].within(region, from, to) {
+                if kept != i {
+                    self.cells[kept] = self.cells[i];
+                }
                 kept += 1;
             }
         }
@@ -1602,8 +1649,10 @@ impl Verifier {
         let sharing = false;
         for i in 0..inst.count {
             let argument = self.lowering.program.arguments[inst.list + i];
-            if inst.kind != Inst::CALL || self.borrows.written(inst.number, i) {
+            if inst.kind != Inst::CALL {
                 self.handed(self.spot(argument.place), argument.ty);
+            } else if self.borrows.written(inst.number, i) {
+                self.passed(self.spot(argument.place), argument.ty, self.borrows.words(inst.number, i));
             }
             sharing = sharing || self.lowering.sharing(argument.ty);
         }
@@ -1622,7 +1671,7 @@ impl Verifier {
         while self.loose.len != 0 {
             let memory = self.loose.pop().unwrap();
             self.handed(memory.spot(), memory.ty);
-            self.surrender(memory.spot(), memory.ty, memory.term);
+            self.surrender(memory.spot(), memory.ty, memory.term, usize::MAX);
         }
     }
 

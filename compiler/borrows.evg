@@ -18,6 +18,7 @@ use type_info::TypeInfo;
 
 type Borrows = struct {
     areas: Areas;
+    word_size: usize;
     summaries: Vec(Summary);
     order: Vec(usize);
     depth: usize;
@@ -63,9 +64,10 @@ impl Borrows {
     const OWNS = 1;
     const LENT = 2;
 
-    fn new() -> Self {
+    fn new(word_size: usize) -> Self {
         Self {
             areas: Areas::new(),
+            word_size: word_size,
             summaries: Vec(Summary)::new(),
             order: Vec(usize)::new(),
             depth: 0,
@@ -210,6 +212,9 @@ impl Borrows {
             if slot.incoming.is_some() && lowering.writes(slot.ty) {
                 self.writable = self.writable | Self::flag(i);
             }
+            while !self.quiet && slot.incoming.is_some() && self.summaries[index].direct.len <= i {
+                self.summaries[index].direct.push(0);
+            }
         }
         if self.quiet {
             self.summaries[index].written = usize::MAX;
@@ -234,24 +239,79 @@ impl Borrows {
         self.summaries[callee].written & Self::flag(slot) != 0
     }
 
+    method& mask(low: usize, high: usize) -> usize {
+        let first = low / self.word_size;
+        if high <= low {
+            return 0;
+        }
+        if first >= 63 {
+            return 1 << 63;
+        }
+        let last = (high - 1) / self.word_size;
+        let above = usize::MAX << first;
+        if last >= 63 { above } else { above & (usize::MAX >> (63 - last)) }
+    }
+
+    method& words(callee: usize, slot: usize) -> usize {
+        if slot < self.summaries[callee].direct.len { self.summaries[callee].direct[slot] } else { usize::MAX }
+    }
+
     mut method& wrote(area: usize) {
         let found = self.areas.all[area];
+        self.stain(area, self.mask(found.low, found.high));
+    }
+
+    mut method& partly(area: usize, words: usize) {
+        let found = self.areas.all[area];
+        let reached: usize = 0;
+        for word in 0..64 {
+            let low = found.low + word * self.word_size;
+            if (words >> word) & 1 != 0 {
+                let past = low >= found.high;
+                let high = if past || word == 63 || found.high - low < self.word_size { found.high } else { low + self.word_size };
+                reached = reached | self.mask(if past { found.low } else { low }, high);
+            }
+        }
+        self.stain(area, reached);
+    }
+
+    mut method& stain(area: usize, words: usize) {
+        let found = self.areas.all[area];
         let known = self.summaries[self.current].written;
-        if (found.borrowed != 0 || found.under != 0) && known & Self::flag(found.slot) == 0 {
+        if found.borrowed == 0 && found.under == 0 {
+            return;
+        }
+        if known & Self::flag(found.slot) == 0 {
             self.summaries[self.current].written = known | Self::flag(found.slot);
+            self.growth += 1;
+        }
+        self.dirty(area, words);
+    }
+
+    mut method& dirty(area: usize, words: usize) {
+        let found = self.areas.all[area];
+        if found.under != 0 || found.depth != 1 || found.borrowed != 1 || found.slot >= self.summaries[self.current].direct.len {
+            return;
+        }
+        let known = self.summaries[self.current].direct[found.slot];
+        if known | words != known {
+            self.summaries[self.current].direct[found.slot] = known | words;
             self.growth += 1;
         }
     }
 
-    mut method& stirs(lowering: &mut Lowering, argument: Sized) {
-        if self.summaries[self.current].written & self.writable == self.writable {
-            return;
-        }
+    mut method& stirs(lowering: &mut Lowering, argument: Sized, words: usize) {
         let mark = self.found.len;
         self.carry(lowering, argument.place, argument.size, argument.ty);
+        let direct = if words != usize::MAX && lowering.kind(argument.ty) == TypeInfo::REF { self.found.len } else { mark };
         self.reach(lowering, mark);
         for i in mark..self.found.len {
-            self.wrote(self.found[i].origin);
+            let origin = self.areas.place(self.found[i].origin);
+            if i < direct {
+                self.partly(origin, words);
+            } else {
+                self.wrote(origin);
+            }
         }
         self.found.truncate(mark);
     }
@@ -290,17 +350,20 @@ impl Borrows {
         self.wholes = Vec(usize)::filled(0, lowering.program.routines[index].slots.len);
         self.planes.clear();
         self.spilled.clear();
+        self.images.clear();
+        self.pass += 1;
     }
 
     mut method& shelved(from: usize) {
         let page = self.pages[self.current];
+        let slot = self.areas.all[from].slot;
         let last: usize = 0;
         let hit = false;
         for i in page.start..page.start + page.count {
             let tie = self.ledger[i];
             if tie.holder != last {
                 last = tie.holder;
-                hit = self.areas.meets(last, from);
+                hit = self.areas.all[last].slot == slot && self.areas.meets(last, from);
             }
             if hit {
                 self.planes.push(tie.origin);
@@ -308,20 +371,26 @@ impl Borrows {
         }
     }
 
-    mut method& beneath(from: usize) {
+    mut method& beneath(from: usize) -> Span {
+        if self.cached(from * 4) {
+            return self.spans[from * 4];
+        }
         let page = self.pages[self.current];
+        let slot = self.areas.all[from].slot;
+        let mark = self.found.len;
         let last: usize = 0;
         let hit = false;
         for i in page.start..page.start + page.count {
             let tie = self.ledger[i];
             if tie.holder != last {
                 last = tie.holder;
-                hit = self.areas.reaches(from, last);
+                hit = self.areas.all[last].slot == slot && self.areas.reaches(from, last);
             }
-            if hit && !self.spilled.contains(&tie.origin) {
-                self.spilled.push(tie.origin);
+            if hit {
+                self.found.push(Lent { holder: 0, origin: tie.origin, dead: false });
             }
         }
+        self.cache(from * 4, mark)
     }
 
     mut method& pointees(from: usize, bits: usize) {
@@ -339,8 +408,12 @@ impl Borrows {
     mut method& follow() {
         let next: usize = 0;
         while next < self.spilled.len {
-            if self.spilled[next] != 0 {
-                self.beneath(self.spilled[next]);
+            let reached = if self.spilled[next] != 0 { self.beneath(self.spilled[next]) } else { Span { start: 0, count: 0 } };
+            for i in 0..reached.count {
+                let origin = self.images[reached.start + i].origin;
+                if !self.spilled.contains(&origin) {
+                    self.spilled.push(origin);
+                }
             }
             next += 1;
         }
@@ -795,6 +868,10 @@ impl Borrows {
         self.origins(lowering, inst.pointer);
         for i in mark..self.found.len {
             self.found[i].holder = target;
+            if inst.kind == Inst::ELEMENT {
+                let whole = self.areas.place(self.found[i].origin);
+                self.dirty(whole, self.mask(self.areas.all[whole].low, self.areas.all[whole].high));
+            }
             if inst.kind == Inst::OFFSET || inst.count != Inst::SLICED {
                 self.found[i].origin = self.areas.narrow(self.found[i].origin, inst.offset * (if inst.kind == Inst::OFFSET { 1 } else { 0 }), span);
             }
@@ -927,7 +1004,7 @@ impl Borrows {
         for k in 0..inst.count {
             let argument = lowering.program.arguments[inst.list + k];
             if argument.size != 0 && lowering.writes(argument.ty) {
-                self.stirs(lowering, argument);
+                self.stirs(lowering, argument, usize::MAX);
             }
             if argument.size != 0 && lowering.lends(argument.ty) {
                 let from = self.found.len;
@@ -959,7 +1036,7 @@ impl Borrows {
                 self.checked(lowering, argument, hops, inst.at);
             }
             if argument.size != 0 && self.written(callee, k) && lowering.writes(argument.ty) {
-                self.stirs(lowering, argument);
+                self.stirs(lowering, argument, self.words(callee, k));
             }
         }
         self.apart(lowering, inst);

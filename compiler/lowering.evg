@@ -50,6 +50,7 @@ type Lowering = struct {
     ghost: bool;
     trusted: bool;
     late: bool;
+    recalling: bool;
     held: Vec(Inst);
     facts: Vec(usize);
     stated: usize;
@@ -96,6 +97,7 @@ impl Lowering {
             ghost: false,
             trusted: false,
             late: false,
+            recalling: false,
             held: Vec(Inst)::new(),
             facts: Vec(usize)::new(),
             stated: 0,
@@ -535,7 +537,9 @@ impl Lowering {
         let promised = self.insts.take();
         self.insts = self.held.take();
         self.late = false;
+        self.recalling = true;
         let value = self.expr(self.evaluator.binding(call.arguments, 0).value, 0);
+        self.recalling = false;
         let kept = value;
         if !value.fresh {
             kept = self.temp(value.ty, at);
@@ -1259,7 +1263,7 @@ impl Lowering {
             }
             current = self.deref(current, at);
         }
-        if self.has_facts(current.ty) {
+        if self.has_facts(current.ty) && !self.recalling {
             self.about(Inst::HOLD, current, Inst::GIVEN, at);
             self.guards.push(Guard { place: current, next: current.guard });
             current.guard = self.guards.len - 1;

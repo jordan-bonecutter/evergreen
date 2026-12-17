@@ -277,8 +277,17 @@ Inside one function two references may still reach the same storage, as
 `&mut values[0]` taken twice does. Facts stay honest: a write through a
 pointer forgets what was known behind every pointer that may reach the same
 storage, and a call forgets what the arguments its callee writes through
-may reach. A write to `items[i]` keeps what is known about `items[j]` only
-when `i != j` is proven.
+may reach. Behind a `&mut` argument that is only the fields the callee
+writes: `values.pop()` keeps what is known about `values.capacity`. What a
+written field holds afterwards is the callee's to promise, with `old` for
+its value on entry:
+
+```evg
+mut method& push(value: T) ensures self.len == old(self.len) + 1
+```
+
+A write to `items[i]` keeps what is known about `items[j]` only when
+`i != j` is proven.
 
 A function that returns a reference may promise where it points, and a write
 through the result then forgets only that place:
@@ -288,8 +297,8 @@ mut method& index_mut(at: usize) -> &mut T ensures plane(result) == plane(self.d
 ```
 
 Each function is checked once and leaves a summary: what it may free
-behind its arguments, which arguments it may write through, and which
-references it may leave where, as in
+behind its arguments, which fields of its arguments it may write, and
+which references it may leave where, as in
 `keeper.kept = item` or a result that points into an argument. A call
 applies the callee's summary and never reads its body. Nothing is declared;
 there are no lifetimes to write.
