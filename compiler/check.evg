@@ -19,8 +19,9 @@ type Check = struct {
     borrows: Borrows;
     current: usize;
     parts: Vec(Span);
+    starts: Vec(usize);
     owners: Vec(usize);
-    live: Vec(u64);
+    live: Vec(bool);
     reachable: bool;
     moves: Vec(usize);
     regions: Vec(Region);
@@ -39,8 +40,9 @@ impl Check {
             borrows: Borrows::new(lowering.evaluator.types.pointer_size),
             current: 0,
             parts: Vec(Span)::new(),
+            starts: Vec(usize)::new(),
             owners: Vec(usize)::new(),
-            live: Vec(u64)::new(),
+            live: Vec(bool)::new(),
             reachable: true,
             moves: Vec(usize)::new(),
             regions: Vec(Region)::new(),
@@ -76,6 +78,7 @@ impl Check {
         let scope = self.lowering.evaluator.functions[self.lowering.queue[index]].scope;
         self.current = index;
         self.parts.clear();
+        self.starts.clear();
         self.owners.clear();
         self.live.clear();
         self.moves.clear();
@@ -83,14 +86,14 @@ impl Check {
             let slot = self.lowering.program.routines[index].slots[i];
             let own = slot.incoming.is_some() && self.lowering.evaluator.types.all[slot.ty].scope == scope;
             let parts = self.lowering.ownership.parts(self.lowering.evaluator, slot.ty, own, slot.at);
-            if parts.count > 64 {
-                self.fail(slot.at, "this value has more than 64 owned parts");
-            }
             if parts.count != 0 {
                 self.owners.push(i);
             }
             self.parts.push(parts);
-            self.live.push(if slot.incoming.is_some() { mask(parts.count) } else { 0 });
+            self.starts.push(self.live.len);
+            for part in 0..parts.count {
+                self.live.push(slot.incoming.is_some());
+            }
             self.moves.push(0);
         }
         self.reachable = true;
@@ -169,11 +172,11 @@ impl Check {
             if kind == Inst::IF && self.reachable {
                 self.used(inst.from, inst.size, inst.at);
             }
-            let saved = if kind == Inst::BLOCK { Vec(u64)::new() } else { self.live.copy() };
+            let saved = if kind == Inst::BLOCK { Vec(bool)::new() } else { self.live.copy() };
             self.regions.push(Region { kind: kind, slots: inst.number, saved: saved, reachable: self.reachable, split: 0 });
         } else if kind == Inst::ELSE {
             let top = self.regions.len - 1;
-            let then = replace(Vec(u64))(&mut self.live, self.regions[top].saved.copy());
+            let then = replace(Vec(bool))(&mut self.live, self.regions[top].saved.copy());
             self.regions[top].saved = then;
             let reached = self.reachable;
             self.reachable = self.regions[top].reachable;
@@ -222,7 +225,7 @@ impl Check {
             self.branch(inst.number, index);
         } else if kind == Inst::RETURN {
             self.moved(inst.from, inst.size, inst.ty, inst.at);
-            self.leave(0, self.live.len, self.live.len, index);
+            self.leave(0, self.parts.len, self.parts.len, index);
             self.reachable = false;
         } else if kind == Inst::LEAVE {
             self.leave(inst.number, inst.count, inst.from.slot, index);
@@ -237,7 +240,7 @@ impl Check {
     mut method& used(place: Place, size: usize, at: usize) {
         let parts = self.parts[place.slot];
         for i in 0..parts.count {
-            if self.leaf(parts, i).overlaps(place.offset, size) && self.live[place.slot] & bit(i) == 0 {
+            if self.leaf(parts, i).overlaps(place.offset, size) && !self.live[self.starts[place.slot] + i] {
                 self.gone(place.slot, at);
             }
         }
@@ -259,7 +262,7 @@ impl Check {
             if !entire && !self.carries(inner, leaf, place.offset) {
                 self.fail(at, "this is part of a `{self.lowering.show(leaf.ty)}`, which has a `drop`, so it cannot be moved out");
             }
-            self.live[place.slot] = self.live[place.slot] & !bit(i);
+            self.live[self.starts[place.slot] + i] = false;
             self.moves[place.slot] = at;
         }
     }
@@ -293,8 +296,10 @@ impl Check {
         for i in 0..parts.count {
             let leaf = self.leaf(parts, i);
             if leaf.within(place.offset, size) {
-                self.drops(place.slot, self.live[place.slot] & bit(i));
-                self.live[place.slot] = self.live[place.slot] | bit(i);
+                if self.live[self.starts[place.slot] + i] {
+                    self.dropped(place.slot, i);
+                }
+                self.live[self.starts[place.slot] + i] = true;
             }
         }
         self.attach(index, start);
@@ -305,22 +310,17 @@ impl Check {
         for i in 0..parts.count {
             let leaf = self.leaf(parts, i);
             if leaf.within(place.offset, size) {
-                self.live[place.slot] = self.live[place.slot] | bit(i);
+                self.live[self.starts[place.slot] + i] = true;
             }
         }
     }
 
-    mut method& drops(slot: usize, bits: u64) {
-        let parts = self.parts[slot];
-        for i in 0..parts.count {
-            if bits & bit(i) != 0 {
-                let leaf = self.leaf(parts, i);
-                if self.kind(leaf.ty) == TypeInfo::OWNED {
-                    self.fail(self.slot(slot).at, "{self.named(slot)} holds an `owned` pointer that is never released");
-                }
-                self.ended(Place { slot: slot, offset: leaf.offset }, leaf.size, leaf.ty, self.slot(slot).at);
-            }
+    mut method& dropped(slot: usize, part: usize) {
+        let leaf = self.leaf(self.parts[slot], part);
+        if self.kind(leaf.ty) == TypeInfo::OWNED {
+            self.fail(self.slot(slot).at, "{self.named(slot)} holds an `owned` pointer that is never released");
         }
+        self.ended(Place { slot: slot, offset: leaf.offset }, leaf.size, leaf.ty, self.slot(slot).at);
     }
 
     mut method& share(pointer: Place, ty: usize, how: usize, at: usize) {
@@ -375,8 +375,13 @@ impl Check {
             i -= 1;
             let slot = self.owners[i];
             if slot < end && slot != kept {
-                self.drops(slot, self.live[slot]);
-                self.live[slot] = 0;
+                for part in 0..self.parts[slot].count {
+                    let at = self.starts[slot] + part;
+                    if self.live[at] {
+                        self.dropped(slot, part);
+                    }
+                    self.live[at] = false;
+                }
             }
         }
         self.attach(index, start);
@@ -384,7 +389,7 @@ impl Check {
 
     mut method& branch(depth: usize, index: usize) {
         let target = self.regions.len - 1 - depth;
-        self.leave(self.regions[target].slots, self.live.len, self.live.len, index);
+        self.leave(self.regions[target].slots, self.parts.len, self.parts.len, index);
         if self.regions[target].kind == Inst::LOOP {
             self.repeat(target, index);
         } else {
@@ -397,28 +402,37 @@ impl Check {
         let start = self.extra.len;
         for i in 0..self.owners.len {
             let slot = self.owners[i];
-            let entry = self.regions[target].saved[slot];
-            if entry & !self.live[slot] != 0 {
-                self.fail(self.moves[slot], "{self.named(slot)} is moved here, but the loop needs it again");
+            for part in 0..self.parts[slot].count {
+                let at = self.starts[slot] + part;
+                let entry = self.regions[target].saved[at];
+                if entry && !self.live[at] {
+                    self.fail(self.moves[slot], "{self.named(slot)} is moved here, but the loop needs it again");
+                }
+                if self.live[at] && !entry {
+                    self.dropped(slot, part);
+                }
             }
-            self.drops(slot, self.live[slot] & !entry);
         }
         self.attach(index, start);
     }
 
-    mut method& meet(other: &Vec(u64)) {
-        for i in 0..self.owners.len {
-            let slot = self.owners[i];
-            self.live[slot] = self.live[slot] & other[slot];
+    mut method& meet(other: &Vec(bool)) {
+        for i in 0..self.live.len {
+            self.live[i] = self.live[i] && other[i];
         }
     }
 
-    mut method& settle(path: &Vec(u64)) {
+    mut method& settle(path: &Vec(bool)) {
         let i = self.owners.len;
         while i != 0 {
             i -= 1;
             let slot = self.owners[i];
-            self.drops(slot, path[slot] & !self.live[slot]);
+            for part in 0..self.parts[slot].count {
+                let at = self.starts[slot] + part;
+                if path[at] && !self.live[at] {
+                    self.dropped(slot, part);
+                }
+            }
         }
     }
 
@@ -497,10 +511,3 @@ impl Check {
     }
 }
 
-fn bit(index: usize) -> u64 {
-    1 << (index as u64)
-}
-
-fn mask(count: usize) -> u64 {
-    if count == 64 { u64::MAX } else { (1 << (count as u64)) - 1 }
-}
