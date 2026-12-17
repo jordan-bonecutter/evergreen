@@ -1,3 +1,4 @@
+use answer::Answer;
 use bound::Bound;
 use elimination::Elimination;
 use exact::Exact;
@@ -13,6 +14,8 @@ type Inequalities = struct {
     seen: Vec(usize);
     stamp: usize;
     hubs: Vec(usize);
+    version: usize;
+    answers: Vec(Answer);
 };
 
 impl Inequalities {
@@ -20,7 +23,7 @@ impl Inequalities {
     const NEWEST = 8;
 
     fn new() -> Self {
-        Self { bounds: Vec(Bound)::new(), mentions: Index::new(), trail: Vec(Bound)::new(), elimination: Elimination::new(), frontier: Vec(usize)::new(), seen: Vec(usize)::new(), stamp: 0, hubs: Vec(usize)::new() }
+        Self { bounds: Vec(Bound)::new(), mentions: Index::new(), trail: Vec(Bound)::new(), elimination: Elimination::new(), frontier: Vec(usize)::new(), seen: Vec(usize)::new(), stamp: 0, hubs: Vec(usize)::new(), version: 1, answers: Vec(Answer)::new() }
     }
 
     method& covers(part: usize, offset: isize) -> bool {
@@ -36,6 +39,7 @@ impl Inequalities {
             return;
         }
         self.trail.push(old);
+        self.version += 1;
         self.bounds[part] = Bound { part: part, offset: offset, known: true };
         if old.known {
             return;
@@ -64,6 +68,9 @@ impl Inequalities {
     }
 
     mut method& rewind(bounds: usize, mentions: usize) {
+        if self.trail.len > bounds {
+            self.version += 1;
+        }
         while self.trail.len > bounds {
             let old = self.trail.pop().unwrap();
             self.bounds[old.part] = old;
@@ -113,6 +120,13 @@ impl Inequalities {
         if !opposite.fits {
             return false;
         }
+        while self.answers.len <= part {
+            self.answers.push(Answer { version: 0, offset: 0, entailed: false });
+        }
+        let last = self.answers[part];
+        if last.version == self.version && last.offset == offset {
+            return last.entailed;
+        }
         self.stamp += 1;
         self.frontier.clear();
         self.elimination.clear();
@@ -123,6 +137,8 @@ impl Inequalities {
             visited += 1;
         }
         self.frontier.sort_descending();
-        self.elimination.refuted(&self.frontier)
+        let entailed = self.elimination.refuted(&self.frontier);
+        self.answers[part] = Answer { version: self.version, offset: offset, entailed: entailed };
+        entailed
     }
 }
