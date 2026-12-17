@@ -8,6 +8,10 @@ type Homes = struct {
     registers: Vec(Option(usize));
     busy: Vec(u64);
     width: Vec(usize);
+    read: Vec(u64);
+    exposed: Vec(bool);
+    sites: Vec(usize);
+    returned: Vec(usize);
     first: Vec(usize);
     last: Vec(usize);
     opened: Vec(usize);
@@ -28,12 +32,19 @@ impl Homes {
     const SPARE = 2;
     const UNSEEN = usize::MAX;
     const GIVEN = usize::MAX - 1;
+    const LOCAL = 0;
+    const RESULT = 1;
+    const OUTGOING = 2;
 
     fn new() -> Self {
         Self {
             registers: Vec(Option(usize))::new(),
             busy: Vec(u64)::new(),
             width: Vec(usize)::new(),
+            read: Vec(u64)::new(),
+            exposed: Vec(bool)::new(),
+            sites: Vec(usize)::new(),
+            returned: Vec(usize)::new(),
             first: Vec(usize)::new(),
             last: Vec(usize)::new(),
             opened: Vec(usize)::new(),
@@ -66,17 +77,25 @@ impl Homes {
         self.survey(routine, arguments);
         self.widen(routine, arguments);
         self.settle(routine, count);
+        self.site(routine);
     }
 
     mut method& survey(routine: &Routine, arguments: &Vec(Sized)) {
         self.registers.clear();
         self.width.clear();
+        self.read.clear();
+        self.exposed.clear();
+        self.sites.clear();
+        self.returned.clear();
         self.first.clear();
         self.last.clear();
         self.loops.clear();
         for i in 0..routine.slots.len {
             let slot = routine.slots[i];
             self.width.push(slot.size);
+            self.read.push(0);
+            self.exposed.push(false);
+            self.sites.push(LOCAL);
             self.first.push(if slot.incoming.is_some() { GIVEN } else { UNSEEN });
             self.last.push(0);
             self.registers.push(Option(usize)::none());
@@ -96,6 +115,37 @@ impl Homes {
                 }
             }
         }
+    }
+
+    method& needed(place: Place, size: usize) -> bool {
+        self.exposed[place.slot] || self.read[place.slot] & words(place, size) != 0
+    }
+
+    mut method& site(routine: &Routine) {
+        for at in 0..routine.insts.len {
+            let inst = routine.insts.index(at);
+            if inst.kind == Inst::RETURN && self.movable(routine, inst.from, inst.size) && self.alone(inst.from.slot) {
+                self.sites[inst.from.slot] = RESULT;
+                self.returned.push(inst.from.slot);
+            } else if inst.kind == Inst::CALL && self.movable(routine, inst.to, inst.size) && self.first[inst.to.slot] == at && !calls(routine, at + 1, self.last[inst.to.slot] + 1) {
+                self.sites[inst.to.slot] = OUTGOING;
+            }
+        }
+    }
+
+    method& movable(routine: &Routine, place: Place, size: usize) -> bool {
+        let slot = routine.slots.index(place.slot);
+        size != 0 && !whole(size) && slot.size == size && slot.incoming.is_none() && !self.exposed[place.slot] && self.sites[place.slot] == LOCAL
+    }
+
+    method& alone(slot: usize) -> bool {
+        for i in 0..self.returned.len {
+            let other = self.returned[i];
+            if self.first[other] <= self.last[slot] && self.first[slot] <= self.last[other] {
+                return false;
+            }
+        }
+        true
     }
 
     method& brief(slot: usize, at: usize) -> bool {
@@ -204,6 +254,7 @@ impl Homes {
             self.touch(inst.to, inst.size, true);
         } else if kind == Inst::ADDRESS {
             self.width[inst.from.slot] = 0;
+            self.exposed[inst.from.slot] = true;
             self.touch(inst.to, WORD, true);
         } else if kind == Inst::DATA_ADDRESS {
             self.touch(inst.to, WORD, true);
@@ -236,6 +287,9 @@ impl Homes {
             return;
         }
         let slot = place.slot;
+        if !written {
+            self.read[slot] = self.read[slot] | words(place, size);
+        }
         if self.widening {
             self.stretch(slot);
             return;
@@ -261,6 +315,23 @@ impl Homes {
 
 fn whole(size: usize) -> bool {
     size == 1 || size == 2 || size == 4 || size == 8
+}
+
+fn calls(routine: &Routine, start: usize, end: usize) -> bool {
+    for at in start..end {
+        if routine.insts.index(at).kind == Inst::CALL {
+            return true;
+        }
+    }
+    false
+}
+
+fn words(place: Place, size: usize) -> u64 {
+    let mask: u64 = 0;
+    for word in place.offset / Homes::WORD..(place.offset + size + Homes::WORD - 1) / Homes::WORD {
+        mask = mask | bit(usize::min(word, 63));
+    }
+    mask
 }
 
 fn bit(index: usize) -> u64 {

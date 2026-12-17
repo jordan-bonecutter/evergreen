@@ -425,6 +425,11 @@ impl Backend {
         self.saved = if self.returns[index] { self.used() & self.kept } else { 0 };
         let size = round_up(locals + Homes::WORD * self.saving() + self.largest_call(routine), 16);
         self.outgoing = -(size as isize);
+        for i in 0..routine.slots.len {
+            if self.homes.sites[i] == Homes::OUTGOING {
+                self.offsets[i] = self.outgoing;
+            }
+        }
         self.number(size as isize);
         self.put(self.encoders.enter, 1);
         self.preserve(self.encoders.store_frame);
@@ -531,6 +536,8 @@ impl Backend {
             let slot = routine.slots[i];
             if slot.incoming.is_some() {
                 self.offsets.push(16 + slot.incoming.unwrap() as isize);
+            } else if self.homes.sites[i] != Homes::LOCAL {
+                self.offsets.push(16);
             } else {
                 locals = round_up(locals + slot.size, usize::max(slot.alignment, 1));
                 self.offsets.push(-(locals as isize));
@@ -666,8 +673,10 @@ impl Backend {
         let done: usize = 0;
         while done < inst.size {
             let step = chunk(inst.size - done);
-            self.memory(self.encoders.load, SECOND, pointer, inst.offset + done, step);
-            self.frame(self.encoders.store_frame, SECOND, self.at(inst.to) + done as isize, step);
+            if self.homes.needed(Place { slot: inst.to.slot, offset: inst.to.offset + done }, step) {
+                self.memory(self.encoders.load, SECOND, pointer, inst.offset + done, step);
+                self.frame(self.encoders.store_frame, SECOND, self.at(inst.to) + done as isize, step);
+            }
             done += step;
         }
     }
