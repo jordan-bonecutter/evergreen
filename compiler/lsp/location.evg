@@ -1,0 +1,37 @@
+use lsp::json::quoted;
+use lsp::uri::uri_of;
+use sources::Sources;
+
+type Location = struct {
+    path: str;
+    line: usize;
+    character: usize;
+    length: usize;
+};
+
+impl Location {
+    fn of(sources: &Sources, at: usize, length: usize) -> Self {
+        let file = sources.file_at(at);
+        let line: usize = 0;
+        let line_start: usize = 0;
+        for i in 0..at - file.start {
+            if file.text[i] == '\n' {
+                line += 1;
+                line_start = i + 1;
+            }
+        }
+        Self { path: file.path, line: line, character: at - file.start - line_start, length: length }
+    }
+
+    method& range() -> String {
+        "\{\"start\":{position(self.line, self.character)},\"end\":{position(self.line, self.character + self.length)}\}"
+    }
+
+    method& json() -> String {
+        "\{\"uri\":{quoted(uri_of(self.path).as_str())},\"range\":{self.range()}\}"
+    }
+}
+
+fn position(line: usize, character: usize) -> String {
+    "\{\"line\":{line},\"character\":{character}\}"
+}

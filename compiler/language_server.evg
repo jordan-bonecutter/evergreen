@@ -1,0 +1,105 @@
+use lsp::channel::Channel;
+use lsp::channel::send;
+use lsp::child::Child;
+use lsp::diagnose::diagnose;
+use lsp::finder::Finder;
+use lsp::json::Json;
+use lsp::json::quoted;
+use lsp::report::Report;
+use lsp::uri::path_of;
+use lsp::uri::uri_of;
+use platform::system::exit;
+
+const CAPABILITIES = "\{\"capabilities\":\{\"positionEncoding\":\"utf-8\",\"textDocumentSync\":\{\"openClose\":true,\"save\":true\},\"definitionProvider\":true,\"hoverProvider\":true,\"documentSymbolProvider\":true\},\"serverInfo\":\{\"name\":\"evergreen\"\}\}";
+
+fn main() {
+    let channel = Channel::new();
+    let flagged = Vec(String)::new();
+    let message = channel.next();
+    while message.is_some() {
+        let text = message.unwrap();
+        handle(Json::of(text.as_str()), &mut flagged);
+        message = channel.next();
+    }
+}
+
+fn handle(message: Json, flagged: &mut Vec(String)) {
+    let method = message.at("method");
+    if method.is_none() {
+        return;
+    }
+    let name = method.unwrap().string();
+    let id = message.at("id");
+    if name.as_str() == "initialize" {
+        reply(id.unwrap(), CAPABILITIES);
+    } else if name.as_str() == "shutdown" {
+        reply(id.unwrap(), "null");
+    } else if name.as_str() == "exit" {
+        exit(0);
+    } else if name.as_str() == "textDocument/didOpen" || name.as_str() == "textDocument/didSave" {
+        publish(document_path(&message), flagged);
+    } else if id.is_some() {
+        answer(name.as_str(), &message, id.unwrap());
+    }
+}
+
+fn answer(method: str, message: &Json, id: Json) {
+    let child = Child::start();
+    if child.is_inside() {
+        reply(id, respond(method, message));
+        exit(0);
+    }
+    if child.finish().is_some() {
+        reply(id, "null");
+    }
+}
+
+fn respond(method: str, message: &Json) -> String {
+    let finder = Finder::open(document_path(message));
+    if method == "textDocument/documentSymbol" {
+        return finder.symbols();
+    }
+    let line = message.at("params.position.line").unwrap().number();
+    let character = message.at("params.position.character").unwrap().number();
+    let at = finder.offset(line, character);
+    if method == "textDocument/definition" {
+        return finder.definition(at);
+    }
+    if method == "textDocument/hover" {
+        return finder.hover(at);
+    }
+    "null"
+}
+
+fn publish(path: str, flagged: &mut Vec(String)) {
+    let child = Child::start();
+    if child.is_inside() {
+        diagnose(path);
+        exit(0);
+    }
+    let failure = child.finish();
+    flagged.push(uri_of(path));
+    for i in 0..flagged.len {
+        notify(flagged[i].as_str(), "[]");
+    }
+    flagged.clear();
+    if failure.is_some() {
+        let errors = failure.unwrap();
+        let report = Report::parse(errors.as_str(), path);
+        let marked = uri_of(report.location.path);
+        notify(marked.as_str(), "[{report.json()}]");
+        flagged.push(marked);
+    }
+}
+
+fn document_path(message: &Json) -> str {
+    path_of(message.at("params.textDocument.uri").unwrap().string().as_str())
+}
+
+fn reply(id: Json, result: String) {
+    send("\{\"jsonrpc\":\"2.0\",\"id\":{id.text},\"result\":{result}\}");
+}
+
+fn notify(uri: str, diagnostics: String) {
+    send("\{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":\{\"uri\":{quoted(uri)},\"diagnostics\":{diagnostics}\}\}");
+}

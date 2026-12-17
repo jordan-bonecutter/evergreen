@@ -1,0 +1,37 @@
+use platform::system::close;
+use platform::system::dup2;
+use platform::system::fork;
+use platform::system::pipe;
+use platform::system::wait4;
+use std::fs::read_all;
+
+type Child = struct {
+    id: isize;
+    errors: isize;
+};
+
+impl Child {
+    fn start() -> Self {
+        let ends: array(i32, 2) = [0, 0];
+        pipe(&mut ends);
+        let id = fork();
+        if id == 0 {
+            dup2(ends[1] as isize, 2);
+            close(ends[0] as isize);
+        }
+        close(ends[1] as isize);
+        Self { id: id, errors: ends[0] as isize }
+    }
+
+    method& is_inside() -> bool {
+        self.id == 0
+    }
+
+    method finish() -> Option(String) {
+        let errors = read_all(self.errors).or(String::new());
+        close(self.errors);
+        let status: i32 = 0;
+        wait4(self.id, &mut status, 0, 0);
+        if status == 0 { Option(String)::none() } else { Option(String)::some(errors) }
+    }
+}

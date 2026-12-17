@@ -1,0 +1,51 @@
+use lsp::json::quoted;
+use lsp::location::Location;
+use lsp::scan::word_length;
+use std::fs::read_file;
+
+type Report = struct {
+    location: Location;
+    message: str;
+};
+
+impl Report {
+    fn parse(errors: str, fallback: str) -> Self {
+        let line = errors.lines().next().or("the check failed without a message");
+        let unplaced = Self { location: Location { path: fallback, line: 0, character: 0, length: 1 }, message: line };
+        let colon = line.find_str(": ");
+        if colon.is_none() {
+            return unplaced;
+        }
+        let place = line.slice(0, colon.unwrap()).cut(':');
+        if place.is_none() {
+            return unplaced;
+        }
+        let numbers = place.unwrap().after.cut(':');
+        if numbers.is_none() {
+            return unplaced;
+        }
+        let row = usize::parse(numbers.unwrap().before);
+        let column = usize::parse(numbers.unwrap().after);
+        if row.is_none() || column.is_none() {
+            return unplaced;
+        }
+        let path = place.unwrap().before;
+        let location = Location { path: path, line: row.unwrap() - 1, character: column.unwrap() - 1, length: 1 };
+        location.length = marked_length(&location);
+        Self { location: location, message: line.after(colon.unwrap() + 2) }
+    }
+
+    method& json() -> String {
+        "\{\"range\":{self.location.range()},\"severity\":1,\"source\":\"evergreen\",\"message\":{quoted(self.message)}\}"
+    }
+}
+
+fn marked_length(location: &Location) -> usize {
+    let text = read_file(location.path).or(String::new());
+    let lines = text.as_str().lines();
+    for i in 0..location.line {
+        lines.next();
+    }
+    let line = lines.next().or("");
+    if location.character >= line.len { 1 } else { word_length(line, location.character) }
+}

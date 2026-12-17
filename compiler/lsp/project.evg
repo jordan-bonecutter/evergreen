@@ -1,0 +1,57 @@
+use evaluator::Evaluator;
+use options::default_home;
+use path::join;
+use path::parent;
+use roots::Roots;
+use std::fs::is_file;
+use std::fs::read_file;
+
+type Project = struct {
+    home: str;
+    main: Option(str);
+};
+
+impl Project {
+    fn of(path: str) -> Self {
+        let home = home_of(path);
+        Self { home: home, main: main_of(path, home) }
+    }
+
+    method& evaluator(path: str) -> Evaluator {
+        Evaluator::new(Roots {
+            core: join(self.home, "core"),
+            std: join(self.home, "std"),
+            machine: join(self.home, "machines/x86_64"),
+            platform: join(self.home, "platforms/x86_64-linux"),
+            program: parent(self.main.or(path)),
+        })
+    }
+}
+
+fn home_of(path: str) -> str {
+    let directory = parent(path);
+    while directory.len != 0 && !is_file(join(directory, "core/prelude.evg")) {
+        directory = parent(directory);
+    }
+    if directory.len == 0 { default_home() } else { directory }
+}
+
+fn main_of(path: str, home: str) -> Option(str) {
+    if defines_main(path) {
+        return Option(str)::some(path);
+    }
+    let directory = parent(path);
+    while directory.len > home.len {
+        let candidate = join(directory, "main.evg");
+        if is_file(candidate) {
+            return Option(str)::some(candidate);
+        }
+        directory = parent(directory);
+    }
+    Option(str)::none()
+}
+
+fn defines_main(path: str) -> bool {
+    let text = read_file(path).or(String::new());
+    text.as_str().starts_with("fn main(") || text.as_str().find_str("\nfn main(").is_some()
+}
