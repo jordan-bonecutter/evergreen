@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+set -e
+set -o pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")"
+cargo build --release --quiet --manifest-path seed/Cargo.toml
+mkdir -p build/wasm
+./seed/target/release/seed compiler/main.evg -o build/stage1
+./build/stage1 compiler/main.evg -o build/stage2
+./build/stage2 compiler/main.evg -o build/stage3
+cmp build/stage2 build/stage3
+echo "fixed point"
+EVG=build/stage2 bash tests/run.sh
+EVG=$PWD/build/stage2 bash aoc/2025/check.sh
+for source in tests/*.evg; do
+	name=$(basename "$source" .evg)
+	./build/stage2 "$source" --machine wasm32 --platform wasm32-wasi -o "build/wasm/$name.wasm"
+	node --no-warnings platforms/wasm32-wasi/run.mjs "build/wasm/$name.wasm" | cmp - "tests/$name.out"
+done
+echo "wasm tests pass"
+echo "VERIFIED"
