@@ -408,9 +408,24 @@ impl Backend {
         self.outgoing = -(size as isize);
         self.number(size as isize);
         self.put(self.encoders.enter, 1);
+        for i in 0..routine.slots.len {
+            let home = self.homes.registers[i];
+            if home.is_some() && routine.slots.index(i).incoming.is_some() {
+                self.frame(self.encoders.load_frame, home.unwrap(), self.offsets[i], routine.slots.index(i).size);
+            }
+        }
         self.labels.clear();
-        for i in 0..routine.insts.len {
-            self.inst(routine.insts[i]);
+        let at: usize = 0;
+        while at < routine.insts.len {
+            let inst = routine.insts[at];
+            if inst.kind == Inst::IF && leaves(routine, at) && routine.insts.index(at + 2).number != 0 {
+                let register = self.fetch(inst.from, inst.size, FIRST);
+                self.branch(self.encoders.jump_if_zero, Option(usize)::some(register), routine.insts.index(at + 2).number - 1);
+                at += 4;
+            } else {
+                self.inst(inst);
+                at += 1;
+            }
         }
     }
 
@@ -491,7 +506,7 @@ impl Backend {
         } else if kind == Inst::END {
             self.close();
         } else if kind == Inst::BRANCH {
-            self.branch(inst.number);
+            self.branch(self.encoders.jump, Option(usize)::none(), inst.number);
         } else if kind == Inst::RETURN {
             self.leave(inst);
         } else {
@@ -700,10 +715,10 @@ impl Backend {
         self.land(label.exits, self.code.len);
     }
 
-    mut method& branch(depth: usize) {
+    mut method& branch(encoder: usize, register: Option(usize), depth: usize) {
         let target = self.labels.len - 1 - depth;
         let label = self.labels[target];
-        let jump = self.placeholder(self.encoders.jump, Option(usize)::none(), label.exits);
+        let jump = self.placeholder(encoder, register, label.exits);
         if label.kind == Inst::LOOP {
             self.patch(self.fixups[jump], label.start);
         } else {
@@ -715,6 +730,10 @@ impl Backend {
         self.send(16, inst.from, inst.size);
         self.put(self.encoders.leave, 0);
     }
+}
+
+fn leaves(routine: &Routine, at: usize) -> bool {
+    at + 3 < routine.insts.len && routine.insts.index(at + 1).kind == Inst::ELSE && routine.insts.index(at + 2).kind == Inst::BRANCH && routine.insts.index(at + 3).kind == Inst::END
 }
 
 fn chunk(left: usize) -> usize {
