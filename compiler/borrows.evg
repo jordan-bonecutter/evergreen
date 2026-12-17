@@ -63,6 +63,7 @@ impl Borrows {
     const DEAD = 2;
     const OWNS = 1;
     const LENT = 2;
+    const LAST = 63;
 
     fn new(word_size: usize) -> Self {
         Self {
@@ -212,8 +213,8 @@ impl Borrows {
             if slot.incoming.is_some() && lowering.writes(slot.ty) {
                 self.writable = self.writable | Self::flag(i);
             }
-            while !self.quiet && slot.incoming.is_some() && self.summaries[index].direct.len <= i {
-                self.summaries[index].direct.push(0);
+            while !self.quiet && slot.incoming.is_some() && self.summaries[index].words.len <= i {
+                self.summaries[index].words.push(0);
             }
         }
         if self.quiet {
@@ -232,7 +233,7 @@ impl Borrows {
     }
 
     fn flag(slot: usize) -> usize {
-        1 << (if slot < 63 { slot } else { 63 })
+        1 << slot.min(LAST)
     }
 
     method& written(callee: usize, slot: usize) -> bool {
@@ -240,20 +241,16 @@ impl Borrows {
     }
 
     method& mask(low: usize, high: usize) -> usize {
-        let first = low / self.word_size;
         if high <= low {
             return 0;
         }
-        if first >= 63 {
-            return 1 << 63;
-        }
-        let last = (high - 1) / self.word_size;
-        let above = usize::MAX << first;
-        if last >= 63 { above } else { above & (usize::MAX >> (63 - last)) }
+        let first = (low / self.word_size).min(LAST);
+        let last = ((high - 1) / self.word_size).min(LAST);
+        (usize::MAX << first) & (usize::MAX >> (LAST - last))
     }
 
     method& words(callee: usize, slot: usize) -> usize {
-        if slot < self.summaries[callee].direct.len { self.summaries[callee].direct[slot] } else { usize::MAX }
+        if slot < self.summaries[callee].words.len { self.summaries[callee].words[slot] } else { usize::MAX }
     }
 
     mut method& wrote(area: usize) {
@@ -264,12 +261,11 @@ impl Borrows {
     mut method& partly(area: usize, words: usize) {
         let found = self.areas.all[area];
         let reached: usize = 0;
-        for word in 0..64 {
+        for word in 0..LAST + 1 {
             let low = found.low + word * self.word_size;
             if (words >> word) & 1 != 0 {
-                let past = low >= found.high;
-                let high = if past || word == 63 || found.high - low < self.word_size { found.high } else { low + self.word_size };
-                reached = reached | self.mask(if past { found.low } else { low }, high);
+                let high = if word == LAST { found.high } else { found.high.min(low + self.word_size) };
+                reached = reached | (if low < high { self.mask(low, high) } else { self.mask(found.low, found.high) });
             }
         }
         self.stain(area, reached);
@@ -290,12 +286,12 @@ impl Borrows {
 
     mut method& dirty(area: usize, words: usize) {
         let found = self.areas.all[area];
-        if found.under != 0 || found.depth != 1 || found.borrowed != 1 || found.slot >= self.summaries[self.current].direct.len {
+        if found.under != 0 || found.depth != 1 || found.borrowed != 1 || found.slot >= self.summaries[self.current].words.len {
             return;
         }
-        let known = self.summaries[self.current].direct[found.slot];
+        let known = self.summaries[self.current].words[found.slot];
         if known | words != known {
-            self.summaries[self.current].direct[found.slot] = known | words;
+            self.summaries[self.current].words[found.slot] = known | words;
             self.growth += 1;
         }
     }
@@ -408,14 +404,18 @@ impl Borrows {
     mut method& follow() {
         let next: usize = 0;
         while next < self.spilled.len {
-            let reached = if self.spilled[next] != 0 { self.beneath(self.spilled[next]) } else { Span { start: 0, count: 0 } };
+            let from = self.spilled[next];
+            next += 1;
+            if from == 0 {
+                continue;
+            }
+            let reached = self.beneath(from);
             for i in 0..reached.count {
                 let origin = self.images[reached.start + i].origin;
                 if !self.spilled.contains(&origin) {
                     self.spilled.push(origin);
                 }
             }
-            next += 1;
         }
     }
 

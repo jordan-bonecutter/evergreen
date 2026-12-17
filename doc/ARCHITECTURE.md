@@ -32,7 +32,8 @@ Code days and the wasm32 tests.
 
 A routine is checked and verified against the summaries and contracts of
 what it calls, never their bodies. Routines with nothing to prove are not
-verified.
+verified; a fact the compiler hands out, such as the one a `for` gives its
+counter, is not something to prove.
 
 ## The compiler knows no machine
 

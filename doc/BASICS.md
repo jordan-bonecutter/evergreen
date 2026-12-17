@@ -278,9 +278,10 @@ Inside one function two references may still reach the same storage, as
 pointer forgets what was known behind every pointer that may reach the same
 storage, and a call forgets what the arguments its callee writes through
 may reach. Behind a `&mut` argument that is only the fields the callee
-writes: `values.pop()` keeps what is known about `values.capacity`. What a
-written field holds afterwards is the callee's to promise, with `old` for
-its value on entry:
+writes: `values.pop()` keeps what is known about `values.capacity`. Fields
+that share a pointer-size word are forgotten together, and an array the
+callee indexes counts as written. What a written field holds afterwards is
+the callee's to promise, with `old` for its value on entry:
 
 ```evg
 mut method& push(value: T) ensures self.len == old(self.len) + 1
