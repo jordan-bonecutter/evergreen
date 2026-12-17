@@ -50,8 +50,10 @@ platforms/wasm32-wasi/
 A machine that defines `registers` gets `backend`, any other gets
 `stack_backend`. Every value has a place in the frame. `backend` gives a
 local or parameter of 1, 2, 4 or 8 bytes a register for its whole life
-instead (`homes`), unless its address is taken, or a call that returns or an
-operation that needs the register falls inside that life. The emitters call the
+instead (`homes`), unless its address is taken or an operation that needs
+the register falls inside that life. A call preserves half the registers: a
+routine saves the ones it uses, and a value that lives across a call takes
+one of those. The emitters call the
 machine's ideal functions (`load_frame`, `store_frame`, `call`,
 `jump_if_zero`, …) at compile time and write down the bytes they return.
 `doc/BASICS.md` shows how a machine defines an operator.

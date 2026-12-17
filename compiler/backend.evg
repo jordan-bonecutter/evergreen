@@ -43,6 +43,9 @@ type Backend = struct {
     outgoing: isize;
     homes: Homes;
     returns: Vec(bool);
+    kept: u64;
+    saved: u64;
+    saves: isize;
 };
 
 impl Backend {
@@ -74,6 +77,7 @@ impl Backend {
             start: evaluator.target_function(platform, "start"),
             header: evaluator.target_function(platform, "header"),
             allocatable: registers.len,
+            kept: Homes::kept(registers.len),
             registers: registers,
             evaluator: evaluator,
             program: program,
@@ -93,6 +97,8 @@ impl Backend {
             outgoing: 0,
             homes: Homes::new(),
             returns: returns,
+            saved: 0,
+            saves: 0,
         }
     }
 
@@ -367,7 +373,7 @@ impl Backend {
         if inst.kind == Inst::OP {
             return self.plan(inst.number).busy;
         }
-        if inst.kind == Inst::CALL && self.returns[inst.number] { u64::MAX } else { 0 }
+        if inst.kind == Inst::CALL && self.returns[inst.number] { u64::MAX - self.kept } else { 0 }
     }
 
     method& at(place: Place) -> isize {
@@ -404,10 +410,14 @@ impl Backend {
             self.homes.busy.push(busy);
         }
         self.homes.assign(routine, &program.arguments, self.allocatable);
-        let size = round_up(self.place_slots(routine) + self.largest_call(routine), 16);
+        let locals = round_up(self.place_slots(routine), Homes::WORD);
+        self.saves = -(locals as isize);
+        self.saved = if self.returns[index] { self.used() & self.kept } else { 0 };
+        let size = round_up(locals + Homes::WORD * self.saving() + self.largest_call(routine), 16);
         self.outgoing = -(size as isize);
         self.number(size as isize);
         self.put(self.encoders.enter, 1);
+        self.preserve(self.encoders.store_frame);
         for i in 0..routine.slots.len {
             let home = self.homes.registers[i];
             if home.is_some() && routine.slots.index(i).incoming.is_some() {
@@ -425,6 +435,40 @@ impl Backend {
             } else {
                 self.inst(inst);
                 at += 1;
+            }
+        }
+    }
+
+    method& used() -> u64 {
+        let used: u64 = 0;
+        for at in 0..self.homes.busy.len {
+            used = used | self.homes.busy[at];
+        }
+        for slot in 0..self.homes.registers.len {
+            let home = self.homes.registers[slot];
+            if home.is_some() {
+                used = used | bit(home.unwrap());
+            }
+        }
+        used
+    }
+
+    method& saving() -> usize {
+        let count: usize = 0;
+        for register in 0..self.allocatable {
+            if self.saved & bit(register) != 0 {
+                count += 1;
+            }
+        }
+        count
+    }
+
+    mut method& preserve(encoder: usize) {
+        let offset = self.saves;
+        for register in 0..self.allocatable {
+            if self.saved & bit(register) != 0 {
+                offset -= Homes::WORD as isize;
+                self.frame(encoder, register, offset, Homes::WORD);
             }
         }
     }
@@ -728,6 +772,7 @@ impl Backend {
 
     mut method& leave(inst: Inst) {
         self.send(16, inst.from, inst.size);
+        self.preserve(self.encoders.load_frame);
         self.put(self.encoders.leave, 0);
     }
 }

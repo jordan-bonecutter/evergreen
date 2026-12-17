@@ -18,6 +18,8 @@ type Homes = struct {
     heads: Vec(usize);
     after: Vec(usize);
     held: Vec(usize);
+    calls: Vec(usize);
+    bound: usize;
 };
 
 impl Homes {
@@ -41,7 +43,13 @@ impl Homes {
             heads: Vec(usize)::new(),
             after: Vec(usize)::new(),
             held: Vec(usize)::new(),
+            calls: Vec(usize)::new(),
+            bound: 0,
         }
+    }
+
+    fn kept(count: usize) -> u64 {
+        bit((count + SPARE) / 2) - bit(SPARE)
     }
 
     mut method& assign(routine: &Routine, arguments: &Vec(Sized), count: usize) {
@@ -96,8 +104,13 @@ impl Homes {
         self.heads.clear();
         self.after.clear();
         self.held.clear();
-        for i in 0..routine.insts.len {
+        self.calls.clear();
+        self.calls.push(0);
+        self.bound = (count + SPARE) / 2;
+        for at in 0..routine.insts.len {
+            let returning = routine.insts.index(at).kind == Inst::CALL && self.busy[at] != 0;
             self.heads.push(none);
+            self.calls.push(self.calls[at] + returning as usize);
         }
         for i in 0..count {
             self.held.push(none);
@@ -109,7 +122,7 @@ impl Homes {
                 continue;
             }
             if routine.slots.index(slot).incoming.is_some() {
-                self.house(slot, 0, false, none);
+                self.house(slot, 0, self.busy[0], self.calls[self.last[slot]] > 0, none);
             } else {
                 self.after[slot] = self.heads[first];
                 self.heads[first] = slot;
@@ -120,9 +133,10 @@ impl Homes {
             if self.busy[at] != 0 {
                 self.evict(at, calling, none);
             }
+            let taken: u64 = if calling { 0 } else { self.busy[at] };
             let slot = self.heads[at];
             while slot != none {
-                self.house(slot, at, calling, none);
+                self.house(slot, at, taken, self.calls[self.last[slot]] > self.calls[at + 1], none);
                 slot = self.after[slot];
             }
         }
@@ -142,13 +156,13 @@ impl Homes {
         }
     }
 
-    mut method& house(slot: usize, at: usize, calling: bool, none: usize) {
-        let register = self.held.len;
+    mut method& house(slot: usize, at: usize, taken: u64, crossing: bool, none: usize) {
+        let register = if crossing { self.bound } else { self.held.len };
         while register > SPARE {
             register -= 1;
             let holder = self.held[register];
             let free = holder == none || self.last[holder] < at;
-            if free && (calling || self.busy[at] & bit(register) == 0) {
+            if free && taken & bit(register) == 0 {
                 self.held[register] = slot;
                 self.registers[slot] = Option(usize)::some(register);
                 return;
