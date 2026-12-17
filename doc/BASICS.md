@@ -38,7 +38,7 @@ how a template asks about its type: `if has_member(T, "copy") { ... }`,
 |------|---------|
 | `make_type(size: n, alignment: a)` | `n` opaque bytes; its `impl` gives them meaning |
 | `struct { fields }` | fields in order |
-| `A \| B` | raw union: storage for either, no tag |
+| `A \| B` | raw union: storage for either, no tag; at least one byte, so what is known about each union has its own place |
 | `&T`, `&mut T` | borrows |
 | `owned(T)` | a pointer that owns what it points at |
 | `shared(T)` | one of several pointers that own it together |

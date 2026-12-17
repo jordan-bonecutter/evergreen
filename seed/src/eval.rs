@@ -505,7 +505,7 @@ impl Eval {
                 self.types[id as usize].layout
             }
             Kind::Union(members) => {
-                let mut layout = (0, 1);
+                let mut layout = (1, 1);
                 for member in members {
                     let (size, alignment) = self.layout(member, span)?;
                     layout = (layout.0.max(size), layout.1.max(alignment));
