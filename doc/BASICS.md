@@ -320,7 +320,8 @@ method div(other: Self) -> Self
 `register_op` takes the bytes, or an ideal function from the chosen registers
 to the bytes. `()` means any register. Each operand arrives zero-extended to
 64 bits, and an operation leaves a `()` operand's register as it found it.
-The bytes of the result above its size are ignored.
+The result may be given the first operand's register, so `x = x + y` is one
+`add`. The bytes of the result above its size are ignored.
 
 An operation of two operands may add `branch:`, an ideal function from their
 registers and a distance to the bytes that jump that far when the result

@@ -368,7 +368,9 @@ impl Backend {
             self.operands.push(register);
             self.pinned.push(fixed || pin.kind != Value::UNIT);
         }
-        if info.has_result {
+        if info.has_result && !plan.fixed && info.count != 0 {
+            plan.result = Option(usize)::some(self.operands[plan.operands.start]);
+        } else if info.has_result {
             plan.result = Option(usize)::some(self.pinned_or_free(info.result));
         }
         for i in 0..self.taken.len {
@@ -736,7 +738,11 @@ impl Backend {
         let form = self.gather(inst, plan);
         let result = plan.result.or(FIRST);
         let home = self.home(inst.to);
-        if !plan.fixed && home.is_some() && !self.chosen.contains(&home.unwrap()) {
+        let direct = !plan.fixed && home.is_some();
+        for i in 1..self.chosen.len {
+            direct = direct && self.chosen[i] != home.or(FIRST);
+        }
+        if direct {
             result = home.unwrap();
         }
         self.run(plan, (inst.number as u64) << 42 | form << 6 | result as u64, result);
