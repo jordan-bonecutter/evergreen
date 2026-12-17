@@ -53,7 +53,9 @@ local or parameter of 1, 2, 4 or 8 bytes a register for its whole life
 instead (`homes`), unless its address is taken or an operation that needs
 the register falls inside that life. A call preserves half the registers: a
 routine saves the ones it uses, and a value that lives across a call takes
-one of those. The emitters call the
+one of those. Arguments of 1, 2, 4 or 8 bytes travel in the other half and
+a result of that size comes back in the first register; anything else goes
+through the frame. The emitters call the
 machine's ideal functions (`load_frame`, `store_frame`, `call`,
 `jump_if_zero`, …) at compile time and write down the bytes they return.
 `doc/BASICS.md` shows how a machine defines an operator.

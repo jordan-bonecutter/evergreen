@@ -20,6 +20,7 @@ type Homes = struct {
     held: Vec(usize);
     calls: Vec(usize);
     bound: usize;
+    carriers: Vec(Option(usize));
 };
 
 impl Homes {
@@ -45,11 +46,20 @@ impl Homes {
             held: Vec(usize)::new(),
             calls: Vec(usize)::new(),
             bound: 0,
+            carriers: Vec(Option(usize))::new(),
         }
     }
 
     fn kept(count: usize) -> u64 {
         bit((count + SPARE) / 2) - bit(SPARE)
+    }
+
+    method& carrier(rank: usize) -> Option(usize) {
+        if rank < self.held.len - self.bound {
+            Option(usize)::some(self.held.len - 1 - rank)
+        } else {
+            Option(usize)::none()
+        }
     }
 
     mut method& assign(routine: &Routine, arguments: &Vec(Sized), count: usize) {
@@ -109,6 +119,7 @@ impl Homes {
         self.held.clear();
         self.calls.clear();
         self.calls.push(0);
+        self.carriers.clear();
         self.bound = (count + SPARE) / 2;
         for at in 0..routine.insts.len {
             let returning = routine.insts.index(at).kind == Inst::CALL && self.busy[at] != 0;
@@ -118,17 +129,28 @@ impl Homes {
         for i in 0..count {
             self.held.push(none);
         }
+        let rank: usize = 0;
         for slot in 0..none {
             let first = self.first[slot];
+            let given = routine.slots.index(slot).incoming.is_some();
+            let carrier = Option(usize)::none();
+            if given && whole(routine.slots.index(slot).size) {
+                carrier = self.carrier(rank);
+                rank += 1;
+            }
+            self.carriers.push(carrier);
             self.after.push(none);
             if self.width[slot] == 0 || first >= routine.insts.len {
                 continue;
             }
-            if routine.slots.index(slot).incoming.is_some() {
-                self.house(slot, 0, self.busy[0], self.calls[self.last[slot]] > 0, none);
-            } else {
+            if !given {
                 self.after[slot] = self.heads[first];
                 self.heads[first] = slot;
+            } else if carrier.is_some() && self.calls[self.last[slot]] == 0 && self.busy[0] & bit(carrier.unwrap()) == 0 {
+                self.held[carrier.unwrap()] = slot;
+                self.registers[slot] = carrier;
+            } else {
+                self.house(slot, 0, self.busy[0], true, none);
             }
         }
         for at in 0..routine.insts.len {

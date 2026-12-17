@@ -15,6 +15,7 @@ use plan::Plan;
 use program::Program;
 use program::padded;
 use routine::Routine;
+use sized::Sized;
 use span::Span;
 use std::map::HashMap;
 use transfer::Transfer;
@@ -39,6 +40,7 @@ type Backend = struct {
     operands: Vec(usize);
     pinned: Vec(bool);
     chosen: Vec(usize);
+    moves: Vec(Transfer);
     taken: Vec(usize);
     offsets: Vec(isize);
     outgoing: isize;
@@ -93,6 +95,7 @@ impl Backend {
             operands: Vec(usize)::new(),
             pinned: Vec(bool)::new(),
             chosen: Vec(usize)::new(),
+            moves: Vec(Transfer)::new(),
             taken: Vec(usize)::new(),
             offsets: Vec(isize)::new(),
             outgoing: 0,
@@ -424,15 +427,24 @@ impl Backend {
         self.put(self.encoders.enter, 1);
         self.preserve(self.encoders.store_frame);
         for i in 0..routine.slots.len {
-            let home = self.homes.registers[i];
-            if home.is_some() && routine.slots.index(i).incoming.is_some() {
-                self.frame(self.encoders.load_frame, home.unwrap(), self.offsets[i], routine.slots.index(i).size);
-            }
+            self.arrive(i, routine.slots.index(i).incoming.is_some(), routine.slots.index(i).size);
         }
         self.labels.clear();
         let at: usize = 0;
         while at < routine.insts.len {
             at += self.step(routine, at);
+        }
+    }
+
+    mut method& arrive(slot: usize, given: bool, size: usize) {
+        let home = self.homes.registers[slot];
+        let carrier = self.homes.carriers[slot];
+        if carrier.is_some() && home.is_some() {
+            self.carry(home.unwrap(), carrier.unwrap(), 8);
+        } else if carrier.is_some() {
+            self.frame(self.encoders.store_frame, carrier.unwrap(), self.offsets[slot], size);
+        } else if given && home.is_some() {
+            self.frame(self.encoders.load_frame, home.unwrap(), self.offsets[slot], size);
         }
     }
 
@@ -763,16 +775,80 @@ impl Backend {
 
     mut method& call(inst: Inst) {
         let offset = self.outgoing + padded(inst.size) as isize;
+        let rank: usize = 0;
         for i in 0..inst.count {
             let argument = self.program.arguments[inst.list + i];
-            self.send(offset, argument.place, argument.size);
+            let carrier = Option(usize)::none();
+            if whole(argument.size) {
+                carrier = self.homes.carrier(rank);
+                rank += 1;
+            }
+            if carrier.is_some() {
+                self.carried(carrier.unwrap(), argument);
+            } else {
+                self.send(offset, argument.place, argument.size);
+            }
             offset += padded(argument.size) as isize;
         }
+        self.deliver();
         self.call_fixups[inst.number] = self.placeholder(self.encoders.call, Option(usize)::none(), Option(usize)::none(), self.call_fixups[inst.number]);
         if whole(inst.size) {
             self.keep(inst.to, inst.size, FIRST);
         } else {
             self.receive(inst.to, self.outgoing, inst.size);
+        }
+    }
+
+    mut method& carried(to: usize, argument: Sized) {
+        let home = self.home(argument.place);
+        if home.is_none() {
+            self.moves.push(Transfer { encoder: self.encoders.load_frame, register: to, offset: self.at(argument.place), size: argument.size });
+        } else if home.unwrap() != to {
+            self.moves.push(Transfer { encoder: self.encoders.copy, register: to, offset: home.unwrap() as isize, size: 8 });
+        }
+    }
+
+    mut method& deliver() {
+        let stuck = false;
+        while !self.moves.is_empty() {
+            if stuck {
+                self.detour(self.moves[0].register);
+            }
+            stuck = true;
+            let i: usize = 0;
+            while i < self.moves.len {
+                let move = self.moves[i];
+                if self.awaited(move.register) {
+                    i += 1;
+                    continue;
+                }
+                if move.encoder == self.encoders.copy {
+                    self.carry(move.register, move.offset as usize, 8);
+                } else {
+                    self.frame(move.encoder, move.register, move.offset, move.size);
+                }
+                self.moves.remove(i);
+                stuck = false;
+            }
+        }
+    }
+
+    method& awaited(register: usize) -> bool {
+        for i in 0..self.moves.len {
+            if self.moves[i].encoder == self.encoders.copy && self.moves[i].offset == register as isize {
+                return true;
+            }
+        }
+        false
+    }
+
+    mut method& detour(register: usize) {
+        let spare: usize = FIRST;
+        self.carry(spare, register, 8);
+        for i in 0..self.moves.len {
+            if self.moves[i].encoder == self.encoders.copy && self.moves[i].offset == register as isize {
+                self.moves[i].offset = spare as isize;
+            }
         }
     }
 
