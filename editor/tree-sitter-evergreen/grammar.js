@@ -1,0 +1,563 @@
+/**
+ * @file Evergreen grammar for tree-sitter
+ * @license MIT
+ *
+ * Follows the compiler's own lexer and parser: compiler/lexer.evg,
+ * compiler/parser.evg and the precedence table in compiler/operator.evg.
+ */
+
+/// <reference types="tree-sitter-cli/dsl" />
+// @ts-check
+
+// compiler/operator.evg `level`, shifted up by one; every level is left
+// associative because `binary` recurses with `level + 1`.
+const PREC = {
+  iff: 1,
+  implies: 2,
+  or: 3,
+  and: 4,
+  compare: 5,
+  bit_or: 6,
+  bit_xor: 7,
+  bit_and: 8,
+  shift: 9,
+  additive: 10,
+  multiplicative: 11,
+  cast: 12,
+  // A statement that starts with `if` or `{` ends at its closing brace.
+  statement: 20,
+};
+
+const BINARY = [
+  ['<=>', PREC.iff],
+  ['=>', PREC.implies],
+  ['||', PREC.or],
+  ['&&', PREC.and],
+  ['==', PREC.compare],
+  ['!=', PREC.compare],
+  ['<', PREC.compare],
+  ['<=', PREC.compare],
+  ['>', PREC.compare],
+  ['>=', PREC.compare],
+  ['|', PREC.bit_or],
+  ['^', PREC.bit_xor],
+  ['&', PREC.bit_and],
+  ['<<', PREC.shift],
+  ['>>', PREC.shift],
+  ['+', PREC.additive],
+  ['-', PREC.additive],
+  ['++', PREC.additive],
+  ['*', PREC.multiplicative],
+  ['/', PREC.multiplicative],
+  ['%', PREC.multiplicative],
+];
+
+const COMPOUND = ['+=', '-=', '*=', '/=', '%='];
+
+/**
+ * The compiler parses an expression in one of two modes: the full one, and a
+ * "bare" one (`Parser::bare`) used where a `{` must open a block: `if`,
+ * `while` and `for` headers, `->` results, `where`/`ensures` conditions,
+ * `forall` guards and `update` targets. A bare expression never continues
+ * into a struct literal. Both modes produce the same node names; the bare
+ * rules are hidden and aliased.
+ *
+ * @param {boolean} bare
+ */
+function expressions(bare) {
+  const p = bare ? '_bare_' : '_';
+  /** @param {any} $ @param {string} name */
+  const node = ($, name) => (bare ? alias($[p + name], $[name]) : $[name]);
+  /** @param {any} $ */
+  const expression = ($) => $[p + 'expression'];
+  /** @param {any} $ */
+  const formula = ($) => $[p + 'formula'];
+  /** @param {any} $ */
+  const operand = ($) => $[p + 'operand'];
+  /** @param {any} $ */
+  const postfix = ($) => $[p + 'postfix'];
+  const name = (/** @type {string} */ rule) => (bare ? p + rule : rule);
+
+  return {
+    // A function's `= operation` body takes the rest of the expression, so a
+    // function expression is never an operand.
+    [p + 'expression']: ($) => choice(
+      formula($),
+      node($, 'function_expression'),
+    ),
+
+    [p + 'formula']: ($) => choice(
+      node($, 'binary_expression'),
+      node($, 'cast_expression'),
+      operand($),
+    ),
+
+    // `fn(...) -> T { ... }`, `fn(...) -> T = op` and `ideal fn name(...)`.
+    // In `n: ideal fn(...)` the `ideal` belongs to the function, as in
+    // `Parser::arguments`.
+    [name('function_expression')]: ($) => {
+      const rest = [
+        $._signature,
+        choice(
+          field('body', $.block),
+          seq('=', field('body', expression($))),
+        ),
+      ];
+      return choice(
+        seq('fn', ...rest),
+        prec(1, seq($.ideal, 'fn', optional(field('name', $.identifier)), ...rest)),
+      );
+    },
+
+    // `Parser::unary`: what `as` and the unary operators apply to.
+    [p + 'operand']: ($) => choice(
+      node($, 'unary_expression'),
+      node($, 'borrow_expression'),
+      postfix($),
+    ),
+
+    [name('binary_expression')]: ($) => choice(...BINARY.map(([operator, level]) =>
+      prec.left(/** @type {number} */ (level), seq(
+        field('left', formula($)),
+        // @ts-ignore
+        field('operator', operator),
+        field('right', formula($)),
+      )),
+    )),
+
+    [name('cast_expression')]: ($) => prec.left(PREC.cast, seq(
+      field('value', choice(node($, 'cast_expression'), operand($))),
+      'as',
+      field('type', operand($)),
+    )),
+
+    [name('unary_expression')]: ($) => seq(
+      field('operator', choice('-', '!', '*')),
+      field('operand', operand($)),
+    ),
+
+    [name('borrow_expression')]: ($) => seq(
+      '&',
+      optional($.mutable_specifier),
+      field('value', operand($)),
+    ),
+
+    // `Parser::postfix`.
+    [p + 'postfix']: ($) => choice(
+      node($, 'call_expression'),
+      node($, 'field_expression'),
+      node($, 'path_expression'),
+      node($, 'index_expression'),
+      ...(bare ? [] : [$.struct_expression]),
+      $._primary,
+    ),
+
+    [name('call_expression')]: ($) => seq(
+      field('function', postfix($)),
+      field('arguments', $.arguments),
+    ),
+
+    [name('field_expression')]: ($) => seq(
+      field('value', postfix($)),
+      '.',
+      field('field', alias($.identifier, $.field_identifier)),
+    ),
+
+    [name('path_expression')]: ($) => seq(
+      field('path', postfix($)),
+      '::',
+      field('name', $.identifier),
+    ),
+
+    [name('index_expression')]: ($) => seq(
+      field('value', postfix($)),
+      '[',
+      field('index', choice($._expression, $.range)),
+      ']',
+    ),
+  };
+}
+
+/**
+ * @param {RuleOrLiteral} rule
+ * @param {RuleOrLiteral} separator
+ */
+function sepTrailing(rule, separator) {
+  return optional(seq(rule, repeat(seq(separator, rule)), optional(separator)));
+}
+
+module.exports = grammar({
+  name: 'evergreen',
+
+  extras: ($) => [/\s/, $.line_comment],
+
+  word: ($) => $.identifier,
+
+  supertypes: ($) => [$._expression, $._statement, $._item],
+
+  conflicts: ($) => [],
+
+  rules: {
+    source_file: ($) => repeat(choice($._item, $.impl_block)),
+
+    // ---------------------------------------------------------------- items
+
+    _item: ($) => choice(
+      $.use_declaration,
+      $.type_declaration,
+      $.const_declaration,
+      $.function_declaration,
+    ),
+
+    use_declaration: ($) => seq('use', field('path', $.use_path), ';'),
+
+    use_path: ($) => seq(
+      $.identifier,
+      repeat(seq('::', $.identifier)),
+      optional(seq('::', $.use_wildcard)),
+    ),
+
+    use_wildcard: (_) => '*',
+
+    // `type` and `const` both make a CONST node; they are kept apart here so
+    // a type's name can be highlighted as a type.
+    type_declaration: ($) => seq(
+      'type',
+      field('name', $.identifier),
+      optional(seq(':', field('type', $._expression))),
+      '=',
+      field('value', $._expression),
+      ';',
+    ),
+
+    const_declaration: ($) => seq(
+      'const',
+      field('name', $.identifier),
+      optional(seq(':', field('type', $._expression))),
+      '=',
+      field('value', $._expression),
+      ';',
+    ),
+
+    function_declaration: ($) => seq(
+      optional($.ideal),
+      'fn',
+      field('name', $.identifier),
+      $._signature,
+      $._item_body,
+    ),
+
+    // `method` takes `self`, `method&` takes `&self`, `mut method&` takes
+    // `&mut self`.
+    method_declaration: ($) => seq(
+      field('receiver', $.receiver),
+      field('name', $.identifier),
+      $._signature,
+      $._item_body,
+    ),
+
+    receiver: ($) => choice(
+      'method',
+      seq('method', '&'),
+      seq($.mutable_specifier, 'method', '&'),
+    ),
+
+    ideal: (_) => 'ideal',
+
+    mutable_specifier: (_) => 'mut',
+
+    _signature: ($) => seq(
+      field('parameters', $.parameters),
+      optional(seq('->', field('result', $._bare_expression))),
+      repeat(choice($.requires_clause, $.ensures_clause)),
+      optional($.trustme_clause),
+    ),
+
+    // A body after `=` is an operation, as in `= register_op(...)`.
+    _item_body: ($) => choice(
+      field('body', $.block),
+      seq('=', field('body', $._expression), ';'),
+    ),
+
+    parameters: ($) => seq('(', sepTrailing($.parameter, ','), ')'),
+
+    parameter: ($) => seq(
+      field('name', $.identifier),
+      ':',
+      field('type', $._expression),
+    ),
+
+    requires_clause: ($) => seq('where', field('condition', $._bare_expression)),
+
+    ensures_clause: ($) => seq('ensures', field('condition', $._bare_expression)),
+
+    trustme_clause: ($) => seq('by', '{', $.trustme, '}'),
+
+    trustme: (_) => 'trustme',
+
+    impl_block: ($) => seq(
+      'impl',
+      field('name', $.identifier),
+      field('body', $.member_list),
+    ),
+
+    member_list: ($) => seq('{', repeat(choice($._item, $.method_declaration)), '}'),
+
+    // ---------------------------------------------------------- statements
+
+    block: ($) => seq(
+      '{',
+      repeat($._statement),
+      optional(field('value', $._expression)),
+      '}',
+    ),
+
+    _statement: ($) => choice(
+      $.let_declaration,
+      $.while_statement,
+      $.for_statement,
+      $.break_statement,
+      $.continue_statement,
+      $.return_statement,
+      alias($._fact_statement, $.fact),
+      $.update_statement,
+      $.assignment,
+      $.compound_assignment,
+      $.expression_statement,
+      prec(PREC.statement, $.if_expression),
+      prec(PREC.statement, $.block),
+      $.empty_statement,
+    ),
+
+    empty_statement: (_) => ';',
+
+    let_declaration: ($) => seq(
+      'let',
+      field('name', $.identifier),
+      optional(seq(':', field('type', $._expression))),
+      '=',
+      field('value', $._expression),
+      ';',
+    ),
+
+    while_statement: ($) => seq(
+      'while',
+      field('condition', $._bare_expression),
+      field('body', $.block),
+    ),
+
+    // `for i in a..b` counts; `for x in e` calls `e.next()`.
+    for_statement: ($) => seq(
+      'for',
+      field('name', $.identifier),
+      'in',
+      choice(
+        seq(field('start', $._bare_expression), '..', field('end', $._bare_expression)),
+        field('iterable', $._bare_expression),
+      ),
+      field('body', $.block),
+    ),
+
+    break_statement: (_) => seq('break', ';'),
+
+    continue_statement: (_) => seq('continue', ';'),
+
+    return_statement: ($) => seq('return', optional(field('value', $._expression)), ';'),
+
+    _fact_statement: ($) => seq(
+      'fact',
+      field('name', $.identifier),
+      '=',
+      field('value', $._expression),
+      optional($.trustme_clause),
+      ';',
+    ),
+
+    update_statement: ($) => seq(
+      'update',
+      field('fact', $._bare_expression),
+      'with',
+      field('promises', $.promise_list),
+      'by',
+      field('body', $.block),
+    ),
+
+    promise_list: ($) => seq('{', repeat(seq($._expression, ';')), '}'),
+
+    assignment: ($) => seq(
+      field('left', $._expression),
+      '=',
+      field('right', $._expression),
+      ';',
+    ),
+
+    compound_assignment: ($) => seq(
+      field('left', $._expression),
+      field('operator', choice(...COMPOUND)),
+      field('right', $._expression),
+      ';',
+    ),
+
+    expression_statement: ($) => seq($._expression, ';'),
+
+    // --------------------------------------------------------- expressions
+
+    ...expressions(false),
+    ...expressions(true),
+
+    range: ($) => seq(
+      field('start', $._expression),
+      '..',
+      field('end', $._expression),
+    ),
+
+    // `Parser::starts_literal`: a name, path or call followed by `{` and
+    // then `}` or `field:`. Never in a bare expression.
+    struct_expression: ($) => seq(
+      field('type', $._postfix),
+      field('body', $.field_initializer_list),
+    ),
+
+    field_initializer_list: ($) => seq('{', sepTrailing($.field_initializer, ','), '}'),
+
+    field_initializer: ($) => seq(
+      field('field', alias($.identifier, $.field_identifier)),
+      ':',
+      field('value', $._expression),
+    ),
+
+    arguments: ($) => seq('(', sepTrailing(choice($._expression, $.named_argument), ','), ')'),
+
+    // `n: ideal len` passes an ideal expression by name.
+    named_argument: ($) => seq(
+      field('name', $.identifier),
+      ':',
+      optional($.ideal),
+      field('value', $._expression),
+    ),
+
+    _primary: ($) => choice(
+      $.number,
+      $.char_literal,
+      $.string,
+      $.boolean,
+      $.unit,
+      $.parenthesized_expression,
+      $.array_expression,
+      $.repeat_expression,
+      $.block,
+      $.if_expression,
+      $.struct_type,
+      $.make_type_expression,
+      $.forall_expression,
+      $.identifier,
+      // `fn` and `type` are also the names of builtin types, and `ideal`
+      // not followed by `fn` is a plain name.
+      prec(-2, alias('fn', $.identifier)),
+      alias('type', $.identifier),
+      prec(-2, alias('ideal', $.identifier)),
+      // `Parser::statement`: `fact` and `update` start a statement only
+      // when a name follows them.
+      prec(1, alias('fact', $.identifier)),
+      prec(1, alias('update', $.identifier)),
+    ),
+
+    parenthesized_expression: ($) => seq('(', $._expression, ')'),
+
+    unit: (_) => seq('(', ')'),
+
+    array_expression: ($) => seq('[', sepTrailing($._expression, ','), ']'),
+
+    repeat_expression: ($) => seq(
+      '[',
+      field('value', $._expression),
+      ';',
+      field('count', $._expression),
+      ']',
+    ),
+
+    if_expression: ($) => seq(
+      'if',
+      field('condition', $._bare_expression),
+      field('consequence', $.block),
+      optional(field('alternative', $.else_clause)),
+    ),
+
+    else_clause: ($) => seq('else', choice($.block, $.if_expression)),
+
+    // Like `Parser::body`, a `where` or `impl` after the fields always
+    // belongs to the struct.
+    struct_type: ($) => prec.right(seq(
+      'struct',
+      field('fields', $.field_declaration_list),
+      optional(seq('where', field('facts', $.fact_list))),
+      optional(seq('impl', field('members', $.member_list))),
+    )),
+
+    field_declaration_list: ($) => seq('{', repeat($.field_declaration), '}'),
+
+    field_declaration: ($) => seq(
+      field('name', alias($.identifier, $.field_identifier)),
+      ':',
+      field('type', $._expression),
+      ';',
+    ),
+
+    fact_list: ($) => seq('{', repeat($.fact), '}'),
+
+    fact: ($) => seq(
+      'fact',
+      field('name', $.identifier),
+      '=',
+      field('value', $._expression),
+      ';',
+    ),
+
+    make_type_expression: ($) => seq(
+      field('function', alias('make_type', $.identifier)),
+      field('arguments', $.arguments),
+      optional(seq('impl', field('members', $.member_list))),
+    ),
+
+    forall_expression: ($) => seq(
+      'forall',
+      '(',
+      field('name', $.identifier),
+      ':',
+      field('type', $._expression),
+      ')',
+      optional(seq('where', field('guard', $._bare_expression))),
+      field('body', $.block),
+    ),
+
+    // ------------------------------------------------------------- tokens
+
+    boolean: (_) => choice('true', 'false'),
+
+    // `0x1F`, `0b1010`, `1_000`: a digit, then letters, digits and `_`.
+    number: (_) => /[0-9][0-9A-Za-z_]*/,
+
+    char_literal: (_) => token(seq("'", choice(/[^\\']/, /\\./), "'")),
+
+    // `"text {expression} more"`; `\{` writes a brace.
+    string: ($) => seq(
+      '"',
+      repeat(choice(
+        $.string_content,
+        $.escape_sequence,
+        $.interpolation,
+      )),
+      token.immediate('"'),
+    ),
+
+    string_content: (_) => token.immediate(prec(1, /[^"\\{]+/)),
+
+    escape_sequence: (_) => token.immediate(/\\./),
+
+    interpolation: ($) => seq(token.immediate('{'), $._expression, '}'),
+
+    identifier: (_) => /[A-Za-z_][A-Za-z0-9_]*/,
+
+    line_comment: (_) => token(seq('//', /[^\n]*/)),
+  },
+});

@@ -1,0 +1,243 @@
+==================
+Requires, ensures and trustme
+==================
+
+fn sum(data: &array_head(u8, n: ideal len), len: usize) -> usize
+    where len > 0
+    ensures result >= 0
+{
+    0
+}
+
+fn allocate(bytes: usize) -> usize by {trustme} {
+    0
+}
+
+---
+
+(source_file
+  (function_declaration
+    name: (identifier)
+    parameters: (parameters
+      (parameter
+        name: (identifier)
+        type: (borrow_expression
+          value: (call_expression
+            function: (identifier)
+            arguments: (arguments
+              (identifier)
+              (named_argument
+                name: (identifier)
+                (ideal)
+                value: (identifier))))))
+      (parameter
+        name: (identifier)
+        type: (identifier)))
+    result: (identifier)
+    (requires_clause
+      condition: (binary_expression
+        left: (identifier)
+        right: (number)))
+    (ensures_clause
+      condition: (binary_expression
+        left: (identifier)
+        right: (number)))
+    body: (block
+      value: (number)))
+  (function_declaration
+    name: (identifier)
+    parameters: (parameters
+      (parameter
+        name: (identifier)
+        type: (identifier)))
+    result: (identifier)
+    (trustme_clause
+      (trustme))
+    body: (block
+      value: (number))))
+
+==================
+An operation body after `=`
+==================
+
+impl U64 {
+    method div(other: Self) -> Self = register_op(divide, operands: [RAX, ()], result: RAX);
+}
+
+---
+
+(source_file
+  (impl_block
+    name: (identifier)
+    body: (member_list
+      (method_declaration
+        receiver: (receiver)
+        name: (identifier)
+        parameters: (parameters
+          (parameter
+            name: (identifier)
+            type: (identifier)))
+        result: (identifier)
+        body: (call_expression
+          function: (identifier)
+          arguments: (arguments
+            (identifier)
+            (named_argument
+              name: (identifier)
+              value: (array_expression
+                (identifier)
+                (unit)))
+            (named_argument
+              name: (identifier)
+              value: (identifier))))))))
+
+==================
+Forall in an ensures, before the body
+==================
+
+fn initialize(to: &mut array_head(u8 | (), n: ideal count), count: usize)
+    ensures forall(i: Integer) where 0 <= i && i < count { typeof(to[i]) == u8 }
+{
+}
+
+---
+
+(source_file
+  (function_declaration
+    name: (identifier)
+    parameters: (parameters
+      (parameter
+        name: (identifier)
+        type: (borrow_expression
+          (mutable_specifier)
+          value: (call_expression
+            function: (identifier)
+            arguments: (arguments
+              (binary_expression
+                left: (identifier)
+                right: (unit))
+              (named_argument
+                name: (identifier)
+                (ideal)
+                value: (identifier))))))
+      (parameter
+        name: (identifier)
+        type: (identifier)))
+    (ensures_clause
+      condition: (forall_expression
+        name: (identifier)
+        type: (identifier)
+        guard: (binary_expression
+          left: (binary_expression
+            left: (number)
+            right: (identifier))
+          right: (binary_expression
+            left: (identifier)
+            right: (identifier)))
+        body: (block
+          value: (binary_expression
+            left: (call_expression
+              function: (identifier)
+              arguments: (arguments
+                (index_expression
+                  value: (identifier)
+                  index: (identifier))))
+            right: (identifier)))))
+    body: (block)))
+
+==================
+Facts, update and a fact taken on trust
+==================
+
+type Counter = struct {
+    count: usize;
+    limit: usize;
+} where {
+    fact fits = self.count <= self.limit;
+};
+
+fn f(c: &mut Counter) {
+    update c.fits with {
+        c.count == old(c.count) + 1;
+    } by {
+        c.count += 1;
+    }
+    fact positive = c.limit > 0 by {trustme};
+    update(c);
+    fact.x = 1;
+}
+
+---
+
+(source_file
+  (type_declaration
+    name: (identifier)
+    value: (struct_type
+      fields: (field_declaration_list
+        (field_declaration
+          name: (field_identifier)
+          type: (identifier))
+        (field_declaration
+          name: (field_identifier)
+          type: (identifier)))
+      facts: (fact_list
+        (fact
+          name: (identifier)
+          value: (binary_expression
+            left: (field_expression
+              value: (identifier)
+              field: (field_identifier))
+            right: (field_expression
+              value: (identifier)
+              field: (field_identifier)))))))
+  (function_declaration
+    name: (identifier)
+    parameters: (parameters
+      (parameter
+        name: (identifier)
+        type: (borrow_expression
+          (mutable_specifier)
+          value: (identifier))))
+    body: (block
+      (update_statement
+        fact: (field_expression
+          value: (identifier)
+          field: (field_identifier))
+        promises: (promise_list
+          (binary_expression
+            left: (field_expression
+              value: (identifier)
+              field: (field_identifier))
+            right: (binary_expression
+              left: (call_expression
+                function: (identifier)
+                arguments: (arguments
+                  (field_expression
+                    value: (identifier)
+                    field: (field_identifier))))
+              right: (number))))
+        body: (block
+          (compound_assignment
+            left: (field_expression
+              value: (identifier)
+              field: (field_identifier))
+            right: (number))))
+      (fact
+        name: (identifier)
+        value: (binary_expression
+          left: (field_expression
+            value: (identifier)
+            field: (field_identifier))
+          right: (number))
+        (trustme_clause
+          (trustme)))
+      (expression_statement
+        (call_expression
+          function: (identifier)
+          arguments: (arguments
+            (identifier))))
+      (assignment
+        left: (field_expression
+          value: (identifier)
+          field: (field_identifier))
+        right: (number)))))

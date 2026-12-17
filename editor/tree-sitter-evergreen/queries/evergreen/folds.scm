@@ -1,0 +1,15 @@
+[
+  (function_declaration)
+  (method_declaration)
+  (impl_block)
+  (type_declaration)
+  (const_declaration)
+  (block)
+  (member_list)
+  (field_declaration_list)
+  (fact_list)
+  (promise_list)
+  (field_initializer_list)
+  (arguments)
+  (array_expression)
+] @fold
