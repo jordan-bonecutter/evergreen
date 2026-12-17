@@ -499,7 +499,7 @@ impl Verifier {
 
     mut method& region(count: usize, shared: bool) -> usize {
         for i in 0..count {
-            self.exposed.push(Exposure { shared: shared, remote: shared, vague: false, origin: Origin::none(), planes: Span { start: 0, count: 0 } });
+            self.exposed.push(Exposure { shared: shared, remote: shared, vague: false, known: false, origin: Origin::none(), planes: Span { start: 0, count: 0 } });
         }
         self.exposed.len - count
     }
@@ -593,6 +593,7 @@ impl Verifier {
             let cell = self.cells[i];
             if cell.region == old.region {
                 cell.region = region;
+                self.exposed[region].known = true;
             }
             if cell.region != region || !self.homed(cell) {
                 self.cells[kept] = cell;
@@ -870,12 +871,19 @@ impl Verifier {
     }
 
     method& find(spot: Spot, size: usize, kind: usize) -> usize {
-        for i in 0..self.cells.len {
-            if self.cells[i].covers(spot, size, kind) {
-                return i;
+        let at = if self.exposed[spot.region].known { self.cells.len } else { 0 };
+        while at != 0 {
+            at -= 1;
+            if self.cells[at].covers(spot, size, kind) {
+                return at;
             }
         }
         self.cells.len
+    }
+
+    mut method& remember(cell: Cell) {
+        self.exposed[cell.region].known = true;
+        self.cells.push(cell);
     }
 
     mut method& clear(region: usize, from: usize, to: usize) {
@@ -886,6 +894,9 @@ impl Verifier {
     mut method& forget(region: usize, from: usize, to: usize) {
         self.wiped.push(Wipe { region: region, from: from, to: to });
         self.unsettle(region, from, to);
+        if !self.exposed[region].known {
+            return;
+        }
         let kept: usize = 0;
         for i in 0..self.cells.len {
             if !self.cells[i].within(region, from, to) {
@@ -920,7 +931,7 @@ impl Verifier {
         if at < self.cells.len {
             self.cells[at] = cell;
         } else if !self.exposed[spot.region].vague {
-            self.cells.push(cell);
+            self.remember(cell);
             self.outlast(cell);
         }
         cell.term
@@ -1004,7 +1015,7 @@ impl Verifier {
         if at < self.cells.len {
             self.cells[at].term = cell.term;
         } else if !self.exposed[cell.region].vague {
-            self.cells.push(cell);
+            self.remember(cell);
             self.outlast(cell);
         }
     }
@@ -1040,7 +1051,7 @@ impl Verifier {
         if at < self.cells.len {
             self.cells[at].term = term;
         } else if !self.exposed[spot.region].vague {
-            self.cells.push(Cell { region: spot.region, offset: spot.offset, size: size, term: term, ty: ty, kind: Cell::TAG });
+            self.remember(Cell { region: spot.region, offset: spot.offset, size: size, term: term, ty: ty, kind: Cell::TAG });
         }
     }
 
@@ -1073,7 +1084,7 @@ impl Verifier {
         let size = self.extent(ty);
         self.clear(spot.region, spot.offset, spot.offset + size);
         if !self.exposed[spot.region].vague {
-            self.cells.push(Cell { region: spot.region, offset: spot.offset, size: size, term: term, ty: ty, kind: Cell::VALUE });
+            self.remember(Cell { region: spot.region, offset: spot.offset, size: size, term: term, ty: ty, kind: Cell::VALUE });
         }
     }
 
@@ -1118,7 +1129,7 @@ impl Verifier {
                 cell.term = self.rehome(cell.term, cell.spot());
             }
             if !self.exposed[to.region].vague {
-                self.cells.push(cell);
+                self.remember(cell);
             }
         }
     }
@@ -1343,7 +1354,7 @@ impl Verifier {
             let tags = if at < self.cells.len { Option(Cell)::some(self.cells[at]) } else { Option(Cell)::none() };
             self.forget(whole.region, whole.offset, whole.offset + self.reach(inst.ty));
             if tags.is_some() {
-                self.cells.push(tags.unwrap());
+                self.remember(tags.unwrap());
             }
         }
         let term = self.prover.fresh("element");
@@ -1873,7 +1884,7 @@ impl Verifier {
         self.cells.clear();
         for i in 0..merged.len {
             if !self.exposed[merged[i].region].vague {
-                self.cells.push(merged[i]);
+                self.remember(merged[i]);
             }
         }
     }
