@@ -243,26 +243,30 @@ impl Backend {
         }
     }
 
-    mut method& encoded(encoder: usize, register: Option(usize), distance: isize) -> Value {
+    mut method& encoded(encoder: usize, first: Option(usize), second: Option(usize), distance: isize) -> Value {
         let count: usize = 1;
-        if register.is_some() {
-            self.pass(self.registers[register.unwrap()]);
-            count = 2;
+        if first.is_some() {
+            self.pass(self.registers[first.unwrap()]);
+            count += 1;
+        }
+        if second.is_some() {
+            self.pass(self.registers[second.unwrap()]);
+            count += 1;
         }
         self.number(distance);
         self.evaluator.call(encoder, count, 0)
     }
 
-    mut method& placeholder(encoder: usize, register: Option(usize), next: usize) -> usize {
+    mut method& placeholder(encoder: usize, first: Option(usize), second: Option(usize), next: usize) -> usize {
         let at = self.code.len;
-        let bytes = self.encoded(encoder, register, 0);
+        let bytes = self.encoded(encoder, first, second, 0);
         self.append(bytes);
-        self.fixups.push(Fixup { at: at, length: self.code.len - at, encoder: encoder, register: register, next: next });
+        self.fixups.push(Fixup { at: at, length: self.code.len - at, encoder: encoder, first: first, second: second, next: next });
         self.fixups.len - 1
     }
 
     mut method& patch(fixup: Fixup, to: usize) {
-        let value = self.encoded(fixup.encoder, fixup.register, to as isize - (fixup.at + fixup.length) as isize);
+        let value = self.encoded(fixup.encoder, fixup.first, fixup.second, to as isize - (fixup.at + fixup.length) as isize);
         let end = self.code.len;
         self.append(value);
         if self.code.len - end != fixup.length {
@@ -353,7 +357,7 @@ impl Backend {
             self.fail("a machine operation takes at most {MOST} values");
         }
         let fixed = info.emit.kind != Value::FUNCTION;
-        let plan = Plan { known: true, operands: Span { start: self.operands.len, count: info.count }, result: Option(usize)::none(), emit: info.emit, fixed: fixed || info.result.kind != Value::UNIT, busy: 0 };
+        let plan = Plan { known: true, operands: Span { start: self.operands.len, count: info.count }, result: Option(usize)::none(), emit: info.emit, branch: info.branch, fixed: fixed || info.result.kind != Value::UNIT, busy: 0 };
         let pinned = info.operands.span();
         for i in 0..info.count {
             let pin = if i < pinned.count { self.evaluator.values[pinned.start + i] } else { Value::unit() };
@@ -428,16 +432,49 @@ impl Backend {
         self.labels.clear();
         let at: usize = 0;
         while at < routine.insts.len {
-            let inst = routine.insts[at];
-            if inst.kind == Inst::IF && leaves(routine, at) && routine.insts.index(at + 2).number != 0 {
-                let register = self.fetch(inst.from, inst.size, FIRST);
-                self.branch(self.encoders.jump_if_zero, Option(usize)::some(register), routine.insts.index(at + 2).number - 1);
-                at += 4;
-            } else {
-                self.inst(inst);
-                at += 1;
-            }
+            at += self.step(routine, at);
         }
+    }
+
+    mut method& step(routine: &Routine, at: usize) -> usize {
+        let inst = routine.insts[at];
+        let decided = self.decides(routine, at);
+        let test = at + decided as usize;
+        let asked = routine.insts[test];
+        if asked.kind != Inst::IF {
+            self.inst(inst);
+            return 1;
+        }
+        let encoder = self.encoders.jump_if_zero;
+        let first: usize = FIRST;
+        let second = Option(usize)::none();
+        if decided {
+            let plan = self.plan(inst.number);
+            self.gather(inst, plan);
+            encoder = plan.branch.id();
+            first = self.chosen[0];
+            second = Option(usize)::some(self.chosen[1]);
+        } else {
+            first = self.fetch(asked.from, asked.size, FIRST);
+        }
+        if leaves(routine, test) {
+            self.branch(encoder, Option(usize)::some(first), second, routine.insts.index(test + 2).number - 1);
+            return test + 4 - at;
+        }
+        let pending = self.placeholder(encoder, Option(usize)::some(first), second, 0);
+        self.open(Inst::IF, pending);
+        test + 1 - at
+    }
+
+    mut method& decides(routine: &Routine, at: usize) -> bool {
+        let inst = routine.insts.index(at);
+        if inst.kind != Inst::OP || inst.count != 2 || at + 1 >= routine.insts.len {
+            return false;
+        }
+        let next = routine.insts.index(at + 1);
+        let slot = inst.to.slot;
+        let alone = self.homes.first[slot] == at && self.homes.last[slot] == at + 1;
+        next.kind == Inst::IF && next.from.slot == slot && next.from.offset == inst.to.offset && alone && self.plan(inst.number).branch.kind == Value::FUNCTION
     }
 
     method& used() -> u64 {
@@ -544,14 +581,12 @@ impl Backend {
             self.call(inst);
         } else if kind == Inst::BLOCK || kind == Inst::LOOP {
             self.open(kind, 0);
-        } else if kind == Inst::IF {
-            self.test(inst);
         } else if kind == Inst::ELSE {
             self.otherwise();
         } else if kind == Inst::END {
             self.close();
         } else if kind == Inst::BRANCH {
-            self.branch(self.encoders.jump, Option(usize)::none(), inst.number);
+            self.branch(self.encoders.jump, Option(usize)::none(), Option(usize)::none(), inst.number);
         } else if kind == Inst::RETURN {
             self.leave(inst);
         } else {
@@ -601,7 +636,7 @@ impl Backend {
 
     mut method& data_address(inst: Inst) {
         let register = self.target(inst.to);
-        self.data_fixups[inst.number] = self.placeholder(self.encoders.data_address, Option(usize)::some(register), self.data_fixups[inst.number]);
+        self.data_fixups[inst.number] = self.placeholder(self.encoders.data_address, Option(usize)::some(register), Option(usize)::none(), self.data_fixups[inst.number]);
         self.keep(inst.to, 8, register);
     }
 
@@ -668,8 +703,7 @@ impl Backend {
         self.keep(inst.to, 8, register);
     }
 
-    mut method& operation(inst: Inst) {
-        let plan = self.plan(inst.number);
+    mut method& gather(inst: Inst, plan: Plan) -> u64 {
         let form: u64 = 0;
         self.chosen.clear();
         for i in 0..inst.count {
@@ -683,6 +717,12 @@ impl Backend {
             self.chosen.push(register);
             form = form << 6 | register as u64;
         }
+        form
+    }
+
+    mut method& operation(inst: Inst) {
+        let plan = self.plan(inst.number);
+        let form = self.gather(inst, plan);
         let result = plan.result.or(FIRST);
         let home = self.home(inst.to);
         if !plan.fixed && home.is_some() && !self.chosen.contains(&home.unwrap()) {
@@ -729,7 +769,7 @@ impl Backend {
             self.send(offset, argument.place, argument.size);
             offset += padded(argument.size) as isize;
         }
-        self.call_fixups[inst.number] = self.placeholder(self.encoders.call, Option(usize)::none(), self.call_fixups[inst.number]);
+        self.call_fixups[inst.number] = self.placeholder(self.encoders.call, Option(usize)::none(), Option(usize)::none(), self.call_fixups[inst.number]);
         if whole(inst.size) {
             self.keep(inst.to, inst.size, FIRST);
         } else {
@@ -741,18 +781,12 @@ impl Backend {
         self.labels.push(Label { kind: kind, start: self.code.len, pending: pending, exits: 0 });
     }
 
-    mut method& test(inst: Inst) {
-        let register = self.fetch(inst.from, inst.size, FIRST);
-        let pending = self.placeholder(self.encoders.jump_if_zero, Option(usize)::some(register), 0);
-        self.open(Inst::IF, pending);
-    }
-
     mut method& otherwise() {
         if self.labels.len == 0 || self.labels.last().kind != Inst::IF {
             self.fail("`else` without `if`");
         }
         let last = self.labels.len - 1;
-        let exits = self.placeholder(self.encoders.jump, Option(usize)::none(), self.labels[last].exits);
+        let exits = self.placeholder(self.encoders.jump, Option(usize)::none(), Option(usize)::none(), self.labels[last].exits);
         self.land(self.labels[last].pending, self.code.len);
         self.labels[last].exits = exits;
         self.labels[last].pending = 0;
@@ -764,10 +798,10 @@ impl Backend {
         self.land(label.exits, self.code.len);
     }
 
-    mut method& branch(encoder: usize, register: Option(usize), depth: usize) {
+    mut method& branch(encoder: usize, first: Option(usize), second: Option(usize), depth: usize) {
         let target = self.labels.len - 1 - depth;
         let label = self.labels[target];
-        let jump = self.placeholder(encoder, register, label.exits);
+        let jump = self.placeholder(encoder, first, second, label.exits);
         if label.kind == Inst::LOOP {
             self.patch(self.fixups[jump], label.start);
         } else {
@@ -787,7 +821,11 @@ impl Backend {
 }
 
 fn leaves(routine: &Routine, at: usize) -> bool {
-    at + 3 < routine.insts.len && routine.insts.index(at + 1).kind == Inst::ELSE && routine.insts.index(at + 2).kind == Inst::BRANCH && routine.insts.index(at + 3).kind == Inst::END
+    if at + 3 >= routine.insts.len || routine.insts.index(at + 1).kind != Inst::ELSE || routine.insts.index(at + 3).kind != Inst::END {
+        return false;
+    }
+    let branch = routine.insts.index(at + 2);
+    branch.kind == Inst::BRANCH && branch.number != 0
 }
 
 fn chunk(left: usize) -> usize {
@@ -802,7 +840,7 @@ fn chunk(left: usize) -> usize {
 
 fn emit(evaluator: &mut Evaluator, program: &Program) -> Vec(u8) {
     let backend = Backend::new(evaluator, program);
-    let header = backend.placeholder(backend.header, Option(usize)::none(), 0);
+    let header = backend.placeholder(backend.header, Option(usize)::none(), Option(usize)::none(), 0);
     backend.entry();
     backend.routines();
     backend.data();

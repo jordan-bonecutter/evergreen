@@ -322,6 +322,14 @@ to the bytes. `()` means any register. Each operand arrives zero-extended to
 64 bits, and an operation leaves a `()` operand's register as it found it.
 The bytes of the result above its size are ignored.
 
+An operation of two operands may add `branch:`, an ideal function from their
+registers and a distance to the bytes that jump that far when the result
+would be zero. `if a < b` is then a compare and a jump.
+
+```evg
+method lt(other: Self) -> bool = register_op(comparison(BELOW, 8), branch: unless(BELOW, 8));
+```
+
 Operators are members by name: `add sub mul div rem and or xor shl shr eq ne
 lt le gt ge neg not`. `a + b` is `a.add(b)` on any type that has `add`.
 `!=`, `>`, `<=` and `>=` fall back to `eq` and `lt`. `a[i]` is `*a.index(i)`.
