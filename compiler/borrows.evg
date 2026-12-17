@@ -47,6 +47,7 @@ type Borrows = struct {
     planes: Vec(usize);
     spilled: Vec(usize);
     guarded: Vec(usize);
+    doubted: Vec(usize);
     current: usize;
     writable: usize;
     reachable: bool;
@@ -94,6 +95,7 @@ impl Borrows {
             planes: Vec(usize)::new(),
             spilled: Vec(usize)::new(),
             guarded: Vec(usize)::new(),
+            doubted: Vec(usize)::new(),
             current: 0,
             writable: 0,
             reachable: true,
@@ -1084,13 +1086,39 @@ impl Borrows {
             for j in 0..i {
                 let other = self.passed[j];
                 let apart = one.via != other.via || one.holder == 0 || one.holder != other.holder;
-                clash = clash || (apart && (one.writes || other.writes) && self.areas.overlap(one.origin, other.origin));
+                if apart && (one.writes || other.writes) && self.areas.overlap(one.origin, other.origin) {
+                    clash = clash || !self.defer(lowering, inst, one, other);
+                }
             }
             if clash {
                 let target = self.title(lowering, self.areas.all[one.origin].slot, false);
                 lowering.fail(inst.at, "two references passed to this call reach {target}, and one of them can write to it");
             }
         }
+    }
+
+    mut method& defer(lowering: &mut Lowering, inst: Inst, one: Passed, other: Passed) -> bool {
+        if one.via == other.via || !self.direct(lowering, inst, one.via) || !self.direct(lowering, inst, other.via) {
+            return false;
+        }
+        while self.doubted.len < lowering.program.arguments.len {
+            self.doubted.push(0);
+        }
+        self.doubted[inst.list + one.via - 1] = self.areas.all[one.origin].slot + 1;
+        self.doubted[inst.list + other.via - 1] = self.areas.all[one.origin].slot + 1;
+        true
+    }
+
+    method& direct(lowering: &mut Lowering, inst: Inst, via: usize) -> bool {
+        if via == 0 {
+            return false;
+        }
+        let ty = lowering.program.arguments[inst.list + via - 1].ty;
+        lowering.kind(ty) == TypeInfo::REF && !lowering.lends(lowering.pointee(ty))
+    }
+
+    method& doubt(argument: usize) -> usize {
+        if argument < self.doubted.len { self.doubted[argument] } else { 0 }
     }
 
     mut method& reaching(lowering: &mut Lowering, from: Passed, mark: usize) {
@@ -1524,7 +1552,7 @@ impl Borrows {
     }
 
     method& title(lowering: &mut Lowering, slot: usize, held: bool) -> String {
-        let name = if slot < self.held.len { lowering.program.routines[self.current].slots[slot].name } else { "" };
+        let name = if slot < lowering.program.routines[self.current].slots.len { lowering.program.routines[self.current].slots[slot].name } else { "" };
         if name.len != 0 { "`{name}`" } else if held { "this reference" } else { "a temporary" }
     }
 

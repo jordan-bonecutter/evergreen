@@ -1981,16 +1981,57 @@ impl Lowering {
         self.store(index, bounds.left, at);
         let limit = self.temp(bounds.right.ty, at);
         self.store(limit, bounds.right, at);
+        let risen = self.lowest(range.from, index.ty);
+        let start = if risen { index } else { self.temp(index.ty, at) };
+        if !risen {
+            self.store(start, index, at);
+        }
         let facts = self.enter_loop();
+        let past: usize = if risen { 0 } else { self.past(start, index, at) };
         let more = self.operate(LT, index, limit, at);
         self.exit_unless(more, at);
         self.locals.push(Variable { name: range.name, operand: index.named() });
         self.loop_body(range.body);
         self.locals.pop();
+        if !risen && self.touched(index.place.slot, past) {
+            self.insts[past] = Inst::mark(Inst::GHOST);
+        }
         let one = self.materialize(Value::count(1), index.ty, at);
         let next = self.operate(ADD, index, one, at);
         self.store(index, next, at);
         self.again(facts);
+    }
+
+    method& touched(slot: usize, from: usize) -> bool {
+        for i in from..self.insts.len {
+            let inst = self.insts[i];
+            if (inst.writes() && inst.to.slot == slot) || (inst.kind == Inst::ADDRESS && inst.from.slot == slot) {
+                return true;
+            }
+        }
+        false
+    }
+
+    mut method& lowest(node: usize, ty: usize) -> bool {
+        let low = self.evaluator.type_member(ty, "MIN", 0).unwrap().number();
+        let from = self.ideal(node);
+        if from.is_none() {
+            return false;
+        }
+        let value = from.unwrap();
+        value.kind == Value::INTEGER && value.number() == low
+    }
+
+    mut method& past(start: Operand, index: Operand, at: usize) -> usize {
+        self.ghost = true;
+        self.insts.push(Inst::mark(Inst::GHOST));
+        let held = self.related(LE, start, index, at);
+        let place = self.frame(held, at);
+        let claim = self.insts.len;
+        self.emit(Inst::claim(place, Inst::GIVEN), held.ty, at);
+        self.insts.push(Inst::mark(Inst::REAL));
+        self.ghost = false;
+        claim
     }
 
     mut method& each(each: Each, at: usize) {

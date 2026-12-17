@@ -254,6 +254,22 @@ Separate fields may be passed together, as in `both(&mut pair.a, &mut pair.b)`,
 and any number of `&` may share. So a function may take every `&mut` it is
 given to be apart from everything else it can reach.
 
+Two items of one array may be passed together when their indexes are proven
+different. Rust needs `split_at_mut` or `unsafe` for this:
+
+```evg
+fn bubble(values: &mut Vec(usize)) {
+    for i in 1..values.len {
+        if values[i - 1] > values[i] {
+            exchange(&mut values[i - 1], &mut values[i]);
+        }
+    }
+}
+```
+
+Take both references after the last loop head between them and the call: a
+loop forgets where an older reference points.
+
 A `&` is read-only all the way down. A `&mut` behind a `&` can be read
 through, but not written through or copied out.
 

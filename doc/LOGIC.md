@@ -264,7 +264,8 @@ through it.
 re-proven at the end of the body. Inside the body and after the loop it is a
 hypothesis. The steps are the iterations. After the loop you know the loop
 facts plus the negated condition, and nothing else about what the body
-changed.
+changed. The body of `for i in from..to` starts knowing `i < to`, and
+`from <= i` unless it writes `i` or takes its address.
 
 **`update`.** An invariant has to break for a moment: in `Rc::clone` the
 count is bumped before the new share exists. `update` marks that window.

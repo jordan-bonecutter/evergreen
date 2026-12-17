@@ -14,6 +14,7 @@ use pointee::Pointee;
 use prover::Prover;
 use range::Range;
 use settled::Settled;
+use sized::Sized;
 use span::Span;
 use spot::Spot;
 use std::map::HashMap;
@@ -124,7 +125,7 @@ impl Verifier {
         }
         for i in 0..self.lowering.program.routines[index].insts.len {
             let inst = self.lowering.program.routines[index].insts[i];
-            if inst.kind == Inst::CLAIM || inst.kind == Inst::NARROW || (inst.kind == Inst::ELEMENT && inst.count == 0) || (inst.kind == Inst::HOLD && inst.number == Inst::PROVEN) || (inst.kind == Inst::SHARE && inst.number != Inst::STORED) || (inst.kind == Inst::CALL && inst.offset == 0 && self.demands(inst.number)) {
+            if inst.kind == Inst::CLAIM || inst.kind == Inst::NARROW || (inst.kind == Inst::ELEMENT && inst.count == 0) || (inst.kind == Inst::HOLD && inst.number == Inst::PROVEN) || (inst.kind == Inst::SHARE && inst.number != Inst::STORED) || (inst.kind == Inst::CALL && ((inst.offset == 0 && self.demands(inst.number)) || self.doubtful(inst))) {
                 return true;
             }
         }
@@ -1523,7 +1524,54 @@ impl Verifier {
         quotient
     }
 
+    method& doubtful(inst: Inst) -> bool {
+        for i in 0..inst.count {
+            if self.borrows.doubt(inst.list + i) != 0 {
+                return true;
+            }
+        }
+        false
+    }
+
+    mut method& separate(inst: Inst) {
+        for i in 0..inst.count {
+            let one = self.lowering.program.arguments[inst.list + i];
+            let slot = self.borrows.doubt(inst.list + i);
+            for j in 0..i {
+                let other = self.lowering.program.arguments[inst.list + j];
+                let writing = self.lowering.writes(one.ty) || self.lowering.writes(other.ty);
+                if slot != 0 && writing && self.borrows.doubt(inst.list + j) != 0 && !self.apart(one, other) {
+                    let target = self.borrows.title(self.lowering, slot - 1, false);
+                    self.lowering.fail(inst.at, "two references passed to this call reach {target}, and one of them can write to it");
+                }
+            }
+        }
+    }
+
+    mut method& apart(one: Sized, other: Sized) -> bool {
+        let left = self.behind(one.place);
+        let right = self.behind(other.place);
+        let wide = self.reach(self.lowering.pointee(one.ty));
+        let long = self.reach(self.lowering.pointee(other.ty));
+        if left.region == right.region {
+            return wide != FAR && long != FAR && (left.offset + wide <= right.offset || right.offset + long <= left.offset);
+        }
+        if self.distinct(left.region, right.region) {
+            return true;
+        }
+        !self.mingled(left.region, right.region) && !self.holding(left, wide, right.region) && !self.holding(right, long, left.region)
+    }
+
+    mut method& holding(spot: Spot, size: usize, region: usize) -> bool {
+        self.spill(spot, size);
+        self.borrows.follow();
+        let found = self.swept(region);
+        self.borrows.spilled.clear();
+        found
+    }
+
     mut method& call(inst: Inst) {
+        self.separate(inst);
         self.sealed(inst);
         if !self.promised(inst.number) {
             self.disturb(inst);
