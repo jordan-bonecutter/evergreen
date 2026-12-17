@@ -106,6 +106,17 @@ ideal fn lea(to: Register, base: Register, offset: Integer) -> list(Byte) {
     rex(true, to, base) ++ [0x8D] ++ indirect(to, base) ++ immediate(offset)
 }
 
+ideal fn lea_scaled(to: Register, base: Register, index: Register, scale: Integer) -> list(Byte)
+    where scale == 1 || scale == 2 || scale == 4 || scale == 8
+{
+    let extension = 0x48 | (((to.code >> 3) & 1) << 2) | (((index.code >> 3) & 1) << 1) | ((base.code >> 3) & 1);
+    let power = if scale == 8 { 3 } else if scale == 4 { 2 } else if scale == 2 { 1 } else { 0 };
+    let displaced = base.code & 7 == 5;
+    let mode = if displaced { 0x44 } else { 0x04 };
+    let displacement: list(Byte) = if displaced { [0x00] } else { [] };
+    [Byte::from(extension), 0x8D, Byte::from(mode | ((to.code & 7) << 3)), Byte::from((power << 6) | ((index.code & 7) << 3) | (base.code & 7))] ++ displacement
+}
+
 ideal fn lea_ahead(to: Register, distance: Integer) -> list(Byte) {
     rex(true, to, RAX) ++ [0x8D, Byte::from(((to.code & 7) << 3) | 5)] ++ immediate(distance)
 }
@@ -118,8 +129,8 @@ ideal fn imul(to: Register, from: Register) -> list(Byte) {
     rex(true, to, from) ++ [0x0F, 0xAF] ++ direct(to.code, from)
 }
 
-ideal fn imul_ri(to: Register, value: Integer) -> list(Byte) {
-    rex(true, to, to) ++ [0x69] ++ direct(to.code, to) ++ immediate(value)
+ideal fn imul_ri(to: Register, from: Register, value: Integer) -> list(Byte) {
+    rex(true, to, from) ++ [0x69] ++ direct(to.code, from) ++ immediate(value)
 }
 
 ideal fn shift(kind: Integer, value: Register) -> list(Byte) {
@@ -128,10 +139,6 @@ ideal fn shift(kind: Integer, value: Register) -> list(Byte) {
 
 ideal fn unary(kind: Integer, value: Register) -> list(Byte) {
     rex(true, RAX, value) ++ [0xF7] ++ direct(kind, value)
-}
-
-ideal fn add_ri(to: Register, value: Integer) -> list(Byte) {
-    rex(true, RAX, to) ++ [0x81] ++ direct(0, to) ++ immediate(value)
 }
 
 ideal fn sub_ri(to: Register, value: Integer) -> list(Byte) {

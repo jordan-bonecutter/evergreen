@@ -272,13 +272,12 @@ impl Backend<'_> {
             Inst::Element { to, pointer, index, stride } => {
                 self.put("load_frame", vec![first.clone(), int(at(pointer)), int(8)])?;
                 self.put("load_frame", vec![second.clone(), int(at(&index.0)), int(index.1 as i64)])?;
-                self.put("multiply_constant", vec![second.clone(), int(*stride as i64)])?;
-                self.put("add", vec![first.clone(), second])?;
-                self.put("store_frame", vec![first, int(at(to)), int(8)])?;
+                self.put("element", vec![second.clone(), first, second.clone(), int(*stride as i64)])?;
+                self.put("store_frame", vec![second, int(at(to)), int(8)])?;
             }
             Inst::Offset { to, pointer, by } => {
                 self.put("load_frame", vec![first.clone(), int(at(pointer)), int(8)])?;
-                self.put("add_constant", vec![first.clone(), int(*by as i64)])?;
+                self.put("add_constant", vec![first.clone(), first.clone(), int(*by as i64)])?;
                 self.put("store_frame", vec![first, int(at(to)), int(8)])?;
             }
             Inst::Op { op, arguments, result } => {
