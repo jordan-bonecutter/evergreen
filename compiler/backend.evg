@@ -4,6 +4,7 @@ use evaluator::Evaluator;
 use fixup::Fixup;
 use homes::Homes;
 use homes::bit;
+use homes::whole;
 use inst::Inst;
 use integer::Integer128;
 use label::Label;
@@ -715,7 +716,7 @@ impl Backend {
     }
 
     method& word(size: usize) -> usize {
-        if size != 1 && size != 2 && size != 4 && size != 8 {
+        if !whole(size) {
             self.fail("a machine operation takes values of 1, 2, 4 or 8 bytes");
         }
         size
@@ -729,7 +730,11 @@ impl Backend {
             offset += padded(argument.size) as isize;
         }
         self.call_fixups[inst.number] = self.placeholder(self.encoders.call, Option(usize)::none(), self.call_fixups[inst.number]);
-        self.receive(inst.to, self.outgoing, inst.size);
+        if whole(inst.size) {
+            self.keep(inst.to, inst.size, FIRST);
+        } else {
+            self.receive(inst.to, self.outgoing, inst.size);
+        }
     }
 
     mut method& open(kind: usize, pending: usize) {
@@ -771,7 +776,11 @@ impl Backend {
     }
 
     mut method& leave(inst: Inst) {
-        self.send(16, inst.from, inst.size);
+        if whole(inst.size) {
+            self.bring(inst.from, inst.size, FIRST);
+        } else {
+            self.send(16, inst.from, inst.size);
+        }
         self.preserve(self.encoders.load_frame);
         self.put(self.encoders.leave, 0);
     }
