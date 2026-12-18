@@ -55,7 +55,8 @@ the register falls inside that life. A call preserves half the registers: a
 routine saves the ones it uses, and a value that lives across a call takes
 one of those. Arguments of 1, 2, 4 or 8 bytes travel in the other half and
 a result of that size comes back in the first register; anything else goes
-through the frame. The emitters call the
+through the frame, and a local that is returned whole, or received whole
+from a call, is built where the result travels. The emitters call the
 machine's ideal functions (`load_frame`, `store_frame`, `call`,
 `jump_if_zero`, …) at compile time and write down the bytes they return.
 `doc/BASICS.md` shows how a machine defines an operator.
@@ -70,5 +71,5 @@ about a third, parsing through lowering about 10%, the rest inlining and
 emitting. Every `Vec(T)` method is proven again for each `T`.
 
 The borrow analysis does little work per call; its cost is the code this
-compiler emits for itself. A program runs 1.5 to 4 times the instructions
-`rustc -O` would give it, and a quarter to a half those of a `rustc` debug build.
+compiler emits for itself. A program runs 1 to 2.6 times the instructions
+`rustc -O` would give it, and a sixth to a half those of a `rustc` debug build.
