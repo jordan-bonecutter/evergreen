@@ -16,8 +16,6 @@ type Homes = struct {
     last: Vec(usize);
     opened: Vec(usize);
     loops: Vec(Span);
-    widening: bool;
-    around: Span;
     at: usize;
     heads: Vec(usize);
     after: Vec(usize);
@@ -31,7 +29,6 @@ impl Homes {
     const WORD = 8;
     const SPARE = 2;
     const UNSEEN = usize::MAX;
-    const GIVEN = usize::MAX - 1;
     const LOCAL = 0;
     const RESULT = 1;
     const OUTGOING = 2;
@@ -49,8 +46,6 @@ impl Homes {
             last: Vec(usize)::new(),
             opened: Vec(usize)::new(),
             loops: Vec(Span)::new(),
-            widening: false,
-            around: Span { start: 0, count: 0 },
             at: 0,
             heads: Vec(usize)::new(),
             after: Vec(usize)::new(),
@@ -75,7 +70,7 @@ impl Homes {
 
     mut method& assign(routine: &Routine, arguments: &Vec(Sized), count: usize) {
         self.survey(routine, arguments);
-        self.widen(routine, arguments);
+        self.widen();
         self.settle(routine, count);
         self.site(routine);
     }
@@ -96,11 +91,10 @@ impl Homes {
             self.read.push(0);
             self.exposed.push(false);
             self.sites.push(LOCAL);
-            self.first.push(if slot.incoming.is_some() { GIVEN } else { UNSEEN });
+            self.first.push(if slot.incoming.is_some() { 0 } else { UNSEEN });
             self.last.push(0);
             self.registers.push(Option(usize)::none());
         }
-        self.widening = false;
         for at in 0..routine.insts.len {
             let inst = routine.insts.index(at);
             let kind = inst.kind;
@@ -152,12 +146,17 @@ impl Homes {
         self.width[slot] != 0 && self.first[slot] == at && self.last[slot] == at + 1
     }
 
-    mut method& widen(routine: &Routine, arguments: &Vec(Sized)) {
-        self.widening = true;
+    mut method& widen() {
         for i in 0..self.loops.len {
-            self.around = self.loops[i];
-            for at in self.around.start..self.around.start + self.around.count {
-                self.visit(routine.insts.index(at), arguments);
+            let start = self.loops[i].start;
+            let end = start + self.loops[i].count - 1;
+            for slot in 0..self.first.len {
+                let first = self.first[slot];
+                let last = self.last[slot];
+                if first <= end && last >= start && (first < start || last > end) {
+                    self.first[slot] = usize::min(first, start);
+                    self.last[slot] = usize::max(last, end);
+                }
             }
         }
     }
@@ -205,8 +204,8 @@ impl Homes {
         }
         for at in 0..routine.insts.len {
             let calling = routine.insts.index(at).kind == Inst::CALL;
-            if self.busy[at] != 0 {
-                self.evict(at, calling, none);
+            if self.busy[at] != 0 && !calling {
+                self.evict(at, none);
             }
             let taken: u64 = if calling { 0 } else { self.busy[at] };
             let slot = self.heads[at];
@@ -217,13 +216,10 @@ impl Homes {
         }
     }
 
-    mut method& evict(at: usize, calling: bool, none: usize) {
+    mut method& evict(at: usize, none: usize) {
         for register in SPARE..self.held.len {
             let slot = self.held[register];
             if slot == none || self.last[slot] < at || self.busy[at] & bit(register) == 0 {
-                continue;
-            }
-            if calling && self.last[slot] == at {
                 continue;
             }
             self.held[register] = none;
@@ -290,26 +286,15 @@ impl Homes {
         if !written {
             self.read[slot] = self.read[slot] | words(place, size);
         }
-        if self.widening {
-            self.stretch(slot);
-            return;
-        }
-        let fresh = self.first[slot] > self.at;
         if place.offset != 0 || size != self.width[slot] || (self.first[slot] == UNSEEN && !written) {
             self.width[slot] = 0;
         }
-        if fresh {
-            self.first[slot] = if self.first[slot] == GIVEN { 0 } else { self.at };
-        }
-        self.last[slot] = self.at;
+        self.live(slot);
     }
 
-    mut method& stretch(slot: usize) {
-        let end = self.around.start + self.around.count - 1;
-        if self.first[slot] < self.around.start || self.last[slot] > end {
-            self.first[slot] = usize::min(self.first[slot], self.around.start);
-            self.last[slot] = usize::max(self.last[slot], end);
-        }
+    mut method& live(slot: usize) {
+        self.first[slot] = usize::min(self.first[slot], self.at);
+        self.last[slot] = self.at;
     }
 }
 
