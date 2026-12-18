@@ -13,7 +13,7 @@ use lsp::uri::uri_of;
 use platform::system::exit;
 use std::fs::read_file;
 
-const CAPABILITIES = "\{\"capabilities\":\{\"positionEncoding\":\"utf-8\",\"textDocumentSync\":\{\"openClose\":true,\"change\":1,\"save\":true\},\"definitionProvider\":true,\"hoverProvider\":true,\"documentSymbolProvider\":true,\"completionProvider\":\{\"triggerCharacters\":[\".\",\":\"]\}\},\"serverInfo\":\{\"name\":\"evergreen\"\}\}";
+const CAPABILITIES = "\{\"capabilities\":\{\"positionEncoding\":\"utf-8\",\"textDocumentSync\":\{\"openClose\":true,\"change\":1,\"save\":true\},\"definitionProvider\":true,\"hoverProvider\":true,\"documentSymbolProvider\":true,\"completionProvider\":\{\"triggerCharacters\":[\"a\",\"b\",\"c\",\"d\",\"e\",\"f\",\"g\",\"h\",\"i\",\"j\",\"k\",\"l\",\"m\",\"n\",\"o\",\"p\",\"q\",\"r\",\"s\",\"t\",\"u\",\"v\",\"w\",\"x\",\"y\",\"z\",\"A\",\"B\",\"C\",\"D\",\"E\",\"F\",\"G\",\"H\",\"I\",\"J\",\"K\",\"L\",\"M\",\"N\",\"O\",\"P\",\"Q\",\"R\",\"S\",\"T\",\"U\",\"V\",\"W\",\"X\",\"Y\",\"Z\",\"_\",\".\",\":\"]\}\},\"serverInfo\":\{\"name\":\"evergreen\"\}\}";
 
 fn main() {
     let channel = Channel::new();
@@ -67,6 +67,10 @@ fn answer(method: str, message: &Json, id: Json, documents: &Documents) {
         return;
     }
     let line = message.at("params.position.line");
+    let character = message.at("params.position.character");
+    if line.is_some() && character.is_some() && attempt(method, message, id, patched(live, line.unwrap().number(), character.unwrap().number()).as_str(), live) {
+        return;
+    }
     if line.is_some() && attempt(method, message, id, blanked(live, line.unwrap().number()).as_str(), live) {
         return;
     }
@@ -102,6 +106,48 @@ fn respond(method: str, message: &Json, loaded: str, live: str) -> String {
         return Completion::list(&mut finder, at);
     }
     "null"
+}
+
+fn patched(text: str, line: usize, character: usize) -> String {
+    let start: usize = 0;
+    let row: usize = 0;
+    while row < line && start < text.len {
+        if text[start] == '\n' {
+            row += 1;
+        }
+        start += 1;
+    }
+    let end = start;
+    while end < text.len && text[end] != '\n' {
+        end += 1;
+    }
+    let cursor = usize::min(start + character, end);
+    let before = text.slice(start, cursor);
+    let result = String::new();
+    result.push_str(text.slice(0, cursor));
+    if before.ends_with(".") || before.ends_with(":") {
+        result.push('_');
+    }
+    result.push_str(closers(before).as_str());
+    result.push(';');
+    result.push_str(text.after(end));
+    result
+}
+
+fn closers(line: str) -> String {
+    let open = Vec(u8)::new();
+    for i in 0..line.len {
+        if line[i] == '(' || line[i] == '[' {
+            open.push(line[i]);
+        } else if (line[i] == ')' || line[i] == ']') && open.len != 0 {
+            open.pop();
+        }
+    }
+    let result = String::new();
+    while open.len != 0 {
+        result.push(if open.pop().unwrap() == '(' { ')' } else { ']' });
+    }
+    result
 }
 
 fn blanked(text: str, line: usize) -> String {

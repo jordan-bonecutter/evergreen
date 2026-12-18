@@ -2,13 +2,16 @@ use evaluator::Evaluator;
 use lexer::Lexer;
 use lsp::json::array;
 use lsp::json::quoted;
+use lsp::frame::Frame;
 use lsp::location::Location;
 use parser::Parser;
 use lsp::project::Project;
 use lsp::scan::scan;
 use lsp::scan::word_position;
 use lsp::target::Target;
+use lsp::typed::Typed;
 use node::*;
+use operator::RANGE;
 use source::Source;
 use span::Span;
 use token::PUNCT;
@@ -16,8 +19,8 @@ use token::Token;
 use token::WORD;
 use value::Value;
 
-const METHOD = 6;
-const FIELD = 8;
+const METHOD_SYMBOL = 6;
+const FIELD_SYMBOL = 8;
 const FUNCTION_SYMBOL = 12;
 const CONSTANT = 14;
 const TYPE = 23;
@@ -28,6 +31,7 @@ type Finder = struct {
     module: usize;
     source: Source;
     live: str;
+    frames: Vec(Frame);
     nodes: Span;
     declarations: Span;
 };
@@ -54,6 +58,7 @@ impl Finder {
             module: module,
             source: source,
             live: live,
+            frames: Vec(Frame)::filled(Frame { declaration: 0, arguments: 0, env: 0 }, 1),
             nodes: Span { start: nodes, count: node_count },
             declarations: Span { start: declarations, count: declaration_count },
         }
@@ -191,12 +196,12 @@ impl Finder {
         let index = word.unwrap();
         let name = tokens[index].text;
         if is_punct(&tokens, index - 1, ".") {
-            let receiver = self.receiver_type(&tokens, index - 2, at);
-            let member: Option(Target) = if receiver != NONE { self.member_in(receiver, name) } else { Option(Target)::none() };
-            if member.is_none() {
-                return self.members_named(name);
+            let receiver = self.receiver(&tokens, index - 1, at);
+            let member = self.member_target(receiver, name);
+            let chosen = if member.is_some() { member } else { self.unique_member(name) };
+            if chosen.is_some() {
+                found.push(chosen.unwrap());
             }
-            found.push(member.unwrap());
             return found;
         }
         let target = if is_punct(&tokens, index - 1, "::") { self.path(&tokens, index, at) } else { self.named(name, at) };
@@ -284,7 +289,7 @@ impl Finder {
     method& visible(at: usize) -> Vec(usize) {
         let visible = Vec(usize)::new();
         for node in self.nodes.start..self.nodes.start + self.nodes.count {
-            if self.evaluator.tree.nodes[node].at <= at && self.binds(node) && at <= self.scope_end(node) {
+            if self.evaluator.tree.nodes[node].at <= at && self.binds(node) && self.declared_before(node, at) && at <= self.scope_end(node) {
                 visible.push(node);
             }
         }
@@ -306,6 +311,17 @@ impl Finder {
     method& binds(node: usize) -> bool {
         let kind = self.evaluator.tree.nodes[node].kind;
         kind == LET || kind == FOR || kind == EACH || kind == FORALL
+    }
+
+    method& declared_before(node: usize, at: usize) -> bool {
+        let found = self.evaluator.tree.nodes[node];
+        if found.kind != LET {
+            return true;
+        }
+        let from = found.at - self.source.start;
+        let name = Let::of(&found).name;
+        let on_name = at <= self.source.start + word_position(self.source.text, from, name) + name.len;
+        on_name || self.source.start + scan(self.source.text, from, ";") < at
     }
 
     method& scope_end(node: usize) -> usize {
@@ -348,58 +364,307 @@ impl Finder {
         owner
     }
 
-    mut method& receiver_type(tokens: &Vec(Token), last: usize, at: usize) -> usize {
-        if !is_word(tokens, last, "") {
-            return NONE;
+    mut method& receiver(tokens: &Vec(Token), dot: usize, at: usize) -> Typed {
+        for node in self.nodes.start..self.nodes.start + self.nodes.count {
+            let found = self.evaluator.tree.nodes[node];
+            if found.kind == FIELD && found.at == tokens[dot].at {
+                return self.typed(Access::of(&found).base);
+            }
         }
-        if is_punct(tokens, last - 1, ".") {
-            let base = self.receiver_type(tokens, last - 2, at);
-            let field: Option(Target) = if base != NONE { self.member_in(base, tokens[last].text) } else { Option(Target)::none() };
-            return if field.is_none() { NONE } else { self.type_of(field.unwrap()) };
-        }
-        let named = self.named(tokens[last].text, at);
-        if named.is_none() || named.unwrap().is_module() {
-            return NONE;
-        }
-        self.type_of(named.unwrap())
+        self.chain(tokens, dot - 1, at)
     }
 
-    mut method& type_of(target: Target) -> usize {
-        let found = self.evaluator.tree.nodes[target.node];
-        if found.kind == BINDING {
-            return self.type_named(Binding::of(&found).value);
+    mut method& chain(tokens: &Vec(Token), last: usize, at: usize) -> Typed {
+        if !is_word(tokens, last, "") {
+            return Typed::unknown();
         }
-        if found.kind != LET {
-            return NONE;
+        if !is_punct(tokens, last - 1, ".") {
+            return self.typed_word(tokens[last].text, at);
+        }
+        let base = self.chain(tokens, last - 2, at);
+        self.member_type(base, tokens[last].text)
+    }
+
+    mut method& typed(node: usize) -> Typed {
+        let found = self.evaluator.tree.nodes[node];
+        if found.kind == NAME {
+            return if self.holds(node) { self.typed_word(Named::of(&found).name, found.at) } else { Typed::unknown() };
+        }
+        if found.kind == FIELD {
+            let base = self.typed(Access::of(&found).base);
+            return self.member_type(base, Access::of(&found).name);
+        }
+        if found.kind == CALL {
+            return self.typed_call(Call::of(&found));
+        }
+        if found.kind == INDEX {
+            return self.element(Index::of(&found));
+        }
+        if found.kind == PATH {
+            let target = self.path_target(node);
+            return self.typed_item(target);
+        }
+        if found.kind == BORROW {
+            return self.typed(Borrow::of(&found).operand);
+        }
+        if found.kind == UNARY {
+            return self.typed(Unary::of(&found).operand);
+        }
+        if found.kind == CAST {
+            return self.settled(Cast::of(&found).target);
+        }
+        if found.kind == LITERAL {
+            return self.settled(Literal::of(&found).ty);
+        }
+        if found.kind == IF {
+            return self.typed(If::of(&found).then);
+        }
+        if found.kind == BLOCK && Block::of(&found).tail != NONE {
+            return self.typed(Block::of(&found).tail);
+        }
+        Typed::unknown()
+    }
+
+    mut method& typed_word(name: str, at: usize) -> Typed {
+        let local = self.local(name, at);
+        if local.is_some() || name != "result" {
+            return self.typed_item(local);
+        }
+        let declaration = self.declaration_at(at);
+        if declaration.is_none() {
+            return Typed::unknown();
+        }
+        let result = self.evaluator.tree.declarations[declaration.unwrap()].result;
+        self.settled(result)
+    }
+
+    mut method& typed_item(target: Option(Target)) -> Typed {
+        if target.is_none() || target.unwrap().is_module() {
+            return Typed::unknown();
+        }
+        let found = self.evaluator.tree.nodes[target.unwrap().node];
+        if found.kind == BINDING {
+            return self.settled(Binding::of(&found).value);
+        }
+        if found.kind == FOR {
+            let from = self.typed(For::of(&found).from);
+            return if from.is_known() { from } else { self.typed(For::of(&found).to) };
+        }
+        if found.kind != LET && found.kind != CONST {
+            return Typed::unknown();
         }
         let binding = Let::of(&found);
         if binding.annotation != NONE {
-            return self.type_named(binding.annotation);
+            return self.settled(binding.annotation);
         }
-        let value = self.evaluator.tree.nodes[binding.value];
-        if value.kind == LITERAL {
-            return self.type_named(Literal::of(&value).ty);
-        }
-        if value.kind != CALL {
-            return NONE;
-        }
-        let callee = self.evaluator.tree.nodes[Call::of(&value).callee];
-        if callee.kind != PATH {
-            return NONE;
-        }
-        self.type_named(Access::of(&callee).base)
+        self.typed(binding.value)
     }
 
-    mut method& type_named(node: usize) -> usize {
+    mut method& typed_call(call: Call) -> Typed {
+        let callee = self.evaluator.tree.nodes[call.callee];
+        if callee.kind == FIELD {
+            let receiver = self.typed(Access::of(&callee).base);
+            return self.member_type(receiver, Access::of(&callee).name);
+        }
+        if callee.kind == NAME && Named::of(&callee).name == "old" && self.evaluator.tree.count(call.arguments) == 1 {
+            return self.typed(self.argument(call.arguments, 0));
+        }
+        let target = Option(Target)::none();
+        if callee.kind == PATH {
+            target = self.path_target(call.callee);
+        } else if callee.kind == NAME {
+            target = self.named(Named::of(&callee).name, callee.at);
+        }
+        if target.is_none() || target.unwrap().is_module() {
+            return Typed::unknown();
+        }
+        let found = self.evaluator.tree.nodes[target.unwrap().node];
+        if found.kind != FUNCTION {
+            return Typed::unknown();
+        }
+        let result = self.evaluator.tree.declarations[Function::of(&found).declaration].result;
+        if callee.kind == PATH && result != NONE && self.is_self(result) {
+            return self.settled(Access::of(&callee).base);
+        }
+        Typed { node: result, env: 0 }
+    }
+
+    mut method& element(index: Index) -> Typed {
+        let base = self.typed(index.base);
+        let range = self.evaluator.tree.nodes[index.index];
+        if range.kind == BINARY && Binary::of(&range).operator == RANGE {
+            return base;
+        }
+        let shape = self.stripped(base);
+        let found = self.evaluator.tree.nodes[shape.node];
+        if found.kind != CALL {
+            return self.member_type(base, "index");
+        }
+        let callee = self.evaluator.tree.nodes[Call::of(&found).callee];
+        let builtin = callee.kind == NAME && (Named::of(&callee).name == "array" || Named::of(&callee).name == "array_head");
+        if !builtin {
+            return self.member_type(base, "index");
+        }
+        Typed { node: self.argument(Call::of(&found).arguments, 0), env: shape.env }
+    }
+
+    mut method& member_type(receiver: Typed, name: str) -> Typed {
+        let body = self.resolve(receiver);
+        let member = if body.is_known() { self.member_in(body.node, name) } else { Option(Target)::none() };
+        if member.is_none() {
+            return Typed::unknown();
+        }
+        let found = self.evaluator.tree.nodes[member.unwrap().node];
+        let declared: usize = NONE;
+        if found.kind == BINDING {
+            declared = Binding::of(&found).value;
+        } else if found.kind == FUNCTION {
+            declared = self.evaluator.tree.declarations[Function::of(&found).declaration].result;
+        }
+        if declared != NONE && self.is_self(declared) {
+            return receiver;
+        }
+        Typed { node: declared, env: body.env }
+    }
+
+    mut method& member_target(receiver: Typed, name: str) -> Option(Target) {
+        let body = self.resolve(receiver);
+        if !body.is_known() {
+            return Option(Target)::none();
+        }
+        self.member_in(body.node, name)
+    }
+
+    mut method& resolve(start: Typed) -> Typed {
+        let shape = self.stripped(start);
+        if !shape.is_known() {
+            return shape;
+        }
+        let found = self.evaluator.tree.nodes[shape.node];
+        if found.kind == STRUCT || found.kind == MAKE_TYPE {
+            return shape;
+        }
+        if found.kind == CONST {
+            return self.resolve(Typed { node: Let::of(&found).value, env: 0 });
+        }
+        if found.kind == NAME || found.kind == PATH {
+            let named = self.path_target(shape.node);
+            return if named.is_none() || named.unwrap().is_module() { Typed::unknown() } else { self.resolve(Typed { node: named.unwrap().node, env: 0 }) };
+        }
+        let template: Option(Target) = if found.kind == CALL { self.path_target(Call::of(&found).callee) } else { Option(Target)::some(self.target(shape.node)) };
+        if template.is_none() || template.unwrap().is_module() {
+            return Typed::unknown();
+        }
+        let function = self.evaluator.tree.nodes[template.unwrap().node];
+        if function.kind != FUNCTION {
+            return Typed::unknown();
+        }
+        let declaration = self.evaluator.tree.declarations[Function::of(&function).declaration];
+        let block = self.evaluator.tree.nodes[declaration.body];
+        if !declaration.ideal || block.kind != BLOCK || Block::of(&block).tail == NONE {
+            return Typed::unknown();
+        }
+        let env = shape.env;
+        if found.kind == CALL {
+            self.frames.push(Frame { declaration: Function::of(&function).declaration, arguments: Call::of(&found).arguments, env: shape.env });
+            env = self.frames.len - 1;
+        }
+        self.resolve(Typed { node: Block::of(&block).tail, env: env })
+    }
+
+    method& stripped(start: Typed) -> Typed {
+        let shape = start;
+        while shape.is_known() {
+            let found = self.evaluator.tree.nodes[shape.node];
+            let bound = self.bound(shape);
+            if found.kind == BORROW {
+                shape = Typed { node: Borrow::of(&found).operand, env: shape.env };
+            } else if bound.is_some() {
+                shape = bound.unwrap();
+            } else {
+                return shape;
+            }
+        }
+        shape
+    }
+
+    method& bound(shape: Typed) -> Option(Typed) {
+        if shape.env == 0 || self.evaluator.tree.nodes[shape.node].kind != NAME {
+            return Option(Typed)::none();
+        }
+        let frame = self.frames[shape.env];
+        let name = self.name_of(shape.node);
+        let parameters = self.evaluator.tree.declarations[frame.declaration].parameters;
+        for i in 0..usize::min(self.evaluator.tree.count(parameters), self.evaluator.tree.count(frame.arguments)) {
+            if self.name_of(self.evaluator.tree.item(parameters, i)) == name {
+                return Option(Typed)::some(Typed { node: self.argument(frame.arguments, i), env: frame.env });
+            }
+        }
+        Option(Typed)::none()
+    }
+
+    method& argument(list: usize, index: usize) -> usize {
+        let found = self.evaluator.tree.nodes[self.evaluator.tree.item(list, index)];
+        if found.kind == BINDING { Binding::of(&found).value } else { NONE }
+    }
+
+    mut method& settled(node: usize) -> Typed {
+        if node == NONE || !self.is_self(node) {
+            return Typed { node: node, env: 0 };
+        }
+        let owner: usize = if self.holds(node) { self.enclosing(self.evaluator.tree.nodes[node].at) } else { NONE };
+        Typed { node: owner, env: 0 }
+    }
+
+    method& is_self(node: usize) -> bool {
         let found = self.evaluator.tree.nodes[node];
         if found.kind == BORROW {
-            return self.type_named(Borrow::of(&found).operand);
+            return self.is_self(Borrow::of(&found).operand);
         }
-        if found.kind != NAME || Named::of(&found).name != "Self" {
-            return self.type_body(node);
+        found.kind == NAME && Named::of(&found).name == "Self"
+    }
+
+    mut method& path_target(node: usize) -> Option(Target) {
+        let names = Vec(str)::new();
+        let base = node;
+        while self.evaluator.tree.nodes[base].kind == PATH {
+            let found = self.evaluator.tree.nodes[base];
+            names.insert(0, Access::of(&found).name);
+            base = Access::of(&found).base;
         }
-        let owner: usize = if self.holds(node) { self.enclosing(found.at) } else { NONE };
-        if owner == NONE { NONE } else { self.type_body(owner) }
+        let root = self.evaluator.tree.nodes[base];
+        if root.kind != NAME {
+            return self.steps(Option(Target)::some(self.target(base)), &names, 0);
+        }
+        let start = if self.holds(base) { self.named(Named::of(&root).name, root.at) } else { self.global(self.scope_at(root.at), Named::of(&root).name) };
+        if start.is_some() {
+            return self.steps(start, &names, 0);
+        }
+        names.insert(0, Named::of(&root).name);
+        self.follow(&names)
+    }
+
+    method& declaration_at(at: usize) -> Option(usize) {
+        let found = Option(usize)::none();
+        let closest: usize = 0;
+        for declaration in self.declarations.start..self.declarations.start + self.declarations.count {
+            let start = self.evaluator.tree.declarations[declaration].at;
+            let body = self.evaluator.tree.declarations[declaration].body;
+            let end = if self.evaluator.tree.nodes[body].kind == BLOCK { self.block_end(body) } else { self.evaluator.tree.nodes[body].at };
+            if start <= at && at <= end && start >= closest {
+                closest = start;
+                found = Option(usize)::some(declaration);
+            }
+        }
+        found
+    }
+
+    mut method& unique_member(name: str) -> Option(Target) {
+        let found = self.members_named(name);
+        if found.len != 1 {
+            return Option(Target)::none();
+        }
+        Option(Target)::some(found[0])
     }
 
     mut method& members_named(name: str) -> Vec(Target) {
@@ -673,10 +938,10 @@ fn opening(tokens: &Vec(Token), close: usize) -> usize {
 
 fn symbol_kind(kind: usize, member: bool) -> usize {
     if kind == BINDING {
-        return FIELD;
+        return FIELD_SYMBOL;
     }
     if kind == FUNCTION {
-        return if member { METHOD } else { FUNCTION_SYMBOL };
+        return if member { METHOD_SYMBOL } else { FUNCTION_SYMBOL };
     }
     CONSTANT
 }

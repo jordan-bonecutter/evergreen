@@ -16,10 +16,11 @@ It gives:
   and proof failures, wherever it is. A file with `fn main` is checked as a
   program; any other file through the nearest `main.evg` above it.
 - go to definition, hover (signature with `where`/`ensures`, or the type) and
-  document symbols. A member after `.` is found through the declared type of
-  the receiver when there is one, otherwise every member with that name.
-- completion after `.`, after `::` and on a bare word, filtered by the typed
-  prefix.
+  document symbols. A member after `.` is found through the receiver's type,
+  read from declarations, return types (`result` too) and template
+  arguments; with no type, only a member name declared once is found.
+- completion after `.`, after `::` and on every identifier keystroke,
+  filtered by the typed prefix.
 
 Diagnostics check the saved file; everything else follows unsaved edits.
 Every request runs in a forked child; when the buffer does not parse, it
