@@ -1,3 +1,4 @@
+use lexer::digit_value;
 use std::str::is_space;
 
 type Json = struct {
@@ -45,15 +46,66 @@ impl Json {
         let value = String::new();
         let at: usize = 1;
         while at + 1 < self.text.len {
-            if self.text[at] == '\\' {
-                at += 1;
-                value.push(unescaped(self.text[at]));
-            } else {
+            if self.text[at] != '\\' {
                 value.push(self.text[at]);
+                at += 1;
+            } else if self.text[at + 1] == 'u' {
+                at = self.code_point(at, &mut value);
+            } else {
+                value.push(unescaped(self.text[at + 1]));
+                at += 2;
             }
-            at += 1;
         }
         value
+    }
+
+    method& code_point(at: usize, to: &mut String) -> usize {
+        let code = hex(self.text.slice(at + 2, at + 6));
+        let paired = code >= 0xD800 && code < 0xDC00 && self.text.after(at + 6).starts_with("\\u");
+        if !paired {
+            push_utf8(to, code);
+            return at + 6;
+        }
+        let low = hex(self.text.slice(at + 8, at + 12));
+        push_utf8(to, 0x10000 + ((code - 0xD800) << 10) + low - 0xDC00);
+        at + 12
+    }
+
+    method& first() -> Option(Json) {
+        if self.text.len == 0 || self.text[0] != '[' {
+            return Option(Json)::none();
+        }
+        let at = skip_space(self.text, 1);
+        if at >= self.text.len || self.text[at] == ']' {
+            return Option(Json)::none();
+        }
+        Option(Json)::some(Json::of(self.text.slice(at, value_end(self.text, at))))
+    }
+}
+
+fn hex(digits: str) -> usize {
+    let value: usize = 0;
+    for i in 0..digits.len {
+        value = value * 16 + digit_value(digits[i]) as usize;
+    }
+    value
+}
+
+fn push_utf8(to: &mut String, code: usize) {
+    if code < 0x80 {
+        to.push(code as u8);
+    } else if code < 0x800 {
+        to.push((0xC0 | (code >> 6)) as u8);
+        to.push((0x80 | (code & 63)) as u8);
+    } else if code < 0x10000 {
+        to.push((0xE0 | (code >> 12)) as u8);
+        to.push((0x80 | ((code >> 6) & 63)) as u8);
+        to.push((0x80 | (code & 63)) as u8);
+    } else {
+        to.push((0xF0 | (code >> 18)) as u8);
+        to.push((0x80 | ((code >> 12) & 63)) as u8);
+        to.push((0x80 | ((code >> 6) & 63)) as u8);
+        to.push((0x80 | (code & 63)) as u8);
     }
 }
 
@@ -109,6 +161,12 @@ fn unescaped(byte: u8) -> u8 {
     }
     if byte == 'r' {
         return '\r';
+    }
+    if byte == 'b' {
+        return 8;
+    }
+    if byte == 'f' {
+        return 12;
     }
     byte
 }

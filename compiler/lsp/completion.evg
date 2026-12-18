@@ -1,0 +1,214 @@
+use lsp::finder::Finder;
+use lsp::finder::is_punct;
+use lsp::finder::is_word;
+use lsp::json::array;
+use lsp::json::quoted;
+use lsp::target::Target;
+use node::*;
+use std::map::HashMap;
+use token::Token;
+
+const METHOD = 2;
+const FUNCTION_ITEM = 3;
+const FIELD_ITEM = 5;
+const VARIABLE = 6;
+const MODULE = 9;
+const KEYWORD = 14;
+const CONSTANT = 21;
+const STRUCT_ITEM = 22;
+const KEYWORDS = "let fn if else while for in return break continue struct type const use impl method mut ideal where ensures fact update with by trustme forall as true false self Self";
+const ROOTS = "core std machine platform";
+
+type Completion = struct {
+    finder: &mut Finder;
+    prefix: str;
+    items: Vec(String);
+    seen: HashMap(str, bool);
+};
+
+impl Completion {
+    fn list(finder: &mut Finder, at: usize) -> String {
+        let tokens = finder.line_tokens(at, false);
+        let last = tokens.len - 2;
+        let typed = is_word(&tokens, last, "") && tokens[last].at + tokens[last].text.len == at;
+        let prefix = if typed { tokens[last].text } else { "" };
+        let before: usize = if typed { last - 1 } else { last };
+        let completion = Self { finder: finder, prefix: prefix, items: Vec(String)::new(), seen: HashMap(str, bool)::new() };
+        if is_punct(&tokens, before, ".") {
+            completion.after_dot(&tokens, before, at);
+        } else if is_punct(&tokens, before, "::") {
+            completion.after_path(&tokens, before, at);
+        } else {
+            completion.bare(at);
+        }
+        "\{\"isIncomplete\":false,\"items\":{array(&completion.items)}\}"
+    }
+
+    mut method& after_dot(tokens: &Vec(Token), dot: usize, at: usize) {
+        let body = self.finder.receiver_type(tokens, dot - 1, at);
+        if body == NONE {
+            return;
+        }
+        let members = self.finder.members(body);
+        for i in 0..members.len {
+            if self.takes_self(members[i]) {
+                self.add_node(members[i], self.member_kind(members[i]));
+            }
+        }
+    }
+
+    mut method& after_path(tokens: &Vec(Token), colons: usize, at: usize) {
+        let base = Option(Target)::none();
+        if is_punct(tokens, colons - 1, ")") {
+            base = self.finder.call_base(tokens, colons - 1, at);
+        } else if is_word(tokens, colons - 1, "") {
+            base = self.finder.path(tokens, colons - 1, at);
+        }
+        if base.is_none() {
+            return;
+        }
+        let target = base.unwrap();
+        if target.is_module() {
+            let scope = self.finder.scope_at(target.at);
+            self.module_items(scope, false);
+            return;
+        }
+        self.type_members(target.node);
+    }
+
+    mut method& bare(at: usize) {
+        let visible = self.finder.visible(at);
+        for i in 0..visible.len {
+            self.add_node(visible[visible.len - 1 - i], VARIABLE);
+        }
+        let owner = self.finder.enclosing(at);
+        if owner != NONE {
+            self.type_members(owner);
+        }
+        self.module_items(self.finder.module, false);
+        let prelude = self.finder.evaluator.prelude_scope(0);
+        self.module_items(prelude, false);
+        for keyword in KEYWORDS.split(' ') {
+            self.add_word(keyword, KEYWORD, "");
+        }
+        for root in ROOTS.split(' ') {
+            self.add_word(root, MODULE, "");
+        }
+    }
+
+    mut method& type_members(node: usize) {
+        let body = self.finder.type_body(node);
+        if body == NONE {
+            return;
+        }
+        let members = self.finder.members(body);
+        for i in 0..members.len {
+            if self.finder.evaluator.tree.nodes[members[i]].kind != BINDING {
+                self.add_node(members[i], self.member_kind(members[i]));
+            }
+        }
+    }
+
+    mut method& module_items(scope: usize, through_glob: bool) {
+        let list = self.finder.evaluator.scopes.tables[self.finder.evaluator.scopes.all[scope].table].list;
+        for i in 0..self.finder.evaluator.tree.count(list) {
+            let item = self.finder.evaluator.tree.item(list, i);
+            let found = self.finder.evaluator.tree.nodes[item];
+            if found.kind != USE {
+                self.add_node(item, self.member_kind(item));
+            } else if !Use::of(&found).glob {
+                self.add_use(Use::of(&found).path);
+            } else if !through_glob {
+                self.add_glob(item);
+            }
+        }
+    }
+
+    mut method& add_use(path: usize) {
+        let names = self.finder.names(path);
+        let shown = String::new();
+        for i in 0..names.len {
+            shown.push_str(if i == 0 { "use " } else { "::" });
+            shown.push_str(names[i]);
+        }
+        let name = names[names.len - 1];
+        self.add_word(name, use_kind(name, names.len), shown.as_str());
+    }
+
+    mut method& add_glob(item: usize) {
+        let target = self.finder.item(item);
+        if target.is_none() {
+            return;
+        }
+        if !target.unwrap().is_module() {
+            self.type_members(target.unwrap().node);
+            return;
+        }
+        let scope = self.finder.scope_at(target.unwrap().at);
+        self.module_items(scope, true);
+    }
+
+    method& takes_self(node: usize) -> bool {
+        let found = self.finder.evaluator.tree.nodes[node];
+        if found.kind == BINDING {
+            return true;
+        }
+        if found.kind == CONST {
+            return self.finder.evaluator.tree.nodes[Let::of(&found).value].kind == CALL;
+        }
+        if found.kind != FUNCTION {
+            return false;
+        }
+        let parameters = self.finder.evaluator.tree.declarations[Function::of(&found).declaration].parameters;
+        self.finder.evaluator.tree.count(parameters) != 0 && self.finder.name_of(self.finder.evaluator.tree.item(parameters, 0)) == "self"
+    }
+
+    method& member_kind(node: usize) -> usize {
+        let found = self.finder.evaluator.tree.nodes[node];
+        if found.kind == BINDING {
+            return FIELD_ITEM;
+        }
+        if found.kind == FUNCTION {
+            return if self.takes_self(node) { METHOD } else { FUNCTION_ITEM };
+        }
+        let file = self.finder.evaluator.sources.file_at(found.at);
+        if file.text.after(found.at - file.start).starts_with("type") { STRUCT_ITEM } else { CONSTANT }
+    }
+
+    mut method& add_node(node: usize, kind: usize) {
+        let name = self.finder.name_of(node);
+        if self.accepts(name) {
+            let detail = self.finder.declared(self.finder.target(node)).lines().next().or("");
+            self.push(name, kind, detail);
+        }
+    }
+
+    mut method& add_word(name: str, kind: usize, detail: str) {
+        if self.accepts(name) {
+            self.push(name, kind, detail);
+        }
+    }
+
+    mut method& accepts(name: str) -> bool {
+        if name.len == 0 || !name.starts_with(self.prefix) || self.seen.contains(&name) {
+            return false;
+        }
+        self.seen.insert(name, true);
+        true
+    }
+
+    mut method& push(name: str, kind: usize, detail: str) {
+        self.items.push("\{\"label\":{quoted(name)},\"kind\":{kind},\"detail\":{quoted(detail)}\}");
+    }
+}
+
+fn use_kind(name: str, segments: usize) -> usize {
+    if segments == 1 {
+        return MODULE;
+    }
+    let capital = name[0] >= 'A' && name[0] <= 'Z';
+    if !capital {
+        return FUNCTION_ITEM;
+    }
+    if name.len > 1 && name[1] >= 'A' && name[1] <= 'Z' { CONSTANT } else { STRUCT_ITEM }
+}

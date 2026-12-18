@@ -9,7 +9,8 @@ mkdir -p build/wasm
 ./build/stage2 compiler/main.evg -o build/stage3
 cmp build/stage2 build/stage3
 echo "fixed point"
-./build/stage2 compiler/language_server.evg -o build/evergreen-lsp
+./build/stage2 compiler/language_server.evg -o build/evergreen-lsp.next
+mv build/evergreen-lsp.next build/evergreen-lsp
 EVG=build/stage2 bash tests/run.sh
 EVG=$PWD/build/stage2 bash aoc/2025/check.sh
 for source in tests/*.evg; do

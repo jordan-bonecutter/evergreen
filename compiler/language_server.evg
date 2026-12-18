@@ -1,7 +1,9 @@
 use lsp::channel::Channel;
 use lsp::channel::send;
 use lsp::child::Child;
+use lsp::completion::Completion;
 use lsp::diagnose::diagnose;
+use lsp::documents::Documents;
 use lsp::finder::Finder;
 use lsp::json::Json;
 use lsp::json::quoted;
@@ -9,21 +11,23 @@ use lsp::report::Report;
 use lsp::uri::path_of;
 use lsp::uri::uri_of;
 use platform::system::exit;
+use std::fs::read_file;
 
-const CAPABILITIES = "\{\"capabilities\":\{\"positionEncoding\":\"utf-8\",\"textDocumentSync\":\{\"openClose\":true,\"save\":true\},\"definitionProvider\":true,\"hoverProvider\":true,\"documentSymbolProvider\":true\},\"serverInfo\":\{\"name\":\"evergreen\"\}\}";
+const CAPABILITIES = "\{\"capabilities\":\{\"positionEncoding\":\"utf-8\",\"textDocumentSync\":\{\"openClose\":true,\"change\":1,\"save\":true\},\"definitionProvider\":true,\"hoverProvider\":true,\"documentSymbolProvider\":true,\"completionProvider\":\{\"triggerCharacters\":[\".\",\":\"]\}\},\"serverInfo\":\{\"name\":\"evergreen\"\}\}";
 
 fn main() {
     let channel = Channel::new();
     let flagged = Vec(String)::new();
+    let documents = Documents::new();
     let message = channel.next();
     while message.is_some() {
         let text = message.unwrap();
-        handle(Json::of(text.as_str()), &mut flagged);
+        handle(Json::of(text.as_str()), &mut flagged, &mut documents);
         message = channel.next();
     }
 }
 
-fn handle(message: Json, flagged: &mut Vec(String)) {
+fn handle(message: Json, flagged: &mut Vec(String), documents: &mut Documents) {
     let method = message.at("method");
     if method.is_none() {
         return;
@@ -36,26 +40,52 @@ fn handle(message: Json, flagged: &mut Vec(String)) {
         reply(id.unwrap(), "null");
     } else if name.as_str() == "exit" {
         exit(0);
-    } else if name.as_str() == "textDocument/didOpen" || name.as_str() == "textDocument/didSave" {
+    } else if name.as_str() == "textDocument/didOpen" {
+        documents.put(document_path(&message), message.at("params.textDocument.text").unwrap().string());
+        publish(document_path(&message), flagged);
+    } else if name.as_str() == "textDocument/didChange" {
+        let change = message.at("params.contentChanges").unwrap().first().unwrap();
+        documents.put(document_path(&message), change.at("text").unwrap().string());
+    } else if name.as_str() == "textDocument/didClose" {
+        documents.close(document_path(&message));
+    } else if name.as_str() == "textDocument/didSave" {
         publish(document_path(&message), flagged);
     } else if id.is_some() {
-        answer(name.as_str(), &message, id.unwrap());
+        answer(name.as_str(), &message, id.unwrap(), documents);
     }
 }
 
-fn answer(method: str, message: &Json, id: Json) {
-    let child = Child::start();
-    if child.is_inside() {
-        reply(id, respond(method, message));
-        exit(0);
+fn answer(method: str, message: &Json, id: Json, documents: &Documents) {
+    if message.at("params.textDocument.uri").is_none() {
+        reply(id, "null");
+        return;
     }
-    if child.finish().is_some() {
+    let path = document_path(message);
+    let saved = read_file(path).or(String::new());
+    let live = documents.text(path).or(saved.as_str());
+    if attempt(method, message, id, live, live) {
+        return;
+    }
+    let line = message.at("params.position.line");
+    if line.is_some() && attempt(method, message, id, blanked(live, line.unwrap().number()).as_str(), live) {
+        return;
+    }
+    if !attempt(method, message, id, saved.as_str(), live) {
         reply(id, "null");
     }
 }
 
-fn respond(method: str, message: &Json) -> String {
-    let finder = Finder::open(document_path(message));
+fn attempt(method: str, message: &Json, id: Json, loaded: str, live: str) -> bool {
+    let child = Child::start();
+    if child.is_inside() {
+        reply(id, respond(method, message, loaded, live));
+        exit(0);
+    }
+    child.finish().is_none()
+}
+
+fn respond(method: str, message: &Json, loaded: str, live: str) -> String {
+    let finder = Finder::open(document_path(message), loaded, live);
     if method == "textDocument/documentSymbol" {
         return finder.symbols();
     }
@@ -68,7 +98,22 @@ fn respond(method: str, message: &Json) -> String {
     if method == "textDocument/hover" {
         return finder.hover(at);
     }
+    if method == "textDocument/completion" {
+        return Completion::list(&mut finder, at);
+    }
     "null"
+}
+
+fn blanked(text: str, line: usize) -> String {
+    let result = String::new();
+    let row: usize = 0;
+    for i in 0..text.len {
+        if text[i] == '\n' {
+            row += 1;
+        }
+        result.push(if row == line && text[i] != '\n' { ' ' } else { text[i] });
+    }
+    result
 }
 
 fn publish(path: str, flagged: &mut Vec(String)) {
