@@ -47,6 +47,10 @@ ideal fn immediate(value: Integer) -> list(Byte) {
     [Byte::from(value & 255), Byte::from((value >> 8) & 255), Byte::from((value >> 16) & 255), Byte::from((value >> 24) & 255)]
 }
 
+ideal fn is_immediate(value: Integer) -> Boolean {
+    value < 0x80000000 || value >= 0xFFFFFFFF80000000
+}
+
 ideal fn indirect(reg: Register, base: Register) -> list(Byte) {
     let index: list(Byte) = if base.code & 7 == 4 { [0x24] } else { [] };
     [Byte::from(0x80 | ((reg.code & 7) << 3) | (base.code & 7))] ++ index
@@ -141,12 +145,12 @@ ideal fn unary(kind: Integer, value: Register) -> list(Byte) {
     rex(true, RAX, value) ++ [0xF7] ++ direct(kind, value)
 }
 
-ideal fn sub_ri(to: Register, value: Integer) -> list(Byte) {
-    rex(true, RAX, to) ++ [0x81] ++ direct(5, to) ++ immediate(value)
+ideal fn alu_ri(opcode: Byte, to: Register, value: Integer) -> list(Byte) {
+    rex(true, RAX, to) ++ [0x81] ++ direct(opcode >> 3, to) ++ immediate(value)
 }
 
-ideal fn xor_ri(to: Register, value: Integer) -> list(Byte) {
-    rex(true, RAX, to) ++ [0x81] ++ direct(6, to) ++ immediate(value)
+ideal fn shift_ri(kind: Integer, value: Register, count: Integer) -> list(Byte) {
+    rex(true, RAX, value) ++ [0xC1] ++ direct(kind, value) ++ [Byte::from(count)]
 }
 
 ideal fn set(condition: Integer, to: Register) -> list(Byte) {

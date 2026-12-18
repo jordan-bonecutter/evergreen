@@ -327,8 +327,15 @@ An operation of two operands may add `branch:`, an ideal function from their
 registers and a distance to the bytes that jump that far when the result
 would be zero. `if a < b` is then a compare and a jump.
 
+It may also add `immediate:`, an ideal function from the result's register,
+the first operand's register and the second operand's value to the bytes,
+used when the second operand is a literal. `x + 7` is then one `add`. The
+value is the literal's bytes read unsigned; returning no bytes means the
+machine has no such form for that value, and the literal is loaded as usual.
+
 ```evg
-method lt(other: Self) -> bool = register_op(comparison(BELOW, 8), branch: unless(BELOW, 8));
+method lt(other: Self) -> bool
+    = register_op(comparison(BELOW, 8), branch: unless(BELOW, 8), immediate: comparison_constant(BELOW, 8));
 ```
 
 Operators are members by name: `add sub mul div rem and or xor shl shr eq ne

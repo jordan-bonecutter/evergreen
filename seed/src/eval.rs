@@ -907,8 +907,8 @@ impl Eval {
                         (Some("operands"), Value::List(operands)) => op.operands = operands.iter().map(pinned).collect(),
                         (Some("result"), value) => op.result = pinned(&value),
                         (Some("clobbers"), Value::List(clobbers)) => op.clobbers = clobbers.to_vec(),
-                        (Some("branch"), Value::Fn(_)) => {}
-                        _ => return fail(span, "`register_op` takes an emitter or bytes, `operands:`, `result:`, `clobbers:` and `branch:`"),
+                        (Some("branch" | "immediate"), Value::Fn(_)) => {}
+                        _ => return fail(span, "`register_op` takes an emitter or bytes, `operands:`, `result:`, `clobbers:`, `branch:` and `immediate:`"),
                     }
                 }
                 self.ops.push(op);

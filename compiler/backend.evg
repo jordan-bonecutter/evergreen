@@ -360,7 +360,7 @@ impl Backend {
             self.fail("a machine operation takes at most {MOST} values");
         }
         let fixed = info.emit.kind != Value::FUNCTION;
-        let plan = Plan { known: true, operands: Span { start: self.operands.len, count: info.count }, result: Option(usize)::none(), emit: info.emit, branch: info.branch, fixed: fixed || info.result.kind != Value::UNIT, busy: 0 };
+        let plan = Plan { known: true, operands: Span { start: self.operands.len, count: info.count }, result: Option(usize)::none(), emit: info.emit, branch: info.branch, immediate: info.immediate, fixed: fixed || info.result.kind != Value::UNIT, busy: 0 };
         let pinned = info.operands.span();
         for i in 0..info.count {
             let pin = if i < pinned.count { self.evaluator.values[pinned.start + i] } else { Value::unit() };
@@ -456,6 +456,9 @@ impl Backend {
     }
 
     mut method& step(routine: &Routine, at: usize) -> usize {
+        if self.immediate(routine, at) {
+            return 2;
+        }
         let inst = routine.insts[at];
         let decided = self.decides(routine, at);
         let test = at + decided as usize;
@@ -470,7 +473,7 @@ impl Backend {
         if decided {
             let plan = self.plan(inst.number);
             self.gather(inst, plan);
-            encoder = plan.branch.id();
+            encoder = plan.branch.unwrap();
             first = self.chosen[0];
             second = Option(usize)::some(self.chosen[1]);
         } else {
@@ -492,7 +495,46 @@ impl Backend {
         }
         let next = routine.insts.index(at + 1);
         let slot = inst.to.slot;
-        next.kind == Inst::IF && next.from.slot == slot && self.homes.brief(slot, at) && self.plan(inst.number).branch.kind == Value::FUNCTION
+        next.kind == Inst::IF && next.from.slot == slot && self.homes.brief(slot, at) && self.plan(inst.number).branch.is_some()
+    }
+
+    mut method& feeds(routine: &Routine, at: usize) -> bool {
+        let literal = routine.insts.index(at);
+        if literal.kind != Inst::LITERAL || at + 1 >= routine.insts.len {
+            return false;
+        }
+        let inst = routine.insts.index(at + 1);
+        if inst.kind != Inst::OP || inst.count != 2 {
+            return false;
+        }
+        let slot = literal.to.slot;
+        let program = self.program;
+        let plan = self.plan(inst.number);
+        program.arguments[inst.list + 1].place.slot == slot && program.arguments[inst.list].place.slot != slot && self.homes.brief(slot, at) && plan.immediate.is_some() && plan.result.is_some() && !self.decides(routine, at + 1)
+    }
+
+    mut method& immediate(routine: &Routine, at: usize) -> bool {
+        if !self.feeds(routine, at) {
+            return false;
+        }
+        let literal = routine.insts[at];
+        let inst = routine.insts[at + 1];
+        let plan = self.plan(inst.number);
+        let argument = self.program.arguments[inst.list];
+        let scratch = self.operands[plan.operands.start];
+        let from = if self.pinned[plan.operands.start] { scratch } else { self.home(argument.place).or(scratch) };
+        let result = if plan.fixed { plan.result.unwrap() } else { self.home(inst.to).or(scratch) };
+        self.pass(self.registers[result]);
+        self.pass(self.registers[from]);
+        self.pass(Value::integer(Integer128::from(self.bits(literal.list, literal.count))));
+        let bytes = self.evaluator.call(plan.immediate.unwrap(), 3, 0);
+        if bytes.kind == Value::LIST && bytes.span().count == 0 {
+            return false;
+        }
+        self.bring(argument.place, self.word(argument.size), from);
+        self.append(bytes);
+        self.keep(inst.to, self.word(inst.size), result);
+        true
     }
 
     method& used() -> u64 {
@@ -632,18 +674,22 @@ impl Backend {
         let done: usize = 0;
         while done < inst.count {
             let step = chunk(inst.count - done);
-            let value: u64 = 0;
-            for i in 0..step {
-                value = value << 8 | self.program.bytes[inst.list + done + step - 1 - i] as u64;
-            }
             self.pass(self.registers[register]);
-            self.pass(Value::integer(Integer128::from(value)));
+            self.pass(Value::integer(Integer128::from(self.bits(inst.list + done, step))));
             self.put(self.encoders.constant, 2);
             if home.is_none() {
                 self.frame(self.encoders.store_frame, FIRST, self.at(inst.to) + done as isize, step);
             }
             done += step;
         }
+    }
+
+    method& bits(start: usize, count: usize) -> u64 {
+        let value: u64 = 0;
+        for i in 0..count {
+            value = value << 8 | self.program.bytes[start + count - 1 - i] as u64;
+        }
+        value
     }
 
     mut method& address(inst: Inst) {

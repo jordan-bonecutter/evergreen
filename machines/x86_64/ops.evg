@@ -7,8 +7,24 @@ ideal fn arithmetic(opcode: Byte) -> fn {
     }
 }
 
+ideal fn arithmetic_constant(opcode: Byte) -> fn {
+    ideal fn(result: Register, a: Register, value: Integer) -> list(Byte) {
+        if !is_immediate(value) {
+            return [];
+        }
+        mov_rr(result, a) ++ alu_ri(opcode, result, value)
+    }
+}
+
 ideal fn multiply(result: Register, a: Register, b: Register) -> list(Byte) {
     mov_rr(result, a) ++ imul(result, b)
+}
+
+ideal fn multiply_constant(result: Register, a: Register, value: Integer) -> list(Byte) {
+    if !is_immediate(value) {
+        return [];
+    }
+    imul_ri(result, a, value)
 }
 
 ideal fn divide(result: Register, a: Register, b: Register) -> list(Byte) {
@@ -33,6 +49,24 @@ ideal fn shift_right_signed(bytes: Integer) -> fn {
     }
 }
 
+ideal fn shift_constant(kind: Integer) -> fn {
+    ideal fn(result: Register, a: Register, count: Integer) -> list(Byte) {
+        if count > 63 {
+            return [];
+        }
+        mov_rr(result, a) ++ shift_ri(kind, result, count)
+    }
+}
+
+ideal fn shift_right_signed_constant(bytes: Integer) -> fn {
+    ideal fn(result: Register, a: Register, count: Integer) -> list(Byte) {
+        if count > 63 {
+            return [];
+        }
+        sign_extend(result, a, bytes) ++ shift_ri(SHIFT_RIGHT_SIGNED, result, count)
+    }
+}
+
 ideal fn alone(kind: Integer) -> fn {
     ideal fn(result: Register, a: Register) -> list(Byte) {
         mov_rr(result, a) ++ unary(kind, result)
@@ -40,12 +74,21 @@ ideal fn alone(kind: Integer) -> fn {
 }
 
 ideal fn flip(result: Register, a: Register) -> list(Byte) {
-    mov_rr(result, a) ++ xor_ri(result, 1)
+    mov_rr(result, a) ++ alu_ri(XOR, result, 1)
 }
 
 ideal fn comparison(condition: Integer, bytes: Integer) -> fn {
     ideal fn(result: Register, a: Register, b: Register) -> list(Byte) {
         compare(a, b, bytes) ++ set(condition, result)
+    }
+}
+
+ideal fn comparison_constant(condition: Integer, bytes: Integer) -> fn {
+    ideal fn(result: Register, a: Register, value: Integer) -> list(Byte) {
+        if bytes != 8 || !is_immediate(value) {
+            return [];
+        }
+        alu_ri(CMP, a, value) ++ set(condition, result)
     }
 }
 

@@ -27,7 +27,7 @@ Code days and the wasm32 tests.
 | Check | `check`, `borrows`, `areas`, `ownership`, `summary` | Moves, drops and references. Leaves one summary per routine: what it frees, writes and keeps |
 | Verify | `verifier`, `cell` | Runs each routine symbolically and hands every obligation to the prover. Then strips the proof instructions |
 | Prove | `prover`, `terms`, `classes`, `inequalities`, `elimination` | Bounded: equality classes, linear inequalities, a few case splits. It gives up rather than search |
-| Inline | `inline`, `forward` | Splices small routines into their callers and drops what nothing calls. An instruction whose result is only copied on writes where the copy went |
+| Inline | `inline`, `forward` | Splices small routines into their callers and drops what nothing calls. An instruction whose result is only copied on writes where the copy went, and a literal moves next to the operation that takes it |
 | Emit | `backend`, `stack_backend` | Asks the machine for the bytes of each instruction and the platform for the file around them |
 
 A routine is checked and verified against the summaries and contracts of
