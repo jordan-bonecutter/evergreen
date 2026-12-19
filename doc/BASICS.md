@@ -39,7 +39,7 @@ how a template asks about its type: `if has_member(T, "copy") { ... }`,
 | `make_type(size: n, alignment: a)` | `n` opaque bytes; its `impl` gives them meaning |
 | `struct { fields }` | fields in order |
 | `A \| B` | raw union: storage for either, no tag; at least one byte, so what is known about each union has its own place |
-| `&T`, `&mut T` | borrows |
+| `&T`, `&mut T`, `&const T` | borrows; see Perfect references |
 | `owned(T)` | a pointer that owns what it points at |
 | `shared(T)` | one of several pointers that own it together |
 | `array_head(T)` | the first of an unknown number of `T`s; only useful behind a pointer |
@@ -83,8 +83,8 @@ method& slice(from: usize, to: usize) -> Self {
 ```
 
 `x as T` is the only way to change a type; nothing narrows or widens
-implicitly, except that a `T` fits where `T | ()` is wanted and `&mut T`
-where `&T` is. `as` calls `S::cast(T)` when the source type has one.
+implicitly, except that a `T` fits where `T | ()` is wanted and a reference
+where one that may write less is. `as` calls `S::cast(T)` when the source type has one.
 
 A union cast to one of its members is a proof obligation. The struct that
 holds the union says which member is there:
@@ -270,6 +270,39 @@ fn bubble(values: &mut Vec(usize)) {
 Take both references after the last loop head between them and the call: a
 loop forgets where an older reference points.
 
+### Perfect references
+
+`&mut T` may write, `&const T` never may, and `&T` is perfect: read-only
+inside the function that takes it, and as writable in its result as the
+caller's arguments were. So one accessor serves readers and writers:
+
+```evg
+method& index(at: usize) -> &T
+fn longest(a: &String, b: &String) -> &String
+```
+
+```evg
+*values.index(0) = 5;
+longest(&mut x, &mut y).push_str("!");
+let n = longest(&x, &y).len();
+```
+
+A call that returns `&T` gives `&mut T` when every `&T` parameter was given
+a `&mut`, a `&T` when the least of them was a `&T`, and a `&const T` when one
+was a `&const`. A method's receiver counts as `&mut` when it is writable
+there. A parameter the result never points into is declared `&const`, as
+the key of `HashMap::index(key: &const K) -> &V` is.
+
+`&place` is a `&const T`, or a `&T` when the place is behind one of the
+function's own `&T` parameters. A `&T` is the type of a parameter, a result
+or a local; a field or a type argument says `&const T` or `&mut T`. What is
+reached through a `&const` or a `shared` pointer is `&const` however it is
+returned, which is why `Rc::get` returns `&const T`.
+
+A `&T` result into a struct with facts is checked like a `&mut`: the facts
+must hold whatever the caller writes there, and such a reference is returned
+at once or kept as a `&const`.
+
 A `&` is read-only all the way down. A `&mut` behind a `&` can be read
 through, but not written through or copied out.
 
@@ -294,7 +327,7 @@ A function that returns a reference may promise where it points, and a write
 through the result then forgets only that place:
 
 ```evg
-mut method& index_mut(at: usize) -> &mut T ensures plane(result) == plane(self.data[at])
+method& index(at: usize) -> &T ensures plane(result) == plane(self.data[at])
 ```
 
 Each function is checked once and leaves a summary: what it may free
@@ -442,7 +475,7 @@ String)` on each hole. Write `\{` for a brace.
 | `std::str` | `str`: borrowed bytes. `len`, `slice`, `after`, `find`, `find_str`, `cut`, `trim`, `split`, `split_str`, `lines`, `starts_with`, `==`, `<`, `hash` |
 | `std::string` | `String`: owned, growable. `push`, `push_str`, `as_str` |
 | `std::option` | `Option(T)`: `some`, `none`, `is_some`, `unwrap`, `expect`, `or` |
-| `std::vec` | `Vec(T)`: `filled`, `push`, `pop`, `v[i]`, `last`, `last_mut`, `insert`, `remove`, `swap`, `sort`, `sort_descending`, `sort_by(less)`, `binary_search`, `sum`, `iter`, `copy`, `dedup`, `==`, `hash` |
+| `std::vec` | `Vec(T)`: `filled`, `push`, `pop`, `v[i]`, `last`, `insert`, `remove`, `swap`, `sort`, `sort_descending`, `sort_by(less)`, `binary_search`, `sum`, `iter`, `copy`, `dedup`, `==`, `hash` |
 | `std::search` | `partition_point(T, Key, before)`: a binary search of a `Vec(T)` for the first item that is not `before` a key |
 | `std::iter` | loops over anything `for` accepts, each built once from types and a named function: `collect(I, U, f)`, `fold(I, A, step)`, `max_of(I, U, f)`, and `collect_with`, `sum_with`, `count_with`, whose function takes a context first. `const ranges = collect(Split, Range, Range::parse);` |
 | `std::pairs` | `Pairs::below(n)`: every `Pair` of indices `first < second < n` |

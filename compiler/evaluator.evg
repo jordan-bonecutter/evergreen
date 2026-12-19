@@ -668,12 +668,12 @@ impl Evaluator {
         let parameters = self.tree.declarations[declaration].parameters;
         let types = Vec(usize)::new();
         for i in 0..self.tree.count(parameters) {
-            types.push(self.type_at(self.binding(parameters, i).value, scope));
+            types.push(self.value_type(self.binding(parameters, i).value, scope));
         }
         let result = self.tree.declarations[declaration].result;
         let signature = Signature {
             parameters: Span { start: self.parameter_types.len, count: types.len },
-            result: if result == NONE { self.types.unit } else { self.type_at(result, scope) },
+            result: if result == NONE { self.types.unit } else { self.value_type(result, scope) },
         };
         self.parameter_types.extend(&types);
         self.functions[id].signature = Option(Signature)::some(signature);
@@ -720,6 +720,17 @@ impl Evaluator {
     mut method& type_at(node: usize, scope: usize) -> usize {
         let value = self.eval(node, scope);
         self.as_type(value, self.at(node))
+    }
+
+    mut method& value_type(node: usize, scope: usize) -> usize {
+        let found = self.tree.nodes[node];
+        if found.kind == BORROW && !Borrow::of(&found).mutable && !Borrow::of(&found).constant {
+            let to = self.eval(Borrow::of(&found).operand, scope);
+            if to.is_type() {
+                return self.types.lent(self.as_type(to, 0), TypeInfo::PERFECT);
+            }
+        }
+        self.type_at(node, scope)
     }
 
     mut method& as_type(value: Value, at: usize) -> usize {
@@ -1194,7 +1205,10 @@ impl Evaluator {
         if !value.is_type() {
             return self.actual(at);
         }
-        Value::of_type(self.types.pointer(TypeInfo::REF, self.as_type(value, 0), borrow.mutable))
+        if !borrow.mutable && !borrow.constant {
+            self.fail(at, "a `&T` is what a parameter, a result or a local is; inside another type write `&const T` or `&mut T`");
+        }
+        Value::of_type(self.types.lent(self.as_type(value, 0), if borrow.mutable { TypeInfo::MUTABLE } else { TypeInfo::CONSTANT }))
     }
 
     mut method& repeat(repeat: Repeat, scope: usize) -> Value {

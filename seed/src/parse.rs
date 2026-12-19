@@ -395,6 +395,9 @@ impl Parser {
         }
         if self.eat("&") {
             let mutable = self.eat_word("mut");
+            if !mutable {
+                self.eat_word("const");
+            }
             return wrap(self, &|inner| ExprKind::Ref(mutable, inner));
         }
         self.postfix(literals)

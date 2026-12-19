@@ -324,10 +324,20 @@ impl Lowering {
         }
     }
 
-    mut method& keeps(value: Operand, at: usize) {
-        if value.lent && value.guard != 0 {
+    mut method& keeps(value: Operand, kept: usize, at: usize) {
+        if value.guard == 0 {
+            return;
+        }
+        if value.lent && self.writes(kept) {
             self.fail(at, "a `&mut` into `{self.show(self.guards[value.guard].place.ty)}` must be used at once, because its facts are proven when this statement ends");
         }
+        if self.upgrades(kept) {
+            self.fail(at, "a `&` into `{self.show(self.guards[value.guard].place.ty)}` that could be returned is returned at once or kept as a `&const`, because its facts are proven for whatever the caller writes");
+        }
+    }
+
+    method& upgrades(ty: usize) -> bool {
+        self.evaluator.types.all.index(ty).is_perfect() && self.evaluator.types.all.index(self.result).is_perfect()
     }
 
     method& fail(at: usize, message: String) -> never {
@@ -734,7 +744,7 @@ impl Lowering {
     method& inward(found: usize, want: usize) -> bool {
         let from = self.evaluator.types.all.index(found);
         let to = self.evaluator.types.all.index(want);
-        from.kind == TypeInfo::REF && to.kind == TypeInfo::REF && (from.mutable || !to.mutable) && self.narrows(from.of, to.of)
+        from.kind == TypeInfo::REF && to.kind == TypeInfo::REF && from.grant() >= to.grant() && self.narrows(from.of, to.of)
     }
 
     method& relaxed(found: usize, want: usize) -> bool {
@@ -746,7 +756,13 @@ impl Lowering {
         if to.kind == TypeInfo::UNION {
             return self.evaluator.types.has_member(want, found);
         }
-        from.kind == TypeInfo::REF && to.kind == TypeInfo::REF && from.mutable && !to.mutable && from.of == to.of
+        from.kind == TypeInfo::REF && to.kind == TypeInfo::REF && from.grant() > to.grant() && from.of == to.of
+    }
+
+    method& lendable(found: usize, want: usize) -> bool {
+        let from = self.evaluator.types.all.index(found);
+        let to = self.evaluator.types.all.index(want);
+        from.kind == TypeInfo::REF && to.is_perfect() && from.of == to.of
     }
 
     mut method& fits(found: usize, want: usize, at: usize) {
@@ -772,7 +788,7 @@ impl Lowering {
             self.fail(at, "this would leave an `update` before its fact is proven");
         }
         let place = self.passed(value, self.result, at);
-        if value.lent && value.guard != 0 {
+        if value.guard != 0 && (value.lent || self.upgrades(value.ty)) {
             let lent = Inst::mark(Inst::LEND);
             lent.pointer = place;
             self.emit(lent, self.result, at);
@@ -897,9 +913,11 @@ impl Lowering {
         if self.stating && self.kind(operand.ty) != TypeInfo::OWNED && !claimed {
             self.fail(at, "a struct's fact reads its own fields, what they own and what one `shared` field points at, never through another reference");
         }
-        let writable = operand.mutable && (self.kind(operand.ty) == TypeInfo::OWNED || self.evaluator.types.all[operand.ty].mutable);
-        let inner = Operand::behind(ty, self.peek(operand, at), 0, writable);
-        if operand.lent || self.kind(operand.ty) == TypeInfo::OWNED {
+        let info = self.evaluator.types.all.index(operand.ty);
+        let through = info.kind == TypeInfo::OWNED || info.mutable;
+        let perfect = operand.perfect && (through || info.is_perfect());
+        let inner = Operand::behind(ty, self.peek(operand, at), 0, operand.mutable && through, perfect);
+        if operand.lent || info.kind == TypeInfo::OWNED || info.is_perfect() {
             inner.guard = operand.guard;
         }
         inner.shared = self.kind(operand.ty) == TypeInfo::SHARED;
@@ -1106,20 +1124,38 @@ impl Lowering {
         let list = self.program.arguments.len;
         let lent = self.nothing;
         let several = false;
+        let grant: usize = TypeInfo::MUTABLE;
+        for i in 0..count {
+            let given = self.operands[base + i].ty;
+            if self.lendable(given, self.evaluator.parameter(signature, i)) {
+                grant = usize::min(grant, self.evaluator.types.all.index(given).grant());
+            }
+        }
+        let returned = signature.result;
+        let upgrading = self.evaluator.types.all.index(returned).is_perfect();
+        if upgrading {
+            returned = self.evaluator.types.lent(self.pointee(returned), grant);
+        }
         for i in 0..count {
             let argument = self.operands[base + i];
             let want = self.evaluator.parameter(signature, i);
+            let carried = upgrading && self.lendable(argument.ty, want);
+            if self.lendable(argument.ty, want) {
+                argument.lent = argument.lent || (carried && grant == TypeInfo::MUTABLE);
+                argument.ty = want;
+                self.operands[base + i] = argument;
+            }
             let place = self.passed(argument, want, at);
             self.program.arguments.push(Sized { place: place, size: self.size(want, at), ty: want });
-            if argument.lent && argument.guard != 0 {
-                several = lent.lent;
+            if argument.guard != 0 && (argument.lent || (carried && grant == TypeInfo::PERFECT)) {
+                several = lent.guard != 0;
                 lent = argument;
             }
         }
-        let result = self.temp(signature.result, at);
-        if self.writes(signature.result) {
+        let result = self.temp(returned, at);
+        if self.writes(returned) || self.evaluator.types.all.index(returned).is_perfect() {
             if several {
-                self.fail(at, "the `&mut` this returns could point into either of two structs with facts");
+                self.fail(at, "the reference this returns could point into either of two structs with facts");
             }
             result = result.guarded(lent);
         }
@@ -1131,7 +1167,7 @@ impl Lowering {
         let result_size = self.size(signature.result, at);
         let op = self.evaluator.op_of(function);
         if op != 0 {
-            self.emit(Inst::invoke(Inst::OP, op, list, count, result.place, result_size), signature.result, at);
+            self.emit(Inst::invoke(Inst::OP, op, list, count, result.place, result_size), returned, at);
         } else if self.is_ideal(function) {
             self.fail(at, "`{self.name(function)}` is ideal, so its arguments must be known at compile time");
         } else if self.ghost {
@@ -1139,7 +1175,7 @@ impl Lowering {
         } else {
             let inst = Inst::invoke(Inst::CALL, self.request(function), list, count, result.place, result_size);
             inst.offset = self.granted as usize;
-            self.emit(inst, signature.result, at);
+            self.emit(inst, returned, at);
         }
         for i in 0..count {
             if self.operands[base + i].lent {
@@ -1186,10 +1222,18 @@ impl Lowering {
             self.fail(at, "this is behind a `&`, so it cannot be borrowed as `&mut`");
         }
         let pointer = self.address(current, at);
-        let lent = Operand::frame(want, pointer, false);
+        let lent = Operand::frame(self.lending(current, want), pointer, false);
         lent.guard = current.guard;
         lent.lent = self.evaluator.types.all[want].mutable;
         Option(Operand)::some(lent)
+    }
+
+    mut method& lending(place: Operand, want: usize) -> usize {
+        if !self.evaluator.types.all.index(want).is_perfect() {
+            return want;
+        }
+        let grant: usize = if place.mutable { TypeInfo::MUTABLE } else if place.perfect { TypeInfo::PERFECT } else { TypeInfo::CONSTANT };
+        self.evaluator.types.lent(self.pointee(want), grant)
     }
 
     mut method& receiver(operand: Operand, want: usize, at: usize) -> Operand {
@@ -1231,7 +1275,8 @@ impl Lowering {
             let within = self.evaluator.at(value);
             let want = self.evaluator.parameter(signature, first + i);
             let operand = self.expr(value, want);
-            self.operands.push(Operand::frame(want, self.passed(operand, want, within), operand.fresh).guarded(operand));
+            let given = if self.lendable(operand.ty, want) { operand.ty } else { want };
+            self.operands.push(Operand::frame(given, self.passed(operand, given, within), operand.fresh).guarded(operand));
         }
     }
 
@@ -1318,7 +1363,7 @@ impl Lowering {
         }
         let position = self.expr(index, self.known.word);
         let to = self.step(whole, pointer, position, if self.ghost { Inst::STATED } else { Inst::INDEXED }, at);
-        let found = Operand::behind(of, to, 0, whole.mutable);
+        let found = Operand::behind(of, to, 0, whole.mutable, whole.perfect);
         found.guard = whole.guard;
         found.lent = whole.lent && self.writes(of);
         found
@@ -1367,7 +1412,7 @@ impl Lowering {
         self.emit(Inst::claim(cut.place, Inst::GIVEN), cut.ty, at);
         self.insts.push(Inst::mark(Inst::REAL));
         self.ghost = false;
-        let found = Operand::behind(self.evaluator.types.sequence(TypeInfo::ARRAY_HEAD, info.of, 0), start, 0, whole.mutable);
+        let found = Operand::behind(self.evaluator.types.sequence(TypeInfo::ARRAY_HEAD, info.of, 0), start, 0, whole.mutable, whole.perfect);
         found.guard = whole.guard;
         found
     }
@@ -1398,10 +1443,7 @@ impl Lowering {
         if self.range(index).is_some() {
             self.fail(at, "a `{self.show(base.ty)}` cannot be sliced");
         }
-        let method = if base.mutable { self.find(base.ty, "index_mut", at) } else { 0 };
-        if method == 0 {
-            method = self.find_method(base.ty, "index", at);
-        }
+        let method = self.find_method(base.ty, "index", at);
         let signature = self.aim(method, base, 2, at);
         let position = self.expr(index, self.evaluator.parameter(signature, 1));
         self.operands.push(position);
@@ -1490,7 +1532,7 @@ impl Lowering {
     }
 
     mut method& cast(cast: Cast, at: usize) -> Operand {
-        let target = self.evaluator.type_at(cast.target, self.scope);
+        let target = self.evaluator.value_type(cast.target, self.scope);
         let value = self.expr(cast.value, if self.kind(target) == TypeInfo::UNION { 0 } else { target });
         if value.ty == target {
             return value;
@@ -1539,7 +1581,7 @@ impl Lowering {
         let changed = self.temp(target, at);
         self.store(changed, value, at);
         if pooled || united {
-            let whole = Operand::behind(self.pointee(target), self.peek(changed, at), 0, false);
+            let whole = Operand::behind(self.pointee(target), self.peek(changed, at), 0, false, false);
             self.emit(Inst::about(Inst::SHARE, whole, if pooled { Inst::POOLED } else { Inst::UNITED }), if pooled { target } else { value.ty }, at);
         }
         changed
@@ -1561,7 +1603,7 @@ impl Lowering {
             let field = self.evaluator.types.field(fields, self.evaluator.chosen[chosen + i]);
             let operand = self.expr(initializer.value, field.ty);
             self.fits(operand.ty, field.ty, within);
-            self.keeps(operand, within);
+            self.keeps(operand, field.ty, within);
             let target = result.part(field.ty, field.offset);
             if whole && self.owning(field.ty) {
                 self.operands.push(target);
@@ -1609,7 +1651,7 @@ impl Lowering {
             let item = if repeated { filler } else { self.evaluator.tree.item(items, i) };
             let operand = self.expr(item, of);
             self.fits(operand.ty, of, self.evaluator.at(item));
-            self.keeps(operand, self.evaluator.at(item));
+            self.keeps(operand, of, self.evaluator.at(item));
             self.store(result.part(of, i * stride), operand, self.evaluator.at(item));
         }
         result
@@ -1645,12 +1687,12 @@ impl Lowering {
             return otherwise;
         }
         let result = self.temp(then.ty, at);
-        self.keeps(then, at);
+        self.keeps(then, result.ty, at);
         self.store(result, then, at);
         self.insts.push(Inst::mark(Inst::ELSE));
         let otherwise = self.expr(branch.otherwise, if expected == 0 { result.ty } else { expected });
         self.fits(otherwise.ty, result.ty, self.evaluator.at(branch.otherwise));
-        self.keeps(otherwise, at);
+        self.keeps(otherwise, result.ty, at);
         self.store(result, otherwise, at);
         self.close();
         result
@@ -1753,15 +1795,19 @@ impl Lowering {
         }
         if kind == BORROW {
             let borrow = Borrow::of(&found);
+            if borrow.constant {
+                self.fail(at, "`&const T` is a type; a value is borrowed with `&` or `&mut`");
+            }
             let inner = self.expr(borrow.operand, self.pointee(expected));
             if borrow.mutable && !inner.mutable {
                 self.fail(at, "this is behind a `&`, so it cannot be borrowed as `&mut`");
             }
             if borrow.mutable {
-                self.keeps(inner, at);
+                self.keeps(inner, inner.ty, at);
             }
             let pointer = self.address(inner, at);
-            let lent = Operand::frame(self.evaluator.types.pointer(TypeInfo::REF, inner.ty, borrow.mutable), pointer, false);
+            let grant: usize = if borrow.mutable { TypeInfo::MUTABLE } else if inner.perfect && !inner.mutable { TypeInfo::PERFECT } else { TypeInfo::CONSTANT };
+            let lent = Operand::frame(self.evaluator.types.lent(inner.ty, grant), pointer, false);
             lent.guard = inner.guard;
             lent.lent = borrow.mutable;
             return lent;
@@ -1864,7 +1910,7 @@ impl Lowering {
             let target = self.expr(assign.target, 0);
             let value = self.assigned(assign, target);
             self.fits(value.ty, target.ty, at);
-            self.keeps(value, at);
+            self.keeps(value, target.ty, at);
             self.store(target, value, at);
             return false;
         }
@@ -1969,12 +2015,12 @@ impl Lowering {
         let at = self.evaluator.at(binding.value);
         let annotation: usize = 0;
         if binding.annotation != 0 {
-            annotation = self.evaluator.type_at(binding.annotation, self.scope);
+            annotation = self.evaluator.value_type(binding.annotation, self.scope);
         }
         let value = self.expr(binding.value, annotation);
         let ty = if annotation == 0 { value.ty } else { annotation };
         self.fits(value.ty, ty, at);
-        self.keeps(value, at);
+        self.keeps(value, ty, at);
         let local = value;
         if !value.fresh || value.ty != ty {
             local = self.temp(ty, at);
@@ -2064,7 +2110,7 @@ impl Lowering {
 
     mut method& each(each: Each, at: usize) {
         let iterable = self.expr(each.iterable, 0);
-        self.keeps(iterable, at);
+        self.keeps(iterable, iterable.ty, at);
         let items = self.settled(iterable, at);
         let facts = self.enter_loop();
         let next = self.send(items, "next", at);

@@ -138,7 +138,7 @@ function expressions(bare) {
 
     [name('borrow_expression')]: ($) => seq(
       '&',
-      optional($.mutable_specifier),
+      optional(choice($.mutable_specifier, 'const')),
       field('value', operand($)),
     ),
 

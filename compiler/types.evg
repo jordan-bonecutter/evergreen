@@ -34,7 +34,7 @@ impl Types {
         self.key.push(info.kind);
         self.key.push(info.of);
         self.key.push(info.count);
-        self.key.push(info.mutable as usize);
+        self.key.push(info.grant());
         let found = self.interned.get(&self.key);
         if found.is_some() {
             return *found.unwrap();
@@ -59,6 +59,17 @@ impl Types {
         let info = TypeInfo::new(kind);
         info.of = to;
         info.mutable = mutable;
+        info.size = self.pointer_size;
+        info.alignment = self.pointer_size;
+        info.state = TypeInfo::SIZED;
+        self.intern(info)
+    }
+
+    mut method& lent(to: usize, grant: usize) -> usize {
+        let info = TypeInfo::new(TypeInfo::REF);
+        info.of = to;
+        info.mutable = grant == TypeInfo::MUTABLE;
+        info.constant = grant == TypeInfo::CONSTANT;
         info.size = self.pointer_size;
         info.alignment = self.pointer_size;
         info.state = TypeInfo::SIZED;
@@ -142,7 +153,7 @@ impl Types {
             return shown;
         }
         if kind == TypeInfo::REF {
-            return if info.mutable { "&mut {self.show(info.of)}" } else { "&{self.show(info.of)}" };
+            return if info.mutable { "&mut {self.show(info.of)}" } else if info.constant { "&const {self.show(info.of)}" } else { "&{self.show(info.of)}" };
         }
         if kind == TypeInfo::OWNED {
             return "owned({self.show(info.of)})";

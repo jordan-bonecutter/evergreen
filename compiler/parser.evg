@@ -7,7 +7,7 @@ use token::*;
 use tree::Tree;
 
 type Parser = struct {
-    sources: &Sources;
+    sources: &const Sources;
     tree: &mut Tree;
     tokens: Vec(Token);
     at: usize;
@@ -144,7 +144,7 @@ impl Parser {
     mut method& receiver(mutable: bool, at: usize) -> usize {
         let own = self.tree.add(Node { kind: NAME, at: at, payload: Named { name: "Self" } });
         if self.eat("&") {
-            own = self.tree.add(Node { kind: BORROW, at: at, payload: Borrow { mutable: mutable, operand: own } });
+            own = self.tree.add(Node { kind: BORROW, at: at, payload: Borrow { mutable: mutable, constant: false, operand: own } });
         } else if mutable {
             self.fail("expected `&`, found {self.shown()}");
         }
@@ -476,8 +476,9 @@ impl Parser {
         let at = self.position();
         if self.eat("&") {
             let mutable = self.eat("mut");
+            let constant = !mutable && self.eat("const");
             let operand = self.unary(literals);
-            return self.tree.add(Node { kind: BORROW, at: at, payload: Borrow { mutable: mutable, operand: operand } });
+            return self.tree.add(Node { kind: BORROW, at: at, payload: Borrow { mutable: mutable, constant: constant, operand: operand } });
         }
         let operator: usize = if self.is("-") { NEG } else if self.is("!") { NOT } else if self.is("*") { DEREF } else { NO_OPERATOR };
         if operator == NO_OPERATOR {

@@ -45,7 +45,7 @@ ideal fn Rc(T: type) -> type {
             }
         }
 
-        method& get() -> &T {
+        method& get() -> &const T {
             &self.payload.data
         }
 
