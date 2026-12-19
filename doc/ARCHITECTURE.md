@@ -23,7 +23,7 @@ Code days and the wasm32 tests.
 |------|-------|--------------|
 | Parse | `lexer`, `parser`, `tree`, `node` | Source to a flat tree of `Node`s |
 | Evaluate | `evaluator`, `types`, `value`, `builtins` | Runs ideal code: types, constants, the functions an `ideal fn` returns, and the target's own functions |
-| Lower | `lowering`, `inst`, `routine` | Every function reachable from `main` becomes a routine: instructions over slots in a frame. Contracts, facts and casts become proof instructions between `GHOST` and `REAL` |
+| Lower | `lowering`, `inst`, `routine` | Every function reachable from `main` becomes a routine: instructions over slots in a frame. So does every other function in the program's own files, so that it is checked; `ideal fn`s and what they return are checked where they are used. Contracts, facts and casts become proof instructions between `GHOST` and `REAL` |
 | Check | `check`, `borrows`, `areas`, `ownership`, `summary` | Moves, drops and references. Leaves one summary per routine: what it frees, writes and keeps |
 | Verify | `verifier`, `cell` | Runs each routine symbolically and hands every obligation to the prover. Then strips the proof instructions |
 | Prove | `prover`, `terms`, `classes`, `inequalities`, `elimination` | Bounded: equality classes, linear inequalities, a few case splits. It gives up rather than search |

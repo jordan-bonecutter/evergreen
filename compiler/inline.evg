@@ -7,6 +7,7 @@ type Inline = struct {
     states: Vec(usize);
     caller: usize;
     addressed: Vec(bool);
+    read: Vec(bool);
     places: Vec(Place);
     output: Vec(Inst);
 };
@@ -24,6 +25,7 @@ impl Inline {
             program: program,
             caller: 0,
             addressed: Vec(bool)::new(),
+            read: Vec(bool)::filled(false, program.data.len),
             places: Vec(Place)::new(),
             output: Vec(Inst)::new(),
         }
@@ -55,6 +57,8 @@ impl Inline {
         for i in 0..insts.len {
             if insts[i].kind == Inst::ADDRESS {
                 self.addressed[insts[i].from.slot] = true;
+            } else if insts[i].kind == Inst::DATA_ADDRESS {
+                self.read[insts[i].number] = true;
             }
         }
         for i in 0..insts.len {
@@ -167,11 +171,21 @@ impl Inline {
             }
         }
         self.program.routines.truncate(kept);
+        let data = self.program.data.take();
+        let moved = Vec(usize)::new();
+        for i in 0..data.len {
+            moved.push(self.program.data.len);
+            if self.read[i] {
+                self.program.data.push(data[i]);
+            }
+        }
         for i in 0..kept {
             let insts = &mut self.program.routines[i].insts;
             for j in 0..insts.len {
                 if insts[j].kind == Inst::CALL {
                     insts[j].number = numbers[insts[j].number];
+                } else if insts[j].kind == Inst::DATA_ADDRESS {
+                    insts[j].number = moved[insts[j].number];
                 }
             }
         }

@@ -62,6 +62,7 @@ type Lowering = struct {
     granted: bool;
     invariants: HashMap(usize, usize);
     facted: Vec(usize);
+    swept: usize;
 };
 
 impl Lowering {
@@ -109,6 +110,7 @@ impl Lowering {
             granted: false,
             invariants: HashMap(usize, usize)::new(),
             facted: Vec(usize)::new(),
+            swept: 0,
         }
     }
 
@@ -117,7 +119,7 @@ impl Lowering {
     }
 
     mut method& pending() {
-        while self.program.routines.len < self.queue.len || self.program.facts.len < self.facted.len || self.claimed < self.evaluator.types.claimed.len {
+        while self.program.routines.len < self.queue.len || self.program.facts.len < self.facted.len || self.claimed < self.evaluator.types.claimed.len || self.swept < self.evaluator.own.len {
             if self.program.routines.len < self.queue.len {
                 let id = self.queue[self.program.routines.len];
                 let routine = self.function(id);
@@ -127,10 +129,13 @@ impl Lowering {
             } else if self.program.facts.len < self.facted.len {
                 let invariant = self.invariant(self.facted[self.program.facts.len]);
                 self.program.facts.push(invariant);
-            } else {
+            } else if self.claimed < self.evaluator.types.claimed.len {
                 self.invariants.insert(self.evaluator.types.claimed[self.claimed], self.facted.len);
                 self.facted.push(self.evaluator.types.claimed[self.claimed]);
                 self.claimed += 1;
+            } else {
+                self.sweep(self.evaluator.own[self.swept]);
+                self.swept += 1;
             }
         }
     }
@@ -652,6 +657,25 @@ impl Lowering {
         let to = self.temp(if arithmetic { self.integer } else { self.known.boolean }, at);
         self.emit(Inst::relate(to.place, operator, first, second), to.ty, at);
         to
+    }
+
+    mut method& sweep(scope: usize) {
+        let list = self.evaluator.scopes.tables[self.evaluator.scopes.all[scope].table].list;
+        for index in 0..self.evaluator.tree.count(list) {
+            let node = self.evaluator.tree.nodes[self.evaluator.tree.item(list, index)];
+            if node.kind == FUNCTION {
+                let declaration = Function::of(&node).declaration;
+                let found = self.evaluator.tree.declarations.index(declaration);
+                if !found.ideal && !found.is_op {
+                    self.request(self.evaluator.function(declaration, scope));
+                }
+            } else if node.kind == CONST {
+                let value = self.evaluator.slot(scope, index, Let::of(&node).name, node.at);
+                if value.kind == Value::TYPE && self.evaluator.scopes.all[self.evaluator.types.all[value.id()].scope].parent == scope {
+                    self.sweep(self.evaluator.types.all[value.id()].scope);
+                }
+            }
+        }
     }
 
     mut method& request(id: usize) -> usize {
