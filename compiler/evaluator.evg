@@ -10,6 +10,7 @@ use fn_info::FnInfo;
 use integer::Integer128;
 use layout::round_up;
 use lexer::Lexer;
+use applied::Applied;
 use memo::Memo;
 use mention::Mention;
 use node::*;
@@ -44,6 +45,8 @@ type Evaluator = struct {
     functions: Vec(FnInfo);
     parameter_types: Vec(usize);
     closures: HashMap(Closure, usize);
+    instances: HashMap(Applied, usize);
+    implementers: Vec(usize);
     ops: Vec(OpInfo);
     modules: HashMap(str, usize);
     own: Vec(usize);
@@ -73,6 +76,8 @@ impl Evaluator {
             functions: Vec(FnInfo)::new(),
             parameter_types: Vec(usize)::new(),
             closures: HashMap(Closure, usize)::new(),
+            instances: HashMap(Applied, usize)::new(),
+            implementers: Vec(usize)::new(),
             ops: Vec(OpInfo)::new(),
             modules: HashMap(str, usize)::new(),
             own: Vec(usize)::new(),
@@ -127,7 +132,7 @@ impl Evaluator {
         let start = self.sources.add(path, text);
         let lexer = Lexer { sources: &self.sources, text: text, start: start, tokens: Vec(Token)::new() };
         lexer.all();
-        let parser = Parser { sources: &self.sources, tree: &mut self.tree, tokens: lexer.tokens, at: 0, angled: false };
+        let parser = Parser { sources: &self.sources, tree: &mut self.tree, tokens: lexer.tokens, at: 0, angled: false, bodiless: false };
         let items = parser.file();
         let table = self.scopes.table(&self.tree, items, false);
         let scope = self.scopes.open(0, table);
@@ -365,7 +370,59 @@ impl Evaluator {
         if scope == 0 {
             return Option(Value)::none();
         }
-        self.member(scope, name, at)
+        let own = self.member(scope, name, at);
+        if own.is_some() {
+            return own;
+        }
+        let claims = self.types.all[id].traits;
+        for i in 0..self.tree.count(claims) {
+            let provided = self.member(self.instance(self.type_at(self.tree.item(claims, i), scope), id), name, at);
+            if provided.is_some() {
+                return provided;
+            }
+        }
+        Option(Value)::none()
+    }
+
+    mut method& implements(ty: usize, wanted: usize) -> bool {
+        let claims = self.types.all[ty].traits;
+        let scope = self.types.all[ty].scope;
+        for i in 0..self.tree.count(claims) {
+            if self.type_at(self.tree.item(claims, i), scope) == wanted {
+                return true;
+            }
+        }
+        false
+    }
+
+    mut method& instance(of: usize, with: usize) -> usize {
+        let key = Applied { of: of, with: with };
+        let found = self.instances.get(&key);
+        if found.is_some() {
+            return *found.unwrap();
+        }
+        let scope = self.types.all[of].scope;
+        let table = self.scopes.all[scope].table;
+        let inner = self.scopes.open(self.scopes.all[scope].parent, table);
+        self.scopes.all[inner].captured = true;
+        self.scopes.define(inner, self.tree.count(self.scopes.tables[table].list), Value::of_type(with));
+        self.instances.insert(key, inner);
+        inner
+    }
+
+    mut method& satisfies(value: Value, bound: usize, scope: usize, at: usize) {
+        let found = self.tree.nodes[bound];
+        if found.kind == BINARY && Binary::of(&found).operator == ADD {
+            self.satisfies(value, Binary::of(&found).left, scope, at);
+            self.satisfies(value, Binary::of(&found).right, scope, at);
+            return;
+        }
+        let wanted = self.type_at(bound, scope);
+        if self.types.all[wanted].kind != TypeInfo::TRAIT {
+            self.error(self.at(bound), "`{self.types.show(wanted)}` is not a trait");
+        } else if value.kind != Value::TYPE || !self.implements(value.id(), wanted) {
+            self.error(at, "`{self.shown(value)}` does not implement `{self.types.show(wanted)}`");
+        }
     }
 
     mut method& function_named(scope: usize, name: str, at: usize) -> Option(usize) {
@@ -968,6 +1025,12 @@ impl Evaluator {
         for i in base..self.pending.len {
             self.scopes.bind(scope, self.binding(parameters, i - base).name, self.pending[i]);
         }
+        let bounds = self.tree.declarations[declaration].bounds;
+        for i in 0..usize::min(self.tree.count(bounds), self.pending.len - base) {
+            if self.tree.item(bounds, i) != NONE {
+                self.satisfies(self.pending[base + i], self.tree.item(bounds, i), scope, at);
+            }
+        }
         let value = self.block(self.tree.declarations[declaration].body, scope);
         self.scopes.close(scope, mark);
         if self.flow == flow::RUNTIME {
@@ -1167,6 +1230,9 @@ impl Evaluator {
         if kind == STRUCT {
             return self.structure(Body::of(&found), scope);
         }
+        if kind == TRAIT {
+            return Value::of_type(self.nominal(TypeInfo::TRAIT, 0, Trait::of(&found).items, scope));
+        }
         if kind == MAKE_TYPE {
             return self.make_type(MakeType::of(&found), scope, at);
         }
@@ -1223,9 +1289,17 @@ impl Evaluator {
         Value::list(start, self.values.len - start)
     }
 
+    mut method& implementing(id: usize, traits: usize) {
+        self.types.all[id].traits = traits;
+        if self.tree.count(traits) != 0 {
+            self.implementers.push(id);
+        }
+    }
+
     mut method& structure(body: Body, scope: usize) -> Value {
         let id = self.nominal(TypeInfo::STRUCT, body.fields, body.items, scope);
         self.types.all[id].facts = body.facts;
+        self.implementing(id, body.traits);
         Value::of_type(id)
     }
 
@@ -1433,6 +1507,7 @@ impl Evaluator {
         }
         let id = self.nominal(TypeInfo::MADE, 0, made.items, scope);
         self.types.set_size(id, size, alignment);
+        self.implementing(id, made.traits);
         Value::of_type(id)
     }
 }

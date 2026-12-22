@@ -103,10 +103,14 @@ impl Parser {
     fn attach(&mut self, items: &mut [Rc<Item>]) -> Res<()> {
         let span = self.span();
         self.generics()?;
-        let name = self.ident()?;
-        if self.is("<") {
-            self.applied()?;
+        let mut named = self.binary(UNION, false)?;
+        if self.eat_word("for") {
+            named = self.binary(UNION, false)?;
         }
+        if let ExprKind::Call(callee, _) = named.kind {
+            named = *callee;
+        }
+        let ExprKind::Name(name) = named.kind else { return fail(span, "`impl` names a type declared above it in this file") };
         let members = self.members()?;
         for item in items {
             let value = match Rc::get_mut(item) {
@@ -240,6 +244,19 @@ impl Parser {
             }
             self.expect(";")?;
             return Ok(Some(Rc::new(Item::Use { path, glob, span })));
+        }
+        if !member && self.starts("trait") {
+            self.at += 2;
+            self.generics()?;
+            let mut depth = 0;
+            loop {
+                depth += self.is("{") as usize;
+                depth -= self.is("}") as usize;
+                self.at += 1;
+                if depth == 0 {
+                    return Ok(None);
+                }
+            }
         }
         if self.eat_word("type") {
             let name = self.ident()?;

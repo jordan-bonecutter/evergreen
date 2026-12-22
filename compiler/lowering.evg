@@ -59,6 +59,8 @@ type Lowering = struct {
     stating: bool;
     through: str;
     claimed: usize;
+    conformed: usize;
+    relays: HashMap(usize, usize);
     granted: bool;
     invariants: HashMap(usize, usize);
     facted: Vec(usize);
@@ -107,6 +109,8 @@ impl Lowering {
             stating: false,
             through: "",
             claimed: 0,
+            conformed: 0,
+            relays: HashMap(usize, usize)::new(),
             granted: false,
             invariants: HashMap(usize, usize)::new(),
             facted: Vec(usize)::new(),
@@ -119,8 +123,11 @@ impl Lowering {
     }
 
     mut method& pending() {
-        while self.program.routines.len < self.queue.len || self.program.facts.len < self.facted.len || self.claimed < self.evaluator.types.claimed.len || self.swept < self.evaluator.own.len {
-            if self.program.routines.len < self.queue.len {
+        while self.program.routines.len < self.queue.len || self.program.facts.len < self.facted.len || self.claimed < self.evaluator.types.claimed.len || self.conformed < self.evaluator.implementers.len || self.swept < self.evaluator.own.len {
+            if self.conformed < self.evaluator.implementers.len {
+                self.conform(self.evaluator.implementers[self.conformed]);
+                self.conformed += 1;
+            } else if self.program.routines.len < self.queue.len {
                 let id = self.queue[self.program.routines.len];
                 let routine = self.function(id);
                 self.program.routines.push(routine);
@@ -138,6 +145,74 @@ impl Lowering {
                 self.swept += 1;
             }
         }
+    }
+
+    mut method& conform(ty: usize) {
+        let claims = self.evaluator.types.all[ty].traits;
+        let scope = self.evaluator.types.all[ty].scope;
+        for i in 0..self.evaluator.tree.count(claims) {
+            let claim = self.evaluator.tree.item(claims, i);
+            let wanted = self.evaluator.type_at(claim, scope);
+            if self.kind(wanted) != TypeInfo::TRAIT {
+                self.fail(self.evaluator.at(claim), "`{self.show(wanted)}` is not a trait");
+            }
+            self.meet(ty, wanted, self.evaluator.at(claim));
+        }
+    }
+
+    mut method& meet(ty: usize, wanted: usize, at: usize) {
+        let instance = self.evaluator.instance(wanted, ty);
+        let list = self.evaluator.scopes.tables[self.evaluator.scopes.all[instance].table].list;
+        for index in 0..self.evaluator.tree.count(list) {
+            let node = self.evaluator.tree.nodes[self.evaluator.tree.item(list, index)];
+            if node.kind != FUNCTION {
+                continue;
+            }
+            let declared = self.evaluator.function(Function::of(&node).declaration, instance);
+            let found = self.evaluator.method_named(ty, self.name(declared), at);
+            let missing = found.is_none() || (found.unwrap() == declared && self.evaluator.tree.declarations[Function::of(&node).declaration].body == NONE);
+            if missing {
+                self.fail(at, "`{self.show(ty)}` implements `{self.show(wanted)}`, which needs `{self.name(declared)}`");
+            }
+            if found.unwrap() != declared {
+                self.matches(declared, found.unwrap(), wanted);
+                self.relays.insert(declared, found.unwrap());
+            }
+            self.request(declared);
+        }
+    }
+
+    mut method& matches(declared: usize, found: usize, wanted: usize) {
+        let want = self.evaluator.signature(declared);
+        let have = self.evaluator.signature(found);
+        let same = want.parameters.count == have.parameters.count && want.result == have.result;
+        for i in 0..usize::min(want.parameters.count, have.parameters.count) {
+            same = same && self.evaluator.parameter(want, i) == self.evaluator.parameter(have, i);
+        }
+        if !same {
+            let at = self.evaluator.tree.declarations[self.evaluator.functions[found].declaration].at;
+            self.fail(at, "`{self.name(found)}` does not have the signature `{self.show(wanted)}` declares");
+        }
+    }
+
+    method& relayed_at(id: usize, otherwise: usize) -> usize {
+        let relayed = self.relays.get(&id);
+        if relayed.is_none() {
+            return otherwise;
+        }
+        self.evaluator.tree.declarations[self.evaluator.functions[*relayed.unwrap()].declaration].at
+    }
+
+    mut method& relay(id: usize, signature: Signature, at: usize) -> Operand {
+        let relayed = self.relays.get(&id);
+        if relayed.is_none() {
+            self.fail(at, "`{self.name(id)}` has no body");
+        }
+        let target = *relayed.unwrap();
+        for i in 0..signature.parameters.count {
+            self.operands.push(self.locals[i].operand);
+        }
+        self.call(target, signature.parameters.count, at)
     }
 
     mut method& begin(scope: usize) {
@@ -375,9 +450,11 @@ impl Lowering {
         }
         self.nothing.place = self.slot(self.nothing.ty, declaration.at);
         self.diverged.place = self.slot(self.diverged.ty, declaration.at);
-        let value = self.block(declaration.body, signature.result);
+        let relayed = declaration.body == NONE || self.relays.get(&id).is_some();
+        let end = if relayed { self.relayed_at(id, declaration.at) } else { declaration.at };
+        let value = if relayed { self.relay(id, signature, end) } else { self.block(declaration.body, signature.result) };
         if !self.is_never(value.ty) {
-            self.give(value, declaration.at);
+            self.give(value, end);
         }
         Routine { slots: self.slots.take(), insts: self.insts.take() }
     }
@@ -676,12 +753,12 @@ impl Lowering {
             if node.kind == FUNCTION {
                 let declaration = Function::of(&node).declaration;
                 let found = self.evaluator.tree.declarations.index(declaration);
-                if !found.ideal && !found.is_op {
+                if !found.ideal && !found.is_op && found.body != NONE {
                     self.request(self.evaluator.function(declaration, scope));
                 }
             } else if node.kind == CONST {
                 let value = self.evaluator.slot(scope, index, Let::of(&node).name, node.at);
-                if value.kind == Value::TYPE && self.evaluator.scopes.all[self.evaluator.types.all[value.id()].scope].parent == scope {
+                if value.kind == Value::TYPE && self.evaluator.types.all[value.id()].kind != TypeInfo::TRAIT && self.evaluator.scopes.all[self.evaluator.types.all[value.id()].scope].parent == scope {
                     self.sweep(self.evaluator.types.all[value.id()].scope);
                 }
             }

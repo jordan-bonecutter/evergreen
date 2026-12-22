@@ -12,6 +12,7 @@ type Parser = struct {
     tokens: Vec(Token);
     at: usize;
     angled: bool;
+    bodiless: bool;
 };
 
 impl Parser {
@@ -102,23 +103,61 @@ impl Parser {
         let names = Vec(usize)::new();
         let bounds = Vec(usize)::new();
         self.generics(&mut names, &mut bounds);
-        let name = self.token().text;
+        let first = self.binary(UNION, false);
+        let claimed = self.eat("for");
+        let named = if claimed { self.binary(UNION, false) } else { first };
+        let given: usize = Tree::EMPTY;
+        if self.tree.nodes.index(named).kind == CALL {
+            let applied = Call::of(self.tree.nodes.index(named));
+            given = applied.arguments;
+            named = applied.callee;
+        }
+        if self.tree.nodes.index(named).kind != NAME {
+            self.fail("`impl` names a type declared above it in this file");
+        }
+        let name = Named::of(self.tree.nodes.index(named)).name;
         let target = self.implemented(items, name);
         let found = self.tree.nodes[target];
         if found.kind != STRUCT && found.kind != MAKE_TYPE {
-            self.fail("`impl {name}` needs `type {name} = struct` above it in this file");
+            self.sources.fail(self.tree.nodes.index(named).at, "`impl {name}` needs `type {name} = struct` above it in this file");
         }
-        self.at += 1;
-        self.own_parameters(self.declared(items, name), names.len, name);
+        self.own_parameters(self.declared(items, name), given, names.len, name);
         if found.kind == STRUCT {
             let body = Body::of(&found);
             let members = self.members(body.items);
-            self.tree.nodes[target] = Node { kind: STRUCT, at: found.at, payload: Body { fields: body.fields, items: members, facts: body.facts } };
+            let traits = if claimed { self.with(body.traits, first) } else { body.traits };
+            self.tree.nodes[target] = Node { kind: STRUCT, at: found.at, payload: Body { fields: body.fields, items: members, facts: body.facts, traits: traits } };
         } else {
             let made = MakeType::of(&found);
             let members = self.members(made.items);
-            self.tree.nodes[target] = Node { kind: MAKE_TYPE, at: found.at, payload: MakeType { arguments: made.arguments, items: members } };
+            let traits = if claimed { self.with(made.traits, first) } else { made.traits };
+            self.tree.nodes[target] = Node { kind: MAKE_TYPE, at: found.at, payload: MakeType { arguments: made.arguments, items: members, traits: traits } };
         }
+    }
+
+    mut method& with(list: usize, item: usize) -> usize {
+        let items = Vec(usize)::new();
+        for i in 0..self.tree.count(list) {
+            items.push(self.tree.item(list, i));
+        }
+        items.push(item);
+        self.tree.list(&items)
+    }
+
+    mut method& trait_item(at: usize) -> usize {
+        let name = self.name();
+        let names = Vec(usize)::new();
+        let bounds = Vec(usize)::new();
+        self.generics(&mut names, &mut bounds);
+        self.bodiless = true;
+        let items = self.members(Tree::EMPTY);
+        self.bodiless = false;
+        let made = self.tree.add(Node { kind: TRAIT, at: at, payload: Trait { items: items } });
+        if names.len == 0 {
+            return self.tree.add(Node { kind: CONST, at: at, payload: Let { name: name, annotation: NONE, value: made } });
+        }
+        let declaration = self.template(name, &names, &bounds, made, "type", at);
+        self.tree.add(Node { kind: FUNCTION, at: at, payload: Function { declaration: declaration } })
     }
 
     method& implemented(items: &Vec(usize), name: str) -> usize {
@@ -154,8 +193,7 @@ impl Parser {
         Tree::EMPTY
     }
 
-    mut method& own_parameters(parameters: usize, named: usize, name: str) {
-        let given: usize = if self.is("<") { self.applied() } else { Tree::EMPTY };
+    mut method& own_parameters(parameters: usize, given: usize, named: usize, name: str) {
         let wanted = self.tree.count(parameters);
         let matched = self.tree.count(given) == wanted && named == wanted;
         for i in 0..usize::min(self.tree.count(given), wanted) {
@@ -299,6 +337,10 @@ impl Parser {
         if self.eat("use") {
             return self.import(at);
         }
+        if !member && self.starts("trait") {
+            self.at += 1;
+            return self.trait_item(at);
+        }
         if self.is("type") && self.ahead_is(2, "<") {
             self.at += 1;
             return self.generic_type(at);
@@ -381,7 +423,7 @@ impl Parser {
             self.trustme();
         }
         let is_op = self.eat("=");
-        let body = if is_op { self.expression() } else { self.block() };
+        let body: usize = if is_op { self.expression() } else if self.bodiless && self.eat(";") { NONE } else { self.block() };
         let list = self.tree.list(&parameters);
         let required = self.tree.list(&requires);
         let ensured = self.tree.list(&ensures);
@@ -422,7 +464,7 @@ impl Parser {
         let field_list = self.tree.list(&fields);
         let item_list: usize = if self.eat("impl") { self.members(Tree::EMPTY) } else { Tree::EMPTY };
         let fact_list = self.tree.list(&facts);
-        Body { fields: field_list, items: item_list, facts: fact_list }
+        Body { fields: field_list, items: item_list, facts: fact_list, traits: Tree::EMPTY }
     }
 
     mut method& trustme() {
@@ -699,7 +741,7 @@ impl Parser {
             return self.tree.add(Node { kind: CALL, at: at, payload: Call { callee: callee, arguments: arguments } });
         }
         let items: usize = if self.eat("impl") { self.members(Tree::EMPTY) } else { Tree::EMPTY };
-        self.tree.add(Node { kind: MAKE_TYPE, at: at, payload: MakeType { arguments: arguments, items: items } })
+        self.tree.add(Node { kind: MAKE_TYPE, at: at, payload: MakeType { arguments: arguments, items: items, traits: Tree::EMPTY } })
     }
 
     method& starts_literal(value: usize) -> bool {

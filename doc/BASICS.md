@@ -13,7 +13,7 @@ immutable and are never borrowed.
 
 An `ideal fn` takes ideal arguments and returns an ideal value, which may be a
 type or a function. Calls are memoized, so `Vec(u64)` is the same type
-everywhere. There are no generics and no traits; this is all there is:
+everywhere:
 
 ```evg
 ideal fn Pair(T: type) -> type {
@@ -31,6 +31,45 @@ An actual expression that mentions no local variable is evaluated by the
 compiler. `if` on such a condition compiles only the branch taken, which is
 how a template asks about its type: `if has_member(T, "copy") { ... }`,
 `if needs_drop(T) { ... }`.
+
+## Generics and traits
+
+A generic is the same template, written with its parameters in `<>`:
+
+```evg
+type Pair<T> = struct { first: T; second: T; };
+
+impl<T> Pair<T> {
+    method swapped() -> Pair<T> { Pair<T> { first: self.second, second: self.first } }
+    method with<U>(other: U) -> Pair<U> { Pair<U> { first: other, second: other } }
+}
+
+fn first<T>(pair: Pair<T>) -> T { pair.first }
+```
+
+`Pair<usize>`, `first<usize>(pair)` and `pair.with<u8>(1)` apply them; type
+arguments are always written. An `impl<T> Pair<T>` repeats the type's own
+parameter names. Prefer a generic; an `ideal fn` is for a template that
+computes, such as one that picks a different layout for a type.
+
+A trait is a set of members a type may implement:
+
+```evg
+trait Shape {
+    method& sides() -> usize ensures result >= 3;
+    method& doubled() -> usize { self.sides() + self.sides() }
+}
+
+impl Shape for Square {
+    method& sides() -> usize ensures result == 4 { 4 }
+}
+```
+
+An `impl Trait for Type` sits in the type's file, like any `impl`. Each
+member must have the declared signature, and is proven against the trait's
+contract: the trait's `where` must be enough for it and its `ensures` must
+give the trait's. A member the trait gives a body is inherited. A parameter
+bound `<T: Shape + Other>` is checked wherever the generic is applied.
 
 ## Types
 
