@@ -361,15 +361,16 @@ impl Cx<'_, '_> {
         }
     }
 
-    fn method(&mut self, receiver: Operand, name: &str, arguments: &[Arg], span: Span) -> Res<Operand> {
+    fn method(&mut self, receiver: Operand, name: &str, known: &[Arg], given: &[Arg], span: Span) -> Res<Operand> {
         let mut method = self.find_method(receiver.ty, name, span)?;
-        let mut arguments = arguments;
+        let mut arguments = given;
         if self.low.eval.fns[method as usize].decl.ideal {
             let scope = self.scope;
-            let values = arguments.iter().map(|argument| self.eval().eval(&argument.value, scope)).collect::<Res<Vec<_>>>()?;
+            let values = known.iter().map(|argument| self.eval().eval(&argument.value, scope)).collect::<Res<Vec<_>>>()?;
             let Value::Fn(made) = self.eval().call(method, values, span)? else { return fail(span, format!("`{name}` is ideal, so it must return the function to call")) };
             method = made;
-            arguments = &[];
+        } else {
+            arguments = known;
         }
         let signature = self.eval().signature(method)?;
         if signature.params.len() != arguments.len() + 1 {
@@ -682,7 +683,13 @@ impl Cx<'_, '_> {
             ExprKind::Call(callee, arguments) => {
                 if let ExprKind::Field(receiver, name) = &callee.kind {
                     let receiver = self.expr(receiver, None)?;
-                    return self.method(receiver, name, arguments, span);
+                    return self.method(receiver, name, arguments, &[], span);
+                }
+                if let ExprKind::Call(applied, known) = &callee.kind
+                    && let ExprKind::Field(receiver, name) = &applied.kind
+                {
+                    let receiver = self.expr(receiver, None)?;
+                    return self.method(receiver, name, known, arguments, span);
                 }
                 let scope = self.scope;
                 let Value::Fn(function) = self.eval().eval(callee, scope)? else { return fail(span, "this cannot be called") };

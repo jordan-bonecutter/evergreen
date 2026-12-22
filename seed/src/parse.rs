@@ -7,6 +7,7 @@ use crate::lex::{Part, Tok, Token};
 pub struct Parser {
     tokens: Vec<Token>,
     at: usize,
+    angled: bool,
 }
 
 const LEVELS: [&[(&str, Binary)]; 10] = [
@@ -22,15 +23,17 @@ const LEVELS: [&[(&str, Binary)]; 10] = [
     &[("+", Binary::Add), ("-", Binary::Sub), ("++", Binary::Concat)],
 ];
 
+const UNION: usize = 5;
+
 const FACTORS: &[(&str, Binary)] = &[("*", Binary::Mul), ("/", Binary::Div), ("%", Binary::Rem)];
 
 const COMPOUND: [(&str, Binary); 5] = [("+=", Binary::Add), ("-=", Binary::Sub), ("*=", Binary::Mul), ("/=", Binary::Div), ("%=", Binary::Rem)];
 
 pub fn parse(tokens: Vec<Token>) -> Res<Vec<Rc<Item>>> {
-    let mut parser = Parser { tokens, at: 0 };
+    let mut parser = Parser { tokens, at: 0, angled: false };
     let mut items = Vec::new();
     while parser.peek() != &Tok::End {
-        if parser.starts("impl") {
+        if parser.word("impl") && (matches!(parser.ahead(1), Tok::Ident(_)) || matches!(parser.ahead(1), Tok::Punct("<"))) {
             parser.at += 1;
             parser.attach(&mut items)?;
         } else {
@@ -99,12 +102,22 @@ impl Parser {
 
     fn attach(&mut self, items: &mut [Rc<Item>]) -> Res<()> {
         let span = self.span();
+        self.generics()?;
         let name = self.ident()?;
+        if self.is("<") {
+            self.applied()?;
+        }
         let members = self.members()?;
         for item in items {
-            if let Some(Item::Const { name: found, value }) = Rc::get_mut(item)
-                && *found == name
-                && let ExprKind::Struct(body) | ExprKind::MakeType(_, body) = &mut value.kind
+            let value = match Rc::get_mut(item) {
+                Some(Item::Const { name: found, value }) if *found == name => value,
+                Some(Item::Fn(decl)) if decl.name == name => match Rc::get_mut(decl).map(|decl| &mut decl.body) {
+                    Some(FnBody::Block(Block { tail: Some(value), .. })) => &mut **value,
+                    _ => continue,
+                },
+                _ => continue,
+            };
+            if let ExprKind::Struct(body) | ExprKind::MakeType(_, body) = &mut value.kind
                 && let Some(body) = Rc::get_mut(body)
             {
                 body.items.extend(members);
@@ -112,6 +125,84 @@ impl Parser {
             }
         }
         fail(span, format!("`impl {name}` needs `type {name} = struct` above it in this file"))
+    }
+
+    fn closes(&mut self) -> bool {
+        if self.eat(">") {
+            return true;
+        }
+        if self.is(">>") {
+            self.tokens[self.at].tok = Tok::Punct(">");
+            return true;
+        }
+        false
+    }
+
+    fn generics(&mut self) -> Res<Vec<(String, Expr)>> {
+        let mut names = Vec::new();
+        if !self.eat("<") {
+            return Ok(names);
+        }
+        let outer = std::mem::replace(&mut self.angled, true);
+        while !self.closes() {
+            let span = self.span();
+            names.push((self.ident()?, Expr { kind: ExprKind::Name("type".to_owned()), span }));
+            if self.eat(":") {
+                self.binary(UNION, false)?;
+            }
+            if !self.is(">") && !self.is(">>") {
+                self.expect(",")?;
+            }
+        }
+        self.angled = outer;
+        Ok(names)
+    }
+
+    fn applied(&mut self) -> Res<Vec<Arg>> {
+        self.at += 1;
+        let outer = std::mem::replace(&mut self.angled, true);
+        let mut arguments = Vec::new();
+        while !self.closes() {
+            arguments.push(Arg { name: None, value: self.binary(UNION, false)? });
+            if !self.is(">") && !self.is(">>") {
+                self.expect(",")?;
+            }
+        }
+        self.angled = outer;
+        Ok(arguments)
+    }
+
+    fn applies(&self) -> bool {
+        let mut depth = 0;
+        for (at, token) in self.tokens.iter().enumerate().skip(self.at) {
+            match &token.tok {
+                Tok::Punct("<") => depth += 1,
+                Tok::Punct(close @ (">" | ">>")) => {
+                    let closed = close.len();
+                    if depth < closed {
+                        return self.angled && depth == 1;
+                    }
+                    depth -= closed;
+                    if depth == 0 {
+                        return match self.tokens.get(at + 1).map(|next| &next.tok) {
+                            Some(Tok::Punct(next)) => ["(", "::", "{", ")", ",", ";", "=", ">", ">>", "]", "}", "|"].contains(next),
+                            Some(Tok::Ident(next)) => ["where", "ensures", "by", "as"].contains(&next.as_str()),
+                            _ => false,
+                        };
+                    }
+                }
+                Tok::Ident(word) if !["where", "ensures", "as", "by", "if", "else"].contains(&word.as_str()) => {}
+                Tok::Int(_) | Tok::Punct("::" | "," | "&" | "|" | "(" | ")" | ":") => {}
+                _ => return false,
+            }
+        }
+        false
+    }
+
+    fn template(name: String, params: Vec<(String, Expr)>, value: Expr, makes: &str, span: Span) -> FnDecl {
+        let result = Some(Expr { kind: ExprKind::Name(makes.to_owned()), span });
+        let body = FnBody::Block(Block { stmts: Vec::new(), tail: Some(Box::new(value)) });
+        FnDecl { name, ideal: true, params, result, body, span }
     }
 
     fn members(&mut self) -> Res<Vec<Rc<Item>>> {
@@ -132,9 +223,7 @@ impl Parser {
         } else {
             own
         };
-        let mut decl = self.function(false, span)?;
-        decl.params.insert(0, ("self".to_owned(), receiver));
-        Ok(decl)
+        self.function(false, Some(receiver), span)
     }
 
     fn item(&mut self, member: bool) -> Res<Option<Rc<Item>>> {
@@ -154,10 +243,14 @@ impl Parser {
         }
         if self.eat_word("type") {
             let name = self.ident()?;
+            let names = self.generics()?;
             self.expect("=")?;
             let value = self.expr()?;
             self.expect(";")?;
-            return Ok(Some(Rc::new(Item::Const { name, value })));
+            if names.is_empty() {
+                return Ok(Some(Rc::new(Item::Const { name, value })));
+            }
+            return Ok(Some(Rc::new(Item::Fn(Rc::new(Self::template(name, names, value, "type", span))))));
         }
         if self.eat_word("const") {
             let name = self.ident()?;
@@ -174,7 +267,7 @@ impl Parser {
         let ideal = self.eat_word("ideal");
         let method = member && !ideal && self.eat_word("method");
         if method || self.eat_word("fn") {
-            let decl = if method { self.method(mutable, span)? } else { self.function(ideal, span)? };
+            let decl = if method { self.method(mutable, span)? } else { self.function(ideal, None, span)? };
             if matches!(decl.body, FnBody::Op(_)) {
                 self.expect(";")?;
             }
@@ -183,10 +276,11 @@ impl Parser {
         fail(self.span(), format!("expected an item, found {}", self.shown()))
     }
 
-    fn function(&mut self, ideal: bool, span: Span) -> Res<FnDecl> {
+    fn function(&mut self, ideal: bool, receiver: Option<Expr>, span: Span) -> Res<FnDecl> {
         let name = if self.is("(") { String::new() } else { self.ident()? };
+        let names = self.generics()?;
         self.expect("(")?;
-        let mut params = Vec::new();
+        let mut params = Vec::from_iter(receiver.map(|receiver| ("self".to_owned(), receiver)));
         while !self.eat(")") {
             params.push(self.param()?);
             if !self.is(")") {
@@ -201,7 +295,11 @@ impl Parser {
             self.block()?;
         }
         let body = if self.eat("=") { FnBody::Op(self.expr()?) } else { FnBody::Block(self.block()?) };
-        Ok(FnDecl { name, ideal, params, result, body, span })
+        let decl = FnDecl { name: name.clone(), ideal, params, result, body, span };
+        if names.is_empty() {
+            return Ok(decl);
+        }
+        Ok(Self::template(name, names, Expr { kind: ExprKind::Fn(Rc::new(decl)), span }, "fn", span))
     }
 
     fn param(&mut self) -> Res<(String, Expr)> {
@@ -361,7 +459,7 @@ impl Parser {
         let operators = LEVELS.get(level).copied().unwrap_or(FACTORS);
         let next = |parser: &mut Parser| if level == LEVELS.len() { parser.cast(literals) } else { parser.binary(level + 1, literals) };
         let mut left = next(self)?;
-        while let Some((_, operator)) = operators.iter().find(|(punct, _)| self.is(punct)) {
+        while let Some((_, operator)) = operators.iter().find(|(punct, _)| self.is(punct) && !(self.angled && *punct == ">>")) {
             let span = self.span();
             self.at += 1;
             let right = next(self)?;
@@ -438,6 +536,10 @@ impl Parser {
                 };
             } else if self.eat(".") {
                 value = Expr { kind: ExprKind::Field(Box::new(value), self.ident()?), span };
+            } else if self.is("<") && self.applies() {
+                value = Expr { kind: ExprKind::Call(Box::new(value), self.applied()?), span };
+            } else if self.is("::") && matches!(self.ahead(1), Tok::Punct("<")) {
+                self.at += 1;
             } else if self.eat("::") {
                 value = Expr { kind: ExprKind::Path(Box::new(value), self.ident()?), span };
             } else if self.eat("[") {
@@ -490,7 +592,7 @@ impl Parser {
                 let piece = |part| match part {
                     Part::Text(text) => Ok(Piece::Text(Rc::new(text))),
                     Part::Hole(tokens) => {
-                        let mut parser = Parser { tokens, at: 0 };
+                        let mut parser = Parser { tokens, at: 0, angled: false };
                         let hole = parser.expr()?;
                         if parser.peek() == &Tok::End { Ok(Piece::Hole(hole)) } else { fail(parser.span(), format!("expected `}}`, found {}", parser.shown())) }
                     }
@@ -543,8 +645,8 @@ impl Parser {
                         let body = self.body()?;
                         own(ExprKind::Struct(Rc::new(body)))
                     }
-                    "fn" if self.is("(") => own(ExprKind::Fn(Rc::new(self.function(false, span)?))),
-                    "ideal" if self.eat_word("fn") => own(ExprKind::Fn(Rc::new(self.function(true, span)?))),
+                    "fn" if self.is("(") => own(ExprKind::Fn(Rc::new(self.function(false, None, span)?))),
+                    "ideal" if self.eat_word("fn") => own(ExprKind::Fn(Rc::new(self.function(true, None, span)?))),
                     "forall" => {
                         self.expect("(")?;
                         self.arguments()?;

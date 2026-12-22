@@ -1040,6 +1040,10 @@ impl Lowering {
         if found.is_some() { found.unwrap() } else { 0 }
     }
 
+    method& is_generic(function: usize) -> bool {
+        self.evaluator.tree.declarations[self.evaluator.functions[function].declaration].generic
+    }
+
     method& is_ideal(function: usize) -> bool {
         self.evaluator.tree.declarations[self.evaluator.functions[function].declaration].ideal
     }
@@ -1246,16 +1250,25 @@ impl Lowering {
 
     mut method& method(receiver: Operand, name: str, arguments: usize, at: usize) -> Operand {
         let method = self.find_method(receiver.ty, name, at);
-        let given = arguments;
-        if self.is_ideal(method) {
-            let known = self.evaluator.arguments(arguments, self.scope);
-            let made = self.evaluator.call(method, known, at);
-            if made.kind != Value::FUNCTION {
-                self.fail(at, "`{name}` is ideal, so it must return the function to call");
-            }
-            method = made.id();
-            given = 0;
+        if !self.is_ideal(method) {
+            return self.sent(receiver, method, arguments, at);
         }
+        if self.is_generic(method) {
+            self.fail(at, "`{name}` needs its type arguments, as in `{name}<T>(...)`");
+        }
+        self.made(receiver, method, arguments, 0, at)
+    }
+
+    mut method& made(receiver: Operand, method: usize, known: usize, given: usize, at: usize) -> Operand {
+        let values = self.evaluator.arguments(known, self.scope);
+        let made = self.evaluator.call(method, values, at);
+        if made.kind != Value::FUNCTION {
+            self.fail(at, "`{self.name(method)}` is ideal, so it must return the function to call");
+        }
+        self.sent(receiver, made.id(), given, at)
+    }
+
+    mut method& sent(receiver: Operand, method: usize, given: usize, at: usize) -> Operand {
         let count = self.evaluator.tree.count(given) + 1;
         let signature = self.aim(method, receiver, count, at);
         self.arguments(given, signature, 1);
@@ -1704,6 +1717,19 @@ impl Lowering {
             let access = Access::of(&target);
             let receiver = self.expr(access.base, 0);
             return self.method(receiver, access.name, call.arguments, at);
+        }
+        if target.kind == CALL {
+            let applied = Call::of(&target);
+            let over = self.evaluator.tree.nodes[applied.callee];
+            if over.kind == FIELD {
+                let access = Access::of(&over);
+                let receiver = self.expr(access.base, 0);
+                let method = self.find_method(receiver.ty, access.name, at);
+                if !self.is_generic(method) {
+                    self.fail(at, "`{access.name}` takes no type arguments");
+                }
+                return self.made(receiver, method, applied.arguments, call.arguments, at);
+            }
         }
         let name = if self.ghost && target.kind == NAME { Named::of(&target).name } else { "" };
         if name == "old" {
