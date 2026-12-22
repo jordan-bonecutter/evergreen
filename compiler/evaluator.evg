@@ -47,6 +47,9 @@ type Evaluator = struct {
     closures: HashMap(Closure, usize);
     instances: HashMap(Applied, usize);
     implementers: Vec(usize);
+    marks: HashMap(usize, bool);
+    templates: HashMap(usize, usize);
+    canonical: bool;
     ops: Vec(OpInfo);
     modules: HashMap(str, usize);
     own: Vec(usize);
@@ -78,6 +81,9 @@ impl Evaluator {
             closures: HashMap(Closure, usize)::new(),
             instances: HashMap(Applied, usize)::new(),
             implementers: Vec(usize)::new(),
+            marks: HashMap(usize, bool)::new(),
+            templates: HashMap(usize, usize)::new(),
+            canonical: false,
             ops: Vec(OpInfo)::new(),
             modules: HashMap(str, usize)::new(),
             own: Vec(usize)::new(),
@@ -370,7 +376,8 @@ impl Evaluator {
         if scope == 0 {
             return Option(Value)::none();
         }
-        let own = self.member(scope, name, at);
+        let abstract = self.types.all[id].abstract;
+        let own = if abstract { Option(Value)::none() } else { self.member(scope, name, at) };
         if own.is_some() {
             return own;
         }
@@ -381,7 +388,70 @@ impl Evaluator {
                 return provided;
             }
         }
-        Option(Value)::none()
+        if !abstract {
+            return Option(Value)::none();
+        }
+        let dropping = self.member(self.prelude_scope(at), "Drop", at);
+        if dropping.is_none() || dropping.unwrap().kind != Value::TYPE {
+            return Option(Value)::none();
+        }
+        self.member(self.instance(dropping.unwrap().id(), id), name, at)
+    }
+
+    mut method& abstract(declaration: usize, scope: usize) -> Value {
+        let id = self.function(declaration, scope);
+        let parameters = self.tree.declarations[declaration].parameters;
+        let bounds = self.tree.declarations[declaration].bounds;
+        let outer = self.scopes.open(scope, 0);
+        self.scopes.all[outer].captured = true;
+        let count = self.tree.count(parameters);
+        for i in 0..count {
+            let info = TypeInfo::new(TypeInfo::MADE);
+            info.name = self.binding(parameters, i).name;
+            info.abstract = true;
+            info.scope = outer;
+            info.traits = if i < self.tree.count(bounds) { self.tree.item(bounds, i) } else { 0 };
+            let ty = self.types.add(info);
+            self.types.set_size(ty, 8, 8);
+            self.scopes.bind(outer, info.name, Value::of_type(ty));
+            self.pending.push(Value::of_type(ty));
+        }
+        self.canonical = true;
+        self.call(id, count, self.tree.declarations[declaration].at)
+    }
+
+    method& tainted(ty: usize) -> bool {
+        let info = self.types.all.index(ty);
+        if info.abstract {
+            return true;
+        }
+        if info.is_pointer() || info.kind == TypeInfo::ARRAY || info.kind == TypeInfo::ARRAY_HEAD {
+            return self.tainted(info.of);
+        }
+        if info.kind == TypeInfo::UNION {
+            for i in 0..info.count {
+                if self.tainted(self.types.members[info.of + i]) {
+                    return true;
+                }
+            }
+        }
+        (info.kind == TypeInfo::STRUCT || info.kind == TypeInfo::MADE) && self.marked(info.scope).is_some()
+    }
+
+    method& marked(scope: usize) -> Option(bool) {
+        let inner = scope;
+        while inner != 0 {
+            let mark = self.marks.get(&inner);
+            if mark.is_some() {
+                return Option(bool)::some(*mark.unwrap());
+            }
+            inner = self.scopes.all[inner].parent;
+        }
+        Option(bool)::none()
+    }
+
+    method& opaque(function: usize) -> bool {
+        self.marked(self.functions[function].scope).or(false)
     }
 
     mut method& implements(ty: usize, wanted: usize) -> bool {
@@ -411,12 +481,6 @@ impl Evaluator {
     }
 
     mut method& satisfies(value: Value, bound: usize, scope: usize, at: usize) {
-        let found = self.tree.nodes[bound];
-        if found.kind == BINARY && Binary::of(&found).operator == ADD {
-            self.satisfies(value, Binary::of(&found).left, scope, at);
-            self.satisfies(value, Binary::of(&found).right, scope, at);
-            return;
-        }
         let wanted = self.type_at(bound, scope);
         if self.types.all[wanted].kind != TypeInfo::TRAIT {
             self.error(self.at(bound), "`{self.types.show(wanted)}` is not a trait");
@@ -966,14 +1030,16 @@ impl Evaluator {
     }
 
     method& call_name(declaration: usize, base: usize) -> str {
-        let text = "{self.tree.declarations[declaration].name}(";
+        let generic = self.tree.declarations[declaration].generic;
+        let text = "{self.tree.declarations[declaration].name}";
+        text.push(if generic { '<' } else { '(' });
         for i in base..self.pending.len {
             if i != base {
                 text.push_str(", ");
             }
             self.show(self.pending[i], &mut text);
         }
-        text.push(')');
+        text.push(if generic { '>' } else { ')' });
         text.leak()
     }
 
@@ -1026,12 +1092,27 @@ impl Evaluator {
             self.scopes.bind(scope, self.binding(parameters, i - base).name, self.pending[i]);
         }
         let bounds = self.tree.declarations[declaration].bounds;
+        let canonical = self.canonical;
+        self.canonical = false;
+        let tainted = false;
+        for i in base..self.pending.len {
+            tainted = tainted || (self.pending[i].kind == Value::TYPE && self.tainted(self.pending[i].id()));
+        }
         for i in 0..usize::min(self.tree.count(bounds), self.pending.len - base) {
-            if self.tree.item(bounds, i) != NONE {
-                self.satisfies(self.pending[base + i], self.tree.item(bounds, i), scope, at);
+            let wanted = self.tree.item(bounds, i);
+            for j in 0..self.tree.count(wanted) {
+                self.satisfies(self.pending[base + i], self.tree.item(wanted, j), scope, at);
             }
         }
         let value = self.block(self.tree.declarations[declaration].body, scope);
+        if scope < self.scopes.all.len && self.scopes.all[scope].captured {
+            if tainted {
+                self.marks.insert(scope, !canonical);
+            }
+            if self.tree.declarations[declaration].generic {
+                self.templates.insert(scope, id);
+            }
+        }
         self.scopes.close(scope, mark);
         if self.flow == flow::RUNTIME {
             return value;

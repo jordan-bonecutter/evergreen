@@ -61,6 +61,7 @@ type Lowering = struct {
     claimed: usize;
     conformed: usize;
     relays: HashMap(usize, usize);
+    generalized: HashMap(usize, bool);
     granted: bool;
     invariants: HashMap(usize, usize);
     facted: Vec(usize);
@@ -111,6 +112,7 @@ impl Lowering {
             claimed: 0,
             conformed: 0,
             relays: HashMap(usize, usize)::new(),
+            generalized: HashMap(usize, bool)::new(),
             granted: false,
             invariants: HashMap(usize, usize)::new(),
             facted: Vec(usize)::new(),
@@ -204,11 +206,7 @@ impl Lowering {
     }
 
     mut method& relay(id: usize, signature: Signature, at: usize) -> Operand {
-        let relayed = self.relays.get(&id);
-        if relayed.is_none() {
-            self.fail(at, "`{self.name(id)}` has no body");
-        }
-        let target = *relayed.unwrap();
+        let target = *self.relays.get(&id).expect("a relay has a target");
         for i in 0..signature.parameters.count {
             self.operands.push(self.locals[i].operand);
         }
@@ -433,6 +431,9 @@ impl Lowering {
         if declaration.is_op {
             self.fail(declaration.at, "a machine operation cannot be called this way");
         }
+        if (declaration.body == NONE && self.relays.get(&id).is_none()) || self.evaluator.opaque(id) {
+            return Routine::empty();
+        }
         self.begin(self.evaluator.functions[id].scope);
         self.labels = 0;
         self.loops.clear();
@@ -450,7 +451,7 @@ impl Lowering {
         }
         self.nothing.place = self.slot(self.nothing.ty, declaration.at);
         self.diverged.place = self.slot(self.diverged.ty, declaration.at);
-        let relayed = declaration.body == NONE || self.relays.get(&id).is_some();
+        let relayed = self.relays.get(&id).is_some();
         let end = if relayed { self.relayed_at(id, declaration.at) } else { declaration.at };
         let value = if relayed { self.relay(id, signature, end) } else { self.block(declaration.body, signature.result) };
         if !self.is_never(value.ty) {
@@ -746,6 +747,32 @@ impl Lowering {
         to
     }
 
+    mut method& generalize(scope: usize) {
+        let inner = scope;
+        while inner != 0 {
+            let template = self.evaluator.templates.get(&inner);
+            if template.is_some() {
+                let found = self.evaluator.functions[*template.unwrap()];
+                self.abstracted(found.declaration, found.scope);
+            }
+            inner = self.evaluator.scopes.all[inner].parent;
+        }
+    }
+
+    mut method& abstracted(declaration: usize, scope: usize) {
+        let template = self.evaluator.function(declaration, scope);
+        if self.generalized.get(&template).is_some() {
+            return;
+        }
+        self.generalized.insert(template, true);
+        let made = self.evaluator.abstract(declaration, scope);
+        if made.kind == Value::FUNCTION {
+            self.request(made.id());
+        } else if made.kind == Value::TYPE && self.kind(made.id()) != TypeInfo::TRAIT {
+            self.sweep(self.evaluator.types.all[made.id()].scope);
+        }
+    }
+
     mut method& sweep(scope: usize) {
         let list = self.evaluator.scopes.tables[self.evaluator.scopes.all[scope].table].list;
         for index in 0..self.evaluator.tree.count(list) {
@@ -753,7 +780,9 @@ impl Lowering {
             if node.kind == FUNCTION {
                 let declaration = Function::of(&node).declaration;
                 let found = self.evaluator.tree.declarations.index(declaration);
-                if !found.ideal && !found.is_op && found.body != NONE {
+                if found.generic {
+                    self.abstracted(declaration, scope);
+                } else if !found.ideal && !found.is_op && found.body != NONE {
                     self.request(self.evaluator.function(declaration, scope));
                 }
             } else if node.kind == CONST {
@@ -770,6 +799,8 @@ impl Lowering {
             self.indexes.push(Option(usize)::none());
         }
         if self.indexes[id].is_none() {
+            self.indexes[id] = Option(usize)::some(0);
+            self.generalize(self.evaluator.functions[id].scope);
             self.indexes[id] = Option(usize)::some(self.queue.len);
             self.queue.push(id);
         }

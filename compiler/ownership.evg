@@ -40,7 +40,7 @@ impl Ownership {
 
     mut method& holds(evaluator: &mut Evaluator, ty: usize) -> bool {
         let kind = evaluator.types.all[ty].kind;
-        if kind == TypeInfo::OWNED || kind == TypeInfo::SHARED {
+        if kind == TypeInfo::OWNED || kind == TypeInfo::SHARED || evaluator.types.all[ty].abstract {
             return true;
         }
         if kind == TypeInfo::ARRAY {
@@ -109,7 +109,8 @@ impl Ownership {
         self.reach[key] = VISITING;
         let info = evaluator.types.all[ty];
         let wanted: usize = if seeks == SHARES { TypeInfo::SHARED } else if seeks == LENDS || seeks == WRITES { TypeInfo::REF } else if seeks == FLEXES { TypeInfo::UNION } else { TypeInfo::ARRAY };
-        let found = (info.kind == wanted && (seeks != WRITES || info.mutable)) || self.any(evaluator, ty, seeks);
+        let unknown = info.abstract && (seeks == SHARES || seeks == LENDS || seeks == WRITES);
+        let found = unknown || (info.kind == wanted && (seeks != WRITES || info.mutable)) || self.any(evaluator, ty, seeks);
         self.reach[key] = if found { OWNING } else if self.cycles == cycles { PLAIN } else { UNKNOWN };
         found
     }
@@ -156,7 +157,7 @@ impl Ownership {
         }
         let kind = evaluator.types.all[ty].kind;
         let whole = kind == TypeInfo::STRUCT && !apart && destructor(evaluator, ty) != 0;
-        if kind == TypeInfo::OWNED || kind == TypeInfo::SHARED || kind == TypeInfo::UNION || whole {
+        if kind == TypeInfo::OWNED || kind == TypeInfo::SHARED || kind == TypeInfo::UNION || whole || evaluator.types.all[ty].abstract {
             self.leaves.push(Leaf { offset: 0, size: evaluator.types.all[ty].size, ty: ty });
             return Span { start: self.leaves.len - 1, count: 1 };
         }
