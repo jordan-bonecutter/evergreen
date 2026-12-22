@@ -56,6 +56,15 @@
 (impl_block
   name: (identifier) @type)
 
+(impl_block
+  trait: (identifier) @type)
+
+(trait_declaration
+  name: (identifier) @type.definition)
+
+(type_parameter
+  name: (identifier) @type)
+
 (function_declaration
   name: (identifier) @function)
 
@@ -86,6 +95,21 @@
   function: (field_expression
     field: (field_identifier) @function.method.call))
 
+; `swapped<usize>(x)`, `Result<T, E>::ok(x)`, `good.replaced<u8>(7)`.
+(call_expression
+  function: (generic_expression
+    function: (identifier) @function.call))
+
+(call_expression
+  function: (generic_expression
+    function: (path_expression
+      name: (identifier) @function.call)))
+
+(call_expression
+  function: (generic_expression
+    function: (field_expression
+      field: (field_identifier) @function.method.call)))
+
 ; `Vec(u8)`, `Option(T)`: a type made by an ideal function.
 ((call_expression
   function: (identifier) @type)
@@ -109,6 +133,7 @@
   "type"
   "struct"
   "impl"
+  "trait"
 ] @keyword.type
 
 [
@@ -204,6 +229,19 @@
   "."
   "::"
 ] @punctuation.delimiter
+
+; The brackets of `<T>` after the comparison operators above.
+(type_parameters
+  "<" @punctuation.bracket
+  ">" @punctuation.bracket)
+
+(type_arguments
+  "<" @punctuation.bracket
+  ">" @punctuation.bracket)
+
+; `impl Trait for Type`, after the `for` of a loop above.
+(impl_block
+  "for" @keyword.type)
 
 ; `method&` reads as one keyword.
 (receiver

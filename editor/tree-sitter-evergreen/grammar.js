@@ -105,7 +105,15 @@ function expressions(bare) {
       ];
       return choice(
         seq('fn', ...rest),
-        prec(1, seq($.ideal, 'fn', optional(field('name', $.identifier)), ...rest)),
+        prec(1, seq(
+          $.ideal,
+          'fn',
+          optional(seq(
+            field('name', $.identifier),
+            optional(field('type_parameters', $.type_parameters)),
+          )),
+          ...rest,
+        )),
       );
     },
 
@@ -148,6 +156,7 @@ function expressions(bare) {
       node($, 'field_expression'),
       node($, 'path_expression'),
       node($, 'index_expression'),
+      node($, 'generic_expression'),
       ...(bare ? [] : [$.struct_expression]),
       $._primary,
     ),
@@ -175,7 +184,34 @@ function expressions(bare) {
       field('index', choice($._expression, $.range)),
       ']',
     ),
+
+    // `Pair<usize>`, `swapped<usize>(x)` and `name::<T>(x)`. Whether a `<`
+    // opens arguments or compares is `Parser::applies`; here both are tried
+    // and the arguments win when both parse.
+    [name('generic_expression')]: ($) => prec.dynamic(1, seq(
+      field('function', postfix($)),
+      optional('::'),
+      field('arguments', $.type_arguments),
+    )),
   };
+}
+
+/**
+ * A function or method; inside a `trait` it may end with `;` instead of a
+ * body.
+ *
+ * @param {any} $
+ * @param {boolean} method
+ * @param {boolean} bodiless
+ */
+function declared($, method, bodiless) {
+  return seq(
+    ...(method ? [field('receiver', $.receiver)] : [optional($.ideal), 'fn']),
+    field('name', $.identifier),
+    optional(field('type_parameters', $.type_parameters)),
+    $._signature,
+    bodiless ? choice($._item_body, ';') : $._item_body,
+  );
 }
 
 /**
@@ -195,10 +231,15 @@ module.exports = grammar({
 
   supertypes: ($) => [$._expression, $._statement, $._item],
 
-  conflicts: ($) => [],
+  // A `<` after a value either compares or opens type arguments; both are
+  // tried, and `generic_expression` wins by dynamic precedence.
+  conflicts: ($) => [
+    [$._operand, $.generic_expression],
+    [$._bare_operand, $._bare_generic_expression],
+  ],
 
   rules: {
-    source_file: ($) => repeat(choice($._item, $.impl_block)),
+    source_file: ($) => repeat(choice($._item, $.impl_block, $.trait_declaration)),
 
     // ---------------------------------------------------------------- items
 
@@ -224,6 +265,7 @@ module.exports = grammar({
     type_declaration: ($) => seq(
       'type',
       field('name', $.identifier),
+      optional(field('type_parameters', $.type_parameters)),
       optional(seq(':', field('type', $._expression))),
       '=',
       field('value', $._expression),
@@ -239,22 +281,15 @@ module.exports = grammar({
       ';',
     ),
 
-    function_declaration: ($) => seq(
-      optional($.ideal),
-      'fn',
-      field('name', $.identifier),
-      $._signature,
-      $._item_body,
-    ),
+    function_declaration: ($) => declared($, false, false),
+
+    _trait_function: ($) => declared($, false, true),
 
     // `method` takes `self`, `method&` takes `&self`, `mut method&` takes
     // `&mut self`.
-    method_declaration: ($) => seq(
-      field('receiver', $.receiver),
-      field('name', $.identifier),
-      $._signature,
-      $._item_body,
-    ),
+    method_declaration: ($) => declared($, true, false),
+
+    _trait_method: ($) => declared($, true, true),
 
     receiver: ($) => choice(
       'method',
@@ -295,13 +330,126 @@ module.exports = grammar({
 
     trustme: (_) => 'trustme',
 
+    // `impl Name`, `impl<T> Name<T>` and `impl Trait for Name`.
     impl_block: ($) => seq(
       'impl',
+      optional(field('type_parameters', $.type_parameters)),
+      optional(seq(
+        field('trait', $.identifier),
+        optional(field('trait_arguments', $.type_arguments)),
+        'for',
+      )),
       field('name', $.identifier),
+      optional(field('type_arguments', $.type_arguments)),
       field('body', $.member_list),
     ),
 
     member_list: ($) => seq('{', repeat(choice($._item, $.method_declaration)), '}'),
+
+    // `Parser::trait_item`: the members of an `impl`, where a function may
+    // stop at `;` after its clauses.
+    trait_declaration: ($) => seq(
+      'trait',
+      field('name', $.identifier),
+      optional(field('type_parameters', $.type_parameters)),
+      field('body', alias($._trait_member_list, $.member_list)),
+    ),
+
+    _trait_member_list: ($) => seq(
+      '{',
+      repeat(choice(
+        $.use_declaration,
+        $.type_declaration,
+        $.const_declaration,
+        alias($._trait_function, $.function_declaration),
+        alias($._trait_method, $.method_declaration),
+      )),
+      '}',
+    ),
+
+    // ------------------------------------------------------------ generics
+
+    // `<T, U: Shape + Other>` after a declared name: `Parser::generics`.
+    type_parameters: ($) => seq('<', sepTrailing($.type_parameter, ','), '>'),
+
+    type_parameter: ($) => seq(
+      field('name', $.identifier),
+      optional(seq(
+        ':',
+        field('bound', $._type_postfix),
+        repeat(seq('+', field('bound', $._type_postfix))),
+      )),
+    ),
+
+    // `<usize, &Pair<T>>` after a value: `Parser::applied`. What may stand
+    // between the brackets is what `in_arguments` lets through, which keeps
+    // `i < n && j > 0` a pair of comparisons. No rule here ends in `>>`, so
+    // the lexer closes `Pair<Pair<usize>>` with two `>`.
+    type_arguments: ($) => seq('<', sepTrailing($._type_argument, ','), '>'),
+
+    _type_argument: ($) => choice(
+      alias($._type_union, $.binary_expression),
+      $._type_operand,
+    ),
+
+    _type_union: ($) => prec.left(seq(
+      field('left', $._type_argument),
+      field('operator', '|'),
+      field('right', $._type_argument),
+    )),
+
+    _type_operand: ($) => choice(
+      alias($._type_borrow, $.borrow_expression),
+      $._type_postfix,
+    ),
+
+    _type_borrow: ($) => seq(
+      '&',
+      optional(choice($.mutable_specifier, 'const')),
+      field('value', $._type_operand),
+    ),
+
+    _type_postfix: ($) => choice(
+      $.identifier,
+      $.number,
+      $.unit,
+      alias($._type_parenthesized, $.parenthesized_expression),
+      alias($._type_call, $.call_expression),
+      alias($._type_path, $.path_expression),
+      alias($._type_generic, $.generic_expression),
+    ),
+
+    _type_parenthesized: ($) => seq('(', $._type_argument, ')'),
+
+    _type_call: ($) => seq(
+      field('function', $._type_postfix),
+      field('arguments', alias($._type_call_arguments, $.arguments)),
+    ),
+
+    _type_call_arguments: ($) => seq(
+      '(',
+      sepTrailing(choice($._type_argument, alias($._type_named_argument, $.named_argument)), ','),
+      ')',
+    ),
+
+    _type_named_argument: ($) => seq(
+      field('name', $.identifier),
+      ':',
+      optional($.ideal),
+      field('value', $._type_argument),
+    ),
+
+    _type_path: ($) => seq(
+      field('path', $._type_postfix),
+      '::',
+      field('name', $.identifier),
+    ),
+
+    _type_generic: ($) => seq(
+      field('function', $._type_postfix),
+      optional('::'),
+      field('arguments', $.type_arguments),
+    ),
 
     // ---------------------------------------------------------- statements
 
