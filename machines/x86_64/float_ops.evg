@@ -38,6 +38,10 @@ ideal fn float(opcode: Byte, to: Register, from: Register, bytes: Integer) -> li
     scalar(bytes) ++ packed(opcode, to, from)
 }
 
+ideal fn fresh(to: Register, from: Register) -> list(Byte) {
+    if to.code == from.code { [] } else { packed(FLOAT_XOR, to, to) }
+}
+
 ideal fn float_through(opcode: Byte, value: Register, base: Register, bytes: Integer) -> list(Byte) {
     scalar(bytes) ++ rex(false, value, base) ++ [0x0F, opcode] ++ indirect(value, base)
 }
@@ -69,7 +73,7 @@ ideal fn float_arithmetic(opcode: Byte, bytes: Integer) -> fn {
 
 ideal fn float_root(bytes: Integer) -> fn {
     ideal fn(result: Register, a: Register) -> list(Byte) {
-        float(FLOAT_ROOT, result, a, bytes)
+        fresh(result, a) ++ float(FLOAT_ROOT, result, a, bytes)
     }
 }
 
@@ -131,13 +135,13 @@ ideal fn float_to_integer(bytes: Integer, T: type) -> fn {
 ideal fn integer_to_float(from: Integer, signed: Boolean, bytes: Integer) -> fn {
     ideal fn(result: Register, a: Register) -> list(Byte) {
         let wide: list(Byte) = if signed { sign_extend(a, a, from) } else { [] };
-        wide ++ scalar(bytes) ++ rex(true, result, a) ++ [0x0F, 0x2A] ++ direct(result.code, a)
+        wide ++ packed(FLOAT_XOR, result, result) ++ scalar(bytes) ++ rex(true, result, a) ++ [0x0F, 0x2A] ++ direct(result.code, a)
     }
 }
 
 ideal fn float_resize(bytes: Integer) -> fn {
     ideal fn(result: Register, a: Register) -> list(Byte) {
-        float(0x5A, result, a, bytes)
+        fresh(result, a) ++ float(0x5A, result, a, bytes)
     }
 }
 
