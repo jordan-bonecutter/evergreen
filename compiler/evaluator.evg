@@ -483,6 +483,22 @@ impl Evaluator {
         (info.kind == TypeInfo::STRUCT || info.kind == TypeInfo::MADE) && self.marked(info.scope).is_some()
     }
 
+    mut method& merge(scope: usize) {
+        let inner = scope;
+        while self.scopes.all.try_index(inner).unwrap().parent != 0 {
+            self.scopes.all.try_index(inner).unwrap().merged = true;
+            inner = self.scopes.all.try_index(inner).unwrap().parent;
+        }
+    }
+
+    method& merging(scope: usize) -> bool {
+        let inner = scope;
+        while inner != 0 && !(self.scopes.all.try_index(inner).unwrap().merged && self.templates.contains(&inner)) {
+            inner = self.scopes.all.try_index(inner).unwrap().parent;
+        }
+        inner != 0
+    }
+
     method& marked(scope: usize) -> Option(bool) {
         let inner = scope;
         while inner != 0 {
@@ -534,14 +550,23 @@ impl Evaluator {
         }
         let want = self.signature(declared.unwrap());
         let have = self.signature(function);
-        let same = want.parameters.count == have.parameters.count + 1 && want.result == have.result;
-        for i in 0..usize::min(want.parameters.count, have.parameters.count) {
-            same = same && self.takes(self.parameter(have, i), self.parameter(want, i + 1));
+        let own: usize = if self.types.all.try_index(ty).unwrap().scope == 0 { 0 } else { 1 };
+        let rest = have.parameters.count - own;
+        let packed = if want.parameters.count == 2 && rest != 1 { self.parameter(want, 1) } else { 0 };
+        let members = self.types.all.try_index(packed).unwrap().of;
+        let same = want.result == have.result && (if packed == 0 { want.parameters.count == rest + 1 } else { self.packs(packed, rest) });
+        for i in 0..rest {
+            same = same && self.takes(self.parameter(have, own + i), if packed == 0 { self.parameter(want, 1 + i) } else { *self.types.members.try_index(members + i).unwrap() });
         }
         if same {
             self.adopted.push(Applied { of: wanted, with: ty });
         }
         same
+    }
+
+    method& packs(ty: usize, count: usize) -> bool {
+        let info = self.types.all.try_index(ty).unwrap();
+        if count == 0 { ty == self.types.unit } else { info.is_tuple() && info.count == count }
     }
 
     method& takes(parameter: usize, given: usize) -> bool {
@@ -551,12 +576,12 @@ impl Evaluator {
     }
 
     mut method& implements(ty: usize, wanted: usize) -> bool {
+        if !self.types.all.try_index(ty).unwrap().abstract && self.automatic(wanted) {
+            return !owns(self, ty) && !writes(self, ty);
+        }
         let function = self.named.get(&ty);
         if function.is_some() {
             return self.calls(ty, *function.unwrap(), wanted);
-        }
-        if !self.types.all.try_index(ty).unwrap().abstract && self.automatic(wanted) {
-            return !owns(self, ty) && !writes(self, ty);
         }
         self.claimed(ty, wanted, false)
     }
@@ -1267,6 +1292,9 @@ impl Evaluator {
         }
         let key = self.memo.key_from(start);
         if memoizable {
+            if self.types.merges != 0 && self.memo.merged(key) {
+                self.types.merges = self.types.merges + 1;
+            }
             let found = self.memo.recall(key);
             if found.is_some() {
                 return found.unwrap();
@@ -1283,6 +1311,7 @@ impl Evaluator {
         }
         let bounds = self.tree.declarations.try_index(declaration).unwrap().bounds;
         let canonical = self.canonical;
+        let merges = self.types.merges;
         self.canonical = false;
         let tainted = false;
         for i in base..self.pending.len {
@@ -1330,7 +1359,7 @@ impl Evaluator {
             self.name_type(value, self.call_name(declaration, base));
         }
         if memoizable {
-            self.memo.insert(key, value);
+            self.memo.insert(key, value, self.types.merges != merges);
         }
         value
     }
@@ -1476,11 +1505,11 @@ impl Evaluator {
         if kind == CALL {
             return self.eval_call(Call::of(&found), scope, at);
         }
-        if kind == NUMBER {
-            return Value::integer(Number::of(&found).value);
-        }
         if kind == BINARY {
             return self.binary(Binary::of(&found), scope, at);
+        }
+        if kind == NUMBER {
+            return Value::integer(Number::of(&found).value);
         }
         if kind == PATH {
             return self.path(Access::of(&found), scope, at);
@@ -1537,10 +1566,16 @@ impl Evaluator {
             return self.make_type(MakeType::of(&found), scope, at);
         }
         if kind == FUNCTION {
+            if self.tree.declarations.try_index(Function::of(&found).declaration).unwrap().captures {
+                self.fail(at, "this function uses a local of the function around it, so it cannot be given to an `ideal fn`");
+            }
             return Value::function(self.function(Function::of(&found).declaration, scope));
         }
         if kind == FORALL {
             return Value::boolean(true);
+        }
+        if kind == KNOWN {
+            return Value::of_type(Known::of(&found).ty);
         }
         self.fail(at, "this cannot be evaluated")
     }
@@ -1604,6 +1639,15 @@ impl Evaluator {
     }
 
     mut method& eval_call(call: Call, scope: usize, at: usize) -> Value {
+        let merges = self.types.merges;
+        let value = self.called(call, scope, at);
+        if self.types.merges != merges {
+            self.merge(scope);
+        }
+        value
+    }
+
+    mut method& called(call: Call, scope: usize, at: usize) -> Value {
         let target = *self.tree.nodes.try_index(call.callee).unwrap();
         if target.kind == FIELD {
             return self.method(Access::of(&target), call.arguments, scope, at);
@@ -1731,7 +1775,8 @@ impl Evaluator {
         }
         let function = self.named.get(&ty);
         if function.is_some() {
-            self.unify_call(call, callee.id(), *function.unwrap(), scope, parameters);
+            let skipped: usize = if self.types.all.try_index(ty).unwrap().scope == 0 { 1 } else { 0 };
+            self.unify_call(call, callee.id(), *function.unwrap(), skipped, scope, parameters);
             return;
         }
         let run = self.applied(ty, callee.id());
@@ -1744,7 +1789,7 @@ impl Evaluator {
         }
     }
 
-    mut method& unify_call(bound: Call, template: usize, function: usize, scope: usize, parameters: usize) {
+    mut method& unify_call(bound: Call, template: usize, function: usize, skipped: usize, scope: usize, parameters: usize) {
         let declaration = *self.tree.declarations.try_index(self.functions.try_index(template).unwrap().declaration).unwrap();
         let body = self.tree.expect(declaration.body, BLOCK);
         let made = *self.tree.nodes.try_index(Block::of(&body).tail).unwrap();
@@ -1759,13 +1804,34 @@ impl Evaluator {
                 continue;
             }
             let wanted = *self.tree.declarations.try_index(Function::of(&item).declaration).unwrap();
-            for i in 1..usize::min(self.tree.count(wanted.parameters), have.parameters.count + 1) {
-                self.unify_named(bound, declaration.parameters, self.binding(wanted.parameters, i).value, self.parameter(have, i - 1), scope, parameters);
+            let rest = have.parameters.count + skipped - 1;
+            if self.tree.count(wanted.parameters) == 2 && rest != 1 {
+                let packed = self.packed(have, 1 - skipped);
+                self.unify_named(bound, declaration.parameters, self.binding(wanted.parameters, 1).value, packed, scope, parameters);
+            } else {
+                for i in 1..usize::min(self.tree.count(wanted.parameters), have.parameters.count + skipped) {
+                    self.unify_named(bound, declaration.parameters, self.binding(wanted.parameters, i).value, self.parameter(have, i - skipped), scope, parameters);
+                }
             }
             if wanted.result != NONE {
                 self.unify_named(bound, declaration.parameters, wanted.result, have.result, scope, parameters);
             }
         }
+    }
+
+    mut method& packed(have: Signature, first: usize) -> usize {
+        if have.parameters.count == first {
+            return self.types.unit;
+        }
+        let members = Vec(usize)::new();
+        for i in first..have.parameters.count {
+            let info = *self.types.all.try_index(self.parameter(have, i)).unwrap();
+            members.push(if info.is_perfect() { self.types.lent(info.of, TypeInfo::CONSTANT) } else { self.parameter(have, i) });
+        }
+        self.types.key.clear();
+        self.types.key.push(TypeInfo::STRUCT);
+        self.types.key.extend(&members);
+        self.types.tuple()
     }
 
     mut method& unify_named(bound: Call, names: usize, annotation: usize, ty: usize, scope: usize, parameters: usize) {
@@ -1914,7 +1980,12 @@ impl Evaluator {
         if self.flow == flow::RUNTIME {
             return Value::unit();
         }
-        operate(self, binary.operator, left, right, at)
+        let merges = self.types.merges;
+        let value = operate(self, binary.operator, left, right, at);
+        if self.types.merges != merges {
+            self.merge(scope);
+        }
+        value
     }
 
     mut method& cast(cast: Cast, scope: usize, at: usize) -> Value {

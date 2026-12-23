@@ -81,6 +81,17 @@ another type. `size_of(T)`, `align_of(T)`, `needs_drop(T)` and
 checked; only the arm a type takes is compiled for it. A `T` moves;
 `<T: Copy>` lets the body copy it.
 
+A `where` can say what the body needs to know about them, and each
+application proves it for its type:
+
+```evg
+fn width<T>() -> usize where size_of(T) == 8 ensures result == 8 { size_of(T) }
+```
+
+`where align_of(T) <= 8` and `where !needs_drop(T)` work the same way.
+`width<u8>()` is refused, and so is a generic that calls `width<T>()` without
+the same `where`.
+
 What is proven for the body holds for every type, so the proofs are not
 repeated for `Vec<usize>`, `Vec<Token>` and the rest. They are repeated for a
 type that holds a `shared` pointer or is itself a union, and for a body that
@@ -96,10 +107,13 @@ impl<T> Vec<T> {
 }
 ```
 
-A function is a value that implements `Call<A, R>` (`Call2<A, B, R>` for two
-arguments), and so does any struct with an `impl Call<A, R> for It`, whose
-fields are what it captures. `f(x)` is `f.call(x)`. Type arguments that the
-arguments tell may be left out. See `doc/LAMBDAS.md`.
+A function is a value that implements `Call<A, R>`, where `A` is its
+argument, or the tuple of them when it has none or several: `fn(a: A, b: B)
+-> R` is a `Call<(A, B), R>`. `f(x)` is `f.call(x)` and `f(a, b)` is
+`f.call((a, b))`. An anonymous `fn` may use the locals of the function around
+it: one it only reads and can copy is copied, any other is borrowed, for
+writing when the body writes it. Type arguments that the arguments tell may
+be left out. See `doc/LAMBDAS.md`.
 
 ```evg
 fn twice<F: Call<usize, usize>>(f: F, start: usize) -> usize { f(f(start)) }
@@ -107,6 +121,8 @@ fn twice<F: Call<usize, usize>>(f: F, start: usize) -> usize { f(f(start)) }
 twice(double, 1)
 twice(Adder { by: 3 }, 1)
 twice(fn(value: usize) -> usize { value + 1 }, 1)
+twice(fn(value: usize) -> usize { value * by }, 1)
+each(fn(value: usize) { seen.push(value); total += value; }, 5);
 ```
 
 `Copy` is automatic: every type whose parts neither own nor write (`&mut`) is
@@ -119,7 +135,7 @@ twice(fn(value: usize) -> usize { value + 1 }, 1)
 | `make_type(size: n, alignment: a)` | `n` opaque bytes; its `impl` gives them meaning |
 | `struct { fields }` | fields in order |
 | `(A, B)` | a tuple: a struct with the fields `0` and `1` and no name |
-| `A \| B` | raw union: storage for either, no tag; at least one byte, so what is known about each union has its own place. The members differ: `usize \| usize` is an error |
+| `A \| B` | raw union: storage for either, no tag; at least one byte, so what is known about each union has its own place. The members are a set: `A \| B \| A` is `A \| B` and `T \| T` is `T` |
 | `&T`, `&mut T`, `&const T` | borrows; see Perfect references |
 | `owned(T)` | a pointer that owns what it points at |
 | `shared(T)` | one of several pointers that own it together |
@@ -212,9 +228,12 @@ holds the union says which member is there:
 
 ```evg
 } where {
-    fact tagged = self.present <=> typeof(self.value) == T;
+    fact tagged = (self.present => typeof(self.value) == T) && (!self.present => typeof(self.value) == ());
 }
 ```
+
+A generic states it with `=>`, tag to member, so it still holds when two
+members are the same type, as in `Option<()>` or `Result<T, T>`.
 
 An accessor asks its caller for the proof, so it costs nothing at run time:
 
@@ -653,8 +672,8 @@ String)` on each hole. Write `\{` for a brace.
 | `std::vec` | `Vec<T>`: `filled`, `push`, `pop`, `v[i]`, `last`, `insert`, `remove`, `swap`, `sort`, `sort_descending`, `sort_by(less)`, `binary_search`, `sum`, `iter`, `copy`, `dedup`, `==`, `hash` |
 | `std::search` | `partition_point(T, Key, before)`: a binary search of a `Vec(T)` for the first item that is not `before` a key |
 | `std::utf8` | `prop utf8(bytes, len)`: RFC 3629, defined on the last scalar and the rest. `valid(text: str) -> bool ensures result => utf8(text.data, text.len)`, proven; a function that needs it says `where utf8(text.data, text.len)` |
-| `std::iter` | `fold(items, start, f)` over any `Iterator<T>` with any `Call2<A, T, A>`. The rest are still built once from types and a named function: `collect(I, U, f)`, `max_of(I, U, f)`, and `collect_with`, `sum_with`, `count_with`, whose function takes a context first. `const ranges = collect(Split, Range, Range::parse);` |
-| `std::call`, `std::call2`, `std::bound` | `Call<A, R>`, `Call2<A, B, R>`, and `bind(f, context)`: `f` with its first argument kept |
+| `std::iter` | `fold(items, start, f)` over any `Iterator<T>` with any `Call<(A, T), A>`. The rest are still built once from types and a named function: `collect(I, U, f)`, `max_of(I, U, f)`, and `collect_with`, `sum_with`, `count_with`, whose function takes a context first. `const ranges = collect(Split, Range, Range::parse);` |
+| `std::call`, `std::bound` | `Call<A, R>`, and `bind(f, context)`: `f` with its first argument kept |
 | `std::iterator` | `Iterator<T>`: `next() -> Option(T)`, implemented by `Split`, `SplitStr` and `VecIter<T>` |
 | `std::pairs` | `Pairs::below(n)`: every `Pair` of indices `first < second < n` |
 | `std::grid`, `std::cell` | `Grid(T)`: `filled`, `grid[cell]`. `Cell`: `column`, `row`, `left`, `right`, `above`, `below` |
