@@ -254,6 +254,9 @@ and nothing else. So:
   into a new buffer carries `zeros` across.
 - A write below `n`, a call or a write through another pointer that can
   reach the run forgets the atom.
+- A run that is a slice `&a[low..high]` has the values of `a` moved down by
+  `low`, so a `prop` over a suffix is provable, and a write to `a` outside
+  the slice keeps what is known of the slice.
 
 Why this is sound: a `prop` that mentions itself means the least truth
 that satisfies its body, which exists because it mentions itself only
@@ -364,6 +367,120 @@ Every guarantee Evergreen makes is "true, if every `trustme` is true". A
 wrong `trustme` is the only way to get a segfault besides stack overflow. So:
 keep them few, keep them at the bottom of the stack, and `grep trustme` is
 the audit.
+
+## Facts about what a struct borrows
+
+A struct's fact may read through one of the struct's own `&const` fields,
+one step and no further:
+
+```evg
+prop ascii(bytes, count) = count == 0 || (bytes[count - 1] < 128 && ascii(bytes, count - 1));
+
+type Ascii = struct {
+    data: &const array_head(u8, n: ideal self.len);
+    len: usize;
+} where {
+    fact plain = ascii(self.data, self.len);
+};
+```
+
+The struct is then a *view*: its fact is about bytes it does not own.
+Nothing freezes the owner while a view lives. The rule is
+
+> the fact is held until write.
+
+A view's fact is true from where the view is made until something writes
+what the fact reads, and that write ends it. What happens at the write
+depends on where the view is.
+
+**A view in the frame**: a local, a parameter, a call's result, or a field
+by value of one of those. The function it lives in sees every write, so the
+view simply stops being known to hold:
+
+- the fact is assumed once, where the view arrives: as a parameter, as the
+  result of a call, or copied out of memory. A struct literal proves it. A
+  read of a field assumes nothing more;
+- a write that can reach what the view borrows forgets the fact, the way it
+  forgets any `fact` about those bytes. Section 5 says which writes keep
+  it: a write at or past the length a `prop` reads, and for a view of
+  `&bytes[low..high]` a write below `low` as well. A write through a
+  pointer that may alias, or a call that may write the bytes, forgets it;
+- nothing is refused. `text.len` and `text.data[i]` still work;
+- the function proves the fact again wherever somebody else will take it
+  for granted: when the view, or anything holding it by value, is passed to
+  a call, returned, or stored into memory, and when a call is given a
+  reference that can reach the local the view sits in. A view whose fact
+  ended is refused there:
+
+  ```
+  cannot prove this `Ascii` still holds the fact at …, which is held until what it borrows is written
+  ```
+
+**A stored view**: in a union (so in an `Option`), in an array, or behind
+any pointer (a `Vec`'s items, a struct reached through a reference). Whoever
+reads it there assumes the fact, and no one function sees both the reader
+and the write. So the write is refused:
+
+```
+this writes what a view kept in `texts` borrows, and a fact about borrowed bytes is held until they are written
+```
+
+The check follows the order of the code: bytes may be written before a view
+of them is stored, and never after, in that function. A call counts as a
+write to everything it may write through its arguments.
+
+**Across a call** nothing new is needed. A call is already refused when two
+of the references it passes reach the same storage and one of them can
+write it. So a function never receives a view together with a way to write
+its bytes, and what it reaches through one writable parameter is borrowed
+by no view it reaches through another.
+
+Why this is sound. Say a view is *held* when its fact is true of memory as
+it is now. The claim, at every point outside an `update`:
+
+> every stored view is held, and a view in a frame is held unless the
+> verifier, in the function whose frame it is, knows nothing of its fact.
+
+- *Made.* A struct literal proves the fact.
+- *Assumed.* A fact is assumed for a parameter (the caller proved it at
+  the call, and the callee has written nothing yet), for a call's result
+  (the callee proved it at its `return`), and for a view read out of memory
+  (stored views are held). It is not assumed for a view read through a
+  pointer that may point at one of the function's own locals.
+- *Written.* A write to bytes a view reads is made by some function, or
+  by a call it makes. Views in its own frame: its verifier runs the write
+  and forgets what it knew of those bytes, as it does for every local
+  `fact`. Views it has stored, or handed to something that stored them:
+  the borrow check has the loan from where the view is kept to the bytes,
+  and refuses the write. Views in a caller's frame or stored by a caller:
+  the caller sees the call as a write to what the argument reaches, and
+  the same two cases apply to it, and so on up. Views the function was
+  given: it has no way to write their bytes, by the rule for calls.
+- *Handed on.* Each place a view leaves the frame (argument, reference,
+  `return`, store) proves the fact, so nobody assumes a fact that ended.
+
+Three things in this are argued and not checked by the compiler:
+
+- a member of a generic such as `Vec<T>` is verified once for an unknown
+  `T` and not again for a view type. It only moves its `T`s, receives each
+  one held, and by the rule for calls cannot write what they borrow;
+- the borrow check's picture of what each pointer reaches is what the
+  refusal of writes relies on, as moves and frees already do;
+- a struct that was handed in whole (a parameter's own contents) is taken
+  to obey the rule for calls inside itself too.
+
+What it costs in precision:
+
+- a view that came back from a call has lost where its bytes are, so any
+  write that might alias them ends it, even past its length;
+- `let text = if c { a } else { b };` knows the fact of neither; ask a
+  function for the view instead. A loop that reassigns a view states the
+  fact before the loop;
+- a view of a local array has no fact to prove, because only a run behind
+  a pointer has values the solver follows.
+
+A program with no such struct pays nothing: every check above is skipped
+when no fact reads through a reference.
 
 ## Floats
 
