@@ -48,6 +48,8 @@ type Borrows = struct {
     pages: Vec(Span);
     planes: Vec(usize);
     spilled: Vec(usize);
+    followed: Vec(usize);
+    following: usize;
     guarded: Vec(usize);
     doubted: Vec(usize);
     current: usize;
@@ -99,6 +101,8 @@ impl Borrows {
             pages: Vec(Span)::new(),
             planes: Vec(usize)::new(),
             spilled: Vec(usize)::new(),
+            followed: Vec(usize)::new(),
+            following: 0,
             guarded: Vec(usize)::new(),
             doubted: Vec(usize)::new(),
             current: 0,
@@ -436,6 +440,11 @@ impl Borrows {
     }
 
     mut method& follow() {
+        self.following += 1;
+        for i in 0..self.spilled.len {
+            let area = *self.spilled.try_index(i).unwrap();
+            self.unfollowed(area);
+        }
         let next: usize = 0;
         while next < self.spilled.len {
             let from = self.spilled[next];
@@ -446,11 +455,20 @@ impl Borrows {
             let reached = self.beneath(from);
             for i in 0..reached.count {
                 let origin = self.images.try_index(reached.start + i).unwrap().origin;
-                if !self.spilled.contains(&origin) {
+                if self.unfollowed(origin) {
                     self.spilled.push(origin);
                 }
             }
         }
+    }
+
+    mut method& unfollowed(area: usize) -> bool {
+        while self.followed.len <= area {
+            self.followed.push(0);
+        }
+        let fresh = self.followed[area] != self.following;
+        self.followed[area] = self.following;
+        fresh
     }
 
     mut method& destructs(lowering: &mut Lowering, index: usize) -> bool {
