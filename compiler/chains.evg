@@ -1,0 +1,283 @@
+use inst::Inst;
+use place::Place;
+use program::Program;
+use routine::Routine;
+use sized::Sized;
+
+type Chains = struct {
+    uses: Vec(usize);
+    seen: Vec(usize);
+    labels: Vec(usize);
+    depth: usize;
+    failed: bool;
+    links: Vec(usize);
+    lifted: Vec(Inst);
+    output: Vec(Inst);
+};
+
+impl Chains {
+    const NEITHER = 0;
+    const BOTH = 1;
+    const EITHER = 2;
+    const GONE = usize::MAX;
+
+    fn new() -> Self {
+        Self {
+            uses: Vec(usize)::new(),
+            seen: Vec(usize)::new(),
+            labels: Vec(usize)::new(),
+            depth: 0,
+            failed: false,
+            links: Vec(usize)::new(),
+            lifted: Vec(Inst)::new(),
+            output: Vec(Inst)::new(),
+        }
+    }
+
+    mut method& count(routine: &Routine, arguments: &Vec(Sized)) {
+        self.uses.clear();
+        self.seen.clear();
+        for slot in 0..routine.slots.len {
+            self.uses.push(0);
+            self.seen.push(0);
+        }
+        for at in 0..routine.insts.len {
+            let inst = routine.insts.index(at);
+            let kind = inst.kind;
+            if kind == Inst::OP || kind == Inst::CALL {
+                for i in 0..inst.count {
+                    self.uses[arguments.index(inst.list + i).place.slot] += 1;
+                }
+            } else if kind != Inst::LITERAL && kind != Inst::DATA_ADDRESS && (kind < Inst::BLOCK || kind > Inst::BRANCH || kind == Inst::IF) {
+                self.uses[inst.from.slot] += 1;
+                self.uses[inst.pointer.slot] += 1;
+            }
+        }
+    }
+
+    mut method& walk(insts: &Vec(Inst), from: usize, to: usize) {
+        let at = from;
+        while at < to {
+            let next = if insts[at].kind == Inst::IF { self.chain(insts, at) } else { 0 };
+            if next == 0 {
+                self.plain(insts[at]);
+                at += 1;
+            } else {
+                at = next;
+            }
+        }
+    }
+
+    mut method& plain(inst: Inst) {
+        if inst.opens() {
+            self.labels.push(self.depth);
+            self.depth += 1;
+        } else if inst.kind == Inst::END {
+            self.labels.pop();
+            self.depth -= 1;
+        } else if inst.kind == Inst::BRANCH {
+            let target = self.labels[self.labels.len - 1 - inst.number];
+            if target == GONE {
+                self.failed = true;
+            } else {
+                inst.number = self.depth - 1 - target;
+            }
+        }
+        self.output.push(inst);
+    }
+
+    mut method& chain(insts: &Vec(Inst), at: usize) -> usize {
+        let kind = link(insts, at);
+        let base = self.links.len;
+        let last = at;
+        while kind != NEITHER && link(insts, last) == kind && after(insts, last) != 0 {
+            self.links.push(last);
+            last = after(insts, last);
+        }
+        if self.links.len == base || !self.alone(insts, base, last) {
+            self.links.truncate(base);
+            return 0;
+        }
+        let mark = self.output.len;
+        let depth = self.depth;
+        let labels = self.labels.len;
+        let end = self.thread(insts, kind, base, last);
+        self.links.truncate(base);
+        if !self.failed {
+            return end + 1;
+        }
+        self.failed = false;
+        self.output.truncate(mark);
+        self.labels.truncate(labels);
+        self.depth = depth;
+        0
+    }
+
+    mut method& alone(insts: &Vec(Inst), base: usize, last: usize) -> bool {
+        self.seen[insts[last].from.slot] += 1;
+        for i in base..self.links.len {
+            let test = insts[self.links[i]];
+            self.seen[test.from.slot] += 1;
+            if insts[after(insts, self.links[i]) - 1].kind == Inst::COPY {
+                self.seen[test.from.slot] += 1;
+            }
+        }
+        let alone = self.uses[insts[last].from.slot] == self.seen[insts[last].from.slot];
+        self.seen[insts[last].from.slot] = 0;
+        for i in base..self.links.len {
+            let slot = insts[self.links[i]].from.slot;
+            alone = alone && (self.seen[slot] == 0 || self.uses[slot] == self.seen[slot]);
+            self.seen[slot] = 0;
+        }
+        alone
+    }
+
+    mut method& thread(insts: &Vec(Inst), kind: usize, base: usize, last: usize) -> usize {
+        let end = close(insts, last);
+        let other = otherwise(insts, last, end);
+        let single = other != 0 && end == other + 2 && insts[other + 1].kind == Inst::BRANCH && insts[other + 1].number != 0;
+        let outer = self.depth;
+        let blocks: usize = if single { 0 } else if other != 0 { 2 } else { 1 };
+        let exit = if single { self.labels[self.labels.len - insts[other + 1].number] } else { outer + blocks - 1 };
+        let whole: usize = if single { GONE } else { outer };
+        self.open(insts[self.links[base]].from, blocks + (kind == EITHER) as usize);
+        for i in base..self.links.len {
+            let step = self.links[i];
+            let next = after(insts, step);
+            let inner = close(insts, step);
+            self.test(insts[step], if kind == EITHER { self.depth - 1 } else { exit }, kind == BOTH);
+            self.inside(insts, step + kind, inner, GONE);
+            self.walk(insts, inner + 1, next);
+        }
+        self.test(insts[last], exit, true);
+        if kind == EITHER {
+            self.shut();
+        }
+        self.inside(insts, last + 1, if other != 0 { other } else { end }, whole);
+        if single || other == 0 {
+            if !single {
+                self.shut();
+            }
+            return end;
+        }
+        self.output.push(Inst::branch(self.depth - 1 - outer));
+        self.shut();
+        self.inside(insts, other + 1, end, whole);
+        self.shut();
+        end
+    }
+
+    mut method& inside(insts: &Vec(Inst), from: usize, to: usize, label: usize) {
+        self.labels.push(label);
+        self.walk(insts, from, to);
+        self.labels.pop();
+    }
+
+    mut method& open(tested: Place, blocks: usize) {
+        while self.output.len != 0 && self.output.last().kind == Inst::COPY && self.output.last().size == 1 && self.output.last().to == tested {
+            tested = self.output.last().from;
+            self.lifted.push(self.output.pop().unwrap());
+        }
+        if self.output.len != 0 && self.output.last().kind == Inst::OP && self.output.last().to == tested {
+            self.lifted.push(self.output.pop().unwrap());
+            if self.output.len != 0 && self.output.last().kind == Inst::LITERAL {
+                self.lifted.push(self.output.pop().unwrap());
+            }
+        }
+        for i in 0..blocks {
+            self.output.push(Inst::mark(Inst::BLOCK));
+        }
+        while self.lifted.len != 0 {
+            self.output.push(self.lifted.pop().unwrap());
+        }
+        self.depth += blocks;
+    }
+
+    mut method& shut() {
+        self.output.push(Inst::mark(Inst::END));
+        self.depth -= 1;
+    }
+
+    mut method& test(asked: Inst, target: usize, unless: bool) {
+        asked.from = self.source(asked.from);
+        self.output.push(asked);
+        if unless {
+            self.output.push(Inst::mark(Inst::ELSE));
+        }
+        self.output.push(Inst::branch(self.depth - target));
+        self.output.push(Inst::mark(Inst::END));
+    }
+
+    method& source(place: Place) -> Place {
+        let back = self.output.len;
+        while back > 0 && self.output[back - 1].kind == Inst::COPY && self.output[back - 1].size == 1 && self.output[back - 1].to == place {
+            place = self.output[back - 1].from;
+            back -= 1;
+        }
+        place
+    }
+}
+
+fn close(insts: &Vec(Inst), at: usize) -> usize {
+    let depth: usize = 0;
+    for i in at + 1..insts.len {
+        let inst = insts.index(i);
+        if inst.opens() {
+            depth += 1;
+        } else if inst.kind == Inst::END {
+            if depth == 0 {
+                return i;
+            }
+            depth -= 1;
+        }
+    }
+    insts.len
+}
+
+fn otherwise(insts: &Vec(Inst), at: usize, end: usize) -> usize {
+    let depth: usize = 0;
+    for i in at + 1..end {
+        let inst = insts.index(i);
+        if inst.opens() {
+            depth += 1;
+        } else if inst.kind == Inst::END {
+            depth -= 1;
+        } else if inst.kind == Inst::ELSE && depth == 0 {
+            return i;
+        }
+    }
+    0
+}
+
+fn link(insts: &Vec(Inst), at: usize) -> usize {
+    let end = close(insts, at);
+    let last = insts.index(end - 1);
+    if last.kind != Inst::COPY || last.size != 1 || last.to != insts.index(at).from {
+        return Chains::NEITHER;
+    }
+    let other = otherwise(insts, at, end);
+    if other == 0 {
+        return Chains::BOTH;
+    }
+    if other == at + 1 { Chains::EITHER } else { Chains::NEITHER }
+}
+
+fn after(insts: &Vec(Inst), at: usize) -> usize {
+    let next = close(insts, at) + 1;
+    let tested = insts.index(at).from;
+    if next < insts.len && insts.index(next).kind == Inst::COPY && insts.index(next).size == 1 && insts.index(next).from == tested && insts.index(next).to.slot != tested.slot {
+        tested = insts.index(next).to;
+        next += 1;
+    }
+    if next < insts.len && insts.index(next).kind == Inst::IF && insts.index(next).from == tested { next } else { 0 }
+}
+
+fn thread(program: &mut Program) {
+    let chains = Chains::new();
+    for index in 0..program.routines.len {
+        chains.count(&program.routines[index], &program.arguments);
+        let insts = program.routines[index].insts.take();
+        chains.walk(&insts, 0, insts.len);
+        program.routines[index].insts = chains.output.take();
+    }
+}
