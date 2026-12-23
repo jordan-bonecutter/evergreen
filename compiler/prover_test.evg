@@ -589,6 +589,28 @@ fn bound_wakes_clause() -> bool {
     !early && prover.prove(goal) && !prover.prove(null)
 }
 
+fn clause_of_an_equal_term() -> bool {
+    let prover = Prover::new();
+    let f = prover.function("f");
+    let x = prover.fresh("x");
+    let y = prover.fresh("y");
+    let owed = prover.fresh("owed");
+    let arguments = Vec(usize)::new();
+    arguments.push(x);
+    let left = prover.apply(f, &arguments);
+    arguments.clear();
+    arguments.push(y);
+    let right = prover.apply(f, &arguments);
+    let two = prover.number(2);
+    let paid = prover.at_most(two, owed);
+    prover.assume(prover.either(prover.at_most(left, prover.number(223)), paid));
+    let goal = prover.either(prover.at_most(right, prover.number(223)), paid);
+    let stronger = prover.either(prover.at_most(right, prover.number(222)), paid);
+    let early = prover.follows(goal);
+    prover.assume(prover.equal(left, right));
+    !early && prover.follows(goal) && !prover.prove(stronger)
+}
+
 fn joined(prover: &mut Prover, condition: usize, then: isize, otherwise: isize, name: str) -> usize {
     let merged = prover.fresh(name);
     let first = prover.number(then);
@@ -764,6 +786,7 @@ fn main() {
     failures += check(slice_write(), "writing a slice extends a quantified fact by its length");
     failures += check(slice_partly_written(), "a slice written part way extends a quantified fact by that part");
     failures += check(bound_wakes_clause(), "cap == 0 <=> tag == 0, len < cap |- tag == 1");
+    failures += check(clause_of_an_equal_term(), "f(x) <= 223 || 2 <= owed, f(x) == f(y) |- f(y) <= 223 || 2 <= owed, without cases");
     failures += check(join(), "c ==> m == 5, !c ==> m == 7 |- m <= 7");
     failures += check(two_joins(), "two joins need a hint: cases never nest");
     failures += check(rewinding(), "rewind forgets");

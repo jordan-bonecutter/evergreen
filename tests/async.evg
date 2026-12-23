@@ -1,6 +1,5 @@
 use std::async::block_on::block_on;
 use std::async::context::Context;
-use std::async::either::Either;
 use std::async::executor::Executor;
 use std::async::future::Future;
 use std::async::join::join;
@@ -22,9 +21,9 @@ fn pause(attempt: usize) -> Sleep {
     sleep(Nanoseconds { count: 10 << attempt as i64 })
 }
 
-fn built(tries: usize) {
-    repeat(0, fn(attempt: usize) {
-        map(pause(attempt), fn(woke: Instant) {
+fn built(tries: usize) -> impl Future {
+    repeat(0, fn(attempt: usize) -> infer {
+        map(pause(attempt), fn(woke: Instant) -> infer {
             if attempt + 1 == tries {
                 return Step<usize, u64>::Done(woke.nanoseconds);
             }
@@ -39,7 +38,9 @@ type Written = struct {
     pause: Sleep;
 };
 
-impl Future<u64> for Written {
+impl Future for Written {
+    type Out = u64;
+
     mut method& poll(context: &mut Context) -> Option(u64) {
         while true {
             let woke = self.pause.poll(context);
@@ -60,14 +61,14 @@ fn written(tries: usize) -> Written {
     Written { attempt: 0, tries: tries, pause: pause(0) }
 }
 
-type Job<B: Future<u64>> = OneOf<B, u64, Timeout<Written, u64>, Option(u64)>;
+type Job<B: Future> = OneOf<B, Timeout<Written>>;
 
 fn elapsed(woke: Instant) -> u64 {
     woke.nanoseconds
 }
 
-fn race<B: Future<u64>, F: Copy + Call<usize, B>>(built: F) {
-    let executor = Executor<Job<B>, Either<u64, Option(u64)>, VirtualTime>::new(VirtualTime::new());
+fn race<B: Future, F: Copy + Call<usize, B>>(built: F) where B::Out == u64 {
+    let executor = Executor<Job<B>, VirtualTime>::new(VirtualTime::new());
     for tries in 1..6 {
         executor.spawn(Job<B>::Left(built(tries)));
         executor.spawn(Job<B>::Right(timeout(written(tries), Nanoseconds { count: 100 })));

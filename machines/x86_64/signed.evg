@@ -1,3 +1,4 @@
+use core::fold;
 use core::bytes::little_endian;
 use core::integer::*;
 use machine::asm::*;
@@ -28,7 +29,7 @@ ideal fn Signed(bytes: Integer) -> type {
             if !is_integer(T) {
                 fail("a signed integer casts to an integer or a float");
             }
-            fn(self: Self) -> T = register_op(widen_signed(bytes))
+            fn(self: Self) -> T = register_op(widen_signed(bytes), fold: fold::widened(bytes))
         }
 
         const format = formatter(Self);
@@ -37,30 +38,31 @@ ideal fn Signed(bytes: Integer) -> type {
         const min = smaller(Self);
         const checked_div = checked(Self, false);
         const checked_rem = checked(Self, true);
+        const checked_mul = multiplied_signed(Self);
         const max = larger(Self);
         const count_ones = ones_counter(Self);
 
-        method add(other: Self) -> Self = register_op(arithmetic(ADD), immediate: arithmetic_constant(ADD));
-        method sub(other: Self) -> Self = register_op(arithmetic(SUB), immediate: arithmetic_constant(SUB));
-        method mul(other: Self) -> Self = register_op(multiply, immediate: multiply_constant);
-        method div(other: Self) -> Self where other != 0 && !(other == -1 && self == MIN) = register_op(divide_signed(bytes), operands: [RAX, RCX], result: RAX, clobbers: [RDX]);
-        method rem(other: Self) -> Self where other != 0 && !(other == -1 && self == MIN) = register_op(divide_signed(bytes), operands: [RAX, RCX], result: RDX, clobbers: [RAX]);
-        method and(other: Self) -> Self = register_op(arithmetic(AND), immediate: arithmetic_constant(AND));
-        method or(other: Self) -> Self = register_op(arithmetic(OR), immediate: arithmetic_constant(OR));
-        method xor(other: Self) -> Self = register_op(arithmetic(XOR), immediate: arithmetic_constant(XOR));
-        method shl(count: Self) -> Self = register_op(shift_by(SHIFT_LEFT, bytes), operands: [(), RCX], immediate: shift_constant(SHIFT_LEFT, bytes));
-        method shr(count: Self) -> Self = register_op(shift_right_signed(bytes), operands: [(), RCX], immediate: shift_right_signed_constant(bytes));
-        method neg() -> Self = register_op(alone(NEGATE));
-        method not() -> Self = register_op(alone(COMPLEMENT));
+        method add(other: Self) -> Self = register_op(arithmetic(ADD), immediate: arithmetic_constant(ADD), fold: fold::sum);
+        method sub(other: Self) -> Self = register_op(arithmetic(SUB), immediate: arithmetic_constant(SUB), fold: fold::difference);
+        method mul(other: Self) -> Self = register_op(multiply, immediate: multiply_constant, fold: fold::product);
+        method div(other: Self) -> Self where other != 0 && !(other == -1 && self == MIN) = register_op(divide_signed(bytes), operands: [RAX, RCX], result: RAX, clobbers: [RDX], fold: fold::divided_signed(bytes, false));
+        method rem(other: Self) -> Self where other != 0 && !(other == -1 && self == MIN) = register_op(divide_signed(bytes), operands: [RAX, RCX], result: RDX, clobbers: [RAX], fold: fold::divided_signed(bytes, true));
+        method and(other: Self) -> Self = register_op(arithmetic(AND), immediate: arithmetic_constant(AND), fold: fold::both);
+        method or(other: Self) -> Self = register_op(arithmetic(OR), immediate: arithmetic_constant(OR), fold: fold::either);
+        method xor(other: Self) -> Self = register_op(arithmetic(XOR), immediate: arithmetic_constant(XOR), fold: fold::unlike);
+        method shl(count: Self) -> Self = register_op(shift_by(SHIFT_LEFT, bytes), operands: [(), RCX], immediate: shift_constant(SHIFT_LEFT, bytes), fold: fold::shifted_left(bytes));
+        method shr(count: Self) -> Self = register_op(shift_right_signed(bytes), operands: [(), RCX], immediate: shift_right_signed_constant(bytes), fold: fold::shifted_right_signed(bytes));
+        method neg() -> Self = register_op(alone(NEGATE), fold: fold::negated);
+        method not() -> Self = register_op(alone(COMPLEMENT), fold: fold::inverted);
         method abs() -> Self {
             if self < 0 { -self } else { self }
         }
 
-        method eq(other: Self) -> bool = register_op(comparison(EQUAL, 8), branch: unless(EQUAL, 8), immediate: comparison_constant(EQUAL, 8), branch_immediate: unless_constant(EQUAL, 8));
-        method ne(other: Self) -> bool = register_op(comparison(UNEQUAL, 8), branch: unless(UNEQUAL, 8), immediate: comparison_constant(UNEQUAL, 8), branch_immediate: unless_constant(UNEQUAL, 8));
-        method lt(other: Self) -> bool = register_op(comparison(LESS, bytes), branch: unless(LESS, bytes), immediate: comparison_constant(LESS, bytes), branch_immediate: unless_constant(LESS, bytes));
-        method le(other: Self) -> bool = register_op(comparison(LESS_OR_EQUAL, bytes), branch: unless(LESS_OR_EQUAL, bytes), immediate: comparison_constant(LESS_OR_EQUAL, bytes), branch_immediate: unless_constant(LESS_OR_EQUAL, bytes));
-        method gt(other: Self) -> bool = register_op(comparison(GREATER, bytes), branch: unless(GREATER, bytes), immediate: comparison_constant(GREATER, bytes), branch_immediate: unless_constant(GREATER, bytes));
-        method ge(other: Self) -> bool = register_op(comparison(GREATER_OR_EQUAL, bytes), branch: unless(GREATER_OR_EQUAL, bytes), immediate: comparison_constant(GREATER_OR_EQUAL, bytes), branch_immediate: unless_constant(GREATER_OR_EQUAL, bytes));
+        method eq(other: Self) -> bool = register_op(comparison(EQUAL, 8), branch: unless(EQUAL, 8), immediate: comparison_constant(EQUAL, 8), branch_immediate: unless_constant(EQUAL, 8), fold: fold::asked(bool, fold::equal));
+        method ne(other: Self) -> bool = register_op(comparison(UNEQUAL, 8), branch: unless(UNEQUAL, 8), immediate: comparison_constant(UNEQUAL, 8), branch_immediate: unless_constant(UNEQUAL, 8), fold: fold::asked(bool, fold::unequal));
+        method lt(other: Self) -> bool = register_op(comparison(LESS, bytes), branch: unless(LESS, bytes), immediate: comparison_constant(LESS, bytes), branch_immediate: unless_constant(LESS, bytes), fold: fold::asked_signed(bool, bytes, fold::less));
+        method le(other: Self) -> bool = register_op(comparison(LESS_OR_EQUAL, bytes), branch: unless(LESS_OR_EQUAL, bytes), immediate: comparison_constant(LESS_OR_EQUAL, bytes), branch_immediate: unless_constant(LESS_OR_EQUAL, bytes), fold: fold::asked_signed(bool, bytes, fold::at_most));
+        method gt(other: Self) -> bool = register_op(comparison(GREATER, bytes), branch: unless(GREATER, bytes), immediate: comparison_constant(GREATER, bytes), branch_immediate: unless_constant(GREATER, bytes), fold: fold::asked_signed(bool, bytes, fold::greater));
+        method ge(other: Self) -> bool = register_op(comparison(GREATER_OR_EQUAL, bytes), branch: unless(GREATER_OR_EQUAL, bytes), immediate: comparison_constant(GREATER_OR_EQUAL, bytes), branch_immediate: unless_constant(GREATER_OR_EQUAL, bytes), fold: fold::asked_signed(bool, bytes, fold::at_least));
     }
 }

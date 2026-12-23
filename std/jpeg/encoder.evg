@@ -19,7 +19,6 @@ use std::jpeg::sink::Sink;
 use std::jpeg::spec::*;
 use std::jpeg::stage::Stage;
 use std::jpeg::stage::script;
-use std::jpeg::weights::Weights;
 
 type Encoder = struct {
     width: usize;
@@ -32,8 +31,6 @@ type Encoder = struct {
     steps: Vec(Vec(u16));
     luma: Quantizer;
     chroma: Quantizer;
-    weights: Weights;
-    half: u32x4;
 };
 
 fn scaled(base: str, quality: usize) -> Vec(u16) where quality >= 1 && quality <= 100 {
@@ -88,7 +85,7 @@ impl Encoder {
     }
 
     method& coded(band: &Band, x: usize, quantizer: &Quantizer, blocks: &mut Blocks) -> i64 where x <= band.width && band.width - x >= 8 {
-        blocks.add(&forward_block(band, x, &self.weights, self.half), quantizer)
+        blocks.add(&forward_block(band, x), quantizer)
     }
 
     method& luma_block(band: &Band, x: usize, column: usize, row: usize, last: i64, blocks: &mut Blocks) -> i64 where x <= band.width && band.width - x >= 8 {
@@ -443,8 +440,6 @@ fn encode(image: &Image, quality: usize, halved: bool, coding: Coding) -> Encode
         luma: Quantizer::of(steps.try_index(0).unwrap()),
         chroma: Quantizer::of(steps.try_index(1).unwrap()),
         steps: steps,
-        weights: Weights::new(),
-        half: u32x4::splat(16384),
     };
     let blocks = encoder.walk();
     if coding == Coding::PROGRESSIVE {

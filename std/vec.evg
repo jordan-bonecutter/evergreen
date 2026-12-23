@@ -1,3 +1,4 @@
+use machine::has::WORD_FILL;
 use std::alloc::Allocator;
 use std::alloc::Global;
 use std::alloc::free;
@@ -5,6 +6,7 @@ use std::alloc::resize;
 use std::alloc::vacate;
 use std::fnv::BASIS;
 use std::fnv::PRIME;
+use std::mem::fill;
 use std::mem::replace;
 use std::radix::radix_sorter;
 use std::search::partition_point_in;
@@ -23,24 +25,6 @@ fn grown(capacity: usize, len: usize, extra: usize) -> usize
 
 fn past_end(at: usize, len: usize) -> never {
     panic("index {at} is past the end of a Vec of {len}")
-}
-
-ideal fn in_global(A: type, name: str, made: fn) -> fn {
-    if A != Global {
-        fail("`", name, "` makes a `Vec` in `Global`; with another allocator, `", name, "_in` takes it");
-    }
-    made
-}
-
-fn empty<T>() -> Vec<T> ensures result.len == 0 {
-    Vec<T>::new_in(Global {})
-}
-
-fn reserved<T>(capacity: usize) -> Vec<T>
-    ensures result.len == 0
-    ensures capacity <= result.capacity
-{
-    Vec<T>::with_capacity_in(capacity, Global {})
 }
 
 type Vec<T, A: Allocator = Global> = struct {
@@ -71,22 +55,6 @@ impl<T, A> Vec<T, A> {
         }
         items
     }
-
-    const new = in_global(A, "new", empty<T>);
-
-    const with_capacity = in_global(A, "with_capacity", reserved<T>);
-
-    const filled = in_global(A, "filled", fn(value: T, count: usize) -> Self ensures result.len == count {
-        let items = Self::with_capacity(count);
-        fact room = items.len <= count && count <= items.capacity;
-        while items.len < count {
-            update items.initialized_up_to_length with {} by {
-                items.data[items.len] = if has_member(T, "copy") { value.copy() } else { value };
-                items.len += 1;
-            }
-        }
-        items
-    });
 
     method& len() -> usize ensures result == self.len {
         self.len
@@ -143,10 +111,6 @@ impl<T, A> Vec<T, A> {
         }
         self.index(self.len - 1)
     }
-
-    const take = fn(self: &mut Self) -> Self {
-        replace(Self)(self, Self::new_in(self.alloc))
-    };
 
     mut method& clear() {
         self.truncate(0);
@@ -215,12 +179,6 @@ impl<T, A> Vec<T, A> {
         }
     };
 
-    const copy = fn(self: &Self) -> Self {
-        let items = Self::new_in(self.alloc);
-        items.extend(self);
-        items
-    };
-
     const dedup = fn(self: &mut Self) {
         let kept: usize = 0;
         for i in 0..self.len {
@@ -286,10 +244,6 @@ impl<T, A> Vec<T, A> {
         sorter(T, A, less)
     }
 
-    ideal fn sort_by_key(key: fn) -> fn {
-        radix_sorter(T, key)
-    }
-
     const sort = fn(self: &mut Self) {
         self.sort_by(fn(a: &T, b: &T) -> bool { *a < *b });
     };
@@ -297,4 +251,52 @@ impl<T, A> Vec<T, A> {
     const sort_descending = fn(self: &mut Self) {
         self.sort_by(fn(a: &T, b: &T) -> bool { *b < *a });
     };
+}
+
+impl<T> Vec<T> {
+    fn new() -> Self ensures result.len == 0 {
+        Self { capacity: 0, len: 0, data: (), alloc: Global {} }
+    }
+
+    fn with_capacity(capacity: usize) -> Self
+        ensures result.len == 0
+        ensures capacity <= result.capacity
+    {
+        Self::with_capacity_in(capacity, Global {})
+    }
+
+    const filled = fn(value: T, count: usize) -> Self ensures result.len == count {
+        let items = Self::with_capacity(count);
+        if !has_member(T, "copy") && (size_of(T) == 1 || (WORD_FILL && (size_of(T) == 2 || size_of(T) == 4 || size_of(T) == 8))) {
+            if count > 0 {
+                update items.initialized_up_to_length with {} by {
+                    fill(T)(&mut items.data[0..items.capacity], items.capacity, &value, count);
+                    items.len = count;
+                }
+            }
+            return items;
+        }
+        fact room = items.len <= count && count <= items.capacity;
+        while items.len < count {
+            update items.initialized_up_to_length with {} by {
+                items.data[items.len] = if has_member(T, "copy") { value.copy() } else { value };
+                items.len += 1;
+            }
+        }
+        items
+    };
+
+    mut method& take() -> Self {
+        replace(Self)(self, Self::new())
+    }
+
+    const copy = fn(self: &Self) -> Self {
+        let items = Self::new();
+        items.extend(self);
+        items
+    };
+
+    ideal fn sort_by_key(key: fn) -> fn {
+        radix_sorter(T, key)
+    }
 }

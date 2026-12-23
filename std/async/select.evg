@@ -1,13 +1,15 @@
 use std::async::context::Context;
 use std::async::future::Future;
 
-type Select<A: Future<T>, T, B: Future<T>> = struct {
+type Select<A: Future, B: Future> = struct {
     left: A;
     right: B;
-};
+} where A::Out == B::Out;
 
-impl<A, T, B> Future<T> for Select<A, T, B> {
-    mut method& poll(context: &mut Context) -> Option(T) {
+impl<A, B> Future for Select<A, B> {
+    type Out = A::Out;
+
+    mut method& poll(context: &mut Context) -> Option(A::Out) {
         let ready = self.left.poll(context);
         if ready.present {
             return ready;
@@ -16,6 +18,6 @@ impl<A, T, B> Future<T> for Select<A, T, B> {
     }
 }
 
-fn select<A: Future<T>, T, B: Future<T>>(left: A, right: B) -> Select<A, T, B> {
-    Select<A, T, B> { left: left, right: right }
+fn select<A: Future, B: Future>(left: A, right: B) -> Select<A, B> where A::Out == B::Out {
+    Select<A, B> { left: left, right: right }
 }
