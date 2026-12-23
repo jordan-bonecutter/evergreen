@@ -347,7 +347,7 @@ module.exports = grammar({
 
     _signature: ($) => seq(
       field('parameters', $.parameters),
-      optional(seq('->', field('result', choice($.inferred_type, $._bare_expression)))),
+      optional(seq('->', field('result', choice($.inferred_type, $.opaque_type, $._bare_expression)))),
       repeat(choice($.requires_clause, $.ensures_clause)),
       optional($.trustme_clause),
     ),
@@ -425,6 +425,13 @@ module.exports = grammar({
 
     // `-> infer`: the result is what the body gives.
     inferred_type: ($) => 'infer',
+
+    // `-> impl Future<T> + Copy`: what the body gives, shown as its traits.
+    opaque_type: ($) => seq(
+      'impl',
+      field('bound', $._type_postfix),
+      repeat(seq('+', field('bound', $._type_postfix))),
+    ),
 
     // `type Out;` in a trait: each `impl` gives it with `type Out = ...;`.
     _associated_type: ($) => seq('type', field('name', $.identifier), ';'),

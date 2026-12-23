@@ -810,6 +810,14 @@ impl Parser {
         if self.is("->") && self.ahead_is(1, "infer") {
             self.at += 2;
             inferred = self.tree.list(&Vec(usize)::new());
+        } else if self.is("->") && self.ahead_is(1, "impl") {
+            self.at += 2;
+            let wanted = Vec(usize)::new();
+            wanted.push(self.binary(TIGHTEST, false));
+            while self.eat("+") {
+                wanted.push(self.binary(TIGHTEST, false));
+            }
+            inferred = self.tree.list(&wanted);
         }
         let result: usize = if self.eat("->") { self.bare() } else { NONE };
         let requires = Vec(usize)::new();
@@ -830,6 +838,9 @@ impl Parser {
         }
         let is_op = self.eat("=");
         let body: usize = if is_op { self.expression() } else if self.bodiless && self.eat(";") { NONE } else { self.block() };
+        if inferred != NONE && body == NONE {
+            self.sources.fail(at, "a trait member writes its result type; a type each `impl` picks is `type Out;`");
+        }
         let list = self.tree.list(&parameters);
         let required = self.tree.list(&requires);
         let ensured = self.tree.list(&ensures);

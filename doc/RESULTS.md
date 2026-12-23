@@ -87,22 +87,62 @@ Self-compile, instructions: 6917M before the feature, 6938M with it (+0.3%,
 all of it the compiler's own new lines). Moving from "no `->`" to `-> infer`:
 6795M before, 6805M after (+0.1%).
 
-### Not built: a bound on the result
+## `-> impl Trait`
 
-Rust's `-> impl Future<T>` says two things: the body picks the type, and
-callers may use only `Future<T>` of it. The first is above. The second has
-no spelling in the READMEs, so it is not built. The candidates:
+```evg
+fn turn(reader: Reader) -> impl Future<Step<Reader, bool>> {
+    then(fill(reader), fn(filled: (Reader, Result<usize, IoError>)) -> infer { ... })
+}
 
-1. `fn turn(reader: Reader) -> Future<Step<Reader, bool>>`: a trait where
-   a type stands. No new token; a trait has only ever been a bound.
-2. `-> impl Future<Step<Reader, bool>>`: Rust's. `impl` is a keyword here,
-   never inside a type.
-3. Nothing: `-> infer`, where callers know the type.
+fn adder(by: usize) -> impl Copy + Call<usize, usize> {
+    fn(value: usize) -> usize { value + by }
+}
+```
 
-With 1 or 2 the function would be checked to return an implementer, and a
-caller would be checked against the trait's members and contract alone and
-could not copy the value or read its fields. `signed` in `lowering.evg` is
-where the hidden type would be given out.
+Jordan's ruling, 2026-12-23: "having impl returns sounds good". The body
+gives the type, as with `-> infer`, and it must implement every trait
+written, or the function is refused: `` `sided` returns `impl Shape`, and
+its body gives a `usize`, which does not implement it ``. What a caller
+gets is a type of its own, `impl Shape of square`, that shows only those
+traits.
+
+A caller may use:
+
+- the members the traits declare, and the associated types they give;
+- the value as an argument where a parameter is bounded by one of the
+  traits; nothing else is implemented, so `F: Flat` refuses it even when
+  the type inside implements `Flat`.
+
+A caller may not read a field, call any other member, or use it as the
+type inside: ``expected `Square`, found `impl Shape of square` ``.
+
+What a caller knows that the traits do not say:
+
+| | |
+|---|---|
+| Size and alignment | known, since the value is held where it is put. `size_of` answers; nothing else can be said of the bytes |
+| `Copy` | only when written: `impl Copy + Call<usize, usize>`. Otherwise it moves, even when the type inside could be copied |
+| Drop | always dropped once, as the type inside is |
+| Identity | one type per function: two calls of `square` give the same type and go in one `Vec`; `square` and `other` give two types even with the same body. A generic gives one per set of type arguments |
+
+- **Generics.** Checked once with the parameters unknown, like any other
+  result; the traits are read in the function's scope, so `fn kept<T, F:
+  Call<T, T>>(f: F) -> impl Call<T, T>` is fine.
+- **Traits.** A trait member may not return `impl Trait` or `infer`: `a
+  trait member writes its result type; a type each `impl` picks is
+  `type Out;``.
+- **How.** When the function is lowered, the type its body gives is copied
+  under a new name and the copy is what the signature holds
+  (`Evaluator::seal`). The copy has the same bytes, so nothing changes in
+  code generation; member lookup, field access and trait checks ask
+  `unsealed` first. A receiver is passed to the method of the type inside.
+- **Still open.** A method's own `ensures` is what a caller is told, not
+  the trait's, when the trait's is weaker. A trait member that returns
+  `Self` gives the type inside.
+
+Cost: a program without it pays three compares (6804.3M to 6806.6M on the
+old compiler source); self-compile goes from 6805M to 6850M (+0.7%) for the
+compiler's own new lines.
 
 ## Associated types
 

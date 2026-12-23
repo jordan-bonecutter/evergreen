@@ -176,8 +176,8 @@ Everything else is a struct's:
 1. **The type of a closure has no name.** A function returns one with
    `-> infer`, and an `Executor<F, ...>` is given one as `F` inside
    a generic function that takes the type as a parameter
-   (`examples/async_http/echo.evg`). A bound on such a result is not built;
-   see `doc/RESULTS.md`.
+   (`examples/async_http/echo.evg`). `-> impl Call<usize, usize>` returns one that shows only
+   its trait; see `doc/RESULTS.md`.
 2. **`fn(A, B) -> R`**, the function pointer, is not built. It needs an
    address-of-routine and an indirect call in both backends, a table in the
    wasm module, and a rule for what an unknown callee writes.
