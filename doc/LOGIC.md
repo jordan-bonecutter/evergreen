@@ -357,11 +357,51 @@ through, and calls only lemmas; two lemmas cannot call each other. Each of
 these would let `ensures false` be proven by code that never returns.
 
 A proof by cases returns in every case, one `if` each, which keeps every
-goal small. `std::utf8::cut` (a valid run cut where a scalar starts is
-valid on both sides) and `std::utf8::moved` (bytes copied after a valid run
-extend it) are written this way, one byte per step: their `prop` carries
-how many continuation bytes are still owed, so a proof has one case for a
-continuation byte and one for the rest.
+goal small. `std::utf8` is the worked example. The proposition is RFC 3629
+read from the end, one scalar per step:
+
+```evg
+prop utf8(bytes, len) = len == 0
+    || (1 <= len && bytes[len - 1] < 128 && utf8(bytes, len - 1))
+    || (2 <= len && two(bytes[len - 2], bytes[len - 1]) && utf8(bytes, len - 2))
+    || (3 <= len && three(bytes[len - 3], bytes[len - 2], bytes[len - 1]) && utf8(bytes, len - 3))
+    || (4 <= len && four(bytes[len - 4], bytes[len - 3], bytes[len - 2], bytes[len - 1]) && utf8(bytes, len - 4));
+```
+
+`cut` says a valid run cut where a scalar starts is valid before the cut,
+and that the bytes after it are valid on their own. Its body is only the
+induction, one case per width of the last scalar:
+
+```evg
+lemma cut(n: usize, a: &array_head(u8, n: ideal room), room: usize, k: usize, b: &array_head(u8, n: ideal held), held: usize)
+    where k <= n && n <= room && n - k <= held && utf8(a, n) && (k == n || !continuation(a[k]))
+    where forall(i: Integer) where 0 <= i && i < n - k { b[i] == a[k + i] }
+    ensures utf8(a, k) && utf8(b, n - k)
+{
+    if k == n {
+        return;
+    }
+    if a[n - 1] < 128 {
+        cut(n - 1, a, room, k, b, held);
+        return;
+    }
+    if a[n - 2] >= 192 {
+        cut(n - 2, a, room, k, b, held);
+        return;
+    }
+    if a[n - 3] >= 192 {
+        cut(n - 3, a, room, k, b, held);
+        return;
+    }
+    cut(n - 4, a, room, k, b, held);
+}
+```
+
+`Utf8View::before` and `after` are one call to it each. `joined` in
+`tests/lemma.evg` (bytes copied after a valid run extend it) has the same
+shape. Neither has a
+`fact` in its body: which case holds, that the cut is not inside the last
+scalar, and that the copy has the same shape all come from the solver.
 
 Not there yet: `Integer` parameters, and an `if` on a proposition. The
 parameters are machine numbers and the `if`s are ordinary conditions.
