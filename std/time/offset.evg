@@ -1,0 +1,61 @@
+use std::str::is_digit;
+
+type Offset = struct {
+    minutes: i16;
+} where {
+    fact within_a_day = -1440 < self.minutes && self.minutes < 1440;
+};
+
+fn two_digits(tens: u8, ones: u8) -> Option(usize) {
+    if !is_digit(tens) || !is_digit(ones) {
+        return Option(usize)::none();
+    }
+    Option(usize)::some((tens - '0') as usize * 10 + (ones - '0') as usize)
+}
+
+impl Offset {
+    fn utc() -> Self {
+        Self { minutes: 0 }
+    }
+
+    fn new(minutes: i64) -> Option(Offset) {
+        if minutes <= -1440 || minutes >= 1440 {
+            return Option(Offset)::none();
+        }
+        Option(Offset)::some(Offset { minutes: minutes as i16 })
+    }
+
+    fn parse(text: str) -> Option(Offset) {
+        if text == "Z" {
+            return Option(Offset)::some(Offset::utc());
+        }
+        if text.len != 6 || (text.data[0] != '+' && text.data[0] != '-') || text.data[3] != ':' {
+            return Option(Offset)::none();
+        }
+        let hours = two_digits(text.data[1], text.data[2]);
+        let minutes = two_digits(text.data[4], text.data[5]);
+        if hours.is_none() || minutes.is_none() || minutes.unwrap() > 59 {
+            return Option(Offset)::none();
+        }
+        let east = (hours.unwrap() * 60 + minutes.unwrap()) as i64;
+        Offset::new(if text.data[0] == '-' { -east } else { east })
+    }
+
+    method& seconds() -> i64 ensures -86400 < result && result < 86400 {
+        self.minutes as i64 * 60
+    }
+
+    method& eq(other: Self) -> bool {
+        self.minutes == other.minutes
+    }
+
+    method& format(to: &mut String) {
+        if self.minutes == 0 {
+            to.push('Z');
+            return;
+        }
+        let east = (if self.minutes < 0 { -self.minutes } else { self.minutes }) as usize;
+        let text: array(u8, 6) = [if self.minutes < 0 { '-' } else { '+' }, '0' + (east / 600) as u8, '0' + (east / 60 % 10) as u8, ':', '0' + (east % 60 / 10) as u8, '0' + (east % 10) as u8];
+        to.push_str(str { data: &text[0..6], len: 6 });
+    }
+}
