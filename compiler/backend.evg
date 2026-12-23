@@ -1,4 +1,5 @@
 use arithmetic::same;
+use carried::carried;
 use encoders::Encoders;
 use evaluator::Evaluator;
 use fixup::Fixup;
@@ -15,6 +16,7 @@ use plan::Plan;
 use program::Program;
 use program::padded;
 use routine::Routine;
+use shape::Shape;
 use sized::Sized;
 use span::Span;
 use std::map::HashMap;
@@ -24,6 +26,7 @@ use value::Value;
 type Backend = struct {
     evaluator: &mut Evaluator;
     program: &const Program;
+    labels: Vec(Label);
     encoders: Encoders;
     start: usize;
     header: usize;
@@ -41,7 +44,6 @@ type Backend = struct {
     pool: Vec(Span);
     pool_fixups: Vec(usize);
     pooled: HashMap(u64, usize);
-    labels: Vec(Label);
     plans: Vec(Plan);
     operands: Vec(usize);
     pinned: Vec(bool);
@@ -59,6 +61,9 @@ type Backend = struct {
     entered: bool;
     spilt: Vec(usize);
     rescue: usize;
+    shapes: HashMap(Transfer, Shape);
+    encoded_shapes: HashMap(Transfer, Shape);
+    checking: bool;
 };
 
 impl Backend {
@@ -67,7 +72,7 @@ impl Backend {
     const MOST = 6;
     const MOST_REGISTERS = 64;
 
-    fn new(evaluator: &mut Evaluator, program: &Program) -> Self {
+    fn new(evaluator: &mut Evaluator, program: &Program, checking: bool) -> Self {
         let machine = evaluator.target_module("machine");
         let platform = evaluator.target_module("platform");
         let lister = evaluator.target_function(machine, "registers");
@@ -108,6 +113,9 @@ impl Backend {
             transfers: HashMap(Transfer, Span)::new(),
             forms: HashMap(u64, Span)::new(),
             encodings: HashMap(Transfer, Span)::new(),
+            shapes: HashMap(Transfer, Shape)::new(),
+            encoded_shapes: HashMap(Transfer, Shape)::new(),
+            checking: checking,
             encoded_bytes: Vec(u8)::new(),
             fixups: Vec(Fixup)::filled(Fixup::none(), 1),
             call_fixups: Vec(usize)::filled(0, program.routines.len),
@@ -160,15 +168,28 @@ impl Backend {
 
     mut method& known(transfer: Transfer) -> bool {
         let known = self.transfers.get(&transfer);
-        if known.is_none() {
+        if known.is_some() {
+            self.repeat(*known.unwrap());
+            return true;
+        }
+        let shape = usable(&self.shapes, transfer, self.checking);
+        if shape.is_none() {
             return false;
         }
-        self.repeat(*known.unwrap());
+        shape.unwrap().fill(&mut self.code, transfer.offset);
         true
     }
 
     mut method& learn(transfer: Transfer, start: usize) {
-        self.transfers.insert(transfer, Span { start: start, count: self.code.len - start });
+        let span = Span { start: start, count: self.code.len - start };
+        self.transfers.insert(transfer, span);
+        if !study(&mut self.shapes, &self.code, transfer, span) {
+            self.mismatch(transfer.encoder);
+        }
+    }
+
+    method& mismatch(encoder: usize) -> never {
+        self.fail("`{self.evaluator.tree.declarations.try_index(self.evaluator.functions.try_index(encoder).unwrap().declaration).unwrap().name}` encoded differently from the shape learned for it")
     }
 
     mut method& frame(encoder: usize, register: usize, offset: isize, size: usize) {
@@ -335,6 +356,10 @@ impl Backend {
         if known.is_some() {
             return *known.unwrap();
         }
+        let shape = usable(&self.encoded_shapes, key, self.checking);
+        if shape.is_some() {
+            return shape.unwrap().fill(&mut self.encoded_bytes, distance);
+        }
         let value = self.encoded(encoder, first, second, constant, distance);
         let start = self.encoded_bytes.len;
         if !self.evaluator.bytes_into(value, &mut self.encoded_bytes) {
@@ -342,6 +367,9 @@ impl Backend {
         }
         let span = Span { start: start, count: self.encoded_bytes.len - start };
         self.encodings.insert(key, span);
+        if !study(&mut self.encoded_shapes, &self.encoded_bytes, key, span) {
+            self.mismatch(encoder);
+        }
         span
     }
 
@@ -537,6 +565,12 @@ impl Backend {
             self.homes.float.push(self.evaluator.types.all.try_index(routine.slots.index(i).ty).unwrap().float);
         }
         self.homes.assign(routine, &program.arguments, self.allocatable, self.registers.len);
+        if self.checking {
+            let carried = carried(&self.homes, routine, &program.arguments, &self.returns);
+            if carried.is_some() {
+                self.fail("routine {index}: slot {carried.unwrap()} is read around a loop but shares its register inside it");
+            }
+        }
         let locals = round_up(self.place_slots(routine), Homes::WORD);
         self.saves = -(locals as isize);
         self.saved = if *self.returns.try_index(index).unwrap() { self.used() & self.kept } else { 0 };
@@ -1324,8 +1358,38 @@ fn chunk(left: usize) -> usize {
     if left >= 2 { 2 } else { 1 }
 }
 
-fn emit(evaluator: &mut Evaluator, program: &Program) -> Vec(u8) {
-    let backend = Backend::new(evaluator, program);
+fn usable(shapes: &HashMap(Transfer, Shape), transfer: Transfer, checking: bool) -> Option(Shape) {
+    let key = Shape::key(transfer);
+    if checking || key.is_none() {
+        return Option(Shape)::none();
+    }
+    let shape = shapes.get(&key.unwrap());
+    if shape.is_none() || shape.unwrap().field.is_none() {
+        return Option(Shape)::none();
+    }
+    Option(Shape)::some(*shape.unwrap())
+}
+
+fn study(shapes: &mut HashMap(Transfer, Shape), bytes: &Vec(u8), transfer: Transfer, span: Span) -> bool {
+    let key = Shape::key(transfer);
+    if key.is_none() {
+        return true;
+    }
+    let shape = shapes.get(&key.unwrap());
+    if shape.is_none() {
+        shapes.insert(key.unwrap(), Shape::first(span, transfer.offset));
+        return true;
+    }
+    let known = *shape.unwrap();
+    if !known.settled {
+        shapes.insert(key.unwrap(), known.second(bytes, span, transfer.offset));
+        return true;
+    }
+    known.field.is_none() || known.predicts(bytes, span, transfer.offset)
+}
+
+fn emit(evaluator: &mut Evaluator, program: &Program, checking: bool) -> Vec(u8) {
+    let backend = Backend::new(evaluator, program, checking);
     let header = backend.placeholder(backend.header, Option(usize)::none(), Option(usize)::none(), 0);
     backend.entry();
     backend.routines();
