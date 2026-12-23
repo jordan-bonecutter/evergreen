@@ -4,7 +4,7 @@ Ports of the examples in [Rattle](https://github.com/anthropics/rattle). Each ha
 
 | Example | Ported | Check |
 |---|---|---|
-| `ray_tracer` (`plain`) | yes | the image is byte-identical to the one rustc's build of Rattle's source writes |
+| `ray_tracer` (`plain`) | yes | the image is byte-identical to the one rustc's build of Rattle's source writes; `ray_tracer png` writes it as a PNG with `std::png` |
 | `exprc` | yes | compiled programs print what the interpreter prints |
 | `zlib` | yes, one compression level | round trips, Python's zlib reads our streams and we read its, damaged streams are refused |
 | `ray_tracer` (`fast`) | no | needs SIMD and threads |
