@@ -1,0 +1,120 @@
+use std::image::format::Format;
+use std::image::image::Image;
+use std::jpeg::bits::Bits;
+use std::jpeg::block::block;
+use std::jpeg::colour::push_rgb;
+use std::jpeg::cursor::intervals;
+use std::jpeg::frame::Frame;
+use std::jpeg::idct::idct;
+use std::jpeg::plane::Plane;
+use std::jpeg::scan::Scan;
+
+type Picture = struct {
+    frame: Frame;
+    planes: Vec(Plane);
+};
+
+impl Picture {
+    fn new(frame: Frame) -> Picture {
+        let planes = Vec(Plane)::new();
+        for at in 0..frame.components.len {
+            planes.push(Plane::new(0, 0));
+        }
+        Picture { frame: frame, planes: planes }
+    }
+
+    method& is_whole() -> bool {
+        for at in 0..self.planes.len {
+            if self.planes[at].samples.len == 0 {
+                return false;
+            }
+        }
+        true
+    }
+
+    mut method& scan(scan: &Scan, data: str, restart: usize) -> bool {
+        let single = scan.parts.len == 1;
+        let first = *self.frame.components.try_index(scan.parts.try_index(0).unwrap().component).unwrap();
+        let columns = if single { self.frame.block_columns(first) } else { self.frame.columns() };
+        let rows = if single { self.frame.block_rows(first) } else { self.frame.rows() };
+        let units = columns * rows;
+        if units / 4 > data.len {
+            return false;
+        }
+        for at in 0..scan.parts.len {
+            let index = scan.parts[at].component;
+            let component = *self.frame.components.try_index(index).unwrap();
+            let plane = self.planes.try_index(index).unwrap();
+            if plane.samples.len == 0 {
+                *plane = Plane::new(self.frame.columns() * component.across * 8, self.frame.rows() * component.down * 8);
+            }
+        }
+        let pieces = intervals(data);
+        let every = if restart == 0 { units } else { restart };
+        let predictions = Vec(i32)::filled(0, scan.parts.len);
+        let bits = Bits { data: "", at: 0 };
+        for unit in 0..units {
+            if unit % every == 0 {
+                let piece = pieces.try_index(unit / every);
+                if piece.is_none() {
+                    return false;
+                }
+                bits = Bits { data: piece.unwrap().as_str(), at: 0 };
+                for at in 0..predictions.len {
+                    predictions[at] = 0;
+                }
+            }
+            if !self.unit(scan, &mut bits, &mut predictions, unit % columns, unit / columns) {
+                return false;
+            }
+        }
+        true
+    }
+
+    mut method& unit(scan: &Scan, bits: &mut Bits, predictions: &mut Vec(i32), column: usize, row: usize) -> bool {
+        let single = scan.parts.len == 1;
+        for at in 0..scan.parts.len {
+            let part = scan.parts.try_index(at).unwrap();
+            let component = *self.frame.components.try_index(part.component).unwrap();
+            let across: usize = if single { 1 } else { component.across };
+            let down: usize = if single { 1 } else { component.down };
+            for dy in 0..down {
+                for dx in 0..across {
+                    let coefficients = block(bits, &part.dc, &part.ac, &part.quant, predictions.try_index(at).unwrap());
+                    if coefficients.is_none() {
+                        return false;
+                    }
+                    self.planes.try_index(part.component).unwrap().put(column * across + dx, row * down + dy, &idct(&coefficients.unwrap()));
+                }
+            }
+        }
+        true
+    }
+
+    method& sample(component: usize, x: usize, y: usize) -> u8 {
+        let sampling = *self.frame.components.try_index(component).unwrap();
+        self.planes.try_index(component).unwrap().at(x * sampling.across / self.frame.across, y * sampling.down / self.frame.down)
+    }
+
+    method& image(rgb: bool) -> Option(Image) {
+        if !self.is_whole() {
+            return Option(Image)::none();
+        }
+        let grey = self.planes.len == 1;
+        let bytes = Vec(u8)::new();
+        for y in 0..self.frame.height {
+            for x in 0..self.frame.width {
+                if grey {
+                    bytes.push(self.sample(0, x, y));
+                } else if rgb {
+                    bytes.push(self.sample(0, x, y));
+                    bytes.push(self.sample(1, x, y));
+                    bytes.push(self.sample(2, x, y));
+                } else {
+                    push_rgb(self.sample(0, x, y), self.sample(1, x, y), self.sample(2, x, y), &mut bytes);
+                }
+            }
+        }
+        Image::from_bytes(self.frame.width, self.frame.height, if grey { Format::GREY } else { Format::RGB }, bytes)
+    }
+}

@@ -1,0 +1,45 @@
+use std::http::chunks::write_chunks;
+use std::http::headers::Headers;
+
+type Request = struct {
+    method: String;
+    target: String;
+    minor: u8;
+    headers: Headers;
+    body: String;
+};
+
+impl Request {
+    fn new(method: str, target: str) -> Self {
+        Self { method: "{method}", target: "{target}", minor: 1, headers: Headers::new(), body: String::new() }
+    }
+
+    method& sends_length() -> bool {
+        let method = self.method.as_str();
+        self.body.len() != 0 || method == "POST" || method == "PUT" || method == "PATCH"
+    }
+
+    method& keeps_alive() -> bool {
+        self.headers.keeps_alive(self.minor)
+    }
+
+    method& write_start(to: &mut String) {
+        to.push_str("{self.method} {self.target} HTTP/1.{self.minor}\r\n".as_str());
+        self.headers.write_unframed(to);
+    }
+
+    method& write_to(to: &mut String) {
+        self.write_start(to);
+        if self.sends_length() {
+            to.push_str("Content-Length: {self.body.len()}\r\n".as_str());
+        }
+        to.push_str("\r\n");
+        to.push_str(self.body.as_str());
+    }
+
+    method& write_chunked(size: usize, to: &mut String) where size > 0 {
+        self.write_start(to);
+        to.push_str("Transfer-Encoding: chunked\r\n\r\n");
+        write_chunks(self.body.as_str(), size, to);
+    }
+}

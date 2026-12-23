@@ -1,0 +1,55 @@
+use std::http::handler::Handler;
+use std::http::request::Request;
+use std::http::response::Response;
+use std::part::head;
+use std::part::tail;
+use std::part::until;
+use std::url::query::Query;
+
+type Site = struct {
+    served: usize;
+};
+
+fn greeting(asked: str) -> Response {
+    let query = Query::parse(asked);
+    if !query.ok {
+        return Response::text(400, "{query.error()}\n".as_str());
+    }
+    Response::text(200, "hello, {query.unwrap().get("name").or("stranger")}\n".as_str())
+}
+
+fn large() -> Response {
+    let response = Response::text(200, "");
+    for line in 0..20000 {
+        response.body.push_str("line {line} of a body larger than any one read\n".as_str());
+    }
+    response
+}
+
+impl Handler for Site {
+    mut method& handle(request: &Request) -> Response {
+        self.served += 1;
+        let target = request.target.as_str();
+        let path = head(target, until(target, "?"));
+        let asked = tail(target, (path.len + 1).min(target.len));
+        if path == "/" {
+            return Response::text(200, "an Evergreen server\n");
+        }
+        if path == "/hello" {
+            return greeting(asked);
+        }
+        if path == "/count" {
+            return Response::text(200, "{self.served}\n".as_str());
+        }
+        if path == "/large" {
+            return large();
+        }
+        if path == "/echo" && request.method.as_str() == "POST" {
+            return Response::text(200, request.body.as_str());
+        }
+        if path == "/empty" {
+            return Response::new(204);
+        }
+        Response::text(404, "no page at {path}\n".as_str())
+    }
+}

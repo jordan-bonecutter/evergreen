@@ -1,0 +1,129 @@
+use std::image::format::Format;
+use std::image::image::Image;
+use std::image::image::fits;
+use std::png::filter::unfilter;
+use std::png::header::Header;
+use std::png::key::Key;
+use std::png::palette::Palette;
+use std::png::pass::PASSES;
+use std::png::pass::Pass;
+use std::png::samples::Samples;
+
+type Layout = struct {
+    header: Header;
+    palette: Option(Palette);
+    key: Option(Key);
+};
+
+impl Layout {
+    fn of(header: Header, colours: str, alphas: str) -> Option(Layout) {
+        if header.colour == Header::PALETTE {
+            let palette = Palette::of(colours, alphas);
+            if palette.is_none() {
+                return Option(Layout)::none();
+            }
+            return Option(Layout)::some(Layout { header: header, palette: palette, key: Option(Key)::none() });
+        }
+        if alphas.len == 0 {
+            return Option(Layout)::some(Layout { header: header, palette: Option(Palette)::none(), key: Option(Key)::none() });
+        }
+        let key = if header.colour == Header::GREY || header.colour == Header::RGB { Key::of(alphas, header.samples()) } else { Option(Key)::none() };
+        if key.is_none() {
+            return Option(Layout)::none();
+        }
+        Option(Layout)::some(Layout { header: header, palette: Option(Palette)::none(), key: key })
+    }
+
+    method& format() -> Format {
+        self.header.format(self.key.is_some() || (self.palette.is_some() && self.palette.unwrap().is_keyed()))
+    }
+
+    method& paint(pixel: &Vec(u16), to: &mut Vec(u8)) -> bool {
+        if self.palette.is_some() {
+            let index = pixel.try_index(0);
+            return index.is_some() && self.palette.unwrap().paint(*index.unwrap(), to);
+        }
+        for channel in 0..pixel.len {
+            to.push(self.header.eight(pixel[channel]));
+        }
+        if self.key.is_some() {
+            to.push(if self.key.unwrap().hides(pixel) { 0 } else { 255 });
+        }
+        true
+    }
+
+    method& widen(row: str, columns: usize, to: &mut Vec(u8)) -> bool {
+        let samples = Samples { row: row, depth: self.header.depth as usize, bit: 0 };
+        let pixel = Vec(u16)::new();
+        for column in 0..columns {
+            pixel.clear();
+            for channel in 0..self.header.samples() {
+                let sample = samples.next();
+                if sample.is_none() {
+                    return false;
+                }
+                pixel.push(sample.unwrap());
+            }
+            if !self.paint(&pixel, to) {
+                return false;
+            }
+        }
+        true
+    }
+
+    method& pixels(data: str, columns: usize, to: &mut Vec(u8)) -> bool {
+        let line = self.header.line(columns);
+        if self.header.is_direct() && self.key.is_none() {
+            return unfilter(data, line, self.header.unit(), to);
+        }
+        let plain = String::new();
+        if !unfilter(data, line, self.header.unit(), &mut plain.bytes) {
+            return false;
+        }
+        let rest = plain.as_str();
+        while line > 0 && rest.len >= line {
+            if !self.widen(rest.slice(0, line), columns, to) {
+                return false;
+            }
+            rest = rest.after(line);
+        }
+        true
+    }
+
+    method& whole(data: str) -> Option(Image) {
+        let bytes = Vec(u8)::new();
+        if !self.pixels(data, self.header.width, &mut bytes) {
+            return Option(Image)::none();
+        }
+        Image::from_bytes(self.header.width, self.header.height, self.format(), bytes)
+    }
+
+    method& woven(data: str) -> Option(Image) {
+        let lanes = String::new();
+        let rest = data;
+        for index in 0..PASSES {
+            let pass = Pass::adam7(index);
+            let columns = pass.columns(self.header.width);
+            let rows: usize = if columns == 0 { 0 } else { pass.rows(self.header.height) };
+            let line = self.header.line(columns) + 1;
+            if !fits(rows, line) || rest.len < rows * line || !self.pixels(rest.slice(0, rows * line), columns, &mut lanes.bytes) {
+                return Option(Image)::none();
+            }
+            rest = rest.after(rows * line);
+        }
+        let made = Image::new(self.header.width, self.header.height, self.format());
+        if rest.len != 0 || made.is_none() {
+            return Option(Image)::none();
+        }
+        let image = made.unwrap();
+        let spread = lanes.as_str();
+        for index in 0..PASSES {
+            spread = Pass::adam7(index).spread(spread, &mut image);
+        }
+        Option(Image)::some(image)
+    }
+
+    method& image(data: str) -> Option(Image) {
+        if self.header.interlaced { self.woven(data) } else { self.whole(data) }
+    }
+}

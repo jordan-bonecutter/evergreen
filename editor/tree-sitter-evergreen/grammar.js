@@ -169,7 +169,7 @@ function expressions(bare) {
     [name('field_expression')]: ($) => seq(
       field('value', postfix($)),
       '.',
-      field('field', alias($.identifier, $.field_identifier)),
+      field('field', alias(choice($.identifier, $._tuple_index), $.field_identifier)),
     ),
 
     [name('path_expression')]: ($) => seq(
@@ -240,7 +240,7 @@ module.exports = grammar({
   ],
 
   rules: {
-    source_file: ($) => repeat(choice($._item, $.impl_block, $.trait_declaration)),
+    source_file: ($) => repeat(choice($._item, $.impl_block, $.trait_declaration, $.prop_declaration)),
 
     // ---------------------------------------------------------------- items
 
@@ -281,6 +281,19 @@ module.exports = grammar({
       field('value', $._expression),
       ';',
     ),
+
+    // `Parser::prop`: a named proposition, expanded where it is called. Its
+    // parameters have no types.
+    prop_declaration: ($) => seq(
+      'prop',
+      field('name', $.identifier),
+      field('parameters', $.prop_parameters),
+      '=',
+      field('value', $._expression),
+      ';',
+    ),
+
+    prop_parameters: ($) => seq('(', optional(seq($.identifier, repeat(seq(',', $.identifier)), optional(','))), ')'),
 
     attribute: ($) => seq('#', '[', $.identifier, ']'),
 
@@ -418,12 +431,15 @@ module.exports = grammar({
       $.number,
       $.unit,
       alias($._type_parenthesized, $.parenthesized_expression),
+      alias($._type_tuple, $.tuple_expression),
       alias($._type_call, $.call_expression),
       alias($._type_path, $.path_expression),
       alias($._type_generic, $.generic_expression),
     ),
 
     _type_parenthesized: ($) => seq('(', $._type_argument, ')'),
+
+    _type_tuple: ($) => seq('(', $._type_argument, ',', sepTrailing($._type_argument, ','), ')'),
 
     _type_call: ($) => seq(
       field('function', $._type_postfix),
@@ -483,9 +499,12 @@ module.exports = grammar({
 
     empty_statement: (_) => ';',
 
+    tuple_pattern: ($) => seq('(', sepTrailing($.identifier, ','), ')'),
+
+    // `let (a, b) = pair;` takes a tuple apart; the names are not nested.
     let_declaration: ($) => seq(
       'let',
-      field('name', $.identifier),
+      field('name', choice($.identifier, $.tuple_pattern)),
       optional(seq(':', field('type', $._expression))),
       '=',
       field('value', $._expression),
@@ -595,6 +614,7 @@ module.exports = grammar({
       $.boolean,
       $.unit,
       $.parenthesized_expression,
+      $.tuple_expression,
       $.array_expression,
       $.repeat_expression,
       $.block,
@@ -615,6 +635,9 @@ module.exports = grammar({
     ),
 
     parenthesized_expression: ($) => seq('(', $._expression, ')'),
+
+    // `(a, b)` and `(A, B)`; `(a,)` has one member, as in `Parser::tuple`.
+    tuple_expression: ($) => seq('(', $._expression, ',', sepTrailing($._expression, ','), ')'),
 
     unit: (_) => seq('(', ')'),
 
@@ -688,6 +711,9 @@ module.exports = grammar({
 
     // `0x1F`, `0b1010`, `1_000`: a digit, then letters, digits and `_`.
     number: (_) => /[0-9][0-9A-Za-z_]*(\.[0-9][0-9_]*)?/,
+
+    // After a `.` digits name a tuple's member, so `pair.0.1` is two fields.
+    _tuple_index: (_) => /[0-9]+/,
 
     char_literal: (_) => token(seq("'", choice(/[^\\']/, /\\./), "'")),
 

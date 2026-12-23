@@ -1,0 +1,58 @@
+use std::result::Result;
+use std::part::head;
+use std::part::tail;
+use std::part::until;
+use std::url::escape::escape;
+use std::url::escape::unescape;
+use std::url::parameter::Parameter;
+use std::url::url_error::UrlError;
+
+type Query = struct {
+    parameters: Vec(Parameter);
+};
+
+impl Query {
+    fn new() -> Self {
+        Self { parameters: Vec(Parameter)::new() }
+    }
+
+    fn parse(text: str) -> Result<Query, UrlError> {
+        let query = Self::new();
+        for piece in text.split('&') {
+            let equals = until(piece, "=");
+            let name = unescape(head(piece, equals), true);
+            let value = unescape(tail(piece, (equals + 1).min(piece.len)), true);
+            if name.is_none() || value.is_none() {
+                return Result<Query, UrlError>::err(UrlError::of(UrlError::BAD_ESCAPE));
+            }
+            if piece.len != 0 {
+                query.parameters.push(Parameter { name: name.unwrap(), value: value.unwrap() });
+            }
+        }
+        Result<Query, UrlError>::ok(query)
+    }
+
+    mut method& add(name: str, value: str) {
+        self.parameters.push(Parameter { name: "{name}", value: "{value}" });
+    }
+
+    method& get(name: str) -> Option(str) {
+        for at in 0..self.parameters.len {
+            if self.parameters[at].name.as_str() == name {
+                return Option(str)::some(self.parameters[at].value.as_str());
+            }
+        }
+        Option(str)::none()
+    }
+
+    method& format(to: &mut String) {
+        for at in 0..self.parameters.len {
+            if at != 0 {
+                to.push('&');
+            }
+            escape(self.parameters[at].name.as_str(), to);
+            to.push('=');
+            escape(self.parameters[at].value.as_str(), to);
+        }
+    }
+}

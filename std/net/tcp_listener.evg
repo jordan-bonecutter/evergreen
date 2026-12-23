@@ -1,0 +1,37 @@
+use std::io_error::IoError;
+use std::net::socket::Socket;
+use std::net::socket_addr::SocketAddr;
+use std::net::tcp_stream::TcpStream;
+use std::result::Result;
+
+type TcpListener = struct {
+    socket: Socket;
+};
+
+impl TcpListener {
+    fn bind(address: SocketAddr) -> Result<TcpListener, IoError> {
+        let made = Socket::stream();
+        if !made.ok {
+            return Result<TcpListener, IoError>::err(made.error());
+        }
+        let socket = made.unwrap();
+        let failed = socket.listen_on(address);
+        if failed.is_some() {
+            return Result<TcpListener, IoError>::err(failed.unwrap());
+        }
+        Result<TcpListener, IoError>::ok(Self { socket: socket })
+    }
+
+    method& accept() -> Result<TcpStream, IoError> {
+        let peer = SocketAddr::loopback(0);
+        let accepted = self.socket.accept_one(&mut peer);
+        if !accepted.ok {
+            return Result<TcpStream, IoError>::err(accepted.error());
+        }
+        Result<TcpStream, IoError>::ok(TcpStream { socket: accepted.unwrap(), peer: peer })
+    }
+
+    method& local_addr() -> Result<SocketAddr, IoError> {
+        self.socket.local_addr()
+    }
+}

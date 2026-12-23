@@ -6,4 +6,5 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 (cd "$here" && "$compiler" main.evg -o "$work/ray_tracer")
 "$work/ray_tracer" 32 18 | cmp - "$here/stairs-32.ppm"
+"$work/ray_tracer" png 32 18 | cmp - "$here/stairs-32.png"
 echo "ray_tracer ok"

@@ -1,0 +1,116 @@
+use std::http::body_decoder::BodyDecoder;
+use std::http::framing::Framing;
+use std::http::head::parse_response;
+use std::http::head_reader::HeadReader;
+use std::http::http_error::HttpError;
+use std::http::http_error::refuse;
+use std::http::limits::Limits;
+use std::http::response::Response;
+use std::result::Result;
+use std::part::tail;
+
+type ResponseParser = struct {
+    limits: Limits;
+    to_head: bool;
+    head: HeadReader;
+    response: Option(Response);
+    body: BodyDecoder;
+    content: String;
+    error: Option(HttpError);
+};
+
+impl ResponseParser {
+    fn new(limits: Limits, to_head: bool) -> Self {
+        Self {
+            limits: limits,
+            to_head: to_head,
+            head: HeadReader::new(),
+            response: Option(Response)::none(),
+            body: BodyDecoder::idle(),
+            content: String::new(),
+            error: Option(HttpError)::none()
+        }
+    }
+
+    method& is_done() -> bool {
+        self.response.present && self.body.is_done()
+    }
+
+    method& needs_more() -> bool {
+        !self.error.present && !self.is_done()
+    }
+
+    mut method& fail(kind: usize) {
+        self.error = Option(HttpError)::some(HttpError { kind: kind });
+    }
+
+    mut method& begin() {
+        let parsed = parse_response(self.head.text.as_str());
+        if !parsed.ok {
+            self.fail(parsed.error().kind);
+            return;
+        }
+        let response = parsed.unwrap();
+        if response.status < 200 && response.status != 101 {
+            self.head = HeadReader::new();
+            return;
+        }
+        let framing = Framing::of(&response.headers);
+        if !framing.ok {
+            self.fail(framing.error().kind);
+            return;
+        }
+        if !self.to_head && !response.has_no_body() {
+            self.body = BodyDecoder::new(framing.unwrap(), true, self.limits.body);
+        }
+        self.response = Option(Response)::some(response);
+    }
+
+    mut method& feed_body(bytes: str) -> usize ensures result <= bytes.len {
+        if self.error.present || !self.response.present {
+            return 0;
+        }
+        let used = self.body.feed(bytes, &mut self.content);
+        self.error = self.body.error;
+        used
+    }
+
+    mut method& feed(bytes: str) -> usize ensures result <= bytes.len {
+        if self.error.present {
+            return 0;
+        }
+        if self.response.present {
+            return self.feed_body(bytes);
+        }
+        let used = self.head.feed(bytes, self.limits.head);
+        if self.head.is_full(self.limits.head) {
+            self.fail(HttpError::HEAD_TOO_LARGE);
+        }
+        if !self.head.complete {
+            return used;
+        }
+        self.begin();
+        used + self.feed_body(tail(bytes, used))
+    }
+
+    mut method& end() {
+        self.body.end();
+        if !self.response.present {
+            self.fail(HttpError::ENDED_EARLY);
+        } else if !self.error.present {
+            self.error = self.body.error;
+        }
+    }
+
+    method finish() -> Result<Response, HttpError> {
+        if self.error.present {
+            return refuse<Response>(self.error.unwrap().kind);
+        }
+        if !self.is_done() {
+            return refuse<Response>(HttpError::ENDED_EARLY);
+        }
+        let response = self.response.unwrap();
+        response.body = self.content;
+        Result<Response, HttpError>::ok(response)
+    }
+}

@@ -1,0 +1,68 @@
+const DIGITS = "0123456789ABCDEF";
+
+fn hex_value(byte: u8) -> Option(u8) {
+    if byte >= '0' && byte <= '9' {
+        return Option(u8)::some(byte - '0');
+    }
+    if byte >= 'a' && byte <= 'f' {
+        return Option(u8)::some(byte - 'a' + 10);
+    }
+    if byte >= 'A' && byte <= 'F' {
+        return Option(u8)::some(byte - 'A' + 10);
+    }
+    Option(u8)::none()
+}
+
+fn is_unreserved(byte: u8) -> bool {
+    (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') || (byte >= '0' && byte <= '9')
+        || byte == '-' || byte == '.' || byte == '_' || byte == '~'
+}
+
+fn escapes_are_whole(text: str) -> bool {
+    for at in 0..text.len {
+        if text.data[at] == '%' {
+            if text.len - at < 3 || hex_value(text.data[at + 1]).is_none() || hex_value(text.data[at + 2]).is_none() {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn unescape(text: str, plus_is_space: bool) -> Option(String) {
+    let plain = String::new();
+    let at: usize = 0;
+    while at < text.len {
+        let byte = text.data[at];
+        if byte != '%' {
+            plain.push(if byte == '+' && plus_is_space { ' ' } else { byte });
+            at += 1;
+            continue;
+        }
+        if text.len - at < 3 {
+            return Option(String)::none();
+        }
+        let high = hex_value(text.data[at + 1]);
+        let low = hex_value(text.data[at + 2]);
+        if high.is_none() || low.is_none() {
+            return Option(String)::none();
+        }
+        plain.push(high.unwrap() * 16 + low.unwrap());
+        at += 3;
+    }
+    Option(String)::some(plain)
+}
+
+fn escape(text: str, to: &mut String) {
+    let digits: str = DIGITS;
+    for at in 0..text.len {
+        let byte = text.data[at];
+        if is_unreserved(byte) {
+            to.push(byte);
+        } else {
+            to.push('%');
+            to.push(digits[(byte >> 4) as usize]);
+            to.push(digits[(byte & 15) as usize]);
+        }
+    }
+}

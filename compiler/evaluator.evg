@@ -468,7 +468,7 @@ impl Evaluator {
         if info.is_pointer() || info.kind == TypeInfo::ARRAY || info.kind == TypeInfo::ARRAY_HEAD {
             return self.tainted(info.of);
         }
-        if info.kind == TypeInfo::UNION {
+        if info.kind == TypeInfo::UNION || info.is_tuple() {
             for i in 0..info.count {
                 if self.tainted(*self.types.members.try_index(info.of + i).unwrap()) {
                     return true;
@@ -711,12 +711,13 @@ impl Evaluator {
         if state == TypeInfo::SIZED || state == TypeInfo::UNSIZED {
             return self.types.all.try_index(id).unwrap().fields;
         }
-        if self.types.all.try_index(id).unwrap().body == 0 || state == TypeInfo::BUSY {
+        let tuple = self.types.all.try_index(id).unwrap().is_tuple();
+        if (self.types.all.try_index(id).unwrap().body == 0 && !tuple) || state == TypeInfo::BUSY {
             self.error(at, "`{self.types.show(id)}` has no fields, or contains itself");
             return Span { start: 0, count: 0 };
         }
         self.types.all.try_index(id).unwrap().state = TypeInfo::BUSY;
-        let fields = self.resolve_fields(id);
+        let fields = if tuple { self.members(id) } else { self.resolve_fields(id) };
         self.place_fields(id, fields);
         self.claims(id);
         fields
@@ -826,6 +827,28 @@ impl Evaluator {
         Span { start: self.types.fields.len - fields.len, count: fields.len }
     }
 
+    mut method& members(id: usize) -> Span {
+        let info = *self.types.all.try_index(id).unwrap();
+        for i in 0..info.count {
+            self.types.fields.push(Field { name: "{i}".leak(), ty: *self.types.members.try_index(info.of + i).unwrap(), offset: 0 });
+        }
+        Span { start: self.types.fields.len - info.count, count: info.count }
+    }
+
+    mut method& tuple(base: usize, at: usize) -> usize {
+        self.types.key.clear();
+        self.types.key.push(TypeInfo::STRUCT);
+        for i in base..self.pending.len {
+            let member = self.as_type(*self.pending.try_index(i).unwrap(), at);
+            if self.types.all.try_index(member).unwrap().is_perfect() {
+                self.fail(at, "a `&T` is what a parameter, a result or a local is; in a tuple write `&const T` or `&mut T`");
+            }
+            self.types.key.push(member);
+        }
+        self.pending.truncate(base);
+        self.types.tuple()
+    }
+
     mut method& place_fields(id: usize, fields: Span) {
         let size: usize = 0;
         let alignment: usize = 1;
@@ -857,7 +880,7 @@ impl Evaluator {
         if state == TypeInfo::SIZED {
             return true;
         }
-        if kind == TypeInfo::STRUCT && self.types.all.try_index(id).unwrap().body != 0 && state != TypeInfo::BUSY {
+        if kind == TypeInfo::STRUCT && (self.types.all.try_index(id).unwrap().body != 0 || self.types.all.try_index(id).unwrap().count != 0) && state != TypeInfo::BUSY {
             self.fields(id, 0);
             return self.types.all.try_index(id).unwrap().state == TypeInfo::SIZED;
         }
@@ -1606,16 +1629,23 @@ impl Evaluator {
         if found.kind == PATH || found.kind == FIELD {
             return self.unsettled(Access::of(found).base, scope, parameters);
         }
+        if found.kind == LITERAL {
+            return self.any_unsettled(Literal::of(found).fields, scope, parameters);
+        }
         if found.kind != CALL {
             return false;
         }
         let call = Call::of(found);
-        for i in 0..self.tree.count(call.arguments) {
-            if self.unsettled(self.binding(call.arguments, i).value, scope, parameters) {
+        self.any_unsettled(call.arguments, scope, parameters) || self.unsettled(call.callee, scope, parameters)
+    }
+
+    method& any_unsettled(list: usize, scope: usize, parameters: usize) -> bool {
+        for i in 0..self.tree.count(list) {
+            if self.unsettled(self.binding(list, i).value, scope, parameters) {
                 return true;
             }
         }
-        self.unsettled(call.callee, scope, parameters)
+        false
     }
 
     method& applied(ty: usize, template: usize) -> usize {
@@ -1640,6 +1670,13 @@ impl Evaluator {
         }
         if found.kind == BORROW && self.types.all.try_index(ty).unwrap().kind == TypeInfo::REF {
             self.unify(Borrow::of(&found).operand, self.types.all.try_index(ty).unwrap().of, scope, parameters);
+        }
+        if found.kind == LITERAL && self.types.all.try_index(ty).unwrap().is_tuple() {
+            let members = *self.types.all.try_index(ty).unwrap();
+            let given = Literal::of(&found).fields;
+            for i in 0..usize::min(members.count, self.tree.count(given)) {
+                self.unify(self.binding(given, i).value, *self.types.members.try_index(members.of + i).unwrap(), scope, parameters);
+            }
         }
         if found.kind != CALL || self.unsettled(Call::of(&found).callee, scope, parameters) {
             return;
@@ -1852,6 +1889,18 @@ impl Evaluator {
     }
 
     mut method& literal(literal: Literal, scope: usize, at: usize) -> Value {
+        if literal.ty == NONE {
+            let base = self.pending.len;
+            let types = true;
+            for i in 0..self.arguments(literal.fields, scope) {
+                types = types && self.pending.try_index(base + i).unwrap().is_type();
+            }
+            if types && self.flow != flow::RUNTIME {
+                return Value::of_type(self.tuple(base, at));
+            }
+            self.pending.truncate(base);
+            return self.actual(at);
+        }
         let ty = self.type_at(literal.ty, scope);
         if self.types.all.try_index(ty).unwrap().body == 0 {
             return self.error(at, "`{self.types.show(ty)}` is not a struct");

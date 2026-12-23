@@ -3,30 +3,42 @@ use scene::Scene;
 use stairs::stairs;
 use std::env::argument;
 use std::fs::read_all;
+use std::image::format::Format;
+use std::image::image::Image;
 use std::io::write_all;
+use std::png::png::encode;
 use tracer::Tracer;
 
 fn main() {
-    let scene = chosen();
+    let first = argument(1);
+    let png = first.is_some() && first.unwrap() == "png";
+    let scene = chosen(1 + png as usize);
     let pixels = Tracer::render(&scene);
-    let picture = "P6 {scene.width} {scene.height} 255\n";
-    for i in 0..pixels.len() {
-        picture.push(pixels.try_index(i).unwrap().red);
-        picture.push(pixels.try_index(i).unwrap().green);
-        picture.push(pixels.try_index(i).unwrap().blue);
+    let bytes = Vec(u8)::new();
+    for pixel in pixels.iter() {
+        bytes.push(pixel.red);
+        bytes.push(pixel.green);
+        bytes.push(pixel.blue);
     }
+    let image = Image::from_bytes(scene.width as usize, scene.height as usize, Format::RGB, bytes).unwrap();
+    if png {
+        write_all(1, encode(&image).expect("a PNG is at least 1 by 1").as_str());
+        return;
+    }
+    let picture = "P6 {scene.width} {scene.height} 255\n";
+    picture.push_str(image.pixels());
     write_all(1, picture.as_str());
 }
 
-fn chosen() -> Scene {
-    let width = argument(1);
-    let height = argument(2);
+fn chosen(sizes: usize) -> Scene {
+    let width = argument(sizes);
+    let height = argument(sizes + 1);
     if width.is_some() && height.is_some() {
         return stairs(size(width.unwrap()), size(height.unwrap()));
     }
     let file = read_all(0);
     if file.is_none() {
-        panic("usage: ray_tracer WIDTH HEIGHT > PICTURE, or ray_tracer < SCENE > PICTURE");
+        panic("usage: ray_tracer [png] WIDTH HEIGHT > PICTURE, or ray_tracer [png] < SCENE > PICTURE");
     }
     Reader::scene(file.unwrap().as_str())
 }

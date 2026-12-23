@@ -13,7 +13,7 @@ echo "fixed point"
 mv build/evergreen-lsp.next build/evergreen-lsp
 EVG=build/stage2 bash tests/run.sh
 EVG=$PWD/build/stage2 bash aoc/2025/check.sh
-for example in examples/rattle/*/check.sh; do
+for example in examples/rattle/*/check.sh examples/*/check.sh; do
 	bash "$example" "$PWD/build/stage2"
 done
 for source in tests/*.evg; do
