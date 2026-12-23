@@ -28,6 +28,9 @@ type Homes = struct {
     count: usize;
     weight: Vec(usize);
     depth: usize;
+    owed: Vec(usize);
+    barred: Vec(bool);
+    turned: bool;
 };
 
 impl Homes {
@@ -64,6 +67,9 @@ impl Homes {
             count: 0,
             weight: Vec(usize)::new(),
             depth: 0,
+            owed: Vec(usize)::new(),
+            barred: Vec(bool)::new(),
+            turned: false,
         }
     }
 
@@ -82,7 +88,14 @@ impl Homes {
     mut method& assign(routine: &Routine, arguments: &Vec(Sized), count: usize, all: usize) {
         self.survey(routine, arguments);
         self.widen();
+        self.barred = Vec(bool)::filled(false, routine.slots.len);
         self.settle(routine, arguments, count, all);
+        if self.turned {
+            for slot in 0..routine.slots.len {
+                self.registers[slot] = Option(usize)::none();
+            }
+            self.settle(routine, arguments, count, all);
+        }
         self.site(routine);
     }
 
@@ -201,6 +214,8 @@ impl Homes {
         self.carriers.clear();
         self.bound = (count + SPARE) / 2;
         self.count = count;
+        self.turned = false;
+        self.owed = Vec(usize)::filled(0, none);
         for at in 0..routine.insts.len {
             let returning = routine.insts.index(at).kind == Inst::CALL && self.busy[at] != 0;
             self.heads.push(none);
@@ -307,7 +322,7 @@ impl Homes {
 
     mut method& house(slot: usize, at: usize, taken: u64, crossing: bool, none: usize) {
         let float = self.float[slot];
-        if float && crossing {
+        if self.barred[slot] || (float && crossing) {
             return;
         }
         let register = if float { self.held.len } else if crossing { self.bound } else { self.count };
@@ -326,11 +341,25 @@ impl Homes {
                 lightest = holder;
             }
         }
-        if lightest != none && self.lighter(lightest, slot) {
-            self.registers[slot] = self.registers[lightest];
-            self.held[self.registers[slot].unwrap()] = slot;
-            self.registers[lightest] = Option(usize)::none();
+        if lightest == none || !self.outweighs(slot, lightest) {
+            return;
         }
+        self.registers[slot] = self.registers[lightest];
+        self.held[self.registers[slot].unwrap()] = slot;
+        self.registers[lightest] = Option(usize)::none();
+    }
+
+    mut method& outweighs(slot: usize, holder: usize) -> bool {
+        if self.lighter(holder, slot) {
+            return true;
+        }
+        self.owed[holder] += self.weight[slot];
+        if self.owed[holder] <= self.weight[holder] {
+            return false;
+        }
+        self.turned = self.turned || !self.barred[holder];
+        self.barred[holder] = true;
+        true
     }
 
     method& lighter(a: usize, b: usize) -> bool {

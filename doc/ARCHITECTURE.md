@@ -53,7 +53,9 @@ local or parameter of 1, 2, 4 or 8 bytes a register for its whole life
 instead (`homes`), unless its address is taken or an operation that needs
 the register falls inside that life. A call preserves half the registers: a
 routine saves the ones it uses, and a value that lives across a call takes
-one of those. Arguments of 1, 2, 4 or 8 bytes travel in the other half and
+one of those. When registers run out the lighter value loses its; a value
+that has turned away more weight than its own loses it too, on a second
+pass. Arguments of 1, 2, 4 or 8 bytes travel in the other half and
 a result of that size comes back in the first register; anything else goes
 through the frame, and a local that is returned whole, or received whole
 from a call, is built where the result travels. The emitters call the
