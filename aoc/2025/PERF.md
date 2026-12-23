@@ -24,7 +24,9 @@ the day's `evg/main.evg`; "run" is the program on `input.txt`.
 | 9037680 | perf-guard: merge sort without the right-end test (9214e3f); a test guarding a call that never returns jumps over it | 6,335 | -2.4% (-2.9% on the same source) |
 | 3788c91 | generics3 (tags as implications, constant-factor products) | 6,276 | -0.9% |
 | ee993fcb | take5 e74bb357: lambdas (captures, `Call<(A, B), R>`), about 570 more compiler lines | 6,620 | +5.5% |
-| perf-guard | borrow ties filed by slot and cached per area (24f59dd4); spilled areas marked, not searched (58da92cd) | 6,339 | -4.2% |
+| 58da92cd | perf-guard: borrow ties filed by slot and cached per area (24f59dd4); spilled areas marked, not searched | 6,339 | -4.2% |
+| 5d95ae98 | take5 with async | 6,339 | 0 |
+| perf-guard | distinct borrow cache keys (73ef3ff2), `VecIter::next` inlined (9272ebbd), literal first operands become immediates (b6c4b476) | 6,354 | +0.2% (the compiler's own source grew) |
 
 ## Days
 
@@ -41,7 +43,8 @@ Compile / run, Evergreen.
 | 7c9ee1a | 145 / 1.5 | 196 / 0.4 | 133 / 1.8 | 154 / 15.3 | 206 / 1.9 | 162 / 1.8 | 144 / 0.7 | 269 / 461 | 255 / 115.8 | 225 / 90.1 | 181 / 3.3 | 277 / 3.9 |
 | abe0e03 | 137 / 1.5 | 185 / 0.4 | 125 / 1.8 | 145 / 13.9 | 194 / 1.9 | 154 / 1.8 | 135 / 0.7 | 253 / 458 | 247 / 70.6 | 212 / 88.8 | 171 / 3.1 | 261 / 3.9 |
 | 9037680 | 134 / 1.5 | 185 / 0.4 | 123 / 1.8 | 143 / 13.5 | 195 / 1.9 | 151 / 1.7 | 133 / 0.6 | 256 / 425 | 247 / 70.4 | 208 / 88.4 | 167 / 3.0 | 259 / 3.9 |
-| perf-guard | 137 / 1.5 | 188 / 0.4 | 125 / 1.8 | 145 / 13.5 | 200 / 1.8 | 153 / 1.7 | 135 / 0.6 | 227 / 141 | 251 / 70.4 | 211 / 88.4 | 170 / 3.0 | 262 / 3.9 |
+| 58da92cd | 137 / 1.5 | 188 / 0.4 | 125 / 1.8 | 145 / 13.5 | 200 / 1.8 | 153 / 1.7 | 135 / 0.6 | 227 / 141 | 251 / 70.4 | 211 / 88.4 | 170 / 3.0 | 262 / 3.9 |
+| perf-guard | 137 / 1.5 | 188 / 0.4 | 125 / 1.8 | 144 / 13.5 | 200 / 1.8 | 153 / 1.7 | 135 / 0.6 | 227 / 141 | 251 / 70.4 | 211 / 88.4 | 170 / 3.0 | 262 / 3.9 |
 Day 8 went from 342 to 456 at 33d98d0 on purpose: the branch-free merge
 runs more instructions in fewer cycles (193M against 207M). At 2ef4dc75 it
 sorts with `sort_by_key`, a radix sort: 141M instructions and 67M cycles
@@ -71,4 +74,5 @@ the ray tracer renders stairs 32x18.
 | 88cea18 | 2,713 | 864 | 159 | 149 | 3,406 | 2,009 |
 | 515ba71 | 2,655 | 831 | 154 | 142 | 3,396 | 1,997 |
 | 9037680 | 2,636 | 820 | 152 | 140 | 3,393 | 1,993 |
-| perf-guard | 2,636 | 820 | 152 | 140 | 3,393 | 1,993 |
+| 58da92cd | 2,636 | 820 | 152 | 140 | 3,393 | 1,993 |
+| perf-guard | 2,636 | 818 | 152 | 140 | 3,388 | 1,995 |

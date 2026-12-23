@@ -2,6 +2,7 @@ use evaluator::Evaluator;
 use homes::Homes;
 use inst::Inst;
 use program::Program;
+use sized::Sized;
 
 fn forward(evaluator: &Evaluator, program: &mut Program) {
     let homes = Homes::new();
@@ -38,6 +39,31 @@ fn forward(evaluator: &Evaluator, program: &mut Program) {
         }
         program.routines[index].insts = output;
     }
+    for index in 0..program.routines.len {
+        turn(evaluator, &program.routines.try_index(index).unwrap().insts, &mut program.arguments);
+    }
+}
+
+fn turn(evaluator: &Evaluator, insts: &Vec(Inst), arguments: &mut Vec(Sized)) {
+    for at in 1..insts.len {
+        let inst = insts[at];
+        let literal = insts[at - 1];
+        if inst.kind != Inst::OP || inst.count != 2 || literal.kind != Inst::LITERAL || !commutes(evaluator, inst.number) {
+            continue;
+        }
+        let first = *arguments.try_index(inst.list).unwrap();
+        let second = *arguments.try_index(inst.list + 1).unwrap();
+        if first.place == literal.to && second.place.slot != literal.to.slot {
+            *arguments.try_index(inst.list).unwrap() = second;
+            *arguments.try_index(inst.list + 1).unwrap() = first;
+        }
+    }
+}
+
+fn commutes(evaluator: &Evaluator, op: usize) -> bool {
+    let info = evaluator.ops.try_index(op).unwrap();
+    let name = evaluator.tree.declarations.try_index(evaluator.functions.try_index(info.function).unwrap().declaration).unwrap().name;
+    info.immediate.is_some() && (name == "add" || name == "mul" || name == "and" || name == "or" || name == "xor" || name == "eq" || name == "ne")
 }
 
 fn jumps(homes: &Homes, insts: &Vec(Inst), at: usize) -> bool {
