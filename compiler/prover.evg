@@ -33,6 +33,7 @@ impl Prover {
     const CASES = 8;
     const GAP = 3;
     const LINKED = 4;
+    const FORKS = 2;
 
     fn new() -> Self {
         let prover = Self { terms: Terms::new(), classes: Classes::new(), inequalities: Inequalities::new(), watching: Index::new(), triggers: Vec(Trigger)::new(), matching: Index::new(), about: Index::new(), marks: Vec(Mark)::new(), literals: Vec(usize)::new(), applications: Vec(usize)::new(), frontier: Vec(usize)::new(), leaves: Vec(usize)::new(), open: Vec(usize)::new(), seen: Vec(usize)::new(), stamp: 0, blocker: 0, mirrors: Vec(usize)::new(), plain: false };
@@ -432,7 +433,7 @@ impl Prover {
         if kind == Term::BOTH || kind == Term::IMPLIES || kind == Term::ALL {
             return self.split(kind, self.terms.child(goal, 0), self.terms.child(goal, 1));
         }
-        let proved = self.direct(goal) || self.unit(goal) || self.searched(goal) || kind == Term::EQUAL && self.congruent(self.terms.child(goal, 0), self.terms.child(goal, 1)) || kind == Term::EITHER && self.split(kind, self.terms.child(goal, 0), self.terms.child(goal, 1));
+        let proved = self.direct(goal) || self.unit(goal) || self.forked(goal) || self.searched(goal) || kind == Term::EQUAL && self.congruent(self.terms.child(goal, 0), self.terms.child(goal, 1)) || kind == Term::EITHER && self.split(kind, self.terms.child(goal, 0), self.terms.child(goal, 1));
         self.blocker = if proved { 0 } else { goal };
         proved
     }
@@ -514,6 +515,39 @@ impl Prover {
             let body = self.terms.replaced(right, left, arbitrary);
             self.derive(body)
         }
+    }
+
+    mut method& forked(goal: usize) -> bool {
+        let first = self.literals.len;
+        self.terms.atoms(goal, &mut self.literals);
+        let tried = Vec(usize)::new();
+        let proved = false;
+        for i in first..self.literals.len {
+            let at = self.about.first(*self.literals.try_index(i).unwrap());
+            while at != 0 && !proved && tried.len < FORKS {
+                let entry = *self.about.entries.try_index(at).unwrap();
+                let clause = *self.terms.all.try_index(entry.item).unwrap();
+                if clause.kind == Term::IMPLIES {
+                    let condition = self.terms.child(entry.item, 0);
+                    let opposite = self.terms.not(condition);
+                    if !tried.contains(&condition) && !tried.contains(&opposite) && !self.holds(condition) && !self.holds(opposite) {
+                        tried.push(condition);
+                        proved = self.directly(condition, goal) && self.directly(opposite, goal);
+                    }
+                }
+                at = entry.next;
+            }
+        }
+        self.literals.truncate(first);
+        proved
+    }
+
+    mut method& directly(case: usize, goal: usize) -> bool {
+        let mark = self.snapshot();
+        self.accept(case);
+        let proved = self.holds(self.terms.falsity) || self.direct(goal);
+        self.restore(mark);
+        proved
     }
 
     mut method& absurd(hypothesis: usize) -> bool {
