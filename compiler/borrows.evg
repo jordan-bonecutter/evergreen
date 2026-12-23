@@ -11,6 +11,7 @@ use lowering::Lowering;
 use ownership::destructor;
 use place::Place;
 use reason::Reason;
+use relay::Relay;
 use sized::Sized;
 use span::Span;
 use summary::Summary;
@@ -69,6 +70,8 @@ type Borrows = struct {
     ghost: bool;
     quiet: bool;
     weak: bool;
+    callers: Vec(Vec(Relay));
+    relaying: Vec(usize);
 };
 
 impl Borrows {
@@ -132,6 +135,8 @@ impl Borrows {
             ghost: false,
             quiet: false,
             weak: false,
+            callers: Vec(Vec(Relay))::new(),
+            relaying: Vec(usize)::new(),
         }
     }
 
@@ -190,6 +195,60 @@ impl Borrows {
         }
     }
 
+    mut method& relay(from: usize) {
+        self.relaying.push(from);
+        while !self.relaying.is_empty() {
+            let callee = self.relaying.pop().unwrap();
+            let callers = if callee < self.callers.len { self.callers.try_index(callee).unwrap().len } else { 0 };
+            for k in 0..callers {
+                let relay = *self.callers.try_index(callee).unwrap().try_index(k).unwrap();
+                let caller = relay.caller;
+                if self.summaries.try_index(caller).unwrap().status != Summary::DONE {
+                    let before = self.growth;
+                    let ties = self.summaries.try_index(callee).unwrap().ties.len;
+                    for i in relay.ties..ties {
+                        let tie = *self.summaries.try_index(callee).unwrap().ties.try_index(i).unwrap();
+                        if self.passes_through(tie) {
+                            self.growth += self.summaries.try_index(caller).unwrap().tie(tie) as usize;
+                        }
+                    }
+                    *self.callers.try_index(callee).unwrap().try_index(k).unwrap() = Relay { caller: caller, ties: ties };
+                    if self.growth != before {
+                        self.summaries.try_index(caller).unwrap().version += 1;
+                        self.relaying.push(caller);
+                    }
+                }
+            }
+        }
+    }
+
+    method& passes_through(tie: Tie) -> bool {
+        let holder = *self.areas.all.try_index(tie.holder).unwrap();
+        holder.slot == 0 && holder.how != Area::VIEW && !holder.inner() && self.areas.all.try_index(tie.origin).unwrap().slot == 0 && self.areas.frozen(tie.origin)
+    }
+
+    mut method& listen(callee: usize) {
+        while self.callers.len <= callee {
+            self.callers.push(Vec(Relay)::new());
+        }
+        let list = self.callers.try_index(callee).unwrap();
+        for k in 0..list.len {
+            if list.try_index(k).unwrap().caller == self.current {
+                return;
+            }
+        }
+        list.push(Relay { caller: self.current, ties: 0 });
+    }
+
+    method& imaged_as(span: Span, area: usize) -> bool {
+        for j in 0..span.count {
+            if self.images.try_index(span.start + j).unwrap().origin == area {
+                return true;
+            }
+        }
+        false
+    }
+
     mut method& examine(lowering: &mut Lowering, index: usize) {
         let seen = self.inputs(lowering, index);
         self.summaries.try_index(index).unwrap().seen = seen;
@@ -197,6 +256,7 @@ impl Borrows {
         self.analyse(lowering, index);
         if self.growth != before {
             self.summaries.try_index(index).unwrap().version += 1;
+            self.relay(index);
         }
     }
 
@@ -1351,6 +1411,18 @@ impl Borrows {
         for i in 0..self.summaries.try_index(inst.number).unwrap().roster.areas.len {
             let span = self.image(lowering, inst, *self.summaries.try_index(inst.number).unwrap().roster.areas.try_index(i).unwrap());
             self.framed.push(span);
+        }
+        if self.summaries.try_index(inst.number).unwrap().status != Summary::DONE && inst.number != self.current {
+            let same = true;
+            for i in 0..self.summaries.try_index(inst.number).unwrap().roster.areas.len {
+                let area = *self.summaries.try_index(inst.number).unwrap().roster.areas.try_index(i).unwrap();
+                if self.areas.all.try_index(area).unwrap().slot == 0 && !self.imaged_as(*self.framed.try_index(i).unwrap(), area) {
+                    same = false;
+                }
+            }
+            if same {
+                self.listen(inst.number);
+            }
         }
         let ties = self.summaries.try_index(inst.number).unwrap().roster.pairs.len;
         for i in 0..ties {
