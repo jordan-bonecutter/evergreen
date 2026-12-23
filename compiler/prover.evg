@@ -23,6 +23,7 @@ type Prover = struct {
     stamp: usize;
     blocker: usize;
     mirrors: Vec(usize);
+    plain: bool;
 };
 
 impl Prover {
@@ -31,7 +32,7 @@ impl Prover {
     const CASES = 8;
 
     fn new() -> Self {
-        let prover = Self { terms: Terms::new(), classes: Classes::new(), inequalities: Inequalities::new(), watching: Index::new(), triggers: Vec(Trigger)::new(), matching: Index::new(), about: Index::new(), marks: Vec(Mark)::new(), literals: Vec(usize)::new(), applications: Vec(usize)::new(), frontier: Vec(usize)::new(), open: Vec(usize)::new(), seen: Vec(usize)::new(), stamp: 0, blocker: 0, mirrors: Vec(usize)::new() };
+        let prover = Self { terms: Terms::new(), classes: Classes::new(), inequalities: Inequalities::new(), watching: Index::new(), triggers: Vec(Trigger)::new(), matching: Index::new(), about: Index::new(), marks: Vec(Mark)::new(), literals: Vec(usize)::new(), applications: Vec(usize)::new(), frontier: Vec(usize)::new(), open: Vec(usize)::new(), seen: Vec(usize)::new(), stamp: 0, blocker: 0, mirrors: Vec(usize)::new(), plain: false };
         prover.marks.push(prover.snapshot());
         prover
     }
@@ -153,6 +154,13 @@ impl Prover {
         self.blocker = 0;
         let proved = self.derive(proposition);
         self.restore(mark);
+        proved
+    }
+
+    mut method& follows(proposition: usize) -> bool {
+        self.plain = true;
+        let proved = self.prove(proposition);
+        self.plain = false;
         proved
     }
 
@@ -453,7 +461,7 @@ impl Prover {
             self.instantiate(*self.applications.try_index(i).unwrap());
         }
         self.applications.truncate(first);
-        let proved = self.saturated(goal, mark.steps) || self.cases(goal, mark.steps);
+        let proved = self.saturated(goal, mark.steps) || (!self.plain && self.cases(goal, mark.steps));
         self.restore(mark);
         proved
     }
