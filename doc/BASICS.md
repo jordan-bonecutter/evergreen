@@ -575,7 +575,7 @@ a struct of two `u64`s and each operation is integer arithmetic
 on both, and `tests/vectors.evg` prints the same on both.
 
 Bytes become a vector through a `by {trustme}` cast whose `where` the callers
-prove, as in `examples/rattle/zlib/common/bytes.evg`:
+prove, as `std::mem::block` does:
 
 ```evg
 fn block(bytes: str, at: usize) -> u8x16 where at <= bytes.len && bytes.len - at >= 16 by {trustme} {
@@ -692,7 +692,7 @@ String)` on each hole. Write `\{` for a brace.
 | `std::crc32` | `crc32(bytes) -> u32`: the CRC-32 of zlib and PNG |
 | `std::image::image` | `Image`: `width`, `height`, `format` (`Format::GREY`, `GREY_ALPHA`, `RGB`, `RGBA`), 8-bit `bytes` row by row. `new`, `from_bytes`, `row(y)`, `pixel(x, y)`, `set(x, y, pixel)`, `pixels` |
 | `std::png::png` | `encode(&image) -> Option(String)`, `decode(file) -> Decoded`. Reads every PNG: 1 to 16 bits, palettes, transparency, interlacing; 16-bit samples keep their high byte |
-| `std::jpeg::jpeg` | `decode(file) -> Decoded`: baseline and extended Huffman JPEG, grey, YCbCr (chroma subsampled by whole factors) or RGB, restarts, one or many scans. Progressive, arithmetic, 12-bit and CMYK files are refused. Pixels match libjpeg-turbo's `djpeg -dct int -nosmooth` byte for byte |
+| `std::jpeg::jpeg` | `decode(file) -> Decoded`: baseline, extended and progressive Huffman JPEG, grey, YCbCr (chroma subsampled by whole factors) or RGB, restarts, one or many scans. Arithmetic, lossless, 12-bit and CMYK files are refused. Chroma is upsampled smoothly and the pixels match libjpeg-turbo's `djpeg -dct int` byte for byte; `decode_replicated(file)` repeats chroma samples instead and matches `djpeg -dct int -nosmooth`. A progressive file missing scans differs: djpeg smooths its blocks |
 | `std::image::decoded` | `Decoded` is `Result<Image, Error>`; a damaged file is an `Error` (`"{error}"` says what is wrong), never a panic |
 | `std::result` | `Result<T, E>`: `ok`, `err`, the field `ok`, `unwrap()` where `ok` is proven, `error()` where it is not, `expect(message)`, `or`. The payloads may own memory and differ in size |
 | `std::read`, `std::write` | traits: `Read::read(into, room)` fills bytes that are already there, `Write::write(bytes)`, `write_all` |
@@ -802,10 +802,11 @@ A library that needs a system call the platform lacks imports it from a
 platform file other platforms do not have: `std::net` uses
 `platform::sockets`, so a wasm32-wasi program that names it does not compile.
 
-`grep trustme std` is short: the allocator (`std::alloc`), `mem::replace`,
+`grep trustme std` is short: the allocator (`std::alloc`), `mem::replace`, `mem::block`
+(a 16-byte load) and `mem::initialize_block` (a 16-byte store that initializes, so
+`mem::initialize` and `push_str` copy 16 bytes a step),
 `String::leak`, and two claims about the system, `fs::receive` (how much `read` filled) and
 `env::argument` (the words the system left for the program), and `std::zlib`'s
 wide loads and stores (`common/bytes.evg`, `deflate/last_places.evg`), and `std::jpeg::memory`'s
-vector load and store of a coefficient row and 8-byte store, and `std::zeroed`'s
-16-byte initializing store. The rest of
+vector load and store of a coefficient row and 8-byte store. The rest of
 `std` is checked.

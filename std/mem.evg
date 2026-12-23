@@ -1,7 +1,24 @@
+fn block(bytes: str, at: usize) -> u8x16 where at <= bytes.len && bytes.len - at >= 16 by {trustme} {
+    *(&bytes.data[at] as &const u8x16)
+}
+
+fn initialize_block(to: &mut array_head(u8 | (), n: ideal 16), value: u8x16)
+    ensures forall(i: Integer) where 0 <= i && i < 16 { typeof(to[i]) == u8 }
+    by {trustme}
+{
+    *(to as &mut u8x16) = value;
+}
+
 fn initialize(to: &mut array_head(u8 | (), n: ideal count), from: &array_head(u8, n: ideal count), count: usize)
     ensures forall(i: Integer) where 0 <= i && i < count { typeof(to[i]) == u8 }
 {
+    let source = str { data: from, len: count };
     let done: usize = 0;
+    fact blocks = done <= count && forall(i: Integer) where 0 <= i && i < done { typeof(to[i]) == u8 };
+    while count - done >= 16 {
+        initialize_block(&mut to[done..done + 16], block(source, done));
+        done += 16;
+    }
     fact copied = done <= count && forall(i: Integer) where 0 <= i && i < done { typeof(to[i]) == u8 };
     while done < count {
         to[done] = from[done];

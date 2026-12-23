@@ -1,0 +1,46 @@
+use machine::lanes::*;
+use std::jpeg::wide::weights;
+use std::zlib::common::bytes::word;
+
+type Ycc = struct {
+    centre: u16x8;
+    none: u16x8;
+    round: u32x4;
+    red: u16x8;
+    green: u16x8;
+    blue: u16x8;
+};
+
+impl Ycc {
+    fn new() -> Ycc {
+        Ycc {
+            centre: u16x8::splat(128),
+            none: u16x8::splat(0),
+            round: u32x4::splat(32768),
+            red: weights(26345, 0),
+            green: weights(-22554, 18734),
+            blue: weights(-14942, 0),
+        }
+    }
+
+    method& centred(bytes: str, at: usize) -> u16x8 where at <= bytes.len && bytes.len - at >= 8 {
+        widen_low(u8x16::halves(word(bytes, at), 0)) - self.centre
+    }
+
+    method& scaled(a: u16x8, b: u16x8, weight: u16x8) -> u16x8 {
+        narrow_pairs(shift_right_signed_pairs(pair_products(interleave_low_words(a, b), weight) + self.round, 16),
+            shift_right_signed_pairs(pair_products(interleave_high_words(a, b), weight) + self.round, 16))
+    }
+
+    method& red_terms(red: u16x8) -> u16x8 {
+        red + self.scaled(red, self.none, self.red)
+    }
+
+    method& green_terms(blue: u16x8, red: u16x8) -> u16x8 {
+        self.scaled(blue, red, self.green) - red
+    }
+
+    method& blue_terms(blue: u16x8) -> u16x8 {
+        blue + blue + self.scaled(blue, self.none, self.blue)
+    }
+}

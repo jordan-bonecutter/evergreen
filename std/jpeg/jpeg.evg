@@ -12,6 +12,7 @@ const START: u8 = 0xd8;
 const END: u8 = 0xd9;
 const BASELINE: u8 = 0xc0;
 const EXTENDED: u8 = 0xc1;
+const PROGRESSIVE: u8 = 0xc2;
 const HUFFMAN: u8 = 0xc4;
 const ARITHMETIC: u8 = 0xcc;
 const QUANTIZE: u8 = 0xdb;
@@ -22,7 +23,7 @@ const PRECISION: u8 = 8;
 const CMYK: u8 = 4;
 
 fn is_other_frame(marker: u8) -> bool {
-    marker >= 0xc2 && marker <= 0xcf && marker != HUFFMAN && marker != ARITHMETIC
+    marker >= 0xc3 && marker <= 0xcf && marker != HUFFMAN && marker != ARITHMETIC
 }
 
 fn is_standalone(marker: u8) -> bool {
@@ -34,6 +35,14 @@ fn is_rgb(adobe: str, otherwise: bool) -> bool {
 }
 
 fn decode(file: str) -> Decoded {
+    decoded_as(file, true)
+}
+
+fn decode_replicated(file: str) -> Decoded {
+    decoded_as(file, false)
+}
+
+fn decoded_as(file: str, smooth: bool) -> Decoded {
     if file.len < 2 || file.data[0] != 0xff || file.data[1] != START {
         return Decoded::err(Error::NOT_JPEG);
     }
@@ -61,7 +70,7 @@ fn decode(file: str) -> Decoded {
                 return Decoded::err(Error::TRUNCATED);
             }
             let data = segment.unwrap();
-            if kind == BASELINE || kind == EXTENDED {
+            if kind == BASELINE || kind == EXTENDED || kind == PROGRESSIVE {
                 if found.is_some() {
                     return Decoded::err(Error::ORDER);
                 }
@@ -72,7 +81,7 @@ fn decode(file: str) -> Decoded {
                 if frame.is_none() {
                     return Decoded::err(Error::HEADER);
                 }
-                found = Option(Picture)::some(Picture::new(frame.unwrap()));
+                found = Option(Picture)::some(Picture::new(frame.unwrap(), kind == PROGRESSIVE, smooth));
             } else if is_other_frame(kind) || kind == ARITHMETIC {
                 return Decoded::err(Error::UNSUPPORTED);
             } else if (kind == HUFFMAN && !tables.code(data)) || (kind == QUANTIZE && !tables.quantize(data)) {
@@ -89,9 +98,9 @@ fn decode(file: str) -> Decoded {
                     return Decoded::err(Error::ORDER);
                 }
                 let picture = found.unwrap();
-                let scan = Scan::parse(data, &picture.frame, &tables);
-                if scan.is_none() {
-                    return Decoded::err(Error::TABLE);
+                let scan = Scan::parse(data, &picture.frame, &tables, picture.spectrum.is_kept());
+                if !scan.ok {
+                    return Decoded::err(scan.error());
                 }
                 if !picture.scan(&scan.unwrap(), cursor.entropy(), restart, rgb) {
                     return Decoded::err(Error::DATA);
