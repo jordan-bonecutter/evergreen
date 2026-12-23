@@ -1,0 +1,127 @@
+use common::symbols::order;
+use deflate::bit_sink::BitSink;
+use deflate::code_lengths::code_lengths;
+use deflate::codes::assigned;
+use deflate::lengths::Lengths;
+
+type Header = struct {
+    runs: Vec(u16);
+    code: Vec(u8);
+    words: Vec(u16);
+    sent: usize;
+};
+
+fn same_run(lengths: &Vec(u8), at: usize, most: usize) -> usize {
+    let n: usize = 0;
+    while n < most && at + n < lengths.len() && lengths[at + n] == lengths[at] {
+        n += 1;
+    }
+    n
+}
+
+fn next_run(lengths: &Vec(u8), at: usize) -> u16 {
+    let value = lengths[at];
+    if value == 0 {
+        let zeros = same_run(lengths, at, 138);
+        if zeros >= 11 {
+            return 18 + (zeros as u16 - 11) * 32;
+        }
+        if zeros >= 3 {
+            return 17 + (zeros as u16 - 3) * 32;
+        }
+    } else if at > 0 && lengths[at - 1] == value {
+        let same = same_run(lengths, at, 6);
+        if same >= 3 {
+            return 16 + (same as u16 - 3) * 32;
+        }
+    }
+    value as u16
+}
+
+fn run_symbol(run: u16) -> usize {
+    (run % 32) as usize
+}
+
+fn run_extra(symbol: usize) -> usize {
+    if symbol < 16 {
+        0
+    } else if symbol == 16 {
+        2
+    } else if symbol == 17 {
+        3
+    } else {
+        7
+    }
+}
+
+fn run_span(run: u16) -> usize {
+    let symbol = run_symbol(run);
+    let extra = (run / 32) as usize;
+    if symbol < 16 {
+        1
+    } else if symbol == 18 {
+        11 + extra
+    } else {
+        3 + extra
+    }
+}
+
+fn all_runs(lengths: &Vec(u8)) -> Vec(u16) {
+    let runs = Vec(u16)::new();
+    let at: usize = 0;
+    while at < lengths.len() {
+        let run = next_run(lengths, at);
+        runs.push(run);
+        at += run_span(run);
+    }
+    runs
+}
+
+fn symbol_counts(runs: &Vec(u16)) -> Vec(u32) {
+    let seen = Vec(u32)::filled(0, 19);
+    for i in 0..runs.len() {
+        seen[run_symbol(runs[i])] += 1;
+    }
+    seen
+}
+
+fn sent_count(code: &Vec(u8)) -> usize {
+    let sent: usize = 19;
+    while sent > 4 && code[order(sent - 1)] == 0 {
+        sent -= 1;
+    }
+    sent
+}
+
+impl Header {
+    fn new(lengths: &Lengths) -> Self {
+        let runs = all_runs(&lengths.all());
+        let code = code_lengths(&symbol_counts(&runs), 0, 19, 7);
+        let words = assigned(&code);
+        let sent = sent_count(&code);
+        Self { runs: runs, code: code, words: words, sent: sent }
+    }
+
+    method& cost() -> u64 {
+        let bits = 14 + 3 * self.sent;
+        for i in 0..self.runs.len() {
+            let symbol = run_symbol(self.runs[i]);
+            bits += self.code[symbol] as usize + run_extra(symbol);
+        }
+        bits as u64
+    }
+
+    method& write(lengths: &Lengths, sink: &mut BitSink) {
+        sink.put((lengths.near.len() - 257) as u64, 5);
+        sink.put((lengths.far.len() - 1) as u64, 5);
+        sink.put((self.sent - 4) as u64, 4);
+        for place in 0..self.sent {
+            sink.put(self.code[order(place)] as u64, 3);
+        }
+        for i in 0..self.runs.len() {
+            let symbol = run_symbol(self.runs[i]);
+            let len = self.code[symbol] as u64;
+            sink.put(self.words[symbol] as u64 | ((self.runs[i] / 32) as u64 << len), len + run_extra(symbol) as u64);
+        }
+    }
+}

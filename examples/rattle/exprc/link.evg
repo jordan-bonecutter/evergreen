@@ -1,0 +1,107 @@
+use code::Code;
+use code::JUMP_SIZE;
+use elf::STACK_TOP;
+use elf::elf;
+use register::*;
+
+const WRITE: u64 = 1;
+const EXIT_GROUP: u64 = 231;
+const OUTPUT: u64 = 1;
+const FARTHEST_JUMP: usize = 127;
+
+fn link(body: Code) -> String {
+    let code = Code::new();
+    code.mov_immediate(RSP, STACK_TOP);
+    code.append(body);
+    code.append(print_line());
+    code.append(exit(0));
+    elf(&code)
+}
+
+fn print_line() -> Code {
+    let code = push_character('\n');
+    code.append(push_number());
+    code.append(print_stack());
+    code
+}
+
+fn push_character(character: u8) -> Code {
+    let code = Code::new();
+    code.mov_immediate(RDX, character as u64);
+    code.push(RDX);
+    code
+}
+
+fn push_number() -> Code {
+    let code = Code::new();
+    code.mov(RBX, RAX);
+    code.append(if_negative(RBX, negate()));
+    code.append(repeat_until_zero(RAX, push_digit()));
+    code.append(if_negative(RBX, push_character('-')));
+    code
+}
+
+fn negate() -> Code {
+    let code = Code::new();
+    code.neg(RAX);
+    code
+}
+
+fn push_digit() -> Code {
+    let code = Code::new();
+    code.mov_immediate(RDX, 0);
+    code.mov_immediate(RCX, 10);
+    code.div(RCX);
+    code.mov_immediate(RCX, '0' as u64);
+    code.add(RDX, RCX);
+    code.push(RDX);
+    code
+}
+
+fn print_stack() -> Code {
+    repeat_until_zero(RAX, print_and_pop())
+}
+
+fn print_and_pop() -> Code {
+    let code = Code::new();
+    code.mov_immediate(RAX, WRITE);
+    code.mov_immediate(RDI, OUTPUT);
+    code.mov(RSI, RSP);
+    code.mov_immediate(RDX, 1);
+    code.syscall();
+    code.sub(RAX, RDX);
+    code.append(if_negative(RAX, exit(1)));
+    code.pop(RCX);
+    code.mov_immediate(RAX, STACK_TOP);
+    code.sub(RAX, RSP);
+    code
+}
+
+fn exit(status: u64) -> Code {
+    let code = Code::new();
+    code.mov_immediate(RAX, EXIT_GROUP);
+    code.mov_immediate(RDI, status);
+    code.syscall();
+    code
+}
+
+fn if_negative(register: Register, body: Code) -> Code {
+    let code = Code::new();
+    code.test(register);
+    code.jump_if_non_negative(short(body.len()));
+    code.append(body);
+    code
+}
+
+fn repeat_until_zero(register: Register, body: Code) -> Code {
+    body.test(register);
+    body.jump_if_not_equal(-short(body.len() + JUMP_SIZE));
+    body
+}
+
+fn short(distance: usize) -> i8 {
+    if distance > FARTHEST_JUMP {
+        panic("a jump of {distance} bytes does not fit one byte");
+    }
+    distance as i8
+}

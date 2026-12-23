@@ -71,6 +71,14 @@ impl Backend {
         for i in 0..listed.span().count {
             registers.push(evaluator.values[listed.span().start + i]);
         }
+        let allocatable = registers.len;
+        let floats = evaluator.call(evaluator.target_function(machine, "float_registers"), 0, 0);
+        if floats.kind != Value::LIST || allocatable + floats.span().count > 62 {
+            evaluator.fail(0, "`float_registers` must return a list, and a machine has at most 62 registers to give out");
+        }
+        for i in 0..floats.span().count {
+            registers.push(evaluator.values[floats.span().start + i]);
+        }
         let returns = Vec(bool)::new();
         for i in 0..program.routines.len {
             returns.push(program.routines.index(i).returns());
@@ -79,8 +87,8 @@ impl Backend {
             encoders: Encoders::of(evaluator, machine),
             start: evaluator.target_function(platform, "start"),
             header: evaluator.target_function(platform, "header"),
-            allocatable: registers.len,
-            kept: Homes::kept(registers.len),
+            allocatable: allocatable,
+            kept: Homes::kept(allocatable),
             registers: registers,
             evaluator: evaluator,
             program: program,
@@ -335,8 +343,25 @@ impl Backend {
         self.fail("this operation needs more registers than the machine has")
     }
 
-    mut method& pinned_or_free(pinned: Value) -> usize {
-        if pinned.kind == Value::UNIT { self.free() } else { self.register(pinned) }
+    mut method& free_float() -> usize {
+        for register in self.allocatable..self.allocatable + Homes::SPARE {
+            if !self.taken.contains(&register) {
+                self.taken.push(register);
+                return register;
+            }
+        }
+        self.fail("this operation needs more float registers than the machine keeps spare")
+    }
+
+    mut method& pinned_or_free(pinned: Value, float: bool) -> usize {
+        if pinned.kind != Value::UNIT {
+            return self.register(pinned);
+        }
+        if float { self.free_float() } else { self.free() }
+    }
+
+    mut method& floats(ty: usize) -> bool {
+        self.evaluator.types.all[ty].float
     }
 
     mut method& plan(op: usize) -> Plan {
@@ -362,16 +387,21 @@ impl Backend {
         let fixed = info.emit.kind != Value::FUNCTION;
         let plan = Plan { known: true, operands: Span { start: self.operands.len, count: info.count }, result: Option(usize)::none(), emit: info.emit, branch: info.branch, immediate: info.immediate, fixed: fixed || info.result.kind != Value::UNIT, busy: 0 };
         let pinned = info.operands.span();
+        let signature = self.evaluator.signature(info.function);
+        let first = false;
         for i in 0..info.count {
             let pin = if i < pinned.count { self.evaluator.values[pinned.start + i] } else { Value::unit() };
-            let register = self.pinned_or_free(pin);
+            let float = info.function != 0 && self.floats(self.evaluator.parameter(signature, i));
+            first = first || (i == 0 && float);
+            let register = self.pinned_or_free(pin, float);
             self.operands.push(register);
             self.pinned.push(fixed || pin.kind != Value::UNIT);
         }
-        if info.has_result && !plan.fixed && info.count != 0 {
+        let float = info.function != 0 && self.floats(signature.result);
+        if info.has_result && !plan.fixed && info.count != 0 && float == first {
             plan.result = Option(usize)::some(self.operands[plan.operands.start]);
         } else if info.has_result {
-            plan.result = Option(usize)::some(self.pinned_or_free(info.result));
+            plan.result = Option(usize)::some(self.pinned_or_free(info.result, float));
         }
         for i in 0..self.taken.len {
             plan.busy = plan.busy | bit(self.taken[i]);
@@ -419,7 +449,11 @@ impl Backend {
             let busy = self.busy(routine.insts.index(i));
             self.homes.busy.push(busy);
         }
-        self.homes.assign(routine, &program.arguments, self.allocatable);
+        self.homes.float.clear();
+        for i in 0..routine.slots.len {
+            self.homes.float.push(self.evaluator.types.all[routine.slots.index(i).ty].float);
+        }
+        self.homes.assign(routine, &program.arguments, self.allocatable, self.registers.len);
         let locals = round_up(self.place_slots(routine), Homes::WORD);
         self.saves = -(locals as isize);
         self.saved = if self.returns[index] { self.used() & self.kept } else { 0 };

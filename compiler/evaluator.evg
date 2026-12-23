@@ -115,6 +115,14 @@ impl Evaluator {
         Value::unit()
     }
 
+    mut method& fractional(value: Value) -> bool {
+        if value.kind != Value::STRUCT {
+            return false;
+        }
+        let decimal = self.member(self.prelude_scope(0), "Decimal", 0);
+        decimal.is_some() && decimal.unwrap().kind == Value::TYPE && decimal.unwrap().id() == value.instance_of().of
+    }
+
     mut method& actual(at: usize) -> Value {
         if !self.tentative {
             self.fail(at, "this runs at runtime, so it cannot be used at compile time");
@@ -203,7 +211,7 @@ impl Evaluator {
         }
         let ty = self.type_at(annotation, scope);
         let at = self.at(annotation);
-        if value.kind != Value::STRUCT && !self.types.all[ty].is_ideal() {
+        if (value.kind != Value::STRUCT || self.types.all[ty].kind == TypeInfo::MADE) && !self.types.all[ty].is_ideal() {
             let encoded = Vec(u8)::new();
             encode(self, value, ty, at, &mut encoded);
         } else if !self.is_a(value, ty) {
@@ -1503,6 +1511,9 @@ impl Evaluator {
             return self.actual(at);
         }
         let value = self.eval(unary.operand, scope);
+        if self.tentative && self.fractional(value) {
+            return self.actual(at);
+        }
         if unary.operator == NEG && value.kind == Value::INTEGER {
             return Value::integer(-value.number());
         }
@@ -1610,18 +1621,21 @@ impl Evaluator {
     mut method& make_type(made: MakeType, scope: usize, at: usize) -> Value {
         let size: usize = 0;
         let alignment: usize = 1;
+        let float = false;
         for i in 0..self.tree.count(made.arguments) {
             let argument = self.binding(made.arguments, i);
-            let value = self.integer(argument.value, scope).low as usize;
-            if argument.name == "size" {
-                size = value;
+            if argument.name == "float" {
+                float = self.eval(argument.value, scope).truth();
+            } else if argument.name == "size" {
+                size = self.integer(argument.value, scope).low as usize;
             } else if argument.name == "alignment" {
-                alignment = value;
+                alignment = self.integer(argument.value, scope).low as usize;
             } else {
-                self.error(at, "`make_type` takes `size:` and `alignment:`");
+                self.error(at, "`make_type` takes `size:`, `alignment:` and `float:`");
             }
         }
         let id = self.nominal(TypeInfo::MADE, 0, made.items, scope);
+        self.types.all[id].float = float;
         self.types.set_size(id, size, alignment);
         self.implementing(id, made.traits);
         Value::of_type(id)

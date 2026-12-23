@@ -1,0 +1,71 @@
+use binary::Binary;
+use code::Code;
+use expression::Expression;
+use node::*;
+use register::RAX;
+use register::RCX;
+use task::*;
+use unary::Unary;
+
+fn evaluate(expression: &Expression) -> Code {
+    let code = Code::new();
+    let tasks = Vec(Task)::new();
+    tasks.push(Task { step: VISIT, node: expression.root });
+    while !tasks.is_empty() {
+        run(tasks.pop().unwrap(), expression, &mut tasks, &mut code);
+    }
+    code
+}
+
+fn run(task: Task, expression: &Expression, tasks: &mut Vec(Task), code: &mut Code) {
+    if task.step == KEEP_RIGHT {
+        code.push(RAX);
+    } else if task.step == VISIT {
+        visit(task.node, &expression.nodes[task.node], tasks, code);
+    } else {
+        apply(expression.nodes[task.node].kind, code);
+    }
+}
+
+fn visit(at: usize, node: &Node, tasks: &mut Vec(Task), code: &mut Code) {
+    if node.kind == CONSTANT {
+        code.mov_immediate(RAX, node.payload as i64 as u64);
+        return;
+    }
+    tasks.push(Task { step: APPLY, node: at });
+    if node.kind == NEG || node.kind == NOT {
+        tasks.push(Task { step: VISIT, node: (node.payload as Unary).operand });
+        return;
+    }
+    let operands = node.payload as Binary;
+    tasks.push(Task { step: VISIT, node: operands.left });
+    tasks.push(Task { step: KEEP_RIGHT, node: at });
+    tasks.push(Task { step: VISIT, node: operands.right });
+}
+
+fn apply(kind: usize, code: &mut Code) {
+    if kind == NEG {
+        code.neg(RAX);
+    } else if kind == NOT {
+        code.not(RAX);
+    } else {
+        code.pop(RCX);
+        combine(kind, code);
+    }
+}
+
+fn combine(kind: usize, code: &mut Code) {
+    if kind == ADD {
+        code.add(RAX, RCX);
+    } else if kind == SUB {
+        code.sub(RAX, RCX);
+    } else if kind == MUL {
+        code.imul(RAX, RCX);
+    } else if kind == AND {
+        code.and(RAX, RCX);
+    } else if kind == OR {
+        code.or(RAX, RCX);
+    } else {
+        code.xor(RAX, RCX);
+    }
+}

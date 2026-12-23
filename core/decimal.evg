@@ -29,11 +29,23 @@ ideal fn ieee(value: Decimal, fraction: Integer, exponent: Integer) -> Integer {
     if size == 0 {
         return sign;
     }
-    let scale = 120 - bit_length(size);
     let divisor = power_of_ten(value.places);
-    let quotient = (size << scale) / divisor;
-    let inexact = (size << scale) % divisor != 0;
-    let shift = bit_length(quotient) - fraction - 1;
+    let quotient = size / divisor;
+    let rest = size % divisor;
+    let length = bit_length(quotient);
+    let scale = 0;
+    while length < fraction + 3 {
+        rest = rest * 2;
+        quotient = quotient * 2;
+        if rest >= divisor {
+            rest = rest - divisor;
+            quotient = quotient + 1;
+        }
+        length = if quotient == 0 { 0 } else { length + 1 };
+        scale = scale + 1;
+    }
+    let inexact = rest != 0;
+    let shift = length - fraction - 1;
     let kept = quotient >> shift;
     let rest = quotient & ((1 << shift) - 1);
     let half = 1 << (shift - 1);

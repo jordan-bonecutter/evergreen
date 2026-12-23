@@ -797,6 +797,9 @@ impl Eval {
                 let mut size = 0;
                 let mut alignment = 1;
                 for argument in arguments {
+                    if argument.name.as_deref() == Some("float") {
+                        continue;
+                    }
                     let value = self.integer(&argument.value, scope)? as u32;
                     match argument.name.as_deref() {
                         Some("size") => size = value,

@@ -1,0 +1,50 @@
+use evaluate::evaluate;
+use expression::Expression;
+use link::link;
+use parser::Parser;
+use platform::system::exit;
+use std::env::argument;
+use std::fs::read_all;
+
+const INPUT = 0;
+const OUTPUT = 1;
+
+const BAD_SYNTAX = 1;
+const IO_FAILED = 2;
+
+fn interpret(expression: &Expression) -> String {
+    "{expression.value() as i64}\n"
+}
+
+fn compile(expression: &Expression) -> String {
+    link(evaluate(expression))
+}
+
+fn interprets() -> bool {
+    let mode = argument(1);
+    mode.is_some() && mode.unwrap() == "eval"
+}
+
+fn usage() -> never {
+    eprint("usage: echo 1 2 add 7 mul neg | exprc > program\n");
+    eprint("       echo 1 2 add 7 mul neg | exprc eval\n");
+    eprint("It takes signed 64-bit integers and neg, not, add, sub, mul, and, or, xor.\n");
+    exit(BAD_SYNTAX)
+}
+
+fn main() {
+    let text = read_all(INPUT);
+    if text.is_none() {
+        exit(IO_FAILED);
+    }
+    let text = text.unwrap();
+    let expression = Parser::parse(text.as_str());
+    if expression.is_none() {
+        usage();
+    }
+    let expression = expression.unwrap();
+    let output = if interprets() { interpret(&expression) } else { compile(&expression) };
+    if !write_all(OUTPUT, output.as_str()) {
+        exit(IO_FAILED);
+    }
+}

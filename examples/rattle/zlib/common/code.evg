@@ -1,0 +1,100 @@
+use common::coded::Coded;
+use common::reversed::reversed15;
+
+const WHOLE = 1 << 15;
+
+type Code = struct {
+    used: Vec(u32);
+    first: Vec(u16);
+    sorted: Vec(u16);
+    words: Vec(u16);
+};
+
+fn coded_symbols(lengths: &Vec(u8)) -> Vec(u16) {
+    let coded = Vec(u16)::new();
+    for symbol in 0..lengths.len() {
+        if lengths[symbol] != 0 {
+            coded.push(symbol as u16);
+        }
+    }
+    coded
+}
+
+fn counted(lengths: &Vec(u8), coded: &Vec(u16)) -> Vec(u16) {
+    let counts = Vec(u16)::filled(0, 16);
+    for i in 0..coded.len() {
+        counts[lengths[coded[i] as usize] as usize] += 1;
+    }
+    counts
+}
+
+impl Code {
+    fn new() -> Self {
+        Self {
+            used: Vec(u32)::filled(0, 16),
+            first: Vec(u16)::filled(0, 17),
+            sorted: Vec(u16)::filled(0, 288),
+            words: Vec(u16)::filled(0, 288),
+        }
+    }
+
+    mut method& set(lengths: &Vec(u8)) {
+        let coded = coded_symbols(lengths);
+        let next = counted(lengths, &coded);
+        self.measure(&mut next, (lengths.len() - coded.len()) as u16);
+        if self.used[15] <= WHOLE {
+            self.sort(lengths, &coded, &mut next);
+        }
+    }
+
+    mut method& measure(next: &mut Vec(u16), uncoded: u16) {
+        let used: u32 = 0;
+        let first = uncoded;
+        for length in 1..16 {
+            let count = next[length];
+            self.first[length] = first;
+            next[length] = first;
+            first += count;
+            used += (count as u32) << (15 - length as u32);
+            self.used[length] = used;
+        }
+        self.first[16] = first;
+    }
+
+    mut method& sort(lengths: &Vec(u8), coded: &Vec(u16), next: &mut Vec(u16)) {
+        for i in 0..coded.len() {
+            let symbol = coded[i];
+            let length = lengths[symbol as usize] as usize;
+            let k = next[length];
+            let rank = (k - self.first[length]) as u32;
+            self.sorted[k as usize] = symbol;
+            self.words[k as usize] = reversed15(self.used[length - 1] + (rank << (15 - length as u32))) as u16;
+            next[length] = k + 1;
+        }
+    }
+
+    method& is_whole() -> bool {
+        self.used[15] == WHOLE
+    }
+
+    method& is_lone() -> bool {
+        self.used[15] == WHOLE / 2 && self.used[1] == WHOLE / 2
+    }
+
+    method& is_codeless() -> bool {
+        self.used[15] == 0
+    }
+
+    method& find(word: u64) -> Coded {
+        let code = reversed15((word & 0x7fff) as u32);
+        if code >= self.used[15] {
+            return Coded::none();
+        }
+        let length: usize = 15;
+        while code < self.used[length - 1] {
+            length -= 1;
+        }
+        let rank = (code - self.used[length - 1]) >> (15 - length as u32);
+        Coded { symbol: self.sorted[self.first[length] as usize + rank as usize] as usize, length: length }
+    }
+}

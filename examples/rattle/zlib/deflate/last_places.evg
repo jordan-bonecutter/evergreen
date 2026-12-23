@@ -1,0 +1,39 @@
+use common::bytes::load64;
+
+const REACH = 32768;
+
+type LastPlaces = struct {
+    entries: Vec(u32);
+    factor: u64;
+};
+
+impl LastPlaces {
+    fn new(size: usize) -> Self {
+        Self { entries: Vec(u32)::filled(0, size), factor: 0 }
+    }
+
+    mut method& note_word(word: u64, at: usize) -> usize {
+        let hash = word * self.factor;
+        let slot = (hash >> 49) as usize & (self.entries.len() - 1);
+        let new = (((hash >> 16) + at as u64) & 0xffffffff) as u32;
+        let old = self.entries[slot];
+        self.entries[slot] = new + 1;
+        (new - old) as usize
+    }
+
+    mut method& note(data: str, at: usize) -> usize {
+        self.note_word(load64(data, at), at)
+    }
+
+    mut method& note_two(data: str, at: usize) {
+        self.note(data, at - 1);
+        self.note(data, at);
+    }
+
+    mut method& rekey(key_len: usize, data: str, to: usize) {
+        self.factor = 0x9E3779B185EBCA87 << (64 - 8 * key_len as u64);
+        for at in to - to.min(REACH)..to {
+            self.note(data, at);
+        }
+    }
+}

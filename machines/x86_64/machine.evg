@@ -1,4 +1,5 @@
 use machine::asm::*;
+use machine::float_ops::*;
 use machine::register::*;
 
 ideal fn pointer_size() -> Integer {
@@ -9,20 +10,30 @@ ideal fn registers() -> list(Register) {
     [RAX, RBX, R10, R11, R12, R13, R14, R15, RCX, RDX, RSI, RDI, R8, R9]
 }
 
+ideal fn float_registers() -> list(Register) {
+    [XMM0, XMM1, XMM2, XMM3, XMM4, XMM5, XMM6, XMM7, XMM8, XMM9, XMM10, XMM11, XMM12, XMM13, XMM14, XMM15]
+}
+
 ideal fn constant(to: Register, value: Integer) -> list(Byte) {
+    if to.float {
+        return float_constant(to, value);
+    }
     mov_ri(to, value)
 }
 
 ideal fn copy(to: Register, from: Register, size: Integer) -> list(Byte) {
+    if to.float || from.float {
+        return float_copy(to, from, size);
+    }
     zero_extend(to, from, size)
 }
 
 ideal fn load_frame(to: Register, offset: Integer, size: Integer) -> list(Byte) {
-    load_through(to, RBP, size) ++ immediate(offset)
+    load(to, RBP, offset, size)
 }
 
 ideal fn store_frame(from: Register, offset: Integer, size: Integer) -> list(Byte) {
-    store_through(RBP, from, size) ++ immediate(offset)
+    store(from, RBP, offset, size)
 }
 
 ideal fn frame_address(to: Register, offset: Integer) -> list(Byte) {
@@ -30,10 +41,16 @@ ideal fn frame_address(to: Register, offset: Integer) -> list(Byte) {
 }
 
 ideal fn load(to: Register, pointer: Register, offset: Integer, size: Integer) -> list(Byte) {
+    if to.float {
+        return float_through(FLOAT_LOAD, to, pointer, size) ++ immediate(offset);
+    }
     load_through(to, pointer, size) ++ immediate(offset)
 }
 
 ideal fn store(from: Register, pointer: Register, offset: Integer, size: Integer) -> list(Byte) {
+    if from.float {
+        return float_through(FLOAT_STORE, from, pointer, size) ++ immediate(offset);
+    }
     store_through(pointer, from, size) ++ immediate(offset)
 }
 

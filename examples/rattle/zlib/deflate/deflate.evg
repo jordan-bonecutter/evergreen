@@ -1,0 +1,23 @@
+use deflate::blocks::Blocks;
+use deflate::blocks::stored;
+use deflate::search::STRETCH;
+use deflate::search::Search;
+
+const WAITING = 62 * STRETCH;
+
+fn stored_bound(len: usize) -> usize {
+    len + 5 * (len / 65535 + 1)
+}
+
+fn encoded(data: str) -> String {
+    let blocks = Blocks::new(data, data.len.min(WAITING) + 2 * STRETCH);
+    let at = Search::over(data).run(&mut blocks);
+    blocks.reserve(at, data.len - at);
+    blocks.literals(at, data.len);
+    blocks.finish()
+}
+
+fn deflate(data: str) -> String {
+    let stream = encoded(data);
+    if stream.len() <= stored_bound(data.len) { stream } else { stored(data) }
+}

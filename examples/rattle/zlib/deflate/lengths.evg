@@ -1,0 +1,49 @@
+use common::symbols::fixed_distances;
+use common::symbols::fixed_lengths;
+use deflate::code_lengths::code_lengths;
+
+const NEAR = 288;
+const ALL = 320;
+
+type Lengths = struct {
+    near: Vec(u8);
+    far: Vec(u8);
+};
+
+fn used(lengths: Vec(u8), least: usize) -> Vec(u8) {
+    while lengths.len() > least && *lengths.last() == 0 {
+        lengths.pop();
+    }
+    lengths
+}
+
+fn weighed(counts: &Vec(u32), from: usize, lengths: &Vec(u8)) -> u64 {
+    let bits: u64 = 0;
+    for symbol in 0..lengths.len() {
+        bits += counts[from + symbol] as u64 * lengths[symbol] as u64;
+    }
+    bits
+}
+
+impl Lengths {
+    fn optimal(counts: &Vec(u32)) -> Self {
+        Self {
+            near: used(code_lengths(counts, 0, 286, 15), 257),
+            far: used(code_lengths(counts, NEAR, NEAR + 30, 15), 1),
+        }
+    }
+
+    fn fixed() -> Self {
+        Self { near: fixed_lengths(), far: fixed_distances() }
+    }
+
+    method& cost(counts: &Vec(u32)) -> u64 {
+        weighed(counts, 0, &self.near) + weighed(counts, NEAR, &self.far)
+    }
+
+    method& all() -> Vec(u8) {
+        let all = self.near.copy();
+        all.extend(&self.far);
+        all
+    }
+}
