@@ -24,7 +24,7 @@ impl Spelling {
             times: Vec(u64)::filled(0, 62),
             less: Vec(u64)::filled(0, 62),
             totals: Vec(u64)::filled(0, 62),
-            end: Spelled { bits: codes[END] as u64, count: lengths.near[END] as u64 },
+            end: Spelled { bits: *codes.try_index(END).unwrap() as u64, count: *lengths.near.try_index(END).unwrap() as u64 },
         };
         spelling.spell_literals(&lengths.near, &codes);
         spelling.spell_lengths(&lengths.near, &codes, length_numbers);
@@ -34,18 +34,18 @@ impl Spelling {
 
     mut method& spell_literals(lengths: &Vec(u8), codes: &Vec(u16)) {
         for first in 0..END {
-            self.firsts[first] = codes[first] as u64;
-            self.counts[first] = lengths[first];
+            *self.firsts.try_index(first).unwrap() = *codes.try_index(first).unwrap() as u64;
+            *self.counts.try_index(first).unwrap() = *lengths.try_index(first).unwrap();
         }
     }
 
     mut method& spell_lengths(lengths: &Vec(u8), codes: &Vec(u16), numbers: &Numbers) {
         for len in 3..259 {
             let symbol = length_symbol(len);
-            if 257 + symbol < lengths.len() && lengths[257 + symbol] > 0 {
-                let shift = lengths[257 + symbol];
-                self.firsts[len + 253] = codes[257 + symbol] as u64 | ((len - numbers.bases[symbol] as usize) as u64 << shift as u64);
-                self.counts[len + 253] = shift + numbers.extras[symbol];
+            if 257 + symbol < lengths.len() && *lengths.try_index(257 + symbol).unwrap() > 0 {
+                let shift = *lengths.try_index(257 + symbol).unwrap();
+                *self.firsts.try_index(len + 253).unwrap() = *codes.try_index(257 + symbol).unwrap() as u64 | ((len - *numbers.bases.try_index(symbol).unwrap() as usize) as u64 << shift as u64);
+                *self.counts.try_index(len + 253).unwrap() = shift + *numbers.extras.try_index(symbol).unwrap();
             }
         }
     }
@@ -54,11 +54,11 @@ impl Spelling {
         let codes = assigned(lengths);
         for second in 2..62 {
             let symbol = second / 2 - 1;
-            if symbol < lengths.len() && lengths[symbol] > 0 {
-                let least = (numbers.bases[symbol] as usize - 1 + (symbol + 1) * 32768) as u64;
-                self.times[second] = 1 << lengths[symbol] as u64;
-                self.less[second] = least * self.times[second] - codes[symbol] as u64;
-                self.totals[second] = lengths[symbol] as u64 + numbers.extras[symbol] as u64;
+            if symbol < lengths.len() && *lengths.try_index(symbol).unwrap() > 0 {
+                let least = (*numbers.bases.try_index(symbol).unwrap() as usize - 1 + (symbol + 1) * 32768) as u64;
+                *self.times.try_index(second).unwrap() = 1 << *lengths.try_index(symbol).unwrap() as u64;
+                *self.less.try_index(second).unwrap() = least * *self.times.try_index(second).unwrap() - *codes.try_index(symbol).unwrap() as u64;
+                *self.totals.try_index(second).unwrap() = *lengths.try_index(symbol).unwrap() as u64 + *numbers.extras.try_index(symbol).unwrap() as u64;
             }
         }
     }
@@ -66,8 +66,8 @@ impl Spelling {
     method& spell(token: Token) -> Spelled {
         let first = token.first();
         let second = token.second();
-        let count = self.counts[first] as u64;
-        let rest = token.rest() * self.times[second] - self.less[second];
-        Spelled { bits: (rest << count) | self.firsts[first], count: count + self.totals[second] }
+        let count = *self.counts.try_index(first).unwrap() as u64;
+        let rest = token.rest() * *self.times.try_index(second).unwrap() - *self.less.try_index(second).unwrap();
+        Spelled { bits: (rest << count) | *self.firsts.try_index(first).unwrap(), count: count + *self.totals.try_index(second).unwrap() }
     }
 }

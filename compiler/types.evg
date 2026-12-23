@@ -96,36 +96,48 @@ impl Types {
         info.of = self.members.len;
         info.count = self.key.len - 1;
         for i in 1..self.key.len {
-            self.members.push(self.key[i]);
+            self.members.push(*self.key.try_index(i).unwrap());
         }
         self.add_keyed(info)
     }
 
+    method& doubled(union: usize) -> bool {
+        let info = self.all.try_index(union).unwrap();
+        for i in 0..info.count {
+            for j in 0..i {
+                if *self.members.try_index(info.of + i).unwrap() == *self.members.try_index(info.of + j).unwrap() {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     mut method& flatten(id: usize) {
-        if self.all[id].kind != TypeInfo::UNION {
+        if self.all.try_index(id).unwrap().kind != TypeInfo::UNION {
             self.key.push(id);
             return;
         }
-        let first = self.all[id].of;
-        for i in 0..self.all[id].count {
-            self.key.push(self.members[first + i]);
+        let first = self.all.try_index(id).unwrap().of;
+        for i in 0..self.all.try_index(id).unwrap().count {
+            self.key.push(*self.members.try_index(first + i).unwrap());
         }
     }
 
     mut method& set_size(id: usize, size: usize, alignment: usize) {
-        self.all[id].size = size;
-        self.all[id].alignment = alignment;
-        self.all[id].state = TypeInfo::SIZED;
+        self.all.try_index(id).unwrap().size = size;
+        self.all.try_index(id).unwrap().alignment = alignment;
+        self.all.try_index(id).unwrap().state = TypeInfo::SIZED;
     }
 
     method& field(fields: Span, index: usize) -> Field {
-        self.fields[fields.start + index]
+        *self.fields.try_index(fields.start + index).unwrap()
     }
 
     method& has_member(union: usize, member: usize) -> bool {
-        let info = self.all.index(union);
+        let info = self.all.try_index(union).unwrap();
         for i in 0..info.count {
-            if self.members[info.of + i] == member {
+            if *self.members.try_index(info.of + i).unwrap() == member {
                 return true;
             }
         }
@@ -133,7 +145,7 @@ impl Types {
     }
 
     method& show(id: usize) -> String {
-        let info = self.all.index(id);
+        let info = self.all.try_index(id).unwrap();
         let kind = info.kind;
         if info.name.len != 0 {
             return "{info.name}";
@@ -145,10 +157,10 @@ impl Types {
             return "struct";
         }
         if kind == TypeInfo::UNION {
-            let shown = self.show(self.members[info.of]);
+            let shown = self.show(*self.members.try_index(info.of).unwrap());
             for i in 1..info.count {
                 shown.push_str(" | ");
-                shown.push_str(self.show(self.members[info.of + i]).as_str());
+                shown.push_str(self.show(*self.members.try_index(info.of + i).unwrap()).as_str());
             }
             return shown;
         }

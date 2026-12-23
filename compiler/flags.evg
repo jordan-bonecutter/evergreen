@@ -79,7 +79,7 @@ impl Flags {
         for at in 0..routine.insts.len {
             let inst = routine.insts.index(at);
             if inst.kind == Inst::ADDRESS {
-                self.flag[inst.from.slot] = false;
+                *self.flag.try_index(inst.from.slot).unwrap() = false;
             }
             self.watch.push(NOTHING);
             self.leaves.push(UNSET);
@@ -93,23 +93,23 @@ impl Flags {
             let before = closed;
             closed = NOTHING;
             if inst.opens() {
-                let owned = inst.kind == Inst::IF && before != NOTHING && self.wraps[before];
+                let owned = inst.kind == Inst::IF && before != NOTHING && *self.wraps.try_index(before).unwrap();
                 self.opens.push(at);
                 self.owners.push(if owned { before } else { NOTHING });
             } else if inst.kind == Inst::ELSE {
                 let owner = *self.owners.last();
                 if owner != NOTHING {
-                    self.wraps[owner] = false;
+                    *self.wraps.try_index(owner).unwrap() = false;
                 }
             } else if inst.kind == Inst::END {
                 let open = self.opens.pop().expect("`end` without a block");
                 self.owners.pop();
-                if routine.insts.index(open).kind == Inst::BLOCK {
+                if routine.insts.try_index(open).unwrap().kind == Inst::BLOCK {
                     self.ahead(&routine.insts, open, at);
                     closed = open;
                 }
             } else if inst.kind == Inst::BRANCH {
-                self.left[self.opens[self.opens.len - 1 - inst.number]] = true;
+                *self.left.try_index(*self.opens.try_index(self.opens.len - 1 - inst.number).unwrap()).unwrap() = true;
             }
         }
     }
@@ -119,35 +119,35 @@ impl Flags {
         while next < insts.len && next - end <= NEAR && insts.index(next).kind < Inst::CALL {
             next += 1;
         }
-        if next + 2 >= insts.len || insts.index(next).kind != Inst::IF || !self.tracked(insts.index(next).from) {
+        if next + 2 >= insts.len || insts.try_index(next).unwrap().kind != Inst::IF || !self.tracked(insts.try_index(next).unwrap().from) {
             return;
         }
-        self.watch[open] = insts.index(next).from.slot;
+        *self.watch.try_index(open).unwrap() = insts.try_index(next).unwrap().from.slot;
         if next != end + 1 {
             return;
         }
-        let second = insts.index(next + 1);
-        let third = insts.index(next + 2);
+        let second = insts.try_index(next + 1).unwrap();
+        let third = insts.try_index(next + 2).unwrap();
         if second.kind == Inst::BRANCH && second.number != 0 && third.kind == Inst::END {
-            self.leaves[open] = 1;
-            self.beyond[open] = second.number;
-        } else if second.kind == Inst::ELSE && third.kind == Inst::BRANCH && third.number != 0 && insts.index(next + 3).kind == Inst::END {
-            self.leaves[open] = 0;
-            self.beyond[open] = third.number;
+            *self.leaves.try_index(open).unwrap() = 1;
+            *self.beyond.try_index(open).unwrap() = second.number;
+        } else if second.kind == Inst::ELSE && third.kind == Inst::BRANCH && third.number != 0 && insts.try_index(next + 3).unwrap().kind == Inst::END {
+            *self.leaves.try_index(open).unwrap() = 0;
+            *self.beyond.try_index(open).unwrap() = third.number;
         } else {
-            self.wraps[open] = true;
+            *self.wraps.try_index(open).unwrap() = true;
         }
     }
 
     method& tracked(place: Place) -> bool {
-        place.offset == 0 && self.flag[place.slot]
+        place.offset == 0 && *self.flag.try_index(place.slot).unwrap()
     }
 
     mut method& decide(program: &mut Program, index: usize) -> bool {
-        self.survey(&program.routines[index]);
+        self.survey(program.routines.try_index(index).unwrap());
         self.dead = false;
         self.changed = false;
-        let insts = program.routines[index].insts.take();
+        let insts = program.routines.try_index(index).unwrap().insts.take();
         for at in 0..insts.len {
             let inst = insts[at];
             if self.outer != NOTHING {
@@ -157,9 +157,9 @@ impl Flags {
             }
         }
         if self.changed {
-            program.routines[index].insts = self.output.take();
+            program.routines.try_index(index).unwrap().insts = self.output.take();
         } else {
-            program.routines[index].insts = insts;
+            program.routines.try_index(index).unwrap().insts = insts;
             self.output.clear();
         }
         self.changed
@@ -184,7 +184,7 @@ impl Flags {
             self.block(inst, at);
         } else if kind == Inst::LOOP {
             for i in 0..self.listed.len {
-                self.set(self.listed[i], UNKNOWN);
+                self.set(*self.listed.try_index(i).unwrap(), UNKNOWN);
             }
             self.joins.push(Join::new(kind, self.depth, 1, self.log.len));
             self.depth += 1;
@@ -211,22 +211,22 @@ impl Flags {
             return UNKNOWN;
         }
         if inst.kind == Inst::LITERAL && inst.count == 1 {
-            return (bytes[inst.list] != 0) as usize;
+            return (*bytes.try_index(inst.list).unwrap() != 0) as usize;
         }
         if inst.kind == Inst::COPY && inst.size == 1 && self.tracked(inst.from) {
-            return self.value[inst.from.slot];
+            return *self.value.try_index(inst.from.slot).unwrap();
         }
         UNKNOWN
     }
 
     mut method& set(slot: usize, known: usize) {
-        if self.value[slot] == known {
+        if *self.value.try_index(slot).unwrap() == known {
             return;
         }
-        self.log.push(slot * 4 + self.value[slot]);
-        self.value[slot] = known;
-        if !self.noted[slot] {
-            self.noted[slot] = true;
+        self.log.push(slot * 4 + *self.value.try_index(slot).unwrap());
+        *self.value.try_index(slot).unwrap() = known;
+        if !*self.noted.try_index(slot).unwrap() {
+            *self.noted.try_index(slot).unwrap() = true;
             self.listed.push(slot);
         }
     }
@@ -241,7 +241,7 @@ impl Flags {
         let at = self.log.len;
         while at > mark {
             at -= 1;
-            self.value[self.log[at] / 4] = self.log[at] % 4;
+            *self.value.try_index(*self.log.try_index(at).unwrap() / 4).unwrap() = *self.log.try_index(at).unwrap() % 4;
         }
     }
 
@@ -251,13 +251,13 @@ impl Flags {
 
     mut method& kill_between(from: usize, to: usize) {
         for at in from..to {
-            self.value[self.log[at] / 4] = UNKNOWN;
+            *self.value.try_index(*self.log.try_index(at).unwrap() / 4).unwrap() = UNKNOWN;
         }
     }
 
     method& rewritten(join: Join) -> bool {
         for at in join.mark + 1..join.middle {
-            if self.log[at] / 4 == join.test {
+            if *self.log.try_index(at).unwrap() / 4 == join.test {
                 return true;
             }
         }
@@ -265,20 +265,20 @@ impl Flags {
     }
 
     method& watched(join: Join) -> usize {
-        if join.watch == NOTHING { UNKNOWN } else { self.value[join.watch] }
+        if join.watch == NOTHING { UNKNOWN } else { *self.value.try_index(join.watch).unwrap() }
     }
 
     mut method& block(inst: Inst, at: usize) {
         let join = Join::new(Inst::BLOCK, self.depth, 1, self.log.len);
-        if self.wraps[at] {
+        if *self.wraps.try_index(at).unwrap() {
             self.output.push(Inst::mark(Inst::BLOCK));
             join.skip = self.depth;
             join.depth += 1;
             self.depth += 1;
         }
-        join.watch = self.watch[at];
-        join.leaves = self.leaves[at];
-        join.beyond = self.beyond[at];
+        join.watch = *self.watch.try_index(at).unwrap();
+        join.leaves = *self.leaves.try_index(at).unwrap();
+        join.beyond = *self.beyond.try_index(at).unwrap();
         self.depth += 1;
         self.output.push(inst);
         self.joins.push(join);
@@ -288,10 +288,10 @@ impl Flags {
         let join = Join::new(Inst::IF, NOTHING, 0, self.log.len);
         if self.tracked(inst.from) {
             join.test = inst.from.slot;
-            join.taken = self.value[inst.from.slot];
+            join.taken = *self.value.try_index(inst.from.slot).unwrap();
         }
         join.alive = join.taken != 1;
-        if join.taken == UNKNOWN || self.left[at] {
+        if join.taken == UNKNOWN || *self.left.try_index(at).unwrap() {
             join.depth = self.depth;
             join.ends = 1;
             self.depth += 1;
@@ -308,7 +308,7 @@ impl Flags {
     mut method& resume(inst: Inst) {
         let join = Join::new(Inst::IF, self.outer, 1, self.log.len);
         join.test = inst.from.slot;
-        join.taken = if self.dead { 0 } else { self.value[join.test] };
+        join.taken = if self.dead { 0 } else { *self.value.try_index(join.test).unwrap() };
         join.entries = self.skipped;
         join.alive = join.taken != 1 && !self.dead;
         self.outer = NOTHING;
@@ -328,12 +328,12 @@ impl Flags {
 
     mut method& otherwise() {
         let last = self.joins.len - 1;
-        let join = self.joins[last];
-        self.joins[last].other = true;
-        self.joins[last].alive = join.taken != 0 && !self.dead;
+        let join = *self.joins.try_index(last).unwrap();
+        self.joins.try_index(last).unwrap().other = true;
+        self.joins.try_index(last).unwrap().alive = join.taken != 0 && !self.dead;
         self.dead = join.taken == 1;
         if join.taken == UNKNOWN {
-            self.joins[last].middle = self.log.len;
+            self.joins.try_index(last).unwrap().middle = self.log.len;
             self.undo(join.mark);
             self.output.push(Inst::mark(Inst::ELSE));
             self.assume(join.test, 0);
@@ -379,14 +379,14 @@ impl Flags {
 
     mut method& straighten() {
         let last = self.joins.len - 1;
-        let join = self.joins[last];
+        let join = *self.joins.try_index(last).unwrap();
         if !self.dead || join.kind == Inst::LOOP || join.entries == 0 || join.ends == 0 || join.depth + 1 != self.depth || self.output.len == 0 {
             return;
         }
         let jump = self.output[self.output.len - 1];
         if jump.kind == Inst::BRANCH && jump.number == 0 {
             self.output.pop();
-            self.joins[last].entries -= 1;
+            self.joins.try_index(last).unwrap().entries -= 1;
             self.dead = false;
             self.changed = true;
         }
@@ -394,17 +394,17 @@ impl Flags {
 
     mut method& fall() {
         let last = self.joins.len - 1;
-        let join = self.joins[last];
+        let join = *self.joins.try_index(last).unwrap();
         let known = self.watched(join);
         if join.leaves == known || (join.skip != NOTHING && known == 0) {
             self.branch(last);
         } else {
-            self.joins[last].agree = meet(join.agree, known);
+            self.joins.try_index(last).unwrap().agree = meet(join.agree, known);
         }
     }
 
     mut method& branch(target: usize) {
-        let join = self.joins[target];
+        let join = *self.joins.try_index(target).unwrap();
         let known = if join.kind == Inst::BLOCK { self.watched(join) } else { UNKNOWN };
         self.dead = true;
         if join.leaves == known {
@@ -412,7 +412,7 @@ impl Flags {
             self.changed = true;
         } else if join.skip != NOTHING && known == 0 {
             self.output.push(Inst::branch(self.depth - 1 - join.skip));
-            self.joins[target].skipped += 1;
+            self.joins.try_index(target).unwrap().skipped += 1;
             self.changed = true;
         } else {
             self.arrive(target);
@@ -420,11 +420,11 @@ impl Flags {
     }
 
     mut method& arrive(target: usize) {
-        let join = self.joins[target];
+        let join = *self.joins.try_index(target).unwrap();
         self.output.push(Inst::branch(self.depth - 1 - join.depth));
         if join.kind != Inst::LOOP {
-            self.joins[target].entries += 1;
-            self.joins[target].agree = meet(join.agree, self.watched(join));
+            self.joins.try_index(target).unwrap().entries += 1;
+            self.joins.try_index(target).unwrap().agree = meet(join.agree, self.watched(join));
         }
     }
 }
@@ -438,8 +438,8 @@ fn decide(evaluator: &mut Evaluator, program: &mut Program) {
     let sweep = Sweep::new();
     for index in 0..program.routines.len {
         if flags.decide(program, index) {
-            sweep.unwritten(&mut program.routines[index]);
-            sweep.unread(evaluator, &mut program.routines[index], &program.arguments);
+            sweep.unwritten(program.routines.try_index(index).unwrap());
+            sweep.unread(evaluator, program.routines.try_index(index).unwrap(), &program.arguments);
         }
     }
 }

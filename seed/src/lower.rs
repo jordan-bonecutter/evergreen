@@ -156,7 +156,7 @@ impl Cx<'_, '_> {
     fn fits(&mut self, found: TypeId, want: TypeId, span: Span) -> Res<()> {
         let relaxed = match (self.low.eval.kind(found), self.low.eval.kind(want)) {
             (Kind::Never, _) => true,
-            (Kind::Ref(true, found), Kind::Ref(false, want)) => found == want,
+            (Kind::Ref(_, found), Kind::Ref(_, want)) => found == want,
             (_, Kind::Union(members)) => members.contains(&found),
             _ => false,
         };

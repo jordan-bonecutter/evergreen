@@ -13,14 +13,14 @@ type Header = struct {
 
 fn same_run(lengths: &Vec(u8), at: usize, most: usize) -> usize {
     let n: usize = 0;
-    while n < most && at + n < lengths.len() && lengths[at + n] == lengths[at] {
+    while n < most && at + n < lengths.len() && *lengths.try_index(at + n).unwrap() == *lengths.try_index(at).unwrap() {
         n += 1;
     }
     n
 }
 
 fn next_run(lengths: &Vec(u8), at: usize) -> u16 {
-    let value = lengths[at];
+    let value = *lengths.try_index(at).unwrap();
     if value == 0 {
         let zeros = same_run(lengths, at, 138);
         if zeros >= 11 {
@@ -29,7 +29,7 @@ fn next_run(lengths: &Vec(u8), at: usize) -> u16 {
         if zeros >= 3 {
             return 17 + (zeros as u16 - 3) * 32;
         }
-    } else if at > 0 && lengths[at - 1] == value {
+    } else if at > 0 && *lengths.try_index(at - 1).unwrap() == value {
         let same = same_run(lengths, at, 6);
         if same >= 3 {
             return 16 + (same as u16 - 3) * 32;
@@ -80,14 +80,14 @@ fn all_runs(lengths: &Vec(u8)) -> Vec(u16) {
 fn symbol_counts(runs: &Vec(u16)) -> Vec(u32) {
     let seen = Vec(u32)::filled(0, 19);
     for i in 0..runs.len() {
-        seen[run_symbol(runs[i])] += 1;
+        *seen.try_index(run_symbol(*runs.try_index(i).unwrap())).unwrap() += 1;
     }
     seen
 }
 
 fn sent_count(code: &Vec(u8)) -> usize {
     let sent: usize = 19;
-    while sent > 4 && code[order(sent - 1)] == 0 {
+    while sent > 4 && *code.try_index(order(sent - 1)).unwrap() == 0 {
         sent -= 1;
     }
     sent
@@ -105,8 +105,8 @@ impl Header {
     method& cost() -> u64 {
         let bits = 14 + 3 * self.sent;
         for i in 0..self.runs.len() {
-            let symbol = run_symbol(self.runs[i]);
-            bits += self.code[symbol] as usize + run_extra(symbol);
+            let symbol = run_symbol(*self.runs.try_index(i).unwrap());
+            bits += *self.code.try_index(symbol).unwrap() as usize + run_extra(symbol);
         }
         bits as u64
     }
@@ -116,12 +116,12 @@ impl Header {
         sink.put((lengths.far.len() - 1) as u64, 5);
         sink.put((self.sent - 4) as u64, 4);
         for place in 0..self.sent {
-            sink.put(self.code[order(place)] as u64, 3);
+            sink.put(*self.code.try_index(order(place)).unwrap() as u64, 3);
         }
         for i in 0..self.runs.len() {
-            let symbol = run_symbol(self.runs[i]);
-            let len = self.code[symbol] as u64;
-            sink.put(self.words[symbol] as u64 | ((self.runs[i] / 32) as u64 << len), len + run_extra(symbol) as u64);
+            let symbol = run_symbol(*self.runs.try_index(i).unwrap());
+            let len = *self.code.try_index(symbol).unwrap() as u64;
+            sink.put(*self.words.try_index(symbol).unwrap() as u64 | ((*self.runs.try_index(i).unwrap() / 32) as u64 << len), len + run_extra(symbol) as u64);
         }
     }
 }

@@ -30,8 +30,8 @@ impl Completion {
     fn list(finder: &mut Finder, at: usize) -> String {
         let tokens = finder.line_tokens(at, false);
         let last = tokens.len - 2;
-        let typed = is_word(&tokens, last, "") && tokens[last].at + tokens[last].text.len == at;
-        let prefix = if typed { tokens[last].text } else { "" };
+        let typed = is_word(&tokens, last, "") && tokens.try_index(last).unwrap().at + tokens.try_index(last).unwrap().text.len == at;
+        let prefix = if typed { tokens.try_index(last).unwrap().text } else { "" };
         let before: usize = if typed { last - 1 } else { last };
         let completion = Self { finder: finder, prefix: prefix, items: Vec(String)::new(), seen: HashMap(str, bool)::new() };
         if is_punct(&tokens, before, ".") {
@@ -104,17 +104,17 @@ impl Completion {
         }
         let members = self.finder.members(body);
         for i in 0..members.len {
-            if self.finder.evaluator.tree.nodes[members[i]].kind != BINDING {
+            if self.finder.evaluator.tree.nodes.try_index(members[i]).unwrap().kind != BINDING {
                 self.add_node(members[i], self.member_kind(members[i]));
             }
         }
     }
 
     mut method& module_items(scope: usize, through_glob: bool) {
-        let list = self.finder.evaluator.scopes.tables[self.finder.evaluator.scopes.all[scope].table].list;
+        let list = self.finder.evaluator.scopes.tables.try_index(self.finder.evaluator.scopes.all.try_index(scope).unwrap().table).unwrap().list;
         for i in 0..self.finder.evaluator.tree.count(list) {
             let item = self.finder.evaluator.tree.item(list, i);
-            let found = self.finder.evaluator.tree.nodes[item];
+            let found = *self.finder.evaluator.tree.nodes.try_index(item).unwrap();
             if found.kind != USE {
                 self.add_node(item, self.member_kind(item));
             } else if !Use::of(&found).glob {
@@ -132,7 +132,7 @@ impl Completion {
             shown.push_str(if i == 0 { "use " } else { "::" });
             shown.push_str(names[i]);
         }
-        let name = names[names.len - 1];
+        let name = *names.try_index(names.len - 1).unwrap();
         self.add_word(name, use_kind(name, names.len), shown.as_str());
     }
 
@@ -150,22 +150,22 @@ impl Completion {
     }
 
     method& takes_self(node: usize) -> bool {
-        let found = self.finder.evaluator.tree.nodes[node];
+        let found = *self.finder.evaluator.tree.nodes.try_index(node).unwrap();
         if found.kind == BINDING {
             return true;
         }
         if found.kind == CONST {
-            return self.finder.evaluator.tree.nodes[Let::of(&found).value].kind == CALL;
+            return self.finder.evaluator.tree.nodes.try_index(Let::of(&found).value).unwrap().kind == CALL;
         }
         if found.kind != FUNCTION {
             return false;
         }
-        let parameters = self.finder.evaluator.tree.declarations[Function::of(&found).declaration].parameters;
+        let parameters = self.finder.evaluator.tree.declarations.try_index(Function::of(&found).declaration).unwrap().parameters;
         self.finder.evaluator.tree.count(parameters) != 0 && self.finder.name_of(self.finder.evaluator.tree.item(parameters, 0)) == "self"
     }
 
     method& member_kind(node: usize) -> usize {
-        let found = self.finder.evaluator.tree.nodes[node];
+        let found = *self.finder.evaluator.tree.nodes.try_index(node).unwrap();
         if found.kind == BINDING {
             return FIELD_ITEM;
         }

@@ -64,7 +64,7 @@ impl Blocks {
 
     mut method& literal(byte: u8) {
         self.tokens.push(Token::literal(byte));
-        self.counts[byte as usize] += 1;
+        *self.counts.try_index(byte as usize).unwrap() += 1;
     }
 
     mut method& literals(from: usize, to: usize) {
@@ -76,8 +76,8 @@ impl Blocks {
     mut method& repeat(distance: usize, len: usize) {
         let far = distance_symbol(distance);
         self.tokens.push(Token::repeat(distance, len, far));
-        self.counts[257 + length_symbol(len)] += 1;
-        self.counts[NEAR + far] += 1;
+        *self.counts.try_index(257 + length_symbol(len)).unwrap() += 1;
+        *self.counts.try_index(NEAR + far).unwrap() += 1;
     }
 
     mut method& reserve(at: usize, room: usize) {
@@ -93,10 +93,10 @@ impl Blocks {
     }
 
     method& extra_bits() -> u64 {
-        let bits = self.counts[NEAR + 29] as u64 * 13;
+        let bits = *self.counts.try_index(NEAR + 29).unwrap() as u64 * 13;
         for symbol in 0..29 {
-            bits += self.counts[257 + symbol] as u64 * self.lengths.extras[symbol] as u64;
-            bits += self.counts[NEAR + symbol] as u64 * self.distances.extras[symbol] as u64;
+            bits += *self.counts.try_index(257 + symbol).unwrap() as u64 * *self.lengths.extras.try_index(symbol).unwrap() as u64;
+            bits += *self.counts.try_index(NEAR + symbol).unwrap() as u64 * *self.distances.extras.try_index(symbol).unwrap() as u64;
         }
         bits
     }
@@ -104,14 +104,14 @@ impl Blocks {
     mut method& write_tokens(lengths: &Lengths) {
         let spelling = Spelling::new(lengths, &self.lengths, &self.distances);
         for i in 0..self.tokens.len() {
-            let spelled = spelling.spell(self.tokens[i]);
+            let spelled = spelling.spell(*self.tokens.try_index(i).unwrap());
             self.sink.put(spelled.bits, spelled.count);
         }
         self.sink.put(spelling.end.bits, spelling.end.count);
     }
 
     mut method& write_block(to: usize, last: bool) {
-        self.counts[END] = 1;
+        *self.counts.try_index(END).unwrap() = 1;
         let own = Lengths::optimal(&self.counts);
         let header = Header::new(&own);
         let fixed = Lengths::fixed();

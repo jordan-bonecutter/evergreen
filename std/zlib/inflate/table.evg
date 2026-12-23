@@ -24,13 +24,13 @@ impl Table {
 
     mut method& clear() {
         self.bits = 0;
-        self.entries[0] = Entry::elsewhere();
+        *self.entries.try_index(0).unwrap() = Entry::elsewhere();
     }
 
     mut method& widen() {
         let size: usize = 1 << self.bits;
         for at in 0..size {
-            self.entries[size + at] = self.entries[at];
+            *self.entries.try_index(size + at).unwrap() = *self.entries.try_index(at).unwrap();
         }
         self.bits += 1;
     }
@@ -39,10 +39,10 @@ impl Table {
         self.clear();
         while self.bits < bits {
             self.widen();
-            for k in self.code.first[self.bits] as usize..self.code.first[self.bits + 1] as usize {
-                let symbol = self.code.sorted[k] as usize;
+            for k in *self.code.first.try_index(self.bits).unwrap() as usize..*self.code.first.try_index(self.bits + 1).unwrap() as usize {
+                let symbol = *self.code.sorted.try_index(k).unwrap() as usize;
                 if symbol < numbers.count() {
-                    self.entries[self.code.words[k] as usize] = Entry::numbered(numbers, symbol, self.bits).numbers_only();
+                    *self.entries.try_index(*self.code.words.try_index(k).unwrap() as usize).unwrap() = Entry::numbered(numbers, symbol, self.bits).numbers_only();
                 }
             }
         }
@@ -58,7 +58,7 @@ impl Table {
     }
 
     method& number(numbers: &Numbers, word: u64) -> Option(Entry) {
-        let entry = self.entries[self.place(word)];
+        let entry = *self.entries.try_index(self.place(word)).unwrap();
         if entry.is_number() {
             return Option(Entry)::some(Entry { step: entry.step, total: entry.total - NUMBER });
         }
@@ -70,51 +70,51 @@ impl Table {
     }
 
     mut method& put_literals(bits: usize) -> usize {
-        let k = self.code.first[bits] as usize;
-        while k < self.code.first[bits + 1] as usize && self.code.sorted[k] < 256 {
-            self.entries[self.code.words[k] as usize] = Entry { step: Step::literals(self.code.sorted[k], 1), total: bits as u8 };
+        let k = *self.code.first.try_index(bits).unwrap() as usize;
+        while k < *self.code.first.try_index(bits + 1).unwrap() as usize && *self.code.sorted.try_index(k).unwrap() < 256 {
+            *self.entries.try_index(*self.code.words.try_index(k).unwrap() as usize).unwrap() = Entry { step: Step::literals(*self.code.sorted.try_index(k).unwrap(), 1), total: bits as u8 };
             k += 1;
         }
         k
     }
 
     mut method& put_lengths(lengths: &Numbers, bits: usize, from: usize, runs: &mut Vec(Run)) {
-        for k in from..self.code.first[bits + 1] as usize {
-            let symbol = self.code.sorted[k] as usize;
+        for k in from..*self.code.first.try_index(bits + 1).unwrap() as usize {
+            let symbol = *self.code.sorted.try_index(k).unwrap() as usize;
             if 256 < symbol && symbol < 286 {
-                let at = self.code.words[k] as usize;
+                let at = *self.code.words.try_index(k).unwrap() as usize;
                 let entry = Entry::numbered(lengths, symbol - 257, bits);
-                self.entries[at] = entry.numbers_only();
+                *self.entries.try_index(at).unwrap() = entry.numbers_only();
                 add_short_runs(runs, &entry, at, bits);
             }
         }
     }
 
     mut method& put_pairs(a: usize, a_end: usize, b: usize, b_end: usize) {
-        for j in self.code.first[b] as usize..b_end {
-            let high = (self.code.words[j] as usize) << a;
-            let second = self.code.sorted[j] << 8;
-            for i in self.code.first[a] as usize..a_end {
-                let at = high + self.code.words[i] as usize;
-                self.entries[at] = Entry { step: Step::literals(second + self.code.sorted[i], 2), total: (a + b) as u8 };
+        for j in *self.code.first.try_index(b).unwrap() as usize..b_end {
+            let high = (*self.code.words.try_index(j).unwrap() as usize) << a;
+            let second = *self.code.sorted.try_index(j).unwrap() << 8;
+            for i in *self.code.first.try_index(a).unwrap() as usize..a_end {
+                let at = high + *self.code.words.try_index(i).unwrap() as usize;
+                *self.entries.try_index(at).unwrap() = Entry { step: Step::literals(second + *self.code.sorted.try_index(i).unwrap(), 2), total: (a + b) as u8 };
             }
         }
     }
 
     mut method& put_matches(back: &Code, distances: &Numbers, run: Run, bits: usize) {
         let rest = bits - run.bits as usize;
-        let j = back.first[rest + 1] as usize;
-        while j > back.first[rest] as usize {
+        let j = *back.first.try_index(rest + 1).unwrap() as usize;
+        while j > *back.first.try_index(rest).unwrap() as usize {
             j -= 1;
-            let symbol = back.sorted[j] as usize;
+            let symbol = *back.sorted.try_index(j).unwrap() as usize;
             if symbol < distances.count() {
                 let entry = Entry::numbered(distances, symbol, bits);
                 if entry.step.base < run.bytes as u16 {
                     return;
                 }
-                let at = run.word as usize + ((back.words[j] as usize) << run.bits as usize);
+                let at = run.word as usize + ((*back.words.try_index(j).unwrap() as usize) << run.bits as usize);
                 let step = Step { low: entry.step.low, base: entry.step.base, before: entry.step.before, count: 0, run: run.bytes };
-                self.entries[at] = Entry { step: step, total: entry.total };
+                *self.entries.try_index(at).unwrap() = Entry { step: step, total: entry.total };
             }
         }
     }

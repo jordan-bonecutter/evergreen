@@ -52,7 +52,7 @@ impl Tables {
     mut method& set(lengths: &Vec(u8), back_lengths: &Vec(u8), bits: usize) -> bool {
         self.main.code.set(lengths);
         self.back.code.set(back_lengths);
-        if !(self.main.code.is_whole() || self.main.code.is_lone()) || lengths[END] == 0 {
+        if !(self.main.code.is_whole() || self.main.code.is_lone()) || *lengths.try_index(END).unwrap() == 0 {
             return false;
         }
         if !(self.back.code.is_whole() || self.back.code.is_lone() || self.back.code.is_codeless()) {
@@ -80,16 +80,16 @@ impl Tables {
         while self.main.bits < most {
             self.main.widen();
             let bits = self.main.bits;
-            ends[bits] = self.main.put_literals(bits);
-            self.main.put_lengths(&self.lengths, bits, ends[bits], &mut runs);
+            *ends.try_index(bits).unwrap() = self.main.put_literals(bits);
+            self.main.put_lengths(&self.lengths, bits, *ends.try_index(bits).unwrap(), &mut runs);
             for a in 1..bits {
-                if (self.main.code.first[a] as usize) < ends[a] {
-                    self.main.put_pairs(a, ends[a], bits - a, ends[bits - a]);
+                if (*self.main.code.first.try_index(a).unwrap() as usize) < *ends.try_index(a).unwrap() {
+                    self.main.put_pairs(a, *ends.try_index(a).unwrap(), bits - a, *ends.try_index(bits - a).unwrap());
                 }
             }
             for n in 0..runs.len() {
-                if (runs[n].bits as usize) < bits {
-                    self.main.put_matches(&self.back.code, &self.distances, runs[n], bits);
+                if (runs.try_index(n).unwrap().bits as usize) < bits {
+                    self.main.put_matches(&self.back.code, &self.distances, *runs.try_index(n).unwrap(), bits);
                 }
             }
         }
@@ -104,7 +104,7 @@ impl Tables {
     }
 
     method& find(word: u64) -> Entry {
-        let entry = self.main.entries[self.main.place(word)];
+        let entry = *self.main.entries.try_index(self.main.place(word)).unwrap();
         if !entry.is_elsewhere() {
             return entry;
         }
