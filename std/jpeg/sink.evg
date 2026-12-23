@@ -69,7 +69,19 @@ impl Sink {
         }
     }
 
-    mut method& finish() -> String {
+    mut method& put(code: u64, size: u64) {
+        if size < self.free {
+            self.buffer = (self.buffer << size) | code;
+            self.free -= size;
+            return;
+        }
+        let over = size - self.free;
+        self.word((self.buffer << self.free) | (code >> over));
+        self.buffer = code;
+        self.free = 64 - over;
+    }
+
+    mut method& align() {
         let used = 64 - self.free;
         let padding = (8 - used % 8) % 8;
         let one: u64 = 1;
@@ -78,10 +90,27 @@ impl Sink {
         for k in 0..count {
             self.byte((bits >> (8 * (count - 1 - k))) as u8);
         }
+        self.buffer = 0;
+        self.free = 64;
+    }
+
+    mut method& raw(value: u8) {
         self.room();
-        self.out.bytes[self.at] = 0xff;
-        self.out.bytes[self.at + 1] = 0xd9;
-        self.out.bytes.truncate(self.at + 2);
+        self.out.bytes[self.at] = value;
+        self.at += 1;
+    }
+
+    mut method& segment(bytes: str) {
+        for k in 0..bytes.len {
+            self.raw(bytes[k]);
+        }
+    }
+
+    mut method& finish() -> String {
+        self.align();
+        self.raw(0xff);
+        self.raw(0xd9);
+        self.out.bytes.truncate(self.at);
         String { bytes: self.out.bytes.take() }
     }
 }
