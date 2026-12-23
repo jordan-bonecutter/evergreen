@@ -95,35 +95,10 @@ An allocator with state is held one of two ways:
 
 - **in the collection**: `Vec<u64, Tally>` is five words when `Tally` is two
   (`tests/allocator.evg`), and `items.alloc.blocks` reads its state;
-- **as a handle**: a `Copy` struct that holds a `&const` to the state, as
-  `BumpRef` does. Many collections share one arena this way. `Vec<T, &Bump>`
-  itself cannot be written: an `impl` names a type, not a reference to one.
-
-## Bump
-
-`std/bump.evg`, `std/bump_ref.evg`:
-
-```evg
-let arena = Bump::new();
-let lines = Vec<Vec<u8, BumpRef>, BumpRef>::new_in(arena.allocator());
-```
-
-`allocate` moves a cursor through a chunk and takes a larger chunk from
-`Global` when one is full. `regrow` extends the newest block where it lies.
-`release` does nothing. Dropping the `Bump` gives every chunk back.
-
-The `Bump` holds one word, the address of its cursor, limit and chunk list.
-They are not fields: they change behind a `&const Bump`, and a field would
-let a proof assume they do not.
-
-The borrow checker refuses a collection that is given back by the function
-that owns its arena, stored through an argument, or grown after the arena is
-moved (`tests/reject/bump_vec_returned`, `bump_vec_kept`,
-`bump_vec_outlives_arena`).
-
-On `examples/allocators` (2,000,000 short vectors, 20,000 alive at a time):
-996M instructions, 375M cycles and 86 ms in `Global`; 867M, 310M and 71 ms
-with one `Bump` per 20,000.
+- **as a handle**: a `Copy` struct that holds a `&const` to the state, so
+  many collections share it. No such allocator is in `std` yet (see "Not
+  built: arenas"). `Vec<T, &Arena>` itself cannot be written: an `impl`
+  names a type, not a reference to one.
 
 ## Cost
 
@@ -153,83 +128,90 @@ arguments hold no references.
 **1. A pointer does not know its allocator.** README3 writes
 `unique(..., allocator: ideal self.alloc)`: the pointer's type names the
 allocator instance it came from, so only that instance can free it and it
-cannot be used once that instance is gone. take5 has ideal references to a
-parameter (`n: ideal bytes`) and to a field of `self` as an array length, and
-no allocator on a pointer type. `owned(array_head(u8 | ()))` is the same type
-whoever made it. So two things are not checked:
-
-- *origin.* `release` cannot ask that the block came from `self`. `Vec` keeps
-  them together only by never separating `data` from `alloc`; its fields are
-  open, so other code can. `Global` has one instance and `BumpRef::release`
-  does nothing, so neither can be hurt by a block of the right size from
-  elsewhere, but a pool with a free list per instance could.
-- *lifetime.* A block from an arena is an `owned` pointer, not a borrow of
-  the arena. These compile today and read freed memory:
-
-  ```evg
-  let arena = Bump::new();
-  let items = Vec<u8, BumpRef>::new_in(arena.allocator());
-  items.push(1);
-  consume(arena);
-  print("{items[0]}\n");
-  ```
-
-  ```evg
-  let names = Vec<String, BumpRef>::new_in(arena.allocator());
-  names.push("{1}");
-  consume(arena);
-  ```
-
-  The first reads through `data` without touching `alloc`; the second drops
-  its `String`s out of memory the arena has given back. The checker asks that
-  a reference be alive only where a callee follows it.
-
-Both are behind the `by {trustme}` of `Bump::take` and `Bump::stretch`, whose
-real `where`, "this block dies before the arena and goes back to it", cannot
-be written.
+cannot be used once that instance is gone. take5 has no allocator on a
+pointer type: `owned(array_head(u8 | ()))` is the same type whoever made it.
+So `release` cannot ask that the block came from `self`. `Vec` keeps them
+together only by never separating `data` from `alloc`; its fields are open,
+so other code can. `Global` has one instance, so it cannot be hurt by a
+block of the right size from elsewhere; a pool with a free list per instance
+could.
 
 **2. A `drop` cannot use the references its value holds.** So an allocator
 whose `release` must reach its state through a reference cannot back a
-collection at all (`tests/reject/allocator_drop_uses_reference`). `BumpRef`
-passes only because its `release` is empty.
+collection (`tests/reject/allocator_drop_uses_reference`).
 
-**3. No `impl` for a reference type**, hence `BumpRef`.
+**3. No `impl` for a reference type**, so a shared allocator needs a handle
+struct.
 
 **4. A `where` cannot say `A == Global`**, hence the `const` constructors,
 which are verified for each type instead of once.
 
+## Not built: arenas
+
+A bump arena was written and is not here: branch `allocator` has `std/bump.evg`
+(`Bump`, and `BumpRef`, a `Copy` handle holding `&const Bump` whose `release`
+does nothing) with a benchmark of 2,000,000 short vectors, 20,000 alive at a
+time: 996M instructions and 86 ms in `Global`, 867M and 71 ms with one
+`Bump` per 20,000.
+
+It is unsound. A block from an arena is an `owned` pointer, not a borrow of
+the arena, and the checker asks that a reference be alive only where a
+callee follows it. Returning the vector, storing it through an argument and
+growing it after the arena moved are refused; these compile and read freed
+memory:
+
+```evg
+let arena = Bump::new();
+let items = Vec<u8, BumpRef>::new_in(arena.allocator());
+items.push(1);
+consume(arena);
+print("{items[0]}\n");
+```
+
+```evg
+let names = Vec<String, BumpRef>::new_in(arena.allocator());
+names.push("{1}");
+consume(arena);
+```
+
+The first reads through `data` without touching `alloc`; the second drops
+its `String`s out of memory the arena has given back. The `where` that
+`Bump::allocate` would need, "this block dies before the arena", cannot be
+written, so a `trustme` there covers nothing.
+
 ## Questions
 
 1. **The allocator on the pointer type.** Recommended: build README3's
-   `allocator: ideal self.alloc` for `owned` (take5 now parses an ideal
-   generic argument that names a field, `Id<Node, Store: self.nodes>`, and
-   does not check it yet; this is the same tie), with two rules: a value whose
-   pointer names `self.alloc` is used and dropped only while what `alloc`
-   lends is alive, and `release` takes only a pointer that names its
-   receiver. That closes both holes above and lifts 2 for such types. Until
-   then `Bump` is sound only when the arena outlives what it holds, which the
-   checker enforces for returns, stores and growth, and not for reads and
-   drops after the arena is moved.
+   `allocator: ideal self.alloc` for `owned` (take5 parses an ideal generic
+   argument that names a field, `Id<Node, Store: self.nodes>`, and does not
+   check it yet; this is the same tie), with two rules: a value whose pointer
+   names `self.alloc` is used and dropped only while what `alloc` lends is
+   alive, and `release` takes only a pointer that names its receiver. That
+   makes an arena sound and lifts 2 for such types.
 
-   A smaller rule that closes most of it: a value with a `drop` that holds
-   references is dropped while they are alive, as Rust has it. It refuses the
-   two programs above at the closing brace, and still lets a read slip in
-   before a `forget`.
+   A smaller rule: a value with a `drop` that holds references is dropped
+   while they are alive, as Rust has it. It refuses the two programs above at
+   the closing brace, and still lets a read slip in before a `forget`.
 
-   The alternative with no compiler work is a counted arena (`shared`, as
-   `Rc`): nothing outlives it, and nothing is refused at compile time.
+   With no compiler work: a counted arena (`shared`, as `Rc`). Nothing
+   outlives it, and nothing is refused at compile time.
 
-2. **`Vec<T, &Bump>`.** Recommended: let `&const X` and `&mut X` satisfy a
-   bound that `X` implements, calling through the reference, and drop
-   `BumpRef`.
+2. **`Vec<T, &Arena>`.** Recommended: let `&const X` and `&mut X` satisfy a
+   bound that `X` implements, calling through the reference.
 
 3. **Failure.** Panic, as above, with `try_allocate` when a `try_push` is
    wanted. Say if README3's `Result` should be the only form.
 
 4. **`impl<T, A = Global>`.** The default is written on the type, and an
    `impl` that repeats it is refused, because the `impl` holds members for
-   every `A`. Say if an `impl` with a default should instead mean "members
-   for `A = Global` only", which would replace the `const` constructors.
+   every `A`. README3 writes `impl<A=Global, T> Vec<A, T>` around `new`. Say
+   if an `impl` with a default should mean "members for `A = Global` only",
+   which would replace the `const` constructors.
+
+5. **A bare name.** `Label<T = u8>` is written `Label<>` or `Label<u8>`;
+   `Label` alone is not a type. Branch `allocator` has the rule that a
+   generic whose parameters all have defaults goes by its bare name. No
+   README shows that spelling, so it waits.
 
 ## Not migrated
 
