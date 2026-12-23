@@ -1,0 +1,59 @@
+use std::async::accept::Accept;
+use std::async::accept::accept;
+use std::async::either::Either;
+use std::async::epoll::Epoll;
+use std::async::executor::Executor;
+use std::async::listener::Listener;
+use std::async::one_of::OneOf;
+use std::async::stream::Stream;
+use std::http::connection::Connection;
+use std::http::handler::Handler;
+use std::http::limits::Limits;
+use std::http::request::Request;
+use std::http::serving::Serving;
+use std::http::serving::serving;
+use std::io_error::IoError;
+use std::result::Result;
+use std::time::duration::Nanoseconds;
+
+type Accepted = (Listener, Result<Stream, IoError>);
+type Asked = Option((Connection, Request));
+type Job = OneOf<Accept, Accepted, Serving, Asked>;
+
+fn serve<H: Handler>(listener: Listener, handler: &mut H, limits: Limits, idle: Nanoseconds, most: usize) -> IoError {
+    let made = Epoll::new();
+    if !made.ok {
+        return made.error();
+    }
+    let executor = Executor<Job, Either<Accepted, Asked>, Epoll>::new(made.unwrap());
+    let parked = Option(Listener)::none();
+    executor.spawn(Job::left(accept(listener)));
+    while true {
+        let event = executor.next().expect("a server always has a task or has returned");
+        if event.is_left {
+            let (listener, accepted) = event.left_value();
+            if !accepted.ok && executor.len() == 0 {
+                return accepted.error();
+            }
+            if accepted.ok && executor.len() + 1 < most {
+                executor.spawn(Job::left(accept(listener)));
+            } else {
+                parked = Option(Listener)::some(listener);
+            }
+            if accepted.ok {
+                executor.spawn(Job::right(serving(Connection::new(accepted.unwrap(), limits, idle))));
+            }
+        } else {
+            let asked = event.right_value();
+            if asked.present {
+                let (connection, request) = asked.unwrap();
+                connection.answer(&request, handler.handle(&request));
+                executor.spawn(Job::right(serving(connection)));
+            }
+            if parked.present && executor.len() < most {
+                executor.spawn(Job::left(accept(parked.take())));
+            }
+        }
+    }
+    abort("a loop that never ends was left")
+}
