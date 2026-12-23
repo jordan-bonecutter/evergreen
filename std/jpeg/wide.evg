@@ -1,0 +1,45 @@
+use machine::lanes::*;
+use std::jpeg::memory::store_word;
+use std::zlib::common::bytes::word;
+
+fn weights(a: i16, b: i16) -> u16x8 {
+    words_of_pairs(u32x4::splat((a as u16 as u32) | ((b as u16 as u32) << 16)))
+}
+
+fn sixteen(bytes: str, at: usize) -> u8x16 where at <= bytes.len && bytes.len - at >= 16 {
+    u8x16::halves(word(bytes, at), word(bytes, at + 8))
+}
+
+fn added(luma: u8x16, low: u16x8, high: u16x8) -> u8x16 {
+    narrow_words_unsigned(widen_low(luma) + low, widen_high(luma) + high)
+}
+
+fn packed(pixels: u64) -> u64 {
+    (pixels & 0xFFFFFF) | ((pixels >> 8) & 0xFFFFFF000000)
+}
+
+fn put_quarter(out: &mut Vec(u8), at: usize, red_green: u8x16, blue: u8x16, high: bool)
+    where at <= out.len && out.len - at >= 24
+    ensures out.len == old(out.len)
+{
+    let none = u8x16::splat(0);
+    let rg = words_of_bytes(red_green);
+    let b = words_of_bytes(if high { interleave_high_bytes(blue, none) } else { interleave_low_bytes(blue, none) });
+    let first = interleave_low_words(rg, b);
+    let second = interleave_high_words(rg, b);
+    let c0 = packed(first.low_half());
+    let c1 = packed(first.high_half());
+    let c2 = packed(second.low_half());
+    let c3 = packed(second.high_half());
+    store_word(out, at, c0 | (c1 << 48));
+    store_word(out, at + 8, (c1 >> 16) | (c2 << 32));
+    store_word(out, at + 16, (c2 >> 32) | (c3 << 16));
+}
+
+fn put_rgb(out: &mut Vec(u8), at: usize, red: u8x16, green: u8x16, blue: u8x16)
+    where at <= out.len && out.len - at >= 48
+    ensures out.len == old(out.len)
+{
+    put_quarter(out, at, interleave_low_bytes(red, green), blue, false);
+    put_quarter(out, at + 24, interleave_high_bytes(red, green), blue, true);
+}

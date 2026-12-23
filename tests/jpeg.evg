@@ -1,22 +1,26 @@
 use jpeg_files::fixtures::GREY;
+use jpeg_files::fixtures::PROGRESSIVE;
 use jpeg_files::fixtures::QUARTER_CHROMA_RESTARTS;
 use jpeg_files::fixtures::RGB;
 use jpeg_files::fixtures::SEPARATE_SCANS;
+use jpeg_files::fixtures::WIDE_FULL;
+use jpeg_files::fixtures::WIDE_HALVED;
 use std::image::error::Error;
 use std::image::image::Image;
 use std::jpeg::jpeg::decode;
+use std::jpeg::jpeg::decode_replicated;
 
-fn source(x: usize, y: usize, channel: usize) -> usize {
-    40 + x * 8 + y * 6 + channel * 30
+fn source(x: usize, y: usize, channel: usize, steep: bool) -> usize {
+    if steep { 40 + x * 8 + y * 6 + channel * 30 } else { 20 + x * 3 + y * 2 + channel * 30 }
 }
 
-fn largest_difference(image: &Image) -> usize {
+fn largest_difference(image: &Image, steep: bool) -> usize {
     let largest: usize = 0;
     for y in 0..image.height {
         for x in 0..image.width {
             let pixel = image.pixel(x, y);
             for channel in 0..pixel.len {
-                let wanted = source(x, y, channel);
+                let wanted = source(x, y, channel, steep);
                 let found = pixel[channel] as usize;
                 largest = largest.max(if found > wanted { found - wanted } else { wanted - found });
             }
@@ -25,14 +29,14 @@ fn largest_difference(image: &Image) -> usize {
     largest
 }
 
-fn show(name: str, file: str) {
+fn show(name: str, file: str, steep: bool) {
     let decoded = decode(file);
     if !decoded.ok {
         print("{name}: {decoded.error()}\n");
         return;
     }
     let image = decoded.unwrap();
-    print("{name}: {image.width}x{image.height}, channels {image.format.channels}, at most {largest_difference(&image)} from the source\n");
+    print("{name}: {image.width}x{image.height}, channels {image.format.channels}, at most {largest_difference(&image, steep)} from the source\n");
 }
 
 fn yes(holds: bool) -> str {
@@ -60,7 +64,7 @@ fn find(file: str, marker: u8) -> usize {
     0
 }
 
-fn damaged(file: str) {
+fn damaged(file: str, markers: bool) {
     let refused: usize = 0;
     for length in 0..file.len {
         refused += !decode(file.slice(0, length)).ok as usize;
@@ -72,8 +76,12 @@ fn damaged(file: str) {
         survived += decode(changed(file, at, byte ^ 0x55).as_str()).ok as usize;
     }
     print("changing any one byte never stops the decoder; {survived} changed files still decode\n");
+    if !markers {
+        return;
+    }
     print("no start: {refusal(changed(file, 1, 0).as_str())}\n");
-    print("progressive: {refusal(changed(file, find(file, 0xc0), 0xc2).as_str())}\n");
+    print("lossless: {refusal(changed(file, find(file, 0xc0), 0xc3).as_str())}\n");
+    print("progressive frame, sequential scans: {refusal(changed(file, find(file, 0xc0), 0xc2).as_str())}\n");
     print("arithmetic coding: {refusal(changed(file, find(file, 0xc0), 0xc9).as_str())}\n");
     print("12 bits: {refusal(changed(file, find(file, 0xc0) + 3, 12).as_str())}\n");
     print("no Huffman table: {refusal(changed(file, find(file, 0xc4), 0xe5).as_str())}\n");
@@ -86,9 +94,20 @@ fn main() {
     let quarter: array(u8, 342) = QUARTER_CHROMA_RESTARTS;
     let separate: array(u8, 401) = SEPARATE_SCANS;
     let rgb: array(u8, 285) = RGB;
-    show("grey", str { data: &grey[0..209], len: 209 });
-    show("quarter chroma with restarts", str { data: &quarter[0..342], len: 342 });
-    show("one scan for each component", str { data: &separate[0..401], len: 401 });
-    show("rgb", str { data: &rgb[0..285], len: 285 });
-    damaged(str { data: &quarter[0..342], len: 342 });
+    show("grey", str { data: &grey[0..209], len: 209 }, true);
+    show("quarter chroma with restarts", str { data: &quarter[0..342], len: 342 }, true);
+    show("one scan for each component", str { data: &separate[0..401], len: 401 }, true);
+    show("rgb", str { data: &rgb[0..285], len: 285 }, true);
+    let wide_halved: array(u8, 430) = WIDE_HALVED;
+    let wide_full: array(u8, 427) = WIDE_FULL;
+    show("40 wide, quarter chroma", str { data: &wide_halved[0..430], len: 430 }, false);
+    show("40 wide, full chroma", str { data: &wide_full[0..427], len: 427 }, false);
+    let replicated = decode_replicated(str { data: &wide_halved[0..430], len: 430 });
+    if replicated.ok {
+        print("40 wide, quarter chroma replicated: at most {largest_difference(&replicated.unwrap(), false)} from the source\n");
+    }
+    let progressive: array(u8, 719) = PROGRESSIVE;
+    show("progressive with restarts", str { data: &progressive[0..719], len: 719 }, false);
+    damaged(str { data: &progressive[0..719], len: 719 }, false);
+    damaged(str { data: &quarter[0..342], len: 342 }, true);
 }

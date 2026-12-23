@@ -1,0 +1,29 @@
+use std::async::context::Context;
+use std::async::future::Future;
+use std::async::listener::Listener;
+use std::async::stream::Stream;
+use std::io_error::IoError;
+use std::result::Result;
+
+type Accept = struct {
+    listener: Option(Listener);
+};
+
+impl Future<(Listener, Result<Stream, IoError>)> for Accept {
+    mut method& poll(context: &mut Context) -> Option((Listener, Result<Stream, IoError>)) {
+        if !self.listener.present {
+            return Option((Listener, Result<Stream, IoError>))::none();
+        }
+        let listener = self.listener.take();
+        let accepted = listener.accept(context);
+        if !accepted.present {
+            self.listener = Option(Listener)::some(listener);
+            return Option((Listener, Result<Stream, IoError>))::none();
+        }
+        Option((Listener, Result<Stream, IoError>))::some((listener, accepted.unwrap()))
+    }
+}
+
+fn accept(listener: Listener) -> Accept {
+    Accept { listener: Option(Listener)::some(listener) }
+}

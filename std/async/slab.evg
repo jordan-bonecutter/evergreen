@@ -1,0 +1,63 @@
+type Slab<T> = struct {
+    items: Vec(T);
+    keys: Vec(usize);
+    places: Vec(usize);
+    free: Vec(usize);
+};
+
+impl<T> Slab<T> {
+    fn new() -> Self {
+        Self { items: Vec(T)::new(), keys: Vec(usize)::new(), places: Vec(usize)::new(), free: Vec(usize)::new() }
+    }
+
+    method& len() -> usize {
+        self.items.len
+    }
+
+    method& place(key: usize) -> Option(usize) {
+        let place = self.places.try_index(key);
+        if !place.present {
+            return Option(usize)::none();
+        }
+        let at = *place.unwrap();
+        let holder = self.keys.try_index(at);
+        if holder.present && *holder.unwrap() == key { Option(usize)::some(at) } else { Option(usize)::none() }
+    }
+
+    method& get(key: usize) -> Option(&T) {
+        let place = self.place(key);
+        if !place.present {
+            return Option(&T)::none();
+        }
+        self.items.try_index(place.unwrap())
+    }
+
+    mut method& insert(value: T) -> usize {
+        let spare = self.free.pop();
+        let key = if spare.present { spare.unwrap() } else { self.places.len };
+        if key == self.places.len {
+            self.places.push(self.items.len);
+        } else {
+            *self.places.try_index(key).unwrap() = self.items.len;
+        }
+        self.items.push(value);
+        self.keys.push(key);
+        key
+    }
+
+    mut method& remove(key: usize) -> Option(T) {
+        let place = self.place(key);
+        if !place.present || self.items.len == 0 || self.keys.len != self.items.len {
+            return Option(T)::none();
+        }
+        let at = place.unwrap();
+        let last = self.items.len - 1;
+        self.items.swap(at, last);
+        self.keys.swap(at, last);
+        let moved = *self.keys.try_index(at).unwrap();
+        *self.places.try_index(moved).unwrap() = at;
+        self.keys.pop();
+        self.free.push(key);
+        self.items.pop()
+    }
+}

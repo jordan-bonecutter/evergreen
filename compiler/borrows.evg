@@ -44,9 +44,12 @@ type Borrows = struct {
     round: usize;
     work: Vec(Freed);
     ledger: Vec(Tie);
+    shelves: Vec(Span);
     pages: Vec(Span);
     planes: Vec(usize);
     spilled: Vec(usize);
+    followed: Vec(usize);
+    following: usize;
     guarded: Vec(usize);
     doubted: Vec(usize);
     current: usize;
@@ -94,9 +97,12 @@ impl Borrows {
             round: 0,
             work: Vec(Freed)::new(),
             ledger: Vec(Tie)::new(),
+            shelves: Vec(Span)::new(),
             pages: Vec(Span)::new(),
             planes: Vec(usize)::new(),
             spilled: Vec(usize)::new(),
+            followed: Vec(usize)::new(),
+            following: 0,
             guarded: Vec(usize)::new(),
             doubted: Vec(usize)::new(),
             current: 0,
@@ -335,11 +341,32 @@ impl Borrows {
                 ties.push(Tie { holder: self.areas.place(tie.holder), origin: self.areas.place(tie.origin) });
             }
         }
-        ties.sort_by(Tie::before);
-        *self.pages.try_index(index).unwrap() = Span { start: self.ledger.len, count: ties.len };
+        let shelves = Vec(Vec(Tie))::new();
         for i in 0..ties.len {
-            self.ledger.push(ties[i]);
+            let slot = self.areas.all.try_index(ties[i].holder).unwrap().slot;
+            while shelves.len <= slot {
+                shelves.push(Vec(Tie)::new());
+            }
+            shelves.try_index(slot).unwrap().push(ties[i]);
         }
+        *self.pages.try_index(index).unwrap() = Span { start: self.shelves.len, count: shelves.len };
+        for slot in 0..shelves.len {
+            let shelf = shelves.try_index(slot).unwrap();
+            shelf.sort_by(Tie::before);
+            self.shelves.push(Span { start: self.ledger.len, count: shelf.len });
+            for i in 0..shelf.len {
+                self.ledger.push(shelf[i]);
+            }
+        }
+    }
+
+    method& shelf(from: usize) -> Span {
+        let page = *self.pages.try_index(self.current).unwrap();
+        let slot = self.areas.all.try_index(from).unwrap().slot;
+        if slot >= page.count {
+            return Span { start: 0, count: 0 };
+        }
+        *self.shelves.try_index(page.start + slot).unwrap()
     }
 
     mut method& attend(lowering: &mut Lowering, index: usize) {
@@ -352,42 +379,52 @@ impl Borrows {
     }
 
     mut method& shelved(from: usize) {
-        let page = *self.pages.try_index(self.current).unwrap();
-        let slot = self.areas.all.try_index(from).unwrap().slot;
-        let last: usize = 0;
-        let hit = false;
-        for i in page.start..page.start + page.count {
-            let tie = *self.ledger.try_index(i).unwrap();
-            if tie.holder != last {
-                last = tie.holder;
-                hit = self.areas.all.try_index(last).unwrap().slot == slot && self.areas.meets(last, from);
-            }
-            if hit {
-                self.planes.push(tie.origin);
-            }
+        let met = self.met(from);
+        for i in 0..met.count {
+            self.planes.push(self.images.try_index(met.start + i).unwrap().origin);
         }
     }
 
-    mut method& beneath(from: usize) -> Span {
-        if self.cached(from * 4) {
-            return *self.spans.try_index(from * 4).unwrap();
+    mut method& met(from: usize) -> Span {
+        if self.cached(from * 6 + 4) {
+            return *self.spans.try_index(from * 6 + 4).unwrap();
         }
-        let page = *self.pages.try_index(self.current).unwrap();
-        let slot = self.areas.all.try_index(from).unwrap().slot;
+        let shelf = self.shelf(from);
         let mark = self.found.len;
         let last: usize = 0;
         let hit = false;
-        for i in page.start..page.start + page.count {
+        for i in shelf.start..shelf.start + shelf.count {
             let tie = *self.ledger.try_index(i).unwrap();
             if tie.holder != last {
                 last = tie.holder;
-                hit = self.areas.all.try_index(last).unwrap().slot == slot && self.areas.reaches(from, last);
+                hit = self.areas.meets(last, from);
             }
             if hit {
                 self.found.push(Lent { holder: 0, origin: tie.origin, dead: false });
             }
         }
-        self.cache(from * 4, mark)
+        self.cache(from * 6 + 4, mark)
+    }
+
+    mut method& beneath(from: usize) -> Span {
+        if self.cached(from * 6 + 5) {
+            return *self.spans.try_index(from * 6 + 5).unwrap();
+        }
+        let shelf = self.shelf(from);
+        let mark = self.found.len;
+        let last: usize = 0;
+        let hit = false;
+        for i in shelf.start..shelf.start + shelf.count {
+            let tie = *self.ledger.try_index(i).unwrap();
+            if tie.holder != last {
+                last = tie.holder;
+                hit = self.areas.reaches(from, last);
+            }
+            if hit {
+                self.found.push(Lent { holder: 0, origin: tie.origin, dead: false });
+            }
+        }
+        self.cache(from * 6 + 5, mark)
     }
 
     mut method& pointees(from: usize, bits: usize) {
@@ -403,6 +440,11 @@ impl Borrows {
     }
 
     mut method& follow() {
+        self.following += 1;
+        for i in 0..self.spilled.len {
+            let area = *self.spilled.try_index(i).unwrap();
+            self.unfollowed(area);
+        }
         let next: usize = 0;
         while next < self.spilled.len {
             let from = self.spilled[next];
@@ -413,11 +455,20 @@ impl Borrows {
             let reached = self.beneath(from);
             for i in 0..reached.count {
                 let origin = self.images.try_index(reached.start + i).unwrap().origin;
-                if !self.spilled.contains(&origin) {
+                if self.unfollowed(origin) {
                     self.spilled.push(origin);
                 }
             }
         }
+    }
+
+    mut method& unfollowed(area: usize) -> bool {
+        while self.followed.len <= area {
+            self.followed.push(0);
+        }
+        let fresh = self.followed[area] != self.following;
+        self.followed[area] = self.following;
+        fresh
     }
 
     mut method& destructs(lowering: &mut Lowering, index: usize) -> bool {
@@ -1426,8 +1477,8 @@ impl Borrows {
     }
 
     mut method& image(lowering: &mut Lowering, inst: &Inst, area: usize) -> Span {
-        if self.cached(area * 4) {
-            return *self.spans.try_index(area * 4).unwrap();
+        if self.cached(area * 6) {
+            return *self.spans.try_index(area * 6).unwrap();
         }
         let wanted = *self.areas.all.try_index(area).unwrap();
         let mark = self.found.len;
@@ -1435,7 +1486,7 @@ impl Borrows {
             let argument = if wanted.slot == Areas::RESULT { Sized { place: inst.to, size: inst.size, ty: inst.ty } } else { *lowering.program.arguments.try_index(inst.list + wanted.slot).unwrap() };
             let whole = self.local(lowering, argument.place, argument.size);
             self.found.push(Lent { holder: 0, origin: self.areas.narrow(whole, wanted.low, wanted.high - wanted.low), dead: false });
-            return self.cache(area * 4, mark);
+            return self.cache(area * 6, mark);
         }
         let above = self.image(lowering, inst, wanted.parent);
         let deep = self.areas.all.try_index(wanted.parent).unwrap().how == Area::DEEP;
@@ -1447,7 +1498,7 @@ impl Borrows {
                 self.found.push(Lent { holder: 0, origin: self.areas.child(parent.origin, wanted.how, wanted.low, wanted.high), dead: parent.dead });
             }
         }
-        self.cache(area * 4, mark)
+        self.cache(area * 6, mark)
     }
 
     mut method& cached(key: usize) -> bool {
@@ -1482,7 +1533,7 @@ impl Borrows {
 
     mut method& targets(lowering: &mut Lowering, from: usize, how: usize) -> Span {
         let far = how != 0;
-        let key = from * 4 + 1 + far as usize + (how == Area::FROZEN) as usize;
+        let key = from * 6 + 1 + far as usize + (how == Area::FROZEN) as usize;
         if self.cached(key) {
             return *self.spans.try_index(key).unwrap();
         }

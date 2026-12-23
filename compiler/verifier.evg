@@ -57,6 +57,7 @@ type Verifier = struct {
     prefix: usize;
     bounds: usize;
     valued: bool;
+    asked: Option(usize);
     once: HashMap(usize, usize);
 };
 
@@ -112,6 +113,7 @@ impl Verifier {
             prefix: 0,
             bounds: 0,
             valued: false,
+            asked: Option(usize)::none(),
             once: HashMap(usize, usize)::new(),
         }
     }
@@ -132,11 +134,48 @@ impl Verifier {
             return false;
         }
         let duties = self.duties(index);
-        let proven = self.once.contains(&declaration) && duties <= *self.once.get(&declaration).unwrap() && !self.doubted(index);
+        let proven = self.once.contains(&declaration) && duties <= *self.once.get(&declaration).unwrap() && !self.doubted(index) && !self.merges(index);
         if !self.borrows.summaries.try_index(index).unwrap().blind && self.lowering.repeats(function, true) {
             self.once.insert(declaration, duties);
         }
         proven
+    }
+
+    mut method& merges(index: usize) -> bool {
+        if self.lowering.evaluator.types.merges == 0 {
+            return false;
+        }
+        let seen = Vec(usize)::new();
+        for i in 0..self.lowering.program.routines.try_index(index).unwrap().slots.len {
+            if self.merged(self.lowering.program.routines.try_index(index).unwrap().slots.try_index(i).unwrap().ty, &mut seen) {
+                return true;
+            }
+        }
+        self.lowering.evaluator.merging(self.lowering.evaluator.functions.try_index(*self.lowering.queue.try_index(index).unwrap()).unwrap().scope)
+    }
+
+    mut method& merged(ty: usize, seen: &mut Vec(usize)) -> bool {
+        if seen.contains(&ty) {
+            return false;
+        }
+        seen.push(ty);
+        let info = *self.lowering.evaluator.types.all.try_index(ty).unwrap();
+        if info.kind == TypeInfo::ARRAY || info.kind == TypeInfo::ARRAY_HEAD || info.is_pointer() {
+            return self.merged(info.of, seen);
+        }
+        let fields = if info.kind == TypeInfo::STRUCT { self.lowering.evaluator.fields(ty, 0) } else { Span { start: 0, count: 0 } };
+        for i in 0..fields.count {
+            if self.merged(self.lowering.evaluator.types.field(fields, i).ty, seen) {
+                return true;
+            }
+        }
+        let members: usize = if info.kind == TypeInfo::UNION { info.count } else { 0 };
+        for i in 0..members {
+            if self.merged(*self.lowering.evaluator.types.members.try_index(info.of + i).unwrap(), seen) {
+                return true;
+            }
+        }
+        (info.kind == TypeInfo::STRUCT || info.kind == TypeInfo::MADE) && self.lowering.evaluator.merging(info.scope)
     }
 
     method& duties(index: usize) -> usize {
@@ -219,6 +258,7 @@ impl Verifier {
         self.valueof = self.prover.function("valueof");
         self.paired = self.prover.function("paired");
         self.prefix = self.prover.function("prefix");
+        self.asked = Option(usize)::none();
         self.giants.clear();
         self.ranges = HashMap(usize, Range)::new();
         self.cells.clear();
@@ -859,6 +899,19 @@ impl Verifier {
         Spot { region: self.base + place.slot, offset: place.offset }
     }
 
+    mut method& times(left: usize, right: usize) -> usize {
+        let product = self.prover.product(left, right);
+        let by = self.prover.constant(left);
+        let other = if by.is_some() { right } else { left };
+        if by.is_none() {
+            by = self.prover.constant(right);
+        }
+        if by.is_some() {
+            self.assume(self.prover.equal(product, self.prover.product(other, self.prover.number(by.unwrap()))));
+        }
+        product
+    }
+
     mut method& know(fact: usize) {
         self.known.push(fact);
         self.prover.assume(fact);
@@ -1444,7 +1497,25 @@ impl Verifier {
             self.write(self.spot(inst.to), self.lowering.integer, self.shares(self.instance(inst).spot));
         } else if kind == Inst::SHARE {
             self.share(inst);
+        } else if kind == Inst::ASK {
+            self.ask(inst);
         }
+    }
+
+    mut method& ask(inst: Inst) {
+        let arguments = Vec(usize)::new();
+        arguments.push(self.prover.number(inst.number as isize));
+        arguments.push(self.prover.number(inst.count as isize));
+        if self.asked.is_none() {
+            self.asked = Option(usize)::some(self.prover.function("asked"));
+        }
+        let answer = self.prover.apply(self.asked.unwrap(), &arguments);
+        if inst.ty != self.lowering.known.boolean {
+            let range = self.range(inst.ty);
+            self.know(self.prover.at_most(range.low, answer));
+            self.know(self.prover.at_most(answer, range.high));
+        }
+        self.write(self.spot(inst.to), inst.ty, answer);
     }
 
     mut method& shares(spot: Spot) -> usize {
@@ -1705,7 +1776,7 @@ impl Verifier {
         } else if operator == SUB {
             self.prover.difference(left, right)
         } else if operator == MUL {
-            self.prover.product(left, right)
+            self.times(left, right)
         } else {
             self.compare(operator, left, right)
         };
@@ -1768,7 +1839,7 @@ impl Verifier {
             return self.narrowed(self.prover.difference(left, right), inst.ty);
         }
         if name == "mul" {
-            return self.narrowed(self.prover.product(left, right), inst.ty);
+            return self.narrowed(self.times(left, right), inst.ty);
         }
         if name == "div" {
             return self.quotient(left, right, inst.ty);
@@ -1786,7 +1857,7 @@ impl Verifier {
             return 0;
         }
         let quotient = self.fresh(ty);
-        let below = self.prover.product(quotient, right);
+        let below = self.times(quotient, right);
         self.assume(self.prover.at_most(zero, quotient));
         self.assume(self.prover.at_most(below, left));
         self.assume(self.prover.less(left, self.prover.sum(below, right)));

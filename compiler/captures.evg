@@ -1,0 +1,68 @@
+use capture::Capture;
+use span::Span;
+use std::map::HashMap;
+use visit::Visit;
+
+type Captures = struct {
+    bound: Vec(str);
+    origins: Vec(usize);
+    visible: usize;
+    caught: Vec(Capture);
+    held: Vec(Capture);
+    closures: HashMap(usize, Span);
+    visits: Vec(Visit);
+};
+
+impl Captures {
+    fn new() -> Self {
+        Self {
+            bound: Vec(str)::new(),
+            origins: Vec(usize)::new(),
+            visible: 0,
+            caught: Vec(Capture)::new(),
+            held: Vec(Capture)::new(),
+            closures: HashMap(usize, Span)::new(),
+            visits: Vec(Visit)::new(),
+        }
+    }
+
+    mut method& later(node: usize, how: usize) {
+        self.visits.push(Visit { node: node, how: how });
+    }
+
+    mut method& scoped(name: str, origin: usize) {
+        if self.visible == self.bound.len {
+            self.visible += 1;
+        }
+        self.bound.push(name);
+        self.origins.push(origin);
+    }
+
+    mut method& release(mark: usize) {
+        self.bound.truncate(mark);
+        self.origins.truncate(mark);
+        self.visible = usize::min(self.visible, mark);
+    }
+
+    method& binder(name: str) -> Option(usize) {
+        let i = usize::min(self.visible, self.bound.len);
+        while i != 0 {
+            i -= 1;
+            if *self.bound.try_index(i).unwrap() == name {
+                return Option(usize)::some(i);
+            }
+        }
+        Option(usize)::none()
+    }
+
+    mut method& catch(name: str, ty: usize, need: usize) {
+        for i in 0..self.caught.len {
+            if self.caught[i].name == name {
+                let most = usize::max(self.caught[i].need, need);
+                self.caught.try_index(i).unwrap().need = most;
+                return;
+            }
+        }
+        self.caught.push(Capture { name: name, ty: ty, need: need, borrowed: false });
+    }
+}

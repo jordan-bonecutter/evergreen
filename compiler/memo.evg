@@ -5,12 +5,13 @@ type Memo = struct {
     words: Vec(usize);
     keys: Vec(Span);
     values: Vec(Value);
+    merged: Vec(bool);
     slots: Vec(usize);
 };
 
 impl Memo {
     fn new() -> Self {
-        Self { words: Vec(usize)::new(), keys: Vec(Span)::new(), values: Vec(Value)::new(), slots: Vec(usize)::filled(0, 64) }
+        Self { words: Vec(usize)::new(), keys: Vec(Span)::new(), values: Vec(Value)::new(), merged: Vec(bool)::new(), slots: Vec(usize)::filled(0, 64) }
     }
 
     method& key_from(start: usize) -> Span {
@@ -55,13 +56,19 @@ impl Memo {
         Option(Value)::some(*self.values.try_index(entry - 1).unwrap())
     }
 
-    mut method& insert(key: Span, value: Value) {
+    method& merged(key: Span) -> bool {
+        let entry = *self.slots.try_index(self.slot(key)).unwrap();
+        entry != 0 && *self.merged.try_index(entry - 1).unwrap()
+    }
+
+    mut method& insert(key: Span, value: Value, merged: bool) {
         if self.keys.len * 2 >= self.slots.len {
             self.grow();
         }
         let at = self.slot(key);
         self.keys.push(key);
         self.values.push(value);
+        self.merged.push(merged);
         *self.slots.try_index(at).unwrap() = self.keys.len;
     }
 

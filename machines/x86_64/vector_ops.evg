@@ -65,3 +65,37 @@ ideal fn high_bits(result: Register, a: Register) -> list(Byte) {
 ideal fn equal_bytes(result: Register, a: Register, b: Register) -> list(Byte) {
     float_move(XMM0, a) ++ vector(EQUAL_BYTES, XMM0, b) ++ vector(TOP_BITS, result, XMM0)
 }
+
+const MULTIPLY_HIGH: Byte = 0xE5;
+const MULTIPLY_LOW: Byte = 0xD5;
+const PACK_PAIRS: Byte = 0x6B;
+const PACK_WORDS: Byte = 0x63;
+const PACK_WORDS_UNSIGNED: Byte = 0x67;
+const HIGH_WORDS_TO_PAIRS: Byte = 0x69;
+const PAIRS_TO_HALVES: Byte = 0x62;
+const HIGH_PAIRS_TO_HALVES: Byte = 0x6A;
+const HIGH_HALVES_TO_WHOLE: Byte = 0x6D;
+const WORD_SHIFTS: Byte = 0x71;
+const PAIR_SHIFTS: Byte = 0x72;
+const SHIFT_RIGHT_SIGNED_LANES = 4;
+const SHIFT_LEFT_LANES = 6;
+const SHIFT_RIGHT_LANES = 2;
+
+ideal fn retyped(result: Register, a: Register) -> list(Byte) {
+    float_move(result, a)
+}
+
+ideal fn lane_shift(opcode: Byte) -> fn {
+    ideal fn(result: Register, a: Register, count: Register) -> list(Byte) {
+        float_move(result, a) ++ to_float(XMM1, count, 8) ++ vector(opcode, result, XMM1)
+    }
+}
+
+ideal fn lane_shift_constant(group: Byte, kind: Integer, bits: Integer) -> fn {
+    ideal fn(result: Register, a: Register, count: Integer) -> list(Byte) {
+        if count >= bits {
+            return [];
+        }
+        float_move(result, a) ++ [0x66] ++ rex(false, XMM0, result) ++ [0x0F, group] ++ direct(kind, result) ++ [Byte::from(count)]
+    }
+}

@@ -2,17 +2,36 @@ use std::jpeg::bits::Bits;
 
 const LONGEST = 16;
 const MOST = 256;
+const AHEAD: u64 = 10;
+const ENTRIES = 1024;
+const MASK = 1023;
 
 type Huffman = struct {
     counts: array(u32, 17);
     firsts: array(u32, 17);
     starts: array(u32, 17);
     values: array(u8, 256);
+    ahead: array(u16, 1024);
+    coefficients: array(u32, 1024);
 };
 
+fn coefficient(symbol: u8, length: u32, slot: u32) -> u32 {
+    let size = (symbol & 15) as u32;
+    if size == 0 || length + size > 10 {
+        return 0;
+    }
+    let bits = (slot >> (10 - length - size)) & ((1 << size) - 1);
+    let value = if bits >= 1 << (size - 1) { bits as i32 } else { bits as i32 - (1 << size) as i32 + 1 };
+    ((value as u32) << 16) | (((symbol >> 4) as u32) << 8) | (length + size)
+}
+
 impl Huffman {
+    fn empty() -> Huffman {
+        Huffman { counts: [0; 17], firsts: [0; 17], starts: [0; 17], values: [0; 256], ahead: [0; 1024], coefficients: [0; 1024] }
+    }
+
     fn of(counts: str, values: str) -> Option(Huffman) {
-        let table = Huffman { counts: [0; 17], firsts: [0; 17], starts: [0; 17], values: [0; 256] };
+        let table = Self::empty();
         if counts.len != LONGEST || values.len > MOST {
             return Option(Huffman)::none();
         }
@@ -36,20 +55,44 @@ impl Huffman {
         for at in 0..values.len {
             table.values[at] = values.data[at];
         }
+        table.look_ahead();
         Option(Huffman)::some(table)
     }
 
-    method& decode(bits: &mut Bits) -> Option(u8) {
-        let code: u32 = 0;
-        for length in 1..17 {
-            let bit = bits.bit();
-            if bit.is_none() {
-                return Option(u8)::none();
+    mut method& look_ahead() {
+        for length in 1..11 {
+            let spread = 1 << (10 - length as u32);
+            for index in 0..self.counts[length] {
+                let at = (self.starts[length] + index) as usize;
+                let first = ((self.firsts[length] + index) * spread) as usize;
+                if at < MOST && first <= ENTRIES && spread as usize <= ENTRIES - first {
+                    let entry = ((length as u16) << 8) | self.values[at] as u16;
+                    for slot in first..first + spread as usize {
+                        self.ahead[slot] = entry;
+                        self.coefficients[slot] = coefficient(self.values[at], length as u32, slot as u32);
+                    }
+                }
             }
-            code = (code << 1) | bit.unwrap();
+        }
+    }
+
+    method& decode(bits: &mut Bits) -> Option(u8) {
+        let entry = self.ahead[(bits.peek(AHEAD) as usize) & MASK];
+        if entry > 255 {
+            bits.skip((entry >> 8) as u64);
+            return Option(u8)::some(entry as u8);
+        }
+        self.long_code(bits)
+    }
+
+    #[no_inline]
+    method& long_code(bits: &mut Bits) -> Option(u8) {
+        for length in 11..17 {
+            let code = bits.peek(length as u64) as u32;
             let offset = code - self.firsts[length];
             if code >= self.firsts[length] && offset < self.counts[length] {
                 let at = (self.starts[length] + offset) as usize;
+                bits.skip(length as u64);
                 return if at < MOST { Option(u8)::some(self.values[at]) } else { Option(u8)::none() };
             }
         }

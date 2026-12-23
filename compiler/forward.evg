@@ -2,10 +2,13 @@ use evaluator::Evaluator;
 use homes::Homes;
 use inst::Inst;
 use program::Program;
+use sized::Sized;
 
 fn forward(evaluator: &Evaluator, program: &mut Program) {
     let homes = Homes::new();
     for index in 0..program.routines.len {
+        let unguarded = program.routines[index].insts.take();
+        program.routines[index].insts = guarded(program, unguarded);
         homes.survey(&program.routines[index], &program.arguments);
         let insts = program.routines[index].insts.take();
         let output = Vec(Inst)::new();
@@ -36,6 +39,31 @@ fn forward(evaluator: &Evaluator, program: &mut Program) {
         }
         program.routines[index].insts = output;
     }
+    for index in 0..program.routines.len {
+        turn(evaluator, &program.routines.try_index(index).unwrap().insts, &mut program.arguments);
+    }
+}
+
+fn turn(evaluator: &Evaluator, insts: &Vec(Inst), arguments: &mut Vec(Sized)) {
+    for at in 1..insts.len {
+        let inst = insts[at];
+        let literal = insts[at - 1];
+        if inst.kind != Inst::OP || inst.count != 2 || literal.kind != Inst::LITERAL || !commutes(evaluator, inst.number) {
+            continue;
+        }
+        let first = *arguments.try_index(inst.list).unwrap();
+        let second = *arguments.try_index(inst.list + 1).unwrap();
+        if first.place == literal.to && second.place.slot != literal.to.slot {
+            *arguments.try_index(inst.list).unwrap() = second;
+            *arguments.try_index(inst.list + 1).unwrap() = first;
+        }
+    }
+}
+
+fn commutes(evaluator: &Evaluator, op: usize) -> bool {
+    let info = evaluator.ops.try_index(op).unwrap();
+    let name = evaluator.tree.declarations.try_index(evaluator.functions.try_index(info.function).unwrap().declaration).unwrap().name;
+    info.immediate.is_some() && (name == "add" || name == "mul" || name == "and" || name == "or" || name == "xor" || name == "eq" || name == "ne")
 }
 
 fn jumps(homes: &Homes, insts: &Vec(Inst), at: usize) -> bool {
@@ -61,4 +89,68 @@ fn waits(homes: &Homes, insts: &Vec(Inst), at: usize) -> bool {
     let load = insts.try_index(at).unwrap();
     let slot = literal.to.slot;
     literal.kind == Inst::LITERAL && at + 1 < insts.len && insts.try_index(at + 1).unwrap().kind == Inst::OP && *homes.width.try_index(slot).unwrap() != 0 && *homes.first.try_index(slot).unwrap() == at - 1 && *homes.last.try_index(slot).unwrap() == at + 1 && load.pointer.slot != slot && load.to.slot != slot
+}
+
+fn guarded(program: &Program, insts: Vec(Inst)) -> Vec(Inst) {
+    let output = Vec(Inst)::new();
+    let at: usize = 0;
+    while at < insts.len {
+        let end = guard_end(program, &insts, at);
+        if end == at {
+            output.push(insts[at]);
+            at += 1;
+            continue;
+        }
+        let branch = at + 3;
+        while insts.try_index(branch).unwrap().kind != Inst::BRANCH {
+            branch += 1;
+        }
+        output.push(insts[at]);
+        output.push(Inst::mark(Inst::BLOCK));
+        output.push(*insts.try_index(at + 1).unwrap());
+        output.push(*insts.try_index(at + 2).unwrap());
+        output.push(Inst::branch(1));
+        output.push(Inst::mark(Inst::END));
+        output.push(*insts.try_index(end - 2).unwrap());
+        output.push(Inst::mark(Inst::END));
+        for i in at + 3..branch {
+            output.push(*insts.try_index(i).unwrap());
+        }
+        output.push(*insts.try_index(end - 1).unwrap());
+        at = end;
+    }
+    output
+}
+
+fn guard_end(program: &Program, insts: &Vec(Inst), at: usize) -> usize {
+    if at >= insts.len || insts.len - at < 8 {
+        return at;
+    }
+    if insts[at].kind != Inst::BLOCK || insts[at + 1].kind != Inst::OP || insts[at + 2].kind != Inst::IF || insts[at + 2].from != insts[at + 1].to {
+        return at;
+    }
+    let branch = at + 3;
+    while branch < insts.len && insts[branch].kind < Inst::BLOCK {
+        branch += 1;
+    }
+    if branch >= insts.len || insts.len - branch < 5 {
+        return at;
+    }
+    if insts[branch].kind != Inst::BRANCH || insts[branch].number != 1 || insts[branch + 1].kind != Inst::ELSE {
+        return at;
+    }
+    let close = branch + 2;
+    while close < insts.len && insts[close].kind == Inst::COPY && insts[close].size == 0 {
+        close += 1;
+    }
+    if close >= insts.len || insts.len - close < 3 {
+        return at;
+    }
+    if insts[close].kind != Inst::END || insts[close + 1].kind != Inst::CALL || insts[close + 2].kind != Inst::END {
+        return at;
+    }
+    if program.routines.try_index(insts[close + 1].number).unwrap().returns() {
+        return at;
+    }
+    close + 3
 }

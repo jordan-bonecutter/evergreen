@@ -1,0 +1,36 @@
+use std::async::context::Context;
+use std::async::future::Future;
+use std::async::stream::Stream;
+use std::async::stream::poll_fill;
+use std::buf_reader::BufReader;
+
+type ByHand = struct {
+    reader: BufReader<Stream>;
+};
+
+impl Future<bool> for ByHand {
+    mut method& poll(context: &mut Context) -> Option(bool) {
+        while true {
+            while self.reader.buffered().len != 0 {
+                let wrote = self.reader.source.send(context, self.reader.buffered());
+                if !wrote.present {
+                    return Option(bool)::none();
+                }
+                let count = wrote.unwrap();
+                if !count.ok {
+                    return Option(bool)::some(false);
+                }
+                self.reader.consume(count.unwrap().min(self.reader.buffered().len));
+            }
+            let filled = poll_fill(&mut self.reader, context);
+            if !filled.present {
+                return Option(bool)::none();
+            }
+            let count = filled.unwrap();
+            if !count.ok || count.unwrap() == 0 {
+                return Option(bool)::some(count.ok);
+            }
+        }
+        Option(bool)::none()
+    }
+}

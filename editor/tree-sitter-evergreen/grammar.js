@@ -398,12 +398,16 @@ module.exports = grammar({
     // `<T, U: Shape + Other>` after a declared name: `Parser::generics`.
     type_parameters: ($) => seq('<', sepTrailing($.type_parameter, ','), '>'),
 
+    // `Store: ideal Arena<T>` names a value, not a type.
     type_parameter: ($) => seq(
       field('name', $.identifier),
-      optional(seq(
-        ':',
-        field('bound', $._type_postfix),
-        repeat(seq('+', field('bound', $._type_postfix))),
+      optional(choice(
+        seq(':', 'ideal', field('of', $._type_postfix)),
+        seq(
+          ':',
+          field('bound', $._type_postfix),
+          repeat(seq('+', field('bound', $._type_postfix))),
+        ),
       )),
     ),
 
@@ -411,11 +415,23 @@ module.exports = grammar({
     // between the brackets is what `in_arguments` lets through, which keeps
     // `i < n && j > 0` a pair of comparisons. No rule here ends in `>>`, so
     // the lexer closes `Pair<Pair<usize>>` with two `>`.
-    type_arguments: ($) => seq('<', sepTrailing($._type_argument, ','), '>'),
+    type_arguments: ($) => seq('<', sepTrailing(choice($._type_argument, $.ideal_argument), ','), '>'),
 
     _type_argument: ($) => choice(
       alias($._type_union, $.binary_expression),
       $._type_operand,
+    ),
+
+    // `Store: self.nodes`, the value an ideal parameter stands for.
+    ideal_argument: ($) => seq(
+      field('name', $.identifier),
+      ':',
+      field('value', $.ideal_path),
+    ),
+
+    ideal_path: ($) => seq(
+      $.identifier,
+      repeat(seq('.', choice($.identifier, $.number))),
     ),
 
     _type_union: ($) => prec.left(seq(
