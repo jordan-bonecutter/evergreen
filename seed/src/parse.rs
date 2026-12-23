@@ -279,6 +279,11 @@ impl Parser {
             self.expect(";")?;
             return Ok(Some(Rc::new(Item::Const { name, value })));
         }
+        if self.eat("#") {
+            self.expect("[")?;
+            self.ident()?;
+            self.expect("]")?;
+        }
         let mutable = member && self.word("mut") && matches!(self.ahead(1), Tok::Ident(next) if next == "method");
         self.at += mutable as usize;
         let ideal = self.eat_word("ideal");

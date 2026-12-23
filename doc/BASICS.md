@@ -547,6 +547,9 @@ Items are `type Name = ...;`, `const NAME = ...;`, `fn`, `ideal fn` and
 Its members go in an `impl`: a separate item for a named type, or straight
 after the type inside an ideal fn.
 
+`#[no_inline]` before a `fn` or a method keeps it a call. It is the only
+attribute.
+
 ```evg
 type Counter = struct {
     count: usize;
