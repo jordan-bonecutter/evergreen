@@ -31,6 +31,7 @@ impl Prover {
     const ROUNDS = 3;
     const SWEPT = 32;
     const CASES = 8;
+    const GAP = 3;
 
     fn new() -> Self {
         let prover = Self { terms: Terms::new(), classes: Classes::new(), inequalities: Inequalities::new(), watching: Index::new(), triggers: Vec(Trigger)::new(), matching: Index::new(), about: Index::new(), marks: Vec(Mark)::new(), literals: Vec(usize)::new(), applications: Vec(usize)::new(), frontier: Vec(usize)::new(), leaves: Vec(usize)::new(), open: Vec(usize)::new(), seen: Vec(usize)::new(), stamp: 0, blocker: 0, mirrors: Vec(usize)::new(), plain: false };
@@ -256,12 +257,13 @@ impl Prover {
         let positive = self.terms.factor(part, 0) == 1;
         let rest = if count == 2 { self.terms.child(part, 1) } else { self.terms.number(0) };
         let level = self.terms.number(offset);
-        if positive {
-            let other = self.terms.combined(rest, -1, level);
-            self.unite(first, other);
-        } else {
-            let other = self.terms.combined(first, -1, level);
-            self.unite(rest, other);
+        let lower = if positive { rest } else { first };
+        let upper = if positive { first } else { rest };
+        let other = self.terms.combined(lower, -1, level);
+        self.unite(upper, other);
+        if count == 2 && offset != 0 {
+            let back = self.terms.combined(upper, 1, level);
+            self.unite(lower, back);
         }
     }
 
@@ -390,7 +392,7 @@ impl Prover {
             let apart = self.terms.apart(self.terms.child(proposition, 0));
             self.direct(apart)
         } else if info.kind == Term::BOTH {
-            self.direct(self.terms.child(proposition, 0)) && self.direct(self.terms.child(proposition, 1))
+            self.part(self.terms.child(proposition, 0)) && self.part(self.terms.child(proposition, 1))
         } else if info.kind == Term::EITHER {
             self.direct(self.terms.child(proposition, 0)) || self.direct(self.terms.child(proposition, 1))
         } else {
@@ -398,8 +400,27 @@ impl Prover {
         }
     }
 
+    mut method& part(proposition: usize) -> bool {
+        if self.direct(proposition) {
+            return true;
+        }
+        if self.terms.all.try_index(proposition).unwrap().kind != Term::EITHER {
+            return false;
+        }
+        let mark = self.snapshot();
+        let opposite = self.terms.not(self.terms.child(proposition, 0));
+        self.accept(opposite);
+        let proved = self.direct(self.terms.child(proposition, 1));
+        self.restore(mark);
+        proved
+    }
+
     mut method& derive(goal: usize) -> bool {
         let kind = self.terms.all.try_index(goal).unwrap().kind;
+        if kind == Term::APPLY {
+            let settled = self.settled(goal);
+            self.unite(goal, settled);
+        }
         if self.holds(goal) {
             return true;
         }
@@ -409,6 +430,28 @@ impl Prover {
         let proved = self.direct(goal) || self.unit(goal) || self.searched(goal) || kind == Term::EITHER && self.split(kind, self.terms.child(goal, 0), self.terms.child(goal, 1));
         self.blocker = if proved { 0 } else { goal };
         proved
+    }
+
+    mut method& settled(term: usize) -> usize {
+        let info = *self.terms.all.try_index(term).unwrap();
+        if info.kind == Term::SUM {
+            self.terms.linear.clear();
+            self.terms.linear.shift(1, info.value);
+            for i in 0..info.count {
+                self.terms.spread(self.classes.find(self.terms.child(term, i)), self.terms.factor(term, i));
+            }
+            return if self.terms.linear.fits { self.terms.combination() } else { term };
+        }
+        if info.kind != Term::APPLY {
+            return term;
+        }
+        let parts = Vec(usize)::new();
+        for i in 0..info.count {
+            parts.push(self.settled(self.terms.child(term, i)));
+        }
+        self.terms.start(Term::APPLY, 0);
+        self.terms.key.extend(&parts);
+        self.terms.finish(info.count)
     }
 
     mut method& split(kind: usize, left: usize, right: usize) -> bool {
@@ -458,6 +501,12 @@ impl Prover {
         let mark = self.snapshot();
         let first = self.applications.len;
         self.terms.applications(goal, &mut self.applications);
+        let at = self.watching.first(self.terms.not(goal));
+        while at != 0 {
+            let entry = *self.watching.entries.try_index(at).unwrap();
+            self.terms.applications(entry.item, &mut self.applications);
+            at = entry.next;
+        }
         for i in 0..self.applications.len {
             self.instantiate(*self.applications.try_index(i).unwrap());
         }
@@ -506,7 +555,7 @@ impl Prover {
         let scanned = from;
         for round in 0..ROUNDS {
             self.sweep(goal);
-            if self.direct(goal) || self.unit(goal) {
+            if self.direct(goal) || self.unit(goal) || self.denied(goal) {
                 return true;
             }
             let end = self.classes.trail.len;
@@ -522,6 +571,52 @@ impl Prover {
             scanned = end;
         }
         false
+    }
+
+    mut method& denied(goal: usize) -> bool {
+        let info = *self.terms.all.try_index(goal).unwrap();
+        if info.kind != Term::AT_MOST || !self.inequalities.covers(self.terms.child(goal, 0), info.value - GAP as isize) {
+            return false;
+        }
+        let mark = self.snapshot();
+        let refuted = false;
+        for step in 0..GAP {
+            let slack = GAP - 1 - step;
+            let weaker = if slack != 0 { self.terms.unary(Term::AT_MOST, info.value - slack as isize, self.terms.child(goal, 0)) } else { goal };
+            refuted = self.holds(weaker) || self.against(weaker);
+            if refuted {
+                self.accept(weaker);
+            }
+        }
+        self.restore(mark);
+        refuted
+    }
+
+    mut method& against(bound: usize) -> bool {
+        let opposite = self.terms.not(bound);
+        let mark = self.snapshot();
+        self.accept(opposite);
+        let refuted = self.holds(self.terms.falsity);
+        let end = self.classes.trail.len;
+        for i in mark.steps..end {
+            let step = *self.classes.trail.try_index(i).unwrap();
+            refuted = refuted || (step.joined && self.torn(step.term));
+        }
+        for i in 0..self.open.len {
+            refuted = refuted || self.forced(*self.open.try_index(i).unwrap(), true) == self.terms.falsity;
+        }
+        self.restore(mark);
+        refuted
+    }
+
+    mut method& torn(member: usize) -> bool {
+        let root = self.classes.find(member);
+        if self.terms.all.try_index(root).unwrap().kind == Term::TRUTH {
+            return false;
+        }
+        let below = self.terms.compared(member, root, 1);
+        let above = self.terms.compared(root, member, 1);
+        self.direct(below) || self.direct(above)
     }
 
     mut method& unseen(term: usize) -> bool {
@@ -607,20 +702,35 @@ impl Prover {
 
     mut method& cases(goal: usize, from: usize) -> bool {
         let choices = Vec(usize)::new();
+        let clauses = Vec(usize)::new();
         for i in 0..self.open.len {
             let choice = self.pick(*self.open.try_index(i).unwrap());
             let opposite = self.terms.not(choice);
             if choice != 0 && choices.len < CASES && !choices.contains(&choice) && !choices.contains(&opposite) {
                 choices.push(choice);
+                clauses.push(*self.open.try_index(i).unwrap());
             }
         }
-        for i in 0..choices.len {
-            let opposite = self.terms.not(choices[i]);
-            if self.supposing(choices[i], goal, from) && self.supposing(opposite, goal, from) {
+        for i in 0..clauses.len {
+            if self.spread(clauses[i], *choices.try_index(i).unwrap(), goal, from) {
                 return true;
             }
         }
         false
+    }
+
+    mut method& spread(clause: usize, first: usize, goal: usize, from: usize) -> bool {
+        let mark = self.snapshot();
+        let proved = false;
+        let choice = first;
+        while choice != 0 && self.supposing(choice, goal, from) {
+            let opposite = self.terms.not(choice);
+            self.accept(opposite);
+            proved = self.saturated(goal, from);
+            choice = if proved { 0 } else { self.pick(clause) };
+        }
+        self.restore(mark);
+        proved
     }
 
     mut method& supposing(case: usize, goal: usize, from: usize) -> bool {

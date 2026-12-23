@@ -152,6 +152,10 @@ Handles `&&`, `||`, `!`, `=>`, `<=>` and `if`.
 and needs a contradiction in both. `a && b` is just two hypotheses. `a => b`
 is `!a || b`.
 
+A known `a || b || c` is split one way at a time: the goal under `a`, then
+under `!a && b`, then under what is left. A goal that is a conjunction with
+a `p || q` in it gets `q` from `!p`.
+
 Cost: each `||` can double the work. Ten of them stacked is a thousand
 worlds. This is the usual reason a proof is slow, and the reason to keep
 branchy code in small functions.
@@ -180,6 +184,11 @@ The solver handles statements built from integers, `+`, `-`, `<`, `<=`,
 write: it is always on, and bounded, so on a large enough problem it gives
 up rather than search. Two opposite bounds (`a <= b` and `b <= a`) make
 `a == b`, which is how `at == text.len` is known after a loop.
+
+A bound `k + 3 <= n` that the known `k + 1 <= n` does not give is tried one
+step at a time: `k + 1 == n` makes `data[k]` and `data[n - 1]` the same
+value, and if what is known of them differs, `k + 2 <= n`; then the same
+for `k + 2 == n`. At most three steps (`GAP` in `compiler/prover.evg`).
 
 How: each hypothesis is a line cutting the number space in half. Omega checks
 whether any integer point is left on the right side of all the lines. None
@@ -211,9 +220,9 @@ fact zeroed = forall(i: Integer) where 0 <= i && i < n { data[i] == 0 };
 
 **Using** a `forall`: it is a fact factory. Pick an `i`, get a fact. The
 solver picks every `i` that shows up as an index in the goal or the
-hypotheses, so `data[k]` anywhere makes it try `i = k`. If the `i` you need
-never appears in the code, the solver will not think of it. Mention it in a
-step.
+hypotheses, so `data[k]` anywhere makes it try `i = k`. An index inside the body of a named proposition counts when that
+proposition is the goal. If the `i` you need never appears in the code, the
+solver will not think of it. Mention it in a step.
 
 **Proving** a `forall`: the solver invents a brand new `i` it knows nothing
 about except the `where`, and proves the body for it. True for an unknown `i`
