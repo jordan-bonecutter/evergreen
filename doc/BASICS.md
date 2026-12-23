@@ -224,7 +224,8 @@ casts to an array of `T`: `&self.bytes.data[0..len] as &array_head(u8)`.
 `std::sort` is a merge sort over two such arrays. It moves items between
 them and has no `trustme`: its loop facts say which items of `items` and of
 `spare` still hold a `T`. A quotient is known when the dividend is
-at least 0 and the divisor above 0, so `len / 2 <= len`.
+at least 0 and the divisor above 0, so `len / 2 <= len`. An unsigned `&` is
+at most either operand, so `word & mask <= mask`.
 
 Any other cast, such as an integer to a pointer or `&T` to `&mut T`, compiles
 only inside a `by {trustme}` function.
