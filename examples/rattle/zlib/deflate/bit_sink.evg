@@ -1,3 +1,7 @@
+use common::bytes::append_word;
+
+const ROOM = 4096;
+
 type BitSink = struct {
     out: String;
     word: u64;
@@ -12,11 +16,12 @@ impl BitSink {
     mut method& put(value: u64, count: u64) {
         self.word = self.word | (value << self.count);
         self.count += count;
-        while self.count >= 8 {
-            self.out.push(self.word as u8);
-            self.word = self.word >> 8;
-            self.count -= 8;
+        if self.out.bytes.capacity - self.out.bytes.len < 8 {
+            self.out.bytes.reserve(ROOM);
         }
+        append_word(&mut self.out.bytes, self.word, (self.count >> 3) as usize);
+        self.word = self.word >> (self.count & 56);
+        self.count = self.count & 7;
     }
 
     mut method& align() {
