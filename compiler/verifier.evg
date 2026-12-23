@@ -215,16 +215,8 @@ impl Verifier {
         self.lowering.program.contracts.try_index(index).unwrap().insts.len != 0
     }
 
-    method& divides(inst: Inst) -> bool {
-        if inst.kind != Inst::OP || inst.count != 2 || self.lowering.evaluator.types.all.try_index(inst.ty).unwrap().float {
-            return false;
-        }
-        let name = self.lowering.name(self.lowering.evaluator.ops.try_index(inst.number).unwrap().function);
-        name == "div" || name == "rem"
-    }
-
     method& proves(inst: Inst) -> bool {
-        self.divides(inst) || (inst.kind == Inst::CLAIM && inst.number != Inst::GIVEN) || inst.kind == Inst::NARROW || (inst.kind == Inst::ELEMENT && inst.count == 0) || (inst.kind == Inst::HOLD && inst.number == Inst::PROVEN) || (inst.kind == Inst::SHARE && inst.number != Inst::STORED)
+        (inst.kind == Inst::OP && self.lowering.evaluator.ops.try_index(inst.number).unwrap().rule.is_some()) || (inst.kind == Inst::CLAIM && inst.number != Inst::GIVEN) || inst.kind == Inst::NARROW || (inst.kind == Inst::ELEMENT && inst.count == 0) || (inst.kind == Inst::HOLD && inst.number == Inst::PROVEN) || (inst.kind == Inst::SHARE && inst.number != Inst::STORED)
     }
 
     method& demands(index: usize) -> bool {
@@ -2053,10 +2045,11 @@ impl Verifier {
     }
 
     mut method& operate(inst: Inst) {
-        let name = self.lowering.name(self.lowering.evaluator.ops.try_index(inst.number).unwrap().function);
-        if self.divides(inst) {
-            self.divisible(inst);
+        let rule = self.lowering.evaluator.ops.try_index(inst.number).unwrap().rule;
+        if rule.is_some() {
+            self.obey(inst, rule.unwrap());
         }
+        let name = self.lowering.name(self.lowering.evaluator.ops.try_index(inst.number).unwrap().function);
         let term = self.computed(inst, name);
         if term == 0 {
             self.disturb(inst);
@@ -2065,25 +2058,27 @@ impl Verifier {
         }
     }
 
-    mut method& divisible(inst: Inst) {
-        let first = *self.lowering.program.arguments.try_index(inst.list).unwrap();
-        let second = *self.lowering.program.arguments.try_index(inst.list + 1).unwrap();
-        if self.shape(first.ty) != NUMERIC || self.shape(second.ty) != NUMERIC {
-            return;
+    mut method& obey(inst: Inst, rule: usize) {
+        let windows = Vec(Spot)::new();
+        windows.push(self.spot(inst.to));
+        for i in 0..inst.count {
+            windows.push(self.spot(self.lowering.program.arguments.try_index(inst.list + i).unwrap().place));
         }
-        let right = self.read(self.spot(second.place), second.ty);
-        if !self.prover.prove(self.prover.not(self.prover.equal(right, self.prover.number(0)))) {
-            self.lowering.fail(inst.at, "cannot prove the divisor is not zero");
+        let slots = self.lowering.program.rules.try_index(rule).unwrap().slots.len;
+        let windows = replace(Vec(Spot))(&mut self.windows, windows);
+        let base = replace(usize)(&mut self.base, self.region(slots, false));
+        let site = replace(usize)(&mut self.site, inst.at);
+        let clause = replace(str)(&mut self.clause, "where");
+        let i: usize = 0;
+        while i < self.lowering.program.rules.try_index(rule).unwrap().insts.len && self.lowering.program.rules.try_index(rule).unwrap().insts.try_index(i).unwrap().kind != Inst::SPLIT {
+            self.step(*self.lowering.program.rules.try_index(rule).unwrap().insts.try_index(i).unwrap());
+            i += 1;
         }
-        let range = self.range(first.ty);
-        if !range.signed {
-            return;
-        }
-        let left = self.read(self.spot(first.place), first.ty);
-        let lowest = self.prover.both(self.prover.equal(left, range.low), self.prover.equal(right, self.prover.number(-1)));
-        if !self.prover.prove(self.prover.not(lowest)) {
-            self.lowering.fail(inst.at, "cannot prove this is not `{self.lowering.show(first.ty)}::MIN` divided by -1");
-        }
+        self.retire(self.base, slots);
+        self.windows = windows;
+        self.base = base;
+        self.site = site;
+        self.clause = clause;
     }
 
     mut method& computed(inst: Inst, name: str) -> usize {

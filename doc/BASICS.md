@@ -497,9 +497,12 @@ A `by {trustme}` body is summarised but never rejected.
 
 ```evg
 method add(other: Self) -> Self = register_op(arithmetic(ADD));
-method div(other: Self) -> Self
+method div(other: Self) -> Self where other != 0
     = register_op(divide, operands: [RAX, ()], result: RAX, clobbers: [RDX]);
 ```
+
+An operation's `where` is proven at every use, as a call's is; it is how the
+machine says when the operation traps. An operation has no `ensures`.
 
 `register_op` takes the bytes, or an ideal function from the chosen registers
 to the bytes. `()` means any register. Each operand arrives zero-extended to

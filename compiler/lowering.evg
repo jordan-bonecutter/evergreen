@@ -76,6 +76,7 @@ type Lowering = struct {
     granted: bool;
     invariants: HashMap(usize, usize);
     facted: Vec(usize);
+    ruling: Vec(usize);
     swept: usize;
     unfolding: Vec(usize);
     hidden: usize;
@@ -150,6 +151,7 @@ impl Lowering {
             granted: false,
             invariants: HashMap(usize, usize)::new(),
             facted: Vec(usize)::new(),
+            ruling: Vec(usize)::new(),
             swept: 0,
             unfolding: Vec(usize)::new(),
             hidden: 0,
@@ -175,7 +177,7 @@ impl Lowering {
     }
 
     mut method& pending() {
-        while self.program.routines.len < self.queue.len || self.program.facts.len < self.facted.len || self.claimed < self.evaluator.types.claimed.len || self.conformed < self.evaluator.implementers.len || self.adopted < self.evaluator.adopted.len || self.swept < self.evaluator.own.len {
+        while self.program.routines.len < self.queue.len || self.program.facts.len < self.facted.len || self.program.rules.len < self.ruling.len || self.claimed < self.evaluator.types.claimed.len || self.conformed < self.evaluator.implementers.len || self.adopted < self.evaluator.adopted.len || self.swept < self.evaluator.own.len {
             if self.conformed < self.evaluator.implementers.len {
                 self.conform(self.evaluator.implementers[self.conformed]);
                 self.conformed += 1;
@@ -188,6 +190,9 @@ impl Lowering {
                 self.program.routines.push(routine);
                 let contract = self.contract(id);
                 self.program.contracts.push(contract);
+            } else if self.program.rules.len < self.ruling.len {
+                let rule = self.contract(self.ruling[self.program.rules.len]);
+                self.program.rules.push(rule);
             } else if self.program.facts.len < self.facted.len {
                 let invariant = self.invariant(self.facted[self.program.facts.len]);
                 self.program.facts.push(invariant);
@@ -803,6 +808,16 @@ impl Lowering {
         self.claim(node, how);
         self.insts.push(Inst::mark(Inst::REAL));
         self.ghost = false;
+    }
+
+    mut method& operation(function: usize, operation: Inst, ty: usize, at: usize) {
+        let declaration = self.evaluator.functions.try_index(function).unwrap().declaration;
+        let stated = self.evaluator.tree.count(self.evaluator.tree.declarations.try_index(declaration).unwrap().requires) != 0;
+        if stated && !self.evaluator.ops.try_index(operation.number).unwrap().rule.is_some() {
+            self.evaluator.ops.try_index(operation.number).unwrap().rule = Option(usize)::some(self.ruling.len);
+            self.ruling.push(function);
+        }
+        self.emit(operation, ty, at);
     }
 
     mut method& loop_facts(first: usize, how: usize) {
@@ -1536,7 +1551,7 @@ impl Lowering {
         let result_size = self.size(signature.result, at);
         let op = self.evaluator.op_of(function);
         if op != 0 {
-            self.emit(Inst::invoke(Inst::OP, op, list, count, result.place, result_size), returned, at);
+            self.operation(function, Inst::invoke(Inst::OP, op, list, count, result.place, result_size), returned, at);
         } else if self.is_ideal(function) {
             self.fail(at, "`{self.name(function)}` is ideal, so its arguments must be known at compile time");
         } else if self.ghost {
