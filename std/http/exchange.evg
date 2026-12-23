@@ -7,20 +7,20 @@ use std::http::request_parser::RequestParser;
 use std::http::response::Response;
 use std::http::response_parser::ResponseParser;
 use std::http::transfer_error::TransferError;
-use std::outcome::Outcome;
+use std::result::Result;
 use std::read::Read;
 use std::write::Write;
 
-fn read_request<S: Read>(reader: &mut BufReader<S>, limits: Limits) -> Outcome<Option(Request), TransferError> {
+fn read_request<S: Read>(reader: &mut BufReader<S>, limits: Limits) -> Result<Option(Request), TransferError> {
     let parser = RequestParser::new(limits);
     while parser.needs_more() {
         if reader.buffered().len == 0 {
             let filled = reader.fill();
             if !filled.ok {
-                return Outcome<Option(Request), TransferError>::err(TransferError::io(filled.error()));
+                return Result<Option(Request), TransferError>::err(TransferError::io(filled.error()));
             }
             if filled.unwrap() == 0 && !parser.has_started() {
-                return Outcome<Option(Request), TransferError>::ok(Option(Request)::none());
+                return Result<Option(Request), TransferError>::ok(Option(Request)::none());
             }
             if reader.buffered().len == 0 {
                 parser.end();
@@ -30,18 +30,18 @@ fn read_request<S: Read>(reader: &mut BufReader<S>, limits: Limits) -> Outcome<O
     }
     let parsed = parser.finish();
     if !parsed.ok {
-        return Outcome<Option(Request), TransferError>::err(TransferError::http(parsed.error()));
+        return Result<Option(Request), TransferError>::err(TransferError::http(parsed.error()));
     }
-    Outcome<Option(Request), TransferError>::ok(Option(Request)::some(parsed.unwrap()))
+    Result<Option(Request), TransferError>::ok(Option(Request)::some(parsed.unwrap()))
 }
 
-fn read_response<S: Read>(reader: &mut BufReader<S>, limits: Limits, to_head: bool) -> Outcome<Response, TransferError> {
+fn read_response<S: Read>(reader: &mut BufReader<S>, limits: Limits, to_head: bool) -> Result<Response, TransferError> {
     let parser = ResponseParser::new(limits, to_head);
     while parser.needs_more() {
         if reader.buffered().len == 0 {
             let filled = reader.fill();
             if !filled.ok {
-                return Outcome<Response, TransferError>::err(TransferError::io(filled.error()));
+                return Result<Response, TransferError>::err(TransferError::io(filled.error()));
             }
             if reader.buffered().len == 0 {
                 parser.end();
@@ -51,17 +51,17 @@ fn read_response<S: Read>(reader: &mut BufReader<S>, limits: Limits, to_head: bo
     }
     let parsed = parser.finish();
     if !parsed.ok {
-        return Outcome<Response, TransferError>::err(TransferError::http(parsed.error()));
+        return Result<Response, TransferError>::err(TransferError::http(parsed.error()));
     }
-    Outcome<Response, TransferError>::ok(parsed.unwrap())
+    Result<Response, TransferError>::ok(parsed.unwrap())
 }
 
-fn send<S: Read + Write>(reader: &mut BufReader<S>, request: &Request, limits: Limits) -> Outcome<Response, TransferError> {
+fn send<S: Read + Write>(reader: &mut BufReader<S>, request: &Request, limits: Limits) -> Result<Response, TransferError> {
     let bytes = String::new();
     request.write_to(&mut bytes);
     let failed = reader.source.write_all(bytes.as_str());
     if failed.is_some() {
-        return Outcome<Response, TransferError>::err(TransferError::io(failed.unwrap()));
+        return Result<Response, TransferError>::err(TransferError::io(failed.unwrap()));
     }
     read_response<S>(reader, limits, request.method.as_str() == "HEAD")
 }

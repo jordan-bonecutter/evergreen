@@ -22,6 +22,7 @@ type Prover = struct {
     seen: Vec(usize);
     stamp: usize;
     blocker: usize;
+    mirrors: Vec(usize);
 };
 
 impl Prover {
@@ -30,7 +31,7 @@ impl Prover {
     const CASES = 8;
 
     fn new() -> Self {
-        let prover = Self { terms: Terms::new(), classes: Classes::new(), inequalities: Inequalities::new(), watching: Index::new(), triggers: Vec(Trigger)::new(), matching: Index::new(), about: Index::new(), marks: Vec(Mark)::new(), literals: Vec(usize)::new(), applications: Vec(usize)::new(), frontier: Vec(usize)::new(), open: Vec(usize)::new(), seen: Vec(usize)::new(), stamp: 0, blocker: 0 };
+        let prover = Self { terms: Terms::new(), classes: Classes::new(), inequalities: Inequalities::new(), watching: Index::new(), triggers: Vec(Trigger)::new(), matching: Index::new(), about: Index::new(), marks: Vec(Mark)::new(), literals: Vec(usize)::new(), applications: Vec(usize)::new(), frontier: Vec(usize)::new(), open: Vec(usize)::new(), seen: Vec(usize)::new(), stamp: 0, blocker: 0, mirrors: Vec(usize)::new() };
         prover.marks.push(prover.snapshot());
         prover
     }
@@ -213,6 +214,38 @@ impl Prover {
             self.accept(self.terms.falsity);
         }
         self.inequalities.bound(&self.terms, self.terms.child(fact, 0), offset);
+        self.pin(self.terms.child(fact, 0), offset);
+    }
+
+    mut method& pin(part: usize, offset: isize) {
+        let count = self.terms.all.try_index(part).unwrap().count;
+        if count > 2 || self.terms.factor(part, 0).abs() != 1 || (count == 2 && self.terms.factor(part, 1) != -self.terms.factor(part, 0)) {
+            return;
+        }
+        if !self.inequalities.covers(self.mirror(part), -offset) {
+            return;
+        }
+        let first = self.terms.child(part, 0);
+        let positive = self.terms.factor(part, 0) == 1;
+        let rest = if count == 2 { self.terms.child(part, 1) } else { self.terms.number(0) };
+        let level = self.terms.number(offset);
+        if positive {
+            let other = self.terms.combined(rest, -1, level);
+            self.unite(first, other);
+        } else {
+            let other = self.terms.combined(first, -1, level);
+            self.unite(rest, other);
+        }
+    }
+
+    mut method& mirror(part: usize) -> usize {
+        while self.mirrors.len <= part {
+            self.mirrors.push(0);
+        }
+        if *self.mirrors.try_index(part).unwrap() == 0 {
+            *self.mirrors.try_index(part).unwrap() = self.terms.mirrored(part);
+        }
+        *self.mirrors.try_index(part).unwrap()
     }
 
     mut method& deny(proposition: usize) {

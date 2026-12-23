@@ -298,7 +298,7 @@ impl Parser {
         let result = self.tree.add(Node { kind: NAME, at: at, payload: Named { name: makes } });
         let parameters = self.tree.list(names);
         let bound = self.tree.list(bounds);
-        self.tree.declare(Declaration { name: name, ideal: true, parameters: parameters, result: result, requires: Tree::EMPTY, ensures: Tree::EMPTY, body: body, is_op: false, trusted: false, at: at, generic: true, bounds: bound, apart: false })
+        self.tree.declare(Declaration { name: name, ideal: true, parameters: parameters, result: result, requires: Tree::EMPTY, ensures: Tree::EMPTY, body: body, is_op: false, trusted: false, at: at, generic: true, bounds: bound, apart: false, prop: false })
     }
 
     mut method& generic_type(at: usize) -> usize {
@@ -351,6 +351,10 @@ impl Parser {
             self.at += 1;
             return self.trait_item(at);
         }
+        if !member && self.starts("prop") {
+            self.at += 1;
+            return self.prop(at);
+        }
         if self.is("type") && self.ahead_is(2, "<") {
             self.at += 1;
             return self.generic_type(at);
@@ -379,6 +383,25 @@ impl Parser {
         if self.tree.declarations.try_index(declaration).unwrap().is_op {
             self.expect(";");
         }
+        self.tree.add(Node { kind: FUNCTION, at: at, payload: Function { declaration: declaration } })
+    }
+
+    mut method& prop(at: usize) -> usize {
+        let name = self.name();
+        self.expect("(");
+        let parameters = Vec(usize)::new();
+        while !self.eat(")") {
+            let parameter = self.position();
+            parameters.push(self.tree.add(Node { kind: BINDING, at: parameter, payload: Binding { name: self.name(), value: NONE } }));
+            if !self.is(")") {
+                self.expect(",");
+            }
+        }
+        self.expect("=");
+        let body = self.expression();
+        self.expect(";");
+        let list = self.tree.list(&parameters);
+        let declaration = self.tree.declare(Declaration { name: name, ideal: false, parameters: list, result: NONE, requires: Tree::EMPTY, ensures: Tree::EMPTY, body: body, is_op: false, trusted: false, at: at, generic: false, bounds: Tree::EMPTY, apart: false, prop: true });
         self.tree.add(Node { kind: FUNCTION, at: at, payload: Function { declaration: declaration } })
     }
 
@@ -451,7 +474,7 @@ impl Parser {
         let list = self.tree.list(&parameters);
         let required = self.tree.list(&requires);
         let ensured = self.tree.list(&ensures);
-        let declaration = self.tree.declare(Declaration { name: name, ideal: ideal, parameters: list, result: result, requires: required, ensures: ensured, body: body, is_op: is_op, trusted: trusted, at: at, generic: false, bounds: Tree::EMPTY, apart: apart });
+        let declaration = self.tree.declare(Declaration { name: name, ideal: ideal, parameters: list, result: result, requires: required, ensures: ensured, body: body, is_op: is_op, trusted: trusted, at: at, generic: false, bounds: Tree::EMPTY, apart: apart, prop: false });
         if names.len == 0 {
             return declaration;
         }

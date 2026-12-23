@@ -1,7 +1,7 @@
 use std::http::headers::Headers;
 use std::http::http_error::HttpError;
 use std::http::http_error::refuse;
-use std::outcome::Outcome;
+use std::result::Result;
 use std::part::same_ignoring_case;
 use std::str::is_digit;
 use std::url::escape::hex_value;
@@ -37,7 +37,7 @@ fn hexadecimal(text: str) -> Option(usize) {
     if text.len == 0 { Option(usize)::none() } else { Option(usize)::some(value) }
 }
 
-fn agreed_length(headers: &Headers) -> Outcome<usize, HttpError> {
+fn agreed_length(headers: &Headers) -> Result<usize, HttpError> {
     let length = decimal(headers.get("Content-Length").or("").trim());
     if length.is_none() {
         return refuse<usize>(HttpError::BAD_LENGTH);
@@ -48,24 +48,24 @@ fn agreed_length(headers: &Headers) -> Outcome<usize, HttpError> {
             return refuse<usize>(HttpError::BAD_LENGTH);
         }
     }
-    Outcome<usize, HttpError>::ok(length.unwrap())
+    Result<usize, HttpError>::ok(length.unwrap())
 }
 
 impl Framing {
-    fn of(headers: &Headers) -> Outcome<Framing, HttpError> {
+    fn of(headers: &Headers) -> Result<Framing, HttpError> {
         if headers.count("Transfer-Encoding") != 0 {
             if headers.count("Transfer-Encoding") != 1 || !same_ignoring_case(headers.get("Transfer-Encoding").or("").trim(), "chunked") {
                 return refuse<Framing>(HttpError::BAD_ENCODING);
             }
-            return Outcome<Framing, HttpError>::ok(Self { chunked: true, length: Option(usize)::none() });
+            return Result<Framing, HttpError>::ok(Self { chunked: true, length: Option(usize)::none() });
         }
         if headers.count("Content-Length") == 0 {
-            return Outcome<Framing, HttpError>::ok(Self { chunked: false, length: Option(usize)::none() });
+            return Result<Framing, HttpError>::ok(Self { chunked: false, length: Option(usize)::none() });
         }
         let length = agreed_length(headers);
         if !length.ok {
             return refuse<Framing>(length.error().kind);
         }
-        Outcome<Framing, HttpError>::ok(Self { chunked: false, length: Option(usize)::some(length.unwrap()) })
+        Result<Framing, HttpError>::ok(Self { chunked: false, length: Option(usize)::some(length.unwrap()) })
     }
 }

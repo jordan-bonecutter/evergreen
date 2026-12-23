@@ -1,0 +1,54 @@
+# Performance history
+
+Millions of user-space instructions (`perf_event_open`, children
+included), one row per measured `take5` commit or `perf-guard` fix.
+"self" is `build/stage2 compiler/main.evg`; "compile" is stage2 compiling
+the day's `evg/main.evg`; "run" is the program on `input.txt`.
+
+## Self-compile
+
+| Commit | What landed | self | vs previous |
+|--------|-------------|-----:|------------:|
+| 65cdd73 | 02:00 baseline | 5,222 | |
+| d9983e4 | `try_index` returns `Option(&T)` | 5,425 | +3.9% |
+| 4acc661 | generics verified once | 4,746 | -12.5% |
+| 26653a2 | proven `Vec` index: ~1,650 `try_index(..).unwrap()` in the compiler | 6,280 | +32.3% |
+| aa5d06e | lambdas: 338 more compiler lines and the `Call` trait; same speed on the same source | 6,634 | +5.6% |
+| 88cea18 | png, jpeg, http, regex, time | 6,632 | 0 |
+| perf-guard | a comparison stays next to its `if` when `joins` wraps it in a block; `Grid` index proven | 6,161 | -7.1% |
+
+## Days
+
+Compile / run, Evergreen.
+
+| Commit | 01 | 02 | 03 | 04 | 05 | 06 | 07 | 08 | 09 | 10 | 11 | 12 |
+|--------|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 65cdd73 | 101 / 1.4 | 185 / 0.4 | 91 / 1.8 | 132 / 12.7 | 185 / 1.9 | 140 / 2.3 | 107 / 0.5 | 277 / 372 | 274 / 76.7 | 211 / 93.4 | 159 / 3.2 | 286 / 4.1 |
+| d9983e4 | 102 / 1.4 | 169 / 0.4 | 92 / 1.7 | 132 / 12.2 | 168 / 1.9 | 140 / 1.8 | 107 / 0.5 | 240 / 456 | 257 / 71.1 | 211 / 89.0 | 158 / 3.1 | 268 / 4.0 |
+| 4acc661 | 126 / 1.4 | 172 / 0.4 | 116 / 1.7 | 136 / 12.2 | 181 / 1.9 | 144 / 1.8 | 125 / 0.5 | 234 / 456 | 227 / 71.1 | 194 / 89.0 | 154 / 3.1 | 238 / 4.0 |
+| 26653a2 | 138 / 1.4 | 189 / 0.4 | 127 / 1.7 | 148 / 15.3 | 198 / 1.9 | 157 / 1.9 | 138 / 0.6 | 259 / 461 | 248 / 115.8 | 217 / 95.0 | 174 / 3.3 | 269 / 3.9 |
+| 88cea18 | 142 / 1.5 | 191 / 0.4 | 130 / 1.8 | 150 / 15.3 | 201 / 1.9 | 159 / 1.8 | 140 / 0.7 | 263 / 461 | 250 / 115.8 | 221 / 90.1 | 178 / 3.3 | 271 / 3.9 |
+| perf-guard | 134 / 1.5 | 180 / 0.4 | 122 / 1.8 | 142 / 13.9 | 189 / 1.9 | 150 / 1.8 | 132 / 0.7 | 247 / 458 | 242 / 70.6 | 208 / 88.8 | 167 / 3.1 | 255 / 3.9 |
+
+Day 8 went from 342 to 456 at 33d98d0 on purpose: the branch-free merge
+runs more instructions in fewer cycles (193M against 207M).
+
+## References
+
+rustc 1.99 `-O` and `go build` (fresh cache warmed with the standard
+library), compile / run. Compiling counts every process the driver starts.
+
+| | 01 | 02 | 03 | 04 | 05 | 06 | 07 | 08 | 09 | 10 | 11 | 12 |
+|-|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| rustc -O | 394 / 1.1 | 633 / 911 | 525 / 1.7 | 565 / 28.6 | 1,578 / 1.3 | 931 / 1.0 | 427 / 0.7 | 2,182 / 234 | 1,944 / 29.0 | 1,849 / 145 | 1,346 / 4.7 | 3,115 / 3.3 |
+| go build | 893 / 1.7 | 905 / 1,073 | 886 / 2.7 | 901 / 70.7 | 1,016 / 2.2 | 927 / 2.9 | 889 / 1.2 | 1,125 / 725 | 1,071 / 44.8 | 999 / 202 | 929 / 4.2 | 1,103 / 5.2 |
+
+## Rattle examples
+
+Run instructions (M) on the inputs of `examples/rattle/*/bench.sh`;
+the ray tracer renders stairs 32x18.
+
+| Commit | ray_tracer | zlib compress | zlib decompress | decompress python -6 | exprc compile | exprc eval |
+|--------|-----------:|--------------:|----------------:|---------------------:|--------------:|-----------:|
+| 88cea18 | 2,713 | 864 | 159 | 149 | 3,406 | 2,009 |
+| perf-guard | 2,655 | 831 | 154 | 142 | 3,396 | 1,997 |

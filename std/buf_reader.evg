@@ -1,5 +1,5 @@
 use std::io_error::IoError;
-use std::outcome::Outcome;
+use std::result::Result;
 use std::part::nothing;
 use std::read::Read;
 
@@ -42,11 +42,11 @@ impl<R> BufReader<R> {
         }
     }
 
-    mut method& fill() -> Outcome<usize, IoError> {
+    mut method& fill() -> Result<usize, IoError> {
         self.compact();
         let room = self.buffer.len - self.end;
         if room == 0 {
-            return Outcome<usize, IoError>::ok(0);
+            return Result<usize, IoError>::ok(0);
         }
         let got = self.source.read(&mut self.buffer.data[self.end..self.buffer.len] as &mut array_head(u8), room);
         if !got.ok {
@@ -54,34 +54,34 @@ impl<R> BufReader<R> {
         }
         let count = got.unwrap().min(room);
         self.end += count;
-        Outcome<usize, IoError>::ok(count)
+        Result<usize, IoError>::ok(count)
     }
 
-    mut method& read_byte() -> Outcome<Option(u8), IoError> {
+    mut method& read_byte() -> Result<Option(u8), IoError> {
         if self.start == self.end {
             let filled = self.fill();
             if !filled.ok {
-                return Outcome<Option(u8), IoError>::err(filled.error());
+                return Result<Option(u8), IoError>::err(filled.error());
             }
         }
         if self.start == self.end {
-            return Outcome<Option(u8), IoError>::ok(Option(u8)::none());
+            return Result<Option(u8), IoError>::ok(Option(u8)::none());
         }
         let byte = self.buffer[self.start];
         self.start += 1;
-        Outcome<Option(u8), IoError>::ok(Option(u8)::some(byte))
+        Result<Option(u8), IoError>::ok(Option(u8)::some(byte))
     }
 
-    mut method& read_until(last: u8, into: &mut String, most: usize) -> Outcome<bool, IoError> {
+    mut method& read_until(last: u8, into: &mut String, most: usize) -> Result<bool, IoError> {
         let room = most;
         while room != 0 {
             if self.start == self.end {
                 let filled = self.fill();
                 if !filled.ok {
-                    return Outcome<bool, IoError>::err(filled.error());
+                    return Result<bool, IoError>::err(filled.error());
                 }
                 if self.start == self.end {
-                    return Outcome<bool, IoError>::ok(false);
+                    return Result<bool, IoError>::ok(false);
                 }
             }
             let unread = self.buffered();
@@ -96,10 +96,10 @@ impl<R> BufReader<R> {
             into.push_str(str { data: &unread.data[0..taken], len: taken });
             self.consume(taken);
             if found {
-                return Outcome<bool, IoError>::ok(true);
+                return Result<bool, IoError>::ok(true);
             }
             room -= taken;
         }
-        Outcome<bool, IoError>::ok(false)
+        Result<bool, IoError>::ok(false)
     }
 }

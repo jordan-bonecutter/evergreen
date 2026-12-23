@@ -3,7 +3,7 @@ use std::http::http_error::HttpError;
 use std::http::http_error::refuse;
 use std::http::request::Request;
 use std::http::response::Response;
-use std::outcome::Outcome;
+use std::result::Result;
 use std::part::head;
 use std::part::tail;
 use std::part::until;
@@ -53,20 +53,20 @@ fn after(text: str, at: usize) -> str where at <= text.len {
     tail(text, (at + 1).min(text.len))
 }
 
-fn version(text: str) -> Outcome<u8, HttpError> {
+fn version(text: str) -> Result<u8, HttpError> {
     if !text.starts_with("HTTP/") {
         return refuse<u8>(HttpError::BAD_START_LINE);
     }
     if text == "HTTP/1.1" {
-        return Outcome<u8, HttpError>::ok(1);
+        return Result<u8, HttpError>::ok(1);
     }
     if text == "HTTP/1.0" {
-        return Outcome<u8, HttpError>::ok(0);
+        return Result<u8, HttpError>::ok(0);
     }
     refuse<u8>(HttpError::BAD_VERSION)
 }
 
-fn parse_headers(lines: &mut Split) -> Outcome<Headers, HttpError> {
+fn parse_headers(lines: &mut Split) -> Result<Headers, HttpError> {
     let headers = Headers::new();
     for raw in lines {
         let line = line_of(raw);
@@ -74,17 +74,17 @@ fn parse_headers(lines: &mut Split) -> Outcome<Headers, HttpError> {
         let name = head(line, colon);
         let value = after(line, colon).trim();
         if line.len == 0 {
-            return Outcome<Headers, HttpError>::ok(headers);
+            return Result<Headers, HttpError>::ok(headers);
         }
         if colon == line.len || !is_token(name) || !is_value(value) {
             return refuse<Headers>(HttpError::BAD_HEADER);
         }
         headers.add(name, value);
     }
-    Outcome<Headers, HttpError>::ok(headers)
+    Result<Headers, HttpError>::ok(headers)
 }
 
-fn parse_request(text: str) -> Outcome<Request, HttpError> {
+fn parse_request(text: str) -> Result<Request, HttpError> {
     let lines = text.split('\n');
     let line = line_of(lines.next().or(""));
     let method = head(line, until(line, " "));
@@ -104,7 +104,7 @@ fn parse_request(text: str) -> Outcome<Request, HttpError> {
     let request = Request::new(method, target);
     request.minor = minor.unwrap();
     request.headers = headers.unwrap();
-    Outcome<Request, HttpError>::ok(request)
+    Result<Request, HttpError>::ok(request)
 }
 
 fn parse_status(text: str) -> Option(u16) {
@@ -114,7 +114,7 @@ fn parse_status(text: str) -> Option(u16) {
     u16::parse(text)
 }
 
-fn parse_response(text: str) -> Outcome<Response, HttpError> {
+fn parse_response(text: str) -> Result<Response, HttpError> {
     let lines = text.split('\n');
     let line = line_of(lines.next().or(""));
     let minor = version(head(line, until(line, " ")));
@@ -139,5 +139,5 @@ fn parse_response(text: str) -> Outcome<Response, HttpError> {
     response.reason = "{reason}";
     response.minor = minor.unwrap();
     response.headers = headers.unwrap();
-    Outcome<Response, HttpError>::ok(response)
+    Result<Response, HttpError>::ok(response)
 }
