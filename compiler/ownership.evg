@@ -32,43 +32,10 @@ impl Ownership {
             self.answers.push(UNKNOWN);
         }
         if self.answers[ty] == UNKNOWN {
-            let holds = self.holds(evaluator, ty);
+            let holds = evaluator.moves(ty);
             *self.answers.try_index(ty).unwrap() = if holds { OWNING } else { PLAIN };
         }
         *self.answers.try_index(ty).unwrap() == OWNING
-    }
-
-    mut method& holds(evaluator: &mut Evaluator, ty: usize) -> bool {
-        let kind = evaluator.types.all.try_index(ty).unwrap().kind;
-        if evaluator.types.all.try_index(ty).unwrap().abstract {
-            return !evaluator.copies(ty);
-        }
-        if kind == TypeInfo::OWNED || kind == TypeInfo::SHARED || evaluator.unique(ty) {
-            return true;
-        }
-        if kind == TypeInfo::ARRAY {
-            return evaluator.types.all.try_index(ty).unwrap().count != 0 && self.owning(evaluator, evaluator.types.all.try_index(ty).unwrap().of);
-        }
-        if kind == TypeInfo::UNION {
-            for i in 0..evaluator.types.all.try_index(ty).unwrap().count {
-                if self.owning(evaluator, *evaluator.types.members.try_index(evaluator.types.all.try_index(ty).unwrap().of + i).unwrap()) {
-                    return true;
-                }
-            }
-        }
-        if kind == TypeInfo::STRUCT {
-            let fields = evaluator.fields(ty, 0);
-            let union = false;
-            for i in 0..fields.count {
-                let field = evaluator.types.field(fields, i).ty;
-                if self.owning(evaluator, field) {
-                    return true;
-                }
-                union = union || evaluator.types.all.try_index(field).unwrap().kind == TypeInfo::UNION;
-            }
-            return !union && destructor(evaluator, ty) != 0;
-        }
-        false
     }
 
     mut method& sharing(evaluator: &mut Evaluator, ty: usize) -> bool {

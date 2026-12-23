@@ -140,6 +140,7 @@ impl Verifier {
     mut method& all() {
         for index in 0..self.lowering.program.routines.len {
             if !self.proven(index) && self.wanted(index) {
+                self.lowering.serving = index;
                 self.verify(index);
             }
             self.strip(index);
@@ -725,7 +726,7 @@ impl Verifier {
 
     mut method& region(count: usize, shared: bool) -> usize {
         for i in 0..count {
-            self.exposed.push(Exposure { shared: shared, remote: shared, vague: false, held: 0, origin: Origin::none(), planes: Span { start: 0, count: 0 }, frozen: false });
+            self.exposed.push(Exposure { shared: shared, remote: shared, vague: false, held: 0, origin: Origin::none(), planes: Span { start: 0, count: 0 }, frozen: false, recent: 0 });
         }
         self.exposed.len - count
     }
@@ -1251,14 +1252,19 @@ impl Verifier {
         }
     }
 
-    method& find(spot: Spot, size: usize, kind: usize) -> usize {
+    mut method& find(spot: Spot, size: usize, kind: usize) -> usize {
         let left = self.exposed.try_index(spot.region).unwrap().held;
+        let recent = self.exposed.try_index(spot.region).unwrap().recent;
+        if left != 0 && recent < self.cells.len && self.cells[recent].covers(spot, size, kind) {
+            return recent;
+        }
         let at = self.cells.len;
         while left != 0 && at != 0 {
             at -= 1;
             let cell = self.cells.try_index(at).unwrap();
             if cell.region == spot.region {
                 if cell.covers(spot, size, kind) {
+                    self.exposed.try_index(spot.region).unwrap().recent = at;
                     return at;
                 }
                 left -= 1;
@@ -1267,17 +1273,18 @@ impl Verifier {
         self.cells.len
     }
 
-    method& twin(at: usize, cell: Cell) -> usize {
+    mut method& twin(at: usize, cell: Cell) -> usize {
         if at < self.cells.len && self.cells[at].covers(cell.spot(), cell.size, cell.kind) { at } else { self.find(cell.spot(), cell.size, cell.kind) }
     }
 
-    method& found(spot: Spot, size: usize, kind: usize) -> Option(Cell) {
+    mut method& found(spot: Spot, size: usize, kind: usize) -> Option(Cell) {
         let at = self.find(spot, size, kind);
         if at < self.cells.len { Option(Cell)::some(self.cells[at]) } else { Option(Cell)::none() }
     }
 
     mut method& remember(cell: Cell) {
         self.exposed.try_index(cell.region).unwrap().held += 1;
+        self.exposed.try_index(cell.region).unwrap().recent = self.cells.len;
         self.cells.push(cell);
     }
 

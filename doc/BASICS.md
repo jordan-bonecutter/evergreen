@@ -70,8 +70,17 @@ An `impl<T, A>` repeats the names, and its members are for every `A`. An
 `impl` that names a type in a parameter's place holds members for those
 instances only: `impl<T> Buffer<T, Global>`, which the default lets one
 write `impl<T> Buffer<T>`, gives `Buffer<u8>::new()` and not
-`Buffer<u8, Arena>::new()`; `impl Buffer<u8>` holds what only bytes have. It
-cannot claim a trait, and a default in an `impl` header is refused.
+`Buffer<u8, Arena>::new()`; `impl Buffer<u8>` holds what only bytes have. A
+default in an `impl` header is refused.
+
+Such an `impl` may give those instances a trait: with `impl<T> Drop for
+Buffer<T>`, `Buffer<u8>` implements `Drop` and `Buffer<u8, Arena>` does not,
+so passing the second where a `Drop` is asked for is an error there. Inside
+a generic, `Buffer<T, A>` implements the trait only when an `impl` covers
+every `A` the generic allows. Two impls of one trait may not cover the same
+instance: `impl<T> Small for Pair<T, u8>` and `impl<U> Small for Pair<u16,
+U>` are refused at the second, which names `Pair<u16, u8>`. `!Copy` is for
+every instance or none.
 
 A trait is a set of members a type may implement:
 
@@ -91,6 +100,17 @@ member must have the declared signature, and is proven against the trait's
 contract: the trait's `where` must be enough for it and its `ensures` must
 give the trait's. A member the trait gives a body is inherited. A parameter
 bound `<T: Shape + Other>` is checked wherever the generic is applied.
+
+Two traits may declare a member of the same name, and a type may implement
+both: each trait's members are in that trait's part of the type. A name only
+one of them has is used bare, as before: `x.next()`, `X::Item`. A name two of
+them have is written through the trait, `X::Holder::Item`,
+`X::Tagged::label(&x)`, and the bare name is an error that lists the traits.
+Where the type came in through a bound, the bound says which: with `H:
+Holder`, `H::Item` and `holder.label()` are `Holder`'s whatever else the
+type implements; with `T: Holder + Tagged`, `T::Holder::label(value)`. A
+member written in an `impl` without a trait may not share a name with a
+trait's member, and one `impl Trait for X` gives each name once.
 
 A generic body is checked once, knowing `T` only by its bounds: it may call
 the bounds' members and `drop`, and cannot read its fields or compare it with
@@ -345,6 +365,18 @@ update self.initialized_up_to_length with {
 
 A union of plain members is copied and keeps its tag, which is why `pop`
 writes the `()` itself: `Vec(u64)` needs it.
+
+A union cannot go out of scope while one of its members needs a drop: at
+its scope's end, an overwrite, a `return` or as a temporary it is an error
+(`` `held` is still `Loud | u64` when its scope ends ``). Say the member
+with `as`, which moves it out (`as ()` too), or move the union on. A struct
+holding one does this in its `drop`, on every path, as `Option` and
+`Result` do. A type needs no drop when it has no `drop` and holds nothing
+that needs one (numbers, `bool`, `()`, references, `!Copy` types without a
+`drop`, and structs, tuples, arrays and unions of those); a union of such
+members is dropped as nothing. An unknown `T` needs one unless it is
+`Copy`. `std::mem::forget` is the one way past the rule: a `by {trustme}`
+function that skips the value's drop.
 
 A `&mut` slice lent to a call forgets the items inside it and no others. The
 callee's `ensures` says what they hold afterwards:
