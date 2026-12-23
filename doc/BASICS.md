@@ -576,10 +576,21 @@ String)` on each hole. Write `\{` for a brace.
 | `std::alloc` | `make(T)(value)` puts a value behind an `owned(T)` and `unmake(T)(pointer)` takes it back |
 | `std::io` | `print`, `eprint`, `panic` |
 | `std::fs`, `std::env` | `read_file(path)`, `argument(i)` |
+| `std::outcome` | `Outcome<T, E>`: `ok`, `err`, the field `ok`, `unwrap()` where `ok` is proven, `error()` where it is not, `or` |
+| `std::read`, `std::write` | traits: `Read::read(into, room)` fills bytes that are already there, `Write::write(bytes)`, `write_all` |
+| `std::buf_reader`, `std::buf_writer` | `BufReader<R>`: `fill`, `buffered`, `consume`, `read_byte`, `read_until`. `BufWriter<W>`: `write`, `flush` |
+| `std::part` | proven pieces of a `str`: `head`, `tail`, `part`, `until(text, stops)`, `same_ignoring_case` |
+| `std::net` | x86_64-linux only. `ipv4::Ipv4`, `socket_addr::SocketAddr` (`parse`), `tcp_listener::TcpListener` (`bind`, `accept`, `local_addr`), `tcp_stream::TcpStream` (`connect`, `Read`, `Write`, `stop_writing`). A socket closes when dropped |
+| `std::url` | `url::Url::parse`, `query::Query` (`parse`, `get`), `escape::escape`, `unescape` |
+| `std::http` | no I/O: `Request`, `Response`, `Headers`, `RequestParser` and `ResponseParser` (`feed(bytes)` returns how many it used, `needs_more`, `end`, `finish`), `Limits`. Over any `Read + Write`: `exchange::send`, `serve_connection` with a `Handler`. Over TCP: `server::serve(listener, handler, limits)`, `client::get(url)`, `post(url, kind, body)` |
 | `core::integer` | `power(T)`, `digit_counter(T)`: `const pow = power(u64);` |
 
 Integers have `parse`, `format`, `hash`, `min`, `max`, `count_ones`, and
 signed ones `abs`. `v[i]` and `text[i]` panic past the end.
+
+A library that needs a system call the platform lacks imports it from a
+platform file other platforms do not have: `std::net` uses
+`platform::sockets`, so a wasm32-wasi program that names it does not compile.
 
 `grep trustme std` is short: the allocator (`std::alloc`), `mem::replace`,
 `String::leak`, and two claims about the system, `fs::receive` (how much `read` filled) and

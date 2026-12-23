@@ -4,6 +4,8 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 compiler=${1:?usage: check.sh path/to/evergreen-compiler}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-(cd "$here" && "$compiler" loopback.evg -o "$work/loopback")
+for program in loopback server fetch; do
+	(cd "$here" && "$compiler" "$program.evg" -o "$work/$program")
+done
 "$work/loopback" | cmp - "$here/loopback.out"
-echo "http ok"
+python3 "$here/check.py" "$work"
