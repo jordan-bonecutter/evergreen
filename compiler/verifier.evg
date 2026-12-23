@@ -1046,7 +1046,7 @@ impl Verifier {
         if at < self.cells.len && self.shape(self.cells[at].ty) == self.shape(ty) {
             return self.cells.try_index(at).unwrap().term;
         }
-        let term = if self.is_item(spot, ty) { self.item(spot, ty) } else { self.fresh(ty) };
+        let term = if self.valued && self.is_item(spot, ty) { self.item(spot, ty) } else { self.fresh(ty) };
         let cell = Cell { region: spot.region, offset: spot.offset, size: size, term: term, ty: ty, kind: Cell::VALUE };
         let found = self.find(spot, size, Cell::VALUE);
         if found < self.cells.len {
@@ -1095,7 +1095,7 @@ impl Verifier {
 
     mut method& item(spot: Spot, ty: usize) -> usize {
         let origin = self.exposed.try_index(spot.region).unwrap().origin;
-        let held = if self.valued { self.found(origin.array, FAR, Cell::VALUES) } else { Option(Cell)::none() };
+        let held = self.found(origin.array, FAR, Cell::VALUES);
         if held.is_none() {
             return self.fresh(ty);
         }
@@ -1536,7 +1536,7 @@ impl Verifier {
         }
         if inst.count != Inst::STATED {
             let tags = self.found(whole, 1, Cell::MAP);
-            let values = self.found(whole, FAR, Cell::VALUES);
+            let values = if self.valued { self.found(whole, FAR, Cell::VALUES) } else { Option(Cell)::none() };
             self.forget(whole.region, whole.offset, whole.offset + self.reach(inst.ty));
             if tags.is_some() {
                 self.remember(tags.unwrap());
