@@ -1,6 +1,7 @@
 use borrows::Borrows;
 use cell::Cell;
 use exposure::Exposure;
+use factored::Factored;
 use fork::Fork;
 use giant::Giant;
 use inst::Inst;
@@ -60,6 +61,7 @@ type Verifier = struct {
     valued: bool;
     asked: Option(usize);
     once: HashMap(usize, usize);
+    products: Vec(Factored);
 };
 
 impl Verifier {
@@ -117,6 +119,7 @@ impl Verifier {
             valued: false,
             asked: Option(usize)::none(),
             once: HashMap(usize, usize)::new(),
+            products: Vec(Factored)::new(),
         }
     }
 
@@ -273,6 +276,7 @@ impl Verifier {
         self.giants.clear();
         self.ranges = HashMap(usize, Range)::new();
         self.cells.clear();
+        self.products.clear();
         self.wiped.clear();
         self.valued = false;
         self.pointees.clear();
@@ -919,8 +923,43 @@ impl Verifier {
         }
         if by.is_some() {
             self.assume(self.prover.equal(product, self.prover.product(other, self.prover.number(by.unwrap()))));
+            return product;
         }
+        let made = Factored { product: product, left: left, right: right };
+        for i in 0..self.products.len {
+            if self.products.try_index(i).unwrap().product == product {
+                return product;
+            }
+        }
+        let zero = self.prover.number(0);
+        let both = self.prover.both(self.prover.at_most(zero, left), self.prover.at_most(zero, right));
+        self.assume(self.prover.implies(both, self.prover.at_most(zero, product)));
+        for i in 0..self.products.len {
+            self.ordered(made, *self.products.try_index(i).unwrap());
+        }
+        self.products.push(made);
         product
+    }
+
+    mut method& ordered(one: Factored, other: Factored) {
+        if one.left == other.left {
+            self.stepped(one.product, one.right, other.product, other.right, one.left);
+        } else if one.right == other.right {
+            self.stepped(one.product, one.left, other.product, other.left, one.right);
+        } else if one.left == other.right {
+            self.stepped(one.product, one.right, other.product, other.left, one.left);
+        } else if one.right == other.left {
+            self.stepped(one.product, one.left, other.product, other.right, one.right);
+        }
+    }
+
+    mut method& stepped(first: usize, a: usize, second: usize, b: usize, shared: usize) {
+        let zero = self.prover.number(0);
+        let counted = self.prover.at_most(zero, shared);
+        let up = self.prover.both(counted, self.prover.less(a, b));
+        self.assume(self.prover.implies(up, self.prover.at_most(self.prover.sum(first, shared), second)));
+        let down = self.prover.both(counted, self.prover.less(b, a));
+        self.assume(self.prover.implies(down, self.prover.at_most(self.prover.sum(second, shared), first)));
     }
 
     mut method& know(fact: usize) {
