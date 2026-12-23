@@ -29,6 +29,7 @@ type Backend = struct {
     header: usize;
     registers: Vec(Value);
     allocatable: usize;
+    floats: usize;
     code: Vec(u8);
     transfers: HashMap(Transfer, Span);
     forms: HashMap(u64, Span);
@@ -88,6 +89,7 @@ impl Backend {
             start: evaluator.target_function(platform, "start"),
             header: evaluator.target_function(platform, "header"),
             allocatable: allocatable,
+            floats: floats.span().count,
             kept: Homes::kept(allocatable),
             registers: registers,
             evaluator: evaluator,
@@ -201,6 +203,15 @@ impl Backend {
 
     method& home(place: Place) -> Option(usize) {
         self.homes.registers[place.slot]
+    }
+
+    method& floating(register: usize) -> bool {
+        register >= self.allocatable && register < self.allocatable + self.floats
+    }
+
+    method& suited(place: Place, like: usize) -> Option(usize) {
+        let home = self.home(place);
+        if home.is_some() && self.floating(home.unwrap()) == self.floating(like) { home } else { Option(usize)::none() }
     }
 
     method& target(place: Place) -> usize {
@@ -556,8 +567,8 @@ impl Backend {
         let plan = self.plan(inst.number);
         let argument = self.program.arguments[inst.list];
         let scratch = self.operands[plan.operands.start];
-        let from = if self.pinned[plan.operands.start] { scratch } else { self.home(argument.place).or(scratch) };
-        let result = if plan.fixed { plan.result.unwrap() } else { self.home(inst.to).or(scratch) };
+        let from = if self.pinned[plan.operands.start] { scratch } else { self.suited(argument.place, scratch).or(scratch) };
+        let result = if plan.fixed { plan.result.unwrap() } else { self.suited(inst.to, plan.result.unwrap()).or(plan.result.unwrap()) };
         self.pass(self.registers[result]);
         self.pass(self.registers[from]);
         self.pass(Value::integer(Integer128::from(self.bits(literal.list, literal.count))));
@@ -811,7 +822,8 @@ impl Backend {
         for i in 0..inst.count {
             let argument = self.program.arguments[inst.list + i];
             let register = self.operands[plan.operands.start + i];
-            if self.pinned[plan.operands.start + i] {
+            let suited = self.suited(argument.place, register);
+            if self.pinned[plan.operands.start + i] || (suited.is_none() && self.home(argument.place).is_some()) {
                 self.bring(argument.place, self.word(argument.size), register);
             } else {
                 register = self.fetch(argument.place, self.word(argument.size), register);
@@ -826,7 +838,7 @@ impl Backend {
         let plan = self.plan(inst.number);
         let form = self.gather(inst, plan);
         let result = plan.result.or(FIRST);
-        let home = self.home(inst.to);
+        let home = self.suited(inst.to, result);
         let direct = !plan.fixed && home.is_some();
         for i in 1..self.chosen.len {
             direct = direct && self.chosen[i] != home.or(FIRST);

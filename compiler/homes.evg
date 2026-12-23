@@ -75,7 +75,7 @@ impl Homes {
     mut method& assign(routine: &Routine, arguments: &Vec(Sized), count: usize, all: usize) {
         self.survey(routine, arguments);
         self.widen();
-        self.settle(routine, count, all);
+        self.settle(routine, arguments, count, all);
         self.site(routine);
     }
 
@@ -165,7 +165,7 @@ impl Homes {
         }
     }
 
-    mut method& settle(routine: &Routine, count: usize, all: usize) {
+    mut method& settle(routine: &Routine, arguments: &Vec(Sized), count: usize, all: usize) {
         let none = routine.slots.len;
         self.heads.clear();
         self.after.clear();
@@ -217,10 +217,31 @@ impl Homes {
             let taken: u64 = if calling { 0 } else { self.busy[at] };
             let slot = self.heads[at];
             while slot != none {
-                self.house(slot, at, taken, self.calls[self.last[slot]] > self.calls[at + 1], none);
+                let crossing = self.calls[self.last[slot]] > self.calls[at + 1];
+                if !self.inherit(routine.insts.index(at), arguments, slot, taken, crossing) {
+                    self.house(slot, at, taken, crossing, none);
+                }
                 slot = self.after[slot];
             }
         }
+    }
+
+    mut method& inherit(inst: &Inst, arguments: &Vec(Sized), slot: usize, taken: u64, crossing: bool) -> bool {
+        if inst.kind != Inst::OP || inst.count == 0 || inst.to.slot != slot {
+            return false;
+        }
+        let dying = arguments.index(inst.list).place.slot;
+        let home = self.registers[dying];
+        if home.is_none() || self.last[dying] != self.first[slot] || self.float[dying] != self.float[slot] {
+            return false;
+        }
+        let register = home.unwrap();
+        if self.held[register] != dying || taken & bit(register) != 0 || (crossing && (self.float[slot] || register >= self.bound)) {
+            return false;
+        }
+        self.held[register] = slot;
+        self.registers[slot] = home;
+        true
     }
 
     mut method& evict(at: usize, none: usize) {

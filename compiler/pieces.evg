@@ -1,0 +1,374 @@
+use homes::bit;
+use homes::whole;
+use inst::Inst;
+use place::Place;
+use program::Program;
+use routine::Routine;
+use sized::Sized;
+use storage::Storage;
+
+type Pieces = struct {
+    sizes: Vec(usize);
+    cuts: Vec(u64);
+    fixed: Vec(bool);
+    atoms: Vec(Sized);
+    first: Vec(usize);
+    moved: Vec(usize);
+    output: Vec(Inst);
+};
+
+impl Pieces {
+    const LARGEST = 64;
+    const WHOLE = usize::MAX;
+
+    fn new() -> Self {
+        Self { sizes: Vec(usize)::new(), cuts: Vec(u64)::new(), fixed: Vec(bool)::new(), atoms: Vec(Sized)::new(), first: Vec(usize)::new(), moved: Vec(usize)::new(), output: Vec(Inst)::new() }
+    }
+
+    mut method& plan(routine: &Routine, arguments: &Vec(Sized)) -> bool {
+        self.sizes.clear();
+        self.fixed.clear();
+        for i in 0..routine.slots.len {
+            let slot = routine.slots.index(i);
+            self.sizes.push(slot.size);
+            self.fixed.push(slot.incoming.is_some() || slot.size < 2 || slot.size > LARGEST);
+        }
+        let settled = false;
+        while !settled {
+            self.cuts = Vec(u64)::filled(0, routine.slots.len);
+            self.atoms.clear();
+            for at in 0..routine.insts.len {
+                self.visit(routine.insts.index(at), arguments);
+            }
+            self.balance(routine);
+            settled = !self.broken();
+        }
+        for slot in 0..self.cuts.len {
+            if self.split(slot) {
+                return true;
+            }
+        }
+        false
+    }
+
+    method& split(slot: usize) -> bool {
+        !self.fixed[slot] && self.cuts[slot] != 0
+    }
+
+    mut method& visit(inst: &Inst, arguments: &Vec(Sized)) {
+        let kind = inst.kind;
+        if kind == Inst::LITERAL {
+            self.range(inst.to, inst.count);
+        } else if kind == Inst::COPY {
+            self.range(inst.from, inst.size);
+            self.range(inst.to, inst.size);
+        } else if kind == Inst::ADDRESS {
+            self.fixed[inst.from.slot] = true;
+            self.atom(inst.to, 8, 0);
+        } else if kind == Inst::DATA_ADDRESS {
+            self.atom(inst.to, 8, 0);
+        } else if kind == Inst::LOAD {
+            self.atom(inst.pointer, 8, 0);
+            self.range(inst.to, inst.size);
+        } else if kind == Inst::STORE {
+            self.atom(inst.pointer, 8, 0);
+            self.range(inst.from, inst.size);
+        } else if kind == Inst::ELEMENT {
+            self.atom(inst.pointer, 8, 0);
+            self.atom(inst.from, inst.size, 0);
+            self.atom(inst.to, 8, 0);
+        } else if kind == Inst::OFFSET {
+            self.atom(inst.pointer, 8, 0);
+            self.atom(inst.to, 8, 0);
+        } else if kind == Inst::OP || kind == Inst::CALL {
+            for i in 0..inst.count {
+                let argument = arguments.index(inst.list + i);
+                self.passed(argument.place, argument.size, argument.ty);
+            }
+            self.passed(inst.to, inst.size, inst.ty);
+        } else if kind == Inst::IF || kind == Inst::RETURN {
+            self.passed(inst.from, inst.size, 0);
+        }
+    }
+
+    mut method& passed(place: Place, size: usize, ty: usize) {
+        if whole(size) {
+            self.atom(place, size, ty);
+        } else if size != 0 {
+            self.fixed[place.slot] = true;
+        }
+    }
+
+    mut method& atom(place: Place, size: usize, ty: usize) {
+        self.range(place, size);
+        if size != 0 && !self.fixed[place.slot] {
+            self.atoms.push(Sized { place: place, size: size, ty: ty });
+        }
+    }
+
+    mut method& range(place: Place, size: usize) {
+        if size != 0 && !self.fixed[place.slot] {
+            self.cut(place.slot, place.offset);
+            self.cut(place.slot, place.offset + size);
+        }
+    }
+
+    mut method& cut(slot: usize, at: usize) {
+        if at != 0 && at < self.sizes[slot] {
+            self.cuts[slot] = self.cuts[slot] | bit(at);
+        }
+    }
+
+    mut method& balance(routine: &Routine) {
+        let moving = true;
+        while moving {
+            moving = false;
+            for at in 0..routine.insts.len {
+                let inst = routine.insts.index(at);
+                if inst.kind == Inst::COPY && inst.size > 1 && !self.fixed[inst.from.slot] && !self.fixed[inst.to.slot] {
+                    moving = self.agree(inst.from, inst.to, inst.size) || moving;
+                }
+            }
+            for slot in 0..self.cuts.len {
+                moving = (!self.fixed[slot] && self.chunked(slot)) || moving;
+            }
+        }
+    }
+
+    mut method& agree(from: Place, to: Place, size: usize) -> bool {
+        let inside: u64 = if size == LARGEST { u64::MAX - 1 } else { bit(size) - 2 };
+        let source = (self.cuts[from.slot] >> from.offset as u64) & inside;
+        let target = (self.cuts[to.slot] >> to.offset as u64) & inside;
+        let both = source | target;
+        self.cuts[from.slot] = self.cuts[from.slot] | both << from.offset as u64;
+        self.cuts[to.slot] = self.cuts[to.slot] | both << to.offset as u64;
+        both != source || both != target
+    }
+
+    mut method& chunked(slot: usize) -> bool {
+        let start: usize = 0;
+        while start < self.sizes[slot] {
+            let length = self.length(slot, start);
+            if !whole(length) {
+                self.cut(slot, start + largest_whole(length));
+                return true;
+            }
+            start += length;
+        }
+        false
+    }
+
+    method& length(slot: usize, start: usize) -> usize {
+        let end = start + 1;
+        while end < self.sizes[slot] && self.cuts[slot] & bit(end) == 0 {
+            end += 1;
+        }
+        end - start
+    }
+
+    mut method& broken() -> bool {
+        let found = false;
+        for i in 0..self.atoms.len {
+            let atom = self.atoms[i];
+            let slot = atom.place.slot;
+            if !self.fixed[slot] && self.length(slot, atom.place.offset) != atom.size {
+                self.fixed[slot] = true;
+                found = true;
+            }
+        }
+        found
+    }
+
+    mut method& lay(routine: &mut Routine) {
+        self.first.clear();
+        self.moved.clear();
+        for slot in 0..self.cuts.len {
+            if !self.split(slot) {
+                self.first.push(WHOLE);
+                continue;
+            }
+            self.first.push(self.moved.len);
+            let old = routine.slots[slot];
+            let start: usize = 0;
+            while start < old.size {
+                let length = self.length(slot, start);
+                routine.slots.push(Storage { size: length, alignment: usize::min(length, old.alignment), incoming: Option(usize)::none(), ty: self.kind(slot, start, old.ty), name: old.name, at: old.at });
+                for i in 0..length {
+                    self.moved.push(routine.slots.len - 1);
+                }
+                start += length;
+            }
+        }
+        for slot in self.cuts.len..routine.slots.len {
+            self.first.push(WHOLE);
+            self.sizes.push(routine.slots.index(slot).size);
+            self.cuts.push(0);
+            self.fixed.push(true);
+        }
+    }
+
+    method& kind(slot: usize, offset: usize, otherwise: usize) -> usize {
+        for i in 0..self.atoms.len {
+            let atom = self.atoms.index(i);
+            if atom.ty != 0 && atom.place.slot == slot && atom.place.offset == offset {
+                return atom.ty;
+            }
+        }
+        otherwise
+    }
+
+    method& at(place: Place) -> Place {
+        if self.first[place.slot] == WHOLE {
+            return place;
+        }
+        Place { slot: self.moved[self.first[place.slot] + place.offset], offset: 0 }
+    }
+
+    method& step(place: Place, left: usize) -> usize {
+        if self.first[place.slot] == WHOLE { left } else { self.length(place.slot, place.offset) }
+    }
+
+    mut method& rewrite(routine: &mut Routine, arguments: &mut Vec(Sized)) {
+        self.lay(routine);
+        let insts = routine.insts.take();
+        for at in 0..insts.len {
+            self.emit(insts[at], routine, arguments);
+        }
+        routine.insts = self.output.take();
+    }
+
+    mut method& emit(inst: Inst, routine: &mut Routine, arguments: &mut Vec(Sized)) {
+        let kind = inst.kind;
+        let piece = inst;
+        if kind == Inst::LITERAL {
+            let done: usize = 0;
+            while done < inst.count {
+                let length = self.step(shifted(inst.to, done), inst.count - done);
+                piece.to = self.at(shifted(inst.to, done));
+                piece.list = inst.list + done;
+                piece.count = length;
+                self.output.push(piece);
+                done += length;
+            }
+        } else if kind == Inst::COPY && inst.size == 0 {
+            self.mention(inst);
+        } else if kind == Inst::COPY {
+            let done: usize = 0;
+            while done < inst.size {
+                let left = inst.size - done;
+                let length = usize::min(self.step(shifted(inst.from, done), left), self.step(shifted(inst.to, done), left));
+                piece.from = self.at(shifted(inst.from, done));
+                piece.to = self.at(shifted(inst.to, done));
+                piece.size = length;
+                self.output.push(piece);
+                done += length;
+            }
+        } else if kind == Inst::LOAD {
+            piece.pointer = self.apart(inst, routine);
+            let done: usize = 0;
+            while done < inst.size {
+                let length = self.step(shifted(inst.to, done), inst.size - done);
+                piece.to = self.at(shifted(inst.to, done));
+                piece.offset = inst.offset + done;
+                piece.size = length;
+                self.output.push(piece);
+                done += length;
+            }
+        } else if kind == Inst::STORE {
+            piece.pointer = self.at(inst.pointer);
+            let done: usize = 0;
+            while done < inst.size {
+                let length = self.step(shifted(inst.from, done), inst.size - done);
+                piece.from = self.at(shifted(inst.from, done));
+                piece.offset = inst.offset + done;
+                piece.size = length;
+                self.output.push(piece);
+                done += length;
+            }
+        } else {
+            self.output.push(self.renamed(inst, arguments));
+        }
+    }
+
+    mut method& mention(inst: Inst) {
+        let slot = inst.to.slot;
+        if self.first[slot] == WHOLE {
+            self.output.push(inst);
+            return;
+        }
+        let piece = inst;
+        let start: usize = 0;
+        while start < self.sizes[slot] {
+            piece.to = self.at(Place { slot: slot, offset: start });
+            self.output.push(piece);
+            start += self.length(slot, start);
+        }
+    }
+
+    mut method& apart(inst: Inst, routine: &mut Routine) -> Place {
+        let pointer = self.at(inst.pointer);
+        if self.first[inst.to.slot] == WHOLE || self.first[inst.pointer.slot] != self.first[inst.to.slot] || self.length(inst.to.slot, inst.to.offset) >= inst.size {
+            return pointer;
+        }
+        let old = routine.slots[pointer.slot];
+        routine.slots.push(Storage { size: 8, alignment: 8, incoming: Option(usize)::none(), ty: old.ty, name: old.name, at: old.at });
+        self.first.push(WHOLE);
+        self.sizes.push(8);
+        self.cuts.push(0);
+        self.fixed.push(true);
+        let kept = Place { slot: routine.slots.len - 1, offset: 0 };
+        let copy = Inst::copy(kept, pointer, 8);
+        copy.at = inst.at;
+        self.output.push(copy);
+        kept
+    }
+
+    mut method& renamed(inst: Inst, arguments: &mut Vec(Sized)) -> Inst {
+        let kind = inst.kind;
+        let renamed = inst;
+        if kind == Inst::ADDRESS || kind == Inst::DATA_ADDRESS {
+            renamed.to = self.at(inst.to);
+        } else if kind == Inst::ELEMENT || kind == Inst::OFFSET {
+            renamed.to = self.at(inst.to);
+            renamed.pointer = self.at(inst.pointer);
+            if kind == Inst::ELEMENT {
+                renamed.from = self.at(inst.from);
+            }
+        } else if kind == Inst::OP || kind == Inst::CALL {
+            renamed.list = arguments.len;
+            for i in 0..inst.count {
+                let argument = arguments[inst.list + i];
+                arguments.push(Sized { place: if argument.size == 0 { argument.place } else { self.at(argument.place) }, size: argument.size, ty: argument.ty });
+            }
+            if inst.size != 0 {
+                renamed.to = self.at(inst.to);
+            }
+        } else if (kind == Inst::IF || kind == Inst::RETURN) && inst.size != 0 {
+            renamed.from = self.at(inst.from);
+        }
+        renamed
+    }
+}
+
+fn shifted(place: Place, by: usize) -> Place {
+    Place { slot: place.slot, offset: place.offset + by }
+}
+
+fn largest_whole(length: usize) -> usize {
+    if length >= 8 {
+        return 8;
+    }
+    if length >= 4 {
+        return 4;
+    }
+    if length >= 2 { 2 } else { 1 }
+}
+
+fn spread(program: &mut Program) {
+    let pieces = Pieces::new();
+    for index in 0..program.routines.len {
+        if pieces.plan(&program.routines[index], &program.arguments) {
+            pieces.rewrite(&mut program.routines[index], &mut program.arguments);
+        }
+    }
+}
