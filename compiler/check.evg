@@ -390,10 +390,20 @@ impl Check {
             self.share(place, ty, Inst::DIED, at);
         } else if self.kind(ty) != TypeInfo::UNION {
             self.call_drop(place, size, ty);
-        } else if !self.lowering.trusts(self.current) && self.lowering.evaluator.needs_drop(ty) {
+        } else if !self.lowering.trusts(self.current) && self.lowering.evaluator.needs_drop(ty) && !self.unmet() {
             let when = if ends { "when its scope ends" } else { "here" };
             self.fail(at, "{self.named(place.slot)} is still `{self.lowering.show(ty)}` {when}; a union cannot go out of scope: say which member it holds or move it");
         }
+    }
+
+    mut method& unmet() -> bool {
+        let function = *self.lowering.evaluator.functions.try_index(*self.lowering.queue.try_index(self.current).unwrap()).unwrap();
+        let requires = self.lowering.evaluator.tree.declarations.try_index(function.declaration).unwrap().requires;
+        let found = false;
+        for i in 0..self.lowering.evaluator.tree.count(requires) {
+            found = found || self.lowering.evaluator.dropless(self.lowering.evaluator.tree.item(requires, i), function.scope);
+        }
+        found
     }
 
     mut method& call_drop(place: Place, size: usize, ty: usize) {
