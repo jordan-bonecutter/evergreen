@@ -432,6 +432,9 @@ lt le gt ge neg not`. `a + b` is `a.add(b)` on any type that has `add`.
 `!=`, `>`, `<=` and `>=` fall back to `eq` and `lt`. `a[i]` is `*a.index(i)`.
 `&&` and `||` are built in.
 
+An unsigned integer also has `trailing_zeros()`, one instruction on both
+machines (`tzcnt`, which needs BMI1, and `ctz`); 0 gives the type's width.
+
 A literal takes the type its context expects. The type turns it into bytes
 with `ideal fn from_literal(value: Integer) -> list(Byte)`, and a string
 literal goes through
