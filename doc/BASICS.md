@@ -129,7 +129,7 @@ twice(fn(value: usize) -> usize { value + 1 }, 1)
 |------|---------|
 | `make_type(size: n, alignment: a)` | `n` opaque bytes; its `impl` gives them meaning |
 | `struct { fields }` | fields in order |
-| `A \| B` | raw union: storage for either, no tag; at least one byte, so what is known about each union has its own place. The members differ: `usize \| usize` is an error |
+| `A \| B` | raw union: storage for either, no tag; at least one byte, so what is known about each union has its own place. The members are a set: `A \| B \| A` is `A \| B` and `T \| T` is `T` |
 | `&T`, `&mut T`, `&const T` | borrows; see Perfect references |
 | `owned(T)` | a pointer that owns what it points at |
 | `shared(T)` | one of several pointers that own it together |

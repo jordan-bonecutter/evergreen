@@ -51,6 +51,11 @@ routine for that type as before, when:
 
 - a type argument holds a `shared` pointer (the abstract `T` is taken not to)
   or is itself a union (its members would join the body's own unions);
+- the type makes two members of a union the same, as `T | ()` does for `()`:
+  the evaluator marks the scopes around every `|` that lost a member and
+  around every call whose run lost one, remembered runs included, and a
+  routine is not skipped when a run it sits in is marked, or when a type made
+  in a marked run is reachable from the types of its slots;
 - the abstract routine calls, however indirectly, a bound's member, which
   has no body to take a summary from;
 - the routine has a call whose references the borrow check could not tell

@@ -10,6 +10,7 @@ type Types = struct {
     claimed: Vec(usize);
     interned: HashMap(Vec(usize), usize);
     key: Vec(usize);
+    merges: usize;
     unit: usize;
     never: usize;
     pointer_size: usize;
@@ -17,7 +18,7 @@ type Types = struct {
 
 impl Types {
     fn new() -> Self {
-        let types = Self { all: Vec(TypeInfo)::new(), members: Vec(usize)::new(), fields: Vec(Field)::new(), claimed: Vec(usize)::new(), interned: HashMap(Vec(usize), usize)::new(), key: Vec(usize)::new(), unit: 0, never: 0, pointer_size: 0 };
+        let types = Self { all: Vec(TypeInfo)::new(), members: Vec(usize)::new(), fields: Vec(Field)::new(), claimed: Vec(usize)::new(), interned: HashMap(Vec(usize), usize)::new(), key: Vec(usize)::new(), merges: 0, unit: 0, never: 0, pointer_size: 0 };
         types.all.push(TypeInfo::new(TypeInfo::NEVER));
         types.unit = types.simple(TypeInfo::UNIT);
         types.never = types.simple(TypeInfo::NEVER);
@@ -88,6 +89,9 @@ impl Types {
         self.key.push(TypeInfo::UNION);
         self.flatten(left);
         self.flatten(right);
+        if self.key.len == 2 {
+            return *self.key.last();
+        }
         let found = self.interned.get(&self.key);
         if found.is_some() {
             return *found.unwrap();
@@ -101,27 +105,27 @@ impl Types {
         self.add_keyed(info)
     }
 
-    method& doubled(union: usize) -> bool {
-        let info = self.all.try_index(union).unwrap();
-        for i in 0..info.count {
-            for j in 0..i {
-                if *self.members.try_index(info.of + i).unwrap() == *self.members.try_index(info.of + j).unwrap() {
-                    return true;
-                }
+    mut method& flatten(id: usize) {
+        let info = *self.all.try_index(id).unwrap();
+        let single = info.kind != TypeInfo::UNION;
+        let count: usize = if single { 1 } else { info.count };
+        for i in 0..count {
+            let member = if single { id } else { *self.members.try_index(info.of + i).unwrap() };
+            if self.listed(member) {
+                self.merges = self.merges + 1;
+            } else {
+                self.key.push(member);
+            }
+        }
+    }
+
+    method& listed(member: usize) -> bool {
+        for i in 1..self.key.len {
+            if *self.key.try_index(i).unwrap() == member {
+                return true;
             }
         }
         false
-    }
-
-    mut method& flatten(id: usize) {
-        if self.all.try_index(id).unwrap().kind != TypeInfo::UNION {
-            self.key.push(id);
-            return;
-        }
-        let first = self.all.try_index(id).unwrap().of;
-        for i in 0..self.all.try_index(id).unwrap().count {
-            self.key.push(*self.members.try_index(first + i).unwrap());
-        }
     }
 
     mut method& set_size(id: usize, size: usize, alignment: usize) {

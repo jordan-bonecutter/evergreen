@@ -123,11 +123,48 @@ impl Verifier {
             return false;
         }
         let duties = self.duties(index);
-        let proven = self.once.contains(&declaration) && duties <= *self.once.get(&declaration).unwrap() && !self.doubted(index);
+        let proven = self.once.contains(&declaration) && duties <= *self.once.get(&declaration).unwrap() && !self.doubted(index) && !self.merges(index);
         if !self.borrows.summaries.try_index(index).unwrap().blind && self.lowering.repeats(function, true) {
             self.once.insert(declaration, duties);
         }
         proven
+    }
+
+    mut method& merges(index: usize) -> bool {
+        if self.lowering.evaluator.merges.len() == 0 {
+            return false;
+        }
+        let seen = Vec(usize)::new();
+        for i in 0..self.lowering.program.routines.try_index(index).unwrap().slots.len {
+            if self.merged(self.lowering.program.routines.try_index(index).unwrap().slots.try_index(i).unwrap().ty, &mut seen) {
+                return true;
+            }
+        }
+        self.lowering.evaluator.merging(self.lowering.evaluator.functions.try_index(*self.lowering.queue.try_index(index).unwrap()).unwrap().scope)
+    }
+
+    mut method& merged(ty: usize, seen: &mut Vec(usize)) -> bool {
+        if seen.contains(&ty) {
+            return false;
+        }
+        seen.push(ty);
+        let info = *self.lowering.evaluator.types.all.try_index(ty).unwrap();
+        if info.kind == TypeInfo::ARRAY || info.kind == TypeInfo::ARRAY_HEAD || info.is_pointer() {
+            return self.merged(info.of, seen);
+        }
+        let fields = if info.kind == TypeInfo::STRUCT { self.lowering.evaluator.fields(ty, 0) } else { Span { start: 0, count: 0 } };
+        for i in 0..fields.count {
+            if self.merged(self.lowering.evaluator.types.field(fields, i).ty, seen) {
+                return true;
+            }
+        }
+        let members: usize = if info.kind == TypeInfo::UNION { info.count } else { 0 };
+        for i in 0..members {
+            if self.merged(*self.lowering.evaluator.types.members.try_index(info.of + i).unwrap(), seen) {
+                return true;
+            }
+        }
+        (info.kind == TypeInfo::STRUCT || info.kind == TypeInfo::MADE) && self.lowering.evaluator.merging(info.scope)
     }
 
     method& duties(index: usize) -> usize {

@@ -54,6 +54,8 @@ type Evaluator = struct {
     named: HashMap(usize, usize);
     adopted: Vec(Applied);
     marks: HashMap(usize, bool);
+    merges: HashMap(usize, bool);
+    merged: HashMap(usize, bool);
     templates: HashMap(usize, usize);
     canonical: bool;
     ops: Vec(OpInfo);
@@ -94,6 +96,8 @@ impl Evaluator {
             named: HashMap(usize, usize)::new(),
             adopted: Vec(Applied)::new(),
             marks: HashMap(usize, bool)::new(),
+            merges: HashMap(usize, bool)::new(),
+            merged: HashMap(usize, bool)::new(),
             templates: HashMap(usize, usize)::new(),
             canonical: false,
             ops: Vec(OpInfo)::new(),
@@ -476,6 +480,22 @@ impl Evaluator {
             }
         }
         (info.kind == TypeInfo::STRUCT || info.kind == TypeInfo::MADE) && self.marked(info.scope).is_some()
+    }
+
+    mut method& merge(scope: usize) {
+        let inner = scope;
+        while self.scopes.all.try_index(inner).unwrap().parent != 0 {
+            self.merges.insert(inner, true);
+            inner = self.scopes.all.try_index(inner).unwrap().parent;
+        }
+    }
+
+    method& merging(scope: usize) -> bool {
+        let inner = scope;
+        while inner != 0 && !(self.merges.contains(&inner) && self.templates.contains(&inner)) {
+            inner = self.scopes.all.try_index(inner).unwrap().parent;
+        }
+        inner != 0
     }
 
     method& marked(scope: usize) -> Option(bool) {
@@ -1219,8 +1239,12 @@ impl Evaluator {
         }
         let key = self.memo.key_from(start);
         if memoizable {
+            let entry = if self.merged.len() != 0 { *self.memo.slots.try_index(self.memo.slot(key)).unwrap() } else { 0 };
             let found = self.memo.recall(key);
             if found.is_some() {
+                if self.merged.contains(&entry) {
+                    self.types.merges = self.types.merges + 1;
+                }
                 return found.unwrap();
             }
         } else {
@@ -1235,6 +1259,7 @@ impl Evaluator {
         }
         let bounds = self.tree.declarations.try_index(declaration).unwrap().bounds;
         let canonical = self.canonical;
+        let merges = self.types.merges;
         self.canonical = false;
         let tainted = false;
         for i in base..self.pending.len {
@@ -1274,6 +1299,9 @@ impl Evaluator {
         }
         if memoizable {
             self.memo.insert(key, value);
+            if self.types.merges != merges {
+                self.merged.insert(self.memo.keys.len, true);
+            }
         }
         value
     }
@@ -1403,11 +1431,11 @@ impl Evaluator {
         if kind == CALL {
             return self.eval_call(Call::of(&found), scope, at);
         }
-        if kind == NUMBER {
-            return Value::integer(Number::of(&found).value);
-        }
         if kind == BINARY {
             return self.binary(Binary::of(&found), scope, at);
+        }
+        if kind == NUMBER {
+            return Value::integer(Number::of(&found).value);
         }
         if kind == PATH {
             return self.path(Access::of(&found), scope, at);
@@ -1531,6 +1559,15 @@ impl Evaluator {
     }
 
     mut method& eval_call(call: Call, scope: usize, at: usize) -> Value {
+        let merges = self.types.merges;
+        let value = self.called(call, scope, at);
+        if self.types.merges != merges {
+            self.merge(scope);
+        }
+        value
+    }
+
+    mut method& called(call: Call, scope: usize, at: usize) -> Value {
         let target = *self.tree.nodes.try_index(call.callee).unwrap();
         if target.kind == FIELD {
             return self.method(Access::of(&target), call.arguments, scope, at);
@@ -1827,7 +1864,12 @@ impl Evaluator {
         if self.flow == flow::RUNTIME {
             return Value::unit();
         }
-        operate(self, binary.operator, left, right, at)
+        let merges = self.types.merges;
+        let value = operate(self, binary.operator, left, right, at);
+        if self.types.merges != merges {
+            self.merge(scope);
+        }
+        value
     }
 
     mut method& cast(cast: Cast, scope: usize, at: usize) -> Value {
