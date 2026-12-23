@@ -1,0 +1,133 @@
+use std::zlib::common::code::Code;
+use std::zlib::inflate::entry::Entry;
+use std::zlib::inflate::entry::NUMBER;
+use std::zlib::common::numbers::Numbers;
+use std::zlib::inflate::run::Run;
+use std::zlib::inflate::step::Step;
+
+const SHORT = 32;
+
+type Table = struct {
+    code: Code;
+    bits: usize;
+    entries: Vec(Entry);
+};
+
+impl Table {
+    fn new(most: usize) -> Self {
+        Self {
+            code: Code::new(),
+            bits: 0,
+            entries: Vec(Entry)::filled(Entry::elsewhere(), 1 << most),
+        }
+    }
+
+    mut method& clear() {
+        self.bits = 0;
+        *self.entries.try_index(0).unwrap() = Entry::elsewhere();
+    }
+
+    mut method& widen() {
+        let size: usize = 1 << self.bits;
+        for at in 0..size {
+            *self.entries.try_index(size + at).unwrap() = *self.entries.try_index(at).unwrap();
+        }
+        self.bits += 1;
+    }
+
+    mut method& fill(numbers: &Numbers, bits: usize) {
+        self.clear();
+        while self.bits < bits {
+            self.widen();
+            for k in *self.code.first.try_index(self.bits).unwrap() as usize..*self.code.first.try_index(self.bits + 1).unwrap() as usize {
+                let symbol = *self.code.sorted.try_index(k).unwrap() as usize;
+                if symbol < numbers.count() {
+                    *self.entries.try_index(*self.code.words.try_index(k).unwrap() as usize).unwrap() = Entry::numbered(numbers, symbol, self.bits).numbers_only();
+                }
+            }
+        }
+    }
+
+    method& place(word: u64) -> usize {
+        (word & self.mask()) as usize
+    }
+
+    method& mask() -> u64 {
+        let one: u64 = 1;
+        (one << self.bits as u64) - 1
+    }
+
+    method& number(numbers: &Numbers, word: u64) -> Option(Entry) {
+        let entry = *self.entries.try_index(self.place(word)).unwrap();
+        if entry.is_number() {
+            return Option(Entry)::some(Entry { step: entry.step, total: entry.total - NUMBER });
+        }
+        let coded = self.code.find(word);
+        if coded.is_none() || coded.symbol >= numbers.count() {
+            return Option(Entry)::none();
+        }
+        Option(Entry)::some(Entry::numbered(numbers, coded.symbol, coded.length))
+    }
+
+    mut method& put_literals(bits: usize) -> usize {
+        let k = *self.code.first.try_index(bits).unwrap() as usize;
+        while k < *self.code.first.try_index(bits + 1).unwrap() as usize && *self.code.sorted.try_index(k).unwrap() < 256 {
+            *self.entries.try_index(*self.code.words.try_index(k).unwrap() as usize).unwrap() = Entry { step: Step::literals(*self.code.sorted.try_index(k).unwrap(), 1), total: bits as u8 };
+            k += 1;
+        }
+        k
+    }
+
+    mut method& put_lengths(lengths: &Numbers, bits: usize, from: usize, runs: &mut Vec(Run)) {
+        for k in from..*self.code.first.try_index(bits + 1).unwrap() as usize {
+            let symbol = *self.code.sorted.try_index(k).unwrap() as usize;
+            if 256 < symbol && symbol < 286 {
+                let at = *self.code.words.try_index(k).unwrap() as usize;
+                let entry = Entry::numbered(lengths, symbol - 257, bits);
+                *self.entries.try_index(at).unwrap() = entry.numbers_only();
+                add_short_runs(runs, &entry, at, bits);
+            }
+        }
+    }
+
+    mut method& put_pairs(a: usize, a_end: usize, b: usize, b_end: usize) {
+        for j in *self.code.first.try_index(b).unwrap() as usize..b_end {
+            let high = (*self.code.words.try_index(j).unwrap() as usize) << a;
+            let second = *self.code.sorted.try_index(j).unwrap() << 8;
+            for i in *self.code.first.try_index(a).unwrap() as usize..a_end {
+                let at = high + *self.code.words.try_index(i).unwrap() as usize;
+                *self.entries.try_index(at).unwrap() = Entry { step: Step::literals(second + *self.code.sorted.try_index(i).unwrap(), 2), total: (a + b) as u8 };
+            }
+        }
+    }
+
+    mut method& put_matches(back: &Code, distances: &Numbers, run: Run, bits: usize) {
+        let rest = bits - run.bits as usize;
+        let j = *back.first.try_index(rest + 1).unwrap() as usize;
+        while j > *back.first.try_index(rest).unwrap() as usize {
+            j -= 1;
+            let symbol = *back.sorted.try_index(j).unwrap() as usize;
+            if symbol < distances.count() {
+                let entry = Entry::numbered(distances, symbol, bits);
+                if entry.step.base < run.bytes as u16 {
+                    return;
+                }
+                let at = run.word as usize + ((*back.words.try_index(j).unwrap() as usize) << run.bits as usize);
+                let step = Step { low: entry.step.low, base: entry.step.base, before: entry.step.before, count: 0, run: run.bytes };
+                *self.entries.try_index(at).unwrap() = Entry { step: step, total: entry.total };
+            }
+        }
+    }
+}
+
+fn add_short_runs(runs: &mut Vec(Run), entry: &Entry, at: usize, bits: usize) {
+    let extra: u16 = 0;
+    while extra <= entry.step.low && entry.step.base + extra <= SHORT && runs.len() < SHORT {
+        runs.push(Run {
+            word: at as u32 + ((extra as u32) << bits as u32),
+            bits: entry.total,
+            bytes: (entry.step.base + extra) as u8,
+        });
+        extra += 1;
+    }
+}

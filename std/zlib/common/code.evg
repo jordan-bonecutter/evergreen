@@ -1,0 +1,100 @@
+use std::zlib::common::coded::Coded;
+use std::zlib::common::reversed::reversed15;
+
+const WHOLE = 1 << 15;
+
+type Code = struct {
+    used: Vec(u32);
+    first: Vec(u16);
+    sorted: Vec(u16);
+    words: Vec(u16);
+};
+
+fn coded_symbols(lengths: &Vec(u8)) -> Vec(u16) {
+    let coded = Vec(u16)::new();
+    for symbol in 0..lengths.len() {
+        if *lengths.try_index(symbol).unwrap() != 0 {
+            coded.push(symbol as u16);
+        }
+    }
+    coded
+}
+
+fn counted(lengths: &Vec(u8), coded: &Vec(u16)) -> Vec(u16) {
+    let counts = Vec(u16)::filled(0, 16);
+    for i in 0..coded.len() {
+        *counts.try_index(*lengths.try_index(*coded.try_index(i).unwrap() as usize).unwrap() as usize).unwrap() += 1;
+    }
+    counts
+}
+
+impl Code {
+    fn new() -> Self {
+        Self {
+            used: Vec(u32)::filled(0, 16),
+            first: Vec(u16)::filled(0, 17),
+            sorted: Vec(u16)::filled(0, 288),
+            words: Vec(u16)::filled(0, 288),
+        }
+    }
+
+    mut method& set(lengths: &Vec(u8)) {
+        let coded = coded_symbols(lengths);
+        let next = counted(lengths, &coded);
+        self.measure(&mut next, (lengths.len() - coded.len()) as u16);
+        if *self.used.try_index(15).unwrap() <= WHOLE {
+            self.sort(lengths, &coded, &mut next);
+        }
+    }
+
+    mut method& measure(next: &mut Vec(u16), uncoded: u16) {
+        let used: u32 = 0;
+        let first = uncoded;
+        for length in 1..16 {
+            let count = *next.try_index(length).unwrap();
+            *self.first.try_index(length).unwrap() = first;
+            *next.try_index(length).unwrap() = first;
+            first += count;
+            used += (count as u32) << (15 - length as u32);
+            *self.used.try_index(length).unwrap() = used;
+        }
+        *self.first.try_index(16).unwrap() = first;
+    }
+
+    mut method& sort(lengths: &Vec(u8), coded: &Vec(u16), next: &mut Vec(u16)) {
+        for i in 0..coded.len() {
+            let symbol = *coded.try_index(i).unwrap();
+            let length = *lengths.try_index(symbol as usize).unwrap() as usize;
+            let k = *next.try_index(length).unwrap();
+            let rank = (k - *self.first.try_index(length).unwrap()) as u32;
+            *self.sorted.try_index(k as usize).unwrap() = symbol;
+            *self.words.try_index(k as usize).unwrap() = reversed15(*self.used.try_index(length - 1).unwrap() + (rank << (15 - length as u32))) as u16;
+            *next.try_index(length).unwrap() = k + 1;
+        }
+    }
+
+    method& is_whole() -> bool {
+        *self.used.try_index(15).unwrap() == WHOLE
+    }
+
+    method& is_lone() -> bool {
+        *self.used.try_index(15).unwrap() == WHOLE / 2 && *self.used.try_index(1).unwrap() == WHOLE / 2
+    }
+
+    method& is_codeless() -> bool {
+        *self.used.try_index(15).unwrap() == 0
+    }
+
+    method& find(word: u64) -> Coded {
+        let code = reversed15((word & 0x7fff) as u32);
+        if code >= *self.used.try_index(15).unwrap() {
+            return Coded::none();
+        }
+        let length: usize = 15;
+        while code < *self.used.try_index(length - 1).unwrap() {
+            length -= 1;
+        }
+        let rank = (code - *self.used.try_index(length - 1).unwrap()) >> (15 - length as u32);
+        Coded { symbol: *self.sorted.try_index(*self.first.try_index(length).unwrap() as usize + rank as usize).unwrap() as usize, length: length }
+    }
+}

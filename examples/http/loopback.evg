@@ -1,0 +1,102 @@
+use platform::system::exit;
+use platform::system::fork;
+use platform::system::wait4;
+use std::buf_reader::BufReader;
+use std::net::socket_addr::SocketAddr;
+use std::net::tcp_listener::TcpListener;
+use std::net::tcp_stream::TcpStream;
+use std::read::Read;
+use std::write::Write;
+
+const BYTES = 3000000;
+
+fn pattern(at: usize) -> u8 {
+    (at * 7 % 251) as u8
+}
+
+fn read_to_end(reader: &mut BufReader<TcpStream>) -> String {
+    let got = String::new();
+    while reader.fill().or(0) != 0 {
+        got.push_str(reader.buffered());
+        reader.consume(reader.buffered().len);
+    }
+    got
+}
+
+fn client(address: SocketAddr) -> isize {
+    let connected = TcpStream::connect(address);
+    if !connected.ok {
+        return 2;
+    }
+    let reader = BufReader<TcpStream>::new(connected.unwrap(), 4096);
+    let sent = String::new();
+    for i in 0..BYTES {
+        sent.push(pattern(i));
+    }
+    if reader.source.write_all(sent.as_str()).is_some() || reader.source.stop_writing().is_some() {
+        return 3;
+    }
+    let back = read_to_end(&mut reader);
+    if back.bytes.len != BYTES {
+        return 4;
+    }
+    for i in 0..BYTES {
+        if back.bytes[i] != pattern(BYTES - 1 - i) {
+            return 5;
+        }
+    }
+    0
+}
+
+fn reversed(text: str) -> String {
+    let turned = String::new();
+    for i in 0..text.len {
+        turned.push(text.data[text.len - 1 - i]);
+    }
+    turned
+}
+
+fn serve(listener: &TcpListener) -> bool {
+    let accepted = listener.accept();
+    if !accepted.ok {
+        return false;
+    }
+    let reader = BufReader<TcpStream>::new(accepted.unwrap(), 1000);
+    let got = read_to_end(&mut reader);
+    print("the peer is on {reader.source.peer.ip} and sent {got.len()} bytes\n");
+    reader.source.write_all(reversed(got.as_str()).as_str()).is_none()
+}
+
+fn free_port() -> SocketAddr {
+    let bound = TcpListener::bind(SocketAddr::loopback(0));
+    if !bound.ok {
+        panic("bind: {bound.error()}");
+    }
+    bound.unwrap().local_addr().or(SocketAddr::loopback(0))
+}
+
+fn main() {
+    print("{SocketAddr::parse("10.0.0.7:8080").unwrap()}\n");
+    let bound = TcpListener::bind(SocketAddr::loopback(0));
+    if !bound.ok {
+        panic("bind: {bound.error()}");
+    }
+    let listener = bound.unwrap();
+    let address = listener.local_addr().or(SocketAddr::loopback(0));
+    let child = fork();
+    if child == 0 {
+        exit(client(address));
+    }
+    let served = serve(&listener);
+    let status: i32 = 0;
+    wait4(child, &mut status, 0, 0);
+    print("served {served as usize}, the client left with {status >> 8}\n");
+    let refused = TcpStream::connect(free_port());
+    if !refused.ok {
+        print("a closed port refuses: {refused.error()}\n");
+    }
+    let taken = TcpListener::bind(address);
+    if !taken.ok {
+        print("a taken port fails: {taken.error()}\n");
+    }
+}

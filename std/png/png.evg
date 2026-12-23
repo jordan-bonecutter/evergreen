@@ -1,0 +1,114 @@
+use std::image::image::Image;
+use std::png::chunk::Chunk;
+use std::png::chunks::Chunks;
+use std::image::decoded::Decoded;
+use std::image::decoded::decoded;
+use std::image::error::Error;
+use std::png::filter::scanlines;
+use std::png::header::Header;
+use std::png::indexed::Indexed;
+use std::png::layout::Layout;
+use std::zlib::zlib::compress;
+use std::zlib::zlib::decompress;
+
+const SIGNATURE: array(u8, 8) = [137, 80, 78, 71, 13, 10, 26, 10];
+
+fn is_signed(file: str) -> bool {
+    if file.len < 8 {
+        return false;
+    }
+    for at in 0..8 {
+        if file.data[at] != SIGNATURE[at] {
+            return false;
+        }
+    }
+    true
+}
+
+fn unpacked(header: Header, colours: str, alphas: str, packed: str) -> Decoded {
+    let layout = Layout::of(header, colours, alphas);
+    if layout.is_none() {
+        return Decoded::err(Error::PALETTE);
+    }
+    let data = decompress(packed);
+    if data.is_none() {
+        return Decoded::err(Error::DATA);
+    }
+    decoded(layout.unwrap().image(data.unwrap().as_str()), Error::DATA)
+}
+
+fn decode(file: str) -> Decoded {
+    if !is_signed(file) {
+        return Decoded::err(Error::NOT_PNG);
+    }
+    let chunks = Chunks { rest: file.after(8) };
+    let found = chunks.next();
+    if found.is_none() {
+        return Decoded::err(Error::TRUNCATED);
+    }
+    let first = found.unwrap();
+    if !first.intact {
+        return Decoded::err(Error::CHECKSUM);
+    }
+    let read = if first.kind == Chunk::IHDR { Header::parse(first.data) } else { Option(Header)::none() };
+    if read.is_none() {
+        return Decoded::err(Error::HEADER);
+    }
+    let header = read.unwrap();
+    if !header.is_held() {
+        return Decoded::err(Error::TOO_LARGE);
+    }
+    let colours: str = "";
+    let alphas: str = "";
+    let packed = String::new();
+    for chunk in chunks {
+        if !chunk.intact {
+            return Decoded::err(Error::CHECKSUM);
+        }
+        if chunk.kind == Chunk::IEND {
+            return unpacked(header, colours, alphas, packed.as_str());
+        }
+        let late = packed.len() > 0 && (chunk.kind == Chunk::PLTE || chunk.kind == Chunk::TRNS);
+        if late || chunk.kind == Chunk::IHDR || (chunk.kind == Chunk::TRNS && header.colour == Header::PALETTE && colours.len == 0) {
+            return Decoded::err(Error::ORDER);
+        }
+        if chunk.kind == Chunk::PLTE {
+            colours = chunk.data;
+        } else if chunk.kind == Chunk::TRNS {
+            alphas = chunk.data;
+        } else if chunk.kind == Chunk::IDAT {
+            packed.push_str(chunk.data);
+        } else if chunk.is_critical() {
+            return Decoded::err(Error::UNKNOWN);
+        }
+    }
+    Decoded::err(Error::TRUNCATED)
+}
+
+fn encode(image: &Image) -> Option(String) {
+    let indexed = Indexed::of(image);
+    let header = Header::of(image, indexed.is_some());
+    if !header.is_sized() {
+        return Option(String)::none();
+    }
+    let file = String::new();
+    for at in 0..8 {
+        file.push(SIGNATURE[at]);
+    }
+    let described = String::new();
+    header.write(&mut described);
+    Chunk::write(&mut file, Chunk::IHDR, described.as_str());
+    let lines = if indexed.is_some() {
+        let mapped = indexed.unwrap();
+        Chunk::write(&mut file, Chunk::PLTE, mapped.colours.as_str());
+        if mapped.alphas.len() > 0 {
+            Chunk::write(&mut file, Chunk::TRNS, mapped.alphas.as_str());
+        }
+        scanlines(mapped.indices.as_str(), image.width, 1, false)
+    } else {
+        scanlines(image.pixels(), image.stride(), image.format.channels, true)
+    };
+    Chunk::write(&mut file, Chunk::IDAT, compress(lines.as_str()).as_str());
+    Chunk::write(&mut file, Chunk::IEND, "");
+    Option(String)::some(file)
+}

@@ -1,0 +1,97 @@
+use platform::sockets::*;
+use platform::system::close;
+use std::io_error::IoError;
+use std::net::ipv4::Ipv4;
+use std::net::socket_addr::SocketAddr;
+use std::outcome::Outcome;
+
+const BACKLOG = 128;
+
+type Socket = struct {
+    descriptor: isize;
+} where {
+    fact open = self.descriptor >= 0;
+};
+
+fn encode(address: SocketAddr) -> array(u8, 16) {
+    let ip = address.ip.octets;
+    [INTERNET, 0, (address.port >> 8) as u8, address.port as u8, ip[0], ip[1], ip[2], ip[3], 0, 0, 0, 0, 0, 0, 0, 0]
+}
+
+fn decode(bytes: &array(u8, 16)) -> SocketAddr {
+    let port = ((bytes[2] as u16) << 8) | bytes[3] as u16;
+    SocketAddr { ip: Ipv4 { octets: [bytes[4], bytes[5], bytes[6], bytes[7]] }, port: port }
+}
+
+impl Socket {
+    fn stream() -> Outcome<Socket, IoError> {
+        let descriptor = socket(INTERNET, STREAM, 0);
+        if descriptor < 0 {
+            return Outcome<Socket, IoError>::err(IoError::of(descriptor));
+        }
+        Outcome<Socket, IoError>::ok(Self { descriptor: descriptor })
+    }
+
+    method& listen_on(address: SocketAddr) -> Option(IoError) {
+        let bytes = encode(address);
+        let on: i32 = 1;
+        let status = setsockopt(self.descriptor, SOCKET_LEVEL, REUSE_ADDRESS, &on, 4);
+        if status >= 0 {
+            status = bind(self.descriptor, &bytes, 16);
+        }
+        if status >= 0 {
+            status = listen(self.descriptor, BACKLOG);
+        }
+        IoError::check(status)
+    }
+
+    method& connect_to(address: SocketAddr) -> Option(IoError) {
+        let bytes = encode(address);
+        IoError::check(connect(self.descriptor, &bytes, 16))
+    }
+
+    method& accept_one(peer: &mut SocketAddr) -> Outcome<Socket, IoError> {
+        let bytes: array(u8, 16) = [0; 16];
+        let length: u32 = 16;
+        let descriptor = accept(self.descriptor, &mut bytes, &mut length);
+        if descriptor < 0 {
+            return Outcome<Socket, IoError>::err(IoError::of(descriptor));
+        }
+        *peer = decode(&bytes);
+        Outcome<Socket, IoError>::ok(Self { descriptor: descriptor })
+    }
+
+    method& local_addr() -> Outcome<SocketAddr, IoError> {
+        let bytes: array(u8, 16) = [0; 16];
+        let length: u32 = 16;
+        let status = getsockname(self.descriptor, &mut bytes, &mut length);
+        if status < 0 {
+            return Outcome<SocketAddr, IoError>::err(IoError::of(status));
+        }
+        Outcome<SocketAddr, IoError>::ok(decode(&bytes))
+    }
+
+    method& receive(into: &mut array_head(u8, n: ideal room), room: usize) -> Outcome<usize, IoError> {
+        let count = recvfrom(self.descriptor, into, room, 0, 0, 0);
+        if count < 0 {
+            return Outcome<usize, IoError>::err(IoError::of(count));
+        }
+        Outcome<usize, IoError>::ok(count as usize)
+    }
+
+    method& send(bytes: str) -> Outcome<usize, IoError> {
+        let count = sendto(self.descriptor, bytes.data, bytes.len, NO_SIGNAL, 0, 0);
+        if count < 0 {
+            return Outcome<usize, IoError>::err(IoError::of(count));
+        }
+        Outcome<usize, IoError>::ok(count as usize)
+    }
+
+    method& stop_writing() -> Option(IoError) {
+        IoError::check(shutdown(self.descriptor, STOP_WRITING))
+    }
+
+    method drop() {
+        close(self.descriptor);
+    }
+}

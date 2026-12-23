@@ -1,0 +1,46 @@
+use std::jpeg::bits::Bits;
+use std::jpeg::huffman::Huffman;
+use std::jpeg::quant::Quant;
+
+const ZIGZAG: array(u8, 64) = [
+    0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5,
+    12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28,
+    35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51,
+    58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63,
+];
+const LARGEST_DC = 11;
+const RUN_OF_SIXTEEN: u8 = 0xf0;
+
+fn block(bits: &mut Bits, dc: &Huffman, ac: &Huffman, quant: &Quant, prediction: &mut i32) -> Option(array(i64, 64)) {
+    let coefficients: array(i64, 64) = [0; 64];
+    let category = dc.decode(bits);
+    if category.is_none() || category.unwrap() > LARGEST_DC {
+        return Option(array(i64, 64))::none();
+    }
+    let difference = bits.take(category.unwrap() as u32);
+    if difference.is_none() {
+        return Option(array(i64, 64))::none();
+    }
+    *prediction = *prediction + difference.unwrap();
+    coefficients[0] = *prediction as i64 * quant.steps[0] as i64;
+    let at: usize = 1;
+    while at < 64 {
+        let symbol = ac.decode(bits);
+        if symbol.is_none() {
+            return Option(array(i64, 64))::none();
+        }
+        let run = (symbol.unwrap() >> 4) as usize;
+        let size = symbol.unwrap() & 15;
+        if size == 0 && symbol.unwrap() != RUN_OF_SIXTEEN {
+            break;
+        }
+        at += run;
+        let value = bits.take(size as u32);
+        if at >= 64 || value.is_none() {
+            return Option(array(i64, 64))::none();
+        }
+        coefficients[(ZIGZAG[at] & 63) as usize] = value.unwrap() as i64 * quant.steps[at] as i64;
+        at += 1;
+    }
+    Option(array(i64, 64))::some(coefficients)
+}

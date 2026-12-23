@@ -1,0 +1,183 @@
+use std::fnv::BASIS;
+use std::fnv::PRIME;
+use std::random::fill;
+use std::uuid_variant::Variant;
+
+const BYTES = 16;
+const TEXT = 36;
+
+type Uuid = struct {
+    bytes: array(u8, BYTES);
+};
+
+impl Uuid {
+    fn nil() -> Self {
+        Self { bytes: [0; BYTES] }
+    }
+
+    fn v4() -> Option(Self) {
+        let seed = random_bytes();
+        if seed.is_none() {
+            return Option(Self)::none();
+        }
+        Option(Self)::some(Self::v4_from(seed.unwrap()))
+    }
+
+    fn v4_from(random: array(u8, BYTES)) -> Self {
+        Self { bytes: random }.stamped(4)
+    }
+
+    fn v7(unix_milliseconds: u64) -> Option(Self) {
+        let seed = random_bytes();
+        if seed.is_none() {
+            return Option(Self)::none();
+        }
+        Option(Self)::some(Self::v7_from(unix_milliseconds, seed.unwrap()))
+    }
+
+    fn v7_from(unix_milliseconds: u64, random: array(u8, BYTES)) -> Self {
+        let id = Self { bytes: random };
+        for at in 0..6 {
+            id.bytes[at] = (unix_milliseconds >> (8 * (5 - at)) as u64) as u8;
+        }
+        id.stamped(7)
+    }
+
+    method stamped(version: u8) -> Self {
+        let id = self;
+        id.bytes[6] = (id.bytes[6] & 0x0F) | (version << 4);
+        id.bytes[8] = (id.bytes[8] & 0x3F) | 0x80;
+        id
+    }
+
+    fn parse(text: str) -> Option(Self) {
+        if text.len != TEXT {
+            return Option(Self)::none();
+        }
+        let id = Self::nil();
+        for at in 0..BYTES {
+            let from = 2 * at + dashes_before(at);
+            if is_group_start(at) && text.data[from - 1] != '-' {
+                return Option(Self)::none();
+            }
+            let high = hex_value(text.data[from]);
+            let low = hex_value(text.data[from + 1]);
+            if high.is_none() || low.is_none() {
+                return Option(Self)::none();
+            }
+            id.bytes[at] = (high.unwrap() << 4) | low.unwrap();
+        }
+        Option(Self)::some(id)
+    }
+
+    method& text() -> array(u8, TEXT) {
+        let text: array(u8, TEXT) = ['-'; TEXT];
+        for at in 0..BYTES {
+            let from = 2 * at + dashes_before(at);
+            text[from] = hex_digit(self.bytes[at] >> 4);
+            text[from + 1] = hex_digit(self.bytes[at] & 0x0F);
+        }
+        text
+    }
+
+    method& format(to: &mut String) {
+        let text = self.text();
+        to.push_str(str { data: &text[0..TEXT], len: TEXT });
+    }
+
+    method& version() -> u8 {
+        self.bytes[6] >> 4
+    }
+
+    method& variant() -> Variant {
+        Variant::of(self.bytes[8])
+    }
+
+    method& unix_milliseconds() -> Option(u64) {
+        if self.version() != 7 {
+            return Option(u64)::none();
+        }
+        let time: u64 = 0;
+        for at in 0..6 {
+            time = (time << 8) | self.bytes[at] as u64;
+        }
+        Option(u64)::some(time)
+    }
+
+    method& is_nil() -> bool {
+        *self == Self::nil()
+    }
+
+    method& eq(other: Self) -> bool {
+        for at in 0..BYTES {
+            if self.bytes[at] != other.bytes[at] {
+                return false;
+            }
+        }
+        true
+    }
+
+    method& lt(other: Self) -> bool {
+        for at in 0..BYTES {
+            if self.bytes[at] != other.bytes[at] {
+                return self.bytes[at] < other.bytes[at];
+            }
+        }
+        false
+    }
+
+    method& hash() -> u64 {
+        let hash: u64 = BASIS;
+        for at in 0..BYTES {
+            hash = (hash ^ self.bytes[at] as u64) * PRIME;
+        }
+        hash
+    }
+}
+
+fn random_bytes() -> Option(array(u8, BYTES)) {
+    let bytes: array(u8, BYTES) = [0; BYTES];
+    if !fill(&mut bytes[0..BYTES], BYTES) {
+        return Option(array(u8, BYTES))::none();
+    }
+    Option(array(u8, BYTES))::some(bytes)
+}
+
+fn is_group_start(at: usize) -> bool ensures result => at >= 4 {
+    if at < 4 {
+        return false;
+    }
+    at == 4 || at == 6 || at == 8 || at == 10
+}
+
+fn dashes_before(at: usize) -> usize
+    ensures result <= 4
+    ensures at >= 4 => result >= 1
+{
+    if at < 4 {
+        return 0;
+    }
+    if at < 6 {
+        return 1;
+    }
+    if at < 8 {
+        return 2;
+    }
+    if at < 10 { 3 } else { 4 }
+}
+
+fn hex_value(digit: u8) -> Option(u8) {
+    if digit >= '0' && digit <= '9' {
+        Option(u8)::some(digit - '0')
+    } else if digit >= 'a' && digit <= 'f' {
+        Option(u8)::some(digit - 'a' + 10)
+    } else if digit >= 'A' && digit <= 'F' {
+        Option(u8)::some(digit - 'A' + 10)
+    } else {
+        Option(u8)::none()
+    }
+}
+
+fn hex_digit(value: u8) -> u8 {
+    if value < 10 { '0' + value } else { 'a' + (value - 10) }
+}

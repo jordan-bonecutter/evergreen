@@ -1,0 +1,69 @@
+use std::outcome::Outcome;
+
+type HttpError = struct {
+    kind: usize;
+};
+
+fn refuse<T>(kind: usize) -> Outcome<T, HttpError> ensures !result.ok {
+    Outcome<T, HttpError>::err(HttpError { kind: kind })
+}
+
+impl HttpError {
+    const BAD_START_LINE = 0;
+    const BAD_VERSION = 1;
+    const BAD_HEADER = 2;
+    const HEAD_TOO_LARGE = 3;
+    const BAD_LENGTH = 4;
+    const BAD_ENCODING = 5;
+    const BAD_CHUNK = 6;
+    const BODY_TOO_LARGE = 7;
+    const ENDED_EARLY = 8;
+
+    method& describe() -> str {
+        if self.kind == Self::BAD_START_LINE {
+            return "the first line is not a request line or a status line";
+        }
+        if self.kind == Self::BAD_VERSION {
+            return "the version is not HTTP/1.0 or HTTP/1.1";
+        }
+        if self.kind == Self::BAD_HEADER {
+            return "a header line is not `name: value`";
+        }
+        if self.kind == Self::HEAD_TOO_LARGE {
+            return "the head is larger than the limit";
+        }
+        if self.kind == Self::BAD_LENGTH {
+            return "the Content-Length is not one number";
+        }
+        if self.kind == Self::BAD_ENCODING {
+            return "the Transfer-Encoding is not `chunked`";
+        }
+        if self.kind == Self::BAD_CHUNK {
+            return "the chunked body is malformed";
+        }
+        if self.kind == Self::BODY_TOO_LARGE {
+            return "the body is larger than the limit";
+        }
+        "the message ended early"
+    }
+
+    method& status() -> u16 ensures 400 <= result && result <= 505 {
+        if self.kind == Self::BAD_VERSION {
+            return 505;
+        }
+        if self.kind == Self::HEAD_TOO_LARGE {
+            return 431;
+        }
+        if self.kind == Self::BODY_TOO_LARGE {
+            return 413;
+        }
+        if self.kind == Self::BAD_ENCODING {
+            return 501;
+        }
+        400
+    }
+
+    method& format(to: &mut String) {
+        to.push_str(self.describe());
+    }
+}

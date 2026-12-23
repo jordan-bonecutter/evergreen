@@ -1,0 +1,120 @@
+use std::image::format::Format;
+use std::image::image::Image;
+use std::png::big::append;
+use std::png::big::load;
+
+const LARGEST = 0x7fffffff;
+
+type Header = struct {
+    width: usize;
+    height: usize;
+    depth: u8;
+    colour: u8;
+    interlaced: bool;
+};
+
+impl Header {
+    const GREY: u8 = 0;
+    const RGB: u8 = 2;
+    const PALETTE: u8 = 3;
+    const GREY_ALPHA: u8 = 4;
+    const RGBA: u8 = 6;
+
+    fn parse(data: str) -> Option(Header) {
+        if data.len != 13 {
+            return Option(Header)::none();
+        }
+        let header = Header {
+            width: load(data, 0) as usize,
+            height: load(data, 4) as usize,
+            depth: data.data[8],
+            colour: data.data[9],
+            interlaced: data.data[12] == 1,
+        };
+        let known = data.data[10] == 0 && data.data[11] == 0 && data.data[12] <= 1;
+        if known && header.is_sized() && header.is_sampled() { Option(Header)::some(header) } else { Option(Header)::none() }
+    }
+
+    fn of(image: &Image, mapped: bool) -> Header {
+        let colours: array(u8, 4) = [GREY, GREY_ALPHA, RGB, RGBA];
+        let colour = if mapped { PALETTE } else { colours[image.format.channels - 1] };
+        Header { width: image.width, height: image.height, depth: 8, colour: colour, interlaced: false }
+    }
+
+    method& is_sized() -> bool {
+        0 < self.width && self.width <= LARGEST && 0 < self.height && self.height <= LARGEST
+    }
+
+    method& is_sampled() -> bool {
+        let depth = self.depth;
+        if self.colour == GREY {
+            depth == 1 || depth == 2 || depth == 4 || depth == 8 || depth == 16
+        } else if self.colour == PALETTE {
+            depth == 1 || depth == 2 || depth == 4 || depth == 8
+        } else {
+            (self.colour == RGB || self.colour == GREY_ALPHA || self.colour == RGBA) && (depth == 8 || depth == 16)
+        }
+    }
+
+    method& is_held() -> bool {
+        self.width <= usize::MAX / 64 && self.height <= usize::MAX / 64
+    }
+
+    method& is_direct() -> bool {
+        self.depth == 8 && self.colour != PALETTE
+    }
+
+    method& samples() -> usize ensures 1 <= result && result <= 4 {
+        if self.colour == RGB {
+            return 3;
+        }
+        if self.colour == GREY_ALPHA {
+            return 2;
+        }
+        if self.colour == RGBA {
+            return 4;
+        }
+        1
+    }
+
+    method& unit() -> usize ensures result >= 1 {
+        let bytes = self.depth as usize * self.samples() / 8;
+        if bytes == 0 { 1 } else { bytes }
+    }
+
+    method& line(columns: usize) -> usize {
+        (columns * (self.depth as usize * self.samples()) + 7) / 8
+    }
+
+    method& eight(sample: u16) -> u8 {
+        if self.depth == 16 {
+            return (sample >> 8) as u8;
+        }
+        if self.depth == 8 {
+            return sample as u8;
+        }
+        sample as u8 * (255 / (((1 << self.depth) - 1) as u8))
+    }
+
+    method& format(keyed: bool) -> Format {
+        if self.colour == GREY && !keyed {
+            Format::GREY
+        } else if self.colour == GREY || self.colour == GREY_ALPHA {
+            Format::GREY_ALPHA
+        } else if self.colour == RGBA || keyed {
+            Format::RGBA
+        } else {
+            Format::RGB
+        }
+    }
+
+    method& write(to: &mut String) {
+        append(to, self.width as u32);
+        append(to, self.height as u32);
+        to.push(self.depth);
+        to.push(self.colour);
+        to.push(0);
+        to.push(0);
+        to.push(self.interlaced as u8);
+    }
+}

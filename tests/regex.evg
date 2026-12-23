@@ -1,0 +1,161 @@
+use std::regex::captures::Captures;
+use std::regex::regex::Regex;
+
+fn shown(captures: Option(Captures)) -> String {
+    let text = String::new();
+    if captures.is_none() {
+        text.push_str("none");
+        return text;
+    }
+    let found = captures.unwrap();
+    for group in 0..found.len() {
+        if group > 0 {
+            text.push(' ');
+        }
+        let span = found.get(group);
+        if span.is_none() {
+            text.push('-');
+        } else {
+            text.push_str("{span.unwrap()}".as_str());
+        }
+    }
+    text
+}
+
+fn all(pattern: str, text: str) -> String {
+    let regex = Regex::compile(pattern).unwrap();
+    let spans = String::new();
+    for span in regex.matches(text) {
+        spans.push_str("{span} ".as_str());
+    }
+    spans
+}
+
+fn case(pattern: str, text: str, expected: str) {
+    let compiled = Regex::compile(pattern);
+    if compiled.error().is_some() {
+        print("FAIL /{pattern}/ does not compile: {compiled.error().unwrap()}\n");
+        return;
+    }
+    let regex = compiled.unwrap();
+    let got = shown(regex.captures(text));
+    if got.as_str() != expected {
+        print("FAIL /{pattern}/ on \"{text}\": {got}, expected {expected}\n");
+    }
+    if regex.is_match(text) != (expected != "none") {
+        print("FAIL /{pattern}/ is_match on \"{text}\"\n");
+    }
+}
+
+fn refused(pattern: str) {
+    let error = Regex::compile(pattern).error();
+    if error.is_none() {
+        print("FAIL /{pattern}/ compiles\n");
+        return;
+    }
+    print("{error.unwrap()}\n");
+}
+
+fn nested(depth: usize) -> String {
+    let pattern = String::new();
+    for open in 0..depth {
+        pattern.push_str("(?:");
+    }
+    pattern.push('a');
+    for close in 0..depth {
+        pattern.push(')');
+    }
+    pattern
+}
+
+fn main() {
+    case("abc", "xabcx", "1..4");
+    case("abd", "abc", "none");
+    case("", "abc", "0..0");
+    case("a.c", "abc", "0..3");
+    case("a.c", "a\nc", "none");
+    case("[a-c]+", "xxabcabd", "2..7");
+    case("[^a-c]+", "abxyzc", "2..5");
+    case("[]a]+", "x]a]", "1..4");
+    case("[a-]+", "x-a-", "1..4");
+    case("[\\d.]+", "v1.25x", "1..5");
+    case("[^\\s]+", "  xy ", "2..4");
+    case("[[:alpha:]]+", "12abC3", "2..5");
+    case("[[:^digit:]]+", "12ab3", "2..4");
+    case("[[:punct:][:space:]]+", "ab_!, c", "2..6");
+    case("[[:xdigit:]]+", "xyzBEEFg", "3..7");
+    case("[[:x]+", "a[:x", "1..4");
+    case("(?:a*)*b", "aab", "0..3");
+    case("(?:.*?a*)+", "ax  cx", "0..2");
+    case("\\d+", "ab123c", "2..5");
+    case("\\D+", "12ab3", "2..4");
+    case("\\w+", "  foo_1 ", "2..7");
+    case("\\W", "ab cd", "2..3");
+    case("\\s+", "a \t\nb", "1..4");
+    case("\\S+", "  xy ", "2..4");
+    case("^abc", "abcabc", "0..3");
+    case("^abc", "xabc", "none");
+    case("abc$", "abcabc", "3..6");
+    case("^$", "", "0..0");
+    case("^$", "a", "none");
+    case("\\Aab", "abab", "0..2");
+    case("ab\\z", "abab", "2..4");
+    case("\\bfoo\\b", "a foo b", "2..5");
+    case("\\bfoo\\b", "afoob", "none");
+    case("\\Boo\\B", "foob", "1..3");
+    case("a|b|c", "xcb", "1..2");
+    case("ab|abc", "abc", "0..2");
+    case("abc|ab", "abc", "0..3");
+    case("a(b+)c", "xxabbbcyy", "2..7 3..6");
+    case("(a)(b)?", "a", "0..1 0..1 -");
+    case("(a)|b", "b", "0..1 -");
+    case("(?:ab)+", "ababx", "0..4");
+    case("(a|b)*", "abab", "0..4 3..4");
+    case("(a+)(b+)?", "aab", "0..3 0..2 2..3");
+    case("((a)|(b))+", "ab", "0..2 1..2 0..1 1..2");
+    case("(a*)+", "b", "0..0 0..0");
+    case("(a*)*", "b", "0..0 0..0");
+    case("(a|ab)(c|bcd)(d*)", "abcd", "0..4 0..1 1..4 4..4");
+    case("a+?", "aaa", "0..1");
+    case("a*?", "aaa", "0..0");
+    case("a??b", "ab", "0..2");
+    case("<.+?>", "<a><b>", "0..3");
+    case("<.+>", "<a><b>", "0..6");
+    case("(a+?)(a*)", "aaa", "0..3 0..1 1..3");
+    case("a\{2}", "aaa", "0..2");
+    case("a\{2,}", "aaaa", "0..4");
+    case("a\{1,3}", "aaaa", "0..3");
+    case("a\{2,3}?", "aaaa", "0..2");
+    case("x\{0}y", "xy", "1..2");
+    case("(ab)\{2}", "abababab", "0..4 2..4");
+    case("a\{,2}", "a\{,2}", "0..5");
+    case("a\{", "a\{", "0..2");
+    case("\\.\\*\\+\\?\\(\\)\\[\\]\\\{\\}\\|\\^\\$\\\\", ".*+?()[]\{}|^$\\", "0..14");
+    case("\\x41\\x62", "zAb", "1..3");
+    case("\\n\\t", "a\n\t", "1..3");
+    case("[\\x30-\\x32]+", "a0123", "1..4");
+    case("é+", "aééa", "1..5");
+    case("(\\w+)@(\\w+)\\.com", "mail bob@example.com now", "5..20 5..8 9..16");
+    case("(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)(k)(l)(m)(n)(o)", "abcdefghijklmno", "0..15 0..1 1..2 2..3 3..4 4..5 5..6 6..7 7..8 8..9 9..10 10..11 11..12 12..13 13..14 14..15");
+    print("{all("a*", "baaab")}\n");
+    print("{all("\\d+", "a1b22c333")}\n");
+    print("{all("", "abc")}\n");
+    refused("(");
+    refused("a)");
+    refused("[a");
+    refused("[z-a]");
+    refused("a\\");
+    refused("*a");
+    refused("a**");
+    refused("a\{2,1}");
+    refused("a\{1001}");
+    refused("\\q");
+    refused("(?i)a");
+    refused("[[:alphabet:]]");
+    refused("x|\{2}");
+    refused("[é]");
+    refused("(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)(k)(l)(m)(n)(o)(p)");
+    refused(nested(250).as_str());
+    refused("(a\{1000})\{1000}");
+    print("regex ok\n");
+}

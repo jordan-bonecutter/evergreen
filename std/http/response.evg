@@ -1,0 +1,112 @@
+use std::http::chunks::write_chunks;
+use std::http::headers::Headers;
+
+type Response = struct {
+    status: u16;
+    reason: String;
+    minor: u8;
+    headers: Headers;
+    body: String;
+} where {
+    fact three_digits = 100 <= self.status && self.status <= 999;
+};
+
+fn reason_of(status: u16) -> str {
+    if status == 200 {
+        return "OK";
+    }
+    if status == 201 {
+        return "Created";
+    }
+    if status == 204 {
+        return "No Content";
+    }
+    if status == 301 {
+        return "Moved Permanently";
+    }
+    if status == 302 {
+        return "Found";
+    }
+    if status == 304 {
+        return "Not Modified";
+    }
+    if status == 400 {
+        return "Bad Request";
+    }
+    if status == 403 {
+        return "Forbidden";
+    }
+    if status == 404 {
+        return "Not Found";
+    }
+    if status == 405 {
+        return "Method Not Allowed";
+    }
+    if status == 413 {
+        return "Content Too Large";
+    }
+    if status == 431 {
+        return "Request Header Fields Too Large";
+    }
+    if status == 500 {
+        return "Internal Server Error";
+    }
+    if status == 501 {
+        return "Not Implemented";
+    }
+    if status == 505 {
+        return "HTTP Version Not Supported";
+    }
+    ""
+}
+
+impl Response {
+    fn new(status: u16) -> Self where 100 <= status && status <= 999 {
+        Self { status: status, reason: "{reason_of(status)}", minor: 1, headers: Headers::new(), body: String::new() }
+    }
+
+    fn text(status: u16, body: str) -> Self where 100 <= status && status <= 999 {
+        let response = Self::new(status);
+        response.headers.add("Content-Type", "text/plain; charset=utf-8");
+        response.body.push_str(body);
+        response
+    }
+
+    method& has_no_body() -> bool {
+        self.status < 200 || self.status == 204 || self.status == 304
+    }
+
+    method& keeps_alive() -> bool {
+        self.headers.keeps_alive(self.minor)
+    }
+
+    method& write_start(to: &mut String) {
+        to.push_str("HTTP/1.{self.minor} {self.status} {self.reason}\r\n".as_str());
+        self.headers.write_unframed(to);
+    }
+
+    method& write_head(to: &mut String) {
+        self.write_start(to);
+        if !self.has_no_body() {
+            to.push_str("Content-Length: {self.body.len()}\r\n".as_str());
+        }
+        to.push_str("\r\n");
+    }
+
+    method& write_body(to: &mut String) {
+        if !self.has_no_body() {
+            to.push_str(self.body.as_str());
+        }
+    }
+
+    method& write_to(to: &mut String) {
+        self.write_head(to);
+        self.write_body(to);
+    }
+
+    method& write_chunked(size: usize, to: &mut String) where size > 0 {
+        self.write_start(to);
+        to.push_str("Transfer-Encoding: chunked\r\n\r\n");
+        write_chunks(self.body.as_str(), size, to);
+    }
+}

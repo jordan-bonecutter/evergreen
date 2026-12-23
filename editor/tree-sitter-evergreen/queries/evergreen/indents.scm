@@ -13,6 +13,7 @@
   (array_expression)
   (repeat_expression)
   (parenthesized_expression)
+  (tuple_expression)
   (forall_expression)
 ] @indent.begin
 

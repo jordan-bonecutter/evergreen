@@ -1,0 +1,69 @@
+use std::jpeg::huffman::Huffman;
+use std::jpeg::quant::Quant;
+
+const SLOTS = 4;
+const CLASSES = 2;
+
+type Tables = struct {
+    quants: Vec(Option(Quant));
+    huffmans: Vec(Option(Huffman));
+};
+
+impl Tables {
+    fn new() -> Tables {
+        Tables {
+            quants: Vec(Option(Quant))::filled(Option(Quant)::none(), SLOTS),
+            huffmans: Vec(Option(Huffman))::filled(Option(Huffman)::none(), CLASSES * SLOTS),
+        }
+    }
+
+    mut method& quantize(data: str) -> bool {
+        let rest = data;
+        while rest.len > 0 {
+            let wide = rest.data[0] >> 4;
+            let slot = (rest.data[0] & 15) as usize;
+            let size: usize = if wide == 0 { 64 } else { 128 };
+            if wide > 1 || slot >= SLOTS || rest.len < 1 + size {
+                return false;
+            }
+            *self.quants.try_index(slot).unwrap() = Option(Quant)::some(Quant::of(rest.slice(1, 1 + size), wide == 1));
+            rest = rest.after(1 + size);
+        }
+        true
+    }
+
+    mut method& code(data: str) -> bool {
+        let rest = data;
+        while rest.len > 0 {
+            let class = (rest.data[0] >> 4) as usize;
+            let slot = (rest.data[0] & 15) as usize;
+            if class >= CLASSES || slot >= SLOTS || rest.len < 17 {
+                return false;
+            }
+            let total: usize = 0;
+            for at in 1..17 {
+                total += rest.data[at] as usize;
+            }
+            if rest.len < 17 + total {
+                return false;
+            }
+            let table = Huffman::of(rest.slice(1, 17), rest.slice(17, 17 + total));
+            if table.is_none() {
+                return false;
+            }
+            *self.huffmans.try_index(class * SLOTS + slot).unwrap() = table;
+            rest = rest.after(17 + total);
+        }
+        true
+    }
+
+    method& quant(slot: usize) -> Option(Quant) {
+        let found = self.quants.try_index(slot);
+        if found.is_none() { Option(Quant)::none() } else { *found.unwrap() }
+    }
+
+    method& huffman(class: usize, slot: usize) -> Option(Huffman) {
+        let found = self.huffmans.try_index(class * SLOTS + slot);
+        if found.is_none() { Option(Huffman)::none() } else { *found.unwrap() }
+    }
+}

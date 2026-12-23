@@ -1,0 +1,104 @@
+use std::buf_reader::BufReader;
+use std::buf_writer::BufWriter;
+use std::io_error::IoError;
+use std::outcome::Outcome;
+use std::read::Read;
+use std::write::Write;
+
+type Dribble = struct {
+    text: str;
+    step: usize;
+    breaks: bool;
+};
+
+impl Read for Dribble {
+    mut method& read(into: &mut array_head(u8, n: ideal room), room: usize) -> Outcome<usize, IoError> {
+        if self.breaks && self.text.len <= 2 {
+            return Outcome<usize, IoError>::err(IoError { code: 104 });
+        }
+        let text = self.text;
+        let count = self.step.min(room).min(text.len);
+        for i in 0..count {
+            into[i] = text.data[i];
+        }
+        self.text = text.after(count);
+        Outcome<usize, IoError>::ok(count)
+    }
+}
+
+type Collected = struct {
+    text: String;
+    writes: usize;
+    most: usize;
+    room: usize;
+};
+
+impl Write for Collected {
+    mut method& write(bytes: str) -> Outcome<usize, IoError> {
+        if self.room == 0 {
+            return Outcome<usize, IoError>::err(IoError { code: 32 });
+        }
+        let count = bytes.len.min(self.most).min(self.room);
+        self.text.push_str(bytes.slice(0, count));
+        self.writes += 1;
+        self.room -= count;
+        Outcome<usize, IoError>::ok(count)
+    }
+}
+
+fn written(most: usize, room: usize) {
+    let writer = BufWriter<Collected>::new(Collected { text: String::new(), writes: 0, most: most, room: room }, 8);
+    let failed = writer.write("abc");
+    print("{writer.sink.writes}");
+    for word in "defg hi jklmnopqrstuvwxyz 0 1 2 3456789".split(' ') {
+        if failed.is_none() {
+            failed = writer.write(word);
+        }
+    }
+    print(" {writer.sink.writes} [{writer.sink.text}]");
+    if failed.is_none() {
+        failed = writer.flush();
+    }
+    print(" {writer.sink.writes} [{writer.sink.text}]{if failed.is_some() { " failed" } else { "" }}\n");
+}
+
+fn lines(text: str, step: usize, size: usize, most: usize) {
+    let source = Dribble { text: text, step: step, breaks: false };
+    let reader = BufReader<Dribble>::new(source, size);
+    let line = String::new();
+    let found = reader.read_until('\n', &mut line, most);
+    while found.ok && line.len() != 0 {
+        print("[{line.as_str().trim()}]{if found.unwrap() { "" } else { "..." }}");
+        line.clear();
+        found = reader.read_until('\n', &mut line, most);
+    }
+    print("{if found.ok { "" } else { " failed" }}\n");
+}
+
+fn main() {
+    lines("one\ntwo\n\nthree", 1, 4, 100);
+    lines("one\ntwo\n\nthree", 100, 4, 100);
+    lines("one\ntwo\n\nthree", 3, 64, 100);
+    lines("a line that is far too long\nshort\n", 5, 8, 6);
+    lines("", 5, 8, 6);
+    let source = Dribble { text: "abcdefgh", step: 3, breaks: true };
+    let reader = BufReader<Dribble>::new(source, 4);
+    let seen = String::new();
+    let byte = reader.read_byte();
+    while byte.ok && byte.unwrap().is_some() {
+        seen.push(byte.unwrap().unwrap());
+        byte = reader.read_byte();
+    }
+    print("{seen} then {if byte.ok { "the end" } else { "an error" }}\n");
+    let partial = Dribble { text: "0123456789", step: 4, breaks: false };
+    let window = BufReader<Dribble>::new(partial, 6);
+    window.fill();
+    window.consume(window.buffered().len.min(3));
+    window.fill();
+    print("{window.buffered()} {window.start}\n");
+    window.fill();
+    print("{window.buffered()} {window.fill().or(9)}\n");
+    written(100, 100);
+    written(5, 100);
+    written(100, 20);
+}

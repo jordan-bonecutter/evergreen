@@ -1,0 +1,186 @@
+trait Future<T> {
+    mut method& poll() -> Option(T);
+}
+
+type Sleep = struct {
+    left: usize;
+};
+
+impl Future<usize> for Sleep {
+    mut method& poll() -> Option(usize) {
+        if self.left == 0 {
+            return Option(usize)::some(0);
+        }
+        self.left -= 1;
+        Option(usize)::none()
+    }
+}
+
+fn sleep(ticks: usize) -> Sleep {
+    Sleep { left: ticks }
+}
+
+type Map<A: Future<T>, T, U, F: Call<T, U>> = struct {
+    inner: A;
+    with: F;
+};
+
+impl<A, T, U, F> Future<U> for Map<A, T, U, F> {
+    mut method& poll() -> Option(U) {
+        let ready = self.inner.poll();
+        if !ready.present {
+            return Option(U)::none();
+        }
+        Option(U)::some(self.with.call(ready.unwrap()))
+    }
+}
+
+fn map<A: Future<T>, T, U, F: Call<T, U>>(inner: A, with: F) -> Map<A, T, U, F> {
+    Map<A, T, U, F> { inner: inner, with: with }
+}
+
+type Then<A: Future<T>, T, F: Call<T, B>, B: Future<U>, U> = struct {
+    first: A;
+    next: F;
+    second: Option(B);
+};
+
+impl<A, T, F, B, U> Future<U> for Then<A, T, F, B, U> {
+    mut method& poll() -> Option(U) {
+        if !self.second.present {
+            let ready = self.first.poll();
+            if !ready.present {
+                return Option(U)::none();
+            }
+            self.second = Option(B)::some(self.next.call(ready.unwrap()));
+        }
+        let second = self.second.take();
+        let ready = second.poll();
+        self.second = Option(B)::some(second);
+        ready
+    }
+}
+
+fn then<A: Future<T>, T, F: Call<T, B>, B: Future<U>, U>(first: A, next: F) -> Then<A, T, F, B, U> {
+    Then<A, T, F, B, U> { first: first, next: next, second: Option(B)::none() }
+}
+
+type Both<T, U> = struct {
+    left: T;
+    right: U;
+};
+
+type Join<A: Future<T>, T, B: Future<U>, U> = struct {
+    left: A;
+    right: B;
+    first: Option(T);
+    second: Option(U);
+};
+
+impl<A, T, B, U> Future<Both<T, U>> for Join<A, T, B, U> {
+    mut method& poll() -> Option(Both<T, U>) {
+        if !self.first.present {
+            self.first = self.left.poll();
+        }
+        if !self.second.present {
+            self.second = self.right.poll();
+        }
+        if !self.first.present || !self.second.present {
+            return Option(Both<T, U>)::none();
+        }
+        let left = self.first.take();
+        let right = self.second.take();
+        Option(Both<T, U>) { value: Both<T, U> { left: left, right: right }, present: true }
+    }
+}
+
+fn join<A: Future<T>, T, B: Future<U>, U>(left: A, right: B) -> Join<A, T, B, U> {
+    Join<A, T, B, U> { left: left, right: right, first: Option(T)::none(), second: Option(U)::none() }
+}
+
+type Select<A: Future<T>, T, B: Future<T>> = struct {
+    left: A;
+    right: B;
+};
+
+impl<A, T, B> Future<T> for Select<A, T, B> {
+    mut method& poll() -> Option(T) {
+        let ready = self.left.poll();
+        if ready.present {
+            return ready;
+        }
+        self.right.poll()
+    }
+}
+
+fn select<A: Future<T>, T, B: Future<T>>(left: A, right: B) -> Select<A, T, B> {
+    Select<A, T, B> { left: left, right: right }
+}
+
+type Each<W: Call<usize, B>, B: Future<T>, T, D: Call2<usize, T, ()>> = struct {
+    at: usize;
+    end: usize;
+    wait: W;
+    then: D;
+    running: Option(B);
+};
+
+impl<W, B, T, D> Future<usize> for Each<W, B, T, D> {
+    mut method& poll() -> Option(usize) {
+        while self.at != self.end {
+            let running = if self.running.present { self.running.take() } else { self.wait.call(self.at) };
+            let ready = running.poll();
+            if !ready.present {
+                self.running = Option(B)::some(running);
+                return Option(usize)::none();
+            }
+            self.then.call(self.at, ready.unwrap());
+            self.at += 1;
+        }
+        Option(usize)::some(self.at)
+    }
+}
+
+fn each<W: Call<usize, B>, B: Future<T>, T, D: Call2<usize, T, ()>>(from: usize, to: usize, wait: W, then: D) -> Each<W, B, T, D> {
+    Each<W, B, T, D> { at: from, end: to, wait: wait, then: then, running: Option(B)::none() }
+}
+
+fn block_on<A: Future<T>, T>(future: A, polls: &mut usize) -> T {
+    while true {
+        *polls += 1;
+        let ready = future.poll();
+        if ready.present {
+            return ready.unwrap();
+        }
+    }
+    abort("a loop that never ends was left")
+}
+
+type Note = struct {
+    log: &mut Vec(usize);
+};
+
+impl Call2<usize, usize, ()> for Note {
+    mut method& call(step: usize, woken: usize) {
+        self.log.push(step);
+    }
+}
+
+fn main() {
+    let polls: usize = 0;
+    let seven = block_on(map(sleep(3), fn(woken: usize) -> usize { woken + 7 }), &mut polls);
+    print("{seven} after {polls} polls\n");
+    polls = 0;
+    let chained = block_on(then(sleep(1), fn(woken: usize) -> Sleep { sleep(woken + 2) }), &mut polls);
+    print("{chained} after {polls} polls\n");
+    polls = 0;
+    let both = block_on(join(map(sleep(4), fn(woken: usize) -> usize { 4 }), map(sleep(1), fn(woken: usize) -> usize { 1 })), &mut polls);
+    print("{both.left} and {both.right} after {polls} polls\n");
+    polls = 0;
+    let first = block_on(select(map(sleep(4), fn(woken: usize) -> usize { 4 }), map(sleep(1), fn(woken: usize) -> usize { 1 })), &mut polls);
+    print("{first} after {polls} polls\n");
+    polls = 0;
+    let log = Vec(usize)::new();
+    let steps = block_on(each(0, 3, fn(step: usize) -> Sleep { sleep(step) }, Note { log: &mut log }), &mut polls);
+    print("{steps} steps after {polls} polls, logged {log.len}\n");
+}

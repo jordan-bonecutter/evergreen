@@ -1,0 +1,78 @@
+use std::http::header::Header;
+use std::part::same_ignoring_case;
+
+type Headers = struct {
+    fields: Vec(Header);
+};
+
+fn is_framing(name: str) -> bool {
+    same_ignoring_case(name, "Content-Length") || same_ignoring_case(name, "Transfer-Encoding")
+}
+
+impl Headers {
+    fn new() -> Self {
+        Self { fields: Vec(Header)::new() }
+    }
+
+    mut method& add(name: str, value: str) {
+        self.fields.push(Header { name: "{name}", value: "{value}" });
+    }
+
+    mut method& set(name: str, value: str) {
+        let kept = Vec(Header)::new();
+        while self.fields.len != 0 {
+            let field = self.fields.pop().unwrap();
+            if !same_ignoring_case(field.name.as_str(), name) {
+                kept.push(field);
+            }
+        }
+        while kept.len != 0 {
+            self.fields.push(kept.pop().unwrap());
+        }
+        self.add(name, value);
+    }
+
+    method& get(name: str) -> Option(str) {
+        for at in 0..self.fields.len {
+            if same_ignoring_case(self.fields[at].name.as_str(), name) {
+                return Option(str)::some(self.fields[at].value.as_str());
+            }
+        }
+        Option(str)::none()
+    }
+
+    method& count(name: str) -> usize {
+        let count: usize = 0;
+        for at in 0..self.fields.len {
+            if same_ignoring_case(self.fields[at].name.as_str(), name) {
+                count += 1;
+            }
+        }
+        count
+    }
+
+    method& has_token(name: str, token: str) -> bool {
+        for at in 0..self.fields.len {
+            if same_ignoring_case(self.fields[at].name.as_str(), name) {
+                for piece in self.fields[at].value.as_str().split(',') {
+                    if same_ignoring_case(piece.trim(), token) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    method& keeps_alive(minor: u8) -> bool {
+        !self.has_token("Connection", "close") && (minor != 0 || self.has_token("Connection", "keep-alive"))
+    }
+
+    method& write_unframed(to: &mut String) {
+        for field in self.fields.iter() {
+            if !is_framing(field.name.as_str()) {
+                to.push_str("{field.name}: {field.value}\r\n".as_str());
+            }
+        }
+    }
+}

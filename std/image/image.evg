@@ -1,0 +1,59 @@
+use std::image::format::Format;
+
+type Image = struct {
+    width: usize;
+    height: usize;
+    format: Format;
+    bytes: Vec(u8);
+};
+
+fn fits(count: usize, size: usize) -> bool {
+    size == 0 || count <= usize::MAX / size
+}
+
+impl Image {
+    fn from_bytes(width: usize, height: usize, format: Format, bytes: Vec(u8)) -> Option(Image) {
+        if !fits(width, format.channels) || !fits(height, width * format.channels) || bytes.len != height * (width * format.channels) {
+            return Option(Image)::none();
+        }
+        Option(Image)::some(Image { width: width, height: height, format: format, bytes: bytes })
+    }
+
+    fn new(width: usize, height: usize, format: Format) -> Option(Image) {
+        if !fits(width, format.channels) || !fits(height, width * format.channels) {
+            return Option(Image)::none();
+        }
+        Self::from_bytes(width, height, format, Vec(u8)::filled(0, height * (width * format.channels)))
+    }
+
+    method& stride() -> usize {
+        self.width * self.format.channels
+    }
+
+    method& pixels() -> str {
+        if self.bytes.len == 0 {
+            return "";
+        }
+        str { data: &self.bytes.data[0..self.bytes.len] as &array_head(u8), len: self.bytes.len }
+    }
+
+    method& row(y: usize) -> str {
+        let stride = self.stride();
+        self.pixels().slice(y * stride, y * stride + stride)
+    }
+
+    method& pixel(x: usize, y: usize) -> str {
+        let at = y * self.stride() + x * self.format.channels;
+        self.pixels().slice(at, at + self.format.channels)
+    }
+
+    mut method& set(x: usize, y: usize, pixel: str) {
+        let at = y * self.stride() + x * self.format.channels;
+        if x >= self.width || pixel.len != self.format.channels || at > self.bytes.len || self.bytes.len - at < pixel.len {
+            panic("a pixel of {pixel.len} bytes does not fit at {x},{y} of a {self.width} by {self.height} image of {self.format.channels} channels");
+        }
+        for channel in 0..pixel.len {
+            self.bytes[at + channel] = pixel.data[channel];
+        }
+    }
+}
