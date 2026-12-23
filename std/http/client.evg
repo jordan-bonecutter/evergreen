@@ -7,7 +7,7 @@ use std::http::transfer_error::TransferError;
 use std::net::ipv4::Ipv4;
 use std::net::socket_addr::SocketAddr;
 use std::net::tcp_stream::TcpStream;
-use std::outcome::Outcome;
+use std::result::Result;
 use std::url::url::Url;
 
 const BUFFER = 1 << 14;
@@ -22,24 +22,24 @@ fn address_of(url: &Url) -> Option(SocketAddr) {
     Option(SocketAddr)::some(SocketAddr { ip: ip.unwrap(), port: port.unwrap() })
 }
 
-fn fetch(request: Request, address: SocketAddr, limits: Limits) -> Outcome<Response, TransferError> {
+fn fetch(request: Request, address: SocketAddr, limits: Limits) -> Result<Response, TransferError> {
     let connected = TcpStream::connect(address);
     if !connected.ok {
-        return Outcome<Response, TransferError>::err(TransferError::io(connected.error()));
+        return Result<Response, TransferError>::err(TransferError::io(connected.error()));
     }
     let reader = BufReader<TcpStream>::new(connected.unwrap(), BUFFER);
     send<TcpStream>(&mut reader, &request, limits)
 }
 
-fn ask(method: str, link: str, kind: str, body: str) -> Outcome<Response, TransferError> {
+fn ask(method: str, link: str, kind: str, body: str) -> Result<Response, TransferError> {
     let parsed = Url::parse(link);
     if !parsed.ok {
-        return Outcome<Response, TransferError>::err(TransferError::url(parsed.error()));
+        return Result<Response, TransferError>::err(TransferError::url(parsed.error()));
     }
     let url = parsed.unwrap();
     let address = address_of(&url);
     if address.is_none() {
-        return Outcome<Response, TransferError>::err(TransferError::unsupported());
+        return Result<Response, TransferError>::err(TransferError::unsupported());
     }
     let request = Request::new(method, url.target().as_str());
     request.headers.add("Host", url.authority().as_str());
@@ -51,10 +51,10 @@ fn ask(method: str, link: str, kind: str, body: str) -> Outcome<Response, Transf
     fetch(request, address.unwrap(), Limits::usual())
 }
 
-fn get(link: str) -> Outcome<Response, TransferError> {
+fn get(link: str) -> Result<Response, TransferError> {
     ask("GET", link, "", "")
 }
 
-fn post(link: str, kind: str, body: str) -> Outcome<Response, TransferError> {
+fn post(link: str, kind: str, body: str) -> Result<Response, TransferError> {
     ask("POST", link, kind, body)
 }

@@ -1,4 +1,4 @@
-use std::outcome::Outcome;
+use std::result::Result;
 use std::part::head;
 use std::part::lower;
 use std::part::tail;
@@ -46,27 +46,27 @@ fn lowered(text: str) -> String {
     made
 }
 
-fn parse_host(text: str) -> Outcome<String, UrlError> {
+fn parse_host(text: str) -> Result<String, UrlError> {
     if text.len == 0 {
-        return Outcome<String, UrlError>::err(UrlError::of(UrlError::NO_HOST));
+        return Result<String, UrlError>::err(UrlError::of(UrlError::NO_HOST));
     }
     for at in 0..text.len {
         if !in_host(text.data[at]) {
-            return Outcome<String, UrlError>::err(UrlError::of(UrlError::BAD_HOST));
+            return Result<String, UrlError>::err(UrlError::of(UrlError::BAD_HOST));
         }
     }
-    Outcome<String, UrlError>::ok(lowered(text))
+    Result<String, UrlError>::ok(lowered(text))
 }
 
-fn parse_port(text: str) -> Outcome<Option(u16), UrlError> {
+fn parse_port(text: str) -> Result<Option(u16), UrlError> {
     if text.len <= 1 {
-        return Outcome<Option(u16), UrlError>::ok(Option(u16)::none());
+        return Result<Option(u16), UrlError>::ok(Option(u16)::none());
     }
     let port = u16::parse(tail(text, 1));
     if port.is_none() || !is_digit(text.data[1]) {
-        return Outcome<Option(u16), UrlError>::err(UrlError::of(UrlError::BAD_PORT));
+        return Result<Option(u16), UrlError>::err(UrlError::of(UrlError::BAD_PORT));
     }
-    Outcome<Option(u16), UrlError>::ok(port)
+    Result<Option(u16), UrlError>::ok(port)
 }
 
 fn marked(text: str, mark: u8) -> bool ensures result => text.len > 0 {
@@ -85,36 +85,36 @@ fn borrowed(text: &Option(String)) -> Option(str) {
 }
 
 impl Url {
-    fn parse(text: str) -> Outcome<Url, UrlError> {
+    fn parse(text: str) -> Result<Url, UrlError> {
         for at in 0..text.len {
             if is_forbidden(text.data[at]) {
-                return Outcome<Url, UrlError>::err(UrlError::of(UrlError::FORBIDDEN_BYTE));
+                return Result<Url, UrlError>::err(UrlError::of(UrlError::FORBIDDEN_BYTE));
             }
         }
         if !escapes_are_whole(text) {
-            return Outcome<Url, UrlError>::err(UrlError::of(UrlError::BAD_ESCAPE));
+            return Result<Url, UrlError>::err(UrlError::of(UrlError::BAD_ESCAPE));
         }
         let colon = scheme_length(text);
         if colon == 0 || colon == text.len || text.data[colon] != ':' {
-            return Outcome<Url, UrlError>::err(UrlError::of(UrlError::NO_SCHEME));
+            return Result<Url, UrlError>::err(UrlError::of(UrlError::NO_SCHEME));
         }
         let rest = tail(text, colon + 1);
         if rest.len < 2 || rest.data[0] != '/' || rest.data[1] != '/' {
-            return Outcome<Url, UrlError>::err(UrlError::of(UrlError::NO_HOST));
+            return Result<Url, UrlError>::err(UrlError::of(UrlError::NO_HOST));
         }
         let rest = tail(rest, 2);
         let authority = head(rest, until(rest, "/?#"));
         if authority.find('@').is_some() {
-            return Outcome<Url, UrlError>::err(UrlError::of(UrlError::CREDENTIALS));
+            return Result<Url, UrlError>::err(UrlError::of(UrlError::CREDENTIALS));
         }
         let name = head(authority, until(authority, ":"));
         let host = parse_host(name);
         if !host.ok {
-            return Outcome<Url, UrlError>::err(host.error());
+            return Result<Url, UrlError>::err(host.error());
         }
         let port = parse_port(tail(authority, name.len));
         if !port.ok {
-            return Outcome<Url, UrlError>::err(port.error());
+            return Result<Url, UrlError>::err(port.error());
         }
         let rest = tail(rest, authority.len);
         let path = head(rest, until(rest, "?#"));
@@ -124,7 +124,7 @@ impl Url {
         let query = head(rest, until(rest, "#"));
         let rest = tail(rest, query.len);
         let fragment = if marked(rest, '#') { tail(rest, 1) } else { rest };
-        Outcome<Url, UrlError>::ok(Self {
+        Result<Url, UrlError>::ok(Self {
             scheme: lowered(head(text, colon)),
             host: host.unwrap(),
             port: port.unwrap(),

@@ -1,16 +1,44 @@
-ideal fn Result(T: type, E: type) -> type {
-	struct {
-		value: T | E;
-		ok: bool;
-	} where {
-		fact ok_implies_ok = self.ok <=> typeof(self.value) == T;
-	} impl {
-		fn ok(t: T) -> Self ensures result.ok {
-			Self { value: t, ok: true }
-		}
+type Result<T, E> = struct {
+    value: T | E;
+    ok: bool;
+} where {
+    fact value_when_ok = self.ok <=> typeof(self.value) == T;
+    fact error_when_not = !self.ok <=> typeof(self.value) == E;
+};
 
-		fn err(e: E) -> Self ensures !result.ok {
-			Self { value: e, ok: false }
-		}
-	}
+impl<T, E> Result<T, E> {
+    fn ok(value: T) -> Self ensures result.ok {
+        Self { value: value, ok: true }
+    }
+
+    fn err(error: E) -> Self ensures !result.ok {
+        Self { value: error, ok: false }
+    }
+
+    method unwrap() -> T where self.ok {
+        self.value as T
+    }
+
+    method error() -> E where !self.ok {
+        self.value as E
+    }
+
+    method expect(message: str) -> T {
+        if self.ok {
+            return self.value as T;
+        }
+        abort(message)
+    }
+
+    method or(fallback: T) -> T {
+        if self.ok { self.value as T } else { fallback }
+    }
+
+    method drop() {
+        if self.ok {
+            let value = self.value as T;
+        } else {
+            let error = self.value as E;
+        }
+    }
 }
