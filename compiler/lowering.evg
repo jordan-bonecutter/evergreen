@@ -922,7 +922,17 @@ impl Lowering {
                     self.request(self.evaluator.function(declaration, scope));
                 }
             } else if node.kind == CONST {
+                let mark = self.evaluator.pending.len;
+                self.evaluator.tentative = true;
+                self.evaluator.sweeping = true;
                 let value = self.evaluator.slot(scope, index, Let::of(&node).name, node.at);
+                self.evaluator.tentative = false;
+                self.evaluator.sweeping = false;
+                if self.evaluator.flow == flow::RUNTIME {
+                    self.evaluator.flow = flow::NEXT;
+                    self.evaluator.pending.truncate(mark);
+                    continue;
+                }
                 if value.kind == Value::TYPE && self.evaluator.types.all.try_index(value.id()).unwrap().kind != TypeInfo::TRAIT && self.evaluator.scopes.all.try_index(self.evaluator.types.all.try_index(value.id()).unwrap().scope).unwrap().parent == scope {
                     self.sweep(self.evaluator.types.all.try_index(value.id()).unwrap().scope);
                 }

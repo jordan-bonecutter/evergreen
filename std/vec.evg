@@ -7,7 +7,7 @@ use std::fnv::BASIS;
 use std::fnv::PRIME;
 use std::mem::replace;
 use std::radix::radix_sorter;
-use std::search::partition_point;
+use std::search::partition_point_in;
 use std::sort::sorter;
 use std::vec_iter::VecIter;
 
@@ -23,6 +23,13 @@ fn grown(capacity: usize, len: usize, extra: usize) -> usize
 
 fn past_end(at: usize, len: usize) -> never {
     panic("index {at} is past the end of a Vec of {len}")
+}
+
+ideal fn in_global(A: type, name: str, made: fn) -> fn {
+    if A != Global {
+        fail("`", name, "` makes a `Vec` in `Global`; with another allocator, `", name, "_in` takes it");
+    }
+    made
 }
 
 type Vec<T, A: Allocator = Global> = struct {
@@ -54,18 +61,18 @@ impl<T, A> Vec<T, A> {
         items
     }
 
-    const new = fn() -> Self ensures result.len == 0 {
+    const new = in_global(A, "new", fn() -> Self ensures result.len == 0 {
         Self { capacity: 0, len: 0, data: (), alloc: Global {} }
-    };
+    });
 
-    const with_capacity = fn(capacity: usize) -> Self
+    const with_capacity = in_global(A, "with_capacity", fn(capacity: usize) -> Self
         ensures result.len == 0
         ensures capacity <= result.capacity
     {
         Self::with_capacity_in(capacity, Global {})
-    };
+    });
 
-    const filled = fn(value: T, count: usize) -> Self ensures result.len == count {
+    const filled = in_global(A, "filled", fn(value: T, count: usize) -> Self ensures result.len == count {
         let items = Self::with_capacity(count);
         fact room = items.len <= count && count <= items.capacity;
         while items.len < count {
@@ -75,7 +82,7 @@ impl<T, A> Vec<T, A> {
             }
         }
         items
-    };
+    });
 
     method& len() -> usize ensures result == self.len {
         self.len
@@ -263,7 +270,7 @@ impl<T, A> Vec<T, A> {
     };
 
     const binary_search = fn(self: &Self, wanted: &T) -> Option(usize) {
-        let at = partition_point(T, &const T, fn(item: &T, wanted: &T) -> bool { *item < *wanted })(self, wanted);
+        let at = partition_point_in(T, A, &const T, fn(item: &T, wanted: &T) -> bool { *item < *wanted })(self, wanted);
         if at < self.len && *self.index(at) == *wanted {
             Option(usize)::some(at)
         } else {
