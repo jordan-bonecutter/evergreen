@@ -1,39 +1,107 @@
-const COSINES: array(i64, 64) = [
-    1448, 2009, 1892, 1703, 1448, 1138, 784, 400,
-    1448, 1703, 784, -400, -1448, -2009, -1892, -1138,
-    1448, 1138, -784, -2009, -1448, 400, 1892, 1703,
-    1448, 400, -1892, -1138, 1448, 1703, -784, -2009,
-    1448, -400, -1892, 1138, 1448, -1703, -784, 2009,
-    1448, -1138, -784, 2009, -1448, -400, 1892, -1703,
-    1448, -1703, 784, 400, -1448, 2009, -1892, 1138,
-    1448, -2009, 1892, -1703, 1448, -1138, 784, -400,
-];
+const PASS1_BITS = 2;
+const CONST_BITS = 13;
+const COLUMN_SHIFT = 11;
+const COLUMN_HALF: i64 = 1024;
+const ROW_SHIFT = 18;
+const ROW_HALF: i64 = 131072;
+const FIX_0_298631336: i64 = 2446;
+const FIX_0_390180644: i64 = 3196;
+const FIX_0_541196100: i64 = 4433;
+const FIX_0_765366865: i64 = 6270;
+const FIX_0_899976223: i64 = 7373;
+const FIX_1_175875602: i64 = 9633;
+const FIX_1_501321110: i64 = 12299;
+const FIX_1_847759065: i64 = 15137;
+const FIX_1_961570560: i64 = 16069;
+const FIX_2_053119869: i64 = 16819;
+const FIX_2_562915447: i64 = 20995;
+const FIX_3_072711026: i64 = 25172;
+
+type Line = struct {
+    values: array(i64, 8);
+};
 
 fn sample(value: i64) -> u8 {
     if value < 0 { 0 } else if value > 255 { 255 } else { value as u8 }
 }
 
-fn idct(coefficients: &array(i64, 64)) -> array(u8, 64) {
-    let side: usize = 8;
-    let rows: array(i64, 64) = [0; 64];
-    for v in 0..side {
-        for x in 0..side {
-            let sum: i64 = 0;
-            for u in 0..side {
-                sum += coefficients[v * 8 + u] * COSINES[x * 8 + u];
+fn misplaced(at: usize, len: usize) -> never {
+    panic("an 8 by 8 block at {at} does not fit a plane of {len} samples")
+}
+
+fn line(a0: i64, a1: i64, a2: i64, a3: i64, a4: i64, a5: i64, a6: i64, a7: i64) -> Line {
+    let z1 = (a2 + a6) * FIX_0_541196100;
+    let even2 = z1 - a6 * FIX_1_847759065;
+    let even3 = z1 + a2 * FIX_0_765366865;
+    let even0 = (a0 + a4) << CONST_BITS;
+    let even1 = (a0 - a4) << CONST_BITS;
+    let t10 = even0 + even3;
+    let t13 = even0 - even3;
+    let t11 = even1 + even2;
+    let t12 = even1 - even2;
+    let p1 = a7 + a1;
+    let p2 = a5 + a3;
+    let p3 = a7 + a3;
+    let p4 = a5 + a1;
+    let p5 = (p3 + p4) * FIX_1_175875602;
+    let q1 = p1 * -FIX_0_899976223;
+    let q2 = p2 * -FIX_2_562915447;
+    let q3 = p3 * -FIX_1_961570560 + p5;
+    let q4 = p4 * -FIX_0_390180644 + p5;
+    let o0 = a7 * FIX_0_298631336 + q1 + q3;
+    let o1 = a5 * FIX_2_053119869 + q2 + q4;
+    let o2 = a3 * FIX_3_072711026 + q2 + q3;
+    let o3 = a1 * FIX_1_501321110 + q1 + q4;
+    Line { values: [t10 + o3, t11 + o2, t12 + o1, t13 + o0, t13 - o0, t12 - o1, t11 - o2, t10 - o3] }
+}
+
+fn idct(coefficients: &array(i32, 64), end: usize, plane: &mut Vec(u8), at: usize, stride: usize) {
+    if end == 1 {
+        let flat = sample(((((coefficients[0] as i64) << PASS1_BITS) + 16) >> 5) + 128);
+        let row = at;
+        for y in 0..8 {
+            if row > plane.len || plane.len - row < 8 {
+                misplaced(at, plane.len);
             }
-            rows[v * 8 + x] = sum;
+            for x in 0..8 {
+                plane[row + x] = flat;
+            }
+            row += stride;
+        }
+        return;
+    }
+    let work: array(i64, 64) = [0; 64];
+    for c in 0..8 {
+        let k = coefficients;
+        if k[8 + c] == 0 && k[16 + c] == 0 && k[24 + c] == 0 && k[32 + c] == 0 && k[40 + c] == 0 && k[48 + c] == 0 && k[56 + c] == 0 {
+            let flat = (k[c] as i64) << PASS1_BITS;
+            for r in 0..8 {
+                work[r * 8 + c] = flat;
+            }
+        } else {
+            let done = line(k[c] as i64, k[8 + c] as i64, k[16 + c] as i64, k[24 + c] as i64, k[32 + c] as i64, k[40 + c] as i64, k[48 + c] as i64, k[56 + c] as i64);
+            for r in 0..8 {
+                work[r * 8 + c] = (done.values[r] + COLUMN_HALF) >> COLUMN_SHIFT;
+            }
         }
     }
-    let samples: array(u8, 64) = [0; 64];
-    for y in 0..side {
-        for x in 0..side {
-            let sum: i64 = 0;
-            for v in 0..side {
-                sum += rows[v * 8 + x] * COSINES[y * 8 + v];
-            }
-            samples[y * 8 + x] = sample(((sum + (1 << 23)) >> 24) + 128);
+    let row = at;
+    for r in 0..8 {
+        if row > plane.len || plane.len - row < 8 {
+            misplaced(at, plane.len);
         }
+        let w = r * 8;
+        if work[w + 1] == 0 && work[w + 2] == 0 && work[w + 3] == 0 && work[w + 4] == 0 && work[w + 5] == 0 && work[w + 6] == 0 && work[w + 7] == 0 {
+            let flat = sample(((work[w] + 16) >> 5) + 128);
+            for x in 0..8 {
+                plane[row + x] = flat;
+            }
+        } else {
+            let done = line(work[w], work[w + 1], work[w + 2], work[w + 3], work[w + 4], work[w + 5], work[w + 6], work[w + 7]);
+            for x in 0..8 {
+                plane[row + x] = sample(((done.values[x] + ROW_HALF) >> ROW_SHIFT) + 128);
+            }
+        }
+        row += stride;
     }
-    samples
 }
