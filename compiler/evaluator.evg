@@ -54,6 +54,8 @@ type Evaluator = struct {
     parameter_types: Vec(usize);
     closures: HashMap(Closure, usize);
     instances: HashMap(Applied, usize);
+    bounding: Vec(usize);
+    seeking: usize;
     sealed: HashMap(usize, usize);
     seals: Vec(usize);
     implementers: Vec(usize);
@@ -97,6 +99,8 @@ impl Evaluator {
             parameter_types: Vec(usize)::new(),
             closures: HashMap(Closure, usize)::new(),
             instances: HashMap(Applied, usize)::new(),
+            bounding: Vec(usize)::new(),
+            seeking: 0,
             sealed: HashMap(usize, usize)::new(),
             seals: Vec(usize)::new(),
             implementers: Vec(usize)::new(),
@@ -172,7 +176,7 @@ impl Evaluator {
         let start = self.sources.add(path, text);
         let lexer = Lexer { sources: &self.sources, text: text, start: start, tokens: Vec(Token)::new() };
         lexer.all();
-        let parser = Parser { sources: &self.sources, tree: &mut self.tree, tokens: lexer.tokens, at: 0, angled: false, bodiless: false, apart: false };
+        let parser = Parser { sources: &self.sources, tree: &mut self.tree, tokens: lexer.tokens, at: 0, angled: false, bodiless: false, apart: false, origins: Vec(usize)::new() };
         let items = parser.file();
         let table = self.unrepeated(self.scopes.table(&self.tree, items, false));
         let scope = self.scopes.open(0, table);
@@ -328,6 +332,12 @@ impl Evaluator {
             self.types.set_size(id, 8, 8);
             return Value::of_type(id);
         }
+        if info.subs != 0 {
+            let given = self.sought(own.unwrap().id(), name, scope, at);
+            if given.is_some() {
+                return given.unwrap();
+            }
+        }
         if !self.gives(own.unwrap().id(), name, at) {
             return self.error(at, "`{self.types.show(own.unwrap().id())}` implements a trait with `type {name};` and gives no `type {name} = ...;`");
         }
@@ -337,7 +347,7 @@ impl Evaluator {
     mut method& gives(ty: usize, name: str, at: usize) -> bool {
         let scope = self.types.all.try_index(ty).unwrap().scope;
         let given = if scope == 0 { Option(Value)::none() } else { self.member(scope, name, at) };
-        given.is_some() && given.unwrap().kind == Value::TYPE
+        given.is_some() && (given.unwrap().kind == Value::TYPE || (given.unwrap().kind == Value::FUNCTION && self.bare(given.unwrap().id())))
     }
 
     mut method& search_globs(scope: usize, table: usize, name: str, at: usize) -> Option(Value) {
@@ -443,7 +453,7 @@ impl Evaluator {
         if value.kind == Value::TYPE {
             found = self.type_member(value.id(), name, at);
             if found.is_none() {
-                return self.error(at, "`{self.types.show(value.id())}` has no member `{name}`{self.elsewhere(value.id(), name)}");
+                return self.astray(value.id(), name, self.seeking, at);
             }
         }
         if found.is_none() {
@@ -452,7 +462,145 @@ impl Evaluator {
         found.unwrap()
     }
 
+    method& owned(scope: usize) -> bool {
+        let outer = scope;
+        while self.scopes.all.try_index(outer).unwrap().parent != 0 {
+            outer = self.scopes.all.try_index(outer).unwrap().parent;
+        }
+        self.own.contains(&outer)
+    }
+
+    method& hidden(id: usize, name: str) -> bool {
+        let subs = self.types.all.try_index(id).unwrap().subs;
+        for i in 0..self.tree.count(subs) {
+            let held = self.tree.item(self.tree.item(subs, i), 1);
+            for j in 0..self.tree.count(held) {
+                if item_name(&self.tree, self.tree.item(held, j)) == name {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    mut method& sub_member(id: usize, trait: usize, name: str, at: usize) -> Option(Value) {
+        let subs = self.types.all.try_index(id).unwrap().subs;
+        let scope = self.types.all.try_index(id).unwrap().scope;
+        let found = Option(Value)::none();
+        for i in 0..self.tree.count(subs) {
+            let group = self.tree.item(subs, i);
+            if self.type_at(self.tree.item(group, 0), scope) != trait {
+                continue;
+            }
+            let key = Applied { of: id, with: group };
+            if self.instances.get(&key).is_none() {
+                let inner = self.scopes.open(scope, self.unrepeated(self.scopes.table(&self.tree, self.tree.item(group, 1), false)));
+                self.scopes.all.try_index(inner).unwrap().captured = true;
+                self.instances.insert(key, inner);
+            }
+            let given = self.member(*self.instances.get(&key).unwrap(), name, at);
+            if given.is_some() && found.is_some() {
+                self.fail(at, "`{name}` is declared again in a second `impl {self.types.show(trait)} for {self.types.show(id)}`; a trait's members for a type have one of each name");
+            }
+            if given.is_some() {
+                found = given;
+            }
+        }
+        found
+    }
+
+    mut method& sub_method(id: usize, trait: usize, name: str, at: usize) -> Option(usize) {
+        function_id(self.sub_member(id, trait, name, at))
+    }
+
+    mut method& sought(id: usize, name: str, scope: usize, at: usize) -> Option(Value) {
+        if self.types.all.try_index(id).unwrap().subs == 0 {
+            return Option(Value)::none();
+        }
+        let trait: usize = 0;
+        let inner = scope;
+        while inner != 0 {
+            let next: usize = 0;
+            while next < self.bounding.len {
+                let wanted = *self.bounding.try_index(next + 2).unwrap();
+                if *self.bounding.try_index(next).unwrap() == inner && *self.bounding.try_index(next + 1).unwrap() == id && wanted != trait && self.sub_member(id, wanted, name, at).is_some() {
+                    if trait != 0 {
+                        return Option(Value)::none();
+                    }
+                    trait = wanted;
+                }
+                next += 3;
+            }
+            inner = self.scopes.all.try_index(inner).unwrap().parent;
+        }
+        if trait == 0 { Option(Value)::none() } else { self.sub_member(id, trait, name, at) }
+    }
+
+    mut method& choose(scope: usize, id: usize, trait: usize) {
+        self.bounding.push(scope);
+        self.bounding.push(id);
+        self.bounding.push(trait);
+    }
+
+    mut method& astray(id: usize, name: str, scope: usize, at: usize) -> Value {
+        let found = self.sought(id, name, scope, at);
+        if found.is_some() {
+            return found.unwrap();
+        }
+        let inner = scope;
+        while inner != 0 {
+            let trait = if self.is_method(inner, name) { Option(Value)::none() } else { self.member(inner, name, at) };
+            if trait.is_some() && trait.unwrap().kind == Value::TYPE && self.types.all.try_index(trait.unwrap().id()).unwrap().kind == TypeInfo::TRAIT {
+                if !self.implements(id, trait.unwrap().id()) {
+                    return self.error(at, "`{self.types.show(id)}` does not implement `{name}`");
+                }
+                return Value::module(self.instance(trait.unwrap().id(), id));
+            }
+            if trait.is_some() {
+                break;
+            }
+            inner = self.scopes.all.try_index(inner).unwrap().parent;
+        }
+        self.error(at, "`{self.types.show(id)}` has no member `{name}`{self.elsewhere(id, name)}")
+    }
+
+    mut method& rivals(id: usize, name: str) -> String {
+        let subs = self.types.all.try_index(id).unwrap().subs;
+        let scope = self.types.all.try_index(id).unwrap().scope;
+        let listed = String::new();
+        let claims = self.types.all.try_index(id).unwrap().traits;
+        for i in 0..self.tree.count(claims) {
+            if subs != 0 || self.tree.nodes.try_index(self.tree.item(claims, i)).unwrap().kind == UNARY {
+                continue;
+            }
+            let claimed = self.type_at(self.tree.item(claims, i), scope);
+            if self.types.all.try_index(claimed).unwrap().kind == TypeInfo::TRAIT && self.member(self.instance(claimed, id), name, 0).is_some() {
+                if listed.len() != 0 {
+                    listed.push_str(", ");
+                }
+                listed.push_str("`{self.types.show(claimed)}`".as_str());
+            }
+        }
+        for i in 0..self.tree.count(subs) {
+            let group = self.tree.item(subs, i);
+            let held = self.tree.item(group, 1);
+            for j in 0..self.tree.count(held) {
+                if item_name(&self.tree, self.tree.item(held, j)) == name {
+                    if listed.len() != 0 {
+                        listed.push_str(", ");
+                    }
+                    listed.push_str("`{self.types.show(self.type_at(self.tree.item(group, 0), scope))}`".as_str());
+                }
+            }
+        }
+        listed
+    }
+
     mut method& elsewhere(id: usize, name: str) -> str {
+        let rivals = self.rivals(id, name);
+        if rivals.len() != 0 {
+            return ": {rivals} each have one, so it is named through its trait, as in `{self.types.show(id)}::Trait::{name}`".leak();
+        }
         let only = self.types.all.try_index(id).unwrap().only;
         for i in 0..self.tree.count(only) {
             let table = self.scopes.table(&self.tree, self.tree.item(self.tree.item(only, i), 0), false);
@@ -480,6 +628,9 @@ impl Evaluator {
         if own.is_some() {
             return own;
         }
+        if self.types.all.try_index(id).unwrap().subs != 0 && self.hidden(id, name) {
+            return Option(Value)::none();
+        }
         let narrow = self.narrowed(id);
         while narrow != 0 && narrow != scope {
             let found = self.member(narrow, name, at);
@@ -489,11 +640,34 @@ impl Evaluator {
             narrow = self.scopes.all.try_index(narrow).unwrap().parent;
         }
         let claims = self.types.all.try_index(id).unwrap().traits;
+        let first = Option(Value)::none();
         for i in 0..self.tree.count(claims) {
             if self.tree.nodes.try_index(self.tree.item(claims, i)).unwrap().kind == UNARY {
                 continue;
             }
             let claimed = self.type_at(self.tree.item(claims, i), scope);
+            if self.types.all.try_index(claimed).unwrap().kind != TypeInfo::TRAIT {
+                continue;
+            }
+            let provided = self.member(self.instance(claimed, id), name, at);
+            if provided.is_some() && first.is_some() {
+                return Option(Value)::none();
+            }
+            if provided.is_some() {
+                first = provided;
+            }
+        }
+        if first.is_some() {
+            return first;
+        }
+        let only = self.types.all.try_index(id).unwrap().only;
+        for i in 0..self.tree.count(only) {
+            let fixed = self.tree.item(only, i);
+            let claim = self.pledged(fixed);
+            if claim == 0 || !self.stands(fixed, self.scopes.all.try_index(scope).unwrap().parent) {
+                continue;
+            }
+            let claimed = self.type_at(claim, scope);
             if self.types.all.try_index(claimed).unwrap().kind != TypeInfo::TRAIT {
                 continue;
             }
@@ -784,7 +958,38 @@ impl Evaluator {
                 return true;
             }
         }
+        !denied && self.pledges(ty, wanted)
+    }
+
+    method& pledged(fixed: usize) -> usize {
+        let count = self.tree.count(fixed);
+        if count % 2 == 0 { self.tree.item(fixed, count - 1) } else { 0 }
+    }
+
+    mut method& pledges(ty: usize, wanted: usize) -> bool {
+        let only = self.types.all.try_index(ty).unwrap().only;
+        let scope = self.types.all.try_index(ty).unwrap().scope;
+        for i in 0..self.tree.count(only) {
+            let fixed = self.tree.item(only, i);
+            let claim = self.pledged(fixed);
+            if claim != 0 && self.type_at(claim, scope) == wanted && self.stands(fixed, self.scopes.all.try_index(scope).unwrap().parent) {
+                return true;
+            }
+        }
         false
+    }
+
+    mut method& covers(one: usize, other: usize, scope: usize) -> bool {
+        let next: usize = 1;
+        while next + 1 < self.tree.count(one) {
+            let formal = *self.tree.nodes.try_index(self.tree.item(one, next)).unwrap();
+            let second = if formal.kind == NAME { self.fixing(other, Named::of(&formal).name) } else { 0 };
+            if second != 0 && !same(self, self.eval(self.tree.item(one, next + 1), scope), self.eval(second, scope)) {
+                return false;
+            }
+            next += 2;
+        }
+        true
     }
 
     method& patterned(member: Value) -> bool {
@@ -824,6 +1029,9 @@ impl Evaluator {
         self.scopes.all.try_index(inner).unwrap().instance = true;
         self.scopes.define(inner, self.tree.count(self.scopes.tables.try_index(table).unwrap().list), Value::of_type(with));
         self.instances.insert(key, inner);
+        if self.types.all.try_index(with).unwrap().subs != 0 {
+            self.choose(inner, with, of);
+        }
         inner
     }
 
@@ -833,6 +1041,8 @@ impl Evaluator {
             self.error(self.at(bound), "`{self.types.show(wanted)}` is not a trait");
         } else if value.kind != Value::TYPE || !self.implements(value.id(), wanted) {
             self.error(at, "`{self.shown(value)}` does not implement `{self.types.show(wanted)}`");
+        } else if self.types.all.try_index(value.id()).unwrap().subs != 0 {
+            self.choose(scope, value.id(), wanted);
         }
     }
 
@@ -1896,6 +2106,7 @@ impl Evaluator {
 
     mut method& path(access: Access, scope: usize, at: usize) -> Value {
         let base = self.eval(access.base, scope);
+        self.seeking = scope;
         if base.kind == Value::FUNCTION {
             return self.step(self.plain(base, at), access.name, at);
         }
@@ -1955,7 +2166,13 @@ impl Evaluator {
         let id = self.nominal(TypeInfo::STRUCT, body.fields, body.items, scope);
         self.types.all.try_index(id).unwrap().facts = body.facts;
         self.implementing(id, body.traits);
-        self.types.all.try_index(id).unwrap().only = body.only;
+        if body.only != 0 {
+            self.types.all.try_index(id).unwrap().only = self.tree.item(body.only, 0);
+            self.types.all.try_index(id).unwrap().subs = self.tree.item(body.only, 1);
+            if self.tree.count(body.traits) == 0 {
+                self.implementers.push(id);
+            }
+        }
         Value::of_type(id)
     }
 
@@ -2279,7 +2496,10 @@ impl Evaluator {
         let of = receiver.instance_of().of;
         let found = self.method_named(of, access.name, at);
         if found.is_none() {
-            return self.error(at, "`{self.types.show(of)}` has no method `{access.name}`");
+            found = function_id(self.sought(of, access.name, scope, at));
+        }
+        if found.is_none() {
+            return self.error(at, "`{self.types.show(of)}` has no method `{access.name}`{self.elsewhere(of, access.name)}");
         }
         self.pending.push(receiver);
         let count = self.arguments(arguments, scope);

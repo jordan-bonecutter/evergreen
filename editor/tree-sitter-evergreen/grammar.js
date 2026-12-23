@@ -166,6 +166,7 @@ function expressions(bare) {
       node($, 'field_expression'),
       node($, 'path_expression'),
       node($, 'index_expression'),
+      node($, 'marker_expression'),
       node($, 'generic_expression'),
       ...(bare ? [] : [$.struct_expression]),
       $._primary,
@@ -193,6 +194,13 @@ function expressions(bare) {
       '[',
       field('index', choice($._expression, $.range)),
       ']',
+    ),
+
+    // `x@name`: `x` as it was at the marker `@name;`.
+    [name('marker_expression')]: ($) => seq(
+      field('value', postfix($)),
+      '@',
+      field('marker', $.identifier),
     ),
 
     // `Pair<usize>`, `swapped<usize>(x)` and `name::<T>(x)`. Whether a `<`
@@ -565,6 +573,7 @@ module.exports = grammar({
       $.return_statement,
       alias($._fact_statement, $.fact),
       $.update_statement,
+      $.marker_statement,
       $.assignment,
       $.compound_assignment,
       $.expression_statement,
@@ -575,6 +584,9 @@ module.exports = grammar({
     ),
 
     empty_statement: (_) => ';',
+
+    // `@name;` names the point where it stands.
+    marker_statement: ($) => seq('@', field('name', $.identifier), ';'),
 
     tuple_pattern: ($) => seq('(', sepTrailing($.identifier, ','), ')'),
 

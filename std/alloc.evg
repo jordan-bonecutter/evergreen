@@ -3,6 +3,10 @@ use platform::system::exit;
 use platform::system::reserve;
 use platform::system::storage;
 use platform::system::write;
+use std::block::Block;
+use std::not_resized::NotResized;
+use std::out_of_memory::OutOfMemory;
+use std::result::Result;
 
 const CURSOR = 0;
 const LIMIT = 1;
@@ -25,35 +29,24 @@ fn class_of(bytes: usize) -> usize {
     class
 }
 
-fn refill(bytes: usize) {
+fn refill(bytes: usize) -> bool {
     let words = storage();
     let length = if bytes > CHUNK { bytes } else { CHUNK };
     let chunk = reserve(length);
     if chunk == 0 {
-        out_of_memory();
+        return false;
     }
     words[CURSOR] = chunk;
     words[LIMIT] = chunk + length;
+    true
 }
 
-fn allocate(bytes: usize) -> owned(array_head(u8 | (), n: ideal bytes)) by {trustme} {
-    if bytes > LARGEST {
+fn allocate(bytes: usize) -> owned(array_head(u8 | (), n: ideal bytes)) {
+    let got = Global {}.try_allocate(bytes);
+    if !got.ok {
         out_of_memory();
     }
-    let words = storage();
-    let class = class_of(bytes);
-    let free = words[FREE + class];
-    if free != 0 {
-        words[FREE + class] = (free as &array_head(usize))[0];
-        return free as owned(array_head(u8 | ()));
-    }
-    let size = SMALLEST << class;
-    if size > words[LIMIT] - words[CURSOR] {
-        refill(size);
-    }
-    let block = words[CURSOR];
-    words[CURSOR] = block + size;
-    block as owned(array_head(u8 | ()))
+    got.unwrap().data
 }
 
 #[no_inline]
@@ -66,28 +59,49 @@ fn release(memory: owned(array_head(u8 | (), n: ideal bytes)), bytes: usize) by 
 }
 
 trait Allocator {
-    mut method& allocate(bytes: usize) -> owned(array_head(u8 | (), n: ideal bytes));
-    mut method& regrow(old: owned(array_head(u8 | (), n: ideal held)), held: usize, wanted: usize) -> owned(array_head(u8 | (), n: ideal wanted)) where held <= wanted;
-    mut method& release(memory: owned(array_head(u8 | (), n: ideal bytes)), bytes: usize);
+    mut method& try_allocate(bytes: usize) -> Result<Block, OutOfMemory> ensures result.ok => (result.value as Block).bytes == bytes;
+    mut method& try_resize(old: Block, wanted: usize) -> Result<Block, NotResized> where old.bytes <= wanted ensures result.ok => (result.value as Block).bytes == wanted;
+    mut method& free(old: Block);
 }
 
 type Global = struct {
 };
 
 impl Allocator for Global {
-    mut method& allocate(bytes: usize) -> owned(array_head(u8 | (), n: ideal bytes)) {
-        std::alloc::allocate(bytes)
+    mut method& try_allocate(bytes: usize) -> Result<Block, OutOfMemory> ensures result.ok => (result.value as Block).bytes == bytes by {trustme} {
+        if bytes > LARGEST {
+            return Result<Block, OutOfMemory>::err(OutOfMemory {});
+        }
+        let words = storage();
+        let class = class_of(bytes);
+        let free = words[FREE + class];
+        if free != 0 {
+            words[FREE + class] = (free as &array_head(usize))[0];
+            return Result<Block, OutOfMemory>::ok(Block { bytes: bytes, data: free as owned(array_head(u8 | ())) });
+        }
+        let size = SMALLEST << class;
+        if size > words[LIMIT] - words[CURSOR] && !refill(size) {
+            return Result<Block, OutOfMemory>::err(OutOfMemory {});
+        }
+        let block = words[CURSOR];
+        words[CURSOR] = block + size;
+        Result<Block, OutOfMemory>::ok(Block { bytes: bytes, data: block as owned(array_head(u8 | ())) })
     }
 
-    mut method& regrow(old: owned(array_head(u8 | (), n: ideal held)), held: usize, wanted: usize) -> owned(array_head(u8 | (), n: ideal wanted)) where held <= wanted by {trustme} {
-        let grown = std::alloc::allocate(wanted);
-        copy_bytes(grown as &mut array_head(u8 | ()), old as &array_head(u8), held);
-        std::alloc::release(old, held);
-        grown
+    mut method& try_resize(old: Block, wanted: usize) -> Result<Block, NotResized> where old.bytes <= wanted ensures result.ok => (result.value as Block).bytes == wanted by {trustme} {
+        let got = self.try_allocate(wanted);
+        if !got.ok {
+            let full = got.error();
+            return Result<Block, NotResized>::err(NotResized { block: old });
+        }
+        let grown = got.unwrap();
+        copy_bytes(grown.data as &mut array_head(u8 | ()), old.data as &array_head(u8), old.bytes);
+        std::alloc::release(old.data, old.bytes);
+        Result<Block, NotResized>::ok(grown)
     }
 
-    mut method& release(memory: owned(array_head(u8 | (), n: ideal bytes)), bytes: usize) {
-        std::alloc::release(memory, bytes)
+    mut method& free(old: Block) {
+        std::alloc::release(old.data, old.bytes)
     }
 }
 
@@ -107,12 +121,19 @@ ideal fn resize(T: type, A: type) -> fn {
         by {trustme}
     {
         let bytes = span(count, size_of(T));
-        let grown = if items.capacity == 0 {
-            items.alloc.allocate(bytes)
+        if items.capacity == 0 {
+            let got = items.alloc.try_allocate(bytes);
+            if !got.ok {
+                out_of_memory();
+            }
+            items.data = got.unwrap().data as owned(array_head(T | ()));
         } else {
-            items.alloc.regrow(items.data as owned(array_head(T | ())) as owned(array_head(u8 | ())), items.capacity * size_of(T), bytes)
-        };
-        items.data = grown as owned(array_head(T | ()));
+            let got = items.alloc.try_resize(Block { bytes: items.capacity * size_of(T), data: items.data as owned(array_head(T | ())) as owned(array_head(u8 | ())) }, bytes);
+            if !got.ok {
+                out_of_memory();
+            }
+            items.data = got.unwrap().data as owned(array_head(T | ()));
+        }
         items.capacity = count;
     }
 }
@@ -132,7 +153,7 @@ ideal fn vacate(T: type) -> fn {
 ideal fn free(T: type, A: type) -> fn {
     fn(alloc: A, data: () | owned(array_head(T | (), n: ideal n)), n: usize) by {trustme} {
         if n != 0 {
-            alloc.release(data as owned(array_head(T | ())) as owned(array_head(u8 | ())), n * size_of(T));
+            alloc.free(Block { bytes: n * size_of(T), data: data as owned(array_head(T | ())) as owned(array_head(u8 | ())) });
         }
     }
 }

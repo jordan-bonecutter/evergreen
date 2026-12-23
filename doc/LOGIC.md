@@ -152,6 +152,10 @@ Handles `&&`, `||`, `!`, `=>`, `<=>` and `if`.
 and needs a contradiction in both. `a && b` is just two hypotheses. `a => b`
 is `!a || b`.
 
+A known `a || b || c` is split one way at a time: the goal under `a`, then
+under `!a && b`, then under what is left. A goal that is a conjunction with
+a `p || q` in it gets `q` from `!p`.
+
 Cost: each `||` can double the work. Ten of them stacked is a thousand
 worlds. This is the usual reason a proof is slow, and the reason to keep
 branchy code in small functions.
@@ -180,6 +184,11 @@ The solver handles statements built from integers, `+`, `-`, `<`, `<=`,
 write: it is always on, and bounded, so on a large enough problem it gives
 up rather than search. Two opposite bounds (`a <= b` and `b <= a`) make
 `a == b`, which is how `at == text.len` is known after a loop.
+
+A bound `k + 3 <= n` that the known `k + 1 <= n` does not give is tried one
+step at a time: `k + 1 == n` makes `data[k]` and `data[n - 1]` the same
+value, and if what is known of them differs, `k + 2 <= n`; then the same
+for `k + 2 == n`. At most three steps (`GAP` in `compiler/prover.evg`).
 
 How: each hypothesis is a line cutting the number space in half. Omega checks
 whether any integer point is left on the right side of all the lines. None
@@ -211,9 +220,9 @@ fact zeroed = forall(i: Integer) where 0 <= i && i < n { data[i] == 0 };
 
 **Using** a `forall`: it is a fact factory. Pick an `i`, get a fact. The
 solver picks every `i` that shows up as an index in the goal or the
-hypotheses, so `data[k]` anywhere makes it try `i = k`. If the `i` you need
-never appears in the code, the solver will not think of it. Mention it in a
-step.
+hypotheses, so `data[k]` anywhere makes it try `i = k`. An index inside the body of a named proposition counts when that
+proposition is the goal. If the `i` you need never appears in the code, the
+solver will not think of it. Mention it in a step.
 
 **Proving** a `forall`: the solver invents a brand new `i` it knows nothing
 about except the `where`, and proves the body for it. True for an unknown `i`
@@ -348,11 +357,51 @@ through, and calls only lemmas; two lemmas cannot call each other. Each of
 these would let `ensures false` be proven by code that never returns.
 
 A proof by cases returns in every case, one `if` each, which keeps every
-goal small. `std::utf8::cut` (a valid run cut where a scalar starts is
-valid on both sides) and `std::utf8::moved` (bytes copied after a valid run
-extend it) are written this way, one byte per step: their `prop` carries
-how many continuation bytes are still owed, so a proof has one case for a
-continuation byte and one for the rest.
+goal small. `std::utf8` is the worked example. The proposition is RFC 3629
+read from the end, one scalar per step:
+
+```evg
+prop utf8(bytes, len) = len == 0
+    || (1 <= len && bytes[len - 1] < 128 && utf8(bytes, len - 1))
+    || (2 <= len && two(bytes[len - 2], bytes[len - 1]) && utf8(bytes, len - 2))
+    || (3 <= len && three(bytes[len - 3], bytes[len - 2], bytes[len - 1]) && utf8(bytes, len - 3))
+    || (4 <= len && four(bytes[len - 4], bytes[len - 3], bytes[len - 2], bytes[len - 1]) && utf8(bytes, len - 4));
+```
+
+`cut` says a valid run cut where a scalar starts is valid before the cut,
+and that the bytes after it are valid on their own. Its body is only the
+induction, one case per width of the last scalar:
+
+```evg
+lemma cut(n: usize, a: &array_head(u8, n: ideal room), room: usize, k: usize, b: &array_head(u8, n: ideal held), held: usize)
+    where k <= n && n <= room && n - k <= held && utf8(a, n) && (k == n || !continuation(a[k]))
+    where forall(i: Integer) where 0 <= i && i < n - k { b[i] == a[k + i] }
+    ensures utf8(a, k) && utf8(b, n - k)
+{
+    if k == n {
+        return;
+    }
+    if a[n - 1] < 128 {
+        cut(n - 1, a, room, k, b, held);
+        return;
+    }
+    if a[n - 2] >= 192 {
+        cut(n - 2, a, room, k, b, held);
+        return;
+    }
+    if a[n - 3] >= 192 {
+        cut(n - 3, a, room, k, b, held);
+        return;
+    }
+    cut(n - 4, a, room, k, b, held);
+}
+```
+
+`Utf8View::before` and `after` are one call to it each. `joined` in
+`tests/lemma.evg` (bytes copied after a valid run extend it) has the same
+shape. Neither has a
+`fact` in its body: which case holds, that the cut is not inside the last
+scalar, and that the copy has the same shape all come from the solver.
 
 Not there yet: `Integer` parameters, and an `if` on a proposition. The
 parameters are machine numbers and the `if`s are ordinary conditions.
@@ -521,6 +570,35 @@ hold one is refused: a `&`, an `owned` or a `shared`, alone or inside a
 struct, a tuple, a closure, an array or a union (so an `Option(&T)` and a
 `Vec`), and a generic `T`. Read the part you need instead: `(*count)@name`,
 `items.len@name`.
+
+A write inside a range other things are known about is where a marker pays.
+Opening a gap moves every element once, and the loop's facts must say where
+each one came from (`tests/marker_insert.evg`):
+
+```evg
+fn insert(to: &mut array_head(u8, n: ideal room), room: usize, count: usize, gap: usize, value: u8)
+    where gap <= count && count < room
+    ensures to[gap] == value
+    ensures forall(i: Integer) where 0 <= i && i < gap { to[i] == old(to[i]) }
+    ensures forall(i: Integer) where gap <= i && i < count { to[i + 1] == old(to[i]) }
+{
+    @start;
+    let at = count;
+    fact inside = gap <= at && at <= count;
+    fact below = forall(i: Integer) where 0 <= i && i <= at { to[i] == (to@start)[i] };
+    fact above = forall(i: Integer) where at <= i && i < count { to[i + 1] == (to@start)[i] };
+    while at > gap {
+        to[at] = to[at - 1];
+        at -= 1;
+    }
+    to[gap] = value;
+}
+```
+
+Seventeen lines: four of contract, the marker and three loop facts, no hint
+in the loop body and no lemma. Without the marker the loop facts have no
+name for the values on entry (`old` is an `ensures` word), so the function
+would need a second run holding a copy.
 
 How it works: the read is checked as if it were written at the marker, and
 its result kept in a ghost local. So it sees only the names in scope at the

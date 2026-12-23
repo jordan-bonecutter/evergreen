@@ -38,7 +38,17 @@ counter, is not something to prove.
 ## A generic is verified once
 
 Before the first `Vec<usize>` is lowered, `Vec` is applied to an abstract
-`T` and every member of that instance is lowered, checked and verified. The
+`T`. A generic the program's own files declare has every member of that
+instance lowered, checked and verified. A generic from a library has a
+member of it lowered, checked and verified when the same declaration is
+first lowered for some type: a library member the program never calls is
+not lowered, so that compile does not check its proof.
+`tests/library.sh`, which `verify.sh` runs, checks them all: `--library`
+takes every file it is given as the program's own and stops after
+verifying, with no `main`, so every function and every member of every
+generic in `core`, `std`, the machine and the platform is lowered, checked
+and verified, once for each machine and platform (files that need another
+machine or platform are left out by name there). The
 abstract `T` is the worst case of a type: it is opaque bytes of unknown size
 that may own, lend and write, it has only its bounds' members, and
 `size_of(T)` and `needs_drop(T)` lower to unknown values, so both arms of an
@@ -70,6 +80,10 @@ The members of an `impl` that fixes an argument (`impl<T> Vec<T, Global>`,
 `impl Pair<u8>`) are not in the abstract instance. Each such `impl` is swept
 in an instance of its own, where the fixed parameters are what it names and
 the rest are abstract, so `Vec<T>::new` is verified once too.
+A trait such an `impl` claims belongs to the instances where its arguments
+stand, that instance of its own among them and the fully abstract one not;
+when the abstract instance is made, two impls of one trait that fix no
+parameter differently are refused.
 
 ### A bound's member
 
@@ -116,7 +130,7 @@ each call in it may be assumed to do no more than the abstract proof assumed:
 - *moves and drops.* These are the borrow check's, which still runs for
   each type with the real summaries.
 
-So `self.alloc.allocate(bytes)` leaves `Vec<T>` verified once.
+So `self.alloc.try_allocate(bytes)` leaves `Vec<T>` verified once.
 
 A whole write in a loop costs the loop what it knew about the struct around
 the receiver: `for i in 0..self.items.len { self.inner.poke(self.items[i]) }`

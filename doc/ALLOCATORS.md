@@ -48,34 +48,38 @@ Jordan's ruling since: the defaulted parameter goes last, `Vec<T, A = Global>`.
 
 ```evg
 trait Allocator {
-    mut method& allocate(bytes: usize) -> owned(array_head(u8 | (), n: ideal bytes));
-    mut method& regrow(old: owned(array_head(u8 | (), n: ideal held)), held: usize, wanted: usize) -> owned(array_head(u8 | (), n: ideal wanted)) where held <= wanted;
-    mut method& release(memory: owned(array_head(u8 | (), n: ideal bytes)), bytes: usize);
+    mut method& try_allocate(bytes: usize) -> Result<Block, OutOfMemory> ensures result.ok => (result.value as Block).bytes == bytes;
+    mut method& try_resize(old: Block, wanted: usize) -> Result<Block, NotResized> where old.bytes <= wanted ensures result.ok => (result.value as Block).bytes == wanted;
+    mut method& free(old: Block);
 }
 
 type Global = struct {
 };
 ```
 
-- `allocate` gives `bytes` uninitialised bytes, aligned to 16. The type says
-  how many, so the caller knows the length without an `ensures`.
-- `regrow` gives `wanted` bytes whose first `held` are the old block's. The
-  caller proves `held <= wanted`, and that `old` is `held` bytes: the length
-  is in its type, so a wrong one is a compile error.
-- `release` takes a block back. The caller proves its size the same way.
+A `Block` (`std/block.evg`) is a pointer and the number of bytes behind it,
+and the type ties them: `data: owned(array_head(u8 | (), n: ideal
+self.bytes))`. It has no `drop`, so a block that is not passed on is refused
+(`tests/reject/allocator_block_dropped`).
+
+- `try_allocate` gives a block of `bytes` uninitialised bytes, aligned to
+  16, or `OutOfMemory`, which holds nothing.
+- `try_resize` takes the old block and gives one of `wanted` bytes whose
+  first `old.bytes` are the old block's, or `NotResized`, which holds the
+  old block, so a failure loses nothing. The block goes in and out by value:
+  a `&mut Block` would be an argument the call is not sealed for, and `Vec`
+  would be verified for each type again.
+- `free` takes a block back.
 
 It works in bytes, so the trait has no generic method. `resize(T, A)` and
-`free(T, A)` in `std/alloc.evg` are the typed layer `Vec` calls: they were
-`by {trustme}` before and still are, now reaching memory through `A`.
+`free(T, A)` in `std/alloc.evg` are the typed layer `Vec` calls, `by
+{trustme}` as before.
 
-**Failure is a panic.** `allocate` and `regrow` never return without the
-memory; `Global` prints `out of memory` and exits, as it did. README3 has
-`try_resize(...).or_panic()`, a `Result` the collection unwraps. A `Result`
-here would put a test after every allocation in every `Vec<T>` to reach the
-same exit, and `Global` could not keep its machine code. A collection that
-wants to survive exhaustion needs `try_` methods on the whole chain
-(`try_push`, `try_reserve`); when those are wanted, `try_allocate` joins the
-trait with this `allocate` as its default.
+**Failure is a `Result`**, as README3 has it. `Vec` does not survive it:
+`resize(T, A)` tests the result and ends in `out_of_memory()`, the same
+message and exit status for every allocator (`examples/out_of_memory`).
+`Result::or_panic()` is there for other callers. `try_push` and
+`try_reserve` are not built.
 
 **`Global` is zero-sized**, so `Vec<T>` is three words and `Global {}` costs
 nothing to make or pass. `std::alloc::allocate`, `release`, `make` and
@@ -126,8 +130,48 @@ The days run the same instructions. Day 01 pays for the second abstract
 instance of `Vec`; the others gain more from `Grid` and `Vec`'s constructors
 being verified once. The compiler's own 0.8% is its new source.
 
-`Vec<T>` is verified once: `self.alloc.allocate(bytes)` is a sealed call to
-a bound's member (`doc/ARCHITECTURE.md`).
+The bare name and `String<A = Global>` after it, against the line above:
+
+| | `impl<T> Vec<T>` | bare names | `String<A>` |
+|---|---:|---:|---:|
+| compile day 01 / 05 / 08 / 09 / 12 | 142.2 / 203.0 / 229.9 / 262.5 / 268.8 | 142.3 / 203.2 / 230.0 / 262.7 / 269.0 | 146.7 / 207.2 / 234.1 / 267.2 / 273.0 |
+| the compiler compiling itself | 6,852.3 | 6,866.6 | 6,870.9 |
+
+The days run the same instructions throughout. A generic `String` costs
+every program 4.2 to 4.7: it is lowered and verified in an abstract
+instance, in the instance of `impl String`, and lowered again as
+`String<Global>`, with a `Vec<u8, A>` under each (for day 01, 1.3 more
+before lowering, 1.1 in lowering and 1.8 in verifying).
+
+The `try_` trait and `String<A>` together, with the rule that a library
+generic's member is checked abstractly only once it is called
+(`doc/ARCHITECTURE.md`), against take5 at 24e419b8:
+
+| | before | after |
+|---|---:|---:|
+| compile day 01 / 02 / 03 / 04 | 139.4 / 194.0 / 130.6 / 144.6 | 123.5 / 195.0 / 114.6 / 133.4 |
+| compile day 05 / 06 / 07 / 08 | 200.5 / 153.4 / 136.9 / 225.7 | 190.3 / 142.5 / 125.0 / 215.9 |
+| compile day 09 / 10 / 11 / 12 | 257.1 / 216.8 / 169.5 / 264.4 | 261.2 / 207.9 / 159.8 / 255.8 |
+| the compiler compiling itself | 7,002.6 | 7,066.0 |
+
+Of the compiler's 63.4, 9.1 is it running slower (its own allocations come
+back as a `Result`) and the rest is its larger source, `--library` included.
+
+The rule alone takes day 01 to 119.7 and day 12 to 248.7. On top of it, for
+day 01 / day 12:
+
+- the `try_` trait costs 2.8 / 4.1: 1.8 / 2.4 in lowering and the borrow
+  check (`Result<Block, _>` at two types, `Block`, and a test after each
+  allocation), 0.2 in verifying, 0.8 / 1.5 after (larger routines to pass
+  over and emit);
+- `String<A>` costs 1.5 / 1.3, nearly all before verifying: the instances
+  of `String` and of `Vec<u8, A>` under it.
+
+Day 10 runs 0.6% more instructions (82.3 to 82.8): a `Result<Block, _>` is
+three words and comes back through memory.
+
+`Vec<T>` is verified once: `self.alloc.try_allocate(bytes)` is a sealed call
+to a bound's member (`doc/ARCHITECTURE.md`).
 
 ## What take5 lacks
 
@@ -206,23 +250,20 @@ written, so a `trustme` there covers nothing.
 2. **`Vec<T, &Arena>`.** Recommended: let `&const X` and `&mut X` satisfy a
    bound that `X` implements, calling through the reference.
 
-3. **Failure.** Panic, as above, with `try_allocate` when a `try_push` is
-   wanted. Say if README3's `Result` should be the only form.
+3. **Failure.** Ruled: README3's `Result`, above.
 
 4. **A bare name.** Ruled: a generic whose parameters all have defaults is
    a type by its bare name (`doc/BASICS.md`).
 
-5. **A trait for some instances.** `impl<T> Drop for Vec<T>`, as README3
-   writes it, names the `Global` instances only and is refused: an `impl`
-   that fixes an argument holds members, not a trait claim.
+5. **A trait for some instances.** Ruled and built: `impl<T> Drop for
+   Vec<T>`, as README3 writes it, gives `Drop` to the `Global` instances
+   only (`doc/BASICS.md`). `Vec` does not use it yet.
 
 ## Not migrated
 
-`Grid<T, A>` and `BufReader<R, A>` take an allocator as `Vec` does. Not:
+`Grid<T, A>`, `BufReader<R, A>`, `String<A>` and `BufWriter<W, A>` take an
+allocator as `Vec` does; `String` is `String<Global>` by its bare name. Not:
 
-- `String`, and so `BufWriter`, which buffers in one: a `String<A = Global>`
-  needs the bare name (question 4), and the compiler makes one for every
-  string literal.
 - `HashMap(K, V)`. It is an `ideal fn` because it calls `key.hash()` and
   `==` on a `K` no bound describes; a generic cannot. It also holds three
   vectors, so it needs `A: Copy`, which only an `impl` that asks more than
