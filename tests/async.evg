@@ -4,10 +4,8 @@ use std::async::either::Either;
 use std::async::executor::Executor;
 use std::async::future::Future;
 use std::async::join::join;
-use std::async::map::Map;
 use std::async::map::map;
 use std::async::one_of::OneOf;
-use std::async::repeat::Repeat;
 use std::async::repeat::repeat;
 use std::async::select::select;
 use std::async::sleep::Sleep;
@@ -24,34 +22,15 @@ fn pause(attempt: usize) -> Sleep {
     sleep(Nanoseconds { count: 10 << attempt as i64 })
 }
 
-type Retry = struct {
-    tries: usize;
-};
-
-type Count = struct {
-    attempt: usize;
-    tries: usize;
-};
-
-impl Call<Instant, Step<usize, u64>> for Count {
-    mut method& call(woke: Instant) -> Step<usize, u64> {
-        if self.attempt + 1 == self.tries {
-            return Step<usize, u64>::Done(woke.nanoseconds);
-        }
-        Step<usize, u64>::Again(self.attempt + 1)
-    }
-}
-
-impl Call<usize, Map<Sleep, Instant, Step<usize, u64>, Count>> for Retry {
-    mut method& call(attempt: usize) -> Map<Sleep, Instant, Step<usize, u64>, Count> {
-        map(pause(attempt), Count { attempt: attempt, tries: self.tries })
-    }
-}
-
-type Built = Repeat<usize, Retry, Map<Sleep, Instant, Step<usize, u64>, Count>, u64>;
-
-fn built(tries: usize) -> Built {
-    repeat(0, Retry { tries: tries })
+fn built(tries: usize) {
+    repeat(0, fn(attempt: usize) {
+        map(pause(attempt), fn(woke: Instant) {
+            if attempt + 1 == tries {
+                return Step<usize, u64>::Done(woke.nanoseconds);
+            }
+            Step<usize, u64>::Again(attempt + 1)
+        })
+    })
 }
 
 type Written = struct {
@@ -81,10 +60,27 @@ fn written(tries: usize) -> Written {
     Written { attempt: 0, tries: tries, pause: pause(0) }
 }
 
-type Job = OneOf<Built, u64, Timeout<Written, u64>, Option(u64)>;
+type Job<B: Future<u64>> = OneOf<B, u64, Timeout<Written, u64>, Option(u64)>;
 
 fn elapsed(woke: Instant) -> u64 {
     woke.nanoseconds
+}
+
+fn race<B: Future<u64>, F: Copy + Call<usize, B>>(built: F) {
+    let executor = Executor<Job<B>, Either<u64, Option(u64)>, VirtualTime>::new(VirtualTime::new());
+    for tries in 1..6 {
+        executor.spawn(Job<B>::Left(built(tries)));
+        executor.spawn(Job<B>::Right(timeout(written(tries), Nanoseconds { count: 100 })));
+    }
+    let finished = executor.next();
+    while finished.present {
+        match finished.unwrap() {
+            Left(woke) => { print("task of builders finished at {woke}"); }
+            Right(woke) => { print("task by hand finished at {woke.or(0)}"); }
+        }
+        print(", {executor.len()} left, time {executor.reactor.now.nanoseconds}\n");
+        finished = executor.next();
+    }
 }
 
 fn main() {
@@ -115,19 +111,5 @@ fn main() {
     let late = block_on(timeout(pause(4), Nanoseconds { count: 100 }), &mut clock);
     let soon = block_on(timeout(pause(4), Nanoseconds { count: 200 }), &mut clock);
     print("timeout: {late.present as usize} then {soon.present as usize} at {clock.now.nanoseconds}\n");
-
-    let executor = Executor<Job, Either<u64, Option(u64)>, VirtualTime>::new(VirtualTime::new());
-    for tries in 1..6 {
-        executor.spawn(Job::Left(built(tries)));
-        executor.spawn(Job::Right(timeout(written(tries), Nanoseconds { count: 100 })));
-    }
-    let finished = executor.next();
-    while finished.present {
-        match finished.unwrap() {
-            Left(woke) => { print("task of builders finished at {woke}"); }
-            Right(woke) => { print("task by hand finished at {woke.or(0)}"); }
-        }
-        print(", {executor.len()} left, time {executor.reactor.now.nanoseconds}\n");
-        finished = executor.next();
-    }
+    race(built);
 }

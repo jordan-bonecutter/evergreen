@@ -37,6 +37,8 @@ the day's `evg/main.evg`; "run" is the program on `input.txt`.
 | 6990c1ee | proven-str: borrowed facts, `Utf8` (+0.1% on the same source; the rest is 548 more lines) | 6,925 | +1.8% |
 | ed7cc9ea | jpeg-turbo5 | 6,923 | 0 |
 | perf-guard | imported `const` arrays indexed from program data (5c45629d); an element at a literal index is an offset (f2253166) | 6,938 | +0.2%, of which -0.03% on the same source (the rest is the source) |
+| 3b50dabf | take5 as `regalloc` merged it | 6,951 | |
+| 482070f6 | regalloc: a routine saves the preserved registers only once it is past its early returns | 6,918 | -0.5% |
 
 ## Days
 
@@ -60,6 +62,8 @@ Compile / run, Evergreen.
 | bee9c1dc | 139 / 1.5 | 190 / 0.4 | 128 / 1.8 | 147 / 13.5 | 201 / 1.8 | 156 / 1.7 | 137 / 0.6 | 229 / 141 | 252 / 69.3 | 213 / 88.4 | 172 / 3.0 | 263 / 3.9 |
 | ed7cc9ea | 149 / 1.5 | 207 / 0.4 | 139 / 1.8 | 155 / 13.5 | 213 / 1.8 | 164 / 1.7 | 145 / 0.6 | 239 / 141 | 264 / 69.3 | 231 / 88.2 | 180 / 3.0 | 281 / 3.7 |
 | perf-guard | 148 / 1.5 | 207 / 0.4 | 138 / 1.8 | 154 / 13.5 | 212 / 1.8 | 164 / 1.7 | 144 / 0.6 | 239 / 141 | 264 / 69.3 | 231 / 88.1 | 180 / 3.0 | 280 / 3.7 |
+| 3b50dabf | 148 / 1.5 | 207 / 0.4 | 139 / 1.8 | 155 / 13.5 | 212 / 1.8 | 164 / 1.7 | 145 / 0.6 | 239 / 141 | 263 / 69.3 | 231 / 88.2 | 180 / 3.0 | 280 / 3.7 |
+| 482070f6 | 148 / 1.5 | 206 / 0.4 | 138 / 1.8 | 154 / 13.5 | 211 / 1.8 | 163 / 1.7 | 144 / 0.6 | 238 / 141 | 263 / 69.3 | 230 / 88.2 | 179 / 3.0 | 279 / 3.7 |
 Day 8 went from 342 to 456 at 33d98d0 on purpose: the branch-free merge
 runs more instructions in fewer cycles (193M against 207M). At 2ef4dc75 it
 sorts with `sort_by_key`, a radix sort: 141M instructions and 67M cycles
@@ -92,6 +96,8 @@ the ray tracer renders stairs 32x18.
 | 58da92cd | 2,636 | 820 | 152 | 140 | 3,393 | 1,993 |
 | b6c4b476 | 2,636 | 818 | 152 | 140 | 3,388 | 1,995 |
 | perf-guard | 2,636 | 786 | 152 | 140 | 3,106 | 1,995 |
+| 3b50dabf | 2,636 | 786 | 152 | 140 | 3,050 | 1,939 |
+| 482070f6 | 2,636 | 785 | 150 | 138 | 2,851 | 1,939 |
 
 Tried and not merged, because self-compile got slower and no day got faster:
 `hoist-loads` (c1627e06, loads through a reference lifted out of loops with
@@ -102,6 +108,11 @@ remove JPEG's `3 * x` repeats), `chains-reuse` (032bb58e, `||` whose arm
 ends in a load threaded into branches, and repeated work kept after a block
 when every exit comes after it: day 9 69.3 -> 68.7, self-compile +0.25%, the
 pass itself costing 14M).
+
+Also not merged: `regalloc-apart` (f02b71e8, structs of 9 to 16 bytes passed
+as separate words: self-compile +0.2%, exprc eval -2.7%, JPEG decode up to
+-0.6%, day 9 up 0.4%; with 32 bytes day 10 -4.2% and self-compile +0.5%).
+Where the frame traffic comes from is in `doc/ARCHITECTURE.md`.
 
 ## JPEG encoder
 

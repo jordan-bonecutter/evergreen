@@ -1,18 +1,21 @@
 use by_hand::ByHand;
-use read_then_write::ReadThenWrite;
-use read_then_write::Turn;
 use std::async::accept::Accept;
 use std::async::accept::accept;
 use std::async::either::Either;
 use std::async::epoll::Epoll;
 use std::async::executor::Executor;
+use std::async::fill::fill;
+use std::async::future::Future;
 use std::async::listener::Listener;
+use std::async::map::map;
 use std::async::one_of::OneOf;
-use std::async::repeat::Repeat;
+use std::async::one_of::choose;
 use std::async::repeat::repeat;
+use std::async::step::Step;
 use std::async::stream::Stream;
-use std::async::timeout::Timeout;
+use std::async::then::then;
 use std::async::timeout::timeout;
+use std::async::write_all::write_all;
 use std::buf_reader::BufReader;
 use std::io_error::IoError;
 use std::net::socket_addr::SocketAddr;
@@ -22,18 +25,55 @@ use std::time::duration::Nanoseconds;
 const BUFFER = 4096;
 const LIFETIME = 5000000000;
 
-type Built = Repeat<BufReader<Stream>, ReadThenWrite, Turn, bool>;
-type Echo = OneOf<Timeout<Built, bool>, Option(bool), Timeout<ByHand, bool>, Option(bool)>;
+type Reader = BufReader<Stream>;
 type Accepted = (Listener, Result<Stream, IoError>);
-type Job = OneOf<Accept, Accepted, Echo, Either<Option(bool), Option(bool)>>;
+type Job<E: Future<T>, T> = OneOf<Accept, Accepted, E, T>;
 
-fn echo(stream: Stream, by_hand: bool) -> Echo {
-    let reader = BufReader<Stream>::new(stream, BUFFER);
-    let lifetime = Nanoseconds { count: LIFETIME };
-    if by_hand {
-        return Echo::Right(timeout(ByHand { reader: reader }, lifetime));
+fn turn(reader: Reader) {
+    then(fill(reader), fn(filled: (Reader, Result<usize, IoError>)) {
+        let (reader, count) = filled;
+        let bytes: String = "{reader.buffered()}";
+        reader.consume(reader.buffered().len);
+        let more = count.or(0) != 0;
+        map(write_all(reader, bytes), fn(written: (Reader, Option(IoError))) {
+            let (reader, failed) = written;
+            if more && failed.is_none() {
+                return Step<Reader, bool>::Again(reader);
+            }
+            Step<Reader, bool>::Done(failed.is_none())
+        })
+    })
+}
+
+fn built(reader: Reader) {
+    timeout(repeat(reader, turn), Nanoseconds { count: LIFETIME })
+}
+
+fn written(reader: Reader) {
+    timeout(ByHand { reader: reader }, Nanoseconds { count: LIFETIME })
+}
+
+fn echo(stream: Stream, by_hand: bool) {
+    choose(by_hand, Reader::new(stream, BUFFER), built, written)
+}
+
+fn serve<E: Future<T>, T, F: Copy + Call<(Stream, bool), E>>(listener: Listener, reactor: Epoll, echo: F) {
+    let executor = Executor<Job<E, T>, Either<Accepted, T>, Epoll>::new(reactor);
+    let accepted: usize = 0;
+    executor.spawn(Job<E, T>::Left(accept(listener)));
+    let event = executor.next();
+    while event.present {
+        let happened = event.unwrap();
+        if happened is Left {
+            let (listener, stream) = happened as Left;
+            executor.spawn(Job<E, T>::Left(accept(listener)));
+            if stream.ok {
+                accepted += 1;
+                executor.spawn(Job<E, T>::Right(echo(stream.unwrap(), accepted % 2 == 0)));
+            }
+        }
+        event = executor.next();
     }
-    Echo::Left(timeout(repeat(reader, ReadThenWrite { }), lifetime))
 }
 
 fn main() {
@@ -44,20 +84,5 @@ fn main() {
     }
     let listener = bound.unwrap();
     print("listening on {listener.local_addr().or(SocketAddr::loopback(0))}\n");
-    let executor = Executor<Job, Either<Accepted, Either<Option(bool), Option(bool)>>, Epoll>::new(reactor.unwrap());
-    let accepted: usize = 0;
-    executor.spawn(Job::Left(accept(listener)));
-    let event = executor.next();
-    while event.present {
-        let happened = event.unwrap();
-        if happened is Left {
-            let (listener, stream) = happened as Left;
-            executor.spawn(Job::Left(accept(listener)));
-            if stream.ok {
-                accepted += 1;
-                executor.spawn(Job::Right(echo(stream.unwrap(), accepted % 2 == 0)));
-            }
-        }
-        event = executor.next();
-    }
+    serve(listener, reactor.unwrap(), echo);
 }

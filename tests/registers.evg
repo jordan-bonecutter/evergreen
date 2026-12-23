@@ -1,0 +1,213 @@
+use machine::lanes::*;
+
+type Pair = struct {
+    left: u64;
+    right: u64;
+};
+
+type Point = struct {
+    x: f64;
+    y: f64;
+};
+
+type Triple = struct {
+    first: u64;
+    second: u32;
+    third: u32;
+    fourth: u64;
+};
+
+type Mixed = struct {
+    count: u32;
+    flag: bool;
+    weight: f64;
+};
+
+fn over(value: u64, by: u64) -> u64 {
+    if by == 0 {
+        return value;
+    }
+    value / by
+}
+
+fn left(value: u64, by: u64) -> u64 {
+    if by == 0 {
+        return value;
+    }
+    value % by
+}
+
+#[no_inline]
+fn mix(value: u64) -> u64 {
+    value * 31 + 7
+}
+
+#[no_inline]
+fn bend(value: f64) -> f64 {
+    value * 0.5 + 1.0
+}
+
+#[no_inline]
+fn crowded(seed: u64, rounds: u64) -> u64 {
+    let a = seed + 1;
+    let b = seed + 2;
+    let c = seed + 3;
+    let d = seed + 4;
+    let e = seed + 5;
+    let f = seed + 6;
+    let g = seed + 7;
+    let h = seed + 8;
+    let i = seed + 9;
+    let j = seed + 10;
+    let k = seed + 11;
+    let l = seed + 12;
+    let m = seed + 13;
+    let n = seed + 14;
+    for round in 0..rounds {
+        a += mix(b) % 5;
+        c += d + round;
+        e += mix(f + g) % 3;
+        h = h + i * 2;
+        j += left(k, l + 1);
+        m += n << (round % 4);
+        n += over(a, round + 1);
+    }
+    a + b * 2 + c * 3 + d * 5 + e * 7 + f * 11 + g * 13 + h * 17 + i * 19 + j * 23 + k * 29 + l * 31 + m * 37 + n * 41
+}
+
+#[no_inline]
+fn forked(seed: u64, rounds: u64) -> u64 {
+    let low = seed;
+    let high = seed * 3;
+    let kept = seed + 100;
+    let total: u64 = 0;
+    for round in 0..rounds {
+        let fresh = round * kept;
+        if round % 3 == 0 {
+            low = mix(low) % 1000;
+            total += fresh + high;
+        } else {
+            high = high + low + fresh;
+            total += mix(high) % 7;
+        }
+        kept += 1;
+    }
+    total + low + high + kept
+}
+
+#[no_inline]
+fn floated(start: f64, rounds: u64) -> f64 {
+    let a = start;
+    let b = start + 1.0;
+    let c = start + 2.0;
+    let d = start + 3.0;
+    let e = start + 4.0;
+    let f = start + 5.0;
+    let g = start + 6.0;
+    let h = start + 7.0;
+    let i = start + 8.0;
+    let j = start + 9.0;
+    let k = start + 10.0;
+    let l = start + 11.0;
+    let m = start + 12.0;
+    let n = start + 13.0;
+    let o = start + 14.0;
+    let p = start + 15.0;
+    let q = start + 16.0;
+    for round in 0..rounds {
+        a = a + bend(b);
+        c = c * 0.5 + d;
+        e = bend(e) + f * 0.25;
+        g = g + h - i * 0.125;
+        j = j + k * 0.5;
+        l = bend(l + m);
+        n = n + o * 0.5 - p * 0.25 + q;
+    }
+    a + b + c + d + e + f + g + h + i + j + k + l + m + n + o + p + q
+}
+
+#[no_inline]
+fn lanes(seed: u64, rounds: u64) -> u64 {
+    let a = u16x8::halves(seed, seed + 1);
+    let b = u16x8::halves(seed * 3, 5);
+    let c = u16x8::halves(7, seed * 11);
+    for round in 0..rounds {
+        a = a + b;
+        if round % 2 == 0 {
+            b = b + c;
+            c = c + u16x8::halves(mix(round), round);
+        } else {
+            c = multiply_low(c, a);
+        }
+    }
+    a.low_half() + a.high_half() * 3 + b.low_half() * 5 + b.high_half() * 7 + c.low_half() * 11 + c.high_half() * 13
+}
+
+#[no_inline]
+fn swapped(pair: Pair) -> Pair {
+    Pair { left: pair.right, right: pair.left + 1 }
+}
+
+#[no_inline]
+fn weighed(first: Pair, scale: u64, second: Pair, third: Pair, last: u64) -> u64 {
+    if scale == 0 {
+        return first.left + second.right + third.left + last;
+    }
+    let mixed = mix(first.right);
+    first.left * scale + second.left * 2 + second.right * 3 + third.left * 5 + third.right * 7 + last * 11 + mixed
+}
+
+#[no_inline]
+fn grown(pair: Pair, rounds: u64) -> u64 {
+    for round in 0..rounds {
+        pair.left += pair.right + round;
+        pair = swapped(pair);
+    }
+    pair.left * 1000 + pair.right
+}
+
+#[no_inline]
+fn pointed(pair: Pair) -> u64 {
+    let cell = &mut pair;
+    cell.left += 5;
+    pair.left * pair.right
+}
+
+#[no_inline]
+fn distance(from: Point, to: Point, steps: u64) -> f64 {
+    if steps == 0 {
+        return from.x + to.y;
+    }
+    let bent = bend(from.y);
+    (to.x - from.x) * (to.x - from.x) + (to.y - from.y) * (to.y - from.y) + bent
+}
+
+#[no_inline]
+fn tripled(triple: Triple, mixed: Mixed, other: Triple) -> u64 {
+    let base = mix(triple.first);
+    let weight = if mixed.flag { mixed.weight * 2.0 } else { mixed.weight };
+    base + triple.second as u64 * 3 + triple.third as u64 * 5 + triple.fourth * 7 + mixed.count as u64 + weight as u64 + other.first + other.second as u64 + other.third as u64 + other.fourth
+}
+
+fn main() {
+    let k1 = mix(1);
+    let k2 = mix(2);
+    let k3 = mix(3);
+    let k4 = mix(4);
+    let k5 = mix(5);
+    let k6 = mix(6);
+    let k7 = mix(7);
+    print("{crowded(1, 0)} {crowded(1, 1)} {crowded(3, 9)}\n");
+    print("{forked(1, 0)} {forked(2, 7)} {forked(5, 30)}\n");
+    print("{floated(1.0, 0) as u64} {floated(1.0, 3) as u64} {floated(0.5, 9) as u64}\n");
+    print("{lanes(1, 0)} {lanes(2, 5)} {lanes(9, 12)}\n");
+    let pair = swapped(Pair { left: 3, right: 4 });
+    print("{pair.left} {pair.right} {grown(pair, 0)} {grown(pair, 5)} {pointed(pair)}\n");
+    print("{weighed(pair, 0, Pair { left: 5, right: 6 }, Pair { left: 7, right: 8 }, 9)} {weighed(pair, 2, Pair { left: 5, right: 6 }, Pair { left: 7, right: 8 }, 9)}\n");
+    let from = Point { x: 1.0, y: 2.0 };
+    let to = Point { x: 4.0, y: 6.0 };
+    print("{distance(from, to, 0) as u64} {distance(from, to, 1) as u64}\n");
+    let triple = Triple { first: 1, second: 2, third: 3, fourth: 4 };
+    print("{tripled(triple, Mixed { count: 5, flag: true, weight: 1.5 }, triple)} {tripled(triple, Mixed { count: 5, flag: false, weight: 1.5 }, Triple { first: 9, second: 8, third: 7, fourth: 6 })}\n");
+    print("{k1} {k2} {k3} {k4} {k5} {k6} {k7}\n");
+}

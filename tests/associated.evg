@@ -1,0 +1,123 @@
+use std::iter::fold;
+use std::iterator::Iterator;
+
+trait Scale<By> {
+    type Out;
+
+    method scale(by: By) -> Out;
+}
+
+type Meters = struct {
+    count: usize;
+};
+
+type Area = struct {
+    square: usize;
+};
+
+impl Scale<Meters> for Meters {
+    type Out = Area;
+
+    method scale(by: Meters) -> Area {
+        Area { square: self.count * by.count }
+    }
+}
+
+impl Scale<usize> for Area {
+    type Out = Area;
+
+    method scale(by: usize) -> Area {
+        Area { square: self.square * by }
+    }
+}
+
+fn squared<S: Copy + Scale<S>>(side: S) -> S::Out {
+    side.scale(side)
+}
+
+type Countdown = struct {
+    left: usize;
+};
+
+impl Iterator for Countdown {
+    type Item = usize;
+
+    mut method& next() -> Option(usize) {
+        if self.left == 0 {
+            return Option(usize)::none();
+        }
+        self.left -= 1;
+        Option(usize)::some(self.left + 1)
+    }
+}
+
+type Words = struct {
+    rest: Vec(String);
+};
+
+impl Iterator for Words {
+    type Item = String;
+
+    mut method& next() -> Option(String) {
+        self.rest.pop()
+    }
+}
+
+type Peek<I: Iterator> = struct {
+    items: I;
+    ahead: Option(I::Item);
+};
+
+impl<I> Peek<I> {
+    mut method& more() -> bool {
+        if !self.ahead.present {
+            self.ahead = self.items.next();
+        }
+        self.ahead.present
+    }
+}
+
+impl<I> Iterator for Peek<I> {
+    type Item = I::Item;
+
+    mut method& next() -> Option(I::Item) {
+        if self.ahead.present {
+            return Option(I::Item)::some(self.ahead.take());
+        }
+        self.items.next()
+    }
+}
+
+fn peeking<I: Iterator>(items: I) -> Peek<I> {
+    Peek<I> { items: items, ahead: Option(I::Item)::none() }
+}
+
+fn first<I: Iterator>(items: I) -> Option(I::Item) {
+    items.next()
+}
+
+fn count<I: Iterator>(items: I) -> usize {
+    let seen: usize = 0;
+    for item in items {
+        seen += 1;
+    }
+    seen
+}
+
+fn main() {
+    let area = squared(Meters { count: 3 });
+    print("{area.square} {area.scale(2).square}\n");
+    let down = peeking(Countdown { left: 4 });
+    let ahead = down.more();
+    print("{ahead as usize} {fold(down, 0, fn(total: usize, value: usize) -> usize { total * 10 + value })}\n");
+    let rest = Vec(String)::new();
+    rest.push("three");
+    rest.push("two");
+    rest.push("one");
+    let words = peeking(Words { rest: rest });
+    print("{words.more() as usize} {first(Words { rest: Vec(String)::new() }).present as usize}");
+    for word in words {
+        print(" {word}");
+    }
+    print("\n{count(peeking(Countdown { left: 7 }))} {count("a b c".split(32))}\n");
+}
