@@ -58,33 +58,33 @@ impl Chains {
             } else if kind == Inst::END {
                 self.labels.pop();
             } else if kind == Inst::BRANCH {
-                self.left[self.labels[self.labels.len - 1 - inst.number]] = true;
+                *self.left.try_index(*self.labels.try_index(self.labels.len - 1 - inst.number).unwrap()).unwrap() = true;
             }
             if kind == Inst::OP || kind == Inst::CALL {
                 for i in 0..inst.count {
-                    self.uses[arguments.index(inst.list + i).place.slot] += 1;
+                    *self.uses.try_index(arguments.try_index(inst.list + i).unwrap().place.slot).unwrap() += 1;
                 }
             } else if kind != Inst::LITERAL && kind != Inst::DATA_ADDRESS && (kind < Inst::BLOCK || kind > Inst::BRANCH || kind == Inst::IF) {
-                self.uses[inst.from.slot] += 1;
-                self.uses[inst.pointer.slot] += 1;
+                *self.uses.try_index(inst.from.slot).unwrap() += 1;
+                *self.uses.try_index(inst.pointer.slot).unwrap() += 1;
             }
         }
     }
 
     mut method& rewrite(program: &mut Program, index: usize, threading: bool) {
         self.threading = threading;
-        self.count(&program.routines[index], &program.arguments);
-        let insts = program.routines[index].insts.take();
+        self.count(program.routines.try_index(index).unwrap(), &program.arguments);
+        let insts = program.routines.try_index(index).unwrap().insts.take();
         self.walk(&insts, 0, insts.len);
-        program.routines[index].insts = self.output.take();
+        program.routines.try_index(index).unwrap().insts = self.output.take();
     }
 
     mut method& walk(insts: &Vec(Inst), from: usize, to: usize) {
         let at = from;
         while at < to {
-            let next = if insts[at].kind == Inst::IF && self.threading { self.chain(insts, at) } else { 0 };
+            let next = if insts.try_index(at).unwrap().kind == Inst::IF && self.threading { self.chain(insts, at) } else { 0 };
             if next == 0 {
-                self.plain(insts[at], self.left[at]);
+                self.plain(*insts.try_index(at).unwrap(), *self.left.try_index(at).unwrap());
                 at += 1;
             } else {
                 at = next;
@@ -109,7 +109,7 @@ impl Chains {
             }
             self.depth -= 1;
         } else if inst.kind == Inst::BRANCH {
-            let target = self.labels[self.labels.len - 1 - inst.number];
+            let target = *self.labels.try_index(self.labels.len - 1 - inst.number).unwrap();
             if target == GONE {
                 self.failed = true;
             } else {
@@ -147,20 +147,20 @@ impl Chains {
     }
 
     mut method& alone(insts: &Vec(Inst), base: usize, last: usize) -> bool {
-        self.seen[insts[last].from.slot] += 1;
+        *self.seen.try_index(insts.try_index(last).unwrap().from.slot).unwrap() += 1;
         for i in base..self.links.len {
-            let test = insts[self.links[i]];
-            self.seen[test.from.slot] += 1;
-            if insts[after(insts, self.links[i]) - 1].kind == Inst::COPY {
-                self.seen[test.from.slot] += 1;
+            let test = *insts.try_index(self.links[i]).unwrap();
+            *self.seen.try_index(test.from.slot).unwrap() += 1;
+            if insts.try_index(after(insts, self.links[i]) - 1).unwrap().kind == Inst::COPY {
+                *self.seen.try_index(test.from.slot).unwrap() += 1;
             }
         }
-        let alone = self.uses[insts[last].from.slot] == self.seen[insts[last].from.slot];
-        self.seen[insts[last].from.slot] = 0;
+        let alone = *self.uses.try_index(insts.try_index(last).unwrap().from.slot).unwrap() == *self.seen.try_index(insts.try_index(last).unwrap().from.slot).unwrap();
+        *self.seen.try_index(insts.try_index(last).unwrap().from.slot).unwrap() = 0;
         for i in base..self.links.len {
-            let slot = insts[self.links[i]].from.slot;
-            alone = alone && (self.seen[slot] == 0 || self.uses[slot] == self.seen[slot]);
-            self.seen[slot] = 0;
+            let slot = insts.try_index(self.links[i]).unwrap().from.slot;
+            alone = alone && (*self.seen.try_index(slot).unwrap() == 0 || *self.uses.try_index(slot).unwrap() == *self.seen.try_index(slot).unwrap());
+            *self.seen.try_index(slot).unwrap() = 0;
         }
         alone
     }
@@ -168,21 +168,21 @@ impl Chains {
     mut method& thread(insts: &Vec(Inst), kind: usize, base: usize, last: usize) -> usize {
         let end = close(insts, last);
         let other = otherwise(insts, last, end);
-        let single = other != 0 && end == other + 2 && insts[other + 1].kind == Inst::BRANCH && insts[other + 1].number != 0;
+        let single = other != 0 && end == other + 2 && insts.try_index(other + 1).unwrap().kind == Inst::BRANCH && insts.try_index(other + 1).unwrap().number != 0;
         let outer = self.depth;
         let blocks: usize = if single { 0 } else if other != 0 { 2 } else { 1 };
-        let exit = if single { self.labels[self.labels.len - insts[other + 1].number] } else { outer + blocks - 1 };
+        let exit = if single { *self.labels.try_index(self.labels.len - insts.try_index(other + 1).unwrap().number).unwrap() } else { outer + blocks - 1 };
         let whole: usize = if single { GONE } else { outer };
-        self.open(insts[self.links[base]].from, blocks + (kind == EITHER) as usize);
+        self.open(insts.try_index(*self.links.try_index(base).unwrap()).unwrap().from, blocks + (kind == EITHER) as usize);
         for i in base..self.links.len {
-            let step = self.links[i];
+            let step = *self.links.try_index(i).unwrap();
             let next = after(insts, step);
             let inner = close(insts, step);
-            self.test(insts[step], if kind == EITHER { self.depth - 1 } else { exit }, kind == BOTH);
+            self.test(*insts.try_index(step).unwrap(), if kind == EITHER { self.depth - 1 } else { exit }, kind == BOTH);
             self.inside(insts, step + kind, inner, GONE);
             self.walk(insts, inner + 1, next);
         }
-        self.test(insts[last], exit, true);
+        self.test(*insts.try_index(last).unwrap(), exit, true);
         if kind == EITHER {
             self.shut();
         }
@@ -243,8 +243,8 @@ impl Chains {
 
     method& source(place: Place) -> Place {
         let back = self.output.len;
-        while back > 0 && self.output[back - 1].kind == Inst::COPY && self.output[back - 1].size == 1 && self.output[back - 1].to == place {
-            place = self.output[back - 1].from;
+        while back > 0 && self.output.try_index(back - 1).unwrap().kind == Inst::COPY && self.output.try_index(back - 1).unwrap().size == 1 && self.output.try_index(back - 1).unwrap().to == place {
+            place = self.output.try_index(back - 1).unwrap().from;
             back -= 1;
         }
         place
@@ -254,7 +254,7 @@ impl Chains {
 fn otherwise(insts: &Vec(Inst), at: usize, end: usize) -> usize {
     let depth: usize = 0;
     for i in at + 1..end {
-        let inst = insts.index(i);
+        let inst = insts.try_index(i).unwrap();
         if inst.opens() {
             depth += 1;
         } else if inst.kind == Inst::END {
@@ -268,8 +268,8 @@ fn otherwise(insts: &Vec(Inst), at: usize, end: usize) -> usize {
 
 fn link(insts: &Vec(Inst), at: usize) -> usize {
     let end = close(insts, at);
-    let last = insts.index(end - 1);
-    if last.kind != Inst::COPY || last.size != 1 || last.to != insts.index(at).from {
+    let last = insts.try_index(end - 1).unwrap();
+    if last.kind != Inst::COPY || last.size != 1 || last.to != insts.try_index(at).unwrap().from {
         return Chains::NEITHER;
     }
     let other = otherwise(insts, at, end);
@@ -281,7 +281,7 @@ fn link(insts: &Vec(Inst), at: usize) -> usize {
 
 fn after(insts: &Vec(Inst), at: usize) -> usize {
     let next = close(insts, at) + 1;
-    let tested = insts.index(at).from;
+    let tested = insts.try_index(at).unwrap().from;
     if next < insts.len && insts.index(next).kind == Inst::COPY && insts.index(next).size == 1 && insts.index(next).from == tested && insts.index(next).to.slot != tested.slot {
         tested = insts.index(next).to;
         next += 1;

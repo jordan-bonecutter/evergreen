@@ -18,11 +18,11 @@ type Parser = struct {
 
 impl Parser {
     method& token() -> &Token {
-        self.tokens.index(self.at)
+        self.tokens.try_index(self.at).unwrap()
     }
 
     method& ahead(by: usize) -> &Token {
-        self.tokens.index(usize::min(self.at + by, self.tokens.len - 1))
+        self.tokens.try_index(usize::min(self.at + by, self.tokens.len - 1)).unwrap()
     }
 
     method& position() -> usize {
@@ -78,7 +78,7 @@ impl Parser {
 
     mut method& take_text() -> str {
         self.at += 1;
-        self.tokens.index(self.at - 1).text
+        self.tokens.try_index(self.at - 1).unwrap().text
     }
 
     mut method& named() -> usize {
@@ -108,31 +108,33 @@ impl Parser {
         let claimed = self.eat("for");
         let named = if claimed { self.binary(UNION, false) } else { first };
         let given: usize = Tree::EMPTY;
-        if self.tree.nodes.index(named).kind == CALL {
-            let applied = Call::of(self.tree.nodes.index(named));
+        let node = *self.tree.nodes.try_index(named).unwrap();
+        if node.kind == CALL {
+            let applied = Call::of(&node);
             given = applied.arguments;
             named = applied.callee;
+            node = *self.tree.nodes.try_index(named).unwrap();
         }
-        if self.tree.nodes.index(named).kind != NAME {
+        if node.kind != NAME {
             self.fail("`impl` names a type declared above it in this file");
         }
-        let name = Named::of(self.tree.nodes.index(named)).name;
+        let name = Named::of(&node).name;
         let target = self.implemented(items, name);
-        let found = self.tree.nodes[target];
+        let found = *self.tree.nodes.try_index(target).unwrap();
         if found.kind != STRUCT && found.kind != MAKE_TYPE {
-            self.sources.fail(self.tree.nodes.index(named).at, "`impl {name}` needs `type {name} = struct` above it in this file");
+            self.sources.fail(self.tree.nodes.try_index(named).unwrap().at, "`impl {name}` needs `type {name} = struct` above it in this file");
         }
         self.own_parameters(self.declared(items, name), given, names.len, name);
         if found.kind == STRUCT {
             let body = Body::of(&found);
             let members = self.members(body.items);
             let traits = if claimed { self.with(body.traits, first) } else { body.traits };
-            self.tree.nodes[target] = Node { kind: STRUCT, at: found.at, payload: Body { fields: body.fields, items: members, facts: body.facts, traits: traits } };
+            *self.tree.nodes.try_index(target).unwrap() = Node { kind: STRUCT, at: found.at, payload: Body { fields: body.fields, items: members, facts: body.facts, traits: traits } };
         } else {
             let made = MakeType::of(&found);
             let members = self.members(made.items);
             let traits = if claimed { self.with(made.traits, first) } else { made.traits };
-            self.tree.nodes[target] = Node { kind: MAKE_TYPE, at: found.at, payload: MakeType { arguments: made.arguments, items: members, traits: traits } };
+            *self.tree.nodes.try_index(target).unwrap() = Node { kind: MAKE_TYPE, at: found.at, payload: MakeType { arguments: made.arguments, items: members, traits: traits } };
         }
     }
 
@@ -163,7 +165,7 @@ impl Parser {
 
     method& implemented(items: &Vec(usize), name: str) -> usize {
         for i in 0..items.len {
-            let item = self.tree.nodes.index(*items.index(i));
+            let item = self.tree.nodes.try_index(*items.index(i)).unwrap();
             if item.kind == CONST {
                 let constant = Let::of(item);
                 if constant.name == name {
@@ -171,8 +173,8 @@ impl Parser {
                 }
             }
             if item.kind == FUNCTION {
-                let declaration = self.tree.declarations.index(Function::of(item).declaration);
-                let body = self.tree.nodes.index(declaration.body);
+                let declaration = self.tree.declarations.try_index(Function::of(item).declaration).unwrap();
+                let body = self.tree.nodes.try_index(declaration.body).unwrap();
                 if declaration.generic && declaration.name == name && body.kind == BLOCK {
                     return Block::of(body).tail;
                 }
@@ -183,9 +185,9 @@ impl Parser {
 
     method& declared(items: &Vec(usize), name: str) -> usize {
         for i in 0..items.len {
-            let item = self.tree.nodes.index(*items.index(i));
+            let item = self.tree.nodes.try_index(*items.index(i)).unwrap();
             if item.kind == FUNCTION {
-                let declaration = self.tree.declarations.index(Function::of(item).declaration);
+                let declaration = self.tree.declarations.try_index(Function::of(item).declaration).unwrap();
                 if declaration.generic && declaration.name == name {
                     return declaration.parameters;
                 }
@@ -198,12 +200,12 @@ impl Parser {
         let wanted = self.tree.count(parameters);
         let matched = self.tree.count(given) == wanted && named == wanted;
         for i in 0..usize::min(self.tree.count(given), wanted) {
-            let item = self.tree.nodes.index(self.tree.item(given, i));
-            let declared = self.tree.nodes.index(self.tree.item(parameters, i));
+            let item = self.tree.nodes.try_index(self.tree.item(given, i)).unwrap();
+            let declared = self.tree.nodes.try_index(self.tree.item(parameters, i)).unwrap();
             if item.kind != BINDING || declared.kind != BINDING {
                 continue;
             }
-            let argument = self.tree.nodes.index(Binding::of(item).value);
+            let argument = self.tree.nodes.try_index(Binding::of(item).value).unwrap();
             matched = matched && argument.kind == NAME && Named::of(argument).name == Binding::of(declared).name;
         }
         if !matched {
@@ -262,7 +264,7 @@ impl Parser {
             return false;
         }
         let at = self.position();
-        self.tokens[self.at] = Token::punct(at + 1, ">");
+        *self.tokens.try_index(self.at).unwrap() = Token::punct(at + 1, ">");
         true
     }
 
@@ -365,7 +367,7 @@ impl Parser {
             self.fail("expected an item, found {self.shown()}");
         }
         let declaration = self.function(ideal, receiver, at);
-        if self.tree.declarations.index(declaration).is_op {
+        if self.tree.declarations.try_index(declaration).unwrap().is_op {
             self.expect(";");
         }
         self.tree.add(Node { kind: FUNCTION, at: at, payload: Function { declaration: declaration } })
@@ -531,7 +533,7 @@ impl Parser {
                 continue;
             }
             let statement = self.statement();
-            let kind = self.tree.nodes.index(statement).kind;
+            let kind = self.tree.nodes.try_index(statement).unwrap().kind;
             if (kind == UPDATE && self.is("\}")) || (is_expression(kind) && !self.finish_statement(statement)) {
                 tail = statement;
                 self.expect("\}");
@@ -544,7 +546,7 @@ impl Parser {
     }
 
     mut method& finish_statement(expression: usize) -> bool {
-        let kind = self.tree.nodes.index(expression).kind;
+        let kind = self.tree.nodes.try_index(expression).unwrap().kind;
         if self.is("\}") {
             return false;
         }
@@ -747,7 +749,7 @@ impl Parser {
 
     mut method& call(callee: usize, at: usize) -> usize {
         let arguments = self.arguments();
-        let node = self.tree.nodes.index(callee);
+        let node = self.tree.nodes.try_index(callee).unwrap();
         if node.kind != NAME || Named::of(node).name != "make_type" {
             return self.tree.add(Node { kind: CALL, at: at, payload: Call { callee: callee, arguments: arguments } });
         }
@@ -756,7 +758,7 @@ impl Parser {
     }
 
     method& starts_literal(value: usize) -> bool {
-        let kind = self.tree.nodes.index(value).kind;
+        let kind = self.tree.nodes.try_index(value).unwrap().kind;
         let names_type = kind == NAME || kind == PATH || kind == CALL;
         let field = self.ahead(1).kind == WORD && self.ahead_is(2, ":");
         names_type && self.is("\{") && (self.ahead_is(1, "\}") || field)
@@ -780,7 +782,7 @@ impl Parser {
     }
 
     mut method& decimal(negative: bool, at: usize) -> usize {
-        let token = self.tokens[self.at - 1];
+        let token = *self.tokens.try_index(self.at - 1).unwrap();
         let digits = if negative { token.value.neg() } else { token.value };
         let places = Integer128::from(token.places as u64);
         let arguments = Vec(usize)::new();
