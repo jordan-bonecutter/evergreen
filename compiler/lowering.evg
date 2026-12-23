@@ -100,6 +100,9 @@ type Lowering = struct {
     recurring: Vec(usize);
     bases: Vec(usize);
     strays: Vec(Option(usize));
+    reads: Vec(usize);
+    shields: Vec(Operand);
+    depths: Vec(Integer128);
     lemma: Option(usize);
     proving: bool;
     leaning: Vec(usize);
@@ -188,6 +191,9 @@ impl Lowering {
             recurring: Vec(usize)::new(),
             bases: Vec(usize)::new(),
             strays: Vec(Option(usize))::new(),
+            reads: Vec(usize)::new(),
+            shields: Vec(Operand)::new(),
+            depths: Vec(Integer128)::new(),
             lemma: Option(usize)::none(),
             proving: false,
             leaning: Vec(usize)::new(),
@@ -1465,6 +1471,11 @@ impl Lowering {
     mut method& relate(binary: Binary, at: usize) -> Operand {
         let operator = binary.operator;
         let both = operator == IFF || operator == EQ || operator == NE;
+        let shielding = self.shields.len;
+        if operator == AND && self.unfolding.len != 0 {
+            self.shield(binary.left);
+            self.shield(binary.right);
+        }
         self.flipped += (both || operator == IMPLIES) as usize;
         self.mixed += both as usize;
         self.odd = self.odd != (operator == IMPLIES);
@@ -1474,6 +1485,8 @@ impl Lowering {
         let right = self.settle(self.expr(binary.right, 0), at);
         self.mixed -= both as usize;
         self.flipped -= both as usize;
+        self.shields.truncate(shielding);
+        self.depths.truncate(shielding);
         let logical = operator == AND || operator == OR || operator == IMPLIES || operator == IFF;
         let arithmetic = operator == ADD || operator == SUB || operator == MUL;
         if !logical && !arithmetic && !is_comparison(operator) {
@@ -1489,6 +1502,50 @@ impl Lowering {
         }
         let made = self.related(operator, left, right, at);
         self.settle(made, at)
+    }
+
+    mut method& shield(node: usize) {
+        let found = *self.evaluator.tree.nodes.try_index(node).unwrap();
+        if found.kind != BINARY {
+            return;
+        }
+        let binary = Binary::of(&found);
+        if binary.operator == AND {
+            self.shield(binary.left);
+            self.shield(binary.right);
+            return;
+        }
+        let low = *self.evaluator.tree.nodes.try_index(binary.left).unwrap();
+        let high = *self.evaluator.tree.nodes.try_index(binary.right).unwrap();
+        if binary.operator != LE || low.kind != NUMBER || high.kind != NAME {
+            return;
+        }
+        let length = self.local(Named::of(&high).name);
+        if length.is_some() {
+            self.shields.push(length.unwrap());
+            self.depths.push(Number::of(&low).value);
+        }
+    }
+
+    method& shielded(index: usize) -> bool {
+        let found = *self.evaluator.tree.nodes.try_index(index).unwrap();
+        if found.kind != BINARY || Binary::of(&found).operator != SUB {
+            return false;
+        }
+        let length = *self.evaluator.tree.nodes.try_index(Binary::of(&found).left).unwrap();
+        let less = *self.evaluator.tree.nodes.try_index(Binary::of(&found).right).unwrap();
+        if length.kind != NAME || less.kind != NUMBER {
+            return false;
+        }
+        let named = self.local(Named::of(&length).name);
+        for i in 0..self.shields.len {
+            let given = *self.shields.try_index(i).unwrap();
+            let same = named.is_some() && named.unwrap().place == given.place && named.unwrap().indirect == given.indirect && named.unwrap().offset == given.offset;
+            if same && !self.depths.try_index(i).unwrap().lt(Number::of(&less).value) {
+                return true;
+            }
+        }
+        false
     }
 
     mut method& related(operator: usize, left: Operand, right: Operand, at: usize) -> Operand {
@@ -2632,6 +2689,9 @@ impl Lowering {
         }
         let position = self.expr(index, self.known.word);
         let to = self.step(whole, pointer, position, if self.ghost { Inst::STATED } else { Inst::INDEXED }, at);
+        if self.ghost && self.unfolding.len != 0 && !self.shielded(index) {
+            self.reads.push(self.insts.len - 1);
+        }
         let found = Operand::behind(of, to, 0, whole.mutable, whole.perfect);
         found.guard = whole.guard;
         found.lent = whole.lent && self.writes(of);
@@ -3239,7 +3299,8 @@ impl Lowering {
         self.mixed += 1;
         let first = self.covered;
         for i in 0..count {
-            given.push(self.expr(self.evaluator.binding(arguments, i).value, 0));
+            let argument = self.expr(self.evaluator.binding(arguments, i).value, 0);
+            given.push(if self.repeated(&given, argument) { self.related(ADD, argument, self.constant(Value::count(0), at), at) } else { argument });
         }
         let cast = self.casts - first;
         self.covered = self.casts;
@@ -3265,6 +3326,19 @@ impl Lowering {
         self.sure(value, first, cast, at)
     }
 
+    method& repeated(given: &Vec(Operand), argument: Operand) -> bool {
+        if self.is_run(argument.ty) || argument.ty == self.known.boolean {
+            return false;
+        }
+        for i in 0..given.len {
+            let earlier = *given.try_index(i).unwrap();
+            if earlier.place == argument.place && earlier.indirect == argument.indirect && earlier.offset == argument.offset {
+                return true;
+            }
+        }
+        false
+    }
+
     mut method& expand(prop: usize, given: &Vec(Operand), at: usize) -> Operand {
         let info = *self.evaluator.functions.try_index(prop).unwrap();
         let declaration = *self.evaluator.tree.declarations.try_index(info.declaration).unwrap();
@@ -3283,6 +3357,7 @@ impl Lowering {
         self.bases.push(base);
         self.strays.push(Option(usize)::none());
         let casts = self.casts;
+        let first = self.reads.len;
         let value = self.proposition(declaration.body);
         let stray = self.strays.pop().unwrap();
         if casts != self.casts && self.recurring.contains(&prop) {
@@ -3291,6 +3366,14 @@ impl Lowering {
         self.bases.pop();
         self.entered.pop();
         self.unfolding.pop();
+        if self.recurring.contains(&prop) {
+            for i in first..self.reads.len {
+                self.insts.try_index(*self.reads.try_index(i).unwrap()).unwrap().count = Inst::FLOORED;
+            }
+        }
+        if self.unfolding.len == 0 {
+            self.reads.clear();
+        }
         if stray.is_some() && self.recurring.contains(&prop) {
             self.fail(stray.unwrap(), "`{declaration.name}` mentions itself, so it reads a run only below the length that follows it, as `run[length - 1]`");
         }

@@ -1,0 +1,106 @@
+use span::Span;
+use transfer::Transfer;
+
+type Shape = struct {
+    sample: Span;
+    value: isize;
+    field: Option(Span);
+    settled: bool;
+};
+
+impl Shape {
+    fn first(sample: Span, value: isize) -> Self {
+        Self { sample: sample, value: value, field: Option(Span)::none(), settled: false }
+    }
+
+    fn key(transfer: Transfer) -> Option(Transfer) {
+        let class = class(transfer.offset);
+        if class == 0 {
+            return Option(Transfer)::none();
+        }
+        Option(Transfer)::some(Transfer { encoder: transfer.encoder, register: transfer.register, offset: class, size: transfer.size })
+    }
+
+    method& second(bytes: &Vec(u8), sample: Span, value: isize) -> Self {
+        Self { sample: self.sample, value: self.value, field: field(bytes, self.sample, self.value, sample, value), settled: true }
+    }
+
+    method& fill(bytes: &mut Vec(u8), value: isize) -> Span {
+        let start = bytes.len;
+        for i in 0..self.sample.count {
+            bytes.push(*bytes.try_index(self.sample.start + i).unwrap());
+        }
+        let field = self.field.unwrap();
+        for i in 0..field.count {
+            *bytes.try_index(start + field.start + i).unwrap() = byte(value, i);
+        }
+        Span { start: start, count: self.sample.count }
+    }
+
+    method& predicts(bytes: &Vec(u8), sample: Span, value: isize) -> bool {
+        let field = self.field.unwrap();
+        if sample.count != self.sample.count || !holds(bytes, sample, field.start, field.count, value) {
+            return false;
+        }
+        alike(bytes, self.sample, sample, field.start, field.count)
+    }
+}
+
+fn class(value: isize) -> isize {
+    if value == 0 {
+        return 0;
+    }
+    let rest = if value < 0 { -(value + 1) } else { value };
+    let bits: isize = 1;
+    while rest != 0 {
+        rest = rest >> 1;
+        bits += 1;
+    }
+    if value < 0 { -bits } else { bits }
+}
+
+fn field(bytes: &Vec(u8), first: Span, x: isize, second: Span, y: isize) -> Option(Span) {
+    if first.count != second.count || x == y {
+        return Option(Span)::none();
+    }
+    let width: usize = 8;
+    while width != 0 {
+        if width <= first.count {
+            for at in 0..first.count - width + 1 {
+                if holds(bytes, first, at, width, x) && holds(bytes, second, at, width, y) && alike(bytes, first, second, at, width) {
+                    return Option(Span)::some(Span { start: at, count: width });
+                }
+            }
+        }
+        width = width / 2;
+    }
+    Option(Span)::none()
+}
+
+fn holds(bytes: &Vec(u8), sample: Span, at: usize, width: usize, value: isize) -> bool {
+    if width < 8 {
+        let limit = 1 << (8 * width - 1) as isize;
+        if value < -limit || value >= limit {
+            return false;
+        }
+    }
+    for i in 0..width {
+        if *bytes.try_index(sample.start + at + i).unwrap() != byte(value, i) {
+            return false;
+        }
+    }
+    true
+}
+
+fn alike(bytes: &Vec(u8), first: Span, second: Span, at: usize, width: usize) -> bool {
+    for i in 0..first.count {
+        if (i < at || i >= at + width) && *bytes.try_index(first.start + i).unwrap() != *bytes.try_index(second.start + i).unwrap() {
+            return false;
+        }
+    }
+    true
+}
+
+fn byte(value: isize, index: usize) -> u8 {
+    ((value as u64 >> (8 * index) as u64) & 0xFF) as u8
+}

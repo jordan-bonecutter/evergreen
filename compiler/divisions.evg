@@ -65,12 +65,13 @@ impl Divisions {
         }
         self.routine = index;
         let insts = program.routines.try_index(index).unwrap().insts.take();
+        let read = reads(&insts, &program.arguments, program.routines.try_index(index).unwrap().slots.len);
         for at in 0..insts.len {
             if !self.divides(evaluator, program, &insts, at) {
                 self.output.push(insts[at]);
                 continue;
             }
-            if reads(&insts, &program.arguments, insts.try_index(at - 1).unwrap().to.slot) == 1 {
+            if *read.try_index(insts.try_index(at - 1).unwrap().to.slot).unwrap() == 1 {
                 self.output.pop();
             }
             self.like = insts[at];
@@ -162,21 +163,22 @@ fn number(bytes: &Vec(u8), literal: Inst) -> u64 {
     value
 }
 
-fn reads(insts: &Vec(Inst), arguments: &Vec(Sized), slot: usize) -> usize {
-    let count: usize = 0;
+fn reads(insts: &Vec(Inst), arguments: &Vec(Sized), slots: usize) -> Vec(usize) {
+    let count = Vec(usize)::filled(0, slots);
     for at in 0..insts.len {
         let inst = insts.index(at);
         let kind = inst.kind;
         if kind == Inst::OP || kind == Inst::CALL {
             for i in 0..inst.count {
-                count += (arguments.try_index(inst.list + i).unwrap().place.slot == slot) as usize;
+                *count.try_index(arguments.try_index(inst.list + i).unwrap().place.slot).unwrap() += 1;
             }
         } else if kind == Inst::ADDRESS || (kind == Inst::COPY && inst.size != 0) || kind == Inst::IF || kind == Inst::RETURN {
-            count += (inst.from.slot == slot) as usize;
+            *count.try_index(inst.from.slot).unwrap() += 1;
         } else if kind == Inst::LOAD || kind == Inst::OFFSET {
-            count += (inst.pointer.slot == slot) as usize;
+            *count.try_index(inst.pointer.slot).unwrap() += 1;
         } else if kind == Inst::STORE || kind == Inst::ELEMENT {
-            count += (inst.pointer.slot == slot) as usize + (inst.from.slot == slot) as usize;
+            *count.try_index(inst.pointer.slot).unwrap() += 1;
+            *count.try_index(inst.from.slot).unwrap() += 1;
         }
     }
     count
