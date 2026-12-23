@@ -9,21 +9,30 @@ type Purity = struct {
 impl Purity {
     const UNKNOWN = 0;
     const PURE = 1;
-    const OTHER = 2;
+    const QUIET = 2;
+    const OTHER = 3;
 
     fn new() -> Self {
         Self { known: Vec(u8)::new() }
     }
 
-    mut method& of(evaluator: &mut Evaluator, inst: Inst) -> bool {
-        while self.known.len <= inst.number {
+    mut method& kind(evaluator: &mut Evaluator, number: usize) -> u8 {
+        while self.known.len <= number {
             self.known.push(UNKNOWN);
         }
-        if self.known[inst.number] == UNKNOWN {
-            let op = evaluator.ops[inst.number];
-            let made = op.function != 0 && op.count != 0 && op.count <= 2 && op.branch.is_none() && evaluator.types.all[evaluator.parameter(evaluator.signature(op.function), 0)].kind == TypeInfo::MADE;
-            self.known[inst.number] = if made { PURE } else { OTHER };
+        if self.known[number] == UNKNOWN {
+            let op = evaluator.ops[number];
+            let made = op.function != 0 && op.count != 0 && op.count <= 2 && evaluator.types.all[evaluator.parameter(evaluator.signature(op.function), 0)].kind == TypeInfo::MADE;
+            self.known[number] = if !made { OTHER } else if op.branch.is_none() { PURE } else { QUIET };
         }
-        self.known[inst.number] == PURE && inst.size != 0
+        self.known[number]
+    }
+
+    mut method& of(evaluator: &mut Evaluator, inst: Inst) -> bool {
+        self.kind(evaluator, inst.number) == PURE && inst.size != 0
+    }
+
+    mut method& quiet(evaluator: &mut Evaluator, inst: Inst) -> bool {
+        self.kind(evaluator, inst.number) != OTHER
     }
 }

@@ -24,12 +24,16 @@ type Repeats = struct {
     marks: Vec(usize);
     left: Vec(bool);
     purity: Purity;
+    loads: Vec(Inst);
+    stale: usize;
+    returns: Vec(bool);
     output: Vec(Inst);
 };
 
 impl Repeats {
     const NOTHING = usize::MAX;
     const APART = 0x100000000;
+    const RECENT = 16;
 
     fn new() -> Self {
         Self {
@@ -48,6 +52,9 @@ impl Repeats {
             marks: Vec(usize)::new(),
             left: Vec(bool)::new(),
             purity: Purity::new(),
+            loads: Vec(Inst)::new(),
+            stale: 0,
+            returns: Vec(bool)::new(),
             output: Vec(Inst)::new(),
         }
     }
@@ -58,27 +65,39 @@ impl Repeats {
         self.brief.clear();
         self.alive.clear();
         self.keys.clear();
+        self.loads.clear();
+        self.stale = 0;
         let insts = program.routines[index].insts.take();
         for at in 0..insts.len {
             let inst = insts[at];
             if inst.kind == Inst::LOOP {
                 self.release();
             }
+            if inst.kind == Inst::LOOP || self.disturbs(evaluator, inst) {
+                self.stale = self.loads.len;
+            }
             if inst.opens() {
                 let straight = inst.kind == Inst::BLOCK && !self.left[at];
+                self.marks.push(self.loads.len);
                 self.marks.push(if straight { NOTHING } else { self.literals.len });
                 self.marks.push(self.alive.len);
             } else if inst.kind == Inst::ELSE {
                 self.forget(self.marks[self.marks.len - 2], self.marks[self.marks.len - 1]);
+                self.unload(self.marks[self.marks.len - 3]);
             } else if inst.kind == Inst::END {
                 let alive = self.marks.pop().expect("`end` without a block");
                 let literals = self.marks.pop().expect("`end` without a block");
+                let loads = self.marks.pop().expect("`end` without a block");
                 if literals != NOTHING {
                     self.forget(literals, alive);
+                    self.unload(loads);
                 }
             }
             self.read(inst, &mut program.arguments);
             let single = inst.writes() && self.single(&program.routines[index], inst);
+            if single && inst.kind == Inst::LOAD && self.stable(inst.pointer.slot) && self.loaded(&program.routines[index], self.reading(inst)) {
+                continue;
+            }
             if single && inst.kind == Inst::LITERAL && evaluator.types.all.index(program.routines[index].slots.index(inst.to.slot).ty).float {
                 self.literal(&program.bytes, inst, self.taken(evaluator, &program.arguments, &insts, at));
             } else if single && inst.kind == Inst::OP && self.purity.of(evaluator, inst) {
@@ -128,6 +147,37 @@ impl Repeats {
             self.same[self.aliases[i]] = self.aliases[i];
         }
         self.aliases.clear();
+    }
+
+    mut method& disturbs(evaluator: &mut Evaluator, inst: Inst) -> bool {
+        let kind = inst.kind;
+        kind == Inst::STORE
+            || (kind == Inst::CALL && self.returns[inst.number])
+            || (kind == Inst::OP && !self.purity.quiet(evaluator, inst))
+            || (inst.writes() && self.exposed[inst.to.slot])
+    }
+
+    mut method& unload(loads: usize) {
+        self.loads.truncate(loads);
+        self.stale = usize::min(self.stale, self.loads.len);
+    }
+
+    mut method& loaded(routine: &Routine, load: Inst) -> bool {
+        let ty = routine.slots.index(load.to.slot).ty;
+        for i in self.stale..self.loads.len {
+            let other = self.loads.index(i);
+            if self.value[other.pointer.slot] == self.value[load.pointer.slot] && other.pointer.offset == load.pointer.offset && other.offset == load.offset && other.size == load.size && routine.slots.index(other.to.slot).ty == ty {
+                self.same[load.to.slot] = other.to.slot;
+                self.value[load.to.slot] = other.to.slot;
+                self.settled[load.to.slot] = true;
+                return true;
+            }
+        }
+        if self.loads.len - self.stale == RECENT {
+            self.stale += 1;
+        }
+        self.loads.push(load);
+        false
     }
 
     mut method& forget(literals: usize, alive: usize) {
@@ -288,6 +338,9 @@ fn alike(bytes: &Vec(u8), left: usize, right: usize, count: usize) -> bool {
 
 fn reuse(evaluator: &mut Evaluator, program: &mut Program) {
     let repeats = Repeats::new();
+    for index in 0..program.routines.len {
+        repeats.returns.push(program.routines.index(index).returns());
+    }
     for index in 0..program.routines.len {
         repeats.reuse(evaluator, program, index);
     }
