@@ -665,9 +665,11 @@ impl Evaluator {
     mut method& lookup(scope: usize, name: str, at: usize) -> Value {
         let inner = scope;
         while inner != 0 {
-            let found = self.member(inner, name, at);
-            if found.is_some() {
-                return found.unwrap();
+            if !self.is_method(inner, name) {
+                let found = self.member(inner, name, at);
+                if found.is_some() {
+                    return found.unwrap();
+                }
             }
             inner = self.scopes.all.try_index(inner).unwrap().parent;
         }
@@ -684,6 +686,24 @@ impl Evaluator {
             return self.error(at, "there is no `{name}` in scope");
         }
         root.unwrap()
+    }
+
+    method& is_method(scope: usize, name: str) -> bool {
+        let table = self.scopes.all.try_index(scope).unwrap().table;
+        if table == 0 || self.scopes.local(scope, name) != 0 {
+            return false;
+        }
+        let index = self.scopes.tables.try_index(table).unwrap().names.get(&name);
+        let list = self.scopes.tables.try_index(table).unwrap().list;
+        if index.is_none() || *index.unwrap() >= self.tree.count(list) {
+            return false;
+        }
+        let item = *self.tree.nodes.try_index(self.tree.item(list, *index.unwrap())).unwrap();
+        if item.kind != FUNCTION {
+            return false;
+        }
+        let parameters = self.tree.declarations.try_index(Function::of(&item).declaration).unwrap().parameters;
+        self.tree.count(parameters) > 0 && self.binding(parameters, 0).name == "self"
     }
 
     mut method& prelude_scope(at: usize) -> usize {
