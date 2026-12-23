@@ -14,6 +14,8 @@ type Repeats = struct {
     value: Vec(usize);
     uses: Vec(usize);
     settled: Vec(bool);
+    exposed: Vec(bool);
+    aliases: Vec(usize);
     literals: Vec(Inst);
     brief: Vec(bool);
     found: HashMap(Repeat, usize);
@@ -35,6 +37,8 @@ impl Repeats {
             value: Vec(usize)::new(),
             uses: Vec(usize)::new(),
             settled: Vec(bool)::new(),
+            exposed: Vec(bool)::new(),
+            aliases: Vec(usize)::new(),
             literals: Vec(Inst)::new(),
             brief: Vec(bool)::new(),
             found: HashMap(Repeat, usize)::new(),
@@ -56,6 +60,9 @@ impl Repeats {
         let insts = program.routines[index].insts.take();
         for at in 0..insts.len {
             let inst = insts[at];
+            if inst.kind == Inst::LOOP {
+                self.release();
+            }
             if inst.opens() {
                 let straight = inst.kind == Inst::BLOCK && !self.left[at];
                 self.marks.push(if straight { NOTHING } else { self.literals.len });
@@ -80,6 +87,10 @@ impl Repeats {
             }
             if inst.writes() {
                 self.settled[inst.to.slot] = true;
+                self.overwrite(inst.to.slot);
+            }
+            if single && inst.kind == Inst::COPY && inst.size != 0 {
+                self.alias(&program.routines[index], self.reading(inst));
             }
         }
         self.sweep(evaluator, &program.arguments);
@@ -143,7 +154,41 @@ impl Repeats {
         }
     }
 
+    mut method& alias(routine: &Routine, copy: Inst) {
+        let from = copy.from.slot;
+        if copy.from.offset != 0 || routine.slots.index(from).size != copy.size || self.exposed[from] || from == copy.to.slot {
+            return;
+        }
+        if self.aliases.len == 32 {
+            self.release();
+        }
+        self.same[copy.to.slot] = from;
+        self.aliases.push(copy.to.slot);
+    }
+
+    mut method& overwrite(slot: usize) {
+        let kept: usize = 0;
+        for i in 0..self.aliases.len {
+            let alias = self.aliases[i];
+            if alias == slot || self.same[alias] == slot {
+                self.same[alias] = alias;
+            } else {
+                self.aliases[kept] = alias;
+                kept += 1;
+            }
+        }
+        self.aliases.truncate(kept);
+    }
+
+    mut method& release() {
+        for i in 0..self.aliases.len {
+            self.same[self.aliases[i]] = self.aliases[i];
+        }
+        self.aliases.clear();
+    }
+
     mut method& forget(literals: usize, alive: usize) {
+        self.release();
         self.literals.truncate(literals);
         self.brief.truncate(literals);
         self.alive.truncate(alive);
@@ -164,10 +209,13 @@ impl Repeats {
         self.same.clear();
         self.value.clear();
         self.settled.clear();
+        self.exposed.clear();
+        self.aliases.clear();
         self.left.clear();
         for slot in 0..routine.slots.len {
             let given = routine.slots.index(slot).incoming.is_some();
             self.settled.push(given);
+            self.exposed.push(false);
             self.same.push(slot);
             self.value.push(slot);
             self.written.push(given as usize);
@@ -187,6 +235,7 @@ impl Repeats {
             }
             if inst.kind == Inst::ADDRESS {
                 self.written[inst.from.slot] += 2;
+                self.exposed[inst.from.slot] = true;
             }
             if inst.writes() {
                 self.written[inst.to.slot] += 1;
