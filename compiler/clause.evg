@@ -7,11 +7,8 @@ use token::*;
 use tree::Tree;
 
 fn unmet(sources: &Sources, at: usize, site: usize) -> Option(String) {
-    let file = sources.file_at(at);
-    let lexer = Lexer { sources: sources, text: file.text, start: file.start, tokens: Vec(Token)::new() };
-    lexer.all();
     let tree = Tree::new();
-    let parser = Parser { sources: sources, tree: &mut tree, tokens: lexer.tokens, at: 0, angled: false, bodiless: false, apart: false };
+    let parser = Parser { sources: sources, tree: &mut tree, tokens: lexed(sources, at), at: 0, angled: false, bodiless: false, apart: false };
     let k = parser.tokens.len;
     while k > 0 && parser.tokens.try_index(k - 1).unwrap().at > at {
         k -= 1;
@@ -36,6 +33,22 @@ fn unmet(sources: &Sources, at: usize, site: usize) -> Option(String) {
         }
     }
     Option(String)::none()
+}
+
+fn fact_named(sources: &Sources, at: usize) -> str {
+    let tokens = lexed(sources, at);
+    let k = tokens.len;
+    while k > 1 && (tokens.try_index(k - 1).unwrap().at > at || (tokens.try_index(k - 2).unwrap().symbol != "fact" && tokens.try_index(k - 2).unwrap().symbol != ";")) {
+        k -= 1;
+    }
+    if k > 1 && tokens.try_index(k - 2).unwrap().symbol == "fact" { tokens.try_index(k - 1).unwrap().text } else { "" }
+}
+
+fn lexed(sources: &Sources, at: usize) -> Vec(Token) {
+    let file = sources.file_at(at);
+    let lexer = Lexer { sources: sources, text: file.text, start: file.start, tokens: Vec(Token)::new() };
+    lexer.all();
+    lexer.tokens
 }
 
 fn declares(token: &Token) -> bool {
@@ -64,15 +77,13 @@ fn message(sources: &Sources, parser: &Parser, start: usize, operation: str) -> 
 }
 
 fn spoken_at(sources: &Sources, site: usize) -> str {
-    let file = sources.file_at(site);
-    let lexer = Lexer { sources: sources, text: file.text, start: file.start, tokens: Vec(Token)::new() };
-    lexer.all();
+    let tokens = lexed(sources, site);
     let k: usize = 0;
-    while lexer.tokens.try_index(k).unwrap().at < site {
+    while tokens.try_index(k).unwrap().at < site {
         k += 1;
     }
-    let token = *lexer.tokens.try_index(k).unwrap();
-    let next = *lexer.tokens.try_index(k + (token.kind != END) as usize).unwrap();
+    let token = *tokens.try_index(k).unwrap();
+    let next = *tokens.try_index(k + (token.kind != END) as usize).unwrap();
     if compound_operator(next.symbol) != NO_OPERATOR {
         return next.text;
     }
@@ -85,14 +96,14 @@ fn spoken_at(sources: &Sources, site: usize) -> str {
     if token.symbol == "(" {
         k -= 1;
     }
-    if lexer.tokens.try_index(k).unwrap().symbol == ">" {
-        while lexer.tokens.try_index(k).unwrap().symbol != "<" {
+    if tokens.try_index(k).unwrap().symbol == ">" {
+        while tokens.try_index(k).unwrap().symbol != "<" {
             k -= 1;
         }
         k -= 1;
     }
-    while lexer.tokens.try_index(k).unwrap().symbol == "fn" || lexer.tokens.try_index(k).unwrap().symbol == "mut" || lexer.tokens.try_index(k).unwrap().symbol == "method" || lexer.tokens.try_index(k).unwrap().symbol == "&" {
+    while tokens.try_index(k).unwrap().symbol == "fn" || tokens.try_index(k).unwrap().symbol == "mut" || tokens.try_index(k).unwrap().symbol == "method" || tokens.try_index(k).unwrap().symbol == "&" {
         k += 1;
     }
-    if lexer.tokens.try_index(k).unwrap().kind == WORD { lexer.tokens.try_index(k).unwrap().text } else { "" }
+    if tokens.try_index(k).unwrap().kind == WORD { tokens.try_index(k).unwrap().text } else { "" }
 }

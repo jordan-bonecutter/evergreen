@@ -134,9 +134,10 @@ which then owns it and may outlive the block; one it only reads and can copy
 is copied; any other is borrowed, for writing when the body writes it. Type arguments that the arguments tell may
 be left out. See `doc/LAMBDAS.md`.
 
-A function that writes no `->` returns what its body gives, which is how one
-returns a closure or anything built from one: `fn adder(by: usize) {
-fn(value: usize) { value + by } }`. See `doc/RESULTS.md`.
+A function that writes `-> infer` returns what its body gives, which is how
+one returns a closure or anything built from one: `fn adder(by: usize) ->
+infer { fn(value: usize) -> infer { value + by } }`. `-> impl Shape` returns
+what the body gives too, and callers may use only what `Shape` declares. See `doc/RESULTS.md`.
 
 ```evg
 fn twice<F: Call<usize, usize>>(f: F, start: usize) -> usize { f(f(start)) }
@@ -574,7 +575,7 @@ result's, which the compiler runs when every operand is known at compile
 time: `fold: fold::sum` on `add`. An operand of up to 8 bytes is an Integer
 (its bytes read unsigned), a wider one its list of bytes; the result is an
 Integer, cut to the result's size, or its bytes, or no bytes to decline.
-`core::fold` has the integer ones and `core::float_fold` float `+ - * /`. A fold must compute what the instruction
+`core::fold` and `core::sized_fold` have the integer ones and `core::float_fold` the float ones. A fold must compute what the instruction
 does, so each needs a row in `tests/folds.evg`; `verify.sh` refuses one
 without. Vector constants such as `u16x8::splat(128)` are then loaded from
 read-only data, so there is no need to keep them in a struct.
@@ -756,7 +757,7 @@ String)` on each hole. Write `\{` for a brace.
 | Module | Holds |
 |--------|-------|
 | `std::str` | `str`: borrowed bytes. `len`, `slice` and `after` (proven bounds), `try_slice`, `try_after`, `find`, `find_str`, `cut`, `trim`, `split`, `split_str`, `lines`, `starts_with`, `==`, `<`, `hash`; `until(text, stops)`, `same_ignoring_case`, `is_digit`, `is_space`, `hex_value` |
-| `std::string` | `String`: owned, growable. `push`, `push_str`, `as_str` |
+| `std::string` | `String`, which is `String<Global>`: owned, growable. `push`, `push_str`, `as_str`; `String<A>::new_in(alloc)` in another allocator |
 | `std::option` | `Option<T>`: `some`, `none`, `is_some`, `unwrap`, `expect`, `or`, `take` |
 | `std::vec` | `Vec<T>`, which is `Vec<T, Global>`; `Vec<T, A>` for another `Allocator`, made with `new_in(alloc)` or `with_capacity_in(capacity, alloc)`. `filled`, `push`, `pop`, `v[i]`, `last`, `insert`, `remove`, `swap`, `sort`, `sort_descending`, `sort_by(less)`, `sort_by_key(key)` (stable radix sort on a `u64` key, for `Copy` items), `binary_search`, `sum`, `iter`, `copy`, `dedup`, `==`, `hash` |
 | `std::search` | `partition_point(T, Key, before)`: a binary search of a `Vec(T)` for the first item that is not `before` a key; `partition_point_in(T, A, Key, before)` for a `Vec<T, A>` |
@@ -768,7 +769,7 @@ String)` on each hole. Write `\{` for a brace.
 | `std::grid`, `std::cell` | `Grid<T>`, or `Grid<T, A>` in another allocator: `filled`, `grid[cell]`. `Cell`: `column`, `row`, `left`, `right`, `above`, `below` |
 | `std::map` | `HashMap(K, V)`: `insert`, `get`, `contains`, `map[&key]`. `K` needs `hash` and `eq` |
 | `std::rc` | `Rc(T)`: `new`, `copy`, `get`. The value is dropped with the last copy |
-| `std::alloc` | `Allocator`: `allocate(bytes)`, `regrow(old, held, wanted)`, `release(memory, bytes)`; a block's size is in its type. `Global`, the default, has no bytes. `make(T)(value)` puts a value behind an `owned(T)` and `unmake(T)(pointer)` takes it back. See `doc/ALLOCATORS.md` |
+| `std::alloc` | `Allocator`: `try_allocate(bytes)`, `try_resize(old, wanted)`, `free(old)`, over a `Block` that holds its size; the first two return a `Result`, and `Vec` ends in `out of memory` on a failure. `Global`, the default, has no bytes. `make(T)(value)` puts a value behind an `owned(T)` and `unmake(T)(pointer)` takes it back. See `doc/ALLOCATORS.md` |
 | `std::io` | `print`, `eprint`, `panic` |
 | `std::fs`, `std::env` | `read_file(path)`, `argument(i)` |
 | `std::zlib::zlib` | `compress(bytes) -> String`, `decompress(stream) -> Option(String)`: zlib streams (RFC 1950/1951) |
@@ -779,13 +780,13 @@ String)` on each hole. Write `\{` for a brace.
 | `std::jpeg::jpeg` | `decode(file) -> Decoded`: baseline, extended and progressive Huffman JPEG, grey, YCbCr (chroma subsampled by whole factors), RGB, and CMYK or YCCK (YCCK untested: no tool here writes one) converted to RGB as djpeg does, restarts, one or many scans, 8 or 12 bits a sample. A 12-bit file is decoded at 12 bits (32-bit inverse DCT, 16-bit planes) and each sample is shifted down to 8 bits at the end, matching djpeg's 12-bit output shifted right by 4; 12-bit CMYK, arithmetic and lossless files are refused. Chroma is upsampled smoothly and the pixels match libjpeg-turbo's `djpeg -dct int` byte for byte; `decode_replicated(file)` repeats chroma samples instead and matches `djpeg -dct int -nosmooth`. A progressive file whose scans leave coefficients unknown has its blocks smoothed from their neighbours' DC values, as djpeg does |
 | `std::jpeg::encoder` | `encode(&image, quality, halved, coding) -> Encoded`: baseline JPEG, 4:2:0 (`halved`) or 4:4:4, `Coding::STANDARD` or `OPTIMISED` Huffman tables, or `PROGRESSIVE` (libjpeg's default scan script, optimised tables); the same bytes as libjpeg-turbo's `cjpeg -quality q -sample 2x2/1x1 [-optimize | -progressive]`. `Encoded` (`std::image::encoded`) is `Result<String, Error>`: an empty image, one over 65535 a side, or a quality outside 1 to 100 is an `Error`. File bytes go in as a `str` and come out as a `String`, as in `std::png` |
 | `std::image::decoded` | `Decoded` is `Result<Image, Error>`; a damaged file is an `Error` (`"{error}"` says what is wrong), never a panic |
-| `std::result` | `Result<T, E>`: `ok`, `err`, the field `ok`, `unwrap()` where `ok` is proven, `error()` where it is not, `expect(message)`, `or`. The payloads may own memory and differ in size |
+| `std::result` | `Result<T, E>`: `ok`, `err`, the field `ok`, `unwrap()` where `ok` is proven, `error()` where it is not, `expect(message)`, `or_panic()`, `or`. The payloads may own memory and differ in size |
 | `std::read`, `std::write` | traits: `Read::read(into, room)` fills bytes that are already there, `Write::write(bytes)`, `write_all` |
-| `std::buf_reader`, `std::buf_writer` | `BufReader<R>`, or `BufReader<R, A>`: `fill`, `buffered`, `consume`, `read_byte`, `read_until`. `BufWriter<W>`: `write`, `flush` |
+| `std::buf_reader`, `std::buf_writer` | `BufReader<R>`, or `BufReader<R, A>`: `fill`, `buffered`, `consume`, `read_byte`, `read_until`. `BufWriter<W>`, or `BufWriter<W, A>`: `write`, `flush` |
 | `std::net` | x86_64-linux only. `ipv4::Ipv4`, `socket_addr::SocketAddr` (`parse`), `tcp_listener::TcpListener` (`bind`, `accept`, `local_addr`), `tcp_stream::TcpStream` (`connect`, `Read`, `Write`, `stop_writing`). A socket closes when dropped |
 | `std::url` | `url::Url::parse`, `query::Query` (`parse`, `get`), `escape::escape`, `unescape` |
 | `std::http` | no I/O: `Request`, `Response`, `Headers`, `RequestParser` and `ResponseParser` (`feed(bytes)` returns how many it used, `needs_more`, `end`, `finish`), `Limits`. Over any `Read + Write`: `exchange::send`, `serve_connection` with a `Handler`. Over TCP: `server::serve(listener, handler, limits)`, `client::get(url)`, `post(url, kind, body)` |
-| `std::async` | waiting without threads; see Async. `future::Future<T>`, `map`, `then`, `join`, `select`, `timeout`, `repeat` with `step::Step`, `one_of::OneOf` with `either::Either`, `sleep`, `executor::Executor`, `block_on`, `virtual_time::VirtualTime`. x86_64-linux only: `epoll::Epoll`, `listener::Listener`, `stream::Stream`, `accept`, `fill`, `write_all` |
+| `std::async` | waiting without threads; see Async. `future::Future`, `map`, `then`, `join`, `select`, `timeout`, `repeat` with `step::Step`, `one_of::OneOf` with `either::Either`, `sleep`, `executor::Executor`, `block_on`, `virtual_time::VirtualTime`. x86_64-linux only: `epoll::Epoll`, `listener::Listener`, `stream::Stream`, `accept`, `fill`, `write_all` |
 | `std::http::async_server` | x86_64-linux only. `serve(listener, handler, limits, idle, most)`: the same `Handler` as `server::serve`, any number of connections on one thread, each closed after `idle` without progress, at most `most` at once |
 | `std::random` | `fill(bytes, count)`: random bytes from the system (`getrandom`, `random_get`); false when it has none |
 | `std::uuid` | `Uuid`: 16 bytes. `parse` (an `Option`; the 8-4-4-4-12 text only), `"{id}"`, `text` (an `array(u8, 36)`), `version`, `variant`, `v4()`, `v7(unix_milliseconds)`, both an `Option`, and `v4_from(random)`, `v7_from(unix_milliseconds, random)`, `unix_milliseconds`, `==`, `<`, `hash` |
@@ -834,8 +835,10 @@ leaves part of its type unread is a compile error.
 There is no `async` in the language. A wait is a value:
 
 ```evg
-trait Future<T> {
-    mut method& poll(context: &mut Context) -> Option(T);
+trait Future {
+    type Out;
+
+    mut method& poll(context: &mut Context) -> Option(Out);
 }
 ```
 
@@ -854,7 +857,7 @@ and no dynamic dispatch. A function passed to one is any `Call`:
 | `select(a, b)` | whichever is first; the other is dropped |
 | `timeout(a, span)` | `a`'s value, or none after `span` |
 | `repeat(start, body)` | the loop with a wait in it: `body(state)` is a future of a `Step`, `Step::Again(state)` or `Step::Done(value)` |
-| `OneOf<A, T, B, U>::Left(a)`, `Right(b)` | either of two types of future in one type; gives an `Either<T, U>`, a pattern of `Left(T)` and `Right(U)` |
+| `OneOf<A, B>::Left(a)`, `Right(b)` | either of two types of future in one type; gives an `Either<A::Out, B::Out>`, a pattern of `Left` and `Right` |
 | `choose(right, state, left, other)` | the `OneOf` of `left(state)` or, when `right`, of `other(state)` |
 | `sleep(span)` | the `Instant` it woke |
 
@@ -864,7 +867,7 @@ for a `BufReader<Stream>`; `accept(listener)` gives `(listener, stream)`.
 A future written by hand is a struct with a `poll`; inside it, `poll_fill`,
 `Stream::send` and `Listener::accept` are the same waits without the moves.
 
-`Executor<F, T, R>` runs any number of tasks of one type `F` over a reactor
+`Executor<F, R>` runs any number of tasks of one type `F` over a reactor
 `R`: `Epoll`, or `VirtualTime` in a test. `spawn(future)` adds one and
 `next()` runs them all until one finishes and returns its value, so the
 program is a loop that owns whatever the tasks share:
@@ -890,7 +893,10 @@ platform file other platforms do not have: `std::net` uses
 
 `grep trustme std` is short: the allocator (`std::alloc`), `mem::replace`, `mem::block`
 (a 16-byte load) and `mem::initialize_block` (a 16-byte store that initializes, so
-`mem::initialize` and `push_str` copy 16 bytes a step),
+`mem::initialize` and `push_str` copy 16 bytes a step), `mem::fill` (one `rep stos`
+of a value of 1 byte, or of 2, 4 or 8 where `machine::has::WORD_FILL`; its `where` is
+that size and room for the items, and `*value` refuses a type that is not `Copy`; so
+`Vec::filled` of such a type is one instruction),
 `String::leak`, and two claims about the system, `fs::receive` (how much `read` filled) and
 `env::argument` (the words the system left for the program), and `std::zlib`'s
 wide loads and stores (`common/bytes.evg`, `deflate/last_places.evg`), and `std::jpeg::memory`'s

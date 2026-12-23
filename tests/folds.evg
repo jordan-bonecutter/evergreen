@@ -456,6 +456,59 @@ ideal fn alike(T: type) -> fn {
     }
 }
 
+ideal fn other(T: type) -> type {
+    if T == f32 { f64 } else { f32 }
+}
+
+ideal fn counted(I: type, F: type, value: Integer) -> fn {
+    fn(tally: &mut Tally) {
+        let n: I = value;
+        let m = hidden(n);
+        tally.row("cast", alike(F)(n as F, m as F), 1);
+    }
+}
+
+ideal fn counts_of(I: type, most: Integer) -> fn {
+    fn(tally: &mut Tally) {
+        counted(I, f32, 0)(tally);
+        counted(I, f64, 0)(tally);
+        counted(I, f32, 1)(tally);
+        counted(I, f64, 77)(tally);
+        counted(I, f32, most)(tally);
+        counted(I, f64, most)(tally);
+        counted(I, f32, most - most / 3)(tally);
+        counted(I, f64, most - most / 3)(tally);
+        counted(I, f32, most / 2 + 1)(tally);
+        counted(I, f64, most / 2 + 1)(tally);
+    }
+}
+
+fn whole_numbers(tally: &mut Tally) {
+    counts_of(u8, 255)(tally);
+    counts_of(u16, 65535)(tally);
+    counts_of(u32, 4294967295)(tally);
+    counts_of(u64, 18446744073709551615)(tally);
+    counts_of(u64, 9007199254740993)(tally);
+    counts_of(u64, 16777217)(tally);
+    counted(u64, f64, 9223372036854775808)(tally);
+    counted(u64, f64, 9223372036854776833)(tally);
+    counted(u64, f32, 9223372036854775808)(tally);
+    counted(u64, f32, 9223372586610589697)(tally);
+    counted(u64, f32, 18446744073709551615)(tally);
+    counted(u64, f64, 18446744073709549568)(tally);
+    counts_of(i8, 127)(tally);
+    counts_of(i16, 32767)(tally);
+    counts_of(i32, 2147483647)(tally);
+    counts_of(i64, 9223372036854775807)(tally);
+    counts_of(i64, 9007199254740993)(tally);
+    counted(i8, f32, -128)(tally);
+    counted(i32, f32, -2147483647)(tally);
+    counted(i32, f64, -16777217)(tally);
+    counted(i64, f32, -9007199254740993)(tally);
+    counted(i64, f64, -9007199254740993)(tally);
+    counted(i64, f64, -9223372036854775807)(tally);
+}
+
 ideal fn floats(T: type, a: Decimal, b: Decimal) -> fn {
     fn(tally: &mut Tally) {
         let x: T = a;
@@ -477,6 +530,32 @@ ideal fn floats(T: type, a: Decimal, b: Decimal) -> fn {
         tally.row("neg", alike(T)(one / -(x - x), one / -(p - p)), 1);
         tally.row("abs", alike(T)((x - y).abs(), (p - q).abs()), 1);
         tally.row("abs", alike(T)(one / (-(x - x)).abs(), one / (-(p - p)).abs()), 1);
+        tally.row("eq", (x == y) as u64, (p == q) as u64);
+        tally.row("eq", (x - x == y - y) as u64, (p - p == q - q) as u64);
+        tally.row("ne", (x != y) as u64, (p != q) as u64);
+        tally.row("lt", (x < y) as u64, (p < q) as u64);
+        tally.row("lt", (-x < -y) as u64, (-p < -q) as u64);
+        tally.row("le", (x <= y) as u64, (p <= q) as u64);
+        tally.row("le", (y <= x) as u64, (q <= p) as u64);
+        tally.row("gt", (x > y) as u64, (p > q) as u64);
+        tally.row("ge", (x >= y) as u64, (p >= q) as u64);
+        tally.row("ge", (-x >= y) as u64, (-p >= q) as u64);
+        tally.row("min", alike(T)(x.min(y), p.min(q)), 1);
+        tally.row("min", alike(T)((-x).min(y), (-p).min(q)), 1);
+        tally.row("max", alike(T)(x.max(y), p.max(q)), 1);
+        tally.row("max", alike(T)(y.max(-x), q.max(-p)), 1);
+        tally.row("sqrt", alike(T)(x.sqrt(), p.sqrt()), 1);
+        tally.row("sqrt", alike(T)(y.sqrt(), q.sqrt()), 1);
+        tally.row("sqrt", alike(T)((x * y).sqrt(), (p * q).sqrt()), 1);
+        tally.row("sqrt", alike(T)((x / y).sqrt(), (p / q).sqrt()), 1);
+        tally.row("cast", x as u64, p as u64);
+        tally.row("cast", (x as i64) as u64, (p as i64) as u64);
+        tally.row("cast", (y as u32) as u64, (q as u32) as u64);
+        tally.row("cast", (y as u8) as u64, (q as u8) as u64);
+        tally.row("cast", ((x * y) as i32) as u64, ((p * q) as i32) as u64);
+        tally.row("cast", alike(other(T))(x as other(T), p as other(T)), 1);
+        tally.row("cast", alike(other(T))((x / y) as other(T), (p / q) as other(T)), 1);
+        tally.row("cast", alike(other(T))((-x * y) as other(T), (-p * q) as other(T)), 1);
     }
 }
 
@@ -940,6 +1019,7 @@ fn main() {
     float_rows(f32)(&mut tally);
     float_rows(f64)(&mut tally);
     ladders(&mut tally);
+    whole_numbers(&mut tally);
     tally.report("floats");
     lanes(&mut tally);
 }

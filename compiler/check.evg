@@ -175,7 +175,9 @@ impl Check {
         if kind == Inst::GHOST || kind == Inst::REAL {
             self.ghost = kind == Inst::GHOST;
         } else if self.ghost {
-            return;
+            if self.reachable {
+                self.witness(inst);
+            }
         } else if kind == Inst::BLOCK || kind == Inst::LOOP || kind == Inst::IF {
             if kind == Inst::IF && self.reachable {
                 self.used(inst.from, inst.size, inst.at);
@@ -242,6 +244,25 @@ impl Check {
         } else if kind == Inst::DROP {
             self.used(inst.pointer, pointer, inst.at);
             self.destroy(inst, index);
+        }
+    }
+
+    mut method& witness(inst: Inst) {
+        let kind = inst.kind;
+        if kind == Inst::COPY || kind == Inst::IF || kind == Inst::CLAIM || kind == Inst::ADDRESS || kind == Inst::RELATE {
+            self.seen(inst.from, inst.at);
+        }
+        if kind == Inst::RELATE || kind == Inst::TYPEOF || kind == Inst::NARROW || kind == Inst::LENGTH || kind == Inst::COUNT || kind == Inst::LOAD || kind == Inst::ELEMENT || kind == Inst::OFFSET {
+            self.seen(inst.pointer, inst.at);
+        }
+        for i in 0..if kind == Inst::OP || kind == Inst::CALL { inst.count } else { 0 } {
+            self.seen(self.lowering.program.arguments.try_index(inst.list + i).unwrap().place, inst.at);
+        }
+    }
+
+    mut method& seen(place: Place, at: usize) {
+        if self.slot(place.slot).size != 0 {
+            self.used(Place { slot: place.slot, offset: 0 }, self.slot(place.slot).size, at);
         }
     }
 

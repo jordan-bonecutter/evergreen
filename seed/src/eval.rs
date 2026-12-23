@@ -344,8 +344,10 @@ impl Eval {
     pub fn lookup(&mut self, scope: ScopeId, name: &str, span: Span) -> Res<Value> {
         let mut at = Some(scope);
         while let Some(id) = at {
-            if let Some(value) = self.member(id, name, span)? {
-                return Ok(value);
+            if !self.is_method(id, name) {
+                if let Some(value) = self.member(id, name, span)? {
+                    return Ok(value);
+                }
             }
             at = self.scopes[id as usize].parent;
         }
@@ -357,6 +359,18 @@ impl Eval {
             return Ok(value);
         }
         self.root(name, span)?.ok_or_else(|| Fault::new(span, format!("there is no `{name}` in scope")))
+    }
+
+    fn is_method(&self, scope: ScopeId, name: &str) -> bool {
+        let decl = match self.scopes[scope as usize].names.get(name) {
+            Some(Binding::Item(item)) => match &**item {
+                Item::Fn(decl) => decl,
+                _ => return false,
+            },
+            Some(Binding::Done(Value::Fn(id))) => &self.fns[*id as usize].decl,
+            _ => return false,
+        };
+        decl.params.first().is_some_and(|(name, _)| name == "self")
     }
 
     pub fn prelude(&mut self, span: Span) -> Res<ScopeId> {

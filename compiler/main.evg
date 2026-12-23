@@ -6,7 +6,6 @@ use sweep::sweep;
 use divisions::reduce;
 use evaluator::Evaluator;
 use flags::decide;
-use folds::fold;
 use forward::forward;
 use chains::thread;
 use inline::Inline;
@@ -25,6 +24,7 @@ use stack_backend;
 use std::fs::write_executable;
 use value::Value;
 use verifier::Verifier;
+use words::part;
 
 fn main() {
     let options = Options::read();
@@ -35,27 +35,34 @@ fn main() {
         machine: join(options.home, "machines/{options.machine}".leak()),
         platform: join(options.home, "platforms/{options.platform}".leak()),
         program: parent(options.input),
+        library: options.library,
     });
     let machine = evaluator.target_module("machine");
     evaluator.types.pointer_size = pointer_size(&mut evaluator, machine);
     let registers = evaluator.member(machine, "registers", 0).is_some();
-    let program = evaluator.load(options.input, 0);
-    let main = evaluator.function_named(program, "main", 0);
-    if main.is_none() {
-        stop("the program has no `fn main`");
-    }
     let lowering = Lowering::new(&mut evaluator);
-    lowering.start(main.unwrap());
+    if options.library {
+        for index in 0..options.inputs.len {
+            lowering.evaluator.load(*options.inputs.try_index(index).unwrap(), 0);
+        }
+    } else {
+        lowering.start(entry(lowering.evaluator, options.input));
+    }
     let check = Check::new(&mut lowering);
     check.all();
     Verifier::new(&mut lowering, &mut check.borrows).all();
+    if options.library {
+        return;
+    }
     Inline::new(&mut lowering.program, lowering.apart()).all();
     thread(&mut lowering.program);
     localize(&mut lowering.program);
+    if registers {
+        part(lowering.evaluator, &mut lowering.program);
+    }
     spread(&mut lowering.program);
     settle(&mut lowering.program);
-    fold(lowering.evaluator, &mut lowering.program, options.folds);
-    reuse(lowering.evaluator, &mut lowering.program);
+    reuse(lowering.evaluator, &mut lowering.program, options.folds);
     sweep(lowering.evaluator, &mut lowering.program);
     decide(lowering.evaluator, &mut lowering.program);
     reduce(lowering.evaluator, &mut lowering.program);
@@ -68,6 +75,15 @@ fn main() {
     if !write_executable(options.output, image.as_str()) {
         stop("cannot write {options.output}");
     }
+}
+
+fn entry(evaluator: &mut Evaluator, input: str) -> usize {
+    let program = evaluator.load(input, 0);
+    let main = evaluator.function_named(program, "main", 0);
+    if main.is_none() {
+        stop("the program has no `fn main`");
+    }
+    main.unwrap()
 }
 
 fn pointer_size(evaluator: &mut Evaluator, machine: usize) -> usize {

@@ -47,6 +47,13 @@ the day's `evg/main.evg`; "run" is the program on `input.txt`.
 | a20a402e | patterns: +0.1% on the same source; the rest is 519 more compiler lines, spread over the new parser, lowering and verifier routines with no one routine standing out | 7,226 | +3.4% |
 | perf-guard | the borrow summaries of a cycle of calls re-check only the routines whose callees' summaries grew (83cf53ef), same output | 6,813 | -5.7% |
 | perf-guard | a single-caller routine is spliced into its caller's loops and a branch to the next instruction is not emitted (0d4ec0c5); `gives_other` split (132fdde4) | 6,800 | -0.2% |
+| 4596d145 | take5 with markers, machine folds, allocator impls | 7,041 | +3.5% |
+| perf-guard run 9 | `if a \|\| b { return }` is a test-and-leave per operand (00f0570f); `Vec::filled` of 1, 2, 4 or 8-byte `Copy` items is one `rep stos` (2c614369) | 7,011 | -0.4% |
+| 8923a5b9 | result-types2: +2M on the same source; the rest is its 205 compiler lines (0.54M a line) | 7,124 | +1.6% |
+| 96eb7f31 | machine-fold2: folding inside `repeats`, -13M on the same source | 7,109 | -0.2% |
+| be5b4bd4 | struct-registers: -187M on the same source, +90M its source | 7,013 | -1.4% |
+| perf-guard run 10 | the backend reuses the bytes it already encoded for the same operands (b313ec73), same output | 6,929 | -1.2% |
+| perf-guard run 10 | a copy out of a slot nothing writes leaves a mention, so a loop-carried struct piece keeps its register (17c79256, a miscompile fix) | 6,980 | +0.7% |
 
 Where self-compile went on 2026-12-23, from 6,370 (c0112fd0) to 7,226
 (a20a402e), +13%: today's compiler compiles c0112fd0's source in 5,919,
@@ -55,6 +62,27 @@ growth is source: 2,018 more compiler lines (+8.3%) cost 889M (+15%). About
 0.3M a line is usual; dearer were jank-guard run 2 (130M for 140 lines: the
 division obligation and proven `str` slices, which every program pays),
 result-types (135M for 240 lines) and patterns (224M for 519 lines).
+
+Run 10 measured each merge between run 8 and 4596d145 on the same
+source (a merge's compiler on its parent's source) to split pass speed from
+new source: proven-str4 6,795 (-5M); jank-guard run 4 6,831 (+1M same
+source, +35M its 141 lines); machine-fold 6,901 (+16M same source, +54M its
+248 compiler and 337 core lines, and 1.5 to 1.9M on every day's compile);
+fixed-argument `impl`s and bare names 6,969 (+6M same source, +62M its 144
+lines); markers 7,041 (-9M same source, +81M its 208 lines). machine-fold2
+took back 13M of machine-fold's 16M; about 0.7M of the per-day cost is gone.
+
+Unused text in a `std` module costs about 240 instructions a byte (lexing,
+parsing, scope tables); unused functions in the program's own modules cost
+about 4,300 a byte because they are checked (72b3b520). Hello world is 97M:
+5M lowering, 27M checking, 39M verifying, 4M passes, 22M emitting (17.5M of
+it in `routines` for 15 routines).
+
+Emitting is 1,420M of the self-compile after b313ec73 (5,507M stop before
+it). It still asks the machine file about 50k times: 13.8k `call`s (every
+call's distance differs), 13.5k frame loads and stores at offsets not seen
+before and 5k branch entries, at roughly 10k instructions
+each in the evaluator.
 
 ## Days
 
@@ -87,6 +115,10 @@ Compile / run, Evergreen.
 | 7a6b7afb | 142 / 1.5 | 199 / 0.4 | 133 / 1.8 | 149 / 13.5 | 204 / 1.8 | 158 / 1.7 | 140 / 0.6 | 232 / 141 | 260 / 67.6 | 223 / 87.4 | 174 / 3.0 | 272 / 3.7 |
 | a20a402e | 142 / 1.5 | 199 / 0.4 | 133 / 1.8 | 149 / 13.5 | 204 / 1.8 | 158 / 1.7 | 140 / 0.6 | 231 / 141 | 259 / 67.9 | 223 / 87.5 | 174 / 3.0 | 271 / 3.7 |
 | perf-guard | 142 / 1.5 | 198 / 0.4 | 133 / 1.8 | 149 / 13.5 | 204 / 1.8 | 157 / 1.7 | 140 / 0.6 | 231 / 141 | 263 / 57.7 | 222 / 87.4 | 174 / 3.0 | 270 / 3.7 |
+| 4596d145 | 144 / 1.4 | 200 / 0.4 | 135 / 1.8 | 150 / 13.4 | 205 / 1.8 | 159 / 1.7 | 141 / 0.6 | 232 / 141 | 265 / 56.6 | 223 / 87.4 | 175 / 3.0 | 271 / 3.7 |
+| perf-guard run 9 | 144 / 1.4 | 200 / 0.4 | 135 / 1.8 | 150 / 13.4 | 204 / 1.8 | 159 / 1.7 | 141 / 0.6 | 231 / 141 | 264 / 51.7 | 222 / 87.2 | 174 / 2.9 | 269 / 3.7 |
+| be5b4bd4 | 140 / 1.4 | 194 / 0.4 | 131 / 1.7 | 145 / 13.4 | 200 / 1.8 | 154 / 1.7 | 137 / 0.6 | 226 / 139 | 257 / 52.0 | 216 / 82.6 | 169 / 2.8 | 263 / 3.6 |
+| perf-guard run 10 | 140 / 1.5 | 194 / 0.4 | 131 / 1.7 | 145 / 13.4 | 201 / 1.8 | 154 / 1.7 | 137 / 0.6 | 226 / 139 | 257 / 52.1 | 217 / 82.3 | 170 / 2.8 | 265 / 3.6 |
 Day 8 went from 342 to 456 at 33d98d0 on purpose: the branch-free merge
 runs more instructions in fewer cycles (193M against 207M). At 2ef4dc75 it
 sorts with `sort_by_key`, a radix sort: 141M instructions and 67M cycles
@@ -123,6 +155,10 @@ the ray tracer renders stairs 32x18.
 | 482070f6 | 2,636 | 785 | 150 | 138 | 2,851 | 1,939 |
 | a20a402e | 2,635 | 784 | 150 | 138 | 2,843 | 1,935 |
 | perf-guard | 2,635 | 777 | 150 | 138 | 2,678 | 1,885 |
+| 4596d145 | 2,630 | 777 | 150 | 138 | 2,672 | 1,885 |
+| perf-guard run 9 | 2,630 | 776 | 150 | 138 | 2,672 | 1,885 |
+| be5b4bd4 | 2,626 | 773 | 149 | 137 | 2,607 | 1,822 |
+| perf-guard run 10 | 2,632 | 773 | 149 | 137 | 2,610 | 1,825 |
 
 ## Day 9 against rustc
 
@@ -159,6 +195,43 @@ loop of 6 instructions per byte where rustc gets zeroed pages from
 `std::mem::initialize_block`); and in `solve`, `abs`, `max` and `min` are
 branches (about 12 instructions a pair more than rustc's `cmov`s).
 
+Run 9 (on 032732a3, 57.7M): the `||` in `reach` became one test-and-leave
+per operand, so the index the read computed is still known at the write
+(57.7 -> 57.2); `Vec::filled` became one `rep stos` (57.2 -> 52.8, and
+self-compile 0.3% faster). On take5 4596d145 that is 56.6 -> 51.7M and 13.9M
+-> 12.4M cycles, against rustc's 29.0M and about 8.4M. Branch misses are
+under 0.1M on every day, so a conditional move has no cycles to win.
+
+Run 9, measured and not merged:
+
+- `chains-reuse` (032bb58e) again: self-compile +0.6%, day 9 unchanged.
+  Its threaded `||` still left the read's work inside a block that
+  `repeats` forgets at its end.
+- `selects-lopsided` (a8ec3298): `abs` as compute-and-`cmov`, and arms that
+  end in a branch to the next instruction counted as plain arms. Day 9
+  52.8 -> 53.6M instructions, 11.4 -> 11.3M cycles, self-compile +0.6%.
+  Pure picks (`max`, `min`) as well: 54.8M and 11.8M cycles. The flag is
+  made into a byte and tested again (`setl`, `movzbq`, `test`) before the
+  `cmov`; a machine `select` fused with the comparison, as `branch` is, would
+  be needed for it to pay.
+- Loads through a field pointer (`OFFSET`) of a local's address followed
+  into the local (`locals`): day 9 52.8 -> 51.3M, zlib -0.5%, self-compile
+  +0.33% (half of it the compiler's own code), and `tests/state_machines`
+  loops forever once the local is split into pieces. Not committed.
+- A `||` whose arm is a call that never returns, as `Grid::index`'s bound
+  test, as one test-and-call per operand: day 9 52.8 -> 54.8M.
+
+Run 10, measured and not merged:
+
+- Widening, in `homes`, every slot that a path through its loop reads before
+  writing (a structured must-write walk, 64 slots at a time) also fixes the
+  loop-carried miscompile, but costs +1.4% self-compile and day 9 +0.5M
+  against +0.7% for the `sweep` mention, because it cannot tell an `unwrap`
+  whose write and read sit under the same flag from a real carried value.
+- `struct-registers-three` (d96ba288) on run 10: self-compile +0.5%, day 8
+  139.2 -> 133.7M, every other day and example unchanged. Self-compile comes
+  first, so it stays on its branch.
+
 Tried and not merged, because self-compile got slower and no day got faster:
 `hoist-loads` (c1627e06, loads through a reference lifted out of loops with
 no store or returning call: +0.3% self-compile, no day changed; every hot loop
@@ -185,4 +258,8 @@ Where the frame traffic comes from is in `doc/ARCHITECTURE.md`.
 | perf-guard | 324.6 | 406.2 | 413.8 |
 | a20a402e | 324.8 | 406.4 | 414.1 |
 | perf-guard run 8 | 323.7 | 404.8 | 413.9 |
+| 4596d145 | 317.7 | 398.7 | 406.6 |
+| perf-guard run 9 | 317.7 | 398.7 | 406.6 |
+| be5b4bd4 | 320.3 | 401.4 | 409.2 |
+| perf-guard run 10 | 320.3 | 401.4 | 409.2 |
 | cjpeg | 98.7 | 168.6 | 143.8 |

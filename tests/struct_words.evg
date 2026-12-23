@@ -1,0 +1,307 @@
+use machine::lanes::*;
+
+type Tagged = struct {
+    value: u64;
+    tag: u8;
+};
+
+type Twelve = struct {
+    a: u32;
+    b: u32;
+    c: u32;
+};
+
+type Pair = struct {
+    left: u64;
+    right: u64;
+};
+
+type Seventeen = struct {
+    low: u64;
+    high: u64;
+    flag: u8;
+};
+
+type Triple = struct {
+    x: u64;
+    y: u64;
+    z: u64;
+};
+
+type Four = struct {
+    a: u64;
+    b: u64;
+    c: u64;
+    d: u64;
+};
+
+type Point = struct {
+    x: f64;
+    y: f64;
+    z: f64;
+};
+
+type Mixed = struct {
+    count: u32;
+    flag: bool;
+    weight: f64;
+};
+
+type Single = struct {
+    ratio: f32;
+    count: u64;
+};
+
+type Bytes = struct {
+    a: u8;
+    b: u8;
+    c: u8;
+    wide: u64;
+};
+
+type Short = struct {
+    small: u16;
+    wide: u64;
+};
+
+type Lit = struct {
+    lanes: u8x16;
+    count: u64;
+};
+
+type Nested = struct {
+    pair: Pair;
+    tag: u8;
+};
+
+#[no_inline]
+fn tagged(value: Tagged, by: u64) -> Tagged {
+    Tagged { value: value.value * by + value.tag as u64, tag: value.tag + 1 }
+}
+
+#[no_inline]
+fn twelve(value: Twelve, by: u32) -> Twelve {
+    Twelve { a: value.c + by, b: value.a * by, c: value.b + value.a }
+}
+
+#[no_inline]
+fn swap(pair: Pair) -> Pair {
+    Pair { left: pair.right, right: pair.left }
+}
+
+#[no_inline]
+fn seventeen(value: Seventeen) -> Seventeen {
+    Seventeen { low: value.high + 1, high: value.low + value.flag as u64, flag: value.flag * 2 }
+}
+
+#[no_inline]
+fn rotate(value: Triple) -> Triple {
+    Triple { x: value.y, y: value.z, z: value.x }
+}
+
+#[no_inline]
+fn four(value: Four) -> Four {
+    Four { a: value.d, b: value.a + 1, c: value.b + 2, d: value.c + 3 }
+}
+
+#[no_inline]
+fn scale(point: Point, by: f64) -> Point {
+    Point { x: point.x * by, y: point.y * by + 1.0, z: point.z - by }
+}
+
+#[no_inline]
+fn mixed(value: Mixed) -> Mixed {
+    Mixed { count: value.count + 1, flag: !value.flag, weight: value.weight * 2.0 }
+}
+
+#[no_inline]
+fn single(value: Single) -> Single {
+    Single { ratio: value.ratio * 2.0, count: value.count + 5 }
+}
+
+#[no_inline]
+fn bytes(value: Bytes) -> Bytes {
+    Bytes { a: value.c, b: value.a, c: value.b, wide: value.wide + value.a as u64 }
+}
+
+#[no_inline]
+fn short(value: Short) -> Short {
+    Short { small: value.small + 1, wide: value.wide + value.small as u64 }
+}
+
+#[no_inline]
+fn lit(value: Lit) -> Lit {
+    Lit { lanes: value.lanes + u8x16::splat(1), count: value.count + 1 }
+}
+
+#[no_inline]
+fn nested(value: Nested) -> Nested {
+    Nested { pair: swap(value.pair), tag: value.tag + 1 }
+}
+
+#[no_inline]
+fn many(a: Pair, b: Pair, c: Pair, d: Pair) -> u64 {
+    a.left + b.left * 2 + c.left * 3 + d.left * 5 + a.right * 7 + b.right * 11 + c.right * 13 + d.right * 17
+}
+
+#[no_inline]
+fn straddle(first: u64, a: Pair, b: Pair, c: Pair, last: Triple) -> Pair {
+    Pair { left: first + a.left + b.left + c.left + last.x + last.z, right: a.right * b.right + c.right + last.y }
+}
+
+#[no_inline]
+fn third(a: Triple, b: Triple, c: Triple) -> Triple {
+    Triple { x: a.x + b.y + c.z, y: a.y + b.z + c.x, z: a.z + b.x + c.y }
+}
+
+#[no_inline]
+fn deep(pair: Pair, levels: u64) -> Pair {
+    if levels == 0 {
+        return pair;
+    }
+    let inner = deep(Pair { left: pair.right + levels, right: pair.left }, levels - 1);
+    Pair { left: inner.left + 1, right: inner.right + pair.left }
+}
+
+#[no_inline]
+fn through(pair: Pair) -> Pair {
+    swap(swap(swap(pair)))
+}
+
+#[no_inline]
+fn spin(value: Triple, levels: u64) -> Triple {
+    if levels == 0 {
+        return value;
+    }
+    rotate(spin(Triple { x: value.x + levels, y: value.y, z: value.z * 2 }, levels - 1))
+}
+
+#[no_inline]
+fn bump(pair: Pair, into: &mut Pair) -> Pair {
+    into.left += pair.right;
+    into.right += pair.left;
+    Pair { left: pair.left + into.left, right: pair.right + into.right }
+}
+
+#[no_inline]
+fn find(values: &Vec(u64), wanted: u64) -> Option(usize) {
+    for i in 0..values.len {
+        if values[i] == wanted {
+            return Option(usize)::some(i);
+        }
+    }
+    Option(usize)::none()
+}
+
+#[no_inline]
+fn longest(a: str, b: str) -> str {
+    if a.len >= b.len { a } else { b }
+}
+
+#[no_inline]
+fn either(pair: Pair, first: bool) -> Option(Pair) {
+    if first {
+        return Option(Pair)::some(pair);
+    }
+    Option(Pair)::none()
+}
+
+#[no_inline]
+fn pick<T: Copy>(a: T, b: T, first: bool) -> T {
+    if first { a } else { b }
+}
+
+#[no_inline]
+fn built(count: u64) -> Vec(u64) {
+    let values = Vec(u64)::new();
+    for i in 0..count {
+        values.push(i * i);
+    }
+    values
+}
+
+#[no_inline]
+fn total(values: Vec(u64)) -> u64 {
+    let sum: u64 = 0;
+    for i in 0..values.len {
+        sum += values[i];
+    }
+    sum
+}
+
+fn apply<F: Call<Pair, Pair>>(f: F, pair: Pair) -> Pair {
+    f(f(pair))
+}
+
+#[no_inline]
+fn captured(by: Pair, value: Triple) -> Pair {
+    apply(fn(pair: Pair) -> Pair { Pair { left: pair.right + by.left + value.z, right: pair.left * by.right + value.x } }, Pair { left: 1, right: 2 })
+}
+
+#[no_inline]
+fn unused(pair: Pair, value: Triple) -> u64 {
+    pair.right + value.y
+}
+
+fn whole(value: f64) -> i64 {
+    value as i64
+}
+
+fn main() {
+    let t = tagged(Tagged { value: 5, tag: 3 }, 7);
+    print("{t.value} {t.tag}\n");
+    let w = twelve(Twelve { a: 1, b: 2, c: 3 }, 10);
+    print("{w.a} {w.b} {w.c}\n");
+    let p = swap(Pair { left: 11, right: 22 });
+    print("{p.left} {p.right}\n");
+    let s = seventeen(Seventeen { low: 100, high: 200, flag: 3 });
+    print("{s.low} {s.high} {s.flag}\n");
+    let r = rotate(Triple { x: 1, y: 2, z: 3 });
+    print("{r.x} {r.y} {r.z}\n");
+    let f = four(Four { a: 1, b: 2, c: 3, d: 4 });
+    print("{f.a} {f.b} {f.c} {f.d}\n");
+    let point = scale(Point { x: 1.5, y: 2.5, z: 3.5 }, 4.0);
+    print("{whole(point.x)} {whole(point.y)} {whole(point.z * 2.0)}\n");
+    let m = mixed(Mixed { count: 9, flag: true, weight: 1.25 });
+    print("{m.count} {m.flag as u8} {whole(m.weight * 4.0)}\n");
+    let one = single(Single { ratio: 0.75, count: 2 });
+    print("{whole(one.ratio as f64 * 2.0)} {one.count}\n");
+    let b = bytes(Bytes { a: 1, b: 2, c: 3, wide: 1000 });
+    print("{b.a} {b.b} {b.c} {b.wide}\n");
+    let h = short(Short { small: 65000, wide: 7 });
+    print("{h.small} {h.wide}\n");
+    let l = lit(Lit { lanes: u8x16::splat(7), count: 41 });
+    print("{matching(l.lanes, u8x16::splat(8))} {l.count}\n");
+    let n = nested(Nested { pair: Pair { left: 5, right: 6 }, tag: 9 });
+    print("{n.pair.left} {n.pair.right} {n.tag}\n");
+    print("{many(Pair { left: 1, right: 2 }, Pair { left: 3, right: 4 }, Pair { left: 5, right: 6 }, Pair { left: 7, right: 8 })}\n");
+    let d = straddle(1, Pair { left: 2, right: 3 }, Pair { left: 4, right: 5 }, Pair { left: 6, right: 7 }, Triple { x: 8, y: 9, z: 10 });
+    print("{d.left} {d.right}\n");
+    let e = third(Triple { x: 1, y: 2, z: 3 }, Triple { x: 10, y: 20, z: 30 }, Triple { x: 100, y: 200, z: 300 });
+    print("{e.x} {e.y} {e.z}\n");
+    let g = deep(Pair { left: 1, right: 2 }, 9);
+    print("{g.left} {g.right}\n");
+    let u = through(Pair { left: 8, right: 9 });
+    print("{u.left} {u.right}\n");
+    let v = spin(Triple { x: 1, y: 2, z: 3 }, 7);
+    print("{v.x} {v.y} {v.z}\n");
+    let held = Pair { left: 10, right: 20 };
+    let copy = held;
+    let bumped = bump(copy, &mut held);
+    print("{held.left} {held.right} {bumped.left} {bumped.right}\n");
+    let values = built(10);
+    let found = find(&values, 49);
+    let missing = find(&values, 50);
+    print("{found.is_some() as u8} {found.or(99)} {missing.is_some() as u8} {missing.or(99)}\n");
+    print("{total(values)}\n");
+    print("{longest("short", "longer text")} {longest("same", "size")}\n");
+    let yes = either(Pair { left: 3, right: 4 }, true);
+    let no = either(Pair { left: 3, right: 4 }, false);
+    print("{yes.is_some() as u8} {yes.unwrap().right} {no.is_some() as u8}\n");
+    let chosen = pick<Triple>(Triple { x: 1, y: 2, z: 3 }, Triple { x: 4, y: 5, z: 6 }, false);
+    let word = pick<str>("first", "second", true);
+    print("{chosen.x} {chosen.y} {chosen.z} {word}\n");
+    let c = captured(Pair { left: 3, right: 5 }, Triple { x: 7, y: 11, z: 13 });
+    print("{c.left} {c.right}\n");
+    print("{unused(Pair { left: 1, right: 2 }, Triple { x: 3, y: 4, z: 5 })}\n");
+}
