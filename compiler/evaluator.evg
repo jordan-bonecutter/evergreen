@@ -4,7 +4,6 @@ use arithmetic::unknown;
 use builtin;
 use builtins::builtin_call;
 use builtins::builtin_table;
-use builtins::owns;
 use builtins::writes;
 use closure::Closure;
 use encode::encode;
@@ -761,7 +760,7 @@ impl Evaluator {
             return self.promised(ty, wanted);
         }
         if !self.types.all.try_index(ty).unwrap().abstract && self.automatic(wanted) {
-            return !owns(self, ty) && !writes(self, ty);
+            return !self.moves(ty) && !writes(self, ty);
         }
         let function = self.named.get(&ty);
         if function.is_some() {
@@ -809,6 +808,48 @@ impl Evaluator {
     mut method& unique(ty: usize) -> bool {
         let copy = self.copying();
         copy.is_some() && self.claimed(ty, copy.unwrap(), true)
+    }
+
+    mut method& needs_drop(ty: usize) -> bool {
+        self.dropping(ty, false)
+    }
+
+    mut method& moves(ty: usize) -> bool {
+        self.dropping(ty, true)
+    }
+
+    mut method& dropping(ty: usize, moving: bool) -> bool {
+        let info = *self.types.all.try_index(ty).unwrap();
+        if info.abstract {
+            return !self.copies(ty);
+        }
+        if info.kind == TypeInfo::OWNED || info.kind == TypeInfo::SHARED || (moving && self.unique(ty)) {
+            return true;
+        }
+        if info.kind == TypeInfo::ARRAY {
+            return info.count != 0 && self.dropping(info.of, moving);
+        }
+        if info.kind == TypeInfo::UNION {
+            for i in 0..info.count {
+                if self.dropping(*self.types.members.try_index(info.of + i).unwrap(), moving) {
+                    return true;
+                }
+            }
+        }
+        if info.kind != TypeInfo::STRUCT {
+            return false;
+        }
+        let fields = self.fields(ty, 0);
+        let union = false;
+        for i in 0..fields.count {
+            let field = self.types.field(fields, i).ty;
+            if self.dropping(field, moving) {
+                return true;
+            }
+            union = union || self.types.all.try_index(field).unwrap().kind == TypeInfo::UNION;
+        }
+        let drop = self.type_member(ty, "drop", 0);
+        !union && drop.is_some() && drop.unwrap().kind == Value::FUNCTION
     }
 
     mut method& instance(of: usize, with: usize) -> usize {
