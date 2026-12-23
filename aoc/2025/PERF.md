@@ -66,6 +66,11 @@ the day's `evg/main.evg`; "run" is the program on `input.txt`.
 | perf-guard run 13 | a cycle member's new ties under its first parameter are copied at once into members that pass it through unchanged (6b8db03e): 810 settle examinations become 664 | 6,531 | -1.5% on the same source |
 | perf-guard run 13 | `Lowering::has_facts` remembered per type (25e02165) | 6,455 | -1.3% on the same source |
 | perf-guard run 13 | integer parsing without a division per digit (72fa1b26) | 6,455 | 0 |
+| perf-guard run 14 | base (take5 c2954def) | 6,452 | |
+| perf-guard run 14 | a block reached by one branch keeps what that branch knew; equal comparisons and field addresses computed once; flags and repeats tables filled at once (b05635e3) | 6,466 | -0.7% on the same source |
+| perf-guard run 14 | a load or store through a pointer plus a fixed offset uses the summed offset (ab1478a5) | 6,339 | -2.8% on the same source |
+| perf-guard run 14 | comparisons matched by what their operands hold, opposites and negations (42dd2147) | 6,345 | -0.2% on the same source |
+| perf-guard run 14 | field pointers of locals become copies (locals, 08f82922); a call that never returns is not a write (bad6a6fc) | 6,353 | 0 on the same source |
 
 Where self-compile went on 2026-12-23, from 6,370 (c0112fd0) to 7,226
 (a20a402e), +13%: today's compiler compiles c0112fd0's source in 5,919,
@@ -247,6 +252,62 @@ check flags the same 16 compiles as without it; self-compile +16M (+0.25%),
 so it stays off take5 (`pg13/locals.patch`). Not done: `flags`/`ahead` past
 the never-returning guard and the second bounds test on `outside`.
 
+Run 14, day 9 (52.0M -> 45.5M, rustc 29.0M). The guard `Grid::index`
+makes, `BLOCK { BLOCK { if col >= cols br; if row < rows else br 2 } call
+outside }`, is entered after its end only by the `br 2`; `repeats` and
+`flags` now keep, at such an end, the loads, operations and flag values
+known at that branch, and a call that never returns ends a path for them.
+`flags` matches a comparison with an earlier one of the same operands
+(copies by source and the writes since, literals by bytes), its opposite
+(`OpInfo.opposite`) and a `!` of one, so `pop`'s `len == 0` after the
+`while`'s `!is_empty()` and `unwrap`'s flag fold; a test of a comparison
+nothing else reads is now dropped (`sweep` treats branch-form operations as
+pure). `OFFSET` and `ELEMENT` are computed once like loads, and a load or
+store through `p = q + k` reads `q` at the summed offset: that alone is
+-127M on the self-compile (the compiler's `self.a.b`), every day's compile
+-1.5%. The `locals` patch in its cheap form (tables by `filled`, the chain
+walk only where a field pointer of a local exists) is free. Per neighbour
+of the flood, about 65 instructions -> about 54; what remains against
+rustc's 24: the `&Grid` header (columns, rows, cells) of `wall` and the
+local `outside` is reloaded after every store (no alias facts reach the
+passes), `push`'s capacity test is 7 instructions (`if self.len ==
+self.capacity` in `std` makes the compiler's code 300M slower: the inliner
+no longer splices `push`), and two copies of the cell. Measured and left:
+copies of a field of an unexposed local numbered like loads (day 9 the
+same, self-compile +2M); `push` as above.
+
+Run 14, the cost of a compiler method (pg13 `mksrc.py`, take5's compiler ->
+run 14's on the same source): a 4-line `Check` method nothing calls 0.4 ->
+0.4M, called from `Check::moved` 2.0 -> 1.8M, a copied 20-line
+`Lowering::invert` 2.0 -> 2.1M, `Evaluator::claims` 6.8 -> 6.7M. Not under
+0.7M; not investigated further this run. Lowering, checking, borrows and
+verifying by routine name (pg `mktime.sh`, ms, summed over every routine of
+that name): `statement` 5.6, `new` 5.3, `lower` 5.3, `step` 4.6, `survey`
+3.5, `invoke` 3.3, `reuse` 3.2, `runs` 3.2, `run` 3.2, `reaches` 2.7, of
+513 ms; borrows and verifying dominate each, and `main` is charged 142 ms
+of checking (the attribution counts the whole queue there).
+
+Run 14, the loop check. `same_types`, `png` and zlib's `decompress` were
+benign: the check kept a path alive after a branch out of the loop, so a
+value defined on the only path into a block's end looked carried; a branch
+now ends the path (16 flagged compiles -> 12, and `tests/loop_carried_piece`
+is still refused with the sweep mention removed). `uuid` (and `http_*`) is
+the `Option` pattern: the payload is copied whole on the `none` path and
+read only under `present`, but a second `Option`'s zero flag in the same
+loop takes over the payload's guard, and the flag's copies lose their
+identity at joins. Keeping the first guard and moving it along a payload
+copy followed by its flag copy clears `uuid` and `http_*` but brings back
+`same_types` and flags day 10: one guard per value is not enough, so it is
+not committed. Still flagged: `async`, `uuid`, `http_exchange`,
+`http_messages`, the ray tracer and the compiler. Not a gate: `--check` on
+the compiler is 94.7G instructions against 6.4G (15 times a compile).
+
+Run 14, small days. `step-splice` (sites <= 2) on run 14: self-compile
++1.4M, day 1 1.241 -> 1.115M (rustc 1.1), day 3 1.560 -> 1.510, day 6 1.636
+-> 1.617, compiles +0.1 to +0.2M; not merged (`pg13/step-splice-sites2.patch`
+applies as is). Day 5's `Split` scans, day 6's `solve_down` and the
+`if`-as-value lowering were not reached.
+
 ## Days
 
 Compile / run, Evergreen.
@@ -287,6 +348,7 @@ Compile / run, Evergreen.
 | take5 09ad60a7 | 123 / 1.4 | 193 / 0.4 | 113 / 1.7 | 131 / 13.4 | 187 / 1.8 | 140 / 1.7 | 123 / 0.6 | 211 / 139 | 253 / 52.0 | 197 / 83.9 | 153 / 2.8 | 245 / 3.6 |
 | perf-guard run 12 | 121 / 1.4 | 191 / 0.4 | 112 / 1.7 | 129 / 13.4 | 185 / 1.8 | 138 / 1.7 | 121 / 0.6 | 209 / 139 | 251 / 52.0 | 195 / 83.9 | 151 / 2.8 | 243 / 3.6 |
 | perf-guard run 13 | 121 / 1.25 | 192 / 0.37 | 112 / 1.7 | 129 / 13.4 | 185 / 1.46 | 138 / 1.7 | 121 / 0.6 | 208 / 139 | 250 / 52.0 | 195 / 83.8 | 151 / 2.8 | 243 / 3.34 |
+| perf-guard run 14 | 118 / 1.24 | 186 / 0.4 | 109 / 1.56 | 126 / 12.9 | 180 / 1.45 | 134 / 1.64 | 118 / 0.55 | 202 / 138 | 242 / 45.5 | 190 / 83.6 | 147 / 2.74 | 236 / 3.31 |
 Day 8 went from 342 to 456 at 33d98d0 on purpose: the branch-free merge
 runs more instructions in fewer cycles (193M against 207M). At 2ef4dc75 it
 sorts with `sort_by_key`, a radix sort: 141M instructions and 67M cycles
@@ -330,6 +392,7 @@ the ray tracer renders stairs 32x18.
 | perf-guard run 11 | 2,633 | 773 | 149 | 137 | 2,607 | 1,822 |
 | perf-guard run 12 | 2,633 | 773 | 149 | 137 | 2,607 | 1,822 |
 | perf-guard run 13 | 2,633 | 773 | 149 | 137 | 2,448 | 1,663 |
+| perf-guard run 14 | 2,633 | 747 | 143 | 131 | 2,413 | 1,661 |
 
 ## Day 9 against rustc
 
@@ -444,4 +507,5 @@ Where the frame traffic comes from is in `doc/ARCHITECTURE.md`.
 | perf-guard run 11 | 320.3 | 401.4 | 409.2 |
 | perf-guard run 12 | 320.3 | 401.4 | 409.2 |
 | perf-guard run 13 | 320.3 | 401.4 | 409.2 |
+| perf-guard run 14 | 320.3 | 401.4 | 409.2 |
 | cjpeg | 98.7 | 168.6 | 143.8 |
