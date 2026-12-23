@@ -57,13 +57,21 @@ computes, such as one that picks a different layout for a type.
 
 A parameter of a type or a trait may have a default, and those that do come
 last. `Buffer<u8>` is `Buffer<u8, Global>`, and errors print the short form.
-A default may name the parameters before it.
+A default may name the parameters before it. When every parameter has a
+default the bare name is the type: with `type Label<T = u8>`, `Label` is
+`Label<u8>` in `&Label`, `Label::new()`, `Vec<Label>` and `impl Join for
+Once`, and `impl Label` holds the members of `Label<u8>` alone.
 
 ```evg
 type Buffer<T, A: Allocator = Global> = struct { ... };
 ```
 
-The default is written on the type; its `impl<T, A>` repeats only the names.
+An `impl<T, A>` repeats the names, and its members are for every `A`. An
+`impl` that names a type in a parameter's place holds members for those
+instances only: `impl<T> Buffer<T, Global>`, which the default lets one
+write `impl<T> Buffer<T>`, gives `Buffer<u8>::new()` and not
+`Buffer<u8, Arena>::new()`; `impl Buffer<u8>` holds what only bytes have. It
+cannot claim a trait, and a default in an `impl` header is refused.
 
 A trait is a set of members a type may implement:
 
@@ -561,6 +569,16 @@ method lt(other: Self) -> bool
         branch_immediate: unless_constant(BELOW, 8));
 ```
 
+It may add `fold:`, an ideal function from the operands' values to the
+result's, which the compiler runs when every operand is known at compile
+time: `fold: fold::sum` on `add`. An operand of up to 8 bytes is an Integer
+(its bytes read unsigned), a wider one its list of bytes; the result is an
+Integer, cut to the result's size, or its bytes, or no bytes to decline.
+`core::fold` has the integer ones and `core::float_fold` float `+ - * /`. A fold must compute what the instruction
+does, so each needs a row in `tests/folds.evg`; `verify.sh` refuses one
+without. Vector constants such as `u16x8::splat(128)` are then loaded from
+read-only data, so there is no need to keep them in a struct.
+
 Operators are members by name: `add sub mul div rem and or xor shl shr eq ne
 lt le gt ge neg not`. `a + b` is `a.add(b)` on any type that has `add`.
 `!=`, `>`, `<=` and `>=` fall back to `eq` and `lt`. `a[i]` is `*a.index(i)`.
@@ -653,7 +671,7 @@ fn block(bytes: str, at: usize) -> u8x16 where at <= bytes.len && bytes.len - at
 
 A machine that defines `registers` is a register machine. Any other is a
 stack machine, such as `machines/wasm32/`, where an operation is
-`method add(other: Self) -> Self = stack_op(arithmetic(ADD, bytes));`.
+`method add(other: Self) -> Self = stack_op(arithmetic(ADD, bytes), fold: fold::sum);`.
 The operands are pushed in order, the bytes run, and the result, if there
 is one, is left on the stack. Every value lives in a frame in memory; the
 machine says how to reach it with `frame`, `load`, `store`, `offset` and
@@ -747,7 +765,7 @@ String)` on each hole. Write `\{` for a brace.
 | `std::call`, `std::bound` | `Call<A, R>`, and `bind(f, context)`: `f` with its first argument kept |
 | `std::iterator` | `Iterator`: `type Item;` and `next() -> Option(Item)`, implemented by `Split`, `SplitStr` and `VecIter<T>` |
 | `std::pairs` | `Pairs::below(n)`: every `Pair` of indices `first < second < n` |
-| `std::grid`, `std::cell` | `Grid(T)`: `filled`, `grid[cell]`. `Cell`: `column`, `row`, `left`, `right`, `above`, `below` |
+| `std::grid`, `std::cell` | `Grid<T>`, or `Grid<T, A>` in another allocator: `filled`, `grid[cell]`. `Cell`: `column`, `row`, `left`, `right`, `above`, `below` |
 | `std::map` | `HashMap(K, V)`: `insert`, `get`, `contains`, `map[&key]`. `K` needs `hash` and `eq` |
 | `std::rc` | `Rc(T)`: `new`, `copy`, `get`. The value is dropped with the last copy |
 | `std::alloc` | `Allocator`: `allocate(bytes)`, `regrow(old, held, wanted)`, `release(memory, bytes)`; a block's size is in its type. `Global`, the default, has no bytes. `make(T)(value)` puts a value behind an `owned(T)` and `unmake(T)(pointer)` takes it back. See `doc/ALLOCATORS.md` |
@@ -763,7 +781,7 @@ String)` on each hole. Write `\{` for a brace.
 | `std::image::decoded` | `Decoded` is `Result<Image, Error>`; a damaged file is an `Error` (`"{error}"` says what is wrong), never a panic |
 | `std::result` | `Result<T, E>`: `ok`, `err`, the field `ok`, `unwrap()` where `ok` is proven, `error()` where it is not, `expect(message)`, `or`. The payloads may own memory and differ in size |
 | `std::read`, `std::write` | traits: `Read::read(into, room)` fills bytes that are already there, `Write::write(bytes)`, `write_all` |
-| `std::buf_reader`, `std::buf_writer` | `BufReader<R>`: `fill`, `buffered`, `consume`, `read_byte`, `read_until`. `BufWriter<W>`: `write`, `flush` |
+| `std::buf_reader`, `std::buf_writer` | `BufReader<R>`, or `BufReader<R, A>`: `fill`, `buffered`, `consume`, `read_byte`, `read_until`. `BufWriter<W>`: `write`, `flush` |
 | `std::net` | x86_64-linux only. `ipv4::Ipv4`, `socket_addr::SocketAddr` (`parse`), `tcp_listener::TcpListener` (`bind`, `accept`, `local_addr`), `tcp_stream::TcpStream` (`connect`, `Read`, `Write`, `stop_writing`). A socket closes when dropped |
 | `std::url` | `url::Url::parse`, `query::Query` (`parse`, `get`), `escape::escape`, `unescape` |
 | `std::http` | no I/O: `Request`, `Response`, `Headers`, `RequestParser` and `ResponseParser` (`feed(bytes)` returns how many it used, `needs_more`, `end`, `finish`), `Limits`. Over any `Read + Write`: `exchange::send`, `serve_connection` with a `Handler`. Over TCP: `server::serve(listener, handler, limits)`, `client::get(url)`, `post(url, kind, body)` |

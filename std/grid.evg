@@ -1,27 +1,31 @@
+use std::alloc::Allocator;
+use std::alloc::Global;
 use std::cell::Cell;
 
 fn outside(column: usize, row: usize, columns: usize, rows: usize) -> never {
     panic("cell {column},{row} is outside a Grid of {columns} by {rows}")
 }
 
-ideal fn Grid(T: type) -> type {
-    struct {
-        columns: usize;
-        rows: usize;
-        cells: Vec(T);
-    } where {
-        fact shaped = self.cells.len == self.columns * self.rows;
-    } impl {
-        fn filled(value: T, columns: usize, rows: usize) -> Self {
-            let count = columns.checked_mul(rows).expect("a Grid has more cells than a usize can count");
-            Self { columns: columns, rows: rows, cells: Vec(T)::filled(value, count) }
-        }
+type Grid<T, A: Allocator = Global> = struct {
+    columns: usize;
+    rows: usize;
+    cells: Vec<T, A>;
+} where {
+    fact shaped = self.cells.len == self.columns * self.rows;
+};
 
-        method& index(at: Cell) -> &T {
-            if at.column >= self.columns || at.row >= self.rows {
-                outside(at.column, at.row, self.columns, self.rows);
-            }
-            &self.cells[at.row * self.columns + at.column]
+impl<T, A> Grid<T, A> {
+    method& index(at: Cell) -> &T {
+        if at.column >= self.columns || at.row >= self.rows {
+            outside(at.column, at.row, self.columns, self.rows);
         }
+        &self.cells[at.row * self.columns + at.column]
     }
+}
+
+impl<T> Grid<T> {
+    const filled = fn(value: T, columns: usize, rows: usize) -> Self {
+        let count = columns.checked_mul(rows).expect("a Grid has more cells than a usize can count");
+        Self { columns: columns, rows: rows, cells: Vec(T)::filled(value, count) }
+    };
 }
