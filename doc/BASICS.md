@@ -575,7 +575,7 @@ a struct of two `u64`s and each operation is integer arithmetic
 on both, and `tests/vectors.evg` prints the same on both.
 
 Bytes become a vector through a `by {trustme}` cast whose `where` the callers
-prove, as in `examples/rattle/zlib/common/bytes.evg`:
+prove, as `std::mem::block` does:
 
 ```evg
 fn block(bytes: str, at: usize) -> u8x16 where at <= bytes.len && bytes.len - at >= 16 by {trustme} {
@@ -749,10 +749,11 @@ A library that needs a system call the platform lacks imports it from a
 platform file other platforms do not have: `std::net` uses
 `platform::sockets`, so a wasm32-wasi program that names it does not compile.
 
-`grep trustme std` is short: the allocator (`std::alloc`), `mem::replace`,
+`grep trustme std` is short: the allocator (`std::alloc`), `mem::replace`, `mem::block`
+(a 16-byte load) and `mem::initialize_block` (a 16-byte store that initializes, so
+`mem::initialize` and `push_str` copy 16 bytes a step),
 `String::leak`, and two claims about the system, `fs::receive` (how much `read` filled) and
 `env::argument` (the words the system left for the program), and `std::zlib`'s
 wide loads and stores (`common/bytes.evg`, `deflate/last_places.evg`), and `std::jpeg::memory`'s
-vector load and store of a coefficient row and 8-byte store, and `std::zeroed`'s
-16-byte initializing store. The rest of
+vector load and store of a coefficient row and 8-byte store. The rest of
 `std` is checked.
