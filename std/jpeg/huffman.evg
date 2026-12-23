@@ -2,17 +2,20 @@ use std::jpeg::bits::Bits;
 
 const LONGEST = 16;
 const MOST = 256;
+const AHEAD: u64 = 9;
+const ENTRIES = 512;
 
 type Huffman = struct {
     counts: array(u32, 17);
     firsts: array(u32, 17);
     starts: array(u32, 17);
     values: array(u8, 256);
+    ahead: array(u16, 512);
 };
 
 impl Huffman {
     fn of(counts: str, values: str) -> Option(Huffman) {
-        let table = Huffman { counts: [0; 17], firsts: [0; 17], starts: [0; 17], values: [0; 256] };
+        let table = Huffman { counts: [0; 17], firsts: [0; 17], starts: [0; 17], values: [0; 256], ahead: [0; 512] };
         if counts.len != LONGEST || values.len > MOST {
             return Option(Huffman)::none();
         }
@@ -36,20 +39,43 @@ impl Huffman {
         for at in 0..values.len {
             table.values[at] = values.data[at];
         }
+        table.look_ahead();
         Option(Huffman)::some(table)
     }
 
-    method& decode(bits: &mut Bits) -> Option(u8) {
-        let code: u32 = 0;
-        for length in 1..17 {
-            let bit = bits.bit();
-            if bit.is_none() {
-                return Option(u8)::none();
+    mut method& look_ahead() {
+        for length in 1..10 {
+            let spread = 1 << (9 - length as u32);
+            for index in 0..self.counts[length] {
+                let at = (self.starts[length] + index) as usize;
+                let first = ((self.firsts[length] + index) * spread) as usize;
+                if at < MOST && first <= ENTRIES && spread as usize <= ENTRIES - first {
+                    let entry = ((length as u16) << 8) | self.values[at] as u16;
+                    for slot in first..first + spread as usize {
+                        self.ahead[slot] = entry;
+                    }
+                }
             }
-            code = (code << 1) | bit.unwrap();
+        }
+    }
+
+    method& decode(bits: &mut Bits) -> Option(u8) {
+        let entry = self.ahead[(bits.peek(AHEAD) as usize) & 511];
+        if entry > 255 {
+            bits.skip((entry >> 8) as u64);
+            return Option(u8)::some(entry as u8);
+        }
+        self.long_code(bits)
+    }
+
+    #[no_inline]
+    method& long_code(bits: &mut Bits) -> Option(u8) {
+        for length in 10..17 {
+            let code = bits.peek(length as u64) as u32;
             let offset = code - self.firsts[length];
             if code >= self.firsts[length] && offset < self.counts[length] {
                 let at = (self.starts[length] + offset) as usize;
+                bits.skip(length as u64);
                 return if at < MOST { Option(u8)::some(self.values[at]) } else { Option(u8)::none() };
             }
         }

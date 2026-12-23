@@ -71,6 +71,7 @@ type Evaluator = struct {
     constant: usize;
     constant_scope: usize;
     blame: usize;
+    applied: usize;
 };
 
 impl Evaluator {
@@ -111,6 +112,7 @@ impl Evaluator {
             constant: 0,
             constant_scope: 0,
             blame: 0,
+            applied: 0,
         };
         evaluator.functions.push(FnInfo::new(0, 0));
         evaluator.ops.push(OpInfo { emit: Value::unit(), operands: Value::unit(), result: Value::unit(), clobbers: Value::unit(), branch: Option(usize)::none(), immediate: Option(usize)::none(), branch_immediate: Option(usize)::none(), count: 0, has_result: false, function: 0, opposite: Option(usize)::none(), asked: false, quotient: false, remainder: false, negation: false });
@@ -207,7 +209,10 @@ impl Evaluator {
         }
         self.scopes.slots.try_index(slot).unwrap().state = Slot::BUSY;
         let item = self.tree.item(self.scopes.tables.try_index(self.scopes.all.try_index(scope).unwrap().table).unwrap().list, index);
+        let applied = self.applied;
+        self.applied = 0;
         let value = self.item(item, scope, name);
+        self.applied = applied;
         if self.flow == flow::RUNTIME {
             self.scopes.slots.try_index(slot).unwrap().state = Slot::UNEVALUATED;
             return value;
@@ -545,14 +550,23 @@ impl Evaluator {
         }
         let want = self.signature(declared.unwrap());
         let have = self.signature(function);
-        let same = want.parameters.count == have.parameters.count + 1 && want.result == have.result;
-        for i in 0..usize::min(want.parameters.count, have.parameters.count) {
-            same = same && self.takes(self.parameter(have, i), self.parameter(want, i + 1));
+        let own: usize = if self.types.all.try_index(ty).unwrap().scope == 0 { 0 } else { 1 };
+        let rest = have.parameters.count - own;
+        let packed = if want.parameters.count == 2 && rest != 1 { self.parameter(want, 1) } else { 0 };
+        let members = self.types.all.try_index(packed).unwrap().of;
+        let same = want.result == have.result && (if packed == 0 { want.parameters.count == rest + 1 } else { self.packs(packed, rest) });
+        for i in 0..rest {
+            same = same && self.takes(self.parameter(have, own + i), if packed == 0 { self.parameter(want, 1 + i) } else { *self.types.members.try_index(members + i).unwrap() });
         }
         if same {
             self.adopted.push(Applied { of: wanted, with: ty });
         }
         same
+    }
+
+    method& packs(ty: usize, count: usize) -> bool {
+        let info = self.types.all.try_index(ty).unwrap();
+        if count == 0 { ty == self.types.unit } else { info.is_tuple() && info.count == count }
     }
 
     method& takes(parameter: usize, given: usize) -> bool {
@@ -562,12 +576,12 @@ impl Evaluator {
     }
 
     mut method& implements(ty: usize, wanted: usize) -> bool {
+        if !self.types.all.try_index(ty).unwrap().abstract && self.automatic(wanted) {
+            return !owns(self, ty) && !writes(self, ty);
+        }
         let function = self.named.get(&ty);
         if function.is_some() {
             return self.calls(ty, *function.unwrap(), wanted);
-        }
-        if !self.types.all.try_index(ty).unwrap().abstract && self.automatic(wanted) {
-            return !owns(self, ty) && !writes(self, ty);
         }
         self.claimed(ty, wanted, false)
     }
@@ -681,9 +695,11 @@ impl Evaluator {
     mut method& lookup(scope: usize, name: str, at: usize) -> Value {
         let inner = scope;
         while inner != 0 {
-            let found = self.member(inner, name, at);
-            if found.is_some() {
-                return found.unwrap();
+            if !self.is_method(inner, name) {
+                let found = self.member(inner, name, at);
+                if found.is_some() {
+                    return found.unwrap();
+                }
             }
             inner = self.scopes.all.try_index(inner).unwrap().parent;
         }
@@ -700,6 +716,24 @@ impl Evaluator {
             return self.error(at, "there is no `{name}` in scope");
         }
         root.unwrap()
+    }
+
+    method& is_method(scope: usize, name: str) -> bool {
+        let table = self.scopes.all.try_index(scope).unwrap().table;
+        if table == 0 || self.scopes.local(scope, name) != 0 {
+            return false;
+        }
+        let index = self.scopes.tables.try_index(table).unwrap().names.get(&name);
+        let list = self.scopes.tables.try_index(table).unwrap().list;
+        if index.is_none() || *index.unwrap() >= self.tree.count(list) {
+            return false;
+        }
+        let item = *self.tree.nodes.try_index(self.tree.item(list, *index.unwrap())).unwrap();
+        if item.kind != FUNCTION {
+            return false;
+        }
+        let parameters = self.tree.declarations.try_index(Function::of(&item).declaration).unwrap().parameters;
+        self.tree.count(parameters) > 0 && self.binding(parameters, 0).name == "self"
     }
 
     mut method& prelude_scope(at: usize) -> usize {
@@ -1295,7 +1329,19 @@ impl Evaluator {
                 self.fail(at, "this does not meet the `where` of `{self.tree.declarations.try_index(declaration).unwrap().name}`");
             }
         }
+        let applied = self.applied;
+        if applied == 0 {
+            self.applied = at;
+        }
         let value = self.block(self.tree.declarations.try_index(declaration).unwrap().body, scope);
+        self.applied = applied;
+        if self.flow == flow::RETURN {
+            value = self.returned;
+            self.flow = flow::NEXT;
+        }
+        if self.flow == flow::NEXT {
+            self.ensure(declaration, scope, value, at);
+        }
         if scope < self.scopes.all.len && self.scopes.all[scope].captured {
             if tainted {
                 self.marks.insert(scope, !canonical);
@@ -1306,12 +1352,9 @@ impl Evaluator {
         if self.flow == flow::RUNTIME {
             return value;
         }
-        if self.flow == flow::RETURN {
-            value = self.returned;
-        } else if self.flow != flow::NEXT {
+        if self.flow != flow::NEXT {
             self.fail(at, "`break` outside of a loop");
         }
-        self.flow = flow::NEXT;
         if value.kind == Value::TYPE {
             self.name_type(value, self.call_name(declaration, base));
         }
@@ -1319,6 +1362,22 @@ impl Evaluator {
             self.memo.insert(key, value, self.types.merges != merges);
         }
         value
+    }
+
+    mut method& ensure(declaration: usize, scope: usize, value: Value, at: usize) {
+        let ensured = self.tree.declarations.try_index(declaration).unwrap().ensures;
+        if self.tree.count(ensured) == 0 {
+            return;
+        }
+        let mark = self.scopes.locals.len;
+        let checked = self.scopes.open(scope, 0);
+        self.scopes.bind(checked, "result", value);
+        for i in 0..self.tree.count(ensured) {
+            if !self.truth(self.tree.item(ensured, i), checked) {
+                self.fail(at, "`{self.tree.declarations.try_index(declaration).unwrap().name}` does not give its `ensures` for these arguments");
+            }
+        }
+        self.scopes.close(checked, mark);
     }
 
     mut method& block(node: usize, scope: usize) -> Value {
@@ -1507,10 +1566,16 @@ impl Evaluator {
             return self.make_type(MakeType::of(&found), scope, at);
         }
         if kind == FUNCTION {
+            if self.tree.declarations.try_index(Function::of(&found).declaration).unwrap().captures {
+                self.fail(at, "this function uses a local of the function around it, so it cannot be given to an `ideal fn`");
+            }
             return Value::function(self.function(Function::of(&found).declaration, scope));
         }
         if kind == FORALL {
             return Value::boolean(true);
+        }
+        if kind == KNOWN {
+            return Value::of_type(Known::of(&found).ty);
         }
         self.fail(at, "this cannot be evaluated")
     }
@@ -1710,7 +1775,8 @@ impl Evaluator {
         }
         let function = self.named.get(&ty);
         if function.is_some() {
-            self.unify_call(call, callee.id(), *function.unwrap(), scope, parameters);
+            let skipped: usize = if self.types.all.try_index(ty).unwrap().scope == 0 { 1 } else { 0 };
+            self.unify_call(call, callee.id(), *function.unwrap(), skipped, scope, parameters);
             return;
         }
         let run = self.applied(ty, callee.id());
@@ -1723,7 +1789,7 @@ impl Evaluator {
         }
     }
 
-    mut method& unify_call(bound: Call, template: usize, function: usize, scope: usize, parameters: usize) {
+    mut method& unify_call(bound: Call, template: usize, function: usize, skipped: usize, scope: usize, parameters: usize) {
         let declaration = *self.tree.declarations.try_index(self.functions.try_index(template).unwrap().declaration).unwrap();
         let body = self.tree.expect(declaration.body, BLOCK);
         let made = *self.tree.nodes.try_index(Block::of(&body).tail).unwrap();
@@ -1738,13 +1804,34 @@ impl Evaluator {
                 continue;
             }
             let wanted = *self.tree.declarations.try_index(Function::of(&item).declaration).unwrap();
-            for i in 1..usize::min(self.tree.count(wanted.parameters), have.parameters.count + 1) {
-                self.unify_named(bound, declaration.parameters, self.binding(wanted.parameters, i).value, self.parameter(have, i - 1), scope, parameters);
+            let rest = have.parameters.count + skipped - 1;
+            if self.tree.count(wanted.parameters) == 2 && rest != 1 {
+                let packed = self.packed(have, 1 - skipped);
+                self.unify_named(bound, declaration.parameters, self.binding(wanted.parameters, 1).value, packed, scope, parameters);
+            } else {
+                for i in 1..usize::min(self.tree.count(wanted.parameters), have.parameters.count + skipped) {
+                    self.unify_named(bound, declaration.parameters, self.binding(wanted.parameters, i).value, self.parameter(have, i - skipped), scope, parameters);
+                }
             }
             if wanted.result != NONE {
                 self.unify_named(bound, declaration.parameters, wanted.result, have.result, scope, parameters);
             }
         }
+    }
+
+    mut method& packed(have: Signature, first: usize) -> usize {
+        if have.parameters.count == first {
+            return self.types.unit;
+        }
+        let members = Vec(usize)::new();
+        for i in first..have.parameters.count {
+            let info = *self.types.all.try_index(self.parameter(have, i)).unwrap();
+            members.push(if info.is_perfect() { self.types.lent(info.of, TypeInfo::CONSTANT) } else { self.parameter(have, i) });
+        }
+        self.types.key.clear();
+        self.types.key.push(TypeInfo::STRUCT);
+        self.types.key.extend(&members);
+        self.types.tuple()
     }
 
     mut method& unify_named(bound: Call, names: usize, annotation: usize, ty: usize, scope: usize, parameters: usize) {

@@ -1,31 +1,76 @@
+use std::jpeg::cursor::is_restart;
+
+const MARK: u8 = 0xff;
+const LOW: u64 = 32;
+
 type Bits = struct {
     data: str;
-    at: usize;
+    next: usize;
+    word: u64;
+    count: u64;
+    padding: u64;
 };
 
 impl Bits {
-    mut method& bit() -> Option(u32) {
-        let byte = self.at / 8;
-        if byte >= self.data.len {
-            return Option(u32)::none();
-        }
-        let shift = (7 - self.at % 8) as u8;
-        self.at += 1;
-        Option(u32)::some(((self.data.data[byte] >> shift) & 1) as u32)
+    fn over(data: str) -> Bits {
+        Bits { data: data, next: 0, word: 0, count: 0, padding: 0 }
     }
 
-    mut method& take(count: u32) -> Option(i32) {
-        let value: u32 = 0;
-        for i in 0..count {
-            let bit = self.bit();
-            if bit.is_none() {
-                return Option(i32)::none();
+    mut method& fill() {
+        while self.count <= 56 {
+            let byte: u64 = 0;
+            let at = self.next;
+            if at < self.data.len && self.data.data[at] != MARK {
+                byte = self.data.data[at] as u64;
+                self.next = at + 1;
+            } else if at < self.data.len && self.data.len - at >= 2 && self.data.data[at + 1] == 0 {
+                byte = MARK as u64;
+                self.next = at + 2;
+            } else {
+                self.padding += 8;
             }
-            value = (value << 1) | bit.unwrap();
+            self.word = self.word | (byte << (56 - self.count));
+            self.count += 8;
         }
-        if count == 0 || value >= 1 << (count - 1) {
-            return Option(i32)::some(value as i32);
+    }
+
+    mut method& top_up() {
+        if self.count < LOW {
+            self.fill();
         }
-        Option(i32)::some(value as i32 - (1 << count) as i32 + 1)
+    }
+
+    mut method& restart() -> bool {
+        let at = self.next;
+        self.word = 0;
+        self.count = 0;
+        self.padding = 0;
+        if at < self.data.len && self.data.len - at >= 2 && self.data.data[at] == MARK && is_restart(self.data.data[at + 1]) {
+            self.next = at + 2;
+            return true;
+        }
+        false
+    }
+
+    method& peek(count: u64) -> u64 {
+        self.word >> (64 - count)
+    }
+
+    mut method& skip(count: u64) {
+        self.word = self.word << count;
+        self.count -= count;
+    }
+
+    mut method& take(count: u64) -> i32 {
+        if count == 0 {
+            return 0;
+        }
+        let value = self.peek(count) as i32;
+        self.skip(count);
+        if value >= 1 << ((count - 1) as i32) { value } else { value - (1 << (count as i32)) + 1 }
+    }
+
+    method& is_overrun() -> bool {
+        self.count < self.padding
     }
 }

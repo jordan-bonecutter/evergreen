@@ -48,3 +48,163 @@ fn pair_products(a: u16x8, b: u16x8) -> u32x4 {
 fn matching(a: u8x16, b: u8x16) -> u16 {
     (same(a.low, b.low) | (same(a.high, b.high) << 8)) as u16
 }
+
+fn signed_lane(word: u64, lane: u64, bits: u64) -> i64 {
+    let value = (word >> (bits * lane)) & ((1 << bits) - 1);
+    if value >= 1 << (bits - 1) { value as i64 - (1 << bits) as i64 } else { value as i64 }
+}
+
+fn placed(value: i64, lane: u64, bits: u64) -> u64 {
+    (value as u64 & ((1 << bits) - 1)) << (bits * lane)
+}
+
+fn saturated(value: i64, least: i64, most: i64) -> i64 {
+    if value < least { least } else if value > most { most } else { value }
+}
+
+fn word_products(a: u64, b: u64, high: bool) -> u64 {
+    let result: u64 = 0;
+    for lane in 0..4 {
+        let product = signed_lane(a, lane as u64, 16) * signed_lane(b, lane as u64, 16);
+        result = result | placed(if high { product >> 16 } else { product }, lane as u64, 16);
+    }
+    result
+}
+
+fn narrowed(word: u64, bits: u64, least: i64, most: i64) -> u64 {
+    let result: u64 = 0;
+    for lane in 0..64 / bits {
+        result = result | placed(saturated(signed_lane(word, lane as u64, bits), least, most), lane as u64, bits / 2);
+    }
+    result
+}
+
+fn zipped(a: u64, b: u64, bits: u64) -> u64 {
+    let result: u64 = 0;
+    for lane in 0..32 / bits {
+        let mask: u64 = (1 << bits) - 1;
+        let at = lane as u64;
+        result = result | (((a >> (bits * at)) & mask) << (2 * bits * at)) | (((b >> (bits * at)) & mask) << (2 * bits * at + bits));
+    }
+    result
+}
+
+fn shifted(word: u64, count: u64, bits: u64, kind: u64) -> u64 {
+    let result: u64 = 0;
+    for lane in 0..64 / bits {
+        let at = lane as u64;
+        let value = signed_lane(word, at, bits);
+        let moved: i64 = if kind == 0 {
+            if count >= bits { if value < 0 { -1 } else { 0 } } else { value >> (count as i64) }
+        } else if kind == 1 {
+            if count >= bits { 0 } else { value << (count as i64) }
+        } else {
+            if count >= bits { 0 } else { (((word >> (bits * at)) & ((1 << bits) - 1)) >> count) as i64 }
+        };
+        result = result | placed(moved, at, bits);
+    }
+    result
+}
+
+fn multiply_high(a: u16x8, b: u16x8) -> u16x8 {
+    u16x8::halves(word_products(a.low, b.low, true), word_products(a.high, b.high, true))
+}
+
+fn multiply_low(a: u16x8, b: u16x8) -> u16x8 {
+    u16x8::halves(word_products(a.low, b.low, false), word_products(a.high, b.high, false))
+}
+
+fn narrow_pairs(low: u32x4, high: u32x4) -> u16x8 {
+    u16x8::halves(narrowed(low.low, 32, -32768, 32767) | (narrowed(low.high, 32, -32768, 32767) << 32),
+        narrowed(high.low, 32, -32768, 32767) | (narrowed(high.high, 32, -32768, 32767) << 32))
+}
+
+fn narrow_words(low: u16x8, high: u16x8) -> u8x16 {
+    u8x16::halves(narrowed(low.low, 16, -128, 127) | (narrowed(low.high, 16, -128, 127) << 32),
+        narrowed(high.low, 16, -128, 127) | (narrowed(high.high, 16, -128, 127) << 32))
+}
+
+fn narrow_words_unsigned(low: u16x8, high: u16x8) -> u8x16 {
+    u8x16::halves(narrowed(low.low, 16, 0, 255) | (narrowed(low.high, 16, 0, 255) << 32),
+        narrowed(high.low, 16, 0, 255) | (narrowed(high.high, 16, 0, 255) << 32))
+}
+
+fn interleave_low_bytes(a: u8x16, b: u8x16) -> u8x16 {
+    u8x16::halves(zipped(a.low, b.low, 8), zipped(a.low >> 32, b.low >> 32, 8))
+}
+
+fn interleave_high_bytes(a: u8x16, b: u8x16) -> u8x16 {
+    u8x16::halves(zipped(a.high, b.high, 8), zipped(a.high >> 32, b.high >> 32, 8))
+}
+
+fn interleave_low_words(a: u16x8, b: u16x8) -> u16x8 {
+    u16x8::halves(zipped(a.low, b.low, 16), zipped(a.low >> 32, b.low >> 32, 16))
+}
+
+fn interleave_high_words(a: u16x8, b: u16x8) -> u16x8 {
+    u16x8::halves(zipped(a.high, b.high, 16), zipped(a.high >> 32, b.high >> 32, 16))
+}
+
+fn interleave_low_pairs(a: u32x4, b: u32x4) -> u32x4 {
+    u32x4::halves(zipped(a.low, b.low, 32), zipped(a.low >> 32, b.low >> 32, 32))
+}
+
+fn interleave_high_pairs(a: u32x4, b: u32x4) -> u32x4 {
+    u32x4::halves(zipped(a.high, b.high, 32), zipped(a.high >> 32, b.high >> 32, 32))
+}
+
+fn interleave_low_halves(a: u64x2, b: u64x2) -> u64x2 {
+    u64x2::halves(a.low, b.low)
+}
+
+fn interleave_high_halves(a: u64x2, b: u64x2) -> u64x2 {
+    u64x2::halves(a.high, b.high)
+}
+
+fn shift_right_signed_words(a: u16x8, count: u64) -> u16x8 {
+    u16x8::halves(shifted(a.low, count, 16, 0), shifted(a.high, count, 16, 0))
+}
+
+fn shift_right_signed_pairs(a: u32x4, count: u64) -> u32x4 {
+    u32x4::halves(shifted(a.low, count, 32, 0), shifted(a.high, count, 32, 0))
+}
+
+fn shift_left_words(a: u16x8, count: u64) -> u16x8 {
+    u16x8::halves(shifted(a.low, count, 16, 1), shifted(a.high, count, 16, 1))
+}
+
+fn shift_left_pairs(a: u32x4, count: u64) -> u32x4 {
+    u32x4::halves(shifted(a.low, count, 32, 1), shifted(a.high, count, 32, 1))
+}
+
+fn shift_right_words(a: u16x8, count: u64) -> u16x8 {
+    u16x8::halves(shifted(a.low, count, 16, 2), shifted(a.high, count, 16, 2))
+}
+
+fn shift_right_pairs(a: u32x4, count: u64) -> u32x4 {
+    u32x4::halves(shifted(a.low, count, 32, 2), shifted(a.high, count, 32, 2))
+}
+
+fn pairs_of_words(a: u16x8) -> u32x4 {
+    u32x4::halves(a.low, a.high)
+}
+
+fn words_of_pairs(a: u32x4) -> u16x8 {
+    u16x8::halves(a.low, a.high)
+}
+
+fn halves_of_pairs(a: u32x4) -> u64x2 {
+    u64x2::halves(a.low, a.high)
+}
+
+fn pairs_of_halves(a: u64x2) -> u32x4 {
+    u32x4::halves(a.low, a.high)
+}
+
+fn words_of_bytes(a: u8x16) -> u16x8 {
+    u16x8::halves(a.low, a.high)
+}
+
+fn bytes_of_words(a: u16x8) -> u8x16 {
+    u8x16::halves(a.low, a.high)
+}

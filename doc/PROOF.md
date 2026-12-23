@@ -81,15 +81,13 @@ note: `b => y == 3` is proven without this proof
 note: `y == 3` is proven without this proof
 ```
 
-> **Status.** Everything from here down is a proposal for review. What exists
-> today: `where`, `ensures`, `fact`, `by` steps, `update`, lemmas and
-> `trustme`. What does not: the written-out proof above (`prop`, `prove`,
-> markers and its four cited steps), the note about a proof that was not
-> needed, the ladder below and the `cases` step. The complete examples
-> below that use none of those were run through today's compiler and
-> behave as described. So was the short `bar`, with `rand` swapped for
-> parameters: it passes without a guess. The written-out `bar` passes too
-> when spelled with `fact` and plain facts as steps.
+> **Status.** Everything from here down is a proposal for review, written
+> for take4. What exists today: `where`, `ensures`, `fact`, `update`,
+> `trustme` and `prop name(params) = p;` (see LOGIC.md). What does not:
+> `by` steps after a `fact`, lemmas, the written-out proof above (`prop
+> name: p;`, `prove`, markers and its four cited steps), the note about a
+> proof that was not needed, the ladder below and the `cases` step. The
+> examples below that use `by` steps or `lemma` do not compile.
 
 ## Start with nothing automatic
 
