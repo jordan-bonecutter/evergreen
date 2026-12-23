@@ -90,6 +90,13 @@ impl Homes {
         self.survey(routine, arguments);
         self.widen();
         self.barred = Vec(bool)::filled(false, routine.slots.len);
+        self.fixed = Vec(usize)::filled(routine.insts.len, routine.insts.len + 1);
+        let before = routine.insts.len;
+        while before > 0 {
+            before -= 1;
+            let fixing = self.busy[before] != 0 && routine.insts.index(before).kind != Inst::CALL;
+            self.fixed[before] = if fixing { before } else { self.fixed[before + 1] };
+        }
         self.settle(routine, arguments, count, all);
         let rounds: usize = 0;
         while self.turned && rounds < ROUNDS {
@@ -227,13 +234,6 @@ impl Homes {
             self.held.push(none);
             self.lent.push(0);
         }
-        self.fixed = Vec(usize)::filled(routine.insts.len, routine.insts.len + 1);
-        let before = routine.insts.len;
-        while before > 0 {
-            before -= 1;
-            let fixing = self.busy[before] != 0 && routine.insts.index(before).kind != Inst::CALL;
-            self.fixed[before] = if fixing { before } else { self.fixed[before + 1] };
-        }
         let rank: usize = 0;
         for slot in 0..none {
             let first = self.first[slot];
@@ -248,12 +248,15 @@ impl Homes {
             if !whole(self.width[slot]) || first >= routine.insts.len {
                 continue;
             }
+            if self.barred[slot] {
+                continue;
+            }
             if !given {
                 self.after[slot] = self.heads[first];
                 self.heads[first] = slot;
             } else if self.float[slot] {
                 self.house(slot, 0, self.busy[0], self.calls[self.last[slot]] != 0, none);
-            } else if carrier.is_some() && !self.barred[slot] && self.calls[self.last[slot]] == 0 && self.busy[0] & bit(carrier.unwrap()) == 0 {
+            } else if carrier.is_some() && self.calls[self.last[slot]] == 0 && self.busy[0] & bit(carrier.unwrap()) == 0 {
                 self.held[carrier.unwrap()] = slot;
                 self.registers[slot] = carrier;
             } else {
@@ -270,7 +273,7 @@ impl Homes {
             while slot != none {
                 let crossing = self.calls[self.last[slot]] > self.calls[at + 1];
                 let taken = now | self.wanted(at + 1, self.heir(routine, arguments, slot));
-                if !self.inherit(routine.insts.index(at), arguments, slot, taken, crossing) && !self.borrow(routine, arguments, slot, at) {
+                if !self.barred[slot] && !self.inherit(routine.insts.index(at), arguments, slot, taken, crossing) && !self.borrow(routine, arguments, slot, at) {
                     self.house(slot, at, taken, crossing, none);
                 }
                 slot = self.after[slot];
@@ -353,7 +356,7 @@ impl Homes {
 
     mut method& house(slot: usize, at: usize, taken: u64, crossing: bool, none: usize) {
         let float = self.float[slot];
-        if self.barred[slot] || (float && crossing) {
+        if float && crossing {
             return;
         }
         let register = if float { self.held.len } else if crossing { self.bound } else { self.count };
