@@ -17,6 +17,7 @@ type Repeats = struct {
     uses: Vec(usize);
     settled: Vec(bool);
     exposed: Vec(bool);
+    shifted: Vec(usize);
     aliases: Vec(usize);
     literals: Vec(Inst);
     brief: Vec(bool);
@@ -53,6 +54,7 @@ impl Repeats {
             uses: Vec(usize)::new(),
             settled: Vec(bool)::new(),
             exposed: Vec(bool)::new(),
+            shifted: Vec(usize)::new(),
             aliases: Vec(usize)::new(),
             literals: Vec(Inst)::new(),
             brief: Vec(bool)::new(),
@@ -255,6 +257,7 @@ impl Repeats {
         }
         self.settled = Vec(bool)::filled(false, routine.slots.len);
         self.exposed = Vec(bool)::filled(false, routine.slots.len);
+        self.shifted = Vec(usize)::filled(NOTHING, routine.slots.len);
         self.written = Vec(usize)::filled(0, routine.slots.len);
         self.uses = Vec(usize)::filled(0, routine.slots.len);
         for slot in 0..routine.slots.len {
@@ -388,6 +391,9 @@ impl Repeats {
         if self.loads.len - self.stale == RECENT {
             self.stale += 1;
         }
+        if !element && inst.to.offset == 0 && inst.pointer.offset == 0 {
+            *self.shifted.try_index(inst.to.slot).unwrap() = inst.pointer.slot * APART + inst.offset;
+        }
         self.loads.push(inst);
         self.output.push(inst);
     }
@@ -454,6 +460,11 @@ impl Repeats {
         }
         if kind == Inst::LOAD || kind == Inst::STORE || kind == Inst::ELEMENT || kind == Inst::OFFSET {
             read.pointer = self.moved(inst.pointer);
+        }
+        if (kind == Inst::LOAD || kind == Inst::STORE || kind == Inst::OFFSET) && read.pointer.offset == 0 && *self.shifted.try_index(read.pointer.slot).unwrap() != NOTHING {
+            let shift = *self.shifted.try_index(read.pointer.slot).unwrap();
+            read.pointer = Place { slot: shift / APART, offset: 0 };
+            read.offset += shift % APART;
         }
         read
     }
