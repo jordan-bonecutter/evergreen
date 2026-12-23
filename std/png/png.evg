@@ -2,6 +2,7 @@ use std::image::image::Image;
 use std::png::chunk::Chunk;
 use std::png::chunks::Chunks;
 use std::image::decoded::Decoded;
+use std::image::decoded::decoded;
 use std::image::error::Error;
 use std::png::filter::scanlines;
 use std::png::header::Header;
@@ -27,49 +28,49 @@ fn is_signed(file: str) -> bool {
 fn unpacked(header: Header, colours: str, alphas: str, packed: str) -> Decoded {
     let layout = Layout::of(header, colours, alphas);
     if layout.is_none() {
-        return Decoded::refused(Error::PALETTE);
+        return Decoded::err(Error::PALETTE);
     }
     let data = decompress(packed);
     if data.is_none() {
-        return Decoded::refused(Error::DATA);
+        return Decoded::err(Error::DATA);
     }
-    Decoded::found(layout.unwrap().image(data.unwrap().as_str()), Error::DATA)
+    decoded(layout.unwrap().image(data.unwrap().as_str()), Error::DATA)
 }
 
 fn decode(file: str) -> Decoded {
     if !is_signed(file) {
-        return Decoded::refused(Error::NOT_PNG);
+        return Decoded::err(Error::NOT_PNG);
     }
     let chunks = Chunks { rest: file.after(8) };
     let found = chunks.next();
     if found.is_none() {
-        return Decoded::refused(Error::TRUNCATED);
+        return Decoded::err(Error::TRUNCATED);
     }
     let first = found.unwrap();
     if !first.intact {
-        return Decoded::refused(Error::CHECKSUM);
+        return Decoded::err(Error::CHECKSUM);
     }
     let read = if first.kind == Chunk::IHDR { Header::parse(first.data) } else { Option(Header)::none() };
     if read.is_none() {
-        return Decoded::refused(Error::HEADER);
+        return Decoded::err(Error::HEADER);
     }
     let header = read.unwrap();
     if !header.is_held() {
-        return Decoded::refused(Error::TOO_LARGE);
+        return Decoded::err(Error::TOO_LARGE);
     }
     let colours: str = "";
     let alphas: str = "";
     let packed = String::new();
     for chunk in chunks {
         if !chunk.intact {
-            return Decoded::refused(Error::CHECKSUM);
+            return Decoded::err(Error::CHECKSUM);
         }
         if chunk.kind == Chunk::IEND {
             return unpacked(header, colours, alphas, packed.as_str());
         }
         let late = packed.len() > 0 && (chunk.kind == Chunk::PLTE || chunk.kind == Chunk::TRNS);
         if late || chunk.kind == Chunk::IHDR || (chunk.kind == Chunk::TRNS && header.colour == Header::PALETTE && colours.len == 0) {
-            return Decoded::refused(Error::ORDER);
+            return Decoded::err(Error::ORDER);
         }
         if chunk.kind == Chunk::PLTE {
             colours = chunk.data;
@@ -78,10 +79,10 @@ fn decode(file: str) -> Decoded {
         } else if chunk.kind == Chunk::IDAT {
             packed.push_str(chunk.data);
         } else if chunk.is_critical() {
-            return Decoded::refused(Error::UNKNOWN);
+            return Decoded::err(Error::UNKNOWN);
         }
     }
-    Decoded::refused(Error::TRUNCATED)
+    Decoded::err(Error::TRUNCATED)
 }
 
 fn encode(image: &Image) -> Option(String) {

@@ -1,4 +1,5 @@
 use std::image::decoded::Decoded;
+use std::image::decoded::decoded;
 use std::image::error::Error;
 use std::jpeg::cursor::Cursor;
 use std::jpeg::cursor::big16;
@@ -34,7 +35,7 @@ fn is_rgb(adobe: str, otherwise: bool) -> bool {
 
 fn decode(file: str) -> Decoded {
     if file.len < 2 || file.data[0] != 0xff || file.data[1] != START {
-        return Decoded::refused(Error::NOT_JPEG);
+        return Decoded::err(Error::NOT_JPEG);
     }
     let cursor = Cursor { rest: file.after(2) };
     let tables = Tables::new();
@@ -44,59 +45,59 @@ fn decode(file: str) -> Decoded {
     while true {
         let marker = cursor.marker();
         if marker.is_none() {
-            return Decoded::refused(Error::TRUNCATED);
+            return Decoded::err(Error::TRUNCATED);
         }
         let kind = marker.unwrap();
         if kind == END {
             if found.is_none() {
-                return Decoded::refused(Error::ORDER);
+                return Decoded::err(Error::ORDER);
             }
-            return Decoded::found(found.unwrap().image(rgb), Error::DATA);
+            return decoded(found.unwrap().image(rgb), Error::DATA);
         }
         if !is_standalone(kind) {
             let segment = cursor.segment();
             if segment.is_none() {
-                return Decoded::refused(Error::TRUNCATED);
+                return Decoded::err(Error::TRUNCATED);
             }
             let data = segment.unwrap();
             if kind == BASELINE || kind == EXTENDED {
                 if found.is_some() {
-                    return Decoded::refused(Error::ORDER);
+                    return Decoded::err(Error::ORDER);
                 }
                 if data.len < 6 || data.data[0] != PRECISION || data.data[5] == CMYK {
-                    return Decoded::refused(Error::UNSUPPORTED);
+                    return Decoded::err(Error::UNSUPPORTED);
                 }
                 let frame = Frame::parse(data);
                 if frame.is_none() {
-                    return Decoded::refused(Error::HEADER);
+                    return Decoded::err(Error::HEADER);
                 }
                 found = Option(Picture)::some(Picture::new(frame.unwrap()));
             } else if is_other_frame(kind) || kind == ARITHMETIC {
-                return Decoded::refused(Error::UNSUPPORTED);
+                return Decoded::err(Error::UNSUPPORTED);
             } else if (kind == HUFFMAN && !tables.code(data)) || (kind == QUANTIZE && !tables.quantize(data)) {
-                return Decoded::refused(Error::TABLE);
+                return Decoded::err(Error::TABLE);
             } else if kind == RESTART {
                 if data.len != 2 {
-                    return Decoded::refused(Error::HEADER);
+                    return Decoded::err(Error::HEADER);
                 }
                 restart = big16(data, 0);
             } else if kind == ADOBE {
                 rgb = is_rgb(data, rgb);
             } else if kind == SCAN {
                 if found.is_none() {
-                    return Decoded::refused(Error::ORDER);
+                    return Decoded::err(Error::ORDER);
                 }
                 let picture = found.unwrap();
                 let scan = Scan::parse(data, &picture.frame, &tables);
                 if scan.is_none() {
-                    return Decoded::refused(Error::TABLE);
+                    return Decoded::err(Error::TABLE);
                 }
                 if !picture.scan(&scan.unwrap(), cursor.entropy(), restart) {
-                    return Decoded::refused(Error::DATA);
+                    return Decoded::err(Error::DATA);
                 }
                 found = Option(Picture)::some(picture);
             }
         }
     }
-    Decoded::refused(Error::TRUNCATED)
+    Decoded::err(Error::TRUNCATED)
 }
