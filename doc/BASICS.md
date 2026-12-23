@@ -118,6 +118,7 @@ twice(fn(value: usize) -> usize { value + 1 }, 1)
 |------|---------|
 | `make_type(size: n, alignment: a)` | `n` opaque bytes; its `impl` gives them meaning |
 | `struct { fields }` | fields in order |
+| `(A, B)` | a tuple: a struct with the fields `0` and `1` and no name |
 | `A \| B` | raw union: storage for either, no tag; at least one byte, so what is known about each union has its own place. The members differ: `usize \| usize` is an error |
 | `&T`, `&mut T`, `&const T` | borrows; see Perfect references |
 | `owned(T)` | a pointer that owns what it points at |
@@ -132,6 +133,29 @@ literal with a fraction, `1.5`, is the ideal `Decimal` (at most 18 digits),
 rounded to nearest when it takes its type; a whole literal also fits a float.
 Floats have `+ - * /`, comparisons, `sqrt`, `abs`, `neg`, `min`, `max`, and
 cast with `as` to and from integers (towards zero) and each other.
+
+A tuple is written as in Rust. Two tuples with the same member types are the
+same type, so a tuple has no `impl`, no facts and no `==`; everything else is
+a struct's: it is `Copy` when its members are, they drop in order, and
+`&mut pair.0` and `&mut pair.1` are apart. `(a)` is `a` and `()` is the unit;
+`(a,)` has one member.
+
+```evg
+fn divide(value: usize, by: usize) -> (usize, usize) where by != 0 {
+    (value / by, value % by)
+}
+
+let (quotient, remainder) = divide(17, 5);
+let pair: (usize, String) = (quotient, "five");
+let rows = Vec<(usize, String)>::new();
+print("{pair.0} {pair.1}\n");
+```
+
+`let (a, b) = pair;` moves `pair` and names its members; the names are not
+nested and there are as many as members. A type parameter is told through a
+tuple, as in `fn first<A, B>(both: (A, B)) -> A`. A member is a `&const T` or
+a `&mut T`, never a `&T`, as in a struct. Tuples are values at runtime only:
+ideal code has tuple types, not tuples.
 
 Uninitialized storage is `T | ()`. A tagged value is a struct of a union and a
 tag. `std::option::Option` is the model.
