@@ -1,6 +1,7 @@
 use evaluator::Evaluator;
 use folds::Folds;
 use inst::Inst;
+use kept::Kept;
 use place::Place;
 use program::Program;
 use purity::Purity;
@@ -16,6 +17,7 @@ type Repeats = struct {
     uses: Vec(usize);
     settled: Vec(bool);
     exposed: Vec(bool);
+    shifted: Vec(usize);
     aliases: Vec(usize);
     literals: Vec(Inst);
     brief: Vec(bool);
@@ -24,7 +26,13 @@ type Repeats = struct {
     alive: Vec(usize);
     keys: Vec(Repeat);
     marks: Vec(usize);
-    left: Vec(bool);
+    entries: Vec(usize);
+    lone: Vec(bool);
+    opened: Vec(usize);
+    kept: Vec(Kept);
+    shelf: Vec(usize);
+    shelf_keys: Vec(Repeat);
+    shelf_loads: Vec(Inst);
     purity: Purity;
     loads: Vec(Inst);
     stale: usize;
@@ -46,6 +54,7 @@ impl Repeats {
             uses: Vec(usize)::new(),
             settled: Vec(bool)::new(),
             exposed: Vec(bool)::new(),
+            shifted: Vec(usize)::new(),
             aliases: Vec(usize)::new(),
             literals: Vec(Inst)::new(),
             brief: Vec(bool)::new(),
@@ -54,7 +63,13 @@ impl Repeats {
             alive: Vec(usize)::new(),
             keys: Vec(Repeat)::new(),
             marks: Vec(usize)::new(),
-            left: Vec(bool)::new(),
+            entries: Vec(usize)::new(),
+            lone: Vec(bool)::new(),
+            opened: Vec(usize)::new(),
+            kept: Vec(Kept)::new(),
+            shelf: Vec(usize)::new(),
+            shelf_keys: Vec(Repeat)::new(),
+            shelf_loads: Vec(Inst)::new(),
             purity: Purity::new(),
             loads: Vec(Inst)::new(),
             stale: 0,
@@ -72,6 +87,11 @@ impl Repeats {
         self.alive.clear();
         self.keys.clear();
         self.loads.clear();
+        self.opened.clear();
+        self.kept.clear();
+        self.shelf.clear();
+        self.shelf_keys.clear();
+        self.shelf_loads.clear();
         self.stale = 0;
         let insts = program.routines.try_index(index).unwrap().insts.take();
         for at in 0..insts.len {
@@ -83,10 +103,11 @@ impl Repeats {
                 self.stale = self.loads.len;
             }
             if inst.opens() {
-                let straight = inst.kind == Inst::BLOCK && !*self.left.try_index(at).unwrap();
+                let straight = inst.kind == Inst::BLOCK && *self.entries.try_index(at).unwrap() == 0;
                 self.marks.push(self.loads.len);
                 self.marks.push(if straight { NOTHING } else { self.literals.len });
                 self.marks.push(self.alive.len);
+                self.opened.push(at);
             } else if inst.kind == Inst::ELSE {
                 self.forget(*self.marks.try_index(self.marks.len - 2).unwrap(), *self.marks.try_index(self.marks.len - 1).unwrap());
                 self.unload(*self.marks.try_index(self.marks.len - 3).unwrap());
@@ -94,9 +115,18 @@ impl Repeats {
                 let alive = self.marks.pop().expect("`end` without a block");
                 let literals = self.marks.pop().expect("`end` without a block");
                 let loads = self.marks.pop().expect("`end` without a block");
+                let open = self.opened.pop().expect("`end` without a block");
                 if literals != NOTHING {
                     self.forget(literals, alive);
                     self.unload(loads);
+                }
+                if *self.lone.try_index(open).unwrap() {
+                    self.restore(open);
+                }
+            } else if inst.kind == Inst::BRANCH {
+                let depth = self.opened.len - 1 - inst.number;
+                if *self.lone.try_index(*self.opened.try_index(depth).unwrap()).unwrap() {
+                    self.shelve(*self.opened.try_index(depth).unwrap(), depth);
                 }
             }
             self.read(inst, &mut program.arguments);
@@ -117,6 +147,8 @@ impl Repeats {
                 self.number(&program.bytes, inst);
             } else if single && inst.kind == Inst::OP && self.purity.of(evaluator, inst) {
                 self.operation(&program.arguments, inst, index);
+            } else if (inst.kind == Inst::OFFSET || inst.kind == Inst::ELEMENT) && *self.written.try_index(inst.to.slot).unwrap() == 1 && inst.to.offset == 0 {
+                self.address(self.reading(inst));
             } else {
                 self.output.push(self.reading(inst));
             }
@@ -185,7 +217,7 @@ impl Repeats {
         let ty = routine.slots.try_index(load.to.slot).unwrap().ty;
         for i in self.stale..self.loads.len {
             let other = self.loads.index(i);
-            if *self.value.try_index(other.pointer.slot).unwrap() == *self.value.try_index(load.pointer.slot).unwrap() && other.pointer.offset == load.pointer.offset && other.offset == load.offset && other.size == load.size && routine.slots.try_index(other.to.slot).unwrap().ty == ty {
+            if other.kind == Inst::LOAD && *self.value.try_index(other.pointer.slot).unwrap() == *self.value.try_index(load.pointer.slot).unwrap() && other.pointer.offset == load.pointer.offset && other.offset == load.offset && other.size == load.size && routine.slots.try_index(other.to.slot).unwrap().ty == ty {
                 *self.same.try_index(load.to.slot).unwrap() = other.to.slot;
                 *self.value.try_index(load.to.slot).unwrap() = other.to.slot;
                 *self.settled.try_index(load.to.slot).unwrap() = true;
@@ -217,37 +249,38 @@ impl Repeats {
     }
 
     mut method& count(routine: &Routine, arguments: &Vec(Sized)) {
-        self.written.clear();
-        self.uses.clear();
         self.same.clear();
         self.value.clear();
-        self.settled.clear();
-        self.exposed.clear();
         self.aliases.clear();
-        self.left.clear();
         while self.folds.known.len < routine.slots.len {
             self.folds.known.push(0);
         }
+        self.settled = Vec(bool)::filled(false, routine.slots.len);
+        self.exposed = Vec(bool)::filled(false, routine.slots.len);
+        self.shifted = Vec(usize)::filled(NOTHING, routine.slots.len);
+        self.written = Vec(usize)::filled(0, routine.slots.len);
+        self.uses = Vec(usize)::filled(0, routine.slots.len);
         for slot in 0..routine.slots.len {
-            let given = routine.slots.index(slot).incoming.is_some();
-            self.settled.push(given);
-            self.exposed.push(false);
             self.same.push(slot);
             self.value.push(slot);
-            self.written.push(given as usize);
-            self.uses.push(0);
+            if routine.slots.index(slot).incoming.is_some() {
+                *self.settled.try_index(slot).unwrap() = true;
+                *self.written.try_index(slot).unwrap() = 1;
+            }
         }
-        for at in 0..routine.insts.len {
-            self.left.push(false);
-        }
+        self.entries = Vec(usize)::filled(0, routine.insts.len);
+        self.lone = Vec(bool)::filled(false, routine.insts.len);
         for at in 0..routine.insts.len {
             let inst = routine.insts.index(at);
             if inst.opens() {
                 self.marks.push(at);
             } else if inst.kind == Inst::END {
-                self.marks.pop();
+                let open = self.marks.pop().expect("`end` without a block");
+                if *self.entries.try_index(open).unwrap() == 1 && routine.insts.try_index(open).unwrap().kind == Inst::BLOCK {
+                    *self.lone.try_index(open).unwrap() = self.halts(routine.insts.try_index(at - 1).unwrap());
+                }
             } else if inst.kind == Inst::BRANCH {
-                *self.left.try_index(*self.marks.try_index(self.marks.len - 1 - inst.number).unwrap()).unwrap() = true;
+                *self.entries.try_index(*self.marks.try_index(self.marks.len - 1 - inst.number).unwrap()).unwrap() += 1;
             }
             if inst.kind == Inst::ADDRESS {
                 *self.written.try_index(inst.from.slot).unwrap() += 2;
@@ -265,6 +298,10 @@ impl Repeats {
                 *self.uses.try_index(inst.pointer.slot).unwrap() += 1;
             }
         }
+    }
+
+    method& halts(inst: &Inst) -> bool {
+        inst.kind == Inst::RETURN || inst.kind == Inst::BRANCH || (inst.kind == Inst::CALL && !*self.returns.try_index(inst.number).unwrap())
     }
 
     method& single(routine: &Routine, inst: Inst) -> bool {
@@ -337,6 +374,68 @@ impl Repeats {
         self.output.push(inst);
     }
 
+    mut method& address(inst: Inst) {
+        let element = inst.kind == Inst::ELEMENT;
+        if !self.stable(inst.pointer.slot) || (element && !self.stable(inst.from.slot)) {
+            self.output.push(inst);
+            return;
+        }
+        for i in self.stale..self.loads.len {
+            let other = self.loads.index(i);
+            if other.kind == inst.kind && *self.value.try_index(other.pointer.slot).unwrap() == *self.value.try_index(inst.pointer.slot).unwrap() && other.pointer.offset == inst.pointer.offset && other.offset == inst.offset && other.number == inst.number && other.size == inst.size && other.count == inst.count && (!element || (*self.value.try_index(other.from.slot).unwrap() == *self.value.try_index(inst.from.slot).unwrap() && other.from.offset == inst.from.offset)) {
+                *self.same.try_index(inst.to.slot).unwrap() = other.to.slot;
+                *self.value.try_index(inst.to.slot).unwrap() = other.to.slot;
+                return;
+            }
+        }
+        if self.loads.len - self.stale == RECENT {
+            self.stale += 1;
+        }
+        if !element && inst.to.offset == 0 && inst.pointer.offset == 0 {
+            *self.shifted.try_index(inst.to.slot).unwrap() = inst.pointer.slot * APART + inst.offset;
+        }
+        self.loads.push(inst);
+        self.output.push(inst);
+    }
+
+    mut method& shelve(block: usize, depth: usize) {
+        let loads = *self.marks.try_index(depth * 3).unwrap();
+        let kept = Kept { block: block, alive: self.shelf.len, alive_end: 0, loads: self.shelf_loads.len, loads_end: 0, stale: usize::min(self.stale, loads) };
+        for i in *self.marks.try_index(depth * 3 + 2).unwrap()..self.alive.len {
+            self.shelf.push(*self.alive.try_index(i).unwrap());
+            self.shelf_keys.push(*self.keys.try_index(i).unwrap());
+        }
+        for i in usize::max(self.stale, loads)..self.loads.len {
+            self.shelf_loads.push(*self.loads.try_index(i).unwrap());
+        }
+        kept.alive_end = self.shelf.len;
+        kept.loads_end = self.shelf_loads.len;
+        self.kept.push(kept);
+    }
+
+    mut method& restore(block: usize) {
+        let at = self.kept.len;
+        while at > 0 {
+            at -= 1;
+            let kept = *self.kept.try_index(at).unwrap();
+            if kept.block == block {
+                for i in kept.alive..kept.alive_end {
+                    self.found.insert(*self.shelf_keys.try_index(i).unwrap(), self.alive.len);
+                    self.alive.push(*self.shelf.try_index(i).unwrap());
+                    self.keys.push(*self.shelf_keys.try_index(i).unwrap());
+                }
+                self.stale = usize::min(kept.stale, self.loads.len);
+                for i in kept.loads..kept.loads_end {
+                    self.loads.push(*self.shelf_loads.try_index(i).unwrap());
+                }
+                if self.loads.len - self.stale > RECENT {
+                    self.stale = self.loads.len - RECENT;
+                }
+                return;
+            }
+        }
+    }
+
     method& stable(slot: usize) -> bool {
         *self.written.try_index(slot).unwrap() == 1 && *self.settled.try_index(slot).unwrap()
     }
@@ -362,6 +461,11 @@ impl Repeats {
         if kind == Inst::LOAD || kind == Inst::STORE || kind == Inst::ELEMENT || kind == Inst::OFFSET {
             read.pointer = self.moved(inst.pointer);
         }
+        if (kind == Inst::LOAD || kind == Inst::STORE || kind == Inst::OFFSET) && read.pointer.offset == 0 && *self.shifted.try_index(read.pointer.slot).unwrap() != NOTHING {
+            let shift = *self.shifted.try_index(read.pointer.slot).unwrap();
+            read.pointer = Place { slot: shift / APART, offset: 0 };
+            read.offset += shift % APART;
+        }
         read
     }
 }
@@ -375,12 +479,11 @@ fn alike(bytes: &Vec(u8), left: usize, right: usize, count: usize) -> bool {
     true
 }
 
-fn reuse(evaluator: &mut Evaluator, program: &mut Program, listing: bool) {
+fn reuse(evaluator: &mut Evaluator, program: &mut Program, listing: bool, returns: Vec(bool)) -> Vec(bool) {
     let repeats = Repeats::new(listing);
-    for index in 0..program.routines.len {
-        repeats.returns.push(program.routines.index(index).returns());
-    }
+    repeats.returns = returns;
     for index in 0..program.routines.len {
         repeats.reuse(evaluator, program, index);
     }
+    repeats.returns.take()
 }
