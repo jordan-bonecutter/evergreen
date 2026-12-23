@@ -1,0 +1,125 @@
+use std::async::block_on::block_on;
+use std::async::context::Context;
+use std::async::either::Either;
+use std::async::executor::Executor;
+use std::async::future::Future;
+use std::async::join::join;
+use std::async::map::Map;
+use std::async::map::map;
+use std::async::one_of::OneOf;
+use std::async::repeat::Repeat;
+use std::async::repeat::repeat;
+use std::async::select::select;
+use std::async::sleep::Sleep;
+use std::async::sleep::sleep;
+use std::async::step::Step;
+use std::async::then::then;
+use std::async::timeout::Timeout;
+use std::async::timeout::timeout;
+use std::async::virtual_time::VirtualTime;
+use std::time::duration::Nanoseconds;
+use std::time::instant::Instant;
+
+fn pause(attempt: usize) -> Sleep {
+    sleep(Nanoseconds { count: 10 << attempt as i64 })
+}
+
+type Retry = struct {
+    tries: usize;
+};
+
+type Count = struct {
+    attempt: usize;
+    tries: usize;
+};
+
+impl Call<Instant, Step<usize, u64>> for Count {
+    mut method& call(woke: Instant) -> Step<usize, u64> {
+        if self.attempt + 1 == self.tries {
+            return Step<usize, u64>::done(woke.nanoseconds);
+        }
+        Step<usize, u64>::again(self.attempt + 1)
+    }
+}
+
+impl Call<usize, Map<Sleep, Instant, Step<usize, u64>, Count>> for Retry {
+    mut method& call(attempt: usize) -> Map<Sleep, Instant, Step<usize, u64>, Count> {
+        map(pause(attempt), Count { attempt: attempt, tries: self.tries })
+    }
+}
+
+type Built = Repeat<usize, Retry, Map<Sleep, Instant, Step<usize, u64>, Count>, u64>;
+
+fn built(tries: usize) -> Built {
+    repeat(0, Retry { tries: tries })
+}
+
+type Written = struct {
+    attempt: usize;
+    tries: usize;
+    pause: Sleep;
+};
+
+impl Future<u64> for Written {
+    mut method& poll(context: &mut Context) -> Option(u64) {
+        while true {
+            let woke = self.pause.poll(context);
+            if !woke.present {
+                return Option(u64)::none();
+            }
+            self.attempt += 1;
+            if self.attempt == self.tries {
+                return Option(u64)::some(woke.unwrap().nanoseconds);
+            }
+            self.pause = pause(self.attempt);
+        }
+        Option(u64)::none()
+    }
+}
+
+fn written(tries: usize) -> Written {
+    Written { attempt: 0, tries: tries, pause: pause(0) }
+}
+
+type Job = OneOf<Built, u64, Timeout<Written, u64>, Option(u64)>;
+
+fn elapsed(woke: Instant) -> u64 {
+    woke.nanoseconds
+}
+
+fn main() {
+    let clock = VirtualTime::new();
+    let by_builders = block_on(built(4), &mut clock);
+    print("builders: four waits end at {by_builders}\n");
+    clock = VirtualTime::new();
+    let by_hand = block_on(written(4), &mut clock);
+    print("by hand: four waits end at {by_hand}\n");
+
+    clock = VirtualTime::new();
+    let chained = block_on(then(pause(0), fn(woke: Instant) -> Sleep { pause(1) }), &mut clock);
+    print("then: {chained.nanoseconds}\n");
+    let (long, short) = block_on(join(map(pause(3), elapsed), map(pause(1), elapsed)), &mut clock);
+    print("join: {long} and {short} at {clock.now.nanoseconds}\n");
+    let first = block_on(select(map(pause(5), elapsed), map(pause(2), elapsed)), &mut clock);
+    print("select: {first}\n");
+    let late = block_on(timeout(pause(4), Nanoseconds { count: 100 }), &mut clock);
+    let soon = block_on(timeout(pause(4), Nanoseconds { count: 200 }), &mut clock);
+    print("timeout: {late.present as usize} then {soon.present as usize} at {clock.now.nanoseconds}\n");
+
+    let executor = Executor<Job, Either<u64, Option(u64)>, VirtualTime>::new(VirtualTime::new());
+    for tries in 1..6 {
+        executor.spawn(Job::left(built(tries)));
+        executor.spawn(Job::right(timeout(written(tries), Nanoseconds { count: 100 })));
+    }
+    let finished = executor.next();
+    while finished.present {
+        let which = finished.unwrap();
+        if which.is_left {
+            print("task of builders finished at {which.left_value()}");
+        } else {
+            print("task by hand finished at {which.right_value().or(0)}");
+        }
+        print(", {executor.len()} left, time {executor.reactor.now.nanoseconds}\n");
+        finished = executor.next();
+    }
+}

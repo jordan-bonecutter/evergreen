@@ -1,0 +1,38 @@
+use std::async::timers::Timers;
+use std::time::instant::Instant;
+
+type Task<F> = struct {
+    future: F;
+    deadline: Option(Instant);
+    queued: Option(Instant);
+};
+
+impl<F> Task<F> {
+    fn new(future: F) -> Self {
+        Self { future: future, deadline: Option(Instant)::none(), queued: Option(Instant)::none() }
+    }
+
+    mut method& arm(key: usize, timers: &mut Timers) {
+        if !self.deadline.present {
+            return;
+        }
+        let deadline = self.deadline.unwrap();
+        if self.queued.present && self.queued.unwrap() <= deadline {
+            return;
+        }
+        timers.push(deadline, key);
+        self.queued = self.deadline;
+    }
+
+    mut method& expire(key: usize, time: Instant, now: Instant, timers: &mut Timers) -> bool {
+        if !self.queued.present || self.queued.unwrap() != time {
+            return false;
+        }
+        self.queued = Option(Instant)::none();
+        if self.deadline.present && self.deadline.unwrap() <= now {
+            return true;
+        }
+        self.arm(key, timers);
+        false
+    }
+}
