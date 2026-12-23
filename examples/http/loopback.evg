@@ -1,6 +1,7 @@
 use platform::system::exit;
 use platform::system::fork;
 use platform::system::wait4;
+use std::buf_reader::BufReader;
 use std::net::socket_addr::SocketAddr;
 use std::net::tcp_listener::TcpListener;
 use std::net::tcp_stream::TcpStream;
@@ -13,9 +14,11 @@ fn pattern(at: usize) -> u8 {
     (at * 7 % 251) as u8
 }
 
-fn read_to_end(stream: &mut TcpStream) -> Vec(u8) {
-    let got = Vec(u8)::new();
-    while stream.read(&mut got, 4096).or(0) != 0 {
+fn read_to_end(reader: &mut BufReader(TcpStream)) -> String {
+    let got = String::new();
+    while reader.fill().or(0) != 0 {
+        got.push_str(reader.buffered());
+        reader.consume(reader.buffered().len);
     }
     got
 }
@@ -25,32 +28,32 @@ fn client(address: SocketAddr) -> isize {
     if !connected.ok {
         return 2;
     }
-    let stream = connected.unwrap();
+    let reader = BufReader(TcpStream)::new(connected.unwrap(), 4096);
     let sent = String::new();
     for i in 0..BYTES {
         sent.push(pattern(i));
     }
-    if stream.write_all(sent.as_str()).is_some() || stream.stop_writing().is_some() {
+    if reader.source.write_all(sent.as_str()).is_some() || reader.source.stop_writing().is_some() {
         return 3;
     }
-    let back = read_to_end(&mut stream);
-    if back.len != BYTES {
+    let back = read_to_end(&mut reader);
+    if back.bytes.len != BYTES {
         return 4;
     }
     for i in 0..BYTES {
-        if back[i] != pattern(BYTES - 1 - i) {
+        if back.bytes[i] != pattern(BYTES - 1 - i) {
             return 5;
         }
     }
     0
 }
 
-fn reversed(bytes: &Vec(u8)) -> String {
-    let text = String::new();
-    for i in 0..bytes.len {
-        text.push(bytes[bytes.len - 1 - i]);
+fn reversed(text: str) -> String {
+    let turned = String::new();
+    for i in 0..text.len {
+        turned.push(text.data[text.len - 1 - i]);
     }
-    text
+    turned
 }
 
 fn serve(listener: &TcpListener) -> bool {
@@ -58,10 +61,10 @@ fn serve(listener: &TcpListener) -> bool {
     if !accepted.ok {
         return false;
     }
-    let stream = accepted.unwrap();
-    let got = read_to_end(&mut stream);
-    print("the peer is on {stream.peer.ip} and sent {got.len} bytes\n");
-    stream.write_all(reversed(&got).as_str()).is_none()
+    let reader = BufReader(TcpStream)::new(accepted.unwrap(), 1000);
+    let got = read_to_end(&mut reader);
+    print("the peer is on {reader.source.peer.ip} and sent {got.len()} bytes\n");
+    reader.source.write_all(reversed(got.as_str()).as_str()).is_none()
 }
 
 fn free_port() -> SocketAddr {

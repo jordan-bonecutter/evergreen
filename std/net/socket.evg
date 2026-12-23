@@ -1,13 +1,11 @@
 use platform::sockets::*;
 use platform::system::close;
-use platform::system::read;
 use std::io_error::IoError;
 use std::net::ipv4::Ipv4;
 use std::net::socket_addr::SocketAddr;
 use std::outcome::Outcome;
 
 const BACKLOG = 128;
-const BROKEN = -5;
 
 type Socket = struct {
     descriptor: isize;
@@ -23,17 +21,6 @@ fn encode(address: SocketAddr) -> array(u8, 16) {
 fn decode(bytes: &array(u8, 16)) -> SocketAddr {
     let port = ((bytes[2] as u16) << 8) | bytes[3] as u16;
     SocketAddr { ip: Ipv4 { octets: [bytes[4], bytes[5], bytes[6], bytes[7]] }, port: port }
-}
-
-fn read_some(descriptor: isize, buffer: &mut array_head(u8 | (), n: ideal room), room: usize, status: &mut isize) -> usize
-    ensures result <= room
-    ensures forall(i: Integer) where 0 <= i && i < result { typeof(buffer[i]) == u8 }
-    ensures forall(i: Integer) where result <= i && i < room { typeof(buffer[i]) == old(typeof(buffer[i])) }
-    by {trustme}
-{
-    let count = read(descriptor, buffer, room);
-    *status = if count > 0 && count as usize > room { BROKEN } else { count };
-    if *status < 0 { 0 } else { count as usize }
 }
 
 impl Socket {
@@ -84,22 +71,12 @@ impl Socket {
         Outcome<SocketAddr, IoError>::ok(decode(&bytes))
     }
 
-    method& receive(into: &mut Vec(u8), most: usize) -> Outcome<usize, IoError>
-        ensures into.len >= old(into.len) && into.len - old(into.len) <= most
-    {
-        if most == 0 {
-            return Outcome<usize, IoError>::ok(0);
+    method& receive(into: &mut array_head(u8, n: ideal room), room: usize) -> Outcome<usize, IoError> {
+        let count = recvfrom(self.descriptor, into, room, 0, 0, 0);
+        if count < 0 {
+            return Outcome<usize, IoError>::err(IoError::of(count));
         }
-        into.reserve(most);
-        let status: isize = 0;
-        update into.initialized_up_to_length with {} by {
-            let count = read_some(self.descriptor, &mut into.data[into.len..into.len + most], most, &mut status);
-            into.len += count;
-        }
-        if status < 0 {
-            return Outcome<usize, IoError>::err(IoError::of(status));
-        }
-        Outcome<usize, IoError>::ok(status as usize)
+        Outcome<usize, IoError>::ok(count as usize)
     }
 
     method& send(bytes: str) -> Outcome<usize, IoError> {
