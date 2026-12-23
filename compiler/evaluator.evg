@@ -462,18 +462,15 @@ impl Evaluator {
     }
 
     method& unoffered(value: Value, name: str) -> String {
-        if value.kind != Value::MODULE || !self.scopes.all.try_index(value.id()).unwrap().instance {
+        if value.kind != Value::MODULE {
             return "there is no `{name}` here";
         }
-        let table = self.scopes.all.try_index(value.id()).unwrap().table;
-        let with = self.scopes.slots.try_index(self.scopes.all.try_index(value.id()).unwrap().slots + self.tree.count(self.scopes.tables.try_index(table).unwrap().list)).unwrap().value.id();
-        for i in 0..self.types.all.len {
-            let info = self.types.all.try_index(i).unwrap();
-            if info.kind == TypeInfo::TRAIT && self.scopes.all.try_index(info.scope).unwrap().table == table {
-                return "`{self.types.show(i)}` as `{self.types.show(with)}` implements it has no member `{name}`";
-            }
+        let scope = *self.scopes.all.try_index(value.id()).unwrap();
+        if !scope.instance {
+            return "there is no `{name}` here";
         }
-        "there is no `{name}` here"
+        let with = self.scopes.slots.try_index(scope.slots + self.tree.count(self.scopes.tables.try_index(scope.table).unwrap().list)).unwrap().value;
+        "`{self.types.show(with.id())}` has no member `{name}` for this trait"
     }
 
     method& owned(scope: usize) -> bool {
@@ -511,6 +508,7 @@ impl Evaluator {
                 let inner = self.scopes.open(scope, self.unrepeated(self.scopes.table(&self.tree, self.tree.item(group, 1), false)));
                 self.scopes.all.try_index(inner).unwrap().captured = true;
                 self.instances.insert(key, inner);
+                self.choose(inner, id, trait);
             }
             let given = self.member(*self.instances.get(&key).unwrap(), name, at);
             if given.is_some() && found.is_some() {
@@ -732,7 +730,31 @@ impl Evaluator {
         self.canonical = true;
         let made = self.call(id, count, self.tree.declarations.try_index(declaration).unwrap().at);
         self.canonical = false;
+        if made.kind == Value::FUNCTION {
+            let inner = self.tree.declarations.try_index(self.functions.try_index(made.id()).unwrap().declaration).unwrap().requires;
+            for i in 0..self.tree.count(inner) {
+                self.dropless(self.tree.item(inner, i), outer);
+            }
+        }
         made
+    }
+
+    mut method& dropless(condition: usize, scope: usize) {
+        let node = *self.tree.nodes.try_index(condition).unwrap();
+        if node.kind != UNARY || Unary::of(&node).operator != NOT {
+            return;
+        }
+        let call = *self.tree.nodes.try_index(Unary::of(&node).operand).unwrap();
+        if call.kind != CALL || self.tree.count(Call::of(&call).arguments) != 1 {
+            return;
+        }
+        let callee = self.eval(Call::of(&call).callee, scope);
+        if callee.kind != Value::BUILTIN || callee.id() != builtin::NEEDS_DROP {
+            return;
+        }
+        let ty = self.type_at(self.binding(Call::of(&call).arguments, 0).value, scope);
+        let info = self.types.all.try_index(ty).unwrap();
+        info.dropless = info.abstract;
     }
 
     method& equating(condition: usize) -> bool {
@@ -1063,7 +1085,7 @@ impl Evaluator {
     mut method& dropping(ty: usize, moving: bool) -> bool {
         let info = *self.types.all.try_index(ty).unwrap();
         if info.abstract {
-            return !self.copies(ty);
+            return !self.copies(ty) && (moving || !info.dropless);
         }
         let hidden = self.unsealed(ty);
         if hidden != 0 {
@@ -1095,7 +1117,19 @@ impl Evaluator {
             union = union || self.types.all.try_index(field).unwrap().kind == TypeInfo::UNION;
         }
         let drop = self.type_member(ty, "drop", 0);
-        !union && drop.is_some() && drop.unwrap().kind == Value::FUNCTION
+        if drop.is_none() || drop.unwrap().kind != Value::FUNCTION {
+            return false;
+        }
+        if !union || !self.patterned(drop.unwrap()) && !self.tree.resolving(self.tree.declarations.try_index(self.functions.try_index(drop.unwrap().id()).unwrap().declaration).unwrap().body) {
+            return true;
+        }
+        for i in 0..fields.count {
+            let field = self.types.field(fields, i).ty;
+            if self.types.all.try_index(field).unwrap().kind == TypeInfo::STRUCT && self.type_member(field, "cast", 0).is_some() {
+                return true;
+            }
+        }
+        false
     }
 
     mut method& instance(of: usize, with: usize) -> usize {
@@ -1364,19 +1398,10 @@ impl Evaluator {
             if self.types.all.try_index(ty).unwrap().is_perfect() {
                 self.fail(self.at(member.value), "a `&T` is what a parameter, a result or a local is; in a field write `&const T` or `&mut T`");
             }
-            self.unnamed(&fields, member.name, self.at(member.value));
             fields.push(Field { name: member.name, ty: ty, offset: 0 });
         }
         self.types.fields.extend(&fields);
         Span { start: self.types.fields.len - fields.len, count: fields.len }
-    }
-
-    method& unnamed(fields: &Vec(Field), name: str, at: usize) {
-        for i in 0..fields.len {
-            if fields[i].name == name {
-                self.fail(at, "the field `{name}` is declared again here; a struct has one field of each name");
-            }
-        }
     }
 
     mut method& members(id: usize) -> Span {

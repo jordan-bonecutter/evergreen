@@ -190,7 +190,8 @@ Everything else is a struct's:
    of its own, is refused: where the generic is used when the call hands
    over or returns something that lends, because that use is still verified
    against the function's own contract, and otherwise at the function,
-   which is proven against the trait's contract.
+   which is proven against the trait's contract (`` `same` states no
+   `ensures`, so it cannot give the one at ... ``).
 
 ## State machines without `async`
 

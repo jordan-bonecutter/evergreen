@@ -92,6 +92,10 @@ type Lowering = struct {
     hidden: usize;
     quantified: usize;
     flipped: usize;
+    odd: bool;
+    mixed: usize;
+    casts: usize;
+    covered: usize;
     entered: Vec(usize);
     recurring: Vec(usize);
     bases: Vec(usize);
@@ -179,6 +183,10 @@ impl Lowering {
             hidden: 0,
             quantified: 0,
             flipped: 0,
+            odd: false,
+            mixed: 0,
+            casts: 0,
+            covered: 0,
             entered: Vec(usize)::new(),
             recurring: Vec(usize)::new(),
             bases: Vec(usize)::new(),
@@ -1089,7 +1097,31 @@ impl Lowering {
     mut method& proposition(node: usize) -> Operand {
         let value = self.expr(node, 0);
         self.fits(value.ty, self.known.boolean, self.evaluator.at(node));
-        value
+        self.settle(value, self.evaluator.at(node))
+    }
+
+    mut method& sure(value: Operand, first: usize, count: usize, at: usize) -> Operand {
+        if count == 0 {
+            return value;
+        }
+        let to = self.temp(self.known.boolean, at);
+        let how: usize = if self.mixed != 0 { Inst::BESIDE } else if self.odd { Inst::AGAINST } else { Inst::FOR };
+        self.emit(Inst::sure(to.place, self.frame(value, at), how, first, count), to.ty, at);
+        to
+    }
+
+    mut method& settle(value: Operand, at: usize) -> Operand {
+        if value.ty != self.known.boolean {
+            return value;
+        }
+        let first = self.covered;
+        self.covered = self.casts;
+        self.sure(value, first, self.casts - first, at)
+    }
+
+    mut method& doubt(place: Place, ty: usize, at: usize) {
+        self.emit(Inst::sure(Place::none(), place, Inst::DOUBT, self.casts, 1), ty, at);
+        self.casts += 1;
     }
 
     method& planed(node: usize) -> usize {
@@ -1159,7 +1191,9 @@ impl Lowering {
         let body = self.proposition(block.tail);
         if all.guard != NONE {
             self.flipped += 1;
+            self.odd = !self.odd;
             let guard = self.proposition(all.guard);
+            self.odd = !self.odd;
             self.flipped -= 1;
             body = self.related(IMPLIES, guard, body, at);
         }
@@ -1420,8 +1454,13 @@ impl Lowering {
     }
 
     mut method& narrow(value: Operand, member: usize, at: usize) {
-        if !self.ghost && self.narrows(value.ty, member) {
-            self.emit(Inst::about(Inst::NARROW, value, member), value.ty, at);
+        if self.narrows(value.ty, member) || value.ty != member && self.widens(member, value.ty) {
+            let inst = Inst::about(Inst::NARROW, value, member);
+            if self.ghost {
+                self.casts += 1;
+                inst.list = self.casts;
+            }
+            self.emit(inst, value.ty, at);
         }
     }
 
@@ -1438,9 +1477,13 @@ impl Lowering {
             self.shield(binary.right);
         }
         self.flipped += (both || operator == IMPLIES) as usize;
-        let left = self.expr(binary.left, 0);
+        self.mixed += both as usize;
+        self.odd = self.odd != (operator == IMPLIES);
+        let left = self.settle(self.expr(binary.left, 0), at);
+        self.odd = self.odd != (operator == IMPLIES);
         self.flipped -= (operator == IMPLIES) as usize;
-        let right = self.expr(binary.right, 0);
+        let right = self.settle(self.expr(binary.right, 0), at);
+        self.mixed -= both as usize;
         self.flipped -= both as usize;
         self.shields.truncate(shielding);
         self.depths.truncate(shielding);
@@ -1457,7 +1500,8 @@ impl Lowering {
         if !related {
             self.fail(at, "this operator cannot relate `{self.show(left.ty)}` and `{self.show(right.ty)}` in a proposition");
         }
-        self.related(operator, left, right, at)
+        let made = self.related(operator, left, right, at);
+        self.settle(made, at)
     }
 
     mut method& shield(node: usize) {
@@ -2680,23 +2724,29 @@ impl Lowering {
     }
 
     mut method& slice(whole: Operand, pointer: Place, range: Binary, at: usize) -> Operand {
-        if self.ghost {
-            self.fail(at, "a proposition cannot slice");
-        }
         let info = *self.evaluator.types.all.try_index(whole.ty).unwrap();
         let low = self.bound(range.left, at);
         let high = self.bound(range.right, at);
         let start = self.step(whole, pointer, low, Inst::SLICED, at);
-        self.ghost = true;
-        self.insts.push(Inst::mark(Inst::GHOST));
+        let stated = self.ghost;
+        if !stated {
+            self.ghost = true;
+            self.insts.push(Inst::mark(Inst::GHOST));
+        }
         let length = if info.kind == TypeInfo::ARRAY { self.constant(Value::count(info.count), at) } else { self.measure(Operand::frame(self.raw, pointer, false), at) };
         let ordered = self.related(AND, self.related(LE, self.constant(Value::count(0), at), low, at), self.related(LE, low, high, at), at);
         let inside = self.related(AND, ordered, self.related(LE, high, length, at), at);
-        self.emit(Inst::claim(inside.place, Inst::INSIDE), inside.ty, at);
+        if stated {
+            self.doubt(inside.place, inside.ty, at);
+        } else {
+            self.emit(Inst::claim(inside.place, Inst::INSIDE), inside.ty, at);
+        }
         let cut = self.related(EQ, self.measure(Operand::frame(self.raw, start, false), at), self.related(SUB, high, low, at), at);
         self.emit(Inst::claim(cut.place, Inst::GIVEN), cut.ty, at);
-        self.insts.push(Inst::mark(Inst::REAL));
-        self.ghost = false;
+        if !stated {
+            self.insts.push(Inst::mark(Inst::REAL));
+            self.ghost = false;
+        }
         let found = Operand::behind(self.evaluator.types.sequence(TypeInfo::ARRAY_HEAD, info.of, 0), start, 0, whole.mutable, whole.perfect);
         found.guard = whole.guard;
         found
@@ -2741,7 +2791,9 @@ impl Lowering {
         while self.kind(current.ty) != TypeInfo::ARRAY {
             let run = if self.kind(current.ty) == TypeInfo::UNION { self.run(current.ty) } else { 0 };
             if run != 0 {
-                self.narrow(current, run, at);
+                if !self.ghost {
+                    self.narrow(current, run, at);
+                }
                 current = current.member(run);
             }
             let to = self.pointee(current.ty);
@@ -2944,7 +2996,7 @@ impl Lowering {
         let same = self.pointee(value.ty) == self.pointee(target);
         let pooled = same && self.kind(value.ty) == TypeInfo::OWNED && self.kind(target) == TypeInfo::SHARED;
         let united = same && self.kind(value.ty) == TypeInfo::SHARED && self.kind(target) == TypeInfo::OWNED;
-        let checked = inward || self.is_member(value.ty, target) || self.relaxed(value.ty, target) || (lent && same) || pooled || united || self.widens(value.ty, target);
+        let checked = inward || self.is_member(value.ty, target) || self.relaxed(value.ty, target) || (lent && same) || pooled || united || self.widens(value.ty, target) || self.widens(target, value.ty);
         if !checked && !self.trusted {
             self.fail(at, "nothing checks a cast from `{self.show(value.ty)}` to `{self.show(target)}`, so it needs a `by \{trustme\}` function");
         }
@@ -3244,10 +3296,15 @@ impl Lowering {
         let given = Vec(Operand)::new();
         let quantified = self.quantified;
         self.flipped += 1;
+        self.mixed += 1;
+        let first = self.covered;
         for i in 0..count {
             let argument = self.expr(self.evaluator.binding(arguments, i).value, 0);
             given.push(if self.repeated(&given, argument) { self.related(ADD, argument, self.constant(Value::count(0), at), at) } else { argument });
         }
+        let cast = self.casts - first;
+        self.covered = self.casts;
+        self.mixed -= 1;
         self.flipped -= 1;
         if self.quantified != quantified {
             self.fail(at, "an argument of a `prop` cannot hold a `forall`");
@@ -3261,10 +3318,12 @@ impl Lowering {
                     self.recurring.push(prop);
                 }
                 self.shrinks(i, arguments, at);
-                return self.atom(prop, &given, at);
+                let named = self.atom(prop, &given, at);
+                return self.sure(named, first, cast, at);
             }
         }
-        self.expand(prop, &given, at)
+        let value = self.expand(prop, &given, at);
+        self.sure(value, first, cast, at)
     }
 
     method& repeated(given: &Vec(Operand), argument: Operand) -> bool {
@@ -3297,9 +3356,13 @@ impl Lowering {
         self.entered.push(self.flipped);
         self.bases.push(base);
         self.strays.push(Option(usize)::none());
+        let casts = self.casts;
         let first = self.reads.len;
         let value = self.proposition(declaration.body);
         let stray = self.strays.pop().unwrap();
+        if casts != self.casts && self.recurring.contains(&prop) {
+            self.fail(at, "`{declaration.name}` mentions itself, so it cannot change a type with `as`: cast the argument where it is called");
+        }
         self.bases.pop();
         self.entered.pop();
         self.unfolding.pop();
@@ -3504,7 +3567,12 @@ impl Lowering {
                 return self.deref(pointer, at);
             }
             self.flipped += 1;
+            self.odd = !self.odd;
             let inner = self.expr(unary.operand, expected);
+            if self.ghost {
+                inner = self.settle(inner, at);
+            }
+            self.odd = !self.odd;
             self.flipped -= 1;
             return if unary.operator == NEG { self.send(inner, "neg", at) } else { self.negate(inner, at) };
         }

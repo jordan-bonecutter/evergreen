@@ -292,8 +292,10 @@ Bounds known only at run time ask instead: `text.try_slice(from, to)` and
 implicitly, except that a `T` fits where `T | ()` is wanted and a reference
 where one that may write less is. `as` calls `S::cast(T)` when the source type has one.
 
-A union cast to one of its members is a proof obligation. The struct that
-holds the union says which member is there:
+A union cast to one of its members is a proof obligation, and so is one
+cast to a smaller union (`x as (u8 | u64)` from `u8 | u64 | ()` proves it
+holds one of those). The struct that holds the union says which member is
+there:
 
 ```evg
 } where {
@@ -374,8 +376,11 @@ holding one does this in its `drop`, on every path, as `Option` and
 `Result` do. A type needs no drop when it has no `drop` and holds nothing
 that needs one (numbers, `bool`, `()`, references, `!Copy` types without a
 `drop`, and structs, tuples, arrays and unions of those); a union of such
-members is dropped as nothing. An unknown `T` needs one unless it is
-`Copy`. `std::mem::forget` is the one way past the rule: a `by {trustme}`
+members is dropped as nothing. A `drop` that only says what a union field
+holds (`let`s of `self.field as M` under `if self.field`, or a pattern's)
+does nothing then, so `Option<u64>` needs none; any other `drop` is run. An
+unknown `T` needs one unless it is `Copy` or the generic says `where
+!needs_drop(T)`, which each use proves. `std::mem::forget` is the one way past the rule: a `by {trustme}`
 function that skips the value's drop.
 
 A `&mut` slice lent to a call forgets the items inside it and no others. The
