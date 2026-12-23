@@ -86,6 +86,30 @@ impl Tree {
         self.add(Node { kind: FACT, at: at, payload: Fact { name: name, value: value, trusted: false } })
     }
 
+    method& resolving(node: usize) -> bool {
+        let found = *self.nodes.try_index(node).unwrap();
+        if found.kind == BLOCK {
+            let block = Block::of(&found);
+            for i in 0..self.count(block.statements) {
+                if !self.resolving(self.item(block.statements, i)) {
+                    return false;
+                }
+            }
+            return self.resolving(block.tail);
+        }
+        if found.kind == IF {
+            let branch = If::of(&found);
+            return self.resolving(branch.condition) && self.resolving(branch.then) && self.resolving(branch.otherwise);
+        }
+        if found.kind == LET {
+            return self.resolving(Let::of(&found).value);
+        }
+        if found.kind == CAST {
+            return self.resolving(Cast::of(&found).value);
+        }
+        found.kind == NONE || found.kind == FIELD && self.nodes.try_index(Access::of(&found).base).unwrap().kind == NAME
+    }
+
     mut method& declare(declaration: Declaration) -> usize {
         self.declarations.push(declaration);
         self.declarations.len - 1

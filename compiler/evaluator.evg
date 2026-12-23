@@ -732,7 +732,31 @@ impl Evaluator {
         self.canonical = true;
         let made = self.call(id, count, self.tree.declarations.try_index(declaration).unwrap().at);
         self.canonical = false;
+        if made.kind == Value::FUNCTION {
+            let inner = self.tree.declarations.try_index(self.functions.try_index(made.id()).unwrap().declaration).unwrap().requires;
+            for i in 0..self.tree.count(inner) {
+                self.dropless(self.tree.item(inner, i), outer);
+            }
+        }
         made
+    }
+
+    mut method& dropless(condition: usize, scope: usize) {
+        let node = *self.tree.nodes.try_index(condition).unwrap();
+        if node.kind != UNARY || Unary::of(&node).operator != NOT {
+            return;
+        }
+        let call = *self.tree.nodes.try_index(Unary::of(&node).operand).unwrap();
+        if call.kind != CALL || self.tree.count(Call::of(&call).arguments) != 1 {
+            return;
+        }
+        let callee = self.eval(Call::of(&call).callee, scope);
+        if callee.kind != Value::BUILTIN || callee.id() != builtin::NEEDS_DROP {
+            return;
+        }
+        let ty = self.type_at(self.binding(Call::of(&call).arguments, 0).value, scope);
+        let info = self.types.all.try_index(ty).unwrap();
+        info.dropless = info.abstract;
     }
 
     method& equating(condition: usize) -> bool {
@@ -1063,7 +1087,7 @@ impl Evaluator {
     mut method& dropping(ty: usize, moving: bool) -> bool {
         let info = *self.types.all.try_index(ty).unwrap();
         if info.abstract {
-            return !self.copies(ty);
+            return !self.copies(ty) && (moving || !info.dropless);
         }
         let hidden = self.unsealed(ty);
         if hidden != 0 {
@@ -1095,7 +1119,7 @@ impl Evaluator {
             union = union || self.types.all.try_index(field).unwrap().kind == TypeInfo::UNION;
         }
         let drop = self.type_member(ty, "drop", 0);
-        !union && drop.is_some() && drop.unwrap().kind == Value::FUNCTION
+        drop.is_some() && drop.unwrap().kind == Value::FUNCTION && !(union && (self.patterned(drop.unwrap()) || self.tree.resolving(self.tree.declarations.try_index(self.functions.try_index(drop.unwrap().id()).unwrap().declaration).unwrap().body)))
     }
 
     mut method& instance(of: usize, with: usize) -> usize {
