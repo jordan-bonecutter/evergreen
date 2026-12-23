@@ -283,6 +283,9 @@ impl Check {
         }
         let parts = *self.parts.try_index(place.slot).unwrap();
         let entire = ty == self.slot(place.slot).ty || self.lowering.is_member(ty, self.slot(place.slot).ty);
+        if entire && self.slot(place.slot).incoming.is_some() {
+            self.redropped(at);
+        }
         let inner = self.whole(ty, at);
         for i in 0..parts.count {
             let leaf = self.leaf(parts, i);
@@ -295,6 +298,12 @@ impl Check {
             }
             *self.live.try_index(*self.starts.try_index(place.slot).unwrap() + i).unwrap() = false;
             *self.moves.try_index(place.slot).unwrap() = at;
+        }
+    }
+
+    mut method& redropped(at: usize) {
+        if self.borrows.destructs(self.lowering, self.current) {
+            self.fail(at, "`self` is moved whole inside its own `drop`, so it would be dropped again");
         }
     }
 
