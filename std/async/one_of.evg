@@ -2,46 +2,26 @@ use std::async::context::Context;
 use std::async::either::Either;
 use std::async::future::Future;
 
-type OneOf<A: Future<T>, T, B: Future<U>, U> = struct {
-    left: Option(A);
-    right: Option(B);
-};
-
-impl<A, T, B, U> OneOf<A, T, B, U> {
-    fn left(future: A) -> Self {
-        Self { left: Option(A)::some(future), right: Option(B)::none() }
-    }
-
-    fn right(future: B) -> Self {
-        Self { left: Option(A)::none(), right: Option(B)::some(future) }
-    }
-}
+type OneOf<A: Future<T>, T, B: Future<U>, U> = pattern { Left(A), Right(B) };
 
 impl<A, T, B, U> Future<Either<T, U>> for OneOf<A, T, B, U> {
     mut method& poll(context: &mut Context) -> Option(Either<T, U>) {
-        if self.left.present {
-            let left = self.left.take();
-            let ready = left.poll(context);
-            if ready.present {
-                return Option(Either<T, U>)::some(Either<T, U>::left(ready.unwrap()));
+        match self {
+            Left(future) => {
+                let ready = future.poll(context);
+                if ready.present { Option(Either<T, U>)::some(Either<T, U>::Left(ready.unwrap())) } else { Option(Either<T, U>)::none() }
             }
-            self.left = Option(A)::some(left);
-        }
-        if self.right.present {
-            let right = self.right.take();
-            let ready = right.poll(context);
-            if ready.present {
-                return Option(Either<T, U>)::some(Either<T, U>::right(ready.unwrap()));
+            Right(future) => {
+                let ready = future.poll(context);
+                if ready.present { Option(Either<T, U>)::some(Either<T, U>::Right(ready.unwrap())) } else { Option(Either<T, U>)::none() }
             }
-            self.right = Option(B)::some(right);
         }
-        Option(Either<T, U>)::none()
     }
 }
 
 fn choose<S, A: Future<T>, T, B: Future<U>, U, L: Call<S, A>, R: Call<S, B>>(right: bool, state: S, left: L, other: R) -> OneOf<A, T, B, U> {
     if right {
-        return OneOf<A, T, B, U>::right(other(state));
+        return OneOf<A, T, B, U>::Right(other(state));
     }
-    OneOf<A, T, B, U>::left(left(state))
+    OneOf<A, T, B, U>::Left(left(state))
 }

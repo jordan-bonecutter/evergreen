@@ -1,0 +1,174 @@
+const CENTRE: i64 = 2048;
+const LARGEST: i64 = 4095;
+const WRAP: i64 = 16383;
+
+type Deep = struct {
+    width: usize;
+    height: usize;
+    samples: Vec(u16);
+};
+
+fn limited(value: i64) -> u16 {
+    let at = value & WRAP;
+    let sample: i64 = if at < CENTRE { CENTRE + at } else if at < 8192 { LARGEST } else if at < 16384 - CENTRE { 0 } else { at - (16384 - CENTRE) };
+    sample as u16
+}
+
+fn clamped(value: i64) -> u8 {
+    (value.max(0).min(LARGEST) >> 4) as u8
+}
+
+fn red_of(luma: i64, red: i64) -> u8 {
+    clamped(luma + ((91881 * (red - CENTRE) + 32768) >> 16))
+}
+
+fn green_of(luma: i64, blue: i64, red: i64) -> u8 {
+    clamped(luma + ((-22554 * (blue - CENTRE) + 32768 - 46802 * (red - CENTRE)) >> 16))
+}
+
+fn blue_of(luma: i64, blue: i64) -> u8 {
+    clamped(luma + ((116130 * (blue - CENTRE) + 32768) >> 16))
+}
+
+fn descaled(value: i64, shift: i64) -> i64 {
+    (value + (1 << (shift - 1))) >> shift
+}
+
+fn even_odd(c0: i64, c1: i64, c2: i64, c3: i64, c4: i64, c5: i64, c6: i64, c7: i64, shift: i64, into: &mut array(i64, 8)) {
+    let z1 = (c2 + c6) * 4433;
+    let even2 = z1 - c6 * 15137;
+    let even3 = z1 + c2 * 6270;
+    let even0 = (c0 + c4) << 13;
+    let even1 = (c0 - c4) << 13;
+    let t10 = even0 + even3;
+    let t13 = even0 - even3;
+    let t11 = even1 + even2;
+    let t12 = even1 - even2;
+    let y1 = c7 + c1;
+    let y2 = c5 + c3;
+    let y3 = c7 + c3;
+    let y4 = c5 + c1;
+    let y5 = (y3 + y4) * 9633;
+    let w3 = y3 * -16069 + y5;
+    let w4 = y4 * -3196 + y5;
+    let w1 = y1 * -7373;
+    let w2 = y2 * -20995;
+    let odd0 = c7 * 2446 + w1 + w3;
+    let odd1 = c5 * 16819 + w2 + w4;
+    let odd2 = c3 * 25172 + w2 + w3;
+    let odd3 = c1 * 12299 + w1 + w4;
+    into[0] = descaled(t10 + odd3, shift);
+    into[7] = descaled(t10 - odd3, shift);
+    into[1] = descaled(t11 + odd2, shift);
+    into[6] = descaled(t11 - odd2, shift);
+    into[2] = descaled(t12 + odd1, shift);
+    into[5] = descaled(t12 - odd1, shift);
+    into[3] = descaled(t13 + odd0, shift);
+    into[4] = descaled(t13 - odd0, shift);
+}
+
+impl Deep {
+    fn new(width: usize, height: usize) -> Deep {
+        Deep { width: width, height: height, samples: Vec(u16)::filled(0, width * height) }
+    }
+
+    mut method& idct(coefficients: &array(i32, 64), column: usize, row: usize) {
+        let work: array(i64, 64) = [0; 64];
+        let line: array(i64, 8) = [0; 8];
+        for x in 0..8 {
+            even_odd(coefficients[x] as i64, coefficients[8 + x] as i64, coefficients[16 + x] as i64, coefficients[24 + x] as i64,
+                coefficients[32 + x] as i64, coefficients[40 + x] as i64, coefficients[48 + x] as i64, coefficients[56 + x] as i64, 12, &mut line);
+            for y in 0..8 {
+                work[8 * y + x] = line[y] as i32 as i64;
+            }
+        }
+        for y in 0..8 {
+            even_odd(work[8 * y], work[8 * y + 1], work[8 * y + 2], work[8 * y + 3], work[8 * y + 4], work[8 * y + 5], work[8 * y + 6], work[8 * y + 7], 17, &mut line);
+            let at = (8 * row + y) * self.width + 8 * column;
+            if at <= self.samples.len && self.samples.len - at >= 8 {
+                for x in 0..8 {
+                    self.samples[at + x] = limited(line[x]);
+                }
+            }
+        }
+    }
+
+    method& sample(x: usize, y: usize) -> i64 {
+        let found = self.samples.try_index(y.min(self.height - 1) * self.width + x.min(self.width - 1));
+        if found.is_none() { 0 } else { *found.unwrap() as i64 }
+    }
+
+    method& sum(x: usize, near: usize, far: usize, tall: bool) -> i64 {
+        if tall { 3 * self.sample(x, near) + self.sample(x, far) } else { self.sample(x, near) }
+    }
+
+    method& line(y: usize, across: usize, down: usize, most_across: usize, most_down: usize, width: usize, height: usize, smooth: bool, into: &mut Vec(i64))
+        where most_across > 0 && most_down > 0
+    {
+        let wide = 2 * across == most_across;
+        let tall = 2 * down == most_down;
+        let even = (wide || across == most_across) && (tall || down == most_down);
+        let out = into.len;
+        if !(smooth && even && (wide || tall) && (!wide || width > 2) && width > 0 && height > 0) {
+            let source = y * down / most_down;
+            for x in 0..out {
+                into[x] = self.sample(x * across / most_across, source);
+            }
+            return;
+        }
+        let line = if tall { y / 2 } else { y };
+        let near = line.min(height - 1);
+        let far: usize = if !tall { near } else if y % 2 == 0 { if near == 0 { 0 } else { near - 1 } } else { (near + 1).min(height - 1) };
+        if !wide {
+            let bias: i64 = if y % 2 == 0 { 1 } else { 2 };
+            for x in 0..out {
+                into[x] = (3 * self.sample(x, near) + self.sample(x, far) + bias) >> 2;
+            }
+            return;
+        }
+        for x in 0..out {
+            let column = x / 2;
+            let this = self.sum(column, near, far, tall);
+            if x % 2 == 0 {
+                let left = if column == 0 { 4 * this } else { 3 * this + self.sum(column - 1, near, far, tall) };
+                into[x] = if tall { (left + 8) >> 4 } else { (left + 1) >> 2 };
+            } else {
+                let right = if column + 1 >= width { 4 * this } else { 3 * this + self.sum(column + 1, near, far, tall) };
+                into[x] = if tall { (right + 7) >> 4 } else { (right + 2) >> 2 };
+            }
+        }
+    }
+}
+
+fn ycc_pixels(luma: &Vec(i64), blue: &Vec(i64), red: &Vec(i64), out: &mut Vec(u8), at: usize, width: usize) {
+    let x: usize = 0;
+    let place = at;
+    while x < width && x < luma.len && x < blue.len && x < red.len && place <= out.len && out.len - place >= 3 {
+        let y = luma[x];
+        out[place] = red_of(y, red[x]);
+        out[place + 1] = green_of(y, blue[x], red[x]);
+        out[place + 2] = blue_of(y, blue[x]);
+        x += 1;
+        place += 3;
+    }
+}
+
+fn rgb_pixels(first: &Vec(i64), second: &Vec(i64), third: &Vec(i64), out: &mut Vec(u8), at: usize, width: usize) {
+    let x: usize = 0;
+    let place = at;
+    while x < width && x < first.len && x < second.len && x < third.len && place <= out.len && out.len - place >= 3 {
+        out[place] = clamped(first[x]);
+        out[place + 1] = clamped(second[x]);
+        out[place + 2] = clamped(third[x]);
+        x += 1;
+        place += 3;
+    }
+}
+
+fn grey_pixels(luma: &Vec(i64), out: &mut Vec(u8), at: usize, width: usize) {
+    let x: usize = 0;
+    while x < width && x < luma.len && at <= out.len && out.len - at > x {
+        out[at + x] = clamped(luma[x]);
+        x += 1;
+    }
+}

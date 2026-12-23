@@ -139,32 +139,66 @@ impl Borrows {
         let mark = self.order.len;
         let outer = self.lowest;
         self.depth = depth + 1;
-        let settled = false;
-        while !settled {
-            self.summaries.try_index(index).unwrap().status = Summary::ACTIVE;
-            self.summaries.try_index(index).unwrap().low = depth;
-            self.lowest = usize::MAX;
-            let before = self.growth;
-            self.callees(lowering, index);
-            self.analyse(lowering, index);
-            if self.lowest < depth {
-                self.summaries.try_index(index).unwrap().status = Summary::WAITING;
-                self.summaries.try_index(index).unwrap().low = self.lowest;
-                self.order.push(index);
-                settled = true;
-            } else if self.lowest == depth && self.growth != before {
-                self.finish(mark, Summary::NEW);
-            } else {
-                self.finish(mark, Summary::DONE);
-                self.summaries.try_index(index).unwrap().status = Summary::DONE;
-                self.lowest = usize::MAX;
-                settled = true;
+        self.summaries.try_index(index).unwrap().status = Summary::ACTIVE;
+        self.summaries.try_index(index).unwrap().low = depth;
+        self.lowest = usize::MAX;
+        self.callees(lowering, index);
+        self.examine(lowering, index);
+        if self.lowest < depth {
+            self.summaries.try_index(index).unwrap().status = Summary::WAITING;
+            self.summaries.try_index(index).unwrap().low = self.lowest;
+            self.order.push(index);
+        } else {
+            self.order.push(index);
+            if self.lowest == depth {
+                self.settle(lowering, mark);
             }
+            self.finish(mark, Summary::DONE);
+            self.lowest = usize::MAX;
         }
         self.depth = depth;
         if outer < self.lowest {
             self.lowest = outer;
         }
+    }
+
+    mut method& settle(lowering: &mut Lowering, mark: usize) {
+        let again = true;
+        while again {
+            again = false;
+            for i in mark..self.order.len {
+                let member = *self.order.try_index(i).unwrap();
+                if self.summaries.try_index(member).unwrap().seen != self.inputs(lowering, member) {
+                    self.examine(lowering, member);
+                    again = true;
+                }
+            }
+        }
+    }
+
+    mut method& examine(lowering: &mut Lowering, index: usize) {
+        let seen = self.inputs(lowering, index);
+        self.summaries.try_index(index).unwrap().seen = seen;
+        let before = self.growth;
+        self.analyse(lowering, index);
+        if self.growth != before {
+            self.summaries.try_index(index).unwrap().version += 1;
+        }
+    }
+
+    method& inputs(lowering: &Lowering, index: usize) -> usize {
+        let total = self.summaries.try_index(index).unwrap().version;
+        let ghost = false;
+        let insts = &lowering.program.routines.try_index(index).unwrap().insts;
+        for next in 0..insts.len {
+            let inst = insts[next];
+            if inst.kind == Inst::GHOST || inst.kind == Inst::REAL {
+                ghost = inst.kind == Inst::GHOST;
+            } else if !ghost && inst.kind == Inst::CALL {
+                total += self.summaries.try_index(inst.number).unwrap().version;
+            }
+        }
+        total
     }
 
     mut method& finish(mark: usize, status: usize) {

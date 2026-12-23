@@ -7,7 +7,6 @@ leave after one run.
 
 - `checked_mul` exists only on unsigned types; a signed one needs its overflow proven per sign. leftover. open.
 - A function given for a trait whose `call` has an `ensures` is proven against it, but each use of the generic is verified against the function's own contract, so a function without the `ensures` is refused at the generic's `ensures`, not at the use (LAMBDAS.md open 6). wrong-message, workaround-forcing. open.
-- A `&mut` to an `Option`'s payload whose call result is kept in a local is refused ("must be used at once"), so `OneOf` still moves its future out, polls and moves it back; `Then`, `Fill` and `Accept` no longer do. `std/async/one_of.evg`. workaround-forcing. open.
 - A generic function whose type parameter appears only in its result cannot be called without it (`OneOf` aliases). `std/async/`. workaround-forcing. open.
 - An owner may be written in place while a `&const` view of it lives, so no type can hold a fact about borrowed bytes. Writing an item, a local or a callee-written item under a live reference is allowed; reallocating, freeing, moving, reassigning, `pop`, `truncate` and `clear` are refused; facts through the view are forgotten on the write. needs Jordan.
 - `HashMap` states no facts (`keys.len == values.len`, slots a power of two, entries at most `keys.len`), so its ten lookups are `try_index(..).unwrap()`; it is still `ideal fn HashMap(K, V)`. Needs a forall over the slots' values and an `update` per insert. `std/map.evg`. leftover. open.

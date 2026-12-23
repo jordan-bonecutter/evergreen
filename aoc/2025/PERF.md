@@ -39,6 +39,22 @@ the day's `evg/main.evg`; "run" is the program on `input.txt`.
 | perf-guard | imported `const` arrays indexed from program data (5c45629d); an element at a literal index is an offset (f2253166) | 6,938 | +0.2%, of which -0.03% on the same source (the rest is the source) |
 | 3b50dabf | take5 as `regalloc` merged it | 6,951 | |
 | 482070f6 | regalloc: a routine saves the preserved registers only once it is past its early returns | 6,918 | -0.5% |
+| 328b19d1 | allocator-core: `Vec<T, A = Global>`, default type arguments | 6,942 | -0.1% over 3b50dabf |
+| fb37834b | take5 with jpeg-turbo5 and perf-guard run 7 | 6,953 | +0.2% |
+| 7fd62bf9 | jank-guard run 3: an `ensures` no longer assumes the facts of the structs it reads; `Grid` proves its index | 6,774 | -2.6% |
+| b0eba366 | regalloc: registers saved late | 6,781 | +0.1% |
+| 7a6b7afb | result-types: +0.07% on the same source; the rest is its 240 lines, which cost 135M to check because lowering a function early (`ahead` calls `function`) makes all of lowering one cycle of calls | 6,987 | +3.0% |
+| a20a402e | patterns: +0.1% on the same source; the rest is 519 more compiler lines, spread over the new parser, lowering and verifier routines with no one routine standing out | 7,226 | +3.4% |
+| perf-guard | the borrow summaries of a cycle of calls re-check only the routines whose callees' summaries grew (83cf53ef), same output | 6,813 | -5.7% |
+| perf-guard | a single-caller routine is spliced into its caller's loops and a branch to the next instruction is not emitted (0d4ec0c5); `gives_other` split (132fdde4) | 6,800 | -0.2% |
+
+Where self-compile went on 2026-12-23, from 6,370 (c0112fd0) to 7,226
+(a20a402e), +13%: today's compiler compiles c0112fd0's source in 5,919,
+7% less than that morning's did, so no pass is slower than it was. All the
+growth is source: 2,018 more compiler lines (+8.3%) cost 889M (+15%). About
+0.3M a line is usual; dearer were jank-guard run 2 (130M for 140 lines: the
+division obligation and proven `str` slices, which every program pays),
+result-types (135M for 240 lines) and patterns (224M for 519 lines).
 
 ## Days
 
@@ -64,6 +80,13 @@ Compile / run, Evergreen.
 | perf-guard | 148 / 1.5 | 207 / 0.4 | 138 / 1.8 | 154 / 13.5 | 212 / 1.8 | 164 / 1.7 | 144 / 0.6 | 239 / 141 | 264 / 69.3 | 231 / 88.1 | 180 / 3.0 | 280 / 3.7 |
 | 3b50dabf | 148 / 1.5 | 207 / 0.4 | 139 / 1.8 | 155 / 13.5 | 212 / 1.8 | 164 / 1.7 | 145 / 0.6 | 239 / 141 | 263 / 69.3 | 231 / 88.2 | 180 / 3.0 | 280 / 3.7 |
 | 482070f6 | 148 / 1.5 | 206 / 0.4 | 138 / 1.8 | 154 / 13.5 | 211 / 1.8 | 163 / 1.7 | 144 / 0.6 | 238 / 141 | 263 / 69.3 | 230 / 88.2 | 179 / 3.0 | 279 / 3.7 |
+| 328b19d1 | 150 / 1.5 | 209 / 0.4 | 141 / 1.8 | 157 / 13.5 | 214 / 1.8 | 166 / 1.7 | 148 / 0.6 | 241 / 141 | 266 / 68.3 | 233 / 87.5 | 182 / 3.0 | 282 / 3.7 |
+| fb37834b | 150 / 1.5 | 208 / 0.4 | 140 / 1.8 | 157 / 13.5 | 214 / 1.8 | 165 / 1.7 | 147 / 0.6 | 240 / 141 | 265 / 68.3 | 232 / 87.4 | 182 / 3.0 | 281 / 3.7 |
+| 7fd62bf9 | 143 / 1.5 | 199 / 0.4 | 133 / 1.8 | 149 / 13.5 | 205 / 1.8 | 158 / 1.7 | 140 / 0.6 | 232 / 141 | 260 / 68.7 | 223 / 87.4 | 174 / 3.0 | 272 / 3.7 |
+| b0eba366 | 142 / 1.5 | 199 / 0.4 | 133 / 1.8 | 149 / 13.5 | 204 / 1.8 | 158 / 1.7 | 140 / 0.6 | 231 / 141 | 259 / 67.6 | 223 / 87.4 | 174 / 3.0 | 272 / 3.7 |
+| 7a6b7afb | 142 / 1.5 | 199 / 0.4 | 133 / 1.8 | 149 / 13.5 | 204 / 1.8 | 158 / 1.7 | 140 / 0.6 | 232 / 141 | 260 / 67.6 | 223 / 87.4 | 174 / 3.0 | 272 / 3.7 |
+| a20a402e | 142 / 1.5 | 199 / 0.4 | 133 / 1.8 | 149 / 13.5 | 204 / 1.8 | 158 / 1.7 | 140 / 0.6 | 231 / 141 | 259 / 67.9 | 223 / 87.5 | 174 / 3.0 | 271 / 3.7 |
+| perf-guard | 142 / 1.5 | 198 / 0.4 | 133 / 1.8 | 149 / 13.5 | 204 / 1.8 | 157 / 1.7 | 140 / 0.6 | 231 / 141 | 263 / 57.7 | 222 / 87.4 | 174 / 3.0 | 270 / 3.7 |
 Day 8 went from 342 to 456 at 33d98d0 on purpose: the branch-free merge
 runs more instructions in fewer cycles (193M against 207M). At 2ef4dc75 it
 sorts with `sort_by_key`, a radix sort: 141M instructions and 67M cycles
@@ -98,6 +121,43 @@ the ray tracer renders stairs 32x18.
 | perf-guard | 2,636 | 786 | 152 | 140 | 3,106 | 1,995 |
 | 3b50dabf | 2,636 | 786 | 152 | 140 | 3,050 | 1,939 |
 | 482070f6 | 2,636 | 785 | 150 | 138 | 2,851 | 1,939 |
+| a20a402e | 2,635 | 784 | 150 | 138 | 2,843 | 1,935 |
+| perf-guard | 2,635 | 777 | 150 | 138 | 2,678 | 1,885 |
+
+## Day 9 against rustc
+
+69.3M for three runs, then 67.9M at a20a402e, now 57.7M against rustc's
+28.3M. `Grid` proving its index (7fd62bf9) cost 0.4M at the time; under
+today's compiler the proven form is 0.6M cheaper than the old one.
+`reach` (101 instructions, five calls, all from `flood_outside`) was never
+spliced: the earlier `LIMIT` experiment spliced everything under a larger
+size and grew self-compile 18%, and splicing every single-caller routine
+grows it 3.2%. Splicing a single-caller routine only where its caller
+calls it inside a loop gives the whole gain of writing `reach` out by hand
+(67.9 -> 57.7) and makes self-compile 0.3% faster.
+
+What rustc's flood does per neighbour in about 24 instructions and ours in
+about 65, by size:
+
+1. `outside[cell] = true` after `outside[cell]` was read computes the
+   whole grid index again (about 16 instructions); rustc stores through the
+   address it read. The read and the write are separated by the join of
+   `wall[cell] || outside[cell]`, which `repeats` does not look across.
+2. `outside` and `reached` have their address taken, so `columns`, `rows`,
+   the cell pointer and the `Vec` length are loaded from the frame at every
+   access (about 6); rustc keeps them in registers.
+3. `pop` tests the length the `while` just tested, and `unwrap` tests the
+   `Option` flag after a join that already knows it (about 6).
+4. `||` is made into a value and tested again (about 3).
+
+The grid index itself: two bound tests, `imul`, `add`, load of the cell
+pointer and the byte, 8 instructions once the fields are in registers;
+rustc's `Vec<Vec<bool>>` pays the same with a second bounds test instead
+of the `imul`. Outside the flood: `Vec::filled` is 10% of the run, a store
+loop of 6 instructions per byte where rustc gets zeroed pages from
+`calloc` (a bulk fill for any `T` needs a `trustme` primitive like
+`std::mem::initialize_block`); and in `solve`, `abs`, `max` and `min` are
+branches (about 12 instructions a pair more than rustc's `cmov`s).
 
 Tried and not merged, because self-compile got slower and no day got faster:
 `hoist-loads` (c1627e06, loads through a reference lifted out of loops with
@@ -123,4 +183,6 @@ Where the frame traffic comes from is in `doc/ARCHITECTURE.md`.
 |--------|---------------:|----------------:|---------------:|
 | ed7cc9ea | 330.9 | 418.0 | 421.2 |
 | perf-guard | 324.6 | 406.2 | 413.8 |
+| a20a402e | 324.8 | 406.4 | 414.1 |
+| perf-guard run 8 | 323.7 | 404.8 | 413.9 |
 | cjpeg | 98.7 | 168.6 | 143.8 |

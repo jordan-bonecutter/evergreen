@@ -555,10 +555,27 @@ impl Verifier {
         }
         let of = self.lowering.pointee(inst.ty);
         let spot = self.behind(inst.pointer);
+        let members = Vec(Cell)::new();
+        self.narrowed_to(spot, of, &mut members);
         self.handed(spot, of);
         self.release();
         self.sweep();
         self.surrender(spot, of, self.read(self.spot(inst.pointer), self.lowering.raw), usize::MAX);
+        for i in 0..members.len {
+            self.label(members[i].spot(), members[i].ty, members[i].term);
+        }
+    }
+
+    method& narrowed_to(spot: Spot, of: usize, kept: &mut Vec(Cell)) {
+        if self.lowering.kind(of) == TypeInfo::UNION {
+            return;
+        }
+        for j in 0..self.cells.len {
+            let cell = self.cells[j];
+            if cell.kind == Cell::TAG && cell.region == spot.region && cell.offset == spot.offset && self.lowering.is_member(cell.ty, of) {
+                kept.push(cell);
+            }
+        }
     }
 
     mut method& surrender(spot: Spot, ty: usize, pointer: usize, words: usize) {
@@ -1991,6 +2008,12 @@ impl Verifier {
             if inst.number == Inst::SMALLER {
                 self.lowering.fail(inst.at, "cannot prove the first argument is smaller than the lemma's own and not negative");
             }
+            if inst.number == Inst::COVERS {
+                self.lowering.fail(inst.at, "this `match` does not cover every variant");
+            }
+            if inst.number == Inst::APART {
+                self.lowering.fail(inst.at, "cannot prove exactly one variant is active: this one may be active with another, or none may be");
+            }
             if self.clause == "" {
                 self.lowering.fail(inst.at, "cannot prove this fact");
             }
@@ -2323,15 +2346,8 @@ impl Verifier {
                 continue;
             }
             let pointer = self.read(self.spot(argument.place), self.lowering.raw);
-            if !self.aimed(pointer) {
-                continue;
-            }
-            let spot = self.target(pointer);
-            for j in 0..self.cells.len {
-                let cell = self.cells[j];
-                if cell.kind == Cell::TAG && cell.region == spot.region && cell.offset == spot.offset && self.lowering.is_member(cell.ty, of) {
-                    kept.push(cell);
-                }
+            if self.aimed(pointer) {
+                self.narrowed_to(self.target(pointer), of, &mut kept);
             }
         }
         kept
