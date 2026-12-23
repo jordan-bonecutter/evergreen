@@ -725,7 +725,7 @@ impl Verifier {
 
     mut method& region(count: usize, shared: bool) -> usize {
         for i in 0..count {
-            self.exposed.push(Exposure { shared: shared, remote: shared, vague: false, held: 0, origin: Origin::none(), planes: Span { start: 0, count: 0 } });
+            self.exposed.push(Exposure { shared: shared, remote: shared, vague: false, held: 0, origin: Origin::none(), planes: Span { start: 0, count: 0 }, frozen: false });
         }
         self.exposed.len - count
     }
@@ -1417,6 +1417,18 @@ impl Verifier {
         values
     }
 
+    mut method& freeze(spot: Spot) {
+        let live = self.read(spot, self.lowering.raw);
+        let values = self.contents(self.behind_spot(spot));
+        let frozen = self.prover.fresh("pointer");
+        let region = self.region(1, true);
+        self.exposed.try_index(region).unwrap().frozen = true;
+        self.aim(frozen, Spot { region: region, offset: 0 });
+        self.valued = true;
+        self.remember(Cell { region: region, offset: 0, size: FAR, term: values, ty: self.lowering.integer, kind: Cell::VALUES });
+        self.write(spot, self.lowering.raw, frozen);
+    }
+
     mut method& valued_at(values: usize, index: usize) -> usize {
         let arguments = Vec(usize)::new();
         arguments.push(values);
@@ -1784,6 +1796,8 @@ impl Verifier {
             self.write(self.spot(inst.to), self.lowering.meta, found);
         } else if kind == Inst::NARROW {
             self.narrow(inst);
+        } else if kind == Inst::LENGTH && inst.number == Inst::FROZEN {
+            self.freeze(self.spot(inst.to));
         } else if kind == Inst::LENGTH {
             let pointer = self.read(self.instance(inst).spot, self.lowering.raw);
             let term = if inst.number == Inst::VALUES { self.contents(self.behind_spot(self.instance(inst).spot)) } else { self.run(pointer) };
@@ -2474,7 +2488,7 @@ impl Verifier {
         self.borrows.follow();
         for region in 0..self.exposed.len {
             let exposure = *self.exposed.try_index(region).unwrap();
-            if exposure.shared && (stirred || (stored && (exposure.planes.count == 0 || self.swept(region)))) {
+            if exposure.shared && !exposure.frozen && (stirred || (stored && (exposure.planes.count == 0 || self.swept(region)))) {
                 self.forget(region, 0, FAR);
             }
         }

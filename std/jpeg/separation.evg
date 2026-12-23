@@ -6,7 +6,7 @@ use std::jpeg::rgb::*;
 use std::mem::block;
 use std::zlib::common::bytes::word;
 
-fn coloured(row: str, at: usize, k: &Rgb) -> (u64, u64, u64) where at <= row.len && row.len - at >= 26 {
+fn coloured(row: str, at: usize) -> (u64, u64, u64) where at <= row.len && row.len - at >= 26 {
     let first = u8x16::halves(triple(word(row, at)), triple(word(row, at + 6)));
     let second = u8x16::halves(triple(word(row, at + 12)), triple(word(row, at + 18)));
     let t1 = interleave_low_bytes(first, second);
@@ -18,12 +18,12 @@ fn coloured(row: str, at: usize, k: &Rgb) -> (u64, u64, u64) where at <= row.len
     let r = widen_low(rg);
     let g = widen_high(rg);
     let b = widen_low(bs);
-    let luma_blue = narrow_words_unsigned(k.luma(r, g, b), k.chroma(r, g, b, k.blue_rg));
-    let reds = narrow_words_unsigned(k.chroma(g, b, r, k.red_gb), k.none);
+    let luma_blue = narrow_words_unsigned(luma(r, g, b), blue_chroma(r, g, b));
+    let reds = narrow_words_unsigned(red_chroma(r, g, b), u16x8::splat(0));
     (luma_blue.low_half(), luma_blue.high_half(), reds.low_half())
 }
 
-fn colour_row(row: str, channels: usize, width: usize, k: &Rgb, bytes: &mut Vec(u8), luma: usize, blue: usize, red: usize, stride: usize)
+fn colour_row(row: str, channels: usize, width: usize, bytes: &mut Vec(u8), luma: usize, blue: usize, red: usize, stride: usize)
     where width <= stride && luma <= bytes.len && bytes.len - luma >= stride && blue <= bytes.len && bytes.len - blue >= stride && red <= bytes.len && bytes.len - red >= stride
 {
     let x: usize = 0;
@@ -31,7 +31,7 @@ fn colour_row(row: str, channels: usize, width: usize, k: &Rgb, bytes: &mut Vec(
     if channels == 3 {
         fact sizes = luma <= bytes.len && bytes.len - luma >= stride && blue <= bytes.len && bytes.len - blue >= stride && red <= bytes.len && bytes.len - red >= stride;
         while x <= width && width - x >= 8 && at <= row.len && row.len - at >= 26 {
-            let (y, cb, cr) = coloured(row, at, k);
+            let (y, cb, cr) = coloured(row, at);
             store_word(bytes, luma + x, y);
             store_word(bytes, blue + x, cb);
             store_word(bytes, red + x, cr);
@@ -112,7 +112,6 @@ fn separated(image: &Image, grey: bool, stride: usize, rows: usize) -> Raster {
     let plane = stride * rows;
     let channels = image.format.channels;
     let pixels = image.pixels();
-    let k = Rgb::new();
     let width = image.width.min(stride);
     let line = image.width * channels;
     for y in 0..image.height.min(rows) {
@@ -124,7 +123,7 @@ fn separated(image: &Image, grey: bool, stride: usize, rows: usize) -> Raster {
             if grey {
                 grey_row(row.unwrap(), channels, width, &mut raster.bytes, luma, stride);
             } else if blue <= raster.bytes.len && raster.bytes.len - blue >= stride && red <= raster.bytes.len && raster.bytes.len - red >= stride {
-                colour_row(row.unwrap(), channels, width, &k, &mut raster.bytes, luma, blue, red, stride);
+                colour_row(row.unwrap(), channels, width, &mut raster.bytes, luma, blue, red, stride);
             }
         }
     }

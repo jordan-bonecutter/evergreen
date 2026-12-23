@@ -321,6 +321,10 @@ impl Eval {
             Value::Dir(dir) => self.enter(&dir, name, span)?.ok_or_else(missing),
             Value::Module(scope) => self.member(scope, name, span)?.ok_or_else(missing),
             Value::Type(id) => self.type_member(id, name, span)?.ok_or_else(|| Fault::new(span, format!("`{}` has no member `{name}`", self.show(id)))),
+            Value::Fn(id) if self.bare(id) => {
+                let made = self.call(id, Vec::new(), span)?;
+                self.step(made, name, span)
+            }
             _ => Err(missing()),
         }
     }
@@ -591,14 +595,37 @@ impl Eval {
         match value {
             Value::Type(id) => Ok(*id),
             Value::Unit => Ok(self.unit()),
+            Value::Fn(id) if self.bare(*id) => {
+                let made = self.call(*id, Vec::new(), span)?;
+                self.as_type(&made, span)
+            }
             _ => fail(span, format!("expected a type, found `{}`", self.show_value(value))),
         }
+    }
+
+    fn plain(&mut self, expr: &Expr, scope: ScopeId) -> Res<Value> {
+        match self.eval(expr, scope)? {
+            Value::Fn(id) if self.bare(id) => self.call(id, Vec::new(), expr.span),
+            value => Ok(value),
+        }
+    }
+
+    fn bare(&self, id: FnId) -> bool {
+        let decl = &self.fns[id as usize].decl;
+        !decl.defaults.is_empty() && decl.defaults.len() == decl.params.len()
     }
 
     pub fn call(&mut self, id: FnId, mut arguments: Vec<Value>, span: Span) -> Res<Value> {
         let decl = self.fns[id as usize].decl.clone();
         if !decl.ideal {
             return Err(Fault::actual(span));
+        }
+        for argument in arguments.iter_mut() {
+            if let Value::Fn(inner) = argument {
+                if self.bare(*inner) {
+                    *argument = self.call(*inner, Vec::new(), span)?;
+                }
+            }
         }
         let missing = decl.params.len().saturating_sub(arguments.len());
         if missing <= decl.defaults.len() {
@@ -771,7 +798,7 @@ impl Eval {
                 (Unary::Not, Value::Bool(value)) => Ok(Value::Bool(!value)),
                 (_, other) => fail(span, format!("this operator does not apply to `{}`", self.show_value(&other))),
             },
-            ExprKind::Ref(mutable, inner) => match self.eval(inner, scope)? {
+            ExprKind::Ref(mutable, inner) => match self.plain(inner, scope)? {
                 value @ (Value::Type(_) | Value::Unit) => {
                     let to = self.as_type(&value, span)?;
                     Ok(Value::Type(self.intern(Kind::Ref(*mutable, to))))
@@ -923,6 +950,9 @@ impl Eval {
             Builtin::RegisterOp => {
                 let mut op = OpInfo { emit: Value::Unit, operands: Vec::new(), result: None, clobbers: Vec::new() };
                 for argument in arguments {
+                    if argument.name.as_deref() == Some("fold") {
+                        continue;
+                    }
                     let value = self.eval(&argument.value, scope)?;
                     let pinned = |value: &Value| (*value != Value::Unit).then(|| value.clone());
                     match (argument.name.as_deref(), value) {
@@ -947,8 +977,8 @@ impl Eval {
             Binary::Implies => return Ok(Value::Bool(!self.truth(left, scope)? || self.truth(right, scope)?)),
             _ => {}
         }
-        let left = self.eval(left, scope)?;
-        let right = self.eval(right, scope)?;
+        let left = self.plain(left, scope)?;
+        let right = self.plain(right, scope)?;
         let overflow = || Fault::new(span, "this does not fit the seed's 128-bit integers".to_owned());
         let value = match (operator, &left, &right) {
             (Binary::Eq | Binary::Iff, _, _) => Value::Bool(left == right),
