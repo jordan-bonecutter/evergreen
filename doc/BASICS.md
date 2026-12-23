@@ -756,7 +756,7 @@ String)` on each hole. Write `\{` for a brace.
 | Module | Holds |
 |--------|-------|
 | `std::str` | `str`: borrowed bytes. `len`, `slice` and `after` (proven bounds), `try_slice`, `try_after`, `find`, `find_str`, `cut`, `trim`, `split`, `split_str`, `lines`, `starts_with`, `==`, `<`, `hash`; `until(text, stops)`, `same_ignoring_case`, `is_digit`, `is_space`, `hex_value` |
-| `std::string` | `String`: owned, growable. `push`, `push_str`, `as_str` |
+| `std::string` | `String`, which is `String<Global>`: owned, growable. `push`, `push_str`, `as_str`; `String<A>::new_in(alloc)` in another allocator |
 | `std::option` | `Option<T>`: `some`, `none`, `is_some`, `unwrap`, `expect`, `or`, `take` |
 | `std::vec` | `Vec<T>`, which is `Vec<T, Global>`; `Vec<T, A>` for another `Allocator`, made with `new_in(alloc)` or `with_capacity_in(capacity, alloc)`. `filled`, `push`, `pop`, `v[i]`, `last`, `insert`, `remove`, `swap`, `sort`, `sort_descending`, `sort_by(less)`, `sort_by_key(key)` (stable radix sort on a `u64` key, for `Copy` items), `binary_search`, `sum`, `iter`, `copy`, `dedup`, `==`, `hash` |
 | `std::search` | `partition_point(T, Key, before)`: a binary search of a `Vec(T)` for the first item that is not `before` a key; `partition_point_in(T, A, Key, before)` for a `Vec<T, A>` |
@@ -768,7 +768,7 @@ String)` on each hole. Write `\{` for a brace.
 | `std::grid`, `std::cell` | `Grid<T>`, or `Grid<T, A>` in another allocator: `filled`, `grid[cell]`. `Cell`: `column`, `row`, `left`, `right`, `above`, `below` |
 | `std::map` | `HashMap(K, V)`: `insert`, `get`, `contains`, `map[&key]`. `K` needs `hash` and `eq` |
 | `std::rc` | `Rc(T)`: `new`, `copy`, `get`. The value is dropped with the last copy |
-| `std::alloc` | `Allocator`: `allocate(bytes)`, `regrow(old, held, wanted)`, `release(memory, bytes)`; a block's size is in its type. `Global`, the default, has no bytes. `make(T)(value)` puts a value behind an `owned(T)` and `unmake(T)(pointer)` takes it back. See `doc/ALLOCATORS.md` |
+| `std::alloc` | `Allocator`: `try_allocate(bytes)`, `try_resize(old, wanted)`, `free(old)`, over a `Block` that holds its size; the first two return a `Result`, and `Vec` ends in `out of memory` on a failure. `Global`, the default, has no bytes. `make(T)(value)` puts a value behind an `owned(T)` and `unmake(T)(pointer)` takes it back. See `doc/ALLOCATORS.md` |
 | `std::io` | `print`, `eprint`, `panic` |
 | `std::fs`, `std::env` | `read_file(path)`, `argument(i)` |
 | `std::zlib::zlib` | `compress(bytes) -> String`, `decompress(stream) -> Option(String)`: zlib streams (RFC 1950/1951) |
@@ -781,7 +781,7 @@ String)` on each hole. Write `\{` for a brace.
 | `std::image::decoded` | `Decoded` is `Result<Image, Error>`; a damaged file is an `Error` (`"{error}"` says what is wrong), never a panic |
 | `std::result` | `Result<T, E>`: `ok`, `err`, the field `ok`, `unwrap()` where `ok` is proven, `error()` where it is not, `expect(message)`, `or`. The payloads may own memory and differ in size |
 | `std::read`, `std::write` | traits: `Read::read(into, room)` fills bytes that are already there, `Write::write(bytes)`, `write_all` |
-| `std::buf_reader`, `std::buf_writer` | `BufReader<R>`, or `BufReader<R, A>`: `fill`, `buffered`, `consume`, `read_byte`, `read_until`. `BufWriter<W>`: `write`, `flush` |
+| `std::buf_reader`, `std::buf_writer` | `BufReader<R>`, or `BufReader<R, A>`: `fill`, `buffered`, `consume`, `read_byte`, `read_until`. `BufWriter<W>`, or `BufWriter<W, A>`: `write`, `flush` |
 | `std::net` | x86_64-linux only. `ipv4::Ipv4`, `socket_addr::SocketAddr` (`parse`), `tcp_listener::TcpListener` (`bind`, `accept`, `local_addr`), `tcp_stream::TcpStream` (`connect`, `Read`, `Write`, `stop_writing`). A socket closes when dropped |
 | `std::url` | `url::Url::parse`, `query::Query` (`parse`, `get`), `escape::escape`, `unescape` |
 | `std::http` | no I/O: `Request`, `Response`, `Headers`, `RequestParser` and `ResponseParser` (`feed(bytes)` returns how many it used, `needs_more`, `end`, `finish`), `Limits`. Over any `Read + Write`: `exchange::send`, `serve_connection` with a `Handler`. Over TCP: `server::serve(listener, handler, limits)`, `client::get(url)`, `post(url, kind, body)` |

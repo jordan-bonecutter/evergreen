@@ -116,7 +116,7 @@ each call in it may be assumed to do no more than the abstract proof assumed:
 - *moves and drops.* These are the borrow check's, which still runs for
   each type with the real summaries.
 
-So `self.alloc.allocate(bytes)` leaves `Vec<T>` verified once.
+So `self.alloc.try_allocate(bytes)` leaves `Vec<T>` verified once.
 
 A whole write in a loop costs the loop what it knew about the struct around
 the receiver: `for i in 0..self.items.len { self.inner.poke(self.items[i]) }`

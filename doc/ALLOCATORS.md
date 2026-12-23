@@ -126,6 +126,19 @@ The days run the same instructions. Day 01 pays for the second abstract
 instance of `Vec`; the others gain more from `Grid` and `Vec`'s constructors
 being verified once. The compiler's own 0.8% is its new source.
 
+The bare name and `String<A = Global>` after it, against the line above:
+
+| | `impl<T> Vec<T>` | bare names | `String<A>` |
+|---|---:|---:|---:|
+| compile day 01 / 05 / 08 / 09 / 12 | 142.2 / 203.0 / 229.9 / 262.5 / 268.8 | 142.3 / 203.2 / 230.0 / 262.7 / 269.0 | 146.7 / 207.2 / 234.1 / 267.2 / 273.0 |
+| the compiler compiling itself | 6,852.3 | 6,866.6 | 6,870.9 |
+
+The days run the same instructions throughout. A generic `String` costs
+every program 4.2 to 4.7: it is lowered and verified in an abstract
+instance, in the instance of `impl String`, and lowered again as
+`String<Global>`, with a `Vec<u8, A>` under each (for day 01, 1.3 more
+before lowering, 1.1 in lowering and 1.8 in verifying).
+
 `Vec<T>` is verified once: `self.alloc.allocate(bytes)` is a sealed call to
 a bound's member (`doc/ARCHITECTURE.md`).
 
@@ -218,11 +231,9 @@ written, so a `trustme` there covers nothing.
 
 ## Not migrated
 
-`Grid<T, A>` and `BufReader<R, A>` take an allocator as `Vec` does. Not:
+`Grid<T, A>`, `BufReader<R, A>`, `String<A>` and `BufWriter<W, A>` take an
+allocator as `Vec` does; `String` is `String<Global>` by its bare name. Not:
 
-- `String`, and so `BufWriter`, which buffers in one: a `String<A = Global>`
-  needs the bare name (question 4), and the compiler makes one for every
-  string literal.
 - `HashMap(K, V)`. It is an `ideal fn` because it calls `key.hash()` and
   `==` on a `K` no bound describes; a generic cannot. It also holds three
   vectors, so it needs `A: Copy`, which only an `impl` that asks more than
