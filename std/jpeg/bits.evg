@@ -1,3 +1,8 @@
+use std::jpeg::cursor::is_restart;
+
+const MARK: u8 = 0xff;
+const LOW: u64 = 32;
+
 type Bits = struct {
     data: str;
     next: usize;
@@ -14,15 +19,37 @@ impl Bits {
     mut method& fill() {
         while self.count <= 56 {
             let byte: u64 = 0;
-            if self.next < self.data.len {
-                byte = self.data.data[self.next] as u64;
-                self.next += 1;
+            let at = self.next;
+            if at < self.data.len && self.data.data[at] != MARK {
+                byte = self.data.data[at] as u64;
+                self.next = at + 1;
+            } else if at < self.data.len && self.data.len - at >= 2 && self.data.data[at + 1] == 0 {
+                byte = MARK as u64;
+                self.next = at + 2;
             } else {
                 self.padding += 8;
             }
             self.word = self.word | (byte << (56 - self.count));
             self.count += 8;
         }
+    }
+
+    mut method& top_up() {
+        if self.count < LOW {
+            self.fill();
+        }
+    }
+
+    mut method& restart() -> bool {
+        let at = self.next;
+        self.word = 0;
+        self.count = 0;
+        self.padding = 0;
+        if at < self.data.len && self.data.len - at >= 2 && self.data.data[at] == MARK && is_restart(self.data.data[at + 1]) {
+            self.next = at + 2;
+            return true;
+        }
+        false
     }
 
     method& peek(count: u64) -> u64 {

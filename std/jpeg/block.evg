@@ -1,5 +1,7 @@
 use std::jpeg::bits::Bits;
+use std::jpeg::huffman::AHEAD;
 use std::jpeg::huffman::Huffman;
+use std::jpeg::memory::store_row;
 use std::jpeg::quant::Quant;
 
 const ZIGZAG: array(u8, 64) = [
@@ -12,10 +14,11 @@ const LARGEST_DC: u8 = 11;
 const RUN_OF_SIXTEEN: u8 = 0xf0;
 
 fn block(bits: &mut Bits, dc: &Huffman, ac: &Huffman, quant: &Quant, prediction: &mut i32, coefficients: &mut array(i16, 64)) -> Option(usize) {
-    for at in 0..64 {
-        coefficients[at] = 0;
+    let zero = u16x8::splat(0);
+    for row in 0..8 {
+        store_row(coefficients, 8 * row, zero);
     }
-    bits.fill();
+    bits.top_up();
     let category = dc.decode(bits);
     if category.is_none() || category.unwrap() > LARGEST_DC {
         return Option(usize)::none();
@@ -24,16 +27,23 @@ fn block(bits: &mut Bits, dc: &Huffman, ac: &Huffman, quant: &Quant, prediction:
     coefficients[0] = (*prediction * quant.steps[0] as i32) as i16;
     let at: usize = 1;
     while at < 64 {
-        bits.fill();
-        let symbol = ac.decode(bits);
-        if symbol.is_none() {
-            return Option(usize)::none();
+        bits.top_up();
+        let entry = ac.ahead[(bits.peek(AHEAD) as usize) & 511];
+        let symbol = (entry & 255) as u8;
+        if entry > 255 {
+            bits.skip((entry >> 8) as u64);
+        } else {
+            let long = ac.long_code(bits);
+            if long.is_none() {
+                return Option(usize)::none();
+            }
+            symbol = long.unwrap();
         }
-        let size = symbol.unwrap() & 15;
-        if size == 0 && symbol.unwrap() != RUN_OF_SIXTEEN {
+        let size = symbol & 15;
+        if size == 0 && symbol != RUN_OF_SIXTEEN {
             break;
         }
-        at += (symbol.unwrap() >> 4) as usize;
+        at += (symbol >> 4) as usize;
         if at >= 64 {
             return Option(usize)::none();
         }

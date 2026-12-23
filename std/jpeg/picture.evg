@@ -6,7 +6,6 @@ use std::jpeg::colour::grey_row;
 use std::jpeg::colour::rgb_row;
 use std::jpeg::colour::ycc_row;
 use std::jpeg::colour::ycc_row_halved;
-use std::jpeg::cursor::intervals;
 use std::jpeg::frame::Frame;
 use std::jpeg::idct::idct;
 use std::jpeg::plane::Plane;
@@ -72,19 +71,16 @@ impl Picture {
                 *plane = Plane::new(self.frame.columns() * component.across * 8, height);
             }
         }
-        let pieces = intervals(data);
         let every = if restart == 0 { units } else { restart };
         let predictions = Vec(i32)::filled(0, scan.parts.len);
-        let bits = Bits::over("");
+        let bits = Bits::over(data);
         let coefficients: array(i16, 64) = [0; 64];
         let band: usize = if single { 8 } else { 8 * self.frame.down };
         for unit in 0..units {
-            if unit % every == 0 {
-                let piece = pieces.try_index(unit / every);
-                if piece.is_none() {
+            if unit % every == 0 && unit > 0 {
+                if !bits.restart() {
                     return false;
                 }
-                bits = Bits::over(piece.unwrap().as_str());
                 for at in 0..predictions.len {
                     predictions[at] = 0;
                 }
