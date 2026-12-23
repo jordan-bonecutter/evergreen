@@ -47,3 +47,25 @@ ideal fn forget(T: type) -> fn {
         let kept = value as (T | ());
     }
 }
+
+ideal fn fill(T: type) -> fn {
+    fn(to: &mut array_head(T | (), n: ideal n), n: usize, value: &T, count: usize)
+        where count <= n && (size_of(T) == 1 || (machine::has::WORD_FILL && (size_of(T) == 2 || size_of(T) == 4 || size_of(T) == 8)))
+        ensures forall(i: Integer) where 0 <= i && i < count { typeof(to[i]) == T }
+        ensures forall(i: Integer) where count <= i && i < n { typeof(to[i]) == old(typeof(to[i])) }
+        by {trustme}
+    {
+        let copy = *value;
+        if size_of(T) == 1 {
+            machine::memory::fill_bytes(to as &mut array_head(u8 | ()), *(&copy as &u8), count);
+        } else if machine::has::WORD_FILL {
+            if size_of(T) == 2 {
+                machine::memory::fill_u16(to as &mut array_head(u16 | ()), *(&copy as &u16), count);
+            } else if size_of(T) == 4 {
+                machine::memory::fill_u32(to as &mut array_head(u32 | ()), *(&copy as &u32), count);
+            } else {
+                machine::memory::fill_u64(to as &mut array_head(u64 | ()), *(&copy as &u64), count);
+            }
+        }
+    }
+}

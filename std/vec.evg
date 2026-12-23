@@ -1,3 +1,4 @@
+use machine::has::WORD_FILL;
 use std::alloc::Allocator;
 use std::alloc::Global;
 use std::alloc::free;
@@ -5,6 +6,7 @@ use std::alloc::resize;
 use std::alloc::vacate;
 use std::fnv::BASIS;
 use std::fnv::PRIME;
+use std::mem::fill;
 use std::mem::replace;
 use std::radix::radix_sorter;
 use std::search::partition_point_in;
@@ -78,6 +80,15 @@ impl<T, A> Vec<T, A> {
 
     const filled = in_global(A, "filled", fn(value: T, count: usize) -> Self ensures result.len == count {
         let items = Self::with_capacity(count);
+        if !has_member(T, "copy") && (size_of(T) == 1 || (WORD_FILL && (size_of(T) == 2 || size_of(T) == 4 || size_of(T) == 8))) {
+            if count > 0 {
+                update items.initialized_up_to_length with {} by {
+                    fill(T)(&mut items.data[0..items.capacity], items.capacity, &value, count);
+                    items.len = count;
+                }
+            }
+            return items;
+        }
         fact room = items.len <= count && count <= items.capacity;
         while items.len < count {
             update items.initialized_up_to_length with {} by {

@@ -872,7 +872,10 @@ platform file other platforms do not have: `std::net` uses
 
 `grep trustme std` is short: the allocator (`std::alloc`), `mem::replace`, `mem::block`
 (a 16-byte load) and `mem::initialize_block` (a 16-byte store that initializes, so
-`mem::initialize` and `push_str` copy 16 bytes a step),
+`mem::initialize` and `push_str` copy 16 bytes a step), `mem::fill` (one `rep stos`
+of a value of 1 byte, or of 2, 4 or 8 where `machine::has::WORD_FILL`; its `where` is
+that size and room for the items, and `*value` refuses a type that is not `Copy`; so
+`Vec::filled` of such a type is one instruction),
 `String::leak`, and two claims about the system, `fs::receive` (how much `read` filled) and
 `env::argument` (the words the system left for the program), and `std::zlib`'s
 wide loads and stores (`common/bytes.evg`, `deflate/last_places.evg`), and `std::jpeg::memory`'s
