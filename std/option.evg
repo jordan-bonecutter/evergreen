@@ -1,56 +1,63 @@
-ideal fn Option(T: type) -> type {
-    struct {
-        value: T | ();
-        present: bool;
-    } where {
-        fact tagged = self.present <=> typeof(self.value) == T;
-    } impl {
-        fn some(value: T) -> Self ensures result.present {
-            Self { value: value, present: true }
-        }
+fn empty() -> never {
+    abort("this Option is empty")
+}
 
-        fn none() -> Self ensures !result.present {
-            Self { value: (), present: false }
-        }
+type Option<T> = struct {
+    value: T | ();
+    present: bool;
+} where {
+    fact tagged = self.present <=> typeof(self.value) == T;
+};
 
-        method& is_some() -> bool {
-            self.present
-        }
+impl<T> Option<T> {
+    fn some(value: T) -> Self ensures result.present {
+        Self { value: value, present: true }
+    }
 
-        method& is_none() -> bool {
-            !self.present
-        }
+    fn none() -> Self ensures !result.present {
+        Self { value: (), present: false }
+    }
 
-        method unwrap() -> T {
-            self.expect("this Option is empty")
-        }
+    method& is_some() -> bool {
+        self.present
+    }
 
-        method expect(message: str) -> T {
-            if self.present {
-                return self.value as T;
-            }
-            abort(message)
-        }
+    method& is_none() -> bool {
+        !self.present
+    }
 
-        method or(fallback: T) -> T {
-            if self.present { self.value as T } else { fallback }
+    method unwrap() -> T {
+        if self.present {
+            return self.value as T;
         }
+        empty()
+    }
 
-        mut method& take() -> T where self.present ensures !self.present {
-            update self.tagged with {
-                !self.present;
-            } by {
-                let value = self.value as T;
-                self.value = ();
-                self.present = false;
-                value
-            }
+    method expect(message: str) -> T {
+        if self.present {
+            return self.value as T;
         }
+        abort(message)
+    }
 
-        method drop() {
-            if self.present {
-                let dropped = self.value as T;
-            }
+    method or(fallback: T) -> T {
+        if self.present { self.value as T } else { fallback }
+    }
+
+    mut method& take() -> T where self.present ensures !self.present {
+        update self.tagged with {
+            !self.present;
+        } by {
+            let value = self.value as T;
+            self.value = ();
+            self.present = false;
+            value
+        }
+    }
+
+    method drop() {
+        if self.present {
+            let dropped = self.value as T;
         }
     }
 }

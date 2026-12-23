@@ -1,0 +1,62 @@
+use std::time::fields::Fields;
+use std::time::layout::formatter;
+use std::time::layout::parser;
+
+type TimeOfDay = struct {
+    hour: u8;
+    minute: u8;
+    second: u8;
+    nanosecond: u32;
+} where {
+    fact hours = self.hour < 24;
+    fact minutes = self.minute < 60;
+    fact seconds = self.second < 60;
+    fact nanoseconds = self.nanosecond < 1000000000;
+};
+
+impl TimeOfDay {
+    fn new(hour: usize, minute: usize, second: usize, nanosecond: usize) -> Option(TimeOfDay) {
+        if hour >= 24 || minute >= 60 || second >= 60 || nanosecond >= 1000000000 {
+            return Option(TimeOfDay)::none();
+        }
+        Option(TimeOfDay)::some(TimeOfDay { hour: hour as u8, minute: minute as u8, second: second as u8, nanosecond: nanosecond as u32 })
+    }
+
+    fn midnight() -> Self {
+        Self { hour: 0, minute: 0, second: 0, nanosecond: 0 }
+    }
+
+    fn of_second(second: usize, nanosecond: u32) -> Self
+        where second < 86400
+        where nanosecond < 1000000000
+    {
+        let hour = second / 3600;
+        let minute = (second - hour * 3600) / 60;
+        Self { hour: hour as u8, minute: minute as u8, second: (second - hour * 3600 - minute * 60) as u8, nanosecond: nanosecond }
+    }
+
+    method& second_of_day() -> usize ensures result < 86400 {
+        self.hour as usize * 3600 + self.minute as usize * 60 + self.second as usize
+    }
+
+    method& fields() -> Fields {
+        Fields { year: 0, month: 1, day: 1, hour: self.hour as usize, minute: self.minute as usize, second: self.second as usize, nanosecond: self.nanosecond as usize }
+    }
+
+    fn from_fields(fields: &Fields) -> Option(TimeOfDay) {
+        TimeOfDay::new(fields.hour, fields.minute, fields.second, fields.nanosecond)
+    }
+
+    method& eq(other: Self) -> bool {
+        self.second_of_day() == other.second_of_day() && self.nanosecond == other.nanosecond
+    }
+
+    method& lt(other: Self) -> bool {
+        let mine = self.second_of_day();
+        let theirs = other.second_of_day();
+        mine < theirs || (mine == theirs && self.nanosecond < other.nanosecond)
+    }
+
+    const format = formatter(Self, "%H:%M:%S");
+    const parse = parser(Self, "%H:%M:%S");
+}

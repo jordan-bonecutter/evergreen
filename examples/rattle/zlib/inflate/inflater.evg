@@ -20,7 +20,7 @@ type Inflater = struct {
 fn part(lengths: &Vec(u8), from: usize, to: usize) -> Vec(u8) {
     let part = Vec(u8)::with_capacity(to - from);
     for i in from..to {
-        part.push(lengths[i]);
+        part.push(*lengths.try_index(i).unwrap());
     }
     part
 }
@@ -60,7 +60,7 @@ impl Inflater {
             if self.bits.count < 3 {
                 return Option(Vec(u8))::none();
             }
-            lengths[order(i)] = (self.bits.word & 7) as u8;
+            *lengths.try_index(order(i)).unwrap() = (self.bits.word & 7) as u8;
             self.bits.skip(3);
         }
         Option(Vec(u8))::some(lengths)
@@ -113,7 +113,7 @@ impl Inflater {
         let lengths = read.unwrap();
         let main = part(&lengths, 0, literals);
         let back = part(&lengths, literals, literals + distances);
-        tables.set(&main, &back, (main[END] as usize).max(1) - 1)
+        tables.set(&main, &back, (*main.try_index(END).unwrap() as usize).max(1) - 1)
     }
 
     mut method& put_literals(step: Step) {
@@ -175,7 +175,7 @@ impl Inflater {
         let mask = tables.main.mask();
         while bits.has_word() && self.out.bytes.capacity - self.out.bytes.len >= ROOM {
             bits.refill();
-            let entry = tables.main.entries.index((bits.word & mask) as usize);
+            let entry = tables.main.entries.try_index((bits.word & mask) as usize).unwrap();
             if !entry.is_whole() {
                 break;
             }
@@ -193,7 +193,7 @@ impl Inflater {
 
     mut method& fast(tables: &Tables) -> bool {
         while self.steps(tables) {
-            let entry = tables.main.entries[tables.main.place(self.bits.word)];
+            let entry = *tables.main.entries.try_index(tables.main.place(self.bits.word)).unwrap();
             if !entry.is_number() || self.bits.count < MOST_SPLIT {
                 return true;
             }

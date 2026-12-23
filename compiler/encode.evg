@@ -5,7 +5,7 @@ use value::Value;
 fn encode(evaluator: &mut Evaluator, value: Value, ty: usize, at: usize, to: &mut Vec(u8)) {
     let size = evaluator.layout(ty, at);
     let start = to.len;
-    let kind = evaluator.types.all[ty].kind;
+    let kind = evaluator.types.all.try_index(ty).unwrap().kind;
     if kind == TypeInfo::MADE || (kind == TypeInfo::STRUCT && (value.kind == Value::INTEGER || value.kind == Value::BOOLEAN || value.kind == Value::LIST)) {
         from_literal(evaluator, value, ty, at, to);
     } else if kind == TypeInfo::STRUCT && value.kind == Value::STRUCT && value.instance_of().of == ty {
@@ -13,13 +13,13 @@ fn encode(evaluator: &mut Evaluator, value: Value, ty: usize, at: usize, to: &mu
         for i in 0..fields.count {
             let field = evaluator.types.field(fields, i);
             pad(to, start + field.offset);
-            encode(evaluator, evaluator.values[value.instance_of().fields + i], field.ty, at, to);
+            encode(evaluator, *evaluator.values.try_index(value.instance_of().fields + i).unwrap(), field.ty, at, to);
         }
         pad(to, start + size);
-    } else if kind == TypeInfo::ARRAY && value.kind == Value::LIST && value.span().count == evaluator.types.all[ty].count {
-        let element = evaluator.types.all[ty].of;
+    } else if kind == TypeInfo::ARRAY && value.kind == Value::LIST && value.span().count == evaluator.types.all.try_index(ty).unwrap().count {
+        let element = evaluator.types.all.try_index(ty).unwrap().of;
         for i in 0..value.span().count {
-            encode(evaluator, evaluator.values[value.span().start + i], element, at, to);
+            encode(evaluator, *evaluator.values.try_index(value.span().start + i).unwrap(), element, at, to);
         }
     } else if kind != TypeInfo::UNIT || value.kind != Value::UNIT {
         evaluator.error(at, "`{evaluator.shown(value)}` is not a `{evaluator.types.show(ty)}`");

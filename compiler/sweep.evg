@@ -27,18 +27,18 @@ impl Sweep {
         for at in 0..routine.insts.len {
             let inst = routine.insts[at];
             if inst.defines() {
-                self.writes[inst.to.slot] += 1;
+                *self.writes.try_index(inst.to.slot).unwrap() += 1;
             } else if inst.kind == Inst::ADDRESS {
-                self.writes[inst.from.slot] += 1;
+                *self.writes.try_index(inst.from.slot).unwrap() += 1;
             }
         }
         let kept: usize = 0;
         for at in 0..routine.insts.len {
             let inst = routine.insts[at];
-            if inst.kind == Inst::COPY && inst.size != 0 && self.writes[inst.from.slot] == 0 {
-                self.writes[inst.to.slot] -= 1;
+            if inst.kind == Inst::COPY && inst.size != 0 && *self.writes.try_index(inst.from.slot).unwrap() == 0 {
+                *self.writes.try_index(inst.to.slot).unwrap() -= 1;
             } else {
-                routine.insts[kept] = inst;
+                *routine.insts.try_index(kept).unwrap() = inst;
                 kept += 1;
             }
         }
@@ -63,18 +63,18 @@ impl Sweep {
             let at = routine.insts.len;
             while at > 0 {
                 at -= 1;
-                let inst = routine.insts.index(at);
-                if !self.idle[at] || self.read[inst.to.slot] {
+                let inst = routine.insts.try_index(at).unwrap();
+                if !*self.idle.try_index(at).unwrap() || *self.read.try_index(inst.to.slot).unwrap() {
                     self.reads(inst, arguments);
                 } else {
-                    self.passed[inst.to.slot] = true;
+                    *self.passed.try_index(inst.to.slot).unwrap() = true;
                 }
             }
         }
         let kept: usize = 0;
         for at in 0..routine.insts.len {
-            if !self.idle[at] || self.read[routine.insts.index(at).to.slot] {
-                routine.insts[kept] = routine.insts[at];
+            if !*self.idle.try_index(at).unwrap() || *self.read.try_index(routine.insts.index(at).to.slot).unwrap() {
+                *routine.insts.try_index(kept).unwrap() = routine.insts[at];
                 kept += 1;
             }
         }
@@ -85,7 +85,7 @@ impl Sweep {
         let kind = inst.kind;
         if kind == Inst::OP || kind == Inst::CALL {
             for i in 0..inst.count {
-                self.mark(arguments.index(inst.list + i).place.slot);
+                self.mark(arguments.try_index(inst.list + i).unwrap().place.slot);
             }
         } else if kind == Inst::ADDRESS || (kind == Inst::COPY && inst.size != 0) || kind == Inst::IF || kind == Inst::RETURN {
             self.mark(inst.from.slot);
@@ -98,9 +98,9 @@ impl Sweep {
     }
 
     mut method& mark(slot: usize) {
-        if !self.read[slot] {
-            self.read[slot] = true;
-            self.found = self.found || self.passed[slot];
+        if !*self.read.try_index(slot).unwrap() {
+            *self.read.try_index(slot).unwrap() = true;
+            self.found = self.found || *self.passed.try_index(slot).unwrap();
         }
     }
 }

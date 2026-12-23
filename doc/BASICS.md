@@ -27,6 +27,9 @@ ideal fn larger(T: type) -> fn {
 }
 ```
 
+An `ideal fn`'s `where` is evaluated at each application, and one that is
+false is an error there: `ideal fn Small(T: type) -> type where size_of(T) <= 8`.
+
 An actual expression that mentions no local variable is evaluated by the
 compiler. `if` on such a condition compiles only the branch taken, which is
 how a template asks about its type: `if has_member(T, "copy") { ... }`,
@@ -72,8 +75,26 @@ give the trait's. A member the trait gives a body is inherited. A parameter
 bound `<T: Shape + Other>` is checked wherever the generic is applied.
 
 A generic body is checked once, knowing `T` only by its bounds: it may call
-the bounds' members and `drop`, and cannot ask `size_of(T)` or its fields (an
-`ideal fn` can). A `T` moves; `<T: Copy>` lets the body copy it.
+the bounds' members and `drop`, and cannot read its fields or compare it with
+another type. `size_of(T)`, `align_of(T)`, `needs_drop(T)` and
+`has_member(T, ...)` are unknown there, so both arms of an `if` on one are
+checked; only the arm a type takes is compiled for it. A `T` moves;
+`<T: Copy>` lets the body copy it.
+
+What is proven for the body holds for every type, so the proofs are not
+repeated for `Vec<usize>`, `Vec<Token>` and the rest. They are repeated for a
+type that holds a `shared` pointer or is itself a union, and for a body that
+calls a bound's member, because those proofs do depend on the type.
+
+A member that only works for some types, such as `sum` or `sort`, is a
+`const` holding a function. It is checked for each type that uses it, and
+nothing else in the generic can call it unless it checks for every `T`:
+
+```evg
+impl<T> Vec<T> {
+    const sum = fn(self: &Self) -> T { ... };
+}
+```
 
 A function is a value that implements `Call<A, R>` (`Call2<A, B, R>` for two
 arguments), and so does any struct with an `impl Call<A, R> for It`, whose
@@ -97,7 +118,7 @@ twice(fn(value: usize) -> usize { value + 1 }, 1)
 |------|---------|
 | `make_type(size: n, alignment: a)` | `n` opaque bytes; its `impl` gives them meaning |
 | `struct { fields }` | fields in order |
-| `A \| B` | raw union: storage for either, no tag; at least one byte, so what is known about each union has its own place |
+| `A \| B` | raw union: storage for either, no tag; at least one byte, so what is known about each union has its own place. The members differ: `usize \| usize` is an error |
 | `&T`, `&mut T`, `&const T` | borrows; see Perfect references |
 | `owned(T)` | a pointer that owns what it points at |
 | `shared(T)` | one of several pointers that own it together |
@@ -115,12 +136,19 @@ cast with `as` to and from integers (towards zero) and each other.
 Uninitialized storage is `T | ()`. A tagged value is a struct of a union and a
 tag. `std::option::Option` is the model.
 
-`a[i]` on an `array(T, n)` is a proof obligation: `i < n`. A loop bound or an
-`if` that panics is enough.
+`a[i]` on an `array(T, n)` or a `Vec` is a proof obligation: `i < n`. A loop
+bound or an `if` that panics is enough. An index that cannot be known
+beforehand is asked for: `v.try_index(i)` is an `Option(&T)`.
 
-A loop forgets what is known about memory behind pointers when its body
-stores through one or calls something that writes an argument. Calls that
-only read keep it.
+```evg
+for i in 0..v.len { v[i] += 1; }
+let node = *nodes.try_index(id).unwrap();
+```
+
+A loop forgets what is known about the memory its body can write: what a
+pointer it stores through, or a reference it hands to a call that writes it,
+can reach. So `v.len` survives a loop that writes `v`'s items or pushes to
+another `Vec`, and not one that calls `v.pop()`.
 
 A pointer to an `array_head` is indexed the same way once its type gives the
 length. `E` names a field of the same struct or a parameter of the same
@@ -466,6 +494,47 @@ executable header, written the same way. The compiler knows nothing of
 either directory beyond the names it looks up in `machine::machine` and
 `platform::platform`.
 
+## Vectors
+
+`u8x16`, `u16x8`, `u32x4` and `u64x2` are 16 bytes read as 16, 8, 4 or 2
+unsigned lanes, the lowest first. The machine defines them, like the integers.
+
+| | |
+|---|---|
+| `u8x16::splat(value)` | every lane holds `value` |
+| `u8x16::halves(low, high)` | the bytes of two `u64`s |
+| `v.low_half()`, `v.high_half()` | the two `u64`s again |
+| `+ - & \| ^` | lane by lane; `+` and `-` wrap |
+
+`machine::lanes` holds what leads from one of them to another:
+
+| | |
+|---|---|
+| `byte_sums(u8x16) -> u64x2` | the sum of each eight bytes |
+| `widen_low(u8x16) -> u16x8`, `widen_high` | the low or the high eight bytes, one to a lane |
+| `pair_products(u16x8, u16x8) -> u32x4` | lanes multiplied as signed numbers, each two products added |
+| `matching(u8x16, u8x16) -> u16` | bit `i` is set where the bytes `i` are equal |
+
+On x86_64 each is a few SSE2 instructions, which every x86_64 has, and the
+type is `make_type(size: 16, alignment: 8, float: true)`: a `float:` type of
+any size lives in one of the machine's `float_registers`, here an `xmm`. A
+vector has a register while it is a local of its own; a field of a struct
+stays in memory, and so does a vector that is alive across a call.
+
+wasm32 defines the same names without vector instructions: there a vector is
+a struct of two `u64`s and each operation is integer arithmetic
+(`machines/wasm32/vector.evg`, `lanes.evg`). A program that uses vectors runs
+on both, and `tests/vectors.evg` prints the same on both.
+
+Bytes become a vector through a `by {trustme}` cast whose `where` the callers
+prove, as in `examples/rattle/zlib/common/bytes.evg`:
+
+```evg
+fn block(bytes: str, at: usize) -> u8x16 where at <= bytes.len && bytes.len - at >= 16 by {trustme} {
+    *(&bytes.data[at] as &const u8x16)
+}
+```
+
 ## Stack machines
 
 A machine that defines `registers` is a register machine. Any other is a
@@ -553,8 +622,8 @@ String)` on each hole. Write `\{` for a brace.
 |--------|-------|
 | `std::str` | `str`: borrowed bytes. `len`, `slice`, `after`, `find`, `find_str`, `cut`, `trim`, `split`, `split_str`, `lines`, `starts_with`, `==`, `<`, `hash` |
 | `std::string` | `String`: owned, growable. `push`, `push_str`, `as_str` |
-| `std::option` | `Option(T)`: `some`, `none`, `is_some`, `unwrap`, `expect`, `or`, `take` |
-| `std::vec` | `Vec(T)`: `filled`, `push`, `pop`, `v[i]`, `last`, `insert`, `remove`, `swap`, `sort`, `sort_descending`, `sort_by(less)`, `binary_search`, `sum`, `iter`, `copy`, `dedup`, `==`, `hash` |
+| `std::option` | `Option<T>`: `some`, `none`, `is_some`, `unwrap`, `expect`, `or`, `take` |
+| `std::vec` | `Vec<T>`: `filled`, `push`, `pop`, `v[i]`, `last`, `insert`, `remove`, `swap`, `sort`, `sort_descending`, `sort_by(less)`, `binary_search`, `sum`, `iter`, `copy`, `dedup`, `==`, `hash` |
 | `std::search` | `partition_point(T, Key, before)`: a binary search of a `Vec(T)` for the first item that is not `before` a key |
 | `std::iter` | `fold(items, start, f)` over any `Iterator<T>` with any `Call2<A, T, A>`. The rest are still built once from types and a named function: `collect(I, U, f)`, `max_of(I, U, f)`, and `collect_with`, `sum_with`, `count_with`, whose function takes a context first. `const ranges = collect(Split, Range, Range::parse);` |
 | `std::call`, `std::call2`, `std::bound` | `Call<A, R>`, `Call2<A, B, R>`, and `bind(f, context)`: `f` with its first argument kept |
@@ -566,7 +635,43 @@ String)` on each hole. Write `\{` for a brace.
 | `std::alloc` | `make(T)(value)` puts a value behind an `owned(T)` and `unmake(T)(pointer)` takes it back |
 | `std::io` | `print`, `eprint`, `panic` |
 | `std::fs`, `std::env` | `read_file(path)`, `argument(i)` |
+| `std::time` | see Time |
 | `core::integer` | `power(T)`, `digit_counter(T)`: `const pow = power(u64);` |
+
+### Time
+
+Each kind of time is its own type, one module each under `std::time`, so
+mixing them is a type error and none holds a field it does not use.
+
+| Type | Holds | Notes |
+|------|-------|-------|
+| `Nanoseconds` … `Days` | `count: i64` | `Duration(nanoseconds per unit)`. `+ - * /` and comparisons within one unit; `span as Milliseconds` multiplies or divides by a constant the compiler works out (towards zero). Prints as `90s` |
+| `Instant` | monotonic nanoseconds | `now`, `elapsed`, `later - earlier` is `Nanoseconds` |
+| `Timestamp` | UTC seconds since 1970 and a nanosecond | `now`, `from_unix`, `utc`, `at(offset)`, `+ Nanoseconds`, `try_add`, `-`; prints and parses RFC 3339 |
+| `Date` | a day number | `new(year, month, day)`, `civil`, `weekday`, `epoch_day`, `add_days`, `-` is `Days` |
+| `TimeOfDay` | hour, minute, second, nanosecond | `new`, `second_of_day` |
+| `DateTime` | a `Date` and a `TimeOfDay`, no zone | |
+| `Offset` | minutes east of UTC | `new`, `utc`, `parse` |
+| `OffsetDateTime` | a `DateTime` and its `Offset` | `timestamp`; prints and parses RFC 3339 |
+
+Facts keep every value valid: a `Date` is any day of the years 0000 to 9999,
+so its only fact is `number <= 3652424`, and `civil()` is proven to give a
+year of four digits, a `Month` of 1 to 12 and a day of 1 to 31. A `Timestamp`
+lies between 0000-01-02 and 9999-12-30, so it has a civil date at every
+offset. Whatever takes outside input returns an `Option`. The package has no
+`trustme`.
+
+A layout is read by the compiler. `formatter` and `parser` return a function
+that knows the width of its text and where each digit sits:
+
+```evg
+const american = formatter(Date, "%m/%d/%Y");
+const compact = parser(DateTime, "%Y%m%d %H%M");
+```
+
+`%Y %m %d %H %M %S` and `%f` (nanoseconds) are fixed-width numbers and `%%`
+is a percent sign. An unknown directive, `%H` on a `Date`, or a parser that
+leaves part of its type unread is a compile error.
 
 Integers have `parse`, `format`, `hash`, `min`, `max`, `count_ones`, and
 signed ones `abs`. `v[i]` and `text[i]` panic past the end.

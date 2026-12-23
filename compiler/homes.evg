@@ -94,14 +94,14 @@ impl Homes {
         let before = routine.insts.len;
         while before > 0 {
             before -= 1;
-            let fixing = self.busy[before] != 0 && routine.insts.index(before).kind != Inst::CALL;
-            self.fixed[before] = if fixing { before } else { self.fixed[before + 1] };
+            let fixing = *self.busy.try_index(before).unwrap() != 0 && routine.insts.try_index(before).unwrap().kind != Inst::CALL;
+            *self.fixed.try_index(before).unwrap() = if fixing { before } else { *self.fixed.try_index(before + 1).unwrap() };
         }
         self.settle(routine, arguments, count, all);
         let rounds: usize = 0;
         while self.turned && rounds < ROUNDS {
             for slot in 0..routine.slots.len {
-                self.registers[slot] = Option(usize)::none();
+                *self.registers.try_index(slot).unwrap() = Option(usize)::none();
             }
             self.settle(routine, arguments, count, all);
             rounds += 1;
@@ -143,7 +143,7 @@ impl Homes {
                 self.opened.push(at);
             } else if kind == Inst::END {
                 let start = self.opened.pop().expect("`end` without a block");
-                if routine.insts.index(start).kind == Inst::LOOP {
+                if routine.insts.try_index(start).unwrap().kind == Inst::LOOP {
                     self.depth -= 1;
                     self.loops.push(Span { start: start, count: at + 1 - start });
                 }
@@ -152,27 +152,27 @@ impl Homes {
     }
 
     method& needed(place: Place, size: usize) -> bool {
-        self.exposed[place.slot] || self.read[place.slot] & words(place, size) != 0
+        *self.exposed.try_index(place.slot).unwrap() || *self.read.try_index(place.slot).unwrap() & words(place, size) != 0
     }
 
     mut method& site(routine: &Routine) {
         for at in 0..routine.insts.len {
             let inst = routine.insts.index(at);
             if inst.kind == Inst::RETURN && self.movable(routine, inst.from, inst.size) && self.alone(inst.from.slot) {
-                self.sites[inst.from.slot] = RESULT;
+                *self.sites.try_index(inst.from.slot).unwrap() = RESULT;
                 self.returned.push(inst.from.slot);
-            } else if inst.kind == Inst::CALL && self.movable(routine, inst.to, inst.size) && self.first[inst.to.slot] == at && self.undisturbed(routine, inst.to.slot, at) {
-                self.sites[inst.to.slot] = OUTGOING;
+            } else if inst.kind == Inst::CALL && self.movable(routine, inst.to, inst.size) && *self.first.try_index(inst.to.slot).unwrap() == at && self.undisturbed(routine, inst.to.slot, at) {
+                *self.sites.try_index(inst.to.slot).unwrap() = OUTGOING;
             }
         }
     }
 
     method& undisturbed(routine: &Routine, slot: usize, at: usize) -> bool {
-        for i in at + 1..self.last[slot] + 1 {
-            let inst = routine.insts.index(i);
+        for i in at + 1..*self.last.try_index(slot).unwrap() + 1 {
+            let inst = routine.insts.try_index(i).unwrap();
             let writing = inst.defines() && inst.to.slot == slot;
-            let again = inst.kind == Inst::CALL && writing && inst.size == routine.slots.index(slot).size;
-            if (writing && !again) || (inst.kind == Inst::CALL && !again && self.busy[i] != 0) {
+            let again = inst.kind == Inst::CALL && writing && inst.size == routine.slots.try_index(slot).unwrap().size;
+            if (writing && !again) || (inst.kind == Inst::CALL && !again && *self.busy.try_index(i).unwrap() != 0) {
                 return false;
             }
         }
@@ -180,14 +180,14 @@ impl Homes {
     }
 
     method& movable(routine: &Routine, place: Place, size: usize) -> bool {
-        let slot = routine.slots.index(place.slot);
-        size != 0 && !whole(size) && slot.size == size && slot.incoming.is_none() && !self.exposed[place.slot] && self.sites[place.slot] == LOCAL
+        let slot = routine.slots.try_index(place.slot).unwrap();
+        size != 0 && !whole(size) && slot.size == size && slot.incoming.is_none() && !*self.exposed.try_index(place.slot).unwrap() && *self.sites.try_index(place.slot).unwrap() == LOCAL
     }
 
     method& alone(slot: usize) -> bool {
         for i in 0..self.returned.len {
             let other = self.returned[i];
-            if self.first[other] <= self.last[slot] && self.first[slot] <= self.last[other] {
+            if *self.first.try_index(other).unwrap() <= *self.last.try_index(slot).unwrap() && *self.first.try_index(slot).unwrap() <= *self.last.try_index(other).unwrap() {
                 return false;
             }
         }
@@ -195,7 +195,7 @@ impl Homes {
     }
 
     method& brief(slot: usize, at: usize) -> bool {
-        self.width[slot] != 0 && self.first[slot] == at && self.last[slot] == at + 1
+        *self.width.try_index(slot).unwrap() != 0 && *self.first.try_index(slot).unwrap() == at && *self.last.try_index(slot).unwrap() == at + 1
     }
 
     mut method& widen() {
@@ -204,10 +204,10 @@ impl Homes {
             let end = start + self.loops[i].count - 1;
             for slot in 0..self.first.len {
                 let first = self.first[slot];
-                let last = self.last[slot];
+                let last = *self.last.try_index(slot).unwrap();
                 if first <= end && last >= start && (first < start || last > end) {
                     self.first[slot] = usize::min(first, start);
-                    self.last[slot] = usize::max(last, end);
+                    *self.last.try_index(slot).unwrap() = usize::max(last, end);
                 }
             }
         }
@@ -226,9 +226,9 @@ impl Homes {
         self.count = count;
         self.turned = false;
         for at in 0..routine.insts.len {
-            let returning = routine.insts.index(at).kind == Inst::CALL && self.busy[at] != 0;
+            let returning = routine.insts.index(at).kind == Inst::CALL && *self.busy.try_index(at).unwrap() != 0;
             self.heads.push(none);
-            self.calls.push(self.calls[at] + returning as usize);
+            self.calls.push(*self.calls.try_index(at).unwrap() + returning as usize);
         }
         for i in 0..all {
             self.held.push(none);
@@ -236,7 +236,7 @@ impl Homes {
         }
         let rank: usize = 0;
         for slot in 0..none {
-            let first = self.first[slot];
+            let first = *self.first.try_index(slot).unwrap();
             let given = routine.slots.index(slot).incoming.is_some();
             let carrier = Option(usize)::none();
             if given && whole(routine.slots.index(slot).size) {
@@ -245,59 +245,63 @@ impl Homes {
             }
             self.carriers.push(carrier);
             self.after.push(none);
-            if !whole(self.width[slot]) || first >= routine.insts.len {
+            if !self.fits(slot) || first >= routine.insts.len {
                 continue;
             }
-            if self.barred[slot] {
+            if *self.barred.try_index(slot).unwrap() {
                 continue;
             }
             if !given {
-                self.after[slot] = self.heads[first];
-                self.heads[first] = slot;
-            } else if self.float[slot] {
-                self.house(slot, 0, self.busy[0], self.calls[self.last[slot]] != 0, none);
-            } else if carrier.is_some() && self.calls[self.last[slot]] == 0 && self.busy[0] & bit(carrier.unwrap()) == 0 {
-                self.held[carrier.unwrap()] = slot;
-                self.registers[slot] = carrier;
+                *self.after.try_index(slot).unwrap() = *self.heads.try_index(first).unwrap();
+                *self.heads.try_index(first).unwrap() = slot;
+            } else if *self.float.try_index(slot).unwrap() {
+                self.house(slot, 0, *self.busy.try_index(0).unwrap(), *self.calls.try_index(*self.last.try_index(slot).unwrap()).unwrap() != 0, none);
+            } else if carrier.is_some() && *self.calls.try_index(*self.last.try_index(slot).unwrap()).unwrap() == 0 && *self.busy.try_index(0).unwrap() & bit(carrier.unwrap()) == 0 {
+                *self.held.try_index(carrier.unwrap()).unwrap() = slot;
+                *self.registers.try_index(slot).unwrap() = carrier;
             } else {
-                self.house(slot, 0, self.busy[0], true, none);
+                self.house(slot, 0, *self.busy.try_index(0).unwrap(), true, none);
             }
         }
         for at in 0..routine.insts.len {
             let calling = routine.insts.index(at).kind == Inst::CALL;
-            if self.busy[at] != 0 && !calling {
+            if *self.busy.try_index(at).unwrap() != 0 && !calling {
                 self.evict(at, none);
             }
-            let now: u64 = if calling { 0 } else { self.busy[at] };
-            let slot = self.heads[at];
+            let now: u64 = if calling { 0 } else { *self.busy.try_index(at).unwrap() };
+            let slot = *self.heads.try_index(at).unwrap();
             while slot != none {
-                let crossing = self.calls[self.last[slot]] > self.calls[at + 1];
+                let crossing = *self.calls.try_index(*self.last.try_index(slot).unwrap()).unwrap() > *self.calls.try_index(at + 1).unwrap();
                 let taken = now | self.wanted(at + 1, self.heir(routine, arguments, slot));
-                if !self.barred[slot] && !self.inherit(routine.insts.index(at), arguments, slot, taken, crossing) && !self.borrow(routine, arguments, slot, at) {
+                if !*self.barred.try_index(slot).unwrap() && !self.inherit(routine.insts.index(at), arguments, slot, taken, crossing) && !self.borrow(routine, arguments, slot, at) {
                     self.house(slot, at, taken, crossing, none);
                 }
-                slot = self.after[slot];
+                slot = *self.after.try_index(slot).unwrap();
             }
         }
     }
 
+    method& fits(slot: usize) -> bool {
+        whole(*self.width.try_index(slot).unwrap()) || (*self.float.try_index(slot).unwrap() && *self.width.try_index(slot).unwrap() != 0)
+    }
+
     method& heir(routine: &Routine, arguments: &Vec(Sized), slot: usize) -> usize {
-        let last = self.last[slot];
-        let inst = routine.insts.index(last);
+        let last = *self.last.try_index(slot).unwrap();
+        let inst = routine.insts.try_index(last).unwrap();
         let copied = inst.kind == Inst::COPY && inst.size != 0 && inst.from.slot == slot;
-        let operated = inst.kind == Inst::OP && inst.count != 0 && arguments.index(inst.list).place.slot == slot;
-        if (copied || operated) && self.first[inst.to.slot] == last {
-            return self.last[inst.to.slot];
+        let operated = inst.kind == Inst::OP && inst.count != 0 && arguments.try_index(inst.list).unwrap().place.slot == slot;
+        if (copied || operated) && *self.first.try_index(inst.to.slot).unwrap() == last {
+            return *self.last.try_index(inst.to.slot).unwrap();
         }
         last
     }
 
     method& wanted(from: usize, to: usize) -> u64 {
         let wanted: u64 = 0;
-        let at = self.fixed[from];
+        let at = *self.fixed.try_index(from).unwrap();
         while at <= to {
-            wanted = wanted | self.busy[at];
-            at = self.fixed[at + 1];
+            wanted = wanted | *self.busy.try_index(at).unwrap();
+            at = *self.fixed.try_index(at + 1).unwrap();
         }
         wanted
     }
@@ -307,55 +311,55 @@ impl Homes {
         if !copied && (inst.kind != Inst::OP || inst.count == 0 || inst.to.slot != slot) {
             return false;
         }
-        let dying = if copied { inst.from.slot } else { arguments.index(inst.list).place.slot };
-        let home = self.registers[dying];
-        if home.is_none() || self.last[dying] != self.first[slot] || self.float[dying] != self.float[slot] {
+        let dying = if copied { inst.from.slot } else { arguments.try_index(inst.list).unwrap().place.slot };
+        let home = *self.registers.try_index(dying).unwrap();
+        if home.is_none() || *self.last.try_index(dying).unwrap() != *self.first.try_index(slot).unwrap() || *self.float.try_index(dying).unwrap() != *self.float.try_index(slot).unwrap() {
             return false;
         }
         let register = home.unwrap();
-        if self.held[register] != dying || taken & bit(register) != 0 || (crossing && (self.float[slot] || register >= self.bound)) {
+        if *self.held.try_index(register).unwrap() != dying || taken & bit(register) != 0 || (crossing && (*self.float.try_index(slot).unwrap() || register >= self.bound)) {
             return false;
         }
-        self.held[register] = slot;
-        self.registers[slot] = home;
+        *self.held.try_index(register).unwrap() = slot;
+        *self.registers.try_index(slot).unwrap() = home;
         true
     }
 
     mut method& borrow(routine: &Routine, arguments: &Vec(Sized), slot: usize, at: usize) -> bool {
-        let last = self.last[slot];
-        let copy = routine.insts.index(last);
+        let last = *self.last.try_index(slot).unwrap();
+        let copy = routine.insts.try_index(last).unwrap();
         if last - at > NEAR || copy.kind != Inst::COPY || copy.size == 0 || copy.from.slot != slot || copy.to.slot == slot {
             return false;
         }
         let owner = copy.to.slot;
-        let home = self.registers[owner];
-        if home.is_none() || self.float[slot] != self.float[owner] || self.held[home.unwrap()] != owner {
+        let home = *self.registers.try_index(owner).unwrap();
+        if home.is_none() || *self.float.try_index(slot).unwrap() != *self.float.try_index(owner).unwrap() || *self.held.try_index(home.unwrap()).unwrap() != owner {
             return false;
         }
         for i in at..last {
-            let inst = routine.insts.index(i);
-            if inst.kind >= Inst::CALL || self.busy[i] & bit(home.unwrap()) != 0 || touches(inst, arguments, owner) {
+            let inst = routine.insts.try_index(i).unwrap();
+            if inst.kind >= Inst::CALL || *self.busy.try_index(i).unwrap() & bit(home.unwrap()) != 0 || touches(inst, arguments, owner) {
                 return false;
             }
         }
-        self.registers[slot] = home;
-        self.lent[home.unwrap()] = last;
+        *self.registers.try_index(slot).unwrap() = home;
+        *self.lent.try_index(home.unwrap()).unwrap() = last;
         true
     }
 
     mut method& evict(at: usize, none: usize) {
         for register in SPARE..self.held.len {
             let slot = self.held[register];
-            if slot == none || self.last[slot] < at || self.busy[at] & bit(register) == 0 {
+            if slot == none || *self.last.try_index(slot).unwrap() < at || *self.busy.try_index(at).unwrap() & bit(register) == 0 {
                 continue;
             }
             self.held[register] = none;
-            self.registers[slot] = Option(usize)::none();
+            *self.registers.try_index(slot).unwrap() = Option(usize)::none();
         }
     }
 
     mut method& house(slot: usize, at: usize, taken: u64, crossing: bool, none: usize) {
-        let float = self.float[slot];
+        let float = *self.float.try_index(slot).unwrap();
         if float && crossing {
             return;
         }
@@ -364,32 +368,32 @@ impl Homes {
         let lightest = none;
         while register > lowest {
             register -= 1;
-            let holder = self.held[register];
-            let free = holder == none || self.last[holder] < at;
+            let holder = *self.held.try_index(register).unwrap();
+            let free = holder == none || *self.last.try_index(holder).unwrap() < at;
             if free && taken & bit(register) == 0 {
-                self.held[register] = slot;
-                self.registers[slot] = Option(usize)::some(register);
+                *self.held.try_index(register).unwrap() = slot;
+                *self.registers.try_index(slot).unwrap() = Option(usize)::some(register);
                 return;
             }
-            if taken & bit(register) == 0 && self.lent[register] < at && (lightest == none || self.lighter(holder, lightest)) {
+            if taken & bit(register) == 0 && *self.lent.try_index(register).unwrap() < at && (lightest == none || self.lighter(holder, lightest)) {
                 lightest = holder;
             }
         }
         if lightest == none || !self.lighter(lightest, slot) {
             return;
         }
-        self.registers[slot] = self.registers[lightest];
-        self.held[self.registers[slot].unwrap()] = slot;
-        self.registers[lightest] = Option(usize)::none();
-        self.barred[lightest] = true;
+        *self.registers.try_index(slot).unwrap() = *self.registers.try_index(lightest).unwrap();
+        *self.held.try_index(self.registers.try_index(slot).unwrap().unwrap()).unwrap() = slot;
+        *self.registers.try_index(lightest).unwrap() = Option(usize)::none();
+        *self.barred.try_index(lightest).unwrap() = true;
         self.turned = true;
     }
 
     method& lighter(a: usize, b: usize) -> bool {
-        if !self.float[a] {
-            return self.weight[a] < self.weight[b];
+        if !*self.float.try_index(a).unwrap() {
+            return *self.weight.try_index(a).unwrap() < *self.weight.try_index(b).unwrap();
         }
-        self.weight[a] * (self.last[b] + 1 - self.first[b]) < self.weight[b] * (self.last[a] + 1 - self.first[a])
+        *self.weight.try_index(a).unwrap() * (*self.last.try_index(b).unwrap() + 1 - *self.first.try_index(b).unwrap()) < *self.weight.try_index(b).unwrap() * (*self.last.try_index(a).unwrap() + 1 - *self.first.try_index(a).unwrap())
     }
 
     mut method& visit(inst: &Inst, arguments: &Vec(Sized)) {
@@ -403,8 +407,8 @@ impl Homes {
                 self.live(inst.to.slot);
             }
         } else if kind == Inst::ADDRESS {
-            self.width[inst.from.slot] = 0;
-            self.exposed[inst.from.slot] = true;
+            *self.width.try_index(inst.from.slot).unwrap() = 0;
+            *self.exposed.try_index(inst.from.slot).unwrap() = true;
             self.touch(inst.to, WORD, true);
         } else if kind == Inst::DATA_ADDRESS {
             self.touch(inst.to, WORD, true);
@@ -423,7 +427,7 @@ impl Homes {
             self.touch(inst.to, WORD, true);
         } else if kind == Inst::OP || kind == Inst::CALL {
             for i in 0..inst.count {
-                let argument = arguments.index(inst.list + i);
+                let argument = arguments.try_index(inst.list + i).unwrap();
                 self.touch(argument.place, argument.size, false);
             }
             self.touch(inst.to, inst.size, true);
@@ -442,25 +446,25 @@ impl Homes {
         }
         let slot = place.slot;
         if !written {
-            self.read[slot] = self.read[slot] | words(place, size);
+            *self.read.try_index(slot).unwrap() = *self.read.try_index(slot).unwrap() | words(place, size);
         }
-        if place.offset != 0 || size != self.width[slot] || (self.first[slot] == UNSEEN && !written) {
-            self.width[slot] = 0;
+        if place.offset != 0 || size != *self.width.try_index(slot).unwrap() || (*self.first.try_index(slot).unwrap() == UNSEEN && !written) {
+            *self.width.try_index(slot).unwrap() = 0;
         }
         self.live(slot);
     }
 
     mut method& live(slot: usize) {
-        self.first[slot] = usize::min(self.first[slot], self.at);
-        self.last[slot] = self.at;
-        self.weight[slot] += bit(usize::min(self.depth, 8) * 3) as usize;
+        *self.first.try_index(slot).unwrap() = usize::min(*self.first.try_index(slot).unwrap(), self.at);
+        *self.last.try_index(slot).unwrap() = self.at;
+        *self.weight.try_index(slot).unwrap() += bit(usize::min(self.depth, 8) * 3) as usize;
     }
 }
 
 fn touches(inst: &Inst, arguments: &Vec(Sized), slot: usize) -> bool {
     if inst.kind == Inst::OP {
         for i in 0..inst.count {
-            if arguments.index(inst.list + i).place.slot == slot {
+            if arguments.try_index(inst.list + i).unwrap().place.slot == slot {
                 return true;
             }
         }

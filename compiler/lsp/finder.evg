@@ -119,7 +119,7 @@ impl Finder {
         let items = self.items();
         for i in 0..items.len {
             let item = items[i];
-            let kind = self.evaluator.tree.nodes[item].kind;
+            let kind = self.evaluator.tree.nodes.try_index(item).unwrap().kind;
             let body = self.type_body(item);
             let owns = body != NONE && self.holds(body);
             if kind != USE {
@@ -128,7 +128,7 @@ impl Finder {
             if owns {
                 let members = self.members(body);
                 for j in 0..members.len {
-                    let member_kind = symbol_kind(self.evaluator.tree.nodes[members[j]].kind, true);
+                    let member_kind = symbol_kind(self.evaluator.tree.nodes.try_index(members[j]).unwrap().kind, true);
                     symbols.push(self.symbol(members[j], member_kind, self.name_of(item)));
                 }
             }
@@ -156,11 +156,11 @@ impl Finder {
         if target.is_module() {
             return file.path;
         }
-        let found = self.evaluator.tree.nodes[target.node];
+        let found = *self.evaluator.tree.nodes.try_index(target.node).unwrap();
         let from = found.at - file.start;
         let body = self.body_of(target.node);
         let to = if body != NONE {
-            self.evaluator.tree.nodes[body].at - file.start
+            self.evaluator.tree.nodes.try_index(body).unwrap().at - file.start
         } else if found.kind == BINDING {
             scan(file.text, from, ";,\{")
         } else {
@@ -170,9 +170,9 @@ impl Finder {
     }
 
     method& body_of(node: usize) -> usize {
-        let found = self.evaluator.tree.nodes[node];
+        let found = *self.evaluator.tree.nodes.try_index(node).unwrap();
         if found.kind == FUNCTION {
-            return self.evaluator.tree.declarations[Function::of(&found).declaration].body;
+            return self.evaluator.tree.declarations.try_index(Function::of(&found).declaration).unwrap().body;
         }
         if found.kind == FOR {
             return For::of(&found).body;
@@ -194,7 +194,7 @@ impl Finder {
             return found;
         }
         let index = word.unwrap();
-        let name = tokens[index].text;
+        let name = tokens.try_index(index).unwrap().text;
         if is_punct(&tokens, index - 1, ".") {
             let receiver = self.receiver(&tokens, index - 1, at);
             let member = self.member_target(receiver, name);
@@ -219,14 +219,14 @@ impl Finder {
         let names = Vec(str)::new();
         let next = first;
         while next <= last {
-            names.push(tokens[next].text);
+            names.push(tokens.try_index(next).unwrap().text);
             next += 2;
         }
         if is_punct(tokens, first - 1, "::") && is_punct(tokens, first - 2, ")") {
             let base = self.call_base(tokens, first - 2, at);
             return self.steps(base, &names, 0);
         }
-        let base = self.named(names[0], at);
+        let base = self.named(*names.try_index(0).unwrap(), at);
         if base.is_none() {
             return self.follow(&names);
         }
@@ -238,7 +238,7 @@ impl Finder {
         if !is_word(tokens, callee, "") {
             return Option(Target)::none();
         }
-        self.named(tokens[callee].text, at)
+        self.named(tokens.try_index(callee).unwrap().text, at)
     }
 
     mut method& named(name: str, at: usize) -> Option(Target) {
@@ -277,7 +277,7 @@ impl Finder {
         let closest: usize = 0;
         let visible = self.visible(at);
         for i in 0..visible.len {
-            let start = self.evaluator.tree.nodes[visible[i]].at;
+            let start = self.evaluator.tree.nodes.try_index(visible[i]).unwrap().at;
             if start >= closest && self.name_of(visible[i]) == name {
                 closest = start;
                 found = Option(Target)::some(self.target(visible[i]));
@@ -289,17 +289,17 @@ impl Finder {
     method& visible(at: usize) -> Vec(usize) {
         let visible = Vec(usize)::new();
         for node in self.nodes.start..self.nodes.start + self.nodes.count {
-            if self.evaluator.tree.nodes[node].at <= at && self.binds(node) && self.declared_before(node, at) && at <= self.scope_end(node) {
+            if self.evaluator.tree.nodes.try_index(node).unwrap().at <= at && self.binds(node) && self.declared_before(node, at) && at <= self.scope_end(node) {
                 visible.push(node);
             }
         }
         for declaration in self.declarations.start..self.declarations.start + self.declarations.count {
-            let body = self.evaluator.tree.declarations[declaration].body;
-            let parameters = self.evaluator.tree.declarations[declaration].parameters;
-            if self.evaluator.tree.nodes[body].kind == BLOCK && at <= self.block_end(body) {
+            let body = self.evaluator.tree.declarations.try_index(declaration).unwrap().body;
+            let parameters = self.evaluator.tree.declarations.try_index(declaration).unwrap().parameters;
+            if self.evaluator.tree.nodes.try_index(body).unwrap().kind == BLOCK && at <= self.block_end(body) {
                 for i in 0..self.evaluator.tree.count(parameters) {
                     let parameter = self.evaluator.tree.item(parameters, i);
-                    if self.evaluator.tree.nodes[parameter].at <= at {
+                    if self.evaluator.tree.nodes.try_index(parameter).unwrap().at <= at {
                         visible.push(parameter);
                     }
                 }
@@ -309,12 +309,12 @@ impl Finder {
     }
 
     method& binds(node: usize) -> bool {
-        let kind = self.evaluator.tree.nodes[node].kind;
+        let kind = self.evaluator.tree.nodes.try_index(node).unwrap().kind;
         kind == LET || kind == FOR || kind == EACH || kind == FORALL
     }
 
     method& declared_before(node: usize, at: usize) -> bool {
-        let found = self.evaluator.tree.nodes[node];
+        let found = *self.evaluator.tree.nodes.try_index(node).unwrap();
         if found.kind != LET {
             return true;
         }
@@ -329,12 +329,12 @@ impl Finder {
         if body != NONE {
             return self.block_end(body);
         }
-        let start = self.evaluator.tree.nodes[node].at - self.source.start;
+        let start = self.evaluator.tree.nodes.try_index(node).unwrap().at - self.source.start;
         self.source.start + scan(self.source.text, start, "")
     }
 
     method& block_end(block: usize) -> usize {
-        let open = self.evaluator.tree.nodes[block].at - self.source.start;
+        let open = self.evaluator.tree.nodes.try_index(block).unwrap().at - self.source.start;
         self.source.start + scan(self.source.text, open + 1, "")
     }
 
@@ -344,7 +344,7 @@ impl Finder {
         let owner: usize = NONE;
         for i in 0..items.len {
             let item = items[i];
-            let start = self.evaluator.tree.nodes[item].at;
+            let start = self.evaluator.tree.nodes.try_index(item).unwrap().at;
             if start <= at && start >= closest {
                 closest = start;
                 owner = NONE;
@@ -353,7 +353,7 @@ impl Finder {
             if body != NONE && self.holds(body) {
                 let members = self.members(body);
                 for j in 0..members.len {
-                    let member = self.evaluator.tree.nodes[members[j]].at;
+                    let member = self.evaluator.tree.nodes.try_index(members[j]).unwrap().at;
                     if member <= at && member >= closest {
                         closest = member;
                         owner = item;
@@ -366,8 +366,8 @@ impl Finder {
 
     mut method& receiver(tokens: &Vec(Token), dot: usize, at: usize) -> Typed {
         for node in self.nodes.start..self.nodes.start + self.nodes.count {
-            let found = self.evaluator.tree.nodes[node];
-            if found.kind == FIELD && found.at == tokens[dot].at {
+            let found = *self.evaluator.tree.nodes.try_index(node).unwrap();
+            if found.kind == FIELD && found.at == tokens.try_index(dot).unwrap().at {
                 return self.typed(Access::of(&found).base);
             }
         }
@@ -379,14 +379,14 @@ impl Finder {
             return Typed::unknown();
         }
         if !is_punct(tokens, last - 1, ".") {
-            return self.typed_word(tokens[last].text, at);
+            return self.typed_word(tokens.try_index(last).unwrap().text, at);
         }
         let base = self.chain(tokens, last - 2, at);
-        self.member_type(base, tokens[last].text)
+        self.member_type(base, tokens.try_index(last).unwrap().text)
     }
 
     mut method& typed(node: usize) -> Typed {
-        let found = self.evaluator.tree.nodes[node];
+        let found = *self.evaluator.tree.nodes.try_index(node).unwrap();
         if found.kind == NAME {
             return if self.holds(node) { self.typed_word(Named::of(&found).name, found.at) } else { Typed::unknown() };
         }
@@ -434,7 +434,7 @@ impl Finder {
         if declaration.is_none() {
             return Typed::unknown();
         }
-        let result = self.evaluator.tree.declarations[declaration.unwrap()].result;
+        let result = self.evaluator.tree.declarations.try_index(declaration.unwrap()).unwrap().result;
         self.settled(result)
     }
 
@@ -442,7 +442,7 @@ impl Finder {
         if target.is_none() || target.unwrap().is_module() {
             return Typed::unknown();
         }
-        let found = self.evaluator.tree.nodes[target.unwrap().node];
+        let found = *self.evaluator.tree.nodes.try_index(target.unwrap().node).unwrap();
         if found.kind == BINDING {
             return self.settled(Binding::of(&found).value);
         }
@@ -461,7 +461,7 @@ impl Finder {
     }
 
     mut method& typed_call(call: Call) -> Typed {
-        let callee = self.evaluator.tree.nodes[call.callee];
+        let callee = *self.evaluator.tree.nodes.try_index(call.callee).unwrap();
         if callee.kind == FIELD {
             let receiver = self.typed(Access::of(&callee).base);
             return self.member_type(receiver, Access::of(&callee).name);
@@ -478,11 +478,11 @@ impl Finder {
         if target.is_none() || target.unwrap().is_module() {
             return Typed::unknown();
         }
-        let found = self.evaluator.tree.nodes[target.unwrap().node];
+        let found = *self.evaluator.tree.nodes.try_index(target.unwrap().node).unwrap();
         if found.kind != FUNCTION {
             return Typed::unknown();
         }
-        let result = self.evaluator.tree.declarations[Function::of(&found).declaration].result;
+        let result = self.evaluator.tree.declarations.try_index(Function::of(&found).declaration).unwrap().result;
         if callee.kind == PATH && result != NONE && self.is_self(result) {
             return self.settled(Access::of(&callee).base);
         }
@@ -491,16 +491,16 @@ impl Finder {
 
     mut method& element(index: Index) -> Typed {
         let base = self.typed(index.base);
-        let range = self.evaluator.tree.nodes[index.index];
+        let range = *self.evaluator.tree.nodes.try_index(index.index).unwrap();
         if range.kind == BINARY && Binary::of(&range).operator == RANGE {
             return base;
         }
         let shape = self.stripped(base);
-        let found = self.evaluator.tree.nodes[shape.node];
+        let found = *self.evaluator.tree.nodes.try_index(shape.node).unwrap();
         if found.kind != CALL {
             return self.member_type(base, "index");
         }
-        let callee = self.evaluator.tree.nodes[Call::of(&found).callee];
+        let callee = *self.evaluator.tree.nodes.try_index(Call::of(&found).callee).unwrap();
         let builtin = callee.kind == NAME && (Named::of(&callee).name == "array" || Named::of(&callee).name == "array_head");
         if !builtin {
             return self.member_type(base, "index");
@@ -514,12 +514,12 @@ impl Finder {
         if member.is_none() {
             return Typed::unknown();
         }
-        let found = self.evaluator.tree.nodes[member.unwrap().node];
+        let found = *self.evaluator.tree.nodes.try_index(member.unwrap().node).unwrap();
         let declared: usize = NONE;
         if found.kind == BINDING {
             declared = Binding::of(&found).value;
         } else if found.kind == FUNCTION {
-            declared = self.evaluator.tree.declarations[Function::of(&found).declaration].result;
+            declared = self.evaluator.tree.declarations.try_index(Function::of(&found).declaration).unwrap().result;
         }
         if declared != NONE && self.is_self(declared) {
             return receiver;
@@ -540,7 +540,7 @@ impl Finder {
         if !shape.is_known() {
             return shape;
         }
-        let found = self.evaluator.tree.nodes[shape.node];
+        let found = *self.evaluator.tree.nodes.try_index(shape.node).unwrap();
         if found.kind == STRUCT || found.kind == MAKE_TYPE {
             return shape;
         }
@@ -555,12 +555,12 @@ impl Finder {
         if template.is_none() || template.unwrap().is_module() {
             return Typed::unknown();
         }
-        let function = self.evaluator.tree.nodes[template.unwrap().node];
+        let function = *self.evaluator.tree.nodes.try_index(template.unwrap().node).unwrap();
         if function.kind != FUNCTION {
             return Typed::unknown();
         }
-        let declaration = self.evaluator.tree.declarations[Function::of(&function).declaration];
-        let block = self.evaluator.tree.nodes[declaration.body];
+        let declaration = *self.evaluator.tree.declarations.try_index(Function::of(&function).declaration).unwrap();
+        let block = *self.evaluator.tree.nodes.try_index(declaration.body).unwrap();
         if !declaration.ideal || block.kind != BLOCK || Block::of(&block).tail == NONE {
             return Typed::unknown();
         }
@@ -575,7 +575,7 @@ impl Finder {
     method& stripped(start: Typed) -> Typed {
         let shape = start;
         while shape.is_known() {
-            let found = self.evaluator.tree.nodes[shape.node];
+            let found = *self.evaluator.tree.nodes.try_index(shape.node).unwrap();
             let bound = self.bound(shape);
             if found.kind == BORROW {
                 shape = Typed { node: Borrow::of(&found).operand, env: shape.env };
@@ -589,12 +589,12 @@ impl Finder {
     }
 
     method& bound(shape: Typed) -> Option(Typed) {
-        if shape.env == 0 || self.evaluator.tree.nodes[shape.node].kind != NAME {
+        if shape.env == 0 || self.evaluator.tree.nodes.try_index(shape.node).unwrap().kind != NAME {
             return Option(Typed)::none();
         }
-        let frame = self.frames[shape.env];
+        let frame = *self.frames.try_index(shape.env).unwrap();
         let name = self.name_of(shape.node);
-        let parameters = self.evaluator.tree.declarations[frame.declaration].parameters;
+        let parameters = self.evaluator.tree.declarations.try_index(frame.declaration).unwrap().parameters;
         for i in 0..usize::min(self.evaluator.tree.count(parameters), self.evaluator.tree.count(frame.arguments)) {
             if self.name_of(self.evaluator.tree.item(parameters, i)) == name {
                 return Option(Typed)::some(Typed { node: self.argument(frame.arguments, i), env: frame.env });
@@ -604,7 +604,7 @@ impl Finder {
     }
 
     method& argument(list: usize, index: usize) -> usize {
-        let found = self.evaluator.tree.nodes[self.evaluator.tree.item(list, index)];
+        let found = *self.evaluator.tree.nodes.try_index(self.evaluator.tree.item(list, index)).unwrap();
         if found.kind == BINDING { Binding::of(&found).value } else { NONE }
     }
 
@@ -612,12 +612,12 @@ impl Finder {
         if node == NONE || !self.is_self(node) {
             return Typed { node: node, env: 0 };
         }
-        let owner: usize = if self.holds(node) { self.enclosing(self.evaluator.tree.nodes[node].at) } else { NONE };
+        let owner: usize = if self.holds(node) { self.enclosing(self.evaluator.tree.nodes.try_index(node).unwrap().at) } else { NONE };
         Typed { node: owner, env: 0 }
     }
 
     method& is_self(node: usize) -> bool {
-        let found = self.evaluator.tree.nodes[node];
+        let found = *self.evaluator.tree.nodes.try_index(node).unwrap();
         if found.kind == BORROW {
             return self.is_self(Borrow::of(&found).operand);
         }
@@ -627,12 +627,12 @@ impl Finder {
     mut method& path_target(node: usize) -> Option(Target) {
         let names = Vec(str)::new();
         let base = node;
-        while self.evaluator.tree.nodes[base].kind == PATH {
-            let found = self.evaluator.tree.nodes[base];
-            names.insert(0, Access::of(&found).name);
-            base = Access::of(&found).base;
+        let root = *self.evaluator.tree.nodes.try_index(base).unwrap();
+        while root.kind == PATH {
+            names.insert(0, Access::of(&root).name);
+            base = Access::of(&root).base;
+            root = *self.evaluator.tree.nodes.try_index(base).unwrap();
         }
-        let root = self.evaluator.tree.nodes[base];
         if root.kind != NAME {
             return self.steps(Option(Target)::some(self.target(base)), &names, 0);
         }
@@ -648,9 +648,9 @@ impl Finder {
         let found = Option(usize)::none();
         let closest: usize = 0;
         for declaration in self.declarations.start..self.declarations.start + self.declarations.count {
-            let start = self.evaluator.tree.declarations[declaration].at;
-            let body = self.evaluator.tree.declarations[declaration].body;
-            let end = if self.evaluator.tree.nodes[body].kind == BLOCK { self.block_end(body) } else { self.evaluator.tree.nodes[body].at };
+            let start = self.evaluator.tree.declarations.try_index(declaration).unwrap().at;
+            let body = self.evaluator.tree.declarations.try_index(declaration).unwrap().body;
+            let end = if self.evaluator.tree.nodes.try_index(body).unwrap().kind == BLOCK { self.block_end(body) } else { self.evaluator.tree.nodes.try_index(body).unwrap().at };
             if start <= at && at <= end && start >= closest {
                 closest = start;
                 found = Option(usize)::some(declaration);
@@ -685,10 +685,10 @@ impl Finder {
         let file: usize = 0;
         while file < self.evaluator.sources.files.len {
             let scope = self.scope_at(self.evaluator.sources.files[file].start);
-            let list = self.evaluator.scopes.tables[self.evaluator.scopes.all[scope].table].list;
+            let list = self.evaluator.scopes.tables.try_index(self.evaluator.scopes.all.try_index(scope).unwrap().table).unwrap().list;
             for i in 0..self.evaluator.tree.count(list) {
                 let item = self.evaluator.tree.item(list, i);
-                if self.evaluator.tree.nodes[item].kind == USE {
+                if self.evaluator.tree.nodes.try_index(item).unwrap().kind == USE {
                     self.item(item);
                 }
             }
@@ -697,29 +697,29 @@ impl Finder {
     }
 
     mut method& lookup(scope: usize, name: str) -> Option(Target) {
-        let table = self.evaluator.scopes.all[scope].table;
+        let table = self.evaluator.scopes.all.try_index(scope).unwrap().table;
         let index = self.index_in(table, name);
         if index.is_some() {
-            let item = self.evaluator.tree.item(self.evaluator.scopes.tables[table].list, index.unwrap());
+            let item = self.evaluator.tree.item(self.evaluator.scopes.tables.try_index(table).unwrap().list, index.unwrap());
             return self.item(item);
         }
-        if self.evaluator.scopes.all[scope].searching {
+        if self.evaluator.scopes.all.try_index(scope).unwrap().searching {
             return Option(Target)::none();
         }
-        self.evaluator.scopes.all[scope].searching = true;
-        let globs = self.evaluator.scopes.tables[table].globs.copy();
+        self.evaluator.scopes.all.try_index(scope).unwrap().searching = true;
+        let globs = self.evaluator.scopes.tables.try_index(table).unwrap().globs.copy();
         let found = Option(Target)::none();
         for i in 0..globs.len {
             if found.is_none() {
                 found = self.through(globs[i].item, name);
             }
         }
-        self.evaluator.scopes.all[scope].searching = false;
+        self.evaluator.scopes.all.try_index(scope).unwrap().searching = false;
         found
     }
 
     method& index_in(table: usize, name: str) -> Option(usize) {
-        let found = self.evaluator.scopes.tables[table].names.get(&name);
+        let found = self.evaluator.scopes.tables.try_index(table).unwrap().names.get(&name);
         if found.is_none() {
             return Option(usize)::none();
         }
@@ -735,7 +735,7 @@ impl Finder {
     }
 
     mut method& item(item: usize) -> Option(Target) {
-        let found = self.evaluator.tree.nodes[item];
+        let found = *self.evaluator.tree.nodes.try_index(item).unwrap();
         if found.kind != USE {
             return Option(Target)::some(self.target(item));
         }
@@ -744,7 +744,7 @@ impl Finder {
     }
 
     mut method& follow(names: &Vec(str)) -> Option(Target) {
-        let value = self.evaluator.root(names[0], 0);
+        let value = self.evaluator.root(*names.try_index(0).unwrap(), 0);
         let next: usize = 1;
         while next < names.len && value.is_some() && value.unwrap().kind == Value::DIRECTORY {
             value = self.evaluator.enter(value.unwrap().path(), names[next], 0);
@@ -790,7 +790,7 @@ impl Finder {
     }
 
     mut method& type_body(node: usize) -> usize {
-        let found = self.evaluator.tree.nodes[node];
+        let found = *self.evaluator.tree.nodes.try_index(node).unwrap();
         if found.kind == STRUCT || found.kind == MAKE_TYPE {
             return node;
         }
@@ -808,8 +808,8 @@ impl Finder {
             return self.type_body(named.unwrap().node);
         }
         if found.kind == FUNCTION {
-            let declaration = self.evaluator.tree.declarations[Function::of(&found).declaration];
-            let block = self.evaluator.tree.nodes[declaration.body];
+            let declaration = *self.evaluator.tree.declarations.try_index(Function::of(&found).declaration).unwrap();
+            let block = *self.evaluator.tree.nodes.try_index(declaration.body).unwrap();
             if declaration.ideal && block.kind == BLOCK && Block::of(&block).tail != NONE {
                 return self.type_body(Block::of(&block).tail);
             }
@@ -819,7 +819,7 @@ impl Finder {
 
     method& members(body: usize) -> Vec(usize) {
         let members = Vec(usize)::new();
-        let found = self.evaluator.tree.nodes[body];
+        let found = *self.evaluator.tree.nodes.try_index(body).unwrap();
         if found.kind == STRUCT {
             self.push_list(&mut members, Body::of(&found).fields);
             self.push_list(&mut members, Body::of(&found).items);
@@ -831,7 +831,7 @@ impl Finder {
 
     method& items() -> Vec(usize) {
         let items = Vec(usize)::new();
-        self.push_list(&mut items, self.evaluator.scopes.tables[self.evaluator.scopes.all[self.module].table].list);
+        self.push_list(&mut items, self.evaluator.scopes.tables.try_index(self.evaluator.scopes.all.try_index(self.module).unwrap().table).unwrap().list);
         items
     }
 
@@ -850,9 +850,9 @@ impl Finder {
     }
 
     method& name_of(node: usize) -> str {
-        let found = self.evaluator.tree.nodes[node];
+        let found = *self.evaluator.tree.nodes.try_index(node).unwrap();
         if found.kind == FUNCTION {
-            return self.evaluator.tree.declarations[Function::of(&found).declaration].name;
+            return self.evaluator.tree.declarations.try_index(Function::of(&found).declaration).unwrap().name;
         }
         if found.kind == CONST || found.kind == LET {
             return Let::of(&found).name;
@@ -876,7 +876,7 @@ impl Finder {
     }
 
     method& target(node: usize) -> Target {
-        Target { at: self.evaluator.tree.nodes[node].at, node: node }
+        Target { at: self.evaluator.tree.nodes.try_index(node).unwrap().at, node: node }
     }
 
     method& module_target(scope: usize) -> Target {

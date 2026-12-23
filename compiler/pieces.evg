@@ -53,7 +53,7 @@ impl Pieces {
     }
 
     method& split(slot: usize) -> bool {
-        !self.fixed[slot] && self.cuts[slot] != 0
+        !*self.fixed.try_index(slot).unwrap() && *self.cuts.try_index(slot).unwrap() != 0
     }
 
     mut method& visit(inst: &Inst, arguments: &Vec(Sized)) {
@@ -64,7 +64,7 @@ impl Pieces {
             self.range(inst.from, inst.size);
             self.range(inst.to, inst.size);
         } else if kind == Inst::ADDRESS {
-            self.fixed[inst.from.slot] = true;
+            *self.fixed.try_index(inst.from.slot).unwrap() = true;
             self.atom(inst.to, 8, 0);
         } else if kind == Inst::DATA_ADDRESS {
             self.atom(inst.to, 8, 0);
@@ -83,7 +83,7 @@ impl Pieces {
             self.atom(inst.to, 8, 0);
         } else if kind == Inst::OP || kind == Inst::CALL {
             for i in 0..inst.count {
-                let argument = arguments.index(inst.list + i);
+                let argument = arguments.try_index(inst.list + i).unwrap();
                 self.passed(argument.place, argument.size, argument.ty);
             }
             self.passed(inst.to, inst.size, inst.ty);
@@ -96,27 +96,27 @@ impl Pieces {
         if whole(size) {
             self.atom(place, size, ty);
         } else if size != 0 {
-            self.fixed[place.slot] = true;
+            *self.fixed.try_index(place.slot).unwrap() = true;
         }
     }
 
     mut method& atom(place: Place, size: usize, ty: usize) {
         self.range(place, size);
-        if size != 0 && !self.fixed[place.slot] {
+        if size != 0 && !*self.fixed.try_index(place.slot).unwrap() {
             self.atoms.push(Sized { place: place, size: size, ty: ty });
         }
     }
 
     mut method& range(place: Place, size: usize) {
-        if size != 0 && !self.fixed[place.slot] {
+        if size != 0 && !*self.fixed.try_index(place.slot).unwrap() {
             self.cut(place.slot, place.offset);
             self.cut(place.slot, place.offset + size);
         }
     }
 
     mut method& cut(slot: usize, at: usize) {
-        if at != 0 && at < self.sizes[slot] {
-            self.cuts[slot] = self.cuts[slot] | bit(at);
+        if at != 0 && at < *self.sizes.try_index(slot).unwrap() {
+            *self.cuts.try_index(slot).unwrap() = *self.cuts.try_index(slot).unwrap() | bit(at);
         }
     }
 
@@ -126,29 +126,29 @@ impl Pieces {
             moving = false;
             for at in 0..routine.insts.len {
                 let inst = routine.insts.index(at);
-                if inst.kind == Inst::COPY && inst.size > 1 && !self.fixed[inst.from.slot] && !self.fixed[inst.to.slot] {
+                if inst.kind == Inst::COPY && inst.size > 1 && !*self.fixed.try_index(inst.from.slot).unwrap() && !*self.fixed.try_index(inst.to.slot).unwrap() {
                     moving = self.agree(inst.from, inst.to, inst.size) || moving;
                 }
             }
             for slot in 0..self.cuts.len {
-                moving = (!self.fixed[slot] && self.chunked(slot)) || moving;
+                moving = (!*self.fixed.try_index(slot).unwrap() && self.chunked(slot)) || moving;
             }
         }
     }
 
     mut method& agree(from: Place, to: Place, size: usize) -> bool {
         let inside: u64 = if size == LARGEST { u64::MAX - 1 } else { bit(size) - 2 };
-        let source = (self.cuts[from.slot] >> from.offset as u64) & inside;
-        let target = (self.cuts[to.slot] >> to.offset as u64) & inside;
+        let source = (*self.cuts.try_index(from.slot).unwrap() >> from.offset as u64) & inside;
+        let target = (*self.cuts.try_index(to.slot).unwrap() >> to.offset as u64) & inside;
         let both = source | target;
-        self.cuts[from.slot] = self.cuts[from.slot] | both << from.offset as u64;
-        self.cuts[to.slot] = self.cuts[to.slot] | both << to.offset as u64;
+        *self.cuts.try_index(from.slot).unwrap() = *self.cuts.try_index(from.slot).unwrap() | both << from.offset as u64;
+        *self.cuts.try_index(to.slot).unwrap() = *self.cuts.try_index(to.slot).unwrap() | both << to.offset as u64;
         both != source || both != target
     }
 
     mut method& chunked(slot: usize) -> bool {
         let start: usize = 0;
-        while start < self.sizes[slot] {
+        while start < *self.sizes.try_index(slot).unwrap() {
             let length = self.length(slot, start);
             if !whole(length) {
                 self.cut(slot, start + largest_whole(length));
@@ -161,7 +161,7 @@ impl Pieces {
 
     method& length(slot: usize, start: usize) -> usize {
         let end = start + 1;
-        while end < self.sizes[slot] && self.cuts[slot] & bit(end) == 0 {
+        while end < *self.sizes.try_index(slot).unwrap() && *self.cuts.try_index(slot).unwrap() & bit(end) == 0 {
             end += 1;
         }
         end - start
@@ -172,8 +172,8 @@ impl Pieces {
         for i in 0..self.atoms.len {
             let atom = self.atoms[i];
             let slot = atom.place.slot;
-            if !self.fixed[slot] && self.length(slot, atom.place.offset) != atom.size {
-                self.fixed[slot] = true;
+            if !*self.fixed.try_index(slot).unwrap() && self.length(slot, atom.place.offset) != atom.size {
+                *self.fixed.try_index(slot).unwrap() = true;
                 found = true;
             }
         }
@@ -190,7 +190,7 @@ impl Pieces {
                 continue;
             }
             self.first.push(self.moved.len);
-            let old = routine.slots[slot];
+            let old = *routine.slots.try_index(slot).unwrap();
             let start: usize = 0;
             while start < old.size {
                 let length = self.length(slot, start);
@@ -229,27 +229,27 @@ impl Pieces {
                 let inst = routine.insts.index(at);
                 let to = inst.to.slot;
                 let from = inst.from.slot;
-                if inst.kind != Inst::COPY || inst.size == 0 || self.typed[to] == self.typed[from] || routine.slots.index(to).size != inst.size || routine.slots.index(from).size != inst.size {
+                if inst.kind != Inst::COPY || inst.size == 0 || *self.typed.try_index(to).unwrap() == *self.typed.try_index(from).unwrap() || routine.slots.try_index(to).unwrap().size != inst.size || routine.slots.try_index(from).unwrap().size != inst.size {
                     continue;
                 }
-                let known = if self.typed[to] { to } else { from };
-                let unknown = if self.typed[to] { from } else { to };
-                routine.slots[unknown].ty = routine.slots.index(known).ty;
-                self.typed[unknown] = true;
+                let known = if *self.typed.try_index(to).unwrap() { to } else { from };
+                let unknown = if *self.typed.try_index(to).unwrap() { from } else { to };
+                routine.slots.try_index(unknown).unwrap().ty = routine.slots.try_index(known).unwrap().ty;
+                *self.typed.try_index(unknown).unwrap() = true;
                 moving = true;
             }
         }
     }
 
     method& at(place: Place) -> Place {
-        if self.first[place.slot] == WHOLE {
+        if *self.first.try_index(place.slot).unwrap() == WHOLE {
             return place;
         }
-        Place { slot: self.moved[self.first[place.slot] + place.offset], offset: 0 }
+        Place { slot: *self.moved.try_index(*self.first.try_index(place.slot).unwrap() + place.offset).unwrap(), offset: 0 }
     }
 
     method& step(place: Place, left: usize) -> usize {
-        if self.first[place.slot] == WHOLE { left } else { self.length(place.slot, place.offset) }
+        if *self.first.try_index(place.slot).unwrap() == WHOLE { left } else { self.length(place.slot, place.offset) }
     }
 
     mut method& rewrite(routine: &mut Routine, arguments: &mut Vec(Sized)) {
@@ -317,13 +317,13 @@ impl Pieces {
 
     mut method& mention(inst: Inst) {
         let slot = inst.to.slot;
-        if self.first[slot] == WHOLE {
+        if *self.first.try_index(slot).unwrap() == WHOLE {
             self.output.push(inst);
             return;
         }
         let piece = inst;
         let start: usize = 0;
-        while start < self.sizes[slot] {
+        while start < *self.sizes.try_index(slot).unwrap() {
             piece.to = self.at(Place { slot: slot, offset: start });
             self.output.push(piece);
             start += self.length(slot, start);
@@ -332,10 +332,10 @@ impl Pieces {
 
     mut method& apart(inst: Inst, routine: &mut Routine) -> Place {
         let pointer = self.at(inst.pointer);
-        if self.first[inst.to.slot] == WHOLE || self.first[inst.pointer.slot] != self.first[inst.to.slot] || self.length(inst.to.slot, inst.to.offset) >= inst.size {
+        if *self.first.try_index(inst.to.slot).unwrap() == WHOLE || *self.first.try_index(inst.pointer.slot).unwrap() != *self.first.try_index(inst.to.slot).unwrap() || self.length(inst.to.slot, inst.to.offset) >= inst.size {
             return pointer;
         }
-        let old = routine.slots[pointer.slot];
+        let old = *routine.slots.try_index(pointer.slot).unwrap();
         routine.slots.push(Storage { size: 8, alignment: 8, incoming: Option(usize)::none(), ty: old.ty, name: old.name, at: old.at });
         self.first.push(WHOLE);
         self.typed.push(true);
@@ -363,7 +363,7 @@ impl Pieces {
         } else if kind == Inst::OP || kind == Inst::CALL {
             renamed.list = arguments.len;
             for i in 0..inst.count {
-                let argument = arguments[inst.list + i];
+                let argument = *arguments.try_index(inst.list + i).unwrap();
                 arguments.push(Sized { place: if argument.size == 0 { argument.place } else { self.at(argument.place) }, size: argument.size, ty: argument.ty });
             }
             if inst.size != 0 {
@@ -393,8 +393,8 @@ fn largest_whole(length: usize) -> usize {
 fn spread(program: &mut Program) {
     let pieces = Pieces::new();
     for index in 0..program.routines.len {
-        if pieces.plan(&program.routines[index], &program.arguments) {
-            pieces.rewrite(&mut program.routines[index], &mut program.arguments);
+        if pieces.plan(program.routines.try_index(index).unwrap(), &program.arguments) {
+            pieces.rewrite(program.routines.try_index(index).unwrap(), &mut program.arguments);
         }
     }
 }
