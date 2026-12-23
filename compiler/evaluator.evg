@@ -739,22 +739,23 @@ impl Evaluator {
         made
     }
 
-    mut method& dropless(condition: usize, scope: usize) {
+    mut method& dropless(condition: usize, scope: usize) -> bool {
         let node = *self.tree.nodes.try_index(condition).unwrap();
         if node.kind != UNARY || Unary::of(&node).operator != NOT {
-            return;
+            return false;
         }
         let call = *self.tree.nodes.try_index(Unary::of(&node).operand).unwrap();
         if call.kind != CALL || self.tree.count(Call::of(&call).arguments) != 1 {
-            return;
+            return false;
         }
         let callee = self.eval(Call::of(&call).callee, scope);
         if callee.kind != Value::BUILTIN || callee.id() != builtin::NEEDS_DROP {
-            return;
+            return false;
         }
         let ty = self.type_at(self.binding(Call::of(&call).arguments, 0).value, scope);
         let info = self.types.all.try_index(ty).unwrap();
         info.dropless = info.abstract;
+        self.needs_drop(ty)
     }
 
     method& equating(condition: usize) -> bool {
