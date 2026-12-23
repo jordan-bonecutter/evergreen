@@ -2056,7 +2056,38 @@ impl Verifier {
         self.windows.clear();
     }
 
+    mut method& members(inst: Inst) -> Vec(Cell) {
+        let kept = Vec(Cell)::new();
+        for i in 0..inst.count {
+            let argument = *self.lowering.program.arguments.try_index(inst.list + i).unwrap();
+            let of = self.lowering.pointee(argument.ty);
+            if of == 0 || self.lowering.kind(argument.ty) != TypeInfo::REF || self.lowering.kind(of) == TypeInfo::UNION {
+                continue;
+            }
+            let pointer = self.read(self.spot(argument.place), self.lowering.raw);
+            if !self.aimed(pointer) {
+                continue;
+            }
+            let spot = self.target(pointer);
+            for j in 0..self.cells.len {
+                let cell = self.cells[j];
+                if cell.kind == Cell::TAG && cell.region == spot.region && cell.offset == spot.offset && self.lowering.is_member(cell.ty, of) {
+                    kept.push(cell);
+                }
+            }
+        }
+        kept
+    }
+
     mut method& disturb(inst: Inst) {
+        let members = self.members(inst);
+        self.stir(inst);
+        for i in 0..members.len {
+            self.label(members[i].spot(), members[i].ty, members[i].term);
+        }
+    }
+
+    mut method& stir(inst: Inst) {
         let sharing = false;
         for i in 0..inst.count {
             let argument = *self.lowering.program.arguments.try_index(inst.list + i).unwrap();
