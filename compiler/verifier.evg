@@ -1,3 +1,4 @@
+use atom::Atom;
 use borrows::Borrows;
 use cell::Cell;
 use exposure::Exposure;
@@ -47,6 +48,7 @@ type Verifier = struct {
     giants: Vec(Giant);
     viewers: Vec(usize);
     shifts: Vec(Shift);
+    atoms: Vec(Atom);
     shift: usize;
     leaving: usize;
     live: bool;
@@ -109,6 +111,7 @@ impl Verifier {
             giants: Vec(Giant)::new(),
             viewers: Vec(usize)::new(),
             shifts: Vec(Shift)::new(),
+            atoms: Vec(Atom)::new(),
             shift: 0,
             leaving: 0,
             live: true,
@@ -295,6 +298,7 @@ impl Verifier {
         self.prefix = self.prover.function("prefix");
         self.shift = self.prover.function("shift");
         self.shifts.clear();
+        self.atoms.clear();
         self.asked = Option(usize)::none();
         self.giants.clear();
         self.ranges = HashMap(usize, Range)::new();
@@ -707,7 +711,7 @@ impl Verifier {
 
     mut method& region(count: usize, shared: bool) -> usize {
         for i in 0..count {
-            self.exposed.push(Exposure { shared: shared, remote: shared, vague: false, known: false, origin: Origin::none(), planes: Span { start: 0, count: 0 } });
+            self.exposed.push(Exposure { shared: shared, remote: shared, vague: false, held: 0, origin: Origin::none(), planes: Span { start: 0, count: 0 } });
         }
         self.exposed.len - count
     }
@@ -801,7 +805,7 @@ impl Verifier {
             let cell = self.cells[i];
             if cell.region == old.region {
                 cell.region = region;
-                self.exposed.try_index(region).unwrap().known = true;
+                self.exposed.try_index(region).unwrap().held += 1;
             }
             if cell.region != region || !self.homed(cell) {
                 *self.cells.try_index(kept).unwrap() = cell;
@@ -907,13 +911,24 @@ impl Verifier {
         self.prover.variable(BOUNDS + self.bounds)
     }
 
-    mut method& alike(values: usize, length: usize, prefix: usize) {
+    mut method& likened() -> bool {
+        let learned = false;
+        while self.atoms.len != 0 {
+            let atom = self.atoms.pop().unwrap();
+            learned = self.alike(atom.values, atom.length, atom.made) || learned;
+        }
+        learned
+    }
+
+    mut method& alike(values: usize, length: usize, prefix: usize) -> bool {
+        let learned = false;
         for i in 0..self.cells.len {
             let cell = *self.cells.try_index(i).unwrap();
             if cell.kind == Cell::VALUES && cell.term != values {
                 let at = self.bound();
                 let inside = self.prover.both(self.prover.at_most(self.prover.number(0), at), self.prover.less(at, length));
-                if self.prover.prove(self.prover.all(at, self.prover.implies(inside, self.same(self.valueof, values, cell.term, at)))) {
+                if self.prover.follows(self.prover.all(at, self.prover.implies(inside, self.same(self.valueof, values, cell.term, at)))) {
+                    learned = true;
                     let arguments = Vec(usize)::new();
                     arguments.push(cell.term);
                     arguments.push(length);
@@ -921,6 +936,7 @@ impl Verifier {
                 }
             }
         }
+        learned
     }
 
     mut method& same(function: usize, after: usize, before: usize, at: usize) -> usize {
@@ -1217,14 +1233,23 @@ impl Verifier {
     }
 
     method& find(spot: Spot, size: usize, kind: usize) -> usize {
-        let at = if self.exposed.try_index(spot.region).unwrap().known { self.cells.len } else { 0 };
-        while at != 0 {
+        let left = self.exposed.try_index(spot.region).unwrap().held;
+        let at = self.cells.len;
+        while left != 0 && at != 0 {
             at -= 1;
-            if self.cells.try_index(at).unwrap().covers(spot, size, kind) {
-                return at;
+            let cell = self.cells.try_index(at).unwrap();
+            if cell.region == spot.region {
+                if cell.covers(spot, size, kind) {
+                    return at;
+                }
+                left -= 1;
             }
         }
         self.cells.len
+    }
+
+    method& twin(at: usize, cell: Cell) -> usize {
+        if at < self.cells.len && self.cells[at].covers(cell.spot(), cell.size, cell.kind) { at } else { self.find(cell.spot(), cell.size, cell.kind) }
     }
 
     method& found(spot: Spot, size: usize, kind: usize) -> Option(Cell) {
@@ -1233,8 +1258,25 @@ impl Verifier {
     }
 
     mut method& remember(cell: Cell) {
-        self.exposed.try_index(cell.region).unwrap().known = true;
+        self.exposed.try_index(cell.region).unwrap().held += 1;
         self.cells.push(cell);
+    }
+
+    mut method& empty() {
+        for i in 0..self.cells.len {
+            self.exposed.try_index(self.cells[i].region).unwrap().held = 0;
+        }
+        self.cells.clear();
+    }
+
+    mut method& adopt(cells: Vec(Cell)) -> Vec(Cell) {
+        for i in 0..self.cells.len {
+            self.exposed.try_index(self.cells[i].region).unwrap().held = 0;
+        }
+        for i in 0..cells.len {
+            self.exposed.try_index(cells[i].region).unwrap().held += 1;
+        }
+        replace(Vec(Cell))(&mut self.cells, cells)
     }
 
     mut method& clear(region: usize, from: usize, to: usize) {
@@ -1245,19 +1287,30 @@ impl Verifier {
     mut method& forget(region: usize, from: usize, to: usize) {
         self.wiped.push(Wipe { region: region, from: from, to: to });
         self.unsettle(region, from, to);
-        if !self.exposed.try_index(region).unwrap().known {
-            return;
-        }
-        let kept: usize = 0;
-        for i in 0..self.cells.len {
-            if !self.cells[i].within(region, from, to) {
-                if kept != i {
-                    *self.cells.try_index(kept).unwrap() = self.cells[i];
+        let held = self.exposed.try_index(region).unwrap().held;
+        let left = held;
+        let first = self.cells.len;
+        let at = self.cells.len;
+        while left != 0 && at != 0 {
+            at -= 1;
+            let cell = self.cells.try_index(at).unwrap();
+            if cell.region == region {
+                left -= 1;
+                if cell.within(region, from, to) {
+                    first = at;
+                    held -= 1;
                 }
+            }
+        }
+        let kept = first;
+        for i in first..self.cells.len {
+            if !self.cells[i].within(region, from, to) {
+                *self.cells.try_index(kept).unwrap() = self.cells[i];
                 kept += 1;
             }
         }
         self.cells.truncate(kept);
+        self.exposed.try_index(region).unwrap().held = held;
     }
 
     mut method& retire(first: usize, count: usize) {
@@ -1296,7 +1349,7 @@ impl Verifier {
 
     mut method& view(spot: Spot, ty: usize) -> usize {
         let shape = self.shape(ty);
-        if shape == LOGICAL || shape == COMPOUND || shape == EMPTY || !self.exposed.try_index(spot.region).unwrap().known {
+        if shape == LOGICAL || shape == COMPOUND || shape == EMPTY || self.exposed.try_index(spot.region).unwrap().held == 0 {
             return 0;
         }
         let size = self.extent(ty);
@@ -1929,7 +1982,7 @@ impl Verifier {
 
     mut method& claim(inst: Inst) {
         let fact = self.read(self.spot(inst.from), self.lowering.known.boolean);
-        if !self.trusting && inst.number != Inst::GIVEN && !self.prover.prove(fact) {
+        if !self.trusting && inst.number != Inst::GIVEN && !self.prover.prove(fact) && !(self.likened() && self.prover.prove(fact)) {
             if self.leaving != 0 {
                 self.lowering.fail(self.site, "cannot prove this `{self.lowering.show(self.leaving)}` still holds the fact at {self.lowering.evaluator.sources.place(inst.at)}, which is held until what it borrows is written");
             }
@@ -2024,7 +2077,7 @@ impl Verifier {
             let made = self.prover.apply(if operator == Inst::PREFIX { self.prefix } else { self.paired }, &arguments);
             if operator == Inst::PREFIX {
                 self.prover.consider(made);
-                self.alike(left, right, made);
+                self.atoms.push(Atom { values: left, length: right, made: made });
             }
             made
         } else if operator == AND {
@@ -2436,7 +2489,7 @@ impl Verifier {
         }
         self.forks.try_index(top).unwrap().kept = kept;
         self.forks.try_index(top).unwrap().arrived = self.live;
-        let then = replace(Vec(Cell))(&mut self.cells, self.forks.try_index(top).unwrap().cells.copy());
+        let then = self.adopt(self.forks.try_index(top).unwrap().cells.copy());
         self.forks.try_index(top).unwrap().cells = then;
         self.rewind(self.forks.try_index(top).unwrap().mark, self.forks.try_index(top).unwrap().assumed, self.forks.try_index(top).unwrap().known);
         self.live = true;
@@ -2460,7 +2513,7 @@ impl Verifier {
             for i in 0..fork.kept.len {
                 self.assume(fork.kept[i]);
             }
-            self.cells = fork.cells;
+            self.adopt(fork.cells);
             self.live = true;
         }
     }
@@ -2485,7 +2538,7 @@ impl Verifier {
         let agreed = Vec(Cell)::new();
         for i in 0..self.forks.try_index(at).unwrap().cells.len {
             let cell = *self.forks.try_index(at).unwrap().cells.try_index(i).unwrap();
-            let found = self.find(cell.spot(), cell.size, cell.kind);
+            let found = self.twin(i, cell);
             if found < self.cells.len && self.cells[found].term == cell.term {
                 agreed.push(cell);
             }
@@ -2516,7 +2569,7 @@ impl Verifier {
         if both {
             self.merge(fork.condition, no, &fork.cells);
         } else if fork.arrived {
-            self.cells = fork.cells;
+            self.adopt(fork.cells);
         }
     }
 
@@ -2524,7 +2577,7 @@ impl Verifier {
         let merged = Vec(Cell)::new();
         for i in 0..then.len {
             let cell = then[i];
-            let found = self.find(cell.spot(), cell.size, cell.kind);
+            let found = self.twin(i, cell);
             if found < self.cells.len && self.shape(self.cells[found].ty) == self.shape(cell.ty) {
                 let other = self.cells.try_index(found).unwrap().term;
                 if other == cell.term {
@@ -2535,7 +2588,7 @@ impl Verifier {
                 }
             }
         }
-        self.cells.clear();
+        self.empty();
         for i in 0..merged.len {
             if !self.exposed.try_index(merged[i].region).unwrap().vague {
                 self.remember(merged[i]);
