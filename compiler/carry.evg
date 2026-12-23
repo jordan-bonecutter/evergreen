@@ -1,0 +1,103 @@
+use inst::Inst;
+use routine::Routine;
+
+type Carry = struct {
+    live: bool;
+    maybe: Vec(bool);
+    guard: Vec(usize);
+    zero: Vec(bool);
+    same: Vec(usize);
+};
+
+impl Carry {
+    fn dead(slots: usize) -> Self {
+        Self { live: false, maybe: Vec(bool)::filled(false, slots), guard: Vec(usize)::filled(0, slots), zero: Vec(bool)::filled(false, slots), same: Vec(usize)::filled(0, slots) }
+    }
+
+    fn start(slots: usize, slot: usize) -> Self {
+        let carry = Self::dead(slots);
+        carry.live = true;
+        *carry.maybe.try_index(slot).unwrap() = true;
+        carry
+    }
+
+    method& copy() -> Self {
+        Self { live: self.live, maybe: self.maybe.copy(), guard: self.guard.copy(), zero: self.zero.copy(), same: self.same.copy() }
+    }
+
+    mut method& join(other: &Self) {
+        if !other.live {
+            return;
+        }
+        if !self.live {
+            *self = other.copy();
+            return;
+        }
+        for i in 0..self.maybe.len {
+            let mine = *self.maybe.try_index(i).unwrap();
+            let theirs = *other.maybe.try_index(i).unwrap();
+            if theirs && !mine {
+                *self.guard.try_index(i).unwrap() = *other.guard.try_index(i).unwrap();
+            } else if mine && theirs && *self.guard.try_index(i).unwrap() != *other.guard.try_index(i).unwrap() {
+                *self.guard.try_index(i).unwrap() = 0;
+            }
+            *self.maybe.try_index(i).unwrap() = mine || theirs;
+            *self.zero.try_index(i).unwrap() = *self.zero.try_index(i).unwrap() && *other.zero.try_index(i).unwrap();
+            if *self.same.try_index(i).unwrap() != *other.same.try_index(i).unwrap() {
+                *self.same.try_index(i).unwrap() = 0;
+            }
+        }
+    }
+
+    mut method& write(inst: &Inst, routine: &Routine, bytes: &Vec(u8), addressed: &Vec(bool)) {
+        let to = inst.to.slot;
+        let from = inst.from.slot;
+        if !inst.defines() {
+            *self.maybe.try_index(to).unwrap() = false;
+            *self.guard.try_index(to).unwrap() = 0;
+            return;
+        }
+        let copied = inst.kind == Inst::COPY && from < self.maybe.len;
+        let carried = copied && *self.maybe.try_index(from).unwrap();
+        let whole = inst.to.offset == 0 && inst.from.offset == 0 && routine.slots.try_index(to).unwrap().size == (if inst.kind == Inst::LITERAL { inst.count } else { inst.size });
+        let zero = whole && ((inst.kind == Inst::LITERAL && inst.count != 0 && blank(bytes, inst.list, inst.count)) || (copied && *self.zero.try_index(from).unwrap()));
+        let flag = routine.slots.try_index(to).unwrap().size == 1 && !*addressed.try_index(to).unwrap();
+        let same = if flag && whole && copied && from != to && !*addressed.try_index(from).unwrap() { if *self.same.try_index(from).unwrap() != 0 { *self.same.try_index(from).unwrap() } else { from + 1 } } else { 0 };
+        *self.guard.try_index(to).unwrap() = if carried { *self.guard.try_index(from).unwrap() } else { 0 };
+        *self.maybe.try_index(to).unwrap() = carried;
+        *self.zero.try_index(to).unwrap() = zero;
+        for i in 0..self.maybe.len {
+            if *self.same.try_index(i).unwrap() == to + 1 {
+                *self.same.try_index(i).unwrap() = 0;
+            }
+            if zero && flag && *self.maybe.try_index(i).unwrap() {
+                *self.guard.try_index(i).unwrap() = to + 1;
+            } else if *self.guard.try_index(i).unwrap() == to + 1 {
+                *self.guard.try_index(i).unwrap() = 0;
+            }
+        }
+        *self.same.try_index(to).unwrap() = same;
+    }
+
+    mut method& taken(condition: usize) {
+        let flag = condition + 1;
+        let original = *self.same.try_index(condition).unwrap();
+        for i in 0..self.maybe.len {
+            let guard = *self.guard.try_index(i).unwrap();
+            if guard != 0 && (guard == flag || guard == original) {
+                *self.maybe.try_index(i).unwrap() = false;
+                *self.guard.try_index(i).unwrap() = 0;
+            }
+        }
+        *self.zero.try_index(condition).unwrap() = false;
+    }
+}
+
+fn blank(bytes: &Vec(u8), start: usize, count: usize) -> bool {
+    for i in start..start + count {
+        if *bytes.try_index(i).unwrap() != 0 {
+            return false;
+        }
+    }
+    true
+}

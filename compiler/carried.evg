@@ -1,15 +1,23 @@
+use carry::Carry;
 use homes::Homes;
 use inst::Inst;
 use routine::Routine;
 use sized::Sized;
 
-fn carried(homes: &Homes, routine: &Routine, arguments: &Vec(Sized), returns: &Vec(bool)) -> Option(usize) {
+fn carried(homes: &Homes, routine: &Routine, arguments: &Vec(Sized), returns: &Vec(bool), bytes: &Vec(u8)) -> Option(usize) {
+    let addressed = Vec(bool)::filled(false, routine.slots.len);
+    for at in 0..routine.insts.len {
+        let inst = *routine.insts.try_index(at).unwrap();
+        if inst.kind == Inst::ADDRESS && inst.from.slot < addressed.len {
+            *addressed.try_index(inst.from.slot).unwrap() = true;
+        }
+    }
     for i in 0..homes.loops.len {
         let start = homes.loops[i].start;
         let end = start + homes.loops[i].count - 1;
         for slot in 0..homes.registers.len {
             let register = homes.registers[slot];
-            if register.is_some() && around(routine, arguments, returns, slot, start, end) && !spans(homes, slot, start, end) && shared(homes, slot, register.unwrap(), start, end) {
+            if register.is_some() && around(routine, arguments, returns, bytes, &addressed, slot, start, end) && !spans(homes, slot, start, end) && shared(homes, slot, register.unwrap(), start, end) {
                 return Option(usize)::some(slot);
             }
         }
@@ -17,30 +25,33 @@ fn carried(homes: &Homes, routine: &Routine, arguments: &Vec(Sized), returns: &V
     Option(usize)::none()
 }
 
-fn around(routine: &Routine, arguments: &Vec(Sized), returns: &Vec(bool), slot: usize, start: usize, end: usize) -> bool {
-    let maybe = Vec(bool)::filled(false, routine.slots.len);
-    *maybe.try_index(slot).unwrap() = true;
+fn around(routine: &Routine, arguments: &Vec(Sized), returns: &Vec(bool), bytes: &Vec(u8), addressed: &Vec(bool), slot: usize, start: usize, end: usize) -> bool {
+    let slots = routine.slots.len;
+    let carry = Carry::start(slots, slot);
     let written = false;
     let exposed = false;
     let kinds = Vec(usize)::new();
-    let entries = Vec(Vec(bool))::new();
-    let thens = Vec(Vec(bool))::new();
-    let exits = Vec(Vec(bool))::new();
+    let entries = Vec(Carry)::new();
+    let thens = Vec(Carry)::new();
+    let exits = Vec(Carry)::new();
     for at in start + 1..end {
         let inst = *routine.insts.try_index(at).unwrap();
-        exposed = exposed || uses(&inst, arguments, &maybe);
-        if inst.writes() && inst.to.slot < maybe.len {
+        exposed = exposed || uses(&inst, arguments, &carry.maybe);
+        if inst.writes() && inst.to.slot < slots {
             written = written || inst.to.slot == slot;
-            *maybe.try_index(inst.to.slot).unwrap() = inst.kind == Inst::COPY && inst.size != 0 && *maybe.try_index(inst.from.slot).unwrap();
+            carry.write(&inst, routine, bytes, addressed);
         }
         if inst.opens() {
             kinds.push(inst.kind);
-            entries.push(maybe.copy());
-            thens.push(Vec(bool)::filled(false, maybe.len));
-            exits.push(Vec(bool)::filled(false, maybe.len));
+            entries.push(carry.copy());
+            thens.push(Carry::dead(slots));
+            exits.push(Carry::dead(slots));
+            if inst.kind == Inst::IF && inst.from.slot < slots {
+                carry.taken(inst.from.slot);
+            }
         } else if inst.kind == Inst::ELSE && kinds.len != 0 {
-            *thens.try_index(thens.len - 1).unwrap() = maybe.copy();
-            maybe = entries.try_index(entries.len - 1).unwrap().copy();
+            *thens.try_index(thens.len - 1).unwrap() = carry.copy();
+            carry = entries.try_index(entries.len - 1).unwrap().copy();
             *kinds.try_index(kinds.len - 1).unwrap() = Inst::ELSE;
         } else if inst.kind == Inst::END && kinds.len != 0 {
             let kind = kinds.pop().unwrap();
@@ -48,24 +59,18 @@ fn around(routine: &Routine, arguments: &Vec(Sized), returns: &Vec(bool), slot: 
             let then = thens.pop().unwrap();
             let exit = exits.pop().unwrap();
             if kind == Inst::LOOP {
-                maybe = entry;
+                carry = entry;
             } else {
-                join(&mut maybe, if kind == Inst::IF { &entry } else if kind == Inst::ELSE { &then } else { &exit });
+                carry.join(if kind == Inst::IF { &entry } else if kind == Inst::ELSE { &then } else { &exit });
             }
         } else if inst.kind == Inst::BRANCH && inst.number < kinds.len {
-            join(exits.try_index(kinds.len - 1 - inst.number).unwrap(), &maybe);
-            maybe = Vec(bool)::filled(false, maybe.len);
+            exits.try_index(kinds.len - 1 - inst.number).unwrap().join(&carry);
+            carry = Carry::dead(slots);
         } else if inst.kind == Inst::RETURN || inst.kind == Inst::CALL && !*returns.try_index(inst.number).unwrap() {
-            maybe = Vec(bool)::filled(false, maybe.len);
+            carry = Carry::dead(slots);
         }
     }
     exposed && written
-}
-
-fn join(into: &mut Vec(bool), other: &Vec(bool)) {
-    for i in 0..into.len {
-        *into.try_index(i).unwrap() = *into.try_index(i).unwrap() || *other.try_index(i).unwrap();
-    }
 }
 
 fn uses(inst: &Inst, arguments: &Vec(Sized), maybe: &Vec(bool)) -> bool {

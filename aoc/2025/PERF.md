@@ -58,6 +58,10 @@ the day's `evg/main.evg`; "run" is the program on `input.txt`.
 | perf-guard run 11 | the verifier forgets dead locals' cells; constant division counts reads once (2042a9a3), same output | 6,514 | -0.1% on the same source |
 | take5 e7f47a3d | allocator5, utf8 induction, impl-traits (+190M: 400 compiler lines), jank-guard run 6 | 7,300 | |
 | perf-guard run 11 | the sweep mention only for a target named in a later loop (f5ae902e, -0.6% on the same source); `--check` refuses a value read around a loop whose register is shared inside it; merged with take5 | 6,786 | -7.0% |
+| take5 bb1bfb73 | prover-attack | 6,844 | +0.9% |
+| perf-guard run 12 | a call images each distinct area of its callee's ties once, binds again only when the state those images read changed, keeps a call's targets until a slot they read is written, and finds an existing area without building one (664de37b), same output | 6,516 | -5.1% on the same source |
+| perf-guard run 12 | a repeated list is one reserved run and bytes are read once per item (3ad84444): the ELF header's zeros cost 1.6M a compile instead of 2.7M | | |
+| perf-guard run 12 | merged with take5 09ad60a7 (6,926) | 6,583 | -5.0% |
 
 Where self-compile went on 2026-12-23, from 6,370 (c0112fd0) to 7,226
 (a20a402e), +13%: today's compiler compiles c0112fd0's source in 5,919,
@@ -137,6 +141,58 @@ maps went at the end and `labels` moved first); and passing `&mut
 self.field` to a function forgets the lengths of the caller's other fields
 (`Lives::measure`).
 
+Run 12, borrow ties. The self-compile's borrow analysis cost 2,046M (a
+second analysis of every routine added that much): 49,335 bindings of
+827,785 callee ties at 37,932 calls, 4,162 examinations of 3,355
+routines. A tie set is a cross product: the 218 ties of a `Lowering`
+method are 11 holder areas (strs and views inside `self`'s vectors) times
+19 frozen origins (the deep contents of other fields), the closure of strs
+copied between fields, and every member of the `&mut self` cycle carries
+it. The cost was imaging, not the pairs: every binding recomputed the image
+of each callee area (965k computations, half of them for the callee's
+freed areas), and a call whose first binding grew the state bound again
+(11.4k second bindings). Now a summary keeps its distinct areas and its ties
+as pairs of positions in that list, each area is imaged once a binding, a
+call binds again only when a slot its images read was written, what a
+call's arguments point at is kept until such a write, and an area lookup
+does not build an `Area`: 160 second bindings, 38,163 bindings of 734k ties,
+self-compile -347M. `--check`-style A/B (pg12 `abpatch.py`, not committed):
+a compiler that binds every call both ways and recomputes every kept target
+agreed on all 1,002 compiles (tests and days on x86_64, v3 and wasm32, the
+542 refused programs, the compiler), and stopped on the first difference
+when the rebinding was broken on purpose. Settling the cycles is still about
+a third of the analysis: the 96-member cycle takes three rounds (ties
+11 -> 85 -> 208 -> 208 per member), each member examined four times; that is
+the next lever, with how many freed areas a call images.
+
+Run 12, small days. Splicing a shared routine of up to 128 instructions
+where it is the first call of a loop (the `for` step, `step-splice` side
+branch): day 1 1.433 -> 1.307M, day 3 1.73 -> 1.68, day 5 1.777 -> 1.726,
+day 6 1.711 -> 1.693, day 7 0.589 -> 0.565, day 11 2.82 -> 2.74, day 12
+3.596 -> 3.372; self-compile +9M and day 10's compile +3.6M (its four
+copies of the lines iterator's `next`). Not merged: compile cost rises. The
+rest of the gap is not calls: day 5 spends 47% in `u64::parse` (about 45
+instructions a digit, the overflow test divides) and 38% in the two `Split`
+iterators' byte scan; day 1 72% in `turned`.
+
+Run 12, the loop check. Over today's 322 `--check` compiles (tests, days,
+examples and the compiler on x86_64 and v3) it flagged 76; they were a
+payload read under its `Option`'s flag, where the payload is left from the
+last turn only on paths that set the flag to zero. The check now follows
+one-byte slots known to be zero (zero literals and copies of them, never a
+slot whose address is taken), marks a carried value as carried only while
+such a flag is zero, carries that through copies of the flag, and drops it
+in the arm an `if` on the flag (or a copy of it) takes; a size-zero copy
+ends a carried value but leaves a known zero. 16 compiles in 8 sources are
+still flagged (`associated`, `async`, `http_exchange`, `http_messages`,
+`same_types`, `uuid`, the ray tracer, the compiler), so it is not yet a gate
+in `verify.sh`; with the sweep mention removed it still refuses
+`tests/loop_carried_piece`.
+
+Not done in run 12: day 9 (the `locals` OFFSET patch with the loop check),
+the `if`-as-value cliff (6.4M a statement against 0.47M for the statement
+form, measured again), guarded indexing's n^1.5 in the prover, and JPEG
+encode.
 
 ## Days
 
@@ -175,6 +231,8 @@ Compile / run, Evergreen.
 | perf-guard run 10 | 140 / 1.5 | 194 / 0.4 | 131 / 1.7 | 145 / 13.4 | 201 / 1.8 | 154 / 1.7 | 137 / 0.6 | 226 / 139 | 257 / 52.1 | 217 / 82.3 | 170 / 2.8 | 265 / 3.6 |
 | take5 e7f47a3d | 124 / 1.5 | 196 / 0.4 | 115 / 1.7 | 134 / 13.4 | 190 / 1.8 | 143 / 1.7 | 126 / 0.6 | 217 / 139 | 262 / 52.1 | 208 / 84.2 | 160 / 2.8 | 256 / 3.7 |
 | perf-guard run 11 | 122 / 1.4 | 192 / 0.4 | 113 / 1.7 | 130 / 13.4 | 186 / 1.8 | 139 / 1.7 | 122 / 0.6 | 210 / 139 | 252 / 52.0 | 196 / 83.9 | 152 / 2.8 | 244 / 3.6 |
+| take5 09ad60a7 | 123 / 1.4 | 193 / 0.4 | 113 / 1.7 | 131 / 13.4 | 187 / 1.8 | 140 / 1.7 | 123 / 0.6 | 211 / 139 | 253 / 52.0 | 197 / 83.9 | 153 / 2.8 | 245 / 3.6 |
+| perf-guard run 12 | 121 / 1.4 | 191 / 0.4 | 112 / 1.7 | 129 / 13.4 | 185 / 1.8 | 138 / 1.7 | 121 / 0.6 | 209 / 139 | 251 / 52.0 | 195 / 83.9 | 151 / 2.8 | 243 / 3.6 |
 Day 8 went from 342 to 456 at 33d98d0 on purpose: the branch-free merge
 runs more instructions in fewer cycles (193M against 207M). At 2ef4dc75 it
 sorts with `sort_by_key`, a radix sort: 141M instructions and 67M cycles
@@ -216,6 +274,7 @@ the ray tracer renders stairs 32x18.
 | be5b4bd4 | 2,626 | 773 | 149 | 137 | 2,607 | 1,822 |
 | perf-guard run 10 | 2,632 | 773 | 149 | 137 | 2,610 | 1,825 |
 | perf-guard run 11 | 2,633 | 773 | 149 | 137 | 2,607 | 1,822 |
+| perf-guard run 12 | 2,633 | 773 | 149 | 137 | 2,607 | 1,822 |
 
 ## Day 9 against rustc
 
@@ -328,4 +387,5 @@ Where the frame traffic comes from is in `doc/ARCHITECTURE.md`.
 | be5b4bd4 | 320.3 | 401.4 | 409.2 |
 | perf-guard run 10 | 320.3 | 401.4 | 409.2 |
 | perf-guard run 11 | 320.3 | 401.4 | 409.2 |
+| perf-guard run 12 | 320.3 | 401.4 | 409.2 |
 | cjpeg | 98.7 | 168.6 | 143.8 |
