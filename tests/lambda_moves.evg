@@ -1,0 +1,143 @@
+type Loud = struct {
+    name: String;
+};
+
+impl Loud {
+    method drop() {
+        print("drop {self.name}\n");
+    }
+}
+
+type Kept<F: Call<usize, usize>> = struct {
+    f: F;
+    calls: usize;
+};
+
+impl<F> Kept<F> {
+    mut method& run(value: usize) -> usize {
+        self.calls += 1;
+        self.f.call(value)
+    }
+}
+
+fn keep<F: Call<usize, usize>>(f: F) -> Kept<F> {
+    Kept<F> { f: f, calls: 0 }
+}
+
+fn once<F: Call<usize, usize>>(f: F, value: usize) -> usize {
+    f(value)
+}
+
+fn owns() {
+    let kept = {
+        let title: String = "sizes";
+        let sizes = Vec(usize)::new();
+        sizes.push(3);
+        sizes.push(4);
+        let loud = Loud { name: "owned" };
+        keep(fn(value: usize) -> usize {
+            sizes.push(value);
+            print("{title} of {loud.name}: {sizes.len}\n");
+            sizes.len + title.len()
+        })
+    };
+    print("the block is over\n");
+    print("{kept.run(5)} {kept.run(6)} after {kept.calls} calls\n");
+}
+
+fn counter() {
+    let kept = {
+        let count: usize = 10;
+        keep(fn(value: usize) -> usize {
+            count += value;
+            count
+        })
+    };
+    print("{kept.run(1)} {kept.run(2)}\n");
+}
+
+fn borrows() {
+    let loud = Loud { name: "lent" };
+    let length = once(fn(value: usize) -> usize { value + loud.name.len() }, 1);
+    print("{length} and {loud.name} is still here\n");
+}
+
+fn loops() {
+    let all = Loud { name: "outside" };
+    let total: usize = 0;
+    for round in 0..2 {
+        let each = Loud { name: "round {round}" };
+        total += once(fn(value: usize) -> usize { value + each.name.len() + all.name.len() }, round);
+        print("after round {round}\n");
+    }
+    print("{total}\n");
+}
+
+fn nested() {
+    for outer in 0..2 {
+        let loud = Loud { name: "nested {outer}" };
+        let total: usize = 0;
+        for inner in 0..2 {
+            total += once(fn(value: usize) -> usize { value + loud.name.len() }, inner);
+        }
+        print("{total}\n");
+    }
+}
+
+fn branches(first: bool) {
+    let loud = Loud { name: "branch" };
+    if first {
+        print("{once(fn(value: usize) -> usize { value + loud.name.len() }, 0)}\n");
+        print("moved in the first\n");
+    } else {
+        print("untouched in the second\n");
+    }
+    print("after the branches\n");
+}
+
+fn later(first: bool) {
+    let loud = Loud { name: "later" };
+    let length = once(fn(value: usize) -> usize { value + loud.name.len() }, 0);
+    if first {
+        print("{loud.name} {length}\n");
+    }
+}
+
+fn parts(pair: (Loud, usize), names: Vec(String)) -> usize {
+    once(fn(value: usize) -> usize { value + pair.1 + pair.0.name.len() + names.len }, 1)
+}
+
+type Shelf = struct {
+    books: Vec(usize);
+};
+
+impl Shelf {
+    method counted(extra: usize) -> usize {
+        once(fn(value: usize) -> usize { value + self.books.len }, extra)
+    }
+
+    mut method& grown(extra: usize) -> usize {
+        once(fn(value: usize) -> usize {
+            self.books.push(value);
+            self.books.len
+        }, extra)
+    }
+}
+
+fn main() {
+    owns();
+    print("owns is over\n");
+    counter();
+    borrows();
+    loops();
+    nested();
+    branches(true);
+    branches(false);
+    later(true);
+    let names = Vec(String)::new();
+    names.push("one");
+    print("{parts((Loud { name: "pair" }, 2), names)}\n");
+    let shelf = Shelf { books: Vec(usize)::new() };
+    print("{shelf.grown(7)} {shelf.grown(8)}\n");
+    print("{shelf.counted(1)}\n");
+}

@@ -111,8 +111,9 @@ A function is a value that implements `Call<A, R>`, where `A` is its
 argument, or the tuple of them when it has none or several: `fn(a: A, b: B)
 -> R` is a `Call<(A, B), R>`. `f(x)` is `f.call(x)` and `f(a, b)` is
 `f.call((a, b))`. An anonymous `fn` may use the locals of the function around
-it: one it only reads and can copy is copied, any other is borrowed, for
-writing when the body writes it. Type arguments that the arguments tell may
+it: one that is never named again after the `fn` is moved into the closure,
+which then owns it and may outlive the block; one it only reads and can copy
+is copied; any other is borrowed, for writing when the body writes it. Type arguments that the arguments tell may
 be left out. See `doc/LAMBDAS.md`.
 
 ```evg
