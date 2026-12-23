@@ -1,4 +1,7 @@
+use std::image::encoded::Encoded;
+use std::image::error::Error;
 use std::image::image::Image;
+use std::jpeg::coding::Coding;
 use std::jpeg::block::ZIGZAG;
 use std::jpeg::codes::Codes;
 use std::jpeg::forward::forward_block;
@@ -24,9 +27,8 @@ type Encoder = struct {
     half: u32x4;
 };
 
-fn scaled(base: str, quality: usize) -> Vec(u16) {
-    let q = quality.max(1).min(100);
-    let scale = if q < 50 { 5000 / q } else { 200 - 2 * q };
+fn scaled(base: str, quality: usize) -> Vec(u16) where quality >= 1 && quality <= 100 {
+    let scale = if quality < 50 { 5000 / quality } else { 200 - 2 * quality };
     let table = Vec(u16)::new();
     for at in 0..base.len {
         table.push(((base.data[at] as usize * scale + 50) / 100).max(1).min(32767) as u16);
@@ -278,11 +280,17 @@ fn standard(which: usize) -> Codes {
     }
 }
 
-fn encode(image: &Image, quality: usize, halved: bool, optimised: bool) -> Option(String) {
+fn encode(image: &Image, quality: usize, halved: bool, coding: Coding) -> Encoded {
     let width = image.width;
     let height = image.height;
-    if width == 0 || height == 0 || width > 65535 || height > 65535 {
-        return Option(String)::none();
+    if quality < 1 || quality > 100 {
+        return Encoded::err(Error::QUALITY);
+    }
+    if width == 0 || height == 0 {
+        return Encoded::err(Error::EMPTY);
+    }
+    if width > 65535 || height > 65535 {
+        return Encoded::err(Error::OVERSIZED);
     }
     let channels = image.format.channels;
     let grey = channels < 3;
@@ -292,7 +300,7 @@ fn encode(image: &Image, quality: usize, halved: bool, optimised: bool) -> Optio
     let red = zeroed(if grey { 0 } else { count });
     let pixels = image.pixels();
     if pixels.len / channels < count {
-        return Option(String)::none();
+        return Encoded::err(Error::DATA);
     }
     fact sizes = luma.len == count && (grey || (blue.len == count && red.len == count));
     for index in 0..count {
@@ -322,7 +330,7 @@ fn encode(image: &Image, quality: usize, halved: bool, optimised: bool) -> Optio
     let codes = Vec(Codes)::new();
     let counts = Vec(u64)::filled(0, 1024);
     let sink = Sink::new();
-    if optimised {
+    if coding == Coding::OPTIMISED {
         encoder.walk(&mut sink, &mut counts, &codes, true);
         for table in 0..4 {
             let these = Vec(u64)::new();
@@ -339,7 +347,7 @@ fn encode(image: &Image, quality: usize, halved: bool, optimised: bool) -> Optio
     }
     encoder.walk(&mut sink, &mut counts, &codes, false);
     sink.flush();
-    Option(String)::some(encoder.file(&codes, sink.out.as_str()))
+    Encoded::ok(encoder.file(&codes, sink.out.as_str()))
 }
 
 impl Encoder {
