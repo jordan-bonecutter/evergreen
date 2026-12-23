@@ -271,7 +271,7 @@ impl Backend {
         }
     }
 
-    mut method& encoded(encoder: usize, first: Option(usize), second: Option(usize), distance: isize) -> Value {
+    mut method& encoded(encoder: usize, first: Option(usize), second: Option(usize), constant: Option(u64), distance: isize) -> Value {
         let count: usize = 1;
         if first.is_some() {
             self.pass(self.registers[first.unwrap()]);
@@ -281,20 +281,28 @@ impl Backend {
             self.pass(self.registers[second.unwrap()]);
             count += 1;
         }
+        if constant.is_some() {
+            self.pass(Value::integer(Integer128::from(constant.unwrap())));
+            count += 1;
+        }
         self.number(distance);
         self.evaluator.call(encoder, count, 0)
     }
 
     mut method& placeholder(encoder: usize, first: Option(usize), second: Option(usize), next: usize) -> usize {
+        self.compare(encoder, first, second, Option(u64)::none(), next)
+    }
+
+    mut method& compare(encoder: usize, first: Option(usize), second: Option(usize), constant: Option(u64), next: usize) -> usize {
         let at = self.code.len;
-        let bytes = self.encoded(encoder, first, second, 0);
+        let bytes = self.encoded(encoder, first, second, constant, 0);
         self.append(bytes);
-        self.fixups.push(Fixup { at: at, length: self.code.len - at, encoder: encoder, first: first, second: second, next: next });
+        self.fixups.push(Fixup { at: at, length: self.code.len - at, encoder: encoder, first: first, second: second, constant: constant, next: next });
         self.fixups.len - 1
     }
 
     mut method& patch(fixup: Fixup, to: usize) {
-        let value = self.encoded(fixup.encoder, fixup.first, fixup.second, to as isize - (fixup.at + fixup.length) as isize);
+        let value = self.encoded(fixup.encoder, fixup.first, fixup.second, fixup.constant, to as isize - (fixup.at + fixup.length) as isize);
         let end = self.code.len;
         self.append(value);
         if self.code.len - end != fixup.length {
@@ -402,7 +410,7 @@ impl Backend {
             self.fail("a machine operation takes at most {MOST} values");
         }
         let fixed = info.emit.kind != Value::FUNCTION;
-        let plan = Plan { known: true, operands: Span { start: self.operands.len, count: info.count }, result: Option(usize)::none(), emit: info.emit, branch: info.branch, immediate: info.immediate, fixed: fixed || info.result.kind != Value::UNIT, busy: 0 };
+        let plan = Plan { known: true, operands: Span { start: self.operands.len, count: info.count }, result: Option(usize)::none(), emit: info.emit, branch: info.branch, immediate: info.immediate, branch_immediate: info.branch_immediate, fixed: fixed || info.result.kind != Value::UNIT, busy: 0 };
         let pinned = info.operands.span();
         let signature = self.evaluator.signature(info.function);
         let first = false;
@@ -506,10 +514,12 @@ impl Backend {
         }
     }
 
-    mut method& step(routine: &Routine, at: usize) -> usize {
-        if self.immediate(routine, at) {
+    mut method& step(routine: &Routine, start: usize) -> usize {
+        if self.immediate(routine, start) {
             return 2;
         }
+        let constant = self.compared(routine, start);
+        let at = start + constant.is_some() as usize;
         let inst = routine.insts[at];
         let decided = self.decides(routine, at);
         let test = at + decided as usize;
@@ -521,7 +531,12 @@ impl Backend {
         let encoder = self.encoders.jump_if_zero;
         let first: usize = FIRST;
         let second = Option(usize)::none();
-        if decided {
+        if constant.is_some() {
+            let plan = self.plan(inst.number);
+            let argument = self.program.arguments[inst.list];
+            encoder = plan.branch_immediate.unwrap();
+            first = self.fetch(argument.place, self.word(argument.size), self.operands[plan.operands.start]);
+        } else if decided {
             let plan = self.plan(inst.number);
             self.gather(inst, plan);
             encoder = plan.branch.unwrap();
@@ -531,12 +546,32 @@ impl Backend {
             first = self.fetch(asked.from, asked.size, FIRST);
         }
         if leaves(routine, test) {
-            self.branch(encoder, Option(usize)::some(first), second, routine.insts.index(test + 2).number - 1);
-            return test + 4 - at;
+            self.exit(encoder, Option(usize)::some(first), second, constant, routine.insts.index(test + 2).number - 1);
+            return test + 4 - start;
         }
-        let pending = self.placeholder(encoder, Option(usize)::some(first), second, 0);
+        let pending = self.compare(encoder, Option(usize)::some(first), second, constant, 0);
         self.open(Inst::IF, pending);
-        test + 1 - at
+        test + 1 - start
+    }
+
+    mut method& compared(routine: &Routine, at: usize) -> Option(u64) {
+        let literal = routine.insts[at];
+        if literal.kind != Inst::LITERAL || literal.count > 8 || at + 1 >= routine.insts.len || !self.decides(routine, at + 1) {
+            return Option(u64)::none();
+        }
+        let inst = routine.insts[at + 1];
+        let plan = self.plan(inst.number);
+        let slot = literal.to.slot;
+        let program = self.program;
+        if inst.count != 2 || plan.branch_immediate.is_none() || program.arguments[inst.list + 1].place.slot != slot || program.arguments[inst.list].place.slot == slot || !self.homes.brief(slot, at) {
+            return Option(u64)::none();
+        }
+        let constant = Option(u64)::some(self.bits(literal.list, literal.count));
+        let bytes = self.encoded(plan.branch_immediate.unwrap(), Option(usize)::some(FIRST), Option(usize)::none(), constant, 0);
+        if bytes.kind == Value::LIST && bytes.span().count == 0 {
+            return Option(u64)::none();
+        }
+        constant
     }
 
     mut method& decides(routine: &Routine, at: usize) -> bool {
@@ -1025,9 +1060,13 @@ impl Backend {
     }
 
     mut method& branch(encoder: usize, first: Option(usize), second: Option(usize), depth: usize) {
+        self.exit(encoder, first, second, Option(u64)::none(), depth);
+    }
+
+    mut method& exit(encoder: usize, first: Option(usize), second: Option(usize), constant: Option(u64), depth: usize) {
         let target = self.labels.len - 1 - depth;
         let label = self.labels[target];
-        let jump = self.placeholder(encoder, first, second, label.exits);
+        let jump = self.compare(encoder, first, second, constant, label.exits);
         if label.kind == Inst::LOOP {
             self.patch(self.fixups[jump], label.start);
         } else {

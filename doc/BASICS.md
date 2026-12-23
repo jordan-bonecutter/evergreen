@@ -418,10 +418,13 @@ the first operand's register and the second operand's value to the bytes,
 used when the second operand is a literal. `x + 7` is then one `add`. The
 value is the literal's bytes read unsigned; returning no bytes means the
 machine has no such form for that value, and the literal is loaded as usual.
+`branch_immediate:` is both at once: from the first operand's register, the
+second's value and a distance. `if a < 7` is then a compare and a jump.
 
 ```evg
 method lt(other: Self) -> bool
-    = register_op(comparison(BELOW, 8), branch: unless(BELOW, 8), immediate: comparison_constant(BELOW, 8));
+    = register_op(comparison(BELOW, 8), branch: unless(BELOW, 8), immediate: comparison_constant(BELOW, 8),
+        branch_immediate: unless_constant(BELOW, 8));
 ```
 
 Operators are members by name: `add sub mul div rem and or xor shl shr eq ne
