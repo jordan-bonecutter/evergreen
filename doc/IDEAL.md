@@ -1,6 +1,8 @@
 # Ideal generics over values
 
-Status: design note. Nothing here is built. Five questions at the end are
+Status: design note. The parser, the seed and tree-sitter read the syntax,
+and the compiler refuses it with "ideal generics over values are not
+checked yet". Nothing else is built. Five questions at the end are
 Jordan's; the build starts when they are answered.
 
 A type may take an *ideal generic*: a parameter that names a value, is
@@ -205,6 +207,53 @@ that keeps "the current routine" in a field (`Borrows.current`) and ids of
 it in other fields has no path to write: it takes the routine as a
 parameter, or becomes `Borrows<Now: ideal Routine>`. That is most of the
 work in `borrows.evg`, `verifier.evg` and the backends.
+
+## Migration plan
+
+Counted on take5 at `fa8f9328`: 2,061 `try_index` in `compiler/`. Line
+estimates are guesses scaled from the prototype, which changed 314 lines to
+move `Areas.all` without naming a store.
+
+| Arena | Sites | Files | Gains an ideal parameter | Lines |
+|---|---|---|---|---|
+| `Areas.all` | 156 | 5 | `Area<Home>`, and `Loan`, `Lent`, `Tie`, `Passed`, `Holder`, `Freed` | 450 |
+| `types.all` | 190 | 15 | `TypeInfo<Home>`, `Field`, and every record that keeps a type: `Operand`, `Storage`, `Sized`, `Signature`, `Cell`, `Variable`, so `Routine` and `Program` too | 900 |
+| `tree.nodes`, `.declarations` | 134 | 6 | `Node<Home>`, `Declaration`, the payload views (`Binary`, `Named`, `Binding`, `Block`, `For`, `Each`) | 500 |
+| `routine.slots` | 60 | 17 | `Inst<Slots>`, `Place`, `Sized`, `Storage` | 400 |
+| `routines`, `routine.insts` | 227 | 25 | none: see below | |
+
+- **`Areas.all`.** `Borrows` holds `areas` and every table of area ids, so
+  each is `Store: self.areas.all` and no signature outside `borrows.evg`,
+  `areas.evg`, `terms.evg` and five lines of `verifier.evg` changes.
+  `blurs`, `rooted`, `owners` and the caches keyed by `area * 4` are the
+  table case: a fact on the holder.
+- **`types.all`.** 143 parameters are `ty: usize`. `Types` is reached as
+  `lowering.evaluator.types`, behind a reference field, so a `Store` path
+  must be allowed through a reference. Passes written as
+  `fn reuse(evaluator: &Evaluator, program: &mut Program)` become
+  `program: &mut Program<Types: evaluator.types.all>`. `ty == 0` is "no
+  type" in many places and becomes an `Option` or stays a root as in
+  `Areas`.
+- **The syntax tree.** It only grows while parsing and is read-only after.
+  `NONE` and `Tree::EMPTY` are sentinels with the same choice.
+- **`routine.slots`.** Grows only. An `Inst` names slots of its own
+  routine, so `insts: Vec(Inst<Slots: self.slots>)`. `Borrows`, `Check`
+  and `Verifier` keep `current: usize` and index `program.routines` with
+  it 39 times; they take `routine: &Routine` as a parameter of the methods
+  that run inside one routine, or become `Borrows<Now: ideal Routine>`.
+  Their per-routine tables (`wholes`, `held`, `into`) are tables beside
+  `slots`.
+- **`routines` and `routine.insts` are not arenas.** Fifteen passes take
+  `insts`, build another and put it back, three truncate it, and `inline`
+  truncates `routines`. An `Id`'s fact cannot claim a length that shrinks.
+  Most of these 227 sites index with a loop counter or the routine number
+  the function was given; they want a proven `routines[index]` from a
+  `where index < program.routines.len` and a borrow held across the loop,
+  which take5 can already say. That is a separate, smaller job and needs
+  no ideal generic.
+
+Order: `Areas.all` (smallest, measured), the tree, `slots`, `types.all`
+(widest). 540 sites in all; the prototype's 122 sites bought 4.4%.
 
 ## Decisions for Jordan
 
