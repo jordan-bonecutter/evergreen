@@ -1247,23 +1247,26 @@ impl Lowering {
         let scope = self.evaluator.types.all.try_index(ty).unwrap().scope;
         for i in 0..self.evaluator.tree.count(claims) {
             let claim = self.evaluator.tree.item(claims, i);
-            if self.evaluator.tree.nodes.try_index(claim).unwrap().kind == UNARY {
-                continue;
-            }
-            let wanted = self.evaluator.type_at(claim, scope);
-            let list = self.evaluator.scopes.tables.try_index(self.evaluator.scopes.all.try_index(self.evaluator.types.all.try_index(wanted).unwrap().scope).unwrap().table).unwrap().list;
-            for index in 0..self.evaluator.tree.count(list) {
-                let node = *self.evaluator.tree.nodes.try_index(self.evaluator.tree.item(list, index)).unwrap();
-                if node.kind != CONST || Let::of(&node).value != NONE {
-                    continue;
-                }
-                let given = self.evaluator.type_member(ty, Let::of(&node).name, node.at);
-                if given.is_none() || given.unwrap().kind != Value::TYPE || self.kind(given.unwrap().id()) == TypeInfo::UNION || self.sharing(given.unwrap().id()) {
-                    return true;
-                }
+            if self.evaluator.tree.nodes.try_index(claim).unwrap().kind != UNARY && self.lacks(ty, self.evaluator.type_at(claim, scope)) {
+                return true;
             }
         }
         false
+    }
+
+    mut method& lacks(ty: usize, wanted: usize) -> bool {
+        let list = self.evaluator.scopes.tables.try_index(self.evaluator.scopes.all.try_index(self.evaluator.types.all.try_index(wanted).unwrap().scope).unwrap().table).unwrap().list;
+        for index in 0..self.evaluator.tree.count(list) {
+            let node = *self.evaluator.tree.nodes.try_index(self.evaluator.tree.item(list, index)).unwrap();
+            if node.kind == CONST && Let::of(&node).value == NONE && !self.gives_type(self.evaluator.type_member(ty, Let::of(&node).name, node.at)) {
+                return true;
+            }
+        }
+        false
+    }
+
+    mut method& gives_type(given: Option(Value)) -> bool {
+        given.is_some() && given.unwrap().kind == Value::TYPE && self.kind(given.unwrap().id()) != TypeInfo::UNION && !self.sharing(given.unwrap().id())
     }
 
     mut method& abstracted(declaration: usize, scope: usize) {
