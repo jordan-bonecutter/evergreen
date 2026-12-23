@@ -167,11 +167,15 @@ impl Inflater {
     }
 
     mut method& fast(tables: &Tables) -> bool {
+        if self.out.bytes.len <= AWAY as usize {
+            return true;
+        }
         let bits = self.bits;
-        while bits.has_word() && self.out.bytes.capacity - self.out.bytes.len >= ROOM && self.out.bytes.len > AWAY as usize {
+        let mask = tables.main.mask();
+        while bits.has_word() && self.out.bytes.capacity - self.out.bytes.len >= ROOM {
             bits.refill();
-            let entry = tables.main.entries.index(tables.main.place(bits.word));
-            if !entry.is_whole() {
+            let entry = tables.main.entries.index((bits.word & mask) as usize);
+            if entry.is_partial() {
                 break;
             }
             let distance = entry.step.number(bits.word);
