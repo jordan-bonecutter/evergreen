@@ -574,6 +574,22 @@ a struct of two `u64`s and each operation is integer arithmetic
 (`machines/wasm32/vector.evg`, `lanes.evg`). A program that uses vectors runs
 on both, and `tests/vectors.evg` prints the same on both.
 
+`--machine x86_64/v3` is the x86_64 with AVX2 (the psABI's x86-64-v3). The
+same programs run on it with every float and vector instruction VEX-encoded,
+and `count_ones` is one `popcnt`. It adds, and `machine::has` says so:
+
+| | |
+|---|---|
+| `machine::has::BYTE_SHUFFLE` | `machine::shuffle::shuffle_bytes(bytes: u8x16, by: u8x16) -> u8x16`: byte `i` is `bytes[by[i] & 15]`, or 0 when `by[i] >= 128` |
+| `machine::has::WIDE_LANES` | `machine::wide`: `u8x32`, `u16x16`, `u32x8`, `u64x4`, two 16-byte vectors side by side. `splat`, `halves(low: u8x16, high: u8x16)`, `low_half()`, `high_half()` and `+ - & \| ^`. `machine::wide_lanes` has every name of `machine::lanes` and `shuffle_bytes`, each working on the two halves separately; `matching` gives a `u32` |
+
+Both constants are false on `x86_64` and `wasm32`, where those modules do not
+exist, so ask first: `if WIDE_LANES { … } else { … }` compiles one arm. Import
+the names one by one (`use machine::wide::u8x32;`); a `*` import of a module
+the machine lacks is an error. A program built for `x86_64/v3` checks the
+processor when it starts and says what it needs. `tests/wide_lanes.evg` prints
+the same on all three.
+
 Bytes become a vector through a `by {trustme}` cast whose `where` the callers
 prove, as `std::mem::block` does:
 
