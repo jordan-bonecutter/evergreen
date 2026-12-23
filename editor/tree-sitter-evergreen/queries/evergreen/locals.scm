@@ -19,6 +19,10 @@
 (let_declaration
   name: (identifier) @local.definition.var)
 
+(let_declaration
+  name: (tuple_pattern
+    (identifier) @local.definition.var))
+
 (for_statement
   name: (identifier) @local.definition.var)
 

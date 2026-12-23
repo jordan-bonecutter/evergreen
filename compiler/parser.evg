@@ -400,6 +400,10 @@ impl Parser {
 
     mut method& binding() -> Let {
         let name = self.name();
+        self.bound(name)
+    }
+
+    mut method& bound(name: str) -> Let {
         let annotation: usize = if self.eat(":") { self.expression() } else { NONE };
         self.expect("=");
         let value = self.expression();
@@ -570,6 +574,9 @@ impl Parser {
     mut method& statement() -> usize {
         let at = self.position();
         if self.eat("let") {
+            if self.eat("(") {
+                return self.unpack(at);
+            }
             return self.tree.add(Node { kind: LET, at: at, payload: self.binding() });
         }
         if self.eat("while") {
@@ -600,6 +607,40 @@ impl Parser {
             return self.update(at);
         }
         self.assignment(at)
+    }
+
+    mut method& unpack(at: usize) -> usize {
+        let names = Vec(usize)::new();
+        while !self.eat(")") {
+            names.push(self.at);
+            self.name();
+            if !self.is(")") {
+                self.expect(",");
+            }
+        }
+        let whole = self.tree.add(Node { kind: LET, at: at, payload: self.bound("") });
+        let tuple = self.tree.add(Node { kind: NAME, at: self.position(), payload: Named { name: "" } });
+        let parts = Vec(usize)::new();
+        for i in 0..names.len {
+            let name = *self.tokens.try_index(*names.try_index(i).unwrap()).unwrap();
+            let member = self.tree.add(Node { kind: FIELD, at: name.at, payload: Access { base: tuple, name: "{i}".leak() } });
+            parts.push(self.tree.add(Node { kind: LET, at: at, payload: Let { name: name.text, annotation: NONE, value: member } }));
+        }
+        self.tree.add(Node { kind: UNPACK, at: at, payload: Unpack { whole: whole, parts: self.tree.list(&parts) } })
+    }
+
+    mut method& tuple(first: usize, start: usize, at: usize) -> usize {
+        let members = Vec(usize)::new();
+        members.push(self.tree.add(Node { kind: BINDING, at: start, payload: Binding { name: "0", value: first } }));
+        while !self.eat(")") {
+            let member = self.position();
+            let value = self.expression();
+            members.push(self.tree.add(Node { kind: BINDING, at: member, payload: Binding { name: "{members.len}".leak(), value: value } }));
+            if !self.is(")") {
+                self.expect(",");
+            }
+        }
+        self.tree.add(Node { kind: LITERAL, at: at, payload: Literal { ty: NONE, fields: self.tree.list(&members) } })
     }
 
     mut method& give_back(at: usize) -> usize {
@@ -833,7 +874,11 @@ impl Parser {
             if self.eat(")") {
                 return self.tree.add(Node { kind: UNIT, at: at, payload: () });
             }
+            let start = self.position();
             let inner = self.expression();
+            if self.eat(",") {
+                return self.tuple(inner, start, at);
+            }
             self.expect(")");
             return inner;
         }

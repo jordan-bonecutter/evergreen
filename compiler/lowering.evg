@@ -1966,6 +1966,37 @@ impl Lowering {
         result
     }
 
+    mut method& tuple(members: usize, expected: usize, at: usize) -> Operand {
+        let count = self.evaluator.tree.count(members);
+        let wanted = *self.evaluator.types.all.try_index(expected).unwrap();
+        let known = wanted.is_tuple() && wanted.count == count;
+        let base = self.operands.len;
+        for i in 0..count {
+            let want = if known { *self.evaluator.types.members.try_index(wanted.of + i).unwrap() } else { 0 };
+            let operand = self.expr(self.evaluator.binding(members, i).value, want);
+            self.operands.push(operand);
+        }
+        let first = self.evaluator.pending.len;
+        for i in 0..count {
+            self.evaluator.pending.push(Value::of_type(self.operands.try_index(base + i).unwrap().ty));
+        }
+        let ty = if known { expected } else { self.evaluator.tuple(first, at) };
+        self.evaluator.pending.truncate(first);
+        let fields = self.evaluator.fields(ty, at);
+        let result = self.temp(ty, at);
+        for i in 0..count {
+            let field = self.evaluator.types.field(fields, i);
+            let operand = *self.operands.try_index(base + i).unwrap();
+            let within = self.evaluator.at(self.evaluator.binding(members, i).value);
+            self.fits(operand.ty, field.ty, within);
+            self.keeps(operand, field.ty, within);
+            self.store(result.part(field.ty, field.offset), operand, within);
+        }
+        self.operands.truncate(base);
+        self.insts.push(Inst::built(result.place, self.slots.try_index(result.place.slot).unwrap().size));
+        result
+    }
+
     mut method& list(found: Node, expected: usize, at: usize) -> Operand where found.kind == LIST || found.kind == REPEAT {
         let repeated = found.kind == REPEAT;
         let items: usize = 0;
@@ -2189,7 +2220,8 @@ impl Lowering {
             return self.cast(Cast::of(&found), at);
         }
         if kind == LITERAL {
-            return self.literal(Literal::of(&found), at);
+            let literal = Literal::of(&found);
+            return if literal.ty == NONE { self.tuple(literal.fields, expected, at) } else { self.literal(literal, at) };
         }
         if kind == LIST || kind == REPEAT {
             return self.list(found, expected, at);
@@ -2277,6 +2309,9 @@ impl Lowering {
         }
         if kind == LET {
             return self.bind(Let::of(&found));
+        }
+        if kind == UNPACK {
+            return self.unpack(Unpack::of(&found), at);
         }
         if kind == ASSIGN {
             let assign = Assign::of(&found);
@@ -2402,6 +2437,20 @@ impl Lowering {
         self.slots.try_index(local.place.slot).unwrap().name = binding.name;
         self.locals.push(Variable { name: binding.name, operand: local.named() });
         self.is_never(value.ty)
+    }
+
+    mut method& unpack(unpack: Unpack, at: usize) -> bool {
+        let diverged = self.statement(unpack.whole);
+        let ty = self.locals.last().operand.ty;
+        let info = *self.evaluator.types.all.try_index(ty).unwrap();
+        let count = self.evaluator.tree.count(unpack.parts);
+        if !info.is_tuple() || info.count != count {
+            self.fail(at, "expected a tuple of {count}, found `{self.show(ty)}`");
+        }
+        for i in 0..count {
+            self.statement(self.evaluator.tree.item(unpack.parts, i));
+        }
+        diverged
     }
 
     mut method& repeat(repeat: While, at: usize) {
