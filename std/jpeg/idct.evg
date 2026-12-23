@@ -1,7 +1,7 @@
 use machine::lanes::*;
 use std::jpeg::memory::load_row;
 use std::jpeg::memory::store_word;
-use std::jpeg::weights::Weights;
+use std::jpeg::wide::weights;
 
 const COLUMN_SHIFT: u64 = 11;
 const ROW_SHIFT: u64 = 18;
@@ -25,23 +25,23 @@ fn misplaced(at: usize, len: usize) -> never {
     panic("an 8 by 8 block at {at} does not fit a plane of {len} samples")
 }
 
-fn pass(x: Rows, k: &Weights, half: u32x4, shift: u64, low: bool) -> Rows {
+fn pass(x: Rows, half: u32x4, shift: u64, low: bool) -> Rows {
     let p04 = if low { interleave_low_words(x.r0, x.r4) } else { interleave_high_words(x.r0, x.r4) };
     let p26 = if low { interleave_low_words(x.r2, x.r6) } else { interleave_high_words(x.r2, x.r6) };
     let p71 = if low { interleave_low_words(x.r7, x.r1) } else { interleave_high_words(x.r7, x.r1) };
     let p35 = if low { interleave_low_words(x.r3, x.r5) } else { interleave_high_words(x.r3, x.r5) };
-    let e0 = pair_products(p04, k.sum);
-    let e1 = pair_products(p04, k.difference);
-    let e2 = pair_products(p26, k.even2);
-    let e3 = pair_products(p26, k.even3);
+    let e0 = pair_products(p04, weights(8192, 8192));
+    let e1 = pair_products(p04, weights(8192, -8192));
+    let e2 = pair_products(p26, weights(4433, -10704));
+    let e3 = pair_products(p26, weights(10703, 4433));
     let t10 = e0 + e3;
     let t13 = e0 - e3;
     let t11 = e1 + e2;
     let t12 = e1 - e2;
-    let o0 = pair_products(p71, k.odd0_71) + pair_products(p35, k.odd0_35);
-    let o1 = pair_products(p71, k.odd1_71) + pair_products(p35, k.odd1_35);
-    let o2 = pair_products(p71, k.odd2_71) + pair_products(p35, k.odd2_35);
-    let o3 = pair_products(p71, k.odd3_71) + pair_products(p35, k.odd3_35);
+    let o0 = pair_products(p71, weights(-11363, 2260)) + pair_products(p35, weights(-6436, 9633));
+    let o1 = pair_products(p71, weights(9633, 6437)) + pair_products(p35, weights(-11362, 2261));
+    let o2 = pair_products(p71, weights(-6436, 9633)) + pair_products(p35, weights(-2259, -11362));
+    let o3 = pair_products(p71, weights(2260, 11363)) + pair_products(p35, weights(9633, 6437));
     Rows {
         r0: words_of_pairs(descaled(t10 + o3, half, shift)),
         r1: words_of_pairs(descaled(t11 + o2, half, shift)),
@@ -109,7 +109,7 @@ fn put(plane: &mut Vec(u8), at: usize, row: usize, first: u16x8, second: u16x8) 
     store_word(plane, at + row, bytes.high_half());
 }
 
-fn idct(coefficients: &array(i16, 64), end: usize, plane: &mut Vec(u8), at: usize, stride: usize, k: &Weights) {
+fn idct(coefficients: &array(i16, 64), end: usize, plane: &mut Vec(u8), at: usize, stride: usize) {
     if end == 1 {
         let flat = sample((((coefficients[0] as i64) * 4 + 16) >> 5) + 128);
         let row = at;
@@ -134,8 +134,8 @@ fn idct(coefficients: &array(i16, 64), end: usize, plane: &mut Vec(u8), at: usiz
         r6: load_row(coefficients, 48),
         r7: load_row(coefficients, 56),
     };
-    let work = transposed(joined(pass(input, k, k.column_half, COLUMN_SHIFT, true), pass(input, k, k.column_half, COLUMN_SHIFT, false)));
-    let out = transposed(joined(pass(work, k, k.row_half, ROW_SHIFT, true), pass(work, k, k.row_half, ROW_SHIFT, false)));
+    let work = transposed(joined(pass(input, u32x4::splat(1024), COLUMN_SHIFT, true), pass(input, u32x4::splat(1024), COLUMN_SHIFT, false)));
+    let out = transposed(joined(pass(work, u32x4::splat(131072), ROW_SHIFT, true), pass(work, u32x4::splat(131072), ROW_SHIFT, false)));
     put(plane, at, stride, out.r0, out.r1);
     put(plane, at + 2 * stride, stride, out.r2, out.r3);
     put(plane, at + 4 * stride, stride, out.r4, out.r5);

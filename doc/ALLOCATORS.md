@@ -85,13 +85,12 @@ nothing to make or pass. `std::alloc::allocate`, `release`, `make` and
 
 By value, in a field: `alloc: A`, last, so the other fields keep their
 offsets. `Vec<T, A>::new_in(alloc)` and `with_capacity_in(capacity, alloc)`
-take it. `new`, `with_capacity` and `filled` make a `Global {}`, so they
-exist only for `Vec<T>`: `Vec<u8, Tally>::new()` is refused at that line
-(`tests/reject/allocator_new_is_global`). They are `const` members, which is
-what README3's `impl<A=Global, T>` with `alloc: Global::new()` in `new`
-amounts to; `new` and `with_capacity` are the generic functions `empty<T>`
-and `reserved<T>`, verified once. `take` and `copy` need a second allocator
-and so an `A` that is `Copy`; they are `const` members too.
+take it. `new`, `with_capacity`, `filled`, `take`, `copy` and `sort_by_key`
+make a `Global {}`, so they are in `impl<T> Vec<T>`, which is `impl<T>
+Vec<T, Global>`, and exist only for `Vec<T>`: `Vec<u8, Tally>::new()` is
+refused at that line (`tests/reject/allocator_new_is_global`). README3
+writes `impl<A=Global, T>` around `new`; a default in an `impl` header is
+refused, it goes on the type.
 
 An allocator with state is held one of two ways:
 
@@ -104,38 +103,31 @@ An allocator with state is held one of two ways:
 
 ## Cost
 
-Against `take5` at 6990c1e, in millions of instructions:
+`Vec<T, A>` against the `Vec<T>` before it (take5 at 6990c1e, millions of
+instructions): the compiler compiling itself 6,921.5 to 6,927.0, and
+compiling day 01 / 05 / 08 / 09 / 12 of `aoc/2025` 0.7% to 0.9% more. A
+program with no default pays nothing measurable for them. What a day pays
+is, for day 12, 1.6 more in lowering and the borrow check (each `Vec` type
+has one more parameter and field, and reaches memory through `Global`'s
+methods), 1.1 more in verifying (`impl Allocator for Global` and the proof
+that it keeps the trait's contract, once per program) and 0.5 less after:
+`release` is `#[no_inline]`, because the thin methods of `Global` hid its
+callers from the inliner's count and it was copied into every `resize`.
+
+`impl<T> Vec<T>` against the `const` members and `ideal fn` it replaced
+(take5 at 032732a):
 
 | | before | after |
 |---|---:|---:|
-| the compiler compiling itself | 6,921.5 | 6,927.0 |
-| compile day 01 / 05 / 08 / 09 / 12 | 148.2 / 212.4 / 238.9 / 263.7 / 279.8 | 149.6 / 214.3 / 240.9 / 265.5 / 282.0 |
-| run day 01 / 05 / 08 / 09 / 12 | 1.5 / 1.8 / 140.8 / 69.3 / 3.7 | 1.5 / 1.8 / 140.8 / 68.3 / 3.7 |
+| compile day 01 / 04 / 05 / 08 / 09 / 12 | 141.6 / 148.4 / 203.1 / 229.9 / 262.9 / 269.0 | 142.2 / 148.3 / 203.0 / 229.9 / 262.5 / 268.8 |
+| the compiler compiling itself | 6,796.9 | 6,852.3 |
 
-A program with no default pays nothing measurable for them: this compiler
-built against take5's `std` compiles take5's days in 148.3 / 212.5 / 239.0 /
-263.8 / 280.0 and take5's compiler in 6,923.1.
+The days run the same instructions. Day 01 pays for the second abstract
+instance of `Vec`; the others gain more from `Grid` and `Vec`'s constructors
+being verified once. The compiler's own 0.8% is its new source.
 
-The 0.7% to 0.9% a day costs is `Vec<T, A>` itself, by phase for day 12:
-
-| | before | after |
-|---|---:|---:|
-| lowering and the borrow check | 59.3 | 60.9 |
-| verifying | 107.6 | 108.7 |
-| everything after | 112.9 | 112.4 |
-
-- Lowering grows with the number of `Vec` types: each has one more
-  parameter and field, and reaches memory through `Global`'s methods.
-- Verifying grows by ten routines, once per program: the three members of
-  `impl Allocator for Global` and the proof that each keeps the trait's
-  contract, `empty`, `reserved`, and the two `_in` constructors.
-- The back end does less: a day's executable is about 1% smaller, not the
-  same bytes. `release` is `#[no_inline]`, because the thin methods of
-  `Global` hid its callers from the inliner's count and it was copied into
-  every `resize`. The compiler is itself 0.7% faster for it.
-
-`Vec<T>` is still verified once: `self.alloc.allocate(bytes)` is a sealed
-call to a bound's member (`doc/ARCHITECTURE.md`).
+`Vec<T>` is verified once: `self.alloc.allocate(bytes)` is a sealed call to
+a bound's member (`doc/ARCHITECTURE.md`).
 
 ## What take5 lacks
 
@@ -157,9 +149,9 @@ collection (`tests/reject/allocator_drop_uses_reference`).
 **3. No `impl` for a reference type**, so a shared allocator needs a handle
 struct.
 
-**4. An `impl` cannot hold members for `A = Global` only**, hence the `const`
-constructors and the `ideal fn` in `std/vec.evg` that refuses them for
-another allocator.
+**4. An `impl` cannot ask more of a parameter than the type does**, so
+`take` and `copy`, which need a second allocator, cannot be given to every
+`A: Copy`; they are with `new`, for `Global` only.
 
 ## Not built: arenas
 
@@ -217,26 +209,29 @@ written, so a `trustme` there covers nothing.
 3. **Failure.** Panic, as above, with `try_allocate` when a `try_push` is
    wanted. Say if README3's `Result` should be the only form.
 
-4. **`impl<T, A = Global>`.** The default is written on the type, and an
-   `impl` that repeats it is refused, because the `impl` holds members for
-   every `A`. README3 writes `impl<A=Global, T> Vec<A, T>` around `new`. Say
-   if an `impl` with a default should mean "members for `A = Global` only",
-   which would replace the `const` constructors.
+4. **A bare name.** Ruled: a generic whose parameters all have defaults is
+   a type by its bare name (`doc/BASICS.md`).
 
-5. **A bare name.** `Label<T = u8>` is written `Label<>` or `Label<u8>`;
-   `Label` alone is not a type. Branch `allocator` has the rule that a
-   generic whose parameters all have defaults goes by its bare name. No
-   README shows that spelling, so it waits.
+5. **A trait for some instances.** `impl<T> Drop for Vec<T>`, as README3
+   writes it, names the `Global` instances only and is refused: an `impl`
+   that fixes an argument holds members, not a trait claim.
 
 ## Not migrated
 
-`String` (the compiler makes it for string literals and every `format`
-takes `&mut String`; a `String<A = Global>` would be written `String<>`
-wherever it is named), `HashMap(K, V)`
-and `Rc(T)` (still `ideal fn` templates, which cannot default a parameter;
-`HashMap` also needs `A: Copy` for its three vectors and `Rc` the allocator
-on `shared`), `Grid`, `BufReader`, `BufWriter`, `std::iter`'s collectors,
-`sort_by_key`, whose radix sort swaps the vector with its scratch. `sort`
-works in any allocator with a `Global` scratch vector: a scratch `Vec<T, A>`
-needs a second `A`, so `A: Copy`, and scratch memory taken straight from
-`items.alloc` needs a new `trustme` to call its bytes `T | ()`.
+`Grid<T, A>` and `BufReader<R, A>` take an allocator as `Vec` does. Not:
+
+- `String`, and so `BufWriter`, which buffers in one: a `String<A = Global>`
+  needs the bare name (question 4), and the compiler makes one for every
+  string literal.
+- `HashMap(K, V)`. It is an `ideal fn` because it calls `key.hash()` and
+  `==` on a `K` no bound describes; a generic cannot. It also holds three
+  vectors, so it needs `A: Copy`, which only an `impl` that asks more than
+  the type could say.
+- `Rc(T)`. `shared` has no allocator and `make` and `unmake` are `Global`'s;
+  this is question 1.
+- `std::iter`'s collectors, and `sort_by_key`, whose radix sort swaps the
+  vector with its scratch. `sort` works in any allocator with a `Global`
+  scratch vector: a scratch `Vec<T, A>` needs a second `A`, so `A: Copy`,
+  and scratch memory taken straight from `items.alloc` needs a new `trustme`
+  to call its bytes `T | ()`.
+- `take` and `copy` on a `Vec` that is not in `Global`.

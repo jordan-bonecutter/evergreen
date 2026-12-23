@@ -168,9 +168,13 @@ fn from(evaluator: &mut Evaluator, code: usize, arguments: usize, scope: usize, 
 }
 
 fn register_op(evaluator: &mut Evaluator, arguments: usize, scope: usize, at: usize) -> Value {
-    let op = OpInfo { emit: Value::unit(), operands: Value::list(0, 0), result: Value::unit(), clobbers: Value::list(0, 0), branch: Option(usize)::none(), immediate: Option(usize)::none(), branch_immediate: Option(usize)::none(), count: 0, has_result: false, function: 0, opposite: Option(usize)::none(), asked: false, quotient: false, remainder: false, negation: false, rule: Option(usize)::none() };
+    let op = OpInfo { emit: Value::unit(), operands: Value::list(0, 0), result: Value::unit(), clobbers: Value::list(0, 0), branch: Option(usize)::none(), immediate: Option(usize)::none(), branch_immediate: Option(usize)::none(), fold: Option(usize)::none(), within: 0, folder: Option(usize)::none(), count: 0, has_result: false, function: 0, opposite: Option(usize)::none(), asked: false, quotient: false, remainder: false, negation: false, rule: Option(usize)::none() };
     for i in 0..evaluator.tree.count(arguments) {
         let argument = evaluator.binding(arguments, i);
+        if argument.name == "fold" {
+            later(evaluator, &mut op, argument.value, scope);
+            continue;
+        }
         let value = evaluator.eval(argument.value, scope);
         if argument.name.len == 0 && (value.kind == Value::FUNCTION || value.kind == Value::LIST) {
             op.emit = value;
@@ -187,22 +191,38 @@ fn register_op(evaluator: &mut Evaluator, arguments: usize, scope: usize, at: us
         } else if argument.name == "branch_immediate" && value.kind == Value::FUNCTION {
             op.branch_immediate = Option(usize)::some(value.id());
         } else {
-            return evaluator.error(at, "`register_op` takes an emitter or bytes, `operands:`, `result:`, `clobbers:`, `branch:`, `immediate:` and `branch_immediate:`");
+            return evaluator.error(at, "`register_op` takes an emitter or bytes, `operands:`, `result:`, `clobbers:`, `branch:`, `immediate:`, `branch_immediate:` and `fold:`");
         }
     }
     evaluator.ops.push(op);
     Value::operation(evaluator.ops.len - 1)
 }
 
+fn later(evaluator: &mut Evaluator, op: &mut OpInfo, fold: usize, scope: usize) {
+    op.fold = Option(usize)::some(fold);
+    op.within = scope;
+    evaluator.scopes.all.try_index(scope).unwrap().captured = true;
+}
+
 fn stack_op(evaluator: &mut Evaluator, arguments: usize, scope: usize, at: usize) -> Value {
-    if evaluator.tree.count(arguments) != 1 {
-        return evaluator.error(at, "`stack_op` takes the bytes of the operation");
+    let op = OpInfo { emit: Value::unit(), operands: Value::list(0, 0), result: Value::unit(), clobbers: Value::list(0, 0), branch: Option(usize)::none(), immediate: Option(usize)::none(), branch_immediate: Option(usize)::none(), fold: Option(usize)::none(), within: 0, folder: Option(usize)::none(), count: 0, has_result: false, function: 0, opposite: Option(usize)::none(), asked: false, quotient: false, remainder: false, negation: false, rule: Option(usize)::none() };
+    for i in 0..evaluator.tree.count(arguments) {
+        let argument = evaluator.binding(arguments, i);
+        if argument.name == "fold" && i == 1 {
+            later(evaluator, &mut op, argument.value, scope);
+            continue;
+        }
+        let value = evaluator.eval(argument.value, scope);
+        if argument.name.len == 0 && i == 0 && evaluator.is_bytes(value) {
+            op.emit = value;
+        } else {
+            return evaluator.error(at, "`stack_op` takes the bytes of the operation and `fold:`");
+        }
     }
-    let bytes = evaluator.eval(evaluator.binding(arguments, 0).value, scope);
-    if !evaluator.is_bytes(bytes) {
-        return evaluator.error(at, "`stack_op` takes the bytes of the operation");
+    if op.emit.kind != Value::LIST {
+        return evaluator.error(at, "`stack_op` takes the bytes of the operation and `fold:`");
     }
-    evaluator.ops.push(OpInfo { emit: bytes, operands: Value::list(0, 0), result: Value::unit(), clobbers: Value::list(0, 0), branch: Option(usize)::none(), immediate: Option(usize)::none(), branch_immediate: Option(usize)::none(), count: 0, has_result: false, function: 0, opposite: Option(usize)::none(), asked: false, quotient: false, remainder: false, negation: false, rule: Option(usize)::none() });
+    evaluator.ops.push(op);
     Value::operation(evaluator.ops.len - 1)
 }
 

@@ -168,6 +168,9 @@ impl Chains {
     mut method& thread(insts: &Vec(Inst), kind: usize, base: usize, last: usize) -> usize {
         let end = close(insts, last);
         let other = otherwise(insts, last, end);
+        if kind == EITHER && other == 0 && end == last + 2 && insts.try_index(last + 1).unwrap().kind == Inst::BRANCH {
+            return self.leave(insts, base, last, *self.labels.try_index(self.labels.len - insts.try_index(last + 1).unwrap().number).unwrap());
+        }
         let single = other != 0 && end == other + 2 && insts.try_index(other + 1).unwrap().kind == Inst::BRANCH && insts.try_index(other + 1).unwrap().number != 0;
         let outer = self.depth;
         let blocks: usize = if single { 0 } else if other != 0 { 2 } else { 1 };
@@ -198,6 +201,22 @@ impl Chains {
         self.inside(insts, other + 1, end, whole);
         self.shut();
         end
+    }
+
+    mut method& leave(insts: &Vec(Inst), base: usize, last: usize, exit: usize) -> usize {
+        if exit == GONE {
+            self.failed = true;
+            return last;
+        }
+        for i in base..self.links.len {
+            let step = *self.links.try_index(i).unwrap();
+            let inner = close(insts, step);
+            self.test(*insts.try_index(step).unwrap(), exit, false);
+            self.inside(insts, step + EITHER, inner, GONE);
+            self.walk(insts, inner + 1, after(insts, step));
+        }
+        self.test(*insts.try_index(last).unwrap(), exit, false);
+        last + 2
     }
 
     mut method& inside(insts: &Vec(Inst), from: usize, to: usize, label: usize) {
@@ -269,7 +288,7 @@ fn otherwise(insts: &Vec(Inst), at: usize, end: usize) -> usize {
 fn link(insts: &Vec(Inst), at: usize) -> usize {
     let end = close(insts, at);
     let last = insts.try_index(end - 1).unwrap();
-    if last.kind != Inst::COPY || last.size != 1 || last.to != insts.try_index(at).unwrap().from {
+    if !(last.kind == Inst::COPY || last.kind == Inst::LOAD) || last.size != 1 || last.to != insts.try_index(at).unwrap().from {
         return Chains::NEITHER;
     }
     let other = otherwise(insts, at, end);

@@ -12,6 +12,7 @@ echo "fixed point"
 ./build/stage2 compiler/language_server.evg -o build/evergreen-lsp.next
 mv build/evergreen-lsp.next build/evergreen-lsp
 EVG=build/stage2 bash tests/run.sh
+EVG=build/stage2 bash tests/folds.sh
 EVG=$PWD/build/stage2 bash aoc/2025/check.sh
 for example in examples/rattle/*/check.sh examples/*/check.sh; do
 	bash "$example" "$PWD/build/stage2"
