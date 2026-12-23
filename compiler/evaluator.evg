@@ -1271,6 +1271,9 @@ impl Evaluator {
     mut method& written(id: usize, base: usize) -> usize {
         let defaults = self.tree.declarations.try_index(self.functions.try_index(id).unwrap().declaration).unwrap().defaults;
         let end = self.pending.len;
+        if defaults == Tree::EMPTY {
+            return end;
+        }
         let left = self.tree.count(defaults);
         while left != 0 && end > base {
             let usual = self.usual(id, base, left - 1);
@@ -1314,11 +1317,13 @@ impl Evaluator {
             return self.actual(at);
         }
         let wanted = self.tree.count(declaration.parameters);
-        let defaults = self.tree.count(declaration.defaults);
-        let given = self.pending.len - base;
-        if given < wanted && wanted - given <= defaults {
-            for i in defaults + given - wanted..defaults {
-                self.pending.push(self.usual(id, base, i));
+        if declaration.defaults != Tree::EMPTY && self.pending.len - base < wanted {
+            let defaults = self.tree.count(declaration.defaults);
+            let given = self.pending.len - base;
+            if wanted - given <= defaults {
+                for i in defaults + given - wanted..defaults {
+                    self.pending.push(self.usual(id, base, i));
+                }
             }
         }
         if wanted != self.pending.len - base {

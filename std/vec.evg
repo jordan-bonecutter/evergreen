@@ -32,6 +32,17 @@ ideal fn in_global(A: type, name: str, made: fn) -> fn {
     made
 }
 
+fn empty<T>() -> Vec<T> ensures result.len == 0 {
+    Vec<T>::new_in(Global {})
+}
+
+fn reserved<T>(capacity: usize) -> Vec<T>
+    ensures result.len == 0
+    ensures capacity <= result.capacity
+{
+    Vec<T>::with_capacity_in(capacity, Global {})
+}
+
 type Vec<T, A: Allocator = Global> = struct {
     capacity: usize;
     len: usize;
@@ -61,16 +72,9 @@ impl<T, A> Vec<T, A> {
         items
     }
 
-    const new = in_global(A, "new", fn() -> Self ensures result.len == 0 {
-        Self { capacity: 0, len: 0, data: (), alloc: Global {} }
-    });
+    const new = in_global(A, "new", empty<T>);
 
-    const with_capacity = in_global(A, "with_capacity", fn(capacity: usize) -> Self
-        ensures result.len == 0
-        ensures capacity <= result.capacity
-    {
-        Self::with_capacity_in(capacity, Global {})
-    });
+    const with_capacity = in_global(A, "with_capacity", reserved<T>);
 
     const filled = in_global(A, "filled", fn(value: T, count: usize) -> Self ensures result.len == count {
         let items = Self::with_capacity(count);
