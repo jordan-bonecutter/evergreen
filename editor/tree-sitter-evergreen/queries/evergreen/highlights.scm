@@ -82,6 +82,22 @@
 (fact
   name: (identifier) @label)
 
+(marker_statement
+  "@" @label
+  name: (identifier) @label)
+
+(marker_expression
+  "@" @label
+  marker: (identifier) @label)
+
+; `at(name, proposition)` reads the proposition at the marker `name`.
+((call_expression
+  function: (identifier) @function.builtin
+  arguments: (arguments
+    .
+    (identifier) @label))
+  (#eq? @function.builtin "at"))
+
 ; --------------------------------------------------------------- calls
 
 (call_expression
