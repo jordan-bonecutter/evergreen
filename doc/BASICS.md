@@ -186,6 +186,12 @@ for i in 0..v.len { v[i] += 1; }
 let node = *nodes.try_index(id).unwrap();
 ```
 
+`a / b` and `a % b` on integers are obligations the same way: `b != 0`, and
+on a signed type not `MIN / -1`, the two cases where the machine traps. A
+literal divisor costs nothing. A divisor known only at run time asks instead:
+`a.checked_div(b)` and `a.checked_rem(b)` are an `Option`. Floats divide
+freely.
+
 A loop forgets what is known about the memory its body can write: what a
 pointer it stores through, or a reference it hands to a call that writes it,
 can reach. So `v.len` survives a loop that writes `v`'s items or pushes to
@@ -212,13 +218,13 @@ inside `by {trustme}`.
 obligation is `low <= high` and `high` no more than the length:
 
 ```evg
-method& slice(from: usize, to: usize) -> Self {
-    if from > to || to > self.len {
-        panic("the slice {from}..{to} does not fit a str of {self.len} bytes");
-    }
+method& slice(from: usize, to: usize) -> Self where from <= to && to <= self.len ensures result.len == to - from {
     Self { data: &self.data[from..to], len: to - from }
 }
 ```
+
+Bounds known only at run time ask instead: `text.try_slice(from, to)` and
+`text.try_after(from)` are an `Option(str)`.
 
 `x as T` is the only way to change a type; nothing narrows or widens
 implicitly, except that a `T` fits where `T | ()` is wanted and a reference
@@ -524,8 +530,14 @@ lt le gt ge neg not`. `a + b` is `a.add(b)` on any type that has `add`.
 `!=`, `>`, `<=` and `>=` fall back to `eq` and `lt`. `a[i]` is `*a.index(i)`.
 `&&` and `||` are built in.
 
-An unsigned integer also has `trailing_zeros()`, one instruction on both
-machines (`tzcnt`, which needs BMI1, and `ctz`); 0 gives the type's width.
+A shift count is taken modulo 32 for an integer of up to 4 bytes and modulo
+64 for one of 8, on every machine: a `u32` or a `u8` 1 shifted left by 33 is 2, as
+wasm32 does it and x86_64's 32-bit shifts do.
+
+An unsigned integer also has `trailing_zeros()` and `leading_zeros()`; 0
+gives the type's width. They are `bsf` and `bsr` on x86_64 (with a
+conditional move for 0), `tzcnt` and `lzcnt` on `x86_64/v3`, and `ctz` and
+`clz` on wasm32.
 
 A literal takes the type its context expects. The type turns it into bytes
 with `ideal fn from_literal(value: Integer) -> list(Byte)`, and a string
@@ -559,6 +571,7 @@ unsigned lanes, the lowest first. The machine defines them, like the integers.
 | `pair_products(u16x8, u16x8) -> u32x4` | lanes multiplied as signed numbers, each two products added |
 | `matching(u8x16, u8x16) -> u16` | bit `i` is set where the bytes `i` are equal |
 | `multiply_high`, `multiply_low` (`u16x8`) | the high or low 16 bits of each signed product |
+| `multiply_high_unsigned` (`u16x8`) | the high 16 bits of each unsigned product |
 | `narrow_pairs(u32x4, u32x4) -> u16x8`, `narrow_words(u16x8, u16x8) -> u8x16`, `narrow_words_unsigned` | signed lanes saturated to half the width, the first argument's lanes first |
 | `interleave_low_bytes`, `_words`, `_pairs`, `_halves`, and `interleave_high_…` | the low (or high) lanes of two vectors, alternating |
 | `shift_right_signed_words(v, count)`, `_pairs`, `shift_left_…`, `shift_right_…` | each lane shifted; a literal count is one instruction |
@@ -574,6 +587,22 @@ wasm32 defines the same names without vector instructions: there a vector is
 a struct of two `u64`s and each operation is integer arithmetic
 (`machines/wasm32/vector.evg`, `lanes.evg`). A program that uses vectors runs
 on both, and `tests/vectors.evg` prints the same on both.
+
+`--machine x86_64/v3` is the x86_64 with AVX2 (the psABI's x86-64-v3). The
+same programs run on it with every float and vector instruction VEX-encoded,
+and `count_ones` is one `popcnt`. It adds, and `machine::has` says so:
+
+| | |
+|---|---|
+| `machine::has::BYTE_SHUFFLE` | `machine::shuffle::shuffle_bytes(bytes: u8x16, by: u8x16) -> u8x16`: byte `i` is `bytes[by[i] & 15]`, or 0 when `by[i] >= 128` |
+| `machine::has::WIDE_LANES` | `machine::wide`: `u8x32`, `u16x16`, `u32x8`, `u64x4`, two 16-byte vectors side by side. `splat`, `halves(low: u8x16, high: u8x16)`, `low_half()`, `high_half()` and `+ - & \| ^`. `machine::wide_lanes` has every name of `machine::lanes` and `shuffle_bytes`, each working on the two halves separately; `matching` gives a `u32` |
+
+Both constants are false on `x86_64` and `wasm32`, where those modules do not
+exist, so ask first: `if WIDE_LANES { … } else { … }` compiles one arm. Import
+the names one by one (`use machine::wide::u8x32;`); a `*` import of a module
+the machine lacks is an error. A program built for `x86_64/v3` checks the
+processor when it starts and says what it needs. `tests/wide_lanes.evg` prints
+the same on all three.
 
 Bytes become a vector through a `by {trustme}` cast whose `where` the callers
 prove, as `std::mem::block` does:
@@ -672,12 +701,12 @@ String)` on each hole. Write `\{` for a brace.
 
 | Module | Holds |
 |--------|-------|
-| `std::str` | `str`: borrowed bytes. `len`, `slice`, `after`, `find`, `find_str`, `cut`, `trim`, `split`, `split_str`, `lines`, `starts_with`, `==`, `<`, `hash` |
+| `std::str` | `str`: borrowed bytes. `len`, `slice` and `after` (proven bounds), `try_slice`, `try_after`, `find`, `find_str`, `cut`, `trim`, `split`, `split_str`, `lines`, `starts_with`, `==`, `<`, `hash`; `until(text, stops)`, `same_ignoring_case`, `is_digit`, `is_space`, `hex_value` |
 | `std::string` | `String`: owned, growable. `push`, `push_str`, `as_str` |
 | `std::option` | `Option<T>`: `some`, `none`, `is_some`, `unwrap`, `expect`, `or`, `take` |
 | `std::vec` | `Vec<T>`: `filled`, `push`, `pop`, `v[i]`, `last`, `insert`, `remove`, `swap`, `sort`, `sort_descending`, `sort_by(less)`, `sort_by_key(key)` (stable radix sort on a `u64` key, for `Copy` items), `binary_search`, `sum`, `iter`, `copy`, `dedup`, `==`, `hash` |
 | `std::search` | `partition_point(T, Key, before)`: a binary search of a `Vec(T)` for the first item that is not `before` a key |
-| `std::utf8` | `prop utf8(bytes, len)`: RFC 3629, defined on the last scalar and the rest. `valid(text: str) -> bool ensures result => utf8(text.data, text.len)`, proven; a function that needs it says `where utf8(text.data, text.len)`. Lemmas `joined` (a valid run copied after a valid run) and `cut` (a valid run cut before a lead byte) |
+| `std::utf8` | `prop utf8(bytes, len)`: RFC 3629, defined on the last scalar and the rest. `valid(text: str) -> bool ensures result => utf8(text.data, text.len)`, proven; a function that needs it says `where utf8(text.data, text.len)`. Lemmas `joined` (a valid run copied after a valid run), `cut` (a valid run cut before a lead byte) and `rest` (what follows a lead byte in a valid run). `Utf8`: a borrowed run with the fact `utf8(self.data, self.len)`, held until its bytes are written (see `doc/LOGIC.md`). `Utf8::validate(text: str) -> Result<Utf8, str>` checks at run time; `starts(at)` says whether a scalar starts there; `before(to)` and `after(from)` need a proven boundary, `try_before` and `try_after` check it; `as_str` |
 | `std::iter` | `fold(items, start, f)` over any `Iterator<T>` with any `Call<(A, T), A>`. The rest are still built once from types and a named function: `collect(I, U, f)`, `max_of(I, U, f)`, and `collect_with`, `sum_with`, `count_with`, whose function takes a context first. `const ranges = collect(Split, Range, Range::parse);` |
 | `std::call`, `std::bound` | `Call<A, R>`, and `bind(f, context)`: `f` with its first argument kept |
 | `std::iterator` | `Iterator<T>`: `next() -> Option(T)`, implemented by `Split`, `SplitStr` and `VecIter<T>` |
@@ -694,12 +723,11 @@ String)` on each hole. Write `\{` for a brace.
 | `std::image::image` | `Image`: `width`, `height`, `format` (`Format::GREY`, `GREY_ALPHA`, `RGB`, `RGBA`), 8-bit `bytes` row by row. `new`, `from_bytes`, `row(y)`, `pixel(x, y)`, `set(x, y, pixel)`, `pixels` |
 | `std::png::png` | `encode(&image) -> Option(String)`, `decode(file) -> Decoded`. Reads every PNG: 1 to 16 bits, palettes, transparency, interlacing; 16-bit samples keep their high byte |
 | `std::jpeg::jpeg` | `decode(file) -> Decoded`: baseline, extended and progressive Huffman JPEG, grey, YCbCr (chroma subsampled by whole factors), RGB, and CMYK or YCCK (YCCK untested: no tool here writes one) converted to RGB as djpeg does, restarts, one or many scans. Arithmetic, lossless and 12-bit files are refused. Chroma is upsampled smoothly and the pixels match libjpeg-turbo's `djpeg -dct int` byte for byte; `decode_replicated(file)` repeats chroma samples instead and matches `djpeg -dct int -nosmooth`. A progressive file missing scans differs: djpeg smooths its blocks |
-| `std::jpeg::encoder` | `encode(&image, quality, halved, optimised) -> Option(String)`: baseline JPEG, 4:2:0 (`halved`) or 4:4:4, standard or optimised Huffman tables; the same bytes as libjpeg-turbo's `cjpeg -quality q -sample 2x2/1x1 [-optimize]` |
+| `std::jpeg::encoder` | `encode(&image, quality, halved, coding) -> Encoded`: baseline JPEG, 4:2:0 (`halved`) or 4:4:4, `Coding::STANDARD` or `OPTIMISED` Huffman tables; the same bytes as libjpeg-turbo's `cjpeg -quality q -sample 2x2/1x1 [-optimize]`. `Encoded` (`std::image::encoded`) is `Result<String, Error>`: an empty image, one over 65535 a side, or a quality outside 1 to 100 is an `Error`. File bytes go in as a `str` and come out as a `String`, as in `std::png` |
 | `std::image::decoded` | `Decoded` is `Result<Image, Error>`; a damaged file is an `Error` (`"{error}"` says what is wrong), never a panic |
 | `std::result` | `Result<T, E>`: `ok`, `err`, the field `ok`, `unwrap()` where `ok` is proven, `error()` where it is not, `expect(message)`, `or`. The payloads may own memory and differ in size |
 | `std::read`, `std::write` | traits: `Read::read(into, room)` fills bytes that are already there, `Write::write(bytes)`, `write_all` |
 | `std::buf_reader`, `std::buf_writer` | `BufReader<R>`: `fill`, `buffered`, `consume`, `read_byte`, `read_until`. `BufWriter<W>`: `write`, `flush` |
-| `std::part` | proven pieces of a `str`: `head`, `tail`, `part`, `until(text, stops)`, `same_ignoring_case` |
 | `std::net` | x86_64-linux only. `ipv4::Ipv4`, `socket_addr::SocketAddr` (`parse`), `tcp_listener::TcpListener` (`bind`, `accept`, `local_addr`), `tcp_stream::TcpStream` (`connect`, `Read`, `Write`, `stop_writing`). A socket closes when dropped |
 | `std::url` | `url::Url::parse`, `query::Query` (`parse`, `get`), `escape::escape`, `unescape` |
 | `std::http` | no I/O: `Request`, `Response`, `Headers`, `RequestParser` and `ResponseParser` (`feed(bytes)` returns how many it used, `needs_more`, `end`, `finish`), `Limits`. Over any `Read + Write`: `exchange::send`, `serve_connection` with a `Handler`. Over TCP: `server::serve(listener, handler, limits)`, `client::get(url)`, `post(url, kind, body)` |

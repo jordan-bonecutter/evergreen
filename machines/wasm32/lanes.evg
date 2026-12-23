@@ -71,7 +71,7 @@ fn word_products(a: u64, b: u64, high: bool) -> u64 {
     result
 }
 
-fn narrowed(word: u64, bits: u64, least: i64, most: i64) -> u64 {
+fn narrowed(word: u64, bits: u64, least: i64, most: i64) -> u64 where bits > 0 {
     let result: u64 = 0;
     for lane in 0..64 / bits {
         result = result | placed(saturated(signed_lane(word, lane as u64, bits), least, most), lane as u64, bits / 2);
@@ -79,7 +79,7 @@ fn narrowed(word: u64, bits: u64, least: i64, most: i64) -> u64 {
     result
 }
 
-fn zipped(a: u64, b: u64, bits: u64) -> u64 {
+fn zipped(a: u64, b: u64, bits: u64) -> u64 where bits > 0 {
     let result: u64 = 0;
     for lane in 0..32 / bits {
         let mask: u64 = (1 << bits) - 1;
@@ -89,7 +89,7 @@ fn zipped(a: u64, b: u64, bits: u64) -> u64 {
     result
 }
 
-fn shifted(word: u64, count: u64, bits: u64, kind: u64) -> u64 {
+fn shifted(word: u64, count: u64, bits: u64, kind: u64) -> u64 where bits > 0 {
     let result: u64 = 0;
     for lane in 0..64 / bits {
         let at = lane as u64;
@@ -108,6 +108,19 @@ fn shifted(word: u64, count: u64, bits: u64, kind: u64) -> u64 {
 
 fn multiply_high(a: u16x8, b: u16x8) -> u16x8 {
     u16x8::halves(word_products(a.low, b.low, true), word_products(a.high, b.high, true))
+}
+
+fn unsigned_high_products(a: u64, b: u64) -> u64 {
+    let result: u64 = 0;
+    for lane in 0..4 {
+        let at = 16 * lane as u64;
+        result = result | ((((a >> at) & 0xFFFF) * ((b >> at) & 0xFFFF)) >> 16 << at);
+    }
+    result
+}
+
+fn multiply_high_unsigned(a: u16x8, b: u16x8) -> u16x8 {
+    u16x8::halves(unsigned_high_products(a.low, b.low), unsigned_high_products(a.high, b.high))
 }
 
 fn multiply_low(a: u16x8, b: u16x8) -> u16x8 {

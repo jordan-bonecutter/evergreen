@@ -1,7 +1,7 @@
 use machine::lanes::*;
+use std::jpeg::band::Band;
 use std::jpeg::idct::Rows;
 use std::jpeg::idct::transposed;
-use std::jpeg::memory::store_row;
 use std::jpeg::weights::Weights;
 use std::zlib::common::bytes::word;
 
@@ -49,31 +49,22 @@ fn pass(d: Rows, k: &Weights, half: u32x4, shift: u64, first: bool) -> Rows {
     }
 }
 
-fn centred(line: str) -> u16x8 {
-    let bytes = line.slice(0, 8);
-    widen_low(u8x16::halves(word(bytes, 0), 0)) - u16x8::splat(128)
+fn centred(line: str, x: usize, centre: u16x8) -> u16x8 where x <= line.len && line.len - x >= 8 {
+    widen_low(u8x16::halves(word(line, x), 0)) - centre
 }
 
-fn forward_block(plane: str, width: usize, column: usize, row: usize, k: &Weights, half: u32x4, into: &mut array(i16, 64)) {
-    let start = row * 8 * width + column * 8;
+fn forward_block(band: &Band, x: usize, k: &Weights, half: u32x4) -> Rows where x <= band.width && band.width - x >= 8 {
+    let centre = u16x8::splat(128);
     let rows = Rows {
-        r0: centred(plane.after(start)),
-        r1: centred(plane.after(start + width)),
-        r2: centred(plane.after(start + 2 * width)),
-        r3: centred(plane.after(start + 3 * width)),
-        r4: centred(plane.after(start + 4 * width)),
-        r5: centred(plane.after(start + 5 * width)),
-        r6: centred(plane.after(start + 6 * width)),
-        r7: centred(plane.after(start + 7 * width)),
+        r0: centred(band.r0, x, centre),
+        r1: centred(band.r1, x, centre),
+        r2: centred(band.r2, x, centre),
+        r3: centred(band.r3, x, centre),
+        r4: centred(band.r4, x, centre),
+        r5: centred(band.r5, x, centre),
+        r6: centred(band.r6, x, centre),
+        r7: centred(band.r7, x, centre),
     };
     let across = pass(transposed(rows), k, k.column_half, 11, true);
-    let out = pass(transposed(across), k, half, 15, false);
-    store_row(into, 0, out.r0);
-    store_row(into, 8, out.r1);
-    store_row(into, 16, out.r2);
-    store_row(into, 24, out.r3);
-    store_row(into, 32, out.r4);
-    store_row(into, 40, out.r5);
-    store_row(into, 48, out.r6);
-    store_row(into, 56, out.r7);
+    pass(transposed(across), k, half, 15, false)
 }

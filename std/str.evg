@@ -13,16 +13,12 @@ fn past_end(at: usize, len: usize) -> never {
     panic("byte {at} is past the end of a str of {len} bytes")
 }
 
-fn misfit(from: usize, to: usize, len: usize) -> never {
-    panic("the slice {from}..{to} does not fit a str of {len} bytes")
-}
-
 impl str {
     fn from_string(data: &array_head(u8, n: ideal len), len: usize) -> Self ensures result.len == len {
         Self { data: data, len: len }
     }
 
-    method& len() -> usize {
+    method& len() -> usize ensures result == self.len {
         self.len
     }
 
@@ -30,22 +26,35 @@ impl str {
         self.len == 0
     }
 
-    method& index(at: usize) -> &const u8 {
+    method& index(at: usize) -> &const u8 ensures at < self.len {
         if at >= self.len {
             past_end(at, self.len);
         }
         &self.data[at]
     }
 
-    method& slice(from: usize, to: usize) -> Self ensures result.len == to - from {
-        if from > to || to > self.len {
-            misfit(from, to, self.len);
-        }
+    method& slice(from: usize, to: usize) -> Self where from <= to && to <= self.len ensures result.len == to - from {
         Self { data: &self.data[from..to], len: to - from }
     }
 
-    method& after(from: usize) -> Self ensures result.len == self.len - from {
-        self.slice(from, self.len)
+    method& after(from: usize) -> Self where from <= self.len ensures result.len == self.len - from {
+        Self { data: &self.data[from..self.len], len: self.len - from }
+    }
+
+    method& try_slice(from: usize, to: usize) -> Option(Self) ensures result.present => (result.value as Self).len == to - from {
+        if from > to || to > self.len {
+            return Option(Self)::none();
+        }
+        let part = self.slice(from, to);
+        Option(Self)::some(part)
+    }
+
+    method& try_after(from: usize) -> Option(Self) ensures result.present => (result.value as Self).len == self.len - from {
+        if from > self.len {
+            return Option(Self)::none();
+        }
+        let part = self.after(from);
+        Option(Self)::some(part)
     }
 
     method& eq(other: Self) -> bool {
@@ -69,15 +78,15 @@ impl str {
         self.len < other.len
     }
 
-    method& starts_with(prefix: Self) -> bool {
+    method& starts_with(prefix: Self) -> bool ensures result => prefix.len <= self.len {
         prefix.len <= self.len && self.slice(0, prefix.len) == prefix
     }
 
-    method& ends_with(suffix: Self) -> bool {
+    method& ends_with(suffix: Self) -> bool ensures result => suffix.len <= self.len {
         suffix.len <= self.len && self.after(self.len - suffix.len) == suffix
     }
 
-    method& find(byte: u8) -> Option(usize) {
+    method& find(byte: u8) -> Option(usize) ensures result.present => result.value as usize < self.len {
         for i in 0..self.len {
             if self.data[i] == byte {
                 return Option(usize)::some(i);
@@ -86,7 +95,7 @@ impl str {
         Option(usize)::none()
     }
 
-    method& find_str(wanted: Self) -> Option(usize) {
+    method& find_str(wanted: Self) -> Option(usize) ensures result.present => result.value as usize <= self.len - wanted.len && wanted.len <= self.len {
         if wanted.len > self.len {
             return Option(usize)::none();
         }
@@ -115,10 +124,11 @@ impl str {
     method& trim() -> Self {
         let from: usize = 0;
         let to = self.len;
+        fact ordered = from <= to && to <= self.len;
         while from < to && is_space(self.data[from]) {
             from += 1;
         }
-        fact fits = to <= self.len;
+        fact fits = from <= to && to <= self.len;
         while from < to && is_space(self.data[to - 1]) {
             to -= 1;
         }
@@ -172,4 +182,29 @@ fn hex_value(digit: u8) -> Option(u8) {
     } else {
         Option(u8)::none()
     }
+}
+
+fn until(text: str, stops: str) -> usize ensures result <= text.len {
+    for at in 0..text.len {
+        if stops.find(text.data[at]).is_some() {
+            return at;
+        }
+    }
+    text.len
+}
+
+fn lower(byte: u8) -> u8 {
+    if byte >= 'A' && byte <= 'Z' { byte + 32 } else { byte }
+}
+
+fn same_ignoring_case(a: str, b: str) -> bool {
+    if a.len != b.len {
+        return false;
+    }
+    for i in 0..a.len {
+        if lower(a.data[i]) != lower(b.data[i]) {
+            return false;
+        }
+    }
+    true
 }

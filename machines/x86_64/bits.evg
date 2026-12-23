@@ -1,0 +1,50 @@
+use core::integer::bit_counter;
+use machine::asm::*;
+use machine::register::*;
+
+ideal fn ones_counter(T: type) -> fn {
+    bit_counter(T)
+}
+
+ideal fn lowest_bit(to: Register, from: Register) -> list(Byte) {
+    rex(true, to, from) ++ [0x0F, 0xBC] ++ direct(to.code, from)
+}
+
+ideal fn move_if_zero(to: Register, from: Register) -> list(Byte) {
+    rex(true, to, from) ++ [0x0F, 0x44] ++ direct(to.code, from)
+}
+
+ideal fn zeros_of_word(result: Register, a: Register) -> list(Byte) {
+    mov_ri(RCX, 64) ++ lowest_bit(result, a) ++ move_if_zero(result, RCX)
+}
+
+ideal fn zeros_below(bytes: Integer) -> fn {
+    ideal fn(result: Register, a: Register) -> list(Byte) {
+        mov_rr(result, a) ++ set_bit(result, 8 * bytes) ++ lowest_bit(result, result)
+    }
+}
+
+ideal fn zeros_counter(T: type, bytes: Integer) -> fn {
+    if bytes == 8 {
+        return fn(value: T) -> T = register_op(zeros_of_word, clobbers: [RCX]);
+    }
+    fn(value: T) -> T = register_op(zeros_below(bytes))
+}
+
+ideal fn highest_bit(to: Register, from: Register) -> list(Byte) {
+    rex(true, to, from) ++ [0x0F, 0xBD] ++ direct(to.code, from)
+}
+
+ideal fn zeros_above(bytes: Integer) -> fn {
+    ideal fn(result: Register, a: Register) -> list(Byte) {
+        let word = mov_ri(RCX, 127) ++ highest_bit(result, a) ++ move_if_zero(result, RCX) ++ alu_ri(XOR, result, 63);
+        if bytes == 8 {
+            return word;
+        }
+        word ++ alu_ri(SUB, result, 64 - 8 * bytes)
+    }
+}
+
+ideal fn leaders_counter(T: type, bytes: Integer) -> fn {
+    fn(value: T) -> T = register_op(zeros_above(bytes), clobbers: [RCX])
+}

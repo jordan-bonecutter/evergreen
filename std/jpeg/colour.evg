@@ -1,6 +1,10 @@
+use machine::has::WIDE_LANES;
 use machine::lanes::*;
+use std::jpeg::colour32::ycc_wide_groups;
+use std::jpeg::colour32::ycc_wide_pairs;
 use std::jpeg::wide::*;
 use std::jpeg::memory::store_word;
+use std::jpeg::packing::Packing;
 use std::jpeg::ycc::Ycc;
 use std::zlib::common::bytes::word;
 
@@ -68,12 +72,15 @@ fn checked(luma: str, blue: str, red: str, out: &Vec(u8), at: usize, width: usiz
     }
 }
 
-fn ycc_row(luma: str, blue: str, red: str, out: &mut Vec(u8), at: usize, width: usize) {
-    checked(luma, blue, red, out, at, width, width);
+fn ycc_groups(luma: str, blue: str, red: str, out: &mut Vec(u8), at: usize, width: usize, first: usize, packing: &Packing)
+    where luma.len >= width && blue.len >= width && red.len >= width && at <= out.len && out.len - at >= 3 * width
+    ensures out.len == old(out.len)
+{
     let groups = width / 16;
     let ycc = Ycc::new();
-    fact room = at <= out.len && out.len - at >= 3 * width && 48 * groups <= 3 * width;
-    for group in 0..groups {
+    let len = out.len;
+    fact room = out.len == len && at <= len && len - at >= 3 * width && 48 * groups <= 3 * width;
+    for group in first..groups {
         let x = 16 * group;
         let b = ycc.centred(blue, x);
         let r = ycc.centred(red, x);
@@ -83,8 +90,16 @@ fn ycc_row(luma: str, blue: str, red: str, out: &mut Vec(u8), at: usize, width: 
         let reds = added(y, ycc.red_terms(r), ycc.red_terms(r2));
         let greens = added(y, ycc.green_terms(b, r), ycc.green_terms(b2, r2));
         let blues = added(y, ycc.blue_terms(b), ycc.blue_terms(b2));
-        put_rgb(out, at + 48 * group, reds, greens, blues);
+        put_rgb(out, at + 48 * group, packing, reds, greens, blues);
     }
+}
+
+fn ycc_row(luma: str, blue: str, red: str, out: &mut Vec(u8), at: usize, width: usize) {
+    checked(luma, blue, red, out, at, width, width);
+    let groups = width / 16;
+    let packing = Packing::new();
+    let first: usize = if WIDE_LANES { ycc_wide_groups(luma, blue, red, out, at, width, &packing) } else { 0 };
+    ycc_groups(luma, blue, red, out, at, width, first, &packing);
     for x in 16 * groups..width {
         let y = luma.data[x] as i64;
         let b = blue.data[x] as i64 - 128;
@@ -96,24 +111,35 @@ fn ycc_row(luma: str, blue: str, red: str, out: &mut Vec(u8), at: usize, width: 
     }
 }
 
-fn ycc_row_halved(luma: str, blue: str, red: str, out: &mut Vec(u8), at: usize, width: usize) {
-    let pairs = width / 2;
-    let chroma = width - pairs;
-    checked(luma, blue, red, out, at, width, chroma);
+fn ycc_pairs(luma: str, blue: str, red: str, out: &mut Vec(u8), at: usize, width: usize, first: usize, packing: &Packing)
+    where luma.len >= width && 2 * blue.len >= width && 2 * red.len >= width && at <= out.len && out.len - at >= 3 * width
+    ensures out.len == old(out.len)
+{
     let groups = width / 16;
     let ycc = Ycc::new();
-    fact room = at <= out.len && out.len - at >= 3 * width && 48 * groups <= 3 * width && 8 * groups <= chroma;
-    for group in 0..groups {
+    let len = out.len;
+    fact room = out.len == len && at <= len && len - at >= 3 * width && 48 * groups <= 3 * width;
+    for group in first..groups {
         let b = ycc.centred(blue, 8 * group);
         let r = ycc.centred(red, 8 * group);
         let reds = ycc.red_terms(r);
         let greens = ycc.green_terms(b, r);
         let blues = ycc.blue_terms(b);
         let y = sixteen(luma, 16 * group);
-        put_rgb(out, at + 48 * group, added(y, interleave_low_words(reds, reds), interleave_high_words(reds, reds)),
+        put_rgb(out, at + 48 * group, packing, added(y, interleave_low_words(reds, reds), interleave_high_words(reds, reds)),
             added(y, interleave_low_words(greens, greens), interleave_high_words(greens, greens)),
             added(y, interleave_low_words(blues, blues), interleave_high_words(blues, blues)));
     }
+}
+
+fn ycc_row_halved(luma: str, blue: str, red: str, out: &mut Vec(u8), at: usize, width: usize) {
+    let pairs = width / 2;
+    let chroma = width - pairs;
+    checked(luma, blue, red, out, at, width, chroma);
+    let groups = width / 16;
+    let packing = Packing::new();
+    let first: usize = if WIDE_LANES { ycc_wide_pairs(luma, blue, red, out, at, width, &packing) } else { 0 };
+    ycc_pairs(luma, blue, red, out, at, width, first, &packing);
     for x in 8 * groups..chroma {
         let b = blue.data[x] as i64 - 128;
         let r = red.data[x] as i64 - 128;
