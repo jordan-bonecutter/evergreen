@@ -52,6 +52,7 @@ type Verifier = struct {
     site: usize;
     length: usize;
     tagof: usize;
+    valueof: usize;
     once: HashMap(usize, usize);
 };
 
@@ -101,6 +102,7 @@ impl Verifier {
             site: 0,
             length: 0,
             tagof: 0,
+            valueof: 0,
             once: HashMap(usize, usize)::new(),
         }
     }
@@ -205,6 +207,7 @@ impl Verifier {
         self.prover = Prover::new();
         self.length = self.prover.function("length");
         self.tagof = self.prover.function("tagof");
+        self.valueof = self.prover.function("valueof");
         self.giants.clear();
         self.ranges = HashMap(usize, Range)::new();
         self.cells.clear();
@@ -672,7 +675,7 @@ impl Verifier {
         while self.exposed.try_index(at).unwrap().origin.of != 0 {
             let origin = self.exposed.try_index(at).unwrap().origin;
             if cell.region == origin.array.region {
-                return cell.kind == Cell::MAP || !cell.within(cell.region, origin.array.offset, origin.array.offset + origin.size);
+                return cell.kind == Cell::MAP || (cell.kind != Cell::VALUES && !cell.within(cell.region, origin.array.offset, origin.array.offset + origin.size));
             }
             at = origin.array.region;
         }
@@ -923,6 +926,11 @@ impl Verifier {
         self.cells.len
     }
 
+    method& found(spot: Spot, size: usize, kind: usize) -> Option(Cell) {
+        let at = self.find(spot, size, kind);
+        if at < self.cells.len { Option(Cell)::some(self.cells[at]) } else { Option(Cell)::none() }
+    }
+
     mut method& remember(cell: Cell) {
         self.exposed.try_index(cell.region).unwrap().known = true;
         self.cells.push(cell);
@@ -969,14 +977,39 @@ impl Verifier {
         if at < self.cells.len && self.shape(self.cells[at].ty) == self.shape(ty) {
             return self.cells.try_index(at).unwrap().term;
         }
-        let cell = Cell { region: spot.region, offset: spot.offset, size: size, term: self.fresh(ty), ty: ty, kind: Cell::VALUE };
-        if at < self.cells.len {
-            self.cells[at] = cell;
+        let term = if self.is_item(spot, ty) { self.item(spot, ty) } else { self.fresh(ty) };
+        let cell = Cell { region: spot.region, offset: spot.offset, size: size, term: term, ty: ty, kind: Cell::VALUE };
+        let found = self.find(spot, size, Cell::VALUE);
+        if found < self.cells.len {
+            self.cells[found] = cell;
         } else if !self.exposed.try_index(spot.region).unwrap().vague {
             self.remember(cell);
             self.outlast(cell);
         }
         cell.term
+    }
+
+    mut method& is_item(spot: Spot, ty: usize) -> bool {
+        let origin = self.exposed.try_index(spot.region).unwrap().origin;
+        spot.offset == 0 && origin.run && !origin.slice && origin.of == ty && self.shape(ty) == NUMERIC
+    }
+
+    mut method& item(spot: Spot, ty: usize) -> usize {
+        let origin = self.exposed.try_index(spot.region).unwrap().origin;
+        let at = self.find(origin.array, FAR, Cell::VALUES);
+        let values = if at < self.cells.len { self.cells.try_index(at).unwrap().term } else { self.prover.fresh("values") };
+        if at >= self.cells.len {
+            self.settled.clear();
+            self.note(Cell { region: origin.array.region, offset: origin.array.offset, size: FAR, term: values, ty: ty, kind: Cell::VALUES });
+        }
+        let arguments = Vec(usize)::new();
+        arguments.push(values);
+        arguments.push(origin.index);
+        let term = self.prover.apply(self.valueof, &arguments);
+        let range = self.range(ty);
+        self.know(self.prover.at_most(range.low, term));
+        self.know(self.prover.at_most(term, range.high));
+        term
     }
 
     mut method& outlast(cell: Cell) {
@@ -1392,20 +1425,25 @@ impl Verifier {
             self.absorb(whole, info);
         }
         if inst.count != Inst::STATED {
-            let at = self.find(whole, 1, Cell::MAP);
-            let tags = if at < self.cells.len { Option(Cell)::some(self.cells[at]) } else { Option(Cell)::none() };
+            let tags = self.found(whole, 1, Cell::MAP);
+            let values = self.found(whole, FAR, Cell::VALUES);
             self.forget(whole.region, whole.offset, whole.offset + self.reach(inst.ty));
             if tags.is_some() {
                 self.remember(tags.unwrap());
             }
+            if values.is_some() {
+                self.remember(values.unwrap());
+            }
         }
         let term = self.prover.fresh("element");
-        let origin = Origin { array: whole, index: index, of: info.of, slice: inst.count == Inst::SLICED, size: self.reach(inst.ty) };
         let outer = self.exposed.try_index(whole.region).unwrap().origin;
+        let run = info.kind == TypeInfo::ARRAY_HEAD && whole.offset == 0 && whole.region >= self.locals && self.exposed.try_index(whole.region).unwrap().shared && outer.of == 0;
+        let origin = Origin { array: whole, index: index, of: info.of, slice: inst.count == Inst::SLICED, size: self.reach(inst.ty), run: run };
         if outer.slice && whole.offset == 0 && outer.of == info.of {
             origin.array = outer.array;
             origin.index = self.prover.sum(outer.index, index);
             origin.size = outer.size;
+            origin.run = outer.run;
         }
         let known = self.placed(origin);
         if known != FAR {
@@ -1959,10 +1997,12 @@ impl Verifier {
             let found = self.find(cell.spot(), cell.size, cell.kind);
             if found < self.cells.len && self.shape(self.cells[found].ty) == self.shape(cell.ty) {
                 let other = self.cells.try_index(found).unwrap().term;
-                if other != cell.term {
+                if other == cell.term {
+                    merged.push(cell);
+                } else if cell.kind != Cell::VALUES {
                     cell.term = self.blend(condition, no, cell, other);
+                    merged.push(cell);
                 }
-                merged.push(cell);
             }
         }
         self.cells.clear();
