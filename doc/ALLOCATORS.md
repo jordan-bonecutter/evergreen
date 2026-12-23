@@ -85,13 +85,12 @@ nothing to make or pass. `std::alloc::allocate`, `release`, `make` and
 
 By value, in a field: `alloc: A`, last, so the other fields keep their
 offsets. `Vec<T, A>::new_in(alloc)` and `with_capacity_in(capacity, alloc)`
-take it. `new`, `with_capacity` and `filled` make a `Global {}`, so they
-exist only for `Vec<T>`: `Vec<u8, Tally>::new()` is refused at that line
-(`tests/reject/allocator_new_is_global`). They are `const` members, which is
-what README3's `impl<A=Global, T>` with `alloc: Global::new()` in `new`
-amounts to; `new` and `with_capacity` are the generic functions `empty<T>`
-and `reserved<T>`, verified once. `take` and `copy` need a second allocator
-and so an `A` that is `Copy`; they are `const` members too.
+take it. `new`, `with_capacity`, `filled`, `take`, `copy` and `sort_by_key`
+make a `Global {}`, so they are in `impl<T> Vec<T>`, which is `impl<T>
+Vec<T, Global>`, and exist only for `Vec<T>`: `Vec<u8, Tally>::new()` is
+refused at that line (`tests/reject/allocator_new_is_global`). README3
+writes `impl<A=Global, T>` around `new`; a default in an `impl` header is
+refused, it goes on the type.
 
 An allocator with state is held one of two ways:
 
@@ -157,9 +156,9 @@ collection (`tests/reject/allocator_drop_uses_reference`).
 **3. No `impl` for a reference type**, so a shared allocator needs a handle
 struct.
 
-**4. An `impl` cannot hold members for `A = Global` only**, hence the `const`
-constructors and the `ideal fn` in `std/vec.evg` that refuses them for
-another allocator.
+**4. An `impl` cannot ask more of a parameter than the type does**, so
+`take` and `copy`, which need a second allocator, cannot be given to every
+`A: Copy`; they are with `new`, for `Global` only.
 
 ## Not built: arenas
 
@@ -217,16 +216,14 @@ written, so a `trustme` there covers nothing.
 3. **Failure.** Panic, as above, with `try_allocate` when a `try_push` is
    wanted. Say if README3's `Result` should be the only form.
 
-4. **`impl<T, A = Global>`.** The default is written on the type, and an
-   `impl` that repeats it is refused, because the `impl` holds members for
-   every `A`. README3 writes `impl<A=Global, T> Vec<A, T>` around `new`. Say
-   if an `impl` with a default should mean "members for `A = Global` only",
-   which would replace the `const` constructors.
+4. **A bare name.** `Label<T = u8>` is written `Label<u8>`; `Label` alone
+   is not a type, and no README shows `Label` or `Label<>` for it. The parser
+   takes `Label<>` as an application with no arguments and nothing in the
+   tree uses it. Say which of the two, if either, should be the spelling.
 
-5. **A bare name.** `Label<T = u8>` is written `Label<>` or `Label<u8>`;
-   `Label` alone is not a type. Branch `allocator` has the rule that a
-   generic whose parameters all have defaults goes by its bare name. No
-   README shows that spelling, so it waits.
+5. **A trait for some instances.** `impl<T> Drop for Vec<T>`, as README3
+   writes it, names the `Global` instances only and is refused: an `impl`
+   that fixes an argument holds members, not a trait claim.
 
 ## Not migrated
 
