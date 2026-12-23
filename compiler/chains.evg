@@ -1,4 +1,5 @@
 use inst::Inst;
+use inst::close;
 use place::Place;
 use program::Program;
 use routine::Routine;
@@ -10,7 +11,7 @@ type Chains = struct {
     labels: Vec(usize);
     depth: usize;
     failed: bool;
-    flattening: bool;
+    threading: bool;
     links: Vec(usize);
     left: Vec(bool);
     lifted: Vec(Inst);
@@ -30,7 +31,7 @@ impl Chains {
             labels: Vec(usize)::new(),
             depth: 0,
             failed: false,
-            flattening: false,
+            threading: false,
             links: Vec(usize)::new(),
             left: Vec(bool)::new(),
             lifted: Vec(Inst)::new(),
@@ -70,10 +71,18 @@ impl Chains {
         }
     }
 
+    mut method& rewrite(program: &mut Program, index: usize, threading: bool) {
+        self.threading = threading;
+        self.count(&program.routines[index], &program.arguments);
+        let insts = program.routines[index].insts.take();
+        self.walk(&insts, 0, insts.len);
+        program.routines[index].insts = self.output.take();
+    }
+
     mut method& walk(insts: &Vec(Inst), from: usize, to: usize) {
         let at = from;
         while at < to {
-            let next = if insts[at].kind == Inst::IF && !self.flattening { self.chain(insts, at) } else { 0 };
+            let next = if insts[at].kind == Inst::IF && self.threading { self.chain(insts, at) } else { 0 };
             if next == 0 {
                 self.plain(insts[at], self.left[at]);
                 at += 1;
@@ -88,7 +97,7 @@ impl Chains {
             self.labels.push(GONE);
             return;
         }
-        if inst.kind == Inst::IF && !self.flattening {
+        if inst.kind == Inst::IF && self.threading {
             inst.from = self.source(inst.from);
         }
         if inst.opens() {
@@ -242,22 +251,6 @@ impl Chains {
     }
 }
 
-fn close(insts: &Vec(Inst), at: usize) -> usize {
-    let depth: usize = 0;
-    for i in at + 1..insts.len {
-        let inst = insts.index(i);
-        if inst.opens() {
-            depth += 1;
-        } else if inst.kind == Inst::END {
-            if depth == 0 {
-                return i;
-            }
-            depth -= 1;
-        }
-    }
-    insts.len
-}
-
 fn otherwise(insts: &Vec(Inst), at: usize, end: usize) -> usize {
     let depth: usize = 0;
     for i in at + 1..end {
@@ -299,12 +292,7 @@ fn after(insts: &Vec(Inst), at: usize) -> usize {
 fn thread(program: &mut Program) {
     let chains = Chains::new();
     for index in 0..program.routines.len {
-        for flattening in 0..2 {
-            chains.flattening = flattening == 0;
-            chains.count(&program.routines[index], &program.arguments);
-            let insts = program.routines[index].insts.take();
-            chains.walk(&insts, 0, insts.len);
-            program.routines[index].insts = chains.output.take();
-        }
+        chains.rewrite(program, index, false);
+        chains.rewrite(program, index, true);
     }
 }
