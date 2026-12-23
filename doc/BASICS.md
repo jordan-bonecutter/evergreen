@@ -353,7 +353,9 @@ the key of `HashMap::index(key: &const K) -> &V` is.
 
 `&place` is a `&const T`, or a `&T` when the place is behind one of the
 function's own `&T` parameters. A `&T` is the type of a parameter, a result
-or a local; a field or a type argument says `&const T` or `&mut T`. What is
+or a local; a field says `&const T` or `&mut T`. A result may hold one
+inside another type, and it is upgraded the same way:
+`Vec::try_index(at: usize) -> Option(&T)`. What is
 reached through a `&const` or a `shared` pointer is `&const` however it is
 returned, which is why `Rc::get` returns `&const T`.
 

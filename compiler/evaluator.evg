@@ -63,6 +63,7 @@ type Evaluator = struct {
     flow: usize;
     returned: Value;
     tentative: bool;
+    lending: usize;
     constant: usize;
     constant_scope: usize;
     blame: usize;
@@ -99,6 +100,7 @@ impl Evaluator {
             flow: flow::NEXT,
             returned: Value::unit(),
             tentative: false,
+            lending: TypeInfo::PERFECT,
             constant: 0,
             constant_scope: 0,
             blame: 0,
@@ -748,7 +750,11 @@ impl Evaluator {
         let fields = Vec(Field)::new();
         for i in 0..self.tree.count(body) {
             let member = self.binding(body, i);
-            fields.push(Field { name: member.name, ty: self.type_at(member.value, scope), offset: 0 });
+            let ty = self.type_at(member.value, scope);
+            if self.types.all.index(ty).is_perfect() {
+                self.fail(self.at(member.value), "a `&T` is what a parameter, a result or a local is; in a field write `&const T` or `&mut T`");
+            }
+            fields.push(Field { name: member.name, ty: ty, offset: 0 });
         }
         self.types.fields.extend(&fields);
         Span { start: self.types.fields.len - fields.len, count: fields.len }
@@ -853,11 +859,23 @@ impl Evaluator {
         let result = self.tree.declarations[declaration].result;
         let signature = Signature {
             parameters: Span { start: self.parameter_types.len, count: types.len },
-            result: if result == NONE { self.types.unit } else { self.value_type(result, scope) },
+            result: self.returned(result, scope, TypeInfo::PERFECT),
+            constant: self.returned(result, scope, TypeInfo::CONSTANT),
+            mutable: self.returned(result, scope, TypeInfo::MUTABLE),
         };
         self.parameter_types.extend(&types);
         self.functions[id].signature = Option(Signature)::some(signature);
         signature
+    }
+
+    mut method& returned(result: usize, scope: usize, grant: usize) -> usize {
+        if result == NONE {
+            return self.types.unit;
+        }
+        self.lending = grant;
+        let ty = self.value_type(result, scope);
+        self.lending = TypeInfo::PERFECT;
+        ty
     }
 
     method& parameter(signature: Signature, index: usize) -> usize {
@@ -907,7 +925,7 @@ impl Evaluator {
         if found.kind == BORROW && !Borrow::of(&found).mutable && !Borrow::of(&found).constant {
             let to = self.eval(Borrow::of(&found).operand, scope);
             if to.is_type() {
-                return self.types.lent(self.as_type(to, 0), TypeInfo::PERFECT);
+                return self.types.lent(self.as_type(to, 0), self.lending);
             }
         }
         self.type_at(node, scope)
@@ -1411,13 +1429,10 @@ impl Evaluator {
         if !value.is_type() {
             return self.actual(at);
         }
-        if !borrow.mutable && !borrow.constant {
-            if self.tentative {
-                return self.actual(at);
-            }
-            self.fail(at, "a `&T` is what a parameter, a result or a local is; inside another type write `&const T` or `&mut T`");
+        if !borrow.mutable && !borrow.constant && self.tentative {
+            return self.actual(at);
         }
-        Value::of_type(self.types.lent(self.as_type(value, 0), if borrow.mutable { TypeInfo::MUTABLE } else { TypeInfo::CONSTANT }))
+        Value::of_type(self.types.lent(self.as_type(value, 0), if borrow.mutable { TypeInfo::MUTABLE } else if borrow.constant { TypeInfo::CONSTANT } else { self.lending }))
     }
 
     mut method& repeat(repeat: Repeat, scope: usize) -> Value {

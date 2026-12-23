@@ -1253,9 +1253,11 @@ impl Lowering {
             }
         }
         let returned = signature.result;
-        let upgrading = self.evaluator.types.all.index(returned).is_perfect();
-        if upgrading {
-            returned = self.evaluator.types.lent(self.pointee(returned), grant);
+        let upgrading = signature.constant != signature.result;
+        if grant == TypeInfo::MUTABLE {
+            returned = signature.mutable;
+        } else if grant == TypeInfo::CONSTANT {
+            returned = signature.constant;
         }
         for i in 0..count {
             let argument = self.operands[base + i];
@@ -1274,7 +1276,7 @@ impl Lowering {
             }
         }
         let result = self.temp(returned, at);
-        if self.writes(returned) || self.evaluator.types.all.index(returned).is_perfect() {
+        if self.writes(returned) || (upgrading && grant == TypeInfo::PERFECT) {
             if several {
                 self.fail(at, "the reference this returns could point into either of two structs with facts");
             }
