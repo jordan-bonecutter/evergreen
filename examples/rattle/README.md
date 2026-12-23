@@ -13,17 +13,16 @@ Ports of the examples in [Rattle](https://github.com/anthropics/rattle). Each ha
 
 ## Speed
 
-Measured 2026-12-23 on an i7-1165G7, best of 7. No Rattle-built binaries yet: its bootstrap had not finished.
+Measured 2026-12-23 on an i7-1165G7, best of several runs. Rattle is its own compiler at `-O3 --whole-program`, built from source and with no proofs checked. rustc is 1.99 `-O` on Rattle's ray tracer source.
 
-| | Evergreen | Reference |
-|---|---|---|
-| `ray_tracer`, stairs 32x18 | 184 ms, 755M cycles, 2721M instructions | rustc 1.99 `-O` on Rattle's source: 184 ms, 761M cycles, 2227M instructions |
-| `zlib` decompress, 8.1 MB | 18.4 ms | system zlib 1.4: 21.7 ms |
-| `zlib` compress, 8.1 MB | 70.5 ms, to 1.78 MB | system zlib 1.4 level 3: 82.2 ms, to 1.80 MB |
+| | Evergreen | Rattle | Other |
+|---|---|---|---|
+| `ray_tracer` plain, stairs 32x18 | 171 ms, 764M cycles | 177 ms, 779M cycles | rustc: 174 ms, 759M cycles |
+| `ray_tracer` plain, stairs 64x36 | 683 ms | 692 ms | rustc: 700 ms |
+| `zlib` decompress, 8.1 MB | 18.9 ms, 58M cycles | 14.8 ms, 30M cycles | system zlib 1.4: 24.8 ms |
+| `zlib` compress, 8.1 MB to 1.78 MB | 66.7 ms, 278M cycles | level 3: 28.8 ms, 101M cycles | system zlib 1.4 level 3: 78.5 ms, to 1.80 MB |
 
-The ray tracer's wall times differ by less than the noise between runs; the cycle counts repeat to 0.5%.
-
-Rattle's README says its zlib is about 1.5 times as fast as libdeflate. We have not matched that.
+All three ray tracers write the same bytes. The ray tracer's cycle counts move by 1% between runs, so it is level with rustc and a little ahead of Rattle. Rattle's zlib is twice as fast as ours, and its `fast` ray tracer, which we have not ported, renders stairs 32x18 in 11 ms.
 
 ## Where the ports differ from Rattle's source
 
@@ -31,10 +30,15 @@ Rattle's README says its zlib is about 1.5 times as fast as libdeflate. We have 
 - `zlib`: the wide loads, stores and copies are `by {trustme}` functions in `common/bytes.evg`. Each states a `where` its callers prove.
 - `zlib`: the compressor has one level, near zlib's level 3.
 
-## What rustc still does better on the ray tracer
+## What the others still do better
 
-It runs 18% fewer instructions in the same cycles: both builds wait on the same six divisions for each slab.
+rustc runs the ray tracer in 19% fewer instructions for the same cycles: both builds wait on the same six divisions for each slab.
 
 - It knows `things[i]` is in bounds. We check at run time until `Vec` indexing is proven.
 - It keeps a ray's fields in registers across the loop. We reload some from the stack.
-- It pairs the low and high side of each slab in one SIMD register. Turning that off costs rustc nothing here.
+
+Rattle's zlib decoder takes 70 instructions for each step of the stream where ours takes 200.
+
+- Our decode loop needs more values than there are registers, and a value keeps one register or none for its whole life.
+- Rattle looks up the next table entry before it writes the current one.
+- Its Adler-32 and its match search use SIMD.
