@@ -5,6 +5,7 @@ leave after one run.
 
 ## Open
 
+- An `impl Trait` member giving `Option<Self>`, `&Self` or any other type built from `Self` gives it built from the type inside. leak. open.
 - `Vec::truncate` promises nothing about `len`. An `ensures` proved through early returns and a `fact` before the `needs_drop` loop costs self-compile +24M (+0.35%), almost all of it the restructured body in every `Vec` instance, so it was not kept. `std/vec.evg`. workaround-forcing. open.
 - A function given for a trait whose `call` has an `ensures` is proven against it, but each use of the generic is verified against the function's own contract, so a function without the `ensures` is refused at the generic's `ensures`, not at the use (LAMBDAS.md open 6). wrong-message, workaround-forcing. open.
 - A generic function whose type parameter appears only in its result cannot be called without it (`OneOf` aliases). `std/async/`. workaround-forcing. open.
@@ -31,3 +32,4 @@ leave after one run.
 - A mismatch, an unproven `ensures`, a broken fact or an escaping reference in a function's tail value was reported at the function's first column; it points at the tail expression now (29 reject tests moved). An `if` value written inline in the function that lowers a body cost +17.6M, because the checker splits the whole function on it; as a small `given_at` method it costs +4.6M.
 - `print("{flag}")` with a `bool` was refused (`bool` has no method `format`); `bool` formats as `true`/`false` on both machines (`core/boolean.evg`). `tests/bool_formats`. Self-compile -1.4M.
 - Two items of one name in a module or a type (two `fn twice`, `type Item` given twice, or two traits' `type Item` on one type) were silently resolved to the last; the second is refused as declared again. `tests/reject/function_declared_twice`, `associated_item_given_twice`, `associated_item_of_two_traits`. Self-compile +2.9M.
+- `-> impl Trait` leaked the type inside three ways: a caller was told the inner method's own `ensures` (the call now goes through the trait's member, relayed), a trait member giving `Self` gave the inner type (it gives the opaque type), and an opaque reference could be dereferenced (refused). `tests/reject/opaque_ensures_of_inner`, `opaque_self_result`, `opaque_reference_dereferenced`, `tests/opaque_trait_contract`. Self-compile +2.3M; calling `meet` from `find` instead cost +86M, as `find`'s inferred writes grew for its every caller.
