@@ -167,6 +167,7 @@ promises `result.value as T == value` and `unwrap` promises it back.
 If `a == b` then anything computed from `a` equals the same thing computed
 from `b`: `f(a) == f(b)`, `a.len == b.len`, `data[a] == data[b]`. The solver
 keeps groups of things known to be equal and merges groups as it learns more.
+A known `p || q` about `a` proves the same `p || q` about an equal `b`.
 A contradiction is two things in one group that are known to differ.
 
 This is what lets a fact about `self.len` survive when you copy it into
