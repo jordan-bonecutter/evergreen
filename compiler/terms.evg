@@ -12,6 +12,8 @@ type Terms = struct {
     linear: Linear;
     stack: Vec(usize);
     opposites: Vec(usize);
+    walked: Vec(usize);
+    walk: usize;
     truth: usize;
     falsity: usize;
     times: usize;
@@ -19,7 +21,7 @@ type Terms = struct {
 
 impl Terms {
     fn new() -> Self {
-        let terms = Self { all: Vec(Term)::new(), children: Vec(usize)::new(), names: Vec(str)::new(), interned: HashMap(Vec(usize), usize)::new(), argued: Vec(bool)::new(), key: Vec(usize)::new(), linear: Linear::new(), stack: Vec(usize)::new(), opposites: Vec(usize)::new(), truth: 0, falsity: 0, times: 0 };
+        let terms = Self { all: Vec(Term)::new(), children: Vec(usize)::new(), names: Vec(str)::new(), interned: HashMap(Vec(usize), usize)::new(), argued: Vec(bool)::new(), key: Vec(usize)::new(), linear: Linear::new(), stack: Vec(usize)::new(), opposites: Vec(usize)::new(), walked: Vec(usize)::new(), walk: 0, truth: 0, falsity: 0, times: 0 };
         terms.unknown("none");
         terms.falsity = terms.leaf(Term::TRUTH, 0);
         terms.truth = terms.leaf(Term::TRUTH, 1);
@@ -378,26 +380,38 @@ impl Terms {
         false
     }
 
-    method& applications(term: usize, found: &mut Vec(usize)) {
-        let info = *self.all.try_index(term).unwrap();
-        if info.kind == Term::APPLY {
-            found.push(term);
-        }
-        for i in 0..info.count {
-            self.applications(*self.children.try_index(info.start + i).unwrap(), found);
+    mut method& applications(term: usize, found: &mut Vec(usize)) {
+        self.fresh();
+        self.collect(term, found, false);
+    }
+
+    mut method& atoms(term: usize, found: &mut Vec(usize)) {
+        self.fresh();
+        self.collect(term, found, true);
+    }
+
+    mut method& fresh() {
+        self.walk += 1;
+        while self.walked.len < self.all.len {
+            self.walked.push(0);
         }
     }
 
-    method& atoms(term: usize, found: &mut Vec(usize)) {
+    mut method& collect(term: usize, found: &mut Vec(usize), leaves: bool) {
         let info = *self.all.try_index(term).unwrap();
-        if info.kind == Term::UNKNOWN || info.kind == Term::BOUND || info.kind == Term::APPLY {
+        if *self.walked.try_index(term).unwrap() == self.walk {
+            return;
+        }
+        *self.walked.try_index(term).unwrap() = self.walk;
+        let leaf = info.kind == Term::UNKNOWN || info.kind == Term::BOUND;
+        if info.kind == Term::APPLY || (leaves && leaf) {
             found.push(term);
         }
-        if info.kind == Term::UNKNOWN || info.kind == Term::BOUND {
+        if leaves && leaf {
             return;
         }
         for i in 0..info.count {
-            self.atoms(*self.children.try_index(info.start + i).unwrap(), found);
+            self.collect(*self.children.try_index(info.start + i).unwrap(), found, leaves);
         }
     }
 
