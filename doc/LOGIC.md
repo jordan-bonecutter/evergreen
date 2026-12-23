@@ -510,11 +510,17 @@ fact same = forall(i: Integer) where 0 <= i && i < k { to[i] == (to@clean)[i] };
 - `old(x)` is the same thing for the point where the function starts.
 
 What is read at a marker is a value, so what is known of it never ends,
-while a fact about the live bytes still ends at the write. A pointer to a
-run read at a marker (`to@clean`, or a `str` or a view holding one) comes
-with the run's values as they were there, and indexing it reads those. Any
-other reference read at a marker is refused, because it would point at
-what is there now: read what it points to instead.
+while a fact about the live bytes still ends at the write: a later write, a
+call, a loop and a join all leave it as it was. A `&` to a run read at a
+marker (`to@clean`, or a `str` or a view holding one) comes with the run's
+values as they were there, and indexing it reads those. It is not the live
+pointer, so `to@clean == to` is not known.
+
+Any other pointer would point at what is there now, so a value that may
+hold one is refused: a `&`, an `owned` or a `shared`, alone or inside a
+struct, a tuple, a closure, an array or a union (so an `Option(&T)` and a
+`Vec`), and a generic `T`. Read the part you need instead: `(*count)@name`,
+`items.len@name`.
 
 How it works: the read is checked as if it were written at the marker, and
 its result kept in a ghost local. So it sees only the names in scope at the
@@ -523,7 +529,9 @@ marker nothing reads costs nothing.
 
 Scope: a marker is visible like a `let`. One inside an `if` or a loop body
 cannot be read after it, where not every path passed it; inside a loop body
-it means this pass. A marker before a loop can be read inside the loop.
+it means this pass. A marker before a loop can be read inside the loop and
+in its facts. A lambda's body sees only its own markers, and a `where`, an
+`ensures`, a struct's fact and a `prop` see none.
 
 ## Floats
 
