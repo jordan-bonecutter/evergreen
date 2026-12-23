@@ -97,8 +97,11 @@ came from, and `key`, the key of a keyboard event.
 
 `main` never returns. `run` is a loop: draw, wait for an event, update.
 Waiting is an import that suspends the wasm stack until the browser has an
-event (JavaScript Promise Integration: on in Chrome since 137 and in the
-node `verify.sh` uses; a browser without it cannot run these programs). So the model is a local of `main`, there is no global state,
+event (JavaScript Promise Integration: on in Chrome since 137, Firefox since
+153 and Safari since 27, and in the node `verify.sh` uses; the counter and
+todo examples were run in Firefox 161, Safari was not tried; a browser
+without it cannot run these programs, and none is supported). So the model
+is a local of `main`, there is no global state,
 and nothing is re-entered. Without JSPI the same loop would need the browser
 to call into the program for each event, with the model kept in static memory
 behind a `trustme`.
