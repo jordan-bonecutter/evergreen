@@ -126,6 +126,10 @@ which then owns it and may outlive the block; one it only reads and can copy
 is copied; any other is borrowed, for writing when the body writes it. Type arguments that the arguments tell may
 be left out. See `doc/LAMBDAS.md`.
 
+A function that writes no `->` returns what its body gives, which is how one
+returns a closure or anything built from one: `fn adder(by: usize) {
+fn(value: usize) { value + by } }`. See `doc/RESULTS.md`.
+
 ```evg
 fn twice<F: Call<usize, usize>>(f: F, start: usize) -> usize { f(f(start)) }
 
@@ -721,9 +725,9 @@ String)` on each hole. Write `\{` for a brace.
 | `std::vec` | `Vec<T>`, which is `Vec<T, Global>`; `Vec<T, A>` for another `Allocator`, made with `new_in(alloc)` or `with_capacity_in(capacity, alloc)`. `filled`, `push`, `pop`, `v[i]`, `last`, `insert`, `remove`, `swap`, `sort`, `sort_descending`, `sort_by(less)`, `sort_by_key(key)` (stable radix sort on a `u64` key, for `Copy` items), `binary_search`, `sum`, `iter`, `copy`, `dedup`, `==`, `hash` |
 | `std::search` | `partition_point(T, Key, before)`: a binary search of a `Vec(T)` for the first item that is not `before` a key; `partition_point_in(T, A, Key, before)` for a `Vec<T, A>` |
 | `std::utf8` | `prop utf8(bytes, len)`: RFC 3629, defined on the last scalar and the rest. `valid(text: str) -> bool ensures result => utf8(text.data, text.len)`, proven; a function that needs it says `where utf8(text.data, text.len)`. Lemmas `joined` (a valid run copied after a valid run), `cut` (a valid run cut before a lead byte) and `rest` (what follows a lead byte in a valid run). `Utf8`: a borrowed run with the fact `utf8(self.data, self.len)`, held until its bytes are written (see `doc/LOGIC.md`). `Utf8::validate(text: str) -> Result<Utf8, str>` checks at run time; `starts(at)` says whether a scalar starts there; `before(to)` and `after(from)` need a proven boundary, `try_before` and `try_after` check it; `as_str` |
-| `std::iter` | `fold(items, start, f)` over any `Iterator<T>` with any `Call<(A, T), A>`. The rest are still built once from types and a named function: `collect(I, U, f)`, `max_of(I, U, f)`, and `collect_with`, `sum_with`, `count_with`, whose function takes a context first. `const ranges = collect(Split, Range, Range::parse);` |
+| `std::iter` | `fold(items, start, f)` over any `Iterator` with any `Call<(A, I::Item), A>`. The rest are still built once from types and a named function: `collect(I, U, f)`, `max_of(I, U, f)`, and `collect_with`, `sum_with`, `count_with`, whose function takes a context first. `const ranges = collect(Split, Range, Range::parse);` |
 | `std::call`, `std::bound` | `Call<A, R>`, and `bind(f, context)`: `f` with its first argument kept |
-| `std::iterator` | `Iterator<T>`: `next() -> Option(T)`, implemented by `Split`, `SplitStr` and `VecIter<T>` |
+| `std::iterator` | `Iterator`: `type Item;` and `next() -> Option(Item)`, implemented by `Split`, `SplitStr` and `VecIter<T>` |
 | `std::pairs` | `Pairs::below(n)`: every `Pair` of indices `first < second < n` |
 | `std::grid`, `std::cell` | `Grid(T)`: `filled`, `grid[cell]`. `Cell`: `column`, `row`, `left`, `right`, `above`, `below` |
 | `std::map` | `HashMap(K, V)`: `insert`, `get`, `contains`, `map[&key]`. `K` needs `hash` and `eq` |
@@ -815,6 +819,7 @@ and no dynamic dispatch. A function passed to one is any `Call`:
 | `timeout(a, span)` | `a`'s value, or none after `span` |
 | `repeat(start, body)` | the loop with a wait in it: `body(state)` is a future of a `Step`, `Step::again(state)` or `Step::done(value)` |
 | `OneOf<A, T, B, U>::left(a)`, `right(b)` | either of two types of future in one type; gives an `Either<T, U>` |
+| `choose(right, state, left, other)` | the `OneOf` of `left(state)` or, when `right`, of `other(state)` |
 | `sleep(span)` | the `Instant` it woke |
 
 A future owns what it works on and gives it back: `fill(reader)` gives
