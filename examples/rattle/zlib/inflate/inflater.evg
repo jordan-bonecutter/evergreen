@@ -1,12 +1,14 @@
 use common::bits::Bits;
 use common::bytes::SLACK;
 use common::bytes::append_pair;
+use common::bytes::append_step;
 use common::bytes::load16;
 use common::bytes::repeat_last;
 use common::symbols::END;
 use common::symbols::order;
 use inflate::entry::Entry;
 use inflate::inflated::Inflated;
+use inflate::step::AWAY;
 use inflate::step::Step;
 use inflate::tables::Tables;
 
@@ -166,36 +168,19 @@ impl Inflater {
 
     mut method& fast(tables: &Tables) -> bool {
         let bits = self.bits;
-        while bits.has_word() && self.out.bytes.capacity - self.out.bytes.len >= ROOM {
+        while bits.has_word() && self.out.bytes.capacity - self.out.bytes.len >= ROOM && self.out.bytes.len > AWAY as usize {
             bits.refill();
-            let entry = tables.main.entries[tables.main.place(bits.word)];
-            if entry.is_elsewhere() {
+            let entry = tables.main.entries.index(tables.main.place(bits.word));
+            if !entry.is_whole() {
                 break;
             }
-            if entry.is_whole() && entry.step.run == 0 {
-                bits.skip(entry.total as u64);
-                append_pair(&mut self.out.bytes, entry.step.low, entry.step.count as usize);
-                continue;
-            }
-            let run = entry.step.run as usize;
             let distance = entry.step.number(bits.word);
-            if entry.is_whole() {
-                bits.skip(entry.total as u64);
-            } else {
-                let back = tables.back.entries[tables.back.place(bits.word >> entry.number_bits())];
-                if back.is_elsewhere() {
-                    break;
-                }
-                run = distance;
-                bits.skip(entry.number_bits());
-                distance = back.step.number(bits.word);
-                bits.skip(back.number_bits());
-            }
-            if distance == 0 || distance > self.out.bytes.len || run > LONGEST {
+            if distance > self.out.bytes.len || entry.step.count > 2 || entry.step.run > 32 {
                 self.bits = bits;
                 return false;
             }
-            repeat_last(&mut self.out.bytes, run, distance);
+            bits.skip(entry.total as u64);
+            append_step(&mut self.out.bytes, entry.step.low, entry.step.count as usize, entry.step.run as usize, distance);
         }
         self.bits = bits;
         true
