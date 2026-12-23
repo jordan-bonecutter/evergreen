@@ -371,6 +371,22 @@ less is known, so a loop that steps by a width it chose says `continue` in
 each arm. The body of `for i in from..to` starts knowing `i < to`, and
 `from <= i` unless it writes `i` or takes its address.
 
+**What a loop forgets.** At the top of a loop the compiler forgets what it
+knew of every byte the body may write, so what it keeps holds on every pass.
+A struct reached through a parameter is forgotten whole, unless every write
+the body makes through a pointer (a store, or a call that writes through an
+argument) goes through one pointer variable the loop never writes and whose
+address is never taken, or through a field address taken from it earlier on
+the same straight path, as `&mut self.right`. Then each write lands in the
+field it names or in what that field's references reach, and those cannot
+lead back into the struct: it is held through a `&mut`, and a call refuses
+two references that reach it when one can write. So only the named fields
+are forgotten, with the struct's own pointers, which costs knowledge but
+never soundness: `for i in 0..self.left.len { grow(&mut self.right,
+self.left[i]); }` keeps `self.left.len`. A `shared` payload, a union written
+in the body, a write through any other pointer, or a second pointer
+variable, and the whole struct is forgotten.
+
 **`update`.** An invariant has to break for a moment: in `Rc::clone` the
 count is bumped before the new share exists. `update` marks that window.
 

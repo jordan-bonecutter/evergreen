@@ -92,7 +92,8 @@ impl Verifier {
 
     const CALM = 0;
     const STORED = 1;
-    const STIRRED = 2;
+    const SPILLED = 2;
+    const STIRRED = 3;
     const IDEAL = 7;
     const FAR = 1 << 62;
     const BOUNDS = 1 << 40;
@@ -2689,8 +2690,8 @@ impl Verifier {
     mut method& spin(start: usize) {
         let depth: usize = 1;
         let at = start + 1;
-        let stirred = false;
-        let stored = false;
+        let reached: usize = CALM;
+        let wipes = Vec(Wipe)::new();
         while depth != 0 {
             let inst = *self.lowering.program.routines.try_index(self.current).unwrap().insts.try_index(at).unwrap();
             if inst.opens() {
@@ -2705,29 +2706,71 @@ impl Verifier {
             } else if inst.kind == Inst::TAG && inst.count == 0 {
                 self.clear(inst.pointer.slot, 0, FAR);
             }
-            if inst.kind == Inst::STORE {
-                self.spill(self.spot(inst.pointer), self.lowering.evaluator.types.pointer_size);
-                stored = true;
-            }
-            let reached = self.reaching(inst);
-            stored = stored || reached == STORED;
-            stirred = stirred || inst.kind == Inst::TAG || inst.kind == Inst::SHARE || reached == STIRRED;
+            let level: usize = if inst.kind == Inst::TAG || inst.kind == Inst::SHARE { STIRRED } else { self.reaching(start, at, inst, &mut wipes) };
+            reached = if level > reached { level } else { reached };
             at += 1;
         }
-        if stirred || stored {
+        let stirred = reached == STIRRED;
+        let stored = reached != CALM;
+        if stored {
             self.settled.clear();
+        }
+        let into = Spot { region: FAR, offset: 0 };
+        if reached == STORED {
+            let held = self.found(Spot { region: wipes.try_index(0).unwrap().region, offset: 0 }, self.lowering.evaluator.types.pointer_size, Cell::VALUE);
+            if held.is_some() && self.aimed(held.unwrap().term) {
+                into = self.target(held.unwrap().term);
+                for i in 0..self.cells.len {
+                    let cell = *self.cells.try_index(i).unwrap();
+                    if cell.region == into.region && cell.offset >= into.offset && self.aimed(cell.term) {
+                        wipes.push(Wipe { region: into.region, from: cell.offset - into.offset, to: cell.offset + cell.size - into.offset });
+                    }
+                }
+                for i in 0..wipes.len {
+                    let wipe = *wipes.try_index(i).unwrap();
+                    self.forget(into.region, into.offset + wipe.from, into.offset + wipe.to);
+                }
+            }
         }
         self.borrows.follow();
         for region in 0..self.exposed.len {
             let exposure = *self.exposed.try_index(region).unwrap();
-            if exposure.shared && !exposure.frozen && (stirred || (stored && (exposure.planes.count == 0 || self.swept(region)))) {
+            if region != into.region && exposure.shared && !exposure.frozen && (stirred || (stored && (exposure.planes.count == 0 || self.swept(region)))) {
                 self.forget(region, 0, FAR);
             }
         }
         self.borrows.spilled.clear();
     }
 
-    mut method& reaching(inst: Inst) -> usize {
+    method& confines(start: usize, at: usize, place: Place, offset: usize, size: usize, wipes: &mut Vec(Wipe)) -> bool {
+        let insts = &self.lowering.program.routines.try_index(self.current).unwrap().insts;
+        let back = at;
+        let open = self.moving();
+        while open && back > start {
+            back -= 1;
+            let inst = *insts.try_index(back).unwrap();
+            let defines = (inst.writes() || inst.kind >= Inst::NUMBER) && inst.to.slot == place.slot;
+            if defines && (inst.kind != Inst::OFFSET || inst.to != place || self.exposed.try_index(place.slot).unwrap().shared) {
+                size = FAR;
+            }
+            if defines {
+                offset += inst.offset;
+                place = inst.pointer;
+            }
+            open = size != FAR && !inst.opens() && inst.kind != Inst::END && inst.kind != Inst::ELSE;
+        }
+        let fits = !open && size != FAR && place.offset == 0 && self.moving() && !self.exposed.try_index(place.slot).unwrap().shared && (wipes.len == 0 || wipes[0].region == place.slot);
+        if fits {
+            wipes.push(Wipe { region: place.slot, from: offset, to: offset + size });
+        }
+        fits
+    }
+
+    mut method& reaching(start: usize, at: usize, inst: Inst, wipes: &mut Vec(Wipe)) -> usize {
+        if inst.kind == Inst::STORE {
+            self.spill(self.spot(inst.pointer), self.lowering.evaluator.types.pointer_size);
+            return if self.confines(start, at, inst.pointer, inst.offset, inst.size, wipes) { STORED } else { SPILLED };
+        }
         if inst.kind != Inst::CALL && inst.kind != Inst::OP {
             return CALM;
         }
@@ -2744,10 +2787,10 @@ impl Verifier {
             }
             if far && written && pointer {
                 self.spill(self.spot(argument.place), self.lowering.evaluator.types.pointer_size);
-                reached = STORED;
+                reached = if reached != SPILLED && self.confines(start, at, argument.place, 0, self.reach(self.lowering.pointee(argument.ty)), wipes) { STORED } else { SPILLED };
             } else if far && written {
                 self.handed(self.spot(argument.place), argument.ty);
-                reached = STORED;
+                reached = SPILLED;
             }
         }
         reached
