@@ -534,8 +534,9 @@ A shift count is taken modulo 32 for an integer of up to 4 bytes and modulo
 64 for one of 8, on every machine: a `u32` or a `u8` 1 shifted left by 33 is 2, as
 wasm32 does it and x86_64's 32-bit shifts do.
 
-An unsigned integer also has `trailing_zeros()`, one instruction on both
-machines (`tzcnt`, which needs BMI1, and `ctz`); 0 gives the type's width.
+An unsigned integer also has `trailing_zeros()`; 0 gives the type's width. It
+is `bsf` on x86_64 (with a conditional move for a 64-bit 0), `tzcnt` on
+`x86_64/v3` and `ctz` on wasm32.
 
 A literal takes the type its context expects. The type turns it into bytes
 with `ideal fn from_literal(value: Integer) -> list(Byte)`, and a string
