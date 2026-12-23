@@ -6,6 +6,8 @@ type Inline = struct {
     program: &mut Program;
     states: Vec(usize);
     sites: Vec(usize);
+    called: Vec(bool);
+    roomy: bool;
     caller: usize;
     addressed: Vec(bool);
     read: Vec(bool);
@@ -17,9 +19,11 @@ impl Inline {
     const UNSEEN = 0;
     const OPEN = 1;
     const SMALL = 2;
-    const KEPT = 3;
+    const LEAF = 3;
+    const LARGE = 4;
     const LIMIT = 25;
     const ALONE = 300;
+    const GROWTH = 100;
 
     fn new(program: &mut Program) -> Self {
         let sites = Vec(usize)::filled(0, program.routines.len);
@@ -33,6 +37,8 @@ impl Inline {
         }
         Self {
             sites: sites,
+            called: Vec(bool)::filled(false, program.routines.len),
+            roomy: false,
             states: Vec(usize)::filled(UNSEEN, program.routines.len),
             program: program,
             caller: 0,
@@ -45,7 +51,7 @@ impl Inline {
 
     mut method& all() {
         self.settle(0);
-        self.states[0] = KEPT;
+        self.called[0] = true;
         self.prune();
     }
 
@@ -57,11 +63,23 @@ impl Inline {
                 self.settle(inst.number);
             }
         }
+        self.roomy = self.grown(index) > LIMIT;
         self.rewrite(index);
         let routine = &self.program.routines[index];
-        let most: usize = if self.sites[index] == 1 && !routine.calls() { ALONE } else { LIMIT };
-        let small = self.states[index] == OPEN && routine.insts.len <= most;
-        self.states[index] = if small { SMALL } else { KEPT };
+        let length = routine.insts.len;
+        let spare = length <= ALONE && length * self.sites[index] <= length + GROWTH && !routine.calls();
+        self.states[index] = if self.called[index] { LARGE } else if length <= LIMIT { SMALL } else if spare { LEAF } else { LARGE };
+    }
+
+    method& grown(index: usize) -> usize {
+        let insts = &self.program.routines[index].insts;
+        let length = insts.len;
+        for i in 0..insts.len {
+            if insts[i].kind == Inst::CALL && self.states[insts[i].number] == SMALL {
+                length += self.program.routines[insts[i].number].insts.len;
+            }
+        }
+        length
     }
 
     mut method& rewrite(index: usize) {
@@ -84,10 +102,10 @@ impl Inline {
     mut method& step(inst: Inst) {
         if inst.kind != Inst::CALL {
             self.output.push(inst);
-        } else if self.states[inst.number] == SMALL {
+        } else if self.states[inst.number] == SMALL || (self.roomy && self.states[inst.number] == LEAF) {
             self.splice(inst);
         } else {
-            self.states[inst.number] = KEPT;
+            self.called[inst.number] = true;
             self.output.push(inst);
         }
     }
@@ -179,7 +197,7 @@ impl Inline {
         let kept: usize = 0;
         for i in 0..self.states.len {
             numbers.push(kept);
-            if self.states[i] == KEPT {
+            if self.called[i] {
                 self.program.routines.swap(kept, i);
                 kept += 1;
             }
