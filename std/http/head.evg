@@ -4,9 +4,7 @@ use std::http::http_error::refuse;
 use std::http::request::Request;
 use std::http::response::Response;
 use std::result::Result;
-use std::part::head;
-use std::part::tail;
-use std::part::until;
+use std::str::until;
 use std::split::Split;
 use std::str::is_digit;
 
@@ -46,11 +44,11 @@ fn is_value(text: str) -> bool {
 }
 
 fn line_of(raw: str) -> str {
-    if raw.len != 0 && raw.data[raw.len - 1] == '\r' { head(raw, raw.len - 1) } else { raw }
+    if raw.len != 0 && raw.data[raw.len - 1] == '\r' { raw.slice(0, raw.len - 1) } else { raw }
 }
 
 fn after(text: str, at: usize) -> str where at <= text.len {
-    tail(text, (at + 1).min(text.len))
+    text.after((at + 1).min(text.len))
 }
 
 fn version(text: str) -> Result<u8, HttpError> {
@@ -71,7 +69,7 @@ fn parse_headers(lines: &mut Split) -> Result<Headers, HttpError> {
     for raw in lines {
         let line = line_of(raw);
         let colon = until(line, ":");
-        let name = head(line, colon);
+        let name = line.slice(0, colon);
         let value = after(line, colon).trim();
         if line.len == 0 {
             return Result<Headers, HttpError>::ok(headers);
@@ -87,9 +85,9 @@ fn parse_headers(lines: &mut Split) -> Result<Headers, HttpError> {
 fn parse_request(text: str) -> Result<Request, HttpError> {
     let lines = text.split('\n');
     let line = line_of(lines.next().or(""));
-    let method = head(line, until(line, " "));
+    let method = line.slice(0, until(line, " "));
     let rest = after(line, method.len);
-    let target = head(rest, until(rest, " "));
+    let target = rest.slice(0, until(rest, " "));
     let minor = version(after(rest, target.len));
     if !is_token(method) || target.len == 0 || !is_visible(target) {
         return refuse<Request>(HttpError::BAD_START_LINE);
@@ -117,9 +115,9 @@ fn parse_status(text: str) -> Option(u16) {
 fn parse_response(text: str) -> Result<Response, HttpError> {
     let lines = text.split('\n');
     let line = line_of(lines.next().or(""));
-    let minor = version(head(line, until(line, " ")));
+    let minor = version(line.slice(0, until(line, " ")));
     let rest = after(line, until(line, " "));
-    let code = parse_status(head(rest, until(rest, " ")));
+    let code = parse_status(rest.slice(0, until(rest, " ")));
     let reason = after(rest, until(rest, " "));
     if !minor.ok {
         return refuse<Response>(minor.error().kind);

@@ -186,6 +186,12 @@ for i in 0..v.len { v[i] += 1; }
 let node = *nodes.try_index(id).unwrap();
 ```
 
+`a / b` and `a % b` on integers are obligations the same way: `b != 0`, and
+on a signed type not `MIN / -1`, the two cases where the machine traps. A
+literal divisor costs nothing. A divisor known only at run time asks instead:
+`a.checked_div(b)` and `a.checked_rem(b)` are an `Option`. Floats divide
+freely.
+
 A loop forgets what is known about the memory its body can write: what a
 pointer it stores through, or a reference it hands to a call that writes it,
 can reach. So `v.len` survives a loop that writes `v`'s items or pushes to
@@ -212,13 +218,13 @@ inside `by {trustme}`.
 obligation is `low <= high` and `high` no more than the length:
 
 ```evg
-method& slice(from: usize, to: usize) -> Self {
-    if from > to || to > self.len {
-        panic("the slice {from}..{to} does not fit a str of {self.len} bytes");
-    }
+method& slice(from: usize, to: usize) -> Self where from <= to && to <= self.len ensures result.len == to - from {
     Self { data: &self.data[from..to], len: to - from }
 }
 ```
+
+Bounds known only at run time ask instead: `text.try_slice(from, to)` and
+`text.try_after(from)` are an `Option(str)`.
 
 `x as T` is the only way to change a type; nothing narrows or widens
 implicitly, except that a `T` fits where `T | ()` is wanted and a reference
@@ -524,6 +530,10 @@ lt le gt ge neg not`. `a + b` is `a.add(b)` on any type that has `add`.
 `!=`, `>`, `<=` and `>=` fall back to `eq` and `lt`. `a[i]` is `*a.index(i)`.
 `&&` and `||` are built in.
 
+A shift count is taken modulo 32 for an integer of up to 4 bytes and modulo
+64 for one of 8, on every machine: a `u32` or a `u8` 1 shifted left by 33 is 2, as
+wasm32 does it and x86_64's 32-bit shifts do.
+
 An unsigned integer also has `trailing_zeros()`, one instruction on both
 machines (`tzcnt`, which needs BMI1, and `ctz`); 0 gives the type's width.
 
@@ -688,7 +698,7 @@ String)` on each hole. Write `\{` for a brace.
 
 | Module | Holds |
 |--------|-------|
-| `std::str` | `str`: borrowed bytes. `len`, `slice`, `after`, `find`, `find_str`, `cut`, `trim`, `split`, `split_str`, `lines`, `starts_with`, `==`, `<`, `hash` |
+| `std::str` | `str`: borrowed bytes. `len`, `slice` and `after` (proven bounds), `try_slice`, `try_after`, `find`, `find_str`, `cut`, `trim`, `split`, `split_str`, `lines`, `starts_with`, `==`, `<`, `hash`; `until(text, stops)`, `same_ignoring_case`, `is_digit`, `is_space`, `hex_value` |
 | `std::string` | `String`: owned, growable. `push`, `push_str`, `as_str` |
 | `std::option` | `Option<T>`: `some`, `none`, `is_some`, `unwrap`, `expect`, `or`, `take` |
 | `std::vec` | `Vec<T>`: `filled`, `push`, `pop`, `v[i]`, `last`, `insert`, `remove`, `swap`, `sort`, `sort_descending`, `sort_by(less)`, `sort_by_key(key)` (stable radix sort on a `u64` key, for `Copy` items), `binary_search`, `sum`, `iter`, `copy`, `dedup`, `==`, `hash` |
@@ -715,7 +725,6 @@ String)` on each hole. Write `\{` for a brace.
 | `std::result` | `Result<T, E>`: `ok`, `err`, the field `ok`, `unwrap()` where `ok` is proven, `error()` where it is not, `expect(message)`, `or`. The payloads may own memory and differ in size |
 | `std::read`, `std::write` | traits: `Read::read(into, room)` fills bytes that are already there, `Write::write(bytes)`, `write_all` |
 | `std::buf_reader`, `std::buf_writer` | `BufReader<R>`: `fill`, `buffered`, `consume`, `read_byte`, `read_until`. `BufWriter<W>`: `write`, `flush` |
-| `std::part` | proven pieces of a `str`: `head`, `tail`, `part`, `until(text, stops)`, `same_ignoring_case` |
 | `std::net` | x86_64-linux only. `ipv4::Ipv4`, `socket_addr::SocketAddr` (`parse`), `tcp_listener::TcpListener` (`bind`, `accept`, `local_addr`), `tcp_stream::TcpStream` (`connect`, `Read`, `Write`, `stop_writing`). A socket closes when dropped |
 | `std::url` | `url::Url::parse`, `query::Query` (`parse`, `get`), `escape::escape`, `unescape` |
 | `std::http` | no I/O: `Request`, `Response`, `Headers`, `RequestParser` and `ResponseParser` (`feed(bytes)` returns how many it used, `needs_more`, `end`, `finish`), `Limits`. Over any `Read + Write`: `exchange::send`, `serve_connection` with a `Handler`. Over TCP: `server::serve(listener, handler, limits)`, `client::get(url)`, `post(url, kind, body)` |

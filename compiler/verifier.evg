@@ -1,6 +1,7 @@
 use borrows::Borrows;
 use cell::Cell;
 use exposure::Exposure;
+use factored::Factored;
 use fork::Fork;
 use giant::Giant;
 use inst::Inst;
@@ -54,11 +55,13 @@ type Verifier = struct {
     tagof: usize;
     valueof: usize;
     paired: usize;
+    viewed: usize;
     prefix: usize;
     bounds: usize;
     valued: bool;
     asked: Option(usize);
     once: HashMap(usize, usize);
+    products: Vec(Factored);
 };
 
 impl Verifier {
@@ -110,11 +113,13 @@ impl Verifier {
             tagof: 0,
             valueof: 0,
             paired: 0,
+            viewed: 0,
             prefix: 0,
             bounds: 0,
             valued: false,
             asked: Option(usize)::none(),
             once: HashMap(usize, usize)::new(),
+            products: Vec(Factored)::new(),
         }
     }
 
@@ -201,8 +206,16 @@ impl Verifier {
         self.lowering.program.contracts.try_index(index).unwrap().insts.len != 0
     }
 
+    method& divides(inst: Inst) -> bool {
+        if inst.kind != Inst::OP || inst.count != 2 || self.lowering.evaluator.types.all.try_index(inst.ty).unwrap().float {
+            return false;
+        }
+        let name = self.lowering.name(self.lowering.evaluator.ops.try_index(inst.number).unwrap().function);
+        name == "div" || name == "rem"
+    }
+
     method& proves(inst: Inst) -> bool {
-        (inst.kind == Inst::CLAIM && inst.number != Inst::GIVEN) || inst.kind == Inst::NARROW || (inst.kind == Inst::ELEMENT && inst.count == 0) || (inst.kind == Inst::HOLD && inst.number == Inst::PROVEN) || (inst.kind == Inst::SHARE && inst.number != Inst::STORED)
+        self.divides(inst) || (inst.kind == Inst::CLAIM && inst.number != Inst::GIVEN) || inst.kind == Inst::NARROW || (inst.kind == Inst::ELEMENT && inst.count == 0) || (inst.kind == Inst::HOLD && inst.number == Inst::PROVEN) || (inst.kind == Inst::SHARE && inst.number != Inst::STORED)
     }
 
     method& demands(index: usize) -> bool {
@@ -257,11 +270,13 @@ impl Verifier {
         self.tagof = self.prover.function("tagof");
         self.valueof = self.prover.function("valueof");
         self.paired = self.prover.function("paired");
+        self.viewed = self.prover.function("viewed");
         self.prefix = self.prover.function("prefix");
         self.asked = Option(usize)::none();
         self.giants.clear();
         self.ranges = HashMap(usize, Range)::new();
         self.cells.clear();
+        self.products.clear();
         self.wiped.clear();
         self.valued = false;
         self.pointees.clear();
@@ -908,8 +923,43 @@ impl Verifier {
         }
         if by.is_some() {
             self.assume(self.prover.equal(product, self.prover.product(other, self.prover.number(by.unwrap()))));
+            return product;
         }
+        let made = Factored { product: product, left: left, right: right };
+        for i in 0..self.products.len {
+            if self.products.try_index(i).unwrap().product == product {
+                return product;
+            }
+        }
+        let zero = self.prover.number(0);
+        let both = self.prover.both(self.prover.at_most(zero, left), self.prover.at_most(zero, right));
+        self.assume(self.prover.implies(both, self.prover.at_most(zero, product)));
+        for i in 0..self.products.len {
+            self.ordered(made, *self.products.try_index(i).unwrap());
+        }
+        self.products.push(made);
         product
+    }
+
+    mut method& ordered(one: Factored, other: Factored) {
+        if one.left == other.left {
+            self.stepped(one.product, one.right, other.product, other.right, one.left);
+        } else if one.right == other.right {
+            self.stepped(one.product, one.left, other.product, other.left, one.right);
+        } else if one.left == other.right {
+            self.stepped(one.product, one.right, other.product, other.left, one.left);
+        } else if one.right == other.left {
+            self.stepped(one.product, one.left, other.product, other.right, one.right);
+        }
+    }
+
+    mut method& stepped(first: usize, a: usize, second: usize, b: usize, shared: usize) {
+        let zero = self.prover.number(0);
+        let counted = self.prover.at_most(zero, shared);
+        let up = self.prover.both(counted, self.prover.less(a, b));
+        self.assume(self.prover.implies(up, self.prover.at_most(self.prover.sum(first, shared), second)));
+        let down = self.prover.both(counted, self.prover.less(b, a));
+        self.assume(self.prover.implies(down, self.prover.at_most(self.prover.sum(second, shared), first)));
     }
 
     mut method& know(fact: usize) {
@@ -966,7 +1016,7 @@ impl Verifier {
         }
     }
 
-    method& extent(ty: usize) -> usize {
+    method& extent(ty: usize) -> usize ensures result >= 1 {
         usize::max(1, self.lowering.evaluator.types.all.try_index(ty).unwrap().size)
     }
 
@@ -1099,6 +1149,10 @@ impl Verifier {
         if at < self.cells.len && self.shape(self.cells[at].ty) == self.shape(ty) {
             return self.cells.try_index(at).unwrap().term;
         }
+        let view = self.view(spot, ty);
+        if view != 0 {
+            return view;
+        }
         let term = if self.valued && self.is_item(spot, ty) { self.item(spot, ty) } else { self.fresh(ty) };
         let cell = Cell { region: spot.region, offset: spot.offset, size: size, term: term, ty: ty, kind: Cell::VALUE };
         let found = self.find(spot, size, Cell::VALUE);
@@ -1109,6 +1163,31 @@ impl Verifier {
             self.outlast(cell);
         }
         cell.term
+    }
+
+    mut method& view(spot: Spot, ty: usize) -> usize {
+        let shape = self.shape(ty);
+        if shape == LOGICAL || shape == COMPOUND || shape == EMPTY || !self.exposed.try_index(spot.region).unwrap().known {
+            return 0;
+        }
+        let size = self.extent(ty);
+        for i in 0..self.cells.len {
+            let cell = *self.cells.try_index(self.cells.len - 1 - i).unwrap();
+            if cell.kind == Cell::VALUE && cell.region == spot.region && cell.offset <= spot.offset && spot.offset + size <= cell.offset + cell.size && self.lowering.kind(cell.ty) == TypeInfo::UNION {
+                let arguments = Vec(usize)::new();
+                arguments.push(cell.term);
+                arguments.push(self.prover.number((spot.offset - cell.offset) as isize));
+                arguments.push(self.prover.number(ty as isize));
+                let term = self.prover.apply(self.viewed, &arguments);
+                if shape == NUMERIC {
+                    let range = self.range(ty);
+                    self.know(self.prover.at_most(range.low, term));
+                    self.know(self.prover.at_most(term, range.high));
+                }
+                return term;
+            }
+        }
+        0
     }
 
     mut method& is_item(spot: Spot, ty: usize) -> bool {
@@ -1326,6 +1405,7 @@ impl Verifier {
                 self.transfer(from.shifted(field.offset), to.shifted(field.offset), field.ty);
             }
         } else if shape == BLOB && (self.is_element(from, ty) || self.is_element(to, ty)) {
+            self.whole(from, ty);
             let tag = self.member(from, ty);
             if self.is_element(from, ty) {
                 self.prover.consider(tag);
@@ -1333,12 +1413,25 @@ impl Verifier {
             self.carry(from, to, self.reach(ty));
             self.label(to, ty, tag);
         } else if shape == BLOB {
+            self.whole(from, ty);
             self.carry(from, to, self.reach(ty));
         } else if shape != EMPTY {
             let term = self.read(from, ty);
             let moved = if self.moving() && self.lowering.kind(ty) == TypeInfo::OWNED { self.rehome(term, to) } else { term };
             self.write(to, ty, moved);
         }
+    }
+
+    mut method& whole(spot: Spot, ty: usize) {
+        if self.reach(ty) == FAR {
+            return;
+        }
+        for i in 0..self.cells.len {
+            if self.cells[i].within(spot.region, spot.offset, spot.offset + self.extent(ty)) {
+                return;
+            }
+        }
+        self.read(spot, ty);
     }
 
     mut method& carry(from: Spot, to: Spot, size: usize) {
@@ -1666,7 +1759,7 @@ impl Verifier {
             self.assume(self.prover.all(index, self.prover.equal(self.tag(tags, index), found[0].term)));
         } else {
             for i in 0..found.len {
-                let index = self.prover.number(((found[i].offset - array.offset) / found[i].size) as isize);
+                let index = self.prover.number(((found[i].offset - array.offset) / self.extent(info.of)) as isize);
                 self.assume(self.prover.equal(self.tag(tags, index), found[i].term));
             }
         }
@@ -1746,7 +1839,33 @@ impl Verifier {
         }
     }
 
+    mut method& identical(left: Spot, right: Spot, ty: usize) -> usize {
+        let shape = self.shape(ty);
+        if shape == COMPOUND {
+            let fields = self.lowering.evaluator.fields(ty, 0);
+            let all = self.prover.truth(true);
+            for i in 0..fields.count {
+                let field = self.lowering.evaluator.types.field(fields, i);
+                all = self.prover.both(all, self.identical(left.shifted(field.offset), right.shifted(field.offset), field.ty));
+            }
+            return all;
+        }
+        if shape == EMPTY {
+            return self.prover.truth(true);
+        }
+        let first = self.read(left, ty);
+        let second = self.read(right, ty);
+        if shape == LOGICAL { self.iff(first, second) } else { self.prover.equal(first, second) }
+    }
+
     mut method& relate(inst: Inst) {
+        let operator = inst.number;
+        let shape = self.shape(inst.size);
+        if (operator == EQ || operator == NE) && (shape == COMPOUND || shape == BLOB || (shape == EMPTY && inst.size != self.lowering.meta)) {
+            let equal = self.identical(self.spot(inst.from), self.spot(inst.pointer), inst.size);
+            self.write(self.spot(inst.to), inst.ty, if operator == EQ { equal } else { self.prover.not(equal) });
+            return;
+        }
         let left = self.read(self.spot(inst.from), inst.size);
         let right = self.read(self.spot(inst.pointer), inst.offset);
         let logical = self.shape(inst.size) == LOGICAL;
@@ -1785,11 +1904,35 @@ impl Verifier {
 
     mut method& operate(inst: Inst) {
         let name = self.lowering.name(self.lowering.evaluator.ops.try_index(inst.number).unwrap().function);
+        if self.divides(inst) {
+            self.divisible(inst);
+        }
         let term = self.computed(inst, name);
         if term == 0 {
             self.disturb(inst);
         } else {
             self.write(self.spot(inst.to), inst.ty, term);
+        }
+    }
+
+    mut method& divisible(inst: Inst) {
+        let first = *self.lowering.program.arguments.try_index(inst.list).unwrap();
+        let second = *self.lowering.program.arguments.try_index(inst.list + 1).unwrap();
+        if self.shape(first.ty) != NUMERIC || self.shape(second.ty) != NUMERIC {
+            return;
+        }
+        let right = self.read(self.spot(second.place), second.ty);
+        if !self.prover.prove(self.prover.not(self.prover.equal(right, self.prover.number(0)))) {
+            self.lowering.fail(inst.at, "cannot prove the divisor is not zero");
+        }
+        let range = self.range(first.ty);
+        if !range.signed {
+            return;
+        }
+        let left = self.read(self.spot(first.place), first.ty);
+        let lowest = self.prover.both(self.prover.equal(left, range.low), self.prover.equal(right, self.prover.number(-1)));
+        if !self.prover.prove(self.prover.not(lowest)) {
+            self.lowering.fail(inst.at, "cannot prove this is not `{self.lowering.show(first.ty)}::MIN` divided by -1");
         }
     }
 
@@ -1952,12 +2095,45 @@ impl Verifier {
         self.windows.clear();
     }
 
+    mut method& members(inst: Inst) -> Vec(Cell) {
+        let kept = Vec(Cell)::new();
+        for i in 0..inst.count {
+            let argument = *self.lowering.program.arguments.try_index(inst.list + i).unwrap();
+            let of = self.lowering.pointee(argument.ty);
+            if of == 0 || self.lowering.kind(argument.ty) != TypeInfo::REF || self.lowering.kind(of) == TypeInfo::UNION {
+                continue;
+            }
+            let pointer = self.read(self.spot(argument.place), self.lowering.raw);
+            if !self.aimed(pointer) {
+                continue;
+            }
+            let spot = self.target(pointer);
+            for j in 0..self.cells.len {
+                let cell = self.cells[j];
+                if cell.kind == Cell::TAG && cell.region == spot.region && cell.offset == spot.offset && self.lowering.is_member(cell.ty, of) {
+                    kept.push(cell);
+                }
+            }
+        }
+        kept
+    }
+
     mut method& disturb(inst: Inst) {
+        let members = self.members(inst);
+        self.stir(inst);
+        for i in 0..members.len {
+            self.label(members[i].spot(), members[i].ty, members[i].term);
+        }
+    }
+
+    mut method& stir(inst: Inst) {
         let sharing = false;
         for i in 0..inst.count {
             let argument = *self.lowering.program.arguments.try_index(inst.list + i).unwrap();
             if inst.kind != Inst::CALL {
-                self.handed(self.spot(argument.place), argument.ty);
+                if self.lowering.kind(argument.ty) != TypeInfo::REF || self.lowering.writes(argument.ty) {
+                    self.handed(self.spot(argument.place), argument.ty);
+                }
             } else if self.borrows.written(inst.number, i) {
                 self.passed(self.spot(argument.place), argument.ty, self.borrows.words(inst.number, i));
             }
@@ -2077,7 +2253,7 @@ impl Verifier {
             let written = inst.kind == Inst::CALL && self.borrows.written(inst.number, i);
             let kind = self.lowering.evaluator.types.all.try_index(argument.ty).unwrap().kind;
             let pointer = kind == TypeInfo::REF;
-            if far && ((inst.kind != Inst::CALL && kind != TypeInfo::MADE) || (written && shape == OPAQUE && !pointer) || self.lowering.sharing(argument.ty)) {
+            if far && ((inst.kind != Inst::CALL && kind != TypeInfo::MADE && (!pointer || self.lowering.writes(argument.ty))) || (written && shape == OPAQUE && !pointer) || self.lowering.sharing(argument.ty)) {
                 return STIRRED;
             }
             if far && written && pointer {
