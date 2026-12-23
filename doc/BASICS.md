@@ -70,8 +70,17 @@ An `impl<T, A>` repeats the names, and its members are for every `A`. An
 `impl` that names a type in a parameter's place holds members for those
 instances only: `impl<T> Buffer<T, Global>`, which the default lets one
 write `impl<T> Buffer<T>`, gives `Buffer<u8>::new()` and not
-`Buffer<u8, Arena>::new()`; `impl Buffer<u8>` holds what only bytes have. It
-cannot claim a trait, and a default in an `impl` header is refused.
+`Buffer<u8, Arena>::new()`; `impl Buffer<u8>` holds what only bytes have. A
+default in an `impl` header is refused.
+
+Such an `impl` may give those instances a trait: with `impl<T> Drop for
+Buffer<T>`, `Buffer<u8>` implements `Drop` and `Buffer<u8, Arena>` does not,
+so passing the second where a `Drop` is asked for is an error there. Inside
+a generic, `Buffer<T, A>` implements the trait only when an `impl` covers
+every `A` the generic allows. Two impls of one trait may not cover the same
+instance: `impl<T> Small for Pair<T, u8>` and `impl<U> Small for Pair<u16,
+U>` are refused at the second, which names `Pair<u16, u8>`. `!Copy` is for
+every instance or none.
 
 A trait is a set of members a type may implement:
 
@@ -91,6 +100,17 @@ member must have the declared signature, and is proven against the trait's
 contract: the trait's `where` must be enough for it and its `ensures` must
 give the trait's. A member the trait gives a body is inherited. A parameter
 bound `<T: Shape + Other>` is checked wherever the generic is applied.
+
+Two traits may declare a member of the same name, and a type may implement
+both: each trait's members are in that trait's part of the type. A name only
+one of them has is used bare, as before: `x.next()`, `X::Item`. A name two of
+them have is written through the trait, `X::Holder::Item`,
+`X::Tagged::label(&x)`, and the bare name is an error that lists the traits.
+Where the type came in through a bound, the bound says which: with `H:
+Holder`, `H::Item` and `holder.label()` are `Holder`'s whatever else the
+type implements; with `T: Holder + Tagged`, `T::Holder::label(value)`. A
+member written in an `impl` without a trait may not share a name with a
+trait's member, and one `impl Trait for X` gives each name once.
 
 A generic body is checked once, knowing `T` only by its bounds: it may call
 the bounds' members and `drop`, and cannot read its fields or compare it with

@@ -80,6 +80,10 @@ The members of an `impl` that fixes an argument (`impl<T> Vec<T, Global>`,
 `impl Pair<u8>`) are not in the abstract instance. Each such `impl` is swept
 in an instance of its own, where the fixed parameters are what it names and
 the rest are abstract, so `Vec<T>::new` is verified once too.
+A trait such an `impl` claims belongs to the instances where its arguments
+stand, that instance of its own among them and the fully abstract one not;
+when the abstract instance is made, two impls of one trait that fix no
+parameter differently are refused.
 
 ### A bound's member
 
