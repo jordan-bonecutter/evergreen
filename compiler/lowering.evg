@@ -1,6 +1,7 @@
 use applied::Applied;
 use builtin;
 use capture::Capture;
+use reason::Reason;
 use captures::Captures;
 use declaration::Declaration;
 use encode::encode;
@@ -91,6 +92,7 @@ type Lowering = struct {
     captures: Captures;
     captured: Span;
     enclosed: usize;
+    routine: usize;
 };
 
 impl Lowering {
@@ -164,6 +166,7 @@ impl Lowering {
             captures: Captures::new(),
             captured: Span { start: 0, count: 0 },
             enclosed: 0,
+            routine: 0,
         }
     }
 
@@ -623,6 +626,7 @@ impl Lowering {
             self.locals.push(Variable { name: name, operand: Operand::frame(ty, place, false) });
             incoming += padded(self.slots.try_index(place.slot).unwrap().size);
         }
+        self.routine = id;
         if self.captures.held.len != 0 {
             self.enclose(id);
         }
@@ -671,6 +675,7 @@ impl Lowering {
             let name = self.evaluator.binding(declaration.parameters, i).name;
             self.locals.push(Variable { name: name, operand: Operand::frame(ty, self.slot(ty, declaration.at), false) });
         }
+        self.routine = id;
         if self.captures.held.len != 0 {
             self.enclose(id);
         }
@@ -932,7 +937,7 @@ impl Lowering {
         }
         let numbers = self.numeric(left.ty, at) && self.numeric(right.ty, at);
         let truths = left.ty == self.known.boolean && right.ty == self.known.boolean;
-        let alike = left.ty == right.ty && (self.pointee(left.ty) != 0 || left.ty == self.meta);
+        let alike = left.ty == right.ty;
         let equality = operator == EQ || operator == NE;
         let related = if logical { truths } else { numbers || (equality && (truths || alike)) };
         if !related {
@@ -2747,7 +2752,7 @@ impl Lowering {
             return self.block(node, expected);
         }
         if kind == FUNCTION {
-            return self.closure(Function::of(&found), at);
+            return self.closure(Function::of(&found), node, at);
         }
         self.fail(at, "this exists only at compile time")
     }
@@ -2791,7 +2796,7 @@ impl Lowering {
         }
     }
 
-    mut method& closure(function: Function, at: usize) -> Operand {
+    mut method& closure(function: Function, node: usize, at: usize) -> Operand {
         if !self.catches(function.declaration) {
             self.fail(at, "this exists only at compile time");
         }
@@ -2802,7 +2807,7 @@ impl Lowering {
         for i in 0..self.captures.caught.len {
             let capture = *self.captures.caught.try_index(i).unwrap();
             let plain = !self.owning(capture.ty) && !self.writes(capture.ty);
-            capture.borrowed = capture.need == Capture::WRITES || !plain;
+            capture.borrowed = (!plain || capture.need == Capture::WRITES) && self.reused(capture, node, at);
             let held = self.holding(capture);
             let name = self.evaluator.tree.named(capture.name, at);
             let value = name;
@@ -2837,6 +2842,34 @@ impl Lowering {
         let known = self.evaluator.tree.known(ty, at);
         let initializers = self.evaluator.tree.list(&given);
         self.literal(Literal { ty: known, fields: initializers }, at)
+    }
+
+    mut method& reused(capture: Capture, node: usize, at: usize) -> bool {
+        let rank = self.rank(capture.name);
+        if self.kind(capture.ty) == TypeInfo::REF || (rank >= self.enclosed && rank < self.enclosed + self.captured.count) {
+            return true;
+        }
+        if self.loops.len != 0 && rank < self.loops.last().locals {
+            self.because(capture.name, Reason::LOOPED, at);
+            return true;
+        }
+        let limit = self.evaluator.tree.declarations.try_index(self.evaluator.functions.try_index(self.routine).unwrap().declaration).unwrap().body;
+        for i in node + 1..limit {
+            let found = self.evaluator.tree.nodes.try_index(i).unwrap();
+            if found.kind == NAME && Named::of(found).name == capture.name {
+                let later = found.at;
+                self.because(capture.name, Reason::USED, later);
+                return true;
+            }
+        }
+        false
+    }
+
+    mut method& because(name: str, why: usize, at: usize) {
+        let held = self.local(name).unwrap();
+        if !held.indirect {
+            self.captures.reasons.push(Reason { function: self.routine, slot: held.place.slot, why: why, at: at });
+        }
     }
 
     mut method& holding(capture: Capture) -> usize {
@@ -3227,7 +3260,8 @@ impl Lowering {
     }
 
     mut method& loop_body(node: usize, restated: Option(usize)) {
-        self.loops.push(Loop { exit: self.labels - 2, next: self.labels, restated: restated });
+        let named: usize = if restated.is_none() { 1 } else { 0 };
+        self.loops.push(Loop { exit: self.labels - 2, next: self.labels, restated: restated, locals: self.locals.len - named });
         self.open(Inst::open(Inst::BLOCK, self.slots.len));
         self.block(node, 0);
         self.close();

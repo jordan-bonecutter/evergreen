@@ -1,5 +1,7 @@
+use machine::has::BYTE_SHUFFLE;
 use machine::lanes::*;
 use std::jpeg::memory::store_word;
+use std::jpeg::packing::Packing;
 use std::zlib::common::bytes::word;
 
 fn weights(a: i16, b: i16) -> u16x8 {
@@ -36,10 +38,14 @@ fn put_quarter(out: &mut Vec(u8), at: usize, red_green: u8x16, blue: u8x16, high
     store_word(out, at + 16, (c2 >> 32) | (c3 << 16));
 }
 
-fn put_rgb(out: &mut Vec(u8), at: usize, red: u8x16, green: u8x16, blue: u8x16)
+fn put_rgb(out: &mut Vec(u8), at: usize, packing: &Packing, red: u8x16, green: u8x16, blue: u8x16)
     where at <= out.len && out.len - at >= 48
     ensures out.len == old(out.len)
 {
-    put_quarter(out, at, interleave_low_bytes(red, green), blue, false);
-    put_quarter(out, at + 24, interleave_high_bytes(red, green), blue, true);
+    if BYTE_SHUFFLE {
+        packing.put(out, at, red, green, blue);
+    } else {
+        put_quarter(out, at, interleave_low_bytes(red, green), blue, false);
+        put_quarter(out, at + 24, interleave_high_bytes(red, green), blue, true);
+    }
 }

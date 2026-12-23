@@ -1,9 +1,7 @@
 use std::http::framing::Framing;
 use std::http::framing::hexadecimal;
 use std::http::http_error::HttpError;
-use std::part::head;
-use std::part::tail;
-use std::part::until;
+use std::str::until;
 
 const LONGEST_LINE = 4096;
 
@@ -71,7 +69,7 @@ impl BodyDecoder {
             self.fail(HttpError::BODY_TOO_LARGE);
             return 0;
         }
-        into.push_str(head(bytes, count));
+        into.push_str(bytes.slice(0, count));
         self.room -= count;
         if self.phase == Self::COUNTED {
             self.left -= count;
@@ -84,8 +82,8 @@ impl BodyDecoder {
 
     mut method& end_line() {
         let line = self.line.as_str();
-        let text = if line.len != 0 && line.data[line.len - 1] == '\r' { head(line, line.len - 1) } else { line };
-        let size = hexadecimal(head(text, until(text, ";")).trim());
+        let text = if line.len != 0 && line.data[line.len - 1] == '\r' { line.slice(0, line.len - 1) } else { line };
+        let size = hexadecimal(text.slice(0, until(text, ";")).trim());
         let length = text.len;
         self.line.clear();
         if self.phase == Self::CHUNK_SIZE && size.is_some() {
@@ -107,7 +105,7 @@ impl BodyDecoder {
             self.fail(HttpError::BAD_CHUNK);
             return 0;
         }
-        self.line.push_str(head(bytes, end));
+        self.line.push_str(bytes.slice(0, end));
         if end == bytes.len {
             return end;
         }
@@ -119,7 +117,7 @@ impl BodyDecoder {
         let at: usize = 0;
         fact inside = at <= bytes.len;
         while at < bytes.len && self.is_reading() {
-            let rest = tail(bytes, at);
+            let rest = bytes.after(at);
             at += if self.phase <= Self::TO_CLOSE { self.copy(rest, into) } else { self.frame(rest) };
         }
         at

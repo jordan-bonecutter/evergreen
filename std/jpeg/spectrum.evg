@@ -1,8 +1,11 @@
 use std::jpeg::bits::Bits;
 use std::jpeg::block::ZIGZAG;
 use std::jpeg::frame::Frame;
+use std::jpeg::huffman::AHEAD;
 use std::jpeg::huffman::Huffman;
+use std::jpeg::huffman::MASK;
 use std::jpeg::quant::Quant;
+use std::zeroed::zeroed_words;
 
 const LARGEST_DC: u8 = 11;
 const BLOCK = 64;
@@ -40,7 +43,7 @@ impl Spectrum {
         for at in 0..frame.components.len {
             let component = *frame.components.try_index(at).unwrap();
             let width = frame.columns() * component.across;
-            spectrum.blocks.push(Vec(i16)::filled(0, width * frame.rows() * component.down * BLOCK));
+            spectrum.blocks.push(zeroed_words(width * frame.rows() * component.down * BLOCK));
             spectrum.widths.push(width);
             spectrum.quants.push(Option(Quant)::none());
         }
@@ -49,6 +52,10 @@ impl Spectrum {
 
     method& is_kept() -> bool {
         self.blocks.len > 0
+    }
+
+    method& quant(component: usize) -> Quant {
+        self.quants.try_index(component).unwrap().or(Quant { steps: [0; 64] })
     }
 
     mut method& latch(component: usize, quant: Quant) {
@@ -98,6 +105,17 @@ impl Spectrum {
         let at = start;
         while at <= end {
             bits.top_up();
+            let fast = ac.coefficients[(bits.peek(AHEAD) as usize) & MASK];
+            if fast != 0 {
+                bits.skip((fast & 255) as u64);
+                at += ((fast >> 8) & 15) as usize;
+                if at > end || at >= BLOCK {
+                    return false;
+                }
+                block[base + at] = (((fast >> 16) as u16 as i16 as i32) << (low as i32)) as i16;
+                at += 1;
+                continue;
+            }
             let symbol = ac.decode(bits);
             if symbol.is_none() {
                 return false;
@@ -113,7 +131,7 @@ impl Spectrum {
                 if at > end || at >= BLOCK {
                     return false;
                 }
-                block[base + (ZIGZAG[at] & 63) as usize] = (bits.take(size) << (low as i32)) as i16;
+                block[base + at] = (bits.take(size) << (low as i32)) as i16;
             }
             at += 1;
         }
@@ -145,10 +163,11 @@ impl Spectrum {
                     break;
                 }
                 while at <= end && at < BLOCK {
-                    let place = base + (ZIGZAG[at] & 63) as usize;
-                    bits.top_up();
-                    if block[place] != 0 {
-                        block[place] = corrected(block[place], bits, low);
+                    let place = base + at;
+                    let current = block[place];
+                    if current != 0 {
+                        bits.top_up();
+                        block[place] = corrected(current, bits, low);
                     } else {
                         zeros -= 1;
                         if zeros < 0 {
@@ -161,16 +180,19 @@ impl Spectrum {
                     if at > end || at >= BLOCK {
                         return false;
                     }
-                    block[base + (ZIGZAG[at] & 63) as usize] = value as i16;
+                    block[base + at] = value as i16;
                 }
                 at += 1;
             }
         }
         if *run > 0 {
             while at <= end && at < BLOCK {
-                let place = base + (ZIGZAG[at] & 63) as usize;
-                bits.top_up();
-                block[place] = corrected(block[place], bits, low);
+                let place = base + at;
+                let current = block[place];
+                if current != 0 {
+                    bits.top_up();
+                    block[place] = corrected(current, bits, low);
+                }
                 at += 1;
             }
             *run = *run - 1;
@@ -178,15 +200,14 @@ impl Spectrum {
         !bits.is_overrun()
     }
 
-    method& dequantized(component: usize, column: usize, row: usize, into: &mut array(i16, 64)) -> usize {
+    method& dequantized(component: usize, column: usize, row: usize, quant: &Quant, into: &mut array(i16, 64)) -> usize {
         let base = self.base(component, column, row);
         let block = self.blocks.try_index(component).unwrap();
         fitted(block, base);
-        let quant = self.quants.try_index(component).unwrap().or(Quant { steps: [0; 64] });
         let end: usize = 1;
         for at in 0..64 {
             let place = (ZIGZAG[at] & 63) as usize;
-            let value = block[base + place];
+            let value = block[base + at];
             into[place] = (value as i32 * quant.steps[at] as i32) as i16;
             if value != 0 {
                 end = at + 1;

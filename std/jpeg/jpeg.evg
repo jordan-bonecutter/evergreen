@@ -20,7 +20,6 @@ const RESTART: u8 = 0xdd;
 const SCAN: u8 = 0xda;
 const ADOBE: u8 = 0xee;
 const PRECISION: u8 = 8;
-const CMYK: u8 = 4;
 
 fn is_other_frame(marker: u8) -> bool {
     marker >= 0xc3 && marker <= 0xcf && marker != HUFFMAN && marker != ARITHMETIC
@@ -30,8 +29,8 @@ fn is_standalone(marker: u8) -> bool {
     marker == 0x01 || (marker >= 0xd0 && marker <= 0xd7)
 }
 
-fn is_rgb(adobe: str, otherwise: bool) -> bool {
-    if adobe.len >= 12 && adobe.slice(0, 5) == "Adobe" { adobe.data[11] == 0 } else { otherwise }
+fn transform(adobe: str, otherwise: Option(u8)) -> Option(u8) {
+    if adobe.len >= 12 && adobe.slice(0, 5) == "Adobe" { Option(u8)::some(adobe.data[11]) } else { otherwise }
 }
 
 fn decode(file: str) -> Decoded {
@@ -50,7 +49,7 @@ fn decoded_as(file: str, smooth: bool) -> Decoded {
     let tables = Tables::new();
     let found = Option(Picture)::none();
     let restart: usize = 0;
-    let rgb = false;
+    let adobe = Option(u8)::none();
     while true {
         let marker = cursor.marker();
         if marker.is_none() {
@@ -62,7 +61,7 @@ fn decoded_as(file: str, smooth: bool) -> Decoded {
                 return Decoded::err(Error::ORDER);
             }
             let picture = found.unwrap();
-            return decoded(picture.image(rgb), Error::DATA);
+            return decoded(picture.image(adobe.or(1)), Error::DATA);
         }
         if !is_standalone(kind) {
             let segment = cursor.segment();
@@ -74,7 +73,7 @@ fn decoded_as(file: str, smooth: bool) -> Decoded {
                 if found.is_some() {
                     return Decoded::err(Error::ORDER);
                 }
-                if data.len < 6 || data.data[0] != PRECISION || data.data[5] == CMYK {
+                if data.len < 6 || data.data[0] != PRECISION {
                     return Decoded::err(Error::UNSUPPORTED);
                 }
                 let frame = Frame::parse(data);
@@ -92,7 +91,7 @@ fn decoded_as(file: str, smooth: bool) -> Decoded {
                 }
                 restart = big16(data, 0);
             } else if kind == ADOBE {
-                rgb = is_rgb(data, rgb);
+                adobe = transform(data, adobe);
             } else if kind == SCAN {
                 if found.is_none() {
                     return Decoded::err(Error::ORDER);
@@ -102,7 +101,7 @@ fn decoded_as(file: str, smooth: bool) -> Decoded {
                 if !scan.ok {
                     return Decoded::err(scan.error());
                 }
-                if !picture.scan(&scan.unwrap(), cursor.entropy(), restart, rgb) {
+                if !picture.scan(&scan.unwrap(), cursor.entropy(), restart, adobe.or(1)) {
                     return Decoded::err(Error::DATA);
                 }
                 found = Option(Picture)::some(picture);

@@ -10,6 +10,7 @@ use passed::Passed;
 use lowering::Lowering;
 use ownership::destructor;
 use place::Place;
+use reason::Reason;
 use sized::Sized;
 use span::Span;
 use summary::Summary;
@@ -254,7 +255,7 @@ impl Borrows {
     }
 
     method& mask(low: usize, high: usize) -> usize {
-        if high <= low {
+        if high <= low || self.word_size == 0 {
             return 0;
         }
         let first = (low / self.word_size).min(LAST);
@@ -1797,6 +1798,19 @@ impl Borrows {
         if name.len != 0 { "`{name}`" } else if held { "this reference" } else { "a temporary" }
     }
 
+    method& why(lowering: &mut Lowering, slot: usize) -> String {
+        let found = lowering.captures.reason(*lowering.queue.try_index(self.current).unwrap(), slot);
+        if found.is_none() {
+            return "";
+        }
+        let name = self.title(lowering, slot, false);
+        let reason = found.unwrap();
+        if reason.why == Reason::LOOPED {
+            return "; {name} was made before the loop the closure at {lowering.evaluator.sources.place(reason.at)} is in, so the closure borrows it";
+        }
+        "; {name} is used again at {lowering.evaluator.sources.place(reason.at)}, so the closure borrows it"
+    }
+
     method& dangling(lowering: &mut Lowering, slot: usize, origin: usize, at: usize) {
         if self.quiet {
             return;
@@ -1804,7 +1818,8 @@ impl Borrows {
         let holder = self.title(lowering, slot, true);
         let target = self.title(lowering, self.areas.all.try_index(origin).unwrap().slot, false);
         let here = if at == 0 { lowering.program.routines.try_index(self.current).unwrap().slots.try_index(slot).unwrap().at } else { at };
-        lowering.fail(here, "{holder} refers to {target}, whose storage has been moved, dropped, reallocated or freed");
+        let why = self.why(lowering, self.areas.all.try_index(origin).unwrap().slot);
+        lowering.fail(here, "{holder} refers to {target}, whose storage has been moved, dropped, reallocated or freed{why}");
     }
 
     method& escapes(lowering: &mut Lowering, slot: usize, origin: usize, at: usize) {
@@ -1812,11 +1827,12 @@ impl Borrows {
             return;
         }
         let target = self.title(lowering, self.areas.all.try_index(origin).unwrap().slot, false);
+        let why = self.why(lowering, self.areas.all.try_index(origin).unwrap().slot);
         if slot == usize::MAX {
-            lowering.fail(at, "this returns a reference to {target}, which does not outlive the call");
+            lowering.fail(at, "this returns a reference to {target}, which does not outlive the call{why}");
         }
         let holder = self.title(lowering, slot, true);
-        lowering.fail(at, "a reference to {target} is stored through {holder}, but {target} does not outlive the call");
+        lowering.fail(at, "a reference to {target} is stored through {holder}, but {target} does not outlive the call{why}");
     }
 
     method& stale(lowering: &mut Lowering, loan: Loan, at: usize) {
@@ -1825,6 +1841,7 @@ impl Borrows {
         }
         let holder = self.title(lowering, self.areas.all.try_index(loan.holder).unwrap().slot, true);
         let target = self.title(lowering, self.areas.all.try_index(loan.origin).unwrap().slot, false);
-        lowering.fail(at, "{holder} still holds a reference to {target}, whose storage has been moved, dropped, reallocated or freed");
+        let why = self.why(lowering, self.areas.all.try_index(loan.origin).unwrap().slot);
+        lowering.fail(at, "{holder} still holds a reference to {target}, whose storage has been moved, dropped, reallocated or freed{why}");
     }
 }
