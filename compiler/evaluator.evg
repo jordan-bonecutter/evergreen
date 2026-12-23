@@ -71,6 +71,7 @@ type Evaluator = struct {
     constant: usize;
     constant_scope: usize;
     blame: usize;
+    applied: usize;
 };
 
 impl Evaluator {
@@ -111,6 +112,7 @@ impl Evaluator {
             constant: 0,
             constant_scope: 0,
             blame: 0,
+            applied: 0,
         };
         evaluator.functions.push(FnInfo::new(0, 0));
         evaluator.ops.push(OpInfo { emit: Value::unit(), operands: Value::unit(), result: Value::unit(), clobbers: Value::unit(), branch: Option(usize)::none(), immediate: Option(usize)::none(), branch_immediate: Option(usize)::none(), count: 0, has_result: false, function: 0, opposite: Option(usize)::none(), asked: false, quotient: false, remainder: false, negation: false });
@@ -207,7 +209,10 @@ impl Evaluator {
         }
         self.scopes.slots.try_index(slot).unwrap().state = Slot::BUSY;
         let item = self.tree.item(self.scopes.tables.try_index(self.scopes.all.try_index(scope).unwrap().table).unwrap().list, index);
+        let applied = self.applied;
+        self.applied = 0;
         let value = self.item(item, scope, name);
+        self.applied = applied;
         if self.flow == flow::RUNTIME {
             self.scopes.slots.try_index(slot).unwrap().state = Slot::UNEVALUATED;
             return value;
@@ -1295,7 +1300,12 @@ impl Evaluator {
                 self.fail(at, "this does not meet the `where` of `{self.tree.declarations.try_index(declaration).unwrap().name}`");
             }
         }
+        let applied = self.applied;
+        if applied == 0 {
+            self.applied = at;
+        }
         let value = self.block(self.tree.declarations.try_index(declaration).unwrap().body, scope);
+        self.applied = applied;
         if scope < self.scopes.all.len && self.scopes.all[scope].captured {
             if tainted {
                 self.marks.insert(scope, !canonical);
