@@ -38,7 +38,11 @@ counter, is not something to prove.
 ## A generic is verified once
 
 Before the first `Vec<usize>` is lowered, `Vec` is applied to an abstract
-`T` and every member of that instance is lowered, checked and verified. The
+`T`. A generic the program's own files declare has every member of that
+instance lowered, checked and verified. A generic from a library has a
+member of it lowered, checked and verified when the same declaration is
+first lowered for some type: a library member the program never calls is
+not lowered, so that compile does not check its proof. The
 abstract `T` is the worst case of a type: it is opaque bytes of unknown size
 that may own, lend and write, it has only its bounds' members, and
 `size_of(T)` and `needs_drop(T)` lower to unknown values, so both arms of an

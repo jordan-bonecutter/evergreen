@@ -77,6 +77,8 @@ type Lowering = struct {
     adopted: usize;
     relays: HashMap(usize, usize);
     generalized: HashMap(usize, bool);
+    waiting: Vec(usize);
+    used: bool;
     granted: bool;
     invariants: HashMap(usize, usize);
     facted: Vec(usize);
@@ -155,6 +157,8 @@ impl Lowering {
             adopted: 0,
             relays: HashMap(usize, usize)::new(),
             generalized: HashMap(usize, bool)::new(),
+            waiting: Vec(usize)::new(),
+            used: false,
             granted: false,
             invariants: HashMap(usize, usize)::new(),
             facted: Vec(usize)::new(),
@@ -1278,9 +1282,11 @@ impl Lowering {
             return;
         }
         self.generalized.insert(template, true);
+        let used = self.used;
+        self.used = !self.evaluator.owned(scope);
         let made = self.evaluator.abstract(declaration, scope, 0);
         if made.kind == Value::FUNCTION {
-            self.request(made.id());
+            self.want(made.id());
         } else if made.kind == Value::TYPE && self.kind(made.id()) != TypeInfo::TRAIT {
             self.sweep(self.evaluator.types.all.try_index(made.id()).unwrap().scope);
             let only = self.evaluator.types.all.try_index(made.id()).unwrap().only;
@@ -1297,6 +1303,23 @@ impl Lowering {
                 }
             }
         }
+        self.used = used;
+    }
+
+    mut method& want(id: usize) {
+        let declaration = self.evaluator.functions.try_index(id).unwrap().declaration;
+        if !self.used {
+            self.request(id);
+            return;
+        }
+        while self.waiting.len <= declaration {
+            self.waiting.push(0);
+        }
+        if *self.waiting.try_index(declaration).unwrap() != 0 {
+            self.request(id);
+            return;
+        }
+        *self.waiting.try_index(declaration).unwrap() = id;
     }
 
     mut method& sweep(scope: usize) {
@@ -1309,7 +1332,7 @@ impl Lowering {
                 if found.generic {
                     self.abstracted(declaration, scope);
                 } else if !found.ideal && !found.is_op && !found.prop && found.body != NONE {
-                    self.request(self.evaluator.function(declaration, scope));
+                    self.want(self.evaluator.function(declaration, scope));
                 }
             } else if node.kind == CONST {
                 let value = self.evaluator.slot(scope, index, Let::of(&node).name, node.at);
@@ -1330,6 +1353,12 @@ impl Lowering {
             }
             self.indexes[id] = Option(usize)::some(0);
             self.generalize(self.evaluator.functions.try_index(id).unwrap().scope);
+            let declaration = self.evaluator.functions.try_index(id).unwrap().declaration;
+            if declaration < self.waiting.len && *self.waiting.try_index(declaration).unwrap() != 0 {
+                let general = *self.waiting.try_index(declaration).unwrap();
+                *self.waiting.try_index(declaration).unwrap() = 0;
+                self.request(general);
+            }
             *self.indexes.try_index(id).unwrap() = Option(usize)::some(self.queue.len);
             self.queue.push(id);
         }
