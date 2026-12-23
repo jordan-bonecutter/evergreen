@@ -53,6 +53,8 @@ type Backend = struct {
     kept: u64;
     saved: u64;
     saves: isize;
+    late: Vec(usize);
+    entered: bool;
 };
 
 impl Backend {
@@ -119,6 +121,8 @@ impl Backend {
             returns: returns,
             saved: 0,
             saves: 0,
+            late: Vec(usize)::new(),
+            entered: false,
         }
     }
 
@@ -491,21 +495,46 @@ impl Backend {
         }
         self.number(size as isize);
         self.put(self.encoders.enter, 1);
-        self.preserve(self.encoders.store_frame);
+        self.entered = false;
+        self.late.clear();
         for i in 0..routine.slots.len {
             self.arrive(i, routine.slots.try_index(i).unwrap().incoming.is_some(), routine.slots.try_index(i).unwrap().size);
         }
         self.labels.clear();
         let at: usize = 0;
         while at < routine.insts.len {
+            if !self.entered && at >= self.homes.prefix {
+                self.enter(routine);
+            }
             at += self.step(routine, at);
         }
+    }
+
+    mut method& enter(routine: &Routine) {
+        self.entered = true;
+        self.preserve(self.encoders.store_frame);
+        let i: usize = 0;
+        while i < self.late.len {
+            let slot = self.late[i];
+            self.trade(slot);
+            self.arrive(slot, true, routine.slots.try_index(slot).unwrap().size);
+            i += 1;
+        }
+    }
+
+    mut method& trade(slot: usize) {
+        let home = *self.homes.registers.try_index(slot).unwrap();
+        *self.homes.registers.try_index(slot).unwrap() = *self.homes.carriers.try_index(slot).unwrap();
+        *self.homes.carriers.try_index(slot).unwrap() = home;
     }
 
     mut method& arrive(slot: usize, given: bool, size: usize) {
         let home = *self.homes.registers.try_index(slot).unwrap();
         let carrier = *self.homes.carriers.try_index(slot).unwrap();
-        if carrier.is_some() && home.is_some() {
+        if given && !self.entered && home.is_some() && home.unwrap() < self.homes.bound {
+            self.late.push(slot);
+            self.trade(slot);
+        } else if carrier.is_some() && home.is_some() {
             self.carry(home.unwrap(), carrier.unwrap(), 8);
         } else if carrier.is_some() {
             self.frame(self.encoders.store_frame, carrier.unwrap(), *self.offsets.try_index(slot).unwrap(), size);
@@ -1098,7 +1127,9 @@ impl Backend {
         } else {
             self.send(16, inst.from, inst.size);
         }
-        self.preserve(self.encoders.load_frame);
+        if self.entered {
+            self.preserve(self.encoders.load_frame);
+        }
         self.put(self.encoders.leave, 0);
     }
 }
