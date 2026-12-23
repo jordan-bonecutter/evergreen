@@ -185,6 +185,12 @@ for i in 0..v.len { v[i] += 1; }
 let node = *nodes.try_index(id).unwrap();
 ```
 
+`a / b` and `a % b` on integers are obligations the same way: `b != 0`, and
+on a signed type not `MIN / -1`, the two cases where the machine traps. A
+literal divisor costs nothing. A divisor known only at run time asks instead:
+`a.checked_div(b)` and `a.checked_rem(b)` are an `Option`. Floats divide
+freely.
+
 A loop forgets what is known about the memory its body can write: what a
 pointer it stores through, or a reference it hands to a call that writes it,
 can reach. So `v.len` survives a loop that writes `v`'s items or pushes to
