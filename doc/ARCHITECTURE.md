@@ -42,7 +42,13 @@ Before the first `Vec<usize>` is lowered, `Vec` is applied to an abstract
 instance lowered, checked and verified. A generic from a library has a
 member of it lowered, checked and verified when the same declaration is
 first lowered for some type: a library member the program never calls is
-not lowered, so that compile does not check its proof. The
+not lowered, so that compile does not check its proof.
+`tests/library.sh`, which `verify.sh` runs, checks them all: `--library`
+takes every file it is given as the program's own and stops after
+verifying, with no `main`, so every function and every member of every
+generic in `core`, `std`, the machine and the platform is lowered, checked
+and verified, once for each machine and platform (files that need another
+machine or platform are left out by name there). The
 abstract `T` is the worst case of a type: it is opaque bytes of unknown size
 that may own, lend and write, it has only its bounds' members, and
 `size_of(T)` and `needs_drop(T)` lower to unknown values, so both arms of an

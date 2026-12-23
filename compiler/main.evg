@@ -35,10 +35,21 @@ fn main() {
         machine: join(options.home, "machines/{options.machine}".leak()),
         platform: join(options.home, "platforms/{options.platform}".leak()),
         program: parent(options.input),
+        library: options.library,
     });
     let machine = evaluator.target_module("machine");
     evaluator.types.pointer_size = pointer_size(&mut evaluator, machine);
     let registers = evaluator.member(machine, "registers", 0).is_some();
+    if options.library {
+        for index in 0..options.inputs.len {
+            evaluator.load(*options.inputs.try_index(index).unwrap(), 0);
+        }
+        let lowering = Lowering::new(&mut evaluator);
+        let check = Check::new(&mut lowering);
+        check.all();
+        Verifier::new(&mut lowering, &mut check.borrows).all();
+        return;
+    }
     let program = evaluator.load(options.input, 0);
     let main = evaluator.function_named(program, "main", 0);
     if main.is_none() {
