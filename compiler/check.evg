@@ -296,7 +296,11 @@ impl Check {
 
     method& gone(slot: usize, at: usize) -> never {
         let here = if at == 0 { self.slot(slot).at } else { at };
-        self.fail(here, "{self.named(slot)} is used after it was moved at {self.lowering.evaluator.sources.place(*self.moves.try_index(slot).unwrap())}")
+        let moved = *self.moves.try_index(slot).unwrap();
+        if moved == 0 {
+            self.fail(here, "{self.named(slot)} is used before it holds a value");
+        }
+        self.fail(here, "{self.named(slot)} is used after it was moved at {self.lowering.evaluator.sources.place(moved)}")
     }
 
     mut method& write(place: Place, size: usize, index: usize) {
@@ -304,7 +308,7 @@ impl Check {
         let start = self.extra.len;
         for i in 0..parts.count {
             let leaf = self.leaf(parts, i);
-            if leaf.within(place.offset, size) {
+            if leaf.within(place.offset, size) || (leaf.offset == place.offset && self.kind(leaf.ty) == TypeInfo::UNION) {
                 if *self.live.try_index(*self.starts.try_index(place.slot).unwrap() + i).unwrap() {
                     self.dropped(place.slot, i);
                 }
