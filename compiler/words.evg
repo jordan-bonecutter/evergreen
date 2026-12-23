@@ -1,0 +1,239 @@
+use evaluator::Evaluator;
+use homes::Homes;
+use homes::bit;
+use inst::Inst;
+use op_info::OpInfo;
+use place::Place;
+use program::Program;
+use routine::Routine;
+use sized::Sized;
+use storage::Storage;
+use type_info::TypeInfo;
+use value::Value;
+
+type Words = struct {
+    shapes: Vec(u32);
+    first: Vec(usize);
+    apart: Vec(bool);
+    given: Vec(u32);
+    results: Vec(u32);
+    takes: usize;
+    output: Vec(Inst);
+};
+
+impl Words {
+    const MOST = 3;
+    const RETURNED = 2;
+    const UNKNOWN = 0xFFFFFFFF;
+    const REFUSED = 63;
+
+    fn new() -> Self {
+        Self { shapes: Vec(u32)::new(), first: Vec(usize)::new(), apart: Vec(bool)::new(), given: Vec(u32)::new(), results: Vec(u32)::new(), takes: 0, output: Vec(Inst)::new() }
+    }
+
+    mut method& shape(evaluator: &mut Evaluator, ty: usize, size: usize) -> u32 {
+        while self.shapes.len <= ty {
+            self.shapes.push(UNKNOWN);
+        }
+        if self.shapes[ty] == UNKNOWN {
+            self.shapes[ty] = shaped(evaluator, ty);
+        }
+        if evaluator.types.all.try_index(ty).unwrap().size == size { *self.shapes.try_index(ty).unwrap() } else { 0 }
+    }
+
+    mut method& survey(evaluator: &mut Evaluator, program: &Program) {
+        for index in 0..program.routines.len {
+            let routine = program.routines.index(index);
+            self.first.push(self.given.len);
+            let apart = false;
+            let slot: usize = 0;
+            while slot < routine.slots.len && routine.slots[slot].incoming.is_some() {
+                self.given.push(self.shape(evaluator, routine.slots[slot].ty, routine.slots[slot].size));
+                apart = apart || *self.given.last() != 0;
+                slot += 1;
+            }
+            self.apart.push(apart);
+            self.results.push(self.returned(evaluator, routine));
+        }
+        self.first.push(self.given.len);
+    }
+
+    mut method& returned(evaluator: &mut Evaluator, routine: &Routine) -> u32 {
+        let at = routine.insts.len;
+        while at > 0 {
+            at -= 1;
+            let inst = routine.insts.try_index(at).unwrap();
+            if inst.kind == Inst::RETURN {
+                let shape = self.shape(evaluator, inst.ty, inst.size);
+                return if length(shape, RETURNED) != 0 { 0 } else { shape };
+            }
+        }
+        0
+    }
+
+    method& taken(routine: usize, parameter: usize) -> u32 {
+        let start = *self.first.try_index(routine).unwrap();
+        if start + parameter < *self.first.try_index(routine + 1).unwrap() { *self.given.try_index(start + parameter).unwrap() } else { 0 }
+    }
+
+    mut method& arrive(routine: &mut Routine, index: usize, own: u32) {
+        if !*self.apart.try_index(index).unwrap() && own == 0 {
+            return;
+        }
+        for slot in 0..*self.first.try_index(index + 1).unwrap() - *self.first.try_index(index).unwrap() {
+            let shape = self.taken(index, slot);
+            let old = *routine.slots.try_index(slot).unwrap();
+            let offset = old.incoming.unwrap() - (own != 0) as usize * Homes::WORD;
+            routine.slots.try_index(slot).unwrap().incoming = if shape == 0 { Option(usize)::some(offset) } else { Option(usize)::none() };
+            let word: usize = 0;
+            while length(shape, word) != 0 {
+                let size = length(shape, word);
+                routine.slots.push(Storage { size: size, alignment: size, incoming: Option(usize)::some(offset + word * Homes::WORD), ty: old.ty, name: old.name, at: old.at });
+                self.output.push(Inst::copy(Place { slot: slot, offset: word * Homes::WORD }, Place { slot: routine.slots.len - 1, offset: 0 }, size));
+                word += 1;
+            }
+        }
+    }
+
+    mut method& depart(routine: &mut Routine, arguments: &mut Vec(Sized), own: u32) -> bool {
+        let grown = false;
+        for at in 0..routine.insts.len {
+            let inst = routine.insts[at];
+            if inst.kind == Inst::RETURN && inst.size != 0 && own != 0 {
+                routine.insts[at].size = length(own, 0);
+                grown = true;
+            }
+            if inst.kind != Inst::CALL {
+                continue;
+            }
+            let shape = *self.results.try_index(inst.number).unwrap();
+            if shape != 0 && inst.size != 0 {
+                routine.insts[at].size = length(shape, 0);
+                routine.insts[at].ty = 0;
+                grown = true;
+            }
+            if !*self.apart.try_index(inst.number).unwrap() {
+                continue;
+            }
+            let list = arguments.len;
+            for i in 0..inst.count {
+                let argument = *arguments.try_index(inst.list + i).unwrap();
+                let shape = self.taken(inst.number, i);
+                if shape == 0 {
+                    arguments.push(argument);
+                }
+                let word: usize = 0;
+                while length(shape, word) != 0 {
+                    arguments.push(Sized { place: shifted(argument.place, word), size: length(shape, word), ty: 0 });
+                    word += 1;
+                }
+            }
+            routine.insts[at].list = list;
+            routine.insts[at].count = arguments.len - list;
+        }
+        grown
+    }
+
+    mut method& grow(routine: &mut Routine, arguments: &mut Vec(Sized), own: u32) {
+        for at in 0..routine.insts.len {
+            let inst = routine.insts[at];
+            let shape = if inst.kind == Inst::CALL && inst.size != 0 { *self.results.try_index(inst.number).unwrap() } else { 0 };
+            if inst.kind == Inst::RETURN && inst.size != 0 && own != 0 {
+                arguments.push(Sized { place: shifted(inst.from, 1), size: length(own, 1), ty: 0 });
+                let give = Inst::invoke(Inst::OP, self.takes + 1, arguments.len - 1, 1, Place::none(), 0);
+                give.at = inst.at;
+                self.output.push(give);
+            }
+            self.output.push(inst);
+            if shape != 0 {
+                let take = Inst::invoke(Inst::OP, self.takes, 0, 0, shifted(inst.to, 1), length(shape, 1));
+                take.at = inst.at;
+                self.output.push(take);
+            }
+        }
+        routine.insts = self.output.take();
+    }
+}
+
+fn shifted(place: Place, words: usize) -> Place {
+    Place { slot: place.slot, offset: place.offset + words * Homes::WORD }
+}
+
+fn carried(evaluator: &mut Evaluator, register: usize, take: bool) -> OpInfo {
+    OpInfo {
+        emit: Value::list(0, 0),
+        operands: if take { Value::list(0, 0) } else { Value::list(register, 1) },
+        result: if take { *evaluator.values.try_index(register).unwrap() } else { Value::unit() },
+        clobbers: Value::list(0, 0),
+        branch: Option(usize)::none(),
+        immediate: Option(usize)::none(),
+        branch_immediate: Option(usize)::none(),
+        fold: 0,
+        within: 0,
+        count: if take { 0 } else { 1 },
+        has_result: take,
+        function: 0,
+        opposite: Option(usize)::none(),
+        asked: false,
+        quotient: false,
+        remainder: false,
+        negation: false,
+        rule: Option(usize)::none(),
+    }
+}
+
+fn length(shape: u32, word: usize) -> usize {
+    if word < Words::MOST { ((shape >> (word * Homes::WORD) as u32) & 0xFF) as usize } else { 0 }
+}
+
+fn shaped(evaluator: &mut Evaluator, ty: usize) -> u32 {
+    let size = evaluator.types.all.try_index(ty).unwrap().size;
+    if size <= Homes::WORD || size > Words::MOST * Homes::WORD {
+        return 0;
+    }
+    let cover = covered(evaluator, ty, 0);
+    let shape: u32 = 0;
+    for word in 0..(size + Homes::WORD - 1) / Homes::WORD {
+        let bytes = (cover >> (word * Homes::WORD) as u64) & 0xFF;
+        let length: u32 = if bytes == 0xFF { 8 } else if bytes == 0x0F { 4 } else if bytes == 3 { 2 } else if bytes == 1 { 1 } else { 0 };
+        if length == 0 || cover & bit(Words::REFUSED) != 0 {
+            return 0;
+        }
+        shape = shape | length << (word * Homes::WORD) as u32;
+    }
+    shape
+}
+
+fn covered(evaluator: &mut Evaluator, ty: usize, base: usize) -> u64 {
+    let info = *evaluator.types.all.try_index(ty).unwrap();
+    if info.kind != TypeInfo::STRUCT {
+        return if info.float && info.size > Homes::WORD { bit(Words::REFUSED) } else { (bit(info.size) - 1) << base as u64 };
+    }
+    let fields = evaluator.fields(ty, 0);
+    let cover: u64 = 0;
+    for i in 0..fields.count {
+        let field = evaluator.types.field(fields, i);
+        cover = cover | covered(evaluator, field.ty, base + field.offset);
+    }
+    cover
+}
+
+fn part(evaluator: &mut Evaluator, program: &mut Program) {
+    let words = Words::new();
+    let machine = evaluator.target_module("machine");
+    let registers = evaluator.call(evaluator.target_function(machine, "registers"), 0, 0).span();
+    words.takes = evaluator.ops.len;
+    program.takes = words.takes;
+    evaluator.ops.push(carried(evaluator, registers.start + 1, true));
+    evaluator.ops.push(carried(evaluator, registers.start + 1, false));
+    words.survey(evaluator, program);
+    let count = program.routines.len;
+    fact kept = program.routines.len == count;
+    for index in 0..count {
+        let own = *words.results.try_index(index).unwrap();
+        words.arrive(&mut program.routines[index], index, own);
+        if words.depart(&mut program.routines[index], &mut program.arguments, own) || !words.output.is_empty() {
+            words.grow(&mut program.routines[index], &mut program.arguments, own);
+        }
+    }
+}
