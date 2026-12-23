@@ -8,6 +8,9 @@ use sized::Sized;
 type Sinks = struct {
     purity: Purity;
     exposed: Vec(bool);
+    written: Vec(usize);
+    earliest: Vec(usize);
+    latest: Vec(usize);
     needed: Vec(usize);
     defined: Vec(usize);
     stamp: usize;
@@ -20,6 +23,9 @@ impl Sinks {
         Self {
             purity: Purity::new(),
             exposed: Vec(bool)::new(),
+            written: Vec(usize)::new(),
+            earliest: Vec(usize)::new(),
+            latest: Vec(usize)::new(),
             needed: Vec(usize)::new(),
             defined: Vec(usize)::new(),
             stamp: 0,
@@ -28,13 +34,19 @@ impl Sinks {
         }
     }
 
-    mut method& survey(routine: &Routine) {
+    mut method& survey(routine: &Routine, arguments: &Vec(Sized)) {
         self.exposed.clear();
+        self.written.clear();
+        self.earliest.clear();
+        self.latest.clear();
         self.needed.clear();
         self.defined.clear();
         self.stamp = 0;
         for slot in 0..routine.slots.len {
             self.exposed.push(false);
+            self.written.push(routine.slots.index(slot).incoming.is_some() as usize);
+            self.earliest.push(usize::MAX);
+            self.latest.push(0);
             self.needed.push(0);
             self.defined.push(0);
         }
@@ -43,7 +55,34 @@ impl Sinks {
             if inst.kind == Inst::ADDRESS {
                 self.exposed[inst.from.slot] = true;
             }
+            if inst.writes() {
+                self.written[inst.to.slot] += 1;
+            }
         }
+        self.place(&routine.insts, arguments);
+    }
+
+    mut method& place(insts: &Vec(Inst), arguments: &Vec(Sized)) {
+        for slot in 0..self.earliest.len {
+            self.earliest[slot] = usize::MAX;
+            self.latest[slot] = 0;
+        }
+        for at in 0..insts.len {
+            let inst = insts.index(at);
+            if inst.kind == Inst::OP || inst.kind == Inst::CALL {
+                for i in 0..inst.count {
+                    self.read(arguments.index(inst.list + i).place.slot, at);
+                }
+            } else {
+                self.read(inst.from.slot, at);
+                self.read(inst.pointer.slot, at);
+            }
+        }
+    }
+
+    mut method& read(slot: usize, at: usize) {
+        self.earliest[slot] = self.earliest[slot].min(at);
+        self.latest[slot] = at;
     }
 
     mut method& sink(evaluator: &mut Evaluator, arguments: &Vec(Sized), insts: &mut Vec(Inst)) {
@@ -64,6 +103,7 @@ impl Sinks {
         for i in at..end {
             self.reads(insts[i], arguments);
         }
+        let close = closing(insts, end);
         let start = at;
         let depth: usize = 0;
         let clobbered = false;
@@ -84,7 +124,7 @@ impl Sinks {
                 break;
             }
             start -= 1;
-            if self.free(evaluator, arguments, inst, clobbered) {
+            if self.free(evaluator, arguments, inst, clobbered) && self.written[inst.to.slot] == 1 && self.earliest[inst.to.slot] > start && self.latest[inst.to.slot] < close {
                 self.sunk.push(inst);
                 continue;
             }
@@ -108,6 +148,7 @@ impl Sinks {
         for i in 0..self.sunk.len {
             insts[end - i] = self.sunk[i];
         }
+        self.place(insts, arguments);
     }
 
     mut method& free(evaluator: &mut Evaluator, arguments: &Vec(Sized), inst: Inst, clobbered: bool) -> bool {
@@ -168,12 +209,29 @@ fn returning(insts: &Vec(Inst), at: usize) -> usize {
             return 0;
         } else if inst.kind == Inst::END {
             if depth == 0 {
-                return if insts.index(i - 1).kind == Inst::RETURN { i } else { 0 };
+                let last = insts.index(i - 1).kind;
+                return if last == Inst::RETURN || last == Inst::BRANCH { i } else { 0 };
             }
             depth -= 1;
         }
     }
     0
+}
+
+fn closing(insts: &Vec(Inst), end: usize) -> usize {
+    let depth: usize = 0;
+    for i in end + 1..insts.len {
+        let inst = insts.index(i);
+        if inst.opens() {
+            depth += 1;
+        } else if inst.kind == Inst::END {
+            if depth == 0 {
+                return i;
+            }
+            depth -= 1;
+        }
+    }
+    insts.len
 }
 
 fn straight(insts: &Vec(Inst), end: usize) -> bool {
@@ -199,7 +257,7 @@ fn straight(insts: &Vec(Inst), end: usize) -> bool {
 fn sink(evaluator: &mut Evaluator, program: &mut Program) {
     let sinks = Sinks::new();
     for index in 0..program.routines.len {
-        sinks.survey(&program.routines[index]);
+        sinks.survey(&program.routines[index], &program.arguments);
         let insts = program.routines[index].insts.take();
         sinks.sink(evaluator, &program.arguments, &mut insts);
         program.routines[index].insts = insts;
