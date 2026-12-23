@@ -554,7 +554,9 @@ impl Backend {
         let test = at + decided as usize;
         let asked = *routine.insts.try_index(test).unwrap();
         if asked.kind != Inst::IF {
-            self.inst(inst);
+            if inst.kind != Inst::BRANCH || !self.falls(routine, at) {
+                self.inst(inst);
+            }
             return 1;
         }
         let encoder = self.encoders.jump_if_zero;
@@ -581,6 +583,19 @@ impl Backend {
         let pending = self.compare(encoder, Option(usize)::some(first), second, constant, 0);
         self.open(Inst::IF, pending);
         test + 1 - start
+    }
+
+    method& falls(routine: &Routine, at: usize) -> bool {
+        let depth = routine.insts.try_index(at).unwrap().number;
+        if depth >= self.labels.len || self.labels[self.labels.len - 1 - depth].kind == Inst::LOOP || at + depth + 1 >= routine.insts.len {
+            return false;
+        }
+        for i in at + 1..at + depth + 2 {
+            if routine.insts.try_index(i).unwrap().kind != Inst::END {
+                return false;
+            }
+        }
+        true
     }
 
     mut method& compared(routine: &Routine, at: usize) -> Option(u64) {

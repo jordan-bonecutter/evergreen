@@ -6,10 +6,13 @@ type Inline = struct {
     program: &mut Program;
     states: Vec(usize);
     sites: Vec(usize);
+    callers: Vec(Option(usize));
+    shared: Vec(bool);
     returns: Vec(bool);
     apart: Vec(bool);
     called: Vec(bool);
     roomy: bool;
+    looping: Vec(bool);
     caller: usize;
     addressed: Vec(bool);
     read: Vec(bool);
@@ -23,28 +26,42 @@ impl Inline {
     const SMALL = 2;
     const LEAF = 3;
     const LARGE = 4;
+    const HOT = 5;
     const LIMIT = 25;
     const ALONE = 300;
     const GROWTH = 100;
+    const OWN = 128;
 
     fn new(program: &mut Program, apart: Vec(bool)) -> Self {
         let sites = Vec(usize)::filled(0, program.routines.len);
+        let callers = Vec(Option(usize))::filled(Option(usize)::none(), program.routines.len);
+        let shared = Vec(bool)::filled(false, program.routines.len);
         let returns = Vec(bool)::new();
         for i in 0..program.routines.len {
             returns.push(program.routines[i].returns());
             let insts = &program.routines[i].insts;
             for j in 0..insts.len {
                 if insts[j].kind == Inst::CALL {
-                    *sites.try_index(insts[j].number).unwrap() += 1;
+                    let callee = insts[j].number;
+                    *sites.try_index(callee).unwrap() += 1;
+                    let first = *callers.try_index(callee).unwrap();
+                    if first.is_none() {
+                        *callers.try_index(callee).unwrap() = Option(usize)::some(i);
+                    } else if first.unwrap() != i {
+                        *shared.try_index(callee).unwrap() = true;
+                    }
                 }
             }
         }
         Self {
             sites: sites,
+            callers: callers,
+            shared: shared,
             returns: returns,
             apart: apart,
             called: Vec(bool)::filled(false, program.routines.len),
             roomy: false,
+            looping: Vec(bool)::new(),
             states: Vec(usize)::filled(UNSEEN, program.routines.len),
             program: program,
             caller: 0,
@@ -74,7 +91,12 @@ impl Inline {
         let routine = self.program.routines.try_index(index).unwrap();
         let length = routine.insts.len;
         let spare = length <= ALONE && length * *self.sites.try_index(index).unwrap() <= length + GROWTH && self.leaf(index);
-        *self.states.try_index(index).unwrap() = if *self.called.try_index(index).unwrap() || !*self.returns.try_index(index).unwrap() || *self.apart.try_index(index).unwrap() { LARGE } else if length <= LIMIT { SMALL } else if spare { LEAF } else { LARGE };
+        *self.states.try_index(index).unwrap() = if *self.called.try_index(index).unwrap() || !*self.returns.try_index(index).unwrap() || *self.apart.try_index(index).unwrap() { LARGE } else if length <= LIMIT { SMALL } else if spare { LEAF } else if length <= OWN && self.alone(index) { HOT } else { LARGE };
+    }
+
+    method& alone(index: usize) -> bool {
+        let caller = *self.callers.try_index(index).unwrap();
+        caller.is_some() && caller.unwrap() != index && !*self.shared.try_index(index).unwrap()
     }
 
     method& leaf(index: usize) -> bool {
@@ -109,8 +131,14 @@ impl Inline {
                 *self.read.try_index(insts[i].number).unwrap() = true;
             }
         }
+        self.looping.clear();
         for i in 0..insts.len {
             self.step(insts[i]);
+            if insts[i].opens() {
+                self.looping.push(insts[i].kind == Inst::LOOP || (self.looping.len != 0 && *self.looping.last()));
+            } else if insts[i].kind == Inst::END {
+                self.looping.pop();
+            }
         }
         self.program.routines.try_index(index).unwrap().insts = self.output.take();
     }
@@ -118,7 +146,7 @@ impl Inline {
     mut method& step(inst: Inst) {
         if inst.kind != Inst::CALL {
             self.output.push(inst);
-        } else if *self.states.try_index(inst.number).unwrap() == SMALL || (self.roomy && *self.states.try_index(inst.number).unwrap() == LEAF) {
+        } else if *self.states.try_index(inst.number).unwrap() == SMALL || (self.roomy && *self.states.try_index(inst.number).unwrap() == LEAF) || (*self.states.try_index(inst.number).unwrap() == HOT && self.looping.len != 0 && *self.looping.last()) {
             self.splice(inst);
         } else {
             *self.called.try_index(inst.number).unwrap() = true;

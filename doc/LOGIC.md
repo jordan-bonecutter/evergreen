@@ -167,6 +167,7 @@ promises `result.value as T == value` and `unwrap` promises it back.
 If `a == b` then anything computed from `a` equals the same thing computed
 from `b`: `f(a) == f(b)`, `a.len == b.len`, `data[a] == data[b]`. The solver
 keeps groups of things known to be equal and merges groups as it learns more.
+A known `p || q` about `a` proves the same `p || q` about an equal `b`.
 A contradiction is two things in one group that are known to differ.
 
 This is what lets a fact about `self.len` survive when you copy it into
@@ -347,9 +348,11 @@ through, and calls only lemmas; two lemmas cannot call each other. Each of
 these would let `ensures false` be proven by code that never returns.
 
 A proof by cases returns in every case, one `if` each, which keeps every
-goal small. `std::utf8::joined` (two valid runs copied end to end are
-valid) and `std::utf8::cut` (a valid run cut before a byte that starts a
-character is valid) are written this way.
+goal small. `std::utf8::cut` (a valid run cut where a scalar starts is
+valid on both sides) and `std::utf8::moved` (bytes copied after a valid run
+extend it) are written this way, one byte per step: their `prop` carries
+how many continuation bytes are still owed, so a proof has one case for a
+continuation byte and one for the rest.
 
 Not there yet: `Integer` parameters, and an `if` on a proposition. The
 parameters are machine numbers and the `if`s are ordinary conditions.
