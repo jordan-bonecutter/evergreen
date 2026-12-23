@@ -39,7 +39,7 @@ argument's type, then each bound against what the type claims, so
 is known.
 
 ```evg
-fn fold<I: Iterator<T>, T, A, F: Call<(A, T), A>>(items: I, start: A, f: F) -> A
+fn fold<I: Iterator, A, F: Call<(A, I::Item), A>>(items: I, start: A, f: F) -> A
 
 fold(text.lines(), 0, lengths)
 fold(fresh.iter(), 0, fn(total: u64, range: &Range) -> u64 { total + range.size() })
@@ -92,7 +92,7 @@ executor after the block it was made in is over. What it owns is dropped
 when it is, once.
 
 ```evg
-fn counter(names: Vec(String)) -> Kept<...> {
+fn counter(names: Vec(String)) {
     let seen: usize = 0;
     keep(fn(value: usize) -> usize { seen += value; seen + names.len })
 }
@@ -164,27 +164,34 @@ Everything else is a struct's:
 - **Writes.** After `each(fn(value: usize) { total += value; }, 5)` nothing
   is known about `total`.
 - **Its type has no name.** A closure can be a local, an argument and a field
-  of a generic struct, but a function cannot say it returns one.
+  of a generic struct. A function returns one by writing no result type:
+  `fn adder(by: usize) { fn(value: usize) { value + by } }`. See
+  `doc/RESULTS.md`.
 - **Cost.** One copy of the code per closure, direct calls, inlined by the
   usual rule. A closure is as large as its captures and lives where it is
   put; nothing allocates.
 
 ## Open
 
-1. **The type of a closure has no name**, so a function cannot say it
-   returns one and an `Executor<F, ...>` cannot be given one as `F`. Every
-   closure struct still written by hand in `examples/async_http` and
-   `tests/async.evg` is there for this reason alone.
+1. **The type of a closure has no name.** A function returns one by leaving
+   its result type out, and an `Executor<F, ...>` is given one as `F` inside
+   a generic function that takes the type as a parameter
+   (`examples/async_http/echo.evg`). A bound on such a result is not built;
+   see `doc/RESULTS.md`.
 2. **`fn(A, B) -> R`**, the function pointer, is not built. It needs an
    address-of-routine and an indirect call in both backends, a table in the
    wasm module, and a rule for what an unknown callee writes.
-3. **`type Out;`** in a trait. Without it a combinator carries its result
-   type as a parameter: `Map<A, T, U, F>` where `Map<A, F>` would do.
+3. **`type Out;`** in a trait is built and `Iterator` uses it. `Future<T>`
+   still carries its output as a parameter, because `Select` and `Repeat`
+   bound it and a bound on an associated type has no spelling; see
+   `doc/RESULTS.md`.
 4. **Bounds on an `impl`** are refused; they go on the type.
 5. **A generic method** still needs its type arguments: `x.m<A>(y)`.
 6. A trait with an `ensures` on `call`, given a named function that has none
-   of its own, is refused where the generic is used, because each use is
-   still verified against the function's own contract.
+   of its own, is refused: where the generic is used when the call hands
+   over or returns something that lends, because that use is still verified
+   against the function's own contract, and otherwise at the function,
+   which is proven against the trait's contract.
 
 ## State machines without `async`
 

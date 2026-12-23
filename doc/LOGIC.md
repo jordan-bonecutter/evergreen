@@ -86,7 +86,7 @@ You rarely ask for a proof yourself. Obligations show up on their own:
 | a call to `f` | `f`'s `where` |
 | a `return` | the function's `ensures` |
 | a value of `type T = ... where p` | `p` for that value |
-| `a / b`, `a % b` on integers | `b != 0`, and on a signed type not `MIN / -1` |
+| a machine operation, such as `a / b` | its `where`: for integer `/` and `%`, `b != 0`, and on a signed type not `MIN / -1` |
 | `let x: u8 = 300` | nothing: the type's `from_literal` runs at compile time and refuses it |
 | `x + y` on `f64` | nothing: the result is defined, even when it is infinity or NaN, and unknown to the solver |
 | `data[i]` | `i` is in bounds and the plane is alive |

@@ -27,7 +27,7 @@ Code days and the wasm32 tests.
 | Check | `check`, `borrows`, `areas`, `ownership`, `summary` | Moves, drops and references. Leaves one summary per routine: what it frees, writes and keeps |
 | Verify | `verifier`, `cell` | Runs each routine symbolically and hands every obligation to the prover. A routine of a generic is run once, with its parameters abstract. Then strips the proof instructions |
 | Prove | `prover`, `terms`, `classes`, `inequalities`, `elimination` | Bounded: equality classes, linear inequalities, a few case splits. It gives up rather than search |
-| Inline | `inline`, `chains`, `locals`, `pieces`, `repeats`, `sweep`, `flags`, `divisions`, `sinks`, `forward`, `selects` | Splices small routines into their callers and drops what nothing calls; a routine that calls nothing also goes into callers that are already large, even from inside a spliced routine, while its copies add at most `GROWTH` instructions. A function marked `#[no_inline]` is never spliced. A value whose flag is known in each arm of the `if` that made it has the test that follows moved into the arms (`joins`), which is what makes `try_index(i).unwrap()` one test; the comparison that made the flag stays right before its `if`, so it is one compare and jump. A chain of `&&` or `||` in a condition branches at each test, and a block nothing branches out of is dropped. A read of a copy reads the original while neither is written, and a copy out of a slot nothing writes is dropped. A float divided by a literal power of two is multiplied by its inverse. A load or store through a pointer that only ever points at one local becomes a copy. A struct slot whose address nobody takes is split into one slot per piece, so each can live in a register. Equal float literals share a slot, equal integer literals count as one value (so `3 * x` twice is computed once), and an operation on machine values that was already computed from the same operands is not computed again: an operation declared inside a machine type is taken to be a function of its operands, as the verifier takes it; a system call is not. A load is not repeated while no store, returning call or memory operation comes between it and an equal one. A write to a slot nothing reads is dropped. An `if` on a one-byte slot whose value is known on every path to it is replaced by the arm it takes, a branch to a block that is followed by such a test goes where the test would send it, and what follows a branch is dropped. An unsigned division or remainder by a literal becomes a shift or a mask when the literal is a power of two, and otherwise a multiplication by its inverse (`mul_high`, where the machine has one). A computation an early `return` does not need moves below it. An instruction whose result is only copied on writes where the copy went, and a literal moves next to the operation that takes it. A `!` of a comparison becomes the opposite comparison. A comparison whose only use is an `if` that just branches becomes its opposite (`==` and `!=` always, the orderings unless the type is a float), so the branch is one jump. A test that guards a call that never returns, as `unwrap` does, jumps over the call, and the work it guarded follows it. A literal that is the first operand of `add`, `mul`, `and`, `or`, `xor`, `eq` or `ne` on machine values becomes the second, so it can be an immediate. On a register machine, an `if` whose two arms do the same work on different operands becomes one copy of that work on operands picked by a conditional move (`selects`, the machine's `move_unless_zero`); an `if` that only picks a value stays a branch |
+| Inline | `inline`, `chains`, `locals`, `pieces`, `repeats`, `sweep`, `flags`, `divisions`, `sinks`, `forward`, `selects` | Splices small routines into their callers and drops what nothing calls; a routine that calls nothing also goes into callers that are already large, even from inside a spliced routine, while its copies add at most `GROWTH` instructions. A function marked `#[no_inline]` is never spliced. A value whose flag is known in each arm of the `if` that made it has the test that follows moved into the arms (`joins`), which is what makes `try_index(i).unwrap()` one test; the comparison that made the flag stays right before its `if`, so it is one compare and jump. A chain of `&&` or `||` in a condition branches at each test, and a block nothing branches out of is dropped. A read of a copy reads the original while neither is written, and a copy out of a slot nothing writes is dropped. A float divided by a literal power of two is multiplied by its inverse. A load or store through a pointer that only ever points at one local becomes a copy. A struct slot whose address nobody takes is split into one slot per piece, so each can live in a register. Equal float literals share a slot, equal integer literals count as one value (so `3 * x` twice is computed once), and an operation on machine values that was already computed from the same operands is not computed again: an operation declared inside a machine type is taken to be a function of its operands, as the verifier takes it; a system call is not. A load is not repeated while no store, returning call or memory operation comes between it and an equal one. A write to a slot nothing reads is dropped. An `if` on a one-byte slot whose value is known on every path to it is replaced by the arm it takes, a branch to a block that is followed by such a test goes where the test would send it, and what follows a branch is dropped. An unsigned division or remainder by a literal becomes a shift or a mask when the literal is a power of two, and otherwise a multiplication by its inverse (`mul_high`, where the machine has one). A computation an early `return` does not need moves below it. An instruction whose result is only copied on writes where the copy went, and a literal moves next to the operation that takes it. A `!` of a comparison becomes the opposite comparison. A comparison whose only use is an `if` that just branches becomes its opposite (`==` and `!=` always, the orderings unless the type is a float), so the branch is one jump. A test that guards a call that never returns, as `unwrap` does, jumps over the call, and the work it guarded follows it. An element at a literal index is the pointer plus a fixed offset. A literal that is the first operand of `add`, `mul`, `and`, `or`, `xor`, `eq` or `ne` on machine values becomes the second, so it can be an immediate. On a register machine, an `if` whose two arms do the same work on different operands becomes one copy of that work on operands picked by a conditional move (`selects`, the machine's `move_unless_zero`); an `if` that only picks a value stays a branch |
 | Emit | `backend`, `stack_backend` | Asks the machine for the bytes of each instruction and the platform for the file around them |
 
 A routine is checked and verified against the summaries and contracts of
@@ -56,8 +56,8 @@ routine for that type as before, when:
   around every call whose run lost one, remembered runs included, and a
   routine is not skipped when a run it sits in is marked, or when a type made
   in a marked run is reachable from the types of its slots;
-- the abstract routine calls, however indirectly, a bound's member, which
-  has no body to take a summary from;
+- the abstract routine calls, however indirectly, a bound's member in a way
+  that is not sealed (below);
 - the routine has a call whose references the borrow check could not tell
   apart, which only the verifier can settle;
 - the routine has more to prove or more calls than the abstract one;
@@ -65,6 +65,58 @@ routine for that type as before, when:
   function literal nobody abstract calls, or anything inside an `ideal fn`.
 
 Routines are still lowered, borrow-checked and emitted for each type.
+
+### A bound's member
+
+A member of a bound, called on an abstract type, has no body. Its summary is
+the worst a body could do to a proof and the least it could do to a borrow:
+it writes everything it is handed a writing reference to, whole, and it
+lends, ties and frees nothing. So the abstract proof never assumes a place
+the member could reach keeps its value, and `ensures self.inner ==
+old(self.inner)` after `self.inner.poke()` is refused in the generic itself
+(`tests/reject/bound_member_writes_receiver`).
+
+What the empty summary does not cover is a reference the member keeps or
+gives back. A call is *sealed*, and does not stop the skip, when
+
+- its result is zero-sized or of a type that holds no reference, and
+- each argument is zero-sized, or of a type that holds no reference, or is
+  the first argument and a reference to an abstract type (the receiver).
+
+Any other call to a bodiless member makes the routine, and every routine
+that calls it, verified again for each type, where the real member's summary
+is known.
+
+Why a sealed call is safe to verify once. The routine for a type runs the
+same instructions as the abstract one, so its proof is the abstract proof if
+each call in it may be assumed to do no more than the abstract proof assumed:
+
+- *contract.* The real member's `where` is no stronger and its `ensures` no
+  weaker than the trait's; that is proved when the `impl` is checked
+  (`tests/reject/allocator_contract_weaker`).
+- *writes.* A body writes only through references it holds. The arguments
+  hold none but the receiver. Through the receiver it reaches the receiver's
+  own bytes, which the abstract proof takes as written, and whatever the
+  references inside those bytes reach. The routine cannot name those: the
+  type is opaque to it. Another path of its own to the same bytes would be a
+  second reference beside a writing one, which the borrow check refuses where
+  the two are passed together
+  (`tests/reject/bound_member_receiver_is_argument`), for each type.
+- *references kept.* The result holds none and no argument but the receiver
+  holds one, so nothing the routine goes on to use can point into what the
+  member touched, and the member can store a reference nowhere but inside
+  the receiver. A member that returns one
+  (`tests/reject/bound_member_result_lends`) or takes one
+  (`tests/reject/bound_member_writes_sibling`) is not sealed.
+- *moves and drops.* These are the borrow check's, which still runs for
+  each type with the real summaries.
+
+So `self.alloc.allocate(bytes)` leaves `Vec<T>` verified once.
+
+A whole write in a loop costs the loop what it knew about the struct around
+the receiver: `for i in 0..self.items.len { self.inner.poke(self.items[i]) }`
+cannot prove the index, with a bound's member or any other method that
+writes `self.inner`. A `while` that reads `self.items.len` each time can.
 
 ## The compiler knows no machine
 
@@ -86,7 +138,10 @@ instead (`homes`), and so one of any size whose type the machine made with
 `float:`, unless its address is taken or an operation that needs
 the register falls inside that life. A call preserves half the registers: a
 routine saves the ones it uses, and a value that lives across a call takes
-one of those. When registers run out the lighter value loses its; the
+one of those. The saving waits until the routine is past the top-level
+statements that hold its early returns and no call that comes back: until
+then nothing may settle in a preserved register, and a parameter bound for
+one stays in the register it arrived in. When registers run out the lighter value loses its; the
 routine is then settled again without the losers, at most twice, so
 their registers are free from the start. Arguments of 1, 2, 4 or 8 bytes travel in the other half and
 a result of that size comes back in the first register; anything else goes
@@ -143,3 +198,46 @@ emitting.
 The borrow analysis does little work per call; its cost is the code this
 compiler emits for itself. A program runs 1 to 2.6 times the instructions
 `rustc -O` would give it, and a sixth to a half those of a `rustc` debug build.
+
+## Where the frame traffic goes
+
+Sampled at take5 b795fbbe, with every frame load and store the backend emits
+tagged by why its slot has no register. Share of all instructions run:
+
+| Why | Self-compile | Day 9 | Day 10 | Ray tracer |
+|-----|-----:|-----:|-----:|-----:|
+| The slot is a struct, not 1, 2, 4 or 8 bytes, that `pieces` could not split because it is passed to or returned from a call whole | 9.9 | 7.0 | 2.4 | 8.3 |
+| Saving and restoring the registers a call preserves | 7.8 | 0.9 | 5.6 | 0.5 |
+| A value lost its register to a heavier one, or found none free, or none preserved | 1.7 | 2.5 | 0.6 | 0.9 |
+| Parameters stored on arrival, arguments loaded for a call | 1.0 | 0 | 1.4 | 0 |
+| Its address is taken | 0.5 | 0 | 3.9 | 0.2 |
+| A float alive across a call | 0 | 0 | 0 | 0.4 |
+| All | 21 | 10.4 | 14 | 10.3 |
+
+In self-compile the struct traffic is 3.6 copying arguments out, 1.8 copies
+between slots, 1.8 loads and stores through pointers, 1.0 operands read, 1.6
+results coming back. Of the saving and restoring, about 3 is in calls of a
+routine that themselves make no call, so nothing needed preserving: about 1.3
+of it at a return that comes before the routine's first call, the rest where
+the calls sit in an arm or a loop that was not taken.
+
+So an allocator that splits lifetimes has only the third row to win, and it
+was not built. What was: the late saving above, which takes self-compile
+from 7.8 to 7.3 (0.5% fewer instructions) and helps where early returns are
+hot. Measured and left out, each because the compiler got slower by about
+what its own code got faster:
+
+- Saving only inside the one `if` arm that holds every call, and handing the
+  parameters back to their registers at its end. It rarely applies: a local
+  made before the arm and used after it has to settle in a preserved
+  register.
+- Structs of 9 to 16 bytes travelling as separate words, so both sides can
+  split them (branch `regalloc-apart`). Day 9's struct traffic goes away,
+  but its hot routine then has too many parameters in registers to save
+  late, and `pieces` rewrites every routine that takes a `str` or a `Span`.
+
+What would pay next, largest first: results of two words coming back in
+registers, which needs an instruction with two destinations; structs of 24
+bytes (`Vec`, `String`, a vector of three floats) travelling apart; a value
+that is alive across a call only in a cold arm keeping a register the call
+does not preserve and being saved around that call.

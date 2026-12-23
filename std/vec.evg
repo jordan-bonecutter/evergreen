@@ -1,3 +1,5 @@
+use std::alloc::Allocator;
+use std::alloc::Global;
 use std::alloc::free;
 use std::alloc::resize;
 use std::alloc::vacate;
@@ -5,7 +7,7 @@ use std::fnv::BASIS;
 use std::fnv::PRIME;
 use std::mem::replace;
 use std::radix::radix_sorter;
-use std::search::partition_point;
+use std::search::partition_point_in;
 use std::sort::sorter;
 use std::vec_iter::VecIter;
 
@@ -23,10 +25,29 @@ fn past_end(at: usize, len: usize) -> never {
     panic("index {at} is past the end of a Vec of {len}")
 }
 
-type Vec<T> = struct {
+ideal fn in_global(A: type, name: str, made: fn) -> fn {
+    if A != Global {
+        fail("`", name, "` makes a `Vec` in `Global`; with another allocator, `", name, "_in` takes it");
+    }
+    made
+}
+
+fn empty<T>() -> Vec<T> ensures result.len == 0 {
+    Vec<T>::new_in(Global {})
+}
+
+fn reserved<T>(capacity: usize) -> Vec<T>
+    ensures result.len == 0
+    ensures capacity <= result.capacity
+{
+    Vec<T>::with_capacity_in(capacity, Global {})
+}
+
+type Vec<T, A: Allocator = Global> = struct {
     capacity: usize;
     len: usize;
     data: () | owned(array_head(T | (), n: ideal self.capacity));
+    alloc: A;
 } where {
     fact length_fits = self.len <= self.capacity;
     fact empty_is_null = self.capacity == 0 <=> typeof(self.data) == ();
@@ -35,23 +56,27 @@ type Vec<T> = struct {
     };
 };
 
-impl<T> Vec<T> {
-    fn new() -> Self ensures result.len == 0 {
-        Self { capacity: 0, len: 0, data: () }
+impl<T, A> Vec<T, A> {
+    fn new_in(alloc: A) -> Self ensures result.len == 0 {
+        Self { capacity: 0, len: 0, data: (), alloc: alloc }
     }
 
-    fn with_capacity(capacity: usize) -> Self
+    fn with_capacity_in(capacity: usize, alloc: A) -> Self
         ensures result.len == 0
         ensures capacity <= result.capacity
     {
-        let items = Self { capacity: 0, len: 0, data: () };
+        let items = Self { capacity: 0, len: 0, data: (), alloc: alloc };
         if capacity > 0 {
-            resize(T)(&mut items.data, &mut items.capacity, capacity);
+            resize(T, A)(&mut items, capacity);
         }
         items
     }
 
-    const filled = fn(value: T, count: usize) -> Self ensures result.len == count {
+    const new = in_global(A, "new", empty<T>);
+
+    const with_capacity = in_global(A, "with_capacity", reserved<T>);
+
+    const filled = in_global(A, "filled", fn(value: T, count: usize) -> Self ensures result.len == count {
         let items = Self::with_capacity(count);
         fact room = items.len <= count && count <= items.capacity;
         while items.len < count {
@@ -61,7 +86,7 @@ impl<T> Vec<T> {
             }
         }
         items
-    };
+    });
 
     method& len() -> usize ensures result == self.len {
         self.len
@@ -71,11 +96,14 @@ impl<T> Vec<T> {
         self.len == 0
     }
 
-    mut method& reserve(extra: usize) ensures extra <= self.capacity - self.len {
+    mut method& reserve(extra: usize)
+        ensures extra <= self.capacity - self.len
+        ensures self.len == old(self.len)
+    {
         if extra <= self.capacity - self.len {
             return;
         }
-        resize(T)(&mut self.data, &mut self.capacity, grown(self.capacity, self.len, extra));
+        resize(T, A)(self, grown(self.capacity, self.len, extra));
     }
 
     mut method& push(value: T) ensures self.len == old(self.len) + 1 {
@@ -116,9 +144,9 @@ impl<T> Vec<T> {
         self.index(self.len - 1)
     }
 
-    mut method& take() -> Self {
-        replace(Self)(self, Self::new())
-    }
+    const take = fn(self: &mut Self) -> Self {
+        replace(Self)(self, Self::new_in(self.alloc))
+    };
 
     mut method& clear() {
         self.truncate(0);
@@ -139,7 +167,7 @@ impl<T> Vec<T> {
 
     method drop() {
         self.truncate(0);
-        free(T)(self.data, self.capacity);
+        free(T, A)(self.alloc, self.data, self.capacity);
     }
 
     mut method& swap(a: usize, b: usize) ensures self.len == old(self.len) {
@@ -188,7 +216,7 @@ impl<T> Vec<T> {
     };
 
     const copy = fn(self: &Self) -> Self {
-        let items = Self::new();
+        let items = Self::new_in(self.alloc);
         items.extend(self);
         items
     };
@@ -224,8 +252,8 @@ impl<T> Vec<T> {
         hash
     };
 
-    method& iter() -> VecIter(T) {
-        VecIter(T) { items: self, at: 0 }
+    method& iter() -> VecIter<T, A> {
+        VecIter<T, A> { items: self, at: 0 }
     }
 
     const contains = fn(self: &Self, value: &T) -> bool {
@@ -246,7 +274,7 @@ impl<T> Vec<T> {
     };
 
     const binary_search = fn(self: &Self, wanted: &T) -> Option(usize) {
-        let at = partition_point(T, &const T, fn(item: &T, wanted: &T) -> bool { *item < *wanted })(self, wanted);
+        let at = partition_point_in(T, A, &const T, fn(item: &T, wanted: &T) -> bool { *item < *wanted })(self, wanted);
         if at < self.len && *self.index(at) == *wanted {
             Option(usize)::some(at)
         } else {
@@ -255,7 +283,7 @@ impl<T> Vec<T> {
     };
 
     ideal fn sort_by(less: fn) -> fn {
-        sorter(T, less)
+        sorter(T, A, less)
     }
 
     ideal fn sort_by_key(key: fn) -> fn {

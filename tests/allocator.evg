@@ -1,0 +1,58 @@
+use std::alloc::Allocator;
+use std::alloc::Global;
+
+type Tally = struct {
+    blocks: usize;
+    grown: usize;
+    inner: Global;
+};
+
+impl Allocator for Tally {
+    mut method& allocate(bytes: usize) -> owned(array_head(u8 | (), n: ideal bytes)) {
+        self.blocks += 1;
+        self.inner.allocate(bytes)
+    }
+
+    mut method& regrow(old: owned(array_head(u8 | (), n: ideal held)), held: usize, wanted: usize) -> owned(array_head(u8 | (), n: ideal wanted)) where held <= wanted {
+        self.grown += 1;
+        self.inner.regrow(old, held, wanted)
+    }
+
+    mut method& release(memory: owned(array_head(u8 | (), n: ideal bytes)), bytes: usize) {
+        self.inner.release(memory, bytes);
+    }
+}
+
+fn total<A: Allocator>(items: &Vec<u64, A>) -> u64 {
+    let sum: u64 = 0;
+    for i in 0..items.len {
+        sum += items[i];
+    }
+    sum
+}
+
+fn squares<A: Allocator>(alloc: A, count: u64) -> Vec<u64, A> {
+    let made = Vec<u64, A>::new_in(alloc);
+    for i in 0..count {
+        made.push(i * i);
+    }
+    made
+}
+
+fn main() {
+    let nothing: usize = size_of(Global);
+    let plain_words: usize = size_of(Vec<u64>) / size_of(usize);
+    let tally_words: usize = size_of(Vec<u64, Tally>) / size_of(usize);
+    print("{nothing} {plain_words} {tally_words}\n");
+    let plain = squares(Global {}, 100);
+    let same: Vec<u64> = plain;
+    print("{total(&same)}\n");
+
+    let tallied = squares(Tally { blocks: 0, grown: 0, inner: Global {} }, 100);
+    tallied.sort();
+    let small: u64 = 49;
+    let large: u64 = 81;
+    print("{tallied.binary_search(&small).unwrap()} {tallied.binary_search(&large).unwrap()}\n");
+    tallied.sort_descending();
+    print("{total(&tallied)} {*tallied.try_index(0).unwrap()} {tallied.alloc.blocks} {tallied.alloc.grown}\n");
+}
