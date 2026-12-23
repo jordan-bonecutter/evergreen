@@ -2,6 +2,7 @@ use std::regex::byte_set::ByteSet;
 use std::regex::group::Group;
 use std::regex::inst::Inst;
 use std::regex::look::Look;
+use std::regex::loop::Loop;
 use std::regex::node::*;
 use std::regex::pc::LIMIT;
 use std::regex::pc::Pc;
@@ -142,12 +143,14 @@ impl Compiler {
                 let once = self.sequence(body, entry);
                 entry = self.emit(fork(repeat.greedy, once, next));
             }
-        } else if repeat.min == 0 {
-            let once = self.looped(repeat.greedy, body, next);
+        } else if repeat.min > 0 {
+            entry = self.looped(repeat.greedy, body, next).body;
+            copies -= 1;
+        } else if all_match_empty(body) {
+            let once = self.looped(repeat.greedy, body, next).body;
             entry = self.emit(fork(repeat.greedy, once, next));
         } else {
-            entry = self.looped(repeat.greedy, body, next);
-            copies -= 1;
+            entry = self.looped(repeat.greedy, body, next).again;
         }
         for copy in 0..copies {
             entry = self.sequence(body, entry);
@@ -155,11 +158,11 @@ impl Compiler {
         entry
     }
 
-    mut method& looped(greedy: bool, body: &Vec(Node), next: Pc) -> Pc {
+    mut method& looped(greedy: bool, body: &Vec(Node), next: Pc) -> Loop {
         let again = self.emit(Inst::fail());
         let once = self.sequence(body, again);
         self.insts[again.at as usize] = fork(greedy, once, next);
-        once
+        Loop { again: again, body: once }
     }
 }
 

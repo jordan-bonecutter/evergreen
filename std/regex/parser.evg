@@ -110,6 +110,14 @@ impl Parser {
         Option(Repeat)::some(Repeat { min: eager.min, more: eager.more, greedy: false })
     }
 
+    mut method& counts() -> bool {
+        let after = self.at;
+        self.at -= 1;
+        let counted = self.counted().is_some();
+        self.at = after;
+        counted
+    }
+
     mut method& counted() -> Option(Repeat) {
         let open = self.at;
         self.at += 1;
@@ -165,7 +173,7 @@ impl Parser {
             Node::look(Look { kind: START })
         } else if byte == '$' {
             Node::look(Look { kind: END })
-        } else if byte == '*' || byte == '+' || byte == '?' {
+        } else if byte == '*' || byte == '+' || byte == '?' || (byte == '{' && self.counts()) {
             self.fail(NOTHING_TO_REPEAT);
             Node::empty()
         } else if byte >= 0xC0 {
@@ -316,8 +324,7 @@ impl Parser {
             self.fail(NOT_ASCII);
             return Option(u8)::none();
         }
-        if byte.unwrap() == '[' && self.sees(':') {
-            self.fail(NAMED_CLASS);
+        if byte.unwrap() == '[' && self.sees(':') && self.named_class(set) {
             return Option(u8)::none();
         }
         if byte.unwrap() != '\\' {
@@ -335,6 +342,24 @@ impl Parser {
             return Option(u8)::none();
         }
         self.escaped(escaped.unwrap())
+    }
+
+    mut method& named_class(set: &mut ByteSet) -> bool {
+        let rest = self.pattern.after(self.at + 1);
+        let end = rest.find_str(":]");
+        if end.is_none() {
+            return false;
+        }
+        let name = rest.slice(0, end.unwrap());
+        let negated = name.starts_with("^");
+        let named = ByteSet::posix(if negated { name.after(1) } else { name });
+        if named.is_none() {
+            self.fail(NAMED_CLASS);
+            return true;
+        }
+        self.at += end.unwrap() + 3;
+        set.include(&(if negated { named.unwrap().inverted() } else { named.unwrap() }));
+        true
     }
 }
 
