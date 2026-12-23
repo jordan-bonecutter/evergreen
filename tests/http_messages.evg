@@ -1,0 +1,163 @@
+use std::http::limits::Limits;
+use std::http::request::Request;
+use std::http::request_parser::RequestParser;
+use std::http::response::Response;
+use std::http::response_parser::ResponseParser;
+use std::part::part;
+
+fn visible(text: str) -> String {
+    let shown = String::new();
+    for at in 0..text.len {
+        let byte = text.data[at];
+        if byte == '\r' {
+            shown.push_str("\\r");
+        } else if byte == '\n' {
+            shown.push_str("\\n");
+        } else {
+            shown.push(byte);
+        }
+    }
+    shown
+}
+
+fn show_request(parser: RequestParser, used: usize) {
+    let parsed = parser.finish();
+    if !parsed.ok {
+        let error = parsed.error();
+        print("    error after {used} bytes: {error} ({error.status()})\n");
+        return;
+    }
+    let request = parsed.unwrap();
+    print("    {request.method} `{request.target}` 1.{request.minor}, {request.headers.fields.len} headers, host `{request.headers.get("hOST").or("none")}`, ");
+    print("body `{visible(request.body.as_str())}`, keeps alive {request.keeps_alive() as usize}, used {used}\n");
+}
+
+fn request(bytes: str, step: usize) where step > 0 {
+    let parser = RequestParser::new(Limits { head: 200, body: 40 });
+    let at: usize = 0;
+    fact inside = at <= bytes.len;
+    while at < bytes.len && parser.needs_more() {
+        at += parser.feed(part(bytes, at, at + step.min(bytes.len - at)));
+    }
+    if parser.needs_more() {
+        parser.end();
+    }
+    show_request(parser, at);
+}
+
+fn requests(bytes: str) {
+    print("{visible(bytes)}\n");
+    request(bytes, 1);
+    request(bytes, 7);
+    request(bytes, 10000);
+}
+
+fn response(bytes: str, to_head: bool, step: usize) where step > 0 {
+    let parser = ResponseParser::new(Limits { head: 200, body: 40 }, to_head);
+    let at: usize = 0;
+    fact inside = at <= bytes.len;
+    while at < bytes.len && parser.needs_more() {
+        at += parser.feed(part(bytes, at, at + step.min(bytes.len - at)));
+    }
+    if parser.needs_more() {
+        parser.end();
+    }
+    let parsed = parser.finish();
+    if !parsed.ok {
+        print("    error after {at} bytes: {parsed.error()}\n");
+        return;
+    }
+    let message = parsed.unwrap();
+    print("    {message.status} `{message.reason}` 1.{message.minor}, {message.headers.fields.len} headers, ");
+    print("body `{visible(message.body.as_str())}`, keeps alive {message.keeps_alive() as usize}, used {at}\n");
+}
+
+fn responses(bytes: str, to_head: bool) {
+    print("{visible(bytes)}\n");
+    response(bytes, to_head, 1);
+    response(bytes, to_head, 5);
+    response(bytes, to_head, 10000);
+}
+
+fn written() {
+    let request = Request::new("POST", "/submit?x=1");
+    request.headers.add("Host", "example.com");
+    request.headers.add("content-length", "999");
+    request.headers.add("X-Twice", "a");
+    request.headers.add("x-twice", "b");
+    request.headers.set("X-TWICE", "c");
+    request.body.push_str("name=evergreen");
+    let bytes = String::new();
+    request.write_to(&mut bytes);
+    requests(bytes.as_str());
+    bytes.clear();
+    request.write_chunked(5, &mut bytes);
+    requests(bytes.as_str());
+    bytes.clear();
+    Request::new("GET", "/").write_to(&mut bytes);
+    requests(bytes.as_str());
+    let response = Response::text(404, "no such page\n");
+    bytes.clear();
+    response.write_to(&mut bytes);
+    responses(bytes.as_str(), false);
+    bytes.clear();
+    response.write_chunked(4, &mut bytes);
+    responses(bytes.as_str(), false);
+    bytes.clear();
+    Response::new(204).write_to(&mut bytes);
+    Response::new(799).write_to(&mut bytes);
+    print("{visible(bytes.as_str())}\n");
+}
+
+fn main() {
+    requests("GET /index.html HTTP/1.1\r\nHost: example.com\r\nAccept: */*\r\n\r\nGET /next");
+    requests("GET / HTTP/1.0\n\n");
+    requests("GET / HTTP/1.0\r\nConnection: Keep-Alive\r\n\r\n");
+    requests("POST /a HTTP/1.1\r\nhost:  spaced.example \t\r\nContent-Length: 5\r\nConnection: te, Close\r\n\r\nhelloEXTRA");
+    requests("POST /a HTTP/1.1\r\nTransfer-Encoding: chunked\r\nContent-Length: 3\r\n\r\n5\r\nhello\r\n1;name=value\r\n \r\nA\r\n0123456789\r\n0\r\nTrailer: yes\r\n\r\nNEXT");
+    requests("POST /a HTTP/1.1\r\nContent-Length: 5\r\nContent-Length: 5\r\n\r\nhello");
+    requests("POST /a HTTP/1.1\r\nContent-Length: 5\r\nContent-Length: 6\r\n\r\nhello!");
+    requests("POST /a HTTP/1.1\r\nContent-Length: +5\r\n\r\nhello");
+    requests("POST /a HTTP/1.1\r\nContent-Length: 99999999999999999999999999\r\n\r\nhello");
+    requests("POST /a HTTP/1.1\r\nContent-Length: 41\r\n\r\nhello");
+    requests("POST /a HTTP/1.1\r\nContent-Length: 10\r\n\r\nhello");
+    requests("POST /a HTTP/1.1\r\nTransfer-Encoding: gzip\r\n\r\nhello");
+    requests("POST /a HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhelloX\r\n0\r\n\r\n");
+    requests("POST /a HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\nxyz\r\nhello\r\n0\r\n\r\n");
+    requests("POST /a HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n\r\n");
+    requests("POST /a HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\nffffffffffffffffffffffff\r\n");
+    requests("POST /a HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n14\r\n01234567890123456789\r\n14\r\n01234567890123456789\r\n1\r\nx\r\n0\r\n\r\n");
+    requests("POST /a HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\nA: 0123456789012345678901234567890123456789\r\n\r\n");
+    requests("POST /a HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nab");
+    requests("GET /a HTTP/1.1\r\nHost: example.com\r\n");
+    requests("");
+    requests("\r\n");
+    requests("GET /a\r\n\r\n");
+    requests("GET  /a HTTP/1.1\r\n\r\n");
+    requests("GET /a b HTTP/1.1\r\n\r\n");
+    requests("G@T /a HTTP/1.1\r\n\r\n");
+    requests("GET /a HTTP/2.0\r\n\r\n");
+    requests("GET /a HTTP/1.1 \r\n\r\n");
+    requests("GET /a FTP/1.1\r\n\r\n");
+    requests("GET /a HTTP/1.1\r\nNo colon here\r\n\r\n");
+    requests("GET /a HTTP/1.1\r\n: empty name\r\n\r\n");
+    requests("GET /a HTTP/1.1\r\nBad Name: x\r\n\r\n");
+    requests("GET /a HTTP/1.1\r\nA: x\r\n folded\r\n\r\n");
+    requests("GET /a HTTP/1.1\r\nA: nul\0\r\n\r\n");
+    requests("GET /a HTTP/1.1\r\nA: 0123456789012345678901234567890123456789\r\nB: 0123456789012345678901234567890123456789\r\nC: 0123456789012345678901234567890123456789\r\nD: 0123456789012345678901234567890123456789\r\nE: 0123456789012345678901234567890123456789\r\n\r\n");
+    responses("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhiHTTP/1.1", false);
+    responses("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi", true);
+    responses("HTTP/1.0 200 OK\r\n\r\nuntil the peer closes", false);
+    responses("HTTP/1.1 200 OK\r\n\r\n0123456789012345678901234567890123456789X", false);
+    responses("HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200\r\nTransfer-Encoding: Chunked\r\n\r\n2\r\nok\r\n0\r\n\r\n", false);
+    responses("HTTP/1.1 304 Not Modified\r\nContent-Length: 10\r\n\r\n", false);
+    responses("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n", false);
+    responses("HTTP/1.1 2000 OK\r\n\r\n", false);
+    responses("HTTP/1.1 20 OK\r\n\r\n", false);
+    responses("HTTP/1.1 099 OK\r\n\r\n", false);
+    responses("HTTP/1.1 abc OK\r\n\r\n", false);
+    responses("HTTP/3 200 OK\r\n\r\n", false);
+    responses("ICY 200 OK\r\n\r\n", false);
+    responses("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhi", false);
+    written();
+}
