@@ -478,6 +478,47 @@ executable header, written the same way. The compiler knows nothing of
 either directory beyond the names it looks up in `machine::machine` and
 `platform::platform`.
 
+## Vectors
+
+`u8x16`, `u16x8`, `u32x4` and `u64x2` are 16 bytes read as 16, 8, 4 or 2
+unsigned lanes, the lowest first. The machine defines them, like the integers.
+
+| | |
+|---|---|
+| `u8x16::splat(value)` | every lane holds `value` |
+| `u8x16::halves(low, high)` | the bytes of two `u64`s |
+| `v.low_half()`, `v.high_half()` | the two `u64`s again |
+| `+ - & \| ^` | lane by lane; `+` and `-` wrap |
+
+`machine::lanes` holds what leads from one of them to another:
+
+| | |
+|---|---|
+| `byte_sums(u8x16) -> u64x2` | the sum of each eight bytes |
+| `widen_low(u8x16) -> u16x8`, `widen_high` | the low or the high eight bytes, one to a lane |
+| `pair_products(u16x8, u16x8) -> u32x4` | lanes multiplied as signed numbers, each two products added |
+| `matching(u8x16, u8x16) -> u16` | bit `i` is set where the bytes `i` are equal |
+
+On x86_64 each is a few SSE2 instructions, which every x86_64 has, and the
+type is `make_type(size: 16, alignment: 8, float: true)`: a `float:` type of
+any size lives in one of the machine's `float_registers`, here an `xmm`. A
+vector has a register while it is a local of its own; a field of a struct
+stays in memory, and so does a vector that is alive across a call.
+
+wasm32 defines the same names without vector instructions: there a vector is
+a struct of two `u64`s and each operation is integer arithmetic
+(`machines/wasm32/vector.evg`, `lanes.evg`). A program that uses vectors runs
+on both, and `tests/vectors.evg` prints the same on both.
+
+Bytes become a vector through a `by {trustme}` cast whose `where` the callers
+prove, as in `examples/rattle/zlib/common/bytes.evg`:
+
+```evg
+fn block(bytes: str, at: usize) -> u8x16 where at <= bytes.len && bytes.len - at >= 16 by {trustme} {
+    *(&bytes.data[at] as &const u8x16)
+}
+```
+
 ## Stack machines
 
 A machine that defines `registers` is a register machine. Any other is a
