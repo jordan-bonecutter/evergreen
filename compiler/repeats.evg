@@ -93,8 +93,32 @@ impl Repeats {
                 self.alias(&program.routines[index], self.reading(inst));
             }
         }
+        self.blank(&program.routines[index]);
         self.sweep(evaluator, &program.arguments);
         program.routines[index].insts = self.output.take();
+    }
+
+    mut method& blank(routine: &Routine) {
+        for slot in 0..self.uses.len {
+            self.uses[slot] = (self.exposed[slot] || routine.slots.index(slot).incoming.is_some()) as usize;
+        }
+        for at in 0..self.output.len {
+            let inst = self.output[at];
+            if inst.writes() && (inst.kind != Inst::COPY || inst.size != 0) {
+                self.uses[inst.to.slot] += 1;
+            }
+        }
+        let kept: usize = 0;
+        for at in 0..self.output.len {
+            let inst = self.output[at];
+            if inst.kind == Inst::COPY && inst.size != 0 && self.uses[inst.from.slot] == 0 {
+                self.uses[inst.to.slot] -= 1;
+            } else {
+                self.output[kept] = inst;
+                kept += 1;
+            }
+        }
+        self.output.truncate(kept);
     }
 
     mut method& sweep(evaluator: &mut Evaluator, arguments: &Vec(Sized)) {

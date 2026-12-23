@@ -139,6 +139,10 @@ impl Inline {
             if inst.kind == Inst::RETURN {
                 self.copy(call.to, inst.from, inst.size);
                 self.output.push(Inst::branch(depth));
+            } else if inst.kind == Inst::CALL && self.roomy && self.states[inst.number] == LEAF {
+                let outer = self.places.take();
+                self.splice(inst);
+                self.places = outer;
             } else {
                 self.output.push(inst);
             }
@@ -170,7 +174,7 @@ impl Inline {
 
     method& lends(call: Inst, parameter: usize) -> bool {
         let lent = self.program.arguments[call.list + parameter].place.slot;
-        !self.addressed[lent] && !self.program.routines[call.number].changes(parameter)
+        lent < self.addressed.len && !self.addressed[lent] && !self.program.routines[call.number].changes(parameter)
     }
 
     mut method& fresh(callee: usize, slot: usize) -> Place {
