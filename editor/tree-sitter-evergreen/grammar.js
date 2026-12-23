@@ -684,7 +684,7 @@ module.exports = grammar({
     boolean: (_) => choice('true', 'false'),
 
     // `0x1F`, `0b1010`, `1_000`: a digit, then letters, digits and `_`.
-    number: (_) => /[0-9][0-9A-Za-z_]*/,
+    number: (_) => /[0-9][0-9A-Za-z_]*(\.[0-9][0-9_]*)?/,
 
     char_literal: (_) => token(seq("'", choice(/[^\\']/, /\\./), "'")),
 

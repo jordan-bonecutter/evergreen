@@ -1,4 +1,5 @@
 use declaration::Declaration;
+use integer::Integer128;
 use node::*;
 use operator::*;
 use sources::Sources;
@@ -676,6 +677,10 @@ impl Parser {
             let operand = self.unary(literals);
             return self.tree.add(Node { kind: BORROW, at: at, payload: Borrow { mutable: mutable, constant: constant, operand: operand } });
         }
+        if self.is("-") && self.ahead(1).kind == DECIMAL {
+            self.at += 2;
+            return self.decimal(true, at);
+        }
         let operator: usize = if self.is("-") { NEG } else if self.is("!") { NOT } else if self.is("*") { DEREF } else { NO_OPERATOR };
         if operator == NO_OPERATOR {
             return self.postfix(literals);
@@ -774,6 +779,21 @@ impl Parser {
         self.tree.add(Node { kind: LITERAL, at: at, payload: Literal { ty: of, fields: list } })
     }
 
+    mut method& decimal(negative: bool, at: usize) -> usize {
+        let token = self.tokens[self.at - 1];
+        let digits = if negative { token.value.neg() } else { token.value };
+        let places = Integer128::from(token.places as u64);
+        let arguments = Vec(usize)::new();
+        arguments.push(self.plain(self.tree.add(Node { kind: NUMBER, at: at, payload: Number { value: digits } }), at));
+        arguments.push(self.plain(self.tree.add(Node { kind: NUMBER, at: at, payload: Number { value: places } }), at));
+        let callee = self.tree.add(Node { kind: NAME, at: at, payload: Named { name: "decimal" } });
+        self.tree.add(Node { kind: CALL, at: at, payload: Call { callee: callee, arguments: self.tree.list(&arguments) } })
+    }
+
+    mut method& plain(value: usize, at: usize) -> usize {
+        self.tree.add(Node { kind: BINDING, at: at, payload: Binding { name: "", value: value } })
+    }
+
     mut method& primary() -> usize {
         let at = self.position();
         let kind = self.token().kind;
@@ -781,6 +801,10 @@ impl Parser {
             let value = self.token().value;
             self.at += 1;
             return self.tree.add(Node { kind: NUMBER, at: at, payload: Number { value: value } });
+        }
+        if kind == DECIMAL {
+            self.at += 1;
+            return self.decimal(false, at);
         }
         if kind == QUOTE {
             let bytes = self.take_text();

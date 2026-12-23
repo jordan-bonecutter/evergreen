@@ -1,0 +1,61 @@
+use machine::ops::sign_extend;
+use machine::wasm::*;
+
+const WIDE_SCRATCH: Integer = 2;
+
+const FLOAT_ABSOLUTE: Integer = 0x8B;
+const FLOAT_NEGATE: Integer = 0x8C;
+const FLOAT_ROOT: Integer = 0x91;
+const FLOAT_ADD: Integer = 0x92;
+const FLOAT_SUB: Integer = 0x93;
+const FLOAT_MUL: Integer = 0x94;
+const FLOAT_DIV: Integer = 0x95;
+const FLOAT_MIN: Integer = 0x96;
+const FLOAT_MAX: Integer = 0x97;
+
+const FLOAT_EQUAL: Integer = 0x5B;
+const FLOAT_UNEQUAL: Integer = 0x5C;
+const FLOAT_LESS: Integer = 0x5D;
+const FLOAT_GREATER: Integer = 0x5E;
+const FLOAT_LESS_OR_EQUAL: Integer = 0x5F;
+const FLOAT_GREATER_OR_EQUAL: Integer = 0x60;
+
+ideal fn to_float(bytes: Integer) -> list(Byte) {
+    if bytes == 8 { [0xBF] } else { [0xBE] }
+}
+
+ideal fn from_float(bytes: Integer) -> list(Byte) {
+    if bytes == 8 { [0xBD] } else { [0xBC] }
+}
+
+ideal fn both_to_float(bytes: Integer) -> list(Byte) {
+    let scratch = if bytes == 8 { WIDE_SCRATCH } else { SCRATCH };
+    local_set(scratch) ++ to_float(bytes) ++ local_get(scratch) ++ to_float(bytes)
+}
+
+ideal fn float_arithmetic(opcode: Integer, bytes: Integer) -> list(Byte) {
+    both_to_float(bytes) ++ [Byte::from(if bytes == 8 { opcode + 0x0E } else { opcode })] ++ from_float(bytes)
+}
+
+ideal fn float_alone(opcode: Integer, bytes: Integer) -> list(Byte) {
+    to_float(bytes) ++ [Byte::from(if bytes == 8 { opcode + 0x0E } else { opcode })] ++ from_float(bytes)
+}
+
+ideal fn float_comparison(opcode: Integer, bytes: Integer) -> list(Byte) {
+    both_to_float(bytes) ++ [Byte::from(if bytes == 8 { opcode + 6 } else { opcode })]
+}
+
+ideal fn float_to_integer(bytes: Integer, to: Integer) -> list(Byte) {
+    let narrow: list(Byte) = if to == 8 { [] } else { WRAP };
+    to_float(bytes) ++ [0xFC, if bytes == 8 { 0x06 } else { 0x04 }] ++ narrow
+}
+
+ideal fn integer_to_float(from: Integer, signed: Boolean, bytes: Integer) -> list(Byte) {
+    let wide: list(Byte) = if from == 8 { [] } else if signed { sign_extend(from) ++ EXTEND_SIGNED } else { EXTEND };
+    let convert = if bytes == 8 { 0xB9 } else { 0xB4 };
+    wide ++ [Byte::from(if signed { convert } else { convert + 1 })] ++ from_float(bytes)
+}
+
+ideal fn float_resize(bytes: Integer) -> list(Byte) {
+    to_float(bytes) ++ [if bytes == 8 { 0xB6 } else { 0xBB }] ++ from_float(12 - bytes)
+}

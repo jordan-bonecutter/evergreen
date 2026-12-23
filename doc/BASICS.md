@@ -93,6 +93,12 @@ the bounds' members and `drop`, and cannot ask `size_of(T)` or its fields (an
 | `array(T, n)` | `n` `T`s in place |
 | `()`, `never` | nothing; no value at all |
 
+`f32` and `f64` are IEEE floats, defined by the machine like the integers. A
+literal with a fraction, `1.5`, is the ideal `Decimal` (at most 18 digits),
+rounded to nearest when it takes its type; a whole literal also fits a float.
+Floats have `+ - * /`, comparisons, `sqrt`, `abs`, `neg`, `min`, `max`, and
+cast with `as` to and from integers (towards zero) and each other.
+
 Uninitialized storage is `T | ()`. A tagged value is a struct of a union and a
 tag. `std::option::Option` is the model.
 

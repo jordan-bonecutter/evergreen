@@ -45,7 +45,17 @@ fn from_literal(evaluator: &mut Evaluator, value: Value, ty: usize, at: usize, t
     if outer == 0 {
         evaluator.blame = at;
     }
-    evaluator.pending.push(value);
+    let decimal = evaluator.as_type(evaluator.member(evaluator.prelude_scope(at), "Decimal", at).unwrap(), at);
+    let fraction = evaluator.parameter(evaluator.signature(convert.unwrap()), 0) == decimal;
+    let given = value;
+    if fraction && value.kind == Value::INTEGER {
+        evaluator.pending.push(value);
+        evaluator.pending.push(Value::integer(0));
+        given = evaluator.call(evaluator.function_named(evaluator.prelude_scope(at), "decimal", at).unwrap(), 2, at);
+    } else if !fraction && value.kind == Value::STRUCT && value.instance_of().of == decimal {
+        evaluator.fail(at, "a `{evaluator.types.show(ty)}` has no fraction");
+    }
+    evaluator.pending.push(given);
     let bytes = evaluator.call(convert.unwrap(), 1, at);
     evaluator.blame = outer;
     if !evaluator.bytes_into(bytes, to) {

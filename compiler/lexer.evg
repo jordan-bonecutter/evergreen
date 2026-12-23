@@ -43,7 +43,12 @@ impl Lexer {
                 at = end;
             } else if is_digit(byte) {
                 let end = self.word_end(at, to);
-                self.number(at, end);
+                if end + 1 < to && self.text[end] == '.' && is_digit(self.text[end + 1]) {
+                    end = self.word_end(end + 1, to);
+                    self.decimal(at, end);
+                } else {
+                    self.number(at, end);
+                }
                 at = end;
             } else if byte == '"' {
                 at = self.string(at, to);
@@ -96,6 +101,24 @@ impl Lexer {
             value = value * Integer128::from(radix) + Integer128::from(digit);
         }
         self.tokens.push(Token::numeral(self.start + from, value));
+    }
+
+    mut method& decimal(from: usize, to: usize) {
+        let digits: Integer128 = 0;
+        let count: usize = 0;
+        let places: usize = 0;
+        for i in from..to {
+            let byte = self.text[i];
+            if byte == '.' {
+                places = to - i - 1;
+            } else if !is_digit(byte) || count == 18 {
+                self.fail(from, "`{self.text.slice(from, to)}` is not a decimal of at most 18 digits");
+            } else {
+                digits = digits * Integer128::from(10) + Integer128::from((byte - '0') as u64);
+                count += 1;
+            }
+        }
+        self.tokens.push(Token::decimal(self.start + from, digits, places));
     }
 
     method& escaped(at: usize) -> u8 {

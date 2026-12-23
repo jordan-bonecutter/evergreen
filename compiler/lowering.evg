@@ -1154,6 +1154,21 @@ impl Lowering {
         Option(Value)::none()
     }
 
+    method& fractional(node: usize) -> bool {
+        let found = self.evaluator.tree.nodes.index(node);
+        if found.kind == BINARY {
+            return self.fractional(Binary::of(found).left) || self.fractional(Binary::of(found).right);
+        }
+        if found.kind == UNARY {
+            return self.fractional(Unary::of(found).operand);
+        }
+        if found.kind != CALL {
+            return false;
+        }
+        let callee = self.evaluator.tree.nodes.index(Call::of(found).callee);
+        callee.kind == NAME && Named::of(callee).name == "decimal"
+    }
+
     mut method& member_fn(ty: usize, name: str, at: usize) -> usize {
         let found = self.evaluator.method_named(ty, name, at);
         if found.is_some() { found.unwrap() } else { 0 }
@@ -1184,6 +1199,8 @@ impl Lowering {
         let ty = expected;
         if ty == 0 && value.kind == Value::BOOLEAN {
             ty = self.known.boolean;
+        } else if ty == 0 && value.kind == Value::STRUCT && value.instance_of().of == self.known.decimal {
+            self.fail(at, "this number needs a type, as in `let x: f64 = 1.5;`");
         } else if ty == 0 && value.kind == Value::STRUCT {
             ty = value.instance_of().of;
         } else if ty == 0 && value.kind == Value::INTEGER {
@@ -1606,14 +1623,14 @@ impl Lowering {
         self.fail(at, "`{self.show(left.ty)}` has no `{member_name(operator)}`")
     }
 
-    mut method& pair(left: usize, right: usize, operator: usize) -> Pair {
+    mut method& pair(left: usize, right: usize, operator: usize, expected: usize) -> Pair {
         let known = self.ideal(left);
         if known.is_some() {
-            let second = self.expr(right, 0);
+            let second = self.expr(right, expected);
             let first = self.materialize(known.unwrap(), second.ty, self.evaluator.at(left));
             return Pair { left: first, right: second };
         }
-        let first = self.expr(left, 0);
+        let first = self.expr(left, expected);
         Pair { left: first, right: self.partner(first, right, operator) }
     }
 
@@ -1649,7 +1666,7 @@ impl Lowering {
         result
     }
 
-    mut method& binary(binary: Binary, at: usize) -> Operand {
+    mut method& binary(binary: Binary, expected: usize, at: usize) -> Operand {
         if self.ghost {
             return self.relate(binary, at);
         }
@@ -1659,7 +1676,8 @@ impl Lowering {
         if member_name(binary.operator).len == 0 {
             self.fail(at, "this operator only exists at compile time");
         }
-        let both = self.pair(binary.left, binary.right, binary.operator);
+        let fraction = binary.operator <= REM && self.fractional(binary.left) && self.fractional(binary.right);
+        let both = self.pair(binary.left, binary.right, binary.operator, if fraction { expected } else { 0 });
         self.operate(binary.operator, both.left, both.right, at)
     }
 
@@ -1881,7 +1899,7 @@ impl Lowering {
         let found = self.evaluator.tree.nodes[node];
         let kind = found.kind;
         let at = self.evaluator.at(node);
-        let pieces = kind == CAST || kind == LITERAL || ((kind == LIST || kind == REPEAT) && self.kind(expected) == TypeInfo::ARRAY);
+        let pieces = kind == CAST || kind == LITERAL || ((kind == LIST || kind == REPEAT) && self.kind(expected) == TypeInfo::ARRAY) || ((kind == BINARY || kind == UNARY) && self.fractional(node));
         if self.ghost && (kind == IF || kind == BLOCK || kind == FORMAT || kind == LITERAL || kind == LIST || kind == REPEAT) {
             self.fail(at, "this cannot appear in a proposition yet");
         }
@@ -1927,7 +1945,7 @@ impl Lowering {
             return self.index(index.base, index.index, at);
         }
         if kind == BINARY {
-            return self.binary(Binary::of(&found), at);
+            return self.binary(Binary::of(&found), expected, at);
         }
         if kind == UNARY {
             let unary = Unary::of(&found);
@@ -2188,7 +2206,7 @@ impl Lowering {
         let from = self.ideal(range.from);
         let to = self.ideal(range.to);
         if from.is_none() || to.is_none() {
-            return self.pair(range.from, range.to, LT);
+            return self.pair(range.from, range.to, LT, 0);
         }
         let start = self.materialize(from.unwrap(), self.known.word, self.evaluator.at(range.from));
         Pair { left: start, right: self.materialize(to.unwrap(), self.known.word, self.evaluator.at(range.to)) }

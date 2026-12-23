@@ -1,0 +1,87 @@
+use machine::asm::*;
+use machine::register::*;
+use machine::types::is_signed;
+
+const FLOAT_ROOT: Byte = 0x51;
+const FLOAT_ADD: Byte = 0x58;
+const FLOAT_MUL: Byte = 0x59;
+const FLOAT_SUB: Byte = 0x5C;
+const FLOAT_MIN: Byte = 0x5D;
+const FLOAT_DIV: Byte = 0x5E;
+const FLOAT_MAX: Byte = 0x5F;
+
+const FLOAT_EQUAL: Byte = 0;
+const FLOAT_LESS: Byte = 1;
+const FLOAT_LESS_OR_EQUAL: Byte = 2;
+const FLOAT_UNEQUAL: Byte = 4;
+
+const SIGN_CLEAR: Integer = 6;
+const SIGN_FLIP: Integer = 7;
+
+const XMM0: Register = Register { code: 0 };
+const XMM1: Register = Register { code: 1 };
+
+ideal fn scalar(bytes: Integer) -> list(Byte) {
+    if bytes == 8 { [0xF2] } else { [0xF3] }
+}
+
+ideal fn to_float(to: Register, from: Register, bytes: Integer) -> list(Byte) {
+    [0x66] ++ rex(bytes == 8, to, from) ++ [0x0F, 0x6E] ++ direct(to.code, from)
+}
+
+ideal fn from_float(to: Register, from: Register, bytes: Integer) -> list(Byte) {
+    [0x66] ++ rex(bytes == 8, from, to) ++ [0x0F, 0x7E] ++ direct(from.code, to)
+}
+
+ideal fn float(opcode: Byte, to: Register, from: Register, bytes: Integer) -> list(Byte) {
+    scalar(bytes) ++ [0x0F, opcode] ++ direct(to.code, from)
+}
+
+ideal fn float_arithmetic(opcode: Byte, bytes: Integer) -> fn {
+    ideal fn(result: Register, a: Register, b: Register) -> list(Byte) {
+        to_float(XMM0, a, bytes) ++ to_float(XMM1, b, bytes) ++ float(opcode, XMM0, XMM1, bytes) ++ from_float(result, XMM0, bytes)
+    }
+}
+
+ideal fn float_root(bytes: Integer) -> fn {
+    ideal fn(result: Register, a: Register) -> list(Byte) {
+        to_float(XMM0, a, bytes) ++ float(FLOAT_ROOT, XMM0, XMM0, bytes) ++ from_float(result, XMM0, bytes)
+    }
+}
+
+ideal fn float_sign(kind: Integer, bytes: Integer) -> fn {
+    ideal fn(result: Register, a: Register) -> list(Byte) {
+        mov_rr(result, a) ++ rex(true, RAX, result) ++ [0x0F, 0xBA] ++ direct(kind, result) ++ [Byte::from(8 * bytes - 1)]
+    }
+}
+
+ideal fn float_comparison(kind: Byte, bytes: Integer, swapped: Boolean) -> fn {
+    ideal fn(result: Register, a: Register, b: Register) -> list(Byte) {
+        let left = if swapped { b } else { a };
+        let right = if swapped { a } else { b };
+        to_float(XMM0, left, bytes) ++ to_float(XMM1, right, bytes) ++ float(0xC2, XMM0, XMM1, bytes) ++ [kind] ++ from_float(result, XMM0, 4) ++ alu_ri(AND, result, 1)
+    }
+}
+
+ideal fn float_to_integer(bytes: Integer, T: type) -> fn {
+    ideal fn(result: Register, a: Register) -> list(Byte) {
+        let whole = to_float(XMM0, a, bytes) ++ scalar(bytes) ++ rex(true, result, XMM0) ++ [0x0F, 0x2C] ++ direct(result.code, XMM0);
+        if is_signed(T) {
+            return whole ++ sign_extend(result, result, size_of(T));
+        }
+        whole ++ zero_extend(result, result, size_of(T))
+    }
+}
+
+ideal fn integer_to_float(from: Integer, signed: Boolean, bytes: Integer) -> fn {
+    ideal fn(result: Register, a: Register) -> list(Byte) {
+        let wide: list(Byte) = if signed { sign_extend(result, a, from) } else { mov_rr(result, a) };
+        wide ++ scalar(bytes) ++ rex(true, XMM0, result) ++ [0x0F, 0x2A] ++ direct(0, result) ++ from_float(result, XMM0, bytes)
+    }
+}
+
+ideal fn float_resize(bytes: Integer) -> fn {
+    ideal fn(result: Register, a: Register) -> list(Byte) {
+        to_float(XMM0, a, bytes) ++ float(0x5A, XMM0, XMM0, bytes) ++ from_float(result, XMM0, 12 - bytes)
+    }
+}
