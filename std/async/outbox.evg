@@ -1,0 +1,39 @@
+use std::async::context::Context;
+use std::async::stream::Stream;
+use std::io_error::IoError;
+use std::part::nothing;
+
+type Outbox = struct {
+    bytes: String;
+    sent: usize;
+} where {
+    fact sent_is_inside = self.sent <= self.bytes.bytes.len;
+};
+
+impl Outbox {
+    fn new(bytes: String) -> Self {
+        Self { bytes: bytes, sent: 0 }
+    }
+
+    method& unsent() -> str ensures result.len == self.bytes.bytes.len - self.sent {
+        if self.sent == self.bytes.bytes.len {
+            return nothing();
+        }
+        str { data: &self.bytes.bytes.data[self.sent..self.bytes.bytes.len] as &array_head(u8), len: self.bytes.bytes.len - self.sent }
+    }
+
+    mut method& flush(stream: &mut Stream, context: &mut Context) -> Option(Option(IoError)) {
+        while self.sent < self.bytes.bytes.len {
+            let wrote = stream.send(context, self.unsent());
+            if !wrote.present {
+                return Option(Option(IoError))::none();
+            }
+            let count = wrote.unwrap();
+            if !count.ok {
+                return Option(Option(IoError))::some(Option(IoError)::some(count.error()));
+            }
+            self.sent += count.unwrap().min(self.bytes.bytes.len - self.sent);
+        }
+        Option(Option(IoError))::some(Option(IoError)::none())
+    }
+}

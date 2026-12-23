@@ -1,0 +1,33 @@
+use std::async::context::Context;
+use std::async::future::Future;
+use std::async::step::Step;
+
+const TURNS = 32;
+
+type Repeat<S, F: Call<S, B>, B: Future<Step<S, T>>, T> = struct {
+    body: F;
+    running: B;
+};
+
+impl<S, F, B, T> Future<T> for Repeat<S, F, B, T> {
+    mut method& poll(context: &mut Context) -> Option(T) {
+        for turn in 0..TURNS {
+            let ready = self.running.poll(context);
+            if !ready.present {
+                return Option(T)::none();
+            }
+            let step = ready.unwrap();
+            if step.done {
+                return Option(T)::some(step.value());
+            }
+            self.running = self.body.call(step.state());
+        }
+        context.wake_at(context.now);
+        Option(T)::none()
+    }
+}
+
+fn repeat<S, F: Call<S, B>, B: Future<Step<S, T>>, T>(start: S, body: F) -> Repeat<S, F, B, T> {
+    let running = body.call(start);
+    Repeat<S, F, B, T> { body: body, running: running }
+}

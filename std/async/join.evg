@@ -1,0 +1,30 @@
+use std::async::context::Context;
+use std::async::future::Future;
+
+type Join<A: Future<T>, T, B: Future<U>, U> = struct {
+    left: A;
+    right: B;
+    first: Option(T);
+    second: Option(U);
+};
+
+impl<A, T, B, U> Future<(T, U)> for Join<A, T, B, U> {
+    mut method& poll(context: &mut Context) -> Option((T, U)) {
+        if !self.first.present {
+            self.first = self.left.poll(context);
+        }
+        if !self.second.present {
+            self.second = self.right.poll(context);
+        }
+        if !self.first.present || !self.second.present {
+            return Option((T, U))::none();
+        }
+        let first = self.first.take();
+        let second = self.second.take();
+        Option((T, U)) { value: (first, second), present: true }
+    }
+}
+
+fn join<A: Future<T>, T, B: Future<U>, U>(left: A, right: B) -> Join<A, T, B, U> {
+    Join<A, T, B, U> { left: left, right: right, first: Option(T)::none(), second: Option(U)::none() }
+}

@@ -1,0 +1,91 @@
+use std::async::context::Context;
+use std::async::future::Future;
+use std::async::reactor::Reactor;
+use std::async::slab::Slab;
+use std::async::task::Task;
+use std::async::timers::Timers;
+
+type Executor<F: Future<T>, T, R: Reactor> = struct {
+    reactor: R;
+    tasks: Slab<Task<F>>;
+    timers: Timers;
+    context: Context;
+    woken: Vec(usize);
+    next: usize;
+};
+
+impl<F, T, R> Executor<F, T, R> {
+    fn new(reactor: R) -> Self {
+        let now = reactor.now();
+        Self { reactor: reactor, tasks: Slab<Task<F>>::new(), timers: Timers::new(), context: Context::new(now), woken: Vec(usize)::new(), next: 0 }
+    }
+
+    method& len() -> usize {
+        self.tasks.len()
+    }
+
+    mut method& spawn(future: F) {
+        self.woken.push(self.tasks.insert(Task<F>::new(future)));
+    }
+
+    mut method& watch(key: usize) {
+        for i in 0..self.context.sources.len {
+            self.reactor.watch(self.context.sources[i], key);
+        }
+        self.context.sources.clear();
+    }
+
+    mut method& poll(key: usize) -> Option(T) {
+        let found = self.tasks.get(key);
+        if !found.present {
+            return Option(T)::none();
+        }
+        let task = found.unwrap();
+        self.context.begin(key);
+        let ready = task.future.poll(&mut self.context);
+        if !ready.present {
+            task.deadline = self.context.deadline;
+            task.arm(key, &mut self.timers);
+        }
+        self.watch(key);
+        if ready.present {
+            self.tasks.remove(key);
+        }
+        ready
+    }
+
+    mut method& expire() {
+        let due = self.timers.pop_due(self.context.now);
+        while due.present {
+            let (time, key) = due.unwrap();
+            let found = self.tasks.get(key);
+            if found.present && found.unwrap().expire(key, time, self.context.now, &mut self.timers) {
+                self.woken.push(key);
+            }
+            due = self.timers.pop_due(self.context.now);
+        }
+    }
+
+    mut method& gather() {
+        self.woken.clear();
+        self.next = 0;
+        self.reactor.wait(self.context.until(self.timers.first()), &mut self.woken);
+        self.context.now = self.reactor.now();
+        self.expire();
+    }
+
+    mut method& next() -> Option(T) {
+        while self.tasks.len() != 0 {
+            if self.next >= self.woken.len {
+                self.gather();
+            } else {
+                self.next += 1;
+                let ready = self.poll(self.woken[self.next - 1]);
+                if ready.present {
+                    return ready;
+                }
+            }
+        }
+        Option(T)::none()
+    }
+}

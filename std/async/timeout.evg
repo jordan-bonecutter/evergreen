@@ -1,0 +1,32 @@
+use std::async::context::Context;
+use std::async::future::Future;
+use std::time::duration::Nanoseconds;
+use std::time::instant::Instant;
+
+type Timeout<A: Future<T>, T> = struct {
+    inner: A;
+    span: Nanoseconds;
+    until: Option(Instant);
+};
+
+impl<A, T> Future<Option(T)> for Timeout<A, T> {
+    mut method& poll(context: &mut Context) -> Option(Option(T)) {
+        let ready = self.inner.poll(context);
+        if ready.present {
+            return Option(Option(T))::some(ready);
+        }
+        if !self.until.present {
+            self.until = Option(Instant)::some(context.now + self.span);
+        }
+        let until = self.until.unwrap();
+        if until <= context.now {
+            return Option(Option(T))::some(Option(T)::none());
+        }
+        context.wake_at(until);
+        Option(Option(T))::none()
+    }
+}
+
+fn timeout<A: Future<T>, T>(inner: A, span: Nanoseconds) -> Timeout<A, T> {
+    Timeout<A, T> { inner: inner, span: span, until: Option(Instant)::none() }
+}

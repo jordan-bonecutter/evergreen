@@ -1,0 +1,44 @@
+use std::time::duration::Nanoseconds;
+use std::time::instant::Instant;
+
+type Context = struct {
+    now: Instant;
+    task: usize;
+    deadline: Option(Instant);
+    sources: Vec(isize);
+};
+
+impl Context {
+    fn new(now: Instant) -> Self {
+        Self { now: now, task: 0, deadline: Option(Instant)::none(), sources: Vec(isize)::new() }
+    }
+
+    mut method& begin(task: usize) {
+        self.task = task;
+        self.deadline = Option(Instant)::none();
+    }
+
+    mut method& wake_at(time: Instant) {
+        if !self.deadline.present || time < self.deadline.unwrap() {
+            self.deadline = Option(Instant)::some(time);
+        }
+    }
+
+    method& until(time: Option(Instant)) -> Option(Nanoseconds) {
+        if !time.present {
+            return Option(Nanoseconds)::none();
+        }
+        if time.unwrap() <= self.now {
+            return Option(Nanoseconds)::some(Nanoseconds { count: 0 });
+        }
+        Option(Nanoseconds)::some(time.unwrap() - self.now)
+    }
+
+    mut method& wake_on(source: isize, watcher: &mut Option(usize)) {
+        if watcher.present && watcher.unwrap() == self.task {
+            return;
+        }
+        self.sources.push(source);
+        *watcher = Option(usize)::some(self.task);
+    }
+}

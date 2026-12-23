@@ -1,0 +1,156 @@
+use std::async::context::Context;
+use std::async::outbox::Outbox;
+use std::async::stream::Stream;
+use std::async::stream::poll_fill;
+use std::buf_reader::BufReader;
+use std::http::exchange::refusal;
+use std::http::http_error::HttpError;
+use std::http::limits::Limits;
+use std::http::request::Request;
+use std::http::request_parser::RequestParser;
+use std::http::response::Response;
+use std::http::transfer_error::TransferError;
+use std::mem::replace;
+use std::time::duration::Nanoseconds;
+use std::time::instant::Instant;
+
+const BUFFER = 1 << 14;
+const UNREAD = 1 << 20;
+
+type Connection = struct {
+    reader: BufReader<Stream>;
+    parser: RequestParser;
+    limits: Limits;
+    idle: Nanoseconds;
+    deadline: Option(Instant);
+    output: Outbox;
+    closing: bool;
+    unread: Option(usize);
+};
+
+impl Connection {
+    fn new(stream: Stream, limits: Limits, idle: Nanoseconds) -> Self {
+        Self {
+            reader: BufReader<Stream>::new(stream, BUFFER),
+            parser: RequestParser::new(limits),
+            limits: limits,
+            idle: idle,
+            deadline: Option(Instant)::none(),
+            output: Outbox::new(String::new()),
+            closing: false,
+            unread: Option(usize)::none()
+        }
+    }
+
+    mut method& answer(request: &Request, response: Response) {
+        self.closing = !request.keeps_alive() || !response.keeps_alive();
+        if self.closing {
+            response.headers.set("Connection", "close");
+        }
+        let bytes = String::new();
+        response.write_head(&mut bytes);
+        if request.method.as_str() != "HEAD" {
+            response.write_body(&mut bytes);
+        }
+        self.output = Outbox::new(bytes);
+    }
+
+    mut method& refuse(error: HttpError) {
+        let bytes = String::new();
+        refusal(TransferError::http(error)).write_to(&mut bytes);
+        self.output = Outbox::new(bytes);
+        self.closing = true;
+    }
+
+    mut method& rest(context: &mut Context) -> Option(Option(Request)) {
+        if !self.deadline.present {
+            self.deadline = Option(Instant)::some(context.now + self.idle);
+        }
+        if self.deadline.unwrap() <= context.now {
+            return Option(Option(Request))::some(Option(Request)::none());
+        }
+        context.wake_at(self.deadline.unwrap());
+        Option(Option(Request))::none()
+    }
+
+    mut method& flush(context: &mut Context) -> Option(bool) {
+        let unsent = self.output.unsent().len;
+        let flushed = self.output.flush(&mut self.reader.source, context);
+        if self.output.unsent().len != unsent {
+            self.deadline = Option(Instant)::none();
+        }
+        if !flushed.present {
+            return Option(bool)::none();
+        }
+        Option(bool)::some(flushed.unwrap().is_none())
+    }
+
+    mut method& receive(context: &mut Context) -> Option(bool) {
+        while self.parser.needs_more() {
+            if self.reader.buffered().len == 0 {
+                let filled = poll_fill(&mut self.reader, context);
+                if !filled.present {
+                    return Option(bool)::none();
+                }
+                let count = filled.unwrap().or(0);
+                if count == 0 && !self.parser.has_started() {
+                    return Option(bool)::some(false);
+                }
+                self.deadline = Option(Instant)::none();
+                if count == 0 {
+                    self.parser.end();
+                }
+            }
+            self.reader.consume(self.parser.feed(self.reader.buffered()));
+        }
+        Option(bool)::some(true)
+    }
+
+    mut method& part(context: &mut Context) -> Option(bool) {
+        if !self.unread.present {
+            if self.reader.source.stop_writing().is_some() {
+                return Option(bool)::some(false);
+            }
+            self.unread = Option(usize)::some(UNREAD);
+        }
+        let left = self.unread.unwrap();
+        while left != 0 {
+            self.reader.consume(self.reader.buffered().len);
+            let filled = poll_fill(&mut self.reader, context);
+            if !filled.present {
+                self.unread = Option(usize)::some(left);
+                return Option(bool)::none();
+            }
+            let count = filled.unwrap().or(0);
+            left = if count == 0 { 0 } else { left - count.min(left) };
+        }
+        Option(bool)::some(false)
+    }
+
+    mut method& step(context: &mut Context) -> Option(bool) {
+        let flushed = self.flush(context);
+        if !flushed.present || !flushed.unwrap() {
+            return flushed;
+        }
+        if self.closing {
+            return self.part(context);
+        }
+        self.receive(context)
+    }
+
+    mut method& advance(context: &mut Context) -> Option(Option(Request)) {
+        let stepped = self.step(context);
+        if !stepped.present {
+            return self.rest(context);
+        }
+        if !stepped.unwrap() {
+            return Option(Option(Request))::some(Option(Request)::none());
+        }
+        let parsed = replace(RequestParser)(&mut self.parser, RequestParser::new(self.limits)).finish();
+        if parsed.ok {
+            return Option(Option(Request))::some(Option(Request)::some(parsed.unwrap()));
+        }
+        self.refuse(parsed.error());
+        self.advance(context)
+    }
+}
