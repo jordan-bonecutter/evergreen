@@ -222,9 +222,10 @@ There is no decision procedure here. `forall` is the main way a true fact
 goes unproven.
 
 `data[i]` in a proposition is one value for one `i` when `data` is a run
-behind a pointer (`array_head`, so a `str`'s bytes): the same until a write
-or a call that can reach the run, after which nothing is known of any
-element.
+behind a pointer (`array_head`, so a `str`'s bytes). `data[k] = x` changes
+the value at `k` and no other, so a `forall` over the rest still holds. A
+call or a write through another pointer that can reach the run leaves
+nothing known of any element.
 
 ### 5. Named propositions
 
@@ -243,7 +244,30 @@ that depends on the arguments, and for a run on the run's values. Where the
 call is written the solver also learns its body once, with the calls inside
 left as atoms. So from `zeros(a, n)` it sees `a[n - 1] == 0` and
 `zeros(a, n - 1)` and no further; a loop that takes one step per turn needs
-no more. A write that can reach the run forgets every atom over it.
+no more.
+
+A `prop` that mentions itself reads a run only below the length that
+follows it in the parameters: `a[n - 1]`, never `a[n]` or `a[i]`, and it
+hands itself the same run with a smaller length, `n - 1`. The compiler
+checks this, and it is what a call depends on: the values of `a` below `n`
+and nothing else. So:
+
+- `a[k] = x` keeps `zeros(a, n)` for every `n <= k`. Appending past a
+  proven prefix keeps the prefix proven.
+- Two runs with the same values below `n` satisfy the same calls at `n`.
+  Where a call is written the solver tries to prove `forall i` in `0..n`
+  that the run agrees with each other run it holds values for, so a copy
+  into a new buffer carries `zeros` across.
+- A write below `n`, a call or a write through another pointer that can
+  reach the run forgets the atom.
+
+Why this is sound: a `prop` that mentions itself means the least truth
+that satisfies its body, which exists because it mentions itself only
+where that can make it truer. Build that truth in rounds from "never". In
+each round the body at `(a, n)` reads `a` below `n` and asks about smaller
+lengths, so by induction on the rounds two runs that agree below `n` get
+the same answer at `n`. An index below zero reads nothing real and is taken
+to be the same for every run.
 
 It may mention itself only where that can only make it truer: not under
 `!`, before `=>`, beside `<=>` or `==`, in a `forall` guard, or in an
@@ -252,7 +276,7 @@ argument. That is what makes the definition mean something: `prop liar(n) =
 
 ### 6. Induction
 
-The solver never does induction on its own. You do it, in one of three
+The solver never does induction on its own. You do it, in one of four
 places. They are all the same argument:
 
 > it is true at the start, and every step keeps it true, so it is always true.
@@ -298,8 +322,34 @@ Inside `by` nobody may assume the fact. The struct cannot be copied, and a
 call cannot take an argument through which the callee could reach it, under
 any name. A read through another name for it learns nothing.
 
-There is no induction over a number without a loop to carry it: `lemma` is
-not implemented.
+**`lemma`.** Induction over a number with no loop to carry it.
+
+```evg
+lemma twice(n: usize, total: usize) where total == 2 * n ensures total >= n {
+    if n == 0 {
+        return;
+    }
+    twice(n - 1, total - 2);
+}
+```
+
+A `lemma` is written as a function that returns nothing, and it is never
+run: a call proves the `where`, learns the `ensures`, and leaves no code,
+not even for its arguments. Its body is the proof, checked like any body.
+The first parameter is the measure. A call to itself must pass a first
+argument that is not negative and is smaller than its own, so the calls end
+and the callee's `ensures` is the induction hypothesis. Because it is never
+run it has no loops and no assignments, takes nothing it could write
+through, and calls only lemmas; two lemmas cannot call each other. Each of
+these would let `ensures false` be proven by code that never returns.
+
+A proof by cases returns in every case, one `if` each, which keeps every
+goal small. `std::utf8::joined` (two valid runs copied end to end are
+valid) and `std::utf8::cut` (a valid run cut before a byte that starts a
+character is valid) are written this way.
+
+Not there yet: `Integer` parameters, and an `if` on a proposition. The
+parameters are machine numbers and the `if`s are ordinary conditions.
 
 ### 7. `trustme`
 

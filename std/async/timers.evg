@@ -1,0 +1,59 @@
+use std::time::instant::Instant;
+
+type Timers = struct {
+    heap: Vec<(Instant, usize)>;
+};
+
+impl Timers {
+    fn new() -> Self {
+        Self { heap: Vec<(Instant, usize)>::new() }
+    }
+
+    method& first() -> Option(Instant) {
+        if self.heap.len == 0 {
+            return Option(Instant)::none();
+        }
+        Option(Instant)::some(self.heap[0].0)
+    }
+
+    method& earlier(a: usize, b: usize) -> bool where a < self.heap.len && b < self.heap.len {
+        self.heap[a].0 < self.heap[b].0
+    }
+
+    mut method& push(time: Instant, task: usize) {
+        self.heap.push((time, task));
+        let at = self.heap.len - 1;
+        fact inside = at < self.heap.len;
+        while at > 0 && self.earlier(at, (at - 1) / 2) {
+            self.heap.swap(at, (at - 1) / 2);
+            at = (at - 1) / 2;
+        }
+    }
+
+    mut method& settle() {
+        let at: usize = 0;
+        let len = self.heap.len;
+        fact whole = self.heap.len == len;
+        while at < len / 2 {
+            let least = at * 2 + 1;
+            if least + 1 < len && self.earlier(least + 1, least) {
+                least += 1;
+            }
+            if !self.earlier(least, at) {
+                return;
+            }
+            self.heap.swap(at, least);
+            at = least;
+        }
+    }
+
+    mut method& pop_due(now: Instant) -> Option((Instant, usize)) {
+        if self.heap.len == 0 || now < self.heap[0].0 {
+            return Option((Instant, usize))::none();
+        }
+        self.heap.swap(0, self.heap.len - 1);
+        let due = self.heap.pop();
+        self.settle();
+        due
+    }
+}

@@ -150,9 +150,15 @@ impl Parser {
         let outer = std::mem::replace(&mut self.angled, true);
         while !self.closes() {
             let span = self.span();
-            names.push((self.ident()?, Expr { kind: ExprKind::Name("type".to_owned()), span }));
-            if self.eat(":") {
+            let name = self.ident()?;
+            if self.is(":") && matches!(self.ahead(1), Tok::Ident(found) if found == "ideal") {
+                self.at += 2;
                 self.binary(UNION, false)?;
+            } else {
+                names.push((name, Expr { kind: ExprKind::Name("type".to_owned()), span }));
+                if self.eat(":") {
+                    self.binary(UNION, false)?;
+                }
             }
             if !self.is(">") && !self.is(">>") {
                 self.expect(",")?;
@@ -167,7 +173,12 @@ impl Parser {
         let outer = std::mem::replace(&mut self.angled, true);
         let mut arguments = Vec::new();
         while !self.closes() {
-            arguments.push(Arg { name: None, value: self.binary(UNION, false)? });
+            if matches!(self.peek(), Tok::Ident(_)) && matches!(self.ahead(1), Tok::Punct(":")) {
+                self.at += 2;
+                self.binary(UNION, false)?;
+            } else {
+                arguments.push(Arg { name: None, value: self.binary(UNION, false)? });
+            }
             if !self.is(">") && !self.is(">>") {
                 self.expect(",")?;
             }
@@ -178,8 +189,11 @@ impl Parser {
 
     fn applies(&self) -> bool {
         let mut depth = 0;
+        let mut named = false;
         for (at, token) in self.tokens.iter().enumerate().skip(self.at) {
+            named = named || matches!(&token.tok, Tok::Punct(":"));
             match &token.tok {
+                Tok::Punct(".") if named => {}
                 Tok::Punct("<") => depth += 1,
                 Tok::Punct(close @ (">" | ">>")) => {
                     let closed = close.len();
@@ -302,7 +316,9 @@ impl Parser {
         self.at += mutable as usize;
         let ideal = self.eat_word("ideal");
         let method = member && !ideal && self.eat_word("method");
-        if method || self.eat_word("fn") {
+        let lemma = !member && !ideal && self.word("lemma") && matches!(self.ahead(1), Tok::Ident(_));
+        self.at += lemma as usize;
+        if method || lemma || self.eat_word("fn") {
             let decl = if method { self.method(mutable, span)? } else { self.function(ideal, None, span)? };
             if matches!(decl.body, FnBody::Op(_)) {
                 self.expect(";")?;

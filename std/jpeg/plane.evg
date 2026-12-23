@@ -1,3 +1,6 @@
+use machine::lanes::*;
+use std::jpeg::memory::store_word;
+use std::zlib::common::bytes::word;
 use std::zeroed::zeroed;
 
 type Plane = struct {
@@ -46,4 +49,76 @@ impl Plane {
             }
         }
     }
+
+    method& near_and_far(y: usize, tall: bool, height: usize) -> (str, str) {
+        let line = if tall { y / 2 } else { y };
+        let last: usize = if height == 0 { 0 } else { height - 1 };
+        let near = line.min(last);
+        let far: usize = if !tall { near } else if y % 2 == 0 { if near == 0 { 0 } else { near - 1 } } else { (near + 1).min(last) };
+        (self.row(near), self.row(far))
+    }
+
+    method& fancy(y: usize, wide: bool, tall: bool, width: usize, height: usize, into: &mut Vec(u8)) {
+        let (near, far) = self.near_and_far(y, tall, height);
+        if width < 2 || width > 65535 || near.len < width || far.len < width {
+            short_row(near.len, width);
+        }
+        let out = into.len;
+        if !wide {
+            let bias: u32 = if y % 2 == 0 { 1 } else { 2 };
+            let rounding = u16x8::splat(bias as u16);
+            let x: usize = 0;
+            fact sized = out == into.len;
+            while x <= near.len && near.len - x >= 8 && x <= far.len && far.len - x >= 8 && x <= out && out - x >= 8 && x + 8 <= width {
+                let column = shift_right_words(sums(near, far, x, true) + rounding, 2);
+                store_word(into, x, narrow_words_unsigned(column, column).low_half());
+                x += 8;
+            }
+            for x in x..width.min(out) {
+                into[x] = ((near.data[x] as u32 * 3 + far.data[x] as u32 + bias) >> 2) as u8;
+            }
+            return;
+        }
+        let shift: u64 = if tall { 4 } else { 2 };
+        let even_round = u16x8::splat(if tall { 8 } else { 1 });
+        let odd_round = u16x8::splat(if tall { 7 } else { 2 });
+        let x: usize = 1;
+        fact started = x >= 1 && out == into.len;
+        while x + 8 < width && x <= near.len && near.len - x >= 9 && x <= far.len && far.len - x >= 9 && x <= 32767 && out >= 16 && 2 * x <= out - 16 {
+            let this = sums(near, far, x, tall);
+            let three = this + this + this;
+            let even = shift_right_words(three + sums(near, far, x - 1, tall) + even_round, shift);
+            let odd = shift_right_words(three + sums(near, far, x + 1, tall) + odd_round, shift);
+            let bytes = narrow_words_unsigned(interleave_low_words(even, odd), interleave_high_words(even, odd));
+            store_word(into, 2 * x, bytes.low_half());
+            store_word(into, 2 * x + 8, bytes.high_half());
+            x += 8;
+        }
+        self.fancy_columns(near, far, 0, 1, width, tall, into);
+        self.fancy_columns(near, far, x, width, width, tall, into);
+    }
+
+    method& fancy_columns(near: str, far: str, from: usize, to: usize, width: usize, tall: bool, into: &mut Vec(u8)) {
+        let out = into.len;
+        for x in from..to {
+            let this = sum(near, far, x, tall);
+            let left = if x == 0 { this * 4 } else { this * 3 + sum(near, far, x - 1, tall) };
+            let right = if x + 1 >= width { this * 4 } else { this * 3 + sum(near, far, x + 1, tall) };
+            if x <= 32767 && 2 * x < out {
+                into[2 * x] = if tall { ((left + 8) >> 4) as u8 } else { ((left + 1) >> 2) as u8 };
+            }
+            if x <= 32767 && 2 * x + 1 < out {
+                into[2 * x + 1] = if tall { ((right + 7) >> 4) as u8 } else { ((right + 2) >> 2) as u8 };
+            }
+        }
+    }
+}
+
+fn sums(near: str, far: str, at: usize, tall: bool) -> u16x8 where at <= near.len && near.len - at >= 8 && at <= far.len && far.len - at >= 8 {
+    let close = widen_low(u8x16::halves(word(near, at), 0));
+    if tall { close + close + close + widen_low(u8x16::halves(word(far, at), 0)) } else { close }
+}
+
+fn sum(near: str, far: str, x: usize, tall: bool) -> u32 {
+    if tall { near[x] as u32 * 3 + far[x] as u32 } else { near[x] as u32 }
 }

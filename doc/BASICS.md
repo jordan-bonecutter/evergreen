@@ -111,8 +111,9 @@ A function is a value that implements `Call<A, R>`, where `A` is its
 argument, or the tuple of them when it has none or several: `fn(a: A, b: B)
 -> R` is a `Call<(A, B), R>`. `f(x)` is `f.call(x)` and `f(a, b)` is
 `f.call((a, b))`. An anonymous `fn` may use the locals of the function around
-it: one it only reads and can copy is copied, any other is borrowed, for
-writing when the body writes it. Type arguments that the arguments tell may
+it: one that is never named again after the `fn` is moved into the closure,
+which then owns it and may outlive the block; one it only reads and can copy
+is copied; any other is borrowed, for writing when the body writes it. Type arguments that the arguments tell may
 be left out. See `doc/LAMBDAS.md`.
 
 ```evg
@@ -585,7 +586,7 @@ a struct of two `u64`s and each operation is integer arithmetic
 on both, and `tests/vectors.evg` prints the same on both.
 
 Bytes become a vector through a `by {trustme}` cast whose `where` the callers
-prove, as in `examples/rattle/zlib/common/bytes.evg`:
+prove, as `std::mem::block` does:
 
 ```evg
 fn block(bytes: str, at: usize) -> u8x16 where at <= bytes.len && bytes.len - at >= 16 by {trustme} {
@@ -684,9 +685,9 @@ String)` on each hole. Write `\{` for a brace.
 | `std::str` | `str`: borrowed bytes. `len`, `slice` and `after` (proven bounds), `try_slice`, `try_after`, `find`, `find_str`, `cut`, `trim`, `split`, `split_str`, `lines`, `starts_with`, `==`, `<`, `hash`; `until(text, stops)`, `same_ignoring_case`, `is_digit`, `is_space`, `hex_value` |
 | `std::string` | `String`: owned, growable. `push`, `push_str`, `as_str` |
 | `std::option` | `Option<T>`: `some`, `none`, `is_some`, `unwrap`, `expect`, `or`, `take` |
-| `std::vec` | `Vec<T>`: `filled`, `push`, `pop`, `v[i]`, `last`, `insert`, `remove`, `swap`, `sort`, `sort_descending`, `sort_by(less)`, `binary_search`, `sum`, `iter`, `copy`, `dedup`, `==`, `hash` |
+| `std::vec` | `Vec<T>`: `filled`, `push`, `pop`, `v[i]`, `last`, `insert`, `remove`, `swap`, `sort`, `sort_descending`, `sort_by(less)`, `sort_by_key(key)` (stable radix sort on a `u64` key, for `Copy` items), `binary_search`, `sum`, `iter`, `copy`, `dedup`, `==`, `hash` |
 | `std::search` | `partition_point(T, Key, before)`: a binary search of a `Vec(T)` for the first item that is not `before` a key |
-| `std::utf8` | `prop utf8(bytes, len)`: RFC 3629, defined on the last scalar and the rest. `valid(text: str) -> bool ensures result => utf8(text.data, text.len)`, proven; a function that needs it says `where utf8(text.data, text.len)` |
+| `std::utf8` | `prop utf8(bytes, len)`: RFC 3629, defined on the last scalar and the rest. `valid(text: str) -> bool ensures result => utf8(text.data, text.len)`, proven; a function that needs it says `where utf8(text.data, text.len)`. Lemmas `joined` (a valid run copied after a valid run) and `cut` (a valid run cut before a lead byte) |
 | `std::iter` | `fold(items, start, f)` over any `Iterator<T>` with any `Call<(A, T), A>`. The rest are still built once from types and a named function: `collect(I, U, f)`, `max_of(I, U, f)`, and `collect_with`, `sum_with`, `count_with`, whose function takes a context first. `const ranges = collect(Split, Range, Range::parse);` |
 | `std::call`, `std::bound` | `Call<A, R>`, and `bind(f, context)`: `f` with its first argument kept |
 | `std::iterator` | `Iterator<T>`: `next() -> Option(T)`, implemented by `Split`, `SplitStr` and `VecIter<T>` |
@@ -702,7 +703,7 @@ String)` on each hole. Write `\{` for a brace.
 | `std::crc32` | `crc32(bytes) -> u32`: the CRC-32 of zlib and PNG |
 | `std::image::image` | `Image`: `width`, `height`, `format` (`Format::GREY`, `GREY_ALPHA`, `RGB`, `RGBA`), 8-bit `bytes` row by row. `new`, `from_bytes`, `row(y)`, `pixel(x, y)`, `set(x, y, pixel)`, `pixels` |
 | `std::png::png` | `encode(&image) -> Option(String)`, `decode(file) -> Decoded`. Reads every PNG: 1 to 16 bits, palettes, transparency, interlacing; 16-bit samples keep their high byte |
-| `std::jpeg::jpeg` | `decode(file) -> Decoded`: baseline and extended Huffman JPEG, grey, YCbCr (chroma subsampled by whole factors) or RGB, restarts, one or many scans. Progressive, arithmetic, 12-bit and CMYK files are refused. Pixels match libjpeg-turbo's `djpeg -dct int -nosmooth` byte for byte |
+| `std::jpeg::jpeg` | `decode(file) -> Decoded`: baseline, extended and progressive Huffman JPEG, grey, YCbCr (chroma subsampled by whole factors), RGB, and CMYK or YCCK converted to RGB as djpeg does, restarts, one or many scans. Arithmetic, lossless and 12-bit files are refused. Chroma is upsampled smoothly and the pixels match libjpeg-turbo's `djpeg -dct int` byte for byte; `decode_replicated(file)` repeats chroma samples instead and matches `djpeg -dct int -nosmooth`. A progressive file missing scans differs: djpeg smooths its blocks |
 | `std::image::decoded` | `Decoded` is `Result<Image, Error>`; a damaged file is an `Error` (`"{error}"` says what is wrong), never a panic |
 | `std::result` | `Result<T, E>`: `ok`, `err`, the field `ok`, `unwrap()` where `ok` is proven, `error()` where it is not, `expect(message)`, `or`. The payloads may own memory and differ in size |
 | `std::read`, `std::write` | traits: `Read::read(into, room)` fills bytes that are already there, `Write::write(bytes)`, `write_all` |
@@ -710,9 +711,12 @@ String)` on each hole. Write `\{` for a brace.
 | `std::net` | x86_64-linux only. `ipv4::Ipv4`, `socket_addr::SocketAddr` (`parse`), `tcp_listener::TcpListener` (`bind`, `accept`, `local_addr`), `tcp_stream::TcpStream` (`connect`, `Read`, `Write`, `stop_writing`). A socket closes when dropped |
 | `std::url` | `url::Url::parse`, `query::Query` (`parse`, `get`), `escape::escape`, `unescape` |
 | `std::http` | no I/O: `Request`, `Response`, `Headers`, `RequestParser` and `ResponseParser` (`feed(bytes)` returns how many it used, `needs_more`, `end`, `finish`), `Limits`. Over any `Read + Write`: `exchange::send`, `serve_connection` with a `Handler`. Over TCP: `server::serve(listener, handler, limits)`, `client::get(url)`, `post(url, kind, body)` |
+| `std::async` | waiting without threads; see Async. `future::Future<T>`, `map`, `then`, `join`, `select`, `timeout`, `repeat` with `step::Step`, `one_of::OneOf` with `either::Either`, `sleep`, `executor::Executor`, `block_on`, `virtual_time::VirtualTime`. x86_64-linux only: `epoll::Epoll`, `listener::Listener`, `stream::Stream`, `accept`, `fill`, `write_all` |
+| `std::http::async_server` | x86_64-linux only. `serve(listener, handler, limits, idle, most)`: the same `Handler` as `server::serve`, any number of connections on one thread, each closed after `idle` without progress, at most `most` at once |
 | `std::random` | `fill(bytes, count)`: random bytes from the system (`getrandom`, `random_get`); false when it has none |
 | `std::uuid` | `Uuid`: 16 bytes. `parse` (an `Option`; the 8-4-4-4-12 text only), `"{id}"`, `text` (an `array(u8, 36)`), `version`, `variant`, `v4()`, `v7(unix_milliseconds)`, both an `Option`, and `v4_from(random)`, `v7_from(unix_milliseconds, random)`, `unix_milliseconds`, `==`, `<`, `hash` |
 | `std::regex` | `Regex::compile(pattern)`: RE2 syntax on bytes, matched in time linear in the text (Pike VM, leftmost-first). Gives a `Result<Regex, Error>` (`"{error}"` names the fault and its byte). `is_match`, `find` (a `Span`, `span.of(text)`), `captures` (`get(group)`, an `Option(Span)`), `matches` (`for` every match). Literals, `.`, `[a-z]`, `[^…]`, `[[:alpha:]]`, `\d \w \s` and capitals, `\xHH`, `^ $ \A \z \b \B`, `\|`, `( )`, `(?: )`, `* + ? {n} {n,} {n,m}` and lazy `?`. At most 15 groups and 2048 instructions. No Unicode classes, flags or named groups; `.` and classes match one byte, `\xHH` is a byte |
+| `std::ui` | wasm32-web only. `app::App<M>` (`update(message, event)`, `view() -> Node<M>`), `app::run(app)`, `node::Node<M>`, `event::Event`. See `doc/UI.md` |
 | `std::time` | see Time |
 | `core::integer` | `power(T)`, `digit_counter(T)`: `const pow = power(u64);` |
 
@@ -751,6 +755,57 @@ const compact = parser(DateTime, "%Y%m%d %H%M");
 is a percent sign. An unknown directive, `%H` on a `Date`, or a parser that
 leaves part of its type unread is a compile error.
 
+### Async
+
+There is no `async` in the language. A wait is a value:
+
+```evg
+trait Future<T> {
+    mut method& poll(context: &mut Context) -> Option(T);
+}
+```
+
+`poll` returns nothing while it waits, having told the `Context` what will
+end the wait: `wake_at(time)`, or `wake_on(source, &mut watcher)` for a
+descriptor. A future is polled again only when one of those happens.
+
+Futures are built from others, as plain generic structs with no allocation
+and no dynamic dispatch. A function passed to one is any `Call`:
+
+| | |
+|---|---|
+| `map(a, f)` | `f` of `a`'s value |
+| `then(a, f)` | `a`, then the future `f` makes from its value |
+| `join(a, b)` | both, as a tuple |
+| `select(a, b)` | whichever is first; the other is dropped |
+| `timeout(a, span)` | `a`'s value, or none after `span` |
+| `repeat(start, body)` | the loop with a wait in it: `body(state)` is a future of a `Step`, `Step::again(state)` or `Step::done(value)` |
+| `OneOf<A, T, B, U>::left(a)`, `right(b)` | either of two types of future in one type; gives an `Either<T, U>` |
+| `sleep(span)` | the `Instant` it woke |
+
+A future owns what it works on and gives it back: `fill(reader)` gives
+`(reader, count)` and `write_all(reader, bytes)` gives `(reader, failed)`,
+for a `BufReader<Stream>`; `accept(listener)` gives `(listener, stream)`.
+A future written by hand is a struct with a `poll`; inside it, `poll_fill`,
+`Stream::send` and `Listener::accept` are the same waits without the moves.
+
+`Executor<F, T, R>` runs any number of tasks of one type `F` over a reactor
+`R`: `Epoll`, or `VirtualTime` in a test. `spawn(future)` adds one and
+`next()` runs them all until one finishes and returns its value, so the
+program is a loop that owns whatever the tasks share:
+
+```evg
+let event = executor.next();
+while event.present {
+    ...
+    executor.spawn(...);
+    event = executor.next();
+}
+```
+
+`block_on(future, &mut reactor)` runs one. `examples/async_http/echo.evg` is
+the same loop written with `repeat` and by hand.
+
 Integers have `parse`, `format`, `hash`, `min`, `max`, `count_ones`, and
 signed ones `abs`. `text[i]` on a `str` panics past the end.
 
@@ -758,10 +813,11 @@ A library that needs a system call the platform lacks imports it from a
 platform file other platforms do not have: `std::net` uses
 `platform::sockets`, so a wasm32-wasi program that names it does not compile.
 
-`grep trustme std` is short: the allocator (`std::alloc`), `mem::replace`,
+`grep trustme std` is short: the allocator (`std::alloc`), `mem::replace`, `mem::block`
+(a 16-byte load) and `mem::initialize_block` (a 16-byte store that initializes, so
+`mem::initialize` and `push_str` copy 16 bytes a step),
 `String::leak`, and two claims about the system, `fs::receive` (how much `read` filled) and
 `env::argument` (the words the system left for the program), and `std::zlib`'s
 wide loads and stores (`common/bytes.evg`, `deflate/last_places.evg`), and `std::jpeg::memory`'s
-vector load and store of a coefficient row and 8-byte store, and `std::zeroed`'s
-16-byte initializing store. The rest of
+vector load and store of a coefficient row and 8-byte store. The rest of
 `std` is checked.

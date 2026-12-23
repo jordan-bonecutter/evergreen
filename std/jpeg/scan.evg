@@ -1,4 +1,7 @@
+use std::image::error::Error;
 use std::jpeg::frame::Frame;
+use std::result::Result;
+use std::jpeg::huffman::Huffman;
 use std::jpeg::part::Part;
 use std::jpeg::tables::Tables;
 
@@ -7,6 +10,10 @@ const LAST = 63;
 
 type Scan = struct {
     parts: Vec(Part);
+    start: usize;
+    end: usize;
+    high: u32;
+    low: u32;
 };
 
 fn index_of(frame: &Frame, id: u8) -> Option(usize) ensures result.present => result.value as usize < frame.components.len {
@@ -19,34 +26,55 @@ fn index_of(frame: &Frame, id: u8) -> Option(usize) ensures result.present => re
 }
 
 impl Scan {
-    fn parse(data: str, frame: &Frame, tables: &Tables) -> Option(Scan) {
+    fn parse(data: str, frame: &Frame, tables: &Tables, progressive: bool) -> Result<Scan, Error> {
         if data.len < 4 {
-            return Option(Scan)::none();
+            return Result<Scan, Error>::err(Error::HEADER);
         }
         let count = data.data[0] as usize;
         let end = data.len;
-        if count < 1 || count > frame.components.len || end != 4 + 2 * count || data.data[end - 3] != 0 || data.data[end - 2] != LAST || data.data[end - 1] != 0 {
-            return Option(Scan)::none();
+        if count < 1 || count > frame.components.len || end != 4 + 2 * count {
+            return Result<Scan, Error>::err(Error::HEADER);
         }
-        let scan = Scan { parts: Vec(Part)::new() };
+        let scan = Scan {
+            parts: Vec(Part)::new(),
+            start: data.data[end - 3] as usize,
+            end: data.data[end - 2] as usize,
+            high: (data.data[end - 1] >> 4) as u32,
+            low: (data.data[end - 1] & 15) as u32,
+        };
+        if !scan.is_valid(progressive, count) {
+            return Result<Scan, Error>::err(Error::HEADER);
+        }
         let rest = data.slice(1, data.len - 3);
         while rest.len >= 2 {
             let found = index_of(frame, rest.data[0]);
             if found.is_none() || scan.covers(found.unwrap()) {
-                return Option(Scan)::none();
+                return Result<Scan, Error>::err(Error::HEADER);
             }
             let component = frame.components[found.unwrap()];
             let selectors = rest.data[1];
-            let dc = tables.huffman(0, (selectors >> 4) as usize);
-            let ac = tables.huffman(AC, (selectors & 15) as usize);
+            let dc = if scan.start == 0 && scan.high == 0 { tables.huffman(0, (selectors >> 4) as usize) } else { Option(Huffman)::some(Huffman::empty()) };
+            let ac = if scan.end > 0 { tables.huffman(AC, (selectors & 15) as usize) } else { Option(Huffman)::some(Huffman::empty()) };
             let quant = tables.quant(component.quant);
             if dc.is_none() || ac.is_none() || quant.is_none() {
-                return Option(Scan)::none();
+                return Result<Scan, Error>::err(Error::TABLE);
             }
             scan.parts.push(Part { component: found.unwrap(), dc: dc.unwrap(), ac: ac.unwrap(), quant: quant.unwrap() });
             rest = rest.after(2);
         }
-        Option(Scan)::some(scan)
+        Result<Scan, Error>::ok(scan)
+    }
+
+    method& is_valid(progressive: bool, count: usize) -> bool {
+        if !progressive {
+            return self.start == 0 && self.end == LAST && self.high == 0 && self.low == 0;
+        }
+        let spectral = if self.start == 0 { self.end == 0 } else { self.start <= self.end && self.end <= LAST && count == 1 };
+        spectral && self.low <= 13 && (self.high == 0 || self.high == self.low + 1)
+    }
+
+    method& is_dc() -> bool {
+        self.start == 0
     }
 
     method& covers(component: usize) -> bool {

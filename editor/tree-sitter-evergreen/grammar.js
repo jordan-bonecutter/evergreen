@@ -240,7 +240,7 @@ module.exports = grammar({
   ],
 
   rules: {
-    source_file: ($) => repeat(choice($._item, $.impl_block, $.trait_declaration, $.prop_declaration)),
+    source_file: ($) => repeat(choice($._item, $.impl_block, $.trait_declaration, $.prop_declaration, $.lemma_declaration)),
 
     // ---------------------------------------------------------------- items
 
@@ -291,6 +291,15 @@ module.exports = grammar({
       '=',
       field('value', $._expression),
       ';',
+    ),
+
+    // `Parser::item`: a `lemma` is written as a function with no result and
+    // is never run; its calls are erased.
+    lemma_declaration: ($) => seq(
+      'lemma',
+      field('name', $.identifier),
+      $._signature,
+      $._item_body,
     ),
 
     prop_parameters: ($) => seq('(', optional(seq($.identifier, repeat(seq(',', $.identifier)), optional(','))), ')'),
@@ -389,12 +398,16 @@ module.exports = grammar({
     // `<T, U: Shape + Other>` after a declared name: `Parser::generics`.
     type_parameters: ($) => seq('<', sepTrailing($.type_parameter, ','), '>'),
 
+    // `Store: ideal Arena<T>` names a value, not a type.
     type_parameter: ($) => seq(
       field('name', $.identifier),
-      optional(seq(
-        ':',
-        field('bound', $._type_postfix),
-        repeat(seq('+', field('bound', $._type_postfix))),
+      optional(choice(
+        seq(':', 'ideal', field('of', $._type_postfix)),
+        seq(
+          ':',
+          field('bound', $._type_postfix),
+          repeat(seq('+', field('bound', $._type_postfix))),
+        ),
       )),
     ),
 
@@ -402,11 +415,23 @@ module.exports = grammar({
     // between the brackets is what `in_arguments` lets through, which keeps
     // `i < n && j > 0` a pair of comparisons. No rule here ends in `>>`, so
     // the lexer closes `Pair<Pair<usize>>` with two `>`.
-    type_arguments: ($) => seq('<', sepTrailing($._type_argument, ','), '>'),
+    type_arguments: ($) => seq('<', sepTrailing(choice($._type_argument, $.ideal_argument), ','), '>'),
 
     _type_argument: ($) => choice(
       alias($._type_union, $.binary_expression),
       $._type_operand,
+    ),
+
+    // `Store: self.nodes`, the value an ideal parameter stands for.
+    ideal_argument: ($) => seq(
+      field('name', $.identifier),
+      ':',
+      field('value', $.ideal_path),
+    ),
+
+    ideal_path: ($) => seq(
+      $.identifier,
+      repeat(seq('.', choice($.identifier, $.number))),
     ),
 
     _type_union: ($) => prec.left(seq(

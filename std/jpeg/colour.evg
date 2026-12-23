@@ -1,5 +1,8 @@
 use machine::lanes::*;
 use std::jpeg::wide::*;
+use std::jpeg::memory::store_word;
+use std::jpeg::ycc::Ycc;
+use std::zlib::common::bytes::word;
 
 const WIDEST = 65535;
 const LIMITS: array(u8, 1024) = [
@@ -68,17 +71,18 @@ fn checked(luma: str, blue: str, red: str, out: &Vec(u8), at: usize, width: usiz
 fn ycc_row(luma: str, blue: str, red: str, out: &mut Vec(u8), at: usize, width: usize) {
     checked(luma, blue, red, out, at, width, width);
     let groups = width / 16;
+    let ycc = Ycc::new();
     fact room = at <= out.len && out.len - at >= 3 * width && 48 * groups <= 3 * width;
     for group in 0..groups {
         let x = 16 * group;
-        let b = centred(blue, x);
-        let r = centred(red, x);
-        let b2 = centred(blue, x + 8);
-        let r2 = centred(red, x + 8);
+        let b = ycc.centred(blue, x);
+        let r = ycc.centred(red, x);
+        let b2 = ycc.centred(blue, x + 8);
+        let r2 = ycc.centred(red, x + 8);
         let y = sixteen(luma, x);
-        let reds = added(y, red_terms(r), red_terms(r2));
-        let greens = added(y, green_terms(b, r), green_terms(b2, r2));
-        let blues = added(y, blue_terms(b), blue_terms(b2));
+        let reds = added(y, ycc.red_terms(r), ycc.red_terms(r2));
+        let greens = added(y, ycc.green_terms(b, r), ycc.green_terms(b2, r2));
+        let blues = added(y, ycc.blue_terms(b), ycc.blue_terms(b2));
         put_rgb(out, at + 48 * group, reds, greens, blues);
     }
     for x in 16 * groups..width {
@@ -97,13 +101,14 @@ fn ycc_row_halved(luma: str, blue: str, red: str, out: &mut Vec(u8), at: usize, 
     let chroma = width - pairs;
     checked(luma, blue, red, out, at, width, chroma);
     let groups = width / 16;
+    let ycc = Ycc::new();
     fact room = at <= out.len && out.len - at >= 3 * width && 48 * groups <= 3 * width && 8 * groups <= chroma;
     for group in 0..groups {
-        let b = centred(blue, 8 * group);
-        let r = centred(red, 8 * group);
-        let reds = red_terms(r);
-        let greens = green_terms(b, r);
-        let blues = blue_terms(b);
+        let b = ycc.centred(blue, 8 * group);
+        let r = ycc.centred(red, 8 * group);
+        let reds = ycc.red_terms(r);
+        let greens = ycc.green_terms(b, r);
+        let blues = ycc.blue_terms(b);
         let y = sixteen(luma, 16 * group);
         put_rgb(out, at + 48 * group, added(y, interleave_low_words(reds, reds), interleave_high_words(reds, reds)),
             added(y, interleave_low_words(greens, greens), interleave_high_words(greens, greens)),
@@ -144,7 +149,37 @@ fn grey_row(luma: str, out: &mut Vec(u8), at: usize, width: usize) {
     if luma.len < width || at > out.len || out.len - at < width {
         unfit(width);
     }
-    for x in 0..width {
+    let words = width / 8;
+    fact room = at <= out.len && out.len - at >= width && luma.len >= width && 8 * words <= width;
+    for group in 0..words {
+        store_word(out, at + 8 * group, word(luma, 8 * group));
+    }
+    for x in 8 * words..width {
         out[at + x] = luma.data[x];
+    }
+}
+
+fn cmyk_row(first: str, second: str, third: str, fourth: str, out: &mut Vec(u8), at: usize, width: usize, ycck: bool) {
+    checked(first, second, third, out, at, width, width);
+    if fourth.len < width {
+        unfit(width);
+    }
+    for x in 0..width {
+        let k = fourth.data[x] as u32;
+        let c = first.data[x] as u32;
+        let m = second.data[x] as u32;
+        let y = third.data[x] as u32;
+        if ycck {
+            let luma = first.data[x] as i64;
+            let b = second.data[x] as i64 - 128;
+            let r = third.data[x] as i64 - 128;
+            c = 255 - red_of(luma, r) as u32;
+            m = 255 - green_of(luma, (-22554 * b - 46802 * r + 32768) >> 16) as u32;
+            y = 255 - blue_of(luma, b) as u32;
+        }
+        let o = at + 3 * x;
+        out[o] = ((c * k + 127) / 255) as u8;
+        out[o + 1] = ((m * k + 127) / 255) as u8;
+        out[o + 2] = ((y * k + 127) / 255) as u8;
     }
 }
