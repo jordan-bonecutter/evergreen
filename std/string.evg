@@ -1,19 +1,37 @@
+use std::alloc::Allocator;
+use std::alloc::Global;
 use std::mem::forget;
 use std::mem::initialize;
 
-type String = struct {
-    bytes: Vec(u8);
+type String<A: Allocator = Global> = struct {
+    bytes: Vec<u8, A>;
 };
 
 impl String {
     fn new() -> Self {
-        Self { bytes: Vec(u8)::new() }
+        Self { bytes: Vec<u8>::new() }
     }
 
     fn from_string(data: &array_head(u8, n: ideal len), len: usize) -> Self {
         let text = Self::new();
         text.push_str(str { data: data, len: len });
         text
+    }
+
+    method leak() -> str by {trustme} {
+        let text = self.as_str();
+        forget(Vec<u8>)(self.bytes);
+        text
+    }
+
+    method& copy() -> Self {
+        Self { bytes: self.bytes.copy() }
+    }
+}
+
+impl<A> String<A> {
+    fn new_in(alloc: A) -> Self {
+        Self { bytes: Vec<u8, A>::new_in(alloc) }
     }
 
     method& len() -> usize ensures result == self.bytes.len {
@@ -42,18 +60,8 @@ impl String {
         str { data: &self.bytes.data[0..self.bytes.len] as &array_head(u8), len: self.bytes.len }
     }
 
-    method leak() -> str by {trustme} {
-        let text = self.as_str();
-        forget(Vec(u8))(self.bytes);
-        text
-    }
-
     mut method& clear() {
         self.bytes.clear();
-    }
-
-    method& copy() -> Self {
-        Self { bytes: self.bytes.copy() }
     }
 
     method& eq(other: &Self) -> bool {

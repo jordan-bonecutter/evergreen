@@ -1,5 +1,4 @@
 use std::utf8::cut;
-use std::utf8::moved;
 use std::utf8::utf8;
 use std::utf8::valid;
 
@@ -8,6 +7,29 @@ lemma twice(n: usize, total: usize) where total == 2 * n ensures total >= n {
         return;
     }
     twice(n - 1, total - 2);
+}
+
+lemma joined(m: usize, b: &array_head(u8, n: ideal held), held: usize, c: &array_head(u8, n: ideal room), room: usize, n: usize)
+    where m <= held && n + m <= room && utf8(c, n) && utf8(b, m)
+    where forall(i: Integer) where 0 <= i && i < m { c[n + i] == b[i] }
+    ensures utf8(c, n + m)
+{
+    if m == 0 {
+        return;
+    }
+    if b[m - 1] < 128 {
+        joined(m - 1, b, held, c, room, n);
+        return;
+    }
+    if b[m - 2] >= 192 {
+        joined(m - 2, b, held, c, room, n);
+        return;
+    }
+    if b[m - 3] >= 192 {
+        joined(m - 3, b, held, c, room, n);
+        return;
+    }
+    joined(m - 4, b, held, c, room, n);
 }
 
 fn append(to: &mut array_head(u8, n: ideal room), room: usize, at: usize, from: &array_head(u8, n: ideal count), count: usize)
@@ -22,14 +44,14 @@ fn append(to: &mut array_head(u8, n: ideal room), room: usize, at: usize, from: 
         to[at + done] = from[done];
         done += 1;
     }
-    moved(count, from, count, 0, to, room, at, 0);
+    joined(count, from, count, to, room, at);
 }
 
 fn trimmed(text: str, k: usize) -> usize
     where k < text.len && utf8(text.data, text.len) && text.data[k] < 128
     ensures utf8(text.data, result)
 {
-    cut(text.len, text.data, text.len, k, 0);
+    cut(text.len, text.data, text.len, k, &text.data[k..text.len], text.len - k);
     k
 }
 

@@ -336,7 +336,7 @@ impl Evaluator {
     mut method& gives(ty: usize, name: str, at: usize) -> bool {
         let scope = self.types.all.try_index(ty).unwrap().scope;
         let given = if scope == 0 { Option(Value)::none() } else { self.member(scope, name, at) };
-        given.is_some() && given.unwrap().kind == Value::TYPE
+        given.is_some() && (given.unwrap().kind == Value::TYPE || (given.unwrap().kind == Value::FUNCTION && self.bare(given.unwrap().id())))
     }
 
     mut method& search_globs(scope: usize, table: usize, name: str, at: usize) -> Option(Value) {
@@ -449,6 +449,14 @@ impl Evaluator {
             return self.error(at, "there is no `{name}` here");
         }
         found.unwrap()
+    }
+
+    method& owned(scope: usize) -> bool {
+        let outer = scope;
+        while self.scopes.all.try_index(outer).unwrap().parent != 0 {
+            outer = self.scopes.all.try_index(outer).unwrap().parent;
+        }
+        self.own.contains(&outer)
     }
 
     mut method& elsewhere(id: usize, name: str) -> str {
