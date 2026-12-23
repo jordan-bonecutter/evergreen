@@ -55,6 +55,16 @@ arguments are always written. An `impl<T> Pair<T>` repeats the type's own
 parameter names. Prefer a generic; an `ideal fn` is for a template that
 computes, such as one that picks a different layout for a type.
 
+A parameter of a type or a trait may have a default, and those that do come
+last. `Buffer<u8>` is `Buffer<u8, Global>`, and errors print the short form.
+A default may name the parameters before it.
+
+```evg
+type Buffer<T, A: Allocator = Global> = struct { ... };
+```
+
+The default is written on the type; its `impl<T, A>` repeats only the names.
+
 A trait is a set of members a type may implement:
 
 ```evg
@@ -704,8 +714,8 @@ String)` on each hole. Write `\{` for a brace.
 | `std::str` | `str`: borrowed bytes. `len`, `slice` and `after` (proven bounds), `try_slice`, `try_after`, `find`, `find_str`, `cut`, `trim`, `split`, `split_str`, `lines`, `starts_with`, `==`, `<`, `hash`; `until(text, stops)`, `same_ignoring_case`, `is_digit`, `is_space`, `hex_value` |
 | `std::string` | `String`: owned, growable. `push`, `push_str`, `as_str` |
 | `std::option` | `Option<T>`: `some`, `none`, `is_some`, `unwrap`, `expect`, `or`, `take` |
-| `std::vec` | `Vec<T>`: `filled`, `push`, `pop`, `v[i]`, `last`, `insert`, `remove`, `swap`, `sort`, `sort_descending`, `sort_by(less)`, `sort_by_key(key)` (stable radix sort on a `u64` key, for `Copy` items), `binary_search`, `sum`, `iter`, `copy`, `dedup`, `==`, `hash` |
-| `std::search` | `partition_point(T, Key, before)`: a binary search of a `Vec(T)` for the first item that is not `before` a key |
+| `std::vec` | `Vec<T>`, which is `Vec<T, Global>`; `Vec<T, A>` for another `Allocator`, made with `new_in(alloc)` or `with_capacity_in(capacity, alloc)`. `filled`, `push`, `pop`, `v[i]`, `last`, `insert`, `remove`, `swap`, `sort`, `sort_descending`, `sort_by(less)`, `sort_by_key(key)` (stable radix sort on a `u64` key, for `Copy` items), `binary_search`, `sum`, `iter`, `copy`, `dedup`, `==`, `hash` |
+| `std::search` | `partition_point(T, Key, before)`: a binary search of a `Vec(T)` for the first item that is not `before` a key; `partition_point_in(T, A, Key, before)` for a `Vec<T, A>` |
 | `std::utf8` | `prop utf8(bytes, len)`: RFC 3629, defined on the last scalar and the rest. `valid(text: str) -> bool ensures result => utf8(text.data, text.len)`, proven; a function that needs it says `where utf8(text.data, text.len)`. Lemmas `joined` (a valid run copied after a valid run), `cut` (a valid run cut before a lead byte) and `rest` (what follows a lead byte in a valid run). `Utf8`: a borrowed run with the fact `utf8(self.data, self.len)`, held until its bytes are written (see `doc/LOGIC.md`). `Utf8::validate(text: str) -> Result<Utf8, str>` checks at run time; `starts(at)` says whether a scalar starts there; `before(to)` and `after(from)` need a proven boundary, `try_before` and `try_after` check it; `as_str` |
 | `std::iter` | `fold(items, start, f)` over any `Iterator<T>` with any `Call<(A, T), A>`. The rest are still built once from types and a named function: `collect(I, U, f)`, `max_of(I, U, f)`, and `collect_with`, `sum_with`, `count_with`, whose function takes a context first. `const ranges = collect(Split, Range, Range::parse);` |
 | `std::call`, `std::bound` | `Call<A, R>`, and `bind(f, context)`: `f` with its first argument kept |
@@ -714,7 +724,7 @@ String)` on each hole. Write `\{` for a brace.
 | `std::grid`, `std::cell` | `Grid(T)`: `filled`, `grid[cell]`. `Cell`: `column`, `row`, `left`, `right`, `above`, `below` |
 | `std::map` | `HashMap(K, V)`: `insert`, `get`, `contains`, `map[&key]`. `K` needs `hash` and `eq` |
 | `std::rc` | `Rc(T)`: `new`, `copy`, `get`. The value is dropped with the last copy |
-| `std::alloc` | `make(T)(value)` puts a value behind an `owned(T)` and `unmake(T)(pointer)` takes it back |
+| `std::alloc` | `Allocator`: `allocate(bytes)`, `regrow(old, held, wanted)`, `release(memory, bytes)`; a block's size is in its type. `Global`, the default, has no bytes. `make(T)(value)` puts a value behind an `owned(T)` and `unmake(T)(pointer)` takes it back. See `doc/ALLOCATORS.md` |
 | `std::io` | `print`, `eprint`, `panic` |
 | `std::fs`, `std::env` | `read_file(path)`, `argument(i)` |
 | `std::zlib::zlib` | `compress(bytes) -> String`, `decompress(stream) -> Option(String)`: zlib streams (RFC 1950/1951) |

@@ -56,8 +56,8 @@ routine for that type as before, when:
   around every call whose run lost one, remembered runs included, and a
   routine is not skipped when a run it sits in is marked, or when a type made
   in a marked run is reachable from the types of its slots;
-- the abstract routine calls, however indirectly, a bound's member, which
-  has no body to take a summary from;
+- the abstract routine calls, however indirectly, a bound's member in a way
+  that is not sealed (below);
 - the routine has a call whose references the borrow check could not tell
   apart, which only the verifier can settle;
 - the routine has more to prove or more calls than the abstract one;
@@ -65,6 +65,58 @@ routine for that type as before, when:
   function literal nobody abstract calls, or anything inside an `ideal fn`.
 
 Routines are still lowered, borrow-checked and emitted for each type.
+
+### A bound's member
+
+A member of a bound, called on an abstract type, has no body. Its summary is
+the worst a body could do to a proof and the least it could do to a borrow:
+it writes everything it is handed a writing reference to, whole, and it
+lends, ties and frees nothing. So the abstract proof never assumes a place
+the member could reach keeps its value, and `ensures self.inner ==
+old(self.inner)` after `self.inner.poke()` is refused in the generic itself
+(`tests/reject/bound_member_writes_receiver`).
+
+What the empty summary does not cover is a reference the member keeps or
+gives back. A call is *sealed*, and does not stop the skip, when
+
+- its result is zero-sized or of a type that holds no reference, and
+- each argument is zero-sized, or of a type that holds no reference, or is
+  the first argument and a reference to an abstract type (the receiver).
+
+Any other call to a bodiless member makes the routine, and every routine
+that calls it, verified again for each type, where the real member's summary
+is known.
+
+Why a sealed call is safe to verify once. The routine for a type runs the
+same instructions as the abstract one, so its proof is the abstract proof if
+each call in it may be assumed to do no more than the abstract proof assumed:
+
+- *contract.* The real member's `where` is no stronger and its `ensures` no
+  weaker than the trait's; that is proved when the `impl` is checked
+  (`tests/reject/allocator_contract_weaker`).
+- *writes.* A body writes only through references it holds. The arguments
+  hold none but the receiver. Through the receiver it reaches the receiver's
+  own bytes, which the abstract proof takes as written, and whatever the
+  references inside those bytes reach. The routine cannot name those: the
+  type is opaque to it. Another path of its own to the same bytes would be a
+  second reference beside a writing one, which the borrow check refuses where
+  the two are passed together
+  (`tests/reject/bound_member_receiver_is_argument`), for each type.
+- *references kept.* The result holds none and no argument but the receiver
+  holds one, so nothing the routine goes on to use can point into what the
+  member touched, and the member can store a reference nowhere but inside
+  the receiver. A member that returns one
+  (`tests/reject/bound_member_result_lends`) or takes one
+  (`tests/reject/bound_member_writes_sibling`) is not sealed.
+- *moves and drops.* These are the borrow check's, which still runs for
+  each type with the real summaries.
+
+So `self.alloc.allocate(bytes)` leaves `Vec<T>` verified once.
+
+A whole write in a loop costs the loop what it knew about the struct around
+the receiver: `for i in 0..self.items.len { self.inner.poke(self.items[i]) }`
+cannot prove the index, with a bound's member or any other method that
+writes `self.inner`. A `while` that reads `self.items.len` each time can.
 
 ## The compiler knows no machine
 

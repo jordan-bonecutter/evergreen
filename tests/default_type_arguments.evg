@@ -1,0 +1,105 @@
+trait Scale {
+    method& scaled(value: usize) -> usize;
+}
+
+type Once = struct {
+};
+
+impl Scale for Once {
+    method& scaled(value: usize) -> usize {
+        value
+    }
+}
+
+type Times = struct {
+    by: usize;
+};
+
+impl Scale for Times {
+    method& scaled(value: usize) -> usize {
+        value * self.by
+    }
+}
+
+type Counter<T, S: Scale = Once> = struct {
+    held: T;
+    count: usize;
+    scale: S;
+};
+
+impl<T, S> Counter<T, S> {
+    fn with(held: T, scale: S) -> Self {
+        Self { held: held, count: 0, scale: scale }
+    }
+
+    mut method& bump() -> usize {
+        self.count += 1;
+        self.scale.scaled(self.count)
+    }
+}
+
+type Tagged<T = u8, U = Counter<T>> = struct {
+    tag: T;
+    inner: U;
+};
+
+trait Join<Other = usize> {
+    method& join(other: Other) -> usize;
+}
+
+impl Join<> for Once {
+    method& join(other: usize) -> usize {
+        other + 1
+    }
+}
+
+impl Join<bool> for Times {
+    method& join(other: bool) -> usize {
+        if other { self.by } else { 0 }
+    }
+}
+
+type Label<T = u8> = struct {
+    tag: T;
+};
+
+impl<T> Label<T> {
+    fn new(tag: T) -> Self {
+        Self { tag: tag }
+    }
+}
+
+fn shown(label: &Label<>) -> u8 {
+    label.tag
+}
+
+fn plain(counter: &mut Counter<u8>) -> usize {
+    counter.bump()
+}
+
+fn joined<J: Join<>>(with: &J) -> usize {
+    with.join(41)
+}
+
+fn main() {
+    let short = Counter<u8>::with(7, Once {});
+    let long = Counter<u8, Once>::with(7, Once {});
+    let called = Counter(u8)::with(7, Once {});
+    let tripled = Counter<u8, Times>::with(7, Times { by: 3 });
+    plain(&mut short);
+    plain(&mut long);
+    plain(&mut called);
+    print("{plain(&mut short)} {plain(&mut long)} {plain(&mut called)} {tripled.bump()} {tripled.bump()}\n");
+    print("{size_of(Counter<u8>) / size_of(usize)} {size_of(Counter<u8, Once>) / size_of(usize)} {size_of(Counter<u8, Times>) / size_of(usize)}\n");
+    let tagged = Tagged<> { tag: 1, inner: Counter<u8>::with(2, Once {}) };
+    let other = Tagged<u16> { tag: 300, inner: Counter<u16>::with(2, Once {}) };
+    let third = Tagged<u16, usize> { tag: 300, inner: 9 };
+    print("{tagged.tag + tagged.inner.held} {other.tag + other.inner.held} {third.inner}\n");
+    print("{joined(&Once {})} {Times { by: 5 }.join(true)}\n");
+    let first: Label<> = Label<>::new(4);
+    let labels = Vec<Label<>>::new();
+    labels.push(first);
+    let same: Vec<Label<u8>> = labels;
+    let either: Label<> | () = Label<> { tag: 5 };
+    print("{shown(same.index(0))} {shown(&(either as Label<>))}\n");
+}
