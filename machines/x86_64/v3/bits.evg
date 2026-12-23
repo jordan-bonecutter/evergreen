@@ -1,0 +1,44 @@
+use machine::asm::*;
+use machine::register::*;
+
+ideal fn count_ones(result: Register, a: Register) -> list(Byte) {
+    [0xF3] ++ rex(true, result, a) ++ [0x0F, 0xB8] ++ direct(result.code, a)
+}
+
+ideal fn ones_counter(T: type) -> fn {
+    fn(value: T) -> T = register_op(count_ones)
+}
+
+ideal fn count_trailing(to: Register, from: Register) -> list(Byte) {
+    [0xF3] ++ rex(true, to, from) ++ [0x0F, 0xBC] ++ direct(to.code, from)
+}
+
+ideal fn zeros_below(bytes: Integer) -> fn {
+    ideal fn(result: Register, a: Register) -> list(Byte) {
+        if bytes == 8 {
+            return count_trailing(result, a);
+        }
+        mov_rr(result, a) ++ set_bit(result, 8 * bytes) ++ count_trailing(result, result)
+    }
+}
+
+ideal fn zeros_counter(T: type, bytes: Integer) -> fn {
+    fn(value: T) -> T = register_op(zeros_below(bytes))
+}
+
+ideal fn count_leading(to: Register, from: Register) -> list(Byte) {
+    [0xF3] ++ rex(true, to, from) ++ [0x0F, 0xBD] ++ direct(to.code, from)
+}
+
+ideal fn zeros_above(bytes: Integer) -> fn {
+    ideal fn(result: Register, a: Register) -> list(Byte) {
+        if bytes == 8 {
+            return count_leading(result, a);
+        }
+        count_leading(result, a) ++ alu_ri(SUB, result, 64 - 8 * bytes)
+    }
+}
+
+ideal fn leaders_counter(T: type, bytes: Integer) -> fn {
+    fn(value: T) -> T = register_op(zeros_above(bytes))
+}

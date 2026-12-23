@@ -534,9 +534,10 @@ A shift count is taken modulo 32 for an integer of up to 4 bytes and modulo
 64 for one of 8, on every machine: a `u32` or a `u8` 1 shifted left by 33 is 2, as
 wasm32 does it and x86_64's 32-bit shifts do.
 
-An unsigned integer also has `trailing_zeros()` and `leading_zeros()`, one
-instruction on both machines (`tzcnt` and `lzcnt`, which need BMI1 and LZCNT,
-and `ctz`, `clz`); 0 gives the type's width.
+An unsigned integer also has `trailing_zeros()` and `leading_zeros()`; 0
+gives the type's width. They are `bsf` and `bsr` on x86_64 (with a
+conditional move for 0), `tzcnt` and `lzcnt` on `x86_64/v3`, and `ctz` and
+`clz` on wasm32.
 
 A literal takes the type its context expects. The type turns it into bytes
 with `ideal fn from_literal(value: Integer) -> list(Byte)`, and a string
@@ -586,6 +587,22 @@ wasm32 defines the same names without vector instructions: there a vector is
 a struct of two `u64`s and each operation is integer arithmetic
 (`machines/wasm32/vector.evg`, `lanes.evg`). A program that uses vectors runs
 on both, and `tests/vectors.evg` prints the same on both.
+
+`--machine x86_64/v3` is the x86_64 with AVX2 (the psABI's x86-64-v3). The
+same programs run on it with every float and vector instruction VEX-encoded,
+and `count_ones` is one `popcnt`. It adds, and `machine::has` says so:
+
+| | |
+|---|---|
+| `machine::has::BYTE_SHUFFLE` | `machine::shuffle::shuffle_bytes(bytes: u8x16, by: u8x16) -> u8x16`: byte `i` is `bytes[by[i] & 15]`, or 0 when `by[i] >= 128` |
+| `machine::has::WIDE_LANES` | `machine::wide`: `u8x32`, `u16x16`, `u32x8`, `u64x4`, two 16-byte vectors side by side. `splat`, `halves(low: u8x16, high: u8x16)`, `low_half()`, `high_half()` and `+ - & \| ^`. `machine::wide_lanes` has every name of `machine::lanes` and `shuffle_bytes`, each working on the two halves separately; `matching` gives a `u32` |
+
+Both constants are false on `x86_64` and `wasm32`, where those modules do not
+exist, so ask first: `if WIDE_LANES { … } else { … }` compiles one arm. Import
+the names one by one (`use machine::wide::u8x32;`); a `*` import of a module
+the machine lacks is an error. A program built for `x86_64/v3` checks the
+processor when it starts and says what it needs. `tests/wide_lanes.evg` prints
+the same on all three.
 
 Bytes become a vector through a `by {trustme}` cast whose `where` the callers
 prove, as `std::mem::block` does:
@@ -689,7 +706,7 @@ String)` on each hole. Write `\{` for a brace.
 | `std::option` | `Option<T>`: `some`, `none`, `is_some`, `unwrap`, `expect`, `or`, `take` |
 | `std::vec` | `Vec<T>`: `filled`, `push`, `pop`, `v[i]`, `last`, `insert`, `remove`, `swap`, `sort`, `sort_descending`, `sort_by(less)`, `sort_by_key(key)` (stable radix sort on a `u64` key, for `Copy` items), `binary_search`, `sum`, `iter`, `copy`, `dedup`, `==`, `hash` |
 | `std::search` | `partition_point(T, Key, before)`: a binary search of a `Vec(T)` for the first item that is not `before` a key |
-| `std::utf8` | `prop utf8(bytes, len)`: RFC 3629, defined on the last scalar and the rest. `valid(text: str) -> bool ensures result => utf8(text.data, text.len)`, proven; a function that needs it says `where utf8(text.data, text.len)`. Lemmas `joined` (a valid run copied after a valid run) and `cut` (a valid run cut before a lead byte) |
+| `std::utf8` | `prop utf8(bytes, len)`: RFC 3629, defined on the last scalar and the rest. `valid(text: str) -> bool ensures result => utf8(text.data, text.len)`, proven; a function that needs it says `where utf8(text.data, text.len)`. Lemmas `joined` (a valid run copied after a valid run), `cut` (a valid run cut before a lead byte) and `rest` (what follows a lead byte in a valid run). `Utf8`: a borrowed run with the fact `utf8(self.data, self.len)`, held until its bytes are written (see `doc/LOGIC.md`). `Utf8::from_utf8(text: str) -> Result<Utf8, str>` checks at run time; `starts(at)` says whether a scalar starts there; `before(to)` and `after(from)` need a proven boundary, `try_before` and `try_after` check it; `as_str` |
 | `std::iter` | `fold(items, start, f)` over any `Iterator<T>` with any `Call<(A, T), A>`. The rest are still built once from types and a named function: `collect(I, U, f)`, `max_of(I, U, f)`, and `collect_with`, `sum_with`, `count_with`, whose function takes a context first. `const ranges = collect(Split, Range, Range::parse);` |
 | `std::call`, `std::bound` | `Call<A, R>`, and `bind(f, context)`: `f` with its first argument kept |
 | `std::iterator` | `Iterator<T>`: `next() -> Option(T)`, implemented by `Split`, `SplitStr` and `VecIter<T>` |
