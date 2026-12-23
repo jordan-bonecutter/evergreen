@@ -1,63 +1,119 @@
-const PASS1_BITS = 2;
-const CONST_BITS = 13;
-const COLUMN_SHIFT = 11;
-const COLUMN_HALF: i64 = 1024;
-const ROW_SHIFT = 18;
-const ROW_HALF: i64 = 131072;
-const FIX_0_298631336: i64 = 2446;
-const FIX_0_390180644: i64 = 3196;
-const FIX_0_541196100: i64 = 4433;
-const FIX_0_765366865: i64 = 6270;
-const FIX_0_899976223: i64 = 7373;
-const FIX_1_175875602: i64 = 9633;
-const FIX_1_501321110: i64 = 12299;
-const FIX_1_847759065: i64 = 15137;
-const FIX_1_961570560: i64 = 16069;
-const FIX_2_053119869: i64 = 16819;
-const FIX_2_562915447: i64 = 20995;
-const FIX_3_072711026: i64 = 25172;
+use machine::lanes::*;
+use std::jpeg::memory::load_row;
+use std::jpeg::memory::store_word;
+use std::jpeg::wide::weights;
 
-type Line = struct {
-    values: array(i64, 8);
+const COLUMN_SHIFT: u64 = 11;
+const COLUMN_HALF: u32 = 1024;
+const ROW_SHIFT: u64 = 18;
+const ROW_HALF: u32 = 131072;
+
+type Rows = struct {
+    r0: u16x8;
+    r1: u16x8;
+    r2: u16x8;
+    r3: u16x8;
+    r4: u16x8;
+    r5: u16x8;
+    r6: u16x8;
+    r7: u16x8;
 };
 
-fn sample(value: i64) -> u8 {
-    if value < 0 { 0 } else if value > 255 { 255 } else { value as u8 }
+fn descaled(value: u32x4, half: u32x4, shift: u64) -> u32x4 {
+    shift_right_signed_pairs(value + half, shift)
 }
 
 fn misplaced(at: usize, len: usize) -> never {
     panic("an 8 by 8 block at {at} does not fit a plane of {len} samples")
 }
 
-fn line(a0: i64, a1: i64, a2: i64, a3: i64, a4: i64, a5: i64, a6: i64, a7: i64) -> Line {
-    let z1 = (a2 + a6) * FIX_0_541196100;
-    let even2 = z1 - a6 * FIX_1_847759065;
-    let even3 = z1 + a2 * FIX_0_765366865;
-    let even0 = (a0 + a4) << CONST_BITS;
-    let even1 = (a0 - a4) << CONST_BITS;
-    let t10 = even0 + even3;
-    let t13 = even0 - even3;
-    let t11 = even1 + even2;
-    let t12 = even1 - even2;
-    let p1 = a7 + a1;
-    let p2 = a5 + a3;
-    let p3 = a7 + a3;
-    let p4 = a5 + a1;
-    let p5 = (p3 + p4) * FIX_1_175875602;
-    let q1 = p1 * -FIX_0_899976223;
-    let q2 = p2 * -FIX_2_562915447;
-    let q3 = p3 * -FIX_1_961570560 + p5;
-    let q4 = p4 * -FIX_0_390180644 + p5;
-    let o0 = a7 * FIX_0_298631336 + q1 + q3;
-    let o1 = a5 * FIX_2_053119869 + q2 + q4;
-    let o2 = a3 * FIX_3_072711026 + q2 + q3;
-    let o3 = a1 * FIX_1_501321110 + q1 + q4;
-    Line { values: [t10 + o3, t11 + o2, t12 + o1, t13 + o0, t13 - o0, t12 - o1, t11 - o2, t10 - o3] }
+fn pass(x: Rows, half: u32x4, shift: u64, low: bool) -> Rows {
+    let p04 = if low { interleave_low_words(x.r0, x.r4) } else { interleave_high_words(x.r0, x.r4) };
+    let p26 = if low { interleave_low_words(x.r2, x.r6) } else { interleave_high_words(x.r2, x.r6) };
+    let p71 = if low { interleave_low_words(x.r7, x.r1) } else { interleave_high_words(x.r7, x.r1) };
+    let p35 = if low { interleave_low_words(x.r3, x.r5) } else { interleave_high_words(x.r3, x.r5) };
+    let e0 = pair_products(p04, weights(8192, 8192));
+    let e1 = pair_products(p04, weights(8192, -8192));
+    let e2 = pair_products(p26, weights(4433, -10704));
+    let e3 = pair_products(p26, weights(10703, 4433));
+    let t10 = e0 + e3;
+    let t13 = e0 - e3;
+    let t11 = e1 + e2;
+    let t12 = e1 - e2;
+    let o0 = pair_products(p71, weights(-11363, 2260)) + pair_products(p35, weights(-6436, 9633));
+    let o1 = pair_products(p71, weights(9633, 6437)) + pair_products(p35, weights(-11362, 2261));
+    let o2 = pair_products(p71, weights(-6436, 9633)) + pair_products(p35, weights(-2259, -11362));
+    let o3 = pair_products(p71, weights(2260, 11363)) + pair_products(p35, weights(9633, 6437));
+    Rows {
+        r0: words_of_pairs(descaled(t10 + o3, half, shift)),
+        r1: words_of_pairs(descaled(t11 + o2, half, shift)),
+        r2: words_of_pairs(descaled(t12 + o1, half, shift)),
+        r3: words_of_pairs(descaled(t13 + o0, half, shift)),
+        r4: words_of_pairs(descaled(t13 - o0, half, shift)),
+        r5: words_of_pairs(descaled(t12 - o1, half, shift)),
+        r6: words_of_pairs(descaled(t11 - o2, half, shift)),
+        r7: words_of_pairs(descaled(t10 - o3, half, shift)),
+    }
 }
 
-fn idct(coefficients: &array(i32, 64), end: usize, plane: &mut Vec(u8), at: usize, stride: usize) {
+fn joined(low: Rows, high: Rows) -> Rows {
+    Rows {
+        r0: narrow_pairs(pairs_of_words(low.r0), pairs_of_words(high.r0)),
+        r1: narrow_pairs(pairs_of_words(low.r1), pairs_of_words(high.r1)),
+        r2: narrow_pairs(pairs_of_words(low.r2), pairs_of_words(high.r2)),
+        r3: narrow_pairs(pairs_of_words(low.r3), pairs_of_words(high.r3)),
+        r4: narrow_pairs(pairs_of_words(low.r4), pairs_of_words(high.r4)),
+        r5: narrow_pairs(pairs_of_words(low.r5), pairs_of_words(high.r5)),
+        r6: narrow_pairs(pairs_of_words(low.r6), pairs_of_words(high.r6)),
+        r7: narrow_pairs(pairs_of_words(low.r7), pairs_of_words(high.r7)),
+    }
+}
+
+fn transposed(x: Rows) -> Rows {
+    let a0 = pairs_of_words(interleave_low_words(x.r0, x.r1));
+    let a1 = pairs_of_words(interleave_high_words(x.r0, x.r1));
+    let a2 = pairs_of_words(interleave_low_words(x.r2, x.r3));
+    let a3 = pairs_of_words(interleave_high_words(x.r2, x.r3));
+    let a4 = pairs_of_words(interleave_low_words(x.r4, x.r5));
+    let a5 = pairs_of_words(interleave_high_words(x.r4, x.r5));
+    let a6 = pairs_of_words(interleave_low_words(x.r6, x.r7));
+    let a7 = pairs_of_words(interleave_high_words(x.r6, x.r7));
+    let b0 = halves_of_pairs(interleave_low_pairs(a0, a2));
+    let b1 = halves_of_pairs(interleave_high_pairs(a0, a2));
+    let b2 = halves_of_pairs(interleave_low_pairs(a1, a3));
+    let b3 = halves_of_pairs(interleave_high_pairs(a1, a3));
+    let b4 = halves_of_pairs(interleave_low_pairs(a4, a6));
+    let b5 = halves_of_pairs(interleave_high_pairs(a4, a6));
+    let b6 = halves_of_pairs(interleave_low_pairs(a5, a7));
+    let b7 = halves_of_pairs(interleave_high_pairs(a5, a7));
+    Rows {
+        r0: words_of_pairs(pairs_of_halves(interleave_low_halves(b0, b4))),
+        r1: words_of_pairs(pairs_of_halves(interleave_high_halves(b0, b4))),
+        r2: words_of_pairs(pairs_of_halves(interleave_low_halves(b1, b5))),
+        r3: words_of_pairs(pairs_of_halves(interleave_high_halves(b1, b5))),
+        r4: words_of_pairs(pairs_of_halves(interleave_low_halves(b2, b6))),
+        r5: words_of_pairs(pairs_of_halves(interleave_high_halves(b2, b6))),
+        r6: words_of_pairs(pairs_of_halves(interleave_low_halves(b3, b7))),
+        r7: words_of_pairs(pairs_of_halves(interleave_high_halves(b3, b7))),
+    }
+}
+
+fn sample(value: i64) -> u8 {
+    if value < 0 { 0 } else if value > 255 { 255 } else { value as u8 }
+}
+
+fn put(plane: &mut Vec(u8), at: usize, row: usize, first: u16x8, second: u16x8) {
+    let bytes = narrow_words(first, second) ^ u8x16::splat(0x80);
+    if at > plane.len || plane.len - at < 8 || plane.len - at - 8 < row {
+        misplaced(at, plane.len);
+    }
+    store_word(plane, at, bytes.low_half());
+    store_word(plane, at + row, bytes.high_half());
+}
+
+fn idct(coefficients: &array(i16, 64), end: usize, plane: &mut Vec(u8), at: usize, stride: usize) {
     if end == 1 {
-        let flat = sample(((((coefficients[0] as i64) << PASS1_BITS) + 16) >> 5) + 128);
+        let flat = sample((((coefficients[0] as i64) * 4 + 16) >> 5) + 128);
         let row = at;
         for y in 0..8 {
             if row > plane.len || plane.len - row < 8 {
@@ -70,38 +126,22 @@ fn idct(coefficients: &array(i32, 64), end: usize, plane: &mut Vec(u8), at: usiz
         }
         return;
     }
-    let work: array(i64, 64) = [0; 64];
-    for c in 0..8 {
-        let k = coefficients;
-        if k[8 + c] == 0 && k[16 + c] == 0 && k[24 + c] == 0 && k[32 + c] == 0 && k[40 + c] == 0 && k[48 + c] == 0 && k[56 + c] == 0 {
-            let flat = (k[c] as i64) << PASS1_BITS;
-            for r in 0..8 {
-                work[r * 8 + c] = flat;
-            }
-        } else {
-            let done = line(k[c] as i64, k[8 + c] as i64, k[16 + c] as i64, k[24 + c] as i64, k[32 + c] as i64, k[40 + c] as i64, k[48 + c] as i64, k[56 + c] as i64);
-            for r in 0..8 {
-                work[r * 8 + c] = (done.values[r] + COLUMN_HALF) >> COLUMN_SHIFT;
-            }
-        }
-    }
-    let row = at;
-    for r in 0..8 {
-        if row > plane.len || plane.len - row < 8 {
-            misplaced(at, plane.len);
-        }
-        let w = r * 8;
-        if work[w + 1] == 0 && work[w + 2] == 0 && work[w + 3] == 0 && work[w + 4] == 0 && work[w + 5] == 0 && work[w + 6] == 0 && work[w + 7] == 0 {
-            let flat = sample(((work[w] + 16) >> 5) + 128);
-            for x in 0..8 {
-                plane[row + x] = flat;
-            }
-        } else {
-            let done = line(work[w], work[w + 1], work[w + 2], work[w + 3], work[w + 4], work[w + 5], work[w + 6], work[w + 7]);
-            for x in 0..8 {
-                plane[row + x] = sample(((done.values[x] + ROW_HALF) >> ROW_SHIFT) + 128);
-            }
-        }
-        row += stride;
-    }
+    let input = Rows {
+        r0: load_row(coefficients, 0),
+        r1: load_row(coefficients, 8),
+        r2: load_row(coefficients, 16),
+        r3: load_row(coefficients, 24),
+        r4: load_row(coefficients, 32),
+        r5: load_row(coefficients, 40),
+        r6: load_row(coefficients, 48),
+        r7: load_row(coefficients, 56),
+    };
+    let column_half = u32x4::splat(COLUMN_HALF);
+    let work = transposed(joined(pass(input, column_half, COLUMN_SHIFT, true), pass(input, column_half, COLUMN_SHIFT, false)));
+    let row_half = u32x4::splat(ROW_HALF);
+    let out = transposed(joined(pass(work, row_half, ROW_SHIFT, true), pass(work, row_half, ROW_SHIFT, false)));
+    put(plane, at, stride, out.r0, out.r1);
+    put(plane, at + 2 * stride, stride, out.r2, out.r3);
+    put(plane, at + 4 * stride, stride, out.r4, out.r5);
+    put(plane, at + 6 * stride, stride, out.r6, out.r7);
 }

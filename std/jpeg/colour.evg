@@ -1,3 +1,6 @@
+use machine::lanes::*;
+use std::jpeg::wide::*;
+
 const WIDEST = 65535;
 const LIMITS: array(u8, 1024) = [
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
@@ -64,7 +67,21 @@ fn checked(luma: str, blue: str, red: str, out: &Vec(u8), at: usize, width: usiz
 
 fn ycc_row(luma: str, blue: str, red: str, out: &mut Vec(u8), at: usize, width: usize) {
     checked(luma, blue, red, out, at, width, width);
-    for x in 0..width {
+    let groups = width / 16;
+    fact room = at <= out.len && out.len - at >= 3 * width && 48 * groups <= 3 * width;
+    for group in 0..groups {
+        let x = 16 * group;
+        let b = centred(blue, x);
+        let r = centred(red, x);
+        let b2 = centred(blue, x + 8);
+        let r2 = centred(red, x + 8);
+        let y = sixteen(luma, x);
+        let reds = added(y, red_terms(r), red_terms(r2));
+        let greens = added(y, green_terms(b, r), green_terms(b2, r2));
+        let blues = added(y, blue_terms(b), blue_terms(b2));
+        put_rgb(out, at + 48 * group, reds, greens, blues);
+    }
+    for x in 16 * groups..width {
         let y = luma.data[x] as i64;
         let b = blue.data[x] as i64 - 128;
         let r = red.data[x] as i64 - 128;
@@ -79,7 +96,20 @@ fn ycc_row_halved(luma: str, blue: str, red: str, out: &mut Vec(u8), at: usize, 
     let pairs = width / 2;
     let chroma = width - pairs;
     checked(luma, blue, red, out, at, width, chroma);
-    for x in 0..chroma {
+    let groups = width / 16;
+    fact room = at <= out.len && out.len - at >= 3 * width && 48 * groups <= 3 * width && 8 * groups <= chroma;
+    for group in 0..groups {
+        let b = centred(blue, 8 * group);
+        let r = centred(red, 8 * group);
+        let reds = red_terms(r);
+        let greens = green_terms(b, r);
+        let blues = blue_terms(b);
+        let y = sixteen(luma, 16 * group);
+        put_rgb(out, at + 48 * group, added(y, interleave_low_words(reds, reds), interleave_high_words(reds, reds)),
+            added(y, interleave_low_words(greens, greens), interleave_high_words(greens, greens)),
+            added(y, interleave_low_words(blues, blues), interleave_high_words(blues, blues)));
+    }
+    for x in 8 * groups..chroma {
         let b = blue.data[x] as i64 - 128;
         let r = red.data[x] as i64 - 128;
         let red_add = (91881 * r + 32768) >> 16;

@@ -538,6 +538,11 @@ unsigned lanes, the lowest first. The machine defines them, like the integers.
 | `widen_low(u8x16) -> u16x8`, `widen_high` | the low or the high eight bytes, one to a lane |
 | `pair_products(u16x8, u16x8) -> u32x4` | lanes multiplied as signed numbers, each two products added |
 | `matching(u8x16, u8x16) -> u16` | bit `i` is set where the bytes `i` are equal |
+| `multiply_high`, `multiply_low` (`u16x8`) | the high or low 16 bits of each signed product |
+| `narrow_pairs(u32x4, u32x4) -> u16x8`, `narrow_words(u16x8, u16x8) -> u8x16`, `narrow_words_unsigned` | signed lanes saturated to half the width, the first argument's lanes first |
+| `interleave_low_bytes`, `_words`, `_pairs`, `_halves`, and `interleave_high_…` | the low (or high) lanes of two vectors, alternating |
+| `shift_right_signed_words(v, count)`, `_pairs`, `shift_left_…`, `shift_right_…` | each lane shifted; a literal count is one instruction |
+| `pairs_of_words`, `words_of_pairs`, `halves_of_pairs`, `pairs_of_halves`, `words_of_bytes`, `bytes_of_words` | the same 16 bytes as other lanes |
 
 On x86_64 each is a few SSE2 instructions, which every x86_64 has, and the
 type is `make_type(size: 16, alignment: 8, float: true)`: a `float:` type of
@@ -727,5 +732,6 @@ platform file other platforms do not have: `std::net` uses
 `grep trustme std` is short: the allocator (`std::alloc`), `mem::replace`,
 `String::leak`, and two claims about the system, `fs::receive` (how much `read` filled) and
 `env::argument` (the words the system left for the program), and `std::zlib`'s
-wide loads and stores (`common/bytes.evg`, `deflate/last_places.evg`). The rest of
+wide loads and stores (`common/bytes.evg`, `deflate/last_places.evg`), and `std::jpeg::memory`'s
+vector load of a coefficient row and 8-byte store. The rest of
 `std` is checked.
