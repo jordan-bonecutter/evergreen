@@ -143,23 +143,23 @@ impl Flags {
         place.offset == 0 && *self.flag.try_index(place.slot).unwrap()
     }
 
-    mut method& decide(program: &mut Program, index: usize) -> bool {
-        self.survey(program.routines.try_index(index).unwrap());
+    mut method& decide(routine: &mut Routine, bytes: &Vec(u8)) -> bool {
+        self.survey(routine);
         self.dead = false;
         self.changed = false;
-        let insts = program.routines.try_index(index).unwrap().insts.take();
+        let insts = routine.insts.take();
         for at in 0..insts.len {
             let inst = insts[at];
             if self.outer != NOTHING {
                 self.resume(inst);
             } else if !self.dead || self.reached(inst) {
-                self.step(&program.bytes, inst, at);
+                self.step(bytes, inst, at);
             }
         }
         if self.changed {
-            program.routines.try_index(index).unwrap().insts = self.output.take();
+            routine.insts = self.output.take();
         } else {
-            program.routines.try_index(index).unwrap().insts = insts;
+            routine.insts = insts;
             self.output.clear();
         }
         self.changed
@@ -437,9 +437,9 @@ fn decide(evaluator: &mut Evaluator, program: &mut Program) {
     let flags = Flags::new();
     let sweep = Sweep::new();
     for index in 0..program.routines.len {
-        if flags.decide(program, index) {
-            sweep.unwritten(program.routines.try_index(index).unwrap());
-            sweep.unread(evaluator, program.routines.try_index(index).unwrap(), &program.arguments);
+        if flags.decide(&mut program.routines[index], &program.bytes) {
+            sweep.unwritten(&mut program.routines[index]);
+            sweep.unread(evaluator, &mut program.routines[index], &program.arguments);
         }
     }
 }
