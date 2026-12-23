@@ -752,6 +752,193 @@ fn timing(facts: usize, query: usize, queries: usize) {
     }
 }
 
+fn applied(prover: &mut Prover, function: usize, argument: usize) -> usize {
+    let arguments = Vec(usize)::new();
+    arguments.push(argument);
+    prover.apply(function, &arguments)
+}
+
+fn tightening_needs_the_same_function() -> bool {
+    let prover = Prover::new();
+    let d = prover.function("d");
+    let e = prover.function("e");
+    let k = prover.fresh("k");
+    let n = prover.fresh("n");
+    let one = prover.number(1);
+    let ten = prover.number(10);
+    let last = prover.difference(n, one);
+    let low = applied(&mut prover, d, k);
+    let high = applied(&mut prover, d, last);
+    let other = applied(&mut prover, e, last);
+    let two_below = prover.at_most(prover.sum(k, prover.number(2)), n);
+    let three_below = prover.at_most(prover.sum(k, prover.number(3)), n);
+    prover.assume(prover.less(k, n));
+    prover.assume(prover.less(low, ten));
+    prover.assume(prover.at_most(ten, other));
+    let early = prover.prove(two_below);
+    prover.assume(prover.at_most(ten, high));
+    let proved = prover.prove(two_below);
+    let kept = prover.prove(prover.less(k, n));
+    let leaked = prover.prove(prover.equal(low, high)) || prover.prove(prover.equal(prover.sum(k, one), n)) || prover.prove(prover.truth(false));
+    !early && proved && kept && !leaked && !prover.prove(three_below)
+}
+
+fn tightening_needs_a_strict_difference() -> bool {
+    let prover = Prover::new();
+    let d = prover.function("d");
+    let k = prover.fresh("k");
+    let n = prover.fresh("n");
+    let ten = prover.number(10);
+    let last = prover.difference(n, prover.number(1));
+    let low = applied(&mut prover, d, k);
+    let high = applied(&mut prover, d, last);
+    let two_below = prover.at_most(prover.sum(k, prover.number(2)), n);
+    prover.assume(prover.less(k, n));
+    prover.assume(prover.at_most(low, ten));
+    prover.assume(prover.at_most(ten, high));
+    !prover.prove(two_below)
+}
+
+fn tightening_skips_no_step() -> bool {
+    let prover = Prover::new();
+    let d = prover.function("d");
+    let k = prover.fresh("k");
+    let n = prover.fresh("n");
+    let ten = prover.number(10);
+    let low = applied(&mut prover, d, k);
+    let last = applied(&mut prover, d, prover.difference(n, prover.number(1)));
+    let third = applied(&mut prover, d, prover.difference(n, prover.number(3)));
+    let three_below = prover.at_most(prover.sum(k, prover.number(3)), n);
+    prover.assume(prover.less(k, n));
+    prover.assume(prover.less(low, ten));
+    prover.assume(prover.at_most(ten, last));
+    prover.assume(prover.at_most(ten, third));
+    !prover.prove(three_below)
+}
+
+fn tightening_under_a_clause() -> bool {
+    let prover = Prover::new();
+    let d = prover.function("d");
+    let k = prover.fresh("k");
+    let n = prover.fresh("n");
+    let c = prover.fresh("c");
+    let ten = prover.number(10);
+    let low = applied(&mut prover, d, k);
+    let high = applied(&mut prover, d, prover.difference(n, prover.number(1)));
+    let two_below = prover.at_most(prover.sum(k, prover.number(2)), n);
+    prover.assume(prover.less(k, n));
+    prover.assume(prover.either(c, prover.less(low, ten)));
+    prover.assume(prover.either(prover.not(c), prover.at_most(ten, high)));
+    !prover.prove(two_below)
+}
+
+fn pinned_both_ways() -> bool {
+    let prover = Prover::new();
+    let d = prover.function("d");
+    let k = prover.fresh("k");
+    let n = prover.fresh("n");
+    let j = prover.fresh("j");
+    let m = prover.fresh("m");
+    let one = prover.number(1);
+    let next = applied(&mut prover, d, prover.sum(k, one));
+    let end = applied(&mut prover, d, n);
+    let here = applied(&mut prover, d, j);
+    let there = applied(&mut prover, d, m);
+    prover.assume(prover.less(k, n));
+    prover.assume(prover.at_most(n, prover.sum(k, one)));
+    prover.assume(prover.at_most(j, m));
+    prover.assume(prover.at_most(m, prover.sum(j, one)));
+    prover.prove(prover.equal(next, end)) && !prover.prove(prover.equal(here, there)) && !prover.prove(prover.equal(applied(&mut prover, d, k), end))
+}
+
+fn split_misses_no_way() -> bool {
+    let prover = Prover::new();
+    let a = prover.fresh("a");
+    let b = prover.fresh("b");
+    let c = prover.fresh("c");
+    let size = prover.fresh("size");
+    let first = prover.both(a, prover.at_most(prover.number(2), size));
+    let second = prover.both(b, prover.at_most(prover.number(3), size));
+    let goal = prover.at_most(prover.number(2), size);
+    prover.assume(prover.either(prover.either(first, second), c));
+    let early = prover.prove(goal);
+    prover.assume(prover.implies(c, prover.at_most(prover.number(5), size)));
+    !early && prover.prove(goal) && !prover.prove(prover.at_most(prover.number(3), size)) && !prover.prove(a) && !prover.prove(prover.not(a))
+}
+
+fn other_side_of_a_disjunction() -> bool {
+    let prover = Prover::new();
+    let p = prover.fresh("p");
+    let q = prover.fresh("q");
+    let weaker = prover.fresh("weaker");
+    let r = prover.fresh("r");
+    prover.assume(r);
+    prover.assume(prover.implies(prover.not(p), weaker));
+    let goal = prover.both(prover.either(p, q), r);
+    let early = prover.prove(goal);
+    prover.assume(prover.implies(weaker, q));
+    !early && prover.prove(goal) && !prover.prove(q) && !prover.prove(prover.not(p))
+}
+
+fn settled_arguments() -> bool {
+    let prover = Prover::new();
+    let holds = prover.function("holds");
+    let zero = prover.number(0);
+    let n = prover.fresh("n");
+    let m = prover.fresh("m");
+    let known = applied(&mut prover, holds, n);
+    let goal = applied(&mut prover, holds, prover.sum(n, m));
+    let further = applied(&mut prover, holds, prover.sum(prover.sum(n, m), prover.number(1)));
+    prover.assume(known);
+    let early = prover.prove(goal);
+    prover.assume(prover.equal(m, zero));
+    !early && prover.prove(goal) && !prover.prove(further) && !prover.prove(prover.not(further))
+}
+
+fn echo_through_a_long_ring() -> bool {
+    let prover = Prover::new();
+    let f = prover.function("f");
+    let p = prover.fresh("p");
+    let first = prover.fresh("x");
+    let known = applied(&mut prover, f, first);
+    let last = known;
+    prover.assume(prover.either(prover.at_most(known, prover.number(5)), p));
+    for i in 0..40 {
+        let more = prover.fresh("x");
+        let image = applied(&mut prover, f, more);
+        prover.assume(prover.equal(last, image));
+        last = image;
+    }
+    let stronger = prover.either(prover.at_most(last, prover.number(4)), p);
+    let unrelated = prover.either(prover.at_most(last, prover.number(5)), prover.not(p));
+    !prover.prove(stronger) && !prover.prove(unrelated) && !prover.prove(p) && !prover.prove(prover.at_most(last, prover.number(5)))
+}
+
+fn sweep_cap_gives_up() -> bool {
+    let prover = Prover::new();
+    let x = prover.fresh("x");
+    for i in 0..80 {
+        let other = prover.fresh("other");
+        prover.assume(prover.either(prover.at_most(x, prover.number(i as isize)), prover.at_most(other, x)));
+    }
+    !prover.prove(prover.at_most(x, prover.number(100))) && !prover.prove(prover.at_most(prover.number(0), x)) && !prover.prove(prover.truth(false))
+}
+
+fn quantified_outside_its_guard() -> bool {
+    let prover = Prover::new();
+    let a = prover.fresh("a");
+    let n = prover.fresh("n");
+    let get = prover.function("get");
+    let rule = elements_at_most(&mut prover, get, a, n, 9);
+    let nine = prover.number(9);
+    let below = element(&mut prover, get, a, prover.number(-1));
+    let end = element(&mut prover, get, a, n);
+    let inside = element(&mut prover, get, a, prover.difference(n, prover.number(1)));
+    prover.assume(rule);
+    prover.assume(prover.less(prover.number(0), n));
+    !prover.prove(prover.at_most(below, nine)) && !prover.prove(prover.at_most(end, nine)) && prover.prove(prover.at_most(inside, nine))
+}
+
 fn main() {
     if argument(3).is_some() {
         timing(count(argument(1).unwrap()), count(argument(2).unwrap()), count(argument(3).unwrap()));
@@ -794,6 +981,17 @@ fn main() {
     failures += check(stuck_goal(), "stuck names the unproved part");
     failures += check(counting(), "four steps of n' == n + 1 from 0 |- n == 4, among unrelated numbers");
     failures += check(elimination_cap(), "elimination cap gives up quietly");
+    failures += check(tightening_needs_the_same_function(), "k < n, d(k) < 10, d(n - 1) >= 10 |- k + 2 <= n, not from e(n - 1), not k + 3 <= n, and nothing assumed stays");
+    failures += check(tightening_needs_a_strict_difference(), "d(k) <= 10, d(n - 1) >= 10 does not prove k + 2 <= n");
+    failures += check(tightening_skips_no_step(), "d(n - 1) and d(n - 3) apart from d(k) do not prove k + 3 <= n");
+    failures += check(tightening_under_a_clause(), "c || d(k) < 10, !c || d(n - 1) >= 10 does not prove k + 2 <= n");
+    failures += check(pinned_both_ways(), "k < n, n <= k + 1 |- d(k + 1) == d(n), and j <= m <= j + 1 pins nothing");
+    failures += check(split_misses_no_way(), "a known three-way disjunction proves only what every way gives");
+    failures += check(other_side_of_a_disjunction(), "(p || q) && r needs q from !p");
+    failures += check(settled_arguments(), "holds(n), m == 0 |- holds(n + m), and not holds(n + m + 1)");
+    failures += check(echo_through_a_long_ring(), "a clause echoed through forty equal terms proves nothing stronger");
+    failures += check(sweep_cap_gives_up(), "eighty open clauses about one name prove nothing about it");
+    failures += check(quantified_outside_its_guard(), "a quantified fact says nothing at -1 or at n");
     if failures != 0 {
         panic("{failures} prover tests failed");
     }

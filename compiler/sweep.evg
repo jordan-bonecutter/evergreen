@@ -19,7 +19,7 @@ impl Sweep {
         Self { writes: Vec(usize)::new(), read: Vec(bool)::new(), passed: Vec(bool)::new(), idle: Vec(bool)::new(), found: false, purity: Purity::new() }
     }
 
-    mut method& unwritten(routine: &mut Routine) {
+    mut method& unwritten(routine: &mut Routine, arguments: &Vec(Sized)) {
         self.writes.clear();
         for slot in 0..routine.slots.len {
             self.writes.push(routine.slots.index(slot).incoming.is_some() as usize);
@@ -33,10 +33,17 @@ impl Sweep {
             }
         }
         let kept: usize = 0;
+        let latest = Vec(usize)::new();
         for at in 0..routine.insts.len {
             let inst = routine.insts[at];
             if inst.kind == Inst::COPY && inst.size != 0 && *self.writes.try_index(inst.from.slot).unwrap() == 0 {
                 *self.writes.try_index(inst.to.slot).unwrap() -= 1;
+                if latest.len == 0 {
+                    latest = looped(&routine.insts, arguments, routine.slots.len);
+                }
+                if *latest.try_index(inst.to.slot).unwrap() <= at + 1 {
+                    continue;
+                }
                 inst.size = 0;
             }
             *routine.insts.try_index(kept).unwrap() = inst;
@@ -108,7 +115,38 @@ impl Sweep {
 fn sweep(evaluator: &mut Evaluator, program: &mut Program) {
     let sweep = Sweep::new();
     for index in 0..program.routines.len {
-        sweep.unwritten(&mut program.routines[index]);
+        sweep.unwritten(&mut program.routines[index], &program.arguments);
         sweep.unread(evaluator, &mut program.routines[index], &program.arguments);
+    }
+}
+
+fn looped(insts: &Vec(Inst), arguments: &Vec(Sized), slots: usize) -> Vec(usize) {
+    let latest = Vec(usize)::filled(0, slots);
+    let opened = Vec(usize)::new();
+    for at in 0..insts.len {
+        let inst = insts.index(at);
+        let inner: usize = if opened.len == 0 { 0 } else { *opened.last() };
+        if inst.opens() {
+            opened.push(if inst.kind == Inst::LOOP { at + 1 } else { inner });
+        } else if inst.kind == Inst::END {
+            opened.pop();
+        }
+        if inner != 0 {
+            name(&mut latest, inst.to.slot, inner);
+            name(&mut latest, inst.from.slot, inner);
+            name(&mut latest, inst.pointer.slot, inner);
+            if inst.kind == Inst::OP || inst.kind == Inst::CALL {
+                for i in 0..inst.count {
+                    name(&mut latest, arguments.try_index(inst.list + i).unwrap().place.slot, inner);
+                }
+            }
+        }
+    }
+    latest
+}
+
+fn name(latest: &mut Vec(usize), slot: usize, inner: usize) {
+    if slot < latest.len && latest[slot] < inner {
+        latest[slot] = inner;
     }
 }

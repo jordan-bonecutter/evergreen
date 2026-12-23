@@ -280,7 +280,10 @@ where that can make it truer. Build that truth in rounds from "never". In
 each round the body at `(a, n)` reads `a` below `n` and asks about smaller
 lengths, so by induction on the rounds two runs that agree below `n` get
 the same answer at `n`. An index below zero reads nothing real and is taken
-to be the same for every run.
+to be the same for every run: inside such a `prop`, `a[n - 1]` at `n == 0`
+is not the byte before a slice. A read written beside its own bound, as in
+`1 <= n && a[n - 1] < 128`, can never be below zero and costs the solver
+nothing more.
 
 It may mention itself only where that can only make it truer: not under
 `!`, before `=>`, beside `<=>` or `==`, in a `forall` guard, or in an
