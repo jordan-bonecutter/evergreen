@@ -20,6 +20,7 @@ type Homes = struct {
     heads: Vec(usize);
     after: Vec(usize);
     held: Vec(usize);
+    lent: Vec(usize);
     calls: Vec(usize);
     bound: usize;
     carriers: Vec(Option(usize));
@@ -36,6 +37,7 @@ impl Homes {
     const LOCAL = 0;
     const RESULT = 1;
     const OUTGOING = 2;
+    const NEAR = 16;
 
     fn new() -> Self {
         Self {
@@ -54,6 +56,7 @@ impl Homes {
             heads: Vec(usize)::new(),
             after: Vec(usize)::new(),
             held: Vec(usize)::new(),
+            lent: Vec(usize)::new(),
             calls: Vec(usize)::new(),
             bound: 0,
             carriers: Vec(Option(usize))::new(),
@@ -192,6 +195,7 @@ impl Homes {
         self.heads.clear();
         self.after.clear();
         self.held.clear();
+        self.lent.clear();
         self.calls.clear();
         self.calls.push(0);
         self.carriers.clear();
@@ -204,6 +208,7 @@ impl Homes {
         }
         for i in 0..all {
             self.held.push(none);
+            self.lent.push(0);
         }
         let rank: usize = 0;
         for slot in 0..none {
@@ -240,7 +245,7 @@ impl Homes {
             let slot = self.heads[at];
             while slot != none {
                 let crossing = self.calls[self.last[slot]] > self.calls[at + 1];
-                if !self.inherit(routine.insts.index(at), arguments, slot, taken, crossing) {
+                if !self.inherit(routine.insts.index(at), arguments, slot, taken, crossing) && !self.borrow(routine, arguments, slot, at) {
                     self.house(slot, at, taken, crossing, none);
                 }
                 slot = self.after[slot];
@@ -264,6 +269,28 @@ impl Homes {
         }
         self.held[register] = slot;
         self.registers[slot] = home;
+        true
+    }
+
+    mut method& borrow(routine: &Routine, arguments: &Vec(Sized), slot: usize, at: usize) -> bool {
+        let last = self.last[slot];
+        let copy = routine.insts.index(last);
+        if last - at > NEAR || copy.kind != Inst::COPY || copy.size == 0 || copy.from.slot != slot || copy.to.slot == slot {
+            return false;
+        }
+        let owner = copy.to.slot;
+        let home = self.registers[owner];
+        if home.is_none() || self.float[slot] != self.float[owner] || self.held[home.unwrap()] != owner {
+            return false;
+        }
+        for i in at..last {
+            let inst = routine.insts.index(i);
+            if inst.kind >= Inst::CALL || self.busy[i] & bit(home.unwrap()) != 0 || touches(inst, arguments, owner) {
+                return false;
+            }
+        }
+        self.registers[slot] = home;
+        self.lent[home.unwrap()] = last;
         true
     }
 
@@ -295,7 +322,7 @@ impl Homes {
                 self.registers[slot] = Option(usize)::some(register);
                 return;
             }
-            if taken & bit(register) == 0 && self.first[holder] != 0 && (lightest == none || self.lighter(holder, lightest)) {
+            if taken & bit(register) == 0 && self.first[holder] != 0 && self.lent[register] < at && (lightest == none || self.lighter(holder, lightest)) {
                 lightest = holder;
             }
         }
@@ -372,6 +399,17 @@ impl Homes {
         self.last[slot] = self.at;
         self.weight[slot] += bit(usize::min(self.depth, 8) * 3) as usize;
     }
+}
+
+fn touches(inst: &Inst, arguments: &Vec(Sized), slot: usize) -> bool {
+    if inst.kind == Inst::OP {
+        for i in 0..inst.count {
+            if arguments.index(inst.list + i).place.slot == slot {
+                return true;
+            }
+        }
+    }
+    inst.to.slot == slot || inst.from.slot == slot || inst.pointer.slot == slot
 }
 
 fn whole(size: usize) -> bool {
