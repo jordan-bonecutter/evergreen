@@ -385,6 +385,9 @@ impl Evaluator {
     }
 
     mut method& step(value: Value, name: str, at: usize) -> Value {
+        if value.kind == Value::FUNCTION && self.bare(value.id()) {
+            return self.step(self.plain(value, at), name, at);
+        }
         let found = Option(Value)::none();
         if value.kind == Value::DIRECTORY {
             found = self.enter(value.path(), name, at);
@@ -1061,7 +1064,7 @@ impl Evaluator {
     mut method& value_type(node: usize, scope: usize) -> usize {
         let found = *self.tree.nodes.try_index(node).unwrap();
         if found.kind == BORROW && !Borrow::of(&found).mutable && !Borrow::of(&found).constant {
-            let to = self.eval(Borrow::of(&found).operand, scope);
+            let to = self.plain(self.eval(Borrow::of(&found).operand, scope), found.at);
             if to.is_type() {
                 return self.types.lent(self.as_type(to, 0), self.lending);
             }
@@ -1073,10 +1076,22 @@ impl Evaluator {
         if value.kind == Value::TYPE {
             return value.id();
         }
+        if value.kind == Value::FUNCTION && self.bare(value.id()) {
+            return self.as_type(self.plain(value, at), at);
+        }
         if value.kind != Value::UNIT {
             self.error(at, "expected a type, found `{self.shown(value)}`");
         }
         self.types.unit
+    }
+
+    mut method& plain(value: Value, at: usize) -> Value {
+        if value.kind == Value::FUNCTION && self.bare(value.id()) { self.call(value.id(), 0, at) } else { value }
+    }
+
+    method& bare(function: usize) -> bool {
+        let declaration = self.tree.declarations.try_index(self.functions.try_index(function).unwrap().declaration).unwrap();
+        declaration.generic && self.tree.count(declaration.defaults) != 0 && self.tree.count(declaration.defaults) == self.tree.count(declaration.parameters)
     }
 
     mut method& truth(node: usize, scope: usize) -> bool {
@@ -1244,15 +1259,44 @@ impl Evaluator {
         true
     }
 
-    method& call_name(declaration: usize, base: usize) -> str {
+    mut method& usual(id: usize, base: usize, index: usize) -> Value {
+        let declaration = *self.tree.declarations.try_index(self.functions.try_index(id).unwrap().declaration).unwrap();
+        let mark = self.scopes.locals.len;
+        let scope = self.scopes.open(self.functions.try_index(id).unwrap().scope, 0);
+        let before = self.tree.count(declaration.parameters) + index - self.tree.count(declaration.defaults);
+        for i in 0..before {
+            self.scopes.bind(scope, self.binding(declaration.parameters, i).name, *self.pending.try_index(base + i).unwrap());
+        }
+        let value = self.eval(self.tree.item(declaration.defaults, index), scope);
+        self.scopes.close(scope, mark);
+        value
+    }
+
+    mut method& written(id: usize, base: usize) -> usize {
+        let defaults = self.tree.declarations.try_index(self.functions.try_index(id).unwrap().declaration).unwrap().defaults;
+        let end = self.pending.len;
+        let left = self.tree.count(defaults);
+        while left != 0 && end > base {
+            let usual = self.usual(id, base, left - 1);
+            let given = *self.pending.try_index(end - 1).unwrap();
+            if usual.kind != Value::TYPE || given.kind != Value::TYPE || usual.id() != given.id() {
+                return end;
+            }
+            end -= 1;
+            left -= 1;
+        }
+        end
+    }
+
+    method& call_name(declaration: usize, base: usize, end: usize) -> str {
         let generic = self.tree.declarations.try_index(declaration).unwrap().generic;
         let text = "{self.tree.declarations.try_index(declaration).unwrap().name}";
         text.push(if generic { '<' } else { '(' });
-        for i in base..self.pending.len {
+        for i in base..end {
             if i != base {
                 text.push_str(", ");
             }
-            self.show(self.pending[i], &mut text);
+            self.show(*self.pending.try_index(i).unwrap(), &mut text);
         }
         text.push(if generic { '>' } else { ')' });
         text.leak()
@@ -1274,6 +1318,18 @@ impl Evaluator {
             return self.actual(at);
         }
         let wanted = self.tree.count(declaration.parameters);
+        let end: usize = if declaration.generic { self.pending.len } else { base };
+        for i in base..end {
+            let given = self.plain(*self.pending.try_index(i).unwrap(), at);
+            *self.pending.try_index(i).unwrap() = given;
+        }
+        let defaults = self.tree.count(declaration.defaults);
+        let given = self.pending.len - base;
+        if given < wanted && wanted - given <= defaults {
+            for i in defaults + given - wanted..defaults {
+                self.pending.push(self.usual(id, base, i));
+            }
+        }
         if wanted != self.pending.len - base {
             return self.error(at, "`{declaration.name}` takes {wanted} arguments, found {self.pending.len - base}");
         }
@@ -1356,7 +1412,7 @@ impl Evaluator {
             self.fail(at, "`break` outside of a loop");
         }
         if value.kind == Value::TYPE {
-            self.name_type(value, self.call_name(declaration, base));
+            self.name_type(value, self.call_name(declaration, base, self.written(id, base)));
         }
         if memoizable {
             self.memo.insert(key, value, self.types.merges != merges);
@@ -1602,7 +1658,7 @@ impl Evaluator {
     }
 
     mut method& borrow(borrow: Borrow, scope: usize, at: usize) -> Value {
-        let value = self.eval(borrow.operand, scope);
+        let value = self.plain(self.eval(borrow.operand, scope), at);
         if !value.is_type() {
             return self.actual(at);
         }
@@ -1979,6 +2035,10 @@ impl Evaluator {
         let right = self.eval(binary.right, scope);
         if self.flow == flow::RUNTIME {
             return Value::unit();
+        }
+        if left.kind == Value::FUNCTION || right.kind == Value::FUNCTION {
+            left = self.plain(left, at);
+            right = self.plain(right, at);
         }
         let merges = self.types.merges;
         let value = operate(self, binary.operator, left, right, at);

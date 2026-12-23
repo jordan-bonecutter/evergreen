@@ -55,6 +55,20 @@ arguments are always written. An `impl<T> Pair<T>` repeats the type's own
 parameter names. Prefer a generic; an `ideal fn` is for a template that
 computes, such as one that picks a different layout for a type.
 
+A parameter of a type or a trait may have a default, and those that do come
+last. `Buffer<u8>` is `Buffer<u8, Global>`, and errors print the short form.
+A default may name the parameters before it. When every parameter has one,
+the bare name is the type:
+
+```evg
+type Buffer<T, A: Allocator = Global> = struct { ... };
+type Label<T = u8> = struct { tag: T; };
+
+fn shown(label: &Label) -> u8 { label.tag }
+```
+
+The default is written on the type; its `impl<T, A>` repeats only the names.
+
 A trait is a set of members a type may implement:
 
 ```evg
