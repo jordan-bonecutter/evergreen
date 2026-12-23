@@ -10,25 +10,47 @@ fn load32_big(bytes: str, at: usize) -> u32 {
     word
 }
 
-fn load32(bytes: str, at: usize) -> u64 where at <= bytes.len && bytes.len - at >= 4 {
-    bytes.data[at] as u64 | ((bytes.data[at + 1] as u64) << 8) | ((bytes.data[at + 2] as u64) << 16) | ((bytes.data[at + 3] as u64) << 24)
+fn word(bytes: str, at: usize) -> u64 where at <= bytes.len && bytes.len - at >= 8 by {trustme} {
+    *(&bytes.data[at] as &const u64)
 }
 
 fn load64(bytes: str, at: usize) -> u64 {
     if at > bytes.len || bytes.len - at < 8 {
         panic("no 8 bytes at {at} of {bytes.len}");
     }
-    load32(bytes, at) | (load32(bytes, at + 4) << 32)
+    word(bytes, at)
 }
 
-fn repeat_last(bytes: &mut Vec(u8), run: usize, distance: usize) where 1 <= distance && distance <= bytes.len {
-    bytes.reserve(run);
-    let end = bytes.len + run;
-    fact room = bytes.len <= end && end <= bytes.capacity && distance <= bytes.len;
-    while bytes.len < end {
-        update bytes.initialized_up_to_length with {} by {
-            bytes.data[bytes.len] = bytes.data[bytes.len - distance] as u8;
-            bytes.len += 1;
+fn append_pair(bytes: &mut Vec(u8), pair: u16, count: usize) by {trustme} {
+    bytes.reserve(2);
+    *(&mut bytes.data[bytes.len] as &mut u16) = pair;
+    bytes.len += count.min(2);
+}
+
+fn repeat_last(bytes: &mut Vec(u8), run: usize, distance: usize) where 1 <= distance && distance <= bytes.len by {trustme} {
+    bytes.reserve(run + 16);
+    let to = bytes.len;
+    let from = to - distance;
+    let end = to + run;
+    if distance >= 8 {
+        while to < end {
+            *(&mut bytes.data[to] as &mut u64) = *(&bytes.data[from] as &const u64);
+            to += 8;
+            from += 8;
+        }
+    } else {
+        let width = distance as u64 * 8;
+        let one: u64 = 1;
+        let word = *(&bytes.data[from] as &const u64) & ((one << width) - 1);
+        while width < 64 {
+            word = word | (word << width);
+            width += width;
+        }
+        let step = 8 - 8 % distance;
+        while to < end {
+            *(&mut bytes.data[to] as &mut u64) = word;
+            to += step;
         }
     }
+    bytes.len = end;
 }

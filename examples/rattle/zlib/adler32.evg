@@ -1,19 +1,34 @@
+use common::bytes::word;
+
 const BASE = 65521;
 const MOST_UNREDUCED = 5552;
+const EVEN: u64 = 0x00ff00ff00ff00ff;
+const ONES: u64 = 0x0001000100010001;
+const EVEN_WEIGHTS: u64 = 0x0008000600040002;
+const ODD_WEIGHTS: u64 = 0x0007000500030001;
 
 fn adler32(data: str) -> u32 {
-    let low: u32 = 1;
-    let high: u32 = 0;
+    let low: usize = 1;
+    let high: usize = 0;
     let from: usize = 0;
     while from < data.len {
         let to = from + (data.len - from).min(MOST_UNREDUCED);
+        fact inside = from <= to && to <= data.len;
+        while to - from >= 8 {
+            let bytes = word(data, from);
+            let even = bytes & EVEN;
+            let odd = (bytes >> 8) & EVEN;
+            high += 8 * low + (((even * EVEN_WEIGHTS) >> 48) + ((odd * ODD_WEIGHTS) >> 48)) as usize;
+            low += (((even + odd) * ONES) >> 48) as usize;
+            from += 8;
+        }
         for i in from..to {
-            low += data.data[i] as u32;
+            low += data.data[i] as usize;
             high += low;
         }
         low %= BASE;
         high %= BASE;
         from = to;
     }
-    (high << 16) | low
+    ((high << 16) | low) as u32
 }

@@ -1,4 +1,5 @@
 use common::bits::Bits;
+use common::bytes::append_pair;
 use common::bytes::load16;
 use common::bytes::repeat_last;
 use common::symbols::END;
@@ -171,27 +172,37 @@ impl Inflater {
     }
 
     mut method& fast(tables: &Tables) -> bool {
-        while self.bits.has_word() {
-            self.bits.fill();
-            let entry = tables.main.entries[tables.main.place(self.bits.word)];
+        let bits = self.bits;
+        let valid = true;
+        while valid && bits.has_word() {
+            bits.refill();
+            let entry = tables.main.entries[tables.main.place(bits.word)];
             if entry.is_elsewhere() {
-                return true;
+                break;
             }
-            if entry.is_whole() {
-                if !self.take(entry) {
-                    return false;
-                }
+            if entry.is_whole() && entry.step.run == 0 {
+                bits.skip(entry.total as u64);
+                append_pair(&mut self.out.bytes, entry.step.low, entry.step.count as usize);
                 continue;
             }
-            let back = tables.back.entries[tables.back.place(self.bits.word >> entry.number_bits())];
-            if back.is_elsewhere() {
-                return true;
+            let run = entry.step.run as usize;
+            let distance = entry.step.number(bits.word);
+            if entry.is_whole() {
+                bits.skip(entry.total as u64);
+            } else {
+                let back = tables.back.entries[tables.back.place(bits.word >> entry.number_bits())];
+                if back.is_elsewhere() {
+                    break;
+                }
+                run = distance;
+                bits.skip(entry.number_bits());
+                distance = back.step.number(bits.word);
+                bits.skip(back.number_bits());
             }
-            if !self.take_split(entry, back) {
-                return false;
-            }
+            valid = self.copy(run, distance);
         }
-        true
+        self.bits = bits;
+        valid
     }
 
     mut method& symbols(tables: &Tables) -> bool {

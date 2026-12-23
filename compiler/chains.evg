@@ -10,7 +10,9 @@ type Chains = struct {
     labels: Vec(usize);
     depth: usize;
     failed: bool;
+    flattening: bool;
     links: Vec(usize);
+    left: Vec(bool);
     lifted: Vec(Inst);
     output: Vec(Inst);
 };
@@ -28,7 +30,9 @@ impl Chains {
             labels: Vec(usize)::new(),
             depth: 0,
             failed: false,
+            flattening: false,
             links: Vec(usize)::new(),
+            left: Vec(bool)::new(),
             lifted: Vec(Inst)::new(),
             output: Vec(Inst)::new(),
         }
@@ -41,9 +45,20 @@ impl Chains {
             self.uses.push(0);
             self.seen.push(0);
         }
+        self.left.clear();
+        for at in 0..routine.insts.len {
+            self.left.push(false);
+        }
         for at in 0..routine.insts.len {
             let inst = routine.insts.index(at);
             let kind = inst.kind;
+            if inst.opens() {
+                self.labels.push(at);
+            } else if kind == Inst::END {
+                self.labels.pop();
+            } else if kind == Inst::BRANCH {
+                self.left[self.labels[self.labels.len - 1 - inst.number]] = true;
+            }
             if kind == Inst::OP || kind == Inst::CALL {
                 for i in 0..inst.count {
                     self.uses[arguments.index(inst.list + i).place.slot] += 1;
@@ -58,9 +73,9 @@ impl Chains {
     mut method& walk(insts: &Vec(Inst), from: usize, to: usize) {
         let at = from;
         while at < to {
-            let next = if insts[at].kind == Inst::IF { self.chain(insts, at) } else { 0 };
+            let next = if insts[at].kind == Inst::IF && !self.flattening { self.chain(insts, at) } else { 0 };
             if next == 0 {
-                self.plain(insts[at]);
+                self.plain(insts[at], self.left[at]);
                 at += 1;
             } else {
                 at = next;
@@ -68,12 +83,21 @@ impl Chains {
         }
     }
 
-    mut method& plain(inst: Inst) {
+    mut method& plain(inst: Inst, left: bool) {
+        if inst.kind == Inst::BLOCK && !left {
+            self.labels.push(GONE);
+            return;
+        }
+        if inst.kind == Inst::IF && !self.flattening {
+            inst.from = self.source(inst.from);
+        }
         if inst.opens() {
             self.labels.push(self.depth);
             self.depth += 1;
         } else if inst.kind == Inst::END {
-            self.labels.pop();
+            if self.labels.pop().unwrap() == GONE {
+                return;
+            }
             self.depth -= 1;
         } else if inst.kind == Inst::BRANCH {
             let target = self.labels[self.labels.len - 1 - inst.number];
@@ -275,9 +299,12 @@ fn after(insts: &Vec(Inst), at: usize) -> usize {
 fn thread(program: &mut Program) {
     let chains = Chains::new();
     for index in 0..program.routines.len {
-        chains.count(&program.routines[index], &program.arguments);
-        let insts = program.routines[index].insts.take();
-        chains.walk(&insts, 0, insts.len);
-        program.routines[index].insts = chains.output.take();
+        for flattening in 0..2 {
+            chains.flattening = flattening == 0;
+            chains.count(&program.routines[index], &program.arguments);
+            let insts = program.routines[index].insts.take();
+            chains.walk(&insts, 0, insts.len);
+            program.routines[index].insts = chains.output.take();
+        }
     }
 }
