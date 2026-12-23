@@ -7,6 +7,8 @@ use symbol::Symbol;
 use token::*;
 use tree::Tree;
 
+const UNCHECKED = "ideal generics over values are not checked yet";
+
 type Parser = struct {
     sources: &const Sources;
     tree: &mut Tree;
@@ -231,6 +233,11 @@ impl Parser {
             let kind = self.tree.add(Node { kind: NAME, at: at, payload: Named { name: "type" } });
             names.push(self.tree.add(Node { kind: BINDING, at: at, payload: Binding { name: name, value: kind } }));
             let wanted = Vec(usize)::new();
+            if self.is(":") && self.ahead_is(1, "ideal") {
+                self.at += 2;
+                self.binary(TIGHTEST, false);
+                self.sources.fail(at, UNCHECKED);
+            }
             if self.eat(":") {
                 wanted.push(self.binary(TIGHTEST, false));
                 while self.eat("+") {
@@ -245,6 +252,20 @@ impl Parser {
         self.angled = outer;
     }
 
+    mut method& store() {
+        self.name();
+        while self.eat(".") {
+            if self.token().kind == NUMERAL {
+                self.at += 1;
+            } else {
+                self.name();
+            }
+        }
+        if !self.is(",") && !self.is(">") && !self.is(">>") {
+            self.fail("an ideal argument is a path such as `self.nodes`, found {self.shown()}");
+        }
+    }
+
     mut method& applied() -> usize {
         self.at += 1;
         let outer = self.angled;
@@ -252,6 +273,11 @@ impl Parser {
         let arguments = Vec(usize)::new();
         while !self.closes() {
             let at = self.position();
+            if self.token().kind == WORD && self.ahead_is(1, ":") {
+                self.at += 2;
+                self.store();
+                self.sources.fail(at, UNCHECKED);
+            }
             let value = self.binary(UNION, false);
             arguments.push(self.tree.add(Node { kind: BINDING, at: at, payload: Binding { name: "", value: value } }));
             if !self.is(">") && !self.is(">>") {
@@ -277,10 +303,13 @@ impl Parser {
     method& applies() -> bool {
         let depth: usize = 0;
         let at = self.at;
+        let named = false;
         while at < self.tokens.len {
             let token = self.tokens.index(at);
             at += 1;
-            if token.symbol == "<" {
+            named = named || token.symbol == ":";
+            if named && token.symbol == "." {
+            } else if token.symbol == "<" {
                 depth += 1;
             } else if token.symbol == ">" || token.symbol == ">>" {
                 let closed: usize = if token.symbol == ">" { 1 } else { 2 };
