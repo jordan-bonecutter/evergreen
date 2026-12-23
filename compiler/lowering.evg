@@ -1,6 +1,7 @@
 use applied::Applied;
 use builtin;
 use capture::Capture;
+use clause::spoken_at;
 use reason::Reason;
 use captures::Captures;
 use declaration::Declaration;
@@ -1586,6 +1587,11 @@ impl Lowering {
         self.evaluator.tree.declarations.try_index(self.evaluator.functions.try_index(function).unwrap().declaration).unwrap().name
     }
 
+    method& spoken(function: usize, at: usize) -> str {
+        let name = self.name(function);
+        if name.len == 0 { spoken_at(&self.evaluator.sources, at) } else { name }
+    }
+
     mut method& materialize(value: Value, expected: usize, at: usize) -> Operand {
         if value.kind == Value::UNIT {
             return self.nothing;
@@ -1653,11 +1659,11 @@ impl Lowering {
 
     mut method& signature(function: usize, count: usize, at: usize) -> Signature {
         if self.is_prop(function) {
-            self.fail(at, "`{self.name(function)}` is a `prop`, so it belongs in a proposition");
+            self.fail(at, "`{self.spoken(function, at)}` is a `prop`, so it belongs in a proposition");
         }
         let signature = if self.ghost { self.evaluator.signature(function) } else { self.signed(function, at) };
         if signature.parameters.count != count {
-            self.fail(at, "`{self.name(function)}` takes {signature.parameters.count} arguments, found {count}");
+            self.fail(at, "`{self.spoken(function, at)}` takes {signature.parameters.count} arguments, found {count}");
         }
         signature
     }
@@ -1715,9 +1721,9 @@ impl Lowering {
         if op != 0 {
             self.operation(function, Inst::invoke(Inst::OP, op, list, count, result.place, result_size), returned, at);
         } else if self.is_ideal(function) {
-            self.fail(at, "`{self.name(function)}` is ideal, so its arguments must be known at compile time");
+            self.fail(at, "`{self.spoken(function, at)}` is ideal, so its arguments must be known at compile time");
         } else if self.ghost {
-            self.fail(at, "a proposition cannot call `{self.name(function)}`");
+            self.fail(at, "a proposition cannot call `{self.spoken(function, at)}`");
         } else {
             self.leans(function, base, at);
             let inst = Inst::invoke(Inst::CALL, self.request(function), list, count, result.place, result_size);
@@ -1858,7 +1864,7 @@ impl Lowering {
         }
         let own = self.lemma.unwrap();
         if !self.is_lemma(function) {
-            self.fail(at, "a `lemma` is never run, so it calls only lemmas, not `{self.name(function)}`");
+            self.fail(at, "a `lemma` is never run, so it calls only lemmas, not `{self.spoken(function, at)}`");
         }
         if function == own {
             let passed = *self.operands.try_index(base).unwrap();
