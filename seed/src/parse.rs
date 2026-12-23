@@ -190,7 +190,7 @@ impl Parser {
                     if depth == 0 {
                         return match self.tokens.get(at + 1).map(|next| &next.tok) {
                             Some(Tok::Punct(next)) => ["(", "::", "{", ")", ",", ";", "=", ">", ">>", "]", "}", "|"].contains(next),
-                            Some(Tok::Ident(next)) => ["where", "ensures", "by", "as"].contains(&next.as_str()),
+                            Some(Tok::Ident(next)) => ["where", "ensures", "by", "as", "for"].contains(&next.as_str()),
                             _ => false,
                         };
                     }
@@ -278,6 +278,11 @@ impl Parser {
             let value = self.expr()?;
             self.expect(";")?;
             return Ok(Some(Rc::new(Item::Const { name, value })));
+        }
+        if self.eat("#") {
+            self.expect("[")?;
+            self.ident()?;
+            self.expect("]")?;
         }
         let mutable = member && self.word("mut") && matches!(self.ahead(1), Tok::Ident(next) if next == "method");
         self.at += mutable as usize;

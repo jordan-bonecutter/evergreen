@@ -1,0 +1,68 @@
+use std::regex::inst::*;
+use std::regex::look::Look;
+use std::regex::pc::Pc;
+use std::regex::pc_set::PcSet;
+use std::regex::pending::Pending;
+use std::regex::program::Program;
+use std::regex::slot::Slot;
+use std::regex::thread::Thread;
+use std::regex::undo::Undo;
+
+ideal fn Threads(N: Integer) -> type {
+    struct {
+        seen: PcSet;
+        waiting: Vec(Thread(N));
+    } impl {
+        fn new() -> Self {
+            Self { seen: PcSet::new(), waiting: Vec(Thread(N))::new() }
+        }
+
+        mut method& clear() {
+            self.seen.clear();
+            self.waiting.clear();
+        }
+
+        mut method& add(program: &const Program, text: str, at: usize, pc: Pc, slots: &mut array(Option(usize), N), stack: &mut Vec(Pending(N)))
+            where at <= text.len
+        {
+            let pending = Option(Pending(N))::some(Pending(N)::follow(pc));
+            while pending.is_some() {
+                self.resume(program, text, at, pending.unwrap(), slots, stack);
+                pending = stack.pop();
+            }
+        }
+
+        mut method& resume(program: &const Program, text: str, at: usize, pending: Pending(N), slots: &mut array(Option(usize), N), stack: &mut Vec(Pending(N)))
+            where at <= text.len
+        {
+            if pending.undoes {
+                let undo = pending.held as Undo(N);
+                slots[undo.slot] = undo.old;
+                return;
+            }
+            let pc = pending.held as Pc;
+            while self.seen.insert(pc) {
+                let inst = program.inst(pc);
+                if inst.kind == SPLIT {
+                    stack.push(Pending(N)::follow(inst.held as Pc));
+                } else if inst.kind == SAVE {
+                    let slot = (inst.held as Slot).at as usize;
+                    if slot < N {
+                        stack.push(Pending(N)::undo(slot, slots[slot]));
+                        slots[slot] = Option(usize)::some(at);
+                    }
+                } else if inst.kind == LOOK {
+                    if !(inst.held as Look).holds(text, at) {
+                        return;
+                    }
+                } else {
+                    if inst.kind != FAIL {
+                        self.waiting.push(Thread(N) { pc: pc, slots: *slots });
+                    }
+                    return;
+                }
+                pc = inst.next;
+            }
+        }
+    }
+}

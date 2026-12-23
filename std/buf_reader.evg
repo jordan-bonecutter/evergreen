@@ -1,0 +1,105 @@
+use std::io_error::IoError;
+use std::outcome::Outcome;
+use std::part::nothing;
+use std::read::Read;
+
+type BufReader<R: Read> = struct {
+    source: R;
+    buffer: Vec(u8);
+    start: usize;
+    end: usize;
+} where {
+    fact unread_is_inside = self.start <= self.end && self.end <= self.buffer.len;
+};
+
+impl<R> BufReader<R> {
+    fn new(source: R, size: usize) -> Self {
+        Self { source: source, buffer: Vec(u8)::filled(0, size), start: 0, end: 0 }
+    }
+
+    method& buffered() -> str ensures result.len == self.end - self.start {
+        if self.start == self.end {
+            return nothing();
+        }
+        str { data: &self.buffer.data[self.start..self.end] as &array_head(u8), len: self.end - self.start }
+    }
+
+    mut method& consume(count: usize) where count <= self.end - self.start {
+        self.start += count;
+    }
+
+    mut method& compact() ensures self.start == 0 {
+        let start = self.start;
+        let unread = self.end - start;
+        let len = self.buffer.len;
+        fact whole = self.buffer.len == len;
+        for i in 0..unread {
+            self.buffer[i] = self.buffer[start + i];
+        }
+        update self.unread_is_inside with {} by {
+            self.start = 0;
+            self.end = unread;
+        }
+    }
+
+    mut method& fill() -> Outcome<usize, IoError> {
+        self.compact();
+        let room = self.buffer.len - self.end;
+        if room == 0 {
+            return Outcome<usize, IoError>::ok(0);
+        }
+        let got = self.source.read(&mut self.buffer.data[self.end..self.buffer.len] as &mut array_head(u8), room);
+        if !got.ok {
+            return got;
+        }
+        let count = got.unwrap().min(room);
+        self.end += count;
+        Outcome<usize, IoError>::ok(count)
+    }
+
+    mut method& read_byte() -> Outcome<Option(u8), IoError> {
+        if self.start == self.end {
+            let filled = self.fill();
+            if !filled.ok {
+                return Outcome<Option(u8), IoError>::err(filled.error());
+            }
+        }
+        if self.start == self.end {
+            return Outcome<Option(u8), IoError>::ok(Option(u8)::none());
+        }
+        let byte = self.buffer[self.start];
+        self.start += 1;
+        Outcome<Option(u8), IoError>::ok(Option(u8)::some(byte))
+    }
+
+    mut method& read_until(last: u8, into: &mut String, most: usize) -> Outcome<bool, IoError> {
+        let room = most;
+        while room != 0 {
+            if self.start == self.end {
+                let filled = self.fill();
+                if !filled.ok {
+                    return Outcome<bool, IoError>::err(filled.error());
+                }
+                if self.start == self.end {
+                    return Outcome<bool, IoError>::ok(false);
+                }
+            }
+            let unread = self.buffered();
+            let window = unread.len.min(room);
+            let taken: usize = 0;
+            let found = false;
+            fact scanned = taken <= window;
+            while taken < window && !found {
+                found = unread.data[taken] == last;
+                taken += 1;
+            }
+            into.push_str(str { data: &unread.data[0..taken], len: taken });
+            self.consume(taken);
+            if found {
+                return Outcome<bool, IoError>::ok(true);
+            }
+            room -= taken;
+        }
+        Outcome<bool, IoError>::ok(false)
+    }
+}

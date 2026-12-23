@@ -1,0 +1,37 @@
+use std::buf_reader::BufReader;
+use std::http::exchange::serve_connection;
+use std::http::handler::Handler;
+use std::http::limits::Limits;
+use std::io_error::IoError;
+use std::net::tcp_listener::TcpListener;
+use std::net::tcp_stream::TcpStream;
+
+const BUFFER = 1 << 14;
+const UNREAD = 1 << 20;
+
+fn part_ways(reader: &mut BufReader<TcpStream>) {
+    let left: usize = UNREAD;
+    if reader.source.stop_writing().is_some() {
+        return;
+    }
+    while left != 0 {
+        reader.consume(reader.buffered().len);
+        let count = reader.fill().or(0);
+        left = if count == 0 { 0 } else { left - count.min(left) };
+    }
+}
+
+fn serve_stream<H: Handler>(stream: TcpStream, handler: &mut H, limits: Limits) {
+    let reader = BufReader<TcpStream>::new(stream, BUFFER);
+    serve_connection<TcpStream, H>(&mut reader, handler, limits);
+    part_ways(&mut reader);
+}
+
+fn serve<H: Handler>(listener: &TcpListener, handler: &mut H, limits: Limits) -> IoError {
+    let accepted = listener.accept();
+    while accepted.ok {
+        serve_stream<H>(accepted.unwrap(), handler, limits);
+        accepted = listener.accept();
+    }
+    accepted.error()
+}

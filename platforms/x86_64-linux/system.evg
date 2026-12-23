@@ -4,6 +4,7 @@ use machine::register::*;
 use machine::types::*;
 use platform::elf::INITIAL_STACK;
 use platform::elf::RUNTIME;
+use platform::timespec::Timespec;
 
 ideal fn initial_stack(result: Register) -> list(Byte) {
     mov_ri(result, INITIAL_STACK) ++ load(result, result, 0, 8)
@@ -51,6 +52,26 @@ fn fork() -> isize
 fn wait4(child: isize, status: &mut i32, options: isize, usage: usize) -> isize
     = register_op(system_call(61), operands: [RDI, RSI, RDX, R10], result: RAX, clobbers: [RCX, R11]);
 
+fn getrandom(buffer: &mut array_head(u8), count: usize, flags: usize) -> isize
+    = register_op(system_call(318), operands: [RDI, RSI, RDX], result: RAX, clobbers: [RCX, R11]);
+
+fn clock_gettime(clock: isize, time: &mut Timespec) -> isize
+    = register_op(system_call(228), operands: [RDI, RSI], result: RAX, clobbers: [RCX, R11]);
+
+fn clock(which: isize) -> u64 {
+    let time = Timespec { seconds: 0, nanoseconds: 0 };
+    clock_gettime(which, &mut time);
+    time.seconds * 1000000000 + time.nanoseconds
+}
+
+fn realtime() -> u64 {
+    clock(0)
+}
+
+fn monotonic() -> u64 {
+    clock(1)
+}
+
 fn reserve(bytes: usize) -> usize {
     let address = mmap(0, bytes, 3, 0x22, -1, 0);
     if address < 0 { 0 } else { address as usize }
@@ -58,3 +79,7 @@ fn reserve(bytes: usize) -> usize {
 
 fn exit(code: isize) -> never
     = register_op(system_call(231), operands: [RDI]);
+
+fn random(buffer: &mut array_head(u8), count: usize) -> isize {
+    getrandom(buffer, count, 0)
+}

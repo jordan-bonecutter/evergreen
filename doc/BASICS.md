@@ -27,6 +27,9 @@ ideal fn larger(T: type) -> fn {
 }
 ```
 
+An `ideal fn`'s `where` is evaluated at each application, and one that is
+false is an error there: `ideal fn Small(T: type) -> type where size_of(T) <= 8`.
+
 An actual expression that mentions no local variable is evaluated by the
 compiler. `if` on such a condition compiles only the branch taken, which is
 how a template asks about its type: `if has_member(T, "copy") { ... }`,
@@ -91,6 +94,19 @@ nothing else in the generic can call it unless it checks for every `T`:
 impl<T> Vec<T> {
     const sum = fn(self: &Self) -> T { ... };
 }
+```
+
+A function is a value that implements `Call<A, R>` (`Call2<A, B, R>` for two
+arguments), and so does any struct with an `impl Call<A, R> for It`, whose
+fields are what it captures. `f(x)` is `f.call(x)`. Type arguments that the
+arguments tell may be left out. See `doc/LAMBDAS.md`.
+
+```evg
+fn twice<F: Call<usize, usize>>(f: F, start: usize) -> usize { f(f(start)) }
+
+twice(double, 1)
+twice(Adder { by: 3 }, 1)
+twice(fn(value: usize) -> usize { value + 1 }, 1)
 ```
 
 `Copy` is automatic: every type whose parts neither own nor write (`&mut`) is
@@ -478,6 +494,47 @@ executable header, written the same way. The compiler knows nothing of
 either directory beyond the names it looks up in `machine::machine` and
 `platform::platform`.
 
+## Vectors
+
+`u8x16`, `u16x8`, `u32x4` and `u64x2` are 16 bytes read as 16, 8, 4 or 2
+unsigned lanes, the lowest first. The machine defines them, like the integers.
+
+| | |
+|---|---|
+| `u8x16::splat(value)` | every lane holds `value` |
+| `u8x16::halves(low, high)` | the bytes of two `u64`s |
+| `v.low_half()`, `v.high_half()` | the two `u64`s again |
+| `+ - & \| ^` | lane by lane; `+` and `-` wrap |
+
+`machine::lanes` holds what leads from one of them to another:
+
+| | |
+|---|---|
+| `byte_sums(u8x16) -> u64x2` | the sum of each eight bytes |
+| `widen_low(u8x16) -> u16x8`, `widen_high` | the low or the high eight bytes, one to a lane |
+| `pair_products(u16x8, u16x8) -> u32x4` | lanes multiplied as signed numbers, each two products added |
+| `matching(u8x16, u8x16) -> u16` | bit `i` is set where the bytes `i` are equal |
+
+On x86_64 each is a few SSE2 instructions, which every x86_64 has, and the
+type is `make_type(size: 16, alignment: 8, float: true)`: a `float:` type of
+any size lives in one of the machine's `float_registers`, here an `xmm`. A
+vector has a register while it is a local of its own; a field of a struct
+stays in memory, and so does a vector that is alive across a call.
+
+wasm32 defines the same names without vector instructions: there a vector is
+a struct of two `u64`s and each operation is integer arithmetic
+(`machines/wasm32/vector.evg`, `lanes.evg`). A program that uses vectors runs
+on both, and `tests/vectors.evg` prints the same on both.
+
+Bytes become a vector through a `by {trustme}` cast whose `where` the callers
+prove, as in `examples/rattle/zlib/common/bytes.evg`:
+
+```evg
+fn block(bytes: str, at: usize) -> u8x16 where at <= bytes.len && bytes.len - at >= 16 by {trustme} {
+    *(&bytes.data[at] as &const u8x16)
+}
+```
+
 ## Stack machines
 
 A machine that defines `registers` is a register machine. Any other is a
@@ -502,6 +559,9 @@ Items are `type Name = ...;`, `const NAME = ...;`, `fn`, `ideal fn` and
 `impl Name { ... }`. A struct holds its fields, then its facts in a `where`.
 Its members go in an `impl`: a separate item for a named type, or straight
 after the type inside an ideal fn.
+
+`#[no_inline]` before a `fn` or a method keeps it a call. It is the only
+attribute.
 
 ```evg
 type Counter = struct {
@@ -565,10 +625,12 @@ String)` on each hole. Write `\{` for a brace.
 |--------|-------|
 | `std::str` | `str`: borrowed bytes. `len`, `slice`, `after`, `find`, `find_str`, `cut`, `trim`, `split`, `split_str`, `lines`, `starts_with`, `==`, `<`, `hash` |
 | `std::string` | `String`: owned, growable. `push`, `push_str`, `as_str` |
-| `std::option` | `Option<T>`: `some`, `none`, `is_some`, `unwrap`, `expect`, `or` |
+| `std::option` | `Option<T>`: `some`, `none`, `is_some`, `unwrap`, `expect`, `or`, `take` |
 | `std::vec` | `Vec<T>`: `filled`, `push`, `pop`, `v[i]`, `last`, `insert`, `remove`, `swap`, `sort`, `sort_descending`, `sort_by(less)`, `binary_search`, `sum`, `iter`, `copy`, `dedup`, `==`, `hash` |
 | `std::search` | `partition_point(T, Key, before)`: a binary search of a `Vec(T)` for the first item that is not `before` a key |
-| `std::iter` | loops over anything `for` accepts, each built once from types and a named function: `collect(I, U, f)`, `fold(I, A, step)`, `max_of(I, U, f)`, and `collect_with`, `sum_with`, `count_with`, whose function takes a context first. `const ranges = collect(Split, Range, Range::parse);` |
+| `std::iter` | `fold(items, start, f)` over any `Iterator<T>` with any `Call2<A, T, A>`. The rest are still built once from types and a named function: `collect(I, U, f)`, `max_of(I, U, f)`, and `collect_with`, `sum_with`, `count_with`, whose function takes a context first. `const ranges = collect(Split, Range, Range::parse);` |
+| `std::call`, `std::call2`, `std::bound` | `Call<A, R>`, `Call2<A, B, R>`, and `bind(f, context)`: `f` with its first argument kept |
+| `std::iterator` | `Iterator<T>`: `next() -> Option(T)`, implemented by `Split`, `SplitStr` and `VecIter<T>` |
 | `std::pairs` | `Pairs::below(n)`: every `Pair` of indices `first < second < n` |
 | `std::grid`, `std::cell` | `Grid(T)`: `filled`, `grid[cell]`. `Cell`: `column`, `row`, `left`, `right`, `above`, `below` |
 | `std::map` | `HashMap(K, V)`: `insert`, `get`, `contains`, `map[&key]`. `K` needs `hash` and `eq` |
@@ -582,10 +644,60 @@ String)` on each hole. Write `\{` for a brace.
 | `std::png::png` | `encode(&image) -> Option(String)`, `decode(file) -> Decoded`. Reads every PNG: 1 to 16 bits, palettes, transparency, interlacing; 16-bit samples keep their high byte |
 | `std::jpeg::jpeg` | `decode(file) -> Decoded`: baseline and extended Huffman JPEG, grey, YCbCr (chroma subsampled by whole factors) or RGB, restarts, one or many scans. Progressive, arithmetic, 12-bit and CMYK files are refused |
 | `std::image::decoded` | `Decoded`: an `Image` or an `Error` (`ok`, `unwrap`, `error`); damaged files are refused, never a panic |
+| `std::outcome` | `Outcome<T, E>`: `ok`, `err`, the field `ok`, `unwrap()` where `ok` is proven, `error()` where it is not, `or` |
+| `std::read`, `std::write` | traits: `Read::read(into, room)` fills bytes that are already there, `Write::write(bytes)`, `write_all` |
+| `std::buf_reader`, `std::buf_writer` | `BufReader<R>`: `fill`, `buffered`, `consume`, `read_byte`, `read_until`. `BufWriter<W>`: `write`, `flush` |
+| `std::part` | proven pieces of a `str`: `head`, `tail`, `part`, `until(text, stops)`, `same_ignoring_case` |
+| `std::net` | x86_64-linux only. `ipv4::Ipv4`, `socket_addr::SocketAddr` (`parse`), `tcp_listener::TcpListener` (`bind`, `accept`, `local_addr`), `tcp_stream::TcpStream` (`connect`, `Read`, `Write`, `stop_writing`). A socket closes when dropped |
+| `std::url` | `url::Url::parse`, `query::Query` (`parse`, `get`), `escape::escape`, `unescape` |
+| `std::http` | no I/O: `Request`, `Response`, `Headers`, `RequestParser` and `ResponseParser` (`feed(bytes)` returns how many it used, `needs_more`, `end`, `finish`), `Limits`. Over any `Read + Write`: `exchange::send`, `serve_connection` with a `Handler`. Over TCP: `server::serve(listener, handler, limits)`, `client::get(url)`, `post(url, kind, body)` |
+| `std::random` | `fill(bytes, count)`: random bytes from the system (`getrandom`, `random_get`); false when it has none |
+| `std::uuid` | `Uuid`: 16 bytes. `parse` (an `Option`; the 8-4-4-4-12 text only), `"{id}"`, `text` (an `array(u8, 36)`), `version`, `variant`, `v4()`, `v7(unix_milliseconds)`, both an `Option`, and `v4_from(random)`, `v7_from(unix_milliseconds, random)`, `unix_milliseconds`, `==`, `<`, `hash` |
+| `std::regex` | `Regex::compile(pattern)`: RE2 syntax on bytes, matched in time linear in the text (Pike VM, leftmost-first). Gives a `Compiled`: `unwrap`, `regex` or `error` (`"{error}"` names the fault and its byte). `is_match`, `find` (a `Span`, `span.of(text)`), `captures` (`get(group)`, an `Option(Span)`), `matches` (`for` every match). Literals, `.`, `[a-z]`, `[^…]`, `[[:alpha:]]`, `\d \w \s` and capitals, `\xHH`, `^ $ \A \z \b \B`, `\|`, `( )`, `(?: )`, `* + ? {n} {n,} {n,m}` and lazy `?`. At most 15 groups and 2048 instructions. No Unicode classes, flags or named groups; `.` and classes match one byte, `\xHH` is a byte |
+| `std::time` | see Time |
 | `core::integer` | `power(T)`, `digit_counter(T)`: `const pow = power(u64);` |
+
+### Time
+
+Each kind of time is its own type, one module each under `std::time`, so
+mixing them is a type error and none holds a field it does not use.
+
+| Type | Holds | Notes |
+|------|-------|-------|
+| `Nanoseconds` … `Days` | `count: i64` | `Duration(nanoseconds per unit)`. `+ - * /` and comparisons within one unit; `span as Milliseconds` multiplies or divides by a constant the compiler works out (towards zero). Prints as `90s` |
+| `Instant` | monotonic nanoseconds | `now`, `elapsed`, `later - earlier` is `Nanoseconds` |
+| `Timestamp` | UTC seconds since 1970 and a nanosecond | `now`, `from_unix`, `utc`, `at(offset)`, `+ Nanoseconds`, `try_add`, `-`; prints and parses RFC 3339 |
+| `Date` | a day number | `new(year, month, day)`, `civil`, `weekday`, `epoch_day`, `add_days`, `-` is `Days` |
+| `TimeOfDay` | hour, minute, second, nanosecond | `new`, `second_of_day` |
+| `DateTime` | a `Date` and a `TimeOfDay`, no zone | |
+| `Offset` | minutes east of UTC | `new`, `utc`, `parse` |
+| `OffsetDateTime` | a `DateTime` and its `Offset` | `timestamp`; prints and parses RFC 3339 |
+
+Facts keep every value valid: a `Date` is any day of the years 0000 to 9999,
+so its only fact is `number <= 3652424`, and `civil()` is proven to give a
+year of four digits, a `Month` of 1 to 12 and a day of 1 to 31. A `Timestamp`
+lies between 0000-01-02 and 9999-12-30, so it has a civil date at every
+offset. Whatever takes outside input returns an `Option`. The package has no
+`trustme`.
+
+A layout is read by the compiler. `formatter` and `parser` return a function
+that knows the width of its text and where each digit sits:
+
+```evg
+const american = formatter(Date, "%m/%d/%Y");
+const compact = parser(DateTime, "%Y%m%d %H%M");
+```
+
+`%Y %m %d %H %M %S` and `%f` (nanoseconds) are fixed-width numbers and `%%`
+is a percent sign. An unknown directive, `%H` on a `Date`, or a parser that
+leaves part of its type unread is a compile error.
 
 Integers have `parse`, `format`, `hash`, `min`, `max`, `count_ones`, and
 signed ones `abs`. `v[i]` and `text[i]` panic past the end.
+
+A library that needs a system call the platform lacks imports it from a
+platform file other platforms do not have: `std::net` uses
+`platform::sockets`, so a wasm32-wasi program that names it does not compile.
 
 `grep trustme std` is short: the allocator (`std::alloc`), `mem::replace`,
 `String::leak`, and two claims about the system, `fs::receive` (how much `read` filled) and

@@ -1,0 +1,42 @@
+use std::io_error::IoError;
+use std::net::socket::Socket;
+use std::net::socket_addr::SocketAddr;
+use std::outcome::Outcome;
+use std::read::Read;
+use std::write::Write;
+
+type TcpStream = struct {
+    socket: Socket;
+    peer: SocketAddr;
+};
+
+impl TcpStream {
+    fn connect(address: SocketAddr) -> Outcome<TcpStream, IoError> {
+        let made = Socket::stream();
+        if !made.ok {
+            return Outcome<TcpStream, IoError>::err(made.error());
+        }
+        let socket = made.unwrap();
+        let failed = socket.connect_to(address);
+        if failed.is_some() {
+            return Outcome<TcpStream, IoError>::err(failed.unwrap());
+        }
+        Outcome<TcpStream, IoError>::ok(Self { socket: socket, peer: address })
+    }
+
+    method& stop_writing() -> Option(IoError) {
+        self.socket.stop_writing()
+    }
+}
+
+impl Read for TcpStream {
+    mut method& read(into: &mut array_head(u8, n: ideal room), room: usize) -> Outcome<usize, IoError> {
+        self.socket.receive(into, room)
+    }
+}
+
+impl Write for TcpStream {
+    mut method& write(bytes: str) -> Outcome<usize, IoError> {
+        self.socket.send(bytes)
+    }
+}

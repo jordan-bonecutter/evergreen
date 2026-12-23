@@ -254,3 +254,5 @@
 
 (string
   "\"" @string)
+
+(attribute) @attribute

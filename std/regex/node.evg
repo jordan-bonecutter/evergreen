@@ -1,0 +1,106 @@
+use std::regex::byte_set::ByteSet;
+use std::regex::group::Group;
+use std::regex::look::Look;
+use std::regex::repeat::Repeat;
+
+const LITERAL = 0;
+const CLASS = 1;
+const ASSERT = 2;
+const SEQUENCE = 3;
+const CHOICE = 4;
+const CAPTURE = 5;
+const REPEATED = 6;
+const HUGE = 1 << 20;
+
+type Node = struct {
+    kind: u8;
+    size: usize;
+    parts: Vec(Node);
+    held: () | u8 | ByteSet | Look | Group | Repeat;
+} where {
+    fact holds_byte = self.kind == LITERAL <=> typeof(self.held) == u8;
+    fact holds_set = self.kind == CLASS <=> typeof(self.held) == ByteSet;
+    fact holds_look = self.kind == ASSERT <=> typeof(self.held) == Look;
+    fact holds_group = self.kind == CAPTURE <=> typeof(self.held) == Group;
+    fact holds_repeat = self.kind == REPEATED <=> typeof(self.held) == Repeat;
+};
+
+impl Node {
+    fn literal(byte: u8) -> Self {
+        Self { kind: LITERAL, size: 1, parts: Vec(Node)::new(), held: byte }
+    }
+
+    fn class(set: ByteSet) -> Self {
+        Self { kind: CLASS, size: 1, parts: Vec(Node)::new(), held: set }
+    }
+
+    fn look(look: Look) -> Self {
+        Self { kind: ASSERT, size: 1, parts: Vec(Node)::new(), held: look }
+    }
+
+    fn empty() -> Self {
+        Self::sequence(Vec(Node)::new())
+    }
+
+    fn sequence(parts: Vec(Node)) -> Self {
+        let size = 1 + total(&parts);
+        Self { kind: SEQUENCE, size: size, parts: parts, held: () }
+    }
+
+    fn choice(parts: Vec(Node)) -> Self {
+        let size = parts.len + total(&parts);
+        Self { kind: CHOICE, size: size, parts: parts, held: () }
+    }
+
+    fn capture(group: Group, body: Node) -> Self {
+        let size = 2 + body.size;
+        Self { kind: CAPTURE, size: size, parts: only(body), held: group }
+    }
+
+    fn repeated(repeat: Repeat, body: Node) -> Self {
+        let copies = repeat.min + repeat.more.or(1);
+        let size = (2 + copies * (1 + body.size)).min(HUGE);
+        Self { kind: REPEATED, size: size, parts: only(body), held: repeat }
+    }
+
+    method& matches_empty() -> bool {
+        if self.kind == LITERAL || self.kind == CLASS {
+            return false;
+        }
+        if self.kind == CHOICE {
+            for part in self.parts.iter() {
+                if part.matches_empty() {
+                    return true;
+                }
+            }
+            return false;
+        }
+        if self.kind == REPEATED && (self.held as Repeat).min == 0 {
+            return true;
+        }
+        all_match_empty(&self.parts)
+    }
+}
+
+fn all_match_empty(parts: &Vec(Node)) -> bool {
+    for part in parts.iter() {
+        if !part.matches_empty() {
+            return false;
+        }
+    }
+    true
+}
+
+fn only(node: Node) -> Vec(Node) {
+    let parts = Vec(Node)::new();
+    parts.push(node);
+    parts
+}
+
+fn total(parts: &Vec(Node)) -> usize {
+    let sum: usize = 0;
+    for part in parts.iter() {
+        sum = (sum + part.size).min(HUGE);
+    }
+    sum
+}
