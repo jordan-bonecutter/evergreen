@@ -54,6 +54,10 @@ the day's `evg/main.evg`; "run" is the program on `input.txt`.
 | be5b4bd4 | struct-registers: -187M on the same source, +90M its source | 7,013 | -1.4% |
 | perf-guard run 10 | the backend reuses the bytes it already encoded for the same operands (b313ec73), same output | 6,929 | -1.2% |
 | perf-guard run 10 | a copy out of a slot nothing writes leaves a mention, so a loop-carried struct piece keeps its register (17c79256, a miscompile fix) | 6,980 | +0.7% |
+| perf-guard run 11 | an emitter's varying number is written into the bytes it was learned at (2c46ab11), same output | 6,500 | -7.6% on the same source |
+| perf-guard run 11 | the verifier forgets dead locals' cells; constant division counts reads once (2042a9a3), same output | 6,514 | -0.1% on the same source |
+| take5 e7f47a3d | allocator5, utf8 induction, impl-traits (+190M: 400 compiler lines), jank-guard run 6 | 7,300 | |
+| perf-guard run 11 | the sweep mention only for a target named in a later loop (f5ae902e, -0.6% on the same source); `--check` refuses a value read around a loop whose register is shared inside it; merged with take5 | 6,786 | -7.0% |
 
 Where self-compile went on 2026-12-23, from 6,370 (c0112fd0) to 7,226
 (a20a402e), +13%: today's compiler compiles c0112fd0's source in 5,919,
@@ -83,6 +87,56 @@ it). It still asks the machine file about 50k times: 13.8k `call`s (every
 call's distance differs), 13.5k frame loads and stores at offsets not seen
 before and 5k branch entries, at roughly 10k instructions
 each in the evaluator.
+
+Run 11: of the 43k machine-file evaluations left after b313ec73, 35k
+differed from an earlier one only in a call distance, frame offset or
+constant. The backend now keys a second cache on the operands with that
+number replaced by its sign and bit length; two answers of one class that
+differ only where the number sits as 1, 2, 4 or 8 little-endian bytes give
+the field, and later numbers are written there. `--check` evaluates anyway
+and stops on a difference: byte-identical on every test, day and the
+compiler on x86_64, x86_64/v3 and wasm32. Emit fell from 1,420M to 920M;
+hello world's emit (22M) is mostly the first evaluation of each machine
+function, and 3.2M of every compile is the ELF header's 8 KB of zeros built
+as an evaluator list, twice.
+
+Where self-compile goes (cut compilers, run 11): reading 5M, lowering and
+checking 2,744M, verifying 1,535M, passes 1,299M, emitting 919M. About 40%
+of checking is borrow ties: 783k callee ties bound at 46k call sites,
+about 1.2k instructions each; `eval` carries 135 ties and `member` 141,
+and `Evaluator` methods call them constantly. impl-traits' +142M (93549679,
+on one compiler) is +119M checking, +19M verifying, +25M passes, +25M
+emit; it adds 42k ties (+5.4%), its five new `Evaluator` methods bind
+19k of them. The cost of compiler lines is the summaries of the
+`&mut self` cycle they call into, not the lines.
+
+Verification was superlinear in a function's length: generated functions
+of N statements (pg11/gen.py) cost per statement, at N = 100 / 400 / 800,
+0.53 / 0.46 / 0.70M (field writes), 0.53 / 0.43 / 0.56M (guarded `if`),
+1.0 / 1.1 / 1.9M (guarded index). Cells of dead temporaries stayed in the
+verifier's list, so every write scanned all of them, and constant division
+recounted a slot's reads over the whole routine. After 2042a9a3 field
+writes are linear (0.12M), `if` is linear; guarded indexing is still
+n^1.5 in the prover (`find`, `merge`, `bound`). An `if` used as a value
+costs 5.4M per statement at any size, ten times the statement form: the
+prover's case split, not the function's size.
+
+`--check` over every test, day and the compiler on x86_64 and x86_64/v3
+(283 compiles): shapes never differ. The loop check (a value that can
+arrive over a loop's back edge, followed through copies, read while its
+register is given to another value inside the loop) catches
+`tests/loop_carried_piece` when the sweep mention is removed, and flags 29
+compiles in 15 sources with the mention; the ones read were `Option`
+payloads copied on the `none` path, whose value is never used, so the check
+cannot yet tell a real case from those.
+
+Two verifier cliffs met while doing this: facts about a struct's words past
+the 64th are cleared together, so adding a field before `Backend::labels`
+lost `labels.len` after every call that writes a later field (the shapes'
+maps went at the end and `labels` moved first); and passing `&mut
+self.field` to a function forgets the lengths of the caller's other fields
+(`Lives::measure`).
+
 
 ## Days
 
@@ -119,6 +173,8 @@ Compile / run, Evergreen.
 | perf-guard run 9 | 144 / 1.4 | 200 / 0.4 | 135 / 1.8 | 150 / 13.4 | 204 / 1.8 | 159 / 1.7 | 141 / 0.6 | 231 / 141 | 264 / 51.7 | 222 / 87.2 | 174 / 2.9 | 269 / 3.7 |
 | be5b4bd4 | 140 / 1.4 | 194 / 0.4 | 131 / 1.7 | 145 / 13.4 | 200 / 1.8 | 154 / 1.7 | 137 / 0.6 | 226 / 139 | 257 / 52.0 | 216 / 82.6 | 169 / 2.8 | 263 / 3.6 |
 | perf-guard run 10 | 140 / 1.5 | 194 / 0.4 | 131 / 1.7 | 145 / 13.4 | 201 / 1.8 | 154 / 1.7 | 137 / 0.6 | 226 / 139 | 257 / 52.1 | 217 / 82.3 | 170 / 2.8 | 265 / 3.6 |
+| take5 e7f47a3d | 124 / 1.5 | 196 / 0.4 | 115 / 1.7 | 134 / 13.4 | 190 / 1.8 | 143 / 1.7 | 126 / 0.6 | 217 / 139 | 262 / 52.1 | 208 / 84.2 | 160 / 2.8 | 256 / 3.7 |
+| perf-guard run 11 | 122 / 1.4 | 192 / 0.4 | 113 / 1.7 | 130 / 13.4 | 186 / 1.8 | 139 / 1.7 | 122 / 0.6 | 210 / 139 | 252 / 52.0 | 196 / 83.9 | 152 / 2.8 | 244 / 3.6 |
 Day 8 went from 342 to 456 at 33d98d0 on purpose: the branch-free merge
 runs more instructions in fewer cycles (193M against 207M). At 2ef4dc75 it
 sorts with `sort_by_key`, a radix sort: 141M instructions and 67M cycles
@@ -159,6 +215,7 @@ the ray tracer renders stairs 32x18.
 | perf-guard run 9 | 2,630 | 776 | 150 | 138 | 2,672 | 1,885 |
 | be5b4bd4 | 2,626 | 773 | 149 | 137 | 2,607 | 1,822 |
 | perf-guard run 10 | 2,632 | 773 | 149 | 137 | 2,610 | 1,825 |
+| perf-guard run 11 | 2,633 | 773 | 149 | 137 | 2,607 | 1,822 |
 
 ## Day 9 against rustc
 
@@ -221,6 +278,14 @@ Run 9, measured and not merged:
 - A `||` whose arm is a call that never returns, as `Grid::index`'s bound
   test, as one test-and-call per operand: day 9 52.8 -> 54.8M.
 
+Run 11, the small days against rustc (profiled run instructions): start-up,
+reading the input and printing are under 0.5% on each. Day 1 (1.5M against
+1.1M) is 72% `turned` and 24% the line iterator's `next`; day 5 (1.8M
+against 1.3M) is 83% one `next` of 127 IR instructions that is never
+spliced (the split iterator over the ID lines); day 6 (1.7M against 1.0M)
+is 49% an iterator `next` and 47% `solve_down`. The gap is iterator `next`
+calls not inlined into their loops.
+
 Run 10, measured and not merged:
 
 - Widening, in `homes`, every slot that a path through its loop reads before
@@ -262,4 +327,5 @@ Where the frame traffic comes from is in `doc/ARCHITECTURE.md`.
 | perf-guard run 9 | 317.7 | 398.7 | 406.6 |
 | be5b4bd4 | 320.3 | 401.4 | 409.2 |
 | perf-guard run 10 | 320.3 | 401.4 | 409.2 |
+| perf-guard run 11 | 320.3 | 401.4 | 409.2 |
 | cjpeg | 98.7 | 168.6 | 143.8 |
