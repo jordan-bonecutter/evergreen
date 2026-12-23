@@ -87,8 +87,8 @@ You rarely ask for a proof yourself. Obligations show up on their own:
 | a `return` | the function's `ensures` |
 | a value of `type T = ... where p` | `p` for that value |
 | `a + b` on `usize` | the `where` of the machine's `add`, if it has one |
-| `let x: u8 = 300` | nothing: the target's `try_from` runs and says no |
-| `x + y` on `f64` | nothing: the result is defined, even when it is infinity or NaN |
+| `let x: u8 = 300` | nothing: the type's `from_literal` runs at compile time and refuses it |
+| `x + y` on `f64` | nothing: the result is defined, even when it is infinity or NaN, and unknown to the solver |
 | `data[i]` | `i` is in bounds and the plane is alive |
 | a `while` loop | the facts stated before it still hold after the body |
 | `update f with {...} by {...}` | `f` holds again after the `by` block |
@@ -146,7 +146,7 @@ need tells you why a proof is stuck.
 
 ### 1. Cases
 
-Handles `&&`, `||`, `!`, `=>`, `<=>`, `if`, `match`.
+Handles `&&`, `||`, `!`, `=>`, `<=>` and `if`.
 
 `a || b` as a hypothesis means two possible worlds. The solver tries each one
 and needs a contradiction in both. `a && b` is just two hypotheses. `a => b`
@@ -317,131 +317,18 @@ the audit.
 
 ## Floats
 
-The solver knows exactly what a float computation does, and it knows that is
-not what the same computation does with real numbers.
+A float never appears in a proposition: a `where`, `ensures` or `fact` that
+compares two `f64`s, or mentions a literal with a fraction, is refused. So the
+solver knows nothing about a float, and a float result carries no facts. In
+code that runs, `==` and `<` are the machine's: NaN is not equal to itself
+and `0.0 == -0.0`.
 
-```evg
-let tenth: f64 = 0.1;
-let fifth: f64 = 0.2;
-let half: f64 = 0.5;
-let quarter: f64 = 0.25;
+## Ideal code is checked by running it
 
-fact exact = half + quarter == 0.75;
-fact lossy = tenth + fifth != 0.3;
-fact nearby = tenth + fifth == 0.30000000000000004;
-fact subset = represents(half, 0.5) && !represents(tenth, 0.1);
-fact decimals = 0.1 + 0.2 == 0.3;
-```
-
-All five are proven. The last one has no floats in it: written numbers are
-exact `Rational`s, and they stay exact until one is stored in a float type.
-`represents(x, q)` says "the float `x` is exactly the number `q`".
-
-### How
-
-`core/floats.evg` is IEEE 754 written in ideal Evergreen: decode the bits to
-a `Rational` (or infinity, or NaN), do the arithmetic exactly, round to the
-nearest float, ties to even. `core/ops.evg` defines the float ops by it:
-
-```evg
-pub fn add<T: Float>(a: T, b: T) -> T
-    ensures result == float_sum(a, b);
-```
-
-An `ideal fn` is a function in the logic too:
-
-- applied to **known** values, the compiler runs it. `tenth + fifth` becomes
-  the one float it must be;
-- applied to **unknown** values, it stays `float_sum(a, b)`. The solver knows
-  nothing about it except that the same inputs give the same output.
-
-So for unknown floats nothing about real arithmetic leaks in:
-
-```evg
-fn total(a: f64, b: f64, c: f64) -> f64
-    ensures result == a + b + c
-{
-    a + b + c
-}
-```
-
-This is proven. Change the `ensures` to `a + c + b` and it is rejected:
-`float_sum(float_sum(a, b), c)` and `float_sum(float_sum(a, c), b)` are
-different terms and nothing says they are equal. With known values the solver
-can show they really differ:
-
-```evg
-let huge: f64 = 1e16;
-let one: f64 = 1.0;
-fact order_matters = (huge + one) - huge != (huge - huge) + one;
-```
-
-### What `==` means on floats
-
-- In a `fact`, `where` or `ensures`: the same value. `0.0` and `-0.0` are
-  different; a value equals itself.
-- In code that runs (`if x == y`): the machine's comparison. NaN is not equal
-  to itself and `0.0 == -0.0`. So after `if x == x { return; }` the solver
-  does not assume the rest is unreachable.
-- `==` on a struct that holds floats is rejected in code that runs. Compare
-  the fields.
-
-`<`, `<=`, `>`, `>=` mean the machine's comparison everywhere.
-
-### What is not known
-
-- Nothing ties unknown floats to numbers. `a + b >= a` for positive floats is
-  true and not provable; there is no rounding theory in the solver, only
-  exact computation on known values.
-- `x as isize` on a float is the truncated value when it is finite and fits.
-  Otherwise the result is just some `isize`: machines disagree there.
-
-## Ideal code is proven by running it
-
-Ideal code is type checked when it is loaded, like any other code. Its facts
-are a different matter: `ideal fn`s run inside the compiler, so their facts
-are proven by execution:
-
-- `where` and `ensures` on an `ideal fn` are checked on every call. A broken
-  one is a compile error at the call that broke it.
-- A `fact` with `forall(x: Boolean)` or `forall(x: Byte)` is run on every
-  value.
-- A `fact` with `forall(x: Integer)` is run once on an *unknown* `x`.
-- A `fact` with `forall(bytes: list<Byte>) where bytes.len() == n` is run
-  once on `n` unknown bytes.
-
-A fact written in an `ideal trait` is proven for every impl of it. That is
-how the literal laws in `core/core.evg` work:
-
-```evg
-fact lossless = forall(x: L) {
-    let made = Self::try_from(x);
-    made is Ok => Self::into(made as Ok) == x
-};
-
-fact bounded = forall(bytes: list<Byte>) where bytes.len() == size_of(Self) {
-    Self::MIN <= Self::into(bytes) && Self::into(bytes) <= Self::MAX
-};
-```
-
-`lossless` says no literal changes on the way in and out. `bounded` says the
-type's `MIN` and `MAX` are honest, which is where the solver's
-`0 <= n <= usize::MAX` for every `n: usize` comes from.
-
-The compiler runs these bodies with `x` as a symbol instead of a number.
-
-- Arithmetic on a symbol builds a formula instead of a value.
-- `x % 256` and `x >> 8` become two new symbols `r` and `q` with
-  `x == 256 * q + r` and `0 <= r < 256` as hypotheses.
-- An `if` on something unknown splits the run in two, one per answer, each
-  with its answer as a hypothesis. A side the solver can rule out is skipped.
-- Every `where` and `ensures` met on the way must be proven, not just true.
-- At the end of each run the solver (arithmetic, mostly) must prove the result
-  from that run's hypotheses.
-
-Lists keep a known length the whole time, so recursion over the 8 bytes of a
-`usize` just runs. Recursion that depends on the unknown itself does not
-terminate symbolically; the compiler stops at its depth limit and says so.
+`ideal fn`s run inside the compiler, so their contracts are checked by
+execution: the `where` before the body and the `ensures` after it, on every
+application. A broken one is a compile error at the application, and so is a
+`fail(...)` the body reaches.
 
 ## What is trusted
 
@@ -449,10 +336,8 @@ A proven program is correct if these are:
 
 - every `trustme`,
 - the machine and platform directories: the contracts on their ops and the
-  bytes they emit. A contract has to say what the machine really does. The
-  compiler also uses it to work out `op(known, known)` ahead of time, and the
-  tests build every example both ways (`EVG_NO_FOLD=1` turns that off) and
-  compare, so a contract that disagrees with its machine shows up there,
+  bytes they emit. A contract has to say what the machine really does; the
+  compiler also uses it to work out `op(known, known)` ahead of time,
 - the compiler and its solver.
 
 Nothing else. No test is needed for a property that has a fact.
