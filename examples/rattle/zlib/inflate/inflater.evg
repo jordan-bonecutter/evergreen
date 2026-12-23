@@ -22,6 +22,9 @@ fn part(lengths: &Vec(u8), from: usize, to: usize) -> Vec(u8) {
     part
 }
 
+const LONGEST = 258;
+const ROOM = 320;
+
 impl Inflater {
     fn over(input: str) -> Self {
         Self { bits: Bits::over(input), out: String::new() }
@@ -110,18 +113,15 @@ impl Inflater {
     }
 
     mut method& put_literals(step: Step) {
-        if step.count > 0 {
-            self.out.push(step.low as u8);
-        }
-        if step.count > 1 {
-            self.out.push((step.low >> 8) as u8);
-        }
+        self.out.bytes.reserve(ROOM);
+        append_pair(&mut self.out.bytes, step.low, step.count as usize);
     }
 
     mut method& copy(run: usize, distance: usize) -> bool {
-        if distance == 0 || distance > self.out.bytes.len {
+        if distance == 0 || distance > self.out.bytes.len || run > LONGEST {
             return false;
         }
+        self.out.bytes.reserve(ROOM);
         repeat_last(&mut self.out.bytes, run, distance);
         true
     }
@@ -163,18 +163,9 @@ impl Inflater {
         entry.total as u64 <= self.bits.count && self.take(entry)
     }
 
-    mut method& take_split(length: Entry, back: Entry) -> bool {
-        let run = length.step.number(self.bits.word);
-        self.bits.skip(length.number_bits());
-        let distance = back.step.number(self.bits.word);
-        self.bits.skip(back.number_bits());
-        self.copy(run, distance)
-    }
-
     mut method& fast(tables: &Tables) -> bool {
         let bits = self.bits;
-        let valid = true;
-        while valid && bits.has_word() {
+        while bits.has_word() && self.out.bytes.capacity - self.out.bytes.len >= ROOM {
             bits.refill();
             let entry = tables.main.entries[tables.main.place(bits.word)];
             if entry.is_elsewhere() {
@@ -199,10 +190,14 @@ impl Inflater {
                 distance = back.step.number(bits.word);
                 bits.skip(back.number_bits());
             }
-            valid = self.copy(run, distance);
+            if distance == 0 || distance > self.out.bytes.len || run > LONGEST {
+                self.bits = bits;
+                return false;
+            }
+            repeat_last(&mut self.out.bytes, run, distance);
         }
         self.bits = bits;
-        valid
+        true
     }
 
     mut method& symbols(tables: &Tables) -> bool {
@@ -214,6 +209,7 @@ impl Inflater {
                 return false;
             }
             ended = entry.ends_block();
+            self.out.bytes.reserve(ROOM);
             if !ended && !self.fast(tables) {
                 return false;
             }
