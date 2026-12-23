@@ -554,6 +554,9 @@ impl Backend {
         let test = at + decided as usize;
         let asked = *routine.insts.try_index(test).unwrap();
         if asked.kind != Inst::IF {
+            if inst.kind == Inst::OP && !self.paired(routine, at) {
+                self.fail("a result word was parted from its call or its return");
+            }
             if inst.kind != Inst::BRANCH || !self.falls(routine, at) {
                 self.inst(inst);
             }
@@ -583,6 +586,15 @@ impl Backend {
         let pending = self.compare(encoder, Option(usize)::some(first), second, constant, 0);
         self.open(Inst::IF, pending);
         test + 1 - start
+    }
+
+    method& paired(routine: &Routine, at: usize) -> bool {
+        let number = routine.insts.try_index(at).unwrap().number;
+        let takes = self.program.takes;
+        if takes == 0 || number < takes || number > takes + 1 {
+            return true;
+        }
+        routine.insts.try_index(if number == takes { at - 1 } else { at + 1 }).unwrap().kind == (if number == takes { Inst::CALL } else { Inst::RETURN })
     }
 
     method& falls(routine: &Routine, at: usize) -> bool {
