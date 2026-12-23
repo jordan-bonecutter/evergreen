@@ -1,0 +1,94 @@
+use jpeg_files::fixtures::GREY;
+use jpeg_files::fixtures::QUARTER_CHROMA_RESTARTS;
+use jpeg_files::fixtures::RGB;
+use jpeg_files::fixtures::SEPARATE_SCANS;
+use std::image::error::Error;
+use std::image::image::Image;
+use std::jpeg::jpeg::decode;
+
+fn source(x: usize, y: usize, channel: usize) -> usize {
+    40 + x * 8 + y * 6 + channel * 30
+}
+
+fn largest_difference(image: &Image) -> usize {
+    let largest: usize = 0;
+    for y in 0..image.height {
+        for x in 0..image.width {
+            let pixel = image.pixel(x, y);
+            for channel in 0..pixel.len {
+                let wanted = source(x, y, channel);
+                let found = pixel[channel] as usize;
+                largest = largest.max(if found > wanted { found - wanted } else { wanted - found });
+            }
+        }
+    }
+    largest
+}
+
+fn show(name: str, file: str) {
+    let decoded = decode(file);
+    if !decoded.ok {
+        print("{name}: {decoded.error().unwrap()}\n");
+        return;
+    }
+    let image = decoded.unwrap();
+    print("{name}: {image.width}x{image.height}, channels {image.format.channels}, at most {largest_difference(&image)} from the source\n");
+}
+
+fn yes(holds: bool) -> str {
+    if holds { "yes" } else { "no" }
+}
+
+fn refusal(file: str) -> Error {
+    let decoded = decode(file);
+    if decoded.ok { Error { code: 255 } } else { decoded.error().unwrap() }
+}
+
+fn changed(file: str, at: usize, byte: u8) -> String {
+    let copy = String::new();
+    copy.push_str(file);
+    *copy.bytes.try_index(at).unwrap() = byte;
+    copy
+}
+
+fn find(file: str, marker: u8) -> usize {
+    for at in 1..file.len {
+        if file[at - 1] == 0xff && file[at] == marker {
+            return at;
+        }
+    }
+    0
+}
+
+fn damaged(file: str) {
+    let refused: usize = 0;
+    for length in 0..file.len {
+        refused += !decode(file.slice(0, length)).ok as usize;
+    }
+    print("every one of {file.len} shortened files is refused: {yes(refused == file.len)}\n");
+    let survived: usize = 0;
+    for at in 0..file.len {
+        let byte = file[at];
+        survived += decode(changed(file, at, byte ^ 0x55).as_str()).ok as usize;
+    }
+    print("changing any one byte never stops the decoder; {survived} changed files still decode\n");
+    print("no start: {refusal(changed(file, 1, 0).as_str())}\n");
+    print("progressive: {refusal(changed(file, find(file, 0xc0), 0xc2).as_str())}\n");
+    print("arithmetic coding: {refusal(changed(file, find(file, 0xc0), 0xc9).as_str())}\n");
+    print("12 bits: {refusal(changed(file, find(file, 0xc0) + 3, 12).as_str())}\n");
+    print("no Huffman table: {refusal(changed(file, find(file, 0xc4), 0xe5).as_str())}\n");
+    print("scan before frame: {refusal(changed(file, find(file, 0xc0), 0xe5).as_str())}\n");
+    print("no end: {refusal(changed(file, file.len - 1, 0xe5).as_str())}\n");
+}
+
+fn main() {
+    let grey: array(u8, 209) = GREY;
+    let quarter: array(u8, 342) = QUARTER_CHROMA_RESTARTS;
+    let separate: array(u8, 401) = SEPARATE_SCANS;
+    let rgb: array(u8, 285) = RGB;
+    show("grey", str { data: &grey[0..209], len: 209 });
+    show("quarter chroma with restarts", str { data: &quarter[0..342], len: 342 });
+    show("one scan for each component", str { data: &separate[0..401], len: 401 });
+    show("rgb", str { data: &rgb[0..285], len: 285 });
+    damaged(str { data: &quarter[0..342], len: 342 });
+}

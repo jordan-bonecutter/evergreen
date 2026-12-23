@@ -1,0 +1,58 @@
+use std::jpeg::bits::Bits;
+
+const LONGEST = 16;
+const MOST = 256;
+
+type Huffman = struct {
+    counts: array(u32, 17);
+    firsts: array(u32, 17);
+    starts: array(u32, 17);
+    values: array(u8, 256);
+};
+
+impl Huffman {
+    fn of(counts: str, values: str) -> Option(Huffman) {
+        let table = Huffman { counts: [0; 17], firsts: [0; 17], starts: [0; 17], values: [0; 256] };
+        if counts.len != LONGEST || values.len > MOST {
+            return Option(Huffman)::none();
+        }
+        let code: u32 = 0;
+        let total: u32 = 0;
+        for length in 1..17 {
+            let count = counts.data[length - 1] as u32;
+            table.counts[length] = count;
+            table.firsts[length] = code;
+            table.starts[length] = total;
+            code += count;
+            total += count;
+            if code > 1 << (length as u32) {
+                return Option(Huffman)::none();
+            }
+            code = code << 1;
+        }
+        if total as usize != values.len {
+            return Option(Huffman)::none();
+        }
+        for at in 0..values.len {
+            table.values[at] = values.data[at];
+        }
+        Option(Huffman)::some(table)
+    }
+
+    method& decode(bits: &mut Bits) -> Option(u8) {
+        let code: u32 = 0;
+        for length in 1..17 {
+            let bit = bits.bit();
+            if bit.is_none() {
+                return Option(u8)::none();
+            }
+            code = (code << 1) | bit.unwrap();
+            let offset = code - self.firsts[length];
+            if code >= self.firsts[length] && offset < self.counts[length] {
+                let at = (self.starts[length] + offset) as usize;
+                return if at < MOST { Option(u8)::some(self.values[at]) } else { Option(u8)::none() };
+            }
+        }
+        Option(u8)::none()
+    }
+}

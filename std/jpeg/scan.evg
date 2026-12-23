@@ -1,0 +1,60 @@
+use std::jpeg::frame::Frame;
+use std::jpeg::part::Part;
+use std::jpeg::tables::Tables;
+
+const AC = 1;
+const LAST = 63;
+
+type Scan = struct {
+    parts: Vec(Part);
+};
+
+fn index_of(frame: &Frame, id: u8) -> Option(usize) {
+    for at in 0..frame.components.len {
+        if frame.components[at].id == id {
+            return Option(usize)::some(at);
+        }
+    }
+    Option(usize)::none()
+}
+
+impl Scan {
+    fn parse(data: str, frame: &Frame, tables: &Tables) -> Option(Scan) {
+        if data.len < 4 {
+            return Option(Scan)::none();
+        }
+        let count = data.data[0] as usize;
+        let end = data.len;
+        if count < 1 || count > frame.components.len || end != 4 + 2 * count || data.data[end - 3] != 0 || data.data[end - 2] != LAST || data.data[end - 1] != 0 {
+            return Option(Scan)::none();
+        }
+        let scan = Scan { parts: Vec(Part)::new() };
+        let rest = data.slice(1, data.len - 3);
+        while rest.len >= 2 {
+            let found = index_of(frame, rest.data[0]);
+            if found.is_none() || scan.covers(found.unwrap()) {
+                return Option(Scan)::none();
+            }
+            let component = *frame.components.try_index(found.unwrap()).unwrap();
+            let selectors = rest.data[1];
+            let dc = tables.huffman(0, (selectors >> 4) as usize);
+            let ac = tables.huffman(AC, (selectors & 15) as usize);
+            let quant = tables.quant(component.quant);
+            if dc.is_none() || ac.is_none() || quant.is_none() {
+                return Option(Scan)::none();
+            }
+            scan.parts.push(Part { component: found.unwrap(), dc: dc.unwrap(), ac: ac.unwrap(), quant: quant.unwrap() });
+            rest = rest.after(2);
+        }
+        Option(Scan)::some(scan)
+    }
+
+    method& covers(component: usize) -> bool {
+        for at in 0..self.parts.len {
+            if self.parts[at].component == component {
+                return true;
+            }
+        }
+        false
+    }
+}

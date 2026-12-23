@@ -1,0 +1,82 @@
+use std::jpeg::component::Component;
+use std::jpeg::cursor::big16;
+
+const MOST_SAMPLED = 4;
+const QUANTS = 4;
+
+type Frame = struct {
+    width: usize;
+    height: usize;
+    components: Vec(Component);
+    across: usize;
+    down: usize;
+};
+
+fn is_known(components: &Vec(Component), id: u8) -> bool {
+    for at in 0..components.len {
+        if components[at].id == id {
+            return true;
+        }
+    }
+    false
+}
+
+impl Frame {
+    fn parse(data: str) -> Option(Frame) {
+        if data.len < 6 {
+            return Option(Frame)::none();
+        }
+        let count = data.data[5] as usize;
+        if (count != 1 && count != 3) || data.len != 6 + 3 * count {
+            return Option(Frame)::none();
+        }
+        let frame = Frame { width: big16(data, 3), height: big16(data, 1), components: Vec(Component)::new(), across: 1, down: 1 };
+        let rest = data.after(6);
+        while rest.len >= 3 {
+            let sampling = rest.data[1];
+            let component = Component { id: rest.data[0], across: (sampling >> 4) as usize, down: (sampling & 15) as usize, quant: rest.data[2] as usize };
+            if is_known(&frame.components, component.id) || component.quant >= QUANTS
+                || component.across < 1 || component.across > MOST_SAMPLED || component.down < 1 || component.down > MOST_SAMPLED {
+                return Option(Frame)::none();
+            }
+            if count == 1 {
+                component.across = 1;
+                component.down = 1;
+            }
+            frame.across = frame.across.max(component.across);
+            frame.down = frame.down.max(component.down);
+            frame.components.push(component);
+            rest = rest.after(3);
+        }
+        if frame.width == 0 || frame.height == 0 || !frame.is_even() {
+            return Option(Frame)::none();
+        }
+        Option(Frame)::some(frame)
+    }
+
+    method& is_even() -> bool {
+        for at in 0..self.components.len {
+            let component = self.components[at];
+            if self.across % component.across != 0 || self.down % component.down != 0 {
+                return false;
+            }
+        }
+        true
+    }
+
+    method& columns() -> usize {
+        (self.width + 8 * self.across - 1) / (8 * self.across)
+    }
+
+    method& rows() -> usize {
+        (self.height + 8 * self.down - 1) / (8 * self.down)
+    }
+
+    method& block_columns(component: Component) -> usize {
+        ((self.width * component.across + self.across - 1) / self.across + 7) / 8
+    }
+
+    method& block_rows(component: Component) -> usize {
+        ((self.height * component.down + self.down - 1) / self.down + 7) / 8
+    }
+}

@@ -579,7 +579,9 @@ String)` on each hole. Write `\{` for a brace.
 | `std::zlib::zlib` | `compress(bytes) -> String`, `decompress(stream) -> Option(String)`: zlib streams (RFC 1950/1951) |
 | `std::crc32` | `crc32(bytes) -> u32`: the CRC-32 of zlib and PNG |
 | `std::image::image` | `Image`: `width`, `height`, `format` (`Format::GREY`, `GREY_ALPHA`, `RGB`, `RGBA`), 8-bit `bytes` row by row. `new`, `from_bytes`, `row(y)`, `pixel(x, y)`, `set(x, y, pixel)`, `pixels` |
-| `std::png::png` | `encode(&image) -> Option(String)`, `decode(file) -> Decoded` (`ok`, `unwrap`, `error`). Reads every PNG: 1 to 16 bits, palettes, transparency, interlacing; 16-bit samples keep their high byte. Refuses damaged files with an `Error` |
+| `std::png::png` | `encode(&image) -> Option(String)`, `decode(file) -> Decoded`. Reads every PNG: 1 to 16 bits, palettes, transparency, interlacing; 16-bit samples keep their high byte |
+| `std::jpeg::jpeg` | `decode(file) -> Decoded`: baseline and extended Huffman JPEG, grey, YCbCr (chroma subsampled by whole factors) or RGB, restarts, one or many scans. Progressive, arithmetic, 12-bit and CMYK files are refused |
+| `std::image::decoded` | `Decoded`: an `Image` or an `Error` (`ok`, `unwrap`, `error`); damaged files are refused, never a panic |
 | `core::integer` | `power(T)`, `digit_counter(T)`: `const pow = power(u64);` |
 
 Integers have `parse`, `format`, `hash`, `min`, `max`, `count_ones`, and
