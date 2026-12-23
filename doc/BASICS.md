@@ -175,7 +175,25 @@ a `&mut T`, never a `&T`, as in a struct. Tuples are values at runtime only:
 ideal code has tuple types, not tuples.
 
 Uninitialized storage is `T | ()`. A tagged value is a struct of a union and a
-tag. `std::option::Option` is the model.
+tag. `std::option::Option` is the model, and a pattern writes it for you:
+
+```evg
+type Shape = pattern { Circle(usize), Square(usize), Empty };
+
+fn area(figure: Shape) -> usize {
+    match figure {
+        Circle(radius) => 3 * radius * radius,
+        Square(side) => side * side,
+        Empty => 0,
+    }
+}
+```
+
+`Shape::Circle(3)` and `Shape::Empty()` make one, `figure is Circle` tests it,
+`figure as Circle` takes the payload once the variant is proven, and
+`match &mut figure` binds references. A `match` covers every variant or ends
+in `_`. Another type may implement the same variants with
+`impl Shape for Other`. See `doc/PATTERNS.md`.
 
 `a[i]` on an `array(T, n)` or a `Vec` is a proof obligation: `i < n`. A loop
 bound or an `if` that panics is enough. An index that cannot be known

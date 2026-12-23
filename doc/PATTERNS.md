@@ -77,9 +77,10 @@ if figure is Circle {
 The last arm is the `else`. That it is the only variant left is an
 obligation, proven from the tests that failed and the type's facts, so a
 `match` that leaves a variant out is refused by the prover:
-`this match does not cover every variant`. With `_` there is nothing to
+``this `match` does not cover every variant``. With `_` there is nothing to
 prove. A scrutinee that is not a place (a call, say) is first bound to a
-hidden local.
+hidden local. An arm that is a statement (`return`, an assignment) is
+written as a block.
 
 ## The default representation
 
@@ -144,7 +145,9 @@ proven against each body like any contract, and are all a caller knows.
 
 Once per `impl`, the compiler proves that exactly one variant is active for
 any value of the type, from the type's facts alone: some variant is, and no
-two are. The payload types must be the ones the pattern declares.
+two are. The proof is the body of a member the parser adds,
+`single_variant_active`. The variants and their payload types must be the
+ones the pattern declares.
 
 `Slot` now has `Slot::Some(id)`, `slot is Some`, `slot as Some` and
 `match slot { … }`. The default representation is the same contract
@@ -167,6 +170,25 @@ facts, and `if`. There is no pattern in the lowered program, no new
 instruction and no new term in the prover. A variant's `active` is a
 `prop` of one argument, unfolded where `is` appears in a proposition.
 
+One rule of the verifier was widened for `get`. A function that returns a
+`&T` into a struct with facts proves them for whatever the caller writes
+there. When the reference is to one member of a union (`&self.payload as
+&P`), the caller can only write a `P`, so the union still holds a `P`
+afterwards. A `&mut P` handed to a call was already treated this way.
+
+## In the compiler
+
+| File | What |
+|---|---|
+| `parser` | `pattern { … }` to a `STRUCT` node and its members; `match` to `if`, `is`, `as` and one obligation; `impl Variant { … }` inside an `impl`; the added clauses |
+| `declaration` | a variant's `make` lists its `active`, `is`, `take` and `get` |
+| `lowering` | `is` (a call, or `active` unfolded in a proposition), `as Variant` (`take` or `get`), `impl Pattern for Type` checked in `conform` |
+| `verifier` | two messages, and the rule above |
+
+The evaluator learns nothing: a pattern is a struct by the time it runs.
+The seed does not read patterns, so the compiler and the parts of `std` it
+uses cannot be written with them yet.
+
 ## Cost
 
 | Pass | A program with no pattern | A pattern |
@@ -176,6 +198,9 @@ instruction and no new term in the prover. A variant's `active` is a
 | Lower | one member lookup for `as Name` on a place whose type is known | `match` is an `if` chain |
 | Verify | nothing | per `match`, one obligation; a generic pattern's members are verified once |
 | Emit | nothing | a compare and a jump per arm |
+
+Compiling the compiler as it was before patterns takes 6800.2M instructions
+with the old compiler and 6803.0M with this one.
 
 ## Not built, and questions
 

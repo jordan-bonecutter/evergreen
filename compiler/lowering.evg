@@ -26,6 +26,7 @@ use span::Span;
 use std::map::HashMap;
 use storage::Storage;
 use suspended::Suspended;
+use tree::Tree;
 use type_info::TypeInfo;
 use value::Value;
 use variable::Variable;
@@ -202,7 +203,10 @@ impl Lowering {
             let negated = node.kind == UNARY;
             let wanted = self.evaluator.type_at(if negated { Unary::of(&node).operand } else { claim }, scope);
             if self.kind(wanted) != TypeInfo::TRAIT {
-                self.fail(self.evaluator.at(claim), "`{self.show(wanted)}` is not a trait");
+                if negated || !self.shows(ty, wanted, self.evaluator.at(claim)) {
+                    self.fail(self.evaluator.at(claim), "`{self.show(wanted)}` is not a trait or a pattern");
+                }
+                continue;
             }
             if self.evaluator.automatic(wanted) {
                 if !negated {
@@ -215,6 +219,112 @@ impl Lowering {
             }
             self.meet(ty, wanted, self.evaluator.at(claim));
         }
+    }
+
+    mut method& variants(ty: usize) -> Vec(usize) {
+        let scope = self.evaluator.types.all.try_index(ty).unwrap().scope;
+        let list = self.evaluator.scopes.tables.try_index(self.evaluator.scopes.all.try_index(scope).unwrap().table).unwrap().list;
+        let made = Vec(usize)::new();
+        for index in 0..self.evaluator.tree.count(list) {
+            let node = *self.evaluator.tree.nodes.try_index(self.evaluator.tree.item(list, index)).unwrap();
+            if node.kind == FUNCTION && self.evaluator.tree.declarations.try_index(Function::of(&node).declaration).unwrap().variant != Tree::EMPTY {
+                made.push(self.evaluator.function(Function::of(&node).declaration, scope));
+            }
+        }
+        made
+    }
+
+    mut method& shows(ty: usize, wanted: usize, at: usize) -> bool {
+        let declared = self.variants(wanted);
+        let made = self.variants(ty);
+        for i in 0..made.len {
+            if self.variant(wanted, self.name(made[i]), at) == 0 {
+                self.fail(self.evaluator.tree.declarations.try_index(self.evaluator.functions.try_index(made[i]).unwrap().declaration).unwrap().at, "`{self.show(wanted)}` has no variant `{self.name(made[i])}`");
+            }
+        }
+        for i in 0..declared.len {
+            let found = self.variant(ty, self.name(declared[i]), at);
+            if found == 0 {
+                self.fail(at, "`{self.show(ty)}` implements `{self.show(wanted)}`, which needs `impl {self.name(declared[i])}`");
+            }
+            let want = self.evaluator.signature(declared[i]);
+            let have = self.evaluator.signature(found);
+            let same = want.parameters.count == have.parameters.count && (want.parameters.count == 0 || self.evaluator.parameter(want, 0) == self.evaluator.parameter(have, 0));
+            if !same || !self.gives(found, declared[i], Declaration::TAKE) || !self.gives(found, declared[i], Declaration::GET) {
+                self.fail(self.evaluator.tree.declarations.try_index(self.evaluator.functions.try_index(found).unwrap().declaration).unwrap().at, "`{self.name(found)}` does not carry the payload `{self.show(wanted)}` declares");
+            }
+        }
+        if declared.len != 0 {
+            self.request(self.find_method(ty, "single_variant_active", at));
+        }
+        declared.len != 0
+    }
+
+    mut method& gives(made: usize, declared: usize, which: usize) -> bool {
+        let have = self.part(made, which);
+        let want = self.part(declared, which);
+        have == 0 || want == 0 || self.evaluator.signature(have).result == self.evaluator.signature(want).result
+    }
+
+    method& parts(make: usize) -> usize {
+        self.evaluator.tree.declarations.try_index(self.evaluator.functions.try_index(make).unwrap().declaration).unwrap().variant
+    }
+
+    mut method& variant(ty: usize, name: str, at: usize) -> usize {
+        let found = self.member_fn(ty, name, at);
+        if found == 0 || self.parts(found) == Tree::EMPTY { 0 } else { found }
+    }
+
+    mut method& part(make: usize, which: usize) -> usize {
+        let node = self.evaluator.tree.item(self.parts(make), which);
+        if node == NONE {
+            return 0;
+        }
+        let found = self.evaluator.tree.expect(node, FUNCTION);
+        self.evaluator.function(Function::of(&found).declaration, self.evaluator.functions.try_index(make).unwrap().scope)
+    }
+
+    mut method& tested(binary: Binary, at: usize) -> Operand {
+        let subject = self.expr(binary.left, 0);
+        let name = Named::of(&self.evaluator.tree.expect(binary.right, NAME)).name;
+        let make = self.variant(self.bare(subject.ty), name, at);
+        if make == 0 {
+            self.fail(at, "`{self.show(self.bare(subject.ty))}` has no variant `{name}`");
+        }
+        if self.ghost {
+            let given = Vec(Operand)::new();
+            given.push(subject);
+            return self.expand(self.part(make, Declaration::ACTIVE), &given, at);
+        }
+        let method = self.part(make, Declaration::IS);
+        self.aim(method, subject, 1, at);
+        self.call(method, 1, at)
+    }
+
+    mut method& extracted(cast: Cast, at: usize) -> Option(Operand) {
+        let target = *self.evaluator.tree.nodes.try_index(cast.target).unwrap();
+        if target.kind != NAME {
+            return Option(Operand)::none();
+        }
+        let place = cast.value;
+        let found = *self.evaluator.tree.nodes.try_index(place).unwrap();
+        while found.kind == BORROW {
+            place = Borrow::of(&found).operand;
+            found = *self.evaluator.tree.nodes.try_index(place).unwrap();
+        }
+        let ty = self.bare(self.shape(place));
+        let make: usize = if ty == 0 { 0 } else { self.variant(ty, Named::of(&target).name, at) };
+        if make == 0 {
+            return Option(Operand)::none();
+        }
+        let value = self.expr(cast.value, 0);
+        let lent = self.pointee(value.ty) != 0;
+        let method = self.part(make, if lent { Declaration::GET } else { Declaration::TAKE });
+        if method == 0 {
+            self.fail(at, "`{self.name(make)}` of `{self.show(ty)}` has no `{if lent { "get" } else { "take" }}`");
+        }
+        self.aim(method, value, 1, at);
+        Option(Operand)::some(self.call(method, 1, at))
     }
 
     mut method& adopt(claim: Applied) {
@@ -2066,6 +2176,9 @@ impl Lowering {
     }
 
     mut method& binary(binary: Binary, expected: usize, at: usize) -> Operand {
+        if binary.operator == IS {
+            return self.tested(binary, at);
+        }
         if self.ghost {
             return self.relate(binary, at);
         }
@@ -2103,6 +2216,10 @@ impl Lowering {
     }
 
     mut method& cast(cast: Cast, at: usize) -> Operand {
+        let payload = self.extracted(cast, at);
+        if payload.is_some() {
+            return payload.unwrap();
+        }
         let target = self.evaluator.value_type(cast.target, self.scope);
         let value = self.expr(cast.value, if self.kind(target) == TypeInfo::UNION { 0 } else { target });
         if value.ty == target {
@@ -2398,6 +2515,12 @@ impl Lowering {
                 return self.atom(prop, &given, at);
             }
         }
+        self.expand(prop, &given, at)
+    }
+
+    mut method& expand(prop: usize, given: &Vec(Operand), at: usize) -> Operand {
+        let info = *self.evaluator.functions.try_index(prop).unwrap();
+        let declaration = *self.evaluator.tree.declarations.try_index(info.declaration).unwrap();
         let base = self.locals.len;
         for i in 0..given.len {
             self.locals.push(Variable { name: self.evaluator.binding(declaration.parameters, i).name, operand: given[i] });
@@ -2427,7 +2550,7 @@ impl Lowering {
         if !self.recurring.contains(&prop) {
             return value;
         }
-        let named = self.atom(prop, &given, at);
+        let named = self.atom(prop, given, at);
         let defined = self.related(IFF, named, value, at);
         self.emit(Inst::claim(self.frame(defined, at), Inst::GIVEN), defined.ty, at);
         named
@@ -3220,6 +3343,8 @@ impl Lowering {
             let fact = Fact::of(&found);
             if fact.trusted {
                 self.fact(fact.value, Inst::GIVEN);
+            } else if fact.name == "match" || fact.name == "impl" {
+                self.fact(fact.value, if fact.name == "match" { Inst::COVERS } else { Inst::APART });
             } else {
                 self.fact(fact.value, Inst::PROVEN);
                 self.facts.push(fact.value);
