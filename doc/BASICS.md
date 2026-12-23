@@ -561,6 +561,16 @@ method lt(other: Self) -> bool
         branch_immediate: unless_constant(BELOW, 8));
 ```
 
+It may add `fold:`, an ideal function from the operands' values to the
+result's, which the compiler runs when every operand is known at compile
+time: `fold: fold::sum` on `add`. An operand of up to 8 bytes is an Integer
+(its bytes read unsigned), a wider one its list of bytes; the result is an
+Integer, cut to the result's size, or its bytes, or no bytes to decline.
+`core::fold` has the integer ones. A fold must compute what the instruction
+does, so each needs a row in `tests/folds.evg`; `verify.sh` refuses one
+without. Vector constants such as `u16x8::splat(128)` are then loaded from
+read-only data, so there is no need to keep them in a struct.
+
 Operators are members by name: `add sub mul div rem and or xor shl shr eq ne
 lt le gt ge neg not`. `a + b` is `a.add(b)` on any type that has `add`.
 `!=`, `>`, `<=` and `>=` fall back to `eq` and `lt`. `a[i]` is `*a.index(i)`.
@@ -653,7 +663,7 @@ fn block(bytes: str, at: usize) -> u8x16 where at <= bytes.len && bytes.len - at
 
 A machine that defines `registers` is a register machine. Any other is a
 stack machine, such as `machines/wasm32/`, where an operation is
-`method add(other: Self) -> Self = stack_op(arithmetic(ADD, bytes));`.
+`method add(other: Self) -> Self = stack_op(arithmetic(ADD, bytes), fold: fold::sum);`.
 The operands are pushed in order, the bytes run, and the result, if there
 is one, is left on the stack. Every value lives in a frame in memory; the
 machine says how to reach it with `frame`, `load`, `store`, `offset` and

@@ -2,45 +2,27 @@ use machine::wide::u16x16;
 use machine::wide::u32x8;
 use machine::wide_lanes::*;
 
-type Ycc32 = struct {
-    centre: u16x16;
-    none: u16x16;
-    round: u32x8;
-    red: u16x16;
-    green: u16x16;
-    blue: u16x16;
-};
-
 fn weights(a: i16, b: i16) -> u16x16 {
     words_of_pairs(u32x8::splat((a as u16 as u32) | ((b as u16 as u32) << 16)))
 }
 
-impl Ycc32 {
-    fn new() -> Ycc32 {
-        Ycc32 {
-            centre: u16x16::splat(128),
-            none: u16x16::splat(0),
-            round: u32x8::splat(32768),
-            red: weights(26345, 0),
-            green: weights(-22554, 18734),
-            blue: weights(-14942, 0),
-        }
-    }
+fn centred(lanes: u16x16) -> u16x16 {
+    lanes - u16x16::splat(128)
+}
 
-    method& scaled(a: u16x16, b: u16x16, weight: u16x16) -> u16x16 {
-        narrow_pairs(shift_right_signed_pairs(pair_products(interleave_low_words(a, b), weight) + self.round, 16),
-            shift_right_signed_pairs(pair_products(interleave_high_words(a, b), weight) + self.round, 16))
-    }
+fn scaled(a: u16x16, b: u16x16, weight: u16x16) -> u16x16 {
+    narrow_pairs(shift_right_signed_pairs(pair_products(interleave_low_words(a, b), weight) + u32x8::splat(32768), 16),
+        shift_right_signed_pairs(pair_products(interleave_high_words(a, b), weight) + u32x8::splat(32768), 16))
+}
 
-    method& red_terms(red: u16x16) -> u16x16 {
-        red + self.scaled(red, self.none, self.red)
-    }
+fn red_terms(red: u16x16) -> u16x16 {
+    red + scaled(red, u16x16::splat(0), weights(26345, 0))
+}
 
-    method& green_terms(blue: u16x16, red: u16x16) -> u16x16 {
-        self.scaled(blue, red, self.green) - red
-    }
+fn green_terms(blue: u16x16, red: u16x16) -> u16x16 {
+    scaled(blue, red, weights(-22554, 18734)) - red
+}
 
-    method& blue_terms(blue: u16x16) -> u16x16 {
-        blue + blue + self.scaled(blue, self.none, self.blue)
-    }
+fn blue_terms(blue: u16x16) -> u16x16 {
+    blue + blue + scaled(blue, u16x16::splat(0), weights(-14942, 0))
 }

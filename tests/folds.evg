@@ -1,0 +1,551 @@
+use machine::has::BYTE_SHUFFLE;
+use machine::has::WIDE_LANES;
+use machine::lanes::*;
+use machine::shuffle;
+use machine::wide::u16x16;
+use machine::wide::u32x8;
+use machine::wide::u64x4;
+use machine::wide::u8x32;
+use machine::wide_lanes;
+
+type Tally = struct {
+    rows: usize;
+    wrong: usize;
+};
+
+impl Tally {
+    mut method& row(name: str, folded: u64, run: u64) {
+        self.rows += 1;
+        if folded != run {
+            self.wrong += 1;
+            print("{name}: folded {folded}, run {run}\n");
+        }
+    }
+
+    mut method& report(name: str) {
+        print("{name}: {self.rows} rows, {self.wrong} wrong\n");
+        self.rows = 0;
+        self.wrong = 0;
+    }
+}
+
+#[no_inline]
+fn hidden<T>(value: T) -> T
+    ensures result == value
+{
+    value
+}
+
+#[no_inline]
+fn word(value: u64) -> u64
+    ensures result == value
+{
+    value
+}
+
+ideal fn integers(T: type, a: Integer, b: Integer) -> fn {
+    fn(tally: &mut Tally) {
+        let x: T = a;
+        let y: T = b;
+        let p = hidden(x);
+        let q = hidden(y);
+        tally.row("add", (x + y) as u64, (p + q) as u64);
+        tally.row("sub", (x - y) as u64, (p - q) as u64);
+        tally.row("mul", (x * y) as u64, (p * q) as u64);
+        tally.row("and", (x & y) as u64, (p & q) as u64);
+        tally.row("or", (x | y) as u64, (p | q) as u64);
+        tally.row("xor", (x ^ y) as u64, (p ^ q) as u64);
+        tally.row("shl", (x << y) as u64, (p << q) as u64);
+        tally.row("shr", (x >> y) as u64, (p >> q) as u64);
+        tally.row("not", (!x) as u64, (!p) as u64);
+        tally.row("eq", (x == y) as u64, (p == q) as u64);
+        tally.row("ne", (x != y) as u64, (p != q) as u64);
+        tally.row("lt", (x < y) as u64, (p < q) as u64);
+        tally.row("le", (x <= y) as u64, (p <= q) as u64);
+        tally.row("gt", (x > y) as u64, (p > q) as u64);
+        tally.row("ge", (x >= y) as u64, (p >= q) as u64);
+        tally.row("as u8", x as u8 as u64, p as u8 as u64);
+        tally.row("as u16", x as u16 as u64, p as u16 as u64);
+        tally.row("as u32", x as u32 as u64, p as u32 as u64);
+        tally.row("as u64", x as u64, p as u64);
+        tally.row("as i8", x as i8 as u64, p as i8 as u64);
+        tally.row("as i16", x as i16 as u64, p as i16 as u64);
+        tally.row("as i32", x as i32 as u64, p as i32 as u64);
+        tally.row("as i64", x as i64 as u64, p as i64 as u64);
+    }
+}
+
+ideal fn divisions(T: type, a: Integer, b: Integer) -> fn {
+    fn(tally: &mut Tally) {
+        let x: T = a;
+        let y: T = b;
+        let p = hidden(x);
+        let q = hidden(y);
+        tally.row("div", (x / y) as u64, (p / q) as u64);
+        tally.row("rem", (x % y) as u64, (p % q) as u64);
+        if has_member(T, "mul_high") {
+            tally.row("mul_high", x.mul_high(y) as u64, p.mul_high(q) as u64);
+            tally.rows -= 1;
+        }
+    }
+}
+
+ideal fn negations(T: type, a: Integer) -> fn {
+    fn(tally: &mut Tally) {
+        let x: T = a;
+        let p = hidden(x);
+        tally.row("neg", (-x) as u64, (-p) as u64);
+    }
+}
+
+ideal fn counts(T: type, a: Integer) -> fn {
+    fn(tally: &mut Tally) {
+        let x: T = a;
+        let p = hidden(x);
+        tally.row("trailing_zeros", x.trailing_zeros() as u64, p.trailing_zeros() as u64);
+        tally.row("leading_zeros", x.leading_zeros() as u64, p.leading_zeros() as u64);
+        tally.row("count_ones", x.count_ones() as u64, p.count_ones() as u64);
+    }
+}
+
+ideal fn booleans(a: Boolean, b: Boolean) -> fn {
+    fn(tally: &mut Tally) {
+        let x: bool = a;
+        let y: bool = b;
+        let p = hidden(x);
+        let q = hidden(y);
+        tally.row("not", (!x) as u64, (!p) as u64);
+        tally.row("and", (x & y) as u64, (p & q) as u64);
+        tally.row("or", (x | y) as u64, (p | q) as u64);
+        tally.row("xor", (x ^ y) as u64, (p ^ q) as u64);
+        tally.row("eq", (x == y) as u64, (p == q) as u64);
+        tally.row("ne", (x != y) as u64, (p != q) as u64);
+    }
+}
+
+ideal fn sides(V: type) -> fn {
+    fn(tally: &mut Tally, name: str, folded: V, run: V) {
+        tally.row(name, folded.low_half(), run.low_half());
+        tally.row(name, folded.high_half(), run.high_half());
+    }
+}
+
+const bytes = sides(u8x16);
+const words = sides(u16x8);
+const pairs = sides(u32x4);
+const halves = sides(u64x2);
+
+ideal fn vectors(xl: Integer, xh: Integer, yl: Integer, yh: Integer) -> fn {
+    fn(tally: &mut Tally) {
+        let a = u8x16::halves(xl, xh);
+        let b = u8x16::halves(yl, yh);
+        let p = u8x16::halves(word(xl), word(xh));
+        let q = u8x16::halves(word(yl), word(yh));
+        let aw = words_of_bytes(a);
+        let bw = words_of_bytes(b);
+        let pw = words_of_bytes(p);
+        let qw = words_of_bytes(q);
+        let ap = pairs_of_words(aw);
+        let bp = pairs_of_words(bw);
+        let pp = pairs_of_words(pw);
+        let qp = pairs_of_words(qw);
+        let ah = halves_of_pairs(ap);
+        let bh = halves_of_pairs(bp);
+        let ph = halves_of_pairs(pp);
+        let qh = halves_of_pairs(qp);
+        bytes(tally, "splat", u8x16::splat(xl & 255), u8x16::splat(word(xl & 255) as u8));
+        words(tally, "splat", u16x8::splat(xl & 65535), u16x8::splat(word(xl & 65535) as u16));
+        pairs(tally, "splat", u32x4::splat(xl & 4294967295), u32x4::splat(word(xl & 4294967295) as u32));
+        halves(tally, "splat", u64x2::splat(xl), u64x2::splat(word(xl)));
+        bytes(tally, "add", a + b, p + q);
+        bytes(tally, "sub", a - b, p - q);
+        bytes(tally, "and", a & b, p & q);
+        bytes(tally, "or", a | b, p | q);
+        bytes(tally, "xor", a ^ b, p ^ q);
+        words(tally, "add", aw + bw, pw + qw);
+        words(tally, "sub", aw - bw, pw - qw);
+        words(tally, "and", aw & bw, pw & qw);
+        words(tally, "or", aw | bw, pw | qw);
+        words(tally, "xor", aw ^ bw, pw ^ qw);
+        pairs(tally, "add", ap + bp, pp + qp);
+        pairs(tally, "sub", ap - bp, pp - qp);
+        pairs(tally, "and", ap & bp, pp & qp);
+        pairs(tally, "or", ap | bp, pp | qp);
+        pairs(tally, "xor", ap ^ bp, pp ^ qp);
+        halves(tally, "add", ah + bh, ph + qh);
+        halves(tally, "sub", ah - bh, ph - qh);
+        halves(tally, "and", ah & bh, ph & qh);
+        halves(tally, "or", ah | bh, ph | qh);
+        halves(tally, "xor", ah ^ bh, ph ^ qh);
+        halves(tally, "byte_sums", byte_sums(a), byte_sums(p));
+        words(tally, "widen_low", widen_low(a), widen_low(p));
+        words(tally, "widen_high", widen_high(a), widen_high(p));
+        pairs(tally, "pair_products", pair_products(aw, bw), pair_products(pw, qw));
+        tally.row("matching", matching(a, b) as u64, matching(p, q) as u64);
+        tally.row("matching", matching(a, a) as u64, matching(p, p) as u64);
+        words(tally, "multiply_high", multiply_high(aw, bw), multiply_high(pw, qw));
+        words(tally, "multiply_high_unsigned", multiply_high_unsigned(aw, bw), multiply_high_unsigned(pw, qw));
+        words(tally, "multiply_low", multiply_low(aw, bw), multiply_low(pw, qw));
+        words(tally, "narrow_pairs", narrow_pairs(ap, bp), narrow_pairs(pp, qp));
+        bytes(tally, "narrow_words", narrow_words(aw, bw), narrow_words(pw, qw));
+        bytes(tally, "narrow_words_unsigned", narrow_words_unsigned(aw, bw), narrow_words_unsigned(pw, qw));
+        bytes(tally, "interleave_low_bytes", interleave_low_bytes(a, b), interleave_low_bytes(p, q));
+        words(tally, "interleave_low_words", interleave_low_words(aw, bw), interleave_low_words(pw, qw));
+        pairs(tally, "interleave_low_pairs", interleave_low_pairs(ap, bp), interleave_low_pairs(pp, qp));
+        halves(tally, "interleave_low_halves", interleave_low_halves(ah, bh), interleave_low_halves(ph, qh));
+        bytes(tally, "interleave_high_bytes", interleave_high_bytes(a, b), interleave_high_bytes(p, q));
+        words(tally, "interleave_high_words", interleave_high_words(aw, bw), interleave_high_words(pw, qw));
+        pairs(tally, "interleave_high_pairs", interleave_high_pairs(ap, bp), interleave_high_pairs(pp, qp));
+        halves(tally, "interleave_high_halves", interleave_high_halves(ah, bh), interleave_high_halves(ph, qh));
+        words(tally, "words_of_pairs", words_of_pairs(ap), words_of_pairs(pp));
+        pairs(tally, "pairs_of_halves", pairs_of_halves(ah), pairs_of_halves(ph));
+        bytes(tally, "bytes_of_words", bytes_of_words(aw), bytes_of_words(pw));
+    }
+}
+
+ideal fn lane_shifts(xl: Integer, xh: Integer, by: Integer) -> fn {
+    fn(tally: &mut Tally) {
+        let count: u64 = by;
+        let aw = words_of_bytes(u8x16::halves(xl, xh));
+        let pw = words_of_bytes(u8x16::halves(word(xl), word(xh)));
+        let ap = pairs_of_words(aw);
+        let pp = pairs_of_words(pw);
+        words(tally, "shift_right_signed_words", shift_right_signed_words(aw, count), shift_right_signed_words(pw, hidden(count)));
+        pairs(tally, "shift_right_signed_pairs", shift_right_signed_pairs(ap, count), shift_right_signed_pairs(pp, hidden(count)));
+        words(tally, "shift_left_words", shift_left_words(aw, count), shift_left_words(pw, hidden(count)));
+        pairs(tally, "shift_left_pairs", shift_left_pairs(ap, count), shift_left_pairs(pp, hidden(count)));
+        words(tally, "shift_right_words", shift_right_words(aw, count), shift_right_words(pw, hidden(count)));
+        pairs(tally, "shift_right_pairs", shift_right_pairs(ap, count), shift_right_pairs(pp, hidden(count)));
+    }
+}
+
+fn wide(tally: &mut Tally) {
+    let xl = u8x16::halves(0x80007FFFFFFF0001, 0x800080001234FEDC);
+    let xh = u8x16::halves(0x0102030405060708, 0xF0E0D0C0B0A09080);
+    let yl = u8x16::halves(0x80007FFF0002FFFF, 0x8000800000FF7F80);
+    let yh = u8x16::halves(0x8F0E0D0C0B0A0900, 0x0102030405060708);
+    let sl = u8x16::halves(word(0x80007FFFFFFF0001), word(0x800080001234FEDC));
+    let sh = u8x16::halves(word(0x0102030405060708), word(0xF0E0D0C0B0A09080));
+    let tl = u8x16::halves(word(0x80007FFF0002FFFF), word(0x8000800000FF7F80));
+    let th = u8x16::halves(word(0x8F0E0D0C0B0A0900), word(0x0102030405060708));
+    if BYTE_SHUFFLE {
+        bytes(tally, "shuffle_bytes", shuffle::shuffle_bytes(xh, yh), shuffle::shuffle_bytes(sh, th));
+        bytes(tally, "shuffle_bytes", shuffle::shuffle_bytes(xl, yl), shuffle::shuffle_bytes(sl, tl));
+    }
+    if WIDE_LANES {
+        let a = u8x32::halves(xl, xh);
+        let b = u8x32::halves(yl, yh);
+        let p = u8x32::halves(sl, sh);
+        let q = u8x32::halves(tl, th);
+        let aw = wide_lanes::words_of_bytes(a);
+        let bw = wide_lanes::words_of_bytes(b);
+        let pw = wide_lanes::words_of_bytes(p);
+        let qw = wide_lanes::words_of_bytes(q);
+        let ap = wide_lanes::pairs_of_words(aw);
+        let bp = wide_lanes::pairs_of_words(bw);
+        let pp = wide_lanes::pairs_of_words(pw);
+        let qp = wide_lanes::pairs_of_words(qw);
+        let ah = wide_lanes::halves_of_pairs(ap);
+        let bh = wide_lanes::halves_of_pairs(bp);
+        let ph = wide_lanes::halves_of_pairs(pp);
+        let qh = wide_lanes::halves_of_pairs(qp);
+        bytes(tally, "add", (a + b).low_half(), (p + q).low_half());
+        bytes(tally, "add", (a + b).high_half(), (p + q).high_half());
+        bytes(tally, "sub", (a - b).low_half(), (p - q).low_half());
+        bytes(tally, "sub", (a - b).high_half(), (p - q).high_half());
+        bytes(tally, "and", (a & b).low_half(), (p & q).low_half());
+        bytes(tally, "and", (a & b).high_half(), (p & q).high_half());
+        bytes(tally, "or", (a | b).low_half(), (p | q).low_half());
+        bytes(tally, "or", (a | b).high_half(), (p | q).high_half());
+        bytes(tally, "xor", (a ^ b).low_half(), (p ^ q).low_half());
+        bytes(tally, "xor", (a ^ b).high_half(), (p ^ q).high_half());
+        words(tally, "add", (aw + bw).low_half(), (pw + qw).low_half());
+        words(tally, "add", (aw + bw).high_half(), (pw + qw).high_half());
+        words(tally, "sub", (aw - bw).low_half(), (pw - qw).low_half());
+        words(tally, "sub", (aw - bw).high_half(), (pw - qw).high_half());
+        words(tally, "and", (aw & bw).low_half(), (pw & qw).low_half());
+        words(tally, "and", (aw & bw).high_half(), (pw & qw).high_half());
+        words(tally, "or", (aw | bw).low_half(), (pw | qw).low_half());
+        words(tally, "or", (aw | bw).high_half(), (pw | qw).high_half());
+        words(tally, "xor", (aw ^ bw).low_half(), (pw ^ qw).low_half());
+        words(tally, "xor", (aw ^ bw).high_half(), (pw ^ qw).high_half());
+        pairs(tally, "add", (ap + bp).low_half(), (pp + qp).low_half());
+        pairs(tally, "add", (ap + bp).high_half(), (pp + qp).high_half());
+        pairs(tally, "sub", (ap - bp).low_half(), (pp - qp).low_half());
+        pairs(tally, "sub", (ap - bp).high_half(), (pp - qp).high_half());
+        pairs(tally, "and", (ap & bp).low_half(), (pp & qp).low_half());
+        pairs(tally, "and", (ap & bp).high_half(), (pp & qp).high_half());
+        pairs(tally, "or", (ap | bp).low_half(), (pp | qp).low_half());
+        pairs(tally, "or", (ap | bp).high_half(), (pp | qp).high_half());
+        pairs(tally, "xor", (ap ^ bp).low_half(), (pp ^ qp).low_half());
+        pairs(tally, "xor", (ap ^ bp).high_half(), (pp ^ qp).high_half());
+        halves(tally, "add", (ah + bh).low_half(), (ph + qh).low_half());
+        halves(tally, "add", (ah + bh).high_half(), (ph + qh).high_half());
+        halves(tally, "sub", (ah - bh).low_half(), (ph - qh).low_half());
+        halves(tally, "sub", (ah - bh).high_half(), (ph - qh).high_half());
+        halves(tally, "and", (ah & bh).low_half(), (ph & qh).low_half());
+        halves(tally, "and", (ah & bh).high_half(), (ph & qh).high_half());
+        halves(tally, "or", (ah | bh).low_half(), (ph | qh).low_half());
+        halves(tally, "or", (ah | bh).high_half(), (ph | qh).high_half());
+        halves(tally, "xor", (ah ^ bh).low_half(), (ph ^ qh).low_half());
+        halves(tally, "xor", (ah ^ bh).high_half(), (ph ^ qh).high_half());
+        halves(tally, "byte_sums", wide_lanes::byte_sums(a).low_half(), wide_lanes::byte_sums(p).low_half());
+        halves(tally, "byte_sums", wide_lanes::byte_sums(a).high_half(), wide_lanes::byte_sums(p).high_half());
+        words(tally, "widen_low", wide_lanes::widen_low(a).low_half(), wide_lanes::widen_low(p).low_half());
+        words(tally, "widen_low", wide_lanes::widen_low(a).high_half(), wide_lanes::widen_low(p).high_half());
+        words(tally, "widen_high", wide_lanes::widen_high(a).low_half(), wide_lanes::widen_high(p).low_half());
+        words(tally, "widen_high", wide_lanes::widen_high(a).high_half(), wide_lanes::widen_high(p).high_half());
+        pairs(tally, "pair_products", wide_lanes::pair_products(aw, bw).low_half(), wide_lanes::pair_products(pw, qw).low_half());
+        pairs(tally, "pair_products", wide_lanes::pair_products(aw, bw).high_half(), wide_lanes::pair_products(pw, qw).high_half());
+        tally.row("matching", wide_lanes::matching(a, b) as u64, wide_lanes::matching(p, q) as u64);
+        tally.row("matching", wide_lanes::matching(a, a) as u64, wide_lanes::matching(p, p) as u64);
+        words(tally, "multiply_high", wide_lanes::multiply_high(aw, bw).low_half(), wide_lanes::multiply_high(pw, qw).low_half());
+        words(tally, "multiply_high", wide_lanes::multiply_high(aw, bw).high_half(), wide_lanes::multiply_high(pw, qw).high_half());
+        words(tally, "multiply_low", wide_lanes::multiply_low(aw, bw).low_half(), wide_lanes::multiply_low(pw, qw).low_half());
+        words(tally, "multiply_low", wide_lanes::multiply_low(aw, bw).high_half(), wide_lanes::multiply_low(pw, qw).high_half());
+        words(tally, "narrow_pairs", wide_lanes::narrow_pairs(ap, bp).low_half(), wide_lanes::narrow_pairs(pp, qp).low_half());
+        words(tally, "narrow_pairs", wide_lanes::narrow_pairs(ap, bp).high_half(), wide_lanes::narrow_pairs(pp, qp).high_half());
+        bytes(tally, "narrow_words", wide_lanes::narrow_words(aw, bw).low_half(), wide_lanes::narrow_words(pw, qw).low_half());
+        bytes(tally, "narrow_words", wide_lanes::narrow_words(aw, bw).high_half(), wide_lanes::narrow_words(pw, qw).high_half());
+        bytes(tally, "narrow_words_unsigned", wide_lanes::narrow_words_unsigned(aw, bw).low_half(), wide_lanes::narrow_words_unsigned(pw, qw).low_half());
+        bytes(tally, "narrow_words_unsigned", wide_lanes::narrow_words_unsigned(aw, bw).high_half(), wide_lanes::narrow_words_unsigned(pw, qw).high_half());
+        bytes(tally, "interleave_low_bytes", wide_lanes::interleave_low_bytes(a, b).low_half(), wide_lanes::interleave_low_bytes(p, q).low_half());
+        bytes(tally, "interleave_low_bytes", wide_lanes::interleave_low_bytes(a, b).high_half(), wide_lanes::interleave_low_bytes(p, q).high_half());
+        words(tally, "interleave_low_words", wide_lanes::interleave_low_words(aw, bw).low_half(), wide_lanes::interleave_low_words(pw, qw).low_half());
+        words(tally, "interleave_low_words", wide_lanes::interleave_low_words(aw, bw).high_half(), wide_lanes::interleave_low_words(pw, qw).high_half());
+        pairs(tally, "interleave_low_pairs", wide_lanes::interleave_low_pairs(ap, bp).low_half(), wide_lanes::interleave_low_pairs(pp, qp).low_half());
+        pairs(tally, "interleave_low_pairs", wide_lanes::interleave_low_pairs(ap, bp).high_half(), wide_lanes::interleave_low_pairs(pp, qp).high_half());
+        halves(tally, "interleave_low_halves", wide_lanes::interleave_low_halves(ah, bh).low_half(), wide_lanes::interleave_low_halves(ph, qh).low_half());
+        halves(tally, "interleave_low_halves", wide_lanes::interleave_low_halves(ah, bh).high_half(), wide_lanes::interleave_low_halves(ph, qh).high_half());
+        bytes(tally, "interleave_high_bytes", wide_lanes::interleave_high_bytes(a, b).low_half(), wide_lanes::interleave_high_bytes(p, q).low_half());
+        bytes(tally, "interleave_high_bytes", wide_lanes::interleave_high_bytes(a, b).high_half(), wide_lanes::interleave_high_bytes(p, q).high_half());
+        words(tally, "interleave_high_words", wide_lanes::interleave_high_words(aw, bw).low_half(), wide_lanes::interleave_high_words(pw, qw).low_half());
+        words(tally, "interleave_high_words", wide_lanes::interleave_high_words(aw, bw).high_half(), wide_lanes::interleave_high_words(pw, qw).high_half());
+        pairs(tally, "interleave_high_pairs", wide_lanes::interleave_high_pairs(ap, bp).low_half(), wide_lanes::interleave_high_pairs(pp, qp).low_half());
+        pairs(tally, "interleave_high_pairs", wide_lanes::interleave_high_pairs(ap, bp).high_half(), wide_lanes::interleave_high_pairs(pp, qp).high_half());
+        halves(tally, "interleave_high_halves", wide_lanes::interleave_high_halves(ah, bh).low_half(), wide_lanes::interleave_high_halves(ph, qh).low_half());
+        halves(tally, "interleave_high_halves", wide_lanes::interleave_high_halves(ah, bh).high_half(), wide_lanes::interleave_high_halves(ph, qh).high_half());
+        words(tally, "words_of_pairs", wide_lanes::words_of_pairs(ap).low_half(), wide_lanes::words_of_pairs(pp).low_half());
+        words(tally, "words_of_pairs", wide_lanes::words_of_pairs(ap).high_half(), wide_lanes::words_of_pairs(pp).high_half());
+        pairs(tally, "pairs_of_halves", wide_lanes::pairs_of_halves(ah).low_half(), wide_lanes::pairs_of_halves(ph).low_half());
+        pairs(tally, "pairs_of_halves", wide_lanes::pairs_of_halves(ah).high_half(), wide_lanes::pairs_of_halves(ph).high_half());
+        bytes(tally, "bytes_of_words", wide_lanes::bytes_of_words(aw).low_half(), wide_lanes::bytes_of_words(pw).low_half());
+        bytes(tally, "bytes_of_words", wide_lanes::bytes_of_words(aw).high_half(), wide_lanes::bytes_of_words(pw).high_half());
+        bytes(tally, "shuffle_bytes", wide_lanes::shuffle_bytes(a, b).low_half(), wide_lanes::shuffle_bytes(p, q).low_half());
+        bytes(tally, "shuffle_bytes", wide_lanes::shuffle_bytes(a, b).high_half(), wide_lanes::shuffle_bytes(p, q).high_half());
+        words(tally, "shift_right_signed_words", wide_lanes::shift_right_signed_words(aw, 0).low_half(), wide_lanes::shift_right_signed_words(pw, word(0)).low_half());
+        words(tally, "shift_right_signed_words", wide_lanes::shift_right_signed_words(aw, 0).high_half(), wide_lanes::shift_right_signed_words(pw, word(0)).high_half());
+        pairs(tally, "shift_right_signed_pairs", wide_lanes::shift_right_signed_pairs(ap, 0).low_half(), wide_lanes::shift_right_signed_pairs(pp, word(0)).low_half());
+        pairs(tally, "shift_right_signed_pairs", wide_lanes::shift_right_signed_pairs(ap, 0).high_half(), wide_lanes::shift_right_signed_pairs(pp, word(0)).high_half());
+        words(tally, "shift_right_signed_words", wide_lanes::shift_right_signed_words(aw, 5).low_half(), wide_lanes::shift_right_signed_words(pw, word(5)).low_half());
+        words(tally, "shift_right_signed_words", wide_lanes::shift_right_signed_words(aw, 5).high_half(), wide_lanes::shift_right_signed_words(pw, word(5)).high_half());
+        pairs(tally, "shift_right_signed_pairs", wide_lanes::shift_right_signed_pairs(ap, 5).low_half(), wide_lanes::shift_right_signed_pairs(pp, word(5)).low_half());
+        pairs(tally, "shift_right_signed_pairs", wide_lanes::shift_right_signed_pairs(ap, 5).high_half(), wide_lanes::shift_right_signed_pairs(pp, word(5)).high_half());
+        words(tally, "shift_right_signed_words", wide_lanes::shift_right_signed_words(aw, 15).low_half(), wide_lanes::shift_right_signed_words(pw, word(15)).low_half());
+        words(tally, "shift_right_signed_words", wide_lanes::shift_right_signed_words(aw, 15).high_half(), wide_lanes::shift_right_signed_words(pw, word(15)).high_half());
+        pairs(tally, "shift_right_signed_pairs", wide_lanes::shift_right_signed_pairs(ap, 15).low_half(), wide_lanes::shift_right_signed_pairs(pp, word(15)).low_half());
+        pairs(tally, "shift_right_signed_pairs", wide_lanes::shift_right_signed_pairs(ap, 15).high_half(), wide_lanes::shift_right_signed_pairs(pp, word(15)).high_half());
+        words(tally, "shift_right_signed_words", wide_lanes::shift_right_signed_words(aw, 16).low_half(), wide_lanes::shift_right_signed_words(pw, word(16)).low_half());
+        words(tally, "shift_right_signed_words", wide_lanes::shift_right_signed_words(aw, 16).high_half(), wide_lanes::shift_right_signed_words(pw, word(16)).high_half());
+        pairs(tally, "shift_right_signed_pairs", wide_lanes::shift_right_signed_pairs(ap, 16).low_half(), wide_lanes::shift_right_signed_pairs(pp, word(16)).low_half());
+        pairs(tally, "shift_right_signed_pairs", wide_lanes::shift_right_signed_pairs(ap, 16).high_half(), wide_lanes::shift_right_signed_pairs(pp, word(16)).high_half());
+        words(tally, "shift_right_signed_words", wide_lanes::shift_right_signed_words(aw, 31).low_half(), wide_lanes::shift_right_signed_words(pw, word(31)).low_half());
+        words(tally, "shift_right_signed_words", wide_lanes::shift_right_signed_words(aw, 31).high_half(), wide_lanes::shift_right_signed_words(pw, word(31)).high_half());
+        pairs(tally, "shift_right_signed_pairs", wide_lanes::shift_right_signed_pairs(ap, 31).low_half(), wide_lanes::shift_right_signed_pairs(pp, word(31)).low_half());
+        pairs(tally, "shift_right_signed_pairs", wide_lanes::shift_right_signed_pairs(ap, 31).high_half(), wide_lanes::shift_right_signed_pairs(pp, word(31)).high_half());
+        words(tally, "shift_right_signed_words", wide_lanes::shift_right_signed_words(aw, 32).low_half(), wide_lanes::shift_right_signed_words(pw, word(32)).low_half());
+        words(tally, "shift_right_signed_words", wide_lanes::shift_right_signed_words(aw, 32).high_half(), wide_lanes::shift_right_signed_words(pw, word(32)).high_half());
+        pairs(tally, "shift_right_signed_pairs", wide_lanes::shift_right_signed_pairs(ap, 32).low_half(), wide_lanes::shift_right_signed_pairs(pp, word(32)).low_half());
+        pairs(tally, "shift_right_signed_pairs", wide_lanes::shift_right_signed_pairs(ap, 32).high_half(), wide_lanes::shift_right_signed_pairs(pp, word(32)).high_half());
+        words(tally, "shift_right_signed_words", wide_lanes::shift_right_signed_words(aw, 77).low_half(), wide_lanes::shift_right_signed_words(pw, word(77)).low_half());
+        words(tally, "shift_right_signed_words", wide_lanes::shift_right_signed_words(aw, 77).high_half(), wide_lanes::shift_right_signed_words(pw, word(77)).high_half());
+        pairs(tally, "shift_right_signed_pairs", wide_lanes::shift_right_signed_pairs(ap, 77).low_half(), wide_lanes::shift_right_signed_pairs(pp, word(77)).low_half());
+        pairs(tally, "shift_right_signed_pairs", wide_lanes::shift_right_signed_pairs(ap, 77).high_half(), wide_lanes::shift_right_signed_pairs(pp, word(77)).high_half());
+        words(tally, "shift_left_words", wide_lanes::shift_left_words(aw, 0).low_half(), wide_lanes::shift_left_words(pw, word(0)).low_half());
+        words(tally, "shift_left_words", wide_lanes::shift_left_words(aw, 0).high_half(), wide_lanes::shift_left_words(pw, word(0)).high_half());
+        pairs(tally, "shift_left_pairs", wide_lanes::shift_left_pairs(ap, 0).low_half(), wide_lanes::shift_left_pairs(pp, word(0)).low_half());
+        pairs(tally, "shift_left_pairs", wide_lanes::shift_left_pairs(ap, 0).high_half(), wide_lanes::shift_left_pairs(pp, word(0)).high_half());
+        words(tally, "shift_left_words", wide_lanes::shift_left_words(aw, 5).low_half(), wide_lanes::shift_left_words(pw, word(5)).low_half());
+        words(tally, "shift_left_words", wide_lanes::shift_left_words(aw, 5).high_half(), wide_lanes::shift_left_words(pw, word(5)).high_half());
+        pairs(tally, "shift_left_pairs", wide_lanes::shift_left_pairs(ap, 5).low_half(), wide_lanes::shift_left_pairs(pp, word(5)).low_half());
+        pairs(tally, "shift_left_pairs", wide_lanes::shift_left_pairs(ap, 5).high_half(), wide_lanes::shift_left_pairs(pp, word(5)).high_half());
+        words(tally, "shift_left_words", wide_lanes::shift_left_words(aw, 15).low_half(), wide_lanes::shift_left_words(pw, word(15)).low_half());
+        words(tally, "shift_left_words", wide_lanes::shift_left_words(aw, 15).high_half(), wide_lanes::shift_left_words(pw, word(15)).high_half());
+        pairs(tally, "shift_left_pairs", wide_lanes::shift_left_pairs(ap, 15).low_half(), wide_lanes::shift_left_pairs(pp, word(15)).low_half());
+        pairs(tally, "shift_left_pairs", wide_lanes::shift_left_pairs(ap, 15).high_half(), wide_lanes::shift_left_pairs(pp, word(15)).high_half());
+        words(tally, "shift_left_words", wide_lanes::shift_left_words(aw, 16).low_half(), wide_lanes::shift_left_words(pw, word(16)).low_half());
+        words(tally, "shift_left_words", wide_lanes::shift_left_words(aw, 16).high_half(), wide_lanes::shift_left_words(pw, word(16)).high_half());
+        pairs(tally, "shift_left_pairs", wide_lanes::shift_left_pairs(ap, 16).low_half(), wide_lanes::shift_left_pairs(pp, word(16)).low_half());
+        pairs(tally, "shift_left_pairs", wide_lanes::shift_left_pairs(ap, 16).high_half(), wide_lanes::shift_left_pairs(pp, word(16)).high_half());
+        words(tally, "shift_left_words", wide_lanes::shift_left_words(aw, 31).low_half(), wide_lanes::shift_left_words(pw, word(31)).low_half());
+        words(tally, "shift_left_words", wide_lanes::shift_left_words(aw, 31).high_half(), wide_lanes::shift_left_words(pw, word(31)).high_half());
+        pairs(tally, "shift_left_pairs", wide_lanes::shift_left_pairs(ap, 31).low_half(), wide_lanes::shift_left_pairs(pp, word(31)).low_half());
+        pairs(tally, "shift_left_pairs", wide_lanes::shift_left_pairs(ap, 31).high_half(), wide_lanes::shift_left_pairs(pp, word(31)).high_half());
+        words(tally, "shift_left_words", wide_lanes::shift_left_words(aw, 32).low_half(), wide_lanes::shift_left_words(pw, word(32)).low_half());
+        words(tally, "shift_left_words", wide_lanes::shift_left_words(aw, 32).high_half(), wide_lanes::shift_left_words(pw, word(32)).high_half());
+        pairs(tally, "shift_left_pairs", wide_lanes::shift_left_pairs(ap, 32).low_half(), wide_lanes::shift_left_pairs(pp, word(32)).low_half());
+        pairs(tally, "shift_left_pairs", wide_lanes::shift_left_pairs(ap, 32).high_half(), wide_lanes::shift_left_pairs(pp, word(32)).high_half());
+        words(tally, "shift_left_words", wide_lanes::shift_left_words(aw, 77).low_half(), wide_lanes::shift_left_words(pw, word(77)).low_half());
+        words(tally, "shift_left_words", wide_lanes::shift_left_words(aw, 77).high_half(), wide_lanes::shift_left_words(pw, word(77)).high_half());
+        pairs(tally, "shift_left_pairs", wide_lanes::shift_left_pairs(ap, 77).low_half(), wide_lanes::shift_left_pairs(pp, word(77)).low_half());
+        pairs(tally, "shift_left_pairs", wide_lanes::shift_left_pairs(ap, 77).high_half(), wide_lanes::shift_left_pairs(pp, word(77)).high_half());
+        words(tally, "shift_right_words", wide_lanes::shift_right_words(aw, 0).low_half(), wide_lanes::shift_right_words(pw, word(0)).low_half());
+        words(tally, "shift_right_words", wide_lanes::shift_right_words(aw, 0).high_half(), wide_lanes::shift_right_words(pw, word(0)).high_half());
+        pairs(tally, "shift_right_pairs", wide_lanes::shift_right_pairs(ap, 0).low_half(), wide_lanes::shift_right_pairs(pp, word(0)).low_half());
+        pairs(tally, "shift_right_pairs", wide_lanes::shift_right_pairs(ap, 0).high_half(), wide_lanes::shift_right_pairs(pp, word(0)).high_half());
+        words(tally, "shift_right_words", wide_lanes::shift_right_words(aw, 5).low_half(), wide_lanes::shift_right_words(pw, word(5)).low_half());
+        words(tally, "shift_right_words", wide_lanes::shift_right_words(aw, 5).high_half(), wide_lanes::shift_right_words(pw, word(5)).high_half());
+        pairs(tally, "shift_right_pairs", wide_lanes::shift_right_pairs(ap, 5).low_half(), wide_lanes::shift_right_pairs(pp, word(5)).low_half());
+        pairs(tally, "shift_right_pairs", wide_lanes::shift_right_pairs(ap, 5).high_half(), wide_lanes::shift_right_pairs(pp, word(5)).high_half());
+        words(tally, "shift_right_words", wide_lanes::shift_right_words(aw, 15).low_half(), wide_lanes::shift_right_words(pw, word(15)).low_half());
+        words(tally, "shift_right_words", wide_lanes::shift_right_words(aw, 15).high_half(), wide_lanes::shift_right_words(pw, word(15)).high_half());
+        pairs(tally, "shift_right_pairs", wide_lanes::shift_right_pairs(ap, 15).low_half(), wide_lanes::shift_right_pairs(pp, word(15)).low_half());
+        pairs(tally, "shift_right_pairs", wide_lanes::shift_right_pairs(ap, 15).high_half(), wide_lanes::shift_right_pairs(pp, word(15)).high_half());
+        words(tally, "shift_right_words", wide_lanes::shift_right_words(aw, 16).low_half(), wide_lanes::shift_right_words(pw, word(16)).low_half());
+        words(tally, "shift_right_words", wide_lanes::shift_right_words(aw, 16).high_half(), wide_lanes::shift_right_words(pw, word(16)).high_half());
+        pairs(tally, "shift_right_pairs", wide_lanes::shift_right_pairs(ap, 16).low_half(), wide_lanes::shift_right_pairs(pp, word(16)).low_half());
+        pairs(tally, "shift_right_pairs", wide_lanes::shift_right_pairs(ap, 16).high_half(), wide_lanes::shift_right_pairs(pp, word(16)).high_half());
+        words(tally, "shift_right_words", wide_lanes::shift_right_words(aw, 31).low_half(), wide_lanes::shift_right_words(pw, word(31)).low_half());
+        words(tally, "shift_right_words", wide_lanes::shift_right_words(aw, 31).high_half(), wide_lanes::shift_right_words(pw, word(31)).high_half());
+        pairs(tally, "shift_right_pairs", wide_lanes::shift_right_pairs(ap, 31).low_half(), wide_lanes::shift_right_pairs(pp, word(31)).low_half());
+        pairs(tally, "shift_right_pairs", wide_lanes::shift_right_pairs(ap, 31).high_half(), wide_lanes::shift_right_pairs(pp, word(31)).high_half());
+        words(tally, "shift_right_words", wide_lanes::shift_right_words(aw, 32).low_half(), wide_lanes::shift_right_words(pw, word(32)).low_half());
+        words(tally, "shift_right_words", wide_lanes::shift_right_words(aw, 32).high_half(), wide_lanes::shift_right_words(pw, word(32)).high_half());
+        pairs(tally, "shift_right_pairs", wide_lanes::shift_right_pairs(ap, 32).low_half(), wide_lanes::shift_right_pairs(pp, word(32)).low_half());
+        pairs(tally, "shift_right_pairs", wide_lanes::shift_right_pairs(ap, 32).high_half(), wide_lanes::shift_right_pairs(pp, word(32)).high_half());
+        words(tally, "shift_right_words", wide_lanes::shift_right_words(aw, 77).low_half(), wide_lanes::shift_right_words(pw, word(77)).low_half());
+        words(tally, "shift_right_words", wide_lanes::shift_right_words(aw, 77).high_half(), wide_lanes::shift_right_words(pw, word(77)).high_half());
+        pairs(tally, "shift_right_pairs", wide_lanes::shift_right_pairs(ap, 77).low_half(), wide_lanes::shift_right_pairs(pp, word(77)).low_half());
+        pairs(tally, "shift_right_pairs", wide_lanes::shift_right_pairs(ap, 77).high_half(), wide_lanes::shift_right_pairs(pp, word(77)).high_half());
+        bytes(tally, "splat", u8x32::splat(201).low_half(), u8x32::splat(word(201) as u8).low_half());
+        bytes(tally, "splat", u8x32::splat(201).high_half(), u8x32::splat(word(201) as u8).high_half());
+        words(tally, "splat", u16x16::splat(51966).low_half(), u16x16::splat(word(51966) as u16).low_half());
+        words(tally, "splat", u16x16::splat(51966).high_half(), u16x16::splat(word(51966) as u16).high_half());
+        pairs(tally, "splat", u32x8::splat(3735928559).low_half(), u32x8::splat(word(3735928559) as u32).low_half());
+        pairs(tally, "splat", u32x8::splat(3735928559).high_half(), u32x8::splat(word(3735928559) as u32).high_half());
+        halves(tally, "splat", u64x4::splat(1311768467463790320).low_half(), u64x4::splat(word(1311768467463790320)).low_half());
+        halves(tally, "splat", u64x4::splat(1311768467463790320).high_half(), u64x4::splat(word(1311768467463790320)).high_half());
+    }
+}
+
+fn lanes(tally: &mut Tally) {
+    vectors(0x80007FFFFFFF0001, 0x800080001234FEDC, 0x80007FFF0002FFFF, 0x8000800000FF7F80)(tally);
+    vectors(0x0102030405060708, 0xF0E0D0C0B0A09080, 0x0102030405FF0708, 0x0F0E0D0C0B0A0908)(tally);
+    vectors(0, 0xFFFFFFFFFFFFFFFF, 0xFFFFFFFFFFFFFFFF, 1)(tally);
+    vectors(0x7FFF7FFF80008000, 0x00FF010080FF7F00, 0x7FFF800080007FFF, 0xFF00FFFF00010080)(tally);
+    lane_shifts(0x80007FFFFFFF0001, 0x800080001234FEDC, 0)(tally);
+    lane_shifts(0x80007FFFFFFF0001, 0x800080001234FEDC, 1)(tally);
+    lane_shifts(0x80007FFFFFFF0001, 0x800080001234FEDC, 15)(tally);
+    lane_shifts(0x80007FFFFFFF0001, 0x800080001234FEDC, 16)(tally);
+    lane_shifts(0x80007FFFFFFF0001, 0x800080001234FEDC, 31)(tally);
+    lane_shifts(0x80007FFFFFFF0001, 0x800080001234FEDC, 32)(tally);
+    lane_shifts(0x80007FFFFFFF0001, 0x800080001234FEDC, 33)(tally);
+    lane_shifts(0x0102030405060708, 0xF0E0D0C0B0A09080, 64)(tally);
+    lane_shifts(0x0102030405060708, 0xF0E0D0C0B0A09080, 4294967296)(tally);
+    lane_shifts(0x0102030405060708, 0xF0E0D0C0B0A09080, 18446744073709551615)(tally);
+    tally.report("lanes");
+    wide(tally);
+    tally.rows = 0;
+    print("wide: {tally.wrong} wrong\n");
+}
+
+fn unsigned(tally: &mut Tally) {
+    integers(u8, 0, 0)(tally);
+    integers(u8, 200, 100)(tally);
+    integers(u8, 255, 255)(tally);
+    integers(u8, 129, 7)(tally);
+    integers(u8, 3, 33)(tally);
+    integers(u8, 255, 65)(tally);
+    integers(u16, 0, 1)(tally);
+    integers(u16, 65535, 65535)(tally);
+    integers(u16, 40000, 30000)(tally);
+    integers(u16, 32768, 15)(tally);
+    integers(u16, 513, 48)(tally);
+    integers(u32, 0, 0)(tally);
+    integers(u32, 4294967295, 4294967295)(tally);
+    integers(u32, 3000000000, 2000000000)(tally);
+    integers(u32, 2147483648, 31)(tally);
+    integers(u32, 123456789, 32)(tally);
+    integers(u32, 123456789, 65)(tally);
+    integers(u64, 0, 0)(tally);
+    integers(u64, 18446744073709551615, 18446744073709551615)(tally);
+    integers(u64, 18446744073709551615, 2)(tally);
+    integers(u64, 9223372036854775808, 63)(tally);
+    integers(u64, 1311768467463790320, 64)(tally);
+    integers(u64, 1311768467463790320, 12379813738877118345)(tally);
+    divisions(u8, 255, 7)(tally);
+    divisions(u8, 0, 255)(tally);
+    divisions(u16, 65535, 256)(tally);
+    divisions(u32, 4294967295, 65537)(tally);
+    divisions(u64, 18446744073709551615, 10)(tally);
+    divisions(u64, 12379813738877118345, 1311768467463790320)(tally);
+    counts(u8, 0)(tally);
+    counts(u8, 144)(tally);
+    counts(u16, 0)(tally);
+    counts(u16, 256)(tally);
+    counts(u32, 0)(tally);
+    counts(u32, 2147483648)(tally);
+    counts(u32, 6291456)(tally);
+    counts(u64, 0)(tally);
+    counts(u64, 1)(tally);
+    counts(u64, 9223372036854775808)(tally);
+    counts(u64, 1311768467463790320)(tally);
+    tally.report("unsigned");
+}
+
+fn signed(tally: &mut Tally) {
+    integers(i8, 0, 0)(tally);
+    integers(i8, -128, -128)(tally);
+    integers(i8, 127, 127)(tally);
+    integers(i8, -128, 1)(tally);
+    integers(i8, -1, 7)(tally);
+    integers(i8, -77, 33)(tally);
+    integers(i8, 100, -1)(tally);
+    integers(i16, -32768, 32767)(tally);
+    integers(i16, -1, -1)(tally);
+    integers(i16, -12345, 15)(tally);
+    integers(i16, 12345, 48)(tally);
+    integers(i32, -2147483648, -2147483648)(tally);
+    integers(i32, 2147483647, 2147483647)(tally);
+    integers(i32, -123456789, 31)(tally);
+    integers(i32, -123456789, 33)(tally);
+    integers(i32, 123456789, -5)(tally);
+    integers(i64, -9223372036854775808, -9223372036854775808)(tally);
+    integers(i64, 9223372036854775807, 9223372036854775807)(tally);
+    integers(i64, -1, 63)(tally);
+    integers(i64, -1311768467463790320, 65)(tally);
+    integers(i64, 1311768467463790320, -3)(tally);
+    divisions(i8, -128, 1)(tally);
+    divisions(i8, -128, 127)(tally);
+    divisions(i8, -7, 2)(tally);
+    divisions(i8, 7, -2)(tally);
+    divisions(i8, -7, -2)(tally);
+    divisions(i16, -32768, 255)(tally);
+    divisions(i16, 32767, -1)(tally);
+    divisions(i32, -2147483648, 3)(tally);
+    divisions(i32, -2147483647, -1)(tally);
+    divisions(i64, -9223372036854775808, 10)(tally);
+    divisions(i64, 9223372036854775807, -10)(tally);
+    negations(i8, -128)(tally);
+    negations(i8, 5)(tally);
+    negations(i16, -32768)(tally);
+    negations(i16, -5)(tally);
+    negations(i32, -2147483648)(tally);
+    negations(i32, 2147483647)(tally);
+    negations(i64, -9223372036854775808)(tally);
+    negations(i64, 0)(tally);
+    tally.report("signed");
+}
+
+fn main() {
+    let tally = Tally { rows: 0, wrong: 0 };
+    unsigned(&mut tally);
+    signed(&mut tally);
+    booleans(false, false)(&mut tally);
+    booleans(false, true)(&mut tally);
+    booleans(true, false)(&mut tally);
+    booleans(true, true)(&mut tally);
+    tally.report("bool");
+    lanes(&mut tally);
+}
+

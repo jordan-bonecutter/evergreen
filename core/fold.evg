@@ -1,0 +1,162 @@
+use core::bytes::little_endian;
+
+ideal fn signed(value: Integer, bytes: Integer) -> Integer {
+    let half = 1 << (8 * bytes - 1);
+    if value >= half { value - 2 * half } else { value }
+}
+
+ideal fn sum(a: Integer, b: Integer) -> Integer {
+    a + b
+}
+
+ideal fn difference(a: Integer, b: Integer) -> Integer {
+    a - b
+}
+
+ideal fn product(a: Integer, b: Integer) -> Integer {
+    a * b
+}
+
+ideal fn high_product(a: Integer, b: Integer) -> Integer {
+    (a * b) >> 64
+}
+
+ideal fn both(a: Integer, b: Integer) -> Integer {
+    a & b
+}
+
+ideal fn either(a: Integer, b: Integer) -> Integer {
+    a | b
+}
+
+ideal fn unlike(a: Integer, b: Integer) -> Integer {
+    a ^ b
+}
+
+ideal fn negated(a: Integer) -> Integer {
+    -a
+}
+
+ideal fn inverted(a: Integer) -> Integer {
+    -1 - a
+}
+
+ideal fn flipped(a: Integer) -> Integer {
+    a ^ 1
+}
+
+ideal fn kept(a: Integer) -> Integer {
+    a
+}
+
+ideal fn widened(bytes: Integer) -> fn {
+    ideal fn(a: Integer) -> Integer {
+        signed(a, bytes)
+    }
+}
+
+ideal fn divided(bytes: Integer, remainder: Boolean) -> fn {
+    ideal fn(a: Integer, b: Integer) -> list(Byte) {
+        if b == 0 {
+            return [];
+        }
+        little_endian(if remainder { a % b } else { a / b }, bytes)
+    }
+}
+
+ideal fn divided_signed(bytes: Integer, remainder: Boolean) -> fn {
+    ideal fn(a: Integer, b: Integer) -> list(Byte) {
+        let by = signed(b, bytes);
+        let lowest = -(1 << (8 * bytes - 1));
+        if by == 0 || (by == -1 && signed(a, bytes) == lowest) {
+            return [];
+        }
+        little_endian(if remainder { signed(a, bytes) % by } else { signed(a, bytes) / by }, bytes)
+    }
+}
+
+ideal fn turns(bytes: Integer, count: Integer) -> Integer {
+    count % (if bytes == 8 { 64 } else { 32 })
+}
+
+ideal fn shifted_left(bytes: Integer) -> fn {
+    ideal fn(a: Integer, count: Integer) -> Integer {
+        a << turns(bytes, count)
+    }
+}
+
+ideal fn shifted_right(bytes: Integer) -> fn {
+    ideal fn(a: Integer, count: Integer) -> Integer {
+        a >> turns(bytes, count)
+    }
+}
+
+ideal fn shifted_right_signed(bytes: Integer) -> fn {
+    ideal fn(a: Integer, count: Integer) -> Integer {
+        signed(a, bytes) >> turns(bytes, count)
+    }
+}
+
+ideal fn equal(a: Integer, b: Integer) -> Boolean {
+    a == b
+}
+
+ideal fn unequal(a: Integer, b: Integer) -> Boolean {
+    a != b
+}
+
+ideal fn less(a: Integer, b: Integer) -> Boolean {
+    a < b
+}
+
+ideal fn at_most(a: Integer, b: Integer) -> Boolean {
+    a <= b
+}
+
+ideal fn greater(a: Integer, b: Integer) -> Boolean {
+    a > b
+}
+
+ideal fn at_least(a: Integer, b: Integer) -> Boolean {
+    a >= b
+}
+
+ideal fn asked(B: type, compare: fn) -> fn {
+    ideal fn(a: Integer, b: Integer) -> list(Byte) {
+        B::from_literal(compare(a, b))
+    }
+}
+
+ideal fn asked_signed(B: type, bytes: Integer, compare: fn) -> fn {
+    ideal fn(a: Integer, b: Integer) -> list(Byte) {
+        B::from_literal(compare(signed(a, bytes), signed(b, bytes)))
+    }
+}
+
+ideal fn trailing(bytes: Integer) -> fn {
+    ideal fn(a: Integer) -> Integer {
+        let count: Integer = 0;
+        while count < 8 * bytes && (a >> count) & 1 == 0 {
+            count = count + 1;
+        }
+        count
+    }
+}
+
+ideal fn leading(bytes: Integer) -> fn {
+    ideal fn(a: Integer) -> Integer {
+        let count: Integer = 0;
+        while count < 8 * bytes && (a >> (8 * bytes - 1 - count)) & 1 == 0 {
+            count = count + 1;
+        }
+        count
+    }
+}
+
+ideal fn ones(a: Integer) -> Integer {
+    let count: Integer = 0;
+    for bit in 0..64 {
+        count = count + ((a >> bit) & 1);
+    }
+    count
+}

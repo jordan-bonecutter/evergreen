@@ -1,0 +1,199 @@
+use core::bytes::little_endian;
+use core::fold;
+
+const TOWARDS_LEFT = 0;
+const TOWARDS_RIGHT = 1;
+const TOWARDS_RIGHT_SIGNED = 2;
+
+ideal fn piece(bytes: list(Byte), from: Integer, count: Integer) -> list(Byte) {
+    let out: list(Byte) = [];
+    for i in 0..count {
+        out = out ++ [bytes[from + i]];
+    }
+    out
+}
+
+ideal fn repeated(lane: Integer, times: Integer) -> fn {
+    ideal fn(value: Integer) -> list(Byte) {
+        let out: list(Byte) = [];
+        for i in 0..times {
+            out = out ++ little_endian(value, lane);
+        }
+        out
+    }
+}
+
+ideal fn words_side_by_side(low: Integer, high: Integer) -> list(Byte) {
+    little_endian(low, 8) ++ little_endian(high, 8)
+}
+
+ideal fn low_word(a: list(Byte)) -> Integer {
+    unsigned(piece(a, 0, 8))
+}
+
+ideal fn high_word(a: list(Byte)) -> Integer {
+    unsigned(piece(a, 8, 8))
+}
+
+ideal fn unsigned(bytes: list(Byte)) -> Integer {
+    let value: Integer = 0;
+    for i in 0..bytes.len() {
+        value = value | (bytes[i] << (8 * i));
+    }
+    value
+}
+
+ideal fn signed(bytes: list(Byte)) -> Integer {
+    fold::signed(unsigned(bytes), bytes.len())
+}
+
+ideal fn side_by_side(low: list(Byte), high: list(Byte)) -> list(Byte) {
+    low ++ high
+}
+
+ideal fn low_part(a: list(Byte)) -> list(Byte) {
+    piece(a, 0, a.len() / 2)
+}
+
+ideal fn high_part(a: list(Byte)) -> list(Byte) {
+    piece(a, a.len() / 2, a.len() / 2)
+}
+
+ideal fn unchanged(a: list(Byte)) -> list(Byte) {
+    a
+}
+
+ideal fn each_lane(width: Integer, compute: fn) -> fn {
+    ideal fn(a: list(Byte), b: list(Byte)) -> list(Byte) {
+        let out: list(Byte) = [];
+        for i in 0..a.len() / width {
+            out = out ++ little_endian(compute(unsigned(piece(a, i * width, width)), unsigned(piece(b, i * width, width))), width);
+        }
+        out
+    }
+}
+
+ideal fn upper_word(a: Integer, b: Integer) -> Integer {
+    (a * b) >> 16
+}
+
+ideal fn upper_word_signed(a: Integer, b: Integer) -> Integer {
+    (fold::signed(a, 2) * fold::signed(b, 2)) >> 16
+}
+
+ideal fn each_half(half: fn) -> fn {
+    ideal fn(a: list(Byte)) -> list(Byte) {
+        let out: list(Byte) = [];
+        for i in 0..a.len() / 16 {
+            out = out ++ half(piece(a, 16 * i, 16));
+        }
+        out
+    }
+}
+
+ideal fn both_halves(half: fn) -> fn {
+    ideal fn(a: list(Byte), b: list(Byte)) -> list(Byte) {
+        let out: list(Byte) = [];
+        for i in 0..a.len() / 16 {
+            out = out ++ half(piece(a, 16 * i, 16), piece(b, 16 * i, 16));
+        }
+        out
+    }
+}
+
+ideal fn sums_of_eight(a: list(Byte)) -> list(Byte) {
+    let out: list(Byte) = [];
+    for group in 0..2 {
+        let total: Integer = 0;
+        for i in 0..8 {
+            total = total + a[8 * group + i];
+        }
+        out = out ++ little_endian(total, 8);
+    }
+    out
+}
+
+ideal fn spaced(from: Integer) -> fn {
+    ideal fn(a: list(Byte)) -> list(Byte) {
+        let out: list(Byte) = [];
+        for i in 0..8 {
+            out = out ++ [a[from + i], 0];
+        }
+        out
+    }
+}
+
+ideal fn products_in_pairs(a: list(Byte), b: list(Byte)) -> list(Byte) {
+    let out: list(Byte) = [];
+    for i in 0..4 {
+        let first = signed(piece(a, 4 * i, 2)) * signed(piece(b, 4 * i, 2));
+        let second = signed(piece(a, 4 * i + 2, 2)) * signed(piece(b, 4 * i + 2, 2));
+        out = out ++ little_endian(first + second, 4);
+    }
+    out
+}
+
+ideal fn equal_bits(a: list(Byte), b: list(Byte)) -> list(Byte) {
+    let bits: Integer = 0;
+    for i in 0..16 {
+        if a[i] == b[i] {
+            bits = bits | (1 << i);
+        }
+    }
+    little_endian(bits, 2)
+}
+
+ideal fn limited(value: Integer, lowest: Integer, highest: Integer) -> Integer {
+    if value < lowest { lowest } else if value > highest { highest } else { value }
+}
+
+ideal fn narrowed(width: Integer, lowest: Integer, highest: Integer) -> fn {
+    ideal fn(low: list(Byte), high: list(Byte)) -> list(Byte) {
+        let out: list(Byte) = [];
+        for source in [low, high] {
+            for i in 0..16 / width {
+                out = out ++ little_endian(limited(signed(piece(source, i * width, width)), lowest, highest), width / 2);
+            }
+        }
+        out
+    }
+}
+
+ideal fn alternated(width: Integer, from: Integer) -> fn {
+    ideal fn(a: list(Byte), b: list(Byte)) -> list(Byte) {
+        let out: list(Byte) = [];
+        for i in 0..8 / width {
+            out = out ++ piece(a, from + i * width, width) ++ piece(b, from + i * width, width);
+        }
+        out
+    }
+}
+
+ideal fn lane_moved(lane: list(Byte), count: Integer, way: Integer) -> Integer {
+    let bits = 8 * lane.len();
+    if way == TOWARDS_RIGHT_SIGNED {
+        return signed(lane) >> (if count >= bits { bits - 1 } else { count });
+    }
+    if count >= bits {
+        return 0;
+    }
+    if way == TOWARDS_LEFT { unsigned(lane) << count } else { unsigned(lane) >> count }
+}
+
+ideal fn lanes_moved(width: Integer, way: Integer) -> fn {
+    ideal fn(a: list(Byte), count: Integer) -> list(Byte) {
+        let out: list(Byte) = [];
+        for i in 0..a.len() / width {
+            out = out ++ little_endian(lane_moved(piece(a, i * width, width), count, way), width);
+        }
+        out
+    }
+}
+
+ideal fn picked(bytes: list(Byte), by: list(Byte)) -> list(Byte) {
+    let out: list(Byte) = [];
+    for i in 0..16 {
+        out = out ++ (if by[i] >= 128 { [0] } else { [bytes[by[i] & 15]] });
+    }
+    out
+}

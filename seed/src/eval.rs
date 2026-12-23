@@ -909,6 +909,9 @@ impl Eval {
             Builtin::RegisterOp => {
                 let mut op = OpInfo { emit: Value::Unit, operands: Vec::new(), result: None, clobbers: Vec::new() };
                 for argument in arguments {
+                    if argument.name.as_deref() == Some("fold") {
+                        continue;
+                    }
                     let value = self.eval(&argument.value, scope)?;
                     let pinned = |value: &Value| (*value != Value::Unit).then(|| value.clone());
                     match (argument.name.as_deref(), value) {
