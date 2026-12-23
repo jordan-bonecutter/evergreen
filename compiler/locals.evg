@@ -1,0 +1,96 @@
+use inst::Inst;
+use place::Place;
+use program::Program;
+use routine::Routine;
+use sized::Sized;
+
+type Locals = struct {
+    written: Vec(usize);
+    loose: Vec(bool);
+    behind: Vec(Place);
+};
+
+impl Locals {
+    fn new() -> Self {
+        Self { written: Vec(usize)::new(), loose: Vec(bool)::new(), behind: Vec(Place)::new() }
+    }
+
+    mut method& survey(routine: &Routine, arguments: &Vec(Sized)) -> bool {
+        self.written.clear();
+        self.loose.clear();
+        self.behind.clear();
+        for slot in 0..routine.slots.len {
+            let given = routine.slots.index(slot).incoming.is_some();
+            self.written.push(given as usize);
+            self.loose.push(given);
+            self.behind.push(Place { slot: slot, offset: 0 });
+        }
+        let found = false;
+        for at in 0..routine.insts.len {
+            let inst = routine.insts.index(at);
+            let kind = inst.kind;
+            if inst.writes() && (kind != Inst::COPY || inst.size != 0) {
+                self.written[inst.to.slot] += 1;
+            }
+            if kind == Inst::ADDRESS {
+                self.behind[inst.to.slot] = inst.from;
+                self.loose[inst.from.slot] = true;
+                found = true;
+            } else if kind == Inst::OP || kind == Inst::CALL {
+                for i in 0..inst.count {
+                    self.loose[arguments.index(inst.list + i).place.slot] = true;
+                }
+            } else if kind == Inst::LOAD || kind == Inst::STORE {
+                let whole = routine.slots.index(self.behind[inst.pointer.slot].slot).size;
+                if self.behind[inst.pointer.slot].offset + inst.offset + inst.size > whole {
+                    self.loose[inst.pointer.slot] = true;
+                }
+                if kind == Inst::STORE {
+                    self.loose[inst.from.slot] = true;
+                }
+            } else if kind == Inst::ELEMENT || kind == Inst::OFFSET {
+                self.loose[inst.pointer.slot] = true;
+                self.loose[inst.from.slot] = true;
+            } else if kind == Inst::COPY || kind == Inst::IF || kind >= Inst::RETURN {
+                self.loose[inst.from.slot] = true;
+                self.loose[inst.pointer.slot] = true;
+            }
+        }
+        found
+    }
+
+    method& direct(pointer: Place) -> bool {
+        let slot = pointer.slot;
+        self.written[slot] == 1 && !self.loose[slot] && self.behind[slot].slot != slot
+    }
+
+    method& rewrite(routine: &mut Routine) {
+        let kept: usize = 0;
+        for at in 0..routine.insts.len {
+            let inst = routine.insts[at];
+            if inst.kind == Inst::ADDRESS && self.direct(inst.to) {
+                continue;
+            }
+            if (inst.kind == Inst::LOAD || inst.kind == Inst::STORE) && self.direct(inst.pointer) {
+                let local = self.behind[inst.pointer.slot];
+                let place = Place { slot: local.slot, offset: local.offset + inst.offset };
+                let copy = if inst.kind == Inst::LOAD { Inst::copy(inst.to, place, inst.size) } else { Inst::copy(place, inst.from, inst.size) };
+                copy.ty = inst.ty;
+                copy.at = inst.at;
+                inst = copy;
+            }
+            routine.insts[kept] = inst;
+            kept += 1;
+        }
+        routine.insts.truncate(kept);
+    }
+}
+
+fn localize(program: &mut Program) {
+    let locals = Locals::new();
+    for index in 0..program.routines.len {
+        if locals.survey(&program.routines[index], &program.arguments) {
+            locals.rewrite(&mut program.routines[index]);
+        }
+    }
+}

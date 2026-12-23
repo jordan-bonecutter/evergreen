@@ -85,7 +85,65 @@ impl Repeats {
                 self.settled[inst.to.slot] = true;
             }
         }
+        self.sweep(evaluator, &program.arguments);
         program.routines[index].insts = self.output.take();
+    }
+
+    mut method& sweep(evaluator: &mut Evaluator, arguments: &Vec(Sized)) {
+        for slot in 0..self.uses.len {
+            self.uses[slot] = 0;
+        }
+        for at in 0..self.output.len {
+            self.tally(self.output[at], arguments, true);
+        }
+        let kept = self.output.len;
+        let at = self.output.len;
+        while at > 0 {
+            at -= 1;
+            let inst = self.output[at];
+            if self.idle(evaluator, inst) {
+                self.tally(inst, arguments, false);
+            } else {
+                kept -= 1;
+                self.output[kept] = inst;
+            }
+        }
+        for i in kept..self.output.len {
+            self.output[i - kept] = self.output[i];
+        }
+        self.output.truncate(self.output.len - kept);
+    }
+
+    mut method& idle(evaluator: &mut Evaluator, inst: Inst) -> bool {
+        let kind = inst.kind;
+        if !inst.writes() || kind == Inst::CALL || self.uses[inst.to.slot] != 0 || (kind == Inst::COPY && inst.size == 0) {
+            return false;
+        }
+        kind != Inst::OP || self.is_pure(evaluator, inst)
+    }
+
+    mut method& tally(inst: Inst, arguments: &Vec(Sized), more: bool) {
+        let kind = inst.kind;
+        if kind == Inst::OP || kind == Inst::CALL {
+            for i in 0..inst.count {
+                self.used(arguments.index(inst.list + i).place.slot, more);
+            }
+        } else if kind == Inst::ADDRESS || (kind == Inst::COPY && inst.size != 0) || kind == Inst::IF || kind == Inst::RETURN {
+            self.used(inst.from.slot, more);
+        } else if kind == Inst::LOAD || kind == Inst::OFFSET {
+            self.used(inst.pointer.slot, more);
+        } else if kind == Inst::STORE || kind == Inst::ELEMENT {
+            self.used(inst.pointer.slot, more);
+            self.used(inst.from.slot, more);
+        }
+    }
+
+    mut method& used(slot: usize, more: bool) {
+        if more {
+            self.uses[slot] += 1;
+        } else {
+            self.uses[slot] -= 1;
+        }
     }
 
     mut method& forget(literals: usize, alive: usize) {
