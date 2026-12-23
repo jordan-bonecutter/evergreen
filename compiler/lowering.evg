@@ -1278,11 +1278,24 @@ impl Lowering {
             return;
         }
         self.generalized.insert(template, true);
-        let made = self.evaluator.abstract(declaration, scope);
+        let made = self.evaluator.abstract(declaration, scope, 0);
         if made.kind == Value::FUNCTION {
             self.request(made.id());
         } else if made.kind == Value::TYPE && self.kind(made.id()) != TypeInfo::TRAIT {
             self.sweep(self.evaluator.types.all.try_index(made.id()).unwrap().scope);
+            let only = self.evaluator.types.all.try_index(made.id()).unwrap().only;
+            for i in 0..self.evaluator.tree.count(only) {
+                let fixed = self.evaluator.tree.item(only, i);
+                let some = self.evaluator.abstract(declaration, scope, fixed);
+                let narrow = if some.kind == Value::TYPE { self.evaluator.narrowed(some.id()) } else { 0 };
+                let table = self.evaluator.scopes.table(&self.evaluator.tree, self.evaluator.tree.item(fixed, 0), false);
+                while narrow != 0 && self.evaluator.scopes.all.try_index(narrow).unwrap().table != table {
+                    narrow = self.evaluator.scopes.all.try_index(narrow).unwrap().parent;
+                }
+                if narrow != 0 {
+                    self.sweep(narrow);
+                }
+            }
         }
     }
 
@@ -1299,17 +1312,7 @@ impl Lowering {
                     self.request(self.evaluator.function(declaration, scope));
                 }
             } else if node.kind == CONST {
-                let mark = self.evaluator.pending.len;
-                self.evaluator.tentative = true;
-                self.evaluator.sweeping = true;
                 let value = self.evaluator.slot(scope, index, Let::of(&node).name, node.at);
-                self.evaluator.tentative = false;
-                self.evaluator.sweeping = false;
-                if self.evaluator.flow == flow::RUNTIME {
-                    self.evaluator.flow = flow::NEXT;
-                    self.evaluator.pending.truncate(mark);
-                    continue;
-                }
                 if value.kind == Value::TYPE && self.evaluator.types.all.try_index(value.id()).unwrap().kind != TypeInfo::TRAIT && self.evaluator.scopes.all.try_index(self.evaluator.types.all.try_index(value.id()).unwrap().scope).unwrap().parent == scope {
                     self.sweep(self.evaluator.types.all.try_index(value.id()).unwrap().scope);
                 }
@@ -1552,6 +1555,7 @@ impl Lowering {
             self.fail(at, "`{self.show(operand.ty)}` cannot be dereferenced");
         }
         let claimed = self.through != "" && !operand.indirect && operand.place == self.local("self").unwrap().place;
+        let behind = self.peek(operand, at);
         let info = self.evaluator.types.all.try_index(operand.ty).unwrap();
         if self.stating && info.kind != TypeInfo::OWNED && !claimed {
             if operand.indirect || info.kind != TypeInfo::REF || info.mutable || operand.place.slot != self.owner {
@@ -1561,7 +1565,7 @@ impl Lowering {
         }
         let through = info.kind == TypeInfo::OWNED || info.mutable;
         let perfect = operand.perfect && (through || info.is_perfect());
-        let inner = Operand::behind(ty, self.peek(operand, at), 0, operand.mutable && through, perfect);
+        let inner = Operand::behind(ty, behind, 0, operand.mutable && through, perfect);
         if operand.lent || info.kind == TypeInfo::OWNED || info.is_perfect() {
             inner.guard = operand.guard;
         }
@@ -1872,7 +1876,7 @@ impl Lowering {
     mut method& find_method(ty: usize, name: str, at: usize) -> usize {
         let method = self.find(ty, name, at);
         if method == 0 {
-            self.fail(at, "`{self.show(ty)}` has no method `{name}`");
+            self.fail(at, "`{self.show(ty)}` has no method `{name}`{self.evaluator.elsewhere(ty, name)}");
         }
         method
     }

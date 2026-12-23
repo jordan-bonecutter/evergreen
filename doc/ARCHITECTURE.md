@@ -66,6 +66,11 @@ routine for that type as before, when:
 
 Routines are still lowered, borrow-checked and emitted for each type.
 
+The members of an `impl` that fixes an argument (`impl<T> Vec<T, Global>`,
+`impl Pair<u8>`) are not in the abstract instance. Each such `impl` is swept
+in an instance of its own, where the fixed parameters are what it names and
+the rest are abstract, so `Vec<T>::new` is verified once too.
+
 ### A bound's member
 
 A member of a bound, called on an abstract type, has no body. Its summary is
