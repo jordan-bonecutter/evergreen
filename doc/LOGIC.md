@@ -259,33 +259,35 @@ the value at `k` and no other, so a `forall` over the rest still holds. A
 call or a write through another pointer that can reach the run leaves
 nothing known of any element.
 
-A `Vec`'s items are followed the same way. `v.data[i] as u8` in a
-proposition is the item at `i`, and it means something only below `v.len`:
+A `Vec`'s items are followed the same way inside one function.
+`v.data[i] as u8` in a proposition is the item at `i`, and it means
+something only below `v.len`:
 
 ```evg
-v.push(7);
-if v[0] != 7 {
-    return;
-}
 fact first = v.data[0] as u8 == 7;
-v.push(9);
+v[1] = 3;
 fact still = v.data[0] as u8 == 7;
 ```
 
-`push` and `reserve` promise that every item below the old length is the
-value it was, also when the buffer moves, so a `fact` or a `forall` about
-those items holds after the call and a loop that pushes keeps a loop fact
-about them (`tests/vec_items.evg`). What writes an item ends what is known
-of it: `v[0] = 3`, `pop`, `truncate`, `swap`, `insert`, or `&mut v` handed
-to a function that promises nothing.
+A call keeps what its `ensures` says and nothing else, and every `ensures`
+is proven where it is written, also in a generic function no proposition
+reads from (`tests/vec_items.evg`):
 
-- State the fact before the call that should keep it. A function that has
-  said nothing about items skips these promises at its calls, and a program
-  that says nothing about items never proves them: that is why they cost
-  nothing there. So such a promise on a generic or trusted function is
-  checked only in a program where some proposition reads an item.
+```evg
+fn set<T>(v: &mut Vec<T>, value: T)
+    where v.len > 2
+    ensures v.len == old(v.len)
+    ensures forall(i: Integer) where 0 <= i && i < 2 { v.data[i] as T == old(v.data[i] as T) }
+{
+    v[2] = value;
+}
+```
+
+- `push`, `reserve` and the other members of `Vec` promise nothing about
+  items, so a fact about an item ends at such a call.
+- A caller that has stated nothing about items skips an item `ensures` at
+  its calls. That skips a use, never a proof.
 - A chain of about three calls is followed; after that, state it again.
-- `push` does not promise the pushed item. Read it back.
 - The item is a number (`u8`, `usize`, ...). In a generic body the items of
   a `Vec<T>` may only be compared with each other.
 

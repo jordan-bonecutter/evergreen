@@ -75,7 +75,7 @@ type Verifier = struct {
     bounds: usize;
     valued: bool;
     itemized: bool;
-    items: bool;
+    naming: bool;
     asked: Option(usize);
     once: HashMap(usize, usize);
     products: Vec(Factored);
@@ -145,7 +145,7 @@ impl Verifier {
             bounds: 0,
             valued: false,
             itemized: false,
-            items: false,
+            naming: false,
             asked: Option(usize)::none(),
             once: HashMap(usize, usize)::new(),
             lives: Lives::new(),
@@ -154,7 +154,6 @@ impl Verifier {
     }
 
     mut method& all() {
-        self.items = self.itemizes();
         for index in 0..self.lowering.program.routines.len {
             if !self.proven(index) && self.wanted(index) {
                 self.lowering.serving = index;
@@ -162,37 +161,6 @@ impl Verifier {
             }
             self.strip(index);
         }
-    }
-
-    mut method& itemizes() -> bool {
-        for index in 0..self.lowering.program.routines.len {
-            if self.reading(index, false) || self.reading(index, true) {
-                return true;
-            }
-        }
-        false
-    }
-
-    mut method& reading(index: usize, promised: bool) -> bool {
-        let i: usize = 0;
-        let count = self.stream(index, promised).len;
-        while i < count {
-            let kind = self.stream(index, promised).try_index(i).unwrap().kind;
-            if kind == Inst::ITEMS || kind == Inst::LENGTH || kind == Inst::NARROW {
-                let inst = *self.stream(index, promised).try_index(i).unwrap();
-                if kind != Inst::ITEMS && self.itemizing(inst, index, i, promised) {
-                    return true;
-                }
-                if kind == Inst::ITEMS && inst.number != 0 {
-                    if !self.lowering.trusts(index) && self.itemed(index, i, inst.number) && !self.lowering.repeats(*self.lowering.queue.try_index(index).unwrap(), false) {
-                        return true;
-                    }
-                    i += inst.number;
-                }
-            }
-            i += 1;
-        }
-        false
     }
 
     mut method& itemed(index: usize, at: usize, count: usize) -> bool {
@@ -207,25 +175,6 @@ impl Verifier {
 
     method& stream(index: usize, promised: bool) -> &Vec(Inst) {
         if promised { &self.lowering.program.contracts.try_index(index).unwrap().insts } else { &self.lowering.program.routines.try_index(index).unwrap().insts }
-    }
-
-    mut method& itemizing(inst: Inst, index: usize, at: usize, promised: bool) -> bool {
-        if inst.kind == Inst::LENGTH && inst.number != 0 {
-            let run = self.lowering.pointee(inst.ty);
-            return run == 0 || self.lowering.kind(run) != TypeInfo::ARRAY_HEAD || self.lowering.kind(self.lowering.evaluator.types.all.try_index(run).unwrap().of) == TypeInfo::UNION;
-        }
-        if inst.kind != Inst::NARROW || inst.list == 0 || inst.count != 1 || self.numbered(inst.ty) == 0 {
-            return false;
-        }
-        let i = at;
-        while i != 0 {
-            i -= 1;
-            let before = *self.stream(index, promised).try_index(i).unwrap();
-            if before.kind == Inst::ELEMENT && before.to == inst.pointer {
-                return before.count == Inst::STATED || before.count == Inst::FLOORED;
-            }
-        }
-        false
     }
 
     mut method& proven(index: usize) -> bool {
@@ -385,6 +334,7 @@ impl Verifier {
         self.wiped.clear();
         self.valued = false;
         self.itemized = false;
+        self.naming = false;
         self.pointees.clear();
         self.aims.clear();
         self.exposed.clear();
@@ -830,7 +780,7 @@ impl Verifier {
             if inst.kind == Inst::SPLIT {
                 split = true;
             } else if inst.kind == Inst::ITEMS {
-                let used = inst.number == 0 || (self.items && (late != trusting || self.itemized) && self.itemed(index, i, inst.number));
+                let used = late != trusting || self.itemized || !self.itemed(index, i, inst.number);
                 i += if used { 0 } else { inst.number };
             } else if split == late {
                 self.step(inst);
@@ -1471,7 +1421,7 @@ impl Verifier {
     mut method& read(spot: Spot, ty: usize) -> usize {
         let size = self.extent(ty);
         let at = self.find(spot, size, Cell::VALUE);
-        let named = self.exposed.try_index(spot.region).unwrap().stated;
+        let named = self.naming && self.exposed.try_index(spot.region).unwrap().stated;
         if at < self.cells.len && self.shape(self.cells[at].ty) == self.shape(ty) {
             let term = self.cells.try_index(at).unwrap().term;
             if named && self.is_item(spot, ty) {
@@ -2201,7 +2151,8 @@ impl Verifier {
                 return;
             }
         }
-        let named = stated && origin.run && !plain && self.items && self.own();
+        let named = stated && origin.run && !plain && self.own();
+        self.naming = self.naming || named;
         let known = self.placed(origin);
         if known != FAR {
             if named {

@@ -1099,13 +1099,12 @@ impl Lowering {
             let clause = self.evaluator.tree.item(declaration.ensures, i);
             if !self.planes(clause) {
                 let first = self.insts.len;
-                self.insts.push(Inst::mark(Inst::ITEMS));
                 self.itemizing = false;
                 self.promising = true;
                 self.claim(clause, Inst::PROVEN);
                 self.promising = false;
                 if self.itemizing {
-                    self.insts.try_index(first).unwrap().number = self.insts.len - first - 1;
+                    self.items(first);
                 }
             }
         }
@@ -1280,9 +1279,6 @@ impl Lowering {
         self.revisited.clear();
         let casts = self.casts;
         let first = self.insts.len;
-        if self.promising {
-            self.insts.push(Inst::mark(Inst::ITEMS));
-        }
         let value = self.expr(self.evaluator.binding(call.arguments, 0).value, 0);
         self.recalling = false;
         while self.revisited.len != 0 {
@@ -1297,7 +1293,7 @@ impl Lowering {
             self.store(kept, value, at);
         }
         if self.promising && self.casts != casts {
-            self.insts.try_index(first).unwrap().number = self.insts.len - first - 1;
+            self.items(first);
             self.itemizing = true;
         }
         self.late = true;
@@ -1361,6 +1357,12 @@ impl Lowering {
         }
         self.locals.extend(&later);
         Option(Operand)::some(kept)
+    }
+
+    mut method& items(first: usize) {
+        let mark = Inst::mark(Inst::ITEMS);
+        mark.number = self.insts.len - first;
+        self.insts.insert(first, mark);
     }
 
     mut method& freeze(value: Operand, at: usize) {
