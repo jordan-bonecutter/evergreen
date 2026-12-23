@@ -1,0 +1,41 @@
+use std::image::image::Image;
+use std::png::error::Error;
+
+type Decoded = struct {
+    value: Image | Error;
+    ok: bool;
+} where {
+    fact tagged = self.ok <=> typeof(self.value) == Image;
+};
+
+impl Decoded {
+    fn image(image: Image) -> Self ensures result.ok {
+        Self { value: image, ok: true }
+    }
+
+    fn refused(error: Error) -> Self ensures !result.ok {
+        Self { value: error, ok: false }
+    }
+
+    fn found(image: Option(Image), otherwise: Error) -> Self {
+        if image.is_some() { Self::image(image.unwrap()) } else { Self::refused(otherwise) }
+    }
+
+    method& error() -> Option(Error) {
+        if self.ok { Option(Error)::none() } else { Option(Error)::some(*(&self.value as &const Error)) }
+    }
+
+    method unwrap() -> Image {
+        if self.ok {
+            return self.value as Image;
+        }
+        let error = *(&self.value as &const Error);
+        panic("{error}")
+    }
+
+    method drop() {
+        if self.ok {
+            let image = self.value as Image;
+        }
+    }
+}

@@ -577,6 +577,9 @@ String)` on each hole. Write `\{` for a brace.
 | `std::io` | `print`, `eprint`, `panic` |
 | `std::fs`, `std::env` | `read_file(path)`, `argument(i)` |
 | `std::zlib::zlib` | `compress(bytes) -> String`, `decompress(stream) -> Option(String)`: zlib streams (RFC 1950/1951) |
+| `std::crc32` | `crc32(bytes) -> u32`: the CRC-32 of zlib and PNG |
+| `std::image::image` | `Image`: `width`, `height`, `format` (`Format::GREY`, `GREY_ALPHA`, `RGB`, `RGBA`), 8-bit `bytes` row by row. `new`, `from_bytes`, `row(y)`, `pixel(x, y)`, `set(x, y, pixel)`, `pixels` |
+| `std::png::png` | `encode(&image) -> Option(String)`, `decode(file) -> Decoded` (`ok`, `unwrap`, `error`). Reads every PNG: 1 to 16 bits, palettes, transparency, interlacing; 16-bit samples keep their high byte. Refuses damaged files with an `Error` |
 | `core::integer` | `power(T)`, `digit_counter(T)`: `const pow = power(u64);` |
 
 Integers have `parse`, `format`, `hash`, `min`, `max`, `count_ones`, and

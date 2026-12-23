@@ -1,0 +1,138 @@
+use png_files::fixtures::GREY_1_WOVEN;
+use png_files::fixtures::GREY_ALPHA_WOVEN;
+use png_files::fixtures::PALETTE_2_KEYED;
+use png_files::fixtures::RGBA_16;
+use png_files::fixtures::RGB_KEYED;
+use std::crc32::crc32;
+use std::image::format::Format;
+use std::image::image::Image;
+use std::png::chunk::Chunk;
+use std::png::error::Error;
+use std::png::png::decode;
+use std::png::png::encode;
+
+fn show(name: str, file: str) {
+    let decoded = decode(file);
+    if !decoded.ok {
+        print("{name}: {decoded.error().unwrap()}\n");
+        return;
+    }
+    let image = decoded.unwrap();
+    print("{name}: {image.width}x{image.height}, channels {image.format.channels}\n");
+    for y in 0..image.height {
+        let row = image.row(y);
+        let line = String::new();
+        for x in 0..row.len {
+            line.push_str(" {row[x]}".as_str());
+        }
+        print("{line}\n");
+    }
+}
+
+fn pattern(width: usize, height: usize, format: Format, shades: usize) -> Image {
+    let image = Image::new(width, height, format).unwrap();
+    let pixel = String::new();
+    for y in 0..height {
+        for x in 0..width {
+            pixel.clear();
+            for channel in 0..format.channels {
+                pixel.push(((x * (channel + 3) + y * y * (channel + 1) + channel * 50) % shades * (256 / shades)) as u8);
+            }
+            image.set(x, y, pixel.as_str());
+        }
+    }
+    image
+}
+
+fn round_trip(name: str, image: &Image) {
+    let file = encode(image).unwrap();
+    let back = decode(file.as_str()).unwrap();
+    let same = back.width == image.width && back.height == image.height && back.format.channels == image.format.channels
+        && back.pixels() == image.pixels();
+    print("{name}: colour type {file.as_str()[25]}, same {yes(same)}\n");
+}
+
+fn yes(holds: bool) -> str {
+    if holds { "yes" } else { "no" }
+}
+
+fn refusal(file: str) -> Error {
+    let decoded = decode(file);
+    if decoded.ok { Error { code: 255 } } else { decoded.error().unwrap() }
+}
+
+fn with_chunk(file: str, at: usize, kind: u32, data: str) -> String {
+    let changed = String::new();
+    changed.push_str(file.slice(0, at));
+    Chunk::write(&mut changed, kind, data);
+    changed.push_str(file.after(at));
+    changed
+}
+
+fn with_header(file: str, header: str) -> String {
+    let changed = String::new();
+    changed.push_str(file.slice(0, 8));
+    Chunk::write(&mut changed, Chunk::IHDR, header);
+    changed.push_str(file.after(33));
+    changed
+}
+
+fn damaged(file: str) {
+    let refused: usize = 0;
+    for length in 0..file.len {
+        refused += !decode(file.slice(0, length)).ok as usize;
+    }
+    print("every one of {file.len} shortened files is refused: {yes(refused == file.len)}\n");
+    let changes: usize = 0;
+    let checksums: usize = 0;
+    for at in 8..file.len {
+        let changed = String::new();
+        changed.push_str(file);
+        let byte = changed.bytes.try_index(at).unwrap();
+        *byte = *byte ^ 16;
+        let error = refusal(changed.as_str());
+        changes += (error != Error { code: 255 }) as usize;
+        checksums += (error == Error::CHECKSUM) as usize;
+    }
+    print("every changed byte after the signature is refused: {yes(changes == file.len - 8)}, {checksums} by a checksum\n");
+    let unsigned = String::new();
+    unsigned.push_str(file);
+    *unsigned.bytes.try_index(1).unwrap() = 0;
+    print("signature: {refusal(unsigned.as_str())}\n");
+    let header = String::new();
+    header.push_str(file.slice(16, 29));
+    *header.bytes.try_index(8).unwrap() = 3;
+    print("depth 3: {refusal(with_header(file, header.as_str()).as_str())}\n");
+    *header.bytes.try_index(8).unwrap() = 8;
+    *header.bytes.try_index(9).unwrap() = 3;
+    print("no palette: {refusal(with_header(file, header.as_str()).as_str())}\n");
+    print("unknown critical chunk: {refusal(with_chunk(file, 33, 0x41424344, "?").as_str())}\n");
+    print("unknown ancillary chunk: {yes(refusal(with_chunk(file, 33, 0x61626364, "?").as_str()) == Error { code: 255 })}\n");
+    print("palette after the data: {refusal(with_chunk(file, file.len - 12, Chunk::PLTE, "abc").as_str())}\n");
+    print("second header: {refusal(with_chunk(file, 33, Chunk::IHDR, file.slice(16, 29)).as_str())}\n");
+    print("bad data: {refusal(with_chunk(file, 33, Chunk::IDAT, "x^not zlib").as_str())}\n");
+    print("checksum of IEND: {crc32("IEND")}\n");
+}
+
+fn main() {
+    let grey_1_woven: array(u8, 99) = GREY_1_WOVEN;
+    show("grey 1 bit interlaced", str { data: &grey_1_woven[0..99], len: 99 });
+    let palette_2_keyed: array(u8, 124) = PALETTE_2_KEYED;
+    show("palette 2 bits with alphas", str { data: &palette_2_keyed[0..124], len: 124 });
+    let rgba_16: array(u8, 205) = RGBA_16;
+    show("rgba 16 bits", str { data: &rgba_16[0..205], len: 205 });
+    let rgb_keyed: array(u8, 163) = RGB_KEYED;
+    show("rgb with a colour key", str { data: &rgb_keyed[0..163], len: 163 });
+    let grey_alpha_woven: array(u8, 261) = GREY_ALPHA_WOVEN;
+    show("grey and alpha interlaced", str { data: &grey_alpha_woven[0..261], len: 261 });
+    let formats: array(Format, 4) = [Format::GREY, Format::GREY_ALPHA, Format::RGB, Format::RGBA];
+    for which in 0..4 {
+        let format = formats[which];
+        round_trip("channels {format.channels}, many shades".as_str(), &pattern(37, 23, format, 256));
+        round_trip("channels {format.channels}, few shades".as_str(), &pattern(37, 23, format, 4));
+    }
+    round_trip("one pixel", &pattern(1, 1, Format::RGB, 256));
+    print("an empty image is encoded: {yes(encode(&pattern(0, 3, Format::RGB, 256)).is_some())}\n");
+    let file = encode(&pattern(5, 4, Format::RGB, 256)).unwrap();
+    damaged(file.as_str());
+}
