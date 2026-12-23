@@ -461,9 +461,44 @@ impl Prover {
             self.instantiate(*self.applications.try_index(i).unwrap());
         }
         self.applications.truncate(first);
-        let proved = self.saturated(goal, mark.steps) || (!self.plain && self.cases(goal, mark.steps));
+        let proved = self.echoed(goal) || self.saturated(goal, mark.steps) || (!self.plain && self.cases(goal, mark.steps));
         self.restore(mark);
         proved
+    }
+
+    mut method& echoed(goal: usize) -> bool {
+        if self.terms.all.try_index(goal).unwrap().kind != Term::EITHER {
+            return false;
+        }
+        let mark = self.snapshot();
+        let first = self.literals.len;
+        self.terms.atoms(goal, &mut self.literals);
+        let opposite = self.terms.not(goal);
+        self.accept(opposite);
+        let refuted = self.holds(self.terms.falsity);
+        let tried: usize = 0;
+        for i in first..self.literals.len {
+            let atom = *self.literals.try_index(i).unwrap();
+            let member = self.twin(atom);
+            while member != atom && tried < SWEPT && !refuted {
+                let at = self.about.first(member);
+                while at != 0 && tried < SWEPT && !refuted {
+                    let entry = *self.about.entries.try_index(at).unwrap();
+                    refuted = self.forced(entry.item, true) == self.terms.falsity;
+                    tried += 1;
+                    at = entry.next;
+                }
+                tried += 1;
+                member = self.twin(member);
+            }
+        }
+        self.literals.truncate(first);
+        self.restore(mark);
+        refuted
+    }
+
+    method& twin(term: usize) -> usize {
+        if term < self.classes.members.len { self.classes.members[term].next } else { term }
     }
 
     mut method& saturated(goal: usize, from: usize) -> bool {
