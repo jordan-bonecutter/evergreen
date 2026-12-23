@@ -82,14 +82,14 @@ note: `y == 3` is proven without this proof
 ```
 
 > **Status.** Everything from here down is a proposal for review. What exists
-> today: `where`, `ensures`, `fact`, `by` steps, `update`, lemmas and
-> `trustme`. What does not: the written-out proof above (`prop`, `prove`,
+> today: `where`, `ensures`, `fact`, `update`, `prop`, `lemma` and `trustme`
+> (LOGIC.md describes them). What does not: `by { steps }` on a `fact` (the
+> only `by` is `by {trustme}`), the written-out proof above (`prove`,
 > markers and its four cited steps), the note about a proof that was not
-> needed, the ladder below and the `cases` step. The complete examples
-> below that use none of those were run through today's compiler and
-> behave as described. So was the short `bar`, with `rand` swapped for
-> parameters: it passes without a guess. The written-out `bar` passes too
-> when spelled with `fact` and plain facts as steps.
+> needed, the ladder below, the `cases` step, and `Integer` parameters on a
+> `lemma`. Where an example below gives a `fact` steps in a `by`, today
+> each step is its own `fact` on the line above the goal. The two lemmas
+> below were run through today's compiler as written.
 
 ## Start with nothing automatic
 
@@ -241,7 +241,8 @@ program still compiles.
 
 ### 1. The compiler cannot tell which either/or matters
 
-Say which one. A case is written as two stepping stones:
+Say which one. A case is written as two stepping stones (proposed form;
+today they are two `fact`s above the goal):
 
 ```evg
 fn pick(c: bool) -> usize
@@ -281,7 +282,7 @@ nested `cases` are eight proofs, and you can see that in the source.
 A `forall` is followed for a few links and no further:
 
 ```evg
-lemma near(n: Integer, a: &array_head(type: u8, n: ideal n))
+lemma near(n: usize, a: &array_head(u8, n: ideal n))
     where 7 <= n
     where forall(i: Integer) where 0 <= i && i + 1 < n { a[i] <= a[i + 1] }
     ensures a[0] <= a[6]
@@ -294,8 +295,8 @@ links for you. "True at the start and every step keeps it true" is
 induction, and induction is always yours to write, as a lemma:
 
 ```evg
-lemma climbs(j: Integer, n: Integer, a: &array_head(type: u8, n: ideal n))
-    where 0 <= j && j < n
+lemma climbs(j: usize, n: usize, a: &array_head(u8, n: ideal n))
+    where j < n
     where forall(i: Integer) where 0 <= i && i + 1 < n { a[i] <= a[i + 1] }
     ensures a[0] <= a[j]
 {
@@ -313,7 +314,8 @@ how lemmas work.
 ### 3. The gap is too wide
 
 The goal is true, but several facts have to be combined to see it. Give
-stepping stones. A step is a smaller fact, never an instruction:
+stepping stones. A step is a smaller fact, never an instruction (proposed
+form; today each is a `fact` of its own):
 
 ```evg
 fact fits = i + 1 <= self.cap by {
