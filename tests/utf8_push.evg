@@ -1,0 +1,115 @@
+use std::utf8::four;
+use std::utf8::three;
+use std::utf8::utf8;
+
+fn push_two(to: &mut array_head(u8, n: ideal room), room: usize, at: usize, scalar: u32)
+    where at + 2 <= room && utf8(to, at) && 128 <= scalar && scalar < 2048
+    ensures utf8(to, at + 2)
+{
+    let high = scalar / 64;
+    to[at] = (192 + high) as u8;
+    to[at + 1] = (128 + (scalar - high * 64)) as u8;
+}
+
+fn push_three(to: &mut array_head(u8, n: ideal room), room: usize, at: usize, scalar: u32)
+    where at + 3 <= room && utf8(to, at) && 2048 <= scalar && scalar < 65536 && (scalar < 55296 || 57344 <= scalar)
+    ensures utf8(to, at + 3)
+{
+    let high = scalar / 4096;
+    let rest = scalar - high * 4096;
+    let middle = rest / 64;
+    let first = (224 + high) as u8;
+    let second = (128 + middle) as u8;
+    let third = (128 + (rest - middle * 64)) as u8;
+    fact apart = scalar < 55296 || high >= 14;
+    fact shape = three(first, second, third);
+    to[at] = first;
+    to[at + 1] = second;
+    to[at + 2] = third;
+}
+
+fn push_four(to: &mut array_head(u8, n: ideal room), room: usize, at: usize, scalar: u32)
+    where at + 4 <= room && utf8(to, at) && 65536 <= scalar && scalar < 1114112
+    ensures utf8(to, at + 4)
+{
+    let high = scalar / 262144;
+    let rest = scalar - high * 262144;
+    let next = rest / 4096;
+    let left = rest - next * 4096;
+    let middle = left / 64;
+    let first = (240 + high) as u8;
+    let second = (128 + next) as u8;
+    let third = (128 + middle) as u8;
+    let fourth = (128 + (left - middle * 64)) as u8;
+    fact shape = four(first, second, third, fourth);
+    to[at] = first;
+    to[at + 1] = second;
+    to[at + 2] = third;
+    to[at + 3] = fourth;
+}
+
+fn push(to: &mut array_head(u8, n: ideal room), room: usize, at: usize, scalar: u32) -> usize
+    where at + 4 <= room && utf8(to, at) && (scalar < 55296 || (57344 <= scalar && scalar < 1114112))
+    ensures 1 <= result && result <= 4
+    ensures utf8(to, at + result)
+{
+    if scalar < 128 {
+        to[at] = scalar as u8;
+        return 1;
+    }
+    if scalar < 2048 {
+        push_two(to, room, at, scalar);
+        return 2;
+    }
+    if scalar < 65536 {
+        push_three(to, room, at, scalar);
+        return 3;
+    }
+    push_four(to, room, at, scalar);
+    4
+}
+
+fn moved(to: &mut array_head(u8, n: ideal room), from: &array_head(u8, n: ideal room), room: usize, count: usize)
+    where count <= room && utf8(from, count)
+    ensures utf8(to, count)
+{
+    let done: usize = 0;
+    fact inside = done <= count;
+    fact copied = forall(i: Integer) where 0 <= i && i < done { to[i] == from[i] };
+    while done < count {
+        to[done] = from[done];
+        done += 1;
+    }
+}
+
+fn greeting(to: &mut array_head(u8, n: ideal room), room: usize) -> usize
+    where room >= 16
+    ensures result <= 16
+    ensures utf8(to, result)
+{
+    let used = push(to, room, 0, 104);
+    used += push(to, room, used, 233);
+    used += push(to, room, used, 8364);
+    used + push(to, room, used, 128512)
+}
+
+fn relocated(to: &mut array_head(u8, n: ideal room), from: &mut array_head(u8, n: ideal room), room: usize) -> usize
+    where room >= 16
+    ensures result <= 16
+    ensures utf8(to, result)
+{
+    let used = greeting(from, room);
+    moved(to, from, room, used);
+    used
+}
+
+fn main() {
+    let bytes: array(u8, 16) = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let copy: array(u8, 16) = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let used = relocated(&mut copy[0..16], &mut bytes[0..16], 16);
+    print("{used}:");
+    for i in 0..used {
+        print(" {copy[i]}");
+    }
+    print("\n");
+}

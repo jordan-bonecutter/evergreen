@@ -1,7 +1,9 @@
 use applied::Applied;
 use builtin;
 use capture::Capture;
+use reason::Reason;
 use captures::Captures;
+use declaration::Declaration;
 use encode::encode;
 use evaluator::Evaluator;
 use flow;
@@ -78,9 +80,16 @@ type Lowering = struct {
     flipped: usize;
     entered: Vec(usize);
     recurring: Vec(usize);
+    bases: Vec(usize);
+    strays: Vec(Option(usize));
+    lemma: Option(usize);
+    proving: bool;
+    leaning: Vec(usize);
+    leaned: Vec(usize);
     captures: Captures;
     captured: Span;
     enclosed: usize;
+    routine: usize;
 };
 
 impl Lowering {
@@ -139,9 +148,16 @@ impl Lowering {
             flipped: 0,
             entered: Vec(usize)::new(),
             recurring: Vec(usize)::new(),
+            bases: Vec(usize)::new(),
+            strays: Vec(Option(usize))::new(),
+            lemma: Option(usize)::none(),
+            proving: false,
+            leaning: Vec(usize)::new(),
+            leaned: Vec(usize)::new(),
             captures: Captures::new(),
             captured: Span { start: 0, count: 0 },
             enclosed: 0,
+            routine: 0,
         }
     }
 
@@ -511,6 +527,7 @@ impl Lowering {
             self.locals.push(Variable { name: name, operand: Operand::frame(ty, place, false) });
             incoming += padded(self.slots.try_index(place.slot).unwrap().size);
         }
+        self.routine = id;
         if self.captures.held.len != 0 {
             self.enclose(id);
         }
@@ -518,7 +535,14 @@ impl Lowering {
         self.diverged.place = self.slot(self.diverged.ty, declaration.at);
         let relayed = self.relays.get(&id).is_some();
         let end = if relayed { self.relayed_at(id, declaration.at) } else { declaration.at };
+        if declaration.lemma {
+            self.stated(id, declaration, signature);
+        }
         let value = if relayed { self.relay(id, signature, end) } else { self.block(declaration.body, signature.result) };
+        if declaration.lemma {
+            self.lemma = Option(usize)::none();
+            self.erase();
+        }
         if !self.is_never(value.ty) {
             self.give(value, end);
         }
@@ -552,6 +576,7 @@ impl Lowering {
             let name = self.evaluator.binding(declaration.parameters, i).name;
             self.locals.push(Variable { name: name, operand: Operand::frame(ty, self.slot(ty, declaration.at), false) });
         }
+        self.routine = id;
         if self.captures.held.len != 0 {
             self.enclose(id);
         }
@@ -1415,6 +1440,7 @@ impl Lowering {
         } else if self.ghost {
             self.fail(at, "a proposition cannot call `{self.name(function)}`");
         } else {
+            self.leans(function, base, at);
             let inst = Inst::invoke(Inst::CALL, self.request(function), list, count, result.place, result_size);
             inst.offset = self.granted as usize;
             self.emit(inst, returned, at);
@@ -1493,6 +1519,93 @@ impl Lowering {
         }
         let found = self.evaluator.named.get(&inner);
         if found.is_some() && self.evaluator.types.all.try_index(inner).unwrap().scope == 0 { Option(usize)::some(*found.unwrap()) } else { Option(usize)::none() }
+    }
+
+    mut method& stated(id: usize, declaration: Declaration, signature: Signature) {
+        if declaration.result != NONE {
+            self.fail(declaration.at, "a `lemma` returns nothing");
+        }
+        if signature.parameters.count == 0 || !self.numeric(self.evaluator.parameter(signature, 0), declaration.at) {
+            self.fail(declaration.at, "the first parameter of a `lemma` is the number its calls to itself make smaller");
+        }
+        for i in 0..signature.parameters.count {
+            if self.writes(self.evaluator.parameter(signature, i)) {
+                self.fail(declaration.at, "a `lemma` is never run, so it takes nothing it could write through");
+            }
+        }
+        self.lemma = Option(usize)::some(id);
+        self.insts.push(Inst::mark(Inst::GHOST));
+    }
+
+    mut method& erase() {
+        let kept: usize = 0;
+        for i in 0..self.insts.len {
+            let inst = *self.insts.try_index(i).unwrap();
+            if kept == 0 || (inst.kind != Inst::GHOST && inst.kind != Inst::REAL) {
+                *self.insts.try_index(kept).unwrap() = inst;
+                kept += 1;
+            }
+        }
+        self.insts.truncate(kept);
+        self.insts.push(Inst::mark(Inst::REAL));
+    }
+
+    method& is_lemma(function: usize) -> bool {
+        self.evaluator.tree.declarations.try_index(self.evaluator.functions.try_index(function).unwrap().declaration).unwrap().lemma
+    }
+
+    mut method& proven(function: usize, arguments: usize, at: usize) -> Operand {
+        if self.ghost {
+            self.fail(at, "a `lemma` is called as a statement, not inside a proposition");
+        }
+        if self.lemma.is_none() {
+            self.insts.push(Inst::mark(Inst::GHOST));
+        }
+        self.proving = true;
+        let made = self.direct(function, arguments, at);
+        if self.lemma.is_none() {
+            self.insts.push(Inst::mark(Inst::REAL));
+        }
+        made
+    }
+
+    mut method& leans(function: usize, base: usize, at: usize) {
+        if self.is_lemma(function) != self.proving {
+            self.fail(at, "a `lemma` is called by its name, as a statement");
+        }
+        self.proving = false;
+        if self.lemma.is_none() {
+            return;
+        }
+        let own = self.lemma.unwrap();
+        if !self.is_lemma(function) {
+            self.fail(at, "a `lemma` is never run, so it calls only lemmas, not `{self.name(function)}`");
+        }
+        if function == own {
+            let passed = *self.operands.try_index(base).unwrap();
+            let measure = self.locals.try_index(0).unwrap().operand;
+            self.ghost = true;
+            let zero = self.constant(Value::count(0), at);
+            let smaller = self.related(AND, self.related(LE, zero, passed, at), self.related(LT, passed, measure, at), at);
+            self.emit(Inst::claim(self.frame(smaller, at), Inst::SMALLER), smaller.ty, at);
+            self.ghost = false;
+            return;
+        }
+        if self.reaches(function, own) {
+            self.fail(at, "`{self.name(function)}` and `{self.name(own)}` would prove each other");
+        }
+        self.leaning.push(own);
+        self.leaned.push(function);
+    }
+
+    method& reaches(from: usize, to: usize) -> bool {
+        for i in 0..self.leaning.len {
+            let next = *self.leaned.try_index(i).unwrap();
+            if *self.leaning.try_index(i).unwrap() == from && (next == to || self.reaches(next, to)) {
+                return true;
+            }
+        }
+        false
     }
 
     mut method& direct(function: usize, arguments: usize, at: usize) -> Operand {
@@ -1809,6 +1922,9 @@ impl Lowering {
     }
 
     mut method& index(base: usize, index: usize, at: usize) -> Operand {
+        if self.unfolding.len != 0 {
+            self.strayed(base, index, at);
+        }
         let table = self.table(base, at);
         if table.is_some() {
             return self.element(table.unwrap(), table.unwrap().place, index);
@@ -2241,6 +2357,9 @@ impl Lowering {
         if self.is_prop(callee.id()) {
             return self.unfold(callee.id(), call.arguments, at);
         }
+        if self.is_lemma(callee.id()) {
+            return self.proven(callee.id(), call.arguments, at);
+        }
         if self.evaluator.templated(callee.id()).is_some() {
             return self.inferred(callee.id(), call.arguments, at);
         }
@@ -2275,6 +2394,7 @@ impl Lowering {
                 if !self.recurring.contains(&prop) {
                     self.recurring.push(prop);
                 }
+                self.shrinks(i, arguments, at);
                 return self.atom(prop, &given, at);
             }
         }
@@ -2290,9 +2410,16 @@ impl Lowering {
         self.through = "";
         self.unfolding.push(prop);
         self.entered.push(self.flipped);
+        self.bases.push(base);
+        self.strays.push(Option(usize)::none());
         let value = self.proposition(declaration.body);
+        let stray = self.strays.pop().unwrap();
+        self.bases.pop();
         self.entered.pop();
         self.unfolding.pop();
+        if stray.is_some() && self.recurring.contains(&prop) {
+            self.fail(stray.unwrap(), "`{declaration.name}` mentions itself, so it reads a run only below the length that follows it, as `run[length - 1]`");
+        }
         self.through = through;
         self.scope = scope;
         self.hidden = hidden;
@@ -2310,14 +2437,82 @@ impl Lowering {
         let chain = self.constant(Value::count(prop), at);
         for i in 0..given.len {
             let argument = *given.try_index(i).unwrap();
-            let run = self.kind(argument.ty) == TypeInfo::ARRAY_HEAD || (self.pointee(argument.ty) != 0 && self.kind(self.pointee(argument.ty)) == TypeInfo::ARRAY_HEAD);
+            let run = self.is_run(argument.ty);
             if !run && argument.ty != self.known.boolean && !self.numeric(argument.ty, at) {
                 self.fail(at, "a `prop` that mentions itself takes numbers, truths and runs, not a `{self.show(argument.ty)}`");
             }
-            let term = if run { self.values(argument, at) } else { argument };
-            chain = self.paired(chain, term, self.integer, at);
+            let term = if run { self.prefix(argument, given.try_index(i + 1), at) } else { argument };
+            chain = self.paired(Inst::PAIRED, chain, term, self.integer, at);
         }
-        self.paired(chain, chain, self.known.boolean, at)
+        self.paired(Inst::PAIRED, chain, chain, self.known.boolean, at)
+    }
+
+    method& is_run(ty: usize) -> bool {
+        self.kind(ty) == TypeInfo::ARRAY_HEAD || (self.pointee(ty) != 0 && self.kind(self.pointee(ty)) == TypeInfo::ARRAY_HEAD)
+    }
+
+    mut method& prefix(run: Operand, length: Option(&Operand), at: usize) -> Operand {
+        if length.is_none() || !self.numeric(length.unwrap().ty, at) {
+            self.fail(at, "a run given to a `prop` that mentions itself is followed by its length");
+        }
+        let values = self.values(run, at);
+        self.paired(Inst::PREFIX, values, *length.unwrap(), self.integer, at)
+    }
+
+    method& handed(frame: usize, position: usize) -> Operand {
+        self.locals.try_index(*self.bases.try_index(frame).unwrap() + position).unwrap().operand
+    }
+
+    method& is_handed(frame: usize, position: usize, node: usize) -> bool {
+        let found = *self.evaluator.tree.nodes.try_index(node).unwrap();
+        if found.kind != NAME {
+            return false;
+        }
+        let named = self.local(Named::of(&found).name);
+        let given = self.handed(frame, position);
+        named.is_some() && named.unwrap().place == given.place && named.unwrap().indirect == given.indirect && named.unwrap().offset == given.offset
+    }
+
+    method& lessened(frame: usize, position: usize, node: usize) -> bool {
+        let found = *self.evaluator.tree.nodes.try_index(node).unwrap();
+        if position >= self.takes(frame) || found.kind != BINARY || Binary::of(&found).operator != SUB {
+            return false;
+        }
+        let less = *self.evaluator.tree.nodes.try_index(Binary::of(&found).right).unwrap();
+        less.kind == NUMBER && Integer128::from(0).lt(Number::of(&less).value) && self.is_handed(frame, position, Binary::of(&found).left)
+    }
+
+    method& takes(frame: usize) -> usize {
+        let info = *self.evaluator.functions.try_index(*self.unfolding.try_index(frame).unwrap()).unwrap();
+        self.evaluator.tree.count(self.evaluator.tree.declarations.try_index(info.declaration).unwrap().parameters)
+    }
+
+    method& below(frame: usize, base: usize, index: usize) -> bool {
+        for position in 0..self.takes(frame) {
+            if self.is_handed(frame, position, base) && self.lessened(frame, position + 1, index) {
+                return true;
+            }
+        }
+        false
+    }
+
+    mut method& strayed(base: usize, index: usize, at: usize) {
+        for frame in 0..self.unfolding.len {
+            if self.strays.try_index(frame).unwrap().is_none() && !self.below(frame, base, index) {
+                *self.strays.try_index(frame).unwrap() = Option(usize)::some(at);
+            }
+        }
+    }
+
+    mut method& shrinks(frame: usize, arguments: usize, at: usize) {
+        for position in 0..self.takes(frame) {
+            if self.is_run(self.handed(frame, position).ty) {
+                let same = self.is_handed(frame, position, self.evaluator.binding(arguments, position).value);
+                if !same || position + 1 == self.takes(frame) || !self.lessened(frame, position + 1, self.evaluator.binding(arguments, position + 1).value) {
+                    self.fail(at, "a `prop` that mentions itself hands on the same run with a smaller length, as `length - 1`");
+                }
+            }
+        }
     }
 
     mut method& values(run: Operand, at: usize) -> Operand {
@@ -2329,11 +2524,11 @@ impl Lowering {
         values
     }
 
-    mut method& paired(left: Operand, right: Operand, ty: usize, at: usize) -> Operand {
+    mut method& paired(operator: usize, left: Operand, right: Operand, ty: usize, at: usize) -> Operand {
         let first = Sized { place: self.frame(left, at), size: 0, ty: left.ty };
         let second = Sized { place: self.frame(right, at), size: 0, ty: right.ty };
         let to = self.temp(ty, at);
-        self.emit(Inst::relate(to.place, Inst::PAIRED, first, second), ty, at);
+        self.emit(Inst::relate(to.place, operator, first, second), ty, at);
         to
     }
 
@@ -2455,7 +2650,7 @@ impl Lowering {
             return self.block(node, expected);
         }
         if kind == FUNCTION {
-            return self.closure(Function::of(&found), at);
+            return self.closure(Function::of(&found), node, at);
         }
         self.fail(at, "this exists only at compile time")
     }
@@ -2499,7 +2694,7 @@ impl Lowering {
         }
     }
 
-    mut method& closure(function: Function, at: usize) -> Operand {
+    mut method& closure(function: Function, node: usize, at: usize) -> Operand {
         if !self.catches(function.declaration) {
             self.fail(at, "this exists only at compile time");
         }
@@ -2510,7 +2705,7 @@ impl Lowering {
         for i in 0..self.captures.caught.len {
             let capture = *self.captures.caught.try_index(i).unwrap();
             let plain = !self.owning(capture.ty) && !self.writes(capture.ty);
-            capture.borrowed = capture.need == Capture::WRITES || !plain;
+            capture.borrowed = (!plain || capture.need == Capture::WRITES) && self.reused(capture, node, at);
             let held = self.holding(capture);
             let name = self.evaluator.tree.named(capture.name, at);
             let value = name;
@@ -2545,6 +2740,34 @@ impl Lowering {
         let known = self.evaluator.tree.known(ty, at);
         let initializers = self.evaluator.tree.list(&given);
         self.literal(Literal { ty: known, fields: initializers }, at)
+    }
+
+    mut method& reused(capture: Capture, node: usize, at: usize) -> bool {
+        let rank = self.rank(capture.name);
+        if self.kind(capture.ty) == TypeInfo::REF || (rank >= self.enclosed && rank < self.enclosed + self.captured.count) {
+            return true;
+        }
+        if self.loops.len != 0 && rank < self.loops.last().locals {
+            self.because(capture.name, Reason::LOOPED, at);
+            return true;
+        }
+        let limit = self.evaluator.tree.declarations.try_index(self.evaluator.functions.try_index(self.routine).unwrap().declaration).unwrap().body;
+        for i in node + 1..limit {
+            let found = self.evaluator.tree.nodes.try_index(i).unwrap();
+            if found.kind == NAME && Named::of(found).name == capture.name {
+                let later = found.at;
+                self.because(capture.name, Reason::USED, later);
+                return true;
+            }
+        }
+        false
+    }
+
+    mut method& because(name: str, why: usize, at: usize) {
+        let held = self.local(name).unwrap();
+        if !held.indirect {
+            self.captures.reasons.push(Reason { function: self.routine, slot: held.place.slot, why: why, at: at });
+        }
     }
 
     mut method& holding(capture: Capture) -> usize {
@@ -2935,7 +3158,8 @@ impl Lowering {
     }
 
     mut method& loop_body(node: usize, restated: Option(usize)) {
-        self.loops.push(Loop { exit: self.labels - 2, next: self.labels, restated: restated });
+        let named: usize = if restated.is_none() { 1 } else { 0 };
+        self.loops.push(Loop { exit: self.labels - 2, next: self.labels, restated: restated, locals: self.locals.len - named });
         self.open(Inst::open(Inst::BLOCK, self.slots.len));
         self.block(node, 0);
         self.close();
@@ -2967,6 +3191,9 @@ impl Lowering {
         }
         if kind == UNPACK {
             return self.unpack(Unpack::of(&found), at);
+        }
+        if self.lemma.is_some() && (kind == ASSIGN || kind == WHILE || kind == FOR || kind == EACH || kind == UPDATE) {
+            self.fail(at, "a `lemma` is never run, so it has no assignments and no loops");
         }
         if kind == ASSIGN {
             let assign = Assign::of(&found);

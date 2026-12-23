@@ -111,8 +111,9 @@ A function is a value that implements `Call<A, R>`, where `A` is its
 argument, or the tuple of them when it has none or several: `fn(a: A, b: B)
 -> R` is a `Call<(A, B), R>`. `f(x)` is `f.call(x)` and `f(a, b)` is
 `f.call((a, b))`. An anonymous `fn` may use the locals of the function around
-it: one it only reads and can copy is copied, any other is borrowed, for
-writing when the body writes it. Type arguments that the arguments tell may
+it: one that is never named again after the `fn` is moved into the closure,
+which then owns it and may outlive the block; one it only reads and can copy
+is copied; any other is borrowed, for writing when the body writes it. Type arguments that the arguments tell may
 be left out. See `doc/LAMBDAS.md`.
 
 ```evg
@@ -692,7 +693,7 @@ String)` on each hole. Write `\{` for a brace.
 | `std::option` | `Option<T>`: `some`, `none`, `is_some`, `unwrap`, `expect`, `or`, `take` |
 | `std::vec` | `Vec<T>`: `filled`, `push`, `pop`, `v[i]`, `last`, `insert`, `remove`, `swap`, `sort`, `sort_descending`, `sort_by(less)`, `sort_by_key(key)` (stable radix sort on a `u64` key, for `Copy` items), `binary_search`, `sum`, `iter`, `copy`, `dedup`, `==`, `hash` |
 | `std::search` | `partition_point(T, Key, before)`: a binary search of a `Vec(T)` for the first item that is not `before` a key |
-| `std::utf8` | `prop utf8(bytes, len)`: RFC 3629, defined on the last scalar and the rest. `valid(text: str) -> bool ensures result => utf8(text.data, text.len)`, proven; a function that needs it says `where utf8(text.data, text.len)` |
+| `std::utf8` | `prop utf8(bytes, len)`: RFC 3629, defined on the last scalar and the rest. `valid(text: str) -> bool ensures result => utf8(text.data, text.len)`, proven; a function that needs it says `where utf8(text.data, text.len)`. Lemmas `joined` (a valid run copied after a valid run) and `cut` (a valid run cut before a lead byte) |
 | `std::iter` | `fold(items, start, f)` over any `Iterator<T>` with any `Call<(A, T), A>`. The rest are still built once from types and a named function: `collect(I, U, f)`, `max_of(I, U, f)`, and `collect_with`, `sum_with`, `count_with`, whose function takes a context first. `const ranges = collect(Split, Range, Range::parse);` |
 | `std::call`, `std::bound` | `Call<A, R>`, and `bind(f, context)`: `f` with its first argument kept |
 | `std::iterator` | `Iterator<T>`: `next() -> Option(T)`, implemented by `Split`, `SplitStr` and `VecIter<T>` |
@@ -708,7 +709,8 @@ String)` on each hole. Write `\{` for a brace.
 | `std::crc32` | `crc32(bytes) -> u32`: the CRC-32 of zlib and PNG |
 | `std::image::image` | `Image`: `width`, `height`, `format` (`Format::GREY`, `GREY_ALPHA`, `RGB`, `RGBA`), 8-bit `bytes` row by row. `new`, `from_bytes`, `row(y)`, `pixel(x, y)`, `set(x, y, pixel)`, `pixels` |
 | `std::png::png` | `encode(&image) -> Option(String)`, `decode(file) -> Decoded`. Reads every PNG: 1 to 16 bits, palettes, transparency, interlacing; 16-bit samples keep their high byte |
-| `std::jpeg::jpeg` | `decode(file) -> Decoded`: baseline, extended and progressive Huffman JPEG, grey, YCbCr (chroma subsampled by whole factors) or RGB, restarts, one or many scans. Arithmetic, lossless, 12-bit and CMYK files are refused. Chroma is upsampled smoothly and the pixels match libjpeg-turbo's `djpeg -dct int` byte for byte; `decode_replicated(file)` repeats chroma samples instead and matches `djpeg -dct int -nosmooth`. A progressive file missing scans differs: djpeg smooths its blocks |
+| `std::jpeg::jpeg` | `decode(file) -> Decoded`: baseline, extended and progressive Huffman JPEG, grey, YCbCr (chroma subsampled by whole factors), RGB, and CMYK or YCCK (YCCK untested: no tool here writes one) converted to RGB as djpeg does, restarts, one or many scans. Arithmetic, lossless and 12-bit files are refused. Chroma is upsampled smoothly and the pixels match libjpeg-turbo's `djpeg -dct int` byte for byte; `decode_replicated(file)` repeats chroma samples instead and matches `djpeg -dct int -nosmooth`. A progressive file missing scans differs: djpeg smooths its blocks |
+| `std::jpeg::encoder` | `encode(&image, quality, halved, optimised) -> Option(String)`: baseline JPEG, 4:2:0 (`halved`) or 4:4:4, standard or optimised Huffman tables; the same bytes as libjpeg-turbo's `cjpeg -quality q -sample 2x2/1x1 [-optimize]` |
 | `std::image::decoded` | `Decoded` is `Result<Image, Error>`; a damaged file is an `Error` (`"{error}"` says what is wrong), never a panic |
 | `std::result` | `Result<T, E>`: `ok`, `err`, the field `ok`, `unwrap()` where `ok` is proven, `error()` where it is not, `expect(message)`, `or`. The payloads may own memory and differ in size |
 | `std::read`, `std::write` | traits: `Read::read(into, room)` fills bytes that are already there, `Write::write(bytes)`, `write_all` |
@@ -722,6 +724,7 @@ String)` on each hole. Write `\{` for a brace.
 | `std::random` | `fill(bytes, count)`: random bytes from the system (`getrandom`, `random_get`); false when it has none |
 | `std::uuid` | `Uuid`: 16 bytes. `parse` (an `Option`; the 8-4-4-4-12 text only), `"{id}"`, `text` (an `array(u8, 36)`), `version`, `variant`, `v4()`, `v7(unix_milliseconds)`, both an `Option`, and `v4_from(random)`, `v7_from(unix_milliseconds, random)`, `unix_milliseconds`, `==`, `<`, `hash` |
 | `std::regex` | `Regex::compile(pattern)`: RE2 syntax on bytes, matched in time linear in the text (Pike VM, leftmost-first). Gives a `Result<Regex, Error>` (`"{error}"` names the fault and its byte). `is_match`, `find` (a `Span`, `span.of(text)`), `captures` (`get(group)`, an `Option(Span)`), `matches` (`for` every match). Literals, `.`, `[a-z]`, `[^…]`, `[[:alpha:]]`, `\d \w \s` and capitals, `\xHH`, `^ $ \A \z \b \B`, `\|`, `( )`, `(?: )`, `* + ? {n} {n,} {n,m}` and lazy `?`. At most 15 groups and 2048 instructions. No Unicode classes, flags or named groups; `.` and classes match one byte, `\xHH` is a byte |
+| `std::ui` | wasm32-web only. `app::App<M>` (`update(message, event)`, `view() -> Node<M>`), `app::run(app)`, `node::Node<M>`, `event::Event`. See `doc/UI.md` |
 | `std::time` | see Time |
 | `core::integer` | `power(T)`, `digit_counter(T)`: `const pow = power(u64);` |
 

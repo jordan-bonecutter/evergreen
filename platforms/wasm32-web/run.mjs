@@ -1,0 +1,167 @@
+#!/usr/bin/env -S node --no-warnings
+import { readFile } from 'node:fs/promises';
+import process from 'node:process';
+import { run } from './evergreen.mjs';
+
+const [program, script] = process.argv.slice(2);
+if (!program) {
+    console.error('usage: run.mjs program.wasm [script]');
+    process.exit(2);
+}
+
+const say = (line) => console.log(`  ${line}`);
+const quoted = (value) => JSON.stringify(String(value));
+
+class Text {
+    nodeType = 3;
+    childNodes = [];
+    #data;
+    constructor(data) {
+        this.#data = data;
+    }
+    get data() {
+        return this.#data;
+    }
+    set data(data) {
+        this.#data = data;
+        say(`text ${this.parentNode.name} ${quoted(data)}`);
+    }
+    get html() {
+        return this.#data;
+    }
+}
+
+class Element {
+    nodeType = 1;
+    childNodes = [];
+    parentNode = null;
+    attributes = new Map();
+    listeners = new Map();
+    state = { value: '', checked: false };
+    constructor(ownerDocument, tag, name) {
+        Object.assign(this, { ownerDocument, tag, name });
+    }
+    get firstChild() {
+        return this.childNodes[0] ?? null;
+    }
+    get value() {
+        return this.state.value;
+    }
+    set value(value) {
+        this.state.value = value;
+        say(`set ${this.name} value=${quoted(value)}`);
+    }
+    get checked() {
+        return this.state.checked;
+    }
+    set checked(checked) {
+        this.state.checked = checked;
+        say(`set ${this.name} checked=${checked}`);
+    }
+    setAttribute(key, value) {
+        this.attributes.set(key, value);
+        say(`set ${this.name} ${key}=${quoted(value)}`);
+    }
+    removeAttribute(key) {
+        this.attributes.delete(key);
+        say(`unset ${this.name} ${key}`);
+    }
+    detach() {
+        const siblings = this.parentNode?.childNodes;
+        siblings?.splice(siblings.indexOf(this), 1);
+        this.parentNode = null;
+    }
+    remove() {
+        say(`remove ${this.name}`);
+        this.detach();
+    }
+    insertBefore(child, before) {
+        if (child.nodeType === 3) say(`text ${this.name} ${quoted(child.data)}`);
+        else say(`insert ${child.name} in ${this.name}${before ? ` before ${before.name}` : ''}`);
+        child.detach?.();
+        child.parentNode = this;
+        this.childNodes.splice(before ? this.childNodes.indexOf(before) : this.childNodes.length, 0, child);
+    }
+    addEventListener(type, listener) {
+        if (!this.listeners.has(type)) this.listeners.set(type, new Set());
+        if (!this.listeners.get(type).has(listener)) say(`listen ${this.name} ${type}`);
+        this.listeners.get(type).add(listener);
+    }
+    dispatchEvent(event) {
+        event.target = this;
+        for (let node = this; node; node = event.bubbles ? node.parentNode : null) {
+            event.currentTarget = node;
+            node.listeners.get(event.type)?.forEach((listener) => listener(event));
+        }
+    }
+    get html() {
+        const attributes = [...this.attributes].map(([key, value]) => ` ${key}=${quoted(value)}`).join('');
+        const value = this.state.value ? ` value=${quoted(this.state.value)}` : '';
+        const checked = this.state.checked ? ' checked' : '';
+        const inside = this.childNodes.map((child) => child.html).join('');
+        return `<${this.tag}${attributes}${value}${checked}>${inside}</${this.tag}>`;
+    }
+}
+
+const elements = [];
+const document = {
+    createElement(tag) {
+        const element = new Element(document, tag, `${tag}#${elements.length}`);
+        elements.push(element);
+        say(`create ${element.name}`);
+        return element;
+    },
+    createTextNode: (data) => new Text(data),
+};
+const root = new Element(document, 'main', 'main#0');
+elements.push(root);
+
+const intervals = new Map();
+const host = {
+    Event: class {
+        constructor(type) {
+            this.type = type;
+        }
+    },
+    setInterval(tick, milliseconds) {
+        intervals.set(tick, milliseconds);
+        say(`timer every ${milliseconds}ms`);
+        return tick;
+    },
+    clearInterval(tick) {
+        if (intervals.delete(tick)) say('timer off');
+    },
+};
+
+const settled = () => new Promise((resolve) => setImmediate(resolve));
+const acts = {
+    click: (element) => element.dispatchEvent({ type: 'click', bubbles: true }),
+    input(element, value) {
+        element.state.value = value;
+        element.dispatchEvent({ type: 'input', bubbles: true });
+    },
+    change(element) {
+        element.state.checked = !element.state.checked;
+        element.dispatchEvent({ type: 'change', bubbles: true });
+    },
+    keydown: (element, key) => element.dispatchEvent({ type: 'keydown', key, bubbles: true }),
+    pass: (_, milliseconds) => intervals.forEach((every, tick) => {
+        for (let passed = every; passed <= Number(milliseconds); passed += every) tick();
+    }),
+};
+
+console.log('start');
+run(await readFile(program), root, host).catch((error) => {
+    console.error(error.message);
+    process.exit(1);
+});
+while (root.childNodes.length === 0) await settled();
+console.log(root.html);
+for (const line of script ? (await readFile(script, 'utf8')).split('\n').filter(Boolean) : []) {
+    const [act, target, ...rest] = line.split(' ');
+    console.log(line);
+    acts[act](elements[Number(target)], rest.join(' '));
+    await settled();
+}
+console.log(root.html);
+process.exit(0);

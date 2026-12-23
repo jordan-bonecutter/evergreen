@@ -2,6 +2,7 @@ use std::image::format::Format;
 use std::image::image::Image;
 use std::jpeg::bits::Bits;
 use std::jpeg::block::block;
+use std::jpeg::colour::cmyk_row;
 use std::jpeg::colour::grey_row;
 use std::jpeg::colour::rgb_row;
 use std::jpeg::colour::ycc_row;
@@ -49,11 +50,11 @@ impl Picture {
         self.streamed.is_none()
     }
 
-    method& blank(rgb: bool) -> Option(Image) {
+    method& blank(transform: u8) -> Option(Image) {
         Image::new(self.frame.width, self.frame.height, if self.planes.len == 1 { Format::GREY } else { Format::RGB })
     }
 
-    mut method& scan(scan: &Scan, data: str, restart: usize, rgb: bool) -> bool {
+    mut method& scan(scan: &Scan, data: str, restart: usize, transform: u8) -> bool {
         if self.spectrum.is_kept() {
             return self.refine(scan, data, restart);
         }
@@ -66,7 +67,7 @@ impl Picture {
             return false;
         }
         let streaming = scan.parts.len == self.planes.len && self.is_untouched() && !(self.smooth && self.is_subsampled());
-        let made = if streaming { self.blank(rgb) } else { Option(Image)::none() };
+        let made = if streaming { self.blank(transform) } else { Option(Image)::none() };
         if streaming && made.is_none() {
             return false;
         }
@@ -100,7 +101,7 @@ impl Picture {
             }
             if made.present && unit % columns == columns - 1 {
                 let image = made.take();
-                self.rows(&mut image, row * band, (row * band + band).min(self.frame.height), row, rgb);
+                self.rows(&mut image, row * band, (row * band + band).min(self.frame.height), row, transform);
                 made = Option(Image)::some(image);
             }
         }
@@ -196,9 +197,10 @@ impl Picture {
             let columns = self.frame.columns() * component.across;
             let rows = self.frame.rows() * component.down;
             let plane = Plane::new(columns * 8, rows * 8);
+            let quant = self.spectrum.quant(index);
             for row in 0..rows {
                 for column in 0..columns {
-                    let end = self.spectrum.dequantized(index, column, row, &mut coefficients);
+                    let end = self.spectrum.dequantized(index, column, row, &quant, &mut coefficients);
                     idct(&coefficients, end, &mut plane.samples, (row * plane.width + column) * 8, plane.width, &weights);
                 }
             }
@@ -226,7 +228,8 @@ impl Picture {
         into.as_str()
     }
 
-    method& rows(image: &mut Image, from: usize, to: usize, origin: usize, rgb: bool) {
+    method& rows(image: &mut Image, from: usize, to: usize, origin: usize, transform: u8) {
+        let rgb = transform == 0;
         let width = self.frame.width;
         let second = String::new();
         let third = String::new();
@@ -243,6 +246,10 @@ impl Picture {
                 let sampling = *self.frame.components.try_index(1).unwrap();
                 let line = y * sampling.down / self.frame.down - origin * 8 * sampling.down;
                 ycc_row_halved(first, self.planes.try_index(1).unwrap().row(line), self.planes.try_index(2).unwrap().row(line), &mut image.bytes, y * 3 * width, width);
+            } else if self.planes.len == 4 {
+                let fourth = String::new();
+                fourth.bytes = Vec(u8)::filled(0, width);
+                cmyk_row(first, self.row(1, y, origin, &mut second), self.row(2, y, origin, &mut third), self.row(3, y, origin, &mut fourth), &mut image.bytes, y * 3 * width, width, transform == 2);
             } else if rgb {
                 rgb_row(first, self.row(1, y, origin, &mut second), self.row(2, y, origin, &mut third), &mut image.bytes, y * 3 * width, width);
             } else {
@@ -269,19 +276,19 @@ impl Picture {
             && red.across == blue.across && red.down == blue.down
     }
 
-    mut method& image(rgb: bool) -> Option(Image) {
+    mut method& image(transform: u8) -> Option(Image) {
         if self.streamed.present {
             return Option(Image)::some(self.streamed.take());
         }
         if self.spectrum.is_kept() {
             self.transform();
         }
-        let made = self.blank(rgb);
+        let made = self.blank(transform);
         if !self.is_whole() || made.is_none() {
             return Option(Image)::none();
         }
         let image = made.unwrap();
-        self.rows(&mut image, 0, self.frame.height, 0, rgb);
+        self.rows(&mut image, 0, self.frame.height, 0, transform);
         Option(Image)::some(image)
     }
 }

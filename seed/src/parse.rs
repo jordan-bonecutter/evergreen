@@ -316,7 +316,9 @@ impl Parser {
         self.at += mutable as usize;
         let ideal = self.eat_word("ideal");
         let method = member && !ideal && self.eat_word("method");
-        if method || self.eat_word("fn") {
+        let lemma = !member && !ideal && self.word("lemma") && matches!(self.ahead(1), Tok::Ident(_));
+        self.at += lemma as usize;
+        if method || lemma || self.eat_word("fn") {
             let decl = if method { self.method(mutable, span)? } else { self.function(ideal, None, span)? };
             if matches!(decl.body, FnBody::Op(_)) {
                 self.expect(";")?;

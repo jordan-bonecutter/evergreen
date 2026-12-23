@@ -1,0 +1,119 @@
+use std::time::duration::Milliseconds;
+
+type Node<M: Copy> = struct {
+    tag: str;
+    key: Option<usize>;
+    text: String;
+    attributes: Vec<(str, String)>;
+    handlers: Vec<(str, M)>;
+    period: Option<usize>;
+    children: Vec<Node<M>>;
+    id: Option<usize>;
+};
+
+impl<M> Node<M> {
+    fn new(tag: str) -> Self {
+        Self {
+            tag: tag,
+            key: Option<usize>::none(),
+            text: String::new(),
+            attributes: Vec<(str, String)>::new(),
+            handlers: Vec<(str, M)>::new(),
+            period: Option<usize>::none(),
+            children: Vec<Node<M>>::new(),
+            id: Option<usize>::none(),
+        }
+    }
+
+    fn div() -> Self {
+        Self::new("div")
+    }
+
+    fn span(text: String) -> Self {
+        Self::new("span").text(text)
+    }
+
+    fn button(label: String) -> Self {
+        Self::new("button").text(label)
+    }
+
+    fn input(value: String) -> Self {
+        Self::new("input").attribute("value", value)
+    }
+
+    fn checkbox(checked: bool) -> Self {
+        Self::new("input").attribute("type", "checkbox").flag("checked", checked)
+    }
+
+    method text(text: String) -> Self {
+        self.text = text;
+        self
+    }
+
+    method key(key: usize) -> Self {
+        self.key = Option<usize>::some(key);
+        self
+    }
+
+    method attribute(name: str, value: String) -> Self {
+        self.attributes.push((name, value));
+        self
+    }
+
+    method flag(name: str, on: bool) -> Self {
+        if on { self.attribute(name, "") } else { self }
+    }
+
+    method with(child: Self) -> Self {
+        self.children.push(child);
+        self
+    }
+
+    method on(event: str, message: M) -> Self {
+        self.handlers.push((event, message));
+        self
+    }
+
+    method on_click(message: M) -> Self {
+        self.on("click", message)
+    }
+
+    method on_input(message: M) -> Self {
+        self.on("input", message)
+    }
+
+    method on_change(message: M) -> Self {
+        self.on("change", message)
+    }
+
+    method on_keydown(message: M) -> Self {
+        self.on("keydown", message)
+    }
+
+    method every(period: Milliseconds, message: M) -> Self where period.count > 0 {
+        self.period = Option<usize>::some(period.count as usize);
+        self.on("tick", message)
+    }
+
+    method& same(other: &Self) -> bool {
+        self.tag == other.tag && self.key.present == other.key.present && self.key.or(0) == other.key.or(0)
+    }
+
+    method& message(target: usize, event: str) -> Option<M> {
+        if self.id.present && self.id.unwrap() == target {
+            for i in 0..self.handlers.len {
+                if self.handlers[i].0 == event {
+                    return Option<M>::some(self.handlers[i].1);
+                }
+            }
+            return Option<M>::none();
+        }
+        for i in 0..self.children.len {
+            let found = self.children[i].message(target, event);
+            if found.present {
+                return found;
+            }
+        }
+        Option<M>::none()
+    }
+}
