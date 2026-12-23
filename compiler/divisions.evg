@@ -38,17 +38,17 @@ impl Divisions {
     }
 
     method& ready(evaluator: &Evaluator) -> bool {
-        evaluator.types.all.index(self.word).size == 8 && self.sub != 0 && self.add != 0 && self.shr != 0 && self.and != 0 && self.mul != 0
+        evaluator.types.all.try_index(self.word).unwrap().size == 8 && self.sub != 0 && self.add != 0 && self.shr != 0 && self.and != 0 && self.mul != 0
     }
 
     method& divides(evaluator: &Evaluator, program: &Program, insts: &Vec(Inst), at: usize) -> bool {
-        let inst = insts.index(at);
+        let inst = insts.try_index(at).unwrap();
         if inst.kind != Inst::OP || inst.count != 2 || at == 0 {
             return false;
         }
-        let op = evaluator.ops.index(inst.number);
-        let literal = insts.index(at - 1);
-        if (!op.quotient && !op.remainder) || literal.kind != Inst::LITERAL || literal.count > 8 || program.arguments.index(inst.list + 1).place != literal.to {
+        let op = evaluator.ops.try_index(inst.number).unwrap();
+        let literal = insts.try_index(at - 1).unwrap();
+        if (!op.quotient && !op.remainder) || literal.kind != Inst::LITERAL || literal.count > 8 || program.arguments.try_index(inst.list + 1).unwrap().place != literal.to {
             return false;
         }
         let divisor = number(&program.bytes, *literal);
@@ -57,30 +57,30 @@ impl Divisions {
 
     mut method& reduce(evaluator: &Evaluator, program: &mut Program, index: usize) {
         let found = false;
-        for at in 0..program.routines[index].insts.len {
-            found = found || self.divides(evaluator, program, &program.routines[index].insts, at);
+        for at in 0..program.routines.try_index(index).unwrap().insts.len {
+            found = found || self.divides(evaluator, program, &program.routines.try_index(index).unwrap().insts, at);
         }
         if !found {
             return;
         }
         self.routine = index;
-        let insts = program.routines[index].insts.take();
+        let insts = program.routines.try_index(index).unwrap().insts.take();
         for at in 0..insts.len {
             if !self.divides(evaluator, program, &insts, at) {
                 self.output.push(insts[at]);
                 continue;
             }
-            if reads(&insts, &program.arguments, insts[at - 1].to.slot) == 1 {
+            if reads(&insts, &program.arguments, insts.try_index(at - 1).unwrap().to.slot) == 1 {
                 self.output.pop();
             }
             self.like = insts[at];
-            self.divide(program, number(&program.bytes, insts[at - 1]), evaluator.ops.index(insts[at].number).quotient);
+            self.divide(program, number(&program.bytes, *insts.try_index(at - 1).unwrap()), evaluator.ops.try_index(insts[at].number).unwrap().quotient);
         }
-        program.routines[index].insts = self.output.take();
+        program.routines.try_index(index).unwrap().insts = self.output.take();
     }
 
     mut method& divide(program: &mut Program, divisor: u64, quotient: bool) {
-        let value = program.arguments[self.like.list];
+        let value = *program.arguments.try_index(self.like.list).unwrap();
         let result = Sized { place: self.like.to, size: self.like.size, ty: self.like.ty };
         let levels = halvings(divisor);
         if divisor & (divisor - 1) == 0 {
@@ -113,8 +113,8 @@ impl Divisions {
     }
 
     mut method& fresh(program: &mut Program) -> Sized {
-        program.routines[self.routine].slots.push(Storage { size: 8, alignment: 8, incoming: Option(usize)::none(), ty: self.word, name: "", at: self.like.at });
-        Sized { place: Place { slot: program.routines[self.routine].slots.len - 1, offset: 0 }, size: 8, ty: self.word }
+        program.routines.try_index(self.routine).unwrap().slots.push(Storage { size: 8, alignment: 8, incoming: Option(usize)::none(), ty: self.word, name: "", at: self.like.at });
+        Sized { place: Place { slot: program.routines.try_index(self.routine).unwrap().slots.len - 1, offset: 0 }, size: 8, ty: self.word }
     }
 
     mut method& literal(program: &mut Program, value: u64) -> Sized {
@@ -157,7 +157,7 @@ fn halvings(divisor: u64) -> u64 {
 fn number(bytes: &Vec(u8), literal: Inst) -> u64 {
     let value: u64 = 0;
     for i in 0..literal.count {
-        value = value | (bytes[literal.list + i] as u64) << (i as u64 * 8);
+        value = value | (*bytes.try_index(literal.list + i).unwrap() as u64) << (i as u64 * 8);
     }
     value
 }
@@ -169,7 +169,7 @@ fn reads(insts: &Vec(Inst), arguments: &Vec(Sized), slot: usize) -> usize {
         let kind = inst.kind;
         if kind == Inst::OP || kind == Inst::CALL {
             for i in 0..inst.count {
-                count += (arguments.index(inst.list + i).place.slot == slot) as usize;
+                count += (arguments.try_index(inst.list + i).unwrap().place.slot == slot) as usize;
             }
         } else if kind == Inst::ADDRESS || (kind == Inst::COPY && inst.size != 0) || kind == Inst::IF || kind == Inst::RETURN {
             count += (inst.from.slot == slot) as usize;

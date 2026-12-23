@@ -1,0 +1,67 @@
+use machine::asm::*;
+use machine::float_ops::*;
+use machine::register::*;
+
+const BYTES_TO_WORDS: Byte = 0x60;
+const WORDS_TO_PAIRS: Byte = 0x61;
+const HIGH_BYTES_TO_WORDS: Byte = 0x68;
+const HALVES_TO_WHOLE: Byte = 0x6C;
+const SHUFFLE: Byte = 0x70;
+const EQUAL_BYTES: Byte = 0x74;
+const TOP_BITS: Byte = 0xD7;
+const VECTOR_AND: Byte = 0xDB;
+const VECTOR_OR: Byte = 0xEB;
+const VECTOR_XOR: Byte = 0xEF;
+const PAIR_PRODUCTS: Byte = 0xF5;
+const BYTE_DISTANCES: Byte = 0xF6;
+const SWAP_HALVES: Byte = 0x4E;
+
+ideal fn lane_add(lane: Integer) -> Byte {
+    if lane == 8 { 0xD4 } else { Byte::from(0xFC + lane / 2) }
+}
+
+ideal fn lane_sub(lane: Integer) -> Byte {
+    if lane == 8 { 0xFB } else { Byte::from(0xF8 + lane / 2) }
+}
+
+ideal fn vector(opcode: Byte, to: Register, from: Register) -> list(Byte) {
+    [0x66] ++ packed(opcode, to, from)
+}
+
+ideal fn lanewise(opcode: Byte) -> fn {
+    ideal fn(result: Register, a: Register, b: Register) -> list(Byte) {
+        float_move(result, a) ++ vector(opcode, result, b)
+    }
+}
+
+ideal fn against_zero(opcode: Byte) -> fn {
+    ideal fn(result: Register, a: Register) -> list(Byte) {
+        float_move(result, a) ++ vector(VECTOR_XOR, XMM1, XMM1) ++ vector(opcode, result, XMM1)
+    }
+}
+
+ideal fn spread(lane: Integer) -> fn {
+    ideal fn(result: Register, value: Register) -> list(Byte) {
+        let bytes: list(Byte) = if lane == 1 { vector(BYTES_TO_WORDS, result, result) } else { [] };
+        let words: list(Byte) = if lane <= 2 { vector(WORDS_TO_PAIRS, result, result) } else { [] };
+        let rest = if lane == 8 { vector(HALVES_TO_WHOLE, result, result) } else { vector(SHUFFLE, result, result) ++ [0] };
+        to_float(result, value, 8) ++ bytes ++ words ++ rest
+    }
+}
+
+ideal fn joined(result: Register, low: Register, high: Register) -> list(Byte) {
+    let spare = if result.code == XMM0.code { XMM1 } else { XMM0 };
+    to_float(result, low, 8) ++ to_float(spare, high, 8) ++ vector(HALVES_TO_WHOLE, result, spare)
+}
+
+ideal fn low_bits(result: Register, a: Register) -> list(Byte) {
+    from_float(result, a, 8)
+}
+
+ideal fn high_bits(result: Register, a: Register) -> list(Byte) {
+    vector(SHUFFLE, XMM1, a) ++ [SWAP_HALVES] ++ from_float(result, XMM1, 8)
+}
+
+ideal fn equal_bytes(result: Register, a: Register, b: Register) -> list(Byte) {
+    float_move(XMM0, a) ++ vector(EQUAL_BYTES, XMM0, b) ++ vector(TOP_BITS, result, XMM0)
+}

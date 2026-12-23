@@ -25,7 +25,7 @@ Code days and the wasm32 tests.
 | Evaluate | `evaluator`, `types`, `value`, `builtins` | Runs ideal code: types, constants, the functions an `ideal fn` returns, and the target's own functions |
 | Lower | `lowering`, `inst`, `routine` | Every function reachable from `main` becomes a routine: instructions over slots in a frame. So does every other function in the program's own files, so that it is checked; `ideal fn`s and what they return are checked where they are used. Contracts, facts and casts become proof instructions between `GHOST` and `REAL` |
 | Check | `check`, `borrows`, `areas`, `ownership`, `summary` | Moves, drops and references. Leaves one summary per routine: what it frees, writes and keeps |
-| Verify | `verifier`, `cell` | Runs each routine symbolically and hands every obligation to the prover. Then strips the proof instructions |
+| Verify | `verifier`, `cell` | Runs each routine symbolically and hands every obligation to the prover. A routine of a generic is run once, with its parameters abstract. Then strips the proof instructions |
 | Prove | `prover`, `terms`, `classes`, `inequalities`, `elimination` | Bounded: equality classes, linear inequalities, a few case splits. It gives up rather than search |
 | Inline | `inline`, `chains`, `locals`, `pieces`, `repeats`, `sweep`, `flags`, `divisions`, `sinks`, `forward`, `selects` | Splices small routines into their callers and drops what nothing calls; a routine that calls nothing also goes into callers that are already large, even from inside a spliced routine, while its copies add at most `GROWTH` instructions. A chain of `&&` or `||` in a condition branches at each test, and a block nothing branches out of is dropped. A read of a copy reads the original while neither is written, and a copy out of a slot nothing writes is dropped. A float divided by a literal power of two is multiplied by its inverse. A load or store through a pointer that only ever points at one local becomes a copy. A struct slot whose address nobody takes is split into one slot per piece, so each can live in a register. Equal float literals share a slot, and an operation on machine values that was already computed from the same operands is not computed again: an operation declared inside a machine type is taken to be a function of its operands, as the verifier takes it; a system call is not. A load is not repeated while no store, returning call or memory operation comes between it and an equal one. A write to a slot nothing reads is dropped. An `if` on a one-byte slot whose value is known on every path to it is replaced by the arm it takes, a branch to a block that is followed by such a test goes where the test would send it, and what follows a branch is dropped. An unsigned division or remainder by a literal becomes a shift or a mask when the literal is a power of two, and otherwise a multiplication by its inverse (`mul_high`, where the machine has one). A computation an early `return` does not need moves below it. An instruction whose result is only copied on writes where the copy went, and a literal moves next to the operation that takes it. A `!` of a comparison becomes the opposite comparison. A comparison whose only use is an `if` that just branches becomes its opposite (`==` and `!=` always, the orderings unless the type is a float), so the branch is one jump. On a register machine, an `if` whose two arms do the same work on different operands becomes one copy of that work on operands picked by a conditional move (`selects`, the machine's `move_unless_zero`); an `if` that only picks a value stays a branch |
 | Emit | `backend`, `stack_backend` | Asks the machine for the bytes of each instruction and the platform for the file around them |
@@ -34,6 +34,32 @@ A routine is checked and verified against the summaries and contracts of
 what it calls, never their bodies. Routines with nothing to prove are not
 verified; a fact the compiler hands out, such as the one a `for` gives its
 counter, is not something to prove.
+
+## A generic is verified once
+
+Before the first `Vec<usize>` is lowered, `Vec` is applied to an abstract
+`T` and every member of that instance is lowered, checked and verified. The
+abstract `T` is the worst case of a type: it is opaque bytes of unknown size
+that may own, lend and write, it has only its bounds' members, and
+`size_of(T)` and `needs_drop(T)` lower to unknown values, so both arms of an
+`if` on them are verified. What it calls is lowered for the same `T`, so the
+summaries the proof relies on cover what any type could do.
+
+The verifier then skips a routine of `Vec<usize>` when the same declaration
+was verified in the abstract instance. It does not skip, and so verifies the
+routine for that type as before, when:
+
+- a type argument holds a `shared` pointer (the abstract `T` is taken not to)
+  or is itself a union (its members would join the body's own unions);
+- the abstract routine calls, however indirectly, a bound's member, which
+  has no body to take a summary from;
+- the routine has a call whose references the borrow check could not tell
+  apart, which only the verifier can settle;
+- the routine has more to prove or more calls than the abstract one;
+- the routine is not in the abstract instance at all: a `const` member, a
+  function literal nobody abstract calls, or anything inside an `ideal fn`.
+
+Routines are still lowered, borrow-checked and emitted for each type.
 
 ## The compiler knows no machine
 
@@ -50,7 +76,8 @@ platforms/wasm32-wasi/
 A machine that defines `registers` gets `backend`, any other gets
 `stack_backend`. Every value has a place in the frame. `backend` gives a
 local or parameter of 1, 2, 4 or 8 bytes a register for its whole life
-instead (`homes`), unless its address is taken or an operation that needs
+instead (`homes`), and so one of any size whose type the machine made with
+`float:`, unless its address is taken or an operation that needs
 the register falls inside that life. A call preserves half the registers: a
 routine saves the ones it uses, and a value that lives across a call takes
 one of those. When registers run out the lighter value loses its; the
@@ -68,9 +95,9 @@ ordinary Evergreen, loaded from the directory given by `--root`.
 
 ## Where the time goes
 
-Compiling the compiler: borrow analysis about a third, verifying and proving
-about a third, parsing through lowering about 10%, the rest inlining and
-emitting. Every `Vec(T)` method is proven again for each `T`.
+Compiling the compiler: borrow analysis over a third, verifying and proving
+about 15%, parsing through lowering about 10%, the rest inlining and
+emitting.
 
 The borrow analysis does little work per call; its cost is the code this
 compiler emits for itself. A program runs 1 to 2.6 times the instructions

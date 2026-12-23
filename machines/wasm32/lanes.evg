@@ -1,0 +1,50 @@
+use machine::types::*;
+
+const EVEN: u64 = 0x00FF00FF00FF00FF;
+const WORD_ONES: u64 = 0x0001000100010001;
+const LOW_SEVEN: u64 = 0x7F7F7F7F7F7F7F7F;
+const BYTE_ONES: u64 = 0x0101010101010101;
+const GATHER: u64 = 0x0102040810204080;
+
+fn total(bytes: u64) -> u64 {
+    (((bytes & EVEN) + ((bytes >> 8) & EVEN)) * WORD_ONES) >> 48
+}
+
+fn widened(bytes: u64) -> u64 {
+    let pairs = (bytes | (bytes << 16)) & 0x0000FFFF0000FFFF;
+    (pairs | (pairs << 8)) & EVEN
+}
+
+fn product(a: u64, b: u64, lane: u64) -> u32 {
+    ((a >> (16 * lane)) as i16 as i32 * (b >> (16 * lane)) as i16 as i32) as u32
+}
+
+fn products(a: u64, b: u64) -> u64 {
+    (product(a, b, 0) + product(a, b, 1)) as u64 | ((product(a, b, 2) + product(a, b, 3)) as u64 << 32)
+}
+
+fn same(a: u64, b: u64) -> u64 {
+    let differing = a ^ b;
+    let equal = !(((differing & LOW_SEVEN) + LOW_SEVEN) | differing) & (BYTE_ONES << 7);
+    ((equal >> 7) * GATHER) >> 56
+}
+
+fn byte_sums(bytes: u8x16) -> u64x2 {
+    u64x2::halves(total(bytes.low), total(bytes.high))
+}
+
+fn widen_low(bytes: u8x16) -> u16x8 {
+    u16x8::halves(widened(bytes.low & 0xFFFFFFFF), widened(bytes.low >> 32))
+}
+
+fn widen_high(bytes: u8x16) -> u16x8 {
+    u16x8::halves(widened(bytes.high & 0xFFFFFFFF), widened(bytes.high >> 32))
+}
+
+fn pair_products(a: u16x8, b: u16x8) -> u32x4 {
+    u32x4::halves(products(a.low, b.low), products(a.high, b.high))
+}
+
+fn matching(a: u8x16, b: u8x16) -> u16 {
+    (same(a.low, b.low) | (same(a.high, b.high) << 8)) as u16
+}

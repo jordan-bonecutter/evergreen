@@ -1,6 +1,8 @@
-use common::bytes::word;
+use common::bytes::block;
+use machine::lanes::matching;
 
 const LONGEST = 258;
+const ALL: u16 = 0xFFFF;
 
 type Repeat = struct {
     at: usize;
@@ -17,12 +19,12 @@ impl Repeat {
         let most = (data.len - at).min(LONGEST);
         let len: usize = 0;
         fact inside = len <= most && most <= data.len - at;
-        while most - len >= 8 {
-            let differing = word(data, at + len) ^ word(data, at - distance + len);
-            if differing != 0 {
-                return Self { at: at, distance: distance, len: len + (differing.trailing_zeros() >> 3) as usize };
+        while most - len >= 16 {
+            let same = matching(block(data, at + len), block(data, at - distance + len));
+            if same != ALL {
+                return Self { at: at, distance: distance, len: len + (!same).trailing_zeros() as usize };
             }
-            len += 8;
+            len += 16;
         }
         while len < most && data.data[at + len] == data.data[at - distance + len] {
             len += 1;
