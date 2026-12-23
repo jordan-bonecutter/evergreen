@@ -16,7 +16,6 @@ leave after one run.
 - No way to view an `Option(String)` as an `Option(str)` without a helper (`borrowed` in `std/url/url.evg`): needs `as_ref` and a `map` that does not need its type argument written (LAMBDAS.md open 5). workaround-forcing. open.
 - `Vec::truncate` promises nothing about `len`. `std/vec.evg`. workaround-forcing. open.
 - A type with a `&T` field is refused only once something uses it. silent-accept (minor). open.
-- PROOF.md is a take4 proposal (it measures `selfhost` and `DefaultVec`); its status note now says what exists. doc-drift. needs Jordan (keep, move or drop).
 
 ## Fixed this run
 
