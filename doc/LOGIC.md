@@ -522,6 +522,35 @@ struct, a tuple, a closure, an array or a union (so an `Option(&T)` and a
 `Vec`), and a generic `T`. Read the part you need instead: `(*count)@name`,
 `items.len@name`.
 
+A write inside a range other things are known about is where a marker pays.
+Opening a gap moves every element once, and the loop's facts must say where
+each one came from (`tests/marker_insert.evg`):
+
+```evg
+fn insert(to: &mut array_head(u8, n: ideal room), room: usize, count: usize, gap: usize, value: u8)
+    where gap <= count && count < room
+    ensures to[gap] == value
+    ensures forall(i: Integer) where 0 <= i && i < gap { to[i] == old(to[i]) }
+    ensures forall(i: Integer) where gap <= i && i < count { to[i + 1] == old(to[i]) }
+{
+    @start;
+    let at = count;
+    fact inside = gap <= at && at <= count;
+    fact below = forall(i: Integer) where 0 <= i && i <= at { to[i] == (to@start)[i] };
+    fact above = forall(i: Integer) where at <= i && i < count { to[i + 1] == (to@start)[i] };
+    while at > gap {
+        to[at] = to[at - 1];
+        at -= 1;
+    }
+    to[gap] = value;
+}
+```
+
+Seventeen lines: four of contract, the marker and three loop facts, no hint
+in the loop body and no lemma. Without the marker the loop facts have no
+name for the values on entry (`old` is an `ensures` word), so the function
+would need a second run holding a copy.
+
 How it works: the read is checked as if it were written at the marker, and
 its result kept in a ghost local. So it sees only the names in scope at the
 marker, and it costs what the same proposition written there would cost. A

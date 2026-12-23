@@ -18,6 +18,7 @@ type Prover = struct {
     literals: Vec(usize);
     applications: Vec(usize);
     frontier: Vec(usize);
+    leaves: Vec(usize);
     open: Vec(usize);
     seen: Vec(usize);
     stamp: usize;
@@ -32,7 +33,7 @@ impl Prover {
     const CASES = 8;
 
     fn new() -> Self {
-        let prover = Self { terms: Terms::new(), classes: Classes::new(), inequalities: Inequalities::new(), watching: Index::new(), triggers: Vec(Trigger)::new(), matching: Index::new(), about: Index::new(), marks: Vec(Mark)::new(), literals: Vec(usize)::new(), applications: Vec(usize)::new(), frontier: Vec(usize)::new(), open: Vec(usize)::new(), seen: Vec(usize)::new(), stamp: 0, blocker: 0, mirrors: Vec(usize)::new(), plain: false };
+        let prover = Self { terms: Terms::new(), classes: Classes::new(), inequalities: Inequalities::new(), watching: Index::new(), triggers: Vec(Trigger)::new(), matching: Index::new(), about: Index::new(), marks: Vec(Mark)::new(), literals: Vec(usize)::new(), applications: Vec(usize)::new(), frontier: Vec(usize)::new(), leaves: Vec(usize)::new(), open: Vec(usize)::new(), seen: Vec(usize)::new(), stamp: 0, blocker: 0, mirrors: Vec(usize)::new(), plain: false };
         prover.marks.push(prover.snapshot());
         prover
     }
@@ -538,7 +539,11 @@ impl Prover {
         for i in first..self.literals.len {
             let atom = *self.literals.try_index(i).unwrap();
             if self.unseen(atom) {
-                self.frontier.push(atom);
+                if self.terms.all.try_index(atom).unwrap().kind == Term::APPLY {
+                    self.frontier.push(atom);
+                } else {
+                    self.leaves.push(atom);
+                }
             }
         }
         self.literals.truncate(first);
@@ -547,12 +552,18 @@ impl Prover {
     mut method& sweep(goal: usize) {
         self.stamp += 1;
         self.frontier.clear();
+        self.leaves.clear();
         self.open.clear();
         self.reach(goal);
         let visited: usize = 0;
+        let waiting: usize = 0;
         let fired: usize = 0;
-        while visited < self.frontier.len {
-            let at = self.about.first(self.frontier[visited]);
+        while visited < self.frontier.len || waiting < self.leaves.len {
+            if visited == self.frontier.len {
+                self.frontier.push(*self.leaves.try_index(waiting).unwrap());
+                waiting += 1;
+            }
+            let at = self.about.first(*self.frontier.try_index(visited).unwrap());
             while at != 0 && fired < SWEPT {
                 let entry = *self.about.entries.try_index(at).unwrap();
                 if self.unseen(entry.item) {
