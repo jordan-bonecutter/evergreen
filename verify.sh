@@ -13,6 +13,9 @@ echo "fixed point"
 mv build/evergreen-lsp.next build/evergreen-lsp
 EVG=build/stage2 bash tests/run.sh
 EVG=$PWD/build/stage2 bash aoc/2025/check.sh
+for example in examples/rattle/*/check.sh; do
+	bash "$example" "$PWD/build/stage2"
+done
 for source in tests/*.evg; do
 	name=$(basename "$source" .evg)
 	./build/stage2 "$source" --machine wasm32 --platform wasm32-wasi -o "build/wasm/$name.wasm"
