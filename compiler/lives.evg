@@ -1,0 +1,81 @@
+use inst::Inst;
+use routine::Routine;
+use sized::Sized;
+
+type Lives = struct {
+    ends: Vec(usize);
+    looped: Vec(usize);
+    limit: usize;
+};
+
+impl Lives {
+    const LEAST = 32;
+
+    fn new() -> Self {
+        Self { ends: Vec(usize)::new(), looped: Vec(usize)::new(), limit: LEAST }
+    }
+
+    mut method& measure(routine: &Routine, arguments: &Vec(Sized)) {
+        self.ends.clear();
+        self.looped.clear();
+        self.limit = LEAST;
+        for slot in 0..routine.slots.len {
+            self.ends.push(if routine.slots.index(slot).incoming.is_some() { usize::MAX } else { 0 });
+        }
+        let depth: usize = 0;
+        let loops: usize = 0;
+        let outer: usize = 0;
+        for at in 0..routine.insts.len {
+            let inst = *routine.insts.index(at);
+            if inst.opens() {
+                if inst.kind == Inst::LOOP && loops == 0 {
+                    outer = depth;
+                    loops = 1;
+                }
+                depth += 1;
+            } else if inst.kind == Inst::END && depth > 0 {
+                depth -= 1;
+                if loops != 0 && depth == outer {
+                    loops = 0;
+                    for i in 0..self.looped.len {
+                        reach(&mut self.ends, *self.looped.try_index(i).unwrap(), at);
+                    }
+                    self.looped.clear();
+                }
+            }
+            self.mention(inst.to.slot, at, loops != 0);
+            self.mention(inst.from.slot, at, loops != 0);
+            self.mention(inst.pointer.slot, at, loops != 0);
+            if inst.kind == Inst::OP || inst.kind == Inst::CALL {
+                for i in 0..inst.count {
+                    let argument = arguments.try_index(inst.list + i);
+                    if argument.is_some() {
+                        self.mention(argument.unwrap().place.slot, at, loops != 0);
+                    }
+                }
+            }
+        }
+        for i in 0..self.looped.len {
+            reach(&mut self.ends, *self.looped.try_index(i).unwrap(), usize::MAX);
+        }
+    }
+
+    mut method& mention(slot: usize, at: usize, looping: bool) {
+        if looping {
+            self.looped.push(slot);
+        } else {
+            reach(&mut self.ends, slot, at);
+        }
+    }
+
+    method& over(slot: usize, at: usize) -> bool {
+        let end = self.ends.try_index(slot);
+        end.is_some() && *end.unwrap() < at
+    }
+}
+
+fn reach(ends: &mut Vec(usize), slot: usize, at: usize) {
+    if slot < ends.len && ends[slot] < at {
+        ends[slot] = at;
+    }
+}

@@ -10,6 +10,7 @@ use giant::Giant;
 use inst::Inst;
 use object::Object;
 use integer::Integer128;
+use lives::Lives;
 use lowering::Lowering;
 use operator::*;
 use origin::Origin;
@@ -71,6 +72,7 @@ type Verifier = struct {
     asked: Option(usize);
     once: HashMap(usize, usize);
     products: Vec(Factored);
+    lives: Lives;
 };
 
 impl Verifier {
@@ -133,6 +135,7 @@ impl Verifier {
             valued: false,
             asked: Option(usize)::none(),
             once: HashMap(usize, usize)::new(),
+            lives: Lives::new(),
             products: Vec(Factored)::new(),
         }
     }
@@ -311,6 +314,7 @@ impl Verifier {
         self.live = true;
         self.current = index;
         self.locals = self.lowering.program.routines.try_index(index).unwrap().slots.len;
+        self.lives.measure(self.lowering.program.routines.try_index(index).unwrap(), &self.lowering.program.arguments);
         self.borrows.attend(self.lowering, index);
         self.region(self.locals, false);
         if self.promised(index) {
@@ -336,7 +340,25 @@ impl Verifier {
             } else if self.live {
                 self.step(inst);
             }
+            if self.cells.len >= self.lives.limit {
+                self.prune(i);
+            }
         }
+    }
+
+    mut method& prune(at: usize) {
+        let kept: usize = 0;
+        for i in 0..self.cells.len {
+            let cell = self.cells[i];
+            if cell.region < self.locals && self.lives.over(cell.region, at) && !self.exposed.try_index(cell.region).unwrap().shared {
+                self.exposed.try_index(cell.region).unwrap().held -= 1;
+            } else {
+                *self.cells.try_index(kept).unwrap() = cell;
+                kept += 1;
+            }
+        }
+        self.cells.truncate(kept);
+        self.lives.limit = usize::max(Lives::LEAST, 2 * kept);
     }
 
     mut method& instance(inst: Inst) -> Object {
