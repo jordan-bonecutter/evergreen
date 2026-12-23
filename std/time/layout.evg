@@ -1,0 +1,214 @@
+use core::bytes::zeros;
+use std::time::date::Date;
+use std::time::date_time::DateTime;
+use std::time::fields::Fields;
+use std::time::time_of_day::TimeOfDay;
+
+ideal fn digits(letter: Byte) -> Integer {
+    if letter == 'Y' {
+        return 4;
+    }
+    if letter == 'f' {
+        return 9;
+    }
+    if letter == 'm' || letter == 'd' || letter == 'H' || letter == 'M' || letter == 'S' {
+        return 2;
+    }
+    fail("a layout knows %Y %m %d %H %M %S %f and %%, not %", [letter])
+}
+
+ideal fn dated(letter: Byte) -> Boolean {
+    letter == 'Y' || letter == 'm' || letter == 'd'
+}
+
+ideal fn holds(T: type, letter: Byte) -> Boolean {
+    if dated(letter) { T == Date || T == DateTime } else { T == TimeOfDay || T == DateTime }
+}
+
+ideal fn width(T: type, layout: list(Byte), at: Integer) -> Integer {
+    if at == layout.len() {
+        return 0;
+    }
+    if layout[at] != '%' {
+        return 1 + width(T, layout, at + 1);
+    }
+    if at + 1 == layout.len() {
+        fail("the layout `", layout, "` ends in a lone %");
+    }
+    if layout[at + 1] == '%' {
+        return 1 + width(T, layout, at + 2);
+    }
+    let count = digits(layout[at + 1]);
+    if !holds(T, layout[at + 1]) {
+        fail("the layout `", layout, "` asks for %", [layout[at + 1]], ", which this type does not hold");
+    }
+    count + width(T, layout, at + 2)
+}
+
+ideal fn names(layout: list(Byte), letter: Byte, at: Integer) -> Boolean {
+    if at + 1 >= layout.len() {
+        return false;
+    }
+    if layout[at] != '%' {
+        return names(layout, letter, at + 1);
+    }
+    layout[at + 1] == letter || names(layout, letter, at + 2)
+}
+
+ideal fn complete(T: type, layout: list(Byte)) -> Boolean {
+    let date = names(layout, 'Y', 0) && names(layout, 'm', 0) && names(layout, 'd', 0);
+    let time = names(layout, 'H', 0) && names(layout, 'M', 0);
+    (date || T == TimeOfDay) && (time || T == Date)
+}
+
+ideal fn load(letter: Byte) -> fn {
+    if letter == 'Y' {
+        return fn(fields: &Fields) -> usize { fields.year };
+    }
+    if letter == 'm' {
+        return fn(fields: &Fields) -> usize { fields.month };
+    }
+    if letter == 'd' {
+        return fn(fields: &Fields) -> usize { fields.day };
+    }
+    if letter == 'H' {
+        return fn(fields: &Fields) -> usize { fields.hour };
+    }
+    if letter == 'M' {
+        return fn(fields: &Fields) -> usize { fields.minute };
+    }
+    if letter == 'S' {
+        return fn(fields: &Fields) -> usize { fields.second };
+    }
+    fn(fields: &Fields) -> usize { fields.nanosecond }
+}
+
+ideal fn store(letter: Byte) -> fn {
+    if letter == 'Y' {
+        return fn(fields: &mut Fields, value: usize) { fields.year = value; };
+    }
+    if letter == 'm' {
+        return fn(fields: &mut Fields, value: usize) { fields.month = value; };
+    }
+    if letter == 'd' {
+        return fn(fields: &mut Fields, value: usize) { fields.day = value; };
+    }
+    if letter == 'H' {
+        return fn(fields: &mut Fields, value: usize) { fields.hour = value; };
+    }
+    if letter == 'M' {
+        return fn(fields: &mut Fields, value: usize) { fields.minute = value; };
+    }
+    if letter == 'S' {
+        return fn(fields: &mut Fields, value: usize) { fields.second = value; };
+    }
+    fn(fields: &mut Fields, value: usize) { fields.nanosecond = value; }
+}
+
+ideal fn blank(layout: list(Byte), at: Integer) -> list(Byte) {
+    if at == layout.len() {
+        return [];
+    }
+    if layout[at] != '%' {
+        return [layout[at]] ++ blank(layout, at + 1);
+    }
+    if layout[at + 1] == '%' {
+        return "%" ++ blank(layout, at + 2);
+    }
+    zeros(digits(layout[at + 1])) ++ blank(layout, at + 2)
+}
+
+ideal fn writer(size: Integer, layout: list(Byte), at: Integer, to: Integer) -> fn {
+    if at == layout.len() {
+        return fn(fields: &Fields, text: &mut array(u8, size)) { };
+    }
+    if layout[at] != '%' || layout[at + 1] == '%' {
+        return writer(size, layout, if layout[at] == '%' { at + 2 } else { at + 1 }, to + 1);
+    }
+    let count = digits(layout[at + 1]);
+    let read = load(layout[at + 1]);
+    let rest = writer(size, layout, at + 2, to + count);
+    let put = digit_writer(size, to + count - 1, count);
+    fn(fields: &Fields, text: &mut array(u8, size)) {
+        put(text, read(fields));
+        rest(fields, text);
+    }
+}
+
+ideal fn digit_writer(size: Integer, last: Integer, count: Integer) -> fn {
+    if count == 1 {
+        return fn(text: &mut array(u8, size), value: usize) {
+            text[last] = '0' + (value % 10) as u8;
+        };
+    }
+    let higher = digit_writer(size, last - 1, count - 1);
+    fn(text: &mut array(u8, size), value: usize) {
+        let rest = value / 10;
+        text[last] = '0' + (value - rest * 10) as u8;
+        higher(text, rest);
+    }
+}
+
+ideal fn digit_reader(size: Integer, from: Integer, count: Integer) -> fn {
+    if count == 0 {
+        return fn(text: str, value: &mut usize) -> bool where text.len == size { true };
+    }
+    let later = digit_reader(size, from + 1, count - 1);
+    fn(text: str, value: &mut usize) -> bool where text.len == size {
+        let digit = text.data[from] - '0';
+        if digit > 9 {
+            return false;
+        }
+        *value = *value * 10 + digit as usize;
+        later(text, value)
+    }
+}
+
+ideal fn reader(size: Integer, layout: list(Byte), at: Integer, from: Integer) -> fn {
+    if at == layout.len() {
+        return fn(text: str, fields: &mut Fields) -> bool where text.len == size { true };
+    }
+    if layout[at] != '%' || layout[at + 1] == '%' {
+        let rest = reader(size, layout, if layout[at] == '%' { at + 2 } else { at + 1 }, from + 1);
+        return fn(text: str, fields: &mut Fields) -> bool where text.len == size {
+            text.data[from] == layout[at] && rest(text, fields)
+        };
+    }
+    let count = digits(layout[at + 1]);
+    let write = store(layout[at + 1]);
+    let rest = reader(size, layout, at + 2, from + count);
+    let take = digit_reader(size, from, count);
+    fn(text: str, fields: &mut Fields) -> bool where text.len == size {
+        let value: usize = 0;
+        if !take(text, &mut value) {
+            return false;
+        }
+        write(fields, value);
+        rest(text, fields)
+    }
+}
+
+ideal fn formatter(T: type, layout: list(Byte)) -> fn {
+    let size = width(T, layout, 0);
+    let write = writer(size, layout, 0, 0);
+    fn(value: &T, to: &mut String) {
+        let text: array(u8, size) = blank(layout, 0);
+        write(&value.fields(), &mut text);
+        to.push_str(str { data: &text[0..size], len: size });
+    }
+}
+
+ideal fn parser(T: type, layout: list(Byte)) -> fn {
+    let size = width(T, layout, 0);
+    if !complete(T, layout) {
+        fail("the layout `", layout, "` leaves part of this type unread");
+    }
+    let read = reader(size, layout, 0, 0);
+    fn(text: str) -> Option(T) {
+        let fields = Fields::new();
+        if text.len != size || !read(text, &mut fields) {
+            return Option(T)::none();
+        }
+        T::from_fields(&fields)
+    }
+}
