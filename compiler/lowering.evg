@@ -1,6 +1,7 @@
 use applied::Applied;
 use builtin;
 use capture::Capture;
+use captures::Captures;
 use encode::encode;
 use evaluator::Evaluator;
 use flow;
@@ -77,12 +78,7 @@ type Lowering = struct {
     flipped: usize;
     entered: Vec(usize);
     recurring: Vec(usize);
-    bound: Vec(str);
-    origins: Vec(usize);
-    visible: usize;
-    caught: Vec(Capture);
-    captures: Vec(Capture);
-    closures: HashMap(usize, Span);
+    captures: Captures;
     captured: Span;
     enclosed: usize;
 };
@@ -143,12 +139,7 @@ impl Lowering {
             flipped: 0,
             entered: Vec(usize)::new(),
             recurring: Vec(usize)::new(),
-            bound: Vec(str)::new(),
-            origins: Vec(usize)::new(),
-            visible: 0,
-            caught: Vec(Capture)::new(),
-            captures: Vec(Capture)::new(),
-            closures: HashMap(usize, Span)::new(),
+            captures: Captures::new(),
             captured: Span { start: 0, count: 0 },
             enclosed: 0,
         }
@@ -520,7 +511,7 @@ impl Lowering {
             self.locals.push(Variable { name: name, operand: Operand::frame(ty, place, false) });
             incoming += padded(self.slots.try_index(place.slot).unwrap().size);
         }
-        if self.captures.len != 0 {
+        if self.captures.held.len != 0 {
             self.enclose(id);
         }
         self.nothing.place = self.slot(self.nothing.ty, declaration.at);
@@ -561,7 +552,7 @@ impl Lowering {
             let name = self.evaluator.binding(declaration.parameters, i).name;
             self.locals.push(Variable { name: name, operand: Operand::frame(ty, self.slot(ty, declaration.at), false) });
         }
-        if self.captures.len != 0 {
+        if self.captures.held.len != 0 {
             self.enclose(id);
         }
         self.nothing.place = self.slot(self.nothing.ty, declaration.at);
@@ -2486,21 +2477,21 @@ impl Lowering {
         if rank < self.enclosed || rank >= self.enclosed + self.captured.count {
             return found;
         }
-        let capture = *self.captures.try_index(self.captured.start + rank - self.enclosed).unwrap();
+        let capture = *self.captures.held.try_index(self.captured.start + rank - self.enclosed).unwrap();
         let held = self.field(self.locals.try_index(0).unwrap().operand, capture.name, at);
         Option(Operand)::some(if capture.borrowed { self.deref(held, at) } else { held })
     }
 
     mut method& enclose(id: usize) {
         let span = Span { start: 0, count: 0 };
-        let found = self.closures.get(&id);
+        let found = self.captures.closures.get(&id);
         if found.is_some() {
             span = *found.unwrap();
         }
         self.captured = span;
         self.enclosed = self.locals.len;
         for i in 0..span.count {
-            let capture = *self.captures.try_index(span.start + i).unwrap();
+            let capture = *self.captures.held.try_index(span.start + i).unwrap();
             self.locals.push(Variable { name: capture.name, operand: Operand::frame(capture.ty, Place::none(), false) });
         }
     }
@@ -2510,28 +2501,28 @@ impl Lowering {
             self.fail(at, "this exists only at compile time");
         }
         let declaration = *self.evaluator.tree.declarations.try_index(function.declaration).unwrap();
-        let start = self.captures.len;
+        let start = self.captures.held.len;
         let fields = Vec(usize)::new();
         let given = Vec(usize)::new();
-        for i in 0..self.caught.len {
-            let capture = *self.caught.try_index(i).unwrap();
+        for i in 0..self.captures.caught.len {
+            let capture = *self.captures.caught.try_index(i).unwrap();
             let plain = !self.owning(capture.ty) && !self.writes(capture.ty);
             capture.borrowed = capture.need == Capture::WRITES || !plain;
             let held = self.holding(capture);
-            let name = self.evaluator.tree.add(Node { kind: NAME, at: at, payload: Named { name: capture.name } });
+            let name = self.evaluator.tree.named(capture.name, at);
             let value = name;
             if capture.borrowed {
-                value = self.evaluator.tree.add(Node { kind: BORROW, at: at, payload: Borrow { mutable: capture.need == Capture::WRITES, constant: false, operand: name } });
+                value = self.evaluator.tree.lent(name, capture.need == Capture::WRITES, at);
             }
-            let known = self.evaluator.tree.add(Node { kind: KNOWN, at: at, payload: Known { ty: held } });
-            fields.push(self.evaluator.tree.add(Node { kind: BINDING, at: at, payload: Binding { name: capture.name, value: known } }));
-            given.push(self.evaluator.tree.add(Node { kind: BINDING, at: at, payload: Binding { name: capture.name, value: value } }));
-            self.captures.push(capture);
+            let known = self.evaluator.tree.known(held, at);
+            fields.push(self.evaluator.tree.bound(capture.name, known, at));
+            given.push(self.evaluator.tree.bound(capture.name, value, at));
+            self.captures.held.push(capture);
         }
-        let own = self.evaluator.tree.add(Node { kind: NAME, at: at, payload: Named { name: "Self" } });
-        let lent = self.evaluator.tree.add(Node { kind: BORROW, at: at, payload: Borrow { mutable: true, constant: false, operand: own } });
+        let own = self.evaluator.tree.named("Self", at);
+        let lent = self.evaluator.tree.lent(own, true, at);
         let parameters = Vec(usize)::new();
-        parameters.push(self.evaluator.tree.add(Node { kind: BINDING, at: at, payload: Binding { name: "closure", value: lent } }));
+        parameters.push(self.evaluator.tree.bound("closure", lent, at));
         for i in 0..self.evaluator.tree.count(declaration.parameters) {
             parameters.push(self.evaluator.tree.item(declaration.parameters, i));
         }
@@ -2547,8 +2538,8 @@ impl Lowering {
         self.evaluator.types.all.try_index(ty).unwrap().name = "fn";
         let call = self.evaluator.method_named(ty, "call", at).unwrap();
         self.evaluator.named.insert(ty, call);
-        self.closures.insert(call, Span { start: start, count: self.captures.len - start });
-        let known = self.evaluator.tree.add(Node { kind: KNOWN, at: at, payload: Known { ty: ty } });
+        self.captures.closures.insert(call, Span { start: start, count: self.captures.held.len - start });
+        let known = self.evaluator.tree.known(ty, at);
         let initializers = self.evaluator.tree.list(&given);
         self.literal(Literal { ty: known, fields: initializers }, at)
     }
@@ -2562,15 +2553,46 @@ impl Lowering {
     }
 
     mut method& catches(declaration: usize) -> bool {
-        self.caught.clear();
-        self.release(0);
+        self.captures.caught.clear();
+        self.captures.release(0);
         if self.locals.len != 0 {
             self.lambda(declaration);
         }
-        if self.caught.len != 0 {
+        while self.captures.visits.len != 0 {
+            let visit = self.captures.visits.pop().unwrap();
+            self.visit(visit.node, visit.how);
+        }
+        if self.captures.caught.len != 0 {
             self.evaluator.tree.declarations.try_index(declaration).unwrap().captures = true;
         }
-        self.caught.len != 0
+        self.captures.caught.len != 0
+    }
+
+    mut method& visit(node: usize, how: usize) {
+        if how == Capture::RELEASE {
+            self.captures.release(node);
+        } else if how == Capture::SEEN {
+            self.captures.visible = node;
+        } else if how == Capture::SCOPE {
+            self.scope(node);
+        } else if node != NONE {
+            self.used(node, how);
+        }
+    }
+
+    mut method& scope(node: usize) {
+        let found = self.evaluator.tree.nodes.try_index(node).unwrap();
+        if found.kind == LET || found.kind == CONST {
+            self.captures.scoped(Let::of(found).name, Let::of(found).value);
+        } else if found.kind == FOR {
+            self.captures.scoped(For::of(found).name, NONE);
+        } else if found.kind == EACH {
+            self.captures.scoped(Each::of(found).name, NONE);
+        } else if found.kind == FORALL {
+            self.captures.scoped(Forall::of(found).name, NONE);
+        } else {
+            self.captures.scoped("result", NONE);
+        }
     }
 
     mut method& lambda(index: usize) {
@@ -2578,58 +2600,37 @@ impl Lowering {
         if declaration.name != "" || declaration.ideal || declaration.is_op || declaration.body == NONE {
             return;
         }
-        let mark = self.bound.len;
+        let mark = self.captures.bound.len;
+        self.captures.later(mark, Capture::RELEASE);
         for i in 0..self.evaluator.tree.count(declaration.parameters) {
-            self.scoped(self.evaluator.binding(declaration.parameters, i).name, NONE);
+            self.captures.scoped(self.evaluator.binding(declaration.parameters, i).name, NONE);
         }
-        self.all_use(declaration.requires, Capture::READ);
-        self.uses(declaration.body, Capture::VALUE);
-        self.scoped("result", NONE);
-        self.all_use(declaration.ensures, Capture::READ);
-        self.release(mark);
+        self.later_all(declaration.ensures, Capture::READ);
+        self.captures.later(NONE, Capture::SCOPE);
+        self.captures.later(declaration.body, Capture::VALUE);
+        self.later_all(declaration.requires, Capture::READ);
     }
 
-    mut method& scoped(name: str, origin: usize) {
-        if self.visible == self.bound.len {
-            self.visible += 1;
-        }
-        self.bound.push(name);
-        self.origins.push(origin);
-    }
-
-    mut method& release(mark: usize) {
-        self.bound.truncate(mark);
-        self.origins.truncate(mark);
-        self.visible = usize::min(self.visible, mark);
-    }
-
-    method& binder(name: str) -> Option(usize) {
-        let i = usize::min(self.visible, self.bound.len);
+    mut method& later_all(list: usize, how: usize) {
+        let i = self.evaluator.tree.count(list);
         while i != 0 {
             i -= 1;
-            if *self.bound.try_index(i).unwrap() == name {
-                return Option(usize)::some(i);
+            let item = self.evaluator.tree.item(list, i);
+            let found = self.evaluator.tree.nodes.try_index(item).unwrap();
+            if found.kind == BINDING {
+                self.captures.later(Binding::of(found).value, how);
+            } else if found.kind != PIECE {
+                self.captures.later(item, how);
             }
         }
-        Option(usize)::none()
     }
 
     mut method& origin(binder: usize) -> usize {
-        let seen = self.visible;
-        self.visible = binder;
-        let ty = self.shape(*self.origins.try_index(binder).unwrap());
-        self.visible = seen;
+        let seen = self.captures.visible;
+        self.captures.visible = binder;
+        let ty = self.shape(*self.captures.origins.try_index(binder).unwrap());
+        self.captures.visible = seen;
         ty
-    }
-
-    mut method& through(binder: usize, how: usize) {
-        if how == Capture::READ || (how == Capture::VALUE && !self.loose(self.origin(binder))) {
-            return;
-        }
-        let seen = self.visible;
-        self.visible = binder;
-        self.uses(*self.origins.try_index(binder).unwrap(), Capture::WRITE);
-        self.visible = seen;
     }
 
     method& loose(ty: usize) -> bool {
@@ -2638,9 +2639,15 @@ impl Lowering {
     }
 
     mut method& catch(name: str, how: usize, at: usize) {
-        let binder = self.binder(name);
+        let binder = self.captures.binder(name);
         if binder.is_some() {
-            self.through(binder.unwrap(), how);
+            if how == Capture::WRITE || (how == Capture::VALUE && self.loose(self.origin(binder.unwrap()))) {
+                let seen = self.captures.visible;
+                self.captures.later(seen, Capture::SEEN);
+                self.captures.visible = binder.unwrap();
+                let origin = *self.captures.origins.try_index(binder.unwrap()).unwrap();
+                self.captures.later(origin, Capture::WRITE);
+            }
             return;
         }
         let held = self.local(name);
@@ -2648,41 +2655,11 @@ impl Lowering {
             return;
         }
         let ty = held.unwrap().ty;
-        let need: usize = Capture::READS;
-        if how == Capture::WRITE || (how == Capture::VALUE && !self.owning(ty) && self.writes(ty)) {
-            need = Capture::WRITES;
-        } else if how == Capture::VALUE && self.owning(ty) {
+        if how == Capture::VALUE && self.owning(ty) {
             self.fail(at, "this moves `{name}` out of the closure, which may be called again");
         }
-        for i in 0..self.caught.len {
-            if self.caught[i].name == name {
-                let most = usize::max(self.caught[i].need, need);
-                self.caught.try_index(i).unwrap().need = most;
-                return;
-            }
-        }
-        self.caught.push(Capture { name: name, ty: ty, need: need, borrowed: false });
-    }
-
-    mut method& uses(node: usize, how: usize) {
-        if node == NONE {
-            return;
-        }
-        self.descend(node);
-        self.used(node, how);
-        self.depth -= 1;
-    }
-
-    mut method& all_use(list: usize, how: usize) {
-        for i in 0..self.evaluator.tree.count(list) {
-            let item = self.evaluator.tree.item(list, i);
-            let found = *self.evaluator.tree.nodes.try_index(item).unwrap();
-            if found.kind == BINDING {
-                self.uses(Binding::of(&found).value, how);
-            } else if found.kind != PIECE {
-                self.uses(item, how);
-            }
-        }
+        let writes = how == Capture::WRITE || (how == Capture::VALUE && self.writes(ty));
+        self.captures.catch(name, ty, if writes { Capture::WRITES } else { Capture::READS });
     }
 
     mut method& used(node: usize, how: usize) {
@@ -2691,175 +2668,124 @@ impl Lowering {
         let place = usize::max(how, Capture::READ);
         if kind == NAME {
             self.catch(Named::of(found).name, how, found.at);
-            return;
-        }
-        if kind == FIELD {
+        } else if kind == FIELD {
             let base = Access::of(found).base;
-            self.uses(base, if how == Capture::VALUE { self.partly(node) } else { how });
-            return;
-        }
-        if kind == INDEX {
-            let index = Index::of(found);
-            self.uses(index.base, place);
-            self.uses(index.index, Capture::VALUE);
-            return;
-        }
-        if kind == UNARY {
-            let unary = Unary::of(found);
-            self.uses(unary.operand, if unary.operator == DEREF { place } else { Capture::READ });
-            return;
-        }
-        if kind == BORROW {
-            let borrow = Borrow::of(found);
-            self.uses(borrow.operand, if borrow.mutable { Capture::WRITE } else { Capture::READ });
-            return;
-        }
-        if kind == BINARY {
-            let binary = Binary::of(found);
-            self.uses(binary.left, Capture::READ);
-            self.uses(binary.right, Capture::READ);
-            return;
-        }
-        if kind == CAST {
-            self.uses(Cast::of(found).value, Capture::VALUE);
-            return;
-        }
-        if kind == CALL {
+            self.captures.later(base, if how == Capture::VALUE { self.partly(node) } else { how });
+        } else if kind == INDEX {
+            self.captures.later(Index::of(found).index, Capture::VALUE);
+            self.captures.later(Index::of(found).base, place);
+        } else if kind == UNARY {
+            self.captures.later(Unary::of(found).operand, if Unary::of(found).operator == DEREF { place } else { Capture::READ });
+        } else if kind == BORROW {
+            self.captures.later(Borrow::of(found).operand, if Borrow::of(found).mutable { Capture::WRITE } else { Capture::READ });
+        } else if kind == BINARY {
+            self.captures.later(Binary::of(found).right, Capture::READ);
+            self.captures.later(Binary::of(found).left, Capture::READ);
+        } else if kind == CAST {
+            self.captures.later(Cast::of(found).value, Capture::VALUE);
+        } else if kind == CALL {
             self.called(Call::of(found), how);
-            return;
+        } else {
+            self.built(node, how);
         }
-        self.built(node, how);
     }
 
     mut method& built(node: usize, how: usize) {
         let found = self.evaluator.tree.nodes.try_index(node).unwrap();
         let kind = found.kind;
         if kind == LITERAL {
-            self.all_use(Literal::of(found).fields, Capture::VALUE);
-            return;
-        }
-        if kind == LIST {
-            self.all_use(Items::of(found).items, Capture::VALUE);
-            return;
-        }
-        if kind == FORMAT {
-            self.all_use(Items::of(found).items, Capture::READ);
-            return;
-        }
-        if kind == REPEAT {
-            let repeat = Repeat::of(found);
-            self.uses(repeat.value, Capture::VALUE);
-            self.uses(repeat.count, Capture::VALUE);
-            return;
-        }
-        if kind == IF {
-            let branch = If::of(found);
-            self.uses(branch.condition, Capture::VALUE);
-            self.uses(branch.then, how);
-            self.uses(branch.otherwise, how);
-            return;
-        }
-        if kind == BLOCK {
+            self.later_all(Literal::of(found).fields, Capture::VALUE);
+        } else if kind == LIST {
+            self.later_all(Items::of(found).items, Capture::VALUE);
+        } else if kind == FORMAT {
+            self.later_all(Items::of(found).items, Capture::READ);
+        } else if kind == REPEAT {
+            self.captures.later(Repeat::of(found).count, Capture::VALUE);
+            self.captures.later(Repeat::of(found).value, Capture::VALUE);
+        } else if kind == IF {
+            self.captures.later(If::of(found).otherwise, how);
+            self.captures.later(If::of(found).then, how);
+            self.captures.later(If::of(found).condition, Capture::VALUE);
+        } else if kind == BLOCK {
             let block = Block::of(found);
-            let mark = self.bound.len;
-            self.all_use(block.statements, Capture::VALUE);
-            self.uses(block.tail, how);
-            self.release(mark);
-            return;
-        }
-        if kind == FUNCTION {
+            let mark = self.captures.bound.len;
+            self.captures.later(mark, Capture::RELEASE);
+            self.captures.later(block.tail, how);
+            self.later_all(block.statements, Capture::VALUE);
+        } else if kind == FUNCTION {
             self.lambda(Function::of(found).declaration);
-            return;
+        } else {
+            self.runs(node);
         }
-        self.steps(node);
     }
 
-    mut method& steps(node: usize) {
+    mut method& runs(node: usize) {
         let found = self.evaluator.tree.nodes.try_index(node).unwrap();
         let kind = found.kind;
         if kind == LET || kind == CONST {
-            let binding = Let::of(found);
-            self.uses(binding.value, Capture::VALUE);
-            self.scoped(binding.name, binding.value);
-            return;
-        }
-        if kind == ASSIGN {
-            let assign = Assign::of(found);
-            self.uses(assign.target, Capture::WRITE);
-            self.uses(assign.value, Capture::VALUE);
-            return;
-        }
-        if kind == WHILE {
-            let repeat = While::of(found);
-            self.uses(repeat.condition, Capture::VALUE);
-            self.uses(repeat.body, Capture::VALUE);
-            return;
-        }
-        if kind == FOR {
-            let range = For::of(found);
-            self.uses(range.from, Capture::VALUE);
-            self.uses(range.to, Capture::VALUE);
-            self.scoped(range.name, NONE);
-            self.uses(range.body, Capture::VALUE);
-            self.release(self.bound.len - 1);
-            return;
-        }
-        if kind == EACH {
-            let each = Each::of(found);
-            self.uses(each.iterable, Capture::VALUE);
-            self.scoped(each.name, NONE);
-            self.uses(each.body, Capture::VALUE);
-            self.release(self.bound.len - 1);
-            return;
-        }
-        if kind == RETURN {
-            self.uses(Return::of(found).value, Capture::VALUE);
-            return;
-        }
-        if kind == FACT {
-            self.uses(Fact::of(found).value, Capture::READ);
-            return;
-        }
-        if kind == FORALL {
-            let all = Forall::of(found);
-            self.scoped(all.name, NONE);
-            self.uses(all.guard, Capture::READ);
-            self.uses(all.body, Capture::READ);
-            self.release(self.bound.len - 1);
-            return;
-        }
-        if kind == UNPACK {
+            self.captures.later(node, Capture::SCOPE);
+            self.captures.later(Let::of(found).value, Capture::VALUE);
+        } else if kind == UNPACK {
             let unpack = Unpack::of(found);
-            self.uses(unpack.whole, Capture::VALUE);
-            self.all_use(unpack.parts, Capture::VALUE);
-            return;
-        }
-        if kind == UPDATE {
+            self.later_all(unpack.parts, Capture::VALUE);
+            self.captures.later(unpack.whole, Capture::VALUE);
+        } else if kind == ASSIGN {
+            self.captures.later(Assign::of(found).value, Capture::VALUE);
+            self.captures.later(Assign::of(found).target, Capture::WRITE);
+        } else if kind == WHILE {
+            self.captures.later(While::of(found).body, Capture::VALUE);
+            self.captures.later(While::of(found).condition, Capture::VALUE);
+        } else if kind == FOR {
+            let mark = self.captures.bound.len;
+            self.captures.later(mark, Capture::RELEASE);
+            self.captures.later(For::of(found).body, Capture::VALUE);
+            self.captures.later(node, Capture::SCOPE);
+            self.captures.later(For::of(found).to, Capture::VALUE);
+            self.captures.later(For::of(found).from, Capture::VALUE);
+        } else if kind == EACH {
+            let mark = self.captures.bound.len;
+            self.captures.later(mark, Capture::RELEASE);
+            self.captures.later(Each::of(found).body, Capture::VALUE);
+            self.captures.later(node, Capture::SCOPE);
+            self.captures.later(Each::of(found).iterable, Capture::VALUE);
+        } else if kind == RETURN {
+            self.captures.later(Return::of(found).value, Capture::VALUE);
+        } else if kind == FACT {
+            self.captures.later(Fact::of(found).value, Capture::READ);
+        } else if kind == FORALL {
+            let mark = self.captures.bound.len;
+            self.captures.later(mark, Capture::RELEASE);
+            self.captures.later(Forall::of(found).body, Capture::READ);
+            self.captures.later(Forall::of(found).guard, Capture::READ);
+            self.captures.later(node, Capture::SCOPE);
+        } else if kind == UPDATE {
             let update = Update::of(found);
-            self.uses(update.target, Capture::WRITE);
-            self.all_use(update.lines, Capture::READ);
-            self.uses(update.body, Capture::VALUE);
+            self.captures.later(update.body, Capture::VALUE);
+            self.later_all(update.lines, Capture::READ);
+            self.captures.later(update.target, Capture::WRITE);
         }
     }
 
     mut method& called(call: Call, how: usize) {
+        let i = self.evaluator.tree.count(call.arguments);
+        while i != 0 {
+            i -= 1;
+            let value = self.evaluator.binding(call.arguments, i).value;
+            self.captures.later(value, if self.loose(self.shape(value)) { Capture::WRITE } else { Capture::VALUE });
+        }
         let callee = *self.evaluator.tree.nodes.try_index(call.callee).unwrap();
         if callee.kind == FIELD {
-            self.uses(Access::of(&callee).base, self.receives(call, how));
+            self.captures.later(Access::of(&callee).base, self.receives(call, how));
         } else if callee.kind == NAME {
             let name = Named::of(&callee).name;
             let held = self.local(name);
             if held.is_some() && self.item(held.unwrap().ty).is_some() {
                 self.catch(name, Capture::READ, callee.at);
-            } else if held.is_some() && self.find(held.unwrap().ty, "call", self.evaluator.at(call.callee)) != 0 {
+            } else if held.is_some() && self.find(held.unwrap().ty, "call", callee.at) != 0 {
                 self.catch(name, Capture::WRITE, callee.at);
             }
         } else {
-            self.uses(call.callee, Capture::VALUE);
-        }
-        for i in 0..self.evaluator.tree.count(call.arguments) {
-            let value = self.evaluator.binding(call.arguments, i).value;
-            self.uses(value, if self.loose(self.shape(value)) { Capture::WRITE } else { Capture::VALUE });
+            self.captures.later(call.callee, Capture::VALUE);
         }
     }
 
@@ -2909,11 +2835,18 @@ impl Lowering {
         if node == NONE {
             return 0;
         }
+        self.descend(node);
+        let ty = self.shaped(node);
+        self.depth -= 1;
+        ty
+    }
+
+    mut method& shaped(node: usize) -> usize {
         let found = *self.evaluator.tree.nodes.try_index(node).unwrap();
         let at = self.evaluator.at(node);
         if found.kind == NAME {
             let name = Named::of(&found).name;
-            let binder = self.binder(name);
+            let binder = self.captures.binder(name);
             if binder.is_some() {
                 return self.origin(binder.unwrap());
             }
