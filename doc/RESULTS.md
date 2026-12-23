@@ -53,8 +53,8 @@ since `compiler/` and `core/` do not use it.
   for an `Executor<F, ...>` or a field, takes it as a type parameter:
 
   ```evg
-  fn serve<E: Future<T>, T, F: Copy + Call<(Stream, bool), E>>(listener: Listener, reactor: Epoll, echo: F) {
-      let executor = Executor<Job<E, T>, Either<Accepted, T>, Epoll>::new(reactor);
+  fn serve<E: Future, F: Copy + Call<(Stream, bool), E>>(listener: Listener, reactor: Epoll, echo: F) {
+      let executor = Executor<Job<E>, Epoll>::new(reactor);
   ```
 
   `serve(listener, reactor, echo)` tells `E` from `echo`'s result.
@@ -90,7 +90,7 @@ all of it the compiler's own new lines). Moving from "no `->`" to `-> infer`:
 ## `-> impl Trait`
 
 ```evg
-fn turn(reader: Reader) -> impl Future<Step<Reader, bool>> {
+fn turn(reader: Reader) -> impl Future {
     then(fill(reader), fn(filled: (Reader, Result<usize, IoError>)) -> infer { ... })
 }
 
@@ -182,18 +182,55 @@ fn fold<I: Iterator, A, F: Call<(A, I::Item), A>>(items: I, start: A, f: F) -> A
   an instance is checked again only when what it gives for `Item` is a
   union or shared, the rule its type arguments already follow.
 
-`std::iterator::Iterator` uses it. `Future<T>` does not: `Select<A:
-Future<T>, T, B: Future<T>>` and `Repeat<.., B: Future<Step<S, T>>, T>`
-say what the output is, and a bound on an associated type has no spelling
-in the READMEs. The candidates:
-
-1. `B: Future<Out = T>`: Rust's.
-2. Keep the parameter where it is bounded: `Future<T>` as now, `type Out;`
-   for traits nobody bounds.
-3. A `where` on the generic: `where A::Out == B::Out`. `where` takes a
-   proposition today, never one about types.
+`std::iterator::Iterator` and `std::async::future::Future` use it.
 
 Cost: the parser reads `type Name;` in a trait only; the evaluator looks
-the name up in the implementer when it is asked for. Self-compile 6938M to
-7001M (+0.9%), all of it the compiler's new lines: the new compiler builds
-the old source in 6920M. `tests/regex.evg` 483.4M to 482.3M.
+the name up in the implementer when it is asked for.
+
+## `where A::Out == B::Out`
+
+```evg
+type Select<A: Future, B: Future> = struct {
+    left: A;
+    right: B;
+} where A::Out == B::Out;
+
+fn select<A: Future, B: Future>(left: A, right: B) -> Select<A, B> where A::Out == B::Out
+
+fn repeat<S, F: Call<S, B>, B: Future, T>(start: S, body: F) -> Repeat<S, F, B, T> where B::Out == Step<S, T>
+
+fn race<B: Future, F: Copy + Call<usize, B>>(built: F) where B::Out == u64
+```
+
+Jordan's ruling, 2026-12-23: a `where` that says two types are the same,
+as `typeof(x) == T` does in a fact. The left side is an associated type of
+a type parameter; the right is any type: another associated type, a
+parameter, or a type written out.
+
+- **Where.** On a generic function, among its other `where`s, and on a
+  generic type, after its definition and before the `;`. An `impl` takes
+  none: it repeats its type's parameters, and the type's `where` holds in
+  it.
+- **At each use** the two types are worked out and compared, and a use that
+  breaks it is refused at its own line: `` this does not meet the `where`
+  of `Chain`: the first is `usize` and the second `str` ``. A generic that
+  uses `Chain<A, B>` without stating the same `where` is refused the same
+  way, with `A::Item` and `B::Item` named.
+- **Inside** the generic the two are one type: `Select::poll` returns
+  `self.right.poll(context)` as an `Option(A::Out)`. It is still checked
+  once.
+- **Telling a parameter.** `repeat(0, body)` tells `T` from `B::Out ==
+  Step<S, T>` once `B` is known, as it told it from `B: Future<Step<S, T>>`.
+- **How.** The parser moves such a `where` from the function to its
+  template (`Parser::equates`). `Evaluator::abstract` gives the left side's
+  associated type the right side's before the body is checked
+  (`equate`), and `Evaluator::call` compares the two at each use (`met`).
+
+`Future` lost its parameter with it: `Then<A, T, F, B, U>` is `Then<A, F,
+B>`, `Join<A, T, B, U>` is `Join<A, B>`, `OneOf<A, T, B, U>` is `OneOf<A,
+B>`, `Timeout<A, T>` is `Timeout<A>`, `Executor<F, T, R>` is `Executor<F,
+R>`, and `block_on` returns `A::Out`.
+
+Cost: nothing for a program without one. Self-compile 6850M to 6910M
+(+0.9%), the compiler's own new lines; the new compiler builds the old
+compiler source in 6807M, against 6795M before `-> infer`.

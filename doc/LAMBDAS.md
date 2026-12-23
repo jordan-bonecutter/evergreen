@@ -181,9 +181,8 @@ Everything else is a struct's:
 2. **`fn(A, B) -> R`**, the function pointer, is not built. It needs an
    address-of-routine and an indirect call in both backends, a table in the
    wasm module, and a rule for what an unknown callee writes.
-3. **`type Out;`** in a trait is built and `Iterator` uses it. `Future<T>`
-   still carries its output as a parameter, because `Select` and `Repeat`
-   bound it and a bound on an associated type has no spelling; see
+3. **`type Out;`** in a trait is built; `Iterator` and `Future` use it, and
+   `where A::Out == B::Out` says two of them are the same. See
    `doc/RESULTS.md`.
 4. **Bounds on an `impl`** are refused; they go on the type.
 5. **A generic method** still needs its type arguments: `x.m<A>(y)`.

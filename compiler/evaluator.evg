@@ -514,10 +514,52 @@ impl Evaluator {
             self.scopes.bind(outer, info.name, Value::of_type(ty));
             self.pending.push(Value::of_type(ty));
         }
+        let required = self.tree.declarations.try_index(declaration).unwrap().requires;
+        for i in 0..self.tree.count(required) {
+            self.equate(self.tree.item(required, i), outer);
+        }
         self.canonical = true;
         let made = self.call(id, count, self.tree.declarations.try_index(declaration).unwrap().at);
         self.canonical = false;
         made
+    }
+
+    method& equating(condition: usize) -> bool {
+        let node = self.tree.nodes.try_index(condition).unwrap();
+        if node.kind != BINARY {
+            return false;
+        }
+        Binary::of(node).operator == EQ && self.tree.nodes.try_index(Binary::of(node).left).unwrap().kind == PATH
+    }
+
+    mut method& equate(condition: usize, scope: usize) {
+        if !self.equating(condition) {
+            return;
+        }
+        let node = *self.tree.nodes.try_index(condition).unwrap();
+        if node.kind != BINARY {
+            return;
+        }
+        let left = *self.tree.nodes.try_index(Binary::of(&node).left).unwrap();
+        if left.kind != PATH {
+            return;
+        }
+        let base = self.eval(Access::of(&left).base, scope);
+        if base.kind != Value::TYPE || !self.types.all.try_index(base.id()).unwrap().abstract {
+            return;
+        }
+        let to = self.type_at(Binary::of(&node).right, scope);
+        let claims = self.types.all.try_index(base.id()).unwrap().traits;
+        for i in 0..self.tree.count(claims) {
+            if self.tree.nodes.try_index(self.tree.item(claims, i)).unwrap().kind == UNARY {
+                continue;
+            }
+            let instance = self.instance(self.type_at(self.tree.item(claims, i), scope), base.id());
+            let index = self.scopes.tables.try_index(self.scopes.all.try_index(instance).unwrap().table).unwrap().names.get(&Access::of(&left).name);
+            if index.is_some() {
+                *self.scopes.slots.try_index(self.scopes.all.try_index(instance).unwrap().slots + *index.unwrap()).unwrap() = Slot { state: Slot::DONE, value: Value::of_type(to) };
+            }
+        }
     }
 
     method& tainted(ty: usize) -> bool {
@@ -1224,6 +1266,27 @@ impl Evaluator {
         self.types.unit
     }
 
+    mut method& met(condition: usize, scope: usize) -> bool {
+        let node = *self.tree.nodes.try_index(condition).unwrap();
+        if node.kind != BINARY || !self.equating(condition) {
+            return self.truth(condition, scope);
+        }
+        self.type_at(Binary::of(&node).left, scope) == self.type_at(Binary::of(&node).right, scope)
+    }
+
+    mut method& unequal(condition: usize, scope: usize) -> String {
+        let node = *self.tree.nodes.try_index(condition).unwrap();
+        if node.kind != BINARY {
+            return "";
+        }
+        let left = self.eval(Binary::of(&node).left, scope);
+        let right = self.eval(Binary::of(&node).right, scope);
+        if left.kind != Value::TYPE || right.kind != Value::TYPE {
+            return "";
+        }
+        ": the first is `{self.types.show(left.id())}` and the second `{self.types.show(right.id())}`"
+    }
+
     mut method& truth(node: usize, scope: usize) -> bool {
         let value = self.eval(node, scope);
         if value.kind == Value::BOOLEAN {
@@ -1511,8 +1574,8 @@ impl Evaluator {
         }
         let required = self.tree.declarations.try_index(declaration).unwrap().requires;
         for i in 0..self.tree.count(required) {
-            if !self.truth(self.tree.item(required, i), scope) {
-                self.fail(at, "this does not meet the `where` of `{self.tree.declarations.try_index(declaration).unwrap().name}`");
+            if !self.met(self.tree.item(required, i), scope) {
+                self.fail(at, "this does not meet the `where` of `{self.tree.declarations.try_index(declaration).unwrap().name}`{self.unequal(self.tree.item(required, i), scope)}");
             }
         }
         let applied = self.applied;
@@ -2056,6 +2119,15 @@ impl Evaluator {
             let local = self.scopes.local(scope, self.binding(declaration.parameters, i).name);
             if local != 0 {
                 self.unify_bounds(self.scopes.locals.try_index(local).unwrap().value.id(), self.tree.item(declaration.bounds, i), scope, declaration.parameters);
+            }
+        }
+        for i in 0..self.tree.count(declaration.requires) {
+            let node = *self.tree.nodes.try_index(self.tree.item(declaration.requires, i)).unwrap();
+            if node.kind != BINARY || !self.equating(self.tree.item(declaration.requires, i)) {
+                continue;
+            }
+            if !self.unsettled(Binary::of(&node).left, scope, declaration.parameters) && self.unsettled(Binary::of(&node).right, scope, declaration.parameters) {
+                self.unify(Binary::of(&node).right, self.type_at(Binary::of(&node).left, scope), scope, declaration.parameters);
             }
         }
     }

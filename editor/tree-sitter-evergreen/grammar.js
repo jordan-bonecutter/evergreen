@@ -247,6 +247,7 @@ module.exports = grammar({
   conflicts: ($) => [
     [$._operand, $.generic_expression],
     [$._bare_operand, $._bare_generic_expression],
+    [$.struct_type, $._plain_struct_type],
   ],
 
   rules: {
@@ -279,7 +280,13 @@ module.exports = grammar({
       optional(field('type_parameters', $.type_parameters)),
       optional(seq(':', field('type', $._expression))),
       '=',
-      field('value', choice($._expression, $.pattern_type)),
+      choice(
+        field('value', choice($._expression, $.pattern_type)),
+        seq(
+          field('value', choice(alias($._plain_struct_type, $.struct_type), $.generic_expression)),
+          repeat1(seq('where', field('same', $._bare_expression))),
+        ),
+      ),
       ';',
     ),
 
@@ -758,6 +765,9 @@ module.exports = grammar({
       optional(seq('where', field('facts', $.fact_list))),
       optional(seq('impl', field('members', $.member_list))),
     )),
+
+    // A struct whose `where` is the declaration's: `} where A::Out == B::Out;`.
+    _plain_struct_type: ($) => seq('struct', field('fields', $.field_declaration_list)),
 
     field_declaration_list: ($) => seq('{', repeat($.field_declaration), '}'),
 
