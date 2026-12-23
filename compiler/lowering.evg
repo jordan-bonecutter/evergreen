@@ -1420,7 +1420,7 @@ impl Lowering {
     }
 
     mut method& narrow(value: Operand, member: usize, at: usize) {
-        if !self.ghost && self.narrows(value.ty, member) {
+        if !self.ghost && (self.narrows(value.ty, member) || value.ty != member && self.widens(member, value.ty)) {
             self.emit(Inst::about(Inst::NARROW, value, member), value.ty, at);
         }
     }
@@ -2944,7 +2944,7 @@ impl Lowering {
         let same = self.pointee(value.ty) == self.pointee(target);
         let pooled = same && self.kind(value.ty) == TypeInfo::OWNED && self.kind(target) == TypeInfo::SHARED;
         let united = same && self.kind(value.ty) == TypeInfo::SHARED && self.kind(target) == TypeInfo::OWNED;
-        let checked = inward || self.is_member(value.ty, target) || self.relaxed(value.ty, target) || (lent && same) || pooled || united || self.widens(value.ty, target);
+        let checked = inward || self.is_member(value.ty, target) || self.relaxed(value.ty, target) || (lent && same) || pooled || united || self.widens(value.ty, target) || self.widens(target, value.ty);
         if !checked && !self.trusted {
             self.fail(at, "nothing checks a cast from `{self.show(value.ty)}` to `{self.show(target)}`, so it needs a `by \{trustme\}` function");
         }

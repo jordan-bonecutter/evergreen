@@ -292,8 +292,10 @@ Bounds known only at run time ask instead: `text.try_slice(from, to)` and
 implicitly, except that a `T` fits where `T | ()` is wanted and a reference
 where one that may write less is. `as` calls `S::cast(T)` when the source type has one.
 
-A union cast to one of its members is a proof obligation. The struct that
-holds the union says which member is there:
+A union cast to one of its members is a proof obligation, and so is one
+cast to a smaller union (`x as (u8 | u64)` from `u8 | u64 | ()` proves it
+holds one of those). The struct that holds the union says which member is
+there:
 
 ```evg
 } where {
