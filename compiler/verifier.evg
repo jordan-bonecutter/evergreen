@@ -135,7 +135,7 @@ impl Verifier {
     }
 
     mut method& merges(index: usize) -> bool {
-        if self.lowering.evaluator.merges.len() == 0 {
+        if self.lowering.evaluator.types.merges == 0 {
             return false;
         }
         let seen = Vec(usize)::new();
@@ -831,6 +831,19 @@ impl Verifier {
             return self.windows[place.slot].shifted(place.offset);
         }
         Spot { region: self.base + place.slot, offset: place.offset }
+    }
+
+    mut method& times(left: usize, right: usize) -> usize {
+        let product = self.prover.product(left, right);
+        let by = self.prover.constant(left);
+        let other = if by.is_some() { right } else { left };
+        if by.is_none() {
+            by = self.prover.constant(right);
+        }
+        if by.is_some() {
+            self.assume(self.prover.equal(product, self.prover.product(other, self.prover.number(by.unwrap()))));
+        }
+        product
     }
 
     mut method& know(fact: usize) {
@@ -1664,7 +1677,7 @@ impl Verifier {
         } else if operator == SUB {
             self.prover.difference(left, right)
         } else if operator == MUL {
-            self.prover.product(left, right)
+            self.times(left, right)
         } else {
             self.compare(operator, left, right)
         };
@@ -1727,7 +1740,7 @@ impl Verifier {
             return self.narrowed(self.prover.difference(left, right), inst.ty);
         }
         if name == "mul" {
-            return self.narrowed(self.prover.product(left, right), inst.ty);
+            return self.narrowed(self.times(left, right), inst.ty);
         }
         if name == "div" {
             return self.quotient(left, right, inst.ty);
@@ -1745,7 +1758,7 @@ impl Verifier {
             return 0;
         }
         let quotient = self.fresh(ty);
-        let below = self.prover.product(quotient, right);
+        let below = self.times(quotient, right);
         self.assume(self.prover.at_most(zero, quotient));
         self.assume(self.prover.at_most(below, left));
         self.assume(self.prover.less(left, self.prover.sum(below, right)));
