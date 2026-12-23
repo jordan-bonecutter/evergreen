@@ -57,7 +57,10 @@ computes, such as one that picks a different layout for a type.
 
 A parameter of a type or a trait may have a default, and those that do come
 last. `Buffer<u8>` is `Buffer<u8, Global>`, and errors print the short form.
-A default may name the parameters before it.
+A default may name the parameters before it. When every parameter has a
+default the bare name is the type: with `type Label<T = u8>`, `Label` is
+`Label<u8>` in `&Label`, `Label::new()`, `Vec<Label>` and `impl Join for
+Once`, and `impl Label` holds the members of `Label<u8>` alone.
 
 ```evg
 type Buffer<T, A: Allocator = Global> = struct { ... };

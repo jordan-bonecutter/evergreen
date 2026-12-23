@@ -1154,6 +1154,9 @@ impl Evaluator {
 
     mut method& type_at(node: usize, scope: usize) -> usize {
         let value = self.eval(node, scope);
+        if value.kind == Value::FUNCTION {
+            return self.as_type(self.plain(value, self.at(node)), self.at(node));
+        }
         self.as_type(value, self.at(node))
     }
 
@@ -1161,6 +1164,9 @@ impl Evaluator {
         let found = *self.tree.nodes.try_index(node).unwrap();
         if found.kind == BORROW && !Borrow::of(&found).mutable && !Borrow::of(&found).constant {
             let to = self.eval(Borrow::of(&found).operand, scope);
+            if to.kind == Value::FUNCTION {
+                to = self.plain(to, found.at);
+            }
             if to.is_type() {
                 return self.types.lent(self.as_type(to, 0), self.lending);
             }
@@ -1176,6 +1182,15 @@ impl Evaluator {
             self.error(at, "expected a type, found `{self.shown(value)}`");
         }
         self.types.unit
+    }
+
+    mut method& plain(value: Value, at: usize) -> Value {
+        if value.kind == Value::FUNCTION && self.bare(value.id()) { self.call(value.id(), 0, at) } else { value }
+    }
+
+    method& bare(function: usize) -> bool {
+        let declaration = self.tree.declarations.try_index(self.functions.try_index(function).unwrap().declaration).unwrap();
+        declaration.generic && declaration.defaults != Tree::EMPTY && self.tree.count(declaration.defaults) == self.tree.count(declaration.parameters)
     }
 
     mut method& truth(node: usize, scope: usize) -> bool {
@@ -1200,7 +1215,11 @@ impl Evaluator {
         let count = self.tree.count(list);
         for i in 0..count {
             let value = self.eval(self.binding(list, i).value, scope);
-            self.pending.push(value);
+            if value.kind == Value::FUNCTION {
+                self.pending.push(self.plain(value, 0));
+            } else {
+                self.pending.push(value);
+            }
         }
         count
     }
@@ -1378,6 +1397,9 @@ impl Evaluator {
     method& call_name(declaration: usize, base: usize, end: usize) -> str {
         let generic = self.tree.declarations.try_index(declaration).unwrap().generic;
         let text = "{self.tree.declarations.try_index(declaration).unwrap().name}";
+        if generic && base == end {
+            return text.leak();
+        }
         text.push(if generic { '<' } else { '(' });
         for i in base..end {
             if i != base {
@@ -1722,6 +1744,9 @@ impl Evaluator {
 
     mut method& path(access: Access, scope: usize, at: usize) -> Value {
         let base = self.eval(access.base, scope);
+        if base.kind == Value::FUNCTION {
+            return self.step(self.plain(base, at), access.name, at);
+        }
         self.step(base, access.name, at)
     }
 
@@ -1743,6 +1768,9 @@ impl Evaluator {
 
     mut method& borrow(borrow: Borrow, scope: usize, at: usize) -> Value {
         let value = self.eval(borrow.operand, scope);
+        if value.kind == Value::FUNCTION {
+            value = self.plain(value, at);
+        }
         if !value.is_type() {
             return self.actual(at);
         }
@@ -2167,6 +2195,10 @@ impl Evaluator {
         let right = self.eval(binary.right, scope);
         if self.flow == flow::RUNTIME {
             return Value::unit();
+        }
+        if left.kind == Value::FUNCTION || right.kind == Value::FUNCTION {
+            left = self.plain(left, at);
+            right = self.plain(right, at);
         }
         let merges = self.types.merges;
         let value = operate(self, binary.operator, left, right, at);

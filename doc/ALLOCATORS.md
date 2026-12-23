@@ -209,8 +209,8 @@ written, so a `trustme` there covers nothing.
 3. **Failure.** Panic, as above, with `try_allocate` when a `try_push` is
    wanted. Say if README3's `Result` should be the only form.
 
-4. **A bare name.** `Label<T = u8>` is written `Label<u8>`; `Label` alone
-   is not a type yet.
+4. **A bare name.** Ruled: a generic whose parameters all have defaults is
+   a type by its bare name (`doc/BASICS.md`).
 
 5. **A trait for some instances.** `impl<T> Drop for Vec<T>`, as README3
    writes it, names the `Global` instances only and is refused: an `impl`
