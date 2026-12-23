@@ -40,6 +40,5 @@ rustc runs the ray tracer in 19% fewer instructions for the same cycles: both bu
 Rattle's zlib decoder takes 70 instructions for each step of the stream where ours takes 140, and its compressor 24 for each byte where ours takes 83.
 
 - Our decode loop needs more values than there are registers, and a value keeps one register or none for its whole life.
-- We compare with a constant by loading it into a register first.
 - Rattle looks up the next table entry before it writes the current one.
 - Its Adler-32 and its match search use SIMD.

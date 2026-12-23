@@ -18,6 +18,7 @@ use path::join;
 use path::parent;
 use program::Program;
 use roots::Roots;
+use selects::choose;
 use stack_backend;
 use std::fs::write_executable;
 use value::Value;
@@ -34,6 +35,7 @@ fn main() {
     });
     let machine = evaluator.target_module("machine");
     evaluator.types.pointer_size = pointer_size(&mut evaluator, machine);
+    let registers = evaluator.member(machine, "registers", 0).is_some();
     let program = evaluator.load(options.input, 0);
     let main = evaluator.function_named(program, "main", 0);
     if main.is_none() {
@@ -54,6 +56,9 @@ fn main() {
     reduce(lowering.evaluator, &mut lowering.program);
     sink(lowering.evaluator, &mut lowering.program);
     forward(lowering.evaluator, &mut lowering.program);
+    if registers {
+        choose(lowering.evaluator, &mut lowering.program);
+    }
     let image = String { bytes: emit(&mut evaluator, &lowering.program, machine) };
     if !write_executable(options.output, image.as_str()) {
         stop("cannot write {options.output}");

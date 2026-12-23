@@ -757,9 +757,27 @@ impl Backend {
             self.branch(self.encoders.jump, Option(usize)::none(), Option(usize)::none(), inst.number);
         } else if kind == Inst::RETURN {
             self.leave(inst);
+        } else if kind == Inst::SELECT {
+            self.select(inst);
         } else {
             self.fail("unknown instruction");
         }
+    }
+
+    mut method& select(inst: Inst) {
+        let test = self.fetch(inst.pointer, 1, FIRST);
+        let home = self.home(inst.to);
+        if home.is_none() {
+            let skip = self.placeholder(self.encoders.jump_if_zero, Option(usize)::some(test), Option(usize)::none(), 0);
+            self.send(self.at(inst.to), inst.from, inst.size);
+            self.patch(self.fixups[skip], self.code.len);
+            return;
+        }
+        let from = self.fetch(inst.from, inst.size, SECOND);
+        self.pass(self.registers[home.unwrap()]);
+        self.pass(self.registers[from]);
+        self.pass(self.registers[test]);
+        self.put(self.encoders.move_unless_zero, 3);
     }
 
     mut method& assign(inst: Inst) {

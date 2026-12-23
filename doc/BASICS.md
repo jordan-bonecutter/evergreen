@@ -225,7 +225,8 @@ casts to an array of `T`: `&self.bytes.data[0..len] as &array_head(u8)`.
 them and has no `trustme`: its loop facts say which items of `items` and of
 `spare` still hold a `T`. A quotient is known when the dividend is
 at least 0 and the divisor above 0, so `len / 2 <= len`. An unsigned `&` is
-at most either operand, so `word & mask <= mask`.
+at most either operand, so `word & mask <= mask`. A `bool` cast to an
+integer is 1 when it holds and 0 when it does not.
 
 Any other cast, such as an integer to a pointer or `&T` to `&mut T`, compiles
 only inside a `by {trustme}` function.

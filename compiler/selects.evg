@@ -1,0 +1,219 @@
+use evaluator::Evaluator;
+use homes::Homes;
+use homes::whole;
+use inst::Inst;
+use place::Place;
+use program::Program;
+use repeats::alike;
+use sized::Sized;
+use storage::Storage;
+
+const MOST = 16;
+
+type Selects = struct {
+    homes: Homes;
+    ours: Vec(usize);
+    theirs: Vec(usize);
+    written: Vec(usize);
+    chosen: Vec(usize);
+    body: Vec(Inst);
+    output: Vec(Inst);
+};
+
+impl Selects {
+    fn new() -> Self {
+        Self {
+            homes: Homes::new(),
+            ours: Vec(usize)::new(),
+            theirs: Vec(usize)::new(),
+            written: Vec(usize)::new(),
+            chosen: Vec(usize)::new(),
+            body: Vec(Inst)::new(),
+            output: Vec(Inst)::new(),
+        }
+    }
+
+    mut method& choose(evaluator: &mut Evaluator, program: &mut Program, index: usize) {
+        let insts = program.routines[index].insts.take();
+        let surveyed = false;
+        let at: usize = 0;
+        while at < insts.len {
+            let count = arms(&insts, at);
+            if count != 0 && !surveyed {
+                program.routines[index].insts = insts;
+                self.homes.survey(&program.routines[index], &program.arguments);
+                insts = program.routines[index].insts.take();
+                surveyed = true;
+            }
+            if count != 0 && self.twins(evaluator, program, index, &insts, at, count) {
+                self.merge(program, index, &insts, at, count);
+                at += 2 * count + 2;
+            } else {
+                self.output.push(insts[at]);
+            }
+            at += 1;
+        }
+        program.routines[index].insts = self.output.take();
+    }
+
+    mut method& twins(evaluator: &mut Evaluator, program: &Program, index: usize, insts: &Vec(Inst), at: usize, count: usize) -> bool {
+        let other = at + 1 + count;
+        let end = other + 1 + count;
+        self.ours.clear();
+        self.theirs.clear();
+        self.written.clear();
+        for i in 1..count + 1 {
+            let ours = insts[at + i];
+            let theirs = insts[other + i];
+            if !matching(ours, theirs) || (ours.kind == Inst::LITERAL && !alike(&program.bytes, ours.list, theirs.list, ours.count)) {
+                return false;
+            }
+            if ours.kind == Inst::STORE {
+                continue;
+            }
+            self.written.push(ours.to.slot);
+            self.written.push(theirs.to.slot);
+            if ours.to.slot != theirs.to.slot {
+                if self.homes.first[ours.to.slot] <= at || self.homes.last[ours.to.slot] >= other || self.homes.first[theirs.to.slot] <= other || self.homes.last[theirs.to.slot] >= end {
+                    return false;
+                }
+                self.ours.push(ours.to.slot);
+                self.theirs.push(theirs.to.slot);
+            }
+        }
+        for i in 1..count + 1 {
+            let ours = insts[at + i];
+            let theirs = insts[other + i];
+            for k in 0..reads(ours) {
+                let one = operand(ours, &program.arguments, k);
+                let two = operand(theirs, &program.arguments, k);
+                if one.is_some() && !self.same(one.unwrap(), two.unwrap()) && !self.free(evaluator, program, index, one.unwrap(), two.unwrap(), at) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    method& same(ours: Place, theirs: Place) -> bool {
+        if ours.offset != theirs.offset {
+            return false;
+        }
+        for i in 0..self.theirs.len {
+            if self.theirs[i] == theirs.slot {
+                return self.ours[i] == ours.slot;
+            }
+        }
+        ours.slot == theirs.slot
+    }
+
+    method& free(evaluator: &mut Evaluator, program: &Program, index: usize, ours: Place, theirs: Place, at: usize) -> bool {
+        let one = program.routines[index].slots[ours.slot];
+        let two = program.routines[index].slots[theirs.slot];
+        for i in 0..self.written.len {
+            if self.written[i] == ours.slot || self.written[i] == theirs.slot {
+                return false;
+            }
+        }
+        ours.offset == 0 && theirs.offset == 0 && one.size == two.size && whole(one.size)
+            && self.homes.width[ours.slot] != 0 && self.homes.width[theirs.slot] != 0
+            && self.homes.first[ours.slot] < at && self.homes.first[theirs.slot] < at
+            && !evaluator.types.all.index(one.ty).float && !evaluator.types.all.index(two.ty).float
+    }
+
+    mut method& merge(program: &mut Program, index: usize, insts: &Vec(Inst), at: usize, count: usize) {
+        let test = insts.index(at).from;
+        self.chosen.clear();
+        for i in 1..count + 1 {
+            let ours = insts[at + i];
+            let theirs = insts[at + 1 + count + i];
+            for k in 0..reads(ours) {
+                let one = operand(ours, &program.arguments, k);
+                let two = operand(theirs, &program.arguments, k);
+                if one.is_none() || self.same(one.unwrap(), two.unwrap()) {
+                    continue;
+                }
+                let picked = Place { slot: self.pick(program, index, one.unwrap(), two.unwrap(), test), offset: 0 };
+                if ours.kind == Inst::OP || ours.kind == Inst::CALL {
+                    program.arguments[ours.list + k].place = picked;
+                } else if k == 0 {
+                    ours.from = picked;
+                } else {
+                    ours.pointer = picked;
+                }
+            }
+            self.body.push(ours);
+        }
+        for i in 0..self.body.len {
+            self.output.push(self.body[i]);
+        }
+        self.body.clear();
+    }
+
+    mut method& pick(program: &mut Program, index: usize, ours: Place, theirs: Place, test: Place) -> usize {
+        let i: usize = 0;
+        while i < self.chosen.len {
+            if self.chosen[i] == ours.slot && self.chosen[i + 1] == theirs.slot {
+                return self.chosen[i + 2];
+            }
+            i += 3;
+        }
+        let storage = program.routines[index].slots[ours.slot];
+        program.routines[index].slots.push(Storage { size: storage.size, alignment: storage.alignment, incoming: Option(usize)::none(), ty: storage.ty, name: "", at: storage.at });
+        let picked = Place { slot: program.routines[index].slots.len - 1, offset: 0 };
+        self.output.push(Inst::copy(picked, theirs, storage.size));
+        self.output.push(Inst::select(picked, ours, test, storage.size));
+        self.chosen.push(ours.slot);
+        self.chosen.push(theirs.slot);
+        self.chosen.push(picked.slot);
+        picked.slot
+    }
+}
+
+fn arms(insts: &Vec(Inst), at: usize) -> usize {
+    if insts.index(at).kind != Inst::IF {
+        return 0;
+    }
+    let count: usize = 0;
+    let works = false;
+    while at + 1 + count < insts.len && insts.index(at + 1 + count).kind <= Inst::CALL && count <= MOST {
+        works = works || insts.index(at + 1 + count).kind > Inst::COPY;
+        count += 1;
+    }
+    let other = at + 1 + count;
+    let end = other + 1 + count;
+    if !works || end >= insts.len || insts.index(other).kind != Inst::ELSE || insts.index(end).kind != Inst::END {
+        return 0;
+    }
+    count
+}
+
+fn matching(ours: Inst, theirs: Inst) -> bool {
+    ours.kind == theirs.kind && ours.size == theirs.size && ours.offset == theirs.offset && ours.number == theirs.number && ours.count == theirs.count && ours.ty == theirs.ty
+        && (ours.kind == Inst::STORE || ours.to.offset == theirs.to.offset)
+}
+
+fn reads(inst: Inst) -> usize {
+    if inst.kind == Inst::OP || inst.kind == Inst::CALL { inst.count } else { 2 }
+}
+
+fn operand(inst: Inst, arguments: &Vec(Sized), k: usize) -> Option(Place) {
+    let kind = inst.kind;
+    if kind == Inst::OP || kind == Inst::CALL {
+        return Option(Place)::some(arguments.index(inst.list + k).place);
+    }
+    if k == 0 && (kind == Inst::COPY || kind == Inst::ADDRESS || kind == Inst::STORE || kind == Inst::ELEMENT) {
+        return Option(Place)::some(inst.from);
+    }
+    if k == 1 && (kind == Inst::LOAD || kind == Inst::STORE || kind == Inst::ELEMENT || kind == Inst::OFFSET) {
+        return Option(Place)::some(inst.pointer);
+    }
+    Option(Place)::none()
+}
+
+fn choose(evaluator: &mut Evaluator, program: &mut Program) {
+    let selects = Selects::new();
+    for index in 0..program.routines.len {
+        selects.choose(evaluator, program, index);
+    }
+}
