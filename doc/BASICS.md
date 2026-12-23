@@ -200,7 +200,8 @@ let node = *nodes.try_index(id).unwrap();
 on a signed type not `MIN / -1`, the two cases where the machine traps. A
 literal divisor costs nothing. A divisor known only at run time asks instead:
 `a.checked_div(b)` and `a.checked_rem(b)` are an `Option`. Floats divide
-freely.
+freely. On an unsigned type `a.checked_mul(b)` is an `Option` holding exactly
+`a * b`, empty when the product does not fit.
 
 A loop forgets what is known about the memory its body can write: what a
 pointer it stores through, or a reference it hands to a call that writes it,
@@ -507,9 +508,12 @@ A `by {trustme}` body is summarised but never rejected.
 
 ```evg
 method add(other: Self) -> Self = register_op(arithmetic(ADD));
-method div(other: Self) -> Self
+method div(other: Self) -> Self where other != 0
     = register_op(divide, operands: [RAX, ()], result: RAX, clobbers: [RDX]);
 ```
+
+An operation's `where` is proven at every use, as a call's is; it is how the
+machine says when the operation traps. An operation has no `ensures`.
 
 `register_op` takes the bytes, or an ideal function from the chosen registers
 to the bytes. `()` means any register. Each operand arrives zero-extended to
