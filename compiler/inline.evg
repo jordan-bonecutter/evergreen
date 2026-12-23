@@ -5,6 +5,7 @@ use program::Program;
 type Inline = struct {
     program: &mut Program;
     states: Vec(usize);
+    sites: Vec(usize);
     caller: usize;
     addressed: Vec(bool);
     read: Vec(bool);
@@ -18,9 +19,20 @@ impl Inline {
     const SMALL = 2;
     const KEPT = 3;
     const LIMIT = 25;
+    const ALONE = 300;
 
     fn new(program: &mut Program) -> Self {
+        let sites = Vec(usize)::filled(0, program.routines.len);
+        for i in 0..program.routines.len {
+            let insts = &program.routines[i].insts;
+            for j in 0..insts.len {
+                if insts[j].kind == Inst::CALL {
+                    sites[insts[j].number] += 1;
+                }
+            }
+        }
         Self {
+            sites: sites,
             states: Vec(usize)::filled(UNSEEN, program.routines.len),
             program: program,
             caller: 0,
@@ -46,7 +58,9 @@ impl Inline {
             }
         }
         self.rewrite(index);
-        let small = self.states[index] == OPEN && self.program.routines[index].insts.len <= LIMIT;
+        let routine = &self.program.routines[index];
+        let most: usize = if self.sites[index] == 1 && !routine.calls() { ALONE } else { LIMIT };
+        let small = self.states[index] == OPEN && routine.insts.len <= most;
         self.states[index] = if small { SMALL } else { KEPT };
     }
 
