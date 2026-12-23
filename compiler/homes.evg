@@ -24,6 +24,7 @@ type Homes = struct {
     calls: Vec(usize);
     bound: usize;
     carriers: Vec(Option(usize));
+    given: Vec(usize);
     float: Vec(bool);
     count: usize;
     weight: Vec(usize);
@@ -66,6 +67,7 @@ impl Homes {
             calls: Vec(usize)::new(),
             bound: 0,
             carriers: Vec(Option(usize))::new(),
+            given: Vec(usize)::new(),
             float: Vec(bool)::new(),
             count: 0,
             weight: Vec(usize)::new(),
@@ -160,6 +162,7 @@ impl Homes {
         self.first.clear();
         self.last.clear();
         self.loops.clear();
+        self.given.clear();
         self.weight = Vec(usize)::filled(0, routine.slots.len);
         self.depth = 0;
         for i in 0..routine.slots.len {
@@ -171,6 +174,9 @@ impl Homes {
             self.first.push(if slot.incoming.is_some() { 0 } else { UNSEEN });
             self.last.push(0);
             self.registers.push(Option(usize)::none());
+            if slot.incoming.is_some() && whole(slot.size) {
+                self.given.push(i);
+            }
         }
         for at in 0..routine.insts.len {
             let inst = routine.insts.index(at);
@@ -276,15 +282,10 @@ impl Homes {
             self.held.push(none);
             self.lent.push(0);
         }
-        let rank: usize = 0;
         for slot in 0..none {
             let first = *self.first.try_index(slot).unwrap();
             let given = routine.slots.index(slot).incoming.is_some();
-            let carrier = Option(usize)::none();
-            if given && whole(routine.slots.index(slot).size) {
-                carrier = self.carrier(rank);
-                rank += 1;
-            }
+            let carrier = if given && whole(routine.slots.index(slot).size) { self.carrier(self.rank(routine, slot)) } else { Option(usize)::none() };
             self.carriers.push(carrier);
             self.after.push(none);
             if !self.fits(slot) || first >= routine.insts.len {
@@ -324,6 +325,15 @@ impl Homes {
                 slot = *self.after.try_index(slot).unwrap();
             }
         }
+    }
+
+    method& rank(routine: &Routine, slot: usize) -> usize {
+        let rank: usize = 0;
+        for i in 0..self.given.len {
+            let other = routine.slots.try_index(self.given[i]).unwrap();
+            rank += (other.incoming.unwrap() < routine.slots.try_index(slot).unwrap().incoming.unwrap()) as usize;
+        }
+        rank
     }
 
     method& fits(slot: usize) -> bool {
