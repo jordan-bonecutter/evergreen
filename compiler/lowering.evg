@@ -1416,6 +1416,16 @@ impl Lowering {
         self.call(method, 1, at)
     }
 
+    mut method& negate(value: Operand, at: usize) -> Operand {
+        let method = self.find_method(value.ty, "not", at);
+        let op = self.evaluator.op_of(method);
+        if op != 0 && value.ty == self.known.boolean {
+            self.evaluator.ops[op].negation = true;
+        }
+        self.aim(method, value, 1, at);
+        self.call(method, 1, at)
+    }
+
     mut method& send_with(receiver: Operand, name: str, argument: Operand, at: usize) -> Operand {
         let method = self.find_method(receiver.ty, name, at);
         self.aim(method, receiver, 2, at);
@@ -1626,13 +1636,13 @@ impl Lowering {
             return self.operate(LT, right, left, at);
         }
         if operator == NE {
-            return self.send(self.operate(EQ, left, right, at), "not", at);
+            return self.negate(self.operate(EQ, left, right, at), at);
         }
         if operator == LE {
-            return self.send(self.operate(LT, right, left, at), "not", at);
+            return self.negate(self.operate(LT, right, left, at), at);
         }
         if operator == GE {
-            return self.send(self.operate(LT, left, right, at), "not", at);
+            return self.negate(self.operate(LT, left, right, at), at);
         }
         self.fail(at, "`{self.show(left.ty)}` has no `{member_name(operator)}`")
     }
@@ -2026,7 +2036,7 @@ impl Lowering {
                 return self.deref(pointer, at);
             }
             let inner = self.expr(unary.operand, expected);
-            return self.send(inner, if unary.operator == NEG { "neg" } else { "not" }, at);
+            return if unary.operator == NEG { self.send(inner, "neg", at) } else { self.negate(inner, at) };
         }
         if kind == BORROW {
             let borrow = Borrow::of(&found);
