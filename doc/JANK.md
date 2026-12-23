@@ -5,7 +5,8 @@ leave after one run.
 
 ## Open
 
-- `checked_mul` exists only on unsigned types; a signed one needs its overflow proven per sign. leftover. open.
+- `Vec::truncate` promises nothing about `len`. An `ensures` proved through early returns and a `fact` before the `needs_drop` loop costs self-compile +24M (+0.35%), almost all of it the restructured body in every `Vec` instance, so it was not kept. `std/vec.evg`. workaround-forcing. open.
+- A `drop` that uses a reference its value holds is refused at a line inside `std/vec.evg` (`tests/reject/allocator_drop_uses_reference`), not at the user's type; the test breaks whenever `vec.evg` moves. wrong-message. open.
 - A function given for a trait whose `call` has an `ensures` is proven against it, but each use of the generic is verified against the function's own contract, so a function without the `ensures` is refused at the generic's `ensures`, not at the use (LAMBDAS.md open 6). wrong-message, workaround-forcing. open.
 - A generic function whose type parameter appears only in its result cannot be called without it (`OneOf` aliases). `std/async/`. workaround-forcing. open.
 - An owner may be written in place while a `&const` view of it lives, so no type can hold a fact about borrowed bytes. Writing an item, a local or a callee-written item under a live reference is allowed; reallocating, freeing, moving, reassigning, `pop`, `truncate` and `clear` are refused; facts through the view are forgotten on the write. needs Jordan.
@@ -26,3 +27,4 @@ leave after one run.
 - "a proposition cannot call ``" names the member as written (`min`).
 - `Option<usize | ()>` and `Vec<usize | ()>` are refused at the user's type, not inside `std/`. `tests/reject/option_of_type_holding_unit`.
 - Values taken from two fields of `self` passed together were refused as aliases ("Join aliasing", Jordan: aliases are free within a function and checked at every call): what is reached two references below a parameter stays within the field it came through. `std/async/join.evg` uses `some(...)` again. `tests/values_taken_from_two_fields`, `tests/reject/value_taken_passed_beside_its_field`.
+- Signed integers have `checked_mul`, proven like the unsigned one: `result.present => result.value as T == value * by`. `tests/checked_multiplication_signed`.
