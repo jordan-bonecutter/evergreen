@@ -905,6 +905,10 @@ impl Verifier {
         if fixed.is_some() && fixed.unwrap() == 0 {
             return base;
         }
+        self.floored(base, index)
+    }
+
+    mut method& floored(base: usize, index: usize) -> usize {
         let arguments = Vec(usize)::new();
         arguments.push(base);
         arguments.push(index);
@@ -916,7 +920,8 @@ impl Verifier {
         }
         self.shifts.push(Shift { base: base, index: index, term: term });
         let at = self.bound();
-        self.know(self.prover.all(at, self.prover.equal(self.valued_at(term, at), self.valued_at(base, self.prover.sum(index, at)))));
+        let real = self.prover.at_most(self.prover.number(0), at);
+        self.know(self.prover.all(at, self.prover.implies(real, self.prover.equal(self.valued_at(term, at), self.valued_at(base, self.prover.sum(index, at))))));
         term
     }
 
@@ -1920,7 +1925,8 @@ impl Verifier {
         if info.kind == TypeInfo::ARRAY {
             self.absorb(whole, info);
         }
-        if inst.count != Inst::STATED {
+        let stated = inst.count == Inst::STATED || inst.count == Inst::FLOORED;
+        if !stated {
             let tags = self.found(whole, 1, Cell::MAP);
             let values = if self.valued { self.found(whole, FAR, Cell::VALUES) } else { Option(Cell)::none() };
             self.forget(whole.region, whole.offset, whole.offset + self.reach(inst.ty));
@@ -1935,14 +1941,21 @@ impl Verifier {
         let outer = self.exposed.try_index(whole.region).unwrap().origin;
         let run = info.kind == TypeInfo::ARRAY_HEAD && whole.offset == 0 && whole.region >= self.locals && self.exposed.try_index(whole.region).unwrap().shared && outer.of == 0;
         let origin = Origin { array: whole, index: index, of: info.of, slice: inst.count == Inst::SLICED, size: self.reach(inst.ty), run: run };
+        let low = self.prover.number(0);
         if outer.slice && whole.offset == 0 && outer.of == info.of {
             origin.array = outer.array;
             origin.index = self.prover.sum(outer.index, index);
             origin.size = outer.size;
             origin.run = outer.run;
+            low = outer.index;
         }
-        if inst.count == Inst::STATED && origin.run && !origin.slice && self.shape(origin.of) == NUMERIC {
-            self.contents(origin.array);
+        if stated && origin.run && !origin.slice && self.shape(origin.of) == NUMERIC {
+            let values = self.contents(origin.array);
+            if inst.count == Inst::FLOORED {
+                self.prover.consider(self.valued_at(values, origin.index));
+                self.floor(inst, origin, self.valued_at(self.floored(values, low), index), self.zone(whole, self.reach(inst.ty)));
+                return;
+            }
         }
         let known = self.placed(origin);
         if known != FAR {
@@ -1953,6 +1966,21 @@ impl Verifier {
         let region = self.region(1, true);
         self.exposed.try_index(region).unwrap().origin = origin;
         self.exposed.try_index(region).unwrap().planes = planes;
+        self.aim(term, Spot { region: region, offset: 0 });
+        self.point(inst.to, term);
+    }
+
+    mut method& floor(inst: Inst, origin: Origin, value: usize, planes: Span) {
+        let range = self.range(origin.of);
+        let region = self.region(1, true);
+        let term = self.prover.fresh("element");
+        self.know(self.prover.at_most(range.low, value));
+        self.know(self.prover.at_most(value, range.high));
+        self.prover.consider(value);
+        origin.run = false;
+        self.exposed.try_index(region).unwrap().origin = origin;
+        self.exposed.try_index(region).unwrap().planes = planes;
+        self.remember(Cell { region: region, offset: 0, size: self.extent(origin.of), term: value, ty: origin.of, kind: Cell::VALUE });
         self.aim(term, Spot { region: region, offset: 0 });
         self.point(inst.to, term);
     }
