@@ -1,4 +1,5 @@
 use jpeg_files::fixtures::GREY;
+use jpeg_files::fixtures::PROGRESSIVE;
 use jpeg_files::fixtures::QUARTER_CHROMA_RESTARTS;
 use jpeg_files::fixtures::RGB;
 use jpeg_files::fixtures::SEPARATE_SCANS;
@@ -62,7 +63,7 @@ fn find(file: str, marker: u8) -> usize {
     0
 }
 
-fn damaged(file: str) {
+fn damaged(file: str, markers: bool) {
     let refused: usize = 0;
     for length in 0..file.len {
         refused += !decode(file.slice(0, length)).ok as usize;
@@ -74,8 +75,12 @@ fn damaged(file: str) {
         survived += decode(changed(file, at, byte ^ 0x55).as_str()).ok as usize;
     }
     print("changing any one byte never stops the decoder; {survived} changed files still decode\n");
+    if !markers {
+        return;
+    }
     print("no start: {refusal(changed(file, 1, 0).as_str())}\n");
-    print("progressive: {refusal(changed(file, find(file, 0xc0), 0xc2).as_str())}\n");
+    print("lossless: {refusal(changed(file, find(file, 0xc0), 0xc3).as_str())}\n");
+    print("progressive frame, sequential scans: {refusal(changed(file, find(file, 0xc0), 0xc2).as_str())}\n");
     print("arithmetic coding: {refusal(changed(file, find(file, 0xc0), 0xc9).as_str())}\n");
     print("12 bits: {refusal(changed(file, find(file, 0xc0) + 3, 12).as_str())}\n");
     print("no Huffman table: {refusal(changed(file, find(file, 0xc4), 0xe5).as_str())}\n");
@@ -96,5 +101,8 @@ fn main() {
     let wide_full: array(u8, 427) = WIDE_FULL;
     show("40 wide, quarter chroma", str { data: &wide_halved[0..430], len: 430 }, false);
     show("40 wide, full chroma", str { data: &wide_full[0..427], len: 427 }, false);
-    damaged(str { data: &quarter[0..342], len: 342 });
+    let progressive: array(u8, 719) = PROGRESSIVE;
+    show("progressive with restarts", str { data: &progressive[0..719], len: 719 }, false);
+    damaged(str { data: &progressive[0..719], len: 719 }, false);
+    damaged(str { data: &quarter[0..342], len: 342 }, true);
 }

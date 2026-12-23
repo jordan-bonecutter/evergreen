@@ -10,21 +10,24 @@ use std::jpeg::frame::Frame;
 use std::jpeg::idct::idct;
 use std::jpeg::plane::Plane;
 use std::jpeg::scan::Scan;
+use std::jpeg::spectrum::Spectrum;
 use std::jpeg::weights::Weights;
 
 type Picture = struct {
     frame: Frame;
     planes: Vec(Plane);
     streamed: Option(Image);
+    spectrum: Spectrum;
 };
 
 impl Picture {
-    fn new(frame: Frame) -> Picture {
+    fn new(frame: Frame, progressive: bool) -> Picture {
         let planes = Vec(Plane)::new();
         for at in 0..frame.components.len {
             planes.push(Plane::new(0, 0));
         }
-        Picture { frame: frame, planes: planes, streamed: Option(Image)::none() }
+        let spectrum = Spectrum::new(&frame, progressive);
+        Picture { frame: frame, planes: planes, streamed: Option(Image)::none(), spectrum: spectrum }
     }
 
     method& is_whole() -> bool {
@@ -50,6 +53,9 @@ impl Picture {
     }
 
     mut method& scan(scan: &Scan, data: str, restart: usize, rgb: bool) -> bool {
+        if self.spectrum.is_kept() {
+            return self.refine(scan, data, restart);
+        }
         let single = scan.parts.len == 1;
         let first = *self.frame.components.try_index(scan.parts.try_index(0).unwrap().component).unwrap();
         let columns = if single { self.frame.block_columns(first) } else { self.frame.columns() };
@@ -124,6 +130,81 @@ impl Picture {
         true
     }
 
+    mut method& refine(scan: &Scan, data: str, restart: usize) -> bool {
+        let single = scan.parts.len == 1;
+        let first = *self.frame.components.try_index(scan.parts.try_index(0).unwrap().component).unwrap();
+        let columns = if single { self.frame.block_columns(first) } else { self.frame.columns() };
+        let rows = if single { self.frame.block_rows(first) } else { self.frame.rows() };
+        let units = columns * rows;
+        if units / 64 > data.len {
+            return false;
+        }
+        for at in 0..scan.parts.len {
+            let part = scan.parts.try_index(at).unwrap();
+            self.spectrum.latch(part.component, part.quant);
+        }
+        let every = if restart == 0 { units } else { restart };
+        let predictions = Vec(i32)::filled(0, scan.parts.len);
+        let run: u32 = 0;
+        let bits = Bits::over(data);
+        for unit in 0..units {
+            if unit % every == 0 && unit > 0 {
+                if !bits.restart() {
+                    return false;
+                }
+                for at in 0..predictions.len {
+                    predictions[at] = 0;
+                }
+                run = 0;
+            }
+            for at in 0..scan.parts.len {
+                let part = scan.parts.try_index(at).unwrap();
+                let component = *self.frame.components.try_index(part.component).unwrap();
+                let across: usize = if single { 1 } else { component.across };
+                let down: usize = if single { 1 } else { component.down };
+                for dy in 0..down {
+                    for dx in 0..across {
+                        let column = unit % columns * across + dx;
+                        let row = unit / columns * down + dy;
+                        let done = if !scan.is_dc() {
+                            if scan.high == 0 {
+                                self.spectrum.ac_first(part.component, column, row, &mut bits, &part.ac, scan.start, scan.end, scan.low, &mut run)
+                            } else {
+                                self.spectrum.ac_refine(part.component, column, row, &mut bits, &part.ac, scan.start, scan.end, scan.low, &mut run)
+                            }
+                        } else if scan.high == 0 {
+                            self.spectrum.dc_first(part.component, column, row, &mut bits, &part.dc, predictions.try_index(at).unwrap(), scan.low)
+                        } else {
+                            self.spectrum.dc_refine(part.component, column, row, &mut bits, scan.low)
+                        };
+                        if !done {
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    mut method& transform() {
+        let coefficients: array(i16, 64) = [0; 64];
+        let weights = Weights::new();
+        for index in 0..self.planes.len {
+            let component = *self.frame.components.try_index(index).unwrap();
+            let columns = self.frame.columns() * component.across;
+            let rows = self.frame.rows() * component.down;
+            let plane = Plane::new(columns * 8, rows * 8);
+            for row in 0..rows {
+                for column in 0..columns {
+                    let end = self.spectrum.dequantized(index, column, row, &mut coefficients);
+                    idct(&coefficients, end, &mut plane.samples, (row * plane.width + column) * 8, plane.width, &weights);
+                }
+            }
+            *self.planes.try_index(index).unwrap() = plane;
+        }
+    }
+
     method& row(component: usize, y: usize, origin: usize, into: &mut String) -> str {
         let sampling = *self.frame.components.try_index(component).unwrap();
         let plane = self.planes.try_index(component).unwrap();
@@ -171,6 +252,9 @@ impl Picture {
     mut method& image(rgb: bool) -> Option(Image) {
         if self.streamed.present {
             return Option(Image)::some(self.streamed.take());
+        }
+        if self.spectrum.is_kept() {
+            self.transform();
         }
         let made = self.blank(rgb);
         if !self.is_whole() || made.is_none() {

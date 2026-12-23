@@ -692,7 +692,7 @@ String)` on each hole. Write `\{` for a brace.
 | `std::crc32` | `crc32(bytes) -> u32`: the CRC-32 of zlib and PNG |
 | `std::image::image` | `Image`: `width`, `height`, `format` (`Format::GREY`, `GREY_ALPHA`, `RGB`, `RGBA`), 8-bit `bytes` row by row. `new`, `from_bytes`, `row(y)`, `pixel(x, y)`, `set(x, y, pixel)`, `pixels` |
 | `std::png::png` | `encode(&image) -> Option(String)`, `decode(file) -> Decoded`. Reads every PNG: 1 to 16 bits, palettes, transparency, interlacing; 16-bit samples keep their high byte |
-| `std::jpeg::jpeg` | `decode(file) -> Decoded`: baseline and extended Huffman JPEG, grey, YCbCr (chroma subsampled by whole factors) or RGB, restarts, one or many scans. Progressive, arithmetic, 12-bit and CMYK files are refused. Pixels match libjpeg-turbo's `djpeg -dct int -nosmooth` byte for byte |
+| `std::jpeg::jpeg` | `decode(file) -> Decoded`: baseline, extended and progressive Huffman JPEG, grey, YCbCr (chroma subsampled by whole factors) or RGB, restarts, one or many scans. Arithmetic, lossless, 12-bit and CMYK files are refused. Pixels match libjpeg-turbo's `djpeg -dct int -nosmooth` byte for byte (a progressive file missing scans differs: djpeg smooths its blocks) |
 | `std::image::decoded` | `Decoded` is `Result<Image, Error>`; a damaged file is an `Error` (`"{error}"` says what is wrong), never a panic |
 | `std::result` | `Result<T, E>`: `ok`, `err`, the field `ok`, `unwrap()` where `ok` is proven, `error()` where it is not, `expect(message)`, `or`. The payloads may own memory and differ in size |
 | `std::read`, `std::write` | traits: `Read::read(into, room)` fills bytes that are already there, `Write::write(bytes)`, `write_all` |
