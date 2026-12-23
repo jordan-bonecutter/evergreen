@@ -1008,7 +1008,7 @@ impl Parser {
         while self.is("where") || self.is("ensures") {
             let promised = self.is("ensures");
             self.at += 1;
-            let condition = self.bare();
+            let condition = self.oriented(self.bare());
             if promised {
                 ensures.push(condition);
             } else if self.equates(condition, &names) {
@@ -1038,6 +1038,14 @@ impl Parser {
         }
         let made = self.tree.add(Node { kind: FUNCTION, at: at, payload: Function { declaration: declaration } });
         self.template(name, &names, &bounds, &defaults, &same, made, "fn", at)
+    }
+
+    mut method& oriented(condition: usize) -> usize {
+        let node = *self.tree.nodes.try_index(condition).unwrap();
+        if node.kind != BINARY || Binary::of(&node).operator != EQ || self.tree.nodes.try_index(Binary::of(&node).right).unwrap().kind != PATH || self.tree.nodes.try_index(Binary::of(&node).left).unwrap().kind == PATH {
+            return condition;
+        }
+        self.tree.joined(EQ, Binary::of(&node).right, Binary::of(&node).left, node.at)
     }
 
     method& equates(condition: usize, names: &Vec(usize)) -> bool {

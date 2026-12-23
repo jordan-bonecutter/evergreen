@@ -456,9 +456,24 @@ impl Evaluator {
             }
         }
         if found.is_none() {
-            return self.error(at, "there is no `{name}` here");
+            return self.error(at, self.unoffered(value, name));
         }
         found.unwrap()
+    }
+
+    method& unoffered(value: Value, name: str) -> String {
+        if value.kind != Value::MODULE || !self.scopes.all.try_index(value.id()).unwrap().instance {
+            return "there is no `{name}` here";
+        }
+        let table = self.scopes.all.try_index(value.id()).unwrap().table;
+        let with = self.scopes.slots.try_index(self.scopes.all.try_index(value.id()).unwrap().slots + self.tree.count(self.scopes.tables.try_index(table).unwrap().list)).unwrap().value.id();
+        for i in 0..self.types.all.len {
+            let info = self.types.all.try_index(i).unwrap();
+            if info.kind == TypeInfo::TRAIT && self.scopes.all.try_index(info.scope).unwrap().table == table {
+                return "`{self.types.show(i)}` as `{self.types.show(with)}` implements it has no member `{name}`";
+            }
+        }
+        "there is no `{name}` here"
     }
 
     method& owned(scope: usize) -> bool {
@@ -1349,10 +1364,19 @@ impl Evaluator {
             if self.types.all.try_index(ty).unwrap().is_perfect() {
                 self.fail(self.at(member.value), "a `&T` is what a parameter, a result or a local is; in a field write `&const T` or `&mut T`");
             }
+            self.unnamed(&fields, member.name, self.at(member.value));
             fields.push(Field { name: member.name, ty: ty, offset: 0 });
         }
         self.types.fields.extend(&fields);
         Span { start: self.types.fields.len - fields.len, count: fields.len }
+    }
+
+    method& unnamed(fields: &Vec(Field), name: str, at: usize) {
+        for i in 0..fields.len {
+            if fields[i].name == name {
+                self.fail(at, "the field `{name}` is declared again here; a struct has one field of each name");
+            }
+        }
     }
 
     mut method& members(id: usize) -> Span {
@@ -1608,6 +1632,9 @@ impl Evaluator {
         let right = self.eval(Binary::of(&node).right, scope);
         if left.kind != Value::TYPE || right.kind != Value::TYPE {
             return "";
+        }
+        if self.at(Binary::of(&node).left) > self.at(Binary::of(&node).right) {
+            return ": the first is `{self.types.show(right.id())}` and the second `{self.types.show(left.id())}`";
         }
         ": the first is `{self.types.show(left.id())}` and the second `{self.types.show(right.id())}`"
     }
