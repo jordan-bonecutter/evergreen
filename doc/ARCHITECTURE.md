@@ -201,8 +201,8 @@ as an Integer, its bytes read unsigned, as `immediate:` gets it; a wider one
 as its list of bytes. The fold returns an Integer, of which the low bytes of
 the result's size are kept (so `a + b` wraps), or the result's bytes. No
 bytes means no fold for these values: a division by zero stays in the
-program and traps. The shared ones are `core/fold.evg`; the lanes of x86_64
-are `machines/x86_64/lane_folds.evg`.
+program and traps. The shared ones are `core/fold.evg` and `core/float_fold.evg`; the lanes of
+x86_64 are `machines/x86_64/lane_folds.evg`.
 
 `folds` runs after inlining, before `reuse`. One scan of a routine finds the
 operations whose operands are each a slot written once, whole, by a literal,
@@ -230,8 +230,10 @@ three machines. `--folds` prints where each operation the compiler folded is
 declared; `tests/folds.sh` requires every line of the machine's files that
 has a `fold:` to be among them, so a fold without a row fails `verify.sh`.
 
-Not folded: float arithmetic, comparisons and casts (they need exact IEEE
-rounding in ideal code; the entry is the same). The compiler had no folding
+Float `+ - * /`, `neg` and `abs` fold through `core/float_fold.evg`, which
+rounds to nearest even as the instructions do and declines when an operand
+or the result is not finite. Not folded: float `sqrt`, `min`, `max`,
+comparisons, and casts between floats and integers. The compiler had no folding
 of operations to hand over, so nothing moved out of it. What it still knows
 about operations, by name or by format: which commute (`forward`), that
 `div` and `rem` by a literal are a shift, a mask or a `mul_high`

@@ -566,7 +566,7 @@ result's, which the compiler runs when every operand is known at compile
 time: `fold: fold::sum` on `add`. An operand of up to 8 bytes is an Integer
 (its bytes read unsigned), a wider one its list of bytes; the result is an
 Integer, cut to the result's size, or its bytes, or no bytes to decline.
-`core::fold` has the integer ones. A fold must compute what the instruction
+`core::fold` has the integer ones and `core::float_fold` float `+ - * /`. A fold must compute what the instruction
 does, so each needs a row in `tests/folds.evg`; `verify.sh` refuses one
 without. Vector constants such as `u16x8::splat(128)` are then loaded from
 read-only data, so there is no need to keep them in a struct.
