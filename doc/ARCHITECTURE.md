@@ -222,7 +222,8 @@ its fold returns. So `(8192 as u16 as u32) | (b << 16)` and
 inlined too. A `fold:` is not evaluated, and its module not read, before
 the first operation that needs it. What every program pays is the text of
 the entries in the machine's integer and float types, which is parsed like
-any other source: 0.5M instructions of hello world's 99.6M. One that folds
+any other source, at about 250 instructions a byte: the 67 entries are
+2.6KB and 0.8M instructions of hello world's 100.4M. One that folds
 `+` pays 0.2M more to read `core/fold.evg`. The evaluator still computes an untyped `7 << 16` itself, as an
 Integer, before any machine type is involved.
 
@@ -255,10 +256,9 @@ about operations stays, because moving it would cost lines or compile time:
 
 - Which operations commute (`forward`, two lines that compare the name with
   `add`, `mul`, `and`, `or`, `xor`, `eq`, `ne`). A `commutes:` entry is two
-  lines less there and four more in `builtins` and `OpInfo`, and about 70
-  tokens in the integer types that every program parses; source costs about
-  1,000 instructions a token (the 54 `fold:` entries of the scalar types,
-  some 500 tokens, cost hello world 0.5M).
+  lines less there and four more in `builtins` and `OpInfo`, and about 300
+  bytes in the integer types that every program parses, some 0.1M
+  instructions.
 - `div` and `rem` by a literal as a shift, a mask or a `mul_high`
   (`divisions`, 193 lines). It finds `shr`, `and`, `mul_high` and `sub` by
   name and builds several instructions; a machine entry would have to
