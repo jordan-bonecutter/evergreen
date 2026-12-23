@@ -1722,7 +1722,7 @@ impl Lowering {
         if self.updating.len != 0 {
             self.fail(at, "this would leave an `update` before its fact is proven");
         }
-        if self.result == 0 {
+        if self.result == 0 || self.unbound(value.ty) {
             self.result = value.ty;
         } else if self.unsettled.len != 0 && *self.unsettled.last() == self.routine && value.ty != self.result && !self.relaxed(value.ty, self.result) {
             self.fail(at, "this gives a `{self.show(value.ty)}` and an earlier `return` a `{self.show(self.result)}`; a function that returns `infer` returns one type, and each `fn` it makes is a type of its own");
@@ -3558,9 +3558,13 @@ impl Lowering {
         made
     }
 
+    method& unbound(ty: usize) -> bool {
+        self.is_never(self.result) && self.unsettled.len != 0 && *self.unsettled.last() == self.routine
+    }
+
     mut method& reused(capture: Capture, node: usize, at: usize) -> bool {
         let rank = self.rank(capture.name);
-        if self.kind(capture.ty) == TypeInfo::REF || (rank >= self.enclosed && rank < self.enclosed + self.captured.count) {
+        if (self.kind(capture.ty) == TypeInfo::REF && !self.evaluator.types.all.try_index(capture.ty).unwrap().mutable) || (rank >= self.enclosed && rank < self.enclosed + self.captured.count) {
             return true;
         }
         if self.loops.len != 0 && rank < self.loops.last().locals {
