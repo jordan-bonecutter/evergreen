@@ -36,6 +36,9 @@ type Backend = struct {
     fixups: Vec(Fixup);
     call_fixups: Vec(usize);
     data_fixups: Vec(usize);
+    pool: Vec(u64);
+    pool_fixups: Vec(usize);
+    pooled: HashMap(u64, usize);
     labels: Vec(Label);
     plans: Vec(Plan);
     operands: Vec(usize);
@@ -100,6 +103,9 @@ impl Backend {
             fixups: Vec(Fixup)::filled(Fixup::none(), 1),
             call_fixups: Vec(usize)::filled(0, program.routines.len),
             data_fixups: Vec(usize)::filled(0, program.data.len),
+            pool: Vec(u64)::new(),
+            pool_fixups: Vec(usize)::new(),
+            pooled: HashMap(u64, usize)::new(),
             labels: Vec(Label)::new(),
             plans: Vec(Plan)::new(),
             operands: Vec(usize)::new(),
@@ -662,6 +668,26 @@ impl Backend {
                 self.code.push(blob[j]);
             }
         }
+        while self.code.len % 8 != 0 {
+            self.code.push(0);
+        }
+        for i in 0..self.pool.len {
+            self.land(self.pool_fixups[i], self.code.len);
+            for j in 0..8 {
+                self.code.push((self.pool[i] >> (j as u64 * 8)) as u8);
+            }
+        }
+    }
+
+    mut method& ahead(register: usize, bits: u64) {
+        let known = self.pooled.get(&bits);
+        let id = if known.is_some() { *known.unwrap() } else { self.pool.len };
+        if id == self.pool.len {
+            self.pool.push(bits);
+            self.pool_fixups.push(0);
+            self.pooled.insert(bits, id);
+        }
+        self.pool_fixups[id] = self.placeholder(self.encoders.constant_ahead, Option(usize)::some(register), Option(usize)::none(), self.pool_fixups[id]);
     }
 
     mut method& inst(inst: Inst) {
@@ -716,6 +742,10 @@ impl Backend {
     mut method& literal(inst: Inst) {
         let home = self.home(inst.to);
         let register = home.or(FIRST);
+        if inst.count == 8 && self.floating(register) && self.bits(inst.list, 8) != 0 {
+            self.ahead(register, self.bits(inst.list, 8));
+            return;
+        }
         let done: usize = 0;
         while done < inst.count {
             let step = chunk(inst.count - done);
