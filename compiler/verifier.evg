@@ -67,7 +67,7 @@ type Verifier = struct {
     site: usize;
     length: usize;
     tagof: usize;
-    memberof: usize;
+    members: HashMap(usize, usize);
     valueof: usize;
     paired: usize;
     viewed: usize;
@@ -135,7 +135,7 @@ impl Verifier {
             site: 0,
             length: 0,
             tagof: 0,
-            memberof: 0,
+            members: HashMap(usize, usize)::new(),
             valueof: 0,
             paired: 0,
             viewed: 0,
@@ -299,7 +299,7 @@ impl Verifier {
         self.prover = Prover::new();
         self.length = self.prover.function("length");
         self.tagof = self.prover.function("tagof");
-        self.memberof = self.prover.function("memberof");
+        self.members = HashMap(usize, usize)::new();
         self.valueof = self.prover.function("valueof");
         self.paired = self.prover.function("paired");
         self.viewed = self.prover.function("viewed");
@@ -1592,14 +1592,17 @@ impl Verifier {
             return self.cells[at].term;
         }
         let whole = self.find(spot, self.extent(ty), Cell::VALUE);
-        let term = if whole < self.cells.len && self.cells.try_index(whole).unwrap().ty == ty {
-            let arguments = Vec(usize)::new();
-            arguments.push(self.cells.try_index(whole).unwrap().term);
-            arguments.push(self.prover.number(ty as isize));
-            self.prover.apply(self.memberof, &arguments)
-        } else {
-            self.prover.fresh("member")
-        };
+        let value = if whole < self.cells.len && self.cells.try_index(whole).unwrap().ty == ty { self.cells.try_index(whole).unwrap().term } else { 0 };
+        let shared = self.members.get(&value);
+        if value != 0 && shared.is_some() {
+            let term = *shared.unwrap();
+            self.label(spot, ty, term);
+            return term;
+        }
+        let term = self.prover.fresh("member");
+        if value != 0 {
+            self.members.insert(value, term);
+        }
         let info = *self.lowering.evaluator.types.all.try_index(ty).unwrap();
         let any = self.prover.truth(false);
         for i in 0..info.count {
