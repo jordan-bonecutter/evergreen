@@ -699,6 +699,7 @@ String)` on each hole. Write `\{` for a brace.
 | `std::map` | `HashMap(K, V)`: `insert`, `get`, `contains`, `map[&key]`. `K` needs `hash` and `eq` |
 | `std::rc` | `Rc(T)`: `new`, `copy`, `get`. The value is dropped with the last copy |
 | `std::alloc` | `Allocator`: `allocate(bytes)`, `regrow(old, held, wanted)`, `release(memory, bytes)`; a block's size is in its type. `Global`, the default, has no bytes. `make(T)(value)` puts a value behind an `owned(T)` and `unmake(T)(pointer)` takes it back. See `doc/ALLOCATORS.md` |
+| `std::bump`, `std::bump_ref` | `Bump::new()`: an arena. `arena.allocator()` is a `BumpRef`, an `Allocator` that borrows it; what it hands out is given back when the `Bump` is dropped. Move or drop the `Bump` only after everything made in it (`doc/ALLOCATORS.md`) |
 | `std::io` | `print`, `eprint`, `panic` |
 | `std::fs`, `std::env` | `read_file(path)`, `argument(i)` |
 | `std::zlib::zlib` | `compress(bytes) -> String`, `decompress(stream) -> Option(String)`: zlib streams (RFC 1950/1951) |

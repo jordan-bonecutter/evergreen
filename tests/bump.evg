@@ -1,0 +1,53 @@
+use std::alloc::Allocator;
+use std::bump::Bump;
+use std::bump_ref::BumpRef;
+
+fn total<A: Allocator>(items: &Vec<u64, A>) -> u64 {
+    let sum: u64 = 0;
+    for i in 0..items.len {
+        sum += items[i];
+    }
+    sum
+}
+
+fn squares<A: Allocator>(alloc: A, count: u64) -> Vec<u64, A> {
+    let made = Vec<u64, A>::new_in(alloc);
+    for i in 0..count {
+        made.push(i * i);
+    }
+    made
+}
+
+fn words(arena: &Bump, count: usize) -> usize {
+    let lines = Vec<Vec<u8, BumpRef>, BumpRef>::new_in(arena.allocator());
+    for i in 0..count {
+        let line = Vec<u8, BumpRef>::with_capacity_in(4, arena.allocator());
+        for j in 0..i % 40 {
+            line.push('a' + (j % 26) as u8);
+        }
+        lines.push(line);
+    }
+    let length: usize = 0;
+    for i in 0..lines.len {
+        length += lines[i].len;
+    }
+    length
+}
+
+fn main() {
+    let arena_words: usize = size_of(Vec<u64, BumpRef>) / size_of(usize);
+    print("{arena_words}\n");
+    let arena = Bump::new();
+    let small = squares(arena.allocator(), 10);
+    let large = squares(arena.allocator(), 100000);
+    small.push(7);
+    large.truncate(1000);
+    large.sort_descending();
+    let seen: u64 = 0;
+    for value in large.iter() {
+        seen += *value;
+    }
+    print("{total(&small)} {total(&large)} {seen} {*large.try_index(0).unwrap()} {words(&arena, 1000)}\n");
+    let kept = large.take();
+    print("{large.len} {kept.len}\n");
+}

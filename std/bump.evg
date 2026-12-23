@@ -1,0 +1,97 @@
+use machine::memory::copy_bytes;
+use std::alloc::allocate;
+use std::alloc::out_of_memory;
+use std::alloc::release;
+use std::bump_ref::BumpRef;
+
+const CURSOR = 0;
+const LIMIT = 1;
+const NEWEST = 2;
+const NEXT = 3;
+const STATE = 32;
+const HEADER = 16;
+const FIRST = 4096;
+const LARGEST = usize::MAX / 4;
+
+fn rounded(bytes: usize) -> usize {
+    if bytes > LARGEST {
+        out_of_memory();
+    }
+    (bytes + 15) / 16 * 16
+}
+
+fn refill(state: &mut array_head(usize), size: usize) by {trustme} {
+    let total = if size + HEADER > state[NEXT] { size + HEADER } else { state[NEXT] };
+    let chunk = allocate(total) as usize;
+    let words = chunk as &mut array_head(usize);
+    words[0] = state[NEWEST];
+    words[1] = total;
+    state[NEWEST] = chunk;
+    state[CURSOR] = chunk + HEADER;
+    state[LIMIT] = chunk + total;
+    if state[NEXT] < LARGEST {
+        state[NEXT] = state[NEXT] * 2;
+    }
+}
+
+type Bump = struct {
+    state: usize;
+};
+
+impl !Copy for Bump {
+}
+
+impl Bump {
+    fn new() -> Self by {trustme} {
+        let state = allocate(STATE) as usize;
+        let words = state as &mut array_head(usize);
+        words[CURSOR] = 0;
+        words[LIMIT] = 0;
+        words[NEWEST] = 0;
+        words[NEXT] = FIRST;
+        Self { state: state }
+    }
+
+    method& allocator() -> BumpRef {
+        BumpRef { bump: self }
+    }
+
+    method& take(bytes: usize) -> owned(array_head(u8 | (), n: ideal bytes)) by {trustme} {
+        let state = self.state as &mut array_head(usize);
+        let size = rounded(bytes);
+        if size > state[LIMIT] - state[CURSOR] {
+            refill(state, size);
+        }
+        let block = state[CURSOR];
+        state[CURSOR] = block + size;
+        block as owned(array_head(u8 | ()))
+    }
+
+    method& stretch(old: owned(array_head(u8 | (), n: ideal held)), held: usize, wanted: usize) -> owned(array_head(u8 | (), n: ideal wanted))
+        where held <= wanted
+        by {trustme}
+    {
+        let state = self.state as &mut array_head(usize);
+        let block = old as usize;
+        let more = rounded(wanted) - rounded(held);
+        if block + rounded(held) == state[CURSOR] && more <= state[LIMIT] - state[CURSOR] {
+            state[CURSOR] = state[CURSOR] + more;
+            return block as owned(array_head(u8 | ()));
+        }
+        let grown = self.take(wanted);
+        copy_bytes(grown as &mut array_head(u8 | ()), block as &array_head(u8), held);
+        grown
+    }
+
+    method drop() by {trustme} {
+        let state = self.state as &array_head(usize);
+        let chunk = state[NEWEST];
+        while chunk != 0 {
+            let words = chunk as &array_head(usize);
+            let older = words[0];
+            release(chunk as owned(array_head(u8 | ())), words[1]);
+            chunk = older;
+        }
+        release(self.state as owned(array_head(u8 | ())), STATE);
+    }
+}
