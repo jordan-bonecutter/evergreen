@@ -18,16 +18,17 @@ type Picture = struct {
     planes: Vec(Plane);
     streamed: Option(Image);
     spectrum: Spectrum;
+    smooth: bool;
 };
 
 impl Picture {
-    fn new(frame: Frame, progressive: bool) -> Picture {
+    fn new(frame: Frame, progressive: bool, smooth: bool) -> Picture {
         let planes = Vec(Plane)::new();
         for at in 0..frame.components.len {
             planes.push(Plane::new(0, 0));
         }
         let spectrum = Spectrum::new(&frame, progressive);
-        Picture { frame: frame, planes: planes, streamed: Option(Image)::none(), spectrum: spectrum }
+        Picture { frame: frame, planes: planes, streamed: Option(Image)::none(), spectrum: spectrum, smooth: smooth }
     }
 
     method& is_whole() -> bool {
@@ -64,7 +65,7 @@ impl Picture {
         if units / 4 > data.len {
             return false;
         }
-        let streaming = scan.parts.len == self.planes.len && self.is_untouched();
+        let streaming = scan.parts.len == self.planes.len && self.is_untouched() && !(self.smooth && self.is_subsampled());
         let made = if streaming { self.blank(rgb) } else { Option(Image)::none() };
         if streaming && made.is_none() {
             return false;
@@ -208,6 +209,15 @@ impl Picture {
     method& row(component: usize, y: usize, origin: usize, into: &mut String) -> str {
         let sampling = *self.frame.components.try_index(component).unwrap();
         let plane = self.planes.try_index(component).unwrap();
+        let wide = 2 * sampling.across == self.frame.across;
+        let tall = 2 * sampling.down == self.frame.down;
+        let width = (self.frame.width * sampling.across + self.frame.across - 1) / self.frame.across;
+        let height = (self.frame.height * sampling.down + self.frame.down - 1) / self.frame.down;
+        let even = (wide || sampling.across == self.frame.across) && (tall || sampling.down == self.frame.down);
+        if self.smooth && even && (wide || tall) && (!wide || width > 2) {
+            plane.fancy(y, wide, tall, width, height, &mut into.bytes);
+            return into.as_str();
+        }
         let line = y * sampling.down / self.frame.down - origin * 8 * sampling.down;
         if self.frame.across == sampling.across {
             return plane.row(line);
@@ -224,7 +234,7 @@ impl Picture {
         luma.bytes = Vec(u8)::filled(0, width);
         second.bytes = Vec(u8)::filled(0, width);
         third.bytes = Vec(u8)::filled(0, width);
-        let halved = !rgb && self.planes.len == 3 && self.is_halved();
+        let halved = !rgb && !self.smooth && self.planes.len == 3 && self.is_halved();
         for y in from..to {
             let first = self.row(0, y, origin, &mut luma);
             if self.planes.len == 1 {
@@ -239,6 +249,16 @@ impl Picture {
                 ycc_row(first, self.row(1, y, origin, &mut second), self.row(2, y, origin, &mut third), &mut image.bytes, y * 3 * width, width);
             }
         }
+    }
+
+    method& is_subsampled() -> bool {
+        for at in 0..self.frame.components.len {
+            let component = self.frame.components[at];
+            if component.across != self.frame.across || component.down != self.frame.down {
+                return true;
+            }
+        }
+        false
     }
 
     method& is_halved() -> bool {
