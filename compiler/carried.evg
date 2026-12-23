@@ -17,7 +17,7 @@ fn carried(homes: &Homes, routine: &Routine, arguments: &Vec(Sized), returns: &V
         let end = start + homes.loops[i].count - 1;
         for slot in 0..homes.registers.len {
             let register = homes.registers[slot];
-            if register.is_some() && around(routine, arguments, returns, bytes, &addressed, slot, start, end) && !spans(homes, slot, start, end) && shared(homes, slot, register.unwrap(), start, end) {
+            if register.is_some() && !spans(homes, slot, start, end) && shared(homes, slot, register.unwrap(), start, end) && around(routine, arguments, returns, bytes, &addressed, slot, start, end) {
                 return Option(usize)::some(slot);
             }
         }
@@ -41,11 +41,14 @@ fn around(routine: &Routine, arguments: &Vec(Sized), returns: &Vec(bool), bytes:
             written = written || inst.to.slot == slot;
             carry.write(&inst, routine, bytes, addressed);
         }
+        if exposed && written {
+            return true;
+        }
         if inst.opens() {
             kinds.push(inst.kind);
             entries.push(carry.copy());
-            thens.push(Carry::dead(slots));
-            exits.push(Carry::dead(slots));
+            thens.push(Carry::dead());
+            exits.push(Carry::dead());
             if inst.kind == Inst::IF && inst.from.slot < slots {
                 carry.taken(inst.from.slot);
             }
@@ -67,21 +70,31 @@ fn around(routine: &Routine, arguments: &Vec(Sized), returns: &Vec(bool), bytes:
             if inst.number < kinds.len {
                 exits.try_index(kinds.len - 1 - inst.number).unwrap().join(&carry);
             }
-            carry = Carry::dead(slots);
+            carry = Carry::dead();
         } else if inst.kind == Inst::RETURN || inst.kind == Inst::CALL && !*returns.try_index(inst.number).unwrap() {
-            carry = Carry::dead(slots);
+            carry = Carry::dead();
         }
     }
     exposed && written
 }
 
 fn uses(inst: &Inst, arguments: &Vec(Sized), maybe: &Vec(bool)) -> bool {
-    for slot in 0..maybe.len {
-        if *maybe.try_index(slot).unwrap() && reads(inst, arguments, slot) {
-            return true;
+    let kind = inst.kind;
+    if kind == Inst::OP || kind == Inst::CALL {
+        for i in 0..inst.count {
+            if marked(maybe, arguments.try_index(inst.list + i).unwrap().place.slot) {
+                return true;
+            }
         }
+        return false;
     }
-    false
+    let pointer = kind == Inst::LOAD || kind == Inst::OFFSET || kind == Inst::STORE || kind == Inst::ELEMENT || kind == Inst::SELECT;
+    let from = kind == Inst::STORE || kind == Inst::ELEMENT || kind == Inst::SELECT || kind == Inst::IF || kind == Inst::RETURN;
+    (pointer && marked(maybe, inst.pointer.slot)) || (from && marked(maybe, inst.from.slot))
+}
+
+fn marked(maybe: &Vec(bool), slot: usize) -> bool {
+    slot < maybe.len && maybe[slot]
 }
 
 fn spans(homes: &Homes, slot: usize, start: usize, end: usize) -> bool {
@@ -98,23 +111,4 @@ fn shared(homes: &Homes, slot: usize, register: usize, start: usize, end: usize)
         }
     }
     false
-}
-
-fn reads(inst: &Inst, arguments: &Vec(Sized), slot: usize) -> bool {
-    let kind = inst.kind;
-    if kind == Inst::OP || kind == Inst::CALL {
-        for i in 0..inst.count {
-            if arguments.try_index(inst.list + i).unwrap().place.slot == slot {
-                return true;
-            }
-        }
-        return false;
-    }
-    if kind == Inst::LOAD || kind == Inst::OFFSET {
-        return inst.pointer.slot == slot;
-    }
-    if kind == Inst::STORE || kind == Inst::ELEMENT || kind == Inst::SELECT {
-        return inst.pointer.slot == slot || inst.from.slot == slot;
-    }
-    (kind == Inst::IF || kind == Inst::RETURN) && inst.from.slot == slot
 }

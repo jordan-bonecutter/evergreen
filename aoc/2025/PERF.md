@@ -71,6 +71,8 @@ the day's `evg/main.evg`; "run" is the program on `input.txt`.
 | perf-guard run 14 | a load or store through a pointer plus a fixed offset uses the summed offset (ab1478a5) | 6,339 | -2.8% on the same source |
 | perf-guard run 14 | comparisons matched by what their operands hold, opposites and negations (42dd2147) | 6,345 | -0.2% on the same source |
 | perf-guard run 14 | field pointers of locals become copies (locals, 08f82922); a call that never returns is not a write (bad6a6fc) | 6,353 | 0 on the same source |
+| perf-guard run 15 | base (take5 cd319c62) | 6,405 | |
+| perf-guard run 15 | a sum's range is tried without the prover's case search; a goal about a value joined from an `if` splits once on its condition (83c08899), same output on 732 compiles | 6,387 | -0.3% on the same source (6,401 -> 6,383) |
 
 Where self-compile went on 2026-12-23, from 6,370 (c0112fd0) to 7,226
 (a20a402e), +13%: today's compiler compiles c0112fd0's source in 5,919,
@@ -308,6 +310,90 @@ Run 14, small days. `step-splice` (sites <= 2) on run 14: self-compile
 applies as is). Day 5's `Split` scans, day 6's `solve_down` and the
 `if`-as-value lowering were not reached.
 
+Run 15, the `if`-as-value cliff (pg11 `gen.py`, a function of N statements,
+per statement): `if` statement 0.47M, `total = (if k > i { total % 1000 }
+else { 1 }) + 1` 7.2M, and the same written as statements (`let t = 1; if
+k > i { t = total % 1000 }; total = t + 1`) 6.9M, so the cliff is not the
+`if` value but the join: every `add` asks the prover whether the sum stays in
+its type's range (`narrowed`, an opportunistic proof whose failure only
+makes a fresh value), and after a join the proof failed through the full
+case search, eight case splits over every open clause the join left. A
+sum's range is now tried without `cases` (`follows`), and before searching,
+a goal whose atoms an implication mentions splits once on that
+implication's condition and proves each side directly (`forked`, at most
+two conditions). 7.2M -> 1.77M a statement (an `if` value whose arms bound
+the sum, such as `(if c { 5 } else { 1 }) + 1`, costs 0.28M); binaries are
+byte-identical on 732 compiles (tests, days, examples, the compiler, and the
+messages of the 566 refused programs). Dropping the search from `narrowed`
+altogether would make it 0.55M, but `tests/lemma`, `prover_steps` and
+`utf8_view` then lose a range their proofs need. The compiler has about 340
+`if` values (`= if`, `(if`, `, if`, `return if`); self-compile -18M on the
+same source, every day's compile -0.3 to -2.8M.
+
+Run 15, the cost of a called method (pg13 `mksrc.py` on take5 cd319c62,
+phases from cut compilers): a 4-line `Check` method nothing calls -0.4M,
+called from `Check::moved` 0.5M (check +0.9, emit -0.6: under the 0.7M
+target on today's take5 already), a copied 20-line `Lowering::invert` 2.6M
+(check 1.0, verify 1.9), `Evaluator::claims` 6.6M (check 2.1, verify 5.4);
+after 83c08899 0.6 / 2.7 / 6.7M. Verifying `claims` 1,500 times over
+(pg15 `rep.py`) puts 5.3M on each verification: 31 calls, of which the one
+returning a `&Node` (`tree.expect`) costs about 1.6M, because the callee's
+result is given `Node`'s fact, 34 `kind == K <=> typeof(payload) == T`
+clauses (343 instructions) built as terms and assumed. Over a self-compile
+`stated` is 6% of all instructions: 226 given and 142 proven `Node` facts,
+213 `Vec<usize>` and so on; leaving out only the given `Node` facts of call
+results still compiles the compiler and saves 84M (an upper bound; a
+lazy statement that waits for a `typeof` or an `as` would need its own undo
+at every join, so it was not built). Verification is superlinear in a
+routine's calls on a wide `&mut self` (pg15 `gen2.py`: 40 `Vec` fields, N
+calls of `self.touch()` and reads, verify per call 0.6 / 1.2 / 2.1M at N =
+50 / 100 / 200; 4 fields 0.3 / 0.5 / 0.7M): each call spills the callee's
+whole `&mut self` (80 areas) and `sweep` tests every remembered region's
+plane against each of them; in the self-compile that is only 526k such
+tests, so it is not where the compiler's verification goes.
+
+Run 15, day 9 alias facts. A routine's read-only reference parameter (not
+`&mut`, no `shared` reachable) is never written while the routine runs:
+the checker refuses a call where a writable argument reaches what another
+argument reaches (`two references passed to this call reach ...`), a `&` is
+read-only all the way down, and a parameter's borrow lasts the whole call;
+spliced copies keep the guarantee because the spliced body runs exactly
+while the call would. `repeats` then kept loads through such a pointer, and
+through pointers loaded, offset or copied from it, across stores (pg15
+`frozen-loads-calls.patch`): day 9 45.5 -> 44.6M, day 8 138.4 -> 138.9M,
+the compiler's own code +52M slower (the kept values live longer and
+spill); killed at calls as well, day 9 46.0M. Not merged. `push` with its
+own `if self.len == self.capacity { self.reserve(1) }` reproduces +296M on
+the compiler's code (`push` grows past the inliner's 25-instruction limit
+once `reserve` is spliced into it, so `push` is called everywhere); keeping
+calls inside an `if` arm unspliced when that keeps a routine under the
+limit (pg15 `push-guarded.patch`) still leaves the compiler +178M and day 9
+at 54.5M. Not merged.
+
+Run 15, small days. `str::find` scanning 16 bytes at a time with
+`machine::lanes::matching` (SSE2 on every x86_64, integer lanes on wasm32;
+pg15 `simd-find.patch`): day 3 1.6 -> 1.3M, day 5 1.4 -> 1.3, day 6 1.6 ->
+1.5, day 7 0.5 -> 0.4, day 4 12.9 -> 12.7, self-compile -10M, but every
+day's compile +3.5 to +7M (+3.3M checking the lanes module, +1.6M emitting
+its first SSE instructions), so it is not merged. `step-splice` (sites <= 2)
+on run 15: self-compile +1.4M again. Day 6's `solve_down` is the solution's
+shape (an `Option(u64)` per character and a bound test in `cell`), not std.
+
+Run 15, the loop check: still the same 12 compiles in 6 sources. Read in
+the IR: `async` (routine 23), the compiler (routine 88) and, per run 14,
+`uuid` and `http_*` are an `Option` payload left unset on the `none` path
+next to a flag set to a literal; the ray tracer (routine 14) is a union
+whose shorter variant leaves 4 payload bytes unset before the whole value is
+stored. Benign: no BLOCK. `--check` on the compiler stops at routine 88
+after 94G instructions, and all of that is the loop check, not the
+encoding check (with the shape caches left on it costs the same): it walks
+every loop once per candidate slot with per-slot state the size of the
+routine's slots. Testing the cheap register conditions first, reading an
+instruction's operands instead of scanning every slot, stopping at the
+first carried read and keeping no state on dead paths take it to 77G; to
+gate it, the walk needs sparse state (the few slots a candidate's value is
+copied into) instead of four routine-sized vectors copied at every block.
+
 ## Days
 
 Compile / run, Evergreen.
@@ -349,6 +435,8 @@ Compile / run, Evergreen.
 | perf-guard run 12 | 121 / 1.4 | 191 / 0.4 | 112 / 1.7 | 129 / 13.4 | 185 / 1.8 | 138 / 1.7 | 121 / 0.6 | 209 / 139 | 251 / 52.0 | 195 / 83.9 | 151 / 2.8 | 243 / 3.6 |
 | perf-guard run 13 | 121 / 1.25 | 192 / 0.37 | 112 / 1.7 | 129 / 13.4 | 185 / 1.46 | 138 / 1.7 | 121 / 0.6 | 208 / 139 | 250 / 52.0 | 195 / 83.8 | 151 / 2.8 | 243 / 3.34 |
 | perf-guard run 14 | 118 / 1.24 | 186 / 0.4 | 109 / 1.56 | 126 / 12.9 | 180 / 1.45 | 134 / 1.64 | 118 / 0.55 | 202 / 138 | 242 / 45.5 | 190 / 83.6 | 147 / 2.74 | 236 / 3.31 |
+| take5 cd319c62 | 118 / 1.2 | 187 / 0.4 | 109 / 1.6 | 126 / 12.9 | 180 / 1.4 | 134 / 1.6 | 118 / 0.5 | 202 / 138 | 242 / 45.5 | 190 / 83.6 | 147 / 2.7 | 236 / 3.3 |
+| perf-guard run 15 | 118 / 1.2 | 184 / 0.4 | 109 / 1.6 | 125 / 12.9 | 179 / 1.4 | 135 / 1.6 | 117 / 0.5 | 200 / 138 | 240 / 45.5 | 189 / 83.6 | 146 / 2.7 | 234 / 3.3 |
 Day 8 went from 342 to 456 at 33d98d0 on purpose: the branch-free merge
 runs more instructions in fewer cycles (193M against 207M). At 2ef4dc75 it
 sorts with `sort_by_key`, a radix sort: 141M instructions and 67M cycles

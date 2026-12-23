@@ -10,13 +10,12 @@ type Carry = struct {
 };
 
 impl Carry {
-    fn dead(slots: usize) -> Self {
-        Self { live: false, maybe: Vec(bool)::filled(false, slots), guard: Vec(usize)::filled(0, slots), zero: Vec(bool)::filled(false, slots), same: Vec(usize)::filled(0, slots) }
+    fn dead() -> Self {
+        Self { live: false, maybe: Vec(bool)::new(), guard: Vec(usize)::new(), zero: Vec(bool)::new(), same: Vec(usize)::new() }
     }
 
     fn start(slots: usize, slot: usize) -> Self {
-        let carry = Self::dead(slots);
-        carry.live = true;
+        let carry = Self { live: true, maybe: Vec(bool)::filled(false, slots), guard: Vec(usize)::filled(0, slots), zero: Vec(bool)::filled(false, slots), same: Vec(usize)::filled(0, slots) };
         *carry.maybe.try_index(slot).unwrap() = true;
         carry
     }
@@ -50,6 +49,9 @@ impl Carry {
     }
 
     mut method& write(inst: &Inst, routine: &Routine, bytes: &Vec(u8), addressed: &Vec(bool)) {
+        if !self.live {
+            return;
+        }
         let to = inst.to.slot;
         let from = inst.from.slot;
         if !inst.defines() {
@@ -80,6 +82,9 @@ impl Carry {
     }
 
     mut method& taken(condition: usize) {
+        if !self.live {
+            return;
+        }
         let flag = condition + 1;
         let original = *self.same.try_index(condition).unwrap();
         for i in 0..self.maybe.len {
