@@ -81,6 +81,17 @@ another type. `size_of(T)`, `align_of(T)`, `needs_drop(T)` and
 checked; only the arm a type takes is compiled for it. A `T` moves;
 `<T: Copy>` lets the body copy it.
 
+A `where` can say what the body needs to know about them, and each
+application proves it for its type:
+
+```evg
+fn width<T>() -> usize where size_of(T) == 8 ensures result == 8 { size_of(T) }
+```
+
+`where align_of(T) <= 8` and `where !needs_drop(T)` work the same way.
+`width<u8>()` is refused, and so is a generic that calls `width<T>()` without
+the same `where`.
+
 What is proven for the body holds for every type, so the proofs are not
 repeated for `Vec<usize>`, `Vec<Token>` and the rest. They are repeated for a
 type that holds a `shared` pointer or is itself a union, and for a body that

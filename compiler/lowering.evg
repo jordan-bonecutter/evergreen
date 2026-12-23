@@ -2078,7 +2078,12 @@ impl Lowering {
         let sizes = callee.kind == Value::BUILTIN && (callee.id() == builtin::SIZE_OF || callee.id() == builtin::ALIGN_OF);
         let tests = callee.kind == Value::BUILTIN && (callee.id() == builtin::NEEDS_DROP || callee.id() == builtin::HAS_MEMBER);
         if (sizes || tests) && self.asked(call.arguments) {
-            return self.temp(if sizes { self.known.word } else { self.known.boolean }, at);
+            let answer = self.temp(if sizes { self.known.word } else { self.known.boolean }, at);
+            if callee.id() != builtin::HAS_MEMBER {
+                let of = self.evaluator.type_at(self.evaluator.binding(call.arguments, 0).value, self.scope);
+                self.emit(Inst::ask(answer.place, callee.id(), of), answer.ty, at);
+            }
+            return answer;
         }
         if callee.kind != Value::FUNCTION {
             self.fail(at, "this cannot be called");

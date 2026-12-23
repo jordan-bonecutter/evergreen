@@ -52,6 +52,7 @@ type Verifier = struct {
     site: usize;
     length: usize;
     tagof: usize;
+    asked: Option(usize);
     once: HashMap(usize, usize);
 };
 
@@ -101,6 +102,7 @@ impl Verifier {
             site: 0,
             length: 0,
             tagof: 0,
+            asked: Option(usize)::none(),
             once: HashMap(usize, usize)::new(),
         }
     }
@@ -205,6 +207,7 @@ impl Verifier {
         self.prover = Prover::new();
         self.length = self.prover.function("length");
         self.tagof = self.prover.function("tagof");
+        self.asked = Option(usize)::none();
         self.giants.clear();
         self.ranges = HashMap(usize, Range)::new();
         self.cells.clear();
@@ -1301,7 +1304,25 @@ impl Verifier {
             self.write(self.spot(inst.to), self.lowering.integer, self.shares(self.instance(inst).spot));
         } else if kind == Inst::SHARE {
             self.share(inst);
+        } else if kind == Inst::ASK {
+            self.ask(inst);
         }
+    }
+
+    mut method& ask(inst: Inst) {
+        let arguments = Vec(usize)::new();
+        arguments.push(self.prover.number(inst.number as isize));
+        arguments.push(self.prover.number(inst.count as isize));
+        if self.asked.is_none() {
+            self.asked = Option(usize)::some(self.prover.function("asked"));
+        }
+        let answer = self.prover.apply(self.asked.unwrap(), &arguments);
+        if inst.ty != self.lowering.known.boolean {
+            let range = self.range(inst.ty);
+            self.know(self.prover.at_most(range.low, answer));
+            self.know(self.prover.at_most(answer, range.high));
+        }
+        self.write(self.spot(inst.to), inst.ty, answer);
     }
 
     mut method& shares(spot: Spot) -> usize {
