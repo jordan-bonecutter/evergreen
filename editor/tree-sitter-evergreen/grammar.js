@@ -386,12 +386,16 @@ module.exports = grammar({
       repeat(choice(
         $.use_declaration,
         $.type_declaration,
+        alias($._associated_type, $.type_declaration),
         $.const_declaration,
         alias($._trait_function, $.function_declaration),
         alias($._trait_method, $.method_declaration),
       )),
       '}',
     ),
+
+    // `type Out;` in a trait: each `impl` gives it with `type Out = ...;`.
+    _associated_type: ($) => seq('type', field('name', $.identifier), ';'),
 
     // ------------------------------------------------------------ generics
 

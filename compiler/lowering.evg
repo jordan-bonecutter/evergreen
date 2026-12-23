@@ -16,6 +16,7 @@ use operand::Operand;
 use operator::*;
 use ownership::Ownership;
 use pair::Pair;
+use paused::Paused;
 use place::Place;
 use program::Program;
 use program::padded;
@@ -94,6 +95,9 @@ type Lowering = struct {
     captured: Span;
     enclosed: usize;
     routine: usize;
+    unsettled: Vec(usize);
+    early: Vec(Routine);
+    earlier: HashMap(usize, usize);
 };
 
 impl Lowering {
@@ -169,6 +173,9 @@ impl Lowering {
             captured: Span { start: 0, count: 0 },
             enclosed: 0,
             routine: 0,
+            unsettled: Vec(usize)::new(),
+            early: Vec(Routine)::new(),
+            earlier: HashMap(usize, usize)::new(),
         }
     }
 
@@ -186,7 +193,7 @@ impl Lowering {
                 self.adopted += 1;
             } else if self.program.routines.len < self.queue.len {
                 let id = self.queue[self.program.routines.len];
-                let routine = self.function(id);
+                let routine = self.lowered(id);
                 self.program.routines.push(routine);
                 let contract = self.contract(id);
                 self.program.contracts.push(contract);
@@ -204,6 +211,107 @@ impl Lowering {
                 self.sweep(self.evaluator.own[self.swept]);
                 self.swept += 1;
             }
+        }
+    }
+
+    mut method& lowered(id: usize) -> Routine {
+        if self.early.len == 0 || !self.earlier.contains(&id) {
+            return self.function(id);
+        }
+        let ready = self.early.try_index(*self.earlier.get(&id).unwrap()).unwrap();
+        Routine { slots: ready.slots.take(), insts: ready.insts.take() }
+    }
+
+    mut method& signed(function: usize, at: usize) -> Signature {
+        let signature = self.evaluator.signature(function);
+        if signature.result != 0 {
+            return signature;
+        }
+        if function == self.routine && self.result != 0 {
+            return Signature { parameters: signature.parameters, result: self.result, constant: self.result, mutable: self.result };
+        }
+        if self.unsettled.contains(&function) {
+            self.fail(at, "`{self.name(function)}` writes no result type, and what its body gives is not known yet here; write `-> T`");
+        }
+        self.ahead(function);
+        self.evaluator.signature(function)
+    }
+
+    mut method& ahead(function: usize) {
+        self.request(function);
+        let paused = self.pause();
+        let made = self.function(function);
+        self.earlier.insert(function, self.early.len);
+        self.early.push(made);
+        self.resume(paused);
+    }
+
+    mut method& pause() -> Paused {
+        let paused = Paused {
+            slots: self.slots.take(),
+            insts: self.insts.take(),
+            locals: self.locals.copy(),
+            loops: self.loops.take(),
+            guards: self.guards.take(),
+            updating: self.updating.take(),
+            held: self.held.take(),
+            labels: self.labels,
+            result: self.result,
+            trusted: self.trusted,
+            scope: self.scope,
+            routine: self.routine,
+            captured: self.captured,
+            enclosed: self.enclosed,
+            stated: self.stated,
+            nothing: self.nothing,
+            diverged: self.diverged,
+            lemma: self.lemma,
+            ghost: self.ghost,
+            late: self.late,
+        };
+        self.stated = 0;
+        self.lemma = Option(usize)::none();
+        self.ghost = false;
+        self.late = false;
+        paused
+    }
+
+    mut method& resume(paused: Paused) {
+        self.slots = paused.slots;
+        self.insts = paused.insts;
+        self.locals.clear();
+        self.locals.extend(&paused.locals);
+        self.loops = paused.loops;
+        self.guards = paused.guards;
+        self.updating = paused.updating;
+        self.held = paused.held;
+        self.labels = paused.labels;
+        self.result = paused.result;
+        self.trusted = paused.trusted;
+        self.scope = paused.scope;
+        self.routine = paused.routine;
+        self.captured = paused.captured;
+        self.enclosed = paused.enclosed;
+        self.stated = paused.stated;
+        self.nothing = paused.nothing;
+        self.diverged = paused.diverged;
+        self.lemma = paused.lemma;
+        self.ghost = paused.ghost;
+        self.late = paused.late;
+    }
+
+    mut method& decide(id: usize, signature: Signature, at: usize) {
+        let info = *self.evaluator.types.all.try_index(self.result).unwrap();
+        let known = Signature { parameters: signature.parameters, result: self.result, constant: self.result, mutable: self.result };
+        if info.is_perfect() {
+            known.constant = self.evaluator.types.lent(info.of, TypeInfo::CONSTANT);
+            known.mutable = self.evaluator.types.lent(info.of, TypeInfo::MUTABLE);
+        }
+        self.evaluator.functions.try_index(id).unwrap().signature = Option(Signature)::some(known);
+        let room = padded(self.size(self.result, at));
+        for i in 0..signature.parameters.count {
+            let slot = self.slots.try_index(i).unwrap();
+            slot.incoming = Option(usize)::some(slot.incoming.unwrap() + room);
         }
     }
 
@@ -244,6 +352,9 @@ impl Lowering {
         let list = self.evaluator.scopes.tables.try_index(self.evaluator.scopes.all.try_index(instance).unwrap().table).unwrap().list;
         for index in 0..self.evaluator.tree.count(list) {
             let node = *self.evaluator.tree.nodes.try_index(self.evaluator.tree.item(list, index)).unwrap();
+            if node.kind == CONST && Let::of(&node).value == NONE && !self.evaluator.gives(ty, Let::of(&node).name, at) {
+                self.fail(at, "`{self.show(ty)}` implements `{self.show(wanted)}`, which needs `type {Let::of(&node).name} = ...;`");
+            }
             if node.kind != FUNCTION {
                 continue;
             }
@@ -263,7 +374,7 @@ impl Lowering {
 
     mut method& matches(declared: usize, found: usize, wanted: usize) {
         let want = self.evaluator.signature(declared);
-        let have = self.evaluator.signature(found);
+        let have = self.signed(found, 0);
         let same = want.parameters.count == have.parameters.count && want.result == have.result;
         for i in 0..usize::min(want.parameters.count, have.parameters.count) {
             same = same && self.evaluator.parameter(want, i) == self.evaluator.parameter(have, i);
@@ -621,7 +732,11 @@ impl Lowering {
         self.loops.clear();
         self.result = signature.result;
         self.trusted = declaration.trusted;
-        let incoming = padded(self.size(signature.result, declaration.at));
+        let open = signature.result == 0;
+        if open {
+            self.unsettled.push(id);
+        }
+        let incoming: usize = if open { 0 } else { padded(self.size(signature.result, declaration.at)) };
         for i in 0..signature.parameters.count {
             let ty = self.evaluator.parameter(signature, i);
             let name = self.evaluator.binding(declaration.parameters, i).name;
@@ -649,6 +764,11 @@ impl Lowering {
         }
         if !self.is_never(value.ty) {
             self.give(value, end);
+        }
+        if open {
+            self.result = if self.result == 0 { value.ty } else { self.result };
+            self.unsettled.pop();
+            self.decide(id, signature, declaration.at);
         }
         Routine { slots: self.slots.take(), insts: self.insts.take() }
     }
@@ -998,7 +1118,7 @@ impl Lowering {
             let local = if run { scope.locals } else { 0 };
             while local != 0 {
                 let value = self.evaluator.scopes.locals.try_index(local).unwrap().value;
-                if value.kind != Value::TYPE || self.kind(value.id()) == TypeInfo::UNION || self.sharing(value.id()) {
+                if value.kind != Value::TYPE || self.kind(value.id()) == TypeInfo::UNION || self.sharing(value.id()) || self.gives_other(value.id()) {
                     return false;
                 }
                 local = self.evaluator.scopes.locals.try_index(local).unwrap().next;
@@ -1007,6 +1127,30 @@ impl Lowering {
             inner = scope.parent;
         }
         found
+    }
+
+    mut method& gives_other(ty: usize) -> bool {
+        let claims = self.evaluator.types.all.try_index(ty).unwrap().traits;
+        let scope = self.evaluator.types.all.try_index(ty).unwrap().scope;
+        for i in 0..self.evaluator.tree.count(claims) {
+            let claim = self.evaluator.tree.item(claims, i);
+            if self.evaluator.tree.nodes.try_index(claim).unwrap().kind == UNARY {
+                continue;
+            }
+            let wanted = self.evaluator.type_at(claim, scope);
+            let list = self.evaluator.scopes.tables.try_index(self.evaluator.scopes.all.try_index(self.evaluator.types.all.try_index(wanted).unwrap().scope).unwrap().table).unwrap().list;
+            for index in 0..self.evaluator.tree.count(list) {
+                let node = *self.evaluator.tree.nodes.try_index(self.evaluator.tree.item(list, index)).unwrap();
+                if node.kind != CONST || Let::of(&node).value != NONE {
+                    continue;
+                }
+                let given = self.evaluator.type_member(ty, Let::of(&node).name, node.at);
+                if given.is_none() || given.unwrap().kind != Value::TYPE || self.kind(given.unwrap().id()) == TypeInfo::UNION || self.sharing(given.unwrap().id()) {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     mut method& abstracted(declaration: usize, scope: usize) {
@@ -1157,6 +1301,11 @@ impl Lowering {
     mut method& give(value: Operand, at: usize) {
         if self.updating.len != 0 {
             self.fail(at, "this would leave an `update` before its fact is proven");
+        }
+        if self.result == 0 {
+            self.result = value.ty;
+        } else if self.unsettled.len != 0 && *self.unsettled.last() == self.routine && value.ty != self.result && !self.relaxed(value.ty, self.result) {
+            self.fail(at, "this gives a `{self.show(value.ty)}` and an earlier `return` a `{self.show(self.result)}`; a function that writes no result type returns one type, and each `fn` it makes is a type of its own");
         }
         let place = self.passed(value, self.result, at);
         if value.guard != 0 && (value.lent || self.upgrades(value.ty)) {
@@ -1442,6 +1591,9 @@ impl Lowering {
             return self.nothing;
         }
         if value.kind == Value::FUNCTION && !self.is_ideal(value.id()) && self.evaluator.op_of(value.id()) == 0 {
+            if !self.is_prop(value.id()) {
+                self.signed(value.id(), at);
+            }
             return self.temp(self.evaluator.item_type(value.id()), at);
         }
         if value.kind == Value::LIST && expected == 0 {
@@ -1503,7 +1655,7 @@ impl Lowering {
         if self.is_prop(function) {
             self.fail(at, "`{self.name(function)}` is a `prop`, so it belongs in a proposition");
         }
-        let signature = self.evaluator.signature(function);
+        let signature = if self.ghost { self.evaluator.signature(function) } else { self.signed(function, at) };
         if signature.parameters.count != count {
             self.fail(at, "`{self.name(function)}` takes {signature.parameters.count} arguments, found {count}");
         }
@@ -2866,7 +3018,9 @@ impl Lowering {
         self.captures.closures.insert(call, Span { start: start, count: self.captures.held.len - start });
         let known = self.evaluator.tree.known(ty, at);
         let initializers = self.evaluator.tree.list(&given);
-        self.literal(Literal { ty: known, fields: initializers }, at)
+        let made = self.literal(Literal { ty: known, fields: initializers }, at);
+        self.signed(call, at);
+        made
     }
 
     mut method& reused(capture: Capture, node: usize, at: usize) -> bool {
