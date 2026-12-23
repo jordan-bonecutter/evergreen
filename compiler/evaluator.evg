@@ -1,4 +1,5 @@
 use arithmetic::operate;
+use arithmetic::unknown;
 use builtin;
 use builtins::builtin_call;
 use builtins::builtin_table;
@@ -446,7 +447,9 @@ impl Evaluator {
             self.pending.push(Value::of_type(ty));
         }
         self.canonical = true;
-        self.call(id, count, self.tree.declarations[declaration].at)
+        let made = self.call(id, count, self.tree.declarations[declaration].at);
+        self.canonical = false;
+        made
     }
 
     method& tainted(ty: usize) -> bool {
@@ -477,10 +480,6 @@ impl Evaluator {
             inner = self.scopes.all[inner].parent;
         }
         Option(bool)::none()
-    }
-
-    method& opaque(function: usize) -> bool {
-        self.marked(self.functions[function].scope).or(false)
     }
 
     mut method& implements(ty: usize, wanted: usize) -> bool {
@@ -534,6 +533,7 @@ impl Evaluator {
         let table = self.scopes.all[scope].table;
         let inner = self.scopes.open(self.scopes.all[scope].parent, table);
         self.scopes.all[inner].captured = true;
+        self.scopes.all[inner].instance = true;
         self.scopes.define(inner, self.tree.count(self.scopes.tables[table].list), Value::of_type(with));
         self.instances.insert(key, inner);
         inner
@@ -1168,9 +1168,7 @@ impl Evaluator {
             if tainted {
                 self.marks.insert(scope, !canonical);
             }
-            if self.tree.declarations[declaration].generic {
-                self.templates.insert(scope, id);
-            }
+            self.templates.insert(scope, id);
         }
         self.scopes.close(scope, mark);
         if self.flow == flow::RUNTIME {
@@ -1631,6 +1629,9 @@ impl Evaluator {
                 text.push_str(Text::of(&found).bytes);
             } else {
                 let value = self.eval(piece, scope);
+                if unknown(self, value) {
+                    return self.error(self.at(piece), "a generic knows its type parameters only by their bounds, so it cannot print them");
+                }
                 self.show_bytes(value, &mut text);
             }
         }

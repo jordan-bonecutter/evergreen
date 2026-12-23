@@ -1,3 +1,4 @@
+use builtin;
 use encode::encode;
 use evaluator::Evaluator;
 use flow;
@@ -442,7 +443,7 @@ impl Lowering {
         if declaration.is_op {
             self.fail(declaration.at, "a machine operation cannot be called this way");
         }
-        if (declaration.body == NONE && self.relays.get(&id).is_none()) || self.evaluator.opaque(id) {
+        if declaration.body == NONE && self.relays.get(&id).is_none() {
             return Routine::empty();
         }
         self.begin(self.evaluator.functions[id].scope);
@@ -762,12 +763,39 @@ impl Lowering {
         let inner = scope;
         while inner != 0 {
             let template = self.evaluator.templates.get(&inner);
-            if template.is_some() {
+            if template.is_some() && self.is_generic(*template.unwrap()) {
                 let found = self.evaluator.functions[*template.unwrap()];
                 self.abstracted(found.declaration, found.scope);
             }
             inner = self.evaluator.scopes.all[inner].parent;
         }
+    }
+
+    mut method& repeats(function: usize, canonical: bool) -> bool {
+        let found = false;
+        let inner = self.evaluator.functions[function].scope;
+        while inner != 0 {
+            let scope = self.evaluator.scopes.all[inner];
+            let run = self.evaluator.templates.contains(&inner);
+            if scope.instance || (run && !self.is_generic(*self.evaluator.templates.get(&inner).unwrap())) {
+                return false;
+            }
+            let fresh = self.evaluator.marks.contains(&inner) && !*self.evaluator.marks.get(&inner).unwrap();
+            if run && canonical && !fresh {
+                return false;
+            }
+            let local = if run { scope.locals } else { 0 };
+            while local != 0 {
+                let value = self.evaluator.scopes.locals[local].value;
+                if value.kind != Value::TYPE || self.kind(value.id()) == TypeInfo::UNION || self.sharing(value.id()) {
+                    return false;
+                }
+                local = self.evaluator.scopes.locals[local].next;
+            }
+            found = found || run;
+            inner = scope.parent;
+        }
+        found
     }
 
     mut method& abstracted(declaration: usize, scope: usize) {
@@ -1958,6 +1986,11 @@ impl Lowering {
             return self.shares(call, at);
         }
         let callee = self.evaluator.eval(call.callee, self.scope);
+        let sizes = callee.kind == Value::BUILTIN && (callee.id() == builtin::SIZE_OF || callee.id() == builtin::ALIGN_OF);
+        let tests = callee.kind == Value::BUILTIN && (callee.id() == builtin::NEEDS_DROP || callee.id() == builtin::HAS_MEMBER);
+        if (sizes || tests) && self.asked(call.arguments) {
+            return self.temp(if sizes { self.known.word } else { self.known.boolean }, at);
+        }
         if callee.kind != Value::FUNCTION {
             self.fail(at, "this cannot be called");
         }
@@ -1965,6 +1998,14 @@ impl Lowering {
         let signature = self.signature(callee.id(), count, at);
         self.arguments(call.arguments, signature, 0);
         self.call(callee.id(), count, at)
+    }
+
+    mut method& asked(arguments: usize) -> bool {
+        if self.evaluator.tree.count(arguments) == 0 {
+            return false;
+        }
+        let of = self.evaluator.type_at(self.evaluator.binding(arguments, 0).value, self.scope);
+        self.evaluator.tainted(of)
     }
 
     mut method& expr(node: usize, expected: usize) -> Operand {

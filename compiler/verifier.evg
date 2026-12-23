@@ -52,6 +52,7 @@ type Verifier = struct {
     site: usize;
     length: usize;
     tagof: usize;
+    once: HashMap(usize, usize);
 };
 
 impl Verifier {
@@ -96,16 +97,50 @@ impl Verifier {
             site: 0,
             length: 0,
             tagof: 0,
+            once: HashMap(usize, usize)::new(),
         }
     }
 
     mut method& all() {
         for index in 0..self.lowering.program.routines.len {
-            if self.wanted(index) {
+            if !self.proven(index) && self.wanted(index) {
                 self.verify(index);
             }
             self.strip(index);
         }
+    }
+
+    mut method& proven(index: usize) -> bool {
+        let function = self.lowering.queue[index];
+        let declaration = self.lowering.evaluator.functions[function].declaration;
+        if !self.lowering.repeats(function, false) {
+            return false;
+        }
+        let duties = self.duties(index);
+        let proven = self.once.contains(&declaration) && duties <= *self.once.get(&declaration).unwrap() && !self.doubted(index);
+        if !self.borrows.summaries[index].blind && self.lowering.repeats(function, true) {
+            self.once.insert(declaration, duties);
+        }
+        proven
+    }
+
+    method& duties(index: usize) -> usize {
+        let found: usize = 0;
+        for i in 0..self.lowering.program.routines[index].insts.len {
+            let inst = self.lowering.program.routines[index].insts[i];
+            found += (inst.kind == Inst::CALL || self.proves(inst)) as usize;
+        }
+        found
+    }
+
+    method& doubted(index: usize) -> bool {
+        for i in 0..self.lowering.program.routines[index].insts.len {
+            let inst = self.lowering.program.routines[index].insts[i];
+            if inst.kind == Inst::CALL && self.doubtful(inst) {
+                return true;
+            }
+        }
+        false
     }
 
     method& promised(index: usize) -> bool {
@@ -288,6 +323,9 @@ impl Verifier {
         }
         seen.push(ty);
         let info = self.lowering.evaluator.types.all[ty];
+        if info.abstract {
+            return true;
+        }
         if info.kind == TypeInfo::ARRAY || info.kind == TypeInfo::ARRAY_HEAD || info.is_pointer() {
             return self.mentions(info.of, wanted, seen);
         }
@@ -786,7 +824,7 @@ impl Verifier {
             IDEAL
         } else if info.kind == TypeInfo::STRUCT {
             COMPOUND
-        } else if info.kind == TypeInfo::UNION || info.kind == TypeInfo::ARRAY || info.kind == TypeInfo::ARRAY_HEAD || info.size > 8 {
+        } else if info.kind == TypeInfo::UNION || info.kind == TypeInfo::ARRAY || info.kind == TypeInfo::ARRAY_HEAD || info.size > 8 || info.abstract {
             BLOB
         } else if info.size == 0 {
             EMPTY
