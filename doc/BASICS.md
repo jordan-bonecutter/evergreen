@@ -105,6 +105,10 @@ tag. `std::option::Option` is the model.
 `a[i]` on an `array(T, n)` is a proof obligation: `i < n`. A loop bound or an
 `if` that panics is enough.
 
+A loop forgets what is known about memory behind pointers when its body
+stores through one or calls something that writes an argument. Calls that
+only read keep it.
+
 A pointer to an `array_head` is indexed the same way once its type gives the
 length. `E` names a field of the same struct or a parameter of the same
 function:
