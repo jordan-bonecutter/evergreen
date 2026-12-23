@@ -108,7 +108,10 @@ fn has_member(evaluator: &mut Evaluator, of: usize, arguments: usize, scope: usi
 
 fn owns(evaluator: &mut Evaluator, ty: usize) -> bool {
     let info = evaluator.types.all[ty];
-    if info.kind == TypeInfo::OWNED || info.kind == TypeInfo::SHARED {
+    if info.abstract {
+        return !evaluator.copies(ty);
+    }
+    if info.kind == TypeInfo::OWNED || info.kind == TypeInfo::SHARED || evaluator.unique(ty) {
         return true;
     }
     if info.kind == TypeInfo::ARRAY {
@@ -195,4 +198,30 @@ fn stack_op(evaluator: &mut Evaluator, arguments: usize, scope: usize, at: usize
     }
     evaluator.ops.push(OpInfo { emit: bytes, operands: Value::list(0, 0), result: Value::unit(), clobbers: Value::list(0, 0), branch: Option(usize)::none(), immediate: Option(usize)::none(), count: 0, has_result: false, function: 0 });
     Value::operation(evaluator.ops.len - 1)
+}
+
+fn writes(evaluator: &mut Evaluator, ty: usize) -> bool {
+    let info = evaluator.types.all[ty];
+    if info.kind == TypeInfo::REF {
+        return info.mutable;
+    }
+    if info.kind == TypeInfo::ARRAY {
+        return writes(evaluator, info.of);
+    }
+    if info.kind == TypeInfo::UNION {
+        for i in 0..info.count {
+            if writes(evaluator, evaluator.types.members[info.of + i]) {
+                return true;
+            }
+        }
+    }
+    if info.kind == TypeInfo::STRUCT {
+        let fields = evaluator.fields(ty, 0);
+        for i in 0..fields.count {
+            if writes(evaluator, evaluator.types.field(fields, i).ty) {
+                return true;
+            }
+        }
+    }
+    false
 }

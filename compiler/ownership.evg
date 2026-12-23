@@ -40,7 +40,10 @@ impl Ownership {
 
     mut method& holds(evaluator: &mut Evaluator, ty: usize) -> bool {
         let kind = evaluator.types.all[ty].kind;
-        if kind == TypeInfo::OWNED || kind == TypeInfo::SHARED || evaluator.types.all[ty].abstract {
+        if evaluator.types.all[ty].abstract {
+            return !evaluator.copies(ty);
+        }
+        if kind == TypeInfo::OWNED || kind == TypeInfo::SHARED || evaluator.unique(ty) {
             return true;
         }
         if kind == TypeInfo::ARRAY {
@@ -109,7 +112,7 @@ impl Ownership {
         self.reach[key] = VISITING;
         let info = evaluator.types.all[ty];
         let wanted: usize = if seeks == SHARES { TypeInfo::SHARED } else if seeks == LENDS || seeks == WRITES { TypeInfo::REF } else if seeks == FLEXES { TypeInfo::UNION } else { TypeInfo::ARRAY };
-        let unknown = info.abstract && (seeks == SHARES || seeks == LENDS || seeks == WRITES);
+        let unknown = info.abstract && (seeks == LENDS || !evaluator.copies(ty));
         let found = unknown || (info.kind == wanted && (seeks != WRITES || info.mutable)) || self.any(evaluator, ty, seeks);
         self.reach[key] = if found { OWNING } else if self.cycles == cycles { PLAIN } else { UNKNOWN };
         found
@@ -156,7 +159,7 @@ impl Ownership {
             return Span { start: 0, count: 0 };
         }
         let kind = evaluator.types.all[ty].kind;
-        let whole = kind == TypeInfo::STRUCT && !apart && destructor(evaluator, ty) != 0;
+        let whole = kind == TypeInfo::STRUCT && !apart && (destructor(evaluator, ty) != 0 || !self.inherits(evaluator, ty));
         if kind == TypeInfo::OWNED || kind == TypeInfo::SHARED || kind == TypeInfo::UNION || whole || evaluator.types.all[ty].abstract {
             self.leaves.push(Leaf { offset: 0, size: evaluator.types.all[ty].size, ty: ty });
             return Span { start: self.leaves.len - 1, count: 1 };
@@ -187,6 +190,16 @@ impl Ownership {
             self.shifted(self.parts(evaluator, field.ty, false, at), field.offset);
         }
         Span { start: start, count: self.leaves.len - start }
+    }
+
+    mut method& inherits(evaluator: &mut Evaluator, ty: usize) -> bool {
+        let fields = evaluator.fields(ty, 0);
+        for i in 0..fields.count {
+            if self.owning(evaluator, evaluator.types.field(fields, i).ty) {
+                return true;
+            }
+        }
+        false
     }
 
     mut method& shifted(inner: Span, by: usize) {

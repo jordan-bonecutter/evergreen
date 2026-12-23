@@ -33,7 +33,7 @@ pub fn parse(tokens: Vec<Token>) -> Res<Vec<Rc<Item>>> {
     let mut parser = Parser { tokens, at: 0, angled: false };
     let mut items = Vec::new();
     while parser.peek() != &Tok::End {
-        if parser.word("impl") && (matches!(parser.ahead(1), Tok::Ident(_)) || matches!(parser.ahead(1), Tok::Punct("<"))) {
+        if parser.word("impl") && (matches!(parser.ahead(1), Tok::Ident(_)) || matches!(parser.ahead(1), Tok::Punct("<") | Tok::Punct("!"))) {
             parser.at += 1;
             parser.attach(&mut items)?;
         } else {

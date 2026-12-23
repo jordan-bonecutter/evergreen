@@ -2,6 +2,8 @@ use arithmetic::operate;
 use builtin;
 use builtins::builtin_call;
 use builtins::builtin_table;
+use builtins::owns;
+use builtins::writes;
 use closure::Closure;
 use encode::encode;
 use field::Field;
@@ -383,6 +385,9 @@ impl Evaluator {
         }
         let claims = self.types.all[id].traits;
         for i in 0..self.tree.count(claims) {
+            if self.tree.nodes[self.tree.item(claims, i)].kind == UNARY {
+                continue;
+            }
             let provided = self.member(self.instance(self.type_at(self.tree.item(claims, i), scope), id), name, at);
             if provided.is_some() {
                 return provided;
@@ -455,14 +460,44 @@ impl Evaluator {
     }
 
     mut method& implements(ty: usize, wanted: usize) -> bool {
+        if !self.types.all[ty].abstract && self.automatic(wanted) {
+            return !owns(self, ty) && !writes(self, ty);
+        }
+        self.claimed(ty, wanted, false)
+    }
+
+    mut method& claimed(ty: usize, wanted: usize, denied: bool) -> bool {
         let claims = self.types.all[ty].traits;
         let scope = self.types.all[ty].scope;
         for i in 0..self.tree.count(claims) {
-            if self.type_at(self.tree.item(claims, i), scope) == wanted {
+            let claim = self.tree.nodes[self.tree.item(claims, i)];
+            let negated = claim.kind == UNARY;
+            let named = if negated { Unary::of(&claim).operand } else { self.tree.item(claims, i) };
+            if negated == denied && self.type_at(named, scope) == wanted {
                 return true;
             }
         }
         false
+    }
+
+    mut method& copying() -> Option(usize) {
+        let found = self.member(self.prelude_scope(0), "Copy", 0);
+        if found.is_some() && found.unwrap().kind == Value::TYPE { Option(usize)::some(found.unwrap().id()) } else { Option(usize)::none() }
+    }
+
+    mut method& automatic(wanted: usize) -> bool {
+        let copy = self.copying();
+        copy.is_some() && copy.unwrap() == wanted
+    }
+
+    mut method& copies(ty: usize) -> bool {
+        let copy = self.copying();
+        copy.is_some() && self.claimed(ty, copy.unwrap(), false)
+    }
+
+    mut method& unique(ty: usize) -> bool {
+        let copy = self.copying();
+        copy.is_some() && self.claimed(ty, copy.unwrap(), true)
     }
 
     mut method& instance(of: usize, with: usize) -> usize {

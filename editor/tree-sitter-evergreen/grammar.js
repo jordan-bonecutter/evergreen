@@ -330,11 +330,12 @@ module.exports = grammar({
 
     trustme: (_) => 'trustme',
 
-    // `impl Name`, `impl<T> Name<T>` and `impl Trait for Name`.
+    // `impl Name`, `impl<T> Name<T>`, `impl Trait for Name` and `impl !Copy for Name`.
     impl_block: ($) => seq(
       'impl',
       optional(field('type_parameters', $.type_parameters)),
       optional(seq(
+        optional('!'),
         field('trait', $.identifier),
         optional(field('trait_arguments', $.type_arguments)),
         'for',

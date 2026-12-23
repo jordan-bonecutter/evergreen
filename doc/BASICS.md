@@ -71,6 +71,13 @@ contract: the trait's `where` must be enough for it and its `ensures` must
 give the trait's. A member the trait gives a body is inherited. A parameter
 bound `<T: Shape + Other>` is checked wherever the generic is applied.
 
+A generic body is checked once, knowing `T` only by its bounds: it may call
+the bounds' members and `drop`, and cannot ask `size_of(T)` or its fields (an
+`ideal fn` can). A `T` moves; `<T: Copy>` lets the body copy it.
+
+`Copy` is automatic: every type whose parts neither own nor write (`&mut`) is
+`Copy`. A type opts out with `impl !Copy for Ticket { }`, and then moves.
+
 ## Types
 
 | Type | Meaning |

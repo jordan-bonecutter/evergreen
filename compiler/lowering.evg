@@ -154,9 +154,20 @@ impl Lowering {
         let scope = self.evaluator.types.all[ty].scope;
         for i in 0..self.evaluator.tree.count(claims) {
             let claim = self.evaluator.tree.item(claims, i);
-            let wanted = self.evaluator.type_at(claim, scope);
+            let node = self.evaluator.tree.nodes[claim];
+            let negated = node.kind == UNARY;
+            let wanted = self.evaluator.type_at(if negated { Unary::of(&node).operand } else { claim }, scope);
             if self.kind(wanted) != TypeInfo::TRAIT {
                 self.fail(self.evaluator.at(claim), "`{self.show(wanted)}` is not a trait");
+            }
+            if self.evaluator.automatic(wanted) {
+                if !negated {
+                    self.fail(self.evaluator.at(claim), "every type made of copyable parts is `Copy`; `impl !Copy for {self.show(ty)}` opts out");
+                }
+                continue;
+            }
+            if negated {
+                self.fail(self.evaluator.at(claim), "only `Copy` can be opted out of");
             }
             self.meet(ty, wanted, self.evaluator.at(claim));
         }
