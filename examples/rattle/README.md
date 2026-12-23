@@ -64,7 +64,7 @@ Rattle's theorems are stated over lists with recursive functions and proven by i
 | induction without a loop | README3's `utf8_prefix` | concatenation by one copy, a slice at a boundary, "a write past `len` keeps `utf8(bytes, len)`" | `lemma` with a measure (README3), or a rule that a `prop` reads only below its length |
 | a number computed in a proposition | `ideal fn` refuses a `usize` argument | Adler-32 as a value, the canonical code of a symbol | an `ideal fn` over `Integer` applied to program values, opaque unless unfolded |
 | state that exists only for proofs | none: no syntax | tying the decoder's buffered word to a place in the stream, and the queued tokens to the input | `ideal let` and ideal fields (README3 names `ideal let`) |
-| a fact about borrowed bytes on a type | `gaps/borrowed_fact.evg` | `Utf8` as a `str` known to be valid | a struct fact that reads through a `&const` field |
+| a fact about borrowed bytes on a type | `gaps/borrowed_fact.evg` | `Utf8View` as a `str` known to be valid | a struct fact that reads through a `&const` field |
 | a fact kept through an `if` that changes what it reads | `gaps/forall_join.evg` | a loop that steps by a width it chose, written with `else if` | prove the loop fact once per path into the join; `continue` in each arm does that today |
 | bit facts | `gaps/bit_bounds.evg` | `word >> 56 <= 255`; equal words have equal bytes; `trailing_zeros` of a nonzero word is under 64 | contracts on the machine's `shr` and `trailing_zeros` |
 | a product of bounded numbers | `gaps/product_fits.evg` | `width * height` pixels | bound `a * b` by the bounds of `a` and `b` |
