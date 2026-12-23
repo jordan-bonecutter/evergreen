@@ -18,6 +18,7 @@ type Repeats = struct {
     aliases: Vec(usize);
     literals: Vec(Inst);
     brief: Vec(bool);
+    floating: Vec(bool);
     found: HashMap(Repeat, usize);
     alive: Vec(usize);
     keys: Vec(Repeat);
@@ -46,6 +47,7 @@ impl Repeats {
             aliases: Vec(usize)::new(),
             literals: Vec(Inst)::new(),
             brief: Vec(bool)::new(),
+            floating: Vec(bool)::new(),
             found: HashMap(Repeat, usize)::new(),
             alive: Vec(usize)::new(),
             keys: Vec(Repeat)::new(),
@@ -63,6 +65,7 @@ impl Repeats {
         self.count(program.routines.try_index(index).unwrap(), &program.arguments);
         self.literals.clear();
         self.brief.clear();
+        self.floating.clear();
         self.alive.clear();
         self.keys.clear();
         self.loads.clear();
@@ -98,8 +101,11 @@ impl Repeats {
             if single && inst.kind == Inst::LOAD && self.stable(inst.pointer.slot) && self.loaded(program.routines.try_index(index).unwrap(), self.reading(inst)) {
                 continue;
             }
-            if single && inst.kind == Inst::LITERAL && evaluator.types.all.try_index(program.routines.try_index(index).unwrap().slots.try_index(inst.to.slot).unwrap().ty).unwrap().float {
+            let float = single && inst.kind == Inst::LITERAL && evaluator.types.all.try_index(program.routines.try_index(index).unwrap().slots.try_index(inst.to.slot).unwrap().ty).unwrap().float;
+            if float {
                 self.literal(&program.bytes, inst, self.taken(evaluator, &program.arguments, &insts, at));
+            } else if single && inst.kind == Inst::LITERAL {
+                self.number(&program.bytes, inst);
             } else if single && inst.kind == Inst::OP && self.purity.of(evaluator, inst) {
                 self.operation(&program.arguments, inst, index);
             } else {
@@ -184,6 +190,7 @@ impl Repeats {
         self.release();
         self.literals.truncate(literals);
         self.brief.truncate(literals);
+        self.floating.truncate(literals);
         self.alive.truncate(alive);
         self.keys.truncate(alive);
     }
@@ -249,10 +256,25 @@ impl Repeats {
         *self.written.try_index(inst.to.slot).unwrap() == 1 && inst.to.offset == 0 && routine.slots.try_index(inst.to.slot).unwrap().size == size
     }
 
+    mut method& number(bytes: &Vec(u8), inst: Inst) {
+        for i in 0..self.literals.len {
+            let other = *self.literals.try_index(i).unwrap();
+            if !*self.floating.try_index(i).unwrap() && other.count == inst.count && alike(bytes, other.list, inst.list, inst.count) {
+                *self.value.try_index(inst.to.slot).unwrap() = *self.value.try_index(other.to.slot).unwrap();
+                self.output.push(inst);
+                return;
+            }
+        }
+        self.literals.push(inst);
+        self.brief.push(true);
+        self.floating.push(false);
+        self.output.push(inst);
+    }
+
     mut method& literal(bytes: &Vec(u8), inst: Inst, taken: bool) {
         for i in 0..self.literals.len {
             let other = *self.literals.try_index(i).unwrap();
-            if other.count != inst.count || !alike(bytes, other.list, inst.list, inst.count) {
+            if !*self.floating.try_index(i).unwrap() || other.count != inst.count || !alike(bytes, other.list, inst.list, inst.count) {
                 continue;
             }
             *self.value.try_index(inst.to.slot).unwrap() = *self.value.try_index(other.to.slot).unwrap();
@@ -265,6 +287,7 @@ impl Repeats {
         }
         self.literals.push(inst);
         self.brief.push(taken);
+        self.floating.push(true);
         self.output.push(inst);
     }
 
