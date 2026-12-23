@@ -54,6 +54,9 @@ type Verifier = struct {
     tagof: usize;
     valueof: usize;
     paired: usize;
+    prefix: usize;
+    bounds: usize;
+    valued: bool;
     once: HashMap(usize, usize);
 };
 
@@ -70,6 +73,7 @@ impl Verifier {
     const STIRRED = 2;
     const IDEAL = 7;
     const FAR = 1 << 62;
+    const BOUNDS = 1 << 40;
     const DEPTH = 2;
 
     fn new(lowering: &mut Lowering, borrows: &mut Borrows) -> Self {
@@ -105,6 +109,9 @@ impl Verifier {
             tagof: 0,
             valueof: 0,
             paired: 0,
+            prefix: 0,
+            bounds: 0,
+            valued: false,
             once: HashMap(usize, usize)::new(),
         }
     }
@@ -211,10 +218,12 @@ impl Verifier {
         self.tagof = self.prover.function("tagof");
         self.valueof = self.prover.function("valueof");
         self.paired = self.prover.function("paired");
+        self.prefix = self.prover.function("prefix");
         self.giants.clear();
         self.ranges = HashMap(usize, Range)::new();
         self.cells.clear();
         self.wiped.clear();
+        self.valued = false;
         self.pointees.clear();
         self.aims.clear();
         self.exposed.clear();
@@ -678,16 +687,73 @@ impl Verifier {
         while self.exposed.try_index(at).unwrap().origin.of != 0 {
             let origin = self.exposed.try_index(at).unwrap().origin;
             if cell.region == origin.array.region {
-                return cell.kind == Cell::MAP || (cell.kind != Cell::VALUES && !cell.within(cell.region, origin.array.offset, origin.array.offset + origin.size));
+                if cell.kind == Cell::VALUES {
+                    return origin.run && !origin.slice;
+                }
+                return cell.kind == Cell::MAP || !cell.within(cell.region, origin.array.offset, origin.array.offset + origin.size);
             }
             at = origin.array.region;
         }
         false
     }
 
+    mut method& changed(written: usize) {
+        let at = written;
+        while self.exposed.try_index(at).unwrap().origin.of != 0 {
+            let origin = self.exposed.try_index(at).unwrap().origin;
+            if origin.run && !origin.slice {
+                let held = self.find(origin.array, FAR, Cell::VALUES);
+                if held < self.cells.len {
+                    let after = self.prover.fresh("values");
+                    let before = self.cells.try_index(held).unwrap().term;
+                    self.cells.try_index(held).unwrap().term = after;
+                    self.unsettle(origin.array.region, 0, FAR);
+                    let other = self.bound();
+                    self.know(self.prover.all(other, self.prover.implies(self.prover.not(self.prover.equal(origin.index, other)), self.same(self.valueof, after, before, other))));
+                    self.know(self.prover.all(other, self.prover.implies(self.prover.at_most(other, origin.index), self.same(self.prefix, after, before, other))));
+                }
+                return;
+            }
+            at = origin.array.region;
+        }
+    }
+
+    mut method& bound() -> usize {
+        self.bounds += 1;
+        self.prover.variable(BOUNDS + self.bounds)
+    }
+
+    mut method& alike(values: usize, length: usize, prefix: usize) {
+        for i in 0..self.cells.len {
+            let cell = *self.cells.try_index(i).unwrap();
+            if cell.kind == Cell::VALUES && cell.term != values {
+                let at = self.bound();
+                let inside = self.prover.both(self.prover.at_most(self.prover.number(0), at), self.prover.less(at, length));
+                if self.prover.prove(self.prover.all(at, self.prover.implies(inside, self.same(self.valueof, values, cell.term, at)))) {
+                    let arguments = Vec(usize)::new();
+                    arguments.push(cell.term);
+                    arguments.push(length);
+                    self.know(self.prover.equal(prefix, self.prover.apply(self.prefix, &arguments)));
+                }
+            }
+        }
+    }
+
+    mut method& same(function: usize, after: usize, before: usize, at: usize) -> usize {
+        let arguments = Vec(usize)::new();
+        arguments.push(after);
+        arguments.push(at);
+        let left = self.prover.apply(function, &arguments);
+        *arguments.try_index(0).unwrap() = before;
+        self.prover.equal(left, self.prover.apply(function, &arguments))
+    }
+
     mut method& echo(region: usize, from: usize, to: usize) {
         if !self.exposed.try_index(region).unwrap().shared {
             return;
+        }
+        if self.valued {
+            self.changed(region);
         }
         let mark = self.borrows.planes.len;
         let written = Span { start: mark, count: 0 };
@@ -1008,17 +1074,32 @@ impl Verifier {
         }
         let values = self.prover.fresh("values");
         self.settled.clear();
+        self.valued = true;
+        for i in 0..self.cells.len {
+            let cell = *self.cells.try_index(i).unwrap();
+            let origin = self.exposed.try_index(cell.region).unwrap().origin;
+            if cell.kind == Cell::VALUE && origin.array == run && self.is_item(cell.spot(), cell.ty) {
+                self.know(self.prover.equal(self.valued_at(values, origin.index), cell.term));
+            }
+        }
         self.note(Cell { region: run.region, offset: run.offset, size: FAR, term: values, ty: self.lowering.integer, kind: Cell::VALUES });
         values
     }
 
-    mut method& item(spot: Spot, ty: usize) -> usize {
-        let origin = self.exposed.try_index(spot.region).unwrap().origin;
-        let values = self.contents(origin.array);
+    mut method& valued_at(values: usize, index: usize) -> usize {
         let arguments = Vec(usize)::new();
         arguments.push(values);
-        arguments.push(origin.index);
-        let term = self.prover.apply(self.valueof, &arguments);
+        arguments.push(index);
+        self.prover.apply(self.valueof, &arguments)
+    }
+
+    mut method& item(spot: Spot, ty: usize) -> usize {
+        let origin = self.exposed.try_index(spot.region).unwrap().origin;
+        let held = if self.valued { self.found(origin.array, FAR, Cell::VALUES) } else { Option(Cell)::none() };
+        if held.is_none() {
+            return self.fresh(ty);
+        }
+        let term = self.valued_at(held.unwrap().term, origin.index);
         let range = self.range(ty);
         self.know(self.prover.at_most(range.low, term));
         self.know(self.prover.at_most(term, range.high));
@@ -1173,6 +1254,13 @@ impl Verifier {
         self.clear(spot.region, spot.offset, spot.offset + size);
         if !self.exposed.try_index(spot.region).unwrap().vague {
             self.remember(Cell { region: spot.region, offset: spot.offset, size: size, term: term, ty: ty, kind: Cell::VALUE });
+        }
+        if self.valued && self.is_item(spot, ty) {
+            let origin = self.exposed.try_index(spot.region).unwrap().origin;
+            let held = self.found(origin.array, FAR, Cell::VALUES);
+            if held.is_some() {
+                self.know(self.prover.equal(self.valued_at(held.unwrap().term, origin.index), term));
+            }
         }
     }
 
@@ -1467,6 +1555,9 @@ impl Verifier {
             origin.size = outer.size;
             origin.run = outer.run;
         }
+        if inst.count == Inst::STATED && origin.run && !origin.slice && self.shape(origin.of) == NUMERIC {
+            self.contents(origin.array);
+        }
         let known = self.placed(origin);
         if known != FAR {
             self.point(inst.to, known);
@@ -1586,11 +1677,16 @@ impl Verifier {
         let right = self.read(self.spot(inst.pointer), inst.offset);
         let logical = self.shape(inst.size) == LOGICAL;
         let operator = inst.number;
-        let term = if operator == Inst::PAIRED {
+        let term = if operator == Inst::PAIRED || operator == Inst::PREFIX {
             let arguments = Vec(usize)::new();
             arguments.push(left);
             arguments.push(right);
-            self.prover.apply(self.paired, &arguments)
+            let made = self.prover.apply(if operator == Inst::PREFIX { self.prefix } else { self.paired }, &arguments);
+            if operator == Inst::PREFIX {
+                self.prover.consider(made);
+                self.alike(left, right, made);
+            }
+            made
         } else if operator == AND {
             self.prover.both(left, right)
         } else if operator == OR {
