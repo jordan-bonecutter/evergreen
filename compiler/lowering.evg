@@ -241,7 +241,7 @@ impl Lowering {
             return Signature { parameters: signature.parameters, result: self.result, constant: self.result, mutable: self.result };
         }
         if self.unsettled.contains(&function) {
-            self.fail(at, "`{self.name(function)}` writes no result type, and what its body gives is not known yet here; write `-> T`");
+            self.fail(at, "`{self.name(function)}` returns `infer`, and what its body gives is not known yet here; write its type");
         }
         self.ahead(function);
         self.evaluator.signature(function)
@@ -314,8 +314,9 @@ impl Lowering {
 
     mut method& decide(id: usize, signature: Signature, at: usize) {
         let info = *self.evaluator.types.all.try_index(self.result).unwrap();
-        let known = Signature { parameters: signature.parameters, result: self.result, constant: self.result, mutable: self.result };
-        if info.is_perfect() {
+        let shown = self.evaluator.seal(id, self.result);
+        let known = Signature { parameters: signature.parameters, result: shown, constant: shown, mutable: shown };
+        if shown == self.result && info.is_perfect() {
             known.constant = self.evaluator.types.lent(info.of, TypeInfo::CONSTANT);
             known.mutable = self.evaluator.types.lent(info.of, TypeInfo::MUTABLE);
         }
@@ -1562,7 +1563,10 @@ impl Lowering {
         if self.result == 0 {
             self.result = value.ty;
         } else if self.unsettled.len != 0 && *self.unsettled.last() == self.routine && value.ty != self.result && !self.relaxed(value.ty, self.result) {
-            self.fail(at, "this gives a `{self.show(value.ty)}` and an earlier `return` a `{self.show(self.result)}`; a function that writes no result type returns one type, and each `fn` it makes is a type of its own");
+            self.fail(at, "this gives a `{self.show(value.ty)}` and an earlier `return` a `{self.show(self.result)}`; a function that returns `infer` returns one type, and each `fn` it makes is a type of its own");
+        }
+        if value.ty != self.result && !self.relaxed(value.ty, self.result) && self.evaluator.silent(self.routine) {
+            self.fail(at, "expected `{self.show(self.result)}`, found `{self.show(value.ty)}`: this function writes no result type; write `-> infer` or the type");
         }
         let place = self.passed(value, self.result, at);
         if value.guard != 0 && (value.lent || self.upgrades(value.ty)) {
@@ -1999,6 +2003,10 @@ impl Lowering {
     mut method& find(ty: usize, name: str, at: usize) -> usize {
         let inner = ty;
         while inner != 0 {
+            let hidden = self.evaluator.unsealed(inner);
+            if hidden != 0 {
+                return if self.evaluator.offered(inner, name) { self.member_fn(hidden, name, at) } else { 0 };
+            }
             let method = self.member_fn(inner, name, at);
             if method != 0 {
                 return method;
@@ -2018,7 +2026,7 @@ impl Lowering {
 
     mut method& receive(operand: Operand, want: usize, at: usize) -> Option(Operand) {
         let target = self.pointee(want);
-        let current = operand;
+        let current = self.unveiled(operand, if target == 0 { want } else { target });
         while target == 0 || target != current.ty {
             if target == 0 && current.ty == want {
                 return Option(Operand)::some(current);
@@ -2026,7 +2034,7 @@ impl Lowering {
             if self.pointee(current.ty) == 0 {
                 return Option(Operand)::none();
             }
-            current = self.deref(current, at);
+            current = self.unveiled(self.deref(current, at), if target == 0 { want } else { target });
         }
         if self.evaluator.types.all.try_index(want).unwrap().mutable && !current.mutable {
             self.fail(at, "this is behind a `&`, so it cannot be borrowed as `&mut`");
@@ -2036,6 +2044,14 @@ impl Lowering {
         lent.guard = current.guard;
         lent.lent = self.evaluator.types.all.try_index(want).unwrap().mutable;
         Option(Operand)::some(lent)
+    }
+
+    method& unveiled(operand: Operand, wanted: usize) -> Operand {
+        let shown = operand;
+        if self.evaluator.unsealed(operand.ty) == wanted {
+            shown.ty = wanted;
+        }
+        shown
     }
 
     mut method& lending(place: Operand, want: usize) -> usize {
@@ -2350,6 +2366,9 @@ impl Lowering {
                 self.fail(at, "`{self.show(base.ty)}` has no field `{name}`");
             }
             current = self.deref(current, at);
+        }
+        if self.evaluator.unsealed(current.ty) != 0 {
+            self.fail(at, "`{self.show(current.ty)}` shows only what its traits declare; it has no field `{name}`");
         }
         if self.has_facts(current.ty) && !self.recalling {
             self.about(Inst::HOLD, current, Inst::GIVEN, at);

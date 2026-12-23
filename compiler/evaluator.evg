@@ -54,6 +54,8 @@ type Evaluator = struct {
     parameter_types: Vec(usize);
     closures: HashMap(Closure, usize);
     instances: HashMap(Applied, usize);
+    sealed: HashMap(usize, usize);
+    seals: Vec(usize);
     implementers: Vec(usize);
     items: HashMap(usize, usize);
     named: HashMap(usize, usize);
@@ -95,6 +97,8 @@ impl Evaluator {
             parameter_types: Vec(usize)::new(),
             closures: HashMap(Closure, usize)::new(),
             instances: HashMap(Applied, usize)::new(),
+            sealed: HashMap(usize, usize)::new(),
+            seals: Vec(usize)::new(),
             implementers: Vec(usize)::new(),
             items: HashMap(usize, usize)::new(),
             named: HashMap(usize, usize)::new(),
@@ -533,10 +537,52 @@ impl Evaluator {
             self.scopes.bind(outer, info.name, Value::of_type(ty));
             self.pending.push(Value::of_type(ty));
         }
+        let required = self.tree.declarations.try_index(declaration).unwrap().requires;
+        for i in 0..self.tree.count(required) {
+            self.equate(self.tree.item(required, i), outer);
+        }
         self.canonical = true;
         let made = self.call(id, count, self.tree.declarations.try_index(declaration).unwrap().at);
         self.canonical = false;
         made
+    }
+
+    method& equating(condition: usize) -> bool {
+        let node = self.tree.nodes.try_index(condition).unwrap();
+        if node.kind != BINARY {
+            return false;
+        }
+        Binary::of(node).operator == EQ && self.tree.nodes.try_index(Binary::of(node).left).unwrap().kind == PATH
+    }
+
+    mut method& equate(condition: usize, scope: usize) {
+        if !self.equating(condition) {
+            return;
+        }
+        let node = *self.tree.nodes.try_index(condition).unwrap();
+        if node.kind != BINARY {
+            return;
+        }
+        let left = *self.tree.nodes.try_index(Binary::of(&node).left).unwrap();
+        if left.kind != PATH {
+            return;
+        }
+        let base = self.eval(Access::of(&left).base, scope);
+        if base.kind != Value::TYPE || !self.types.all.try_index(base.id()).unwrap().abstract {
+            return;
+        }
+        let to = self.type_at(Binary::of(&node).right, scope);
+        let claims = self.types.all.try_index(base.id()).unwrap().traits;
+        for i in 0..self.tree.count(claims) {
+            if self.tree.nodes.try_index(self.tree.item(claims, i)).unwrap().kind == UNARY {
+                continue;
+            }
+            let instance = self.instance(self.type_at(self.tree.item(claims, i), scope), base.id());
+            let index = self.scopes.tables.try_index(self.scopes.all.try_index(instance).unwrap().table).unwrap().names.get(&Access::of(&left).name);
+            if index.is_some() {
+                *self.scopes.slots.try_index(self.scopes.all.try_index(instance).unwrap().slots + *index.unwrap()).unwrap() = Slot { state: Slot::DONE, value: Value::of_type(to) };
+            }
+        }
     }
 
     method& tainted(ty: usize) -> bool {
@@ -657,7 +703,63 @@ impl Evaluator {
         parameter == given || (from.kind == TypeInfo::REF && to.is_perfect() && from.of == to.of)
     }
 
+    mut method& seal(id: usize, of: usize) -> usize {
+        let declaration = self.functions.try_index(id).unwrap().declaration;
+        let scope = self.functions.try_index(id).unwrap().scope;
+        let bounds = self.tree.declarations.try_index(declaration).unwrap().inferred;
+        if self.tree.count(bounds) == 0 || of == self.types.never {
+            return of;
+        }
+        let made = self.types.add(*self.types.all.try_index(of).unwrap());
+        let start = self.seals.len;
+        self.seals.push(of);
+        let name = "impl";
+        for i in 0..self.tree.count(bounds) {
+            let wanted = self.type_at(self.tree.item(bounds, i), scope);
+            if !self.implements(of, wanted) {
+                self.fail(self.tree.declarations.try_index(declaration).unwrap().at, "`{self.tree.declarations.try_index(declaration).unwrap().name}` returns `impl {self.types.show(wanted)}`, and its body gives a `{self.types.show(of)}`, which does not implement it");
+            }
+            name = (if i == 0 { "impl {self.types.show(wanted)}" } else { "{name} + {self.types.show(wanted)}" }).leak();
+            self.seals.push(wanted);
+        }
+        self.types.all.try_index(made).unwrap().name = "{name} of {self.tree.declarations.try_index(declaration).unwrap().name}".leak();
+        self.seals.push(0);
+        self.sealed.insert(made, start);
+        made
+    }
+
+    method& unsealed(ty: usize) -> usize {
+        if self.seals.len == 0 {
+            return 0;
+        }
+        let found = self.sealed.get(&ty);
+        if found.is_some() { *self.seals.try_index(*found.unwrap()).unwrap() } else { 0 }
+    }
+
+    method& promised(ty: usize, wanted: usize) -> bool {
+        let at = *self.sealed.get(&ty).unwrap() + 1;
+        while *self.seals.try_index(at).unwrap() != 0 && *self.seals.try_index(at).unwrap() != wanted {
+            at += 1;
+        }
+        *self.seals.try_index(at).unwrap() != 0
+    }
+
+    method& offered(ty: usize, name: str) -> bool {
+        let at = *self.sealed.get(&ty).unwrap() + 1;
+        while *self.seals.try_index(at).unwrap() != 0 {
+            let scope = self.types.all.try_index(*self.seals.try_index(at).unwrap()).unwrap().scope;
+            if scope != 0 && self.scopes.tables.try_index(self.scopes.all.try_index(scope).unwrap().table).unwrap().names.get(&name).is_some() {
+                return true;
+            }
+            at += 1;
+        }
+        false
+    }
+
     mut method& implements(ty: usize, wanted: usize) -> bool {
+        if self.unsealed(ty) != 0 {
+            return self.promised(ty, wanted);
+        }
         if !self.types.all.try_index(ty).unwrap().abstract && self.automatic(wanted) {
             return !owns(self, ty) && !writes(self, ty);
         }
@@ -669,6 +771,9 @@ impl Evaluator {
     }
 
     mut method& claimed(ty: usize, wanted: usize, denied: bool) -> bool {
+        if self.unsealed(ty) != 0 {
+            return !denied && self.promised(ty, wanted);
+        }
         let claims = self.types.all.try_index(ty).unwrap().traits;
         let scope = self.types.all.try_index(ty).unwrap().scope;
         for i in 0..self.tree.count(claims) {
@@ -1108,7 +1213,12 @@ impl Evaluator {
 
     method& unwritten(index: usize) -> bool {
         let declaration = self.tree.declarations.try_index(index).unwrap();
-        declaration.result == NONE && declaration.body != NONE && !declaration.ideal && !declaration.prop && !declaration.lemma && !declaration.is_op && self.valued(declaration.body)
+        declaration.inferred != NONE && declaration.body != NONE && !declaration.ideal && !declaration.is_op && self.valued(declaration.body)
+    }
+
+    method& silent(id: usize) -> bool {
+        let declaration = self.tree.declarations.try_index(self.functions.try_index(id).unwrap().declaration).unwrap();
+        declaration.result == NONE && declaration.inferred == NONE && !declaration.ideal
     }
 
     method& valued(node: usize) -> bool {
@@ -1202,6 +1312,27 @@ impl Evaluator {
             self.error(at, "expected a type, found `{self.shown(value)}`");
         }
         self.types.unit
+    }
+
+    mut method& met(condition: usize, scope: usize) -> bool {
+        let node = *self.tree.nodes.try_index(condition).unwrap();
+        if node.kind != BINARY || !self.equating(condition) {
+            return self.truth(condition, scope);
+        }
+        self.type_at(Binary::of(&node).left, scope) == self.type_at(Binary::of(&node).right, scope)
+    }
+
+    mut method& unequal(condition: usize, scope: usize) -> String {
+        let node = *self.tree.nodes.try_index(condition).unwrap();
+        if node.kind != BINARY {
+            return "";
+        }
+        let left = self.eval(Binary::of(&node).left, scope);
+        let right = self.eval(Binary::of(&node).right, scope);
+        if left.kind != Value::TYPE || right.kind != Value::TYPE {
+            return "";
+        }
+        ": the first is `{self.types.show(left.id())}` and the second `{self.types.show(right.id())}`"
     }
 
     mut method& plain(value: Value, at: usize) -> Value {
@@ -1507,8 +1638,8 @@ impl Evaluator {
         }
         let required = self.tree.declarations.try_index(declaration).unwrap().requires;
         for i in 0..self.tree.count(required) {
-            if !self.truth(self.tree.item(required, i), scope) {
-                self.fail(at, "this does not meet the `where` of `{self.tree.declarations.try_index(declaration).unwrap().name}`");
+            if !self.met(self.tree.item(required, i), scope) {
+                self.fail(at, "this does not meet the `where` of `{self.tree.declarations.try_index(declaration).unwrap().name}`{self.unequal(self.tree.item(required, i), scope)}");
             }
         }
         let applied = self.applied;
@@ -2107,6 +2238,15 @@ impl Evaluator {
             let local = self.scopes.local(scope, self.binding(declaration.parameters, i).name);
             if local != 0 {
                 self.unify_bounds(self.scopes.locals.try_index(local).unwrap().value.id(), self.tree.item(declaration.bounds, i), scope, declaration.parameters);
+            }
+        }
+        for i in 0..self.tree.count(declaration.requires) {
+            let node = *self.tree.nodes.try_index(self.tree.item(declaration.requires, i)).unwrap();
+            if node.kind != BINARY || !self.equating(self.tree.item(declaration.requires, i)) {
+                continue;
+            }
+            if !self.unsettled(Binary::of(&node).left, scope, declaration.parameters) && self.unsettled(Binary::of(&node).right, scope, declaration.parameters) {
+                self.unify(Binary::of(&node).right, self.type_at(Binary::of(&node).left, scope), scope, declaration.parameters);
             }
         }
     }
