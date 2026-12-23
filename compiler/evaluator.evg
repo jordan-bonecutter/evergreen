@@ -510,6 +510,22 @@ impl Evaluator {
                 return provided;
             }
         }
+        let only = self.types.all.try_index(id).unwrap().only;
+        for i in 0..self.tree.count(only) {
+            let fixed = self.tree.item(only, i);
+            let claim = self.pledged(fixed);
+            if claim == 0 || !self.stands(fixed, self.scopes.all.try_index(scope).unwrap().parent) {
+                continue;
+            }
+            let claimed = self.type_at(claim, scope);
+            if self.types.all.try_index(claimed).unwrap().kind != TypeInfo::TRAIT {
+                continue;
+            }
+            let provided = self.member(self.instance(claimed, id), name, at);
+            if provided.is_some() {
+                return provided;
+            }
+        }
         if !abstract {
             return Option(Value)::none();
         }
@@ -792,7 +808,38 @@ impl Evaluator {
                 return true;
             }
         }
+        !denied && self.pledges(ty, wanted)
+    }
+
+    method& pledged(fixed: usize) -> usize {
+        let count = self.tree.count(fixed);
+        if count % 2 == 0 { self.tree.item(fixed, count - 1) } else { 0 }
+    }
+
+    mut method& pledges(ty: usize, wanted: usize) -> bool {
+        let only = self.types.all.try_index(ty).unwrap().only;
+        let scope = self.types.all.try_index(ty).unwrap().scope;
+        for i in 0..self.tree.count(only) {
+            let fixed = self.tree.item(only, i);
+            let claim = self.pledged(fixed);
+            if claim != 0 && self.type_at(claim, scope) == wanted && self.stands(fixed, self.scopes.all.try_index(scope).unwrap().parent) {
+                return true;
+            }
+        }
         false
+    }
+
+    mut method& covers(one: usize, other: usize, scope: usize) -> bool {
+        let next: usize = 1;
+        while next + 1 < self.tree.count(one) {
+            let formal = *self.tree.nodes.try_index(self.tree.item(one, next)).unwrap();
+            let second = if formal.kind == NAME { self.fixing(other, Named::of(&formal).name) } else { 0 };
+            if second != 0 && !same(self, self.eval(self.tree.item(one, next + 1), scope), self.eval(second, scope)) {
+                return false;
+            }
+            next += 2;
+        }
+        true
     }
 
     method& patterned(member: Value) -> bool {
@@ -1964,6 +2011,9 @@ impl Evaluator {
         self.types.all.try_index(id).unwrap().facts = body.facts;
         self.implementing(id, body.traits);
         self.types.all.try_index(id).unwrap().only = body.only;
+        if body.only != 0 && self.tree.count(body.traits) == 0 {
+            self.implementers.push(id);
+        }
         Value::of_type(id)
     }
 

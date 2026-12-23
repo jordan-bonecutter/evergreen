@@ -145,14 +145,17 @@ before lowering, 1.1 in lowering and 1.8 in verifying).
 
 The `try_` trait and `String<A>` together, with the rule that a library
 generic's member is checked abstractly only once it is called
-(`doc/ARCHITECTURE.md`), against take5 at 5db6cec8:
+(`doc/ARCHITECTURE.md`), against take5 at 24e419b8:
 
 | | before | after |
 |---|---:|---:|
-| compile day 01 / 02 / 03 / 04 | 139.1 / 193.2 / 130.1 / 144.0 | 123.2 / 194.3 / 114.0 / 132.6 |
-| compile day 05 / 06 / 07 / 08 | 199.4 / 152.8 / 136.0 / 225.0 | 189.0 / 141.7 / 124.2 / 215.3 |
-| compile day 09 / 10 / 11 / 12 | 256.3 / 215.3 / 168.7 / 262.0 | 260.3 / 206.2 / 159.1 / 253.6 |
-| the compiler compiling itself | 7,008.4 | 7,059.6 |
+| compile day 01 / 02 / 03 / 04 | 139.4 / 194.0 / 130.6 / 144.6 | 123.5 / 195.0 / 114.6 / 133.4 |
+| compile day 05 / 06 / 07 / 08 | 200.5 / 153.4 / 136.9 / 225.7 | 190.3 / 142.5 / 125.0 / 215.9 |
+| compile day 09 / 10 / 11 / 12 | 257.1 / 216.8 / 169.5 / 264.4 | 261.2 / 207.9 / 159.8 / 255.8 |
+| the compiler compiling itself | 7,002.6 | 7,066.0 |
+
+Of the compiler's 63.4, 9.1 is it running slower (its own allocations come
+back as a `Result`) and the rest is its larger source, `--library` included.
 
 The rule alone takes day 01 to 119.7 and day 12 to 248.7. On top of it, for
 day 01 / day 12:
@@ -164,7 +167,7 @@ day 01 / day 12:
 - `String<A>` costs 1.5 / 1.3, nearly all before verifying: the instances
   of `String` and of `Vec<u8, A>` under it.
 
-Day 10 runs 0.7% more instructions (82.6 to 83.2): a `Result<Block, _>` is
+Day 10 runs 0.6% more instructions (82.3 to 82.8): a `Result<Block, _>` is
 three words and comes back through memory.
 
 `Vec<T>` is verified once: `self.alloc.try_allocate(bytes)` is a sealed call
@@ -252,9 +255,9 @@ written, so a `trustme` there covers nothing.
 4. **A bare name.** Ruled: a generic whose parameters all have defaults is
    a type by its bare name (`doc/BASICS.md`).
 
-5. **A trait for some instances.** `impl<T> Drop for Vec<T>`, as README3
-   writes it, names the `Global` instances only and is refused: an `impl`
-   that fixes an argument holds members, not a trait claim.
+5. **A trait for some instances.** Ruled and built: `impl<T> Drop for
+   Vec<T>`, as README3 writes it, gives `Drop` to the `Global` instances
+   only (`doc/BASICS.md`). `Vec` does not use it yet.
 
 ## Not migrated
 

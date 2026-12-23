@@ -138,11 +138,17 @@ impl Parser {
         }
         let fixed = self.fixed(&names, self.declared(items, name, false), self.declared(items, name, true), given, name);
         if fixed.len > 1 {
-            if found.kind != STRUCT || claimed {
-                self.sources.fail(self.tree.nodes.try_index(named).unwrap().at, "only the plain `impl` of a struct names some of its instances");
+            if found.kind != STRUCT {
+                self.sources.fail(self.tree.nodes.try_index(named).unwrap().at, "only the `impl` of a struct names some of its instances");
+            }
+            if claimed && self.tree.nodes.try_index(first).unwrap().kind == UNARY {
+                self.sources.fail(self.tree.nodes.try_index(first).unwrap().at, "an `impl` that names some instances gives them a trait; it cannot opt them out of one");
             }
             let body = Body::of(&found);
             *fixed.try_index(0).unwrap() = self.members(Tree::EMPTY);
+            if claimed {
+                fixed.push(first);
+            }
             let only = self.with(body.only, self.tree.list(&fixed));
             *self.tree.nodes.try_index(target).unwrap() = Node { kind: STRUCT, at: found.at, payload: Body { fields: body.fields, items: body.items, facts: body.facts, traits: body.traits, only: only } };
         } else if found.kind == STRUCT {
