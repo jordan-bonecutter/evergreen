@@ -22,7 +22,7 @@ impl Scopes {
         let scopes = Self { all: Vec(Scope)::new(), slots: Vec(Slot)::new(), locals: Vec(Local)::new(), tables: Vec(Table)::new(), by_list: HashMap(usize, usize)::new(), outer_locals: 0 };
         scopes.all.push(Scope { parent: 0, table: 0, slots: 0, locals: 0, captured: true, instance: false, searching: false, merged: false, at: 0 });
         scopes.locals.push(Local { name: "", value: Value::unit(), next: 0 });
-        scopes.tables.push(Table { list: 0, size: 0, names: HashMap(str, usize)::new(), globs: Vec(Glob)::new() });
+        scopes.tables.push(Table { list: 0, size: 0, names: HashMap(str, usize)::new(), globs: Vec(Glob)::new(), repeated: Option(usize)::none() });
         scopes
     }
 
@@ -32,11 +32,13 @@ impl Scopes {
             return *found.unwrap();
         }
         let count = tree.count(list);
-        let table = Table { list: list, size: count + 1, names: HashMap(str, usize)::new(), globs: Vec(Glob)::new() };
+        let table = Table { list: list, size: count + 1, names: HashMap(str, usize)::new(), globs: Vec(Glob)::new(), repeated: Option(usize)::none() };
         for i in 0..count {
             let item = tree.item(list, i);
             if is_glob(tree, item) {
                 table.globs.push(Glob { item: item, target: 0 });
+            } else if table.names.get(&item_name(tree, item)).is_some() {
+                table.repeated = Option(usize)::some(item);
             } else {
                 table.names.insert(item_name(tree, item), i);
             }
