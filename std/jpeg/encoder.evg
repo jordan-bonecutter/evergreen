@@ -1,10 +1,12 @@
 use std::image::image::Image;
 use std::jpeg::block::ZIGZAG;
 use std::jpeg::codes::Codes;
-use std::jpeg::fdct::forward;
+use std::jpeg::forward::forward_block;
+use std::jpeg::weights::Weights;
 use std::jpeg::optimal::optimal;
 use std::jpeg::sink::Sink;
 use std::jpeg::spec::*;
+use std::zeroed::zeroed;
 
 const END_OF_BLOCK = 0;
 const RUN_OF_SIXTEEN = 0xf0;
@@ -16,6 +18,10 @@ type Encoder = struct {
     planes: Vec(Vec(u8));
     widths: Vec(usize);
     quants: Vec(Vec(u16));
+    divisors: array(u64, 128);
+    magics: array(u64, 128);
+    weights: Weights;
+    half: u32x4;
 };
 
 fn scaled(base: str, quality: usize) -> Vec(u16) {
@@ -44,6 +50,58 @@ fn put_value(sink: &mut Sink, value: i64, size: u64) {
     }
 }
 
+fn count_block(block: &array(i64, 64), prediction: &mut i64, counts: &mut Vec(u64), base: usize) {
+    let size = magnitude(block[0] - *prediction);
+    *prediction = block[0];
+    *counts.try_index(base + (size as usize & 255)).unwrap() += 1;
+    let run: usize = 0;
+    for at in 1..64 {
+        let value = block[at];
+        if value == 0 {
+            run += 1;
+            continue;
+        }
+        while run > 15 {
+            *counts.try_index(base + 256 + RUN_OF_SIXTEEN).unwrap() += 1;
+            run -= 16;
+        }
+        *counts.try_index(base + 256 + (((run << 4) | magnitude(value) as usize) & 255)).unwrap() += 1;
+        run = 0;
+    }
+    if run > 0 {
+        *counts.try_index(base + 256 + END_OF_BLOCK).unwrap() += 1;
+    }
+}
+
+fn put_block(sink: &mut Sink, block: &array(i64, 64), prediction: &mut i64, dc: &Codes, ac: &Codes) {
+    let difference = block[0] - *prediction;
+    *prediction = block[0];
+    let size = magnitude(difference);
+    let first = size as usize & 255;
+    sink.put(dc.codes[first] as u32, dc.sizes[first] as u64);
+    put_value(sink, difference, size);
+    let run: usize = 0;
+    for at in 1..64 {
+        let value = block[at];
+        if value == 0 {
+            run += 1;
+            continue;
+        }
+        while run > 15 {
+            sink.put(ac.codes[RUN_OF_SIXTEEN] as u32, ac.sizes[RUN_OF_SIXTEEN] as u64);
+            run -= 16;
+        }
+        let bits = magnitude(value);
+        let symbol = ((run << 4) | bits as usize) & 255;
+        sink.put(ac.codes[symbol] as u32, ac.sizes[symbol] as u64);
+        put_value(sink, value, bits);
+        run = 0;
+    }
+    if run > 0 {
+        sink.put(ac.codes[END_OF_BLOCK] as u32, ac.sizes[END_OF_BLOCK] as u64);
+    }
+}
+
 fn put_marker(out: &mut String, marker: u8, payload: str) {
     out.push(0xff);
     out.push(marker);
@@ -52,7 +110,34 @@ fn put_marker(out: &mut String, marker: u8, payload: str) {
     out.push_str(payload);
 }
 
+fn padded(full: &Vec(u8), width: usize, height: usize, columns: usize, rows: usize) -> Vec(u8) {
+    let plane = String::new();
+    plane.bytes.reserve(columns * rows);
+    let all = if full.len == 0 { "" } else { str { data: &full.data[0..full.len] as &array_head(u8), len: full.len } };
+    for y in 0..rows {
+        let line = all.slice(y.min(height - 1) * width, y.min(height - 1) * width + width);
+        plane.push_str(line.slice(0, width.min(columns)));
+        for x in width..columns {
+            plane.push(line[width - 1]);
+        }
+    }
+    plane.bytes
+}
+
 impl Encoder {
+    mut method& add(full: &Vec(u8), width: usize, height: usize, halve: bool) {
+        let component = self.planes.len;
+        let columns = self.block_columns(component) * 8;
+        let rows = self.block_rows(component) * 8;
+        if halve {
+            let small = halved_plane(full, width, height, columns);
+            self.planes.push(padded(&small, columns, (height + 1) / 2, columns, rows));
+        } else {
+            self.planes.push(padded(full, width, height, columns, rows));
+        }
+        self.widths.push(columns);
+    }
+
     method& components() -> usize {
         self.planes.len
     }
@@ -81,33 +166,32 @@ impl Encoder {
         (samples + 7) / 8
     }
 
-    method& samples(component: usize, column: usize, row: usize, into: &mut array(i64, 64)) {
-        let plane = self.planes.try_index(component).unwrap();
-        let width = *self.widths.try_index(component).unwrap();
-        let rows = plane.len / width;
-        for y in 0..8 {
-            let line = (row * 8 + y).min(rows - 1) * width;
-            for x in 0..8 {
-                let at = line + (column * 8 + x).min(width - 1);
-                into[8 * y + x] = *plane.try_index(at).unwrap() as i64 - 128;
-            }
-        }
-    }
-
     method& quantized(component: usize, column: usize, row: usize, into: &mut array(i64, 64)) {
-        let samples: array(i64, 64) = [0; 64];
-        self.samples(component, column, row, &mut samples);
-        let coefficients = forward(&samples);
-        let quant = self.quants.try_index(if component == 0 { 0 } else { 1 }).unwrap();
+        let plane = self.planes.try_index(component).unwrap();
+        let all = if plane.len == 0 { "" } else { str { data: &plane.data[0..plane.len] as &array_head(u8), len: plane.len } };
+        let coefficients: array(i16, 64) = [0; 64];
+        forward_block(all, *self.widths.try_index(component).unwrap(), column, row, &self.weights, self.half, &mut coefficients);
+        let table: usize = if component == 0 { 0 } else { 64 };
         for at in 0..64 {
-            let divisor = *quant.try_index(at).unwrap() as i64 * 8;
-            let value = coefficients[(ZIGZAG[at] & 63) as usize];
-            let rounded = ((if value < 0 { -value } else { value }) + divisor / 2) / divisor;
+            let value = coefficients[(ZIGZAG[at] & 63) as usize] as i64;
+            let size = (if value < 0 { -value } else { value }) as u64 + self.divisors[table + at] / 2;
+            let rounded = ((size * self.magics[table + at]) >> 48) as i64;
             into[at] = if value < 0 { -rounded } else { rounded };
         }
     }
 
-    method& walk(sink: &mut Sink, counts: &mut Vec(Vec(u64)), codes: &Vec(Codes), counting: bool) {
+    mut method& divide() {
+        for table in 0..2 {
+            let quant = self.quants.try_index(table).unwrap();
+            for at in 0..64 {
+                let divisor = (*quant.try_index(at).unwrap() as u64 * 8).max(1);
+                self.divisors[64 * table + at] = divisor;
+                self.magics[64 * table + at] = ((1 << 48) + divisor - 1) / divisor;
+            }
+        }
+    }
+
+    method& walk(sink: &mut Sink, counts: &mut Vec(u64), codes: &Vec(Codes), counting: bool) {
         let predictions = Vec(i64)::filled(0, self.components());
         let block: array(i64, 64) = [0; 64];
         for mcu_row in 0..self.mcu_rows() {
@@ -135,44 +219,12 @@ impl Encoder {
         }
     }
 
-    method& entropy(sink: &mut Sink, block: &array(i64, 64), prediction: &mut i64, counts: &mut Vec(Vec(u64)), codes: &Vec(Codes), table: usize, counting: bool) {
-        let difference = block[0] - *prediction;
-        *prediction = block[0];
-        let size = magnitude(difference);
-        self.symbol(sink, 2 * table, size as usize, counts, codes, counting);
-        if !counting {
-            put_value(sink, difference, size);
-        }
-        let run: usize = 0;
-        for at in 1..64 {
-            let value = block[at];
-            if value == 0 {
-                run += 1;
-                continue;
-            }
-            while run > 15 {
-                self.symbol(sink, 2 * table + 1, RUN_OF_SIXTEEN, counts, codes, counting);
-                run -= 16;
-            }
-            let bits = magnitude(value);
-            self.symbol(sink, 2 * table + 1, (run << 4) | bits as usize, counts, codes, counting);
-            if !counting {
-                put_value(sink, value, bits);
-            }
-            run = 0;
-        }
-        if run > 0 {
-            self.symbol(sink, 2 * table + 1, END_OF_BLOCK, counts, codes, counting);
-        }
-    }
-
-    method& symbol(sink: &mut Sink, table: usize, symbol: usize, counts: &mut Vec(Vec(u64)), codes: &Vec(Codes), counting: bool) {
+    method& entropy(sink: &mut Sink, block: &array(i64, 64), prediction: &mut i64, counts: &mut Vec(u64), codes: &Vec(Codes), table: usize, counting: bool) {
         if counting {
-            *counts.try_index(table).unwrap().try_index(symbol & 255).unwrap() += 1;
-            return;
+            count_block(block, prediction, counts, 512 * table);
+        } else {
+            put_block(sink, block, prediction, codes.try_index(2 * table).unwrap(), codes.try_index(2 * table + 1).unwrap());
         }
-        let coder = codes.try_index(table).unwrap();
-        sink.put(coder.codes[symbol & 255] as u32, coder.sizes[symbol & 255] as u64);
     }
 }
 
@@ -190,16 +242,21 @@ fn red_of(r: i64, g: i64, b: i64) -> u8 {
 
 fn halved_plane(full: &Vec(u8), width: usize, height: usize, columns: usize) -> Vec(u8) {
     let rows = (height + 1) / 2;
-    let plane = Vec(u8)::new();
+    let plane = zeroed(rows * columns);
+    let all = if full.len == 0 { "" } else { str { data: &full.data[0..full.len] as &array_head(u8), len: full.len } };
     for y in 0..rows {
-        let top = (2 * y).min(height - 1) * width;
-        let bottom = (2 * y + 1).min(height - 1) * width;
+        let top = all.slice((2 * y).min(height - 1) * width, (2 * y).min(height - 1) * width + width);
+        let bottom = all.slice((2 * y + 1).min(height - 1) * width, (2 * y + 1).min(height - 1) * width + width);
+        let out = y * columns;
+        if width == 0 || out > plane.len || plane.len - out < columns {
+            return plane;
+        }
+        fact room = out <= plane.len && plane.len - out >= columns;
         for x in 0..columns {
             let left = (2 * x).min(width - 1);
             let right = (2 * x + 1).min(width - 1);
-            let sum = *full.try_index(top + left).unwrap() as usize + *full.try_index(top + right).unwrap() as usize
-                + *full.try_index(bottom + left).unwrap() as usize + *full.try_index(bottom + right).unwrap() as usize;
-            plane.push(((sum + 1 + x % 2) >> 2) as u8);
+            let sum = top[left] as usize + top[right] as usize + bottom[left] as usize + bottom[right] as usize;
+            plane[out + x] = ((sum + 1 + x % 2) >> 2) as u8;
         }
     }
     plane
@@ -229,55 +286,50 @@ fn encode(image: &Image, quality: usize, halved: bool, optimised: bool) -> Optio
     }
     let channels = image.format.channels;
     let grey = channels < 3;
-    let luma = Vec(u8)::new();
-    let blue = Vec(u8)::new();
-    let red = Vec(u8)::new();
+    let count = width * height;
+    let luma = zeroed(count);
+    let blue = zeroed(if grey { 0 } else { count });
+    let red = zeroed(if grey { 0 } else { count });
     let pixels = image.pixels();
-    let at: usize = 0;
-    while pixels.len - at >= channels && at <= pixels.len {
+    if pixels.len / channels < count {
+        return Option(String)::none();
+    }
+    fact sizes = luma.len == count && (grey || (blue.len == count && red.len == count));
+    for index in 0..count {
+        let at = index * channels;
         if grey {
-            luma.push(pixels[at]);
+            luma[index] = pixels[at];
         } else {
             let r = pixels[at] as i64;
             let g = pixels[at + 1] as i64;
             let b = pixels[at + 2] as i64;
-            luma.push(luma_of(r, g, b));
-            blue.push(blue_of(r, g, b));
-            red.push(red_of(r, g, b));
+            luma[index] = luma_of(r, g, b);
+            blue[index] = blue_of(r, g, b);
+            red[index] = red_of(r, g, b);
         }
-        at += channels;
     }
     let luma_quant: array(u8, 64) = LUMA_QUANT;
     let chroma_quant: array(u8, 64) = CHROMA_QUANT;
-    let encoder = Encoder { width: width, height: height, halved: halved && !grey, planes: Vec(Vec(u8))::new(), widths: Vec(usize)::new(), quants: Vec(Vec(u16))::new() };
+    let encoder = Encoder { width: width, height: height, halved: halved && !grey, planes: Vec(Vec(u8))::new(), widths: Vec(usize)::new(), quants: Vec(Vec(u16))::new(), divisors: [1; 128], magics: [0; 128], weights: Weights::new(), half: u32x4::splat(16384) };
     encoder.quants.push(scaled(str { data: &luma_quant[0..64], len: 64 }, quality));
     encoder.quants.push(scaled(str { data: &chroma_quant[0..64], len: 64 }, quality));
-    encoder.planes.push(luma);
-    encoder.widths.push(width);
+    encoder.divide();
+    encoder.add(&luma, width, height, false);
     if !grey {
-        if encoder.halved {
-            let columns = encoder.block_columns(1) * 8;
-            encoder.planes.push(halved_plane(&blue, width, height, columns));
-            encoder.planes.push(halved_plane(&red, width, height, columns));
-            encoder.widths.push(columns);
-            encoder.widths.push(columns);
-        } else {
-            encoder.planes.push(blue);
-            encoder.planes.push(red);
-            encoder.widths.push(width);
-            encoder.widths.push(width);
-        }
+        encoder.add(&blue, width, height, encoder.halved);
+        encoder.add(&red, width, height, encoder.halved);
     }
     let codes = Vec(Codes)::new();
-    let counts = Vec(Vec(u64))::new();
-    for table in 0..4 {
-        counts.push(Vec(u64)::filled(0, 256));
-    }
+    let counts = Vec(u64)::filled(0, 1024);
     let sink = Sink::new();
     if optimised {
         encoder.walk(&mut sink, &mut counts, &codes, true);
         for table in 0..4 {
-            let spec = optimal(counts.try_index(table).unwrap());
+            let these = Vec(u64)::new();
+            for symbol in 0..256 {
+                these.push(*counts.try_index(256 * table + symbol).unwrap());
+            }
+            let spec = optimal(&these);
             codes.push(Codes::of(spec.as_str()));
         }
     } else {
