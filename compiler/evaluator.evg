@@ -1001,9 +1001,28 @@ impl Evaluator {
             constant: self.returned(result, scope, TypeInfo::CONSTANT),
             mutable: self.returned(result, scope, TypeInfo::MUTABLE),
         };
+        if self.unwritten(declaration) {
+            signature = Signature { parameters: signature.parameters, result: 0, constant: 0, mutable: 0 };
+        }
         self.parameter_types.extend(&types);
         self.functions.try_index(id).unwrap().signature = Option(Signature)::some(signature);
         signature
+    }
+
+    method& unwritten(index: usize) -> bool {
+        let declaration = self.tree.declarations.try_index(index).unwrap();
+        declaration.result == NONE && declaration.body != NONE && !declaration.ideal && !declaration.prop && !declaration.lemma && !declaration.is_op && self.valued(declaration.body)
+    }
+
+    method& valued(node: usize) -> bool {
+        let found = self.tree.nodes.try_index(node).unwrap();
+        if found.kind == BLOCK {
+            return Block::of(found).tail != 0 && self.valued(Block::of(found).tail);
+        }
+        if found.kind == IF {
+            return If::of(found).otherwise != 0 && self.valued(If::of(found).then) && self.valued(If::of(found).otherwise);
+        }
+        true
     }
 
     mut method& returned(result: usize, scope: usize, grant: usize) -> usize {

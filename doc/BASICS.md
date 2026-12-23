@@ -116,6 +116,10 @@ which then owns it and may outlive the block; one it only reads and can copy
 is copied; any other is borrowed, for writing when the body writes it. Type arguments that the arguments tell may
 be left out. See `doc/LAMBDAS.md`.
 
+A function that writes no `->` returns what its body gives, which is how one
+returns a closure or anything built from one: `fn adder(by: usize) {
+fn(value: usize) { value + by } }`. See `doc/RESULTS.md`.
+
 ```evg
 fn twice<F: Call<usize, usize>>(f: F, start: usize) -> usize { f(f(start)) }
 
@@ -782,6 +786,7 @@ and no dynamic dispatch. A function passed to one is any `Call`:
 | `timeout(a, span)` | `a`'s value, or none after `span` |
 | `repeat(start, body)` | the loop with a wait in it: `body(state)` is a future of a `Step`, `Step::again(state)` or `Step::done(value)` |
 | `OneOf<A, T, B, U>::left(a)`, `right(b)` | either of two types of future in one type; gives an `Either<T, U>` |
+| `choose(right, state, left, other)` | the `OneOf` of `left(state)` or, when `right`, of `other(state)` |
 | `sleep(span)` | the `Instant` it woke |
 
 A future owns what it works on and gives it back: `fill(reader)` gives
