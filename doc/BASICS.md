@@ -557,6 +557,11 @@ unsigned lanes, the lowest first. The machine defines them, like the integers.
 | `widen_low(u8x16) -> u16x8`, `widen_high` | the low or the high eight bytes, one to a lane |
 | `pair_products(u16x8, u16x8) -> u32x4` | lanes multiplied as signed numbers, each two products added |
 | `matching(u8x16, u8x16) -> u16` | bit `i` is set where the bytes `i` are equal |
+| `multiply_high`, `multiply_low` (`u16x8`) | the high or low 16 bits of each signed product |
+| `narrow_pairs(u32x4, u32x4) -> u16x8`, `narrow_words(u16x8, u16x8) -> u8x16`, `narrow_words_unsigned` | signed lanes saturated to half the width, the first argument's lanes first |
+| `interleave_low_bytes`, `_words`, `_pairs`, `_halves`, and `interleave_high_…` | the low (or high) lanes of two vectors, alternating |
+| `shift_right_signed_words(v, count)`, `_pairs`, `shift_left_…`, `shift_right_…` | each lane shifted; a literal count is one instruction |
+| `pairs_of_words`, `words_of_pairs`, `halves_of_pairs`, `pairs_of_halves`, `words_of_bytes`, `bytes_of_words` | the same 16 bytes as other lanes |
 
 On x86_64 each is a few SSE2 instructions, which every x86_64 has, and the
 type is `make_type(size: 16, alignment: 8, float: true)`: a `float:` type of
@@ -683,10 +688,11 @@ String)` on each hole. Write `\{` for a brace.
 | `std::io` | `print`, `eprint`, `panic` |
 | `std::fs`, `std::env` | `read_file(path)`, `argument(i)` |
 | `std::zlib::zlib` | `compress(bytes) -> String`, `decompress(stream) -> Option(String)`: zlib streams (RFC 1950/1951) |
+| `std::zeroed` | `zeroed(count) -> Vec(u8)`: `count` zero bytes, written 16 at a time |
 | `std::crc32` | `crc32(bytes) -> u32`: the CRC-32 of zlib and PNG |
 | `std::image::image` | `Image`: `width`, `height`, `format` (`Format::GREY`, `GREY_ALPHA`, `RGB`, `RGBA`), 8-bit `bytes` row by row. `new`, `from_bytes`, `row(y)`, `pixel(x, y)`, `set(x, y, pixel)`, `pixels` |
 | `std::png::png` | `encode(&image) -> Option(String)`, `decode(file) -> Decoded`. Reads every PNG: 1 to 16 bits, palettes, transparency, interlacing; 16-bit samples keep their high byte |
-| `std::jpeg::jpeg` | `decode(file) -> Decoded`: baseline and extended Huffman JPEG, grey, YCbCr (chroma subsampled by whole factors) or RGB, restarts, one or many scans. Progressive, arithmetic, 12-bit and CMYK files are refused |
+| `std::jpeg::jpeg` | `decode(file) -> Decoded`: baseline and extended Huffman JPEG, grey, YCbCr (chroma subsampled by whole factors) or RGB, restarts, one or many scans. Progressive, arithmetic, 12-bit and CMYK files are refused. Pixels match libjpeg-turbo's `djpeg -dct int -nosmooth` byte for byte |
 | `std::image::decoded` | `Decoded` is `Result<Image, Error>`; a damaged file is an `Error` (`"{error}"` says what is wrong), never a panic |
 | `std::result` | `Result<T, E>`: `ok`, `err`, the field `ok`, `unwrap()` where `ok` is proven, `error()` where it is not, `expect(message)`, `or`. The payloads may own memory and differ in size |
 | `std::read`, `std::write` | traits: `Read::read(into, room)` fills bytes that are already there, `Write::write(bytes)`, `write_all` |
@@ -746,5 +752,7 @@ platform file other platforms do not have: `std::net` uses
 `grep trustme std` is short: the allocator (`std::alloc`), `mem::replace`,
 `String::leak`, and two claims about the system, `fs::receive` (how much `read` filled) and
 `env::argument` (the words the system left for the program), and `std::zlib`'s
-wide loads and stores (`common/bytes.evg`, `deflate/last_places.evg`). The rest of
+wide loads and stores (`common/bytes.evg`, `deflate/last_places.evg`), and `std::jpeg::memory`'s
+vector load and store of a coefficient row and 8-byte store, and `std::zeroed`'s
+16-byte initializing store. The rest of
 `std` is checked.
