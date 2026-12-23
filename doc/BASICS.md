@@ -551,6 +551,7 @@ String)` on each hole. Write `\{` for a brace.
 | `std::alloc` | `make(T)(value)` puts a value behind an `owned(T)` and `unmake(T)(pointer)` takes it back |
 | `std::io` | `print`, `eprint`, `panic` |
 | `std::fs`, `std::env` | `read_file(path)`, `argument(i)` |
+| `std::zlib::zlib` | `compress(bytes) -> String`, `decompress(stream) -> Option(String)`: zlib streams (RFC 1950/1951) |
 | `core::integer` | `power(T)`, `digit_counter(T)`: `const pow = power(u64);` |
 
 Integers have `parse`, `format`, `hash`, `min`, `max`, `count_ones`, and
@@ -558,5 +559,6 @@ signed ones `abs`. `v[i]` and `text[i]` panic past the end.
 
 `grep trustme std` is short: the allocator (`std::alloc`), `mem::replace`,
 `String::leak`, and two claims about the system, `fs::receive` (how much `read` filled) and
-`env::argument` (the words the system left for the program). The rest of
+`env::argument` (the words the system left for the program), and `std::zlib`'s
+wide loads and stores (`common/bytes.evg`, `deflate/last_places.evg`). The rest of
 `std` is checked.

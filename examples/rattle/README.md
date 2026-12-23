@@ -27,7 +27,7 @@ All three ray tracers write the same bytes. The ray tracer's cycle counts move b
 ## Where the ports differ from Rattle's source
 
 - `ray_tracer`: a `Slab` holds only where the ray enters and leaves. Its face and normal are found for the one side that is hit, where Rattle finds them for every slab.
-- `zlib`: the wide loads, stores and copies are `by {trustme}` functions in `common/bytes.evg`, and so is the unchecked table write in `deflate/last_places.evg`. Each states a `where` its callers prove.
+- `zlib`: the wide loads, stores and copies are `by {trustme}` functions in `std/zlib/common/bytes.evg`, and so is the unchecked table write in `std/zlib/deflate/last_places.evg`. Each states a `where` its callers prove.
 - `zlib`: the compressor has one level, near zlib's level 3.
 
 ## What the others still do better
