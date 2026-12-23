@@ -535,7 +535,7 @@ impl Backend {
             let plan = self.plan(inst.number);
             let argument = self.program.arguments[inst.list];
             encoder = plan.branch_immediate.unwrap();
-            first = self.fetch(argument.place, self.word(argument.size), self.operands[plan.operands.start]);
+            first = self.fetch(argument.place, self.word(argument.size, argument.ty), self.operands[plan.operands.start]);
         } else if decided {
             let plan = self.plan(inst.number);
             self.gather(inst, plan);
@@ -617,9 +617,9 @@ impl Backend {
         if bytes.kind == Value::LIST && bytes.span().count == 0 {
             return false;
         }
-        self.bring(argument.place, self.word(argument.size), from);
+        self.bring(argument.place, self.word(argument.size, argument.ty), from);
         self.append(bytes);
-        self.keep(inst.to, self.word(inst.size), result);
+        self.keep(inst.to, self.word(inst.size, inst.ty), result);
         true
     }
 
@@ -907,9 +907,9 @@ impl Backend {
             let register = self.operands[plan.operands.start + i];
             let suited = self.suited(argument.place, register);
             if self.pinned[plan.operands.start + i] || (suited.is_none() && self.home(argument.place).is_some()) {
-                self.bring(argument.place, self.word(argument.size), register);
+                self.bring(argument.place, self.word(argument.size, argument.ty), register);
             } else {
-                register = self.fetch(argument.place, self.word(argument.size), if i == 0 { self.landing(inst, plan, register) } else { register });
+                register = self.fetch(argument.place, self.word(argument.size, argument.ty), if i == 0 { self.landing(inst, plan, register) } else { register });
             }
             self.chosen.push(register);
             form = form << 6 | register as u64;
@@ -945,7 +945,7 @@ impl Backend {
         }
         self.run(plan, (inst.number as u64) << 42 | form << 6 | result as u64, result);
         if plan.result.is_some() {
-            self.keep(inst.to, self.word(inst.size), result);
+            self.keep(inst.to, self.word(inst.size, inst.ty), result);
         }
     }
 
@@ -970,9 +970,9 @@ impl Backend {
         self.forms.insert(form, Span { start: start, count: self.code.len - start });
     }
 
-    method& word(size: usize) -> usize {
-        if !whole(size) {
-            self.fail("a machine operation takes values of 1, 2, 4 or 8 bytes");
+    mut method& word(size: usize, ty: usize) -> usize {
+        if !whole(size) && !self.floats(ty) {
+            self.fail("a machine operation takes values of 1, 2, 4 or 8 bytes, or of a type that lives in a float register");
         }
         size
     }

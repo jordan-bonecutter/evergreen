@@ -50,7 +50,8 @@ platforms/wasm32-wasi/
 A machine that defines `registers` gets `backend`, any other gets
 `stack_backend`. Every value has a place in the frame. `backend` gives a
 local or parameter of 1, 2, 4 or 8 bytes a register for its whole life
-instead (`homes`), unless its address is taken or an operation that needs
+instead (`homes`), and so one of any size whose type the machine made with
+`float:`, unless its address is taken or an operation that needs
 the register falls inside that life. A call preserves half the registers: a
 routine saves the ones it uses, and a value that lives across a call takes
 one of those. When registers run out the lighter value loses its; the
