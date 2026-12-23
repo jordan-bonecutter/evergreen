@@ -136,9 +136,11 @@ What a caller knows that the traits do not say:
   (`Evaluator::seal`). The copy has the same bytes, so nothing changes in
   code generation; member lookup, field access and trait checks ask
   `unsealed` first. A receiver is passed to the method of the type inside.
-- **Still open.** A method's own `ensures` is what a caller is told, not
-  the trait's, when the trait's is weaker. A trait member that returns
-  `Self` gives the type inside.
+- **Contracts.** A member called on the value is the trait's, relayed to
+  the type inside, so a caller is told the trait's `ensures`, not the
+  method's own. A member giving `Self` gives the opaque type; one giving
+  `Option<Self>` or `&Self` still gives the type inside. A reference
+  inside cannot be dereferenced.
 
 Cost: a program without it pays three compares (6804.3M to 6806.6M on the
 old compiler source); self-compile goes from 6805M to 6850M (+0.7%) for the
