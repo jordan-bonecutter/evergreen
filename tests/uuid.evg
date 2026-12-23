@@ -1,0 +1,61 @@
+use std::uuid::Uuid;
+use std::uuid_variant::*;
+
+fn check(ok: bool, name: str) {
+    if !ok {
+        print("FAIL {name}\n");
+    }
+}
+
+fn rejected(text: str) -> bool {
+    Uuid::parse(text).is_none()
+}
+
+fn counting() -> array(u8, 16) {
+    let bytes: array(u8, 16) = [0; 16];
+    for at in 0..16 {
+        bytes[at] = (at * 17) as u8;
+    }
+    bytes
+}
+
+fn main() {
+    let known = Uuid::parse("f81d4fae-7dec-11d0-a765-00a0c91e6bf6").unwrap();
+    print("{known} version {known.version()} variant {known.variant()}\n");
+    let upper = Uuid::parse("F81D4FAE-7DEC-11D0-A765-00A0C91E6BF6").unwrap();
+    check(upper == known, "upper case");
+    check(Uuid::parse("{known}".as_str()).unwrap() == known, "round trip");
+    check(Uuid::parse("00000000-0000-0000-0000-000000000000").unwrap().is_nil(), "nil");
+    print("{Uuid::nil()}\n");
+
+    check(rejected(""), "empty");
+    check(rejected("f81d4fae-7dec-11d0-a765-00a0c91e6bf"), "short");
+    check(rejected("f81d4fae-7dec-11d0-a765-00a0c91e6bf6a"), "long");
+    check(rejected("f81d4fae07dec-11d0-a765-00a0c91e6bf6"), "missing dash");
+    check(rejected("f81d4fae-7dec-11d0-a765000a0c91e6bf6"), "missing last dash");
+    check(rejected("f81d4fae-7dec-11d0-a765-00a0c91e6bg6"), "not hex");
+    check(rejected("f81d4fae-7dec-11d0-a7-6500a0c91e6bf6"), "dash in the wrong place");
+    check(rejected("urn:uuid:f81d4fae-7dec-11d0-a765-00a"), "prefix");
+
+    let fixed = Uuid::v4_from(counting());
+    print("{fixed} version {fixed.version()} variant {fixed.variant()}\n");
+    let timed = Uuid::v7_from(0x017F22E279B0, counting());
+    print("{timed} version {timed.version()} at {timed.unix_milliseconds().unwrap()}\n");
+    check(fixed.unix_milliseconds().is_none(), "only version 7 has a time");
+    check(Uuid::v7_from(1, counting()) < Uuid::v7_from(2, [0; 16]), "version 7 orders by time");
+    check(known.hash() != fixed.hash(), "hash");
+
+    check(Variant::of(0x7F).kind == NCS, "NCS");
+    check(Variant::of(0xBF).kind == RFC_9562, "RFC 9562");
+    check(Variant::of(0xDF).kind == MICROSOFT, "Microsoft");
+    check(Variant::of(0xFF).kind == FUTURE, "future");
+
+    let first = Uuid::v4().expect("the system has no random bytes");
+    let second = Uuid::v4().expect("the system has no random bytes");
+    check(first.version() == 4 && first.variant().kind == RFC_9562, "version 4");
+    check(first != second, "two random UUIDs differ");
+    check(Uuid::parse("{first}".as_str()).unwrap() == first, "random round trip");
+    let now = Uuid::v7(1700000000000).expect("the system has no random bytes");
+    check(now.version() == 7 && now.unix_milliseconds().unwrap() == 1700000000000, "version 7");
+    print("uuid ok\n");
+}
