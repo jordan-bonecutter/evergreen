@@ -1689,11 +1689,11 @@ impl Lowering {
             self.fail(at, "this operator only exists at compile time");
         }
         let both = self.pair(binary.left, binary.right, binary.operator, if binary.operator <= REM { expected } else { 0 });
-        let operator: usize = if binary.operator == DIV && self.inverted(both.right) { MUL } else { binary.operator };
+        let operator: usize = if binary.operator == DIV && self.invert(both.right) { MUL } else { binary.operator };
         self.operate(operator, both.left, both.right, at)
     }
 
-    mut method& inverted(divisor: Operand) -> bool {
+    mut method& invert(divisor: Operand) -> bool {
         if !self.evaluator.types.all[divisor.ty].float || self.insts.len == 0 {
             return false;
         }
@@ -1705,15 +1705,12 @@ impl Lowering {
         for i in 0..literal.count {
             bits = bits | (self.program.bytes[literal.list + i] as u64) << (i as u64 * 8);
         }
-        let fraction: u64 = if literal.count == 8 { 52 } else { 23 };
-        let highest: u64 = if literal.count == 8 { 2047 } else { 255 };
-        let exponent = (bits >> fraction) & highest;
-        if bits << (64 - fraction) != 0 || exponent == 0 || exponent >= highest - 1 {
+        let inverse = inverse_of_power_of_two(bits, literal.count == 8);
+        if inverse.is_none() {
             return false;
         }
-        let inverse = bits - (exponent << fraction) + ((highest - 1 - exponent) << fraction);
         for i in 0..literal.count {
-            self.program.bytes[literal.list + i] = (inverse >> (i as u64 * 8)) as u8;
+            self.program.bytes[literal.list + i] = (inverse.unwrap() >> (i as u64 * 8)) as u8;
         }
         true
     }
@@ -2323,4 +2320,14 @@ impl Lowering {
         self.locals.pop();
         self.again(facts);
     }
+}
+
+fn inverse_of_power_of_two(bits: u64, double: bool) -> Option(u64) {
+    let fraction: u64 = if double { 52 } else { 23 };
+    let highest: u64 = if double { 2047 } else { 255 };
+    let exponent = (bits >> fraction) & highest;
+    if bits << (64 - fraction) != 0 || exponent == 0 || exponent >= highest - 1 {
+        return Option(u64)::none();
+    }
+    Option(u64)::some(bits - (exponent << fraction) + ((highest - 1 - exponent) << fraction))
 }
