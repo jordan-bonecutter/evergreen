@@ -7,13 +7,16 @@ use sized::Sized;
 
 type Sweep = struct {
     writes: Vec(usize);
-    reads: Vec(usize);
+    read: Vec(bool);
+    passed: Vec(bool);
+    idle: Vec(bool);
+    found: bool;
     purity: Purity;
 };
 
 impl Sweep {
     fn new() -> Self {
-        Self { writes: Vec(usize)::new(), reads: Vec(usize)::new(), purity: Purity::new() }
+        Self { writes: Vec(usize)::new(), read: Vec(bool)::new(), passed: Vec(bool)::new(), idle: Vec(bool)::new(), found: false, purity: Purity::new() }
     }
 
     mut method& unwritten(routine: &mut Routine) {
@@ -43,59 +46,61 @@ impl Sweep {
     }
 
     mut method& unread(evaluator: &mut Evaluator, routine: &mut Routine, arguments: &Vec(Sized)) {
-        self.reads.clear();
+        self.read.clear();
+        self.passed.clear();
+        self.idle.clear();
         for slot in 0..routine.slots.len {
-            self.reads.push(0);
+            self.read.push(false);
+            self.passed.push(false);
         }
         for at in 0..routine.insts.len {
-            self.tally(routine.insts[at], arguments, true);
+            let inst = routine.insts.index(at);
+            self.idle.push(inst.defines() && inst.kind != Inst::CALL && (inst.kind != Inst::OP || self.purity.of(evaluator, *inst)));
         }
-        let kept = routine.insts.len;
-        let at = routine.insts.len;
-        while at > 0 {
-            at -= 1;
-            let inst = routine.insts[at];
-            if self.idle(evaluator, inst) {
-                self.tally(inst, arguments, false);
-            } else {
-                kept -= 1;
-                routine.insts[kept] = inst;
+        self.found = true;
+        while self.found {
+            self.found = false;
+            let at = routine.insts.len;
+            while at > 0 {
+                at -= 1;
+                let inst = routine.insts.index(at);
+                if !self.idle[at] || self.read[inst.to.slot] {
+                    self.reads(inst, arguments);
+                } else {
+                    self.passed[inst.to.slot] = true;
+                }
             }
         }
-        for i in kept..routine.insts.len {
-            routine.insts[i - kept] = routine.insts[i];
+        let kept: usize = 0;
+        for at in 0..routine.insts.len {
+            if !self.idle[at] || self.read[routine.insts.index(at).to.slot] {
+                routine.insts[kept] = routine.insts[at];
+                kept += 1;
+            }
         }
-        routine.insts.truncate(routine.insts.len - kept);
+        routine.insts.truncate(kept);
     }
 
-    mut method& idle(evaluator: &mut Evaluator, inst: Inst) -> bool {
-        if !inst.defines() || inst.kind == Inst::CALL || self.reads[inst.to.slot] != 0 {
-            return false;
-        }
-        inst.kind != Inst::OP || self.purity.of(evaluator, inst)
-    }
-
-    mut method& tally(inst: Inst, arguments: &Vec(Sized), more: bool) {
+    mut method& reads(inst: &Inst, arguments: &Vec(Sized)) {
         let kind = inst.kind;
         if kind == Inst::OP || kind == Inst::CALL {
             for i in 0..inst.count {
-                self.read(arguments.index(inst.list + i).place.slot, more);
+                self.mark(arguments.index(inst.list + i).place.slot);
             }
         } else if kind == Inst::ADDRESS || (kind == Inst::COPY && inst.size != 0) || kind == Inst::IF || kind == Inst::RETURN {
-            self.read(inst.from.slot, more);
+            self.mark(inst.from.slot);
         } else if kind == Inst::LOAD || kind == Inst::OFFSET {
-            self.read(inst.pointer.slot, more);
+            self.mark(inst.pointer.slot);
         } else if kind == Inst::STORE || kind == Inst::ELEMENT {
-            self.read(inst.pointer.slot, more);
-            self.read(inst.from.slot, more);
+            self.mark(inst.pointer.slot);
+            self.mark(inst.from.slot);
         }
     }
 
-    mut method& read(slot: usize, more: bool) {
-        if more {
-            self.reads[slot] += 1;
-        } else {
-            self.reads[slot] -= 1;
+    mut method& mark(slot: usize) {
+        if !self.read[slot] {
+            self.read[slot] = true;
+            self.found = self.found || self.passed[slot];
         }
     }
 }
