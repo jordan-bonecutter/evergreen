@@ -16,6 +16,7 @@ leave after one run.
 - No way to view an `Option(String)` as an `Option(str)` without a helper (`borrowed` in `std/url/url.evg`): needs `as_ref` and a `map` that does not need its type argument written (LAMBDAS.md open 5). workaround-forcing. open.
 - `Vec::truncate` promises nothing about `len`. `std/vec.evg`. workaround-forcing. open.
 - A type with a `&T` field is refused only once something uses it. silent-accept (minor). open.
+- `sort_by_key`'s bucket writes are `try_index(..).unwrap()`: proving them needs "`starts[d]` plus the items left with digit `d` is at most `len`", a count over a run the prover cannot state. `std/radix.evg`. workaround-forcing. accepted.
 
 ## Fixed this run
 
