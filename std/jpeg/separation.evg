@@ -1,0 +1,166 @@
+use machine::lanes::*;
+use std::image::image::Image;
+use std::jpeg::memory::store_word;
+use std::jpeg::raster::Raster;
+use std::jpeg::rgb::*;
+use std::mem::block;
+use std::zlib::common::bytes::word;
+
+fn coloured(row: str, at: usize, k: &Rgb) -> (u64, u64, u64) where at <= row.len && row.len - at >= 26 {
+    let first = u8x16::halves(triple(word(row, at)), triple(word(row, at + 6)));
+    let second = u8x16::halves(triple(word(row, at + 12)), triple(word(row, at + 18)));
+    let t1 = interleave_low_bytes(first, second);
+    let t2 = interleave_high_bytes(first, second);
+    let t3 = interleave_low_bytes(t1, t2);
+    let t4 = interleave_high_bytes(t1, t2);
+    let rg = interleave_low_bytes(t3, t4);
+    let bs = interleave_high_bytes(t3, t4);
+    let r = widen_low(rg);
+    let g = widen_high(rg);
+    let b = widen_low(bs);
+    let luma_blue = narrow_words_unsigned(k.luma(r, g, b), k.chroma(r, g, b, k.blue_rg));
+    let reds = narrow_words_unsigned(k.chroma(g, b, r, k.red_gb), k.none);
+    (luma_blue.low_half(), luma_blue.high_half(), reds.low_half())
+}
+
+fn colour_row(row: str, channels: usize, width: usize, k: &Rgb, bytes: &mut Vec(u8), luma: usize, blue: usize, red: usize, stride: usize)
+    where width <= stride && luma <= bytes.len && bytes.len - luma >= stride && blue <= bytes.len && bytes.len - blue >= stride && red <= bytes.len && bytes.len - red >= stride
+{
+    let x: usize = 0;
+    let at: usize = 0;
+    if channels == 3 {
+        fact sizes = luma <= bytes.len && bytes.len - luma >= stride && blue <= bytes.len && bytes.len - blue >= stride && red <= bytes.len && bytes.len - red >= stride;
+        while x <= width && width - x >= 8 && at <= row.len && row.len - at >= 26 {
+            let (y, cb, cr) = coloured(row, at, k);
+            store_word(bytes, luma + x, y);
+            store_word(bytes, blue + x, cb);
+            store_word(bytes, red + x, cr);
+            x += 8;
+            at += 24;
+        }
+    }
+    fact sizes = luma <= bytes.len && bytes.len - luma >= stride && blue <= bytes.len && bytes.len - blue >= stride && red <= bytes.len && bytes.len - red >= stride;
+    while x < width && at <= row.len && row.len - at >= 3 {
+        let r = row[at] as i64;
+        let g = row[at + 1] as i64;
+        let b = row[at + 2] as i64;
+        bytes[luma + x] = luma_of(r, g, b);
+        bytes[blue + x] = blue_of(r, g, b);
+        bytes[red + x] = red_of(r, g, b);
+        x += 1;
+        at += channels;
+    }
+    if width == 0 {
+        return;
+    }
+    fact padded = luma <= bytes.len && bytes.len - luma >= stride && blue <= bytes.len && bytes.len - blue >= stride && red <= bytes.len && bytes.len - red >= stride;
+    for x in width..stride {
+        bytes[luma + x] = bytes[luma + width - 1];
+        bytes[blue + x] = bytes[blue + width - 1];
+        bytes[red + x] = bytes[red + width - 1];
+    }
+}
+
+fn grey_row(row: str, channels: usize, width: usize, bytes: &mut Vec(u8), luma: usize, stride: usize)
+    where width <= stride && luma <= bytes.len && bytes.len - luma >= stride
+{
+    let x: usize = 0;
+    if channels == 1 {
+        fact size = luma <= bytes.len && bytes.len - luma >= stride;
+        while x <= width && width - x >= 8 && x <= row.len && row.len - x >= 8 {
+            store_word(bytes, luma + x, word(row, x));
+            x += 8;
+        }
+    }
+    let at = x * channels;
+    fact size = luma <= bytes.len && bytes.len - luma >= stride;
+    while x < width && at < row.len {
+        bytes[luma + x] = row[at];
+        x += 1;
+        at += channels;
+    }
+    if width == 0 {
+        return;
+    }
+    fact padded = luma <= bytes.len && bytes.len - luma >= stride;
+    for x in width..stride {
+        bytes[luma + x] = bytes[luma + width - 1];
+    }
+}
+
+fn below(raster: &mut Raster, first: usize, height: usize, rows: usize) {
+    if height == 0 {
+        return;
+    }
+    let stride = raster.stride;
+    let last = (first + height - 1) * stride;
+    for y in height..rows {
+        let o = (first + y) * stride;
+        if last > raster.bytes.len || raster.bytes.len - last < stride || o > raster.bytes.len || raster.bytes.len - o < stride {
+            return;
+        }
+        fact inside = last <= raster.bytes.len && raster.bytes.len - last >= stride && o <= raster.bytes.len && raster.bytes.len - o >= stride;
+        for x in 0..stride {
+            raster.bytes[o + x] = raster.bytes[last + x];
+        }
+    }
+}
+
+fn separated(image: &Image, grey: bool, stride: usize, rows: usize) -> Raster {
+    let planes: usize = if grey { 1 } else { 3 };
+    let raster = Raster::new(stride, planes * rows);
+    let plane = stride * rows;
+    let channels = image.format.channels;
+    let pixels = image.pixels();
+    let k = Rgb::new();
+    let width = image.width.min(stride);
+    let line = image.width * channels;
+    for y in 0..image.height.min(rows) {
+        let row = pixels.try_slice(y * line, y * line + line);
+        let luma = y * stride;
+        let blue = luma + plane;
+        let red = blue + plane;
+        if row.is_some() && luma <= raster.bytes.len && raster.bytes.len - luma >= stride {
+            if grey {
+                grey_row(row.unwrap(), channels, width, &mut raster.bytes, luma, stride);
+            } else if blue <= raster.bytes.len && raster.bytes.len - blue >= stride && red <= raster.bytes.len && raster.bytes.len - red >= stride {
+                colour_row(row.unwrap(), channels, width, &k, &mut raster.bytes, luma, blue, red, stride);
+            }
+        }
+    }
+    for at in 0..planes {
+        below(&mut raster, at * rows, image.height, rows);
+    }
+    raster
+}
+
+fn halved(full: &Raster, first: usize, rows: usize, height: usize) -> Raster {
+    let half = Raster::new(full.stride / 2, rows / 2);
+    let samples = full.samples();
+    let mask = u16x8::splat(255);
+    let bias = u16x8::halves(0x0002000100020001, 0x0002000100020001);
+    let none = u16x8::splat(0);
+    for y in 0..half.rows {
+        let top = (first + 2 * y) * full.stride;
+        let o = y * half.stride;
+        if top > samples.len || samples.len - top < 2 * full.stride || o > half.bytes.len || half.bytes.len - o < half.stride {
+            return half;
+        }
+        let x: usize = 0;
+        let at = top;
+        let bottom = top + full.stride;
+        fact room = o <= half.bytes.len && half.bytes.len - o >= half.stride;
+        while x <= half.stride && half.stride - x >= 8 && bottom <= samples.len && samples.len - bottom >= 16 && at <= samples.len && samples.len - at >= 16 {
+            let upper = words_of_bytes(block(samples, at));
+            let lower = words_of_bytes(block(samples, bottom));
+            let total = (upper & mask) + shift_right_words(upper, 8) + (lower & mask) + shift_right_words(lower, 8) + bias;
+            store_word(&mut half.bytes, o + x, narrow_words_unsigned(shift_right_words(total, 2), none).low_half());
+            x += 8;
+            at += 16;
+            bottom += 16;
+        }
+    }
+    let count = half.rows;
+    below(&mut half, 0, (height + 1) / 2, count);
+    half
+}

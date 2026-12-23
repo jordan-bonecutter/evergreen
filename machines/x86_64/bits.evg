@@ -30,3 +30,21 @@ ideal fn zeros_counter(T: type, bytes: Integer) -> fn {
     }
     fn(value: T) -> T = register_op(zeros_below(bytes))
 }
+
+ideal fn highest_bit(to: Register, from: Register) -> list(Byte) {
+    rex(true, to, from) ++ [0x0F, 0xBD] ++ direct(to.code, from)
+}
+
+ideal fn zeros_above(bytes: Integer) -> fn {
+    ideal fn(result: Register, a: Register) -> list(Byte) {
+        let word = mov_ri(RCX, 127) ++ highest_bit(result, a) ++ move_if_zero(result, RCX) ++ alu_ri(XOR, result, 63);
+        if bytes == 8 {
+            return word;
+        }
+        word ++ alu_ri(SUB, result, 64 - 8 * bytes)
+    }
+}
+
+ideal fn leaders_counter(T: type, bytes: Integer) -> fn {
+    fn(value: T) -> T = register_op(zeros_above(bytes), clobbers: [RCX])
+}

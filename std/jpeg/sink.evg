@@ -1,33 +1,87 @@
-const MARK: u8 = 0xff;
+use std::zeroed::zeroed;
+
+const ONES: u64 = 0x0101010101010101;
+const HIGHS: u64 = 0x8080808080808080;
 
 type Sink = struct {
     out: String;
-    word: u64;
-    count: u64;
+    at: usize;
+    buffer: u64;
+    free: u64;
+    full: array(u64, 32);
 };
 
+fn spare(count: usize) -> String {
+    String { bytes: zeroed(count) }
+}
+
 impl Sink {
-    fn new() -> Sink {
-        Sink { out: String::new(), word: 0, count: 0 }
+    fn after(head: String, room: usize) -> Sink {
+        let at = head.len();
+        let out = head;
+        out.push_str(spare(room + 64).as_str());
+        Sink { out: out, at: at, buffer: 0, free: 64, full: [0; 32] }
     }
 
-    mut method& put(bits: u32, size: u64) {
-        self.word = (self.word << size) | (bits as u64 & ((1 << size) - 1));
-        self.count += size;
-        while self.count >= 8 {
-            self.count -= 8;
-            let byte = (self.word >> self.count) as u8;
-            self.out.push(byte);
-            if byte == MARK {
-                self.out.push(0);
+    mut method& room() ensures self.at <= self.out.bytes.len && self.out.bytes.len - self.at >= 16 {
+        if self.at > self.out.bytes.len || self.out.bytes.len - self.at < 16 {
+            self.out.push_str(spare(self.out.bytes.len + 64).as_str());
+            if self.at > self.out.bytes.len || self.out.bytes.len - self.at < 16 {
+                panic("the JPEG writer lost its place");
             }
         }
-        self.word = self.word & ((1 << self.count) - 1);
     }
 
-    mut method& flush() {
-        if self.count > 0 {
-            self.put(0x7f, 8 - self.count);
+    mut method& byte(value: u8) {
+        self.room();
+        self.out.bytes[self.at] = value;
+        self.at += 1;
+        if value == 0xff {
+            self.out.bytes[self.at] = 0;
+            self.at += 1;
         }
+    }
+
+    mut method& word(value: u64) {
+        let inverted = !value;
+        if ((inverted - ONES) & !inverted & HIGHS) != 0 {
+            for k in 0..8 {
+                self.byte((value >> (56 - 8 * k as u64)) as u8);
+            }
+            return;
+        }
+        self.room();
+        let at = self.at;
+        self.out.bytes[at] = (value >> 56) as u8;
+        self.out.bytes[at + 1] = (value >> 48) as u8;
+        self.out.bytes[at + 2] = (value >> 40) as u8;
+        self.out.bytes[at + 3] = (value >> 32) as u8;
+        self.out.bytes[at + 4] = (value >> 24) as u8;
+        self.out.bytes[at + 5] = (value >> 16) as u8;
+        self.out.bytes[at + 6] = (value >> 8) as u8;
+        self.out.bytes[at + 7] = value as u8;
+        self.at = at + 8;
+    }
+
+    mut method& drain(count: usize) {
+        for at in 0..count.min(32) {
+            self.word(self.full[at]);
+        }
+    }
+
+    mut method& finish() -> String {
+        let used = 64 - self.free;
+        let padding = (8 - used % 8) % 8;
+        let one: u64 = 1;
+        let bits = (self.buffer << padding) | ((one << padding) - 1);
+        let count = (used + padding) / 8;
+        for k in 0..count {
+            self.byte((bits >> (8 * (count - 1 - k))) as u8);
+        }
+        self.room();
+        self.out.bytes[self.at] = 0xff;
+        self.out.bytes[self.at + 1] = 0xd9;
+        self.out.bytes.truncate(self.at + 2);
+        String { bytes: self.out.bytes.take() }
     }
 }
