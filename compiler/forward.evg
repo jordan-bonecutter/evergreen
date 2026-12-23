@@ -1,13 +1,15 @@
+use evaluator::Evaluator;
 use homes::Homes;
 use inst::Inst;
 use program::Program;
 
-fn forward(program: &mut Program) {
+fn forward(evaluator: &Evaluator, program: &mut Program) {
     let homes = Homes::new();
     for index in 0..program.routines.len {
         homes.survey(&program.routines[index], &program.arguments);
         let insts = program.routines[index].insts.take();
         let output = Vec(Inst)::new();
+        let skipped = insts.len;
         for at in 0..insts.len {
             let inst = insts[at];
             let slot = inst.from.slot;
@@ -18,12 +20,27 @@ fn forward(program: &mut Program) {
                 let literal = output.len - 1;
                 output.push(output[literal]);
                 output[literal] = inst;
-            } else {
+            } else if inst.kind == Inst::OP && evaluator.ops.index(inst.number).opposite.is_some() && jumps(&homes, &insts, at) {
+                inst.number = evaluator.ops.index(inst.number).opposite.unwrap();
+                output.push(inst);
+                output.push(insts[at + 1]);
+                output.push(Inst::mark(Inst::ELSE));
+                skipped = at + 1;
+            } else if at != skipped {
                 output.push(inst);
             }
         }
         program.routines[index].insts = output;
     }
+}
+
+fn jumps(homes: &Homes, insts: &Vec(Inst), at: usize) -> bool {
+    if at + 3 >= insts.len || !homes.brief(insts.index(at).to.slot, at) {
+        return false;
+    }
+    let test = insts.index(at + 1);
+    let jump = insts.index(at + 2);
+    test.kind == Inst::IF && test.from.slot == insts.index(at).to.slot && jump.kind == Inst::BRANCH && jump.number != 0 && insts.index(at + 3).kind == Inst::END
 }
 
 fn waits(homes: &Homes, insts: &Vec(Inst), at: usize) -> bool {

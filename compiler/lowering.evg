@@ -1615,6 +1615,7 @@ impl Lowering {
     mut method& operate(operator: usize, left: Operand, right: Operand, at: usize) -> Operand {
         let method = self.member_fn(left.ty, member_name(operator), at);
         if method != 0 {
+            self.oppose(operator, left.ty, method, at);
             let signature = self.aim(method, left, 2, at);
             let second = self.receive(right, self.evaluator.parameter(signature, 1), at).or(right);
             self.operands.push(second);
@@ -1633,6 +1634,25 @@ impl Lowering {
             return self.send(self.operate(LT, left, right, at), "not", at);
         }
         self.fail(at, "`{self.show(left.ty)}` has no `{member_name(operator)}`")
+    }
+
+    mut method& oppose(operator: usize, ty: usize, method: usize, at: usize) {
+        let other = opposite(operator);
+        if other == NO_OPERATOR || (self.evaluator.types.all[ty].float && operator != EQ && operator != NE) {
+            return;
+        }
+        let op = self.evaluator.op_of(method);
+        if op == 0 || self.evaluator.ops[op].opposed {
+            return;
+        }
+        self.evaluator.ops[op].opposed = true;
+        let against = self.member_fn(ty, member_name(other), at);
+        if against != 0 {
+            let back = self.evaluator.op_of(against);
+            if back != 0 {
+                self.evaluator.ops[op].opposite = Option(usize)::some(back);
+            }
+        }
     }
 
     mut method& pair(left: usize, right: usize, operator: usize, expected: usize) -> Pair {
