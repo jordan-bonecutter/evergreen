@@ -15,6 +15,7 @@ type Pieces = struct {
     first: Vec(usize);
     moved: Vec(usize);
     typed: Vec(bool);
+    kinds: Vec(usize);
     output: Vec(Inst);
 };
 
@@ -23,7 +24,7 @@ impl Pieces {
     const WHOLE = usize::MAX;
 
     fn new() -> Self {
-        Self { sizes: Vec(usize)::new(), cuts: Vec(u64)::new(), fixed: Vec(bool)::new(), atoms: Vec(Sized)::new(), first: Vec(usize)::new(), moved: Vec(usize)::new(), typed: Vec(bool)::new(), output: Vec(Inst)::new() }
+        Self { sizes: Vec(usize)::new(), cuts: Vec(u64)::new(), fixed: Vec(bool)::new(), atoms: Vec(Sized)::new(), first: Vec(usize)::new(), moved: Vec(usize)::new(), typed: Vec(bool)::new(), kinds: Vec(usize)::new(), output: Vec(Inst)::new() }
     }
 
     mut method& plan(routine: &Routine, arguments: &Vec(Sized)) -> bool {
@@ -160,11 +161,8 @@ impl Pieces {
     }
 
     method& length(slot: usize, start: usize) -> usize {
-        let end = start + 1;
-        while end < *self.sizes.try_index(slot).unwrap() && *self.cuts.try_index(slot).unwrap() & bit(end) == 0 {
-            end += 1;
-        }
-        end - start
+        let later = *self.cuts.try_index(slot).unwrap() >> start as u64 >> 1;
+        if later == 0 { *self.sizes.try_index(slot).unwrap() - start } else { later.trailing_zeros() as usize + 1 }
     }
 
     mut method& broken() -> bool {
@@ -184,17 +182,29 @@ impl Pieces {
         self.first.clear();
         self.moved.clear();
         self.typed = Vec(bool)::filled(true, routine.slots.len);
+        self.kinds.clear();
+        for slot in 0..self.cuts.len {
+            self.first.push(if self.split(slot) { self.kinds.len } else { WHOLE });
+            for i in 0..if self.split(slot) { *self.sizes.try_index(slot).unwrap() } else { 0 } {
+                self.kinds.push(0);
+            }
+        }
+        for i in 0..self.atoms.len {
+            let atom = self.atoms[i];
+            let first = *self.first.try_index(atom.place.slot).unwrap();
+            if atom.ty != 0 && first != WHOLE && *self.kinds.try_index(first + atom.place.offset).unwrap() == 0 {
+                *self.kinds.try_index(first + atom.place.offset).unwrap() = atom.ty;
+            }
+        }
         for slot in 0..self.cuts.len {
             if !self.split(slot) {
-                self.first.push(WHOLE);
                 continue;
             }
-            self.first.push(self.moved.len);
             let old = *routine.slots.try_index(slot).unwrap();
             let start: usize = 0;
             while start < old.size {
                 let length = self.length(slot, start);
-                let ty = self.kind(slot, start);
+                let ty = *self.kinds.try_index(self.moved.len).unwrap();
                 self.typed.push(ty != 0);
                 routine.slots.push(Storage { size: length, alignment: usize::min(length, old.alignment), incoming: Option(usize)::none(), ty: if ty == 0 { old.ty } else { ty }, name: old.name, at: old.at });
                 for i in 0..length {
@@ -209,16 +219,6 @@ impl Pieces {
             self.cuts.push(0);
             self.fixed.push(true);
         }
-    }
-
-    method& kind(slot: usize, offset: usize) -> usize {
-        for i in 0..self.atoms.len {
-            let atom = self.atoms.index(i);
-            if atom.ty != 0 && atom.place.slot == slot && atom.place.offset == offset {
-                return atom.ty;
-            }
-        }
-        0
     }
 
     mut method& name(routine: &mut Routine) {
