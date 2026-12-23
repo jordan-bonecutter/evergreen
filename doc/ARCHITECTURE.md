@@ -77,6 +77,7 @@ and a platform, both Evergreen:
 
 ```
 machines/x86_64/        types, operators as bytes, registers, frame access
+machines/x86_64/v3/     what an x86_64 with AVX2 does differently
 machines/wasm32/
 platforms/x86_64-linux/ entry point, system calls, executable header
 platforms/wasm32-wasi/
@@ -98,6 +99,41 @@ from a call, is built where the result travels. The emitters call the
 machine's ideal functions (`load_frame`, `store_frame`, `call`,
 `jump_if_zero`, …) at compile time and write down the bytes they return.
 `doc/BASICS.md` shows how a machine defines an operator.
+
+### A narrower machine
+
+A machine is a directory, and a directory inside it is a narrower machine:
+`machines/x86_64/v3/` is the x86_64 that has AVX2, and `--machine x86_64/v3`
+picks it. `machine::name` is `name.evg` in that directory, or else in the one
+above, up to `machines/`. So a narrower machine holds only what differs: a
+file with a new name adds, a file with a name from above replaces, and
+nothing is copied. That lookup is all the compiler knows about it.
+
+The base machine is cut into files where narrowing is expected.
+`machines/x86_64/` has three such files, and `v3/` replaces each:
+
+| File | `x86_64` | `x86_64/v3` |
+|------|----------|-------------|
+| `simd.evg` | how an instruction on `xmm` registers is written: SSE | VEX, three operands, so no float or vector instruction is an SSE one and there is no switch between the two to pay for (no `vzeroupper` anywhere) |
+| `bits.evg` | `count_ones` as a loop | `popcnt` |
+| `cpu.evg` | nothing | `unfit`, the `cpuid` test of the level |
+| `has.evg` | `BYTE_SHUFFLE` and `WIDE_LANES` are false | true |
+
+and `v3/` adds `shuffle.evg`, `wide.evg` and `wide_lanes.evg`. A 32-byte
+vector needed nothing new from the compiler: it is a `float:` type of size 32,
+and the machine's `copy`, `load` and `store` are told the size.
+
+The library asks at compile time and nothing is decided while the program
+runs: `if machine::has::WIDE_LANES { … } else { … }` lowers one arm only, and
+a name from a module the machine lacks is never looked up in the other.
+The platform puts the machine's `unfit()` first in the program; when it is
+not empty, as on `x86_64/v3`, a processor that fails it gets a message and
+exit code 1 instead of an illegal instruction.
+
+A third machine, say `x86_64/v3/v4`: make the directory, replace `has.evg`
+and `cpu.evg`, add or replace what it does better, add a constant to every
+`has.evg` for what the library should ask about, and run the tests with
+`--machine x86_64/v3/v4`.
 
 `core/` is what every target shares and `std/` is the library; both are
 ordinary Evergreen, loaded from the directory given by `--root`.

@@ -1,14 +1,26 @@
 use machine::asm::*;
+use machine::cpu::*;
 use machine::machine::call;
 use machine::machine::load;
 use machine::machine::store;
 use machine::register::*;
 use platform::elf::*;
 
+ideal fn refusal() -> list(Byte) {
+    let test = unfit();
+    if test.len() == 0 {
+        return [];
+    }
+    let message = "this program needs an " ++ NAME ++ " processor\n";
+    let leave = mov_ri(RDX, message.len()) ++ system_call(1) ++ mov_ri(RDI, 1) ++ system_call(231);
+    let complain = mov_ri(RDI, 2) ++ lea_ahead(RSI, leave.len()) ++ leave ++ message;
+    test ++ alu(TEST, RAX, RAX) ++ jump_on(EQUAL, complain.len()) ++ complain
+}
+
 ideal fn start(main: Integer) -> list(Byte) {
     let keep_stack = mov_ri(RAX, INITIAL_STACK) ++ store(RSP, RAX, 0, 8);
     let zero_result = alu_ri(SUB, RSP, 16) ++ alu(XOR, RAX, RAX) ++ store(RAX, RSP, 0, 8);
-    let prepare = keep_stack ++ zero_result;
+    let prepare = refusal() ++ keep_stack ++ zero_result;
     let finish = load(RDI, RSP, 0, 8) ++ system_call(231);
     prepare ++ call(main - prepare.len() - call(0).len()) ++ finish
 }

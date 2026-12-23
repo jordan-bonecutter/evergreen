@@ -1,0 +1,45 @@
+use machine::shuffle::shuffle_bytes;
+use std::jpeg::memory::store_word;
+
+type Packing = struct {
+    red_first: u8x16;
+    green_first: u8x16;
+    blue_first: u8x16;
+    red_second: u8x16;
+    green_second: u8x16;
+    blue_second: u8x16;
+    red_third: u8x16;
+    green_third: u8x16;
+    blue_third: u8x16;
+};
+
+impl Packing {
+    fn new() -> Packing {
+        Packing {
+            red_first: u8x16::halves(0x8002808001808000, 0x0580800480800380),
+            green_first: u8x16::halves(0x0280800180800080, 0x8080048080038080),
+            blue_first: u8x16::halves(0x8080018080008080, 0x8004808003808002),
+            red_second: u8x16::halves(0x8080078080068080, 0x800A808009808008),
+            green_second: u8x16::halves(0x8007808006808005, 0x0A80800980800880),
+            blue_second: u8x16::halves(0x0780800680800580, 0x8080098080088080),
+            red_third: u8x16::halves(0x0D80800C80800B80, 0x80800F80800E8080),
+            green_third: u8x16::halves(0x80800C80800B8080, 0x800F80800E80800D),
+            blue_third: u8x16::halves(0x800C80800B80800A, 0x0F80800E80800D80),
+        }
+    }
+
+    method& put(out: &mut Vec(u8), at: usize, red: u8x16, green: u8x16, blue: u8x16)
+        where at <= out.len && out.len - at >= 48
+        ensures out.len == old(out.len)
+    {
+        let first = shuffle_bytes(red, self.red_first) | shuffle_bytes(green, self.green_first) | shuffle_bytes(blue, self.blue_first);
+        let second = shuffle_bytes(red, self.red_second) | shuffle_bytes(green, self.green_second) | shuffle_bytes(blue, self.blue_second);
+        let third = shuffle_bytes(red, self.red_third) | shuffle_bytes(green, self.green_third) | shuffle_bytes(blue, self.blue_third);
+        store_word(out, at, first.low_half());
+        store_word(out, at + 8, first.high_half());
+        store_word(out, at + 16, second.low_half());
+        store_word(out, at + 24, second.high_half());
+        store_word(out, at + 32, third.low_half());
+        store_word(out, at + 40, third.high_half());
+    }
+}

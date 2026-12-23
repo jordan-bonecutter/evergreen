@@ -127,19 +127,19 @@ with one `Bump` per 20,000.
 
 ## Cost
 
-Against `take5` at fa8f932, in millions of instructions:
+Against `take5` at f8d2a10, in millions of instructions:
 
 | | before | after |
 |---|---:|---:|
-| the compiler compiling itself | 6,797 | 6,827 |
-| this compiler on the old compiler's source | 6,797 | 6,757 |
-| compile day 01 / 05 / 08 / 09 / 12 | 147.7 / 211.8 / 238.2 / 263.1 / 279.2 | 148.9 / 213.3 / 240.4 / 265.2 / 281.7 |
+| the compiler compiling itself | 6,800 | 6,822 |
+| this compiler on the old compiler's source | 6,800 | 6,760 |
+| compile day 01 / 05 / 08 / 09 / 12 | 148.2 / 212.3 / 238.8 / 263.6 / 279.7 | 149.4 / 213.7 / 241.1 / 265.7 / 282.4 |
 | run day 01 / 05 / 08 / 09 / 12 | 1.5 / 1.8 / 140.8 / 69.3 / 3.7 | 1.5 / 1.8 / 140.8 / 68.3 / 3.7 |
 
 A day's executable is about 1% smaller, not the same bytes: `release` is
 `#[no_inline]`, because the three thin methods of `Global` hid its callers
 from the inliner's count and it was copied into every `resize`. Compiling a
-day costs 0.7% to 0.9% more: 0.3% is default arguments in the evaluator and
+day costs 0.7% to 1.0% more: 0.3% is default arguments in the evaluator and
 the rest is the longer `std/vec.evg` and `VecIter<T, A>`.
 
 `Vec<T>` is still verified once. A generic that calls a bound's member used

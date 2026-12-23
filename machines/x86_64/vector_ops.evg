@@ -1,6 +1,6 @@
 use machine::asm::*;
-use machine::float_ops::*;
 use machine::register::*;
+use machine::simd::*;
 
 const BYTES_TO_WORDS: Byte = 0x60;
 const WORDS_TO_PAIRS: Byte = 0x61;
@@ -24,34 +24,38 @@ ideal fn lane_sub(lane: Integer) -> Byte {
     if lane == 8 { 0xFB } else { Byte::from(0xF8 + lane / 2) }
 }
 
-ideal fn vector(opcode: Byte, to: Register, from: Register) -> list(Byte) {
-    [0x66] ++ packed(opcode, to, from)
-}
-
 ideal fn lanewise(opcode: Byte) -> fn {
     ideal fn(result: Register, a: Register, b: Register) -> list(Byte) {
-        float_move(result, a) ++ vector(opcode, result, b)
+        combined(LANES, opcode, result, a, b)
     }
+}
+
+ideal fn zeroed(to: Register) -> list(Byte) {
+    combined(LANES, VECTOR_XOR, to, to, to)
 }
 
 ideal fn against_zero(opcode: Byte) -> fn {
     ideal fn(result: Register, a: Register) -> list(Byte) {
-        float_move(result, a) ++ vector(VECTOR_XOR, XMM1, XMM1) ++ vector(opcode, result, XMM1)
+        zeroed(XMM1) ++ combined(LANES, opcode, result, a, XMM1)
     }
+}
+
+ideal fn doubled(opcode: Byte, lanes: Register) -> list(Byte) {
+    combined(LANES, opcode, lanes, lanes, lanes)
 }
 
 ideal fn spread(lane: Integer) -> fn {
     ideal fn(result: Register, value: Register) -> list(Byte) {
-        let bytes: list(Byte) = if lane == 1 { vector(BYTES_TO_WORDS, result, result) } else { [] };
-        let words: list(Byte) = if lane <= 2 { vector(WORDS_TO_PAIRS, result, result) } else { [] };
-        let rest = if lane == 8 { vector(HALVES_TO_WHOLE, result, result) } else { vector(SHUFFLE, result, result) ++ [0] };
+        let bytes: list(Byte) = if lane == 1 { doubled(BYTES_TO_WORDS, result) } else { [] };
+        let words: list(Byte) = if lane <= 2 { doubled(WORDS_TO_PAIRS, result) } else { [] };
+        let rest = if lane == 8 { doubled(HALVES_TO_WHOLE, result) } else { plain(LANES, SHUFFLE, result, result) ++ [0] };
         to_float(result, value, 8) ++ bytes ++ words ++ rest
     }
 }
 
 ideal fn joined(result: Register, low: Register, high: Register) -> list(Byte) {
     let spare = if result.code == XMM0.code { XMM1 } else { XMM0 };
-    to_float(result, low, 8) ++ to_float(spare, high, 8) ++ vector(HALVES_TO_WHOLE, result, spare)
+    to_float(result, low, 8) ++ to_float(spare, high, 8) ++ combined(LANES, HALVES_TO_WHOLE, result, result, spare)
 }
 
 ideal fn low_bits(result: Register, a: Register) -> list(Byte) {
@@ -59,11 +63,11 @@ ideal fn low_bits(result: Register, a: Register) -> list(Byte) {
 }
 
 ideal fn high_bits(result: Register, a: Register) -> list(Byte) {
-    vector(SHUFFLE, XMM1, a) ++ [SWAP_HALVES] ++ from_float(result, XMM1, 8)
+    plain(LANES, SHUFFLE, XMM1, a) ++ [SWAP_HALVES] ++ from_float(result, XMM1, 8)
 }
 
 ideal fn equal_bytes(result: Register, a: Register, b: Register) -> list(Byte) {
-    float_move(XMM0, a) ++ vector(EQUAL_BYTES, XMM0, b) ++ vector(TOP_BITS, result, XMM0)
+    combined(LANES, EQUAL_BYTES, XMM0, a, b) ++ plain(LANES, TOP_BITS, result, XMM0)
 }
 
 const MULTIPLY_HIGH: Byte = 0xE5;
@@ -82,20 +86,20 @@ const SHIFT_LEFT_LANES = 6;
 const SHIFT_RIGHT_LANES = 2;
 
 ideal fn retyped(result: Register, a: Register) -> list(Byte) {
-    float_move(result, a)
+    moved(result, a, 16)
 }
 
 ideal fn lane_shift(opcode: Byte) -> fn {
     ideal fn(result: Register, a: Register, count: Register) -> list(Byte) {
-        float_move(result, a) ++ to_float(XMM1, count, 8) ++ vector(opcode, result, XMM1)
+        to_float(XMM1, count, 8) ++ combined(LANES, opcode, result, a, XMM1)
     }
 }
 
-ideal fn lane_shift_constant(group: Byte, kind: Integer, bits: Integer) -> fn {
+ideal fn lane_shift_constant(group: Byte, way: Integer, bits: Integer) -> fn {
     ideal fn(result: Register, a: Register, count: Integer) -> list(Byte) {
         if count >= bits {
             return [];
         }
-        float_move(result, a) ++ [0x66] ++ rex(false, XMM0, result) ++ [0x0F, group] ++ direct(kind, result) ++ [Byte::from(count)]
+        shifted(group, way, result, a, count)
     }
 }
