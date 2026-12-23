@@ -718,7 +718,7 @@ is a percent sign. An unknown directive, `%H` on a `Date`, or a parser that
 leaves part of its type unread is a compile error.
 
 Integers have `parse`, `format`, `hash`, `min`, `max`, `count_ones`, and
-signed ones `abs`. `v[i]` and `text[i]` panic past the end.
+signed ones `abs`. `text[i]` on a `str` panics past the end.
 
 A library that needs a system call the platform lacks imports it from a
 platform file other platforms do not have: `std::net` uses
