@@ -138,8 +138,10 @@ Everything else is a struct's:
 4. **Bounds on an `impl`** are refused; they go on the type.
 5. **A generic method** still needs its type arguments: `x.m<A>(y)`.
 6. A trait with an `ensures` on `call`, given a named function that has none
-   of its own, is refused where the generic is used, because each use is
-   still verified against the function's own contract.
+   of its own, is refused: where the generic is used when the call hands
+   over or returns something that lends, because that use is still verified
+   against the function's own contract, and otherwise at the function,
+   which is proven against the trait's contract.
 
 ## State machines without `async`
 

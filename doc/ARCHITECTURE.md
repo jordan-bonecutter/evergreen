@@ -57,7 +57,11 @@ routine for that type as before, when:
   routine is not skipped when a run it sits in is marked, or when a type made
   in a marked run is reachable from the types of its slots;
 - the abstract routine calls, however indirectly, a bound's member, which
-  has no body to take a summary from;
+  has no body to take a summary from. A call that hands the member nothing
+  that lends or writes but its receiver, and gets nothing back that lends,
+  does not count: whatever the member does stays behind a parameter the
+  routine cannot look into, and callers keep it apart from the rest. So
+  `self.alloc.allocate(bytes)` leaves `Vec<T>` verified once;
 - the routine has a call whose references the borrow check could not tell
   apart, which only the verifier can settle;
 - the routine has more to prove or more calls than the abstract one;
