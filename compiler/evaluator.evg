@@ -462,18 +462,15 @@ impl Evaluator {
     }
 
     method& unoffered(value: Value, name: str) -> String {
-        if value.kind != Value::MODULE || !self.scopes.all.try_index(value.id()).unwrap().instance {
+        if value.kind != Value::MODULE {
             return "there is no `{name}` here";
         }
-        let table = self.scopes.all.try_index(value.id()).unwrap().table;
-        let with = self.scopes.slots.try_index(self.scopes.all.try_index(value.id()).unwrap().slots + self.tree.count(self.scopes.tables.try_index(table).unwrap().list)).unwrap().value.id();
-        for i in 0..self.types.all.len {
-            let info = self.types.all.try_index(i).unwrap();
-            if info.kind == TypeInfo::TRAIT && self.scopes.all.try_index(info.scope).unwrap().table == table {
-                return "`{self.types.show(i)}` as `{self.types.show(with)}` implements it has no member `{name}`";
-            }
+        let scope = *self.scopes.all.try_index(value.id()).unwrap();
+        if !scope.instance {
+            return "there is no `{name}` here";
         }
-        "there is no `{name}` here"
+        let with = self.scopes.slots.try_index(scope.slots + self.tree.count(self.scopes.tables.try_index(scope.table).unwrap().list)).unwrap().value;
+        "`{self.types.show(with.id())}` has no member `{name}` for this trait"
     }
 
     method& owned(scope: usize) -> bool {
