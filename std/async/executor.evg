@@ -5,7 +5,7 @@ use std::async::slab::Slab;
 use std::async::task::Task;
 use std::async::timers::Timers;
 
-type Executor<F: Future<T>, T, R: Reactor> = struct {
+type Executor<F: Future, R: Reactor> = struct {
     reactor: R;
     tasks: Slab<Task<F>>;
     timers: Timers;
@@ -14,7 +14,7 @@ type Executor<F: Future<T>, T, R: Reactor> = struct {
     next: usize;
 };
 
-impl<F, T, R> Executor<F, T, R> {
+impl<F, R> Executor<F, R> {
     fn new(reactor: R) -> Self {
         let now = reactor.now();
         Self { reactor: reactor, tasks: Slab<Task<F>>::new(), timers: Timers::new(), context: Context::new(now), woken: Vec(usize)::new(), next: 0 }
@@ -37,10 +37,10 @@ impl<F, T, R> Executor<F, T, R> {
         self.context.sources.clear();
     }
 
-    mut method& poll(key: usize) -> Option(T) {
+    mut method& poll(key: usize) -> Option(F::Out) {
         let found = self.tasks.get(key);
         if !found.present {
-            return Option(T)::none();
+            return Option(F::Out)::none();
         }
         let task = found.unwrap();
         self.context.begin(key);
@@ -76,7 +76,7 @@ impl<F, T, R> Executor<F, T, R> {
         self.expire();
     }
 
-    mut method& next() -> Option(T) {
+    mut method& next() -> Option(F::Out) {
         while self.tasks.len() != 0 {
             if self.next >= self.woken.len {
                 self.gather();
@@ -88,6 +88,6 @@ impl<F, T, R> Executor<F, T, R> {
                 }
             }
         }
-        Option(T)::none()
+        Option(F::Out)::none()
     }
 }

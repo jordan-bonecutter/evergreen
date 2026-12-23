@@ -11,6 +11,8 @@
 ((identifier) @constant
   (#lua-match? @constant "^[A-Z][A-Z0-9_]+$"))
 
+(inferred_type) @type.builtin
+
 ((identifier) @type.builtin
   (#any-of? @type.builtin
     "Integer" "Boolean" "Byte" "type" "fn" "never"

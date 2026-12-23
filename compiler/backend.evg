@@ -55,6 +55,8 @@ type Backend = struct {
     saves: isize;
     late: Vec(usize);
     entered: bool;
+    spilt: Vec(usize);
+    rescue: usize;
 };
 
 impl Backend {
@@ -123,6 +125,8 @@ impl Backend {
             saves: 0,
             late: Vec(usize)::new(),
             entered: false,
+            spilt: Vec(usize)::new(),
+            rescue: 0,
         }
     }
 
@@ -503,11 +507,42 @@ impl Backend {
         self.labels.clear();
         let at: usize = 0;
         while at < routine.insts.len {
+            if at > self.rescue {
+                self.unspill();
+            }
             if !self.entered && at >= self.homes.prefix {
                 self.enter(routine);
             }
+            self.spill(routine, at);
             at += self.step(routine, at);
         }
+        self.unspill();
+    }
+
+    mut method& spill(routine: &Routine, at: usize) {
+        let end = *self.homes.doomed.try_index(at).unwrap();
+        if end == Homes::UNSEEN || (at != 0 && *self.homes.doomed.try_index(at - 1).unwrap() == end) || *self.homes.inner.try_index(end).unwrap() == *self.homes.inner.try_index(at).unwrap() {
+            return;
+        }
+        self.rescue = end;
+        for slot in 0..routine.slots.len {
+            let home = *self.homes.registers.try_index(slot).unwrap();
+            let born = *self.homes.first.try_index(slot).unwrap() < at || routine.slots.try_index(slot).unwrap().incoming.is_some();
+            if home.is_none() || self.kept & bit(home.unwrap()) != 0 || !born || *self.homes.last.try_index(slot).unwrap() < at {
+                continue;
+            }
+            self.frame(self.encoders.store_frame, home.unwrap(), *self.offsets.try_index(slot).unwrap(), routine.slots.try_index(slot).unwrap().size);
+            self.spilt.push(slot);
+            self.spilt.push(home.unwrap());
+            *self.homes.registers.try_index(slot).unwrap() = Option(usize)::none();
+        }
+    }
+
+    mut method& unspill() {
+        for i in 0..self.spilt.len / 2 {
+            *self.homes.registers.try_index(*self.spilt.try_index(i * 2).unwrap()).unwrap() = Option(usize)::some(*self.spilt.try_index(i * 2 + 1).unwrap());
+        }
+        self.spilt.clear();
     }
 
     mut method& enter(routine: &Routine) {
@@ -554,6 +589,9 @@ impl Backend {
         let test = at + decided as usize;
         let asked = *routine.insts.try_index(test).unwrap();
         if asked.kind != Inst::IF {
+            if inst.kind == Inst::OP && !self.paired(routine, at) {
+                self.fail("a result word was parted from its call or its return");
+            }
             if inst.kind != Inst::BRANCH || !self.falls(routine, at) {
                 self.inst(inst);
             }
@@ -583,6 +621,15 @@ impl Backend {
         let pending = self.compare(encoder, Option(usize)::some(first), second, constant, 0);
         self.open(Inst::IF, pending);
         test + 1 - start
+    }
+
+    method& paired(routine: &Routine, at: usize) -> bool {
+        let number = routine.insts.try_index(at).unwrap().number;
+        let takes = self.program.takes;
+        if takes == 0 || number < takes || number > takes + 1 {
+            return true;
+        }
+        routine.insts.try_index(if number == takes { at - 1 } else { at + 1 }).unwrap().kind == (if number == takes { Inst::CALL } else { Inst::RETURN })
     }
 
     method& falls(routine: &Routine, at: usize) -> bool {
@@ -670,11 +717,13 @@ impl Backend {
     method& used() -> u64 {
         let used: u64 = 0;
         for at in 0..self.homes.busy.len {
-            used = used | self.homes.busy[at];
+            if *self.homes.doomed.try_index(at).unwrap() == Homes::UNSEEN {
+                used = used | self.homes.busy[at];
+            }
         }
         for slot in 0..self.homes.registers.len {
             let home = self.homes.registers[slot];
-            if home.is_some() {
+            if home.is_some() && !self.homes.confined(slot) {
                 used = used | bit(home.unwrap());
             }
         }

@@ -1,4 +1,5 @@
 use evaluator::Evaluator;
+use folds::Folds;
 use inst::Inst;
 use place::Place;
 use program::Program;
@@ -29,6 +30,7 @@ type Repeats = struct {
     stale: usize;
     returns: Vec(bool);
     output: Vec(Inst);
+    folds: Folds;
 };
 
 impl Repeats {
@@ -36,7 +38,7 @@ impl Repeats {
     const APART = 0x100000000;
     const RECENT = 16;
 
-    fn new() -> Self {
+    fn new(listing: bool) -> Self {
         Self {
             written: Vec(usize)::new(),
             same: Vec(usize)::new(),
@@ -58,6 +60,7 @@ impl Repeats {
             stale: 0,
             returns: Vec(bool)::new(),
             output: Vec(Inst)::new(),
+            folds: Folds::new(listing),
         }
     }
 
@@ -101,6 +104,12 @@ impl Repeats {
             if single && inst.kind == Inst::LOAD && self.stable(inst.pointer.slot) && self.loaded(program.routines.try_index(index).unwrap(), self.reading(inst)) {
                 continue;
             }
+            if single && inst.kind == Inst::OP && evaluator.ops.try_index(inst.number).unwrap().fold != 0 {
+                inst = self.folds.folded(evaluator, program, index, inst);
+            }
+            if single && inst.kind == Inst::LITERAL {
+                *self.folds.known.try_index(inst.to.slot).unwrap() = (index + 1) * Folds::APART + inst.list;
+            }
             let float = single && inst.kind == Inst::LITERAL && evaluator.types.all.try_index(program.routines.try_index(index).unwrap().slots.try_index(inst.to.slot).unwrap().ty).unwrap().float;
             if float {
                 self.literal(&program.bytes, inst, self.taken(evaluator, &program.arguments, &insts, at));
@@ -117,6 +126,10 @@ impl Repeats {
             }
             if single && inst.kind == Inst::COPY && inst.size != 0 {
                 self.alias(program.routines.try_index(index).unwrap(), self.reading(inst));
+                let known = *self.folds.known.try_index(inst.from.slot).unwrap();
+                if known / Folds::APART == index + 1 && inst.from.offset == 0 && program.routines.try_index(index).unwrap().slots.try_index(inst.from.slot).unwrap().size == inst.size {
+                    *self.folds.known.try_index(inst.to.slot).unwrap() = known;
+                }
             }
         }
         program.routines.try_index(index).unwrap().insts = self.output.take();
@@ -212,6 +225,9 @@ impl Repeats {
         self.exposed.clear();
         self.aliases.clear();
         self.left.clear();
+        while self.folds.known.len < routine.slots.len {
+            self.folds.known.push(0);
+        }
         for slot in 0..routine.slots.len {
             let given = routine.slots.index(slot).incoming.is_some();
             self.settled.push(given);
@@ -359,8 +375,8 @@ fn alike(bytes: &Vec(u8), left: usize, right: usize, count: usize) -> bool {
     true
 }
 
-fn reuse(evaluator: &mut Evaluator, program: &mut Program) {
-    let repeats = Repeats::new();
+fn reuse(evaluator: &mut Evaluator, program: &mut Program, listing: bool) {
+    let repeats = Repeats::new(listing);
     for index in 0..program.routines.len {
         repeats.returns.push(program.routines.index(index).returns());
     }

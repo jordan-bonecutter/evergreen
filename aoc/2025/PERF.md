@@ -47,6 +47,8 @@ the day's `evg/main.evg`; "run" is the program on `input.txt`.
 | a20a402e | patterns: +0.1% on the same source; the rest is 519 more compiler lines, spread over the new parser, lowering and verifier routines with no one routine standing out | 7,226 | +3.4% |
 | perf-guard | the borrow summaries of a cycle of calls re-check only the routines whose callees' summaries grew (83cf53ef), same output | 6,813 | -5.7% |
 | perf-guard | a single-caller routine is spliced into its caller's loops and a branch to the next instruction is not emitted (0d4ec0c5); `gives_other` split (132fdde4) | 6,800 | -0.2% |
+| 4596d145 | take5 with markers, machine folds, allocator impls | 7,041 | +3.5% |
+| perf-guard run 9 | `if a \|\| b { return }` is a test-and-leave per operand (00f0570f); `Vec::filled` of 1, 2, 4 or 8-byte `Copy` items is one `rep stos` (2c614369) | 7,011 | -0.4% |
 
 Where self-compile went on 2026-12-23, from 6,370 (c0112fd0) to 7,226
 (a20a402e), +13%: today's compiler compiles c0112fd0's source in 5,919,
@@ -87,6 +89,8 @@ Compile / run, Evergreen.
 | 7a6b7afb | 142 / 1.5 | 199 / 0.4 | 133 / 1.8 | 149 / 13.5 | 204 / 1.8 | 158 / 1.7 | 140 / 0.6 | 232 / 141 | 260 / 67.6 | 223 / 87.4 | 174 / 3.0 | 272 / 3.7 |
 | a20a402e | 142 / 1.5 | 199 / 0.4 | 133 / 1.8 | 149 / 13.5 | 204 / 1.8 | 158 / 1.7 | 140 / 0.6 | 231 / 141 | 259 / 67.9 | 223 / 87.5 | 174 / 3.0 | 271 / 3.7 |
 | perf-guard | 142 / 1.5 | 198 / 0.4 | 133 / 1.8 | 149 / 13.5 | 204 / 1.8 | 157 / 1.7 | 140 / 0.6 | 231 / 141 | 263 / 57.7 | 222 / 87.4 | 174 / 3.0 | 270 / 3.7 |
+| 4596d145 | 144 / 1.4 | 200 / 0.4 | 135 / 1.8 | 150 / 13.4 | 205 / 1.8 | 159 / 1.7 | 141 / 0.6 | 232 / 141 | 265 / 56.6 | 223 / 87.4 | 175 / 3.0 | 271 / 3.7 |
+| perf-guard run 9 | 144 / 1.4 | 200 / 0.4 | 135 / 1.8 | 150 / 13.4 | 204 / 1.8 | 159 / 1.7 | 141 / 0.6 | 231 / 141 | 264 / 51.7 | 222 / 87.2 | 174 / 2.9 | 269 / 3.7 |
 Day 8 went from 342 to 456 at 33d98d0 on purpose: the branch-free merge
 runs more instructions in fewer cycles (193M against 207M). At 2ef4dc75 it
 sorts with `sort_by_key`, a radix sort: 141M instructions and 67M cycles
@@ -123,6 +127,8 @@ the ray tracer renders stairs 32x18.
 | 482070f6 | 2,636 | 785 | 150 | 138 | 2,851 | 1,939 |
 | a20a402e | 2,635 | 784 | 150 | 138 | 2,843 | 1,935 |
 | perf-guard | 2,635 | 777 | 150 | 138 | 2,678 | 1,885 |
+| 4596d145 | 2,630 | 777 | 150 | 138 | 2,672 | 1,885 |
+| perf-guard run 9 | 2,630 | 776 | 150 | 138 | 2,672 | 1,885 |
 
 ## Day 9 against rustc
 
@@ -159,6 +165,32 @@ loop of 6 instructions per byte where rustc gets zeroed pages from
 `std::mem::initialize_block`); and in `solve`, `abs`, `max` and `min` are
 branches (about 12 instructions a pair more than rustc's `cmov`s).
 
+Run 9 (on 032732a3, 57.7M): the `||` in `reach` became one test-and-leave
+per operand, so the index the read computed is still known at the write
+(57.7 -> 57.2); `Vec::filled` became one `rep stos` (57.2 -> 52.8, and
+self-compile 0.3% faster). On take5 4596d145 that is 56.6 -> 51.7M and 13.9M
+-> 12.4M cycles, against rustc's 29.0M and about 8.4M. Branch misses are
+under 0.1M on every day, so a conditional move has no cycles to win.
+
+Run 9, measured and not merged:
+
+- `chains-reuse` (032bb58e) again: self-compile +0.6%, day 9 unchanged.
+  Its threaded `||` still left the read's work inside a block that
+  `repeats` forgets at its end.
+- `selects-lopsided` (a8ec3298): `abs` as compute-and-`cmov`, and arms that
+  end in a branch to the next instruction counted as plain arms. Day 9
+  52.8 -> 53.6M instructions, 11.4 -> 11.3M cycles, self-compile +0.6%.
+  Pure picks (`max`, `min`) as well: 54.8M and 11.8M cycles. The flag is
+  made into a byte and tested again (`setl`, `movzbq`, `test`) before the
+  `cmov`; a machine `select` fused with the comparison, as `branch` is, would
+  be needed for it to pay.
+- Loads through a field pointer (`OFFSET`) of a local's address followed
+  into the local (`locals`): day 9 52.8 -> 51.3M, zlib -0.5%, self-compile
+  +0.33% (half of it the compiler's own code), and `tests/state_machines`
+  loops forever once the local is split into pieces. Not committed.
+- A `||` whose arm is a call that never returns, as `Grid::index`'s bound
+  test, as one test-and-call per operand: day 9 52.8 -> 54.8M.
+
 Tried and not merged, because self-compile got slower and no day got faster:
 `hoist-loads` (c1627e06, loads through a reference lifted out of loops with
 no store or returning call: +0.3% self-compile, no day changed; every hot loop
@@ -185,4 +217,6 @@ Where the frame traffic comes from is in `doc/ARCHITECTURE.md`.
 | perf-guard | 324.6 | 406.2 | 413.8 |
 | a20a402e | 324.8 | 406.4 | 414.1 |
 | perf-guard run 8 | 323.7 | 404.8 | 413.9 |
+| 4596d145 | 317.7 | 398.7 | 406.6 |
+| perf-guard run 9 | 317.7 | 398.7 | 406.6 |
 | cjpeg | 98.7 | 168.6 | 143.8 |
