@@ -615,6 +615,7 @@ String)` on each hole. Write `\{` for a brace.
 | `std::option` | `Option<T>`: `some`, `none`, `is_some`, `unwrap`, `expect`, `or` |
 | `std::vec` | `Vec<T>`: `filled`, `push`, `pop`, `v[i]`, `last`, `insert`, `remove`, `swap`, `sort`, `sort_descending`, `sort_by(less)`, `binary_search`, `sum`, `iter`, `copy`, `dedup`, `==`, `hash` |
 | `std::search` | `partition_point(T, Key, before)`: a binary search of a `Vec(T)` for the first item that is not `before` a key |
+| `std::utf8` | `prop utf8(bytes, len)`: RFC 3629, defined on the last scalar and the rest. `valid(text: str) -> bool ensures result => utf8(text.data, text.len)`, proven; a function that needs it says `where utf8(text.data, text.len)` |
 | `std::iter` | loops over anything `for` accepts, each built once from types and a named function: `collect(I, U, f)`, `fold(I, A, step)`, `max_of(I, U, f)`, and `collect_with`, `sum_with`, `count_with`, whose function takes a context first. `const ranges = collect(Split, Range, Range::parse);` |
 | `std::pairs` | `Pairs::below(n)`: every `Pair` of indices `first < second < n` |
 | `std::grid`, `std::cell` | `Grid(T)`: `filled`, `grid[cell]`. `Cell`: `column`, `row`, `left`, `right`, `above`, `below` |

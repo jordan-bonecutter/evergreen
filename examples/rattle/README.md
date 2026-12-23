@@ -57,23 +57,22 @@ Rattle trusts IEEE arithmetic and `sqrt` as the machine's; its `sin` and `cos` a
 
 ### What the proof language lacks
 
-Rattle's theorems are stated over lists with recursive functions and proven by induction, in a separate proof assistant (7,600 lines of zlib, 20,000 of specification and proof). Evergreen's props are comparisons, `forall` over an index, and nothing recursive. Each file in `gaps/` is the smallest program that shows one missing piece; all are refused today.
+Rattle's theorems are stated over lists with recursive functions and proven by induction, in a separate proof assistant (7,600 lines of zlib, 20,000 of specification and proof). Evergreen's props are comparisons, `forall` over an index and a named `prop` that may mention itself, proven by loops and never by a written induction. Each file in `gaps/` is the smallest program that shows one missing piece; all are refused today.
 
 | Missing | Shown by | Needed for | Smallest addition |
 |---|---|---|---|
-| a named proposition | `gaps/proposition_call.evg` | writing a definition once: a loop fact and an `ensures` repeat it today | `prop name(params) = p;`, expanded where used (README3) |
-| recursion in a proposition, and induction | README3's `utf8` and `utf8_prefix` | every statement about a stream: "these bits decode to these bytes", Adler-32, a code's Kraft sum | recursive `prop` unfolded a fixed number of times, and `lemma` with a measure (README3; `take3` had both) |
+| induction without a loop | README3's `utf8_prefix` | concatenation by one copy, a slice at a boundary, "a write past `len` keeps `utf8(bytes, len)`" | `lemma` with a measure (README3), or a rule that a `prop` reads only below its length |
 | a number computed in a proposition | `ideal fn` refuses a `usize` argument | Adler-32 as a value, the canonical code of a symbol | an `ideal fn` over `Integer` applied to program values, opaque unless unfolded |
 | state that exists only for proofs | none: no syntax | tying the decoder's buffered word to a place in the stream, and the queued tokens to the input | `ideal let` and ideal fields (README3 names `ideal let`) |
 | a fact about borrowed bytes on a type | `gaps/borrowed_fact.evg` | `Utf8` as a `str` known to be valid | a struct fact that reads through a `&const` field |
-| a `forall` kept through an `if` | `gaps/forall_join.evg` | any loop that steps by a width it chose | prove the loop fact once per path into the join |
+| a fact kept through an `if` that changes what it reads | `gaps/forall_join.evg` | a loop that steps by a width it chose, written with `else if` | prove the loop fact once per path into the join; `continue` in each arm does that today |
 | bit facts | `gaps/bit_bounds.evg` | `word >> 56 <= 255`; equal words have equal bytes; `trailing_zeros` of a nonzero word is under 64 | contracts on the machine's `shr` and `trailing_zeros` |
 | a product of bounded numbers | `gaps/product_fits.evg` | `width * height` pixels | bound `a * b` by the bounds of `a` and `b` |
 | "this never panics" | none: no syntax | Rattle's `#![total]` | `take3`: an `ensures` that does not name `panic` forbids it |
 | a proven `Vec` index that costs nothing | `swap` in `deflate/last_places.evg` | dropping that `trustme` | leave out the test where `at < len` is proven |
 | real numbers and rounding | LOGIC.md, "What is not known" | every ray tracer theorem | a bound on each float operation's error; large |
 
-With the first four, zlib can be specified the way `take3` specified UTF-8: a recursive `prop` saying which bytes a stream stands for, a lemma that a stream stands for at most one byte string (that is the round trip), then `ensures` on `compress` and `decompress`. UTF-8 itself needs no recursion: it can be defined one byte at a time with `forall` (a lead byte is followed by its continuation bytes, a continuation byte has a lead at most three back). That definition is accepted today as an `ensures`, written out twice, but the validator's loop fact is not kept; `gaps/forall_join.evg` is the smallest case.
+`prop` exists now, and may mention itself (LOGIC.md, "Named propositions"); `std::utf8::valid` is proven against the recursive `utf8` with two loop facts. With the next three rows zlib can be specified the same way: a recursive `prop` saying which bytes a stream stands for, then `ensures` on `compress` and `decompress`.
 
 ## Speed
 
