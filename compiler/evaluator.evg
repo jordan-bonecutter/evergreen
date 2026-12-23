@@ -721,10 +721,32 @@ impl Evaluator {
             name = (if i == 0 { "impl {self.types.show(wanted)}" } else { "{name} + {self.types.show(wanted)}" }).leak();
             self.seals.push(wanted);
         }
-        self.types.all.try_index(made).unwrap().name = "{name} of {self.tree.declarations.try_index(declaration).unwrap().name}".leak();
+        self.types.all.try_index(made).unwrap().name = "{name} of {self.tree.declarations.try_index(declaration).unwrap().name}{self.applied_to(scope)}".leak();
         self.seals.push(0);
         self.sealed.insert(made, start);
         made
+    }
+
+    method& applied_to(scope: usize) -> String {
+        let at = scope;
+        while at != 0 && self.templates.get(&at).is_none() {
+            at = self.scopes.all.try_index(at).unwrap().parent;
+        }
+        let local = self.scopes.all.try_index(at).unwrap().locals;
+        let shown = String::new();
+        let separator: str = ">";
+        while local != 0 {
+            let bound = *self.scopes.locals.try_index(local).unwrap();
+            if bound.value.kind == Value::TYPE {
+                shown = "{self.types.show(bound.value.id())}{separator}{shown}";
+                separator = ", ";
+            }
+            local = bound.next;
+        }
+        if shown.len() == 0 {
+            return shown;
+        }
+        "<{shown}"
     }
 
     method& unsealed(ty: usize) -> usize {
@@ -822,6 +844,10 @@ impl Evaluator {
         let info = *self.types.all.try_index(ty).unwrap();
         if info.abstract {
             return !self.copies(ty);
+        }
+        let hidden = self.unsealed(ty);
+        if hidden != 0 {
+            return (moving && !self.copies(ty)) || self.dropping(hidden, moving);
         }
         if info.kind == TypeInfo::OWNED || info.kind == TypeInfo::SHARED || (moving && self.unique(ty)) {
             return true;

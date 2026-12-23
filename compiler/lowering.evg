@@ -520,6 +520,9 @@ impl Lowering {
         let have = self.evaluator.signature(target);
         let taken = have.parameters.count;
         let own: usize = if taken != 0 && self.evaluator.parameter(have, 0) == self.evaluator.parameter(signature, 0) { 1 } else { 0 };
+        if taken != 0 && taken == signature.parameters.count && self.veiled(self.evaluator.parameter(signature, 0)) {
+            return self.unveiled_relay(target, have, signature.result, at);
+        }
         if signature.parameters.count != 2 || taken == own + 1 {
             for i in signature.parameters.count - taken..signature.parameters.count {
                 self.operands.push(self.locals.try_index(i).unwrap().operand);
@@ -535,6 +538,17 @@ impl Lowering {
             self.operands.push(whole.part(field.ty, field.offset));
         }
         self.call(target, taken, at)
+    }
+
+    method& veiled(ty: usize) -> bool {
+        self.evaluator.unsealed(ty) != 0 || self.evaluator.unsealed(self.pointee(ty)) != 0
+    }
+
+    mut method& unveiled_relay(target: usize, have: Signature, result: usize, at: usize) -> Operand {
+        for i in 0..have.parameters.count {
+            self.operands.push(self.locals.try_index(i).unwrap().operand.retyped(self.evaluator.parameter(have, i)));
+        }
+        self.call(target, have.parameters.count, at).retyped(result)
     }
 
     mut method& begin(scope: usize) {
@@ -2005,7 +2019,7 @@ impl Lowering {
         while inner != 0 {
             let hidden = self.evaluator.unsealed(inner);
             if hidden != 0 {
-                return self.offered(hidden, self.evaluator.offering(inner, name), name, at);
+                return self.offered(inner, hidden, self.evaluator.offering(inner, name), name, at);
             }
             let method = self.member_fn(inner, name, at);
             if method != 0 {
@@ -2016,21 +2030,13 @@ impl Lowering {
         0
     }
 
-    mut method& offered(hidden: usize, trait: usize, name: str, at: usize) -> usize {
+    mut method& offered(sealed: usize, hidden: usize, trait: usize, name: str, at: usize) -> usize {
         if trait == 0 || !self.evaluator.claimed(hidden, trait, false) {
             return if trait == 0 { 0 } else { self.member_fn(hidden, name, at) };
         }
-        let declared = self.evaluator.member(self.evaluator.instance(trait, hidden), name, at).unwrap().id();
+        let declared = self.evaluator.member(self.evaluator.instance(trait, sealed), name, at).unwrap().id();
         self.relays.insert(declared, self.member_fn(hidden, name, at));
         declared
-    }
-
-    mut method& resealed(result: Operand, ty: usize) -> Operand {
-        let inner = ty;
-        while inner != 0 && self.evaluator.unsealed(inner) == 0 {
-            inner = self.pointee(inner);
-        }
-        if inner != 0 && result.ty == self.evaluator.unsealed(inner) { result.retyped(inner) } else { result }
     }
 
     mut method& find_method(ty: usize, name: str, at: usize) -> usize {
@@ -2239,7 +2245,7 @@ impl Lowering {
         }
         let method = self.find_method(receiver.ty, name, at);
         if !self.is_ideal(method) {
-            return self.resealed(self.sent(receiver, method, arguments, at), receiver.ty);
+            return self.sent(receiver, method, arguments, at);
         }
         if self.is_generic(method) {
             self.fail(at, "`{name}` needs its type arguments, as in `{name}<T>(...)`");
