@@ -1689,7 +1689,33 @@ impl Lowering {
             self.fail(at, "this operator only exists at compile time");
         }
         let both = self.pair(binary.left, binary.right, binary.operator, if binary.operator <= REM { expected } else { 0 });
-        self.operate(binary.operator, both.left, both.right, at)
+        let operator: usize = if binary.operator == DIV && self.inverted(both.right) { MUL } else { binary.operator };
+        self.operate(operator, both.left, both.right, at)
+    }
+
+    mut method& inverted(divisor: Operand) -> bool {
+        if !self.evaluator.types.all[divisor.ty].float || self.insts.len == 0 {
+            return false;
+        }
+        let literal = self.insts[self.insts.len - 1];
+        if literal.kind != Inst::LITERAL || literal.to != divisor.place || (literal.count != 4 && literal.count != 8) {
+            return false;
+        }
+        let bits: u64 = 0;
+        for i in 0..literal.count {
+            bits = bits | (self.program.bytes[literal.list + i] as u64) << (i as u64 * 8);
+        }
+        let fraction: u64 = if literal.count == 8 { 52 } else { 23 };
+        let highest: u64 = if literal.count == 8 { 2047 } else { 255 };
+        let exponent = (bits >> fraction) & highest;
+        if bits << (64 - fraction) != 0 || exponent == 0 || exponent >= highest - 1 {
+            return false;
+        }
+        let inverse = bits - (exponent << fraction) + ((highest - 1 - exponent) << fraction);
+        for i in 0..literal.count {
+            self.program.bytes[literal.list + i] = (inverse >> (i as u64 * 8)) as u8;
+        }
+        true
     }
 
     mut method& cast(cast: Cast, at: usize) -> Operand {
