@@ -173,6 +173,7 @@
   "where"
   "ensures"
   "fact"
+  "prop"
   "forall"
   "update"
   "with"
