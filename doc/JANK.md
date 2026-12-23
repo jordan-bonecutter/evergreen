@@ -28,6 +28,10 @@ leave after one run.
 - A struct with a union field and a `drop` is dropped only when a field needs a drop, so `struct { v: u8 | u16 }` with a printing `drop` never runs it: the rule exists so that `Option<u64>` and `Result<u64, u8>` need no drop and copy. Needs Jordan: a `drop` that only resolves the union is not distinguishable from one with effects. silent. open.
 - Users cannot say a generic `T` needs no drop, so a check-once generic cannot drop a `T | ()`; `where !needs_drop(T)` already parses as a `where` (BASICS) and is the natural spelling, asked of Jordan. needs Jordan.
 - A `X::Trait::Missing` message, the opaque names with type arguments and the requesting-site blame each cost self-compile 5 to 10M for their few lines; they were kept. cost. noted.
+- Inside `impl H for Both`, `Self::Item` is refused when another trait `Both` implements also gives `Item` (``Both` has no member `Item`: `H`, `G` each have one``); inside one trait's `impl` it should be that trait's. `impl-traits`' area. false refusal. open.
+- A struct declaring a field twice is refused only once something lays it out (the same as a `&T` field). silent-accept (minor). open.
+- Passing a struct literal with a `drop` straight to a union parameter (`eat(Loud { id: 1 })` for `value: Loud | u64`) is refused with ``this is part of a `Loud`, which has a `drop`, so it cannot be moved out``; through a local it works. wrong-message / false refusal. open.
+- `as` from a union to a smaller union (`u8 | u64 | ()` to `u8 | u64`) needs a `trustme`: `NARROW` proves one member, not a disjunction. Same verifier change as `Option(u8 | u64)`. open.
 
 ## Fixed this run
 
@@ -35,4 +39,6 @@ leave after one run.
 - `-> impl Trait`: a member's signature gives the opaque type wherever it says `Self` (`Option<Self>`, `&Self`), a plain opaque value moves unless the bound says `Copy`, and a generic's opaque result is named with its type arguments (`impl Copy of kept<u8>`). `tests/opaque_self_types`, `tests/reject/opaque_option_self`, `opaque_plain_moves`. Self-compile +8.7M.
 - A refusal inside a library routine instantiated for the program is reported at the program's call (`…, needed by `filled` called here`), found on failure by walking the lowered calls; a union given where a wider union is wanted says to write `as`, and `as` widens it. Self-compile +1.5M.
 - `where T == A::Item` works as `where A::Item == T` does; a struct declaring a field twice is refused at the second; `X::Trait::Missing` names the trait and the type. `tests/where_mirrored`, `tests/reject/where_mirrored_unmet`, `field_declared_twice`. Self-compile about +20M over the merged base.
+- An opaque value whose inside has a `drop` could not be dropped at all (`` `drop` of `impl Id of make` must take `self` and return nothing ``, no place): the type inside's `drop` is called. `tests/opaque_dropped`. Self-compile +3.0M.
+- Adversarial review (36 programs: the union rule, opaque `Self`, fixed-argument impls and their overlap check through defaults, check-once bounds over uncovered instances, two traits' same-named members in abstract and concrete code, `Self::Item`, widening, mirrored `where`): the opaque drop above was fixed; four findings are open above.
 - `return panic(..)` before a value in a `-> infer` function no longer fixes the result as `never`; a closure capturing a `&mut` parameter not used afterwards takes the reference. `tests/infer_return_panic_first`, `tests/closure_takes_mut_reference`. Self-compile +2.3M.
