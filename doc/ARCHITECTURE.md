@@ -154,7 +154,12 @@ through the frame, and a local that is returned whole, or received whole
 from a call, is built where the result travels. The emitters call the
 machine's ideal functions (`load_frame`, `store_frame`, `call`,
 `jump_if_zero`, …) at compile time and write down the bytes they return.
-`doc/BASICS.md` shows how a machine defines an operator.
+Bytes asked for again with the same operands are copied. When two answers
+for operands that differ only in one number of the same sign and bit length
+differ only where that number sits as 1, 2, 4 or 8 little-endian bytes,
+later numbers of that class are written there without asking; `--check`
+asks anyway and stops if the bytes differ. `doc/BASICS.md` shows how a
+machine defines an operator.
 
 ### A narrower machine
 
