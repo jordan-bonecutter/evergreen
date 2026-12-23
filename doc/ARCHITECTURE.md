@@ -271,6 +271,65 @@ about operations stays, because moving it would cost lines or compile time:
 `core/` is what every target shares and `std/` is the library; both are
 ordinary Evergreen, loaded from the directory given by `--root`.
 
+### Structs in registers
+
+`part` (`words.evg`) runs before `spread` on a machine with `registers`.
+
+*Which.* A type of 9 to 24 bytes travels as words when each 8 bytes of it
+hold, from their first byte, 1, 2, 4 or 8 bytes of fields and then padding
+only, and no field is a `float:` type wider than a word. `str`, `Span`,
+`Option<usize>` (8 bytes and 1), `Vec`, `String` and three floats do; three
+`u8`s in one word do not, nor a 16-byte vector. The rule reads the type, so
+caller and callee agree without seeing each other; a union counts as its
+bytes.
+
+*Arguments.* A call's argument list has one entry per word, and the routine
+has one incoming slot per word, copied on arrival into the slot the struct
+had. Nothing later knows they were one struct: words of 1, 2, 4 or 8 bytes
+already travel in registers, and `pieces` splits the struct unless its
+address is taken or the routine reads half a word; then it stays in the
+frame and its words are stored there, which is still right.
+
+*Results.* Two words only; three cost the compiler more than they saved. No
+instruction has two destinations, and no pass learns a new one. The call's
+own result is the first word. The second is an operation the compiler makes
+that takes nothing, emits no bytes and has its result pinned to the second
+register (`take`); it sits directly after the call. A `return` gives the
+first word, and directly before it sits an operation whose operand is pinned
+to that register and which has no result (`give`). Every pass already treats
+an operation it cannot see into as reading its operands, writing its result,
+and not to be dropped, merged or moved, so none changes. The backend refuses
+a `take` that does not directly follow its call or a `give` that does not
+directly precede its `return`, so a pass that broke the pairing would stop
+the compile rather than miscompile.
+
+*`homes`.* A word is a slot of 1, 2, 4 or 8 bytes; the carrier register of a
+parameter is ranked by its incoming offset. A parameter read once after a
+call stays where it arrived.
+
+*Dead ends.* A straight run of instructions that ends in a call that never
+returns (a failure path: build the message, report, abort) is not on the
+way to anything. Its calls do not count as crossings for a value born
+before it; instead the backend stores each such value held in a register a
+call may clobber to its frame slot once on the way in and reads it from
+there inside the run. A value that lives only inside the run does not make
+the routine save a kept register.
+
+*The machine.* Nothing new is stated. `registers()` already orders them: the
+first two are scratch and never a home, so the two result words come back in
+them; the upper half carry arguments, last first.
+
+*wasm32.* `part` does not run. On the stack machine the IR is what it was
+and structs cross calls through the frame in linear memory; a `take` would
+be a further value of a multi-value call, but every slot lives in memory
+there, so there is nothing to gain until slots become wasm locals. Imports
+and exports are untouched.
+
+*Fixed boundaries.* On a register machine there is none between routines:
+every call is direct, to a routine of this program; `start` calls `main`
+with nothing; a system call is an operation whose registers the platform
+pins.
+
 ## Where the time goes
 
 Compiling the compiler: borrow analysis over a third, verifying and proving
@@ -302,6 +361,13 @@ results coming back. Of the saving and restoring, about 3 is in calls of a
 routine that themselves make no call, so nothing needed preserving: about 1.3
 of it at a return that comes before the routine's first call, the rest where
 the calls sit in an arm or a loop that was not taken.
+
+With structs crossing calls as words (above), self-compile's frame traffic
+goes from 20.2 to 17.6: the struct row from 9.6 to 5.8 (arguments 3.3 to
+1.7, results 0.8 to 0.6, copies 2.0 to 1.4), while values that lost their
+register or found none preserved rise from 2.6 to 3.0, because the words now
+compete for registers. What is left in the struct row is structs wider than
+three words, three-word results, and structs whose address is taken.
 
 So an allocator that splits lifetimes has only the third row to win, and it
 was not built. What was: the late saving above, which takes self-compile
