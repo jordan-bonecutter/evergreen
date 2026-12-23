@@ -25,6 +25,8 @@ type Homes = struct {
     carriers: Vec(Option(usize));
     float: Vec(bool);
     count: usize;
+    weight: Vec(usize);
+    depth: usize;
 };
 
 impl Homes {
@@ -57,6 +59,8 @@ impl Homes {
             carriers: Vec(Option(usize))::new(),
             float: Vec(bool)::new(),
             count: 0,
+            weight: Vec(usize)::new(),
+            depth: 0,
         }
     }
 
@@ -89,6 +93,8 @@ impl Homes {
         self.first.clear();
         self.last.clear();
         self.loops.clear();
+        self.weight = Vec(usize)::filled(0, routine.slots.len);
+        self.depth = 0;
         for i in 0..routine.slots.len {
             let slot = routine.slots[i];
             self.width.push(slot.size);
@@ -103,12 +109,16 @@ impl Homes {
             let inst = routine.insts.index(at);
             let kind = inst.kind;
             self.at = at;
+            if kind == Inst::LOOP {
+                self.depth += 1;
+            }
             self.visit(inst, arguments);
             if kind == Inst::BLOCK || kind == Inst::LOOP || kind == Inst::IF {
                 self.opened.push(at);
             } else if kind == Inst::END {
                 let start = self.opened.pop().expect("`end` without a block");
                 if routine.insts.index(start).kind == Inst::LOOP {
+                    self.depth -= 1;
                     self.loops.push(Span { start: start, count: at + 1 - start });
                 }
             }
@@ -262,6 +272,7 @@ impl Homes {
         }
         let register = if float { self.held.len } else if crossing { self.bound } else { self.count };
         let lowest = if float { self.count + SPARE } else { SPARE };
+        let lightest = none;
         while register > lowest {
             register -= 1;
             let holder = self.held[register];
@@ -271,6 +282,14 @@ impl Homes {
                 self.registers[slot] = Option(usize)::some(register);
                 return;
             }
+            if taken & bit(register) == 0 && self.first[holder] != 0 && (lightest == none || self.weight[holder] < self.weight[lightest]) {
+                lightest = holder;
+            }
+        }
+        if lightest != none && self.weight[lightest] < self.weight[slot] {
+            self.registers[slot] = self.registers[lightest];
+            self.held[self.registers[slot].unwrap()] = slot;
+            self.registers[lightest] = Option(usize)::none();
         }
     }
 
@@ -331,6 +350,7 @@ impl Homes {
     mut method& live(slot: usize) {
         self.first[slot] = usize::min(self.first[slot], self.at);
         self.last[slot] = self.at;
+        self.weight[slot] += bit(usize::min(self.depth, 8) * 3) as usize;
     }
 }
 
