@@ -1,9 +1,10 @@
+use canon::Canon;
 use evaluator::Evaluator;
 use inst::Inst;
 use join::Join;
-use op_info::OpInfo;
 use place::Place;
 use program::Program;
+use purity::Purity;
 use routine::Routine;
 use sized::Sized;
 use sweep::Sweep;
@@ -24,6 +25,15 @@ type Flags = struct {
     returns: Vec(bool);
     kept: Vec(usize);
     tests: Vec(Inst);
+    canons: Vec(Canon);
+    version: Vec(usize);
+    exposed: Vec(bool);
+    origin: Vec(usize);
+    stamp: Vec(usize);
+    purity: Purity;
+    memory: usize;
+    turn: usize;
+    shared: bool;
     opens: Vec(usize);
     owners: Vec(usize);
     joins: Vec(Join);
@@ -60,6 +70,15 @@ impl Flags {
             returns: Vec(bool)::new(),
             kept: Vec(usize)::new(),
             tests: Vec(Inst)::new(),
+            canons: Vec(Canon)::new(),
+            version: Vec(usize)::new(),
+            exposed: Vec(bool)::new(),
+            origin: Vec(usize)::new(),
+            stamp: Vec(usize)::new(),
+            purity: Purity::new(),
+            memory: 0,
+            turn: 0,
+            shared: false,
             opens: Vec(usize)::new(),
             owners: Vec(usize)::new(),
             joins: Vec(Join)::new(),
@@ -83,6 +102,14 @@ impl Flags {
         self.log.clear();
         self.kept.clear();
         self.tests.clear();
+        self.canons.clear();
+        self.version = Vec(usize)::filled(0, routine.slots.len);
+        self.exposed = Vec(bool)::filled(false, routine.slots.len);
+        self.origin = Vec(usize)::filled(NOTHING, routine.slots.len);
+        self.stamp = Vec(usize)::filled(0, routine.slots.len);
+        self.memory = 0;
+        self.turn = 0;
+        self.shared = false;
         for slot in 0..routine.slots.len {
             self.flag.push(routine.slots.index(slot).size == 1);
             if routine.slots.index(slot).incoming.is_some() {
@@ -94,6 +121,8 @@ impl Flags {
             if inst.kind == Inst::ADDRESS {
                 *self.flag.try_index(inst.from.slot).unwrap() = false;
                 *self.writes.try_index(inst.from.slot).unwrap() = 2;
+                *self.exposed.try_index(inst.from.slot).unwrap() = true;
+                self.shared = true;
             } else if inst.writes() && *self.writes.try_index(inst.to.slot).unwrap() < 2 {
                 *self.writes.try_index(inst.to.slot).unwrap() += 1;
             }
@@ -169,7 +198,7 @@ impl Flags {
         place.offset == 0 && *self.flag.try_index(place.slot).unwrap()
     }
 
-    mut method& decide(routine: &mut Routine, bytes: &Vec(u8), arguments: &Vec(Sized), ops: &Vec(OpInfo)) -> bool {
+    mut method& decide(routine: &mut Routine, bytes: &Vec(u8), arguments: &Vec(Sized), evaluator: &mut Evaluator) -> bool {
         self.survey(routine);
         self.dead = false;
         self.changed = false;
@@ -179,7 +208,7 @@ impl Flags {
             if self.outer != NOTHING {
                 self.resume(inst);
             } else if !self.dead || self.reached(inst) {
-                self.step(bytes, arguments, ops, inst, at);
+                self.step(bytes, arguments, evaluator, &insts, at);
             }
         }
         if self.changed {
@@ -204,7 +233,8 @@ impl Flags {
         false
     }
 
-    mut method& step(bytes: &Vec(u8), arguments: &Vec(Sized), ops: &Vec(OpInfo), inst: Inst, at: usize) {
+    mut method& step(bytes: &Vec(u8), arguments: &Vec(Sized), evaluator: &mut Evaluator, insts: &Vec(Inst), at: usize) {
+        let inst = *insts.try_index(at).unwrap();
         let kind = inst.kind;
         let stopped = self.stopped;
         self.stopped = false;
@@ -229,9 +259,13 @@ impl Flags {
             self.output.push(inst);
             self.dead = kind == Inst::RETURN;
             self.stopped = self.stops(inst);
+            if self.shared && (kind == Inst::STORE || kind == Inst::CALL || (kind == Inst::OP && !self.purity.quiet(evaluator, inst))) {
+                self.memory += 1;
+            }
             if inst.defines() {
-                let known = if kind == Inst::OP { self.compared(arguments, ops, inst) } else { self.written(bytes, inst) };
+                let known = if kind == Inst::OP && *self.writes.try_index(inst.to.slot).unwrap() == 1 && self.tracked(inst.to) { self.compared(bytes, arguments, evaluator, insts, inst) } else { self.written(bytes, inst) };
                 self.set(inst.to.slot, known);
+                self.note(inst, at);
             }
         }
     }
@@ -249,30 +283,87 @@ impl Flags {
         UNKNOWN
     }
 
-    mut method& compared(arguments: &Vec(Sized), ops: &Vec(OpInfo), inst: Inst) -> usize {
+    mut method& note(inst: Inst, at: usize) {
+        let slot = inst.to.slot;
+        *self.version.try_index(slot).unwrap() += 1;
+        if *self.exposed.try_index(slot).unwrap() {
+            self.memory += 1;
+        }
+        if *self.writes.try_index(slot).unwrap() == 1 && inst.to.offset == 0 && (inst.kind == Inst::LITERAL || inst.kind == Inst::COPY) {
+            *self.origin.try_index(slot).unwrap() = at;
+            *self.stamp.try_index(slot).unwrap() = self.stamp_of(inst.from.slot);
+        }
+    }
+
+    method& stamp_of(slot: usize) -> usize {
+        if *self.exposed.try_index(slot).unwrap() { self.memory } else { *self.version.try_index(slot).unwrap() }
+    }
+
+    method& canon(bytes: &Vec(u8), insts: &Vec(Inst), argument: Sized) -> Canon {
+        let slot = argument.place.slot;
+        let at = *self.origin.try_index(slot).unwrap();
+        if at != NOTHING && argument.place.offset == 0 {
+            let def = *insts.try_index(at).unwrap();
+            if def.kind == Inst::LITERAL && def.count == argument.size && def.count <= 8 {
+                return Canon { kind: Inst::LITERAL, slot: number(bytes, def.list, def.count), offset: def.count, size: 0, stamp: 0 };
+            }
+            if def.kind == Inst::COPY && def.size == argument.size {
+                return Canon { kind: Inst::COPY, slot: def.from.slot, offset: def.from.offset, size: def.size, stamp: *self.stamp.try_index(slot).unwrap() };
+            }
+        }
+        Canon { kind: Inst::OP, slot: slot, offset: argument.place.offset, size: argument.size, stamp: self.stamp_of(slot) }
+    }
+
+    mut method& compared(bytes: &Vec(u8), arguments: &Vec(Sized), evaluator: &mut Evaluator, insts: &Vec(Inst), inst: Inst) -> usize {
         if !self.tracked(inst.to) || *self.writes.try_index(inst.to.slot).unwrap() != 1 || inst.count == 0 || inst.count > 2 {
             return UNKNOWN;
         }
-        for i in 0..inst.count {
-            if *self.writes.try_index(arguments.try_index(inst.list + i).unwrap().place.slot).unwrap() != 1 {
-                return UNKNOWN;
-            }
+        if evaluator.ops.try_index(inst.number).unwrap().negation {
+            return self.negated(arguments.try_index(inst.list).unwrap().place.slot, evaluator, inst);
         }
+        let first = self.canon(bytes, insts, *arguments.try_index(inst.list).unwrap());
+        let second = if inst.count == 2 { self.canon(bytes, insts, *arguments.try_index(inst.list + 1).unwrap()) } else { first };
         let known: usize = UNKNOWN;
-        let opposite = ops.try_index(inst.number).unwrap().opposite;
+        let opposite = evaluator.ops.try_index(inst.number).unwrap().opposite;
         for i in 0..self.tests.len {
             let earlier = self.tests[i];
             let same = earlier.number == inst.number;
-            if (same || opposes(opposite, earlier.number)) && *self.value.try_index(earlier.to.slot).unwrap() < UNKNOWN && earlier.count == inst.count && alike(arguments, earlier, inst) {
+            if (same || opposes(opposite, earlier.number) || opposes(evaluator.ops.try_index(earlier.number).unwrap().opposite, inst.number)) && earlier.count == inst.count && *self.value.try_index(earlier.to.slot).unwrap() < UNKNOWN && self.canons.try_index(i * 2).unwrap().eq(first) && self.canons.try_index(i * 2 + 1).unwrap().eq(second) {
                 let value = *self.value.try_index(earlier.to.slot).unwrap();
                 known = if same { value } else { 1 - value };
             }
         }
-        if self.tests.len == NEAR {
-            self.tests.remove(0);
-        }
-        self.tests.push(inst);
+        self.remember(inst, first, second);
         known
+    }
+
+    mut method& negated(slot: usize, evaluator: &mut Evaluator, inst: Inst) -> usize {
+        for i in 0..self.tests.len {
+            let earlier = *self.tests.try_index(i).unwrap();
+            let opposite = evaluator.ops.try_index(earlier.number).unwrap().opposite;
+            if earlier.to.slot == slot && opposite.is_some() {
+                let flipped = earlier;
+                flipped.to = inst.to;
+                flipped.number = opposite.unwrap();
+                self.remember(flipped, *self.canons.try_index(i * 2).unwrap(), *self.canons.try_index(i * 2 + 1).unwrap());
+                break;
+            }
+        }
+        if self.tracked(Place { slot: slot, offset: 0 }) && *self.value.try_index(slot).unwrap() < UNKNOWN { 1 - *self.value.try_index(slot).unwrap() } else { UNKNOWN }
+    }
+
+    mut method& remember(inst: Inst, first: Canon, second: Canon) {
+        if self.tests.len < NEAR {
+            self.tests.push(inst);
+            self.canons.push(first);
+            self.canons.push(second);
+            return;
+        }
+        let at = self.turn % NEAR;
+        self.turn += 1;
+        *self.tests.try_index(at).unwrap() = inst;
+        *self.canons.try_index(at * 2).unwrap() = first;
+        *self.canons.try_index(at * 2 + 1).unwrap() = second;
     }
 
     mut method& set(slot: usize, known: usize) {
@@ -508,15 +599,14 @@ fn opposes(opposite: Option(usize), number: usize) -> bool {
     opposite.is_some() && opposite.unwrap() == number
 }
 
-fn alike(arguments: &Vec(Sized), earlier: Inst, inst: Inst) -> bool {
-    for i in 0..inst.count {
-        let left = *arguments.try_index(earlier.list + i).unwrap();
-        let right = *arguments.try_index(inst.list + i).unwrap();
-        if left.place.slot != right.place.slot || left.place.offset != right.place.offset || left.size != right.size {
-            return false;
-        }
+fn number(bytes: &Vec(u8), at: usize, count: usize) -> usize {
+    let value: usize = 0;
+    let i = count;
+    while i > 0 {
+        i -= 1;
+        value = value * 256 + *bytes.try_index(at + i).unwrap() as usize;
     }
-    true
+    value
 }
 
 fn decide(evaluator: &mut Evaluator, program: &mut Program, returns: Vec(bool)) {
@@ -524,7 +614,7 @@ fn decide(evaluator: &mut Evaluator, program: &mut Program, returns: Vec(bool)) 
     let sweep = Sweep::new();
     flags.returns = returns;
     for index in 0..program.routines.len {
-        if flags.decide(&mut program.routines[index], &program.bytes, &program.arguments, &evaluator.ops) {
+        if flags.decide(&mut program.routines[index], &program.bytes, &program.arguments, evaluator) {
             sweep.unwritten(&mut program.routines[index], &program.arguments);
             sweep.unread(evaluator, &mut program.routines[index], &program.arguments);
         }
