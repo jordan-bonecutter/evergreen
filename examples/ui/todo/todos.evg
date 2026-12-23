@@ -1,4 +1,4 @@
-use message::*;
+use message::Message;
 use std::ui::app::App;
 use std::ui::event::Event;
 use std::ui::node::Node;
@@ -65,28 +65,27 @@ impl Todos {
         }
     }
 
-    method& choice(label: String, only: Option<bool>, message: u8) -> Html {
+    method& choice(label: String, only: Option<bool>, message: Message) -> Html {
         let chosen = self.only.present == only.present && self.only.or(false) == only.or(false);
-        Html::button(label).flag("disabled", chosen).on_click(Message::of(message))
+        Html::button(label).flag("disabled", chosen).on_click(message)
     }
 }
 
 impl App<Message> for Todos {
     mut method& update(message: Message, event: &Event) {
-        if message.kind == TYPED {
-            self.draft = event.value.copy();
-        } else if message.kind == ADD || message.kind == KEY && event.key.as_str() == "Enter" {
-            self.add();
-        } else if message.kind == TOGGLE {
-            self.toggle(message.todo);
-        } else if message.kind == DELETE {
-            self.delete(message.todo);
-        } else if message.kind == SHOW_ALL {
-            self.only = Option<bool>::none();
-        } else if message.kind == SHOW_OPEN {
-            self.only = Option<bool>::some(false);
-        } else if message.kind == SHOW_DONE {
-            self.only = Option<bool>::some(true);
+        match message {
+            Typed => { self.draft = event.value.copy(); }
+            Key => {
+                if event.key.as_str() == "Enter" {
+                    self.add();
+                }
+            }
+            Add => { self.add(); }
+            Toggle(todo) => { self.toggle(todo); }
+            Delete(todo) => { self.delete(todo); }
+            ShowAll => { self.only = Option<bool>::none(); }
+            ShowOpen => { self.only = Option<bool>::some(false); }
+            ShowDone => { self.only = Option<bool>::some(true); }
         }
     }
 
@@ -98,12 +97,12 @@ impl App<Message> for Todos {
             }
         }
         Html::div()
-            .with(Html::input(self.draft.copy()).attribute("placeholder", "What needs doing?").on_input(Message::of(TYPED)).on_keydown(Message::of(KEY)))
-            .with(Html::button("Add").on_click(Message::of(ADD)))
+            .with(Html::input(self.draft.copy()).attribute("placeholder", "What needs doing?").on_input(Message::Typed()).on_keydown(Message::Key()))
+            .with(Html::button("Add").on_click(Message::Add()))
             .with(list)
-            .with(self.choice("All", Option<bool>::none(), SHOW_ALL))
-            .with(self.choice("Open", Option<bool>::some(false), SHOW_OPEN))
-            .with(self.choice("Done", Option<bool>::some(true), SHOW_DONE))
+            .with(self.choice("All", Option<bool>::none(), Message::ShowAll()))
+            .with(self.choice("Open", Option<bool>::some(false), Message::ShowOpen()))
+            .with(self.choice("Done", Option<bool>::some(true), Message::ShowDone()))
             .with(Html::span("{self.open()} open"))
     }
 }

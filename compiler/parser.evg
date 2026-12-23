@@ -521,6 +521,7 @@ impl Parser {
         let facts = Vec(usize)::new();
         let items = Vec(usize)::new();
         let dropped = Vec(usize)::new();
+        let owners = Vec(usize)::new();
         let none = Vec(usize)::new();
         facts.push(self.tree.stated("tagged", self.tree.joined(LT, tag, self.tree.number(names.len, at), at), at));
         for i in 0..names.len {
@@ -550,7 +551,8 @@ impl Parser {
                 facts.push(self.tree.stated(name, self.tree.joined(IMPLIES, active, self.tree.joined(EQ, member, carried, here), here), here));
                 let gone = Vec(usize)::new();
                 gone.push(self.tree.add(Node { kind: LET, at: here, payload: Let { name: "dropped", annotation: NONE, value: self.tree.cast(payload, carried, here) } }));
-                dropped.push(self.tree.add(Node { kind: IF, at: here, payload: If { condition: active, then: self.tree.block(&gone, NONE, here), otherwise: NONE } }));
+                owners.push(active);
+                dropped.push(self.tree.block(&gone, NONE, here));
             }
             let initializers = Vec(usize)::new();
             initializers.push(self.tree.bound("payload", given, here));
@@ -565,7 +567,14 @@ impl Parser {
         if dropped.len != 0 {
             let dropper = Vec(usize)::new();
             dropper.push(self.own(false, at));
-            items.push(self.generated("drop", &dropper, NONE, self.tree.block(&dropped, NONE, at), at));
+            let chain: usize = NONE;
+            while dropped.len != 0 {
+                chain = self.tree.add(Node { kind: IF, at: at, payload: If { condition: owners.pop().unwrap(), then: dropped.pop().unwrap(), otherwise: chain } });
+            }
+            owners.push(chain);
+            let drop = self.generated("drop", &dropper, NONE, self.tree.block(&owners, NONE, at), at);
+            self.tree.declarations.try_index(self.declaring(drop)).unwrap().variant = self.tree.list(&owners);
+            items.push(drop);
         }
         let fields = Vec(usize)::new();
         fields.push(self.tree.bound("payload", held, at));

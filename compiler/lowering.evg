@@ -46,6 +46,7 @@ type Lowering = struct {
     labels: usize;
     loops: Vec(Loop);
     result: usize;
+    last: usize;
     raw: usize;
     ownership: Ownership;
     known: WellKnown;
@@ -159,6 +160,7 @@ impl Lowering {
             captured: Span { start: 0, count: 0 },
             enclosed: 0,
             routine: 0,
+            last: 0,
         }
     }
 
@@ -648,6 +650,7 @@ impl Lowering {
         if declaration.lemma {
             self.stated(id, declaration, signature);
         }
+        self.last = if relayed || declaration.lemma || self.evaluator.tree.count(declaration.ensures) == 0 { 0 } else { self.ending(declaration.body) };
         let value = if relayed { self.relay(id, signature, end) } else { self.block(declaration.body, signature.result) };
         if declaration.lemma {
             self.lemma = Option(usize)::none();
@@ -2422,6 +2425,33 @@ impl Lowering {
         result
     }
 
+    method& ending(node: usize) -> usize {
+        let found = *self.evaluator.tree.nodes.try_index(node).unwrap();
+        if found.kind == BLOCK {
+            return self.ending(Block::of(&found).tail);
+        }
+        if found.kind == IF && If::of(&found).otherwise != NONE { node } else { 0 }
+    }
+
+    mut method& forked(branch: If, at: usize) -> Operand {
+        let condition = self.condition(branch.condition);
+        let place = self.frame(condition, at);
+        self.open(Inst::test(place, 1, self.slots.len));
+        self.ended(branch.then);
+        self.insts.push(Inst::mark(Inst::ELSE));
+        self.ended(branch.otherwise);
+        self.close();
+        self.diverged
+    }
+
+    mut method& ended(node: usize) {
+        self.last = self.ending(node);
+        let value = self.expr(node, self.result);
+        if !self.is_never(value.ty) {
+            self.give(value, self.evaluator.at(node));
+        }
+    }
+
     mut method& invoke(call: Call, at: usize) -> Operand {
         let target = *self.evaluator.tree.nodes.try_index(call.callee).unwrap();
         if target.kind == FIELD {
@@ -2764,7 +2794,7 @@ impl Lowering {
             return self.list(found, expected, at);
         }
         if kind == IF {
-            return self.branch(If::of(&found), expected, at);
+            return if node == self.last && self.ideal(If::of(&found).condition).is_none() { self.forked(If::of(&found), at) } else { self.branch(If::of(&found), expected, at) };
         }
         if kind == FORMAT {
             return self.format(Items::of(&found).items, at);

@@ -27,31 +27,31 @@ fn serve<H: Handler>(listener: Listener, handler: &mut H, limits: Limits, idle: 
     }
     let executor = Executor<Job, Either<Accepted, Asked>, Epoll>::new(made.unwrap());
     let parked = Option(Listener)::none();
-    executor.spawn(Job::left(accept(listener)));
+    executor.spawn(Job::Left(accept(listener)));
     while true {
         let event = executor.next().expect("a server always has a task or has returned");
-        if event.is_left {
-            let (listener, accepted) = event.left_value();
+        if event is Left {
+            let (listener, accepted) = event as Left;
             if !accepted.ok && executor.len() == 0 {
                 return accepted.error();
             }
             if accepted.ok && executor.len() + 1 < most {
-                executor.spawn(Job::left(accept(listener)));
+                executor.spawn(Job::Left(accept(listener)));
             } else {
                 parked = Option(Listener)::some(listener);
             }
             if accepted.ok {
-                executor.spawn(Job::right(serving(Connection::new(accepted.unwrap(), limits, idle))));
+                executor.spawn(Job::Right(serving(Connection::new(accepted.unwrap(), limits, idle))));
             }
         } else {
-            let asked = event.right_value();
+            let asked = event as Right;
             if asked.present {
                 let (connection, request) = asked.unwrap();
                 connection.answer(&request, handler.handle(&request));
-                executor.spawn(Job::right(serving(connection)));
+                executor.spawn(Job::Right(serving(connection)));
             }
             if parked.present && executor.len() < most {
-                executor.spawn(Job::left(accept(parked.take())));
+                executor.spawn(Job::Left(accept(parked.take())));
             }
         }
     }
