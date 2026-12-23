@@ -1,0 +1,124 @@
+use inst::Inst;
+use inst::close;
+use program::Program;
+
+const MOST = 8;
+
+fn settle(program: &mut Program) {
+    for index in 0..program.routines.len {
+        let insts = program.routines.try_index(index).unwrap().insts.take();
+        let output = Vec(Inst)::new();
+        let at: usize = 0;
+        while at < insts.len {
+            let next = joined(&program.bytes, &insts, at, &mut output);
+            if next == at {
+                output.push(*insts.try_index(at).unwrap());
+                next += 1;
+            }
+            at = next;
+        }
+        program.routines.try_index(index).unwrap().insts = output;
+    }
+}
+
+fn joined(bytes: &Vec(u8), insts: &Vec(Inst), at: usize, output: &mut Vec(Inst)) -> usize {
+    if insts.try_index(at).unwrap().kind != Inst::IF {
+        return at;
+    }
+    let end = close(insts, at);
+    let other = otherwise(insts, at, end);
+    if other == end || end + 3 >= insts.len {
+        return at;
+    }
+    let test = *insts.try_index(end + 2).unwrap();
+    let last = close(insts, end + 2);
+    if insts.try_index(end + 1).unwrap().kind != Inst::BLOCK || test.kind != Inst::IF || test.from.offset != 0 || last >= insts.len || last - end > MOST || otherwise(insts, end + 2, last) != last {
+        return at;
+    }
+    let yes = known(bytes, insts, at, other, test.from.slot);
+    let no = known(bytes, insts, other, end, test.from.slot);
+    if yes.is_none() || no.is_none() || leaves(insts, at, end) {
+        return at;
+    }
+    output.push(*insts.try_index(end + 1).unwrap());
+    let depth: usize = 0;
+    for i in at..end {
+        if i == other && yes.unwrap() {
+            copy(insts, end + 3, last, output);
+        }
+        let inst = *insts.try_index(i).unwrap();
+        if inst.kind == Inst::END {
+            depth -= 1;
+        } else if inst.kind == Inst::BRANCH && inst.number >= depth {
+            inst.number += 1;
+        }
+        if inst.opens() {
+            depth += 1;
+        }
+        output.push(inst);
+    }
+    if no.unwrap() {
+        copy(insts, end + 3, last, output);
+    }
+    output.push(*insts.try_index(end).unwrap());
+    last + 1
+}
+
+fn leaves(insts: &Vec(Inst), at: usize, end: usize) -> bool {
+    let depth: usize = 0;
+    for i in at + 1..end {
+        let inst = insts.try_index(i).unwrap();
+        if inst.opens() {
+            depth += 1;
+        } else if inst.kind == Inst::END {
+            depth -= 1;
+        } else if inst.kind == Inst::BRANCH && inst.number == depth {
+            return true;
+        }
+    }
+    false
+}
+
+fn copy(insts: &Vec(Inst), from: usize, to: usize, output: &mut Vec(Inst)) {
+    for i in from..to {
+        output.push(*insts.try_index(i).unwrap());
+    }
+}
+
+fn otherwise(insts: &Vec(Inst), at: usize, end: usize) -> usize {
+    let depth: usize = 0;
+    for i in at + 1..end {
+        let inst = insts.try_index(i).unwrap();
+        if inst.opens() {
+            depth += 1;
+        } else if inst.kind == Inst::END {
+            depth -= 1;
+        } else if inst.kind == Inst::ELSE && depth == 0 {
+            return i;
+        }
+    }
+    end
+}
+
+fn known(bytes: &Vec(u8), insts: &Vec(Inst), from: usize, to: usize, flag: usize) -> Option(bool) {
+    let slot = flag;
+    let at = to;
+    while at > from + 1 {
+        at -= 1;
+        let inst = *insts.try_index(at).unwrap();
+        if inst.kind >= Inst::BLOCK || inst.kind == Inst::ADDRESS {
+            return Option(bool)::none();
+        }
+        if inst.kind == Inst::STORE || inst.to.slot != slot {
+            continue;
+        }
+        if inst.kind == Inst::LITERAL && inst.to.offset == 0 && inst.count == 1 {
+            return Option(bool)::some(*bytes.try_index(inst.list).unwrap() != 0);
+        }
+        if inst.kind != Inst::COPY || inst.to.offset != 0 || inst.from.offset != 0 || inst.size != 1 {
+            return Option(bool)::none();
+        }
+        slot = inst.from.slot;
+    }
+    Option(bool)::none()
+}

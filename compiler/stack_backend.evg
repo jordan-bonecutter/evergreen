@@ -106,7 +106,7 @@ impl StackBackend {
     }
 
     method& at(place: Place) -> usize {
-        (self.frame as isize + self.offsets[place.slot]) as usize + place.offset
+        (self.frame as isize + *self.offsets.try_index(place.slot).unwrap()) as usize + place.offset
     }
 
     mut method& routine(routine: &Routine) {
@@ -139,7 +139,7 @@ impl StackBackend {
     method& call_size(inst: Inst) -> usize {
         let total = padded(inst.size);
         for i in 0..inst.count {
-            total += padded(self.program.arguments[inst.list + i].size);
+            total += padded(self.program.arguments.try_index(inst.list + i).unwrap().size);
         }
         total
     }
@@ -157,7 +157,7 @@ impl StackBackend {
             self.save_pointer(inst.to);
         } else if kind == Inst::DATA_ADDRESS {
             self.push_frame();
-            self.number(self.data[inst.number]);
+            self.number(*self.data.try_index(inst.number).unwrap());
             self.number(self.evaluator.types.pointer_size);
             self.put(self.encoders.constant, 2);
             self.save_pointer(inst.to);
@@ -211,7 +211,7 @@ impl StackBackend {
             let step = chunk(inst.count - done);
             let value: u64 = 0;
             for i in 0..step {
-                value = value << 8 | self.program.bytes[inst.list + done + step - 1 - i] as u64;
+                value = value << 8 | *self.program.bytes.try_index(inst.list + done + step - 1 - i).unwrap() as u64;
             }
             self.push_frame();
             self.evaluator.pending.push(Value::integer(Integer128::from(value)));
@@ -227,11 +227,11 @@ impl StackBackend {
             self.push_frame();
         }
         for i in 0..inst.count {
-            let argument = self.program.arguments[inst.list + i];
+            let argument = *self.program.arguments.try_index(inst.list + i).unwrap();
             self.push_frame();
             self.load(self.at(argument.place), self.word(argument.size));
         }
-        let bytes = self.evaluator.ops[inst.number].emit;
+        let bytes = self.evaluator.ops.try_index(inst.number).unwrap().emit;
         if bytes.kind != Value::LIST {
             self.fail("an operation of a stack machine is `stack_op(bytes)`");
         }
@@ -251,7 +251,7 @@ impl StackBackend {
     mut method& call(inst: Inst) {
         let offset = padded(inst.size);
         for i in 0..inst.count {
-            let argument = self.program.arguments[inst.list + i];
+            let argument = *self.program.arguments.try_index(inst.list + i).unwrap();
             self.copy(offset, self.at(argument.place), argument.size);
             offset += padded(argument.size);
         }
@@ -268,7 +268,7 @@ impl StackBackend {
                 bytes.push(0);
             }
             self.data.push(start + bytes.len);
-            let blob = self.program.data[i];
+            let blob = *self.program.data.try_index(i).unwrap();
             for j in 0..blob.len {
                 bytes.push(blob[j]);
             }
@@ -282,7 +282,7 @@ impl StackBackend {
         self.first_routine = self.natural(self.encoders.first_routine);
         for i in 0..program.routines.len {
             self.code.clear();
-            self.routine(&program.routines[i]);
+            self.routine(program.routines.try_index(i).unwrap());
             self.number(self.code.len);
             append(self.evaluator, self.evaluator.call(self.encoders.routine, 1, 0), &mut bodies);
             bodies.extend(&self.code);
@@ -309,7 +309,7 @@ fn append(evaluator: &Evaluator, bytes: Value, to: &mut Vec(u8)) {
     }
     let span = bytes.span();
     for i in 0..span.count {
-        to.push(evaluator.values[span.start + i].number().low as u8);
+        to.push(evaluator.values.try_index(span.start + i).unwrap().number().low as u8);
     }
 }
 
