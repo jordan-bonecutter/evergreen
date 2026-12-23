@@ -50,21 +50,23 @@ fn pass(d: Rows, k: &Weights, half: u32x4, shift: u64, first: bool) -> Rows {
 }
 
 fn centred(line: str) -> u16x8 {
-    let bytes = line.slice(0, 8);
-    widen_low(u8x16::halves(word(bytes, 0), 0)) - u16x8::splat(128)
+    if line.len < 8 {
+        abort("a row of a block is shorter than eight samples");
+    }
+    widen_low(u8x16::halves(word(line, 0), 0)) - u16x8::splat(128)
 }
 
 fn forward_block(plane: str, width: usize, column: usize, row: usize, k: &Weights, half: u32x4, into: &mut array(i16, 64)) {
     let start = row * 8 * width + column * 8;
     let rows = Rows {
-        r0: centred(plane.after(start)),
-        r1: centred(plane.after(start + width)),
-        r2: centred(plane.after(start + 2 * width)),
-        r3: centred(plane.after(start + 3 * width)),
-        r4: centred(plane.after(start + 4 * width)),
-        r5: centred(plane.after(start + 5 * width)),
-        r6: centred(plane.after(start + 6 * width)),
-        r7: centred(plane.after(start + 7 * width)),
+        r0: centred(plane.try_after(start).unwrap()),
+        r1: centred(plane.try_after(start + width).unwrap()),
+        r2: centred(plane.try_after(start + 2 * width).unwrap()),
+        r3: centred(plane.try_after(start + 3 * width).unwrap()),
+        r4: centred(plane.try_after(start + 4 * width).unwrap()),
+        r5: centred(plane.try_after(start + 5 * width).unwrap()),
+        r6: centred(plane.try_after(start + 6 * width).unwrap()),
+        r7: centred(plane.try_after(start + 7 * width).unwrap()),
     };
     let across = pass(transposed(rows), k, k.column_half, 11, true);
     let out = pass(transposed(across), k, half, 15, false);

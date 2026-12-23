@@ -28,7 +28,9 @@ the day's `evg/main.evg`; "run" is the program on `input.txt`.
 | 5d95ae98 | take5 with async | 6,339 | 0 |
 | b6c4b476 | perf-guard: distinct borrow cache keys (73ef3ff2), `VecIter::next` inlined (9272ebbd), literal first operands become immediates | 6,354 | +0.2% (the compiler's own source grew) |
 | 48556b04 | take5 with jpeg-turbo2 (16-byte `mem::initialize`) | 6,364 | +0.2% |
-| perf-guard | equal integer literals are one value for repeated operations (c0112fd0) | 6,370 | +0.1% |
+| c0112fd0 | perf-guard: equal integer literals are one value for repeated operations | 6,370 | +0.1% |
+| 5df975b1 | take5: props2's frame rule and lemmas | 6,437 | +1.0% |
+| bee9c1dc | take5 with jpeg-turbo3, proven-routines, wasm-ui and lambda-moves (+0.3%: its own 83 lines and one more `Lowering` field; same speed on the same source) | 6,465 | +0.4% |
 
 ## Days
 
@@ -48,7 +50,8 @@ Compile / run, Evergreen.
 | 58da92cd | 137 / 1.5 | 188 / 0.4 | 125 / 1.8 | 145 / 13.5 | 200 / 1.8 | 153 / 1.7 | 135 / 0.6 | 227 / 141 | 251 / 70.4 | 211 / 88.4 | 170 / 3.0 | 262 / 3.9 |
 | b6c4b476 | 137 / 1.5 | 188 / 0.4 | 125 / 1.8 | 144 / 13.5 | 200 / 1.8 | 153 / 1.7 | 135 / 0.6 | 227 / 141 | 251 / 70.4 | 211 / 88.4 | 170 / 3.0 | 262 / 3.9 |
 | 48556b04 | 141 / 1.5 | 193 / 0.4 | 129 / 1.8 | 149 / 13.5 | 204 / 1.8 | 157 / 1.7 | 139 / 0.6 | 232 / 141 | 255 / 70.4 | 215 / 88.4 | 174 / 3.0 | 266 / 3.9 |
-| perf-guard | 141 / 1.5 | 193 / 0.4 | 129 / 1.8 | 149 / 13.5 | 204 / 1.8 | 157 / 1.7 | 139 / 0.6 | 232 / 141 | 255 / 69.3 | 215 / 88.4 | 174 / 3.0 | 266 / 3.9 |
+| c0112fd0 | 141 / 1.5 | 193 / 0.4 | 129 / 1.8 | 149 / 13.5 | 204 / 1.8 | 157 / 1.7 | 139 / 0.6 | 232 / 141 | 255 / 69.3 | 215 / 88.4 | 174 / 3.0 | 266 / 3.9 |
+| bee9c1dc | 139 / 1.5 | 190 / 0.4 | 128 / 1.8 | 147 / 13.5 | 201 / 1.8 | 156 / 1.7 | 137 / 0.6 | 229 / 141 | 252 / 69.3 | 213 / 88.4 | 172 / 3.0 | 263 / 3.9 |
 Day 8 went from 342 to 456 at 33d98d0 on purpose: the branch-free merge
 runs more instructions in fewer cycles (193M against 207M). At 2ef4dc75 it
 sorts with `sort_by_key`, a radix sort: 141M instructions and 67M cycles
@@ -87,4 +90,7 @@ Tried and not merged, because self-compile got slower and no day got faster:
 no store or returning call: +0.3% self-compile, no day changed; every hot loop
 stores) and `repeats-versions` (919d0459, repeated operations matched on
 operands written more than once: +0.06% self-compile, day 10 -0.2%; it does
-remove JPEG's `3 * x` repeats).
+remove JPEG's `3 * x` repeats), `chains-reuse` (032bb58e, `||` whose arm
+ends in a load threaded into branches, and repeated work kept after a block
+when every exit comes after it: day 9 69.3 -> 68.7, self-compile +0.25%, the
+pass itself costing 14M).

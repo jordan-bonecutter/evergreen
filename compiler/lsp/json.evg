@@ -30,8 +30,8 @@ impl Json {
             let name_end = value_end(self.text, at);
             let value_start = skip_space(self.text, skip_space(self.text, name_end) + 1);
             let value_stop = value_end(self.text, value_start);
-            if self.text.slice(at + 1, name_end - 1) == key {
-                return Option(Json)::some(Json::of(self.text.slice(value_start, value_stop)));
+            if self.text.try_slice(at + 1, name_end - 1).unwrap() == key {
+                return Option(Json)::some(Json::of(self.text.try_slice(value_start, value_stop).unwrap()));
             }
             at = skip_space(self.text, value_stop + 1);
         }
@@ -60,13 +60,13 @@ impl Json {
     }
 
     method& code_point(at: usize, to: &mut String) -> usize {
-        let code = hex(self.text.slice(at + 2, at + 6));
-        let paired = code >= 0xD800 && code < 0xDC00 && self.text.after(at + 6).starts_with("\\u");
+        let code = hex(self.text.try_slice(at + 2, at + 6).unwrap());
+        let paired = code >= 0xD800 && code < 0xDC00 && self.text.try_after(at + 6).unwrap().starts_with("\\u");
         if !paired {
             push_utf8(to, code);
             return at + 6;
         }
-        let low = hex(self.text.slice(at + 8, at + 12));
+        let low = hex(self.text.try_slice(at + 8, at + 12).unwrap());
         push_utf8(to, 0x10000 + ((code - 0xD800) << 10) + low - 0xDC00);
         at + 12
     }
@@ -79,7 +79,7 @@ impl Json {
         if at >= self.text.len || self.text[at] == ']' {
             return Option(Json)::none();
         }
-        Option(Json)::some(Json::of(self.text.slice(at, value_end(self.text, at))))
+        Option(Json)::some(Json::of(self.text.try_slice(at, value_end(self.text, at)).unwrap()))
     }
 }
 
