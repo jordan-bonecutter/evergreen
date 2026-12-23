@@ -1722,13 +1722,19 @@ impl Evaluator {
         }
         let span = value.span();
         let base = to.len;
+        to.reserve(span.count);
         for i in 0..span.count {
-            let item = *self.values.try_index(span.start + i).unwrap();
-            if !item.is_byte() {
+            let item = self.values.try_index(span.start + i).unwrap();
+            if item.kind != Value::INTEGER {
                 to.truncate(base);
                 return false;
             }
-            to.push(item.number().low as u8);
+            let number = item.held as Integer128;
+            if number.high != 0 || number.low >= 256 {
+                to.truncate(base);
+                return false;
+            }
+            to.push(number.low as u8);
         }
         true
     }
@@ -2241,6 +2247,13 @@ impl Evaluator {
         let value = self.eval(repeat.value, scope);
         let count = self.integer(repeat.count, scope);
         let start = self.values.len;
+        if count.high == 0 && count.low <= usize::MAX as u64 {
+            self.values.reserve(count.low as usize);
+            for i in 0..count.low as usize {
+                self.values.push(value);
+            }
+            return Value::list(start, self.values.len - start);
+        }
         let index: Integer128 = 0;
         while index < count {
             self.values.push(value);
