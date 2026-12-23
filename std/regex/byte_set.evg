@@ -1,0 +1,79 @@
+const WORDS = 4;
+
+type ByteSet = struct {
+    words: array(u64, WORDS);
+};
+
+impl ByteSet {
+    fn empty() -> Self {
+        Self { words: [0; WORDS] }
+    }
+
+    fn of(low: u8, high: u8) -> Self {
+        let set = Self::empty();
+        set.add(low, high);
+        set
+    }
+
+    fn digits() -> Self {
+        Self::of('0', '9')
+    }
+
+    fn word() -> Self {
+        let set = Self::digits();
+        set.add('a', 'z');
+        set.add('A', 'Z');
+        set.add('_', '_');
+        set
+    }
+
+    fn space() -> Self {
+        let set = Self::of('\t', '\n');
+        set.add(0x0C, '\r');
+        set.add(' ', ' ');
+        set
+    }
+
+    fn all_but_newline() -> Self {
+        Self::of('\n', '\n').inverted()
+    }
+
+    method& has(byte: u8) -> bool {
+        self.words[byte as usize / 64] & bit(byte) != 0
+    }
+
+    mut method& add(low: u8, high: u8) {
+        for value in low as usize..high as usize + 1 {
+            let byte = value as u8;
+            self.words[byte as usize / 64] = self.words[byte as usize / 64] | bit(byte);
+        }
+    }
+
+    mut method& include(other: &Self) {
+        for at in 0..WORDS {
+            self.words[at] = self.words[at] | other.words[at];
+        }
+    }
+
+    method& inverted() -> Self {
+        let set = *self;
+        for at in 0..WORDS {
+            set.words[at] = !set.words[at];
+        }
+        set
+    }
+
+    method& eq(other: &Self) -> bool {
+        for at in 0..WORDS {
+            if self.words[at] != other.words[at] {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+fn bit(byte: u8) -> u64 {
+    let one: u64 = 1;
+    one << (byte & 63) as u64
+}

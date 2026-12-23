@@ -1,0 +1,391 @@
+use std::regex::byte_set::ByteSet;
+use std::regex::error::*;
+use std::regex::group::Group;
+use std::regex::look::*;
+use std::regex::node::Node;
+use std::regex::pc::LIMIT;
+use std::regex::repeat::Repeat;
+
+const DEPTH = 200;
+const MOST = 1000;
+
+type Parser = struct {
+    pattern: str;
+    at: usize;
+    groups: usize;
+    error: Option(Error);
+};
+
+impl Parser {
+    fn new(pattern: str) -> Self {
+        Self { pattern: pattern, at: 0, groups: 1, error: Option(Error)::none() }
+    }
+
+    mut method& parse() -> Node {
+        let whole = Node::capture(Group::whole(), self.choice(0));
+        if self.at < self.pattern.len {
+            self.fail(UNEXPECTED_PAREN);
+        }
+        if whole.size > 4 * LIMIT {
+            self.fail(TOO_LARGE);
+        }
+        whole
+    }
+
+    mut method& fail(kind: u8) {
+        if self.error.is_none() {
+            self.error = Option(Error)::some(Error { kind: kind, at: self.at });
+        }
+        self.at = self.pattern.len;
+    }
+
+    method& byte_at(at: usize) -> Option(u8) {
+        if at >= self.pattern.len {
+            return Option(u8)::none();
+        }
+        Option(u8)::some(self.pattern.data[at])
+    }
+
+    method& sees(byte: u8) -> bool {
+        self.at < self.pattern.len && self.pattern.data[self.at] == byte
+    }
+
+    mut method& takes(byte: u8) -> bool {
+        if !self.sees(byte) {
+            return false;
+        }
+        self.at += 1;
+        true
+    }
+
+    mut method& choice(depth: usize) -> Node {
+        let first = self.sequence(depth);
+        if !self.sees('|') {
+            return first;
+        }
+        let branches = Vec(Node)::new();
+        branches.push(first);
+        while self.takes('|') {
+            branches.push(self.sequence(depth));
+        }
+        Node::choice(branches)
+    }
+
+    mut method& sequence(depth: usize) -> Node {
+        let parts = Vec(Node)::new();
+        while self.at < self.pattern.len && !self.sees('|') && !self.sees(')') {
+            parts.push(self.repeated(depth));
+        }
+        Node::sequence(parts)
+    }
+
+    mut method& repeated(depth: usize) -> Node {
+        let body = self.atom(depth);
+        let repeat = self.repeat();
+        if repeat.is_none() {
+            return body;
+        }
+        if self.repeat().is_some() {
+            self.fail(NESTED_REPEAT);
+        }
+        Node::repeated(repeat.unwrap(), body)
+    }
+
+    mut method& repeat() -> Option(Repeat) {
+        let repeat = if self.takes('*') {
+            Option(Repeat)::some(Repeat { min: 0, more: Option(usize)::none(), greedy: true })
+        } else if self.takes('+') {
+            Option(Repeat)::some(Repeat { min: 1, more: Option(usize)::none(), greedy: true })
+        } else if self.takes('?') {
+            Option(Repeat)::some(Repeat { min: 0, more: Option(usize)::some(1), greedy: true })
+        } else if self.sees('{') {
+            self.counted()
+        } else {
+            Option(Repeat)::none()
+        };
+        if repeat.is_none() || !self.takes('?') {
+            return repeat;
+        }
+        let eager = repeat.unwrap();
+        Option(Repeat)::some(Repeat { min: eager.min, more: eager.more, greedy: false })
+    }
+
+    mut method& counted() -> Option(Repeat) {
+        let open = self.at;
+        self.at += 1;
+        let min = self.number();
+        let max = min;
+        let endless = false;
+        if self.takes(',') {
+            endless = self.sees('}');
+            max = self.number();
+        }
+        if min.is_none() || max.is_none() != endless || !self.takes('}') {
+            self.at = open;
+            return Option(Repeat)::none();
+        }
+        if endless {
+            return Option(Repeat)::some(Repeat { min: min.unwrap(), more: Option(usize)::none(), greedy: true });
+        }
+        if max.unwrap() < min.unwrap() {
+            self.fail(BAD_REPEAT);
+            return Option(Repeat)::none();
+        }
+        Option(Repeat)::some(Repeat { min: min.unwrap(), more: Option(usize)::some(max.unwrap() - min.unwrap()), greedy: true })
+    }
+
+    mut method& number() -> Option(usize) {
+        let from = self.at;
+        let value: usize = 0;
+        while self.at < self.pattern.len && is_digit(self.pattern.data[self.at]) {
+            value = value * 10 + (self.pattern.data[self.at] - '0') as usize;
+            self.at += 1;
+            if value > MOST {
+                self.fail(BAD_REPEAT);
+            }
+        }
+        if self.at == from { Option(usize)::none() } else { Option(usize)::some(value) }
+    }
+
+    mut method& atom(depth: usize) -> Node {
+        if self.at >= self.pattern.len {
+            return Node::empty();
+        }
+        let byte = self.pattern.data[self.at];
+        self.at += 1;
+        if byte == '(' {
+            self.group(depth)
+        } else if byte == '[' {
+            self.class()
+        } else if byte == '\\' {
+            self.escape()
+        } else if byte == '.' {
+            Node::class(ByteSet::all_but_newline())
+        } else if byte == '^' {
+            Node::look(Look { kind: START })
+        } else if byte == '$' {
+            Node::look(Look { kind: END })
+        } else if byte == '*' || byte == '+' || byte == '?' {
+            self.fail(NOTHING_TO_REPEAT);
+            Node::empty()
+        } else if byte >= 0xC0 {
+            self.character(byte)
+        } else {
+            Node::literal(byte)
+        }
+    }
+
+    mut method& character(lead: u8) -> Node {
+        let bytes = Vec(Node)::new();
+        bytes.push(Node::literal(lead));
+        while self.at < self.pattern.len && self.pattern.data[self.at] >= 0x80 && self.pattern.data[self.at] < 0xC0 {
+            bytes.push(Node::literal(self.pattern.data[self.at]));
+            self.at += 1;
+        }
+        Node::sequence(bytes)
+    }
+
+    mut method& group(depth: usize) -> Node {
+        if depth >= DEPTH {
+            self.fail(TOO_DEEP);
+            return Node::empty();
+        }
+        let group = Option(Group)::none();
+        if self.takes('?') {
+            if !self.takes(':') {
+                self.fail(BAD_GROUP);
+            }
+        } else {
+            group = Group::numbered(self.groups);
+            self.groups += 1;
+            if group.is_none() {
+                self.fail(TOO_MANY_GROUPS);
+            }
+        }
+        let body = self.choice(depth + 1);
+        if !self.takes(')') {
+            self.fail(MISSING_PAREN);
+        }
+        if group.is_none() {
+            return body;
+        }
+        Node::capture(group.unwrap(), body)
+    }
+
+    mut method& escape() -> Node {
+        if self.at >= self.pattern.len {
+            self.fail(TRAILING_BACKSLASH);
+            return Node::empty();
+        }
+        let byte = self.pattern.data[self.at];
+        self.at += 1;
+        let set = named_set(byte);
+        if set.is_some() {
+            return Node::class(set.unwrap());
+        }
+        if byte == 'b' {
+            return Node::look(Look { kind: WORD_EDGE });
+        }
+        if byte == 'B' {
+            return Node::look(Look { kind: NOT_WORD_EDGE });
+        }
+        if byte == 'A' {
+            return Node::look(Look { kind: START });
+        }
+        if byte == 'z' {
+            return Node::look(Look { kind: END });
+        }
+        let literal = self.escaped(byte);
+        if literal.is_none() {
+            return Node::empty();
+        }
+        Node::literal(literal.unwrap())
+    }
+
+    mut method& escaped(byte: u8) -> Option(u8) {
+        if byte == 'x' {
+            return self.hex_pair();
+        }
+        let control = control_byte(byte);
+        if control.is_some() || (byte < 0x80 && !is_word(byte)) {
+            return Option(u8)::some(control.or(byte));
+        }
+        self.fail(BAD_ESCAPE);
+        Option(u8)::none()
+    }
+
+    mut method& hex_pair() -> Option(u8) {
+        let high = self.hex();
+        let low = self.hex();
+        if high.is_none() || low.is_none() {
+            self.fail(BAD_ESCAPE);
+            return Option(u8)::none();
+        }
+        Option(u8)::some((high.unwrap() << 4) | low.unwrap())
+    }
+
+    mut method& hex() -> Option(u8) {
+        let digit = self.byte_at(self.at);
+        if digit.is_none() {
+            return Option(u8)::none();
+        }
+        self.at += 1;
+        hex_value(digit.unwrap())
+    }
+
+    mut method& class() -> Node {
+        let inverted = self.takes('^');
+        let set = ByteSet::empty();
+        let first = true;
+        while self.at < self.pattern.len && (first || !self.sees(']')) {
+            self.class_item(&mut set);
+            first = false;
+        }
+        if !self.takes(']') {
+            self.fail(MISSING_BRACKET);
+        }
+        Node::class(if inverted { set.inverted() } else { set })
+    }
+
+    mut method& class_item(set: &mut ByteSet) {
+        let low = self.class_byte(set);
+        if low.is_none() {
+            return;
+        }
+        let after = self.byte_at(self.at + 1);
+        if !self.sees('-') || after.is_none() || after.unwrap() == ']' {
+            set.add(low.unwrap(), low.unwrap());
+            return;
+        }
+        self.at += 1;
+        let high = self.class_byte(set);
+        if high.is_none() || high.unwrap() < low.unwrap() {
+            self.fail(BAD_RANGE);
+            return;
+        }
+        set.add(low.unwrap(), high.unwrap());
+    }
+
+    mut method& class_byte(set: &mut ByteSet) -> Option(u8) {
+        let byte = self.byte_at(self.at);
+        if byte.is_none() {
+            return byte;
+        }
+        self.at += 1;
+        if byte.unwrap() >= 0x80 {
+            self.fail(NOT_ASCII);
+            return Option(u8)::none();
+        }
+        if byte.unwrap() == '[' && self.sees(':') {
+            self.fail(NAMED_CLASS);
+            return Option(u8)::none();
+        }
+        if byte.unwrap() != '\\' {
+            return byte;
+        }
+        let escaped = self.byte_at(self.at);
+        if escaped.is_none() {
+            self.fail(TRAILING_BACKSLASH);
+            return escaped;
+        }
+        self.at += 1;
+        let named = named_set(escaped.unwrap());
+        if named.is_some() {
+            set.include(&named.unwrap());
+            return Option(u8)::none();
+        }
+        self.escaped(escaped.unwrap())
+    }
+}
+
+fn named_set(letter: u8) -> Option(ByteSet) {
+    if letter == 'd' {
+        Option(ByteSet)::some(ByteSet::digits())
+    } else if letter == 'D' {
+        Option(ByteSet)::some(ByteSet::digits().inverted())
+    } else if letter == 'w' {
+        Option(ByteSet)::some(ByteSet::word())
+    } else if letter == 'W' {
+        Option(ByteSet)::some(ByteSet::word().inverted())
+    } else if letter == 's' {
+        Option(ByteSet)::some(ByteSet::space())
+    } else if letter == 'S' {
+        Option(ByteSet)::some(ByteSet::space().inverted())
+    } else {
+        Option(ByteSet)::none()
+    }
+}
+
+fn control_byte(letter: u8) -> Option(u8) {
+    if letter == 'n' {
+        Option(u8)::some('\n')
+    } else if letter == 't' {
+        Option(u8)::some('\t')
+    } else if letter == 'r' {
+        Option(u8)::some('\r')
+    } else if letter == 'f' {
+        Option(u8)::some(0x0C)
+    } else if letter == 'v' {
+        Option(u8)::some(0x0B)
+    } else if letter == 'a' {
+        Option(u8)::some(0x07)
+    } else {
+        Option(u8)::none()
+    }
+}
+
+fn hex_value(digit: u8) -> Option(u8) {
+    if digit >= '0' && digit <= '9' {
+        Option(u8)::some(digit - '0')
+    } else if digit >= 'a' && digit <= 'f' {
+        Option(u8)::some(digit - 'a' + 10)
+    } else if digit >= 'A' && digit <= 'F' {
+        Option(u8)::some(digit - 'A' + 10)
+    } else {
+        Option(u8)::none()
+    }
+}
+
+fn is_digit(byte: u8) -> bool {
+    byte >= '0' && byte <= '9'
+}
