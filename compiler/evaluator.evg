@@ -1117,7 +1117,19 @@ impl Evaluator {
             union = union || self.types.all.try_index(field).unwrap().kind == TypeInfo::UNION;
         }
         let drop = self.type_member(ty, "drop", 0);
-        drop.is_some() && drop.unwrap().kind == Value::FUNCTION && !(union && (self.patterned(drop.unwrap()) || self.tree.resolving(self.tree.declarations.try_index(self.functions.try_index(drop.unwrap().id()).unwrap().declaration).unwrap().body)))
+        if drop.is_none() || drop.unwrap().kind != Value::FUNCTION {
+            return false;
+        }
+        if !union || !self.patterned(drop.unwrap()) && !self.tree.resolving(self.tree.declarations.try_index(self.functions.try_index(drop.unwrap().id()).unwrap().declaration).unwrap().body) {
+            return true;
+        }
+        for i in 0..fields.count {
+            let field = self.types.field(fields, i).ty;
+            if self.types.all.try_index(field).unwrap().kind == TypeInfo::STRUCT && self.type_member(field, "cast", 0).is_some() {
+                return true;
+            }
+        }
+        false
     }
 
     mut method& instance(of: usize, with: usize) -> usize {
