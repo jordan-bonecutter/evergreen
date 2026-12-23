@@ -27,6 +27,9 @@ ideal fn larger(T: type) -> fn {
 }
 ```
 
+An `ideal fn`'s `where` is evaluated at each application, and one that is
+false is an error there: `ideal fn Small(T: type) -> type where size_of(T) <= 8`.
+
 An actual expression that mentions no local variable is evaluated by the
 compiler. `if` on such a condition compiles only the branch taken, which is
 how a template asks about its type: `if has_member(T, "copy") { ... }`,
