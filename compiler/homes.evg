@@ -22,6 +22,8 @@ type Homes = struct {
     held: Vec(usize);
     lent: Vec(usize);
     calls: Vec(usize);
+    inner: Vec(usize);
+    doomed: Vec(usize);
     bound: usize;
     carriers: Vec(Option(usize));
     given: Vec(usize);
@@ -45,6 +47,7 @@ impl Homes {
     const RESULT = 1;
     const OUTGOING = 2;
     const NEAR = 16;
+    const LIGHT = 1;
 
     fn new() -> Self {
         Self {
@@ -65,6 +68,8 @@ impl Homes {
             held: Vec(usize)::new(),
             lent: Vec(usize)::new(),
             calls: Vec(usize)::new(),
+            inner: Vec(usize)::new(),
+            doomed: Vec(usize)::new(),
             bound: 0,
             carriers: Vec(Option(usize))::new(),
             given: Vec(usize)::new(),
@@ -95,6 +100,7 @@ impl Homes {
     mut method& assign(routine: &Routine, arguments: &Vec(Sized), count: usize, all: usize) {
         self.survey(routine, arguments);
         self.widen();
+        self.doom(routine);
         self.barred = Vec(bool)::filled(false, routine.slots.len);
         self.fixed = Vec(usize)::filled(routine.insts.len, routine.insts.len + 1);
         let before = routine.insts.len;
@@ -119,7 +125,31 @@ impl Homes {
         self.site(routine);
     }
 
+    mut method& doom(routine: &Routine) {
+        self.doomed = Vec(usize)::filled(UNSEEN, routine.insts.len);
+        let end: usize = UNSEEN;
+        let at = routine.insts.len;
+        while at > 0 {
+            at -= 1;
+            let kind = routine.insts.try_index(at).unwrap().kind;
+            if kind == Inst::CALL && *self.busy.try_index(at).unwrap() == 0 {
+                end = at;
+            } else if kind >= Inst::BLOCK {
+                end = UNSEEN;
+            }
+            *self.doomed.try_index(at).unwrap() = end;
+        }
+    }
+
+    method& confined(slot: usize) -> bool {
+        let first = self.doomed.try_index(*self.first.try_index(slot).unwrap());
+        first.is_some() && *first.unwrap() != UNSEEN && *first.unwrap() == *self.doomed.try_index(*self.last.try_index(slot).unwrap()).unwrap()
+    }
+
     method& stops(routine: &Routine, at: usize, kept: u64) -> bool {
+        if *self.doomed.try_index(at).unwrap() != UNSEEN {
+            return false;
+        }
         let inst = routine.insts.try_index(at).unwrap();
         let home = if inst.defines() || inst.kind == Inst::SELECT { *self.registers.try_index(inst.to.slot).unwrap() } else { Option(usize)::none() };
         let busy = *self.busy.try_index(at).unwrap();
@@ -268,6 +298,8 @@ impl Homes {
         self.lent.clear();
         self.calls.clear();
         self.calls.push(0);
+        self.inner.clear();
+        self.inner.push(0);
         self.carriers.clear();
         self.bound = (count + SPARE) / 2;
         self.count = count;
@@ -276,7 +308,8 @@ impl Homes {
         for at in 0..routine.insts.len {
             let returning = routine.insts.index(at).kind == Inst::CALL && *self.busy.try_index(at).unwrap() != 0;
             self.heads.push(none);
-            self.calls.push(*self.calls.try_index(at).unwrap() + returning as usize);
+            self.calls.push(*self.calls.try_index(at).unwrap() + (returning && *self.doomed.try_index(at).unwrap() == UNSEEN) as usize);
+            self.inner.push(*self.inner.try_index(at).unwrap() + returning as usize);
         }
         for i in 0..all {
             self.held.push(none);
@@ -302,7 +335,7 @@ impl Homes {
             } else if carrier.is_some() && *self.calls.try_index(*self.last.try_index(slot).unwrap()).unwrap() == 0 && *self.busy.try_index(0).unwrap() & bit(carrier.unwrap()) == 0 {
                 *self.held.try_index(carrier.unwrap()).unwrap() = slot;
                 *self.registers.try_index(slot).unwrap() = carrier;
-            } else {
+            } else if *self.weight.try_index(slot).unwrap() > LIGHT {
                 self.house(slot, 0, *self.busy.try_index(0).unwrap(), true, none);
                 if carrier.is_some() && self.registers.try_index(slot).unwrap().is_some() {
                     self.waiting = self.waiting | bit(carrier.unwrap());
@@ -317,7 +350,8 @@ impl Homes {
             let now: u64 = if calling { 0 } else { *self.busy.try_index(at).unwrap() };
             let slot = *self.heads.try_index(at).unwrap();
             while slot != none {
-                let crossing = *self.calls.try_index(*self.last.try_index(slot).unwrap()).unwrap() > *self.calls.try_index(at + 1).unwrap();
+                let counts = if *self.doomed.try_index(at).unwrap() == UNSEEN { &self.calls } else { &self.inner };
+                let crossing = *counts.try_index(*self.last.try_index(slot).unwrap()).unwrap() > *counts.try_index(at + 1).unwrap();
                 let taken = now | self.wanted(at + 1, self.heir(routine, arguments, slot)) | if at < self.prefix { self.waiting } else { 0 };
                 if !*self.barred.try_index(slot).unwrap() && !self.inherit(routine.insts.index(at), arguments, slot, taken, crossing) && !self.borrow(routine, arguments, slot, at) {
                     self.house(slot, at, taken, crossing, none);
