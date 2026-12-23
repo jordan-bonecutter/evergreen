@@ -887,7 +887,7 @@ impl Lowering {
             self.erase();
         }
         if !self.is_never(value.ty) {
-            self.give(value, end);
+            self.give(value, self.given_at(declaration.body, end, relayed));
         }
         if open {
             self.result = if self.result == 0 { value.ty } else { self.result };
@@ -1690,7 +1690,7 @@ impl Lowering {
 
     mut method& deref(operand: Operand, at: usize) -> Operand {
         let ty = self.pointee(operand.ty);
-        if ty == 0 {
+        if ty == 0 || self.evaluator.unsealed(operand.ty) != 0 {
             self.fail(at, "`{self.show(operand.ty)}` cannot be dereferenced");
         }
         let claimed = self.through != "" && !operand.indirect && operand.place == self.local("self").unwrap().place;
@@ -2005,7 +2005,7 @@ impl Lowering {
         while inner != 0 {
             let hidden = self.evaluator.unsealed(inner);
             if hidden != 0 {
-                return if self.evaluator.offered(inner, name) { self.member_fn(hidden, name, at) } else { 0 };
+                return self.offered(hidden, self.evaluator.offering(inner, name), name, at);
             }
             let method = self.member_fn(inner, name, at);
             if method != 0 {
@@ -2014,6 +2014,23 @@ impl Lowering {
             inner = self.pointee(inner);
         }
         0
+    }
+
+    mut method& offered(hidden: usize, trait: usize, name: str, at: usize) -> usize {
+        if trait == 0 || !self.evaluator.claimed(hidden, trait, false) {
+            return if trait == 0 { 0 } else { self.member_fn(hidden, name, at) };
+        }
+        let declared = self.evaluator.member(self.evaluator.instance(trait, hidden), name, at).unwrap().id();
+        self.relays.insert(declared, self.member_fn(hidden, name, at));
+        declared
+    }
+
+    mut method& resealed(result: Operand, ty: usize) -> Operand {
+        let inner = ty;
+        while inner != 0 && self.evaluator.unsealed(inner) == 0 {
+            inner = self.pointee(inner);
+        }
+        if inner != 0 && result.ty == self.evaluator.unsealed(inner) { result.retyped(inner) } else { result }
     }
 
     mut method& find_method(ty: usize, name: str, at: usize) -> usize {
@@ -2195,7 +2212,7 @@ impl Lowering {
                 *self.operands.try_index(base + i).unwrap() = operand;
             }
         }
-        let function = self.evaluator.infer(template, scope, at);
+        let function = self.evaluator.deduce(template, scope, at);
         self.evaluator.scopes.close(scope, mark);
         self.call(function, count, at)
     }
@@ -2222,7 +2239,7 @@ impl Lowering {
         }
         let method = self.find_method(receiver.ty, name, at);
         if !self.is_ideal(method) {
-            return self.sent(receiver, method, arguments, at);
+            return self.resealed(self.sent(receiver, method, arguments, at), receiver.ty);
         }
         if self.is_generic(method) {
             self.fail(at, "`{name}` needs its type arguments, as in `{name}<T>(...)`");
@@ -2871,6 +2888,14 @@ impl Lowering {
         self.store(result, otherwise, at);
         self.close();
         result
+    }
+
+    method& given_at(body: usize, end: usize, relayed: bool) -> usize {
+        if relayed {
+            return end;
+        }
+        let tail = Block::of(&self.evaluator.tree.expect(body, BLOCK)).tail;
+        if tail == 0 { end } else { self.evaluator.at(tail) }
     }
 
     method& ending(node: usize) -> usize {

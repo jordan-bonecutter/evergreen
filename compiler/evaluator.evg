@@ -25,6 +25,7 @@ use path::join;
 use path::parent;
 use roots::Roots;
 use scopes::Scopes;
+use scopes::item_name;
 use signature::Signature;
 use slot::Slot;
 use sources::Sources;
@@ -173,7 +174,7 @@ impl Evaluator {
         lexer.all();
         let parser = Parser { sources: &self.sources, tree: &mut self.tree, tokens: lexer.tokens, at: 0, angled: false, bodiless: false, apart: false };
         let items = parser.file();
-        let table = self.scopes.table(&self.tree, items, false);
+        let table = self.unrepeated(self.scopes.table(&self.tree, items, false));
         let scope = self.scopes.open(0, table);
         self.modules.insert(path, scope);
         if self.roots.owns(path) {
@@ -743,16 +744,16 @@ impl Evaluator {
         *self.seals.try_index(at).unwrap() != 0
     }
 
-    method& offered(ty: usize, name: str) -> bool {
+    method& offering(ty: usize, name: str) -> usize {
         let at = *self.sealed.get(&ty).unwrap() + 1;
         while *self.seals.try_index(at).unwrap() != 0 {
             let scope = self.types.all.try_index(*self.seals.try_index(at).unwrap()).unwrap().scope;
             if scope != 0 && self.scopes.tables.try_index(self.scopes.all.try_index(scope).unwrap().table).unwrap().names.get(&name).is_some() {
-                return true;
+                return *self.seals.try_index(at).unwrap();
             }
             at += 1;
         }
-        false
+        0
     }
 
     mut method& implements(ty: usize, wanted: usize) -> bool {
@@ -936,8 +937,16 @@ impl Evaluator {
         self.prelude
     }
 
+    method& unrepeated(table: usize) -> usize {
+        let repeated = self.scopes.tables.try_index(table).unwrap().repeated;
+        if repeated.is_some() {
+            self.fail(self.at(repeated.unwrap()), "`{item_name(&self.tree, repeated.unwrap())}` is declared again here; a module or a type has one member of each name");
+        }
+        table
+    }
+
     mut method& nominal(kind: usize, fields: usize, items: usize, scope: usize) -> usize {
-        let table = self.scopes.table(&self.tree, items, true);
+        let table = self.unrepeated(self.scopes.table(&self.tree, items, true));
         let inner = self.scopes.open(scope, table);
         self.scopes.all.try_index(scope).unwrap().captured = true;
         let info = TypeInfo::new(kind);
@@ -2242,7 +2251,7 @@ impl Evaluator {
         }
     }
 
-    mut method& infer(template: usize, scope: usize, at: usize) -> usize {
+    mut method& deduce(template: usize, scope: usize, at: usize) -> usize {
         let declaration = *self.tree.declarations.try_index(self.functions.try_index(template).unwrap().declaration).unwrap();
         let count = self.tree.count(declaration.parameters);
         for i in 0..count {
