@@ -27,6 +27,24 @@ fn nonzero(block: &array(i16, 64)) -> u64 {
     !(first | (second << 16) | (third << 32) | (fourth << 48))
 }
 
+fn shifted_row(block: &array(i16, 64), at: usize, low: u64) -> u16x8 where at <= 56 {
+    let value = load_row(block, at);
+    let sign = shift_right_signed_words(value, 15);
+    shift_right_words((value ^ sign) - sign, low)
+}
+
+fn shifted_masks(block: &array(i16, 64), low: u64) -> (u64, u64) {
+    let zero = u8x16::splat(0);
+    let one = u8x16::splat(1);
+    let first = narrow_words(shifted_row(block, 0, low), shifted_row(block, 8, low));
+    let second = narrow_words(shifted_row(block, 16, low), shifted_row(block, 24, low));
+    let third = narrow_words(shifted_row(block, 32, low), shifted_row(block, 40, low));
+    let fourth = narrow_words(shifted_row(block, 48, low), shifted_row(block, 56, low));
+    let zeros = (matching(first, zero) as u64) | ((matching(second, zero) as u64) << 16) | ((matching(third, zero) as u64) << 32) | ((matching(fourth, zero) as u64) << 48);
+    let ones = (matching(first, one) as u64) | ((matching(second, one) as u64) << 16) | ((matching(third, one) as u64) << 32) | ((matching(fourth, one) as u64) << 48);
+    (!zeros, ones)
+}
+
 fn count_block(counts: &mut Counts, block: &array(i16, 64), mask: u64, prediction: i64) {
     counts.dc[(magnitude(block[0] as i64 - prediction) & 255) as usize] += 1;
     let rest = mask & 0xFFFFFFFFFFFFFFFE;
