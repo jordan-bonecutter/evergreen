@@ -206,6 +206,7 @@ function expressions(bare) {
  */
 function declared($, method, bodiless) {
   return seq(
+    optional($.attribute),
     ...(method ? [field('receiver', $.receiver)] : [optional($.ideal), 'fn']),
     field('name', $.identifier),
     optional(field('type_parameters', $.type_parameters)),
@@ -280,6 +281,8 @@ module.exports = grammar({
       field('value', $._expression),
       ';',
     ),
+
+    attribute: ($) => seq('#', '[', $.identifier, ']'),
 
     function_declaration: ($) => declared($, false, false),
 

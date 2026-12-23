@@ -1,0 +1,65 @@
+trait Shrink {
+    mut method& call(value: usize) -> usize ensures result <= value;
+}
+
+type Reads = struct {
+    from: &const usize;
+};
+
+impl Call<usize, usize> for Reads {
+    mut method& call(value: usize) -> usize ensures result == *self.from {
+        *self.from
+    }
+}
+
+type Tally = struct {
+    seen: &mut usize;
+};
+
+impl Call<usize, ()> for Tally {
+    mut method& call(value: usize) ensures *self.seen == value {
+        *self.seen = value;
+    }
+}
+
+type Capped = struct {
+    cap: usize;
+};
+
+impl Shrink for Capped {
+    mut method& call(value: usize) -> usize ensures result <= value && result <= self.cap {
+        if value < self.cap { value } else { self.cap }
+    }
+}
+
+fn halve(value: usize) -> usize ensures result <= value {
+    value / 2
+}
+
+fn once<F: Call<usize, usize>>(f: F, start: usize) -> usize {
+    f(start)
+}
+
+fn shrunk<F: Shrink>(f: F, start: usize) -> usize ensures result <= start {
+    f(f(start))
+}
+
+fn countdown(left: usize, total: usize) -> usize {
+    if left == 0 { total } else { countdown(left - 1, total + left) }
+}
+
+fn main() {
+    let by: usize = 3;
+    let other: usize = 9;
+    let reads = Reads { from: &by };
+    let got = reads(4);
+    fact known = got == 3;
+    let total: usize = 1;
+    let tally = Tally { seen: &mut total };
+    tally(2);
+    fact counted = total == 2;
+    fact kept = other == 9 && by == 3;
+    let small = shrunk(Capped { cap: 5 }, 9);
+    fact bounded = small <= 9;
+    print("{got} {once(reads, 1)} {total} {once(fn(left: usize) -> usize { countdown(left, 0) }, 4)} {small} {shrunk(halve, 9)}\n");
+}

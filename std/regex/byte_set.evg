@@ -1,0 +1,134 @@
+const WORDS = 4;
+
+type ByteSet = struct {
+    words: array(u64, WORDS);
+};
+
+impl ByteSet {
+    fn empty() -> Self {
+        Self { words: [0; WORDS] }
+    }
+
+    fn of(low: u8, high: u8) -> Self {
+        let set = Self::empty();
+        set.add(low, high);
+        set
+    }
+
+    fn digits() -> Self {
+        Self::of('0', '9')
+    }
+
+    fn word() -> Self {
+        let set = Self::digits();
+        set.add('a', 'z');
+        set.add('A', 'Z');
+        set.add('_', '_');
+        set
+    }
+
+    fn space() -> Self {
+        let set = Self::of('\t', '\n');
+        set.add(0x0C, '\r');
+        set.add(' ', ' ');
+        set
+    }
+
+    fn all_but_newline() -> Self {
+        Self::of('\n', '\n').inverted()
+    }
+
+    fn posix(name: str) -> Option(Self) {
+        let set = Self::empty();
+        if name == "alnum" {
+            set = Self::word();
+            set.remove('_');
+        } else if name == "alpha" {
+            set.add('a', 'z');
+            set.add('A', 'Z');
+        } else if name == "ascii" {
+            set.add(0, 0x7F);
+        } else if name == "blank" {
+            set.add('\t', '\t');
+            set.add(' ', ' ');
+        } else if name == "cntrl" {
+            set.add(0, 0x1F);
+            set.add(0x7F, 0x7F);
+        } else if name == "digit" {
+            set = Self::digits();
+        } else if name == "graph" {
+            set.add('!', '~');
+        } else if name == "lower" {
+            set.add('a', 'z');
+        } else if name == "print" {
+            set.add(' ', '~');
+        } else if name == "punct" {
+            set.add('!', '~');
+            set.remove_all(&Self::word());
+            set.add('_', '_');
+        } else if name == "space" {
+            set.add('\t', '\r');
+            set.add(' ', ' ');
+        } else if name == "upper" {
+            set.add('A', 'Z');
+        } else if name == "word" {
+            set = Self::word();
+        } else if name == "xdigit" {
+            set = Self::digits();
+            set.add('a', 'f');
+            set.add('A', 'F');
+        } else {
+            return Option(Self)::none();
+        }
+        Option(Self)::some(set)
+    }
+
+    method& has(byte: u8) -> bool {
+        self.words[byte as usize / 64] & bit(byte) != 0
+    }
+
+    mut method& add(low: u8, high: u8) {
+        for value in low as usize..high as usize + 1 {
+            let byte = value as u8;
+            self.words[byte as usize / 64] = self.words[byte as usize / 64] | bit(byte);
+        }
+    }
+
+    mut method& remove(byte: u8) {
+        self.words[byte as usize / 64] = self.words[byte as usize / 64] & !bit(byte);
+    }
+
+    mut method& remove_all(other: &Self) {
+        for at in 0..WORDS {
+            self.words[at] = self.words[at] & !other.words[at];
+        }
+    }
+
+    mut method& include(other: &Self) {
+        for at in 0..WORDS {
+            self.words[at] = self.words[at] | other.words[at];
+        }
+    }
+
+    method& inverted() -> Self {
+        let set = *self;
+        for at in 0..WORDS {
+            set.words[at] = !set.words[at];
+        }
+        set
+    }
+
+    method& eq(other: &Self) -> bool {
+        for at in 0..WORDS {
+            if self.words[at] != other.words[at] {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+fn bit(byte: u8) -> u64 {
+    let one: u64 = 1;
+    one << (byte & 63) as u64
+}

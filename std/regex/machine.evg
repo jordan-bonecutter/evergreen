@@ -1,0 +1,63 @@
+use std::regex::inst::MATCH;
+use std::regex::pending::Pending;
+use std::regex::program::Program;
+use std::regex::threads::Threads;
+
+ideal fn Machine(N: Integer) -> type {
+    struct {
+        first: Threads(N);
+        second: Threads(N);
+        stack: Vec(Pending(N));
+    } impl {
+        fn new() -> Self {
+            Self { first: Threads(N)::new(), second: Threads(N)::new(), stack: Vec(Pending(N))::new() }
+        }
+
+        mut method& run(program: &const Program, text: str, from: usize) -> Option(array(Option(usize), N)) {
+            let matched = Option(array(Option(usize), N))::none();
+            if from > text.len {
+                return matched;
+            }
+            self.first.clear();
+            let at = from;
+            let even = true;
+            let live = true;
+            fact inside = at <= text.len;
+            while live {
+                let waiting = if even {
+                    Self::step(program, text, at, &mut self.first, &mut self.second, &mut self.stack, &mut matched)
+                } else {
+                    Self::step(program, text, at, &mut self.second, &mut self.first, &mut self.stack, &mut matched)
+                };
+                even = !even;
+                live = at < text.len && (waiting || matched.is_none());
+                if live {
+                    at += 1;
+                }
+            }
+            matched
+        }
+
+        fn step(program: &const Program, text: str, at: usize, now: &mut Threads(N), next: &mut Threads(N), stack: &mut Vec(Pending(N)), matched: &mut Option(array(Option(usize), N))) -> bool
+            where at <= text.len
+        {
+            if matched.is_none() {
+                let blank: array(Option(usize), N) = [Option(usize)::none(); N];
+                now.add(program, text, at, program.start, &mut blank, stack);
+            }
+            next.clear();
+            for thread in now.waiting.iter() {
+                let inst = program.inst(thread.pc);
+                if inst.kind == MATCH {
+                    *matched = Option(array(Option(usize), N))::some(thread.slots);
+                    break;
+                }
+                if at < text.len && program.takes(&inst, text.data[at]) {
+                    let slots = thread.slots;
+                    next.add(program, text, at + 1, inst.next, &mut slots, stack);
+                }
+            }
+            next.waiting.len != 0
+        }
+    }
+}
