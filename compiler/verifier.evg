@@ -2092,7 +2092,9 @@ impl Verifier {
         for i in 0..inst.count {
             let argument = *self.lowering.program.arguments.try_index(inst.list + i).unwrap();
             if inst.kind != Inst::CALL {
-                self.handed(self.spot(argument.place), argument.ty);
+                if self.lowering.kind(argument.ty) != TypeInfo::REF || self.lowering.writes(argument.ty) {
+                    self.handed(self.spot(argument.place), argument.ty);
+                }
             } else if self.borrows.written(inst.number, i) {
                 self.passed(self.spot(argument.place), argument.ty, self.borrows.words(inst.number, i));
             }
@@ -2212,7 +2214,7 @@ impl Verifier {
             let written = inst.kind == Inst::CALL && self.borrows.written(inst.number, i);
             let kind = self.lowering.evaluator.types.all.try_index(argument.ty).unwrap().kind;
             let pointer = kind == TypeInfo::REF;
-            if far && ((inst.kind != Inst::CALL && kind != TypeInfo::MADE) || (written && shape == OPAQUE && !pointer) || self.lowering.sharing(argument.ty)) {
+            if far && ((inst.kind != Inst::CALL && kind != TypeInfo::MADE && (!pointer || self.lowering.writes(argument.ty))) || (written && shape == OPAQUE && !pointer) || self.lowering.sharing(argument.ty)) {
                 return STIRRED;
             }
             if far && written && pointer {
