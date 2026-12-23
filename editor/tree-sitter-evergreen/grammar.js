@@ -240,7 +240,7 @@ module.exports = grammar({
   ],
 
   rules: {
-    source_file: ($) => repeat(choice($._item, $.impl_block, $.trait_declaration)),
+    source_file: ($) => repeat(choice($._item, $.impl_block, $.trait_declaration, $.prop_declaration)),
 
     // ---------------------------------------------------------------- items
 
@@ -281,6 +281,19 @@ module.exports = grammar({
       field('value', $._expression),
       ';',
     ),
+
+    // `Parser::prop`: a named proposition, expanded where it is called. Its
+    // parameters have no types.
+    prop_declaration: ($) => seq(
+      'prop',
+      field('name', $.identifier),
+      field('parameters', $.prop_parameters),
+      '=',
+      field('value', $._expression),
+      ';',
+    ),
+
+    prop_parameters: ($) => seq('(', optional(seq($.identifier, repeat(seq(',', $.identifier)), optional(','))), ')'),
 
     attribute: ($) => seq('#', '[', $.identifier, ']'),
 

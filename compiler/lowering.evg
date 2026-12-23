@@ -67,6 +67,9 @@ type Lowering = struct {
     invariants: HashMap(usize, usize);
     facted: Vec(usize);
     swept: usize;
+    unfolding: Vec(usize);
+    hidden: usize;
+    quantified: usize;
 };
 
 impl Lowering {
@@ -118,6 +121,9 @@ impl Lowering {
             invariants: HashMap(usize, usize)::new(),
             facted: Vec(usize)::new(),
             swept: 0,
+            unfolding: Vec(usize)::new(),
+            hidden: 0,
+            quantified: 0,
         }
     }
 
@@ -597,6 +603,7 @@ impl Lowering {
             self.fail(at, "the body of a `forall` is one proposition");
         }
         let variable = self.slot(self.integer, at);
+        self.quantified += 1;
         if self.late {
             self.held.push(Inst::bind(variable, at));
         } else {
@@ -829,7 +836,7 @@ impl Lowering {
                 let found = self.evaluator.tree.declarations.try_index(declaration).unwrap();
                 if found.generic {
                     self.abstracted(declaration, scope);
-                } else if !found.ideal && !found.is_op && found.body != NONE {
+                } else if !found.ideal && !found.is_op && !found.prop && found.body != NONE {
                     self.request(self.evaluator.function(declaration, scope));
                 }
             } else if node.kind == CONST {
@@ -1087,7 +1094,7 @@ impl Lowering {
 
     method& local(name: str) -> Option(Operand) {
         let i = self.locals.len;
-        while i != 0 {
+        while i != self.hidden {
             i -= 1;
             if self.locals.try_index(i).unwrap().name == name {
                 return Option(Operand)::some(self.locals.try_index(i).unwrap().operand);
@@ -1198,6 +1205,10 @@ impl Lowering {
 
     method& is_generic(function: usize) -> bool {
         self.evaluator.tree.declarations.try_index(self.evaluator.functions.try_index(function).unwrap().declaration).unwrap().generic
+    }
+
+    method& is_prop(function: usize) -> bool {
+        self.evaluator.tree.declarations.try_index(self.evaluator.functions.try_index(function).unwrap().declaration).unwrap().prop
     }
 
     method& is_ideal(function: usize) -> bool {
@@ -2005,9 +2016,55 @@ impl Lowering {
             self.fail(at, "this cannot be called");
         }
         let count = self.evaluator.tree.count(call.arguments);
+        if self.is_prop(callee.id()) {
+            return self.unfold(callee.id(), call.arguments, at);
+        }
         let signature = self.signature(callee.id(), count, at);
         self.arguments(call.arguments, signature, 0);
         self.call(callee.id(), count, at)
+    }
+
+    mut method& unfold(prop: usize, arguments: usize, at: usize) -> Operand {
+        let info = *self.evaluator.functions.try_index(prop).unwrap();
+        let declaration = *self.evaluator.tree.declarations.try_index(info.declaration).unwrap();
+        let count = self.evaluator.tree.count(arguments);
+        if !self.ghost {
+            self.fail(at, "`{declaration.name}` is a `prop`, so it belongs in a proposition");
+        }
+        if self.evaluator.tree.count(declaration.parameters) != count {
+            self.fail(at, "`{declaration.name}` takes {self.evaluator.tree.count(declaration.parameters)} arguments, found {count}");
+        }
+        for i in 0..self.unfolding.len {
+            if self.unfolding[i] == prop {
+                self.fail(at, "`{declaration.name}` is defined in terms of itself, which a `prop` cannot be yet");
+            }
+        }
+        let given = Vec(Operand)::new();
+        let quantified = self.quantified;
+        for i in 0..count {
+            given.push(self.expr(self.evaluator.binding(arguments, i).value, 0));
+        }
+        if self.quantified != quantified {
+            self.fail(at, "an argument of a `prop` cannot hold a `forall`");
+        }
+        let base = self.locals.len;
+        for i in 0..given.len {
+            self.locals.push(Variable { name: self.evaluator.binding(declaration.parameters, i).name, operand: given[i] });
+        }
+        let hidden = self.hidden;
+        let scope = self.scope;
+        let through = self.through;
+        self.hidden = base;
+        self.scope = info.scope;
+        self.through = "";
+        self.unfolding.push(prop);
+        let value = self.proposition(declaration.body);
+        self.unfolding.pop();
+        self.through = through;
+        self.scope = scope;
+        self.hidden = hidden;
+        self.locals.truncate(base);
+        value
     }
 
     mut method& asked(arguments: usize) -> bool {

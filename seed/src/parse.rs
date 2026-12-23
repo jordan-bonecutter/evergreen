@@ -258,6 +258,20 @@ impl Parser {
                 }
             }
         }
+        if !member && self.starts("prop") {
+            self.at += 2;
+            self.expect("(")?;
+            while !self.eat(")") {
+                self.ident()?;
+                if !self.is(")") {
+                    self.expect(",")?;
+                }
+            }
+            self.expect("=")?;
+            self.expr()?;
+            self.expect(";")?;
+            return Ok(None);
+        }
         if self.eat_word("type") {
             let name = self.ident()?;
             let names = self.generics()?;
