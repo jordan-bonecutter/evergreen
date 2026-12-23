@@ -189,6 +189,62 @@ and `cpu.evg`, add or replace what it does better, add a constant to every
 `core/` is what every target shares and `std/` is the library; both are
 ordinary Evergreen, loaded from the directory given by `--root`.
 
+### Structs in registers
+
+Design; the paragraphs below say what is built.
+
+*Which.* A type of 9 to 24 bytes travels as words when each 8 bytes of it
+hold, from their first byte, 1, 2, 4 or 8 bytes of fields and then padding
+only, and no field is a `float:` type wider than a word. `str`, `Span`,
+`Option<usize>` (8 bytes and 1), `Vec`, `String` and three floats do; `{u8,
+u8}` in one word does not, nor a 16-byte vector. The rule reads the type, so
+caller and callee agree without seeing each other; a union counts as its
+bytes.
+
+*Arguments.* A call's argument list has one entry per word, and the routine
+has one incoming slot per word. Nothing after `spread` knows they were one
+struct: words of 1, 2, 4 or 8 bytes already travel in registers.
+
+*Results.* No instruction has two destinations, and no pass learns a new
+one. The call's own result is the first word. Each further word is an
+operation the compiler makes, one per result register, that takes nothing,
+emits no bytes and has its result pinned to that register (`take`); it sits
+directly after the call. A `return` gives the first word, and directly
+before it sits one operation per further word whose operand is pinned to
+that register and which has no result (`give`). Every pass already treats an
+operation it cannot see into as reading its operands, writing its result,
+and not to be dropped, merged or moved, so none changes. The backend refuses
+a `take` that does not directly follow its call or a `give` that does not
+directly precede its `return`, so a pass that broke the pairing would stop
+the compile rather than miscompile.
+
+*`pieces`.* `spread` first rewrites each routine to that form: incoming
+struct slots become word slots copied into the old slot, call arguments
+become words, a call that returns such a struct writes its first word and is
+followed by its `take`s, a `return` is preceded by its `give`s. Each word is
+then an ordinary whole-sized access, so the planner splits the struct unless
+its pieces disagree with the words (its address is taken, or the routine
+reads half a word); then it stays in the frame and its words are loaded and
+stored there, which is still right.
+
+*`homes`.* Nothing new: a word is a slot of 1, 2, 4 or 8 bytes.
+
+*The machine.* Nothing new is stated. `registers()` already orders them: the
+first two are scratch and never a home, so results come back in them; the
+upper half carry arguments, last first; the third result word comes back in
+the lowest of that half, the argument register used last.
+
+*wasm32.* `spread` does this only for a machine with `registers`. On the
+stack machine the IR is what it was and structs cross calls through the
+frame in linear memory; a `take` would be a further value of a multi-value
+call, but every slot lives in memory there, so there is nothing to gain
+until slots become wasm locals. Imports and exports are untouched.
+
+*Fixed boundaries.* On a register machine there is none between routines:
+every call is direct, to a routine of this program; `start` calls `main`
+with nothing; a system call is an operation whose registers the platform
+pins.
+
 ## Where the time goes
 
 Compiling the compiler: borrow analysis over a third, verifying and proving
