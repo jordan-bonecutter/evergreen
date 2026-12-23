@@ -63,6 +63,8 @@ type Evaluator = struct {
     flow: usize;
     returned: Value;
     tentative: bool;
+    constant: usize;
+    constant_scope: usize;
     blame: usize;
 };
 
@@ -97,6 +99,8 @@ impl Evaluator {
             flow: flow::NEXT,
             returned: Value::unit(),
             tentative: false,
+            constant: 0,
+            constant_scope: 0,
             blame: 0,
         };
         evaluator.functions.push(FnInfo::new(0, 0));
@@ -185,6 +189,8 @@ impl Evaluator {
         let slot = self.scopes.all[scope].slots + index;
         let state = self.scopes.slots[slot].state;
         if state == Slot::DONE {
+            self.constant = self.tree.item(self.scopes.tables[self.scopes.all[scope].table].list, index);
+            self.constant_scope = scope;
             return self.scopes.slots[slot].value;
         }
         if state == Slot::BUSY {
@@ -202,7 +208,17 @@ impl Evaluator {
         if found.kind == CONST {
             self.check_annotation(Let::of(&found).annotation, scope, value);
         }
+        self.constant = item;
+        self.constant_scope = scope;
         value
+    }
+
+    mut method& declared() -> usize {
+        let found = self.tree.nodes[self.constant];
+        if found.kind != CONST || Let::of(&found).annotation == NONE {
+            return 0;
+        }
+        self.type_at(Let::of(&found).annotation, self.constant_scope)
     }
 
     mut method& check_annotation(annotation: usize, scope: usize, value: Value) {
@@ -1396,6 +1412,9 @@ impl Evaluator {
             return self.actual(at);
         }
         if !borrow.mutable && !borrow.constant {
+            if self.tentative {
+                return self.actual(at);
+            }
             self.fail(at, "a `&T` is what a parameter, a result or a local is; inside another type write `&const T` or `&mut T`");
         }
         Value::of_type(self.types.lent(self.as_type(value, 0), if borrow.mutable { TypeInfo::MUTABLE } else { TypeInfo::CONSTANT }))

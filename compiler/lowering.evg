@@ -1144,6 +1144,7 @@ impl Lowering {
         }
         let mark = self.evaluator.pending.len;
         self.evaluator.tentative = true;
+        self.evaluator.constant = 0;
         let value = self.evaluator.eval(node, self.scope);
         self.evaluator.tentative = false;
         if self.evaluator.flow != flow::RUNTIME {
@@ -1216,12 +1217,7 @@ impl Lowering {
         if convert == 0 {
             self.fail(at, "`{self.show(ty)}` cannot be written as a string");
         }
-        let known = self.data_ids.get(&bytes);
-        let data = if known.is_some() { *known.unwrap() } else { self.program.data.len };
-        if data == self.program.data.len {
-            self.program.data.push(bytes);
-            self.data_ids.insert(bytes, data);
-        }
+        let data = self.data(bytes);
         let signature = self.signature(convert, 2, at);
         let pointer = self.temp(self.evaluator.parameter(signature, 0), at);
         self.emit(Inst::data_address(pointer.place, data), pointer.ty, at);
@@ -1551,7 +1547,38 @@ impl Lowering {
         found
     }
 
+    mut method& table(base: usize, at: usize) -> Option(Operand) {
+        let kind = self.evaluator.tree.nodes[base].kind;
+        let known = if self.ghost || (kind != NAME && kind != PATH) { Option(Value)::none() } else { self.ideal(base) };
+        if known.is_none() {
+            return Option(Operand)::none();
+        }
+        let ty = self.evaluator.declared();
+        if ty == 0 || self.kind(ty) != TypeInfo::ARRAY {
+            return Option(Operand)::none();
+        }
+        let bytes = String::new();
+        encode(self.evaluator, known.unwrap(), ty, at, &mut bytes.bytes);
+        let pointer = self.slot(self.raw, at);
+        self.emit(Inst::data_address(pointer, self.data(bytes.leak())), self.raw, at);
+        Option(Operand)::some(Operand::behind(ty, pointer, 0, false, false))
+    }
+
+    mut method& data(bytes: str) -> usize {
+        let known = self.data_ids.get(&bytes);
+        if known.is_some() {
+            return *known.unwrap();
+        }
+        self.program.data.push(bytes);
+        self.data_ids.insert(bytes, self.program.data.len - 1);
+        self.program.data.len - 1
+    }
+
     mut method& index(base: usize, index: usize, at: usize) -> Operand {
+        let table = self.table(base, at);
+        if table.is_some() {
+            return self.element(table.unwrap(), table.unwrap().place, index);
+        }
         let current = self.expr(base, 0);
         while self.kind(current.ty) != TypeInfo::ARRAY {
             let run = if self.kind(current.ty) == TypeInfo::UNION { self.run(current.ty) } else { 0 };
@@ -1899,7 +1926,8 @@ impl Lowering {
                 return self.constant(known.unwrap(), at);
             }
             if known.is_some() {
-                return self.materialize(known.unwrap(), expected, at);
+                let named = expected == 0 && (kind == NAME || kind == PATH);
+                return self.materialize(known.unwrap(), if named { self.evaluator.declared() } else { expected }, at);
             }
         }
         if kind == NAME {
