@@ -189,7 +189,12 @@ in an argument that is a truth, the member is proven outright. A slice
 as what must hold, and `&run[0..n] as &const array_head(T)` says every
 item below `n` is a `T`. A `prop` that mentions itself cannot use `as`;
 cast the argument where it is called. What a callee proved is taken as it
-was proved: a caller pays nothing for the casts in an `ensures`.
+was proved: a caller pays nothing for the casts in an `ensures`. In an
+`ensures`, `old(x as T)` needs `x` to hold a `T` on entry, which the
+function proves from the facts of the struct `x` is read from.
+
+`a[n]` and `a[0]` are the same value once `n == 0` follows from what is
+known, also when only arithmetic says so.
 
 `data[i]` on a run that may be absent (`() | owned(array_head(T))`) is
 still an unspecified value in a proposition, like an index past the end.
@@ -253,6 +258,36 @@ behind a pointer (`array_head`, so a `str`'s bytes). `data[k] = x` changes
 the value at `k` and no other, so a `forall` over the rest still holds. A
 call or a write through another pointer that can reach the run leaves
 nothing known of any element.
+
+A `Vec`'s items are followed the same way. `v.data[i] as u8` in a
+proposition is the item at `i`, and it means something only below `v.len`:
+
+```evg
+v.push(7);
+if v[0] != 7 {
+    return;
+}
+fact first = v.data[0] as u8 == 7;
+v.push(9);
+fact still = v.data[0] as u8 == 7;
+```
+
+`push` and `reserve` promise that every item below the old length is the
+value it was, also when the buffer moves, so a `fact` or a `forall` about
+those items holds after the call and a loop that pushes keeps a loop fact
+about them (`tests/vec_items.evg`). What writes an item ends what is known
+of it: `v[0] = 3`, `pop`, `truncate`, `swap`, `insert`, or `&mut v` handed
+to a function that promises nothing.
+
+- State the fact before the call that should keep it. A function that has
+  said nothing about items skips these promises at its calls, and a program
+  that says nothing about items never proves them: that is why they cost
+  nothing there. So such a promise on a generic or trusted function is
+  checked only in a program where some proposition reads an item.
+- A chain of about three calls is followed; after that, state it again.
+- `push` does not promise the pushed item. Read it back.
+- The item is a number (`u8`, `usize`, ...). In a generic body the items of
+  a `Vec<T>` may only be compared with each other.
 
 ### 5. Named propositions
 

@@ -32,6 +32,7 @@ impl Prover {
     const SWEPT = 32;
     const CASES = 8;
     const GAP = 3;
+    const LINKED = 4;
 
     fn new() -> Self {
         let prover = Self { terms: Terms::new(), classes: Classes::new(), inequalities: Inequalities::new(), watching: Index::new(), triggers: Vec(Trigger)::new(), matching: Index::new(), about: Index::new(), marks: Vec(Mark)::new(), literals: Vec(usize)::new(), applications: Vec(usize)::new(), frontier: Vec(usize)::new(), leaves: Vec(usize)::new(), open: Vec(usize)::new(), seen: Vec(usize)::new(), stamp: 0, blocker: 0, mirrors: Vec(usize)::new(), plain: false };
@@ -126,6 +127,10 @@ impl Prover {
 
     mut method& all(variable: usize, body: usize) -> usize {
         self.terms.every(variable, body)
+    }
+
+    method& quantified(term: usize) -> bool {
+        self.terms.quantified(term)
     }
 
     method& show(term: usize) -> String {
@@ -427,9 +432,45 @@ impl Prover {
         if kind == Term::BOTH || kind == Term::IMPLIES || kind == Term::ALL {
             return self.split(kind, self.terms.child(goal, 0), self.terms.child(goal, 1));
         }
-        let proved = self.direct(goal) || self.unit(goal) || self.searched(goal) || kind == Term::EITHER && self.split(kind, self.terms.child(goal, 0), self.terms.child(goal, 1));
+        let proved = self.direct(goal) || self.unit(goal) || self.searched(goal) || kind == Term::EQUAL && self.congruent(self.terms.child(goal, 0), self.terms.child(goal, 1)) || kind == Term::EITHER && self.split(kind, self.terms.child(goal, 0), self.terms.child(goal, 1));
         self.blocker = if proved { 0 } else { goal };
         proved
+    }
+
+    mut method& congruent(left: usize, right: usize) -> bool {
+        let first = left;
+        for i in 0..LINKED {
+            let second = right;
+            for j in 0..LINKED {
+                if self.matched(first, second) {
+                    return true;
+                }
+                second = self.twin(second);
+                if second == right {
+                    break;
+                }
+            }
+            first = self.twin(first);
+            if first == left {
+                break;
+            }
+        }
+        false
+    }
+
+    mut method& matched(left: usize, right: usize) -> bool {
+        let first = *self.terms.all.try_index(left).unwrap();
+        let second = *self.terms.all.try_index(right).unwrap();
+        if first.kind != Term::APPLY || second.kind != Term::APPLY || first.count != second.count || self.terms.child(left, 0) != self.terms.child(right, 0) {
+            return false;
+        }
+        for i in 1..first.count {
+            let equal = self.terms.equal(self.terms.child(left, i), self.terms.child(right, i));
+            if !self.direct(equal) {
+                return false;
+            }
+        }
+        true
     }
 
     mut method& settled(term: usize) -> usize {

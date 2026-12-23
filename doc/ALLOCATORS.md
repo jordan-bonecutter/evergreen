@@ -73,7 +73,9 @@ self.bytes))`. It has no `drop`, so a block that is not passed on is refused
 
 It works in bytes, so the trait has no generic method. `resize(T, A)` and
 `free(T, A)` in `std/alloc.evg` are the typed layer `Vec` calls, `by
-{trustme}` as before.
+{trustme}` as before. That `trustme` on `resize(T, A)` also covers its
+promise that every item below `len` is the value it was: a block that is
+resized or moved keeps its bytes, which is what `try_resize` is for.
 
 **Failure is a `Result`**, as README3 has it. `Vec` does not survive it:
 `resize(T, A)` tests the result and ends in `out_of_memory()`, the same
