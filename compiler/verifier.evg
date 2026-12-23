@@ -1,6 +1,7 @@
 use atom::Atom;
 use borrows::Borrows;
 use cell::Cell;
+use doubt::Doubt;
 use clause::fact_named;
 use clause::unmet;
 use exposure::Exposure;
@@ -59,10 +60,14 @@ type Verifier = struct {
     entry: usize;
     current: usize;
     trusting: bool;
+    doubts: Vec(Doubt);
+    deferred: Vec(Inst);
+    eager: bool;
     clause: str;
     site: usize;
     length: usize;
     tagof: usize;
+    members: HashMap(usize, usize);
     valueof: usize;
     paired: usize;
     viewed: usize;
@@ -123,10 +128,14 @@ impl Verifier {
             entry: 0,
             current: 0,
             trusting: false,
+            doubts: Vec(Doubt)::new(),
+            deferred: Vec(Inst)::new(),
+            eager: false,
             clause: "",
             site: 0,
             length: 0,
             tagof: 0,
+            members: HashMap(usize, usize)::new(),
             valueof: 0,
             paired: 0,
             viewed: 0,
@@ -225,7 +234,7 @@ impl Verifier {
     }
 
     method& proves(inst: Inst) -> bool {
-        (inst.kind == Inst::OP && self.lowering.evaluator.ops.try_index(inst.number).unwrap().rule.is_some()) || (inst.kind == Inst::CLAIM && inst.number != Inst::GIVEN) || inst.kind == Inst::NARROW || (inst.kind == Inst::ELEMENT && inst.count == 0) || (inst.kind == Inst::HOLD && inst.number == Inst::PROVEN) || (inst.kind == Inst::SHARE && inst.number != Inst::STORED)
+        (inst.kind == Inst::OP && self.lowering.evaluator.ops.try_index(inst.number).unwrap().rule.is_some()) || (inst.kind == Inst::CLAIM && inst.number != Inst::GIVEN) || inst.kind == Inst::NARROW || (inst.kind == Inst::SURE && inst.number == Inst::BESIDE) || (inst.kind == Inst::ELEMENT && inst.count == 0) || (inst.kind == Inst::HOLD && inst.number == Inst::PROVEN) || (inst.kind == Inst::SHARE && inst.number != Inst::STORED)
     }
 
     method& demands(index: usize) -> bool {
@@ -290,6 +299,7 @@ impl Verifier {
         self.prover = Prover::new();
         self.length = self.prover.function("length");
         self.tagof = self.prover.function("tagof");
+        self.members = HashMap(usize, usize)::new();
         self.valueof = self.prover.function("valueof");
         self.paired = self.prover.function("paired");
         self.viewed = self.prover.function("viewed");
@@ -297,6 +307,7 @@ impl Verifier {
         self.shift = self.prover.function("shift");
         self.shifts.clear();
         self.atoms.clear();
+        self.doubts.clear();
         self.asked = Option(usize)::none();
         self.giants.clear();
         self.ranges = HashMap(usize, Range)::new();
@@ -445,6 +456,10 @@ impl Verifier {
         let instance = self.instance(inst);
         let given = inst.number == Inst::GIVEN;
         let pointed = self.lowering.kind(inst.ty) == TypeInfo::SHARED;
+        if given && !self.trusting && !self.eager && self.windows.len != 0 && self.clause == "ensures" {
+            self.deferred.push(inst);
+            return;
+        }
         if given && self.lowering.is_view(inst.ty) && (self.framed(instance.spot, inst.ty) || self.aliased(instance.spot.region)) {
             return;
         }
@@ -456,7 +471,7 @@ impl Verifier {
         if (pointed && !self.lowering.invariants.contains(&instance.ty)) || self.excused(instance) || (given && (self.holding.len == DEPTH || self.is_settled(instance) || self.unsure(instance))) {
             return;
         }
-        if given && self.windows.len != 0 && self.clause == "ensures" {
+        if given && !self.eager && self.windows.len != 0 && self.clause == "ensures" {
             return;
         }
         let since = self.assumed.len;
@@ -732,6 +747,7 @@ impl Verifier {
 
     mut method& promise(index: usize, late: bool, trusting: bool) {
         let split = false;
+        self.deferred.clear();
         self.trusting = trusting;
         self.clause = if late { "ensures" } else { "where" };
         for i in 0..self.lowering.program.contracts.try_index(index).unwrap().insts.len {
@@ -1575,7 +1591,18 @@ impl Verifier {
         if at < self.cells.len {
             return self.cells[at].term;
         }
+        let whole = self.find(spot, self.extent(ty), Cell::VALUE);
+        let value = if whole < self.cells.len && self.cells.try_index(whole).unwrap().ty == ty { self.cells.try_index(whole).unwrap().term } else { 0 };
+        let shared = self.members.get(&value);
+        if value != 0 && shared.is_some() {
+            let term = *shared.unwrap();
+            self.label(spot, ty, term);
+            return term;
+        }
         let term = self.prover.fresh("member");
+        if value != 0 {
+            self.members.insert(value, term);
+        }
         let info = *self.lowering.evaluator.types.all.try_index(ty).unwrap();
         let any = self.prover.truth(false);
         for i in 0..info.count {
@@ -1601,24 +1628,74 @@ impl Verifier {
         }
     }
 
-    mut method& narrow(inst: Inst) {
+    mut method& narrows(inst: Inst) -> usize {
         let spot = self.instance(inst).spot;
         let wanted = *self.lowering.evaluator.types.all.try_index(inst.number).unwrap();
-        let held = if wanted.kind == TypeInfo::ARRAY_HEAD {
-            self.filled(spot, inst, wanted.of)
-        } else {
-            self.prover.equal(self.member(spot, inst.ty), self.prover.number(inst.number as isize))
-        };
-        if wanted.kind == TypeInfo::UNION {
-            let term = self.member(spot, inst.ty);
-            held = self.prover.truth(false);
-            for i in 0..wanted.count {
-                held = self.prover.either(held, self.prover.equal(term, self.prover.number(*self.lowering.evaluator.types.members.try_index(wanted.of + i).unwrap() as isize)));
-            }
+        if wanted.kind == TypeInfo::ARRAY_HEAD {
+            return self.filled(spot, inst, wanted.of);
         }
-        if !self.prover.prove(held) {
+        let term = self.member(spot, inst.ty);
+        if wanted.kind != TypeInfo::UNION {
+            return self.prover.equal(term, self.prover.number(inst.number as isize));
+        }
+        let held = self.prover.truth(false);
+        for i in 0..wanted.count {
+            held = self.prover.either(held, self.prover.equal(term, self.prover.number(*self.lowering.evaluator.types.members.try_index(wanted.of + i).unwrap() as isize)));
+        }
+        held
+    }
+
+    mut method& narrow(inst: Inst) {
+        if !self.prover.prove(self.narrows(inst)) {
             self.lowering.fail(inst.at, "cannot prove this holds a `{self.lowering.show(inst.number)}`");
         }
+    }
+
+    mut method& recall() {
+        if self.deferred.len == 0 {
+            return;
+        }
+        let deferred = self.deferred.take();
+        self.eager = true;
+        for i in 0..deferred.len {
+            self.hold(deferred[i]);
+        }
+        self.eager = false;
+    }
+
+    mut method& misgiving(ordinal: usize) -> usize {
+        let at = self.doubts.len;
+        while at != 0 {
+            at -= 1;
+            let doubt = *self.doubts.try_index(at).unwrap();
+            if doubt.ordinal == ordinal {
+                return doubt.term;
+            }
+        }
+        self.prover.truth(false)
+    }
+
+    mut method& sure(inst: Inst) {
+        if inst.number == Inst::DOUBT {
+            if !self.trusting {
+                self.doubts.push(Doubt { ordinal: inst.list, term: self.read(self.spot(inst.from), self.lowering.known.boolean) });
+            }
+            return;
+        }
+        let stated = self.read(self.spot(inst.from), self.lowering.known.boolean);
+        if self.trusting {
+            self.write(self.spot(inst.to), self.lowering.known.boolean, stated);
+            return;
+        }
+        let held = self.prover.truth(true);
+        for i in 0..inst.count {
+            held = self.prover.both(held, self.misgiving(inst.list + i));
+        }
+        if inst.number == Inst::BESIDE && !self.prover.prove(held) {
+            self.lowering.fail(inst.at, "cannot prove what this reads with `as` holds that type");
+        }
+        let term = if inst.number == Inst::FOR { self.prover.both(held, stated) } else if inst.number == Inst::AGAINST { self.prover.implies(held, stated) } else { stated };
+        self.write(self.spot(inst.to), self.lowering.known.boolean, term);
     }
 
     mut method& filled(spot: Spot, inst: Inst, member: usize) -> usize {
@@ -1835,8 +1912,15 @@ impl Verifier {
         } else if kind == Inst::TYPEOF {
             let found = self.member(self.instance(inst).spot, inst.ty);
             self.write(self.spot(inst.to), self.lowering.meta, found);
-        } else if kind == Inst::NARROW {
+        } else if kind == Inst::NARROW && inst.list == 0 {
             self.narrow(inst);
+        } else if kind == Inst::NARROW {
+            if !self.trusting {
+                self.recall();
+                self.doubts.push(Doubt { ordinal: inst.list - 1, term: self.narrows(inst) });
+            }
+        } else if kind == Inst::SURE {
+            self.sure(inst);
         } else if kind == Inst::LENGTH && inst.number == Inst::FROZEN {
             self.freeze(self.spot(inst.to));
         } else if kind == Inst::LENGTH {

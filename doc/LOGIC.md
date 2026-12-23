@@ -177,6 +177,23 @@ A contradiction is two things in one group that are known to differ.
 This is what lets a fact about `self.len` survive when you copy it into
 `let n = self.len`.
 
+`x as T` in a proposition is the `T` inside `x`, and it means something
+only where `x` holds a `T`. A comparison that reads through one is proven
+only together with `typeof(x) == T`, and under a `!` or before a `=>` it is
+a premise only where `typeof(x) == T` is one too. So `result.present =>
+result.value as usize < n` is proven from the `Option`'s own fact, and
+`items.data[5] as u8 == items.data[5] as u8` past the length is refused:
+what is not a `T` is never read as an unspecified one. Beside a `<=>`, or
+in an argument that is a truth, the member is proven outright. A slice
+`&run[low..high]` in a proposition is read the same way, with its bounds
+as what must hold, and `&run[0..n] as &const array_head(T)` says every
+item below `n` is a `T`. A `prop` that mentions itself cannot use `as`;
+cast the argument where it is called. What a callee proved is taken as it
+was proved: a caller pays nothing for the casts in an `ensures`.
+
+`data[i]` on a run that may be absent (`() | owned(array_head(T))`) is
+still an unspecified value in a proposition, like an index past the end.
+
 ### 3. Integer arithmetic
 
 The solver handles statements built from integers, `+`, `-`, `<`, `<=`,
