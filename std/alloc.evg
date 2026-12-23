@@ -56,12 +56,39 @@ fn allocate(bytes: usize) -> owned(array_head(u8 | (), n: ideal bytes)) by {trus
     block as owned(array_head(u8 | ()))
 }
 
+#[no_inline]
 fn release(memory: owned(array_head(u8 | (), n: ideal bytes)), bytes: usize) by {trustme} {
     let block = memory as usize;
     let words = storage();
     let class = class_of(bytes);
     (block as &mut array_head(usize))[0] = words[FREE + class];
     words[FREE + class] = block;
+}
+
+trait Allocator {
+    mut method& allocate(bytes: usize) -> owned(array_head(u8 | (), n: ideal bytes));
+    mut method& regrow(old: owned(array_head(u8 | (), n: ideal held)), held: usize, wanted: usize) -> owned(array_head(u8 | (), n: ideal wanted)) where held <= wanted;
+    mut method& release(memory: owned(array_head(u8 | (), n: ideal bytes)), bytes: usize);
+}
+
+type Global = struct {
+};
+
+impl Allocator for Global {
+    mut method& allocate(bytes: usize) -> owned(array_head(u8 | (), n: ideal bytes)) {
+        std::alloc::allocate(bytes)
+    }
+
+    mut method& regrow(old: owned(array_head(u8 | (), n: ideal held)), held: usize, wanted: usize) -> owned(array_head(u8 | (), n: ideal wanted)) where held <= wanted by {trustme} {
+        let grown = std::alloc::allocate(wanted);
+        copy_bytes(grown as &mut array_head(u8 | ()), old as &array_head(u8), held);
+        std::alloc::release(old, held);
+        grown
+    }
+
+    mut method& release(memory: owned(array_head(u8 | (), n: ideal bytes)), bytes: usize) {
+        std::alloc::release(memory, bytes)
+    }
 }
 
 fn span(count: usize, size: usize) -> usize {
@@ -72,30 +99,21 @@ fn span(count: usize, size: usize) -> usize {
     bytes
 }
 
-fn regrow(old: owned(array_head(u8 | (), n: ideal held)), held: usize, wanted: usize) -> owned(array_head(u8 | (), n: ideal wanted)) by {trustme} {
-    let grown = allocate(wanted);
-    copy_bytes(grown as &mut array_head(u8 | ()), old as &array_head(u8), held);
-    release(old, held);
-    grown
-}
-
-ideal fn resize(T: type) -> fn {
-    fn(data: &mut (() | owned(array_head(T | (), n: ideal *n))), n: &mut usize, count: usize)
-        where count > *n
-        ensures *n == count
-        ensures typeof(*data) == owned(array_head(T | ()))
-        ensures forall(i: Integer) where 0 <= i && i < old(*n) { typeof((*data)[i]) == old(typeof((*data)[i])) }
-        ensures forall(i: Integer) where old(*n) <= i && i < count { typeof((*data)[i]) == () }
+ideal fn resize(T: type, A: type) -> fn {
+    fn(items: &mut Vec<T, A>, count: usize)
+        where count > items.capacity
+        ensures items.capacity == count
+        ensures items.len == old(items.len)
         by {trustme}
     {
         let bytes = span(count, size_of(T));
-        let grown = if *n == 0 {
-            allocate(bytes)
+        let grown = if items.capacity == 0 {
+            items.alloc.allocate(bytes)
         } else {
-            regrow(*data as owned(array_head(T | ())) as owned(array_head(u8 | ())), *n * size_of(T), bytes)
+            items.alloc.regrow(items.data as owned(array_head(T | ())) as owned(array_head(u8 | ())), items.capacity * size_of(T), bytes)
         };
-        *data = grown as owned(array_head(T | ()));
-        *n = count;
+        items.data = grown as owned(array_head(T | ()));
+        items.capacity = count;
     }
 }
 
@@ -111,10 +129,10 @@ ideal fn vacate(T: type) -> fn {
     }
 }
 
-ideal fn free(T: type) -> fn {
-    fn(data: () | owned(array_head(T | (), n: ideal n)), n: usize) by {trustme} {
+ideal fn free(T: type, A: type) -> fn {
+    fn(alloc: A, data: () | owned(array_head(T | (), n: ideal n)), n: usize) by {trustme} {
         if n != 0 {
-            release(data as owned(array_head(T | ())) as owned(array_head(u8 | ())), n * size_of(T));
+            alloc.release(data as owned(array_head(T | ())) as owned(array_head(u8 | ())), n * size_of(T));
         }
     }
 }

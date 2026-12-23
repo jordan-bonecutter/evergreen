@@ -1,0 +1,43 @@
+use machine::asm::*;
+use machine::register::*;
+
+const NAME: list(Byte) = "x86_64-v3 (AVX2, BMI2, FMA)";
+
+const CPUID: list(Byte) = [0x0F, 0xA2];
+const EXTENDED_STATE: list(Byte) = [0x0F, 0x01, 0xD0];
+
+const SSE3: Integer = 1 << 0;
+const SSSE3: Integer = 1 << 9;
+const FMA: Integer = 1 << 12;
+const CMPXCHG16B: Integer = 1 << 13;
+const SSE4_1: Integer = 1 << 19;
+const SSE4_2: Integer = 1 << 20;
+const MOVBE: Integer = 1 << 22;
+const POPCNT: Integer = 1 << 23;
+const OSXSAVE: Integer = 1 << 27;
+const AVX: Integer = 1 << 28;
+const F16C: Integer = 1 << 29;
+const BMI1: Integer = 1 << 3;
+const AVX2: Integer = 1 << 5;
+const BMI2: Integer = 1 << 8;
+const LAHF: Integer = 1 << 0;
+const LZCNT: Integer = 1 << 5;
+const SAVED_VECTORS: Integer = 6;
+
+ideal fn needs(ask: list(Byte), answer: Register, bits: Integer, rest: list(Byte)) -> list(Byte) {
+    ask ++ alu_ri(AND, answer, bits) ++ alu_ri(CMP, answer, bits) ++ jump_on(UNEQUAL, rest.len()) ++ rest
+}
+
+ideal fn leaf(number: Integer) -> list(Byte) {
+    mov_ri(RAX, number) ++ alu(XOR, RCX, RCX) ++ CPUID
+}
+
+ideal fn unfit() -> list(Byte) {
+    let lacking = mov_ri(RAX, 1);
+    let fine = alu(XOR, RAX, RAX) ++ [0xEB, Byte::from(lacking.len())];
+    let saved = needs(alu(XOR, RCX, RCX) ++ EXTENDED_STATE, RAX, SAVED_VECTORS, fine);
+    let extended = needs(leaf(0x80000001), RCX, LAHF | LZCNT, saved);
+    let seventh = needs(leaf(7), RBX, BMI1 | AVX2 | BMI2, extended);
+    let first = SSE3 | SSSE3 | FMA | CMPXCHG16B | SSE4_1 | SSE4_2 | MOVBE | POPCNT | OSXSAVE | AVX | F16C;
+    needs(leaf(1), RCX, first, seventh) ++ lacking
+}

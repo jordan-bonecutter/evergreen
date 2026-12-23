@@ -22,4 +22,19 @@ for source in tests/*.evg; do
 	node --no-warnings platforms/wasm32-wasi/run.mjs "build/wasm/$name.wasm" | cmp - "tests/$name.out"
 done
 echo "wasm tests pass"
+lacking=
+for flag in avx2 bmi1 bmi2 fma movbe abm f16c; do
+	grep -qw "$flag" /proc/cpuinfo || lacking=$flag
+done
+if [ -z "$lacking" ]; then
+	mkdir -p build/x86_64-v3
+	for source in tests/*.evg; do
+		name=$(basename "$source" .evg)
+		./build/stage2 "$source" --machine x86_64/v3 -o "build/x86_64-v3/$name"
+		"build/x86_64-v3/$name" | cmp - "tests/$name.out"
+	done
+	echo "x86_64/v3 tests pass"
+else
+	echo "x86_64/v3 tests skipped: this processor has no $lacking"
+fi
 echo "VERIFIED"

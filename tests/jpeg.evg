@@ -1,6 +1,7 @@
 use jpeg_files::fixtures::CMYK;
 use jpeg_files::fixtures::GREY;
 use jpeg_files::fixtures::PROGRESSIVE;
+use jpeg_files::fixtures::PROGRESSIVE_HALVED;
 use jpeg_files::fixtures::QUARTER_CHROMA_RESTARTS;
 use jpeg_files::fixtures::RGB;
 use jpeg_files::fixtures::SEPARATE_SCANS;
@@ -9,6 +10,8 @@ use jpeg_files::fixtures::WIDE_HALVED;
 use std::image::error::Error;
 use std::image::image::Image;
 use std::image::format::Format;
+use std::image::encoded::Encoded;
+use std::jpeg::coding::Coding;
 use std::jpeg::encoder::encode;
 use std::jpeg::jpeg::decode;
 use std::jpeg::jpeg::decode_replicated;
@@ -49,6 +52,10 @@ fn yes(holds: bool) -> str {
 fn refusal(file: str) -> Error {
     let decoded = decode(file);
     if decoded.ok { Error { code: 255 } } else { decoded.error() }
+}
+
+fn failure(encoded: Encoded) -> Error {
+    if encoded.ok { Error { code: 255 } } else { encoded.error() }
 }
 
 fn changed(file: str, at: usize, byte: u8) -> String {
@@ -125,15 +132,22 @@ fn main() {
         }
     }
     let picture = Image::from_bytes(40, 18, Format::RGB, ramp).unwrap();
-    let halved_file = encode(&picture, 100, true, true).unwrap();
-    let full_file = encode(&picture, 100, false, true).unwrap();
+    let halved_file = encode(&picture, 100, true, Coding::OPTIMISED).expect("encodes");
+    let full_file = encode(&picture, 100, false, Coding::OPTIMISED).expect("encodes");
     print("encoded 4:2:0 as cjpeg does: {yes(halved_file.as_str() == str { data: &wide_halved[0..430], len: 430 })}\n");
     print("encoded 4:4:4 as cjpeg does: {yes(full_file.as_str() == str { data: &wide_full[0..427], len: 427 })}\n");
-    let plain = encode(&picture, 75, true, false).unwrap();
+    let plain = encode(&picture, 75, true, Coding::STANDARD).expect("encodes");
     let back = decode(plain.as_str());
     if back.ok {
         print("quality 75 standard tables: {plain.len()} bytes, at most {largest_difference(&back.unwrap(), false)} from the source\n");
     }
+    let progressive_halved: array(u8, 600) = PROGRESSIVE_HALVED;
+    let layered = encode(&picture, 90, true, Coding::PROGRESSIVE).expect("encodes");
+    print("encoded progressive 4:2:0 as cjpeg does: {yes(layered.as_str() == str { data: &progressive_halved[0..600], len: 600 })}\n");
+    print("quality 0: {failure(encode(&picture, 0, true, Coding::STANDARD))}\n");
+    print("quality 101: {failure(encode(&picture, 101, true, Coding::STANDARD))}\n");
+    print("no rows: {failure(encode(&Image::new(40, 0, Format::RGB).unwrap(), 75, true, Coding::STANDARD))}\n");
+    print("70000 wide: {failure(encode(&Image::new(70000, 1, Format::GREY).unwrap(), 75, false, Coding::STANDARD))}\n");
     let progressive: array(u8, 719) = PROGRESSIVE;
     show("progressive with restarts", str { data: &progressive[0..719], len: 719 }, false);
     damaged(str { data: &progressive[0..719], len: 719 }, false);

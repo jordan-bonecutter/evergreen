@@ -31,6 +31,12 @@ the day's `evg/main.evg`; "run" is the program on `input.txt`.
 | c0112fd0 | perf-guard: equal integer literals are one value for repeated operations | 6,370 | +0.1% |
 | 5df975b1 | take5: props2's frame rule and lemmas | 6,437 | +1.0% |
 | bee9c1dc | take5 with jpeg-turbo3, proven-routines, wasm-ui and lambda-moves (+0.3%: its own 83 lines and one more `Lowering` field; same speed on the same source) | 6,465 | +0.4% |
+| d969e080 | jpeg-turbo4 (encoder) | 6,466 | 0 |
+| 5376750d | jank-guard run 2: `==` in propositions, proven `str` slices, division obligation (also +4% on every day's compile) | 6,787 | +5.0% |
+| f8d2a102 | machine-v3 | 6,804 | +0.3% |
+| 6990c1ee | proven-str: borrowed facts, `Utf8` (+0.1% on the same source; the rest is 548 more lines) | 6,925 | +1.8% |
+| ed7cc9ea | jpeg-turbo5 | 6,923 | 0 |
+| perf-guard | imported `const` arrays indexed from program data (5c45629d); an element at a literal index is an offset (f2253166) | 6,938 | +0.2%, of which -0.03% on the same source (the rest is the source) |
 
 ## Days
 
@@ -52,6 +58,8 @@ Compile / run, Evergreen.
 | 48556b04 | 141 / 1.5 | 193 / 0.4 | 129 / 1.8 | 149 / 13.5 | 204 / 1.8 | 157 / 1.7 | 139 / 0.6 | 232 / 141 | 255 / 70.4 | 215 / 88.4 | 174 / 3.0 | 266 / 3.9 |
 | c0112fd0 | 141 / 1.5 | 193 / 0.4 | 129 / 1.8 | 149 / 13.5 | 204 / 1.8 | 157 / 1.7 | 139 / 0.6 | 232 / 141 | 255 / 69.3 | 215 / 88.4 | 174 / 3.0 | 266 / 3.9 |
 | bee9c1dc | 139 / 1.5 | 190 / 0.4 | 128 / 1.8 | 147 / 13.5 | 201 / 1.8 | 156 / 1.7 | 137 / 0.6 | 229 / 141 | 252 / 69.3 | 213 / 88.4 | 172 / 3.0 | 263 / 3.9 |
+| ed7cc9ea | 149 / 1.5 | 207 / 0.4 | 139 / 1.8 | 155 / 13.5 | 213 / 1.8 | 164 / 1.7 | 145 / 0.6 | 239 / 141 | 264 / 69.3 | 231 / 88.2 | 180 / 3.0 | 281 / 3.7 |
+| perf-guard | 148 / 1.5 | 207 / 0.4 | 138 / 1.8 | 154 / 13.5 | 212 / 1.8 | 164 / 1.7 | 144 / 0.6 | 239 / 141 | 264 / 69.3 | 231 / 88.1 | 180 / 3.0 | 280 / 3.7 |
 Day 8 went from 342 to 456 at 33d98d0 on purpose: the branch-free merge
 runs more instructions in fewer cycles (193M against 207M). At 2ef4dc75 it
 sorts with `sort_by_key`, a radix sort: 141M instructions and 67M cycles
@@ -94,3 +102,14 @@ remove JPEG's `3 * x` repeats), `chains-reuse` (032bb58e, `||` whose arm
 ends in a load threaded into branches, and repeated work kept after a block
 when every exit comes after it: day 9 69.3 -> 68.7, self-compile +0.25%, the
 pass itself costing 14M).
+
+## JPEG encoder
+
+`std::jpeg::encoder` on `bench/noisy.ppm`, quality 85, against cjpeg
+(libjpeg-turbo, same bytes out). Run instructions (M).
+
+| Commit | 4:2:0 standard | 4:2:0 optimised | 4:4:4 standard |
+|--------|---------------:|----------------:|---------------:|
+| ed7cc9ea | 330.9 | 418.0 | 421.2 |
+| perf-guard | 324.6 | 406.2 | 413.8 |
+| cjpeg | 98.7 | 168.6 | 143.8 |

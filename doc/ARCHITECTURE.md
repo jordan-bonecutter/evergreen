@@ -27,7 +27,7 @@ Code days and the wasm32 tests.
 | Check | `check`, `borrows`, `areas`, `ownership`, `summary` | Moves, drops and references. Leaves one summary per routine: what it frees, writes and keeps |
 | Verify | `verifier`, `cell` | Runs each routine symbolically and hands every obligation to the prover. A routine of a generic is run once, with its parameters abstract. Then strips the proof instructions |
 | Prove | `prover`, `terms`, `classes`, `inequalities`, `elimination` | Bounded: equality classes, linear inequalities, a few case splits. It gives up rather than search |
-| Inline | `inline`, `chains`, `locals`, `pieces`, `repeats`, `sweep`, `flags`, `divisions`, `sinks`, `forward`, `selects` | Splices small routines into their callers and drops what nothing calls; a routine that calls nothing also goes into callers that are already large, even from inside a spliced routine, while its copies add at most `GROWTH` instructions. A function marked `#[no_inline]` is never spliced. A value whose flag is known in each arm of the `if` that made it has the test that follows moved into the arms (`joins`), which is what makes `try_index(i).unwrap()` one test; the comparison that made the flag stays right before its `if`, so it is one compare and jump. A chain of `&&` or `||` in a condition branches at each test, and a block nothing branches out of is dropped. A read of a copy reads the original while neither is written, and a copy out of a slot nothing writes is dropped. A float divided by a literal power of two is multiplied by its inverse. A load or store through a pointer that only ever points at one local becomes a copy. A struct slot whose address nobody takes is split into one slot per piece, so each can live in a register. Equal float literals share a slot, equal integer literals count as one value (so `3 * x` twice is computed once), and an operation on machine values that was already computed from the same operands is not computed again: an operation declared inside a machine type is taken to be a function of its operands, as the verifier takes it; a system call is not. A load is not repeated while no store, returning call or memory operation comes between it and an equal one. A write to a slot nothing reads is dropped. An `if` on a one-byte slot whose value is known on every path to it is replaced by the arm it takes, a branch to a block that is followed by such a test goes where the test would send it, and what follows a branch is dropped. An unsigned division or remainder by a literal becomes a shift or a mask when the literal is a power of two, and otherwise a multiplication by its inverse (`mul_high`, where the machine has one). A computation an early `return` does not need moves below it. An instruction whose result is only copied on writes where the copy went, and a literal moves next to the operation that takes it. A `!` of a comparison becomes the opposite comparison. A comparison whose only use is an `if` that just branches becomes its opposite (`==` and `!=` always, the orderings unless the type is a float), so the branch is one jump. A test that guards a call that never returns, as `unwrap` does, jumps over the call, and the work it guarded follows it. A literal that is the first operand of `add`, `mul`, `and`, `or`, `xor`, `eq` or `ne` on machine values becomes the second, so it can be an immediate. On a register machine, an `if` whose two arms do the same work on different operands becomes one copy of that work on operands picked by a conditional move (`selects`, the machine's `move_unless_zero`); an `if` that only picks a value stays a branch |
+| Inline | `inline`, `chains`, `locals`, `pieces`, `repeats`, `sweep`, `flags`, `divisions`, `sinks`, `forward`, `selects` | Splices small routines into their callers and drops what nothing calls; a routine that calls nothing also goes into callers that are already large, even from inside a spliced routine, while its copies add at most `GROWTH` instructions. A function marked `#[no_inline]` is never spliced. A value whose flag is known in each arm of the `if` that made it has the test that follows moved into the arms (`joins`), which is what makes `try_index(i).unwrap()` one test; the comparison that made the flag stays right before its `if`, so it is one compare and jump. A chain of `&&` or `||` in a condition branches at each test, and a block nothing branches out of is dropped. A read of a copy reads the original while neither is written, and a copy out of a slot nothing writes is dropped. A float divided by a literal power of two is multiplied by its inverse. A load or store through a pointer that only ever points at one local becomes a copy. A struct slot whose address nobody takes is split into one slot per piece, so each can live in a register. Equal float literals share a slot, equal integer literals count as one value (so `3 * x` twice is computed once), and an operation on machine values that was already computed from the same operands is not computed again: an operation declared inside a machine type is taken to be a function of its operands, as the verifier takes it; a system call is not. A load is not repeated while no store, returning call or memory operation comes between it and an equal one. A write to a slot nothing reads is dropped. An `if` on a one-byte slot whose value is known on every path to it is replaced by the arm it takes, a branch to a block that is followed by such a test goes where the test would send it, and what follows a branch is dropped. An unsigned division or remainder by a literal becomes a shift or a mask when the literal is a power of two, and otherwise a multiplication by its inverse (`mul_high`, where the machine has one). A computation an early `return` does not need moves below it. An instruction whose result is only copied on writes where the copy went, and a literal moves next to the operation that takes it. A `!` of a comparison becomes the opposite comparison. A comparison whose only use is an `if` that just branches becomes its opposite (`==` and `!=` always, the orderings unless the type is a float), so the branch is one jump. A test that guards a call that never returns, as `unwrap` does, jumps over the call, and the work it guarded follows it. An element at a literal index is the pointer plus a fixed offset. A literal that is the first operand of `add`, `mul`, `and`, `or`, `xor`, `eq` or `ne` on machine values becomes the second, so it can be an immediate. On a register machine, an `if` whose two arms do the same work on different operands becomes one copy of that work on operands picked by a conditional move (`selects`, the machine's `move_unless_zero`); an `if` that only picks a value stays a branch |
 | Emit | `backend`, `stack_backend` | Asks the machine for the bytes of each instruction and the platform for the file around them |
 
 A routine is checked and verified against the summaries and contracts of
@@ -56,8 +56,8 @@ routine for that type as before, when:
   around every call whose run lost one, remembered runs included, and a
   routine is not skipped when a run it sits in is marked, or when a type made
   in a marked run is reachable from the types of its slots;
-- the abstract routine calls, however indirectly, a bound's member, which
-  has no body to take a summary from;
+- the abstract routine calls, however indirectly, a bound's member in a way
+  that is not sealed (below);
 - the routine has a call whose references the borrow check could not tell
   apart, which only the verifier can settle;
 - the routine has more to prove or more calls than the abstract one;
@@ -66,6 +66,58 @@ routine for that type as before, when:
 
 Routines are still lowered, borrow-checked and emitted for each type.
 
+### A bound's member
+
+A member of a bound, called on an abstract type, has no body. Its summary is
+the worst a body could do to a proof and the least it could do to a borrow:
+it writes everything it is handed a writing reference to, whole, and it
+lends, ties and frees nothing. So the abstract proof never assumes a place
+the member could reach keeps its value, and `ensures self.inner ==
+old(self.inner)` after `self.inner.poke()` is refused in the generic itself
+(`tests/reject/bound_member_writes_receiver`).
+
+What the empty summary does not cover is a reference the member keeps or
+gives back. A call is *sealed*, and does not stop the skip, when
+
+- its result is zero-sized or of a type that holds no reference, and
+- each argument is zero-sized, or of a type that holds no reference, or is
+  the first argument and a reference to an abstract type (the receiver).
+
+Any other call to a bodiless member makes the routine, and every routine
+that calls it, verified again for each type, where the real member's summary
+is known.
+
+Why a sealed call is safe to verify once. The routine for a type runs the
+same instructions as the abstract one, so its proof is the abstract proof if
+each call in it may be assumed to do no more than the abstract proof assumed:
+
+- *contract.* The real member's `where` is no stronger and its `ensures` no
+  weaker than the trait's; that is proved when the `impl` is checked
+  (`tests/reject/allocator_contract_weaker`).
+- *writes.* A body writes only through references it holds. The arguments
+  hold none but the receiver. Through the receiver it reaches the receiver's
+  own bytes, which the abstract proof takes as written, and whatever the
+  references inside those bytes reach. The routine cannot name those: the
+  type is opaque to it. Another path of its own to the same bytes would be a
+  second reference beside a writing one, which the borrow check refuses where
+  the two are passed together
+  (`tests/reject/bound_member_receiver_is_argument`), for each type.
+- *references kept.* The result holds none and no argument but the receiver
+  holds one, so nothing the routine goes on to use can point into what the
+  member touched, and the member can store a reference nowhere but inside
+  the receiver. A member that returns one
+  (`tests/reject/bound_member_result_lends`) or takes one
+  (`tests/reject/bound_member_writes_sibling`) is not sealed.
+- *moves and drops.* These are the borrow check's, which still runs for
+  each type with the real summaries.
+
+So `self.alloc.allocate(bytes)` leaves `Vec<T>` verified once.
+
+A whole write in a loop costs the loop what it knew about the struct around
+the receiver: `for i in 0..self.items.len { self.inner.poke(self.items[i]) }`
+cannot prove the index, with a bound's member or any other method that
+writes `self.inner`. A `while` that reads `self.items.len` each time can.
+
 ## The compiler knows no machine
 
 There is no x86, wasm, ELF or Linux in `compiler/`. A target is a machine
@@ -73,6 +125,7 @@ and a platform, both Evergreen:
 
 ```
 machines/x86_64/        types, operators as bytes, registers, frame access
+machines/x86_64/v3/     what an x86_64 with AVX2 does differently
 machines/wasm32/
 platforms/x86_64-linux/ entry point, system calls, executable header
 platforms/wasm32-wasi/
@@ -94,6 +147,41 @@ from a call, is built where the result travels. The emitters call the
 machine's ideal functions (`load_frame`, `store_frame`, `call`,
 `jump_if_zero`, …) at compile time and write down the bytes they return.
 `doc/BASICS.md` shows how a machine defines an operator.
+
+### A narrower machine
+
+A machine is a directory, and a directory inside it is a narrower machine:
+`machines/x86_64/v3/` is the x86_64 that has AVX2, and `--machine x86_64/v3`
+picks it. `machine::name` is `name.evg` in that directory, or else in the one
+above, up to `machines/`. So a narrower machine holds only what differs: a
+file with a new name adds, a file with a name from above replaces, and
+nothing is copied. That lookup is all the compiler knows about it.
+
+The base machine is cut into files where narrowing is expected.
+`machines/x86_64/` has three such files, and `v3/` replaces each:
+
+| File | `x86_64` | `x86_64/v3` |
+|------|----------|-------------|
+| `simd.evg` | how an instruction on `xmm` registers is written: SSE | VEX, three operands, so no float or vector instruction is an SSE one and there is no switch between the two to pay for (no `vzeroupper` anywhere) |
+| `bits.evg` | `count_ones` as a loop | `popcnt` |
+| `cpu.evg` | nothing | `unfit`, the `cpuid` test of the level |
+| `has.evg` | `BYTE_SHUFFLE` and `WIDE_LANES` are false | true |
+
+and `v3/` adds `shuffle.evg`, `wide.evg` and `wide_lanes.evg`. A 32-byte
+vector needed nothing new from the compiler: it is a `float:` type of size 32,
+and the machine's `copy`, `load` and `store` are told the size.
+
+The library asks at compile time and nothing is decided while the program
+runs: `if machine::has::WIDE_LANES { … } else { … }` lowers one arm only, and
+a name from a module the machine lacks is never looked up in the other.
+The platform puts the machine's `unfit()` first in the program; when it is
+not empty, as on `x86_64/v3`, a processor that fails it gets a message and
+exit code 1 instead of an illegal instruction.
+
+A third machine, say `x86_64/v3/v4`: make the directory, replace `has.evg`
+and `cpu.evg`, add or replace what it does better, add a constant to every
+`has.evg` for what the library should ask about, and run the tests with
+`--machine x86_64/v3/v4`.
 
 `core/` is what every target shares and `std/` is the library; both are
 ordinary Evergreen, loaded from the directory given by `--root`.

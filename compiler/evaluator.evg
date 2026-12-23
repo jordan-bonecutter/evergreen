@@ -21,6 +21,7 @@ use op_info::OpInfo;
 use operator::*;
 use parser::Parser;
 use path::join;
+use path::parent;
 use roots::Roots;
 use scopes::Scopes;
 use signature::Signature;
@@ -67,11 +68,13 @@ type Evaluator = struct {
     flow: usize;
     returned: Value;
     tentative: bool;
+    sweeping: bool;
     lending: usize;
     constant: usize;
     constant_scope: usize;
     blame: usize;
     applied: usize;
+    reached: usize;
 };
 
 impl Evaluator {
@@ -108,11 +111,13 @@ impl Evaluator {
             flow: flow::NEXT,
             returned: Value::unit(),
             tentative: false,
+            sweeping: false,
             lending: TypeInfo::PERFECT,
             constant: 0,
             constant_scope: 0,
             blame: 0,
             applied: 0,
+            reached: 0,
         };
         evaluator.functions.push(FnInfo::new(0, 0));
         evaluator.ops.push(OpInfo { emit: Value::unit(), operands: Value::unit(), result: Value::unit(), clobbers: Value::unit(), branch: Option(usize)::none(), immediate: Option(usize)::none(), branch_immediate: Option(usize)::none(), count: 0, has_result: false, function: 0, opposite: Option(usize)::none(), asked: false, quotient: false, remainder: false, negation: false });
@@ -210,7 +215,8 @@ impl Evaluator {
         self.scopes.slots.try_index(slot).unwrap().state = Slot::BUSY;
         let item = self.tree.item(self.scopes.tables.try_index(self.scopes.all.try_index(scope).unwrap().table).unwrap().list, index);
         let applied = self.applied;
-        self.applied = 0;
+        self.applied = self.reached;
+        self.reached = 0;
         let value = self.item(item, scope, name);
         self.applied = applied;
         if self.flow == flow::RUNTIME {
@@ -229,6 +235,12 @@ impl Evaluator {
 
     mut method& declared() -> usize {
         let found = *self.tree.nodes.try_index(self.constant).unwrap();
+        let hops: usize = 0;
+        while found.kind == USE && hops < 8 {
+            self.resolve(Use::of(&found).path, self.at(self.constant));
+            found = *self.tree.nodes.try_index(self.constant).unwrap();
+            hops += 1;
+        }
         if found.kind != CONST || Let::of(&found).annotation == NONE {
             return 0;
         }
@@ -411,6 +423,9 @@ impl Evaluator {
         if is_directory(inner) {
             return Option(Value)::some(Value::directory(inner));
         }
+        if self.roots.narrows(directory) {
+            return self.enter(parent(directory), name, at);
+        }
         Option(Value)::none()
     }
 
@@ -447,7 +462,9 @@ impl Evaluator {
             return Option(Value)::none();
         }
         let abstract = self.types.all.try_index(id).unwrap().abstract;
+        self.reached = at;
         let own = if abstract { Option(Value)::none() } else { self.member(scope, name, at) };
+        self.reached = 0;
         if own.is_some() {
             return own;
         }
@@ -1293,15 +1310,47 @@ impl Evaluator {
         true
     }
 
-    method& call_name(declaration: usize, base: usize) -> str {
+    mut method& usual(id: usize, base: usize, index: usize) -> Value {
+        let declaration = *self.tree.declarations.try_index(self.functions.try_index(id).unwrap().declaration).unwrap();
+        let mark = self.scopes.locals.len;
+        let scope = self.scopes.open(self.functions.try_index(id).unwrap().scope, 0);
+        let before = self.tree.count(declaration.parameters) + index - self.tree.count(declaration.defaults);
+        for i in 0..before {
+            self.scopes.bind(scope, self.binding(declaration.parameters, i).name, *self.pending.try_index(base + i).unwrap());
+        }
+        let value = self.eval(self.tree.item(declaration.defaults, index), scope);
+        self.scopes.close(scope, mark);
+        value
+    }
+
+    mut method& written(id: usize, base: usize) -> usize {
+        let defaults = self.tree.declarations.try_index(self.functions.try_index(id).unwrap().declaration).unwrap().defaults;
+        let end = self.pending.len;
+        if defaults == Tree::EMPTY {
+            return end;
+        }
+        let left = self.tree.count(defaults);
+        while left != 0 && end > base {
+            let usual = self.usual(id, base, left - 1);
+            let given = *self.pending.try_index(end - 1).unwrap();
+            if usual.kind != Value::TYPE || given.kind != Value::TYPE || usual.id() != given.id() {
+                return end;
+            }
+            end -= 1;
+            left -= 1;
+        }
+        end
+    }
+
+    method& call_name(declaration: usize, base: usize, end: usize) -> str {
         let generic = self.tree.declarations.try_index(declaration).unwrap().generic;
         let text = "{self.tree.declarations.try_index(declaration).unwrap().name}";
         text.push(if generic { '<' } else { '(' });
-        for i in base..self.pending.len {
+        for i in base..end {
             if i != base {
                 text.push_str(", ");
             }
-            self.show(self.pending[i], &mut text);
+            self.show(*self.pending.try_index(i).unwrap(), &mut text);
         }
         text.push(if generic { '>' } else { ')' });
         text.leak()
@@ -1323,6 +1372,15 @@ impl Evaluator {
             return self.actual(at);
         }
         let wanted = self.tree.count(declaration.parameters);
+        if declaration.defaults != Tree::EMPTY && self.pending.len - base < wanted {
+            let defaults = self.tree.count(declaration.defaults);
+            let given = self.pending.len - base;
+            if wanted - given <= defaults {
+                for i in defaults + given - wanted..defaults {
+                    self.pending.push(self.usual(id, base, i));
+                }
+            }
+        }
         if wanted != self.pending.len - base {
             return self.error(at, "`{declaration.name}` takes {wanted} arguments, found {self.pending.len - base}");
         }
@@ -1405,7 +1463,7 @@ impl Evaluator {
             self.fail(at, "`break` outside of a loop");
         }
         if value.kind == Value::TYPE {
-            self.name_type(value, self.call_name(declaration, base));
+            self.name_type(value, self.call_name(declaration, base, self.written(id, base)));
         }
         if memoizable {
             self.memo.insert(key, value, self.types.merges != merges);
