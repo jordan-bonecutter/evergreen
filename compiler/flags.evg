@@ -1,0 +1,445 @@
+use evaluator::Evaluator;
+use inst::Inst;
+use join::Join;
+use place::Place;
+use program::Program;
+use routine::Routine;
+use sweep::Sweep;
+
+type Flags = struct {
+    flag: Vec(bool);
+    value: Vec(usize);
+    noted: Vec(bool);
+    listed: Vec(usize);
+    log: Vec(usize);
+    watch: Vec(usize);
+    leaves: Vec(usize);
+    beyond: Vec(usize);
+    wraps: Vec(bool);
+    left: Vec(bool);
+    opens: Vec(usize);
+    owners: Vec(usize);
+    joins: Vec(Join);
+    output: Vec(Inst);
+    depth: usize;
+    dead: bool;
+    changed: bool;
+    skipping: usize;
+    outer: usize;
+    skipped: usize;
+};
+
+impl Flags {
+    const NOTHING = usize::MAX;
+    const UNKNOWN = 2;
+    const UNSET = 3;
+    const NEAR = 6;
+
+    fn new() -> Self {
+        Self {
+            flag: Vec(bool)::new(),
+            value: Vec(usize)::new(),
+            noted: Vec(bool)::new(),
+            listed: Vec(usize)::new(),
+            log: Vec(usize)::new(),
+            watch: Vec(usize)::new(),
+            leaves: Vec(usize)::new(),
+            beyond: Vec(usize)::new(),
+            wraps: Vec(bool)::new(),
+            left: Vec(bool)::new(),
+            opens: Vec(usize)::new(),
+            owners: Vec(usize)::new(),
+            joins: Vec(Join)::new(),
+            output: Vec(Inst)::new(),
+            depth: 0,
+            dead: false,
+            changed: false,
+            skipping: 0,
+            outer: NOTHING,
+            skipped: 0,
+        }
+    }
+
+    mut method& survey(routine: &Routine) {
+        self.flag.clear();
+        self.value.clear();
+        self.noted.clear();
+        self.listed.clear();
+        self.log.clear();
+        self.watch.clear();
+        self.leaves.clear();
+        self.beyond.clear();
+        self.wraps.clear();
+        self.left.clear();
+        for slot in 0..routine.slots.len {
+            self.flag.push(routine.slots.index(slot).size == 1);
+            self.value.push(UNKNOWN);
+            self.noted.push(false);
+        }
+        for at in 0..routine.insts.len {
+            let inst = routine.insts.index(at);
+            if inst.kind == Inst::ADDRESS {
+                self.flag[inst.from.slot] = false;
+            }
+            self.watch.push(NOTHING);
+            self.leaves.push(UNSET);
+            self.beyond.push(0);
+            self.wraps.push(false);
+            self.left.push(false);
+        }
+        let closed: usize = NOTHING;
+        for at in 0..routine.insts.len {
+            let inst = routine.insts.index(at);
+            let before = closed;
+            closed = NOTHING;
+            if inst.opens() {
+                let owned = inst.kind == Inst::IF && before != NOTHING && self.wraps[before];
+                self.opens.push(at);
+                self.owners.push(if owned { before } else { NOTHING });
+            } else if inst.kind == Inst::ELSE {
+                let owner = *self.owners.last();
+                if owner != NOTHING {
+                    self.wraps[owner] = false;
+                }
+            } else if inst.kind == Inst::END {
+                let open = self.opens.pop().expect("`end` without a block");
+                self.owners.pop();
+                if routine.insts.index(open).kind == Inst::BLOCK {
+                    self.ahead(&routine.insts, open, at);
+                    closed = open;
+                }
+            } else if inst.kind == Inst::BRANCH {
+                self.left[self.opens[self.opens.len - 1 - inst.number]] = true;
+            }
+        }
+    }
+
+    mut method& ahead(insts: &Vec(Inst), open: usize, end: usize) {
+        let next = end + 1;
+        while next < insts.len && next - end <= NEAR && insts.index(next).kind < Inst::CALL {
+            next += 1;
+        }
+        if next + 2 >= insts.len || insts.index(next).kind != Inst::IF || !self.tracked(insts.index(next).from) {
+            return;
+        }
+        self.watch[open] = insts.index(next).from.slot;
+        if next != end + 1 {
+            return;
+        }
+        let second = insts.index(next + 1);
+        let third = insts.index(next + 2);
+        if second.kind == Inst::BRANCH && second.number != 0 && third.kind == Inst::END {
+            self.leaves[open] = 1;
+            self.beyond[open] = second.number;
+        } else if second.kind == Inst::ELSE && third.kind == Inst::BRANCH && third.number != 0 && insts.index(next + 3).kind == Inst::END {
+            self.leaves[open] = 0;
+            self.beyond[open] = third.number;
+        } else {
+            self.wraps[open] = true;
+        }
+    }
+
+    method& tracked(place: Place) -> bool {
+        place.offset == 0 && self.flag[place.slot]
+    }
+
+    mut method& decide(program: &mut Program, index: usize) -> bool {
+        self.survey(&program.routines[index]);
+        self.dead = false;
+        self.changed = false;
+        let insts = program.routines[index].insts.take();
+        for at in 0..insts.len {
+            let inst = insts[at];
+            if self.outer != NOTHING {
+                self.resume(inst);
+            } else if !self.dead || self.reached(inst) {
+                self.step(&program.bytes, inst, at);
+            }
+        }
+        if self.changed {
+            program.routines[index].insts = self.output.take();
+        } else {
+            program.routines[index].insts = insts;
+            self.output.clear();
+        }
+        self.changed
+    }
+
+    mut method& reached(inst: Inst) -> bool {
+        if self.skipping == 0 && (inst.kind == Inst::ELSE || inst.kind == Inst::END) {
+            return true;
+        }
+        self.changed = true;
+        if inst.opens() {
+            self.skipping += 1;
+        } else if self.skipping != 0 && inst.kind == Inst::END {
+            self.skipping -= 1;
+        }
+        false
+    }
+
+    mut method& step(bytes: &Vec(u8), inst: Inst, at: usize) {
+        let kind = inst.kind;
+        if kind == Inst::BLOCK {
+            self.block(inst, at);
+        } else if kind == Inst::LOOP {
+            for i in 0..self.listed.len {
+                self.set(self.listed[i], UNKNOWN);
+            }
+            self.joins.push(Join::new(kind, self.depth, 1, self.log.len));
+            self.depth += 1;
+            self.output.push(inst);
+        } else if kind == Inst::IF {
+            self.test(inst, at);
+        } else if kind == Inst::ELSE {
+            self.otherwise();
+        } else if kind == Inst::END {
+            self.close();
+        } else if kind == Inst::BRANCH {
+            self.branch(self.joins.len - 1 - inst.number);
+        } else {
+            self.output.push(inst);
+            self.dead = kind == Inst::RETURN;
+            if inst.defines() {
+                self.set(inst.to.slot, self.written(bytes, inst));
+            }
+        }
+    }
+
+    method& written(bytes: &Vec(u8), inst: Inst) -> usize {
+        if !self.tracked(inst.to) {
+            return UNKNOWN;
+        }
+        if inst.kind == Inst::LITERAL && inst.count == 1 {
+            return (bytes[inst.list] != 0) as usize;
+        }
+        if inst.kind == Inst::COPY && inst.size == 1 && self.tracked(inst.from) {
+            return self.value[inst.from.slot];
+        }
+        UNKNOWN
+    }
+
+    mut method& set(slot: usize, known: usize) {
+        if self.value[slot] == known {
+            return;
+        }
+        self.log.push(slot * 4 + self.value[slot]);
+        self.value[slot] = known;
+        if !self.noted[slot] {
+            self.noted[slot] = true;
+            self.listed.push(slot);
+        }
+    }
+
+    mut method& assume(slot: usize, known: usize) {
+        if slot != NOTHING {
+            self.set(slot, known);
+        }
+    }
+
+    mut method& undo(mark: usize) {
+        let at = self.log.len;
+        while at > mark {
+            at -= 1;
+            self.value[self.log[at] / 4] = self.log[at] % 4;
+        }
+    }
+
+    mut method& kill(mark: usize) {
+        self.kill_between(mark, self.log.len);
+    }
+
+    mut method& kill_between(from: usize, to: usize) {
+        for at in from..to {
+            self.value[self.log[at] / 4] = UNKNOWN;
+        }
+    }
+
+    method& rewritten(join: Join) -> bool {
+        for at in join.mark + 1..join.middle {
+            if self.log[at] / 4 == join.test {
+                return true;
+            }
+        }
+        false
+    }
+
+    method& watched(join: Join) -> usize {
+        if join.watch == NOTHING { UNKNOWN } else { self.value[join.watch] }
+    }
+
+    mut method& block(inst: Inst, at: usize) {
+        let join = Join::new(Inst::BLOCK, self.depth, 1, self.log.len);
+        if self.wraps[at] {
+            self.output.push(Inst::mark(Inst::BLOCK));
+            join.skip = self.depth;
+            join.depth += 1;
+            self.depth += 1;
+        }
+        join.watch = self.watch[at];
+        join.leaves = self.leaves[at];
+        join.beyond = self.beyond[at];
+        self.depth += 1;
+        self.output.push(inst);
+        self.joins.push(join);
+    }
+
+    mut method& test(inst: Inst, at: usize) {
+        let join = Join::new(Inst::IF, NOTHING, 0, self.log.len);
+        if self.tracked(inst.from) {
+            join.test = inst.from.slot;
+            join.taken = self.value[inst.from.slot];
+        }
+        join.alive = join.taken != 1;
+        if join.taken == UNKNOWN || self.left[at] {
+            join.depth = self.depth;
+            join.ends = 1;
+            self.depth += 1;
+            self.output.push(if join.taken == UNKNOWN { inst } else { Inst::mark(Inst::BLOCK) });
+        }
+        self.dead = join.taken == 0;
+        self.changed = self.changed || join.taken != UNKNOWN;
+        self.joins.push(join);
+        if join.taken == UNKNOWN {
+            self.assume(join.test, 1);
+        }
+    }
+
+    mut method& resume(inst: Inst) {
+        let join = Join::new(Inst::IF, self.outer, 1, self.log.len);
+        join.test = inst.from.slot;
+        join.taken = if self.dead { 0 } else { self.value[join.test] };
+        join.entries = self.skipped;
+        join.alive = join.taken != 1 && !self.dead;
+        self.outer = NOTHING;
+        if join.taken == UNKNOWN {
+            join.depth = self.depth;
+            join.ends = 2;
+            self.depth += 1;
+            self.output.push(inst);
+        }
+        self.dead = join.taken == 0;
+        self.changed = self.changed || join.taken != UNKNOWN;
+        self.joins.push(join);
+        if join.taken == UNKNOWN {
+            self.set(join.test, 1);
+        }
+    }
+
+    mut method& otherwise() {
+        let last = self.joins.len - 1;
+        let join = self.joins[last];
+        self.joins[last].other = true;
+        self.joins[last].alive = join.taken != 0 && !self.dead;
+        self.dead = join.taken == 1;
+        if join.taken == UNKNOWN {
+            self.joins[last].middle = self.log.len;
+            self.undo(join.mark);
+            self.output.push(Inst::mark(Inst::ELSE));
+            self.assume(join.test, 0);
+        }
+    }
+
+    mut method& close() {
+        self.straighten();
+        if self.joins.last().kind == Inst::BLOCK && !self.dead {
+            self.fall();
+        }
+        let join = self.joins.pop().expect("`end` without a block");
+        for i in 0..join.ends {
+            self.output.push(Inst::mark(Inst::END));
+        }
+        self.depth -= join.ends;
+        let merged = join.entries != 0;
+        let open = join.kind == Inst::IF && join.taken == UNKNOWN;
+        if open && !join.other && self.dead && !merged {
+            self.undo(join.mark);
+            self.assume(join.test, 0);
+        } else if open && join.other && self.dead && join.alive && !merged {
+            self.undo(join.mark);
+            self.kill_between(join.mark, join.middle);
+            if join.test != NOTHING && !self.rewritten(join) {
+                self.set(join.test, 1);
+            }
+        } else if merged || join.skipped != 0 || (open && join.alive) {
+            self.kill(join.mark);
+        }
+        self.dead = self.dead && !merged && !join.alive;
+        if join.kind == Inst::IF && merged {
+            self.assume(join.test, UNKNOWN);
+        }
+        if join.kind == Inst::BLOCK && !self.dead && join.agree < UNKNOWN {
+            self.set(join.watch, join.agree);
+        }
+        if join.skip != NOTHING {
+            self.outer = join.skip;
+            self.skipped = join.skipped;
+        }
+    }
+
+    mut method& straighten() {
+        let last = self.joins.len - 1;
+        let join = self.joins[last];
+        if !self.dead || join.kind == Inst::LOOP || join.entries == 0 || join.ends == 0 || join.depth + 1 != self.depth || self.output.len == 0 {
+            return;
+        }
+        let jump = self.output[self.output.len - 1];
+        if jump.kind == Inst::BRANCH && jump.number == 0 {
+            self.output.pop();
+            self.joins[last].entries -= 1;
+            self.dead = false;
+            self.changed = true;
+        }
+    }
+
+    mut method& fall() {
+        let last = self.joins.len - 1;
+        let join = self.joins[last];
+        let known = self.watched(join);
+        if join.leaves == known || (join.skip != NOTHING && known == 0) {
+            self.branch(last);
+        } else {
+            self.joins[last].agree = meet(join.agree, known);
+        }
+    }
+
+    mut method& branch(target: usize) {
+        let join = self.joins[target];
+        let known = if join.kind == Inst::BLOCK { self.watched(join) } else { UNKNOWN };
+        self.dead = true;
+        if join.leaves == known {
+            self.arrive(target - join.beyond);
+            self.changed = true;
+        } else if join.skip != NOTHING && known == 0 {
+            self.output.push(Inst::branch(self.depth - 1 - join.skip));
+            self.joins[target].skipped += 1;
+            self.changed = true;
+        } else {
+            self.arrive(target);
+        }
+    }
+
+    mut method& arrive(target: usize) {
+        let join = self.joins[target];
+        self.output.push(Inst::branch(self.depth - 1 - join.depth));
+        if join.kind != Inst::LOOP {
+            self.joins[target].entries += 1;
+            self.joins[target].agree = meet(join.agree, self.watched(join));
+        }
+    }
+}
+
+fn meet(agreed: usize, known: usize) -> usize {
+    if agreed == Flags::UNSET || agreed == known { known } else { Flags::UNKNOWN }
+}
+
+fn decide(evaluator: &mut Evaluator, program: &mut Program) {
+    let flags = Flags::new();
+    let sweep = Sweep::new();
+    for index in 0..program.routines.len {
+        if flags.decide(program, index) {
+            sweep.unwritten(&mut program.routines[index]);
+            sweep.unread(evaluator, &mut program.routines[index], &program.arguments);
+        }
+    }
+}
