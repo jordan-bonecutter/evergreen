@@ -270,7 +270,7 @@ argument. That is what makes the definition mean something: `prop liar(n) =
 
 ### 6. Induction
 
-The solver never does induction on its own. You do it, in one of three
+The solver never does induction on its own. You do it, in one of four
 places. They are all the same argument:
 
 > it is true at the start, and every step keeps it true, so it is always true.
@@ -316,8 +316,34 @@ Inside `by` nobody may assume the fact. The struct cannot be copied, and a
 call cannot take an argument through which the callee could reach it, under
 any name. A read through another name for it learns nothing.
 
-There is no induction over a number without a loop to carry it: `lemma` is
-not implemented.
+**`lemma`.** Induction over a number with no loop to carry it.
+
+```evg
+lemma twice(n: usize, total: usize) where total == 2 * n ensures total >= n {
+    if n == 0 {
+        return;
+    }
+    twice(n - 1, total - 2);
+}
+```
+
+A `lemma` is written as a function that returns nothing, and it is never
+run: a call proves the `where`, learns the `ensures`, and leaves no code,
+not even for its arguments. Its body is the proof, checked like any body.
+The first parameter is the measure. A call to itself must pass a first
+argument that is not negative and is smaller than its own, so the calls end
+and the callee's `ensures` is the induction hypothesis. Because it is never
+run it has no loops and no assignments, takes nothing it could write
+through, and calls only lemmas; two lemmas cannot call each other. Each of
+these would let `ensures false` be proven by code that never returns.
+
+A proof by cases returns in every case, one `if` each, which keeps every
+goal small. `std::utf8::joined` (two valid runs copied end to end are
+valid) and `std::utf8::cut` (a valid run cut before a byte that starts a
+character is valid) are written this way.
+
+Not there yet: `Integer` parameters, and an `if` on a proposition. The
+parameters are machine numbers and the `if`s are ordinary conditions.
 
 ### 7. `trustme`
 

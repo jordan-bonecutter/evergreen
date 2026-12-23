@@ -652,7 +652,7 @@ String)` on each hole. Write `\{` for a brace.
 | `std::option` | `Option<T>`: `some`, `none`, `is_some`, `unwrap`, `expect`, `or`, `take` |
 | `std::vec` | `Vec<T>`: `filled`, `push`, `pop`, `v[i]`, `last`, `insert`, `remove`, `swap`, `sort`, `sort_descending`, `sort_by(less)`, `binary_search`, `sum`, `iter`, `copy`, `dedup`, `==`, `hash` |
 | `std::search` | `partition_point(T, Key, before)`: a binary search of a `Vec(T)` for the first item that is not `before` a key |
-| `std::utf8` | `prop utf8(bytes, len)`: RFC 3629, defined on the last scalar and the rest. `valid(text: str) -> bool ensures result => utf8(text.data, text.len)`, proven; a function that needs it says `where utf8(text.data, text.len)` |
+| `std::utf8` | `prop utf8(bytes, len)`: RFC 3629, defined on the last scalar and the rest. `valid(text: str) -> bool ensures result => utf8(text.data, text.len)`, proven; a function that needs it says `where utf8(text.data, text.len)`. Lemmas `joined` (a valid run copied after a valid run) and `cut` (a valid run cut before a lead byte) |
 | `std::iter` | `fold(items, start, f)` over any `Iterator<T>` with any `Call2<A, T, A>`. The rest are still built once from types and a named function: `collect(I, U, f)`, `max_of(I, U, f)`, and `collect_with`, `sum_with`, `count_with`, whose function takes a context first. `const ranges = collect(Split, Range, Range::parse);` |
 | `std::call`, `std::call2`, `std::bound` | `Call<A, R>`, `Call2<A, B, R>`, and `bind(f, context)`: `f` with its first argument kept |
 | `std::iterator` | `Iterator<T>`: `next() -> Option(T)`, implemented by `Split`, `SplitStr` and `VecIter<T>` |

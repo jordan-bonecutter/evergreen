@@ -174,6 +174,7 @@
   "ensures"
   "fact"
   "prop"
+  "lemma"
   "forall"
   "update"
   "with"

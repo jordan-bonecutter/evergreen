@@ -1,5 +1,6 @@
 use applied::Applied;
 use builtin;
+use declaration::Declaration;
 use encode::encode;
 use evaluator::Evaluator;
 use flow;
@@ -77,6 +78,10 @@ type Lowering = struct {
     recurring: Vec(usize);
     bases: Vec(usize);
     strays: Vec(Option(usize));
+    lemma: Option(usize);
+    proving: bool;
+    leaning: Vec(usize);
+    leaned: Vec(usize);
 };
 
 impl Lowering {
@@ -137,6 +142,10 @@ impl Lowering {
             recurring: Vec(usize)::new(),
             bases: Vec(usize)::new(),
             strays: Vec(Option(usize))::new(),
+            lemma: Option(usize)::none(),
+            proving: false,
+            leaning: Vec(usize)::new(),
+            leaned: Vec(usize)::new(),
         }
     }
 
@@ -496,7 +505,14 @@ impl Lowering {
         self.diverged.place = self.slot(self.diverged.ty, declaration.at);
         let relayed = self.relays.get(&id).is_some();
         let end = if relayed { self.relayed_at(id, declaration.at) } else { declaration.at };
+        if declaration.lemma {
+            self.stated(id, declaration, signature);
+        }
         let value = if relayed { self.relay(id, signature, end) } else { self.block(declaration.body, signature.result) };
+        if declaration.lemma {
+            self.lemma = Option(usize)::none();
+            self.erase();
+        }
         if !self.is_never(value.ty) {
             self.give(value, end);
         }
@@ -1384,6 +1400,7 @@ impl Lowering {
         } else if self.ghost {
             self.fail(at, "a proposition cannot call `{self.name(function)}`");
         } else {
+            self.leans(function, base, at);
             let inst = Inst::invoke(Inst::CALL, self.request(function), list, count, result.place, result_size);
             inst.offset = self.granted as usize;
             self.emit(inst, returned, at);
@@ -1462,6 +1479,93 @@ impl Lowering {
         }
         let found = self.evaluator.named.get(&inner);
         if found.is_some() { Option(usize)::some(*found.unwrap()) } else { Option(usize)::none() }
+    }
+
+    mut method& stated(id: usize, declaration: Declaration, signature: Signature) {
+        if declaration.result != NONE {
+            self.fail(declaration.at, "a `lemma` returns nothing");
+        }
+        if signature.parameters.count == 0 || !self.numeric(self.evaluator.parameter(signature, 0), declaration.at) {
+            self.fail(declaration.at, "the first parameter of a `lemma` is the number its calls to itself make smaller");
+        }
+        for i in 0..signature.parameters.count {
+            if self.writes(self.evaluator.parameter(signature, i)) {
+                self.fail(declaration.at, "a `lemma` is never run, so it takes nothing it could write through");
+            }
+        }
+        self.lemma = Option(usize)::some(id);
+        self.insts.push(Inst::mark(Inst::GHOST));
+    }
+
+    mut method& erase() {
+        let kept: usize = 0;
+        for i in 0..self.insts.len {
+            let inst = *self.insts.try_index(i).unwrap();
+            if kept == 0 || (inst.kind != Inst::GHOST && inst.kind != Inst::REAL) {
+                *self.insts.try_index(kept).unwrap() = inst;
+                kept += 1;
+            }
+        }
+        self.insts.truncate(kept);
+        self.insts.push(Inst::mark(Inst::REAL));
+    }
+
+    method& is_lemma(function: usize) -> bool {
+        self.evaluator.tree.declarations.try_index(self.evaluator.functions.try_index(function).unwrap().declaration).unwrap().lemma
+    }
+
+    mut method& proven(function: usize, arguments: usize, at: usize) -> Operand {
+        if self.ghost {
+            self.fail(at, "a `lemma` is called as a statement, not inside a proposition");
+        }
+        if self.lemma.is_none() {
+            self.insts.push(Inst::mark(Inst::GHOST));
+        }
+        self.proving = true;
+        let made = self.direct(function, arguments, at);
+        if self.lemma.is_none() {
+            self.insts.push(Inst::mark(Inst::REAL));
+        }
+        made
+    }
+
+    mut method& leans(function: usize, base: usize, at: usize) {
+        if self.is_lemma(function) != self.proving {
+            self.fail(at, "a `lemma` is called by its name, as a statement");
+        }
+        self.proving = false;
+        if self.lemma.is_none() {
+            return;
+        }
+        let own = self.lemma.unwrap();
+        if !self.is_lemma(function) {
+            self.fail(at, "a `lemma` is never run, so it calls only lemmas, not `{self.name(function)}`");
+        }
+        if function == own {
+            let passed = *self.operands.try_index(base).unwrap();
+            let measure = self.locals.try_index(0).unwrap().operand;
+            self.ghost = true;
+            let zero = self.constant(Value::count(0), at);
+            let smaller = self.related(AND, self.related(LE, zero, passed, at), self.related(LT, passed, measure, at), at);
+            self.emit(Inst::claim(self.frame(smaller, at), Inst::SMALLER), smaller.ty, at);
+            self.ghost = false;
+            return;
+        }
+        if self.reaches(function, own) {
+            self.fail(at, "`{self.name(function)}` and `{self.name(own)}` would prove each other");
+        }
+        self.leaning.push(own);
+        self.leaned.push(function);
+    }
+
+    method& reaches(from: usize, to: usize) -> bool {
+        for i in 0..self.leaning.len {
+            let next = *self.leaned.try_index(i).unwrap();
+            if *self.leaning.try_index(i).unwrap() == from && (next == to || self.reaches(next, to)) {
+                return true;
+            }
+        }
+        false
     }
 
     mut method& direct(function: usize, arguments: usize, at: usize) -> Operand {
@@ -2159,6 +2263,9 @@ impl Lowering {
         if self.is_prop(callee.id()) {
             return self.unfold(callee.id(), call.arguments, at);
         }
+        if self.is_lemma(callee.id()) {
+            return self.proven(callee.id(), call.arguments, at);
+        }
         if self.evaluator.templated(callee.id()).is_some() {
             return self.inferred(callee.id(), call.arguments, at);
         }
@@ -2525,6 +2632,9 @@ impl Lowering {
         }
         if kind == UNPACK {
             return self.unpack(Unpack::of(&found), at);
+        }
+        if self.lemma.is_some() && (kind == ASSIGN || kind == WHILE || kind == FOR || kind == EACH || kind == UPDATE) {
+            self.fail(at, "a `lemma` is never run, so it has no assignments and no loops");
         }
         if kind == ASSIGN {
             let assign = Assign::of(&found);
