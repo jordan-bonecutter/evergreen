@@ -1415,6 +1415,18 @@ impl Verifier {
         values
     }
 
+    mut method& freeze(spot: Spot) {
+        let live = self.read(spot, self.lowering.raw);
+        let values = self.contents(self.behind_spot(spot));
+        let frozen = self.prover.fresh("pointer");
+        let region = self.region(1, true);
+        self.aim(frozen, Spot { region: region, offset: 0 });
+        self.valued = true;
+        self.remember(Cell { region: region, offset: 0, size: FAR, term: values, ty: self.lowering.integer, kind: Cell::VALUES });
+        self.know(self.prover.equal(self.run(frozen), self.run(live)));
+        self.write(spot, self.lowering.raw, frozen);
+    }
+
     mut method& valued_at(values: usize, index: usize) -> usize {
         let arguments = Vec(usize)::new();
         arguments.push(values);
@@ -1782,6 +1794,8 @@ impl Verifier {
             self.write(self.spot(inst.to), self.lowering.meta, found);
         } else if kind == Inst::NARROW {
             self.narrow(inst);
+        } else if kind == Inst::LENGTH && inst.number == Inst::FROZEN {
+            self.freeze(self.spot(inst.to));
         } else if kind == Inst::LENGTH {
             let pointer = self.read(self.instance(inst).spot, self.lowering.raw);
             let term = if inst.number == Inst::VALUES { self.contents(self.behind_spot(self.instance(inst).spot)) } else { self.run(pointer) };

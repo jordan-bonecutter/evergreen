@@ -491,6 +491,40 @@ What it costs in precision:
 A program with no such struct pays nothing: every check above is skipped
 when no fact reads through a reference.
 
+## Markers
+
+`@name;` is a statement that names the point where it stands. It makes no
+code. A proposition after it, in the same block or one inside it, can read
+things as they were there:
+
+```evg
+@clean;
+to[k] = 7;
+fact before = at(clean, zeros(to, k));
+fact same = forall(i: Integer) where 0 <= i && i < k { to[i] == (to@clean)[i] };
+```
+
+- `at(name, proposition)` is the proposition as it stood at the marker.
+- `x@name` is the value of `x` at the marker. It binds like a field, so the
+  value behind a reference is `(*count)@name`.
+- `old(x)` is the same thing for the point where the function starts.
+
+What is read at a marker is a value, so what is known of it never ends,
+while a fact about the live bytes still ends at the write. A pointer to a
+run read at a marker (`to@clean`, or a `str` or a view holding one) comes
+with the run's values as they were there, and indexing it reads those. Any
+other reference read at a marker is refused, because it would point at
+what is there now: read what it points to instead.
+
+How it works: the read is checked as if it were written at the marker, and
+its result kept in a ghost local. So it sees only the names in scope at the
+marker, and it costs what the same proposition written there would cost. A
+marker nothing reads costs nothing.
+
+Scope: a marker is visible like a `let`. One inside an `if` or a loop body
+cannot be read after it, where not every path passed it; inside a loop body
+it means this pass. A marker before a loop can be read inside the loop.
+
 ## Floats
 
 In a proposition two floats may only be the same value (`==`, the same bits,

@@ -959,6 +959,11 @@ impl Parser {
             }
             return self.tree.add(Node { kind: LET, at: at, payload: self.binding() });
         }
+        if self.eat("@") {
+            let name = self.name();
+            self.expect(";");
+            return self.tree.add(Node { kind: MARKER, at: at, payload: Marker { name: name } });
+        }
         if self.eat("while") {
             return self.loop_while(at);
         }
@@ -1148,6 +1153,15 @@ impl Parser {
         self.tree.list(&arguments)
     }
 
+    mut method& recalled(value: usize, at: usize) -> usize {
+        let name = self.name();
+        let arguments = Vec(usize)::new();
+        arguments.push(self.tree.bound("", self.tree.named(name, at), at));
+        arguments.push(self.tree.bound("", value, at));
+        let callee = self.tree.named("@", at);
+        self.tree.add(Node { kind: CALL, at: at, payload: Call { callee: callee, arguments: self.tree.list(&arguments) } })
+    }
+
     mut method& postfix(literals: bool) -> usize {
         let value = self.primary();
         while true {
@@ -1165,6 +1179,8 @@ impl Parser {
             } else if self.eat("::") {
                 let name = self.name();
                 value = self.tree.add(Node { kind: PATH, at: at, payload: Access { base: value, name: name } });
+            } else if self.eat("@") {
+                value = self.recalled(value, at);
             } else if self.eat("[") {
                 let index = self.expression();
                 if self.eat("..") {
