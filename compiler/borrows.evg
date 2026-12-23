@@ -275,7 +275,9 @@ impl Borrows {
         }
         if !self.quiet && self.summaries.try_index(index).unwrap().size() != 0 && self.destructs(lowering, index) {
             let function = lowering.evaluator.functions.try_index(*lowering.queue.try_index(index).unwrap()).unwrap().declaration;
-            lowering.fail(lowering.evaluator.tree.declarations.try_index(function).unwrap().at, "a `drop` cannot use the references its value holds");
+            let ty = lowering.program.routines.try_index(index).unwrap().slots.try_index(0).unwrap().ty;
+            let held = lender(lowering, ty);
+            lowering.fail(if held != 0 { held } else { lowering.evaluator.tree.declarations.try_index(function).unwrap().at }, "the `drop` of `{lowering.show(ty)}` cannot use the references its value holds");
         }
         self.record(index);
     }
@@ -1893,4 +1895,18 @@ impl Borrows {
         let why = self.why(lowering, self.areas.all.try_index(loan.origin).unwrap().slot);
         lowering.fail(at, "{holder} still holds a reference to {target}, whose storage has been moved, dropped, reallocated or freed{why}");
     }
+}
+
+fn lender(lowering: &mut Lowering, ty: usize) -> usize {
+    let info = *lowering.evaluator.types.all.try_index(ty).unwrap();
+    let found: usize = 0;
+    for i in 0..if info.kind == TypeInfo::STRUCT { lowering.evaluator.tree.count(info.body) } else { 0 } {
+        let field = lowering.evaluator.types.field(info.fields, i).ty;
+        if found == 0 && lowering.kind(field) == TypeInfo::REF {
+            found = lowering.evaluator.tree.nodes.try_index(lowering.evaluator.binding(info.body, i).value).unwrap().at;
+        } else if found == 0 && lowering.lends(field) {
+            found = lender(lowering, field);
+        }
+    }
+    found
 }

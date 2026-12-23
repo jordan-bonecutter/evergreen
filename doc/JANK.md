@@ -5,7 +5,6 @@ leave after one run.
 
 ## Open
 
-- A `drop` that uses a reference its value holds is refused at a line inside `std/vec.evg` (`tests/reject/allocator_drop_uses_reference`), not at the user's type. wrong-message. open.
 - `Vec::truncate` promises nothing about `len`. An `ensures` proved through early returns and a `fact` before the `needs_drop` loop costs self-compile +24M (+0.35%), almost all of it the restructured body in every `Vec` instance, so it was not kept. `std/vec.evg`. workaround-forcing. open.
 - A function given for a trait whose `call` has an `ensures` is proven against it, but each use of the generic is verified against the function's own contract, so a function without the `ensures` is refused at the generic's `ensures`, not at the use (LAMBDAS.md open 6). wrong-message, workaround-forcing. open.
 - A generic function whose type parameter appears only in its result cannot be called without it (`OneOf` aliases). `std/async/`. workaround-forcing. open.
@@ -30,3 +29,4 @@ leave after one run.
 
 - The seed resolved a bare call `operation(..)` inside an `impl` to the method of that name; like stage2 it now skips members taking `self`, so a free function may share a name with a method. `tests/free_function_shares_member_name`.
 - A broken struct fact named a line of the declaring file (`cannot prove the fact at ./std/rc.evg:9:53`); it names the fact and the type now (``cannot prove the fact `count_is_accurate` of `shared(Counted(usize))` ``). Self-compile +5.0M.
+- A `drop` using a reference its value holds was refused at `std/vec.evg`'s `drop`; it points at the field holding the reference now (``the `drop` of `Vec<u8, Counting>` cannot use the references its value holds``). Self-compile +5.3M.
