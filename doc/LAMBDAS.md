@@ -135,7 +135,7 @@ as its captures and lives where it is put; nothing allocates.
    wasm module, and a rule for what an unknown callee writes.
 4. **`type Out;`** in a trait. Without it a combinator carries its result
    type as a parameter: `Map<A, T, U, F>` where `Map<A, F>` would do.
-5. **Bounds on an `impl`** are ignored; they go on the type.
+5. **Bounds on an `impl`** are refused; they go on the type.
 6. **A generic method** still needs its type arguments: `x.m<A>(y)`.
 7. A trait with an `ensures` on `call`, given a function that has none of
    its own, is refused where the generic is used, because each use is still
