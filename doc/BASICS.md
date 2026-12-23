@@ -706,6 +706,7 @@ String)` on each hole. Write `\{` for a brace.
 | `std::random` | `fill(bytes, count)`: random bytes from the system (`getrandom`, `random_get`); false when it has none |
 | `std::uuid` | `Uuid`: 16 bytes. `parse` (an `Option`; the 8-4-4-4-12 text only), `"{id}"`, `text` (an `array(u8, 36)`), `version`, `variant`, `v4()`, `v7(unix_milliseconds)`, both an `Option`, and `v4_from(random)`, `v7_from(unix_milliseconds, random)`, `unix_milliseconds`, `==`, `<`, `hash` |
 | `std::regex` | `Regex::compile(pattern)`: RE2 syntax on bytes, matched in time linear in the text (Pike VM, leftmost-first). Gives a `Result<Regex, Error>` (`"{error}"` names the fault and its byte). `is_match`, `find` (a `Span`, `span.of(text)`), `captures` (`get(group)`, an `Option(Span)`), `matches` (`for` every match). Literals, `.`, `[a-z]`, `[^…]`, `[[:alpha:]]`, `\d \w \s` and capitals, `\xHH`, `^ $ \A \z \b \B`, `\|`, `( )`, `(?: )`, `* + ? {n} {n,} {n,m}` and lazy `?`. At most 15 groups and 2048 instructions. No Unicode classes, flags or named groups; `.` and classes match one byte, `\xHH` is a byte |
+| `std::ui` | wasm32-web only. `app::App<M>` (`update(message, event)`, `view() -> Node<M>`), `app::run(app)`, `node::Node<M>`, `event::Event`. See `doc/UI.md` |
 | `std::time` | see Time |
 | `core::integer` | `power(T)`, `digit_counter(T)`: `const pow = power(u64);` |
 

@@ -1,0 +1,90 @@
+export async function run(program, root, host = globalThis) {
+    const document = root.ownerDocument;
+    const nodes = new Map([[0, root]]);
+    const ids = new WeakMap([[root, 0]]);
+    const timers = new Map();
+    const events = [];
+    const decoder = new TextDecoder();
+    let memory, wake, event, field, line = '';
+    const bytes = (at, len) => new Uint8Array(memory.buffer, at, len);
+    const text = (at, len) => decoder.decode(bytes(at, len));
+    const deliver = (happened) => {
+        events.push({ id: ids.get(happened.currentTarget), happened });
+        wake?.();
+    };
+    const forget = (node) => {
+        const id = ids.get(node);
+        host.clearInterval(timers.get(id));
+        timers.delete(id);
+        nodes.delete(id);
+        node.childNodes.forEach(forget);
+    };
+    const web = {
+        write(fd, at, len) {
+            const lines = (line + text(at, len)).split('\n');
+            line = lines.pop();
+            lines.forEach((whole) => (fd === 2 ? console.error : console.log)(whole));
+            return len;
+        },
+        exit(code) {
+            throw new Error(`the program exited with ${code}`);
+        },
+        clock: (which) => BigInt(Math.round((which === 0 ? Date.now() : performance.now()) * 1e6)),
+        random(at, len) {
+            crypto.getRandomValues(bytes(at, len));
+            return len;
+        },
+        create(id, tag, len) {
+            const node = document.createElement(text(tag, len));
+            nodes.set(id, node);
+            ids.set(node, id);
+        },
+        set_text(id, at, len) {
+            const node = nodes.get(id);
+            if (node.firstChild?.nodeType === 3) node.firstChild.data = text(at, len);
+            else node.insertBefore(document.createTextNode(text(at, len)), node.firstChild);
+        },
+        set_attribute(id, name, name_len, at, len) {
+            const node = nodes.get(id);
+            const key = text(name, name_len);
+            if (!(key in node)) return node.setAttribute(key, text(at, len));
+            const value = typeof node[key] === 'boolean' || text(at, len);
+            if (node[key] !== value) node[key] = value;
+        },
+        remove_attribute(id, name, len) {
+            const node = nodes.get(id);
+            const key = text(name, len);
+            if (key in node) node[key] = typeof node[key] === 'boolean' ? false : '';
+            else node.removeAttribute(key);
+        },
+        insert: (parent, child, before) => nodes.get(parent).insertBefore(nodes.get(child), before === 0 ? null : nodes.get(before)),
+        remove(id) {
+            const node = nodes.get(id);
+            node.remove();
+            forget(node);
+        },
+        listen: (id, name, len) => nodes.get(id).addEventListener(text(name, len), deliver),
+        timer(id, milliseconds) {
+            host.clearInterval(timers.get(id));
+            timers.delete(id);
+            if (milliseconds > 0) {
+                timers.set(id, host.setInterval(() => nodes.get(id).dispatchEvent(new host.Event('tick')), milliseconds));
+            }
+        },
+        wait: new WebAssembly.Suspending(async () => {
+            while (events.length === 0) await new Promise((resolve) => (wake = resolve));
+            const next = events.shift();
+            event = next.happened;
+            return next.id;
+        }),
+        event_field(name, len) {
+            const key = text(name, len);
+            field = new TextEncoder().encode(String(event[key] ?? event.target?.[key] ?? ''));
+            return field.length;
+        },
+        event_read: (at, len) => bytes(at, len).set(field.subarray(0, len)),
+    };
+    const { instance } = await WebAssembly.instantiate(program, { web });
+    memory = instance.exports.memory;
+    return WebAssembly.promising(instance.exports._start)();
+}
