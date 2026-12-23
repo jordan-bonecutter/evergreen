@@ -7,6 +7,10 @@ use std::jpeg::colour::grey_row;
 use std::jpeg::colour::rgb_row;
 use std::jpeg::colour::ycc_row;
 use std::jpeg::colour::ycc_row_halved;
+use std::jpeg::deep::Deep;
+use std::jpeg::deep::grey_pixels;
+use std::jpeg::deep::rgb_pixels;
+use std::jpeg::deep::ycc_pixels;
 use std::jpeg::frame::Frame;
 use std::jpeg::idct::idct;
 use std::jpeg::plane::Plane;
@@ -20,16 +24,18 @@ type Picture = struct {
     streamed: Option(Image);
     spectrum: Spectrum;
     smooth: bool;
+    layered: bool;
+    deep: bool;
 };
 
 impl Picture {
-    fn new(frame: Frame, progressive: bool, smooth: bool) -> Picture {
+    fn new(frame: Frame, progressive: bool, smooth: bool, deep: bool) -> Picture {
         let planes = Vec(Plane)::new();
         for at in 0..frame.components.len {
             planes.push(Plane::new(0, 0));
         }
-        let spectrum = Spectrum::new(&frame, progressive);
-        Picture { frame: frame, planes: planes, streamed: Option(Image)::none(), spectrum: spectrum, smooth: smooth }
+        let spectrum = Spectrum::new(&frame, progressive || deep, deep);
+        Picture { frame: frame, planes: planes, streamed: Option(Image)::none(), spectrum: spectrum, smooth: smooth, layered: progressive, deep: deep }
     }
 
     method& is_whole() -> bool {
@@ -168,7 +174,10 @@ impl Picture {
                     for dx in 0..across {
                         let column = unit % columns * across + dx;
                         let row = unit / columns * down + dy;
-                        let done = if !scan.is_dc() {
+                        let done = if !self.layered {
+                            self.spectrum.dc_first(part.component, column, row, &mut bits, &part.dc, predictions.try_index(at).unwrap(), 0)
+                                && self.spectrum.ac_first(part.component, column, row, &mut bits, &part.ac, 1, 63, 0, &mut run)
+                        } else if !scan.is_dc() {
                             if scan.high == 0 {
                                 self.spectrum.ac_first(part.component, column, row, &mut bits, &part.ac, scan.start, scan.end, scan.low, &mut run)
                             } else {
@@ -276,7 +285,55 @@ impl Picture {
             && red.across == blue.across && red.down == blue.down
     }
 
+    mut method& deep_image(transform: u8) -> Option(Image) {
+        let planes = Vec(Deep)::new();
+        let coefficients: array(i32, 64) = [0; 64];
+        for index in 0..self.frame.components.len {
+            let component = *self.frame.components.try_index(index).unwrap();
+            let columns = self.frame.columns() * component.across;
+            let rows = self.frame.rows() * component.down;
+            let plane = Deep::new(columns * 8, rows * 8);
+            let quant = self.spectrum.quant(index);
+            for row in 0..rows {
+                for column in 0..columns {
+                    self.spectrum.dequantized_wide(index, column, row, &quant, &mut coefficients);
+                    plane.idct(&coefficients, column, row);
+                }
+            }
+            planes.push(plane);
+        }
+        let made = self.blank(transform);
+        if made.is_none() {
+            return made;
+        }
+        let image = made.unwrap();
+        let width = self.frame.width;
+        let lines = Vec(Vec(i64))::new();
+        for index in 0..planes.len {
+            lines.push(Vec(i64)::filled(0, width));
+        }
+        for y in 0..self.frame.height {
+            for index in 0..planes.len.min(lines.len).min(self.frame.components.len) {
+                let sampling = self.frame.components[index];
+                let real_width = (width * sampling.across + self.frame.across - 1) / self.frame.across;
+                let real_height = (self.frame.height * sampling.down + self.frame.down - 1) / self.frame.down;
+                planes[index].line(y, sampling.across, sampling.down, self.frame.across, self.frame.down, real_width, real_height, self.smooth, &mut lines[index]);
+            }
+            if lines.len == 1 {
+                grey_pixels(&lines[0], &mut image.bytes, y * width, width);
+            } else if lines.len == 3 && transform == 0 {
+                rgb_pixels(&lines[0], &lines[1], &lines[2], &mut image.bytes, 3 * y * width, width);
+            } else if lines.len == 3 {
+                ycc_pixels(&lines[0], &lines[1], &lines[2], &mut image.bytes, 3 * y * width, width);
+            }
+        }
+        Option(Image)::some(image)
+    }
+
     mut method& image(transform: u8) -> Option(Image) {
+        if self.deep {
+            return self.deep_image(transform);
+        }
         if self.streamed.present {
             return Option(Image)::some(self.streamed.take());
         }

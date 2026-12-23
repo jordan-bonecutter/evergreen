@@ -8,10 +8,12 @@ use std::jpeg::quant::Quant;
 use std::zeroed::zeroed_words;
 
 const LARGEST_DC: u8 = 11;
+const DEEPEST_DC: u8 = 15;
 const BLOCK = 64;
 
 type Spectrum = struct {
     blocks: Vec(Vec(i16));
+    largest_dc: u8;
     widths: Vec(usize);
     quants: Vec(Option(Quant));
 };
@@ -35,8 +37,8 @@ fn corrected(value: i16, bits: &mut Bits, low: u32) -> i16 {
 }
 
 impl Spectrum {
-    fn new(frame: &Frame, progressive: bool) -> Spectrum {
-        let spectrum = Spectrum { blocks: Vec(Vec(i16))::new(), widths: Vec(usize)::new(), quants: Vec(Option(Quant))::new() };
+    fn new(frame: &Frame, progressive: bool, deep: bool) -> Spectrum {
+        let spectrum = Spectrum { blocks: Vec(Vec(i16))::new(), largest_dc: if deep { DEEPEST_DC } else { LARGEST_DC }, widths: Vec(usize)::new(), quants: Vec(Option(Quant))::new() };
         if !progressive {
             return spectrum;
         }
@@ -75,7 +77,7 @@ impl Spectrum {
         fitted(block, base);
         bits.top_up();
         let category = dc.decode(bits);
-        if category.is_none() || category.unwrap() > LARGEST_DC {
+        if category.is_none() || category.unwrap() > self.largest_dc {
             return false;
         }
         *prediction = *prediction + bits.take(category.unwrap() as u64);
@@ -214,5 +216,14 @@ impl Spectrum {
             }
         }
         end
+    }
+
+    method& dequantized_wide(component: usize, column: usize, row: usize, quant: &Quant, into: &mut array(i32, 64)) {
+        let base = self.base(component, column, row);
+        let block = self.blocks.try_index(component).unwrap();
+        fitted(block, base);
+        for at in 0..64 {
+            into[(ZIGZAG[at] & 63) as usize] = block[base + at] as i32 * quant.steps[at] as i16 as i32;
+        }
     }
 }
