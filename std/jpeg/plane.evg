@@ -1,24 +1,45 @@
+use std::zeroed::zeroed;
+
 type Plane = struct {
     width: usize;
     samples: Vec(u8);
 };
 
+fn short_row(have: usize, want: usize) -> never {
+    panic("a row of {have} samples is shorter than {want}")
+}
+
 impl Plane {
     fn new(width: usize, height: usize) -> Plane {
-        Plane { width: width, samples: Vec(u8)::filled(0, width * height) }
+        Plane { width: width, samples: zeroed(width * height) }
     }
 
-    mut method& put(column: usize, row: usize, block: &array(u8, 64)) {
-        let side: usize = 8;
-        for y in 0..side {
-            let start = (row * 8 + y) * self.width + column * 8;
-            for x in 0..side {
-                *self.samples.try_index(start + x).unwrap() = block[y * 8 + x];
+    method& row(y: usize) -> str {
+        let all = if self.samples.len == 0 { "" } else { str { data: &self.samples.data[0..self.samples.len] as &array_head(u8), len: self.samples.len } };
+        all.slice(y * self.width, y * self.width + self.width)
+    }
+
+    method& widen(y: usize, ratio: usize, into: &mut Vec(u8)) {
+        let row = self.row(y);
+        let width = into.len;
+        if ratio == 1 {
+            if row.len < width {
+                short_row(row.len, width);
+            }
+            for x in 0..width {
+                into[x] = row.data[x];
+            }
+        } else if ratio == 2 {
+            if width > 0 && row.len <= (width - 1) / 2 {
+                short_row(row.len, width);
+            }
+            for x in 0..width {
+                into[x] = row.data[x / 2];
+            }
+        } else {
+            for x in 0..width {
+                into[x] = row[x / ratio];
             }
         }
-    }
-
-    method& at(x: usize, y: usize) -> u8 {
-        *self.samples.try_index(y * self.width + x).unwrap()
     }
 }
