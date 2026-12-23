@@ -1,0 +1,58 @@
+prop continuation(b) = 128 <= b && b < 192;
+
+prop two(a, b) = 194 <= a && a < 224 && continuation(b);
+
+prop three(a, b, c) = 224 <= a && a < 240 && continuation(b) && continuation(c)
+    && (a != 224 || 160 <= b) && (a != 237 || b < 160);
+
+prop four(a, b, c, d) = 240 <= a && a < 245 && continuation(b) && continuation(c) && continuation(d)
+    && (a != 240 || 144 <= b) && (a != 244 || b < 144);
+
+prop utf8(bytes, len) = len == 0
+    || (1 <= len && bytes[len - 1] < 128 && utf8(bytes, len - 1))
+    || (2 <= len && two(bytes[len - 2], bytes[len - 1]) && utf8(bytes, len - 2))
+    || (3 <= len && three(bytes[len - 3], bytes[len - 2], bytes[len - 1]) && utf8(bytes, len - 3))
+    || (4 <= len && four(bytes[len - 4], bytes[len - 3], bytes[len - 2], bytes[len - 1]) && utf8(bytes, len - 4));
+
+fn continues(byte: u8) -> bool ensures result <=> continuation(byte) {
+    128 <= byte && byte < 192
+}
+
+fn valid(text: str) -> bool ensures result => utf8(text.data, text.len) {
+    let at: usize = 0;
+    fact inside = at <= text.len;
+    fact prefix = utf8(text.data, at);
+    while at < text.len {
+        let lead = text.data[at];
+        if lead < 128 {
+            at += 1;
+            continue;
+        }
+        if lead < 194 || text.len - at < 2 || !continues(text.data[at + 1]) {
+            return false;
+        }
+        if lead < 224 {
+            at += 2;
+            continue;
+        }
+        let second = text.data[at + 1];
+        if text.len - at < 3 || !continues(text.data[at + 2]) {
+            return false;
+        }
+        if lead < 240 {
+            if (lead == 224 && second < 160) || (lead == 237 && second >= 160) {
+                return false;
+            }
+            at += 3;
+            continue;
+        }
+        if lead >= 245 || text.len - at < 4 || !continues(text.data[at + 3]) {
+            return false;
+        }
+        if (lead == 240 && second < 144) || (lead == 244 && second >= 144) {
+            return false;
+        }
+        at += 4;
+    }
+    true
+}

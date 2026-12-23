@@ -127,26 +127,16 @@ Write it. If it follows from what is known, that is all:
 fact small = x < 20;
 ```
 
-If the solver cannot find the proof, give it stepping stones with `by`. Each
-step is proven from the hypotheses plus the steps above it, then becomes a
-hypothesis itself. The last thing proven is the fact.
-
-```evg
-fact fits = i + 1 <= self.cap by {
-    i < self.len;
-    self.len <= self.cap;
-};
-```
-
-A step is just a smaller fact. You are never telling the solver *how* to
-reason, only *what is true on the way*.
+There are no `by { steps }` yet; `by {trustme}` is the only `by`. A fact the
+solver cannot reach in one go is stated as several `fact`s in order, or
+moved into a helper function with an `ensures`.
 
 When a proof fails, the fix is one of:
 
 1. the fact is false: fix the code;
 2. a hypothesis is missing: add a `where`, an `ensures` on a callee, or a
    loop fact;
-3. the gap is too big: add steps, or call a lemma.
+3. the gap is too big: state a smaller `fact` first.
 
 ## The kinds of proving
 
@@ -176,17 +166,13 @@ A contradiction is two things in one group that are known to differ.
 This is what lets a fact about `self.len` survive when you copy it into
 `let n = self.len`.
 
-### 3. `omega`: integer arithmetic
+### 3. Integer arithmetic
 
-`omega` decides statements built from integers, `+`, `-`, `<`, `<=`, `==`,
-and multiplication **by a constant**.
-
-```evg
-fact a = x < y && y < z => x + 2 <= z by {omega};
-```
-
-"Decides" is a strong word: for this kind of statement omega always
-terminates with either a proof or a counterexample. It never gives up.
+The solver handles statements built from integers, `+`, `-`, `<`, `<=`,
+`==`, and multiplication **by a constant**. There is no `by {omega}` to
+write: it is always on, and bounded, so on a large enough problem it gives
+up rather than search. Two opposite bounds (`a <= b` and `b <= a`) make
+`a == b`, which is how `at == text.len` is known after a loop.
 
 How: each hypothesis is a line cutting the number space in half. Omega checks
 whether any integer point is left on the right side of all the lines. None
@@ -196,7 +182,6 @@ false for it, and `x < y` is the same as `x + 1 <= y`.
 What it cannot do:
 
 - `x * y` with two unknowns. It treats the product as one opaque number.
-  Facts like "`a * b` grows with `a`" need a lemma.
 - `&`, `|`, `^`. Opaque, except that the result is in range. Shifts by a
   constant are fine: they are multiplication or division by a constant.
 
@@ -209,7 +194,7 @@ ensures (T::MIN <= a + b && a + b <= T::MAX) => result == a + b
 
 So you get the sum only once the solver knows it fits. If it might not fit,
 `result` is just some `usize`, and any fact that needed the sum fails. Inside
-a `prop` all arithmetic is exact integer math.
+a proposition all arithmetic is exact integer math.
 
 ### 4. `forall`
 
@@ -230,18 +215,34 @@ is true for all `i`.
 There is no decision procedure here. `forall` is the main way a true fact
 goes unproven.
 
-### 5. Unfolding
+`data[i]` in a proposition is one value for one `i` when `data` is a run
+behind a pointer (`array_head`, so a `str`'s bytes): the same until a write
+or a call that can reach the run, after which nothing is known of any
+element.
 
-A `prop` with a name is a definition:
+### 5. Named propositions
 
 ```evg
+prop between(low, x, high) = low <= x && x <= high;
 prop zeros(a, n) = n == 0 || (a[n - 1] == 0 && zeros(a, n - 1));
 ```
 
-When `zeros(a, n)` appears, the solver may replace it with its body. For a
-recursive `prop` it does this a fixed number of times (two) and then stops,
-or it would never finish. So the solver sees `a[n - 1]` and `a[n - 2]` for
-free. Anything deeper needs induction.
+`prop name(params) = proposition;` is an item of a file. Its parameters
+have no types, it sees only them and the file's constants, and it is called
+only from a `where`, `ensures`, `fact` or `forall`. A call is replaced by
+the body with the arguments in place, so a `prop` costs the solver nothing.
+
+A `prop` may mention itself. Then each call is an atom: an unknown truth
+that depends on the arguments, and for a run on the run's values. Where the
+call is written the solver also learns its body once, with the calls inside
+left as atoms. So from `zeros(a, n)` it sees `a[n - 1] == 0` and
+`zeros(a, n - 1)` and no further; a loop that takes one step per turn needs
+no more. A write that can reach the run forgets every atom over it.
+
+It may mention itself only where that can only make it truer: not under
+`!`, before `=>`, beside `<=>` or `==`, in a `forall` guard, or in an
+argument. That is what makes the definition mean something: `prop liar(n) =
+!liar(n);` is refused. An argument cannot hold a `forall`.
 
 ### 6. Induction
 
@@ -264,7 +265,10 @@ through it.
 re-proven at the end of the body. Inside the body and after the loop it is a
 hypothesis. The steps are the iterations. After the loop you know the loop
 facts plus the negated condition, and nothing else about what the body
-changed. The body of `for i in from..to` starts knowing `i < to`, and
+changed. A `continue` in a `while` proves the facts where it stands, on its
+own path; the end of the body proves them after its `if`s have joined, where
+less is known, so a loop that steps by a width it chose says `continue` in
+each arm. The body of `for i in from..to` starts knowing `i < to`, and
 `from <= i` unless it writes `i` or takes its address.
 
 **`update`.** An invariant has to break for a moment: in `Rc::clone` the
@@ -288,7 +292,8 @@ Inside `by` nobody may assume the fact. The struct cannot be copied, and a
 call cannot take an argument through which the callee could reach it, under
 any name. A read through another name for it learns nothing.
 
-**Lemmas.** Induction over a number instead of over time. Next section.
+There is no induction over a number without a loop to carry it: `lemma` is
+not implemented.
 
 ### 7. `trustme`
 
@@ -309,83 +314,6 @@ Every guarantee Evergreen makes is "true, if every `trustme` is true". A
 wrong `trustme` is the only way to get a segfault besides stack overflow. So:
 keep them few, keep them at the bottom of the stack, and `grep trustme` is
 the audit.
-
-## Lemmas
-
-### Why they exist
-
-```evg
-prop zeros(a, n) = n == 0 || (a[n - 1] == 0 && zeros(a, n - 1));
-```
-
-Say you know `zeros(a, 1000)` and need `a[3] == 0`. It is obviously true. But
-the solver only unfolds twice, so it sees `a[999] == 0` and `a[998] == 0` and
-stops. To reach `a[3]` someone has to say "keep walking down until you get
-there". That is a lemma.
-
-### What one is
-
-A lemma is a function that computes nothing. Its only output is its
-`ensures`.
-
-```evg
-lemma zeros_at(n: Integer, a: &array_head(type: u8, n: ideal n), i: Integer)
-    where 0 <= i && i < n
-    where zeros(a, n)
-    ensures a[i] == 0
-{
-    if i == n - 1 {
-        return;
-    }
-    zeros_at(n - 1, a, i);
-}
-```
-
-Read the header as a theorem: "for any `n`, `a`, `i`: if `i` is in range and
-`zeros(a, n)`, then `a[i] == 0`."
-
-Read the body as its proof, checked like any function body:
-
-- `i == n - 1`: unfold `zeros(a, n)` once. It says `a[n - 1] == 0`. That is
-  the `ensures`. Done.
-- otherwise `i < n - 1`. Unfolding also says `zeros(a, n - 1)`. Call the
-  lemma on `n - 1`. Its `where` holds, so its `ensures` comes back as a fact:
-  `a[i] == 0`. That is our `ensures`. Done.
-
-### Why calling yourself is not cheating
-
-The first parameter is the **measure**. Every recursive call must pass a
-smaller one that is still `>= 0`. So the chain of calls
-`n, n - 1, n - 2, ...` has to end. Each call leans on a strictly smaller
-case, and the smallest case leans on nothing. That is induction: the
-recursive call *is* the induction hypothesis.
-
-Without the measure, `lemma bad() ensures false { bad(); }` would "prove"
-false by assuming itself.
-
-### Using one
-
-```evg
-zeros_at(1000, &data, 3);
-fact third = data[3] == 0;
-```
-
-A call does two things: the compiler proves the lemma's `where` here, and
-then the `ensures` is a hypothesis from this line on. No code is generated.
-The lemma body is not looked at again: it was proven once, for all
-arguments.
-
-### When to write one
-
-- A fact about a recursive `prop` at more than two steps away.
-- A fact the solver proves slowly in many places: prove it once in a lemma
-  and call it.
-- A `forall` the solver will not instantiate: a lemma takes the `i` as a
-  parameter, so you pick it.
-
-A lemma is an `ideal fn` with no result. It is erased like every other ideal
-thing, and the measure rule is the same one that keeps an `ideal fn` used in
-a `prop` honest.
 
 ## Floats
 
@@ -508,7 +436,7 @@ The compiler runs these bodies with `x` as a symbol instead of a number.
 - An `if` on something unknown splits the run in two, one per answer, each
   with its answer as a hypothesis. A side the solver can rule out is skipped.
 - Every `where` and `ensures` met on the way must be proven, not just true.
-- At the end of each run the solver (omega, mostly) must prove the result
+- At the end of each run the solver (arithmetic, mostly) must prove the result
   from that run's hypotheses.
 
 Lists keep a known length the whole time, so recursion over the 8 bytes of a
