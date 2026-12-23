@@ -1306,6 +1306,13 @@ impl Evaluator {
         }
         let value = self.block(self.tree.declarations.try_index(declaration).unwrap().body, scope);
         self.applied = applied;
+        if self.flow == flow::RETURN {
+            value = self.returned;
+            self.flow = flow::NEXT;
+        }
+        if self.flow == flow::NEXT {
+            self.ensure(declaration, scope, value, at);
+        }
         if scope < self.scopes.all.len && self.scopes.all[scope].captured {
             if tainted {
                 self.marks.insert(scope, !canonical);
@@ -1316,12 +1323,9 @@ impl Evaluator {
         if self.flow == flow::RUNTIME {
             return value;
         }
-        if self.flow == flow::RETURN {
-            value = self.returned;
-        } else if self.flow != flow::NEXT {
+        if self.flow != flow::NEXT {
             self.fail(at, "`break` outside of a loop");
         }
-        self.flow = flow::NEXT;
         if value.kind == Value::TYPE {
             self.name_type(value, self.call_name(declaration, base));
         }
@@ -1329,6 +1333,22 @@ impl Evaluator {
             self.memo.insert(key, value);
         }
         value
+    }
+
+    mut method& ensure(declaration: usize, scope: usize, value: Value, at: usize) {
+        let ensured = self.tree.declarations.try_index(declaration).unwrap().ensures;
+        if self.tree.count(ensured) == 0 {
+            return;
+        }
+        let mark = self.scopes.locals.len;
+        let checked = self.scopes.open(scope, 0);
+        self.scopes.bind(checked, "result", value);
+        for i in 0..self.tree.count(ensured) {
+            if !self.truth(self.tree.item(ensured, i), checked) {
+                self.fail(at, "`{self.tree.declarations.try_index(declaration).unwrap().name}` does not give its `ensures` for these arguments");
+            }
+        }
+        self.scopes.close(checked, mark);
     }
 
     mut method& block(node: usize, scope: usize) -> Value {
