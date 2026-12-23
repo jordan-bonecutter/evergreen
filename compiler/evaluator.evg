@@ -290,9 +290,39 @@ impl Evaluator {
             return self.resolve(Use::of(&found).path, self.at(item));
         }
         let constant = self.tree.expect(item, CONST);
+        if Let::of(&constant).value == NONE {
+            return self.associated(scope, name, self.at(item));
+        }
         let value = self.eval(Let::of(&constant).value, scope);
         self.name_type(value, name);
         value
+    }
+
+    mut method& associated(scope: usize, name: str, at: usize) -> Value {
+        let own = self.member(scope, "Self", at);
+        if own.is_none() || own.unwrap().kind != Value::TYPE {
+            return self.error(at, "`{name}` is a type of whatever implements this trait, so it is named through one: `T::{name}`");
+        }
+        let info = *self.types.all.try_index(own.unwrap().id()).unwrap();
+        if info.abstract {
+            let made = TypeInfo::new(TypeInfo::MADE);
+            made.name = "{info.name}::{name}".leak();
+            made.abstract = true;
+            made.scope = info.scope;
+            let id = self.types.add(made);
+            self.types.set_size(id, 8, 8);
+            return Value::of_type(id);
+        }
+        if !self.gives(own.unwrap().id(), name, at) {
+            return self.error(at, "`{self.types.show(own.unwrap().id())}` implements a trait with `type {name};` and gives no `type {name} = ...;`");
+        }
+        self.member(info.scope, name, at).unwrap()
+    }
+
+    mut method& gives(ty: usize, name: str, at: usize) -> bool {
+        let scope = self.types.all.try_index(ty).unwrap().scope;
+        let given = if scope == 0 { Option(Value)::none() } else { self.member(scope, name, at) };
+        given.is_some() && given.unwrap().kind == Value::TYPE
     }
 
     mut method& search_globs(scope: usize, table: usize, name: str, at: usize) -> Option(Value) {

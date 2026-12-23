@@ -39,7 +39,7 @@ argument's type, then each bound against what the type claims, so
 is known.
 
 ```evg
-fn fold<I: Iterator<T>, T, A, F: Call<(A, T), A>>(items: I, start: A, f: F) -> A
+fn fold<I: Iterator, A, F: Call<(A, I::Item), A>>(items: I, start: A, f: F) -> A
 
 fold(text.lines(), 0, lengths)
 fold(fresh.iter(), 0, fn(total: u64, range: &Range) -> u64 { total + range.size() })
@@ -181,8 +181,10 @@ Everything else is a struct's:
 2. **`fn(A, B) -> R`**, the function pointer, is not built. It needs an
    address-of-routine and an indirect call in both backends, a table in the
    wasm module, and a rule for what an unknown callee writes.
-3. **`type Out;`** in a trait. Without it a combinator carries its result
-   type as a parameter: `Map<A, T, U, F>` where `Map<A, F>` would do.
+3. **`type Out;`** in a trait is built and `Iterator` uses it. `Future<T>`
+   still carries its output as a parameter, because `Select` and `Repeat`
+   bound it and a bound on an associated type has no spelling; see
+   `doc/RESULTS.md`.
 4. **Bounds on an `impl`** are refused; they go on the type.
 5. **A generic method** still needs its type arguments: `x.m<A>(y)`.
 6. A trait with an `ensures` on `call`, given a named function that has none

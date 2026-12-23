@@ -110,3 +110,57 @@ With 1 or 2 the function would be checked to return an implementer, and a
 caller would be checked against the trait's members and contract alone and
 could not copy the value or read its fields. `signed` in `lowering.evg` is
 where the hidden type would be given out.
+
+## Associated types
+
+README3, "Traits":
+
+```evg
+trait Add<Rhs = Self> {
+    type Out;
+
+    method add(other: Rhs) -> Out;
+}
+```
+
+`type Out;` in a trait is a type each implementer gives with the member it
+already could write, `type Out = X;` in its `impl`. Inside the trait it is
+`Out`; elsewhere it is a member of the type, as any other: `I::Item`.
+
+```evg
+trait Iterator {
+    type Item;
+
+    mut method& next() -> Option(Item);
+}
+
+impl Iterator for Split {
+    type Item = str;
+    ...
+}
+
+fn fold<I: Iterator, A, F: Call<(A, I::Item), A>>(items: I, start: A, f: F) -> A
+```
+
+- An `impl` that leaves it out is refused at the `impl`.
+- Where `I` is a parameter, `I::Item` is a type nothing is known of but
+  its name: `A::Item` and `B::Item` are two types, and neither is `usize`.
+- Check-once holds. A generic is checked once with `I::Item` unknown, and
+  an instance is checked again only when what it gives for `Item` is a
+  union or shared, the rule its type arguments already follow.
+
+`std::iterator::Iterator` uses it. `Future<T>` does not: `Select<A:
+Future<T>, T, B: Future<T>>` and `Repeat<.., B: Future<Step<S, T>>, T>`
+say what the output is, and a bound on an associated type has no spelling
+in the READMEs. The candidates:
+
+1. `B: Future<Out = T>`: Rust's.
+2. Keep the parameter where it is bounded: `Future<T>` as now, `type Out;`
+   for traits nobody bounds.
+3. A `where` on the generic: `where A::Out == B::Out`. `where` takes a
+   proposition today, never one about types.
+
+Cost: the parser reads `type Name;` in a trait only; the evaluator looks
+the name up in the implementer when it is asked for. Self-compile 6938M to
+7001M (+0.9%), all of it the compiler's new lines: the new compiler builds
+the old source in 6920M. `tests/regex.evg` 483.4M to 482.3M.

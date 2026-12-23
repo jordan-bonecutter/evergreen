@@ -338,6 +338,9 @@ impl Lowering {
         let list = self.evaluator.scopes.tables.try_index(self.evaluator.scopes.all.try_index(instance).unwrap().table).unwrap().list;
         for index in 0..self.evaluator.tree.count(list) {
             let node = *self.evaluator.tree.nodes.try_index(self.evaluator.tree.item(list, index)).unwrap();
+            if node.kind == CONST && Let::of(&node).value == NONE && !self.evaluator.gives(ty, Let::of(&node).name, at) {
+                self.fail(at, "`{self.show(ty)}` implements `{self.show(wanted)}`, which needs `type {Let::of(&node).name} = ...;`");
+            }
             if node.kind != FUNCTION {
                 continue;
             }
@@ -1001,7 +1004,7 @@ impl Lowering {
             let local = if run { scope.locals } else { 0 };
             while local != 0 {
                 let value = self.evaluator.scopes.locals.try_index(local).unwrap().value;
-                if value.kind != Value::TYPE || self.kind(value.id()) == TypeInfo::UNION || self.sharing(value.id()) {
+                if value.kind != Value::TYPE || self.kind(value.id()) == TypeInfo::UNION || self.sharing(value.id()) || self.gives_other(value.id()) {
                     return false;
                 }
                 local = self.evaluator.scopes.locals.try_index(local).unwrap().next;
@@ -1010,6 +1013,30 @@ impl Lowering {
             inner = scope.parent;
         }
         found
+    }
+
+    mut method& gives_other(ty: usize) -> bool {
+        let claims = self.evaluator.types.all.try_index(ty).unwrap().traits;
+        let scope = self.evaluator.types.all.try_index(ty).unwrap().scope;
+        for i in 0..self.evaluator.tree.count(claims) {
+            let claim = self.evaluator.tree.item(claims, i);
+            if self.evaluator.tree.nodes.try_index(claim).unwrap().kind == UNARY {
+                continue;
+            }
+            let wanted = self.evaluator.type_at(claim, scope);
+            let list = self.evaluator.scopes.tables.try_index(self.evaluator.scopes.all.try_index(self.evaluator.types.all.try_index(wanted).unwrap().scope).unwrap().table).unwrap().list;
+            for index in 0..self.evaluator.tree.count(list) {
+                let node = *self.evaluator.tree.nodes.try_index(self.evaluator.tree.item(list, index)).unwrap();
+                if node.kind != CONST || Let::of(&node).value != NONE {
+                    continue;
+                }
+                let given = self.evaluator.type_member(ty, Let::of(&node).name, node.at);
+                if given.is_none() || given.unwrap().kind != Value::TYPE || self.kind(given.unwrap().id()) == TypeInfo::UNION || self.sharing(given.unwrap().id()) {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     mut method& abstracted(declaration: usize, scope: usize) {
