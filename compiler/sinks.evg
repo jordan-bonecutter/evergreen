@@ -1,0 +1,207 @@
+use evaluator::Evaluator;
+use inst::Inst;
+use program::Program;
+use purity::Purity;
+use routine::Routine;
+use sized::Sized;
+
+type Sinks = struct {
+    purity: Purity;
+    exposed: Vec(bool);
+    needed: Vec(usize);
+    defined: Vec(usize);
+    stamp: usize;
+    sunk: Vec(Inst);
+    kept: Vec(Inst);
+};
+
+impl Sinks {
+    fn new() -> Self {
+        Self {
+            purity: Purity::new(),
+            exposed: Vec(bool)::new(),
+            needed: Vec(usize)::new(),
+            defined: Vec(usize)::new(),
+            stamp: 0,
+            sunk: Vec(Inst)::new(),
+            kept: Vec(Inst)::new(),
+        }
+    }
+
+    mut method& survey(routine: &Routine) {
+        self.exposed.clear();
+        self.needed.clear();
+        self.defined.clear();
+        self.stamp = 0;
+        for slot in 0..routine.slots.len {
+            self.exposed.push(false);
+            self.needed.push(0);
+            self.defined.push(0);
+        }
+        for at in 0..routine.insts.len {
+            let inst = routine.insts.index(at);
+            if inst.kind == Inst::ADDRESS {
+                self.exposed[inst.from.slot] = true;
+            }
+        }
+    }
+
+    mut method& sink(evaluator: &mut Evaluator, arguments: &Vec(Sized), insts: &mut Vec(Inst)) {
+        for at in 0..insts.len {
+            if insts[at].kind == Inst::IF {
+                let end = returning(insts, at);
+                if end != 0 {
+                    self.past(evaluator, arguments, insts, at, end);
+                }
+            }
+        }
+    }
+
+    mut method& past(evaluator: &mut Evaluator, arguments: &Vec(Sized), insts: &mut Vec(Inst), at: usize, end: usize) {
+        self.stamp += 1;
+        self.sunk.clear();
+        self.kept.clear();
+        for i in at..end {
+            self.reads(insts[i], arguments);
+        }
+        let start = at;
+        let depth: usize = 0;
+        let clobbered = false;
+        while start > 0 {
+            let inst = insts[start - 1];
+            let kind = inst.kind;
+            if kind == Inst::END {
+                if !straight(insts, start - 1) {
+                    break;
+                }
+                depth += 1;
+            } else if kind == Inst::BLOCK {
+                if depth == 0 {
+                    break;
+                }
+                depth -= 1;
+            } else if kind == Inst::STORE || kind == Inst::CALL || kind >= Inst::LOOP {
+                break;
+            }
+            start -= 1;
+            if self.free(evaluator, arguments, inst, clobbered) {
+                self.sunk.push(inst);
+                continue;
+            }
+            self.reads(inst, arguments);
+            if inst.writes() {
+                self.defined[inst.to.slot] = self.stamp;
+                clobbered = clobbered || self.exposed[inst.to.slot];
+            }
+            self.kept.push(inst);
+        }
+        if self.sunk.len == 0 {
+            return;
+        }
+        for i in 0..self.kept.len {
+            insts[start + i] = self.kept[self.kept.len - 1 - i];
+        }
+        let moved = start + self.kept.len;
+        for i in 0..end + 1 - at {
+            insts[moved + i] = insts[at + i];
+        }
+        for i in 0..self.sunk.len {
+            insts[end - i] = self.sunk[i];
+        }
+    }
+
+    mut method& free(evaluator: &mut Evaluator, arguments: &Vec(Sized), inst: Inst, clobbered: bool) -> bool {
+        let kind = inst.kind;
+        if !inst.writes() || self.touched(inst.to.slot) || self.exposed[inst.to.slot] {
+            return false;
+        }
+        if kind == Inst::LITERAL {
+            return true;
+        }
+        if kind == Inst::COPY {
+            return inst.size != 0 && !self.written(inst.from.slot);
+        }
+        if kind == Inst::LOAD {
+            return !clobbered && !self.written(inst.pointer.slot);
+        }
+        if kind != Inst::OP || !self.purity.of(evaluator, inst) {
+            return false;
+        }
+        for i in 0..inst.count {
+            if self.written(arguments.index(inst.list + i).place.slot) {
+                return false;
+            }
+        }
+        true
+    }
+
+    method& written(slot: usize) -> bool {
+        self.defined[slot] == self.stamp
+    }
+
+    method& touched(slot: usize) -> bool {
+        self.defined[slot] == self.stamp || self.needed[slot] == self.stamp
+    }
+
+    mut method& reads(inst: Inst, arguments: &Vec(Sized)) {
+        if inst.kind == Inst::OP || inst.kind == Inst::CALL {
+            for i in 0..inst.count {
+                self.needed[arguments.index(inst.list + i).place.slot] = self.stamp;
+            }
+            return;
+        }
+        self.needed[inst.from.slot] = self.stamp;
+        self.needed[inst.pointer.slot] = self.stamp;
+        if inst.kind == Inst::COPY && inst.size == 0 {
+            self.needed[inst.to.slot] = self.stamp;
+        }
+    }
+}
+
+fn returning(insts: &Vec(Inst), at: usize) -> usize {
+    let depth: usize = 0;
+    for i in at + 1..insts.len {
+        let inst = insts.index(i);
+        if inst.opens() {
+            depth += 1;
+        } else if inst.kind == Inst::ELSE && depth == 0 {
+            return 0;
+        } else if inst.kind == Inst::END {
+            if depth == 0 {
+                return if insts.index(i - 1).kind == Inst::RETURN { i } else { 0 };
+            }
+            depth -= 1;
+        }
+    }
+    0
+}
+
+fn straight(insts: &Vec(Inst), end: usize) -> bool {
+    let depth: usize = 0;
+    let at = end;
+    while at > 0 {
+        at -= 1;
+        let kind = insts.index(at).kind;
+        if kind == Inst::END {
+            depth += 1;
+        } else if kind == Inst::BLOCK {
+            if depth == 0 {
+                return true;
+            }
+            depth -= 1;
+        } else if kind >= Inst::LOOP {
+            return false;
+        }
+    }
+    false
+}
+
+fn sink(evaluator: &mut Evaluator, program: &mut Program) {
+    let sinks = Sinks::new();
+    for index in 0..program.routines.len {
+        sinks.survey(&program.routines[index]);
+        let insts = program.routines[index].insts.take();
+        sinks.sink(evaluator, &program.arguments, &mut insts);
+        program.routines[index].insts = insts;
+    }
+}

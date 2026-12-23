@@ -2,11 +2,11 @@ use evaluator::Evaluator;
 use inst::Inst;
 use place::Place;
 use program::Program;
+use purity::Purity;
 use repeat::Repeat;
 use routine::Routine;
 use sized::Sized;
 use std::map::HashMap;
-use type_info::TypeInfo;
 
 type Repeats = struct {
     written: Vec(usize);
@@ -21,14 +21,11 @@ type Repeats = struct {
     keys: Vec(Repeat);
     marks: Vec(usize);
     left: Vec(bool);
-    pure: Vec(u8);
+    purity: Purity;
     output: Vec(Inst);
 };
 
 impl Repeats {
-    const UNKNOWN = 0;
-    const PURE = 1;
-    const OTHER = 2;
     const NOTHING = usize::MAX;
 
     fn new() -> Self {
@@ -45,7 +42,7 @@ impl Repeats {
             keys: Vec(Repeat)::new(),
             marks: Vec(usize)::new(),
             left: Vec(bool)::new(),
-            pure: Vec(u8)::new(),
+            purity: Purity::new(),
             output: Vec(Inst)::new(),
         }
     }
@@ -76,7 +73,7 @@ impl Repeats {
             let single = inst.writes() && self.single(&program.routines[index], inst);
             if single && inst.kind == Inst::LITERAL && evaluator.types.all.index(program.routines[index].slots.index(inst.to.slot).ty).float {
                 self.literal(&program.bytes, inst, self.taken(evaluator, &program.arguments, &insts, at));
-            } else if single && inst.kind == Inst::OP && self.is_pure(evaluator, inst) {
+            } else if single && inst.kind == Inst::OP && self.purity.of(evaluator, inst) {
                 self.operation(&program.arguments, inst, index);
             } else {
                 self.output.push(self.reading(inst));
@@ -119,7 +116,7 @@ impl Repeats {
         if !inst.writes() || kind == Inst::CALL || self.uses[inst.to.slot] != 0 || (kind == Inst::COPY && inst.size == 0) {
             return false;
         }
-        kind != Inst::OP || self.is_pure(evaluator, inst)
+        kind != Inst::OP || self.purity.of(evaluator, inst)
     }
 
     mut method& tally(inst: Inst, arguments: &Vec(Sized), more: bool) {
@@ -208,18 +205,6 @@ impl Repeats {
     method& single(routine: &Routine, inst: Inst) -> bool {
         let size = if inst.kind == Inst::LITERAL { inst.count } else { inst.size };
         self.written[inst.to.slot] == 1 && inst.to.offset == 0 && routine.slots.index(inst.to.slot).size == size
-    }
-
-    mut method& is_pure(evaluator: &mut Evaluator, inst: Inst) -> bool {
-        while self.pure.len <= inst.number {
-            self.pure.push(UNKNOWN);
-        }
-        if self.pure[inst.number] == UNKNOWN {
-            let op = evaluator.ops[inst.number];
-            let made = op.function != 0 && op.count != 0 && op.count <= 2 && op.branch.is_none() && evaluator.types.all[evaluator.parameter(evaluator.signature(op.function), 0)].kind == TypeInfo::MADE;
-            self.pure[inst.number] = if made { PURE } else { OTHER };
-        }
-        self.pure[inst.number] == PURE && inst.size != 0
     }
 
     mut method& literal(bytes: &Vec(u8), inst: Inst, taken: bool) {
