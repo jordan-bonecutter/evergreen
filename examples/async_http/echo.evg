@@ -1,7 +1,6 @@
 use by_hand::ByHand;
 use std::async::accept::Accept;
 use std::async::accept::accept;
-use std::async::either::Either;
 use std::async::epoll::Epoll;
 use std::async::executor::Executor;
 use std::async::fill::fill;
@@ -26,16 +25,15 @@ const BUFFER = 4096;
 const LIFETIME = 5000000000;
 
 type Reader = BufReader<Stream>;
-type Accepted = (Listener, Result<Stream, IoError>);
-type Job<E: Future<T>, T> = OneOf<Accept, Accepted, E, T>;
+type Job<E: Future> = OneOf<Accept, E>;
 
-fn turn(reader: Reader) {
-    then(fill(reader), fn(filled: (Reader, Result<usize, IoError>)) {
+fn turn(reader: Reader) -> impl Future {
+    then(fill(reader), fn(filled: (Reader, Result<usize, IoError>)) -> infer {
         let (reader, count) = filled;
         let bytes: String = "{reader.buffered()}";
         reader.consume(reader.buffered().len);
         let more = count.or(0) != 0;
-        map(write_all(reader, bytes), fn(written: (Reader, Option(IoError))) {
+        map(write_all(reader, bytes), fn(written: (Reader, Option(IoError))) -> infer {
             let (reader, failed) = written;
             if more && failed.is_none() {
                 return Step<Reader, bool>::Again(reader);
@@ -45,31 +43,31 @@ fn turn(reader: Reader) {
     })
 }
 
-fn built(reader: Reader) {
+fn built(reader: Reader) -> impl Future {
     timeout(repeat(reader, turn), Nanoseconds { count: LIFETIME })
 }
 
-fn written(reader: Reader) {
+fn written(reader: Reader) -> impl Future {
     timeout(ByHand { reader: reader }, Nanoseconds { count: LIFETIME })
 }
 
-fn echo(stream: Stream, by_hand: bool) {
+fn echo(stream: Stream, by_hand: bool) -> infer {
     choose(by_hand, Reader::new(stream, BUFFER), built, written)
 }
 
-fn serve<E: Future<T>, T, F: Copy + Call<(Stream, bool), E>>(listener: Listener, reactor: Epoll, echo: F) {
-    let executor = Executor<Job<E, T>, Either<Accepted, T>, Epoll>::new(reactor);
+fn serve<E: Future, F: Copy + Call<(Stream, bool), E>>(listener: Listener, reactor: Epoll, echo: F) {
+    let executor = Executor<Job<E>, Epoll>::new(reactor);
     let accepted: usize = 0;
-    executor.spawn(Job<E, T>::Left(accept(listener)));
+    executor.spawn(Job<E>::Left(accept(listener)));
     let event = executor.next();
     while event.present {
         let happened = event.unwrap();
         if happened is Left {
             let (listener, stream) = happened as Left;
-            executor.spawn(Job<E, T>::Left(accept(listener)));
+            executor.spawn(Job<E>::Left(accept(listener)));
             if stream.ok {
                 accepted += 1;
-                executor.spawn(Job<E, T>::Right(echo(stream.unwrap(), accepted % 2 == 0)));
+                executor.spawn(Job<E>::Right(echo(stream.unwrap(), accepted % 2 == 0)));
             }
         }
         event = executor.next();

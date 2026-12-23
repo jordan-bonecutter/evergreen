@@ -57,13 +57,21 @@ computes, such as one that picks a different layout for a type.
 
 A parameter of a type or a trait may have a default, and those that do come
 last. `Buffer<u8>` is `Buffer<u8, Global>`, and errors print the short form.
-A default may name the parameters before it.
+A default may name the parameters before it. When every parameter has a
+default the bare name is the type: with `type Label<T = u8>`, `Label` is
+`Label<u8>` in `&Label`, `Label::new()`, `Vec<Label>` and `impl Join for
+Once`, and `impl Label` holds the members of `Label<u8>` alone.
 
 ```evg
 type Buffer<T, A: Allocator = Global> = struct { ... };
 ```
 
-The default is written on the type; its `impl<T, A>` repeats only the names.
+An `impl<T, A>` repeats the names, and its members are for every `A`. An
+`impl` that names a type in a parameter's place holds members for those
+instances only: `impl<T> Buffer<T, Global>`, which the default lets one
+write `impl<T> Buffer<T>`, gives `Buffer<u8>::new()` and not
+`Buffer<u8, Arena>::new()`; `impl Buffer<u8>` holds what only bytes have. It
+cannot claim a trait, and a default in an `impl` header is refused.
 
 A trait is a set of members a type may implement:
 
@@ -126,9 +134,10 @@ which then owns it and may outlive the block; one it only reads and can copy
 is copied; any other is borrowed, for writing when the body writes it. Type arguments that the arguments tell may
 be left out. See `doc/LAMBDAS.md`.
 
-A function that writes no `->` returns what its body gives, which is how one
-returns a closure or anything built from one: `fn adder(by: usize) {
-fn(value: usize) { value + by } }`. See `doc/RESULTS.md`.
+A function that writes `-> infer` returns what its body gives, which is how
+one returns a closure or anything built from one: `fn adder(by: usize) ->
+infer { fn(value: usize) -> infer { value + by } }`. `-> impl Shape` returns
+what the body gives too, and callers may use only what `Shape` declares. See `doc/RESULTS.md`.
 
 ```evg
 fn twice<F: Call<usize, usize>>(f: F, start: usize) -> usize { f(f(start)) }
@@ -757,7 +766,7 @@ String)` on each hole. Write `\{` for a brace.
 | `std::call`, `std::bound` | `Call<A, R>`, and `bind(f, context)`: `f` with its first argument kept |
 | `std::iterator` | `Iterator`: `type Item;` and `next() -> Option(Item)`, implemented by `Split`, `SplitStr` and `VecIter<T>` |
 | `std::pairs` | `Pairs::below(n)`: every `Pair` of indices `first < second < n` |
-| `std::grid`, `std::cell` | `Grid(T)`: `filled`, `grid[cell]`. `Cell`: `column`, `row`, `left`, `right`, `above`, `below` |
+| `std::grid`, `std::cell` | `Grid<T>`, or `Grid<T, A>` in another allocator: `filled`, `grid[cell]`. `Cell`: `column`, `row`, `left`, `right`, `above`, `below` |
 | `std::map` | `HashMap(K, V)`: `insert`, `get`, `contains`, `map[&key]`. `K` needs `hash` and `eq` |
 | `std::rc` | `Rc(T)`: `new`, `copy`, `get`. The value is dropped with the last copy |
 | `std::alloc` | `Allocator`: `allocate(bytes)`, `regrow(old, held, wanted)`, `release(memory, bytes)`; a block's size is in its type. `Global`, the default, has no bytes. `make(T)(value)` puts a value behind an `owned(T)` and `unmake(T)(pointer)` takes it back. See `doc/ALLOCATORS.md` |
@@ -773,11 +782,11 @@ String)` on each hole. Write `\{` for a brace.
 | `std::image::decoded` | `Decoded` is `Result<Image, Error>`; a damaged file is an `Error` (`"{error}"` says what is wrong), never a panic |
 | `std::result` | `Result<T, E>`: `ok`, `err`, the field `ok`, `unwrap()` where `ok` is proven, `error()` where it is not, `expect(message)`, `or`. The payloads may own memory and differ in size |
 | `std::read`, `std::write` | traits: `Read::read(into, room)` fills bytes that are already there, `Write::write(bytes)`, `write_all` |
-| `std::buf_reader`, `std::buf_writer` | `BufReader<R>`: `fill`, `buffered`, `consume`, `read_byte`, `read_until`. `BufWriter<W>`: `write`, `flush` |
+| `std::buf_reader`, `std::buf_writer` | `BufReader<R>`, or `BufReader<R, A>`: `fill`, `buffered`, `consume`, `read_byte`, `read_until`. `BufWriter<W>`: `write`, `flush` |
 | `std::net` | x86_64-linux only. `ipv4::Ipv4`, `socket_addr::SocketAddr` (`parse`), `tcp_listener::TcpListener` (`bind`, `accept`, `local_addr`), `tcp_stream::TcpStream` (`connect`, `Read`, `Write`, `stop_writing`). A socket closes when dropped |
 | `std::url` | `url::Url::parse`, `query::Query` (`parse`, `get`), `escape::escape`, `unescape` |
 | `std::http` | no I/O: `Request`, `Response`, `Headers`, `RequestParser` and `ResponseParser` (`feed(bytes)` returns how many it used, `needs_more`, `end`, `finish`), `Limits`. Over any `Read + Write`: `exchange::send`, `serve_connection` with a `Handler`. Over TCP: `server::serve(listener, handler, limits)`, `client::get(url)`, `post(url, kind, body)` |
-| `std::async` | waiting without threads; see Async. `future::Future<T>`, `map`, `then`, `join`, `select`, `timeout`, `repeat` with `step::Step`, `one_of::OneOf` with `either::Either`, `sleep`, `executor::Executor`, `block_on`, `virtual_time::VirtualTime`. x86_64-linux only: `epoll::Epoll`, `listener::Listener`, `stream::Stream`, `accept`, `fill`, `write_all` |
+| `std::async` | waiting without threads; see Async. `future::Future`, `map`, `then`, `join`, `select`, `timeout`, `repeat` with `step::Step`, `one_of::OneOf` with `either::Either`, `sleep`, `executor::Executor`, `block_on`, `virtual_time::VirtualTime`. x86_64-linux only: `epoll::Epoll`, `listener::Listener`, `stream::Stream`, `accept`, `fill`, `write_all` |
 | `std::http::async_server` | x86_64-linux only. `serve(listener, handler, limits, idle, most)`: the same `Handler` as `server::serve`, any number of connections on one thread, each closed after `idle` without progress, at most `most` at once |
 | `std::random` | `fill(bytes, count)`: random bytes from the system (`getrandom`, `random_get`); false when it has none |
 | `std::uuid` | `Uuid`: 16 bytes. `parse` (an `Option`; the 8-4-4-4-12 text only), `"{id}"`, `text` (an `array(u8, 36)`), `version`, `variant`, `v4()`, `v7(unix_milliseconds)`, both an `Option`, and `v4_from(random)`, `v7_from(unix_milliseconds, random)`, `unix_milliseconds`, `==`, `<`, `hash` |
@@ -826,8 +835,10 @@ leaves part of its type unread is a compile error.
 There is no `async` in the language. A wait is a value:
 
 ```evg
-trait Future<T> {
-    mut method& poll(context: &mut Context) -> Option(T);
+trait Future {
+    type Out;
+
+    mut method& poll(context: &mut Context) -> Option(Out);
 }
 ```
 
@@ -846,7 +857,7 @@ and no dynamic dispatch. A function passed to one is any `Call`:
 | `select(a, b)` | whichever is first; the other is dropped |
 | `timeout(a, span)` | `a`'s value, or none after `span` |
 | `repeat(start, body)` | the loop with a wait in it: `body(state)` is a future of a `Step`, `Step::Again(state)` or `Step::Done(value)` |
-| `OneOf<A, T, B, U>::Left(a)`, `Right(b)` | either of two types of future in one type; gives an `Either<T, U>`, a pattern of `Left(T)` and `Right(U)` |
+| `OneOf<A, B>::Left(a)`, `Right(b)` | either of two types of future in one type; gives an `Either<A::Out, B::Out>`, a pattern of `Left` and `Right` |
 | `choose(right, state, left, other)` | the `OneOf` of `left(state)` or, when `right`, of `other(state)` |
 | `sleep(span)` | the `Instant` it woke |
 
@@ -856,7 +867,7 @@ for a `BufReader<Stream>`; `accept(listener)` gives `(listener, stream)`.
 A future written by hand is a struct with a `poll`; inside it, `poll_fill`,
 `Stream::send` and `Listener::accept` are the same waits without the moves.
 
-`Executor<F, T, R>` runs any number of tasks of one type `F` over a reactor
+`Executor<F, R>` runs any number of tasks of one type `F` over a reactor
 `R`: `Epoll`, or `VirtualTime` in a test. `spawn(future)` adds one and
 `next()` runs them all until one finishes and returns its value, so the
 program is a loop that owns whatever the tasks share:
@@ -882,7 +893,10 @@ platform file other platforms do not have: `std::net` uses
 
 `grep trustme std` is short: the allocator (`std::alloc`), `mem::replace`, `mem::block`
 (a 16-byte load) and `mem::initialize_block` (a 16-byte store that initializes, so
-`mem::initialize` and `push_str` copy 16 bytes a step),
+`mem::initialize` and `push_str` copy 16 bytes a step), `mem::fill` (one `rep stos`
+of a value of 1 byte, or of 2, 4 or 8 where `machine::has::WORD_FILL`; its `where` is
+that size and room for the items, and `*value` refuses a type that is not `Copy`; so
+`Vec::filled` of such a type is one instruction),
 `String::leak`, and two claims about the system, `fs::receive` (how much `read` filled) and
 `env::argument` (the words the system left for the program), and `std::zlib`'s
 wide loads and stores (`common/bytes.evg`, `deflate/last_places.evg`), and `std::jpeg::memory`'s

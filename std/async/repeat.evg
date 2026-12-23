@@ -4,12 +4,14 @@ use std::async::step::Step;
 
 const TURNS = 32;
 
-type Repeat<S, F: Call<S, B>, B: Future<Step<S, T>>, T> = struct {
+type Repeat<S, F: Call<S, B>, B: Future, T> = struct {
     body: F;
     running: B;
-};
+} where B::Out == Step<S, T>;
 
-impl<S, F, B, T> Future<T> for Repeat<S, F, B, T> {
+impl<S, F, B, T> Future for Repeat<S, F, B, T> {
+    type Out = T;
+
     mut method& poll(context: &mut Context) -> Option(T) {
         for turn in 0..TURNS {
             let ready = self.running.poll(context);
@@ -26,7 +28,7 @@ impl<S, F, B, T> Future<T> for Repeat<S, F, B, T> {
     }
 }
 
-fn repeat<S, F: Call<S, B>, B: Future<Step<S, T>>, T>(start: S, body: F) -> Repeat<S, F, B, T> {
+fn repeat<S, F: Call<S, B>, B: Future, T>(start: S, body: F) -> Repeat<S, F, B, T> where B::Out == Step<S, T> {
     let running = body.call(start);
     Repeat<S, F, B, T> { body: body, running: running }
 }
