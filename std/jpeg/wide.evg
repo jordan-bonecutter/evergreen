@@ -2,36 +2,12 @@ use machine::lanes::*;
 use std::jpeg::memory::store_word;
 use std::zlib::common::bytes::word;
 
-const ROUND: u32 = 32768;
-
 fn weights(a: i16, b: i16) -> u16x8 {
     words_of_pairs(u32x4::splat((a as u16 as u32) | ((b as u16 as u32) << 16)))
 }
 
-fn centred(bytes: str, at: usize) -> u16x8 where at <= bytes.len && bytes.len - at >= 8 {
-    widen_low(u8x16::halves(word(bytes, at), 0)) - u16x8::splat(128)
-}
-
 fn sixteen(bytes: str, at: usize) -> u8x16 where at <= bytes.len && bytes.len - at >= 16 {
     u8x16::halves(word(bytes, at), word(bytes, at + 8))
-}
-
-fn scaled(a: u16x8, b: u16x8, weight: u16x8) -> u16x8 {
-    let round = u32x4::splat(ROUND);
-    narrow_pairs(shift_right_signed_pairs(pair_products(interleave_low_words(a, b), weight) + round, 16),
-        shift_right_signed_pairs(pair_products(interleave_high_words(a, b), weight) + round, 16))
-}
-
-fn red_terms(red: u16x8) -> u16x8 {
-    red + scaled(red, u16x8::splat(0), weights(26345, 0))
-}
-
-fn green_terms(blue: u16x8, red: u16x8) -> u16x8 {
-    scaled(blue, red, weights(-22554, 18734)) - red
-}
-
-fn blue_terms(blue: u16x8) -> u16x8 {
-    blue + blue + scaled(blue, u16x8::splat(0), weights(-14942, 0))
 }
 
 fn added(luma: u8x16, low: u16x8, high: u16x8) -> u8x16 {

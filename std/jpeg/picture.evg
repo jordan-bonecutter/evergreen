@@ -10,6 +10,7 @@ use std::jpeg::frame::Frame;
 use std::jpeg::idct::idct;
 use std::jpeg::plane::Plane;
 use std::jpeg::scan::Scan;
+use std::jpeg::weights::Weights;
 
 type Picture = struct {
     frame: Frame;
@@ -75,6 +76,7 @@ impl Picture {
         let predictions = Vec(i32)::filled(0, scan.parts.len);
         let bits = Bits::over(data);
         let coefficients: array(i16, 64) = [0; 64];
+        let weights = Weights::new();
         let band: usize = if single { 8 } else { 8 * self.frame.down };
         for unit in 0..units {
             if unit % every == 0 && unit > 0 {
@@ -86,7 +88,7 @@ impl Picture {
                 }
             }
             let row = unit / columns;
-            if !self.unit(scan, &mut bits, &mut predictions, &mut coefficients, unit % columns, if streaming { 0 } else { row }) {
+            if !self.unit(scan, &mut bits, &mut predictions, &mut coefficients, &weights, unit % columns, if streaming { 0 } else { row }) {
                 return false;
             }
             if made.present && unit % columns == columns - 1 {
@@ -101,7 +103,7 @@ impl Picture {
         true
     }
 
-    mut method& unit(scan: &Scan, bits: &mut Bits, predictions: &mut Vec(i32), coefficients: &mut array(i16, 64), column: usize, row: usize) -> bool {
+    mut method& unit(scan: &Scan, bits: &mut Bits, predictions: &mut Vec(i32), coefficients: &mut array(i16, 64), weights: &Weights, column: usize, row: usize) -> bool {
         let single = scan.parts.len == 1;
         for at in 0..scan.parts.len {
             let part = scan.parts.try_index(at).unwrap();
@@ -115,7 +117,7 @@ impl Picture {
                         return false;
                     }
                     let plane = self.planes.try_index(part.component).unwrap();
-                    idct(coefficients, end.unwrap(), &mut plane.samples, ((row * down + dy) * plane.width + column * across + dx) * 8, plane.width);
+                    idct(coefficients, end.unwrap(), &mut plane.samples, ((row * down + dy) * plane.width + column * across + dx) * 8, plane.width, weights);
                 }
             }
         }
