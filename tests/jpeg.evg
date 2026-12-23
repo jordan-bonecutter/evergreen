@@ -2,6 +2,7 @@ use jpeg_files::fixtures::CMYK;
 use jpeg_files::fixtures::DEEP;
 use jpeg_files::fixtures::DEEP_SEQUENTIAL;
 use jpeg_files::fixtures::GREY;
+use jpeg_files::fixtures::PARTIAL;
 use jpeg_files::fixtures::PROGRESSIVE;
 use jpeg_files::fixtures::PROGRESSIVE_HALVED;
 use jpeg_files::fixtures::QUARTER_CHROMA_RESTARTS;
@@ -45,6 +46,15 @@ fn show(name: str, file: str, steep: bool) {
     }
     let image = decoded.unwrap();
     print("{name}: {image.width}x{image.height}, channels {image.format.channels}, at most {largest_difference(&image, steep)} from the source\n");
+}
+
+fn checksum(image: &Image) -> u64 {
+    let pixels = image.pixels();
+    let total: u64 = 0;
+    for at in 0..pixels.len {
+        total += (at % 251 + 1) as u64 * pixels[at] as u64;
+    }
+    total
 }
 
 fn yes(holds: bool) -> str {
@@ -155,6 +165,11 @@ fn main() {
     show("12 bits, quarter chroma", str { data: &deep_sequential[0..468], len: 468 }, false);
     show("12 bits, progressive", str { data: &deep[0..703], len: 703 }, false);
     damaged(str { data: &deep[0..703], len: 703 }, false);
+    let partial: array(u8, 363) = PARTIAL;
+    let smoothed = decode(str { data: &partial[0..363], len: 363 });
+    if smoothed.ok {
+        print("three of ten scans, blocks smoothed as djpeg does: {yes(checksum(&smoothed.unwrap()) == 34427415)}\n");
+    }
     let progressive: array(u8, 719) = PROGRESSIVE;
     show("progressive with restarts", str { data: &progressive[0..719], len: 719 }, false);
     damaged(str { data: &progressive[0..719], len: 719 }, false);

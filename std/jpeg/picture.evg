@@ -15,7 +15,10 @@ use std::jpeg::frame::Frame;
 use std::jpeg::idct::idct;
 use std::jpeg::plane::Plane;
 use std::jpeg::scan::Scan;
+use std::jpeg::smoothing::Smoothing;
 use std::jpeg::spectrum::Spectrum;
+use std::jpeg::spectrum::dequantize;
+use std::jpeg::spectrum::dequantize_wide;
 use std::jpeg::weights::Weights;
 
 type Picture = struct {
@@ -150,6 +153,9 @@ impl Picture {
         for at in 0..scan.parts.len {
             let part = scan.parts.try_index(at).unwrap();
             self.spectrum.latch(part.component, part.quant);
+            if self.layered {
+                self.spectrum.mark(part.component, scan.start, scan.end, scan.low);
+            }
         }
         let every = if restart == 0 { units } else { restart };
         let predictions = Vec(i32)::filled(0, scan.parts.len);
@@ -200,7 +206,9 @@ impl Picture {
 
     mut method& transform() {
         let coefficients: array(i16, 64) = [0; 64];
+        let block: array(i16, 64) = [0; 64];
         let weights = Weights::new();
+        let smoothing = self.smoothing();
         for index in 0..self.planes.len {
             let component = *self.frame.components.try_index(index).unwrap();
             let columns = self.frame.columns() * component.across;
@@ -209,7 +217,8 @@ impl Picture {
             let quant = self.spectrum.quant(index);
             for row in 0..rows {
                 for column in 0..columns {
-                    let end = self.spectrum.dequantized(index, column, row, &quant, &mut coefficients);
+                    self.prepared(index, column, row, &smoothing, &mut block);
+                    let end = dequantize(&block, &quant, &mut coefficients);
                     idct(&coefficients, end, &mut plane.samples, (row * plane.width + column) * 8, plane.width, &weights);
                 }
             }
@@ -285,9 +294,65 @@ impl Picture {
             && red.across == blue.across && red.down == blue.down
     }
 
+    method& smoothing() -> Vec(Smoothing) {
+        let all = Vec(Smoothing)::new();
+        if !self.layered {
+            return all;
+        }
+        let useful = false;
+        for index in 0..self.frame.components.len {
+            let component = *self.frame.components.try_index(index).unwrap();
+            let quant = self.spectrum.quant(index);
+            let known = self.spectrum.known_bits(index);
+            if !self.spectrum.is_latched(index) || known[0] < 0 {
+                return Vec(Smoothing)::new();
+            }
+            let steps: array(i64, 10) = [0; 10];
+            let interpolates = true;
+            for at in 0..10 {
+                if quant.steps[at] == 0 {
+                    return Vec(Smoothing)::new();
+                }
+                steps[at] = quant.steps[at] as i64;
+                if at > 0 {
+                    useful = useful || known[at] != 0;
+                    interpolates = interpolates && known[at] == -1;
+                }
+            }
+            let width = (self.frame.width * component.across + self.frame.across - 1) / self.frame.across;
+            let height = (self.frame.height * component.down + self.frame.down - 1) / self.frame.down;
+            all.push(Smoothing { known: known, steps: steps, interpolates: interpolates, columns: (width + 7) / 8, rows: (height + 7) / 8, down: component.down, total: self.frame.rows() });
+        }
+        if !useful {
+            return Vec(Smoothing)::new();
+        }
+        all
+    }
+
+    method& prepared(index: usize, column: usize, row: usize, smoothing: &Vec(Smoothing), into: &mut array(i16, 64)) {
+        self.spectrum.copy(index, column, row, into);
+        if index >= smoothing.len {
+            return;
+        }
+        let settings = &smoothing[index];
+        let rows = settings.neighbours(row);
+        let window: array(i64, 25) = [0; 25];
+        let last = settings.columns.max(1) - 1;
+        for across in 0..5 {
+            let place = (column + across).max(2) - 2;
+            let at = place.min(last);
+            for down in 0..5 {
+                window[5 * down + across] = self.spectrum.dc(index, at, rows[down]);
+            }
+        }
+        settings.estimate(&window, into);
+    }
+
     mut method& deep_image(transform: u8) -> Option(Image) {
         let planes = Vec(Deep)::new();
         let coefficients: array(i32, 64) = [0; 64];
+        let block: array(i16, 64) = [0; 64];
+        let smoothing = self.smoothing();
         for index in 0..self.frame.components.len {
             let component = *self.frame.components.try_index(index).unwrap();
             let columns = self.frame.columns() * component.across;
@@ -296,7 +361,8 @@ impl Picture {
             let quant = self.spectrum.quant(index);
             for row in 0..rows {
                 for column in 0..columns {
-                    self.spectrum.dequantized_wide(index, column, row, &quant, &mut coefficients);
+                    self.prepared(index, column, row, &smoothing, &mut block);
+                    dequantize_wide(&block, &quant, &mut coefficients);
                     plane.idct(&coefficients, column, row);
                 }
             }
