@@ -134,6 +134,7 @@
   "struct"
   "impl"
   "trait"
+  "pattern"
 ] @keyword.type
 
 [
@@ -154,6 +155,7 @@
 [
   "if"
   "else"
+  "match"
 ] @keyword.conditional
 
 [
@@ -166,7 +168,22 @@
 
 "return" @keyword.return
 
-"as" @keyword.operator
+[
+  "as"
+  "is"
+] @keyword.operator
+
+(variant
+  name: (identifier) @constructor)
+
+(variant_block
+  name: (identifier) @constructor)
+
+(match_arm
+  variant: (identifier) @constructor)
+
+(is_expression
+  variant: (identifier) @constructor)
 
 ; Contracts and proofs.
 [

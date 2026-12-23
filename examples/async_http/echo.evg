@@ -38,9 +38,9 @@ fn turn(reader: Reader) {
         map(write_all(reader, bytes), fn(written: (Reader, Option(IoError))) {
             let (reader, failed) = written;
             if more && failed.is_none() {
-                return Step<Reader, bool>::again(reader);
+                return Step<Reader, bool>::Again(reader);
             }
-            Step<Reader, bool>::done(failed.is_none())
+            Step<Reader, bool>::Done(failed.is_none())
         })
     })
 }
@@ -60,16 +60,16 @@ fn echo(stream: Stream, by_hand: bool) {
 fn serve<E: Future<T>, T, F: Copy + Call<(Stream, bool), E>>(listener: Listener, reactor: Epoll, echo: F) {
     let executor = Executor<Job<E, T>, Either<Accepted, T>, Epoll>::new(reactor);
     let accepted: usize = 0;
-    executor.spawn(Job<E, T>::left(accept(listener)));
+    executor.spawn(Job<E, T>::Left(accept(listener)));
     let event = executor.next();
     while event.present {
         let happened = event.unwrap();
-        if happened.is_left {
-            let (listener, stream) = happened.left_value();
-            executor.spawn(Job<E, T>::left(accept(listener)));
+        if happened is Left {
+            let (listener, stream) = happened as Left;
+            executor.spawn(Job<E, T>::Left(accept(listener)));
             if stream.ok {
                 accepted += 1;
-                executor.spawn(Job<E, T>::right(echo(stream.unwrap(), accepted % 2 == 0)));
+                executor.spawn(Job<E, T>::Right(echo(stream.unwrap(), accepted % 2 == 0)));
             }
         }
         event = executor.next();

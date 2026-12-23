@@ -26,9 +26,9 @@ fn built(tries: usize) {
     repeat(0, fn(attempt: usize) {
         map(pause(attempt), fn(woke: Instant) {
             if attempt + 1 == tries {
-                return Step<usize, u64>::done(woke.nanoseconds);
+                return Step<usize, u64>::Done(woke.nanoseconds);
             }
-            Step<usize, u64>::again(attempt + 1)
+            Step<usize, u64>::Again(attempt + 1)
         })
     })
 }
@@ -69,16 +69,14 @@ fn elapsed(woke: Instant) -> u64 {
 fn race<B: Future<u64>, F: Copy + Call<usize, B>>(built: F) {
     let executor = Executor<Job<B>, Either<u64, Option(u64)>, VirtualTime>::new(VirtualTime::new());
     for tries in 1..6 {
-        executor.spawn(Job<B>::left(built(tries)));
-        executor.spawn(Job<B>::right(timeout(written(tries), Nanoseconds { count: 100 })));
+        executor.spawn(Job<B>::Left(built(tries)));
+        executor.spawn(Job<B>::Right(timeout(written(tries), Nanoseconds { count: 100 })));
     }
     let finished = executor.next();
     while finished.present {
-        let which = finished.unwrap();
-        if which.is_left {
-            print("task of builders finished at {which.left_value()}");
-        } else {
-            print("task by hand finished at {which.right_value().or(0)}");
+        match finished.unwrap() {
+            Left(woke) => { print("task of builders finished at {woke}"); }
+            Right(woke) => { print("task by hand finished at {woke.or(0)}"); }
         }
         print(", {executor.len()} left, time {executor.reactor.now.nanoseconds}\n");
         finished = executor.next();

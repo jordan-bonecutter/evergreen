@@ -189,7 +189,25 @@ a `&mut T`, never a `&T`, as in a struct. Tuples are values at runtime only:
 ideal code has tuple types, not tuples.
 
 Uninitialized storage is `T | ()`. A tagged value is a struct of a union and a
-tag. `std::option::Option` is the model.
+tag. `std::option::Option` is the model, and a pattern writes it for you:
+
+```evg
+type Shape = pattern { Circle(usize), Square(usize), Empty };
+
+fn area(figure: Shape) -> usize {
+    match figure {
+        Circle(radius) => 3 * radius * radius,
+        Square(side) => side * side,
+        Empty => 0,
+    }
+}
+```
+
+`Shape::Circle(3)` and `Shape::Empty()` make one, `figure is Circle` tests it,
+`figure as Circle` takes the payload once the variant is proven, and
+`match &mut figure` binds references. A `match` covers every variant or ends
+in `_`. Another type may implement the same variants with
+`impl Shape for Other`. See `doc/PATTERNS.md`.
 
 `a[i]` on an `array(T, n)` or a `Vec` is a proof obligation: `i < n`. A loop
 bound or an `if` that panics is enough. An index that cannot be known
@@ -817,8 +835,8 @@ and no dynamic dispatch. A function passed to one is any `Call`:
 | `join(a, b)` | both, as a tuple |
 | `select(a, b)` | whichever is first; the other is dropped |
 | `timeout(a, span)` | `a`'s value, or none after `span` |
-| `repeat(start, body)` | the loop with a wait in it: `body(state)` is a future of a `Step`, `Step::again(state)` or `Step::done(value)` |
-| `OneOf<A, T, B, U>::left(a)`, `right(b)` | either of two types of future in one type; gives an `Either<T, U>` |
+| `repeat(start, body)` | the loop with a wait in it: `body(state)` is a future of a `Step`, `Step::Again(state)` or `Step::Done(value)` |
+| `OneOf<A, T, B, U>::Left(a)`, `Right(b)` | either of two types of future in one type; gives an `Either<T, U>`, a pattern of `Left(T)` and `Right(U)` |
 | `choose(right, state, left, other)` | the `OneOf` of `left(state)` or, when `right`, of `other(state)` |
 | `sleep(span)` | the `Instant` it woke |
 
