@@ -136,18 +136,74 @@ impl Parser {
         if found.kind != STRUCT && found.kind != MAKE_TYPE {
             self.sources.fail(self.tree.nodes.try_index(named).unwrap().at, "`impl {name}` needs `type {name} = struct` above it in this file");
         }
-        self.own_parameters(self.declared(items, name), given, names.len, name);
-        if found.kind == STRUCT {
+        let fixed = self.fixed(&names, self.declared(items, name, false), self.declared(items, name, true), given, name);
+        if fixed.len > 1 {
+            if found.kind != STRUCT || claimed {
+                self.sources.fail(self.tree.nodes.try_index(named).unwrap().at, "only the plain `impl` of a struct names some of its instances");
+            }
+            let body = Body::of(&found);
+            *fixed.try_index(0).unwrap() = self.members(Tree::EMPTY);
+            let only = self.with(body.only, self.tree.list(&fixed));
+            *self.tree.nodes.try_index(target).unwrap() = Node { kind: STRUCT, at: found.at, payload: Body { fields: body.fields, items: body.items, facts: body.facts, traits: body.traits, only: only } };
+        } else if found.kind == STRUCT {
             let body = Body::of(&found);
             let members = self.members(body.items);
             let traits = if claimed { self.with(body.traits, first) } else { body.traits };
-            *self.tree.nodes.try_index(target).unwrap() = Node { kind: STRUCT, at: found.at, payload: Body { fields: body.fields, items: members, facts: body.facts, traits: traits } };
+            *self.tree.nodes.try_index(target).unwrap() = Node { kind: STRUCT, at: found.at, payload: Body { fields: body.fields, items: members, facts: body.facts, traits: traits, only: body.only } };
         } else {
             let made = MakeType::of(&found);
             let members = self.members(made.items);
             let traits = if claimed { self.with(made.traits, first) } else { made.traits };
             *self.tree.nodes.try_index(target).unwrap() = Node { kind: MAKE_TYPE, at: found.at, payload: MakeType { arguments: made.arguments, items: members, traits: traits } };
         }
+    }
+
+    mut method& fixed(names: &Vec(usize), parameters: usize, usual: usize, given: usize, name: str) -> Vec(usize) {
+        let wanted = self.tree.count(parameters);
+        let written = self.tree.count(given);
+        let entries = Vec(usize)::new();
+        entries.push(Tree::EMPTY);
+        let own: usize = 0;
+        let matched = written <= wanted;
+        for i in 0..wanted {
+            let declared = *self.tree.nodes.try_index(self.tree.item(parameters, i)).unwrap();
+            let value = self.argument(usual, given, i, wanted);
+            if declared.kind != BINDING || value == NONE {
+                matched = matched && i < written;
+                own += 1;
+                continue;
+            }
+            let formal = Binding::of(&declared).name;
+            let argument = *self.tree.nodes.try_index(value).unwrap();
+            if i < written && argument.kind == NAME && Named::of(&argument).name == formal {
+                matched = matched && self.mine(names, own) == formal;
+                own += 1;
+            } else {
+                entries.push(self.tree.named(formal, argument.at));
+                entries.push(value);
+            }
+        }
+        if !matched || own != names.len {
+            self.fail("`impl` gives `{name}` the parameters it declares, in order");
+        }
+        entries
+    }
+
+    method& mine(names: &Vec(usize), index: usize) -> str {
+        if index >= names.len {
+            return "";
+        }
+        let node = self.tree.nodes.try_index(*names.try_index(index).unwrap()).unwrap();
+        if node.kind == BINDING { Binding::of(node).name } else { "" }
+    }
+
+    method& argument(usual: usize, given: usize, index: usize, wanted: usize) -> usize {
+        if index >= self.tree.count(given) {
+            let defaults = self.tree.count(usual);
+            return if index + defaults >= wanted { self.tree.item(usual, index + defaults - wanted) } else { NONE };
+        }
+        let item = self.tree.nodes.try_index(self.tree.item(given, index)).unwrap();
+        if item.kind == BINDING { Binding::of(item).value } else { NONE }
     }
 
     mut method& with(list: usize, item: usize) -> usize {
@@ -196,34 +252,17 @@ impl Parser {
         NONE
     }
 
-    method& declared(items: &Vec(usize), name: str) -> usize {
+    method& declared(items: &Vec(usize), name: str, defaults: bool) -> usize {
         for i in 0..items.len {
             let item = self.tree.nodes.try_index(*items.index(i)).unwrap();
             if item.kind == FUNCTION {
                 let declaration = self.tree.declarations.try_index(Function::of(item).declaration).unwrap();
                 if declaration.generic && declaration.name == name {
-                    return declaration.parameters;
+                    return if defaults { declaration.defaults } else { declaration.parameters };
                 }
             }
         }
         Tree::EMPTY
-    }
-
-    mut method& own_parameters(parameters: usize, given: usize, named: usize, name: str) {
-        let wanted = self.tree.count(parameters);
-        let matched = self.tree.count(given) == wanted && named == wanted;
-        for i in 0..usize::min(self.tree.count(given), wanted) {
-            let item = self.tree.nodes.try_index(self.tree.item(given, i)).unwrap();
-            let declared = self.tree.nodes.try_index(self.tree.item(parameters, i)).unwrap();
-            if item.kind != BINDING || declared.kind != BINDING {
-                continue;
-            }
-            let argument = self.tree.nodes.try_index(Binding::of(item).value).unwrap();
-            matched = matched && argument.kind == NAME && Named::of(argument).name == Binding::of(declared).name;
-        }
-        if !matched {
-            self.fail("`impl` gives `{name}` the parameters it declares, in order");
-        }
     }
 
     mut method& generics(names: &mut Vec(usize), bounds: &mut Vec(usize), defaults: &mut Vec(usize)) {
@@ -328,7 +367,7 @@ impl Parser {
                 }
                 depth -= closed;
                 if depth == 0 {
-                    return at < self.tokens.len && follows_arguments(self.tokens.index(at).symbol);
+                    return at < self.tokens.len && (follows_arguments(self.tokens.index(at).symbol) || (self.angled && self.tokens.index(at).symbol == "+"));
                 }
             } else if !in_arguments(token) {
                 return false;
@@ -590,7 +629,7 @@ impl Parser {
         let fields = Vec(usize)::new();
         fields.push(self.tree.bound("payload", held, at));
         fields.push(self.tree.bound("tag", self.tree.named("u8", at), at));
-        self.tree.add(Node { kind: STRUCT, at: at, payload: Body { fields: self.tree.list(&fields), items: self.tree.list(&items), facts: self.tree.list(&facts), traits: Tree::EMPTY } })
+        self.tree.add(Node { kind: STRUCT, at: at, payload: Body { fields: self.tree.list(&fields), items: self.tree.list(&items), facts: self.tree.list(&facts), traits: Tree::EMPTY, only: Tree::EMPTY } })
     }
 
     method& placed(node: usize) -> bool {
@@ -868,7 +907,7 @@ impl Parser {
         let field_list = self.tree.list(&fields);
         let item_list: usize = if self.eat("impl") { self.members(Tree::EMPTY) } else { Tree::EMPTY };
         let fact_list = self.tree.list(&facts);
-        Body { fields: field_list, items: item_list, facts: fact_list, traits: Tree::EMPTY }
+        Body { fields: field_list, items: item_list, facts: fact_list, traits: Tree::EMPTY, only: Tree::EMPTY }
     }
 
     mut method& trustme() {

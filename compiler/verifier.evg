@@ -1,6 +1,7 @@
 use atom::Atom;
 use borrows::Borrows;
 use cell::Cell;
+use clause::unmet;
 use exposure::Exposure;
 use factored::Factored;
 use fork::Fork;
@@ -2029,6 +2030,16 @@ impl Verifier {
             }
             if self.clause == "" {
                 self.lowering.fail(inst.at, "cannot prove this fact");
+            }
+            if self.clause == "where" {
+                let message = unmet(&self.lowering.evaluator.sources, inst.at, self.site);
+                if message.is_some() {
+                    self.lowering.fail(self.site, message.unwrap());
+                }
+            }
+            let merged = if self.clause == "fact" && self.holding.len != 0 { self.lowering.evaluator.merged_at(self.lowering.evaluator.types.all.try_index(self.holding.last().ty).unwrap().scope) } else { 0 };
+            if merged != 0 {
+                self.lowering.fail(merged, "`{self.lowering.show(self.holding.last().ty)}` cannot keep its facts: a type argument merges with another member of a union they tell apart");
             }
             self.lowering.fail(self.site, "cannot prove the `{self.clause}` at {self.lowering.evaluator.sources.place(inst.at)}");
         }
