@@ -60,6 +60,7 @@ type Lowering = struct {
     meta: usize;
     ghost: bool;
     trusted: bool;
+    serving: usize;
     late: bool;
     recalling: bool;
     held: Vec(Inst);
@@ -143,6 +144,7 @@ impl Lowering {
             depth: 0,
             ghost: false,
             trusted: false,
+            serving: 0,
             late: false,
             recalling: false,
             held: Vec(Inst)::new(),
@@ -207,6 +209,7 @@ impl Lowering {
                 self.adopted += 1;
             } else if self.program.routines.len < self.queue.len {
                 let id = self.queue[self.program.routines.len];
+                self.serving = self.program.routines.len;
                 let routine = self.lowered(id);
                 self.program.routines.push(routine);
                 let contract = self.contract(id);
@@ -847,7 +850,40 @@ impl Lowering {
     }
 
     method& fail(at: usize, message: String) -> never {
+        self.blamed(at, message)
+    }
+
+    method& blamed(at: usize, message: String) -> never {
+        if at != 0 && !self.evaluator.roots.owns(self.evaluator.sources.file_at(at).path) {
+            self.needed(message.as_str());
+        }
         self.evaluator.fail(at, message)
+    }
+
+    method& needed(message: str) {
+        let routine = self.serving;
+        let caller: usize = 0;
+        while caller < routine {
+            let site = self.call_site(caller, routine);
+            if site != 0 && self.evaluator.roots.owns(self.evaluator.sources.file_at(site).path) {
+                self.evaluator.fail(site, "{message}, needed by `{self.spoken(*self.queue.try_index(routine).unwrap(), site)}` called here");
+            }
+            caller += 1;
+            if site != 0 {
+                routine = caller - 1;
+                caller = 0;
+            }
+        }
+    }
+
+    method& call_site(caller: usize, routine: usize) -> usize {
+        let insts = &self.program.routines.try_index(caller).unwrap().insts;
+        for i in 0..insts.len {
+            if insts[i].kind == Inst::CALL && insts[i].number == routine && insts[i].at != 0 {
+                return insts[i].at;
+            }
+        }
+        0
     }
 
     method& show(ty: usize) -> String {
@@ -1583,8 +1619,28 @@ impl Lowering {
 
     mut method& fits(found: usize, want: usize, at: usize) {
         if found != want && !self.relaxed(found, want) {
-            self.fail(at, "expected `{self.show(want)}`, found `{self.show(found)}`");
+            self.unfit(found, want, at);
         }
+    }
+
+    method& unfit(found: usize, want: usize, at: usize) -> never {
+        if self.widens(found, want) {
+            self.fail(at, "expected `{self.show(want)}`, found `{self.show(found)}`: a union is widened only by `as ({self.show(want)})`");
+        }
+        self.fail(at, "expected `{self.show(want)}`, found `{self.show(found)}`")
+    }
+
+    method& widens(found: usize, want: usize) -> bool {
+        if self.kind(found) != TypeInfo::UNION || self.kind(want) != TypeInfo::UNION {
+            return false;
+        }
+        let info = self.evaluator.types.all.try_index(found).unwrap();
+        for i in 0..info.count {
+            if !self.evaluator.types.has_member(want, *self.evaluator.types.members.try_index(info.of + i).unwrap()) {
+                return false;
+            }
+        }
+        true
     }
 
     mut method& passed(value: Operand, want: usize, at: usize) -> Place {
@@ -2749,7 +2805,7 @@ impl Lowering {
         let same = self.pointee(value.ty) == self.pointee(target);
         let pooled = same && self.kind(value.ty) == TypeInfo::OWNED && self.kind(target) == TypeInfo::SHARED;
         let united = same && self.kind(value.ty) == TypeInfo::SHARED && self.kind(target) == TypeInfo::OWNED;
-        let checked = inward || self.is_member(value.ty, target) || self.relaxed(value.ty, target) || (lent && same) || pooled || united;
+        let checked = inward || self.is_member(value.ty, target) || self.relaxed(value.ty, target) || (lent && same) || pooled || united || self.widens(value.ty, target);
         if !checked && !self.trusted {
             self.fail(at, "nothing checks a cast from `{self.show(value.ty)}` to `{self.show(target)}`, so it needs a `by \{trustme\}` function");
         }
