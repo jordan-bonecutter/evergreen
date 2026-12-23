@@ -53,6 +53,7 @@ type Verifier = struct {
     length: usize;
     tagof: usize;
     valueof: usize;
+    paired: usize;
     once: HashMap(usize, usize);
 };
 
@@ -103,6 +104,7 @@ impl Verifier {
             length: 0,
             tagof: 0,
             valueof: 0,
+            paired: 0,
             once: HashMap(usize, usize)::new(),
         }
     }
@@ -208,6 +210,7 @@ impl Verifier {
         self.length = self.prover.function("length");
         self.tagof = self.prover.function("tagof");
         self.valueof = self.prover.function("valueof");
+        self.paired = self.prover.function("paired");
         self.giants.clear();
         self.ranges = HashMap(usize, Range)::new();
         self.cells.clear();
@@ -994,14 +997,24 @@ impl Verifier {
         spot.offset == 0 && origin.run && !origin.slice && origin.of == ty && self.shape(ty) == NUMERIC
     }
 
+    mut method& contents(run: Spot) -> usize {
+        let exposure = *self.exposed.try_index(run.region).unwrap();
+        if run.offset != 0 || run.region < self.locals || !exposure.shared || exposure.origin.of != 0 {
+            return self.prover.fresh("values");
+        }
+        let at = self.find(run, FAR, Cell::VALUES);
+        if at < self.cells.len {
+            return self.cells.try_index(at).unwrap().term;
+        }
+        let values = self.prover.fresh("values");
+        self.settled.clear();
+        self.note(Cell { region: run.region, offset: run.offset, size: FAR, term: values, ty: self.lowering.integer, kind: Cell::VALUES });
+        values
+    }
+
     mut method& item(spot: Spot, ty: usize) -> usize {
         let origin = self.exposed.try_index(spot.region).unwrap().origin;
-        let at = self.find(origin.array, FAR, Cell::VALUES);
-        let values = if at < self.cells.len { self.cells.try_index(at).unwrap().term } else { self.prover.fresh("values") };
-        if at >= self.cells.len {
-            self.settled.clear();
-            self.note(Cell { region: origin.array.region, offset: origin.array.offset, size: FAR, term: values, ty: ty, kind: Cell::VALUES });
-        }
+        let values = self.contents(origin.array);
         let arguments = Vec(usize)::new();
         arguments.push(values);
         arguments.push(origin.index);
@@ -1257,6 +1270,14 @@ impl Verifier {
         self.target(pointer)
     }
 
+    mut method& behind_spot(spot: Spot) -> Spot {
+        let pointer = self.read(spot, self.lowering.raw);
+        if !self.aimed(pointer) {
+            self.aim(pointer, Spot { region: self.named(spot, pointer), offset: 0 });
+        }
+        self.target(pointer)
+    }
+
     mut method& point(to: Place, term: usize) {
         self.write(self.spot(to), self.lowering.raw, term);
     }
@@ -1323,7 +1344,8 @@ impl Verifier {
             self.narrow(inst);
         } else if kind == Inst::LENGTH {
             let pointer = self.read(self.instance(inst).spot, self.lowering.raw);
-            self.write(self.spot(inst.to), self.lowering.integer, self.run(pointer));
+            let term = if inst.number == Inst::VALUES { self.contents(self.behind_spot(self.instance(inst).spot)) } else { self.run(pointer) };
+            self.write(self.spot(inst.to), self.lowering.integer, term);
         } else if kind == Inst::BIND {
             self.write(self.spot(inst.to), self.lowering.integer, self.prover.variable(inst.at));
         } else if kind == Inst::EVERY {
@@ -1564,7 +1586,12 @@ impl Verifier {
         let right = self.read(self.spot(inst.pointer), inst.offset);
         let logical = self.shape(inst.size) == LOGICAL;
         let operator = inst.number;
-        let term = if operator == AND {
+        let term = if operator == Inst::PAIRED {
+            let arguments = Vec(usize)::new();
+            arguments.push(left);
+            arguments.push(right);
+            self.prover.apply(self.paired, &arguments)
+        } else if operator == AND {
             self.prover.both(left, right)
         } else if operator == OR {
             self.prover.either(left, right)

@@ -70,6 +70,9 @@ type Lowering = struct {
     unfolding: Vec(usize);
     hidden: usize;
     quantified: usize;
+    flipped: usize;
+    entered: Vec(usize);
+    recurring: Vec(usize);
 };
 
 impl Lowering {
@@ -124,6 +127,9 @@ impl Lowering {
             unfolding: Vec(usize)::new(),
             hidden: 0,
             quantified: 0,
+            flipped: 0,
+            entered: Vec(usize)::new(),
+            recurring: Vec(usize)::new(),
         }
     }
 
@@ -612,7 +618,10 @@ impl Lowering {
         self.locals.push(Variable { name: all.name, operand: Operand::frame(self.integer, variable, false) });
         let body = self.proposition(block.tail);
         if all.guard != NONE {
-            body = self.related(IMPLIES, self.proposition(all.guard), body, at);
+            self.flipped += 1;
+            let guard = self.proposition(all.guard);
+            self.flipped -= 1;
+            body = self.related(IMPLIES, guard, body, at);
         }
         self.locals.pop();
         let to = self.temp(self.known.boolean, at);
@@ -747,8 +756,12 @@ impl Lowering {
 
     mut method& relate(binary: Binary, at: usize) -> Operand {
         let operator = binary.operator;
+        let both = operator == IFF || operator == EQ || operator == NE;
+        self.flipped += (both || operator == IMPLIES) as usize;
         let left = self.expr(binary.left, 0);
+        self.flipped -= (operator == IMPLIES) as usize;
         let right = self.expr(binary.right, 0);
+        self.flipped -= both as usize;
         let logical = operator == AND || operator == OR || operator == IMPLIES || operator == IFF;
         let arithmetic = operator == ADD || operator == SUB || operator == MUL;
         if !logical && !arithmetic && !is_comparison(operator) {
@@ -2034,11 +2047,6 @@ impl Lowering {
         if self.evaluator.tree.count(declaration.parameters) != count {
             self.fail(at, "`{declaration.name}` takes {self.evaluator.tree.count(declaration.parameters)} arguments, found {count}");
         }
-        for i in 0..self.unfolding.len {
-            if self.unfolding[i] == prop {
-                self.fail(at, "`{declaration.name}` is defined in terms of itself, which a `prop` cannot be yet");
-            }
-        }
         let given = Vec(Operand)::new();
         let quantified = self.quantified;
         for i in 0..count {
@@ -2046,6 +2054,17 @@ impl Lowering {
         }
         if self.quantified != quantified {
             self.fail(at, "an argument of a `prop` cannot hold a `forall`");
+        }
+        for i in 0..self.unfolding.len {
+            if *self.unfolding.try_index(i).unwrap() == prop {
+                if *self.entered.try_index(i).unwrap() != self.flipped {
+                    self.fail(at, "`{declaration.name}` mentions itself under a `!`, before a `=>` or beside a `<=>` or `==`, where it would not define a proposition");
+                }
+                if !self.recurring.contains(&prop) {
+                    self.recurring.push(prop);
+                }
+                return self.atom(prop, &given, at);
+            }
         }
         let base = self.locals.len;
         for i in 0..given.len {
@@ -2058,13 +2077,52 @@ impl Lowering {
         self.scope = info.scope;
         self.through = "";
         self.unfolding.push(prop);
+        self.entered.push(self.flipped);
         let value = self.proposition(declaration.body);
+        self.entered.pop();
         self.unfolding.pop();
         self.through = through;
         self.scope = scope;
         self.hidden = hidden;
         self.locals.truncate(base);
-        value
+        if !self.recurring.contains(&prop) {
+            return value;
+        }
+        let named = self.atom(prop, &given, at);
+        let defined = self.related(IFF, named, value, at);
+        self.emit(Inst::claim(self.frame(defined, at), Inst::GIVEN), defined.ty, at);
+        named
+    }
+
+    mut method& atom(prop: usize, given: &Vec(Operand), at: usize) -> Operand {
+        let chain = self.constant(Value::count(prop), at);
+        for i in 0..given.len {
+            let argument = *given.try_index(i).unwrap();
+            let run = self.kind(argument.ty) == TypeInfo::ARRAY_HEAD || (self.pointee(argument.ty) != 0 && self.kind(self.pointee(argument.ty)) == TypeInfo::ARRAY_HEAD);
+            if !run && argument.ty != self.known.boolean && !self.numeric(argument.ty, at) {
+                self.fail(at, "a `prop` that mentions itself takes numbers, truths and runs, not a `{self.show(argument.ty)}`");
+            }
+            let term = if run { self.values(argument, at) } else { argument };
+            chain = self.paired(chain, term, self.integer, at);
+        }
+        self.paired(chain, chain, self.known.boolean, at)
+    }
+
+    mut method& values(run: Operand, at: usize) -> Operand {
+        let pointer = if self.kind(run.ty) == TypeInfo::ARRAY_HEAD { Operand::frame(self.raw, self.address(run, at), false) } else { run };
+        let values = self.temp(self.integer, at);
+        let inst = Inst::about(Inst::LENGTH, pointer, Inst::VALUES);
+        inst.to = values.place;
+        self.emit(inst, pointer.ty, at);
+        values
+    }
+
+    mut method& paired(left: Operand, right: Operand, ty: usize, at: usize) -> Operand {
+        let first = Sized { place: self.frame(left, at), size: 0, ty: left.ty };
+        let second = Sized { place: self.frame(right, at), size: 0, ty: right.ty };
+        let to = self.temp(ty, at);
+        self.emit(Inst::relate(to.place, Inst::PAIRED, first, second), ty, at);
+        to
     }
 
     mut method& asked(arguments: usize) -> bool {
@@ -2141,7 +2199,9 @@ impl Lowering {
                 let pointer = self.expr(unary.operand, 0);
                 return self.deref(pointer, at);
             }
+            self.flipped += 1;
             let inner = self.expr(unary.operand, expected);
+            self.flipped -= 1;
             return if unary.operator == NEG { self.send(inner, "neg", at) } else { self.negate(inner, at) };
         }
         if kind == BORROW {
@@ -2225,8 +2285,8 @@ impl Lowering {
         self.close();
     }
 
-    mut method& loop_body(node: usize) {
-        self.loops.push(Loop { exit: self.labels - 2, next: self.labels });
+    mut method& loop_body(node: usize, restated: Option(usize)) {
+        self.loops.push(Loop { exit: self.labels - 2, next: self.labels, restated: restated });
         self.open(Inst::open(Inst::BLOCK, self.slots.len));
         self.block(node, 0);
         self.close();
@@ -2304,7 +2364,13 @@ impl Lowering {
         if self.updating.len != 0 && self.updating.last().loops == self.loops.len {
             self.fail(at, "this would leave an `update` before its fact is proven");
         }
-        let target = if kind == BREAK { self.loops.last().exit } else { self.loops.last().next };
+        let entered = *self.loops.last();
+        if kind == CONTINUE && entered.restated.is_some() {
+            self.loop_facts(entered.restated.unwrap(), Inst::KEPT);
+            self.insts.push(Inst::branch(self.labels - entered.next));
+            return true;
+        }
+        let target = if kind == BREAK { entered.exit } else { entered.next };
         self.insts.push(Inst::branch(self.labels - 1 - target));
         true
     }
@@ -2386,7 +2452,7 @@ impl Lowering {
         let facts = self.enter_loop();
         let condition = self.condition(repeat.condition);
         self.exit_unless(condition, at);
-        self.loop_body(repeat.body);
+        self.loop_body(repeat.body, Option(usize)::some(facts));
         self.again(facts);
     }
 
@@ -2416,7 +2482,7 @@ impl Lowering {
         let more = self.operate(LT, index, limit, at);
         self.exit_unless(more, at);
         self.locals.push(Variable { name: range.name, operand: index.named() });
-        self.loop_body(range.body);
+        self.loop_body(range.body, Option(usize)::none());
         self.locals.pop();
         if !risen && self.touched(index.place.slot, past) {
             *self.insts.try_index(past).unwrap() = Inst::mark(Inst::GHOST);
@@ -2469,7 +2535,7 @@ impl Lowering {
         self.exit_unless(more, at);
         let item = self.send(next, "unwrap", at);
         self.locals.push(Variable { name: each.name, operand: self.settled(item, at) });
-        self.loop_body(each.body);
+        self.loop_body(each.body, Option(usize)::none());
         self.locals.pop();
         self.again(facts);
     }
