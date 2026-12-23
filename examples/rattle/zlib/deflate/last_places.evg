@@ -1,4 +1,5 @@
 use common::bytes::load64;
+use common::bytes::word;
 
 const REACH = 32768;
 
@@ -6,20 +7,29 @@ type LastPlaces = struct {
     entries: Vec(u32);
     factor: u64;
     mask: usize;
+} where {
+    fact masked = self.mask < self.entries.len;
 };
 
+fn swap(entries: &mut Vec(u32), at: usize, new: u32) -> u32
+    where at < entries.len
+    ensures entries.len == old(entries.len)
+    by {trustme}
+{
+    let old = *(&entries.data[at] as &const u32);
+    *(&mut entries.data[at] as &mut u32) = new;
+    old
+}
+
 impl LastPlaces {
-    fn new(size: usize) -> Self {
+    fn new(size: usize) -> Self where size > 0 {
         Self { entries: Vec(u32)::filled(0, size), factor: 0, mask: size - 1 }
     }
 
     mut method& note_word(word: u64, at: usize) -> usize {
         let hash = word * self.factor;
-        let slot = (hash >> 49) as usize & self.mask;
         let new = ((hash >> 16) + at as u64) as u32;
-        let entry = &mut self.entries[slot];
-        let old = *entry;
-        *entry = new + 1;
+        let old = swap(&mut self.entries, (hash >> 49) as usize & self.mask, new + 1);
         (new - old) as usize
     }
 
@@ -27,12 +37,11 @@ impl LastPlaces {
         self.note_word(load64(data, at), at)
     }
 
-    mut method& mark(data: str, at: usize) {
-        let hash = load64(data, at) * self.factor;
-        self.entries[(hash >> 49) as usize & self.mask] = ((hash >> 16) + at as u64) as u32 + 1;
+    mut method& mark(data: str, at: usize) where at <= data.len && data.len - at >= 8 {
+        self.note_word(word(data, at), at);
     }
 
-    mut method& mark_two(data: str, at: usize) {
+    mut method& mark_two(data: str, at: usize) where 1 <= at && at <= data.len && data.len - at >= 8 {
         self.mark(data, at - 1);
         self.mark(data, at);
     }
@@ -40,7 +49,9 @@ impl LastPlaces {
     mut method& rekey(key_len: usize, data: str, to: usize) {
         self.factor = 0x9E3779B185EBCA87 << (64 - 8 * key_len as u64);
         for at in to - to.min(REACH)..to {
-            self.mark(data, at);
+            if at <= data.len && data.len - at >= 8 {
+                self.mark(data, at);
+            }
         }
     }
 }
