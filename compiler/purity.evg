@@ -22,7 +22,7 @@ impl Purity {
         }
         if self.known[number] == UNKNOWN {
             let op = evaluator.ops[number];
-            let made = op.function != 0 && op.count != 0 && op.count <= 2 && evaluator.types.all[evaluator.parameter(evaluator.signature(op.function), 0)].kind == TypeInfo::MADE;
+            let made = op.function != 0 && op.count != 0 && op.count <= 2 && member(evaluator, op.function);
             self.known[number] = if !made { OTHER } else if op.branch.is_none() { PURE } else { QUIET };
         }
         self.known[number]
@@ -35,4 +35,13 @@ impl Purity {
     mut method& quiet(evaluator: &mut Evaluator, inst: Inst) -> bool {
         self.kind(evaluator, inst.number) != OTHER
     }
+}
+
+fn member(evaluator: &mut Evaluator, function: usize) -> bool {
+    let ty = evaluator.types.all[evaluator.parameter(evaluator.signature(function), 0)];
+    let scope = evaluator.functions[function].scope;
+    while scope != 0 && scope != ty.scope {
+        scope = evaluator.scopes.all[scope].parent;
+    }
+    ty.kind == TypeInfo::MADE && scope != 0
 }
