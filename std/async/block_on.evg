@@ -1,0 +1,22 @@
+use std::async::context::Context;
+use std::async::future::Future;
+use std::async::reactor::Reactor;
+
+fn block_on<A: Future<T>, T, R: Reactor>(future: A, reactor: &mut R) -> T {
+    let context = Context::new(reactor.now());
+    let woken = Vec(usize)::new();
+    while true {
+        context.begin(0);
+        let ready = future.poll(&mut context);
+        if ready.present {
+            return ready.unwrap();
+        }
+        for i in 0..context.sources.len {
+            reactor.watch(context.sources[i], 0);
+        }
+        context.sources.clear();
+        reactor.wait(context.until(context.deadline), &mut woken);
+        context.now = reactor.now();
+    }
+    abort("a loop that never ends was left")
+}

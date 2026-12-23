@@ -1,0 +1,25 @@
+use std::async::context::Context;
+use std::async::future::Future;
+
+type Then<A: Future<T>, T, F: Call<T, B>, B: Future<U>, U> = struct {
+    first: A;
+    next: F;
+    second: Option(B);
+};
+
+impl<A, T, F, B, U> Future<U> for Then<A, T, F, B, U> {
+    mut method& poll(context: &mut Context) -> Option(U) {
+        if !self.second.present {
+            let ready = self.first.poll(context);
+            if !ready.present {
+                return Option(U)::none();
+            }
+            self.second = Option(B)::some(self.next.call(ready.unwrap()));
+        }
+        (&mut self.second.value as &mut B).poll(context)
+    }
+}
+
+fn then<A: Future<T>, T, F: Call<T, B>, B: Future<U>, U>(first: A, next: F) -> Then<A, T, F, B, U> {
+    Then<A, T, F, B, U> { first: first, next: next, second: Option(B)::none() }
+}

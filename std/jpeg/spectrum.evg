@@ -1,0 +1,218 @@
+use std::jpeg::bits::Bits;
+use std::jpeg::block::ZIGZAG;
+use std::jpeg::frame::Frame;
+use std::jpeg::huffman::AHEAD;
+use std::jpeg::huffman::Huffman;
+use std::jpeg::huffman::MASK;
+use std::jpeg::quant::Quant;
+use std::zeroed::zeroed_words;
+
+const LARGEST_DC: u8 = 11;
+const BLOCK = 64;
+
+type Spectrum = struct {
+    blocks: Vec(Vec(i16));
+    widths: Vec(usize);
+    quants: Vec(Option(Quant));
+};
+
+fn misplaced(base: usize, len: usize) -> never {
+    panic("a block at {base} does not fit {len} coefficients")
+}
+
+fn fitted(block: &Vec(i16), base: usize) ensures base <= block.len && block.len - base >= 64 {
+    if base > block.len || block.len - base < BLOCK {
+        misplaced(base, block.len);
+    }
+}
+
+fn corrected(value: i16, bits: &mut Bits, low: u32) -> i16 {
+    if value == 0 || bits.raw(1) == 0 || (value as i32 >> (low as i32)) & 1 != 0 {
+        return value;
+    }
+    let step: i32 = 1 << (low as i32);
+    if value > 0 { (value as i32 + step) as i16 } else { (value as i32 - step) as i16 }
+}
+
+impl Spectrum {
+    fn new(frame: &Frame, progressive: bool) -> Spectrum {
+        let spectrum = Spectrum { blocks: Vec(Vec(i16))::new(), widths: Vec(usize)::new(), quants: Vec(Option(Quant))::new() };
+        if !progressive {
+            return spectrum;
+        }
+        for at in 0..frame.components.len {
+            let component = *frame.components.try_index(at).unwrap();
+            let width = frame.columns() * component.across;
+            spectrum.blocks.push(zeroed_words(width * frame.rows() * component.down * BLOCK));
+            spectrum.widths.push(width);
+            spectrum.quants.push(Option(Quant)::none());
+        }
+        spectrum
+    }
+
+    method& is_kept() -> bool {
+        self.blocks.len > 0
+    }
+
+    method& quant(component: usize) -> Quant {
+        self.quants.try_index(component).unwrap().or(Quant { steps: [0; 64] })
+    }
+
+    mut method& latch(component: usize, quant: Quant) {
+        let slot = self.quants.try_index(component);
+        if slot.is_some() && slot.unwrap().is_none() {
+            *slot.unwrap() = Option(Quant)::some(quant);
+        }
+    }
+
+    method& base(component: usize, column: usize, row: usize) -> usize {
+        (row * *self.widths.try_index(component).unwrap() + column) * BLOCK
+    }
+
+    mut method& dc_first(component: usize, column: usize, row: usize, bits: &mut Bits, dc: &Huffman, prediction: &mut i32, low: u32) -> bool {
+        let base = self.base(component, column, row);
+        let block = self.blocks.try_index(component).unwrap();
+        fitted(block, base);
+        bits.top_up();
+        let category = dc.decode(bits);
+        if category.is_none() || category.unwrap() > LARGEST_DC {
+            return false;
+        }
+        *prediction = *prediction + bits.take(category.unwrap() as u64);
+        block[base] = (*prediction << (low as i32)) as i16;
+        !bits.is_overrun()
+    }
+
+    mut method& dc_refine(component: usize, column: usize, row: usize, bits: &mut Bits, low: u32) -> bool {
+        let base = self.base(component, column, row);
+        let block = self.blocks.try_index(component).unwrap();
+        fitted(block, base);
+        bits.top_up();
+        if bits.raw(1) == 1 {
+            block[base] = (block[base] as i32 | (1 << (low as i32))) as i16;
+        }
+        !bits.is_overrun()
+    }
+
+    mut method& ac_first(component: usize, column: usize, row: usize, bits: &mut Bits, ac: &Huffman, start: usize, end: usize, low: u32, run: &mut u32) -> bool {
+        if *run > 0 {
+            *run = *run - 1;
+            return true;
+        }
+        let base = self.base(component, column, row);
+        let block = self.blocks.try_index(component).unwrap();
+        fitted(block, base);
+        let at = start;
+        while at <= end {
+            bits.top_up();
+            let fast = ac.coefficients[(bits.peek(AHEAD) as usize) & MASK];
+            if fast != 0 {
+                bits.skip((fast & 255) as u64);
+                at += ((fast >> 8) & 15) as usize;
+                if at > end || at >= BLOCK {
+                    return false;
+                }
+                block[base + at] = (((fast >> 16) as u16 as i16 as i32) << (low as i32)) as i16;
+                at += 1;
+                continue;
+            }
+            let symbol = ac.decode(bits);
+            if symbol.is_none() {
+                return false;
+            }
+            let zeros = (symbol.unwrap() >> 4) as usize;
+            let size = (symbol.unwrap() & 15) as u64;
+            if size == 0 && zeros < 15 {
+                *run = (1 << (zeros as u32)) + bits.raw(zeros as u64) - 1;
+                break;
+            }
+            at += zeros;
+            if size > 0 {
+                if at > end || at >= BLOCK {
+                    return false;
+                }
+                block[base + at] = (bits.take(size) << (low as i32)) as i16;
+            }
+            at += 1;
+        }
+        !bits.is_overrun()
+    }
+
+    mut method& ac_refine(component: usize, column: usize, row: usize, bits: &mut Bits, ac: &Huffman, start: usize, end: usize, low: u32, run: &mut u32) -> bool {
+        let base = self.base(component, column, row);
+        let block = self.blocks.try_index(component).unwrap();
+        fitted(block, base);
+        let at = start;
+        if *run == 0 {
+            while at <= end && at < BLOCK {
+                bits.top_up();
+                let symbol = ac.decode(bits);
+                if symbol.is_none() {
+                    return false;
+                }
+                let zeros = (symbol.unwrap() >> 4) as i32;
+                let size = symbol.unwrap() & 15;
+                let value: i32 = 0;
+                if size == 1 {
+                    let one: i32 = 1 << (low as i32);
+                    value = if bits.raw(1) == 1 { one } else { -one };
+                } else if size != 0 {
+                    return false;
+                } else if zeros != 15 {
+                    *run = (1 << (zeros as u32)) + bits.raw(zeros as u64);
+                    break;
+                }
+                while at <= end && at < BLOCK {
+                    let place = base + at;
+                    let current = block[place];
+                    if current != 0 {
+                        bits.top_up();
+                        block[place] = corrected(current, bits, low);
+                    } else {
+                        zeros -= 1;
+                        if zeros < 0 {
+                            break;
+                        }
+                    }
+                    at += 1;
+                }
+                if value != 0 {
+                    if at > end || at >= BLOCK {
+                        return false;
+                    }
+                    block[base + at] = value as i16;
+                }
+                at += 1;
+            }
+        }
+        if *run > 0 {
+            while at <= end && at < BLOCK {
+                let place = base + at;
+                let current = block[place];
+                if current != 0 {
+                    bits.top_up();
+                    block[place] = corrected(current, bits, low);
+                }
+                at += 1;
+            }
+            *run = *run - 1;
+        }
+        !bits.is_overrun()
+    }
+
+    method& dequantized(component: usize, column: usize, row: usize, quant: &Quant, into: &mut array(i16, 64)) -> usize {
+        let base = self.base(component, column, row);
+        let block = self.blocks.try_index(component).unwrap();
+        fitted(block, base);
+        let end: usize = 1;
+        for at in 0..64 {
+            let place = (ZIGZAG[at] & 63) as usize;
+            let value = block[base + at];
+            into[place] = (value as i32 * quant.steps[at] as i32) as i16;
+            if value != 0 {
+                end = at + 1;
+            }
+        }
+        end
+    }
+}

@@ -1,0 +1,63 @@
+use by_hand::ByHand;
+use read_then_write::ReadThenWrite;
+use read_then_write::Turn;
+use std::async::accept::Accept;
+use std::async::accept::accept;
+use std::async::either::Either;
+use std::async::epoll::Epoll;
+use std::async::executor::Executor;
+use std::async::listener::Listener;
+use std::async::one_of::OneOf;
+use std::async::repeat::Repeat;
+use std::async::repeat::repeat;
+use std::async::stream::Stream;
+use std::async::timeout::Timeout;
+use std::async::timeout::timeout;
+use std::buf_reader::BufReader;
+use std::io_error::IoError;
+use std::net::socket_addr::SocketAddr;
+use std::result::Result;
+use std::time::duration::Nanoseconds;
+
+const BUFFER = 4096;
+const LIFETIME = 5000000000;
+
+type Built = Repeat<BufReader<Stream>, ReadThenWrite, Turn, bool>;
+type Echo = OneOf<Timeout<Built, bool>, Option(bool), Timeout<ByHand, bool>, Option(bool)>;
+type Accepted = (Listener, Result<Stream, IoError>);
+type Job = OneOf<Accept, Accepted, Echo, Either<Option(bool), Option(bool)>>;
+
+fn echo(stream: Stream, by_hand: bool) -> Echo {
+    let reader = BufReader<Stream>::new(stream, BUFFER);
+    let lifetime = Nanoseconds { count: LIFETIME };
+    if by_hand {
+        return Echo::right(timeout(ByHand { reader: reader }, lifetime));
+    }
+    Echo::left(timeout(repeat(reader, ReadThenWrite { }), lifetime))
+}
+
+fn main() {
+    let bound = Listener::bind(SocketAddr::loopback(0));
+    let reactor = Epoll::new();
+    if !bound.ok || !reactor.ok {
+        panic("cannot listen");
+    }
+    let listener = bound.unwrap();
+    print("listening on {listener.local_addr().or(SocketAddr::loopback(0))}\n");
+    let executor = Executor<Job, Either<Accepted, Either<Option(bool), Option(bool)>>, Epoll>::new(reactor.unwrap());
+    let accepted: usize = 0;
+    executor.spawn(Job::left(accept(listener)));
+    let event = executor.next();
+    while event.present {
+        let happened = event.unwrap();
+        if happened.is_left {
+            let (listener, stream) = happened.left_value();
+            executor.spawn(Job::left(accept(listener)));
+            if stream.ok {
+                accepted += 1;
+                executor.spawn(Job::right(echo(stream.unwrap(), accepted % 2 == 0)));
+            }
+        }
+        event = executor.next();
+    }
+}

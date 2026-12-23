@@ -57,11 +57,57 @@ An anonymous `fn` that names a local of the function around it, `self`
 included, stands for a struct that holds its captures and has the `fn` as its
 `call`. How each local is held is told from the body:
 
-| the body | the closure holds |
+| the local | the closure holds |
 |---|---|
-| only reads it, and it is `Copy` | a copy, made where the `fn` stands |
-| only reads it, and it is not `Copy` | a `&const` to it |
-| assigns it, borrows it `&mut`, or calls a `mut method&` on it | a `&mut` to it |
+| is never named again in the function after the `fn` | the local itself: it is moved in (a `Copy` one is copied) and the closure owns it |
+| is named again, is `Copy`, and the body only reads it | a copy, made where the `fn` stands |
+| is named again and the body only reads it | a `&const` to it |
+| is named again and the body assigns it, borrows it `&mut`, or calls a `mut method&` on it | a `&mut` to it |
+
+Nothing is written to choose. "Named again" is read from the text, not from
+what runs:
+
+- **Any later mention counts**, on one branch or on all, in a `let` that
+  shadows it, or in code that cannot run: every identifier with that name
+  between the `fn` and the end of the function. A mention before the `fn`
+  does not.
+- **A loop.** A local made before a loop that the `fn` stands in is named
+  again by the next turn, so it is borrowed. A local made inside the
+  innermost loop around the `fn` follows the first rule, and is moved once
+  per turn.
+- **A field.** A capture is always the whole local: `pair.0` or `self.name`
+  in the body captures `pair` or `self`, and it is moved whole or borrowed
+  whole.
+- **`self`** is a local like any other. In a `method` it is a value and is
+  moved when it is not named again; in a `method&` it is a reference.
+- **A reference** (`&T`, `&mut T`, `&const T` local or parameter) is never
+  moved: it is copied or reborrowed, and the closure lives no longer than
+  what it points at.
+- **A capture of a closure**, used by a `fn` inside that closure's body, is
+  borrowed from the outer closure, which may be called again.
+
+A closure that holds only what it owns is an ordinary value: it may be
+returned inside a generic struct, stored in a field or spawned on an
+executor after the block it was made in is over. What it owns is dropped
+when it is, once.
+
+```evg
+fn counter(names: Vec(String)) -> Kept<...> {
+    let seen: usize = 0;
+    keep(fn(value: usize) -> usize { seen += value; seen + names.len })
+}
+```
+
+Inside the body an owned capture is a field of the closure: it is read,
+written and lent as a local is.
+
+When a borrow is what refuses a program, the message says why the closure
+borrowed:
+
+```
+a.evg:16:24: this reference refers to `names`, whose storage has been moved, dropped, reallocated or freed; `names` is used again at a.evg:13:17, so the closure borrows it
+a.evg:13:23: ... ; `names` was made before the loop the closure at a.evg:9:21 is in, so the closure borrows it
+```
 
 ```evg
 let by: usize = 3;
@@ -70,13 +116,13 @@ let seen = Vec(usize)::new();
 each(fn(value: usize) { seen.push(value * by); total += value; }, 4);
 ```
 
-Here `by` is copied and `seen` and `total` are borrowed for writing, so after
-the call `total` is 6 and `seen` holds four items.
+When `seen` and `total` are read afterwards, `by` is copied and they are
+borrowed for writing, so after the call `total` is 6 and `seen` holds four
+items.
 
 A closure is called through `mut method& call`, so it may be called again,
 and its body cannot move a local out of it: `consume(values)` in the body is
-refused where it stands. A closure never takes ownership of a local (see
-Open).
+refused where it stands, whether the closure owns `values` or borrows it.
 
 What is a capture and what is not: a name is captured when it is a runtime
 local of the function the `fn` is written in. A parameter of an `ideal fn` is
@@ -125,11 +171,10 @@ Everything else is a struct's:
 
 ## Open
 
-1. **A closure that owns.** There is no way to move a local into a closure,
-   so one that must outlive the function's locals, such as a future stored
-   in a struct, is still a struct written by hand, or holds only `Copy`
-   captures. A local the body moves cannot be the rule, because the body
-   cannot move out of a closure that may be called again.
+1. **The type of a closure has no name**, so a function cannot say it
+   returns one and an `Executor<F, ...>` cannot be given one as `F`. Every
+   closure struct still written by hand in `examples/async_http` and
+   `tests/async.evg` is there for this reason alone.
 2. **`fn(A, B) -> R`**, the function pointer, is not built. It needs an
    address-of-routine and an indirect call in both backends, a table in the
    wasm module, and a rule for what an unknown callee writes.

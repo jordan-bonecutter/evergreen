@@ -56,3 +56,88 @@ fn valid(text: str) -> bool ensures result => utf8(text.data, text.len) {
     }
     true
 }
+
+lemma joined(m: usize, b: &array_head(u8, n: ideal held), held: usize, c: &array_head(u8, n: ideal room), room: usize, n: usize)
+    where m <= held && n + m <= room && utf8(c, n) && utf8(b, m)
+    where forall(i: Integer) where 0 <= i && i < m { c[n + i] == b[i] }
+    ensures utf8(c, n + m)
+{
+    if m == 0 {
+        fact whole = n + m == n;
+        return;
+    }
+    if b[m - 1] < 128 {
+        joined(m - 1, b, held, c, room, n);
+        fact byte = c[n + m - 1] == b[m - 1];
+        return;
+    }
+    if m < 2 {
+        return;
+    }
+    if b[m - 2] >= 194 && b[m - 2] < 224 {
+        fact here = utf8(b, m - 2);
+        joined(m - 2, b, held, c, room, n);
+        fact bytes = c[n + m - 1] == b[m - 1] && c[n + m - 2] == b[m - 2];
+        return;
+    }
+    if m < 3 {
+        return;
+    }
+    if b[m - 3] >= 224 && b[m - 3] < 240 {
+        fact here = utf8(b, m - 3) && three(b[m - 3], b[m - 2], b[m - 1]);
+        joined(m - 3, b, held, c, room, n);
+        fact bytes = c[n + m - 1] == b[m - 1] && c[n + m - 2] == b[m - 2] && c[n + m - 3] == b[m - 3];
+        fact shape = three(c[n + m - 3], c[n + m - 2], c[n + m - 1]);
+        return;
+    }
+    fact here = 4 <= m && utf8(b, m - 4) && four(b[m - 4], b[m - 3], b[m - 2], b[m - 1]);
+    joined(m - 4, b, held, c, room, n);
+    fact bytes = c[n + m - 1] == b[m - 1] && c[n + m - 2] == b[m - 2] && c[n + m - 3] == b[m - 3] && c[n + m - 4] == b[m - 4];
+    fact shape = four(c[n + m - 4], c[n + m - 3], c[n + m - 2], c[n + m - 1]);
+}
+
+lemma cut(n: usize, a: &array_head(u8, n: ideal room), room: usize, k: usize)
+    where n <= room && k <= n && utf8(a, n) && (k == n || !continuation(a[k]))
+    ensures utf8(a, k)
+{
+    if k == n {
+        return;
+    }
+    if a[n - 1] < 128 {
+        cut(n - 1, a, room, k);
+        return;
+    }
+    if n < 2 {
+        return;
+    }
+    if a[n - 2] >= 194 && a[n - 2] < 224 {
+        fact here = utf8(a, n - 2);
+        fact tail = 128 <= a[n - 1] && a[n - 1] < 192;
+        if k == n - 1 {
+            return;
+        }
+        cut(n - 2, a, room, k);
+        return;
+    }
+    if n < 3 {
+        return;
+    }
+    if a[n - 3] >= 224 && a[n - 3] < 240 {
+        fact here = utf8(a, n - 3);
+        fact tail = 128 <= a[n - 1] && a[n - 1] < 192 && 128 <= a[n - 2] && a[n - 2] < 192;
+        if k == n - 1 || k == n - 2 {
+            return;
+        }
+        cut(n - 3, a, room, k);
+        return;
+    }
+    fact here = 4 <= n && utf8(a, n - 4);
+    fact tail = 128 <= a[n - 1] && a[n - 1] < 192 && 128 <= a[n - 2] && a[n - 2] < 192 && 128 <= a[n - 3] && a[n - 3] < 192;
+    if k == n - 1 || k == n - 2 {
+        return;
+    }
+    if k == n - 3 {
+        return;
+    }
+    cut(n - 4, a, room, k);
+}

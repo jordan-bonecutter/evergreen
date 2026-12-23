@@ -1,0 +1,31 @@
+use std::async::context::Context;
+use std::async::future::Future;
+use std::http::connection::Connection;
+use std::http::request::Request;
+
+type Serving = struct {
+    connection: Option(Connection);
+};
+
+impl Future<Option((Connection, Request))> for Serving {
+    mut method& poll(context: &mut Context) -> Option(Option((Connection, Request))) {
+        if !self.connection.present {
+            return Option(Option((Connection, Request)))::none();
+        }
+        let connection = self.connection.take();
+        let asked = connection.advance(context);
+        if !asked.present {
+            self.connection = Option(Connection)::some(connection);
+            return Option(Option((Connection, Request)))::none();
+        }
+        let request = asked.unwrap();
+        if !request.present {
+            return Option(Option((Connection, Request)))::some(Option((Connection, Request))::none());
+        }
+        Option(Option((Connection, Request)))::some(Option((Connection, Request))::some((connection, request.unwrap())))
+    }
+}
+
+fn serving(connection: Connection) -> Serving {
+    Serving { connection: Option(Connection)::some(connection) }
+}

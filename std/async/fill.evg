@@ -1,0 +1,29 @@
+use std::async::context::Context;
+use std::async::future::Future;
+use std::async::stream::Stream;
+use std::async::stream::poll_fill;
+use std::buf_reader::BufReader;
+use std::io_error::IoError;
+use std::result::Result;
+
+type Fill = struct {
+    reader: Option(BufReader<Stream>);
+};
+
+impl Future<(BufReader<Stream>, Result<usize, IoError>)> for Fill {
+    mut method& poll(context: &mut Context) -> Option((BufReader<Stream>, Result<usize, IoError>)) {
+        if !self.reader.present {
+            return Option((BufReader<Stream>, Result<usize, IoError>))::none();
+        }
+        let filled = poll_fill(&mut self.reader.value as &mut BufReader<Stream>, context);
+        if !filled.present {
+            return Option((BufReader<Stream>, Result<usize, IoError>))::none();
+        }
+        let reader = self.reader.take();
+        Option((BufReader<Stream>, Result<usize, IoError>))::some((reader, filled.unwrap()))
+    }
+}
+
+fn fill(reader: BufReader<Stream>) -> Fill {
+    Fill { reader: Option(BufReader<Stream>)::some(reader) }
+}

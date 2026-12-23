@@ -174,6 +174,7 @@
   "ensures"
   "fact"
   "prop"
+  "lemma"
   "forall"
   "update"
   "with"
@@ -257,3 +258,10 @@
   "\"" @string)
 
 (attribute) @attribute
+
+; `Store: self.nodes`: the parameter is a type-level name, the path a value.
+(ideal_argument
+  name: (identifier) @type)
+
+(ideal_path
+  (identifier) @variable)

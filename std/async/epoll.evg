@@ -1,0 +1,67 @@
+use platform::epoll::*;
+use platform::epoll_event::EpollEvent;
+use platform::system::close;
+use std::async::reactor::Reactor;
+use std::io_error::IoError;
+use std::result::Result;
+use std::time::duration::Nanoseconds;
+use std::time::instant::Instant;
+
+const BATCH = 256;
+const LONGEST = 0x7FFFFFFF;
+
+type Epoll = struct {
+    descriptor: isize;
+    events: Vec(EpollEvent);
+} where {
+    fact open = self.descriptor >= 0;
+};
+
+fn milliseconds(patience: Option(Nanoseconds)) -> isize {
+    if !patience.present {
+        return -1;
+    }
+    let whole = (patience.unwrap().count.max(0) + 999999) / 1000000;
+    whole.min(LONGEST) as isize
+}
+
+impl Epoll {
+    fn new() -> Result<Epoll, IoError> {
+        let descriptor = epoll_create1(0);
+        if descriptor < 0 {
+            return Result<Epoll, IoError>::err(IoError::of(descriptor));
+        }
+        Result<Epoll, IoError>::ok(Self { descriptor: descriptor, events: Vec(EpollEvent)::filled(EpollEvent { events: 0, task: 0, spare: 0 }, BATCH) })
+    }
+
+    method drop() {
+        close(self.descriptor);
+    }
+}
+
+impl Reactor for Epoll {
+    mut method& now() -> Instant {
+        Instant::now()
+    }
+
+    mut method& watch(source: isize, task: usize) {
+        let event = EpollEvent { events: READABLE | WRITABLE | PEER_CLOSED | EDGE_TRIGGERED, task: task as u32, spare: 0 };
+        if epoll_ctl(self.descriptor, ADD, source, &event) < 0 {
+            epoll_ctl(self.descriptor, MODIFY, source, &event);
+        }
+    }
+
+    mut method& wait(patience: Option(Nanoseconds), woken: &mut Vec(usize)) {
+        let room = self.events.len;
+        if room == 0 {
+            return;
+        }
+        let count = epoll_wait(self.descriptor, &mut self.events.data[0..room] as &mut array_head(EpollEvent), room, milliseconds(patience));
+        if count <= 0 {
+            return;
+        }
+        for i in 0..(count as usize).min(room) {
+            woken.push(self.events[i].task as usize);
+        }
+    }
+}

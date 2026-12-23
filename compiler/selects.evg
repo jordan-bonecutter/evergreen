@@ -5,6 +5,7 @@ use inst::Inst;
 use place::Place;
 use program::Program;
 use repeats::alike;
+use routine::Routine;
 use sized::Sized;
 use storage::Storage;
 
@@ -33,30 +34,30 @@ impl Selects {
         }
     }
 
-    mut method& choose(evaluator: &mut Evaluator, program: &mut Program, index: usize) {
-        let insts = program.routines.try_index(index).unwrap().insts.take();
+    mut method& choose(evaluator: &mut Evaluator, routine: &mut Routine, arguments: &mut Vec(Sized), bytes: &Vec(u8)) {
+        let insts = routine.insts.take();
         let surveyed = false;
         let at: usize = 0;
         while at < insts.len {
             let count = arms(&insts, at);
             if count != 0 && !surveyed {
-                program.routines.try_index(index).unwrap().insts = insts;
-                self.homes.survey(program.routines.try_index(index).unwrap(), &program.arguments);
-                insts = program.routines.try_index(index).unwrap().insts.take();
+                routine.insts = insts;
+                self.homes.survey(routine, arguments);
+                insts = routine.insts.take();
                 surveyed = true;
             }
-            if count != 0 && self.twins(evaluator, program, index, &insts, at, count) {
-                self.merge(program, index, &insts, at, count);
+            if count != 0 && self.twins(evaluator, routine, arguments, bytes, &insts, at, count) {
+                self.merge(routine, arguments, bytes, &insts, at, count);
                 at += 2 * count + 2;
             } else {
                 self.output.push(*insts.try_index(at).unwrap());
             }
             at += 1;
         }
-        program.routines.try_index(index).unwrap().insts = self.output.take();
+        routine.insts = self.output.take();
     }
 
-    mut method& twins(evaluator: &mut Evaluator, program: &Program, index: usize, insts: &Vec(Inst), at: usize, count: usize) -> bool {
+    mut method& twins(evaluator: &mut Evaluator, routine: &Routine, arguments: &Vec(Sized), bytes: &Vec(u8), insts: &Vec(Inst), at: usize, count: usize) -> bool {
         let other = at + 1 + count;
         let end = other + 1 + count;
         self.ours.clear();
@@ -65,7 +66,7 @@ impl Selects {
         for i in 1..count + 1 {
             let ours = *insts.try_index(at + i).unwrap();
             let theirs = *insts.try_index(other + i).unwrap();
-            if !matching(ours, theirs) || (ours.kind == Inst::LITERAL && !alike(&program.bytes, ours.list, theirs.list, ours.count)) {
+            if !matching(ours, theirs) || (ours.kind == Inst::LITERAL && !alike(bytes, ours.list, theirs.list, ours.count)) {
                 return false;
             }
             if ours.kind == Inst::STORE {
@@ -85,9 +86,9 @@ impl Selects {
             let ours = *insts.try_index(at + i).unwrap();
             let theirs = *insts.try_index(other + i).unwrap();
             for k in 0..reads(ours) {
-                let one = operand(ours, &program.arguments, k);
-                let two = operand(theirs, &program.arguments, k);
-                if one.is_some() && !self.same(one.unwrap(), two.unwrap()) && !self.free(evaluator, program, index, one.unwrap(), two.unwrap(), at) {
+                let one = operand(ours, arguments, k);
+                let two = operand(theirs, arguments, k);
+                if one.is_some() && !self.same(one.unwrap(), two.unwrap()) && !self.free(evaluator, routine, arguments, bytes, one.unwrap(), two.unwrap(), at) {
                     return false;
                 }
             }
@@ -107,9 +108,9 @@ impl Selects {
         ours.slot == theirs.slot
     }
 
-    method& free(evaluator: &mut Evaluator, program: &Program, index: usize, ours: Place, theirs: Place, at: usize) -> bool {
-        let one = *program.routines.try_index(index).unwrap().slots.try_index(ours.slot).unwrap();
-        let two = *program.routines.try_index(index).unwrap().slots.try_index(theirs.slot).unwrap();
+    method& free(evaluator: &mut Evaluator, routine: &Routine, arguments: &Vec(Sized), bytes: &Vec(u8), ours: Place, theirs: Place, at: usize) -> bool {
+        let one = *routine.slots.try_index(ours.slot).unwrap();
+        let two = *routine.slots.try_index(theirs.slot).unwrap();
         for i in 0..self.written.len {
             if self.written[i] == ours.slot || self.written[i] == theirs.slot {
                 return false;
@@ -121,21 +122,21 @@ impl Selects {
             && !evaluator.types.all.try_index(one.ty).unwrap().float && !evaluator.types.all.try_index(two.ty).unwrap().float
     }
 
-    mut method& merge(program: &mut Program, index: usize, insts: &Vec(Inst), at: usize, count: usize) {
+    mut method& merge(routine: &mut Routine, arguments: &mut Vec(Sized), bytes: &Vec(u8), insts: &Vec(Inst), at: usize, count: usize) {
         let test = insts.try_index(at).unwrap().from;
         self.chosen.clear();
         for i in 1..count + 1 {
             let ours = *insts.try_index(at + i).unwrap();
             let theirs = *insts.try_index(at + 1 + count + i).unwrap();
             for k in 0..reads(ours) {
-                let one = operand(ours, &program.arguments, k);
-                let two = operand(theirs, &program.arguments, k);
+                let one = operand(ours, arguments, k);
+                let two = operand(theirs, arguments, k);
                 if one.is_none() || self.same(one.unwrap(), two.unwrap()) {
                     continue;
                 }
-                let picked = Place { slot: self.pick(program, index, one.unwrap(), two.unwrap(), test), offset: 0 };
+                let picked = Place { slot: self.pick(routine, arguments, bytes, one.unwrap(), two.unwrap(), test), offset: 0 };
                 if ours.kind == Inst::OP || ours.kind == Inst::CALL {
-                    program.arguments.try_index(ours.list + k).unwrap().place = picked;
+                    arguments.try_index(ours.list + k).unwrap().place = picked;
                 } else if k == 0 {
                     ours.from = picked;
                 } else {
@@ -150,7 +151,7 @@ impl Selects {
         self.body.clear();
     }
 
-    mut method& pick(program: &mut Program, index: usize, ours: Place, theirs: Place, test: Place) -> usize {
+    mut method& pick(routine: &mut Routine, arguments: &mut Vec(Sized), bytes: &Vec(u8), ours: Place, theirs: Place, test: Place) -> usize {
         let i: usize = 0;
         while i < self.chosen.len {
             if self.chosen[i] == ours.slot && *self.chosen.try_index(i + 1).unwrap() == theirs.slot {
@@ -158,9 +159,9 @@ impl Selects {
             }
             i += 3;
         }
-        let storage = *program.routines.try_index(index).unwrap().slots.try_index(ours.slot).unwrap();
-        program.routines.try_index(index).unwrap().slots.push(Storage { size: storage.size, alignment: storage.alignment, incoming: Option(usize)::none(), ty: storage.ty, name: "", at: storage.at });
-        let picked = Place { slot: program.routines.try_index(index).unwrap().slots.len - 1, offset: 0 };
+        let storage = *routine.slots.try_index(ours.slot).unwrap();
+        routine.slots.push(Storage { size: storage.size, alignment: storage.alignment, incoming: Option(usize)::none(), ty: storage.ty, name: "", at: storage.at });
+        let picked = Place { slot: routine.slots.len - 1, offset: 0 };
         self.output.push(Inst::copy(picked, theirs, storage.size));
         self.output.push(Inst::select(picked, ours, test, storage.size));
         self.chosen.push(ours.slot);
@@ -213,7 +214,9 @@ fn operand(inst: Inst, arguments: &Vec(Sized), k: usize) -> Option(Place) {
 
 fn choose(evaluator: &mut Evaluator, program: &mut Program) {
     let selects = Selects::new();
-    for index in 0..program.routines.len {
-        selects.choose(evaluator, program, index);
+    let count = program.routines.len;
+    fact kept = program.routines.len == count;
+    for index in 0..count {
+        selects.choose(evaluator, &mut program.routines[index], &mut program.arguments, &program.bytes);
     }
 }

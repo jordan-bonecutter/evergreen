@@ -1,0 +1,109 @@
+use message::*;
+use std::ui::app::App;
+use std::ui::event::Event;
+use std::ui::node::Node;
+use todo::Todo;
+
+type Html = Node<Message>;
+
+type Todos = struct {
+    items: Vec<Todo>;
+    draft: String;
+    only: Option<bool>;
+    made: usize;
+};
+
+impl Todos {
+    fn new() -> Self {
+        Self { items: Vec<Todo>::new(), draft: String::new(), only: Option<bool>::none(), made: 0 }
+    }
+
+    method& shows(todo: &Todo) -> bool {
+        !self.only.present || self.only.unwrap() == todo.done
+    }
+
+    method& open() -> usize {
+        let count: usize = 0;
+        for todo in self.items.iter() {
+            if !todo.done {
+                count += 1;
+            }
+        }
+        count
+    }
+
+    mut method& add() {
+        if self.draft.len() == 0 {
+            return;
+        }
+        self.made += 1;
+        self.items.push(Todo { id: self.made, title: self.draft.copy(), done: false });
+        self.draft.clear();
+    }
+
+    mut method& toggle(todo: usize) {
+        for at in 0..self.items.len {
+            if self.items[at].id == todo {
+                self.items[at].done = !self.items[at].done;
+            }
+        }
+    }
+
+    method& place(todo: usize) -> Option<usize> {
+        for at in 0..self.items.len {
+            if self.items[at].id == todo {
+                return Option<usize>::some(at);
+            }
+        }
+        Option<usize>::none()
+    }
+
+    mut method& delete(todo: usize) {
+        let at = self.place(todo);
+        if at.present {
+            self.items.remove(at.unwrap());
+        }
+    }
+
+    method& choice(label: String, only: Option<bool>, message: u8) -> Html {
+        let chosen = self.only.present == only.present && self.only.or(false) == only.or(false);
+        Html::button(label).flag("disabled", chosen).on_click(Message::of(message))
+    }
+}
+
+impl App<Message> for Todos {
+    mut method& update(message: Message, event: &Event) {
+        if message.kind == TYPED {
+            self.draft = event.value.copy();
+        } else if message.kind == ADD || message.kind == KEY && event.key.as_str() == "Enter" {
+            self.add();
+        } else if message.kind == TOGGLE {
+            self.toggle(message.todo);
+        } else if message.kind == DELETE {
+            self.delete(message.todo);
+        } else if message.kind == SHOW_ALL {
+            self.only = Option<bool>::none();
+        } else if message.kind == SHOW_OPEN {
+            self.only = Option<bool>::some(false);
+        } else if message.kind == SHOW_DONE {
+            self.only = Option<bool>::some(true);
+        }
+    }
+
+    method& view() -> Html {
+        let list = Html::new("ul");
+        for todo in self.items.iter() {
+            if self.shows(todo) {
+                list = list.with(todo.view());
+            }
+        }
+        Html::div()
+            .with(Html::input(self.draft.copy()).attribute("placeholder", "What needs doing?").on_input(Message::of(TYPED)).on_keydown(Message::of(KEY)))
+            .with(Html::button("Add").on_click(Message::of(ADD)))
+            .with(list)
+            .with(self.choice("All", Option<bool>::none(), SHOW_ALL))
+            .with(self.choice("Open", Option<bool>::some(false), SHOW_OPEN))
+            .with(self.choice("Done", Option<bool>::some(true), SHOW_DONE))
+            .with(Html::span("{self.open()} open"))
+    }
+}

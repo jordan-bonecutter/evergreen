@@ -1,5 +1,6 @@
 use std::jpeg::bits::Bits;
 use std::jpeg::huffman::AHEAD;
+use std::jpeg::huffman::MASK;
 use std::jpeg::huffman::Huffman;
 use std::jpeg::memory::store_row;
 use std::jpeg::quant::Quant;
@@ -28,7 +29,19 @@ fn block(bits: &mut Bits, dc: &Huffman, ac: &Huffman, quant: &Quant, prediction:
     let at: usize = 1;
     while at < 64 {
         bits.top_up();
-        let entry = ac.ahead[(bits.peek(AHEAD) as usize) & 511];
+        let look = (bits.peek(AHEAD) as usize) & MASK;
+        let fast = ac.coefficients[look];
+        if fast != 0 {
+            bits.skip((fast & 255) as u64);
+            at += ((fast >> 8) & 15) as usize;
+            if at >= 64 {
+                return Option(usize)::none();
+            }
+            coefficients[(ZIGZAG[at] & 63) as usize] = ((fast >> 16) as u16 as i16 as i32 * quant.steps[at] as i32) as i16;
+            at += 1;
+            continue;
+        }
+        let entry = ac.ahead[look];
         let symbol = (entry & 255) as u8;
         if entry > 255 {
             bits.skip((entry >> 8) as u64);

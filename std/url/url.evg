@@ -1,8 +1,6 @@
 use std::result::Result;
-use std::part::head;
-use std::part::lower;
-use std::part::tail;
-use std::part::until;
+use std::str::lower;
+use std::str::until;
 use std::str::is_digit;
 use std::url::escape::escapes_are_whole;
 use std::url::url_error::UrlError;
@@ -62,7 +60,7 @@ fn parse_port(text: str) -> Result<Option(u16), UrlError> {
     if text.len <= 1 {
         return Result<Option(u16), UrlError>::ok(Option(u16)::none());
     }
-    let port = u16::parse(tail(text, 1));
+    let port = u16::parse(text.after(1));
     if port.is_none() || !is_digit(text.data[1]) {
         return Result<Option(u16), UrlError>::err(UrlError::of(UrlError::BAD_PORT));
     }
@@ -98,34 +96,34 @@ impl Url {
         if colon == 0 || colon == text.len || text.data[colon] != ':' {
             return Result<Url, UrlError>::err(UrlError::of(UrlError::NO_SCHEME));
         }
-        let rest = tail(text, colon + 1);
+        let rest = text.after(colon + 1);
         if rest.len < 2 || rest.data[0] != '/' || rest.data[1] != '/' {
             return Result<Url, UrlError>::err(UrlError::of(UrlError::NO_HOST));
         }
-        let rest = tail(rest, 2);
-        let authority = head(rest, until(rest, "/?#"));
+        let rest = rest.after(2);
+        let authority = rest.slice(0, until(rest, "/?#"));
         if authority.find('@').is_some() {
             return Result<Url, UrlError>::err(UrlError::of(UrlError::CREDENTIALS));
         }
-        let name = head(authority, until(authority, ":"));
+        let name = authority.slice(0, until(authority, ":"));
         let host = parse_host(name);
         if !host.ok {
             return Result<Url, UrlError>::err(host.error());
         }
-        let port = parse_port(tail(authority, name.len));
+        let port = parse_port(authority.after(name.len));
         if !port.ok {
             return Result<Url, UrlError>::err(port.error());
         }
-        let rest = tail(rest, authority.len);
-        let path = head(rest, until(rest, "?#"));
-        let rest = tail(rest, path.len);
+        let rest = rest.after(authority.len);
+        let path = rest.slice(0, until(rest, "?#"));
+        let rest = rest.after(path.len);
         let asked = marked(rest, '?');
-        let rest = if asked { tail(rest, 1) } else { rest };
-        let query = head(rest, until(rest, "#"));
-        let rest = tail(rest, query.len);
-        let fragment = if marked(rest, '#') { tail(rest, 1) } else { rest };
+        let rest = if asked { rest.after(1) } else { rest };
+        let query = rest.slice(0, until(rest, "#"));
+        let rest = rest.after(query.len);
+        let fragment = if marked(rest, '#') { rest.after(1) } else { rest };
         Result<Url, UrlError>::ok(Self {
-            scheme: lowered(head(text, colon)),
+            scheme: lowered(text.slice(0, colon)),
             host: host.unwrap(),
             port: port.unwrap(),
             path: "{path}",

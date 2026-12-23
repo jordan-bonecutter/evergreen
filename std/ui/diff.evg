@@ -1,0 +1,185 @@
+use platform::dom::*;
+use std::map::HashMap;
+use std::ui::node::Node;
+
+fn build<M: Copy>(node: &mut Node<M>, made: &mut usize) -> usize {
+    *made += 1;
+    let id = *made;
+    node.id = Option<usize>::some(id);
+    create_alone(id, node);
+    for i in 0..node.children.len {
+        insert(id, build(&mut node.children[i], made), 0);
+    }
+    id
+}
+
+fn create_alone<M: Copy>(id: usize, node: &Node<M>) {
+    create(id, node.tag.data, node.tag.len);
+    if node.text.len() > 0 {
+        write_text(id, &node.text);
+    }
+    for attribute in node.attributes.iter() {
+        write_attribute(id, attribute);
+    }
+    for handler in node.handlers.iter() {
+        listen(id, handler.0.data, handler.0.len);
+    }
+    if node.period.present {
+        timer(id, node.period.unwrap());
+    }
+}
+
+fn patch<M: Copy>(old: &Node<M>, new: &mut Node<M>, made: &mut usize) {
+    let id = shown(old);
+    new.id = Option<usize>::some(id);
+    patch_alone(id, old, new);
+    patch_children(id, &old.children, &mut new.children, made);
+}
+
+fn patch_alone<M: Copy>(id: usize, old: &Node<M>, new: &Node<M>) {
+    if !(old.text == new.text) {
+        write_text(id, &new.text);
+    }
+    patch_attributes(id, &old.attributes, &new.attributes);
+    for handler in new.handlers.iter() {
+        if !handles(old, handler.0) {
+            listen(id, handler.0.data, handler.0.len);
+        }
+    }
+    if old.period.present != new.period.present || old.period.or(0) != new.period.or(0) {
+        timer(id, new.period.or(0));
+    }
+}
+
+fn write_text(id: usize, text: &String) {
+    let bytes = text.as_str();
+    set_text(id, bytes.data, bytes.len);
+}
+
+fn write_attribute(id: usize, attribute: &(str, String)) {
+    let value = attribute.1.as_str();
+    set_attribute(id, attribute.0.data, attribute.0.len, value.data, value.len);
+}
+
+fn handles<M: Copy>(node: &Node<M>, event: str) -> bool {
+    for handler in node.handlers.iter() {
+        if handler.0 == event {
+            return true;
+        }
+    }
+    false
+}
+
+fn value_of(attributes: &Vec<(str, String)>, name: str, hint: usize) -> Option<&const String> {
+    if hint < attributes.len && attributes[hint].0 == name {
+        return Option<&const String>::some(&attributes[hint].1);
+    }
+    for i in 0..attributes.len {
+        if attributes[i].0 == name {
+            return Option<&const String>::some(&attributes[i].1);
+        }
+    }
+    Option<&const String>::none()
+}
+
+fn patch_attributes(id: usize, old: &Vec<(str, String)>, new: &Vec<(str, String)>) {
+    for i in 0..new.len {
+        let before = value_of(old, new[i].0, i);
+        if !before.present || !(*before.unwrap() == new[i].1) {
+            write_attribute(id, &new[i]);
+        }
+    }
+    for i in 0..old.len {
+        if !value_of(new, old[i].0, i).present {
+            remove_attribute(id, old[i].0.data, old[i].0.len);
+        }
+    }
+}
+
+fn shown<M: Copy>(node: &Node<M>) -> usize {
+    node.id.expect("the node was never shown")
+}
+
+fn patch_children<M: Copy>(parent: usize, old: &Vec<Node<M>>, new: &mut Vec<Node<M>>, made: &mut usize) {
+    let head: usize = 0;
+    fact head_fits = head <= old.len && head <= new.len;
+    while head < old.len && head < new.len && old[head].same(&new[head]) {
+        patch(&old[head], &mut new[head], made);
+        head += 1;
+    }
+    let tail: usize = 0;
+    fact tail_fits = head + tail <= old.len && head + tail <= new.len;
+    while head + tail < old.len && head + tail < new.len && old[old.len - 1 - tail].same(&new[new.len - 1 - tail]) {
+        patch(&old[old.len - 1 - tail], &mut new[new.len - 1 - tail], made);
+        tail += 1;
+    }
+    let old_end = old.len - tail;
+    let new_end = new.len - tail;
+    let before = if new_end < new.len { shown(&new[new_end]) } else { 0 };
+    if head < old_end && head < new_end {
+        patch_middle(parent, old, new, head, tail, before, made);
+        return;
+    }
+    for at in head..new_end {
+        insert(parent, build(&mut new[at], made), before);
+    }
+    for at in head..old_end {
+        remove(shown(&old[at]));
+    }
+}
+
+fn patch_middle<M: Copy>(parent: usize, old: &Vec<Node<M>>, new: &mut Vec<Node<M>>, head: usize, tail: usize, last: usize, made: &mut usize)
+    where head + tail <= old.len && head + tail <= new.len
+{
+    let places = HashMap(usize, usize)::new();
+    for at in head..old.len - tail {
+        if old[at].key.present {
+            places.insert(old[at].key.unwrap(), at);
+        }
+    }
+    let kept = Vec<bool>::filled(false, old.len);
+    let before = last;
+    let lowest = old.len;
+    let at = new.len - tail;
+    fact inside = head <= at && at <= new.len;
+    while at > head {
+        at -= 1;
+        let from = place(&places, old, &new[at], &kept);
+        if from.present {
+            let found = from.value as usize;
+            patch(&old[found], &mut new[at], made);
+            kept[found] = true;
+            if found > lowest {
+                insert(parent, shown(&new[at]), before);
+            } else {
+                lowest = found;
+            }
+        } else {
+            insert(parent, build(&mut new[at], made), before);
+        }
+        before = shown(&new[at]);
+    }
+    for at in head..old.len - tail {
+        if !kept[at] {
+            remove(shown(&old[at]));
+        }
+    }
+}
+
+fn place<M: Copy>(places: &HashMap(usize, usize), old: &Vec<Node<M>>, new: &Node<M>, kept: &Vec<bool>) -> Option<usize>
+    where kept.len == old.len
+    ensures result.present => result.value as usize < old.len
+{
+    if !new.key.present {
+        return Option<usize>::none();
+    }
+    let found = places.get(&new.key.unwrap());
+    if !found.present {
+        return Option<usize>::none();
+    }
+    let at = *found.unwrap();
+    if at < old.len && !kept[at] && old[at].same(new) {
+        return Option<usize>::some(at);
+    }
+    Option<usize>::none()
+}

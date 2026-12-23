@@ -1,0 +1,30 @@
+use std::async::context::Context;
+use std::async::future::Future;
+use std::async::outbox::Outbox;
+use std::async::stream::Stream;
+use std::buf_reader::BufReader;
+use std::io_error::IoError;
+
+type WriteAll = struct {
+    reader: Option(BufReader<Stream>);
+    outbox: Outbox;
+};
+
+impl Future<(BufReader<Stream>, Option(IoError))> for WriteAll {
+    mut method& poll(context: &mut Context) -> Option((BufReader<Stream>, Option(IoError))) {
+        if !self.reader.present {
+            return Option((BufReader<Stream>, Option(IoError)))::none();
+        }
+        let reader = self.reader.take();
+        let flushed = self.outbox.flush(&mut reader.source, context);
+        if !flushed.present {
+            self.reader = Option(BufReader<Stream>)::some(reader);
+            return Option((BufReader<Stream>, Option(IoError)))::none();
+        }
+        Option((BufReader<Stream>, Option(IoError)))::some((reader, flushed.unwrap()))
+    }
+}
+
+fn write_all(reader: BufReader<Stream>, bytes: String) -> WriteAll {
+    WriteAll { reader: Option(BufReader<Stream>)::some(reader), outbox: Outbox::new(bytes) }
+}
