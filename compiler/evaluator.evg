@@ -529,9 +529,10 @@ impl Evaluator {
         }
         let want = self.signature(declared.unwrap());
         let have = self.signature(function);
-        let same = want.parameters.count == have.parameters.count + 1 && want.result == have.result;
+        let skipped: usize = if self.types.all.try_index(ty).unwrap().scope == 0 { 1 } else { 0 };
+        let same = want.parameters.count == have.parameters.count + skipped && want.result == have.result;
         for i in 0..usize::min(want.parameters.count, have.parameters.count) {
-            same = same && self.takes(self.parameter(have, i), self.parameter(want, i + 1));
+            same = same && self.takes(self.parameter(have, i), self.parameter(want, i + skipped));
         }
         if same {
             self.adopted.push(Applied { of: wanted, with: ty });
@@ -546,12 +547,12 @@ impl Evaluator {
     }
 
     mut method& implements(ty: usize, wanted: usize) -> bool {
+        if !self.types.all.try_index(ty).unwrap().abstract && self.automatic(wanted) {
+            return !owns(self, ty) && !writes(self, ty);
+        }
         let function = self.named.get(&ty);
         if function.is_some() {
             return self.calls(ty, *function.unwrap(), wanted);
-        }
-        if !self.types.all.try_index(ty).unwrap().abstract && self.automatic(wanted) {
-            return !owns(self, ty) && !writes(self, ty);
         }
         self.claimed(ty, wanted, false)
     }
@@ -1464,10 +1465,16 @@ impl Evaluator {
             return self.make_type(MakeType::of(&found), scope, at);
         }
         if kind == FUNCTION {
+            if self.tree.declarations.try_index(Function::of(&found).declaration).unwrap().captures {
+                self.fail(at, "this function uses a local of the function around it, so it cannot be given to an `ideal fn`");
+            }
             return Value::function(self.function(Function::of(&found).declaration, scope));
         }
         if kind == FORALL {
             return Value::boolean(true);
+        }
+        if kind == KNOWN {
+            return Value::of_type(Known::of(&found).ty);
         }
         self.fail(at, "this cannot be evaluated")
     }
@@ -1644,7 +1651,8 @@ impl Evaluator {
         }
         let function = self.named.get(&ty);
         if function.is_some() {
-            self.unify_call(call, callee.id(), *function.unwrap(), scope, parameters);
+            let skipped: usize = if self.types.all.try_index(ty).unwrap().scope == 0 { 1 } else { 0 };
+            self.unify_call(call, callee.id(), *function.unwrap(), skipped, scope, parameters);
             return;
         }
         let run = self.applied(ty, callee.id());
@@ -1657,7 +1665,7 @@ impl Evaluator {
         }
     }
 
-    mut method& unify_call(bound: Call, template: usize, function: usize, scope: usize, parameters: usize) {
+    mut method& unify_call(bound: Call, template: usize, function: usize, skipped: usize, scope: usize, parameters: usize) {
         let declaration = *self.tree.declarations.try_index(self.functions.try_index(template).unwrap().declaration).unwrap();
         let body = self.tree.expect(declaration.body, BLOCK);
         let made = *self.tree.nodes.try_index(Block::of(&body).tail).unwrap();
@@ -1672,8 +1680,8 @@ impl Evaluator {
                 continue;
             }
             let wanted = *self.tree.declarations.try_index(Function::of(&item).declaration).unwrap();
-            for i in 1..usize::min(self.tree.count(wanted.parameters), have.parameters.count + 1) {
-                self.unify_named(bound, declaration.parameters, self.binding(wanted.parameters, i).value, self.parameter(have, i - 1), scope, parameters);
+            for i in 1..usize::min(self.tree.count(wanted.parameters), have.parameters.count + skipped) {
+                self.unify_named(bound, declaration.parameters, self.binding(wanted.parameters, i).value, self.parameter(have, i - skipped), scope, parameters);
             }
             if wanted.result != NONE {
                 self.unify_named(bound, declaration.parameters, wanted.result, have.result, scope, parameters);

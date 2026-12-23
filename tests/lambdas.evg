@@ -1,0 +1,153 @@
+use std::iter::fold;
+
+fn twice<F: Call<usize, usize>>(f: F, value: usize) -> usize {
+    f(f(value))
+}
+
+fn each<F: Call<usize, ()>>(f: F, count: usize) {
+    for i in 0..count {
+        f(i);
+    }
+}
+
+ideal fn adder(T: type, by: Integer) -> fn {
+    fn(value: T) -> T {
+        value + by
+    }
+}
+
+fn kept<T: Copy>(value: T, count: usize) -> Vec(T) {
+    let all = Vec(T)::new();
+    each(fn(index: usize) { all.push(value); }, count);
+    all
+}
+
+type Counter = struct {
+    seen: usize;
+    step: usize;
+};
+
+impl Counter {
+    mut method& run(count: usize) {
+        each(fn(index: usize) { self.seen += self.step; }, count);
+    }
+
+    method& scaled(value: usize) -> usize {
+        twice(fn(value: usize) -> usize { value * self.step }, value)
+    }
+}
+
+fn shadow(value: usize) -> usize {
+    twice(fn(value: usize) -> usize {
+        let by = value;
+        by + 1
+    }, value)
+}
+
+fn nested(by: usize) -> usize {
+    let total: usize = 0;
+    each(fn(outer: usize) {
+        each(fn(inner: usize) { total += inner * by + outer; }, 3);
+    }, 2);
+    total
+}
+
+type Grid = struct {
+    rows: Vec(Vec(usize));
+    name: String;
+};
+
+trait Shrink {
+    mut method& call(value: usize) -> usize ensures result <= value;
+}
+
+fn shrunk<F: Shrink>(f: F, start: usize) -> usize ensures result <= start {
+    f(f(start))
+}
+
+fn fill(log: &mut Vec(usize), count: usize) {
+    each(fn(value: usize) { log.push(value); }, count);
+}
+
+fn longest(rows: &Vec(Vec(usize))) -> usize {
+    let most: usize = 0;
+    each(fn(index: usize) {
+        let row = rows.try_index(index);
+        if row.is_some() && row.unwrap().len > most {
+            most = row.unwrap().len;
+        }
+    }, rows.len);
+    most
+}
+
+fn captures() {
+    let by: usize = 3;
+    print("{twice(fn(value: usize) -> usize { value * by }, 2)}\n");
+    let total: usize = 0;
+    each(fn(value: usize) { total += value; }, 5);
+    print("{total}\n");
+    let seen = Vec(usize)::new();
+    each(fn(value: usize) { seen.push(value * by); }, 4);
+    print("{seen.len} {*seen.try_index(3).unwrap()}\n");
+    let words = Vec(str)::new();
+    words.push("one");
+    words.push("three");
+    let count = fold(seen.iter(), 0, fn(most: usize, item: &const usize) -> usize { if *item < words.len { most + 1 } else { most } });
+    print("{count}\n");
+    let add = fn(value: usize) -> usize { value + by };
+    print("{add(1)} {add(2)}\n");
+}
+
+fn places() {
+    let by: usize = 100;
+    let add = adder(usize, 5);
+    print("{twice(add, 1) + by} {kept<u8>(7, 3).len}\n");
+    let counter = Counter { seen: 0, step: 2 };
+    counter.run(4);
+    print("{counter.seen} {counter.scaled(3)} {shadow(1)} {nested(2)}\n");
+    let words = "a bb ccc";
+    let least: usize = 2;
+    print("{fold(words.split(' '), 0, fn(total: usize, word: str) -> usize { if word.len >= least { total + word.len } else { total } })}\n");
+    let log = Vec(usize)::new();
+    let note = fn(value: usize) -> usize {
+        log.push(value);
+        log.len
+    };
+    print("{note(4)} {note(5)} {twice(note, 1)}\n");
+    print("{log.len}\n");
+}
+
+fn reaches() {
+    let cells = Vec(usize)::filled(0, 4);
+    each(fn(index: usize) {
+        let cell = cells.try_index(index);
+        if cell.is_some() {
+            *cell.unwrap() = index * 2;
+        }
+    }, 4);
+    let grid = Grid { rows: Vec(Vec(usize))::new(), name: "grid" };
+    grid.rows.push(Vec(usize)::new());
+    grid.rows.push(Vec(usize)::new());
+    each(fn(index: usize) { grid.rows.try_index(index % 2).unwrap().push(index); }, 5);
+    print("{*cells.try_index(3).unwrap()} {grid.rows.try_index(0).unwrap().len} {longest(&grid.rows)}\n");
+    let step = fn(value: usize) -> usize { value + cells.len };
+    let wrapped = fn(value: usize) -> usize { step(value) * 2 };
+    print("{wrapped(1)} {twice(wrapped, 0)}\n");
+    let floor: usize = 3;
+    print("{shrunk(fn(value: usize) -> usize ensures result <= value { if value > floor { value - 1 } else { value } }, 5)}\n");
+    let log = Vec(usize)::new();
+    fill(&mut log, 3);
+    let label = "{grid.name}!";
+    each(fn(index: usize) { print("{label} {grid.name} {index}\n"); }, 2);
+    let sums = Vec(usize)::new();
+    for round in 0..3 {
+        sums.push(twice(fn(value: usize) -> usize { value + round }, log.len));
+    }
+    print("{log.len} {*sums.try_index(2).unwrap()}\n");
+}
+
+fn main() {
+    captures();
+    places();
+    reaches();
+}
