@@ -85,7 +85,10 @@ instead (`homes`), and so one of any size whose type the machine made with
 `float:`, unless its address is taken or an operation that needs
 the register falls inside that life. A call preserves half the registers: a
 routine saves the ones it uses, and a value that lives across a call takes
-one of those. When registers run out the lighter value loses its; the
+one of those. The saving waits until the routine is past the top-level
+statements that hold its early returns and no call that comes back: until
+then nothing may settle in a preserved register, and a parameter bound for
+one stays in the register it arrived in. When registers run out the lighter value loses its; the
 routine is then settled again without the losers, at most twice, so
 their registers are free from the start. Arguments of 1, 2, 4 or 8 bytes travel in the other half and
 a result of that size comes back in the first register; anything else goes
@@ -107,3 +110,46 @@ emitting.
 The borrow analysis does little work per call; its cost is the code this
 compiler emits for itself. A program runs 1 to 2.6 times the instructions
 `rustc -O` would give it, and a sixth to a half those of a `rustc` debug build.
+
+## Where the frame traffic goes
+
+Sampled at take5 b795fbbe, with every frame load and store the backend emits
+tagged by why its slot has no register. Share of all instructions run:
+
+| Why | Self-compile | Day 9 | Day 10 | Ray tracer |
+|-----|-----:|-----:|-----:|-----:|
+| The slot is a struct, not 1, 2, 4 or 8 bytes, that `pieces` could not split because it is passed to or returned from a call whole | 9.9 | 7.0 | 2.4 | 8.3 |
+| Saving and restoring the registers a call preserves | 7.8 | 0.9 | 5.6 | 0.5 |
+| A value lost its register to a heavier one, or found none free, or none preserved | 1.7 | 2.5 | 0.6 | 0.9 |
+| Parameters stored on arrival, arguments loaded for a call | 1.0 | 0 | 1.4 | 0 |
+| Its address is taken | 0.5 | 0 | 3.9 | 0.2 |
+| A float alive across a call | 0 | 0 | 0 | 0.4 |
+| All | 21 | 10.4 | 14 | 10.3 |
+
+In self-compile the struct traffic is 3.6 copying arguments out, 1.8 copies
+between slots, 1.8 loads and stores through pointers, 1.0 operands read, 1.6
+results coming back. Of the saving and restoring, about 3 is in calls of a
+routine that themselves make no call, so nothing needed preserving: about 1.3
+of it at a return that comes before the routine's first call, the rest where
+the calls sit in an arm or a loop that was not taken.
+
+So an allocator that splits lifetimes has only the third row to win, and it
+was not built. What was: the late saving above, which takes self-compile
+from 7.8 to 7.3 (0.5% fewer instructions) and helps where early returns are
+hot. Measured and left out, each because the compiler got slower by about
+what its own code got faster:
+
+- Saving only inside the one `if` arm that holds every call, and handing the
+  parameters back to their registers at its end. It rarely applies: a local
+  made before the arm and used after it has to settle in a preserved
+  register.
+- Structs of 9 to 16 bytes travelling as separate words, so both sides can
+  split them (branch `regalloc-apart`). Day 9's struct traffic goes away,
+  but its hot routine then has too many parameters in registers to save
+  late, and `pieces` rewrites every routine that takes a `str` or a `Span`.
+
+What would pay next, largest first: results of two words coming back in
+registers, which needs an instruction with two destinations; structs of 24
+bytes (`Vec`, `String`, a vector of three floats) travelling apart; a value
+that is alive across a call only in a cold arm keeping a register the call
+does not preserve and being saved around that call.
