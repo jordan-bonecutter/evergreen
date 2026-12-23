@@ -20,7 +20,7 @@ impl Memo {
     method& hash(key: Span) -> usize {
         let hash: usize = 0;
         for i in 0..key.count {
-            hash = (hash ^ self.words[key.start + i]) * 0x9E3779B97F4A7C15;
+            hash = (hash ^ *self.words.try_index(key.start + i).unwrap()) * 0x9E3779B97F4A7C15;
         }
         hash >> 32
     }
@@ -30,7 +30,7 @@ impl Memo {
             return false;
         }
         for i in 0..key.count {
-            if self.words[known.start + i] != self.words[key.start + i] {
+            if *self.words.try_index(known.start + i).unwrap() != *self.words.try_index(key.start + i).unwrap() {
                 return false;
             }
         }
@@ -40,19 +40,19 @@ impl Memo {
     method& slot(key: Span) -> usize {
         let mask = self.slots.len - 1;
         let at = self.hash(key) & mask;
-        while self.slots[at] != 0 && !self.same(self.keys[self.slots[at] - 1], key) {
+        while *self.slots.try_index(at).unwrap() != 0 && !self.same(*self.keys.try_index(*self.slots.try_index(at).unwrap() - 1).unwrap(), key) {
             at = (at + 1) & mask;
         }
         at
     }
 
     mut method& recall(key: Span) -> Option(Value) {
-        let entry = self.slots[self.slot(key)];
+        let entry = *self.slots.try_index(self.slot(key)).unwrap();
         if entry == 0 {
             return Option(Value)::none();
         }
         self.words.truncate(key.start);
-        Option(Value)::some(self.values[entry - 1])
+        Option(Value)::some(*self.values.try_index(entry - 1).unwrap())
     }
 
     mut method& insert(key: Span, value: Value) {
@@ -62,14 +62,14 @@ impl Memo {
         let at = self.slot(key);
         self.keys.push(key);
         self.values.push(value);
-        self.slots[at] = self.keys.len;
+        *self.slots.try_index(at).unwrap() = self.keys.len;
     }
 
     mut method& grow() {
         self.slots = Vec(usize)::filled(0, self.slots.len * 2);
         for entry in 0..self.keys.len {
             let at = self.slot(self.keys[entry]);
-            self.slots[at] = entry + 1;
+            *self.slots.try_index(at).unwrap() = entry + 1;
         }
     }
 }

@@ -52,6 +52,9 @@ fn builtin_call(evaluator: &mut Evaluator, code: usize, arguments: usize, scope:
     }
     let asks = code == builtin::HAS_MEMBER || code == builtin::NEEDS_DROP || code == builtin::SIZE_OF || code == builtin::ALIGN_OF;
     if asks && evaluator.tainted(of) {
+        if evaluator.tentative {
+            return evaluator.actual(at);
+        }
         return evaluator.error(at, "a generic knows `{evaluator.types.show(of)}` only by its bounds; an `ideal fn` can ask about a type");
     }
     if code == builtin::HAS_MEMBER {
@@ -81,7 +84,7 @@ fn of_type(evaluator: &mut Evaluator, code: usize, of: usize, at: usize) -> Valu
     }
     if code == builtin::ALIGN_OF {
         evaluator.layout(of, at);
-        return Value::count(evaluator.types.all[of].alignment);
+        return Value::count(evaluator.types.all.try_index(of).unwrap().alignment);
     }
     evaluator.fail(at, "unknown builtin")
 }
@@ -107,7 +110,7 @@ fn has_member(evaluator: &mut Evaluator, of: usize, arguments: usize, scope: usi
 }
 
 fn owns(evaluator: &mut Evaluator, ty: usize) -> bool {
-    let info = evaluator.types.all[ty];
+    let info = *evaluator.types.all.try_index(ty).unwrap();
     if info.abstract {
         return !evaluator.copies(ty);
     }
@@ -119,7 +122,7 @@ fn owns(evaluator: &mut Evaluator, ty: usize) -> bool {
     }
     if info.kind == TypeInfo::UNION {
         for i in 0..info.count {
-            if owns(evaluator, evaluator.types.members[info.of + i]) {
+            if owns(evaluator, *evaluator.types.members.try_index(info.of + i).unwrap()) {
                 return true;
             }
         }
@@ -203,7 +206,7 @@ fn stack_op(evaluator: &mut Evaluator, arguments: usize, scope: usize, at: usize
 }
 
 fn writes(evaluator: &mut Evaluator, ty: usize) -> bool {
-    let info = evaluator.types.all[ty];
+    let info = *evaluator.types.all.try_index(ty).unwrap();
     if info.kind == TypeInfo::REF {
         return info.mutable;
     }
@@ -212,7 +215,7 @@ fn writes(evaluator: &mut Evaluator, ty: usize) -> bool {
     }
     if info.kind == TypeInfo::UNION {
         for i in 0..info.count {
-            if writes(evaluator, evaluator.types.members[info.of + i]) {
+            if writes(evaluator, *evaluator.types.members.try_index(info.of + i).unwrap()) {
                 return true;
             }
         }

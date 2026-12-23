@@ -34,7 +34,7 @@ impl Inline {
             let insts = &program.routines[i].insts;
             for j in 0..insts.len {
                 if insts[j].kind == Inst::CALL {
-                    sites[insts[j].number] += 1;
+                    *sites.try_index(insts[j].number).unwrap() += 1;
                 }
             }
         }
@@ -55,30 +55,30 @@ impl Inline {
 
     mut method& all() {
         self.settle(0);
-        self.called[0] = true;
+        *self.called.try_index(0).unwrap() = true;
         self.prune();
     }
 
     mut method& settle(index: usize) {
-        self.states[index] = OPEN;
-        for i in 0..self.program.routines[index].insts.len {
-            let inst = self.program.routines[index].insts[i];
-            if inst.kind == Inst::CALL && self.states[inst.number] == UNSEEN {
+        *self.states.try_index(index).unwrap() = OPEN;
+        for i in 0..self.program.routines.try_index(index).unwrap().insts.len {
+            let inst = *self.program.routines.try_index(index).unwrap().insts.try_index(i).unwrap();
+            if inst.kind == Inst::CALL && *self.states.try_index(inst.number).unwrap() == UNSEEN {
                 self.settle(inst.number);
             }
         }
         self.roomy = self.grown(index) > LIMIT;
         self.rewrite(index);
-        let routine = &self.program.routines[index];
+        let routine = self.program.routines.try_index(index).unwrap();
         let length = routine.insts.len;
-        let spare = length <= ALONE && length * self.sites[index] <= length + GROWTH && self.leaf(index);
-        self.states[index] = if self.called[index] || !self.returns[index] { LARGE } else if length <= LIMIT { SMALL } else if spare { LEAF } else { LARGE };
+        let spare = length <= ALONE && length * *self.sites.try_index(index).unwrap() <= length + GROWTH && self.leaf(index);
+        *self.states.try_index(index).unwrap() = if *self.called.try_index(index).unwrap() || !*self.returns.try_index(index).unwrap() { LARGE } else if length <= LIMIT { SMALL } else if spare { LEAF } else { LARGE };
     }
 
     method& leaf(index: usize) -> bool {
-        let insts = &self.program.routines[index].insts;
+        let insts = &self.program.routines.try_index(index).unwrap().insts;
         for i in 0..insts.len {
-            if insts[i].kind == Inst::CALL && self.returns[insts[i].number] {
+            if insts[i].kind == Inst::CALL && *self.returns.try_index(insts[i].number).unwrap() {
                 return false;
             }
         }
@@ -86,40 +86,40 @@ impl Inline {
     }
 
     method& grown(index: usize) -> usize {
-        let insts = &self.program.routines[index].insts;
+        let insts = &self.program.routines.try_index(index).unwrap().insts;
         let length = insts.len;
         for i in 0..insts.len {
-            if insts[i].kind == Inst::CALL && self.states[insts[i].number] == SMALL {
-                length += self.program.routines[insts[i].number].insts.len;
+            if insts[i].kind == Inst::CALL && *self.states.try_index(insts[i].number).unwrap() == SMALL {
+                length += self.program.routines.try_index(insts[i].number).unwrap().insts.len;
             }
         }
         length
     }
 
     mut method& rewrite(index: usize) {
-        let insts = self.program.routines[index].insts.take();
+        let insts = self.program.routines.try_index(index).unwrap().insts.take();
         self.caller = index;
-        self.addressed = Vec(bool)::filled(false, self.program.routines[index].slots.len);
+        self.addressed = Vec(bool)::filled(false, self.program.routines.try_index(index).unwrap().slots.len);
         for i in 0..insts.len {
             if insts[i].kind == Inst::ADDRESS {
-                self.addressed[insts[i].from.slot] = true;
+                *self.addressed.try_index(insts[i].from.slot).unwrap() = true;
             } else if insts[i].kind == Inst::DATA_ADDRESS {
-                self.read[insts[i].number] = true;
+                *self.read.try_index(insts[i].number).unwrap() = true;
             }
         }
         for i in 0..insts.len {
             self.step(insts[i]);
         }
-        self.program.routines[index].insts = self.output.take();
+        self.program.routines.try_index(index).unwrap().insts = self.output.take();
     }
 
     mut method& step(inst: Inst) {
         if inst.kind != Inst::CALL {
             self.output.push(inst);
-        } else if self.states[inst.number] == SMALL || (self.roomy && self.states[inst.number] == LEAF) {
+        } else if *self.states.try_index(inst.number).unwrap() == SMALL || (self.roomy && *self.states.try_index(inst.number).unwrap() == LEAF) {
             self.splice(inst);
         } else {
-            self.called[inst.number] = true;
+            *self.called.try_index(inst.number).unwrap() = true;
             self.output.push(inst);
         }
     }
@@ -128,8 +128,8 @@ impl Inline {
         self.place_slots(call);
         self.output.push(Inst::mark(Inst::BLOCK));
         let depth: usize = 0;
-        for i in 0..self.program.routines[call.number].insts.len {
-            let inst = self.relocated(self.program.routines[call.number].insts[i]);
+        for i in 0..self.program.routines.try_index(call.number).unwrap().insts.len {
+            let inst = self.relocated(*self.program.routines.try_index(call.number).unwrap().insts.try_index(i).unwrap());
             if inst.opens() {
                 depth += 1;
             }
@@ -139,7 +139,7 @@ impl Inline {
             if inst.kind == Inst::RETURN {
                 self.copy(call.to, inst.from, inst.size);
                 self.output.push(Inst::branch(depth));
-            } else if inst.kind == Inst::CALL && self.roomy && self.states[inst.number] == LEAF {
+            } else if inst.kind == Inst::CALL && self.roomy && *self.states.try_index(inst.number).unwrap() == LEAF {
                 let outer = self.places.take();
                 self.splice(inst);
                 self.places = outer;
@@ -154,11 +154,11 @@ impl Inline {
     }
 
     mut method& place_slots(call: Inst) {
-        let returned = self.program.routines[call.number].returned_slot();
+        let returned = self.program.routines.try_index(call.number).unwrap().returned_slot();
         self.places.clear();
-        for i in 0..self.program.routines[call.number].slots.len {
+        for i in 0..self.program.routines.try_index(call.number).unwrap().slots.len {
             let place = if i < call.count && self.lends(call, i) {
-                self.program.arguments[call.list + i].place
+                self.program.arguments.try_index(call.list + i).unwrap().place
             } else if returned.is_some() && returned.unwrap() == i {
                 call.to
             } else {
@@ -167,21 +167,21 @@ impl Inline {
             self.places.push(place);
         }
         for i in 0..call.count {
-            let argument = self.program.arguments[call.list + i];
-            self.copy(self.places[i], argument.place, argument.size);
+            let argument = *self.program.arguments.try_index(call.list + i).unwrap();
+            self.copy(*self.places.try_index(i).unwrap(), argument.place, argument.size);
         }
     }
 
     method& lends(call: Inst, parameter: usize) -> bool {
-        let lent = self.program.arguments[call.list + parameter].place.slot;
-        lent < self.addressed.len && !self.addressed[lent] && !self.program.routines[call.number].changes(parameter)
+        let lent = self.program.arguments.try_index(call.list + parameter).unwrap().place.slot;
+        lent < self.addressed.len && !self.addressed[lent] && !self.program.routines.try_index(call.number).unwrap().changes(parameter)
     }
 
     mut method& fresh(callee: usize, slot: usize) -> Place {
-        let storage = self.program.routines[callee].slots[slot];
+        let storage = *self.program.routines.try_index(callee).unwrap().slots.try_index(slot).unwrap();
         storage.incoming = Option(usize)::none();
-        self.program.routines[self.caller].slots.push(storage);
-        Place { slot: self.program.routines[self.caller].slots.len - 1, offset: 0 }
+        self.program.routines.try_index(self.caller).unwrap().slots.push(storage);
+        Place { slot: self.program.routines.try_index(self.caller).unwrap().slots.len - 1, offset: 0 }
     }
 
     mut method& copy(to: Place, from: Place, size: usize) {
@@ -191,9 +191,9 @@ impl Inline {
     }
 
     mut method& relocated(inst: Inst) -> Inst {
-        inst.to = inst.to.within(self.places[inst.to.slot]);
-        inst.from = inst.from.within(self.places[inst.from.slot]);
-        inst.pointer = inst.pointer.within(self.places[inst.pointer.slot]);
+        inst.to = inst.to.within(*self.places.try_index(inst.to.slot).unwrap());
+        inst.from = inst.from.within(*self.places.try_index(inst.from.slot).unwrap());
+        inst.pointer = inst.pointer.within(*self.places.try_index(inst.pointer.slot).unwrap());
         if inst.kind == Inst::OP || inst.kind == Inst::CALL {
             inst.list = self.relocated_arguments(inst);
         }
@@ -203,8 +203,8 @@ impl Inline {
     mut method& relocated_arguments(inst: Inst) -> usize {
         let list = self.program.arguments.len;
         for i in 0..inst.count {
-            let argument = self.program.arguments[inst.list + i];
-            argument.place = argument.place.within(self.places[argument.place.slot]);
+            let argument = *self.program.arguments.try_index(inst.list + i).unwrap();
+            argument.place = argument.place.within(*self.places.try_index(argument.place.slot).unwrap());
             self.program.arguments.push(argument);
         }
         list
@@ -215,7 +215,7 @@ impl Inline {
         let kept: usize = 0;
         for i in 0..self.states.len {
             numbers.push(kept);
-            if self.called[i] {
+            if *self.called.try_index(i).unwrap() {
                 self.program.routines.swap(kept, i);
                 kept += 1;
             }
@@ -225,17 +225,17 @@ impl Inline {
         let moved = Vec(usize)::new();
         for i in 0..data.len {
             moved.push(self.program.data.len);
-            if self.read[i] {
+            if *self.read.try_index(i).unwrap() {
                 self.program.data.push(data[i]);
             }
         }
         for i in 0..kept {
-            let insts = &mut self.program.routines[i].insts;
+            let insts = &mut self.program.routines.try_index(i).unwrap().insts;
             for j in 0..insts.len {
                 if insts[j].kind == Inst::CALL {
-                    insts[j].number = numbers[insts[j].number];
+                    insts[j].number = *numbers.try_index(insts[j].number).unwrap();
                 } else if insts[j].kind == Inst::DATA_ADDRESS {
-                    insts[j].number = moved[insts[j].number];
+                    insts[j].number = *moved.try_index(insts[j].number).unwrap();
                 }
             }
         }

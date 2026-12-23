@@ -8,6 +8,9 @@ fn operate(evaluator: &mut Evaluator, operator: usize, left: Value, right: Value
     if evaluator.tentative && (evaluator.fractional(left) || evaluator.fractional(right)) {
         return evaluator.actual(at);
     }
+    if (operator == EQ || operator == NE) && (unknown(evaluator, left) || unknown(evaluator, right)) {
+        return evaluator.error(at, "a generic knows its type parameters only by their bounds, so it cannot compare them");
+    }
     if operator == EQ || operator == IFF {
         return Value::boolean(same(evaluator, left, right));
     }
@@ -18,7 +21,11 @@ fn operate(evaluator: &mut Evaluator, operator: usize, left: Value, right: Value
         return concat(evaluator, left.span(), right.span());
     }
     if operator == BIT_OR && left.is_type() && right.is_type() {
-        return Value::of_type(evaluator.types.union(evaluator.as_type(left, at), evaluator.as_type(right, at)));
+        let made = evaluator.types.union(evaluator.as_type(left, at), evaluator.as_type(right, at));
+        if evaluator.types.doubled(made) {
+            return evaluator.error(at, "the members of a union differ, and `{evaluator.types.show(made)}` has one twice");
+        }
+        return Value::of_type(made);
     }
     if left.kind == Value::INTEGER && right.kind == Value::INTEGER {
         return integers(evaluator, operator, left.number(), right.number(), at);
@@ -94,6 +101,25 @@ fn integers(evaluator: &mut Evaluator, operator: usize, left: Integer128, right:
     evaluator.error(at, "this operator does not apply to Integers")
 }
 
+fn unknown(evaluator: &Evaluator, value: Value) -> bool {
+    if value.kind == Value::TYPE {
+        return evaluator.tainted(value.id());
+    }
+    let span = if value.kind == Value::LIST { value.span() } else { Span { start: 0, count: 0 } };
+    for i in 0..span.count {
+        if unknown(evaluator, *evaluator.values.try_index(span.start + i).unwrap()) {
+            return true;
+        }
+    }
+    let fields = if value.kind == Value::STRUCT { evaluator.tree.count(evaluator.types.all.try_index(value.instance_of().of).unwrap().body) } else { 0 };
+    for i in 0..fields {
+        if unknown(evaluator, *evaluator.values.try_index(value.instance_of().fields + i).unwrap()) {
+            return true;
+        }
+    }
+    false
+}
+
 fn same(evaluator: &Evaluator, left: Value, right: Value) -> bool {
     let kind = left.kind;
     if kind != right.kind {
@@ -114,7 +140,7 @@ fn same(evaluator: &Evaluator, left: Value, right: Value) -> bool {
     }
     if kind == Value::STRUCT {
         let instance = left.instance_of();
-        let count = evaluator.tree.count(evaluator.types.all[instance.of].body);
+        let count = evaluator.tree.count(evaluator.types.all.try_index(instance.of).unwrap().body);
         return instance.of == right.instance_of().of && same_run(evaluator, instance.fields, right.instance_of().fields, count);
     }
     if kind == Value::DIRECTORY {
@@ -125,7 +151,7 @@ fn same(evaluator: &Evaluator, left: Value, right: Value) -> bool {
 
 fn same_run(evaluator: &Evaluator, left: usize, right: usize, count: usize) -> bool {
     for i in 0..count {
-        if !same(evaluator, evaluator.values[left + i], evaluator.values[right + i]) {
+        if !same(evaluator, *evaluator.values.try_index(left + i).unwrap(), *evaluator.values.try_index(right + i).unwrap()) {
             return false;
         }
     }
@@ -134,8 +160,8 @@ fn same_run(evaluator: &Evaluator, left: usize, right: usize, count: usize) -> b
 
 fn less(evaluator: &Evaluator, left: Span, right: Span) -> bool {
     for i in 0..usize::min(left.count, right.count) {
-        let a = evaluator.values[left.start + i].number().low;
-        let b = evaluator.values[right.start + i].number().low;
+        let a = evaluator.values.try_index(left.start + i).unwrap().number().low;
+        let b = evaluator.values.try_index(right.start + i).unwrap().number().low;
         if a != b {
             return a < b;
         }
@@ -150,11 +176,11 @@ fn concat(evaluator: &mut Evaluator, left: Span, right: Span) -> Value {
     }
     if left.start + left.count != end {
         for i in 0..left.count {
-            evaluator.values.push(evaluator.values[left.start + i]);
+            evaluator.values.push(*evaluator.values.try_index(left.start + i).unwrap());
         }
     }
     for i in 0..right.count {
-        evaluator.values.push(evaluator.values[right.start + i]);
+        evaluator.values.push(*evaluator.values.try_index(right.start + i).unwrap());
     }
     Value::list(evaluator.values.len - left.count - right.count, left.count + right.count)
 }

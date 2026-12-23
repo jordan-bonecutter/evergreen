@@ -20,7 +20,7 @@ type Scopes = struct {
 impl Scopes {
     fn new() -> Self {
         let scopes = Self { all: Vec(Scope)::new(), slots: Vec(Slot)::new(), locals: Vec(Local)::new(), tables: Vec(Table)::new(), by_list: HashMap(usize, usize)::new(), outer_locals: 0 };
-        scopes.all.push(Scope { parent: 0, table: 0, slots: 0, locals: 0, captured: true, searching: false });
+        scopes.all.push(Scope { parent: 0, table: 0, slots: 0, locals: 0, captured: true, instance: false, searching: false });
         scopes.locals.push(Local { name: "", value: Value::unit(), next: 0 });
         scopes.tables.push(Table { list: 0, size: 0, names: HashMap(str, usize)::new(), globs: Vec(Glob)::new() });
         scopes
@@ -50,28 +50,28 @@ impl Scopes {
     }
 
     mut method& open(parent: usize, table: usize) -> usize {
-        self.all.push(Scope { parent: parent, table: table, slots: self.slots.len, locals: 0, captured: false, searching: false });
-        for i in 0..self.tables[table].size {
+        self.all.push(Scope { parent: parent, table: table, slots: self.slots.len, locals: 0, captured: false, instance: false, searching: false });
+        for i in 0..self.tables.try_index(table).unwrap().size {
             self.slots.push(Slot { state: Slot::UNEVALUATED, value: Value::unit() });
         }
         self.all.len - 1
     }
 
     mut method& define(scope: usize, index: usize, value: Value) {
-        self.slots[self.all[scope].slots + index] = Slot { state: Slot::DONE, value: value };
+        *self.slots.try_index(self.all.try_index(scope).unwrap().slots + index).unwrap() = Slot { state: Slot::DONE, value: value };
     }
 
     mut method& close(scope: usize, mark: usize) {
-        if scope + 1 == self.all.len && !self.all[scope].captured {
+        if scope + 1 == self.all.len && !self.all.try_index(scope).unwrap().captured {
             self.all.truncate(scope);
             self.locals.truncate(usize::max(mark, self.outer_locals));
         }
     }
 
     method& local(scope: usize, name: str) -> usize {
-        let at = self.all[scope].locals;
-        while at != 0 && self.locals[at].name != name {
-            at = self.locals[at].next;
+        let at = self.all.try_index(scope).unwrap().locals;
+        while at != 0 && self.locals.try_index(at).unwrap().name != name {
+            at = self.locals.try_index(at).unwrap().next;
         }
         at
     }
@@ -79,11 +79,11 @@ impl Scopes {
     mut method& bind(scope: usize, name: str, value: Value) {
         let at = self.local(scope, name);
         if at != 0 {
-            self.locals[at].value = value;
+            self.locals.try_index(at).unwrap().value = value;
             return;
         }
-        self.locals.push(Local { name: name, value: value, next: self.all[scope].locals });
-        self.all[scope].locals = self.locals.len - 1;
+        self.locals.push(Local { name: name, value: value, next: self.all.try_index(scope).unwrap().locals });
+        self.all.try_index(scope).unwrap().locals = self.locals.len - 1;
         if scope + 1 != self.all.len {
             self.outer_locals = self.locals.len;
         }
@@ -94,24 +94,24 @@ impl Scopes {
         while inner != 0 {
             let at = self.local(inner, name);
             if at != 0 {
-                self.locals[at].value = value;
+                self.locals.try_index(at).unwrap().value = value;
                 return true;
             }
-            inner = self.all[inner].parent;
+            inner = self.all.try_index(inner).unwrap().parent;
         }
         false
     }
 }
 
 fn is_glob(tree: &Tree, item: usize) -> bool {
-    let node = tree.nodes.index(item);
+    let node = tree.nodes.try_index(item).unwrap();
     node.kind == USE && Use::of(node).glob
 }
 
 fn item_name(tree: &Tree, item: usize) -> str {
-    let node = tree.nodes.index(item);
+    let node = tree.nodes.try_index(item).unwrap();
     if node.kind == FUNCTION {
-        return tree.declarations[Function::of(node).declaration].name;
+        return tree.declarations.try_index(Function::of(node).declaration).unwrap().name;
     }
     if node.kind == CONST {
         return Let::of(node).name;
