@@ -102,9 +102,19 @@ ideal fn float_to_integer(bytes: Integer, T: type) -> fn {
 
 ideal fn integer_to_float(from: Integer, signed: Boolean, bytes: Integer) -> fn {
     ideal fn(result: Register, a: Register) -> list(Byte) {
+        if !signed && from == 8 {
+            return unsigned_to_float(result, a, bytes);
+        }
         let wide: list(Byte) = if signed { sign_extend(a, a, from) } else { [] };
         wide ++ from_integer(scalar(bytes), result, a)
     }
+}
+
+ideal fn unsigned_to_float(result: Register, a: Register, bytes: Integer) -> list(Byte) {
+    let small = from_integer(scalar(bytes), result, a);
+    let sticky = alu_ri(OR, RAX, 1);
+    let large = mov_rr(RAX, a) ++ shift_ri(SHIFT_RIGHT, RAX, 1, 8) ++ jump_on(ABOVE_OR_EQUAL, sticky.len()) ++ sticky ++ from_integer(scalar(bytes), result, RAX) ++ combined(scalar(bytes), FLOAT_ADD, result, result, result);
+    rex(true, a, a) ++ [TEST] ++ direct(a.code, a) ++ jump_on(SIGN, small.len() + 5) ++ small ++ [0xE9] ++ immediate(large.len()) ++ large
 }
 
 ideal fn float_resize(bytes: Integer) -> fn {
