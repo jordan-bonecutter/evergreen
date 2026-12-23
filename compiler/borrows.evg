@@ -28,6 +28,7 @@ type Borrows = struct {
     loans: Vec(Loan);
     state: Vec(u8);
     held: Vec(usize);
+    consulted: Vec(usize);
     wholes: Vec(usize);
     holders: Vec(Holder);
     into: Vec(usize);
@@ -45,6 +46,7 @@ type Borrows = struct {
     round: usize;
     work: Vec(Freed);
     ledger: Vec(Tie);
+    framed: Vec(Span);
     shelves: Vec(Span);
     pages: Vec(Span);
     planes: Vec(usize);
@@ -56,6 +58,11 @@ type Borrows = struct {
     current: usize;
     site: usize;
     linking: bool;
+    bound: usize;
+    era: usize;
+    known: Vec(usize);
+    knowns: Vec(Span);
+    stock: Vec(Lent);
     wary: bool;
     writable: usize;
     reachable: bool;
@@ -84,6 +91,7 @@ impl Borrows {
             loans: Vec(Loan)::new(),
             state: Vec(u8)::new(),
             held: Vec(usize)::new(),
+            consulted: Vec(usize)::new(),
             wholes: Vec(usize)::new(),
             holders: Vec(Holder)::new(),
             into: Vec(usize)::new(),
@@ -101,6 +109,7 @@ impl Borrows {
             round: 0,
             work: Vec(Freed)::new(),
             ledger: Vec(Tie)::new(),
+            framed: Vec(Span)::new(),
             shelves: Vec(Span)::new(),
             pages: Vec(Span)::new(),
             planes: Vec(usize)::new(),
@@ -112,6 +121,11 @@ impl Borrows {
             current: 0,
             site: 0,
             linking: false,
+            bound: 0,
+            era: 1,
+            known: Vec(usize)::new(),
+            knowns: Vec(Span)::new(),
+            stock: Vec(Lent)::new(),
             wary: false,
             writable: 0,
             reachable: true,
@@ -231,6 +245,8 @@ impl Borrows {
         self.state.clear();
         self.state.push(ABSENT);
         self.held.clear();
+        self.consulted.clear();
+        self.shift();
         self.wholes.clear();
         self.holders.clear();
         self.holders.push(Holder { area: 0, loans: 0, next: 0 });
@@ -246,6 +262,7 @@ impl Borrows {
         let slots = lowering.program.routines.try_index(index).unwrap().slots.len;
         for i in 0..slots {
             self.held.push(0);
+            self.consulted.push(0);
             self.wholes.push(0);
             self.into.push(0);
             self.into.push(0);
@@ -421,9 +438,11 @@ impl Borrows {
             }
         }
         self.found.truncate(kept);
+        self.shift();
         self.wary = true;
         self.reach(lowering, mark);
         self.wary = false;
+        self.shift();
         for i in mark..self.found.len {
             self.ends(lowering, self.areas.place(self.found.try_index(i).unwrap().origin));
         }
@@ -506,6 +525,7 @@ impl Borrows {
         self.spilled.clear();
         self.images.clear();
         self.pass += 1;
+        self.shift();
     }
 
     mut method& shelved(from: usize) {
@@ -671,6 +691,7 @@ impl Borrows {
         }
         self.reachable = self.levels.try_index(top).unwrap().any;
         if self.reachable {
+            self.shift();
             for i in 0..self.state.len {
                 self.state[i] = if i < self.levels.try_index(top).unwrap().merged.len { *self.levels.try_index(top).unwrap().merged.try_index(i).unwrap() } else { ABSENT };
             }
@@ -692,6 +713,7 @@ impl Borrows {
     }
 
     mut method& revert(top: usize) {
+        self.shift();
         for i in 0..self.state.len {
             self.state[i] = if i < self.levels.try_index(top).unwrap().saved.len { *self.levels.try_index(top).unwrap().saved.try_index(i).unwrap() } else { ABSENT };
         }
@@ -892,6 +914,7 @@ impl Borrows {
     }
 
     mut method& forget(owner: usize) {
+        self.touch(self.areas.all.try_index(self.holders.try_index(owner).unwrap().area).unwrap().slot);
         let next = self.holders.try_index(owner).unwrap().loans;
         while next != 0 {
             *self.state.try_index(next).unwrap() = ABSENT;
@@ -922,17 +945,32 @@ impl Borrows {
         if loan != 0 {
             self.loans.try_index(loan).unwrap().linked = self.loans.try_index(loan).unwrap().linked || self.linking;
             let state: u8 = if dead { DEAD } else if *self.state.try_index(loan).unwrap() == ABSENT { ALIVE } else { *self.state.try_index(loan).unwrap() };
-            self.grown += (state != *self.state.try_index(loan).unwrap()) as usize;
+            if state != *self.state.try_index(loan).unwrap() {
+                self.grown += 1;
+                self.touch(self.areas.all.try_index(holder).unwrap().slot);
+            }
             *self.state.try_index(loan).unwrap() = state;
             return;
         }
         self.grown += 1;
+        self.touch(self.areas.all.try_index(holder).unwrap().slot);
         let target = *self.areas.all.try_index(origin).unwrap();
         let into = target.slot * 2 + target.sturdy();
         self.loans.push(Loan { holder: holder, origin: origin, next: self.holders.try_index(owner).unwrap().loans, also: *self.into.try_index(into).unwrap(), tied: false, linked: self.linking });
         self.state.push(if dead { DEAD } else { ALIVE });
         self.holders.try_index(owner).unwrap().loans = self.loans.len - 1;
         *self.into.try_index(into).unwrap() = self.loans.len - 1;
+    }
+
+    mut method& touch(slot: usize) {
+        if *self.consulted.try_index(slot).unwrap() == self.era {
+            self.shift();
+        }
+    }
+
+    mut method& shift() {
+        self.era += 1;
+        self.stock.clear();
     }
 
     mut method& owner(holder: usize) -> usize {
@@ -944,6 +982,7 @@ impl Borrows {
             return known;
         }
         let slot = self.areas.all.try_index(holder).unwrap().slot;
+        self.touch(slot);
         self.holders.push(Holder { area: holder, loans: 0, next: *self.held.try_index(slot).unwrap() });
         *self.held.try_index(slot).unwrap() = self.holders.len - 1;
         self.owners[holder] = self.holders.len - 1;
@@ -1274,7 +1313,7 @@ impl Borrows {
         let grown = self.grown;
         self.linking = true;
         self.keep(mark, mark);
-        while self.grown != grown {
+        while self.grown != grown && self.era != self.bound {
             grown = self.grown;
             self.bind(lowering, inst, base);
             self.keep(mark, mark);
@@ -1307,12 +1346,19 @@ impl Borrows {
     }
 
     mut method& bind(lowering: &mut Lowering, inst: &Inst, base: usize) {
-        let ties = self.summaries.try_index(inst.number).unwrap().ties.len;
+        self.bound = self.era;
+        self.framed.clear();
+        for i in 0..self.summaries.try_index(inst.number).unwrap().roster.areas.len {
+            let span = self.image(lowering, inst, *self.summaries.try_index(inst.number).unwrap().roster.areas.try_index(i).unwrap());
+            self.framed.push(span);
+        }
+        let ties = self.summaries.try_index(inst.number).unwrap().roster.pairs.len;
         for i in 0..ties {
-            let tie = *self.summaries.try_index(inst.number).unwrap().ties.try_index(i).unwrap();
-            let origins = self.image(lowering, inst, tie.origin);
-            let holders = self.image(lowering, inst, tie.holder);
-            if holders.count != 0 && self.areas.all.try_index(tie.holder).unwrap().slot != Areas::RESULT {
+            let pair = *self.summaries.try_index(inst.number).unwrap().roster.pairs.try_index(i).unwrap();
+            let origins = *self.framed.try_index(pair.origin).unwrap();
+            let holders = *self.framed.try_index(pair.holder).unwrap();
+            let area = *self.summaries.try_index(inst.number).unwrap().roster.areas.try_index(pair.holder).unwrap();
+            if holders.count != 0 && self.guarded.len != 0 && self.areas.all.try_index(area).unwrap().slot != Areas::RESULT {
                 for o in 0..origins.count {
                     self.lingers(lowering, self.images.try_index(origins.start + o).unwrap().origin, inst.at);
                 }
@@ -1565,7 +1611,7 @@ impl Borrows {
         let next = mark;
         while next < self.found.len {
             let origin = self.areas.place(self.found[next].origin);
-            let owner: usize = if self.areas.frozen(origin) { 0 } else { *self.held.try_index(self.areas.all.try_index(origin).unwrap().slot).unwrap() };
+            let owner: usize = if self.areas.frozen(origin) { 0 } else { self.consult(self.areas.all.try_index(origin).unwrap().slot) };
             while owner != 0 {
                 if self.areas.holds(origin, self.holders.try_index(owner).unwrap().area) {
                     self.spread(lowering, mark, owner);
@@ -1577,6 +1623,11 @@ impl Borrows {
             }
             next += 1;
         }
+    }
+
+    mut method& consult(slot: usize) -> usize {
+        *self.consulted.try_index(slot).unwrap() = self.era;
+        *self.held.try_index(slot).unwrap()
     }
 
     mut method& spread(lowering: &mut Lowering, mark: usize, owner: usize) {
@@ -1635,24 +1686,32 @@ impl Borrows {
             return *self.spans.try_index(area * 6).unwrap();
         }
         let wanted = *self.areas.all.try_index(area).unwrap();
-        let mark = self.found.len;
         if wanted.how == Area::ROOT {
             let argument = if wanted.slot == Areas::RESULT { Sized { place: inst.to, size: inst.size, ty: inst.ty } } else { *lowering.program.arguments.try_index(inst.list + wanted.slot).unwrap() };
             let whole = self.local(lowering, argument.place, argument.size);
-            self.found.push(Lent { holder: 0, origin: self.areas.narrow(whole, wanted.low, wanted.high - wanted.low), dead: false });
-            return self.cache(area * 6, mark);
+            let start = self.images.len;
+            self.images.push(Lent { holder: 0, origin: self.areas.narrow(whole, wanted.low, wanted.high - wanted.low), dead: false });
+            return self.filed(area * 6, start);
         }
         let above = self.image(lowering, inst, wanted.parent);
         let deep = self.areas.all.try_index(wanted.parent).unwrap().how == Area::DEEP;
+        let start = self.images.len;
         for i in 0..above.count {
             let parent = *self.images.try_index(above.start + i).unwrap();
             if wanted.lent() {
                 self.aimed(lowering, parent, wanted, deep);
             } else {
-                self.found.push(Lent { holder: 0, origin: self.areas.child(parent.origin, wanted.how, wanted.low, wanted.high), dead: parent.dead });
+                self.images.push(Lent { holder: 0, origin: self.areas.child(parent.origin, wanted.how, wanted.low, wanted.high), dead: parent.dead });
             }
         }
-        self.cache(area * 6, mark)
+        self.filed(area * 6, start)
+    }
+
+    mut method& filed(key: usize, start: usize) -> Span {
+        let span = Span { start: start, count: self.images.len - start };
+        *self.imaged.try_index(key).unwrap() = self.pass;
+        *self.spans.try_index(key).unwrap() = span;
+        span
     }
 
     mut method& cached(key: usize) -> bool {
@@ -1679,20 +1738,25 @@ impl Borrows {
         let far = deep || self.areas.all.try_index(from).unwrap().under != 0;
         let beyond = self.targets(lowering, from, if far { wanted.how } else { 0 });
         for i in 0..beyond.count {
-            let lent = *self.images.try_index(beyond.start + i).unwrap();
+            let lent = *self.stock.try_index(beyond.start + i).unwrap();
             let origin = if far { lent.origin } else { self.areas.narrow(lent.origin, wanted.low, wanted.high - wanted.low) };
-            self.found.push(Lent { holder: 0, origin: origin, dead: parent.dead || lent.dead });
+            self.images.push(Lent { holder: 0, origin: origin, dead: parent.dead || lent.dead });
         }
     }
 
     mut method& targets(lowering: &mut Lowering, from: usize, how: usize) -> Span {
         let far = how != 0;
-        let key = from * 6 + 1 + far as usize + (how == Area::FROZEN) as usize;
-        if self.cached(key) {
-            return *self.spans.try_index(key).unwrap();
+        let key = from * 3 + far as usize + (how == Area::FROZEN) as usize;
+        while self.known.len <= key {
+            self.known.push(0);
+            self.knowns.push(Span { start: 0, count: 0 });
+        }
+        if *self.known.try_index(key).unwrap() == self.era {
+            return *self.knowns.try_index(key).unwrap();
         }
         let holder = *self.areas.all.try_index(from).unwrap();
         let mark = self.found.len;
+        *self.consulted.try_index(holder.slot).unwrap() = self.era;
         let owner = *self.held.try_index(holder.slot).unwrap();
         while owner != 0 {
             let other = self.holders.try_index(owner).unwrap().area;
@@ -1716,7 +1780,14 @@ impl Borrows {
                 self.found.push(Lent { holder: 0, origin: self.areas.child(from, Area::OWNED, 0, Area::WHOLE), dead: false });
             }
         }
-        self.cache(key, mark)
+        let span = Span { start: self.stock.len, count: self.found.len - mark };
+        for i in mark..self.found.len {
+            self.stock.push(*self.found.try_index(i).unwrap());
+        }
+        self.found.truncate(mark);
+        *self.known.try_index(key).unwrap() = self.era;
+        *self.knowns.try_index(key).unwrap() = span;
+        span
     }
 
     mut method& returns(lowering: &mut Lowering, inst: &Inst) {
@@ -1800,6 +1871,7 @@ impl Borrows {
                 if *self.state.try_index(next).unwrap() == ALIVE && self.areas.dies(area, how, loan.origin) && !self.spared(spare, loan.holder) {
                     *self.state.try_index(next).unwrap() = DEAD;
                     self.deaths += 1;
+                    self.touch(self.areas.all.try_index(loan.holder).unwrap().slot);
                 }
                 next = loan.also;
             }

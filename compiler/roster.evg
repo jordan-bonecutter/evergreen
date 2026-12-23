@@ -1,0 +1,49 @@
+use tie::Tie;
+
+type Roster = struct {
+    areas: Vec(usize);
+    pairs: Vec(Tie);
+    slots: Vec(usize);
+};
+
+impl Roster {
+    fn new() -> Self {
+        Self { areas: Vec(usize)::new(), pairs: Vec(Tie)::new(), slots: Vec(usize)::filled(0, 8) }
+    }
+
+    mut method& add(tie: Tie) {
+        let origin = self.index(tie.origin);
+        let holder = self.index(tie.holder);
+        self.pairs.push(Tie { holder: holder, origin: origin });
+    }
+
+    mut method& index(area: usize) -> usize {
+        let mask = self.slots.len - 1;
+        let at = (area * 0x9E3779B97F4A7C15 >> 20) & mask;
+        while *self.slots.try_index(at).unwrap() != 0 {
+            let known = *self.slots.try_index(at).unwrap() - 1;
+            if *self.areas.try_index(known).unwrap() == area {
+                return known;
+            }
+            at = (at + 1) & mask;
+        }
+        self.areas.push(area);
+        *self.slots.try_index(at).unwrap() = self.areas.len;
+        if self.areas.len * 2 >= self.slots.len {
+            self.grow();
+        }
+        self.areas.len - 1
+    }
+
+    mut method& grow() {
+        self.slots = Vec(usize)::filled(0, self.slots.len * 2);
+        let mask = self.slots.len - 1;
+        for i in 0..self.areas.len {
+            let at = (self.areas[i] * 0x9E3779B97F4A7C15 >> 20) & mask;
+            while *self.slots.try_index(at).unwrap() != 0 {
+                at = (at + 1) & mask;
+            }
+            *self.slots.try_index(at).unwrap() = i + 1;
+        }
+    }
+}

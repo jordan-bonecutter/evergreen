@@ -21,13 +21,23 @@ impl Areas {
         Self { all: all, table: Vec(usize)::filled(0, 1024), blurs: Vec(usize)::filled(0, 1), rooted: Vec(usize)::filled(0, 1) }
     }
 
+    method& known(parent: usize, how: usize, low: usize, high: usize, slot: usize) -> usize {
+        let mask = self.table.len - 1;
+        let at = Area::mix(parent, how, low, high, slot) & mask;
+        while *self.table.try_index(at).unwrap() != 0 {
+            let found = self.all.try_index(*self.table.try_index(at).unwrap()).unwrap();
+            if found.parent == parent && found.low == low && found.high == high && found.how == how && found.slot == slot {
+                return *self.table.try_index(at).unwrap();
+            }
+            at = (at + 1) & mask;
+        }
+        0
+    }
+
     mut method& keyed(area: Area) -> usize {
         let mask = self.table.len - 1;
         let at = area.hash() & mask;
         while *self.table.try_index(at).unwrap() != 0 {
-            if self.all.try_index(*self.table.try_index(at).unwrap()).unwrap().names(area) {
-                return *self.table.try_index(at).unwrap();
-            }
             at = (at + 1) & mask;
         }
         self.all.push(area);
@@ -53,10 +63,18 @@ impl Areas {
     }
 
     mut method& root(slot: usize, low: usize, high: usize) -> usize {
+        let known = self.known(0, Area::ROOT, low, high, slot);
+        if known != 0 {
+            return known;
+        }
         self.keyed(Area { parent: 0, how: Area::ROOT, low: low, high: high, slot: slot, depth: 0, borrowed: 0, under: 0 })
     }
 
     mut method& make(parent: usize, how: usize, low: usize, high: usize) -> usize {
+        let known = self.known(parent, how, low, high, self.all.try_index(parent).unwrap().slot);
+        if known != 0 {
+            return known;
+        }
         let above = *self.all.try_index(parent).unwrap();
         let depth = above.depth + 1;
         let borrowed = if how == Area::BORROWED || how == Area::FROZEN { depth } else { above.borrowed };
