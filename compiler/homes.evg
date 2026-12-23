@@ -28,7 +28,6 @@ type Homes = struct {
     count: usize;
     weight: Vec(usize);
     depth: usize;
-    owed: Vec(usize);
     fixed: Vec(usize);
     barred: Vec(bool);
     turned: bool;
@@ -37,7 +36,7 @@ type Homes = struct {
 impl Homes {
     const WORD = 8;
     const SPARE = 2;
-    const ROUNDS = 4;
+    const ROUNDS = 2;
     const UNSEEN = usize::MAX;
     const LOCAL = 0;
     const RESULT = 1;
@@ -69,7 +68,6 @@ impl Homes {
             count: 0,
             weight: Vec(usize)::new(),
             depth: 0,
-            owed: Vec(usize)::new(),
             fixed: Vec(usize)::new(),
             barred: Vec(bool)::new(),
             turned: false,
@@ -220,7 +218,6 @@ impl Homes {
         self.bound = (count + SPARE) / 2;
         self.count = count;
         self.turned = false;
-        self.owed = Vec(usize)::filled(0, none);
         for at in 0..routine.insts.len {
             let returning = routine.insts.index(at).kind == Inst::CALL && self.busy[at] != 0;
             self.heads.push(none);
@@ -375,7 +372,7 @@ impl Homes {
                 lightest = holder;
             }
         }
-        if lightest == none || !self.outweighs(slot, lightest) {
+        if lightest == none || !self.lighter(lightest, slot) {
             return;
         }
         self.registers[slot] = self.registers[lightest];
@@ -383,14 +380,6 @@ impl Homes {
         self.registers[lightest] = Option(usize)::none();
         self.barred[lightest] = true;
         self.turned = true;
-    }
-
-    mut method& outweighs(slot: usize, holder: usize) -> bool {
-        if self.lighter(holder, slot) {
-            return true;
-        }
-        self.owed[holder] += self.weight[slot];
-        self.owed[holder] > self.weight[holder]
     }
 
     method& lighter(a: usize, b: usize) -> bool {
