@@ -237,15 +237,31 @@ three machines. `--folds` prints where each operation the compiler folded is
 declared; `tests/folds.sh` requires every line of the machine's files that
 has a `fold:` to be among them, so a fold without a row fails `verify.sh`.
 
-Float `+ - * /`, `neg` and `abs` fold through `core/float_fold.evg`, which
-rounds to nearest even as the instructions do and declines when an operand
-or the result is not finite. Not folded: float `sqrt`, `min`, `max`,
-comparisons, and casts between floats and integers. The compiler had no folding
-of operations to hand over, so nothing moved out of it. What it still knows
-about operations, by name or by format: which commute (`forward`), that
-`div` and `rem` by a literal are a shift, a mask or a `mul_high`
-(`divisions`), and that a float divided by a power of two is a
-multiplication, which reads the IEEE exponent (`lowering`).
+Float arithmetic, `sqrt`, `min`, `max`, comparisons and the casts between
+floats and integers fold through `core/float_fold.evg`, which rounds to
+nearest even as the instructions do. It declines where machines differ or
+the value is not a number: a NaN or infinite operand of arithmetic, a result
+that overflows, `min` or `max` of equals (the zeros), a float outside
+`0 ..< 2^(bits - 1)` cast to an integer, and a `u64` of 2^63 or more cast
+to a float.
+
+The compiler had no folding of operations to hand over. What it still knows
+about operations stays, because moving it would cost lines or compile time:
+
+- Which operations commute (`forward`, two lines that compare the name with
+  `add`, `mul`, `and`, `or`, `xor`, `eq`, `ne`). A `commutes:` entry is two
+  lines less there and four more in `builtins` and `OpInfo`, and about 70
+  tokens in the integer types that every program parses; source costs about
+  1,000 instructions a token (the 54 `fold:` entries of the scalar types,
+  some 500 tokens, cost hello world 0.5M).
+- `div` and `rem` by a literal as a shift, a mask or a `mul_high`
+  (`divisions`, 193 lines). It finds `shr`, `and`, `mul_high` and `sub` by
+  name and builds several instructions; a machine entry would have to
+  return instructions, which no entry does yet.
+- A float divided by a literal power of two as a multiplication
+  (`lowering`, 9 lines that read the IEEE exponent). As an entry it would
+  call the evaluator and read `core/float_fold.evg`, about 1.5M
+  instructions in each program that has such a division.
 
 `core/` is what every target shares and `std/` is the library; both are
 ordinary Evergreen, loaded from the directory given by `--root`.

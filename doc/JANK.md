@@ -5,6 +5,7 @@ leave after one run.
 
 ## Open
 
+- On x86_64 a `u64` of 2^63 or more cast to `f32` or `f64` comes out negative: `integer_to_float` in `machines/x86_64/float_ops.evg` converts the 64 bits as signed (wasm32 is right). Found by `tests/folds.evg`; the fold declines those values so the test keeps the rows. wrong-code. open.
 - On `x86_64/v3`, a function that builds two vectors from twelve `u8x16::halves(…)` literals through an inlined helper and then calls `store_sixteen(out, at, …)`, `store_sixteen(out, at + 16, …)` cannot prove the second call's `where` from its own `where at <= out.len && out.len - at >= 48`; with one such vector, or small literals, it can. `std/jpeg/packing.evg` keeps `first`, `second` and `third` as separate functions for it. Reproducer: `/tmp/claude-1000/-home-jordan-Projects-lang-evergreen/ed6ca32f-6da9-4fe5-a309-bee355a80807/scratchpad/mf/jank/masks_forget_len.evg` with `--machine x86_64/v3`. workaround-forcing. open.
 - `Vec::truncate` promises nothing about `len`. An `ensures` proved through early returns and a `fact` before the `needs_drop` loop costs self-compile +24M (+0.35%), almost all of it the restructured body in every `Vec` instance, so it was not kept. `std/vec.evg`. workaround-forcing. open.
 - A `drop` that uses a reference its value holds is refused at a line inside `std/vec.evg` (`tests/reject/allocator_drop_uses_reference`), not at the user's type; the test breaks whenever `vec.evg` moves. wrong-message. open.
