@@ -223,9 +223,12 @@ holds the union says which member is there:
 
 ```evg
 } where {
-    fact tagged = self.present <=> typeof(self.value) == T;
+    fact tagged = (self.present => typeof(self.value) == T) && (!self.present => typeof(self.value) == ());
 }
 ```
+
+A generic states it with `=>`, tag to member, so it still holds when two
+members are the same type, as in `Option<()>` or `Result<T, T>`.
 
 An accessor asks its caller for the proof, so it costs nothing at run time:
 
