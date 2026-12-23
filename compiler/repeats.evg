@@ -1,0 +1,259 @@
+use evaluator::Evaluator;
+use inst::Inst;
+use place::Place;
+use program::Program;
+use repeat::Repeat;
+use routine::Routine;
+use sized::Sized;
+use std::map::HashMap;
+use type_info::TypeInfo;
+
+type Repeats = struct {
+    written: Vec(usize);
+    same: Vec(usize);
+    value: Vec(usize);
+    uses: Vec(usize);
+    settled: Vec(bool);
+    literals: Vec(Inst);
+    brief: Vec(bool);
+    found: HashMap(Repeat, usize);
+    alive: Vec(usize);
+    keys: Vec(Repeat);
+    marks: Vec(usize);
+    left: Vec(bool);
+    pure: Vec(u8);
+    output: Vec(Inst);
+};
+
+impl Repeats {
+    const UNKNOWN = 0;
+    const PURE = 1;
+    const OTHER = 2;
+    const NOTHING = usize::MAX;
+
+    fn new() -> Self {
+        Self {
+            written: Vec(usize)::new(),
+            same: Vec(usize)::new(),
+            value: Vec(usize)::new(),
+            uses: Vec(usize)::new(),
+            settled: Vec(bool)::new(),
+            literals: Vec(Inst)::new(),
+            brief: Vec(bool)::new(),
+            found: HashMap(Repeat, usize)::new(),
+            alive: Vec(usize)::new(),
+            keys: Vec(Repeat)::new(),
+            marks: Vec(usize)::new(),
+            left: Vec(bool)::new(),
+            pure: Vec(u8)::new(),
+            output: Vec(Inst)::new(),
+        }
+    }
+
+    mut method& reuse(evaluator: &mut Evaluator, program: &mut Program, index: usize) {
+        self.count(&program.routines[index], &program.arguments);
+        self.literals.clear();
+        self.brief.clear();
+        self.alive.clear();
+        self.keys.clear();
+        let insts = program.routines[index].insts.take();
+        for at in 0..insts.len {
+            let inst = insts[at];
+            if inst.opens() {
+                let straight = inst.kind == Inst::BLOCK && !self.left[at];
+                self.marks.push(if straight { NOTHING } else { self.literals.len });
+                self.marks.push(self.alive.len);
+            } else if inst.kind == Inst::ELSE {
+                self.forget(self.marks[self.marks.len - 2], self.marks[self.marks.len - 1]);
+            } else if inst.kind == Inst::END {
+                let alive = self.marks.pop().expect("`end` without a block");
+                let literals = self.marks.pop().expect("`end` without a block");
+                if literals != NOTHING {
+                    self.forget(literals, alive);
+                }
+            }
+            self.read(inst, &mut program.arguments);
+            let single = inst.writes() && self.single(&program.routines[index], inst);
+            if single && inst.kind == Inst::LITERAL && evaluator.types.all.index(program.routines[index].slots.index(inst.to.slot).ty).float {
+                self.literal(&program.bytes, inst, self.taken(evaluator, &program.arguments, &insts, at));
+            } else if single && inst.kind == Inst::OP && self.is_pure(evaluator, inst) {
+                self.operation(&program.arguments, inst, index);
+            } else {
+                self.output.push(self.reading(inst));
+            }
+            if inst.writes() {
+                self.settled[inst.to.slot] = true;
+            }
+        }
+        program.routines[index].insts = self.output.take();
+    }
+
+    mut method& forget(literals: usize, alive: usize) {
+        self.literals.truncate(literals);
+        self.brief.truncate(literals);
+        self.alive.truncate(alive);
+        self.keys.truncate(alive);
+    }
+
+    method& taken(evaluator: &Evaluator, arguments: &Vec(Sized), insts: &Vec(Inst), at: usize) -> bool {
+        if at + 1 >= insts.len || self.uses[insts.index(at).to.slot] != 1 {
+            return false;
+        }
+        let next = insts.index(at + 1);
+        next.kind == Inst::OP && next.count == 2 && arguments.index(next.list + 1).place.slot == insts.index(at).to.slot && evaluator.ops.index(next.number).immediate.is_some()
+    }
+
+    mut method& count(routine: &Routine, arguments: &Vec(Sized)) {
+        self.written.clear();
+        self.uses.clear();
+        self.same.clear();
+        self.value.clear();
+        self.settled.clear();
+        self.left.clear();
+        for slot in 0..routine.slots.len {
+            let given = routine.slots.index(slot).incoming.is_some();
+            self.settled.push(given);
+            self.same.push(slot);
+            self.value.push(slot);
+            self.written.push(given as usize);
+            self.uses.push(0);
+        }
+        for at in 0..routine.insts.len {
+            self.left.push(false);
+        }
+        for at in 0..routine.insts.len {
+            let inst = routine.insts.index(at);
+            if inst.opens() {
+                self.marks.push(at);
+            } else if inst.kind == Inst::END {
+                self.marks.pop();
+            } else if inst.kind == Inst::BRANCH {
+                self.left[self.marks[self.marks.len - 1 - inst.number]] = true;
+            }
+            if inst.kind == Inst::ADDRESS {
+                self.written[inst.from.slot] += 2;
+            }
+            if inst.writes() {
+                self.written[inst.to.slot] += 1;
+            }
+            if inst.kind == Inst::OP || inst.kind == Inst::CALL {
+                for i in 0..inst.count {
+                    self.uses[arguments.index(inst.list + i).place.slot] += 1;
+                }
+            } else {
+                self.uses[inst.from.slot] += 1;
+                self.uses[inst.pointer.slot] += 1;
+            }
+        }
+    }
+
+    method& single(routine: &Routine, inst: Inst) -> bool {
+        let size = if inst.kind == Inst::LITERAL { inst.count } else { inst.size };
+        self.written[inst.to.slot] == 1 && inst.to.offset == 0 && routine.slots.index(inst.to.slot).size == size
+    }
+
+    mut method& is_pure(evaluator: &mut Evaluator, inst: Inst) -> bool {
+        while self.pure.len <= inst.number {
+            self.pure.push(UNKNOWN);
+        }
+        if self.pure[inst.number] == UNKNOWN {
+            let op = evaluator.ops[inst.number];
+            let made = op.function != 0 && op.count != 0 && op.count <= 2 && op.branch.is_none() && evaluator.types.all[evaluator.parameter(evaluator.signature(op.function), 0)].kind == TypeInfo::MADE;
+            self.pure[inst.number] = if made { PURE } else { OTHER };
+        }
+        self.pure[inst.number] == PURE && inst.size != 0
+    }
+
+    mut method& literal(bytes: &Vec(u8), inst: Inst, taken: bool) {
+        for i in 0..self.literals.len {
+            let other = self.literals[i];
+            if other.count != inst.count || !alike(bytes, other.list, inst.list, inst.count) {
+                continue;
+            }
+            self.value[inst.to.slot] = self.value[other.to.slot];
+            if taken || self.brief[i] {
+                self.output.push(inst);
+            } else {
+                self.same[inst.to.slot] = other.to.slot;
+            }
+            return;
+        }
+        self.literals.push(inst);
+        self.brief.push(taken);
+        self.output.push(inst);
+    }
+
+    mut method& operation(arguments: &Vec(Sized), inst: Inst, routine: usize) {
+        let left = arguments[inst.list];
+        let right = if inst.count == 2 { arguments[inst.list + 1] } else { left };
+        if !self.stable(left.place.slot) || !self.stable(right.place.slot) {
+            self.output.push(inst);
+            return;
+        }
+        let repeat = Repeat {
+            routine: routine,
+            number: inst.number,
+            left: self.value[left.place.slot] * 64 + left.place.offset,
+            right: if inst.count == 2 { self.value[right.place.slot] * 64 + right.place.offset } else { NOTHING },
+            spans: left.size * 64 + right.size,
+        };
+        let earlier = self.found.get(&repeat);
+        if earlier.is_some() && *earlier.unwrap() < self.keys.len && self.keys[*earlier.unwrap()].eq(repeat) {
+            let first = self.alive[*earlier.unwrap()];
+            self.same[inst.to.slot] = first;
+            self.value[inst.to.slot] = first;
+            if self.output.len != 0 && self.output.last().kind == Inst::LITERAL && self.output.last().to.slot == right.place.slot && self.uses[right.place.slot] == 1 {
+                self.output.pop();
+            }
+            return;
+        }
+        self.found.insert(repeat, self.alive.len);
+        self.alive.push(inst.to.slot);
+        self.keys.push(repeat);
+        self.output.push(inst);
+    }
+
+    method& stable(slot: usize) -> bool {
+        self.written[slot] == 1 && self.settled[slot]
+    }
+
+    method& moved(place: Place) -> Place {
+        Place { slot: self.same[place.slot], offset: place.offset }
+    }
+
+    method& read(inst: Inst, arguments: &mut Vec(Sized)) {
+        if inst.kind == Inst::OP || inst.kind == Inst::CALL {
+            for i in 0..inst.count {
+                arguments[inst.list + i].place = self.moved(arguments[inst.list + i].place);
+            }
+        }
+    }
+
+    method& reading(inst: Inst) -> Inst {
+        let kind = inst.kind;
+        let read = inst;
+        if kind == Inst::COPY || kind == Inst::STORE || kind == Inst::ELEMENT || kind == Inst::IF || kind == Inst::RETURN {
+            read.from = self.moved(inst.from);
+        }
+        if kind == Inst::LOAD || kind == Inst::STORE || kind == Inst::ELEMENT || kind == Inst::OFFSET {
+            read.pointer = self.moved(inst.pointer);
+        }
+        read
+    }
+}
+
+fn alike(bytes: &Vec(u8), left: usize, right: usize, count: usize) -> bool {
+    for i in 0..count {
+        if bytes[left + i] != bytes[right + i] {
+            return false;
+        }
+    }
+    true
+}
+
+fn reuse(evaluator: &mut Evaluator, program: &mut Program) {
+    let repeats = Repeats::new();
+    for index in 0..program.routines.len {
+        repeats.reuse(evaluator, program, index);
+    }
+}
