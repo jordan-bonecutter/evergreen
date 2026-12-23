@@ -6,6 +6,7 @@ type Inline = struct {
     program: &mut Program;
     states: Vec(usize);
     sites: Vec(usize);
+    returns: Vec(bool);
     called: Vec(bool);
     roomy: bool;
     caller: usize;
@@ -27,7 +28,9 @@ impl Inline {
 
     fn new(program: &mut Program) -> Self {
         let sites = Vec(usize)::filled(0, program.routines.len);
+        let returns = Vec(bool)::new();
         for i in 0..program.routines.len {
+            returns.push(program.routines[i].returns());
             let insts = &program.routines[i].insts;
             for j in 0..insts.len {
                 if insts[j].kind == Inst::CALL {
@@ -37,6 +40,7 @@ impl Inline {
         }
         Self {
             sites: sites,
+            returns: returns,
             called: Vec(bool)::filled(false, program.routines.len),
             roomy: false,
             states: Vec(usize)::filled(UNSEEN, program.routines.len),
@@ -67,8 +71,18 @@ impl Inline {
         self.rewrite(index);
         let routine = &self.program.routines[index];
         let length = routine.insts.len;
-        let spare = length <= ALONE && length * self.sites[index] <= length + GROWTH && !routine.calls();
-        self.states[index] = if self.called[index] { LARGE } else if length <= LIMIT { SMALL } else if spare { LEAF } else { LARGE };
+        let spare = length <= ALONE && length * self.sites[index] <= length + GROWTH && self.leaf(index);
+        self.states[index] = if self.called[index] || !self.returns[index] { LARGE } else if length <= LIMIT { SMALL } else if spare { LEAF } else { LARGE };
+    }
+
+    method& leaf(index: usize) -> bool {
+        let insts = &self.program.routines[index].insts;
+        for i in 0..insts.len {
+            if insts[i].kind == Inst::CALL && self.returns[insts[i].number] {
+                return false;
+            }
+        }
+        true
     }
 
     method& grown(index: usize) -> usize {
