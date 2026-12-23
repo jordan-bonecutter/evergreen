@@ -1,3 +1,5 @@
+use std::result::Result;
+
 prop continuation(b) = 128 <= b && b < 192;
 
 prop two(a, b) = 194 <= a && a < 224 && continuation(b);
@@ -13,6 +15,58 @@ prop utf8(bytes, len) = len == 0
     || (2 <= len && two(bytes[len - 2], bytes[len - 1]) && utf8(bytes, len - 2))
     || (3 <= len && three(bytes[len - 3], bytes[len - 2], bytes[len - 1]) && utf8(bytes, len - 3))
     || (4 <= len && four(bytes[len - 4], bytes[len - 3], bytes[len - 2], bytes[len - 1]) && utf8(bytes, len - 4));
+
+type Utf8 = struct {
+    data: &const array_head(u8, n: ideal self.len);
+    len: usize;
+} where {
+    fact valid = utf8(self.data, self.len);
+};
+
+impl Utf8 {
+    fn from_utf8(text: str) -> Result<Utf8, str> {
+        if valid(text) { Result<Utf8, str>::ok(Utf8 { data: text.data, len: text.len }) } else { Result<Utf8, str>::err(text) }
+    }
+
+    method& as_str() -> str ensures result.len == self.len {
+        str { data: self.data, len: self.len }
+    }
+
+    method& starts(at: usize) -> bool
+        ensures result <=> (at <= self.len && (at == self.len || !continuation(self.data[at])))
+    {
+        at == self.len || (at < self.len && !continues(self.data[at]))
+    }
+
+    method& before(to: usize) -> Utf8
+        where to <= self.len && (to == self.len || !continuation(self.data[to]))
+        ensures result.len == to
+    {
+        cut(self.len, self.data, self.len, to);
+        Utf8 { data: &self.data[0..to], len: to }
+    }
+
+    method& after(from: usize) -> Utf8
+        where from <= self.len && (from == self.len || !continuation(self.data[from]))
+        ensures result.len == self.len - from
+    {
+        let tail = &self.data[from..self.len];
+        rest(self.len, self.data, self.len, tail, self.len - from, from);
+        Utf8 { data: tail, len: self.len - from }
+    }
+
+    method& try_before(to: usize) -> Option(Utf8) {
+        if self.starts(to) { Option(Utf8)::some(self.before(to)) } else { Option(Utf8)::none() }
+    }
+
+    method& try_after(from: usize) -> Option(Utf8) {
+        if self.starts(from) { Option(Utf8)::some(self.after(from)) } else { Option(Utf8)::none() }
+    }
+
+    method& format(to: &mut String) {
+        to.push_str(self.as_str());
+    }
+}
 
 fn continues(byte: u8) -> bool ensures result <=> continuation(byte) {
     128 <= byte && byte < 192
@@ -140,4 +194,58 @@ lemma cut(n: usize, a: &array_head(u8, n: ideal room), room: usize, k: usize)
         return;
     }
     cut(n - 4, a, room, k);
+}
+
+lemma rest(n: usize, a: &array_head(u8, n: ideal room), room: usize, b: &array_head(u8, n: ideal left), left: usize, k: usize)
+    where n <= room && k <= n && n - k <= left && utf8(a, n) && (k == n || !continuation(a[k]))
+    where forall(i: Integer) where 0 <= i && i < n - k { b[i] == a[k + i] }
+    ensures utf8(b, n - k)
+{
+    if k == n {
+        fact none = n - k == 0;
+        return;
+    }
+    if a[n - 1] < 128 {
+        rest(n - 1, a, room, b, left, k);
+        fact byte = b[n - 1 - k] == a[n - 1];
+        return;
+    }
+    if n < 2 {
+        return;
+    }
+    if a[n - 2] >= 194 && a[n - 2] < 224 {
+        fact here = utf8(a, n - 2);
+        fact tail = 128 <= a[n - 1] && a[n - 1] < 192;
+        if k == n - 1 {
+            return;
+        }
+        rest(n - 2, a, room, b, left, k);
+        fact bytes = b[n - 1 - k] == a[n - 1] && b[n - 2 - k] == a[n - 2];
+        return;
+    }
+    if n < 3 {
+        return;
+    }
+    if a[n - 3] >= 224 && a[n - 3] < 240 {
+        fact here = utf8(a, n - 3) && three(a[n - 3], a[n - 2], a[n - 1]);
+        fact tail = 128 <= a[n - 1] && a[n - 1] < 192 && 128 <= a[n - 2] && a[n - 2] < 192;
+        if k == n - 1 || k == n - 2 {
+            return;
+        }
+        rest(n - 3, a, room, b, left, k);
+        fact bytes = b[n - 1 - k] == a[n - 1] && b[n - 2 - k] == a[n - 2] && b[n - 3 - k] == a[n - 3];
+        fact shape = three(b[n - 3 - k], b[n - 2 - k], b[n - 1 - k]);
+        return;
+    }
+    fact here = 4 <= n && utf8(a, n - 4) && four(a[n - 4], a[n - 3], a[n - 2], a[n - 1]);
+    fact tail = 128 <= a[n - 1] && a[n - 1] < 192 && 128 <= a[n - 2] && a[n - 2] < 192 && 128 <= a[n - 3] && a[n - 3] < 192;
+    if k == n - 1 || k == n - 2 {
+        return;
+    }
+    if k == n - 3 {
+        return;
+    }
+    rest(n - 4, a, room, b, left, k);
+    fact bytes = b[n - 1 - k] == a[n - 1] && b[n - 2 - k] == a[n - 2] && b[n - 3 - k] == a[n - 3] && b[n - 4 - k] == a[n - 4];
+    fact shape = four(b[n - 4 - k], b[n - 3 - k], b[n - 2 - k], b[n - 1 - k]);
 }

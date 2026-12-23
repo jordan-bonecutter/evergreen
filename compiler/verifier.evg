@@ -15,6 +15,7 @@ use pointee::Pointee;
 use prover::Prover;
 use range::Range;
 use settled::Settled;
+use shift::Shift;
 use sized::Sized;
 use span::Span;
 use spot::Spot;
@@ -44,6 +45,10 @@ type Verifier = struct {
     ranges: HashMap(usize, Range);
     shapes: Vec(usize);
     giants: Vec(Giant);
+    viewers: Vec(usize);
+    shifts: Vec(Shift);
+    shift: usize;
+    leaving: usize;
     live: bool;
     base: usize;
     entry: usize;
@@ -102,6 +107,10 @@ impl Verifier {
             ranges: HashMap(usize, Range)::new(),
             shapes: Vec(usize)::new(),
             giants: Vec(Giant)::new(),
+            viewers: Vec(usize)::new(),
+            shifts: Vec(Shift)::new(),
+            shift: 0,
+            leaving: 0,
             live: true,
             base: 0,
             entry: 0,
@@ -231,11 +240,23 @@ impl Verifier {
         false
     }
 
-    method& wanted(index: usize) -> bool {
+    mut method& keeps(index: usize) -> bool {
+        if self.lowering.views.len == 0 {
+            return false;
+        }
+        for slot in 0..self.lowering.program.routines.try_index(index).unwrap().slots.len {
+            if self.lowering.resident(self.lowering.program.routines.try_index(index).unwrap().slots.try_index(slot).unwrap().ty, 0, usize::MAX) != 0 {
+                return true;
+            }
+        }
+        false
+    }
+
+    mut method& wanted(index: usize) -> bool {
         if self.lowering.trusts(index) {
             return false;
         }
-        if self.promised(index) {
+        if self.promised(index) || self.keeps(index) {
             return true;
         }
         for i in 0..self.lowering.program.routines.try_index(index).unwrap().insts.len {
@@ -272,6 +293,8 @@ impl Verifier {
         self.paired = self.prover.function("paired");
         self.viewed = self.prover.function("viewed");
         self.prefix = self.prover.function("prefix");
+        self.shift = self.prover.function("shift");
+        self.shifts.clear();
         self.asked = Option(usize)::none();
         self.giants.clear();
         self.ranges = HashMap(usize, Range)::new();
@@ -294,6 +317,11 @@ impl Verifier {
         self.region(self.locals, false);
         if self.promised(index) {
             self.enter();
+        }
+        self.viewers.clear();
+        self.leaving = 0;
+        if self.lowering.views.len != 0 {
+            self.admit(index);
         }
         for i in 0..self.lowering.program.routines.try_index(index).unwrap().insts.len {
             let inst = *self.lowering.program.routines.try_index(index).unwrap().insts.try_index(i).unwrap();
@@ -332,22 +360,90 @@ impl Verifier {
         false
     }
 
+    mut method& admit(index: usize) {
+        for slot in 0..self.locals {
+            let found = *self.lowering.program.routines.try_index(index).unwrap().slots.try_index(slot).unwrap();
+            if self.lowering.kind(found.ty) == TypeInfo::STRUCT && self.lowering.resident(found.ty, 0, usize::MAX) != 0 {
+                self.viewers.push(slot);
+                if found.incoming.is_some() {
+                    self.vouch(Spot { region: slot, offset: 0 }, found.ty, true, 0);
+                }
+            }
+        }
+    }
+
+    mut method& vouch(spot: Spot, ty: usize, given: bool, at: usize) {
+        if self.lowering.kind(ty) != TypeInfo::STRUCT || self.lowering.resident(ty, 0, usize::MAX) == 0 {
+            return;
+        }
+        if self.lowering.is_view(ty) {
+            let leaving = replace(usize)(&mut self.leaving, if given { 0 } else { ty });
+            self.stated(Object { spot: spot, ty: ty }, spot, given, at);
+            self.leaving = leaving;
+        }
+        let fields = self.lowering.evaluator.fields(ty, 0);
+        for i in 0..fields.count {
+            let field = self.lowering.evaluator.types.field(fields, i);
+            self.vouch(spot.shifted(field.offset), field.ty, given, at);
+        }
+    }
+
+    mut method& framed(spot: Spot, ty: usize) -> bool {
+        spot.region < self.locals && !self.lowering.buried(self.lowering.program.routines.try_index(self.current).unwrap().slots.try_index(spot.region).unwrap().ty, spot.offset, ty)
+    }
+
+    method& aliased(region: usize) -> bool {
+        for i in 0..self.viewers.len {
+            let slot = *self.viewers.try_index(i).unwrap();
+            if region >= self.locals && self.exposed.try_index(slot).unwrap().shared && self.touching(self.exposed.try_index(region).unwrap().planes, self.exposed.try_index(slot).unwrap().planes) {
+                return true;
+            }
+        }
+        false
+    }
+
+    mut method& handing(inst: Inst) {
+        for i in 0..inst.count {
+            let argument = *self.lowering.program.arguments.try_index(inst.list + i).unwrap();
+            self.vouch(self.spot(argument.place), argument.ty, false, inst.at);
+        }
+        for i in 0..self.viewers.len {
+            let slot = *self.viewers.try_index(i).unwrap();
+            let reached = false;
+            for j in 0..inst.count {
+                let argument = *self.lowering.program.arguments.try_index(inst.list + j).unwrap();
+                reached = reached || (self.exposed.try_index(slot).unwrap().shared && self.lowering.lends(argument.ty) && self.holding(self.spot(argument.place), self.reach(argument.ty), slot));
+            }
+            if reached {
+                self.vouch(Spot { region: slot, offset: 0 }, self.lowering.program.routines.try_index(self.current).unwrap().slots.try_index(slot).unwrap().ty, false, inst.at);
+            }
+        }
+    }
+
     mut method& hold(inst: Inst) {
         let instance = self.instance(inst);
         let given = inst.number == Inst::GIVEN;
         let pointed = self.lowering.kind(inst.ty) == TypeInfo::SHARED;
-        if (pointed && !self.lowering.invariants.contains(&inst.ty)) || self.excused(instance) || (given && (self.holding.len == DEPTH || self.is_settled(instance) || self.unsure(instance))) {
+        if given && self.lowering.is_view(inst.ty) && (self.framed(instance.spot, inst.ty) || self.aliased(instance.spot.region)) {
+            return;
+        }
+        self.stated(instance, if pointed { self.spot(inst.pointer) } else { instance.spot }, given, inst.at);
+    }
+
+    mut method& stated(instance: Object, window: Spot, given: bool, at: usize) {
+        let pointed = self.lowering.kind(instance.ty) == TypeInfo::SHARED;
+        if (pointed && !self.lowering.invariants.contains(&instance.ty)) || self.excused(instance) || (given && (self.holding.len == DEPTH || self.is_settled(instance) || self.unsure(instance))) {
             return;
         }
         let since = self.assumed.len;
-        let routine = *self.lowering.invariants.get(&inst.ty).unwrap();
+        let routine = *self.lowering.invariants.get(&instance.ty).unwrap();
         let slots = self.lowering.program.facts.try_index(routine).unwrap().slots.len;
         let windows = replace(Vec(Spot))(&mut self.windows, Vec(Spot)::new());
-        self.windows.push(if pointed { self.spot(inst.pointer) } else { instance.spot });
+        self.windows.push(window);
         let base = replace(usize)(&mut self.base, self.region(slots, false));
         let trusting = replace(bool)(&mut self.trusting, given);
         let clause = replace(str)(&mut self.clause, "fact");
-        let site = replace(usize)(&mut self.site, inst.at);
+        let site = replace(usize)(&mut self.site, at);
         self.holding.push(instance);
         for i in 0..self.lowering.program.facts.try_index(routine).unwrap().insts.len {
             self.step(*self.lowering.program.facts.try_index(routine).unwrap().insts.try_index(i).unwrap());
@@ -766,11 +862,44 @@ impl Verifier {
                     let other = self.bound();
                     self.know(self.prover.all(other, self.prover.implies(self.prover.not(self.prover.equal(origin.index, other)), self.same(self.valueof, after, before, other))));
                     self.know(self.prover.all(other, self.prover.implies(self.prover.at_most(other, origin.index), self.same(self.prefix, after, before, other))));
+                    self.reshift(before, after, origin.index);
                 }
                 return;
             }
             at = origin.array.region;
         }
+    }
+
+    mut method& reshift(before: usize, after: usize, written: usize) {
+        for i in 0..self.shifts.len {
+            let shift = *self.shifts.try_index(i).unwrap();
+            if shift.base == before {
+                let moved = self.shifted(after, shift.index);
+                let other = self.bound();
+                let clear = self.prover.either(self.prover.at_most(self.prover.sum(other, shift.index), written), self.prover.less(written, shift.index));
+                self.know(self.prover.all(other, self.prover.implies(clear, self.same(self.prefix, moved, shift.term, other))));
+            }
+        }
+    }
+
+    mut method& shifted(base: usize, index: usize) -> usize {
+        let fixed = self.prover.constant(index);
+        if fixed.is_some() && fixed.unwrap() == 0 {
+            return base;
+        }
+        let arguments = Vec(usize)::new();
+        arguments.push(base);
+        arguments.push(index);
+        let term = self.prover.apply(self.shift, &arguments);
+        for i in 0..self.shifts.len {
+            if self.shifts.try_index(i).unwrap().term == term {
+                return term;
+            }
+        }
+        self.shifts.push(Shift { base: base, index: index, term: term });
+        let at = self.bound();
+        self.know(self.prover.all(at, self.prover.equal(self.valued_at(term, at), self.valued_at(base, self.prover.sum(index, at)))));
+        term
     }
 
     mut method& bound() -> usize {
@@ -1197,6 +1326,9 @@ impl Verifier {
 
     mut method& contents(run: Spot) -> usize {
         let exposure = *self.exposed.try_index(run.region).unwrap();
+        if run.offset == 0 && exposure.origin.slice && exposure.origin.run && self.shape(exposure.origin.of) == NUMERIC {
+            return self.shifted(self.contents(exposure.origin.array), exposure.origin.index);
+        }
         if run.offset != 0 || run.region < self.locals || !exposure.shared || exposure.origin.of != 0 {
             return self.prover.fresh("values");
         }
@@ -1461,10 +1593,19 @@ impl Verifier {
         if self.suspended.len != 0 && self.reaches(from, inst.ty, false, &mut seen) {
             self.lowering.fail(inst.at, "this copies a struct whose fact is being updated, and the copy would be trusted to keep the fact");
         }
+        let viewing = self.lowering.views.len != 0 && self.moving() && self.reach(inst.ty) == inst.size && self.lowering.resident(inst.ty, 0, usize::MAX) != 0;
+        let near = viewing && self.framed(from, inst.ty);
+        let kept = viewing && self.framed(to, inst.ty);
+        if near && !kept {
+            self.vouch(from, inst.ty, false, inst.at);
+        }
         if self.reach(inst.ty) == inst.size {
             self.transfer(from, to, inst.ty);
         } else {
             self.clear(to.region, to.offset, to.offset + inst.size);
+        }
+        if kept && !near && !self.aliased(from.region) {
+            self.vouch(to, inst.ty, true, inst.at);
         }
     }
 
@@ -1789,6 +1930,9 @@ impl Verifier {
     mut method& claim(inst: Inst) {
         let fact = self.read(self.spot(inst.from), self.lowering.known.boolean);
         if !self.trusting && inst.number != Inst::GIVEN && !self.prover.prove(fact) {
+            if self.leaving != 0 {
+                self.lowering.fail(self.site, "cannot prove this `{self.lowering.show(self.leaving)}` still holds the fact at {self.lowering.evaluator.sources.place(inst.at)}, which is held until what it borrows is written");
+            }
             if inst.number == Inst::KEPT {
                 self.lowering.fail(inst.at, "the loop does not keep this fact");
             }
@@ -1807,6 +1951,9 @@ impl Verifier {
     }
 
     mut method& leave(inst: Inst) {
+        if self.viewers.len != 0 {
+            self.vouch(self.spot(inst.from), inst.ty, false, inst.at);
+        }
         if self.promised(self.current) {
             let returned = self.spot(inst.from);
             self.windows.push(returned);
@@ -2070,6 +2217,16 @@ impl Verifier {
     mut method& call(inst: Inst) {
         self.separate(inst);
         self.sealed(inst);
+        if self.viewers.len != 0 {
+            self.handing(inst);
+        }
+        self.returned(inst);
+        if self.live && self.lowering.views.len != 0 {
+            self.vouch(self.spot(inst.to), inst.ty, true, inst.at);
+        }
+    }
+
+    mut method& returned(inst: Inst) {
         if !self.promised(inst.number) {
             self.disturb(inst);
             return;
