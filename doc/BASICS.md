@@ -483,6 +483,15 @@ a struct of two `u64`s and each operation is integer arithmetic
 (`machines/wasm32/vector.evg`, `lanes.evg`). A program that uses vectors runs
 on both, and `tests/vectors.evg` prints the same on both.
 
+Bytes become a vector through a `by {trustme}` cast whose `where` the callers
+prove, as in `examples/rattle/zlib/common/bytes.evg`:
+
+```evg
+fn block(bytes: str, at: usize) -> u8x16 where at <= bytes.len && bytes.len - at >= 16 by {trustme} {
+    *(&bytes.data[at] as &const u8x16)
+}
+```
+
 ## Stack machines
 
 A machine that defines `registers` is a register machine. Any other is a
