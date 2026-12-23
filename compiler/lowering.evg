@@ -64,6 +64,9 @@ type Lowering = struct {
     late: bool;
     recalling: bool;
     factual: Vec(Option(bool));
+    revisited: Vec(Operand);
+    promising: bool;
+    itemizing: bool;
     held: Vec(Inst);
     facts: Vec(usize);
     stated: usize;
@@ -156,6 +159,9 @@ impl Lowering {
             late: false,
             recalling: false,
             factual: Vec(Option(bool))::new(),
+            revisited: Vec(Operand)::new(),
+            promising: false,
+            itemizing: false,
             held: Vec(Inst)::new(),
             facts: Vec(usize)::new(),
             stated: 0,
@@ -1092,7 +1098,15 @@ impl Lowering {
         for i in 0..self.evaluator.tree.count(declaration.ensures) {
             let clause = self.evaluator.tree.item(declaration.ensures, i);
             if !self.planes(clause) {
+                let first = self.insts.len;
+                self.insts.push(Inst::mark(Inst::ITEMS));
+                self.itemizing = false;
+                self.promising = true;
                 self.claim(clause, Inst::PROVEN);
+                self.promising = false;
+                if self.itemizing {
+                    self.insts.try_index(first).unwrap().number = self.insts.len - first - 1;
+                }
             }
         }
         self.late = false;
@@ -1263,12 +1277,28 @@ impl Lowering {
         self.insts = self.held.take();
         self.late = false;
         self.recalling = true;
+        self.revisited.clear();
+        let casts = self.casts;
+        let first = self.insts.len;
+        if self.promising {
+            self.insts.push(Inst::mark(Inst::ITEMS));
+        }
         let value = self.expr(self.evaluator.binding(call.arguments, 0).value, 0);
         self.recalling = false;
+        while self.revisited.len != 0 {
+            let read = self.revisited.pop().unwrap();
+            if self.casts != casts {
+                self.about(Inst::HOLD, read, Inst::ENTERED, at);
+            }
+        }
         let kept = value;
         if !value.fresh {
             kept = self.temp(value.ty, at);
             self.store(kept, value, at);
+        }
+        if self.promising && self.casts != casts {
+            self.insts.try_index(first).unwrap().number = self.insts.len - first - 1;
+            self.itemizing = true;
         }
         self.late = true;
         self.held = self.insts.take();
@@ -2670,7 +2700,10 @@ impl Lowering {
         if self.evaluator.unsealed(current.ty) != 0 {
             self.fail(at, "`{self.show(current.ty)}` shows only what its traits declare; it has no field `{name}`");
         }
-        if self.has_facts(current.ty) && !self.recalling {
+        let facts = self.has_facts(current.ty);
+        if facts && self.recalling {
+            self.revisited.push(current);
+        } else if facts {
             self.about(Inst::HOLD, current, Inst::GIVEN, at);
             self.guards.push(Guard { place: current, next: current.guard });
             current.guard = self.guards.len - 1;

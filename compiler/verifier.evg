@@ -74,6 +74,8 @@ type Verifier = struct {
     prefix: usize;
     bounds: usize;
     valued: bool;
+    itemized: bool;
+    items: bool;
     asked: Option(usize);
     once: HashMap(usize, usize);
     products: Vec(Factored);
@@ -142,6 +144,8 @@ impl Verifier {
             prefix: 0,
             bounds: 0,
             valued: false,
+            itemized: false,
+            items: false,
             asked: Option(usize)::none(),
             once: HashMap(usize, usize)::new(),
             lives: Lives::new(),
@@ -150,6 +154,7 @@ impl Verifier {
     }
 
     mut method& all() {
+        self.items = self.itemizes();
         for index in 0..self.lowering.program.routines.len {
             if !self.proven(index) && self.wanted(index) {
                 self.lowering.serving = index;
@@ -157,6 +162,70 @@ impl Verifier {
             }
             self.strip(index);
         }
+    }
+
+    mut method& itemizes() -> bool {
+        for index in 0..self.lowering.program.routines.len {
+            if self.reading(index, false) || self.reading(index, true) {
+                return true;
+            }
+        }
+        false
+    }
+
+    mut method& reading(index: usize, promised: bool) -> bool {
+        let i: usize = 0;
+        let count = self.stream(index, promised).len;
+        while i < count {
+            let kind = self.stream(index, promised).try_index(i).unwrap().kind;
+            if kind == Inst::ITEMS || kind == Inst::LENGTH || kind == Inst::NARROW {
+                let inst = *self.stream(index, promised).try_index(i).unwrap();
+                if kind != Inst::ITEMS && self.itemizing(inst, index, i, promised) {
+                    return true;
+                }
+                if kind == Inst::ITEMS && inst.number != 0 {
+                    if !self.lowering.trusts(index) && self.itemed(index, i, inst.number) && !self.lowering.repeats(*self.lowering.queue.try_index(index).unwrap(), false) {
+                        return true;
+                    }
+                    i += inst.number;
+                }
+            }
+            i += 1;
+        }
+        false
+    }
+
+    mut method& itemed(index: usize, at: usize, count: usize) -> bool {
+        for i in 0..count {
+            let inst = *self.stream(index, true).try_index(at + 1 + i).unwrap();
+            if inst.kind == Inst::ELEMENT && self.numbered(self.lowering.evaluator.types.all.try_index(inst.ty).unwrap().of) != 0 {
+                return true;
+            }
+        }
+        false
+    }
+
+    method& stream(index: usize, promised: bool) -> &Vec(Inst) {
+        if promised { &self.lowering.program.contracts.try_index(index).unwrap().insts } else { &self.lowering.program.routines.try_index(index).unwrap().insts }
+    }
+
+    mut method& itemizing(inst: Inst, index: usize, at: usize, promised: bool) -> bool {
+        if inst.kind == Inst::LENGTH && inst.number != 0 {
+            let run = self.lowering.pointee(inst.ty);
+            return run == 0 || self.lowering.kind(run) != TypeInfo::ARRAY_HEAD || self.lowering.kind(self.lowering.evaluator.types.all.try_index(run).unwrap().of) == TypeInfo::UNION;
+        }
+        if inst.kind != Inst::NARROW || inst.list == 0 || inst.count != 1 || self.numbered(inst.ty) == 0 {
+            return false;
+        }
+        let i = at;
+        while i != 0 {
+            i -= 1;
+            let before = *self.stream(index, promised).try_index(i).unwrap();
+            if before.kind == Inst::ELEMENT && before.to == inst.pointer {
+                return before.count == Inst::STATED || before.count == Inst::FLOORED;
+            }
+        }
+        false
     }
 
     mut method& proven(index: usize) -> bool {
@@ -234,7 +303,7 @@ impl Verifier {
     }
 
     method& proves(inst: Inst) -> bool {
-        (inst.kind == Inst::OP && self.lowering.evaluator.ops.try_index(inst.number).unwrap().rule.is_some()) || (inst.kind == Inst::CLAIM && inst.number != Inst::GIVEN) || inst.kind == Inst::NARROW || (inst.kind == Inst::SURE && inst.number == Inst::BESIDE) || (inst.kind == Inst::ELEMENT && inst.count == 0) || (inst.kind == Inst::HOLD && inst.number == Inst::PROVEN) || (inst.kind == Inst::SHARE && inst.number != Inst::STORED)
+        (inst.kind == Inst::OP && self.lowering.evaluator.ops.try_index(inst.number).unwrap().rule.is_some()) || (inst.kind == Inst::CLAIM && inst.number != Inst::GIVEN) || (inst.kind == Inst::NARROW && inst.list == 0) || (inst.kind == Inst::SURE && inst.number == Inst::BESIDE) || (inst.kind == Inst::ELEMENT && inst.count == 0) || (inst.kind == Inst::HOLD && inst.number == Inst::PROVEN) || (inst.kind == Inst::SHARE && inst.number != Inst::STORED)
     }
 
     method& demands(index: usize) -> bool {
@@ -315,6 +384,7 @@ impl Verifier {
         self.products.clear();
         self.wiped.clear();
         self.valued = false;
+        self.itemized = false;
         self.pointees.clear();
         self.aims.clear();
         self.exposed.clear();
@@ -454,7 +524,11 @@ impl Verifier {
 
     mut method& hold(inst: Inst) {
         let instance = self.instance(inst);
-        let given = inst.number == Inst::GIVEN;
+        let entered = inst.number == Inst::ENTERED;
+        if entered && !(self.trusting && self.clause == "where") {
+            return;
+        }
+        let given = inst.number == Inst::GIVEN || entered;
         let pointed = self.lowering.kind(inst.ty) == TypeInfo::SHARED;
         if given && !self.trusting && !self.eager && self.windows.len != 0 && self.clause == "ensures" {
             self.deferred.push(inst);
@@ -750,13 +824,18 @@ impl Verifier {
         self.deferred.clear();
         self.trusting = trusting;
         self.clause = if late { "ensures" } else { "where" };
-        for i in 0..self.lowering.program.contracts.try_index(index).unwrap().insts.len {
+        let i: usize = 0;
+        while i < self.lowering.program.contracts.try_index(index).unwrap().insts.len {
             let inst = *self.lowering.program.contracts.try_index(index).unwrap().insts.try_index(i).unwrap();
             if inst.kind == Inst::SPLIT {
                 split = true;
+            } else if inst.kind == Inst::ITEMS {
+                let used = inst.number == 0 || (self.items && (late != trusting || self.itemized) && self.itemed(index, i, inst.number));
+                i += if used { 0 } else { inst.number };
             } else if split == late {
                 self.step(inst);
             }
+            i += 1;
         }
         self.trusting = false;
         self.clause = "";
@@ -764,7 +843,7 @@ impl Verifier {
 
     mut method& region(count: usize, shared: bool) -> usize {
         for i in 0..count {
-            self.exposed.push(Exposure { shared: shared, remote: shared, vague: false, held: 0, origin: Origin::none(), planes: Span { start: 0, count: 0 }, frozen: false, recent: 0 });
+            self.exposed.push(Exposure { shared: shared, remote: shared, vague: false, held: 0, origin: Origin::none(), planes: Span { start: 0, count: 0 }, frozen: false, stated: false, recent: 0 });
         }
         self.exposed.len - count
     }
@@ -1392,23 +1471,39 @@ impl Verifier {
     mut method& read(spot: Spot, ty: usize) -> usize {
         let size = self.extent(ty);
         let at = self.find(spot, size, Cell::VALUE);
+        let named = self.exposed.try_index(spot.region).unwrap().stated;
         if at < self.cells.len && self.shape(self.cells[at].ty) == self.shape(ty) {
-            return self.cells.try_index(at).unwrap().term;
+            let term = self.cells.try_index(at).unwrap().term;
+            if named && self.is_item(spot, ty) {
+                self.itemized = true;
+                self.contents(self.exposed.try_index(spot.region).unwrap().origin.array);
+            }
+            return term;
         }
-        let view = self.view(spot, ty);
+        let item = (self.valued || named) && self.is_item(spot, ty);
+        let view: usize = if item { 0 } else { self.view(spot, ty) };
         if view != 0 {
             return view;
         }
-        let term = if self.valued && self.is_item(spot, ty) { self.item(spot, ty) } else { self.fresh(ty) };
+        let held: usize = if item { self.item(spot, ty) } else { 0 };
+        let term = if held != 0 { held } else { self.fresh(ty) };
         let cell = Cell { region: spot.region, offset: spot.offset, size: size, term: term, ty: ty, kind: Cell::VALUE };
         let found = self.find(spot, size, Cell::VALUE);
         if found < self.cells.len {
             self.cells[found] = cell;
-        } else if !self.exposed.try_index(spot.region).unwrap().vague {
+        } else if !self.exposed.try_index(spot.region).unwrap().vague && (held != 0 || !self.unvalued(spot, ty)) {
             self.remember(cell);
             self.outlast(cell);
         }
         cell.term
+    }
+
+    mut method& unvalued(spot: Spot, ty: usize) -> bool {
+        self.is_item(spot, ty) && self.prover.quantified(self.exposed.try_index(spot.region).unwrap().origin.index)
+    }
+
+    method& own() -> bool {
+        self.base == 0 || (self.base == self.entry && self.promised(self.current))
     }
 
     mut method& view(spot: Spot, ty: usize) -> usize {
@@ -1438,12 +1533,33 @@ impl Verifier {
 
     mut method& is_item(spot: Spot, ty: usize) -> bool {
         let origin = self.exposed.try_index(spot.region).unwrap().origin;
-        spot.offset == 0 && origin.run && !origin.slice && origin.of == ty && self.shape(ty) == NUMERIC
+        spot.offset == 0 && origin.run && !origin.slice && self.numbered(origin.of) == ty
+    }
+
+    mut method& numbered(of: usize) -> usize {
+        if self.shape(of) == NUMERIC {
+            return of;
+        }
+        let info = *self.lowering.evaluator.types.all.try_index(of).unwrap();
+        if of == 0 || info.kind != TypeInfo::UNION || info.count != 2 {
+            return 0;
+        }
+        let first = *self.lowering.evaluator.types.members.try_index(info.of).unwrap();
+        let second = *self.lowering.evaluator.types.members.try_index(info.of + 1).unwrap();
+        let unit = self.lowering.evaluator.types.unit;
+        let member = if first == unit { second } else if second == unit { first } else { 0 };
+        if member != 0 && self.shape(member) == NUMERIC {
+            member
+        } else if member != 0 && self.lowering.evaluator.types.all.try_index(member).unwrap().abstract {
+            of
+        } else {
+            0
+        }
     }
 
     mut method& contents(run: Spot) -> usize {
         let exposure = *self.exposed.try_index(run.region).unwrap();
-        if run.offset == 0 && exposure.origin.slice && exposure.origin.run && self.shape(exposure.origin.of) == NUMERIC {
+        if run.offset == 0 && exposure.origin.slice && exposure.origin.run && self.numbered(exposure.origin.of) != 0 {
             return self.shifted(self.contents(exposure.origin.array), exposure.origin.index);
         }
         if run.offset != 0 || run.region < self.locals || !exposure.shared || exposure.origin.of != 0 {
@@ -1470,6 +1586,7 @@ impl Verifier {
     mut method& freeze(spot: Spot) {
         let live = self.read(spot, self.lowering.raw);
         let values = self.contents(self.behind_spot(spot));
+        self.itemized = true;
         let frozen = self.prover.fresh("pointer");
         let region = self.region(1, true);
         self.exposed.try_index(region).unwrap().frozen = true;
@@ -1489,13 +1606,18 @@ impl Verifier {
     mut method& item(spot: Spot, ty: usize) -> usize {
         let origin = self.exposed.try_index(spot.region).unwrap().origin;
         let held = self.found(origin.array, FAR, Cell::VALUES);
-        if held.is_none() {
-            return self.fresh(ty);
+        let named = self.exposed.try_index(spot.region).unwrap().stated;
+        if held.is_none() && !named && !(self.prover.quantified(origin.index) && (self.itemized || self.shape(origin.of) == NUMERIC)) {
+            return 0;
         }
-        let term = self.valued_at(held.unwrap().term, origin.index);
-        let range = self.range(ty);
-        self.know(self.prover.at_most(range.low, term));
-        self.know(self.prover.at_most(term, range.high));
+        self.itemized = self.itemized || named;
+        let values = if held.is_some() { held.unwrap().term } else { self.contents(origin.array) };
+        let term = self.valued_at(values, origin.index);
+        if self.shape(ty) == NUMERIC {
+            let range = self.range(ty);
+            self.know(self.prover.at_most(range.low, term));
+            self.know(self.prover.at_most(term, range.high));
+        }
         term
     }
 
@@ -1677,7 +1799,7 @@ impl Verifier {
 
     mut method& sure(inst: Inst) {
         if inst.number == Inst::DOUBT {
-            if !self.trusting {
+            if !self.trusting || self.clause == "where" {
                 self.doubts.push(Doubt { ordinal: inst.list, term: self.read(self.spot(inst.from), self.lowering.known.boolean) });
             }
             return;
@@ -1915,7 +2037,7 @@ impl Verifier {
         } else if kind == Inst::NARROW && inst.list == 0 {
             self.narrow(inst);
         } else if kind == Inst::NARROW {
-            if !self.trusting {
+            if !self.trusting || self.clause == "where" {
                 self.recall();
                 self.doubts.push(Doubt { ordinal: inst.list - 1, term: self.narrows(inst) });
             }
@@ -1925,6 +2047,7 @@ impl Verifier {
             self.freeze(self.spot(inst.to));
         } else if kind == Inst::LENGTH {
             let pointer = self.read(self.instance(inst).spot, self.lowering.raw);
+            self.itemized = self.itemized || inst.number == Inst::VALUES;
             let term = if inst.number == Inst::VALUES { self.contents(self.behind_spot(self.instance(inst).spot)) } else { self.run(pointer) };
             self.write(self.spot(inst.to), self.lowering.integer, term);
         } else if kind == Inst::BIND {
@@ -2069,7 +2192,8 @@ impl Verifier {
             origin.run = outer.run;
             low = outer.index;
         }
-        if stated && origin.run && !origin.slice && self.shape(origin.of) == NUMERIC {
+        let plain = self.shape(origin.of) == NUMERIC;
+        if stated && origin.run && !origin.slice && plain {
             let values = self.contents(origin.array);
             if inst.count == Inst::FLOORED {
                 self.prover.consider(self.valued_at(values, origin.index));
@@ -2077,13 +2201,18 @@ impl Verifier {
                 return;
             }
         }
+        let named = stated && origin.run && !plain && self.items && self.own();
         let known = self.placed(origin);
         if known != FAR {
+            if named {
+                self.exposed.try_index(self.target(known).region).unwrap().stated = true;
+            }
             self.point(inst.to, known);
             return;
         }
         let planes = self.zone(whole, self.reach(inst.ty));
         let region = self.region(1, true);
+        self.exposed.try_index(region).unwrap().stated = named;
         self.exposed.try_index(region).unwrap().origin = origin;
         self.exposed.try_index(region).unwrap().planes = planes;
         self.aim(term, Spot { region: region, offset: 0 });
