@@ -1136,9 +1136,6 @@ impl Lowering {
         if found.is_none() && !named {
             return Option(Operand)::none();
         }
-        if !self.ghost {
-            self.fail(at, "a value at a marker belongs in a proposition");
-        }
         if found.is_none() {
             self.fail(at, "there is no marker `@{name}` in scope");
         }
@@ -2872,6 +2869,25 @@ impl Lowering {
         }
     }
 
+    mut method& stated_call(call: Call, name: str, at: usize) -> Option(Operand) {
+        if name == "@" {
+            return self.recall(call, true, at);
+        }
+        if name == "at" && self.evaluator.tree.count(call.arguments) == 2 {
+            return self.recall(call, false, at);
+        }
+        if name == "old" {
+            return Option(Operand)::some(self.old(call, at));
+        }
+        if name == "typeof" {
+            return Option(Operand)::some(self.holds(call, at));
+        }
+        if name == "share_count" {
+            return Option(Operand)::some(self.shares(call, at));
+        }
+        Option(Operand)::none()
+    }
+
     mut method& invoke(call: Call, at: usize) -> Operand {
         let target = *self.evaluator.tree.nodes.try_index(call.callee).unwrap();
         if target.kind == FIELD {
@@ -2892,24 +2908,11 @@ impl Lowering {
                 return self.made(receiver, method, applied.arguments, call.arguments, at);
             }
         }
-        if target.kind == NAME && Named::of(&target).name == "@" {
-            return self.recall(call, true, at).unwrap();
-        }
-        let name = if self.ghost && target.kind == NAME { Named::of(&target).name } else { "" };
-        if name == "at" && self.evaluator.tree.count(call.arguments) == 2 {
-            let read = self.recall(call, false, at);
-            if read.is_some() {
-                return read.unwrap();
+        if self.ghost && target.kind == NAME {
+            let stated = self.stated_call(call, Named::of(&target).name, at);
+            if stated.is_some() {
+                return stated.unwrap();
             }
-        }
-        if name == "old" {
-            return self.old(call, at);
-        }
-        if name == "typeof" {
-            return self.holds(call, at);
-        }
-        if name == "share_count" {
-            return self.shares(call, at);
         }
         let held = if target.kind == NAME { self.local(Named::of(&target).name) } else { Option(Operand)::none() };
         if held.is_some() && (self.item(held.unwrap().ty).is_some() || self.find(held.unwrap().ty, "call", at) != 0) {
