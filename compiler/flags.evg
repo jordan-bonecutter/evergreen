@@ -1,9 +1,11 @@
 use evaluator::Evaluator;
 use inst::Inst;
 use join::Join;
+use op_info::OpInfo;
 use place::Place;
 use program::Program;
 use routine::Routine;
+use sized::Sized;
 use sweep::Sweep;
 
 type Flags = struct {
@@ -16,13 +18,19 @@ type Flags = struct {
     leaves: Vec(usize);
     beyond: Vec(usize);
     wraps: Vec(bool);
-    left: Vec(bool);
+    entries: Vec(usize);
+    lone: Vec(bool);
+    writes: Vec(u8);
+    returns: Vec(bool);
+    kept: Vec(usize);
+    tests: Vec(Inst);
     opens: Vec(usize);
     owners: Vec(usize);
     joins: Vec(Join);
     output: Vec(Inst);
     depth: usize;
     dead: bool;
+    stopped: bool;
     changed: bool;
     skipping: usize;
     outer: usize;
@@ -46,13 +54,19 @@ impl Flags {
             leaves: Vec(usize)::new(),
             beyond: Vec(usize)::new(),
             wraps: Vec(bool)::new(),
-            left: Vec(bool)::new(),
+            entries: Vec(usize)::new(),
+            lone: Vec(bool)::new(),
+            writes: Vec(u8)::new(),
+            returns: Vec(bool)::new(),
+            kept: Vec(usize)::new(),
+            tests: Vec(Inst)::new(),
             opens: Vec(usize)::new(),
             owners: Vec(usize)::new(),
             joins: Vec(Join)::new(),
             output: Vec(Inst)::new(),
             depth: 0,
             dead: false,
+            stopped: false,
             changed: false,
             skipping: 0,
             outer: NOTHING,
@@ -61,32 +75,35 @@ impl Flags {
     }
 
     mut method& survey(routine: &Routine) {
+        self.value = Vec(usize)::filled(UNKNOWN, routine.slots.len);
+        self.noted = Vec(bool)::filled(false, routine.slots.len);
+        self.writes = Vec(u8)::filled(0, routine.slots.len);
         self.flag.clear();
-        self.value.clear();
-        self.noted.clear();
         self.listed.clear();
         self.log.clear();
-        self.watch.clear();
-        self.leaves.clear();
-        self.beyond.clear();
-        self.wraps.clear();
-        self.left.clear();
+        self.kept.clear();
+        self.tests.clear();
         for slot in 0..routine.slots.len {
             self.flag.push(routine.slots.index(slot).size == 1);
-            self.value.push(UNKNOWN);
-            self.noted.push(false);
+            if routine.slots.index(slot).incoming.is_some() {
+                *self.writes.try_index(slot).unwrap() = 2;
+            }
         }
         for at in 0..routine.insts.len {
             let inst = routine.insts.index(at);
             if inst.kind == Inst::ADDRESS {
                 *self.flag.try_index(inst.from.slot).unwrap() = false;
+                *self.writes.try_index(inst.from.slot).unwrap() = 2;
+            } else if inst.writes() && *self.writes.try_index(inst.to.slot).unwrap() < 2 {
+                *self.writes.try_index(inst.to.slot).unwrap() += 1;
             }
-            self.watch.push(NOTHING);
-            self.leaves.push(UNSET);
-            self.beyond.push(0);
-            self.wraps.push(false);
-            self.left.push(false);
         }
+        self.watch = Vec(usize)::filled(NOTHING, routine.insts.len);
+        self.leaves = Vec(usize)::filled(UNSET, routine.insts.len);
+        self.beyond = Vec(usize)::filled(0, routine.insts.len);
+        self.entries = Vec(usize)::filled(0, routine.insts.len);
+        self.wraps = Vec(bool)::filled(false, routine.insts.len);
+        self.lone = Vec(bool)::filled(false, routine.insts.len);
         let closed: usize = NOTHING;
         for at in 0..routine.insts.len {
             let inst = routine.insts.index(at);
@@ -107,9 +124,10 @@ impl Flags {
                 if routine.insts.try_index(open).unwrap().kind == Inst::BLOCK {
                     self.ahead(&routine.insts, open, at);
                     closed = open;
+                    *self.lone.try_index(open).unwrap() = *self.entries.try_index(open).unwrap() == 1 && self.halts(routine.insts.try_index(at - 1).unwrap());
                 }
             } else if inst.kind == Inst::BRANCH {
-                *self.left.try_index(*self.opens.try_index(self.opens.len - 1 - inst.number).unwrap()).unwrap() = true;
+                *self.entries.try_index(*self.opens.try_index(self.opens.len - 1 - inst.number).unwrap()).unwrap() += 1;
             }
         }
     }
@@ -139,11 +157,19 @@ impl Flags {
         }
     }
 
+    method& stops(inst: Inst) -> bool {
+        inst.kind == Inst::CALL && !*self.returns.try_index(inst.number).unwrap()
+    }
+
+    method& halts(inst: &Inst) -> bool {
+        inst.kind == Inst::RETURN || inst.kind == Inst::BRANCH || self.stops(*inst)
+    }
+
     method& tracked(place: Place) -> bool {
         place.offset == 0 && *self.flag.try_index(place.slot).unwrap()
     }
 
-    mut method& decide(routine: &mut Routine, bytes: &Vec(u8)) -> bool {
+    mut method& decide(routine: &mut Routine, bytes: &Vec(u8), arguments: &Vec(Sized), ops: &Vec(OpInfo)) -> bool {
         self.survey(routine);
         self.dead = false;
         self.changed = false;
@@ -153,7 +179,7 @@ impl Flags {
             if self.outer != NOTHING {
                 self.resume(inst);
             } else if !self.dead || self.reached(inst) {
-                self.step(bytes, inst, at);
+                self.step(bytes, arguments, ops, inst, at);
             }
         }
         if self.changed {
@@ -178,8 +204,10 @@ impl Flags {
         false
     }
 
-    mut method& step(bytes: &Vec(u8), inst: Inst, at: usize) {
+    mut method& step(bytes: &Vec(u8), arguments: &Vec(Sized), ops: &Vec(OpInfo), inst: Inst, at: usize) {
         let kind = inst.kind;
+        let stopped = self.stopped;
+        self.stopped = false;
         if kind == Inst::BLOCK {
             self.block(inst, at);
         } else if kind == Inst::LOOP {
@@ -192,16 +220,18 @@ impl Flags {
         } else if kind == Inst::IF {
             self.test(inst, at);
         } else if kind == Inst::ELSE {
-            self.otherwise();
+            self.otherwise(stopped);
         } else if kind == Inst::END {
-            self.close();
+            self.close(stopped);
         } else if kind == Inst::BRANCH {
             self.branch(self.joins.len - 1 - inst.number);
         } else {
             self.output.push(inst);
             self.dead = kind == Inst::RETURN;
+            self.stopped = self.stops(inst);
             if inst.defines() {
-                self.set(inst.to.slot, self.written(bytes, inst));
+                let known = if kind == Inst::OP { self.compared(arguments, ops, inst) } else { self.written(bytes, inst) };
+                self.set(inst.to.slot, known);
             }
         }
     }
@@ -217,6 +247,32 @@ impl Flags {
             return *self.value.try_index(inst.from.slot).unwrap();
         }
         UNKNOWN
+    }
+
+    mut method& compared(arguments: &Vec(Sized), ops: &Vec(OpInfo), inst: Inst) -> usize {
+        if !self.tracked(inst.to) || *self.writes.try_index(inst.to.slot).unwrap() != 1 || inst.count == 0 || inst.count > 2 {
+            return UNKNOWN;
+        }
+        for i in 0..inst.count {
+            if *self.writes.try_index(arguments.try_index(inst.list + i).unwrap().place.slot).unwrap() != 1 {
+                return UNKNOWN;
+            }
+        }
+        let known: usize = UNKNOWN;
+        let opposite = ops.try_index(inst.number).unwrap().opposite;
+        for i in 0..self.tests.len {
+            let earlier = self.tests[i];
+            let same = earlier.number == inst.number;
+            if (same || opposes(opposite, earlier.number)) && *self.value.try_index(earlier.to.slot).unwrap() < UNKNOWN && earlier.count == inst.count && alike(arguments, earlier, inst) {
+                let value = *self.value.try_index(earlier.to.slot).unwrap();
+                known = if same { value } else { 1 - value };
+            }
+        }
+        if self.tests.len == NEAR {
+            self.tests.remove(0);
+        }
+        self.tests.push(inst);
+        known
     }
 
     mut method& set(slot: usize, known: usize) {
@@ -277,6 +333,7 @@ impl Flags {
             self.depth += 1;
         }
         join.watch = *self.watch.try_index(at).unwrap();
+        join.lone = *self.lone.try_index(at).unwrap();
         join.leaves = *self.leaves.try_index(at).unwrap();
         join.beyond = *self.beyond.try_index(at).unwrap();
         self.depth += 1;
@@ -291,7 +348,7 @@ impl Flags {
             join.taken = *self.value.try_index(inst.from.slot).unwrap();
         }
         join.alive = join.taken != 1;
-        if join.taken == UNKNOWN || *self.left.try_index(at).unwrap() {
+        if join.taken == UNKNOWN || *self.entries.try_index(at).unwrap() != 0 {
             join.depth = self.depth;
             join.ends = 1;
             self.depth += 1;
@@ -326,11 +383,11 @@ impl Flags {
         }
     }
 
-    mut method& otherwise() {
+    mut method& otherwise(stopped: bool) {
         let last = self.joins.len - 1;
         let join = *self.joins.try_index(last).unwrap();
         self.joins.try_index(last).unwrap().other = true;
-        self.joins.try_index(last).unwrap().alive = join.taken != 0 && !self.dead;
+        self.joins.try_index(last).unwrap().alive = join.taken != 0 && !self.dead && !stopped;
         self.dead = join.taken == 1;
         if join.taken == UNKNOWN {
             self.joins.try_index(last).unwrap().middle = self.log.len;
@@ -340,9 +397,10 @@ impl Flags {
         }
     }
 
-    mut method& close() {
+    mut method& close(stopped: bool) {
         self.straighten();
-        if self.joins.last().kind == Inst::BLOCK && !self.dead {
+        let halted = self.dead || stopped;
+        if self.joins.last().kind == Inst::BLOCK && !halted {
             self.fall();
         }
         let join = self.joins.pop().expect("`end` without a block");
@@ -352,10 +410,10 @@ impl Flags {
         self.depth -= join.ends;
         let merged = join.entries != 0;
         let open = join.kind == Inst::IF && join.taken == UNKNOWN;
-        if open && !join.other && self.dead && !merged {
+        if open && !join.other && halted && !merged {
             self.undo(join.mark);
             self.assume(join.test, 0);
-        } else if open && join.other && self.dead && join.alive && !merged {
+        } else if open && join.other && halted && join.alive && !merged {
             self.undo(join.mark);
             self.kill_between(join.mark, join.middle);
             if join.test != NOTHING && !self.rewritten(join) {
@@ -363,6 +421,11 @@ impl Flags {
             }
         } else if merged || join.skipped != 0 || (open && join.alive) {
             self.kill(join.mark);
+        }
+        if join.lone && halted && join.entries == 1 && join.skipped == 0 {
+            for at in join.kept..join.kept_end {
+                self.set(*self.kept.try_index(at).unwrap() / 4, *self.kept.try_index(at).unwrap() % 4);
+            }
         }
         self.dead = self.dead && !merged && !join.alive;
         if join.kind == Inst::IF && merged {
@@ -423,6 +486,14 @@ impl Flags {
         let join = *self.joins.try_index(target).unwrap();
         self.output.push(Inst::branch(self.depth - 1 - join.depth));
         if join.kind != Inst::LOOP {
+            if join.lone && join.entries == 0 {
+                self.joins.try_index(target).unwrap().kept = self.kept.len;
+                for at in join.mark..self.log.len {
+                    let slot = *self.log.try_index(at).unwrap() / 4;
+                    self.kept.push(slot * 4 + *self.value.try_index(slot).unwrap());
+                }
+                self.joins.try_index(target).unwrap().kept_end = self.kept.len;
+            }
             self.joins.try_index(target).unwrap().entries += 1;
             self.joins.try_index(target).unwrap().agree = meet(join.agree, self.watched(join));
         }
@@ -433,11 +504,27 @@ fn meet(agreed: usize, known: usize) -> usize {
     if agreed == Flags::UNSET || agreed == known { known } else { Flags::UNKNOWN }
 }
 
-fn decide(evaluator: &mut Evaluator, program: &mut Program) {
+fn opposes(opposite: Option(usize), number: usize) -> bool {
+    opposite.is_some() && opposite.unwrap() == number
+}
+
+fn alike(arguments: &Vec(Sized), earlier: Inst, inst: Inst) -> bool {
+    for i in 0..inst.count {
+        let left = *arguments.try_index(earlier.list + i).unwrap();
+        let right = *arguments.try_index(inst.list + i).unwrap();
+        if left.place.slot != right.place.slot || left.place.offset != right.place.offset || left.size != right.size {
+            return false;
+        }
+    }
+    true
+}
+
+fn decide(evaluator: &mut Evaluator, program: &mut Program, returns: Vec(bool)) {
     let flags = Flags::new();
     let sweep = Sweep::new();
+    flags.returns = returns;
     for index in 0..program.routines.len {
-        if flags.decide(&mut program.routines[index], &program.bytes) {
+        if flags.decide(&mut program.routines[index], &program.bytes, &program.arguments, &evaluator.ops) {
             sweep.unwritten(&mut program.routines[index], &program.arguments);
             sweep.unread(evaluator, &mut program.routines[index], &program.arguments);
         }
