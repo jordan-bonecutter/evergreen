@@ -123,7 +123,7 @@ What a caller knows that the traits do not say:
 | Size and alignment | known, since the value is held where it is put. `size_of` answers; nothing else can be said of the bytes |
 | `Copy` | only when written: `impl Copy + Call<usize, usize>`. Otherwise it moves, even when the type inside could be copied |
 | Drop | always dropped once, as the type inside is |
-| Identity | one type per function: two calls of `square` give the same type and go in one `Vec`; `square` and `other` give two types even with the same body. A generic gives one per set of type arguments |
+| Identity | one type per function: two calls of `square` give the same type and go in one `Vec`; `square` and `other` give two types even with the same body. A generic gives one per set of type arguments, named with them (`impl Copy of kept<u8>`) |
 
 - **Generics.** Checked once with the parameters unknown, like any other
   result; the traits are read in the function's scope, so `fn kept<T, F:
@@ -138,9 +138,9 @@ What a caller knows that the traits do not say:
   `unsealed` first. A receiver is passed to the method of the type inside.
 - **Contracts.** A member called on the value is the trait's, relayed to
   the type inside, so a caller is told the trait's `ensures`, not the
-  method's own. A member giving `Self` gives the opaque type; one giving
-  `Option<Self>` or `&Self` still gives the type inside. A reference
-  inside cannot be dereferenced.
+  method's own. Every type in the member's signature built from `Self`
+  (`Self`, `Option<Self>`, `&Self`) is built from the opaque type. A
+  reference inside cannot be dereferenced.
 
 Cost: a program without it pays three compares (6804.3M to 6806.6M on the
 old compiler source); self-compile goes from 6805M to 6850M (+0.7%) for the

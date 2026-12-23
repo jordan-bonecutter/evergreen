@@ -61,7 +61,7 @@ fn builtin_call(evaluator: &mut Evaluator, code: usize, arguments: usize, scope:
         return has_member(evaluator, of, arguments, scope, at);
     }
     if code == builtin::NEEDS_DROP {
-        return Value::boolean(owns(evaluator, of));
+        return Value::boolean(evaluator.needs_drop(of));
     }
     of_type(evaluator, code, of, at)
 }
@@ -107,39 +107,6 @@ fn has_member(evaluator: &mut Evaluator, of: usize, arguments: usize, scope: usi
         return evaluator.error(at, "expected a list of bytes");
     }
     Value::boolean(evaluator.type_member(of, text.leak(), at).is_some())
-}
-
-fn owns(evaluator: &mut Evaluator, ty: usize) -> bool {
-    let info = *evaluator.types.all.try_index(ty).unwrap();
-    if info.abstract {
-        return !evaluator.copies(ty);
-    }
-    if info.kind == TypeInfo::OWNED || info.kind == TypeInfo::SHARED || evaluator.unique(ty) {
-        return true;
-    }
-    if info.kind == TypeInfo::ARRAY {
-        return info.count != 0 && owns(evaluator, info.of);
-    }
-    if info.kind == TypeInfo::UNION {
-        for i in 0..info.count {
-            if owns(evaluator, *evaluator.types.members.try_index(info.of + i).unwrap()) {
-                return true;
-            }
-        }
-    }
-    if info.kind == TypeInfo::STRUCT {
-        let drop = evaluator.type_member(ty, "drop", 0);
-        if drop.is_some() && !evaluator.patterned(drop.unwrap()) {
-            return true;
-        }
-        let fields = evaluator.fields(ty, 0);
-        for i in 0..fields.count {
-            if owns(evaluator, evaluator.types.field(fields, i).ty) {
-                return true;
-            }
-        }
-    }
-    false
 }
 
 fn fail(evaluator: &mut Evaluator, arguments: usize, scope: usize, at: usize) -> Value {

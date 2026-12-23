@@ -366,6 +366,18 @@ update self.initialized_up_to_length with {
 A union of plain members is copied and keeps its tag, which is why `pop`
 writes the `()` itself: `Vec(u64)` needs it.
 
+A union cannot go out of scope while one of its members needs a drop: at
+its scope's end, an overwrite, a `return` or as a temporary it is an error
+(`` `held` is still `Loud | u64` when its scope ends ``). Say the member
+with `as`, which moves it out (`as ()` too), or move the union on. A struct
+holding one does this in its `drop`, on every path, as `Option` and
+`Result` do. A type needs no drop when it has no `drop` and holds nothing
+that needs one (numbers, `bool`, `()`, references, `!Copy` types without a
+`drop`, and structs, tuples, arrays and unions of those); a union of such
+members is dropped as nothing. An unknown `T` needs one unless it is
+`Copy`. `std::mem::forget` is the one way past the rule: a `by {trustme}`
+function that skips the value's drop.
+
 A `&mut` slice lent to a call forgets the items inside it and no others. The
 callee's `ensures` says what they hold afterwards:
 
