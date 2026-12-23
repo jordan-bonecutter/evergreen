@@ -190,7 +190,7 @@ impl Parser {
                     if depth == 0 {
                         return match self.tokens.get(at + 1).map(|next| &next.tok) {
                             Some(Tok::Punct(next)) => ["(", "::", "{", ")", ",", ";", "=", ">", ">>", "]", "}", "|"].contains(next),
-                            Some(Tok::Ident(next)) => ["where", "ensures", "by", "as"].contains(&next.as_str()),
+                            Some(Tok::Ident(next)) => ["where", "ensures", "by", "as", "for"].contains(&next.as_str()),
                             _ => false,
                         };
                     }

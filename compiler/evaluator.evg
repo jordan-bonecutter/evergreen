@@ -50,6 +50,9 @@ type Evaluator = struct {
     closures: HashMap(Closure, usize);
     instances: HashMap(Applied, usize);
     implementers: Vec(usize);
+    items: HashMap(usize, usize);
+    named: HashMap(usize, usize);
+    adopted: Vec(Applied);
     marks: HashMap(usize, bool);
     templates: HashMap(usize, usize);
     canonical: bool;
@@ -87,6 +90,9 @@ impl Evaluator {
             closures: HashMap(Closure, usize)::new(),
             instances: HashMap(Applied, usize)::new(),
             implementers: Vec(usize)::new(),
+            items: HashMap(usize, usize)::new(),
+            named: HashMap(usize, usize)::new(),
+            adopted: Vec(Applied)::new(),
             marks: HashMap(usize, bool)::new(),
             templates: HashMap(usize, usize)::new(),
             canonical: false,
@@ -484,7 +490,66 @@ impl Evaluator {
         Option(bool)::none()
     }
 
+    mut method& item_type(function: usize) -> usize {
+        let found = self.items.get(&function);
+        if found.is_some() {
+            return *found.unwrap();
+        }
+        let info = TypeInfo::new(TypeInfo::STRUCT);
+        let name = self.tree.declarations.try_index(self.functions.try_index(function).unwrap().declaration).unwrap().name;
+        info.name = "fn {name}".leak();
+        info.state = TypeInfo::SIZED;
+        let id = self.types.add(info);
+        self.items.insert(function, id);
+        self.named.insert(id, function);
+        id
+    }
+
+    mut method& required(wanted: usize, ty: usize) -> Option(usize) {
+        let instance = self.instance(wanted, ty);
+        let list = self.scopes.tables.try_index(self.scopes.all.try_index(instance).unwrap().table).unwrap().list;
+        let found = Option(usize)::none();
+        for index in 0..self.tree.count(list) {
+            let node = *self.tree.nodes.try_index(self.tree.item(list, index)).unwrap();
+            if node.kind != FUNCTION || self.tree.declarations.try_index(Function::of(&node).declaration).unwrap().body != NONE {
+                continue;
+            }
+            if found.is_some() || self.tree.declarations.try_index(Function::of(&node).declaration).unwrap().name != "call" {
+                return Option(usize)::none();
+            }
+            found = Option(usize)::some(self.function(Function::of(&node).declaration, instance));
+        }
+        found
+    }
+
+    mut method& calls(ty: usize, function: usize, wanted: usize) -> bool {
+        let declared = self.required(wanted, ty);
+        if declared.is_none() {
+            return false;
+        }
+        let want = self.signature(declared.unwrap());
+        let have = self.signature(function);
+        let same = want.parameters.count == have.parameters.count + 1 && want.result == have.result;
+        for i in 0..usize::min(want.parameters.count, have.parameters.count) {
+            same = same && self.takes(self.parameter(have, i), self.parameter(want, i + 1));
+        }
+        if same {
+            self.adopted.push(Applied { of: wanted, with: ty });
+        }
+        same
+    }
+
+    method& takes(parameter: usize, given: usize) -> bool {
+        let from = self.types.all.try_index(given).unwrap();
+        let to = self.types.all.try_index(parameter).unwrap();
+        parameter == given || (from.kind == TypeInfo::REF && to.is_perfect() && from.of == to.of)
+    }
+
     mut method& implements(ty: usize, wanted: usize) -> bool {
+        let function = self.named.get(&ty);
+        if function.is_some() {
+            return self.calls(ty, *function.unwrap(), wanted);
+        }
         if !self.types.all.try_index(ty).unwrap().abstract && self.automatic(wanted) {
             return !owns(self, ty) && !writes(self, ty);
         }
@@ -1481,7 +1546,193 @@ impl Evaluator {
             return self.actual(at);
         }
         let count = self.arguments(call.arguments, scope);
+        if self.flow != flow::RUNTIME && self.infers(callee.id(), count) {
+            self.pending.truncate(self.pending.len - count);
+            return self.actual(at);
+        }
         self.call(callee.id(), count, at)
+    }
+
+    method& templated(function: usize) -> Option(usize) {
+        let declaration = self.tree.declarations.try_index(self.functions.try_index(function).unwrap().declaration).unwrap();
+        if !declaration.generic {
+            return Option(usize)::none();
+        }
+        let body = self.tree.expect(declaration.body, BLOCK);
+        let made = *self.tree.nodes.try_index(Block::of(&body).tail).unwrap();
+        if made.kind == FUNCTION { Option(usize)::some(Function::of(&made).declaration) } else { Option(usize)::none() }
+    }
+
+    method& infers(function: usize, count: usize) -> bool {
+        if self.templated(function).is_none() {
+            return false;
+        }
+        for i in self.pending.len - count..self.pending.len {
+            if !self.pending.try_index(i).unwrap().is_type() {
+                return true;
+            }
+        }
+        count != self.tree.count(self.tree.declarations.try_index(self.functions.try_index(function).unwrap().declaration).unwrap().parameters)
+    }
+
+    method& position(parameters: usize, name: str) -> Option(usize) {
+        for i in 0..self.tree.count(parameters) {
+            if self.binding(parameters, i).name == name {
+                return Option(usize)::some(i);
+            }
+        }
+        Option(usize)::none()
+    }
+
+    method& unsettled(node: usize, scope: usize, parameters: usize) -> bool {
+        let found = self.tree.nodes.try_index(node).unwrap();
+        if found.kind == NAME {
+            let name = Named::of(found).name;
+            return self.position(parameters, name).is_some() && self.scopes.local(scope, name) == 0;
+        }
+        if found.kind == BORROW {
+            return self.unsettled(Borrow::of(found).operand, scope, parameters);
+        }
+        if found.kind == BINARY {
+            return self.unsettled(Binary::of(found).left, scope, parameters) || self.unsettled(Binary::of(found).right, scope, parameters);
+        }
+        if found.kind == PATH || found.kind == FIELD {
+            return self.unsettled(Access::of(found).base, scope, parameters);
+        }
+        if found.kind != CALL {
+            return false;
+        }
+        let call = Call::of(found);
+        for i in 0..self.tree.count(call.arguments) {
+            if self.unsettled(self.binding(call.arguments, i).value, scope, parameters) {
+                return true;
+            }
+        }
+        self.unsettled(call.callee, scope, parameters)
+    }
+
+    method& applied(ty: usize, template: usize) -> usize {
+        let inner = self.types.all.try_index(ty).unwrap().scope;
+        while inner != 0 {
+            let made = self.templates.get(&inner);
+            if made.is_some() && *made.unwrap() == template {
+                return inner;
+            }
+            inner = self.scopes.all.try_index(inner).unwrap().parent;
+        }
+        0
+    }
+
+    mut method& unify(node: usize, ty: usize, scope: usize, parameters: usize) {
+        let found = *self.tree.nodes.try_index(node).unwrap();
+        if found.kind == NAME {
+            if self.unsettled(node, scope, parameters) {
+                self.scopes.bind(scope, Named::of(&found).name, Value::of_type(ty));
+            }
+            return;
+        }
+        if found.kind == BORROW && self.types.all.try_index(ty).unwrap().kind == TypeInfo::REF {
+            self.unify(Borrow::of(&found).operand, self.types.all.try_index(ty).unwrap().of, scope, parameters);
+        }
+        if found.kind != CALL || self.unsettled(Call::of(&found).callee, scope, parameters) {
+            return;
+        }
+        let call = Call::of(&found);
+        let callee = self.eval(call.callee, scope);
+        if callee.kind != Value::FUNCTION {
+            return;
+        }
+        let function = self.named.get(&ty);
+        if function.is_some() {
+            self.unify_call(call, callee.id(), *function.unwrap(), scope, parameters);
+            return;
+        }
+        let run = self.applied(ty, callee.id());
+        let names = self.tree.declarations.try_index(self.functions.try_index(callee.id()).unwrap().declaration).unwrap().parameters;
+        for i in 0..usize::min(self.tree.count(names), self.tree.count(call.arguments)) {
+            let local = self.scopes.local(run, self.binding(names, i).name);
+            if run != 0 && local != 0 && self.scopes.locals.try_index(local).unwrap().value.kind == Value::TYPE {
+                self.unify(self.binding(call.arguments, i).value, self.scopes.locals.try_index(local).unwrap().value.id(), scope, parameters);
+            }
+        }
+    }
+
+    mut method& unify_call(bound: Call, template: usize, function: usize, scope: usize, parameters: usize) {
+        let declaration = *self.tree.declarations.try_index(self.functions.try_index(template).unwrap().declaration).unwrap();
+        let body = self.tree.expect(declaration.body, BLOCK);
+        let made = *self.tree.nodes.try_index(Block::of(&body).tail).unwrap();
+        if made.kind != TRAIT {
+            return;
+        }
+        let items = Trait::of(&made).items;
+        let have = self.signature(function);
+        for index in 0..self.tree.count(items) {
+            let item = *self.tree.nodes.try_index(self.tree.item(items, index)).unwrap();
+            if item.kind != FUNCTION || self.tree.declarations.try_index(Function::of(&item).declaration).unwrap().name != "call" {
+                continue;
+            }
+            let wanted = *self.tree.declarations.try_index(Function::of(&item).declaration).unwrap();
+            for i in 1..usize::min(self.tree.count(wanted.parameters), have.parameters.count + 1) {
+                self.unify_named(bound, declaration.parameters, self.binding(wanted.parameters, i).value, self.parameter(have, i - 1), scope, parameters);
+            }
+            if wanted.result != NONE {
+                self.unify_named(bound, declaration.parameters, wanted.result, have.result, scope, parameters);
+            }
+        }
+    }
+
+    mut method& unify_named(bound: Call, names: usize, annotation: usize, ty: usize, scope: usize, parameters: usize) {
+        let found = *self.tree.nodes.try_index(annotation).unwrap();
+        if found.kind != NAME {
+            return;
+        }
+        let index = self.position(names, Named::of(&found).name);
+        if index.is_some() && index.unwrap() < self.tree.count(bound.arguments) {
+            self.unify(self.binding(bound.arguments, index.unwrap()).value, ty, scope, parameters);
+        }
+    }
+
+    mut method& unify_bounds(ty: usize, bounds: usize, scope: usize, parameters: usize) {
+        let claims = self.types.all.try_index(ty).unwrap().traits;
+        let home = self.types.all.try_index(ty).unwrap().scope;
+        for i in 0..self.tree.count(bounds) {
+            let bound = self.tree.item(bounds, i);
+            if !self.unsettled(bound, scope, parameters) {
+                continue;
+            }
+            if self.named.get(&ty).is_some() {
+                self.unify(bound, ty, scope, parameters);
+            }
+            for j in 0..self.tree.count(claims) {
+                if self.tree.nodes.try_index(self.tree.item(claims, j)).unwrap().kind != UNARY {
+                    self.unify(bound, self.type_at(self.tree.item(claims, j), home), scope, parameters);
+                }
+            }
+        }
+    }
+
+    mut method& unify_all(template: usize, scope: usize) {
+        let declaration = *self.tree.declarations.try_index(self.functions.try_index(template).unwrap().declaration).unwrap();
+        for i in 0..usize::min(self.tree.count(declaration.parameters), self.tree.count(declaration.bounds)) {
+            let local = self.scopes.local(scope, self.binding(declaration.parameters, i).name);
+            if local != 0 {
+                self.unify_bounds(self.scopes.locals.try_index(local).unwrap().value.id(), self.tree.item(declaration.bounds, i), scope, declaration.parameters);
+            }
+        }
+    }
+
+    mut method& infer(template: usize, scope: usize, at: usize) -> usize {
+        let declaration = *self.tree.declarations.try_index(self.functions.try_index(template).unwrap().declaration).unwrap();
+        let count = self.tree.count(declaration.parameters);
+        for i in 0..count {
+            let name = self.binding(declaration.parameters, i).name;
+            let local = self.scopes.local(scope, name);
+            if local == 0 {
+                self.fail(at, "`{name}` cannot be told from the arguments; write `{declaration.name}<...>(...)`");
+            }
+            self.pending.push(self.scopes.locals.try_index(local).unwrap().value);
+        }
+        self.call(template, count, at).id()
     }
 
     mut method& method(access: Access, arguments: usize, scope: usize, at: usize) -> Value {

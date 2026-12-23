@@ -1,3 +1,4 @@
+use applied::Applied;
 use builtin;
 use encode::encode;
 use evaluator::Evaluator;
@@ -61,6 +62,7 @@ type Lowering = struct {
     through: str;
     claimed: usize;
     conformed: usize;
+    adopted: usize;
     relays: HashMap(usize, usize);
     generalized: HashMap(usize, bool);
     granted: bool;
@@ -112,6 +114,7 @@ impl Lowering {
             through: "",
             claimed: 0,
             conformed: 0,
+            adopted: 0,
             relays: HashMap(usize, usize)::new(),
             generalized: HashMap(usize, bool)::new(),
             granted: false,
@@ -126,10 +129,13 @@ impl Lowering {
     }
 
     mut method& pending() {
-        while self.program.routines.len < self.queue.len || self.program.facts.len < self.facted.len || self.claimed < self.evaluator.types.claimed.len || self.conformed < self.evaluator.implementers.len || self.swept < self.evaluator.own.len {
+        while self.program.routines.len < self.queue.len || self.program.facts.len < self.facted.len || self.claimed < self.evaluator.types.claimed.len || self.conformed < self.evaluator.implementers.len || self.adopted < self.evaluator.adopted.len || self.swept < self.evaluator.own.len {
             if self.conformed < self.evaluator.implementers.len {
                 self.conform(self.evaluator.implementers[self.conformed]);
                 self.conformed += 1;
+            } else if self.adopted < self.evaluator.adopted.len {
+                self.adopt(*self.evaluator.adopted.try_index(self.adopted).unwrap());
+                self.adopted += 1;
             } else if self.program.routines.len < self.queue.len {
                 let id = self.queue[self.program.routines.len];
                 let routine = self.function(id);
@@ -171,6 +177,14 @@ impl Lowering {
                 self.fail(self.evaluator.at(claim), "only `Copy` can be opted out of");
             }
             self.meet(ty, wanted, self.evaluator.at(claim));
+        }
+    }
+
+    mut method& adopt(claim: Applied) {
+        let declared = self.evaluator.required(claim.of, claim.with).expect("an adopted trait asks for `call`");
+        if self.relays.get(&declared).is_none() {
+            self.relays.insert(declared, *self.evaluator.named.get(&claim.with).expect("a function has its own type"));
+            self.request(declared);
         }
     }
 
@@ -219,10 +233,11 @@ impl Lowering {
 
     mut method& relay(id: usize, signature: Signature, at: usize) -> Operand {
         let target = *self.relays.get(&id).expect("a relay has a target");
-        for i in 0..signature.parameters.count {
+        let taken = self.evaluator.signature(target).parameters.count;
+        for i in signature.parameters.count - taken..signature.parameters.count {
             self.operands.push(self.locals.try_index(i).unwrap().operand);
         }
-        self.call(target, signature.parameters.count, at)
+        self.call(target, taken, at)
     }
 
     mut method& begin(scope: usize) {
@@ -1212,6 +1227,9 @@ impl Lowering {
         if value.kind == Value::UNIT {
             return self.nothing;
         }
+        if value.kind == Value::FUNCTION && !self.is_ideal(value.id()) && self.evaluator.op_of(value.id()) == 0 {
+            return self.temp(self.evaluator.item_type(value.id()), at);
+        }
         if value.kind == Value::LIST && expected == 0 {
             return self.string(value, self.known.text, at);
         }
@@ -1403,7 +1421,64 @@ impl Lowering {
         found.unwrap()
     }
 
+    method& item(ty: usize) -> Option(usize) {
+        let inner = ty;
+        while self.pointee(inner) != 0 {
+            inner = self.pointee(inner);
+        }
+        let found = self.evaluator.named.get(&inner);
+        if found.is_some() { Option(usize)::some(*found.unwrap()) } else { Option(usize)::none() }
+    }
+
+    mut method& direct(function: usize, arguments: usize, at: usize) -> Operand {
+        let count = self.evaluator.tree.count(arguments);
+        let signature = self.signature(function, count, at);
+        self.arguments(arguments, signature, 0);
+        self.call(function, count, at)
+    }
+
+    mut method& inferred(template: usize, arguments: usize, at: usize) -> Operand {
+        let generics = self.evaluator.tree.declarations.try_index(self.evaluator.functions.try_index(template).unwrap().declaration).unwrap().parameters;
+        let parameters = self.evaluator.tree.declarations.try_index(self.evaluator.templated(template).unwrap()).unwrap().parameters;
+        let count = self.evaluator.tree.count(arguments);
+        if count != self.evaluator.tree.count(parameters) {
+            self.fail(at, "`{self.name(template)}` takes {self.evaluator.tree.count(parameters)} arguments, found {count}");
+        }
+        let mark = self.evaluator.scopes.locals.len;
+        let scope = self.evaluator.scopes.open(self.evaluator.functions.try_index(template).unwrap().scope, 0);
+        let base = self.operands.len;
+        for i in 0..count {
+            let waits = self.evaluator.tree.nodes.try_index(self.evaluator.binding(arguments, i).value).unwrap().kind == NUMBER && self.evaluator.unsettled(self.evaluator.binding(parameters, i).value, scope, generics);
+            self.operands.push(if waits { self.nothing } else { self.inferring(arguments, parameters, i, scope, generics) });
+        }
+        self.evaluator.unify_all(template, scope);
+        self.evaluator.unify_all(template, scope);
+        for i in 0..count {
+            if self.evaluator.tree.nodes.try_index(self.evaluator.binding(arguments, i).value).unwrap().kind == NUMBER && self.operands.try_index(base + i).unwrap().ty == self.nothing.ty {
+                let operand = self.inferring(arguments, parameters, i, scope, generics);
+                *self.operands.try_index(base + i).unwrap() = operand;
+            }
+        }
+        let function = self.evaluator.infer(template, scope, at);
+        self.evaluator.scopes.close(scope, mark);
+        self.call(function, count, at)
+    }
+
+    mut method& inferring(arguments: usize, parameters: usize, index: usize, scope: usize, generics: usize) -> Operand {
+        let value = self.evaluator.binding(arguments, index).value;
+        let annotation = self.evaluator.binding(parameters, index).value;
+        let want: usize = if self.evaluator.unsettled(annotation, scope, generics) { 0 } else { self.evaluator.type_at(annotation, scope) };
+        let operand = self.expr(value, want);
+        let given = if want == 0 || self.lendable(operand.ty, want) { operand.ty } else { want };
+        self.evaluator.unify(annotation, given, scope, generics);
+        Operand::frame(given, self.passed(operand, given, self.evaluator.at(value)), operand.fresh).guarded(operand)
+    }
+
     mut method& method(receiver: Operand, name: str, arguments: usize, at: usize) -> Operand {
+        let item = self.item(receiver.ty);
+        if item.is_some() && name == "call" {
+            return self.direct(item.unwrap(), arguments, at);
+        }
         let method = self.find_method(receiver.ty, name, at);
         if !self.is_ideal(method) {
             return self.sent(receiver, method, arguments, at);
@@ -1995,6 +2070,10 @@ impl Lowering {
         if name == "share_count" {
             return self.shares(call, at);
         }
+        let held = if target.kind == NAME { self.local(Named::of(&target).name) } else { Option(Operand)::none() };
+        if held.is_some() && (self.item(held.unwrap().ty).is_some() || self.find(held.unwrap().ty, "call", at) != 0) {
+            return self.method(held.unwrap(), "call", call.arguments, at);
+        }
         let callee = self.evaluator.eval(call.callee, self.scope);
         let sizes = callee.kind == Value::BUILTIN && (callee.id() == builtin::SIZE_OF || callee.id() == builtin::ALIGN_OF);
         let tests = callee.kind == Value::BUILTIN && (callee.id() == builtin::NEEDS_DROP || callee.id() == builtin::HAS_MEMBER);
@@ -2004,10 +2083,10 @@ impl Lowering {
         if callee.kind != Value::FUNCTION {
             self.fail(at, "this cannot be called");
         }
-        let count = self.evaluator.tree.count(call.arguments);
-        let signature = self.signature(callee.id(), count, at);
-        self.arguments(call.arguments, signature, 0);
-        self.call(callee.id(), count, at)
+        if self.evaluator.templated(callee.id()).is_some() {
+            return self.inferred(callee.id(), call.arguments, at);
+        }
+        self.direct(callee.id(), call.arguments, at)
     }
 
     mut method& asked(arguments: usize) -> bool {
