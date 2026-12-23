@@ -207,5 +207,5 @@ def against_echo():
 
 
 against_server()
-
+against_echo()
 print("async_http ok")

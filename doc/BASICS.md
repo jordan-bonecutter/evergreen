@@ -676,6 +676,8 @@ String)` on each hole. Write `\{` for a brace.
 | `std::net` | x86_64-linux only. `ipv4::Ipv4`, `socket_addr::SocketAddr` (`parse`), `tcp_listener::TcpListener` (`bind`, `accept`, `local_addr`), `tcp_stream::TcpStream` (`connect`, `Read`, `Write`, `stop_writing`). A socket closes when dropped |
 | `std::url` | `url::Url::parse`, `query::Query` (`parse`, `get`), `escape::escape`, `unescape` |
 | `std::http` | no I/O: `Request`, `Response`, `Headers`, `RequestParser` and `ResponseParser` (`feed(bytes)` returns how many it used, `needs_more`, `end`, `finish`), `Limits`. Over any `Read + Write`: `exchange::send`, `serve_connection` with a `Handler`. Over TCP: `server::serve(listener, handler, limits)`, `client::get(url)`, `post(url, kind, body)` |
+| `std::async` | waiting without threads; see Async. `future::Future<T>`, `map`, `then`, `join`, `select`, `timeout`, `repeat` with `step::Step`, `one_of::OneOf` with `either::Either`, `sleep`, `executor::Executor`, `block_on`, `virtual_time::VirtualTime`. x86_64-linux only: `epoll::Epoll`, `listener::Listener`, `stream::Stream`, `accept`, `fill`, `write_all` |
+| `std::http::async_server` | x86_64-linux only. `serve(listener, handler, limits, idle, most)`: the same `Handler` as `server::serve`, any number of connections on one thread, each closed after `idle` without progress, at most `most` at once |
 | `std::random` | `fill(bytes, count)`: random bytes from the system (`getrandom`, `random_get`); false when it has none |
 | `std::uuid` | `Uuid`: 16 bytes. `parse` (an `Option`; the 8-4-4-4-12 text only), `"{id}"`, `text` (an `array(u8, 36)`), `version`, `variant`, `v4()`, `v7(unix_milliseconds)`, both an `Option`, and `v4_from(random)`, `v7_from(unix_milliseconds, random)`, `unix_milliseconds`, `==`, `<`, `hash` |
 | `std::regex` | `Regex::compile(pattern)`: RE2 syntax on bytes, matched in time linear in the text (Pike VM, leftmost-first). Gives a `Result<Regex, Error>` (`"{error}"` names the fault and its byte). `is_match`, `find` (a `Span`, `span.of(text)`), `captures` (`get(group)`, an `Option(Span)`), `matches` (`for` every match). Literals, `.`, `[a-z]`, `[^…]`, `[[:alpha:]]`, `\d \w \s` and capitals, `\xHH`, `^ $ \A \z \b \B`, `\|`, `( )`, `(?: )`, `* + ? {n} {n,} {n,m}` and lazy `?`. At most 15 groups and 2048 instructions. No Unicode classes, flags or named groups; `.` and classes match one byte, `\xHH` is a byte |
@@ -716,6 +718,57 @@ const compact = parser(DateTime, "%Y%m%d %H%M");
 `%Y %m %d %H %M %S` and `%f` (nanoseconds) are fixed-width numbers and `%%`
 is a percent sign. An unknown directive, `%H` on a `Date`, or a parser that
 leaves part of its type unread is a compile error.
+
+### Async
+
+There is no `async` in the language. A wait is a value:
+
+```evg
+trait Future<T> {
+    mut method& poll(context: &mut Context) -> Option(T);
+}
+```
+
+`poll` returns nothing while it waits, having told the `Context` what will
+end the wait: `wake_at(time)`, or `wake_on(source, &mut watcher)` for a
+descriptor. A future is polled again only when one of those happens.
+
+Futures are built from others, as plain generic structs with no allocation
+and no dynamic dispatch. A function passed to one is any `Call`:
+
+| | |
+|---|---|
+| `map(a, f)` | `f` of `a`'s value |
+| `then(a, f)` | `a`, then the future `f` makes from its value |
+| `join(a, b)` | both, as a tuple |
+| `select(a, b)` | whichever is first; the other is dropped |
+| `timeout(a, span)` | `a`'s value, or none after `span` |
+| `repeat(start, body)` | the loop with a wait in it: `body(state)` is a future of a `Step`, `Step::again(state)` or `Step::done(value)` |
+| `OneOf<A, T, B, U>::left(a)`, `right(b)` | either of two types of future in one type; gives an `Either<T, U>` |
+| `sleep(span)` | the `Instant` it woke |
+
+A future owns what it works on and gives it back: `fill(reader)` gives
+`(reader, count)` and `write_all(reader, bytes)` gives `(reader, failed)`,
+for a `BufReader<Stream>`; `accept(listener)` gives `(listener, stream)`.
+A future written by hand is a struct with a `poll`; inside it, `poll_fill`,
+`Stream::send` and `Listener::accept` are the same waits without the moves.
+
+`Executor<F, T, R>` runs any number of tasks of one type `F` over a reactor
+`R`: `Epoll`, or `VirtualTime` in a test. `spawn(future)` adds one and
+`next()` runs them all until one finishes and returns its value, so the
+program is a loop that owns whatever the tasks share:
+
+```evg
+let event = executor.next();
+while event.present {
+    ...
+    executor.spawn(...);
+    event = executor.next();
+}
+```
+
+`block_on(future, &mut reactor)` runs one. `examples/async_http/echo.evg` is
+the same loop written with `repeat` and by hand.
 
 Integers have `parse`, `format`, `hash`, `min`, `max`, `count_ones`, and
 signed ones `abs`. `v[i]` and `text[i]` panic past the end.
