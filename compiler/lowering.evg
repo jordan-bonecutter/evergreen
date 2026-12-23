@@ -532,9 +532,10 @@ impl Lowering {
     mut method& meet(ty: usize, wanted: usize, at: usize) {
         let instance = self.evaluator.instance(wanted, ty);
         let list = self.evaluator.scopes.tables.try_index(self.evaluator.scopes.all.try_index(instance).unwrap().table).unwrap().list;
+        let apart = self.evaluator.types.all.try_index(ty).unwrap().subs != 0;
         for index in 0..self.evaluator.tree.count(list) {
             let node = *self.evaluator.tree.nodes.try_index(self.evaluator.tree.item(list, index)).unwrap();
-            if node.kind == CONST && Let::of(&node).value == NONE && !self.evaluator.gives(ty, Let::of(&node).name, at) {
+            if node.kind == CONST && Let::of(&node).value == NONE && !self.evaluator.gives(ty, Let::of(&node).name, at) && !(apart && self.evaluator.sub_member(ty, wanted, Let::of(&node).name, at).is_some()) {
                 self.fail(at, "`{self.show(ty)}` implements `{self.show(wanted)}`, which needs `type {Let::of(&node).name} = ...;`");
             }
             if node.kind != FUNCTION {
@@ -542,6 +543,9 @@ impl Lowering {
             }
             let declared = self.evaluator.function(Function::of(&node).declaration, instance);
             let found = self.evaluator.method_named(ty, self.name(declared), at);
+            if apart && self.evaluator.sub_method(ty, wanted, self.name(declared), at).is_some() {
+                found = self.evaluator.sub_method(ty, wanted, self.name(declared), at);
+            }
             let missing = found.is_none() || (found.unwrap() == declared && self.evaluator.tree.declarations.try_index(Function::of(&node).declaration).unwrap().body == NONE);
             if missing {
                 self.fail(at, "`{self.show(ty)}` implements `{self.show(wanted)}`, which needs `{self.name(declared)}`");
@@ -1457,7 +1461,7 @@ impl Lowering {
         let list = self.evaluator.scopes.tables.try_index(self.evaluator.scopes.all.try_index(self.evaluator.types.all.try_index(wanted).unwrap().scope).unwrap().table).unwrap().list;
         for index in 0..self.evaluator.tree.count(list) {
             let node = *self.evaluator.tree.nodes.try_index(self.evaluator.tree.item(list, index)).unwrap();
-            if node.kind == CONST && Let::of(&node).value == NONE && !self.gives_type(self.evaluator.type_member(ty, Let::of(&node).name, node.at)) {
+            if node.kind == CONST && Let::of(&node).value == NONE && !self.gives_type(self.evaluator.type_member(ty, Let::of(&node).name, node.at)) && !self.gives_type(self.evaluator.sub_member(ty, wanted, Let::of(&node).name, node.at)) {
                 return true;
             }
         }
@@ -2101,6 +2105,18 @@ impl Lowering {
             }
             inner = self.pointee(inner);
         }
+        self.sought(ty, name, at)
+    }
+
+    mut method& sought(ty: usize, name: str, at: usize) -> usize {
+        let inner = ty;
+        while inner != 0 {
+            let found = self.evaluator.sought(inner, name, self.scope, at);
+            if found.is_some() && found.unwrap().kind == Value::FUNCTION {
+                return found.unwrap().id();
+            }
+            inner = self.pointee(inner);
+        }
         0
     }
 
@@ -2124,7 +2140,11 @@ impl Lowering {
     mut method& find_method(ty: usize, name: str, at: usize) -> usize {
         let method = self.find(ty, name, at);
         if method == 0 {
-            self.fail(at, "`{self.show(ty)}` has no method `{name}`{self.evaluator.elsewhere(ty, name)}");
+            let inner = ty;
+            while self.pointee(inner) != 0 {
+                inner = self.pointee(inner);
+            }
+            self.fail(at, "`{self.show(ty)}` has no method `{name}`{self.evaluator.elsewhere(inner, name)}");
         }
         method
     }

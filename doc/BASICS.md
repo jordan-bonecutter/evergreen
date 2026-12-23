@@ -101,6 +101,17 @@ contract: the trait's `where` must be enough for it and its `ensures` must
 give the trait's. A member the trait gives a body is inherited. A parameter
 bound `<T: Shape + Other>` is checked wherever the generic is applied.
 
+Two traits may declare a member of the same name, and a type may implement
+both: each trait's members are in that trait's part of the type. A name only
+one of them has is used bare, as before: `x.next()`, `X::Item`. A name two of
+them have is written through the trait, `X::Holder::Item`,
+`X::Tagged::label(&x)`, and the bare name is an error that lists the traits.
+Where the type came in through a bound, the bound says which: with `H:
+Holder`, `H::Item` and `holder.label()` are `Holder`'s whatever else the
+type implements; with `T: Holder + Tagged`, `T::Holder::label(value)`. A
+member written in an `impl` without a trait may not share a name with a
+trait's member, and one `impl Trait for X` gives each name once.
+
 A generic body is checked once, knowing `T` only by its bounds: it may call
 the bounds' members and `drop`, and cannot read its fields or compare it with
 another type. `size_of(T)`, `align_of(T)`, `needs_drop(T)` and

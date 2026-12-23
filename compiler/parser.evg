@@ -17,6 +17,7 @@ type Parser = struct {
     angled: bool;
     bodiless: bool;
     apart: bool;
+    origins: Vec(usize);
 };
 
 impl Parser {
@@ -149,19 +150,133 @@ impl Parser {
             if claimed {
                 fixed.push(first);
             }
-            let only = self.with(body.only, self.tree.list(&fixed));
+            let only = self.both(self.with(self.half(body.only, 0), self.tree.list(&fixed)), self.half(body.only, 1));
             *self.tree.nodes.try_index(target).unwrap() = Node { kind: STRUCT, at: found.at, payload: Body { fields: body.fields, items: body.items, facts: body.facts, traits: body.traits, only: only } };
         } else if found.kind == STRUCT {
             let body = Body::of(&found);
+            let before = self.tree.count(body.items);
             let members = self.members(body.items);
             let traits = if claimed { self.with(body.traits, first) } else { body.traits };
-            *self.tree.nodes.try_index(target).unwrap() = Node { kind: STRUCT, at: found.at, payload: Body { fields: body.fields, items: members, facts: body.facts, traits: traits, only: body.only } };
+            let subs = self.half(body.only, 1);
+            if claimed {
+                members = self.subscoped(members, before, first, target, &mut subs);
+            } else if subs != Tree::EMPTY {
+                self.unconcealed(members, before, subs);
+            }
+            *self.tree.nodes.try_index(target).unwrap() = Node { kind: STRUCT, at: found.at, payload: Body { fields: body.fields, items: members, facts: body.facts, traits: traits, only: if subs == self.half(body.only, 1) { body.only } else { self.both(self.half(body.only, 0), subs) } } };
         } else {
             let made = MakeType::of(&found);
             let members = self.members(made.items);
             let traits = if claimed { self.with(made.traits, first) } else { made.traits };
             *self.tree.nodes.try_index(target).unwrap() = Node { kind: MAKE_TYPE, at: found.at, payload: MakeType { arguments: made.arguments, items: members, traits: traits } };
         }
+    }
+
+    method& half(both: usize, which: usize) -> usize {
+        if both == Tree::EMPTY { Tree::EMPTY } else { self.tree.item(both, which) }
+    }
+
+    mut method& both(only: usize, subs: usize) -> usize {
+        let pair = Vec(usize)::new();
+        pair.push(only);
+        pair.push(subs);
+        self.tree.list(&pair)
+    }
+
+    method& titled(item: usize) -> str {
+        let node = self.tree.nodes.try_index(item).unwrap();
+        if node.kind == FUNCTION {
+            return self.tree.declarations.try_index(Function::of(node).declaration).unwrap().name;
+        }
+        if node.kind == CONST { Let::of(node).name } else { "" }
+    }
+
+    method& rival(name: str, claim: usize, target: usize) -> usize {
+        let next: usize = 0;
+        while next < self.origins.len {
+            if *self.origins.try_index(next + 2).unwrap() == target && *self.origins.try_index(next + 1).unwrap() != claim && self.titled(*self.origins.try_index(next).unwrap()) == name {
+                return next + 1;
+            }
+            next += 3;
+        }
+        0
+    }
+
+    method& concealed(subs: usize, name: str) -> bool {
+        for i in 0..self.tree.count(subs) {
+            let held = self.tree.item(self.tree.item(subs, i), 1);
+            for j in 0..self.tree.count(held) {
+                if self.titled(self.tree.item(held, j)) == name {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    mut method& unconcealed(members: usize, before: usize, subs: usize) {
+        for i in before..self.tree.count(members) {
+            let member = self.tree.item(members, i);
+            if self.concealed(subs, self.titled(member)) {
+                self.sources.fail(self.tree.nodes.try_index(member).unwrap().at, "`{self.titled(member)}` is declared again here; a module or a type has one member of each name");
+            }
+        }
+    }
+
+    mut method& conceal(subs: usize, claim: usize, member: usize) -> usize {
+        let groups = Vec(usize)::new();
+        let placed = false;
+        for i in 0..self.tree.count(subs) {
+            let group = self.tree.item(subs, i);
+            if self.tree.item(group, 0) == claim {
+                let pair = Vec(usize)::new();
+                pair.push(claim);
+                pair.push(self.with(self.tree.item(group, 1), member));
+                group = self.tree.list(&pair);
+                placed = true;
+            }
+            groups.push(group);
+        }
+        if !placed {
+            let pair = Vec(usize)::new();
+            pair.push(claim);
+            pair.push(self.with(Tree::EMPTY, member));
+            groups.push(self.tree.list(&pair));
+        }
+        self.tree.list(&groups)
+    }
+
+    mut method& subscoped(members: usize, before: usize, claim: usize, target: usize, subs: &mut usize) -> usize {
+        let gone = Vec(usize)::new();
+        for i in before..self.tree.count(members) {
+            let member = self.tree.item(members, i);
+            let name = self.titled(member);
+            let rival: usize = if name == "" { 0 } else { self.rival(name, claim, target) };
+            if rival != 0 {
+                let other = *self.origins.try_index(rival - 1).unwrap();
+                *subs = self.conceal(*subs, *self.origins.try_index(rival).unwrap(), other);
+                *self.origins.try_index(rival + 1).unwrap() = 0;
+                gone.push(other);
+            }
+            if rival != 0 || (*subs != Tree::EMPTY && self.concealed(*subs, name)) {
+                *subs = self.conceal(*subs, claim, member);
+                gone.push(member);
+            } else {
+                self.origins.push(member);
+                self.origins.push(claim);
+                self.origins.push(target);
+            }
+        }
+        if gone.len == 0 {
+            return members;
+        }
+        let kept = Vec(usize)::new();
+        for i in 0..self.tree.count(members) {
+            if !gone.contains(&self.tree.item(members, i)) {
+                kept.push(self.tree.item(members, i));
+            }
+        }
+        self.tree.list(&kept)
     }
 
     mut method& fixed(names: &Vec(usize), parameters: usize, usual: usize, given: usize, name: str) -> Vec(usize) {
