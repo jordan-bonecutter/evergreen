@@ -72,8 +72,26 @@ give the trait's. A member the trait gives a body is inherited. A parameter
 bound `<T: Shape + Other>` is checked wherever the generic is applied.
 
 A generic body is checked once, knowing `T` only by its bounds: it may call
-the bounds' members and `drop`, and cannot ask `size_of(T)` or its fields (an
-`ideal fn` can). A `T` moves; `<T: Copy>` lets the body copy it.
+the bounds' members and `drop`, and cannot read its fields or compare it with
+another type. `size_of(T)`, `align_of(T)`, `needs_drop(T)` and
+`has_member(T, ...)` are unknown there, so both arms of an `if` on one are
+checked; only the arm a type takes is compiled for it. A `T` moves;
+`<T: Copy>` lets the body copy it.
+
+What is proven for the body holds for every type, so the proofs are not
+repeated for `Vec<usize>`, `Vec<Token>` and the rest. They are repeated for a
+type that holds a `shared` pointer or is itself a union, and for a body that
+calls a bound's member, because those proofs do depend on the type.
+
+A member that only works for some types, such as `sum` or `sort`, is a
+`const` holding a function. It is checked for each type that uses it, and
+nothing else in the generic can call it unless it checks for every `T`:
+
+```evg
+impl<T> Vec<T> {
+    const sum = fn(self: &Self) -> T { ... };
+}
+```
 
 `Copy` is automatic: every type whose parts neither own nor write (`&mut`) is
 `Copy`. A type opts out with `impl !Copy for Ticket { }`, and then moves.
@@ -84,7 +102,7 @@ the bounds' members and `drop`, and cannot ask `size_of(T)` or its fields (an
 |------|---------|
 | `make_type(size: n, alignment: a)` | `n` opaque bytes; its `impl` gives them meaning |
 | `struct { fields }` | fields in order |
-| `A \| B` | raw union: storage for either, no tag; at least one byte, so what is known about each union has its own place |
+| `A \| B` | raw union: storage for either, no tag; at least one byte, so what is known about each union has its own place. The members differ: `usize \| usize` is an error |
 | `&T`, `&mut T`, `&const T` | borrows; see Perfect references |
 | `owned(T)` | a pointer that owns what it points at |
 | `shared(T)` | one of several pointers that own it together |
@@ -538,8 +556,8 @@ String)` on each hole. Write `\{` for a brace.
 |--------|-------|
 | `std::str` | `str`: borrowed bytes. `len`, `slice`, `after`, `find`, `find_str`, `cut`, `trim`, `split`, `split_str`, `lines`, `starts_with`, `==`, `<`, `hash` |
 | `std::string` | `String`: owned, growable. `push`, `push_str`, `as_str` |
-| `std::option` | `Option(T)`: `some`, `none`, `is_some`, `unwrap`, `expect`, `or` |
-| `std::vec` | `Vec(T)`: `filled`, `push`, `pop`, `v[i]`, `last`, `insert`, `remove`, `swap`, `sort`, `sort_descending`, `sort_by(less)`, `binary_search`, `sum`, `iter`, `copy`, `dedup`, `==`, `hash` |
+| `std::option` | `Option<T>`: `some`, `none`, `is_some`, `unwrap`, `expect`, `or` |
+| `std::vec` | `Vec<T>`: `filled`, `push`, `pop`, `v[i]`, `last`, `insert`, `remove`, `swap`, `sort`, `sort_descending`, `sort_by(less)`, `binary_search`, `sum`, `iter`, `copy`, `dedup`, `==`, `hash` |
 | `std::search` | `partition_point(T, Key, before)`: a binary search of a `Vec(T)` for the first item that is not `before` a key |
 | `std::iter` | loops over anything `for` accepts, each built once from types and a named function: `collect(I, U, f)`, `fold(I, A, step)`, `max_of(I, U, f)`, and `collect_with`, `sum_with`, `count_with`, whose function takes a context first. `const ranges = collect(Split, Range, Range::parse);` |
 | `std::pairs` | `Pairs::below(n)`: every `Pair` of indices `first < second < n` |

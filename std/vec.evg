@@ -22,245 +22,245 @@ fn past_end(at: usize, len: usize) -> never {
     panic("index {at} is past the end of a Vec of {len}")
 }
 
-ideal fn Vec(T: type) -> type {
-    struct {
-        capacity: usize;
-        len: usize;
-        data: () | owned(array_head(T | (), n: ideal self.capacity));
-    } where {
-        fact length_fits = self.len <= self.capacity;
-        fact empty_is_null = self.capacity == 0 <=> typeof(self.data) == ();
-        fact initialized_up_to_length = forall(i: Integer) where 0 <= i && i < self.capacity {
-            typeof(self.data[i]) == T <=> i < self.len
-        };
-    } impl {
-        fn new() -> Self ensures result.len == 0 {
-            Self { capacity: 0, len: 0, data: () }
-        }
+type Vec<T> = struct {
+    capacity: usize;
+    len: usize;
+    data: () | owned(array_head(T | (), n: ideal self.capacity));
+} where {
+    fact length_fits = self.len <= self.capacity;
+    fact empty_is_null = self.capacity == 0 <=> typeof(self.data) == ();
+    fact initialized_up_to_length = forall(i: Integer) where 0 <= i && i < self.capacity {
+        typeof(self.data[i]) == T <=> i < self.len
+    };
+};
 
-        fn with_capacity(capacity: usize) -> Self
-            ensures result.len == 0
-            ensures capacity <= result.capacity
-        {
-            let items = Self { capacity: 0, len: 0, data: () };
-            if capacity > 0 {
-                resize(T)(&mut items.data, &mut items.capacity, capacity);
-            }
-            items
-        }
+impl<T> Vec<T> {
+    fn new() -> Self ensures result.len == 0 {
+        Self { capacity: 0, len: 0, data: () }
+    }
 
-        fn filled(value: T, count: usize) -> Self ensures result.len == count {
-            let items = Self::with_capacity(count);
-            fact room = items.len <= count && count <= items.capacity;
-            while items.len < count {
-                update items.initialized_up_to_length with {} by {
-                    items.data[items.len] = if has_member(T, "copy") { value.copy() } else { value };
-                    items.len += 1;
-                }
-            }
-            items
+    fn with_capacity(capacity: usize) -> Self
+        ensures result.len == 0
+        ensures capacity <= result.capacity
+    {
+        let items = Self { capacity: 0, len: 0, data: () };
+        if capacity > 0 {
+            resize(T)(&mut items.data, &mut items.capacity, capacity);
         }
+        items
+    }
 
-        method& len() -> usize {
-            self.len
-        }
-
-        method& is_empty() -> bool {
-            self.len == 0
-        }
-
-        mut method& reserve(extra: usize) ensures extra <= self.capacity - self.len {
-            if extra <= self.capacity - self.len {
-                return;
-            }
-            resize(T)(&mut self.data, &mut self.capacity, grown(self.capacity, self.len, extra));
-        }
-
-        mut method& push(value: T) ensures self.len == old(self.len) + 1 {
-            self.reserve(1);
-            update self.initialized_up_to_length with {} by {
-                self.data[self.len] = value;
-                self.len += 1;
+    const filled = fn(value: T, count: usize) -> Self ensures result.len == count {
+        let items = Self::with_capacity(count);
+        fact room = items.len <= count && count <= items.capacity;
+        while items.len < count {
+            update items.initialized_up_to_length with {} by {
+                items.data[items.len] = if has_member(T, "copy") { value.copy() } else { value };
+                items.len += 1;
             }
         }
+        items
+    };
 
-        mut method& pop() -> Option(T)
-            ensures result.present <=> old(self.len) != 0
-            ensures self.len == old(self.len) - 1 || (self.len == 0 && old(self.len) == 0)
-        {
-            if self.len == 0 {
-                return Option(T)::none();
-            }
-            update self.initialized_up_to_length with {} by {
-                self.len -= 1;
-                let value = self.data[self.len] as T;
-                self.data[self.len] = ();
-                Option(T)::some(value)
-            }
+    method& len() -> usize {
+        self.len
+    }
+
+    method& is_empty() -> bool {
+        self.len == 0
+    }
+
+    mut method& reserve(extra: usize) ensures extra <= self.capacity - self.len {
+        if extra <= self.capacity - self.len {
+            return;
         }
+        resize(T)(&mut self.data, &mut self.capacity, grown(self.capacity, self.len, extra));
+    }
 
-        method& index(at: usize) -> &T ensures plane(result) == plane(self.data[at]) {
-            if at >= self.len {
-                past_end(at, self.len);
-            }
-            &self.data[at] as &T
-        }
-
-        method& last() -> &T {
-            if self.len == 0 {
-                abort("an empty Vec has no last item");
-            }
-            self.index(self.len - 1)
-        }
-
-        mut method& take() -> Self {
-            replace(Self)(self, Self::new())
-        }
-
-        mut method& clear() {
-            self.truncate(0);
-        }
-
-        mut method& truncate(len: usize) {
-            if needs_drop(T) {
-                while self.len > len {
-                    self.pop();
-                }
-            } else if len < self.len {
-                update self.initialized_up_to_length with {} by {
-                    vacate(T)(&mut self.data[0..self.capacity], self.capacity, len);
-                    self.len = len;
-                }
-            }
-        }
-
-        method drop() {
-            self.truncate(0);
-            free(T)(self.data, self.capacity);
-        }
-
-        mut method& swap(a: usize, b: usize) {
-            if a >= self.len {
-                past_end(a, self.len);
-            }
-            if b >= self.len {
-                past_end(b, self.len);
-            }
-            if a == b {
-                return;
-            }
-            update self.initialized_up_to_length with {} by {
-                let held = self.data[a];
-                self.data[a] = self.data[b];
-                fact rest = forall(i: Integer) where 0 <= i && i < self.capacity && i != b { typeof(self.data[i]) == T <=> i < self.len };
-                self.data[b] = held;
-            }
-        }
-
-        mut method& insert(at: usize, value: T) {
-            if at > self.len {
-                panic("cannot insert at {at} in a Vec of {self.len}");
-            }
-            self.push(value);
-            for i in at + 1..self.len {
-                self.swap(at, i);
-            }
-        }
-
-        mut method& remove(at: usize) -> T {
-            if at >= self.len {
-                past_end(at, self.len);
-            }
-            for i in at + 1..self.len {
-                self.swap(i - 1, i);
-            }
-            self.pop().unwrap()
-        }
-
-        mut method& extend(other: &Self) {
-            self.reserve(other.len);
-            for i in 0..other.len {
-                self.push(if has_member(T, "copy") { other.index(i).copy() } else { *other.index(i) });
-            }
-        }
-
-        method& copy() -> Self {
-            let items = Self::new();
-            items.extend(self);
-            items
-        }
-
-        mut method& dedup() {
-            let kept: usize = 0;
-            for i in 0..self.len {
-                if kept == 0 || *self.index(i) != *self.index(kept - 1) {
-                    self.swap(kept, i);
-                    kept += 1;
-                }
-            }
-            self.truncate(kept);
-        }
-
-        method& eq(other: &Self) -> bool {
-            if self.len != other.len {
-                return false;
-            }
-            for i in 0..self.len {
-                if *self.index(i) != *other.index(i) {
-                    return false;
-                }
-            }
-            true
-        }
-
-        method& hash() -> u64 {
-            let hash: u64 = BASIS;
-            for i in 0..self.len {
-                hash = (hash ^ self.index(i).hash()) * PRIME;
-            }
-            hash
-        }
-
-        method& iter() -> VecIter(T) {
-            VecIter(T) { items: self, at: 0 }
-        }
-
-        method& contains(value: &T) -> bool {
-            for i in 0..self.len {
-                if *self.index(i) == *value {
-                    return true;
-                }
-            }
-            false
-        }
-
-        method& sum() -> T {
-            let total: T = 0;
-            for i in 0..self.len {
-                total += *self.index(i);
-            }
-            total
-        }
-
-        method& binary_search(wanted: &T) -> Option(usize) {
-            let at = partition_point(T, &const T, fn(item: &T, wanted: &T) -> bool { *item < *wanted })(self, wanted);
-            if at < self.len && *self.index(at) == *wanted {
-                Option(usize)::some(at)
-            } else {
-                Option(usize)::none()
-            }
-        }
-
-        ideal fn sort_by(less: fn) -> fn {
-            sorter(T, less)
-        }
-
-        mut method& sort() {
-            self.sort_by(fn(a: &T, b: &T) -> bool { *a < *b });
-        }
-
-        mut method& sort_descending() {
-            self.sort_by(fn(a: &T, b: &T) -> bool { *b < *a });
+    mut method& push(value: T) ensures self.len == old(self.len) + 1 {
+        self.reserve(1);
+        update self.initialized_up_to_length with {} by {
+            self.data[self.len] = value;
+            self.len += 1;
         }
     }
+
+    mut method& pop() -> Option(T)
+        ensures result.present <=> old(self.len) != 0
+        ensures self.len == old(self.len) - 1 || (self.len == 0 && old(self.len) == 0)
+    {
+        if self.len == 0 {
+            return Option(T)::none();
+        }
+        update self.initialized_up_to_length with {} by {
+            self.len -= 1;
+            let value = self.data[self.len] as T;
+            self.data[self.len] = ();
+            Option(T)::some(value)
+        }
+    }
+
+    method& index(at: usize) -> &T ensures plane(result) == plane(self.data[at]) {
+        if at >= self.len {
+            past_end(at, self.len);
+        }
+        &self.data[at] as &T
+    }
+
+    method& last() -> &T {
+        if self.len == 0 {
+            abort("an empty Vec has no last item");
+        }
+        self.index(self.len - 1)
+    }
+
+    mut method& take() -> Self {
+        replace(Self)(self, Self::new())
+    }
+
+    mut method& clear() {
+        self.truncate(0);
+    }
+
+    mut method& truncate(len: usize) {
+        if needs_drop(T) {
+            while self.len > len {
+                self.pop();
+            }
+        } else if len < self.len {
+            update self.initialized_up_to_length with {} by {
+                vacate(T)(&mut self.data[0..self.capacity], self.capacity, len);
+                self.len = len;
+            }
+        }
+    }
+
+    method drop() {
+        self.truncate(0);
+        free(T)(self.data, self.capacity);
+    }
+
+    mut method& swap(a: usize, b: usize) {
+        if a >= self.len {
+            past_end(a, self.len);
+        }
+        if b >= self.len {
+            past_end(b, self.len);
+        }
+        if a == b {
+            return;
+        }
+        update self.initialized_up_to_length with {} by {
+            let held = self.data[a];
+            self.data[a] = self.data[b];
+            fact rest = forall(i: Integer) where 0 <= i && i < self.capacity && i != b { typeof(self.data[i]) == T <=> i < self.len };
+            self.data[b] = held;
+        }
+    }
+
+    mut method& insert(at: usize, value: T) {
+        if at > self.len {
+            panic("cannot insert at {at} in a Vec of {self.len}");
+        }
+        self.push(value);
+        for i in at + 1..self.len {
+            self.swap(at, i);
+        }
+    }
+
+    mut method& remove(at: usize) -> T {
+        if at >= self.len {
+            past_end(at, self.len);
+        }
+        for i in at + 1..self.len {
+            self.swap(i - 1, i);
+        }
+        self.pop().unwrap()
+    }
+
+    const extend = fn(self: &mut Self, other: &Self) {
+        self.reserve(other.len);
+        for i in 0..other.len {
+            self.push(if has_member(T, "copy") { other.index(i).copy() } else { *other.index(i) });
+        }
+    };
+
+    const copy = fn(self: &Self) -> Self {
+        let items = Self::new();
+        items.extend(self);
+        items
+    };
+
+    const dedup = fn(self: &mut Self) {
+        let kept: usize = 0;
+        for i in 0..self.len {
+            if kept == 0 || *self.index(i) != *self.index(kept - 1) {
+                self.swap(kept, i);
+                kept += 1;
+            }
+        }
+        self.truncate(kept);
+    };
+
+    const eq = fn(self: &Self, other: &Self) -> bool {
+        if self.len != other.len {
+            return false;
+        }
+        for i in 0..self.len {
+            if *self.index(i) != *other.index(i) {
+                return false;
+            }
+        }
+        true
+    };
+
+    const hash = fn(self: &Self) -> u64 {
+        let hash: u64 = BASIS;
+        for i in 0..self.len {
+            hash = (hash ^ self.index(i).hash()) * PRIME;
+        }
+        hash
+    };
+
+    method& iter() -> VecIter(T) {
+        VecIter(T) { items: self, at: 0 }
+    }
+
+    const contains = fn(self: &Self, value: &T) -> bool {
+        for i in 0..self.len {
+            if *self.index(i) == *value {
+                return true;
+            }
+        }
+        false
+    };
+
+    const sum = fn(self: &Self) -> T {
+        let total: T = 0;
+        for i in 0..self.len {
+            total += *self.index(i);
+        }
+        total
+    };
+
+    const binary_search = fn(self: &Self, wanted: &T) -> Option(usize) {
+        let at = partition_point(T, &const T, fn(item: &T, wanted: &T) -> bool { *item < *wanted })(self, wanted);
+        if at < self.len && *self.index(at) == *wanted {
+            Option(usize)::some(at)
+        } else {
+            Option(usize)::none()
+        }
+    };
+
+    ideal fn sort_by(less: fn) -> fn {
+        sorter(T, less)
+    }
+
+    const sort = fn(self: &mut Self) {
+        self.sort_by(fn(a: &T, b: &T) -> bool { *a < *b });
+    };
+
+    const sort_descending = fn(self: &mut Self) {
+        self.sort_by(fn(a: &T, b: &T) -> bool { *b < *a });
+    };
 }
