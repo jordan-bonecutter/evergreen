@@ -4,7 +4,6 @@ use arithmetic::unknown;
 use builtin;
 use builtins::builtin_call;
 use builtins::builtin_table;
-use builtins::owns;
 use builtins::writes;
 use closure::Closure;
 use encode::encode;
@@ -457,9 +456,24 @@ impl Evaluator {
             }
         }
         if found.is_none() {
-            return self.error(at, "there is no `{name}` here");
+            return self.error(at, self.unoffered(value, name));
         }
         found.unwrap()
+    }
+
+    method& unoffered(value: Value, name: str) -> String {
+        if value.kind != Value::MODULE || !self.scopes.all.try_index(value.id()).unwrap().instance {
+            return "there is no `{name}` here";
+        }
+        let table = self.scopes.all.try_index(value.id()).unwrap().table;
+        let with = self.scopes.slots.try_index(self.scopes.all.try_index(value.id()).unwrap().slots + self.tree.count(self.scopes.tables.try_index(table).unwrap().list)).unwrap().value.id();
+        for i in 0..self.types.all.len {
+            let info = self.types.all.try_index(i).unwrap();
+            if info.kind == TypeInfo::TRAIT && self.scopes.all.try_index(info.scope).unwrap().table == table {
+                return "`{self.types.show(i)}` as `{self.types.show(with)}` implements it has no member `{name}`";
+            }
+        }
+        "there is no `{name}` here"
     }
 
     method& owned(scope: usize) -> bool {
@@ -896,10 +910,32 @@ impl Evaluator {
             name = (if i == 0 { "impl {self.types.show(wanted)}" } else { "{name} + {self.types.show(wanted)}" }).leak();
             self.seals.push(wanted);
         }
-        self.types.all.try_index(made).unwrap().name = "{name} of {self.tree.declarations.try_index(declaration).unwrap().name}".leak();
+        self.types.all.try_index(made).unwrap().name = "{name} of {self.tree.declarations.try_index(declaration).unwrap().name}{self.applied_to(scope)}".leak();
         self.seals.push(0);
         self.sealed.insert(made, start);
         made
+    }
+
+    method& applied_to(scope: usize) -> String {
+        let at = scope;
+        while at != 0 && self.templates.get(&at).is_none() {
+            at = self.scopes.all.try_index(at).unwrap().parent;
+        }
+        let local = self.scopes.all.try_index(at).unwrap().locals;
+        let shown = String::new();
+        let separator: str = ">";
+        while local != 0 {
+            let bound = *self.scopes.locals.try_index(local).unwrap();
+            if bound.value.kind == Value::TYPE {
+                shown = "{self.types.show(bound.value.id())}{separator}{shown}";
+                separator = ", ";
+            }
+            local = bound.next;
+        }
+        if shown.len() == 0 {
+            return shown;
+        }
+        "<{shown}"
     }
 
     method& unsealed(ty: usize) -> usize {
@@ -935,7 +971,7 @@ impl Evaluator {
             return self.promised(ty, wanted);
         }
         if !self.types.all.try_index(ty).unwrap().abstract && self.automatic(wanted) {
-            return !owns(self, ty) && !writes(self, ty);
+            return !self.moves(ty) && !writes(self, ty);
         }
         let function = self.named.get(&ty);
         if function.is_some() {
@@ -1014,6 +1050,52 @@ impl Evaluator {
     mut method& unique(ty: usize) -> bool {
         let copy = self.copying();
         copy.is_some() && self.claimed(ty, copy.unwrap(), true)
+    }
+
+    mut method& needs_drop(ty: usize) -> bool {
+        self.dropping(ty, false)
+    }
+
+    mut method& moves(ty: usize) -> bool {
+        self.dropping(ty, true)
+    }
+
+    mut method& dropping(ty: usize, moving: bool) -> bool {
+        let info = *self.types.all.try_index(ty).unwrap();
+        if info.abstract {
+            return !self.copies(ty);
+        }
+        let hidden = self.unsealed(ty);
+        if hidden != 0 {
+            return (moving && !self.copies(ty)) || self.dropping(hidden, moving);
+        }
+        if info.kind == TypeInfo::OWNED || info.kind == TypeInfo::SHARED || (moving && self.unique(ty)) {
+            return true;
+        }
+        if info.kind == TypeInfo::ARRAY {
+            return info.count != 0 && self.dropping(info.of, moving);
+        }
+        if info.kind == TypeInfo::UNION {
+            for i in 0..info.count {
+                if self.dropping(*self.types.members.try_index(info.of + i).unwrap(), moving) {
+                    return true;
+                }
+            }
+        }
+        if info.kind != TypeInfo::STRUCT {
+            return false;
+        }
+        let fields = self.fields(ty, 0);
+        let union = false;
+        for i in 0..fields.count {
+            let field = self.types.field(fields, i).ty;
+            if self.dropping(field, moving) {
+                return true;
+            }
+            union = union || self.types.all.try_index(field).unwrap().kind == TypeInfo::UNION;
+        }
+        let drop = self.type_member(ty, "drop", 0);
+        !union && drop.is_some() && drop.unwrap().kind == Value::FUNCTION
     }
 
     mut method& instance(of: usize, with: usize) -> usize {
@@ -1282,10 +1364,19 @@ impl Evaluator {
             if self.types.all.try_index(ty).unwrap().is_perfect() {
                 self.fail(self.at(member.value), "a `&T` is what a parameter, a result or a local is; in a field write `&const T` or `&mut T`");
             }
+            self.unnamed(&fields, member.name, self.at(member.value));
             fields.push(Field { name: member.name, ty: ty, offset: 0 });
         }
         self.types.fields.extend(&fields);
         Span { start: self.types.fields.len - fields.len, count: fields.len }
+    }
+
+    method& unnamed(fields: &Vec(Field), name: str, at: usize) {
+        for i in 0..fields.len {
+            if fields[i].name == name {
+                self.fail(at, "the field `{name}` is declared again here; a struct has one field of each name");
+            }
+        }
     }
 
     mut method& members(id: usize) -> Span {
@@ -1541,6 +1632,9 @@ impl Evaluator {
         let right = self.eval(Binary::of(&node).right, scope);
         if left.kind != Value::TYPE || right.kind != Value::TYPE {
             return "";
+        }
+        if self.at(Binary::of(&node).left) > self.at(Binary::of(&node).right) {
+            return ": the first is `{self.types.show(right.id())}` and the second `{self.types.show(left.id())}`";
         }
         ": the first is `{self.types.show(left.id())}` and the second `{self.types.show(right.id())}`"
     }
