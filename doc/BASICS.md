@@ -620,7 +620,43 @@ String)` on each hole. Write `\{` for a brace.
 | `std::alloc` | `make(T)(value)` puts a value behind an `owned(T)` and `unmake(T)(pointer)` takes it back |
 | `std::io` | `print`, `eprint`, `panic` |
 | `std::fs`, `std::env` | `read_file(path)`, `argument(i)` |
+| `std::time` | see Time |
 | `core::integer` | `power(T)`, `digit_counter(T)`: `const pow = power(u64);` |
+
+### Time
+
+Each kind of time is its own type, one module each under `std::time`, so
+mixing them is a type error and none holds a field it does not use.
+
+| Type | Holds | Notes |
+|------|-------|-------|
+| `Nanoseconds` … `Days` | `count: i64` | `Duration(nanoseconds per unit)`. `+ - * /` and comparisons within one unit; `span as Milliseconds` multiplies or divides by a constant the compiler works out (towards zero). Prints as `90s` |
+| `Instant` | monotonic nanoseconds | `now`, `elapsed`, `later - earlier` is `Nanoseconds` |
+| `Timestamp` | UTC seconds since 1970 and a nanosecond | `now`, `from_unix`, `utc`, `at(offset)`, `+ Nanoseconds`, `try_add`, `-`; prints and parses RFC 3339 |
+| `Date` | a day number | `new(year, month, day)`, `civil`, `weekday`, `epoch_day`, `add_days`, `-` is `Days` |
+| `TimeOfDay` | hour, minute, second, nanosecond | `new`, `second_of_day` |
+| `DateTime` | a `Date` and a `TimeOfDay`, no zone | |
+| `Offset` | minutes east of UTC | `new`, `utc`, `parse` |
+| `OffsetDateTime` | a `DateTime` and its `Offset` | `timestamp`; prints and parses RFC 3339 |
+
+Facts keep every value valid: a `Date` is any day of the years 0000 to 9999,
+so its only fact is `number <= 3652424`, and `civil()` is proven to give a
+year of four digits, a `Month` of 1 to 12 and a day of 1 to 31. A `Timestamp`
+lies between 0000-01-02 and 9999-12-30, so it has a civil date at every
+offset. Whatever takes outside input returns an `Option`. The package has no
+`trustme`.
+
+A layout is read by the compiler. `formatter` and `parser` return a function
+that knows the width of its text and where each digit sits:
+
+```evg
+const american = formatter(Date, "%m/%d/%Y");
+const compact = parser(DateTime, "%Y%m%d %H%M");
+```
+
+`%Y %m %d %H %M %S` and `%f` (nanoseconds) are fixed-width numbers and `%%`
+is a percent sign. An unknown directive, `%H` on a `Date`, or a parser that
+leaves part of its type unread is a compile error.
 
 Integers have `parse`, `format`, `hash`, `min`, `max`, `count_ones`, and
 signed ones `abs`. `v[i]` and `text[i]` panic past the end.
