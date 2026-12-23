@@ -1,5 +1,6 @@
 use common::bits::Bits;
 use common::bytes::SLACK;
+use common::bytes::STEP;
 use common::bytes::append_pair;
 use common::bytes::append_step;
 use common::bytes::load16;
@@ -172,19 +173,19 @@ impl Inflater {
         }
         let bits = self.bits;
         let mask = tables.main.mask();
-        while bits.has_word() && self.out.bytes.capacity - self.out.bytes.len >= ROOM {
+        while bits.has_word() && self.out.bytes.capacity - self.out.bytes.len >= STEP {
             bits.refill();
             let entry = tables.main.entries.index((bits.word & mask) as usize);
             if entry.is_partial() {
                 break;
             }
             let distance = entry.step.number(bits.word);
-            if distance > self.out.bytes.len || entry.step.count > 2 || entry.step.run > 32 {
+            if distance > self.out.bytes.len {
                 self.bits = bits;
                 return false;
             }
             bits.skip(entry.total as u64);
-            append_step(&mut self.out.bytes, entry.step.low, entry.step.count as usize, entry.step.run as usize, distance);
+            append_step(&mut self.out.bytes, entry.step.low, entry.step.count, entry.step.run, distance);
         }
         self.bits = bits;
         true
@@ -199,7 +200,7 @@ impl Inflater {
                 return false;
             }
             ended = entry.ends_block();
-            self.out.bytes.reserve(ROOM);
+            self.out.bytes.reserve(STEP);
             if !ended && !self.fast(tables) {
                 return false;
             }
