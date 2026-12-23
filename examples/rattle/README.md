@@ -17,7 +17,7 @@ Measured 2026-12-23 on an i7-1165G7, best of 7. No Rattle-built binaries yet: it
 
 | | Evergreen | Reference |
 |---|---|---|
-| `ray_tracer`, stairs 32x18 | 203 ms, 2836M instructions | rustc 1.99 `-O` on Rattle's source: 176 ms, 2227M |
+| `ray_tracer`, stairs 32x18 | 205 ms, 2826M instructions | rustc 1.99 `-O` on Rattle's source: 176 ms, 2227M |
 | `zlib` decompress, 8.1 MB | 20.5 ms | system zlib 1.4: 23.4 ms |
 | `zlib` compress, 8.1 MB | 69.8 ms, to 1.78 MB | system zlib 1.4 level 3: 78.7 ms, to 1.80 MB |
 
