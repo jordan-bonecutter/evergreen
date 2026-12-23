@@ -27,7 +27,7 @@ Code days and the wasm32 tests.
 | Check | `check`, `borrows`, `areas`, `ownership`, `summary` | Moves, drops and references. Leaves one summary per routine: what it frees, writes and keeps. Routines that call each other are summarised together until nothing grows, re-checking in each round only those whose callees' summaries grew |
 | Verify | `verifier`, `cell` | Runs each routine symbolically and hands every obligation to the prover. A routine of a generic is run once, with its parameters abstract. Then strips the proof instructions |
 | Prove | `prover`, `terms`, `classes`, `inequalities`, `elimination` | Bounded: equality classes, linear inequalities, a few case splits. It gives up rather than search |
-| Inline | `inline`, `chains`, `locals`, `pieces`, `folds`, `repeats`, `sweep`, `flags`, `divisions`, `sinks`, `forward`, `selects` | Splices small routines into their callers and drops what nothing calls; a routine that calls nothing also goes into callers that are already large, even from inside a spliced routine, while its copies add at most `GROWTH` instructions. A routine of up to 128 instructions that only one routine calls is spliced where that routine calls it inside a loop. A function marked `#[no_inline]` is never spliced. A value whose flag is known in each arm of the `if` that made it has the test that follows moved into the arms (`joins`), which is what makes `try_index(i).unwrap()` one test; the comparison that made the flag stays right before its `if`, so it is one compare and jump. A chain of `&&` or `||` in a condition branches at each test (a `||` whose arm only leaves is one test-and-leave per operand, with no block around them), and a block nothing branches out of is dropped. A read of a copy reads the original while neither is written, and a copy out of a slot nothing writes is dropped. A float divided by a literal power of two is multiplied by its inverse. A load or store through a pointer that only ever points at one local becomes a copy. A struct slot whose address nobody takes is split into one slot per piece, so each can live in a register. Equal float literals share a slot, equal integer literals count as one value (so `3 * x` twice is computed once), and an operation on machine values that was already computed from the same operands is not computed again: an operation declared inside a machine type is taken to be a function of its operands, as the verifier takes it; a system call is not. A load is not repeated while no store, returning call or memory operation comes between it and an equal one. A write to a slot nothing reads is dropped. An `if` on a one-byte slot whose value is known on every path to it is replaced by the arm it takes, a branch to a block that is followed by such a test goes where the test would send it, and what follows a branch is dropped. An operation on literals whose machine gave it a `fold:` is computed now (`folds`, below). An unsigned division or remainder by a literal becomes a shift or a mask when the literal is a power of two, and otherwise a multiplication by its inverse (`mul_high`, where the machine has one). A computation an early `return` does not need moves below it. An instruction whose result is only copied on writes where the copy went, and a literal moves next to the operation that takes it. A `!` of a comparison becomes the opposite comparison. A comparison whose only use is an `if` that just branches becomes its opposite (`==` and `!=` always, the orderings unless the type is a float), so the branch is one jump. A test that guards a call that never returns, as `unwrap` does, jumps over the call, and the work it guarded follows it. An element at a literal index is the pointer plus a fixed offset. A literal that is the first operand of `add`, `mul`, `and`, `or`, `xor`, `eq` or `ne` on machine values becomes the second, so it can be an immediate. On a register machine, an `if` whose two arms do the same work on different operands becomes one copy of that work on operands picked by a conditional move (`selects`, the machine's `move_unless_zero`); an `if` that only picks a value stays a branch |
+| Inline | `inline`, `chains`, `locals`, `pieces`, `repeats`, `folds`, `sweep`, `flags`, `divisions`, `sinks`, `forward`, `selects` | Splices small routines into their callers and drops what nothing calls; a routine that calls nothing also goes into callers that are already large, even from inside a spliced routine, while its copies add at most `GROWTH` instructions. A routine of up to 128 instructions that only one routine calls is spliced where that routine calls it inside a loop. A function marked `#[no_inline]` is never spliced. A value whose flag is known in each arm of the `if` that made it has the test that follows moved into the arms (`joins`), which is what makes `try_index(i).unwrap()` one test; the comparison that made the flag stays right before its `if`, so it is one compare and jump. A chain of `&&` or `||` in a condition branches at each test (a `||` whose arm only leaves is one test-and-leave per operand, with no block around them), and a block nothing branches out of is dropped. A read of a copy reads the original while neither is written, and a copy out of a slot nothing writes is dropped. A float divided by a literal power of two is multiplied by its inverse. A load or store through a pointer that only ever points at one local becomes a copy. A struct slot whose address nobody takes is split into one slot per piece, so each can live in a register. Equal float literals share a slot, equal integer literals count as one value (so `3 * x` twice is computed once), and an operation on machine values that was already computed from the same operands is not computed again: an operation declared inside a machine type is taken to be a function of its operands, as the verifier takes it; a system call is not. A load is not repeated while no store, returning call or memory operation comes between it and an equal one. A write to a slot nothing reads is dropped. An `if` on a one-byte slot whose value is known on every path to it is replaced by the arm it takes, a branch to a block that is followed by such a test goes where the test would send it, and what follows a branch is dropped. An operation on literals whose machine gave it a `fold:` is computed by `repeats` (`folds`, below). An unsigned division or remainder by a literal becomes a shift or a mask when the literal is a power of two, and otherwise a multiplication by its inverse (`mul_high`, where the machine has one). A computation an early `return` does not need moves below it. An instruction whose result is only copied on writes where the copy went, and a literal moves next to the operation that takes it. A `!` of a comparison becomes the opposite comparison. A comparison whose only use is an `if` that just branches becomes its opposite (`==` and `!=` always, the orderings unless the type is a float), so the branch is one jump. A test that guards a call that never returns, as `unwrap` does, jumps over the call, and the work it guarded follows it. An element at a literal index is the pointer plus a fixed offset. A literal that is the first operand of `add`, `mul`, `and`, `or`, `xor`, `eq` or `ne` on machine values becomes the second, so it can be an immediate. On a register machine, an `if` whose two arms do the same work on different operands becomes one copy of that work on operands picked by a conditional move (`selects`, the machine's `move_unless_zero`); an `if` that only picks a value stays a branch |
 | Emit | `backend`, `stack_backend` | Asks the machine for the bytes of each instruction and the platform for the file around them; `backend` leaves out a branch to where control would fall anyway |
 
 A routine is checked and verified against the summaries and contracts of
@@ -206,17 +206,25 @@ as an Integer, its bytes read unsigned, as `immediate:` gets it; a wider one
 as its list of bytes. The fold returns an Integer, of which the low bytes of
 the result's size are kept (so `a + b` wraps), or the result's bytes. No
 bytes means no fold for these values: a division by zero stays in the
-program and traps. The shared ones are `core/fold.evg` and `core/float_fold.evg`; the lanes of
-x86_64 are `machines/x86_64/lane_folds.evg`.
+program and traps. The shared ones are split by how often a program needs them, since a file
+is read when the first fold in it is: `core/fold.evg` (`+ - *` and the bit
+operations, 43 lines, which nearly every program folds), `core/sized_fold.evg`
+(what depends on the size: shifts, division, comparisons, casts, counts) and
+`core/float_fold.evg`; the lanes of x86_64 are
+`machines/x86_64/lane_folds.evg`.
 
-`folds` runs after inlining, before `reuse`. One scan of a routine finds the
-operations whose operands are each a slot written once, whole, by a literal,
-by a copy of one or by an earlier fold; each becomes a literal of the bytes
+Folding has no pass of its own: `repeats`, which already knows which slots
+are written once, asks `folds` at each operation that has a `fold:` and
+whose operands are each a slot written once, whole, by a literal, by a copy
+of one or by an earlier fold; the operation becomes a literal of the bytes
 its fold returns. So `(8192 as u16 as u32) | (b << 16)` and
 `u16x8::splat(128)` cost nothing at run time, through calls that were
 inlined too. A `fold:` is not evaluated, and its module not read, before
-the first operation that needs it; a program with nothing to fold pays the
-scan. The evaluator still computes an untyped `7 << 16` itself, as an
+the first operation that needs it. What every program pays is the text of
+the entries in the machine's integer and float types, which is parsed like
+any other source, at about 250 instructions a byte: the 67 entries are
+2.6KB and 0.8M instructions of hello world's 100.4M. One that folds
+`+` pays 0.2M more to read `core/fold.evg`. The evaluator still computes an untyped `7 << 16` itself, as an
 Integer, before any machine type is involved.
 
 Where the result lives is the literal's business. In an integer register it
@@ -235,18 +243,92 @@ three machines. `--folds` prints where each operation the compiler folded is
 declared; `tests/folds.sh` requires every line of the machine's files that
 has a `fold:` to be among them, so a fold without a row fails `verify.sh`.
 
-Float `+ - * /`, `neg` and `abs` fold through `core/float_fold.evg`, which
-rounds to nearest even as the instructions do and declines when an operand
-or the result is not finite. Not folded: float `sqrt`, `min`, `max`,
-comparisons, and casts between floats and integers. The compiler had no folding
-of operations to hand over, so nothing moved out of it. What it still knows
-about operations, by name or by format: which commute (`forward`), that
-`div` and `rem` by a literal are a shift, a mask or a `mul_high`
-(`divisions`), and that a float divided by a power of two is a
-multiplication, which reads the IEEE exponent (`lowering`).
+Float arithmetic, `sqrt`, `min`, `max`, comparisons and the casts between
+floats and integers fold through `core/float_fold.evg`, which rounds to
+nearest even as the instructions do. It declines where machines differ or
+the value is not a number: a NaN or infinite operand of arithmetic, a result
+that overflows, `min` or `max` of equals (the zeros), a float outside
+`0 ..< 2^(bits - 1)` cast to an integer, and a `u64` of 2^63 or more cast
+to a float.
+
+The compiler had no folding of operations to hand over. What it still knows
+about operations stays, because moving it would cost lines or compile time:
+
+- Which operations commute (`forward`, two lines that compare the name with
+  `add`, `mul`, `and`, `or`, `xor`, `eq`, `ne`). A `commutes:` entry is two
+  lines less there and four more in `builtins` and `OpInfo`, and about 300
+  bytes in the integer types that every program parses, some 0.1M
+  instructions.
+- `div` and `rem` by a literal as a shift, a mask or a `mul_high`
+  (`divisions`, 193 lines). It finds `shr`, `and`, `mul_high` and `sub` by
+  name and builds several instructions; a machine entry would have to
+  return instructions, which no entry does yet.
+- A float divided by a literal power of two as a multiplication
+  (`lowering`, 9 lines that read the IEEE exponent). As an entry it would
+  call the evaluator and read `core/float_fold.evg`, about 1.5M
+  instructions in each program that has such a division.
 
 `core/` is what every target shares and `std/` is the library; both are
 ordinary Evergreen, loaded from the directory given by `--root`.
+
+### Structs in registers
+
+`part` (`words.evg`) runs before `spread` on a machine with `registers`.
+
+*Which.* A type of 9 to 24 bytes travels as words when each 8 bytes of it
+hold, from their first byte, 1, 2, 4 or 8 bytes of fields and then padding
+only, and no field is a `float:` type wider than a word. `str`, `Span`,
+`Option<usize>` (8 bytes and 1), `Vec`, `String` and three floats do; three
+`u8`s in one word do not, nor a 16-byte vector. The rule reads the type, so
+caller and callee agree without seeing each other; a union counts as its
+bytes.
+
+*Arguments.* A call's argument list has one entry per word, and the routine
+has one incoming slot per word, copied on arrival into the slot the struct
+had. Nothing later knows they were one struct: words of 1, 2, 4 or 8 bytes
+already travel in registers, and `pieces` splits the struct unless its
+address is taken or the routine reads half a word; then it stays in the
+frame and its words are stored there, which is still right.
+
+*Results.* Two words only; three cost the compiler more than they saved. No
+instruction has two destinations, and no pass learns a new one. The call's
+own result is the first word. The second is an operation the compiler makes
+that takes nothing, emits no bytes and has its result pinned to the second
+register (`take`); it sits directly after the call. A `return` gives the
+first word, and directly before it sits an operation whose operand is pinned
+to that register and which has no result (`give`). Every pass already treats
+an operation it cannot see into as reading its operands, writing its result,
+and not to be dropped, merged or moved, so none changes. The backend refuses
+a `take` that does not directly follow its call or a `give` that does not
+directly precede its `return`, so a pass that broke the pairing would stop
+the compile rather than miscompile.
+
+*`homes`.* A word is a slot of 1, 2, 4 or 8 bytes; the carrier register of a
+parameter is ranked by its incoming offset. A parameter read once after a
+call stays where it arrived.
+
+*Dead ends.* A straight run of instructions that ends in a call that never
+returns (a failure path: build the message, report, abort) is not on the
+way to anything. Its calls do not count as crossings for a value born
+before it; instead the backend stores each such value held in a register a
+call may clobber to its frame slot once on the way in and reads it from
+there inside the run. A value that lives only inside the run does not make
+the routine save a kept register.
+
+*The machine.* Nothing new is stated. `registers()` already orders them: the
+first two are scratch and never a home, so the two result words come back in
+them; the upper half carry arguments, last first.
+
+*wasm32.* `part` does not run. On the stack machine the IR is what it was
+and structs cross calls through the frame in linear memory; a `take` would
+be a further value of a multi-value call, but every slot lives in memory
+there, so there is nothing to gain until slots become wasm locals. Imports
+and exports are untouched.
+
+*Fixed boundaries.* On a register machine there is none between routines:
+every call is direct, to a routine of this program; `start` calls `main`
+with nothing; a system call is an operation whose registers the platform
+pins.
 
 ## Where the time goes
 
@@ -279,6 +361,13 @@ results coming back. Of the saving and restoring, about 3 is in calls of a
 routine that themselves make no call, so nothing needed preserving: about 1.3
 of it at a return that comes before the routine's first call, the rest where
 the calls sit in an arm or a loop that was not taken.
+
+With structs crossing calls as words (above), self-compile's frame traffic
+goes from 20.2 to 17.6: the struct row from 9.6 to 5.8 (arguments 3.3 to
+1.7, results 0.8 to 0.6, copies 2.0 to 1.4), while values that lost their
+register or found none preserved rise from 2.6 to 3.0, because the words now
+compete for registers. What is left in the struct row is structs wider than
+three words, three-word results, and structs whose address is taken.
 
 So an allocator that splits lifetimes has only the third row to win, and it
 was not built. What was: the late saving above, which takes self-compile

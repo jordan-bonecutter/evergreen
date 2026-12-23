@@ -1,4 +1,6 @@
+use core::float_fold;
 use core::fold;
+use core::sized_fold;
 use core::integer::*;
 use machine::bool::bool;
 use machine::ops::*;
@@ -18,12 +20,12 @@ ideal fn Signed(bytes: Integer) -> type {
 
         ideal fn cast(T: type) -> fn {
             if is_float(T) {
-                return fn(self: Self) -> T = stack_op(integer_to_float(bytes, true, size_of(T)));
+                return fn(self: Self) -> T = stack_op(integer_to_float(bytes, true, size_of(T)), fold: float_fold::floated(bytes, true, size_of(T)));
             }
             if !is_integer(T) {
                 fail("a signed integer casts to an integer or a float");
             }
-            fn(self: Self) -> T = stack_op(resize_signed(bytes, size_of(T)), fold: fold::widened(bytes))
+            fn(self: Self) -> T = stack_op(resize_signed(bytes, size_of(T)), fold: sized_fold::widened(bytes))
         }
 
         const format = formatter(Self);
@@ -39,24 +41,24 @@ ideal fn Signed(bytes: Integer) -> type {
         method add(other: Self) -> Self = stack_op(arithmetic(ADD, bytes), fold: fold::sum);
         method sub(other: Self) -> Self = stack_op(arithmetic(SUB, bytes), fold: fold::difference);
         method mul(other: Self) -> Self = stack_op(arithmetic(MULTIPLY, bytes), fold: fold::product);
-        method div(other: Self) -> Self where other != 0 && !(other == -1 && self == MIN) = stack_op(arithmetic_signed(DIVIDE_SIGNED, bytes), fold: fold::divided_signed(bytes, false));
-        method rem(other: Self) -> Self where other != 0 && !(other == -1 && self == MIN) = stack_op(arithmetic_signed(REMAINDER_SIGNED, bytes), fold: fold::divided_signed(bytes, true));
+        method div(other: Self) -> Self where other != 0 && !(other == -1 && self == MIN) = stack_op(arithmetic_signed(DIVIDE_SIGNED, bytes), fold: sized_fold::divided_signed(bytes, false));
+        method rem(other: Self) -> Self where other != 0 && !(other == -1 && self == MIN) = stack_op(arithmetic_signed(REMAINDER_SIGNED, bytes), fold: sized_fold::divided_signed(bytes, true));
         method and(other: Self) -> Self = stack_op(arithmetic(AND, bytes), fold: fold::both);
         method or(other: Self) -> Self = stack_op(arithmetic(OR, bytes), fold: fold::either);
         method xor(other: Self) -> Self = stack_op(arithmetic(XOR, bytes), fold: fold::unlike);
-        method shl(count: Self) -> Self = stack_op(arithmetic(SHIFT_LEFT, bytes), fold: fold::shifted_left(bytes));
-        method shr(count: Self) -> Self = stack_op(arithmetic_signed(SHIFT_RIGHT_SIGNED, bytes), fold: fold::shifted_right_signed(bytes));
+        method shl(count: Self) -> Self = stack_op(arithmetic(SHIFT_LEFT, bytes), fold: sized_fold::shifted_left(bytes));
+        method shr(count: Self) -> Self = stack_op(arithmetic_signed(SHIFT_RIGHT_SIGNED, bytes), fold: sized_fold::shifted_right_signed(bytes));
         method neg() -> Self = stack_op(negate(bytes), fold: fold::negated);
         method not() -> Self = stack_op(complement(bytes), fold: fold::inverted);
         method abs() -> Self {
             if self < 0 { -self } else { self }
         }
 
-        method eq(other: Self) -> bool = stack_op(comparison(EQUAL, bytes), fold: fold::asked(bool, fold::equal));
-        method ne(other: Self) -> bool = stack_op(comparison(UNEQUAL, bytes), fold: fold::asked(bool, fold::unequal));
-        method lt(other: Self) -> bool = stack_op(comparison_signed(LESS, bytes), fold: fold::asked_signed(bool, bytes, fold::less));
-        method le(other: Self) -> bool = stack_op(comparison_signed(LESS_OR_EQUAL, bytes), fold: fold::asked_signed(bool, bytes, fold::at_most));
-        method gt(other: Self) -> bool = stack_op(comparison_signed(GREATER, bytes), fold: fold::asked_signed(bool, bytes, fold::greater));
-        method ge(other: Self) -> bool = stack_op(comparison_signed(GREATER_OR_EQUAL, bytes), fold: fold::asked_signed(bool, bytes, fold::at_least));
+        method eq(other: Self) -> bool = stack_op(comparison(EQUAL, bytes), fold: sized_fold::asked(bool, sized_fold::equal));
+        method ne(other: Self) -> bool = stack_op(comparison(UNEQUAL, bytes), fold: sized_fold::asked(bool, sized_fold::unequal));
+        method lt(other: Self) -> bool = stack_op(comparison_signed(LESS, bytes), fold: sized_fold::asked_signed(bool, bytes, sized_fold::less));
+        method le(other: Self) -> bool = stack_op(comparison_signed(LESS_OR_EQUAL, bytes), fold: sized_fold::asked_signed(bool, bytes, sized_fold::at_most));
+        method gt(other: Self) -> bool = stack_op(comparison_signed(GREATER, bytes), fold: sized_fold::asked_signed(bool, bytes, sized_fold::greater));
+        method ge(other: Self) -> bool = stack_op(comparison_signed(GREATER_OR_EQUAL, bytes), fold: sized_fold::asked_signed(bool, bytes, sized_fold::at_least));
     }
 }
