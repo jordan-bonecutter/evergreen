@@ -1,0 +1,94 @@
+use std::url::escape::escape;
+use std::url::escape::unescape;
+use std::url::query::Query;
+use std::url::url::Url;
+
+fn show(text: str) {
+    let parsed = Url::parse(text);
+    if !parsed.ok {
+        print("{text}\n    error: {parsed.error()}\n");
+        return;
+    }
+    let url = parsed.unwrap();
+    print("{text}\n    scheme `{url.scheme}` host `{url.host}`");
+    if url.port.is_some() {
+        print(" port {url.port.unwrap()}");
+    }
+    print(" path `{url.path}`");
+    if url.query.present {
+        print(" query `{url.query().unwrap()}`");
+    }
+    if url.fragment.present {
+        print(" fragment `{url.fragment().unwrap()}`");
+    }
+    print("\n    target `{url.target()}` authority `{url.authority()}` connects to port {url.port_or_default().or(0)}\n    {url}\n");
+}
+
+fn decoded(text: str, plus_is_space: bool) {
+    let plain = unescape(text, plus_is_space);
+    if plain.is_none() {
+        print("`{text}` is badly escaped\n");
+    } else {
+        let bytes = plain.unwrap();
+        let again = String::new();
+        escape(bytes.as_str(), &mut again);
+        print("`{text}` is {bytes.len()} bytes, escaped `{again}`\n");
+    }
+}
+
+fn asked(text: str) {
+    let parsed = Query::parse(text);
+    if !parsed.ok {
+        print("`{text}`: {parsed.error()}\n");
+        return;
+    }
+    let query = parsed.unwrap();
+    query.add("added by hand", "1+1=2&more");
+    print("`{text}` has {query.parameters.len} parameters, a is `{query.get("a").or("missing")}`: {query}\n");
+}
+
+fn main() {
+    show("http://example.com");
+    show("http://example.com/");
+    show("HTTP://Example.COM:8080/a/b%20c?x=1&y=2#top");
+    show("http://127.0.0.1:65535/?");
+    show("http://host:/path#");
+    show("http://host?q#f?g");
+    show("https://example.com/a?b#c");
+    show("ftp+x.y-z://h/");
+    show("http://host:65536/");
+    show("http://host:80a/");
+    show("http://host:+80/");
+    show("http://host:-1/");
+    show("http:///path");
+    show("http://");
+    show("http:/path");
+    show("http:path");
+    show("//host/path");
+    show("/path");
+    show("");
+    show("://host");
+    show("1http://host");
+    show("http://user:secret@host/");
+    show("http://ho st/");
+    show("http://host/a b");
+    show("http://host/\tb");
+    show("http://[::1]/");
+    show("http://host/%zz");
+    show("http://host/%4");
+    show("http://host/100%");
+    show("http://h%41st/");
+    decoded("a%20b+c", false);
+    decoded("a%20b+c", true);
+    decoded("%41%7a%2F%00%ff", false);
+    decoded("%", false);
+    decoded("%4", false);
+    decoded("%4g", false);
+    decoded("100%25", false);
+    decoded("", false);
+    asked("a=1&b=two+words&c=%26%3D");
+    asked("b=1&&a&a=second&=nameless");
+    asked("");
+    asked("a=%4");
+    asked("%=1");
+}
