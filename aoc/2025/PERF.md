@@ -62,6 +62,10 @@ the day's `evg/main.evg`; "run" is the program on `input.txt`.
 | perf-guard run 12 | a call images each distinct area of its callee's ties once, binds again only when the state those images read changed, keeps a call's targets until a slot they read is written, and finds an existing area without building one (664de37b), same output | 6,516 | -5.1% on the same source |
 | perf-guard run 12 | a repeated list is one reserved run and bytes are read once per item (3ad84444): the ELF header's zeros cost 1.6M a compile instead of 2.7M | | |
 | perf-guard run 12 | merged with take5 09ad60a7 (6,926) | 6,583 | -5.0% |
+| perf-guard run 13 | base (take5 0f470d33) | 6,604 | |
+| perf-guard run 13 | a cycle member's new ties under its first parameter are copied at once into members that pass it through unchanged (6b8db03e): 810 settle examinations become 664 | 6,531 | -1.5% on the same source |
+| perf-guard run 13 | `Lowering::has_facts` remembered per type (25e02165) | 6,455 | -1.3% on the same source |
+| perf-guard run 13 | integer parsing without a division per digit (72fa1b26) | 6,455 | 0 |
 
 Where self-compile went on 2026-12-23, from 6,370 (c0112fd0) to 7,226
 (a20a402e), +13%: today's compiler compiles c0112fd0's source in 5,919,
@@ -194,6 +198,55 @@ the `if`-as-value cliff (6.4M a statement against 0.47M for the statement
 form, measured again), guarded indexing's n^1.5 in the prover, and JPEG
 encode.
 
+Run 13, the cost of a compiler line. The run-12 experiment again (pg13
+`mksrc.py`, self-compile of a source with one more method, same compiler):
+a 4-line `Check` method nothing calls costs 0.3M (it did before run 12 as
+well); the same method called from `Check::moved` 2.0M (checking 1.0M,
+passes 0.2M, emitting 0.8M: the caller's register allocation, not more
+machine-file evaluations, which stay at 15,657); a 5-line `Verifier` method
+joining the 76-member `&mut self` cycle 2.1M (checking 1.9M); a copied
+20-line `Lowering::invert` 2.8M (1.2M checking, 2.0M verifying), a 20-line
+`Verifier` method 2.6M, `Evaluator::claims` 7.8M (5.5M verifying). Half of
+the borrow analysis (69 of 139 ms) is re-examining cycle members while they
+settle. Members that pass their first parameter on unchanged now receive a
+callee's new ties under that parameter at once (only ties a binding would
+copy as they are: frozen origin, outer holder, not a view, and only along
+calls where every first-parameter area of the callee's ties images to
+itself); the 96-member cycle settles in 229 examinations instead of 366,
+the 41-member one in 68 instead of 77: -98M. Spreading freed areas the
+same way saved 25 more examinations but cost more than they saved, because
+earlier frees make each examination dearer. The A/B oracle (1,036 compiles:
+tests, days and examples on x86_64, v3 and wasm32, the 542 refused programs,
+the compiler) is identical; a summary dump shows 15 of the compiler's 3,394
+routines end with one tie more than before (sound: a tie only refuses more),
+which an extra examination round on the old compiler does not produce, so
+the settled result depends on the order ties arrive in.
+
+Run 13, strings8's +95M on the same source (2310fbd1 against e6f6e779 on
+e6f6e779's source): the std change costs nothing (-1M), the verifier's value
+model +11M, `compiler/lowering.evg` +83M, of which 81M is `Lowering::field`
+calling `has_facts` twice for every field access outside a recall. The IR
+and the borrow analysis's work are identical. The fix for that branch is to
+compute it once (`pg13/strings8-has-facts-once.patch`); on take5 the same
+function cost 83M of every self-compile and is now cached per type.
+
+Run 13, the small days. Integer parsing divided by 10 per digit to test for
+overflow and made two `if` values per digit; a constant bound first (a
+value at most (MAX - 9) / 10 cannot overflow) and statements instead of
+values give day 5 1.777 -> 1.455M (rustc 1.3), day 1 1.433 -> 1.254M (rustc
+1.1), day 12 3.596 -> 3.340M (rustc 3.3), exprc compile -6% and eval -9%;
+day compiles move -0.8 to +0.8M. `step-splice` limited to a callee with at
+most two call sites (pg13 `step-splice-sites2.patch`): self-compile +1.4M,
+day 1 1.254 -> 1.128 (rustc 1.1), day 3 1.732 -> 1.682, day 6 1.711 -> 1.693,
+compiles +0.2 to +0.4M on those three; days 5, 7, 10, 11 and 12 lose their
+gain (their `next` has more sites). Not merged: compile cost is not <= 0.
+
+Run 13, day 9. The `locals` OFFSET patch (pg10) on today's compiler: day 9
+52.05 -> 50.57M, `tests/state_machines` now passes, the `--check` loop
+check flags the same 16 compiles as without it; self-compile +16M (+0.25%),
+so it stays off take5 (`pg13/locals.patch`). Not done: `flags`/`ahead` past
+the never-returning guard and the second bounds test on `outside`.
+
 ## Days
 
 Compile / run, Evergreen.
@@ -233,6 +286,7 @@ Compile / run, Evergreen.
 | perf-guard run 11 | 122 / 1.4 | 192 / 0.4 | 113 / 1.7 | 130 / 13.4 | 186 / 1.8 | 139 / 1.7 | 122 / 0.6 | 210 / 139 | 252 / 52.0 | 196 / 83.9 | 152 / 2.8 | 244 / 3.6 |
 | take5 09ad60a7 | 123 / 1.4 | 193 / 0.4 | 113 / 1.7 | 131 / 13.4 | 187 / 1.8 | 140 / 1.7 | 123 / 0.6 | 211 / 139 | 253 / 52.0 | 197 / 83.9 | 153 / 2.8 | 245 / 3.6 |
 | perf-guard run 12 | 121 / 1.4 | 191 / 0.4 | 112 / 1.7 | 129 / 13.4 | 185 / 1.8 | 138 / 1.7 | 121 / 0.6 | 209 / 139 | 251 / 52.0 | 195 / 83.9 | 151 / 2.8 | 243 / 3.6 |
+| perf-guard run 13 | 121 / 1.25 | 192 / 0.37 | 112 / 1.7 | 129 / 13.4 | 185 / 1.46 | 138 / 1.7 | 121 / 0.6 | 208 / 139 | 250 / 52.0 | 195 / 83.8 | 151 / 2.8 | 243 / 3.34 |
 Day 8 went from 342 to 456 at 33d98d0 on purpose: the branch-free merge
 runs more instructions in fewer cycles (193M against 207M). At 2ef4dc75 it
 sorts with `sort_by_key`, a radix sort: 141M instructions and 67M cycles
@@ -275,6 +329,7 @@ the ray tracer renders stairs 32x18.
 | perf-guard run 10 | 2,632 | 773 | 149 | 137 | 2,610 | 1,825 |
 | perf-guard run 11 | 2,633 | 773 | 149 | 137 | 2,607 | 1,822 |
 | perf-guard run 12 | 2,633 | 773 | 149 | 137 | 2,607 | 1,822 |
+| perf-guard run 13 | 2,633 | 773 | 149 | 137 | 2,448 | 1,663 |
 
 ## Day 9 against rustc
 
@@ -388,4 +443,5 @@ Where the frame traffic comes from is in `doc/ARCHITECTURE.md`.
 | perf-guard run 10 | 320.3 | 401.4 | 409.2 |
 | perf-guard run 11 | 320.3 | 401.4 | 409.2 |
 | perf-guard run 12 | 320.3 | 401.4 | 409.2 |
+| perf-guard run 13 | 320.3 | 401.4 | 409.2 |
 | cjpeg | 98.7 | 168.6 | 143.8 |
