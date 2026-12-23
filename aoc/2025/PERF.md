@@ -15,7 +15,13 @@ the day's `evg/main.evg`; "run" is the program on `input.txt`.
 | 26653a2 | proven `Vec` index: ~1,650 `try_index(..).unwrap()` in the compiler | 6,280 | +32.3% |
 | aa5d06e | lambdas: 338 more compiler lines and the `Call` trait; same speed on the same source | 6,634 | +5.6% |
 | 88cea18 | png, jpeg, http, regex, time | 6,632 | 0 |
-| perf-guard | a comparison stays next to its `if` when `joins` wraps it in a block; `Grid` index proven | 6,161 | -7.1% |
+| 515ba71 | perf-guard: a comparison stays next to its `if` when `joins` wraps it in a block; `Grid` index proven | 6,161 | -7.1% |
+| dbb33ae | tuples; same speed on the same source | 6,718 | +1.3% over 88cea18 |
+| 9459be1 | owning `Result<T, E>` | 6,725 | +0.1% |
+| 7c9ee1a | props; +0.7% on the same source, the rest is its source | 6,862 | +2.0% |
+| 15c1c87 | merges perf-guard 515ba71 | 6,374 | -7.1% |
+| abe0e03 | size-where; same speed on the same source | 6,492 | +1.9% |
+| perf-guard | merge sort without the right-end test (9214e3f); a test guarding a call that never returns jumps over it | 6,335 | -2.4% (-2.9% on the same source) |
 
 ## Days
 
@@ -28,8 +34,10 @@ Compile / run, Evergreen.
 | 4acc661 | 126 / 1.4 | 172 / 0.4 | 116 / 1.7 | 136 / 12.2 | 181 / 1.9 | 144 / 1.8 | 125 / 0.5 | 234 / 456 | 227 / 71.1 | 194 / 89.0 | 154 / 3.1 | 238 / 4.0 |
 | 26653a2 | 138 / 1.4 | 189 / 0.4 | 127 / 1.7 | 148 / 15.3 | 198 / 1.9 | 157 / 1.9 | 138 / 0.6 | 259 / 461 | 248 / 115.8 | 217 / 95.0 | 174 / 3.3 | 269 / 3.9 |
 | 88cea18 | 142 / 1.5 | 191 / 0.4 | 130 / 1.8 | 150 / 15.3 | 201 / 1.9 | 159 / 1.8 | 140 / 0.7 | 263 / 461 | 250 / 115.8 | 221 / 90.1 | 178 / 3.3 | 271 / 3.9 |
-| perf-guard | 134 / 1.5 | 180 / 0.4 | 122 / 1.8 | 142 / 13.9 | 189 / 1.9 | 150 / 1.8 | 132 / 0.7 | 247 / 458 | 242 / 70.6 | 208 / 88.8 | 167 / 3.1 | 255 / 3.9 |
-
+| 515ba71 | 134 / 1.5 | 180 / 0.4 | 122 / 1.8 | 142 / 13.9 | 189 / 1.9 | 150 / 1.8 | 132 / 0.7 | 247 / 458 | 242 / 70.6 | 208 / 88.8 | 167 / 3.1 | 255 / 3.9 |
+| 7c9ee1a | 145 / 1.5 | 196 / 0.4 | 133 / 1.8 | 154 / 15.3 | 206 / 1.9 | 162 / 1.8 | 144 / 0.7 | 269 / 461 | 255 / 115.8 | 225 / 90.1 | 181 / 3.3 | 277 / 3.9 |
+| abe0e03 | 137 / 1.5 | 185 / 0.4 | 125 / 1.8 | 145 / 13.9 | 194 / 1.9 | 154 / 1.8 | 135 / 0.7 | 253 / 458 | 247 / 70.6 | 212 / 88.8 | 171 / 3.1 | 261 / 3.9 |
+| perf-guard | 134 / 1.5 | 185 / 0.4 | 123 / 1.8 | 143 / 13.5 | 195 / 1.9 | 151 / 1.7 | 133 / 0.6 | 256 / 425 | 247 / 70.4 | 208 / 88.4 | 167 / 3.0 | 259 / 3.9 |
 Day 8 went from 342 to 456 at 33d98d0 on purpose: the branch-free merge
 runs more instructions in fewer cycles (193M against 207M).
 
@@ -51,4 +59,5 @@ the ray tracer renders stairs 32x18.
 | Commit | ray_tracer | zlib compress | zlib decompress | decompress python -6 | exprc compile | exprc eval |
 |--------|-----------:|--------------:|----------------:|---------------------:|--------------:|-----------:|
 | 88cea18 | 2,713 | 864 | 159 | 149 | 3,406 | 2,009 |
-| perf-guard | 2,655 | 831 | 154 | 142 | 3,396 | 1,997 |
+| 515ba71 | 2,655 | 831 | 154 | 142 | 3,396 | 1,997 |
+| perf-guard | 2,636 | 820 | 152 | 140 | 3,393 | 1,993 |
