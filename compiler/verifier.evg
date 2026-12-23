@@ -218,16 +218,8 @@ impl Verifier {
         self.lowering.program.contracts.try_index(index).unwrap().insts.len != 0
     }
 
-    method& divides(inst: Inst) -> bool {
-        if inst.kind != Inst::OP || inst.count != 2 || self.lowering.evaluator.types.all.try_index(inst.ty).unwrap().float {
-            return false;
-        }
-        let name = self.lowering.name(self.lowering.evaluator.ops.try_index(inst.number).unwrap().function);
-        name == "div" || name == "rem"
-    }
-
     method& proves(inst: Inst) -> bool {
-        self.divides(inst) || (inst.kind == Inst::CLAIM && inst.number != Inst::GIVEN) || inst.kind == Inst::NARROW || (inst.kind == Inst::ELEMENT && inst.count == 0) || (inst.kind == Inst::HOLD && inst.number == Inst::PROVEN) || (inst.kind == Inst::SHARE && inst.number != Inst::STORED)
+        (inst.kind == Inst::OP && self.lowering.evaluator.ops.try_index(inst.number).unwrap().rule.is_some()) || (inst.kind == Inst::CLAIM && inst.number != Inst::GIVEN) || inst.kind == Inst::NARROW || (inst.kind == Inst::ELEMENT && inst.count == 0) || (inst.kind == Inst::HOLD && inst.number == Inst::PROVEN) || (inst.kind == Inst::SHARE && inst.number != Inst::STORED)
     }
 
     method& demands(index: usize) -> bool {
@@ -439,6 +431,9 @@ impl Verifier {
         if (pointed && !self.lowering.invariants.contains(&instance.ty)) || self.excused(instance) || (given && (self.holding.len == DEPTH || self.is_settled(instance) || self.unsure(instance))) {
             return;
         }
+        if given && self.windows.len != 0 && self.clause == "ensures" {
+            return;
+        }
         let since = self.assumed.len;
         let routine = *self.lowering.invariants.get(&instance.ty).unwrap();
         let slots = self.lowering.program.facts.try_index(routine).unwrap().slots.len;
@@ -559,10 +554,27 @@ impl Verifier {
         }
         let of = self.lowering.pointee(inst.ty);
         let spot = self.behind(inst.pointer);
+        let members = Vec(Cell)::new();
+        self.narrowed_to(spot, of, &mut members);
         self.handed(spot, of);
         self.release();
         self.sweep();
         self.surrender(spot, of, self.read(self.spot(inst.pointer), self.lowering.raw), usize::MAX);
+        for i in 0..members.len {
+            self.label(members[i].spot(), members[i].ty, members[i].term);
+        }
+    }
+
+    method& narrowed_to(spot: Spot, of: usize, kept: &mut Vec(Cell)) {
+        if self.lowering.kind(of) == TypeInfo::UNION {
+            return;
+        }
+        for j in 0..self.cells.len {
+            let cell = self.cells[j];
+            if cell.kind == Cell::TAG && cell.region == spot.region && cell.offset == spot.offset && self.lowering.is_member(cell.ty, of) {
+                kept.push(cell);
+            }
+        }
     }
 
     mut method& surrender(spot: Spot, ty: usize, pointer: usize, words: usize) {
@@ -1067,7 +1079,7 @@ impl Verifier {
             by = self.prover.constant(right);
         }
         if by.is_some() {
-            self.assume(self.prover.equal(product, self.prover.product(other, self.prover.number(by.unwrap()))));
+            self.know(self.prover.equal(product, self.prover.product(other, self.prover.number(by.unwrap()))));
             return product;
         }
         let made = Factored { product: product, left: left, right: right };
@@ -1078,7 +1090,7 @@ impl Verifier {
         }
         let zero = self.prover.number(0);
         let both = self.prover.both(self.prover.at_most(zero, left), self.prover.at_most(zero, right));
-        self.assume(self.prover.implies(both, self.prover.at_most(zero, product)));
+        self.know(self.prover.implies(both, self.prover.at_most(zero, product)));
         for i in 0..self.products.len {
             self.ordered(made, *self.products.try_index(i).unwrap());
         }
@@ -1102,9 +1114,9 @@ impl Verifier {
         let zero = self.prover.number(0);
         let counted = self.prover.at_most(zero, shared);
         let up = self.prover.both(counted, self.prover.less(a, b));
-        self.assume(self.prover.implies(up, self.prover.at_most(self.prover.sum(first, shared), second)));
+        self.know(self.prover.implies(up, self.prover.at_most(self.prover.sum(first, shared), second)));
         let down = self.prover.both(counted, self.prover.less(b, a));
-        self.assume(self.prover.implies(down, self.prover.at_most(self.prover.sum(second, shared), first)));
+        self.know(self.prover.implies(down, self.prover.at_most(self.prover.sum(second, shared), first)));
     }
 
     mut method& know(fact: usize) {
@@ -1995,6 +2007,12 @@ impl Verifier {
             if inst.number == Inst::SMALLER {
                 self.lowering.fail(inst.at, "cannot prove the first argument is smaller than the lemma's own and not negative");
             }
+            if inst.number == Inst::COVERS {
+                self.lowering.fail(inst.at, "this `match` does not cover every variant");
+            }
+            if inst.number == Inst::APART {
+                self.lowering.fail(inst.at, "cannot prove exactly one variant is active: this one may be active with another, or none may be");
+            }
             if self.clause == "" {
                 self.lowering.fail(inst.at, "cannot prove this fact");
             }
@@ -2103,10 +2121,11 @@ impl Verifier {
     }
 
     mut method& operate(inst: Inst) {
-        let name = self.lowering.name(self.lowering.evaluator.ops.try_index(inst.number).unwrap().function);
-        if self.divides(inst) {
-            self.divisible(inst);
+        let rule = self.lowering.evaluator.ops.try_index(inst.number).unwrap().rule;
+        if rule.is_some() {
+            self.obey(inst, rule.unwrap());
         }
+        let name = self.lowering.name(self.lowering.evaluator.ops.try_index(inst.number).unwrap().function);
         let term = self.computed(inst, name);
         if term == 0 {
             self.disturb(inst);
@@ -2115,25 +2134,27 @@ impl Verifier {
         }
     }
 
-    mut method& divisible(inst: Inst) {
-        let first = *self.lowering.program.arguments.try_index(inst.list).unwrap();
-        let second = *self.lowering.program.arguments.try_index(inst.list + 1).unwrap();
-        if self.shape(first.ty) != NUMERIC || self.shape(second.ty) != NUMERIC {
-            return;
+    mut method& obey(inst: Inst, rule: usize) {
+        let windows = Vec(Spot)::new();
+        windows.push(self.spot(inst.to));
+        for i in 0..inst.count {
+            windows.push(self.spot(self.lowering.program.arguments.try_index(inst.list + i).unwrap().place));
         }
-        let right = self.read(self.spot(second.place), second.ty);
-        if !self.prover.prove(self.prover.not(self.prover.equal(right, self.prover.number(0)))) {
-            self.lowering.fail(inst.at, "cannot prove the divisor is not zero");
+        let slots = self.lowering.program.rules.try_index(rule).unwrap().slots.len;
+        let windows = replace(Vec(Spot))(&mut self.windows, windows);
+        let base = replace(usize)(&mut self.base, self.region(slots, false));
+        let site = replace(usize)(&mut self.site, inst.at);
+        let clause = replace(str)(&mut self.clause, "where");
+        let i: usize = 0;
+        while i < self.lowering.program.rules.try_index(rule).unwrap().insts.len && self.lowering.program.rules.try_index(rule).unwrap().insts.try_index(i).unwrap().kind != Inst::SPLIT {
+            self.step(*self.lowering.program.rules.try_index(rule).unwrap().insts.try_index(i).unwrap());
+            i += 1;
         }
-        let range = self.range(first.ty);
-        if !range.signed {
-            return;
-        }
-        let left = self.read(self.spot(first.place), first.ty);
-        let lowest = self.prover.both(self.prover.equal(left, range.low), self.prover.equal(right, self.prover.number(-1)));
-        if !self.prover.prove(self.prover.not(lowest)) {
-            self.lowering.fail(inst.at, "cannot prove this is not `{self.lowering.show(first.ty)}::MIN` divided by -1");
-        }
+        self.retire(self.base, slots);
+        self.windows = windows;
+        self.base = base;
+        self.site = site;
+        self.clause = clause;
     }
 
     mut method& computed(inst: Inst, name: str) -> usize {
@@ -2314,15 +2335,8 @@ impl Verifier {
                 continue;
             }
             let pointer = self.read(self.spot(argument.place), self.lowering.raw);
-            if !self.aimed(pointer) {
-                continue;
-            }
-            let spot = self.target(pointer);
-            for j in 0..self.cells.len {
-                let cell = self.cells[j];
-                if cell.kind == Cell::TAG && cell.region == spot.region && cell.offset == spot.offset && self.lowering.is_member(cell.ty, of) {
-                    kept.push(cell);
-                }
+            if self.aimed(pointer) {
+                self.narrowed_to(self.target(pointer), of, &mut kept);
             }
         }
         kept

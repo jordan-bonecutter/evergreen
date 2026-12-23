@@ -1,0 +1,29 @@
+use std::alloc::Allocator;
+use std::alloc::Global;
+
+type Counting = struct {
+    live: &mut usize;
+    inner: Global;
+};
+
+impl Allocator for Counting {
+    mut method& allocate(bytes: usize) -> owned(array_head(u8 | (), n: ideal bytes)) {
+        *self.live += 1;
+        self.inner.allocate(bytes)
+    }
+
+    mut method& regrow(old: owned(array_head(u8 | (), n: ideal held)), held: usize, wanted: usize) -> owned(array_head(u8 | (), n: ideal wanted)) where held <= wanted {
+        self.inner.regrow(old, held, wanted)
+    }
+
+    mut method& release(memory: owned(array_head(u8 | (), n: ideal bytes)), bytes: usize) {
+        *self.live -= 1;
+        self.inner.release(memory, bytes);
+    }
+}
+
+fn main() {
+    let live: usize = 0;
+    let items = Vec<u8, Counting>::new_in(Counting { live: &mut live, inner: Global {} });
+    items.push(1);
+}

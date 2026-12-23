@@ -123,6 +123,7 @@ pub struct FnDecl {
     pub name: String,
     pub ideal: bool,
     pub params: Vec<(String, Expr)>,
+    pub defaults: Vec<Expr>,
     pub result: Option<Expr>,
     pub body: FnBody,
     pub span: Span,

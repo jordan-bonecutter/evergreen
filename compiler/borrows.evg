@@ -230,7 +230,7 @@ impl Borrows {
                 self.summaries.try_index(index).unwrap().words.push(0);
             }
         }
-        if self.quiet {
+        if self.quiet || (slots == 0 && !self.destructs(lowering, index)) {
             self.summaries.try_index(index).unwrap().written = usize::MAX;
         }
         self.keep(0, 0);
@@ -554,6 +554,21 @@ impl Borrows {
                 }
             }
         }
+    }
+
+    mut method& sealed(lowering: &mut Lowering, inst: &Inst) -> bool {
+        if inst.size != 0 && lowering.lends(inst.ty) {
+            return false;
+        }
+        for k in 0..inst.count {
+            let argument = *lowering.program.arguments.try_index(inst.list + k).unwrap();
+            let open = argument.size != 0 && (lowering.lends(argument.ty) || lowering.writes(argument.ty));
+            let receiver = k == 0 && lowering.kind(argument.ty) == TypeInfo::REF && lowering.evaluator.types.all.try_index(lowering.pointee(argument.ty)).unwrap().abstract;
+            if open && !receiver {
+                return false;
+            }
+        }
+        true
     }
 
     mut method& unfollowed(area: usize) -> bool {
@@ -1182,7 +1197,7 @@ impl Borrows {
         let callee = inst.number;
         let mark = self.found.len;
         let hops = self.summaries.try_index(callee).unwrap().hops;
-        let bodiless = lowering.program.routines.try_index(callee).unwrap().slots.is_empty() && !self.destructs(lowering, callee);
+        let bodiless = lowering.program.routines.try_index(callee).unwrap().slots.is_empty() && !self.destructs(lowering, callee) && !self.sealed(lowering, inst);
         if !self.summaries.try_index(self.current).unwrap().blind && (bodiless || self.summaries.try_index(callee).unwrap().blind) {
             self.summaries.try_index(self.current).unwrap().blind = true;
             self.growth += 1;

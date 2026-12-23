@@ -581,10 +581,16 @@ impl Eval {
         }
     }
 
-    pub fn call(&mut self, id: FnId, arguments: Vec<Value>, span: Span) -> Res<Value> {
+    pub fn call(&mut self, id: FnId, mut arguments: Vec<Value>, span: Span) -> Res<Value> {
         let decl = self.fns[id as usize].decl.clone();
         if !decl.ideal {
             return Err(Fault::actual(span));
+        }
+        let missing = decl.params.len().saturating_sub(arguments.len());
+        if missing <= decl.defaults.len() {
+            for default in &decl.defaults[decl.defaults.len() - missing..] {
+                arguments.push(self.eval(default, self.fns[id as usize].scope)?);
+            }
         }
         if decl.params.len() != arguments.len() {
             return fail(span, format!("`{}` takes {} arguments, found {}", decl.name, decl.params.len(), arguments.len()));

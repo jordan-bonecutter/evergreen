@@ -4,6 +4,7 @@ use std::image::image::Image;
 use std::jpeg::band::Band;
 use std::jpeg::blocks::Blocks;
 use std::jpeg::coded::Coded;
+use std::jpeg::coder::Coder;
 use std::jpeg::codes::Codes;
 use std::jpeg::coding::Coding;
 use std::jpeg::counts::Counts;
@@ -16,6 +17,8 @@ use std::jpeg::separation::halved;
 use std::jpeg::separation::separated;
 use std::jpeg::sink::Sink;
 use std::jpeg::spec::*;
+use std::jpeg::stage::Stage;
+use std::jpeg::stage::script;
 use std::jpeg::weights::Weights;
 
 type Encoder = struct {
@@ -154,6 +157,119 @@ impl Encoder {
         blocks.coded
     }
 
+    method& columns_of(component: usize) -> usize {
+        let samples = if self.halved && component > 0 { (self.width + 1) / 2 } else { self.width };
+        (samples + 7) / 8
+    }
+
+    method& rows_of(component: usize) -> usize {
+        let samples = if self.halved && component > 0 { (self.height + 1) / 2 } else { self.height };
+        (samples + 7) / 8
+    }
+
+    method& index_of(component: usize, row: usize, column: usize) -> usize {
+        let across = (self.width + self.side() - 1) / self.side();
+        if !self.halved {
+            return (row * across + column) * self.components() + component;
+        }
+        if component > 0 {
+            return (row * across + column) * 6 + 3 + component;
+        }
+        ((row / 2) * across + column / 2) * 6 + (row % 2) * 2 + column % 2
+    }
+
+    method& scan(coder: &mut Coder, blocks: &Vec(Coded), stage: &Stage) {
+        if stage.all {
+            let lasts: array(i64, 4) = [0; 4];
+            let slots = self.slots();
+            let per = self.per_mcu();
+            let slot: usize = 0;
+            for at in 0..blocks.len {
+                let component = slots[slot & 7] & 3;
+                if stage.refines() {
+                    coder.dc_refine(&blocks[at], stage.low);
+                } else {
+                    coder.dc_first(&blocks[at], component.min(1), &mut lasts[component], stage.low);
+                }
+                slot += 1;
+                if slot == per {
+                    slot = 0;
+                }
+            }
+            return;
+        }
+        let component = stage.component;
+        let table = component.min(1);
+        for row in 0..self.rows_of(component) {
+            for column in 0..self.columns_of(component) {
+                let coded = blocks.try_index(self.index_of(component, row, column)).expect("every block of a component was coded");
+                if stage.refines() {
+                    coder.ac_refine(coded, table, stage.start, stage.end, stage.low);
+                } else {
+                    coder.ac_first(coded, table, stage.start, stage.end, stage.low);
+                }
+            }
+        }
+        coder.flush_run(table);
+    }
+
+    method& tables(coder: &mut Coder, stage: &Stage) -> String {
+        let markers = String::new();
+        if stage.is_dc() && stage.refines() {
+            return markers;
+        }
+        let first: usize = if stage.all { 0 } else { stage.component.min(1) };
+        let last = if stage.all { self.components().min(2) - 1 } else { first };
+        let ac = !stage.is_dc();
+        for table in first..last + 1 {
+            let counts = if table == 0 { &coder.luma } else { &coder.chroma };
+            let spec = optimal(&counts.of(!ac));
+            *coder.tables.try_index((2 * table + ac as usize) & 3).unwrap() = Codes::of(spec.as_str());
+            let payload = String::new();
+            payload.push(((ac as usize) << 4 | table) as u8);
+            payload.push_str(spec.as_str());
+            put_marker(&mut markers, 0xc4, payload.as_str());
+        }
+        markers
+    }
+
+    method& start_of_scan(stage: &Stage) -> String {
+        let scan = String::new();
+        let count = if stage.all { self.components() } else { 1 };
+        scan.push(count as u8);
+        for at in 0..count {
+            let component = if stage.all { at } else { stage.component };
+            let table = component.min(1) as u8;
+            scan.push(component as u8 + 1);
+            scan.push(if !stage.is_dc() { table } else if stage.refines() { 0 } else { table << 4 });
+        }
+        scan.push(stage.start as u8);
+        scan.push(stage.end as u8);
+        scan.push(((stage.high << 4) | stage.low) as u8);
+        let marker = String::new();
+        put_marker(&mut marker, 0xda, scan.as_str());
+        marker
+    }
+
+    method& progressive(blocks: &Vec(Coded), room: usize) -> String {
+        let coder = Coder::new(Sink::after(self.frame(true), room));
+        let stages = script(self.components());
+        for at in 0..stages.len {
+            let stage = &stages[at];
+            coder.counting = true;
+            coder.luma = Counts::new();
+            coder.chroma = Counts::new();
+            self.scan(&mut coder, blocks, stage);
+            let markers = self.tables(&mut coder, stage);
+            coder.sink.segment(markers.as_str());
+            coder.sink.segment(self.start_of_scan(stage).as_str());
+            coder.counting = false;
+            self.scan(&mut coder, blocks, stage);
+            coder.sink.align();
+        }
+        coder.sink.finish()
+    }
+
     method& slots() -> array(usize, 8) {
         if self.halved { [0, 0, 0, 0, 1, 2, 0, 0] } else { [0, 1, 2, 0, 0, 0, 0, 0] }
     }
@@ -213,6 +329,29 @@ impl Encoder {
     }
 
     method& header(codes: &Vec(Codes)) -> String {
+        let out = self.frame(false);
+        for table in 0..self.components().min(2) {
+            for class in 0..2 {
+                let payload = String::new();
+                payload.push(((class << 4) | table) as u8);
+                payload.push_str(codes.try_index(2 * table + class).unwrap().spec.as_str());
+                put_marker(&mut out, 0xc4, payload.as_str());
+            }
+        }
+        let scan = String::new();
+        scan.push(self.components() as u8);
+        for component in 0..self.components() {
+            scan.push(component as u8 + 1);
+            scan.push(if component == 0 { 0x00 } else { 0x11 });
+        }
+        scan.push(0);
+        scan.push(63);
+        scan.push(0);
+        put_marker(&mut out, 0xda, scan.as_str());
+        out
+    }
+
+    method& frame(progressive: bool) -> String {
         let out = String::new();
         out.push(0xff);
         out.push(0xd8);
@@ -249,25 +388,7 @@ impl Encoder {
             frame.push(if self.halved && component == 0 { 0x22 } else { 0x11 });
             frame.push(if component == 0 { 0 } else { 1 });
         }
-        put_marker(&mut out, if extended { 0xc1 } else { 0xc0 }, frame.as_str());
-        for table in 0..self.components().min(2) {
-            for class in 0..2 {
-                let payload = String::new();
-                payload.push(((class << 4) | table) as u8);
-                payload.push_str(codes.try_index(2 * table + class).unwrap().spec.as_str());
-                put_marker(&mut out, 0xc4, payload.as_str());
-            }
-        }
-        let scan = String::new();
-        scan.push(self.components() as u8);
-        for component in 0..self.components() {
-            scan.push(component as u8 + 1);
-            scan.push(if component == 0 { 0x00 } else { 0x11 });
-        }
-        scan.push(0);
-        scan.push(63);
-        scan.push(0);
-        put_marker(&mut out, 0xda, scan.as_str());
+        put_marker(&mut out, if progressive { 0xc2 } else if extended { 0xc1 } else { 0xc0 }, frame.as_str());
         out
     }
 }
@@ -326,6 +447,9 @@ fn encode(image: &Image, quality: usize, halved: bool, coding: Coding) -> Encode
         half: u32x4::splat(16384),
     };
     let blocks = encoder.walk();
+    if coding == Coding::PROGRESSIVE {
+        return Encoded::ok(encoder.progressive(&blocks, width * height / 2));
+    }
     let codes = if coding == Coding::OPTIMISED {
         encoder.count(&blocks)
     } else {

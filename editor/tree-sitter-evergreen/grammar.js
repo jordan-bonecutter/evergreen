@@ -89,6 +89,7 @@ function expressions(bare) {
     [p + 'formula']: ($) => choice(
       node($, 'binary_expression'),
       node($, 'cast_expression'),
+      node($, 'is_expression'),
       operand($),
     ),
 
@@ -133,10 +134,19 @@ function expressions(bare) {
       )),
     )),
 
+    // `Parser::cast`: `value as Type`, and `value as Variant` for the
+    // payload of a pattern.
     [name('cast_expression')]: ($) => prec.left(PREC.cast, seq(
-      field('value', choice(node($, 'cast_expression'), operand($))),
+      field('value', choice(node($, 'cast_expression'), node($, 'is_expression'), operand($))),
       'as',
       field('type', operand($)),
+    )),
+
+    // `value is Variant` tests a pattern's variant.
+    [name('is_expression')]: ($) => prec.left(PREC.cast, seq(
+      field('value', choice(node($, 'cast_expression'), node($, 'is_expression'), operand($))),
+      'is',
+      field('variant', $.identifier),
     )),
 
     [name('unary_expression')]: ($) => seq(
@@ -269,8 +279,17 @@ module.exports = grammar({
       optional(field('type_parameters', $.type_parameters)),
       optional(seq(':', field('type', $._expression))),
       '=',
-      field('value', $._expression),
+      field('value', choice($._expression, $.pattern_type)),
       ';',
+    ),
+
+    // `Parser::pattern`: `pattern { Some(T), None }`, a set of variants with
+    // at most one payload each.
+    pattern_type: ($) => seq('pattern', '{', sepTrailing($.variant, ','), '}'),
+
+    variant: ($) => seq(
+      field('name', $.identifier),
+      optional(seq('(', field('payload', $._expression), ')')),
     ),
 
     const_declaration: ($) => seq(
@@ -370,7 +389,17 @@ module.exports = grammar({
       field('body', $.member_list),
     ),
 
-    member_list: ($) => seq('{', repeat(choice($._item, $.method_declaration)), '}'),
+    member_list: ($) => seq('{', repeat(choice($._item, $.method_declaration, $.variant_block)), '}'),
+
+    // `Parser::variant`: inside `impl Pattern for Type`, how the type shows
+    // one variant: `fact active`, `make`, `is`, `take` and `get`.
+    variant_block: ($) => seq(
+      'impl',
+      field('name', $.identifier),
+      '{',
+      repeat(choice($.fact, $.function_declaration, $.method_declaration)),
+      '}',
+    ),
 
     // `Parser::trait_item`: the members of an `impl`, where a function may
     // stop at `;` after its clauses.
@@ -386,6 +415,7 @@ module.exports = grammar({
       repeat(choice(
         $.use_declaration,
         $.type_declaration,
+        alias($._associated_type, $.type_declaration),
         $.const_declaration,
         alias($._trait_function, $.function_declaration),
         alias($._trait_method, $.method_declaration),
@@ -393,9 +423,12 @@ module.exports = grammar({
       '}',
     ),
 
+    // `type Out;` in a trait: each `impl` gives it with `type Out = ...;`.
+    _associated_type: ($) => seq('type', field('name', $.identifier), ';'),
+
     // ------------------------------------------------------------ generics
 
-    // `<T, U: Shape + Other>` after a declared name: `Parser::generics`.
+    // `<T, U: Shape + Other = Usual>` after a declared name: `Parser::generics`.
     type_parameters: ($) => seq('<', sepTrailing($.type_parameter, ','), '>'),
 
     // `Store: ideal Arena<T>` names a value, not a type.
@@ -409,6 +442,7 @@ module.exports = grammar({
           repeat(seq('+', field('bound', $._type_postfix))),
         ),
       )),
+      optional(seq('=', field('default', $._type_argument))),
     ),
 
     // `<usize, &Pair<T>>` after a value: `Parser::applied`. What may stand
@@ -518,6 +552,7 @@ module.exports = grammar({
       $.compound_assignment,
       $.expression_statement,
       prec(PREC.statement, $.if_expression),
+      prec(PREC.statement, $.match_expression),
       prec(PREC.statement, $.block),
       $.empty_statement,
     ),
@@ -644,6 +679,7 @@ module.exports = grammar({
       $.repeat_expression,
       $.block,
       $.if_expression,
+      $.match_expression,
       $.struct_type,
       $.make_type_expression,
       $.forall_expression,
@@ -653,6 +689,7 @@ module.exports = grammar({
       prec(-2, alias('fn', $.identifier)),
       alias('type', $.identifier),
       prec(-2, alias('ideal', $.identifier)),
+      prec(-2, alias('pattern', $.identifier)),
       // `Parser::statement`: `fact` and `update` start a statement only
       // when a name follows them.
       prec(1, alias('fact', $.identifier)),
@@ -684,6 +721,24 @@ module.exports = grammar({
     ),
 
     else_clause: ($) => seq('else', choice($.block, $.if_expression)),
+
+    // `Parser::matched`: one arm per variant, `_` last for the rest. An arm
+    // that ends in a block needs no comma.
+    match_expression: ($) => seq(
+      'match',
+      field('value', $._bare_expression),
+      field('body', $.match_block),
+    ),
+
+    match_block: ($) => seq('{', repeat($.match_arm), '}'),
+
+    match_arm: ($) => seq(
+      field('variant', $.identifier),
+      optional(seq('(', field('payload', $.identifier), ')')),
+      '=>',
+      field('value', $._expression),
+      optional(','),
+    ),
 
     // Like `Parser::body`, a `where` or `impl` after the fields always
     // belongs to the struct.
