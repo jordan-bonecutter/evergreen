@@ -2,19 +2,15 @@ use std::result::Result;
 
 prop continuation(b) = 128 <= b && b < 192;
 
-prop two(a, b) = 194 <= a && a < 224 && continuation(b);
+prop starts(b, owed) = (b < 128 || 194 <= b) && b < 245 && owed <= 3 && (b < 128 || 1 <= owed) && (128 <= b || owed <= 0) && (b < 224 || 2 <= owed) && (224 <= b || owed <= 1) && (b < 240 || 3 <= owed) && (240 <= b || owed <= 2);
 
-prop three(a, b, c) = 224 <= a && a < 240 && continuation(b) && continuation(c)
-    && (a != 224 || 160 <= b) && (a != 237 || b < 160);
+prop follows(a, b) = (a != 224 || 160 <= b) && (a != 237 || b < 160) && (a != 240 || 144 <= b) && (a != 244 || b < 144);
 
-prop four(a, b, c, d) = 240 <= a && a < 245 && continuation(b) && continuation(c) && continuation(d)
-    && (a != 240 || 144 <= b) && (a != 244 || b < 144);
+prop partial(from, bytes, len, owed) = (len == from && owed == 0)
+    || (from < len && starts(bytes[len - 1], owed) && partial(from, bytes, len - 1, 0))
+    || (from + 1 < len && owed < 3 && continuation(bytes[len - 1]) && follows(bytes[len - 2], bytes[len - 1]) && partial(from, bytes, len - 1, owed + 1));
 
-prop utf8(bytes, len) = len == 0
-    || (1 <= len && bytes[len - 1] < 128 && utf8(bytes, len - 1))
-    || (2 <= len && two(bytes[len - 2], bytes[len - 1]) && utf8(bytes, len - 2))
-    || (3 <= len && three(bytes[len - 3], bytes[len - 2], bytes[len - 1]) && utf8(bytes, len - 3))
-    || (4 <= len && four(bytes[len - 4], bytes[len - 3], bytes[len - 2], bytes[len - 1]) && utf8(bytes, len - 4));
+prop utf8(bytes, len) = partial(0, bytes, len, 0);
 
 type Utf8 = struct {
     data: &const array_head(u8, n: ideal self.len);
@@ -42,7 +38,7 @@ impl Utf8 {
         where to <= self.len && (to == self.len || !continuation(self.data[to]))
         ensures result.len == to
     {
-        cut(self.len, self.data, self.len, to);
+        cut(self.len, self.data, self.len, to, 0);
         Utf8 { data: &self.data[0..to], len: to }
     }
 
@@ -51,7 +47,8 @@ impl Utf8 {
         ensures result.len == self.len - from
     {
         let tail = &self.data[from..self.len];
-        rest(self.len, self.data, self.len, tail, self.len - from, from);
+        cut(self.len, self.data, self.len, from, 0);
+        moved(self.len, self.data, self.len, from, tail, self.len - from, 0, 0);
         Utf8 { data: tail, len: self.len - from }
     }
 
@@ -86,6 +83,7 @@ fn valid(text: str) -> bool ensures result => utf8(text.data, text.len) {
             return false;
         }
         if lead < 224 {
+            fact first = partial(0, text.data, at + 1, 1);
             at += 2;
             continue;
         }
@@ -97,6 +95,8 @@ fn valid(text: str) -> bool ensures result => utf8(text.data, text.len) {
             if (lead == 224 && second < 160) || (lead == 237 && second >= 160) {
                 return false;
             }
+            fact first = partial(0, text.data, at + 1, 2);
+            fact middle = partial(0, text.data, at + 2, 1);
             at += 3;
             continue;
         }
@@ -106,146 +106,61 @@ fn valid(text: str) -> bool ensures result => utf8(text.data, text.len) {
         if (lead == 240 && second < 144) || (lead == 244 && second >= 144) {
             return false;
         }
+        fact first = partial(0, text.data, at + 1, 3);
+        fact middle = partial(0, text.data, at + 2, 2);
+        fact last = partial(0, text.data, at + 3, 1);
         at += 4;
     }
     true
 }
 
-lemma joined(m: usize, b: &array_head(u8, n: ideal held), held: usize, c: &array_head(u8, n: ideal room), room: usize, n: usize)
-    where m <= held && n + m <= room && utf8(c, n) && utf8(b, m)
-    where forall(i: Integer) where 0 <= i && i < m { c[n + i] == b[i] }
-    ensures utf8(c, n + m)
-{
-    if m == 0 {
-        fact whole = n + m == n;
-        return;
-    }
-    if b[m - 1] < 128 {
-        joined(m - 1, b, held, c, room, n);
-        fact byte = c[n + m - 1] == b[m - 1];
-        return;
-    }
-    if m < 2 {
-        return;
-    }
-    if b[m - 2] >= 194 && b[m - 2] < 224 {
-        fact here = utf8(b, m - 2);
-        joined(m - 2, b, held, c, room, n);
-        fact bytes = c[n + m - 1] == b[m - 1] && c[n + m - 2] == b[m - 2];
-        return;
-    }
-    if m < 3 {
-        return;
-    }
-    if b[m - 3] >= 224 && b[m - 3] < 240 {
-        fact here = utf8(b, m - 3) && three(b[m - 3], b[m - 2], b[m - 1]);
-        joined(m - 3, b, held, c, room, n);
-        fact bytes = c[n + m - 1] == b[m - 1] && c[n + m - 2] == b[m - 2] && c[n + m - 3] == b[m - 3];
-        fact shape = three(c[n + m - 3], c[n + m - 2], c[n + m - 1]);
-        return;
-    }
-    fact here = 4 <= m && utf8(b, m - 4) && four(b[m - 4], b[m - 3], b[m - 2], b[m - 1]);
-    joined(m - 4, b, held, c, room, n);
-    fact bytes = c[n + m - 1] == b[m - 1] && c[n + m - 2] == b[m - 2] && c[n + m - 3] == b[m - 3] && c[n + m - 4] == b[m - 4];
-    fact shape = four(c[n + m - 4], c[n + m - 3], c[n + m - 2], c[n + m - 1]);
-}
-
-lemma cut(n: usize, a: &array_head(u8, n: ideal room), room: usize, k: usize)
-    where n <= room && k <= n && utf8(a, n) && (k == n || !continuation(a[k]))
-    ensures utf8(a, k)
+lemma cut(n: usize, a: &array_head(u8, n: ideal room), room: usize, k: usize, owed: usize)
+    where n <= room && k <= n && partial(0, a, n, owed) && ((k == n && owed == 0) || (k < n && !continuation(a[k])))
+    ensures utf8(a, k) && partial(k, a, n, owed)
 {
     if k == n {
         return;
     }
-    if a[n - 1] < 128 {
-        cut(n - 1, a, room, k);
+    if k == n - 1 {
+        fact none = partial(k, a, k, 0);
         return;
     }
-    if n < 2 {
+    if 128 <= a[n - 1] && a[n - 1] < 192 {
+        cut(n - 1, a, room, k, owed + 1);
         return;
     }
-    if a[n - 2] >= 194 && a[n - 2] < 224 {
-        fact here = utf8(a, n - 2);
-        fact tail = 128 <= a[n - 1] && a[n - 1] < 192;
-        if k == n - 1 {
-            return;
-        }
-        cut(n - 2, a, room, k);
-        return;
-    }
-    if n < 3 {
-        return;
-    }
-    if a[n - 3] >= 224 && a[n - 3] < 240 {
-        fact here = utf8(a, n - 3);
-        fact tail = 128 <= a[n - 1] && a[n - 1] < 192 && 128 <= a[n - 2] && a[n - 2] < 192;
-        if k == n - 1 || k == n - 2 {
-            return;
-        }
-        cut(n - 3, a, room, k);
-        return;
-    }
-    fact here = 4 <= n && utf8(a, n - 4);
-    fact tail = 128 <= a[n - 1] && a[n - 1] < 192 && 128 <= a[n - 2] && a[n - 2] < 192 && 128 <= a[n - 3] && a[n - 3] < 192;
-    if k == n - 1 || k == n - 2 {
-        return;
-    }
-    if k == n - 3 {
-        return;
-    }
-    cut(n - 4, a, room, k);
+    cut(n - 1, a, room, k, 0);
 }
 
-lemma rest(n: usize, a: &array_head(u8, n: ideal room), room: usize, b: &array_head(u8, n: ideal left), left: usize, k: usize)
-    where n <= room && k <= n && n - k <= left && utf8(a, n) && (k == n || !continuation(a[k]))
-    where forall(i: Integer) where 0 <= i && i < n - k { b[i] == a[k + i] }
-    ensures utf8(b, n - k)
+lemma moved(n: usize, a: &array_head(u8, n: ideal room), room: usize, k: usize, b: &array_head(u8, n: ideal held), held: usize, at: usize, owed: usize)
+    where k <= n && n <= room && at + n - k <= held && partial(k, a, n, owed) && utf8(b, at)
+    where forall(i: Integer) where 0 <= i && i < n - k { b[at + i] == a[k + i] }
+    ensures partial(0, b, at + n - k, owed)
 {
     if k == n {
-        fact none = n - k == 0;
+        fact whole = at + n - k == at;
         return;
     }
+    if 128 <= a[n - 1] && a[n - 1] < 192 {
+        moved(n - 1, a, room, k, b, held, at, owed + 1);
+        fact bytes = b[at + n - 1 - k] == a[n - 1] && b[at + n - 2 - k] == a[n - 2];
+        if a[n - 1] < 144 {
+            return;
+        }
+        if a[n - 1] < 160 {
+            return;
+        }
+        return;
+    }
+    moved(n - 1, a, room, k, b, held, at, 0);
+    fact byte = b[at + n - 1 - k] == a[n - 1];
     if a[n - 1] < 128 {
-        rest(n - 1, a, room, b, left, k);
-        fact byte = b[n - 1 - k] == a[n - 1];
         return;
     }
-    if n < 2 {
+    if a[n - 1] < 224 {
         return;
     }
-    if a[n - 2] >= 194 && a[n - 2] < 224 {
-        fact here = utf8(a, n - 2);
-        fact tail = 128 <= a[n - 1] && a[n - 1] < 192;
-        if k == n - 1 {
-            return;
-        }
-        rest(n - 2, a, room, b, left, k);
-        fact bytes = b[n - 1 - k] == a[n - 1] && b[n - 2 - k] == a[n - 2];
+    if a[n - 1] < 240 {
         return;
     }
-    if n < 3 {
-        return;
-    }
-    if a[n - 3] >= 224 && a[n - 3] < 240 {
-        fact here = utf8(a, n - 3) && three(a[n - 3], a[n - 2], a[n - 1]);
-        fact tail = 128 <= a[n - 1] && a[n - 1] < 192 && 128 <= a[n - 2] && a[n - 2] < 192;
-        if k == n - 1 || k == n - 2 {
-            return;
-        }
-        rest(n - 3, a, room, b, left, k);
-        fact bytes = b[n - 1 - k] == a[n - 1] && b[n - 2 - k] == a[n - 2] && b[n - 3 - k] == a[n - 3];
-        fact shape = three(b[n - 3 - k], b[n - 2 - k], b[n - 1 - k]);
-        return;
-    }
-    fact here = 4 <= n && utf8(a, n - 4) && four(a[n - 4], a[n - 3], a[n - 2], a[n - 1]);
-    fact tail = 128 <= a[n - 1] && a[n - 1] < 192 && 128 <= a[n - 2] && a[n - 2] < 192 && 128 <= a[n - 3] && a[n - 3] < 192;
-    if k == n - 1 || k == n - 2 {
-        return;
-    }
-    if k == n - 3 {
-        return;
-    }
-    rest(n - 4, a, room, b, left, k);
-    fact bytes = b[n - 1 - k] == a[n - 1] && b[n - 2 - k] == a[n - 2] && b[n - 3 - k] == a[n - 3] && b[n - 4 - k] == a[n - 4];
-    fact shape = four(b[n - 4 - k], b[n - 3 - k], b[n - 2 - k], b[n - 1 - k]);
 }
