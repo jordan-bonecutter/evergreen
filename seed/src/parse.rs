@@ -142,10 +142,11 @@ impl Parser {
         false
     }
 
-    fn generics(&mut self) -> Res<Vec<(String, Expr)>> {
+    fn generics(&mut self) -> Res<(Vec<(String, Expr)>, Vec<Expr>)> {
         let mut names = Vec::new();
+        let mut defaults = Vec::new();
         if !self.eat("<") {
-            return Ok(names);
+            return Ok((names, defaults));
         }
         let outer = std::mem::replace(&mut self.angled, true);
         while !self.closes() {
@@ -160,12 +161,17 @@ impl Parser {
                     self.binary(UNION, false)?;
                 }
             }
+            if self.eat("=") {
+                defaults.push(self.binary(UNION, false)?);
+            } else if !defaults.is_empty() {
+                return fail(span, "a type parameter with a default comes after those without");
+            }
             if !self.is(">") && !self.is(">>") {
                 self.expect(",")?;
             }
         }
         self.angled = outer;
-        Ok(names)
+        Ok((names, defaults))
     }
 
     fn applied(&mut self) -> Res<Vec<Arg>> {
@@ -217,10 +223,10 @@ impl Parser {
         false
     }
 
-    fn template(name: String, params: Vec<(String, Expr)>, value: Expr, makes: &str, span: Span) -> FnDecl {
+    fn template(name: String, (params, defaults): (Vec<(String, Expr)>, Vec<Expr>), value: Expr, makes: &str, span: Span) -> FnDecl {
         let result = Some(Expr { kind: ExprKind::Name(makes.to_owned()), span });
         let body = FnBody::Block(Block { stmts: Vec::new(), tail: Some(Box::new(value)) });
-        FnDecl { name, ideal: true, params, result, body, span }
+        FnDecl { name, ideal: true, params, defaults, result, body, span }
     }
 
     fn members(&mut self) -> Res<Vec<Rc<Item>>> {
@@ -292,7 +298,7 @@ impl Parser {
             self.expect("=")?;
             let value = self.expr()?;
             self.expect(";")?;
-            if names.is_empty() {
+            if names.0.is_empty() {
                 return Ok(Some(Rc::new(Item::Const { name, value })));
             }
             return Ok(Some(Rc::new(Item::Fn(Rc::new(Self::template(name, names, value, "type", span))))));
@@ -347,8 +353,8 @@ impl Parser {
             self.block()?;
         }
         let body = if self.eat("=") { FnBody::Op(self.expr()?) } else { FnBody::Block(self.block()?) };
-        let decl = FnDecl { name: name.clone(), ideal, params, result, body, span };
-        if names.is_empty() {
+        let decl = FnDecl { name: name.clone(), ideal, params, defaults: Vec::new(), result, body, span };
+        if names.0.is_empty() {
             return Ok(decl);
         }
         Ok(Self::template(name, names, Expr { kind: ExprKind::Fn(Rc::new(decl)), span }, "fn", span))

@@ -55,6 +55,16 @@ arguments are always written. An `impl<T> Pair<T>` repeats the type's own
 parameter names. Prefer a generic; an `ideal fn` is for a template that
 computes, such as one that picks a different layout for a type.
 
+A parameter of a type or a trait may have a default, and those that do come
+last. `Buffer<u8>` is `Buffer<u8, Global>`, and errors print the short form.
+A default may name the parameters before it.
+
+```evg
+type Buffer<T, A: Allocator = Global> = struct { ... };
+```
+
+The default is written on the type; its `impl<T, A>` repeats only the names.
+
 A trait is a set of members a type may implement:
 
 ```evg
@@ -208,7 +218,8 @@ let node = *nodes.try_index(id).unwrap();
 on a signed type not `MIN / -1`, the two cases where the machine traps. A
 literal divisor costs nothing. A divisor known only at run time asks instead:
 `a.checked_div(b)` and `a.checked_rem(b)` are an `Option`. Floats divide
-freely.
+freely. On an unsigned type `a.checked_mul(b)` is an `Option` holding exactly
+`a * b`, empty when the product does not fit.
 
 A loop forgets what is known about the memory its body can write: what a
 pointer it stores through, or a reference it hands to a call that writes it,
@@ -515,9 +526,12 @@ A `by {trustme}` body is summarised but never rejected.
 
 ```evg
 method add(other: Self) -> Self = register_op(arithmetic(ADD));
-method div(other: Self) -> Self
+method div(other: Self) -> Self where other != 0
     = register_op(divide, operands: [RAX, ()], result: RAX, clobbers: [RDX]);
 ```
+
+An operation's `where` is proven at every use, as a call's is; it is how the
+machine says when the operation traps. An operation has no `ensures`.
 
 `register_op` takes the bytes, or an ideal function from the chosen registers
 to the bytes. `()` means any register. Each operand arrives zero-extended to
@@ -552,8 +566,10 @@ A shift count is taken modulo 32 for an integer of up to 4 bytes and modulo
 64 for one of 8, on every machine: a `u32` or a `u8` 1 shifted left by 33 is 2, as
 wasm32 does it and x86_64's 32-bit shifts do.
 
-An unsigned integer also has `trailing_zeros()`, one instruction on both
-machines (`tzcnt`, which needs BMI1, and `ctz`); 0 gives the type's width.
+An unsigned integer also has `trailing_zeros()` and `leading_zeros()`; 0
+gives the type's width. They are `bsf` and `bsr` on x86_64 (with a
+conditional move for 0), `tzcnt` and `lzcnt` on `x86_64/v3`, and `ctz` and
+`clz` on wasm32.
 
 A literal takes the type its context expects. The type turns it into bytes
 with `ideal fn from_literal(value: Integer) -> list(Byte)`, and a string
@@ -587,6 +603,7 @@ unsigned lanes, the lowest first. The machine defines them, like the integers.
 | `pair_products(u16x8, u16x8) -> u32x4` | lanes multiplied as signed numbers, each two products added |
 | `matching(u8x16, u8x16) -> u16` | bit `i` is set where the bytes `i` are equal |
 | `multiply_high`, `multiply_low` (`u16x8`) | the high or low 16 bits of each signed product |
+| `multiply_high_unsigned` (`u16x8`) | the high 16 bits of each unsigned product |
 | `narrow_pairs(u32x4, u32x4) -> u16x8`, `narrow_words(u16x8, u16x8) -> u8x16`, `narrow_words_unsigned` | signed lanes saturated to half the width, the first argument's lanes first |
 | `interleave_low_bytes`, `_words`, `_pairs`, `_halves`, and `interleave_high_…` | the low (or high) lanes of two vectors, alternating |
 | `shift_right_signed_words(v, count)`, `_pairs`, `shift_left_…`, `shift_right_…` | each lane shifted; a literal count is one instruction |
@@ -719,9 +736,9 @@ String)` on each hole. Write `\{` for a brace.
 | `std::str` | `str`: borrowed bytes. `len`, `slice` and `after` (proven bounds), `try_slice`, `try_after`, `find`, `find_str`, `cut`, `trim`, `split`, `split_str`, `lines`, `starts_with`, `==`, `<`, `hash`; `until(text, stops)`, `same_ignoring_case`, `is_digit`, `is_space`, `hex_value` |
 | `std::string` | `String`: owned, growable. `push`, `push_str`, `as_str` |
 | `std::option` | `Option<T>`: `some`, `none`, `is_some`, `unwrap`, `expect`, `or`, `take` |
-| `std::vec` | `Vec<T>`: `filled`, `push`, `pop`, `v[i]`, `last`, `insert`, `remove`, `swap`, `sort`, `sort_descending`, `sort_by(less)`, `sort_by_key(key)` (stable radix sort on a `u64` key, for `Copy` items), `binary_search`, `sum`, `iter`, `copy`, `dedup`, `==`, `hash` |
-| `std::search` | `partition_point(T, Key, before)`: a binary search of a `Vec(T)` for the first item that is not `before` a key |
-| `std::utf8` | `prop utf8(bytes, len)`: RFC 3629, defined on the last scalar and the rest. `valid(text: str) -> bool ensures result => utf8(text.data, text.len)`, proven; a function that needs it says `where utf8(text.data, text.len)`. Lemmas `joined` (a valid run copied after a valid run) and `cut` (a valid run cut before a lead byte) |
+| `std::vec` | `Vec<T>`, which is `Vec<T, Global>`; `Vec<T, A>` for another `Allocator`, made with `new_in(alloc)` or `with_capacity_in(capacity, alloc)`. `filled`, `push`, `pop`, `v[i]`, `last`, `insert`, `remove`, `swap`, `sort`, `sort_descending`, `sort_by(less)`, `sort_by_key(key)` (stable radix sort on a `u64` key, for `Copy` items), `binary_search`, `sum`, `iter`, `copy`, `dedup`, `==`, `hash` |
+| `std::search` | `partition_point(T, Key, before)`: a binary search of a `Vec(T)` for the first item that is not `before` a key; `partition_point_in(T, A, Key, before)` for a `Vec<T, A>` |
+| `std::utf8` | `prop utf8(bytes, len)`: RFC 3629, defined on the last scalar and the rest. `valid(text: str) -> bool ensures result => utf8(text.data, text.len)`, proven; a function that needs it says `where utf8(text.data, text.len)`. Lemmas `joined` (a valid run copied after a valid run), `cut` (a valid run cut before a lead byte) and `rest` (what follows a lead byte in a valid run). `Utf8`: a borrowed run with the fact `utf8(self.data, self.len)`, held until its bytes are written (see `doc/LOGIC.md`). `Utf8::validate(text: str) -> Result<Utf8, str>` checks at run time; `starts(at)` says whether a scalar starts there; `before(to)` and `after(from)` need a proven boundary, `try_before` and `try_after` check it; `as_str` |
 | `std::iter` | `fold(items, start, f)` over any `Iterator<T>` with any `Call<(A, T), A>`. The rest are still built once from types and a named function: `collect(I, U, f)`, `max_of(I, U, f)`, and `collect_with`, `sum_with`, `count_with`, whose function takes a context first. `const ranges = collect(Split, Range, Range::parse);` |
 | `std::call`, `std::bound` | `Call<A, R>`, and `bind(f, context)`: `f` with its first argument kept |
 | `std::iterator` | `Iterator<T>`: `next() -> Option(T)`, implemented by `Split`, `SplitStr` and `VecIter<T>` |
@@ -729,7 +746,7 @@ String)` on each hole. Write `\{` for a brace.
 | `std::grid`, `std::cell` | `Grid(T)`: `filled`, `grid[cell]`. `Cell`: `column`, `row`, `left`, `right`, `above`, `below` |
 | `std::map` | `HashMap(K, V)`: `insert`, `get`, `contains`, `map[&key]`. `K` needs `hash` and `eq` |
 | `std::rc` | `Rc(T)`: `new`, `copy`, `get`. The value is dropped with the last copy |
-| `std::alloc` | `make(T)(value)` puts a value behind an `owned(T)` and `unmake(T)(pointer)` takes it back |
+| `std::alloc` | `Allocator`: `allocate(bytes)`, `regrow(old, held, wanted)`, `release(memory, bytes)`; a block's size is in its type. `Global`, the default, has no bytes. `make(T)(value)` puts a value behind an `owned(T)` and `unmake(T)(pointer)` takes it back. See `doc/ALLOCATORS.md` |
 | `std::io` | `print`, `eprint`, `panic` |
 | `std::fs`, `std::env` | `read_file(path)`, `argument(i)` |
 | `std::zlib::zlib` | `compress(bytes) -> String`, `decompress(stream) -> Option(String)`: zlib streams (RFC 1950/1951) |
@@ -738,7 +755,7 @@ String)` on each hole. Write `\{` for a brace.
 | `std::image::image` | `Image`: `width`, `height`, `format` (`Format::GREY`, `GREY_ALPHA`, `RGB`, `RGBA`), 8-bit `bytes` row by row. `new`, `from_bytes`, `row(y)`, `pixel(x, y)`, `set(x, y, pixel)`, `pixels` |
 | `std::png::png` | `encode(&image) -> Option(String)`, `decode(file) -> Decoded`. Reads every PNG: 1 to 16 bits, palettes, transparency, interlacing; 16-bit samples keep their high byte |
 | `std::jpeg::jpeg` | `decode(file) -> Decoded`: baseline, extended and progressive Huffman JPEG, grey, YCbCr (chroma subsampled by whole factors), RGB, and CMYK or YCCK (YCCK untested: no tool here writes one) converted to RGB as djpeg does, restarts, one or many scans. Arithmetic, lossless and 12-bit files are refused. Chroma is upsampled smoothly and the pixels match libjpeg-turbo's `djpeg -dct int` byte for byte; `decode_replicated(file)` repeats chroma samples instead and matches `djpeg -dct int -nosmooth`. A progressive file missing scans differs: djpeg smooths its blocks |
-| `std::jpeg::encoder` | `encode(&image, quality, halved, optimised) -> Option(String)`: baseline JPEG, 4:2:0 (`halved`) or 4:4:4, standard or optimised Huffman tables; the same bytes as libjpeg-turbo's `cjpeg -quality q -sample 2x2/1x1 [-optimize]` |
+| `std::jpeg::encoder` | `encode(&image, quality, halved, coding) -> Encoded`: baseline JPEG, 4:2:0 (`halved`) or 4:4:4, `Coding::STANDARD` or `OPTIMISED` Huffman tables, or `PROGRESSIVE` (libjpeg's default scan script, optimised tables); the same bytes as libjpeg-turbo's `cjpeg -quality q -sample 2x2/1x1 [-optimize | -progressive]`. `Encoded` (`std::image::encoded`) is `Result<String, Error>`: an empty image, one over 65535 a side, or a quality outside 1 to 100 is an `Error`. File bytes go in as a `str` and come out as a `String`, as in `std::png` |
 | `std::image::decoded` | `Decoded` is `Result<Image, Error>`; a damaged file is an `Error` (`"{error}"` says what is wrong), never a panic |
 | `std::result` | `Result<T, E>`: `ok`, `err`, the field `ok`, `unwrap()` where `ok` is proven, `error()` where it is not, `expect(message)`, `or`. The payloads may own memory and differ in size |
 | `std::read`, `std::write` | traits: `Read::read(into, room)` fills bytes that are already there, `Write::write(bytes)`, `write_all` |
@@ -814,8 +831,8 @@ and no dynamic dispatch. A function passed to one is any `Call`:
 | `join(a, b)` | both, as a tuple |
 | `select(a, b)` | whichever is first; the other is dropped |
 | `timeout(a, span)` | `a`'s value, or none after `span` |
-| `repeat(start, body)` | the loop with a wait in it: `body(state)` is a future of a `Step`, `Step::again(state)` or `Step::done(value)` |
-| `OneOf<A, T, B, U>::left(a)`, `right(b)` | either of two types of future in one type; gives an `Either<T, U>` |
+| `repeat(start, body)` | the loop with a wait in it: `body(state)` is a future of a `Step`, `Step::Again(state)` or `Step::Done(value)` |
+| `OneOf<A, T, B, U>::Left(a)`, `Right(b)` | either of two types of future in one type; gives an `Either<T, U>`, a pattern of `Left(T)` and `Right(U)` |
 | `sleep(span)` | the `Instant` it woke |
 
 A future owns what it works on and gives it back: `fill(reader)` gives

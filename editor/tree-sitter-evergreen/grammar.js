@@ -424,7 +424,7 @@ module.exports = grammar({
 
     // ------------------------------------------------------------ generics
 
-    // `<T, U: Shape + Other>` after a declared name: `Parser::generics`.
+    // `<T, U: Shape + Other = Usual>` after a declared name: `Parser::generics`.
     type_parameters: ($) => seq('<', sepTrailing($.type_parameter, ','), '>'),
 
     // `Store: ideal Arena<T>` names a value, not a type.
@@ -438,6 +438,7 @@ module.exports = grammar({
           repeat(seq('+', field('bound', $._type_postfix))),
         ),
       )),
+      optional(seq('=', field('default', $._type_argument))),
     ),
 
     // `<usize, &Pair<T>>` after a value: `Parser::applied`. What may stand

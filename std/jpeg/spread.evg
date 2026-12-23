@@ -1,0 +1,30 @@
+use std::jpeg::block::ZIGZAG;
+
+type Spread = struct {
+    table: array(u64, 2048);
+};
+
+impl Spread {
+    fn new() -> Spread {
+        let made = Spread { table: [0; 2048] };
+        for at in 0..64 {
+            let natural = (ZIGZAG[at] & 63) as usize;
+            let one: u64 = 1;
+            let row = natural / 8;
+            let bit = natural % 8;
+            for byte in 0..256 {
+                if (byte >> bit) & 1 == 1 {
+                    made.table[row * 256 + byte] = made.table[row * 256 + byte] | (one << at as u64);
+                }
+            }
+        }
+        made
+    }
+
+    method& zigzag(mask: u64) -> u64 {
+        self.table[(mask & 255) as usize] | self.table[256 + ((mask >> 8) & 255) as usize]
+            | self.table[512 + ((mask >> 16) & 255) as usize] | self.table[768 + ((mask >> 24) & 255) as usize]
+            | self.table[1024 + ((mask >> 32) & 255) as usize] | self.table[1280 + ((mask >> 40) & 255) as usize]
+            | self.table[1536 + ((mask >> 48) & 255) as usize] | self.table[1792 + ((mask >> 56) & 255) as usize]
+    }
+}

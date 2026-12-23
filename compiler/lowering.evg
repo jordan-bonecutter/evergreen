@@ -66,6 +66,9 @@ type Lowering = struct {
     guards: Vec(Guard);
     updating: Vec(Suspended);
     stating: bool;
+    lent: bool;
+    owner: usize;
+    views: Vec(usize);
     through: str;
     claimed: usize;
     conformed: usize;
@@ -75,6 +78,7 @@ type Lowering = struct {
     granted: bool;
     invariants: HashMap(usize, usize);
     facted: Vec(usize);
+    ruling: Vec(usize);
     swept: usize;
     unfolding: Vec(usize);
     hidden: usize;
@@ -96,6 +100,9 @@ type Lowering = struct {
 
 impl Lowering {
     const DEEPEST = 2000;
+    const FRAMED = 1;
+    const STORED = 2;
+    const UNSURE = 3;
     const UNSEEN = 0;
     const LOCAL = 1;
     const FREE = 2;
@@ -134,6 +141,9 @@ impl Lowering {
             guards: Vec(Guard)::new(),
             updating: Vec(Suspended)::new(),
             stating: false,
+            lent: false,
+            owner: 0,
+            views: Vec(usize)::new(),
             through: "",
             claimed: 0,
             conformed: 0,
@@ -143,6 +153,7 @@ impl Lowering {
             granted: false,
             invariants: HashMap(usize, usize)::new(),
             facted: Vec(usize)::new(),
+            ruling: Vec(usize)::new(),
             swept: 0,
             unfolding: Vec(usize)::new(),
             hidden: 0,
@@ -169,7 +180,7 @@ impl Lowering {
     }
 
     mut method& pending() {
-        while self.program.routines.len < self.queue.len || self.program.facts.len < self.facted.len || self.claimed < self.evaluator.types.claimed.len || self.conformed < self.evaluator.implementers.len || self.adopted < self.evaluator.adopted.len || self.swept < self.evaluator.own.len {
+        while self.program.routines.len < self.queue.len || self.program.facts.len < self.facted.len || self.program.rules.len < self.ruling.len || self.claimed < self.evaluator.types.claimed.len || self.conformed < self.evaluator.implementers.len || self.adopted < self.evaluator.adopted.len || self.swept < self.evaluator.own.len {
             if self.conformed < self.evaluator.implementers.len {
                 self.conform(self.evaluator.implementers[self.conformed]);
                 self.conformed += 1;
@@ -182,6 +193,9 @@ impl Lowering {
                 self.program.routines.push(routine);
                 let contract = self.contract(id);
                 self.program.contracts.push(contract);
+            } else if self.program.rules.len < self.ruling.len {
+                let rule = self.contract(self.ruling[self.program.rules.len]);
+                self.program.rules.push(rule);
             } else if self.program.facts.len < self.facted.len {
                 let invariant = self.invariant(self.facted[self.program.facts.len]);
                 self.program.facts.push(invariant);
@@ -229,7 +243,7 @@ impl Lowering {
         let made = Vec(usize)::new();
         for index in 0..self.evaluator.tree.count(list) {
             let node = *self.evaluator.tree.nodes.try_index(self.evaluator.tree.item(list, index)).unwrap();
-            if node.kind == FUNCTION && self.evaluator.tree.declarations.try_index(Function::of(&node).declaration).unwrap().variant != Tree::EMPTY {
+            if node.kind == FUNCTION && self.evaluator.tree.declarations.try_index(Function::of(&node).declaration).unwrap().variant != Tree::EMPTY && self.evaluator.tree.count(self.evaluator.tree.declarations.try_index(Function::of(&node).declaration).unwrap().variant) > Declaration::GET {
                 made.push(self.evaluator.function(Function::of(&node).declaration, scope));
             }
         }
@@ -418,6 +432,7 @@ impl Lowering {
         self.ghost = true;
         self.stating = true;
         let this = self.slot(ty, 0);
+        self.owner = this.slot;
         self.locals.push(Variable { name: "self", operand: Operand::frame(ty, this, false) });
         self.nothing.place = self.slot(self.nothing.ty, 0);
         self.diverged.place = self.slot(self.diverged.ty, 0);
@@ -440,7 +455,96 @@ impl Lowering {
         }
         self.ghost = false;
         self.stating = false;
+        if self.lent {
+            self.views.push(ty);
+        }
+        self.lent = false;
         Routine { slots: self.slots.take(), insts: self.insts.take() }
+    }
+
+    mut method& buried(ty: usize, offset: usize, wanted: usize) -> bool {
+        if ty == wanted && offset == 0 {
+            return false;
+        }
+        let info = *self.evaluator.types.all.try_index(ty).unwrap();
+        if info.kind != TypeInfo::STRUCT {
+            return info.kind == TypeInfo::UNION || info.kind == TypeInfo::ARRAY || info.kind == TypeInfo::ARRAY_HEAD;
+        }
+        let fields = self.evaluator.fields(ty, 0);
+        for i in 0..fields.count {
+            let field = self.evaluator.types.field(fields, i);
+            if field.offset <= offset && offset < field.offset + self.evaluator.types.all.try_index(field.ty).unwrap().size {
+                return self.buried(field.ty, offset - field.offset, wanted);
+            }
+        }
+        false
+    }
+
+    mut method& regards(ty: usize, seen: &mut Vec(usize)) -> bool {
+        if self.views.len == 0 || seen.contains(&ty) {
+            return false;
+        }
+        seen.push(ty);
+        let info = *self.evaluator.types.all.try_index(ty).unwrap();
+        if info.kind == TypeInfo::ARRAY || info.kind == TypeInfo::ARRAY_HEAD || info.is_pointer() {
+            return self.regards(info.of, seen);
+        }
+        for i in 0..(if info.kind == TypeInfo::UNION { info.count } else { 0 }) {
+            if self.regards(*self.evaluator.types.members.try_index(info.of + i).unwrap(), seen) {
+                return true;
+            }
+        }
+        if info.kind != TypeInfo::STRUCT {
+            return false;
+        }
+        if self.views.contains(&ty) {
+            return true;
+        }
+        let fields = self.evaluator.fields(ty, 0);
+        for i in 0..fields.count {
+            if self.regards(self.evaluator.types.field(fields, i).ty, seen) {
+                return true;
+            }
+        }
+        false
+    }
+
+    method& is_view(ty: usize) -> bool {
+        self.views.len != 0 && self.views.contains(&ty)
+    }
+
+    mut method& resident(ty: usize, offset: usize, size: usize) -> usize {
+        if self.views.len == 0 {
+            return 0;
+        }
+        let info = *self.evaluator.types.all.try_index(ty).unwrap();
+        if info.kind == TypeInfo::UNION {
+            for i in 0..info.count {
+                if self.resident(*self.evaluator.types.members.try_index(info.of + i).unwrap(), 0, usize::MAX) != 0 {
+                    return STORED;
+                }
+            }
+        }
+        if info.kind == TypeInfo::ARRAY || info.kind == TypeInfo::ARRAY_HEAD {
+            return if self.resident(info.of, 0, usize::MAX) != 0 { STORED } else { 0 };
+        }
+        if info.kind != TypeInfo::STRUCT {
+            return 0;
+        }
+        if self.views.contains(&ty) {
+            return FRAMED;
+        }
+        let found: usize = 0;
+        let fields = self.evaluator.fields(ty, 0);
+        for i in 0..fields.count {
+            let field = self.evaluator.types.field(fields, i);
+            let wide = self.evaluator.types.all.try_index(field.ty).unwrap().size;
+            if (size == usize::MAX || field.offset < offset + size) && offset < field.offset + wide {
+                let low = if offset > field.offset { offset - field.offset } else { 0 };
+                found = found.max(self.resident(field.ty, low, size));
+            }
+        }
+        found
     }
 
     method& struct_fact(facts: usize, index: usize) -> Fact {
@@ -819,6 +923,16 @@ impl Lowering {
         self.ghost = false;
     }
 
+    mut method& operation(function: usize, operation: Inst, ty: usize, at: usize) {
+        let declaration = self.evaluator.functions.try_index(function).unwrap().declaration;
+        let stated = self.evaluator.tree.count(self.evaluator.tree.declarations.try_index(declaration).unwrap().requires) != 0;
+        if stated && !self.evaluator.ops.try_index(operation.number).unwrap().rule.is_some() {
+            self.evaluator.ops.try_index(operation.number).unwrap().rule = Option(usize)::some(self.ruling.len);
+            self.ruling.push(function);
+        }
+        self.emit(operation, ty, at);
+    }
+
     mut method& loop_facts(first: usize, how: usize) {
         for i in first..self.facts.len {
             self.fact(*self.facts.try_index(i).unwrap(), how);
@@ -1035,7 +1149,17 @@ impl Lowering {
                     self.request(self.evaluator.function(declaration, scope));
                 }
             } else if node.kind == CONST {
+                let mark = self.evaluator.pending.len;
+                self.evaluator.tentative = true;
+                self.evaluator.sweeping = true;
                 let value = self.evaluator.slot(scope, index, Let::of(&node).name, node.at);
+                self.evaluator.tentative = false;
+                self.evaluator.sweeping = false;
+                if self.evaluator.flow == flow::RUNTIME {
+                    self.evaluator.flow = flow::NEXT;
+                    self.evaluator.pending.truncate(mark);
+                    continue;
+                }
                 if value.kind == Value::TYPE && self.evaluator.types.all.try_index(value.id()).unwrap().kind != TypeInfo::TRAIT && self.evaluator.scopes.all.try_index(self.evaluator.types.all.try_index(value.id()).unwrap().scope).unwrap().parent == scope {
                     self.sweep(self.evaluator.types.all.try_index(value.id()).unwrap().scope);
                 }
@@ -1273,10 +1397,13 @@ impl Lowering {
             self.fail(at, "`{self.show(operand.ty)}` cannot be dereferenced");
         }
         let claimed = self.through != "" && !operand.indirect && operand.place == self.local("self").unwrap().place;
-        if self.stating && self.kind(operand.ty) != TypeInfo::OWNED && !claimed {
-            self.fail(at, "a struct's fact reads its own fields, what they own and what one `shared` field points at, never through another reference");
-        }
         let info = self.evaluator.types.all.try_index(operand.ty).unwrap();
+        if self.stating && info.kind != TypeInfo::OWNED && !claimed {
+            if operand.indirect || info.kind != TypeInfo::REF || info.mutable || operand.place.slot != self.owner {
+                self.fail(at, "a struct's fact reads its own fields, what they own, what one `shared` field points at and what a `&const` field borrows, never through another reference");
+            }
+            self.lent = true;
+        }
         let through = info.kind == TypeInfo::OWNED || info.mutable;
         let perfect = operand.perfect && (through || info.is_perfect());
         let inner = Operand::behind(ty, self.peek(operand, at), 0, operand.mutable && through, perfect);
@@ -1547,7 +1674,7 @@ impl Lowering {
         let result_size = self.size(signature.result, at);
         let op = self.evaluator.op_of(function);
         if op != 0 {
-            self.emit(Inst::invoke(Inst::OP, op, list, count, result.place, result_size), returned, at);
+            self.operation(function, Inst::invoke(Inst::OP, op, list, count, result.place, result_size), returned, at);
         } else if self.is_ideal(function) {
             self.fail(at, "`{self.name(function)}` is ideal, so its arguments must be known at compile time");
         } else if self.ghost {

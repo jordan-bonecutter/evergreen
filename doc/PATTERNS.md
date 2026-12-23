@@ -82,6 +82,14 @@ prove. A scrutinee that is not a place (a call, say) is first bound to a
 hidden local. An arm that is a statement (`return`, an assignment) is
 written as a block.
 
+A `match` that is a function's last expression would be a value joined
+over every arm, and a goal through a joined value needs a case split per
+arm. So a function with an `ensures` returns from each arm of its last
+`if` instead, and the promise is proven once per arm from that arm's
+value. This holds for any `if`, not only one a `match` wrote. A `match`
+bound with `let` is still a join: two arms prove, eight do not, and the
+answer is the one given for `if` today, a helper function.
+
 ## The default representation
 
 `pattern { Circle(usize), Square(usize), Empty }` is written out by the
@@ -102,7 +110,9 @@ with, per variant, the members of the contract below (`active` is
 `self.tag == 0`, `take` is `self.payload as usize`, …) and a `drop` that
 drops the payload the tag names. The fields are open: `figure.tag` and
 `figure.payload` are ordinary fields, and a write to either is checked
-against the facts like any other. The type is `Copy` when its payloads are.
+against the facts like any other. The type is `Copy` when its payloads
+are: the `drop` the parser wrote does not by itself make the type an owner,
+where one written by hand does.
 
 ## The contract
 
@@ -200,7 +210,24 @@ uses cannot be written with them yet.
 | Emit | nothing | a compare and a jump per arm |
 
 Compiling the compiler as it was before patterns takes 6800.2M instructions
-with the old compiler and 6803.0M with this one.
+with the old compiler and 6803.0M with this one. An eight-variant pattern
+adds 9.7M to a 114M compile of an empty program, and a `match` over it
+7.1M; the same message type written by hand with an `if` chain adds 8.0M
+for both.
+
+## Converted
+
+| | Before | After |
+|---|---|---|
+| `examples/ui/{shuffle,stopwatch,todo}/message.evg` | 54 lines | 11 |
+| the three `update`s that read them | 47 | 53, each a `match` that covers every message |
+| `std/async/step.evg`, `either.evg` | 68 | 2 |
+| `std/async/one_of.evg` | 40 | 20 |
+
+`Option` and `Result` stay as they are. The seed compiles the compiler,
+the compiler uses both, and the seed does not read `pattern`; and their
+contracts speak of the payload (`ensures result.value == value`), which
+question 5 below leaves to the open fields.
 
 ## Not built, and questions
 

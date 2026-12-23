@@ -106,7 +106,11 @@ impl Parser {
     mut method& attach(items: &Vec(usize)) {
         let names = Vec(usize)::new();
         let bounds = Vec(usize)::new();
-        self.generics(&mut names, &mut bounds);
+        let defaults = Vec(usize)::new();
+        self.generics(&mut names, &mut bounds, &mut defaults);
+        if defaults.len != 0 {
+            self.sources.fail(self.tree.nodes.try_index(defaults[0]).unwrap().at, "an `impl` repeats the type's parameter names; a default goes on the type");
+        }
         for i in 0..bounds.len {
             if self.tree.count(bounds[i]) != 0 {
                 self.sources.fail(self.tree.nodes.try_index(self.tree.item(bounds[i], 0)).unwrap().at, "an `impl` repeats the type's parameter names; a bound goes on the type");
@@ -159,7 +163,8 @@ impl Parser {
         let name = self.name();
         let names = Vec(usize)::new();
         let bounds = Vec(usize)::new();
-        self.generics(&mut names, &mut bounds);
+        let defaults = Vec(usize)::new();
+        self.generics(&mut names, &mut bounds, &mut defaults);
         self.bodiless = true;
         let items = self.members(Tree::EMPTY);
         self.bodiless = false;
@@ -167,7 +172,7 @@ impl Parser {
         if names.len == 0 {
             return self.tree.add(Node { kind: CONST, at: at, payload: Let { name: name, annotation: NONE, value: made } });
         }
-        let declaration = self.template(name, &names, &bounds, made, "type", at);
+        let declaration = self.template(name, &names, &bounds, &defaults, made, "type", at);
         self.tree.add(Node { kind: FUNCTION, at: at, payload: Function { declaration: declaration } })
     }
 
@@ -221,7 +226,7 @@ impl Parser {
         }
     }
 
-    mut method& generics(names: &mut Vec(usize), bounds: &mut Vec(usize)) {
+    mut method& generics(names: &mut Vec(usize), bounds: &mut Vec(usize), defaults: &mut Vec(usize)) {
         if !self.eat("<") {
             return;
         }
@@ -245,6 +250,11 @@ impl Parser {
                 }
             }
             bounds.push(self.tree.list(&wanted));
+            if self.eat("=") {
+                defaults.push(self.binary(UNION, false));
+            } else if defaults.len != 0 {
+                self.sources.fail(at, "a type parameter with a default comes after those without");
+            }
             if !self.is(">") && !self.is(">>") {
                 self.expect(",");
             }
@@ -327,23 +337,24 @@ impl Parser {
         false
     }
 
-    mut method& template(name: str, names: &Vec(usize), bounds: &Vec(usize), value: usize, makes: str, at: usize) -> usize {
+    mut method& template(name: str, names: &Vec(usize), bounds: &Vec(usize), defaults: &Vec(usize), value: usize, makes: str, at: usize) -> usize {
         let body = self.tree.add(Node { kind: BLOCK, at: at, payload: Block { statements: Tree::EMPTY, tail: value } });
         let result = self.tree.add(Node { kind: NAME, at: at, payload: Named { name: makes } });
         let parameters = self.tree.list(names);
         let bound = self.tree.list(bounds);
-        self.tree.declare(Declaration { name: name, ideal: true, parameters: parameters, result: result, requires: Tree::EMPTY, ensures: Tree::EMPTY, body: body, is_op: false, trusted: false, at: at, generic: true, bounds: bound, apart: false, prop: false, lemma: false, captures: false, variant: Tree::EMPTY })
+        self.tree.declare(Declaration { name: name, ideal: true, parameters: parameters, result: result, requires: Tree::EMPTY, ensures: Tree::EMPTY, body: body, is_op: false, trusted: false, at: at, generic: true, bounds: bound, defaults: if defaults.len == 0 { Tree::EMPTY } else { self.tree.list(defaults) }, apart: false, prop: false, lemma: false, captures: false, variant: Tree::EMPTY })
     }
 
     mut method& generic_type(at: usize) -> usize {
         let name = self.name();
         let names = Vec(usize)::new();
         let bounds = Vec(usize)::new();
-        self.generics(&mut names, &mut bounds);
+        let defaults = Vec(usize)::new();
+        self.generics(&mut names, &mut bounds, &mut defaults);
         self.expect("=");
         let value = self.defined();
         self.expect(";");
-        let declaration = self.template(name, &names, &bounds, value, "type", at);
+        let declaration = self.template(name, &names, &bounds, &defaults, value, "type", at);
         self.tree.add(Node { kind: FUNCTION, at: at, payload: Function { declaration: declaration } })
     }
 
@@ -440,7 +451,7 @@ impl Parser {
 
     mut method& generated(name: str, parameters: &Vec(usize), result: usize, body: usize, at: usize) -> usize {
         let list = self.tree.list(parameters);
-        let declaration = self.tree.declare(Declaration { name: name, ideal: false, parameters: list, result: result, requires: Tree::EMPTY, ensures: Tree::EMPTY, body: body, is_op: false, trusted: false, at: at, generic: false, bounds: Tree::EMPTY, apart: false, prop: false, lemma: false, captures: false, variant: Tree::EMPTY });
+        let declaration = self.tree.declare(Declaration { name: name, ideal: false, parameters: list, result: result, defaults: Tree::EMPTY, requires: Tree::EMPTY, ensures: Tree::EMPTY, body: body, is_op: false, trusted: false, at: at, generic: false, bounds: Tree::EMPTY, apart: false, prop: false, lemma: false, captures: false, variant: Tree::EMPTY });
         self.tree.add(Node { kind: FUNCTION, at: at, payload: Function { declaration: declaration } })
     }
 
@@ -732,7 +743,7 @@ impl Parser {
         let body = self.expression();
         self.expect(";");
         let list = self.tree.list(&parameters);
-        let declaration = self.tree.declare(Declaration { name: name, ideal: false, parameters: list, result: NONE, requires: Tree::EMPTY, ensures: Tree::EMPTY, body: body, is_op: false, trusted: false, at: at, generic: false, bounds: Tree::EMPTY, apart: false, prop: true, lemma: false, captures: false, variant: Tree::EMPTY });
+        let declaration = self.tree.declare(Declaration { name: name, ideal: false, parameters: list, result: NONE, requires: Tree::EMPTY, ensures: Tree::EMPTY, body: body, is_op: false, trusted: false, at: at, generic: false, bounds: Tree::EMPTY, defaults: Tree::EMPTY, apart: false, prop: true, lemma: false, captures: false, variant: Tree::EMPTY });
         self.tree.add(Node { kind: FUNCTION, at: at, payload: Function { declaration: declaration } })
     }
 
@@ -776,7 +787,8 @@ impl Parser {
         let name = if self.is("(") { "" } else { self.name() };
         let names = Vec(usize)::new();
         let bounds = Vec(usize)::new();
-        self.generics(&mut names, &mut bounds);
+        let defaults = Vec(usize)::new();
+        self.generics(&mut names, &mut bounds, &mut defaults);
         self.expect("(");
         let parameters = Vec(usize)::new();
         if receiver != NONE {
@@ -810,12 +822,15 @@ impl Parser {
         let list = self.tree.list(&parameters);
         let required = self.tree.list(&requires);
         let ensured = self.tree.list(&ensures);
-        let declaration = self.tree.declare(Declaration { name: name, ideal: ideal, parameters: list, result: result, requires: required, ensures: ensured, body: body, is_op: is_op, trusted: trusted, at: at, generic: false, bounds: Tree::EMPTY, apart: apart, prop: false, lemma: false, captures: false, variant: Tree::EMPTY });
+        let declaration = self.tree.declare(Declaration { name: name, ideal: ideal, parameters: list, result: result, requires: required, ensures: ensured, body: body, is_op: is_op, trusted: trusted, at: at, generic: false, bounds: Tree::EMPTY, defaults: Tree::EMPTY, apart: apart, prop: false, lemma: false, captures: false, variant: Tree::EMPTY });
         if names.len == 0 {
             return declaration;
         }
+        if defaults.len != 0 {
+            self.sources.fail(self.tree.nodes.try_index(defaults[0]).unwrap().at, "a function's type parameters are told from its arguments; only a type or a trait gives one a default");
+        }
         let made = self.tree.add(Node { kind: FUNCTION, at: at, payload: Function { declaration: declaration } });
-        self.template(name, &names, &bounds, made, "fn", at)
+        self.template(name, &names, &bounds, &defaults, made, "fn", at)
     }
 
     mut method& parameter() -> usize {
