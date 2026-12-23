@@ -1,0 +1,81 @@
+const PASS1_BITS = 2;
+const CONST_BITS = 13;
+const FIX_0_298631336: i64 = 2446;
+const FIX_0_390180644: i64 = 3196;
+const FIX_0_541196100: i64 = 4433;
+const FIX_0_765366865: i64 = 6270;
+const FIX_0_899976223: i64 = 7373;
+const FIX_1_175875602: i64 = 9633;
+const FIX_1_501321110: i64 = 12299;
+const FIX_1_847759065: i64 = 15137;
+const FIX_1_961570560: i64 = 16069;
+const FIX_2_053119869: i64 = 16819;
+const FIX_2_562915447: i64 = 20995;
+const FIX_3_072711026: i64 = 25172;
+
+type Eight = struct {
+    values: array(i64, 8);
+};
+
+fn descaled(value: i64, shift: i64) -> i64 {
+    (value + (1 << (shift - 1))) >> shift
+}
+
+fn line(d: Eight, first: bool) -> Eight {
+    let v = d.values;
+    let t0 = v[0] + v[7];
+    let t7 = v[0] - v[7];
+    let t1 = v[1] + v[6];
+    let t6 = v[1] - v[6];
+    let t2 = v[2] + v[5];
+    let t5 = v[2] - v[5];
+    let t3 = v[3] + v[4];
+    let t4 = v[3] - v[4];
+    let t10 = t0 + t3;
+    let t13 = t0 - t3;
+    let t11 = t1 + t2;
+    let t12 = t1 - t2;
+    let shift: i64 = if first { CONST_BITS - PASS1_BITS } else { CONST_BITS + PASS1_BITS };
+    let z1 = (t12 + t13) * FIX_0_541196100;
+    let z2 = t4 + t7;
+    let z3 = t5 + t6;
+    let z4 = t4 + t6;
+    let z5 = t5 + t7;
+    let z6 = (z4 + z5) * FIX_1_175875602;
+    let q1 = z2 * -FIX_0_899976223;
+    let q2 = z3 * -FIX_2_562915447;
+    let q3 = z4 * -FIX_1_961570560 + z6;
+    let q4 = z5 * -FIX_0_390180644 + z6;
+    let even0 = if first { (t10 + t11) << PASS1_BITS } else { descaled(t10 + t11, PASS1_BITS) };
+    let even4 = if first { (t10 - t11) << PASS1_BITS } else { descaled(t10 - t11, PASS1_BITS) };
+    Eight { values: [
+        even0,
+        descaled(t7 * FIX_1_501321110 + q1 + q4, shift),
+        descaled(z1 + t13 * FIX_0_765366865, shift),
+        descaled(t6 * FIX_3_072711026 + q2 + q3, shift),
+        even4,
+        descaled(t5 * FIX_2_053119869 + q2 + q4, shift),
+        descaled(z1 - t12 * FIX_1_847759065, shift),
+        descaled(t4 * FIX_0_298631336 + q1 + q3, shift),
+    ] }
+}
+
+fn forward(samples: &array(i64, 64)) -> array(i64, 64) {
+    let work: array(i64, 64) = [0; 64];
+    for r in 0..8 {
+        let row = Eight { values: [samples[8 * r], samples[8 * r + 1], samples[8 * r + 2], samples[8 * r + 3], samples[8 * r + 4], samples[8 * r + 5], samples[8 * r + 6], samples[8 * r + 7]] };
+        let done = line(row, true);
+        for c in 0..8 {
+            work[8 * r + c] = done.values[c];
+        }
+    }
+    let out: array(i64, 64) = [0; 64];
+    for c in 0..8 {
+        let column = Eight { values: [work[c], work[8 + c], work[16 + c], work[24 + c], work[32 + c], work[40 + c], work[48 + c], work[56 + c]] };
+        let done = line(column, false);
+        for r in 0..8 {
+            out[8 * r + c] = done.values[r];
+        }
+    }
+    out
+}

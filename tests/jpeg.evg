@@ -8,6 +8,8 @@ use jpeg_files::fixtures::WIDE_FULL;
 use jpeg_files::fixtures::WIDE_HALVED;
 use std::image::error::Error;
 use std::image::image::Image;
+use std::image::format::Format;
+use std::jpeg::encoder::encode;
 use std::jpeg::jpeg::decode;
 use std::jpeg::jpeg::decode_replicated;
 
@@ -112,6 +114,24 @@ fn main() {
     if printed.ok {
         let image = printed.unwrap();
         print("cmyk: {image.width}x{image.height}, first pixel {image.pixel(0, 0)[0]} {image.pixel(0, 0)[1]} {image.pixel(0, 0)[2]}, last {image.pixel(19, 9)[0]} {image.pixel(19, 9)[1]} {image.pixel(19, 9)[2]}\n");
+    }
+    let ramp = Vec(u8)::new();
+    for y in 0..18 {
+        for x in 0..40 {
+            for channel in 0..3 {
+                ramp.push(source(x, y, channel, false) as u8);
+            }
+        }
+    }
+    let picture = Image::from_bytes(40, 18, Format::RGB, ramp).unwrap();
+    let halved_file = encode(&picture, 100, true, true).unwrap();
+    let full_file = encode(&picture, 100, false, true).unwrap();
+    print("encoded 4:2:0 as cjpeg does: {yes(halved_file.as_str() == str { data: &wide_halved[0..430], len: 430 })}\n");
+    print("encoded 4:4:4 as cjpeg does: {yes(full_file.as_str() == str { data: &wide_full[0..427], len: 427 })}\n");
+    let plain = encode(&picture, 75, true, false).unwrap();
+    let back = decode(plain.as_str());
+    if back.ok {
+        print("quality 75 standard tables: {plain.len()} bytes, at most {largest_difference(&back.unwrap(), false)} from the source\n");
     }
     let progressive: array(u8, 719) = PROGRESSIVE;
     show("progressive with restarts", str { data: &progressive[0..719], len: 719 }, false);
