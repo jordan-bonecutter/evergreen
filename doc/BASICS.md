@@ -534,8 +534,9 @@ A shift count is taken modulo 32 for an integer of up to 4 bytes and modulo
 64 for one of 8, on every machine: a `u32` or a `u8` 1 shifted left by 33 is 2, as
 wasm32 does it and x86_64's 32-bit shifts do.
 
-An unsigned integer also has `trailing_zeros()`, one instruction on both
-machines (`tzcnt`, which needs BMI1, and `ctz`); 0 gives the type's width.
+An unsigned integer also has `trailing_zeros()` and `leading_zeros()`, one
+instruction on both machines (`tzcnt` and `lzcnt`, which need BMI1 and LZCNT,
+and `ctz`, `clz`); 0 gives the type's width.
 
 A literal takes the type its context expects. The type turns it into bytes
 with `ideal fn from_literal(value: Integer) -> list(Byte)`, and a string
@@ -569,6 +570,7 @@ unsigned lanes, the lowest first. The machine defines them, like the integers.
 | `pair_products(u16x8, u16x8) -> u32x4` | lanes multiplied as signed numbers, each two products added |
 | `matching(u8x16, u8x16) -> u16` | bit `i` is set where the bytes `i` are equal |
 | `multiply_high`, `multiply_low` (`u16x8`) | the high or low 16 bits of each signed product |
+| `multiply_high_unsigned` (`u16x8`) | the high 16 bits of each unsigned product |
 | `narrow_pairs(u32x4, u32x4) -> u16x8`, `narrow_words(u16x8, u16x8) -> u8x16`, `narrow_words_unsigned` | signed lanes saturated to half the width, the first argument's lanes first |
 | `interleave_low_bytes`, `_words`, `_pairs`, `_halves`, and `interleave_high_…` | the low (or high) lanes of two vectors, alternating |
 | `shift_right_signed_words(v, count)`, `_pairs`, `shift_left_…`, `shift_right_…` | each lane shifted; a literal count is one instruction |

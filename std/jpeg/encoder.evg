@@ -1,28 +1,34 @@
 use std::image::encoded::Encoded;
 use std::image::error::Error;
 use std::image::image::Image;
-use std::jpeg::coding::Coding;
-use std::jpeg::block::ZIGZAG;
+use std::jpeg::band::Band;
+use std::jpeg::blocks::Blocks;
+use std::jpeg::coded::Coded;
 use std::jpeg::codes::Codes;
+use std::jpeg::coding::Coding;
+use std::jpeg::counts::Counts;
+use std::jpeg::entropy::*;
 use std::jpeg::forward::forward_block;
-use std::jpeg::weights::Weights;
 use std::jpeg::optimal::optimal;
+use std::jpeg::quantizer::Quantizer;
+use std::jpeg::raster::Raster;
+use std::jpeg::separation::halved;
+use std::jpeg::separation::separated;
 use std::jpeg::sink::Sink;
 use std::jpeg::spec::*;
-use std::zeroed::zeroed;
-
-const END_OF_BLOCK = 0;
-const RUN_OF_SIXTEEN = 0xf0;
+use std::jpeg::weights::Weights;
 
 type Encoder = struct {
     width: usize;
     height: usize;
     halved: bool;
-    planes: Vec(Vec(u8));
-    widths: Vec(usize);
-    quants: Vec(Vec(u16));
-    divisors: array(u64, 128);
-    magics: array(u64, 128);
+    components: usize;
+    rasters: Vec(Raster);
+    sources: array(usize, 4);
+    firsts: array(usize, 4);
+    steps: Vec(Vec(u16));
+    luma: Quantizer;
+    chroma: Quantizer;
     weights: Weights;
     half: u32x4;
 };
@@ -36,232 +42,12 @@ fn scaled(base: str, quality: usize) -> Vec(u16) where quality >= 1 && quality <
     table
 }
 
-fn magnitude(value: i64) -> u64 {
-    let size: u64 = 0;
-    let rest = if value < 0 { -value } else { value };
-    while rest > 0 {
-        size += 1;
-        rest = rest >> 1;
-    }
-    size
-}
-
-fn put_value(sink: &mut Sink, value: i64, size: u64) {
-    if size > 0 {
-        sink.put((if value < 0 { value - 1 } else { value }) as u32, size);
-    }
-}
-
-fn count_block(block: &array(i64, 64), prediction: &mut i64, counts: &mut Vec(u64), base: usize) {
-    let size = magnitude(block[0] - *prediction);
-    *prediction = block[0];
-    *counts.try_index(base + (size as usize & 255)).unwrap() += 1;
-    let run: usize = 0;
-    for at in 1..64 {
-        let value = block[at];
-        if value == 0 {
-            run += 1;
-            continue;
-        }
-        while run > 15 {
-            *counts.try_index(base + 256 + RUN_OF_SIXTEEN).unwrap() += 1;
-            run -= 16;
-        }
-        *counts.try_index(base + 256 + (((run << 4) | magnitude(value) as usize) & 255)).unwrap() += 1;
-        run = 0;
-    }
-    if run > 0 {
-        *counts.try_index(base + 256 + END_OF_BLOCK).unwrap() += 1;
-    }
-}
-
-fn put_block(sink: &mut Sink, block: &array(i64, 64), prediction: &mut i64, dc: &Codes, ac: &Codes) {
-    let difference = block[0] - *prediction;
-    *prediction = block[0];
-    let size = magnitude(difference);
-    let first = size as usize & 255;
-    sink.put(dc.codes[first] as u32, dc.sizes[first] as u64);
-    put_value(sink, difference, size);
-    let run: usize = 0;
-    for at in 1..64 {
-        let value = block[at];
-        if value == 0 {
-            run += 1;
-            continue;
-        }
-        while run > 15 {
-            sink.put(ac.codes[RUN_OF_SIXTEEN] as u32, ac.sizes[RUN_OF_SIXTEEN] as u64);
-            run -= 16;
-        }
-        let bits = magnitude(value);
-        let symbol = ((run << 4) | bits as usize) & 255;
-        sink.put(ac.codes[symbol] as u32, ac.sizes[symbol] as u64);
-        put_value(sink, value, bits);
-        run = 0;
-    }
-    if run > 0 {
-        sink.put(ac.codes[END_OF_BLOCK] as u32, ac.sizes[END_OF_BLOCK] as u64);
-    }
-}
-
 fn put_marker(out: &mut String, marker: u8, payload: str) {
     out.push(0xff);
     out.push(marker);
     out.push(((payload.len + 2) >> 8) as u8);
     out.push((payload.len + 2) as u8);
     out.push_str(payload);
-}
-
-fn padded(full: &Vec(u8), width: usize, height: usize, columns: usize, rows: usize) -> Vec(u8) {
-    let plane = String::new();
-    plane.bytes.reserve(columns * rows);
-    let all = if full.len == 0 { "" } else { str { data: &full.data[0..full.len] as &array_head(u8), len: full.len } };
-    for y in 0..rows {
-        let line = all.try_slice(y.min(height - 1) * width, y.min(height - 1) * width + width).unwrap();
-        plane.push_str(line.try_slice(0, width.min(columns)).unwrap());
-        for x in width..columns {
-            plane.push(line[width - 1]);
-        }
-    }
-    plane.bytes
-}
-
-impl Encoder {
-    mut method& add(full: &Vec(u8), width: usize, height: usize, halve: bool) {
-        let component = self.planes.len;
-        let columns = self.block_columns(component) * 8;
-        let rows = self.block_rows(component) * 8;
-        if halve {
-            let small = halved_plane(full, width, height, columns);
-            self.planes.push(padded(&small, columns, (height + 1) / 2, columns, rows));
-        } else {
-            self.planes.push(padded(full, width, height, columns, rows));
-        }
-        self.widths.push(columns);
-    }
-
-    method& components() -> usize {
-        self.planes.len
-    }
-
-    method& across(component: usize) -> usize {
-        if self.halved && component == 0 { 2 } else { 1 }
-    }
-
-    method& mcu_columns() -> usize {
-        let side: usize = if self.halved { 16 } else { 8 };
-        (self.width + side - 1) / side
-    }
-
-    method& mcu_rows() -> usize {
-        let side: usize = if self.halved { 16 } else { 8 };
-        (self.height + side - 1) / side
-    }
-
-    method& block_columns(component: usize) -> usize {
-        let samples = if self.halved && component > 0 { (self.width + 1) / 2 } else { self.width };
-        (samples + 7) / 8
-    }
-
-    method& block_rows(component: usize) -> usize {
-        let samples = if self.halved && component > 0 { (self.height + 1) / 2 } else { self.height };
-        (samples + 7) / 8
-    }
-
-    method& quantized(component: usize, column: usize, row: usize, into: &mut array(i64, 64)) {
-        let plane = self.planes.try_index(component).unwrap();
-        let all = if plane.len == 0 { "" } else { str { data: &plane.data[0..plane.len] as &array_head(u8), len: plane.len } };
-        let coefficients: array(i16, 64) = [0; 64];
-        forward_block(all, *self.widths.try_index(component).unwrap(), column, row, &self.weights, self.half, &mut coefficients);
-        let table: usize = if component == 0 { 0 } else { 64 };
-        for at in 0..64 {
-            let value = coefficients[(ZIGZAG[at] & 63) as usize] as i64;
-            let size = (if value < 0 { -value } else { value }) as u64 + self.divisors[table + at] / 2;
-            let rounded = ((size * self.magics[table + at]) >> 48) as i64;
-            into[at] = if value < 0 { -rounded } else { rounded };
-        }
-    }
-
-    mut method& divide() {
-        for table in 0..2 {
-            let quant = self.quants.try_index(table).unwrap();
-            for at in 0..64 {
-                let divisor = (*quant.try_index(at).unwrap() as u64 * 8).max(1);
-                self.divisors[64 * table + at] = divisor;
-                self.magics[64 * table + at] = ((1 << 48) + divisor - 1) / divisor;
-            }
-        }
-    }
-
-    method& walk(sink: &mut Sink, counts: &mut Vec(u64), codes: &Vec(Codes), counting: bool) {
-        let predictions = Vec(i64)::filled(0, self.components());
-        let block: array(i64, 64) = [0; 64];
-        for mcu_row in 0..self.mcu_rows() {
-            for mcu_column in 0..self.mcu_columns() {
-                for component in 0..self.components() {
-                    let side = self.across(component);
-                    let last_dc = *predictions.try_index(component).unwrap();
-                    for dy in 0..side {
-                        for dx in 0..side {
-                            let column = mcu_column * side + dx;
-                            let row = mcu_row * side + dy;
-                            if column < self.block_columns(component) && row < self.block_rows(component) {
-                                self.quantized(component, column, row, &mut block);
-                            } else {
-                                block = [0; 64];
-                                block[0] = last_dc;
-                            }
-                            last_dc = block[0];
-                            let table: usize = if component == 0 { 0 } else { 1 };
-                            self.entropy(sink, &block, predictions.try_index(component).unwrap(), counts, codes, table, counting);
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    method& entropy(sink: &mut Sink, block: &array(i64, 64), prediction: &mut i64, counts: &mut Vec(u64), codes: &Vec(Codes), table: usize, counting: bool) {
-        if counting {
-            count_block(block, prediction, counts, 512 * table);
-        } else {
-            put_block(sink, block, prediction, codes.try_index(2 * table).unwrap(), codes.try_index(2 * table + 1).unwrap());
-        }
-    }
-}
-
-fn luma_of(r: i64, g: i64, b: i64) -> u8 {
-    ((19595 * r + 38470 * g + 7471 * b + 32768) >> 16) as u8
-}
-
-fn blue_of(r: i64, g: i64, b: i64) -> u8 {
-    ((-11059 * r - 21709 * g + 32768 * b + (128 << 16) + 32767) >> 16) as u8
-}
-
-fn red_of(r: i64, g: i64, b: i64) -> u8 {
-    ((32768 * r - 27439 * g - 5329 * b + (128 << 16) + 32767) >> 16) as u8
-}
-
-fn halved_plane(full: &Vec(u8), width: usize, height: usize, columns: usize) -> Vec(u8) {
-    let rows = (height + 1) / 2;
-    let plane = zeroed(rows * columns);
-    let all = if full.len == 0 { "" } else { str { data: &full.data[0..full.len] as &array_head(u8), len: full.len } };
-    for y in 0..rows {
-        let top = all.try_slice((2 * y).min(height - 1) * width, (2 * y).min(height - 1) * width + width).unwrap();
-        let bottom = all.try_slice((2 * y + 1).min(height - 1) * width, (2 * y + 1).min(height - 1) * width + width).unwrap();
-        let out = y * columns;
-        if width == 0 || out > plane.len || plane.len - out < columns {
-            return plane;
-        }
-        fact room = out <= plane.len && plane.len - out >= columns;
-        for x in 0..columns {
-            let left = (2 * x).min(width - 1);
-            let right = (2 * x + 1).min(width - 1);
-            let sum = top[left] as usize + top[right] as usize + bottom[left] as usize + bottom[right] as usize;
-            plane[out + x] = ((sum + 1 + x % 2) >> 2) as u8;
-        }
-    }
-    plane
 }
 
 fn standard(which: usize) -> Codes {
@@ -280,78 +66,153 @@ fn standard(which: usize) -> Codes {
     }
 }
 
-fn encode(image: &Image, quality: usize, halved: bool, coding: Coding) -> Encoded {
-    let width = image.width;
-    let height = image.height;
-    if quality < 1 || quality > 100 {
-        return Encoded::err(Error::QUALITY);
-    }
-    if width == 0 || height == 0 {
-        return Encoded::err(Error::EMPTY);
-    }
-    if width > 65535 || height > 65535 {
-        return Encoded::err(Error::OVERSIZED);
-    }
-    let channels = image.format.channels;
-    let grey = channels < 3;
-    let count = width * height;
-    let luma = zeroed(count);
-    let blue = zeroed(if grey { 0 } else { count });
-    let red = zeroed(if grey { 0 } else { count });
-    let pixels = image.pixels();
-    if pixels.len / channels < count {
-        return Encoded::err(Error::DATA);
-    }
-    fact sizes = luma.len == count && (grey || (blue.len == count && red.len == count));
-    for index in 0..count {
-        let at = index * channels;
-        if grey {
-            luma[index] = pixels[at];
-        } else {
-            let r = pixels[at] as i64;
-            let g = pixels[at + 1] as i64;
-            let b = pixels[at + 2] as i64;
-            luma[index] = luma_of(r, g, b);
-            blue[index] = blue_of(r, g, b);
-            red[index] = red_of(r, g, b);
-        }
-    }
-    let luma_quant: array(u8, 64) = LUMA_QUANT;
-    let chroma_quant: array(u8, 64) = CHROMA_QUANT;
-    let encoder = Encoder { width: width, height: height, halved: halved && !grey, planes: Vec(Vec(u8))::new(), widths: Vec(usize)::new(), quants: Vec(Vec(u16))::new(), divisors: [1; 128], magics: [0; 128], weights: Weights::new(), half: u32x4::splat(16384) };
-    encoder.quants.push(scaled(str { data: &luma_quant[0..64], len: 64 }, quality));
-    encoder.quants.push(scaled(str { data: &chroma_quant[0..64], len: 64 }, quality));
-    encoder.divide();
-    encoder.add(&luma, width, height, false);
-    if !grey {
-        encoder.add(&blue, width, height, encoder.halved);
-        encoder.add(&red, width, height, encoder.halved);
-    }
-    let codes = Vec(Codes)::new();
-    let counts = Vec(u64)::filled(0, 1024);
-    let sink = Sink::new();
-    if coding == Coding::OPTIMISED {
-        encoder.walk(&mut sink, &mut counts, &codes, true);
-        for table in 0..4 {
-            let these = Vec(u64)::new();
-            for symbol in 0..256 {
-                these.push(*counts.try_index(256 * table + symbol).unwrap());
-            }
-            let spec = optimal(&these);
-            codes.push(Codes::of(spec.as_str()));
-        }
-    } else {
-        for table in 0..4 {
-            codes.push(standard(table));
-        }
-    }
-    encoder.walk(&mut sink, &mut counts, &codes, false);
-    sink.flush();
-    Encoded::ok(encoder.file(&codes, sink.out.as_str()))
-}
-
 impl Encoder {
-    method& file(codes: &Vec(Codes), data: str) -> String {
+    method& components() -> usize {
+        self.components
+    }
+
+    method& band(component: usize, top: usize) -> Band {
+        let at = component & 3;
+        self.rasters.try_index(self.sources[at]).expect("every component has a raster").band(self.firsts[at] + top)
+    }
+
+    method& side() -> usize ensures result >= 8 {
+        if self.halved { 16 } else { 8 }
+    }
+
+    method& mcu_rows() -> usize {
+        (self.height + self.side() - 1) / self.side()
+    }
+
+    method& coded(band: &Band, x: usize, quantizer: &Quantizer, blocks: &mut Blocks) -> i64 where x <= band.width && band.width - x >= 8 {
+        blocks.add(&forward_block(band, x, &self.weights, self.half), quantizer)
+    }
+
+    method& luma_block(band: &Band, x: usize, column: usize, row: usize, last: i64, blocks: &mut Blocks) -> i64 where x <= band.width && band.width - x >= 8 {
+        if column < (self.width + 7) / 8 && row < (self.height + 7) / 8 {
+            return self.coded(band, x, &self.luma, blocks);
+        }
+        blocks.repeat(last);
+        last
+    }
+
+    method& full_row(mcu_row: usize, blocks: &mut Blocks) {
+        let luma = self.band(0, 8 * mcu_row);
+        let x: usize = 0;
+        if self.components() < 3 {
+            while x <= luma.width && luma.width - x >= 8 {
+                self.coded(&luma, x, &self.luma, blocks);
+                x += 8;
+            }
+            return;
+        }
+        let blue = self.band(1, 8 * mcu_row);
+        let red = self.band(2, 8 * mcu_row);
+        while x <= luma.width && luma.width - x >= 8 && x <= blue.width && blue.width - x >= 8 && x <= red.width && red.width - x >= 8 {
+            self.coded(&luma, x, &self.luma, blocks);
+            self.coded(&blue, x, &self.chroma, blocks);
+            self.coded(&red, x, &self.chroma, blocks);
+            x += 8;
+        }
+    }
+
+    method& halved_row(mcu_row: usize, last: &mut i64, blocks: &mut Blocks) {
+        if self.components() < 3 {
+            return;
+        }
+        let upper = self.band(0, 16 * mcu_row);
+        let lower = self.band(0, 16 * mcu_row + 8);
+        let blue = self.band(1, 8 * mcu_row);
+        let red = self.band(2, 8 * mcu_row);
+        let x: usize = 0;
+        let chroma: usize = 0;
+        let column: usize = 0;
+        while x <= upper.width && upper.width - x >= 16 && x <= lower.width && lower.width - x >= 16
+            && chroma <= blue.width && blue.width - chroma >= 8 && chroma <= red.width && red.width - chroma >= 8 {
+            *last = self.luma_block(&upper, x, column, 2 * mcu_row, *last, blocks);
+            *last = self.luma_block(&upper, x + 8, column + 1, 2 * mcu_row, *last, blocks);
+            *last = self.luma_block(&lower, x, column, 2 * mcu_row + 1, *last, blocks);
+            *last = self.luma_block(&lower, x + 8, column + 1, 2 * mcu_row + 1, *last, blocks);
+            self.coded(&blue, chroma, &self.chroma, blocks);
+            self.coded(&red, chroma, &self.chroma, blocks);
+            x += 16;
+            chroma += 8;
+            column += 2;
+        }
+    }
+
+    method& walk() -> Vec(Coded) {
+        let blocks = Blocks::new();
+        let last: i64 = 0;
+        for mcu_row in 0..self.mcu_rows() {
+            if self.halved {
+                self.halved_row(mcu_row, &mut last, &mut blocks);
+            } else {
+                self.full_row(mcu_row, &mut blocks);
+            }
+        }
+        blocks.coded
+    }
+
+    method& slots() -> array(usize, 8) {
+        if self.halved { [0, 0, 0, 0, 1, 2, 0, 0] } else { [0, 1, 2, 0, 0, 0, 0, 0] }
+    }
+
+    method& per_mcu() -> usize {
+        if self.halved { 6 } else { self.components() }
+    }
+
+    method& count(blocks: &Vec(Coded)) -> Vec(Codes) {
+        let luma = Counts::new();
+        let chroma = Counts::new();
+        let predictions: array(i64, 4) = [0; 4];
+        let slots = self.slots();
+        let per = self.per_mcu();
+        let slot: usize = 0;
+        for at in 0..blocks.len {
+            let coded = &blocks[at];
+            let component = slots[slot & 7] & 3;
+            if component == 0 {
+                count_block(&mut luma, &coded.block, coded.mask, predictions[component]);
+            } else {
+                count_block(&mut chroma, &coded.block, coded.mask, predictions[component]);
+            }
+            predictions[component] = coded.block[0] as i64;
+            slot += 1;
+            if slot == per {
+                slot = 0;
+            }
+        }
+        let codes = Vec(Codes)::new();
+        codes.push(Codes::of(optimal(&luma.of(true)).as_str()));
+        codes.push(Codes::of(optimal(&luma.of(false)).as_str()));
+        codes.push(Codes::of(optimal(&chroma.of(true)).as_str()));
+        codes.push(Codes::of(optimal(&chroma.of(false)).as_str()));
+        codes
+    }
+
+    method& put(blocks: &Vec(Coded), sink: &mut Sink, luma_dc: &Codes, luma_ac: &Codes, chroma_dc: &Codes, chroma_ac: &Codes) {
+        let predictions: array(i64, 4) = [0; 4];
+        let slots = self.slots();
+        let per = self.per_mcu();
+        let slot: usize = 0;
+        for at in 0..blocks.len {
+            let coded = &blocks[at];
+            let component = slots[slot & 7] & 3;
+            if component == 0 {
+                put_block(sink, &coded.block, coded.mask, predictions[component], luma_dc, luma_ac);
+            } else {
+                put_block(sink, &coded.block, coded.mask, predictions[component], chroma_dc, chroma_ac);
+            }
+            predictions[component] = coded.block[0] as i64;
+            slot += 1;
+            if slot == per {
+                slot = 0;
+            }
+        }
+    }
+
+    method& header(codes: &Vec(Codes)) -> String {
         let out = String::new();
         out.push(0xff);
         out.push(0xd8);
@@ -359,16 +220,16 @@ impl Encoder {
         put_marker(&mut out, 0xe0, str { data: &jfif[0..14], len: 14 });
         let extended = false;
         for table in 0..self.components().min(2) {
-            let quant = self.quants.try_index(table).unwrap();
+            let steps = self.steps.try_index(table).unwrap();
             let wide = false;
-            for at in 0..quant.len {
-                wide = wide || *quant.try_index(at).unwrap() > 255;
+            for at in 0..steps.len {
+                wide = wide || steps[at] > 255;
             }
             extended = extended || wide;
             let payload = String::new();
             payload.push((table | if wide { 16 } else { 0 }) as u8);
-            for at in 0..quant.len {
-                let step = *quant.try_index(at).unwrap();
+            for at in 0..steps.len {
+                let step = steps[at];
                 if wide {
                     payload.push((step >> 8) as u8);
                 }
@@ -407,9 +268,74 @@ impl Encoder {
         scan.push(63);
         scan.push(0);
         put_marker(&mut out, 0xda, scan.as_str());
-        out.push_str(data);
-        out.push(0xff);
-        out.push(0xd9);
         out
     }
+}
+
+fn encode(image: &Image, quality: usize, halved: bool, coding: Coding) -> Encoded {
+    let width = image.width;
+    let height = image.height;
+    if quality < 1 || quality > 100 {
+        return Encoded::err(Error::QUALITY);
+    }
+    if width == 0 || height == 0 {
+        return Encoded::err(Error::EMPTY);
+    }
+    if width > 65535 || height > 65535 {
+        return Encoded::err(Error::OVERSIZED);
+    }
+    if image.pixels().len / image.format.channels < width * height {
+        return Encoded::err(Error::DATA);
+    }
+    let grey = image.format.channels < 3;
+    let halving = halved && !grey;
+    let side: usize = if halving { 16 } else { 8 };
+    let rows = side * ((height + side - 1) / side);
+    let full = separated(image, grey, side * ((width + side - 1) / side), rows);
+    let rasters = Vec(Raster)::new();
+    let sources: array(usize, 4) = [0; 4];
+    let firsts: array(usize, 4) = [0, rows, 2 * rows, 0];
+    if halving {
+        let blue = halved(&full, rows, rows, height);
+        let red = halved(&full, 2 * rows, rows, height);
+        rasters.push(full);
+        rasters.push(blue);
+        rasters.push(red);
+        sources = [0, 1, 2, 0];
+        firsts = [0; 4];
+    } else {
+        rasters.push(full);
+    }
+    let luma_base: array(u8, 64) = LUMA_QUANT;
+    let chroma_base: array(u8, 64) = CHROMA_QUANT;
+    let steps = Vec(Vec(u16))::new();
+    steps.push(scaled(str { data: &luma_base[0..64], len: 64 }, quality));
+    steps.push(scaled(str { data: &chroma_base[0..64], len: 64 }, quality));
+    let encoder = Encoder {
+        width: width,
+        height: height,
+        halved: halving,
+        components: if grey { 1 } else { 3 },
+        rasters: rasters,
+        sources: sources,
+        firsts: firsts,
+        luma: Quantizer::of(steps.try_index(0).unwrap()),
+        chroma: Quantizer::of(steps.try_index(1).unwrap()),
+        steps: steps,
+        weights: Weights::new(),
+        half: u32x4::splat(16384),
+    };
+    let blocks = encoder.walk();
+    let codes = if coding == Coding::OPTIMISED {
+        encoder.count(&blocks)
+    } else {
+        let these = Vec(Codes)::new();
+        for table in 0..4 {
+            these.push(standard(table));
+        }
+        these
+    };
+    let sink = Sink::after(encoder.header(&codes), width * height / 2);
+    encoder.put(&blocks, &mut sink, codes.try_index(0).unwrap(), codes.try_index(1).unwrap(), codes.try_index(2).unwrap(), codes.try_index(3).unwrap());
+    Encoded::ok(sink.finish())
 }
