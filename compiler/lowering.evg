@@ -234,7 +234,7 @@ impl Lowering {
             return Signature { parameters: signature.parameters, result: self.result, constant: self.result, mutable: self.result };
         }
         if self.unsettled.contains(&function) {
-            self.fail(at, "`{self.name(function)}` writes no result type, and what its body gives is not known yet here; write `-> T`");
+            self.fail(at, "`{self.name(function)}` returns `infer`, and what its body gives is not known yet here; write its type");
         }
         self.ahead(function);
         self.evaluator.signature(function)
@@ -1421,7 +1421,10 @@ impl Lowering {
         if self.result == 0 {
             self.result = value.ty;
         } else if self.unsettled.len != 0 && *self.unsettled.last() == self.routine && value.ty != self.result && !self.relaxed(value.ty, self.result) {
-            self.fail(at, "this gives a `{self.show(value.ty)}` and an earlier `return` a `{self.show(self.result)}`; a function that writes no result type returns one type, and each `fn` it makes is a type of its own");
+            self.fail(at, "this gives a `{self.show(value.ty)}` and an earlier `return` a `{self.show(self.result)}`; a function that returns `infer` returns one type, and each `fn` it makes is a type of its own");
+        }
+        if value.ty != self.result && !self.relaxed(value.ty, self.result) && self.evaluator.silent(self.routine) {
+            self.fail(at, "expected `{self.show(self.result)}`, found `{self.show(value.ty)}`: this function writes no result type; write `-> infer` or the type");
         }
         let place = self.passed(value, self.result, at);
         if value.guard != 0 && (value.lent || self.upgrades(value.ty)) {

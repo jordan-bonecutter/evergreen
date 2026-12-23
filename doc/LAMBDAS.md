@@ -92,7 +92,7 @@ executor after the block it was made in is over. What it owns is dropped
 when it is, once.
 
 ```evg
-fn counter(names: Vec(String)) {
+fn counter(names: Vec(String)) -> infer {
     let seen: usize = 0;
     keep(fn(value: usize) -> usize { seen += value; seen + names.len })
 }
@@ -164,8 +164,8 @@ Everything else is a struct's:
 - **Writes.** After `each(fn(value: usize) { total += value; }, 5)` nothing
   is known about `total`.
 - **Its type has no name.** A closure can be a local, an argument and a field
-  of a generic struct. A function returns one by writing no result type:
-  `fn adder(by: usize) { fn(value: usize) { value + by } }`. See
+  of a generic struct. A function returns one with `-> infer`:
+  `fn adder(by: usize) -> infer { fn(value: usize) -> infer { value + by } }`. See
   `doc/RESULTS.md`.
 - **Cost.** One copy of the code per closure, direct calls, inlined by the
   usual rule. A closure is as large as its captures and lives where it is
@@ -173,8 +173,8 @@ Everything else is a struct's:
 
 ## Open
 
-1. **The type of a closure has no name.** A function returns one by leaving
-   its result type out, and an `Executor<F, ...>` is given one as `F` inside
+1. **The type of a closure has no name.** A function returns one with
+   `-> infer`, and an `Executor<F, ...>` is given one as `F` inside
    a generic function that takes the type as a parameter
    (`examples/async_http/echo.evg`). A bound on such a result is not built;
    see `doc/RESULTS.md`.

@@ -342,7 +342,7 @@ impl Parser {
         let result = self.tree.add(Node { kind: NAME, at: at, payload: Named { name: makes } });
         let parameters = self.tree.list(names);
         let bound = self.tree.list(bounds);
-        self.tree.declare(Declaration { name: name, ideal: true, parameters: parameters, result: result, requires: Tree::EMPTY, ensures: Tree::EMPTY, body: body, is_op: false, trusted: false, at: at, generic: true, bounds: bound, defaults: if defaults.len == 0 { Tree::EMPTY } else { self.tree.list(defaults) }, apart: false, prop: false, lemma: false, captures: false, variant: Tree::EMPTY })
+        self.tree.declare(Declaration { name: name, ideal: true, parameters: parameters, result: result, requires: Tree::EMPTY, ensures: Tree::EMPTY, body: body, is_op: false, trusted: false, at: at, generic: true, bounds: bound, defaults: if defaults.len == 0 { Tree::EMPTY } else { self.tree.list(defaults) }, apart: false, prop: false, lemma: false, captures: false, variant: Tree::EMPTY, inferred: NONE })
     }
 
     mut method& generic_type(at: usize) -> usize {
@@ -451,7 +451,7 @@ impl Parser {
 
     mut method& generated(name: str, parameters: &Vec(usize), result: usize, body: usize, at: usize) -> usize {
         let list = self.tree.list(parameters);
-        let declaration = self.tree.declare(Declaration { name: name, ideal: false, parameters: list, result: result, defaults: Tree::EMPTY, requires: Tree::EMPTY, ensures: Tree::EMPTY, body: body, is_op: false, trusted: false, at: at, generic: false, bounds: Tree::EMPTY, apart: false, prop: false, lemma: false, captures: false, variant: Tree::EMPTY });
+        let declaration = self.tree.declare(Declaration { name: name, ideal: false, parameters: list, result: result, defaults: Tree::EMPTY, requires: Tree::EMPTY, ensures: Tree::EMPTY, body: body, is_op: false, trusted: false, at: at, generic: false, bounds: Tree::EMPTY, apart: false, prop: false, lemma: false, captures: false, variant: Tree::EMPTY, inferred: NONE });
         self.tree.add(Node { kind: FUNCTION, at: at, payload: Function { declaration: declaration } })
     }
 
@@ -749,7 +749,7 @@ impl Parser {
         let body = self.expression();
         self.expect(";");
         let list = self.tree.list(&parameters);
-        let declaration = self.tree.declare(Declaration { name: name, ideal: false, parameters: list, result: NONE, requires: Tree::EMPTY, ensures: Tree::EMPTY, body: body, is_op: false, trusted: false, at: at, generic: false, bounds: Tree::EMPTY, defaults: Tree::EMPTY, apart: false, prop: true, lemma: false, captures: false, variant: Tree::EMPTY });
+        let declaration = self.tree.declare(Declaration { name: name, ideal: false, parameters: list, result: NONE, requires: Tree::EMPTY, ensures: Tree::EMPTY, body: body, is_op: false, trusted: false, at: at, generic: false, bounds: Tree::EMPTY, defaults: Tree::EMPTY, apart: false, prop: true, lemma: false, captures: false, variant: Tree::EMPTY, inferred: NONE });
         self.tree.add(Node { kind: FUNCTION, at: at, payload: Function { declaration: declaration } })
     }
 
@@ -806,6 +806,11 @@ impl Parser {
                 self.expect(",");
             }
         }
+        let inferred: usize = NONE;
+        if self.is("->") && self.ahead_is(1, "infer") {
+            self.at += 2;
+            inferred = self.tree.list(&Vec(usize)::new());
+        }
         let result: usize = if self.eat("->") { self.bare() } else { NONE };
         let requires = Vec(usize)::new();
         let ensures = Vec(usize)::new();
@@ -828,7 +833,7 @@ impl Parser {
         let list = self.tree.list(&parameters);
         let required = self.tree.list(&requires);
         let ensured = self.tree.list(&ensures);
-        let declaration = self.tree.declare(Declaration { name: name, ideal: ideal, parameters: list, result: result, requires: required, ensures: ensured, body: body, is_op: is_op, trusted: trusted, at: at, generic: false, bounds: Tree::EMPTY, defaults: Tree::EMPTY, apart: apart, prop: false, lemma: false, captures: false, variant: Tree::EMPTY });
+        let declaration = self.tree.declare(Declaration { name: name, ideal: ideal, parameters: list, result: result, requires: required, ensures: ensured, body: body, is_op: is_op, trusted: trusted, at: at, generic: false, bounds: Tree::EMPTY, defaults: Tree::EMPTY, apart: apart, prop: false, lemma: false, captures: false, variant: Tree::EMPTY, inferred: inferred });
         if names.len == 0 {
             return declaration;
         }

@@ -5,38 +5,32 @@ type, so `then(fill(reader), fn ...)` has a type nobody can write. Two
 features let a function return one anyway: a result type the body gives,
 and associated types in traits.
 
-## A function that writes no result type
+## `-> infer`
 
 ```evg
-fn adder(by: usize) {
-    fn(value: usize) { value + by }
+fn adder(by: usize) -> infer {
+    fn(value: usize) -> infer { value + by }
 }
 
-fn turn(reader: Reader) {
-    then(fill(reader), fn(filled: (Reader, Result<usize, IoError>)) {
+fn turn(reader: Reader) -> infer {
+    then(fill(reader), fn(filled: (Reader, Result<usize, IoError>)) -> infer {
         ...
-        map(write_all(reader, bytes), fn(written: (Reader, Option(IoError))) { ... })
+        map(write_all(reader, bytes), fn(written: (Reader, Option(IoError))) -> infer { ... })
     })
 }
 ```
 
-A function, method or anonymous `fn` with no `->` returns what its body
-gives. There is no new syntax.
+A function, method or anonymous `fn` that writes `-> infer` returns what
+its body gives. `infer` is a word only there, straight after `->`; anywhere
+else it is a name like any other. With no `->` a function returns `()`, and
+a body that gives a value is refused: ``expected `()`, found `usize`: this
+function writes no result type; write `-> infer` or the type``. An anonymous
+`fn` follows the same rule; none in the tree relied on anything else.
 
-### Source
-
-README3 writes it twice:
-
-> `method& get() where self.ok {`
-> `    &self.data`
-> `}`
-
-> `fn get_perfect(k: usize) where self.inner.populated(k) {`
-> `    self.inner.get_perfect(k)`
-> `}`
-
-Before this such a body was an error, ``expected `()`, found ...``, so no
-program changes meaning.
+Jordan's ruling, 2026-12-23: "I'd like a keyword. Like infer perhaps". The
+word is read in one place in each parser (`Parser::function`,
+`inferred_type` in `grammar.js`), and the seed does not read it at all,
+since `compiler/` and `core/` do not use it.
 
 ### Rules
 
@@ -44,8 +38,7 @@ program changes meaning.
   type; every other must give the same one. Each `fn` written is a type of
   its own, so two different closures cannot be returned from one function.
 - **`()` at once.** A body with no last expression, or whose last expression
-  is an `if` without `else`, returns `()` as before and nothing is worked
-  out. A body that only panics returns `never`.
+  is an `if` without `else`, returns `()` and nothing is worked out. A body that only panics returns `never`.
 - **What callers know: the type, all of it**, as if it had been written:
   its size, whether it is `Copy`, its `Drop`, its fields and members, the
   traits it implements. For a closure that is its `call` and its captures.
@@ -55,7 +48,7 @@ program changes meaning.
 - **Generics.** A generic is still checked once. Its result is worked out
   for the abstract parameters there, and again for each type it is applied
   to, since each is lowered anyway. `fn twice<F: Call<usize, usize>>(f: F,
-  start: usize) { f(f(start)) }`.
+  start: usize) -> infer { f(f(start)) }`.
 - **Naming it.** The type still has no name. A caller that must write it,
   for an `Executor<F, ...>` or a field, takes it as a type parameter:
 
@@ -67,10 +60,9 @@ program changes meaning.
   `serve(listener, reactor, echo)` tells `E` from `echo`'s result.
 - **Recursion.** A function may call itself after a `return` above the call
   has given the type. Otherwise, and for two functions that call each
-  other, the call is refused: ``write `-> T` ``.
-- **Traits.** A trait member with no body and no `->` returns `()`. An
-  `impl` member may leave the type out; what its body gives must be the
-  trait's type.
+  other, the call is refused: `write its type`.
+- **Traits.** A trait member with no body has its type written. An `impl`
+  member may write `-> infer`; what its body gives must be the trait's type.
 - **References.** A `&T` given back is upgraded at the call like a written
   one. Inside another type it stays read-only.
 - **Drop and borrows** are the type's. A closure that owns its captures is
@@ -84,15 +76,16 @@ program changes meaning.
 
 | Pass | |
 |---|---|
-| Parser, seed, tree-sitter, LSP | nothing changes |
-| Evaluator | for a function with no `->`, one walk down the tail of its body to see whether it can give a value |
+| Parser | one look for `infer` after `->` |
+| Seed | nothing |
+| Tree-sitter, LSP | `inferred_type`, highlighted as a built-in type; `infer` among the completed keywords |
+| Evaluator | for a function with `-> infer`, one walk down the tail of its body to see whether it can give a value |
 | Lowering | a function whose result is not known yet is lowered where it is first called, not when its turn comes. The caller's half-built routine is set aside (`paused.evg`) and taken up again. The work is the same, in another order |
 | Check, verifier, backend | nothing: they see a signature |
 
-Self-compile, instructions: 6917M before, 6938M after (+0.3%, all of it the
-compiler's own new lines: the new compiler builds the old source in 6920M).
-`tests/regex.evg`: 484.3M before, 483.4M after. The seed needs no change
-because `compiler/` does not use the feature.
+Self-compile, instructions: 6917M before the feature, 6938M with it (+0.3%,
+all of it the compiler's own new lines). Moving from "no `->`" to `-> infer`:
+6795M before, 6805M after (+0.1%).
 
 ### Not built: a bound on the result
 
@@ -104,7 +97,7 @@ no spelling in the READMEs, so it is not built. The candidates:
    a type stands. No new token; a trait has only ever been a bound.
 2. `-> impl Future<Step<Reader, bool>>`: Rust's. `impl` is a keyword here,
    never inside a type.
-3. Nothing: the type is the body's and callers know it, as now.
+3. Nothing: `-> infer`, where callers know the type.
 
 With 1 or 2 the function would be checked to return an implementer, and a
 caller would be checked against the trait's members and contract alone and

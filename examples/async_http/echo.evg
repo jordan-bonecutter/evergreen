@@ -29,13 +29,13 @@ type Reader = BufReader<Stream>;
 type Accepted = (Listener, Result<Stream, IoError>);
 type Job<E: Future<T>, T> = OneOf<Accept, Accepted, E, T>;
 
-fn turn(reader: Reader) {
-    then(fill(reader), fn(filled: (Reader, Result<usize, IoError>)) {
+fn turn(reader: Reader) -> infer {
+    then(fill(reader), fn(filled: (Reader, Result<usize, IoError>)) -> infer {
         let (reader, count) = filled;
         let bytes: String = "{reader.buffered()}";
         reader.consume(reader.buffered().len);
         let more = count.or(0) != 0;
-        map(write_all(reader, bytes), fn(written: (Reader, Option(IoError))) {
+        map(write_all(reader, bytes), fn(written: (Reader, Option(IoError))) -> infer {
             let (reader, failed) = written;
             if more && failed.is_none() {
                 return Step<Reader, bool>::Again(reader);
@@ -45,15 +45,15 @@ fn turn(reader: Reader) {
     })
 }
 
-fn built(reader: Reader) {
+fn built(reader: Reader) -> infer {
     timeout(repeat(reader, turn), Nanoseconds { count: LIFETIME })
 }
 
-fn written(reader: Reader) {
+fn written(reader: Reader) -> infer {
     timeout(ByHand { reader: reader }, Nanoseconds { count: LIFETIME })
 }
 
-fn echo(stream: Stream, by_hand: bool) {
+fn echo(stream: Stream, by_hand: bool) -> infer {
     choose(by_hand, Reader::new(stream, BUFFER), built, written)
 }
 
