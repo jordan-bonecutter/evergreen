@@ -263,9 +263,22 @@ impl Lowering {
 
     mut method& relay(id: usize, signature: Signature, at: usize) -> Operand {
         let target = *self.relays.get(&id).expect("a relay has a target");
-        let taken = self.evaluator.signature(target).parameters.count;
-        for i in signature.parameters.count - taken..signature.parameters.count {
-            self.operands.push(self.locals.try_index(i).unwrap().operand);
+        let have = self.evaluator.signature(target);
+        let taken = have.parameters.count;
+        let own: usize = if taken != 0 && self.evaluator.parameter(have, 0) == self.evaluator.parameter(signature, 0) { 1 } else { 0 };
+        if signature.parameters.count != 2 || taken == own + 1 {
+            for i in signature.parameters.count - taken..signature.parameters.count {
+                self.operands.push(self.locals.try_index(i).unwrap().operand);
+            }
+            return self.call(target, taken, at);
+        }
+        if own == 1 {
+            self.operands.push(self.locals.try_index(0).unwrap().operand);
+        }
+        let whole = self.locals.try_index(1).unwrap().operand;
+        for i in 0..taken - own {
+            let field = self.evaluator.types.field(self.evaluator.fields(whole.ty, at), i);
+            self.operands.push(whole.part(field.ty, field.offset));
         }
         self.call(target, taken, at)
     }
@@ -1535,7 +1548,12 @@ impl Lowering {
     mut method& method(receiver: Operand, name: str, arguments: usize, at: usize) -> Operand {
         let item = self.item(receiver.ty);
         if item.is_some() && name == "call" {
-            return self.direct(item.unwrap(), arguments, at);
+            if self.evaluator.tree.count(arguments) != 1 || self.is_prop(item.unwrap()) || self.evaluator.signature(item.unwrap()).parameters.count == 1 {
+                return self.direct(item.unwrap(), arguments, at);
+            }
+            let wanted = self.evaluator.signature(item.unwrap()).parameters.count;
+            self.spread(self.evaluator.binding(arguments, 0).value, self.signature(item.unwrap(), wanted, at), 0, at);
+            return self.call(item.unwrap(), wanted, at);
         }
         let method = self.find_method(receiver.ty, name, at);
         if !self.is_ideal(method) {
@@ -1558,9 +1576,52 @@ impl Lowering {
 
     mut method& sent(receiver: Operand, method: usize, given: usize, at: usize) -> Operand {
         let count = self.evaluator.tree.count(given) + 1;
-        let signature = self.aim(method, receiver, count, at);
-        self.arguments(given, signature, 1);
-        self.call(method, count, at)
+        let wanted = self.evaluator.signature(method).parameters.count;
+        if wanted == count || (wanted != 2 && count != 2) {
+            let signature = self.aim(method, receiver, count, at);
+            self.arguments(given, signature, 1);
+            return self.call(method, count, at);
+        }
+        let signature = self.aim(method, receiver, wanted, at);
+        if count == 2 {
+            self.spread(self.evaluator.binding(given, 0).value, signature, 1, at);
+        } else {
+            self.pack(given, self.evaluator.parameter(signature, 1), at);
+        }
+        self.call(method, wanted, at)
+    }
+
+    mut method& pack(given: usize, want: usize, at: usize) {
+        let count = self.evaluator.tree.count(given);
+        let info = *self.evaluator.types.all.try_index(want).unwrap();
+        if count == 0 && want == self.nothing.ty {
+            self.operands.push(self.nothing);
+            return;
+        }
+        if !info.is_tuple() || info.count != count {
+            self.fail(at, "this takes a `{self.show(want)}`, found {count} arguments");
+        }
+        let whole = self.tuple(given, want, at);
+        self.operands.push(Operand::frame(want, self.passed(whole, want, at), whole.fresh).guarded(whole));
+    }
+
+    mut method& spread(value: usize, signature: Signature, first: usize, at: usize) {
+        let whole = self.expr(value, 0);
+        let rest = signature.parameters.count - first;
+        let info = *self.evaluator.types.all.try_index(whole.ty).unwrap();
+        if rest == 0 && whole.ty == self.nothing.ty {
+            return;
+        }
+        if !info.is_tuple() || info.count != rest {
+            self.fail(at, "this takes {rest} arguments, found a `{self.show(whole.ty)}`");
+        }
+        for i in 0..rest {
+            let field = self.evaluator.types.field(self.evaluator.fields(whole.ty, at), i);
+            let want = self.evaluator.parameter(signature, first + i);
+            let part = whole.part(field.ty, field.offset);
+            let given = if self.lendable(part.ty, want) { part.ty } else { want };
+            self.operands.push(Operand::frame(given, self.passed(part, given, at), false).guarded(whole));
+        }
     }
 
     mut method& aim(method: usize, receiver: Operand, count: usize, at: usize) -> Signature {
@@ -2450,7 +2511,7 @@ impl Lowering {
         for i in 0..self.caught.len {
             let capture = *self.caught.try_index(i).unwrap();
             let plain = !self.owning(capture.ty) && !self.writes(capture.ty);
-            capture.borrowed = capture.need == Capture::WRITES || (capture.need == Capture::READS && !plain);
+            capture.borrowed = capture.need == Capture::WRITES || !plain;
             let held = self.holding(capture);
             let name = self.evaluator.tree.add(Node { kind: NAME, at: at, payload: Named { name: capture.name } });
             let value = name;
@@ -2586,10 +2647,7 @@ impl Lowering {
         if how == Capture::WRITE || (how == Capture::VALUE && !self.owning(ty) && self.writes(ty)) {
             need = Capture::WRITES;
         } else if how == Capture::VALUE && self.owning(ty) {
-            if self.kind(ty) != TypeInfo::UNION {
-                self.fail(at, "this moves `{name}` out of the closure, which may be called again");
-            }
-            need = Capture::MOVES;
+            self.fail(at, "this moves `{name}` out of the closure, which may be called again");
         }
         for i in 0..self.caught.len {
             if self.caught[i].name == name {
@@ -2763,6 +2821,12 @@ impl Lowering {
             self.uses(all.guard, Capture::READ);
             self.uses(all.body, Capture::READ);
             self.release(self.bound.len - 1);
+            return;
+        }
+        if kind == UNPACK {
+            let unpack = Unpack::of(found);
+            self.uses(unpack.whole, Capture::VALUE);
+            self.all_use(unpack.parts, Capture::VALUE);
             return;
         }
         if kind == UPDATE {

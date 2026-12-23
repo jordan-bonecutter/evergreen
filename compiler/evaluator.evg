@@ -529,15 +529,23 @@ impl Evaluator {
         }
         let want = self.signature(declared.unwrap());
         let have = self.signature(function);
-        let skipped: usize = if self.types.all.try_index(ty).unwrap().scope == 0 { 1 } else { 0 };
-        let same = want.parameters.count == have.parameters.count + skipped && want.result == have.result;
-        for i in 0..usize::min(want.parameters.count, have.parameters.count) {
-            same = same && self.takes(self.parameter(have, i), self.parameter(want, i + skipped));
+        let own: usize = if self.types.all.try_index(ty).unwrap().scope == 0 { 0 } else { 1 };
+        let rest = have.parameters.count - own;
+        let packed = if want.parameters.count == 2 && rest != 1 { self.parameter(want, 1) } else { 0 };
+        let members = self.types.all.try_index(packed).unwrap().of;
+        let same = want.result == have.result && (if packed == 0 { want.parameters.count == rest + 1 } else { self.packs(packed, rest) });
+        for i in 0..rest {
+            same = same && self.takes(self.parameter(have, own + i), if packed == 0 { self.parameter(want, 1 + i) } else { *self.types.members.try_index(members + i).unwrap() });
         }
         if same {
             self.adopted.push(Applied { of: wanted, with: ty });
         }
         same
+    }
+
+    method& packs(ty: usize, count: usize) -> bool {
+        let info = self.types.all.try_index(ty).unwrap();
+        if count == 0 { ty == self.types.unit } else { info.is_tuple() && info.count == count }
     }
 
     method& takes(parameter: usize, given: usize) -> bool {
@@ -1717,13 +1725,34 @@ impl Evaluator {
                 continue;
             }
             let wanted = *self.tree.declarations.try_index(Function::of(&item).declaration).unwrap();
-            for i in 1..usize::min(self.tree.count(wanted.parameters), have.parameters.count + skipped) {
-                self.unify_named(bound, declaration.parameters, self.binding(wanted.parameters, i).value, self.parameter(have, i - skipped), scope, parameters);
+            let rest = have.parameters.count + skipped - 1;
+            if self.tree.count(wanted.parameters) == 2 && rest != 1 {
+                let packed = self.packed(have, 1 - skipped);
+                self.unify_named(bound, declaration.parameters, self.binding(wanted.parameters, 1).value, packed, scope, parameters);
+            } else {
+                for i in 1..usize::min(self.tree.count(wanted.parameters), have.parameters.count + skipped) {
+                    self.unify_named(bound, declaration.parameters, self.binding(wanted.parameters, i).value, self.parameter(have, i - skipped), scope, parameters);
+                }
             }
             if wanted.result != NONE {
                 self.unify_named(bound, declaration.parameters, wanted.result, have.result, scope, parameters);
             }
         }
+    }
+
+    mut method& packed(have: Signature, first: usize) -> usize {
+        if have.parameters.count == first {
+            return self.types.unit;
+        }
+        let members = Vec(usize)::new();
+        for i in first..have.parameters.count {
+            let info = *self.types.all.try_index(self.parameter(have, i)).unwrap();
+            members.push(if info.is_perfect() { self.types.lent(info.of, TypeInfo::CONSTANT) } else { self.parameter(have, i) });
+        }
+        self.types.key.clear();
+        self.types.key.push(TypeInfo::STRUCT);
+        self.types.key.extend(&members);
+        self.types.tuple()
     }
 
     mut method& unify_named(bound: Call, names: usize, annotation: usize, ty: usize, scope: usize, parameters: usize) {
