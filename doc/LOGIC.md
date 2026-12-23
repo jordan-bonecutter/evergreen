@@ -158,6 +158,12 @@ branchy code in small functions.
 
 ### 2. Equality
 
+`a == b` in a proposition is "the same value", for values of any one type:
+numbers, booleans, pointers, structs (field by field), unions and a generic
+`T`. It never calls `eq`, so two `String`s that hold the same text in
+different places are not `==` here. This is how `Option::some(value)`
+promises `result.value as T == value` and `unwrap` promises it back.
+
 If `a == b` then anything computed from `a` equals the same thing computed
 from `b`: `f(a) == f(b)`, `a.len == b.len`, `data[a] == data[b]`. The solver
 keeps groups of things known to be equal and merges groups as it learns more.
@@ -317,11 +323,11 @@ the audit.
 
 ## Floats
 
-A float never appears in a proposition: a `where`, `ensures` or `fact` that
-compares two `f64`s, or mentions a literal with a fraction, is refused. So the
-solver knows nothing about a float, and a float result carries no facts. In
-code that runs, `==` and `<` are the machine's: NaN is not equal to itself
-and `0.0 == -0.0`.
+In a proposition two floats may only be the same value (`==`, the same bits,
+so a NaN is `==` itself and `0.0` is not `-0.0`); ordering them or mentioning
+a literal with a fraction is refused. So the solver knows nothing about float
+arithmetic. In code that runs, `==` and `<` are the machine's: NaN is not
+equal to itself and `0.0 == -0.0`.
 
 ## Ideal code is checked by running it
 

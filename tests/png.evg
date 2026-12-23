@@ -68,21 +68,22 @@ fn refusal(file: str) -> Error {
 
 fn with_chunk(file: str, at: usize, kind: u32, data: str) -> String {
     let changed = String::new();
-    changed.push_str(file.slice(0, at));
+    changed.push_str(file.try_slice(0, at).expect("inside the file"));
     Chunk::write(&mut changed, kind, data);
-    changed.push_str(file.after(at));
+    changed.push_str(file.try_slice(at, file.len).expect("inside the file"));
     changed
 }
 
 fn with_header(file: str, header: str) -> String {
     let changed = String::new();
-    changed.push_str(file.slice(0, 8));
+    changed.push_str(file.try_slice(0, 8).expect("a signature"));
     Chunk::write(&mut changed, Chunk::IHDR, header);
-    changed.push_str(file.after(33));
+    changed.push_str(file.try_slice(33, file.len).expect("a header"));
     changed
 }
 
-fn damaged(file: str) {
+fn damaged(given: str) {
+    let file = given;
     let refused: usize = 0;
     for length in 0..file.len {
         refused += !decode(file.slice(0, length)).ok as usize;
@@ -105,7 +106,7 @@ fn damaged(file: str) {
     *unsigned.bytes.try_index(1).unwrap() = 0;
     print("signature: {refusal(unsigned.as_str())}\n");
     let header = String::new();
-    header.push_str(file.slice(16, 29));
+    header.push_str(file.try_slice(16, 29).expect("a header"));
     *header.bytes.try_index(8).unwrap() = 3;
     print("depth 3: {refusal(with_header(file, header.as_str()).as_str())}\n");
     *header.bytes.try_index(8).unwrap() = 8;
@@ -114,7 +115,7 @@ fn damaged(file: str) {
     print("unknown critical chunk: {refusal(with_chunk(file, 33, 0x41424344, "?").as_str())}\n");
     print("unknown ancillary chunk: {yes(refusal(with_chunk(file, 33, 0x61626364, "?").as_str()) == Error { code: 255 })}\n");
     print("palette after the data: {refusal(with_chunk(file, file.len - 12, Chunk::PLTE, "abc").as_str())}\n");
-    print("second header: {refusal(with_chunk(file, 33, Chunk::IHDR, file.slice(16, 29)).as_str())}\n");
+    print("second header: {refusal(with_chunk(file, 33, Chunk::IHDR, file.try_slice(16, 29).expect("a header")).as_str())}\n");
     print("bad data: {refusal(with_chunk(file, 33, Chunk::IDAT, "x^not zlib").as_str())}\n");
     print("checksum of IEND: {crc32("IEND")}\n");
 }
