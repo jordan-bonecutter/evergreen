@@ -1,7 +1,7 @@
 use std::alloc::Allocator;
 use std::alloc::Global;
-use std::mem::forget;
 use std::mem::initialize;
+use std::static_str::StaticStr;
 
 type String<A: Allocator = Global> = struct {
     bytes: Vec<u8, A>;
@@ -18,14 +18,18 @@ impl String {
         text
     }
 
-    method leak() -> str by {trustme} {
-        let text = self.as_str();
-        forget(Vec<u8>)(self.bytes);
-        text
+    method leak() -> StaticStr {
+        Global::keep(self.bytes.leak())
     }
 
     method& copy() -> Self {
         Self { bytes: self.bytes.copy() }
+    }
+}
+
+impl IntoString for String {
+    method into_string() -> String {
+        self
     }
 }
 

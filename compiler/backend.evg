@@ -362,7 +362,7 @@ impl Backend {
     }
 
     mut method& encoding(encoder: usize, first: Option(usize), second: Option(usize), constant: Option(u64), size: usize, distance: isize) -> Span {
-        let key = Transfer { encoder: encoder, register: ((first.or(MOST_REGISTERS) * (MOST_REGISTERS + 1) + second.or(MOST_REGISTERS)) * 2 + constant.is_some() as usize) * 16 + size, offset: distance, size: constant.or(0) as usize };
+        let key = Transfer { encoder: encoder, register: ((first.or(MOST_REGISTERS) * (MOST_REGISTERS + 1) + second.or(MOST_REGISTERS)) * 2 + constant.is_some().into_usize()) * 16 + size, offset: distance, size: constant.or(0) as usize };
         let known = self.encodings.get(&key);
         if known.is_some() {
             return *known.unwrap();
@@ -689,11 +689,11 @@ impl Backend {
             return 2;
         }
         let constant = self.compared(routine, start);
-        let at = start + constant.is_some() as usize;
+        let at = start + constant.is_some().into_usize();
         let inst = *routine.insts.try_index(at).unwrap();
         let decided = self.decides(routine, at);
         let tested = !decided && constant.is_none() && inst.kind == Inst::LOAD && self.tested(routine, at);
-        let test = at + (decided || tested) as usize;
+        let test = at + (decided || tested).into_usize();
         let asked = *routine.insts.try_index(test).unwrap();
         if asked.kind != Inst::IF {
             if inst.kind == Inst::LITERAL && self.stored(routine, at) {
@@ -796,7 +796,7 @@ impl Backend {
         self.number(offset);
         self.number(size as isize);
         self.pass(Value::integer(Integer128::from(value)));
-        self.put(encoder, 3 + (encoder == self.encoders.store_constant) as usize);
+        self.put(encoder, 3 + (encoder == self.encoders.store_constant).into_usize());
         self.learn(transfer, start);
     }
 
@@ -1238,7 +1238,7 @@ impl Backend {
         }
         let index = self.fetch(inst.from, inst.size, SECOND);
         let pointer = self.fetch(inst.pointer, 8, FIRST);
-        let transfer = Transfer { encoder: self.encoders.element, register: (into * MOST_REGISTERS + pointer) * MOST_REGISTERS + index, offset: inst.number as isize, size: whole(inst.number) as usize };
+        let transfer = Transfer { encoder: self.encoders.element, register: (into * MOST_REGISTERS + pointer) * MOST_REGISTERS + index, offset: inst.number as isize, size: whole(inst.number).into_usize() };
         if !self.known(transfer) {
             let start = self.code.len;
             self.pass(*self.registers.try_index(into).unwrap());
@@ -1333,7 +1333,7 @@ impl Backend {
         for i in 0..self.chosen.len {
             self.pass(*self.registers.try_index(*self.chosen.try_index(i).unwrap()).unwrap());
         }
-        self.put(plan.emit.id(), self.chosen.len + plan.result.is_some() as usize);
+        self.put(plan.emit.id(), self.chosen.len + plan.result.is_some().into_usize());
         self.forms.insert(form, Span { start: start, count: self.code.len - start });
     }
 
