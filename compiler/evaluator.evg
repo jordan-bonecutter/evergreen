@@ -131,7 +131,7 @@ impl Evaluator {
             applied: 0,
         };
         evaluator.functions.push(FnInfo::new(0, 0));
-        evaluator.ops.push(OpInfo { emit: Value::unit(), operands: Value::unit(), result: Value::unit(), clobbers: Value::unit(), branch: Option(usize)::none(), immediate: Option(usize)::none(), branch_immediate: Option(usize)::none(), fold: 0, within: 0, count: 0, has_result: false, function: 0, opposite: Option(usize)::none(), asked: false, quotient: false, remainder: false, negation: false, rule: Option(usize)::none(), ruled: false });
+        evaluator.ops.push(OpInfo { emit: Value::unit(), operands: Value::unit(), result: Value::unit(), clobbers: Value::unit(), branch: Option(usize)::none(), immediate: Option(usize)::none(), branch_immediate: Option(usize)::none(), fold: 0, within: 0, count: 0, has_result: false, function: 0, opposite: Option(usize)::none(), asked: false, quotient: false, remainder: false, negation: false, rule: Option(usize)::none(), ruled: false, raw: false });
         evaluator
     }
 
@@ -1611,11 +1611,16 @@ impl Evaluator {
             if self.tree.count(self.tree.declarations.try_index(declaration).unwrap().ensures) != 0 {
                 self.fail(self.at(body), "a machine operation has no `ensures`");
             }
+            let home = self.sources.file_at(self.at(body)).path;
+            if !self.roots.targets(home) {
+                self.fail(self.at(body), "an operation is declared under `machines/` or `platforms/`, not here");
+            }
             let value = self.eval(body, self.functions.try_index(id).unwrap().scope);
             if value.kind != Value::OPERATION {
                 self.fail(self.at(body), "expected `register_op(...)` or `stack_op(...)`");
             }
             op = self.op_for(value.id(), id, self.at(body));
+            self.ops.try_index(op).unwrap().raw = self.roots.outside(home) && !self.tree.declarations.try_index(declaration).unwrap().trusted;
         }
         self.functions.try_index(id).unwrap().op = Option(usize)::some(op);
         op

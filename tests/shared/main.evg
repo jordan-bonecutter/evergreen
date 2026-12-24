@@ -1,6 +1,6 @@
 use machine::foreign::*;
-use platform::elf::imported;
 use platform::libc::*;
+use platform::stack::*;
 
 const OPEN: usize = 0;
 const ADD: usize = 1;
@@ -12,8 +12,6 @@ const COMPARE: usize = 6;
 const FORMAT: usize = 7;
 const LENGTH: usize = 8;
 const VERSION: usize = 7;
-
-const SHAPE: list(Byte) = "wwwwwwwwwwwwfffffffff";
 
 type Table = struct {
     version: usize;
@@ -38,8 +36,17 @@ fn terminated(text: str) -> usize where text.len != 0 && text.data[text.len - 1]
     text.data as usize
 }
 
-fn numbers(buffer: usize, size: usize, format: usize, a: i32, b: i32, c: i32, d: i32, e: i32, f: i32, g: i32, h: i32, i: i32, r: f64, s: f64, t: f64, u: f64, v: f64, w: f64, x: f64, y: f64, z: f64) -> i32
-    = register_op(foreign(imported("snprintf"), SHAPE), operands: places(SHAPE), result: WORD, clobbers: CLOBBERED);
+fn argument(index: usize) -> usize by {trustme} {
+    if index < WORDS_IN_REGISTERS { register_argument(index) } else { stack_argument(index - WORDS_IN_REGISTERS) }
+}
+
+fn stack_float(index: usize) -> f64 by {trustme} {
+    stack_float_argument(index)
+}
+
+fn length(text: usize) -> usize by {trustme} {
+    strlen(text)
+}
 
 fn open(table: &mut Table) -> usize {
     if table.version != VERSION {
@@ -68,7 +75,7 @@ fn mixed() -> f64 {
     for i in 2..8 {
         total = total + float_argument(i);
     }
-    total + stack_float_argument(0) * 100.0 + stack_float_argument(1) * 1000.0
+    total + stack_float(0) * 100.0 + stack_float(1) * 1000.0
 }
 
 fn order(left: usize, right: usize) -> i32 {
@@ -78,7 +85,7 @@ fn order(left: usize, right: usize) -> i32 {
     if number(left) < number(right) { -1 } else if number(left) > number(right) { 1 } else { 0 }
 }
 
-fn sort(items: usize, count: usize) -> usize {
+fn sort(items: usize, count: usize) -> usize by {trustme} {
     if items == 0 {
         return 0;
     }
@@ -86,12 +93,12 @@ fn sort(items: usize, count: usize) -> usize {
     abs(number(items))
 }
 
-fn format(buffer: usize, size: usize) -> i32 {
+fn format(buffer: usize, size: usize) -> i32 by {trustme} {
     let text = "%d %d %d %d %d %d %d %d %d %.1f %.1f %.1f %.1f %.1f %.1f %.1f %.1f %.1f\0";
     if text.data[text.len - 1] != 0 {
         return -1;
     }
-    numbers(buffer, size, terminated(text), 1, -2, 3, -4, 5, -6, 7, -8, 9, 1.5, -2.5, 3.5, -4.5, 5.5, -6.5, 7.5, -8.5, 9.5)
+    snprintf(buffer, size, terminated(text), 1, -2, 3, -4, 5, -6, 7, -8, 9, 1.5, -2.5, 3.5, -4.5, 5.5, -6.5, 7.5, -8.5, 9.5)
 }
 
 fn main() {
@@ -114,6 +121,6 @@ fn main() {
     } else if entry == FORMAT {
         answer(format(argument(0), argument(1)) as usize);
     } else if entry == LENGTH {
-        answer(strlen(argument(0)));
+        answer(length(argument(0)));
     }
 }

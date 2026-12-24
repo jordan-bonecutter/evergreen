@@ -17,6 +17,7 @@ const MAY_WRITE = 64;
 const WORD = 4;
 
 fn args_sizes_get(count: &mut usize, size: &mut usize) -> isize
+    by {trustme}
     = stack_op(call(ARGS_SIZES_GET));
 
 fn args_get(pointers: usize, text: usize) -> isize
@@ -24,6 +25,7 @@ fn args_get(pointers: usize, text: usize) -> isize
 
 fn fd_write(fd: isize, buffers: &str, count: usize, written: &mut usize) -> isize
     where count == 1
+    by {trustme}
     = stack_op(call(FD_WRITE));
 
 fn fd_read(fd: isize, buffers: &Buffer, count: usize, filled: &mut usize) -> isize
@@ -31,18 +33,23 @@ fn fd_read(fd: isize, buffers: &Buffer, count: usize, filled: &mut usize) -> isi
     = stack_op(call(FD_READ));
 
 fn path_open(directory: isize, lookup: usize, path: &const array_head(u8, n: ideal len), len: usize, flags: isize, rights: u64, inherited: u64, status: usize, file: &mut isize) -> isize
+    by {trustme}
     = stack_op(call(PATH_OPEN));
 
 fn fd_close(fd: isize) -> isize
+    by {trustme}
     = stack_op(call(FD_CLOSE));
 
 fn exit(code: isize) -> never
+    by {trustme}
     = stack_op(call(PROC_EXIT));
 
 fn random_get(buffer: &mut array_head(u8, n: ideal count), count: usize) -> isize
+    by {trustme}
     = stack_op(call(RANDOM_GET));
 
 fn clock_time_get(clock: isize, precision: u64, time: &mut u64) -> isize
+    by {trustme}
     = stack_op(call(CLOCK_TIME_GET));
 
 fn clock(which: isize) -> u64 {
@@ -59,12 +66,8 @@ fn monotonic() -> u64 {
     clock(1)
 }
 
-fn storage_start() -> usize
+fn storage() -> &mut array(usize, 64)
     = stack_op(constant(STORAGE, 4));
-
-fn storage() -> &mut array(usize, 64) by {trustme} {
-    storage_start() as &mut array(usize, 64)
-}
 
 fn argument_cache_start() -> usize
     = stack_op(constant(ARGUMENTS, 4));
@@ -74,7 +77,7 @@ fn reserve(bytes: usize) -> usize {
     if before == usize::MAX { 0 } else { before * PAGE }
 }
 
-fn gather(cache: &mut array(usize, 2)) {
+fn gather(cache: &mut array(usize, 2)) by {trustme} {
     let count: usize = 0;
     let size: usize = 0;
     args_sizes_get(&mut count, &mut size);
@@ -115,19 +118,15 @@ fn argument(index: usize) -> Option(str) {
     Option(str)::some(text(index))
 }
 
-fn raw_read(fd: isize, buffer: &mut array_head(u8 | (), n: ideal count), count: usize) -> isize {
-    let target = Buffer { data: buffer, len: count };
-    let filled: usize = 0;
-    let error = fd_read(fd, &target, 1, &mut filled);
-    if error != 0 { -error } else { filled as isize }
-}
-
 fn read(fd: isize, buffer: &mut array_head(u8 | (), n: ideal count), count: usize) -> isize
     ensures forall(i: Integer) where 0 <= i && i < result && i < count { typeof(buffer[i]) == u8 }
     ensures forall(i: Integer) where 0 <= i && result <= i && i < count { typeof(buffer[i]) == old(typeof(buffer[i])) }
     by {trustme}
 {
-    raw_read(fd, buffer, count)
+    let target = Buffer { data: buffer, len: count };
+    let filled: usize = 0;
+    let error = fd_read(fd, &target, 1, &mut filled);
+    if error != 0 { -error } else { filled as isize }
 }
 
 fn write(fd: isize, buffer: &array_head(u8, n: ideal count), count: usize) -> isize {
