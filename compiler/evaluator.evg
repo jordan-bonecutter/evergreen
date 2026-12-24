@@ -1227,11 +1227,10 @@ impl Evaluator {
         found.unwrap()
     }
 
-    mut method& mentioned(node: usize, scope: usize) -> Value {
-        let name = self.name_of(node);
+    mut method& mentioned(node: usize, named: Named, at: usize, scope: usize) -> Value {
         let outer = scope;
         while outer != 0 && self.scopes.all.try_index(outer).unwrap().table == 0 {
-            let local = self.scopes.local(outer, name);
+            let local = self.scopes.found(outer, named.name, named.code);
             if local != 0 {
                 return self.scopes.locals.try_index(local).unwrap().value;
             }
@@ -1242,7 +1241,7 @@ impl Evaluator {
         if known.is_some() {
             return *known.unwrap();
         }
-        let value = self.lookup(outer, name, self.at(node));
+        let value = self.lookup(outer, named.name, at);
         if self.flow == flow::NEXT {
             self.resolved.insert(mention, value);
         }
@@ -2081,7 +2080,8 @@ impl Evaluator {
         let scope = self.scopes.open(self.functions.try_index(id).unwrap().scope, 0);
         let before = self.tree.count(declaration.parameters) + index - self.tree.count(declaration.defaults);
         for i in 0..before {
-            self.scopes.bind(scope, self.binding(declaration.parameters, i).name, *self.pending.try_index(base + i).unwrap());
+            let binding = self.binding(declaration.parameters, i);
+            self.scopes.bind_coded(scope, binding.name, binding.code, *self.pending.try_index(base + i).unwrap());
         }
         let value = self.eval(self.tree.item(declaration.defaults, index), scope);
         self.scopes.close(scope, mark);
@@ -2188,7 +2188,8 @@ impl Evaluator {
         let mark = self.scopes.locals.len;
         let scope = self.scopes.open(self.functions.try_index(id).unwrap().scope, 0);
         for i in base..self.pending.len {
-            self.scopes.bind(scope, self.binding(parameters, i - base).name, *self.pending.try_index(i).unwrap());
+            let binding = self.binding(parameters, i - base);
+            self.scopes.bind_coded(scope, binding.name, binding.code, *self.pending.try_index(i).unwrap());
         }
         if self.ideals != 0 {
             self.kinds(declaration, parameters, base, at);
@@ -2350,7 +2351,7 @@ impl Evaluator {
     mut method& let_statement(binding: Let, scope: usize) {
         let value = self.eval(binding.value, scope);
         if self.flow != flow::RUNTIME {
-            self.scopes.bind(scope, binding.name, value);
+            self.scopes.bind_coded(scope, binding.name, binding.code, value);
         }
     }
 
@@ -2413,9 +2414,9 @@ impl Evaluator {
         }
         let found = *self.tree.nodes.try_index(node).unwrap();
         let kind = found.kind;
-        let at = self.at(node);
+        let at = found.at;
         if kind == NAME {
-            return self.mentioned(node, scope);
+            return self.mentioned(node, Named::of(&found), at, scope);
         }
         if kind == CALL {
             return self.eval_call(Call::of(&found), scope, at);

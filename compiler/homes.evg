@@ -100,6 +100,7 @@ impl Homes {
             *self.fixed.try_index(before).unwrap() = if fixing { before } else { *self.fixed.try_index(before + 1).unwrap() };
         }
         self.prefix = self.early(routine, 0);
+        self.crossings(routine);
         self.settle(routine, arguments, count, all);
         let rounds: usize = 0;
         while self.turned && rounds < ROUNDS {
@@ -388,29 +389,27 @@ impl Homes {
         }
     }
 
-    mut method& settle(routine: &Routine, arguments: &Vec(Sized), count: usize, all: usize) {
-        let none = routine.slots.len;
-        self.heads.clear();
-        self.held.clear();
-        self.lent.clear();
+    mut method& crossings(routine: &Routine) {
         self.calls.clear();
         self.calls.push(0);
         self.inner.clear();
         self.inner.push(0);
+        for at in 0..routine.insts.len {
+            let returning = routine.insts.index(at).kind == Inst::CALL && *self.busy.try_index(at).unwrap() != 0;
+            self.calls.push(*self.calls.try_index(at).unwrap() + (returning && *self.doomed.try_index(at).unwrap() == UNSEEN) as usize);
+            self.inner.push(*self.inner.try_index(at).unwrap() + returning as usize);
+        }
+    }
+
+    mut method& settle(routine: &Routine, arguments: &Vec(Sized), count: usize, all: usize) {
+        let none = routine.slots.len;
+        self.heads = Vec(usize)::filled(none, routine.insts.len);
+        self.held = Vec(usize)::filled(none, all);
+        self.lent = Vec(usize)::filled(0, all);
         self.bound = (count + SPARE) / 2;
         self.count = count;
         self.turned = false;
         self.waiting = 0;
-        for at in 0..routine.insts.len {
-            let returning = routine.insts.index(at).kind == Inst::CALL && *self.busy.try_index(at).unwrap() != 0;
-            self.heads.push(none);
-            self.calls.push(*self.calls.try_index(at).unwrap() + (returning && *self.doomed.try_index(at).unwrap() == UNSEEN) as usize);
-            self.inner.push(*self.inner.try_index(at).unwrap() + returning as usize);
-        }
-        for i in 0..all {
-            self.held.push(none);
-            self.lent.push(0);
-        }
         for slot in 0..none {
             let given = routine.slots.index(slot).incoming.is_some();
             let carrier = if given && whole(routine.slots.index(slot).size) { self.carrier(self.rank(routine, slot)) } else { Option(usize)::none() };

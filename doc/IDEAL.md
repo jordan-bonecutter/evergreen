@@ -78,9 +78,24 @@ store written in the literal; the name written before `:` in an argument
 is not compared with the parameter's name.
 
 A program with no ideal value parameter pays for the checks that ask
-whether there is one: compiling the compiler from the same source costs
-the same within 0.01%, and a hello world and the twelve days cost 0.06%
-more.
+whether there is one. Measured against take5 at `38c86fa5`: compiling
+take5's compiler source costs 5,901.8M instructions against 5,900.3M
+(+0.03%), a hello world 69.965M against 69.851M (+0.16%), the twelve
+days 1,799.8M against 1,797.4M (+0.13%). The hello difference is spread
+over the phases (parse +0.007M, lowering and checks +0.073M, verify
++0.003M, emit +0.031M) and the output is the same byte for byte.
+
+The compiler's own source costs more to compile because there is more
+of it: 6,250M against take5's 5,900M (+350M; lowering and checks +170M,
+verify +154M, emit +25M) for 1,172 added lines, about 0.3M a line where
+the compiler averages 0.2M. With the body of every new `Lowering` method
+emptied it is still +140M, which is the hooks in existing routines, the
+evaluator and the parser. Three rearrangements that keep the code and
+move it (the sixteen new `Lowering` fields in one struct, the store's
+type found by the evaluator when the key type is made, `is_store` as a
+plain table read) each cost 2M to 8M more, and sixteen unused fields on
+`Lowering` cost 20M: the cost follows the amount of code in `Lowering`
+and the evaluator, not which routine calls which.
 
 ## Source
 
@@ -266,8 +281,7 @@ method& blur(area: Id<Area, Store: self.all>) -> Id<Area, Store: self.all> {
   before code is made, so there is one `Id<Node>` at run time.
 - An index site: a token comparison in lowering, no prover goal.
 - A program with no ideal generic: no tokens are made, no fact claims a
-  plane. To be measured with `pstat` on `tests/regex.evg` and the
-  self-compile.
+  plane. Measured under "What is built".
 - The prototype (branch `arena-ids`, not merged) measured the prize for one
   arena: 122 sites, self-compile 6,706M to 6,412M instructions.
 
