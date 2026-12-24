@@ -12,9 +12,18 @@ use std::ui::style::Style;
 type Html = Node<Message>;
 
 
+type Change = pattern {
+    Warmer,
+    Cooler,
+};
+
+type Climate = struct {
+    degrees: usize;
+};
+
 type Dashboard = struct {
     chosen: usize;
-    degrees: usize;
+    climate: Climate;
     speed: usize;
 };
 
@@ -31,6 +40,10 @@ fn name(at: usize) -> String {
 
 fn text_style(size: f32, colour: Colour) -> Style {
     Style::new().font_size(size).colour(colour)
+}
+
+fn round<M: Copy>(label: String, message: M) -> Node<M> {
+    Node<M>::button(label).style(Style::new().width(40.0).height(40.0).radius(20.0).justify(Align::Center()).align(Align::Center()).background(Paint::Solid(Colour::rgba(255, 255, 255, 40))).colour(Colour::WHITE).font_size(22.0)).on_click(message)
 }
 
 fn card() -> Style {
@@ -64,12 +77,29 @@ impl Dashboard {
     }
 }
 
+impl Climate {
+    mut method& update(change: Change) {
+        match change {
+            Warmer => { self.degrees += 1; }
+            Cooler => { self.degrees -= 1; }
+        }
+    }
+
+    method& view() -> Node<Change> {
+        Node<Change>::div().style(card().align(Align::Stretch()))
+            .with(Node<Change>::span("Cabin").style(text_style(14.0, Colour::rgb(160, 176, 200))))
+            .with(Node<Change>::div().style(Style::new().gap(8.0).align(Align::Center()))
+                .with(round("-", Change::Cooler()))
+                .with(Node<Change>::span("{self.degrees}°C").style(text_style(32.0, Colour::WHITE)))
+                .with(round("+", Change::Warmer())))
+    }
+}
+
 impl App<Message> for Dashboard {
     mut method& update(message: Message, event: &Event) {
         match message {
             Choose(at) => { self.chosen = at; }
-            Warmer => { self.degrees += 1; }
-            Cooler => { self.degrees -= 1; }
+            Climate(change) => { self.climate.update(change); }
         }
     }
 
@@ -82,12 +112,7 @@ impl App<Message> for Dashboard {
         for at in 0..30 {
             songs = songs.with(self.song(at));
         }
-        let climate = Html::div().style(card().align(Align::Stretch()))
-            .with(Html::span("Cabin").style(text_style(14.0, Colour::rgb(160, 176, 200))))
-            .with(Html::div().style(Style::new().gap(8.0).align(Align::Center()))
-                .with(Html::button("-").style(Style::new().width(40.0).height(40.0).radius(20.0).justify(Align::Center()).align(Align::Center()).background(Paint::Solid(Colour::rgba(255, 255, 255, 40))).colour(Colour::WHITE).font_size(22.0)).on_click(Message::Cooler()))
-                .with(Html::span("{self.degrees}°C").style(text_style(32.0, Colour::WHITE)))
-                .with(Html::button("+").style(Style::new().width(40.0).height(40.0).radius(20.0).justify(Align::Center()).align(Align::Center()).background(Paint::Solid(Colour::rgba(255, 255, 255, 40))).colour(Colour::WHITE).font_size(22.0)).on_click(Message::Warmer())));
+        let climate = self.climate.view().map(fn(change: Change) -> Message { Message::Climate(change) });
         let side = Html::div().style(Style::new().column().gap(12.0).width(260.0).align(Align::Stretch()))
             .with(self.gauge("Speed", self.speed, "km/h"))
             .with(self.gauge("Range", 412, "km"))
