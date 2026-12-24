@@ -330,6 +330,28 @@ Bounds known only at run time ask instead: `text.try_slice(from, to)` and
 implicitly, except that a `T` fits where `T | ()` is wanted and a reference
 where one that may write less is. `as` calls `S::cast(T)` when the source type has one.
 
+A refinement is a type with a proposition over its value:
+
+```evg
+type Unlocked = u8 where self != 0;
+type Utf8 = str where utf8(self.data, self.len);
+```
+
+It is its base's bytes and no more: the same size, alignment, `Copy` and
+drop, and no code. It is a type of its own, with none of the base's
+operators, methods or traits (`impl Unlocked { }` gives it its own), and
+`as` is the only way in or out. `value as Unlocked` proves the `where`. A
+literal where an `Unlocked` is wanted is the base's literal, proven the same
+way: `let state: Unlocked = 1;`. `state as u8` always holds and knows the
+`where`, wherever the `Unlocked` came from: a parameter, a field, an item of
+a `Vec<Unlocked>`, behind a reference. It is the same place seen as its
+base, so a write through it, `(state as u8) += 1` or
+`bump(&mut (state as u8))`, proves the `where` when the statement ends.
+Nothing else makes one: no cast of a reference, of bytes or of owned memory,
+and no constant holds one (`const ONE: Unlocked = 1;` is proven where it is
+used). A proposition reads one, `ensures result as u8 == value`, and cannot
+make one.
+
 `as` changes a value you own: a local, a by-value parameter, a field or item
 of one, a temporary, the memory behind an `owned` or `shared` pointer, a copy
 read through a reference (`*item as T`), or a value moved out through a

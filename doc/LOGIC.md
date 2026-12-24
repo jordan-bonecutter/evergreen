@@ -69,6 +69,12 @@ attached to data, as we see with the `update` clause calling out
 fields are open: the fact on `Rc` claims the `count` behind every
 `shared(Counted(T))`, so a write through any of them answers to it.
 
+A refinement, `type Unlocked = u8 where self != 0;`, is checked as a struct
+of one unnamed field whose only fact is the `where`, with `self` standing
+for the field. `value as Unlocked` builds it and proves the fact, and
+`state as u8` reads the field, so everything above about a struct's facts
+holds for it: the fact is assumed at a read and proven after a write.
+
 ## Proof
 
 ### The words
