@@ -1938,13 +1938,15 @@ impl Evaluator {
             memoizable = memoizable && self.key_value(*self.pending.try_index(i).unwrap());
         }
         let key = self.memo.key_from(start);
+        let hash = if memoizable { self.memo.hash(key) } else { 0 };
         if memoizable {
-            if self.types.merges != 0 && self.memo.merged(key) {
-                self.types.merges = self.types.merges + 1;
-            }
-            let found = self.memo.recall(key);
+            let found = self.memo.find(key, hash);
             if found.is_some() {
-                return found.unwrap();
+                if self.types.merges != 0 && *self.memo.merged.try_index(found.unwrap()).unwrap() {
+                    self.types.merges = self.types.merges + 1;
+                }
+                self.memo.words.truncate(start);
+                return *self.memo.values.try_index(found.unwrap()).unwrap();
             }
         } else {
             self.memo.words.truncate(start);
@@ -2007,7 +2009,7 @@ impl Evaluator {
             self.name_type(value, self.call_name(declaration, base, self.written(id, base)));
         }
         if memoizable {
-            self.memo.insert(key, value, self.types.merges != merges);
+            self.memo.insert(key, hash, value, self.types.merges != merges);
         }
         value
     }

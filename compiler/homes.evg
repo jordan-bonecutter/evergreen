@@ -414,13 +414,18 @@ impl Homes {
     }
 
     mut method& evict(at: usize, none: usize) {
-        for register in SPARE..self.held.len {
-            let slot = self.held[register];
-            if slot == none || self.slots.try_index(slot).unwrap().last < at || *self.busy.try_index(at).unwrap() & bit(register) == 0 {
-                continue;
+        let rest = *self.busy.try_index(at).unwrap() & !(bit(SPARE) - 1);
+        while rest != 0 {
+            let register = rest.trailing_zeros() as usize;
+            if register >= self.held.len {
+                return;
             }
-            self.held[register] = none;
-            self.slots.try_index(slot).unwrap().register = Option(usize)::none();
+            rest = rest & (rest - 1);
+            let slot = *self.held.try_index(register).unwrap();
+            if slot != none && self.slots.try_index(slot).unwrap().last >= at {
+                *self.held.try_index(register).unwrap() = none;
+                self.slots.try_index(slot).unwrap().register = Option(usize)::none();
+            }
         }
     }
 
