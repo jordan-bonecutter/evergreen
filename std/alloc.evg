@@ -4,9 +4,12 @@ use platform::system::reserve;
 use platform::system::storage;
 use platform::system::write;
 use std::block::Block;
+use std::leaked::Leaked;
+use std::mem::forget;
 use std::not_resized::NotResized;
 use std::out_of_memory::OutOfMemory;
 use std::result::Result;
+use std::static_str::StaticStr;
 
 const CURSOR = 0;
 const LIMIT = 1;
@@ -65,6 +68,14 @@ trait Allocator {
 
 type Global = struct {
 };
+
+impl Global {
+    fn keep(text: Leaked<u8>) -> StaticStr ensures result.len == text.len by {trustme} {
+        let seen = text.as_str();
+        forget(Leaked<u8>)(text);
+        StaticStr { data: seen.data, len: seen.len }
+    }
+}
 
 impl Allocator for Global {
     mut method& try_allocate(bytes: usize) -> Result<Block, OutOfMemory> ensures result.ok => (result.value as Block).bytes == bytes by {trustme} {
