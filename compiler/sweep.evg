@@ -10,13 +10,14 @@ type Sweep = struct {
     read: Vec(bool);
     passed: Vec(bool);
     idle: Vec(bool);
+    pending: Vec(usize);
     found: bool;
     purity: Purity;
 };
 
 impl Sweep {
     fn new() -> Self {
-        Self { writes: Vec(usize)::new(), read: Vec(bool)::new(), passed: Vec(bool)::new(), idle: Vec(bool)::new(), found: false, purity: Purity::new() }
+        Self { writes: Vec(usize)::new(), read: Vec(bool)::new(), passed: Vec(bool)::new(), idle: Vec(bool)::new(), pending: Vec(usize)::new(), found: false, purity: Purity::new() }
     }
 
     mut method& unwritten(routine: &mut Routine, arguments: &Vec(Sized)) {
@@ -25,7 +26,7 @@ impl Sweep {
             self.writes.push(routine.slots.index(slot).incoming.is_some() as usize);
         }
         for at in 0..routine.insts.len {
-            let inst = routine.insts[at];
+            let inst = routine.insts.index(at);
             if inst.defines() {
                 *self.writes.try_index(inst.to.slot).unwrap() += 1;
             } else if inst.kind == Inst::ADDRESS {
@@ -35,18 +36,25 @@ impl Sweep {
         let kept: usize = 0;
         let latest = Vec(usize)::new();
         for at in 0..routine.insts.len {
-            let inst = routine.insts[at];
-            if inst.kind == Inst::COPY && inst.size != 0 && *self.writes.try_index(inst.from.slot).unwrap() == 0 {
-                *self.writes.try_index(inst.to.slot).unwrap() -= 1;
+            let inst = routine.insts.index(at);
+            let to = inst.to.slot;
+            let unwritten = inst.kind == Inst::COPY && inst.size != 0 && *self.writes.try_index(inst.from.slot).unwrap() == 0;
+            if unwritten {
+                *self.writes.try_index(to).unwrap() -= 1;
                 if latest.len == 0 {
                     latest = looped(&routine.insts, arguments, routine.slots.len);
                 }
-                if *latest.try_index(inst.to.slot).unwrap() <= at + 1 {
+                if *latest.try_index(to).unwrap() <= at + 1 {
                     continue;
                 }
-                inst.size = 0;
             }
-            *routine.insts.try_index(kept).unwrap() = inst;
+            if unwritten || kept != at {
+                let moved = routine.insts[at];
+                if unwritten {
+                    moved.size = 0;
+                }
+                *routine.insts.try_index(kept).unwrap() = moved;
+            }
             kept += 1;
         }
         routine.insts.truncate(kept);
@@ -64,24 +72,40 @@ impl Sweep {
             let inst = routine.insts.index(at);
             self.idle.push(inst.writes() && inst.kind != Inst::CALL && (inst.kind != Inst::OP || (self.purity.quiet(evaluator, *inst) && inst.size != 0)));
         }
-        self.found = true;
+        self.found = false;
+        self.pending.clear();
+        let at = routine.insts.len;
+        while at > 0 {
+            at -= 1;
+            let inst = routine.insts.try_index(at).unwrap();
+            if !*self.idle.try_index(at).unwrap() || *self.read.try_index(inst.to.slot).unwrap() {
+                self.reads(inst, arguments);
+            } else {
+                *self.passed.try_index(inst.to.slot).unwrap() = true;
+                self.pending.push(at);
+            }
+        }
         while self.found {
             self.found = false;
-            let at = routine.insts.len;
-            while at > 0 {
-                at -= 1;
+            let waiting: usize = 0;
+            for k in 0..self.pending.len {
+                let at = *self.pending.try_index(k).unwrap();
                 let inst = routine.insts.try_index(at).unwrap();
-                if !*self.idle.try_index(at).unwrap() || *self.read.try_index(inst.to.slot).unwrap() {
+                if *self.read.try_index(inst.to.slot).unwrap() {
                     self.reads(inst, arguments);
                 } else {
-                    *self.passed.try_index(inst.to.slot).unwrap() = true;
+                    *self.pending.try_index(waiting).unwrap() = at;
+                    waiting += 1;
                 }
             }
+            self.pending.truncate(waiting);
         }
         let kept: usize = 0;
         for at in 0..routine.insts.len {
             if !*self.idle.try_index(at).unwrap() || *self.read.try_index(routine.insts.index(at).to.slot).unwrap() {
-                *routine.insts.try_index(kept).unwrap() = routine.insts[at];
+                if kept != at {
+                    *routine.insts.try_index(kept).unwrap() = routine.insts[at];
+                }
                 kept += 1;
             }
         }
