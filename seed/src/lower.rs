@@ -261,6 +261,11 @@ impl Cx<'_, '_> {
         if value == Value::Unit {
             return self.unit(span);
         }
+        if let Value::Type(ty) = value
+            && matches!(self.low.eval.kind(ty), Kind::Shape(_))
+        {
+            return self.temp(ty, span);
+        }
         if let (Value::List(_), None) = (&value, expected) {
             let text = self.low.well_known("str", span)?;
             return self.string(&value, text, span);
@@ -363,6 +368,9 @@ impl Cx<'_, '_> {
 
     fn method(&mut self, receiver: Operand, name: &str, known: &[Arg], given: &[Arg], span: Span) -> Res<Operand> {
         let mut method = self.find_method(receiver.ty, name, span)?;
+        if given.is_empty() && self.told(method, known.len() + 1) {
+            return self.infer(method, Some(receiver), known, span);
+        }
         let mut arguments = given;
         if self.low.eval.fns[method as usize].decl.ideal {
             let scope = self.scope;
@@ -381,6 +389,33 @@ impl Cx<'_, '_> {
             operands.push(self.expr(&argument.value, Some(*want))?);
         }
         self.call(method, operands, span)
+    }
+
+    fn told(&self, template: FnId, count: usize) -> bool {
+        let decl = &self.low.eval.fns[template as usize].decl;
+        decl.generic && matches!(&decl.body, FnBody::Block(Block { tail: Some(made), .. }) if matches!(&made.kind, ExprKind::Fn(inner) if inner.params.len() == count))
+    }
+
+    fn infer(&mut self, template: FnId, receiver: Option<Operand>, arguments: &[Arg], span: Span) -> Res<Operand> {
+        let decl = self.low.eval.fns[template as usize].decl.clone();
+        let FnBody::Block(Block { tail: Some(made), .. }) = &decl.body else { unreachable!() };
+        let ExprKind::Fn(inner) = &made.kind else { unreachable!() };
+        let mut operands = Vec::new();
+        for argument in arguments {
+            operands.push(self.expr(&argument.value, None)?);
+        }
+        let mut types = Vec::new();
+        for (name, _) in &decl.params {
+            let takes = inner.params[receiver.is_some() as usize..].iter().position(|(_, annotation)| matches!(&annotation.kind, ExprKind::Name(found) if found == name));
+            let Some(at) = takes else { return fail(span, format!("`{name}` cannot be told from the arguments; write `{}<...>(...)`", decl.name)) };
+            types.push(Value::Type(operands[at].ty));
+        }
+        let Value::Fn(function) = self.eval().call(template, types, span)? else { return fail(span, "this cannot be called") };
+        if let Some(receiver) = receiver {
+            let signature = self.eval().signature(function)?;
+            operands.insert(0, self.receiver(receiver, signature.params[0], span)?);
+        }
+        self.call(function, operands, span)
     }
 
     fn send(&mut self, receiver: Operand, name: &str, mut operands: Vec<Operand>, span: Span) -> Res<Operand> {
@@ -557,12 +592,26 @@ impl Cx<'_, '_> {
 
     fn cast(&mut self, value: &Expr, target: &Expr, span: Span) -> Res<Operand> {
         let scope = self.scope;
+        let ideal = self.ideal(value)?;
+        let mut lowered = None;
+        if let (None, ExprKind::Name(variant)) = (&ideal, &target.kind) {
+            let subject = self.expr(value, None)?;
+            let lent = self.pointee(subject.ty);
+            let part = format!("{variant}.{}", if lent.is_some() { "get" } else { "take" });
+            if self.member_fn(lent.unwrap_or(subject.ty), &part, span)?.is_some() {
+                return self.send(subject, &part, Vec::new(), span);
+            }
+            lowered = Some(subject);
+        }
         let target = self.eval().eval(target, scope)?;
         let target = self.eval().as_type(&target, span)?;
-        if let Some(value) = self.ideal(value)? {
+        if let Some(value) = ideal {
             return self.materialize(value, Some(target), span);
         }
-        let value = self.expr(value, None)?;
+        let value = match lowered {
+            Some(value) => value,
+            None => self.expr(value, None)?,
+        };
         if value.ty == target {
             return Ok(value);
         }
@@ -669,6 +718,13 @@ impl Cx<'_, '_> {
         let span = expr.span;
         let array = expected.is_some_and(|ty| matches!(self.low.eval.kind(ty), Kind::Array(..)));
         let piecewise = matches!(expr.kind, ExprKind::As(..) | ExprKind::Literal(..)) || (array && matches!(expr.kind, ExprKind::List(_) | ExprKind::Repeat(..)));
+        if let ExprKind::Call(callee, arguments) = &expr.kind
+            && !matches!(callee.kind, ExprKind::Field(..))
+            && let Some(Value::Fn(template)) = self.ideal(callee)?
+            && self.told(template, arguments.len())
+        {
+            return self.infer(template, None, arguments, span);
+        }
         if !piecewise {
             if let Some(value) = self.ideal(expr)? {
                 return self.materialize(value, expected, span);
@@ -785,6 +841,10 @@ impl Cx<'_, '_> {
                 };
                 self.locals.push((name.clone(), Operand { fresh: false, ..local }));
                 Ok(self.is_never(value.ty))
+            }
+            StmtKind::Assign(target, value) if matches!(target.kind, ExprKind::Slice(..)) => {
+                self.expr(value, None)?;
+                Ok(false)
             }
             StmtKind::Assign(target, value) => {
                 let target = self.expr(target, None)?;

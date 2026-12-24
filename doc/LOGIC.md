@@ -69,6 +69,18 @@ attached to data, as we see with the `update` clause calling out
 fields are open: the fact on `Rc` claims the `count` behind every
 `shared(Counted(T))`, so a write through any of them answers to it.
 
+A refinement, `type Unlocked = u8 where self != 0;`, is checked as a struct
+of one unnamed field whose only fact is the `where`, with `self` standing
+for the field. `value as Unlocked` builds it and proves the fact, and
+`state as u8` reads the field, so everything above about a struct's facts
+holds for it: the fact is assumed at a read and proven after a write.
+
+A constant is not proven, it is computed: the compiler works out each fact of
+a struct or refinement in a constant, however deeply it sits, and a false one
+is an error at the constant. A fact the compiler cannot compute (a `forall`,
+a `prop`, a call that runs at runtime) keeps its type out of constants, and
+so does a `from_literal` on a struct with facts, whose bytes nothing checks.
+
 ## Proof
 
 ### The words
@@ -90,6 +102,8 @@ You rarely ask for a proof yourself. Obligations show up on their own:
 | `let x: u8 = 300` | nothing: the type's `from_literal` runs at compile time and refuses it |
 | `x + y` on `f64` | nothing: the result is defined, even when it is infinity or NaN, and unknown to the solver |
 | `data[i]` | `i` is in bounds and the plane is alive |
+| `*slot = x` where `*slot` is a union | the place holds no member that needs a drop (not asked of the function's own locals) |
+| `run[low..high] = shape(T)` | the bounds, and no item of the run holds a member that needs a drop |
 | a `while` loop | the facts stated before it still hold after the body |
 | `update f with {...} by {...}` | `f` holds again after the `by` block |
 
@@ -166,7 +180,7 @@ branchy code in small functions.
 numbers, booleans, pointers, structs (field by field), unions and a generic
 `T`. It never calls `eq`, so two `String`s that hold the same text in
 different places are not `==` here. This is how `Option::some(value)`
-promises `result.value as T == value` and `unwrap` promises it back.
+promises `(result as Some) == value` and `unwrap` promises it back.
 
 If `a == b` then anything computed from `a` equals the same thing computed
 from `b`: `f(a) == f(b)`, `a.len == b.len`, `data[a] == data[b]`. The solver
@@ -180,8 +194,8 @@ This is what lets a fact about `self.len` survive when you copy it into
 `x as T` in a proposition is the `T` inside `x`, and it means something
 only where `x` holds a `T`. A comparison that reads through one is proven
 only together with `typeof(x) == T`, and under a `!` or before a `=>` it is
-a premise only where `typeof(x) == T` is one too. So `result.present =>
-result.value as usize < n` is proven from the `Option`'s own fact, and
+a premise only where `typeof(x) == T` is one too. So `result is Some =>
+(result as Some) < n` is proven from the `Option`'s own fact, and
 `items.data[5] as u8 == items.data[5] as u8` past the length is refused:
 what is not a `T` is never read as an unspecified one. Beside a `<=>`, or
 in an argument that is a truth, the member is proven outright. A slice
@@ -194,7 +208,9 @@ was proved: a caller pays nothing for the casts in an `ensures`. In an
 function proves from the facts of the struct `x` is read from.
 
 `a[n]` and `a[0]` are the same value once `n == 0` follows from what is
-known, also when only arithmetic says so.
+known, also when only arithmetic says so. An index that is a sum follows
+what is known of its parts: with `j == 0`, `a[k + j]` is `a[k]`; with
+`i == at + 2`, `a[i - 1]` is `a[at + 1]`.
 
 `data[i]` on a run that may be absent (`() | owned(array_head(T))`) is
 still an unspecified value in a proposition, like an index past the end.
@@ -257,6 +273,40 @@ is true for all `i`.
 
 There is no decision procedure here. `forall` is the main way a true fact
 goes unproven.
+
+**A range that grows.** A `forall` over `0..n` is known and one over
+`0..n + c` is wanted: the arbitrary `i` is split where the known range
+ends. Below the end the known fact is taken at `i` itself, and each part
+of the wanted body is read off from it and from what the stores say: no
+search runs, so the old items cost one pass over the body. It fails when a
+store lands inside the old range, when the body reads an item a store
+changed, or when the body needs more of the bound than the old one gave
+(`tests/reject/forall_carry_*.evg`). Past the end, when `c` is at most four,
+`i` is each new index in turn (`i == n`, `i == n + 1`, ...), so the goal is
+about named items. The cost does not depend on `n`, and nothing is written
+for it:
+
+```evg
+fn two_more(to: &mut array_head(u8, n: ideal room), room: usize, at: usize)
+    where at + 2 <= room
+    where forall(i: Integer) where 0 <= i && i < at { to[i] < 10 }
+    ensures forall(i: Integer) where 0 <= i && i < at + 2 { to[i] < 10 }
+{
+    to[at] = 1;
+    to[at + 1] = 2;
+}
+```
+
+A loop fact over `0..done` kept across `done += 1`, a struct fact kept by
+an `update` that writes past `self.len` and adds to it, and a run that
+gains a copy of another (the split is then at the seam, with nothing to
+enumerate) are the same proof. After several stores to one run, an item
+none of them wrote is known equal to what it was before the first, and an
+item one of them wrote keeps its value across the later ones
+(`tests/forall_grows.evg`).
+
+A quantified fact that reads `a[i]` is used at `i == k` for an `a[k]` in
+the goal, and not also at `k - 1` because its body reads `a[i + 1]`.
 
 `data[i]` in a proposition is one value for one `i` when `data` is a run
 behind a pointer (`array_head`, so a `str`'s bytes). `data[k] = x` changes
@@ -441,51 +491,27 @@ through, and calls only lemmas; two lemmas cannot call each other. Each of
 these would let `ensures false` be proven by code that never returns.
 
 A proof by cases returns in every case, one `if` each, which keeps every
-goal small. `std::utf8` is the worked example. The proposition is RFC 3629
-read from the end, one scalar per step:
+goal small. `shorter` in `tests/lemma.evg` cuts a recursive `prop` short:
 
 ```evg
-prop utf8(bytes, len) = len == 0
-    || (1 <= len && bytes[len - 1] < 128 && utf8(bytes, len - 1))
-    || (2 <= len && two(bytes[len - 2], bytes[len - 1]) && utf8(bytes, len - 2))
-    || (3 <= len && three(bytes[len - 3], bytes[len - 2], bytes[len - 1]) && utf8(bytes, len - 3))
-    || (4 <= len && four(bytes[len - 4], bytes[len - 3], bytes[len - 2], bytes[len - 1]) && utf8(bytes, len - 4));
-```
+prop zeros(bytes, count) = count == 0 || (bytes[count - 1] == 0 && zeros(bytes, count - 1));
 
-`cut` says a valid run cut where a scalar starts is valid before the cut,
-and that the bytes after it are valid on their own. Its body is only the
-induction, one case per width of the last scalar:
-
-```evg
-lemma cut(n: usize, a: &array_head(u8, n: ideal room), room: usize, k: usize, b: &array_head(u8, n: ideal held), held: usize)
-    where k <= n && n <= room && n - k <= held && utf8(a, n) && (k == n || !continuation(a[k]))
-    where forall(i: Integer) where 0 <= i && i < n - k { b[i] == a[k + i] }
-    ensures utf8(a, k) && utf8(b, n - k)
+lemma shorter(n: usize, a: &array_head(u8, n: ideal room), room: usize, k: usize)
+    where k <= n && n <= room && zeros(a, n)
+    ensures zeros(a, k)
 {
     if k == n {
         return;
     }
-    if a[n - 1] < 128 {
-        cut(n - 1, a, room, k, b, held);
-        return;
-    }
-    if a[n - 2] >= 192 {
-        cut(n - 2, a, room, k, b, held);
-        return;
-    }
-    if a[n - 3] >= 192 {
-        cut(n - 3, a, room, k, b, held);
-        return;
-    }
-    cut(n - 4, a, room, k, b, held);
+    shorter(n - 1, a, room, k);
 }
 ```
 
-`Utf8View::before` and `after` are one call to it each. `joined` in
-`tests/lemma.evg` (bytes copied after a valid run extend it) has the same
-shape. Neither has a
-`fact` in its body: which case holds, that the cut is not inside the last
-scalar, and that the copy has the same shape all come from the solver.
+Nothing in `std` is a lemma. A fact that holds position by position is
+better said with a `forall`: `std::utf8` says every byte of a valid run is
+right where it stands, so a cut at a scalar's start, a pushed scalar and
+two runs joined are proven from the fact itself (section 4), with no
+induction.
 
 Not there yet: `Integer` parameters, and an `if` on a proposition. The
 parameters are machine numbers and the `if`s are ordinary conditions.
@@ -494,7 +520,7 @@ parameters are machine numbers and the `if`s are ordinary conditions.
 
 ```evg
 fact held = typeof(*slot) == T by {trustme};
-fn release(memory: owned(array_head(u8 | (), n: ideal bytes)), bytes: usize) by {trustme} { ... }
+fn release(memory: owned(array_head(u8 | shape(u8), n: ideal bytes)), bytes: usize) by {trustme} { ... }
 ```
 
 `trustme` proves anything, including false things. A trusted fact is
@@ -539,7 +565,8 @@ the audit.
 ## Facts about what a struct borrows
 
 A struct's fact may read through one of the struct's own `&const` fields,
-one step and no further:
+one step and no further, and never through a `&T` field, which may be a
+`&mut` (`doc/BASICS.md`, "A struct that holds a `&T`"):
 
 ```evg
 prop ascii(bytes, count) = count == 0 || (bytes[count - 1] < 128 && ascii(bytes, count - 1));
@@ -650,6 +677,67 @@ What it costs in precision:
 A program with no such struct pays nothing: every check above is skipped
 when no fact reads through a reference.
 
+## Ideal fields
+
+```evg
+type Fixed = struct {
+    raw: u64;
+    ideal exact: Integer;
+    ideal error: Integer;
+} where {
+    fact close = self.raw * 256 - self.exact <= self.error && self.exact - self.raw * 256 <= self.error;
+};
+
+method add(other: Self) -> Self
+    ensures result.exact == self.exact + other.exact && result.error == self.error + other.error
+```
+
+`ideal name: Integer;` is a field only propositions read. It takes no memory
+and makes no code: `size_of(Fixed)` is 8. It is `n: ideal self.len` for a
+number no stored field gives (`tests/ideal_fixed.evg`, `tests/ideal_text.evg`,
+`tests/ideal_field.evg`).
+
+- A struct literal gives each one a value: `Fixed { raw: n / 256, exact: n,
+  error: 255 }`. The initializer is a proposition's expression: exact
+  integer math, never run. It may read a value the literal moves.
+- `s.exact = s.exact + 1;` writes it and makes no code. It is a write like
+  any other: it needs a `&mut`, the struct's facts are proven when the
+  statement ends, it goes in an `update` beside the stored write it belongs
+  with, a caller forgets the field unless the callee's `ensures` says what it
+  became, and a loop that writes it says so in a loop fact.
+- Read anywhere else (`if s.exact == 5`, `&s.exact`, an argument) it is
+  refused: ``is an `ideal` field, so it is read only in a proposition``.
+- The value goes where the struct goes: a copy, a move, an argument, a
+  result, into and out of a union, an `Option` or a generic `T`. `a == b` on
+  two such structs includes it. `old(s.exact)` and `s.exact@marker` read it
+  as it was.
+- A write to a stored field keeps it, and so does a write through a narrower
+  type (a `&mut u32` to one field, a union field copied from another
+  struct): nothing of that type can hold it.
+- A struct read from memory nothing is known of (a `Vec` item, a result with
+  no `ensures`) has some value there, and its facts are all that is known of
+  it.
+
+Why no value is conjured: a struct begins at a literal, which states every
+ideal field and proves the facts. After that the value is carried only by
+what carries the struct as its own type, or as a union, array or generic
+holding it. Every other way to come by a struct was already refused or
+claims nothing: no cast makes a struct from a number or another struct; a
+wide view needs an any-bytes type, which a struct with an ideal field is
+not; an `owned(T | ())` cast leaves `()`; a union read `as T` proves
+`typeof`; a `by {trustme}` function vouches for the facts of what it
+returns. Such a struct stores something, so two of them are two places
+(``has `ideal` fields and nothing stored``), and it is built where the
+program runs, not in a `const`.
+
+Limits: an ideal field is an `Integer`. The items of an array of structs
+are not followed one by one, as for their stored fields. A call that writes
+any part of a struct through a `&mut` to it forgets its ideal fields, and
+so does a loop that stores into it through a pointer, until a fact or an
+`ensures` says them again.
+
+A program with no ideal field pays nothing.
+
 ## Markers
 
 `@name;` is a statement that names the point where it stands. It makes no
@@ -729,10 +817,12 @@ A run of numbers can be read or written as one wider value, with `as` and no
 ```evg
 *(&bytes.data[at..at + 8] as &const u64)
 *(&mut block[at..at + 8] as &mut u16x8) = row;
-*(&mut items.data[items.len..items.len + 8] as &mut (u64 | ())) = word;
+*(&mut items.data[items.len..items.len + 8] as &mut (u64 | shape(u64))) = word;
 ```
 
-`&array_head(T) as &W` is checked when `T` and `W` are both any-bytes types:
+The cast is written on the borrow of the run, `&run[low..high] as &W`; a
+reference that is already held is not cast (`as` changes a value you own:
+`doc/BASICS.md`). `&array_head(T) as &W` is checked when `T` and `W` are both any-bytes types:
 a machine number or vector (its machine file says `const ANY_BYTES: Boolean =
 true;`), an array of them, or a struct of them with no fact and no padding.
 `bool`, references, unions and structs with facts are not, so no cast makes a
@@ -742,11 +832,12 @@ they are cast to`), on top of the slice's own bounds. The reference keeps or
 lowers its grant, so a `&` or `&const` run is never written. Where `W` is
 aligned more strictly than `T` the machine must say `machine::has::UNALIGNED`.
 
-Over items that may be empty, `&mut array_head(T | ()) as &mut (W | ())`: the
+Over items that may be empty, `&mut array_head(T | shape(T)) as &mut (W | shape(W))`: the
 view holds a `W` exactly when every item beneath holds a `T`. Reading it
 `as W` therefore proves all of them initialised; writing a `W` makes them all
-`T`, and writing `()` makes them all `()` and stores nothing, which is how a
-`Vec` gives back the bytes a wide store wrote past its new length.
+`T`, and writing `shape(W)` makes them all `shape(T)` and stores nothing.
+`run[low..high] = shape(T)` does the same for a run of any length, which is
+how a `Vec` gives back the bytes a wide store wrote past its new length.
 
 Why it is sound: every bit pattern is a `T` and a `W`, the bytes are inside
 one array and all initialised when read, and a wide write is a write to the
@@ -763,20 +854,20 @@ exactly its bytes, which is how an allocator's bytes become a `T` and go
 back:
 
 ```evg
-let memory = allocate(size_of(T)) as owned(T | ());
-let items = block.data as owned(array_head(T | (), n: ideal count));
-release(hole as owned(array_head(u8 | ())), size_of(T));
+let memory = allocate(size_of(T)) as owned(T | shape(T));
+let items = block.data as owned(array_head(T | shape(T), n: ideal count));
+release(hole as owned(array_head(u8 | shape(u8))), size_of(T));
 ```
 
-`owned(A | ())` and `owned(array_head(A | ()))` cast to `owned(B | ())` and
-`owned(array_head(B | (), n: ideal count))` for any `A` and `B`. The
+`owned(A | shape(A))` and `owned(array_head(A | shape(A)))` cast to `owned(B | shape(B))` and
+`owned(array_head(B | shape(B), n: ideal count))` for any `A` and `B`. The
 obligation is that the bytes are the same number, `items * size_of(A) ==
 count * size_of(B)`, with a count that is not negative (the same `cannot
 prove these items are exactly the bytes ...`). A run of `B` says its count
 unless `B` is one byte. Everything in the result is `()`: what the memory
 held is forgotten, as `std::mem::forget` forgets, and nothing can be read
 until it is written. Two smaller casts complete it: `owned(T) as owned(T |
-())`, which holds a `T`, and `owned(T | ()) as owned(T)`, which must be proven
+())`, which holds a `T`, and `owned(T | shape(T)) as owned(T)`, which must be proven
 to.
 
 Why it is sound: the cast consumes the only pointer to the memory, so nothing
@@ -820,7 +911,7 @@ A proven program is correct if these are:
 Nothing else. No test is needed for a property that has a fact.
 
 An op's contract is its `where` and the lengths its parameters name: `to:
-&mut array_head(u8 | (), n: ideal count)` is an obligation at every call, as
+&mut array_head(u8 | shape(u8), n: ideal count)` is an obligation at every call, as
 it is for a function. An op has no `ensures`. A platform op that any code may
 call says `by {trustme}`; one that takes a number for an address, or whose
 safety no `where` can state, is raw, and a `by {trustme}` function beside it
@@ -831,23 +922,21 @@ assumes about the outside world:
   reads or writes only through the references given, within the lengths
   named, and a number it takes is one it checks itself (a descriptor, a
   flag, a GL name, an EGL handle). These are the system calls of
-  `x86_64-linux` and `aarch64-android` (`write`, `close`, `mmap` at no
+  `x86_64-linux` and `android/aarch64` (`write`, `close`, `mmap` at no
   chosen address, `pipe`, `dup2`, `fork`, `wait4`, `getrandom`,
   `clock_gettime`, `exit`, the ten of `sockets`, the five of `epoll` with
   `fcntl` only setting status flags), wasm32-wasi's imports but `args_get` and `fd_read`,
   all of wasm32-web's (`system`, `dom`, `fetch`), libc's `abs` and `ldexp`,
   and in `activity/` `choreographer::instance`, `input::thread_looper`,
   `egl::error` and the twelve GL calls that take only numbers.
-- `arguments` (x86_64-linux): the stack the program started on holds a
-  count and then that many pointers, each to a byte, that live as long as
-  the program.
+- `arguments` (x86_64-linux, aarch64-android): the stack the program
+  started on holds a count and then that many pointers, each an
+  `std::ended::Ended`: the first byte of a run that ends in a zero byte,
+  is shorter than `usize::MAX` and lives as long as the program.
 - `arguments` (wasm32-wasi): its two cache words are zero or what `gather`
   put there, the address `reserve` gave and the count `args_sizes_get`
-  gave, and `args_get` wrote that many such pointers at that address.
-- `text` (both): each item of `arguments()` is the first byte of a run that
-  ends in a zero byte and lives as long as the program. Only the scan finds
-  the length, so the scan is trusted. It takes an index and tests it
-  itself, so no caller hands it a pointer.
+  gave, and `args_get` wrote that many pointers at that address, each an
+  `Ended` as above.
 - `read` (both): the first `result` bytes of the buffer are bytes, and the
   rest are as they were. That `result` is no more than the room is not
   assumed: `std::fs::receive` checks it and aborts.
@@ -855,7 +944,7 @@ assumes about the outside world:
   byte, which the `where` puts inside the slice.
 - `gather` (wasm32-wasi): `reserve` gave the bytes it asked for and
   `args_get` writes the pointers and the text inside them.
-- `Activity::at` (aarch64-android/shared/activity): a number that is not 0
+- `Activity::at` (android): a number that is not 0
   and came from Android as its activity is the address of an
   `ANativeActivity`.
 - `Activity::callbacks`: the activity's `callbacks` field, when not 0, is
@@ -879,6 +968,16 @@ assumes about the outside world:
   main thread).
 - `ContentRect::at`: a number that is not 0 and came from Android with
   `onContentRectChanged` is the address of four `i32`s.
+- `std::jni` (47, the only ones in `std` that speak for a system): Java's
+  JNI does what its specification says when given a live reference, a
+  method or field id of that class and arguments of the signature's kinds.
+  The types give the first (a reference is made only there, is not `Copy`
+  and cannot leave its `Local` or `Global`); each function checks the rest
+  at run time and clears or returns any exception before it returns. Not
+  checked: the class of an object argument, that `Arrival` is asked in a
+  door Java entered, and that an `Attachment` or `Frame` made by hand
+  (`Vm::attach`, `Env::push`) stays on its thread and is dropped in order;
+  `Vm::with` and `Env::frame` do both.
 - `log::write`: the system reads the tag and the text up to their first
   zero bytes, which the `where` puts inside the slices.
 
@@ -887,7 +986,7 @@ assumes about the outside world:
   `gles::compile_shader`, ... 30 of them): the number is one Android gave
   for that kind of thing and still honours. Nothing checks this: see below.
 
-`argument`, and wasm32-wasi's `write` and `open`, are proven.
+`argument` and `Ended::text`, and wasm32-wasi's `write` and `open`, are proven.
 `std::fs` tests that a path ends in a zero byte before `open`.
 
 Believed and not checked by anything:
@@ -902,12 +1001,12 @@ Believed and not checked by anything:
   needs a decision about handles (board Q55).
 - `std::alloc` takes the number `reserve` returns for the address of that
   many fresh bytes, inside its trusted functions.
+- `Global::keep` (`std/alloc.evg`): the global allocator never frees what
+  a `Leaked<u8>` owns, so the `StaticStr` it returns borrows nothing. That
+  the owner came from `Global` is not checked (`doc/ALLOCATORS.md`).
 - The stack arguments of a door (`platform::stack::stack_argument`) are raw:
   only C knows how many it passed.
 
-`text` is interim. A `Slice` has open fields, so a `text` that took the
-slice or one of its items would scan bytes the caller made up; that is why
-it takes an index and tests it a second time. The designed form is a slice
-of zero-terminated runs whose lengths exist only in proofs (`ideal` fields,
-board Q40). Then the scan is proven and `arguments` is the one trusted
-function.
+`Ended` is a pointer and an `ideal len`, with the fact `data[len] == 0`. So
+`arguments` is the one trusted function there, and `Ended::text`, the scan
+for the zero, is proven: nobody can make an `Ended` of bytes with no zero.

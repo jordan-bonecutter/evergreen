@@ -12,12 +12,12 @@ type Tally = struct {
 };
 
 impl Allocator for Tally {
-    mut method& try_allocate(bytes: usize) -> Result<Block, OutOfMemory> ensures result.ok => (result.value as Block).bytes == bytes {
+    mut method& try_allocate(bytes: usize) -> Result<Block, OutOfMemory> ensures result is Ok => (result as Ok).bytes == bytes {
         self.blocks += 1;
         self.inner.try_allocate(bytes)
     }
 
-    mut method& try_resize(old: Block, wanted: usize) -> Result<Block, NotResized> where old.bytes <= wanted ensures result.ok => (result.value as Block).bytes == wanted {
+    mut method& try_resize(old: Block, wanted: usize) -> Result<Block, NotResized> where old.bytes <= wanted ensures result is Ok => (result as Ok).bytes == wanted {
         self.grown += 1;
         self.inner.try_resize(old, wanted)
     }
@@ -33,7 +33,7 @@ type Limited = struct {
 };
 
 impl Allocator for Limited {
-    mut method& try_allocate(bytes: usize) -> Result<Block, OutOfMemory> ensures result.ok => (result.value as Block).bytes == bytes {
+    mut method& try_allocate(bytes: usize) -> Result<Block, OutOfMemory> ensures result is Ok => (result as Ok).bytes == bytes {
         if bytes > self.left {
             return Result<Block, OutOfMemory>::err(OutOfMemory {});
         }
@@ -41,7 +41,7 @@ impl Allocator for Limited {
         self.inner.try_allocate(bytes)
     }
 
-    mut method& try_resize(old: Block, wanted: usize) -> Result<Block, NotResized> where old.bytes <= wanted ensures result.ok => (result.value as Block).bytes == wanted {
+    mut method& try_resize(old: Block, wanted: usize) -> Result<Block, NotResized> where old.bytes <= wanted ensures result is Ok => (result as Ok).bytes == wanted {
         if wanted - old.bytes > self.left {
             return Result<Block, NotResized>::err(NotResized { block: old });
         }
@@ -56,12 +56,12 @@ impl Allocator for Limited {
 
 fn fits<A: Allocator>(alloc: &mut A, bytes: usize, more: usize) -> bool where bytes <= more {
     let got = alloc.try_allocate(bytes);
-    if !got.ok {
+    if got is Err {
         let full = got.error();
         return false;
     }
     let grown = alloc.try_resize(got.unwrap(), more);
-    if !grown.ok {
+    if grown is Err {
         alloc.free(grown.error().block);
         return false;
     }
@@ -107,7 +107,7 @@ fn main() {
     let small = fits(&mut limited, 16, 32);
     let half = fits(&mut limited, 40, 80);
     let whole = fits(&mut limited, 64, 128);
-    print("{small as usize} {half as usize} {whole as usize} {limited.left}\n");
+    print("{small.into_usize()} {half.into_usize()} {whole.into_usize()} {limited.left}\n");
     let text = String<Tally>::new_in(Tally { blocks: 0, grown: 0, inner: Global {} });
     text.push_str("in another ");
     text.push_str("allocator");

@@ -10,13 +10,13 @@ type Framing = struct {
     chunked: bool;
     length: Option(usize);
 } where {
-    fact one_way = !(self.chunked && self.length.present);
+    fact one_way = !(self.chunked && self.length is Some);
 };
 
 fn decimal(text: str) -> Option(usize) {
     let value: usize = 0;
     for at in 0..text.len {
-        let digit = (text.data[at] - '0') as usize;
+        let digit = (text.data[at] - '0').into_usize();
         if !is_digit(text.data[at]) || value > (usize::MAX - digit) / 10 {
             return Option(usize)::none();
         }
@@ -32,7 +32,7 @@ fn hexadecimal(text: str) -> Option(usize) {
         if digit.is_none() || value > usize::MAX / 16 {
             return Option(usize)::none();
         }
-        value = value * 16 + digit.unwrap() as usize;
+        value = value * 16 + digit.unwrap().into_usize();
     }
     if text.len == 0 { Option(usize)::none() } else { Option(usize)::some(value) }
 }
@@ -63,7 +63,7 @@ impl Framing {
             return Result<Framing, HttpError>::ok(Self { chunked: false, length: Option(usize)::none() });
         }
         let length = agreed_length(headers);
-        if !length.ok {
+        if length is Err {
             return refuse<Framing>(length.error().kind);
         }
         Result<Framing, HttpError>::ok(Self { chunked: false, length: Option(usize)::some(length.unwrap()) })

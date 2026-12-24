@@ -1,15 +1,135 @@
 # Ideal generics over values
 
-Status: design note. The parser, the seed and tree-sitter read the syntax,
-and the compiler refuses it with "ideal generics over values are not
-checked yet". Nothing else is built. Five questions at the end are
-Jordan's; the build starts when they are answered.
-
 A type may take an *ideal generic*: a parameter that names a value, is
-erased, and makes two types with different values different types. An
-arena id is the first use: `Id<Node, Store: self.nodes>` is an index into
-that arena and no other, so `arena[id]` has no test and no proof at the
-site.
+erased, and makes two types with different values different types. A key
+is the first use: `Id<Node, In: self.nodes>` is an index into that arena
+and no other.
+
+## The rule
+
+```evg
+type Arena<T> = struct {
+    items: Vec<T>;
+};
+
+type Id<T, In: ideal Arena<T>> = struct {
+    at: usize;
+};
+
+mut method& push(value: T) -> Id<T, In: self> ensures self.items.len == old(self.items.len) + 1 ensures result.at == old(self.items.len)
+mut method& pop() -> Option<T>
+method& index(id: Id<T, In: self>) -> &T where id.at < self.items.len
+method& try_index(id: Id<T, In: self>) -> Option(&T)
+```
+
+The ideal argument says *which* collection. That the key is in range is
+an ordinary fact, `id.at < nodes.items.len`, the same one `v[i]` needs:
+
+```evg
+let k = nodes.push(node);     // k: Id<Node, In: nodes>, and k.at < nodes.items.len
+nodes[k]                      // proven, no test
+nodes.push(other);            // the length grew: still proven
+nodes.pop();                  // the length shrank: no longer known
+nodes[k]                      // refused: cannot prove `id.at < self.items.len`
+nodes.try_index(k)            // an Option, tested at run time
+if k.at < nodes.items.len { nodes[k] }
+other[k]                      // refused: expected `Id<Node, In: other>`
+```
+
+Nothing is grow-only and no type is special to the compiler: a fact
+cannot read an ideal parameter, `Id { at: 5 }` is an ordinary literal,
+and `Arena`'s fields are open. A key proven in range after a `pop` and a
+`push` reads whatever item is there now.
+
+What keeps the fact is what keeps `i < v.len`: a call whose `ensures`
+says the length did not shrink, a loop with `fact kept = k.at <
+nodes.items.len;` before it, an `if`.
+
+## Naming
+
+- An argument is a path: a local or parameter, then fields. In a field's
+  type `self` is the struct that holds the field; in a signature it is a
+  parameter name, or `result`, or `result.0`. A read `tree.leaves` gives
+  the field's type with `self` replaced by `tree`; a call replaces the
+  callee's parameter names by the paths of the arguments; `let x = f()`
+  replaces `result` by `x`.
+- A name is one value. Declaring a name again, leaving its scope,
+  assigning the whole local (`nodes = Arena::new()`), moving it to
+  another local, or lending the local `&mut` to a function that sees it
+  only as a type parameter (`swap`, `replace`) makes every type that
+  named it a different type from then on. Inside a loop, replacing a
+  local declared outside the loop that a type names is refused.
+- A write through a field, an item or a reference puts other contents in
+  the same collection. Its keys keep their type, and what was known of
+  its length ends there as after any write.
+
+## Keys that are stored
+
+A key beside its collection in a struct: the struct states the fact. It
+is proven again after each statement that writes either field, with no
+text at the write: a `push` keeps it, a bare `pop` is refused, a `pop`
+under `if self.nodes.items.len > self.root.at + 1` is accepted.
+
+```evg
+type Tree = struct {
+    nodes: Arena<Node<Home: self.nodes>>;
+    root: Id<Node<Home: self.nodes>, In: self.nodes>;
+} where {
+    fact rooted = self.root.at < self.nodes.items.len;
+};
+
+method& top() -> usize { self.nodes[self.root].weight }
+```
+
+Keys in a `Vec`, or in the collection's own items (`Node.parent`): read
+with `try_index`. The fact wanted is on the holder,
+
+```evg
+fact inside = forall(i: Integer) where 0 <= i && i < self.leaves.len { (self.leaves.data[i] as Id<Node, In: self.nodes>).at < self.nodes.items.len };
+```
+
+and the prover cannot hold it yet: a `forall` over a `Vec`'s items reads
+only numbers, and ends at any call, also a `push` to the other
+collection. When item facts survive a call (branch `values-move`) this
+fact is kept by every `push` for nothing, because the length only grew,
+and proven again where something pops.
+
+`tests/tied_stored.evg`, `tests/tied_ids.evg`, `tests/arena.evg` verify;
+`tests/reject/tied_*.evg` and `arena_*.evg` are the attacks.
+
+## Not built
+
+`actual(In)`; the name before `:` in an argument is not compared with
+the parameter's name, and the value named is not checked against the
+bound's type or to exist (such a key type is one no function accepts); a
+function whose signature names its own parameters cannot be used as a
+value; no cast between two key types.
+
+## The compiler's own use
+
+The borrow checker's areas are an `Arena`, and every area id it holds is
+an `AreaId<Home: self.all>`. Its ids live in vectors and in the areas
+themselves, so it reads them with `try_index`: 155 run-time tests, where
+take5 has 159 on plain numbers. What it gains is that an area id is not
+a loan number or a slot.
+
+## Cost
+
+Instructions executed, counted with `perf_event_open`, take5 at
+`9e9024f6`.
+
+- Compiling the compiler with itself: 5,664M on take5, 6,055M here
+  (+6.9%). That is how much longer every build of the compiler takes.
+- Of that, 5,664M to 5,747M (+1.5%) is the 585 lines the feature adds to
+  the compiler, and 5,747M to 6,055M (+5.4%) is compiling the borrow
+  checker written with keys: each read of a field whose type names a
+  value makes that type again with the holder's path in it.
+- The same source through both compilers, take5's compiler source:
+  5,664M and 5,691M (+0.5%). That is what a program that uses no key
+  pays. With the borrow checker left as take5 has it, 5,642M: so the
+  borrow checker with keys runs 49M slower (0.9% of a build).
+- Hello world: 68.2M and 68.4M. Days 8, 9 and 10: 179.3M and 179.2M,
+  213.2M and 211.1M, 168.2M and 167.9M.
 
 ## Source
 
@@ -32,256 +152,3 @@ take5 already has the small case: `array_head(T, n: ideal self.len)` and
 `fn sum(data: &array_head(u8, n: ideal len), len: usize)`. An ideal
 argument is a path to a field of the same struct or to a parameter. This
 note keeps that and lets the path name a whole value.
-
-## std
-
-```evg
-type Arena<T> = struct {
-    items: Vec<T>;
-};
-
-type Id<T, Store: ideal Arena<T>> = struct {
-    at: usize;
-} where {
-    fact inside = self.at < Store.items.len;
-}
-
-impl<T> Arena<T> {
-    mut method& push(value: T) -> Id<T, Store: self> {
-        self.items.push(value);
-        Id { at: self.items.len - 1 }
-    }
-
-    method& index(id: Id<T, Store: self>) -> &T {
-        self.items.index(id.at)
-    }
-}
-```
-
-No `trustme`, no type known to the compiler by name, every field open.
-`Id { at: 5 }` is an ordinary struct literal with an ordinary obligation,
-`5 < Store.items.len`. `index` is verified once: the fact on its parameter
-gives `id.at < self.items.len`, which is `Vec::index`'s `where`.
-
-In use:
-
-```evg
-type Tree = struct {
-    nodes: Arena<Node>;
-    leaves: Vec(Id<Node, Store: self.nodes>);
-};
-
-fn deepest(nodes: &Arena<Node>, from: Id<Node, Store: nodes>) -> Id<Node, Store: nodes>
-
-let made = tree.nodes.push(node);      // Id<Node, Store: tree.nodes>
-tree.leaves.push(made);
-```
-
-## What a `Store` argument is
-
-A path: a local, a parameter (the value, or what a reference parameter
-points at), `self`, or a field path from one of those. Two `Id` types are
-the same when their paths name the same *instance*. The checker gives each
-instance a token while it lowers a function. A token comes from:
-
-- a parameter, or the target of a reference parameter;
-- a call result or a struct literal held in a local (a fresh token);
-- a live borrow: `let routine = &mut program.routines[r];` gives
-  `routine.insts` a token for as long as the borrow lives;
-- `self.field`, inside a type: resolved by substituting the holder when the
-  field is read (`tree.leaves[0]` is an `Id<Node, Store: tree.nodes>`).
-
-Matching tokens is a table lookup in lowering. The prover is not asked.
-
-**Moves.** `let tree = Tree { nodes: arena, leaves: ids };` checks `ids`
-against `Store: self.nodes` with `self.nodes` standing for `arena`, and
-from then on the token is reached as `tree.nodes`. Returning the arena
-moves the token to the result; the signature says which result an id
-belongs to (`-> (Arena<Node>, Id<Node, Store: result.0>)`). An id returned
-without its arena has no type to be written as.
-
-**Reassignment.** `arena = Arena<Node>::new();` gives the plane the new
-value's token. Ids of the old one still type-check as values and index
-nothing. Nothing has to be invalidated.
-
-**Loops and joins.** A plane has one token at a loop head; a body that
-leaves another there is refused (an arena made on each turn). After an
-`if`, a plane whose arms disagree gets a fresh token.
-
-**Calls.** A callee that declares `&mut Arena<T>` is itself checked: it
-cannot put another instance behind its parameter, so the caller's token
-stands. A callee that sees the store only as a type parameter (`swap<U>`,
-`replace<U>`, `Vec<U>::pop`) is checked once and knows nothing, so after
-such a call the planes it could write get fresh tokens. A field that a
-sibling's type names as its `Store` is replaced only by building the whole
-struct.
-
-**Containers.** `Vec(Id<Node, Store: self.nodes>)` is `Vec` of one runtime
-type; `Store` is erased. `Vec`'s methods are checked once with `T`
-abstract and their results are read back through the same substitution.
-
-## Why an id stays good: the fact claims the store
-
-`Id`'s fact reads `Store.items.len`, a plane outside the id. It is given at
-every read of an id, however long ago the id was stored, so it must
-survive every write to what it reads. That is the rule take5 already has
-for a fact that reads through `shared`: the fact *claims* the planes it
-reads, and each write to a claimed plane is an obligation.
-
-The obligation, at a write to `X.items.len` for an `X: Arena<T>`: for an
-arbitrary `k`, `k < old len` gives `k < new len`. It is derived from the
-fact; nobody writes `old(self.items.len) <= self.items.len`. It falls on
-the innermost function whose types show the claimed path: `Vec::push`
-cannot see `Arena.items`, so `Arena::push` proves it from `Vec::push`'s
-`ensures`. `arena.items.pop()` anywhere is refused by that proof, and
-`arena.items.push(x)` anywhere is accepted. A call that hides the store
-behind a type parameter and ensures nothing about it is refused the same
-way.
-
-Soundness, in one paragraph: an `Id<T, Store: p>` value is made only where
-`at < p.items.len` was proven for the instance with `p`'s token. Tokens
-are never shared by two instances (fresh at creation, renewed wherever an
-instance could have been replaced unseen). Every write to that instance's
-length keeps every earlier `at` below it. So at any later read through the
-same token the fact holds. What is proven: the literal's obligation, each
-write's obligation, `index`. What is checked without the prover: tokens.
-What is argued here: that the token rules above cover every way an
-instance changes.
-
-## The three cases the prototype could not say
-
-Two arenas of one item type:
-
-```evg
-fn graft(from: &Arena<Node>, to: &mut Arena<Node>, at: Id<Node, Store: from>) -> Id<Node, Store: to>
-```
-
-An arena of arenas, with ids that live in the items:
-
-```evg
-type Routine = struct {
-    slots: Arena<Slot>;
-    insts: Arena<Inst<Slots: self.slots>>;
-};
-
-let routine = &program.routines[r];
-let slot = routine.insts[i].to;        // Id<Slot, Store: routine.slots>
-let size = routine.slots[slot].size;
-```
-
-`r` is still `try_index`, or an `Id` into an `Arena<Routine>`. Ids of
-`routine.insts` exist while `routine` is borrowed; the borrow checker
-already keeps `program.routines` unwritten for that long.
-
-A table beside an arena needs no new type. The holder states the fact and
-proves it where it pushes both:
-
-```evg
-type Areas = struct {
-    all: Arena<Area<Home: self.all>>;
-    blurs: Vec(Id<Area, Store: self.all>);
-} where {
-    fact beside = self.blurs.len == self.all.items.len;
-}
-
-method& blur(area: Id<Area, Store: self.all>) -> Id<Area, Store: self.all> {
-    self.blurs[area.at]
-}
-```
-
-## Cost
-
-- Check-once: `Arena` and `Id` code is verified once. `Store` is erased
-  before code is made, so there is one `Id<Node>` at run time.
-- An index site: a token comparison in lowering, no prover goal.
-- A program with no ideal generic: no tokens are made, no fact claims a
-  plane. To be measured with `pstat` on `tests/regex.evg` and the
-  self-compile.
-- The prototype (branch `arena-ids`, not merged) measured the prize for one
-  arena: 122 sites, self-compile 6,706M to 6,412M instructions.
-
-## Migration cost
-
-Every signature and field that carries an id names its store. A checker
-that keeps "the current routine" in a field (`Borrows.current`) and ids of
-it in other fields has no path to write: it takes the routine as a
-parameter, or becomes `Borrows<Now: ideal Routine>`. That is most of the
-work in `borrows.evg`, `verifier.evg` and the backends.
-
-## Migration plan
-
-Counted on take5 at `fa8f9328`: 2,061 `try_index` in `compiler/`. Line
-estimates are guesses scaled from the prototype, which changed 314 lines to
-move `Areas.all` without naming a store.
-
-| Arena | Sites | Files | Gains an ideal parameter | Lines |
-|---|---|---|---|---|
-| `Areas.all` | 156 | 5 | `Area<Home>`, and `Loan`, `Lent`, `Tie`, `Passed`, `Holder`, `Freed` | 450 |
-| `types.all` | 190 | 15 | `TypeInfo<Home>`, `Field`, and every record that keeps a type: `Operand`, `Storage`, `Sized`, `Signature`, `Cell`, `Variable`, so `Routine` and `Program` too | 900 |
-| `tree.nodes`, `.declarations` | 134 | 6 | `Node<Home>`, `Declaration`, the payload views (`Binary`, `Named`, `Binding`, `Block`, `For`, `Each`) | 500 |
-| `routine.slots` | 60 | 17 | `Inst<Slots>`, `Place`, `Sized`, `Storage` | 400 |
-| `routines`, `routine.insts` | 227 | 25 | none: see below | |
-
-- **`Areas.all`.** `Borrows` holds `areas` and every table of area ids, so
-  each is `Store: self.areas.all` and no signature outside `borrows.evg`,
-  `areas.evg`, `terms.evg` and five lines of `verifier.evg` changes.
-  `blurs`, `rooted`, `owners` and the caches keyed by `area * 4` are the
-  table case: a fact on the holder.
-- **`types.all`.** 143 parameters are `ty: usize`. `Types` is reached as
-  `lowering.evaluator.types`, behind a reference field, so a `Store` path
-  must be allowed through a reference. Passes written as
-  `fn reuse(evaluator: &Evaluator, program: &mut Program)` become
-  `program: &mut Program<Types: evaluator.types.all>`. `ty == 0` is "no
-  type" in many places and becomes an `Option` or stays a root as in
-  `Areas`.
-- **The syntax tree.** It only grows while parsing and is read-only after.
-  `NONE` and `Tree::EMPTY` are sentinels with the same choice.
-- **`routine.slots`.** Grows only. An `Inst` names slots of its own
-  routine, so `insts: Vec(Inst<Slots: self.slots>)`. `Borrows`, `Check`
-  and `Verifier` keep `current: usize` and index `program.routines` with
-  it 39 times; they take `routine: &Routine` as a parameter of the methods
-  that run inside one routine, or become `Borrows<Now: ideal Routine>`.
-  Their per-routine tables (`wholes`, `held`, `into`) are tables beside
-  `slots`.
-- **`routines` and `routine.insts` are not arenas.** Fifteen passes take
-  `insts`, build another and put it back, three truncate it, and `inline`
-  truncates `routines`. An `Id`'s fact cannot claim a length that shrinks.
-  Most of these 227 sites index with a loop counter or the routine number
-  the function was given; they want a proven `routines[index]` from a
-  `where index < program.routines.len` and a borrow held across the loop,
-  which take5 can already say. That is a separate, smaller job and needs
-  no ideal generic.
-
-Order: `Areas.all` (smallest, measured), the tree, `slots`, `types.all`
-(widest). 540 sites in all; the prototype's 122 sites bought 4.4%.
-
-## Decisions for Jordan
-
-1. **Naming the instance.** README3 writes `Store: self` in a return type
-   and `actual(ObjectStore)` on a parameter of the key's own `impl`. take5's
-   ideal arguments are paths (`n: ideal len`). Proposal: a path everywhere
-   (`Id<Node, Store: nodes>`, `Store: self.nodes`, `Store: result.0`), and
-   `actual(Store)` only inside `impl<Store: ideal Arena<T>> Id<T, Store>`,
-   taking the parameter's name, not its type as README3 has it, since two
-   ideal parameters may share a type.
-2. **An item that names the arena it lives in** (`Area.parent`). Proposal:
-   the item takes the ideal parameter, `type Area<Home: ideal Arena<Area<Home>>>`,
-   and the holder ties the knot with `all: Arena<Area<Home: self.all>>`.
-   It is README3's form applied to itself, and the typer must accept the
-   cycle. The other candidate is a word for "the store this value is in",
-   which README3 does not have.
-3. **Claimed for every instance, or only while a dependent lives.** With
-   the claim on the type, an `Arena` never shrinks even with no ids out,
-   as `Counted.count` is claimed behind every `shared`. README3's `Twice`
-   (`x = x + 1; // not allowed!`) over a bare `usize` needs live-dependent
-   tracking, which this note does not design. Proposal: struct stores
-   now, `Twice` later.
-4. **Generic code that replaces a value** (`swap`, `replace`, `Vec::pop`
-   on a `Vec(Routine)`). README3 allows `swap_type` only with no active
-   dependent. Proposal: allow the call and give the planes fresh tokens,
-   so earlier ids of them stop matching; no liveness analysis.
-5. **No two-state fact is written.** The growth obligation is derived from
-   `Id`'s fact. If you want it stated, the candidates are
-   `fact grows = old(self.items.len) <= self.items.len;` on `Arena` (the
-   `ensures` spelling) or `modifies` with a relation; the first is closer
-   to what exists.

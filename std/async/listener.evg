@@ -1,10 +1,8 @@
 use platform::epoll::NON_BLOCKING;
-use platform::epoll::SET_STATUS;
-use platform::epoll::WOULD_BLOCK;
 use platform::epoll::accept4;
-use platform::epoll::fcntl;
 use std::async::context::Context;
 use std::async::stream::Stream;
+use std::async::watched::Watched;
 use std::io_error::IoError;
 use std::net::socket::Socket;
 use std::net::socket::decode;
@@ -12,44 +10,36 @@ use std::net::socket_addr::SocketAddr;
 use std::result::Result;
 
 type Listener = struct {
-    socket: Socket;
-    watcher: Option(usize);
+    watched: Watched;
 };
 
 impl Listener {
     fn bind(address: SocketAddr) -> Result<Listener, IoError> {
         let made = Socket::stream();
-        if !made.ok {
+        if made is Err {
             return Result<Listener, IoError>::err(made.error());
         }
         let socket = made.unwrap();
         let failed = socket.listen(address);
-        if failed.is_none() {
-            failed = IoError::check(fcntl(socket.descriptor, SET_STATUS, NON_BLOCKING));
-        }
         if failed.is_some() {
             return Result<Listener, IoError>::err(failed.unwrap());
         }
-        Result<Listener, IoError>::ok(Self { socket: socket, watcher: Option(usize)::none() })
+        Watched::new(socket).map(fn(watched: Watched) -> Listener { Self { watched: watched } })
     }
 
     method& local_addr() -> Result<SocketAddr, IoError> {
-        self.socket.local_addr()
+        self.watched.socket.local_addr()
     }
 
     mut method& accept(context: &mut Context) -> Option(Result<Stream, IoError>) {
         let bytes: array(u8, 16) = [0; 16];
         let length: u32 = 16;
-        let descriptor = accept4(self.socket.descriptor, &mut bytes, &mut length, NON_BLOCKING);
-        if descriptor >= 0 {
-            let stream = Stream::new(Socket { descriptor: descriptor }, decode(&bytes));
-            return Option(Result<Stream, IoError>)::some(Result<Stream, IoError>::ok(stream));
-        }
-        let error = IoError::of(descriptor);
-        if error.code != WOULD_BLOCK {
-            return Option(Result<Stream, IoError>)::some(Result<Stream, IoError>::err(error));
-        }
-        context.wake_on(self.socket.descriptor, &mut self.watcher);
-        Option(Result<Stream, IoError>)::none()
+        let descriptor = accept4(self.watched.socket.descriptor, &mut bytes, &mut length, NON_BLOCKING);
+        let accepted = if descriptor >= 0 {
+            Result<Stream, IoError>::ok(Stream::new(Socket { descriptor: descriptor }, decode(&bytes)))
+        } else {
+            Result<Stream, IoError>::err(IoError::of(descriptor))
+        };
+        self.watched.settle(context, accepted)
     }
 }

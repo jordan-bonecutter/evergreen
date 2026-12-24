@@ -59,14 +59,14 @@ impl<M, A> Session<M, A> {
         self.close();
         self.window = Option<Window>::some(window);
         self.drawing = Drawing::open(self.display, window, &mut self.stage.glyphs.atlas);
-        if !self.drawing.present {
+        if self.drawing is None {
             say("no surface\0");
         }
         self.ask(address);
     }
 
     mut method& close() {
-        if self.drawing.present {
+        if self.drawing is Some {
             self.drawing.take().close(self.display);
         }
     }
@@ -77,7 +77,7 @@ impl<M, A> Session<M, A> {
     }
 
     mut method& redraw(address: usize) {
-        if self.drawing.present {
+        if self.drawing is Some {
             self.drawing.get().fresh = true;
         }
         self.ask(address);
@@ -85,7 +85,7 @@ impl<M, A> Session<M, A> {
 
     mut method& frame(address: usize) {
         self.posted = false;
-        if !self.drawing.present || !self.window.present {
+        if self.drawing is None || self.window is None {
             return;
         }
         let window = *self.window.get();
@@ -106,42 +106,42 @@ impl<M, A> Session<M, A> {
     }
 
     method& origin() -> (f32, f32) {
-        if !self.window.present {
+        if self.window is None {
             return (0.0, 0.0);
         }
         let window = *self.window.get();
         let area = self.area(window.width(), window.height());
-        (area.x as f32, area.y as f32)
+        (area.x.into_f32(), area.y.into_f32())
     }
 
     method& area(width: usize, height: usize) -> Area {
-        if !self.content.present {
+        if self.content is None {
             return Area { x: 0, y: 0, width: width, height: height };
         }
         let content = *self.content.get();
-        let x = (content.left.max(0) as usize).min(width);
-        let y = (content.top.max(0) as usize).min(height);
-        let right = (content.right.max(0) as usize).min(width).max(x);
-        let bottom = (content.bottom.max(0) as usize).min(height).max(y);
+        let x = (content.left.max(0).into_usize()).min(width);
+        let y = (content.top.max(0).into_usize()).min(height);
+        let right = (content.right.max(0).into_usize()).min(width).max(x);
+        let bottom = (content.bottom.max(0).into_usize()).min(height).max(y);
         Area { x: x, y: y, width: right - x, height: bottom - y }
     }
 
     mut method& listen(queue: InputQueue, address: usize) {
         let looper = input::looper();
-        if looper.present {
+        if looper is Some {
             input::attach(queue, looper.unwrap(), INPUT, address);
             self.queue = Option<InputQueue>::some(queue);
         }
     }
 
     mut method& deafen() {
-        if self.queue.present {
+        if self.queue is Some {
             input::detach(self.queue.take());
         }
     }
 
     mut method& input(address: usize) {
-        if !self.queue.present {
+        if self.queue is None {
             return;
         }
         let queue = *self.queue.get();
@@ -160,7 +160,7 @@ impl<M, A> Session<M, A> {
         let action = input::action(event);
         if action == input::DOWN {
             self.down = Option<(f32, f32)>::some((input::x(event), input::y(event)));
-        } else if action == input::UP && self.down.present {
+        } else if action == input::UP && self.down is Some {
             let from = self.down.take();
             let origin = self.origin();
             if near(from, input::x(event), input::y(event)) && self.stage.tap(from.0 - origin.0, from.1 - origin.1) {

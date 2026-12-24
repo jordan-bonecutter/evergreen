@@ -3,6 +3,7 @@ use machine::register::*;
 use machine::types::*;
 use platform::state::*;
 use platform::timespec::Timespec;
+use std::ended::Ended;
 use std::slice::Slice;
 
 const READ = 0;
@@ -12,37 +13,25 @@ const DIRECTORY = 0x10000;
 
 fn stack_start() -> usize = register_op(initial_stack);
 
-fn arguments() -> Slice<&const u8> by {trustme} {
+fn arguments() -> Slice<Ended> by {trustme} {
     let words = stack_start() as &const array_head(usize);
-    Slice<&const u8> { data: &words[1] as &const array_head(&const u8), len: words[0] }
-}
-
-fn text(index: usize) -> str by {trustme} {
-    let all = arguments();
-    if index >= all.len {
-        return "";
-    }
-    let bytes = all.data[index] as &const array_head(u8);
-    let len: usize = 0;
-    while bytes[len] != 0 {
-        len += 1;
-    }
-    str { data: bytes, len: len }
+    Slice<Ended> { data: &words[1] as &const array_head(Ended), len: words[0] }
 }
 
 fn argument(index: usize) -> Option(str) {
-    if index >= arguments().len {
+    let all = arguments();
+    if index >= all.len {
         return Option(str)::none();
     }
-    Option(str)::some(text(index))
+    Option(str)::some(all.data[index].text())
 }
 
 fn storage() -> &mut array(usize, 64) = register_op(runtime);
 
-fn raw_read(fd: isize, buffer: &mut array_head(u8 | (), n: ideal count), count: usize) -> isize
+fn raw_read(fd: isize, buffer: &mut array_head(u8 | shape(u8), n: ideal count), count: usize) -> isize
     = register_op(system_call(0), operands: [RDI, RSI, RDX], result: RAX, clobbers: [RCX, R11]);
 
-fn read(fd: isize, buffer: &mut array_head(u8 | (), n: ideal count), count: usize) -> isize
+fn read(fd: isize, buffer: &mut array_head(u8 | shape(u8), n: ideal count), count: usize) -> isize
     ensures forall(i: Integer) where 0 <= i && i < result && i < count { typeof(buffer[i]) == u8 }
     ensures forall(i: Integer) where 0 <= i && result <= i && i < count { typeof(buffer[i]) == old(typeof(buffer[i])) }
     by {trustme}
@@ -89,10 +78,18 @@ fn fork() -> isize
     by {trustme}
     = register_op(system_call(57), operands: [], result: RAX, clobbers: [RCX, R11]);
 
+fn kill(process: isize, signal: isize) -> isize
+    by {trustme}
+    = register_op(system_call(62), operands: [RDI, RSI], result: RAX, clobbers: [RCX, R11]);
+
 fn wait4(child: isize, status: &mut i32, options: isize, usage: usize) -> isize
     where usage == 0
     by {trustme}
     = register_op(system_call(61), operands: [RDI, RSI, RDX, R10], result: RAX, clobbers: [RCX, R11]);
+
+fn getdents64(fd: isize, buffer: &mut array_head(u8, n: ideal count), count: usize) -> isize
+    by {trustme}
+    = register_op(system_call(217), operands: [RDI, RSI, RDX], result: RAX, clobbers: [RCX, R11]);
 
 fn getrandom(buffer: &mut array_head(u8, n: ideal count), count: usize, flags: usize) -> isize
     by {trustme}
@@ -118,7 +115,7 @@ fn monotonic() -> u64 {
 
 fn reserve(bytes: usize) -> usize {
     let address = mmap(0, bytes, 3, 0x22, -1, 0);
-    if address < 0 { 0 } else { address as usize }
+    if address < 0 { 0 } else { address.into_usize() }
 }
 
 fn exit(code: isize) -> never

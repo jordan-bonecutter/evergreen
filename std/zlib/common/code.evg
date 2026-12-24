@@ -14,7 +14,7 @@ fn coded_symbols(lengths: &Vec(u8)) -> Vec(u16) {
     let coded = Vec(u16)::new();
     for symbol in 0..lengths.len() {
         if *lengths.try_index(symbol).unwrap() != 0 {
-            coded.push(symbol as u16);
+            coded.push(symbol.into_u16_trunc());
         }
     }
     coded
@@ -23,7 +23,7 @@ fn coded_symbols(lengths: &Vec(u8)) -> Vec(u16) {
 fn counted(lengths: &Vec(u8), coded: &Vec(u16)) -> Vec(u16) {
     let counts = Vec(u16)::filled(0, 16);
     for i in 0..coded.len() {
-        *counts.try_index(*lengths.try_index(*coded.try_index(i).unwrap() as usize).unwrap() as usize).unwrap() += 1;
+        *counts.try_index((*lengths.try_index((*coded.try_index(i).unwrap()).into_usize()).unwrap()).into_usize()).unwrap() += 1;
     }
     counts
 }
@@ -41,7 +41,7 @@ impl Code {
     mut method& set(lengths: &Vec(u8)) {
         let coded = coded_symbols(lengths);
         let next = counted(lengths, &coded);
-        self.measure(&mut next, (lengths.len() - coded.len()) as u16);
+        self.measure(&mut next, (lengths.len() - coded.len()).into_u16_trunc());
         if *self.used.try_index(15).unwrap() <= WHOLE {
             self.sort(lengths, &coded, &mut next);
         }
@@ -55,7 +55,7 @@ impl Code {
             *self.first.try_index(length).unwrap() = first;
             *next.try_index(length).unwrap() = first;
             first += count;
-            used += (count as u32) << (15 - length as u32);
+            used += (count.into_u32()) << (15 - length.into_u32());
             *self.used.try_index(length).unwrap() = used;
         }
         *self.first.try_index(16).unwrap() = first;
@@ -64,11 +64,11 @@ impl Code {
     mut method& sort(lengths: &Vec(u8), coded: &Vec(u16), next: &mut Vec(u16)) {
         for i in 0..coded.len() {
             let symbol = *coded.try_index(i).unwrap();
-            let length = *lengths.try_index(symbol as usize).unwrap() as usize;
+            let length = (*lengths.try_index(symbol.into_usize()).unwrap()).into_usize();
             let k = *next.try_index(length).unwrap();
-            let rank = (k - *self.first.try_index(length).unwrap()) as u32;
-            *self.sorted.try_index(k as usize).unwrap() = symbol;
-            *self.words.try_index(k as usize).unwrap() = reversed15(*self.used.try_index(length - 1).unwrap() + (rank << (15 - length as u32))) as u16;
+            let rank = (k - *self.first.try_index(length).unwrap()).into_u32();
+            *self.sorted.try_index(k.into_usize()).unwrap() = symbol;
+            *self.words.try_index(k.into_usize()).unwrap() = reversed15(*self.used.try_index(length - 1).unwrap() + (rank << (15 - length.into_u32()))).into_u16_trunc();
             *next.try_index(length).unwrap() = k + 1;
         }
     }
@@ -86,7 +86,7 @@ impl Code {
     }
 
     method& find(word: u64) -> Coded {
-        let code = reversed15((word & 0x7fff) as u32);
+        let code = reversed15((word & 0x7fff).into_u32());
         if code >= *self.used.try_index(15).unwrap() {
             return Coded::none();
         }
@@ -94,7 +94,7 @@ impl Code {
         while code < *self.used.try_index(length - 1).unwrap() {
             length -= 1;
         }
-        let rank = (code - *self.used.try_index(length - 1).unwrap()) >> (15 - length as u32);
-        Coded { symbol: *self.sorted.try_index(*self.first.try_index(length).unwrap() as usize + rank as usize).unwrap() as usize, length: length }
+        let rank = (code - *self.used.try_index(length - 1).unwrap()) >> (15 - length.into_u32_trunc());
+        Coded { symbol: (*self.sorted.try_index((*self.first.try_index(length).unwrap()).into_usize() + rank.into_usize()).unwrap()).into_usize(), length: length }
     }
 }

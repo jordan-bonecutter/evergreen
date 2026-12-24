@@ -1,0 +1,84 @@
+use lsp::directory::evergreen_files;
+use lsp::documents::Documents;
+use lsp::json::array;
+use lsp::location::Location;
+use lsp::project::Project;
+use lsp::project::key_of;
+use lsp::workspace::implemented;
+use lsp::workspace::keyword;
+use lsp::workspace::trimmed_start;
+use lsp::workspace::word_after;
+use path::parent;
+
+fn implementations(path: str, text: str, at: usize, name: str, documents: &Documents) -> String {
+    let around = trait_around(text, at);
+    let trait = if around == name { "" } else { around };
+    let project = Project::of(path, documents);
+    let files = Vec(str)::new();
+    evergreen_files(project.home, &mut files);
+    let program = parent(key_of(path, documents));
+    let shared = !project.evaluator(path).roots.owns(path);
+    let shown = Vec(String)::new();
+    for i in 0..files.len {
+        let contents = documents.contents(files[i]);
+        if contents.as_str().find_str(if trait.len == 0 { name } else { trait }).is_some() && (shared || files[i].starts_with(program)) {
+            found_in(files[i], contents.as_str(), name, trait, &mut shown);
+        }
+    }
+    array(&shown)
+}
+
+fn found_in(path: str, text: str, name: str, trait: str, shown: &mut Vec(String)) {
+    let start: usize = 0;
+    let inside = false;
+    while start < text.len {
+        let end = start;
+        while end < text.len && text[end] != '\n' {
+            end += 1;
+        }
+        let line = text.try_slice(start, end).unwrap();
+        if line.starts_with("impl") {
+            let claimed = claimed_trait(line);
+            inside = trait.len != 0 && claimed == trait;
+            if trait.len == 0 && (claimed == name || implemented(line) == name) {
+                shown.push(Location::within(path, text, start, 4).json());
+            }
+        } else if line.starts_with("}") {
+            inside = false;
+        } else if inside {
+            let member = trimmed_start(line);
+            let opening = keyword(member);
+            if opening.len != 0 && word_after(member, opening.len) == name {
+                let column = line.len - member.len + opening.len;
+                shown.push(Location::within(path, text, start + column, name.len).json());
+            }
+        }
+        start = end + 1;
+    }
+}
+
+fn claimed_trait(line: str) -> str {
+    let split = line.find_str(" for ");
+    if split.is_none() {
+        return "";
+    }
+    let head = line.try_slice(4, split.unwrap()).unwrap();
+    let rest = trimmed_start(head);
+    if rest.starts_with("<") {
+        let close = rest.find('>');
+        return if close.is_some() { word_after(rest, close.unwrap() + 1) } else { "" };
+    }
+    word_after(rest, 0)
+}
+
+fn trait_around(text: str, at: usize) -> str {
+    let start = usize::min(at, text.len);
+    while start > 0 {
+        start -= 1;
+        if text[start] == '\n' && start + 1 < text.len && text[start + 1] != ' ' && text[start + 1] != '\n' && text[start + 1] != '}' {
+            let line = text.try_after(start + 1).unwrap();
+            return if line.starts_with("trait ") { word_after(line, 6) } else { "" };
+        }
+    }
+    if text.starts_with("trait ") { word_after(text, 6) } else { "" }
+}

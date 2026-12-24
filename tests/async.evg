@@ -18,7 +18,7 @@ use std::time::duration::Nanoseconds;
 use std::time::instant::Instant;
 
 fn pause(attempt: usize) -> Sleep {
-    sleep(Nanoseconds { count: 10 << attempt as i64 })
+    sleep(Nanoseconds { count: 10 << attempt.into_i64_trunc() })
 }
 
 fn built(tries: usize) -> impl Future {
@@ -44,7 +44,7 @@ impl Future for Written {
     mut method& poll(context: &mut Context) -> Option(u64) {
         while true {
             let woke = self.pause.poll(context);
-            if !woke.present {
+            if woke is None {
                 return Option(u64)::none();
             }
             self.attempt += 1;
@@ -74,7 +74,7 @@ fn race<B: Future, F: Copy + Call<usize, B>>(built: F) where B::Out == u64 {
         executor.spawn(Job<B>::Right(timeout(written(tries), Nanoseconds { count: 100 })));
     }
     let finished = executor.next();
-    while finished.present {
+    while finished is Some {
         match finished.unwrap() {
             Left(woke) => { print("task of builders finished at {woke}"); }
             Right(woke) => { print("task by hand finished at {woke.or(0)}"); }
@@ -111,6 +111,6 @@ fn main() {
     print("select: {first}\n");
     let late = block_on(timeout(pause(4), Nanoseconds { count: 100 }), &mut clock);
     let soon = block_on(timeout(pause(4), Nanoseconds { count: 200 }), &mut clock);
-    print("timeout: {late.present as usize} then {soon.present as usize} at {clock.now.nanoseconds}\n");
+    print("timeout: {(late is Some).into_usize()} then {(soon is Some).into_usize()} at {clock.now.nanoseconds}\n");
     race(built);
 }

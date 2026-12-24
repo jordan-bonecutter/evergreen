@@ -19,12 +19,12 @@ ideal fn formatter(T: type) -> fn {
     fn(value: T, to: &mut String) {
         let digits: array(u8, 20) = [0; 20];
         let negative = value < 0;
-        let rest = if negative { 0 - value as u64 } else { value as u64 };
+        let rest = if negative { 0 - value.into_u64_trunc() } else { value.into_u64_trunc() };
         let at: usize = 20;
         fact inside = at <= 20;
         while at != 0 && (at == 20 || rest != 0) {
             at -= 1;
-            digits[at] = '0' + (rest % 10) as u8;
+            digits[at] = '0' + (rest % 10).into_u8();
             rest /= 10;
         }
         if negative {
@@ -47,7 +47,7 @@ ideal fn parser(T: type) -> fn {
             if byte < '0' || byte > '9' {
                 return Option(T)::none();
             }
-            let digit = (byte - '0') as T;
+            let digit = u8::exact(T)(byte - '0');
             if negative {
                 if value < (T::MIN + 9) / 10 && value < (T::MIN + digit) / 10 {
                     return Option(T)::none();
@@ -66,7 +66,7 @@ ideal fn parser(T: type) -> fn {
 
 ideal fn hasher(T: type) -> fn {
     fn(value: T) -> u64 {
-        let mixed = (value as u64 ^ 0x9E3779B97F4A7C15) * 0xBF58476D1CE4E5B9;
+        let mixed = (value.into_u64() ^ 0x9E3779B97F4A7C15) * 0xBF58476D1CE4E5B9;
         mixed ^ (mixed >> 32)
     }
 }
@@ -132,7 +132,7 @@ ideal fn checked(T: type, remainder: Boolean) -> fn {
 }
 
 ideal fn multiplied(T: type) -> fn {
-    fn(value: T, by: T) -> Option(T) ensures result.present => result.value as T == value * by {
+    fn(value: T, by: T) -> Option(T) ensures result is Some => (result as Some) == value * by {
         if by == 0 {
             return Option(T)::some(0);
         }
@@ -145,7 +145,7 @@ ideal fn multiplied(T: type) -> fn {
 }
 
 ideal fn multiplied_signed(T: type) -> fn {
-    fn(value: T, by: T) -> Option(T) ensures result.present => result.value as T == value * by {
+    fn(value: T, by: T) -> Option(T) ensures result is Some => (result as Some) == value * by {
         if by == 0 {
             return Option(T)::some(0);
         }

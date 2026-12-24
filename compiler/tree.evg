@@ -75,7 +75,7 @@ impl Tree {
     }
 
     mut method& number(value: usize, at: usize) -> usize {
-        self.add(Node { kind: NUMBER, at: at, payload: Number { value: Integer128::from(value as u64) } })
+        self.add(Node { kind: NUMBER, at: at, payload: Number { value: Integer128::from(value.into_u64()) } })
     }
 
     mut method& block(statements: &Vec(usize), tail: usize, at: usize) -> usize {
@@ -85,6 +85,34 @@ impl Tree {
 
     mut method& stated(name: str, value: usize, at: usize) -> usize {
         self.add(Node { kind: FACT, at: at, payload: Fact { name: name, value: value, trusted: false } })
+    }
+
+    mut method& sent(receiver: usize, name: str, argument: usize, at: usize) -> usize {
+        let arguments = Vec(usize)::new();
+        arguments.push(self.bound("", argument, at));
+        let callee = self.part(receiver, name, at);
+        let list = self.list(&arguments);
+        self.add(Node { kind: CALL, at: at, payload: Call { callee: callee, arguments: list } })
+    }
+
+    mut method& writer(pieces: usize, sink: usize, at: usize) -> usize {
+        let statements = Vec(usize)::new();
+        for i in 0..self.count(pieces) {
+            let piece = self.item(pieces, i);
+            let found = *self.nodes.try_index(piece).unwrap();
+            let to = self.named("\{", found.at);
+            if found.kind != PIECE {
+                statements.push(self.sent(piece, "format", to, found.at));
+            } else if Text::of(&found).bytes.len != 0 {
+                let text = self.add(Node { kind: TEXT, at: found.at, payload: Text { bytes: Text::of(&found).bytes } });
+                statements.push(self.sent(to, "push_str", text, found.at));
+            }
+        }
+        let parameters = Vec(usize)::new();
+        parameters.push(self.bound("\{", sink, at));
+        let list = self.list(&parameters);
+        let body = self.block(&statements, NONE, at);
+        self.declare(Declaration { name: "", ideal: false, parameters: list, result: NONE, requires: Tree::EMPTY, ensures: Tree::EMPTY, body: body, is_op: false, trusted: false, at: at, generic: false, bounds: Tree::EMPTY, defaults: Tree::EMPTY, apart: false, prop: false, lemma: false, captures: false, variant: Tree::EMPTY, inferred: NONE })
     }
 
     mut method& declare(declaration: Declaration) -> usize {

@@ -19,6 +19,7 @@ fn builtin_table(types: &mut Types) -> HashMap(str, Value) {
     table.insert("list", Value::builtin(builtin::LIST));
     table.insert("array_head", Value::builtin(builtin::ARRAY_HEAD));
     table.insert("array", Value::builtin(builtin::ARRAY));
+    table.insert("shape", Value::builtin(builtin::SHAPE));
     table.insert("size_of", Value::builtin(builtin::SIZE_OF));
     table.insert("align_of", Value::builtin(builtin::ALIGN_OF));
     table.insert("fail", Value::builtin(builtin::FAIL));
@@ -26,6 +27,7 @@ fn builtin_table(types: &mut Types) -> HashMap(str, Value) {
     table.insert("stack_op", Value::builtin(builtin::STACK_OP));
     table.insert("has_member", Value::builtin(builtin::HAS_MEMBER));
     table.insert("needs_drop", Value::builtin(builtin::NEEDS_DROP));
+    table.insert("writable", Value::builtin(builtin::WRITABLE));
     table
 }
 
@@ -57,6 +59,10 @@ fn builtin_call(evaluator: &mut Evaluator, code: usize, arguments: usize, scope:
         }
         return evaluator.error(at, "a generic knows `{evaluator.types.show(of)}` only by its bounds; an `ideal fn` can ask about a type");
     }
+    if code == builtin::WRITABLE {
+        let info = evaluator.types.all.try_index(of).unwrap();
+        return Value::boolean(info.mutable && (info.kind == TypeInfo::REF || info.root != 0));
+    }
     if code == builtin::HAS_MEMBER {
         return has_member(evaluator, of, arguments, scope, at);
     }
@@ -83,6 +89,9 @@ fn of_type(evaluator: &mut Evaluator, code: usize, of: usize, at: usize) -> Valu
     if code == builtin::ARRAY_HEAD {
         return Value::of_type(evaluator.types.sequence(TypeInfo::ARRAY_HEAD, of, 0));
     }
+    if code == builtin::SHAPE {
+        return Value::of_type(evaluator.types.shape(of));
+    }
     if code == builtin::SIZE_OF {
         return Value::count(evaluator.layout(of, at));
     }
@@ -98,7 +107,7 @@ fn array(evaluator: &mut Evaluator, of: usize, arguments: usize, scope: usize, a
         return evaluator.error(at, "`array` takes a type and a count");
     }
     let count = evaluator.integer(evaluator.binding(arguments, 1).value, scope);
-    Value::of_type(evaluator.types.sequence(TypeInfo::ARRAY, of, count.low as usize))
+    Value::of_type(evaluator.types.sequence(TypeInfo::ARRAY, of, count.low.into_usize()))
 }
 
 fn has_member(evaluator: &mut Evaluator, of: usize, arguments: usize, scope: usize, at: usize) -> Value {
@@ -110,7 +119,7 @@ fn has_member(evaluator: &mut Evaluator, of: usize, arguments: usize, scope: usi
     if !evaluator.bytes_into(name, &mut text.bytes) {
         return evaluator.error(at, "expected a list of bytes");
     }
-    Value::boolean(evaluator.type_member(of, text.leak(), at).is_some())
+    Value::boolean(evaluator.type_member(of, text.leak().as_str(), at).is_some())
 }
 
 fn fail(evaluator: &mut Evaluator, arguments: usize, scope: usize, at: usize) -> Value {

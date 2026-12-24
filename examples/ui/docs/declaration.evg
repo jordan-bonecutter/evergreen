@@ -15,7 +15,7 @@ impl Declaration {
         let bare = after_prefix(after_prefix(text, "ideal "), "mut ");
         let word = bare.slice(0, until(bare, " <("));
         let kind = kind_of(word);
-        if !kind.present {
+        if kind is None {
             return Option<Self>::none();
         }
         let rest = bare.after(word.len).trim();
@@ -28,12 +28,12 @@ impl Declaration {
 
     fn holder(kind: Kind, text: str, rest: str) -> Self {
         let open = opening(text);
-        let signature = if open.present { text.slice(0, open.unwrap()).trim() } else { without_semicolon(text) };
+        let signature = if open is Some { text.slice(0, open.unwrap()).trim() } else { without_semicolon(text) };
         let members = Vec<Self>::new();
-        if open.present {
+        if open is Some {
             for chunk in Chunks::of(text.slice(open.unwrap() + 1, text.len - 1), 4) {
                 let member = Self::read(chunk);
-                if member.present {
+                if member is Some {
                     members.push(member.unwrap());
                 }
             }
@@ -51,11 +51,11 @@ fn signature_of(kind: Kind, text: str) -> str {
     if !(kind is Constant) {
         return whole;
     }
-    if whole.find_str("= fn(").present {
+    if whole.find_str("= fn(") is Some {
         return head(whole);
     }
     let value = whole.cut('=');
-    if whole.len > 200 && value.present {
+    if whole.len > 200 && value is Some {
         return value.unwrap().before.trim();
     }
     whole
@@ -91,7 +91,7 @@ fn after_prefix(text: str, prefix: str) -> str {
 
 fn without_attributes(text: str) -> str {
     let rest = text;
-    while rest.starts_with("#") && rest.cut('\n').present {
+    while rest.starts_with("#") && rest.cut('\n') is Some {
         rest = rest.cut('\n').unwrap().after.trim();
     }
     rest
@@ -103,7 +103,7 @@ fn without_semicolon(text: str) -> str {
 
 fn head(text: str) -> str {
     let open = opening(text);
-    if open.present { text.slice(0, open.unwrap()).trim() } else { without_semicolon(text) }
+    if open is Some { text.slice(0, open.unwrap()).trim() } else { without_semicolon(text) }
 }
 
 fn without_parameters(header: str) -> str {
@@ -138,7 +138,7 @@ fn is_word(byte: u8) -> bool {
     (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') || (byte >= '0' && byte <= '9') || byte == '_'
 }
 
-fn opening(text: str) -> Option<usize> ensures result.present => (result.value as usize) + 2 <= text.len {
+fn opening(text: str) -> Option<usize> ensures result is Some => (result as Some) + 2 <= text.len {
     let depth: usize = 0;
     let open = Option<usize>::none();
     let at: usize = 0;
@@ -154,7 +154,7 @@ fn opening(text: str) -> Option<usize> ensures result.present => (result.value a
         }
         at = past(text, at);
     }
-    if depth != 0 || !text.ends_with("}") || !open.present {
+    if depth != 0 || !text.ends_with("}") || open is None {
         return Option<usize>::none();
     }
     let start = open.unwrap();

@@ -60,7 +60,7 @@ impl Inflater {
             if self.bits.count < 3 {
                 return Option(Vec(u8))::none();
             }
-            *lengths.try_index(order(i)).unwrap() = (self.bits.word & 7) as u8;
+            *lengths.try_index(order(i)).unwrap() = (self.bits.word & 7).into_u8();
             self.bits.skip(3);
         }
         Option(Vec(u8))::some(lengths)
@@ -95,9 +95,9 @@ impl Inflater {
         if self.bits.count < 14 {
             return false;
         }
-        let literals = (self.bits.word & 31) as usize + 257;
-        let distances = ((self.bits.word >> 5) & 31) as usize + 1;
-        let sent = ((self.bits.word >> 10) & 15) as usize + 4;
+        let literals = (self.bits.word & 31).into_usize() + 257;
+        let distances = ((self.bits.word >> 5) & 31).into_usize() + 1;
+        let sent = ((self.bits.word >> 10) & 15).into_usize() + 4;
         if literals > 286 || distances > 30 {
             return false;
         }
@@ -113,12 +113,12 @@ impl Inflater {
         let lengths = read.unwrap();
         let main = part(&lengths, 0, literals);
         let back = part(&lengths, literals, literals + distances);
-        tables.set(&main, &back, (*main.try_index(END).unwrap() as usize).max(1) - 1)
+        tables.set(&main, &back, ((*main.try_index(END).unwrap()).into_usize()).max(1) - 1)
     }
 
     mut method& put_literals(step: Step) {
         self.out.bytes.reserve(ROOM);
-        append_pair(&mut self.out.bytes, step.low, step.count as usize);
+        append_pair(&mut self.out.bytes, step.low, step.count.into_usize());
     }
 
     mut method& copy(run: usize, distance: usize) -> bool {
@@ -132,13 +132,13 @@ impl Inflater {
 
     mut method& take(entry: Entry) -> bool {
         if entry.step.run == 0 {
-            self.bits.skip(entry.total as u64);
+            self.bits.skip(entry.total.into_u64());
             self.put_literals(entry.step);
             return true;
         }
         let distance = entry.step.number(self.bits.word);
-        self.bits.skip(entry.total as u64);
-        self.copy(entry.step.run as usize, distance)
+        self.bits.skip(entry.total.into_u64());
+        self.copy(entry.step.run.into_usize(), distance)
     }
 
     mut method& split(tables: &Tables, length: Entry) -> bool {
@@ -164,7 +164,7 @@ impl Inflater {
         if !entry.is_whole() {
             return self.split(tables, entry);
         }
-        entry.total as u64 <= self.bits.count && self.take(entry)
+        entry.total.into_u64() <= self.bits.count && self.take(entry)
     }
 
     mut method& steps(tables: &Tables) -> bool {
@@ -175,7 +175,7 @@ impl Inflater {
         let mask = tables.main.mask();
         while bits.has_word() && self.out.bytes.capacity - self.out.bytes.len >= ROOM {
             bits.refill();
-            let entry = tables.main.entries.try_index((bits.word & mask) as usize).unwrap();
+            let entry = tables.main.entries.try_index((bits.word & mask).into_usize_trunc()).unwrap();
             if !entry.is_whole() {
                 break;
             }
@@ -184,8 +184,8 @@ impl Inflater {
                 self.bits = bits;
                 return false;
             }
-            bits.skip(entry.total as u64);
-            append_step(&mut self.out.bytes, entry.step.low, entry.step.count as usize, entry.step.run as usize, distance);
+            bits.skip(entry.total.into_u64());
+            append_step(&mut self.out.bytes, entry.step.low, entry.step.count.into_usize(), entry.step.run.into_usize(), distance);
         }
         self.bits = bits;
         true

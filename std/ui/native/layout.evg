@@ -62,7 +62,7 @@ fn measure<M: Copy>(node: &Node<M>, font: &Font, boxes: &mut Vec<Placed>, glyphs
         items += 1;
     }
     if items > 1 {
-        main += style.gap * (items - 1) as f32;
+        main += style.gap * (items - 1).into_f32();
     }
     let padding = 2.0 * style.padding;
     let width = style.width.or(along(row, main, cross) + padding);
@@ -94,10 +94,10 @@ fn place<M: Copy>(node: &Node<M>, index: usize, rect: Rect, boxes: &mut Vec<Plac
         at = wanted.end;
     }
     if items > 1 {
-        used += style.gap * (items - 1) as f32;
+        used += style.gap * (items - 1).into_f32();
     }
     let free = room - used;
-    let share = if grows > 0 { free.max(0.0) / grows as f32 } else { 0.0 };
+    let share = if grows > 0 { free.max(0.0) / grows.into_f32() } else { 0.0 };
     let cursor = along(row, inner.x, inner.y) + if grows > 0 { 0.0 } else { offset(style.justify, free) };
     let side = along(!row, inner.x, inner.y);
     let text = Rect::EMPTY;
@@ -114,7 +114,7 @@ fn place<M: Copy>(node: &Node<M>, index: usize, rect: Rect, boxes: &mut Vec<Plac
         let child_style = child.styled();
         let main = if child_style.grow { share } else { along(row, wanted.rect.width, wanted.rect.height) };
         let fixed = if row { child_style.height } else { child_style.width };
-        let cross = if style.align is Stretch && !fixed.present { depth } else { along(!row, wanted.rect.width, wanted.rect.height) };
+        let cross = if style.align is Stretch && fixed is None { depth } else { along(!row, wanted.rect.width, wanted.rect.height) };
         place<M>(child, at, oriented(row, cursor, side + offset(style.align, depth - cross), main, cross), boxes);
         cursor += main + style.gap;
         at = wanted.end;
@@ -129,12 +129,12 @@ fn found<M: Copy>(node: &Node<M>, index: usize, boxes: &Vec<Placed>, x: f32, y: 
     let at = index + 1;
     for child in node.children.iter() {
         let inside = found<M>(child, at, boxes, x, y, kind);
-        if inside.present {
+        if inside is Some {
             best = inside;
         }
         at = boxes.try_index(at).unwrap().end;
     }
-    if best.present {
+    if best is Some {
         return best;
     }
     for handler in node.handlers.iter() {
@@ -159,7 +159,7 @@ impl Layout {
 
     method& hit<M: Copy>(page: &Node<M>, x: f32, y: f32, kind: str) -> Option<(M, Event)> {
         let found = found<M>(page, 0, &self.boxes, x, y, kind);
-        if !found.present {
+        if found is None {
             return Option<(M, Event)>::none();
         }
         let (target, message) = found.unwrap();

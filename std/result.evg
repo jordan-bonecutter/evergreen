@@ -1,104 +1,83 @@
-type Result<T, E> = struct {
-    value: T | E;
-    ok: bool;
-} where {
-    fact value_when_ok = self.ok => typeof(self.value) == T;
-    fact error_when_not = !self.ok => typeof(self.value) == E;
-};
+type Result<T, E> = pattern { Ok(T), Err(E) };
 
 impl<T, E> Result<T, E> {
-    fn ok(value: T) -> Self ensures result.ok && result.value as T == value {
-        Self { value: value, ok: true }
+    const ok = Self::Ok;
+    const err = Self::Err;
+
+    method& get() -> &T where self is Ok ensures plane(result) == plane(self.payload) {
+        &self.payload as &T
     }
 
-    fn err(error: E) -> Self ensures !result.ok && result.value as E == error {
-        Self { value: error, ok: false }
+    method unwrap() -> T where self is Ok ensures result == (self as Ok) {
+        self.payload as T
     }
 
-    method& get() -> &T where self.ok ensures plane(result) == plane(self.value) {
-        &self.value as &T
+    method error() -> E where self is Err ensures result == (self as Err) {
+        self.payload as E
     }
 
-    method unwrap() -> T where self.ok ensures result == self.value as T {
-        self.value as T
-    }
-
-    method error() -> E where !self.ok ensures result == self.value as E {
-        self.value as E
-    }
-
-    method expect(message: str) -> T ensures self.ok && result == self.value as T {
-        if self.ok {
-            return self.value as T;
+    method expect<M: IntoString>(message: M) -> T ensures self is Ok && result == (self as Ok) {
+        if self is Ok {
+            return self.payload as T;
         }
-        abort(message)
+        panic(message)
     }
 
-    method or_panic() -> T ensures self.ok && result == self.value as T {
-        if self.ok {
-            return self.value as T;
+    method or_panic() -> T ensures self is Ok && result == (self as Ok) {
+        if self is Ok {
+            return self.payload as T;
         }
         abort("or_panic on an error")
     }
 
     method or(fallback: T) -> T {
-        if self.ok {
-            return self.value as T;
+        if self is Ok {
+            return self.payload as T;
         }
-        let error = self.value as E;
+        let error = self.payload as E;
         fallback
     }
 
-    method map<U, F: Call<T, U>>(f: F) -> Result<U, E> ensures result.ok == self.ok {
-        if self.ok {
-            return Result<U, E>::ok(f(self.value as T));
+    method map<U, F: CallOnce<T, U>>(f: F) -> Result<U, E> ensures result is Ok <=> self is Ok {
+        if self is Ok {
+            return Result<U, E>::ok(f(self.payload as T));
         }
-        Result<U, E>::err(self.value as E)
+        Result<U, E>::err(self.payload as E)
     }
 
-    method map_error<G, F: Call<E, G>>(f: F) -> Result<T, G> ensures result.ok == self.ok {
-        if self.ok {
-            return Result<T, G>::ok(self.value as T);
+    method map_error<G, F: CallOnce<E, G>>(f: F) -> Result<T, G> ensures result is Ok <=> self is Ok {
+        if self is Ok {
+            return Result<T, G>::ok(self.payload as T);
         }
-        Result<T, G>::err(f(self.value as E))
+        Result<T, G>::err(f(self.payload as E))
     }
 
-    method and_then<U, F: Call<T, Result<U, E>>>(f: F) -> Result<U, E> ensures !self.ok => !result.ok {
-        if self.ok {
-            return f(self.value as T);
+    method and_then<U, F: CallOnce<T, Result<U, E>>>(f: F) -> Result<U, E> ensures self is Err => result is Err {
+        if self is Ok {
+            return f(self.payload as T);
         }
-        Result<U, E>::err(self.value as E)
+        Result<U, E>::err(self.payload as E)
     }
 
-    method or_else<G, F: Call<E, Result<T, G>>>(f: F) -> Result<T, G> ensures self.ok => result.ok {
-        if self.ok {
-            return Result<T, G>::ok(self.value as T);
+    method or_else<G, F: CallOnce<E, Result<T, G>>>(f: F) -> Result<T, G> ensures self is Ok => result is Ok {
+        if self is Ok {
+            return Result<T, G>::ok(self.payload as T);
         }
-        f(self.value as E)
+        f(self.payload as E)
     }
 
-    method or_with<F: Call<E, T>>(f: F) -> T {
-        if self.ok {
-            return self.value as T;
+    method or_with<F: CallOnce<E, T>>(f: F) -> T {
+        if self is Ok {
+            return self.payload as T;
         }
-        f(self.value as E)
+        f(self.payload as E)
     }
 
-    method to_option() -> Option<T> ensures result.present == self.ok {
-        if self.ok {
-            return Option<T>::some(self.value as T);
+    method to_option() -> Option<T> ensures result is Some <=> self is Ok {
+        if self is Ok {
+            return Option<T>::some(self.payload as T);
         }
-        let error = self.value as E;
+        let error = self.payload as E;
         Option<T>::none()
-    }
-}
-
-impl<T, E> Result<T, E> where needs_drop(T) || needs_drop(E) {
-    method drop() {
-        if self.ok {
-            let value = self.value as T;
-        } else {
-            let error = self.value as E;
-        }
     }
 }

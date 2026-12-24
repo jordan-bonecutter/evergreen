@@ -1,0 +1,157 @@
+use lexer::Lexer;
+use lsp::analysis::Analysis;
+use lsp::chains::Chains;
+use lsp::finder::Finder;
+use lsp::mapping::Mapping;
+use node::LET;
+use std::map::HashMap;
+use token::PUNCT;
+use token::Token;
+use token::WORD;
+
+const PARAMETER: usize = 0;
+const VARIABLE: usize = 1;
+const PROPERTY: usize = 2;
+const FUNCTION: usize = 3;
+const METHOD: usize = 4;
+const DECLARATION: usize = 1;
+const MUTABLE: usize = 2;
+const TRUSTED: usize = 4;
+const IDEAL: usize = 8;
+const LEGEND = "\"legend\":\{\"tokenTypes\":[\"parameter\",\"variable\",\"property\",\"function\",\"method\"],\"tokenModifiers\":[\"declaration\",\"mutable\",\"trusted\",\"ideal\"]\}";
+
+fn legend() -> str {
+    LEGEND
+}
+
+fn semantic_tokens(finder: &mut Finder, analysis: &Analysis) -> String {
+    let lexer = Lexer { sources: &finder.evaluator.sources, text: finder.live, start: finder.source.start, tokens: Vec(Token)::new() };
+    lexer.all();
+    let tokens = lexer.tokens;
+    let binders = binders_by_name(finder);
+    let mutated = mutated(finder, &tokens, &binders);
+    let mapping = analysis.mapping(finder.source.path, finder.live);
+    let data = String::new();
+    let line: usize = 0;
+    let column: usize = 0;
+    let row: usize = 0;
+    let row_start: usize = 0;
+    let scanned: usize = 0;
+    for i in 0..tokens.len {
+        let token = tokens[i];
+        if token.kind == WORD {
+            let kind = classify(finder, analysis, &mapping, &tokens, i, &binders, &mutated);
+            if kind.is_some() {
+                let offset = token.at - finder.source.start;
+                while scanned < offset {
+                    if finder.live[scanned] == '\n' {
+                        row += 1;
+                        row_start = scanned + 1;
+                    }
+                    scanned += 1;
+                }
+                let character = offset - row_start;
+                let delta_line = row - line;
+                let delta_start = if delta_line == 0 { character - column } else { character };
+                data.push_str(if data.len() == 0 { "" } else { "," });
+                data.push_str("{delta_line},{delta_start},{token.text.len},{kind.unwrap() / 16},{kind.unwrap() % 16}".as_str());
+                line = row;
+                column = character;
+            }
+        }
+    }
+    "\{\"data\":[{data}]\}"
+}
+
+fn binders_by_name(finder: &Finder) -> Chains {
+    let chains = Chains { first: HashMap(str, usize)::new(), next: Vec(usize)::new() };
+    for i in 0..finder.binders.len {
+        let name = finder.name_of(finder.binders[i].node);
+        let known = chains.first.get(&name);
+        chains.next.push(if known.is_some() { *known.unwrap() } else { usize::MAX });
+        chains.first.insert(name, i);
+    }
+    chains
+}
+
+fn binder_at(finder: &Finder, binders: &Chains, name: str, at: usize) -> Option(usize) {
+    let head = binders.first.get(&name);
+    if head.is_none() {
+        return Option(usize)::none();
+    }
+    let found = Option(usize)::none();
+    let closest: usize = 0;
+    let index = *head.unwrap();
+    while index != usize::MAX && index < finder.binders.len {
+        let binder = *finder.binders.try_index(index).unwrap();
+        let start = finder.evaluator.tree.nodes.try_index(binder.node).unwrap().at;
+        if start <= at && binder.sees(at) && start >= closest {
+            closest = start;
+            found = Option(usize)::some(index);
+        }
+        index = *binders.next.try_index(index).unwrap();
+    }
+    found
+}
+
+fn mutated(finder: &Finder, tokens: &Vec(Token), binders: &Chains) -> Vec(bool) {
+    let marks = Vec(bool)::filled(false, finder.binders.len);
+    for i in 0..tokens.len {
+        let token = tokens[i];
+        let lent = i >= 2 && is_punct(tokens, i - 1, "mut") && is_punct(tokens, i - 2, "&");
+        let written = i + 1 < tokens.len && tokens.try_index(i + 1).unwrap().kind == PUNCT && is_assignment(tokens.try_index(i + 1).unwrap().text) && !is_punct(tokens, i - 1, "let");
+        if token.kind == WORD && (lent || written) && !is_punct(tokens, i - 1, ".") {
+            let binder = binder_at(finder, binders, token.text, token.at);
+            if binder.is_some() {
+                *marks.try_index(binder.unwrap()).unwrap() = true;
+            }
+        }
+    }
+    marks
+}
+
+fn classify(finder: &Finder, analysis: &Analysis, mapping: &Mapping, tokens: &Vec(Token), i: usize, binders: &Chains, mutated: &Vec(bool)) -> Option(usize) {
+    let token = *tokens.try_index(i).unwrap();
+    let after_dot = is_punct(tokens, i - 1, ".");
+    let called = is_punct(tokens, i + 1, "(");
+    if token.text[0] >= 'A' && token.text[0] <= 'Z' {
+        return Option(usize)::none();
+    }
+    if is_punct(tokens, i - 1, "fn") {
+        return Option(usize)::some(FUNCTION * 16 + DECLARATION);
+    }
+    if is_punct(tokens, i - 1, "method") || is_punct(tokens, i - 2, "method") && is_punct(tokens, i - 1, "&") {
+        return Option(usize)::some(METHOD * 16 + DECLARATION);
+    }
+    if called {
+        let open = tokens.try_index(i + 1).unwrap().at - finder.source.start;
+        let mapped = mapping.apply(open);
+        let flags = if mapped.is_some() { analysis.flags_at(finder.source.path, mapped.unwrap()) } else { "" };
+        let modifiers = if flags == "trusted" { TRUSTED } else if flags == "ideal" { IDEAL } else { 0 };
+        return Option(usize)::some((if after_dot { METHOD } else { FUNCTION }) * 16 + modifiers);
+    }
+    if after_dot {
+        return Option(usize)::some(PROPERTY * 16);
+    }
+    if is_punct(tokens, i - 1, "::") || is_punct(tokens, i + 1, "::") {
+        return Option(usize)::none();
+    }
+    let binder = binder_at(finder, binders, token.text, token.at);
+    if binder.is_none() {
+        return Option(usize)::none();
+    }
+    let found = *finder.binders.try_index(binder.unwrap()).unwrap();
+    let node = *finder.evaluator.tree.nodes.try_index(found.node).unwrap();
+    let kind = if node.kind == LET || finder.binds(found.node) { VARIABLE } else { PARAMETER };
+    let declaring = token.at <= found.named && token.at + token.text.len >= found.named || node.kind != LET && token.at == node.at;
+    let modifiers = (if declaring { DECLARATION } else { 0 }) + (if *mutated.try_index(binder.unwrap()).unwrap() { MUTABLE } else { 0 });
+    Option(usize)::some(kind * 16 + modifiers)
+}
+
+fn is_punct(tokens: &Vec(Token), index: usize, text: str) -> bool {
+    index < tokens.len && tokens.index(index).text == text
+}
+
+fn is_assignment(text: str) -> bool {
+    text == "=" || text == "+=" || text == "-=" || text == "*=" || text == "/=" || text == "|=" || text == "&=" || text == "^=" || text == "<<=" || text == ">>=" || text == "%="
+}

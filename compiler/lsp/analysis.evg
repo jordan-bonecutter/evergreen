@@ -1,0 +1,178 @@
+use lsp::documents::Documents;
+use lsp::location::Location;
+use lsp::mapping::Mapping;
+use lsp::record::Record;
+use lsp::spot::Spot;
+
+type Analysis = struct {
+    key: str;
+    snapshot: Documents;
+    text: String;
+    paths: Vec(String);
+    records: Vec(Record);
+    spots: Vec(Location);
+};
+
+impl Analysis {
+    fn new() -> Self {
+        Self { key: "", snapshot: Documents::new(), text: String::new(), paths: Vec(String)::new(), records: Vec(Record)::new(), spots: Vec(Location)::new() }
+    }
+
+    fn of(key: str, snapshot: Documents, text: String) -> Self {
+        let records = Vec(Record)::new();
+        let paths = Vec(String)::new();
+        let start: usize = 0;
+        let all = text.as_str();
+        while start < all.len {
+            let end = start;
+            while end < all.len && all[end] != '\n' {
+                end += 1;
+            }
+            let record = parsed(&mut paths, all, start, end);
+            if record.is_some() {
+                records.push(record.unwrap());
+            }
+            start = end + 1;
+        }
+        records.sort_by(Record::before);
+        Self { key: key, snapshot: snapshot, text: text, paths: paths, records: records, spots: Vec(Location)::new() }
+    }
+
+    method& mapping(path: str, live: str) -> Mapping {
+        let seen = self.snapshot.text(path);
+        if seen.is_none() { Mapping::same() } else { Mapping::between(live, seen.unwrap()) }
+    }
+
+    method& mapped(path: str, live: str, at: usize) -> Option(usize) {
+        self.mapping(path, live).apply(at)
+    }
+
+    method& unmapping(path: str, live: str) -> Mapping {
+        let seen = self.snapshot.text(path);
+        if seen.is_none() { Mapping::same() } else { Mapping::between(seen.unwrap(), live) }
+    }
+
+    method& unmapped(path: str, live: str, at: usize) -> Option(usize) {
+        self.unmapping(path, live).apply(at)
+    }
+
+    method& file(path: str) -> Option(usize) {
+        for i in 0..self.paths.len {
+            if self.paths.try_index(i).unwrap().as_str() == path {
+                return Option(usize)::some(i);
+            }
+        }
+        Option(usize)::none()
+    }
+
+    method& first(path: str, at: usize) -> usize {
+        let file = self.file(path);
+        if file.is_none() {
+            return self.records.len;
+        }
+        let wanted = Record { kind: 0, file: file.unwrap(), at: at, start: 0, end: 0 };
+        let low: usize = 0;
+        let high = self.records.len;
+        while low < high {
+            let middle = low + (high - low) / 2;
+            if Record::before(self.records.try_index(middle).unwrap(), &wanted) {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        low
+    }
+
+    method& payloads(path: str, at: usize, kind: u8) -> Vec(str) {
+        let found = Vec(str)::new();
+        let file = self.file(path);
+        let i = self.first(path, at);
+        while i < self.records.len && file.is_some() && self.records[i].file == file.unwrap() && self.records[i].at == at {
+            let record = self.records[i];
+            if record.kind == kind {
+                found.push(self.text.as_str().try_slice(record.start, record.end).unwrap());
+            }
+            i += 1;
+        }
+        found
+    }
+
+    method& in_file(path: str) -> Vec(Record) {
+        let found = Vec(Record)::new();
+        let file = self.file(path);
+        if file.is_none() {
+            return found;
+        }
+        for i in self.first(path, 0)..self.records.len {
+            if self.records[i].file == file.unwrap() {
+                found.push(self.records[i]);
+            }
+        }
+        found
+    }
+
+    method& payload(record: Record) -> str {
+        self.text.as_str().try_slice(record.start, record.end).unwrap()
+    }
+
+    method& types_at(path: str, at: usize) -> Vec(str) {
+        self.payloads(path, at, 'T')
+    }
+
+    method& writes_at(path: str, at: usize) -> Option(str) {
+        let found = self.payloads(path, at, 'W');
+        if found.len == 0 { Option(str)::none() } else { Option(str)::some(found[0]) }
+    }
+
+    method& flags_at(path: str, at: usize) -> str {
+        let found = self.payloads(path, at, 'F');
+        if found.len == 0 { "" } else { found[0] }
+    }
+
+    method& called_at(path: str, at: usize) -> Option(Spot) {
+        let found = self.payloads(path, at, 'C');
+        if found.len == 0 {
+            return Option(Spot)::none();
+        }
+        let parts = found[0].cut('\t');
+        if parts.is_none() {
+            return Option(Spot)::none();
+        }
+        Option(Spot)::some(Spot { path: parts.unwrap().before, at: usize::parse(parts.unwrap().after).or(0) })
+    }
+}
+
+fn parsed(paths: &mut Vec(String), all: str, start: usize, end: usize) -> Option(Record) {
+    let line = all.try_slice(start, end).unwrap();
+    let kind = line.cut('\t');
+    if kind.is_none() || kind.unwrap().before.len != 1 {
+        return Option(Record)::none();
+    }
+    let path = kind.unwrap().after.cut('\t');
+    if path.is_none() {
+        return Option(Record)::none();
+    }
+    let offset = path.unwrap().after.cut('\t');
+    if offset.is_none() {
+        return Option(Record)::none();
+    }
+    let at = usize::parse(offset.unwrap().before);
+    if at.is_none() {
+        return Option(Record)::none();
+    }
+    let payload = offset.unwrap().after;
+    Option(Record)::some(Record { kind: kind.unwrap().before[0], file: interned(paths, path.unwrap().before), at: at.unwrap(), start: end - payload.len, end: end })
+}
+
+fn interned(paths: &mut Vec(String), path: str) -> usize {
+    for i in 0..paths.len {
+        if paths.try_index(i).unwrap().as_str() == path {
+            return i;
+        }
+    }
+    let copy = String::new();
+    copy.push_str(path);
+    paths.push(copy);
+    paths.len - 1
+}

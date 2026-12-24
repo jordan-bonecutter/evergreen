@@ -1,0 +1,173 @@
+use std::mem;
+use std::utf8::utf8;
+use std::utf8::valid;
+
+type Unlocked = u8 where self != 0;
+
+impl Unlocked {
+    fn new(value: u8) -> Self where value != 0 ensures result as u8 == value {
+        value as Self
+    }
+
+    method get() -> u8 ensures result != 0 {
+        self as u8
+    }
+}
+
+trait Weigh {
+    method& weight() -> usize;
+}
+
+impl Weigh for Unlocked {
+    method& weight() -> usize {
+        (*self as u8).into_usize()
+    }
+}
+
+const ONE: Unlocked = 1;
+const LIMIT = 4;
+
+type Percent = usize where self <= 100;
+type Below = usize where self < LIMIT;
+type Digit = Unlocked where self as u8 < 10;
+type Ticket = usize where self != 0;
+
+impl !Copy for Ticket { }
+
+type Utf8 = str where utf8(self.data, self.len);
+
+impl Utf8 {
+    fn validate(text: str) -> Option<Utf8> {
+        if valid(text) { Option<Utf8>::some(text as Utf8) } else { Option<Utf8>::none() }
+    }
+
+    method len() -> usize {
+        (self as str).len
+    }
+}
+
+type Name = String where self.bytes.len != 0;
+
+impl Name {
+    fn of(text: String) -> Option<Name> {
+        if text.bytes.len == 0 {
+            return Option<Name>::none();
+        }
+        Option<Name>::some(text as Name)
+    }
+
+    method& first() -> u8 {
+        (*self as String).bytes[0]
+    }
+}
+
+type Pair = struct {
+    low: Unlocked;
+    high: Unlocked;
+} where {
+    fact ordered = self.low as u8 <= self.high as u8;
+};
+
+fn ratio(of: u8, by: Unlocked) -> u8 {
+    of / (by as u8)
+}
+
+fn through(by: &Unlocked) -> u8 {
+    100 / (*by as u8)
+}
+
+fn bump(value: &mut u8) where *value < 100 ensures *value == old(*value) + 1 {
+    *value += 1;
+}
+
+fn raise(slot: &mut Unlocked) ensures *slot as u8 >= old(*slot as u8) {
+    if *slot as u8 < 100 {
+        bump(&mut (*slot as u8));
+    } else if *slot as u8 < 200 {
+        *slot = (*slot as u8 + 1) as Unlocked;
+    }
+}
+
+fn id<T>(value: T) -> T {
+    value
+}
+
+fn total(items: &Vec<Unlocked>) -> usize {
+    let sum: usize = 0;
+    for i in 0..items.len {
+        sum += 1000 / (items[i] as u8).into_usize();
+    }
+    sum
+}
+
+fn heaviest<T: Weigh>(items: &Vec<T>) -> usize {
+    let most: usize = 0;
+    for i in 0..items.len {
+        most = most.max(items[i].weight());
+    }
+    most
+}
+
+fn spread(pair: &Pair) -> u8 {
+    (pair.high as u8 - pair.low as u8) / (pair.low as u8)
+}
+
+fn found(wanted: u8) -> Option<Unlocked> {
+    if wanted == 0 { Option<Unlocked>::none() } else { Option<Unlocked>::some(wanted as Unlocked) }
+}
+
+fn doubled(half: usize) -> Percent where half <= 50 {
+    (half * 2) as Percent
+}
+
+fn pick(items: &array(u8, 4), at: Below) -> u8 {
+    items[at as usize]
+}
+
+fn spend(ticket: Ticket) -> usize {
+    1000 / (ticket as usize)
+}
+
+fn main() {
+    let x: Unlocked = 3;
+    let y = Unlocked::new(5);
+    let z = 7 as Unlocked;
+    let next = (1 + z as u8) as Unlocked;
+    print("{ratio(100, x)} {y.get()} {z as u8} {through(&z)} {ratio(9, ONE)} {next as u8}\n");
+    raise(&mut x);
+    if x as u8 < 200 {
+        (x as u8) += 1;
+    }
+    print("{x as u8}\n");
+    let old = mem::replace(Unlocked)(&mut x, 9);
+    print("{old as u8} {id<Unlocked>(x) as u8}\n");
+    let items = Vec<Unlocked>::new();
+    items.push(1);
+    items.push(y);
+    items.push(250 as Unlocked);
+    print("{total(&items)} {heaviest(&items)}\n");
+    let pair = Pair { low: 2, high: 9 };
+    print("{spread(&pair)}\n");
+    pair.high = 12;
+    print("{spread(&pair)}\n");
+    let some = found(4);
+    if some.is_some() {
+        print("{100 / (some.unwrap() as u8)}\n");
+    }
+    let narrow: usize = size_of(Unlocked);
+    let wide: usize = size_of(Percent);
+    let word: usize = size_of(usize);
+    print("{found(0).is_none()} {narrow} {wide == word} {doubled(21) as usize}\n");
+    let digit: Digit = 7;
+    let table: array(u8, 4) = [10, 20, 30, 40];
+    print("{100 / (digit as Unlocked as u8)} {pick(&table, 2)} {spend(8)}\n");
+    let checked = Utf8::validate("héllo");
+    if checked.is_some() {
+        print("{checked.unwrap().len()}\n");
+    }
+    let name = Name::of("evergreen" as String);
+    if name.is_some() {
+        print("{name.unwrap().first()}\n");
+    }
+    print("{Name::of(String::new()).is_none()}\n");
+}

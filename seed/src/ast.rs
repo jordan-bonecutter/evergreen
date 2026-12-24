@@ -122,6 +122,7 @@ pub enum Item {
 pub struct FnDecl {
     pub name: String,
     pub ideal: bool,
+    pub generic: bool,
     pub params: Vec<(String, Expr)>,
     pub defaults: Vec<Expr>,
     pub result: Option<Expr>,

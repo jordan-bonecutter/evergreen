@@ -13,7 +13,7 @@ use std::write::Write;
 const BYTES = 3000000;
 
 fn pattern(at: usize) -> u8 {
-    (at * 7 % 251) as u8
+    (at * 7 % 251).into_u8()
 }
 
 fn read_to_end(reader: &mut BufReader<TcpStream>) -> String {
@@ -27,7 +27,7 @@ fn read_to_end(reader: &mut BufReader<TcpStream>) -> String {
 
 fn client(address: SocketAddr) -> isize {
     let connected = TcpStream::connect(address);
-    if !connected.ok {
+    if connected is Err {
         return 2;
     }
     let reader = BufReader<TcpStream>::new(connected.unwrap(), 4096);
@@ -60,7 +60,7 @@ fn reversed(text: str) -> String {
 
 fn serve(listener: &TcpListener) -> bool {
     let accepted = listener.accept();
-    if !accepted.ok {
+    if accepted is Err {
         return false;
     }
     let reader = BufReader<TcpStream>::new(accepted.unwrap(), 1000);
@@ -84,20 +84,20 @@ fn exchanged(listener: TcpListener) {
     let served = serve(&listener);
     let status: i32 = 0;
     wait4(child, &mut status, 0, 0);
-    print("served {served as usize}, the client left with {status >> 8}\n");
+    print("served {served.into_usize()}, the client left with {status >> 8}\n");
     let refused = TcpStream::connect(free_port());
-    if !refused.ok {
+    if refused is Err {
         print("a closed port refuses: {refused.error()}\n");
     }
     let taken = TcpListener::bind(address);
-    if !taken.ok {
+    if taken is Err {
         print("a taken port fails: {taken.error()}\n");
     }
 }
 
-fn main() {
+fn main() -> Result<(), String> {
     print("{SocketAddr::parse("10.0.0.7:8080").unwrap()}\n");
     TcpListener::bind(SocketAddr::loopback(0))
         .map(exchanged)
-        .or_with(fn(error: IoError) { eprint("bind: {error}\n"); exit(1); });
+        .map_error(fn(error: IoError) -> String { "bind: {error}" })
 }

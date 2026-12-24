@@ -11,6 +11,7 @@ type Types = struct {
     interned: HashMap(Vec(usize), usize);
     key: Vec(usize);
     merges: usize;
+    ideals: usize;
     unit: usize;
     never: usize;
     pointer_size: usize;
@@ -18,7 +19,7 @@ type Types = struct {
 
 impl Types {
     fn new() -> Self {
-        let types = Self { all: Vec(TypeInfo)::new(), members: Vec(usize)::new(), fields: Vec(Field)::new(), claimed: Vec(usize)::new(), interned: HashMap(Vec(usize), usize)::new(), key: Vec(usize)::new(), merges: 0, unit: 0, never: 0, pointer_size: 0 };
+        let types = Self { all: Vec(TypeInfo)::new(), members: Vec(usize)::new(), fields: Vec(Field)::new(), claimed: Vec(usize)::new(), interned: HashMap(Vec(usize), usize)::new(), key: Vec(usize)::new(), merges: 0, ideals: 0, unit: 0, never: 0, pointer_size: 0 };
         types.all.push(TypeInfo::new(TypeInfo::NEVER));
         types.unit = types.simple(TypeInfo::UNIT);
         types.never = types.simple(TypeInfo::NEVER);
@@ -77,11 +78,54 @@ impl Types {
         self.intern(info)
     }
 
+    mut method& variant(base: usize, grant: usize) -> usize {
+        self.key.clear();
+        self.key.push(TypeInfo::VARIANT);
+        self.key.push(base);
+        self.key.push(grant);
+        let found = self.interned.get(&self.key);
+        if found.is_some() {
+            return *found.unwrap();
+        }
+        let info = *self.all.try_index(base).unwrap();
+        info.root = base;
+        info.mutable = grant == TypeInfo::MUTABLE;
+        info.constant = grant == TypeInfo::CONSTANT;
+        info.state = TypeInfo::UNMEASURED;
+        info.fields = Span { start: 0, count: 0 };
+        info.usual = 0;
+        info.asked = true;
+        info.holder = false;
+        info.sifted = false;
+        info.carrier = false;
+        self.add_keyed(info)
+    }
+
+    method& root(id: usize) -> usize {
+        let root = self.all.try_index(id).unwrap().root;
+        if root == 0 { id } else { root }
+    }
+
     mut method& sequence(kind: usize, of: usize, count: usize) -> usize {
         let info = TypeInfo::new(kind);
         info.of = of;
         info.count = count;
         self.intern(info)
+    }
+
+    mut method& shape(of: usize) -> usize {
+        if self.all.try_index(of).unwrap().kind == TypeInfo::SHAPE { of } else { self.sequence(TypeInfo::SHAPE, of, 0) }
+    }
+
+    method& vacancy(union: usize) -> usize {
+        let info = self.all.try_index(union).unwrap();
+        for i in 0..info.count {
+            let member = *self.members.try_index(info.of + i).unwrap();
+            if self.all.try_index(member).unwrap().kind == TypeInfo::SHAPE {
+                return member;
+            }
+        }
+        if self.has_member(union, self.unit) { self.unit } else { 0 }
     }
 
     mut method& union(left: usize, right: usize) -> usize {
@@ -165,6 +209,9 @@ impl Types {
     method& show(id: usize) -> String {
         let info = self.all.try_index(id).unwrap();
         let kind = info.kind;
+        if info.root != 0 {
+            return "{self.show(info.root)} over {if info.mutable { "&mut" } else { "&const" }}";
+        }
         if info.name.len != 0 {
             return "{info.name}";
         }
@@ -205,6 +252,9 @@ impl Types {
         }
         if kind == TypeInfo::ARRAY {
             return "array({self.show(info.of)}, {info.count})";
+        }
+        if kind == TypeInfo::SHAPE {
+            return "shape({self.show(info.of)})";
         }
         if kind == TypeInfo::UNIT {
             return "()";

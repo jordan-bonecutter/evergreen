@@ -16,7 +16,7 @@ fn render(target: &mut Image, batch: &Batch, atlas: &Atlas, images: &Vec<Image>)
             let a = corner(batch, draw.base, at);
             let b = corner(batch, draw.base, at + 1);
             let c = corner(batch, draw.base, at + 2);
-            if a.present && b.present && c.present {
+            if a is Some && b is Some && c is Some {
                 fill(target, a.unwrap(), b.unwrap(), c.unwrap(), &draw.clip, draw.texture, atlas, images);
             }
         }
@@ -25,11 +25,11 @@ fn render(target: &mut Image, batch: &Batch, atlas: &Atlas, images: &Vec<Image>)
 
 fn corner(batch: &Batch, base: usize, at: usize) -> Option<Vertex> {
     let index = batch.indices.try_index(at);
-    if !index.present {
+    if index is None {
         return Option<Vertex>::none();
     }
-    let vertex = batch.vertices.try_index(base + *index.unwrap() as usize);
-    if !vertex.present {
+    let vertex = batch.vertices.try_index(base + (*index.unwrap()).into_usize());
+    if vertex is None {
         return Option<Vertex>::none();
     }
     Option<Vertex>::some(*vertex.unwrap())
@@ -52,7 +52,7 @@ fn mix(a: f32, b: f32, c: f32, first: f32, second: f32, third: f32) -> f32 {
 }
 
 fn pixel_edge(value: f32, high: usize) -> usize {
-    clamp(floor(value + 0.5), 0.0, high as f32) as usize
+    clamp(floor(value + 0.5), 0.0, high.into_f32()).into_usize_trunc()
 }
 
 fn fill(target: &mut Image, a: Vertex, b: Vertex, c: Vertex, clip: &Rect, texture: Texture, atlas: &Atlas, images: &Vec<Image>) {
@@ -74,9 +74,9 @@ fn fill(target: &mut Image, a: Vertex, b: Vertex, c: Vertex, clip: &Rect, textur
     let lead_b = leads(&c, &a);
     let lead_c = leads(&a, &b);
     for y in top..bottom {
-        let middle_y = y as f32 + 0.5;
+        let middle_y = y.into_f32() + 0.5;
         for x in left..right {
-            let middle_x = x as f32 + 0.5;
+            let middle_x = x.into_f32() + 0.5;
             let weight_a = edge(&b, &c, middle_x, middle_y);
             let weight_b = edge(&c, &a, middle_x, middle_y);
             let weight_c = edge(&a, &b, middle_x, middle_y);
@@ -85,10 +85,10 @@ fn fill(target: &mut Image, a: Vertex, b: Vertex, c: Vertex, clip: &Rect, textur
                 let second = weight_b / area;
                 let third = weight_c / area;
                 let colour = Texel {
-                    red: mix(a.colour.red as f32, b.colour.red as f32, c.colour.red as f32, first, second, third) / 255.0,
-                    green: mix(a.colour.green as f32, b.colour.green as f32, c.colour.green as f32, first, second, third) / 255.0,
-                    blue: mix(a.colour.blue as f32, b.colour.blue as f32, c.colour.blue as f32, first, second, third) / 255.0,
-                    alpha: mix(a.colour.alpha as f32, b.colour.alpha as f32, c.colour.alpha as f32, first, second, third) / 255.0,
+                    red: mix(a.colour.red.into_f32(), b.colour.red.into_f32(), c.colour.red.into_f32(), first, second, third) / 255.0,
+                    green: mix(a.colour.green.into_f32(), b.colour.green.into_f32(), c.colour.green.into_f32(), first, second, third) / 255.0,
+                    blue: mix(a.colour.blue.into_f32(), b.colour.blue.into_f32(), c.colour.blue.into_f32(), first, second, third) / 255.0,
+                    alpha: mix(a.colour.alpha.into_f32(), b.colour.alpha.into_f32(), c.colour.alpha.into_f32(), first, second, third) / 255.0,
                 };
                 let u = mix(a.u, b.u, c.u, first, second, third);
                 let v = mix(a.v, b.v, c.v, first, second, third);
@@ -113,35 +113,35 @@ fn distance(x: f32, y: f32, half_width: f32, half_height: f32, radius: f32) -> f
 fn sample(texture: Texture, u: f32, v: f32, atlas: &Atlas, images: &Vec<Image>) -> Texel {
     match texture {
         Atlas => {
-            let x = clamp(floor(u * atlas.size as f32), 0.0, atlas.size as f32 - 1.0) as usize;
-            let y = clamp(floor(v * atlas.size as f32), 0.0, atlas.size as f32 - 1.0) as usize;
+            let x = clamp(floor(u * atlas.size.into_f32()), 0.0, atlas.size.into_f32() - 1.0).into_usize_trunc();
+            let y = clamp(floor(v * atlas.size.into_f32()), 0.0, atlas.size.into_f32() - 1.0).into_usize_trunc();
             let alpha = atlas.alpha.try_index(y * atlas.size + x);
-            Texel::grey(if alpha.present { *alpha.unwrap() as f32 / 255.0 } else { 0.0 })
+            Texel::grey(if alpha is Some { (*alpha.unwrap()).into_f32() / 255.0 } else { 0.0 })
         }
         Image(index) => {
             let found = images.try_index(index);
-            if !found.present {
+            if found is None {
                 return Texel::grey(0.0);
             }
             let image = found.unwrap();
             if image.width == 0 || image.height == 0 {
                 return Texel::grey(0.0);
             }
-            let x = clamp(floor(u * image.width as f32), 0.0, image.width as f32 - 1.0) as usize;
-            let y = clamp(floor(v * image.height as f32), 0.0, image.height as f32 - 1.0) as usize;
+            let x = clamp(floor(u * image.width.into_f32()), 0.0, image.width.into_f32() - 1.0).into_usize_trunc();
+            let y = clamp(floor(v * image.height.into_f32()), 0.0, image.height.into_f32() - 1.0).into_usize_trunc();
             let pixel = image.pixel(x, y);
             let channels = pixel.len;
-            let alpha = if channels == 4 || channels == 2 { pixel[channels - 1] as f32 / 255.0 } else { 1.0 };
-            let red = pixel[0] as f32 / 255.0;
-            let green = if channels >= 3 { pixel[1] as f32 / 255.0 } else { red };
-            let blue = if channels >= 3 { pixel[2] as f32 / 255.0 } else { red };
+            let alpha = if channels == 4 || channels == 2 { pixel[channels - 1].into_f32() / 255.0 } else { 1.0 };
+            let red = pixel[0].into_f32() / 255.0;
+            let green = if channels >= 3 { pixel[1].into_f32() / 255.0 } else { red };
+            let blue = if channels >= 3 { pixel[2].into_f32() / 255.0 } else { red };
             Texel { red: red * alpha, green: green * alpha, blue: blue * alpha, alpha: alpha }
         }
     }
 }
 
 fn byte(value: f32) -> u8 {
-    (clamp(value, 0.0, 1.0) * 255.0 + 0.5) as u8
+    (clamp(value, 0.0, 1.0) * 255.0 + 0.5).into_u8_trunc()
 }
 
 fn blend(target: &mut Image, x: usize, y: usize, source: Texel) {
@@ -150,10 +150,10 @@ fn blend(target: &mut Image, x: usize, y: usize, source: Texel) {
         return;
     }
     let below = Texel {
-        red: target.bytes[at] as f32 / 255.0,
-        green: target.bytes[at + 1] as f32 / 255.0,
-        blue: target.bytes[at + 2] as f32 / 255.0,
-        alpha: target.bytes[at + 3] as f32 / 255.0,
+        red: target.bytes[at].into_f32() / 255.0,
+        green: target.bytes[at + 1].into_f32() / 255.0,
+        blue: target.bytes[at + 2].into_f32() / 255.0,
+        alpha: target.bytes[at + 3].into_f32() / 255.0,
     };
     let result = source.over(below);
     target.bytes[at] = byte(result.red);

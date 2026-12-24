@@ -37,7 +37,7 @@ fn scaled(base: str, quality: usize) -> Vec(u16) where quality >= 1 && quality <
     let scale = if quality < 50 { 5000 / quality } else { 200 - 2 * quality };
     let table = Vec(u16)::new();
     for at in 0..base.len {
-        table.push(((base.data[at] as usize * scale + 50) / 100).max(1).min(32767) as u16);
+        table.push(((base.data[at].into_usize() * scale + 50) / 100).max(1).min(32767).into_u16());
     }
     table
 }
@@ -45,8 +45,8 @@ fn scaled(base: str, quality: usize) -> Vec(u16) where quality >= 1 && quality <
 fn put_marker(out: &mut String, marker: u8, payload: str) {
     out.push(0xff);
     out.push(marker);
-    out.push(((payload.len + 2) >> 8) as u8);
-    out.push((payload.len + 2) as u8);
+    out.push(((payload.len + 2) >> 8).into_u8_trunc());
+    out.push((payload.len + 2).into_u8_trunc());
     out.push_str(payload);
 }
 
@@ -221,9 +221,9 @@ impl Encoder {
         for table in first..last + 1 {
             let counts = if table == 0 { &coder.luma } else { &coder.chroma };
             let spec = optimal(&counts.of(!ac));
-            *coder.tables.try_index((2 * table + ac as usize) & 3).unwrap() = Codes::of(spec.as_str());
+            *coder.tables.try_index((2 * table + ac.into_usize()) & 3).unwrap() = Codes::of(spec.as_str());
             let payload = String::new();
-            payload.push(((ac as usize) << 4 | table) as u8);
+            payload.push((ac.into_usize() << 4 | table).into_u8_trunc());
             payload.push_str(spec.as_str());
             put_marker(&mut markers, 0xc4, payload.as_str());
         }
@@ -233,16 +233,16 @@ impl Encoder {
     method& start_of_scan(stage: &Stage) -> String {
         let scan = String::new();
         let count = if stage.all { self.components() } else { 1 };
-        scan.push(count as u8);
+        scan.push(count.into_u8_trunc());
         for at in 0..count {
             let component = if stage.all { at } else { stage.component };
-            let table = component.min(1) as u8;
-            scan.push(component as u8 + 1);
+            let table = component.min(1).into_u8();
+            scan.push(component.into_u8_trunc() + 1);
             scan.push(if !stage.is_dc() { table } else if stage.refines() { 0 } else { table << 4 });
         }
-        scan.push(stage.start as u8);
-        scan.push(stage.end as u8);
-        scan.push(((stage.high << 4) | stage.low) as u8);
+        scan.push(stage.start.into_u8_trunc());
+        scan.push(stage.end.into_u8_trunc());
+        scan.push(((stage.high << 4) | stage.low).into_u8_trunc());
         let marker = String::new();
         put_marker(&mut marker, 0xda, scan.as_str());
         marker
@@ -290,7 +290,7 @@ impl Encoder {
             } else {
                 count_block(&mut chroma, &coded.block, coded.mask, predictions[component]);
             }
-            predictions[component] = coded.block[0] as i64;
+            predictions[component] = coded.block[0].into_i64();
             slot += 1;
             if slot == per {
                 slot = 0;
@@ -317,7 +317,7 @@ impl Encoder {
             } else {
                 put_block(sink, &coded.block, coded.mask, predictions[component], chroma_dc, chroma_ac);
             }
-            predictions[component] = coded.block[0] as i64;
+            predictions[component] = coded.block[0].into_i64();
             slot += 1;
             if slot == per {
                 slot = 0;
@@ -330,15 +330,15 @@ impl Encoder {
         for table in 0..self.components().min(2) {
             for class in 0..2 {
                 let payload = String::new();
-                payload.push(((class << 4) | table) as u8);
+                payload.push(((class << 4) | table).into_u8_trunc());
                 payload.push_str(codes.try_index(2 * table + class).unwrap().spec.as_str());
                 put_marker(&mut out, 0xc4, payload.as_str());
             }
         }
         let scan = String::new();
-        scan.push(self.components() as u8);
+        scan.push(self.components().into_u8_trunc());
         for component in 0..self.components() {
-            scan.push(component as u8 + 1);
+            scan.push(component.into_u8_trunc() + 1);
             scan.push(if component == 0 { 0x00 } else { 0x11 });
         }
         scan.push(0);
@@ -363,25 +363,25 @@ impl Encoder {
             }
             extended = extended || wide;
             let payload = String::new();
-            payload.push((table | if wide { 16 } else { 0 }) as u8);
+            payload.push((table | if wide { 16 } else { 0 }).into_u8_trunc());
             for at in 0..steps.len {
                 let step = steps[at];
                 if wide {
-                    payload.push((step >> 8) as u8);
+                    payload.push((step >> 8).into_u8_trunc());
                 }
-                payload.push(step as u8);
+                payload.push(step.into_u8_trunc());
             }
             put_marker(&mut out, 0xdb, payload.as_str());
         }
         let frame = String::new();
         frame.push(8);
-        frame.push((self.height >> 8) as u8);
-        frame.push(self.height as u8);
-        frame.push((self.width >> 8) as u8);
-        frame.push(self.width as u8);
-        frame.push(self.components() as u8);
+        frame.push((self.height >> 8).into_u8_trunc());
+        frame.push(self.height.into_u8_trunc());
+        frame.push((self.width >> 8).into_u8_trunc());
+        frame.push(self.width.into_u8_trunc());
+        frame.push(self.components().into_u8_trunc());
         for component in 0..self.components() {
-            frame.push(component as u8 + 1);
+            frame.push(component.into_u8_trunc() + 1);
             frame.push(if self.halved && component == 0 { 0x22 } else { 0x11 });
             frame.push(if component == 0 { 0 } else { 1 });
         }

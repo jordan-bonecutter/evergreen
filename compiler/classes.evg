@@ -10,11 +10,12 @@ type Classes = struct {
     trail: Vec(Step);
     pending: Vec(usize);
     moved: Vec(usize);
+    parts: Vec(usize);
 };
 
 impl Classes {
     fn new() -> Self {
-        Self { members: Vec(Member)::new(), users: Index::new(), trail: Vec(Step)::new(), pending: Vec(usize)::new(), moved: Vec(usize)::new() }
+        Self { members: Vec(Member)::new(), users: Index::new(), trail: Vec(Step)::new(), pending: Vec(usize)::new(), moved: Vec(usize)::new(), parts: Vec(usize)::new() }
     }
 
     method& find(term: usize) -> usize {
@@ -41,6 +42,9 @@ impl Classes {
             if info.kind == Term::APPLY || info.kind == Term::EQUAL {
                 self.users.add(child, term);
             }
+            if info.kind == Term::APPLY {
+                self.lean(terms, child, term);
+            }
         }
         if info.kind == Term::APPLY || info.kind == Term::EQUAL {
             self.settle(terms, term);
@@ -54,12 +58,68 @@ impl Classes {
             self.merge(terms, user, canonical);
             return;
         }
+        let first = self.parts.len;
         for i in 0..info.count {
-            let part = self.find(*terms.children.try_index(info.start + i).unwrap());
-            terms.children.push(part);
+            let part = self.rooted(terms, *terms.children.try_index(info.start + i).unwrap());
+            self.parts.push(part);
         }
+        for i in first..self.parts.len {
+            terms.children.push(*self.parts.try_index(i).unwrap());
+        }
+        self.parts.truncate(first);
         let canonical = terms.finish(Term::APPLY, 0, info.count);
         self.merge(terms, user, canonical);
+    }
+
+    mut method& lean(terms: &Terms, sum: usize, user: usize) {
+        let info = *terms.all.try_index(sum).unwrap();
+        if info.kind != Term::SUM {
+            return;
+        }
+        for i in 0..info.count {
+            self.users.add(terms.child(sum, i), user);
+        }
+    }
+
+    method& rooted(terms: &mut Terms, term: usize) -> usize {
+        let info = *terms.all.try_index(term).unwrap();
+        if info.kind != Term::SUM {
+            return self.find(term);
+        }
+        terms.linear.clear();
+        terms.linear.shift(1, info.value);
+        let known = false;
+        for i in 0..info.count {
+            let atom = terms.child(term, i);
+            let part = self.simplest(terms, atom);
+            known = known || part != atom;
+            terms.spread(part, terms.factor(term, i));
+        }
+        if known && terms.linear.fits { self.rooted(terms, terms.combination()) } else { self.find(term) }
+    }
+
+    method& simplest(terms: &Terms, atom: usize) -> usize {
+        let root = self.find(atom);
+        if atom >= self.members.len || terms.all.try_index(root).unwrap().kind == Term::NUMBER {
+            return root;
+        }
+        let best = atom;
+        let newest = atom;
+        let member = self.members.try_index(atom).unwrap().next;
+        while member != atom {
+            let info = *terms.all.try_index(member).unwrap();
+            let reach = if info.kind == Term::SUM { terms.child(member, info.count - 1) } else { member };
+            if reach < newest || (reach == newest && member < best) {
+                best = member;
+                newest = reach;
+            }
+            member = self.members.try_index(member).unwrap().next;
+        }
+        best
+    }
+
+    fn rank(kind: usize) -> usize {
+        if kind == Term::TRUTH { 2 } else if kind == Term::NUMBER { 1 } else { 0 }
     }
 
     mut method& merge(terms: &mut Terms, left: usize, right: usize) {
@@ -71,7 +131,9 @@ impl Classes {
             return;
         }
         let smaller = self.members.try_index(kept).unwrap().size < self.members.try_index(absorbed).unwrap().size;
-        if terms.all.try_index(absorbed).unwrap().kind == Term::TRUTH || smaller && terms.all.try_index(kept).unwrap().kind != Term::TRUTH {
+        let above = Self::rank(terms.all.try_index(absorbed).unwrap().kind);
+        let below = Self::rank(terms.all.try_index(kept).unwrap().kind);
+        if above > below || smaller && above == below {
             kept = absorbed;
             absorbed = self.find(left);
         }

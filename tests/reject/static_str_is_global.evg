@@ -1,0 +1,30 @@
+use std::alloc::Allocator;
+use std::alloc::Global;
+use std::block::Block;
+use std::not_resized::NotResized;
+use std::out_of_memory::OutOfMemory;
+use std::result::Result;
+
+type Scoped = struct {
+    inner: Global;
+};
+
+impl Allocator for Scoped {
+    mut method& try_allocate(bytes: usize) -> Result<Block, OutOfMemory> ensures result is Ok => (result as Ok).bytes == bytes {
+        self.inner.try_allocate(bytes)
+    }
+
+    mut method& try_resize(old: Block, wanted: usize) -> Result<Block, NotResized> where old.bytes <= wanted ensures result is Ok => (result as Ok).bytes == wanted {
+        self.inner.try_resize(old, wanted)
+    }
+
+    mut method& free(old: Block) {
+        self.inner.free(old);
+    }
+}
+
+fn main() {
+    let text = String<Scoped>::new_in(Scoped { inner: Global {} });
+    text.push_str("scoped");
+    let kept = text.leak();
+}
