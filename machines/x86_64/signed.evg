@@ -32,7 +32,7 @@ ideal fn Signed(bytes: Integer) -> type {
             if !is_integer(T) {
                 fail("a signed integer casts to an integer or a float");
             }
-            fn(self: Self) -> T = register_op(widen_signed(bytes), fold: sized_fold::widened(bytes))
+            fn(self: Self) -> T ensures (T::MIN <= self && self <= T::MAX) => result == self by {trustme} = register_op(widen_signed(bytes), fold: sized_fold::widened(bytes))
         }
 
         const format = formatter(Self);
@@ -45,10 +45,10 @@ ideal fn Signed(bytes: Integer) -> type {
         const max = larger(Self);
         const count_ones = ones_counter(Self);
 
-        method add(other: Self) -> Self = register_op(arithmetic(ADD), immediate: arithmetic_constant(ADD), fold: fold::sum);
-        method sub(other: Self) -> Self = register_op(arithmetic(SUB), immediate: arithmetic_constant(SUB), fold: fold::difference);
-        method mul(other: Self) -> Self = register_op(multiply, immediate: multiply_constant, fold: fold::product);
-        method div(other: Self) -> Self where other != 0 && !(other == -1 && self == MIN) = register_op(divide_signed(bytes), operands: [RAX, RCX], result: RAX, clobbers: [RDX], fold: sized_fold::divided_signed(bytes, false));
+        method add(other: Self) -> Self ensures (MIN <= self + other && self + other <= MAX) => result == self + other by {trustme} = register_op(arithmetic(ADD), immediate: arithmetic_constant(ADD), fold: fold::sum);
+        method sub(other: Self) -> Self ensures (MIN <= self - other && self - other <= MAX) => result == self - other by {trustme} = register_op(arithmetic(SUB), immediate: arithmetic_constant(SUB), fold: fold::difference);
+        method mul(other: Self) -> Self ensures (MIN <= self * other && self * other <= MAX) => result == self * other by {trustme} = register_op(multiply, immediate: multiply_constant, fold: fold::product);
+        method div(other: Self) -> Self where other != 0 && !(other == -1 && self == MIN) ensures (0 <= self && 0 < other) => (0 <= result && result * other <= self && self < result * other + other) by {trustme} = register_op(divide_signed(bytes), operands: [RAX, RCX], result: RAX, clobbers: [RDX], fold: sized_fold::divided_signed(bytes, false));
         method rem(other: Self) -> Self where other != 0 && !(other == -1 && self == MIN) = register_op(divide_signed(bytes), operands: [RAX, RCX], result: RDX, clobbers: [RAX], fold: sized_fold::divided_signed(bytes, true));
         method and(other: Self) -> Self = register_op(arithmetic(AND), immediate: arithmetic_constant(AND), fold: fold::both);
         method or(other: Self) -> Self = register_op(arithmetic(OR), immediate: arithmetic_constant(OR), fold: fold::either);
@@ -61,11 +61,11 @@ ideal fn Signed(bytes: Integer) -> type {
             if self < 0 { -self } else { self }
         }
 
-        method eq(other: Self) -> bool = register_op(comparison(EQUAL, 8), branch: unless(EQUAL, 8), immediate: comparison_constant(EQUAL, 8), branch_immediate: unless_constant(EQUAL, 8), fold: sized_fold::asked(bool, sized_fold::equal));
-        method ne(other: Self) -> bool = register_op(comparison(UNEQUAL, 8), branch: unless(UNEQUAL, 8), immediate: comparison_constant(UNEQUAL, 8), branch_immediate: unless_constant(UNEQUAL, 8), fold: sized_fold::asked(bool, sized_fold::unequal));
-        method lt(other: Self) -> bool = register_op(comparison(LESS, bytes), branch: unless(LESS, bytes), immediate: comparison_constant(LESS, bytes), branch_immediate: unless_constant(LESS, bytes), fold: sized_fold::asked_signed(bool, bytes, sized_fold::less));
-        method le(other: Self) -> bool = register_op(comparison(LESS_OR_EQUAL, bytes), branch: unless(LESS_OR_EQUAL, bytes), immediate: comparison_constant(LESS_OR_EQUAL, bytes), branch_immediate: unless_constant(LESS_OR_EQUAL, bytes), fold: sized_fold::asked_signed(bool, bytes, sized_fold::at_most));
-        method gt(other: Self) -> bool = register_op(comparison(GREATER, bytes), branch: unless(GREATER, bytes), immediate: comparison_constant(GREATER, bytes), branch_immediate: unless_constant(GREATER, bytes), fold: sized_fold::asked_signed(bool, bytes, sized_fold::greater));
-        method ge(other: Self) -> bool = register_op(comparison(GREATER_OR_EQUAL, bytes), branch: unless(GREATER_OR_EQUAL, bytes), immediate: comparison_constant(GREATER_OR_EQUAL, bytes), branch_immediate: unless_constant(GREATER_OR_EQUAL, bytes), fold: sized_fold::asked_signed(bool, bytes, sized_fold::at_least));
+        method eq(other: Self) -> bool ensures result <=> self == other by {trustme} = register_op(comparison(EQUAL, 8), branch: unless(EQUAL, 8), immediate: comparison_constant(EQUAL, 8), branch_immediate: unless_constant(EQUAL, 8), fold: sized_fold::asked(bool, sized_fold::equal));
+        method ne(other: Self) -> bool ensures result <=> self != other by {trustme} = register_op(comparison(UNEQUAL, 8), branch: unless(UNEQUAL, 8), immediate: comparison_constant(UNEQUAL, 8), branch_immediate: unless_constant(UNEQUAL, 8), fold: sized_fold::asked(bool, sized_fold::unequal));
+        method lt(other: Self) -> bool ensures result <=> self < other by {trustme} = register_op(comparison(LESS, bytes), branch: unless(LESS, bytes), immediate: comparison_constant(LESS, bytes), branch_immediate: unless_constant(LESS, bytes), fold: sized_fold::asked_signed(bool, bytes, sized_fold::less));
+        method le(other: Self) -> bool ensures result <=> self <= other by {trustme} = register_op(comparison(LESS_OR_EQUAL, bytes), branch: unless(LESS_OR_EQUAL, bytes), immediate: comparison_constant(LESS_OR_EQUAL, bytes), branch_immediate: unless_constant(LESS_OR_EQUAL, bytes), fold: sized_fold::asked_signed(bool, bytes, sized_fold::at_most));
+        method gt(other: Self) -> bool ensures result <=> self > other by {trustme} = register_op(comparison(GREATER, bytes), branch: unless(GREATER, bytes), immediate: comparison_constant(GREATER, bytes), branch_immediate: unless_constant(GREATER, bytes), fold: sized_fold::asked_signed(bool, bytes, sized_fold::greater));
+        method ge(other: Self) -> bool ensures result <=> self >= other by {trustme} = register_op(comparison(GREATER_OR_EQUAL, bytes), branch: unless(GREATER_OR_EQUAL, bytes), immediate: comparison_constant(GREATER_OR_EQUAL, bytes), branch_immediate: unless_constant(GREATER_OR_EQUAL, bytes), fold: sized_fold::asked_signed(bool, bytes, sized_fold::at_least));
     }
 }
