@@ -674,7 +674,21 @@ impl Verifier {
         }
     }
 
-    mut method& passed(spot: Spot, ty: usize, words: usize) {
+    mut method& handed_within(spot: Spot, ty: usize, words: usize) {
+        if words == usize::MAX || self.model(ty) != COMPOUND {
+            self.handed(spot, ty);
+            return;
+        }
+        let fields = self.lowering.evaluator.fields(ty, 0);
+        for i in 0..fields.count {
+            let field = self.lowering.evaluator.types.field(fields, i);
+            if self.borrows.mask(field.offset, field.offset + self.reach(field.ty)) & words != 0 {
+                self.handed(spot.shifted(field.offset), field.ty);
+            }
+        }
+    }
+
+    mut method& passed(spot: Spot, ty: usize, words: usize, callee: usize, slot: usize) {
         let info = *self.lowering.evaluator.types.all.try_index(ty).unwrap();
         let at = self.find(spot, info.size, Cell::VALUE);
         let whole = words == usize::MAX || info.kind != TypeInfo::REF || !info.mutable || self.lowering.is_never(info.of);
@@ -684,7 +698,7 @@ impl Verifier {
         }
         let pointer = self.cells[at].term;
         let target = self.target(pointer);
-        self.handed(target, info.of);
+        self.handed_within(target, info.of, words | self.borrows.through(callee, slot));
         if words != 0 {
             self.surrender(target, info.of, pointer, words);
         }
@@ -2623,7 +2637,7 @@ impl Verifier {
                     self.handed(self.spot(argument.place), argument.ty);
                 }
             } else if self.borrows.written(inst.number, i) {
-                self.passed(self.spot(argument.place), argument.ty, self.borrows.words(inst.number, i));
+                self.passed(self.spot(argument.place), argument.ty, self.borrows.words(inst.number, i), inst.number, i);
             }
             sharing = sharing || self.lowering.sharing(argument.ty);
         }

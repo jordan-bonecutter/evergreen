@@ -339,6 +339,7 @@ impl Borrows {
             }
             while !self.quiet && slot.incoming.is_some() && self.summaries.try_index(index).unwrap().words.len <= i {
                 self.summaries.try_index(index).unwrap().words.push(0);
+                self.summaries.try_index(index).unwrap().through.push(0);
             }
         }
         if self.quiet || (slots == 0 && !self.destructs(lowering, index)) {
@@ -380,6 +381,10 @@ impl Borrows {
         if slot < self.summaries.try_index(callee).unwrap().words.len { *self.summaries.try_index(callee).unwrap().words.try_index(slot).unwrap() } else { usize::MAX }
     }
 
+    method& through(callee: usize, slot: usize) -> usize {
+        if slot < self.summaries.try_index(callee).unwrap().through.len { *self.summaries.try_index(callee).unwrap().through.try_index(slot).unwrap() } else { usize::MAX }
+    }
+
     mut method& wrote(area: usize) {
         let found = *self.areas.all.try_index(area).unwrap();
         self.stain(area, self.mask(found.low, found.high));
@@ -413,12 +418,28 @@ impl Borrows {
 
     mut method& dirty(area: usize, words: usize) {
         let found = *self.areas.all.try_index(area).unwrap();
+        if found.depth > 1 && found.slot < self.summaries.try_index(self.current).unwrap().through.len {
+            self.deepen(area);
+        }
         if found.under != 0 || found.depth != 1 || found.borrowed != 1 || found.slot >= self.summaries.try_index(self.current).unwrap().words.len {
             return;
         }
         let known = *self.summaries.try_index(self.current).unwrap().words.try_index(found.slot).unwrap();
         if known | words != known {
             *self.summaries.try_index(self.current).unwrap().words.try_index(found.slot).unwrap() = known | words;
+            self.growth += 1;
+        }
+    }
+
+    mut method& deepen(area: usize) {
+        let top = *self.areas.all.try_index(area).unwrap();
+        while top.depth > 1 {
+            top = *self.areas.all.try_index(top.parent).unwrap();
+        }
+        let reached = if top.borrowed == 1 && top.how == Area::BORROWED && top.depth == 1 { self.mask(top.low, top.high) } else { usize::MAX };
+        let known = *self.summaries.try_index(self.current).unwrap().through.try_index(top.slot).unwrap();
+        if known | reached != known {
+            *self.summaries.try_index(self.current).unwrap().through.try_index(top.slot).unwrap() = known | reached;
             self.growth += 1;
         }
     }
