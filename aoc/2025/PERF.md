@@ -94,6 +94,9 @@ the day's `evg/main.evg`; "run" is the program on `input.txt`.
 | perf-guard run 20 | the x86_64 machine names its two float encoders instead of reading `float_ops` (c319ea64); machine files only | 5,790 | 0 |
 | perf-guard run 20 | homes count crossed calls once per routine, rounds start from filled vectors (170dc296), same output on 1,014 compiles | 5,823 | -0.3% on the same source (5,837.7 -> 5,823.1) |
 | perf-guard run 20 | merged with take5 ea8a27d3 (jank guard 12) | 5,896 | -0.7% on the same source (take5's compiler 5,939.3); take5 on its own source 5,928.9 |
+| perf-guard run 21 | base (take5 38c86fa5) | 5,896 | |
+| perf-guard run 21 | homes nest only between the first loop and the last, and test only slots first written there for a carried value (402430d4), same output on 1,251 compiles | 5,896 | 0 on the same source (5,896.9 -> 5,894.0) |
+| perf-guard run 21 | a copy's alias made inside a block outlives the block, and one made before a loop enters it, unless its source is written at or after the start of the outermost loop around it | 5,875 | -0.5% on the same source (5,894.5 -> 5,867.3) |
 
 Where self-compile went on 2026-12-23, from 6,370 (c0112fd0) to 7,226
 (a20a402e), +13%: today's compiler compiles c0112fd0's source in 5,919,
@@ -655,6 +658,50 @@ would do (1), `mov`, `sub` for `column - 1` (1). The copies are the
 alias rule the jank guard just narrowed in loops; left. zlib decompress:
 take5 ba3a6863 removed `append_near` from the fast loop, so item 5 has
 nothing left to spill.
+
+Run 21, aliases after a block (soundness). `repeats` reads `from` in place
+of `to` after a copy `to = from` whose `to` is written once. Before jank
+guard 12 such an alias outlived every block but a loop; after it, every
+block end dropped every alias. Run 21 drops at a block's `else` or `end`
+only the aliases made inside that block (the copy is `to`'s one write, so
+`latest[to]`, one past the last write's position, is past the block's
+opening), and at a block end or a loop start only those whose `from` is
+written at or after the start of the outermost loop around the point
+(`latest[from] > outer`); outside every loop nothing is dropped. Why each
+kept alias is sound, back edges included. (1) Made before the block
+opened, in the innermost construct still open: every path from that
+construct's entry to a later read passes the copy at that construct's top
+level, a branch to a loop head re-enters before the copy, and nested loops
+start by dropping aliases whose source the loop can write; so on every path
+the last copy before the read is followed by a forward path, on which any
+write to `from` comes earlier in program order than the read and drops the
+alias (`overwrite`). (2) Made inside the block, `from` not written at or
+after the outermost loop's start: `from` is constant from that point on,
+including around every back edge, and `to` is only ever written by the
+copy, so `to` equals `from` whenever `to` has been written; on a path
+where it has not, `to` is never written in the routine and its read sees
+no defined value either way. (3) Outside every loop there are no back
+edges: a path that skips the copy reaches the read with `to` never
+written. A loop start keeps an alias by (2) alone. Tested: jank guard 12's
+585 generated programs (unions, options, copies, pieces; x86_64,
+x86_64/v3, wasm32: all as before, `m_copy_loop` refused on wasm32 before
+and after) and 600 more from its copy generator (seeds 5000, 9000), all
+three targets, plus `tests/alias_after_block`. Day 9 run 42.0 -> 39.6M,
+day 8 136.9 -> 134.9M, day 10 83.4 -> 83.1M, every day's compile -1.2 to
+-3.1M.
+
+Run 21, register homes' carried slots (af64c5c8). The rule pins 79 slots
+on the self-compile and 3 on day 9 (all three Option payloads in
+`flood_outside`: the payload written in the `some` arm and read under a
+test of the flag, or copied whole with the Option). Pinning them costs the
+compiler about 1M (scan kept, result ignored: 5,896.9 -> 5,896.0); the
+rest of the +16M was the analysis: nesting every instruction of a routine
+with a loop 7.4M, the slot loop 4.3M, the scans 3.5M. A pinned payload is
+read only when its flag is set, and the flag is written on every turn, so
+the pins are loose, but telling that apart needs the flag's value on each
+path; not built. Nesting now walks only from the first loop to the last
+and collects the slots first written there (83K of 196K instructions,
+3,788 scans); -2.9M on the same source.
 
 ## Days
 

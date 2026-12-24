@@ -20,6 +20,8 @@ type Repeats = struct {
     sources: Vec(bool);
     shifted: Vec(usize);
     aliases: Vec(usize);
+    latest: Vec(usize);
+    outer: usize;
     literals: Vec(Inst);
     brief: Vec(bool);
     floating: Vec(bool);
@@ -58,6 +60,8 @@ impl Repeats {
             sources: Vec(bool)::new(),
             shifted: Vec(usize)::new(),
             aliases: Vec(usize)::new(),
+            latest: Vec(usize)::new(),
+            outer: NOTHING,
             literals: Vec(Inst)::new(),
             brief: Vec(bool)::new(),
             floating: Vec(bool)::new(),
@@ -95,11 +99,15 @@ impl Repeats {
         self.shelf_keys.clear();
         self.shelf_loads.clear();
         self.stale = 0;
+        self.outer = NOTHING;
         let insts = program.routines.try_index(index).unwrap().insts.take();
         for at in 0..insts.len {
             let inst = insts[at];
             if inst.kind == Inst::LOOP {
-                self.release();
+                if self.outer == NOTHING {
+                    self.outer = at;
+                }
+                self.loosen(NOTHING);
             }
             if inst.kind == Inst::LOOP || self.disturbs(evaluator, inst) {
                 self.stale = self.loads.len;
@@ -111,7 +119,7 @@ impl Repeats {
                 self.marks.push(self.alive.len);
                 self.opened.push(at);
             } else if inst.kind == Inst::ELSE {
-                self.forget(*self.marks.try_index(self.marks.len - 2).unwrap(), *self.marks.try_index(self.marks.len - 1).unwrap());
+                self.forget(*self.opened.last(), *self.marks.try_index(self.marks.len - 2).unwrap(), *self.marks.try_index(self.marks.len - 1).unwrap());
                 self.unload(*self.marks.try_index(self.marks.len - 3).unwrap());
             } else if inst.kind == Inst::END {
                 let alive = self.marks.pop().expect("`end` without a block");
@@ -119,11 +127,14 @@ impl Repeats {
                 let loads = self.marks.pop().expect("`end` without a block");
                 let open = self.opened.pop().expect("`end` without a block");
                 if literals != NOTHING {
-                    self.forget(literals, alive);
+                    self.forget(open, literals, alive);
                     self.unload(loads);
                 }
                 if *self.lone.try_index(open).unwrap() {
                     self.restore(open);
+                }
+                if open == self.outer {
+                    self.outer = NOTHING;
                 }
             } else if inst.kind == Inst::BRANCH {
                 let depth = self.opened.len - 1 - inst.number;
@@ -204,6 +215,23 @@ impl Repeats {
         self.aliases.truncate(kept);
     }
 
+    mut method& loosen(open: usize) {
+        if self.outer == NOTHING {
+            return;
+        }
+        let kept: usize = 0;
+        for i in 0..self.aliases.len {
+            let alias = self.aliases[i];
+            if (open == NOTHING || *self.latest.try_index(alias).unwrap() > open) && *self.latest.try_index(*self.same.try_index(alias).unwrap()).unwrap() > self.outer {
+                *self.same.try_index(alias).unwrap() = alias;
+            } else {
+                *self.aliases.try_index(kept).unwrap() = alias;
+                kept += 1;
+            }
+        }
+        self.aliases.truncate(kept);
+    }
+
     mut method& release() {
         for i in 0..self.aliases.len {
             *self.same.try_index(self.aliases[i]).unwrap() = self.aliases[i];
@@ -260,8 +288,8 @@ impl Repeats {
         false
     }
 
-    mut method& forget(literals: usize, alive: usize) {
-        self.release();
+    mut method& forget(open: usize, literals: usize, alive: usize) {
+        self.loosen(open);
         self.literals.truncate(literals);
         self.brief.truncate(literals);
         self.floating.truncate(literals);
@@ -290,6 +318,7 @@ impl Repeats {
         self.shifted = Vec(usize)::filled(NOTHING, routine.slots.len);
         self.written = Vec(usize)::filled(0, routine.slots.len);
         self.uses = Vec(usize)::filled(0, routine.slots.len);
+        self.latest = Vec(usize)::filled(0, routine.slots.len);
         for slot in 0..routine.slots.len {
             self.same.push(slot);
             self.value.push(slot);
@@ -318,6 +347,7 @@ impl Repeats {
             }
             if inst.writes() {
                 *self.written.try_index(inst.to.slot).unwrap() += 1;
+                *self.latest.try_index(inst.to.slot).unwrap() = at + 1;
             }
             if inst.kind == Inst::OP || inst.kind == Inst::CALL {
                 for i in 0..inst.count {
