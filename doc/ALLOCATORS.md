@@ -253,6 +253,49 @@ its `String`s out of memory the arena has given back. The `where` that
 `Bump::allocate` would need, "this block dies before the arena", cannot be
 written, so a `trustme` there covers nothing.
 
+## Leaking
+
+`Vec<T>::leak()` consumes the vector and returns a `Leaked<T>`
+(`std/leaked.evg`): its capacity, length and `owned` items, with the
+vector's facts and no `drop`. It is proven: `part()` moves the pointer out
+of `data` and writes `()`, zero and zero in one `update` of the three facts,
+and the emptied vector's `drop` frees nothing. `Vec<T>::adopt(kept)` is the
+struct literal back. A `String`'s owner is `text.bytes.leak()`, and
+`Leaked<u8>::as_str()` lends it.
+
+**It depends on the allocator** by where it is written: `leak`, `part` and
+`adopt` are in `impl<T> Vec<T>`, so they exist for `Global` only, whose
+memory is never given back to the system. `Vec<u8, Scoped>::leak()` is
+refused (`tests/reject/leak_is_global`), and so is adopting into another
+allocator (`leak_adopted_elsewhere`). Nothing ties an owner to an allocator
+that ends: that is "What take5 lacks", 1.
+
+Refused, each with a test in `tests/reject/`: a `str` used after its owner
+was adopted (`leak_used_after_adopt`), returned past it
+(`leak_outlives_owner`) or kept beside it in a struct (`leak_owner_moved`);
+adopting or parting twice (`leak_adopted_twice`, `leak_parted_twice`); an
+owner that claims more written items or more room than it has
+(`leak_longer_than_written`, `leak_length_written`, `leak_room_forged`).
+
+**A `Leaked` cannot be let go.** It holds an `owned`, so a function that
+ends while holding one is refused (`leak_never_released`). It is adopted
+again, or held by a function that never returns. The one way to discard it
+is `std::mem::forget`, which works only because a store through a reference
+to a union drops nothing (board Q54).
+
+**`String::leak` is still `by {trustme}`.** It returns a `str` that outlives
+every place its owner could be kept, and its users need exactly that:
+
+- `compiler/`: some thirty sites put a made-up name (`"{name}.is".leak()`)
+  into the tree, the types or the tokens, next to names borrowed from the
+  source text. An owner kept anywhere those tables can reach is a second
+  reference to them in every call.
+- `std/ui/android/run.evg`: the font file must live as long as the `Font`
+  that borrows it, and both go into a `Session` on the heap. Moving the
+  owner in ends the borrow (`leak_owner_moved`).
+
+`examples/ui/docs` needed no leak: its two `main`s hold the `String`s.
+
 ## Questions
 
 1. **The allocator on the pointer type.** Recommended: build README3's
@@ -281,6 +324,19 @@ written, so a `trustme` there covers nothing.
 5. **A trait for some instances.** Ruled and built: `impl<T> Drop for
    Vec<T>`, as README3 writes it, gives `Drop` to the `Global` instances
    only (`doc/BASICS.md`). `Vec` does not use it yet.
+
+6. **A reference that outlives its owner's place** (board Q45), which is
+   what `String::leak` still trusts. Not decided:
+
+   - the allocator lends it: `fn keep(kept: Leaked<u8>) -> str by {trustme}`
+     in `impl Global`, and `String::leak` is `Global::keep(self.bytes.leak())`,
+     proven. One trusted function per allocator that never gives memory
+     back; a scoped one returns a `str` that borrows the arena. No new form;
+   - the borrow follows the memory: what an `owned` lent ends when it is
+     released, not when the pointer moves, and never when a `Global` owner
+     is forgotten. Needs question 1 and an honest `forget` (Q54);
+   - nobody needs it: the compiler's names become ids into a table it
+     owns, and a `Font` owns its file and keeps offsets.
 
 ## Not migrated
 
