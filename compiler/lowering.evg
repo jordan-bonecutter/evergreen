@@ -2,6 +2,7 @@ use applied::Applied;
 use builtin;
 use capture::Capture;
 use clause::spoken_at;
+use clause::cast_named;
 use reason::Reason;
 use captures::Captures;
 use declaration::Declaration;
@@ -1387,7 +1388,7 @@ impl Lowering {
             self.fail(at, "`{self.evaluator.shown(value)}` cannot appear in a proposition");
         }
         let truth = value.kind == Value::BOOLEAN;
-        let number = if truth { Integer128::from(value.truth() as u64) } else { value.number() };
+        let number = if truth { Integer128::from(value.truth().into_u64()) } else { value.number() };
         let to = self.temp(if truth { self.known.boolean } else { self.integer }, at);
         self.emit(Inst::number(to.place, number.low, number.high), to.ty, at);
         to
@@ -1645,15 +1646,15 @@ impl Lowering {
             self.shield(binary.left);
             self.shield(binary.right);
         }
-        self.flipped += (both || operator == IMPLIES) as usize;
-        self.mixed += both as usize;
+        self.flipped += (both || operator == IMPLIES).into_usize();
+        self.mixed += both.into_usize();
         self.odd = self.odd != (operator == IMPLIES);
         let left = self.settle(self.expr(binary.left, 0), at);
         self.odd = self.odd != (operator == IMPLIES);
-        self.flipped -= (operator == IMPLIES) as usize;
+        self.flipped -= (operator == IMPLIES).into_usize();
         let right = self.settle(self.expr(binary.right, 0), at);
-        self.mixed -= both as usize;
-        self.flipped -= both as usize;
+        self.mixed -= both.into_usize();
+        self.flipped -= both.into_usize();
         self.shields.truncate(shielding);
         self.depths.truncate(shielding);
         let logical = operator == AND || operator == OR || operator == IMPLIES || operator == IFF;
@@ -2647,7 +2648,7 @@ impl Lowering {
         } else {
             self.leans(function, base, at);
             let inst = Inst::invoke(Inst::CALL, self.request(function), list, count, result.place, result_size);
-            inst.offset = self.granted as usize;
+            inst.offset = self.granted.into_usize();
             self.emit(inst, returned, at);
         }
         for i in 0..count {
@@ -3451,6 +3452,7 @@ impl Lowering {
         self.narrow(value, target, at);
         let convert = self.member_fn(value.ty, "cast", at);
         if convert != 0 && self.pointee(target) == 0 {
+            self.converted(value.ty, target, at);
             self.evaluator.pending.push(Value::of_type(target));
             let made = self.evaluator.call(convert, 1, at);
             if made.kind != Value::FUNCTION {
@@ -3504,6 +3506,19 @@ impl Lowering {
             self.emit(Inst::about(Inst::SHARE, whole, if pooled { Inst::POOLED } else { Inst::UNITED }), if pooled { target } else { value.ty }, at);
         }
         changed
+    }
+
+    mut method& converted(from: usize, to: usize, at: usize) {
+        if self.kind(from) != TypeInfo::MADE || self.kind(to) != TypeInfo::MADE || (self.numeric(from, at) && self.numeric(to, at)) {
+            return;
+        }
+        let whole = self.numeric(to, at);
+        if !whole && (to == self.known.boolean || self.member_fn(to, "cast", at) == 0) {
+            return;
+        }
+        let floating = !self.numeric(from, at) && from != self.known.boolean;
+        let verb = if whole && floating { "truncate_into_" } else { "into_" };
+        self.fail(at, "`as` does not convert numbers: write `.{verb}{cast_named(&self.evaluator.sources, at, self.show(to))}()`");
     }
 
     mut method& literal(literal: Literal, at: usize) -> Operand {

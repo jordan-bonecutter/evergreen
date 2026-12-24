@@ -208,8 +208,21 @@ each(fn(value: usize) { seen.push(value); total += value; }, 5);
 `f32` and `f64` are IEEE floats, defined by the machine like the integers. A
 literal with a fraction, `1.5`, is the ideal `Decimal` (at most 18 digits),
 rounded to nearest when it takes its type; a whole literal also fits a float.
-Floats have `+ - * /`, comparisons, `sqrt`, `abs`, `neg`, `min`, `max`, and
-cast with `as` to and from integers (towards zero) and each other.
+Floats have `+ - * /`, comparisons, `sqrt`, `abs`, `neg`, `min`, `max`.
+
+A number changes type with a member named for the type it becomes:
+
+| On | Members | Gives |
+|---|---|---|
+| integers | `into_u8()` … `into_usize()`, `into_i8()` … `into_isize()` | the same number when it fits, else its low bits; the verifier knows it only when it fits |
+| integers | `into_f32()`, `into_f64()` | the nearest float |
+| `bool` | `into_u8()` … `into_isize()` | 1 or 0 |
+| floats | `into_f32()`, `into_f64()` | the nearest float of the other width |
+| floats | `truncate_into_u8()` … `truncate_into_isize()` | the whole part, when it fits the type and `i64`; otherwise what the machine gives: on x86_64 the low bits of `i64::MIN`, on aarch64 and wasm32 those of the nearest `i64` (0 for NaN) |
+
+Each is the machine's `cast(T)` operation. `as` between a float or a `bool`
+and a number is refused and names the member; `as` between integers is still
+the same operation as `into_`. Generic code calls `I::cast(F)(n)`.
 
 A tuple is written as in Rust. Two tuples with the same member types are the
 same type, so a tuple has no `impl`, no facts and no `==`; everything else is
