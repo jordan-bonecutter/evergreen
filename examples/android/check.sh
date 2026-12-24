@@ -7,7 +7,7 @@ root=$(cd "$here/../.." && pwd)
 out=$root/build/android
 mkdir -p "$out"
 source "$root/tests/shared/freestanding.sh"
-(cd "$here" && "$compiler" main.evg --root "$root" --machine aarch64/shared --platform aarch64-android/shared/activity ${CHECK:+--check} -o "$out/libmain.so")
+(cd "$here" && "$compiler" main.evg --root "$root" --machine aarch64/shared --platform android/aarch64/shared/native_activity ${CHECK:+--check} -o "$out/libmain.so")
 if command -v llvm-readelf > /dev/null; then
 	llvm-readelf -h -l -d -r --dyn-syms "$out/libmain.so" > "$out/libmain.txt"
 	while read -r wanted; do

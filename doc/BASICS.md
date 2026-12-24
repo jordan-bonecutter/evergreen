@@ -361,10 +361,10 @@ way: `let state: Unlocked = 1;`. `state as u8` always holds and knows the
 a `Vec<Unlocked>`, behind a reference. It is the same place seen as its
 base, so a write through it, `(state as u8) += 1` or
 `bump(&mut (state as u8))`, proves the `where` when the statement ends.
-Nothing else makes one: no cast of a reference, of bytes or of owned memory,
-and no constant holds one (`const ONE: Unlocked = 1;` is proven where it is
-used). A proposition reads one, `ensures result as u8 == value`, and cannot
-make one.
+Nothing else makes one: no cast of a reference, of bytes or of owned memory.
+A constant may hold one, alone or inside a struct or array, and its `where`
+is worked out when the program is compiled. A proposition reads one,
+`ensures result as u8 == value`, and cannot make one.
 
 `as` changes a value you own: a local, a by-value parameter, a field or item
 of one, a temporary, the memory behind an `owned` or `shared` pointer, a copy
@@ -929,7 +929,9 @@ A file is a module. `use std::map::HashMap;` names one item and
 Items are `type Name = ...;`, `const NAME = ...;`, `fn`, `ideal fn` and
 `impl Name { ... }`. A struct holds its fields, then its facts in a `where`.
 Its members go in an `impl`: a separate item for a named type, or straight
-after the type inside an ideal fn.
+after the type inside an ideal fn. A field written `ideal count: Integer;`
+is read only by propositions, takes no memory and makes no code (see
+`doc/LOGIC.md`).
 
 `#[no_inline]` before a `fn` or a method keeps it a call. It is the only
 attribute.
@@ -1042,7 +1044,7 @@ fn main() -> Result<(), String> {
 | `std::utf8` | `prop utf8(bytes, len)`: RFC 3629 from the end, the empty run or a valid run and one more scalar of one to four bytes (`two`, `three`, `four`). `valid(text: str) -> bool ensures result => utf8(text.data, text.len)`, proven; a function that needs it says `where utf8(text.data, text.len)`. Lemma `cut` (a run cut where a scalar starts is valid before the cut, and so are the bytes after it), only its induction (see `doc/LOGIC.md`). `Utf8View`: a borrowed run with the fact `utf8(self.data, self.len)`, held until its bytes are written (see `doc/LOGIC.md`). `Utf8View::validate(text: str) -> Result<Utf8View, str>` checks at run time; `starts(at)` says whether a scalar starts there; `before(to)` and `after(from)` need a proven boundary, `try_before` and `try_after` check it; `as_str` |
 | `std::iter` | `fold(items, start, f)` over any `Iterator` with any `Call<(A, I::Item), A>`; `count(items)`. The rest are still built once from types and a named function: `collect(I, U, f)`, `max_of(I, U, f)`, and `collect_with`, `sum_with`, `count_with`, whose function takes a context first. `const ranges = collect(Split, Range, Range::parse);` |
 | `std::call`, `std::call_once`, `std::bound` | `Call<A, R>`; `CallOnce<A, R>`, for what calls its function at most once; and `bind(f, context)`: `f` with its first argument kept |
-| `std::range` | `range(low, high)`: a `Range`, the `Iterator` of the `usize` from `low` up to `high`, so a count is a chain: `range(0, rows).map(width).sum()`. `for i in low..high` stays the loop |
+| `std::range` | `low..high` in an expression is `Range { low: low, high: high }`, the `Iterator` of the `usize` from `low` up to `high` (none when `low >= high`); `range(low, high)` is the same value. So a count is a chain, `(0..rows).map(width).sum()`, and a range is stored, passed and looped over: `let r = 0..n; for i in r {}`. `..` binds looser than every operator (`0..v.len() + 1`), takes two bounds (`a..b..c` and `a..` are refused) and needs parentheses before a method. `for i in low..high` stays the counted loop, and `x[low..high]` a slice |
 | `std::iterator` | `Iterator`: `type Item;` and `next() -> Option(Item)`, implemented by `Split`, `SplitStr` and `VecIter<T>`. Every iterator has the trait's own methods, which chain: `map(f)`, `filter(f)` and `zip(other)` are lazy (`Mapped`, `Filtered`, `Zipped`, iterators themselves); `find(f)`, `position(f)`, `any(f)`, `all(f)`, `fold(start, f)`, `count()`, `sum()` and `collect()` (a `Vec<Item>`) run it. Each takes any `Call` of the item, so over `values.iter()` a function takes the `&const usize` the iterator gives (over `(&mut values).iter()` a `&mut usize`, which a function of a `&const usize` takes too): `values.iter().filter(fn(item: &const usize) -> bool { *item > 3 }).map(fn(item: &const usize) -> usize { *item * 2 }).sum()`. `filter` and `find` use the item after asking, so theirs is `Copy` (`where Self::Item == T` with `T: Copy`) |
 | `std::pairs` | `Pairs::below(n)`: every `Pair` of indices `first < second < n` |
 | `std::grid`, `std::cell` | `Grid<T>`, or `Grid<T, A>` in another allocator: `filled`, `grid[cell]`. `Cell`: `column`, `row`, `left`, `right`, `above`, `below` |
@@ -1074,6 +1076,7 @@ fn main() -> Result<(), String> {
 | `std::ui` | `app::App<M>` (`update(message, event)`, `view() -> Node<M>`), `node::Node<M>`, `style::Style`, `event::Event`; wasm32-web only: `app::run(app)`, `fetch::fetch(path)`. `std::ui::native`: `Layout`, `DisplayList`, `Batch`, `Glyphs`, `software::render`, the GLES2 shaders, `stage::Stage` (an app and its frame, rebuilt only when changed). Android activity only: `gles::renderer::Renderer`, `android::run::run(start)`. See `doc/UI.md` |
 | `std::font` | `font::Font::parse(file)`: TrueType (`cmap` 4 and 12, `glyf`, `hmtx`, `kern`), checked; `glyph(character)`, `advance`, `kerning`, `outline`. `pen::Pen`: the glyphs of a line, left to right. `rasterizer::Rasterizer::render(font, glyph, size)`: anti-aliased coverage |
 | `std::time` | see Time |
+| `std::jni` | Java from an Android activity, with no Java source. `vm::Vm::of(activity)`, `vm.with(fn(env: &const Env) { … })` (the thread is attached for the call); `Env`: `find_class`, `text(str)`, `bytes(str)`, `objects(class, count)`, `activity(activity)`, `frame(capacity, f)`. `Local<K>` is a local reference (`K` is `Any`, `Class`, `Text`, `Bytes` or `Objects`), deleted when dropped and unable to outlive its `Env`: `class`, `is`, `narrow<N>()` (checked), `global()`, `call(method, arguments)`, `get(field)`; a `Local<Class>` has `instance_method`, `static_method`, `constructor`, `field`, `call_static`, `construct`, `get_static`, `register(name, signature, door)`; `Local<Text>::to_string`, `Local<Bytes>::copy`, `Local<Objects>`: `len`, `item`, `put`. `Global<K>` may be kept; `local(env)`. `Arguments::none().int(1).object(&text)` is checked against the signature at each call, every call returns a `Result<_, Thrown>` holding the exception's text, and a `Returned` is read with `int()`, `long()`, `boolean()`, `float()`, `double()`, `object()`. Java calls in through `doors::Doors`: `load(env, loader, run, invoke)` loads a class written by `dex::dex` at compile time, `door(env, id)` is a `Runnable`, `implement(env, interface, id)` any interface; `arrival::Arrival::here()` in the door gives the `Env` and the arguments. `utf16::encode` and `decode` convert leniently. See `examples/android_jni` |
 | `std::terminated` | `terminated(text)`: whether a `str` ends in a zero byte, proven, for what C reads up to one |
 | `core::integer` | `power(T)`, `digit_counter(T)`: `const pow = power(u64);` |
 
@@ -1181,5 +1184,5 @@ that size and room for the items, and `*value` refuses a type that is not `Copy`
 `Vec::filled` of such a type is one instruction),
 `Global::keep` (a `Leaked<u8>` kept for good as a `StaticStr`: `doc/ALLOCATORS.md`, "Leaking"), and two system views on Linux: `mapped_memory::map_readable` (a
 shared mapping as a `str`) and `net::local::receive_message` (`recvmsg` with one
-buffer and room for passed descriptors). The rest of `std` is checked. What the system promises is stated in `platforms/`, not in
-`std`: `doc/LOGIC.md`, "What is trusted".
+buffer and room for passed descriptors), and `std::jni`, whose 47 are the JNI calls themselves. The rest of `std` is checked. What the system promises is stated in `platforms/`, not in
+`std`, except for JNI: `doc/LOGIC.md`, "What is trusted".

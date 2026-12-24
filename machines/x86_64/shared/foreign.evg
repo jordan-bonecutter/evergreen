@@ -65,7 +65,7 @@ ideal fn pushed(from: Register) -> list(Byte) {
     if from.float { lea(RSP, RSP, -8) ++ store(from, RSP, 0, 8) } else { push_r(from) }
 }
 
-ideal fn foreign(function: Integer, kinds: list(Byte)) -> list(Byte) {
+ideal fn convention(target: list(Byte), kinds: list(Byte)) -> list(Byte) {
     let all = places(kinds);
     let pushes: list(Byte) = [];
     let stacked = 0;
@@ -80,8 +80,21 @@ ideal fn foreign(function: Integer, kinds: list(Byte)) -> list(Byte) {
     }
     let even = 1 - stacked % 2;
     let padding: list(Byte) = if even == 1 { push_r(R11) } else { [] };
-    let call = load(R11, R15, RUNTIME_AT, 8) ++ load(R11, R11, function, 8) ++ mov_ri(RAX, floats) ++ CALL_R11;
+    let call = target ++ mov_ri(RAX, floats) ++ CALL_R11;
     mov_rr(R11, RSP) ++ alu_ri(AND, RSP, 0xFFFFFFF0) ++ push_r(R11) ++ padding ++ pushes ++ call ++ lea(RSP, RSP, 8 * (stacked + even)) ++ POP_RSP
+}
+
+ideal fn foreign(function: Integer, kinds: list(Byte)) -> list(Byte) {
+    convention(load(R11, R15, RUNTIME_AT, 8) ++ load(R11, R11, function, 8), kinds)
+}
+
+ideal fn pointed(kinds: list(Byte)) -> list(Register) {
+    let all = places(kinds ++ "w");
+    [all[kinds.len()]] ++ places(kinds)
+}
+
+ideal fn indirect(kinds: list(Byte)) -> list(Byte) {
+    convention(mov_rr(R11, pointed(kinds)[0]), kinds)
 }
 
 ideal fn arrived() -> list(Byte) {
