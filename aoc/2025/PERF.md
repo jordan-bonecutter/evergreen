@@ -82,6 +82,9 @@ the day's `evg/main.evg`; "run" is the program on `input.txt`.
 | perf-guard run 17 | a `&&` value an inlined routine hands to an `if`, directly, as the last operand of another `&&` or under a `!`, is threaded like any chain; the chain pass counts reads only when it threads (74301ba2) | 5,881 | -0.4% on the same source (5,906 -> 5,881) |
 | perf-guard run 17 | an `if` on a value whose arm only leaves is one `jump_unless_zero` (cf3a2693) | 5,884 | 0 on the same source |
 | perf-guard run 17 | a chain value is only flattened when nothing outside the chain reads it (exprc eval 1,641 -> 1,638) | 5,890 | 0 on the same source (5,915 -> 5,890 over run 17's base) |
+| perf-guard run 18 | base (take5 1de48df9) | 5,915 | |
+| perf-guard run 18 | `cmp $0, mem` for a value loaded only to be tested, `mov $imm, mem` for a stored literal, encodings of literal operands learned, a copy out of an address-taken local reused (bd0a5636) | 5,938 | 0 on the same source (5,938.9 -> 5,937.7); its 130 lines cost 22M |
+| perf-guard run 18 | a copy's alias lasts past the end of a block or `if`; a write to an unaliased slot skips the alias scan (b1925ebe) | 5,911 | -0.5% on the same source (5,939.9 -> 5,911.1) |
 
 Where self-compile went on 2026-12-23, from 6,370 (c0112fd0) to 7,226
 (a20a402e), +13%: today's compiler compiles c0112fd0's source in 5,919,
@@ -504,6 +507,51 @@ self.grow_one() }` then the store, the slow path taking no item) gives
 84.1 -> 83.6M, but every day's compile +6M, from the join proof in `push`;
 not merged.
 
+Run 18, day 9 (44.8 -> 40.5M; rustc 29.0M). Per pushed neighbour, from
+`objdump`: 55 instructions -> 51. `outside`'s columns and cell pointer
+were copied out of the frame twice per neighbour because `outside`'s
+address is taken (the first `reach` is not spliced), and a copy out of an
+address-taken local was never reused; it now is while no store, returning
+call or write to that local comes between. The cell test is `cmpb $0,
+(mem)` and the store `movb $1, (mem)`. A read of a copy now reads the
+original after the block around the copy ends; that made the outside
+index's first operand the twice-written cell column, which repeated
+operations cannot key on, so the store computes `row * columns + column`
+again (4 instructions). Releasing at block ends only the aliases of
+slots written more than once (`unsettle.patch`, pg18) gives back those 4
+(day 9 40.5 -> 38.9M) but self-compile +14M, every day's compile +0.1 to
++0.4M, day 8 run +1.0M; not merged. Keeping, after an `if` whose arm
+only leaves, the loads known before it (the Vec length in `push`) costs
+self-compile +18M and day 10's run +0.8M; not merged. Left: the cell
+copied into `reach`'s parameters and `&reached` made again (3), the Vec
+length loaded after the item store (1).
+
+Run 18, emit. A hello world's emit (19.9M) is 0.4M setting up the
+backend, 1.4M + 0.9M the ELF header (evaluating `platform`, `elf`), 0.4M
+the entry and 16.6M the routines: 630 IR instructions, 439 machine
+evaluations (302 encoders, 113 branches, 23 literal operands), so about
+35K instructions an evaluation, nearly all cold: the first call of each
+machine function resolves its names, loads `float_ops` and `simd` (hello
+does copy through `xmm`) and fills the memo. On the compiler the same
+backend makes 16,761 evaluations; an operation with a literal operand was
+evaluated every time (4,697) and is now learned like the others (973), but
+an evaluation there costs about 2K, so that was 2.4M. The self-compile's
+emit is 843M and is not the evaluator: register homes (`settle` 107M,
+`house`, `survey`, `visit`), the shape cache (`fill` 32M, `usable` 16M,
+the `Transfer` maps' probing 37M) and name resolution in the evaluator
+(39M). Every line added to `machine.evg` or `asm.evg` is read by every
+compile (about 0.3M per KB lexed and parsed), so the new encoders were
+cut to 29 lines. Hello now: 4.7 / 21.6 / 22.5 / 4.2 / 20.2 = 73.2M
+(lower / check / verify / passes / emit).
+
+Run 18, verify over the 12 days' compiles (about 46M a day): the prover's
+term store is the top entry, `Terms::finish` interning every term in a
+`HashMap(Vec(usize), usize)`, which hashes the key twice on a miss (`get`
+then `insert`) and copies it; its probe is 10% of the phase. Then
+`combined`, `enlist`, `collect`, `add`, `eliminate`: the prover itself,
+which a jank-guard agent is changing, so nothing was cut. Day 10's
+`push_grown` (run 17) needs `std/vec.evg`, also being changed; left.
+
 ## Days
 
 Compile / run, Evergreen.
@@ -551,6 +599,8 @@ Compile / run, Evergreen.
 | perf-guard run 16 | 114 / 1.2 | 179 / 0.4 | 104 / 1.6 | 121 / 12.6 | 173 / 1.4 | 130 / 1.6 | 113 / 0.5 | 195 / 137 | 233 / 45.1 | 183 / 84.1 | 142 / 2.7 | 228 / 3.3 |
 | take5 4243782a | 113 / 1.2 | 178 / 0.4 | 104 / 1.6 | 120 / 12.6 | 172 / 1.4 | 129 / 1.6 | 112 / 0.5 | 194 / 137 | 231 / 45.1 | 182 / 84.1 | 140 / 2.7 | 226 / 3.3 |
 | perf-guard run 17 | 112 / 1.2 | 176 / 0.4 | 103 / 1.6 | 119 / 12.6 | 171 / 1.4 | 129 / 1.5 | 112 / 0.5 | 192 / 137 | 229 / 44.8 | 181 / 84.1 | 140 / 2.7 | 224 / 3.3 |
+| take5 1de48df9 | 113 / 1.2 | 177 / 0.4 | 104 / 1.6 | 119 / 12.6 | 171 / 1.4 | 129 / 1.5 | 112 / 0.5 | 193 / 137 | 229 / 44.8 | 181 / 84.1 | 140 / 2.7 | 225 / 3.3 |
+| perf-guard run 18 | 112 / 1.2 | 176 / 0.4 | 103 / 1.6 | 119 / 12.0 | 171 / 1.4 | 129 / 1.4 | 112 / 0.5 | 192 / 134 | 228 / 40.5 | 181 / 83.4 | 140 / 2.7 | 224 / 3.3 |
 Day 8 went from 342 to 456 at 33d98d0 on purpose: the branch-free merge
 runs more instructions in fewer cycles (193M against 207M). At 2ef4dc75 it
 sorts with `sort_by_key`, a radix sort: 141M instructions and 67M cycles
@@ -597,6 +647,7 @@ the ray tracer renders stairs 32x18.
 | perf-guard run 14 | 2,633 | 747 | 143 | 131 | 2,413 | 1,661 |
 | perf-guard run 16 | 2,633 | 739 | 143 | 131 | 2,208 | 1,638 |
 | perf-guard run 17 | 2,633 | 726 | 141 | 129 | 2,208 | 1,638 |
+| perf-guard run 18 | 2,625 | 730 | 141 | 128 | 2,192 | 1,636 |
 
 ## Day 9 against rustc
 
@@ -714,4 +765,5 @@ Where the frame traffic comes from is in `doc/ARCHITECTURE.md`.
 | perf-guard run 14 | 320.3 | 401.4 | 409.2 |
 | perf-guard run 16 | 320.1 | 401.2 | 408.8 |
 | perf-guard run 17 | 320.1 | 401.2 | 408.8 |
+| perf-guard run 18 | 319.7 | 400.8 | 408.1 |
 | cjpeg | 98.7 | 168.6 | 143.8 |
