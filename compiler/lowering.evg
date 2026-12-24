@@ -9,6 +9,9 @@ use encode::encode;
 use evaluator::Evaluator;
 use flow;
 use guard::Guard;
+use keyed::Keyed;
+use owed::Owed;
+use warden::Warden;
 use inst::Inst;
 use inst::little_endian;
 use integer::Integer128;
@@ -27,6 +30,7 @@ use signature::Signature;
 use sized::Sized;
 use span::Span;
 use std::map::HashMap;
+use std::mem::replace;
 use storage::Storage;
 use suspended::Suspended;
 use tree::Tree;
@@ -96,6 +100,22 @@ type Lowering = struct {
     swept: usize;
     unfolding: Vec(usize);
     hidden: usize;
+    frames: usize;
+    receiving: usize;
+    holder: usize;
+    dependent: HashMap(usize, bool);
+    keys: HashMap(usize, usize);
+    stores: HashMap(usize, usize);
+    wardens: Vec(Warden);
+    settled: usize;
+    reaching: HashMap(usize, usize);
+    touched: Vec(usize);
+    marked: HashMap(usize, bool);
+    parents: Vec(usize);
+    owing: Vec(Owed);
+    calling: usize;
+    snapshots: Vec(Operand);
+    keying: bool;
     quantified: usize;
     flipped: usize;
     odd: bool;
@@ -192,6 +212,22 @@ impl Lowering {
             swept: 0,
             unfolding: Vec(usize)::new(),
             hidden: 0,
+            frames: 0,
+            receiving: 0,
+            holder: 0,
+            dependent: HashMap(usize, bool)::new(),
+            keys: HashMap(usize, usize)::new(),
+            stores: HashMap(usize, usize)::new(),
+            wardens: Vec(Warden)::new(),
+            settled: 0,
+            reaching: HashMap(usize, usize)::new(),
+            touched: Vec(usize)::new(),
+            marked: HashMap(usize, bool)::new(),
+            parents: Vec(usize)::new(),
+            owing: Vec(Owed)::new(),
+            calling: 0,
+            snapshots: Vec(Operand)::new(),
+            keying: false,
             quantified: 0,
             flipped: 0,
             odd: false,
@@ -311,6 +347,8 @@ impl Lowering {
             ghost: self.ghost,
             late: self.late,
             last: self.last,
+            frame: self.evaluator.frame,
+            heads: self.evaluator.heads.take(),
         };
         self.stated = 0;
         self.lemma = Option(usize)::none();
@@ -342,6 +380,8 @@ impl Lowering {
         self.ghost = paused.ghost;
         self.late = paused.late;
         self.last = paused.last;
+        self.evaluator.frame = paused.frame;
+        self.evaluator.heads = paused.heads;
     }
 
     mut method& decide(id: usize, signature: Signature, at: usize) {
@@ -644,11 +684,14 @@ impl Lowering {
     }
 
     mut method& begin(scope: usize) {
+        self.frames += 1;
+        self.evaluator.frame = self.frames;
+        self.evaluator.heads.clear();
         self.scope = scope;
         self.locals.clear();
         self.captured.count = 0;
         self.guards.clear();
-        self.guards.push(Guard { place: self.nothing, next: 0, quiet: false });
+        self.guards.push(Guard { place: self.nothing, next: 0, quiet: false, before: 0 });
     }
 
     mut method& invariant(ty: usize) -> Routine {
@@ -783,10 +826,13 @@ impl Lowering {
         while self.factual.len <= ty {
             self.factual.push(Option(bool)::none());
         }
-        if self.factual[ty].is_none() {
-            self.factual[ty] = Option(bool)::some(self.finds_facts(ty));
+        let known = self.factual[ty];
+        if known.is_some() {
+            return known.unwrap();
         }
-        self.factual[ty].unwrap()
+        let found = self.finds_facts(ty) || self.is_store(ty);
+        *self.factual.try_index(ty).unwrap() = Option(bool)::some(found);
+        found
     }
 
     mut method& finds_facts(ty: usize) -> bool {
@@ -978,7 +1024,229 @@ impl Lowering {
         Option(Fact)::none()
     }
 
+    mut method& enroll() {
+        while self.settled < self.evaluator.keyed.len {
+            let index = self.settled;
+            self.settled += 1;
+            let keyed = *self.evaluator.keyed.try_index(index).unwrap();
+            let frame = replace(usize)(&mut self.evaluator.frame, 0);
+            let store = self.evaluator.type_at(keyed.bound, keyed.scope);
+            self.evaluator.frame = frame;
+            self.keys.insert(keyed.key, index);
+            let made = *self.evaluator.templates.get(&self.evaluator.template_of(keyed.key)).unwrap();
+            let known = false;
+            for i in 0..self.wardens.len {
+                known = known || (self.wardens[i].store == store && self.wardens[i].made == made);
+            }
+            if !known {
+                self.wardens.push(Warden { store: store, key: index, made: made });
+            }
+            if !self.stores.contains(&store) {
+                self.stores.insert(store, index);
+                self.reaching = HashMap(usize, usize)::new();
+                while self.factual.len <= store {
+                    self.factual.push(Option(bool)::none());
+                }
+                *self.factual.try_index(store).unwrap() = Option(bool)::some(true);
+                for i in 0..self.touched.len {
+                    let written = *self.touched.try_index(i).unwrap();
+                    if self.reach(written) != 0 {
+                        self.fail(self.evaluator.at(keyed.bound), "`{self.show(written)}` was written before `{self.show(keyed.key)}`, which states a fact about the `{self.show(store)}` in it, was read; name the key type where the store is declared");
+                    }
+                }
+            }
+        }
+    }
+
+    mut method& is_store(ty: usize) -> bool {
+        if self.evaluator.ideals == 0 {
+            return false;
+        }
+        self.enroll();
+        self.stores.contains(&ty)
+    }
+
+    mut method& reach(ty: usize) -> usize {
+        if !self.is_store(ty) && self.wardens.len == 0 {
+            return 0;
+        }
+        let known = self.reaching.get(&ty);
+        if known.is_some() {
+            return *known.unwrap();
+        }
+        self.reaching.insert(ty, 0);
+        let found: usize = 0;
+        let info = *self.evaluator.types.all.try_index(ty).unwrap();
+        if self.stores.contains(&ty) {
+            found = 1;
+        } else if info.kind == TypeInfo::STRUCT {
+            let fields = self.evaluator.fields(ty, 0);
+            for i in 0..fields.count {
+                found = found | self.reach(self.evaluator.types.field(fields, i).ty);
+            }
+        } else if info.is_pointer() && (self.kind(info.of) == TypeInfo::STRUCT || self.pointee(info.of) != 0) && self.reach(info.of) != 0 {
+            found = 2;
+        }
+        self.reaching.insert(ty, found);
+        found
+    }
+
+    mut method& touch(ty: usize) {
+        if !self.marked.contains(&ty) {
+            self.marked.insert(ty, true);
+            self.touched.push(ty);
+        }
+    }
+
+    mut method& wrote(node: usize) {
+        let depth: usize = 0;
+        let inner = *self.evaluator.tree.nodes.try_index(node).unwrap();
+        while inner.kind == FIELD {
+            depth += 1;
+            inner = *self.evaluator.tree.nodes.try_index(Access::of(&inner).base).unwrap();
+        }
+        while depth != 0 && self.parents.len != 0 {
+            depth -= 1;
+            let parent = self.parents.pop().unwrap();
+            if self.reach(parent) == 0 {
+                self.touch(parent);
+            }
+        }
+    }
+
+    mut method& ghostly() -> bool {
+        let ghost = self.ghost;
+        if !ghost {
+            self.insts.push(Inst::mark(Inst::GHOST));
+            self.ghost = true;
+        }
+        ghost
+    }
+
+    mut method& real(ghost: bool) {
+        if !ghost {
+            self.insts.push(Inst::mark(Inst::REAL));
+            self.ghost = false;
+        }
+    }
+
+    mut method& snapshot(place: Operand, at: usize) -> Operand {
+        let ghost = self.ghostly();
+        let kept = self.temp(place.ty, at);
+        self.store(kept, place, at);
+        self.real(ghost);
+        kept
+    }
+
+    mut method& before(guard: usize, at: usize) {
+        if self.evaluator.ideals == 0 {
+            return;
+        }
+        let next = guard;
+        while next != 0 {
+            if self.is_store(self.guards.try_index(next).unwrap().place.ty) {
+                let kept = self.snapshot(self.guards.try_index(next).unwrap().place, at);
+                self.snapshots.push(kept);
+                self.guards.try_index(next).unwrap().before = self.snapshots.len;
+            }
+            next = self.guards.try_index(next).unwrap().next;
+        }
+    }
+
+    mut method& stating_of(keyed: Keyed, this: Operand, store: Operand, how: usize, at: usize) {
+        let info = *self.evaluator.types.all.try_index(keyed.key).unwrap();
+        let scope = replace(usize)(&mut self.scope, info.scope);
+        let hidden = replace(usize)(&mut self.hidden, self.locals.len);
+        self.locals.push(Variable { name: "self", operand: this });
+        self.locals.push(Variable { name: keyed.name, operand: store });
+        for i in 0..self.evaluator.tree.count(info.facts) {
+            let value = self.proposition(self.struct_fact(info.facts, i).value);
+            self.emit(Inst::claim(self.frame(value, at), how), value.ty, at);
+        }
+        self.locals.truncate(self.hidden);
+        self.hidden = hidden;
+        self.scope = scope;
+    }
+
+    mut method& grown(place: Operand, before: Operand, at: usize) {
+        if before.ty != place.ty {
+            self.fail(at, "this writes a `{self.show(place.ty)}`, a store that ids name, in a way that cannot be checked");
+        }
+        let ghost = self.ghostly();
+        for i in 0..self.wardens.len {
+            let warden = *self.wardens.try_index(i).unwrap();
+            if warden.store == place.ty {
+                let keyed = *self.evaluator.keyed.try_index(warden.key).unwrap();
+                let any = self.temp(keyed.key, at);
+                self.keying = true;
+                self.stating_of(keyed, any, before, Inst::GIVEN, at);
+                self.stating_of(keyed, any, place.named(), Inst::GROWN, at);
+                self.keying = false;
+            }
+        }
+        self.real(ghost);
+    }
+
+    mut method& resolved(text: str, at: usize) -> Option(Operand) {
+        let dot = text.find('.');
+        let head = if dot.is_some() { text.slice(0, dot.unwrap()) } else { text };
+        let stamp = head.find('@');
+        if stamp.is_none() {
+            return Option(Operand)::none();
+        }
+        let name = head.slice(0, stamp.unwrap());
+        let found = self.local(name);
+        if found.is_none() || self.evaluator.rooted(name).as_str() != head {
+            return Option(Operand)::none();
+        }
+        let operand = found.unwrap();
+        let rest = if dot.is_some() { text.after(dot.unwrap() + 1) } else { "" };
+        while rest.len != 0 {
+            let next = rest.find('.');
+            let field = if next.is_some() { rest.slice(0, next.unwrap()) } else { rest };
+            rest = if next.is_some() { rest.after(next.unwrap() + 1) } else { "" };
+            operand = self.field(operand, field, at);
+        }
+        while self.pointee(operand.ty) != 0 {
+            operand = self.deref(operand, at);
+        }
+        Option(Operand)::some(operand)
+    }
+
+    mut method& keyed(place: Operand, index: usize, how: usize, at: usize) {
+        let keyed = *self.evaluator.keyed.try_index(index).unwrap();
+        let named = self.evaluator.scopes.local(keyed.scope, keyed.name);
+        let text = self.evaluator.spelled(self.evaluator.scopes.locals.try_index(named).unwrap().value).leak();
+        let ghost = self.ghostly();
+        let store = self.resolved(text, at);
+        if store.is_some() && self.is_store(store.unwrap().ty) {
+            self.stating_of(keyed, place.named(), store.unwrap().named(), if how == Inst::PROVEN { Inst::KEYED } else { Inst::GIVEN }, at);
+        } else if how == Inst::PROVEN {
+            self.fail(at, "a `{self.show(place.ty)}` is made or changed here, and the store it names is not a value this function can reach, so its fact cannot be proven");
+        }
+        self.real(ghost);
+    }
+
+    mut method& special(kind: usize, place: Operand, how: usize, at: usize) -> bool {
+        if self.is_store(place.ty) {
+            return !self.finds_facts(place.ty);
+        }
+        let key = self.keys.get(&place.ty);
+        if key.is_none() {
+            return false;
+        }
+        if kind == Inst::HOLD && !self.stating && !self.keying {
+            self.keying = true;
+            self.keyed(place, *key.unwrap(), how, at);
+            self.keying = false;
+        }
+        true
+    }
+
     mut method& about(kind: usize, place: Operand, how: usize, at: usize) {
+        if self.evaluator.ideals != 0 && self.special(kind, place, how, at) {
+            return;
+        }
         if self.kind(place.ty) != TypeInfo::SHARED && !self.invariants.contains(&place.ty) {
             self.invariants.insert(place.ty, self.facted.len);
             self.facted.push(place.ty);
@@ -989,6 +1257,12 @@ impl Lowering {
     mut method& hold(guard: usize, at: usize) {
         let next = guard;
         while next != 0 {
+            if self.evaluator.ideals != 0 && self.is_store(self.guards.try_index(next).unwrap().place.ty) {
+                let kept = self.guards.try_index(next).unwrap().before;
+                let before = if kept == 0 { self.nothing } else { *self.snapshots.try_index(kept - 1).unwrap() };
+                self.grown(self.guards.try_index(next).unwrap().place, before, at);
+                self.guards.try_index(next).unwrap().before = 0;
+            }
             self.about(Inst::HOLD, self.guards.try_index(next).unwrap().place, Inst::PROVEN, at);
             next = self.guards.try_index(next).unwrap().next;
         }
@@ -1007,6 +1281,9 @@ impl Lowering {
 
     mut method& guard(guard: usize, at: usize) {
         self.voiced(guard, at);
+        if self.evaluator.ideals != 0 {
+            self.before(guard, at);
+        }
         let next = guard;
         while next != 0 {
             self.about(Inst::GUARD, self.guards.try_index(next).unwrap().place, 0, at);
@@ -1068,7 +1345,153 @@ impl Lowering {
     }
 
     method& show(ty: usize) -> String {
-        self.evaluator.types.show(ty)
+        let shown = self.evaluator.types.show(ty);
+        if self.evaluator.ideals == 0 {
+            return shown;
+        }
+        let plain = String::new();
+        let stamp = false;
+        for i in 0..shown.len() {
+            let byte = shown.as_str()[i];
+            stamp = (stamp && (byte == '#' || (byte >= '0' && byte <= '9'))) || byte == '@' || byte == '~';
+            if !stamp {
+                plain.push(byte);
+            }
+        }
+        plain
+    }
+
+    mut method& spelled(node: usize) -> str {
+        let found = *self.evaluator.tree.nodes.try_index(node).unwrap();
+        if found.kind == NAME {
+            let name = Named::of(&found).name;
+            return if self.local(name).is_some() { self.evaluator.rooted(name).leak() } else { "" };
+        }
+        if found.kind == FIELD {
+            let base = self.spelled(Access::of(&found).base);
+            return if base == "" { "" } else { "{base}.{Access::of(&found).name}".leak() };
+        }
+        if found.kind == BORROW {
+            return self.spelled(Borrow::of(&found).operand);
+        }
+        if found.kind == UNARY && Unary::of(&found).operator == DEREF {
+            return self.spelled(Unary::of(&found).operand);
+        }
+        ""
+    }
+
+    mut method& resulting(ty: usize) -> bool {
+        let found = Vec(str)::new();
+        self.evaluator.spellings(ty, &mut found);
+        let any = false;
+        for i in 0..found.len {
+            any = any || found[i] == "result" || found[i].starts_with("result.");
+        }
+        any
+    }
+
+    mut method& known_as(text: str) -> str {
+        if text == "" { self.evaluator.unknown() } else { text }
+    }
+
+    mut method& depends(function: usize) -> bool {
+        if self.evaluator.ideals == 0 {
+            return false;
+        }
+        let known = self.dependent.get(&function);
+        if known.is_some() {
+            return *known.unwrap();
+        }
+        let signature = self.evaluator.signature(function);
+        let found = Vec(str)::new();
+        for i in 0..signature.parameters.count {
+            self.evaluator.spellings(self.evaluator.parameter(signature, i), &mut found);
+        }
+        if signature.result != 0 {
+            self.evaluator.spellings(signature.result, &mut found);
+        }
+        let any = false;
+        for i in 0..found.len {
+            any = any || (found[i].find('@').is_none() && !found[i].starts_with("?"));
+        }
+        self.dependent.insert(function, any);
+        any
+    }
+
+    mut method& tied_to(function: usize, signature: Signature, texts: &Vec(str), at: usize) -> Signature {
+        if !self.depends(function) {
+            return signature;
+        }
+        let parameters = self.evaluator.tree.declarations.try_index(self.evaluator.functions.try_index(function).unwrap().declaration).unwrap().parameters;
+        let froms = Vec(str)::new();
+        let tos = Vec(str)::new();
+        let back = Vec(str)::new();
+        let named = self.evaluator.tree.count(parameters);
+        for i in 0..signature.parameters.count {
+            froms.push(if i + named < signature.parameters.count { "self" } else { self.evaluator.binding(parameters, i + named - signature.parameters.count).name });
+            let text = if i < texts.len { texts[i] } else { "" };
+            tos.push(self.known_as(text));
+            let lent = self.kind(self.evaluator.parameter(signature, i)) == TypeInfo::REF;
+            back.push(if lent { *tos.last() } else { self.evaluator.unknown() });
+        }
+        let start = self.evaluator.parameter_types.len;
+        for i in 0..signature.parameters.count {
+            let ty = self.evaluator.rebased(self.evaluator.parameter(signature, i), &froms, &tos, at);
+            self.evaluator.parameter_types.push(ty);
+        }
+        Signature {
+            parameters: Span { start: start, count: signature.parameters.count },
+            result: self.rebound(signature.result, &froms, &back, at),
+            constant: self.rebound(signature.constant, &froms, &back, at),
+            mutable: self.rebound(signature.mutable, &froms, &back, at),
+        }
+    }
+
+    mut method& rebound(ty: usize, froms: &Vec(str), tos: &Vec(str), at: usize) -> usize {
+        if ty == 0 { 0 } else { self.evaluator.rebased(ty, froms, tos, at) }
+    }
+
+    mut method& spellings(function: usize, list: usize, first: str) -> Vec(str) {
+        let texts = Vec(str)::new();
+        if !self.depends(function) {
+            return texts;
+        }
+        if first != "-" {
+            texts.push(first);
+        }
+        for i in 0..self.evaluator.tree.count(list) {
+            texts.push(self.spelled(self.evaluator.binding(list, i).value));
+        }
+        texts
+    }
+
+    mut method& renewed(name: str, at: usize) {
+        if self.evaluator.heads.len != 0 {
+            self.evaluator.renew(name);
+        }
+    }
+
+    mut method& leaving(mark: usize) {
+        if self.evaluator.heads.len == 0 {
+            return;
+        }
+        for i in mark..self.locals.len {
+            self.evaluator.renew(self.locals.try_index(i).unwrap().name);
+        }
+    }
+
+    mut method& framed(ty: usize, parameters: usize, at: usize) -> usize {
+        if ty == 0 || !self.evaluator.tied(ty) {
+            return ty;
+        }
+        let froms = Vec(str)::new();
+        let tos = Vec(str)::new();
+        for i in 0..self.evaluator.tree.count(parameters) {
+            let name = self.evaluator.binding(parameters, i).name;
+            froms.push(name);
+            tos.push(self.evaluator.rooted(name).leak());
+        }
+        self.evaluator.rebased(ty, &froms, &tos, at)
     }
 
     method& kind(ty: usize) -> usize {
@@ -1095,8 +1518,12 @@ impl Lowering {
             self.unsettled.push(id);
         }
         let incoming: usize = if open { 0 } else { padded(self.size(signature.result, declaration.at)) };
+        let framing = self.evaluator.ideals != 0 && self.depends(id);
+        if framing {
+            self.result = self.framed(self.result, declaration.parameters, declaration.at);
+        }
         for i in 0..signature.parameters.count {
-            let ty = self.evaluator.parameter(signature, i);
+            let ty = if framing { self.framed(self.evaluator.parameter(signature, i), declaration.parameters, declaration.at) } else { self.evaluator.parameter(signature, i) };
             let name = self.evaluator.binding(declaration.parameters, i).name;
             let place = self.slot(ty, declaration.at);
             self.slots.try_index(place.slot).unwrap().incoming = Option(usize)::some(incoming);
@@ -2015,6 +2442,9 @@ impl Lowering {
         if self.widens(found, want) {
             self.fail(at, "expected `{self.show(want)}`, found `{self.show(found)}`: a union is widened only by `as ({self.show(want)})`");
         }
+        if self.evaluator.ideals != 0 && self.show(want) == self.show(found) {
+            self.fail(at, "expected `{self.show(want)}`, found `{self.show(found)}`: the two name different values, because the one named was replaced or declared again");
+        }
         self.fail(at, "expected `{self.show(want)}`, found `{self.show(found)}`")
     }
 
@@ -2061,6 +2491,9 @@ impl Lowering {
             let lent = Inst::mark(Inst::LEND);
             lent.pointer = place;
             self.emit(lent, self.result, at);
+            if self.evaluator.ideals != 0 {
+                self.returning(value.guard, self.result, at);
+            }
             self.hold(value.guard, at);
         }
         let size = self.size(self.result, at);
@@ -2140,6 +2573,9 @@ impl Lowering {
             }
             self.emit(Inst::about(Inst::SHARE, target, Inst::STORED), target.ty, at);
         }
+        if self.evaluator.ideals != 0 {
+            self.before(target.guard, at);
+        }
         if size != 0 || !(target.indirect || value.indirect) {
             self.write(target, value, size, at);
         }
@@ -2202,7 +2638,7 @@ impl Lowering {
         if inner.shared && !self.stating {
             let claim = inner.retyped(operand.ty);
             self.about(Inst::HOLD, claim, Inst::GIVEN, at);
-            self.guards.push(Guard { place: claim, next: 0, quiet: false });
+            self.guards.push(Guard { place: claim, next: 0, quiet: false, before: 0 });
             inner.guard = self.guards.len - 1;
         }
         inner
@@ -2351,6 +2787,9 @@ impl Lowering {
             if !self.is_prop(value.id()) {
                 self.signed(value.id(), at);
             }
+            if self.depends(value.id()) {
+                self.fail(at, "the types of `{self.name(value.id())}` name its own parameters, so it is called directly and cannot be a value");
+            }
             return self.temp(self.evaluator.item_type(value.id()), at);
         }
         if value.kind == Value::LIST && expected == 0 {
@@ -2421,6 +2860,10 @@ impl Lowering {
 
     mut method& call(function: usize, count: usize, at: usize) -> Operand {
         let signature = self.signature(function, count, at);
+        self.dispatch(function, signature, count, at)
+    }
+
+    mut method& dispatch(function: usize, signature: Signature, count: usize, at: usize) -> Operand {
         let base = self.operands.len - count;
         let list = self.program.arguments.len;
         let lent = self.nothing;
@@ -2684,8 +3127,12 @@ impl Lowering {
     mut method& direct(function: usize, arguments: usize, at: usize) -> Operand {
         let count = self.evaluator.tree.count(arguments);
         let signature = self.signature(function, count, at);
+        if self.evaluator.ideals != 0 {
+            signature = self.tied_to(function, signature, &self.spellings(function, arguments, "-"), at);
+            self.calling = function;
+        }
         self.arguments(arguments, signature, 0);
-        self.call(function, count, at)
+        self.dispatch(function, signature, count, at)
     }
 
     mut method& inferred(template: usize, arguments: usize, at: usize) -> Operand {
@@ -2712,7 +3159,16 @@ impl Lowering {
         }
         let function = self.evaluator.deduce(template, scope, at);
         self.evaluator.scopes.close(scope, mark);
-        self.call(function, count, at)
+        let signature = self.signature(function, count, at);
+        if self.evaluator.ideals != 0 {
+            for i in 0..count {
+                self.hidden_from(function, signature, i, self.evaluator.binding(arguments, i).value, at);
+            }
+        }
+        if self.evaluator.ideals != 0 {
+            signature = self.tied_to(function, signature, &self.spellings(function, arguments, "-"), at);
+        }
+        self.dispatch(function, signature, count, at)
     }
 
     mut method& inferring(arguments: usize, parameters: usize, index: usize, scope: usize, generics: usize) -> Operand {
@@ -2757,18 +3213,33 @@ impl Lowering {
     mut method& sent(receiver: Operand, method: usize, given: usize, at: usize) -> Operand {
         let count = self.evaluator.tree.count(given) + 1;
         let wanted = self.evaluator.signature(method).parameters.count;
+        let receiving = self.receiving;
+        self.receiving = 0;
+        if self.evaluator.ideals != 0 && receiving != 0 && self.evaluator.types.all.try_index(self.evaluator.parameter(self.evaluator.signature(method), 0)).unwrap().mutable {
+            self.wrote(receiving);
+        }
+        let tying = self.evaluator.ideals != 0 && self.depends(method);
         if wanted == count || (wanted != 2 && count != 2) {
             let signature = self.aim(method, receiver, count, at);
+            if tying {
+                signature = self.tied_to(method, signature, &self.spellings(method, given, if receiving == 0 { "" } else { self.spelled(receiving) }), at);
+            }
+            self.calling = method;
             self.arguments(given, signature, 1);
-            return self.call(method, count, at);
+            return self.dispatch(method, signature, count, at);
         }
         let signature = self.aim(method, receiver, wanted, at);
+        if tying {
+            let texts = self.spellings(method, given, if receiving == 0 { "" } else { self.spelled(receiving) });
+            texts.truncate(1);
+            signature = self.tied_to(method, signature, &texts, at);
+        }
         if count == 2 {
             self.spread(self.evaluator.binding(given, 0).value, signature, 1, at);
         } else {
             self.pack(given, self.evaluator.parameter(signature, 1), at);
         }
-        self.call(method, wanted, at)
+        self.dispatch(method, signature, wanted, at)
     }
 
     mut method& pack(given: usize, want: usize, at: usize) {
@@ -2812,10 +3283,14 @@ impl Lowering {
     }
 
     mut method& arguments(list: usize, signature: Signature, first: usize) {
+        let calling = self.calling;
         for i in 0..self.evaluator.tree.count(list) {
             let value = self.evaluator.binding(list, i).value;
             let within = self.evaluator.at(value);
             let want = self.evaluator.parameter(signature, first + i);
+            if self.evaluator.ideals != 0 {
+                self.hidden_from(calling, signature, first + i, value, within);
+            }
             let operand = self.expr(value, want);
             let given = if self.lendable(operand.ty, want) { operand.ty } else { want };
             self.operands.push(Operand::frame(given, self.passed(operand, given, within), operand.fresh).guarded(operand));
@@ -2889,14 +3364,27 @@ impl Lowering {
         if facts && self.recalling {
             self.revisited.push(current);
         } else if facts && self.quiet(current.ty, name) {
-            self.guards.push(Guard { place: current, next: current.guard, quiet: true });
+            self.guards.push(Guard { place: current, next: current.guard, quiet: true, before: 0 });
             current.guard = self.guards.len - 1;
         } else if facts {
             self.about(Inst::HOLD, current, Inst::GIVEN, at);
-            self.guards.push(Guard { place: current, next: current.guard, quiet: false });
+            self.guards.push(Guard { place: current, next: current.guard, quiet: false, before: 0 });
             current.guard = self.guards.len - 1;
         }
         current
+    }
+
+    mut method& held(ty: usize, of: usize, at: usize) -> usize {
+        let holder = if self.holder == 0 || !self.evaluator.tied(ty) { "" } else { self.spelled(self.holder) };
+        self.holder = 0;
+        if !self.evaluator.tied(ty) {
+            return ty;
+        }
+        let froms = Vec(str)::new();
+        let tos = Vec(str)::new();
+        froms.push("Self~{of}".leak());
+        tos.push(self.known_as(holder));
+        self.evaluator.rebased(ty, &froms, &tos, at)
     }
 
     mut method& field(base: Operand, name: str, at: usize) -> Operand {
@@ -2907,6 +3395,11 @@ impl Lowering {
             if field.name == name {
                 let part = current.part(field.ty, field.offset);
                 part.lent = current.lent && self.writes(field.ty);
+                if self.evaluator.ideals != 0 {
+                    part.ty = self.held(field.ty, current.ty, at);
+                    self.parents.push(current.ty);
+                }
+                self.holder = 0;
                 return part;
             }
         }
@@ -3031,6 +3524,7 @@ impl Lowering {
             }
             let to = self.pointee(current.ty);
             if to == 0 {
+                self.receiving = base;
                 return self.index_method(current, index, at);
             }
             if self.kind(to) == TypeInfo::ARRAY_HEAD {
@@ -3049,9 +3543,16 @@ impl Lowering {
         }
         let method = self.find_method(base.ty, "index", at);
         let signature = self.aim(method, base, 2, at);
+        if self.depends(method) {
+            let texts = Vec(str)::new();
+            texts.push(if self.receiving == 0 { "" } else { self.spelled(self.receiving) });
+            texts.push(self.spelled(index));
+            signature = self.tied_to(method, signature, &texts, at);
+        }
+        self.receiving = 0;
         let position = self.expr(index, self.evaluator.parameter(signature, 1));
         self.operands.push(position);
-        let found = self.call(method, 2, at);
+        let found = self.dispatch(method, signature, 2, at);
         self.deref(found, at)
     }
 
@@ -3270,10 +3771,29 @@ impl Lowering {
         let chosen = self.evaluator.initializers(ty, literal.fields, at);
         let whole = self.owning(ty) && self.member_fn(ty, "drop", at) != 0;
         let held = self.operands.len;
+        let froms = Vec(str)::new();
+        let tos = Vec(str)::new();
+        let tied = false;
+        for i in 0..fields.count {
+            tied = tied || (self.evaluator.ideals != 0 && self.evaluator.tied(self.evaluator.types.field(fields, i).ty));
+        }
+        if tied {
+            for i in 0..self.evaluator.tree.count(literal.fields) {
+                let initializer = self.evaluator.binding(literal.fields, i);
+                let field = self.evaluator.types.field(fields, *self.evaluator.chosen.try_index(chosen + i).unwrap());
+                froms.push("Self~{ty}.{field.name}".leak());
+                tos.push(self.known_as(self.spelled(initializer.value)));
+            }
+            froms.push("Self~{ty}".leak());
+            tos.push(self.evaluator.unknown());
+        }
         for i in 0..self.evaluator.tree.count(literal.fields) {
             let initializer = self.evaluator.binding(literal.fields, i);
             let within = self.evaluator.at(initializer.value);
             let field = self.evaluator.types.field(fields, *self.evaluator.chosen.try_index(chosen + i).unwrap());
+            if self.evaluator.ideals != 0 && self.evaluator.tied(field.ty) {
+                field.ty = self.evaluator.rebased(field.ty, &froms, &tos, within);
+            }
             let operand = self.expr(initializer.value, field.ty);
             self.fits(operand.ty, field.ty, within);
             self.keeps(operand, field.ty, within);
@@ -3302,8 +3822,16 @@ impl Lowering {
         let wanted = *self.evaluator.types.all.try_index(expected).unwrap();
         let known = wanted.is_tuple() && wanted.count == count;
         let base = self.operands.len;
+        let froms = Vec(str)::new();
+        let tos = Vec(str)::new();
+        if known && self.evaluator.ideals != 0 && self.evaluator.tied(expected) && self.resulting(expected) {
+            for i in 0..count {
+                froms.push("result.{i}".leak());
+                tos.push(self.known_as(self.spelled(self.evaluator.binding(members, i).value)));
+            }
+        }
         for i in 0..count {
-            let want = if known { *self.evaluator.types.members.try_index(wanted.of + i).unwrap() } else { 0 };
+            let want = if known { self.rebound(*self.evaluator.types.members.try_index(wanted.of + i).unwrap(), &froms, &tos, at) } else { 0 };
             let operand = self.expr(self.evaluator.binding(members, i).value, want);
             self.operands.push(operand);
         }
@@ -3319,7 +3847,7 @@ impl Lowering {
             let field = self.evaluator.types.field(fields, i);
             let operand = *self.operands.try_index(base + i).unwrap();
             let within = self.evaluator.at(self.evaluator.binding(members, i).value);
-            self.fits(operand.ty, field.ty, within);
+            self.fits(operand.ty, if froms.len == 0 { field.ty } else { self.rebound(field.ty, &froms, &tos, at) }, within);
             self.keeps(operand, field.ty, within);
             self.store(result.part(field.ty, field.offset), operand, within);
         }
@@ -3475,6 +4003,7 @@ impl Lowering {
         if target.kind == FIELD {
             let access = Access::of(&target);
             let receiver = self.expr(access.base, 0);
+            self.receiving = access.base;
             return self.method(receiver, access.name, call.arguments, at);
         }
         if target.kind == CALL {
@@ -3792,6 +4321,7 @@ impl Lowering {
                 return self.local("self").unwrap();
             }
             let base = self.expr(access.base, 0);
+            self.holder = access.base;
             return self.field(base, access.name, at);
         }
         if kind == CALL {
@@ -3826,6 +4356,9 @@ impl Lowering {
                 self.fail(at, "`&const T` is a type; a value is borrowed with `&` or `&mut`");
             }
             let inner = self.expr(borrow.operand, self.pointee(expected));
+            if borrow.mutable && self.evaluator.ideals != 0 {
+                self.wrote(borrow.operand);
+            }
             if borrow.mutable && !inner.mutable {
                 self.fail(at, "this is behind a `&`, so it cannot be borrowed as `&mut`");
             }
@@ -4350,6 +4883,9 @@ impl Lowering {
         self.facts.truncate(self.facts.len - self.stated);
         self.stated = 0;
         let value = if block.tail != 0 { self.expr(block.tail, expected) } else if diverged { self.diverged } else { self.nothing };
+        if self.evaluator.heads.len != 0 {
+            self.leaving(mark);
+        }
         self.locals.truncate(mark);
         if value.indirect || (!value.fresh && value.place.slot >= first) {
             let kept = self.temp(value.ty, at).guarded(value);
@@ -4395,6 +4931,9 @@ impl Lowering {
     }
 
     mut method& statement(node: usize) -> bool {
+        if self.parents.len != 0 {
+            self.parents.clear();
+        }
         let found = *self.evaluator.tree.nodes.try_index(node).unwrap();
         let kind = found.kind;
         let at = self.evaluator.at(node);
@@ -4422,10 +4961,21 @@ impl Lowering {
         if kind == ASSIGN {
             let assign = Assign::of(&found);
             let target = self.expr(assign.target, 0);
+            let owed = self.owing.len;
+            if self.evaluator.ideals != 0 {
+                self.replacing(assign.target, target, at);
+            }
             let value = self.assigned(assign, target);
             self.fits(value.ty, target.ty, at);
             self.keeps(value, target.ty, at);
+            if self.owing.len != owed {
+                self.owes(owed, at);
+            }
             self.store(target, value, at);
+            while self.owing.len != owed {
+                let due = self.owing.pop().unwrap();
+                self.grown(due.place, due.before, at);
+            }
             return false;
         }
         if kind == WHILE {
@@ -4523,6 +5073,177 @@ impl Lowering {
         value
     }
 
+    method& abstractly(function: usize, node: usize) -> bool {
+        let found = *self.evaluator.tree.nodes.try_index(node).unwrap();
+        if found.kind == BORROW {
+            return self.abstractly(function, Borrow::of(&found).operand);
+        }
+        if found.kind != NAME || Named::of(&found).name == "Self" {
+            return false;
+        }
+        let inner = self.evaluator.functions.try_index(function).unwrap().scope;
+        while inner != 0 {
+            if self.evaluator.scopes.local(inner, Named::of(&found).name) != 0 {
+                return true;
+            }
+            inner = self.evaluator.scopes.all.try_index(inner).unwrap().parent;
+        }
+        false
+    }
+
+    mut method& buries(ty: usize) -> bool {
+        let info = *self.evaluator.types.all.try_index(ty).unwrap();
+        if info.kind != TypeInfo::STRUCT || self.stores.contains(&ty) {
+            return false;
+        }
+        let fields = self.evaluator.fields(ty, 0);
+        let home = self.evaluator.template_of(ty);
+        for i in 0..fields.count {
+            let field = self.evaluator.types.field(fields, i);
+            if self.reach(field.ty) != 0 {
+                if info.is_tuple() || home == 0 {
+                    return info.is_tuple() || self.buries(field.ty);
+                }
+                let written = *self.evaluator.tree.nodes.try_index(self.evaluator.binding(info.body, i).value).unwrap();
+                if (written.kind == NAME && self.evaluator.scopes.local(home, Named::of(&written).name) != 0) || self.buries(field.ty) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    mut method& annotation(function: usize, signature: Signature, index: usize) -> usize {
+        let parameters = self.evaluator.tree.declarations.try_index(self.evaluator.functions.try_index(function).unwrap().declaration).unwrap().parameters;
+        let named = self.evaluator.tree.count(parameters);
+        if index + named < signature.parameters.count { 0 } else { self.evaluator.binding(parameters, index + named - signature.parameters.count).value }
+    }
+
+    mut method& hidden_from(function: usize, signature: Signature, index: usize, node: usize, at: usize) {
+        let info = *self.evaluator.types.all.try_index(self.evaluator.parameter(signature, index)).unwrap();
+        if info.kind != TypeInfo::REF || !info.mutable {
+            return;
+        }
+        let written = self.annotation(function, signature, index);
+        let bare = written != 0 && self.abstractly(function, written);
+        let reached = self.reach(info.of);
+        if reached == 0 {
+            if bare {
+                self.touch(info.of);
+            }
+            return;
+        }
+        if !bare && !self.buries(info.of) {
+            return;
+        }
+        let found = *self.evaluator.tree.nodes.try_index(node).unwrap();
+        if found.kind == BORROW {
+            let inner = *self.evaluator.tree.nodes.try_index(Borrow::of(&found).operand).unwrap();
+            if inner.kind == NAME && self.local(Named::of(&inner).name).is_some() && self.pointee(self.local(Named::of(&inner).name).unwrap().ty) == 0 {
+                self.renewed(Named::of(&inner).name, at);
+                self.looped(Named::of(&inner).name, at);
+                return;
+            }
+        }
+        self.fail(at, "`{self.spoken(function, at)}` does not know this holds a store, so it could replace one that ids name; only a whole local is replaced that way");
+    }
+
+    mut method& embeds(ty: usize, wanted: usize) -> bool {
+        if ty == wanted {
+            return true;
+        }
+        if self.kind(ty) != TypeInfo::STRUCT {
+            return false;
+        }
+        let fields = self.evaluator.fields(ty, 0);
+        for i in 0..fields.count {
+            if self.embeds(self.evaluator.types.field(fields, i).ty, wanted) {
+                return true;
+            }
+        }
+        false
+    }
+
+    mut method& returning(guard: usize, ty: usize, at: usize) {
+        let next = guard;
+        while next != 0 {
+            let place = self.guards.try_index(next).unwrap().place;
+            if self.is_store(place.ty) {
+                let written = self.evaluator.tree.declarations.try_index(self.evaluator.functions.try_index(self.routine).unwrap().declaration).unwrap().result;
+                if (written == 0 || !self.abstractly(self.routine, written)) && self.embeds(place.ty, self.pointee(ty)) {
+                    self.fail(at, "this returns a reference that may point at the part of a `{self.show(place.ty)}` its ids rely on");
+                }
+                let kept = self.snapshot(place, at);
+                self.snapshots.push(kept);
+                self.guards.try_index(next).unwrap().before = self.snapshots.len;
+            }
+            next = self.guards.try_index(next).unwrap().next;
+        }
+    }
+
+    mut method& replacing(node: usize, target: Operand, at: usize) {
+        let found = *self.evaluator.tree.nodes.try_index(node).unwrap();
+        if !target.indirect && found.kind == NAME {
+            self.renewed(Named::of(&found).name, at);
+            self.looped(Named::of(&found).name, at);
+            return;
+        }
+        self.wrote(node);
+        let reached = self.reach(target.ty);
+        if reached & 2 != 0 {
+            self.fail(at, "this could put another store where ids already name one: a reference that leads to a store is set when the struct that holds it is built");
+        }
+        if reached != 0 {
+            self.stores_in(target);
+        } else if self.kind(target.ty) == TypeInfo::STRUCT || self.pointee(target.ty) != 0 {
+            self.touch(target.ty);
+        }
+    }
+
+    mut method& stores_in(place: Operand) {
+        if self.stores.contains(&place.ty) {
+            self.owing.push(Owed { place: place, before: self.nothing });
+            return;
+        }
+        if self.kind(place.ty) != TypeInfo::STRUCT {
+            return;
+        }
+        let fields = self.evaluator.fields(place.ty, 0);
+        for i in 0..fields.count {
+            let field = self.evaluator.types.field(fields, i);
+            if self.reach(field.ty) & 1 != 0 {
+                self.stores_in(place.part(field.ty, field.offset));
+            }
+        }
+    }
+
+    mut method& owes(first: usize, at: usize) {
+        for i in first..self.owing.len {
+            let kept = self.snapshot(self.owing.try_index(i).unwrap().place, at);
+            self.owing.try_index(i).unwrap().before = kept;
+        }
+    }
+
+    mut method& looped(name: str, at: usize) {
+        if self.loops.len == 0 || self.evaluator.heads.len == 0 {
+            return;
+        }
+        let tracked = false;
+        for i in 0..self.evaluator.heads.len {
+            tracked = tracked || self.evaluator.heads[i].name == name;
+        }
+        let i = self.locals.len;
+        while tracked && i != self.hidden {
+            i -= 1;
+            if self.locals.try_index(i).unwrap().name == name {
+                if i < self.loops.last().locals {
+                    self.fail(at, "a type names `{name}`, which this replaces on each turn of the loop");
+                }
+                return;
+            }
+        }
+    }
+
     mut method& assigned(assign: Assign, target: Operand) -> Operand {
         let value = *self.evaluator.tree.nodes.try_index(assign.value).unwrap();
         if value.kind != BINARY || Binary::of(&value).left != assign.target {
@@ -4543,6 +5264,21 @@ impl Lowering {
         let ty = if annotation == 0 { value.ty } else { annotation };
         self.fits(value.ty, ty, at);
         self.keeps(value, ty, at);
+        let fore = if self.evaluator.heads.len != 0 && self.local(binding.name).is_none() { self.evaluator.peeked(binding.name) } else { "" };
+        if self.evaluator.heads.len != 0 {
+            self.renewed(binding.name, at);
+        }
+        if self.evaluator.ideals != 0 && self.evaluator.tied(ty) && (fore != "" || self.resulting(ty)) {
+            let froms = Vec(str)::new();
+            froms.push("result");
+            let tos = Vec(str)::new();
+            tos.push(self.evaluator.rooted(binding.name).leak());
+            if fore != "" {
+                froms.push(fore);
+                tos.push(self.evaluator.rooted(binding.name).leak());
+            }
+            ty = self.evaluator.rebased(ty, &froms, &tos, at);
+        }
         let local = value;
         if !value.fresh || value.ty != ty {
             local = self.temp(ty, at);
@@ -4603,8 +5339,12 @@ impl Lowering {
         let past: usize = if risen { 0 } else { self.past(start, index, at) };
         let more = self.operate(LT, index, limit, at);
         self.exit_unless(more, at);
+        self.renewed(range.name, at);
         self.locals.push(Variable { name: range.name, operand: index.named() });
         self.loop_body(range.body, Option(usize)::none());
+        if self.evaluator.heads.len != 0 {
+            self.leaving(self.locals.len - 1);
+        }
         self.locals.pop();
         if !risen && self.touched(index.place.slot, past) {
             *self.insts.try_index(past).unwrap() = Inst::mark(Inst::GHOST);
@@ -4656,8 +5396,12 @@ impl Lowering {
         let more = self.send(next, "is_some", at);
         self.exit_unless(more, at);
         let item = self.send(next, "unwrap", at);
+        self.renewed(each.name, at);
         self.locals.push(Variable { name: each.name, operand: self.settled(item, at) });
         self.loop_body(each.body, Option(usize)::none());
+        if self.evaluator.heads.len != 0 {
+            self.leaving(self.locals.len - 1);
+        }
         self.locals.pop();
         self.again(facts);
     }

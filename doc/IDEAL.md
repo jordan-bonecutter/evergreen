@@ -1,15 +1,78 @@
 # Ideal generics over values
 
-Status: design note. The parser, the seed and tree-sitter read the syntax,
-and the compiler refuses it with "ideal generics over values are not
-checked yet". Nothing else is built. Five questions at the end are
-Jordan's; the build starts when they are answered.
+Status: stage 1 is built. The compiler checks ideal value parameters on
+types, the naming rules and the growth of a store; `tests/tied_ids.evg`
+is a program that verifies, and `tests/reject/tied_*.evg` are the attacks
+it refuses. `std` has no `Arena` and `Id` yet, and the compiler's own
+tables are not moved; the plan below still describes them. The five
+questions at the end are answered as the note recommends. "What is
+built" says how the compiler does it and what it does not do yet.
 
 A type may take an *ideal generic*: a parameter that names a value, is
 erased, and makes two types with different values different types. An
 arena id is the first use: `Id<Node, Store: self.nodes>` is an index into
 that arena and no other, so `arena[id]` has no test and no proof at the
 site.
+
+## What is built
+
+A key type is written by the program, not by the compiler:
+
+```
+type Pool<T> = struct {
+    items: Vec<T>;
+};
+
+type Key<T, Store: ideal Pool<T>> = struct {
+    at: usize;
+} where {
+    fact inside = self.at < Store.items.len;
+};
+```
+
+`Store` is a value of the bound's type inside the key's facts, and only
+there. `Key<u8, Store: a>` and `Key<u8, Store: b>` are different types.
+
+- **Naming.** An argument is a path: a local or parameter, then fields.
+  In a field's type `self` is the struct that holds the field; in a
+  signature it is a parameter name, or `result`, or `result.0` for a
+  member of a returned tuple. A read `tree.leaves` gives the field's
+  type with `self` replaced by `tree`; a call replaces the callee's
+  parameter names by the paths of the arguments, and a by-value argument
+  that is not a path by a name nothing else has; `let x = f()` replaces
+  `result` by `x`.
+- **A name is one value.** Declaring a name again, leaving its scope,
+  assigning the whole local, or lending it `&mut` to a generic function
+  that does not know it holds a store makes every type that named it a
+  different type from then on. Inside a loop, replacing a local declared
+  outside the loop that a type names is refused.
+- **The fact is proven where a key is made or written,** against the
+  store its type names, and assumed where a key is read from a place
+  whose path is known. A key whose store is not a value the function can
+  reach cannot be made.
+- **A store only grows.** A type some key is bound by is a store. Before
+  a write to one of its fields, a `&mut` of it handed to a call, or a
+  whole write through a reference, the compiler keeps the old value in
+  ghost code, and after it proves the key's facts for an arbitrary key
+  given they held against the old value. `push` passes; `pop`,
+  `truncate` and a fresh `Vec` do not.
+- **What is refused because the rule above cannot see it:** a reference
+  to a store's fields returned out of a method, a field holding a
+  reference that leads to a store being set after the struct is built, a
+  store inside a value handed `&mut` to generic code unless it is a
+  whole local, a function whose signature names its own parameters used
+  as a value, and a cast between two key types.
+
+Not built yet: `actual(Store)`; a struct that holds a store and keys
+into it is built from a local store (`let nodes = Pool::new(); Tree {
+nodes: nodes, leaves: Vec<Key<u8, Store: nodes>>::new() }`), not from a
+store written in the literal; the name written before `:` in an argument
+is not compared with the parameter's name.
+
+A program with no ideal value parameter pays for the checks that ask
+whether there is one: compiling the compiler from the same source costs
+the same within 0.01%, and a hello world and the twelve days cost 0.06%
+more.
 
 ## Source
 

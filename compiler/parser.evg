@@ -7,7 +7,6 @@ use symbol::Symbol;
 use token::*;
 use tree::Tree;
 
-const UNCHECKED = "ideal generics over values are not checked yet";
 
 type Parser = struct {
     sources: &const Sources;
@@ -15,6 +14,8 @@ type Parser = struct {
     tokens: Vec(Token);
     at: usize;
     angled: bool;
+    fielding: bool;
+    ideal: bool;
     bodiless: bool;
     apart: bool;
     origins: Vec(usize);
@@ -395,14 +396,15 @@ impl Parser {
         while !self.closes() {
             let at = self.position();
             let name = self.name();
-            let kind = self.tree.add(Node { kind: NAME, at: at, payload: Named { name: "type" } });
+            let kind = if self.is(":") && self.ahead_is(1, "ideal") {
+                self.at += 2;
+                self.ideal = true;
+                self.binary(TIGHTEST, false)
+            } else {
+                self.tree.add(Node { kind: NAME, at: at, payload: Named { name: "type" } })
+            };
             names.push(self.tree.add(Node { kind: BINDING, at: at, payload: Binding { name: name, value: kind } }));
             let wanted = Vec(usize)::new();
-            if self.is(":") && self.ahead_is(1, "ideal") {
-                self.at += 2;
-                self.binary(TIGHTEST, false);
-                self.sources.fail(at, UNCHECKED);
-            }
             if self.eat(":") {
                 wanted.push(self.binary(TIGHTEST, false));
                 while self.eat("+") {
@@ -422,18 +424,24 @@ impl Parser {
         self.angled = outer;
     }
 
-    mut method& store() {
-        self.name();
+    mut method& store() -> usize {
+        let at = self.position();
+        let root = self.name();
+        self.ideal = true;
+        let path = "{if self.fielding && root == "self" { "Self" } else { root }}";
         while self.eat(".") {
+            path.push('.');
             if self.token().kind == NUMERAL {
+                path.push_str(self.token().text);
                 self.at += 1;
             } else {
-                self.name();
+                path.push_str(self.name());
             }
         }
         if !self.is(",") && !self.is(">") && !self.is(">>") {
             self.fail("an ideal argument is a path such as `self.nodes`, found {self.shown()}");
         }
+        self.tree.add(Node { kind: IDEAL, at: at, payload: Marker { name: path.leak() } })
     }
 
     mut method& applied() -> usize {
@@ -443,13 +451,13 @@ impl Parser {
         let arguments = Vec(usize)::new();
         while !self.closes() {
             let at = self.position();
-            if self.token().kind == WORD && self.ahead_is(1, ":") {
-                self.at += 2;
-                self.store();
-                self.sources.fail(at, UNCHECKED);
+            let named = self.token().kind == WORD && self.ahead_is(1, ":");
+            let name = if named { self.name() } else { "" };
+            if named {
+                self.at += 1;
             }
-            let value = self.binary(UNION, false);
-            arguments.push(self.tree.add(Node { kind: BINDING, at: at, payload: Binding { name: "", value: value } }));
+            let value = if named { self.store() } else { self.binary(UNION, false) };
+            arguments.push(self.tree.add(Node { kind: BINDING, at: at, payload: Binding { name: name, value: value } }));
             if !self.is(">") && !self.is(">>") {
                 self.expect(",");
             }
@@ -1091,7 +1099,9 @@ impl Parser {
             }
             names.push(name);
             self.expect(":");
+            self.fielding = true;
             let annotation = self.expression();
+            self.fielding = false;
             fields.push(self.tree.add(Node { kind: BINDING, at: at, payload: Binding { name: name, value: annotation } }));
             self.expect(";");
         }
