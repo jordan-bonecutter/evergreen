@@ -97,7 +97,8 @@ the day's `evg/main.evg`; "run" is the program on `input.txt`.
 | perf-guard run 21 | base (take5 38c86fa5) | 5,896 | |
 | perf-guard run 21 | homes nest only between the first loop and the last, and test only slots first written there for a carried value (402430d4), same output on 1,251 compiles | 5,896 | 0 on the same source (5,896.9 -> 5,894.0) |
 | perf-guard run 21 | a copy's alias made inside a block outlives the block, and one made before a loop enters it, unless its source is written at or after the start of the outermost loop around it (c05d172a) | 5,875 | -0.5% on the same source (5,894.5 -> 5,867.3) |
-| perf-guard run 21 | x86_64 adds or subtracts a constant into another register with one `lea` instead of `mov` and `add`/`sub`; machine file only | 5,867 | -0.2% on the same source (5,867.3 -> 5,857.5) |
+| perf-guard run 21 | x86_64 adds or subtracts a constant into another register with one `lea` instead of `mov` and `add`/`sub`; machine file only (a404e3db) | 5,867 | -0.2% on the same source (5,867.3 -> 5,857.5) |
+| perf-guard run 21 | the backend repeats a learned encoding and fills a shape by copying 8 bytes at a time within the code instead of pushing each byte, same output on 1,254 compiles | 5,861 | -0.3% on the same source (5,857.5 -> 5,839.1); its 35 lines cost about 12M |
 
 Where self-compile went on 2026-12-23, from 6,370 (c0112fd0) to 7,226
 (a20a402e), +13%: today's compiler compiles c0112fd0's source in 5,919,
