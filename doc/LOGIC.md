@@ -843,7 +843,7 @@ assumes about the outside world:
   reads or writes only through the references given, within the lengths
   named, and a number it takes is one it checks itself (a descriptor, a
   flag, a GL name, an EGL handle). These are the system calls of
-  `x86_64-linux` and `aarch64-android` (`write`, `close`, `mmap` at no
+  `x86_64-linux` and `android/aarch64` (`write`, `close`, `mmap` at no
   chosen address, `pipe`, `dup2`, `fork`, `wait4`, `getrandom`,
   `clock_gettime`, `exit`, the ten of `sockets`, the five of `epoll` with
   `fcntl` only setting status flags), wasm32-wasi's imports but `args_get` and `fd_read`,
@@ -867,7 +867,7 @@ assumes about the outside world:
   byte, which the `where` puts inside the slice.
 - `gather` (wasm32-wasi): `reserve` gave the bytes it asked for and
   `args_get` writes the pointers and the text inside them.
-- `Activity::at` (aarch64-android/shared/activity): a number that is not 0
+- `Activity::at` (android/aarch64/shared/native_activity): a number that is not 0
   and came from Android as its activity is the address of an
   `ANativeActivity`.
 - `Activity::callbacks`: the activity's `callbacks` field, when not 0, is

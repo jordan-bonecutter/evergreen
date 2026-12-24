@@ -6,7 +6,7 @@ compiler=${1:?usage: check.sh path/to/evergreen-compiler}
 root=$(cd "$here/../.." && pwd)
 out=$root/build/android_jni
 mkdir -p "$out"
-(cd "$here" && "$compiler" main.evg --root "$root" --machine aarch64/shared --platform aarch64-android/shared/activity ${CHECK:+--check} -o "$out/libmain.so")
+(cd "$here" && "$compiler" main.evg --root "$root" --machine aarch64/shared --platform android/aarch64/shared/native_activity ${CHECK:+--check} -o "$out/libmain.so")
 if command -v llvm-readelf > /dev/null; then
 	llvm-readelf -h -l -d -r --dyn-syms "$out/libmain.so" > "$out/libmain.txt"
 	while read -r wanted; do
@@ -17,7 +17,7 @@ if command -v llvm-readelf > /dev/null; then
 		exit 1
 	fi
 fi
-if (cd "$here" && "$compiler" refused/escaped.evg --root "$root" --machine aarch64/shared --platform aarch64-android/shared/activity -o "$out/refused" 2>&1 || true) | grep -q 'returns a reference to `held`, which does not outlive the call'; then
+if (cd "$here" && "$compiler" refused/escaped.evg --root "$root" --machine aarch64/shared --platform android/aarch64/shared/native_activity -o "$out/refused" 2>&1 || true) | grep -q 'returns a reference to `held`, which does not outlive the call'; then
 	echo "android_jni ok: a local reference that leaves the scope of its thread is refused"
 else
 	echo "FAIL android_jni: a local reference left the scope of its thread"

@@ -16,7 +16,7 @@ done
 "$work/main" tap | cmp - "$here/tap.out"
 "$work/bench" batch 2 | cmp - "$here/bench.out"
 "$work/damage" | cmp - "$here/damage.out"
-"$compiler" main.evg --root "$root" --machine aarch64 --platform aarch64-android -o "$work/arm64"
+"$compiler" main.evg --root "$root" --machine aarch64 --platform android/aarch64 -o "$work/arm64"
 arm=$(command -v qemu-aarch64 || command -v qemu-aarch64-static || true)
 if [ -n "$arm" ]; then
 	for scene in counter dashboard text; do

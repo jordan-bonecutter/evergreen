@@ -224,8 +224,8 @@ and `cpu.evg`, add or replace what it does better, add a constant to every
 
 ### A new machine
 
-`machines/aarch64/` and `platforms/aarch64-android/` were added without a
-change to `compiler/`: `--machine aarch64 --platform aarch64-android` gives a
+`machines/aarch64/` and `platforms/android/aarch64/` were added without a
+change to `compiler/`: `--machine aarch64 --platform android/aarch64` gives a
 static position-independent executable for an arm64 Android or Linux kernel.
 What a register machine must define:
 
@@ -284,7 +284,7 @@ every test, day and the compiler for aarch64, and runs them when
 
 ### A shared object
 
-`--machine aarch64/shared --platform aarch64-android/shared/activity` gives
+`--machine aarch64/shared --platform android/aarch64/shared/native_activity` gives
 `libmain.so` for Android's `NativeActivity`, and `--machine x86_64/shared
 --platform x86_64-linux/shared` an object that `dlopen` loads. C calls into
 it, it calls C, and neither side knows the other is not C.
@@ -303,7 +303,7 @@ adds.
 | `platforms/*/shared/elf.evg`, `host.evg`, `libc.evg` | the `Object`: its name, the libraries it needs, the names it imports and exports |
 | `platforms/*/shared/stack.evg` | `stack_argument(i)` and `stack_float_argument(i)`, raw: only C knows how many it passed |
 | `platforms/*/shared/platform.evg` | `start` is the doors, `header` the file |
-| `platforms/aarch64-android/shared/activity/` | Android's names and the declarations of what `examples/android` and `std::ui::android` call: EGL, GLES2, the input queue, the window, each handle its own one-field type (`EglSurface`, `GlTexture`, `InputQueue`, …) |
+| `platforms/android/aarch64/shared/native_activity/` | Android's names and the declarations of what `examples/android` and `std::ui::android` call: EGL, GLES2, the input queue, the window, each handle its own one-field type (`EglSurface`, `GlTexture`, `InputQueue`, …) |
 
 **Calling C.** A foreign function is a platform operation, as a system call
 is and as `platforms/wasm32-web/dom.evg` declares the browser's:
