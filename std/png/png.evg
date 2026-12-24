@@ -97,18 +97,18 @@ fn encode(image: &Image) -> Option(String) {
     }
     let described = String::new();
     header.write(&mut described);
-    Chunk::write(&mut file, Chunk::IHDR, described.as_str());
+    let whole = Chunk::write(&mut file, Chunk::IHDR, described.as_str());
     let lines = if indexed.is_some() {
         let mapped = indexed.unwrap();
-        Chunk::write(&mut file, Chunk::PLTE, mapped.colours.as_str());
+        whole = Chunk::write(&mut file, Chunk::PLTE, mapped.colours.as_str()) && whole;
         if mapped.alphas.len() > 0 {
-            Chunk::write(&mut file, Chunk::TRNS, mapped.alphas.as_str());
+            whole = Chunk::write(&mut file, Chunk::TRNS, mapped.alphas.as_str()) && whole;
         }
         scanlines(mapped.indices.as_str(), image.width, 1, false)
     } else {
         scanlines(image.pixels(), image.stride(), image.format.channels, true)
     };
-    Chunk::write(&mut file, Chunk::IDAT, compress(lines.as_str()).as_str());
-    Chunk::write(&mut file, Chunk::IEND, "");
-    Option(String)::some(file)
+    whole = Chunk::write(&mut file, Chunk::IDAT, compress(lines.as_str()).as_str()) && whole;
+    whole = Chunk::write(&mut file, Chunk::IEND, "") && whole;
+    if whole { Option(String)::some(file) } else { Option(String)::none() }
 }

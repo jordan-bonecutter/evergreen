@@ -221,15 +221,21 @@ A number changes type with a member named for the type it becomes:
 
 | On | Members | Gives |
 |---|---|---|
-| integers | `into_u8()` … `into_usize()`, `into_i8()` … `into_isize()` | the same number when it fits, else its low bits; the verifier knows it only when it fits |
+| integers | `into_u8()` … `into_usize()`, `into_i8()` … `into_isize()` | the same number; the caller proves it fits the type (`where T::MIN <= self && self <= T::MAX`), so widening always passes and `n.into_u8()` needs `n <= 255` known |
+| integers | `into_u8_trunc()` … `into_isize_trunc()` | the low bits, on purpose: a hash, a byte of a word, a signed number read as unsigned |
 | integers | `into_f32()`, `into_f64()` | the nearest float |
 | `bool` | `into_u8()` … `into_isize()` | 1 or 0 |
 | floats | `into_f32()`, `into_f64()` | the nearest float of the other width |
-| floats | `truncate_into_u8()` … `truncate_into_isize()` | the whole part, when it fits the type and `i64`; otherwise what the machine gives: on x86_64 the low bits of `i64::MIN`, on aarch64 and wasm32 those of the nearest `i64` (0 for NaN) |
+| floats | `into_u8_trunc()` … `into_isize_trunc()` | the whole part, when it fits the type and `i64`; otherwise what the machine gives: on x86_64 the low bits of `i64::MIN`, on aarch64 and wasm32 those of the nearest `i64` (0 for NaN) |
 
-Each is the machine's `cast(T)` operation. `as` between a float or a `bool`
-and a number is refused and names the member; `as` between integers is still
-the same operation as `into_`. Generic code calls `I::cast(F)(n)`.
+`as` between numbers is refused and names the members; `7 as u8` still says
+a literal's type. The verifier knows `%` by a positive number is below it and
+`&` is at most either side, so `(n % 10).into_u8()` and `(n & 0xFF).into_u8()`
+pass; it knows nothing of `>>` and `|`, so a byte taken with a shift is
+`_trunc`. `u64` and `usize` are one type on x86_64 and aarch64 and two on
+wasm32, where `into_usize()` on a `u64` needs the proof. Generic code calls
+`I::exact(T)(n)` for the proven conversion and `I::cast(T)(n)` for the low
+bits or a float.
 
 A tuple is written as in Rust. Two tuples with the same member types are the
 same type, so a tuple has no `impl`, no facts and no `==`; everything else is

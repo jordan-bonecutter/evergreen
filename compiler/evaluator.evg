@@ -2025,7 +2025,7 @@ impl Evaluator {
     mut method& list_of(bytes: str) -> Value {
         let start = self.values.len;
         for i in 0..bytes.len {
-            self.values.push(Value::count(bytes[i] as usize));
+            self.values.push(Value::count(bytes[i].into_usize()));
         }
         Value::list(start, bytes.len)
     }
@@ -2192,7 +2192,7 @@ impl Evaluator {
         }
         for i in 0..root.len {
             let item = *self.values.try_index(span.start + i).unwrap();
-            if !item.is_byte() || item.number().low != root[i] as u64 {
+            if !item.is_byte() || item.number().low != root[i].into_u64() {
                 return false;
             }
         }
@@ -2233,7 +2233,7 @@ impl Evaluator {
                 let to = *tos.try_index(i).unwrap();
                 let start = self.values.len;
                 for j in 0..to.len {
-                    self.values.push(Value::count(to[j] as usize));
+                    self.values.push(Value::count(to[j].into_usize()));
                 }
                 for j in froms[i].len..span.count {
                     self.values.push(*self.values.try_index(span.start + j).unwrap());
@@ -2319,7 +2319,7 @@ impl Evaluator {
     method& push_bytes(value: Value, to: &mut String) {
         let span = value.span();
         for i in 0..span.count {
-            to.push(self.values.try_index(span.start + i).unwrap().number().low as u8);
+            to.push(self.values.try_index(span.start + i).unwrap().number().low.into_u8_trunc());
         }
     }
 
@@ -2341,7 +2341,7 @@ impl Evaluator {
                 to.truncate(base);
                 return false;
             }
-            to.push(number.low as u8);
+            to.push(number.low.into_u8());
         }
         true
     }
@@ -2398,7 +2398,7 @@ impl Evaluator {
                 self.memo.words.truncate(mark);
                 return false;
             }
-            word = (word << 8) | item.number().low as usize;
+            word = (word << 8) | item.number().low.into_usize();
             if i % 8 == 7 {
                 self.memo.words.push(word);
                 word = 0;
@@ -2420,8 +2420,8 @@ impl Evaluator {
             return false;
         }
         if kind == Value::INTEGER {
-            self.memo.words.push(value.number().low as usize);
-            self.memo.words.push(value.number().high as usize);
+            self.memo.words.push(value.number().low.into_usize());
+            self.memo.words.push(value.number().high.into_usize());
             return true;
         }
         if kind == Value::BOOLEAN {
@@ -2920,8 +2920,8 @@ impl Evaluator {
         let count = self.integer(repeat.count, scope);
         let start = self.values.len;
         if count.high == 0 && count.low <= usize::MAX as u64 {
-            self.values.reserve(count.low as usize);
-            for i in 0..count.low as usize {
+            self.values.reserve(count.low.into_usize());
+            for i in 0..count.low.into_usize() {
                 self.values.push(value);
             }
             return Value::list(start, self.values.len - start);
@@ -3378,10 +3378,10 @@ impl Evaluator {
         }
         let position = self.integer(index.index, scope);
         let span = base.span();
-        if position.high != 0 || position.low >= span.count as u64 {
+        if position.high != 0 || position.low >= span.count.into_u64() {
             return self.error(at, "index {position} is outside a list of {span.count}");
         }
-        *self.values.try_index(span.start + position.low as usize).unwrap()
+        *self.values.try_index(span.start + position.low.into_usize()).unwrap()
     }
 
     mut method& unary(unary: Unary, scope: usize, at: usize) -> Value {
@@ -3529,9 +3529,9 @@ impl Evaluator {
             if argument.name == "float" {
                 float = self.eval(argument.value, scope).truth();
             } else if argument.name == "size" {
-                size = self.integer(argument.value, scope).low as usize;
+                size = self.integer(argument.value, scope).low.into_usize();
             } else if argument.name == "alignment" {
-                alignment = self.integer(argument.value, scope).low as usize;
+                alignment = self.integer(argument.value, scope).low.into_usize();
             } else {
                 self.error(at, "`make_type` takes `size:`, `alignment:` and `float:`");
             }

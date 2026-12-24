@@ -33,7 +33,7 @@ impl Terms {
     }
 
     method& hash(kind: usize, value: isize, start: usize, words: usize) -> usize {
-        let hash = (kind ^ value as usize * 0x9E3779B97F4A7C15) * 0xBF58476D1CE4E5B9;
+        let hash = (kind ^ value.into_usize_trunc() * 0x9E3779B97F4A7C15) * 0xBF58476D1CE4E5B9;
         for i in 0..words {
             hash = (hash ^ *self.children.try_index(start + i).unwrap()) * 0x9E3779B97F4A7C15;
         }
@@ -134,7 +134,7 @@ impl Terms {
     }
 
     mut method& unknown(name: str) -> usize {
-        self.all.push(Term { kind: Term::UNKNOWN, value: self.names.len as isize, start: 0, count: 0, applies: false });
+        self.all.push(Term { kind: Term::UNKNOWN, value: self.names.len.into_isize_trunc(), start: 0, count: 0, applies: false });
         self.argued.push(false);
         self.hashes.push(0);
         self.names.push(name);
@@ -152,7 +152,7 @@ impl Terms {
     }
 
     method& factor(sum: usize, at: usize) -> isize {
-        *self.children.try_index(self.all.try_index(sum).unwrap().start + self.all.try_index(sum).unwrap().count + at).unwrap() as isize
+        (*self.children.try_index(self.all.try_index(sum).unwrap().start + self.all.try_index(sum).unwrap().count + at).unwrap()).into_isize_trunc()
     }
 
     mut method& spread(term: usize, factor: isize) {
@@ -170,7 +170,7 @@ impl Terms {
     mut method& total() -> usize {
         self.children.extend(&self.linear.atoms);
         for i in 0..self.linear.coefficients.len {
-            self.children.push(*self.linear.coefficients.try_index(i).unwrap() as usize);
+            self.children.push((*self.linear.coefficients.try_index(i).unwrap()).into_usize_trunc());
         }
         self.finish(Term::SUM, self.linear.constant, self.linear.atoms.len)
     }
@@ -357,7 +357,7 @@ impl Terms {
             self.linear.clear();
             self.linear.shift(1, info.value);
             for i in 0..info.count {
-                self.spread(*self.stack.try_index(first + i).unwrap(), *self.children.try_index(info.start + info.count + i).unwrap() as isize);
+                self.spread(*self.stack.try_index(first + i).unwrap(), (*self.children.try_index(info.start + info.count + i).unwrap()).into_isize_trunc());
             }
             self.combination()
         } else if info.kind == Term::AT_MOST {
@@ -502,7 +502,7 @@ impl Terms {
         if info.kind == Term::NUMBER {
             "{info.value}"
         } else if info.kind == Term::UNKNOWN {
-            "{*self.names.try_index(info.value as usize).unwrap()}"
+            "{*self.names.try_index(info.value.into_usize_trunc()).unwrap()}"
         } else if info.kind == Term::BOUND {
             "index"
         } else if info.kind == Term::TRUTH {

@@ -1702,7 +1702,7 @@ impl Lowering {
     mut method& constant(value: Value, at: usize) -> Operand {
         if value.kind == Value::TYPE || value.kind == Value::UNIT {
             let to = self.temp(self.meta, at);
-            self.emit(Inst::number(to.place, self.evaluator.as_type(value, at) as u64, 0), to.ty, at);
+            self.emit(Inst::number(to.place, self.evaluator.as_type(value, at).into_u64(), 0), to.ty, at);
             return to;
         }
         if self.evaluator.ideals != 0 && self.evaluator.is_bytes(value) && (self.evaluator.spelled(value).as_str().find('@').is_some() || self.evaluator.spelled(value).as_str().find('~').is_some()) {
@@ -1914,7 +1914,7 @@ impl Lowering {
             inst.to = to.place;
             self.emit(inst, value.ty, at);
         } else {
-            self.emit(Inst::number(to.place, value.ty as u64, 0), to.ty, at);
+            self.emit(Inst::number(to.place, value.ty.into_u64(), 0), to.ty, at);
         }
         to
     }
@@ -3006,8 +3006,26 @@ impl Lowering {
         self.dispatch(function, signature, count, at)
     }
 
+    mut method& unchanged(function: usize, ty: usize, at: usize) -> bool {
+        if self.operands.try_index(self.operands.len - 1).unwrap().ty != ty || self.kind(ty) != TypeInfo::MADE || self.name(function) != "" || self.evaluator.op_of(function) == 0 {
+            return false;
+        }
+        let convert = self.member_fn(ty, "cast", at);
+        if convert == 0 {
+            return false;
+        }
+        self.evaluator.pending.push(Value::of_type(ty));
+        let made = self.evaluator.call(convert, 1, at);
+        made.kind == Value::FUNCTION && made.id() == function
+    }
+
     mut method& dispatch(function: usize, signature: Signature, count: usize, at: usize) -> Operand {
         let base = self.operands.len - count;
+        if count == 1 && self.unchanged(function, signature.result, at) {
+            let kept = *self.operands.try_index(base).unwrap();
+            self.operands.truncate(base);
+            return kept;
+        }
         let list = self.program.arguments.len;
         let lent = self.nothing;
         let several = false;
@@ -4010,7 +4028,7 @@ impl Lowering {
             return false;
         }
         for i in 0..literal.count {
-            *self.program.bytes.try_index(literal.list + i).unwrap() = (inverse.unwrap() >> (i as u64 * 8)) as u8;
+            *self.program.bytes.try_index(literal.list + i).unwrap() = (inverse.unwrap() >> (i.into_u64() * 8)).into_u8_trunc();
         }
         true
     }
@@ -4175,16 +4193,19 @@ impl Lowering {
     }
 
     mut method& converted(from: usize, to: usize, at: usize) {
-        if self.kind(from) != TypeInfo::MADE || self.kind(to) != TypeInfo::MADE || (self.numeric(from, at) && self.numeric(to, at)) {
+        if self.kind(from) != TypeInfo::MADE || self.kind(to) != TypeInfo::MADE {
             return;
         }
         let whole = self.numeric(to, at);
+        if whole && self.numeric(from, at) {
+            let name = cast_named(&self.evaluator.sources, at, self.show(to));
+            self.fail(at, "`as` does not convert numbers: write `.into_{name}()` where the value is proven to fit, or `.into_{name}_trunc()` to keep its low bits");
+        }
         if !whole && (to == self.known.boolean || self.member_fn(to, "cast", at) == 0) {
             return;
         }
-        let floating = !self.numeric(from, at) && from != self.known.boolean;
-        let verb = if whole && floating { "truncate_into_" } else { "into_" };
-        self.fail(at, "`as` does not convert numbers: write `.{verb}{cast_named(&self.evaluator.sources, at, self.show(to))}()`");
+        let ending = if whole && from != self.known.boolean { "_trunc" } else { "" };
+        self.fail(at, "`as` does not convert numbers: write `.into_{cast_named(&self.evaluator.sources, at, self.show(to))}{ending}()`");
     }
 
     mut method& literal(literal: Literal, at: usize) -> Operand {
@@ -4320,7 +4341,7 @@ impl Lowering {
         if repeated {
             let repeat = Repeat::of(&found);
             let times = self.evaluator.integer(repeat.count, self.scope);
-            count = if times.is_negative() { 0 } else { times.low as usize };
+            count = if times.is_negative() { 0 } else { times.low.into_usize() };
             filler = repeat.value;
         } else {
             items = Items::of(&found).items;
