@@ -1,5 +1,8 @@
 use lsp::actions::Actions;
 use lsp::analysis::Analysis;
+use lsp::calls::incoming_calls;
+use lsp::calls::outgoing_calls;
+use lsp::calls::prepare_calls;
 use lsp::child::Child;
 use lsp::completion::Completion;
 use lsp::documents::Documents;
@@ -30,7 +33,7 @@ use std::str::is_digit;
 const PATIENCE: u64 = 10000;
 
 const TRIGGERS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_.:";
-const SERVED = "\"positionEncoding\":\"utf-8\",\"textDocumentSync\":\{\"openClose\":true,\"change\":1\},\"definitionProvider\":true,\"hoverProvider\":true,\"documentSymbolProvider\":true,\"inlayHintProvider\":true,\"codeActionProvider\":\{\"codeActionKinds\":[\"quickfix\",\"refactor.extract\"]\},\"workspaceSymbolProvider\":true,\"foldingRangeProvider\":true,\"selectionRangeProvider\":true,\"typeDefinitionProvider\":true,\"implementationProvider\":true,\"referencesProvider\":true,\"documentHighlightProvider\":true,\"renameProvider\":\{\"prepareProvider\":true\},\"signatureHelpProvider\":\{\"triggerCharacters\":[\"(\",\",\"]\}";
+const SERVED = "\"positionEncoding\":\"utf-8\",\"textDocumentSync\":\{\"openClose\":true,\"change\":1\},\"definitionProvider\":true,\"hoverProvider\":true,\"documentSymbolProvider\":true,\"inlayHintProvider\":true,\"codeActionProvider\":\{\"codeActionKinds\":[\"quickfix\",\"refactor.extract\"]\},\"workspaceSymbolProvider\":true,\"foldingRangeProvider\":true,\"selectionRangeProvider\":true,\"typeDefinitionProvider\":true,\"implementationProvider\":true,\"callHierarchyProvider\":true,\"referencesProvider\":true,\"documentHighlightProvider\":true,\"renameProvider\":\{\"prepareProvider\":true\},\"signatureHelpProvider\":\{\"triggerCharacters\":[\"(\",\",\"]\}";
 
 fn answer(method: str, message: &Json, documents: &Documents, analysis: &Analysis) -> String {
     if method == "initialize" {
@@ -39,6 +42,15 @@ fn answer(method: str, message: &Json, documents: &Documents, analysis: &Analysi
     if method == "workspace/symbol" {
         let home = if documents.paths.len == 0 { default_home() } else { Project::of(documents.paths[0], documents).home };
         return workspace_symbols(home, message.at("params.query").or(Json::of("\"\"")).string().as_str(), documents);
+    }
+    if message.at("params.item.uri").is_some() {
+        let uri = message.at("params.item.uri");
+        let start = message.at("params.item.selectionRange.start");
+        if uri.is_none() || start.is_none() {
+            return "null";
+        }
+        let rewritten = "\{\"params\":\{\"textDocument\":\{\"uri\":{uri.unwrap().text}\},\"position\":{start.unwrap().text}\}\}";
+        return answer(method, &Json::of(rewritten.as_str()), documents, analysis);
     }
     if message.at("params.textDocument.uri").is_none() {
         return "null";
@@ -133,6 +145,15 @@ fn respond(method: str, message: &Json, documents: &Documents, analysis: &Analys
     }
     if method == "textDocument/references" || method == "textDocument/documentHighlight" || method == "textDocument/rename" || method == "textDocument/prepareRename" {
         return referring(method, message, &mut finder, at, analysis, documents);
+    }
+    if method == "textDocument/prepareCallHierarchy" {
+        return prepare_calls(&mut finder, at, analysis);
+    }
+    if method == "callHierarchy/incomingCalls" {
+        return incoming_calls(&mut finder, at, analysis, documents);
+    }
+    if method == "callHierarchy/outgoingCalls" {
+        return outgoing_calls(&mut finder, at, analysis);
     }
     if method == "textDocument/implementation" {
         let target = finder.target_at(at, analysis);

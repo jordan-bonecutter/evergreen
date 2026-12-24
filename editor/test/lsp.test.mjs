@@ -210,6 +210,15 @@ await check('implementation finds the impl blocks of a type', async () => {
   assert.equal(found[0].range.start.line, at(helperText, 'impl Counter').line);
 });
 
+await check('call hierarchy lists callers and callees', async () => {
+  const items = await request(client, 'textDocument/prepareCallHierarchy', main, mainText, 'fn main', 3);
+  const outgoing = await client.request('callHierarchy/outgoingCalls', { item: items[0] });
+  assert.ok(outgoing.some((call) => call.to.name === 'bump' && call.to.uri === uri(helper)), JSON.stringify(outgoing.map((c) => c.to.name)));
+  const doubled = await request(client, 'textDocument/prepareCallHierarchy', helper, helperText, 'fn double', 3);
+  const incoming = await client.request('callHierarchy/incomingCalls', { item: doubled[0] });
+  assert.deepEqual(incoming.map((call) => call.from.name), ['main']);
+});
+
 await check('diagnostics follow unsaved edits', async () => {
   const fixed = mainText.replace('fn wrong(x: usize) -> bool {\n    x + 1', 'fn wrong(x: usize) -> bool {\n    x == 1').replace('if i <= v.len {', 'if i < v.len {');
   const waiting = settled(client, main, (d) => d.length === 0);

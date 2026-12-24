@@ -1,7 +1,7 @@
 use lsp::analysis::Analysis;
 use lsp::json::array;
 use lsp::json::quoted;
-use lsp::location::Location;
+use lsp::lines::Lines;
 use lsp::scan::scan;
 use std::str::is_space;
 
@@ -11,31 +11,33 @@ const PARAMETER = 2;
 fn hints(path: str, live: str, analysis: &Analysis) -> String {
     let shown = Vec(String)::new();
     let records = analysis.in_file(path);
+    let mapping = analysis.unmapping(path, live);
+    let lines = Lines::of(path, live);
     for i in 0..records.len {
         let record = records[i];
-        let at = analysis.unmapped(path, live, record.at);
+        let at = mapping.apply(record.at);
         if at.is_some() && at.unwrap() < live.len {
             let payload = analysis.payload(record);
             if record.kind == 'L' {
-                shown.push(hint(path, live, at.unwrap(), ": {payload}".as_str(), TYPE, false));
+                shown.push(hint(&lines, at.unwrap(), ": {payload}".as_str(), TYPE, false));
             } else if record.kind == 'P' && live[at.unwrap()] == '(' {
-                arguments(&mut shown, path, live, at.unwrap(), payload);
+                arguments(&mut shown, &lines, live, at.unwrap(), payload);
             } else if record.kind == 'W' {
-                shown.push(hint(path, live, line_end(live, at.unwrap()), "writes {payload}".as_str(), 0, true));
+                shown.push(hint(&lines, line_end(live, at.unwrap()), "writes {payload}".as_str(), 0, true));
             }
         }
     }
     array(&shown)
 }
 
-fn arguments(shown: &mut Vec(String), path: str, live: str, open: usize, names: str) {
+fn arguments(shown: &mut Vec(String), lines: &Lines, live: str, open: usize, names: str) {
     let start = skip_space(live, open + 1);
     for name in names.split(',') {
         if start >= live.len || live[start] == ')' {
             return;
         }
         if name.len != 0 {
-            shown.push(hint(path, live, start, "{name}:".as_str(), PARAMETER, false));
+            shown.push(hint(lines, start, "{name}:".as_str(), PARAMETER, false));
         }
         let end = scan(live, start, ",");
         if end >= live.len || live[end] != ',' {
@@ -45,8 +47,8 @@ fn arguments(shown: &mut Vec(String), path: str, live: str, open: usize, names: 
     }
 }
 
-fn hint(path: str, live: str, at: usize, label: str, kind: usize, before: bool) -> String {
-    let place = Location::within(path, live, at, 0);
+fn hint(lines: &Lines, at: usize, label: str, kind: usize, before: bool) -> String {
+    let place = lines.location(at, 0);
     let kind_field = if kind == 0 { "" } else { ",\"kind\":{kind}".leak().as_str() };
     "\{\"position\":\{\"line\":{place.line},\"character\":{place.character}\},\"label\":{quoted(label)}{kind_field},\"paddingLeft\":{before},\"paddingRight\":{kind == PARAMETER}\}"
 }

@@ -1,4 +1,5 @@
 use borrows::Borrows;
+use lexer::is_letter;
 use lowering::Lowering;
 use lsp::documents::Documents;
 use lsp::scan::scan;
@@ -142,7 +143,7 @@ impl Notes {
         for function in 0..self.lowering.evaluator.functions.len {
             let declared = self.declaration(function);
             let index = if function < self.lowering.indexes.len { *self.lowering.indexes.try_index(function).unwrap() } else { Option(usize)::none() };
-            if declared.at != 0 && !declared.ideal && index.is_some() && index.unwrap() < borrows.summaries.len && (self.watched(declared.at) || self.reached.contains(&function)) {
+            if declared.at != 0 && !declared.ideal && index.is_some() && index.unwrap() < borrows.summaries.len && (self.watched(declared.at) || self.reached.contains(&function)) && self.spelled_out(declared.at) {
                 let written = self.written(borrows, index.unwrap());
                 if written.len() != 0 {
                     self.add("W\t{self.place(declared.at)}\t{written}\n");
@@ -151,13 +152,19 @@ impl Notes {
         }
     }
 
+    method& spelled_out(at: usize) -> bool {
+        let file = self.lowering.evaluator.sources.file_at(at);
+        let text = file.text.try_after(at - file.start).unwrap();
+        text.starts_with("fn ") || text.starts_with("method") || text.starts_with("mut method") || text.starts_with("ideal ")
+    }
+
     method& written(borrows: &Borrows, index: usize) -> String {
         let shown = String::new();
         let routine = self.lowering.program.routines.try_index(index).unwrap();
         let summary = borrows.summaries.try_index(index).unwrap();
         for slot in 0..routine.slots.len {
             let storage = *routine.slots.try_index(slot).unwrap();
-            if storage.incoming.is_some() && borrows.written(index, slot) {
+            if storage.incoming.is_some() && borrows.written(index, slot) && storage.name.len != 0 && is_letter(storage.name[0]) {
                 let part = self.parts(storage.name, storage.ty, borrows.words(index, slot), borrows.through(index, slot), borrows.word_size);
                 shown.push_str(if shown.len() == 0 { "" } else { ", " });
                 shown.push_str(part.as_str());

@@ -38,11 +38,13 @@ type Server = struct {
     empty: Analysis;
     progress: bool;
     checking: bool;
+    refreshes: Vec(str);
+    asked: usize;
 };
 
 impl Server {
     fn new() -> Self {
-        Self { channel: Channel::new(), events: Events::new(), documents: Documents::new(), queue: Vec(str)::new(), due: 0, running: Option(Run)::none(), flagged: Vec(Flag)::new(), analyses: Vec(Analysis)::new(), empty: Analysis::new(), progress: false, checking: false }
+        Self { channel: Channel::new(), events: Events::new(), documents: Documents::new(), queue: Vec(str)::new(), due: 0, running: Option(Run)::none(), flagged: Vec(Flag)::new(), analyses: Vec(Analysis)::new(), empty: Analysis::new(), progress: false, checking: false, refreshes: Vec(str)::new(), asked: 0 }
     }
 
     mut method& serve() {
@@ -93,6 +95,12 @@ impl Server {
         if name.as_str() == "initialize" {
             self.progress = message.at("params.capabilities.window.workDoneProgress").or(Json::of("false")).text == "true";
             self.documents.snippets = message.at("params.capabilities.textDocument.completion.completionItem.snippetSupport").or(Json::of("false")).text == "true";
+            if message.at("params.capabilities.workspace.inlayHint.refreshSupport").or(Json::of("false")).text == "true" {
+                self.refreshes.push("workspace/inlayHint/refresh");
+            }
+            if message.at("params.capabilities.workspace.semanticTokens.refreshSupport").or(Json::of("false")).text == "true" {
+                self.refreshes.push("workspace/semanticTokens/refresh");
+            }
         }
         if name.as_str() == "textDocument/didOpen" {
             let path = document_path(&message);
@@ -111,10 +119,12 @@ impl Server {
     }
 
     method& analysis_for(message: &Json) -> &Analysis {
-        if message.at("params.textDocument.uri").is_none() {
+        let uri = message.at("params.textDocument.uri").or(message.at("params.item.uri").or(Json::of("\"\"")));
+        let path = path_of(uri.string().as_str());
+        if path.len == 0 {
             return &self.empty;
         }
-        let key = key_of(document_path(message), &self.documents);
+        let key = key_of(path, &self.documents);
         for i in 0..self.analyses.len {
             if self.analyses.try_index(i).unwrap().key == key {
                 return self.analyses.try_index(i).unwrap();
@@ -194,6 +204,10 @@ impl Server {
                 analysis.spots.push(run.reports[i].location);
             }
             self.keep(analysis);
+            for i in 0..self.refreshes.len {
+                self.asked += 1;
+                send("\{\"jsonrpc\":\"2.0\",\"id\":\"refresh-{self.asked}\",\"method\":\"{*self.refreshes.try_index(i).unwrap()}\"\}");
+            }
             self.end_progress(run.reports.len);
             return;
         }

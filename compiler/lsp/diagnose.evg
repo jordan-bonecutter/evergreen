@@ -2,6 +2,8 @@ use borrows::Borrows;
 use check::Check;
 use evaluator::Evaluator;
 use lowering::Lowering;
+use lsp::directory::evergreen_files;
+use lsp::directory::evergreen_files_in;
 use lsp::documents::Documents;
 use lsp::location::Location;
 use lsp::notes::Notes;
@@ -11,6 +13,7 @@ use lsp::scan::scan;
 use main::entered;
 use main::pointer_size;
 use node::BLOCK;
+use path::join;
 use source::Source;
 use std::map::HashMap;
 use verifier::Verifier;
@@ -20,6 +23,13 @@ fn diagnose(focus: str, documents: &Documents, spots: &Vec(Location), probe: Opt
     let evaluator = project.evaluator(focus);
     for i in 0..documents.paths.len {
         evaluator.unsaved.insert(documents.paths[i], documents.texts.try_index(i).unwrap().as_str());
+    }
+    if project.main.is_none() && !evaluator.roots.owns(focus) {
+        evaluator.roots.library = true;
+        let files = library_files(project.home);
+        for i in 0..files.len {
+            evaluator.load(files[i], 0);
+        }
     }
     let machine = evaluator.target_module("machine");
     evaluator.types.pointer_size = pointer_size(&mut evaluator, machine);
@@ -67,6 +77,23 @@ fn absolute(evaluator: &Evaluator, spot: &Location) -> usize {
         return 0;
     }
     source.unwrap().start + spot.offset_in(source.unwrap().text)
+}
+
+fn library_files(home: str) -> Vec(str) {
+    let all = Vec(str)::new();
+    evergreen_files(join(home, "core"), &mut all);
+    evergreen_files(join(home, "std"), &mut all);
+    evergreen_files_in(join(home, "platforms/x86_64-linux"), &mut all);
+    evergreen_files_in(join(home, "machines/x86_64"), &mut all);
+    let kept = Vec(str)::new();
+    for i in 0..all.len {
+        let path = all[i];
+        let wide = path.ends_with("/jpeg/colour32.evg") || path.ends_with("/jpeg/packing.evg") || path.ends_with("/jpeg/ycc32.evg");
+        if path.find_str("/std/ui/").is_none() && !wide {
+            kept.push(path);
+        }
+    }
+    kept
 }
 
 fn enclosing(evaluator: &mut Evaluator, spot: &Location) -> Option(usize) {

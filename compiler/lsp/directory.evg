@@ -9,6 +9,14 @@ const FOLDER = 4;
 const FILE = 8;
 
 fn evergreen_files(root: str, found: &mut Vec(str)) {
+    walk(root, found, true);
+}
+
+fn evergreen_files_in(root: str, found: &mut Vec(str)) {
+    walk(root, found, false);
+}
+
+fn walk(root: str, found: &mut Vec(str), deep: bool) {
     let folder = open_path(root, DIRECTORY, 0);
     if folder < 0 {
         return;
@@ -25,7 +33,7 @@ fn evergreen_files(root: str, found: &mut Vec(str)) {
                 name.push(byte(&buffer, at, offset));
                 offset += 1;
             }
-            visit(root, name.leak().as_str(), byte(&buffer, at, 18), found);
+            visit(root, name.leak().as_str(), byte(&buffer, at, 18), found, deep);
             at = if length == 0 || length > ROOM { count as usize } else { at + length };
         }
         count = getdents64(folder, &mut buffer[0..ROOM], ROOM);
@@ -33,13 +41,13 @@ fn evergreen_files(root: str, found: &mut Vec(str)) {
     close(folder);
 }
 
-fn visit(root: str, name: str, kind: u8, found: &mut Vec(str)) {
+fn visit(root: str, name: str, kind: u8, found: &mut Vec(str), deep: bool) {
     if name.len == 0 || name[0] == '.' || name == "build" || name == "target" || name == "node_modules" {
         return;
     }
     let path = join(root, name);
-    if kind == FOLDER {
-        evergreen_files(path, found);
+    if kind == FOLDER && deep {
+        walk(path, found, true);
     } else if kind == FILE && name.ends_with(".evg") {
         found.push(path);
     }
