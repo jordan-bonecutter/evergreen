@@ -1129,6 +1129,10 @@ impl Parser {
         let names = Vec(str)::new();
         while !self.eat("\}") {
             let at = self.position();
+            let erased = self.is("ideal") && self.ahead(1).kind == WORD;
+            if erased {
+                self.at += 1;
+            }
             let name = self.name();
             if names.contains(&name) {
                 self.sources.fail(at, "the field `{name}` is declared again here; a struct has one field of each name");
@@ -1137,7 +1141,8 @@ impl Parser {
             self.expect(":");
             let annotation = self.expression();
             self.counted(annotation);
-            fields.push(self.tree.add(Node { kind: BINDING, at: at, payload: Binding { name: name, value: annotation, code: Symbol::of(name).code } }));
+            let stated = if erased { self.tree.add(Node { kind: UNARY, at: at, payload: Unary { operator: ERASED, operand: annotation } }) } else { annotation };
+            fields.push(self.tree.add(Node { kind: BINDING, at: at, payload: Binding { name: name, value: stated, code: Symbol::of(name).code } }));
             self.expect(";");
         }
         if self.is("where") && self.ahead_is(1, "\{") {

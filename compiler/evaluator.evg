@@ -1423,11 +1423,17 @@ impl Evaluator {
         let fields = Vec(Field)::new();
         for i in 0..self.tree.count(body) {
             let member = self.binding(body, i);
-            let ty = self.type_at(member.value, scope);
+            let stated = *self.tree.nodes.try_index(member.value).unwrap();
+            let ideal = stated.kind == UNARY && Unary::of(&stated).operator == ERASED;
+            let ty = self.type_at(if ideal { Unary::of(&stated).operand } else { member.value }, scope);
             if self.types.all.try_index(ty).unwrap().is_perfect() {
                 self.fail(self.at(member.value), "a `&T` is what a parameter, a result or a local is; in a field write `&const T` or `&mut T`");
             }
-            fields.push(Field { name: member.name, ty: ty, offset: 0 });
+            if ideal && self.types.all.try_index(ty).unwrap().kind != TypeInfo::INTEGER {
+                self.fail(self.at(member.value), "an `ideal` field is an `Integer`, found `{self.types.show(ty)}`");
+            }
+            self.types.ideals += ideal as usize;
+            fields.push(Field { name: member.name, ty: ty, offset: 0, ideal: ideal });
         }
         self.types.fields.extend(&fields);
         Span { start: self.types.fields.len - fields.len, count: fields.len }
@@ -1436,7 +1442,7 @@ impl Evaluator {
     mut method& members(id: usize) -> Span {
         let info = *self.types.all.try_index(id).unwrap();
         for i in 0..info.count {
-            self.types.fields.push(Field { name: "{i}".leak(), ty: *self.types.members.try_index(info.of + i).unwrap(), offset: 0 });
+            self.types.fields.push(Field { name: "{i}".leak(), ty: *self.types.members.try_index(info.of + i).unwrap(), offset: 0, ideal: false });
         }
         Span { start: self.types.fields.len - info.count, count: info.count }
     }
@@ -1459,8 +1465,13 @@ impl Evaluator {
         let size: usize = 0;
         let alignment: usize = 1;
         let sized = true;
+        let erased: usize = 0;
         for i in fields.start..fields.start + fields.count {
             let ty = self.types.fields.try_index(i).unwrap().ty;
+            if self.types.fields.try_index(i).unwrap().ideal {
+                erased += 1;
+                continue;
+            }
             let measured = self.measure(ty);
             let field_size = if measured { self.types.all.try_index(ty).unwrap().size } else { 0 };
             let field_alignment = if measured { self.types.all.try_index(ty).unwrap().alignment } else { 1 };
@@ -1475,6 +1486,9 @@ impl Evaluator {
         }
         self.types.all.try_index(id).unwrap().fields = fields;
         self.types.all.try_index(id).unwrap().state = TypeInfo::UNSIZED;
+        if sized && size == 0 && erased != 0 {
+            self.fail(self.at(self.binding(self.types.all.try_index(id).unwrap().body, 0).value), "`{self.types.show(id)}` has `ideal` fields and nothing stored, so no memory would tell one of them from another");
+        }
         if sized {
             self.types.set_size(id, round_up(size, alignment), alignment);
         }
