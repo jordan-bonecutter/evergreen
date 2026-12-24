@@ -953,8 +953,5 @@ platform file other platforms do not have: `std::net` uses
 of a value of 1 byte, or of 2, 4 or 8 where `machine::has::WORD_FILL`; its `where` is
 that size and room for the items, and `*value` refuses a type that is not `Copy`; so
 `Vec::filled` of such a type is one instruction),
-`String::leak`, and `std::zlib`'s
-wide loads and stores (`common/bytes.evg`, `deflate/last_places.evg`), and `std::jpeg::memory`'s
-vector load and store of a coefficient row and 8-byte store. The rest of
-`std` is checked. What the system promises is stated in `platforms/`, not in
+and `String::leak`. The rest of `std` is checked. What the system promises is stated in `platforms/`, not in
 `std`: `doc/LOGIC.md`, "What is trusted".

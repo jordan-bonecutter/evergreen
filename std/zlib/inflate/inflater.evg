@@ -1,7 +1,5 @@
 use std::zlib::common::bits::Bits;
 use std::zlib::common::bytes::SLACK;
-use std::zlib::common::bytes::NEAR;
-use std::zlib::common::bytes::append_near;
 use std::zlib::common::bytes::append_pair;
 use std::zlib::common::bytes::append_step;
 use std::zlib::common::bytes::load16;
@@ -80,10 +78,10 @@ impl Inflater {
             let entry = found.unwrap();
             let symbol = entry.step.count;
             let run = entry.step.number(self.bits.word);
-            if entry.total as u64 > self.bits.count || (symbol == 16 && lengths.len() == 0) || run > total - lengths.len() {
+            if entry.number_bits() > self.bits.count || (symbol == 16 && lengths.len() == 0) || run > total - lengths.len() {
                 return Option(Vec(u8))::none();
             }
-            self.bits.skip(entry.total as u64);
+            self.bits.skip(entry.number_bits());
             last = if symbol < 16 { symbol } else if symbol == 16 { last } else { 0 };
             for i in 0..run {
                 lengths.push(last);
@@ -154,11 +152,11 @@ impl Inflater {
             return false;
         }
         let back = found.unwrap();
-        if back.total as u64 > self.bits.count {
+        if back.number_bits() > self.bits.count {
             return false;
         }
         let distance = back.step.number(self.bits.word);
-        self.bits.skip(back.total as u64);
+        self.bits.skip(back.number_bits());
         self.copy(run, distance)
     }
 
@@ -182,16 +180,12 @@ impl Inflater {
                 break;
             }
             let distance = entry.step.number(bits.word);
-            if distance > self.out.bytes.len || entry.step.count > 2 || entry.step.run > 32 {
+            if distance > self.out.bytes.len {
                 self.bits = bits;
                 return false;
             }
             bits.skip(entry.total as u64);
-            if distance >= NEAR {
-                append_step(&mut self.out.bytes, entry.step.low, entry.step.count as usize, entry.step.run as usize, distance);
-            } else {
-                append_near(&mut self.out.bytes, entry.step.low, entry.step.count as usize, entry.step.run as usize, distance);
-            }
+            append_step(&mut self.out.bytes, entry.step.low, entry.step.count as usize, entry.step.run as usize, distance);
         }
         self.bits = bits;
         true
