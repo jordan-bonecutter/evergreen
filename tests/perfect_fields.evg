@@ -1,0 +1,151 @@
+use std::iterator::Iterator;
+
+type Cursor<T> = struct {
+    items: &Vec<T>;
+    at: usize;
+};
+
+impl<T> Cursor<T> {
+    fn over(items: &Vec<T>) -> Cursor<T> {
+        Cursor<T> { items: items, at: 0 }
+    }
+
+    mut method& next() -> Option(&T) {
+        if self.at >= self.items.len {
+            return Option(&T)::none();
+        }
+        let at = self.at;
+        self.at += 1;
+        Option(&T)::some(&self.items[at])
+    }
+
+    method& left() -> usize {
+        self.items.len - usize::min(self.at, self.items.len)
+    }
+}
+
+impl<T> Cursor<T> where writable(Self) {
+    mut method& put(value: T) {
+        self.items.push(value);
+    }
+}
+
+trait Sink {
+    mut method& take(value: usize);
+}
+
+impl Sink for Cursor<usize> where writable(Self) {
+    mut method& take(value: usize) {
+        self.items.push(value);
+    }
+}
+
+fn feed<S: Sink>(sink: &mut S) {
+    sink.take(4);
+}
+
+type Pair = struct {
+    left: Cursor<usize>;
+    count: usize;
+};
+
+type Holder = struct {
+    item: &usize;
+};
+
+fn keep(cursor: Cursor<usize>) -> Cursor<usize> {
+    cursor
+}
+
+fn first(cursor: Cursor<usize>) -> &usize {
+    cursor.next().unwrap()
+}
+
+fn remaining(cursor: &Cursor<usize>) -> usize {
+    cursor.left()
+}
+
+fn bump(values: &mut Vec<usize>) {
+    for value in values {
+        *value += 1;
+    }
+}
+
+fn total(values: &Vec<usize>) -> usize {
+    let sum: usize = 0;
+    for value in values {
+        sum += *value;
+    }
+    sum
+}
+
+fn first_above(values: &Vec<usize>, least: usize) -> Option(&usize) {
+    for value in values {
+        if *value > least {
+            return Option(&usize)::some(value);
+        }
+    }
+    Option(&usize)::none()
+}
+
+fn inferred(values: &Vec<usize>) -> infer {
+    Cursor<usize>::over(values)
+}
+
+fn fill<I: Iterator>(items: I, value: usize) where I::Item == &mut usize {
+    for item in items {
+        *item = value;
+    }
+}
+
+fn cursors() {
+    let values = Vec<usize>::filled(1, 3);
+    let pair = Pair { left: Cursor<usize>::over(&mut values), count: 0 };
+    *pair.left.next().unwrap() = 5;
+    let kept = keep(Cursor<usize>::over(&mut values));
+    kept.next();
+    *kept.next().unwrap() = 6;
+    *first(Cursor<usize>::over(&mut values)) += 2;
+    let built = Cursor<usize> { items: &mut values, at: 2 };
+    *built.next().unwrap() = 4;
+    built.put(8);
+    feed(&mut built);
+    values.pop();
+    let reader = keep(Cursor<usize>::over(&values));
+    let sum = *reader.next().unwrap() + *reader.next().unwrap() + *first(Cursor<usize>::over(&values));
+    let frozen = Pair { left: reader, count: remaining(&reader) };
+    print("{sum} {frozen.count} {remaining(&built)} {total(&values)}\n");
+    *inferred(&mut values).next().unwrap() += 1;
+    print("{*inferred(&values).next().unwrap()}\n");
+    let count: usize = 3;
+    let holder = Holder { item: &count };
+    let writer = Holder { item: &mut count };
+    *writer.item += 1;
+    print("{*holder.item}\n");
+}
+
+fn main() {
+    cursors();
+    let values = Vec<usize>::new();
+    values.push(1);
+    values.push(20);
+    values.push(3);
+    for value in &mut values {
+        *value += 1;
+    }
+    bump(&mut values);
+    for value in &values {
+        print("{*value} ");
+    }
+    for value in values.iter() {
+        print("{*value} ");
+    }
+    *first_above(&mut values, 10).unwrap() = 0;
+    let writer = (&mut values).iter();
+    *writer.next().unwrap() = 9;
+    let doubled = (&mut values).iter().map(fn(item: &mut usize) -> usize { *item *= 2; *item }).sum();
+    print("{total(&values)} {doubled} {values.iter().filter(fn(item: &const usize) -> bool { *item > 4 }).count()} {first_above(&values, 100).is_none()}\n");
+    fill((&mut values).iter(), 7);
+    let read = (&mut values).iter().map(fn(item: &const usize) -> usize { *item }).sum();
+    print("{read} {values.iter().zip(values.iter()).collect().len}\n");
+}

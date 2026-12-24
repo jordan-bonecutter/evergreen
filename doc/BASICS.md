@@ -83,7 +83,8 @@ U>` are refused at the second, which names `Pair<u16, u8>`. `!Copy` is for
 every instance or none.
 
 An `impl` header may end in `where`, and its members are then for the
-instances where the condition holds. The condition asks `needs_drop` only:
+instances where the condition holds. The condition asks `needs_drop` or
+`writable`:
 
 ```evg
 impl<T> Option<T> where needs_drop(T) {
@@ -92,7 +93,8 @@ impl<T> Option<T> where needs_drop(T) {
 ```
 
 `Option<u64>` has no `drop` and is `Copy`; `Option<String>` has one.
-`Result` says `where needs_drop(T) || needs_drop(E)`. With a trait, `impl<T>
+`Result` says `where needs_drop(T) || needs_drop(E)`. `where writable(Self)`
+is for a struct that holds a `&T`; see Perfect references. With a trait, `impl<T>
 Drop for Slot<T> where needs_drop(T)`, another impl of that trait is refused.
 
 A trait is a set of members a type may implement:
@@ -169,7 +171,11 @@ argument, or the tuple of them when it has none or several: `fn(a: A, b: B)
 `f.call((a, b))`. An anonymous `fn` may use the locals of the function around
 it: one that is never named again after the `fn` is moved into the closure,
 which then owns it and may outlive the block; one it only reads and can copy
-is copied; any other is borrowed, for writing when the body writes it. Type arguments that the arguments tell, of a function or a method, may
+is copied; any other is borrowed, for writing when the body writes it. A
+body that moves a local out (`fn(address: SocketAddr) -> Listener { listener }`)
+makes a closure that is called once: it implements `CallOnce<A, R>`, whose
+`call` takes the closure itself, and not `Call`. Everything that is a `Call`
+is a `CallOnce` too. Type arguments that the arguments tell, of a function or a method, may
 be left out. See `doc/LAMBDAS.md`.
 
 A function that writes `-> infer` returns what its body gives, which is how
@@ -208,8 +214,21 @@ each(fn(value: usize) { seen.push(value); total += value; }, 5);
 `f32` and `f64` are IEEE floats, defined by the machine like the integers. A
 literal with a fraction, `1.5`, is the ideal `Decimal` (at most 18 digits),
 rounded to nearest when it takes its type; a whole literal also fits a float.
-Floats have `+ - * /`, comparisons, `sqrt`, `abs`, `neg`, `min`, `max`, and
-cast with `as` to and from integers (towards zero) and each other.
+Floats have `+ - * /`, comparisons, `sqrt`, `abs`, `neg`, `min`, `max`.
+
+A number changes type with a member named for the type it becomes:
+
+| On | Members | Gives |
+|---|---|---|
+| integers | `into_u8()` … `into_usize()`, `into_i8()` … `into_isize()` | the same number when it fits, else its low bits; the verifier knows it only when it fits |
+| integers | `into_f32()`, `into_f64()` | the nearest float |
+| `bool` | `into_u8()` … `into_isize()` | 1 or 0 |
+| floats | `into_f32()`, `into_f64()` | the nearest float of the other width |
+| floats | `truncate_into_u8()` … `truncate_into_isize()` | the whole part, when it fits the type and `i64`; otherwise what the machine gives: on x86_64 the low bits of `i64::MIN`, on aarch64 and wasm32 those of the nearest `i64` (0 for NaN) |
+
+Each is the machine's `cast(T)` operation. `as` between a float or a `bool`
+and a number is refused and names the member; `as` between integers is still
+the same operation as `into_`. Generic code calls `I::cast(F)(n)`.
 
 A tuple is written as in Rust. Two tuples with the same member types are the
 same type, so a tuple has no `impl`, no facts and no `==`; everything else is
@@ -231,7 +250,7 @@ print("{pair.0} {pair.1}\n");
 `let (a, b) = pair;` moves `pair` and names its members; the names are not
 nested and there are as many as members. A type parameter is told through a
 tuple, as in `fn first<A, B>(both: (A, B)) -> A`. A member is a `&const T` or
-a `&mut T`, never a `&T`, as in a struct. Tuples are values at runtime only:
+a `&mut T`, never a `&T`. Tuples are values at runtime only:
 ideal code has tuple types, not tuples.
 
 Uninitialized storage is `T | ()`. A tagged value is a struct of a union and a
@@ -333,6 +352,28 @@ and no constant holds one (`const ONE: Unlocked = 1;` is proven where it is
 used). A proposition reads one, `ensures result as u8 == value`, and cannot
 make one.
 
+`as` changes a value you own: a local, a by-value parameter, a field or item
+of one, a temporary, the memory behind an `owned` or `shared` pointer, a copy
+read through a reference (`*item as T`), or a value moved out through a
+`&mut`. A reference is not cast, since what it points at is someone else's:
+
+```
+a reference is not cast: `as` changes a value you own, and a `&mut Even` only points at one. ...
+```
+
+Three forms still take a reference, and each leaves what is pointed at the
+type it was: one that may write less (`&mut T as &const T`); a reference put
+in or taken out of a union (`item as (&T | ())`); and a type said where the
+place is borrowed, `&place as &T`, which is either the member the place is
+proven to hold (below) or a wide view of numbers (`doc/LOGIC.md`). A
+reference already held in a local, a parameter or a field is never cast.
+(`&value as Circle` on a pattern is not a cast but the variant's `get`.)
+
+Narrowing a union you own takes it, as a move does: a reference that pointed
+at it is dead afterwards, and using one is an error (`` `seen` refers to
+`slot`, ...; `slot` was cast at ..., and `as` takes a value no reference
+points at ``). Borrow again after the cast.
+
 A union cast to one of its members is a proof obligation, and so is one
 cast to a smaller union (`x as (u8 | u64)` from `u8 | u64 | ()` proves it
 holds one of those). The struct that holds the union says which member is
@@ -373,8 +414,8 @@ fact initialized_up_to_length = forall(i: Integer) where 0 <= i && i < self.capa
 ```
 
 `self.data[at] as T` and `&self.data[at] as &T` are then obligations the
-`forall` meets at `i == at`. `&mut (T | ()) as &mut T` is checked the same
-way and needs a `&mut` to start from. Writing an item or `self.len` breaks
+`forall` meets at `i == at`. `&mut place as &mut T` is checked the same
+way and needs a place that may be written. Writing an item or `self.len` breaks
 the fact, so both go in one `update`:
 
 ```evg
@@ -577,12 +618,76 @@ there. A parameter the result never points into is declared `&const`, as
 the key of `HashMap::index(key: &const K) -> &V` is.
 
 `&place` is a `&const T`, or a `&T` when the place is behind one of the
-function's own `&T` parameters. A `&T` is the type of a parameter, a result
-or a local; a field says `&const T` or `&mut T`. A result may hold one
+function's own `&T` parameters. A `&T` is the type of a parameter, a result,
+a local or a struct's field. A result may hold one
 inside another type, and it is upgraded the same way:
-`Vec::try_index(at: usize) -> Option(&T)`. What is
+`Vec::try_index(at: usize) -> Option(&T)`. An argument whose type holds a
+`&T` anywhere, as an `Option<&T>` does, counts as a `&T` argument. What is
 reached through a `&const` or a `shared` pointer is `&const` however it is
 returned, which is why `Rc::get` returns `&const T`.
+
+### A struct that holds a `&T`
+
+```evg
+type VecIter<T, A: Allocator = Global> = struct {
+    items: &Vec<T, A>;
+    at: usize;
+};
+
+impl<T, A> Iterator for VecIter<T, A> {
+    type Item = &T;
+
+    mut method& next() -> Option(&T) {
+        if self.at >= self.items.len {
+            return Option(&T)::none();
+        }
+        let at = self.at;
+        self.at += 1;
+        Option(&T)::some(&self.items[at])
+    }
+}
+```
+
+Such a struct is one type in three forms, as a reference is. Built from a
+`&mut` it holds a `&mut`, built from a `&const` a `&const`, and the bare
+name, `VecIter<T>`, is the perfect form: what a parameter, a result, a local
+or another struct's field says. Its members are checked once, on the perfect
+form, where the field is read-only, and no machine code is repeated. What
+they return is as writable as the struct they are called on: `next` gives a
+`&mut T` from one and a `&const T` from the other, and `Item` is that type.
+
+```evg
+for item in &mut values { *item += 1; }
+for item in &values { total += *item; }
+let total = values.iter().map(fn(item: &const usize) -> usize { *item }).sum();
+```
+
+- The form is told where the struct is made: a literal takes the least of
+  the references given to its `&T` fields, and a call's result the least of
+  its `&T` arguments, as a `&T` result does. `-> infer` is upgraded too.
+- A receiver that is borrowed for you lends such a struct a `&const`:
+  `values.iter()` reads. Write the borrow for the other:
+  `(&mut values).iter()`, `for item in &mut values`.
+- A form fits where one that writes less is wanted. The `&mut` form is not
+  `Copy`. Errors print `VecIter<usize> over &mut` and `over &const`.
+- A `&T` field is given when its struct is built. Assigning it, or the whole
+  struct, behind a pointer is refused: it could be given one that writes
+  less. A fact does not read through it.
+- A function that takes `&mut VecIter<usize>` takes the perfect form and
+  cannot write through it. One that must write takes a generic, `<I:
+  Iterator>`, which is given the form itself.
+- Members for the `&mut` form alone go in an `impl` that says so. There
+  `Self` is that form, and the field is a `&mut`:
+
+```evg
+impl<T> Cursor<T> where writable(Self) {
+    mut method& put(value: T) { self.items.push(value); }
+}
+```
+
+```
+`Cursor<usize> over &const` has no method `put`: it is a member only where the `&T` this holds is a `&mut`, and here it is not
+```
 
 A `&T` result into a struct with facts is checked like a `&mut`: the facts
 must hold whatever the caller writes there, and such a reference is returned
@@ -850,7 +955,8 @@ while total > 9 {
 
 Every `let` can be assigned again. `if` is an expression, and a block's last
 expression is its value. `for x in e` calls `e.next()` until the `Option` it
-returns is empty. Method calls and field accesses borrow or dereference the
+returns is empty; when `e` has no `next` it asks `e.iter()` for what has, so
+`for item in &mut values` gives each `&mut` item. Method calls and field accesses borrow or dereference the
 receiver as needed.
 
 `"{a} and {b.len()}"` builds a `String` by calling `format(&self, to: &mut
@@ -900,14 +1006,15 @@ fn main() -> Result<(), String> {
 | `std::string` | `String`, which is `String<Global>`: owned, growable. `push`, `push_str`, `as_str`, `leak` (a `StaticStr`); `String<A>::new_in(alloc)` in another allocator |
 | `std::into_string`, `std::string_builder` | `IntoString`: `into_string() -> String`, implemented by `str`, `String` and `StringBuilder<F>`, what a literal with holes is where an `M: IntoString` is asked for (see Statements). `panic`, `Option::expect` and `Result::expect` take one |
 | `std::static_str` | `StaticStr`: bytes never freed, so it borrows nothing and needs no owner. `String::leak()` and `Global::keep(leaked)` make one, as does a literal's (`StaticStr { data: "main".data, len: 4 }`); `Copy`, `as_str`, `==`, `hash`, prints. See `doc/ALLOCATORS.md`, "Leaking" |
-| `std::option` | `Option<T>`: `some`, `none`, `is_some`, `unwrap`, `expect`, `or`, `map(f)`, `and_then(f)`, `or_else(f)`, `or_with(f)`, `ok_or(error)` (a `Result`), `take`, and `get()` where `present`: a `&T` to the payload, writable when the `Option` is (`get().push(x)`, `*o.get() += 1`) |
-| `std::vec` | `Vec<T>`, which is `Vec<T, Global>`; `Vec<T, A>` for another `Allocator`, made with `new_in(alloc)` or `with_capacity_in(capacity, alloc)`. `filled`, `push`, `pop`, `v[i]`, `last`, `insert`, `remove`, `swap`, `sort`, `sort_descending`, `sort_by(less)`, `sort_by_key(key)` (stable radix sort on a `u64` key, for `Copy` items), `binary_search`, `sum`, `iter`, `copy`, `dedup`, `==`, `hash`. `Vec<T>::leak()` gives up the vector for a `Leaked<T>`, the owner of its items with no `drop`, and `Vec<T>::adopt(kept)` takes one back; `part()` does the same and leaves the vector empty. `Leaked<u8>::as_str()` lends the bytes. See `doc/ALLOCATORS.md`, "Leaking" |
+| `std::option` | `Option<T>`: `some`, `none`, `is_some`, `unwrap`, `expect`, `or`, `map(f)`, `and_then(f)`, `or_else(f)`, `or_with(f)` (each `f` a `CallOnce`), `ok_or(error)` (a `Result`), `take`, and `get()` where `present`: a `&T` to the payload, writable when the `Option` is (`get().push(x)`, `*o.get() += 1`) |
+| `std::vec` | `Vec<T>`, which is `Vec<T, Global>`; `Vec<T, A>` for another `Allocator`, made with `new_in(alloc)` or `with_capacity_in(capacity, alloc)`. `filled`, `push`, `pop`, `v[i]`, `last`, `insert`, `remove`, `swap`, `sort`, `sort_descending`, `sort_by(less)`, `sort_by_key(key)` (stable radix sort on a `u64` key, for `Copy` items), `binary_search`, `sum`, `iter` (a `VecIter` as writable as the borrow written: `for item in &mut values`), `copy`, `dedup`, `==`, `hash`. `Vec<T>::leak()` gives up the vector for a `Leaked<T>`, the owner of its items with no `drop`, and `Vec<T>::adopt(kept)` takes one back; `part()` does the same and leaves the vector empty. `Leaked<u8>::as_str()` lends the bytes. See `doc/ALLOCATORS.md`, "Leaking" |
+| `std::arena`, `std::id` | `Arena<T>` and `Id<T, In: arena>`, an index whose type says which arena it belongs to (`In` is a path to the arena: a local, a parameter, `self.field`), so an id of one arena is not accepted by another. `push(value)` returns the id and `ensures` it is in range; `arena[id]` needs `id.at < arena.items.len` proven, as `v[i]` does, and `try_index(id)` tests it; `pop` is allowed and ends what was known. `id(at)`, `len`, `is_empty`, `iter`. A struct that keeps an arena and an id states `fact kept = self.root.at < self.nodes.items.len;`; an id kept in a `Vec` or in an item is read with `try_index`. See `doc/IDEAL.md` |
 | `std::search` | `partition_point(T, Key, before)`: a binary search of a `Vec(T)` for the first item that is not `before` a key; `partition_point_in(T, A, Key, before)` for a `Vec<T, A>` |
 | `std::utf8` | `prop utf8(bytes, len)`: RFC 3629 from the end, the empty run or a valid run and one more scalar of one to four bytes (`two`, `three`, `four`). `valid(text: str) -> bool ensures result => utf8(text.data, text.len)`, proven; a function that needs it says `where utf8(text.data, text.len)`. Lemma `cut` (a run cut where a scalar starts is valid before the cut, and so are the bytes after it), only its induction (see `doc/LOGIC.md`). `Utf8View`: a borrowed run with the fact `utf8(self.data, self.len)`, held until its bytes are written (see `doc/LOGIC.md`). `Utf8View::validate(text: str) -> Result<Utf8View, str>` checks at run time; `starts(at)` says whether a scalar starts there; `before(to)` and `after(from)` need a proven boundary, `try_before` and `try_after` check it; `as_str` |
 | `std::iter` | `fold(items, start, f)` over any `Iterator` with any `Call<(A, I::Item), A>`; `count(items)`. The rest are still built once from types and a named function: `collect(I, U, f)`, `max_of(I, U, f)`, and `collect_with`, `sum_with`, `count_with`, whose function takes a context first. `const ranges = collect(Split, Range, Range::parse);` |
-| `std::call`, `std::bound` | `Call<A, R>`, and `bind(f, context)`: `f` with its first argument kept |
+| `std::call`, `std::call_once`, `std::bound` | `Call<A, R>`; `CallOnce<A, R>`, for what calls its function at most once; and `bind(f, context)`: `f` with its first argument kept |
 | `std::range` | `range(low, high)`: a `Range`, the `Iterator` of the `usize` from `low` up to `high`, so a count is a chain: `range(0, rows).map(width).sum()`. `for i in low..high` stays the loop |
-| `std::iterator` | `Iterator`: `type Item;` and `next() -> Option(Item)`, implemented by `Split`, `SplitStr` and `VecIter<T>`. Every iterator has the trait's own methods, which chain: `map(f)`, `filter(f)` and `zip(other)` are lazy (`Mapped`, `Filtered`, `Zipped`, iterators themselves); `find(f)`, `position(f)`, `any(f)`, `all(f)`, `fold(start, f)`, `count()`, `sum()` and `collect()` (a `Vec<Item>`) run it. Each takes any `Call` of the item, so over `values.iter()` a function takes the `&const usize` the iterator gives: `values.iter().filter(fn(item: &const usize) -> bool { *item > 3 }).map(fn(item: &const usize) -> usize { *item * 2 }).sum()`. `filter` and `find` use the item after asking, so theirs is `Copy` (`where Self::Item == T` with `T: Copy`) |
+| `std::iterator` | `Iterator`: `type Item;` and `next() -> Option(Item)`, implemented by `Split`, `SplitStr` and `VecIter<T>`. Every iterator has the trait's own methods, which chain: `map(f)`, `filter(f)` and `zip(other)` are lazy (`Mapped`, `Filtered`, `Zipped`, iterators themselves); `find(f)`, `position(f)`, `any(f)`, `all(f)`, `fold(start, f)`, `count()`, `sum()` and `collect()` (a `Vec<Item>`) run it. Each takes any `Call` of the item, so over `values.iter()` a function takes the `&const usize` the iterator gives (over `(&mut values).iter()` a `&mut usize`, which a function of a `&const usize` takes too): `values.iter().filter(fn(item: &const usize) -> bool { *item > 3 }).map(fn(item: &const usize) -> usize { *item * 2 }).sum()`. `filter` and `find` use the item after asking, so theirs is `Copy` (`where Self::Item == T` with `T: Copy`) |
 | `std::pairs` | `Pairs::below(n)`: every `Pair` of indices `first < second < n` |
 | `std::grid`, `std::cell` | `Grid<T>`, or `Grid<T, A>` in another allocator: `filled`, `grid[cell]`. `Cell`: `column`, `row`, `left`, `right`, `above`, `below` |
 | `std::map` | `HashMap(K, V)`: `insert`, `get`, `contains`, `map[&key]`; `get_or_insert(key, value)` probes once, returning the value already there or none after inserting. `K` needs `hash` and `eq` |
@@ -924,7 +1031,7 @@ fn main() -> Result<(), String> {
 | `std::jpeg::jpeg` | `decode(file) -> Decoded`: baseline, extended and progressive Huffman JPEG, grey, YCbCr (chroma subsampled by whole factors), RGB, and CMYK or YCCK (YCCK untested: no tool here writes one) converted to RGB as djpeg does, restarts, one or many scans, 8 or 12 bits a sample. A 12-bit file is decoded at 12 bits (32-bit inverse DCT, 16-bit planes) and each sample is shifted down to 8 bits at the end, matching djpeg's 12-bit output shifted right by 4; 12-bit CMYK, arithmetic and lossless files are refused. Chroma is upsampled smoothly and the pixels match libjpeg-turbo's `djpeg -dct int` byte for byte; `decode_replicated(file)` repeats chroma samples instead and matches `djpeg -dct int -nosmooth`. A progressive file whose scans leave coefficients unknown has its blocks smoothed from their neighbours' DC values, as djpeg does |
 | `std::jpeg::encoder` | `encode(&image, quality, halved, coding) -> Encoded`: baseline JPEG, 4:2:0 (`halved`) or 4:4:4, `Coding::STANDARD` or `OPTIMISED` Huffman tables, or `PROGRESSIVE` (libjpeg's default scan script, optimised tables); the same bytes as libjpeg-turbo's `cjpeg -quality q -sample 2x2/1x1 [-optimize | -progressive]`. `Encoded` (`std::image::encoded`) is `Result<String, Error>`: an empty image, one over 65535 a side, or a quality outside 1 to 100 is an `Error`. File bytes go in as a `str` and come out as a `String`, as in `std::png` |
 | `std::image::decoded` | `Decoded` is `Result<Image, Error>`; a damaged file is an `Error` (`"{error}"` says what is wrong), never a panic |
-| `std::result` | `Result<T, E>`: `ok`, `err`, the field `ok`, `unwrap()` where `ok` is proven, `get()` (a `&T` to the payload, writable when the `Result` is) where it is, `error()` where it is not, `expect(message)`, `or_panic()`, `or`, `map(f)`, `map_error(f)`, `and_then(f)`, `or_else(f)`, `or_with(f)`, `to_option()`; each `f` is a `Call` and the member is the `if` it stands for, with no call left. The payloads may own memory and differ in size |
+| `std::result` | `Result<T, E>`: `ok`, `err`, the field `ok`, `unwrap()` where `ok` is proven, `get()` (a `&T` to the payload, writable when the `Result` is) where it is, `error()` where it is not, `expect(message)`, `or_panic()`, `or`, `map(f)`, `map_error(f)`, `and_then(f)`, `or_else(f)`, `or_with(f)`, `to_option()`; each `f` is a `CallOnce` and the member is the `if` it stands for, with no call left. The payloads may own memory and differ in size |
 | `std::read`, `std::write` | traits: `Read::read(into, room)` fills bytes that are already there, `Write::write(bytes)`, `write_all` |
 | `std::buf_reader`, `std::buf_writer` | `BufReader<R>`, or `BufReader<R, A>`: `fill`, `buffered`, `consume`, `read_byte`, `read_until`. `BufWriter<W>`, or `BufWriter<W, A>`: `write`, `flush` |
 | `std::net` | x86_64-linux only. `ipv4::Ipv4`, `socket_addr::SocketAddr` (`parse`), `tcp_listener::TcpListener` (`bind`, `accept`, `local_addr`), `tcp_stream::TcpStream` (`connect`, `Read`, `Write`, `stop_writing`). A socket closes when dropped |

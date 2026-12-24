@@ -247,7 +247,7 @@ impl Verifier {
         let found: usize = 0;
         for i in 0..self.lowering.program.routines.try_index(index).unwrap().insts.len {
             let inst = *self.lowering.program.routines.try_index(index).unwrap().insts.try_index(i).unwrap();
-            found += (inst.kind == Inst::CALL || self.proves(inst)) as usize;
+            found += (inst.kind == Inst::CALL || self.proves(inst)).into_usize();
         }
         found
     }
@@ -848,7 +848,7 @@ impl Verifier {
         let exact = self.exposed.try_index(spot.region).unwrap().origin.of == 0;
         for i in 0..held.count {
             let plane = *self.borrows.planes.try_index(held.start + i).unwrap();
-            self.borrows.planes.push(if exact && plane != 0 { self.borrows.areas.narrow(plane, spot.offset, size) } else { plane });
+            self.borrows.planes.push(if exact && plane.at != 0 { self.borrows.areas.narrow(plane, spot.offset, size) } else { plane });
         }
         Span { start: start, count: held.count }
     }
@@ -858,8 +858,8 @@ impl Verifier {
         let holders = self.zone(spot, size);
         for i in 0..holders.count {
             let holder = *self.borrows.planes.try_index(holders.start + i).unwrap();
-            if holder == 0 {
-                self.borrows.planes.push(0);
+            if holder.at == 0 {
+                self.borrows.planes.push(self.borrows.areas.none);
             } else {
                 self.borrows.pointees(holder, bits);
             }
@@ -869,7 +869,7 @@ impl Verifier {
             let plane = self.borrows.planes[i];
             let fresh = true;
             for j in mark..kept {
-                fresh = fresh && *self.borrows.planes.try_index(j).unwrap() != plane;
+                fresh = fresh && self.borrows.planes.try_index(j).unwrap().at != plane.at;
             }
             if fresh {
                 *self.borrows.planes.try_index(kept).unwrap() = plane;
@@ -898,7 +898,7 @@ impl Verifier {
             }
         }
         if self.borrows.planes.len == start {
-            self.borrows.planes.push(0);
+            self.borrows.planes.push(self.borrows.areas.none);
         }
         let region = self.region(1, true);
         self.exposed.try_index(region).unwrap().planes = Span { start: start, count: self.borrows.planes.len - start };
@@ -943,7 +943,7 @@ impl Verifier {
             let left = *self.borrows.planes.try_index(one.start + i).unwrap();
             for j in 0..other.count {
                 let right = *self.borrows.planes.try_index(other.start + j).unwrap();
-                if left == 0 || right == 0 || left == right || self.borrows.areas.meets(left, right) {
+                if left.at == 0 || right.at == 0 || left.at == right.at || self.borrows.areas.meets(left, right) {
                     return true;
                 }
             }
@@ -1134,7 +1134,7 @@ impl Verifier {
             let plane = *self.borrows.planes.try_index(held.start + i).unwrap();
             for j in 0..self.borrows.spilled.len {
                 let from = self.borrows.spilled[j];
-                if plane == 0 || from == 0 || self.borrows.areas.reaches(from, plane) {
+                if plane.at == 0 || from.at == 0 || self.borrows.areas.reaches(from, plane) {
                     return true;
                 }
             }
