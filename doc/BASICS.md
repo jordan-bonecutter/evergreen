@@ -151,7 +151,7 @@ argument, or the tuple of them when it has none or several: `fn(a: A, b: B)
 `f.call((a, b))`. An anonymous `fn` may use the locals of the function around
 it: one that is never named again after the `fn` is moved into the closure,
 which then owns it and may outlive the block; one it only reads and can copy
-is copied; any other is borrowed, for writing when the body writes it. Type arguments that the arguments tell may
+is copied; any other is borrowed, for writing when the body writes it. Type arguments that the arguments tell, of a function or a method, may
 be left out. See `doc/LAMBDAS.md`.
 
 A function that writes `-> infer` returns what its body gives, which is how

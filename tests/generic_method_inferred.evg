@@ -1,0 +1,60 @@
+use std::result::Result;
+
+type Pair<T: Copy> = struct {
+    left: T;
+};
+
+impl<T> Pair<T> {
+    method pick<U>(other: U) -> U {
+        other
+    }
+
+    method& both<U, F: Call<(T, U), U>>(other: U, f: F) -> U {
+        f(self.left, other)
+    }
+
+    method& joined<U, V, F: Call<(T, U, V), V>>(other: U, last: V, f: F) -> V {
+        f(self.left, other, last)
+    }
+
+    method& whole<U>(pair: U) -> U {
+        pair
+    }
+
+    method& twice<U, F: Call<U, U>>(start: U, f: F) -> U {
+        f(f(start))
+    }
+}
+
+fn halved(value: usize) -> Option<usize> {
+    if value % 2 == 0 { Option<usize>::some(value / 2) } else { Option<usize>::none() }
+}
+
+fn small(value: usize) -> Result<usize, str> {
+    if value < 10 { Result<usize, str>::ok(value) } else { Result<usize, str>::err("large") }
+}
+
+fn weighed(left: usize, other: u8) -> u8 {
+    other + left as u8
+}
+
+fn main() {
+    let pair = Pair<usize> { left: 1 };
+    let by: usize = 3;
+    let picked = pair.pick(3 as u8);
+    print("{picked} {pair.pick(true)} {pair.pick("text")}\n");
+    print("{pair.both(4 as u8, weighed)} {pair.both(4, weighed)}\n");
+    print("{pair.both((5 as u8, weighed))}\n");
+    print("{pair.joined(2 as u8, 0, fn(left: usize, other: u8, last: u64) -> u64 { last + left as u64 + other as u64 })}\n");
+    let packed = pair.whole(7 as u8, true);
+    let unit: () = pair.whole();
+    print("{packed.0} {packed.1}\n");
+    print("{pair.twice(5, fn(value: usize) -> usize { value * by })}\n");
+    let some = Option<usize>::some(12);
+    print("{some.map(fn(value: usize) -> usize { value * by }).or(0)}\n");
+    print("{some.and_then(halved).and_then(halved).and_then(halved).is_none()}\n");
+    print("{some.and_then(halved).map(fn(value: usize) -> bool { value > by }).or(false)}\n");
+    print("{Option<usize>::none().or_else(fn() -> Option<usize> { Option<usize>::some(by) }).or_with(fn() -> usize { 0 })}\n");
+    let length = some.ok_or("none").and_then(small).map_error(fn(error: str) -> usize { error.len });
+    print("{length.or_with(fn(error: usize) -> usize { error })}\n");
+}

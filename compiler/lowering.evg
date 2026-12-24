@@ -2781,41 +2781,63 @@ impl Lowering {
         self.call(function, count, at)
     }
 
-    mut method& inferred(template: usize, arguments: usize, at: usize) -> Operand {
+    mut method& inferred(template: usize, receiver: Operand, first: usize, arguments: usize, at: usize) -> Operand {
         let generics = self.evaluator.tree.declarations.try_index(self.evaluator.functions.try_index(template).unwrap().declaration).unwrap().parameters;
         let parameters = self.evaluator.tree.declarations.try_index(self.evaluator.templated(template).unwrap()).unwrap().parameters;
         let count = self.evaluator.tree.count(arguments);
-        if count != self.evaluator.tree.count(parameters) {
-            self.fail(at, "`{self.name(template)}` takes {self.evaluator.tree.count(parameters)} arguments, found {count}");
+        let wanted = self.evaluator.tree.count(parameters) - first;
+        if count != wanted && (first == 0 || (count != 1 && wanted != 1)) {
+            self.fail(at, "`{self.name(template)}` takes {wanted} arguments, found {count}");
         }
         let mark = self.evaluator.scopes.locals.len;
         let scope = self.evaluator.scopes.open(self.evaluator.functions.try_index(template).unwrap().scope, 0);
-        let base = self.operands.len;
-        for i in 0..count {
-            let waits = self.evaluator.tree.nodes.try_index(self.evaluator.binding(arguments, i).value).unwrap().kind == NUMBER && self.evaluator.unsettled(self.evaluator.binding(parameters, i).value, scope, generics);
-            self.operands.push(if waits { self.nothing } else { self.inferring(arguments, parameters, i, scope, generics) });
+        let base = self.operands.len + first;
+        if first == 1 {
+            let this = self.receiver(receiver, self.evaluator.type_at(self.evaluator.binding(parameters, 0).value, scope), at);
+            self.operands.push(this);
         }
-        self.evaluator.unify_all(template, scope);
-        self.evaluator.unify_all(template, scope);
-        for i in 0..count {
+        let plain: usize = if count == wanted { count } else { 0 };
+        let whole = self.nothing;
+        if count != wanted && count == 1 {
+            whole = self.expr(self.evaluator.binding(arguments, 0).value, 0);
+            self.evaluator.unify_parts(parameters, self.torn(whole.ty, wanted, at), whole.ty, at, scope, generics);
+        }
+        if count != wanted && wanted == 1 {
+            let annotation = self.evaluator.binding(parameters, 1).value;
+            let want = self.evaluator.hoped(annotation, scope, generics);
+            let operand = self.learned(self.tuple(arguments, want, at), want, annotation, at, scope, generics);
+            self.operands.push(operand);
+        }
+        for i in 0..plain {
+            let waits = self.evaluator.tree.nodes.try_index(self.evaluator.binding(arguments, i).value).unwrap().kind == NUMBER && self.evaluator.unsettled(self.evaluator.binding(parameters, first + i).value, scope, generics);
+            self.operands.push(if waits { self.nothing } else { self.inferring(arguments, parameters, i, first, scope, generics) });
+        }
+        self.evaluator.settle(template, scope);
+        for i in 0..plain {
             if self.evaluator.tree.nodes.try_index(self.evaluator.binding(arguments, i).value).unwrap().kind == NUMBER && self.operands.try_index(base + i).unwrap().ty == self.nothing.ty {
-                let operand = self.inferring(arguments, parameters, i, scope, generics);
+                let operand = self.inferring(arguments, parameters, i, first, scope, generics);
                 *self.operands.try_index(base + i).unwrap() = operand;
             }
         }
         let function = self.evaluator.deduce(template, scope, at);
         self.evaluator.scopes.close(scope, mark);
-        self.call(function, count, at)
+        if count == 1 && wanted != 1 {
+            self.spread(whole, self.signature(function, wanted + 1, at), 1, at);
+        }
+        self.call(function, wanted + first, at)
     }
 
-    mut method& inferring(arguments: usize, parameters: usize, index: usize, scope: usize, generics: usize) -> Operand {
+    mut method& inferring(arguments: usize, parameters: usize, index: usize, first: usize, scope: usize, generics: usize) -> Operand {
         let value = self.evaluator.binding(arguments, index).value;
-        let annotation = self.evaluator.binding(parameters, index).value;
-        let want: usize = if self.evaluator.unsettled(annotation, scope, generics) { 0 } else { self.evaluator.type_at(annotation, scope) };
-        let operand = self.expr(value, want);
+        let annotation = self.evaluator.binding(parameters, first + index).value;
+        let want = self.evaluator.hoped(annotation, scope, generics);
+        self.learned(self.expr(value, want), want, annotation, self.evaluator.at(value), scope, generics)
+    }
+
+    mut method& learned(operand: Operand, want: usize, annotation: usize, at: usize, scope: usize, generics: usize) -> Operand {
         let given = if want == 0 || self.lendable(operand.ty, want) { operand.ty } else { want };
         self.evaluator.unify(annotation, given, scope, generics);
-        Operand::frame(given, self.passed(operand, given, self.evaluator.at(value)), operand.fresh).guarded(operand)
+        Operand::frame(given, self.passed(operand, given, at), operand.fresh).guarded(operand)
     }
 
     mut method& method(receiver: Operand, name: str, arguments: usize, at: usize) -> Operand {
@@ -2825,7 +2847,8 @@ impl Lowering {
                 return self.direct(item.unwrap(), arguments, at);
             }
             let wanted = self.evaluator.signature(item.unwrap()).parameters.count;
-            self.spread(self.evaluator.binding(arguments, 0).value, self.signature(item.unwrap(), wanted, at), 0, at);
+            let whole = self.expr(self.evaluator.binding(arguments, 0).value, 0);
+            self.spread(whole, self.signature(item.unwrap(), wanted, at), 0, at);
             return self.call(item.unwrap(), wanted, at);
         }
         let method = self.find_method(receiver.ty, name, at);
@@ -2833,7 +2856,10 @@ impl Lowering {
             return self.sent(receiver, method, arguments, at);
         }
         if self.is_generic(method) {
-            self.fail(at, "`{name}` needs its type arguments, as in `{name}<T>(...)`");
+            if self.evaluator.templated(method).is_none() {
+                self.fail(at, "`{name}` needs its type arguments, as in `{name}<T>(...)`");
+            }
+            return self.inferred(method, receiver, 1, arguments, at);
         }
         self.made(receiver, method, arguments, 0, at)
     }
@@ -2857,7 +2883,8 @@ impl Lowering {
         }
         let signature = self.aim(method, receiver, wanted, at);
         if count == 2 {
-            self.spread(self.evaluator.binding(given, 0).value, signature, 1, at);
+            let whole = self.expr(self.evaluator.binding(given, 0).value, 0);
+            self.spread(whole, signature, 1, at);
         } else {
             self.pack(given, self.evaluator.parameter(signature, 1), at);
         }
@@ -2878,17 +2905,19 @@ impl Lowering {
         self.operands.push(Operand::frame(want, self.passed(whole, want, at), whole.fresh).guarded(whole));
     }
 
-    mut method& spread(value: usize, signature: Signature, first: usize, at: usize) {
-        let whole = self.expr(value, 0);
-        let rest = signature.parameters.count - first;
-        let info = *self.evaluator.types.all.try_index(whole.ty).unwrap();
-        if rest == 0 && whole.ty == self.nothing.ty {
-            return;
+    method& torn(whole: usize, rest: usize, at: usize) -> usize {
+        let info = *self.evaluator.types.all.try_index(whole).unwrap();
+        if rest == 0 && whole == self.nothing.ty {
+            return 0;
         }
         if !info.is_tuple() || info.count != rest {
-            self.fail(at, "this takes {rest} arguments, found a `{self.show(whole.ty)}`");
+            self.fail(at, "this takes {rest} arguments, found a `{self.show(whole)}`");
         }
-        for i in 0..rest {
+        rest
+    }
+
+    mut method& spread(whole: Operand, signature: Signature, first: usize, at: usize) {
+        for i in 0..self.torn(whole.ty, signature.parameters.count - first, at) {
             let field = self.evaluator.types.field(self.evaluator.fields(whole.ty, at), i);
             let want = self.evaluator.parameter(signature, first + i);
             let part = whole.part(field.ty, field.offset);
@@ -3395,6 +3424,9 @@ impl Lowering {
 
     mut method& tuple(members: usize, expected: usize, at: usize) -> Operand {
         let count = self.evaluator.tree.count(members);
+        if count == 0 {
+            return self.nothing;
+        }
         let wanted = *self.evaluator.types.all.try_index(expected).unwrap();
         let known = wanted.is_tuple() && wanted.count == count;
         let base = self.operands.len;
@@ -3618,7 +3650,7 @@ impl Lowering {
             return self.proven(callee.id(), call.arguments, at);
         }
         if self.evaluator.templated(callee.id()).is_some() {
-            return self.inferred(callee.id(), call.arguments, at);
+            return self.inferred(callee.id(), self.nothing, 0, call.arguments, at);
         }
         self.direct(callee.id(), call.arguments, at)
     }
