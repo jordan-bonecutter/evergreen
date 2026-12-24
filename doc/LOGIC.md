@@ -665,6 +665,67 @@ What it costs in precision:
 A program with no such struct pays nothing: every check above is skipped
 when no fact reads through a reference.
 
+## Ideal fields
+
+```evg
+type Fixed = struct {
+    raw: u64;
+    ideal exact: Integer;
+    ideal error: Integer;
+} where {
+    fact close = self.raw * 256 - self.exact <= self.error && self.exact - self.raw * 256 <= self.error;
+};
+
+method add(other: Self) -> Self
+    ensures result.exact == self.exact + other.exact && result.error == self.error + other.error
+```
+
+`ideal name: Integer;` is a field only propositions read. It takes no memory
+and makes no code: `size_of(Fixed)` is 8. It is `n: ideal self.len` for a
+number no stored field gives (`tests/ideal_fixed.evg`, `tests/ideal_text.evg`,
+`tests/ideal_field.evg`).
+
+- A struct literal gives each one a value: `Fixed { raw: n / 256, exact: n,
+  error: 255 }`. The initializer is a proposition's expression: exact
+  integer math, never run. It may read a value the literal moves.
+- `s.exact = s.exact + 1;` writes it and makes no code. It is a write like
+  any other: it needs a `&mut`, the struct's facts are proven when the
+  statement ends, it goes in an `update` beside the stored write it belongs
+  with, a caller forgets the field unless the callee's `ensures` says what it
+  became, and a loop that writes it says so in a loop fact.
+- Read anywhere else (`if s.exact == 5`, `&s.exact`, an argument) it is
+  refused: ``is an `ideal` field, so it is read only in a proposition``.
+- The value goes where the struct goes: a copy, a move, an argument, a
+  result, into and out of a union, an `Option` or a generic `T`. `a == b` on
+  two such structs includes it. `old(s.exact)` and `s.exact@marker` read it
+  as it was.
+- A write to a stored field keeps it, and so does a write through a narrower
+  type (a `&mut u32` to one field, a union field copied from another
+  struct): nothing of that type can hold it.
+- A struct read from memory nothing is known of (a `Vec` item, a result with
+  no `ensures`) has some value there, and its facts are all that is known of
+  it.
+
+Why no value is conjured: a struct begins at a literal, which states every
+ideal field and proves the facts. After that the value is carried only by
+what carries the struct as its own type, or as a union, array or generic
+holding it. Every other way to come by a struct was already refused or
+claims nothing: no cast makes a struct from a number or another struct; a
+wide view needs an any-bytes type, which a struct with an ideal field is
+not; an `owned(T | ())` cast leaves `()`; a union read `as T` proves
+`typeof`; a `by {trustme}` function vouches for the facts of what it
+returns. Such a struct stores something, so two of them are two places
+(``has `ideal` fields and nothing stored``), and it is built where the
+program runs, not in a `const`.
+
+Limits: an ideal field is an `Integer`. The items of an array of structs
+are not followed one by one, as for their stored fields. A call that writes
+any part of a struct through a `&mut` to it forgets its ideal fields, and
+so does a loop that stores into it through a pointer, until a fact or an
+`ensures` says them again.
+
+A program with no ideal field pays nothing.
+
 ## Markers
 
 `@name;` is a statement that names the point where it stands. It makes no
@@ -856,16 +917,14 @@ assumes about the outside world:
   all of wasm32-web's (`system`, `dom`, `fetch`), libc's `abs` and `ldexp`,
   and in `activity/` `choreographer::instance`, `input::thread_looper`,
   `egl::error` and the twelve GL calls that take only numbers.
-- `arguments` (x86_64-linux): the stack the program started on holds a
-  count and then that many pointers, each to a byte, that live as long as
-  the program.
+- `arguments` (x86_64-linux, aarch64-android): the stack the program
+  started on holds a count and then that many pointers, each an
+  `std::ended::Ended`: the first byte of a run that ends in a zero byte,
+  is shorter than `usize::MAX` and lives as long as the program.
 - `arguments` (wasm32-wasi): its two cache words are zero or what `gather`
   put there, the address `reserve` gave and the count `args_sizes_get`
-  gave, and `args_get` wrote that many such pointers at that address.
-- `text` (both): each item of `arguments()` is the first byte of a run that
-  ends in a zero byte and lives as long as the program. Only the scan finds
-  the length, so the scan is trusted. It takes an index and tests it
-  itself, so no caller hands it a pointer.
+  gave, and `args_get` wrote that many pointers at that address, each an
+  `Ended` as above.
 - `read` (both): the first `result` bytes of the buffer are bytes, and the
   rest are as they were. That `result` is no more than the room is not
   assumed: `std::fs::receive` checks it and aborts.
@@ -905,7 +964,7 @@ assumes about the outside world:
   `gles::compile_shader`, ... 30 of them): the number is one Android gave
   for that kind of thing and still honours. Nothing checks this: see below.
 
-`argument`, and wasm32-wasi's `write` and `open`, are proven.
+`argument` and `Ended::text`, and wasm32-wasi's `write` and `open`, are proven.
 `std::fs` tests that a path ends in a zero byte before `open`.
 
 Believed and not checked by anything:
@@ -926,9 +985,6 @@ Believed and not checked by anything:
 - The stack arguments of a door (`platform::stack::stack_argument`) are raw:
   only C knows how many it passed.
 
-`text` is interim. A `Slice` has open fields, so a `text` that took the
-slice or one of its items would scan bytes the caller made up; that is why
-it takes an index and tests it a second time. The designed form is a slice
-of zero-terminated runs whose lengths exist only in proofs (`ideal` fields,
-board Q40). Then the scan is proven and `arguments` is the one trusted
-function.
+`Ended` is a pointer and an `ideal len`, with the fact `data[len] == 0`. So
+`arguments` is the one trusted function there, and `Ended::text`, the scan
+for the zero, is proven: nobody can make an `Ended` of bytes with no zero.

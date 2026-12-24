@@ -87,6 +87,8 @@ type Verifier = struct {
     hulls: Vec(Hull);
     wraps: Vec(Wrap);
     lives: Lives;
+    erased: bool;
+    heeding: bool;
 };
 
 impl Verifier {
@@ -166,6 +168,8 @@ impl Verifier {
             products: Vec(Factored)::new(),
             hulls: Vec(Hull)::new(),
             wraps: Vec(Wrap)::new(),
+            erased: false,
+            heeding: false,
         }
     }
 
@@ -285,7 +289,7 @@ impl Verifier {
     }
 
     mut method& keeps(index: usize) -> bool {
-        if self.lowering.views.len == 0 {
+        if !self.lowering.heeds(index) {
             return false;
         }
         for slot in 0..self.lowering.program.routines.try_index(index).unwrap().slots.len {
@@ -350,6 +354,7 @@ impl Verifier {
         self.hulls.clear();
         self.wraps.clear();
         self.wiped.clear();
+        self.erased = false;
         self.valued = false;
         self.itemized = false;
         self.naming = false;
@@ -372,7 +377,8 @@ impl Verifier {
         }
         self.viewers.clear();
         self.leaving = 0;
-        if self.lowering.views.len != 0 {
+        self.heeding = self.lowering.heeds(index);
+        if self.heeding {
             self.admit(index);
         }
         let limit: usize = PRUNED;
@@ -670,7 +676,7 @@ impl Verifier {
             self.rewrite(origin, self.run(pointer));
         }
         if words == usize::MAX {
-            self.clear(spot.region, spot.offset, spot.offset + size);
+            self.overwrite(spot, 0, size, ty);
             return;
         }
         let open: usize = 64;
@@ -682,7 +688,7 @@ impl Verifier {
             }
             if !set && open != 64 {
                 let to = if word == 64 || word * step > size { size } else { word * step };
-                self.clear(spot.region, spot.offset + open * step, spot.offset + to);
+                self.overwrite(spot, open * step, to, ty);
                 open = 64;
             }
         }
@@ -1870,9 +1876,56 @@ impl Verifier {
         self.prover.all(index, self.prover.implies(inside, self.prover.equal(item, self.prover.number(member as isize))))
     }
 
+    mut method& supposed(spot: Spot, ty: usize, field: usize) -> usize {
+        let size = self.extent(ty);
+        let at = self.find(spot, size, Cell::IDEAL + field);
+        if at < self.cells.len {
+            return self.cells.try_index(at).unwrap().term;
+        }
+        let cell = Cell { region: spot.region, offset: spot.offset, size: size, term: self.fresh(self.lowering.integer), ty: self.lowering.integer, kind: Cell::IDEAL + field };
+        if !self.exposed.try_index(spot.region).unwrap().vague {
+            self.erased = true;
+            self.remember(cell);
+            self.outlast(cell);
+        }
+        cell.term
+    }
+
+    mut method& suppose(spot: Spot, ty: usize, field: usize, term: usize) {
+        let size = self.extent(ty);
+        self.wiped.push(Wipe { region: spot.region, from: spot.offset, to: spot.offset + size });
+        self.unsettle(spot.region, spot.offset, spot.offset + size);
+        self.echo(spot.region, spot.offset, spot.offset + size);
+        let at = self.find(spot, size, Cell::IDEAL + field);
+        if at < self.cells.len {
+            self.cells.try_index(at).unwrap().term = term;
+        } else if !self.exposed.try_index(spot.region).unwrap().vague {
+            self.erased = true;
+            self.remember(Cell { region: spot.region, offset: spot.offset, size: size, term: term, ty: self.lowering.integer, kind: Cell::IDEAL + field });
+        }
+    }
+
+    mut method& overwrite(spot: Spot, from: usize, to: usize, ty: usize) {
+        if !self.erased {
+            self.clear(spot.region, spot.offset + from, spot.offset + to);
+            return;
+        }
+        let kept = Vec(Cell)::new();
+        for i in 0..self.cells.len {
+            let cell = self.cells[i];
+            if cell.kind >= Cell::IDEAL && cell.within(spot.region, spot.offset + from, spot.offset + to) && !(cell.offset >= spot.offset && self.lowering.bears(ty, cell.offset - spot.offset, cell.kind - Cell::IDEAL)) {
+                kept.push(cell);
+            }
+        }
+        self.clear(spot.region, spot.offset + from, spot.offset + to);
+        for i in 0..kept.len {
+            self.remember(kept[i]);
+        }
+    }
+
     mut method& write(spot: Spot, ty: usize, term: usize) {
         let size = self.extent(ty);
-        self.clear(spot.region, spot.offset, spot.offset + size);
+        self.overwrite(spot, 0, size, ty);
         if !self.exposed.try_index(spot.region).unwrap().vague {
             self.remember(Cell { region: spot.region, offset: spot.offset, size: size, term: term, ty: ty, kind: Cell::VALUE });
         }
@@ -1891,7 +1944,11 @@ impl Verifier {
             let fields = self.lowering.evaluator.fields(ty, 0);
             for i in 0..fields.count {
                 let field = self.lowering.evaluator.types.field(fields, i);
-                self.transfer(from.shifted(field.offset), to.shifted(field.offset), field.ty);
+                if field.ideal {
+                    self.suppose(to, ty, self.lowering.rooted(ty, i), self.supposed(from, ty, self.lowering.rooted(ty, i)));
+                } else {
+                    self.transfer(from.shifted(field.offset), to.shifted(field.offset), field.ty);
+                }
             }
         } else if model == BLOB && (self.is_element(from, ty) || self.is_element(to, ty)) {
             self.whole(from, ty);
@@ -1899,11 +1956,11 @@ impl Verifier {
             if self.is_element(from, ty) {
                 self.prover.consider(tag);
             }
-            self.carry(from, to, self.reach(ty));
+            self.carry(from, to, ty);
             self.label(to, ty, tag);
         } else if model == BLOB {
             self.whole(from, ty);
-            self.carry(from, to, self.reach(ty));
+            self.carry(from, to, ty);
         } else if model != EMPTY {
             let term = self.read(from, ty);
             let moved = if self.moving() && self.lowering.kind(ty) == TypeInfo::OWNED { self.rehome(term, to) } else { term };
@@ -1916,24 +1973,25 @@ impl Verifier {
             return;
         }
         for i in 0..self.cells.len {
-            if self.cells[i].within(spot.region, spot.offset, spot.offset + self.extent(ty)) {
+            if self.cells[i].kind < Cell::IDEAL && self.cells[i].within(spot.region, spot.offset, spot.offset + self.extent(ty)) {
                 return;
             }
         }
         self.read(spot, ty);
     }
 
-    mut method& carry(from: Spot, to: Spot, size: usize) {
+    mut method& carry(from: Spot, to: Spot, ty: usize) {
+        let size = self.reach(ty);
         let moved = Vec(Cell)::new();
         for i in 0..self.cells.len {
             let cell = self.cells[i];
-            if cell.region == from.region && cell.offset >= from.offset && cell.offset + cell.size <= from.offset + size {
+            if cell.region == from.region && cell.offset >= from.offset && cell.offset + cell.size <= from.offset + size && (cell.kind < Cell::IDEAL || self.lowering.bears(ty, cell.offset - from.offset, cell.kind - Cell::IDEAL)) {
                 cell.region = to.region;
                 cell.offset = cell.offset - from.offset + to.offset;
                 moved.push(cell);
             }
         }
-        self.clear(to.region, to.offset, to.offset + size);
+        self.overwrite(to, 0, size, ty);
         for i in 0..moved.len {
             let cell = moved[i];
             if self.moving() && self.homed(cell) {
@@ -1950,7 +2008,7 @@ impl Verifier {
         if self.suspended.len != 0 && self.reaches(from, inst.ty, false, &mut seen) {
             self.lowering.fail(inst.at, "this copies a struct whose fact is being updated, and the copy would be trusted to keep the fact");
         }
-        let viewing = self.lowering.views.len != 0 && self.moving() && self.reach(inst.ty) == inst.size && self.lowering.resident(inst.ty, 0, usize::MAX) != 0;
+        let viewing = self.heeding && self.moving() && self.reach(inst.ty) == inst.size && self.lowering.resident(inst.ty, 0, usize::MAX) != 0;
         let near = viewing && self.framed(from, inst.ty);
         let kept = viewing && self.framed(to, inst.ty);
         if near && !kept {
@@ -1958,7 +2016,7 @@ impl Verifier {
         }
         if self.reach(inst.ty) == inst.size {
             self.transfer(from, to, inst.ty);
-        } else {
+        } else if inst.size != 0 {
             self.clear(to.region, to.offset, to.offset + inst.size);
         }
         if kept && !near && !self.aliased(from.region) {
@@ -2108,6 +2166,12 @@ impl Verifier {
             self.ask(inst);
         } else if kind == Inst::REHOUSE {
             self.rehouse(inst);
+        } else if kind == Inst::IDEAL {
+            let whole = self.instance(inst);
+            self.write(self.spot(inst.to), self.lowering.integer, self.supposed(whole.spot, inst.ty, inst.number));
+        } else if kind == Inst::IDEALIZE {
+            let term = self.read(self.spot(inst.from), inst.list);
+            self.suppose(self.instance(inst).spot, inst.ty, inst.number, term);
         } else if kind == Inst::VACANT {
             self.vacant(inst);
         }
@@ -2501,6 +2565,10 @@ impl Verifier {
             let all = self.prover.truth(true);
             for i in 0..fields.count {
                 let field = self.lowering.evaluator.types.field(fields, i);
+                if field.ideal {
+                    all = self.prover.both(all, self.prover.equal(self.supposed(left, ty, self.lowering.rooted(ty, i)), self.supposed(right, ty, self.lowering.rooted(ty, i))));
+                    continue;
+                }
                 all = self.prover.both(all, self.identical(left.shifted(field.offset), right.shifted(field.offset), field.ty));
             }
             return all;
@@ -2779,7 +2847,7 @@ impl Verifier {
             self.handing(inst);
         }
         self.returned(inst);
-        if self.live && self.lowering.views.len != 0 {
+        if self.live && self.heeding {
             self.vouch(self.spot(inst.to), inst.ty, true, inst.at);
         }
     }
@@ -2919,12 +2987,12 @@ impl Verifier {
                 depth += 1;
             } else if inst.kind == Inst::END {
                 depth -= 1;
-            } else if inst.writes() || inst.kind == Inst::NUMBER || inst.kind == Inst::RELATE || inst.kind == Inst::TYPEOF || inst.kind == Inst::LENGTH || inst.kind == Inst::BIND || inst.kind == Inst::EVERY || inst.kind == Inst::COUNT {
+            } else if inst.writes() || inst.kind == Inst::NUMBER || inst.kind == Inst::RELATE || inst.kind == Inst::TYPEOF || inst.kind == Inst::LENGTH || inst.kind == Inst::BIND || inst.kind == Inst::EVERY || inst.kind == Inst::COUNT || inst.kind == Inst::IDEAL {
                 self.clear(inst.to.slot, 0, FAR);
                 if inst.kind == Inst::ADDRESS {
                     self.expose(inst.from.slot);
                 }
-            } else if inst.kind == Inst::TAG && inst.count == 0 {
+            } else if (inst.kind == Inst::TAG || inst.kind == Inst::IDEALIZE) && inst.count == 0 {
                 self.clear(inst.pointer.slot, 0, FAR);
             }
             let level: usize = if inst.kind == Inst::TAG || inst.kind == Inst::SHARE || inst.kind == Inst::REHOUSE { STIRRED } else { self.reaching(start, at, inst, &mut wipes) };
@@ -2998,9 +3066,10 @@ impl Verifier {
     }
 
     mut method& reaching(start: usize, at: usize, inst: Inst, wipes: &mut Vec(Wipe)) -> usize {
-        if inst.kind == Inst::STORE {
+        if inst.kind == Inst::STORE || (inst.kind == Inst::IDEALIZE && inst.count == 1) {
             self.spill(self.spot(inst.pointer), self.lowering.evaluator.types.pointer_size);
-            return if self.confines(start, at, inst.pointer, inst.offset, inst.size, usize::MAX, wipes) { STORED } else { SPILLED };
+            let size = if inst.kind == Inst::STORE { inst.size } else { self.extent(inst.ty) };
+            return if self.confines(start, at, inst.pointer, inst.offset, size, usize::MAX, wipes) { STORED } else { SPILLED };
         }
         if inst.kind != Inst::CALL && inst.kind != Inst::OP {
             return CALM;

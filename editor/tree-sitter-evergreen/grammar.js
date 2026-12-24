@@ -800,7 +800,9 @@ module.exports = grammar({
 
     field_declaration_list: ($) => seq('{', repeat($.field_declaration), '}'),
 
+    // `ideal exact: Integer;` is a field only propositions read.
     field_declaration: ($) => seq(
+      optional($.ideal),
       field('name', alias($.identifier, $.field_identifier)),
       ':',
       field('type', $._expression),

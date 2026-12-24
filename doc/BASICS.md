@@ -927,7 +927,9 @@ A file is a module. `use std::map::HashMap;` names one item and
 Items are `type Name = ...;`, `const NAME = ...;`, `fn`, `ideal fn` and
 `impl Name { ... }`. A struct holds its fields, then its facts in a `where`.
 Its members go in an `impl`: a separate item for a named type, or straight
-after the type inside an ideal fn.
+after the type inside an ideal fn. A field written `ideal count: Integer;`
+is read only by propositions, takes no memory and makes no code (see
+`doc/LOGIC.md`).
 
 `#[no_inline]` before a `fn` or a method keeps it a call. It is the only
 attribute.
