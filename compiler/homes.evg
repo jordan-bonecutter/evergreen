@@ -11,6 +11,9 @@ type Homes = struct {
     returned: Vec(usize);
     opened: Vec(usize);
     loops: Vec(Span);
+    openers: Vec(usize);
+    earliest: Vec(usize);
+    arms: Vec(usize);
     at: usize;
     heads: Vec(usize);
     held: Vec(usize);
@@ -47,6 +50,9 @@ impl Homes {
             returned: Vec(usize)::new(),
             opened: Vec(usize)::new(),
             loops: Vec(Span)::new(),
+            openers: Vec(usize)::new(),
+            earliest: Vec(usize)::new(),
+            arms: Vec(usize)::new(),
             at: 0,
             heads: Vec(usize)::new(),
             held: Vec(usize)::new(),
@@ -80,6 +86,10 @@ impl Homes {
 
     mut method& assign(routine: &Routine, arguments: &Vec(Sized), count: usize, all: usize) {
         self.survey(routine, arguments);
+        if self.loops.len != 0 {
+            self.nest(routine);
+            self.carry(routine, arguments);
+        }
         self.widen();
         self.doom(routine);
         self.fixed = Vec(usize)::filled(routine.insts.len, routine.insts.len + 1);
@@ -245,6 +255,122 @@ impl Homes {
     method& brief(slot: usize, at: usize) -> bool {
         let home = self.slots.try_index(slot).unwrap();
         home.width != 0 && home.first == at && home.last == at + 1
+    }
+
+    mut method& nest(routine: &Routine) {
+        self.openers.clear();
+        self.earliest = Vec(usize)::filled(UNSEEN, routine.insts.len);
+        self.arms = Vec(usize)::filled(UNSEEN, routine.insts.len);
+        for at in 0..routine.insts.len {
+            let inst = routine.insts.index(at);
+            let kind = inst.kind;
+            self.openers.push(if self.opened.len == 0 { UNSEEN } else { *self.opened.last() });
+            if kind == Inst::BRANCH && inst.number < self.opened.len {
+                let target = self.earliest.try_index(*self.opened.try_index(self.opened.len - 1 - inst.number).unwrap()).unwrap();
+                *target = usize::min(*target, at);
+            } else if kind == Inst::BLOCK || kind == Inst::LOOP || kind == Inst::IF {
+                self.opened.push(at);
+            } else if (kind == Inst::ELSE || kind == Inst::END) && self.opened.len != 0 {
+                let arm = self.arms.try_index(*self.opened.last()).unwrap();
+                if *arm == UNSEEN {
+                    *arm = at;
+                } else {
+                    *self.arms.try_index(*arm).unwrap() = at;
+                }
+                if kind == Inst::END {
+                    self.opened.pop();
+                }
+            }
+        }
+        self.opened.clear();
+    }
+
+    mut method& carry(routine: &Routine, arguments: &Vec(Sized)) {
+        for slot in 0..self.slots.len {
+            let first = self.slots[slot].first;
+            let last = self.slots[slot].last;
+            if self.slots[slot].width == 0 || first >= last || *self.openers.try_index(first).unwrap() == UNSEEN || last <= self.arm(first) {
+                continue;
+            }
+            let start = *self.openers.try_index(first).unwrap();
+            let depth: usize = 0;
+            while start != UNSEEN && (routine.insts.try_index(start).unwrap().kind != Inst::LOOP || *self.arms.try_index(start).unwrap() <= last) {
+                start = *self.openers.try_index(start).unwrap();
+                depth += 1;
+            }
+            if start != UNSEEN && depth != 0 && self.unwritten(routine, arguments, slot, first, last, start, depth) {
+                self.slots[slot].first = start;
+                self.slots[slot].last = *self.arms.try_index(start).unwrap();
+            }
+        }
+    }
+
+    method& arm(at: usize) -> usize {
+        let end = *self.arms.try_index(*self.openers.try_index(at).unwrap()).unwrap();
+        if end < at { *self.arms.try_index(end).unwrap() } else { end }
+    }
+
+    method& unwritten(routine: &Routine, arguments: &Vec(Sized), slot: usize, first: usize, last: usize, start: usize, depth: usize) -> bool {
+        let done = true;
+        let kinds = Vec(usize)::new();
+        let entries = Vec(bool)::new();
+        let thens = Vec(bool)::new();
+        let exits = Vec(bool)::new();
+        let outer_thens = Vec(bool)::filled(false, depth);
+        let outer_exits = Vec(bool)::filled(true, depth);
+        for at in first + 1..last + 1 {
+            let inst = routine.insts.try_index(at).unwrap();
+            if !done && reads(inst, arguments, slot) {
+                return true;
+            }
+            if inst.writes() && inst.to.slot == slot {
+                done = true;
+            }
+            let enclosing = (inst.kind == Inst::ELSE || inst.kind == Inst::END) && kinds.len == 0;
+            if enclosing && outer_exits.len == 0 {
+                return true;
+            }
+            if inst.opens() {
+                kinds.push(inst.kind);
+                entries.push(done);
+                thens.push(true);
+                exits.push(true);
+            } else if enclosing && inst.kind == Inst::ELSE {
+                *outer_thens.try_index(outer_thens.len - 1).unwrap() = done;
+                done = false;
+            } else if enclosing {
+                let opener = *self.openers.try_index(at).unwrap();
+                let kind = routine.insts.try_index(opener).unwrap().kind;
+                let then = outer_thens.pop().unwrap();
+                let exit = outer_exits.pop().unwrap();
+                done = done && if kind == Inst::IF { then } else if kind == Inst::BLOCK { exit && *self.earliest.try_index(opener).unwrap() > first } else { false };
+                if done && *self.openers.try_index(opener).unwrap() == start {
+                    return false;
+                }
+            } else if inst.kind == Inst::ELSE {
+                *thens.try_index(thens.len - 1).unwrap() = done;
+                done = *entries.try_index(entries.len - 1).unwrap();
+                *kinds.try_index(kinds.len - 1).unwrap() = Inst::ELSE;
+            } else if inst.kind == Inst::END {
+                let kind = kinds.pop().unwrap();
+                let entry = entries.pop().unwrap();
+                let then = thens.pop().unwrap();
+                let exit = exits.pop().unwrap();
+                done = if kind == Inst::LOOP { entry } else if kind == Inst::IF { done && entry } else if kind == Inst::ELSE { done && then } else { done && exit };
+            } else if inst.kind == Inst::BRANCH {
+                if inst.number < kinds.len {
+                    let target = exits.try_index(kinds.len - 1 - inst.number).unwrap();
+                    *target = *target && done;
+                } else if inst.number - kinds.len < outer_exits.len {
+                    let target = outer_exits.try_index(outer_exits.len - 1 - (inst.number - kinds.len)).unwrap();
+                    *target = *target && done;
+                }
+                done = true;
+            } else if inst.kind == Inst::RETURN || (inst.kind == Inst::CALL && *self.busy.try_index(at).unwrap() == 0) {
+                done = true;
+            }
+        }
+        false
     }
 
     mut method& widen() {
@@ -536,6 +662,21 @@ impl Homes {
         home.last = self.at;
         home.weight += bit(usize::min(self.depth, 8) * 3) as usize;
     }
+}
+
+fn reads(inst: &Inst, arguments: &Vec(Sized), slot: usize) -> bool {
+    let kind = inst.kind;
+    if kind == Inst::OP || kind == Inst::CALL {
+        for i in 0..inst.count {
+            if arguments.try_index(inst.list + i).unwrap().place.slot == slot {
+                return true;
+            }
+        }
+        return false;
+    }
+    let pointer = kind == Inst::LOAD || kind == Inst::OFFSET || kind == Inst::STORE || kind == Inst::ELEMENT || kind == Inst::SELECT;
+    let from = (kind == Inst::COPY && inst.size != 0) || kind == Inst::STORE || kind == Inst::ELEMENT || kind == Inst::SELECT || kind == Inst::IF || kind == Inst::RETURN;
+    (pointer && inst.pointer.slot == slot) || (from && inst.from.slot == slot)
 }
 
 fn touches(inst: &Inst, arguments: &Vec(Sized), slot: usize) -> bool {
