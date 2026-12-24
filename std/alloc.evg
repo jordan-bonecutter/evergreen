@@ -105,6 +105,10 @@ impl Allocator for Global {
     }
 }
 
+fn block(data: owned(array_head(u8 | (), n: ideal bytes)), bytes: usize) -> Block ensures result.bytes == bytes {
+    Block { bytes: bytes, data: data }
+}
+
 fn span(count: usize, size: usize) -> usize {
     let bytes = count * size;
     if size != 0 && bytes / size != count {
@@ -126,13 +130,13 @@ ideal fn resize(T: type, A: type) -> fn {
             if !got.ok {
                 out_of_memory();
             }
-            items.data = got.unwrap().data as owned(array_head(T | ()));
+            items.data = got.unwrap().data as owned(array_head(T | (), n: ideal count));
         } else {
             let got = items.alloc.try_resize(Block { bytes: items.capacity * size_of(T), data: items.data as owned(array_head(T | ())) as owned(array_head(u8 | ())) }, bytes);
             if !got.ok {
                 out_of_memory();
             }
-            items.data = got.unwrap().data as owned(array_head(T | ()));
+            items.data = got.unwrap().data as owned(array_head(T | (), n: ideal count));
         }
         items.capacity = count;
     }
@@ -151,15 +155,17 @@ ideal fn vacate(T: type) -> fn {
 }
 
 ideal fn free(T: type, A: type) -> fn {
-    fn(alloc: A, data: () | owned(array_head(T | (), n: ideal n)), n: usize) where n == 0 <=> typeof(data) == () by {trustme} {
-        if n != 0 {
-            alloc.free(Block { bytes: n * size_of(T), data: data as owned(array_head(T | ())) as owned(array_head(u8 | ())) });
+    fn(alloc: A, data: () | owned(array_head(T | (), n: ideal n)), n: usize) where n == 0 <=> typeof(data) == () {
+        if n == 0 {
+            let nothing = data as ();
+        } else {
+            alloc.free(block(data as owned(array_head(T | ())) as owned(array_head(u8 | ())), n * size_of(T)));
         }
     }
 }
 
 ideal fn make(T: type) -> fn {
-    fn(value: T) -> owned(T) by {trustme} {
+    fn(value: T) -> owned(T) {
         let memory = allocate(size_of(T)) as owned(T | ());
         *memory = value;
         memory as owned(T)
@@ -167,7 +173,7 @@ ideal fn make(T: type) -> fn {
 }
 
 ideal fn unmake(T: type) -> fn {
-    fn(memory: owned(T)) -> T by {trustme} {
+    fn(memory: owned(T)) -> T {
         let hole = memory as owned(T | ());
         let value = *hole as T;
         release(hole as owned(array_head(u8 | ())), size_of(T));

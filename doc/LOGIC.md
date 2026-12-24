@@ -730,6 +730,42 @@ view, and nothing is known of a value read through a view except its range,
 so no proof depends on byte order. Code whose meaning does depend on it says
 so in a `where`: `machine::has::LITTLE_ENDIAN`, as `std::zlib`'s `word` does.
 
+### Owned memory
+
+Memory that is owned and holds nothing can be owned as something else of
+exactly its bytes, which is how an allocator's bytes become a `T` and go
+back:
+
+```evg
+let memory = allocate(size_of(T)) as owned(T | ());
+let items = block.data as owned(array_head(T | (), n: ideal count));
+release(hole as owned(array_head(u8 | ())), size_of(T));
+```
+
+`owned(A | ())` and `owned(array_head(A | ()))` cast to `owned(B | ())` and
+`owned(array_head(B | (), n: ideal count))` for any `A` and `B`. The
+obligation is that the bytes are the same number, `items * size_of(A) ==
+count * size_of(B)`, with a count that is not negative (the same `cannot
+prove these items are exactly the bytes ...`). A run of `B` says its count
+unless `B` is one byte. Everything in the result is `()`: what the memory
+held is forgotten, as `std::mem::forget` forgets, and nothing can be read
+until it is written. Two smaller casts complete it: `owned(T) as owned(T |
+())`, which holds a `T`, and `owned(T | ()) as owned(T)`, which must be proven
+to.
+
+Why it is sound: the cast consumes the only pointer to the memory, so nothing
+else sees it change type; nothing is read as the new type before a write of
+that type, so no bit pattern is trusted and `A` and `B` need not be any-bytes;
+and the byte count is exact, so the memory goes back to its allocator with
+the size it came with. The cast also tells the solver that the bytes fit in
+a `usize`, which is true of every machine's memory. Alignment is not assumed
+of the allocator: the cast is refused unless the machine says
+`machine::has::UNALIGNED`, as both do. A machine that faults on an unaligned
+read would need the allocator's alignment as a fact of `Block`, and the cast
+to prove it.
+
+`std::alloc::make`, `unmake` and `free` are these casts and nothing else.
+
 ## Floats
 
 In a proposition two floats may only be the same value (`==`, the same bits,
