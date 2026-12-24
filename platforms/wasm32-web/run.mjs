@@ -1,6 +1,7 @@
 #!/usr/bin/env -S node --no-warnings
 import { readFile } from 'node:fs/promises';
 import process from 'node:process';
+import { pathToFileURL } from 'node:url';
 import { run } from './evergreen.mjs';
 
 const [program, script] = process.argv.slice(2);
@@ -71,6 +72,9 @@ class Element {
         siblings?.splice(siblings.indexOf(this), 1);
         this.parentNode = null;
     }
+    scrollIntoView() {
+        say(`reveal ${this.name}`);
+    }
     remove() {
         say(`remove ${this.name}`);
         this.detach();
@@ -118,6 +122,10 @@ elements.push(root);
 
 const intervals = new Map();
 const host = {
+    fetch: (path) => readFile(new URL(path, pathToFileURL(program))).then(
+        (bytes) => new Response(bytes),
+        () => new Response(null, { status: 404 }),
+    ),
     Event: class {
         constructor(type) {
             this.type = type;
