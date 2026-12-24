@@ -2547,7 +2547,7 @@ impl Lowering {
             }
             self.emit(Inst::about(Inst::SHARE, target, Inst::STORED), target.ty, at);
         }
-        if size != 0 || !(target.indirect || value.indirect) {
+        if size != 0 || !(target.indirect || value.indirect) || self.owning(value.ty) {
             self.write(target, value, size, at);
         }
         self.label(target, value.ty, at);
@@ -3799,8 +3799,13 @@ impl Lowering {
             if !self.narrows(value.ty, target) {
                 self.fail(at, "`{self.show(value.ty)}` and `{self.show(target)}` differ in size");
             }
+            let held = value;
+            if value.indirect && self.size(target, at) == 0 {
+                held = self.temp(value.ty, at);
+                self.store(held, value, at);
+            }
             let member = self.temp(target, at);
-            self.store(member, value.member(target), at);
+            self.store(member, held.member(target), at);
             return member;
         }
         let changed = self.temp(target, at);
