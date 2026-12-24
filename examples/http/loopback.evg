@@ -2,10 +2,12 @@ use platform::system::exit;
 use platform::system::fork;
 use platform::system::wait4;
 use std::buf_reader::BufReader;
+use std::io_error::IoError;
 use std::net::socket_addr::SocketAddr;
 use std::net::tcp_listener::TcpListener;
 use std::net::tcp_stream::TcpStream;
 use std::read::Read;
+use std::result::Result;
 use std::write::Write;
 
 const BYTES = 3000000;
@@ -68,20 +70,12 @@ fn serve(listener: &TcpListener) -> bool {
 }
 
 fn free_port() -> SocketAddr {
-    let bound = TcpListener::bind(SocketAddr::loopback(0));
-    if !bound.ok {
-        panic("bind: {bound.error()}");
-    }
-    bound.unwrap().local_addr().or(SocketAddr::loopback(0))
+    TcpListener::bind(SocketAddr::loopback(0))
+        .and_then(fn(listener: TcpListener) -> Result<SocketAddr, IoError> { listener.local_addr() })
+        .or(SocketAddr::loopback(0))
 }
 
-fn main() {
-    print("{SocketAddr::parse("10.0.0.7:8080").unwrap()}\n");
-    let bound = TcpListener::bind(SocketAddr::loopback(0));
-    if !bound.ok {
-        panic("bind: {bound.error()}");
-    }
-    let listener = bound.unwrap();
+fn exchanged(listener: TcpListener) {
     let address = listener.local_addr().or(SocketAddr::loopback(0));
     let child = fork();
     if child == 0 {
@@ -99,4 +93,11 @@ fn main() {
     if !taken.ok {
         print("a taken port fails: {taken.error()}\n");
     }
+}
+
+fn main() {
+    print("{SocketAddr::parse("10.0.0.7:8080").unwrap()}\n");
+    TcpListener::bind(SocketAddr::loopback(0))
+        .map(exchanged)
+        .or_with(fn(error: IoError) { eprint("bind: {error}\n"); exit(1); });
 }
