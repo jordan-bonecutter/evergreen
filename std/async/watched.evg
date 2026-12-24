@@ -1,0 +1,49 @@
+use platform::epoll::NON_BLOCKING;
+use platform::epoll::SET_STATUS;
+use platform::epoll::WOULD_BLOCK;
+use platform::epoll::fcntl;
+use std::async::context::Context;
+use std::io_error::IoError;
+use std::net::socket::Socket;
+use std::result::Result;
+
+type Watched = struct {
+    socket: Socket;
+    watcher: Option(usize);
+};
+
+impl Watched {
+    fn new(socket: Socket) -> Result<Watched, IoError> {
+        let failed = IoError::check(fcntl(socket.descriptor, SET_STATUS, NON_BLOCKING));
+        if failed.is_some() {
+            return Result<Watched, IoError>::err(failed.unwrap());
+        }
+        Result<Watched, IoError>::ok(Self::of(socket))
+    }
+
+    fn of(socket: Socket) -> Self {
+        Self { socket: socket, watcher: Option(usize)::none() }
+    }
+
+    mut method& settle<T>(context: &mut Context, done: Result<T, IoError>) -> Option(Result<T, IoError>) {
+        if done is Ok {
+            return Option(Result<T, IoError>)::some(done);
+        }
+        let error = done.error();
+        if error.code != WOULD_BLOCK {
+            return Option(Result<T, IoError>)::some(Result<T, IoError>::err(error));
+        }
+        context.wake_on(self.socket.descriptor, &mut self.watcher);
+        Option(Result<T, IoError>)::none()
+    }
+
+    mut method& receive(context: &mut Context, into: &mut array_head(u8, n: ideal room), room: usize) -> Option(Result<usize, IoError>) {
+        let received = self.socket.receive(into, room);
+        self.settle(context, received)
+    }
+
+    mut method& send(context: &mut Context, bytes: str) -> Option(Result<usize, IoError>) {
+        let sent = self.socket.send(bytes);
+        self.settle(context, sent)
+    }
+}

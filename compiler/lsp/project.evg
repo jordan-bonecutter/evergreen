@@ -1,10 +1,10 @@
 use evaluator::Evaluator;
+use lsp::documents::Documents;
 use options::default_home;
 use path::join;
 use path::parent;
 use roots::Roots;
 use std::fs::is_file;
-use std::fs::read_file;
 
 type Project = struct {
     home: str;
@@ -12,9 +12,9 @@ type Project = struct {
 };
 
 impl Project {
-    fn of(path: str) -> Self {
+    fn of(path: str, documents: &Documents) -> Self {
         let home = home_of(path);
-        Self { home: home, main: main_of(path, home) }
+        Self { home: home, main: main_of(path, home, documents) }
     }
 
     method& evaluator(path: str) -> Evaluator {
@@ -31,6 +31,10 @@ impl Project {
     }
 }
 
+fn key_of(path: str, documents: &Documents) -> str {
+    Project::of(path, documents).main.or(path)
+}
+
 fn home_of(path: str) -> str {
     let directory = parent(path);
     while directory.len != 0 && !is_file(join(directory, "core/prelude.evg")) {
@@ -39,8 +43,8 @@ fn home_of(path: str) -> str {
     if directory.len == 0 { default_home() } else { directory }
 }
 
-fn main_of(path: str, home: str) -> Option(str) {
-    if defines_main(path) {
+fn main_of(path: str, home: str, documents: &Documents) -> Option(str) {
+    if defines_main(documents.contents(path).as_str()) {
         return Option(str)::some(path);
     }
     let directory = parent(path);
@@ -54,7 +58,6 @@ fn main_of(path: str, home: str) -> Option(str) {
     Option(str)::none()
 }
 
-fn defines_main(path: str) -> bool {
-    let text = read_file(path).or(String::new());
-    text.as_str().starts_with("fn main(") || text.as_str().find_str("\nfn main(").is_some()
+fn defines_main(text: str) -> bool {
+    text.starts_with("fn main(") || text.find_str("\nfn main(").is_some()
 }

@@ -1,0 +1,229 @@
+use borrows::Borrows;
+use lexer::is_letter;
+use lowering::Lowering;
+use lsp::documents::Documents;
+use lsp::scan::scan;
+use lsp::scan::word_position;
+use node::*;
+use std::map::HashMap;
+use type_info::TypeInfo;
+
+type Notes = struct {
+    lowering: &Lowering;
+    documents: &Documents;
+    lines: String;
+    seen: HashMap(str, bool);
+    types: HashMap(usize, usize);
+    calls: HashMap(usize, usize);
+    reached: HashMap(usize, bool);
+};
+
+impl Notes {
+    mut method& add(line: String) {
+        let key = line.leak().as_str();
+        if !self.seen.contains(&key) {
+            self.lines.push_str(key);
+            self.seen.insert(key, true);
+        }
+    }
+
+    method& watched(at: usize) -> bool {
+        at != 0 && self.documents.find(self.lowering.evaluator.sources.file_at(at).path).is_some()
+    }
+
+    method& place(at: usize) -> String {
+        let file = self.lowering.evaluator.sources.file_at(at);
+        "{file.path}\t{at - file.start}"
+    }
+
+    mut method& typings() {
+        for i in 0..self.lowering.watch.typed.len {
+            let typed = *self.lowering.watch.typed.try_index(i).unwrap();
+            if self.types.get(&typed.at).is_none() {
+                self.types.insert(typed.at, typed.ty);
+            }
+            if self.watched(typed.at) {
+                self.add("T\t{self.place(typed.at)}\t{self.lowering.show(typed.ty)}\n");
+            }
+        }
+    }
+
+    mut method& calls() {
+        for i in 0..self.lowering.watch.called.len {
+            let called = *self.lowering.watch.called.try_index(i).unwrap();
+            if self.calls.get(&called.at).is_none() {
+                self.calls.insert(called.at, called.function);
+            }
+            let declared = self.declaration(called.function).at;
+            if self.watched(called.at) && declared != 0 {
+                self.reached.insert(called.function, true);
+                self.add("C\t{self.place(called.at)}\t{self.place(declared)}\n");
+                let declaration = self.declaration(called.function);
+                if declaration.trusted || declaration.ideal {
+                    self.add("F\t{self.place(called.at)}\t{if declaration.trusted { "trusted" } else { "ideal" }}\n");
+                }
+            }
+        }
+    }
+
+    method& declaration(function: usize) -> declaration::Declaration {
+        *self.lowering.evaluator.tree.declarations.try_index(self.lowering.evaluator.functions.try_index(function).unwrap().declaration).unwrap()
+    }
+
+    mut method& bindings() {
+        let tree = &self.lowering.evaluator.tree;
+        for node in 0..tree.nodes.len {
+            let found = *tree.nodes.try_index(node).unwrap();
+            if found.kind == LET && self.watched(found.at) && Let::of(&found).annotation == NONE {
+                let binding = Let::of(&found);
+                let ty = self.types.get(&tree.nodes.try_index(binding.value).unwrap().at);
+                let file = self.lowering.evaluator.sources.file_at(found.at);
+                let from = found.at - file.start;
+                if ty.is_some() && file.text.try_after(from).unwrap().starts_with("let ") {
+                    let end = word_position(file.text, from + 4, binding.name) + binding.name.len;
+                    self.add("L\t{file.path}\t{end}\t{self.lowering.show(*ty.unwrap())}\n");
+                }
+            }
+        }
+    }
+
+    mut method& arguments() {
+        let tree = &self.lowering.evaluator.tree;
+        for node in 0..tree.nodes.len {
+            let found = *tree.nodes.try_index(node).unwrap();
+            if found.kind == CALL && self.watched(found.at) && self.opens_call(found.at) {
+                let function = self.calls.get(&found.at);
+                if function.is_some() {
+                    self.argument_names(Call::of(&found), *function.unwrap(), found.at);
+                }
+            }
+        }
+    }
+
+    method& opens_call(at: usize) -> bool {
+        let file = self.lowering.evaluator.sources.file_at(at);
+        at - file.start < file.text.len && file.text[at - file.start] == '('
+    }
+
+    mut method& argument_names(call: Call, function: usize, at: usize) {
+        let tree = &self.lowering.evaluator.tree;
+        let declaration = self.declaration(function);
+        let skipped: usize = if tree.nodes.try_index(call.callee).unwrap().kind == FIELD { 1 } else { 0 };
+        let count = tree.count(call.arguments);
+        let names = String::new();
+        let shown = false;
+        for i in 0..count {
+            let name = if i + skipped < tree.count(declaration.parameters) { self.lowering.evaluator.binding(declaration.parameters, i + skipped).name } else { "" };
+            let given = self.spelled(self.lowering.evaluator.binding(call.arguments, i).value);
+            let hidden = name.len == 0 || name == "self" || declaration.name.len == 0 || declaration.name[0] >= 'A' && declaration.name[0] <= 'Z' || given.ends_with(name) || declaration.name.ends_with(name) || count == 1 && declaration.name.starts_with(name);
+            names.push_str(if i == 0 { "" } else { "," });
+            names.push_str(if hidden { "" } else { name });
+            shown = shown || !hidden;
+        }
+        if shown {
+            self.add("P\t{self.place(at)}\t{names}\n");
+        }
+    }
+
+    method& spelled(node: usize) -> str {
+        let found = *self.lowering.evaluator.tree.nodes.try_index(node).unwrap();
+        if found.kind == NAME {
+            return Named::of(&found).name;
+        }
+        if found.kind == FIELD {
+            return Access::of(&found).name;
+        }
+        if found.kind == BORROW {
+            return self.spelled(Borrow::of(&found).operand);
+        }
+        ""
+    }
+
+    mut method& writes(borrows: &Borrows) {
+        for function in 0..self.lowering.evaluator.functions.len {
+            let declared = self.declaration(function);
+            let index = if function < self.lowering.indexes.len { *self.lowering.indexes.try_index(function).unwrap() } else { Option(usize)::none() };
+            if declared.at != 0 && !declared.ideal && index.is_some() && index.unwrap() < borrows.summaries.len && (self.watched(declared.at) || self.reached.contains(&function)) && self.spelled_out(declared.at) {
+                let written = self.written(borrows, index.unwrap());
+                if written.len() != 0 {
+                    self.add("W\t{self.place(declared.at)}\t{written}\n");
+                }
+            }
+        }
+    }
+
+    method& spelled_out(at: usize) -> bool {
+        let file = self.lowering.evaluator.sources.file_at(at);
+        let text = file.text.try_after(at - file.start).unwrap();
+        text.starts_with("fn ") || text.starts_with("method") || text.starts_with("mut method") || text.starts_with("ideal ")
+    }
+
+    method& written(borrows: &Borrows, index: usize) -> String {
+        let shown = String::new();
+        let routine = self.lowering.program.routines.try_index(index).unwrap();
+        let summary = borrows.summaries.try_index(index).unwrap();
+        for slot in 0..routine.slots.len {
+            let storage = *routine.slots.try_index(slot).unwrap();
+            if storage.incoming.is_some() && borrows.written(index, slot) && storage.name.len != 0 && is_letter(storage.name[0]) {
+                let part = self.parts(storage.name, storage.ty, borrows.words(index, slot), borrows.through(index, slot), borrows.word_size);
+                shown.push_str(if shown.len() == 0 { "" } else { ", " });
+                shown.push_str(part.as_str());
+            }
+        }
+        shown
+    }
+
+    method& parts(name: str, ty: usize, words: usize, through: usize, word_size: usize) -> String {
+        let types = &self.lowering.evaluator.types;
+        let info = *types.all.try_index(ty).unwrap();
+        let pointee = if info.kind == TypeInfo::REF { *types.all.try_index(info.of).unwrap() } else { info };
+        if pointee.kind != TypeInfo::STRUCT || word_size == 0 || words == usize::MAX {
+            return "*{name}";
+        }
+        let direct = Vec(str)::new();
+        let deep = Vec(str)::new();
+        let sized: usize = 0;
+        for i in 0..pointee.fields.count {
+            let field = types.field(pointee.fields, i);
+            let size = types.all.try_index(field.ty).unwrap().size;
+            sized += if size == 0 { 0 } else { 1 };
+            if touches(words, field.offset, size, word_size) {
+                direct.push(field.name);
+            }
+            if through != usize::MAX && touches(through, field.offset, size, word_size) {
+                deep.push(field.name);
+            }
+        }
+        let shown = String::new();
+        for i in 0..direct.len {
+            shown.push_str(if shown.len() == 0 { "" } else { ", " });
+            shown.push_str("{name}.{direct[i]}".as_str());
+        }
+        let whole = through == usize::MAX || deep.len == sized;
+        for i in 0..deep.len {
+            if !whole {
+                shown.push_str(if shown.len() == 0 { "" } else { ", " });
+                shown.push_str("what {name}.{deep[i]} reaches".as_str());
+            }
+        }
+        if whole && through != 0 {
+            shown.push_str(if shown.len() == 0 { "" } else { ", " });
+            shown.push_str("what {name} reaches".as_str());
+        }
+        if shown.len() == 0 { "*{name}" } else { shown }
+    }
+}
+
+fn touches(words: usize, offset: usize, size: usize, word_size: usize) -> bool {
+    if word_size == 0 || size == 0 {
+        return false;
+    }
+    let first = offset / word_size;
+    let last = (offset + size - 1) / word_size;
+    for word in first..last + 1 {
+        if word < 64 && (words >> word) & 1 != 0 {
+            return true;
+        }
+    }
+    false
+}

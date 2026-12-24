@@ -1,0 +1,84 @@
+use lsp::json::array;
+use lsp::location::Location;
+use lsp::scan::is_word_byte;
+use lsp::scan::past;
+use std::str::is_space;
+
+fn selection_ranges(path: str, text: str, cursors: &Vec(usize)) -> String {
+    let shown = Vec(String)::new();
+    for i in 0..cursors.len {
+        shown.push(selection(path, text, cursors[i]));
+    }
+    array(&shown)
+}
+
+fn selection(path: str, text: str, cursor: usize) -> String {
+    let spans = Vec(usize)::new();
+    let start = cursor;
+    while start > 0 && is_word_byte(text, start - 1) {
+        start -= 1;
+    }
+    let end = cursor;
+    while is_word_byte(text, end) {
+        end += 1;
+    }
+    if end > start {
+        spans.push(start);
+        spans.push(end);
+    }
+    let pairs = enclosing(text, cursor);
+    for i in 0..pairs.len / 2 {
+        let open = *pairs.try_index(2 * i).unwrap();
+        let close = *pairs.try_index(2 * i + 1).unwrap();
+        let inner_start = open + 1;
+        while inner_start < close && is_space(text[inner_start]) {
+            inner_start += 1;
+        }
+        let inner_end = close;
+        while inner_end > inner_start && is_space(text[inner_end - 1]) {
+            inner_end -= 1;
+        }
+        spans.push(inner_start);
+        spans.push(inner_end);
+        spans.push(open);
+        spans.push(usize::min(close + 1, text.len));
+    }
+    spans.push(0);
+    spans.push(text.len);
+    let nested = String::new();
+    let last_start = text.len + 1;
+    let last_end: usize = 0;
+    let i = spans.len / 2;
+    while i > 0 {
+        i -= 1;
+        let from = *spans.try_index(2 * i).unwrap();
+        let to = *spans.try_index(2 * i + 1).unwrap();
+        if !(from == last_start && to == last_end) {
+            let range = Location::within(path, text, from, 0).range_to(&Location::within(path, text, to, 0));
+            nested = if nested.len() == 0 { "\{\"range\":{range}\}" } else { "\{\"range\":{range},\"parent\":{nested}\}" };
+            last_start = from;
+            last_end = to;
+        }
+    }
+    nested
+}
+
+fn enclosing(text: str, cursor: usize) -> Vec(usize) {
+    let opens = Vec(usize)::new();
+    let pairs = Vec(usize)::new();
+    let at: usize = 0;
+    while at < text.len {
+        let byte = text[at];
+        if byte == '{' || byte == '(' || byte == '[' {
+            opens.push(at);
+        } else if (byte == '}' || byte == ')' || byte == ']') && opens.len != 0 {
+            let open = opens.pop().unwrap();
+            if open < cursor && cursor <= at {
+                pairs.push(open);
+                pairs.push(at);
+            }
+        }
+        at = if byte == '"' || byte == '/' || byte == '\'' { past(text, at) } else { at + 1 };
+    }
+    pairs
+}

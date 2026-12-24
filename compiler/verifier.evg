@@ -12,6 +12,7 @@ use fork::Fork;
 use giant::Giant;
 use hull::Hull;
 use inst::Inst;
+use knowledge::knowledge;
 use inst::little_endian;
 use object::Object;
 use integer::Integer128;
@@ -92,6 +93,8 @@ type Verifier = struct {
     lives: Lives;
     erased: bool;
     heeding: bool;
+    probe: usize;
+    step: usize;
 };
 
 impl Verifier {
@@ -174,10 +177,19 @@ impl Verifier {
             wraps: Vec(Wrap)::new(),
             erased: false,
             heeding: false,
+            probe: 0,
+            step: 0,
         }
     }
 
     mut method& all() {
+        if self.probe != 0 {
+            let probed = self.probed();
+            if probed.is_some() {
+                self.verify(probed.unwrap());
+            }
+            return;
+        }
         for index in 0..self.lowering.program.routines.len {
             if !self.proven(index) && self.wanted(index) {
                 self.lowering.serving = index;
@@ -185,6 +197,37 @@ impl Verifier {
             }
             self.strip(index);
         }
+    }
+
+    method& probed() -> Option(usize) {
+        let found = Option(usize)::none();
+        let closest: usize = 0;
+        let file = self.lowering.evaluator.sources.file_at(self.probe).start;
+        for index in 0..self.lowering.program.routines.len {
+            let function = *self.lowering.queue.try_index(index).unwrap();
+            let declared = self.lowering.evaluator.tree.declarations.try_index(self.lowering.evaluator.functions.try_index(function).unwrap().declaration).unwrap().at;
+            if declared >= file && declared <= self.probe && declared > closest && self.stop(index) != usize::MAX {
+                closest = declared;
+                found = Option(usize)::some(index);
+            }
+        }
+        found
+    }
+
+    method& stop(index: usize) -> usize {
+        let insts = &self.lowering.program.routines.try_index(index).unwrap().insts;
+        let file = self.lowering.evaluator.sources.file_at(self.probe);
+        let end = file.start + file.text.len;
+        let stop: usize = usize::MAX;
+        let nearest = end + 1;
+        for i in 0..insts.len {
+            let at = insts.try_index(i).unwrap().at;
+            if at >= self.probe && at < nearest {
+                nearest = at;
+                stop = i;
+            }
+        }
+        stop
     }
 
     mut method& itemed(index: usize, at: usize, count: usize) -> bool {
@@ -387,8 +430,16 @@ impl Verifier {
             self.admit(index);
         }
         let limit: usize = PRUNED;
+        let stop: usize = if self.probe != 0 { self.stop(index) } else { usize::MAX };
         for i in 0..self.lowering.program.routines.try_index(index).unwrap().insts.len {
             let inst = *self.lowering.program.routines.try_index(index).unwrap().insts.try_index(i).unwrap();
+            self.step = i;
+            if i == stop {
+                if self.live {
+                    eprint(knowledge(self, inst.at));
+                }
+                return;
+            }
             if inst.opens() {
                 self.open(inst, i);
             } else if inst.kind == Inst::ELSE {
@@ -2508,6 +2559,9 @@ impl Verifier {
     mut method& claim(inst: Inst) {
         let fact = self.read(self.spot(inst.from), self.lowering.known.boolean);
         if !self.trusting && inst.number != Inst::GIVEN && !self.prover.prove(fact) && !(self.likened() && self.prover.prove(fact)) {
+            if self.lowering.watch.on {
+                eprint(knowledge(self, if self.checking == WHERE { self.site } else { inst.at }));
+            }
             if self.leaving != 0 {
                 self.lowering.fail(self.site, "cannot prove this `{self.lowering.show(self.leaving)}` still holds the fact at {self.lowering.evaluator.sources.place(inst.at)}, which is held until what it borrows is written");
             }

@@ -1,0 +1,27 @@
+use lsp::analysis::Analysis;
+use lsp::child::Child;
+use lsp::diagnose::diagnose;
+use lsp::documents::Documents;
+use lsp::location::Location;
+use platform::system::exit;
+
+const PATIENCE: u64 = 3000;
+
+fn known_at(probe: Location, documents: &Documents, analysis: &Analysis) -> String {
+    let child = Child::start();
+    if child.is_inside() {
+        diagnose(probe.path, documents, &analysis.spots, Option(Location)::some(probe));
+        exit(0);
+    }
+    let ended = child.collect(PATIENCE);
+    let shown = String::new();
+    let output = if ended is Ok { ended.unwrap() } else { ended.error() };
+    for line in output.as_str().lines() {
+        if line.starts_with("K\t") {
+            shown.push_str("- `");
+            shown.push_str(line.try_after(2).unwrap());
+            shown.push_str("`\n");
+        }
+    }
+    shown
+}

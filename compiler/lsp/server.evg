@@ -1,0 +1,307 @@
+use lsp::analysis::Analysis;
+use lsp::channel::Channel;
+use lsp::channel::send;
+use lsp::child::Child;
+use lsp::child::waited;
+use lsp::diagnose::diagnose;
+use lsp::documents::Documents;
+use lsp::events::Events;
+use lsp::flag::Flag;
+use lsp::json::Json;
+use lsp::json::array;
+use lsp::json::quoted;
+use lsp::location::Location;
+use lsp::project::key_of;
+use lsp::report::Report;
+use lsp::request::answer;
+use lsp::run::Run;
+use lsp::uri::path_of;
+use lsp::uri::uri_of;
+use platform::system::exit;
+use platform::system::monotonic;
+
+const INPUT = 0;
+const ANALYSIS = 1;
+const DEBOUNCE = 150000000;
+const MOST_REPORTS = 16;
+const PROGRESS = "evergreen/check";
+
+type Server = struct {
+    channel: Channel;
+    events: Events;
+    documents: Documents;
+    queue: Vec(str);
+    due: u64;
+    running: Option(Run);
+    flagged: Vec(Flag);
+    analyses: Vec(Analysis);
+    empty: Analysis;
+    progress: bool;
+    checking: bool;
+    refreshes: Vec(str);
+    asked: usize;
+};
+
+impl Server {
+    fn new() -> Self {
+        Self { channel: Channel::new(), events: Events::new(), documents: Documents::new(), queue: Vec(str)::new(), due: 0, running: Option(Run)::none(), flagged: Vec(Flag)::new(), analyses: Vec(Analysis)::new(), empty: Analysis::new(), progress: false, checking: false, refreshes: Vec(str)::new(), asked: 0 }
+    }
+
+    mut method& serve() {
+        self.events.watch(0, INPUT);
+        while true {
+            let woken = self.events.wait(self.patience());
+            for i in 0..woken.len {
+                if woken[i] == INPUT {
+                    self.read_input();
+                } else {
+                    self.advance();
+                }
+            }
+            self.begin_due();
+        }
+    }
+
+    method& patience() -> isize {
+        if self.running is Some || self.queue.len == 0 {
+            return -1;
+        }
+        let now = monotonic();
+        if now >= self.due { 0 } else { waited(self.due - now) }
+    }
+
+    mut method& read_input() {
+        if !self.channel.fill() {
+            exit(0);
+        }
+        let message = self.channel.take();
+        while message.is_some() {
+            let text = message.unwrap();
+            self.handle(Json::of(text.as_str()));
+            message = self.channel.take();
+        }
+    }
+
+    mut method& handle(message: Json) {
+        let method = message.at("method");
+        if method.is_none() {
+            return;
+        }
+        let name = method.unwrap().string();
+        let id = message.at("id");
+        if name.as_str() == "exit" {
+            exit(0);
+        }
+        if name.as_str() == "initialize" {
+            self.progress = message.at("params.capabilities.window.workDoneProgress").or(Json::of("false")).text == "true";
+            self.documents.snippets = message.at("params.capabilities.textDocument.completion.completionItem.snippetSupport").or(Json::of("false")).text == "true";
+            if message.at("params.capabilities.workspace.inlayHint.refreshSupport").or(Json::of("false")).text == "true" {
+                self.refreshes.push("workspace/inlayHint/refresh");
+            }
+            if message.at("params.capabilities.workspace.semanticTokens.refreshSupport").or(Json::of("false")).text == "true" {
+                self.refreshes.push("workspace/semanticTokens/refresh");
+            }
+        }
+        if name.as_str() == "textDocument/didOpen" {
+            let path = document_path(&message);
+            self.documents.put(path, message.at("params.textDocument.text").unwrap().string());
+            self.schedule(path, 0);
+        } else if name.as_str() == "textDocument/didChange" {
+            let path = document_path(&message);
+            let change = message.at("params.contentChanges").unwrap().first().unwrap();
+            self.documents.put(path, change.at("text").unwrap().string());
+            self.schedule(path, DEBOUNCE);
+        } else if name.as_str() == "textDocument/didClose" {
+            self.documents.close(document_path(&message));
+        } else if id.is_some() {
+            reply(id.unwrap(), answer(name.as_str(), &message, &self.documents, self.analysis_for(&message)));
+        }
+    }
+
+    method& analysis_for(message: &Json) -> &Analysis {
+        let uri = message.at("params.textDocument.uri").or(message.at("params.item.uri").or(Json::of("\"\"")));
+        let path = path_of(uri.string().as_str());
+        if path.len == 0 {
+            return &self.empty;
+        }
+        let key = key_of(path, &self.documents);
+        for i in 0..self.analyses.len {
+            if self.analyses.try_index(i).unwrap().key == key {
+                return self.analyses.try_index(i).unwrap();
+            }
+        }
+        &self.empty
+    }
+
+    mut method& keep(analysis: Analysis) {
+        for i in 0..self.analyses.len {
+            if self.analyses.try_index(i).unwrap().key == analysis.key {
+                *self.analyses.try_index(i).unwrap() = analysis;
+                return;
+            }
+        }
+        self.analyses.push(analysis);
+    }
+
+    mut method& schedule(path: str, delay: u64) {
+        let key = key_of(path, &self.documents);
+        if self.running is Some && self.running.get().key == key {
+            let run = self.running.take();
+            run.child.stop();
+        }
+        if !self.queued(key) {
+            self.queue.push(path);
+        }
+        self.due = monotonic() + delay;
+    }
+
+    method& queued(key: str) -> bool {
+        for i in 0..self.queue.len {
+            if key_of(self.queue[i], &self.documents) == key {
+                return true;
+            }
+        }
+        false
+    }
+
+    mut method& begin_due() {
+        if self.running is Some || self.queue.len == 0 || monotonic() < self.due {
+            return;
+        }
+        let focus = self.queue.remove(0);
+        let key = key_of(focus, &self.documents);
+        self.begin_progress(focus);
+        self.attempt(Run { key: key, focus: focus, snapshot: self.documents.copy(), reports: Vec(Report)::new(), child: Child::start() });
+    }
+
+    mut method& attempt(run: Run) {
+        if run.child.is_inside() {
+            let spots = Vec(Location)::new();
+            for i in 0..run.reports.len {
+                spots.push(run.reports[i].location);
+            }
+            diagnose(run.focus, &run.snapshot, &spots, Option(Location)::none());
+            exit(0);
+        }
+        self.events.watch(run.child.errors, ANALYSIS);
+        self.running = Option(Run)::some(run);
+    }
+
+    mut method& advance() {
+        if self.running is None {
+            return;
+        }
+        let run = self.running.take();
+        if !run.child.gather() {
+            self.running = Option(Run)::some(run);
+            return;
+        }
+        let ended = run.child.end();
+        if ended is Ok {
+            self.publish(&run);
+            let analysis = Analysis::of(run.key, run.snapshot, ended.unwrap());
+            for i in 0..run.reports.len {
+                analysis.spots.push(run.reports[i].location);
+            }
+            self.keep(analysis);
+            for i in 0..self.refreshes.len {
+                self.asked += 1;
+                send("\{\"jsonrpc\":\"2.0\",\"id\":\"refresh-{self.asked}\",\"method\":\"{*self.refreshes.try_index(i).unwrap()}\"\}");
+            }
+            self.end_progress(run.reports.len);
+            return;
+        }
+        let report = Report::parse(ended.error().leak().as_str(), run.focus, &run.snapshot);
+        let repeated = false;
+        for i in 0..run.reports.len {
+            repeated = repeated || run.reports[i].location.same_place(&report.location);
+        }
+        if !repeated {
+            run.reports.push(report);
+        }
+        self.publish(&run);
+        if repeated || run.reports.len >= MOST_REPORTS || report.location.line == 0 && report.location.character == 0 {
+            self.end_progress(run.reports.len);
+            return;
+        }
+        self.attempt(Run { key: run.key, focus: run.focus, snapshot: run.snapshot, reports: run.reports, child: Child::start() });
+    }
+
+    mut method& begin_progress(focus: str) {
+        if !self.progress || self.checking {
+            return;
+        }
+        self.checking = true;
+        send("\{\"jsonrpc\":\"2.0\",\"id\":\"{PROGRESS}\",\"method\":\"window/workDoneProgress/create\",\"params\":\{\"token\":\"{PROGRESS}\"\}\}");
+        send("\{\"jsonrpc\":\"2.0\",\"method\":\"$/progress\",\"params\":\{\"token\":\"{PROGRESS}\",\"value\":\{\"kind\":\"begin\",\"title\":\"checking\",\"message\":{quoted(name_of(focus))}\}\}\}");
+    }
+
+    mut method& end_progress(reports: usize) {
+        if !self.checking || self.queue.len != 0 {
+            return;
+        }
+        self.checking = false;
+        let ending = if reports == 0 { "verified" } else { "{reports} errors".leak().as_str() };
+        send("\{\"jsonrpc\":\"2.0\",\"method\":\"$/progress\",\"params\":\{\"token\":\"{PROGRESS}\",\"value\":\{\"kind\":\"end\",\"message\":{quoted(ending)}\}\}\}");
+    }
+
+    mut method& publish(run: &Run) {
+        let uris = Vec(String)::new();
+        uris.push(uri_of(run.focus));
+        for i in 0..run.reports.len {
+            let uri = uri_of(run.reports[i].location.path);
+            if !holds(&uris, uri.as_str()) {
+                uris.push(uri);
+            }
+        }
+        let kept = Vec(Flag)::new();
+        for i in 0..self.flagged.len {
+            let flag = self.flagged.try_index(i).unwrap();
+            if flag.key != run.key {
+                kept.push(Flag { key: flag.key, uri: flag.uri.copy() });
+            } else if !holds(&uris, flag.uri.as_str()) {
+                notify(flag.uri.as_str(), "[]");
+            }
+        }
+        self.flagged = kept;
+        for i in 0..uris.len {
+            let shown = Vec(String)::new();
+            for j in 0..run.reports.len {
+                if uri_of(run.reports[j].location.path) == uris[i] {
+                    shown.push(run.reports[j].json(&run.snapshot));
+                }
+            }
+            notify(uris[i].as_str(), array(&shown));
+            self.flagged.push(Flag { key: run.key, uri: uris[i].copy() });
+        }
+    }
+}
+
+fn name_of(path: str) -> str {
+    let slash = path.len;
+    while slash > 0 && path[slash - 1] != '/' {
+        slash -= 1;
+    }
+    path.try_after(slash).unwrap()
+}
+
+fn holds(uris: &Vec(String), uri: str) -> bool {
+    for i in 0..uris.len {
+        if uris[i].as_str() == uri {
+            return true;
+        }
+    }
+    false
+}
+
+fn document_path(message: &Json) -> str {
+    path_of(message.at("params.textDocument.uri").unwrap().string().as_str())
+}
+
+fn reply(id: Json, result: String) {
+    send("\{\"jsonrpc\":\"2.0\",\"id\":{id.text},\"result\":{result}\}");
+}
+
+fn notify(uri: str, diagnostics: String) {
+    send("\{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":\{\"uri\":{quoted(uri)},\"diagnostics\":{diagnostics}\}\}");
+}
