@@ -147,7 +147,7 @@ impl Chains {
     mut method& confirm(evaluator: &Evaluator, insts: &Vec(Inst), arguments: &Vec(Sized)) {
         let kept: usize = 0;
         for i in 0..self.marked.len {
-            if nested(insts, arguments, self.marked[i]) != 0 {
+            if nested(insts, arguments, self.marked[i]) != 0 && self.only(insts, arguments, self.marked[i]) {
                 *self.marked.try_index(kept).unwrap() = self.marked[i];
                 kept += 1;
             }
@@ -163,6 +163,20 @@ impl Chains {
         self.flips.truncate(kept);
     }
 
+    method& only(insts: &Vec(Inst), arguments: &Vec(Sized), at: usize) -> bool {
+        let last = at;
+        let next = after(insts, at);
+        while next != 0 && link(insts, next) != NEITHER {
+            last = next;
+            next = after(insts, next);
+        }
+        if next != 0 {
+            last = next;
+        }
+        let slot = insts.try_index(at).unwrap().from.slot;
+        reads(insts, arguments, at, close(insts, last), slot) == *self.uses.try_index(slot).unwrap()
+    }
+
     method& negated(evaluator: &Evaluator, insts: &Vec(Inst), arguments: &Vec(Sized), at: usize) -> bool {
         let inst = insts.try_index(at).unwrap();
         if inst.kind != Inst::OP || inst.count != 1 || !evaluator.ops.try_index(inst.number).unwrap().negation || at == 0 || at + 1 >= insts.len {
@@ -175,7 +189,7 @@ impl Chains {
             return false;
         }
         let open = opener(insts, at - 1);
-        insts.try_index(open).unwrap().kind == Inst::IF && insts.try_index(open).unwrap().from == tested.place && link(insts, open) != NEITHER
+        insts.try_index(open).unwrap().kind == Inst::IF && insts.try_index(open).unwrap().from == tested.place && link(insts, open) != NEITHER && *self.uses.try_index(tested.place.slot).unwrap() == 2
     }
 
     mut method& walk(insts: &Vec(Inst), from: usize, to: usize) {
@@ -424,6 +438,22 @@ fn nested(insts: &Vec(Inst), arguments: &Vec(Sized), at: usize) -> usize {
         }
     }
     inner
+}
+
+fn reads(insts: &Vec(Inst), arguments: &Vec(Sized), from: usize, to: usize, slot: usize) -> usize {
+    let found: usize = 0;
+    for at in from..usize::min(to, insts.len) {
+        let inst = insts.index(at);
+        let kind = inst.kind;
+        if kind == Inst::OP || kind == Inst::CALL {
+            for i in 0..inst.count {
+                found += (arguments.try_index(inst.list + i).unwrap().place.slot == slot) as usize;
+            }
+        } else if kind != Inst::LITERAL && kind != Inst::DATA_ADDRESS && (kind < Inst::BLOCK || kind > Inst::BRANCH || kind == Inst::IF) {
+            found += (inst.from.slot == slot) as usize + (inst.pointer.slot == slot) as usize;
+        }
+    }
+    found
 }
 
 fn touches(inst: &Inst, arguments: &Vec(Sized), slot: usize) -> bool {
