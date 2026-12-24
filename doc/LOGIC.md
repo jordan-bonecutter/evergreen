@@ -276,8 +276,12 @@ goes unproven.
 
 **A range that grows.** A `forall` over `0..n` is known and one over
 `0..n + c` is wanted: the arbitrary `i` is split where the known range
-ends. Below the end the known fact speaks for `i`, and the proof is only
-that what it says still holds. Past the end, when `c` is at most four,
+ends. Below the end the known fact is taken at `i` itself, and each part
+of the wanted body is read off from it and from what the stores say: no
+search runs, so the old items cost one pass over the body. It fails when a
+store lands inside the old range, when the body reads an item a store
+changed, or when the body needs more of the bound than the old one gave
+(`tests/reject/forall_carry_*.evg`). Past the end, when `c` is at most four,
 `i` is each new index in turn (`i == n`, `i == n + 1`, ...), so the goal is
 about named items. The cost does not depend on `n`, and nothing is written
 for it:

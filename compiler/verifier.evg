@@ -1014,10 +1014,17 @@ impl Verifier {
         }
         let other = self.bound();
         let untouched = self.prover.not(self.prover.equal(index, other));
+        let later = Vec(usize)::new();
+        later.push(index);
         while earlier != 0 {
             let write = *self.writes.try_index(earlier - 1).unwrap();
             untouched = self.prover.both(untouched, self.prover.not(self.prover.equal(write.index, other)));
-            self.know(self.prover.implies(self.prover.not(self.prover.equal(index, write.index)), self.same(self.valueof, after, before, write.index)));
+            let kept = self.prover.truth(true);
+            for i in 0..later.len {
+                kept = self.prover.both(kept, self.prover.not(self.prover.equal(*later.try_index(i).unwrap(), write.index)));
+            }
+            self.know(self.prover.implies(kept, self.same(self.valueof, after, write.values, write.index)));
+            later.push(write.index);
             earlier = write.earlier;
         }
         self.know(self.prover.all(other, self.prover.implies(untouched, self.same(self.valueof, after, base, other))));
