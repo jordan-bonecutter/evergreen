@@ -85,6 +85,10 @@ the day's `evg/main.evg`; "run" is the program on `input.txt`.
 | perf-guard run 18 | base (take5 1de48df9) | 5,915 | |
 | perf-guard run 18 | `cmp $0, mem` for a value loaded only to be tested, `mov $imm, mem` for a stored literal, encodings of literal operands learned, a copy out of an address-taken local reused (bd0a5636) | 5,938 | 0 on the same source (5,938.9 -> 5,937.7); its 130 lines cost 22M |
 | perf-guard run 18 | a copy's alias lasts past the end of a block or `if`; a write to an unaliased slot skips the alias scan (b1925ebe) | 5,911 | -0.5% on the same source (5,939.9 -> 5,911.1) |
+| perf-guard run 19 | base (take5 b4134780) | 5,912 | |
+| perf-guard run 19 | the prover interns a term in place at the end of its arena with one probe; `HashMap::get_or_insert` (cead0154), same output on 922 compiles | 5,773 | -2.4% on the same source (5,910.0 -> 5,767.5) |
+| perf-guard run 19 | the evaluator's memo hashes a key once and keeps entry hashes; homes evict only busy registers (aa104a35), same output on 922 compiles | 5,752 | -0.5% on the same source (5,780.1 -> 5,751.8) |
+| perf-guard run 19 | a repeated operation is keyed on the once-written slot its instruction named, not the twice-written alias it reads (94d07e1f) | 5,762 | 0 on the same source (5,761.8 -> 5,762.4) |
 
 Where self-compile went on 2026-12-23, from 6,370 (c0112fd0) to 7,226
 (a20a402e), +13%: today's compiler compiles c0112fd0's source in 5,919,
@@ -552,6 +556,52 @@ then `insert`) and copies it; its probe is 10% of the phase. Then
 which a jank-guard agent is changing, so nothing was cut. Day 10's
 `push_grown` (run 17) needs `std/vec.evg`, also being changed; left.
 
+Run 19, verify over the 12 days' compiles: 473.6M -> 423.4M. `Terms`
+pushes a term's words onto the end of its children arena, hashes them
+there and probes once; a hit drops the words, a miss keeps them as the
+term's children, so there is no key `Vec` and no copy. Each term's hash is
+kept, so a probe compares hashes before words and growing never rehashes.
+The prover's next entries (`combined` 24.7M, `collect` 14.8M, `enlist`
+13.8M, `add` 13.5M, `eliminate` 9.3M) are its arithmetic and walks, not
+container costs; nothing was cut. `HashMap::get_or_insert(key, value)`
+probes once and returns the value already there, or none after inserting;
+it serves the shape cache, closures and item types (no measurable change
+alone). `Memo` as a `HashMap(Vec(usize), ...)` (`memo-hashmap.patch`, pg19)
+costs self-compile +42M and day 9's compile +5M: a call's key is built
+per evaluation and the evaluation between the lookup and the insert inserts
+too, so one probe cannot serve both. It keeps its arena of words; it now
+hashes a key once and keeps entry hashes (-28M with the homes change).
+`Areas`, `Summary` and `Roster` were left for the arena agent.
+
+Run 19, emit on the self-compile (854M): `Homes::settle` 113M, mostly
+linear walks of every instruction and slot up to three rounds; its
+eviction scanned all 30 registers at every instruction with a busy mask,
+and now walks the mask's bits. The next entries are the evaluator memo's
+hash (39M, now hashed once), `HashMap(str, ...)` probes and `str` compares
+for names (38M + 15M; every mention walks the local scopes comparing names
+by bytes before the per-node cache), `fill` 32M, `house` 26M, `key_value`
+24M, `usable` 16M, `repeat` 13M (byte-at-a-time pushes).
+
+Run 19, hello (new source, take5 cfa76d09's std): 4.7 / 21.9 / 20.3 /
+4.3 / 19.2 = 70.4M (was 73.4M). Hello copies through `xmm` because
+`String::push_str` goes through `std::mem::initialize`, which moves 16
+bytes at a time as `u8x16`; the emit loads `float_ops` and `simd` (175
+lines) besides `platform`, `cpu` and `elf`. Not cut: the target (14M) needs
+local names resolved without walking scopes by string, which is the
+evaluator's design rather than a container.
+
+Run 19, day 9 (40.5 -> 39.6M; rustc 29.0M). `unsettle.patch` dropped
+aliases of twice-written slots at block ends; refusing those aliases
+outright gives 38.2M but day 8 +8.6M, day 10 +3.2M, self-compile +18M
+(`alias-rule.patch`, pg19). The cheap form keeps every alias and keys the
+repeated operation on the slot the instruction named when that slot is
+written once and the alias it reads is not: the result depends only on the
+once-written value, so the key outlives the alias safely. `flood_outside`
+434 -> 417 instructions, about 4 a neighbour (51 -> 47). Left: the cell
+copied into `reach`'s parameters and `&reached` rebuilt (3), the Vec
+length reloaded after the item store (1). Day 10's `push_grown` regression
+is recovered (83.6M before the split, 83.2M now); closed.
+
 ## Days
 
 Compile / run, Evergreen.
@@ -601,6 +651,8 @@ Compile / run, Evergreen.
 | perf-guard run 17 | 112 / 1.2 | 176 / 0.4 | 103 / 1.6 | 119 / 12.6 | 171 / 1.4 | 129 / 1.5 | 112 / 0.5 | 192 / 137 | 229 / 44.8 | 181 / 84.1 | 140 / 2.7 | 224 / 3.3 |
 | take5 1de48df9 | 113 / 1.2 | 177 / 0.4 | 104 / 1.6 | 119 / 12.6 | 171 / 1.4 | 129 / 1.5 | 112 / 0.5 | 193 / 137 | 229 / 44.8 | 181 / 84.1 | 140 / 2.7 | 225 / 3.3 |
 | perf-guard run 18 | 112 / 1.2 | 176 / 0.4 | 103 / 1.6 | 119 / 12.0 | 171 / 1.4 | 129 / 1.4 | 112 / 0.5 | 192 / 134 | 228 / 40.5 | 181 / 83.4 | 140 / 2.7 | 224 / 3.3 |
+| take5 b4134780 | 112 / 1.2 | 176 / 0.4 | 103 / 1.6 | 119 / 12.0 | 171 / 1.4 | 129 / 1.4 | 112 / 0.5 | 192 / 134 | 228 / 40.5 | 181 / 83.4 | 140 / 2.7 | 224 / 3.3 |
+| perf-guard run 19 | 108 / 1.2 | 167 / 0.4 | 100 / 1.6 | 115 / 12.0 | 163 / 1.4 | 124 / 1.4 | 107 / 0.5 | 183 / 134 | 217 / 39.6 | 175 / 83.2 | 135 / 2.7 | 215 / 3.3 |
 Day 8 went from 342 to 456 at 33d98d0 on purpose: the branch-free merge
 runs more instructions in fewer cycles (193M against 207M). At 2ef4dc75 it
 sorts with `sort_by_key`, a radix sort: 141M instructions and 67M cycles
@@ -648,6 +700,7 @@ the ray tracer renders stairs 32x18.
 | perf-guard run 16 | 2,633 | 739 | 143 | 131 | 2,208 | 1,638 |
 | perf-guard run 17 | 2,633 | 726 | 141 | 129 | 2,208 | 1,638 |
 | perf-guard run 18 | 2,625 | 730 | 141 | 128 | 2,192 | 1,636 |
+| perf-guard run 19 | 2,625 | 730 | 141 | 128 | 2,192 | 1,636 |
 
 ## Day 9 against rustc
 
@@ -766,4 +819,5 @@ Where the frame traffic comes from is in `doc/ARCHITECTURE.md`.
 | perf-guard run 16 | 320.1 | 401.2 | 408.8 |
 | perf-guard run 17 | 320.1 | 401.2 | 408.8 |
 | perf-guard run 18 | 319.7 | 400.8 | 408.1 |
+| perf-guard run 19 | 319.7 | 400.8 | 408.1 |
 | cjpeg | 98.7 | 168.6 | 143.8 |
