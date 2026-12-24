@@ -1,0 +1,39 @@
+use core::sized_fold;
+use core::integer::bit_counter;
+use machine::asm::*;
+use machine::register::*;
+
+ideal fn ones_counter(T: type) -> fn {
+    bit_counter(T)
+}
+
+ideal fn lowest_bit(result: Register, a: Register) -> list(Byte) {
+    two(REVERSE_BITS, result, a) ++ two(COUNT_LEADING_ZEROS, result, result)
+}
+
+ideal fn zeros_below(bytes: Integer) -> fn {
+    ideal fn(result: Register, a: Register) -> list(Byte) {
+        if bytes == 8 {
+            return lowest_bit(result, a);
+        }
+        with_mask(OR_MASK, X16, a, 1 << (8 * bytes)) ++ lowest_bit(result, X16)
+    }
+}
+
+ideal fn zeros_counter(T: type, bytes: Integer) -> fn {
+    fn(value: T) -> T = register_op(zeros_below(bytes), fold: sized_fold::trailing(bytes))
+}
+
+ideal fn zeros_above(bytes: Integer) -> fn {
+    ideal fn(result: Register, a: Register) -> list(Byte) {
+        let word = two(COUNT_LEADING_ZEROS, result, a);
+        if bytes == 8 {
+            return word;
+        }
+        word ++ add_ri(result, result, 8 * bytes - 64)
+    }
+}
+
+ideal fn leaders_counter(T: type, bytes: Integer) -> fn {
+    fn(value: T) -> T = register_op(zeros_above(bytes), fold: sized_fold::leading(bytes))
+}

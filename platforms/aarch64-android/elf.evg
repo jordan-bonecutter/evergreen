@@ -1,0 +1,23 @@
+use core::bytes::*;
+
+const PAGE: Integer = 0x10000;
+const CODE_OFFSET: Integer = 0x2000;
+const CODE_ADDRESS: Integer = 0x12000;
+const RUNTIME: Integer = 0x1000;
+const INITIAL_STACK: Integer = 0x400;
+const LOADED: Integer = 1;
+const STACK: Integer = 0x6474E551;
+const READ_WRITE: Integer = 6;
+const READ_EXECUTE: Integer = 5;
+
+ideal fn segment(kind: Integer, access: Integer, offset: Integer, address: Integer, size: Integer, alignment: Integer) -> list(Byte) {
+    little_endian(kind, 4) ++ little_endian(access, 4) ++ little_endian(offset, 8) ++ little_endian(address, 8) ++ little_endian(address, 8) ++ little_endian(size, 8) ++ little_endian(size, 8) ++ little_endian(alignment, 8)
+}
+
+ideal fn elf(machine: Integer, code_size: Integer) -> list(Byte) {
+    let identity = [0x7F, 0x45, 0x4C, 0x46, 2, 1, 1, 0] ++ zeros(8);
+    let header = little_endian(3, 2) ++ little_endian(machine, 2) ++ little_endian(1, 4) ++ little_endian(CODE_ADDRESS, 8) ++ little_endian(64, 8) ++ little_endian(0, 8) ++ little_endian(0, 4) ++ little_endian(64, 2) ++ little_endian(56, 2) ++ little_endian(3, 2) ++ little_endian(64, 2) ++ little_endian(0, 2) ++ little_endian(0, 2);
+    let segments = segment(LOADED, READ_WRITE, 0, 0, CODE_OFFSET, PAGE) ++ segment(LOADED, READ_EXECUTE, CODE_OFFSET, CODE_ADDRESS, code_size, PAGE) ++ segment(STACK, READ_WRITE, 0, 0, 0, 16);
+    let headers = identity ++ header ++ segments;
+    headers ++ zeros(CODE_OFFSET - headers.len())
+}

@@ -210,6 +210,64 @@ and `cpu.evg`, add or replace what it does better, add a constant to every
 `has.evg` for what the library should ask about, and run the tests with
 `--machine x86_64/v3/v4`.
 
+### A new machine
+
+`machines/aarch64/` and `platforms/aarch64-android/` were added without a
+change to `compiler/`: `--machine aarch64 --platform aarch64-android` gives a
+static position-independent executable for an arm64 Android or Linux kernel.
+What a register machine must define:
+
+- `machine.evg`: `pointer_size`, `registers`, `float_registers` and the
+  encoders `backend` asks for (`enter`, `leave`, `constant`, `copy`,
+  `load_frame`, `store_frame`, `frame_address`, `load`, `store`,
+  `store_constant`, `store_frame_constant`, `add_constant`, `element`,
+  `constant_ahead`, `data_address`, `call`, `jump`, `jump_if_zero`,
+  `jump_unless_zero`, `jump_if_zero_at`, `jump_unless_zero_at`,
+  `move_unless_zero`). The first two of `registers` are scratch and carry
+  results, the next half are saved by the routine that uses them, the rest
+  carry arguments, last first; the first two float registers are scratch.
+  A register the machine wants for itself is one it does not list: aarch64
+  keeps `x16`, `x17`, `v30` and `v31` as scratch inside its own encodings,
+  `x8` for the system call number and `x28` for the platform.
+- `types.evg` with `bool`, `unsigned`, `signed`, `float`, `vector`: the
+  types and their operations, `memory.evg` (`copy_bytes`, `move_bytes`,
+  `fill_bytes`), `has.evg`, and `lanes.evg` for what `std` does with vectors.
+- The platform: `platform.evg` (`start`, `header`), `system.evg` and the
+  other files `std` names (`sockets`, `epoll`, `epoll_event`, `timespec`).
+
+What the frame must look like: `enter(frame)` leaves the frame register
+pointing at two saved words with the caller's outgoing arguments 16 bytes
+above it and `frame` bytes below it, since slots are offsets from it of
+either sign. On aarch64 that is `stp x29, x30, [sp, #-16]!`, so every routine
+saves the link register.
+
+What the compiler asks of every machine, found by adding one with fixed
+4-byte instructions, three-operand operations and no flags between
+instructions:
+
+- An encoding with a distance has the same length for every distance, since
+  it is written before the distance is known. aarch64 fails the compile when
+  a conditional jump inside one routine exceeds 1MB or data is more than 16MB
+  from the instruction that takes its address, rather than branch around a
+  longer jump.
+- A flag never lives between two instructions of the IR: a comparison and
+  its jump are one `branch:` encoding.
+- An operation is not told where it sits, so it cannot address memory
+  relative to itself. The platform's two words of state (the initial stack
+  and the runtime's storage) are reached through `x28`, which `start` sets.
+- The learner of where a number sits in an encoding only finds whole
+  little-endian bytes. aarch64 numbers are bit fields, so each new number
+  asks the machine; compiling the compiler for aarch64 takes 0.76 s against
+  0.59 s for x86_64.
+- The lane folds live in `machines/x86_64/lane_folds.evg`, so the aarch64
+  lanes have no `fold:` yet.
+
+`tests/aarch64/encodings.evg` asks the machine for every instruction form
+with edge operands and `encodings.s` is the assembly they must be;
+`verify.sh` assembles it with `llvm-mc` and compares the bytes, compiles
+every test, day and the compiler for aarch64, and runs them when
+`qemu-aarch64` is installed.
+
 ### What an operation computes
 
 An operation may say what it computes beside how it is encoded:

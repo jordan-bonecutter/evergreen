@@ -1,0 +1,30 @@
+use core::boolean::formatter;
+use core::fold;
+use core::sized_fold;
+use machine::asm::*;
+use machine::ops::*;
+use machine::types::is_integer;
+
+type bool = make_type(size: 1, alignment: 1);
+
+impl bool {
+    ideal fn from_literal(value: Boolean) -> list(Byte) {
+        if value { [1] } else { [0] }
+    }
+
+    ideal fn cast(T: type) -> fn {
+        if !is_integer(T) {
+            fail("a bool only casts to an integer");
+        }
+        fn(self: Self) -> T = register_op(move, fold: fold::kept)
+    }
+
+    const format = formatter(Self);
+
+    method not() -> Self = register_op(flip, branch: unless_clear, fold: fold::flipped);
+    method and(other: Self) -> Self = register_op(arithmetic(AND), fold: fold::both);
+    method or(other: Self) -> Self = register_op(arithmetic(OR), fold: fold::either);
+    method xor(other: Self) -> Self = register_op(arithmetic(XOR), fold: fold::unlike);
+    method eq(other: Self) -> Self = register_op(comparison(EQUAL, 8), branch: unless(EQUAL, 8), fold: sized_fold::asked(Self, sized_fold::equal));
+    method ne(other: Self) -> Self = register_op(comparison(UNEQUAL, 8), branch: unless(UNEQUAL, 8), fold: sized_fold::asked(Self, sized_fold::unequal));
+}
