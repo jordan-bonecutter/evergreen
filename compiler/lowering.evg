@@ -83,7 +83,6 @@ type Lowering = struct {
     conformed: usize;
     adopted: usize;
     relays: HashMap(usize, usize);
-    implemented: HashMap(usize, usize);
     generalized: HashMap(usize, bool);
     waiting: Vec(usize);
     used: bool;
@@ -180,7 +179,6 @@ impl Lowering {
             conformed: 0,
             adopted: 0,
             relays: HashMap(usize, usize)::new(),
-            implemented: HashMap(usize, usize)::new(),
             generalized: HashMap(usize, bool)::new(),
             waiting: Vec(usize)::new(),
             used: false,
@@ -561,7 +559,6 @@ impl Lowering {
 
     mut method& meet(ty: usize, wanted: usize, at: usize) {
         let instance = self.evaluator.instance(wanted, ty);
-        self.implemented.insert(instance, wanted);
         let list = self.evaluator.scopes.tables.try_index(self.evaluator.scopes.all.try_index(instance).unwrap().table).unwrap().list;
         let apart = self.evaluator.types.all.try_index(ty).unwrap().subs != 0;
         for index in 0..self.evaluator.tree.count(list) {
@@ -1724,9 +1721,8 @@ impl Lowering {
             let template = self.evaluator.templates.get(&inner);
             if template.is_some() && self.is_generic(*template.unwrap()) {
                 let found = *self.evaluator.functions.try_index(*template.unwrap()).unwrap();
-                let within = self.implemented.get(&found.scope);
-                let at = self.evaluator.tree.declarations.try_index(found.declaration).unwrap().at;
-                self.abstracted(found.declaration, if within.is_some() { self.evaluator.any(*within.unwrap(), at) } else { found.scope });
+                let within = self.evaluator.scopes.all.try_index(found.scope).unwrap().instance;
+                self.abstracted(found.declaration, if within { self.evaluator.any(self.evaluator.implemented(found.scope), found.declaration) } else { found.scope });
             }
             inner = self.evaluator.scopes.all.try_index(inner).unwrap().parent;
         }
@@ -1836,23 +1832,26 @@ impl Lowering {
     mut method& once(trait: usize) {
         let home = self.evaluator.types.all.try_index(trait).unwrap().scope;
         let list = self.evaluator.scopes.tables.try_index(self.evaluator.scopes.all.try_index(home).unwrap().table).unwrap().list;
-        let instance = self.evaluator.any(trait, self.evaluator.scopes.all.try_index(home).unwrap().at);
         let used = self.used;
         for index in 0..self.evaluator.tree.count(list) {
             let node = *self.evaluator.tree.nodes.try_index(self.evaluator.tree.item(list, index)).unwrap();
             if node.kind == FUNCTION {
-                self.inherited(Function::of(&node).declaration, instance, trait);
+                self.inherited(Function::of(&node).declaration, trait);
             }
         }
         self.used = used;
     }
 
-    mut method& inherited(declaration: usize, instance: usize, trait: usize) {
+    mut method& inherited(declaration: usize, trait: usize) {
         let found = *self.evaluator.tree.declarations.try_index(declaration).unwrap();
+        if found.body == NONE {
+            return;
+        }
+        let instance = self.evaluator.any(trait, declaration);
         if found.generic {
             self.bodied(self.evaluator.function(declaration, instance), trait);
             self.abstracted(declaration, instance);
-        } else if found.body != NONE {
+        } else {
             self.used = !self.evaluator.owned(instance);
             self.want(self.evaluator.function(declaration, instance));
         }

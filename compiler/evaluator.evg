@@ -474,6 +474,15 @@ impl Evaluator {
         "`{self.types.show(self.implementor(value.id()))}` has no member `{name}` for this trait"
     }
 
+    method& implemented(instance: usize) -> usize {
+        for i in 0..self.instances.values.len {
+            if *self.instances.values.index(i) == instance {
+                return self.instances.keys.try_index(i).unwrap().of;
+            }
+        }
+        0
+    }
+
     method& implementor(instance: usize) -> usize {
         let scope = *self.scopes.all.try_index(instance).unwrap();
         self.scopes.slots.try_index(scope.slots + self.tree.count(self.scopes.tables.try_index(scope.table).unwrap().list)).unwrap().value.id()
@@ -704,8 +713,10 @@ impl Evaluator {
         self.member(self.instance(dropping.unwrap().id(), id), name, at)
     }
 
-    mut method& any(trait: usize, at: usize) -> usize {
-        let known = self.selves.get(&trait);
+    mut method& any(trait: usize, member: usize) -> usize {
+        let at = self.tree.declarations.try_index(member).unwrap().at;
+        let key = self.function(member, self.types.all.try_index(trait).unwrap().scope);
+        let known = self.selves.get(&key);
         if known.is_some() {
             return *known.unwrap();
         }
@@ -722,7 +733,7 @@ impl Evaluator {
         let ty = self.types.add(info);
         self.types.set_size(ty, 8, 8);
         let made = self.instance(trait, ty);
-        self.selves.insert(trait, made);
+        self.selves.insert(key, made);
         made
     }
 
@@ -816,7 +827,7 @@ impl Evaluator {
             if self.tree.nodes.try_index(self.tree.item(claims, i)).unwrap().kind == UNARY {
                 continue;
             }
-            let instance = self.instance(self.type_at(self.tree.item(claims, i), scope), base.id());
+            let instance = self.instance(self.type_at(self.tree.item(claims, i), self.types.all.try_index(base.id()).unwrap().scope), base.id());
             let index = self.scopes.tables.try_index(self.scopes.all.try_index(instance).unwrap().table).unwrap().names.get(&Access::of(&left).name);
             if index.is_some() {
                 *self.scopes.slots.try_index(self.scopes.all.try_index(instance).unwrap().slots + *index.unwrap()).unwrap() = Slot { state: Slot::DONE, value: Value::of_type(to) };
