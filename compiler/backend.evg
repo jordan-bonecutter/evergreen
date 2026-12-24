@@ -8,8 +8,10 @@ use homes::bit;
 use homes::whole;
 use inst::Inst;
 use integer::Integer128;
+use integer::signed;
 use label::Label;
 use layout::round_up;
+use move::Move;
 use op_info::OpInfo;
 use place::Place;
 use plan::Plan;
@@ -53,7 +55,7 @@ type Backend = struct {
     operands: Vec(usize);
     pinned: Vec(bool);
     chosen: Vec(usize);
-    moves: Vec(Transfer);
+    moves: Vec(Move);
     taken: Vec(usize);
     offsets: Vec(isize);
     outgoing: isize;
@@ -137,7 +139,7 @@ impl Backend {
             operands: Vec(usize)::new(),
             pinned: Vec(bool)::new(),
             chosen: Vec(usize)::new(),
-            moves: Vec(Transfer)::new(),
+            moves: Vec(Move)::new(),
             taken: Vec(usize)::new(),
             offsets: Vec(isize)::new(),
             outgoing: 0,
@@ -162,6 +164,10 @@ impl Backend {
 
     mut method& number(value: isize) {
         self.pass(Value::integer(Integer128::signed(value)));
+    }
+
+    mut method& count(value: usize) {
+        self.pass(Value::count(value));
     }
 
     mut method& append(bytes: Value) {
@@ -209,7 +215,7 @@ impl Backend {
         let start = self.code.len;
         self.pass(*self.registers.try_index(register).unwrap());
         self.number(offset);
-        self.number(size.into_isize_trunc());
+        self.count(size);
         self.put(encoder, 3);
         self.learn(transfer, start);
     }
@@ -218,14 +224,14 @@ impl Backend {
         if to == from && size == 8 {
             return;
         }
-        let transfer = Transfer { encoder: self.encoders.copy, register: to, offset: from.into_isize_trunc(), size: size };
+        let transfer = Transfer { encoder: self.encoders.copy, register: to * MOST_REGISTERS + from, offset: 0, size: size };
         if self.known(transfer) {
             return;
         }
         let start = self.code.len;
         self.pass(*self.registers.try_index(to).unwrap());
         self.pass(*self.registers.try_index(from).unwrap());
-        self.number(size.into_isize_trunc());
+        self.count(size);
         self.put(self.encoders.copy, 3);
         self.learn(transfer, start);
     }
@@ -235,15 +241,15 @@ impl Backend {
     }
 
     mut method& memory(encoder: usize, value: usize, pointer: usize, offset: usize, size: usize) {
-        let transfer = Transfer { encoder: encoder, register: value * 64 + pointer, offset: offset.into_isize_trunc(), size: size };
+        let transfer = Transfer { encoder: encoder, register: value * 64 + pointer, offset: signed(offset), size: size };
         if self.known(transfer) {
             return;
         }
         let start = self.code.len;
         self.pass(*self.registers.try_index(value).unwrap());
         self.pass(*self.registers.try_index(pointer).unwrap());
-        self.number(offset.into_isize_trunc());
-        self.number(size.into_isize_trunc());
+        self.count(offset);
+        self.count(size);
         self.put(encoder, 4);
         self.learn(transfer, start);
     }
@@ -354,7 +360,7 @@ impl Backend {
             count += 1;
         }
         if size != 0 {
-            self.number(size.into_isize_trunc());
+            self.count(size);
             count += 1;
         }
         self.number(distance);
@@ -402,7 +408,7 @@ impl Backend {
     }
 
     mut method& patch(fixup: Fixup, to: usize) {
-        let span = self.encoding(fixup.encoder, fixup.first, fixup.second, fixup.constant, fixup.size, to.into_isize_trunc() - (fixup.at + fixup.length).into_isize_trunc());
+        let span = self.encoding(fixup.encoder, fixup.first, fixup.second, fixup.constant, fixup.size, signed(to) - signed(fixup.at + fixup.length));
         if span.count != fixup.length {
             self.fail("`{self.evaluator.tree.declarations.try_index(self.evaluator.functions.try_index(fixup.encoder).unwrap().declaration).unwrap().name}` must encode to the same length for every distance");
         }
@@ -427,8 +433,8 @@ impl Backend {
         while done < size {
             let step = self.piece(size - done);
             let register = self.scratch(step, FIRST);
-            self.frame(self.encoders.load_frame, register, from + done.into_isize_trunc(), step);
-            self.frame(self.encoders.store_frame, register, to + done.into_isize_trunc(), step);
+            self.frame(self.encoders.load_frame, register, from + signed(done), step);
+            self.frame(self.encoders.store_frame, register, to + signed(done), step);
             done += step;
         }
     }
@@ -548,7 +554,7 @@ impl Backend {
     }
 
     method& at(place: Place) -> isize {
-        *self.offsets.try_index(place.slot).unwrap() + place.offset.into_isize_trunc()
+        *self.offsets.try_index(place.slot).unwrap() + signed(place.offset)
     }
 
     mut method& entry() {
@@ -557,7 +563,7 @@ impl Backend {
         if probe.kind != Value::LIST {
             self.fail("expected a list of bytes");
         }
-        self.number(probe.span().count.into_isize_trunc());
+        self.count(probe.span().count);
         self.put(self.start, 1);
     }
 
@@ -592,16 +598,16 @@ impl Backend {
             }
         }
         let locals = round_up(self.place_slots(routine), Homes::WORD);
-        self.saves = -(locals.into_isize_trunc());
+        self.saves = -signed(locals);
         self.saved = if *self.returns.try_index(index).unwrap() { self.used() & self.kept } else { 0 };
         let size = round_up(locals + Homes::WORD * self.saving() + self.largest_call(routine), 16);
-        self.outgoing = -(size.into_isize_trunc());
+        self.outgoing = -signed(size);
         for i in 0..routine.slots.len {
             if self.homes.slots.try_index(i).unwrap().site == Homes::OUTGOING {
                 *self.offsets.try_index(i).unwrap() = self.outgoing;
             }
         }
-        self.once(self.encoders.enter, size.into_isize_trunc());
+        self.once(self.encoders.enter, -self.outgoing);
         self.entered = false;
         self.late.clear();
         for i in 0..routine.slots.len {
@@ -780,7 +786,7 @@ impl Backend {
         }
         let pointer = self.fetch(store.pointer, 8, FIRST);
         let before = self.code.len;
-        self.fixed_store(self.encoders.store_constant, pointer, store.offset.into_isize_trunc(), store.size, value);
+        self.fixed_store(self.encoders.store_constant, pointer, signed(store.offset), store.size, value);
         self.code.len != before
     }
 
@@ -794,7 +800,7 @@ impl Backend {
             self.pass(*self.registers.try_index(pointer).unwrap());
         }
         self.number(offset);
-        self.number(size.into_isize_trunc());
+        self.count(size);
         self.pass(Value::integer(Integer128::from(value)));
         self.put(encoder, 3 + (encoder == self.encoders.store_constant).into_usize());
         self.learn(transfer, start);
@@ -955,12 +961,12 @@ impl Backend {
         for i in 0..routine.slots.len {
             let slot = routine.slots[i];
             if slot.incoming.is_some() {
-                self.offsets.push(16 + slot.incoming.unwrap().into_isize_trunc());
+                self.offsets.push(16 + signed(slot.incoming.unwrap()));
             } else if self.homes.slots.try_index(i).unwrap().site != Homes::LOCAL {
                 self.offsets.push(16);
             } else {
                 locals = round_up(locals + slot.size, usize::max(slot.alignment, 1));
-                self.offsets.push(-(locals.into_isize_trunc()));
+                self.offsets.push(-signed(locals));
             }
         }
         locals
@@ -1140,9 +1146,9 @@ impl Backend {
             let value = self.bits(inst.list + done, step);
             if home.is_some() {
                 self.constant(register, value);
-            } else if !self.framed(self.at(inst.to) + done.into_isize_trunc(), step, value) {
+            } else if !self.framed(self.at(inst.to.after(done)), step, value) {
                 self.constant(register, value);
-                self.frame(self.encoders.store_frame, FIRST, self.at(inst.to) + done.into_isize_trunc(), step);
+                self.frame(self.encoders.store_frame, FIRST, self.at(inst.to.after(done)), step);
             }
             done += step;
         }
@@ -1203,9 +1209,9 @@ impl Backend {
         while done < inst.size {
             let step = self.piece(inst.size - done);
             let register = self.scratch(step, SECOND);
-            if self.homes.needed(Place { slot: inst.to.slot, offset: inst.to.offset + done }, step) {
+            if self.homes.needed(inst.to.after(done), step) {
                 self.memory(self.encoders.load, register, pointer, inst.offset + done, step);
-                self.frame(self.encoders.store_frame, register, self.at(inst.to) + done.into_isize_trunc(), step);
+                self.frame(self.encoders.store_frame, register, self.at(inst.to.after(done)), step);
             }
             done += step;
         }
@@ -1225,7 +1231,7 @@ impl Backend {
         while done < inst.size {
             let step = self.piece(inst.size - done);
             let register = self.scratch(step, SECOND);
-            self.frame(self.encoders.load_frame, register, self.at(inst.from) + done.into_isize_trunc(), step);
+            self.frame(self.encoders.load_frame, register, self.at(inst.from.after(done)), step);
             self.memory(self.encoders.store, register, pointer, inst.offset + done, step);
             done += step;
         }
@@ -1238,13 +1244,13 @@ impl Backend {
         }
         let index = self.fetch(inst.from, inst.size, SECOND);
         let pointer = self.fetch(inst.pointer, 8, FIRST);
-        let transfer = Transfer { encoder: self.encoders.element, register: (into * MOST_REGISTERS + pointer) * MOST_REGISTERS + index, offset: inst.number.into_isize_trunc(), size: whole(inst.number).into_usize() };
+        let transfer = Transfer { encoder: self.encoders.element, register: (into * MOST_REGISTERS + pointer) * MOST_REGISTERS + index, offset: signed(inst.number), size: whole(inst.number).into_usize() };
         if !self.known(transfer) {
             let start = self.code.len;
             self.pass(*self.registers.try_index(into).unwrap());
             self.pass(*self.registers.try_index(pointer).unwrap());
             self.pass(*self.registers.try_index(index).unwrap());
-            self.number(inst.number.into_isize_trunc());
+            self.count(inst.number);
             self.put(self.encoders.element, 4);
             self.learn(transfer, start);
         }
@@ -1254,12 +1260,12 @@ impl Backend {
     mut method& offset(inst: Inst) {
         let register = self.target(inst.to);
         let pointer = self.fetch(inst.pointer, 8, register);
-        let transfer = Transfer { encoder: self.encoders.add_constant, register: register * MOST_REGISTERS + pointer, offset: inst.offset.into_isize_trunc(), size: 0 };
+        let transfer = Transfer { encoder: self.encoders.add_constant, register: register * MOST_REGISTERS + pointer, offset: signed(inst.offset), size: 0 };
         if !self.known(transfer) {
             let start = self.code.len;
             self.pass(*self.registers.try_index(register).unwrap());
             self.pass(*self.registers.try_index(pointer).unwrap());
-            self.number(inst.offset.into_isize_trunc());
+            self.count(inst.offset);
             self.put(self.encoders.add_constant, 3);
             self.learn(transfer, start);
         }
@@ -1345,7 +1351,7 @@ impl Backend {
     }
 
     mut method& call(inst: Inst) {
-        let offset = self.outgoing + padded(inst.size).into_isize_trunc();
+        let offset = self.outgoing + signed(padded(inst.size));
         let rank: usize = 0;
         for i in 0..inst.count {
             let argument = *self.program.arguments.try_index(inst.list + i).unwrap();
@@ -1359,7 +1365,7 @@ impl Backend {
             } else {
                 self.send(offset, argument.place, argument.size);
             }
-            offset += padded(argument.size).into_isize_trunc();
+            offset += signed(padded(argument.size));
         }
         self.deliver();
         *self.call_fixups.try_index(inst.number).unwrap() = self.placeholder(self.encoders.call, Option(usize)::none(), Option(usize)::none(), *self.call_fixups.try_index(inst.number).unwrap());
@@ -1372,10 +1378,8 @@ impl Backend {
 
     mut method& into_carrier(to: usize, argument: Sized) {
         let home = self.home(argument.place);
-        if home.is_none() {
-            self.moves.push(Transfer { encoder: self.encoders.load_frame, register: to, offset: self.at(argument.place), size: argument.size });
-        } else if home.unwrap() != to {
-            self.moves.push(Transfer { encoder: self.encoders.copy, register: to, offset: home.unwrap().into_isize_trunc(), size: 8 });
+        if home.is_none() || home.unwrap() != to {
+            self.moves.push(Move { to: to, from: home, argument: argument });
         }
     }
 
@@ -1383,20 +1387,20 @@ impl Backend {
         let stuck = false;
         while !self.moves.is_empty() {
             if stuck {
-                self.detour(self.moves.try_index(0).unwrap().register);
+                self.detour(self.moves.try_index(0).unwrap().to);
             }
             stuck = true;
             let i: usize = 0;
             while i < self.moves.len {
                 let move = self.moves[i];
-                if self.awaited(move.register) {
+                if self.awaited(move.to) {
                     i += 1;
                     continue;
                 }
-                if move.encoder == self.encoders.copy {
-                    self.carry(move.register, move.offset.into_usize_trunc(), 8);
+                if move.from.is_some() {
+                    self.carry(move.to, move.from.unwrap(), 8);
                 } else {
-                    self.frame(move.encoder, move.register, move.offset, move.size);
+                    self.frame(self.encoders.load_frame, move.to, self.at(move.argument.place), move.argument.size);
                 }
                 self.moves.remove(i);
                 stuck = false;
@@ -1406,7 +1410,7 @@ impl Backend {
 
     method& awaited(register: usize) -> bool {
         for i in 0..self.moves.len {
-            if self.moves[i].encoder == self.encoders.copy && self.moves[i].offset == register.into_isize_trunc() {
+            if self.moves[i].from.is_some() && self.moves[i].from.unwrap() == register {
                 return true;
             }
         }
@@ -1417,8 +1421,8 @@ impl Backend {
         let spare: usize = FIRST;
         self.carry(spare, register, 8);
         for i in 0..self.moves.len {
-            if self.moves[i].encoder == self.encoders.copy && self.moves[i].offset == register.into_isize_trunc() {
-                self.moves[i].offset = spare.into_isize();
+            if self.moves[i].from.is_some() && self.moves[i].from.unwrap() == register {
+                self.moves[i].from = Option(usize)::some(spare);
             }
         }
     }
