@@ -1008,6 +1008,9 @@ impl Parser {
             inferred = self.tree.list(&wanted);
         }
         let result: usize = if self.eat("->") { self.bare() } else { NONE };
+        if result != NONE {
+            self.counted(result);
+        }
         let requires = Vec(usize)::new();
         let ensures = Vec(usize)::new();
         let same = Vec(usize)::new();
@@ -1076,11 +1079,37 @@ impl Parser {
         false
     }
 
+    method& counted(annotation: usize) {
+        let node = *self.tree.nodes.try_index(annotation).unwrap();
+        if node.kind == BORROW {
+            self.counted(Borrow::of(&node).operand);
+        }
+        if node.kind == BINARY {
+            self.counted(Binary::of(&node).left);
+            self.counted(Binary::of(&node).right);
+        }
+        if node.kind != CALL {
+            return;
+        }
+        let call = Call::of(&node);
+        let callee = *self.tree.nodes.try_index(call.callee).unwrap();
+        let stated = callee.kind != NAME || Named::of(&callee).name != "array_head";
+        for i in 0..self.tree.count(call.arguments) {
+            let argument = self.tree.expect(self.tree.item(call.arguments, i), BINDING);
+            stated = stated || Binding::of(&argument).name == "n";
+            self.counted(Binding::of(&argument).value);
+        }
+        if !stated {
+            self.sources.fail(callee.at, "an `array_head` in a signature or a field says how many items it has: `array_head(T, n: ideal len)`");
+        }
+    }
+
     mut method& parameter() -> usize {
         let at = self.position();
         let word = self.word();
         self.expect(":");
         let annotation = self.expression();
+        self.counted(annotation);
         self.tree.add(Node { kind: BINDING, at: at, payload: Binding { name: word.text, value: annotation, code: word.symbol.code } })
     }
 
@@ -1098,6 +1127,7 @@ impl Parser {
             names.push(name);
             self.expect(":");
             let annotation = self.expression();
+            self.counted(annotation);
             fields.push(self.tree.add(Node { kind: BINDING, at: at, payload: Binding { name: name, value: annotation, code: Symbol::of(name).code } }));
             self.expect(";");
         }

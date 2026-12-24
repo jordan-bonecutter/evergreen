@@ -795,23 +795,40 @@ Nothing else. No test is needed for a property that has a fact.
 
 An op's contract is its `where` and the lengths its parameters name: `to:
 &mut array_head(u8 | (), n: ideal count)` is an obligation at every call, as
-it is for a function. An op has no `ensures`. What an operation of the system
-leaves behind is promised by a `by {trustme}` function beside it in
-`platforms/`, so `grep -rn trustme platforms machines core` is what Evergreen
-assumes about the outside world:
+it is for a function. An op has no `ensures`, and its types claim only what
+a call is checked for: numbers, and references whose sizes the call proves
+(`n: ideal count`, `where count == 1`, `where *length <= 16`). A number that
+becomes a pointer, and what an operation of the system leaves behind, is
+promised by a `by {trustme}` function beside the op in `platforms/`. So
+`grep -rn trustme platforms machines core` is what Evergreen assumes about
+the outside world, and each one returns a slice or states a contract:
 
-- `platform::system::read` (x86_64-linux, wasm32-wasi): the first `result`
-  bytes of the buffer are bytes, and the rest are as they were. That `result`
-  is no more than the room is not assumed: `std::fs::receive` checks it and
-  aborts.
-- `platform::system::argument` (x86_64-linux, wasm32-wasi): the system left a
-  count and that many pointers to texts that end in a zero byte and live as
-  long as the program.
-- wasm32-wasi only, where a system call takes a pointer in a struct or an
-  address as a number: `arguments` and `gather_arguments` (the words above,
-  fetched once into reserved memory), `write` and `open`.
+- `arguments` (x86_64-linux): the stack the program started on holds a
+  count and then that many pointers, each to a byte, that live as long as
+  the program.
+- `arguments` (wasm32-wasi): its two cache words are zero or what `gather`
+  put there, the address `reserve` gave and the count `args_sizes_get`
+  gave, and `args_get` wrote that many such pointers at that address.
+- `text` (both): the byte is the first of a run that ends in a zero byte
+  and lives as long as the program. Only the scan finds the length, so the
+  scan is trusted. It is true of every item of `arguments()`.
+- `read` (both): the first `result` bytes of the buffer are bytes, and the
+  rest are as they were. That `result` is no more than the room is not
+  assumed: `std::fs::receive` checks it and aborts.
+- `open` (x86_64-linux): the system reads the path up to its first zero
+  byte, which the `where` puts inside the slice.
+- `storage` (all three): the address is 64 words of the program's own.
 
-Not yet stated, so still believed where it is used: `reserve` gives the
-address of that many fresh bytes that are nobody else's (`std::alloc`'s
-`Global` builds on it), `storage` is 64 words of the program's own, and a
-path handed to `open` ends in a zero byte.
+`argument`, and wasm32-wasi's `write`, `open`, `raw_read` and `gather`, are
+proven. `std::fs` tests that a path ends in a zero byte before `open`.
+
+Believed and not greppable, because no call can be checked for them:
+
+- `reserve` returns a number; `std::alloc`'s `Global` takes it for the
+  address of that many fresh bytes that are nobody else's.
+- `args_get` (wasm32-wasi) and `munmap` (x86_64-linux, unused) take an
+  address as a number and write or unmap there.
+- A platform's functions are callable from any code. So `text(&mine)`
+  scans past a byte the caller owns, and `storage()[0] = 1` breaks the
+  allocator: a program that names `platform::` is trusted like one that
+  says `trustme`.
