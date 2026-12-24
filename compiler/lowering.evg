@@ -11,7 +11,6 @@ use flow;
 use guard::Guard;
 use keyed::Keyed;
 use notes::Notes;
-use owed::Owed;
 use warden::Warden;
 use inst::Inst;
 use inst::little_endian;
@@ -113,7 +112,6 @@ type Lowering = struct {
     touched: Vec(usize);
     marked: Notes;
     parents: Vec(usize);
-    owing: Vec(Owed);
     calling: usize;
     snapshots: Vec(Operand);
     keying: bool;
@@ -225,7 +223,6 @@ impl Lowering {
             touched: Vec(usize)::new(),
             marked: Notes::new(),
             parents: Vec(usize)::new(),
-            owing: Vec(Owed)::new(),
             calling: 0,
             snapshots: Vec(Operand)::new(),
             keying: false,
@@ -5106,21 +5103,13 @@ impl Lowering {
         if kind == ASSIGN {
             let assign = Assign::of(&found);
             let target = self.expr(assign.target, 0);
-            let owed = self.owing.len;
             if self.evaluator.ideals != 0 {
                 self.replacing(assign.target, target, at);
             }
             let value = self.assigned(assign, target);
             self.fits(value.ty, target.ty, at);
             self.keeps(value, target.ty, at);
-            if self.owing.len != owed {
-                self.owes(owed, at);
-            }
             self.store(target, value, at);
-            while self.owing.len != owed {
-                let due = self.owing.pop().unwrap();
-                self.grown(due.place, due.before, at);
-            }
             return false;
         }
         if kind == WHILE {
@@ -5334,38 +5323,11 @@ impl Lowering {
             return;
         }
         self.wrote(node);
-        let reached = self.reach(target.ty);
-        if reached & 2 != 0 {
-            self.fail(at, "this could put another store where ids already name one: a reference that leads to a store is set when the struct that holds it is built");
+        if self.reach(target.ty) != 0 {
+            self.fail(at, "this could put another store where ids already name one: a store, or a reference that leads to one, is replaced only as a whole local");
         }
-        if reached != 0 {
-            self.stores_in(target);
-        } else if self.kind(target.ty) == TypeInfo::STRUCT || self.pointee(target.ty) != 0 {
+        if self.kind(target.ty) == TypeInfo::STRUCT || self.pointee(target.ty) != 0 {
             self.touch(target.ty);
-        }
-    }
-
-    mut method& stores_in(place: Operand) {
-        if self.stores.get(place.ty).is_some() {
-            self.owing.push(Owed { place: place, before: self.nothing });
-            return;
-        }
-        if self.kind(place.ty) != TypeInfo::STRUCT {
-            return;
-        }
-        let fields = self.evaluator.fields(place.ty, 0);
-        for i in 0..fields.count {
-            let field = self.evaluator.types.field(fields, i);
-            if self.reach(field.ty) & 1 != 0 {
-                self.stores_in(place.part(field.ty, field.offset));
-            }
-        }
-    }
-
-    mut method& owes(first: usize, at: usize) {
-        for i in first..self.owing.len {
-            let kept = self.snapshot(self.owing.try_index(i).unwrap().place, at);
-            self.owing.try_index(i).unwrap().before = kept;
         }
     }
 

@@ -51,11 +51,13 @@ there. `Key<u8, Store: a>` and `Key<u8, Store: b>` are different types.
   whose path is known. A key whose store is not a value the function can
   reach cannot be made.
 - **A store only grows.** A type some key is bound by is a store. Before
-  a write to one of its fields, a `&mut` of it handed to a call, or a
-  whole write through a reference, the compiler keeps the old value in
-  ghost code, and after it proves the key's facts for an arbitrary key
-  given they held against the old value. `push` passes; `pop`,
-  `truncate` and a fresh `Vec` do not.
+  a write to one of its fields or a `&mut` of it handed to a call, the
+  compiler keeps the old value in ghost code, and after it proves the
+  key's facts for an arbitrary key given they held against the old
+  value. `push` passes; `pop`, `truncate` and a fresh `Vec` do not. A
+  store, or a value that holds one, is replaced only as a whole local:
+  assigning one through a field, a tuple member, an item or a reference
+  is refused.
 - **How the facts reach the prover.** A key and the store it names are
   copied in ghost code into a tuple, and the key's facts are lowered once
   for that tuple's type as its invariant, with `self` the first member
@@ -86,8 +88,9 @@ over the phases (parse +0.007M, lowering and checks +0.073M, verify
 +0.003M, emit +0.031M) and the output is the same byte for byte.
 
 The compiler's own source costs more to compile because there is more
-of it: 6,250M against take5's 5,900M (+350M; lowering and checks +170M,
-verify +154M, emit +25M) for 1,172 added lines, about 0.3M a line where
+of it: 6,240M against take5's 5,900M (+340M) for 1,128 added lines; at
+1,172 lines it was +350M (lowering and checks +170M, verify +154M, emit
++25M), about 0.3M a line where
 the compiler averages 0.2M. With the body of every new `Lowering` method
 emptied it is still +140M, which is the hooks in existing routines, the
 evaluator and the parser. Three rearrangements that keep the code and
