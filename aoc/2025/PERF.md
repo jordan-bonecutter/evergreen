@@ -114,6 +114,9 @@ the day's `evg/main.evg`; "run" is the program on `input.txt`.
 | take5 15ba4ee4 | ideal generics over values: `Arena`/`Id`, the borrow checker's areas typed by their collection | 6,182 | +7.9% |
 | take5 f231e270 | perfect references in struct fields | 6,302 | +1.9% |
 | perf-guard run 25 | instances whose arguments differ only in the values their ideal parameters name share one routine; spellings compared without building strings (daa9d696) | 6,213 | -2.1% on the same source (6,345.5 -> 6,213.3) |
+| e7ca0111 | take5 with `shape(T)`, as `option-patterns` branched from it | 6,393 | |
+| option-patterns | payloads and `match` in propositions: +0.02% on the same source with the same output (6,399.8 -> 6,400.9); the rest is 95 compiler lines | 6,461 | +1.1% |
+| option-patterns | `Option` and `Result` are patterns: the new compiler builds the old source in 6,467.8 against 6,464.6, with the same output. A `u8` tag for two variants would cost +22.8% (7,935), `some` as a function that calls `Some` +11.7% (7,216), members that call `take` +0.8% (6,524) | 6,468 | +0.1% |
 
 Where self-compile went on 2026-12-23, from 6,370 (c0112fd0) to 7,226
 (a20a402e), +13%: today's compiler compiles c0112fd0's source in 5,919,

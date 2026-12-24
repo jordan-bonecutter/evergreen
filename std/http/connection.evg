@@ -63,7 +63,7 @@ impl Connection {
     }
 
     mut method& rest(context: &mut Context) -> Option(Option(Request)) {
-        if !self.deadline.present {
+        if self.deadline is None {
             self.deadline = Option(Instant)::some(context.now + self.idle);
         }
         if self.deadline.unwrap() <= context.now {
@@ -79,7 +79,7 @@ impl Connection {
         if self.output.unsent().len != unsent {
             self.deadline = Option(Instant)::none();
         }
-        if !flushed.present {
+        if flushed is None {
             return Option(bool)::none();
         }
         Option(bool)::some(flushed.unwrap().is_none())
@@ -89,7 +89,7 @@ impl Connection {
         while self.parser.needs_more() {
             if self.reader.buffered().len == 0 {
                 let filled = poll_fill(&mut self.reader, context);
-                if !filled.present {
+                if filled is None {
                     return Option(bool)::none();
                 }
                 let count = filled.unwrap().or(0);
@@ -107,7 +107,7 @@ impl Connection {
     }
 
     mut method& part(context: &mut Context) -> Option(bool) {
-        if !self.unread.present {
+        if self.unread is None {
             if self.reader.source.stop_writing().is_some() {
                 return Option(bool)::some(false);
             }
@@ -117,7 +117,7 @@ impl Connection {
         while left != 0 {
             self.reader.consume(self.reader.buffered().len);
             let filled = poll_fill(&mut self.reader, context);
-            if !filled.present {
+            if filled is None {
                 self.unread = Option(usize)::some(left);
                 return Option(bool)::none();
             }
@@ -129,7 +129,7 @@ impl Connection {
 
     mut method& step(context: &mut Context) -> Option(bool) {
         let flushed = self.flush(context);
-        if !flushed.present || !flushed.unwrap() {
+        if flushed is None || !flushed.unwrap() {
             return flushed;
         }
         if self.closing {
@@ -140,14 +140,14 @@ impl Connection {
 
     mut method& advance(context: &mut Context) -> Option(Option(Request)) {
         let stepped = self.step(context);
-        if !stepped.present {
+        if stepped is None {
             return self.rest(context);
         }
         if !stepped.unwrap() {
             return Option(Option(Request))::some(Option(Request)::none());
         }
         let parsed = replace(RequestParser)(&mut self.parser, RequestParser::new(self.limits)).finish();
-        if parsed.ok {
+        if parsed is Ok {
             return Option(Option(Request))::some(Option(Request)::some(parsed.unwrap()));
         }
         self.refuse(parsed.error());

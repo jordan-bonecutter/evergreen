@@ -304,7 +304,7 @@ impl Parser {
             let name = self.ident()?;
             let names = self.generics()?;
             self.expect("=")?;
-            let value = self.expr()?;
+            let value = if self.word("pattern") && matches!(self.ahead(1), Tok::Punct("{")) { self.pattern(span)? } else { self.expr()? };
             self.expect(";")?;
             if names.0.is_empty() {
                 return Ok(Some(Rc::new(Item::Const { name, value })));
@@ -401,6 +401,137 @@ impl Parser {
             body.items.extend(self.members()?);
         }
         Ok(body)
+    }
+
+    fn pattern(&mut self, span: Span) -> Res<Expr> {
+        self.at += 2;
+        let own = |kind| Expr { kind, span };
+        let name = |name: &str| own(ExprKind::Name(name.to_owned()));
+        let part = |field: &str| own(ExprKind::Field(Box::new(name("self")), field.to_owned()));
+        let lent = |inner| own(ExprKind::Ref(false, Box::new(inner)));
+        let mut variants = Vec::new();
+        while !self.eat("}") {
+            let variant = self.ident()?;
+            let payload = self.is("(").then_some(self.at + 1);
+            if self.eat("(") {
+                self.expr()?;
+                self.expect(")")?;
+            }
+            variants.push((variant, payload));
+            if !self.is("}") {
+                self.expect(",")?;
+            }
+        }
+        let carried = |parser: &mut Parser| -> Res<Option<Expr>> {
+            let mut all: Option<Expr> = None;
+            for start in variants.iter().filter_map(|(_, payload)| *payload) {
+                let next = parser.reparse(start)?;
+                all = Some(match all {
+                    Some(earlier) => own(ExprKind::Binary(Binary::BitOr, Box::new(earlier), Box::new(next))),
+                    None => next,
+                });
+            }
+            Ok(all)
+        };
+        let empty = |parser: &mut Parser| -> Res<Expr> {
+            Ok(match carried(parser)? {
+                Some(all) => own(ExprKind::Call(Box::new(name("shape")), vec![Arg { name: None, value: all }])),
+                None => own(ExprKind::Unit),
+            })
+        };
+        let pair = variants.len() == 2;
+        let mut body = Body::default();
+        let mut declare = |called: String, params: Vec<(String, Expr)>, result: Expr, value: Expr| {
+            let block = FnBody::Block(Block { stmts: Vec::new(), tail: Some(Box::new(value)) });
+            body.items.push(Rc::new(Item::Fn(Rc::new(FnDecl { name: called, ideal: false, generic: false, params, defaults: Vec::new(), result: Some(result), body: block, span }))));
+        };
+        for (tag, (variant, payload)) in variants.iter().enumerate() {
+            let number = || own(if pair { ExprKind::Bool(tag == 0) } else { ExprKind::Int(tag as i128) });
+            let (params, given) = match payload {
+                Some(start) => (vec![("payload".to_owned(), self.reparse(*start)?)], name("payload")),
+                None => (Vec::new(), empty(self)?),
+            };
+            let made = ExprKind::Literal(Box::new(name("Self")), vec![("payload".to_owned(), given), ("tag".to_owned(), number())]);
+            declare(variant.clone(), params, name("Self"), own(made));
+            let active = match (pair, tag) {
+                (true, 0) => part("tag").kind,
+                (true, _) => ExprKind::Unary(Unary::Not, Box::new(part("tag"))),
+                _ => ExprKind::Binary(Binary::Eq, Box::new(part("tag")), Box::new(number())),
+            };
+            declare(format!("{variant}.is"), vec![("self".to_owned(), lent(name("Self")))], name("bool"), own(active));
+            if let Some(start) = payload {
+                let taken = ExprKind::As(Box::new(part("payload")), Box::new(self.reparse(*start)?));
+                declare(format!("{variant}.take"), vec![("self".to_owned(), name("Self"))], self.reparse(*start)?, own(taken));
+                let got = ExprKind::As(Box::new(lent(part("payload"))), Box::new(lent(self.reparse(*start)?)));
+                declare(format!("{variant}.get"), vec![("self".to_owned(), lent(name("Self")))], lent(self.reparse(*start)?), own(got));
+            }
+        }
+        let slot = empty(self)?;
+        let payload = match carried(self)? {
+            Some(held) => own(ExprKind::Binary(Binary::BitOr, Box::new(held), Box::new(slot))),
+            None => slot,
+        };
+        body.fields = vec![("payload".to_owned(), payload), ("tag".to_owned(), name(if pair { "bool" } else { "u8" }))];
+        Ok(own(ExprKind::Struct(Rc::new(body))))
+    }
+
+    fn placed(expr: &Expr) -> bool {
+        match &expr.kind {
+            ExprKind::Name(_) | ExprKind::Int(_) => true,
+            ExprKind::Field(base, _) | ExprKind::Ref(_, base) | ExprKind::Unary(Unary::Deref, base) => Self::placed(base),
+            ExprKind::Index(base, index) => Self::placed(base) && Self::placed(index),
+            _ => false,
+        }
+    }
+
+    fn matched(&mut self, span: Span) -> Res<Expr> {
+        let start = self.at;
+        let scrutinee = self.bare_expr()?;
+        let end = self.at;
+        let place = Self::placed(&scrutinee);
+        let subject = |parser: &mut Parser| -> Res<Expr> {
+            if !place {
+                return Ok(Expr { kind: ExprKind::Name("match".to_owned()), span });
+            }
+            let resume = parser.at;
+            parser.at = start;
+            let again = parser.bare_expr();
+            parser.at = resume;
+            again
+        };
+        self.at = end;
+        self.expect("{")?;
+        let mut arms = Vec::new();
+        while !self.eat("}") {
+            let span = self.span();
+            let variant = self.ident()?;
+            let bound = if self.eat("(") { Some(self.ident()?) } else { None };
+            if bound.is_some() {
+                self.expect(")")?;
+            }
+            self.expect("=>")?;
+            let value = self.expr()?;
+            if !self.eat(",") && !self.is("}") && !matches!(value.kind, ExprKind::Block(_)) {
+                return fail(self.span(), format!("expected `,`, found {}", self.shown()));
+            }
+            let mut stmts = Vec::new();
+            if let Some(bound) = bound.filter(|bound| bound != "_") {
+                let payload = ExprKind::As(Box::new(subject(self)?), Box::new(Expr { kind: ExprKind::Name(variant.clone()), span }));
+                stmts.push(Stmt { kind: StmtKind::Let(bound, None, Expr { kind: payload, span }), span });
+            }
+            let test = Expr { kind: ExprKind::Field(Box::new(subject(self)?), format!("{variant}.is")), span };
+            arms.push((Expr { kind: ExprKind::Call(Box::new(test), Vec::new()), span }, Block { stmts, tail: Some(Box::new(value)) }));
+        }
+        let Some((_, last)) = arms.pop() else { return fail(span, "a `match` has at least one arm") };
+        let mut chain = Expr { kind: ExprKind::Block(last), span };
+        while let Some((test, arm)) = arms.pop() {
+            chain = Expr { kind: ExprKind::If(Box::new(test), arm, Some(Box::new(chain))), span };
+        }
+        if place {
+            return Ok(chain);
+        }
+        let held = Stmt { kind: StmtKind::Let("match".to_owned(), None, scrutinee), span };
+        Ok(Expr { kind: ExprKind::Block(Block { stmts: vec![held], tail: Some(Box::new(chain)) }), span })
     }
 
     fn skip_fact(&mut self) {
@@ -540,11 +671,16 @@ impl Parser {
 
     fn cast(&mut self, literals: bool) -> Res<Expr> {
         let mut value = self.unary(literals)?;
-        while self.word("as") {
+        while self.word("as") || self.word("is") {
             let span = self.span();
             self.at += 1;
-            let target = self.unary(literals)?;
-            value = Expr { kind: ExprKind::As(Box::new(value), Box::new(target)), span };
+            if matches!(&self.tokens[self.at - 1].tok, Tok::Ident(word) if word == "is") {
+                let test = Expr { kind: ExprKind::Field(Box::new(value), format!("{}.is", self.ident()?)), span };
+                value = Expr { kind: ExprKind::Call(Box::new(test), Vec::new()), span };
+            } else {
+                let target = self.unary(literals)?;
+                value = Expr { kind: ExprKind::As(Box::new(value), Box::new(target)), span };
+            }
         }
         Ok(value)
     }
@@ -714,6 +850,7 @@ impl Parser {
                         };
                         own(ExprKind::If(Box::new(condition), then, otherwise))
                     }
+                    "match" => self.matched(span),
                     "struct" => {
                         let body = self.body()?;
                         own(ExprKind::Struct(Rc::new(body)))
