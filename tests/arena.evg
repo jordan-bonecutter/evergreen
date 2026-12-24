@@ -7,16 +7,16 @@ type Node = struct {
 
 type Tree = struct {
     nodes: Arena<Node>;
-    leaves: Vec<Id<Node, Store: self.nodes>>;
+    leaves: Vec<Id<Node, In: self.nodes>>;
 };
 
 impl Tree {
     fn new() -> Self {
         let nodes = Arena<Node>::new();
-        Self { nodes: nodes, leaves: Vec<Id<Node, Store: nodes>>::new() }
+        Self { nodes: nodes, leaves: Vec<Id<Node, In: nodes>>::new() }
     }
 
-    mut method& leaf(weight: usize) -> Id<Node, Store: self.nodes> {
+    mut method& leaf(weight: usize) -> Id<Node, In: self.nodes> ensures self.nodes.items.len == old(self.nodes.items.len) + 1 ensures result.at == old(self.nodes.items.len) {
         let made = self.nodes.push(Node { weight: weight });
         self.leaves.push(made);
         made
@@ -25,14 +25,15 @@ impl Tree {
     method& total() -> usize {
         let sum: usize = 0;
         for i in 0..self.leaves.len {
-            sum += self.nodes[self.leaves[i]].weight;
+            sum += self.nodes.try_index(self.leaves[i]).unwrap().weight;
         }
         sum
     }
 }
 
-fn heaviest(nodes: &Arena<Node>, first: Id<Node, Store: nodes>) -> Id<Node, Store: nodes> {
+fn heaviest(nodes: &Arena<Node>, first: Id<Node, In: nodes>) -> Id<Node, In: nodes> where first.at < nodes.items.len {
     let best = first;
+    fact inside = best.at < nodes.items.len;
     for i in 0..nodes.len() {
         let id = nodes.id(i);
         if nodes[id].weight > nodes[best].weight {
@@ -55,9 +56,14 @@ fn main() {
     bytes.push(8);
     let second = bytes.id(1);
     bytes[first] = 9;
+    print("{bytes[second]} {bytes.try_index(bytes.id(2)).is_some()}\n");
+    bytes.pop();
+    print("{bytes[first]} {bytes.try_index(second).is_some()}\n");
+    bytes.push(4);
+    print("{bytes[second]}\n");
     let sum: usize = 0;
     for byte in bytes.iter() {
         sum += *byte as usize;
     }
-    print("{sum} {bytes[second]} {bytes.try_id(2).is_some()} {bytes.try_id(0).unwrap().at}\n");
+    print("{sum}\n");
 }

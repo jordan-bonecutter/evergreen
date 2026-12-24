@@ -10,7 +10,6 @@ use encode::encode;
 use field::Field;
 use flow;
 use head::Head;
-use keyed::Keyed;
 use notes::Notes;
 use fn_info::FnInfo;
 use integer::Integer128;
@@ -66,7 +65,6 @@ type Evaluator = struct {
     frame: usize;
     fielding: usize;
     heads: Vec(Head);
-    keyed: Vec(Keyed);
     ties: Notes;
     unknowns: usize;
     chosen: Vec(usize);
@@ -116,7 +114,6 @@ impl Evaluator {
             frame: 0,
             fielding: 0,
             heads: Vec(Head)::new(),
-            keyed: Vec(Keyed)::new(),
             ties: Notes::new(),
             unknowns: 0,
             types: types,
@@ -2262,9 +2259,6 @@ impl Evaluator {
         if self.flow == flow::NEXT {
             self.ensure(declaration, scope, value, at);
         }
-        if self.ideals != 0 {
-            self.keys(declaration, parameters, scope, value);
-        }
         if scope < self.scopes.all.len && self.scopes.all[scope].captured {
             if tainted {
                 self.marks.insert(scope, !canonical);
@@ -2294,17 +2288,6 @@ impl Evaluator {
                 let wanted = self.binding(parameters, i - base);
                 if self.is_ideal(wanted) != (self.pending.try_index(i).unwrap().kind == Value::LIST) {
                     self.fail(at, if self.is_ideal(wanted) { "`{wanted.name}` is an ideal parameter: name the value, as in `{wanted.name}: self.nodes`" } else { "`{wanted.name}` is a type parameter, and this names a value" });
-                }
-            }
-        }
-    }
-
-    mut method& keys(declaration: usize, parameters: usize, scope: usize, value: Value) {
-        if value.kind == Value::TYPE && self.tree.declarations.try_index(declaration).unwrap().generic && scope < self.scopes.all.len && self.scopes.all[scope].captured {
-            for i in 0..self.tree.count(parameters) {
-                let wanted = self.binding(parameters, i);
-                if self.is_ideal(wanted) {
-                    self.keyed.push(Keyed { key: value.id(), scope: scope, parameters: parameters, index: i });
                 }
             }
         }

@@ -18,21 +18,28 @@ impl<T> Arena<T> {
         self.items.len == 0
     }
 
-    mut method& push(value: T) -> Id<T, Store: self> ensures self.items.len == old(self.items.len) + 1 ensures result.at == old(self.items.len) {
+    mut method& push(value: T) -> Id<T, In: self> ensures self.items.len == old(self.items.len) + 1 ensures result.at == old(self.items.len) {
         self.items.push(value);
-        Id<T, Store: self> { at: self.items.len - 1 }
+        Id<T, In: self> { at: self.items.len - 1 }
     }
 
-    method& index(id: Id<T, Store: self>) -> &T {
+    mut method& pop() -> Option<T>
+        ensures result.present <=> old(self.items.len) != 0
+        ensures self.items.len == old(self.items.len) - 1 || (self.items.len == 0 && old(self.items.len) == 0)
+    {
+        self.items.pop()
+    }
+
+    method& index(id: Id<T, In: self>) -> &T where id.at < self.items.len {
         &self.items[id.at]
     }
 
-    method& id(at: usize) -> Id<T, Store: self> where at < self.items.len ensures result.at == at {
-        Id<T, Store: self> { at: at }
+    method& try_index(id: Id<T, In: self>) -> Option(&T) {
+        self.items.try_index(id.at)
     }
 
-    method& try_id(at: usize) -> Option<Id<T, Store: self>> {
-        if at < self.items.len { Option<Id<T, Store: self>>::some(Id<T, Store: self> { at: at }) } else { Option<Id<T, Store: self>>::none() }
+    method& id(at: usize) -> Id<T, In: self> ensures result.at == at {
+        Id<T, In: self> { at: at }
     }
 
     method& iter() -> VecIter<T> {
