@@ -224,7 +224,7 @@ A number changes type with a member named for the type it becomes:
 | integers | `into_f32()`, `into_f64()` | the nearest float |
 | `bool` | `into_u8()` … `into_isize()` | 1 or 0 |
 | floats | `into_f32()`, `into_f64()` | the nearest float of the other width |
-| floats | `truncate_into_u8()` … `truncate_into_isize()` | the whole part, when it fits the type and `i64`; otherwise what the machine gives: on x86_64 the low bits of `i64::MIN`, on aarch64 and wasm32 those of the nearest `i64` (0 for NaN) |
+| floats | `into_u8_trunc()` … `into_isize_trunc()` | the whole part, when it fits the type and `i64`; otherwise what the machine gives: on x86_64 the low bits of `i64::MIN`, on aarch64 and wasm32 those of the nearest `i64` (0 for NaN) |
 
 Each is the machine's `cast(T)` operation. `as` between a float or a `bool`
 and a number is refused and names the member; `as` between integers is still

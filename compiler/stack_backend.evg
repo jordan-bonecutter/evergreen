@@ -47,7 +47,7 @@ impl StackBackend {
         if value.kind != Value::INTEGER {
             self.fail("`first_routine` and `data_start` must return an Integer");
         }
-        value.number().low as usize
+        value.number().low.into_usize()
     }
 
     mut method& push_frame() {
@@ -106,7 +106,7 @@ impl StackBackend {
     }
 
     method& at(place: Place) -> usize {
-        (self.frame as isize + *self.offsets.try_index(place.slot).unwrap()) as usize + place.offset
+        (self.frame.into_isize_trunc() + *self.offsets.try_index(place.slot).unwrap()).into_usize_trunc() + place.offset
     }
 
     mut method& routine(routine: &Routine) {
@@ -115,10 +115,10 @@ impl StackBackend {
         for i in 0..routine.slots.len {
             let slot = routine.slots[i];
             if slot.incoming.is_some() {
-                self.offsets.push(slot.incoming.unwrap() as isize);
+                self.offsets.push(slot.incoming.unwrap().into_isize_trunc());
             } else {
                 locals = round_up(locals + slot.size, usize::max(slot.alignment, 1));
-                self.offsets.push(-(locals as isize));
+                self.offsets.push(-(locals.into_isize_trunc()));
             }
         }
         let outgoing: usize = 0;
@@ -211,7 +211,7 @@ impl StackBackend {
             let step = chunk(inst.count - done);
             let value: u64 = 0;
             for i in 0..step {
-                value = value << 8 | *self.program.bytes.try_index(inst.list + done + step - 1 - i).unwrap() as u64;
+                value = value << 8 | (*self.program.bytes.try_index(inst.list + done + step - 1 - i).unwrap()).into_u64();
             }
             self.push_frame();
             self.evaluator.pending.push(Value::integer(Integer128::from(value)));
@@ -309,7 +309,7 @@ fn append(evaluator: &Evaluator, bytes: Value, to: &mut Vec(u8)) {
     }
     let span = bytes.span();
     for i in 0..span.count {
-        to.push(evaluator.values.try_index(span.start + i).unwrap().number().low as u8);
+        to.push(evaluator.values.try_index(span.start + i).unwrap().number().low.into_u8_trunc());
     }
 }
 

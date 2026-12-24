@@ -16,11 +16,11 @@ fn widened(bytes: u64) -> u64 {
 }
 
 fn product(a: u64, b: u64, lane: u64) -> u32 {
-    ((a >> (16 * lane)) as i16 as i32 * (b >> (16 * lane)) as i16 as i32) as u32
+    ((a >> (16 * lane)).into_i16_trunc().into_i32() * (b >> (16 * lane)).into_i16_trunc().into_i32()).into_u32_trunc()
 }
 
 fn products(a: u64, b: u64) -> u64 {
-    (product(a, b, 0) + product(a, b, 1)) as u64 | ((product(a, b, 2) + product(a, b, 3)) as u64 << 32)
+    (product(a, b, 0) + product(a, b, 1)).into_u64() | ((product(a, b, 2) + product(a, b, 3)).into_u64() << 32)
 }
 
 fn same(a: u64, b: u64) -> u64 {
@@ -46,16 +46,16 @@ fn pair_products(a: u16x8, b: u16x8) -> u32x4 {
 }
 
 fn matching(a: u8x16, b: u8x16) -> u16 {
-    (same(a.low, b.low) | (same(a.high, b.high) << 8)) as u16
+    (same(a.low, b.low) | (same(a.high, b.high) << 8)).into_u16_trunc()
 }
 
 fn signed_lane(word: u64, lane: u64, bits: u64) -> i64 {
     let value = (word >> (bits * lane)) & ((1 << bits) - 1);
-    if value >= 1 << (bits - 1) { value as i64 - (1 << bits) as i64 } else { value as i64 }
+    if value >= 1 << (bits - 1) { value.into_i64_trunc() - (1 << bits).into_i64_trunc() } else { value.into_i64_trunc() }
 }
 
 fn placed(value: i64, lane: u64, bits: u64) -> u64 {
-    (value as u64 & ((1 << bits) - 1)) << (bits * lane)
+    (value.into_u64_trunc() & ((1 << bits) - 1)) << (bits * lane)
 }
 
 fn saturated(value: i64, least: i64, most: i64) -> i64 {
@@ -65,8 +65,8 @@ fn saturated(value: i64, least: i64, most: i64) -> i64 {
 fn word_products(a: u64, b: u64, high: bool) -> u64 {
     let result: u64 = 0;
     for lane in 0..4 {
-        let product = signed_lane(a, lane as u64, 16) * signed_lane(b, lane as u64, 16);
-        result = result | placed(if high { product >> 16 } else { product }, lane as u64, 16);
+        let product = signed_lane(a, lane.into_u64(), 16) * signed_lane(b, lane.into_u64(), 16);
+        result = result | placed(if high { product >> 16 } else { product }, lane.into_u64(), 16);
     }
     result
 }
@@ -74,7 +74,7 @@ fn word_products(a: u64, b: u64, high: bool) -> u64 {
 fn narrowed(word: u64, bits: u64, least: i64, most: i64) -> u64 where bits > 0 {
     let result: u64 = 0;
     for lane in 0..64 / bits {
-        result = result | placed(saturated(signed_lane(word, lane as u64, bits), least, most), lane as u64, bits / 2);
+        result = result | placed(saturated(signed_lane(word, lane.into_u64(), bits), least, most), lane.into_u64(), bits / 2);
     }
     result
 }
@@ -83,7 +83,7 @@ fn zipped(a: u64, b: u64, bits: u64) -> u64 where bits > 0 {
     let result: u64 = 0;
     for lane in 0..32 / bits {
         let mask: u64 = (1 << bits) - 1;
-        let at = lane as u64;
+        let at = lane.into_u64();
         result = result | (((a >> (bits * at)) & mask) << (2 * bits * at)) | (((b >> (bits * at)) & mask) << (2 * bits * at + bits));
     }
     result
@@ -92,14 +92,14 @@ fn zipped(a: u64, b: u64, bits: u64) -> u64 where bits > 0 {
 fn shifted(word: u64, count: u64, bits: u64, kind: u64) -> u64 where bits > 0 {
     let result: u64 = 0;
     for lane in 0..64 / bits {
-        let at = lane as u64;
+        let at = lane.into_u64();
         let value = signed_lane(word, at, bits);
         let moved: i64 = if kind == 0 {
-            if count >= bits { if value < 0 { -1 } else { 0 } } else { value >> (count as i64) }
+            if count >= bits { if value < 0 { -1 } else { 0 } } else { value >> (count.into_i64_trunc()) }
         } else if kind == 1 {
-            if count >= bits { 0 } else { value << (count as i64) }
+            if count >= bits { 0 } else { value << (count.into_i64_trunc()) }
         } else {
-            if count >= bits { 0 } else { (((word >> (bits * at)) & ((1 << bits) - 1)) >> count) as i64 }
+            if count >= bits { 0 } else { (((word >> (bits * at)) & ((1 << bits) - 1)) >> count).into_i64_trunc() }
         };
         result = result | placed(moved, at, bits);
     }
@@ -113,7 +113,7 @@ fn multiply_high(a: u16x8, b: u16x8) -> u16x8 {
 fn unsigned_high_products(a: u64, b: u64) -> u64 {
     let result: u64 = 0;
     for lane in 0..4 {
-        let at = 16 * lane as u64;
+        let at = 16 * lane.into_u64();
         result = result | ((((a >> at) & 0xFFFF) * ((b >> at) & 0xFFFF)) >> 16 << at);
     }
     result

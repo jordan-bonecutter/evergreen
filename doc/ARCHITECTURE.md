@@ -399,7 +399,7 @@ Folding has no pass of its own: `repeats`, which already knows which slots
 are written once, asks `folds` at each operation that has a `fold:` and
 whose operands are each a slot written once, whole, by a literal, by a copy
 of one or by an earlier fold; the operation becomes a literal of the bytes
-its fold returns. So `(8192 as u16 as u32) | (b << 16)` and
+its fold returns. So `((8192 as u16).into_u32()) | (b << 16)` and
 `u16x8::splat(128)` cost nothing at run time, through calls that were
 inlined too. A `fold:` is not evaluated, and its module not read, before
 the first operation that needs it. What every program pays is the text of

@@ -66,8 +66,8 @@ impl Font {
         if header.len < 54 || line.len < 36 || limits.len < 6 || word(header, 18) == 0 {
             return Option<Font>::none();
         }
-        let metrics = Metrics::of(advances.unwrap(), word(line, 34) as usize);
-        let locations = Locations::of(places.unwrap(), signed_word(header, 50) == 1, word(limits, 4) as usize);
+        let metrics = Metrics::of(advances.unwrap(), word(line, 34).into_usize());
+        let locations = Locations::of(places.unwrap(), signed_word(header, 50) == 1, word(limits, 4).into_usize());
         if !metrics.present || !locations.present {
             return Option<Font>::none();
         }
@@ -84,14 +84,14 @@ impl Font {
             ascii: [0; 128],
         };
         for character in 0..128 {
-            font.ascii[character] = font.characters.glyph(character as u32);
+            font.ascii[character] = font.characters.glyph(character.into_u32());
         }
         Option<Font>::some(font)
     }
 
     method& glyph(character: u32) -> u16 {
         if character < 128 {
-            return self.ascii[character as usize];
+            return self.ascii[character.into_usize()];
         }
         self.characters.glyph(character)
     }
@@ -136,7 +136,7 @@ impl Font {
         if contours < 0 {
             return self.compound(&mut cursor, into, depth, parts);
         }
-        simple(&mut cursor, contours as usize, into)
+        simple(&mut cursor, contours.into_usize(), into)
     }
 
     method& compound(cursor: &mut Cursor, into: &mut Outline, depth: usize, parts: &mut usize) -> bool {
@@ -154,8 +154,8 @@ impl Font {
                 dx = cursor.signed_word().into_f32();
                 dy = cursor.signed_word().into_f32();
             } else {
-                dx = (cursor.byte() as i8).into_f32();
-                dy = (cursor.byte() as i8).into_f32();
+                dx = (cursor.byte().into_i8_trunc()).into_f32();
+                dy = (cursor.byte().into_i8_trunc()).into_f32();
             }
             let xx: f32 = 1.0;
             let xy: f32 = 0.0;
@@ -194,18 +194,18 @@ fn simple(cursor: &mut Cursor, contours: usize, into: &mut Outline) -> bool {
     let first = into.points.len;
     let count: usize = 0;
     for contour in 0..contours {
-        let end = cursor.word() as usize + 1;
+        let end = cursor.word().into_usize() + 1;
         if end < count {
             return false;
         }
         count = end;
         into.ends.push(first + end - 1);
     }
-    cursor.skip(cursor.word() as usize);
+    cursor.skip(cursor.word().into_usize());
     let flags = Vec<u8>::with_capacity(count);
     while flags.len < count && !cursor.failed {
         let flag = cursor.byte();
-        let repeats = if flag & REPEAT != 0 { cursor.byte() as usize + 1 } else { 1 };
+        let repeats = if flag & REPEAT != 0 { cursor.byte().into_usize() + 1 } else { 1 };
         for time in 0..repeats {
             flags.push(flag);
         }
@@ -231,11 +231,11 @@ fn simple(cursor: &mut Cursor, contours: usize, into: &mut Outline) -> bool {
 
 fn delta(cursor: &mut Cursor, flag: u8, short: u8, same: u8) -> i32 {
     if flag & short != 0 {
-        let size = cursor.byte() as i32;
+        let size = cursor.byte().into_i32();
         return if flag & same != 0 { size } else { -size };
     }
     if flag & same != 0 {
         return 0;
     }
-    cursor.signed_word() as i32
+    cursor.signed_word().into_i32()
 }

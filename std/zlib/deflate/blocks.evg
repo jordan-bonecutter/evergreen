@@ -32,8 +32,8 @@ fn write_stored(sink: &mut BitSink, bytes: str, last: bool) {
         is_all = len == bytes.len - at;
         sink.put((last && is_all).into_u64(), 3);
         sink.align();
-        sink.put(len as u64, 16);
-        sink.put((MOST_STORED - len) as u64, 16);
+        sink.put(len.into_u64(), 16);
+        sink.put((MOST_STORED - len).into_u64(), 16);
         sink.put_bytes(bytes.slice(at, at + len));
         at += len;
     }
@@ -65,7 +65,7 @@ impl Blocks {
 
     mut method& literal(byte: u8) {
         self.tokens.push(Token::literal(byte));
-        *self.counts.try_index(byte as usize).unwrap() += 1;
+        *self.counts.try_index(byte.into_usize()).unwrap() += 1;
     }
 
     mut method& literals(from: usize, to: usize) {
@@ -94,10 +94,10 @@ impl Blocks {
     }
 
     method& extra_bits() -> u64 {
-        let bits = *self.counts.try_index(NEAR + 29).unwrap() as u64 * 13;
+        let bits = (*self.counts.try_index(NEAR + 29).unwrap()).into_u64() * 13;
         for symbol in 0..29 {
-            bits += *self.counts.try_index(257 + symbol).unwrap() as u64 * *self.lengths.extras.try_index(symbol).unwrap() as u64;
-            bits += *self.counts.try_index(NEAR + symbol).unwrap() as u64 * *self.distances.extras.try_index(symbol).unwrap() as u64;
+            bits += (*self.counts.try_index(257 + symbol).unwrap()).into_u64() * (*self.lengths.extras.try_index(symbol).unwrap()).into_u64();
+            bits += (*self.counts.try_index(NEAR + symbol).unwrap()).into_u64() * (*self.distances.extras.try_index(symbol).unwrap()).into_u64();
         }
         bits
     }
@@ -118,7 +118,7 @@ impl Blocks {
         let fixed = Lengths::fixed();
         let own_bits = own.cost(&self.counts) + header.cost();
         let fixed_bits = fixed.cost(&self.counts);
-        let len = (to - self.from) as u64;
+        let len = (to - self.from).into_u64();
         if (own_bits.min(fixed_bits) + self.extra_bits()) / 8 >= len + len / MOST_STORED * 5 + 5 {
             write_stored(&mut self.sink, self.input.try_slice(self.from, to).expect("a block inside the input"), last);
         } else if fixed_bits <= own_bits {

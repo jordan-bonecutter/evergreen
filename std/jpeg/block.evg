@@ -24,27 +24,27 @@ fn block(bits: &mut Bits, dc: &Huffman, ac: &Huffman, quant: &Quant, prediction:
     if category.is_none() || category.unwrap() > LARGEST_DC {
         return Option(usize)::none();
     }
-    *prediction = *prediction + bits.take(category.unwrap() as u64);
-    coefficients[0] = (*prediction * quant.steps[0] as i32) as i16;
+    *prediction = *prediction + bits.take(category.unwrap().into_u64());
+    coefficients[0] = (*prediction * quant.steps[0].into_i32()).into_i16_trunc();
     let at: usize = 1;
     while at < 64 {
         bits.top_up();
-        let look = (bits.peek(AHEAD) as usize) & MASK;
+        let look = (bits.peek(AHEAD).into_usize_trunc()) & MASK;
         let fast = ac.coefficients[look];
         if fast != 0 {
-            bits.skip((fast & 255) as u64);
-            at += ((fast >> 8) & 15) as usize;
+            bits.skip((fast & 255).into_u64());
+            at += ((fast >> 8) & 15).into_usize();
             if at >= 64 {
                 return Option(usize)::none();
             }
-            coefficients[(ZIGZAG[at] & 63) as usize] = ((fast >> 16) as u16 as i16 as i32 * quant.steps[at] as i32) as i16;
+            coefficients[(ZIGZAG[at] & 63).into_usize()] = ((fast >> 16).into_u16_trunc().into_i16_trunc().into_i32() * quant.steps[at].into_i32()).into_i16_trunc();
             at += 1;
             continue;
         }
         let entry = ac.ahead[look];
-        let symbol = (entry & 255) as u8;
+        let symbol = (entry & 255).into_u8();
         if entry > 255 {
-            bits.skip((entry >> 8) as u64);
+            bits.skip((entry >> 8).into_u64());
         } else {
             let long = ac.long_code(bits);
             if long.is_none() {
@@ -56,11 +56,11 @@ fn block(bits: &mut Bits, dc: &Huffman, ac: &Huffman, quant: &Quant, prediction:
         if size == 0 && symbol != RUN_OF_SIXTEEN {
             break;
         }
-        at += (symbol >> 4) as usize;
+        at += (symbol >> 4).into_usize();
         if at >= 64 {
             return Option(usize)::none();
         }
-        coefficients[(ZIGZAG[at] & 63) as usize] = (bits.take(size as u64) * quant.steps[at] as i32) as i16;
+        coefficients[(ZIGZAG[at] & 63).into_usize()] = (bits.take(size.into_u64()) * quant.steps[at].into_i32()).into_i16_trunc();
         at += 1;
     }
     if bits.is_overrun() { Option(usize)::none() } else { Option(usize)::some(at) }
