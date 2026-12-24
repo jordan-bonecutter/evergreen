@@ -258,6 +258,9 @@ impl Evaluator {
         let found = *self.tree.nodes.try_index(item).unwrap();
         if found.kind == CONST {
             self.check_annotation(Let::of(&found).annotation, scope, value);
+            if value.kind == Value::STRUCT {
+                self.sound(value, value.instance_of().of, self.at(Let::of(&found).value));
+            }
         }
         self.constant = item;
         self.constant_scope = scope;
@@ -382,9 +385,6 @@ impl Evaluator {
             return;
         }
         let ty = self.type_at(annotation, scope);
-        while self.refined(ty) != 0 {
-            ty = self.refined(ty);
-        }
         let at = self.at(annotation);
         if (value.kind != Value::STRUCT || self.types.all.try_index(ty).unwrap().kind == TypeInfo::MADE) && !self.types.all.try_index(ty).unwrap().is_ideal() {
             let encoded = Vec(u8)::new();
@@ -1528,6 +1528,50 @@ impl Evaluator {
         }
         let fields = self.fields(ty, 0);
         if fields.count == 1 && self.types.field(fields, 0).name.len == 0 { self.types.field(fields, 0).ty } else { 0 }
+    }
+
+    mut method& kept(value: Value, ty: usize, at: usize) {
+        let info = *self.types.all.try_index(ty).unwrap();
+        let whole = value;
+        if value.kind != Value::STRUCT || value.instance_of().of != ty {
+            self.values.push(value);
+            whole = Value::instance(ty, self.values.len - 1);
+        }
+        let mark = self.scopes.locals.len;
+        let scope = self.scopes.open(info.scope, 0);
+        self.scopes.bind(scope, "self", whole);
+        let tentative = self.tentative;
+        self.tentative = true;
+        for i in 0..self.tree.count(info.facts) {
+            let fact = Fact::of(&self.tree.expect(self.tree.item(info.facts, i), FACT));
+            let held = self.truth(fact.value, scope);
+            let named = if fact.name.len == 0 { "`where`" } else { "fact `{fact.name}`".leak().as_str() };
+            if self.flow == flow::RUNTIME {
+                self.fail(at, "the {named} of `{self.types.show(ty)}` is not known at compile time, so a constant cannot hold one");
+            }
+            if !held {
+                self.fail(at, "this constant breaks the {named} of `{self.types.show(ty)}`");
+            }
+        }
+        self.tentative = tentative;
+        self.scopes.close(scope, mark);
+    }
+
+    mut method& sound(value: Value, ty: usize, at: usize) {
+        let info = *self.types.all.try_index(ty).unwrap();
+        if info.kind == TypeInfo::ARRAY && value.kind == Value::LIST {
+            for i in 0..value.span().count {
+                self.sound(*self.values.try_index(value.span().start + i).unwrap(), info.of, at);
+            }
+        } else if info.kind == TypeInfo::STRUCT && value.kind == Value::STRUCT && value.instance_of().of == ty {
+            let fields = self.fields(ty, at);
+            for i in 0..fields.count {
+                self.sound(*self.values.try_index(value.instance_of().fields + i).unwrap(), self.types.field(fields, i).ty, at);
+            }
+            self.kept(value, ty, at);
+        } else if self.refined(ty) != 0 {
+            self.kept(value, ty, at);
+        }
     }
 
     mut method& claims(id: usize) {
@@ -2796,7 +2840,7 @@ impl Evaluator {
             return Value::function(self.function(Function::of(&found).declaration, scope));
         }
         if kind == FORALL {
-            return Value::boolean(true);
+            return self.actual(at);
         }
         if kind == KNOWN {
             return Value::of_type(Known::of(&found).ty);

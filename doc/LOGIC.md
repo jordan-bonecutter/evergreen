@@ -75,6 +75,12 @@ for the field. `value as Unlocked` builds it and proves the fact, and
 `state as u8` reads the field, so everything above about a struct's facts
 holds for it: the fact is assumed at a read and proven after a write.
 
+A constant is not proven, it is computed: the compiler works out each fact of
+a struct or refinement in a constant, however deeply it sits, and a false one
+is an error at the constant. A fact the compiler cannot compute (a `forall`,
+a `prop`, a call that runs at runtime) keeps its type out of constants, and
+so does a `from_literal` on a struct with facts, whose bytes nothing checks.
+
 ## Proof
 
 ### The words

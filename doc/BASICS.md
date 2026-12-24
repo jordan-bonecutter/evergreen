@@ -347,10 +347,10 @@ way: `let state: Unlocked = 1;`. `state as u8` always holds and knows the
 a `Vec<Unlocked>`, behind a reference. It is the same place seen as its
 base, so a write through it, `(state as u8) += 1` or
 `bump(&mut (state as u8))`, proves the `where` when the statement ends.
-Nothing else makes one: no cast of a reference, of bytes or of owned memory,
-and no constant holds one (`const ONE: Unlocked = 1;` is proven where it is
-used). A proposition reads one, `ensures result as u8 == value`, and cannot
-make one.
+Nothing else makes one: no cast of a reference, of bytes or of owned memory.
+A constant may hold one, alone or inside a struct or array, and its `where`
+is worked out when the program is compiled. A proposition reads one,
+`ensures result as u8 == value`, and cannot make one.
 
 `as` changes a value you own: a local, a by-value parameter, a field or item
 of one, a temporary, the memory behind an `owned` or `shared` pointer, a copy
