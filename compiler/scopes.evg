@@ -3,6 +3,7 @@ use local::Local;
 use node::*;
 use scope::Scope;
 use slot::Slot;
+use symbol::Symbol;
 use std::map::HashMap;
 use table::Table;
 use tree::Tree;
@@ -20,8 +21,8 @@ type Scopes = struct {
 impl Scopes {
     fn new() -> Self {
         let scopes = Self { all: Vec(Scope)::new(), slots: Vec(Slot)::new(), locals: Vec(Local)::new(), tables: Vec(Table)::new(), by_list: HashMap(usize, usize)::new(), outer_locals: 0 };
-        scopes.all.push(Scope { parent: 0, table: 0, slots: 0, locals: 0, captured: true, instance: false, searching: false, merged: false, at: 0 });
-        scopes.locals.push(Local { name: "", value: Value::unit(), next: 0 });
+        scopes.all.push(Scope { parent: 0, table: 0, slots: 0, locals: 0, captured: true, instance: false, searching: false, merged: false, at: 0, mask: 0 });
+        scopes.locals.push(Local { name: "", code: 0, value: Value::unit(), next: 0 });
         scopes.tables.push(Table { list: 0, size: 0, names: HashMap(str, usize)::new(), globs: Vec(Glob)::new(), repeated: Option(usize)::none() });
         scopes
     }
@@ -52,7 +53,7 @@ impl Scopes {
     }
 
     mut method& open(parent: usize, table: usize) -> usize {
-        self.all.push(Scope { parent: parent, table: table, slots: self.slots.len, locals: 0, captured: false, instance: false, searching: false, merged: false, at: 0 });
+        self.all.push(Scope { parent: parent, table: table, slots: self.slots.len, locals: 0, captured: false, instance: false, searching: false, merged: false, at: 0, mask: 0 });
         for i in 0..self.tables.try_index(table).unwrap().size {
             self.slots.push(Slot { state: Slot::UNEVALUATED, value: Value::unit() });
         }
@@ -71,30 +72,51 @@ impl Scopes {
     }
 
     method& local(scope: usize, name: str) -> usize {
-        let at = self.all.try_index(scope).unwrap().locals;
-        while at != 0 && self.locals.try_index(at).unwrap().name != name {
-            at = self.locals.try_index(at).unwrap().next;
+        if self.all.try_index(scope).unwrap().locals == 0 {
+            return 0;
         }
-        at
+        self.found(scope, name, Symbol::of(name).code)
+    }
+
+    method& found(scope: usize, name: str, code: u64) -> usize {
+        let held = self.all.try_index(scope).unwrap();
+        if held.mask & bit(code) == 0 {
+            return 0;
+        }
+        let at = held.locals;
+        while at != 0 {
+            let local = self.locals.try_index(at).unwrap();
+            if local.code == code && (code != 0 || local.name == name) {
+                return at;
+            }
+            at = local.next;
+        }
+        0
     }
 
     mut method& bind(scope: usize, name: str, value: Value) {
-        let at = self.local(scope, name);
+        self.bind_coded(scope, name, Symbol::of(name).code, value);
+    }
+
+    mut method& bind_coded(scope: usize, name: str, code: u64, value: Value) {
+        let at = self.found(scope, name, code);
         if at != 0 {
             self.locals.try_index(at).unwrap().value = value;
             return;
         }
-        self.locals.push(Local { name: name, value: value, next: self.all.try_index(scope).unwrap().locals });
+        self.locals.push(Local { name: name, code: code, value: value, next: self.all.try_index(scope).unwrap().locals });
         self.all.try_index(scope).unwrap().locals = self.locals.len - 1;
+        self.all.try_index(scope).unwrap().mask = self.all.try_index(scope).unwrap().mask | bit(code);
         if scope + 1 != self.all.len {
             self.outer_locals = self.locals.len;
         }
     }
 
     mut method& assign(scope: usize, name: str, value: Value) -> bool {
+        let code = Symbol::of(name).code;
         let inner = scope;
         while inner != 0 {
-            let at = self.local(inner, name);
+            let at = self.found(inner, name, code);
             if at != 0 {
                 self.locals.try_index(at).unwrap().value = value;
                 return true;
@@ -103,6 +125,10 @@ impl Scopes {
         }
         false
     }
+}
+
+fn bit(code: u64) -> u64 {
+    1 << ((code * 0x9E3779B97F4A7C15) >> 58)
 }
 
 fn is_glob(tree: &Tree, item: usize) -> bool {

@@ -74,10 +74,15 @@ impl Parser {
     }
 
     mut method& name() -> str {
+        self.word().text
+    }
+
+    mut method& word() -> Token {
         if self.token().kind != WORD {
             self.fail("expected a name, found {self.shown()}");
         }
-        self.take_text()
+        self.at += 1;
+        *self.tokens.try_index(self.at - 1).unwrap()
     }
 
     mut method& take_text() -> str {
@@ -87,8 +92,8 @@ impl Parser {
 
     mut method& named() -> usize {
         let at = self.position();
-        let name = self.name();
-        self.tree.add(Node { kind: NAME, at: at, payload: Named { name: name } })
+        let word = self.word();
+        self.tree.add(Node { kind: NAME, at: at, payload: Named { name: word.text, code: word.symbol.code } })
     }
 
     mut method& file() -> usize {
@@ -347,7 +352,7 @@ impl Parser {
         self.bodiless = false;
         let made = self.tree.add(Node { kind: TRAIT, at: at, payload: Trait { items: items } });
         if names.len == 0 {
-            return self.tree.add(Node { kind: CONST, at: at, payload: Let { name: name, annotation: NONE, value: made } });
+            return self.tree.add(Node { kind: CONST, at: at, payload: Let { name: name, annotation: NONE, value: made, code: Symbol::of(name).code } });
         }
         let declaration = self.template(name, &names, &bounds, &defaults, &Vec(usize)::new(), made, "type", at);
         self.tree.add(Node { kind: FUNCTION, at: at, payload: Function { declaration: declaration } })
@@ -395,8 +400,8 @@ impl Parser {
         while !self.closes() {
             let at = self.position();
             let name = self.name();
-            let kind = self.tree.add(Node { kind: NAME, at: at, payload: Named { name: "type" } });
-            names.push(self.tree.add(Node { kind: BINDING, at: at, payload: Binding { name: name, value: kind } }));
+            let kind = self.tree.add(Node { kind: NAME, at: at, payload: Named { name: "type", code: Symbol::of("type").code } });
+            names.push(self.tree.add(Node { kind: BINDING, at: at, payload: Binding { name: name, value: kind, code: Symbol::of(name).code } }));
             let wanted = Vec(usize)::new();
             if self.is(":") && self.ahead_is(1, "ideal") {
                 self.at += 2;
@@ -449,7 +454,7 @@ impl Parser {
                 self.sources.fail(at, UNCHECKED);
             }
             let value = self.binary(UNION, false);
-            arguments.push(self.tree.add(Node { kind: BINDING, at: at, payload: Binding { name: "", value: value } }));
+            arguments.push(self.tree.add(Node { kind: BINDING, at: at, payload: Binding { name: "", value: value, code: Symbol::of("").code } }));
             if !self.is(">") && !self.is(">>") {
                 self.expect(",");
             }
@@ -499,7 +504,7 @@ impl Parser {
 
     mut method& template(name: str, names: &Vec(usize), bounds: &Vec(usize), defaults: &Vec(usize), same: &Vec(usize), value: usize, makes: str, at: usize) -> usize {
         let body = self.tree.add(Node { kind: BLOCK, at: at, payload: Block { statements: Tree::EMPTY, tail: value } });
-        let result = self.tree.add(Node { kind: NAME, at: at, payload: Named { name: makes } });
+        let result = self.tree.add(Node { kind: NAME, at: at, payload: Named { name: makes, code: Symbol::of(makes).code } });
         let parameters = self.tree.list(names);
         let bound = self.tree.list(bounds);
         self.tree.declare(Declaration { name: name, ideal: true, parameters: parameters, result: result, requires: if same.len == 0 { Tree::EMPTY } else { self.tree.list(same) }, ensures: Tree::EMPTY, body: body, is_op: false, trusted: false, at: at, generic: true, bounds: bound, defaults: if defaults.len == 0 { Tree::EMPTY } else { self.tree.list(defaults) }, apart: false, prop: false, lemma: false, captures: false, variant: Tree::EMPTY, inferred: NONE })
@@ -680,7 +685,7 @@ impl Parser {
         let member = self.tree.add(Node { kind: CALL, at: at, payload: Call { callee: self.tree.named("typeof", at), arguments: self.tree.list(&asked) } });
         facts.push(self.tree.stated("unheld", self.tree.joined(IMPLIES, bare, self.tree.joined(EQ, member, unit, at), at), at));
         let gone = Vec(usize)::new();
-        gone.push(self.tree.add(Node { kind: LET, at: at, payload: Let { name: "dropped", annotation: NONE, value: self.tree.cast(payload, unit, at) } }));
+        gone.push(self.tree.add(Node { kind: LET, at: at, payload: Let { name: "dropped", annotation: NONE, value: self.tree.cast(payload, unit, at), code: Symbol::of("dropped").code } }));
         self.tree.block(&gone, NONE, at)
     }
 
@@ -742,7 +747,7 @@ impl Parser {
                 let member = self.tree.add(Node { kind: CALL, at: here, payload: Call { callee: typeof, arguments: self.tree.list(&asked) } });
                 facts.push(self.tree.stated(name, self.tree.joined(IMPLIES, active, self.tree.joined(EQ, member, carried, here), here), here));
                 let gone = Vec(usize)::new();
-                gone.push(self.tree.add(Node { kind: LET, at: here, payload: Let { name: "dropped", annotation: NONE, value: self.tree.cast(payload, carried, here) } }));
+                gone.push(self.tree.add(Node { kind: LET, at: here, payload: Let { name: "dropped", annotation: NONE, value: self.tree.cast(payload, carried, here), code: Symbol::of("dropped").code } }));
                 owners.push(active);
                 dropped.push(self.tree.block(&gone, NONE, here));
                 bare = self.unlike(bare, tag, i, here);
@@ -797,7 +802,7 @@ impl Parser {
         let held = Vec(usize)::new();
         let subject = scrutinee;
         if !self.placed(scrutinee) {
-            held.push(self.tree.add(Node { kind: LET, at: at, payload: Let { name: "match", annotation: NONE, value: scrutinee } }));
+            held.push(self.tree.add(Node { kind: LET, at: at, payload: Let { name: "match", annotation: NONE, value: scrutinee, code: Symbol::of("match").code } }));
             subject = self.tree.named("match", at);
         }
         self.expect("\{");
@@ -827,7 +832,7 @@ impl Parser {
             }
             if bound != "_" {
                 let payload = self.tree.cast(subject, self.tree.named(name, arm), arm);
-                statements.push(self.tree.add(Node { kind: LET, at: arm, payload: Let { name: bound, annotation: NONE, value: payload } }));
+                statements.push(self.tree.add(Node { kind: LET, at: arm, payload: Let { name: bound, annotation: NONE, value: payload, code: Symbol::of(bound).code } }));
             }
             tests.push(test);
             arms.push(self.tree.block(&statements, body, arm));
@@ -844,13 +849,13 @@ impl Parser {
     }
 
     mut method& receiver(mutable: bool, at: usize) -> usize {
-        let own = self.tree.add(Node { kind: NAME, at: at, payload: Named { name: "Self" } });
+        let own = self.tree.add(Node { kind: NAME, at: at, payload: Named { name: "Self", code: Symbol::of("Self").code } });
         if self.eat("&") {
             own = self.tree.add(Node { kind: BORROW, at: at, payload: Borrow { mutable: mutable, constant: false, operand: own } });
         } else if mutable {
             self.fail("expected `&`, found {self.shown()}");
         }
-        self.tree.add(Node { kind: BINDING, at: at, payload: Binding { name: "self", value: own } })
+        self.tree.add(Node { kind: BINDING, at: at, payload: Binding { name: "self", value: own, code: Symbol::of("self").code } })
     }
 
     mut method& item_into(items: &mut Vec(usize), member: bool) {
@@ -887,7 +892,7 @@ impl Parser {
             self.at += 1;
             let name = self.name();
             self.at += 1;
-            return self.tree.add(Node { kind: CONST, at: at, payload: Let { name: name, annotation: NONE, value: NONE } });
+            return self.tree.add(Node { kind: CONST, at: at, payload: Let { name: name, annotation: NONE, value: NONE, code: Symbol::of(name).code } });
         }
         if self.eat("type") || self.eat("const") {
             return self.tree.add(Node { kind: CONST, at: at, payload: self.binding() });
@@ -922,7 +927,8 @@ impl Parser {
         let parameters = Vec(usize)::new();
         while !self.eat(")") {
             let parameter = self.position();
-            parameters.push(self.tree.add(Node { kind: BINDING, at: parameter, payload: Binding { name: self.name(), value: NONE } }));
+            let word = self.word();
+            parameters.push(self.tree.add(Node { kind: BINDING, at: parameter, payload: Binding { name: word.text, value: NONE, code: word.symbol.code } }));
             if !self.is(")") {
                 self.expect(",");
             }
@@ -952,16 +958,16 @@ impl Parser {
     }
 
     mut method& binding() -> Let {
-        let name = self.name();
-        self.bound(name)
+        let word = self.word();
+        self.bound(word.text, word.symbol.code)
     }
 
-    mut method& bound(name: str) -> Let {
+    mut method& bound(name: str, code: u64) -> Let {
         let annotation: usize = if self.eat(":") { self.expression() } else { NONE };
         self.expect("=");
         let value = self.defined();
         self.expect(";");
-        Let { name: name, annotation: annotation, value: value }
+        Let { name: name, annotation: annotation, value: value, code: code }
     }
 
     mut method& defined() -> usize {
@@ -1072,10 +1078,10 @@ impl Parser {
 
     mut method& parameter() -> usize {
         let at = self.position();
-        let name = self.name();
+        let word = self.word();
         self.expect(":");
         let annotation = self.expression();
-        self.tree.add(Node { kind: BINDING, at: at, payload: Binding { name: name, value: annotation } })
+        self.tree.add(Node { kind: BINDING, at: at, payload: Binding { name: word.text, value: annotation, code: word.symbol.code } })
     }
 
     mut method& body() -> Body {
@@ -1092,7 +1098,7 @@ impl Parser {
             names.push(name);
             self.expect(":");
             let annotation = self.expression();
-            fields.push(self.tree.add(Node { kind: BINDING, at: at, payload: Binding { name: name, value: annotation } }));
+            fields.push(self.tree.add(Node { kind: BINDING, at: at, payload: Binding { name: name, value: annotation, code: Symbol::of(name).code } }));
             self.expect(";");
         }
         if self.is("where") && self.ahead_is(1, "\{") {
@@ -1247,24 +1253,25 @@ impl Parser {
                 self.expect(",");
             }
         }
-        let whole = self.tree.add(Node { kind: LET, at: at, payload: self.bound("") });
-        let tuple = self.tree.add(Node { kind: NAME, at: self.position(), payload: Named { name: "" } });
+        let whole = self.tree.add(Node { kind: LET, at: at, payload: self.bound("", 0) });
+        let tuple = self.tree.add(Node { kind: NAME, at: self.position(), payload: Named { name: "", code: Symbol::of("").code } });
         let parts = Vec(usize)::new();
         for i in 0..names.len {
             let name = *self.tokens.try_index(*names.try_index(i).unwrap()).unwrap();
             let member = self.tree.add(Node { kind: FIELD, at: name.at, payload: Access { base: tuple, name: "{i}".leak() } });
-            parts.push(self.tree.add(Node { kind: LET, at: at, payload: Let { name: name.text, annotation: NONE, value: member } }));
+            parts.push(self.tree.add(Node { kind: LET, at: at, payload: Let { name: name.text, annotation: NONE, value: member, code: Symbol::of(name.text).code } }));
         }
         self.tree.add(Node { kind: UNPACK, at: at, payload: Unpack { whole: whole, parts: self.tree.list(&parts) } })
     }
 
     mut method& tuple(first: usize, start: usize, at: usize) -> usize {
         let members = Vec(usize)::new();
-        members.push(self.tree.add(Node { kind: BINDING, at: start, payload: Binding { name: "0", value: first } }));
+        members.push(self.tree.add(Node { kind: BINDING, at: start, payload: Binding { name: "0", value: first, code: Symbol::of("0").code } }));
         while !self.eat(")") {
             let member = self.position();
             let value = self.expression();
-            members.push(self.tree.add(Node { kind: BINDING, at: member, payload: Binding { name: "{members.len}".leak(), value: value } }));
+            let name = "{members.len}".leak();
+            members.push(self.tree.add(Node { kind: BINDING, at: member, payload: Binding { name: name, value: value, code: Symbol::of(name).code } }));
             if !self.is(")") {
                 self.expect(",");
             }
@@ -1389,7 +1396,7 @@ impl Parser {
                 }
             }
             let value = self.expression();
-            arguments.push(self.tree.add(Node { kind: BINDING, at: at, payload: Binding { name: name, value: value } }));
+            arguments.push(self.tree.add(Node { kind: BINDING, at: at, payload: Binding { name: name, value: value, code: Symbol::of(name).code } }));
             if !self.is(")") {
                 self.expect(",");
             }
@@ -1470,10 +1477,10 @@ impl Parser {
         let fields = Vec(usize)::new();
         while !self.eat("\}") {
             let field = self.position();
-            let name = self.name();
+            let word = self.word();
             self.expect(":");
             let value = self.expression();
-            fields.push(self.tree.add(Node { kind: BINDING, at: field, payload: Binding { name: name, value: value } }));
+            fields.push(self.tree.add(Node { kind: BINDING, at: field, payload: Binding { name: word.text, value: value, code: word.symbol.code } }));
             if !self.is("\}") {
                 self.expect(",");
             }
@@ -1489,12 +1496,12 @@ impl Parser {
         let arguments = Vec(usize)::new();
         arguments.push(self.plain(self.tree.add(Node { kind: NUMBER, at: at, payload: Number { value: digits } }), at));
         arguments.push(self.plain(self.tree.add(Node { kind: NUMBER, at: at, payload: Number { value: places } }), at));
-        let callee = self.tree.add(Node { kind: NAME, at: at, payload: Named { name: "decimal" } });
+        let callee = self.tree.add(Node { kind: NAME, at: at, payload: Named { name: "decimal", code: Symbol::of("decimal").code } });
         self.tree.add(Node { kind: CALL, at: at, payload: Call { callee: callee, arguments: self.tree.list(&arguments) } })
     }
 
     mut method& plain(value: usize, at: usize) -> usize {
-        self.tree.add(Node { kind: BINDING, at: at, payload: Binding { name: "", value: value } })
+        self.tree.add(Node { kind: BINDING, at: at, payload: Binding { name: "", value: value, code: Symbol::of("").code } })
     }
 
     mut method& primary() -> usize {
@@ -1609,7 +1616,7 @@ impl Parser {
             let body = self.block();
             return self.tree.add(Node { kind: FORALL, at: at, payload: Forall { name: name, annotation: annotation, guard: guard, body: body } });
         }
-        self.tree.add(Node { kind: NAME, at: at, payload: Named { name: text } })
+        self.tree.add(Node { kind: NAME, at: at, payload: Named { name: text, code: word.code } })
     }
 
     mut method& conditional(at: usize) -> usize {
