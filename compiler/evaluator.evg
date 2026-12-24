@@ -551,7 +551,7 @@ impl Evaluator {
         while inner != 0 {
             let next: usize = 0;
             while next < self.bounding.len {
-                let wanted = *self.bounding.try_index(next + 2).unwrap();
+                let wanted = self.backing(id, *self.bounding.try_index(next + 2).unwrap(), name, at);
                 if *self.bounding.try_index(next).unwrap() == inner && *self.bounding.try_index(next + 1).unwrap() == id && wanted != trait && self.sub_member(id, wanted, name, at).is_some() {
                     if trait != 0 {
                         return Option(Value)::none();
@@ -563,6 +563,13 @@ impl Evaluator {
             inner = self.scopes.all.try_index(inner).unwrap().parent;
         }
         if trait == 0 { Option(Value)::none() } else { self.sub_member(id, trait, name, at) }
+    }
+
+    mut method& backing(id: usize, trait: usize, name: str, at: usize) -> usize {
+        if self.sub_member(id, trait, name, at).is_some() {
+            return trait;
+        }
+        self.recall(id, trait).or(trait)
     }
 
     mut method& choose(scope: usize, id: usize, trait: usize) {
@@ -933,7 +940,7 @@ impl Evaluator {
         let rest = have.parameters.count - own;
         let packed = if want.parameters.count == 2 && rest != 1 { self.parameter(want, 1) } else { 0 };
         let members = self.types.all.try_index(packed).unwrap().of;
-        let same = want.result == have.result && (if packed == 0 { want.parameters.count == rest + 1 } else { self.packs(packed, rest) });
+        let same = want.result == have.result && (if packed == 0 { want.parameters.count == rest + 1 } else { self.packs(packed, rest) }) && (own == 0 || self.types.all.try_index(self.parameter(want, 0)).unwrap().kind != TypeInfo::REF || (self.named.get(&ty).is_some() && self.types.all.try_index(self.parameter(have, 0)).unwrap().kind == TypeInfo::REF));
         for i in 0..rest {
             same = same && self.takes(self.parameter(have, own + i), if packed == 0 { self.parameter(want, 1 + i) } else { *self.types.members.try_index(members + i).unwrap() });
         }
@@ -1040,7 +1047,48 @@ impl Evaluator {
         if function.is_some() {
             return self.calls(ty, *function.unwrap(), wanted);
         }
-        self.claimed(ty, wanted, false)
+        self.claimed(ty, wanted, false) || self.recalled(ty, wanted)
+    }
+
+    mut method& recalled(ty: usize, wanted: usize) -> bool {
+        let found = self.recall(ty, wanted).is_some();
+        if found {
+            self.adopted.push(Applied { of: wanted, with: ty });
+        }
+        found
+    }
+
+    mut method& lends(function: usize) -> bool {
+        let signature = self.signature(function);
+        signature.parameters.count != 0 && self.types.all.try_index(self.parameter(signature, 0)).unwrap().kind == TypeInfo::REF
+    }
+
+    mut method& recall(ty: usize, wanted: usize) -> Option(usize) {
+        let asked = self.required(wanted, ty);
+        if asked.is_none() || self.lends(asked.unwrap()) {
+            return Option(usize)::none();
+        }
+        let want = self.signature(asked.unwrap());
+        let claims = self.types.all.try_index(ty).unwrap().traits;
+        let scope = self.types.all.try_index(ty).unwrap().scope;
+        for i in 0..self.tree.count(claims) {
+            if self.tree.nodes.try_index(self.tree.item(claims, i)).unwrap().kind == UNARY {
+                continue;
+            }
+            let given = self.required(self.type_at(self.tree.item(claims, i), scope), ty);
+            if given.is_none() || !self.lends(given.unwrap()) {
+                continue;
+            }
+            let have = self.signature(given.unwrap());
+            let same = want.result == have.result && want.parameters.count == have.parameters.count;
+            for at in 1..usize::min(want.parameters.count, have.parameters.count) {
+                same = same && self.parameter(want, at) == self.parameter(have, at);
+            }
+            if same {
+                return Option(usize)::some(self.type_at(self.tree.item(claims, i), scope));
+            }
+        }
+        Option(usize)::none()
     }
 
     mut method& claimed(ty: usize, wanted: usize, denied: bool) -> bool {
@@ -1186,7 +1234,8 @@ impl Evaluator {
         if self.types.all.try_index(wanted).unwrap().kind != TypeInfo::TRAIT {
             self.error(self.at(bound), "`{self.types.show(wanted)}` is not a trait");
         } else if value.kind != Value::TYPE || !self.implements(value.id(), wanted) {
-            self.error(at, "`{self.shown(value)}` does not implement `{self.types.show(wanted)}`");
+            let once = value.kind == Value::TYPE && self.types.all.try_index(value.id()).unwrap().scope != 0 && self.named.get(&value.id()).is_some() && !self.lends(*self.named.get(&value.id()).unwrap());
+            self.error(at, "`{self.shown(value)}` does not implement `{self.types.show(wanted)}`{if once { "; its body moves a local out of the closure, so it is called once" } else { "" }}");
         } else if self.types.all.try_index(value.id()).unwrap().subs != 0 {
             self.choose(scope, value.id(), wanted);
         }
@@ -2621,6 +2670,17 @@ impl Evaluator {
             for j in 0..self.tree.count(claims) {
                 if self.tree.nodes.try_index(self.tree.item(claims, j)).unwrap().kind != UNARY {
                     self.unify(bound, self.type_at(self.tree.item(claims, j), home), scope, parameters);
+                }
+            }
+            let asked = *self.tree.nodes.try_index(bound).unwrap();
+            for j in 0..self.tree.count(claims) {
+                if asked.kind != CALL || !self.unsettled(bound, scope, parameters) || self.tree.nodes.try_index(self.tree.item(claims, j)).unwrap().kind == UNARY {
+                    continue;
+                }
+                let callee = self.eval(Call::of(&asked).callee, scope);
+                let given = self.required(self.type_at(self.tree.item(claims, j), home), ty);
+                if callee.kind == Value::FUNCTION && given.is_some() && self.lends(given.unwrap()) {
+                    self.unify_call(Call::of(&asked), callee.id(), given.unwrap(), 0, scope, parameters);
                 }
             }
         }
