@@ -282,17 +282,29 @@ module.exports = grammar({
 
     // `type` and `const` both make a CONST node; they are kept apart here so
     // a type's name can be highlighted as a type.
+    // `type Name = Base where proposition;` is a refinement; with type
+    // parameters each `where` instead constrains them.
     type_declaration: ($) => seq(
       'type',
       field('name', $.identifier),
-      optional(field('type_parameters', $.type_parameters)),
-      optional(seq(':', field('type', $._expression))),
-      '=',
       choice(
-        field('value', choice($._expression, $.pattern_type)),
         seq(
-          field('value', choice(alias($._plain_struct_type, $.struct_type), $.generic_expression)),
-          repeat1(seq('where', field('same', $._bare_expression))),
+          field('type_parameters', $.type_parameters),
+          optional(seq(':', field('type', $._expression))),
+          '=',
+          choice(
+            field('value', choice($._expression, $.pattern_type)),
+            seq(
+              field('value', choice(alias($._plain_struct_type, $.struct_type), $.generic_expression)),
+              repeat1(seq('where', field('same', $._bare_expression))),
+            ),
+          ),
+        ),
+        seq(
+          optional(seq(':', field('type', $._expression))),
+          '=',
+          field('value', choice($._expression, $.pattern_type)),
+          optional(seq('where', field('refinement', $._expression))),
         ),
       ),
       ';',

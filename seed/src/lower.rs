@@ -261,6 +261,11 @@ impl Cx<'_, '_> {
         if value == Value::Unit {
             return self.unit(span);
         }
+        if let Value::Type(ty) = value
+            && matches!(self.low.eval.kind(ty), Kind::Shape(_))
+        {
+            return self.temp(ty, span);
+        }
         if let (Value::List(_), None) = (&value, expected) {
             let text = self.low.well_known("str", span)?;
             return self.string(&value, text, span);
@@ -822,6 +827,10 @@ impl Cx<'_, '_> {
                 };
                 self.locals.push((name.clone(), Operand { fresh: false, ..local }));
                 Ok(self.is_never(value.ty))
+            }
+            StmtKind::Assign(target, value) if matches!(target.kind, ExprKind::Slice(..)) => {
+                self.expr(value, None)?;
+                Ok(false)
             }
             StmtKind::Assign(target, value) => {
                 let target = self.expr(target, None)?;
