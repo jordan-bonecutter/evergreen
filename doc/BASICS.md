@@ -380,8 +380,10 @@ members is dropped as nothing. A `drop` that only says what a union field
 holds (`let`s of `self.field as M` under `if self.field`, or a pattern's)
 does nothing then, so `Option<u64>` needs none; any other `drop` is run. An
 unknown `T` needs one unless it is `Copy` or the generic says `where
-!needs_drop(T)`, which each use proves. `std::mem::forget` is the one way past the rule: a `by {trustme}`
-function that skips the value's drop.
+!needs_drop(T)`, which each use proves. A store through a reference to a union
+drops nothing: what the place held is the writer's to know, as in `Vec::pop`.
+`std::mem::forget` is that and no more: it widens the value to `T | ()`,
+stores `()` through a reference to it and says `as ()`.
 
 A `&mut` slice lent to a call forgets the items inside it and no others. The
 callee's `ensures` says what they hold afterwards:
@@ -404,6 +406,13 @@ integer is 1 when it holds and 0 when it does not.
 
 Any other cast, such as an integer to a pointer or `&T` to `&mut T`, compiles
 only inside a `by {trustme}` function.
+
+A value behind a `&mut` is moved out only when the next thing done writes the
+same place back: `let old = *slot; *slot = value;`, or a field, `let old =
+self.name; self.name = name;`. Nothing may come between but moves of locals:
+no call, so no panic and no drop, no branch, no other read or write. The
+value that was there is not dropped; it is `old` now. `std::mem::replace` is
+these two lines.
 
 ## Shared pointers
 
@@ -933,14 +942,15 @@ A library that needs a system call the platform lacks imports it from a
 platform file other platforms do not have: `std::net` uses
 `platform::sockets`, so a wasm32-wasi program that names it does not compile.
 
-`grep trustme std` is short: the allocator (`std::alloc`), `mem::replace`, `mem::block`
+`grep trustme std` is short: the allocator (`std::alloc`: `release`, `Global::try_allocate`, `resize`,
+`vacate`, `free`, `make`, `unmake`), `mem::block`
 (a 16-byte load) and `mem::initialize_block` (a 16-byte store that initializes, so
 `mem::initialize` and `push_str` copy 16 bytes a step), `mem::fill` (one `rep stos`
 of a value of 1 byte, or of 2, 4 or 8 where `machine::has::WORD_FILL`; its `where` is
 that size and room for the items, and `*value` refuses a type that is not `Copy`; so
 `Vec::filled` of such a type is one instruction),
-`String::leak`, and two claims about the system, `fs::receive` (how much `read` filled) and
-`env::argument` (the words the system left for the program), and `std::zlib`'s
+`String::leak`, and `std::zlib`'s
 wide loads and stores (`common/bytes.evg`, `deflate/last_places.evg`), and `std::jpeg::memory`'s
 vector load and store of a coefficient row and 8-byte store. The rest of
-`std` is checked.
+`std` is checked. What the system promises is stated in `platforms/`, not in
+`std`: `doc/LOGIC.md`, "What is trusted".

@@ -1,4 +1,4 @@
-use machine::memory::copy_bytes;
+use machine::memory::move_bytes;
 use platform::system::exit;
 use platform::system::reserve;
 use platform::system::storage;
@@ -88,14 +88,14 @@ impl Allocator for Global {
         Result<Block, OutOfMemory>::ok(Block { bytes: bytes, data: block as owned(array_head(u8 | ())) })
     }
 
-    mut method& try_resize(old: Block, wanted: usize) -> Result<Block, NotResized> where old.bytes <= wanted ensures result.ok => (result.value as Block).bytes == wanted by {trustme} {
+    mut method& try_resize(old: Block, wanted: usize) -> Result<Block, NotResized> where old.bytes <= wanted ensures result.ok => (result.value as Block).bytes == wanted {
         let got = self.try_allocate(wanted);
         if !got.ok {
             let full = got.error();
             return Result<Block, NotResized>::err(NotResized { block: old });
         }
         let grown = got.unwrap();
-        copy_bytes(grown.data as &mut array_head(u8 | ()), old.data as &array_head(u8), old.bytes);
+        move_bytes(&mut grown.data[0..old.bytes], &old.data[0..old.bytes], old.bytes);
         std::alloc::release(old.data, old.bytes);
         Result<Block, NotResized>::ok(grown)
     }
@@ -151,7 +151,7 @@ ideal fn vacate(T: type) -> fn {
 }
 
 ideal fn free(T: type, A: type) -> fn {
-    fn(alloc: A, data: () | owned(array_head(T | (), n: ideal n)), n: usize) by {trustme} {
+    fn(alloc: A, data: () | owned(array_head(T | (), n: ideal n)), n: usize) where n == 0 <=> typeof(data) == () by {trustme} {
         if n != 0 {
             alloc.free(Block { bytes: n * size_of(T), data: data as owned(array_head(T | ())) as owned(array_head(u8 | ())) });
         }

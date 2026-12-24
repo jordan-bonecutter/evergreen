@@ -31,6 +31,7 @@ type Check = struct {
     patches: Vec(Patch);
     extra: Vec(Inst);
     ghost: bool;
+    hollow: Option(Inst);
 };
 
 impl Check {
@@ -52,6 +53,7 @@ impl Check {
             patches: Vec(Patch)::new(),
             extra: Vec(Inst)::new(),
             ghost: false,
+            hollow: Option(Inst)::none(),
         }
     }
 
@@ -98,6 +100,7 @@ impl Check {
             self.moves.push(0);
         }
         self.reachable = true;
+        self.hollow = Option(Inst)::none();
         self.regions.clear();
         self.jumps.clear();
         self.patches.clear();
@@ -119,6 +122,9 @@ impl Check {
     }
 
     mut method& assemble() {
+        if self.hollow.present {
+            self.unfilled(self.hollow.unwrap());
+        }
         let output = Vec(Inst)::new();
         for i in 0..self.firsts.len {
             let next = self.firsts[i];
@@ -179,6 +185,8 @@ impl Check {
             if self.reachable {
                 self.witness(inst);
             }
+        } else if self.hollow.present {
+            self.refill(self.hollow.unwrap(), inst, index);
         } else if kind == Inst::BLOCK || kind == Inst::LOOP || kind == Inst::IF {
             if kind == Inst::IF && self.reachable {
                 self.used(inst.from, inst.size, inst.at);
@@ -217,7 +225,7 @@ impl Check {
                 self.share(inst.to, inst.ty, Inst::COPIED, inst.at);
                 self.attach(index + 1, start);
             } else if self.kind(inst.ty) != TypeInfo::UNION && self.whole(inst.ty, inst.at).count != 0 {
-                self.fail(inst.at, "this is behind a reference, so it cannot be moved out");
+                self.hollow = Option(Inst)::some(inst);
             }
             self.write(inst.to, inst.size, index, inst.at);
         } else if kind == Inst::STORE {
@@ -246,6 +254,27 @@ impl Check {
             self.used(inst.pointer, pointer, inst.at);
             self.destroy(inst, index);
         }
+    }
+
+    mut method& refill(taken: Inst, inst: Inst, index: usize) {
+        let same = inst.pointer.eq(taken.pointer) && inst.offset == taken.offset && inst.ty == taken.ty;
+        let local = inst.kind == Inst::LITERAL || inst.kind == Inst::COPY || inst.kind == Inst::BUILT;
+        if inst.kind == Inst::STORE && same && inst.size == taken.size {
+            self.hollow = Option(Inst)::none();
+            self.step(inst, index);
+        } else if local && inst.to.slot != taken.pointer.slot {
+            let quiet = self.extra.len;
+            self.step(inst, index);
+            if self.extra.len != quiet {
+                self.unfilled(taken);
+            }
+        } else if inst.kind != Inst::DROP || !same {
+            self.unfilled(taken);
+        }
+    }
+
+    method& unfilled(taken: Inst) -> never {
+        self.fail(taken.at, "this is behind a reference, so it can only be moved out when the next thing done writes it back")
     }
 
     mut method& witness(inst: Inst) {

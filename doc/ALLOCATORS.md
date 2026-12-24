@@ -75,6 +75,25 @@ It works in bytes, so the trait has no generic method. `resize(T, A)` and
 `free(T, A)` in `std/alloc.evg` are the typed layer `Vec` calls, `by
 {trustme}` as before.
 
+## What is trusted
+
+- `release` and `Global::try_allocate`: `Global`'s free lists. A block is an
+  address that came from `reserve` or from a list, and a freed block's first
+  word is the next one. Proving it needs an `owned` array that splits in two
+  and a list head typed as `() | owned(...)` in `storage`.
+- `resize(T, A)`, `free(T, A)`, `make(T)`, `unmake(T)`: one claim, that
+  `count * size_of(T)` bytes from an allocator, aligned for `T`, are an
+  `owned(array_head(T | (), n: ideal count))`, and back. `resize` also claims
+  the first `capacity` items are what they were. `free` asks `n == 0 <=>
+  typeof(data) == ()` of its caller.
+- `vacate(T)`: items from `kept` up are called `()` without a store each. It
+  frees nothing and reads nothing; at worst an item that had a drop is never
+  dropped.
+
+`Global::try_resize` is checked: it allocates, moves `old.bytes` bytes with
+`machine::memory::move_bytes`, whose parameters name that length for both
+blocks, and releases the old block.
+
 **Failure is a `Result`**, as README3 has it. `Vec` does not survive it:
 `resize(T, A)` tests the result and ends in `out_of_memory()`, the same
 message and exit status for every allocator (`examples/out_of_memory`).
