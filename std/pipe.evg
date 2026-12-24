@@ -1,0 +1,104 @@
+use std::filtered::Filtered;
+use std::mapped::Mapped;
+use std::zipped::Zipped;
+use std::iterator::Iterator;
+
+type Pipe<I: Iterator> = struct {
+    items: I;
+};
+
+impl<I> Iterator for Pipe<I> {
+    type Item = I::Item;
+
+    mut method& next() -> Option<I::Item> {
+        self.items.next()
+    }
+}
+
+impl<I> Pipe<I> {
+    method map<U, F: Call<I::Item, U>>(change: F) -> Pipe<Mapped<I, U, F>> {
+        Pipe<Mapped<I, U, F>> { items: Mapped<I, U, F> { items: self.items, change: change } }
+    }
+
+    method filter<F: Call<&const I::Item, bool>>(keep: F) -> Pipe<Filtered<I, F>> {
+        Pipe<Filtered<I, F>> { items: Filtered<I, F> { items: self.items, keep: keep } }
+    }
+
+    method zip<J: Iterator>(other: J) -> Pipe<Zipped<I, J>> {
+        Pipe<Zipped<I, J>> { items: Zipped<I, J> { left: self.items, right: other } }
+    }
+
+    method find<F: Call<&const I::Item, bool>>(wanted: F) -> Option<I::Item> {
+        for item in self.items {
+            if wanted(&item) {
+                return Option<I::Item>::some(item);
+            }
+        }
+        Option<I::Item>::none()
+    }
+
+    method position<F: Call<I::Item, bool>>(wanted: F) -> Option<usize> {
+        let at: usize = 0;
+        for item in self.items {
+            if wanted(item) {
+                return Option<usize>::some(at);
+            }
+            at += 1;
+        }
+        Option<usize>::none()
+    }
+
+    method any<F: Call<I::Item, bool>>(wanted: F) -> bool {
+        for item in self.items {
+            if wanted(item) {
+                return true;
+            }
+        }
+        false
+    }
+
+    method all<F: Call<I::Item, bool>>(wanted: F) -> bool {
+        for item in self.items {
+            if !wanted(item) {
+                return false;
+            }
+        }
+        true
+    }
+
+    method fold<A, F: Call<(A, I::Item), A>>(start: A, step: F) -> A {
+        let state = start;
+        for item in self.items {
+            state = step(state, item);
+        }
+        state
+    }
+
+    method count() -> usize {
+        let count: usize = 0;
+        for item in self.items {
+            count += 1;
+        }
+        count
+    }
+
+    method collect() -> Vec<I::Item> {
+        let made = Vec<I::Item>::new();
+        for item in self.items {
+            made.push(item);
+        }
+        made
+    }
+
+    const sum = fn(self: Self) -> I::Item {
+        let total: I::Item = 0;
+        for item in self.items {
+            total += item;
+        }
+        total
+    };
+}
+
+fn pipe<I: Iterator>(items: I) -> Pipe<I> {
+    Pipe<I> { items: items }
+}
