@@ -1448,6 +1448,33 @@ impl Lowering {
         if known.is_some() {
             return known.unwrap() != 0;
         }
+        let found = self.mentioned(function);
+        let any = false;
+        for i in 0..found.len {
+            any = any || (found[i].find('@').is_none() && !found[i].starts_with("?"));
+        }
+        self.dependent.set(function, any as usize);
+        any
+    }
+
+    method& led(path: str, name: str) -> bool {
+        if !path.starts_with(name) {
+            return false;
+        }
+        path.len == name.len || path.after(name.len).starts_with(".")
+    }
+
+    mut method& names(function: usize, parameter: usize) -> bool {
+        let found = self.mentioned(function);
+        let name = self.evaluator.binding(self.evaluator.tree.declarations.try_index(self.evaluator.functions.try_index(function).unwrap().declaration).unwrap().parameters, parameter).name;
+        let named = false;
+        for i in 0..found.len {
+            named = named || self.led(found[i], name);
+        }
+        named
+    }
+
+    mut method& mentioned(function: usize) -> Vec(str) {
         let signature = self.evaluator.signature(function);
         let found = Vec(str)::new();
         for i in 0..signature.parameters.count {
@@ -1456,12 +1483,7 @@ impl Lowering {
         if signature.result != 0 {
             self.evaluator.spellings(signature.result, &mut found);
         }
-        let any = false;
-        for i in 0..found.len {
-            any = any || (found[i].find('@').is_none() && !found[i].starts_with("?"));
-        }
-        self.dependent.set(function, any as usize);
-        any
+        found
     }
 
     mut method& tied_to(function: usize, signature: Signature, texts: &Vec(str), at: usize) -> Signature {
@@ -1505,8 +1527,10 @@ impl Lowering {
         if first != "-" {
             texts.push(first);
         }
-        for i in 0..self.evaluator.tree.count(list) {
-            texts.push(self.spelled(self.evaluator.binding(list, i).value));
+        let declared = self.evaluator.tree.count(self.evaluator.tree.declarations.try_index(self.evaluator.functions.try_index(function).unwrap().declaration).unwrap().parameters);
+        let given = self.evaluator.tree.count(list);
+        for i in 0..given {
+            texts.push(if given > declared || self.names(function, i + declared - given) { self.spelled(self.evaluator.binding(list, i).value) } else { "" });
         }
         texts
     }
@@ -3685,7 +3709,7 @@ impl Lowering {
         if self.depends(method) {
             let texts = Vec(str)::new();
             texts.push(if self.receiving == 0 { "" } else { self.spelled(self.receiving) });
-            texts.push(self.spelled(index));
+            texts.push(if self.names(method, 1) { self.spelled(index) } else { "" });
             signature = self.tied_to(method, signature, &texts, at);
         }
         self.receiving = 0;

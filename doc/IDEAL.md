@@ -3,8 +3,9 @@
 Status: stage 1 is built. The compiler checks ideal value parameters on
 types, the naming rules and the growth of a store; `tests/tied_ids.evg`
 is a program that verifies, and `tests/reject/tied_*.evg` are the attacks
-it refuses. `std` has no `Arena` and `Id` yet, and the compiler's own
-tables are not moved; the plan below still describes them. The five
+it refuses. `std::arena` and `std::id` hold `Arena` and `Id`
+(`tests/arena.evg`); the plan below describes moving the compiler's
+own tables. The five
 questions at the end are answered as the note recommends. "What is
 built" says how the compiler does it and what it does not do yet.
 
