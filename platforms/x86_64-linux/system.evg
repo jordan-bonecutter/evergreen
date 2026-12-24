@@ -20,12 +20,33 @@ const DIRECTORY = 0x10000;
 
 fn arguments() -> &array_head(usize) = register_op(initial_stack);
 
+fn argument(index: usize) -> Option(str) by {trustme} {
+    let words = arguments();
+    if index >= words[0] {
+        return Option(str)::none();
+    }
+    let text = words[1 + index] as &array_head(u8);
+    let len: usize = 0;
+    while text[len] != 0 {
+        len += 1;
+    }
+    Option(str)::some(str { data: text, len: len })
+}
+
 fn storage() -> &mut array(usize, 64) = register_op(runtime);
 
-fn read(fd: isize, buffer: &mut array_head(u8 | ()), count: usize) -> isize
+fn raw_read(fd: isize, buffer: &mut array_head(u8 | (), n: ideal count), count: usize) -> isize
     = register_op(system_call(0), operands: [RDI, RSI, RDX], result: RAX, clobbers: [RCX, R11]);
 
-fn write(fd: isize, buffer: &array_head(u8), count: usize) -> isize
+fn read(fd: isize, buffer: &mut array_head(u8 | (), n: ideal count), count: usize) -> isize
+    ensures forall(i: Integer) where 0 <= i && i < result && i < count { typeof(buffer[i]) == u8 }
+    ensures forall(i: Integer) where 0 <= i && result <= i && i < count { typeof(buffer[i]) == old(typeof(buffer[i])) }
+    by {trustme}
+{
+    raw_read(fd, buffer, count)
+}
+
+fn write(fd: isize, buffer: &array_head(u8, n: ideal count), count: usize) -> isize
     = register_op(system_call(1), operands: [RDI, RSI, RDX], result: RAX, clobbers: [RCX, R11]);
 
 fn open(path: &array_head(u8), flags: isize, mode: isize) -> isize
@@ -52,7 +73,7 @@ fn fork() -> isize
 fn wait4(child: isize, status: &mut i32, options: isize, usage: usize) -> isize
     = register_op(system_call(61), operands: [RDI, RSI, RDX, R10], result: RAX, clobbers: [RCX, R11]);
 
-fn getrandom(buffer: &mut array_head(u8), count: usize, flags: usize) -> isize
+fn getrandom(buffer: &mut array_head(u8, n: ideal count), count: usize, flags: usize) -> isize
     = register_op(system_call(318), operands: [RDI, RSI, RDX], result: RAX, clobbers: [RCX, R11]);
 
 fn clock_gettime(clock: isize, time: &mut Timespec) -> isize
@@ -80,6 +101,6 @@ fn reserve(bytes: usize) -> usize {
 fn exit(code: isize) -> never
     = register_op(system_call(231), operands: [RDI]);
 
-fn random(buffer: &mut array_head(u8), count: usize) -> isize {
+fn random(buffer: &mut array_head(u8, n: ideal count), count: usize) -> isize {
     getrandom(buffer, count, 0)
 }
