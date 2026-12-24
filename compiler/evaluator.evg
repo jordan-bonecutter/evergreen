@@ -218,7 +218,8 @@ impl Evaluator {
         if state == Slot::DONE {
             self.constant = self.tree.item(self.scopes.tables.try_index(self.scopes.all.try_index(scope).unwrap().table).unwrap().list, index);
             self.constant_scope = scope;
-            return self.scopes.slots.try_index(slot).unwrap().value;
+            let known = self.scopes.slots.try_index(slot).unwrap().value;
+            return if self.lending == TypeInfo::PERFECT { known } else { self.lent(known, scope, index) };
         }
         if state == Slot::BUSY {
             return self.error(at, "`{name}` is defined in terms of itself");
@@ -226,9 +227,12 @@ impl Evaluator {
         self.scopes.slots.try_index(slot).unwrap().state = Slot::BUSY;
         let item = self.tree.item(self.scopes.tables.try_index(self.scopes.all.try_index(scope).unwrap().table).unwrap().list, index);
         let applied = self.applied;
+        let lending = self.lending;
         self.applied = 0;
+        self.lending = TypeInfo::PERFECT;
         let value = self.item(item, scope, name);
         self.applied = applied;
+        self.lending = lending;
         if self.flow == flow::RUNTIME {
             self.scopes.slots.try_index(slot).unwrap().state = Slot::UNEVALUATED;
             return value;
@@ -240,7 +244,106 @@ impl Evaluator {
         }
         self.constant = item;
         self.constant_scope = scope;
-        value
+        if lending == TypeInfo::PERFECT { value } else { self.lent(value, scope, index) }
+    }
+
+    mut method& lent(known: Value, scope: usize, index: usize) -> Value {
+        if known.kind != Value::TYPE {
+            return known;
+        }
+        let list = self.scopes.tables.try_index(self.scopes.all.try_index(scope).unwrap().table).unwrap().list;
+        if index < self.tree.count(list) {
+            let item = *self.tree.nodes.try_index(self.tree.item(list, index)).unwrap();
+            if item.kind == CONST && Let::of(&item).value != NONE {
+                let kind = self.tree.nodes.try_index(Let::of(&item).value).unwrap().kind;
+                if kind == BORROW || kind == CALL || kind == NAME || kind == PATH {
+                    return self.eval(Let::of(&item).value, scope);
+                }
+                if kind != STRUCT {
+                    return known;
+                }
+            }
+        }
+        Value::of_type(self.variant(known.id(), self.lending))
+    }
+
+    mut method& variant(id: usize, grant: usize) -> usize {
+        if grant == TypeInfo::PERFECT || !self.holds(id) {
+            return id;
+        }
+        self.types.variant(id, grant)
+    }
+
+    mut method& carries(id: usize) -> bool {
+        if self.types.all.try_index(id).unwrap().sifted {
+            return self.types.all.try_index(id).unwrap().carrier;
+        }
+        let info = *self.types.all.try_index(id).unwrap();
+        if info.state == TypeInfo::BUSY {
+            return false;
+        }
+        self.types.all.try_index(id).unwrap().sifted = true;
+        let carried = info.is_perfect();
+        if info.kind == TypeInfo::STRUCT && (info.body != 0 || info.count != 0) {
+            let fields = self.fields(id, 0);
+            for i in 0..fields.count {
+                carried = carried || self.carries(self.types.field(fields, i).ty);
+            }
+        } else if info.kind == TypeInfo::UNION {
+            for i in 0..info.count {
+                carried = carried || self.carries(*self.types.members.try_index(info.of + i).unwrap());
+            }
+        } else if !carried && (info.is_pointer() || info.kind == TypeInfo::ARRAY || info.kind == TypeInfo::ARRAY_HEAD) {
+            carried = self.carries(info.of);
+        }
+        self.types.all.try_index(id).unwrap().carrier = carried;
+        carried
+    }
+
+    mut method& wields(id: usize) -> bool {
+        let info = *self.types.all.try_index(id).unwrap();
+        if info.kind == TypeInfo::UNION || info.is_tuple() {
+            for i in 0..info.count {
+                if self.wields(*self.types.members.try_index(info.of + i).unwrap()) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        if info.kind != TypeInfo::STRUCT || info.body == 0 || info.root != 0 {
+            return info.root != 0;
+        }
+        let fields = self.fields(id, 0);
+        for i in 0..fields.count {
+            if self.wields(self.types.field(fields, i).ty) {
+                return true;
+            }
+        }
+        false
+    }
+
+    mut method& holds(id: usize) -> bool {
+        if self.types.all.try_index(id).unwrap().asked {
+            return self.types.all.try_index(id).unwrap().holder;
+        }
+        let info = *self.types.all.try_index(id).unwrap();
+        if info.state == TypeInfo::BUSY {
+            return false;
+        }
+        self.types.all.try_index(id).unwrap().asked = true;
+        if info.kind != TypeInfo::STRUCT || info.body == 0 || info.abstract {
+            return false;
+        }
+        let fields = self.fields(id, 0);
+        let lending = self.lending;
+        self.lending = TypeInfo::CONSTANT;
+        let held = false;
+        for i in 0..usize::min(fields.count, self.tree.count(info.body)) {
+            held = held || (self.carries(self.types.field(fields, i).ty) && self.type_at(self.binding(info.body, i).value, info.scope) != self.types.field(fields, i).ty);
+        }
+        self.lending = lending;
+        self.types.all.try_index(id).unwrap().holder = held;
+        held
     }
 
     mut method& declared() -> usize {
@@ -344,7 +447,13 @@ impl Evaluator {
         if !self.gives(own.unwrap().id(), name, at) {
             return self.error(at, "`{self.types.show(own.unwrap().id())}` implements a trait with `type {name};` and gives no `type {name} = ...;`");
         }
-        self.member(info.scope, name, at).unwrap()
+        let lending = self.lending;
+        if info.root != 0 {
+            self.lending = info.grant();
+        }
+        let given = self.member(info.scope, name, at).unwrap();
+        self.lending = lending;
+        given
     }
 
     mut method& gives(ty: usize, name: str, at: usize) -> bool {
@@ -454,7 +563,12 @@ impl Evaluator {
             found = self.member(value.id(), name, at);
         }
         if value.kind == Value::TYPE {
+            let lending = self.lending;
+            if self.types.all.try_index(value.id()).unwrap().root != 0 {
+                self.lending = self.types.all.try_index(value.id()).unwrap().grant();
+            }
             found = self.type_member(value.id(), name, at);
+            self.lending = lending;
             if found.is_none() {
                 return self.astray(value.id(), name, self.seeking, at);
             }
@@ -634,7 +748,7 @@ impl Evaluator {
         for i in 0..self.tree.count(only) {
             let table = self.scopes.table(&self.tree, self.tree.item(self.tree.item(only, i), 0), false);
             if self.scopes.tables.try_index(table).unwrap().names.contains(&name) {
-                return ": it is a member only of the instances its `impl` names";
+                return if self.holds(self.types.root(id)) { ": it is a member only where the `&T` this holds is a `&mut`, and here it is not" } else { ": it is a member only of the instances its `impl` names" };
             }
         }
         ""
@@ -693,7 +807,7 @@ impl Evaluator {
         for i in 0..self.tree.count(only) {
             let fixed = self.tree.item(only, i);
             let claim = self.pledged(fixed);
-            if claim == 0 || !self.stands(fixed, self.scopes.all.try_index(scope).unwrap().parent) {
+            if claim == 0 || !self.stands(fixed, id) {
                 continue;
             }
             let claimed = self.type_at(claim, scope);
@@ -951,7 +1065,7 @@ impl Evaluator {
     method& takes(parameter: usize, given: usize) -> bool {
         let from = self.types.all.try_index(given).unwrap();
         let to = self.types.all.try_index(parameter).unwrap();
-        parameter == given || (from.kind == TypeInfo::REF && to.is_perfect() && from.of == to.of)
+        parameter == given || (from.kind == TypeInfo::REF && to.kind == TypeInfo::REF && (to.is_perfect() || from.grant() >= to.grant()) && from.of == to.of)
     }
 
     mut method& seal(id: usize, of: usize) -> usize {
@@ -1075,7 +1189,7 @@ impl Evaluator {
         for i in 0..self.tree.count(only) {
             let fixed = self.tree.item(only, i);
             let claim = self.pledged(fixed);
-            if claim != 0 && self.type_at(claim, scope) == wanted && self.stands(fixed, self.scopes.all.try_index(scope).unwrap().parent) {
+            if claim != 0 && self.type_at(claim, scope) == wanted && self.stands(fixed, ty) {
                 return true;
             }
         }
@@ -1228,11 +1342,11 @@ impl Evaluator {
         }
         let mention = Mention { node: node, scope: outer };
         let known = self.resolved.get(&mention);
-        if known.is_some() {
+        if known.is_some() && self.lending == TypeInfo::PERFECT {
             return *known.unwrap();
         }
         let value = self.lookup(outer, named.name, at);
-        if self.flow == flow::NEXT {
+        if self.flow == flow::NEXT && self.lending == TypeInfo::PERFECT {
             self.resolved.insert(mention, value);
         }
         value
@@ -1421,14 +1535,13 @@ impl Evaluator {
         let body = self.types.all.try_index(id).unwrap().body;
         let scope = self.types.all.try_index(id).unwrap().scope;
         let fields = Vec(Field)::new();
+        let lending = self.lending;
+        self.lending = if self.types.all.try_index(id).unwrap().root == 0 { TypeInfo::PERFECT } else { self.types.all.try_index(id).unwrap().grant() };
         for i in 0..self.tree.count(body) {
             let member = self.binding(body, i);
-            let ty = self.type_at(member.value, scope);
-            if self.types.all.try_index(ty).unwrap().is_perfect() {
-                self.fail(self.at(member.value), "a `&T` is what a parameter, a result or a local is; in a field write `&const T` or `&mut T`");
-            }
-            fields.push(Field { name: member.name, ty: ty, offset: 0 });
+            fields.push(Field { name: member.name, ty: self.value_type(member.value, scope), offset: 0 });
         }
+        self.lending = lending;
         self.types.fields.extend(&fields);
         Span { start: self.types.fields.len - fields.len, count: fields.len }
     }
@@ -2018,8 +2131,11 @@ impl Evaluator {
         if applied == 0 {
             self.applied = at;
         }
+        let lending = self.lending;
+        self.lending = TypeInfo::PERFECT;
         let value = self.block(self.tree.declarations.try_index(declaration).unwrap().body, scope);
         self.applied = applied;
+        self.lending = lending;
         if self.flow == flow::RETURN {
             value = self.returned;
             self.flow = flow::NEXT;
@@ -2354,10 +2470,16 @@ impl Evaluator {
             return info.usual;
         }
         let inner = info.scope;
+        if info.root != 0 && self.narrowed(info.root) != 0 {
+            inner = self.narrowed(info.root);
+        }
         for i in 0..self.tree.count(info.only) {
             let fixed = self.tree.item(info.only, i);
-            if self.stands(fixed, self.scopes.all.try_index(info.scope).unwrap().parent) {
+            if self.stands(fixed, id) && (info.root == 0 || !self.stands(fixed, info.root)) {
                 inner = self.scopes.open(inner, self.scopes.table(&self.tree, self.tree.item(fixed, 0), false));
+                if info.root != 0 {
+                    self.scopes.bind(inner, "Self", Value::of_type(id));
+                }
             }
         }
         if inner == info.scope {
@@ -2379,18 +2501,27 @@ impl Evaluator {
         0
     }
 
-    mut method& stands(only: usize, scope: usize) -> bool {
+    mut method& stands(only: usize, id: usize) -> bool {
         let next: usize = 1;
         let held = true;
+        let outer = self.scopes.all.try_index(self.types.all.try_index(id).unwrap().scope).unwrap().parent;
         self.standing = true;
         while held && next + 1 < self.tree.count(only) {
-            let given = self.eval(self.tree.item(only, next), scope);
-            let wanted = self.eval(self.tree.item(only, next + 1), scope);
-            held = same(self, given, wanted);
+            let asked = self.tree.nodes.try_index(self.tree.item(only, next + 1)).unwrap().kind == BOOLEAN;
+            held = if asked { self.asked(self.tree.item(only, next), outer, id) } else { same(self, self.eval(self.tree.item(only, next), outer), self.eval(self.tree.item(only, next + 1), outer)) };
             next += 2;
         }
         self.standing = false;
         held
+    }
+
+    mut method& asked(condition: usize, outer: usize, id: usize) -> bool {
+        let mark = self.scopes.locals.len;
+        let scope = self.scopes.open(outer, 0);
+        self.scopes.bind(scope, "Self", Value::of_type(id));
+        let given = self.eval(condition, scope);
+        self.scopes.close(scope, mark);
+        given.kind == Value::BOOLEAN && given.truth()
     }
 
     mut method& eval_call(call: Call, scope: usize, at: usize) -> Value {
@@ -2422,7 +2553,11 @@ impl Evaluator {
             self.pending.truncate(self.pending.len - count);
             return self.actual(at);
         }
-        self.call(callee.id(), count, at)
+        let made = self.call(callee.id(), count, at);
+        if self.lending == TypeInfo::PERFECT || made.kind != Value::TYPE || self.applied(made.id(), callee.id()) == 0 {
+            return made;
+        }
+        Value::of_type(self.variant(made.id(), self.lending))
     }
 
     method& templated(function: usize) -> Option(usize) {

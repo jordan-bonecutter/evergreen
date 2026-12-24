@@ -83,7 +83,8 @@ U>` are refused at the second, which names `Pair<u16, u8>`. `!Copy` is for
 every instance or none.
 
 An `impl` header may end in `where`, and its members are then for the
-instances where the condition holds. The condition asks `needs_drop` only:
+instances where the condition holds. The condition asks `needs_drop` or
+`writable`:
 
 ```evg
 impl<T> Option<T> where needs_drop(T) {
@@ -92,7 +93,8 @@ impl<T> Option<T> where needs_drop(T) {
 ```
 
 `Option<u64>` has no `drop` and is `Copy`; `Option<String>` has one.
-`Result` says `where needs_drop(T) || needs_drop(E)`. With a trait, `impl<T>
+`Result` says `where needs_drop(T) || needs_drop(E)`. `where writable(Self)`
+is for a struct that holds a `&T`; see Perfect references. With a trait, `impl<T>
 Drop for Slot<T> where needs_drop(T)`, another impl of that trait is refused.
 
 A trait is a set of members a type may implement:
@@ -231,7 +233,7 @@ print("{pair.0} {pair.1}\n");
 `let (a, b) = pair;` moves `pair` and names its members; the names are not
 nested and there are as many as members. A type parameter is told through a
 tuple, as in `fn first<A, B>(both: (A, B)) -> A`. A member is a `&const T` or
-a `&mut T`, never a `&T`, as in a struct. Tuples are values at runtime only:
+a `&mut T`, never a `&T`. Tuples are values at runtime only:
 ideal code has tuple types, not tuples.
 
 Uninitialized storage is `T | ()`. A tagged value is a struct of a union and a
@@ -555,12 +557,76 @@ there. A parameter the result never points into is declared `&const`, as
 the key of `HashMap::index(key: &const K) -> &V` is.
 
 `&place` is a `&const T`, or a `&T` when the place is behind one of the
-function's own `&T` parameters. A `&T` is the type of a parameter, a result
-or a local; a field says `&const T` or `&mut T`. A result may hold one
+function's own `&T` parameters. A `&T` is the type of a parameter, a result,
+a local or a struct's field. A result may hold one
 inside another type, and it is upgraded the same way:
-`Vec::try_index(at: usize) -> Option(&T)`. What is
+`Vec::try_index(at: usize) -> Option(&T)`. An argument whose type holds a
+`&T` anywhere, as an `Option<&T>` does, counts as a `&T` argument. What is
 reached through a `&const` or a `shared` pointer is `&const` however it is
 returned, which is why `Rc::get` returns `&const T`.
+
+### A struct that holds a `&T`
+
+```evg
+type VecIter<T, A: Allocator = Global> = struct {
+    items: &Vec<T, A>;
+    at: usize;
+};
+
+impl<T, A> Iterator for VecIter<T, A> {
+    type Item = &T;
+
+    mut method& next() -> Option(&T) {
+        if self.at >= self.items.len {
+            return Option(&T)::none();
+        }
+        let at = self.at;
+        self.at += 1;
+        Option(&T)::some(&self.items[at])
+    }
+}
+```
+
+Such a struct is one type in three forms, as a reference is. Built from a
+`&mut` it holds a `&mut`, built from a `&const` a `&const`, and the bare
+name, `VecIter<T>`, is the perfect form: what a parameter, a result, a local
+or another struct's field says. Its members are checked once, on the perfect
+form, where the field is read-only, and no machine code is repeated. What
+they return is as writable as the struct they are called on: `next` gives a
+`&mut T` from one and a `&const T` from the other, and `Item` is that type.
+
+```evg
+for item in &mut values { *item += 1; }
+for item in &values { total += *item; }
+let total = values.iter().map(fn(item: &const usize) -> usize { *item }).sum();
+```
+
+- The form is told where the struct is made: a literal takes the least of
+  the references given to its `&T` fields, and a call's result the least of
+  its `&T` arguments, as a `&T` result does. `-> infer` is upgraded too.
+- A receiver that is borrowed for you lends such a struct a `&const`:
+  `values.iter()` reads. Write the borrow for the other:
+  `(&mut values).iter()`, `for item in &mut values`.
+- A form fits where one that writes less is wanted. The `&mut` form is not
+  `Copy`. Errors print `VecIter<usize> over &mut` and `over &const`.
+- A `&T` field is given when its struct is built. Assigning it, or the whole
+  struct, behind a pointer is refused: it could be given one that writes
+  less. A fact does not read through it.
+- A function that takes `&mut VecIter<usize>` takes the perfect form and
+  cannot write through it. One that must write takes a generic, `<I:
+  Iterator>`, which is given the form itself.
+- Members for the `&mut` form alone go in an `impl` that says so. There
+  `Self` is that form, and the field is a `&mut`:
+
+```evg
+impl<T> Cursor<T> where writable(Self) {
+    mut method& put(value: T) { self.items.push(value); }
+}
+```
+
+```
+`Cursor<usize> over &const` has no method `put`: it is a member only where the `&T` this holds is a `&mut`, and here it is not
+```
 
 A `&T` result into a struct with facts is checked like a `&mut`: the facts
 must hold whatever the caller writes there, and such a reference is returned
@@ -828,7 +894,8 @@ while total > 9 {
 
 Every `let` can be assigned again. `if` is an expression, and a block's last
 expression is its value. `for x in e` calls `e.next()` until the `Option` it
-returns is empty. Method calls and field accesses borrow or dereference the
+returns is empty; when `e` has no `next` it asks `e.iter()` for what has, so
+`for item in &mut values` gives each `&mut` item. Method calls and field accesses borrow or dereference the
 receiver as needed.
 
 `"{a} and {b.len()}"` builds a `String` by calling `format(&self, to: &mut
@@ -846,13 +913,13 @@ and `abort` take a `str`.
 | `std::str` | `str`: borrowed bytes. `len`, `slice` and `after` (proven bounds), `try_slice`, `try_after`, `find`, `find_str`, `cut`, `trim`, `split`, `split_str`, `lines`, `starts_with`, `==`, `<`, `hash`; `until(text, stops)`, `same_ignoring_case`, `is_digit`, `is_space`, `hex_value` |
 | `std::string` | `String`, which is `String<Global>`: owned, growable. `push`, `push_str`, `as_str`; `String<A>::new_in(alloc)` in another allocator |
 | `std::option` | `Option<T>`: `some`, `none`, `is_some`, `unwrap`, `expect`, `or`, `map(f)`, `and_then(f)`, `or_else(f)`, `or_with(f)`, `ok_or(error)` (a `Result`), `take`, and `get()` where `present`: a `&T` to the payload, writable when the `Option` is (`get().push(x)`, `*o.get() += 1`) |
-| `std::vec` | `Vec<T>`, which is `Vec<T, Global>`; `Vec<T, A>` for another `Allocator`, made with `new_in(alloc)` or `with_capacity_in(capacity, alloc)`. `filled`, `push`, `pop`, `v[i]`, `last`, `insert`, `remove`, `swap`, `sort`, `sort_descending`, `sort_by(less)`, `sort_by_key(key)` (stable radix sort on a `u64` key, for `Copy` items), `binary_search`, `sum`, `iter`, `copy`, `dedup`, `==`, `hash` |
+| `std::vec` | `Vec<T>`, which is `Vec<T, Global>`; `Vec<T, A>` for another `Allocator`, made with `new_in(alloc)` or `with_capacity_in(capacity, alloc)`. `filled`, `push`, `pop`, `v[i]`, `last`, `insert`, `remove`, `swap`, `sort`, `sort_descending`, `sort_by(less)`, `sort_by_key(key)` (stable radix sort on a `u64` key, for `Copy` items), `binary_search`, `sum`, `iter` (a `VecIter` as writable as the borrow written: `for item in &mut values`), `copy`, `dedup`, `==`, `hash` |
 | `std::search` | `partition_point(T, Key, before)`: a binary search of a `Vec(T)` for the first item that is not `before` a key; `partition_point_in(T, A, Key, before)` for a `Vec<T, A>` |
 | `std::utf8` | `prop utf8(bytes, len)`: RFC 3629 from the end, the empty run or a valid run and one more scalar of one to four bytes (`two`, `three`, `four`). `valid(text: str) -> bool ensures result => utf8(text.data, text.len)`, proven; a function that needs it says `where utf8(text.data, text.len)`. Lemma `cut` (a run cut where a scalar starts is valid before the cut, and so are the bytes after it), only its induction (see `doc/LOGIC.md`). `Utf8View`: a borrowed run with the fact `utf8(self.data, self.len)`, held until its bytes are written (see `doc/LOGIC.md`). `Utf8View::validate(text: str) -> Result<Utf8View, str>` checks at run time; `starts(at)` says whether a scalar starts there; `before(to)` and `after(from)` need a proven boundary, `try_before` and `try_after` check it; `as_str` |
 | `std::iter` | `fold(items, start, f)` over any `Iterator` with any `Call<(A, I::Item), A>`; `count(items)`. The rest are still built once from types and a named function: `collect(I, U, f)`, `max_of(I, U, f)`, and `collect_with`, `sum_with`, `count_with`, whose function takes a context first. `const ranges = collect(Split, Range, Range::parse);` |
 | `std::call`, `std::bound` | `Call<A, R>`, and `bind(f, context)`: `f` with its first argument kept |
 | `std::range` | `range(low, high)`: a `Range`, the `Iterator` of the `usize` from `low` up to `high`, so a count is a chain: `range(0, rows).map(width).sum()`. `for i in low..high` stays the loop |
-| `std::iterator` | `Iterator`: `type Item;` and `next() -> Option(Item)`, implemented by `Split`, `SplitStr` and `VecIter<T>`. Every iterator has the trait's own methods, which chain: `map(f)`, `filter(f)` and `zip(other)` are lazy (`Mapped`, `Filtered`, `Zipped`, iterators themselves); `find(f)`, `position(f)`, `any(f)`, `all(f)`, `fold(start, f)`, `count()`, `sum()` and `collect()` (a `Vec<Item>`) run it. Each takes any `Call` of the item, so over `values.iter()` a function takes the `&const usize` the iterator gives: `values.iter().filter(fn(item: &const usize) -> bool { *item > 3 }).map(fn(item: &const usize) -> usize { *item * 2 }).sum()`. `filter` and `find` use the item after asking, so theirs is `Copy` (`where Self::Item == T` with `T: Copy`) |
+| `std::iterator` | `Iterator`: `type Item;` and `next() -> Option(Item)`, implemented by `Split`, `SplitStr` and `VecIter<T>`. Every iterator has the trait's own methods, which chain: `map(f)`, `filter(f)` and `zip(other)` are lazy (`Mapped`, `Filtered`, `Zipped`, iterators themselves); `find(f)`, `position(f)`, `any(f)`, `all(f)`, `fold(start, f)`, `count()`, `sum()` and `collect()` (a `Vec<Item>`) run it. Each takes any `Call` of the item, so over `values.iter()` a function takes the `&const usize` the iterator gives (over `(&mut values).iter()` a `&mut usize`, which a function of a `&const usize` takes too): `values.iter().filter(fn(item: &const usize) -> bool { *item > 3 }).map(fn(item: &const usize) -> usize { *item * 2 }).sum()`. `filter` and `find` use the item after asking, so theirs is `Copy` (`where Self::Item == T` with `T: Copy`) |
 | `std::pairs` | `Pairs::below(n)`: every `Pair` of indices `first < second < n` |
 | `std::grid`, `std::cell` | `Grid<T>`, or `Grid<T, A>` in another allocator: `filled`, `grid[cell]`. `Cell`: `column`, `row`, `left`, `right`, `above`, `below` |
 | `std::map` | `HashMap(K, V)`: `insert`, `get`, `contains`, `map[&key]`; `get_or_insert(key, value)` probes once, returning the value already there or none after inserting. `K` needs `hash` and `eq` |

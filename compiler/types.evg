@@ -77,6 +77,34 @@ impl Types {
         self.intern(info)
     }
 
+    mut method& variant(base: usize, grant: usize) -> usize {
+        self.key.clear();
+        self.key.push(TypeInfo::VARIANT);
+        self.key.push(base);
+        self.key.push(grant);
+        let found = self.interned.get(&self.key);
+        if found.is_some() {
+            return *found.unwrap();
+        }
+        let info = *self.all.try_index(base).unwrap();
+        info.root = base;
+        info.mutable = grant == TypeInfo::MUTABLE;
+        info.constant = grant == TypeInfo::CONSTANT;
+        info.state = TypeInfo::UNMEASURED;
+        info.fields = Span { start: 0, count: 0 };
+        info.usual = 0;
+        info.asked = true;
+        info.holder = false;
+        info.sifted = false;
+        info.carrier = false;
+        self.add_keyed(info)
+    }
+
+    method& root(id: usize) -> usize {
+        let root = self.all.try_index(id).unwrap().root;
+        if root == 0 { id } else { root }
+    }
+
     mut method& sequence(kind: usize, of: usize, count: usize) -> usize {
         let info = TypeInfo::new(kind);
         info.of = of;
@@ -165,6 +193,9 @@ impl Types {
     method& show(id: usize) -> String {
         let info = self.all.try_index(id).unwrap();
         let kind = info.kind;
+        if info.root != 0 {
+            return "{self.show(info.root)} over {if info.mutable { "&mut" } else { "&const" }}";
+        }
         if info.name.len != 0 {
             return "{info.name}";
         }
