@@ -17,6 +17,7 @@ type Repeats = struct {
     uses: Vec(usize);
     settled: Vec(bool);
     exposed: Vec(bool);
+    sources: Vec(bool);
     shifted: Vec(usize);
     aliases: Vec(usize);
     literals: Vec(Inst);
@@ -54,6 +55,7 @@ impl Repeats {
             uses: Vec(usize)::new(),
             settled: Vec(bool)::new(),
             exposed: Vec(bool)::new(),
+            sources: Vec(bool)::new(),
             shifted: Vec(usize)::new(),
             aliases: Vec(usize)::new(),
             literals: Vec(Inst)::new(),
@@ -120,6 +122,9 @@ impl Repeats {
                     self.forget(literals, alive);
                     self.unload(loads);
                 }
+                if insts.try_index(open).unwrap().kind == Inst::LOOP {
+                    self.release();
+                }
                 if *self.lone.try_index(open).unwrap() {
                     self.restore(open);
                 }
@@ -179,10 +184,14 @@ impl Repeats {
             self.release();
         }
         *self.same.try_index(copy.to.slot).unwrap() = from;
+        *self.sources.try_index(from).unwrap() = true;
         self.aliases.push(copy.to.slot);
     }
 
     mut method& overwrite(slot: usize) {
+        if *self.same.try_index(slot).unwrap() == slot && !*self.sources.try_index(slot).unwrap() {
+            return;
+        }
         let kept: usize = 0;
         for i in 0..self.aliases.len {
             let alias = self.aliases[i];
@@ -253,7 +262,6 @@ impl Repeats {
     }
 
     mut method& forget(literals: usize, alive: usize) {
-        self.release();
         self.literals.truncate(literals);
         self.brief.truncate(literals);
         self.floating.truncate(literals);
@@ -278,6 +286,7 @@ impl Repeats {
         }
         self.settled = Vec(bool)::filled(false, routine.slots.len);
         self.exposed = Vec(bool)::filled(false, routine.slots.len);
+        self.sources = Vec(bool)::filled(false, routine.slots.len);
         self.shifted = Vec(usize)::filled(NOTHING, routine.slots.len);
         self.written = Vec(usize)::filled(0, routine.slots.len);
         self.uses = Vec(usize)::filled(0, routine.slots.len);
