@@ -986,7 +986,7 @@ impl Evaluator {
         if info.abstract {
             return true;
         }
-        if info.is_pointer() || info.kind == TypeInfo::ARRAY || info.kind == TypeInfo::ARRAY_HEAD {
+        if info.is_pointer() || info.wraps() {
             return self.tainted(info.of);
         }
         if info.kind == TypeInfo::UNION || info.is_tuple() {
@@ -1688,6 +1688,14 @@ impl Evaluator {
         if kind == TypeInfo::UNION {
             return self.measure_union(id);
         }
+        if kind == TypeInfo::SHAPE {
+            let of = self.types.all.try_index(id).unwrap().of;
+            if !self.measure(of) {
+                return false;
+            }
+            self.types.set_size(id, self.types.all.try_index(of).unwrap().size, self.types.all.try_index(of).unwrap().alignment);
+            return true;
+        }
         kind == TypeInfo::ARRAY && self.measure_array(id)
     }
 
@@ -2042,7 +2050,7 @@ impl Evaluator {
 
     mut method& spelt(ty: usize) -> bool {
         let info = *self.types.all.try_index(ty).unwrap();
-        if info.is_pointer() || info.kind == TypeInfo::ARRAY || info.kind == TypeInfo::ARRAY_HEAD {
+        if info.is_pointer() || info.wraps() {
             return self.tied(info.of);
         }
         if info.kind == TypeInfo::UNION || info.is_tuple() {
@@ -2070,7 +2078,7 @@ impl Evaluator {
 
     mut method& touched(ty: usize, froms: &Vec(str)) -> bool {
         let info = *self.types.all.try_index(ty).unwrap();
-        if info.is_pointer() || info.kind == TypeInfo::ARRAY || info.kind == TypeInfo::ARRAY_HEAD {
+        if info.is_pointer() || info.wraps() {
             return self.touched(info.of, froms);
         }
         if info.kind == TypeInfo::UNION || info.is_tuple() {
@@ -2127,7 +2135,7 @@ impl Evaluator {
 
     mut method& spellings(ty: usize, found: &mut Vec(str)) {
         let info = *self.types.all.try_index(ty).unwrap();
-        if info.is_pointer() || info.kind == TypeInfo::ARRAY || info.kind == TypeInfo::ARRAY_HEAD {
+        if info.is_pointer() || info.wraps() {
             self.spellings(info.of, found);
         } else if info.kind == TypeInfo::UNION || info.is_tuple() {
             for i in 0..info.count {
@@ -2176,6 +2184,9 @@ impl Evaluator {
         }
         if info.is_pointer() {
             return self.types.pointer(info.kind, self.rebased(info.of, froms, tos, at), info.mutable);
+        }
+        if info.kind == TypeInfo::SHAPE {
+            return self.types.shape(self.rebased(info.of, froms, tos, at));
         }
         if info.kind == TypeInfo::ARRAY || info.kind == TypeInfo::ARRAY_HEAD {
             return self.types.sequence(info.kind, self.rebased(info.of, froms, tos, at), info.count);

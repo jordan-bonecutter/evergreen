@@ -209,6 +209,7 @@ each(fn(value: usize) { seen.push(value); total += value; }, 5);
 | `shared(T)` | one of several pointers that own it together |
 | `array_head(T, n: ideal E)` | the first of `E` `T`s; only useful behind a pointer |
 | `array(T, n)` | `n` `T`s in place |
+| `shape(T)` | storage with `T`'s size and alignment and no promise about its bytes; see below |
 | `()`, `never` | nothing; no value at all |
 
 `f32` and `f64` are IEEE floats, defined by the machine like the integers. A
@@ -253,7 +254,19 @@ tuple, as in `fn first<A, B>(both: (A, B)) -> A`. A member is a `&const T` or
 a `&mut T`, never a `&T`. Tuples are values at runtime only:
 ideal code has tuple types, not tuples.
 
-Uninitialized storage is `T | ()`. A tagged value is a struct of a union and a
+`shape(T)` is what a place is before it holds a `T` and after its `T` has
+left: the same bytes, nothing known of them. It has no facts, no members and
+no drop, `shape(shape(T))` is `shape(T)`, and it is not `()`, which is
+nothing at all and has no size. Nothing reads a `shape(T)` as a `T` (`` a
+`shape(u64)` promises nothing about its bytes, so it is not read as a `u64` ``).
+Written where a value is wanted, `shape(T)` is one, and storing it stores
+nothing. A `T` that needs no drop becomes one freely, `x as shape(T)`; one
+that needs a drop does not (`` a `Loud` needs its drop before its place is a
+`shape(Loud)` ``).
+
+Storage that may hold a `T` is `T | shape(T)`, the size of a `T`. `T | ()`
+is still a union: a `T` or nothing, as in `() | owned(...)` for a pointer
+that may be absent. A tagged value is a struct of a union and a
 tag. `std::option::Option` is the model, and a pattern writes it for you:
 
 ```evg
@@ -327,7 +340,7 @@ Bounds known only at run time ask instead: `text.try_slice(from, to)` and
 `text.try_after(from)` are an `Option(str)`.
 
 `x as T` is the only way to change a type; nothing narrows or widens
-implicitly, except that a `T` fits where `T | ()` is wanted and a reference
+implicitly, except that a `T` fits where `T | shape(T)` is wanted and a reference
 where one that may write less is. `as` calls `S::cast(T)` when the source type has one.
 
 `as` changes a value you own: a local, a by-value parameter, a field or item
@@ -341,7 +354,7 @@ a reference is not cast: `as` changes a value you own, and a `&mut Even` only po
 
 Three forms still take a reference, and each leaves what is pointed at the
 type it was: one that may write less (`&mut T as &const T`); a reference put
-in or taken out of a union (`item as (&T | ())`); and a type said where the
+in or taken out of a union (`item as (&T | shape(&T))`); and a type said where the
 place is borrowed, `&place as &T`, which is either the member the place is
 proven to hold (below) or a wide view of numbers (`doc/LOGIC.md`). A
 reference already held in a local, a parameter or a field is never cast.
@@ -359,7 +372,7 @@ there:
 
 ```evg
 } where {
-    fact tagged = (self.present => typeof(self.value) == T) && (!self.present => typeof(self.value) == ());
+    fact tagged = (self.present => typeof(self.value) == T) && (!self.present => typeof(self.value) == shape(T));
 }
 ```
 
@@ -384,12 +397,18 @@ An array of unions has one tag per item, and a `forall` says which items
 hold what. This is `Vec`:
 
 ```evg
-data: () | owned(array_head(T | (), n: ideal self.capacity));
+data: () | owned(array_head(T | shape(T), n: ideal self.capacity));
 ...
 fact initialized_up_to_length = forall(i: Integer) where 0 <= i && i < self.capacity {
     typeof(self.data[i]) == T <=> i < self.len
 };
 ```
+
+Items below `len` hold a `T` and the rest are `shape(T)`, which is what lets
+`push` store into one. `run[low..high] = shape(T)` makes every item of the
+run a `shape(T)` and stores nothing; it proves no item holds a `T` that
+needs a drop, so `clear` and `truncate` of items that need none are that
+line and the new length, and items that need one are popped.
 
 `self.data[at] as T` and `&self.data[at] as &T` are then obligations the
 `forall` meets at `i == at`. `&mut place as &mut T` is checked the same
@@ -410,7 +429,7 @@ A `forall` is used only where its body names an item: at the index of a
 read, a write or a cast.
 
 A union that may own memory moves. Read out of a local, the local is gone.
-Read out through a `&mut`, the place holds `()` afterwards, so the read goes
+Read out through a `&mut`, the place is a `shape(T)` afterwards, so the read goes
 in the `update` that restores the fact. Through a `&` it is an error. This is
 `Vec::pop`:
 
@@ -420,18 +439,19 @@ update self.initialized_up_to_length with {
 } by {
     self.len -= 1;
     let value = self.data[self.len] as T;
-    self.data[self.len] = ();
+    self.data[self.len] = shape(T);
     Option(T)::some(value)
 }
 ```
 
-A union of plain members is copied and keeps its tag, which is why `pop`
-writes the `()` itself: `Vec(u64)` needs it.
+A union of plain members is copied and keeps its tag, so `pop` writes the
+`shape(T)` itself. The write makes no code, and it ends every reference to
+the item.
 
 A union cannot go out of scope while one of its members needs a drop: at
 its scope's end, an overwrite, a `return` or as a temporary it is an error
 (`` `held` is still `Loud | u64` when its scope ends ``). Say the member
-with `as`, which moves it out (`as ()` too), or move the union on. A struct
+with `as`, which moves it out (`as shape(T)` too), or move the union on. A struct
 holding one does this in its `drop`, on every path, as `Option` and
 `Result` do where their content needs a drop. A type needs no drop when it has no `drop` and holds nothing
 that needs one (numbers, `bool`, `()`, references, `!Copy` types without a
@@ -441,15 +461,22 @@ fields are, and its type is not `Copy`. The `drop` a pattern generates only
 says the payload, so a pattern whose payloads need no drop needs none. An
 unknown `T` needs one unless it is `Copy` or the generic says `where
 !needs_drop(T)`, which each use proves. A store through a reference to a union
-drops nothing: what the place held is the writer's to know, as in `Vec::pop`.
-`std::mem::forget` is that and no more: it widens the value to `T | ()`,
-stores `()` through a reference to it and says `as ()`.
+drops nothing, so it must prove the place holds no member that needs a drop
+(`cannot prove this place holds nothing that needs a drop, and a store
+through a reference drops nothing`): move the old value out first, as
+`Vec::pop` does, or know the place is a `shape(T)`, as `Vec::push` does. So a
+`T` that needs a drop never becomes a `shape(T)` without it, and one that
+needs none does with `place = shape(T)`. For an
+unknown `T` the proof is asked only if `needs_drop(T)`. A store into the
+function's own locals is not asked for it (board Q54), and
+`std::mem::forget` is that and no more: it widens the value to `T | shape(T)`,
+stores `shape(T)` through a reference to it and says `as shape(T)`.
 
 A `&mut` slice lent to a call forgets the items inside it and no others. The
 callee's `ensures` says what they hold afterwards:
 
 ```evg
-fn initialize(to: &mut array_head(u8 | (), n: ideal count), from: &array_head(u8, n: ideal count), count: usize)
+fn initialize(to: &mut array_head(u8 | shape(u8), n: ideal count), from: &array_head(u8, n: ideal count), count: usize)
     ensures forall(i: Integer) where 0 <= i && i < count { typeof(to[i]) == u8 }
 ```
 
@@ -465,8 +492,8 @@ at most either operand, so `word & mask <= mask`. A `bool` cast to an
 integer is 1 when it holds and 0 when it does not.
 
 A slice of numbers casts to one wider number or vector of exactly its bytes,
-`*(&bytes.data[at..at + 8] as &const u64)`, and a slice of `T | ()` to a
-`&mut (W | ())` that initialises them all when written: see Wide views in
+`*(&bytes.data[at..at + 8] as &const u64)`, and a slice of `T | shape(T)` to a
+`&mut (W | shape(W))` that initialises them all when written: see Wide views in
 `doc/LOGIC.md`.
 
 Any other cast, such as an integer to a pointer or `&T` to `&mut T`, compiles
@@ -1122,8 +1149,8 @@ A library that needs a system call the platform lacks imports it from a
 platform file other platforms do not have: `std::net` uses
 `platform::sockets`, so a wasm32-wasi program that names it does not compile.
 
-`grep trustme std` is short: the allocator (`std::alloc`: `release`, `Global::try_allocate`, `resize`,
-`vacate`; `free`, `make` and `unmake` are proven casts of owned memory; `mem::block`, a 16-byte load, and the 16-byte stores of
+`grep trustme std` is short: the allocator (`std::alloc`: `release`, `Global::try_allocate`, `resize`;
+`free`, `make` and `unmake` are proven casts of owned memory; `mem::block`, a 16-byte load, and the 16-byte stores of
 `mem::initialize` and `zeroed` are proven wide views), `mem::fill` (one `rep stos`
 of a value of 1 byte, or of 2, 4 or 8 where `machine::has::WORD_FILL`; its `where` is
 that size and room for the items, and `*value` refuses a type that is not `Copy`; so

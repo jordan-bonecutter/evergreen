@@ -2198,7 +2198,12 @@ impl Lowering {
         }
         let first = *self.evaluator.types.members.try_index(info.of).unwrap();
         let second = *self.evaluator.types.members.try_index(info.of + 1).unwrap();
-        if self.kind(second) == TypeInfo::UNIT { first } else if self.kind(first) == TypeInfo::UNIT { second } else { 0 }
+        if self.shapes(second, first) { first } else if self.shapes(first, second) { second } else { 0 }
+    }
+
+    method& shapes(shape: usize, of: usize) -> bool {
+        let info = self.evaluator.types.all.try_index(shape).unwrap();
+        info.kind == TypeInfo::SHAPE && info.of == of
     }
 
     mut method& any_bytes(ty: usize, at: usize) -> bool {
@@ -2333,7 +2338,7 @@ impl Lowering {
             return changed;
         }
         if runs && stated == NONE && !bytes {
-            self.fail(at, "this cast must say how many `{self.show(self.room(to))}` the memory holds: `owned(array_head({self.show(self.room(to))} | (), n: ideal count))`");
+            self.fail(at, "this cast must say how many `{self.show(self.room(to))}` the memory holds: `owned(array_head({self.show(self.room(to))} | shape({self.show(self.room(to))}), n: ideal count))`");
         }
         self.insts.push(Inst::mark(Inst::GHOST));
         self.ghost = true;
@@ -2359,7 +2364,7 @@ impl Lowering {
         self.store(changed, value, at);
         self.insts.push(Inst::mark(Inst::GHOST));
         self.ghost = true;
-        self.emit(Inst::about(Inst::REHOUSE, changed, self.evaluator.types.unit), target, at);
+        self.emit(Inst::about(Inst::REHOUSE, changed, self.evaluator.types.vacancy(if runs { self.evaluator.types.all.try_index(to).unwrap().of } else { to })), target, at);
         if runs {
             let given = self.related(EQ, self.measure(changed, at), count.unwrap(), at);
             self.emit(Inst::claim(given.place, Inst::GIVEN), given.ty, at);
@@ -2498,8 +2503,7 @@ impl Lowering {
         if !value.mutable {
             self.fail(at, "this union may own memory and is behind a `&`, so it cannot be moved out");
         }
-        let unit = self.evaluator.types.unit;
-        let left = if self.is_member(value.ty, unit) { unit } else { 0 };
+        let left = self.evaluator.types.vacancy(value.ty);
         self.voiced(value.guard, at);
         self.emit(Inst::about(Inst::TAG, value, left), value.ty, at);
         self.hold(value.guard, at);
@@ -2551,11 +2555,38 @@ impl Lowering {
             }
             self.emit(Inst::about(Inst::SHARE, target, Inst::STORED), target.ty, at);
         }
-        if size != 0 || !(target.indirect || value.indirect) || self.owning(value.ty) {
+        if target.indirect && !self.ghost && !self.trusted && self.kind(target.ty) == TypeInfo::UNION && self.evaluator.moves(target.ty) {
+            self.emit(Inst::about(Inst::VACANT, target, 0), target.ty, at);
+        }
+        let vague = self.kind(value.ty) == TypeInfo::SHAPE && value.fresh && !value.view && !value.indirect;
+        if vague && !target.indirect {
+            self.emit(Inst::copy(target.place, self.nothing.place, 0), value.ty, at);
+        } else if !vague && (size != 0 || !(target.indirect || value.indirect) || self.owning(value.ty)) {
             self.write(target, value, size, at);
         }
         self.label(target, value.ty, at);
         self.hold(target.guard, at);
+    }
+
+    mut method& vacate(run: Operand, value: usize, at: usize) {
+        let of = self.evaluator.types.all.try_index(run.ty).unwrap().of;
+        let empty = if self.kind(of) == TypeInfo::UNION { self.evaluator.types.vacancy(of) } else { 0 };
+        let given = self.expr(value, empty);
+        if given.ty == of && self.kind(of) == TypeInfo::SHAPE {
+            return;
+        }
+        if empty == 0 || self.kind(empty) != TypeInfo::SHAPE || given.ty != empty {
+            self.fail(at, "a run is assigned only the `shape` its items may be, which makes every item one and stores nothing");
+        }
+        if !run.mutable {
+            self.fail(at, "this is behind a `&`, so it cannot be assigned");
+        }
+        self.voiced(run.guard, at);
+        if !self.trusted {
+            self.emit(Inst::about(Inst::VACANT, run, 0), run.ty, at);
+        }
+        self.emit(Inst::about(Inst::TAG, run, empty), run.ty, at);
+        self.hold(run.guard, at);
     }
 
     mut method& write(target: Operand, value: Operand, size: usize, at: usize) {
@@ -2757,6 +2788,9 @@ impl Lowering {
     mut method& materialize(value: Value, expected: usize, at: usize) -> Operand {
         if value.kind == Value::UNIT {
             return self.nothing;
+        }
+        if value.kind == Value::TYPE && self.kind(value.id()) == TypeInfo::SHAPE {
+            return self.temp(value.id(), at);
         }
         if value.kind == Value::FUNCTION && !self.is_ideal(value.id()) && self.evaluator.op_of(value.id()) == 0 {
             if !self.is_prop(value.id()) {
@@ -3691,6 +3725,19 @@ impl Lowering {
         self.expr(right, want)
     }
 
+    mut method& asks(node: usize) -> Option(Value) {
+        let found = *self.evaluator.tree.nodes.try_index(node).unwrap();
+        let inner = if found.kind == UNARY { *self.evaluator.tree.nodes.try_index(Unary::of(&found).operand).unwrap() } else { found };
+        if inner.kind != CALL {
+            return Option(Value)::none();
+        }
+        let callee = self.evaluator.eval(Call::of(&inner).callee, self.scope);
+        if callee.kind != Value::BUILTIN || callee.id() != builtin::NEEDS_DROP || self.asked(Call::of(&inner).arguments) {
+            return Option(Value)::none();
+        }
+        self.ideal(node)
+    }
+
     mut method& condition(node: usize) -> Operand {
         let value = self.expr(node, self.known.boolean);
         self.fits(value.ty, self.known.boolean, self.evaluator.at(node));
@@ -3716,6 +3763,10 @@ impl Lowering {
             return self.tested(binary, at);
         }
         if self.ghost {
+            let settled = if binary.operator == OR { self.asks(binary.left) } else { Option(Value)::none() };
+            if settled.is_some() && settled.unwrap().kind == Value::BOOLEAN {
+                return if settled.unwrap().truth() { self.constant(settled.unwrap(), at) } else { self.expr(binary.right, 0) };
+            }
             return self.relate(binary, at);
         }
         if binary.operator == AND || binary.operator == OR {
@@ -3768,6 +3819,15 @@ impl Lowering {
         }
         if self.kind(value.ty) == TypeInfo::REF && !self.trusted && !self.relaxed(value.ty, target) && !self.borrowing(cast.value) {
             self.fail(at, "a reference is not cast: `as` changes a value you own, and a `{self.show(value.ty)}` only points at one. Cast the value, as in `*item as T`, or say the type where the place is borrowed, as in `&place as &T`");
+        }
+        if self.kind(value.ty) == TypeInfo::SHAPE && !self.is_member(target, value.ty) && !self.trusted {
+            self.fail(at, "a `{self.show(value.ty)}` promises nothing about its bytes, so it is not read as a `{self.show(target)}`");
+        }
+        if self.shapes(target, value.ty) {
+            if self.evaluator.needs_drop(value.ty) {
+                self.fail(at, "a `{self.show(value.ty)}` needs its drop before its place is a `{self.show(target)}`");
+            }
+            return value.retyped(target);
         }
         self.narrow(value, target, true, at);
         let convert = self.member_fn(value.ty, "cast", at);
@@ -5085,6 +5145,11 @@ impl Lowering {
         if kind == ASSIGN {
             let assign = Assign::of(&found);
             let target = self.expr(assign.target, 0);
+            let onto = *self.evaluator.tree.nodes.try_index(assign.target).unwrap();
+            if onto.kind == INDEX && self.range(Index::of(&onto).index).is_some() {
+                self.vacate(target, assign.value, at);
+                return false;
+            }
             if self.evaluator.heads.len != 0 {
                 self.replacing(assign.target, at);
             }
