@@ -3,19 +3,35 @@ use lsp::child::Child;
 use lsp::completion::Completion;
 use lsp::documents::Documents;
 use lsp::finder::Finder;
+use lsp::folding::folding_ranges;
+use lsp::hints::hints;
 use lsp::json::Json;
 use lsp::json::array;
 use lsp::json::quoted;
+use lsp::location::Location;
+use lsp::project::Project;
+use lsp::references::References;
+use lsp::scan::is_word_byte;
+use lsp::selection::selection_ranges;
+use lsp::signature::signature_help;
 use lsp::uri::path_of;
+use lsp::uri::uri_of;
+use lsp::workspace::workspace_symbols;
+use options::default_home;
 use platform::system::exit;
 use std::fs::read_file;
+use std::str::is_digit;
 
 const TRIGGERS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_.:";
-const SERVED = "\"positionEncoding\":\"utf-8\",\"textDocumentSync\":\{\"openClose\":true,\"change\":1\},\"definitionProvider\":true,\"hoverProvider\":true,\"documentSymbolProvider\":true";
+const SERVED = "\"positionEncoding\":\"utf-8\",\"textDocumentSync\":\{\"openClose\":true,\"change\":1\},\"definitionProvider\":true,\"hoverProvider\":true,\"documentSymbolProvider\":true,\"inlayHintProvider\":true,\"workspaceSymbolProvider\":true,\"foldingRangeProvider\":true,\"selectionRangeProvider\":true,\"typeDefinitionProvider\":true,\"referencesProvider\":true,\"documentHighlightProvider\":true,\"renameProvider\":\{\"prepareProvider\":true\},\"signatureHelpProvider\":\{\"triggerCharacters\":[\"(\",\",\"]\}";
 
 fn answer(method: str, message: &Json, documents: &Documents, analysis: &Analysis) -> String {
     if method == "initialize" {
         return "\{\"capabilities\":\{{SERVED},\"completionProvider\":\{\"triggerCharacters\":{triggers()}\}\},\"serverInfo\":\{\"name\":\"evergreen\"\}\}";
+    }
+    if method == "workspace/symbol" {
+        let home = if documents.paths.len == 0 { default_home() } else { Project::of(documents.paths[0], documents).home };
+        return workspace_symbols(home, message.at("params.query").or(Json::of("\"\"")).string().as_str(), documents);
     }
     if message.at("params.textDocument.uri").is_none() {
         return "null";
@@ -63,6 +79,21 @@ fn attempt(method: str, message: &Json, documents: &Documents, analysis: &Analys
 }
 
 fn respond(method: str, message: &Json, documents: &Documents, analysis: &Analysis, loaded: str, live: str) -> String {
+    if method == "textDocument/inlayHint" {
+        return hints(document_path(message), live, analysis);
+    }
+    if method == "textDocument/foldingRange" {
+        return folding_ranges(live);
+    }
+    if method == "textDocument/selectionRange" {
+        let cursors = Vec(usize)::new();
+        let positions = message.at("params.positions").or(Json::of("[]")).items();
+        for i in 0..positions.len {
+            let place = Location { path: "", line: positions[i].at("line").or(Json::of("0")).number(), character: positions[i].at("character").or(Json::of("0")).number(), length: 0 };
+            cursors.push(place.offset_in(live));
+        }
+        return selection_ranges(document_path(message), live, &cursors);
+    }
     let finder = Finder::open(document_path(message), loaded, live, documents);
     if method == "textDocument/documentSymbol" {
         return finder.symbols();
@@ -79,10 +110,110 @@ fn respond(method: str, message: &Json, documents: &Documents, analysis: &Analys
     if method == "textDocument/hover" {
         return finder.hover(at, analysis);
     }
+    if method == "textDocument/references" || method == "textDocument/documentHighlight" || method == "textDocument/rename" || method == "textDocument/prepareRename" {
+        return referring(method, message, &mut finder, at, analysis, documents);
+    }
+    if method == "textDocument/typeDefinition" {
+        return finder.type_definition(at, analysis);
+    }
+    if method == "textDocument/signatureHelp" {
+        return signature_help(&mut finder, at, analysis);
+    }
     if method == "textDocument/completion" {
         return Completion::list(&mut finder, at);
     }
     "null"
+}
+
+fn referring(method: str, message: &Json, finder: &mut Finder, at: usize, analysis: &Analysis, documents: &Documents) -> String {
+    let found = References::at(finder, at, analysis);
+    if found.is_none() {
+        return "null";
+    }
+    let references = found.unwrap();
+    if method == "textDocument/prepareRename" {
+        let word = finder.word_span(at);
+        return Location::within(finder.source.path, finder.live, word.start, word.count).range();
+    }
+    if method == "textDocument/documentHighlight" {
+        let places = references.in_file(finder, analysis);
+        let shown = Vec(String)::new();
+        for i in 0..places.len {
+            let kind: usize = if places[i].same_place(&references.wanted) || assigned(finder.live, places[i].offset_in(finder.live) + places[i].length) { 3 } else { 2 };
+            shown.push("\{\"range\":{places[i].range()},\"kind\":{kind}\}");
+        }
+        return array(&shown);
+    }
+    let places = references.everywhere(finder, analysis, documents);
+    if method == "textDocument/references" {
+        let declared = message.at("params.context.includeDeclaration").or(Json::of("true")).text == "true";
+        let shown = Vec(String)::new();
+        for i in 0..places.len {
+            if declared || !places[i].same_place(&references.wanted) {
+                shown.push(places[i].json());
+            }
+        }
+        return array(&shown);
+    }
+    let name = message.at("params.newName").or(Json::of("\"\"")).string();
+    if !is_name(name.as_str()) {
+        return "null";
+    }
+    renamed(&places, name.as_str())
+}
+
+fn renamed(places: &Vec(Location), name: str) -> String {
+    let uris = Vec(String)::new();
+    for i in 0..places.len {
+        let uri = uri_of(places[i].path);
+        let known = false;
+        for j in 0..uris.len {
+            known = known || uris[j] == uri;
+        }
+        if !known {
+            uris.push(uri);
+        }
+    }
+    let files = Vec(String)::new();
+    for i in 0..uris.len {
+        let edits = Vec(String)::new();
+        for j in 0..places.len {
+            if uri_of(places[j].path) == uris[i] {
+                edits.push("\{\"range\":{places[j].range()},\"newText\":{quoted(name)}\}");
+            }
+        }
+        files.push("{quoted(uris[i].as_str())}:{array(&edits)}");
+    }
+    let joined = String::new();
+    for i in 0..files.len {
+        joined.push_str(if i == 0 { "" } else { "," });
+        joined.push_str(files[i].as_str());
+    }
+    "\{\"changes\":\{{joined}\}\}"
+}
+
+fn is_name(text: str) -> bool {
+    if text.len == 0 || is_digit(text[0]) {
+        return false;
+    }
+    for i in 0..text.len {
+        if !is_word_byte(text, i) {
+            return false;
+        }
+    }
+    true
+}
+
+fn assigned(text: str, end: usize) -> bool {
+    let at = end;
+    while at < text.len && text[at] == ' ' {
+        at += 1;
+    }
+    if at + 1 >= text.len {
+        return false;
+    }
+    let pair = text.try_slice(at, at + 2).unwrap();
+    pair == "+=" || pair == "-=" || pair == "*=" || pair == "/=" || pair == "|=" || pair == "&=" || text[at] == '=' && text[at + 1] != '='
 }
 
 fn patched(text: str, line: usize, character: usize) -> String {

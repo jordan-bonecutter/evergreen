@@ -1,8 +1,10 @@
+use borrows::Borrows;
 use check::Check;
 use evaluator::Evaluator;
 use lowering::Lowering;
 use lsp::documents::Documents;
 use lsp::location::Location;
+use lsp::notes::Notes;
 use lsp::project::Project;
 use lsp::project::key_of;
 use lsp::scan::scan;
@@ -49,7 +51,7 @@ fn diagnose(focus: str, documents: &Documents, spots: &Vec(Location)) {
     let check = Check::new(&mut lowering);
     check.all();
     Verifier::new(&mut lowering, &mut check.borrows).all();
-    eprint(findings(&lowering, documents));
+    eprint(findings(&lowering, &check.borrows, documents));
 }
 
 fn enclosing(evaluator: &mut Evaluator, spot: &Location) -> Option(usize) {
@@ -88,34 +90,12 @@ fn block_end(file: &Source, open: usize) -> usize {
     file.start + scan(file.text, open - file.start + 1, "")
 }
 
-fn findings(lowering: &Lowering, documents: &Documents) -> String {
-    let lines = String::new();
-    let seen = HashMap(str, bool)::new();
-    for i in 0..lowering.watch.typed.len {
-        let typed = lowering.watch.typed[i];
-        let file = lowering.evaluator.sources.file_at(typed.at);
-        if documents.find(file.path).is_some() {
-            let line = "T\t{file.path}\t{typed.at - file.start}\t{lowering.show(typed.ty)}\n";
-            let key = line.leak().as_str();
-            if !seen.contains(&key) {
-                lines.push_str(key);
-                seen.insert(key, true);
-            }
-        }
-    }
-    for i in 0..lowering.watch.called.len {
-        let called = lowering.watch.called[i];
-        let file = lowering.evaluator.sources.file_at(called.at);
-        let declared = lowering.evaluator.tree.declarations.try_index(lowering.evaluator.functions.try_index(called.function).unwrap().declaration).unwrap().at;
-        if documents.find(file.path).is_some() && declared != 0 {
-            let home = lowering.evaluator.sources.file_at(declared);
-            let line = "C\t{file.path}\t{called.at - file.start}\t{home.path}\t{declared - home.start}\n";
-            let key = line.leak().as_str();
-            if !seen.contains(&key) {
-                lines.push_str(key);
-                seen.insert(key, true);
-            }
-        }
-    }
-    lines
+fn findings(lowering: &Lowering, borrows: &Borrows, documents: &Documents) -> String {
+    let notes = Notes { lowering: lowering, documents: documents, lines: String::new(), seen: HashMap(str, bool)::new(), types: HashMap(usize, usize)::new(), calls: HashMap(usize, usize)::new(), reached: HashMap(usize, bool)::new() };
+    notes.typings();
+    notes.calls();
+    notes.bindings();
+    notes.arguments();
+    notes.writes(borrows);
+    notes.lines
 }

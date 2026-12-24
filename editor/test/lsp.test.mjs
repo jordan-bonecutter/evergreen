@@ -94,6 +94,59 @@ await check('completion after a dot lists the members of the receiver type', asy
   assert.ok(labels.includes('total'), labels.join(' '));
 });
 
+const helperText = readFileSync(helper, 'utf8');
+const everything = { start: { line: 0, character: 0 }, end: { line: 1000, character: 0 } };
+
+await check('inlay hints show inferred types, parameter names and inferred writes', async () => {
+  const hints = await client.request('textDocument/inlayHint', { textDocument: { uri: uri(main) }, range: everything });
+  const labels = hints.map((hint) => hint.label);
+  assert.ok(labels.includes(': Vec<usize>'), labels.join(' '));
+  assert.ok(labels.includes(': Counter'), labels.join(' '));
+  assert.ok(labels.includes('by:'), labels.join(' '));
+  client.open(helper, helperText);
+  const writes = await client.request('textDocument/inlayHint', { textDocument: { uri: uri(helper) }, range: everything });
+  assert.ok(writes.some((hint) => hint.label === 'writes self.total'), JSON.stringify(writes));
+});
+
+await check('hover on a method names what it writes', async () => {
+  const hover = await request(client, 'textDocument/hover', main, mainText, 'counter.bump', 9);
+  assert.match(hover.contents.value, /writes `self.total`/);
+});
+
+await check('signature help shows the parameters and the active one', async () => {
+  const help = await request(client, 'textDocument/signatureHelp', main, mainText, 'counter.bump(2', 13);
+  assert.equal(help.signatures[0].label, 'mut method& bump(by: usize)');
+  assert.equal(help.signatures[0].parameters[0].label, 'by: usize');
+  assert.equal(help.activeParameter, 0);
+});
+
+await check('references, highlights and rename cover every file', async () => {
+  const references = await request(client, 'textDocument/references', main, mainText, 'counter.bump', 9, { context: { includeDeclaration: true } });
+  assert.deepEqual(references.map((r) => r.uri).sort(), [uri(helper), uri(main)].sort());
+  const highlights = await request(client, 'textDocument/documentHighlight', main, mainText, 'let v', 4);
+  assert.equal(highlights.length, 3);
+  assert.equal(highlights[0].kind, 3);
+  const edit = await request(client, 'textDocument/rename', main, mainText, 'Counter::new', 2, { newName: 'Tally' });
+  assert.equal(edit.changes[uri(main)].length, 2);
+  assert.equal(edit.changes[uri(helper)].length, 2);
+  const refused = await request(client, 'textDocument/rename', main, mainText, 'Counter::new', 2, { newName: '1 bad' });
+  assert.equal(refused, null);
+});
+
+await check('workspace symbols, type definition, folding and selection ranges', async () => {
+  const symbols = await client.request('workspace/symbol', { query: 'Counter' });
+  assert.ok(symbols.some((s) => s.name === 'Counter' && s.location.uri === uri(helper)));
+  const type = await request(client, 'textDocument/typeDefinition', main, mainText, 'counter.bump', 2);
+  assert.equal(type[0].uri, uri(helper));
+  const folds = await client.request('textDocument/foldingRange', { textDocument: { uri: uri(helper) } });
+  assert.ok(folds.some((f) => f.startLine === 4 && f.endLine === 11), JSON.stringify(folds));
+  const p = at(mainText, 'double(3)', 7);
+  const selections = await client.request('textDocument/selectionRange', { textDocument: { uri: uri(main) }, positions: [p] });
+  let depth = 0;
+  for (let range = selections[0]; range; range = range.parent) depth++;
+  assert.ok(depth >= 4, JSON.stringify(selections));
+});
+
 await check('diagnostics follow unsaved edits', async () => {
   const fixed = mainText.replace('fn wrong(x: usize) -> bool {\n    x + 1', 'fn wrong(x: usize) -> bool {\n    x == 1').replace('    v[0]\n', '    if v.len == 0 { 0 } else { v[0] }\n');
   const waiting = settled(client, main, (d) => d.length === 0);

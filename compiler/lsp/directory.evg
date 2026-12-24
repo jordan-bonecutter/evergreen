@@ -1,0 +1,50 @@
+use path::join;
+use platform::system::DIRECTORY;
+use platform::system::close;
+use platform::system::getdents64;
+use std::fs::open_path;
+
+const ROOM = 16384;
+const FOLDER = 4;
+const FILE = 8;
+
+fn evergreen_files(root: str, found: &mut Vec(str)) {
+    let folder = open_path(root, DIRECTORY, 0);
+    if folder < 0 {
+        return;
+    }
+    let buffer: array(u8, ROOM) = [0; ROOM];
+    let count = getdents64(folder, &mut buffer[0..ROOM], ROOM);
+    while count > 0 && count as usize <= ROOM {
+        let at: usize = 0;
+        while at < count as usize {
+            let length = byte(&buffer, at, 16) as usize + (byte(&buffer, at, 17) as usize) * 256;
+            let name = String::new();
+            let offset: usize = 19;
+            while byte(&buffer, at, offset) != 0 {
+                name.push(byte(&buffer, at, offset));
+                offset += 1;
+            }
+            visit(root, name.leak().as_str(), byte(&buffer, at, 18), found);
+            at = if length == 0 || length > ROOM { count as usize } else { at + length };
+        }
+        count = getdents64(folder, &mut buffer[0..ROOM], ROOM);
+    }
+    close(folder);
+}
+
+fn visit(root: str, name: str, kind: u8, found: &mut Vec(str)) {
+    if name.len == 0 || name[0] == '.' || name == "build" || name == "target" || name == "node_modules" {
+        return;
+    }
+    let path = join(root, name);
+    if kind == FOLDER {
+        evergreen_files(path, found);
+    } else if kind == FILE && name.ends_with(".evg") {
+        found.push(path);
+    }
+}
+
+fn byte(buffer: &array(u8, ROOM), at: usize, offset: usize) -> u8 {
+    if at < ROOM && offset < ROOM - at { buffer[at + offset] } else { 0 }
+}

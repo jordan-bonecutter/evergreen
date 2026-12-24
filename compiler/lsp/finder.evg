@@ -1,6 +1,7 @@
 use evaluator::Evaluator;
 use lexer::Lexer;
 use lsp::analysis::Analysis;
+use lsp::binder::Binder;
 use lsp::documents::Documents;
 use lsp::frame::Frame;
 use lsp::json::array;
@@ -39,6 +40,7 @@ type Finder = struct {
     frames: Vec(Frame);
     nodes: Span;
     declarations: Span;
+    binders: Vec(Binder);
 };
 
 impl Finder {
@@ -61,7 +63,7 @@ impl Finder {
         let source = *evaluator.sources.files.last();
         let node_count = evaluator.tree.nodes.len - nodes;
         let declaration_count = evaluator.tree.declarations.len - declarations;
-        Self {
+        let finder = Self {
             evaluator: evaluator,
             module: module,
             source: source,
@@ -69,6 +71,32 @@ impl Finder {
             frames: Vec(Frame)::filled(Frame { declaration: 0, arguments: 0, env: 0 }, 1),
             nodes: Span { start: nodes, count: node_count },
             declarations: Span { start: declarations, count: declaration_count },
+            binders: Vec(Binder)::new(),
+        };
+        finder.bind();
+        finder
+    }
+
+    mut method& bind() {
+        for node in self.nodes.start..self.nodes.start + self.nodes.count {
+            if self.binds(node) {
+                let at = self.evaluator.tree.nodes.try_index(node).unwrap().at;
+                let named = self.named_end(node);
+                let from = if self.evaluator.tree.nodes.try_index(node).unwrap().kind == LET { self.statement_end(node) } else { at };
+                self.binders.push(Binder { node: node, named: named, from: from, to: self.scope_end(node) });
+            }
+        }
+        for declaration in self.declarations.start..self.declarations.start + self.declarations.count {
+            let body = self.evaluator.tree.declarations.try_index(declaration).unwrap().body;
+            let parameters = self.evaluator.tree.declarations.try_index(declaration).unwrap().parameters;
+            if self.evaluator.tree.nodes.try_index(body).unwrap().kind == BLOCK {
+                let end = self.block_end(body);
+                for i in 0..self.evaluator.tree.count(parameters) {
+                    let parameter = self.evaluator.tree.item(parameters, i);
+                    let at = self.evaluator.tree.nodes.try_index(parameter).unwrap().at;
+                    self.binders.push(Binder { node: parameter, named: at, from: at, to: end });
+                }
+            }
         }
     }
 
@@ -124,6 +152,10 @@ impl Finder {
             shown.push_str("```evergreen\n");
             shown.push_str(self.declared(targets[i]));
             shown.push_str("\n```\n");
+            let writes = self.writes(targets[i], analysis);
+            if writes.is_some() {
+                shown.push_str("writes `{writes.unwrap()}`\n\n".as_str());
+            }
         }
         if types.len != 0 {
             shown.push_str(if shown.len() == 0 { "" } else { "---\n" });
@@ -132,6 +164,60 @@ impl Finder {
             }
         }
         "\{\"contents\":\{\"kind\":\"markdown\",\"value\":{quoted(shown.as_str())}\}\}"
+    }
+
+    mut method& type_definition(at: usize, analysis: &Analysis) -> String {
+        let types = self.types(at, analysis);
+        if types.len == 0 {
+            return "null";
+        }
+        let name = type_name(types[0]);
+        let found = self.global(self.module, name);
+        if found.is_none() || found.unwrap().is_module() {
+            return "null";
+        }
+        "[{self.location(found.unwrap()).json()}]"
+    }
+
+    mut method& target_at(at: usize, analysis: &Analysis) -> Option(Target) {
+        let called = self.called(at, analysis);
+        if called.is_some() {
+            return called;
+        }
+        let targets = self.definitions(at);
+        if targets.len == 0 { Option(Target)::none() } else { Option(Target)::some(targets[0]) }
+    }
+
+    mut method& call_target(open: usize, name_end: usize, analysis: &Analysis) -> Option(Target) {
+        let mapped = analysis.mapped(self.source.path, self.live, open - self.source.start);
+        let spot: Option(Spot) = if mapped.is_some() { analysis.called_at(self.source.path, mapped.unwrap()) } else { Option(Spot)::none() };
+        if spot.is_some() {
+            let path = String::new();
+            path.push_str(spot.unwrap().path);
+            let found = self.declared_at(Spot { path: path.leak().as_str(), at: spot.unwrap().at }, analysis);
+            if found.is_some() {
+                return found;
+            }
+        }
+        let targets = self.definitions(name_end);
+        if targets.len == 0 { Option(Target)::none() } else { Option(Target)::some(targets[0]) }
+    }
+
+    method& writes(target: Target, analysis: &Analysis) -> Option(str) {
+        if target.is_module() {
+            return Option(str)::none();
+        }
+        let found = *self.evaluator.tree.nodes.try_index(target.node).unwrap();
+        if found.kind != FUNCTION {
+            return Option(str)::none();
+        }
+        let declared = self.evaluator.tree.declarations.try_index(Function::of(&found).declaration).unwrap().at;
+        let file = *self.evaluator.sources.file_at(declared);
+        let mapped = analysis.mapped(file.path, file.text, declared - file.start);
+        if mapped.is_none() {
+            return Option(str)::none();
+        }
+        analysis.writes_at(file.path, mapped.unwrap())
     }
 
     method& word_span(at: usize) -> Span {
@@ -380,21 +466,10 @@ impl Finder {
 
     method& visible(at: usize) -> Vec(usize) {
         let visible = Vec(usize)::new();
-        for node in self.nodes.start..self.nodes.start + self.nodes.count {
-            if self.evaluator.tree.nodes.try_index(node).unwrap().at <= at && self.binds(node) && self.declared_before(node, at) && at <= self.scope_end(node) {
-                visible.push(node);
-            }
-        }
-        for declaration in self.declarations.start..self.declarations.start + self.declarations.count {
-            let body = self.evaluator.tree.declarations.try_index(declaration).unwrap().body;
-            let parameters = self.evaluator.tree.declarations.try_index(declaration).unwrap().parameters;
-            if self.evaluator.tree.nodes.try_index(body).unwrap().kind == BLOCK && at <= self.block_end(body) {
-                for i in 0..self.evaluator.tree.count(parameters) {
-                    let parameter = self.evaluator.tree.item(parameters, i);
-                    if self.evaluator.tree.nodes.try_index(parameter).unwrap().at <= at {
-                        visible.push(parameter);
-                    }
-                }
+        for i in 0..self.binders.len {
+            let binder = self.binders[i];
+            if self.evaluator.tree.nodes.try_index(binder.node).unwrap().at <= at && binder.sees(at) {
+                visible.push(binder.node);
             }
         }
         visible
@@ -405,15 +480,18 @@ impl Finder {
         kind == LET || kind == FOR || kind == EACH || kind == FORALL
     }
 
-    method& declared_before(node: usize, at: usize) -> bool {
+    method& named_end(node: usize) -> usize {
         let found = *self.evaluator.tree.nodes.try_index(node).unwrap();
         if found.kind != LET {
-            return true;
+            return found.at;
         }
-        let from = found.at - self.source.start;
         let name = Let::of(&found).name;
-        let on_name = at <= self.source.start + word_position(self.source.text, from, name) + name.len;
-        on_name || self.source.start + scan(self.source.text, from, ";") < at
+        self.source.start + word_position(self.source.text, found.at - self.source.start, name) + name.len
+    }
+
+    method& statement_end(node: usize) -> usize {
+        let from = self.evaluator.tree.nodes.try_index(node).unwrap().at - self.source.start;
+        self.source.start + scan(self.source.text, from, ";")
     }
 
     method& scope_end(node: usize) -> usize {
@@ -995,6 +1073,18 @@ impl Finder {
     method& holds(node: usize) -> bool {
         node >= self.nodes.start && node < self.nodes.start + self.nodes.count
     }
+}
+
+fn type_name(shown: str) -> str {
+    let rest = shown;
+    while rest.starts_with("&") || rest.starts_with("mut ") || rest.starts_with("const ") || rest.starts_with("owned(") {
+        rest = rest.try_after(if rest.starts_with("&") { 1 } else if rest.starts_with("mut ") { 4 } else { 6 }).unwrap();
+    }
+    let end: usize = 0;
+    while is_word_byte(rest, end) {
+        end += 1;
+    }
+    rest.try_slice(0, end).unwrap()
 }
 
 fn word_index(tokens: &Vec(Token), at: usize) -> Option(usize) {
