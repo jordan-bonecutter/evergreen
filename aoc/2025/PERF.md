@@ -73,6 +73,11 @@ the day's `evg/main.evg`; "run" is the program on `input.txt`.
 | perf-guard run 14 | field pointers of locals become copies (locals, 08f82922); a call that never returns is not a write (bad6a6fc) | 6,353 | 0 on the same source |
 | perf-guard run 15 | base (take5 cd319c62) | 6,405 | |
 | perf-guard run 15 | a sum's range is tried without the prover's case search; a goal about a value joined from an `if` splits once on its condition (83c08899), same output on 732 compiles | 6,387 | -0.3% on the same source (6,401 -> 6,383) |
+| perf-guard run 16 | base (take5 02d64933) | 6,398 | |
+| perf-guard run 16 | a read of a non-union field of `Node`, `Value` or `Option` assumes no facts; the union field's read, or a write through the struct, does (2a6e6a98), same output on 735 compiles | 6,145 | -4.3% on the same source (6,421 -> 6,145) |
+| perf-guard run 16 | the lexer tests bytes instead of slicing and searching strings (991ea253, a02b6934): one lex of the compiler and std 160M -> 111M, every day's compile -4M | 6,081 | -1.0% |
+| perf-guard run 16 | a call forgets only the fields of a `&mut` argument its callee writes, directly or through what they own or borrow (0a64c628), same output on 735 compiles | 6,069 | -0.2% |
+| perf-guard run 16 | `Vec::push` splices as a room test and a store; a full Vec calls `#[no_inline] push_grown` (936c455d) | 5,968 | -1.7% (same source 6,106 -> 5,968) |
 
 Where self-compile went on 2026-12-23, from 6,370 (c0112fd0) to 7,226
 (a20a402e), +13%: today's compiler compiles c0112fd0's source in 5,919,
@@ -394,6 +399,48 @@ first carried read and keeping no state on dead paths take it to 77G; to
 gate it, the walk needs sparse state (the few slots a candidate's value is
 copied into) instead of four routine-sized vectors copied at every block.
 
+Run 16, given facts. A field read of a struct with facts assumed them all:
+`node.kind` stated `Node`'s 34 clauses (343 instructions) each time. When
+every fact of a struct links a union field's `typeof` to other fields (it is
+`A <=> typeof(self.u) == T`, `A => ...` or a conjunction of those: `Node`,
+`Value`, `Option`), a clause can only be used together with a tag, and a tag
+comes from reading the union field, so only that read assumes the facts; a
+write, a move out of a union or a lending call through such a read assumes
+them just before it, where they still hold. Deferring a given fact can only
+lose proofs; none was lost on the 735 compiles. Given `Node` facts in a
+self-compile 226 -> 35; what is still stated is 3.7% of a self-compile
+(`Node` proven at its literals 0.8%, `Vec` given 1.4%, needed by index
+proofs: a `Vec` read of `len` would need its facts split per clause).
+
+Run 16, loading. For a small program, reading std is a fifth of its compile:
+lexing was 143 instructions a byte (160M of a self-compile, 13% of a
+90M compile), parsing about 7% more. `punct_length` searched three strings
+per mark and every token start sliced the rest of the file to test for
+`//`; a word's letters were tested as values. Now 111M a lex.
+
+Run 16, `str::find` with SIMD on today's compiler: runs as in run 15, every
+day's compile +2.7 to +6.6M. Not checking: `find` lowers no other routine.
+The cost is loading `vector_ops`, `lanes` and `bits` (lexing and parsing,
+about 1M per 100 lines), evaluating the ops' emitters, which look names up
+through `use ...::*` chains that are searched again on every lookup
+(caching each table's results cost more than it saved: +75M), and 1.6M
+emitting the first SSE instructions. Not merged.
+
+Run 16, `Verifier::spin` with proven indexing (its two `for` loops over
+`cells` and a local `wipes`): +15.6M on today's compiler, 15.3M per
+verification of `spin`. Half of it is its calls: every call on `&mut self`
+spilled every field of the `Verifier`, and `sweep` followed every spilled
+plane. A summary now also records the words of a parameter through which a
+routine writes deeper memory, and a call forgets only the fields its callee
+writes (gen2, 40 `Vec` fields, 200 `self.touch()` calls: 561M -> 389M), but
+`spin`'s callees write through `self.borrows` and `self.lowering`, and a
+written `&mut` field still spills the whole struct it points at: `spin` +8.7M.
+
+Run 16, day 9. `frozen-loads-calls.patch` on today's tree: self-compile
++33M, day 9 45.1 -> 45.6M, every compile +0.7 to +1.8M. Not merged.
+`push` as a test plus a `#[no_inline]` slow path (merged): day 9
+45.5 -> 45.1M; the two cell copies per neighbour were not reached.
+
 ## Days
 
 Compile / run, Evergreen.
@@ -437,6 +484,8 @@ Compile / run, Evergreen.
 | perf-guard run 14 | 118 / 1.24 | 186 / 0.4 | 109 / 1.56 | 126 / 12.9 | 180 / 1.45 | 134 / 1.64 | 118 / 0.55 | 202 / 138 | 242 / 45.5 | 190 / 83.6 | 147 / 2.74 | 236 / 3.31 |
 | take5 cd319c62 | 118 / 1.2 | 187 / 0.4 | 109 / 1.6 | 126 / 12.9 | 180 / 1.4 | 134 / 1.6 | 118 / 0.5 | 202 / 138 | 242 / 45.5 | 190 / 83.6 | 147 / 2.7 | 236 / 3.3 |
 | perf-guard run 15 | 118 / 1.2 | 184 / 0.4 | 109 / 1.6 | 125 / 12.9 | 179 / 1.4 | 135 / 1.6 | 117 / 0.5 | 200 / 138 | 240 / 45.5 | 189 / 83.6 | 146 / 2.7 | 234 / 3.3 |
+| take5 02d64933 | 118 / 1.2 | 184 / 0.4 | 109 / 1.6 | 125 / 12.9 | 179 / 1.4 | 135 / 1.6 | 117 / 0.5 | 200 / 138 | 240 / 45.5 | 189 / 83.6 | 146 / 2.7 | 234 / 3.3 |
+| perf-guard run 16 | 114 / 1.2 | 179 / 0.4 | 104 / 1.6 | 121 / 12.6 | 173 / 1.4 | 130 / 1.6 | 113 / 0.5 | 195 / 137 | 233 / 45.1 | 183 / 84.1 | 142 / 2.7 | 228 / 3.3 |
 Day 8 went from 342 to 456 at 33d98d0 on purpose: the branch-free merge
 runs more instructions in fewer cycles (193M against 207M). At 2ef4dc75 it
 sorts with `sort_by_key`, a radix sort: 141M instructions and 67M cycles
@@ -481,6 +530,7 @@ the ray tracer renders stairs 32x18.
 | perf-guard run 12 | 2,633 | 773 | 149 | 137 | 2,607 | 1,822 |
 | perf-guard run 13 | 2,633 | 773 | 149 | 137 | 2,448 | 1,663 |
 | perf-guard run 14 | 2,633 | 747 | 143 | 131 | 2,413 | 1,661 |
+| perf-guard run 16 | 2,633 | 739 | 143 | 131 | 2,208 | 1,638 |
 
 ## Day 9 against rustc
 
@@ -596,4 +646,5 @@ Where the frame traffic comes from is in `doc/ARCHITECTURE.md`.
 | perf-guard run 12 | 320.3 | 401.4 | 409.2 |
 | perf-guard run 13 | 320.3 | 401.4 | 409.2 |
 | perf-guard run 14 | 320.3 | 401.4 | 409.2 |
+| perf-guard run 16 | 320.1 | 401.2 | 408.8 |
 | cjpeg | 98.7 | 168.6 | 143.8 |
