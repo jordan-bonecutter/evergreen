@@ -911,16 +911,14 @@ assumes about the outside world:
   all of wasm32-web's (`system`, `dom`, `fetch`), libc's `abs` and `ldexp`,
   and in `activity/` `choreographer::instance`, `input::thread_looper`,
   `egl::error` and the twelve GL calls that take only numbers.
-- `arguments` (x86_64-linux): the stack the program started on holds a
-  count and then that many pointers, each to a byte, that live as long as
-  the program.
+- `arguments` (x86_64-linux, aarch64-android): the stack the program
+  started on holds a count and then that many pointers, each an
+  `std::ended::Ended`: the first byte of a run that ends in a zero byte,
+  is shorter than `usize::MAX` and lives as long as the program.
 - `arguments` (wasm32-wasi): its two cache words are zero or what `gather`
   put there, the address `reserve` gave and the count `args_sizes_get`
-  gave, and `args_get` wrote that many such pointers at that address.
-- `text` (both): each item of `arguments()` is the first byte of a run that
-  ends in a zero byte and lives as long as the program. Only the scan finds
-  the length, so the scan is trusted. It takes an index and tests it
-  itself, so no caller hands it a pointer.
+  gave, and `args_get` wrote that many pointers at that address, each an
+  `Ended` as above.
 - `read` (both): the first `result` bytes of the buffer are bytes, and the
   rest are as they were. That `result` is no more than the room is not
   assumed: `std::fs::receive` checks it and aborts.
@@ -960,7 +958,7 @@ assumes about the outside world:
   `gles::compile_shader`, ... 30 of them): the number is one Android gave
   for that kind of thing and still honours. Nothing checks this: see below.
 
-`argument`, and wasm32-wasi's `write` and `open`, are proven.
+`argument` and `Ended::text`, and wasm32-wasi's `write` and `open`, are proven.
 `std::fs` tests that a path ends in a zero byte before `open`.
 
 Believed and not checked by anything:
@@ -981,9 +979,6 @@ Believed and not checked by anything:
 - The stack arguments of a door (`platform::stack::stack_argument`) are raw:
   only C knows how many it passed.
 
-`text` is interim. A `Slice` has open fields, so a `text` that took the
-slice or one of its items would scan bytes the caller made up; that is why
-it takes an index and tests it a second time. The designed form is a slice
-of zero-terminated runs whose lengths exist only in proofs (`ideal` fields,
-board Q40). Then the scan is proven and `arguments` is the one trusted
-function.
+`Ended` is a pointer and an `ideal len`, with the fact `data[len] == 0`. So
+`arguments` is the one trusted function there, and `Ended::text`, the scan
+for the zero, is proven: nobody can make an `Ended` of bytes with no zero.
