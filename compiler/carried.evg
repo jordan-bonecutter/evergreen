@@ -1,4 +1,5 @@
 use carry::Carry;
+use carry_slot::CarrySlot;
 use homes::Homes;
 use inst::Inst;
 use routine::Routine;
@@ -29,7 +30,7 @@ fn around(routine: &Routine, arguments: &Vec(Sized), returns: &Vec(bool), bytes:
     let exits = Vec(Carry)::new();
     for at in start + 1..end {
         let inst = *routine.insts.try_index(at).unwrap();
-        exposed = exposed || uses(&inst, arguments, &carry.maybe);
+        exposed = exposed || uses(&inst, arguments, &carry.slots);
         if inst.writes() && inst.to.slot < slots {
             written = written || inst.to.slot == slot;
             carry.write(&inst, routine, bytes, addressed);
@@ -71,11 +72,11 @@ fn around(routine: &Routine, arguments: &Vec(Sized), returns: &Vec(bool), bytes:
     exposed && written
 }
 
-fn uses(inst: &Inst, arguments: &Vec(Sized), maybe: &Vec(bool)) -> bool {
+fn uses(inst: &Inst, arguments: &Vec(Sized), slots: &Vec(CarrySlot)) -> bool {
     let kind = inst.kind;
     if kind == Inst::OP || kind == Inst::CALL {
         for i in 0..inst.count {
-            if marked(maybe, arguments.try_index(inst.list + i).unwrap().place.slot) {
+            if marked(slots, arguments.try_index(inst.list + i).unwrap().place.slot) {
                 return true;
             }
         }
@@ -83,11 +84,11 @@ fn uses(inst: &Inst, arguments: &Vec(Sized), maybe: &Vec(bool)) -> bool {
     }
     let pointer = kind == Inst::LOAD || kind == Inst::OFFSET || kind == Inst::STORE || kind == Inst::ELEMENT || kind == Inst::SELECT;
     let from = kind == Inst::STORE || kind == Inst::ELEMENT || kind == Inst::SELECT || kind == Inst::IF || kind == Inst::RETURN;
-    (pointer && marked(maybe, inst.pointer.slot)) || (from && marked(maybe, inst.from.slot))
+    (pointer && marked(slots, inst.pointer.slot)) || (from && marked(slots, inst.from.slot))
 }
 
-fn marked(maybe: &Vec(bool), slot: usize) -> bool {
-    slot < maybe.len && maybe[slot]
+fn marked(slots: &Vec(CarrySlot), slot: usize) -> bool {
+    slot < slots.len && slots[slot].maybe
 }
 
 fn spans(homes: &Homes, slot: usize, start: usize, end: usize) -> bool {

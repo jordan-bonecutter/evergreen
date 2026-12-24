@@ -1,107 +1,100 @@
 use inst::Inst;
+use local_slot::LocalSlot;
 use place::Place;
 use program::Program;
 use routine::Routine;
 use sized::Sized;
 
 type Locals = struct {
-    written: Vec(usize);
-    loose: Vec(bool);
-    wide: Vec(bool);
-    behind: Vec(Place);
-    base: Vec(usize);
+    slots: Vec(LocalSlot);
 };
 
 impl Locals {
     const NOTHING = usize::MAX;
 
     fn new() -> Self {
-        Self { written: Vec(usize)::new(), loose: Vec(bool)::new(), wide: Vec(bool)::new(), behind: Vec(Place)::new(), base: Vec(usize)::new() }
+        Self { slots: Vec(LocalSlot)::new() }
     }
 
-    mut method& survey(routine: &Routine, arguments: &Vec(Sized)) -> bool {
-        self.written = Vec(usize)::filled(0, routine.slots.len);
-        self.loose = Vec(bool)::filled(false, routine.slots.len);
-        self.wide = Vec(bool)::filled(false, routine.slots.len);
-        self.base = Vec(usize)::filled(NOTHING, routine.slots.len);
-        self.behind.clear();
+    mut method& loosen(slot: usize) {
+        self.slots.try_index(slot).unwrap().loose = true;
+    }
+
+    mut method& survey(routine: &Routine, arguments: &Vec(Sized)) {
+        self.slots.clear();
         for slot in 0..routine.slots.len {
-            self.behind.push(Place { slot: slot, offset: 0 });
-            if routine.slots.index(slot).incoming.is_some() {
-                *self.written.try_index(slot).unwrap() = 1;
-                *self.loose.try_index(slot).unwrap() = true;
-                *self.wide.try_index(slot).unwrap() = true;
-            }
+            let incoming = routine.slots.index(slot).incoming.is_some();
+            self.slots.push(LocalSlot { written: incoming as usize, loose: incoming, wide: incoming, behind: Place { slot: slot, offset: 0 }, base: NOTHING });
         }
-        let found = false;
         let chained = false;
         for at in 0..routine.insts.len {
             let inst = routine.insts.index(at);
             let kind = inst.kind;
             if inst.defines() {
-                *self.written.try_index(inst.to.slot).unwrap() += 1;
+                self.slots.try_index(inst.to.slot).unwrap().written += 1;
             }
             if kind == Inst::ADDRESS {
-                *self.behind.try_index(inst.to.slot).unwrap() = inst.from;
-                *self.loose.try_index(inst.from.slot).unwrap() = true;
-                found = true;
+                self.slots.try_index(inst.to.slot).unwrap().behind = inst.from;
+                self.loosen(inst.from.slot);
             } else if kind == Inst::OP || kind == Inst::CALL {
                 for i in 0..inst.count {
-                    *self.loose.try_index(arguments.try_index(inst.list + i).unwrap().place.slot).unwrap() = true;
+                    self.loosen(arguments.try_index(inst.list + i).unwrap().place.slot);
                 }
             } else if kind == Inst::LOAD || kind == Inst::STORE {
-                let whole = routine.slots.try_index(self.behind.try_index(inst.pointer.slot).unwrap().slot).unwrap().size;
-                if self.behind.try_index(inst.pointer.slot).unwrap().slot == inst.pointer.slot || self.behind.try_index(inst.pointer.slot).unwrap().offset + inst.offset + inst.size > whole {
-                    *self.loose.try_index(inst.pointer.slot).unwrap() = true;
-                    *self.wide.try_index(inst.pointer.slot).unwrap() = true;
+                let behind = self.slots.try_index(inst.pointer.slot).unwrap().behind;
+                if behind.slot == inst.pointer.slot || behind.offset + inst.offset + inst.size > routine.slots.try_index(behind.slot).unwrap().size {
+                    let pointer = self.slots.try_index(inst.pointer.slot).unwrap();
+                    pointer.loose = true;
+                    pointer.wide = true;
                 }
                 if kind == Inst::STORE {
-                    *self.loose.try_index(inst.from.slot).unwrap() = true;
+                    self.loosen(inst.from.slot);
                 }
-            } else if kind == Inst::OFFSET && inst.to.offset == 0 && inst.pointer.offset == 0 && *self.written.try_index(inst.to.slot).unwrap() == 1 && self.behind.try_index(inst.pointer.slot).unwrap().slot != inst.pointer.slot {
-                let local = *self.behind.try_index(inst.pointer.slot).unwrap();
-                *self.behind.try_index(inst.to.slot).unwrap() = Place { slot: local.slot, offset: local.offset + inst.offset };
-                *self.base.try_index(inst.to.slot).unwrap() = inst.pointer.slot;
+            } else if kind == Inst::OFFSET && inst.to.offset == 0 && inst.pointer.offset == 0 && self.slots.try_index(inst.to.slot).unwrap().written == 1 && self.slots.try_index(inst.pointer.slot).unwrap().behind.slot != inst.pointer.slot {
+                let local = self.slots.try_index(inst.pointer.slot).unwrap().behind;
+                let target = self.slots.try_index(inst.to.slot).unwrap();
+                target.behind = Place { slot: local.slot, offset: local.offset + inst.offset };
+                target.base = inst.pointer.slot;
                 chained = true;
             } else if kind == Inst::ELEMENT || kind == Inst::OFFSET {
-                *self.loose.try_index(inst.pointer.slot).unwrap() = true;
-                *self.loose.try_index(inst.from.slot).unwrap() = true;
+                self.loosen(inst.pointer.slot);
+                self.loosen(inst.from.slot);
             } else if kind == Inst::COPY || kind == Inst::IF {
-                *self.loose.try_index(inst.from.slot).unwrap() = true;
+                self.loosen(inst.from.slot);
             } else if kind >= Inst::RETURN {
-                *self.loose.try_index(inst.from.slot).unwrap() = true;
-                *self.loose.try_index(inst.pointer.slot).unwrap() = true;
+                self.loosen(inst.from.slot);
+                self.loosen(inst.pointer.slot);
             }
         }
         if !chained {
-            return found;
+            return;
         }
-        for slot in 0..self.loose.len {
-            if *self.base.try_index(slot).unwrap() != NOTHING && (*self.loose.try_index(slot).unwrap() || !self.reaches(slot)) {
-                let at = slot;
-                while *self.base.try_index(at).unwrap() != NOTHING {
-                    at = *self.base.try_index(at).unwrap();
-                    *self.loose.try_index(at).unwrap() = true;
+        for slot in 0..self.slots.len {
+            if self.slots[slot].base != NOTHING && (self.slots[slot].loose || !self.reaches(slot)) {
+                let at = self.slots[slot].base;
+                while at != NOTHING {
+                    let link = self.slots.try_index(at).unwrap();
+                    link.loose = true;
+                    at = link.base;
                 }
             }
         }
-        found
     }
 
     method& direct(pointer: Place) -> bool {
         let slot = pointer.slot;
-        self.reaches(slot) && !*self.loose.try_index(slot).unwrap()
+        self.reaches(slot) && !self.slots.try_index(slot).unwrap().loose
     }
 
     method& reaches(slot: usize) -> bool {
-        let at = slot;
-        while *self.base.try_index(at).unwrap() != NOTHING {
-            if *self.written.try_index(at).unwrap() != 1 || *self.wide.try_index(at).unwrap() {
+        let at = self.slots.try_index(slot).unwrap();
+        while at.base != NOTHING {
+            if at.written != 1 || at.wide {
                 return false;
             }
-            at = *self.base.try_index(at).unwrap();
+            at = self.slots.try_index(at.base).unwrap();
         }
-        *self.written.try_index(at).unwrap() == 1 && !*self.wide.try_index(at).unwrap() && self.behind.try_index(slot).unwrap().slot != slot
+        at.written == 1 && !at.wide && self.slots.try_index(slot).unwrap().behind.slot != slot
     }
 
     method& rewrite(routine: &mut Routine) {
@@ -112,7 +105,7 @@ impl Locals {
                 continue;
             }
             if (inst.kind == Inst::LOAD || inst.kind == Inst::STORE) && self.direct(inst.pointer) {
-                let local = *self.behind.try_index(inst.pointer.slot).unwrap();
+                let local = self.slots.try_index(inst.pointer.slot).unwrap().behind;
                 let place = Place { slot: local.slot, offset: local.offset + inst.offset };
                 let copy = if inst.kind == Inst::LOAD { Inst::copy(inst.to, place, inst.size) } else { Inst::copy(place, inst.from, inst.size) };
                 copy.ty = inst.ty;
@@ -129,8 +122,18 @@ impl Locals {
 fn localize(program: &mut Program) {
     let locals = Locals::new();
     for index in 0..program.routines.len {
-        if locals.survey(&program.routines[index], &program.arguments) {
+        if addresses(&program.routines[index]) {
+            locals.survey(&program.routines[index], &program.arguments);
             locals.rewrite(&mut program.routines[index]);
         }
     }
+}
+
+fn addresses(routine: &Routine) -> bool {
+    for at in 0..routine.insts.len {
+        if routine.insts[at].kind == Inst::ADDRESS {
+            return true;
+        }
+    }
+    false
 }

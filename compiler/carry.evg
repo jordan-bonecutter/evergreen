@@ -1,27 +1,28 @@
+use carry_slot::CarrySlot;
 use inst::Inst;
 use routine::Routine;
 
 type Carry = struct {
     live: bool;
-    maybe: Vec(bool);
-    guard: Vec(usize);
-    zero: Vec(bool);
-    same: Vec(usize);
+    slots: Vec(CarrySlot);
 };
 
 impl Carry {
     fn dead() -> Self {
-        Self { live: false, maybe: Vec(bool)::new(), guard: Vec(usize)::new(), zero: Vec(bool)::new(), same: Vec(usize)::new() }
+        Self { live: false, slots: Vec(CarrySlot)::new() }
     }
 
     fn start(slots: usize, slot: usize) -> Self {
-        let carry = Self { live: true, maybe: Vec(bool)::filled(false, slots), guard: Vec(usize)::filled(0, slots), zero: Vec(bool)::filled(false, slots), same: Vec(usize)::filled(0, slots) };
-        *carry.maybe.try_index(slot).unwrap() = true;
+        let carry = Self { live: true, slots: Vec(CarrySlot)::with_capacity(slots) };
+        for i in 0..slots {
+            carry.slots.push(CarrySlot { maybe: false, guard: 0, zero: false, same: 0 });
+        }
+        carry.slots.try_index(slot).unwrap().maybe = true;
         carry
     }
 
     method& copy() -> Self {
-        Self { live: self.live, maybe: self.maybe.copy(), guard: self.guard.copy(), zero: self.zero.copy(), same: self.same.copy() }
+        Self { live: self.live, slots: self.slots.copy() }
     }
 
     mut method& join(other: &Self) {
@@ -32,19 +33,11 @@ impl Carry {
             *self = other.copy();
             return;
         }
-        for i in 0..self.maybe.len {
-            let mine = *self.maybe.try_index(i).unwrap();
-            let theirs = *other.maybe.try_index(i).unwrap();
-            if theirs && !mine {
-                *self.guard.try_index(i).unwrap() = *other.guard.try_index(i).unwrap();
-            } else if mine && theirs && *self.guard.try_index(i).unwrap() != *other.guard.try_index(i).unwrap() {
-                *self.guard.try_index(i).unwrap() = 0;
-            }
-            *self.maybe.try_index(i).unwrap() = mine || theirs;
-            *self.zero.try_index(i).unwrap() = *self.zero.try_index(i).unwrap() && *other.zero.try_index(i).unwrap();
-            if *self.same.try_index(i).unwrap() != *other.same.try_index(i).unwrap() {
-                *self.same.try_index(i).unwrap() = 0;
-            }
+        for i in 0..self.slots.len {
+            let mine = self.slots[i];
+            let theirs = *other.slots.try_index(i).unwrap();
+            let guard = if theirs.maybe && !mine.maybe { theirs.guard } else if mine.maybe && theirs.maybe && mine.guard != theirs.guard { 0 } else { mine.guard };
+            self.slots[i] = CarrySlot { maybe: mine.maybe || theirs.maybe, guard: guard, zero: mine.zero && theirs.zero, same: if mine.same != theirs.same { 0 } else { mine.same } };
         }
     }
 
@@ -55,30 +48,33 @@ impl Carry {
         let to = inst.to.slot;
         let from = inst.from.slot;
         if !inst.defines() {
-            *self.maybe.try_index(to).unwrap() = false;
-            *self.guard.try_index(to).unwrap() = 0;
+            let target = self.slots.try_index(to).unwrap();
+            target.maybe = false;
+            target.guard = 0;
             return;
         }
-        let copied = inst.kind == Inst::COPY && from < self.maybe.len;
-        let carried = copied && *self.maybe.try_index(from).unwrap();
-        let whole = inst.to.offset == 0 && inst.from.offset == 0 && routine.slots.try_index(to).unwrap().size == (if inst.kind == Inst::LITERAL { inst.count } else { inst.size });
-        let zero = whole && ((inst.kind == Inst::LITERAL && inst.count != 0 && blank(bytes, inst.list, inst.count)) || (copied && *self.zero.try_index(from).unwrap()));
-        let flag = routine.slots.try_index(to).unwrap().size == 1 && !*addressed.try_index(to).unwrap();
-        let same = if flag && whole && copied && from != to && !*addressed.try_index(from).unwrap() { if *self.same.try_index(from).unwrap() != 0 { *self.same.try_index(from).unwrap() } else { from + 1 } } else { 0 };
-        *self.guard.try_index(to).unwrap() = if carried { *self.guard.try_index(from).unwrap() } else { 0 };
-        *self.maybe.try_index(to).unwrap() = carried;
-        *self.zero.try_index(to).unwrap() = zero;
-        for i in 0..self.maybe.len {
-            if *self.same.try_index(i).unwrap() == to + 1 {
-                *self.same.try_index(i).unwrap() = 0;
+        let copied = inst.kind == Inst::COPY && from < self.slots.len;
+        let source = CarrySlot { maybe: false, guard: 0, zero: false, same: 0 };
+        if copied {
+            source = self.slots[from];
+        }
+        let size = routine.slots.try_index(to).unwrap().size;
+        let whole = inst.to.offset == 0 && inst.from.offset == 0 && size == (if inst.kind == Inst::LITERAL { inst.count } else { inst.size });
+        let zero = whole && ((inst.kind == Inst::LITERAL && inst.count != 0 && blank(bytes, inst.list, inst.count)) || source.zero);
+        let flag = size == 1 && !*addressed.try_index(to).unwrap();
+        let same = if flag && whole && copied && from != to && !*addressed.try_index(from).unwrap() { if source.same != 0 { source.same } else { from + 1 } } else { 0 };
+        *self.slots.try_index(to).unwrap() = CarrySlot { maybe: source.maybe, guard: if source.maybe { source.guard } else { 0 }, zero: zero, same: 0 };
+        for i in 0..self.slots.len {
+            if self.slots[i].same == to + 1 {
+                self.slots[i].same = 0;
             }
-            if zero && flag && *self.maybe.try_index(i).unwrap() {
-                *self.guard.try_index(i).unwrap() = to + 1;
-            } else if *self.guard.try_index(i).unwrap() == to + 1 {
-                *self.guard.try_index(i).unwrap() = 0;
+            if zero && flag && self.slots[i].maybe {
+                self.slots[i].guard = to + 1;
+            } else if self.slots[i].guard == to + 1 {
+                self.slots[i].guard = 0;
             }
         }
-        *self.same.try_index(to).unwrap() = same;
+        self.slots.try_index(to).unwrap().same = same;
     }
 
     mut method& taken(condition: usize) {
@@ -86,15 +82,15 @@ impl Carry {
             return;
         }
         let flag = condition + 1;
-        let original = *self.same.try_index(condition).unwrap();
-        for i in 0..self.maybe.len {
-            let guard = *self.guard.try_index(i).unwrap();
+        let original = self.slots.try_index(condition).unwrap().same;
+        for i in 0..self.slots.len {
+            let guard = self.slots[i].guard;
             if guard != 0 && (guard == flag || guard == original) {
-                *self.maybe.try_index(i).unwrap() = false;
-                *self.guard.try_index(i).unwrap() = 0;
+                self.slots[i].maybe = false;
+                self.slots[i].guard = 0;
             }
         }
-        *self.zero.try_index(condition).unwrap() = false;
+        self.slots.try_index(condition).unwrap().zero = false;
     }
 }
 
