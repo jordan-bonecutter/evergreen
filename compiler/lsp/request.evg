@@ -1,3 +1,4 @@
+use lsp::actions::Actions;
 use lsp::analysis::Analysis;
 use lsp::child::Child;
 use lsp::completion::Completion;
@@ -8,6 +9,7 @@ use lsp::hints::hints;
 use lsp::json::Json;
 use lsp::json::array;
 use lsp::json::quoted;
+use lsp::knowing::known_at;
 use lsp::location::Location;
 use lsp::project::Project;
 use lsp::references::References;
@@ -23,7 +25,7 @@ use std::fs::read_file;
 use std::str::is_digit;
 
 const TRIGGERS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_.:";
-const SERVED = "\"positionEncoding\":\"utf-8\",\"textDocumentSync\":\{\"openClose\":true,\"change\":1\},\"definitionProvider\":true,\"hoverProvider\":true,\"documentSymbolProvider\":true,\"inlayHintProvider\":true,\"workspaceSymbolProvider\":true,\"foldingRangeProvider\":true,\"selectionRangeProvider\":true,\"typeDefinitionProvider\":true,\"referencesProvider\":true,\"documentHighlightProvider\":true,\"renameProvider\":\{\"prepareProvider\":true\},\"signatureHelpProvider\":\{\"triggerCharacters\":[\"(\",\",\"]\}";
+const SERVED = "\"positionEncoding\":\"utf-8\",\"textDocumentSync\":\{\"openClose\":true,\"change\":1\},\"definitionProvider\":true,\"hoverProvider\":true,\"documentSymbolProvider\":true,\"inlayHintProvider\":true,\"codeActionProvider\":\{\"codeActionKinds\":[\"quickfix\",\"refactor.extract\"]\},\"workspaceSymbolProvider\":true,\"foldingRangeProvider\":true,\"selectionRangeProvider\":true,\"typeDefinitionProvider\":true,\"referencesProvider\":true,\"documentHighlightProvider\":true,\"renameProvider\":\{\"prepareProvider\":true\},\"signatureHelpProvider\":\{\"triggerCharacters\":[\"(\",\",\"]\}";
 
 fn answer(method: str, message: &Json, documents: &Documents, analysis: &Analysis) -> String {
     if method == "initialize" {
@@ -98,6 +100,9 @@ fn respond(method: str, message: &Json, documents: &Documents, analysis: &Analys
     if method == "textDocument/documentSymbol" {
         return finder.symbols();
     }
+    if method == "textDocument/codeAction" {
+        return code_actions(message, &mut finder, documents);
+    }
     if message.at("params.position.line").is_none() {
         return "null";
     }
@@ -108,7 +113,15 @@ fn respond(method: str, message: &Json, documents: &Documents, analysis: &Analys
         return finder.definition(at, analysis);
     }
     if method == "textDocument/hover" {
-        return finder.hover(at, analysis);
+        let shown = finder.hover(at, analysis);
+        if finder.declaration_at(at).is_some() {
+            let known = known_at(Location { path: finder.source.path, line: line, character: character, length: 0 }, documents, analysis);
+            if known.len() != 0 {
+                shown.push_str(if shown.len() == 0 { "known here:\n" } else { "---\nknown here:\n" });
+                shown.push_str(known.as_str());
+            }
+        }
+        return if shown.len() == 0 { "null" } else { "\{\"contents\":\{\"kind\":\"markdown\",\"value\":{quoted(shown.as_str())}\}\}" };
     }
     if method == "textDocument/references" || method == "textDocument/documentHighlight" || method == "textDocument/rename" || method == "textDocument/prepareRename" {
         return referring(method, message, &mut finder, at, analysis, documents);
@@ -120,9 +133,23 @@ fn respond(method: str, message: &Json, documents: &Documents, analysis: &Analys
         return signature_help(&mut finder, at, analysis);
     }
     if method == "textDocument/completion" {
-        return Completion::list(&mut finder, at);
+        return Completion::list(&mut finder, at, analysis, documents.snippets);
     }
     "null"
+}
+
+fn code_actions(message: &Json, finder: &mut Finder, documents: &Documents) -> String {
+    let actions = Actions { finder: finder, documents: documents, shown: Vec(String)::new() };
+    let diagnostics = message.at("params.context.diagnostics").or(Json::of("[]")).items();
+    for i in 0..diagnostics.len {
+        actions.diagnosed(diagnostics[i]);
+    }
+    let start = Location { path: "", line: message.at("params.range.start.line").or(Json::of("0")).number(), character: message.at("params.range.start.character").or(Json::of("0")).number(), length: 0 };
+    let end = Location { path: "", line: message.at("params.range.end.line").or(Json::of("0")).number(), character: message.at("params.range.end.character").or(Json::of("0")).number(), length: 0 };
+    if diagnostics.len == 0 {
+        actions.extracted(start.offset_in(actions.finder.live), end.offset_in(actions.finder.live));
+    }
+    array(&actions.shown)
 }
 
 fn referring(method: str, message: &Json, finder: &mut Finder, at: usize, analysis: &Analysis, documents: &Documents) -> String {

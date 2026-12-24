@@ -69,7 +69,8 @@ await check('every error of the program is reported, not only the first', async 
   assert.ok(messages.some((m) => m.includes('expected `bool`, found `usize`')), messages.join('\n'));
   assert.ok(messages.some((m) => m.includes('cannot prove `at < self.len`')), messages.join('\n'));
   const proof = diagnostics.find((d) => d.message.includes('cannot prove'));
-  assert.equal(proof.range.start.line, at(mainText, 'v[0]').line);
+  assert.equal(proof.range.start.line, at(mainText, 'v[i]').line);
+  assert.match(proof.message, /known here:\n(.|\n)*i <= v.len/);
 });
 
 await check('hover shows the declaration and the type the compiler gave', async () => {
@@ -106,6 +107,11 @@ await check('inlay hints show inferred types, parameter names and inferred write
   client.open(helper, helperText);
   const writes = await client.request('textDocument/inlayHint', { textDocument: { uri: uri(helper) }, range: everything });
   assert.ok(writes.some((hint) => hint.label === 'writes self.total'), JSON.stringify(writes));
+});
+
+await check('hover inside a function shows what the prover knows there', async () => {
+  const hover = await request(client, 'textDocument/hover', main, mainText, 'return v[i]', 7);
+  assert.match(hover.contents.value, /known here:\n(.|\n)*`i <= v.len`/);
 });
 
 await check('hover on a method names what it writes', async () => {
@@ -147,8 +153,41 @@ await check('workspace symbols, type definition, folding and selection ranges', 
   assert.ok(depth >= 4, JSON.stringify(selections));
 });
 
+await check('code actions fix what the compiler names', async () => {
+  const fixes = `${here}/fixes/main.evg`;
+  const waiting = settled(client, fixes, (d) => d.length === 2);
+  client.open(fixes);
+  const diagnostics = await waiting;
+  const titles = [];
+  for (const diagnostic of diagnostics) {
+    const actions = await client.request('textDocument/codeAction', { textDocument: { uri: uri(fixes) }, range: diagnostic.range, context: { diagnostics: [diagnostic] } });
+    titles.push(...actions.map((action) => action.title));
+  }
+  assert.ok(titles.includes('Import `std::map::HashMap`'), titles.join(' | '));
+  assert.ok(titles.includes('Borrow with `&`'), titles.join(' | '));
+  const p = at(mainText, 'double(3)');
+  const extract = await client.request('textDocument/codeAction', { textDocument: { uri: uri(main) }, range: { start: p, end: { line: p.line, character: p.character + 9 } }, context: { diagnostics: [] } });
+  assert.equal(extract[0].title, 'Extract into a `let`');
+});
+
+await check('completion knows receiver types, struct literal fields and gives snippets', async () => {
+  const typed = mainText.replace('    counter.bump(2);\n', '    counter.bump(2);\n    let other = Counter { to\n');
+  client.change(main, typed);
+  const p = at(typed, 'Counter { to', 12);
+  const fields = await client.at('textDocument/completion', main, p.line, p.character);
+  assert.ok(fields.items.some((item) => item.label === 'total' && item.insertText === 'total: '), JSON.stringify(fields) + JSON.stringify(p));
+  const dotted = mainText.replace('    counter.bump(2);\n', '    counter.bump(2);\n    v.pu\n');
+  client.change(main, dotted);
+  const q = at(dotted, '    v.pu', 8);
+  const members = await client.at('textDocument/completion', main, q.line, q.character);
+  const push = members.items.find((item) => item.label === 'push');
+  assert.ok(push, JSON.stringify(members.items.map((i) => i.label)));
+  assert.match(push.documentation.value, /mut method& push/);
+  client.change(main, mainText);
+});
+
 await check('diagnostics follow unsaved edits', async () => {
-  const fixed = mainText.replace('fn wrong(x: usize) -> bool {\n    x + 1', 'fn wrong(x: usize) -> bool {\n    x == 1').replace('    v[0]\n', '    if v.len == 0 { 0 } else { v[0] }\n');
+  const fixed = mainText.replace('fn wrong(x: usize) -> bool {\n    x + 1', 'fn wrong(x: usize) -> bool {\n    x == 1').replace('if i <= v.len {', 'if i < v.len {');
   const waiting = settled(client, main, (d) => d.length === 0);
   client.change(main, fixed);
   await waiting;

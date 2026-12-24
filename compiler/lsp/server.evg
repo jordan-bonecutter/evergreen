@@ -34,14 +34,15 @@ type Server = struct {
     due: u64;
     running: Option(Run);
     flagged: Vec(Flag);
-    analysis: Analysis;
+    analyses: Vec(Analysis);
+    empty: Analysis;
     progress: bool;
     checking: bool;
 };
 
 impl Server {
     fn new() -> Self {
-        Self { channel: Channel::new(), events: Events::new(), documents: Documents::new(), queue: Vec(str)::new(), due: 0, running: Option(Run)::none(), flagged: Vec(Flag)::new(), analysis: Analysis::new(), progress: false, checking: false }
+        Self { channel: Channel::new(), events: Events::new(), documents: Documents::new(), queue: Vec(str)::new(), due: 0, running: Option(Run)::none(), flagged: Vec(Flag)::new(), analyses: Vec(Analysis)::new(), empty: Analysis::new(), progress: false, checking: false }
     }
 
     mut method& serve() {
@@ -91,6 +92,7 @@ impl Server {
         }
         if name.as_str() == "initialize" {
             self.progress = message.at("params.capabilities.window.workDoneProgress").or(Json::of("false")).text == "true";
+            self.documents.snippets = message.at("params.capabilities.textDocument.completion.completionItem.snippetSupport").or(Json::of("false")).text == "true";
         }
         if name.as_str() == "textDocument/didOpen" {
             let path = document_path(&message);
@@ -104,8 +106,31 @@ impl Server {
         } else if name.as_str() == "textDocument/didClose" {
             self.documents.close(document_path(&message));
         } else if id.is_some() {
-            reply(id.unwrap(), answer(name.as_str(), &message, &self.documents, &self.analysis));
+            reply(id.unwrap(), answer(name.as_str(), &message, &self.documents, self.analysis_for(&message)));
         }
+    }
+
+    method& analysis_for(message: &Json) -> &Analysis {
+        if message.at("params.textDocument.uri").is_none() {
+            return &self.empty;
+        }
+        let key = key_of(document_path(message), &self.documents);
+        for i in 0..self.analyses.len {
+            if self.analyses.try_index(i).unwrap().key == key {
+                return self.analyses.try_index(i).unwrap();
+            }
+        }
+        &self.empty
+    }
+
+    mut method& keep(analysis: Analysis) {
+        for i in 0..self.analyses.len {
+            if self.analyses.try_index(i).unwrap().key == analysis.key {
+                *self.analyses.try_index(i).unwrap() = analysis;
+                return;
+            }
+        }
+        self.analyses.push(analysis);
     }
 
     mut method& schedule(path: str, delay: u64) {
@@ -145,7 +170,7 @@ impl Server {
             for i in 0..run.reports.len {
                 spots.push(run.reports[i].location);
             }
-            diagnose(run.focus, &run.snapshot, &spots);
+            diagnose(run.focus, &run.snapshot, &spots, Option(Location)::none());
             exit(0);
         }
         self.events.watch(run.child.errors, ANALYSIS);
@@ -164,7 +189,11 @@ impl Server {
         let ended = run.child.end();
         if ended.ok {
             self.publish(&run);
-            self.analysis = Analysis::of(run.snapshot, ended.unwrap());
+            let analysis = Analysis::of(run.key, run.snapshot, ended.unwrap());
+            for i in 0..run.reports.len {
+                analysis.spots.push(run.reports[i].location);
+            }
+            self.keep(analysis);
             self.end_progress(run.reports.len);
             return;
         }

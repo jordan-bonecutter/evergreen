@@ -8,21 +8,34 @@ use std::str::is_digit;
 type Report = struct {
     location: Location;
     message: str;
+    known: str;
 };
 
 impl Report {
     fn parse(errors: str, fallback: str, documents: &Documents) -> Self {
-        let line = errors.lines().next().or("the check failed without a message");
+        let known = String::new();
+        let line = "the check failed without a message";
+        let found = false;
+        for each in errors.lines() {
+            if each.starts_with("K\t") {
+                known.push_str("\n  ");
+                known.push_str(each.try_after(2).unwrap());
+            } else if !found {
+                line = each;
+                found = true;
+            }
+        }
         let colon = line.find_str(": ");
         let place: Option(Location) = if colon.is_some() { placed(line.slice(0, colon.unwrap()), documents) } else { Option(Location)::none() };
         if place.is_none() {
-            return Self { location: Location { path: fallback, line: 0, character: 0, length: 1 }, message: line };
+            return Self { location: Location { path: fallback, line: 0, character: 0, length: 1 }, message: line, known: known.leak().as_str() };
         }
-        Self { location: place.unwrap(), message: line.after(colon.unwrap() + 2) }
+        Self { location: place.unwrap(), message: line.after(colon.unwrap() + 2), known: known.leak().as_str() }
     }
 
     method& json(documents: &Documents) -> String {
-        "\{\"range\":{self.location.range()},\"severity\":1,\"source\":\"evergreen\",\"message\":{quoted(self.message)},\"relatedInformation\":{self.related(documents)}\}"
+        let shown = if self.known.len == 0 { "{self.message}" } else { "{self.message}\nknown here:{self.known}" };
+        "\{\"range\":{self.location.range()},\"severity\":1,\"source\":\"evergreen\",\"message\":{quoted(shown.as_str())},\"relatedInformation\":{self.related(documents)}\}"
     }
 
     method& related(documents: &Documents) -> String {

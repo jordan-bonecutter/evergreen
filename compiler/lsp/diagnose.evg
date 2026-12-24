@@ -15,7 +15,7 @@ use source::Source;
 use std::map::HashMap;
 use verifier::Verifier;
 
-fn diagnose(focus: str, documents: &Documents, spots: &Vec(Location)) {
+fn diagnose(focus: str, documents: &Documents, spots: &Vec(Location), probe: Option(Location)) {
     let project = Project::of(focus, documents);
     let evaluator = project.evaluator(focus);
     for i in 0..documents.paths.len {
@@ -35,9 +35,10 @@ fn diagnose(focus: str, documents: &Documents, spots: &Vec(Location)) {
     }
     let lowering = Lowering::new(&mut evaluator);
     lowering.watch.on = true;
+    let probed: Option(usize) = if probe.is_some() { enclosing(lowering.evaluator, &probe.unwrap()) } else { Option(usize)::none() };
     for i in 0..spots.len {
         let skipped = enclosing(lowering.evaluator, spots.index(i));
-        if skipped.is_some() {
+        if skipped.is_some() && (probed.is_none() || skipped.unwrap() != probed.unwrap()) {
             lowering.watch.skipped.push(skipped.unwrap());
         }
     }
@@ -50,8 +51,22 @@ fn diagnose(focus: str, documents: &Documents, spots: &Vec(Location)) {
     }
     let check = Check::new(&mut lowering);
     check.all();
-    Verifier::new(&mut lowering, &mut check.borrows).all();
+    let verifier = Verifier::new(&mut lowering, &mut check.borrows);
+    if probe.is_some() {
+        verifier.probe = absolute(verifier.lowering.evaluator, &probe.unwrap());
+        verifier.all();
+        return;
+    }
+    verifier.all();
     eprint(findings(&lowering, &check.borrows, documents));
+}
+
+fn absolute(evaluator: &Evaluator, spot: &Location) -> usize {
+    let source = source_of(evaluator, spot.path);
+    if source.is_none() {
+        return 0;
+    }
+    source.unwrap().start + spot.offset_in(source.unwrap().text)
 }
 
 fn enclosing(evaluator: &mut Evaluator, spot: &Location) -> Option(usize) {
