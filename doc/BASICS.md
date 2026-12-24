@@ -330,6 +330,28 @@ Bounds known only at run time ask instead: `text.try_slice(from, to)` and
 implicitly, except that a `T` fits where `T | ()` is wanted and a reference
 where one that may write less is. `as` calls `S::cast(T)` when the source type has one.
 
+`as` changes a value you own: a local, a by-value parameter, a field or item
+of one, a temporary, the memory behind an `owned` or `shared` pointer, a copy
+read through a reference (`*item as T`), or a value moved out through a
+`&mut`. A reference is not cast, since what it points at is someone else's:
+
+```
+a reference is not cast: `as` changes a value you own, and a `&mut Even` only points at one. ...
+```
+
+Three forms still take a reference, and each leaves what is pointed at the
+type it was: one that may write less (`&mut T as &const T`); a reference put
+in or taken out of a union (`item as (&T | ())`); and a type said where the
+place is borrowed, `&place as &T`, which is either the member the place is
+proven to hold (below) or a wide view of numbers (`doc/LOGIC.md`). A
+reference already held in a local, a parameter or a field is never cast.
+(`&value as Circle` on a pattern is not a cast but the variant's `get`.)
+
+Narrowing a union you own takes it, as a move does: a reference that pointed
+at it is dead afterwards, and using one is an error (`` `seen` refers to
+`slot`, ...; `slot` was cast at ..., and `as` takes a value no reference
+points at ``). Borrow again after the cast.
+
 A union cast to one of its members is a proof obligation, and so is one
 cast to a smaller union (`x as (u8 | u64)` from `u8 | u64 | ()` proves it
 holds one of those). The struct that holds the union says which member is
@@ -370,8 +392,8 @@ fact initialized_up_to_length = forall(i: Integer) where 0 <= i && i < self.capa
 ```
 
 `self.data[at] as T` and `&self.data[at] as &T` are then obligations the
-`forall` meets at `i == at`. `&mut (T | ()) as &mut T` is checked the same
-way and needs a `&mut` to start from. Writing an item or `self.len` breaks
+`forall` meets at `i == at`. `&mut place as &mut T` is checked the same
+way and needs a place that may be written. Writing an item or `self.len` breaks
 the fact, so both go in one `update`:
 
 ```evg

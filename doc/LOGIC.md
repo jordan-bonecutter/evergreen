@@ -733,7 +733,9 @@ A run of numbers can be read or written as one wider value, with `as` and no
 *(&mut items.data[items.len..items.len + 8] as &mut (u64 | ())) = word;
 ```
 
-`&array_head(T) as &W` is checked when `T` and `W` are both any-bytes types:
+The cast is written on the borrow of the run, `&run[low..high] as &W`; a
+reference that is already held is not cast (`as` changes a value you own:
+`doc/BASICS.md`). `&array_head(T) as &W` is checked when `T` and `W` are both any-bytes types:
 a machine number or vector (its machine file says `const ANY_BYTES: Boolean =
 true;`), an array of them, or a struct of them with no fact and no padding.
 `bool`, references, unions and structs with facts are not, so no cast makes a
