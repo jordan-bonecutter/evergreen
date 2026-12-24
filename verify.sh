@@ -52,7 +52,7 @@ for source in tests/*.evg; do
 	fi
 done
 for day in aoc/2025/day[0-9][0-9]; do
-	./build/stage2 "$day/evg/main.evg" --machine aarch64 --platform aarch64-android -o "build/aarch64/$(basename "$day")"
+	./build/stage2 "$day/evg/main.evg" --machine aarch64 --platform aarch64-android --check -o "build/aarch64/$(basename "$day")"
 done
 ./build/stage2 compiler/main.evg --machine aarch64 --platform aarch64-android -o build/aarch64/evergreen
 if [ -n "$arm" ]; then

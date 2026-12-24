@@ -217,7 +217,7 @@ change to `compiler/`: `--machine aarch64 --platform aarch64-android` gives a
 static position-independent executable for an arm64 Android or Linux kernel.
 What a register machine must define:
 
-- `machine.evg`: `pointer_size`, `registers`, `float_registers` and the
+- `machine.evg`: `pointer_size`, `block_size`, `registers`, `float_registers` and the
   encoders `backend` asks for (`enter`, `leave`, `constant`, `copy`,
   `load_frame`, `store_frame`, `frame_address`, `load`, `store`,
   `store_constant`, `store_frame_constant`, `add_constant`, `element`,
