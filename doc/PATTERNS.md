@@ -57,6 +57,39 @@ fn area(figure: Shape) -> usize {
 `match &place` and `match &mut place` bind references instead. A payload
 that is `Copy` is copied, so the place stays whole.
 
+## In a proposition
+
+README3, "Outcomes and panics": `ensures match old(self) { Ok(x) => result
+== x, … }`, "`match` in a proposition takes a pattern value, binds payloads,
+and must be exhaustive".
+
+```evg
+fn some(value: T) -> Self ensures result is Some && (result as Some) == value
+
+method or_panic() -> T
+    ensures match old(self) {
+        Ok(value) => result == value,
+        Err(_) => false,
+    }
+```
+
+- `value is V` is the variant's `active`.
+- `value as V` is the payload: the body of the variant's `take`, read as a
+  proposition about `value`. For the default representation that is
+  `value.payload as P`, so it means something only where `value is V`, by
+  the rule for `as` on a union (`doc/LOGIC.md`, "Equality"): reading the
+  payload of another variant proves nothing. A `take` that is not one
+  expression a proposition can hold is refused at the read.
+- `match` is each arm under its test: `(value is A => a) && (value is A ||
+  ((value is B => b) && …))`, with the payload names bound to `value as A`.
+  The arms are propositions. It must name every variant or end in `_`;
+  this is checked by name, with nothing to prove.
+
+The default representation promises what a hand-written one would: a
+variant's `make` `ensures (result as V) == payload`, its `take` `ensures
+result == (old(self) as V)` and its `get` `ensures plane(result) ==
+plane(self.payload)`.
+
 ## What `match` is
 
 The parser rewrites it, so nothing after the parser knows the word:
@@ -243,9 +276,11 @@ question 5 below leaves to the open fields.
 3. **`Shape::Empty()`** has the parentheses of the `make` it is.
 4. **One payload.** `Rect(usize, usize)` is `Rect((usize, usize))` and
    `Rect(sides) => …` today.
-5. **`match` in a proposition** (README3, `ensures match old(self) { … }`)
-   and the payload in a proposition (`(result as Some) == value`). `is`
-   works in propositions; the payload is reached through the open fields.
+5. **The payload promises of a custom representation.** The three
+   `ensures` above are written for the default representation only. A
+   custom one states its own; the compiler could add them to every `impl`
+   whose `take` is one expression. `panic` as an arm (README3's `Err(_) =>
+   panic`) waits for `panic` in propositions.
 6. **A pattern as a bound** (`<O: Option<T>>`): the contract would need
    `active` as an abstract proposition of a trait.
 7. Nested patterns in an arm (`Some(Circle(r))`) and guards.

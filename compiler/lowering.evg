@@ -543,7 +543,7 @@ impl Lowering {
         if self.ghost {
             let given = Vec(Operand)::new();
             given.push(subject);
-            return self.expand(self.part(make, Declaration::ACTIVE), &given, at);
+            return self.expand(self.part(make, Declaration::ACTIVE), &given, true, at);
         }
         let method = self.part(make, Declaration::IS);
         self.aim(method, subject, 1, at);
@@ -568,12 +568,80 @@ impl Lowering {
         }
         let value = self.expr(cast.value, 0);
         let lent = self.pointee(value.ty) != 0;
+        if self.ghost {
+            let read = self.part(make, Declaration::PAYLOAD);
+            if read == 0 {
+                self.fail(at, "a proposition reads a payload as its `take` gives it, and the `take` of `{self.name(make)}` of `{self.show(ty)}` is not one expression");
+            }
+            let given = Vec(Operand)::new();
+            given.push(if lent { self.deref(value, at) } else { value });
+            return Option(Operand)::some(self.expand(read, &given, false, at));
+        }
         let method = self.part(make, if lent { Declaration::GET } else { Declaration::TAKE });
         if method == 0 {
             self.fail(at, "`{self.name(make)}` of `{self.show(ty)}` has no `{if lent { "get" } else { "take" }}`");
         }
         self.aim(method, value, 1, at);
         Option(Operand)::some(self.call(method, 1, at))
+    }
+
+    mut method& chosen(choice: If, covered: &mut Vec(str), at: usize) -> Operand {
+        if choice.otherwise == NONE {
+            self.fail(at, "an `if` in a proposition needs an `else`");
+        }
+        let test = *self.evaluator.tree.nodes.try_index(choice.condition).unwrap();
+        if test.kind == BINARY && Binary::of(&test).operator == IS {
+            covered.push(Named::of(&self.evaluator.tree.expect(Binary::of(&test).right, NAME)).name);
+        }
+        self.flipped += 1;
+        self.odd = !self.odd;
+        let held = self.proposition(choice.condition);
+        self.odd = !self.odd;
+        self.flipped -= 1;
+        let then = self.armed(Block::of(&self.evaluator.tree.expect(choice.then, BLOCK)), covered, at);
+        let first = self.settle(self.related(IMPLIES, held, then, at), at);
+        let again = self.proposition(choice.condition);
+        let rest = *self.evaluator.tree.nodes.try_index(choice.otherwise).unwrap();
+        let otherwise = if rest.kind == IF { self.chosen(If::of(&rest), covered, at) } else { self.armed(Block::of(&self.evaluator.tree.expect(choice.otherwise, BLOCK)), covered, at) };
+        let second = self.settle(self.related(OR, again, otherwise, at), at);
+        self.settle(self.related(AND, first, second, at), at)
+    }
+
+    mut method& armed(block: Block, covered: &Vec(str), at: usize) -> Operand {
+        let mark = self.locals.len;
+        for i in 0..self.evaluator.tree.count(block.statements) {
+            let statement = *self.evaluator.tree.nodes.try_index(self.evaluator.tree.item(block.statements, i)).unwrap();
+            if statement.kind == LET {
+                let bound = Let::of(&statement);
+                let value = self.expr(bound.value, 0);
+                self.locals.push(Variable { name: bound.name, operand: value });
+            } else if statement.kind == FACT && Fact::of(&statement).name == "match" {
+                self.covers(Binary::of(&self.evaluator.tree.expect(Fact::of(&statement).value, BINARY)), covered, at);
+            } else {
+                self.fail(statement.at, "this cannot appear in a proposition yet");
+            }
+        }
+        if block.tail == NONE {
+            self.fail(at, "this cannot appear in a proposition yet");
+        }
+        let value = self.proposition(block.tail);
+        self.locals.truncate(mark);
+        value
+    }
+
+    mut method& covers(last: Binary, covered: &Vec(str), at: usize) {
+        let subject = self.expr(last.left, 0);
+        let all = self.variants(self.bare(subject.ty));
+        let named = Named::of(&self.evaluator.tree.expect(last.right, NAME)).name;
+        for i in 0..all.len {
+            let found = self.name(all[i]) == named;
+            for j in 0..covered.len {
+                found = found || self.name(all[i]) == covered[j];
+            }
+            if !found {
+                self.fail(at, "this `match` does not cover every variant");
+            }
+        }
     }
 
     mut method& adopt(claim: Applied) {
@@ -4309,7 +4377,7 @@ impl Lowering {
                 return self.sure(named, first, cast, at);
             }
         }
-        let value = self.expand(prop, &given, at);
+        let value = self.expand(prop, &given, true, at);
         self.sure(value, first, cast, at)
     }
 
@@ -4326,7 +4394,7 @@ impl Lowering {
         false
     }
 
-    mut method& expand(prop: usize, given: &Vec(Operand), at: usize) -> Operand {
+    mut method& expand(prop: usize, given: &Vec(Operand), truth: bool, at: usize) -> Operand {
         let info = *self.evaluator.functions.try_index(prop).unwrap();
         let declaration = *self.evaluator.tree.declarations.try_index(info.declaration).unwrap();
         let base = self.locals.len;
@@ -4345,7 +4413,7 @@ impl Lowering {
         self.strays.push(Option(usize)::none());
         let casts = self.casts;
         let first = self.reads.len;
-        let value = self.proposition(declaration.body);
+        let value = if truth { self.proposition(declaration.body) } else { self.expr(declaration.body, 0) };
         let stray = self.strays.pop().unwrap();
         if casts != self.casts && self.recurring.contains(&prop) {
             self.fail(at, "`{declaration.name}` mentions itself, so it cannot change a type with `as`: cast the argument where it is called");
@@ -4496,7 +4564,15 @@ impl Lowering {
         let kind = found.kind;
         let at = self.evaluator.at(node);
         let pieces = kind == CAST || kind == LITERAL || ((kind == LIST || kind == REPEAT) && self.kind(expected) == TypeInfo::ARRAY);
-        if self.ghost && (kind == IF || kind == BLOCK || kind == FORMAT || kind == LITERAL || kind == LIST || kind == REPEAT) {
+        if self.ghost && kind == IF {
+            let covered = Vec(str)::new();
+            return self.chosen(If::of(&found), &mut covered, at);
+        }
+        if self.ghost && kind == BLOCK {
+            let covered = Vec(str)::new();
+            return self.armed(Block::of(&found), &covered, at);
+        }
+        if self.ghost && (kind == FORMAT || kind == LITERAL || kind == LIST || kind == REPEAT) {
             self.fail(at, "this cannot appear in a proposition yet");
         }
         if kind == FORALL {
@@ -5076,6 +5152,10 @@ impl Lowering {
             return if method == 0 || self.is_ideal(method) { 0 } else { if self.evaluator.signature(method).result == 0 { self.given(method) } else { self.pointee(self.given(method)) } };
         }
         if found.kind == CALL {
+            let callee = *self.evaluator.tree.nodes.try_index(Call::of(&found).callee).unwrap();
+            if callee.kind == NAME && Named::of(&callee).name == "old" && self.evaluator.tree.count(Call::of(&found).arguments) == 1 {
+                return self.shape(self.evaluator.binding(Call::of(&found).arguments, 0).value);
+            }
             let method = self.target(Call::of(&found));
             return if method == 0 || self.is_ideal(method) { 0 } else { self.given(method) };
         }
