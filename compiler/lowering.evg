@@ -3288,7 +3288,7 @@ impl Lowering {
         let condition = self.condition(branch.condition);
         let place = self.frame(condition, at);
         self.open(Inst::test(place, 1, self.slots.len));
-        let then = self.block(branch.then, expected);
+        let then = self.block(branch.then, if expected == 0 && self.formats(branch.otherwise) { self.known.string } else { expected });
         if branch.otherwise == 0 {
             self.close();
             return self.nothing;
@@ -3317,6 +3317,20 @@ impl Lowering {
         }
         let tail = Block::of(&self.evaluator.tree.expect(body, BLOCK)).tail;
         if tail == 0 { end } else { self.evaluator.at(tail) }
+    }
+
+    method& formats(node: usize) -> bool {
+        if node == 0 {
+            return false;
+        }
+        let found = *self.evaluator.tree.nodes.try_index(node).unwrap();
+        if found.kind == BLOCK {
+            return self.formats(Block::of(&found).tail);
+        }
+        if found.kind == IF {
+            return self.formats(If::of(&found).then) || self.formats(If::of(&found).otherwise);
+        }
+        found.kind == FORMAT
     }
 
     method& ending(node: usize) -> usize {
