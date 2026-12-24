@@ -404,6 +404,11 @@ at least 0 and the divisor above 0, so `len / 2 <= len`. An unsigned `&` is
 at most either operand, so `word & mask <= mask`. A `bool` cast to an
 integer is 1 when it holds and 0 when it does not.
 
+A slice of numbers casts to one wider number or vector of exactly its bytes,
+`*(&bytes.data[at..at + 8] as &const u64)`, and a slice of `T | ()` to a
+`&mut (W | ())` that initialises them all when written: see Wide views in
+`doc/LOGIC.md`.
+
 Any other cast, such as an integer to a pointer or `&T` to `&mut T`, compiles
 only inside a `by {trustme}` function.
 
@@ -705,12 +710,12 @@ the machine lacks is an error. A program built for `x86_64/v3` checks the
 processor when it starts and says what it needs. `tests/wide_lanes.evg` prints
 the same on all three.
 
-Bytes become a vector through a `by {trustme}` cast whose `where` the callers
-prove, as `std::mem::block` does:
+Bytes become a vector through a cast of a slice of exactly 16 of them, as
+`std::mem::block` does:
 
 ```evg
-fn block(bytes: str, at: usize) -> u8x16 where at <= bytes.len && bytes.len - at >= 16 by {trustme} {
-    *(&bytes.data[at] as &const u8x16)
+fn block(bytes: str, at: usize) -> u8x16 where at <= bytes.len && bytes.len - at >= 16 {
+    *(&bytes.data[at..at + 16] as &const u8x16)
 }
 ```
 
@@ -943,9 +948,8 @@ platform file other platforms do not have: `std::net` uses
 `platform::sockets`, so a wasm32-wasi program that names it does not compile.
 
 `grep trustme std` is short: the allocator (`std::alloc`: `release`, `Global::try_allocate`, `resize`,
-`vacate`, `free`, `make`, `unmake`), `mem::block`
-(a 16-byte load) and `mem::initialize_block` (a 16-byte store that initializes, so
-`mem::initialize` and `push_str` copy 16 bytes a step), `mem::fill` (one `rep stos`
+`vacate`, `free`, `make`, `unmake`; `mem::block`, a 16-byte load, and the 16-byte stores of
+`mem::initialize` and `zeroed` are proven wide views), `mem::fill` (one `rep stos`
 of a value of 1 byte, or of 2, 4 or 8 where `machine::has::WORD_FILL`; its `where` is
 that size and room for the items, and `*value` refuses a type that is not `Copy`; so
 `Vec::filled` of such a type is one instruction),

@@ -1637,6 +1637,38 @@ impl Verifier {
         spot.offset == 0 && !origin.slice && origin.of == ty && self.lowering.evaluator.types.all.try_index(ty).unwrap().kind == TypeInfo::UNION
     }
 
+    method& is_wide(spot: Spot, ty: usize) -> bool {
+        let origin = self.exposed.try_index(spot.region).unwrap().origin;
+        spot.offset == 0 && origin.slice && origin.of != ty && self.lowering.sole(origin.of) != 0 && self.lowering.sole(ty) != 0
+    }
+
+    mut method& beneath(origin: Origin, ty: usize, index: usize) -> usize {
+        let count = self.extent(self.lowering.sole(ty)) / self.extent(self.lowering.sole(origin.of)).max(1);
+        self.prover.both(self.prover.at_most(origin.index, index), self.prover.less(index, self.prover.sum(origin.index, self.prover.number(count as isize))))
+    }
+
+    mut method& all_beneath(origin: Origin, ty: usize) -> usize {
+        let index = self.prover.fresh("index");
+        let item = self.tag(self.tags(origin.array, origin.of), index);
+        self.prover.all(index, self.prover.implies(self.beneath(origin, ty, index), self.prover.equal(item, self.prover.number(self.lowering.sole(origin.of) as isize))))
+    }
+
+    mut method& retag_beneath(origin: Origin, ty: usize, member: usize) {
+        let before = self.tags(origin.array, origin.of);
+        let after = self.prover.fresh("tags");
+        let other = self.prover.fresh("index");
+        let inside = self.beneath(origin, ty, other);
+        let same = self.prover.equal(self.tag(after, other), self.tag(before, other));
+        let count = self.extent(self.lowering.sole(ty)) / self.extent(self.lowering.sole(origin.of)).max(1);
+        let wide = self.prover.equal(member, self.prover.number(self.lowering.sole(ty) as isize));
+        let held = self.prover.equal(self.tag(after, other), self.prover.number(self.lowering.sole(origin.of) as isize));
+        self.assume(self.prover.all(other, self.prover.either(self.prover.at_most(origin.index, other), same)));
+        self.assume(self.prover.all(other, self.prover.either(self.prover.less(other, self.prover.sum(origin.index, self.prover.number(count as isize))), same)));
+        self.assume(self.prover.all(other, self.prover.implies(inside, self.prover.implies(wide, held))));
+        self.assume(self.prover.all(other, self.prover.implies(inside, self.prover.either(wide, self.prover.equal(self.tag(after, other), member)))));
+        self.note(Cell { region: origin.array.region, offset: origin.array.offset, size: 1, term: after, ty: origin.of, kind: Cell::MAP });
+    }
+
     mut method& tags(array: Spot, ty: usize) -> usize {
         let at = self.find(array, 1, Cell::MAP);
         if at < self.cells.len {
@@ -1686,10 +1718,24 @@ impl Verifier {
         }
     }
 
+    mut method& either_member(ty: usize) -> usize {
+        let term = self.prover.fresh("member");
+        let info = *self.lowering.evaluator.types.all.try_index(ty).unwrap();
+        let any = self.prover.truth(false);
+        for i in 0..info.count {
+            any = self.prover.either(any, self.prover.equal(term, self.prover.number(*self.lowering.evaluator.types.members.try_index(info.of + i).unwrap() as isize)));
+        }
+        self.know(any);
+        term
+    }
+
     mut method& member(spot: Spot, ty: usize) -> usize {
         if self.is_element(spot, ty) {
             let origin = self.exposed.try_index(spot.region).unwrap().origin;
             return self.tag(self.tags(origin.array, ty), origin.index);
+        }
+        if self.is_wide(spot, ty) {
+            return self.either_member(ty);
         }
         let at = self.find(spot, self.extent(ty), Cell::TAG);
         if at < self.cells.len {
@@ -1723,6 +1769,10 @@ impl Verifier {
             self.retag(self.exposed.try_index(spot.region).unwrap().origin, term);
             return;
         }
+        if self.is_wide(spot, ty) {
+            self.retag_beneath(self.exposed.try_index(spot.region).unwrap().origin, ty, term);
+            return;
+        }
         let size = self.extent(ty);
         let at = self.find(spot, size, Cell::TAG);
         if at < self.cells.len {
@@ -1737,6 +1787,9 @@ impl Verifier {
         let wanted = *self.lowering.evaluator.types.all.try_index(inst.number).unwrap();
         if wanted.kind == TypeInfo::ARRAY_HEAD {
             return self.filled(spot, inst, wanted.of);
+        }
+        if self.is_wide(spot, inst.ty) && inst.number == self.lowering.sole(inst.ty) {
+            return self.all_beneath(self.exposed.try_index(spot.region).unwrap().origin, inst.ty);
         }
         let term = self.member(spot, inst.ty);
         if wanted.kind != TypeInfo::UNION {
@@ -2012,7 +2065,11 @@ impl Verifier {
             let spot = self.instance(inst).spot;
             self.unsettle(spot.region, spot.offset, spot.offset + self.extent(inst.ty));
             self.echo(spot.region, spot.offset, spot.offset + self.extent(inst.ty));
-            self.label(spot, inst.ty, self.prover.number(inst.number as isize));
+            if self.is_wide(spot, inst.ty) {
+                self.retag_beneath(self.exposed.try_index(spot.region).unwrap().origin, inst.ty, self.prover.number(inst.number as isize));
+            } else {
+                self.label(spot, inst.ty, self.prover.number(inst.number as isize));
+            }
         } else if kind == Inst::TYPEOF {
             let found = self.member(self.instance(inst).spot, inst.ty);
             self.write(self.spot(inst.to), self.lowering.meta, found);
@@ -2276,6 +2333,9 @@ impl Verifier {
             }
             if inst.number == Inst::INSIDE {
                 self.blame(inst.at, "cannot prove this slice is inside the array", fact);
+            }
+            if inst.number == Inst::WIDE {
+                self.blame(inst.at, "cannot prove these items are exactly the bytes of the type they are cast to", fact);
             }
             if inst.number == Inst::SMALLER {
                 self.lowering.fail(inst.at, "cannot prove the first argument is smaller than the lemma's own and not negative");

@@ -13,7 +13,7 @@ Ports of the examples in [Rattle](https://github.com/anthropics/rattle). Each ha
 
 ## What is proven
 
-Rattle proves both programs correct against a specification. The ports do not: they prove memory safety, given the `trustme` functions listed below, and almost nothing about what the bytes mean. The checks above are tests.
+Rattle proves both programs correct against a specification. The ports do not: they prove memory safety, given the `trustme` functions of `std` they use (the allocator and `mem::fill`), and almost nothing about what the bytes mean. The checks above are tests.
 
 "Proven" is by the compiler, "checked" is a test at run time that stops the program, "tested" is `check.sh`.
 
@@ -37,7 +37,7 @@ Rattle proves both programs correct against a specification. The ports do not: t
 
 Rattle trusts: its proof checker, front end, x86 and Linux models, and that the reference decoder is the format, which it tests against zlib. No `unsafe` or axiom in the example. It does not prove how well it compresses.
 
-Evergreen trusts six `by {trustme}` functions: `word`, `append_pair`, `append_word`, `append_step`, `repeat_last` (`std/zlib/common/bytes.evg`, wide loads and stores) and `swap` (`std/zlib/deflate/last_places.evg`). Each states a `where` its callers prove. `swap` could be two proven `Vec` indices, but those cost 37% more instructions to compress, so it stays.
+The zlib port has no `by {trustme}`: the wide loads, stores and copies in `std/zlib/common/bytes.evg` are proven wide views (`doc/LOGIC.md`), each with a `where` its callers prove, and `swap` in `std/zlib/deflate/last_places.evg` is two proven `Vec` indices that now cost nothing. The proof found that the 32-byte step copy read bytes past the end of the output when the distance was under 32, so such steps take a slower copy; decompress costs 6% more instructions for it.
 
 ### ray_tracer (`plain`)
 
@@ -69,7 +69,6 @@ Rattle's theorems are stated over lists with recursive functions and proven by i
 | bit facts | `gaps/bit_bounds.evg` | `word >> 56 <= 255`; equal words have equal bytes; `trailing_zeros` of a nonzero word is under 64 | contracts on the machine's `shr` and `trailing_zeros` |
 | a product of bounded numbers | `gaps/product_fits.evg` | `width * height` pixels | bound `a * b` by the bounds of `a` and `b` |
 | "this never panics" | none: no syntax | Rattle's `#![total]` | `take3`: an `ensures` that does not name `panic` forbids it |
-| a proven `Vec` index that costs nothing | `swap` in `std/zlib/deflate/last_places.evg` | dropping that `trustme` | leave out the test where `at < len` is proven |
 | real numbers and rounding | LOGIC.md, "What is not known" | every ray tracer theorem | a bound on each float operation's error; large |
 
 `prop` exists now, and may mention itself (LOGIC.md, "Named propositions"); `std::utf8::valid` is proven against the recursive `utf8` with two loop facts. With the next three rows zlib can be specified the same way: a recursive `prop` saying which bytes a stream stands for, then `ensures` on `compress` and `decompress`.
@@ -90,7 +89,7 @@ All three ray tracers write the same bytes. The ray tracer's cycle counts move b
 ## Where the ports differ from Rattle's source
 
 - `ray_tracer`: a `Slab` holds only where the ray enters and leaves. Its face and normal are found for the one side that is hit, where Rattle finds them for every slab.
-- `zlib`: the wide loads, stores and copies are `by {trustme}` functions in `std/zlib/common/bytes.evg` (the load of 16 bytes as a `u8x16` is `std::mem::block`), and so is the unchecked table write in `std/zlib/deflate/last_places.evg`. Each states a `where` its callers prove.
+- `zlib`: the wide loads, stores and copies in `std/zlib/common/bytes.evg` are proven wide views (the load of 16 bytes as a `u8x16` is `std::mem::block`), and the table write in `std/zlib/deflate/last_places.evg` is a proven index. Each states a `where` its callers prove.
 - `zlib`: the compressor has one level, near zlib's level 3.
 
 ## What the others still do better

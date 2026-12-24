@@ -1902,6 +1902,91 @@ impl Lowering {
         from.kind == TypeInfo::REF && to.kind == TypeInfo::REF && from.grant() >= to.grant() && self.narrows(from.of, to.of)
     }
 
+    method& sole(ty: usize) -> usize {
+        let info = *self.evaluator.types.all.try_index(ty).unwrap();
+        if info.kind != TypeInfo::UNION || info.count != 2 {
+            return 0;
+        }
+        let first = *self.evaluator.types.members.try_index(info.of).unwrap();
+        let second = *self.evaluator.types.members.try_index(info.of + 1).unwrap();
+        if self.kind(second) == TypeInfo::UNIT { first } else if self.kind(first) == TypeInfo::UNIT { second } else { 0 }
+    }
+
+    mut method& any_bytes(ty: usize, at: usize) -> bool {
+        let info = *self.evaluator.types.all.try_index(ty).unwrap();
+        if info.kind == TypeInfo::ARRAY {
+            return self.any_bytes(info.of, at);
+        }
+        if info.kind == TypeInfo::STRUCT && self.evaluator.tree.count(info.facts) == 0 {
+            let fields = self.evaluator.fields(ty, at);
+            let filled: usize = 0;
+            for i in 0..fields.count {
+                let field = self.evaluator.types.field(fields, i);
+                if !self.any_bytes(field.ty, at) {
+                    return false;
+                }
+                filled += self.size(field.ty, at);
+            }
+            return filled != 0 && filled == self.size(ty, at);
+        }
+        if info.kind != TypeInfo::MADE || info.abstract {
+            return false;
+        }
+        let stated = self.evaluator.type_member(ty, "ANY_BYTES", at);
+        stated.is_some() && stated.unwrap().kind == Value::BOOLEAN && stated.unwrap().truth()
+    }
+
+    mut method& machine_has(name: str, at: usize) -> bool {
+        let has = self.evaluator.step(self.evaluator.root("machine", at).unwrap(), "has", at);
+        let found = self.evaluator.step(has, name, at);
+        found.kind == Value::BOOLEAN && found.truth()
+    }
+
+    mut method& viewed(value: Operand, target: usize, at: usize) -> bool {
+        let from = *self.evaluator.types.all.try_index(value.ty).unwrap();
+        let to = *self.evaluator.types.all.try_index(target).unwrap();
+        if from.kind != TypeInfo::REF || to.kind != TypeInfo::REF || from.grant() < to.grant() {
+            return false;
+        }
+        let run = *self.evaluator.types.all.try_index(from.of).unwrap();
+        if run.kind != TypeInfo::ARRAY_HEAD {
+            return false;
+        }
+        let maybe = self.sole(run.of) != 0 && self.sole(to.of) != 0;
+        let narrow = if maybe { self.sole(run.of) } else { run.of };
+        let whole = if maybe { self.sole(to.of) } else { to.of };
+        if !self.any_bytes(narrow, at) || !self.any_bytes(whole, at) {
+            return false;
+        }
+        let item = self.size(narrow, at);
+        let wide = self.size(whole, at);
+        if self.size(run.of, at) != item || self.size(to.of, at) != wide {
+            return false;
+        }
+        if item == 0 || wide % item != 0 {
+            self.fail(at, "a `{self.show(whole)}` is not a whole number of `{self.show(narrow)}`");
+        }
+        if self.evaluator.types.all.try_index(whole).unwrap().alignment > self.evaluator.types.all.try_index(narrow).unwrap().alignment && !self.machine_has("UNALIGNED", at) {
+            self.fail(at, "this machine reads a `{self.show(whole)}` only where it is aligned, and a `{self.show(narrow)}` may sit anywhere");
+        }
+        let stated = self.ghost;
+        if !stated {
+            self.ghost = true;
+            self.insts.push(Inst::mark(Inst::GHOST));
+        }
+        let exact = self.related(EQ, self.measure(Operand::frame(self.raw, self.frame(value, at), false), at), self.constant(Value::count(wide / item), at), at);
+        if stated {
+            self.doubt(exact.place, exact.ty, at);
+        } else {
+            self.emit(Inst::claim(exact.place, Inst::WIDE), exact.ty, at);
+        }
+        if !stated {
+            self.insts.push(Inst::mark(Inst::REAL));
+            self.ghost = false;
+        }
+        true
+    }
+
     method& relaxed(found: usize, want: usize) -> bool {
         let from = self.evaluator.types.all.try_index(found).unwrap();
         let to = self.evaluator.types.all.try_index(want).unwrap();
@@ -3141,7 +3226,7 @@ impl Lowering {
         let same = self.pointee(value.ty) == self.pointee(target);
         let pooled = same && self.kind(value.ty) == TypeInfo::OWNED && self.kind(target) == TypeInfo::SHARED;
         let united = same && self.kind(value.ty) == TypeInfo::SHARED && self.kind(target) == TypeInfo::OWNED;
-        let checked = inward || self.is_member(value.ty, target) || self.relaxed(value.ty, target) || (lent && same) || pooled || united || self.widens(value.ty, target) || self.widens(target, value.ty);
+        let checked = self.viewed(value, target, at) || inward || self.is_member(value.ty, target) || self.relaxed(value.ty, target) || (lent && same) || pooled || united || self.widens(value.ty, target) || self.widens(target, value.ty);
         if !checked && !self.trusted {
             self.fail(at, "nothing checks a cast from `{self.show(value.ty)}` to `{self.show(target)}`, so it needs a `by \{trustme\}` function");
         }

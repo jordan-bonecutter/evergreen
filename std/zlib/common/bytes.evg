@@ -1,4 +1,5 @@
 const SLACK = 16;
+const NEAR = 32;
 
 fn load16(bytes: str, at: usize) -> usize {
     bytes[at] as usize | ((bytes[at + 1] as usize) << 8)
@@ -12,8 +13,8 @@ fn load32_big(bytes: str, at: usize) -> u32 {
     word
 }
 
-fn word(bytes: str, at: usize) -> u64 where at <= bytes.len && bytes.len - at >= 8 by {trustme} {
-    *(&bytes.data[at] as &const u64)
+fn word(bytes: str, at: usize) -> u64 where machine::has::LITTLE_ENDIAN && at <= bytes.len && bytes.len - at >= 8 {
+    *(&bytes.data[at..at + 8] as &const u64)
 }
 
 fn no_word(at: usize, len: usize) -> never {
@@ -27,53 +28,124 @@ fn load64(bytes: str, at: usize) -> u64 {
     word(bytes, at)
 }
 
-fn append_pair(bytes: &mut Vec(u8), pair: u16, count: usize) where bytes.capacity - bytes.len >= 2 by {trustme} {
-    *(&mut bytes.data[bytes.len] as &mut u16) = pair;
-    bytes.len += count.min(2);
-}
-
-fn append_word(bytes: &mut Vec(u8), word: u64, count: usize) where bytes.capacity - bytes.len >= 8 by {trustme} {
-    *(&mut bytes.data[bytes.len] as &mut u64) = word;
-    bytes.len += count.min(8);
-}
-
-fn append_step(bytes: &mut Vec(u8), pair: u16, count: usize, run: usize, distance: usize)
-    where count <= 2 && run <= 32 && distance <= bytes.len && bytes.capacity - bytes.len >= 34
-    by {trustme}
+fn append_pair(bytes: &mut Vec(u8), pair: u16, count: usize)
+    where bytes.capacity - bytes.len >= 4
+    ensures old(bytes.len) <= bytes.len && bytes.len <= old(bytes.len) + 2 && bytes.capacity == old(bytes.capacity)
 {
-    let data = bytes.data;
-    let to = bytes.len + count;
-    *(&mut data[bytes.len] as &mut u16) = pair;
-    bytes.len = to + run;
-    *(&mut data[to] as &mut array(u64, 4)) = *(&data[to - distance] as &const array(u64, 4));
+    let kept = bytes.len + count.min(2);
+    update bytes.initialized_up_to_length with {} by {
+        *(&mut bytes.data[bytes.len..bytes.len + 2] as &mut (u16 | ())) = pair;
+        *(&mut bytes.data[kept..kept + 2] as &mut (u16 | ())) = ();
+        bytes.len = kept;
+    }
+}
+
+fn append_word(bytes: &mut Vec(u8), word: u64, count: usize) where bytes.capacity - bytes.len >= 16 {
+    let kept = bytes.len + count.min(8);
+    update bytes.initialized_up_to_length with {} by {
+        *(&mut bytes.data[bytes.len..bytes.len + 8] as &mut (u64 | ())) = word;
+        *(&mut bytes.data[kept..kept + 8] as &mut (u64 | ())) = ();
+        bytes.len = kept;
+    }
+}
+
+fn last_bytes(bytes: &Vec(u8), distance: usize) -> u64 where machine::has::LITTLE_ENDIAN && 1 <= distance && distance < 8 && distance <= bytes.len {
+    let start = bytes.len;
+    if start >= 8 {
+        return *(&bytes.data[start - 8..start] as &const (u64 | ())) as u64 >> (64 - distance as u64 * 8);
+    }
+    let word: u64 = 0;
+    for i in 0..distance {
+        word = word | (bytes[start - distance + i] as u64) << (i as u64 * 8);
+    }
+    word
+}
+
+fn copy_words(data: &mut array_head(u8 | (), n: ideal n), n: usize, to: usize, end: usize, distance: usize)
+    where 8 <= distance && distance <= to && to <= end && end + 16 <= n
+    where forall(i: Integer) where 0 <= i && i < n { typeof(data[i]) == u8 <=> i < to }
+    ensures forall(i: Integer) where 0 <= i && i < n { typeof(data[i]) == u8 <=> i < end }
+{
+    let from = to - distance;
+    fact behind = from + distance == to && to < end + 8;
+    fact copied = forall(i: Integer) where 0 <= i && i < to { typeof(data[i]) == u8 };
+    fact ahead = forall(i: Integer) where end + 8 <= i && i < n { typeof(data[i]) != u8 };
+    while to < end {
+        *(&mut data[to..to + 8] as &mut (u64 | ())) = *(&data[from..from + 8] as &const (u64 | ())) as u64;
+        to += 8;
+        from += 8;
+    }
+    *(&mut data[end..end + 8] as &mut (u64 | ())) = ();
+}
+
+fn fill_words(data: &mut array_head(u8 | (), n: ideal n), n: usize, to: usize, end: usize, word: u64, step: usize)
+    where 1 <= step && step <= 8 && to <= end && end + 16 <= n
+    where forall(i: Integer) where 0 <= i && i < n { typeof(data[i]) == u8 <=> i < to }
+    ensures forall(i: Integer) where 0 <= i && i < n { typeof(data[i]) == u8 <=> i < end }
+{
+    fact near = to < end + 8;
+    fact filled = forall(i: Integer) where 0 <= i && i < to { typeof(data[i]) == u8 };
+    fact ahead = forall(i: Integer) where end + 8 <= i && i < n { typeof(data[i]) != u8 };
+    while to < end {
+        *(&mut data[to..to + 8] as &mut (u64 | ())) = word;
+        to += step;
+    }
+    *(&mut data[end..end + 8] as &mut (u64 | ())) = ();
 }
 
 fn repeat_last(bytes: &mut Vec(u8), run: usize, distance: usize)
     where 1 <= distance && distance <= bytes.len && bytes.capacity - bytes.len >= run + SLACK
-    by {trustme}
+    ensures bytes.len == old(bytes.len) + run && bytes.capacity == old(bytes.capacity)
 {
-    let to = bytes.len;
-    let from = to - distance;
-    let end = to + run;
+    let end = bytes.len + run;
     if distance >= 8 {
-        while to < end {
-            *(&mut bytes.data[to] as &mut u64) = *(&bytes.data[from] as &const u64);
-            to += 8;
-            from += 8;
+        update bytes.initialized_up_to_length with {} by {
+            copy_words(&mut bytes.data[0..bytes.capacity], bytes.capacity, bytes.len, end, distance);
+            bytes.len = end;
         }
-    } else {
-        let width = distance as u64 * 8;
-        let one: u64 = 1;
-        let word = *(&bytes.data[from] as &const u64) & ((one << width) - 1);
-        while width < 64 {
-            word = word | (word << width);
-            width += width;
-        }
-        let step = 8 - 8 % distance;
-        while to < end {
-            *(&mut bytes.data[to] as &mut u64) = word;
-            to += step;
-        }
+        return;
     }
-    bytes.len = end;
+    let width = distance as u64 * 8;
+    let word = last_bytes(bytes, distance);
+    while width < 64 {
+        word = word | (word << width);
+        width += width;
+    }
+    update bytes.initialized_up_to_length with {} by {
+        fill_words(&mut bytes.data[0..bytes.capacity], bytes.capacity, bytes.len, end, word, 8 / distance * distance);
+        bytes.len = end;
+    }
+}
+
+fn copy_step(data: &mut array_head(u8 | (), n: ideal n), n: usize, start: usize, pair: u16, count: usize, run: usize, distance: usize)
+    where count <= 2 && run <= 32 && NEAR <= distance && distance <= start && start + 66 <= n
+    where forall(i: Integer) where 0 <= i && i < n { typeof(data[i]) == u8 <=> i < start }
+    ensures forall(i: Integer) where 0 <= i && i < n { typeof(data[i]) == u8 <=> i < start + count + run }
+{
+    let to = start + count;
+    *(&mut data[start..start + 2] as &mut (u16 | ())) = pair;
+    fact paired = forall(i: Integer) where 0 <= i && i < n { typeof(data[i]) == u8 <=> i < start + 2 };
+    *(&mut data[to..to + 32] as &mut (array(u64, 4) | ())) = *(&data[to - distance..to - distance + 32] as &const (array(u64, 4) | ())) as array(u64, 4);
+    fact copied = forall(i: Integer) where 0 <= i && i < n { typeof(data[i]) == u8 <=> i < to + 32 };
+    *(&mut data[to + run..to + run + 32] as &mut (array(u64, 4) | ())) = ();
+}
+
+fn append_step(bytes: &mut Vec(u8), pair: u16, count: usize, run: usize, distance: usize)
+    where count <= 2 && run <= 32 && NEAR <= distance && distance <= bytes.len && bytes.capacity - bytes.len >= 66
+{
+    update bytes.initialized_up_to_length with {} by {
+        let start = bytes.len;
+        bytes.len = start + count + run;
+        copy_step(&mut bytes.data[0..bytes.capacity], bytes.capacity, start, pair, count, run, distance);
+    }
+}
+
+#[no_inline]
+fn append_near(bytes: &mut Vec(u8), pair: u16, count: usize, run: usize, distance: usize)
+    where run <= 32 && distance <= bytes.len && bytes.capacity - bytes.len >= 66
+{
+    append_pair(bytes, pair, count);
+    if distance != 0 {
+        repeat_last(bytes, run, distance);
+    }
 }
