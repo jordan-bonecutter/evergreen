@@ -50,7 +50,7 @@ type Verifier = struct {
     holding: Vec(Object);
     settled: Vec(Settled);
     ranges: HashMap(usize, Range);
-    shapes: Vec(usize);
+    models: Vec(usize);
     giants: Vec(Giant);
     viewers: Vec(usize);
     shifts: Vec(Shift);
@@ -100,6 +100,7 @@ impl Verifier {
     const FAR = 1 << 62;
     const BOUNDS = 1 << 40;
     const DEPTH = 2;
+    const PRUNED = 32;
 
     fn new(lowering: &mut Lowering, borrows: &mut Borrows) -> Self {
         Self {
@@ -121,7 +122,7 @@ impl Verifier {
             holding: Vec(Object)::new(),
             settled: Vec(Settled)::new(),
             ranges: HashMap(usize, Range)::new(),
-            shapes: Vec(usize)::new(),
+            models: Vec(usize)::new(),
             giants: Vec(Giant)::new(),
             viewers: Vec(usize)::new(),
             shifts: Vec(Shift)::new(),
@@ -360,6 +361,7 @@ impl Verifier {
         if self.lowering.views.len != 0 {
             self.admit(index);
         }
+        let limit: usize = PRUNED;
         for i in 0..self.lowering.program.routines.try_index(index).unwrap().insts.len {
             let inst = *self.lowering.program.routines.try_index(index).unwrap().insts.try_index(i).unwrap();
             if inst.opens() {
@@ -375,13 +377,13 @@ impl Verifier {
             } else if self.live {
                 self.step(inst);
             }
-            if self.cells.len >= self.lives.limit {
-                self.prune(i);
+            if self.cells.len >= limit {
+                limit = self.prune(i);
             }
         }
     }
 
-    mut method& prune(at: usize) {
+    mut method& prune(at: usize) -> usize {
         let kept: usize = 0;
         for i in 0..self.cells.len {
             let cell = self.cells[i];
@@ -393,7 +395,7 @@ impl Verifier {
             }
         }
         self.cells.truncate(kept);
-        self.lives.limit = usize::max(Lives::LEAST, 2 * kept);
+        usize::max(PRUNED, 2 * kept)
     }
 
     mut method& instance(inst: Inst) -> Object {
@@ -726,9 +728,9 @@ impl Verifier {
             }
         }
         seen.push(instance);
-        let shape = self.shape(ty);
+        let model = self.model(ty);
         let size = self.reach(ty);
-        if shape == COMPOUND {
+        if model == COMPOUND {
             let fields = self.lowering.evaluator.fields(ty, 0);
             for i in 0..fields.count {
                 let field = self.lowering.evaluator.types.field(fields, i);
@@ -736,7 +738,7 @@ impl Verifier {
                     return true;
                 }
             }
-        } else if shape == BLOB {
+        } else if model == BLOB {
             for i in 0..self.suspended.len {
                 let inner = self.suspended[i].spot;
                 if inner.region == spot.region && inner.offset >= spot.offset && inner.offset + self.covered(self.suspended[i].ty) <= spot.offset + size {
@@ -749,7 +751,7 @@ impl Verifier {
                     return true;
                 }
             }
-        } else if far && shape == OPAQUE {
+        } else if far && model == OPAQUE {
             let at = self.find(spot, size, Cell::VALUE);
             let info = *self.lowering.evaluator.types.all.try_index(ty).unwrap();
             if info.is_pointer() && at < self.cells.len && self.aimed(self.cells[at].term) {
@@ -1222,14 +1224,14 @@ impl Verifier {
         }
     }
 
-    mut method& shape(ty: usize) -> usize {
-        while self.shapes.len <= ty {
-            self.shapes.push(0);
+    mut method& model(ty: usize) -> usize {
+        while self.models.len <= ty {
+            self.models.push(0);
         }
-        if self.shapes[ty] == 0 {
-            self.shapes[ty] = self.classify(ty);
+        if self.models[ty] == 0 {
+            self.models[ty] = self.classify(ty);
         }
-        self.shapes[ty]
+        self.models[ty]
     }
 
     mut method& classify(ty: usize) -> usize {
@@ -1302,9 +1304,9 @@ impl Verifier {
     }
 
     mut method& fresh(ty: usize) -> usize {
-        let shape = self.shape(ty);
-        if shape != NUMERIC {
-            return self.prover.fresh(if shape == LOGICAL { "truth" } else { "value" });
+        let model = self.model(ty);
+        if model != NUMERIC {
+            return self.prover.fresh(if model == LOGICAL { "truth" } else { "value" });
         }
         let range = self.range(ty);
         let term = self.prover.fresh("number");
@@ -1425,7 +1427,7 @@ impl Verifier {
         let size = self.extent(ty);
         let at = self.find(spot, size, Cell::VALUE);
         let named = self.naming && self.exposed.try_index(spot.region).unwrap().stated;
-        if at < self.cells.len && self.shape(self.cells[at].ty) == self.shape(ty) {
+        if at < self.cells.len && self.model(self.cells[at].ty) == self.model(ty) {
             let term = self.cells.try_index(at).unwrap().term;
             if named && self.is_item(spot, ty) {
                 self.itemized = true;
@@ -1460,8 +1462,8 @@ impl Verifier {
     }
 
     mut method& view(spot: Spot, ty: usize) -> usize {
-        let shape = self.shape(ty);
-        if shape == LOGICAL || shape == COMPOUND || shape == EMPTY || self.exposed.try_index(spot.region).unwrap().held == 0 {
+        let model = self.model(ty);
+        if model == LOGICAL || model == COMPOUND || model == EMPTY || self.exposed.try_index(spot.region).unwrap().held == 0 {
             return 0;
         }
         let size = self.extent(ty);
@@ -1473,7 +1475,7 @@ impl Verifier {
                 arguments.push(self.prover.number((spot.offset - cell.offset) as isize));
                 arguments.push(self.prover.number(ty as isize));
                 let term = self.prover.apply(self.viewed, &arguments);
-                if shape == NUMERIC {
+                if model == NUMERIC {
                     let range = self.range(ty);
                     self.know(self.prover.at_most(range.low, term));
                     self.know(self.prover.at_most(term, range.high));
@@ -1490,7 +1492,7 @@ impl Verifier {
     }
 
     mut method& numbered(of: usize) -> usize {
-        if self.shape(of) == NUMERIC {
+        if self.model(of) == NUMERIC {
             return of;
         }
         let info = *self.lowering.evaluator.types.all.try_index(of).unwrap();
@@ -1501,7 +1503,7 @@ impl Verifier {
         let second = *self.lowering.evaluator.types.members.try_index(info.of + 1).unwrap();
         let unit = self.lowering.evaluator.types.unit;
         let member = if first == unit { second } else if second == unit { first } else { 0 };
-        if member != 0 && self.shape(member) == NUMERIC {
+        if member != 0 && self.model(member) == NUMERIC {
             member
         } else if member != 0 && self.lowering.evaluator.types.all.try_index(member).unwrap().abstract {
             of
@@ -1560,13 +1562,13 @@ impl Verifier {
         let origin = self.exposed.try_index(spot.region).unwrap().origin;
         let held = self.found(origin.array, FAR, Cell::VALUES);
         let named = self.exposed.try_index(spot.region).unwrap().stated;
-        if held.is_none() && !named && !(self.prover.quantified(origin.index) && (self.itemized || self.shape(origin.of) == NUMERIC)) {
+        if held.is_none() && !named && !(self.prover.quantified(origin.index) && (self.itemized || self.model(origin.of) == NUMERIC)) {
             return 0;
         }
         self.itemized = self.itemized || named;
         let values = if held.is_some() { held.unwrap().term } else { self.contents(origin.array) };
         let term = self.valued_at(values, origin.index);
-        if self.shape(ty) == NUMERIC {
+        if self.model(ty) == NUMERIC {
             let range = self.range(ty);
             self.know(self.prover.at_most(range.low, term));
             self.know(self.prover.at_most(term, range.high));
@@ -1801,14 +1803,14 @@ impl Verifier {
     }
 
     mut method& transfer(from: Spot, to: Spot, ty: usize) {
-        let shape = self.shape(ty);
-        if shape == COMPOUND {
+        let model = self.model(ty);
+        if model == COMPOUND {
             let fields = self.lowering.evaluator.fields(ty, 0);
             for i in 0..fields.count {
                 let field = self.lowering.evaluator.types.field(fields, i);
                 self.transfer(from.shifted(field.offset), to.shifted(field.offset), field.ty);
             }
-        } else if shape == BLOB && (self.is_element(from, ty) || self.is_element(to, ty)) {
+        } else if model == BLOB && (self.is_element(from, ty) || self.is_element(to, ty)) {
             self.whole(from, ty);
             let tag = self.member(from, ty);
             if self.is_element(from, ty) {
@@ -1816,10 +1818,10 @@ impl Verifier {
             }
             self.carry(from, to, self.reach(ty));
             self.label(to, ty, tag);
-        } else if shape == BLOB {
+        } else if model == BLOB {
             self.whole(from, ty);
             self.carry(from, to, self.reach(ty));
-        } else if shape != EMPTY {
+        } else if model != EMPTY {
             let term = self.read(from, ty);
             let moved = if self.moving() && self.lowering.kind(ty) == TypeInfo::OWNED { self.rehome(term, to) } else { term };
             self.write(to, ty, moved);
@@ -2087,8 +2089,8 @@ impl Verifier {
         let kept: usize = 0;
         for i in 0..self.cells.len {
             let cell = *self.cells.try_index(i).unwrap();
-            let shape = self.shape(cell.ty);
-            let number = cell.kind == Cell::VALUE && (shape == NUMERIC || shape == LOGICAL);
+            let model = self.model(cell.ty);
+            let number = cell.kind == Cell::VALUE && (model == NUMERIC || model == LOGICAL);
             let wanted = if counts { cell.kind == Cell::SHARES } else { number };
             if wanted && cell.region != own && self.exposed.try_index(cell.region).unwrap().remote {
                 self.wiped.push(Wipe { region: cell.region, from: cell.offset, to: cell.offset + cell.size });
@@ -2145,7 +2147,7 @@ impl Verifier {
             origin.run = outer.run;
             low = outer.index;
         }
-        let plain = self.shape(origin.of) == NUMERIC;
+        let plain = self.model(origin.of) == NUMERIC;
         if stated && origin.run && !origin.slice && plain {
             let values = self.contents(origin.array);
             if inst.count == Inst::FLOORED {
@@ -2221,13 +2223,13 @@ impl Verifier {
 
     mut method& literal(inst: Inst) {
         let to = self.spot(inst.to);
-        let shape = self.shape(inst.ty);
-        if shape != NUMERIC && shape != LOGICAL {
+        let model = self.model(inst.ty);
+        if model != NUMERIC && model != LOGICAL {
             self.clear(to.region, to.offset, to.offset + inst.count);
             return;
         }
         let bits = little_endian(&self.lowering.program.bytes, inst.list, inst.count);
-        if shape == LOGICAL {
+        if model == LOGICAL {
             self.write(to, inst.ty, self.prover.truth(bits != 0));
             return;
         }
@@ -2320,8 +2322,8 @@ impl Verifier {
     }
 
     mut method& identical(left: Spot, right: Spot, ty: usize) -> usize {
-        let shape = self.shape(ty);
-        if shape == COMPOUND {
+        let model = self.model(ty);
+        if model == COMPOUND {
             let fields = self.lowering.evaluator.fields(ty, 0);
             let all = self.prover.truth(true);
             for i in 0..fields.count {
@@ -2330,25 +2332,25 @@ impl Verifier {
             }
             return all;
         }
-        if shape == EMPTY {
+        if model == EMPTY {
             return self.prover.truth(true);
         }
         let first = self.read(left, ty);
         let second = self.read(right, ty);
-        if shape == LOGICAL { self.iff(first, second) } else { self.prover.equal(first, second) }
+        if model == LOGICAL { self.iff(first, second) } else { self.prover.equal(first, second) }
     }
 
     mut method& relate(inst: Inst) {
         let operator = inst.number;
-        let shape = self.shape(inst.size);
-        if (operator == EQ || operator == NE) && (shape == COMPOUND || shape == BLOB || (shape == EMPTY && inst.size != self.lowering.meta)) {
+        let model = self.model(inst.size);
+        if (operator == EQ || operator == NE) && (model == COMPOUND || model == BLOB || (model == EMPTY && inst.size != self.lowering.meta)) {
             let equal = self.identical(self.spot(inst.from), self.spot(inst.pointer), inst.size);
             self.write(self.spot(inst.to), inst.ty, if operator == EQ { equal } else { self.prover.not(equal) });
             return;
         }
         let left = self.read(self.spot(inst.from), inst.size);
         let right = self.read(self.spot(inst.pointer), inst.offset);
-        let logical = self.shape(inst.size) == LOGICAL;
+        let logical = self.model(inst.size) == LOGICAL;
         let operator = inst.number;
         let term = if operator == Inst::PAIRED || operator == Inst::PREFIX {
             let arguments = Vec(usize)::new();
@@ -2424,28 +2426,28 @@ impl Verifier {
             return 0;
         }
         let first = *self.lowering.program.arguments.try_index(inst.list).unwrap();
-        let shape = self.shape(first.ty);
-        if shape != NUMERIC && shape != LOGICAL {
+        let model = self.model(first.ty);
+        if model != NUMERIC && model != LOGICAL {
             return 0;
         }
         let left = self.read(self.spot(first.place), first.ty);
         if inst.count == 1 {
-            return if shape == LOGICAL && name == "not" {
+            return if model == LOGICAL && name == "not" {
                 self.prover.not(left)
-            } else if shape == NUMERIC && name == "" && self.shape(inst.ty) == NUMERIC {
+            } else if model == NUMERIC && name == "" && self.model(inst.ty) == NUMERIC {
                 self.narrowed(left, inst.ty)
-            } else if shape == LOGICAL && name == "" && self.shape(inst.ty) == NUMERIC {
+            } else if model == LOGICAL && name == "" && self.model(inst.ty) == NUMERIC {
                 self.counted(left, inst.ty)
             } else {
                 0
             };
         }
         let second = *self.lowering.program.arguments.try_index(inst.list + 1).unwrap();
-        if self.shape(second.ty) != shape {
+        if self.model(second.ty) != model {
             return 0;
         }
         let right = self.read(self.spot(second.place), second.ty);
-        if shape == LOGICAL {
+        if model == LOGICAL {
             return if name == "and" {
                 self.prover.both(left, right)
             } else if name == "or" {
@@ -2645,17 +2647,17 @@ impl Verifier {
     }
 
     mut method& handed(spot: Spot, ty: usize) {
-        let shape = self.shape(ty);
+        let model = self.model(ty);
         let size = self.reach(ty);
-        if shape == COMPOUND {
+        if model == COMPOUND {
             let fields = self.lowering.evaluator.fields(ty, 0);
             for i in 0..fields.count {
                 let field = self.lowering.evaluator.types.field(fields, i);
                 self.handed(spot.shifted(field.offset), field.ty);
             }
-        } else if shape == BLOB && (self.lowering.owning(ty) || self.lowering.writes(ty)) {
+        } else if model == BLOB && (self.lowering.owning(ty) || self.lowering.writes(ty)) {
             self.spill(spot, size);
-        } else if shape == OPAQUE {
+        } else if model == OPAQUE {
             self.loosen(spot, ty);
         }
     }
@@ -2776,12 +2778,12 @@ impl Verifier {
         let reached: usize = CALM;
         for i in 0..inst.count {
             let argument = *self.lowering.program.arguments.try_index(inst.list + i).unwrap();
-            let shape = self.shape(argument.ty);
-            let far = shape == OPAQUE || shape == COMPOUND || shape == BLOB;
+            let model = self.model(argument.ty);
+            let far = model == OPAQUE || model == COMPOUND || model == BLOB;
             let written = inst.kind == Inst::CALL && self.borrows.written(inst.number, i);
             let kind = self.lowering.evaluator.types.all.try_index(argument.ty).unwrap().kind;
             let pointer = kind == TypeInfo::REF;
-            if far && ((inst.kind != Inst::CALL && kind != TypeInfo::MADE && (!pointer || self.lowering.writes(argument.ty))) || (written && shape == OPAQUE && !pointer) || self.lowering.sharing(argument.ty)) {
+            if far && ((inst.kind != Inst::CALL && kind != TypeInfo::MADE && (!pointer || self.lowering.writes(argument.ty))) || (written && model == OPAQUE && !pointer) || self.lowering.sharing(argument.ty)) {
                 return STIRRED;
             }
             if far && written && pointer {
@@ -2896,7 +2898,7 @@ impl Verifier {
         for i in 0..then.len {
             let cell = then[i];
             let found = self.twin(i, cell);
-            if found < self.cells.len && self.shape(self.cells[found].ty) == self.shape(cell.ty) {
+            if found < self.cells.len && self.model(self.cells[found].ty) == self.model(cell.ty) {
                 let other = self.cells.try_index(found).unwrap().term;
                 if other == cell.term {
                     merged.push(cell);
@@ -2915,7 +2917,7 @@ impl Verifier {
     }
 
     mut method& blend(condition: usize, no: usize, then: Cell, other: usize) -> usize {
-        if self.shape(then.ty) == LOGICAL {
+        if self.model(then.ty) == LOGICAL {
             return if other == condition {
                 self.prover.both(condition, then.term)
             } else if other == no {

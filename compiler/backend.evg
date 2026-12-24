@@ -1,5 +1,5 @@
 use arithmetic::same;
-use carried::carried;
+use clash::clash;
 use encoders::Encoders;
 use evaluator::Evaluator;
 use fixup::Fixup;
@@ -566,9 +566,9 @@ impl Backend {
         }
         self.homes.assign(routine, &program.arguments, self.allocatable, self.registers.len);
         if self.checking {
-            let carried = carried(&self.homes, routine, &program.arguments, &self.returns, &program.bytes);
-            if carried.is_some() {
-                self.fail("routine {index}: slot {carried.unwrap()} is read around a loop but shares its register inside it");
+            let clashing = clash(&self.homes, routine, &program.arguments, &self.returns, &program.bytes);
+            if clashing.is_some() {
+                self.fail("routine {index}: slot {clashing.unwrap()} is read around a loop but shares its register inside it");
             }
         }
         let locals = round_up(self.place_slots(routine), Homes::WORD);
@@ -1226,7 +1226,7 @@ impl Backend {
                 rank += 1;
             }
             if carrier.is_some() {
-                self.carried(carrier.unwrap(), argument);
+                self.into_carrier(carrier.unwrap(), argument);
             } else {
                 self.send(offset, argument.place, argument.size);
             }
@@ -1241,7 +1241,7 @@ impl Backend {
         }
     }
 
-    mut method& carried(to: usize, argument: Sized) {
+    mut method& into_carrier(to: usize, argument: Sized) {
         let home = self.home(argument.place);
         if home.is_none() {
             self.moves.push(Transfer { encoder: self.encoders.load_frame, register: to, offset: self.at(argument.place), size: argument.size });
