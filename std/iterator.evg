@@ -1,5 +1,91 @@
+use std::filtered::Filtered;
+use std::mapped::Mapped;
+use std::zipped::Zipped;
+
 trait Iterator {
     type Item;
 
     mut method& next() -> Option(Item);
+
+    method map<U, F: Call<Item, U>>(change: F) -> Mapped<Self, U, F> {
+        Mapped<Self, U, F> { items: self, change: change }
+    }
+
+    method filter<F: Call<&const Item, bool>>(keep: F) -> Filtered<Self, F> {
+        Filtered<Self, F> { items: self, keep: keep }
+    }
+
+    method zip<J: Iterator>(other: J) -> Zipped<Self, J> {
+        Zipped<Self, J> { left: self, right: other }
+    }
+
+    method find<F: Call<&const Item, bool>>(wanted: F) -> Option<Item> {
+        for item in self {
+            if wanted(&item) {
+                return Option<Item>::some(item);
+            }
+        }
+        Option<Item>::none()
+    }
+
+    method position<F: Call<Item, bool>>(wanted: F) -> Option<usize> {
+        let at: usize = 0;
+        for item in self {
+            if wanted(item) {
+                return Option<usize>::some(at);
+            }
+            at += 1;
+        }
+        Option<usize>::none()
+    }
+
+    method any<F: Call<Item, bool>>(wanted: F) -> bool {
+        for item in self {
+            if wanted(item) {
+                return true;
+            }
+        }
+        false
+    }
+
+    method all<F: Call<Item, bool>>(wanted: F) -> bool {
+        for item in self {
+            if !wanted(item) {
+                return false;
+            }
+        }
+        true
+    }
+
+    method fold<A, F: Call<(A, Item), A>>(start: A, step: F) -> A {
+        let state = start;
+        for item in self {
+            state = step(state, item);
+        }
+        state
+    }
+
+    method count() -> usize {
+        let count: usize = 0;
+        for item in self {
+            count += 1;
+        }
+        count
+    }
+
+    method collect() -> Vec<Item> {
+        let made = Vec<Item>::new();
+        for item in self {
+            made.push(item);
+        }
+        made
+    }
+
+    const sum = fn(self: Self) -> Item {
+        let total: Item = 0;
+        for item in self {
+            total += item;
+        }
+        total
+    };
 }

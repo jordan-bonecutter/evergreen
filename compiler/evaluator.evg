@@ -53,6 +53,7 @@ type Evaluator = struct {
     parameter_types: Vec(usize);
     closures: HashMap(Closure, usize);
     instances: HashMap(Applied, usize);
+    selves: HashMap(usize, usize);
     bounding: Vec(usize);
     seeking: usize;
     sealed: HashMap(usize, usize);
@@ -98,6 +99,7 @@ impl Evaluator {
             parameter_types: Vec(usize)::new(),
             closures: HashMap(Closure, usize)::new(),
             instances: HashMap(Applied, usize)::new(),
+            selves: HashMap(usize, usize)::new(),
             bounding: Vec(usize)::new(),
             seeking: 0,
             sealed: HashMap(usize, usize)::new(),
@@ -469,8 +471,12 @@ impl Evaluator {
         if !scope.instance {
             return "there is no `{name}` here";
         }
-        let with = self.scopes.slots.try_index(scope.slots + self.tree.count(self.scopes.tables.try_index(scope.table).unwrap().list)).unwrap().value;
-        "`{self.types.show(with.id())}` has no member `{name}` for this trait"
+        "`{self.types.show(self.implementor(value.id()))}` has no member `{name}` for this trait"
+    }
+
+    method& implementor(instance: usize) -> usize {
+        let scope = *self.scopes.all.try_index(instance).unwrap();
+        self.scopes.slots.try_index(scope.slots + self.tree.count(self.scopes.tables.try_index(scope.table).unwrap().list)).unwrap().value.id()
     }
 
     method& owned(scope: usize) -> bool {
@@ -696,6 +702,28 @@ impl Evaluator {
             return Option(Value)::none();
         }
         self.member(self.instance(dropping.unwrap().id(), id), name, at)
+    }
+
+    mut method& any(trait: usize, at: usize) -> usize {
+        let known = self.selves.get(&trait);
+        if known.is_some() {
+            return *known.unwrap();
+        }
+        let outer = self.scopes.open(self.scopes.all.try_index(self.types.all.try_index(trait).unwrap().scope).unwrap().parent, 0);
+        self.scopes.all.try_index(outer).unwrap().captured = true;
+        self.scopes.bind(outer, "trait", Value::of_type(trait));
+        let claims = Vec(usize)::new();
+        claims.push(self.tree.named("trait", at));
+        let info = TypeInfo::new(TypeInfo::MADE);
+        info.name = "Self";
+        info.abstract = true;
+        info.scope = outer;
+        info.traits = self.tree.list(&claims);
+        let ty = self.types.add(info);
+        self.types.set_size(ty, 8, 8);
+        let made = self.instance(trait, ty);
+        self.selves.insert(trait, made);
+        made
     }
 
     mut method& abstract(declaration: usize, scope: usize, fixed: usize) -> Value {

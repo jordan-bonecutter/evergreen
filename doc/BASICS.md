@@ -98,8 +98,12 @@ impl Shape for Square {
 An `impl Trait for Type` sits in the type's file, like any `impl`. Each
 member must have the declared signature, and is proven against the trait's
 contract: the trait's `where` must be enough for it and its `ensures` must
-give the trait's. A member the trait gives a body is inherited. A parameter
-bound `<T: Shape + Other>` is checked wherever the generic is applied.
+give the trait's. A member the trait gives a body is inherited, and an
+`impl` may write its own. The body is checked once, knowing `Self` only as a
+type that implements the trait. It may take type parameters of its own,
+`method& scaled<F: Call<usize, usize>>(by: F) -> usize { by(self.sides()) }`;
+such a member must have its body in the trait, and no `impl` rewrites it. A
+parameter bound `<T: Shape + Other>` is checked wherever the generic is applied.
 
 Two traits may declare a member of the same name, and a type may implement
 both: each trait's members are in that trait's part of the type. A name only
@@ -819,9 +823,9 @@ and `abort` take a `str`.
 | `std::vec` | `Vec<T>`, which is `Vec<T, Global>`; `Vec<T, A>` for another `Allocator`, made with `new_in(alloc)` or `with_capacity_in(capacity, alloc)`. `filled`, `push`, `pop`, `v[i]`, `last`, `insert`, `remove`, `swap`, `sort`, `sort_descending`, `sort_by(less)`, `sort_by_key(key)` (stable radix sort on a `u64` key, for `Copy` items), `binary_search`, `sum`, `iter`, `copy`, `dedup`, `==`, `hash` |
 | `std::search` | `partition_point(T, Key, before)`: a binary search of a `Vec(T)` for the first item that is not `before` a key; `partition_point_in(T, A, Key, before)` for a `Vec<T, A>` |
 | `std::utf8` | `prop utf8(bytes, len)`: RFC 3629 from the end, the empty run or a valid run and one more scalar of one to four bytes (`two`, `three`, `four`). `valid(text: str) -> bool ensures result => utf8(text.data, text.len)`, proven; a function that needs it says `where utf8(text.data, text.len)`. Lemma `cut` (a run cut where a scalar starts is valid before the cut, and so are the bytes after it), only its induction (see `doc/LOGIC.md`). `Utf8View`: a borrowed run with the fact `utf8(self.data, self.len)`, held until its bytes are written (see `doc/LOGIC.md`). `Utf8View::validate(text: str) -> Result<Utf8View, str>` checks at run time; `starts(at)` says whether a scalar starts there; `before(to)` and `after(from)` need a proven boundary, `try_before` and `try_after` check it; `as_str` |
-| `std::iter` | `pipe(items)` wraps any `Iterator` in a `Pipe`, itself an `Iterator`, whose methods chain: `map(f)`, `filter(f)` and `zip(other)` are lazy; `find(f)`, `position(f)`, `any(f)`, `all(f)`, `fold(start, f)`, `count()`, `sum()` and `collect()` (a `Vec<I::Item>`) run it. `filter` and `find` hand their function a `&` to the item, the others the item: `pipe(values.iter()).filter(fn(item: & &const usize) -> bool { **item > 3 }).map(fn(item: &const usize) -> usize { *item * 2 }).sum()`. Also `fold(items, start, f)` over any `Iterator` with any `Call<(A, I::Item), A>`; `count(items)`. The rest are still built once from types and a named function: `collect(I, U, f)`, `max_of(I, U, f)`, and `collect_with`, `sum_with`, `count_with`, whose function takes a context first. `const ranges = collect(Split, Range, Range::parse);` |
+| `std::iter` | `fold(items, start, f)` over any `Iterator` with any `Call<(A, I::Item), A>`; `count(items)`. The rest are still built once from types and a named function: `collect(I, U, f)`, `max_of(I, U, f)`, and `collect_with`, `sum_with`, `count_with`, whose function takes a context first. `const ranges = collect(Split, Range, Range::parse);` |
 | `std::call`, `std::bound` | `Call<A, R>`, and `bind(f, context)`: `f` with its first argument kept |
-| `std::iterator` | `Iterator`: `type Item;` and `next() -> Option(Item)`, implemented by `Split`, `SplitStr` and `VecIter<T>` |
+| `std::iterator` | `Iterator`: `type Item;` and `next() -> Option(Item)`, implemented by `Split`, `SplitStr` and `VecIter<T>`. Every iterator has the trait's own methods, which chain: `map(f)`, `filter(f)` and `zip(other)` are lazy (`Mapped`, `Filtered`, `Zipped`, iterators themselves); `find(f)`, `position(f)`, `any(f)`, `all(f)`, `fold(start, f)`, `count()`, `sum()` and `collect()` (a `Vec<Item>`) run it. Each takes any `Call`. `filter` and `find` hand their function a `&` to the item, the others the item: `values.iter().filter(fn(item: & &const usize) -> bool { **item > 3 }).map(fn(item: &const usize) -> usize { *item * 2 }).sum()` |
 | `std::pairs` | `Pairs::below(n)`: every `Pair` of indices `first < second < n` |
 | `std::grid`, `std::cell` | `Grid<T>`, or `Grid<T, A>` in another allocator: `filled`, `grid[cell]`. `Cell`: `column`, `row`, `left`, `right`, `above`, `below` |
 | `std::map` | `HashMap(K, V)`: `insert`, `get`, `contains`, `map[&key]`; `get_or_insert(key, value)` probes once, returning the value already there or none after inserting. `K` needs `hash` and `eq` |

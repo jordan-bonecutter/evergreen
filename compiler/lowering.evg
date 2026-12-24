@@ -83,6 +83,7 @@ type Lowering = struct {
     conformed: usize;
     adopted: usize;
     relays: HashMap(usize, usize);
+    implemented: HashMap(usize, usize);
     generalized: HashMap(usize, bool);
     waiting: Vec(usize);
     used: bool;
@@ -179,6 +180,7 @@ impl Lowering {
             conformed: 0,
             adopted: 0,
             relays: HashMap(usize, usize)::new(),
+            implemented: HashMap(usize, usize)::new(),
             generalized: HashMap(usize, bool)::new(),
             waiting: Vec(usize)::new(),
             used: false,
@@ -559,6 +561,7 @@ impl Lowering {
 
     mut method& meet(ty: usize, wanted: usize, at: usize) {
         let instance = self.evaluator.instance(wanted, ty);
+        self.implemented.insert(instance, wanted);
         let list = self.evaluator.scopes.tables.try_index(self.evaluator.scopes.all.try_index(instance).unwrap().table).unwrap().list;
         let apart = self.evaluator.types.all.try_index(ty).unwrap().subs != 0;
         for index in 0..self.evaluator.tree.count(list) {
@@ -570,6 +573,10 @@ impl Lowering {
                 continue;
             }
             let declared = self.evaluator.function(Function::of(&node).declaration, instance);
+            if self.is_generic(declared) {
+                self.provided(ty, wanted, declared, at);
+                continue;
+            }
             let found = self.evaluator.method_named(ty, self.name(declared), at);
             if apart && self.evaluator.sub_method(ty, wanted, self.name(declared), at).is_some() {
                 found = self.evaluator.sub_method(ty, wanted, self.name(declared), at);
@@ -581,8 +588,23 @@ impl Lowering {
             if found.unwrap() != declared {
                 self.matches(declared, found.unwrap(), wanted);
                 self.relays.insert(declared, found.unwrap());
+                self.request(declared);
             }
-            self.request(declared);
+        }
+    }
+
+    mut method& provided(ty: usize, wanted: usize, declared: usize, at: usize) {
+        self.bodied(declared, wanted);
+        let found = self.evaluator.method_named(ty, self.name(declared), at);
+        if found.is_some() && found.unwrap() != declared {
+            self.fail(self.evaluator.tree.declarations.try_index(self.evaluator.functions.try_index(found.unwrap()).unwrap().declaration).unwrap().at, "`{self.show(wanted)}` gives `{self.name(declared)}` its body for every type, so `{self.show(ty)}` does not write its own");
+        }
+    }
+
+    mut method& bodied(declared: usize, trait: usize) {
+        let inner = self.evaluator.templated(declared);
+        if inner.is_none() || self.evaluator.tree.declarations.try_index(inner.unwrap()).unwrap().body == NONE {
+            self.fail(self.evaluator.tree.declarations.try_index(self.evaluator.functions.try_index(declared).unwrap().declaration).unwrap().at, "`{self.name(declared)}` takes type parameters, so `{self.show(trait)}` gives its body");
         }
     }
 
@@ -1702,7 +1724,9 @@ impl Lowering {
             let template = self.evaluator.templates.get(&inner);
             if template.is_some() && self.is_generic(*template.unwrap()) {
                 let found = *self.evaluator.functions.try_index(*template.unwrap()).unwrap();
-                self.abstracted(found.declaration, found.scope);
+                let within = self.implemented.get(&found.scope);
+                let at = self.evaluator.tree.declarations.try_index(found.declaration).unwrap().at;
+                self.abstracted(found.declaration, if within.is_some() { self.evaluator.any(*within.unwrap(), at) } else { found.scope });
             }
             inner = self.evaluator.scopes.all.try_index(inner).unwrap().parent;
         }
@@ -1714,7 +1738,10 @@ impl Lowering {
         while inner != 0 {
             let scope = *self.evaluator.scopes.all.try_index(inner).unwrap();
             let run = self.evaluator.templates.contains(&inner);
-            if scope.instance || (run && !self.is_generic(*self.evaluator.templates.get(&inner).unwrap())) {
+            if run && !self.is_generic(*self.evaluator.templates.get(&inner).unwrap()) {
+                return false;
+            }
+            if scope.instance && self.differs(inner, function, canonical) {
                 return false;
             }
             let fresh = self.evaluator.marks.contains(&inner) && !*self.evaluator.marks.get(&inner).unwrap();
@@ -1724,15 +1751,24 @@ impl Lowering {
             let local = if run { scope.locals } else { 0 };
             while local != 0 {
                 let value = self.evaluator.scopes.locals.try_index(local).unwrap().value;
-                if value.kind != Value::TYPE || self.kind(value.id()) == TypeInfo::UNION || self.sharing(value.id()) || self.gives_other(value.id()) {
+                if self.varies(value) {
                     return false;
                 }
                 local = self.evaluator.scopes.locals.try_index(local).unwrap().next;
             }
-            found = found || run;
+            found = found || run || scope.instance;
             inner = scope.parent;
         }
         found
+    }
+
+    mut method& differs(instance: usize, function: usize, canonical: bool) -> bool {
+        let own = self.evaluator.implementor(instance);
+        self.relays.get(&function).is_some() || self.varies(Value::of_type(own)) || (canonical && !self.evaluator.types.all.try_index(own).unwrap().abstract)
+    }
+
+    mut method& varies(value: Value) -> bool {
+        value.kind != Value::TYPE || self.kind(value.id()) == TypeInfo::UNION || self.sharing(value.id()) || self.gives_other(value.id())
     }
 
     mut method& gives_other(ty: usize) -> bool {
@@ -1773,7 +1809,9 @@ impl Lowering {
         let made = self.evaluator.abstract(declaration, scope, 0);
         if made.kind == Value::FUNCTION {
             self.want(made.id());
-        } else if made.kind == Value::TYPE && self.kind(made.id()) != TypeInfo::TRAIT {
+        } else if made.kind == Value::TYPE && self.kind(made.id()) == TypeInfo::TRAIT {
+            self.once(made.id());
+        } else if made.kind == Value::TYPE {
             self.sweep(self.evaluator.types.all.try_index(made.id()).unwrap().scope);
             let only = self.evaluator.types.all.try_index(made.id()).unwrap().only;
             if only != 0 {
@@ -1793,6 +1831,31 @@ impl Lowering {
             }
         }
         self.used = used;
+    }
+
+    mut method& once(trait: usize) {
+        let home = self.evaluator.types.all.try_index(trait).unwrap().scope;
+        let list = self.evaluator.scopes.tables.try_index(self.evaluator.scopes.all.try_index(home).unwrap().table).unwrap().list;
+        let instance = self.evaluator.any(trait, self.evaluator.scopes.all.try_index(home).unwrap().at);
+        let used = self.used;
+        for index in 0..self.evaluator.tree.count(list) {
+            let node = *self.evaluator.tree.nodes.try_index(self.evaluator.tree.item(list, index)).unwrap();
+            if node.kind == FUNCTION {
+                self.inherited(Function::of(&node).declaration, instance, trait);
+            }
+        }
+        self.used = used;
+    }
+
+    mut method& inherited(declaration: usize, instance: usize, trait: usize) {
+        let found = *self.evaluator.tree.declarations.try_index(declaration).unwrap();
+        if found.generic {
+            self.bodied(self.evaluator.function(declaration, instance), trait);
+            self.abstracted(declaration, instance);
+        } else if found.body != NONE {
+            self.used = !self.evaluator.owned(instance);
+            self.want(self.evaluator.function(declaration, instance));
+        }
     }
 
     mut method& want(id: usize) {
@@ -1825,7 +1888,10 @@ impl Lowering {
                 }
             } else if node.kind == CONST {
                 let value = self.evaluator.slot(scope, index, Let::of(&node).name, node.at);
-                if value.kind == Value::TYPE && self.evaluator.types.all.try_index(value.id()).unwrap().kind != TypeInfo::TRAIT && self.evaluator.scopes.all.try_index(self.evaluator.types.all.try_index(value.id()).unwrap().scope).unwrap().parent == scope {
+                let within = value.kind == Value::TYPE && self.evaluator.scopes.all.try_index(self.evaluator.types.all.try_index(value.id()).unwrap().scope).unwrap().parent == scope;
+                if within && self.kind(value.id()) == TypeInfo::TRAIT {
+                    self.once(value.id());
+                } else if within {
                     self.sweep(self.evaluator.types.all.try_index(value.id()).unwrap().scope);
                 }
             }
