@@ -144,6 +144,10 @@ impl Parser {
             self.sources.fail(self.tree.nodes.try_index(named).unwrap().at, "`impl {name}` needs `type {name} = struct` above it in this file");
         }
         let fixed = self.fixed(&names, self.declared(items, name, false), self.declared(items, name, true), given, name);
+        while self.eat("where") {
+            fixed.push(self.bare());
+            fixed.push(self.tree.add(Node { kind: BOOLEAN, at: node.at, payload: Flag { value: true } }));
+        }
         if fixed.len > 1 {
             if found.kind != STRUCT {
                 self.sources.fail(self.tree.nodes.try_index(named).unwrap().at, "only the `impl` of a struct names some of its instances");
@@ -1016,6 +1020,9 @@ impl Parser {
             inferred = self.tree.list(&wanted);
         }
         let result: usize = if self.eat("->") { self.bare() } else { NONE };
+        if result != NONE {
+            self.counted(result);
+        }
         let requires = Vec(usize)::new();
         let ensures = Vec(usize)::new();
         let same = Vec(usize)::new();
@@ -1072,16 +1079,46 @@ impl Parser {
             return false;
         }
         let base = self.tree.nodes.try_index(Access::of(left).base).unwrap();
-        if base.kind != NAME {
+        self.names(Access::of(left).base, names) || (base.kind == NAME && Named::of(base).name == "Self" && self.names(Binary::of(node).right, names))
+    }
+
+    method& names(node: usize, names: &Vec(usize)) -> bool {
+        let found = self.tree.nodes.try_index(node).unwrap();
+        if found.kind != NAME {
             return false;
         }
         for i in 0..names.len {
             let named = self.tree.nodes.try_index(*names.index(i)).unwrap();
-            if named.kind == BINDING && Binding::of(named).name == Named::of(base).name {
+            if named.kind == BINDING && Binding::of(named).name == Named::of(found).name {
                 return true;
             }
         }
         false
+    }
+
+    method& counted(annotation: usize) {
+        let node = *self.tree.nodes.try_index(annotation).unwrap();
+        if node.kind == BORROW {
+            self.counted(Borrow::of(&node).operand);
+        }
+        if node.kind == BINARY {
+            self.counted(Binary::of(&node).left);
+            self.counted(Binary::of(&node).right);
+        }
+        if node.kind != CALL {
+            return;
+        }
+        let call = Call::of(&node);
+        let callee = *self.tree.nodes.try_index(call.callee).unwrap();
+        let stated = callee.kind != NAME || Named::of(&callee).name != "array_head";
+        for i in 0..self.tree.count(call.arguments) {
+            let argument = self.tree.expect(self.tree.item(call.arguments, i), BINDING);
+            stated = stated || Binding::of(&argument).name == "n";
+            self.counted(Binding::of(&argument).value);
+        }
+        if !stated {
+            self.sources.fail(callee.at, "an `array_head` in a signature or a field says how many items it has: `array_head(T, n: ideal len)`");
+        }
     }
 
     mut method& parameter() -> usize {
@@ -1089,6 +1126,7 @@ impl Parser {
         let word = self.word();
         self.expect(":");
         let annotation = self.expression();
+        self.counted(annotation);
         self.tree.add(Node { kind: BINDING, at: at, payload: Binding { name: word.text, value: annotation, code: word.symbol.code } })
     }
 
@@ -1108,6 +1146,7 @@ impl Parser {
             self.fielding = true;
             let annotation = self.expression();
             self.fielding = false;
+            self.counted(annotation);
             fields.push(self.tree.add(Node { kind: BINDING, at: at, payload: Binding { name: name, value: annotation, code: Symbol::of(name).code } }));
             self.expect(";");
         }

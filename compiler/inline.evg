@@ -37,11 +37,12 @@ impl Inline {
         let callers = Vec(Option(usize))::filled(Option(usize)::none(), program.routines.len);
         let shared = Vec(bool)::filled(false, program.routines.len);
         let returns = Vec(bool)::new();
+        let reached = reachable(program);
         for i in 0..program.routines.len {
             returns.push(program.routines[i].returns());
             let insts = &program.routines[i].insts;
             for j in 0..insts.len {
-                if insts[j].kind == Inst::CALL {
+                if insts[j].kind == Inst::CALL && *reached.try_index(i).unwrap() {
                     let callee = insts[j].number;
                     *sites.try_index(callee).unwrap() += 1;
                     let first = *callers.try_index(callee).unwrap();
@@ -97,6 +98,11 @@ impl Inline {
     method& alone(index: usize) -> bool {
         let caller = *self.callers.try_index(index).unwrap();
         caller.is_some() && caller.unwrap() != index && !*self.shared.try_index(index).unwrap()
+    }
+
+    method& inherited(spliced: usize, callee: usize) -> bool {
+        let caller = *self.callers.try_index(callee).unwrap();
+        self.looping.len != 0 && *self.looping.last() && *self.states.try_index(callee).unwrap() == HOT && *self.sites.try_index(callee).unwrap() == 1 && *self.sites.try_index(spliced).unwrap() == 1 && caller.is_some() && caller.unwrap() == spliced
     }
 
     method& leaf(index: usize) -> bool {
@@ -170,6 +176,11 @@ impl Inline {
                 self.copy(call.to, inst.from, inst.size);
                 self.output.push(Inst::branch(depth));
             } else if inst.kind == Inst::CALL && self.roomy && *self.states.try_index(inst.number).unwrap() == LEAF {
+                let outer = self.places.take();
+                self.splice(inst);
+                self.places = outer;
+            } else if inst.kind == Inst::CALL && self.inherited(call.number, inst.number) {
+                *self.called.try_index(inst.number).unwrap() = false;
                 let outer = self.places.take();
                 self.splice(inst);
                 self.places = outer;
@@ -270,4 +281,23 @@ impl Inline {
             }
         }
     }
+}
+
+fn reachable(program: &Program) -> Vec(bool) {
+    let reached = Vec(bool)::filled(false, program.routines.len);
+    let work = Vec(usize)::new();
+    *reached.try_index(0).unwrap() = true;
+    work.push(0);
+    while work.len != 0 {
+        let index = work.pop().unwrap();
+        let insts = &program.routines.try_index(index).unwrap().insts;
+        for j in 0..insts.len {
+            let callee = insts[j].number;
+            if insts[j].kind == Inst::CALL && !*reached.try_index(callee).unwrap() {
+                *reached.try_index(callee).unwrap() = true;
+                work.push(callee);
+            }
+        }
+    }
+    reached
 }

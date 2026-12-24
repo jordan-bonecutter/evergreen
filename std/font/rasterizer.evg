@@ -1,0 +1,97 @@
+use std::font::coverage::Coverage;
+use std::font::floor::ceil;
+use std::font::floor::floor;
+use std::font::font::Font;
+use std::font::outline::Outline;
+use std::font::placement::Placement;
+
+type Rasterizer = struct {
+    outline: Outline;
+    coverage: Coverage;
+};
+
+impl Rasterizer {
+    fn new() -> Self {
+        Self { outline: Outline::new(), coverage: Coverage::new() }
+    }
+
+    mut method& render(font: &Font, glyph: u16, size: f32) -> Option<Placement> {
+        if !font.outline(glyph, &mut self.outline) || self.outline.points.len == 0 {
+            return Option<Placement>::none();
+        }
+        let scale = size / font.units;
+        let first = self.outline.points[0];
+        let low_x = first.x;
+        let high_x = first.x;
+        let low_y = first.y;
+        let high_y = first.y;
+        for point in self.outline.points.iter() {
+            low_x = low_x.min(point.x);
+            high_x = high_x.max(point.x);
+            low_y = low_y.min(point.y);
+            high_y = high_y.max(point.y);
+        }
+        let left = floor(low_x * scale);
+        let top = ceil(high_y * scale);
+        let width = (ceil(high_x * scale) - left) as usize;
+        let height = (top - floor(low_y * scale)) as usize;
+        if width == 0 || height == 0 || !self.coverage.reset(width, height) {
+            return Option<Placement>::none();
+        }
+        let start: usize = 0;
+        for end in self.outline.ends.iter() {
+            if *end < start || *end >= self.outline.points.len {
+                return Option<Placement>::none();
+            }
+            self.contour(start, *end, scale, left, top);
+            start = *end + 1;
+        }
+        Option<Placement>::some(Placement { left: left as i32, top: top as i32, width: width, height: height })
+    }
+
+    mut method& contour(start: usize, end: usize, scale: f32, left: f32, top: f32) where start <= end && end < self.outline.points.len {
+        let first = self.outline.points[start];
+        let last = self.outline.points[end];
+        let begin_x = first.x;
+        let begin_y = first.y;
+        if !first.on {
+            begin_x = if last.on { last.x } else { 0.5 * (first.x + last.x) };
+            begin_y = if last.on { last.y } else { 0.5 * (first.y + last.y) };
+        }
+        let x = begin_x * scale - left;
+        let y = top - begin_y * scale;
+        let opened = x;
+        let closed = y;
+        let bent = false;
+        let control_x: f32 = 0.0;
+        let control_y: f32 = 0.0;
+        for at in start..end + 1 {
+            let point = self.outline.points[at];
+            let next_x = point.x * scale - left;
+            let next_y = top - point.y * scale;
+            if point.on && bent {
+                self.coverage.curve(x, y, control_x, control_y, next_x, next_y);
+            } else if point.on {
+                self.coverage.line(x, y, next_x, next_y);
+            } else if bent {
+                let middle_x = 0.5 * (control_x + next_x);
+                let middle_y = 0.5 * (control_y + next_y);
+                self.coverage.curve(x, y, control_x, control_y, middle_x, middle_y);
+                x = middle_x;
+                y = middle_y;
+            }
+            if point.on {
+                x = next_x;
+                y = next_y;
+            }
+            bent = !point.on;
+            control_x = next_x;
+            control_y = next_y;
+        }
+        if bent {
+            self.coverage.curve(x, y, control_x, control_y, opened, closed);
+        } else {
+            self.coverage.line(x, y, opened, closed);
+        }
+    }
+}

@@ -1,3 +1,5 @@
+use std::result::Result;
+
 fn empty() -> never {
     abort("this Option is empty")
 }
@@ -52,6 +54,46 @@ impl<T> Option<T> {
         fallback
     }
 
+    method map<U, F: Call<T, U>>(f: F) -> Option<U> ensures result.present == self.present {
+        if self.present {
+            return Option<U>::some(f(self.value as T));
+        }
+        let empty = self.value as ();
+        Option<U>::none()
+    }
+
+    method and_then<U, F: Call<T, Option<U>>>(f: F) -> Option<U> ensures !self.present => !result.present {
+        if self.present {
+            return f(self.value as T);
+        }
+        let empty = self.value as ();
+        Option<U>::none()
+    }
+
+    method or_else<F: Call<(), Option<T>>>(f: F) -> Option<T> ensures self.present => result.present {
+        if self.present {
+            return self;
+        }
+        let empty = self.value as ();
+        f()
+    }
+
+    method or_with<F: Call<(), T>>(f: F) -> T {
+        if self.present {
+            return self.value as T;
+        }
+        let empty = self.value as ();
+        f()
+    }
+
+    method ok_or<E>(error: E) -> Result<T, E> ensures result.ok == self.present {
+        if self.present {
+            return Result<T, E>::ok(self.value as T);
+        }
+        let empty = self.value as ();
+        Result<T, E>::err(error)
+    }
+
     mut method& take() -> T where self.present ensures !self.present {
         update self.tagged with {
             !self.present;
@@ -62,7 +104,9 @@ impl<T> Option<T> {
             value
         }
     }
+}
 
+impl<T> Option<T> where needs_drop(T) {
     method drop() {
         if self.present {
             let dropped = self.value as T;

@@ -32,11 +32,21 @@ arguments, or none, the call and the `call` it reaches are brought together:
 tuple apart when `f` is a function of two. No tuple is made when a function
 or a closure of two is given two arguments.
 
-A generic function is called without its type arguments when they can be
-told from the arguments: each parameter's annotation is matched against the
-argument's type, then each bound against what the type claims, so
-`F: Call<(A, T), A>` tells `A` from `F`. A bare number waits until the rest
-is known.
+A generic function or method is called without its type arguments when they
+can be told from the arguments: each parameter's annotation is matched
+against the argument's type, then each bound against what the type claims,
+again and again until nothing new is learned, so `F: Call<(A, T), A>` tells
+`A` from `F`. A bare number waits until the rest is known. A method's own
+type's parameters are known from the receiver, and its arguments are made
+into a tuple or taken apart as for any method: `bound.and_then(announced)`,
+`some.map(fn(value: usize) -> usize { value * by })`.
+
+What is refused: a parameter no argument or bound mentions (`` `U` cannot be
+told from the arguments; write `made<...>(...)` ``); a number that is all
+there is to tell a parameter by (`this number needs a type`), since what the
+result is assigned to tells nothing; and two arguments that disagree, where
+the first one decides and the second is the error (`` expected `u8`, found
+`bool` ``).
 
 ```evg
 fn fold<I: Iterator, A, F: Call<(A, I::Item), A>>(items: I, start: A, f: F) -> A
@@ -185,8 +195,7 @@ Everything else is a struct's:
    `where A::Out == B::Out` says two of them are the same. See
    `doc/RESULTS.md`.
 4. **Bounds on an `impl`** are refused; they go on the type.
-5. **A generic method** still needs its type arguments: `x.m<A>(y)`.
-6. A trait with an `ensures` on `call`, given a named function that has none
+5. A trait with an `ensures` on `call`, given a named function that has none
    of its own, is refused: where the generic is used when the call hands
    over or returns something that lends, because that use is still verified
    against the function's own contract, and otherwise at the function,

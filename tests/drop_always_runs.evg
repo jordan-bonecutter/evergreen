@@ -1,0 +1,99 @@
+use std::result::Result;
+
+type Loud = struct {
+    id: u64;
+};
+
+impl Loud {
+    method drop() {
+        print("drop {self.id}\n");
+    }
+}
+
+type Holder = struct {
+    loud: Loud;
+    count: u64;
+};
+
+type Tagged = struct {
+    wide: bool;
+    value: u8 | u16;
+} where {
+    fact tagged = (self.wide => typeof(self.value) == u16) && (!self.wide => typeof(self.value) == u8);
+};
+
+impl Tagged {
+    method drop() {
+        print("drop tagged {self.wide}\n");
+        if self.wide {
+            let gone = self.value as u16;
+        } else {
+            let gone = self.value as u8;
+        }
+    }
+}
+
+fn scope() {
+    let ended = Loud { id: 1 };
+    print("scope\n");
+}
+
+fn overwrite() {
+    let written = Loud { id: 2 };
+    written = Loud { id: 3 };
+    print("overwrite\n");
+}
+
+fn field() {
+    let holder = Holder { loud: Loud { id: 4 }, count: 0 };
+    holder.loud = Loud { id: 5 };
+    print("field\n");
+}
+
+fn vector() {
+    let all = Vec<Loud>::new();
+    all.push(Loud { id: 6 });
+    all.push(Loud { id: 7 });
+    all.push(Loud { id: 8 });
+    let last = all.pop();
+    all.truncate(1);
+    print("vector\n");
+}
+
+fn option() {
+    let held = Option<Loud>::some(Loud { id: 9 });
+    let empty = Option<Loud>::none();
+    let taken = Option<Loud>::some(Loud { id: 10 }).unwrap();
+    let nested = Option<Option<Loud>>::some(Option<Loud>::some(Loud { id: 11 }));
+    held = Option<Loud>::some(Loud { id: 12 });
+    print("option\n");
+}
+
+fn result() {
+    let fine = Result<Loud, u8>::ok(Loud { id: 13 });
+    let failed = Result<u8, Loud>::err(Loud { id: 14 });
+    let number = Result<u8, Loud>::ok(15);
+    print("result\n");
+}
+
+fn tagged() {
+    let narrow = Tagged { wide: false, value: 1 as u8 };
+    let inside = Option<Tagged>::some(Tagged { wide: true, value: 2 as u16 });
+    print("tagged\n");
+}
+
+fn main() {
+    scope();
+    overwrite();
+    field();
+    vector();
+    option();
+    result();
+    tagged();
+    let plain = Option<u64>::some(4);
+    let copy = plain;
+    let both = Result<u8, u16>::err(5);
+    let again = both;
+    print("{plain.unwrap()} {copy.unwrap()} {both.ok} {again.ok}\n");
+    print("{needs_drop(Option<u64>)} {needs_drop(Result<u8, u16>)} {needs_drop(Option<Option<u64>>)} {needs_drop(Tagged)} {needs_drop(Option<Tagged>)} {needs_drop(Result<u8, Loud>)}\n");
+}

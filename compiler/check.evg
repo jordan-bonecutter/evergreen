@@ -87,7 +87,7 @@ impl Check {
         self.moves.clear();
         for i in 0..self.lowering.program.routines.try_index(index).unwrap().slots.len {
             let slot = *self.lowering.program.routines.try_index(index).unwrap().slots.try_index(i).unwrap();
-            let own = slot.incoming.is_some() && self.member_of(scope, self.lowering.evaluator.types.all.try_index(slot.ty).unwrap().scope);
+            let own = slot.incoming.is_some() && self.member_of(scope, slot.ty);
             let parts = self.lowering.ownership.parts(self.lowering.evaluator, slot.ty, own, slot.at);
             if parts.count != 0 {
                 self.owners.push(i);
@@ -113,12 +113,17 @@ impl Check {
         }
     }
 
-    method& member_of(function: usize, ty: usize) -> bool {
+    mut method& member_of(function: usize, ty: usize) -> bool {
+        let home = self.lowering.evaluator.types.all.try_index(ty).unwrap().scope;
         let scope = function;
-        while scope != ty && scope != 0 && self.lowering.evaluator.scopes.all.try_index(scope).unwrap().table == 0 {
+        while scope != home && scope != 0 && self.lowering.evaluator.scopes.all.try_index(scope).unwrap().table == 0 {
             scope = self.lowering.evaluator.scopes.all.try_index(scope).unwrap().parent;
         }
-        ty != 0 && scope == ty
+        let narrow = self.lowering.evaluator.narrowed(ty);
+        while narrow != scope && narrow != home && narrow != 0 {
+            narrow = self.lowering.evaluator.scopes.all.try_index(narrow).unwrap().parent;
+        }
+        home != 0 && scope != 0 && (scope == home || scope == narrow)
     }
 
     mut method& assemble() {
@@ -384,9 +389,27 @@ impl Check {
                     self.dropped(place.slot, i, at);
                 }
                 *self.live.try_index(*self.starts.try_index(place.slot).unwrap() + i).unwrap() = true;
+            } else if leaf.overlaps(place.offset, size) && *self.live.try_index(*self.starts.try_index(place.slot).unwrap() + i).unwrap() {
+                self.replaced(place, size, leaf, at);
             }
         }
         self.attach(index, start);
+    }
+
+    mut method& replaced(place: Place, size: usize, whole: Leaf, at: usize) {
+        let parts = self.lowering.ownership.parts(self.lowering.evaluator, whole.ty, true, at);
+        for i in 0..parts.count {
+            let part = self.leaf(parts, i);
+            let inner = Leaf { offset: whole.offset + part.offset, size: part.size, ty: part.ty };
+            if inner.within(place.offset, size) || (inner.offset == place.offset && self.kind(inner.ty) == TypeInfo::UNION) {
+                if self.kind(inner.ty) == TypeInfo::OWNED {
+                    self.fail(at, "{self.named(place.slot)} holds an `owned` pointer that is never released");
+                }
+                self.ended(Place { slot: place.slot, offset: inner.offset }, inner.size, inner.ty, at, false);
+            } else if inner.overlaps(place.offset, size) {
+                self.replaced(place, size, inner, at);
+            }
+        }
     }
 
     mut method& built(place: Place, size: usize) {

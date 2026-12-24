@@ -87,8 +87,8 @@ impl Homes {
     mut method& assign(routine: &Routine, arguments: &Vec(Sized), count: usize, all: usize) {
         self.survey(routine, arguments);
         if self.loops.len != 0 {
-            self.nest(routine);
-            self.carry(routine, arguments);
+            let candidates = self.nest(routine);
+            self.carry(routine, arguments, &candidates);
         }
         self.widen();
         self.doom(routine);
@@ -258,14 +258,25 @@ impl Homes {
         home.width != 0 && home.first == at && home.last == at + 1
     }
 
-    mut method& nest(routine: &Routine) {
-        self.openers.clear();
+    mut method& nest(routine: &Routine) -> Vec(usize) {
+        self.openers = Vec(usize)::filled(UNSEEN, routine.insts.len);
         self.earliest = Vec(usize)::filled(UNSEEN, routine.insts.len);
         self.arms = Vec(usize)::filled(UNSEEN, routine.insts.len);
-        for at in 0..routine.insts.len {
-            let inst = routine.insts.index(at);
+        let candidates = Vec(usize)::new();
+        let low = routine.insts.len;
+        let high: usize = 0;
+        for i in 0..self.loops.len {
+            low = usize::min(low, self.loops[i].start);
+            high = usize::max(high, self.loops[i].start + self.loops[i].count);
+        }
+        for at in low..high {
+            let inst = routine.insts.try_index(at).unwrap();
             let kind = inst.kind;
-            self.openers.push(if self.opened.len == 0 { UNSEEN } else { *self.opened.last() });
+            *self.openers.try_index(at).unwrap() = if self.opened.len == 0 { UNSEEN } else { *self.opened.last() };
+            let written = self.slots.try_index(inst.to.slot);
+            if written.is_some() && written.unwrap().first == at {
+                candidates.push(inst.to.slot);
+            }
             if kind == Inst::BRANCH && inst.number < self.opened.len {
                 let target = self.earliest.try_index(*self.opened.try_index(self.opened.len - 1 - inst.number).unwrap()).unwrap();
                 *target = usize::min(*target, at);
@@ -284,13 +295,16 @@ impl Homes {
             }
         }
         self.opened.clear();
+        candidates
     }
 
-    mut method& carry(routine: &Routine, arguments: &Vec(Sized)) {
-        for slot in 0..self.slots.len {
-            let first = self.slots[slot].first;
-            let last = self.slots[slot].last;
-            if self.slots[slot].width == 0 || first >= last || *self.openers.try_index(first).unwrap() == UNSEEN || last <= self.arm(first) {
+    mut method& carry(routine: &Routine, arguments: &Vec(Sized), candidates: &Vec(usize)) {
+        for i in 0..candidates.len {
+            let slot = candidates[i];
+            let home = self.slots.try_index(slot).unwrap();
+            let first = home.first;
+            let last = home.last;
+            if home.width == 0 || first >= last || *self.openers.try_index(first).unwrap() == UNSEEN || last <= self.arm(first) {
                 continue;
             }
             let start = *self.openers.try_index(first).unwrap();
@@ -300,8 +314,10 @@ impl Homes {
                 depth += 1;
             }
             if start != UNSEEN && depth != 0 && self.unwritten(routine, arguments, slot, first, last, start, depth) {
-                self.slots[slot].first = start;
-                self.slots[slot].last = *self.arms.try_index(start).unwrap();
+                let end = *self.arms.try_index(start).unwrap();
+                let carried = self.slots.try_index(slot).unwrap();
+                carried.first = start;
+                carried.last = end;
             }
         }
     }

@@ -389,7 +389,8 @@ module.exports = grammar({
 
     trustme: (_) => 'trustme',
 
-    // `impl Name`, `impl<T> Name<T>`, `impl Trait for Name` and `impl !Copy for Name`.
+    // `impl Name`, `impl<T> Name<T>`, `impl Trait for Name`, `impl !Copy for Name`
+    // and `impl<T> Name<T> where needs_drop(T)`.
     impl_block: ($) => seq(
       'impl',
       optional(field('type_parameters', $.type_parameters)),
@@ -401,6 +402,7 @@ module.exports = grammar({
       )),
       field('name', $.identifier),
       optional(field('type_arguments', $.type_arguments)),
+      repeat($.requires_clause),
       field('body', $.member_list),
     ),
 

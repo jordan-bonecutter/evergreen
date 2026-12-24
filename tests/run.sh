@@ -15,6 +15,13 @@ for source in tests/*.evg; do
 		failed=1
 	fi
 done
+for source in tests/check/*.evg; do
+	name=$(basename "$source" .evg)
+	if ! "$compiler" "$source" --check -o "$out/check_$name" || ! "$out/check_$name" | cmp -s - "tests/check/$name.out"; then
+		echo "FAIL check/$name"
+		failed=1
+	fi
+done
 for source in tests/reject/*.evg; do
 	name=$(basename "$source" .evg)
 	if "$compiler" "$source" -o "$out/$name" 2>&1 | cmp -s - "tests/reject/$name.err"; then

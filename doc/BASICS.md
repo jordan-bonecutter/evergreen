@@ -82,6 +82,19 @@ instance: `impl<T> Small for Pair<T, u8>` and `impl<U> Small for Pair<u16,
 U>` are refused at the second, which names `Pair<u16, u8>`. `!Copy` is for
 every instance or none.
 
+An `impl` header may end in `where`, and its members are then for the
+instances where the condition holds. The condition asks `needs_drop` only:
+
+```evg
+impl<T> Option<T> where needs_drop(T) {
+    method drop() { ... }
+}
+```
+
+`Option<u64>` has no `drop` and is `Copy`; `Option<String>` has one.
+`Result` says `where needs_drop(T) || needs_drop(E)`. With a trait, `impl<T>
+Drop for Slot<T> where needs_drop(T)`, another impl of that trait is refused.
+
 A trait is a set of members a type may implement:
 
 ```evg
@@ -98,8 +111,13 @@ impl Shape for Square {
 An `impl Trait for Type` sits in the type's file, like any `impl`. Each
 member must have the declared signature, and is proven against the trait's
 contract: the trait's `where` must be enough for it and its `ensures` must
-give the trait's. A member the trait gives a body is inherited. A parameter
-bound `<T: Shape + Other>` is checked wherever the generic is applied.
+give the trait's. A member the trait gives a body is inherited, and an
+`impl` may write its own. The body is checked once, knowing `Self` only as a
+type that implements the trait. It may take type parameters of its own,
+`method& scaled<F: Call<usize, usize>>(by: F) -> usize { by(self.sides()) }`;
+such a member must have its body in the trait, and no `impl` rewrites it. Its
+`where Self::Item == T` names an associated type of whatever implements the
+trait by one of its own parameters. A parameter bound `<T: Shape + Other>` is checked wherever the generic is applied.
 
 Two traits may declare a member of the same name, and a type may implement
 both: each trait's members are in that trait's part of the type. A name only
@@ -151,7 +169,7 @@ argument, or the tuple of them when it has none or several: `fn(a: A, b: B)
 `f.call((a, b))`. An anonymous `fn` may use the locals of the function around
 it: one that is never named again after the `fn` is moved into the closure,
 which then owns it and may outlive the block; one it only reads and can copy
-is copied; any other is borrowed, for writing when the body writes it. Type arguments that the arguments tell may
+is copied; any other is borrowed, for writing when the body writes it. Type arguments that the arguments tell, of a function or a method, may
 be left out. See `doc/LAMBDAS.md`.
 
 A function that writes `-> infer` returns what its body gives, which is how
@@ -183,8 +201,7 @@ each(fn(value: usize) { seen.push(value); total += value; }, 5);
 | `&T`, `&mut T`, `&const T` | borrows; see Perfect references |
 | `owned(T)` | a pointer that owns what it points at |
 | `shared(T)` | one of several pointers that own it together |
-| `array_head(T)` | the first of an unknown number of `T`s; only useful behind a pointer |
-| `array_head(T, n: ideal E)` | the first of `E` `T`s |
+| `array_head(T, n: ideal E)` | the first of `E` `T`s; only useful behind a pointer |
 | `array(T, n)` | `n` `T`s in place |
 | `()`, `never` | nothing; no value at all |
 
@@ -273,8 +290,10 @@ fn sum(data: &array_head(u8, n: ideal len), len: usize) -> usize
 Building the struct, writing either field and calling the function are
 obligations to keep the length true. Behind a union, as in
 `() | owned(array_head(T, n: ideal self.capacity))`, `a.data[i]` also has to
-prove the pointer is there. An `array_head` with no length is indexed only
-inside `by {trustme}`.
+prove the pointer is there. A parameter, a result and a field always say
+`n`. `as &array_head(T)` takes its length from what is cast; with nothing to
+take it from it is written only inside `by {trustme}`, where alone it is
+indexed.
 
 `&a[low..high]` points at an `array_head` of `high - low` items. The
 obligation is `low <= high` and `high` no more than the length:
@@ -373,12 +392,12 @@ its scope's end, an overwrite, a `return` or as a temporary it is an error
 (`` `held` is still `Loud | u64` when its scope ends ``). Say the member
 with `as`, which moves it out (`as ()` too), or move the union on. A struct
 holding one does this in its `drop`, on every path, as `Option` and
-`Result` do. A type needs no drop when it has no `drop` and holds nothing
+`Result` do where their content needs a drop. A type needs no drop when it has no `drop` and holds nothing
 that needs one (numbers, `bool`, `()`, references, `!Copy` types without a
 `drop`, and structs, tuples, arrays and unions of those); a union of such
-members is dropped as nothing. A `drop` that only says what a union field
-holds (`let`s of `self.field as M` under `if self.field`, or a pattern's)
-does nothing then, so `Option<u64>` needs none; any other `drop` is run. An
+members is dropped as nothing. A `drop` you write always runs, whatever the
+fields are, and its type is not `Copy`. The `drop` a pattern generates only
+says the payload, so a pattern whose payloads need no drop needs none. An
 unknown `T` needs one unless it is `Copy` or the generic says `where
 !needs_drop(T)`, which each use proves. A store through a reference to a union
 drops nothing: what the place held is the writer's to know, as in `Vec::pop`.
@@ -654,7 +673,19 @@ number with no expected type is an error; write `let n: u64 = 0;`.
 `platforms/x86_64-linux/` holds the system calls, the entry point and the
 executable header, written the same way. The compiler knows nothing of
 either directory beyond the names it looks up in `machine::machine` and
-`platform::platform`.
+`platform::platform`, and one rule: an operation is declared only under
+`machines/` or `platforms/`, and a platform's operation is *raw*, callable
+only from a `by {trustme}` function, unless it is itself declared
+`by {trustme}` (`doc/LOGIC.md`, "`trustme`"):
+
+```evg
+fn close(fd: isize) -> isize
+    by {trustme}
+    = register_op(system_call(3), operands: [RDI], result: RAX, clobbers: [RCX, R11]);
+```
+ A directory inside a platform narrows it as one
+inside a machine does: `platforms/x86_64-linux/shared/` is a shared object
+that C loads and calls (`doc/ARCHITECTURE.md`, "A shared object").
 
 ## Vectors
 
@@ -814,14 +845,15 @@ and `abort` take a `str`.
 |--------|-------|
 | `std::str` | `str`: borrowed bytes. `len`, `slice` and `after` (proven bounds), `try_slice`, `try_after`, `find`, `find_str`, `cut`, `trim`, `split`, `split_str`, `lines`, `starts_with`, `==`, `<`, `hash`; `until(text, stops)`, `same_ignoring_case`, `is_digit`, `is_space`, `hex_value` |
 | `std::string` | `String`, which is `String<Global>`: owned, growable. `push`, `push_str`, `as_str`; `String<A>::new_in(alloc)` in another allocator |
-| `std::option` | `Option<T>`: `some`, `none`, `is_some`, `unwrap`, `expect`, `or`, `take`, and `get()` where `present`: a `&T` to the payload, writable when the `Option` is (`get().push(x)`, `*o.get() += 1`) |
+| `std::option` | `Option<T>`: `some`, `none`, `is_some`, `unwrap`, `expect`, `or`, `map(f)`, `and_then(f)`, `or_else(f)`, `or_with(f)`, `ok_or(error)` (a `Result`), `take`, and `get()` where `present`: a `&T` to the payload, writable when the `Option` is (`get().push(x)`, `*o.get() += 1`) |
 | `std::vec` | `Vec<T>`, which is `Vec<T, Global>`; `Vec<T, A>` for another `Allocator`, made with `new_in(alloc)` or `with_capacity_in(capacity, alloc)`. `filled`, `push`, `pop`, `v[i]`, `last`, `insert`, `remove`, `swap`, `sort`, `sort_descending`, `sort_by(less)`, `sort_by_key(key)` (stable radix sort on a `u64` key, for `Copy` items), `binary_search`, `sum`, `iter`, `copy`, `dedup`, `==`, `hash` |
 | `std::arena`, `std::id` | `Arena<T>`, a store that only grows, and `Id<T, Store: arena>`, an index into that arena and no other (`Store` is a path to the arena: a local, a parameter, `self.field`). `push(value)` returns the id; `arena[id]` has no test and no proof; `id(at)` where `at < arena.len()` is proven, `try_id(at)`, `len`, `is_empty`, `iter` over the items. Every id: `for i in 0..arena.len() { let id = arena.id(i); }`. See `doc/IDEAL.md` |
 | `std::search` | `partition_point(T, Key, before)`: a binary search of a `Vec(T)` for the first item that is not `before` a key; `partition_point_in(T, A, Key, before)` for a `Vec<T, A>` |
 | `std::utf8` | `prop utf8(bytes, len)`: RFC 3629 from the end, the empty run or a valid run and one more scalar of one to four bytes (`two`, `three`, `four`). `valid(text: str) -> bool ensures result => utf8(text.data, text.len)`, proven; a function that needs it says `where utf8(text.data, text.len)`. Lemma `cut` (a run cut where a scalar starts is valid before the cut, and so are the bytes after it), only its induction (see `doc/LOGIC.md`). `Utf8View`: a borrowed run with the fact `utf8(self.data, self.len)`, held until its bytes are written (see `doc/LOGIC.md`). `Utf8View::validate(text: str) -> Result<Utf8View, str>` checks at run time; `starts(at)` says whether a scalar starts there; `before(to)` and `after(from)` need a proven boundary, `try_before` and `try_after` check it; `as_str` |
 | `std::iter` | `fold(items, start, f)` over any `Iterator` with any `Call<(A, I::Item), A>`; `count(items)`. The rest are still built once from types and a named function: `collect(I, U, f)`, `max_of(I, U, f)`, and `collect_with`, `sum_with`, `count_with`, whose function takes a context first. `const ranges = collect(Split, Range, Range::parse);` |
 | `std::call`, `std::bound` | `Call<A, R>`, and `bind(f, context)`: `f` with its first argument kept |
-| `std::iterator` | `Iterator`: `type Item;` and `next() -> Option(Item)`, implemented by `Split`, `SplitStr` and `VecIter<T>` |
+| `std::range` | `range(low, high)`: a `Range`, the `Iterator` of the `usize` from `low` up to `high`, so a count is a chain: `range(0, rows).map(width).sum()`. `for i in low..high` stays the loop |
+| `std::iterator` | `Iterator`: `type Item;` and `next() -> Option(Item)`, implemented by `Split`, `SplitStr` and `VecIter<T>`. Every iterator has the trait's own methods, which chain: `map(f)`, `filter(f)` and `zip(other)` are lazy (`Mapped`, `Filtered`, `Zipped`, iterators themselves); `find(f)`, `position(f)`, `any(f)`, `all(f)`, `fold(start, f)`, `count()`, `sum()` and `collect()` (a `Vec<Item>`) run it. Each takes any `Call` of the item, so over `values.iter()` a function takes the `&const usize` the iterator gives: `values.iter().filter(fn(item: &const usize) -> bool { *item > 3 }).map(fn(item: &const usize) -> usize { *item * 2 }).sum()`. `filter` and `find` use the item after asking, so theirs is `Copy` (`where Self::Item == T` with `T: Copy`) |
 | `std::pairs` | `Pairs::below(n)`: every `Pair` of indices `first < second < n` |
 | `std::grid`, `std::cell` | `Grid<T>`, or `Grid<T, A>` in another allocator: `filled`, `grid[cell]`. `Cell`: `column`, `row`, `left`, `right`, `above`, `below` |
 | `std::map` | `HashMap(K, V)`: `insert`, `get`, `contains`, `map[&key]`; `get_or_insert(key, value)` probes once, returning the value already there or none after inserting. `K` needs `hash` and `eq` |
@@ -829,6 +861,7 @@ and `abort` take a `str`.
 | `std::alloc` | `Allocator`: `try_allocate(bytes)`, `try_resize(old, wanted)`, `free(old)`, over a `Block` that holds its size; the first two return a `Result`, and `Vec` ends in `out of memory` on a failure. `Global`, the default, has no bytes. `make(T)(value)` puts a value behind an `owned(T)` and `unmake(T)(pointer)` takes it back. See `doc/ALLOCATORS.md` |
 | `std::io` | `print`, `eprint`, `panic` |
 | `std::fs`, `std::env` | `read_file(path)`, `argument(i)` |
+| `std::slice` | `Slice<T>`: a borrowed run and its length, `data` and `len` |
 | `std::zlib::zlib` | `compress(bytes) -> String`, `decompress(stream) -> Option(String)`: zlib streams (RFC 1950/1951) |
 | `std::zeroed` | `zeroed(count) -> Vec(u8)`: `count` zero bytes, written 16 at a time |
 | `std::crc32` | `crc32(bytes) -> u32`: the CRC-32 of zlib and PNG |
@@ -837,7 +870,7 @@ and `abort` take a `str`.
 | `std::jpeg::jpeg` | `decode(file) -> Decoded`: baseline, extended and progressive Huffman JPEG, grey, YCbCr (chroma subsampled by whole factors), RGB, and CMYK or YCCK (YCCK untested: no tool here writes one) converted to RGB as djpeg does, restarts, one or many scans, 8 or 12 bits a sample. A 12-bit file is decoded at 12 bits (32-bit inverse DCT, 16-bit planes) and each sample is shifted down to 8 bits at the end, matching djpeg's 12-bit output shifted right by 4; 12-bit CMYK, arithmetic and lossless files are refused. Chroma is upsampled smoothly and the pixels match libjpeg-turbo's `djpeg -dct int` byte for byte; `decode_replicated(file)` repeats chroma samples instead and matches `djpeg -dct int -nosmooth`. A progressive file whose scans leave coefficients unknown has its blocks smoothed from their neighbours' DC values, as djpeg does |
 | `std::jpeg::encoder` | `encode(&image, quality, halved, coding) -> Encoded`: baseline JPEG, 4:2:0 (`halved`) or 4:4:4, `Coding::STANDARD` or `OPTIMISED` Huffman tables, or `PROGRESSIVE` (libjpeg's default scan script, optimised tables); the same bytes as libjpeg-turbo's `cjpeg -quality q -sample 2x2/1x1 [-optimize | -progressive]`. `Encoded` (`std::image::encoded`) is `Result<String, Error>`: an empty image, one over 65535 a side, or a quality outside 1 to 100 is an `Error`. File bytes go in as a `str` and come out as a `String`, as in `std::png` |
 | `std::image::decoded` | `Decoded` is `Result<Image, Error>`; a damaged file is an `Error` (`"{error}"` says what is wrong), never a panic |
-| `std::result` | `Result<T, E>`: `ok`, `err`, the field `ok`, `unwrap()` where `ok` is proven, `get()` (a `&T` to the payload, writable when the `Result` is) where it is, `error()` where it is not, `expect(message)`, `or_panic()`, `or`. The payloads may own memory and differ in size |
+| `std::result` | `Result<T, E>`: `ok`, `err`, the field `ok`, `unwrap()` where `ok` is proven, `get()` (a `&T` to the payload, writable when the `Result` is) where it is, `error()` where it is not, `expect(message)`, `or_panic()`, `or`, `map(f)`, `map_error(f)`, `and_then(f)`, `or_else(f)`, `or_with(f)`, `to_option()`; each `f` is a `Call` and the member is the `if` it stands for, with no call left. The payloads may own memory and differ in size |
 | `std::read`, `std::write` | traits: `Read::read(into, room)` fills bytes that are already there, `Write::write(bytes)`, `write_all` |
 | `std::buf_reader`, `std::buf_writer` | `BufReader<R>`, or `BufReader<R, A>`: `fill`, `buffered`, `consume`, `read_byte`, `read_until`. `BufWriter<W>`, or `BufWriter<W, A>`: `write`, `flush` |
 | `std::net` | x86_64-linux only. `ipv4::Ipv4`, `socket_addr::SocketAddr` (`parse`), `tcp_listener::TcpListener` (`bind`, `accept`, `local_addr`), `tcp_stream::TcpStream` (`connect`, `Read`, `Write`, `stop_writing`). A socket closes when dropped |
@@ -848,8 +881,10 @@ and `abort` take a `str`.
 | `std::random` | `fill(bytes, count)`: random bytes from the system (`getrandom`, `random_get`); false when it has none |
 | `std::uuid` | `Uuid`: 16 bytes. `parse` (an `Option`; the 8-4-4-4-12 text only), `"{id}"`, `text` (an `array(u8, 36)`), `version`, `variant`, `v4()`, `v7(unix_milliseconds)`, both an `Option`, and `v4_from(random)`, `v7_from(unix_milliseconds, random)`, `unix_milliseconds`, `==`, `<`, `hash` |
 | `std::regex` | `Regex::compile(pattern)`: RE2 syntax on bytes, matched in time linear in the text (Pike VM, leftmost-first). Gives a `Result<Regex, Error>` (`"{error}"` names the fault and its byte). `is_match`, `find` (a `Span`, `span.of(text)`), `captures` (`get(group)`, an `Option(Span)`), `matches` (`for` every match). Literals, `.`, `[a-z]`, `[^…]`, `[[:alpha:]]`, `\d \w \s` and capitals, `\xHH`, `^ $ \A \z \b \B`, `\|`, `( )`, `(?: )`, `* + ? {n} {n,} {n,m}` and lazy `?`. At most 15 groups and 2048 instructions. No Unicode classes, flags or named groups; `.` and classes match one byte, `\xHH` is a byte |
-| `std::ui` | wasm32-web only. `app::App<M>` (`update(message, event)`, `view() -> Node<M>`), `app::run(app)`, `node::Node<M>`, `event::Event`, `fetch::fetch(path)`. See `doc/UI.md` |
+| `std::ui` | `app::App<M>` (`update(message, event)`, `view() -> Node<M>`), `node::Node<M>`, `style::Style`, `event::Event`; wasm32-web only: `app::run(app)`, `fetch::fetch(path)`. `std::ui::native`: `Layout`, `DisplayList`, `Batch`, `Glyphs`, `software::render`, the GLES2 shaders, `stage::Stage` (an app and its frame, rebuilt only when changed). Android activity only: `gles::renderer::Renderer`, `android::run::run(start)`. See `doc/UI.md` |
+| `std::font` | `font::Font::parse(file)`: TrueType (`cmap` 4 and 12, `glyf`, `hmtx`, `kern`), checked; `glyph(character)`, `advance`, `kerning`, `outline`. `pen::Pen`: the glyphs of a line, left to right. `rasterizer::Rasterizer::render(font, glyph, size)`: anti-aliased coverage |
 | `std::time` | see Time |
+| `std::terminated` | `terminated(text)`: whether a `str` ends in a zero byte, proven, for what C reads up to one |
 | `core::integer` | `power(T)`, `digit_counter(T)`: `const pow = power(u64);` |
 
 ### Time
@@ -859,7 +894,7 @@ mixing them is a type error and none holds a field it does not use.
 
 | Type | Holds | Notes |
 |------|-------|-------|
-| `Nanoseconds` … `Days` | `count: i64` | `Duration(nanoseconds per unit)`. `+ - * /` and comparisons within one unit; `span as Milliseconds` multiplies or divides by a constant the compiler works out (towards zero). Prints as `90s` |
+| `Nanoseconds` … `Days` | `count: i64` | `Duration(nanoseconds per unit)`. `+ - * /` and comparisons within one unit; `into_nanos()`, `into_micros()`, `into_millis()`, `into_seconds()`, `into_minutes()`, `into_hours()`, `into_days()` multiply or divide by a constant the compiler works out (towards zero); there is no `as` between units. Prints as `90s` |
 | `Instant` | monotonic nanoseconds | `now`, `elapsed`, `later - earlier` is `Nanoseconds` |
 | `Timestamp` | UTC seconds since 1970 and a nanosecond | `now`, `from_unix`, `utc`, `at(offset)`, `+ Nanoseconds`, `try_add`, `-`; prints and parses RFC 3339 |
 | `Date` | a day number | `new(year, month, day)`, `civil`, `weekday`, `epoch_day`, `add_days`, `-` is `Days` |
@@ -954,5 +989,7 @@ platform file other platforms do not have: `std::net` uses
 of a value of 1 byte, or of 2, 4 or 8 where `machine::has::WORD_FILL`; its `where` is
 that size and room for the items, and `*value` refuses a type that is not `Copy`; so
 `Vec::filled` of such a type is one instruction),
-and `String::leak`. The rest of `std` is checked. What the system promises is stated in `platforms/`, not in
+`String::leak`, and two system views on Linux: `mapped_memory::map_readable` (a
+shared mapping as a `str`) and `net::local::receive_message` (`recvmsg` with one
+buffer and room for passed descriptors). The rest of `std` is checked. What the system promises is stated in `platforms/`, not in
 `std`: `doc/LOGIC.md`, "What is trusted".

@@ -51,7 +51,7 @@ fn builtin_call(evaluator: &mut Evaluator, code: usize, arguments: usize, scope:
         return array(evaluator, of, arguments, scope, at);
     }
     let asks = code == builtin::HAS_MEMBER || code == builtin::NEEDS_DROP || code == builtin::SIZE_OF || code == builtin::ALIGN_OF;
-    if asks && evaluator.tainted(of) {
+    if asks && evaluator.tainted(of) && !(evaluator.standing && code == builtin::NEEDS_DROP) {
         if evaluator.tentative {
             return evaluator.actual(at);
         }
@@ -61,7 +61,11 @@ fn builtin_call(evaluator: &mut Evaluator, code: usize, arguments: usize, scope:
         return has_member(evaluator, of, arguments, scope, at);
     }
     if code == builtin::NEEDS_DROP {
-        return Value::boolean(evaluator.needs_drop(of));
+        let standing = evaluator.standing;
+        evaluator.standing = false;
+        let needed = evaluator.needs_drop(of);
+        evaluator.standing = standing;
+        return Value::boolean(needed);
     }
     of_type(evaluator, code, of, at)
 }
@@ -135,7 +139,7 @@ fn from(evaluator: &mut Evaluator, code: usize, arguments: usize, scope: usize, 
 }
 
 fn register_op(evaluator: &mut Evaluator, arguments: usize, scope: usize, at: usize) -> Value {
-    let op = OpInfo { emit: Value::unit(), operands: Value::list(0, 0), result: Value::unit(), clobbers: Value::list(0, 0), branch: Option(usize)::none(), immediate: Option(usize)::none(), branch_immediate: Option(usize)::none(), fold: 0, within: 0, count: 0, has_result: false, function: 0, opposite: Option(usize)::none(), asked: false, quotient: false, remainder: false, negation: false, rule: Option(usize)::none(), ruled: false };
+    let op = OpInfo { emit: Value::unit(), operands: Value::list(0, 0), result: Value::unit(), clobbers: Value::list(0, 0), branch: Option(usize)::none(), immediate: Option(usize)::none(), branch_immediate: Option(usize)::none(), fold: 0, within: 0, count: 0, has_result: false, function: 0, opposite: Option(usize)::none(), asked: false, quotient: false, remainder: false, negation: false, rule: Option(usize)::none(), ruled: false, raw: false };
     for i in 0..evaluator.tree.count(arguments) {
         let argument = evaluator.binding(arguments, i);
         if argument.name == "fold" {
@@ -171,7 +175,7 @@ fn later(evaluator: &mut Evaluator, op: &mut OpInfo, fold: usize, scope: usize) 
 }
 
 fn stack_op(evaluator: &mut Evaluator, arguments: usize, scope: usize, at: usize) -> Value {
-    let op = OpInfo { emit: Value::unit(), operands: Value::list(0, 0), result: Value::unit(), clobbers: Value::list(0, 0), branch: Option(usize)::none(), immediate: Option(usize)::none(), branch_immediate: Option(usize)::none(), fold: 0, within: 0, count: 0, has_result: false, function: 0, opposite: Option(usize)::none(), asked: false, quotient: false, remainder: false, negation: false, rule: Option(usize)::none(), ruled: false };
+    let op = OpInfo { emit: Value::unit(), operands: Value::list(0, 0), result: Value::unit(), clobbers: Value::list(0, 0), branch: Option(usize)::none(), immediate: Option(usize)::none(), branch_immediate: Option(usize)::none(), fold: 0, within: 0, count: 0, has_result: false, function: 0, opposite: Option(usize)::none(), asked: false, quotient: false, remainder: false, negation: false, rule: Option(usize)::none(), ruled: false, raw: false };
     for i in 0..evaluator.tree.count(arguments) {
         let argument = evaluator.binding(arguments, i);
         if argument.name == "fold" && i == 1 {

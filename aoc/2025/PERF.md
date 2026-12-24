@@ -94,6 +94,22 @@ the day's `evg/main.evg`; "run" is the program on `input.txt`.
 | perf-guard run 20 | the x86_64 machine names its two float encoders instead of reading `float_ops` (c319ea64); machine files only | 5,790 | 0 |
 | perf-guard run 20 | homes count crossed calls once per routine, rounds start from filled vectors (170dc296), same output on 1,014 compiles | 5,823 | -0.3% on the same source (5,837.7 -> 5,823.1) |
 | perf-guard run 20 | merged with take5 ea8a27d3 (jank guard 12) | 5,896 | -0.7% on the same source (take5's compiler 5,939.3); take5 on its own source 5,928.9 |
+| perf-guard run 21 | base (take5 38c86fa5) | 5,896 | |
+| perf-guard run 21 | homes nest only between the first loop and the last, and test only slots first written there for a carried value (402430d4), same output on 1,251 compiles | 5,896 | 0 on the same source (5,896.9 -> 5,894.0) |
+| perf-guard run 21 | a copy's alias made inside a block outlives the block, and one made before a loop enters it, unless its source is written at or after the start of the outermost loop around it (c05d172a) | 5,875 | -0.5% on the same source (5,894.5 -> 5,867.3) |
+| perf-guard run 21 | x86_64 adds or subtracts a constant into another register with one `lea` instead of `mov` and `add`/`sub`; machine file only (a404e3db) | 5,867 | -0.2% on the same source (5,867.3 -> 5,857.5) |
+| perf-guard run 21 | the backend repeats a learned encoding and fills a shape by copying 8 bytes at a time within the code instead of pushing each byte, same output on 1,254 compiles | 5,861 | -0.3% on the same source (5,857.5 -> 5,839.1); its 35 lines cost about 12M |
+| perf-guard run 22 | base (take5 57838171) | 5,913 | |
+| perf-guard run 22 | the inliner counts a routine's callers among the routines reachable from `main` only, so a routine whose other callers are unreachable trait thunks is spliced into its one caller's loop | 5,920 | +0.05% on the same source (5,912.5 -> 5,915.4) |
+| perf-guard run 23 | base (take5 a9094c9b) | 5,920 | |
+| perf-guard run 23 | the sweep drops a zero-sized copy whose destination nothing reads (2435d95c) | 5,892 | -0.5% on the same source (5,920.0 -> 5,891.8) |
+| perf-guard run 23 | the sweep reads instructions in place and revisits only the writes it skipped; a routine's returns are found from its end (91c28d40), same output | 5,859 | -0.7% on the same source (5,891.8 -> 5,853.1) |
+| perf-guard run 23 | merged with take5 ee53af5f (jank guard 13) | 5,868 | 0 on the same source (5,853.6) |
+| perf-guard run 23 | a jump landing on an unconditional branch takes the branch's target, and the branch is left out when nothing falls into it (f29c967d) | 5,869 | -0.06% on the same source (5,853.6 -> 5,850.3) |
+| perf-guard run 24 | base (take5 56f240dd) | 5,868 | |
+| perf-guard run 24 | a copy of 16 bytes or more through the frame moves 16 bytes at a time through a spare vector register, 32 on x86_64/v3 (e70e5083) | 5,580 | -4.9% on the same source (5,870.9 -> 5,580.5) |
+| perf-guard run 24 | a whole-width copy of a pointer to a local is followed like an offset of zero, except into a local a call writes whole (ad491f11) | 5,593 | 0 on the same source (5,580.5 -> 5,581.1) |
+| perf-guard run 24 | a once-called routine whose one caller is spliced into a loop is spliced with it (ac6b6254) | 5,593 | -0.05% on the same source (5,581.1 -> 5,578.1) |
 
 Where self-compile went on 2026-12-23, from 6,370 (c0112fd0) to 7,226
 (a20a402e), +13%: today's compiler compiles c0112fd0's source in 5,919,
@@ -656,6 +672,323 @@ alias rule the jank guard just narrowed in loops; left. zlib decompress:
 take5 ba3a6863 removed `append_near` from the fast loop, so item 5 has
 nothing left to spill.
 
+Run 21, aliases after a block (soundness). `repeats` reads `from` in place
+of `to` after a copy `to = from` whose `to` is written once. Before jank
+guard 12 such an alias outlived every block but a loop; after it, every
+block end dropped every alias. Run 21 drops at a block's `else` or `end`
+only the aliases made inside that block (the copy is `to`'s one write, so
+`latest[to]`, one past the last write's position, is past the block's
+opening), and at a block end or a loop start only those whose `from` is
+written at or after the start of the outermost loop around the point
+(`latest[from] > outer`); outside every loop nothing is dropped. Why each
+kept alias is sound, back edges included. (1) Made before the block
+opened, in the innermost construct still open: every path from that
+construct's entry to a later read passes the copy at that construct's top
+level, a branch to a loop head re-enters before the copy, and nested loops
+start by dropping aliases whose source the loop can write; so on every path
+the last copy before the read is followed by a forward path, on which any
+write to `from` comes earlier in program order than the read and drops the
+alias (`overwrite`). (2) Made inside the block, `from` not written at or
+after the outermost loop's start: `from` is constant from that point on,
+including around every back edge, and `to` is only ever written by the
+copy, so `to` equals `from` whenever `to` has been written; on a path
+where it has not, `to` is never written in the routine and its read sees
+no defined value either way. (3) Outside every loop there are no back
+edges: a path that skips the copy reaches the read with `to` never
+written. A loop start keeps an alias by (2) alone. Tested: jank guard 12's
+585 generated programs (unions, options, copies, pieces; x86_64,
+x86_64/v3, wasm32: all as before, `m_copy_loop` refused on wasm32 before
+and after) and 600 more from its copy generator (seeds 5000, 9000), all
+three targets, plus `tests/alias_after_block`. Day 9 run 42.0 -> 39.6M,
+day 8 136.9 -> 134.9M, day 10 83.4 -> 83.1M, every day's compile -1.2 to
+-3.1M.
+
+Run 21, register homes' carried slots (af64c5c8). The rule pins 79 slots
+on the self-compile and 3 on day 9 (all three Option payloads in
+`flood_outside`: the payload written in the `some` arm and read under a
+test of the flag, or copied whole with the Option). Pinning them costs the
+compiler about 1M (scan kept, result ignored: 5,896.9 -> 5,896.0); the
+rest of the +16M was the analysis: nesting every instruction of a routine
+with a loop 7.4M, the slot loop 4.3M, the scans 3.5M. A pinned payload is
+read only when its flag is set, and the flag is written on every turn, so
+the pins are loose, but telling that apart needs the flag's value on each
+path; not built. Nesting now walks only from the first loop to the last
+and collects the slots first written there (83K of 196K instructions,
+3,788 scans); -2.9M on the same source.
+
+Run 21, examples re-measured (run 20 skipped them). On take5 38c86fa5
+against run 19: the ray tracer 2,625 -> 2,639M (+0.5%), `decompress python
+-6` 128 -> 132.6M (+3.4%, already 132.2M when run 20's numbers were
+taken), zlib compress 730 -> 725M (-0.7%); exprc, JPEG and zlib decompress
+within 0.3%. With run 21: the alias rule alone moves zlib compress 724.8 ->
+729.7M (+0.7%) and everything else 0 to -0.4%; the `lea` brings zlib
+compress to 718.6M and JPEG to 313.9 / 393.2 / 402.0M (-1.6 to -1.9%).
+
+Run 21, day 9 (42.0 -> 38.3M; rustc 29.0M): 44 instructions per pushed
+neighbour against rustc's 38 (run 20: 47). The alias rule above gives
+back the cell copied into `reach`'s parameters (now once per popped cell,
+not per neighbour), and `column - 1` is one `lea`. Left: `&reached` made
+again (1), the Vec length loaded again after the capacity test and after
+the item stores (2), `lea` then `cmpb $0, (reg)` where `cmpb $0,
+(base,index)` would do (1). The indexed test needs a fused element, load
+and branch in `Backend::step` with an encoder of base, index, scale,
+offset, size and distance, one more than `encoding` carries; not built.
+
+Run 21, emit on the self-compile. `Shape::fill` and `Backend::repeat`
+pushed a learned encoding back onto the code byte by byte (32M and 13M
+sampled); they now copy 8 bytes at a time within the code (`copy_back`,
+proven, the same loop as zlib's `copy_words`). Using zlib's `repeat_last`
+itself cost the self-compile +23M to read and prove `std::zlib::common::bytes`
+and did not pay. `paste` (encoded bytes into the code, 7M) could use
+`std::mem::initialize`, but its proof would cost about what it saves; left.
+`house` (register homes, 32M sampled), `key_value` (21M, the evaluator's
+memo keys) and `usable` (17M, a shape probe per transfer) remain. The
+largest entry on the self-compile, `known` at 111M sampled, is `areas.evg`
+(the verifier's areas, being changed by the arena agent), not the emit.
+
+Run 21, hello by phase (take5 38c86fa5 -> run 21): 4.7 / 23.3 / 21.3 /
+4.4 / 16.7 = 70.4M -> 4.7 / 23.2 / 21.0 / 4.3 / 16.3 = 69.5M. Hello's emit
+sampled against a compiler stopped before emit: the evaluator running
+encoders (`eval` 1.5M, `run` 0.8M, `slot` 0.7M, `found` 0.6M, `mentioned`
+0.4M, `binary`, `operate`, `bind_coded` 0.3M each), memo keys (`key_value`
+0.6M), turning the result lists into bytes (`bytes_into` 0.5M, `concat`
+0.3M). No single general cost is near the 2.3M the 14M target needs: an
+encoder evaluation is about 37K instructions, almost all first calls; not
+cut.
+
+Run 22, known flags through chains (patch, not merged). A 5-link
+`first(start).and_then(Second {}).map(Scale).map_error(Shift).or_with(Fallback)`
+is 47 instructions with 4 flag tests; the hand ladder is 39 with 2. Each
+link is an inlined `if self.ok { return ... }`, a block whose one branch
+leaves its `if`, followed by the next link's test of the flag the arms
+just stored. `pg22/threading.patch` replaces `joins` with one general
+tail duplication: after an `if` or such a block T, a following test F
+(an `if`, or such a block, within 4 data instructions) whose flag is a
+known literal, a copy of one, a `!` of one, or the condition of an
+enclosing `if` on the path, at the end of each arm of T (recursively into
+an `if` or block that ends an arm) gets F's taken arm copied there (at
+most 12 instructions, 36 a merge, slots local to F renamed so each copy
+writes its own); at most one arm whose flag is unknown takes F whole.
+No arm may be reached by a branch to T's end. An `if` whose one arm
+ends in a call that never returns is then laid out with that arm first,
+so the other is the fall-through. The chain becomes 41 instructions with
+2 tests (the ladder's 39 has three epilogues; what is left is phi copies
+`mov r9,rdi; mov rdi,rsi; mov rsi,rdx` and a dead `mov r8d,0`); `asked`
+(`if o.is_none() { return } o.unwrap()`) loses its second test. The
+jank guard's generated programs agree on all three machines (gu 240,
+go 168, gc 80, gp 76, gc2 300, gc3 300; gm 20 of 21, `m_copy_loop` does
+not compile for wasm32 on take5 either). Cost: the pass is 160M against
+the old 55M on the self-compile (one survey of slot occurrences for the
+renaming, the walk, the layout); same source 5,875.5 -> 5,986.7M (+1.9%),
+day compiles +0.3 to +0.5%. Gains: exprc compile 2,184.7 -> 2,143.9M and
+eval 1,633.1 -> 1,592.3M (-1.9, -2.5%), day 10 run 83.0 -> 82.2M, the
+chain-written HTTP examples 0.1 to 0.8% smaller (server 60,736 -> 60,544
+bytes, async server 137,224 -> 137,128, loopback 27,712 -> 27,496;
+compile +0.1 to +0.7M), everything else unchanged. The compiler's own
+code is no faster (its code is ladders: compiled by the patch it runs
++0.15%). Measured on the way: making every early-return block an
+`if`/`else` first costs +24% (the unwrap shape `jb; call abort` becomes
+`jae; ...; jmp`), and copying a halting arm into an `else` costs +2%
+until it is laid out first. Not merged: compile speed first.
+
+Run 22, pipelines (take5 1406d496, `pipe`). `find` already equalled the
+loop. `filter(f).count()` and `map(f).collect()` left `Filtered::next`
+and `Mapped::next` out of line although each has one caller in a loop:
+the inliner counted three callers, two of them two-instruction trait
+thunks nothing reachable calls. Counting callers from routines reachable
+from `main` (merged above) splices them: `filter.count` goes from 50
+instructions in two routines (20 + 30 with a call per item) to one of 29
+against the loop's 22, `map.collect` from 81 (44 + 37) to 64 against 51.
+What is left per item (count: 14 against 10) is the iterator state kept
+in the frame behind `lea r9,[rbp-0x28]` (`&mut self.items` of a spliced
+`next`): two reloads of `[r9]` and a load and store of `[r9+8]`, and a
+double jump at the exit of the nested loop. Not done.
+
+Run 22, `--check`. On the compiler itself it is flag-free on x86_64 and
+x86_64/v3 and gives the same bytes, but takes 18.3 and 19.0 s against 0.65
+s without it; `tests/*.evg` and the days under `--check` on both machines
+ran over 6 minutes before being stopped (verify is 47 s). Not gated; the
+jank guard's report of a 138-line program (`gc/c0038_i64`) running over 10
+minutes says the check's own walk blows up and needs bounding first.
+
+Run 22, not reached: day 9's leftovers, the python -6 zlib stream and the
+ray tracer differences, the three reverted day conversions (the edit
+script is written against 1406d496 and no longer applies to take5).
+
+Run 23, ghost copies. A zero-sized copy (`x = y :0`) writes no bytes; it
+only keeps `x` live in register homes. The sweep counted it as neither a
+write it may drop nor a read, so the ghosts of an `Option`'s `none` arm
+before an abort reached the backend: 9,909 of them on the self-compile
+(24,232 with the threading patch, whose layout leaves them in place of
+`forward`'s `guarded`). The sweep now drops one whose destination nothing
+reads, like any other idle write: no read can observe it, and the
+destination's liveness matters only where it is read. -0.5% on the same
+source, every day -0.2 to -0.4%, runs and examples unchanged.
+
+Run 23, the sweep. `unwritten` copied every instruction twice and
+`unread` rescanned every instruction until no slot changed. It now reads
+in place, moves only what shifts, and after one backward pass revisits only
+the skipped writes (the same fixpoint: a slot's read set only grows, and a
+skipped write is reconsidered exactly when its slot becomes read).
+`Routine::returns` looks from the end, where a returning routine has its
+`RETURN`. Same output on the compiler and every day; -0.7% on the same
+source.
+
+Run 23, the threading patch (`pg23/threading23.patch`, not merged). The
+pass went from 142M to 90M on the self-compile (the old `joins` is 55M):
+only routines with a candidate (an `end` followed within 4 data
+instructions by a test of a flag that traces to a copy or a `!`) are copied
+at all, survey slot counts once per routine and the occurrences inside the
+merged span per merge (a slot is local when the two counts agree), the
+region is laid out straight from the rebuilt tail instead of being written
+back and copied out again, `passed` tests whether an arm halts before
+looking for its `if`, a block's branches come from one pairing pass, and
+the second fit after the survey is gone (the survey runs first). The patch
+also makes `forward`'s `guarded` dead (same output without it on the
+compiler and every day), which removes 24M. Same source with the patch:
++3.3M (+0.06%) over its parent; new source +1% (750 more lines). The chain
+is 41 instructions against the ladder's 39: phi copies across the arms of
+the last links (`mov r9,rdi; mov rdi,rsi; mov rsi,rdx`; the ranges of
+copied slots run through every arm, so `inherit` cannot reuse a dying
+source's register) and one dead flag store. A sweep rule that drops a write
+with no read at or after its position, or after the start of its outermost
+loop (`pg23/deadstore.patch`; reads before that position cannot be reached
+from it: without a back edge control only moves forward, and every back edge
+around it stays inside that loop) makes the chain 40 but costs 17 to 26M,
+because `unread` then has to propagate liveness from live readers only.
+Not merged: chain 41 is two from the ladder.
+
+Run 23, pipelines. `filter(f).count()` was 28 against the loop's 21: the
+Filtered iterator stayed in the frame because `next`'s `self` reached the
+spliced code through a copy of `&iter`, which `localize` treated as an
+escape. Treating a whole-width copy of a pointer to a local like an offset
+of zero (`pg23/locals.patch`, rewrites through the copy become direct, and
+the copy is dropped) makes it 22. The double jump out of the nested loop
+was a jump to an unconditional branch; the backend now sends every jump
+landing on such a branch to its target and leaves the branch out when the
+code before it cannot fall into it (f29c967d). Sound: no code runs between
+the landing and the branch, so machine state at the target is the same,
+and a branch whose label is the target of a loop is patched to the loop's
+start exactly as `BR 0` would. Together, `count` is 21 = the loop and `find`
+25 against 26. The localize rule is not merged: day 9 runs 38.34 -> 38.64M
+(+0.8%; a fully localized `Vec` in `solve` is read from the frame twice where
+the pointer form kept one load), while days 1, 4, 5, 10 and 12 gain 0.4 to
+2%. `map(f).collect()` stays 64 against 50: `next` returns an `Option`
+whose flag is tested three times; the threading patch would remove the
+tests but rejects the span because its 5 ghost copies count against the
+12-instruction limit.
+
+Run 23, `--check`. All its cost was `clash`, not the learned shapes (with
+`clash` off the compiler takes 0.64 s with `--check`): for every loop and
+every slot it scanned every slot for a sharer and walked the loop body with
+a dense copy of every slot's state, copied again at every opener. Sharers are
+now counted once per loop per register, the walk keeps only the slots whose
+state is not the default, stops when no slot and no saved state can hold
+the value any more, and once the value is read only looks for a write of the
+slot. Same verdicts (the compiler, tests and days stay flag-free on x86_64
+and x86_64/v3). The compiler: 17.1 s -> 1.3 s; `gc/c0038_i64` from over 60
+s to 1.1 s. The gate (`pg23/check-gate.sh`: tests and days on both
+machines) takes 13 s, 28% of verify, because it compiles every test again
+twice and `--check` still doubles a test's compile (69.3G against 32.8G
+instructions over the tests); not gated.
+
+Run 23, not reached: the three reverted day conversions and the pipeline
+compile cost against `sum_with`/`count_with`, day 9's leftovers, the python
+-6 zlib stream and the ray tracer.
+
+Run 24, struct copies (e70e5083). A struct that has no register home is
+copied through the frame: `load`, `store` and frame-to-frame `copy` moved it
+8 bytes at a time through a general register, so `v.push(*r)` of a 112-byte
+`Inst` was 14 loads and 14 stores into the temporary and 14 and 14 out of it
+(`copy_all` in the probe: 123 instructions, 56 of them the copy). Pieces of
+16 bytes or more now go through the first spare vector register (`movups`;
+`vmovups` of 32 bytes on x86_64/v3, from the machine's `block_size`), so the
+same copy is 7 + 7 and 7 + 7 (`*to = *from` of 112 bytes: 62 -> 34
+instructions). Sound: the spare float registers are never homes (homes start
+above `SPARE`) and hold nothing between instructions, and the order of the
+pieces is unchanged, so each copy reads and writes the same bytes as before.
+Same source -4.9%, the compiler 198KB smaller, day compiles -3 to -4%, ray
+tracer 2,635.5 -> 2,598.5M (now under run 19's 2,625M), JPEG -2.2 to -3.4%,
+zlib compress -0.4%, every day's run equal or faster (days 10 to 12 -0.4 to
+-0.6%). Cycles fall less than instructions (2,603 -> 2,561M).
+
+Run 24, copying straight from source to destination (patch, not merged:
+`pg24/moves.patch` with `pg24/partb/moves.evg` and `passage.evg`). A late
+pass on register machines turns `t = *(p + o)` whose `t` is written once, not
+address-taken and read only after it, into a `MOVE` at each `STORE` of `t`
+(and a narrower load at each copy out of `t`, at most one other reader keeps
+a load of its own): the move loads every piece into vector registers before
+storing any, so it is a memmove and overlap needs no argument. A reader is
+taken only when the walk from the load reaches it with no store, call or
+impure operation on any path, `p` unwritten, no loop opened after the load
+still open, and without leaving the load's own block or arm; back edges:
+every path to such a reader passes the load after the last entry to the
+construct that holds both, and loops between are walked whole. `copy_all`'s
+push becomes 14 moves; but the compiler has 44 such copies (most structs are
+already split into pieces), the pass costs 13.8M and saves 14.8M, same source
++4M, no run anywhere changes. Not merged.
+
+Run 24, localize (ad491f11). `pg23/locals.patch` made day 9 slower because
+`solve`'s `floor` (64 bytes, written whole by `Floor::around`'s call) cannot
+be split into pieces: once localized, each field read was a frame copy,
+where through the pointer `repeats` shared one load across the loop body.
+Splitting call results into pieces fixed that and made day 8 -4.5%, but cost
+the self-compile +0.7% and day 9 +2.9% (eight more slots fighting for
+registers); sharing repeated copies out of frame slots in `repeats` made day
+9 -0.15% but cost +11M. Merged instead: a pointer chain is not followed into
+a local that a call or operation writes whole with a non-word result (it
+stays behind its pointer). Soundness of the copy rule, back edges included:
+each link of the chain (`ADDRESS`, `OFFSET`, or the whole-width `COPY`) is
+the only write to its slot, so whenever a link has been written it holds the
+same address on every turn of every loop (a local's address is fixed for the
+activation); any other use of a link (a call, a store of it, a partial copy)
+loosens the whole chain; accesses past the local's size mark it `wide`; and
+a loosened copy loosens its bases before the rewrite, so a copy that stays
+never reads a dropped `ADDRESS` (`tests/localize_copied_pointer` crashes when
+that order is wrong). Generated programs: jank guard 12's sets (gu 240, go
+168, gc 80, gp 76, gm 20 of 21 as before) and 240 fresh `gen_alias.py`
+programs (seeds 24001, 24500; two refused by the checker for an untyped
+literal) agree on x86_64, x86_64/v3 and wasm32. Days 1, 5, 12 runs -2.0,
+-0.6, -1.5%, day 9 -0.06%, zlib compress -0.6%.
+
+Run 24, splicing through a closure (ac6b6254). A routine called once whose
+one caller is itself called once and is being spliced into a loop is now
+spliced with it, as if the call had been written in that loop; its own
+routine is then called by nothing. This puts `is_fresh` into day 5's
+`filter(..).count()` loop. Day 10 82.3 -> 78.8M, exprc compile -4.3%, eval
+-0.7%, every day's compile -0.1 to -0.3M, same source -3M.
+
+Run 24, pipelines (instructions per item on 100,000 items, including the
+push that builds the input): `filter(f).count()` 45.3 -> 40.7 against the
+loop's 38.7, `map(f).collect()` 60.1 against 51.1, `map(f).sum()` 48.1
+against 39.1, `find` 39.1 against 38.0. The chain is 47 against the ladder's
+39 (41 with the threading patch).
+
+Run 24, the day conversions against current take5. Day 5's
+`available.filter(closure).count()` runs 1.3984M against the template's
+1.3945M (+0.28%; +2.4% before ac6b6254): the `Filtered` lives in the frame
+because `Split::next` takes `&mut` of its first field, so the captured `&fresh`
+is reloaded each item. Day 6's two `iter().map(closure).sum()` run +1.35%:
+`VecIter::next`'s `Option` flag is stored and tested twice per item (`mov
+$1; test; jne; test; je`), the case the threading patch is for. Neither is
+committed; day 12 was not redone. Compile by phase, day 6 template ->
+pipeline: lowering and checking 42.5 -> 44.6M (the `Mapped` and `sum`
+instances, one per closure type), verifying 32.8 -> 33.0, the inline passes
+13.7 -> 14.1, emit 30.7 -> 31.5; total 119.7 -> 123.2M. Not cut.
+
+Run 24, threading (`pg23/threading23.patch` on run 24): same source +7.1M
+(+0.13%), 794 more lines net, chain 41, `map(f).collect()` still 60.1 per
+item: dropping unread ghost copies does not let it take the `Option` span.
+Not reduced; still a patch.
+
+Run 24, `--check`: on the tests it still nearly doubles the compile (31.2G
+-> 60.7G instructions), on the days +40% (1.75G -> 2.44G). verify now
+compiles the days (x86_64, and again for x86_64/v3) and the rattle examples
+with `--check`; the tests stay unchecked. verify takes 39 s.
+
+Run 24, not reached: day 9 (44 against rustc's 38 per neighbour), the python
+-6 zlib stream (131.8M), `pg23/deadstore.patch`.
+
 ## Days
 
 Compile / run, Evergreen.
@@ -709,6 +1042,11 @@ Compile / run, Evergreen.
 | perf-guard run 19 | 108 / 1.2 | 167 / 0.4 | 100 / 1.6 | 115 / 12.0 | 163 / 1.4 | 124 / 1.4 | 107 / 0.5 | 183 / 134 | 217 / 39.6 | 175 / 83.2 | 135 / 2.7 | 215 / 3.3 |
 | take5 ea8a27d3 | 111 / 1.2 | 171 / 0.4 | 102 / 1.6 | 118 / 12.1 | 166 / 1.4 | 128 / 1.5 | 110 / 0.5 | 188 / 137 | 223 / 42.0 | 179 / 83.4 | 139 / 2.7 | 220 / 3.3 |
 | perf-guard run 20 | 108 / 1.2 | 167 / 0.4 | 99 / 1.6 | 114 / 12.1 | 162 / 1.4 | 124 / 1.5 | 107 / 0.5 | 183 / 137 | 218 / 42.0 | 174 / 83.4 | 135 / 2.7 | 215 / 3.3 |
+| perf-guard run 21 | 106 / 1.2 | 165 / 0.4 | 98 / 1.5 | 113 / 11.7 | 160 / 1.4 | 122 / 1.4 | 106 / 0.5 | 180 / 135 | 214 / 38.3 | 173 / 83.0 | 133 / 2.7 | 212 / 3.2 |
+| take5 57838171 | 109 / 1.2 | 168 / 0.4 | 103 / 1.6 | 116 / 11.7 | 167 / 1.4 | 126 / 1.4 | 109 / 0.5 | 186 / 135 | 220 / 38.3 | 176 / 83.0 | 136 / 2.7 | 216 / 3.2 |
+| perf-guard run 22 | 109 / 1.1 | 168 / 0.4 | 103 / 1.6 | 116 / 11.7 | 167 / 1.4 | 126 / 1.4 | 110 / 0.5 | 186 / 135 | 220 / 38.3 | 176 / 83.0 | 136 / 2.7 | 216 / 3.2 |
+| perf-guard run 23 | 108 / 1.1 | 167 / 0.4 | 103 / 1.6 | 116 / 11.7 | 166 / 1.4 | 125 / 1.4 | 109 / 0.5 | 185 / 135 | 218 / 38.2 | 174 / 82.7 | 135 / 2.7 | 214 / 3.2 |
+| perf-guard run 24 | 105 / 1.1 | 162 / 0.4 | 99 / 1.6 | 111 / 11.7 | 160 / 1.4 | 120 / 1.4 | 105 / 0.5 | 179 / 135 | 210 / 38.2 | 167 / 78.8 | 130 / 2.7 | 206 / 3.1 |
 Day 8 went from 342 to 456 at 33d98d0 on purpose: the branch-free merge
 runs more instructions in fewer cycles (193M against 207M). At 2ef4dc75 it
 sorts with `sort_by_key`, a radix sort: 141M instructions and 67M cycles
@@ -757,6 +1095,11 @@ the ray tracer renders stairs 32x18.
 | perf-guard run 17 | 2,633 | 726 | 141 | 129 | 2,208 | 1,638 |
 | perf-guard run 18 | 2,625 | 730 | 141 | 128 | 2,192 | 1,636 |
 | perf-guard run 19 | 2,625 | 730 | 141 | 128 | 2,192 | 1,636 |
+| take5 38c86fa5 | 2,639 | 725 | 142 | 133 | 2,198 | 1,634 |
+| perf-guard run 21 | 2,636 | 719 | 142 | 132 | 2,185 | 1,633 |
+| perf-guard run 22 | 2,636 | 719 | 142 | 132 | 2,185 | 1,633 |
+| perf-guard run 23 | 2,636 | 719 | 142 | 132 | 2,180 | 1,631 |
+| perf-guard run 24 | 2,599 | 712 | 142 | 132 | 2,087 | 1,619 |
 
 ## Day 9 against rustc
 
@@ -876,4 +1219,9 @@ Where the frame traffic comes from is in `doc/ARCHITECTURE.md`.
 | perf-guard run 17 | 320.1 | 401.2 | 408.8 |
 | perf-guard run 18 | 319.7 | 400.8 | 408.1 |
 | perf-guard run 19 | 319.7 | 400.8 | 408.1 |
+| take5 38c86fa5 | 320.0 | 401.1 | 408.6 |
+| perf-guard run 21 | 313.9 | 393.2 | 402.0 |
+| perf-guard run 22 | 313.9 | 393.2 | 402.0 |
+| perf-guard run 23 | 313.9 | 393.2 | 402.0 |
+| perf-guard run 24 | 307.0 | 386.4 | 388.4 |
 | cjpeg | 98.7 | 168.6 | 143.8 |

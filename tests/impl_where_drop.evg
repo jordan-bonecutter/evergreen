@@ -1,0 +1,62 @@
+type Loud = struct {
+    id: u64;
+};
+
+impl Loud {
+    method drop() {
+        print("drop {self.id}\n");
+    }
+}
+
+type Slot<T> = struct {
+    value: T | ();
+    full: bool;
+} where {
+    fact tagged = (self.full => typeof(self.value) == T) && (!self.full => typeof(self.value) == ());
+};
+
+impl<T> Slot<T> {
+    fn of(value: T) -> Self {
+        Self { value: value, full: true }
+    }
+}
+
+impl<T> Drop for Slot<T> where needs_drop(T) {
+    method drop() {
+        print("drop slot\n");
+        if self.full {
+            let held = self.value as T;
+        } else {
+            let empty = self.value as ();
+        }
+    }
+}
+
+impl<T> Slot<T> where !needs_drop(T) {
+    method& plain() -> bool {
+        self.full
+    }
+}
+
+fn ended<D: Drop>(value: D) {
+    print("ended\n");
+}
+
+fn kept<T>(value: T) -> bool where !needs_drop(T) {
+    let slot = Slot<T>::of(value);
+    slot.plain()
+}
+
+fn moved<T>(value: T) {
+    let slot = Slot<T>::of(value);
+    print("moved\n");
+}
+
+fn main() {
+    let number = Slot<u64>::of(3);
+    let copy = number;
+    ended(Slot<Loud>::of(Loud { id: 1 }));
+    moved(Loud { id: 2 });
+    moved(4 as u8);
+    print("{number.plain()} {copy.plain()} {kept(5 as u16)} {needs_drop(Slot<u64>)} {needs_drop(Slot<Loud>)}\n");
+}

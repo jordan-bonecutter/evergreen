@@ -1,0 +1,48 @@
+use std::font::font::Font;
+use std::font::rasterizer::Rasterizer;
+use std::map::HashMap;
+use std::ui::native::atlas::Atlas;
+use std::ui::native::glyph_key::GlyphKey;
+use std::ui::native::lookup::Lookup;
+use std::ui::native::tile::Tile;
+
+type Glyphs = struct {
+    atlas: Atlas;
+    tiles: HashMap(GlyphKey, Option<Tile>);
+    rasterizer: Rasterizer;
+};
+
+impl Glyphs {
+    fn new(size: usize) -> Self {
+        Self { atlas: Atlas::new(size), tiles: HashMap(GlyphKey, Option<Tile>)::new(), rasterizer: Rasterizer::new() }
+    }
+
+    mut method& clear() {
+        self.atlas.clear();
+        self.tiles = HashMap(GlyphKey, Option<Tile>)::new();
+    }
+
+    mut method& find(font: &Font, glyph: u16, size: f32) -> Lookup {
+        let key = GlyphKey::of(glyph, size);
+        let known = self.tiles.get(&key);
+        if known.present {
+            let tile = *known.unwrap();
+            return if tile.present { Lookup::Drawn(tile.unwrap()) } else { Lookup::Blank() };
+        }
+        let placed = self.rasterizer.render(font, glyph, key.size());
+        if !placed.present {
+            self.tiles.insert(key, Option<Tile>::none());
+            return Lookup::Blank();
+        }
+        let shape = placed.unwrap();
+        let spot = self.atlas.place(shape.width, shape.height);
+        if !spot.present {
+            return Lookup::Full();
+        }
+        let (x, y) = spot.unwrap();
+        self.atlas.copy(&self.rasterizer.coverage, x, y);
+        let tile = Tile { x: x, y: y, width: shape.width, height: shape.height, left: shape.left, top: shape.top };
+        self.tiles.insert(key, Option<Tile>::some(tile));
+        Lookup::Drawn(tile)
+    }
+}

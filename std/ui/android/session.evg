@@ -1,0 +1,174 @@
+use platform::choreographer;
+use platform::content_rect::ContentRect;
+use platform::egl;
+use platform::egl_display::EglDisplay;
+use platform::input;
+use platform::input_event::InputEvent;
+use platform::input_queue::InputQueue;
+use platform::window::Window;
+use std::ui::android::doors::FRAME;
+use std::ui::android::doors::INPUT;
+use std::ui::android::drawing::Drawing;
+use std::ui::android::say::say;
+use std::ui::app::App;
+use std::ui::gles::area::Area;
+use std::ui::native::stage::Stage;
+
+const SLOP: f32 = 24.0;
+
+type Session<M: Copy, A: App<M>> = struct {
+    stage: Stage<M, A>;
+    display: EglDisplay;
+    window: Option<Window>;
+    drawing: Option<Drawing>;
+    queue: Option<InputQueue>;
+    content: Option<ContentRect>;
+    down: Option<(f32, f32)>;
+    posted: bool;
+    ended: bool;
+};
+
+fn near(from: (f32, f32), x: f32, y: f32) -> bool {
+    (from.0 - x).abs() < SLOP && (from.1 - y).abs() < SLOP
+}
+
+impl<M, A> Session<M, A> {
+    fn new(stage: Stage<M, A>) -> Self {
+        Self {
+            stage: stage,
+            display: egl::display(),
+            window: Option<Window>::none(),
+            drawing: Option<Drawing>::none(),
+            queue: Option<InputQueue>::none(),
+            content: Option<ContentRect>::none(),
+            down: Option<(f32, f32)>::none(),
+            posted: false,
+            ended: false,
+        }
+    }
+
+    mut method& ask(address: usize) {
+        let frames = choreographer::instance();
+        if !self.posted && frames != 0 {
+            choreographer::post_frame(frames, FRAME, address);
+            self.posted = true;
+        }
+    }
+
+    mut method& open(window: Window, address: usize) {
+        self.close();
+        self.window = Option<Window>::some(window);
+        self.drawing = Drawing::open(self.display, window, &mut self.stage.glyphs.atlas);
+        if !self.drawing.present {
+            say("no surface\0");
+        }
+        self.ask(address);
+    }
+
+    mut method& close() {
+        if self.drawing.present {
+            self.drawing.take().close(self.display);
+        }
+    }
+
+    mut method& window_destroyed() {
+        self.close();
+        self.window = Option<Window>::none();
+    }
+
+    mut method& redraw(address: usize) {
+        if self.drawing.present {
+            self.drawing.get().fresh = true;
+        }
+        self.ask(address);
+    }
+
+    mut method& frame(address: usize) {
+        self.posted = false;
+        if !self.drawing.present || !self.window.present {
+            return;
+        }
+        let window = *self.window.get();
+        let surface = self.drawing.get().surface;
+        let width = egl::width(self.display, surface);
+        let height = egl::height(self.display, surface);
+        let area = self.area(width, height);
+        let changed = self.stage.frame(area.width, area.height);
+        let drawing = self.drawing.get();
+        if !changed && !drawing.fresh {
+            return;
+        }
+        if !drawing.show(self.display, &self.stage.batch, &mut self.stage.glyphs.atlas, area, height) && egl::error() == egl::CONTEXT_LOST {
+            self.open(window, address);
+        } else if width != window.width() || height != window.height() {
+            self.redraw(address);
+        }
+    }
+
+    method& origin() -> (f32, f32) {
+        if !self.window.present {
+            return (0.0, 0.0);
+        }
+        let window = *self.window.get();
+        let area = self.area(window.width(), window.height());
+        (area.x as f32, area.y as f32)
+    }
+
+    method& area(width: usize, height: usize) -> Area {
+        if !self.content.present {
+            return Area { x: 0, y: 0, width: width, height: height };
+        }
+        let content = *self.content.get();
+        let x = (content.left.max(0) as usize).min(width);
+        let y = (content.top.max(0) as usize).min(height);
+        let right = (content.right.max(0) as usize).min(width).max(x);
+        let bottom = (content.bottom.max(0) as usize).min(height).max(y);
+        Area { x: x, y: y, width: right - x, height: bottom - y }
+    }
+
+    mut method& listen(queue: InputQueue, address: usize) {
+        let looper = input::looper();
+        if looper.present {
+            input::attach(queue, looper.unwrap(), INPUT, address);
+            self.queue = Option<InputQueue>::some(queue);
+        }
+    }
+
+    mut method& deafen() {
+        if self.queue.present {
+            input::detach(self.queue.take());
+        }
+    }
+
+    mut method& input(address: usize) {
+        if !self.queue.present {
+            return;
+        }
+        let queue = *self.queue.get();
+        let event = InputEvent { address: 0 };
+        while input::next(queue, &mut event) >= 0 {
+            if !input::pre_dispatch(queue, event) {
+                input::finish(queue, event, self.touch(event, address));
+            }
+        }
+    }
+
+    mut method& touch(event: InputEvent, address: usize) -> bool {
+        if input::kind(event) != input::MOTION {
+            return false;
+        }
+        let action = input::action(event);
+        if action == input::DOWN {
+            self.down = Option<(f32, f32)>::some((input::x(event), input::y(event)));
+        } else if action == input::UP && self.down.present {
+            let from = self.down.take();
+            let origin = self.origin();
+            if near(from, input::x(event), input::y(event)) && self.stage.tap(from.0 - origin.0, from.1 - origin.1) {
+                self.ask(address);
+            }
+        } else if action == input::CANCEL {
+            self.down = Option<(f32, f32)>::none();
+        }
+        true
+    }
+}

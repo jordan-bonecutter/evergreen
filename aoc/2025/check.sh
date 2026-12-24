@@ -8,7 +8,7 @@ mkdir -p "$out"
 failed=0
 for day in "$here"/day[0-9][0-9]; do
 	name=$(basename "$day")
-	if ! "$compiler" "$day/evg/main.evg" -o "$out/$name"; then
+	if ! "$compiler" "$day/evg/main.evg" ${CHECK:+--check} -o "$out/$name"; then
 		echo "FAIL $name: does not compile"
 		failed=1
 		continue

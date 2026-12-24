@@ -1,0 +1,90 @@
+use machine::asm::*;
+use machine::register::*;
+
+const FLOAT_MUL: Integer = 0x1E200800;
+const FLOAT_DIV: Integer = 0x1E201800;
+const FLOAT_ADD: Integer = 0x1E202800;
+const FLOAT_SUB: Integer = 0x1E203800;
+const FLOAT_ABSOLUTE: Integer = 0x1E20C000;
+const FLOAT_NEGATE: Integer = 0x1E214000;
+const FLOAT_ROOT: Integer = 0x1E21C000;
+
+ideal fn precision(bytes: Integer) -> Integer {
+    if bytes == 8 { 0x400000 } else { 0 }
+}
+
+ideal fn moved(to: Register, from: Register) -> list(Byte) {
+    if to.code == from.code { [] } else { three(0x4EA01C00, to, from, from) }
+}
+
+ideal fn float_copy(to: Register, from: Register, size: Integer) -> list(Byte) {
+    if !to.float {
+        return two(if size == 4 { 0x1E260000 } else { 0x9E660000 }, to, from);
+    }
+    if from.float {
+        return moved(to, from);
+    }
+    two(if size == 4 { 0x1E270000 } else { 0x9E670000 }, to, from)
+}
+
+ideal fn float_constant(to: Register, value: Integer) -> list(Byte) {
+    if value == 0 {
+        return word(0x6F00E400 | to.code);
+    }
+    mov_ri(X16, value) ++ float_copy(to, X16, 8)
+}
+
+ideal fn float_arithmetic(opcode: Integer, bytes: Integer) -> fn {
+    ideal fn(result: Register, a: Register, b: Register) -> list(Byte) {
+        three(opcode | precision(bytes), result, a, b)
+    }
+}
+
+ideal fn float_alone(opcode: Integer, bytes: Integer) -> fn {
+    ideal fn(result: Register, a: Register) -> list(Byte) {
+        two(opcode | precision(bytes), result, a)
+    }
+}
+
+ideal fn float_compare(a: Register, b: Register, bytes: Integer) -> list(Byte) {
+    three(0x1E202000 | precision(bytes), V0, a, b)
+}
+
+ideal fn float_pick(condition: Integer, bytes: Integer) -> fn {
+    ideal fn(result: Register, a: Register, b: Register) -> list(Byte) {
+        float_compare(a, b, bytes) ++ three(0x1E200C00 | precision(bytes) | (condition << 12), result, a, b)
+    }
+}
+
+ideal fn float_order(condition: Integer, bytes: Integer) -> fn {
+    ideal fn(result: Register, a: Register, b: Register) -> list(Byte) {
+        float_compare(a, b, bytes) ++ set(condition, result)
+    }
+}
+
+ideal fn float_unless(condition: Integer, bytes: Integer) -> fn {
+    ideal fn(a: Register, b: Register, distance: Integer) -> list(Byte) {
+        float_compare(a, b, bytes) ++ jump_on(condition ^ 1, distance)
+    }
+}
+
+ideal fn float_to_integer(bytes: Integer, T: type) -> fn {
+    ideal fn(result: Register, a: Register) -> list(Byte) {
+        two(0x9E380000 | precision(bytes), result, a)
+    }
+}
+
+ideal fn integer_to_float(from: Integer, signed: Boolean, bytes: Integer) -> fn {
+    ideal fn(result: Register, a: Register) -> list(Byte) {
+        if signed {
+            return sign_extend(X16, a, from) ++ two(0x9E220000 | precision(bytes), result, X16);
+        }
+        two(0x9E230000 | precision(bytes), result, a)
+    }
+}
+
+ideal fn float_resize(bytes: Integer) -> fn {
+    ideal fn(result: Register, a: Register) -> list(Byte) {
+        two(if bytes == 8 { 0x1E624000 } else { 0x1E22C000 }, result, a)
+    }
+}

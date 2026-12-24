@@ -1,0 +1,274 @@
+use core::bytes::little_endian;
+use machine::register::*;
+
+const ADD: Integer = 0x8B000000;
+const SUB: Integer = 0xCB000000;
+const AND: Integer = 0x8A000000;
+const OR: Integer = 0xAA000000;
+const XOR: Integer = 0xCA000000;
+
+const ADD_CONSTANT: Integer = 0x91000000;
+const SUB_CONSTANT: Integer = 0xD1000000;
+const AND_MASK: Integer = 0x92000000;
+const OR_MASK: Integer = 0xB2000000;
+const XOR_MASK: Integer = 0xD2000000;
+const SET_FLAGS: Integer = 0x20000000;
+
+const SHIFT_LEFT: Integer = 0x1AC02000;
+const SHIFT_RIGHT: Integer = 0x1AC02400;
+const SHIFT_RIGHT_SIGNED: Integer = 0x1AC02800;
+const DIVIDE: Integer = 0x9AC00800;
+const DIVIDE_SIGNED: Integer = 0x9AC00C00;
+const MULTIPLY_ADD: Integer = 0x9B000000;
+const MULTIPLY_SUBTRACT: Integer = 0x9B008000;
+const MULTIPLY_HIGH: Integer = 0x9BC07C00;
+const COUNT_LEADING_ZEROS: Integer = 0xDAC01000;
+const REVERSE_BITS: Integer = 0xDAC00000;
+const SELECT: Integer = 0x9A800000;
+const WIDE: Integer = 0x80000000;
+
+const EQUAL: Integer = 0;
+const UNEQUAL: Integer = 1;
+const ABOVE_OR_EQUAL: Integer = 2;
+const BELOW: Integer = 3;
+const NEGATIVE: Integer = 4;
+const ABOVE: Integer = 8;
+const BELOW_OR_EQUAL: Integer = 9;
+const GREATER_OR_EQUAL: Integer = 10;
+const LESS: Integer = 11;
+const GREATER: Integer = 12;
+const LESS_OR_EQUAL: Integer = 13;
+
+const SYSTEM_CALL: list(Byte) = [0x01, 0x00, 0x00, 0xD4];
+const RETURN: list(Byte) = [0xC0, 0x03, 0x5F, 0xD6];
+const TRAP: list(Byte) = [0x00, 0x00, 0x20, 0xD4];
+const PUSH_FRAME: list(Byte) = [0xFD, 0x7B, 0xBF, 0xA9];
+const POP_FRAME: list(Byte) = [0xFD, 0x7B, 0xC1, 0xA8];
+
+ideal fn word(value: Integer) -> list(Byte) {
+    little_endian(value, 4)
+}
+
+ideal fn two(base: Integer, to: Register, from: Register) -> list(Byte) {
+    word(base | (from.code << 5) | to.code)
+}
+
+ideal fn three(base: Integer, to: Register, a: Register, b: Register) -> list(Byte) {
+    word(base | (b.code << 16) | (a.code << 5) | to.code)
+}
+
+ideal fn mov_rr(to: Register, from: Register) -> list(Byte) {
+    if to.code == from.code {
+        return [];
+    }
+    three(OR, to, ZR, from)
+}
+
+ideal fn part(value: Integer, index: Integer) -> Integer {
+    (value >> (16 * index)) & 0xFFFF
+}
+
+ideal fn parts_equal_to(value: Integer, wanted: Integer) -> Integer {
+    let count = 0;
+    for index in 0..4 {
+        if part(value, index) == wanted {
+            count = count + 1;
+        }
+    }
+    count
+}
+
+ideal fn mov_ri(to: Register, value: Integer) -> list(Byte) {
+    let bits = value & 0xFFFFFFFFFFFFFFFF;
+    let inverted = parts_equal_to(bits, 0xFFFF) > parts_equal_to(bits, 0);
+    let skipped = if inverted { 0xFFFF } else { 0 };
+    let bytes: list(Byte) = [];
+    for index in 0..4 {
+        let piece = part(bits, index);
+        if piece != skipped && bytes.len() == 0 {
+            let first = if inverted { 0x92800000 | ((piece ^ 0xFFFF) << 5) } else { 0xD2800000 | (piece << 5) };
+            bytes = word(first | (index << 21) | to.code);
+        } else if piece != skipped {
+            bytes = bytes ++ word(0xF2800000 | (index << 21) | (piece << 5) | to.code);
+        }
+    }
+    if bytes.len() == 0 {
+        return word((if inverted { 0x92800000 } else { 0xD2800000 }) | to.code);
+    }
+    bytes
+}
+
+ideal fn add_ri(to: Register, from: Register, value: Integer) -> list(Byte) {
+    let size = if value < 0 { -value } else { value };
+    if size >= 0x1000000 {
+        return mov_ri(X16, size) ++ three(if value < 0 { 0xCB206000 } else { 0x8B206000 }, to, from, X16);
+    }
+    let base = if value < 0 { SUB_CONSTANT } else { ADD_CONSTANT };
+    if size < 0x1000 {
+        return two(base | (size << 10), to, from);
+    }
+    let high = two(base | 0x400000 | ((size >> 12) << 10), to, from);
+    if size & 0xFFF == 0 {
+        return high;
+    }
+    high ++ two(base | ((size & 0xFFF) << 10), to, to)
+}
+
+ideal fn rotated_right(value: Integer, by: Integer, width: Integer) -> Integer {
+    ((value >> by) | (value << (width - by))) & ((1 << width) - 1)
+}
+
+ideal fn period(value: Integer) -> Integer {
+    let width = 64;
+    let narrowing = true;
+    for step in 0..5 {
+        let half = width / 2;
+        let low = (1 << half) - 1;
+        if narrowing && value & low == (value >> half) & low {
+            width = half;
+        } else {
+            narrowing = false;
+        }
+    }
+    width
+}
+
+ideal fn ones_in(value: Integer, width: Integer) -> Integer {
+    let count = 0;
+    for index in 0..width {
+        count = count + ((value >> index) & 1);
+    }
+    count
+}
+
+ideal fn mask_fields(value: Integer) -> Integer {
+    if value <= 0 || value >= 0xFFFFFFFFFFFFFFFF {
+        return -1;
+    }
+    let width = period(value);
+    let element = value & ((1 << width) - 1);
+    let ones = ones_in(element, width);
+    let run = (1 << ones) - 1;
+    let fields = -1;
+    for turn in 0..width {
+        if fields < 0 && rotated_right(run, turn, width) == element {
+            let length = ((0x7F ^ (2 * width - 1)) & 0x3F) | (ones - 1);
+            fields = ((width / 64) << 12) | (turn << 6) | length;
+        }
+    }
+    fields
+}
+
+ideal fn with_mask(base: Integer, to: Register, from: Register, value: Integer) -> list(Byte) {
+    let fields = mask_fields(value);
+    if fields < 0 {
+        return [];
+    }
+    two(base | (fields << 10), to, from)
+}
+
+ideal fn zero_extend(to: Register, from: Register, size: Integer) -> list(Byte)
+    where size == 1 || size == 2 || size == 4 || size == 8
+{
+    if size == 8 {
+        return mov_rr(to, from);
+    }
+    if size == 4 {
+        return three(0x2A000000, to, ZR, from);
+    }
+    two(if size == 2 { 0x53003C00 } else { 0x53001C00 }, to, from)
+}
+
+ideal fn sign_extend(to: Register, from: Register, size: Integer) -> list(Byte)
+    where size == 1 || size == 2 || size == 4 || size == 8
+{
+    if size == 8 {
+        return mov_rr(to, from);
+    }
+    two(if size == 4 { 0x93407C00 } else if size == 2 { 0x93403C00 } else { 0x93401C00 }, to, from)
+}
+
+ideal fn scale(size: Integer) -> Integer {
+    if size == 16 { 4 } else if size == 8 { 3 } else if size == 4 { 2 } else if size == 2 { 1 } else { 0 }
+}
+
+ideal fn access(loading: Boolean, value: Register, base: Register, offset: Integer, size: Integer) -> list(Byte) {
+    let fits = if value.float { size == 4 || size == 8 || size == 16 } else { size == 1 || size == 2 || size == 4 || size == 8 };
+    if !fits {
+        fail("no register of this kind holds ", size, " bytes");
+    }
+    let width = if size == 16 { 0x00800000 } else { scale(size) << 30 };
+    let kind = width | (if value.float { 0x04000000 } else { 0 }) | (if loading { 0x00400000 } else { 0 });
+    if offset >= 0 && offset % size == 0 && offset / size < 4096 {
+        return two(0x39000000 | kind | ((offset / size) << 10), value, base);
+    }
+    if offset >= -256 && offset < 256 {
+        return two(0x38000000 | kind | ((offset & 0x1FF) << 12), value, base);
+    }
+    add_ri(X16, base, offset) ++ two(0x39000000 | kind, value, X16)
+}
+
+ideal fn reach(distance: Integer, bits: Integer) -> Integer {
+    let offset = distance + 4;
+    let limit = 1 << (bits + 1);
+    if offset >= limit || offset < -limit {
+        fail("a jump of ", offset, " bytes is beyond the reach of its instruction");
+    }
+    (offset >> 2) & ((1 << bits) - 1)
+}
+
+ideal fn jump_on(condition: Integer, distance: Integer) -> list(Byte) {
+    word(0x54000000 | (reach(distance, 19) << 5) | condition)
+}
+
+ideal fn jump_on_zero(value: Register, distance: Integer) -> list(Byte) {
+    word(0xB4000000 | (reach(distance, 19) << 5) | value.code)
+}
+
+ideal fn jump_on_set(value: Register, distance: Integer) -> list(Byte) {
+    word(0xB5000000 | (reach(distance, 19) << 5) | value.code)
+}
+
+ideal fn address_ahead(to: Register, distance: Integer) -> list(Byte) {
+    let size = if distance < 0 { -distance } else { distance };
+    if size >= 0x1000000 {
+        fail("data ", distance, " bytes away is beyond the reach of an address");
+    }
+    let near = if distance < 0 { -(size & 0xFFF) } else { size & 0xFFF };
+    let page = word(0x10000000 | ((near & 3) << 29) | (((near >> 2) & 0x7FFFF) << 5) | to.code);
+    page ++ two((if distance < 0 { SUB_CONSTANT } else { ADD_CONSTANT }) | 0x400000 | ((size >> 12) << 10), to, to)
+}
+
+ideal fn compare(left: Register, right: Register, bytes: Integer) -> list(Byte) {
+    if bytes == 8 {
+        return three(SUB | SET_FLAGS, ZR, left, right);
+    }
+    if bytes == 4 {
+        return three(0x6B000000, ZR, left, right);
+    }
+    let extension = if bytes == 2 { 0x6B20A000 } else { 0x6B208000 };
+    sign_extend(X16, left, bytes) ++ three(extension, ZR, X16, right)
+}
+
+ideal fn compare_constant(left: Register, value: Integer) -> list(Byte) {
+    if value < 0x1000 {
+        return two(SUB_CONSTANT | SET_FLAGS | (value << 10), ZR, left);
+    }
+    let negated = 0x10000000000000000 - value;
+    if negated < 0x1000 {
+        return two(ADD_CONSTANT | SET_FLAGS | (negated << 10), ZR, left);
+    }
+    []
+}
+
+ideal fn set(condition: Integer, to: Register) -> list(Byte) {
+    word(0x9A9F07E0 | ((condition ^ 1) << 12) | to.code)
+}
+
+ideal fn select(condition: Integer, to: Register, yes: Register, no: Register) -> list(Byte) {
+    three(SELECT | (condition << 12), to, yes, no)
+}
+
+ideal fn system_call(number: Integer) -> list(Byte) {
+    mov_ri(X8, number) ++ SYSTEM_CALL
+}

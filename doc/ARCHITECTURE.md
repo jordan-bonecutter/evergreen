@@ -27,7 +27,7 @@ Code days and the wasm32 tests.
 | Check | `check`, `borrows`, `areas`, `ownership`, `summary` | Moves, drops and references. Leaves one summary per routine: what it frees, writes and keeps. Routines that call each other are summarised together until nothing grows, re-checking in each round only those whose callees' summaries grew |
 | Verify | `verifier`, `cell` | Runs each routine symbolically and hands every obligation to the prover. A routine of a generic is run once, with its parameters abstract. A call forgets what it may write behind a `&mut` argument only in the fields its callee's summary writes, directly or through memory they own or borrow. Then strips the proof instructions |
 | Prove | `prover`, `terms`, `classes`, `inequalities`, `elimination` | Bounded: equality classes, linear inequalities, a few case splits. It gives up rather than search. Before searching, a goal that an implication's conclusion mentions (a value joined from an `if`) is split once on that implication's condition; whether a sum stays in its type's range is asked without case splits |
-| Inline | `inline`, `chains`, `locals`, `pieces`, `repeats`, `folds`, `sweep`, `flags`, `divisions`, `sinks`, `forward`, `selects` | Splices small routines into their callers and drops what nothing calls; a routine that calls nothing also goes into callers that are already large, even from inside a spliced routine, while its copies add at most `GROWTH` instructions. A routine of up to 128 instructions that only one routine calls is spliced where that routine calls it inside a loop. A function marked `#[no_inline]` is never spliced. A value whose flag is known in each arm of the `if` that made it has the test that follows moved into the arms (`joins`), which is what makes `try_index(i).unwrap()` one test; the comparison that made the flag stays right before its `if`, so it is one compare and jump. A chain of `&&` or `||` in a condition branches at each test (a `||` whose arm only leaves is one test-and-leave per operand, with no block around them); so is a `&&` value an inlined routine hands to the chain, as its last operand or under a `!`, when nothing else reads it; and a block nothing branches out of is dropped. A read of a copy reads the original while neither is written and the block or arm around the copy has not ended, and a copy out of a slot nothing writes is dropped; a second copy out of an address-taken local reads the first while no store, returning call or write to the local comes between. A float divided by a literal power of two is multiplied by its inverse. A load or store through a pointer that only ever points at one local becomes a copy. A struct slot whose address nobody takes is split into one slot per piece, so each can live in a register. Equal float literals share a slot, equal integer literals count as one value (so `3 * x` twice is computed once), and an operation on machine values that was already computed from the same operands is not computed again: an operation declared inside a machine type is taken to be a function of its operands, as the verifier takes it; a system call is not. A load is not repeated while no store, returning call or memory operation comes between it and an equal one. A field address (`OFFSET`, `ELEMENT`) is not computed twice, and a load or store through a pointer plus a fixed offset uses the base pointer at the summed offset. A block whose end only one branch reaches (its last instruction branches, returns or calls something that never returns) keeps, after its end, what was known at that branch. A comparison of the same values as an earlier one whose result is known, or its opposite, or a `!` of one, takes that known value. A write to a slot nothing reads is dropped. An `if` on a one-byte slot whose value is known on every path to it is replaced by the arm it takes, a branch to a block that is followed by such a test goes where the test would send it, and what follows a branch is dropped. An operation on literals whose machine gave it a `fold:` is computed by `repeats` (`folds`, below). An unsigned division or remainder by a literal becomes a shift or a mask when the literal is a power of two, and otherwise a multiplication by its inverse (`mul_high`, where the machine has one). A computation an early `return` does not need moves below it. An instruction whose result is only copied on writes where the copy went, and a literal moves next to the operation that takes it. A `!` of a comparison becomes the opposite comparison. A comparison whose only use is an `if` that just branches becomes its opposite (`==` and `!=` always, the orderings unless the type is a float), so the branch is one jump. A test that guards a call that never returns, as `unwrap` does, jumps over the call, and the work it guarded follows it. An element at a literal index is the pointer plus a fixed offset. A literal that is the first operand of `add`, `mul`, `and`, `or`, `xor`, `eq` or `ne` on machine values becomes the second, so it can be an immediate. On a register machine, an `if` whose two arms do the same work on different operands becomes one copy of that work on operands picked by a conditional move (`selects`, the machine's `move_unless_zero`); an `if` that only picks a value stays a branch |
+| Inline | `inline`, `chains`, `locals`, `pieces`, `repeats`, `folds`, `sweep`, `flags`, `divisions`, `sinks`, `forward`, `selects` | Splices small routines into their callers and drops what nothing calls; a routine that calls nothing also goes into callers that are already large, even from inside a spliced routine, while its copies add at most `GROWTH` instructions. A routine of up to 128 instructions that only one routine reachable from `main` calls is spliced where that routine calls it inside a loop. A function marked `#[no_inline]` is never spliced. A value whose flag is known in each arm of the `if` that made it has the test that follows moved into the arms (`joins`), which is what makes `try_index(i).unwrap()` one test; the comparison that made the flag stays right before its `if`, so it is one compare and jump. A chain of `&&` or `||` in a condition branches at each test (a `||` whose arm only leaves is one test-and-leave per operand, with no block around them); so is a `&&` value an inlined routine hands to the chain, as its last operand or under a `!`, when nothing else reads it; and a block nothing branches out of is dropped. A read of a copy reads the original while neither is written and the block or arm around the copy has not ended, or past that end when no loop surrounds it or the original is not written from the start of the outermost loop around it on, and a copy out of a slot nothing writes is dropped; a second copy out of an address-taken local reads the first while no store, returning call or write to the local comes between. A float divided by a literal power of two is multiplied by its inverse. A load or store through a pointer that only ever points at one local becomes a copy. A struct slot whose address nobody takes is split into one slot per piece, so each can live in a register. Equal float literals share a slot, equal integer literals count as one value (so `3 * x` twice is computed once), and an operation on machine values that was already computed from the same operands is not computed again: an operation declared inside a machine type is taken to be a function of its operands, as the verifier takes it; a system call is not. A load is not repeated while no store, returning call or memory operation comes between it and an equal one. A field address (`OFFSET`, `ELEMENT`) is not computed twice, and a load or store through a pointer plus a fixed offset uses the base pointer at the summed offset. A block whose end only one branch reaches (its last instruction branches, returns or calls something that never returns) keeps, after its end, what was known at that branch. A comparison of the same values as an earlier one whose result is known, or its opposite, or a `!` of one, takes that known value. A write to a slot nothing reads is dropped. An `if` on a one-byte slot whose value is known on every path to it is replaced by the arm it takes, a branch to a block that is followed by such a test goes where the test would send it, and what follows a branch is dropped. An operation on literals whose machine gave it a `fold:` is computed by `repeats` (`folds`, below). An unsigned division or remainder by a literal becomes a shift or a mask when the literal is a power of two, and otherwise a multiplication by its inverse (`mul_high`, where the machine has one). A computation an early `return` does not need moves below it. An instruction whose result is only copied on writes where the copy went, and a literal moves next to the operation that takes it. A `!` of a comparison becomes the opposite comparison. A comparison whose only use is an `if` that just branches becomes its opposite (`==` and `!=` always, the orderings unless the type is a float), so the branch is one jump. A test that guards a call that never returns, as `unwrap` does, jumps over the call, and the work it guarded follows it. An element at a literal index is the pointer plus a fixed offset. A literal that is the first operand of `add`, `mul`, `and`, `or`, `xor`, `eq` or `ne` on machine values becomes the second, so it can be an immediate. On a register machine, an `if` whose two arms do the same work on different operands becomes one copy of that work on operands picked by a conditional move (`selects`, the machine's `move_unless_zero`); an `if` that only picks a value stays a branch |
 | Emit | `backend`, `stack_backend` | Asks the machine for the bytes of each instruction and the platform for the file around them; `backend` leaves out a branch to where control would fall anyway, and an `if` whose arm only branches away is one `jump_unless_zero`; a value loaded only to be tested is tested in memory (`jump_if_zero_at`), and a literal stored through a pointer or into the frame is one `store_constant`; a slot first written inside an arm within a loop and read on a path that skips that write (a union piece only the longer variant writes) keeps its register through the whole loop |
 
 A routine is checked and verified against the summaries and contracts of
@@ -83,7 +83,11 @@ the rest are abstract, so `Vec<T>::new` is verified once too.
 A trait such an `impl` claims belongs to the instances where its arguments
 stand, that instance of its own among them and the fully abstract one not;
 when the abstract instance is made, two impls of one trait that fix no
-parameter differently are refused.
+parameter differently are refused. An `impl` header's `where` is one more
+entry of the same list, the condition paired with `true`, so it stands
+where the condition evaluates to `true`; `needs_drop` of an abstract type
+answers there (it needs one unless `Copy` or said `!needs_drop`), so the
+members are swept in the abstract instance.
 
 ### A bound's member
 
@@ -169,10 +173,12 @@ from a call, is built where the result travels. The emitters call the
 machine's ideal functions (`load_frame`, `store_frame`, `call`,
 `jump_if_zero`, …) at compile time and write down the bytes they return.
 Bytes asked for again with the same operands are copied. When two answers
-for operands that differ only in one number of the same sign and bit length
-differ only where that number sits as 1, 2, 4 or 8 little-endian bytes,
-later numbers of that class are written there without asking; `--check`
-asks anyway and stops if the bytes differ. `doc/BASICS.md` shows how a
+for operands that differ only in one number of the same sign and bit length, and both or
+neither a multiple of the access size, differ only where that number sits as
+1, 2, 4 or 8 little-endian bytes, later numbers of that class are written
+there without asking; `--check` asks anyway and stops if the bytes differ.
+(Without the multiple, an aarch64 `str w1, [x0, #1169]` was written as the
+scaled form two aligned offsets had taught.) `doc/BASICS.md` shows how a
 machine defines an operator.
 
 ### A narrower machine
@@ -209,6 +215,157 @@ A third machine, say `x86_64/v3/v4`: make the directory, replace `has.evg`
 and `cpu.evg`, add or replace what it does better, add a constant to every
 `has.evg` for what the library should ask about, and run the tests with
 `--machine x86_64/v3/v4`.
+
+### A new machine
+
+`machines/aarch64/` and `platforms/aarch64-android/` were added without a
+change to `compiler/`: `--machine aarch64 --platform aarch64-android` gives a
+static position-independent executable for an arm64 Android or Linux kernel.
+What a register machine must define:
+
+- `machine.evg`: `pointer_size`, `block_size`, `registers`, `float_registers` and the
+  encoders `backend` asks for (`enter`, `leave`, `constant`, `copy`,
+  `load_frame`, `store_frame`, `frame_address`, `load`, `store`,
+  `store_constant`, `store_frame_constant`, `add_constant`, `element`,
+  `constant_ahead`, `data_address`, `call`, `jump`, `jump_if_zero`,
+  `jump_unless_zero`, `jump_if_zero_at`, `jump_unless_zero_at`,
+  `move_unless_zero`). The first two of `registers` are scratch and carry
+  results, the next half are saved by the routine that uses them, the rest
+  carry arguments, last first; the first two float registers are scratch.
+  A register the machine wants for itself is one it does not list: aarch64
+  keeps `x16`, `x17`, `v30` and `v31` as scratch inside its own encodings,
+  `x8` for the system call number and `x28` for the platform.
+- `types.evg` with `bool`, `unsigned`, `signed`, `float`, `vector`: the
+  types and their operations, `memory.evg` (`copy_bytes`, `move_bytes`,
+  `fill_bytes`), `has.evg`, and `lanes.evg` for what `std` does with vectors.
+- The platform: `platform.evg` (`start`, `header`), `system.evg`,
+  `state.evg` (where the initial stack and the runtime's storage are) and
+  the other files `std` names (`sockets`, `epoll`, `epoll_event`,
+  `timespec`).
+
+What the frame must look like: `enter(frame)` leaves the frame register
+pointing at two saved words with the caller's outgoing arguments 16 bytes
+above it and `frame` bytes below it, since slots are offsets from it of
+either sign. On aarch64 that is `stp x29, x30, [sp, #-16]!`, so every routine
+saves the link register.
+
+What the compiler asks of every machine, found by adding one with fixed
+4-byte instructions, three-operand operations and no flags between
+instructions:
+
+- An encoding with a distance has the same length for every distance, since
+  it is written before the distance is known. aarch64 fails the compile when
+  a conditional jump inside one routine exceeds 1MB or data is more than 16MB
+  from the instruction that takes its address, rather than branch around a
+  longer jump.
+- A flag never lives between two instructions of the IR: a comparison and
+  its jump are one `branch:` encoding.
+- An operation is not told where it sits, so it cannot address memory
+  relative to itself. The platform's two words of state (the initial stack
+  and the runtime's storage) are reached through `x28`, which `start` sets.
+- The learner of where a number sits in an encoding only finds whole
+  little-endian bytes. aarch64 numbers are bit fields, so each new number
+  asks the machine; compiling the compiler for aarch64 takes 0.76 s against
+  0.59 s for x86_64.
+- The lane folds live in `machines/x86_64/lane_folds.evg`, so the aarch64
+  lanes have no `fold:` yet.
+
+`tests/aarch64/encodings.evg` asks the machine for every instruction form
+with edge operands and `encodings.s` is the assembly they must be;
+`verify.sh` assembles it with `llvm-mc` and compares the bytes, compiles
+every test, day and the compiler for aarch64, and runs them when
+`qemu-aarch64` is installed.
+
+### A shared object
+
+`--machine aarch64/shared --platform aarch64-android/shared/activity` gives
+`libmain.so` for Android's `NativeActivity`, and `--machine x86_64/shared
+--platform x86_64-linux/shared` an object that `dlopen` loads. C calls into
+it, it calls C, and neither side knows the other is not C.
+
+A platform narrows as a machine does: `platform::name` is `name.evg` in the
+platform's directory or else in the one above, up to `platforms/`. So
+`shared/` holds only what a shared object does differently and keeps the
+system calls of the platform around it, and `activity/` only what Android
+adds.
+
+| File | What it says |
+|------|--------------|
+| `core/shared_object.evg` | the file: ELF headers, `.dynsym`, `.dynstr`, `.hash`, `.rela.dyn`, `.dynamic`, the table of imported addresses, section headers, all from an `Object` of names. No PLT: one `GLOB_DAT` relocation per import, bound when loaded |
+| `machines/aarch64/shared/foreign.evg`, `machines/x86_64/shared/foreign.evg` | the C calling convention, both ways; a plain executable has no `machine::foreign` |
+| `machines/x86_64/shared/roster.evg` | the registers without `r15`, which a shared object keeps for the platform as aarch64 keeps `x28` |
+| `platforms/*/shared/elf.evg`, `host.evg`, `libc.evg` | the `Object`: its name, the libraries it needs, the names it imports and exports |
+| `platforms/*/shared/stack.evg` | `stack_argument(i)` and `stack_float_argument(i)`, raw: only C knows how many it passed |
+| `platforms/*/shared/platform.evg` | `start` is the doors, `header` the file |
+| `platforms/aarch64-android/shared/activity/` | Android's names and the declarations of what `examples/android` and `std::ui::android` call: EGL, GLES2, the input queue, the window, each handle its own one-field type (`EglSurface`, `GlTexture`, `InputQueue`, …) |
+
+**Calling C.** A foreign function is a platform operation, as a system call
+is and as `platforms/wasm32-web/dom.evg` declares the browser's:
+
+```evg
+fn ldexp(value: f64, exponent: i32) -> f64
+    by {trustme}
+    = register_op(foreign(imported("ldexp"), "fw"), operands: places("fw"), result: FLOAT, clobbers: CLOBBERED);
+```
+
+`by {trustme}` says any code may call it: `ldexp` takes two numbers and
+touches nothing else. `qsort` and `strlen` take addresses as numbers, so they
+are raw and only a `by {trustme}` function calls them.
+
+The string has one letter per parameter, `f` for a float and anything else
+for a word. `places` pins each to the register the convention gives it, and
+one past the last register (the ninth word or float on aarch64, the seventh
+word on x86_64) to a spare register that `foreign` stores on the stack before
+the call. `foreign` aligns the stack on x86_64, tells a variadic function how
+many floats came in registers, and calls through the table. `imported` fails
+the compile when the platform's list has no such name. A result narrower
+than a word is declared as such; the bytes above it are ignored.
+
+**Being called by C.** A shared object has no `start` to run: `start` is 64
+*doors* of 8 bytes each, and the first ones carry the exported names
+(`ANativeActivity_onCreate` is door 0). A door saves what C expects kept and
+Evergreen does not keep, puts an *entry record* on the stack (which door,
+the eight word and eight float argument registers, where the stack arguments
+are, a result, where the runtime's storage and the doors are), points `x28`
+or `r15` at it and calls `main`. So `main` runs once per call from C:
+
+```evg
+fn main() {
+    let entry = entered();
+    if entry == CREATED {
+        created(register_argument(0));
+    } else if entry == FRAME {
+        frame(register_argument(1));
+    }
+}
+```
+
+`machine::foreign` has `entered()`, `register_argument(i)` and
+`float_argument(i)` (the i-th word or float that came in a register, `i`
+proven to be one), `answer(word)`, `answer_float(f64)` and
+`door(n)`, the address of door `n`: a C function pointer that enters `main`
+with `entered() == n`. The record is on the caller's stack, so a door may be
+entered while another is open (C calls back during a call to C:
+`tests/shared` sorts with `qsort` and a door) and from any thread. The
+allocator's storage is one per object and has no lock, so memory is only
+safe from one thread at a time.
+
+What the compiler needed: `platform::name` falls back as `machine::name`
+did (`Roots` learns where `platforms/` is and `narrows` asks of either
+root, 9 lines), and an operation whose bytes are fixed may take more than 6
+values, since only bytes that depend on the registers are remembered under
+a key that packs six of them (2 lines in `backend.evg`).
+
+What ran where. `tests/shared/check.sh`, in `verify.sh`: C compiled by the
+system `cc` loads the x86_64 object with `dlopen`, calls its export, is
+handed doors and calls them with words, floats, ten words and twelve mixed
+arguments, while Evergreen calls `abs`, `strlen`, `ldexp`, `qsort` with a
+door, and `snprintf` with twelve words and nine floats. The same test and
+`examples/android` run for arm64 under `qemu-aarch64`, against a loader and
+a stand-in for Android written in C (`tests/shared/loader.c`,
+`examples/android/host.c`) and compiled by `clang` for arm64, when `clang`,
+`lld` and `qemu-aarch64` are there. `examples/android/emulator.sh` runs the
+activity on an x86_64 Android emulator. No arm64 Android has run it.
 
 ### What an operation computes
 
@@ -346,8 +503,8 @@ and exports are untouched.
 
 *Fixed boundaries.* On a register machine there is none between routines:
 every call is direct, to a routine of this program; `start` calls `main`
-with nothing; a system call is an operation whose registers the platform
-pins.
+with nothing; a system call or a call to C is an operation whose registers
+the platform pins, and C enters through a door (A shared object, above).
 
 ## Where the time goes
 

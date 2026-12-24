@@ -1,0 +1,147 @@
+use machine::asm::*;
+use machine::machine::call;
+use machine::machine::jump;
+use machine::register::*;
+use machine::types::*;
+
+const WORDS: list(Register) = [X0, X1, X2, X3, X4, X5, X6, X7, X9, X10, X11, X12, X13, X14, X15];
+const FLOATS: list(Register) = [V0, V1, V2, V3, V4, V5, V6, V7, V16, V17, V18, V19, V20, V21, V22, V23];
+const IN_REGISTERS: Integer = 8;
+const WORDS_IN_REGISTERS: Integer = IN_REGISTERS;
+const CLOBBERED: list(Register) = WORDS ++ FLOATS ++ [V8, V9, V10, V11, V12, V13, V14, V15, V24, V25, V26, V27, V28, V29];
+const WORD: Register = X0;
+const FLOAT: Register = V0;
+
+const DOOR: Integer = 8;
+const DOORS: Integer = 64;
+const RUNTIME_AT: Integer = 0;
+const NOTHING_AT: Integer = 8;
+const DOOR_AT: Integer = 16;
+const RESULT_AT: Integer = 24;
+const WORDS_AT: Integer = 32;
+const FLOATS_AT: Integer = 96;
+const STACK_AT: Integer = 160;
+const DOORS_AT: Integer = 168;
+const SAVED_AT: Integer = 176;
+const RECORD: Integer = 256;
+
+const CALL_X16: list(Byte) = [0x00, 0x02, 0x3F, 0xD6];
+
+ideal fn floating(kinds: list(Byte), index: Integer) -> Boolean {
+    kinds[index] == "f"[0]
+}
+
+ideal fn earlier(kinds: list(Byte), index: Integer) -> Integer {
+    let count = 0;
+    for i in 0..index {
+        if floating(kinds, i) == floating(kinds, index) {
+            count = count + 1;
+        }
+    }
+    count
+}
+
+ideal fn places(kinds: list(Byte)) -> list(Register) {
+    let all: list(Register) = [];
+    for i in 0..kinds.len() {
+        let rank = earlier(kinds, i);
+        if rank >= (if floating(kinds, i) { FLOATS.len() } else { WORDS.len() }) {
+            fail("a foreign function takes at most ", WORDS.len(), " words and ", FLOATS.len(), " floats");
+        }
+        all = all ++ [if floating(kinds, i) { FLOATS[rank] } else { WORDS[rank] }];
+    }
+    all
+}
+
+ideal fn foreign(function: Integer, kinds: list(Byte)) -> list(Byte) {
+    let all = places(kinds);
+    let stores: list(Byte) = [];
+    let stacked = 0;
+    for i in 0..kinds.len() {
+        if earlier(kinds, i) >= IN_REGISTERS {
+            stores = stores ++ access(false, all[i], SP, 8 * stacked, 8);
+            stacked = stacked + 1;
+        }
+    }
+    let room = (stacked + 1) / 2 * 16;
+    let call = access(true, X16, X28, RUNTIME_AT, 8) ++ access(true, X16, X16, function, 8) ++ CALL_X16;
+    if room == 0 {
+        return call;
+    }
+    add_ri(SP, SP, -room) ++ stores ++ call ++ add_ri(SP, SP, room)
+}
+
+ideal fn kept(loading: Boolean) -> list(Byte) {
+    let bytes = access(loading, X30, SP, SAVED_AT, 8);
+    for i in 0..8 {
+        bytes = bytes ++ access(loading, Register { code: 8 + i, float: true }, SP, SAVED_AT + 8 + 8 * i, 8);
+    }
+    bytes ++ access(loading, X28, SP, SAVED_AT + 72, 8)
+}
+
+ideal fn arrived() -> list(Byte) {
+    let bytes = access(false, X16, X28, DOOR_AT, 8) ++ access(false, ZR, X28, NOTHING_AT, 8) ++ access(false, ZR, X28, RESULT_AT, 8);
+    for i in 0..8 {
+        bytes = bytes ++ access(false, Register { code: i, float: false }, X28, WORDS_AT + 8 * i, 8) ++ access(false, Register { code: i, float: true }, X28, FLOATS_AT + 8 * i, 8);
+    }
+    bytes ++ add_ri(X17, SP, RECORD) ++ access(false, X17, X28, STACK_AT, 8)
+}
+
+ideal fn located(at: Integer, distance: Integer, offset: Integer) -> list(Byte) {
+    address_ahead(X17, distance - at) ++ access(false, X17, X28, offset, 8)
+}
+
+ideal fn doors(count: Integer, runtime: Integer, main: Integer) -> list(Byte) {
+    let stubs: list(Byte) = [];
+    for i in 0..count {
+        stubs = stubs ++ mov_ri(X16, i) ++ jump(DOOR * (count - i) - 8);
+    }
+    let enter = stubs ++ add_ri(SP, SP, -RECORD) ++ kept(false) ++ add_ri(X28, SP, 0) ++ arrived();
+    let known = enter ++ located(enter.len(), runtime, RUNTIME_AT);
+    let ready = known ++ located(known.len(), 0, DOORS_AT);
+    ready ++ call(main - ready.len() - 4) ++ access(true, X0, SP, RESULT_AT, 8) ++ access(true, V0, SP, RESULT_AT, 8) ++ kept(true) ++ add_ri(SP, SP, RECORD) ++ RETURN
+}
+
+ideal fn runtime(result: Register) -> list(Byte) {
+    access(true, result, X28, RUNTIME_AT, 8)
+}
+
+ideal fn initial_stack(result: Register) -> list(Byte) {
+    add_ri(result, X28, NOTHING_AT)
+}
+
+ideal fn field(offset: Integer) -> fn {
+    ideal fn(result: Register) -> list(Byte) {
+        access(true, result, X28, offset, 8)
+    }
+}
+
+ideal fn listed(offset: Integer) -> fn {
+    ideal fn(result: Register, index: Register) -> list(Byte) {
+        three(ADD | (3 << 10), X16, X28, index) ++ access(true, result, X16, offset, 8)
+    }
+}
+
+ideal fn stack_word(result: Register, index: Register) -> list(Byte) {
+    access(true, X16, X28, STACK_AT, 8) ++ three(ADD | (3 << 10), X16, X16, index) ++ access(true, result, X16, 0, 8)
+}
+
+ideal fn answered(value: Register) -> list(Byte) {
+    access(false, value, X28, RESULT_AT, 8)
+}
+
+ideal fn door_address(result: Register, door: Register) -> list(Byte) {
+    access(true, X16, X28, DOORS_AT, 8) ++ three(ADD | (3 << 10), result, X16, door)
+}
+
+fn entered() -> usize = register_op(field(DOOR_AT));
+
+fn register_argument(index: usize) -> usize where index < 8 = register_op(listed(WORDS_AT));
+
+fn float_argument(index: usize) -> f64 where index < 8 = register_op(listed(FLOATS_AT));
+
+fn answer(value: usize) = register_op(answered);
+
+fn answer_float(value: f64) = register_op(answered);
+
+fn door(number: usize) -> usize where number < DOORS = register_op(door_address);

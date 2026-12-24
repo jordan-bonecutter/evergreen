@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+set -eu
+set -o pipefail
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+compiler=${1:?usage: check.sh path/to/evergreen-compiler}
+root=$(cd "$here/../.." && pwd)
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+for program in main bench damage; do
+	(cd "$here" && "$compiler" "$program.evg" --root "$root" ${CHECK:+--check} -o "$work/$program")
+done
+cd "$here"
+for scene in counter dashboard text; do
+	"$work/main" "$scene" | cmp - "$here/$scene.png"
+done
+"$work/main" tap | cmp - "$here/tap.out"
+"$work/bench" batch 2 | cmp - "$here/bench.out"
+"$work/damage" | cmp - "$here/damage.out"
+"$compiler" main.evg --root "$root" --machine aarch64 --platform aarch64-android -o "$work/arm64"
+arm=$(command -v qemu-aarch64 || command -v qemu-aarch64-static || true)
+if [ -n "$arm" ]; then
+	for scene in counter dashboard text; do
+		"$arm" "$work/arm64" "$scene" | cmp - "$here/$scene.png"
+	done
+	"$arm" "$work/arm64" tap | cmp - "$here/tap.out"
+fi
+echo "ui_native ok"

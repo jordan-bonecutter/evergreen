@@ -93,6 +93,7 @@ command, `doc std::vec`.
 | `.on(event, message)`, `.on_click`, `.on_input`, `.on_change`, `.on_keydown` | the message for an event of the browser |
 | `.every(period, message)` | the message again and again while the node is on the page |
 | `.reveal()` | scrolls the element into view when it is made, not when it is kept |
+| `.style(style)` | a `Style`, the layout and paint both backends understand; see Native rendering |
 
 `std::ui::fetch::fetch(path)` waits for a file of the page's own site, as
 `wait` waits for an event, and gives its bytes as an `Option<String>`, empty
@@ -166,6 +167,216 @@ milk`, `keydown 2 Enter`, `change 14`, `pass 0 300` for time), and prints
 every DOM operation and the final page. The numbers are the ones the fake
 DOM gives elements as they are made. `examples/ui/check.sh` compares the
 output of each example with its `expected`, and `verify.sh` runs it.
+
+## Native rendering
+
+`std::ui::native` draws the same `Node<M>` tree without a browser, for a
+GLES2 device such as a car's head unit. Everything between the tree and the
+GPU is Evergreen, so the GLES layer only uploads two kinds of texture and
+draws indexed triangles with one shader pair. `examples/ui_native` renders
+the counter, the dashboard of `examples/ui/dashboard` and a text sample to
+PNG with the software backend and compares them byte for byte;
+`check.sh` there runs in `verify.sh`, and also compares an aarch64-android build under qemu: the same bytes.
+
+```evg
+layout.run<M>(&page, &font, width, height);
+list.build<M>(&page, &layout, &font);
+batch.build(&list, &font, &mut glyphs, width, height);
+software::render(&mut image, &batch, &glyphs.atlas, &images);
+```
+
+Each holds `Vec`s that are cleared, not freed, so once they have grown a
+frame allocates nothing: glyphs are rasterized once per (glyph, size) and
+then found in a `HashMap`.
+
+### Style
+
+A node without `.style(...)` gets a default by tag (`div` and `ul` a
+column, `button` padded, grey and rounded, the rest a row with a gap of 4),
+and the DOM backend leaves it to the browser. A node with one is laid out by
+these rules in both: the DOM backend writes the same rules as inline CSS
+(`display:flex; box-sizing:border-box`, …), so a styled page looks alike in
+a browser.
+
+| `Style` | | CSS |
+|---|---|---|
+| `row()`, `column()` | the main axis | `flex-direction` |
+| `gap(px)`, `padding(px)` | between items, inside the edge | `gap`, `padding` |
+| `width(px)`, `height(px)` | fixed; otherwise the content's size | `width`, `height` |
+| `grow()` | an equal share of the main axis left over | `flex:1 1 0; min-width:0` |
+| `justify(align)` | the items along the main axis when none grows | `justify-content` |
+| `align(align)` | across it: `Start`, `Center`, `End`, `Stretch` (an item without a fixed size fills) | `align-items` |
+| `background(paint)` | `Paint::Clear`, `Solid(colour)`, `Shade(Gradient { from, to, axis })` | `background` |
+| `radius(px)` | rounded corners | `border-radius` |
+| `colour(c)`, `font_size(px)` | the node's own text; nothing is inherited | `color`, `font-size` |
+| `clip()` | children are cut at the edge | `overflow:hidden` |
+
+A node's text is one line before its children, measured with the font. No
+wrapping, margins, borders, min/max sizes, absolute positions or wrapping
+rows; the DOM's font is the browser's, so text widths differ there.
+
+### What the GPU gets
+
+`Batch` is `vertices: Vec<Vertex>`, `indices: Vec<u16>` (two triangles a
+quad) and `draws: Vec<Draw>`. A `Draw` is a texture (`Atlas` or
+`Image(n)`), a scissor rectangle (rounded to whole pixels), `base` (the
+first vertex, where the attribute pointers start, so a draw never needs
+more than 65536 vertices), `first` index and `count`. A `Vertex` is 40
+bytes:
+
+| Offset | Attribute | Type | |
+|---|---|---|---|
+| 0 | `a_position` | 2 × float | pixels, y down |
+| 8 | `a_uv` | 2 × float | texture coordinates |
+| 16 | `a_colour` | 4 × unsigned byte, normalised | premultiplied |
+| 20 | `a_local` | 2 × float | position from the shape's centre |
+| 28 | `a_shape` | 3 × float | half width, half height, corner radius |
+
+`shaders::VERTEX_SHADER` and `FRAGMENT_SHADER` are GLSL ES 1.00. The
+fragment shader multiplies the colour by the texel and by the coverage of a
+rounded box, `clamp(0.5 - distance, 0, 1)` from its signed distance, so
+corners and edges are anti-aliased with no extra geometry: a box's quad is
+one pixel wider than the box. Uniforms: `u_viewport` (pixels),
+`u_texture`, and `u_alpha_only`, 1 for the atlas (`GL_ALPHA`, `GL_NEAREST`)
+and 0 for an image (`GL_RGBA`, premultiplied when uploaded). Blend with
+`GL_ONE, GL_ONE_MINUS_SRC_ALPHA`. A solid box samples a 2×2 white block in
+the atlas, so boxes, gradients and text share one draw. A gradient is its
+two colours on the quad's corners; colours are interpolated premultiplied.
+Glyph quads are placed on whole pixels, so atlas texels map one to one.
+`Command::Image` draws an image rectangle with rounded corners; nothing in
+the tree makes one yet. `glyphs.atlas.take_dirty()` gives the rows written
+since the last upload, for one `glTexSubImage2D` (GLES2 cannot upload part
+of a row).
+
+`software::render` is that shader and blend in Evergreen, on triangles with
+the top-left fill rule and nearest sampling. It is the reference the GLES
+backend is compared with, and how this is tested without a GPU.
+
+Blur is designed, not built: a `Command::Blur(rect, radius)` would end the
+current draw; the backend copies the rectangle's pixels into a framebuffer,
+runs a horizontal then a vertical pass of a 9-tap Gaussian (radius above 4
+downsamples by 2 first) and draws the result back as an image quad. The
+software backend would do the same two passes over the RGBA buffer.
+
+### Text
+
+`std::font::font::Font::parse(file)` reads a TrueType font: `cmap` formats 4
+and 12, `hmtx`, `loca`, `glyf` (simple and compound glyphs, with offsets
+and scales) and the format 0 `kern` table, an `Option` for anything
+missing or malformed. Every read of the file is checked or proven against
+its table's length; there is no `trustme`. A glyph's outline is read with a
+`Cursor` that remembers it ran past the end, and the glyph is refused then;
+a compound glyph may nest 8 deep and have 256 parts in all.
+`examples/ui_native/damage.evg` parses the font cut short at every 4093rd
+byte and with random bytes overwritten, and draws from each what it can.
+`Rasterizer::render(font, glyph, size)` flattens the quadratic curves and
+accumulates each line's signed area into a row of cells, as font-rs does,
+for exact anti-aliased coverage, which `Glyphs` copies into an 8-bit alpha
+atlas, packed in shelves. A full atlas is cleared and the frame batched
+again.
+
+Text runs left to right by advances and `kern` pairs (a 256 × 256 table
+for low glyph numbers, a binary search beyond). So scripts that need
+shaping are out: Arabic, Hebrew and every right-to-left script, Indic
+scripts, Thai, Khmer, Myanmar, and combining marks placed by `GPOS`;
+ligatures, `GPOS` kerning, hinting, subpixel positions, CFF (`.otf`)
+outlines, variable fonts and colour emoji are not read. Latin, Greek and
+Cyrillic in a TrueType font are drawn as the font says.
+
+`examples/ui_native/LiberationSans-Regular.ttf` is Liberation Sans 2.1.5, unmodified,
+SIL Open Font License 1.1 (`LICENSE-LiberationSans`).
+
+### Touch
+
+`layout.hit<M>(&page, x, y, "click")` finds the deepest box under the point
+whose node handles the event, or the nearest ancestor that does, and
+returns its message with an `Event` whose `target` is the node's number in
+the tree's order, ready for `App::update`. Later siblings are on top.
+
+### Cost
+
+Instructions on x86_64 (`perf_event_open`, user space), the dashboard: 210
+nodes, 669 glyphs, 224 quads, 3 draws.
+
+| | instructions |
+|---|---:|
+| `view()`, building the tree | 198k |
+| `Layout::run` (text shaped once here) | 229k |
+| `DisplayList::build` | 55k |
+| `Batch::build`, every glyph found in the atlas | 357k |
+| a frame, all four | 840k |
+| rasterizing 100 glyphs at 32px, read out of the cells | 3.48M |
+
+### Android
+
+`examples/android_ui` is the dashboard as an Android app, all Evergreen:
+
+```evg
+fn main() {
+    run(fn() -> Dashboard { Dashboard { chosen: 1, degrees: 21, speed: 88 } });
+}
+```
+
+`std::ui::android::run::run(start)` is the whole of `main`: Android enters
+through doors (`doc/ARCHITECTURE.md`, "A shared object"), so there is no loop
+of ours and the model lives behind the activity's `instance` in a `Session`.
+`start` runs once, when the activity is made; `M` and `A` are told by its
+type. The wasm32-web `run(app)` is untouched. Three layers:
+
+| | |
+|---|---|
+| `std::ui::native::stage::Stage<M, A>` | platform-free: the app, its page, `Layout`, `DisplayList`, `Batch`, `Glyphs`. `frame(width, height)` rebuilds only when the model changed (`view()` again) or the size did (layout again), and says whether it did; `tap(x, y)` is `Layout::hit` then `App::update` |
+| `std::ui::gles::renderer::Renderer` | GLES2: links the shader pair, binds attributes 0 to 4, one vertex and one index buffer streamed each frame, the atlas a `GL_ALPHA` texture uploaded whole when made and then only `take_dirty()`'s rows, a scissor and a `glDrawElements` per `Draw`, premultiplied blending. `Image` draws are skipped |
+| `std::ui::android` | the doors: `Session` (window, EGL surface and context, input queue, content rectangle), `Drawing` (what lives and dies with a GL context) |
+
+**Frames.** A frame is asked of `AChoreographer` only when something changed:
+a tap that hit a handler, a new window or context, a resize, a redraw Android
+asks for. An idle app is asked for nothing and runs nothing. A redraw with
+nothing changed issues the GL calls again and builds nothing.
+
+**Surfaces.** A destroyed window takes its surface and context with it; a new
+one makes both again and uploads the whole atlas, so a lost context and a
+background-and-back are the same path. `eglSwapBuffers` failing with
+`EGL_CONTEXT_LOST` opens a new one on the same window. The drawable is the
+EGL surface's size, which lags the window's after a rotation; a frame drawn
+at the old size asks for another. The page is laid out in the content
+rectangle Android reports (inside the status bar and taskbar), the viewport
+and scissors offset to it, and touches taken back into it.
+
+**Touch.** The input queue is attached to the main thread's looper, so events
+arrive through a door, not by polling. A tap is a down and an up within 24
+pixels of it, hit at the down; `preDispatch` first, every event finished. No
+drag, scroll, fling, long press, multi-touch, pressed state, keys or IME.
+
+**Font.** Read at start from `/system/fonts/RobotoStatic-Regular.ttf`, then
+`Roboto-Regular.ttf` (the variable one: its default outlines are `glyf`),
+`NotoSans-Regular.ttf`, `DroidSans.ttf`; the first that `Font::parse`
+accepts, leaked so the `Font` can live in the session (one per activity
+made). None bundled; with none the app logs `no font` and draws nothing.
+
+**Units.** Layout is in physical pixels: no density scaling.
+
+```sh
+./examples/android_ui/check.sh build/stage2      # the stand-in for Android under qemu: GL calls of frames, taps, a drag, a rotation, a window lost and back
+./examples/android_ui/apk.sh build/stage2        # build/android_ui/apk/evergreen.apk, arm64-v8a
+./examples/android_ui/emulator.sh build/stage2 emulator-5582
+```
+
+`check.sh` records every GL and EGL call with a checksum of the bytes it is
+handed and compares the text; the font there is Liberation Sans, served as
+`/system/fonts/DroidSans.ttf` by `qemu -L`, so the first three paths are
+seen to fail. On the x86_64 emulator (Android 13, SwiftShader GLES) the
+screenshots match `software::render` of the same size and font: mean
+difference 0.011 per channel; 33 pixels in one row, where the song list's clip
+cuts a glyph, differ by up to 226, and every other pixel by at most 8.
+
+| x86_64 `libmain.so` loaded by a C host with no-op GL, 800×480, Roboto; user-space instructions | |
+|---|---:|
+| first frame: view, layout, every glyph rasterized, batch, GL calls | 3.11M |
+| a tap: hit and update | 2.6k |
+| the frame after a tap | 0.87–0.92M |
+| a redraw with nothing changed | 1.7k |
+| an idle vsync | 0 (none is asked for) |
 
 ## Gaps
 

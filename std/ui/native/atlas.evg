@@ -1,0 +1,100 @@
+use std::font::coverage::Coverage;
+use std::ui::native::band::Band;
+use std::ui::native::shelf::Shelf;
+
+const WHITE = 2;
+const GUTTER = 1;
+
+type Atlas = struct {
+    size: usize;
+    alpha: Vec<u8>;
+    shelves: Vec<Shelf>;
+    bottom: usize;
+    dirty: Option<Band>;
+};
+
+impl Atlas {
+    fn new(size: usize) -> Self {
+        let atlas = Self { size: size, alpha: Vec<u8>::filled(0, size * size), shelves: Vec<Shelf>::new(), bottom: 0, dirty: Option<Band>::none() };
+        atlas.reserve_white();
+        atlas
+    }
+
+    mut method& clear() {
+        for at in 0..self.alpha.len {
+            self.alpha[at] = 0;
+        }
+        self.reserve_white();
+    }
+
+    mut method& reserve_white() {
+        self.shelves.clear();
+        self.bottom = 0;
+        let white = self.place(WHITE, WHITE);
+        if white.present {
+            for y in 0..WHITE {
+                self.fill_row(y * self.size, WHITE);
+            }
+        }
+        self.dirty = Option<Band>::some(Band { top: 0, bottom: self.size });
+    }
+
+    method& white() -> f32 {
+        1.0 / self.size as f32
+    }
+
+    mut method& fill_row(at: usize, count: usize) {
+        if at > self.alpha.len || self.alpha.len - at < count {
+            return;
+        }
+        for x in at..at + count {
+            self.alpha[x] = 255;
+        }
+    }
+
+    mut method& place(width: usize, height: usize) -> Option<(usize, usize)> {
+        let wide = width + GUTTER;
+        let tall = height + GUTTER;
+        let best = Option<usize>::none();
+        let best_height = self.size + 1;
+        for at in 0..self.shelves.len {
+            let shelf = self.shelves[at];
+            if tall <= shelf.height && shelf.height < best_height && shelf.used <= self.size && self.size - shelf.used >= wide {
+                best = Option<usize>::some(at);
+                best_height = shelf.height;
+            }
+        }
+        let roomy = self.bottom <= self.size && self.size - self.bottom >= tall && wide <= self.size;
+        if best.present && (best_height <= tall + tall / 4 + 1 || !roomy) {
+            let shelf = self.shelves.try_index(best.unwrap()).unwrap();
+            let x = shelf.used;
+            shelf.used += wide;
+            return Option<(usize, usize)>::some((x, shelf.y));
+        }
+        if !roomy {
+            return Option<(usize, usize)>::none();
+        }
+        let y = self.bottom;
+        self.shelves.push(Shelf { y: y, height: tall, used: wide });
+        self.bottom += tall;
+        Option<(usize, usize)>::some((0, y))
+    }
+
+    mut method& copy(coverage: &Coverage, x: usize, y: usize) {
+        for row in 0..coverage.height {
+            let at = (y + row) * self.size + x;
+            let count = coverage.width;
+            if at <= self.alpha.len && self.alpha.len - at >= count && count > 0 {
+                coverage.alpha(row, &mut self.alpha.data[at..at + count] as &mut array_head(u8), count);
+            }
+        }
+        let band = Band { top: y, bottom: y + coverage.height };
+        self.dirty = Option<Band>::some(if self.dirty.present { self.dirty.unwrap().join(band) } else { band });
+    }
+
+    mut method& take_dirty() -> Option<Band> {
+        let dirty = self.dirty;
+        self.dirty = Option<Band>::none();
+        dirty
+    }
+}

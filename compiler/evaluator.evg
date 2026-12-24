@@ -74,6 +74,7 @@ type Evaluator = struct {
     parameter_types: Vec(usize);
     closures: HashMap(Closure, usize);
     instances: HashMap(Applied, usize);
+    selves: HashMap(usize, usize);
     bounding: Vec(usize);
     seeking: usize;
     sealed: HashMap(usize, usize);
@@ -96,6 +97,7 @@ type Evaluator = struct {
     flow: usize;
     returned: Value;
     tentative: bool;
+    standing: bool;
     lending: usize;
     constant: usize;
     constant_scope: usize;
@@ -126,6 +128,7 @@ impl Evaluator {
             parameter_types: Vec(usize)::new(),
             closures: HashMap(Closure, usize)::new(),
             instances: HashMap(Applied, usize)::new(),
+            selves: HashMap(usize, usize)::new(),
             bounding: Vec(usize)::new(),
             seeking: 0,
             sealed: HashMap(usize, usize)::new(),
@@ -148,6 +151,7 @@ impl Evaluator {
             flow: flow::NEXT,
             returned: Value::unit(),
             tentative: false,
+            standing: false,
             lending: TypeInfo::PERFECT,
             constant: 0,
             constant_scope: 0,
@@ -155,7 +159,7 @@ impl Evaluator {
             applied: 0,
         };
         evaluator.functions.push(FnInfo::new(0, 0));
-        evaluator.ops.push(OpInfo { emit: Value::unit(), operands: Value::unit(), result: Value::unit(), clobbers: Value::unit(), branch: Option(usize)::none(), immediate: Option(usize)::none(), branch_immediate: Option(usize)::none(), fold: 0, within: 0, count: 0, has_result: false, function: 0, opposite: Option(usize)::none(), asked: false, quotient: false, remainder: false, negation: false, rule: Option(usize)::none(), ruled: false });
+        evaluator.ops.push(OpInfo { emit: Value::unit(), operands: Value::unit(), result: Value::unit(), clobbers: Value::unit(), branch: Option(usize)::none(), immediate: Option(usize)::none(), branch_immediate: Option(usize)::none(), fold: 0, within: 0, count: 0, has_result: false, function: 0, opposite: Option(usize)::none(), asked: false, quotient: false, remainder: false, negation: false, rule: Option(usize)::none(), ruled: false, raw: false });
         evaluator
     }
 
@@ -500,8 +504,21 @@ impl Evaluator {
         if !scope.instance {
             return "there is no `{name}` here";
         }
-        let with = self.scopes.slots.try_index(scope.slots + self.tree.count(self.scopes.tables.try_index(scope.table).unwrap().list)).unwrap().value;
-        "`{self.types.show(with.id())}` has no member `{name}` for this trait"
+        "`{self.types.show(self.implementor(value.id()))}` has no member `{name}` for this trait"
+    }
+
+    method& implemented(instance: usize) -> usize {
+        for i in 0..self.instances.values.len {
+            if *self.instances.values.index(i) == instance {
+                return self.instances.keys.try_index(i).unwrap().of;
+            }
+        }
+        0
+    }
+
+    method& implementor(instance: usize) -> usize {
+        let scope = *self.scopes.all.try_index(instance).unwrap();
+        self.scopes.slots.try_index(scope.slots + self.tree.count(self.scopes.tables.try_index(scope.table).unwrap().list)).unwrap().value.id()
     }
 
     method& owned(scope: usize) -> bool {
@@ -729,6 +746,30 @@ impl Evaluator {
         self.member(self.instance(dropping.unwrap().id(), id), name, at)
     }
 
+    mut method& any(trait: usize, member: usize) -> usize {
+        let at = self.tree.declarations.try_index(member).unwrap().at;
+        let key = self.function(member, self.types.all.try_index(trait).unwrap().scope);
+        let known = self.selves.get(&key);
+        if known.is_some() {
+            return *known.unwrap();
+        }
+        let outer = self.scopes.open(self.scopes.all.try_index(self.types.all.try_index(trait).unwrap().scope).unwrap().parent, 0);
+        self.scopes.all.try_index(outer).unwrap().captured = true;
+        self.scopes.bind(outer, "trait", Value::of_type(trait));
+        let claims = Vec(usize)::new();
+        claims.push(self.tree.named("trait", at));
+        let info = TypeInfo::new(TypeInfo::MADE);
+        info.name = "Self";
+        info.abstract = true;
+        info.scope = outer;
+        info.traits = self.tree.list(&claims);
+        let ty = self.types.add(info);
+        self.types.set_size(ty, 8, 8);
+        let made = self.instance(trait, ty);
+        self.selves.insert(key, made);
+        made
+    }
+
     mut method& abstract(declaration: usize, scope: usize, fixed: usize) -> Value {
         let id = self.function(declaration, scope);
         let parameters = self.tree.declarations.try_index(declaration).unwrap().parameters;
@@ -825,7 +866,7 @@ impl Evaluator {
             if self.tree.nodes.try_index(self.tree.item(claims, i)).unwrap().kind == UNARY {
                 continue;
             }
-            let instance = self.instance(self.type_at(self.tree.item(claims, i), scope), base.id());
+            let instance = self.instance(self.type_at(self.tree.item(claims, i), self.types.all.try_index(base.id()).unwrap().scope), base.id());
             let index = self.scopes.tables.try_index(self.scopes.all.try_index(instance).unwrap().table).unwrap().names.get(&Access::of(&left).name);
             if index.is_some() {
                 *self.scopes.slots.try_index(self.scopes.all.try_index(instance).unwrap().slots + *index.unwrap()).unwrap() = Slot { state: Slot::DONE, value: Value::of_type(to) };
@@ -1046,6 +1087,10 @@ impl Evaluator {
         if self.unsealed(ty) != 0 {
             return !denied && self.promised(ty, wanted);
         }
+        self.stated(ty, wanted, denied) || (!denied && self.pledges(ty, wanted))
+    }
+
+    mut method& stated(ty: usize, wanted: usize, denied: bool) -> bool {
         let claims = self.types.all.try_index(ty).unwrap().traits;
         let scope = self.types.all.try_index(ty).unwrap().scope;
         for i in 0..self.tree.count(claims) {
@@ -1056,7 +1101,7 @@ impl Evaluator {
                 return true;
             }
         }
-        !denied && self.pledges(ty, wanted)
+        false
     }
 
     method& pledged(fixed: usize) -> usize {
@@ -1148,28 +1193,13 @@ impl Evaluator {
             return false;
         }
         let fields = self.fields(ty, 0);
-        let union = false;
         for i in 0..fields.count {
-            let field = self.types.field(fields, i).ty;
-            if self.dropping(field, moving) {
+            if self.dropping(self.types.field(fields, i).ty, moving) {
                 return true;
             }
-            union = union || self.types.all.try_index(field).unwrap().kind == TypeInfo::UNION;
         }
         let drop = self.type_member(ty, "drop", 0);
-        if drop.is_none() || drop.unwrap().kind != Value::FUNCTION {
-            return false;
-        }
-        if !union || !self.patterned(drop.unwrap()) && !self.tree.resolving(self.tree.declarations.try_index(self.functions.try_index(drop.unwrap().id()).unwrap().declaration).unwrap().body) {
-            return true;
-        }
-        for i in 0..fields.count {
-            let field = self.types.field(fields, i).ty;
-            if self.types.all.try_index(field).unwrap().kind == TypeInfo::STRUCT && self.type_member(field, "cast", 0).is_some() {
-                return true;
-            }
-        }
-        false
+        drop.is_some() && drop.unwrap().kind == Value::FUNCTION && !self.patterned(drop.unwrap())
     }
 
     mut method& instance(of: usize, with: usize) -> usize {
@@ -1630,11 +1660,16 @@ impl Evaluator {
             if self.tree.count(self.tree.declarations.try_index(declaration).unwrap().ensures) != 0 {
                 self.fail(self.at(body), "a machine operation has no `ensures`");
             }
+            let home = self.sources.file_at(self.at(body)).path;
+            if !self.roots.targets(home) {
+                self.fail(self.at(body), "an operation is declared under `machines/` or `platforms/`, not here");
+            }
             let value = self.eval(body, self.functions.try_index(id).unwrap().scope);
             if value.kind != Value::OPERATION {
                 self.fail(self.at(body), "expected `register_op(...)` or `stack_op(...)`");
             }
             op = self.op_for(value.id(), id, self.at(body));
+            self.ops.try_index(op).unwrap().raw = self.roots.outside(home) && !self.tree.declarations.try_index(declaration).unwrap().trusted;
         }
         self.functions.try_index(id).unwrap().op = Option(usize)::some(op);
         op
@@ -2614,15 +2649,16 @@ impl Evaluator {
 
     mut method& stands(only: usize, scope: usize) -> bool {
         let next: usize = 1;
-        while next + 1 < self.tree.count(only) {
+        let held = true;
+        self.standing = true;
+        while held && next + 1 < self.tree.count(only) {
             let given = self.eval(self.tree.item(only, next), scope);
             let wanted = self.eval(self.tree.item(only, next + 1), scope);
-            if !same(self, given, wanted) {
-                return false;
-            }
+            held = same(self, given, wanted);
             next += 2;
         }
-        true
+        self.standing = false;
+        held
     }
 
     mut method& eval_call(call: Call, scope: usize, at: usize) -> Value {
@@ -2870,6 +2906,28 @@ impl Evaluator {
         }
     }
 
+    mut method& hoped(annotation: usize, scope: usize, generics: usize) -> usize {
+        if self.unsettled(annotation, scope, generics) {
+            return 0;
+        }
+        self.type_at(annotation, scope)
+    }
+
+    mut method& unify_parts(parameters: usize, count: usize, ty: usize, at: usize, scope: usize, generics: usize) {
+        for i in 0..count {
+            self.unify(self.binding(parameters, 1 + i).value, self.types.field(self.fields(ty, at), i).ty, scope, generics);
+        }
+    }
+
+    mut method& settle(template: usize, scope: usize) {
+        let known = self.scopes.all.try_index(scope).unwrap().locals;
+        self.unify_all(template, scope);
+        while self.scopes.all.try_index(scope).unwrap().locals != known {
+            known = self.scopes.all.try_index(scope).unwrap().locals;
+            self.unify_all(template, scope);
+        }
+    }
+
     mut method& deduce(template: usize, scope: usize, at: usize) -> usize {
         let declaration = *self.tree.declarations.try_index(self.functions.try_index(template).unwrap().declaration).unwrap();
         let count = self.tree.count(declaration.parameters);
@@ -2905,6 +2963,10 @@ impl Evaluator {
         }
         self.pending.push(receiver);
         let count = self.arguments(arguments, scope);
+        if self.flow != flow::RUNTIME && self.infers(found.unwrap(), count + 1) {
+            self.pending.truncate(self.pending.len - count - 1);
+            return self.actual(at);
+        }
         self.call(found.unwrap(), count + 1, at)
     }
 

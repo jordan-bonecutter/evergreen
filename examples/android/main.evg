@@ -1,0 +1,120 @@
+use app::App;
+use machine::foreign::*;
+use platform::activity::Activity;
+use platform::choreographer;
+use platform::egl;
+use platform::egl_display::EglDisplay;
+use platform::egl_surface::EglSurface;
+use platform::gles;
+use platform::instance::held;
+use platform::instance::keep;
+use platform::log;
+use platform::window::Window;
+use std::alloc::make;
+use std::terminated::terminated;
+
+const CREATED: usize = 0;
+const WINDOW_CREATED: usize = 1;
+const WINDOW_DESTROYED: usize = 2;
+const FRAME: usize = 3;
+
+fn say(text: str) {
+    let tag = "evergreen\0";
+    if terminated(tag) && terminated(text) {
+        log::write(log::INFO, tag, text);
+    }
+}
+
+fn created(address: usize) {
+    if address == 0 {
+        return;
+    }
+    let activity = Activity::at(address);
+    if activity.callbacks == 0 {
+        return;
+    }
+    let callbacks = activity.callbacks();
+    callbacks.window_created = door(WINDOW_CREATED);
+    callbacks.window_destroyed = door(WINDOW_DESTROYED);
+    activity.instance = keep<App>(make(App)(App { display: egl::display(), surface: Option<EglSurface>::none(), frames: 0 }));
+    say("created\0");
+}
+
+fn surface(display: EglDisplay, window: Window) -> Option<EglSurface> {
+    if window.address == 0 || !egl::initialize(display) {
+        return Option<EglSurface>::none();
+    }
+    let config = egl::config(display);
+    if !config.present {
+        return Option<EglSurface>::none();
+    }
+    let surface = egl::window_surface(display, config.unwrap(), window);
+    let context = egl::context(display, config.unwrap());
+    if !surface.present || !context.present || !egl::make_current(display, surface.unwrap(), context.unwrap()) {
+        return Option<EglSurface>::none();
+    }
+    surface
+}
+
+fn next_frame(state: usize) {
+    let frames = choreographer::instance();
+    if frames != 0 {
+        choreographer::post_frame(frames, FRAME, state);
+    }
+}
+
+fn window_created(state: usize, window: usize) {
+    if state == 0 {
+        return;
+    }
+    let app = held<App>(state);
+    app.surface = surface(app.display, Window { address: window });
+    say(if app.surface.is_some() { "drawing\0" } else { "no surface\0" });
+    next_frame(state);
+}
+
+fn window_destroyed(state: usize) {
+    if state == 0 {
+        return;
+    }
+    let app = held<App>(state);
+    if app.surface.is_some() {
+        egl::release_current(app.display);
+        egl::destroy_surface(app.display, app.surface.unwrap());
+    }
+    app.surface = Option<EglSurface>::none();
+    say("window gone\0");
+}
+
+fn frame(state: usize) {
+    if state == 0 {
+        return;
+    }
+    let app = held<App>(state);
+    if app.surface.is_none() {
+        return;
+    }
+    let phase = (app.frames % 120) as f32 / 120.0;
+    gles::clear_color(phase, 0.5, 1.0 - phase, 1.0);
+    gles::clear(gles::COLOR_BUFFER);
+    egl::swap_buffers(app.display, app.surface.unwrap());
+    app.frames += 1;
+    next_frame(state);
+}
+
+fn state(address: usize) -> usize {
+    if address == 0 { 0 } else { Activity::at(address).instance }
+}
+
+fn main() {
+    let entry = entered();
+    if entry == CREATED {
+        created(register_argument(0));
+    } else if entry == WINDOW_CREATED {
+        window_created(state(register_argument(0)), register_argument(1));
+    } else if entry == WINDOW_DESTROYED {
+        window_destroyed(state(register_argument(0)));
+    } else if entry == FRAME {
+        frame(register_argument(1));
+    }
+}

@@ -1,21 +1,28 @@
+use platform::system::exit;
 use site::Site;
 use std::http::limits::Limits;
 use std::http::server::serve;
+use std::io_error::IoError;
 use std::net::socket_addr::SocketAddr;
 use std::net::tcp_listener::TcpListener;
+use std::result::Result;
 
-fn main() {
-    let bound = TcpListener::bind(SocketAddr::loopback(0));
-    if !bound.ok {
-        panic("cannot listen: {bound.error()}");
-    }
-    let listener = bound.unwrap();
+fn announced(listener: TcpListener) -> Result<TcpListener, String> {
     let address = listener.local_addr();
     if !address.ok {
-        panic("cannot tell the port: {address.error()}");
+        return Result<TcpListener, String>::err("cannot tell the port: {address.error()}");
     }
     print("listening on {address.unwrap()}\n");
+    Result<TcpListener, String>::ok(listener)
+}
+
+fn main() {
     let site = Site { served: 0 };
-    let stopped = serve<Site>(&listener, &mut site, Limits { head: 8192, body: 1 << 20 });
-    panic("cannot accept: {stopped}");
+    let failure = TcpListener::bind(SocketAddr::loopback(0))
+        .map_error(fn(error: IoError) -> String { "cannot listen: {error}" })
+        .and_then(announced)
+        .map(fn(listener: TcpListener) -> String { "cannot accept: {serve<Site>(&listener, &mut site, Limits { head: 8192, body: 1 << 20 })}" })
+        .or_with(fn(error: String) -> String { error });
+    eprint("{failure}\n");
+    exit(1);
 }

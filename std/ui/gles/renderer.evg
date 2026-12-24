@@ -1,0 +1,152 @@
+use platform::gl_buffer::GlBuffer;
+use platform::gl_program::GlProgram;
+use platform::gl_shader::GlShader;
+use platform::gl_texture::GlTexture;
+use platform::gl_uniform::GlUniform;
+use platform::gles;
+use std::terminated::terminated;
+use std::ui::gles::area::Area;
+use std::ui::native::atlas::Atlas;
+use std::ui::native::batch::Batch;
+use std::ui::native::draw::Draw;
+use std::ui::native::shaders::FRAGMENT_SHADER;
+use std::ui::native::shaders::VERTEX_SHADER;
+use std::ui::native::vertex::Vertex;
+
+const STRIDE: i32 = 40;
+
+type Renderer = struct {
+    vertices: GlBuffer;
+    indices: GlBuffer;
+    atlas: GlTexture;
+    viewport: GlUniform;
+};
+
+fn compiled(kind: u32, text: str) -> Option<GlShader> {
+    let shader = gles::create_shader(kind);
+    gles::shader_source(shader, text);
+    gles::compile_shader(shader);
+    let status: i32 = 0;
+    gles::shader_status(shader, &mut status);
+    if status == 0 { Option<GlShader>::none() } else { Option<GlShader>::some(shader) }
+}
+
+fn linked() -> Option<GlProgram> {
+    let vertex = compiled(gles::VERTEX_SHADER, VERTEX_SHADER);
+    let fragment = compiled(gles::FRAGMENT_SHADER, FRAGMENT_SHADER);
+    if !vertex.present || !fragment.present {
+        return Option<GlProgram>::none();
+    }
+    let program = gles::create_program();
+    gles::attach_shader(program, vertex.unwrap());
+    gles::attach_shader(program, fragment.unwrap());
+    named(program, 0, "a_position\0");
+    named(program, 1, "a_uv\0");
+    named(program, 2, "a_colour\0");
+    named(program, 3, "a_local\0");
+    named(program, 4, "a_shape\0");
+    gles::link_program(program);
+    let status: i32 = 0;
+    gles::program_status(program, &mut status);
+    if status == 0 { Option<GlProgram>::none() } else { Option<GlProgram>::some(program) }
+}
+
+fn uniform(program: GlProgram, name: str) -> GlUniform {
+    if terminated(name) { gles::uniform_location(program, name) } else { GlUniform { location: -1 } }
+}
+
+fn named(program: GlProgram, index: u32, name: str) {
+    if terminated(name) {
+        gles::bind_attribute(program, index, name);
+    }
+}
+
+fn pointers(base: usize) {
+    let at = base * STRIDE as usize;
+    gles::attribute(0, 2, gles::FLOAT, 0, STRIDE, at);
+    gles::attribute(1, 2, gles::FLOAT, 0, STRIDE, at + 8);
+    gles::attribute(2, 4, gles::UNSIGNED_BYTE, 1, STRIDE, at + 16);
+    gles::attribute(3, 2, gles::FLOAT, 0, STRIDE, at + 20);
+    gles::attribute(4, 3, gles::FLOAT, 0, STRIDE, at + 28);
+}
+
+fn clipped(draw: &Draw, area: Area, window_height: usize) {
+    let clip = draw.clip;
+    let bottom = area.y as i32 + (clip.y + clip.height) as i32;
+    gles::scissor(area.x as i32 + clip.x as i32, window_height as i32 - bottom, clip.width as i32, clip.height as i32);
+}
+
+impl Renderer {
+    fn new(atlas: &mut Atlas) -> Option<Renderer> {
+        let program = linked();
+        if !program.present {
+            return Option<Renderer>::none();
+        }
+        let renderer = Renderer { vertices: GlBuffer { name: 0 }, indices: GlBuffer { name: 0 }, atlas: GlTexture { name: 0 }, viewport: GlUniform { location: -1 } };
+        gles::use_program(program.unwrap());
+        renderer.viewport = uniform(program.unwrap(), "u_viewport\0");
+        gles::uniform_1i(uniform(program.unwrap(), "u_texture\0"), 0);
+        gles::uniform_1f(uniform(program.unwrap(), "u_alpha_only\0"), 1.0);
+        gles::generate_buffer(&mut renderer.vertices);
+        gles::generate_buffer(&mut renderer.indices);
+        gles::bind_buffer(gles::ARRAY_BUFFER, renderer.vertices);
+        gles::bind_buffer(gles::ELEMENT_ARRAY_BUFFER, renderer.indices);
+        for index in 0..5 {
+            gles::enable_attribute(index as u32);
+        }
+        gles::generate_texture(&mut renderer.atlas);
+        gles::bind_texture(renderer.atlas);
+        gles::texture_parameter(gles::TEXTURE_2D, gles::MINIFY, gles::NEAREST);
+        gles::texture_parameter(gles::TEXTURE_2D, gles::MAGNIFY, gles::NEAREST);
+        gles::texture_parameter(gles::TEXTURE_2D, gles::WRAP_S, gles::CLAMP_TO_EDGE);
+        gles::texture_parameter(gles::TEXTURE_2D, gles::WRAP_T, gles::CLAMP_TO_EDGE);
+        atlas.take_dirty();
+        let pixels = atlas.alpha.len;
+        if atlas.size != 0 && pixels != 0 {
+            gles::alpha_image(atlas.size, &atlas.alpha.data[0..pixels] as &const array_head(u8), pixels);
+        }
+        gles::blend(gles::ONE, gles::ONE_MINUS_SOURCE_ALPHA);
+        gles::enable(gles::BLEND);
+        Option<Renderer>::some(renderer)
+    }
+
+    method& upload(atlas: &mut Atlas) {
+        let dirty = atlas.take_dirty();
+        if !dirty.present {
+            return;
+        }
+        let band = dirty.unwrap();
+        let size = atlas.size;
+        let start = band.top.checked_mul(size);
+        let end = band.bottom.checked_mul(size);
+        if size == 0 || !start.present || !end.present {
+            return;
+        }
+        let (from, to) = (start.unwrap(), end.unwrap());
+        if from < to && to <= atlas.alpha.len {
+            gles::alpha_rows(band.top, size, &atlas.alpha.data[from..to] as &const array_head(u8), to - from);
+        }
+    }
+
+    method& draw(batch: &Batch, atlas: &mut Atlas, area: Area, window_height: usize) {
+        self.upload(atlas);
+        gles::viewport(area.x as i32, window_height as i32 - (area.y + area.height) as i32, area.width as i32, area.height as i32);
+        gles::disable(gles::SCISSOR_TEST);
+        gles::clear_color(0.0, 0.0, 0.0, 1.0);
+        gles::clear(gles::COLOR_BUFFER);
+        if batch.vertices.len == 0 || batch.indices.len == 0 {
+            return;
+        }
+        gles::uniform_2f(self.viewport, area.width as f32, area.height as f32);
+        gles::buffer_data<Vertex>(gles::ARRAY_BUFFER, &batch.vertices.data[0..batch.vertices.len] as &const array_head(Vertex), batch.vertices.len);
+        gles::buffer_data<u16>(gles::ELEMENT_ARRAY_BUFFER, &batch.indices.data[0..batch.indices.len] as &const array_head(u16), batch.indices.len);
+        gles::enable(gles::SCISSOR_TEST);
+        for draw in batch.draws.iter() {
+            if draw.texture is Atlas {
+                clipped(draw, area, window_height);
+                pointers(draw.base);
+                gles::draw_elements(gles::TRIANGLES, draw.count as i32, gles::UNSIGNED_SHORT, 2 * draw.first);
+            }
+        }
+    }
+}

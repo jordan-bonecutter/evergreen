@@ -505,6 +505,32 @@ struct's own facts cannot be trusted.
 It exists because some truths live outside the language: what a syscall
 does, what the CPU does, what the bytes at an address are.
 
+An operation (`= register_op(...)`, `= stack_op(...)`) is declared only
+under `machines/` and `platforms/`. A machine's operations are the
+language's instructions and any code calls them: `+`, a lane shuffle,
+`copy_bytes`, each total once its `where` and the lengths its parameters
+name are proven. A platform's operation reaches outside the program, so it
+is *raw*: only a `by {trustme}` function calls it. A platform vouches for
+one by declaring it `by {trustme}`; then its types and `where` are its whole
+contract and any code calls it.
+
+```evg
+fn write(fd: isize, buffer: &array_head(u8, n: ideal count), count: usize) -> isize
+    by {trustme}
+    = register_op(system_call(1), operands: [RDI, RSI, RDX], result: RAX, clobbers: [RCX, R11]);
+
+fn raw_open(path: usize, flags: isize, mode: isize) -> isize
+    = register_op(system_call(2), operands: [RDI, RSI, RDX], result: RAX, clobbers: [RCX, R11]);
+
+fn storage() -> &mut array(usize, 64) = register_op(runtime);
+```
+
+`write` is checked at each call like a function. `raw_open` takes a number
+for an address, so `open`, trusted, makes that number from a slice whose last
+byte its `where` says is zero. `storage` is the allocator's own words:
+nothing makes it safe to hand out, so it stays raw and only `std::alloc`'s
+trusted functions reach it.
+
 Every guarantee Evergreen makes is "true, if every `trustme` is true". A
 wrong `trustme` is the only way to get a segfault besides stack overflow. So:
 keep them few, keep them at the bottom of the stack, and `grep trustme` is
@@ -795,23 +821,93 @@ Nothing else. No test is needed for a property that has a fact.
 
 An op's contract is its `where` and the lengths its parameters name: `to:
 &mut array_head(u8 | (), n: ideal count)` is an obligation at every call, as
-it is for a function. An op has no `ensures`. What an operation of the system
-leaves behind is promised by a `by {trustme}` function beside it in
-`platforms/`, so `grep -rn trustme platforms machines core` is what Evergreen
+it is for a function. An op has no `ensures`. A platform op that any code may
+call says `by {trustme}`; one that takes a number for an address, or whose
+safety no `where` can state, is raw, and a `by {trustme}` function beside it
+states the contract. So `grep -rn trustme platforms core` is what Evergreen
 assumes about the outside world:
 
-- `platform::system::read` (x86_64-linux, wasm32-wasi): the first `result`
-  bytes of the buffer are bytes, and the rest are as they were. That `result`
-  is no more than the room is not assumed: `std::fs::receive` checks it and
-  aborts.
-- `platform::system::argument` (x86_64-linux, wasm32-wasi): the system left a
-  count and that many pointers to texts that end in a zero byte and live as
-  long as the program.
-- wasm32-wasi only, where a system call takes a pointer in a struct or an
-  address as a number: `arguments` and `gather_arguments` (the words above,
-  fetched once into reserved memory), `write` and `open`.
+- A trusted op: the system does what the op's types say and nothing else. It
+  reads or writes only through the references given, within the lengths
+  named, and a number it takes is one it checks itself (a descriptor, a
+  flag, a GL name, an EGL handle). These are the system calls of
+  `x86_64-linux` and `aarch64-android` (`write`, `close`, `mmap` at no
+  chosen address, `pipe`, `dup2`, `fork`, `wait4`, `getrandom`,
+  `clock_gettime`, `exit`, the ten of `sockets`, the five of `epoll` with
+  `fcntl` only setting status flags), wasm32-wasi's imports but `args_get` and `fd_read`,
+  all of wasm32-web's (`system`, `dom`, `fetch`), libc's `abs` and `ldexp`,
+  and in `activity/` `choreographer::instance`, `input::thread_looper`,
+  `egl::error` and the twelve GL calls that take only numbers.
+- `arguments` (x86_64-linux): the stack the program started on holds a
+  count and then that many pointers, each to a byte, that live as long as
+  the program.
+- `arguments` (wasm32-wasi): its two cache words are zero or what `gather`
+  put there, the address `reserve` gave and the count `args_sizes_get`
+  gave, and `args_get` wrote that many such pointers at that address.
+- `text` (both): each item of `arguments()` is the first byte of a run that
+  ends in a zero byte and lives as long as the program. Only the scan finds
+  the length, so the scan is trusted. It takes an index and tests it
+  itself, so no caller hands it a pointer.
+- `read` (both): the first `result` bytes of the buffer are bytes, and the
+  rest are as they were. That `result` is no more than the room is not
+  assumed: `std::fs::receive` checks it and aborts.
+- `open` (x86_64-linux): the system reads the path up to its first zero
+  byte, which the `where` puts inside the slice.
+- `gather` (wasm32-wasi): `reserve` gave the bytes it asked for and
+  `args_get` writes the pointers and the text inside them.
+- `Activity::at` (aarch64-android/shared/activity): a number that is not 0
+  and came from Android as its activity is the address of an
+  `ANativeActivity`.
+- `Activity::callbacks`: the activity's `callbacks` field, when not 0, is
+  the address of its sixteen callbacks.
+- `egl::choose_config`, `egl::create_context`: EGL reads the attributes up
+  to the first `NONE`, which the `where` puts inside the slice, and writes
+  one config and one count.
+- `egl::query_surface`, `gles::shader_status`, `gles::program_status`,
+  `gles::generate_buffer`, `gles::generate_texture`, `input::next`: the call
+  writes one value of the type behind the reference and nothing else.
+- `gles::shader_source`: GL reads one pointer and one length, the `str`'s.
+- `gles::bind_attribute`, `gles::uniform_location`: GL reads the name up to
+  its first zero byte, which the `where` puts inside the slice.
+- `gles::buffer_data<T>`: GL copies `count * size_of(T)` bytes, the slice.
+- `gles::alpha_image`, `gles::alpha_rows`: with an unpack alignment of 1,
+  which each sets first, GL reads `width * (count / width)` bytes, no more
+  than the slice.
+- `instance::keep`, `held`, `release`: an activity's `instance` that is not
+  0 is what `keep` made of an `owned(T)`, for the same `T`, not yet
+  released, and used by one door at a time (Android calls them all on the
+  main thread).
+- `ContentRect::at`: a number that is not 0 and came from Android with
+  `onContentRectChanged` is the address of four `i32`s.
+- `log::write`: the system reads the tag and the text up to their first
+  zero bytes, which the `where` puts inside the slices.
 
-Not yet stated, so still believed where it is used: `reserve` gives the
-address of that many fresh bytes that are nobody else's (`std::alloc`'s
-`Global` builds on it), `storage` is 64 words of the program's own, and a
-path handed to `open` ends in a zero byte.
+- In `activity/`, each function that hands a handle's number to Android
+  (`Window::width`, `egl::swap_buffers`, `input::finish`,
+  `gles::compile_shader`, ... 30 of them): the number is one Android gave
+  for that kind of thing and still honours. Nothing checks this: see below.
+
+`argument`, and wasm32-wasi's `write` and `open`, are proven.
+`std::fs` tests that a path ends in a zero byte before `open`.
+
+Believed and not checked by anything:
+
+- A handle is a struct with an open number (`Window { address: usize }`),
+  so `Window { address: 0x41414141 }.width()` compiles and crashes in C.
+  `Activity::at`, `ContentRect::at`, `instance::held` and `release` take any
+  number that is not 0. `gles::attribute` and `draw_elements` are sound only
+  with buffers bound that hold what the indices reach. What C passes through
+  a door is a number (`machine::foreign::register_argument`), and
+  `std::ui::android` is where it becomes a `Window`. Making these unforgeable
+  needs a decision about handles (board Q55).
+- `std::alloc` takes the number `reserve` returns for the address of that
+  many fresh bytes, inside its trusted functions.
+- The stack arguments of a door (`platform::stack::stack_argument`) are raw:
+  only C knows how many it passed.
+
+`text` is interim. A `Slice` has open fields, so a `text` that took the
+slice or one of its items would scan bytes the caller made up; that is why
+it takes an index and tests it a second time. The designed form is a slice
+of zero-terminated runs whose lengths exist only in proofs (`ideal` fields,
+board Q40). Then the scan is proven and `arguments` is the one trusted
+function.

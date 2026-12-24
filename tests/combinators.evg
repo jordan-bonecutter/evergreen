@@ -1,0 +1,88 @@
+use std::result::Result;
+
+type Scale = struct {
+    by: usize;
+};
+
+impl Call<usize, usize> for Scale {
+    mut method& call(value: usize) -> usize {
+        value * self.by
+    }
+}
+
+type Half = struct {};
+
+impl Call<usize, Option<usize>> for Half {
+    mut method& call(value: usize) -> Option<usize> {
+        if value % 2 == 0 { Option<usize>::some(value / 2) } else { Option<usize>::none() }
+    }
+}
+
+type Spare = struct {
+    value: usize;
+};
+
+impl Call<(), Option<usize>> for Spare {
+    mut method& call(nothing: ()) -> Option<usize> {
+        Option<usize>::some(self.value)
+    }
+}
+
+impl Call<(), usize> for Spare {
+    mut method& call(nothing: ()) -> usize {
+        self.value
+    }
+}
+
+type Small = struct {};
+
+impl Call<usize, Result<usize, str>> for Small {
+    mut method& call(value: usize) -> Result<usize, str> {
+        if value < 10 { Result<usize, str>::ok(value) } else { Result<usize, str>::err("large") }
+    }
+}
+
+type Length = struct {};
+
+impl Call<str, usize> for Length {
+    mut method& call(text: str) -> usize {
+        text.len
+    }
+}
+
+impl Call<str, Result<usize, bool>> for Length {
+    mut method& call(text: str) -> Result<usize, bool> {
+        if text.len > 3 { Result<usize, bool>::ok(text.len) } else { Result<usize, bool>::err(false) }
+    }
+}
+
+fn shown(value: Option<usize>) -> usize {
+    value.or(0)
+}
+
+fn main() {
+    let four = Option<usize>::some(4);
+    let none = Option<usize>::none();
+    let mapped = four.map<usize, Scale>(Scale { by: 3 });
+    let unmapped = none.map<usize, Scale>(Scale { by: 3 });
+    let halved = four.and_then<usize, Half>(Half {}).and_then<usize, Half>(Half {});
+    let odd = halved.and_then<usize, Half>(Half {});
+    let spared = odd.or_else<Spare>(Spare { value: 9 });
+    let kept = four.or_else<Spare>(Spare { value: 9 });
+    let made = none.or_with<Spare>(Spare { value: 8 });
+    print("{shown(mapped)} {shown(unmapped)} {shown(halved)} {shown(odd)} {shown(spared)} {shown(kept)} {made}\n");
+    let present = four.ok_or<str>("absent");
+    let absent = none.ok_or<str>("absent");
+    print("{present.or(0)} {absent.ok} {absent.error()}\n");
+    let good = Small {}.call(4);
+    let bad = Small {}.call(40);
+    let scaled = good.map<usize, Scale>(Scale { by: 5 });
+    let unscaled = bad.map<usize, Scale>(Scale { by: 5 });
+    let counted = bad.map_error<usize, Length>(Length {});
+    let chained = scaled.and_then<usize, Small>(Small {});
+    let stopped = unscaled.and_then<usize, Small>(Small {});
+    let recovered = stopped.or_else<bool, Length>(Length {});
+    let fallen = bad.or_with<Length>(Length {});
+    print("{scaled.or(0)} {unscaled.ok} {counted.or_with<Scale>(Scale { by: 2 })} {chained.ok} {stopped.ok} {recovered.or(0)} {fallen}\n");
+    print("{shown(good.to_option())} {shown(bad.to_option())}\n");
+}
