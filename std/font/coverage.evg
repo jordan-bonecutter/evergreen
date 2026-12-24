@@ -1,0 +1,128 @@
+use std::font::floor::ceil;
+use std::font::floor::clamp;
+use std::font::floor::floor;
+use std::font::refill::refill;
+
+const LARGEST = 4096;
+
+type Coverage = struct {
+    width: usize;
+    height: usize;
+    cells: Vec<f32>;
+} where {
+    fact held = self.width <= LARGEST && self.height <= LARGEST;
+};
+
+impl Coverage {
+    fn new() -> Self {
+        Self { width: 0, height: 0, cells: Vec<f32>::new() }
+    }
+
+    mut method& reset(width: usize, height: usize) -> bool {
+        if width > LARGEST || height > LARGEST {
+            return false;
+        }
+        update self.held with {} by {
+            self.width = width;
+            self.height = height;
+        }
+        refill<f32>(&mut self.cells, 0.0, (width + 2) * height);
+        true
+    }
+
+    mut method& line(x0: f32, y0: f32, x1: f32, y1: f32) {
+        if y0 == y1 {
+            return;
+        }
+        let downward = y0 < y1;
+        let sign: f32 = if downward { 1.0 } else { -1.0 };
+        let top = if downward { y0 } else { y1 };
+        let bottom = if downward { y1 } else { y0 };
+        let slope = (x1 - x0) / (y1 - y0);
+        let x = if downward { x0 } else { x1 };
+        if top < 0.0 {
+            x -= top * slope;
+        }
+        let high = self.height as f32;
+        let first = clamp(floor(top), 0.0, high) as usize;
+        let last = clamp(ceil(bottom), 0.0, high) as usize;
+        for y in first..last {
+            let row = y as f32;
+            let span = bottom.min(row + 1.0) - top.max(row);
+            let next = x + slope * span;
+            self.span(y, x, next, span * sign);
+            x = next;
+        }
+    }
+
+    mut method& span(y: usize, from: f32, to: f32, area: f32) {
+        let wide = self.width as f32;
+        let left = clamp(from.min(to), 0.0, wide);
+        let right = clamp(from.max(to), 0.0, wide);
+        let low = floor(left);
+        let high = ceil(right);
+        let start = low as usize;
+        let end = high as usize;
+        let stride = self.width + 2;
+        let row = y * stride;
+        if start > end || end > self.width || row > self.cells.len || self.cells.len - row < stride {
+            return;
+        }
+        if end <= start + 1 {
+            let middle = 0.5 * (from + to) - low;
+            self.cells[row + start] += area - area * middle;
+            self.cells[row + start + 1] += area * middle;
+            return;
+        }
+        let step = 1.0 / (right - left);
+        let enter = left - low;
+        let first = 0.5 * step * (1.0 - enter) * (1.0 - enter);
+        let leave = right - high + 1.0;
+        let last = 0.5 * step * leave * leave;
+        self.cells[row + start] += area * first;
+        if end == start + 2 {
+            self.cells[row + start + 1] += area * (1.0 - first - last);
+        } else {
+            let second = step * (1.5 - enter);
+            self.cells[row + start + 1] += area * (second - first);
+            for column in start + 2..end - 1 {
+                self.cells[row + column] += area * step;
+            }
+            let before = second + (end - start - 3) as f32 * step;
+            self.cells[row + end - 1] += area * (1.0 - before - last);
+        }
+        self.cells[row + end] += area * last;
+    }
+
+    mut method& curve(x0: f32, y0: f32, x1: f32, y1: f32, x2: f32, y2: f32) {
+        let bend_x = x0 - 2.0 * x1 + x2;
+        let bend_y = y0 - 2.0 * y1 + y2;
+        let pieces = 1 + ((bend_x * bend_x + bend_y * bend_y).sqrt() * 3.0).sqrt().min(64.0) as usize;
+        let step = 1.0 / pieces as f32;
+        let x = x0;
+        let y = y0;
+        for piece in 1..pieces {
+            let t = piece as f32 * step;
+            let u = 1.0 - t;
+            let next_x = u * u * x0 + 2.0 * u * t * x1 + t * t * x2;
+            let next_y = u * u * y0 + 2.0 * u * t * y1 + t * t * y2;
+            self.line(x, y, next_x, next_y);
+            x = next_x;
+            y = next_y;
+        }
+        self.line(x, y, x2, y2);
+    }
+
+    method& alpha(y: usize, into: &mut array_head(u8, n: ideal count), count: usize) {
+        let stride = self.width + 2;
+        let row = y * stride;
+        if y >= self.height || row > self.cells.len || self.cells.len - row < stride {
+            return;
+        }
+        let sum: f32 = 0.0;
+        for x in 0..count.min(self.width) {
+            sum += self.cells[row + x];
+            into[x] = (sum.abs().min(1.0) * 255.0 + 0.5) as u8;
+        }
+    }
+}

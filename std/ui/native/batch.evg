@@ -1,0 +1,154 @@
+use std::font::floor::floor;
+use std::font::font::Font;
+use std::ui::colour::Colour;
+use std::ui::native::command::Command;
+use std::ui::native::corners::Corners;
+use std::ui::native::display_list::DisplayList;
+use std::ui::native::draw::Draw;
+use std::ui::native::glyphs::Glyphs;
+use std::ui::native::lookup::Lookup;
+use std::ui::native::picture::Picture;
+use std::ui::native::quad::Quad;
+use std::ui::native::rect::Rect;
+use std::ui::native::run::Run;
+use std::ui::native::shape::Shape;
+use std::ui::native::texture::Texture;
+use std::ui::native::vertex::Vertex;
+
+const FAR: f32 = 16384.0;
+const MOST_VERTICES = 65532;
+
+type Batch = struct {
+    vertices: Vec<Vertex>;
+    indices: Vec<u16>;
+    draws: Vec<Draw>;
+    clips: Vec<Rect>;
+};
+
+fn corner(quad: &Quad, x: f32, y: f32, u: f32, v: f32, colour: Colour) -> Vertex {
+    Vertex {
+        x: x,
+        y: y,
+        u: u,
+        v: v,
+        colour: colour,
+        local_x: x - (quad.shape.x + 0.5 * quad.shape.width),
+        local_y: y - (quad.shape.y + 0.5 * quad.shape.height),
+        half_width: 0.5 * quad.shape.width,
+        half_height: 0.5 * quad.shape.height,
+        radius: quad.radius.min(0.5 * quad.shape.width).min(0.5 * quad.shape.height).max(0.0),
+    }
+}
+
+impl Batch {
+    fn new() -> Self {
+        Self { vertices: Vec<Vertex>::new(), indices: Vec<u16>::new(), draws: Vec<Draw>::new(), clips: Vec<Rect>::new() }
+    }
+
+    mut method& build(list: &DisplayList, font: &Font, glyphs: &mut Glyphs, width: f32, height: f32) -> bool {
+        if self.fill(list, font, glyphs, width, height) {
+            return true;
+        }
+        glyphs.clear();
+        self.fill(list, font, glyphs, width, height)
+    }
+
+    mut method& fill(list: &DisplayList, font: &Font, glyphs: &mut Glyphs, width: f32, height: f32) -> bool {
+        self.vertices.clear();
+        self.indices.clear();
+        self.draws.clear();
+        self.clips.clear();
+        self.clips.push(Rect { x: 0.0, y: 0.0, width: width, height: height });
+        for command in list.commands.iter() {
+            match *command {
+                Fill(shape) => { self.shape(shape, glyphs.atlas.white()); }
+                Text(run) => {
+                    if !self.text(run, list, font, glyphs) {
+                        return false;
+                    }
+                }
+                Image(picture) => { self.picture(picture); }
+                Clip(rect) => {
+                    let inner = self.clips.last().meet(&rect);
+                    self.clips.push(inner);
+                }
+                Unclip => {
+                    if self.clips.len > 1 {
+                        self.clips.pop();
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    mut method& shape(shape: Shape, white: f32) {
+        let corners = Corners::of(shape.paint);
+        if !corners.present {
+            return;
+        }
+        let uv = Rect { x: white, y: white, width: 0.0, height: 0.0 };
+        self.push(Texture::Atlas(), Quad { rect: shape.rect.outset(1.0), uv: uv, corners: corners.unwrap(), shape: shape.rect, radius: shape.radius });
+    }
+
+    mut method& picture(picture: Picture) {
+        let uv = Rect { x: 0.0, y: 0.0, width: 1.0, height: 1.0 };
+        let corners = Corners::solid(Colour::WHITE);
+        self.push(Texture::Image(picture.image), Quad { rect: picture.rect, uv: uv, corners: corners, shape: picture.rect, radius: picture.radius });
+    }
+
+    mut method& text(run: Run, list: &DisplayList, font: &Font, glyphs: &mut Glyphs) -> bool {
+        let corners = Corners::solid(run.colour);
+        let scale = 1.0 / glyphs.atlas.size as f32;
+        let baseline = floor(run.baseline + 0.5);
+        let far = Rect { x: -FAR, y: -FAR, width: 2.0 * FAR, height: 2.0 * FAR };
+        for at in run.first..run.first + run.count {
+            let glyph = *list.glyphs.try_index(at).unwrap();
+            match glyphs.find(font, glyph.glyph, run.size) {
+                Blank => {}
+                Full => { return false; }
+                Drawn(tile) => {
+                    let rect = Rect {
+                        x: floor(glyph.x + 0.5) + tile.left as f32,
+                        y: baseline - tile.top as f32,
+                        width: tile.width as f32,
+                        height: tile.height as f32,
+                    };
+                    let uv = Rect { x: tile.x as f32 * scale, y: tile.y as f32 * scale, width: tile.width as f32 * scale, height: tile.height as f32 * scale };
+                    self.push(Texture::Atlas(), Quad { rect: rect, uv: uv, corners: corners, shape: far, radius: 0.0 });
+                }
+            }
+        }
+        true
+    }
+
+    mut method& push(texture: Texture, quad: Quad) {
+        let clip = *self.clips.last();
+        if !quad.rect.meets(&clip) {
+            return;
+        }
+        let fresh = self.draws.len == 0;
+        if !fresh {
+            let last = self.draws.last();
+            fresh = last.texture != texture || last.clip != clip || self.vertices.len - last.base > MOST_VERTICES;
+        }
+        if fresh {
+            self.draws.push(Draw { texture: texture, clip: clip, base: self.vertices.len, first: self.indices.len, count: 0 });
+        }
+        let draw = self.draws.last();
+        let base = (self.vertices.len - draw.base) as u16;
+        draw.count += 6;
+        let rect = quad.rect;
+        let uv = quad.uv;
+        self.vertices.push(corner(&quad, rect.x, rect.y, uv.x, uv.y, quad.corners.top_left));
+        self.vertices.push(corner(&quad, rect.right(), rect.y, uv.right(), uv.y, quad.corners.top_right));
+        self.vertices.push(corner(&quad, rect.x, rect.bottom(), uv.x, uv.bottom(), quad.corners.bottom_left));
+        self.vertices.push(corner(&quad, rect.right(), rect.bottom(), uv.right(), uv.bottom(), quad.corners.bottom_right));
+        self.indices.push(base);
+        self.indices.push(base + 1);
+        self.indices.push(base + 2);
+        self.indices.push(base + 2);
+        self.indices.push(base + 1);
+        self.indices.push(base + 3);
+    }
+}

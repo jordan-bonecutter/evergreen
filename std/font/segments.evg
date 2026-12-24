@@ -1,0 +1,67 @@
+use std::font::big::try_word;
+use std::font::big::word;
+
+type Segments = struct {
+    data: str;
+    count: usize;
+} where {
+    fact held = 16 + 8 * self.count <= self.data.len;
+};
+
+impl Segments {
+    fn of(data: str) -> Option<Segments> {
+        if data.len < 16 {
+            return Option<Segments>::none();
+        }
+        let count = word(data, 6) as usize / 2;
+        if count > (data.len - 16) / 8 {
+            return Option<Segments>::none();
+        }
+        Option<Segments>::some(Segments { data: data, count: count })
+    }
+
+    method& end(at: usize) -> u16 where at < self.count {
+        word(self.data, 14 + 2 * at)
+    }
+
+    method& start(at: usize) -> u16 where at < self.count {
+        word(self.data, 16 + 2 * self.count + 2 * at)
+    }
+
+    method& delta(at: usize) -> u16 where at < self.count {
+        word(self.data, 16 + 4 * self.count + 2 * at)
+    }
+
+    method& ranged(at: usize) -> usize where at < self.count ensures result + 2 <= self.data.len {
+        16 + 6 * self.count + 2 * at
+    }
+
+    method& glyph(character: u32) -> u16 {
+        if character > 0xffff {
+            return 0;
+        }
+        let wanted = character as u16;
+        let low: usize = 0;
+        let high = self.count;
+        fact inside = high <= self.count;
+        while low < high {
+            let middle = low + (high - low) / 2;
+            if self.end(middle) < wanted {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        if low >= self.count || wanted < self.start(low) {
+            return 0;
+        }
+        let delta = self.delta(low);
+        let ranged = self.ranged(low);
+        let offset = word(self.data, ranged) as usize;
+        if offset == 0 {
+            return wanted + delta;
+        }
+        let found = try_word(self.data, ranged + offset + 2 * (wanted - self.start(low)) as usize).or(0);
+        if found == 0 { 0 } else { found + delta }
+    }
+}
