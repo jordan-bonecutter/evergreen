@@ -1,0 +1,59 @@
+fn load_row(block: &array(i16, 64), at: usize) -> u16x8 where at <= 56 {
+    *(&block[at..at + 8] as &const u16x8)
+}
+
+fn store_row(block: &mut array(i16, 64), at: usize, row: u16x8) where at <= 56 {
+    *(&mut block[at..at + 8] as &mut u16x8) = row;
+}
+
+fn store_word(bytes: &mut Vec(u8), at: usize, word: u64)
+    where at <= bytes.len && bytes.len - at >= 8
+    ensures bytes.len == old(bytes.len)
+{
+    *(&mut bytes.data[at..at + 8] as &mut array_head(u8) as &mut u64) = word;
+}
+
+fn word(bytes: &Vec(u8), at: usize) -> u64 where at <= bytes.len && bytes.len - at >= 8 {
+    *(&bytes.data[at..at + 8] as &const (u64 | ())) as u64
+}
+
+fn append_word(bytes: &mut Vec(u8), word: u64, count: usize) where bytes.capacity - bytes.len >= 16 {
+    let kept = bytes.len + count.min(8);
+    update bytes.initialized_up_to_length with {} by {
+        *(&mut bytes.data[bytes.len..bytes.len + 8] as &mut (u64 | ())) = word;
+        *(&mut bytes.data[kept..kept + 8] as &mut (u64 | ())) = ();
+        bytes.len = kept;
+    }
+}
+
+fn kept() {
+    let a: array(u8, 16) = [1; 16];
+    a[3] = 1;
+    *(&mut a[8..16] as &mut u64) = 0;
+    let before = *(&a[0..8] as &const u64);
+    let after = *(&a[0..8] as &const u64);
+    fact same = before == after;
+    print("{a[3]} {a[8]} {before == after}\n");
+}
+
+fn main() {
+    let a: array(i16, 64) = [3; 64];
+    a[9] = 7;
+    store_row(&mut a, 16, load_row(&a, 8));
+    print("{a[16]} {a[17]} {a[18]}\n");
+    let v = Vec(u8)::filled(1, 32);
+    store_word(&mut v, 3, 0);
+    print("{v[2]} {v[3]} {v[10]} {v[11]} {word(&v, 3)} {word(&v, 16) == 0x0101010101010101}\n");
+    let grown = Vec(u8)::with_capacity(64);
+    if grown.capacity - grown.len >= 16 {
+        append_word(&mut grown, 0x4141414141414141, 3);
+    }
+    if grown.capacity - grown.len >= 16 {
+        append_word(&mut grown, 0x4242424242424242, 8);
+    }
+    for i in 0..grown.len {
+        print("{grown[i]} ");
+    }
+    print("{grown.len}\n");
+    kept();
+}

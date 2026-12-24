@@ -695,6 +695,41 @@ it means this pass. A marker before a loop can be read inside the loop and
 in its facts. A lambda's body sees only its own markers, and a `where`, an
 `ensures`, a struct's fact and a `prop` see none.
 
+## Wide views
+
+A run of numbers can be read or written as one wider value, with `as` and no
+`trustme`:
+
+```evg
+*(&bytes.data[at..at + 8] as &const u64)
+*(&mut block[at..at + 8] as &mut u16x8) = row;
+*(&mut items.data[items.len..items.len + 8] as &mut (u64 | ())) = word;
+```
+
+`&array_head(T) as &W` is checked when `T` and `W` are both any-bytes types:
+a machine number or vector (its machine file says `const ANY_BYTES: Boolean =
+true;`), an array of them, or a struct of them with no fact and no padding.
+`bool`, references, unions and structs with facts are not, so no cast makes a
+value its type forbids. The obligation is the length: the run is exactly the
+bytes of one `W` (`cannot prove these items are exactly the bytes of the type
+they are cast to`), on top of the slice's own bounds. The reference keeps or
+lowers its grant, so a `&` or `&const` run is never written. Where `W` is
+aligned more strictly than `T` the machine must say `machine::has::UNALIGNED`.
+
+Over items that may be empty, `&mut array_head(T | ()) as &mut (W | ())`: the
+view holds a `W` exactly when every item beneath holds a `T`. Reading it
+`as W` therefore proves all of them initialised; writing a `W` makes them all
+`T`, and writing `()` makes them all `()` and stores nothing, which is how a
+`Vec` gives back the bytes a wide store wrote past its new length.
+
+Why it is sound: every bit pattern is a `T` and a `W`, the bytes are inside
+one array and all initialised when read, and a wide write is a write to the
+items. The solver keeps no value across it: a write through the view forgets
+what was known of every item of the array, a write to an item forgets the
+view, and nothing is known of a value read through a view except its range,
+so no proof depends on byte order. Code whose meaning does depend on it says
+so in a `where`: `machine::has::LITTLE_ENDIAN`, as `std::zlib`'s `word` does.
+
 ## Floats
 
 In a proposition two floats may only be the same value (`==`, the same bits,
