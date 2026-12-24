@@ -134,6 +134,8 @@ impl Repeats {
                     self.shelve(*self.opened.try_index(depth).unwrap(), depth);
                 }
             }
+            let first = if inst.kind == Inst::OP && inst.count != 0 { program.arguments.try_index(inst.list).unwrap().place.slot } else { 0 };
+            let second = if inst.kind == Inst::OP && inst.count == 2 { program.arguments.try_index(inst.list + 1).unwrap().place.slot } else { first };
             self.read(inst, &mut program.arguments);
             let single = inst.writes() && self.single(program.routines.try_index(index).unwrap(), inst);
             if single && inst.kind == Inst::LOAD && self.stable(inst.pointer.slot) && self.loaded(program.routines.try_index(index).unwrap(), self.reading(inst)) {
@@ -154,7 +156,7 @@ impl Repeats {
             } else if single && inst.kind == Inst::LITERAL {
                 self.number(&program.bytes, inst);
             } else if single && inst.kind == Inst::OP && self.purity.of(evaluator, inst) {
-                self.operation(&program.arguments, inst, index);
+                self.operation(&program.arguments, inst, index, first, second);
             } else if (inst.kind == Inst::OFFSET || inst.kind == Inst::ELEMENT) && *self.written.try_index(inst.to.slot).unwrap() == 1 && inst.to.offset == 0 {
                 self.address(self.reading(inst));
             } else {
@@ -374,18 +376,20 @@ impl Repeats {
         self.output.push(inst);
     }
 
-    mut method& operation(arguments: &Vec(Sized), inst: Inst, routine: usize) {
+    mut method& operation(arguments: &Vec(Sized), inst: Inst, routine: usize, first: usize, second: usize) {
         let left = *arguments.try_index(inst.list).unwrap();
         let right = if inst.count == 2 { *arguments.try_index(inst.list + 1).unwrap() } else { left };
-        if !self.stable(left.place.slot) || !self.stable(right.place.slot) {
+        let left_slot = self.keyed(left.place.slot, first);
+        let right_slot = self.keyed(right.place.slot, second);
+        if !self.stable(left_slot) || !self.stable(right_slot) {
             self.output.push(inst);
             return;
         }
         let repeat = Repeat {
             routine: routine,
             number: inst.number,
-            left: *self.value.try_index(left.place.slot).unwrap() * APART + left.place.offset,
-            right: if inst.count == 2 { *self.value.try_index(right.place.slot).unwrap() * APART + right.place.offset } else { NOTHING },
+            left: *self.value.try_index(left_slot).unwrap() * APART + left.place.offset,
+            right: if inst.count == 2 { *self.value.try_index(right_slot).unwrap() * APART + right.place.offset } else { NOTHING },
             spans: left.size * APART + right.size,
         };
         let earlier = self.found.get(&repeat);
@@ -464,6 +468,10 @@ impl Repeats {
                 return;
             }
         }
+    }
+
+    method& keyed(read: usize, named: usize) -> usize {
+        if !self.stable(read) && self.stable(named) { named } else { read }
     }
 
     method& stable(slot: usize) -> bool {
