@@ -368,7 +368,10 @@ facts plus the negated condition, and nothing else about what the body
 changed. A `continue` in a `while` proves the facts where it stands, on its
 own path; the end of the body proves them after its `if`s have joined, where
 less is known, so a loop that steps by a width it chose says `continue` in
-each arm. The body of `for i in from..to` starts knowing `i < to`, and
+each arm. A number an `if`/`else if` chain sets to `x + a`, `x + b`, ... in
+its arms is known to lie between the smallest and largest of them, so
+`depth += 1` in one arm, `depth -= 1` in another and nothing in a third keep
+`depth + at <= len` with `at -= 1` in each. The body of `for i in from..to` starts knowing `i < to`, and
 `from <= i` unless it writes `i` or takes its address.
 
 **What a loop forgets.** At the top of a loop the compiler forgets what it

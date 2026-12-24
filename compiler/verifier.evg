@@ -9,6 +9,7 @@ use exposure::Exposure;
 use factored::Factored;
 use fork::Fork;
 use giant::Giant;
+use hull::Hull;
 use inst::Inst;
 use inst::little_endian;
 use object::Object;
@@ -81,6 +82,7 @@ type Verifier = struct {
     asked: Option(usize);
     once: HashMap(usize, usize);
     products: Vec(Factored);
+    hulls: Vec(Hull);
     lives: Lives;
 };
 
@@ -101,6 +103,7 @@ impl Verifier {
     const BOUNDS = 1 << 40;
     const DEPTH = 2;
     const PRUNED = 32;
+    const HULLS = 8;
     const BODY = 0;
     const WHERE = 1;
     const ENSURES = 2;
@@ -158,6 +161,7 @@ impl Verifier {
             once: HashMap(usize, usize)::new(),
             lives: Lives::new(),
             products: Vec(Factored)::new(),
+            hulls: Vec(Hull)::new(),
         }
     }
 
@@ -339,6 +343,7 @@ impl Verifier {
         self.ranges = HashMap(usize, Range)::new();
         self.cells.clear();
         self.products.clear();
+        self.hulls.clear();
         self.wiped.clear();
         self.valued = false;
         self.itemized = false;
@@ -2949,7 +2954,37 @@ impl Verifier {
         let term = self.fresh(then.ty);
         self.assume(self.prover.implies(condition, self.prover.equal(term, then.term)));
         self.assume(self.prover.implies(no, self.prover.equal(term, other)));
+        if self.model(then.ty) == NUMERIC {
+            self.enclose(term, then.term, other);
+        }
         term
+    }
+
+    mut method& enclose(term: usize, one: usize, other: usize) {
+        let first = self.hull(one);
+        let second = self.hull(other);
+        let below = self.prover.gap(first.low, second.low);
+        let above = if first.low == first.high && second.low == second.high { below } else { self.prover.gap(first.high, second.high) };
+        if below.is_none() || above.is_none() {
+            return;
+        }
+        let low = if below.unwrap() < 0 { first.low } else { second.low };
+        let high = if above.unwrap() < 0 { second.high } else { first.high };
+        if first.low != first.high || second.low != second.high {
+            self.assume(self.prover.at_most(low, term));
+            self.assume(self.prover.at_most(term, high));
+        }
+        self.hulls.push(Hull { term: term, low: low, high: high });
+    }
+
+    method& hull(term: usize) -> Hull {
+        for back in 0..self.hulls.len.min(HULLS) {
+            let found = *self.hulls.try_index(self.hulls.len - 1 - back).unwrap();
+            if found.term == term {
+                return found;
+            }
+        }
+        Hull { term: term, low: term, high: term }
     }
 
     mut method& blur(term: usize) {
