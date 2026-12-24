@@ -1,5 +1,6 @@
 use lsp::documents::Documents;
 use lsp::location::Location;
+use lsp::mapping::Mapping;
 use lsp::record::Record;
 use lsp::spot::Spot;
 
@@ -37,20 +38,18 @@ impl Analysis {
         Self { key: key, snapshot: snapshot, text: text, paths: paths, records: records, spots: Vec(Location)::new() }
     }
 
-    method& mapped(path: str, live: str, at: usize) -> Option(usize) {
+    method& mapping(path: str, live: str) -> Mapping {
         let seen = self.snapshot.text(path);
-        if seen.is_none() {
-            return Option(usize)::some(at);
-        }
-        shift(live, seen.unwrap(), at)
+        if seen.is_none() { Mapping::same() } else { Mapping::between(live, seen.unwrap()) }
+    }
+
+    method& mapped(path: str, live: str, at: usize) -> Option(usize) {
+        self.mapping(path, live).apply(at)
     }
 
     method& unmapped(path: str, live: str, at: usize) -> Option(usize) {
         let seen = self.snapshot.text(path);
-        if seen.is_none() {
-            return Option(usize)::some(at);
-        }
-        shift(seen.unwrap(), live, at)
+        if seen.is_none() { Option(usize)::some(at) } else { Mapping::between(seen.unwrap(), live).apply(at) }
     }
 
     method& file(path: str) -> Option(usize) {
@@ -122,6 +121,11 @@ impl Analysis {
         if found.len == 0 { Option(str)::none() } else { Option(str)::some(found[0]) }
     }
 
+    method& flags_at(path: str, at: usize) -> str {
+        let found = self.payloads(path, at, 'F');
+        if found.len == 0 { "" } else { found[0] }
+    }
+
     method& called_at(path: str, at: usize) -> Option(Spot) {
         let found = self.payloads(path, at, 'C');
         if found.len == 0 {
@@ -167,23 +171,4 @@ fn interned(paths: &mut Vec(String), path: str) -> usize {
     copy.push_str(path);
     paths.push(copy);
     paths.len - 1
-}
-
-fn shift(from: str, to: str, at: usize) -> Option(usize) {
-    let shorter = usize::min(from.len, to.len);
-    let prefix: usize = 0;
-    while prefix < shorter && from[prefix] == to[prefix] {
-        prefix += 1;
-    }
-    let suffix: usize = 0;
-    while suffix < shorter - prefix && from[from.len - 1 - suffix] == to[to.len - 1 - suffix] {
-        suffix += 1;
-    }
-    if at <= prefix {
-        return Option(usize)::some(at);
-    }
-    if at >= from.len - suffix {
-        return Option(usize)::some(at - (from.len - suffix) + (to.len - suffix));
-    }
-    Option(usize)::none()
 }

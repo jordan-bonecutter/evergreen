@@ -186,6 +186,30 @@ await check('completion knows receiver types, struct literal fields and gives sn
   client.change(main, mainText);
 });
 
+await check('semantic tokens tell parameters, locals, fields and calls apart', async () => {
+  const tokens = await client.request('textDocument/semanticTokens/full', { textDocument: { uri: uri(main) } });
+  const decoded = [];
+  let line = 0;
+  let character = 0;
+  for (let i = 0; i < tokens.data.length; i += 5) {
+    const [dl, ds, length, type, modifiers] = tokens.data.slice(i, i + 5);
+    line += dl;
+    character = dl ? ds : character + ds;
+    decoded.push(`${mainText.split('\n')[line].slice(character, character + length)}:${type}:${modifiers}`);
+  }
+  assert.ok(decoded.includes('first:3:1'), decoded.join(' '));
+  assert.ok(decoded.includes('v:0:1'), decoded.join(' '));
+  assert.ok(decoded.includes('len:2:0'), decoded.join(' '));
+  assert.ok(decoded.includes('bump:4:0'), decoded.join(' '));
+});
+
+await check('implementation finds the impl blocks of a type', async () => {
+  const found = await request(client, 'textDocument/implementation', main, mainText, 'Counter::new', 2);
+  assert.equal(found.length, 1);
+  assert.equal(found[0].uri, uri(helper));
+  assert.equal(found[0].range.start.line, at(helperText, 'impl Counter').line);
+});
+
 await check('diagnostics follow unsaved edits', async () => {
   const fixed = mainText.replace('fn wrong(x: usize) -> bool {\n    x + 1', 'fn wrong(x: usize) -> bool {\n    x == 1').replace('if i <= v.len {', 'if i < v.len {');
   const waiting = settled(client, main, (d) => d.length === 0);

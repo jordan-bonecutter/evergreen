@@ -6,6 +6,7 @@ use lsp::documents::Documents;
 use lsp::finder::Finder;
 use lsp::folding::folding_ranges;
 use lsp::hints::hints;
+use lsp::implementations::implementations;
 use lsp::json::Json;
 use lsp::json::array;
 use lsp::json::quoted;
@@ -16,6 +17,8 @@ use lsp::references::References;
 use lsp::scan::is_word_byte;
 use lsp::selection::selection_ranges;
 use lsp::signature::signature_help;
+use lsp::tokens::legend;
+use lsp::tokens::semantic_tokens;
 use lsp::uri::path_of;
 use lsp::uri::uri_of;
 use lsp::workspace::workspace_symbols;
@@ -24,12 +27,14 @@ use platform::system::exit;
 use std::fs::read_file;
 use std::str::is_digit;
 
+const PATIENCE: u64 = 10000;
+
 const TRIGGERS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_.:";
-const SERVED = "\"positionEncoding\":\"utf-8\",\"textDocumentSync\":\{\"openClose\":true,\"change\":1\},\"definitionProvider\":true,\"hoverProvider\":true,\"documentSymbolProvider\":true,\"inlayHintProvider\":true,\"codeActionProvider\":\{\"codeActionKinds\":[\"quickfix\",\"refactor.extract\"]\},\"workspaceSymbolProvider\":true,\"foldingRangeProvider\":true,\"selectionRangeProvider\":true,\"typeDefinitionProvider\":true,\"referencesProvider\":true,\"documentHighlightProvider\":true,\"renameProvider\":\{\"prepareProvider\":true\},\"signatureHelpProvider\":\{\"triggerCharacters\":[\"(\",\",\"]\}";
+const SERVED = "\"positionEncoding\":\"utf-8\",\"textDocumentSync\":\{\"openClose\":true,\"change\":1\},\"definitionProvider\":true,\"hoverProvider\":true,\"documentSymbolProvider\":true,\"inlayHintProvider\":true,\"codeActionProvider\":\{\"codeActionKinds\":[\"quickfix\",\"refactor.extract\"]\},\"workspaceSymbolProvider\":true,\"foldingRangeProvider\":true,\"selectionRangeProvider\":true,\"typeDefinitionProvider\":true,\"implementationProvider\":true,\"referencesProvider\":true,\"documentHighlightProvider\":true,\"renameProvider\":\{\"prepareProvider\":true\},\"signatureHelpProvider\":\{\"triggerCharacters\":[\"(\",\",\"]\}";
 
 fn answer(method: str, message: &Json, documents: &Documents, analysis: &Analysis) -> String {
     if method == "initialize" {
-        return "\{\"capabilities\":\{{SERVED},\"completionProvider\":\{\"triggerCharacters\":{triggers()}\}\},\"serverInfo\":\{\"name\":\"evergreen\"\}\}";
+        return "\{\"capabilities\":\{{SERVED},\"semanticTokensProvider\":\{{legend()},\"full\":true\},\"completionProvider\":\{\"triggerCharacters\":{triggers()}\}\},\"serverInfo\":\{\"name\":\"evergreen\"\}\}";
     }
     if method == "workspace/symbol" {
         let home = if documents.paths.len == 0 { default_home() } else { Project::of(documents.paths[0], documents).home };
@@ -76,7 +81,7 @@ fn attempt(method: str, message: &Json, documents: &Documents, analysis: &Analys
         eprint(respond(method, message, documents, analysis, loaded, live));
         exit(0);
     }
-    let ended = child.collect();
+    let ended = child.collect(PATIENCE);
     if ended.ok { Option(String)::some(ended.unwrap()) } else { Option(String)::none() }
 }
 
@@ -99,6 +104,9 @@ fn respond(method: str, message: &Json, documents: &Documents, analysis: &Analys
     let finder = Finder::open(document_path(message), loaded, live, documents);
     if method == "textDocument/documentSymbol" {
         return finder.symbols();
+    }
+    if method == "textDocument/semanticTokens/full" {
+        return semantic_tokens(&mut finder, analysis);
     }
     if method == "textDocument/codeAction" {
         return code_actions(message, &mut finder, documents);
@@ -125,6 +133,16 @@ fn respond(method: str, message: &Json, documents: &Documents, analysis: &Analys
     }
     if method == "textDocument/references" || method == "textDocument/documentHighlight" || method == "textDocument/rename" || method == "textDocument/prepareRename" {
         return referring(method, message, &mut finder, at, analysis, documents);
+    }
+    if method == "textDocument/implementation" {
+        let target = finder.target_at(at, analysis);
+        if target.is_some() && !target.unwrap().is_module() {
+            let declared = finder.location(target.unwrap());
+            let text = documents.contents(declared.path);
+            return implementations(declared.path, text.as_str(), declared.offset_in(text.as_str()), finder.name_of(target.unwrap().node), documents);
+        }
+        let word = finder.word_span(at);
+        return implementations(finder.source.path, finder.live, word.start, finder.live.try_slice(word.start, word.start + word.count).unwrap(), documents);
     }
     if method == "textDocument/typeDefinition" {
         return finder.type_definition(at, analysis);

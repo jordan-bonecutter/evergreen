@@ -1,7 +1,9 @@
+use lsp::events::Events;
 use platform::system::close;
 use platform::system::dup2;
 use platform::system::fork;
 use platform::system::kill;
+use platform::system::monotonic;
 use platform::system::pipe;
 use platform::system::wait4;
 use std::fs::read_more;
@@ -32,8 +34,20 @@ impl Child {
         self.id == 0
     }
 
-    method collect() -> Result<String, String> {
-        while !self.gather() {
+    method collect(milliseconds: u64) -> Result<String, String> {
+        let events = Events::new();
+        events.watch(self.errors, 0);
+        let deadline = monotonic() + milliseconds * 1000000;
+        while true {
+            let now = monotonic();
+            if now >= deadline {
+                self.stop();
+                return Result<String, String>::err("the request took longer than {milliseconds} ms");
+            }
+            let woken = events.wait(((deadline - now) / 1000000 + 1) as isize);
+            if woken.len != 0 && self.gather() {
+                return self.end();
+            }
         }
         self.end()
     }
