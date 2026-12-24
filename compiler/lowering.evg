@@ -84,6 +84,9 @@ type Lowering = struct {
     lent: bool;
     owner: usize;
     views: Vec(usize);
+    residents: Vec(usize);
+    regarded: Vec(usize);
+    heeded: Vec(usize);
     through: str;
     claimed: usize;
     conformed: usize;
@@ -139,6 +142,9 @@ impl Lowering {
     const FRAMED = 1;
     const STORED = 2;
     const UNSURE = 3;
+    const UNASKED = 0;
+    const VACANT = 1;
+    const DWELT = 2;
     const UNSEEN = 0;
     const LOCAL = 1;
     const FREE = 2;
@@ -188,6 +194,9 @@ impl Lowering {
             lent: false,
             owner: 0,
             views: Vec(usize)::new(),
+            residents: Vec(usize)::new(),
+            regarded: Vec(usize)::new(),
+            heeded: Vec(usize)::new(),
             through: "",
             claimed: 0,
             conformed: 0,
@@ -740,6 +749,9 @@ impl Lowering {
         self.stating = false;
         if self.lent {
             self.views.push(ty);
+            self.residents.clear();
+            self.regarded.clear();
+            self.heeded.clear();
         }
         self.lent = false;
         Routine { slots: self.slots.take(), insts: self.insts.take() }
@@ -764,7 +776,7 @@ impl Lowering {
     }
 
     mut method& regards(ty: usize, seen: &mut Vec(usize)) -> bool {
-        if self.views.len == 0 || seen.contains(&ty) {
+        if self.views.len == 0 || seen.contains(&ty) || (ty < self.regarded.len && *self.regarded.try_index(ty).unwrap() == VACANT) {
             return false;
         }
         seen.push(ty);
@@ -792,6 +804,39 @@ impl Lowering {
         false
     }
 
+    mut method& heeds(index: usize) -> bool {
+        if self.views.len == 0 {
+            return false;
+        }
+        while self.heeded.len <= index {
+            self.heeded.push(UNASKED);
+        }
+        if *self.heeded.try_index(index).unwrap() == UNASKED {
+            *self.heeded.try_index(index).unwrap() = if self.regarding(index) { DWELT } else { VACANT };
+        }
+        *self.heeded.try_index(index).unwrap() == DWELT
+    }
+
+    mut method& regarding(index: usize) -> bool {
+        for slot in 0..self.program.routines.try_index(index).unwrap().slots.len {
+            let ty = self.program.routines.try_index(index).unwrap().slots.try_index(slot).unwrap().ty;
+            if ty < self.regarded.len && *self.regarded.try_index(ty).unwrap() == VACANT {
+                continue;
+            }
+            let seen = Vec(usize)::new();
+            if self.regards(ty, &mut seen) {
+                return true;
+            }
+            for i in 0..seen.len {
+                while self.regarded.len <= seen[i] {
+                    self.regarded.push(UNASKED);
+                }
+                *self.regarded.try_index(seen[i]).unwrap() = VACANT;
+            }
+        }
+        false
+    }
+
     method& is_view(ty: usize) -> bool {
         self.views.len != 0 && self.views.contains(&ty)
     }
@@ -800,6 +845,18 @@ impl Lowering {
         if self.views.len == 0 {
             return 0;
         }
+        while self.residents.len <= ty {
+            self.residents.push(UNASKED);
+        }
+        let known = *self.residents.try_index(ty).unwrap();
+        if known == UNASKED {
+            known = if self.dwelling(ty, 0, usize::MAX) == 0 { VACANT } else { DWELT };
+            *self.residents.try_index(ty).unwrap() = known;
+        }
+        if known == VACANT { 0 } else { self.dwelling(ty, offset, size) }
+    }
+
+    mut method& dwelling(ty: usize, offset: usize, size: usize) -> usize {
         let info = *self.evaluator.types.all.try_index(ty).unwrap();
         if info.kind == TypeInfo::UNION {
             for i in 0..info.count {

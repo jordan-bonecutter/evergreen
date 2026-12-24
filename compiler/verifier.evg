@@ -88,6 +88,7 @@ type Verifier = struct {
     wraps: Vec(Wrap);
     lives: Lives;
     erased: bool;
+    heeding: bool;
 };
 
 impl Verifier {
@@ -168,6 +169,7 @@ impl Verifier {
             hulls: Vec(Hull)::new(),
             wraps: Vec(Wrap)::new(),
             erased: false,
+            heeding: false,
         }
     }
 
@@ -287,7 +289,7 @@ impl Verifier {
     }
 
     mut method& keeps(index: usize) -> bool {
-        if self.lowering.views.len == 0 {
+        if !self.lowering.heeds(index) {
             return false;
         }
         for slot in 0..self.lowering.program.routines.try_index(index).unwrap().slots.len {
@@ -375,7 +377,8 @@ impl Verifier {
         }
         self.viewers.clear();
         self.leaving = 0;
-        if self.lowering.views.len != 0 {
+        self.heeding = self.lowering.heeds(index);
+        if self.heeding {
             self.admit(index);
         }
         let limit: usize = PRUNED;
@@ -2005,7 +2008,7 @@ impl Verifier {
         if self.suspended.len != 0 && self.reaches(from, inst.ty, false, &mut seen) {
             self.lowering.fail(inst.at, "this copies a struct whose fact is being updated, and the copy would be trusted to keep the fact");
         }
-        let viewing = self.lowering.views.len != 0 && self.moving() && self.reach(inst.ty) == inst.size && self.lowering.resident(inst.ty, 0, usize::MAX) != 0;
+        let viewing = self.heeding && self.moving() && self.reach(inst.ty) == inst.size && self.lowering.resident(inst.ty, 0, usize::MAX) != 0;
         let near = viewing && self.framed(from, inst.ty);
         let kept = viewing && self.framed(to, inst.ty);
         if near && !kept {
@@ -2844,7 +2847,7 @@ impl Verifier {
             self.handing(inst);
         }
         self.returned(inst);
-        if self.live && self.lowering.views.len != 0 {
+        if self.live && self.heeding {
             self.vouch(self.spot(inst.to), inst.ty, true, inst.at);
         }
     }

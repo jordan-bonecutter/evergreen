@@ -71,6 +71,7 @@ type Borrows = struct {
     reachable: bool;
     ghost: bool;
     quiet: bool;
+    heedless: bool;
     weak: bool;
     callers: Vec(Vec(Relay));
     relaying: Vec(usize);
@@ -138,6 +139,7 @@ impl Borrows {
             reachable: true,
             ghost: false,
             quiet: false,
+            heedless: true,
             weak: false,
             callers: Vec(Vec(Relay))::new(),
             relaying: Vec(usize)::new(),
@@ -304,6 +306,7 @@ impl Borrows {
     mut method& analyse(lowering: &mut Lowering, index: usize) {
         self.current = index;
         self.quiet = lowering.trusts(index);
+        self.heedless = !lowering.heeds(index);
         self.loans.clear();
         self.loans.push(Loan<Home: self.areas.all> { holder: self.areas.none, origin: self.areas.none, next: 0, also: 0, tied: false, linked: false });
         self.deaths = 0;
@@ -449,7 +452,7 @@ impl Borrows {
     }
 
     mut method& ends(lowering: &mut Lowering, area: AreaId<Home: self.areas.all>) {
-        if lowering.views.len == 0 || self.quiet {
+        if self.heedless || self.quiet {
             return;
         }
         let slot = self.areas.all.try_index(area).unwrap().slot;
@@ -536,7 +539,7 @@ impl Borrows {
     }
 
     mut method& stirs(lowering: &mut Lowering, argument: Sized, words: usize) {
-        if lowering.views.len != 0 && !self.quiet {
+        if !self.heedless && !self.quiet {
             self.spoils(lowering, argument);
         }
         let mark = self.found.len;
@@ -608,6 +611,7 @@ impl Borrows {
 
     mut method& attend(lowering: &mut Lowering, index: usize) {
         self.current = index;
+        self.heedless = !lowering.heeds(index);
         self.wholes = Vec<AreaId<Home: self.areas.all>>::filled(self.areas.none, lowering.program.routines.try_index(index).unwrap().slots.len);
         self.planes.clear();
         self.spilled.clear();
