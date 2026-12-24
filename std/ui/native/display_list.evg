@@ -1,0 +1,62 @@
+use std::font::font::Font;
+use std::font::glyph_at::GlyphAt;
+use std::ui::native::command::Command;
+use std::ui::native::layout::Layout;
+use std::ui::native::run::Run;
+use std::ui::native::shape::Shape;
+use std::ui::node::Node;
+
+type DisplayList = struct {
+    commands: Vec<Command>;
+    glyphs: Vec<GlyphAt>;
+};
+
+fn paint<M: Copy>(list: &mut DisplayList, node: &Node<M>, index: usize, layout: &Layout, font: &Font) {
+    let found = layout.boxes.try_index(index);
+    if !found.present {
+        return;
+    }
+    let placed = *found.unwrap();
+    let style = node.styled();
+    if !(style.background is Clear) {
+        list.commands.push(Command::Fill(Shape { rect: placed.rect, radius: style.radius, paint: style.background }));
+    }
+    if node.text.len() > 0 {
+        let first = list.glyphs.len;
+        for at in placed.first..placed.first + placed.count {
+            let shaped = layout.glyphs.try_index(at);
+            if shaped.present {
+                list.glyphs.push(GlyphAt { glyph: shaped.unwrap().glyph, x: shaped.unwrap().x + placed.text.x });
+            }
+        }
+        let run = Run { first: first, count: list.glyphs.len - first, size: style.font_size, colour: style.colour, baseline: placed.text.y + font.baseline(style.font_size) };
+        list.commands.push(Command::Text(run));
+    }
+    if style.clip {
+        list.commands.push(Command::Clip(placed.rect));
+    }
+    let at = index + 1;
+    for child in node.children.iter() {
+        paint<M>(list, child, at, layout, font);
+        let next = layout.boxes.try_index(at);
+        if !next.present {
+            return;
+        }
+        at = next.unwrap().end;
+    }
+    if style.clip {
+        list.commands.push(Command::Unclip());
+    }
+}
+
+impl DisplayList {
+    fn new() -> Self {
+        Self { commands: Vec<Command>::new(), glyphs: Vec<GlyphAt>::new() }
+    }
+
+    mut method& build<M: Copy>(page: &Node<M>, layout: &Layout, font: &Font) {
+        self.commands.clear();
+        self.glyphs.clear();
+        paint<M>(self, page, 0, layout, font);
+    }
+}

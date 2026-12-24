@@ -1,0 +1,39 @@
+use std::font::font::Font;
+use std::image::format::Format;
+use std::image::image::Image;
+use std::ui::native::batch::Batch;
+use std::ui::native::display_list::DisplayList;
+use std::ui::native::glyphs::Glyphs;
+use std::ui::native::layout::Layout;
+use std::ui::native::software::render;
+use std::ui::node::Node;
+
+type Screen = struct {
+    width: usize;
+    height: usize;
+    layout: Layout;
+    list: DisplayList;
+    batch: Batch;
+    glyphs: Glyphs;
+};
+
+impl Screen {
+    fn new(width: usize, height: usize) -> Self {
+        Self { width: width, height: height, layout: Layout::new(), list: DisplayList::new(), batch: Batch::new(), glyphs: Glyphs::new(512) }
+    }
+
+    mut method& frame<M: Copy>(page: &Node<M>, font: &Font) {
+        self.layout.run<M>(page, font, self.width as f32, self.height as f32);
+        self.list.build<M>(page, &self.layout, font);
+        self.batch.build(&self.list, font, &mut self.glyphs, self.width as f32, self.height as f32);
+    }
+
+    method& picture() -> Image {
+        let image = Image::new(self.width, self.height, Format::RGBA).expect("a screen fits in memory");
+        for at in 0..image.bytes.len {
+            image.bytes[at] = 255;
+        }
+        render(&mut image, &self.batch, &self.glyphs.atlas, &Vec<Image>::new());
+        image
+    }
+}

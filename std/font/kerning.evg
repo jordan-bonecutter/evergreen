@@ -1,0 +1,75 @@
+use std::font::big::long;
+use std::font::big::signed_word;
+use std::font::big::try_word;
+
+const NEAR = 256;
+
+type Kerning = struct {
+    pairs: str;
+    count: usize;
+    near: Vec<i16>;
+} where {
+    fact held = 6 * self.count <= self.pairs.len;
+    fact square = self.near.len == NEAR * NEAR;
+};
+
+impl Kerning {
+    fn of(table: str) -> Option<Kerning> {
+        let version = try_word(table, 0);
+        let coverage = try_word(table, 8);
+        let count = try_word(table, 10);
+        if version.or(1) != 0 || !coverage.present || !count.present || coverage.unwrap() & 0xff07 != 1 {
+            return Option<Kerning>::none();
+        }
+        let pairs = table.try_after(18);
+        let found = count.unwrap() as usize;
+        if !pairs.present || found > pairs.unwrap().len / 6 {
+            return Option<Kerning>::none();
+        }
+        let kerning = Kerning { pairs: pairs.unwrap(), count: found, near: Vec<i16>::filled(0, NEAR * NEAR) };
+        for at in 0..found {
+            let pair = kerning.pair(at);
+            let left = (pair >> 16) as usize;
+            let right = (pair & 0xffff) as usize;
+            if left < NEAR && right < NEAR {
+                kerning.near[left * NEAR + right] = kerning.value(at);
+            }
+        }
+        Option<Kerning>::some(kerning)
+    }
+
+    method& between(left: u16, right: u16) -> i16 {
+        if left < NEAR as u16 && right < NEAR as u16 {
+            return self.near[left as usize * NEAR + right as usize];
+        }
+        self.search(left, right)
+    }
+
+    method& search(left: u16, right: u16) -> i16 {
+        let wanted = ((left as u32) << 16) | right as u32;
+        let low: usize = 0;
+        let high = self.count;
+        fact inside = high <= self.count;
+        while low < high {
+            let middle = low + (high - low) / 2;
+            let pair = self.pair(middle);
+            if pair == wanted {
+                return self.value(middle);
+            }
+            if pair < wanted {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        0
+    }
+
+    method& pair(at: usize) -> u32 where at < self.count {
+        long(self.pairs, 6 * at)
+    }
+
+    method& value(at: usize) -> i16 where at < self.count {
+        signed_word(self.pairs, 6 * at + 4)
+    }
+}

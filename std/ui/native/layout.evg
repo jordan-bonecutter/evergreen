@@ -1,0 +1,175 @@
+use std::font::font::Font;
+use std::font::glyph_at::GlyphAt;
+use std::font::pen::Pen;
+use std::ui::align::Align;
+use std::ui::event::Event;
+use std::ui::native::placed::Placed;
+use std::ui::native::rect::Rect;
+use std::ui::node::Node;
+
+type Layout = struct {
+    boxes: Vec<Placed>;
+    glyphs: Vec<GlyphAt>;
+};
+
+fn along(row: bool, width: f32, height: f32) -> f32 {
+    if row { width } else { height }
+}
+
+fn oriented(row: bool, main_at: f32, cross_at: f32, main: f32, cross: f32) -> Rect {
+    if row {
+        Rect { x: main_at, y: cross_at, width: main, height: cross }
+    } else {
+        Rect { x: cross_at, y: main_at, width: cross, height: main }
+    }
+}
+
+fn offset(align: Align, free: f32) -> f32 {
+    match align {
+        Start => 0.0,
+        Center => 0.5 * free,
+        End => free,
+        Stretch => 0.0,
+    }
+}
+
+fn shaped<M: Copy>(node: &Node<M>, size: f32, font: &Font, glyphs: &mut Vec<GlyphAt>) -> Rect {
+    if node.text.len() == 0 {
+        return Rect::EMPTY;
+    }
+    let pen = Pen::new(font, node.text.as_str(), size, 0.0);
+    for glyph in &mut pen {
+        glyphs.push(glyph);
+    }
+    Rect { x: 0.0, y: 0.0, width: pen.x, height: font.line_height(size) }
+}
+
+fn measure<M: Copy>(node: &Node<M>, font: &Font, boxes: &mut Vec<Placed>, glyphs: &mut Vec<GlyphAt>) -> Rect {
+    let index = boxes.len;
+    let first = glyphs.len;
+    boxes.push(Placed { rect: Rect::EMPTY, text: Rect::EMPTY, end: 0, first: first, count: 0 });
+    let style = node.styled();
+    let row = style.axis is Row;
+    let text = shaped<M>(node, style.font_size, font, glyphs);
+    let count = glyphs.len - first;
+    let main = along(row, text.width, text.height);
+    let cross = along(!row, text.width, text.height);
+    let items: usize = if node.text.len() > 0 { 1 } else { 0 };
+    for child in node.children.iter() {
+        let wanted = measure<M>(child, font, boxes, glyphs);
+        main += along(row, wanted.width, wanted.height);
+        cross = cross.max(along(!row, wanted.width, wanted.height));
+        items += 1;
+    }
+    if items > 1 {
+        main += style.gap * (items - 1) as f32;
+    }
+    let padding = 2.0 * style.padding;
+    let width = style.width.or(along(row, main, cross) + padding);
+    let height = style.height.or(along(row, cross, main) + padding);
+    let size = Rect { x: 0.0, y: 0.0, width: width, height: height };
+    *boxes.try_index(index).unwrap() = Placed { rect: size, text: text, end: boxes.len, first: first, count: count };
+    size
+}
+
+fn place<M: Copy>(node: &Node<M>, index: usize, rect: Rect, boxes: &mut Vec<Placed>) {
+    let style = node.styled();
+    let row = style.axis is Row;
+    let inner = rect.inset(style.padding);
+    let slot = *boxes.try_index(index).unwrap();
+    let room = along(row, inner.width, inner.height);
+    let depth = along(!row, inner.width, inner.height);
+    let used = along(row, slot.text.width, slot.text.height);
+    let items: usize = if node.text.len() > 0 { 1 } else { 0 };
+    let grows: usize = 0;
+    let at = index + 1;
+    for child in node.children.iter() {
+        let wanted = *boxes.try_index(at).unwrap();
+        if child.styled().grow {
+            grows += 1;
+        } else {
+            used += along(row, wanted.rect.width, wanted.rect.height);
+        }
+        items += 1;
+        at = wanted.end;
+    }
+    if items > 1 {
+        used += style.gap * (items - 1) as f32;
+    }
+    let free = room - used;
+    let share = if grows > 0 { free.max(0.0) / grows as f32 } else { 0.0 };
+    let cursor = along(row, inner.x, inner.y) + if grows > 0 { 0.0 } else { offset(style.justify, free) };
+    let side = along(!row, inner.x, inner.y);
+    let text = Rect::EMPTY;
+    if node.text.len() > 0 {
+        let length = along(row, slot.text.width, slot.text.height);
+        let thickness = along(!row, slot.text.width, slot.text.height);
+        text = oriented(row, cursor, side + offset(style.align, depth - thickness), length, thickness);
+        cursor += length + style.gap;
+    }
+    *boxes.try_index(index).unwrap() = Placed { rect: rect, text: text, end: slot.end, first: slot.first, count: slot.count };
+    at = index + 1;
+    for child in node.children.iter() {
+        let wanted = *boxes.try_index(at).unwrap();
+        let child_style = child.styled();
+        let main = if child_style.grow { share } else { along(row, wanted.rect.width, wanted.rect.height) };
+        let fixed = if row { child_style.height } else { child_style.width };
+        let cross = if style.align is Stretch && !fixed.present { depth } else { along(!row, wanted.rect.width, wanted.rect.height) };
+        place<M>(child, at, oriented(row, cursor, side + offset(style.align, depth - cross), main, cross), boxes);
+        cursor += main + style.gap;
+        at = wanted.end;
+    }
+}
+
+fn found<M: Copy>(node: &Node<M>, index: usize, boxes: &Vec<Placed>, x: f32, y: f32, kind: str) -> Option<(usize, M)> {
+    let placed = boxes.try_index(index);
+    if !placed.present || !placed.unwrap().rect.contains(x, y) {
+        return Option<(usize, M)>::none();
+    }
+    let best = Option<(usize, M)>::none();
+    let at = index + 1;
+    for child in node.children.iter() {
+        let inside = found<M>(child, at, boxes, x, y, kind);
+        if inside.present {
+            best = inside;
+        }
+        let next = boxes.try_index(at);
+        if !next.present {
+            return best;
+        }
+        at = next.unwrap().end;
+    }
+    if best.present {
+        return best;
+    }
+    for handler in node.handlers.iter() {
+        if handler.0 == kind {
+            return Option<(usize, M)>::some((index, handler.1));
+        }
+    }
+    Option<(usize, M)>::none()
+}
+
+impl Layout {
+    fn new() -> Self {
+        Self { boxes: Vec<Placed>::new(), glyphs: Vec<GlyphAt>::new() }
+    }
+
+    mut method& run<M: Copy>(page: &Node<M>, font: &Font, width: f32, height: f32) {
+        self.boxes.clear();
+        self.glyphs.clear();
+        measure<M>(page, font, &mut self.boxes, &mut self.glyphs);
+        place<M>(page, 0, Rect { x: 0.0, y: 0.0, width: width, height: height }, &mut self.boxes);
+    }
+
+    method& hit<M: Copy>(page: &Node<M>, x: f32, y: f32, kind: str) -> Option<(M, Event)> {
+        let found = found<M>(page, 0, &self.boxes, x, y, kind);
+        if !found.present {
+            return Option<(M, Event)>::none();
+        }
+        let (target, message) = found.unwrap();
+        let named = String::new();
+        named.push_str(kind);
+        Option<(M, Event)>::some((message, Event { target: target, kind: named, value: String::new(), key: String::new() }))
+    }
+}

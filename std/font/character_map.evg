@@ -1,0 +1,49 @@
+use std::font::big::long;
+use std::font::big::try_word;
+use std::font::big::word;
+use std::font::groups::Groups;
+use std::font::segments::Segments;
+
+type CharacterMap = pattern {
+    Short(Segments),
+    Full(Groups),
+};
+
+fn subtable(table: str, platform: u16, encoding: u16) -> Option<str> {
+    let count = try_word(table, 2).or(0) as usize;
+    if table.len < 4 || count > (table.len - 4) / 8 {
+        return Option<str>::none();
+    }
+    for record in 0..count {
+        let at = 4 + 8 * record;
+        if word(table, at) == platform && word(table, at + 2) == encoding {
+            return table.try_after(long(table, at + 4) as usize);
+        }
+    }
+    Option<str>::none()
+}
+
+fn either(table: str, platform: u16, encoding: u16, format: u16) -> Option<str> {
+    let found = subtable(table, platform, encoding);
+    if found.present && try_word(found.unwrap(), 0).or(0) == format {
+        return found;
+    }
+    Option<str>::none()
+}
+
+impl CharacterMap {
+    fn of(table: str) -> Option<CharacterMap> {
+        let groups = either(table, 3, 10, 12).or_else(fn() -> Option<str> { either(table, 0, 4, 12) }).and_then(Groups::of);
+        if groups.present {
+            return Option<CharacterMap>::some(CharacterMap::Full(groups.unwrap()));
+        }
+        either(table, 3, 1, 4).or_else(fn() -> Option<str> { either(table, 0, 3, 4) }).and_then(Segments::of).map(CharacterMap::Short)
+    }
+
+    method& glyph(character: u32) -> u16 {
+        match self {
+            Short(segments) => segments.glyph(character),
+            Full(groups) => groups.glyph(character),
+        }
+    }
+}

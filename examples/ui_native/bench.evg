@@ -1,0 +1,60 @@
+use dashboard::Dashboard;
+use message::Message;
+use std::env::argument;
+use std::font::font::Font;
+use std::font::rasterizer::Rasterizer;
+use std::fs::read_file;
+use std::ui::app::App;
+use std::ui::native::batch::Batch;
+use std::ui::native::display_list::DisplayList;
+use std::ui::native::glyphs::Glyphs;
+use std::ui::native::layout::Layout;
+
+fn count(at: usize) -> usize {
+    let text = argument(at);
+    if !text.present {
+        return 0;
+    }
+    usize::parse(text.unwrap()).or(0)
+}
+
+fn main() {
+    let file = read_file("LiberationSans-Regular.ttf").expect("the font is beside the program");
+    let font = Font::parse(file.as_str()).expect("the font parses");
+    let wanted = argument(1).expect("usage: bench view|layout|list|batch|glyphs N");
+    let times = count(2);
+    let page = Dashboard { chosen: 1, degrees: 21, speed: 88 }.view();
+    let layout = Layout::new();
+    let list = DisplayList::new();
+    let batch = Batch::new();
+    let glyphs = Glyphs::new(512);
+    layout.run<Message>(&page, &font, 800.0, 480.0);
+    list.build<Message>(&page, &layout, &font);
+    batch.build(&list, &font, &mut glyphs, 800.0, 480.0);
+    let rasterizer = Rasterizer::new();
+    let row: array(u8, 64) = [0; 64];
+    for time in 0..times {
+        if wanted == "layout" {
+            layout.run<Message>(&page, &font, 800.0, 480.0);
+        } else if wanted == "list" {
+            layout.run<Message>(&page, &font, 800.0, 480.0);
+            list.build<Message>(&page, &layout, &font);
+        } else if wanted == "batch" {
+            layout.run<Message>(&page, &font, 800.0, 480.0);
+            list.build<Message>(&page, &layout, &font);
+            batch.build(&list, &font, &mut glyphs, 800.0, 480.0);
+        } else if wanted == "view" {
+            page = Dashboard { chosen: 1, degrees: 21, speed: 88 }.view();
+        } else if wanted == "glyphs" {
+            for glyph in 36..136 {
+                let placed = rasterizer.render(&font, glyph as u16, 32.0);
+                if placed.present {
+                    for y in 0..placed.unwrap().height {
+                        rasterizer.coverage.alpha(y, &mut row[0..64] as &mut array_head(u8), 64);
+                    }
+                }
+            }
+        }
+    }
+    print("{layout.boxes.len} boxes, {list.commands.len} commands, {list.glyphs.len} glyphs, {batch.vertices.len} vertices, {batch.draws.len} draws\n");
+}

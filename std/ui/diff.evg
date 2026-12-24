@@ -1,6 +1,7 @@
 use platform::dom::*;
 use std::map::HashMap;
 use std::ui::node::Node;
+use std::ui::style::Style;
 
 fn build<M: Copy>(node: &mut Node<M>, made: &mut usize) -> usize {
     *made += 1;
@@ -20,6 +21,9 @@ fn create_alone<M: Copy>(id: usize, node: &Node<M>) {
     }
     for attribute in node.attributes.iter() {
         write_attribute(id, attribute);
+    }
+    if node.style.present {
+        write_attribute(id, &("style", css(node.style)));
     }
     for handler in node.handlers.iter() {
         listen(id, handler.0.data, handler.0.len);
@@ -44,6 +48,7 @@ fn patch_alone<M: Copy>(id: usize, old: &Node<M>, new: &Node<M>) {
         write_text(id, &new.text);
     }
     patch_attributes(id, &old.attributes, &new.attributes);
+    patch_style(id, old.style, new.style);
     for handler in new.handlers.iter() {
         if !handles(old, handler.0) {
             listen(id, handler.0.data, handler.0.len);
@@ -62,6 +67,30 @@ fn write_text(id: usize, text: &String) {
 fn write_attribute(id: usize, attribute: &(str, String)) {
     let value = attribute.1.as_str();
     set_attribute(id, attribute.0.data, attribute.0.len, value.data, value.len);
+}
+
+fn css(style: Option<Style>) -> String {
+    let text = String::new();
+    if style.present {
+        style.unwrap().css(&mut text);
+    }
+    text
+}
+
+fn patch_style(id: usize, old: Option<Style>, new: Option<Style>) {
+    if !old.present && !new.present {
+        return;
+    }
+    let after = css(new);
+    if css(old) == after {
+        return;
+    }
+    if new.present {
+        write_attribute(id, &("style", after));
+    } else {
+        let name = "style";
+        remove_attribute(id, name.data, name.len);
+    }
 }
 
 fn handles<M: Copy>(node: &Node<M>, event: str) -> bool {
