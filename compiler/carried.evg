@@ -1,5 +1,6 @@
 use carry::Carry;
 use carry_slot::CarrySlot;
+use home_slot::HomeSlot;
 use homes::Homes;
 use inst::Inst;
 use routine::Routine;
@@ -9,9 +10,9 @@ fn carried(homes: &Homes, routine: &Routine, arguments: &Vec(Sized), returns: &V
     for i in 0..homes.loops.len {
         let start = homes.loops[i].start;
         let end = start + homes.loops[i].count - 1;
-        for slot in 0..homes.registers.len {
-            let register = homes.registers[slot];
-            if register.is_some() && !spans(homes, slot, start, end) && shared(homes, slot, register.unwrap(), start, end) && around(routine, arguments, returns, bytes, &homes.exposed, slot, start, end) {
+        for slot in 0..homes.slots.len {
+            let home = &homes.slots[slot];
+            if home.register.is_some() && !(home.first <= start && home.last >= end) && shared(homes, slot, home.register.unwrap(), start, end) && around(routine, arguments, returns, bytes, &homes.slots, slot, start, end) {
                 return Option(usize)::some(slot);
             }
         }
@@ -19,7 +20,7 @@ fn carried(homes: &Homes, routine: &Routine, arguments: &Vec(Sized), returns: &V
     Option(usize)::none()
 }
 
-fn around(routine: &Routine, arguments: &Vec(Sized), returns: &Vec(bool), bytes: &Vec(u8), addressed: &Vec(bool), slot: usize, start: usize, end: usize) -> bool {
+fn around(routine: &Routine, arguments: &Vec(Sized), returns: &Vec(bool), bytes: &Vec(u8), homes: &Vec(HomeSlot), slot: usize, start: usize, end: usize) -> bool {
     let slots = routine.slots.len;
     let carry = Carry::start(slots, slot);
     let written = false;
@@ -33,7 +34,7 @@ fn around(routine: &Routine, arguments: &Vec(Sized), returns: &Vec(bool), bytes:
         exposed = exposed || uses(&inst, arguments, &carry.slots);
         if inst.writes() && inst.to.slot < slots {
             written = written || inst.to.slot == slot;
-            carry.write(&inst, routine, bytes, addressed);
+            carry.write(&inst, routine, bytes, homes);
         }
         if exposed && written {
             return true;
@@ -91,16 +92,10 @@ fn marked(slots: &Vec(CarrySlot), slot: usize) -> bool {
     slot < slots.len && slots[slot].maybe
 }
 
-fn spans(homes: &Homes, slot: usize, start: usize, end: usize) -> bool {
-    *homes.first.try_index(slot).unwrap() <= start && *homes.last.try_index(slot).unwrap() >= end
-}
-
 fn shared(homes: &Homes, slot: usize, register: usize, start: usize, end: usize) -> bool {
-    for other in 0..homes.registers.len {
-        let first = *homes.first.try_index(other).unwrap();
-        let last = *homes.last.try_index(other).unwrap();
-        let home = homes.registers[other];
-        if other != slot && home.is_some() && home.unwrap() == register && first <= end && last >= start {
+    for other in 0..homes.slots.len {
+        let home = &homes.slots[other];
+        if other != slot && home.register.is_some() && home.register.unwrap() == register && home.first <= end && home.last >= start {
             return true;
         }
     }

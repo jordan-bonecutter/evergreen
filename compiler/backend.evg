@@ -269,7 +269,7 @@ impl Backend {
     }
 
     method& home(place: Place) -> Option(usize) {
-        *self.homes.registers.try_index(place.slot).unwrap()
+        self.homes.slots.try_index(place.slot).unwrap().register
     }
 
     method& floating(register: usize) -> bool {
@@ -577,7 +577,7 @@ impl Backend {
         let size = round_up(locals + Homes::WORD * self.saving() + self.largest_call(routine), 16);
         self.outgoing = -(size as isize);
         for i in 0..routine.slots.len {
-            if *self.homes.sites.try_index(i).unwrap() == Homes::OUTGOING {
+            if self.homes.slots.try_index(i).unwrap().site == Homes::OUTGOING {
                 *self.offsets.try_index(i).unwrap() = self.outgoing;
             }
         }
@@ -609,21 +609,22 @@ impl Backend {
         }
         self.rescue = end;
         for slot in 0..routine.slots.len {
-            let home = *self.homes.registers.try_index(slot).unwrap();
-            let born = *self.homes.first.try_index(slot).unwrap() < at || routine.slots.try_index(slot).unwrap().incoming.is_some();
-            if home.is_none() || self.kept & bit(home.unwrap()) != 0 || !born || *self.homes.last.try_index(slot).unwrap() < at {
+            let held = self.homes.slots.try_index(slot).unwrap();
+            let home = held.register;
+            let born = held.first < at || routine.slots.try_index(slot).unwrap().incoming.is_some();
+            if home.is_none() || self.kept & bit(home.unwrap()) != 0 || !born || held.last < at {
                 continue;
             }
             self.frame(self.encoders.store_frame, home.unwrap(), *self.offsets.try_index(slot).unwrap(), routine.slots.try_index(slot).unwrap().size);
             self.spilt.push(slot);
             self.spilt.push(home.unwrap());
-            *self.homes.registers.try_index(slot).unwrap() = Option(usize)::none();
+            self.homes.slots.try_index(slot).unwrap().register = Option(usize)::none();
         }
     }
 
     mut method& unspill() {
         for i in 0..self.spilt.len / 2 {
-            *self.homes.registers.try_index(*self.spilt.try_index(i * 2).unwrap()).unwrap() = Option(usize)::some(*self.spilt.try_index(i * 2 + 1).unwrap());
+            self.homes.slots.try_index(*self.spilt.try_index(i * 2).unwrap()).unwrap().register = Option(usize)::some(*self.spilt.try_index(i * 2 + 1).unwrap());
         }
         self.spilt.clear();
     }
@@ -641,14 +642,16 @@ impl Backend {
     }
 
     mut method& trade(slot: usize) {
-        let home = *self.homes.registers.try_index(slot).unwrap();
-        *self.homes.registers.try_index(slot).unwrap() = *self.homes.carriers.try_index(slot).unwrap();
-        *self.homes.carriers.try_index(slot).unwrap() = home;
+        let held = self.homes.slots.try_index(slot).unwrap();
+        let home = held.register;
+        held.register = held.carrier;
+        held.carrier = home;
     }
 
     mut method& arrive(slot: usize, given: bool, size: usize) {
-        let home = *self.homes.registers.try_index(slot).unwrap();
-        let carrier = *self.homes.carriers.try_index(slot).unwrap();
+        let held = self.homes.slots.try_index(slot).unwrap();
+        let home = held.register;
+        let carrier = held.carrier;
         if given && !self.entered && home.is_some() && home.unwrap() < self.homes.bound {
             self.late.push(slot);
             self.trade(slot);
@@ -803,8 +806,8 @@ impl Backend {
                 used = used | self.homes.busy[at];
             }
         }
-        for slot in 0..self.homes.registers.len {
-            let home = self.homes.registers[slot];
+        for slot in 0..self.homes.slots.len {
+            let home = self.homes.slots[slot].register;
             if home.is_some() && !self.homes.confined(slot) {
                 used = used | bit(home.unwrap());
             }
@@ -839,7 +842,7 @@ impl Backend {
             let slot = routine.slots[i];
             if slot.incoming.is_some() {
                 self.offsets.push(16 + slot.incoming.unwrap() as isize);
-            } else if *self.homes.sites.try_index(i).unwrap() != Homes::LOCAL {
+            } else if self.homes.slots.try_index(i).unwrap().site != Homes::LOCAL {
                 self.offsets.push(16);
             } else {
                 locals = round_up(locals + slot.size, usize::max(slot.alignment, 1));

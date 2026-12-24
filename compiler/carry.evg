@@ -1,4 +1,5 @@
 use carry_slot::CarrySlot;
+use home_slot::HomeSlot;
 use inst::Inst;
 use routine::Routine;
 
@@ -41,7 +42,7 @@ impl Carry {
         }
     }
 
-    mut method& write(inst: &Inst, routine: &Routine, bytes: &Vec(u8), addressed: &Vec(bool)) {
+    mut method& write(inst: &Inst, routine: &Routine, bytes: &Vec(u8), homes: &Vec(HomeSlot)) {
         if !self.live {
             return;
         }
@@ -61,8 +62,8 @@ impl Carry {
         let size = routine.slots.try_index(to).unwrap().size;
         let whole = inst.to.offset == 0 && inst.from.offset == 0 && size == (if inst.kind == Inst::LITERAL { inst.count } else { inst.size });
         let zero = whole && ((inst.kind == Inst::LITERAL && inst.count != 0 && blank(bytes, inst.list, inst.count)) || source.zero);
-        let flag = size == 1 && !*addressed.try_index(to).unwrap();
-        let same = if flag && whole && copied && from != to && !*addressed.try_index(from).unwrap() { if source.same != 0 { source.same } else { from + 1 } } else { 0 };
+        let flag = size == 1 && !homes.try_index(to).unwrap().exposed;
+        let same = if flag && whole && copied && from != to && !homes.try_index(from).unwrap().exposed { if source.same != 0 { source.same } else { from + 1 } } else { 0 };
         *self.slots.try_index(to).unwrap() = CarrySlot { maybe: source.maybe, guard: if source.maybe { source.guard } else { 0 }, zero: zero, same: 0 };
         for i in 0..self.slots.len {
             if self.slots[i].same == to + 1 {
