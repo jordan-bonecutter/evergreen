@@ -65,7 +65,7 @@ type Verifier = struct {
     doubts: Vec(Doubt);
     deferred: Vec(Inst);
     eager: bool;
-    clause: str;
+    checking: usize;
     site: usize;
     length: usize;
     tagof: usize;
@@ -101,6 +101,10 @@ impl Verifier {
     const BOUNDS = 1 << 40;
     const DEPTH = 2;
     const PRUNED = 32;
+    const BODY = 0;
+    const WHERE = 1;
+    const ENSURES = 2;
+    const FACT = 3;
 
     fn new(lowering: &mut Lowering, borrows: &mut Borrows) -> Self {
         Self {
@@ -137,7 +141,7 @@ impl Verifier {
             doubts: Vec(Doubt)::new(),
             deferred: Vec(Inst)::new(),
             eager: false,
-            clause: "",
+            checking: BODY,
             site: 0,
             length: 0,
             tagof: 0,
@@ -480,12 +484,12 @@ impl Verifier {
     mut method& hold(inst: Inst) {
         let instance = self.instance(inst);
         let entered = inst.number == Inst::ENTERED;
-        if entered && !(self.trusting && self.clause == "where") {
+        if entered && !(self.trusting && self.checking == WHERE) {
             return;
         }
         let given = inst.number == Inst::GIVEN || entered;
         let pointed = self.lowering.kind(inst.ty) == TypeInfo::SHARED;
-        if given && !self.trusting && !self.eager && self.windows.len != 0 && self.clause == "ensures" {
+        if given && !self.trusting && !self.eager && self.windows.len != 0 && self.checking == ENSURES {
             self.deferred.push(inst);
             return;
         }
@@ -500,7 +504,7 @@ impl Verifier {
         if (pointed && !self.lowering.invariants.contains(&instance.ty)) || self.excused(instance) || (given && (self.holding.len == DEPTH || self.is_settled(instance) || self.unsure(instance))) {
             return;
         }
-        if given && !self.eager && self.windows.len != 0 && self.clause == "ensures" {
+        if given && !self.eager && self.windows.len != 0 && self.checking == ENSURES {
             return;
         }
         let since = self.assumed.len;
@@ -510,7 +514,7 @@ impl Verifier {
         self.windows.push(window);
         let base = replace(usize)(&mut self.base, self.region(slots, false));
         let trusting = replace(bool)(&mut self.trusting, given);
-        let clause = replace(str)(&mut self.clause, "fact");
+        let checking = replace(usize)(&mut self.checking, FACT);
         let site = replace(usize)(&mut self.site, at);
         self.holding.push(instance);
         for i in 0..self.lowering.program.facts.try_index(routine).unwrap().insts.len {
@@ -521,7 +525,7 @@ impl Verifier {
         self.windows = windows;
         self.base = base;
         self.trusting = trusting;
-        self.clause = clause;
+        self.checking = checking;
         self.site = site;
         self.settled.push(Settled { object: instance, since: since });
     }
@@ -792,7 +796,7 @@ impl Verifier {
         let split = false;
         self.deferred.clear();
         self.trusting = trusting;
-        self.clause = if late { "ensures" } else { "where" };
+        self.checking = if late { ENSURES } else { WHERE };
         let i: usize = 0;
         while i < self.lowering.program.contracts.try_index(index).unwrap().insts.len {
             let inst = *self.lowering.program.contracts.try_index(index).unwrap().insts.try_index(i).unwrap();
@@ -807,7 +811,7 @@ impl Verifier {
             i += 1;
         }
         self.trusting = false;
-        self.clause = "";
+        self.checking = BODY;
     }
 
     mut method& region(count: usize, shared: bool) -> usize {
@@ -1768,7 +1772,7 @@ impl Verifier {
 
     mut method& sure(inst: Inst) {
         if inst.number == Inst::DOUBT {
-            if !self.trusting || self.clause == "where" {
+            if !self.trusting || self.checking == WHERE {
                 self.doubts.push(Doubt { ordinal: inst.list, term: self.read(self.spot(inst.from), self.lowering.known.boolean) });
             }
             return;
@@ -2006,7 +2010,7 @@ impl Verifier {
         } else if kind == Inst::NARROW && inst.list == 0 {
             self.narrow(inst);
         } else if kind == Inst::NARROW {
-            if !self.trusting || self.clause == "where" {
+            if !self.trusting || self.checking == WHERE {
                 self.recall();
                 self.doubts.push(Doubt { ordinal: inst.list - 1, term: self.narrows(inst) });
             }
@@ -2273,28 +2277,28 @@ impl Verifier {
             if inst.number == Inst::APART {
                 self.lowering.fail(inst.at, "cannot prove exactly one variant is active: this one may be active with another, or none may be");
             }
-            if self.clause == "" {
+            if self.checking == BODY {
                 self.lowering.fail(inst.at, "cannot prove this fact");
             }
-            if self.clause == "where" {
+            if self.checking == WHERE {
                 let message = unmet(&self.lowering.evaluator.sources, inst.at, self.site);
                 if message.is_some() {
                     self.lowering.fail(self.site, message.unwrap());
                 }
             }
-            let merged = if self.clause == "fact" && self.holding.len != 0 { self.lowering.evaluator.merged_at(self.lowering.evaluator.types.all.try_index(self.holding.last().ty).unwrap().scope) } else { 0 };
+            let merged = if self.checking == FACT && self.holding.len != 0 { self.lowering.evaluator.merged_at(self.lowering.evaluator.types.all.try_index(self.holding.last().ty).unwrap().scope) } else { 0 };
             if merged != 0 {
                 self.lowering.fail(merged, "`{self.lowering.show(self.holding.last().ty)}` cannot keep its facts: a type argument merges with another member of a union they tell apart");
             }
-            let named = if self.clause == "fact" && self.holding.len != 0 { fact_named(&self.lowering.evaluator.sources, inst.at) } else { "" };
+            let named = if self.checking == FACT && self.holding.len != 0 { fact_named(&self.lowering.evaluator.sources, inst.at) } else { "" };
             if named != "" {
                 self.lowering.fail(self.site, "cannot prove the fact `{named}` of `{self.lowering.show(self.holding.last().ty)}`");
             }
             let relayed = self.lowering.relays.get(self.lowering.queue.try_index(self.current).unwrap());
-            if self.clause == "ensures" && relayed.is_some() && self.lowering.name(*relayed.unwrap()) != "" && self.lowering.evaluator.tree.count(self.lowering.evaluator.tree.declarations.try_index(self.lowering.evaluator.functions.try_index(*relayed.unwrap()).unwrap().declaration).unwrap().ensures) == 0 {
+            if self.checking == ENSURES && relayed.is_some() && self.lowering.name(*relayed.unwrap()) != "" && self.lowering.evaluator.tree.count(self.lowering.evaluator.tree.declarations.try_index(self.lowering.evaluator.functions.try_index(*relayed.unwrap()).unwrap().declaration).unwrap().ensures) == 0 {
                 self.lowering.fail(self.site, "`{self.lowering.name(*relayed.unwrap())}` states no `ensures`, so it cannot give the one at {self.lowering.evaluator.sources.place(inst.at)}");
             }
-            self.lowering.fail(self.site, "cannot prove the `{self.clause}` at {self.lowering.evaluator.sources.place(inst.at)}");
+            self.lowering.fail(self.site, "cannot prove the `{spoken(self.checking)}` at {self.lowering.evaluator.sources.place(inst.at)}");
         }
         self.assume(fact);
     }
@@ -2422,7 +2426,7 @@ impl Verifier {
         let windows = replace(Vec(Spot))(&mut self.windows, windows);
         let base = replace(usize)(&mut self.base, self.region(slots, false));
         let site = replace(usize)(&mut self.site, inst.at);
-        let clause = replace(str)(&mut self.clause, "where");
+        let checking = replace(usize)(&mut self.checking, WHERE);
         let i: usize = 0;
         while i < self.lowering.program.rules.try_index(rule).unwrap().insts.len && self.lowering.program.rules.try_index(rule).unwrap().insts.try_index(i).unwrap().kind != Inst::SPLIT {
             self.step(*self.lowering.program.rules.try_index(rule).unwrap().insts.try_index(i).unwrap());
@@ -2432,7 +2436,7 @@ impl Verifier {
         self.windows = windows;
         self.base = base;
         self.site = site;
-        self.clause = clause;
+        self.checking = checking;
     }
 
     mut method& computed(inst: Inst, name: str) -> usize {
@@ -2957,4 +2961,8 @@ impl Verifier {
             }
         }
     }
+}
+
+fn spoken(checking: usize) -> str {
+    if checking == Verifier::WHERE { "where" } else if checking == Verifier::ENSURES { "ensures" } else { "fact" }
 }
