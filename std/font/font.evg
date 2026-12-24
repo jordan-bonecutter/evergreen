@@ -24,6 +24,7 @@ const TWO_SCALES: u16 = 64;
 const MATRIX: u16 = 128;
 
 const DEEPEST = 8;
+const MOST_PARTS = 256;
 
 type Font = struct {
     units: f32;
@@ -116,10 +117,11 @@ impl Font {
 
     method& outline(glyph: u16, into: &mut Outline) -> bool {
         into.clear();
-        self.append(glyph, into, 0)
+        let parts: usize = MOST_PARTS;
+        self.append(glyph, into, 0, &mut parts)
     }
 
-    method& append(glyph: u16, into: &mut Outline, depth: usize) -> bool {
+    method& append(glyph: u16, into: &mut Outline, depth: usize, parts: &mut usize) -> bool {
         let found = self.locations.find(glyph, self.glyphs);
         if !found.present || depth > DEEPEST {
             return false;
@@ -132,14 +134,18 @@ impl Font {
         let contours = cursor.signed_word();
         cursor.skip(8);
         if contours < 0 {
-            return self.compound(&mut cursor, into, depth);
+            return self.compound(&mut cursor, into, depth, parts);
         }
         simple(&mut cursor, contours as usize, into)
     }
 
-    method& compound(cursor: &mut Cursor, into: &mut Outline, depth: usize) -> bool {
+    method& compound(cursor: &mut Cursor, into: &mut Outline, depth: usize, parts: &mut usize) -> bool {
         let more = true;
         while more {
+            if *parts == 0 {
+                return false;
+            }
+            *parts -= 1;
             let flags = cursor.word();
             let part = cursor.word();
             let dx: f32 = 0.0;
@@ -171,7 +177,7 @@ impl Font {
                 return false;
             }
             let first = into.points.len;
-            if !self.append(part, into, depth + 1) {
+            if !self.append(part, into, depth + 1, parts) {
                 return false;
             }
             for at in first..into.points.len {

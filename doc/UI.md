@@ -265,7 +265,10 @@ and 12, `hmtx`, `loca`, `glyf` (simple and compound glyphs, with offsets
 and scales) and the format 0 `kern` table, an `Option` for anything
 missing or malformed. Every read of the file is checked or proven against
 its table's length; there is no `trustme`. A glyph's outline is read with a
-`Cursor` that remembers it ran past the end, and the glyph is refused then.
+`Cursor` that remembers it ran past the end, and the glyph is refused then;
+a compound glyph may nest 8 deep and have 256 parts in all.
+`examples/ui_native/damage.evg` parses the font cut short at every 4093rd
+byte and with random bytes overwritten, and draws from each what it can.
 `Rasterizer::render(font, glyph, size)` flattens the quadratic curves and
 accumulates each line's signed area into a row of cells, as font-rs does,
 for exact anti-aliased coverage, which `Glyphs` copies into an 8-bit alpha
