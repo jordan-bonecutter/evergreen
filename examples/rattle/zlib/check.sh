@@ -12,7 +12,7 @@ repo=$(cd "$here/../../.." && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-(cd "$here" && "$compiler" compress.evg -o "$work/compress" && "$compiler" decompress.evg -o "$work/decompress")
+(cd "$here" && "$compiler" compress.evg ${CHECK:+--check} -o "$work/compress" && "$compiler" decompress.evg ${CHECK:+--check} -o "$work/decompress")
 
 python3 - "$work" "$repo" <<'PYTHON'
 import glob, random, subprocess, sys, zlib

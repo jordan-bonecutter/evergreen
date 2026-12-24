@@ -14,9 +14,9 @@ mv build/evergreen-lsp.next build/evergreen-lsp
 EVG=build/stage2 bash tests/run.sh
 EVG=build/stage2 bash tests/library.sh
 EVG=build/stage2 bash tests/folds.sh
-EVG=$PWD/build/stage2 bash aoc/2025/check.sh
+CHECK=1 EVG=$PWD/build/stage2 bash aoc/2025/check.sh
 for example in examples/rattle/*/check.sh examples/*/check.sh; do
-	bash "$example" "$PWD/build/stage2"
+	CHECK=1 bash "$example" "$PWD/build/stage2"
 done
 for source in tests/*.evg; do
 	name=$(basename "$source" .evg)
@@ -34,6 +34,9 @@ if [ -z "$lacking" ]; then
 		name=$(basename "$source" .evg)
 		./build/stage2 "$source" --machine x86_64/v3 -o "build/x86_64-v3/$name"
 		"build/x86_64-v3/$name" | cmp - "tests/$name.out"
+	done
+	for day in aoc/2025/day*/evg; do
+		./build/stage2 "$day/main.evg" --machine x86_64/v3 --check -o "build/x86_64-v3/$(basename "$(dirname "$day")")"
 	done
 	echo "x86_64/v3 tests pass"
 else

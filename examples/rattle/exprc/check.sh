@@ -11,7 +11,7 @@ fail() {
 	failed=1
 }
 
-if ! "$compiler" "$here/main.evg" -o "$work/exprc"; then
+if ! "$compiler" "$here/main.evg" ${CHECK:+--check} -o "$work/exprc"; then
 	echo "FAIL exprc does not compile"
 	exit 1
 fi
