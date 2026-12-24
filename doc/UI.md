@@ -169,9 +169,11 @@ output of each example with its `expected`, and `verify.sh` runs it.
 
 ## Gaps
 
-1. **No sum types.** A message is a `kind` and whatever any kind might carry:
-   `Message { kind: TOGGLE, todo: id }`, where `ADD` leaves `todo` unused,
-   and `update` is an `if` chain on `kind`.
+1. **The examples predate patterns.** A message is a `kind` and whatever any
+   kind might carry: `Message { kind: TOGGLE, todo: id }`, where `ADD` leaves
+   `todo` unused, and `update` is an `if` chain on `kind`. The language has
+   sum types now, `pattern` (`doc/PATTERNS.md`), so a message can be
+   `pattern { Add, Toggle(usize) }` and `update` a `match`.
 2. **A handler cannot make a message from the event.** That needs a function
    stored in the tree (`on_input(Message::typed)`), so there is no function
    pointer for it, and `update` takes the `Event` beside the message.
@@ -185,5 +187,6 @@ output of each example with its `expected`, and `verify.sh` runs it.
    argument is taken to free the argument (so `run` builds the page in
    place rather than in a helper that returns it); a platform import handed
    a pointer out of a `Vec` forgets the `Vec`'s length (so each import has a
-   two-line wrapper taking a `str`); `Option::some(x)` promises nothing
-   about `value` (so `place` builds the `Option` as a literal).
+   two-line wrapper taking a `str`); `Option::some(x)` promised nothing
+   about `value` when `place` was written, so it builds the `Option` as a
+   literal (`some` now ensures `result.value as T == x`).

@@ -9,6 +9,7 @@ use exposure::Exposure;
 use factored::Factored;
 use fork::Fork;
 use giant::Giant;
+use hull::Hull;
 use inst::Inst;
 use inst::little_endian;
 use object::Object;
@@ -30,6 +31,7 @@ use std::map::HashMap;
 use std::mem::replace;
 use type_info::TypeInfo;
 use wipe::Wipe;
+use wrap::Wrap;
 
 type Verifier = struct {
     lowering: &mut Lowering;
@@ -81,6 +83,8 @@ type Verifier = struct {
     asked: Option(usize);
     once: HashMap(usize, usize);
     products: Vec(Factored);
+    hulls: Vec(Hull);
+    wraps: Vec(Wrap);
     lives: Lives;
 };
 
@@ -101,6 +105,7 @@ impl Verifier {
     const BOUNDS = 1 << 40;
     const DEPTH = 2;
     const PRUNED = 32;
+    const HULLS = 8;
     const BODY = 0;
     const WHERE = 1;
     const ENSURES = 2;
@@ -158,6 +163,8 @@ impl Verifier {
             once: HashMap(usize, usize)::new(),
             lives: Lives::new(),
             products: Vec(Factored)::new(),
+            hulls: Vec(Hull)::new(),
+            wraps: Vec(Wrap)::new(),
         }
     }
 
@@ -339,6 +346,8 @@ impl Verifier {
         self.ranges = HashMap(usize, Range)::new();
         self.cells.clear();
         self.products.clear();
+        self.hulls.clear();
+        self.wraps.clear();
         self.wiped.clear();
         self.valued = false;
         self.itemized = false;
@@ -2135,7 +2144,7 @@ impl Verifier {
             let length = if info.kind == TypeInfo::ARRAY { self.prover.number(info.count as isize) } else { self.run(self.read(self.spot(inst.pointer), self.lowering.raw)) };
             let inside = self.prover.both(self.prover.at_most(self.prover.number(0), index), self.prover.less(index, length));
             if !self.prover.prove(inside) {
-                self.lowering.fail(inst.at, "cannot prove this index is inside the array");
+                self.blame(inst.at, "cannot prove this index is inside the array", inside);
             }
         }
         if info.kind == TypeInfo::ARRAY {
@@ -2263,10 +2272,10 @@ impl Verifier {
                 self.lowering.fail(self.site, "cannot prove this `{self.lowering.show(self.leaving)}` still holds the fact at {self.lowering.evaluator.sources.place(inst.at)}, which is held until what it borrows is written");
             }
             if inst.number == Inst::KEPT {
-                self.lowering.fail(inst.at, "the loop does not keep this fact");
+                self.blame(inst.at, "the loop does not keep this fact", fact);
             }
             if inst.number == Inst::INSIDE {
-                self.lowering.fail(inst.at, "cannot prove this slice is inside the array");
+                self.blame(inst.at, "cannot prove this slice is inside the array", fact);
             }
             if inst.number == Inst::SMALLER {
                 self.lowering.fail(inst.at, "cannot prove the first argument is smaller than the lemma's own and not negative");
@@ -2278,12 +2287,12 @@ impl Verifier {
                 self.lowering.fail(inst.at, "cannot prove exactly one variant is active: this one may be active with another, or none may be");
             }
             if self.checking == BODY {
-                self.lowering.fail(inst.at, "cannot prove this fact");
+                self.blame(inst.at, "cannot prove this fact", fact);
             }
             if self.checking == WHERE {
                 let message = unmet(&self.lowering.evaluator.sources, inst.at, self.site);
                 if message.is_some() {
-                    self.lowering.fail(self.site, message.unwrap());
+                    self.blame(self.site, message.unwrap(), fact);
                 }
             }
             let merged = if self.checking == FACT && self.holding.len != 0 { self.lowering.evaluator.merged_at(self.lowering.evaluator.types.all.try_index(self.holding.last().ty).unwrap().scope) } else { 0 };
@@ -2298,7 +2307,7 @@ impl Verifier {
             if self.checking == ENSURES && relayed.is_some() && self.lowering.name(*relayed.unwrap()) != "" && self.lowering.evaluator.tree.count(self.lowering.evaluator.tree.declarations.try_index(self.lowering.evaluator.functions.try_index(*relayed.unwrap()).unwrap().declaration).unwrap().ensures) == 0 {
                 self.lowering.fail(self.site, "`{self.lowering.name(*relayed.unwrap())}` states no `ensures`, so it cannot give the one at {self.lowering.evaluator.sources.place(inst.at)}");
             }
-            self.lowering.fail(self.site, "cannot prove the `{spoken(self.checking)}` at {self.lowering.evaluator.sources.place(inst.at)}");
+            self.blame(self.site, "cannot prove the `{spoken(self.checking)}` at {self.lowering.evaluator.sources.place(inst.at)}", fact);
         }
         self.assume(fact);
     }
@@ -2479,13 +2488,13 @@ impl Verifier {
             };
         }
         if name == "add" {
-            return self.narrowed(self.prover.sum(left, right), inst.ty);
+            return self.wrapping(self.prover.sum(left, right), inst, "+");
         }
         if name == "sub" {
-            return self.narrowed(self.prover.difference(left, right), inst.ty);
+            return self.wrapping(self.prover.difference(left, right), inst, "-");
         }
         if name == "mul" {
-            return self.narrowed(self.times(left, right), inst.ty);
+            return self.wrapping(self.times(left, right), inst, "*");
         }
         if name == "div" {
             return self.quotient(left, right, inst.ty);
@@ -2495,6 +2504,53 @@ impl Verifier {
         }
         let operator: usize = if name == "eq" { EQ } else if name == "ne" { NE } else if name == "lt" { LT } else if name == "le" { LE } else if name == "gt" { GT } else if name == "ge" { GE } else { NO_OPERATOR };
         if operator == NO_OPERATOR { 0 } else { self.compare(operator, left, right) }
+    }
+
+    mut method& wrapping(ideal: usize, inst: Inst, operator: str) -> usize {
+        let term = self.narrowed(ideal, inst.ty);
+        if term != ideal {
+            self.wraps.push(Wrap { term: term, ideal: ideal, at: inst.at, ty: inst.ty, operator: operator });
+        }
+        term
+    }
+
+    mut method& overflow(goal: usize) -> Option(usize) {
+        if !self.fits_from(0, goal) {
+            return Option(usize)::none();
+        }
+        let low: usize = 0;
+        let high = self.wraps.len - 1;
+        while low < high {
+            let middle = high - (high - low) / 2;
+            if self.fits_from(middle, goal) {
+                low = middle;
+            } else {
+                high = middle - 1;
+            }
+        }
+        Option(usize)::some(low)
+    }
+
+    mut method& fits_from(first: usize, goal: usize) -> bool {
+        if first >= self.wraps.len {
+            return false;
+        }
+        let mark = self.prover.mark();
+        for k in first..self.wraps.len {
+            self.prover.assume(self.prover.equal(self.wraps[k].term, self.wraps[k].ideal));
+        }
+        let proved = self.prover.prove(goal);
+        self.prover.rewind(mark);
+        proved
+    }
+
+    mut method& blame(at: usize, message: String, goal: usize) -> never {
+        let found = self.overflow(goal);
+        if found.is_none() {
+            self.lowering.fail(at, message);
+        }
+        let wrap = *self.wraps.try_index(found.unwrap()).unwrap();
+        self.lowering.fail(at, "{message}; the `{wrap.operator}` at {self.lowering.evaluator.sources.place(wrap.at)} may not fit in `{self.lowering.show(wrap.ty)}`, and then nothing is known of its result")
     }
 
     mut method& quotient(left: usize, right: usize, ty: usize) -> usize {
@@ -2761,7 +2817,7 @@ impl Verifier {
         self.borrows.spilled.clear();
     }
 
-    method& confines(start: usize, at: usize, place: Place, offset: usize, size: usize, wipes: &mut Vec(Wipe)) -> bool {
+    method& confines(start: usize, at: usize, place: Place, offset: usize, size: usize, words: usize, wipes: &mut Vec(Wipe)) -> bool {
         let insts = &self.lowering.program.routines.try_index(self.current).unwrap().insts;
         let back = at;
         let open = self.moving();
@@ -2779,8 +2835,18 @@ impl Verifier {
             open = size != FAR && !inst.opens() && inst.kind != Inst::END && inst.kind != Inst::ELSE;
         }
         let fits = !open && size != FAR && place.offset == 0 && self.moving() && !self.exposed.try_index(place.slot).unwrap().shared && (wipes.len == 0 || wipes[0].region == place.slot);
-        if fits {
+        if fits && words == usize::MAX {
             wipes.push(Wipe { region: place.slot, from: offset, to: offset + size });
+        } else if fits {
+            wipes.push(Wipe { region: place.slot, from: offset, to: offset });
+            let step = self.borrows.word_size;
+            for word in 0..64 {
+                let from = word * step;
+                if (words >> word) & 1 != 0 && from < size {
+                    let to = if word == 63 { size } else { (from + step).min(size) };
+                    wipes.push(Wipe { region: place.slot, from: offset + from, to: offset + to });
+                }
+            }
         }
         fits
     }
@@ -2788,7 +2854,7 @@ impl Verifier {
     mut method& reaching(start: usize, at: usize, inst: Inst, wipes: &mut Vec(Wipe)) -> usize {
         if inst.kind == Inst::STORE {
             self.spill(self.spot(inst.pointer), self.lowering.evaluator.types.pointer_size);
-            return if self.confines(start, at, inst.pointer, inst.offset, inst.size, wipes) { STORED } else { SPILLED };
+            return if self.confines(start, at, inst.pointer, inst.offset, inst.size, usize::MAX, wipes) { STORED } else { SPILLED };
         }
         if inst.kind != Inst::CALL && inst.kind != Inst::OP {
             return CALM;
@@ -2806,7 +2872,7 @@ impl Verifier {
             }
             if far && written && pointer {
                 self.spill(self.spot(argument.place), self.lowering.evaluator.types.pointer_size);
-                reached = if reached != SPILLED && self.confines(start, at, argument.place, 0, self.reach(self.lowering.pointee(argument.ty)), wipes) { STORED } else { SPILLED };
+                reached = if reached != SPILLED && self.confines(start, at, argument.place, 0, self.reach(self.lowering.pointee(argument.ty)), self.borrows.words(inst.number, i), wipes) { STORED } else { SPILLED };
             } else if far && written {
                 self.handed(self.spot(argument.place), argument.ty);
                 reached = SPILLED;
@@ -2949,7 +3015,37 @@ impl Verifier {
         let term = self.fresh(then.ty);
         self.assume(self.prover.implies(condition, self.prover.equal(term, then.term)));
         self.assume(self.prover.implies(no, self.prover.equal(term, other)));
+        if self.model(then.ty) == NUMERIC {
+            self.enclose(term, then.term, other);
+        }
         term
+    }
+
+    mut method& enclose(term: usize, one: usize, other: usize) {
+        let first = self.hull(one);
+        let second = self.hull(other);
+        let below = self.prover.gap(first.low, second.low);
+        let above = if first.low == first.high && second.low == second.high { below } else { self.prover.gap(first.high, second.high) };
+        if below.is_none() || above.is_none() {
+            return;
+        }
+        let low = if below.unwrap() < 0 { first.low } else { second.low };
+        let high = if above.unwrap() < 0 { second.high } else { first.high };
+        if first.low != first.high || second.low != second.high {
+            self.assume(self.prover.at_most(low, term));
+            self.assume(self.prover.at_most(term, high));
+        }
+        self.hulls.push(Hull { term: term, low: low, high: high });
+    }
+
+    method& hull(term: usize) -> Hull {
+        for back in 0..self.hulls.len.min(HULLS) {
+            let found = *self.hulls.try_index(self.hulls.len - 1 - back).unwrap();
+            if found.term == term {
+                return found;
+            }
+        }
+        Hull { term: term, low: term, high: term }
     }
 
     mut method& blur(term: usize) {

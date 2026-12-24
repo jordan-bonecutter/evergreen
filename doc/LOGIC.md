@@ -232,7 +232,12 @@ ensures (T::MIN <= a + b && a + b <= T::MAX) => result == a + b
 
 So you get the sum only once the solver knows it fits. If it might not fit,
 `result` is just some `usize`, and any fact that needed the sum fails. Inside
-a proposition all arithmetic is exact integer math.
+a proposition all arithmetic is exact integer math. When a proof fails and
+would succeed were such a sum known to fit, the error names it: ``the `+` at
+…:4:10 may not fit in `usize`, and then nothing is known of its result``. So
+`if x + 2 > len { return false; }` does not give `ensures result => x + 2 <=
+len`, and `0..len - w + 1` gives no bound when `w` may be 0: test `x > len
+- 2` after `len >= 2`, or loop `while i + w <= len`.
 
 ### 4. `forall`
 
@@ -368,7 +373,10 @@ facts plus the negated condition, and nothing else about what the body
 changed. A `continue` in a `while` proves the facts where it stands, on its
 own path; the end of the body proves them after its `if`s have joined, where
 less is known, so a loop that steps by a width it chose says `continue` in
-each arm. The body of `for i in from..to` starts knowing `i < to`, and
+each arm. A number an `if`/`else if` chain sets to `x + a`, `x + b`, ... in
+its arms is known to lie between the smallest and largest of them, so
+`depth += 1` in one arm, `depth -= 1` in another and nothing in a third keep
+`depth + at <= len` with `at -= 1` in each. The body of `for i in from..to` starts knowing `i < to`, and
 `from <= i` unless it writes `i` or takes its address.
 
 **What a loop forgets.** At the top of a loop the compiler forgets what it
@@ -383,7 +391,10 @@ lead back into the struct: it is held through a `&mut`, and a call refuses
 two references that reach it when one can write. So only the named fields
 are forgotten, with the struct's own pointers, which costs knowledge but
 never soundness: `for i in 0..self.left.len { grow(&mut self.right,
-self.left[i]); }` keeps `self.left.len`. A `shared` payload, a union written
+self.left[i]); }` keeps `self.left.len`. A call handed the pointer itself
+forgets only the fields its summary writes, so `for i in 0..self.slots.len
+{ self.note(self.slots[i]); }` keeps `self.slots.len` when `note` writes
+only `self.total`. A `shared` payload, a union written
 in the body, a write through any other pointer, or a second pointer
 variable, and the whole struct is forgotten.
 
