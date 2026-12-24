@@ -1,6 +1,7 @@
 use evaluator::Evaluator;
 use homes::Homes;
 use inst::Inst;
+use inst::little_endian;
 use program::Program;
 use sized::Sized;
 
@@ -21,7 +22,7 @@ fn forward(evaluator: &Evaluator, program: &mut Program) {
                 output.try_index(writer).unwrap().to = inst.to;
             } else if inst.kind == Inst::ELEMENT && at != 0 && homes.brief(slot, at - 1) && fixed(&program.bytes, &output, inst) {
                 let literal = output.pop().unwrap();
-                output.push(Inst::shift(inst.to, inst.pointer, value(&program.bytes, literal) * inst.number));
+                output.push(Inst::shift(inst.to, inst.pointer, little_endian(&program.bytes, literal.list, literal.count) as usize * inst.number));
             } else if inst.kind == Inst::LOAD && at != 0 && waits(&homes, &insts, at) {
                 let literal = output.len - 1;
                 output.push(*output.try_index(literal).unwrap());
@@ -163,13 +164,5 @@ fn fixed(bytes: &Vec(u8), output: &Vec(Inst), element: Inst) -> bool {
         return false;
     }
     let literal = output.last();
-    literal.kind == Inst::LITERAL && literal.to == element.from && literal.count == element.size && literal.count <= 8 && value(bytes, *literal) < 0x100000 && element.number < 0x1000
-}
-
-fn value(bytes: &Vec(u8), literal: Inst) -> usize {
-    let total: usize = 0;
-    for i in 0..literal.count {
-        total = total | ((*bytes.try_index(literal.list + i).unwrap() as usize) << (8 * i as u64));
-    }
-    total
+    literal.kind == Inst::LITERAL && literal.to == element.from && literal.count == element.size && literal.count <= 8 && little_endian(bytes, literal.list, literal.count) < 0x100000 && element.number < 0x1000
 }

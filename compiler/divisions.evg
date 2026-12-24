@@ -1,5 +1,6 @@
 use evaluator::Evaluator;
 use inst::Inst;
+use inst::little_endian;
 use integer::Integer128;
 use place::Place;
 use program::Program;
@@ -51,7 +52,7 @@ impl Divisions {
         if (!op.quotient && !op.remainder) || literal.kind != Inst::LITERAL || literal.count > 8 || program.arguments.try_index(inst.list + 1).unwrap().place != literal.to {
             return false;
         }
-        let divisor = number(&program.bytes, *literal);
+        let divisor = little_endian(&program.bytes, literal.list, literal.count);
         divisor != 0 && (self.high != 0 || divisor & (divisor - 1) == 0)
     }
 
@@ -75,7 +76,7 @@ impl Divisions {
                 self.output.pop();
             }
             self.like = insts[at];
-            self.divide(program, number(&program.bytes, *insts.try_index(at - 1).unwrap()), evaluator.ops.try_index(insts[at].number).unwrap().quotient);
+            self.divide(program, little_endian(&program.bytes, insts.try_index(at - 1).unwrap().list, insts.try_index(at - 1).unwrap().count), evaluator.ops.try_index(insts[at].number).unwrap().quotient);
         }
         program.routines.try_index(index).unwrap().insts = self.output.take();
     }
@@ -153,14 +154,6 @@ fn halvings(divisor: u64) -> u64 {
         count += 1;
     }
     count
-}
-
-fn number(bytes: &Vec(u8), literal: Inst) -> u64 {
-    let value: u64 = 0;
-    for i in 0..literal.count {
-        value = value | (*bytes.try_index(literal.list + i).unwrap() as u64) << (i as u64 * 8);
-    }
-    value
 }
 
 fn reads(insts: &Vec(Inst), arguments: &Vec(Sized), slots: usize) -> Vec(usize) {
