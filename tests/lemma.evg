@@ -1,6 +1,4 @@
-use std::utf8::cut;
-use std::utf8::utf8;
-use std::utf8::valid;
+prop zeros(bytes, count) = count == 0 || (bytes[count - 1] == 0 && zeros(bytes, count - 1));
 
 lemma twice(n: usize, total: usize) where total == 2 * n ensures total >= n {
     if n == 0 {
@@ -9,67 +7,48 @@ lemma twice(n: usize, total: usize) where total == 2 * n ensures total >= n {
     twice(n - 1, total - 2);
 }
 
-lemma joined(m: usize, b: &array_head(u8, n: ideal held), held: usize, c: &array_head(u8, n: ideal room), room: usize, n: usize)
-    where m <= held && n + m <= room && utf8(c, n) && utf8(b, m)
-    where forall(i: Integer) where 0 <= i && i < m { c[n + i] == b[i] }
-    ensures utf8(c, n + m)
+lemma shorter(n: usize, a: &array_head(u8, n: ideal room), room: usize, k: usize)
+    where k <= n && n <= room && zeros(a, n)
+    ensures zeros(a, k)
 {
-    if m == 0 {
+    if k == n {
         return;
     }
-    if b[m - 1] < 128 {
-        joined(m - 1, b, held, c, room, n);
-        return;
-    }
-    if b[m - 2] >= 192 {
-        joined(m - 2, b, held, c, room, n);
-        return;
-    }
-    if b[m - 3] >= 192 {
-        joined(m - 3, b, held, c, room, n);
-        return;
-    }
-    joined(m - 4, b, held, c, room, n);
+    shorter(n - 1, a, room, k);
 }
 
-fn append(to: &mut array_head(u8, n: ideal room), room: usize, at: usize, from: &array_head(u8, n: ideal count), count: usize)
-    where at + count <= room && utf8(to, at) && utf8(from, count)
-    ensures utf8(to, at + count)
-{
-    let done: usize = 0;
-    fact inside = done <= count;
-    fact kept = utf8(to, at);
-    fact copied = forall(i: Integer) where 0 <= i && i < done { to[at + i] == from[i] };
-    while done < count {
-        to[at + done] = from[done];
-        done += 1;
+fn all_zero(text: str) -> bool ensures result => zeros(text.data, text.len) {
+    let at: usize = 0;
+    fact inside = at <= text.len;
+    fact so_far = zeros(text.data, at);
+    while at < text.len {
+        if text.data[at] != 0 {
+            return false;
+        }
+        at += 1;
     }
-    joined(count, from, count, to, room, at);
+    true
 }
 
-fn trimmed(text: str, k: usize) -> usize
-    where k < text.len && utf8(text.data, text.len) && text.data[k] < 128
-    ensures utf8(text.data, result)
+fn half(text: str) -> usize
+    where zeros(text.data, text.len)
+    ensures zeros(text.data, result)
 {
-    cut(text.len, text.data, text.len, k, &text.data[k..text.len], text.len - k);
-    k
+    let kept = text.len / 2;
+    shorter(text.len, text.data, text.len, kept);
+    kept
 }
 
-fn doubled(to: &mut array_head(u8, n: ideal room), room: usize, text: str) -> usize
-    where 2 * text.len <= room && utf8(text.data, text.len)
-    ensures utf8(to, result)
-{
-    append(to, room, 0, text.data, text.len);
-    append(to, room, text.len, text.data, text.len);
-    2 * text.len
+fn show(text: str) {
+    if all_zero(text) {
+        print("{half(text)}\n");
+    }
 }
 
 fn main() {
-    let text = "héllo";
-    let bytes: array(u8, 16) = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
-    if valid(text) && text.len == 6 && text.data[3] < 128 {
-        let kept = trimmed(text, 3);
-        let used = doubled(&mut bytes[0..16], 16, text);
-        print("{used} {bytes[0]} {bytes[1]} {bytes[2]} {bytes[6]} {bytes[7]} {bytes[8]} {kept}\n");
+    let bytes = String::new();
+    for i in 0..6 {
+        bytes.push(0);
     }
+    show(bytes.as_str());
 }

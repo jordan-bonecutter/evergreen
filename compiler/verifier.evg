@@ -25,6 +25,7 @@ use prover::Prover;
 use range::Range;
 use settled::Settled;
 use shift::Shift;
+use write::Write;
 use sized::Sized;
 use span::Span;
 use spot::Spot;
@@ -57,6 +58,7 @@ type Verifier = struct {
     giants: Vec(Giant);
     viewers: Vec(usize);
     shifts: Vec(Shift);
+    writes: Vec(Write);
     atoms: Vec(Atom);
     shift: usize;
     leaving: usize;
@@ -136,6 +138,7 @@ impl Verifier {
             giants: Vec(Giant)::new(),
             viewers: Vec(usize)::new(),
             shifts: Vec(Shift)::new(),
+            writes: Vec(Write)::new(),
             atoms: Vec(Atom)::new(),
             shift: 0,
             leaving: 0,
@@ -340,6 +343,7 @@ impl Verifier {
         self.prefix = self.prover.function("prefix");
         self.shift = self.prover.function("shift");
         self.shifts.clear();
+        self.writes.clear();
         self.atoms.clear();
         self.doubts.clear();
         self.asked = Option(usize)::none();
@@ -982,11 +986,35 @@ impl Verifier {
                     self.know(self.prover.all(other, self.prover.implies(self.prover.not(self.prover.equal(origin.index, other)), self.same(self.valueof, after, before, other))));
                     self.know(self.prover.all(other, self.prover.implies(self.prover.at_most(other, origin.index), self.same(self.prefix, after, before, other))));
                     self.reshift(before, after, origin.index);
+                    self.since(before, after, origin.index);
                 }
                 return;
             }
             at = origin.array.region;
         }
+    }
+
+    mut method& since(before: usize, after: usize, index: usize) {
+        let earlier: usize = 0;
+        for i in 0..self.writes.len {
+            if self.writes.try_index(i).unwrap().values == before {
+                earlier = i + 1;
+            }
+        }
+        let base = if earlier == 0 { before } else { self.writes.try_index(earlier - 1).unwrap().base };
+        self.writes.push(Write { values: after, base: base, index: index, earlier: earlier });
+        if earlier == 0 {
+            return;
+        }
+        let other = self.bound();
+        let untouched = self.prover.not(self.prover.equal(index, other));
+        while earlier != 0 {
+            let write = *self.writes.try_index(earlier - 1).unwrap();
+            untouched = self.prover.both(untouched, self.prover.not(self.prover.equal(write.index, other)));
+            self.know(self.prover.implies(self.prover.not(self.prover.equal(index, write.index)), self.same(self.valueof, after, before, write.index)));
+            earlier = write.earlier;
+        }
+        self.know(self.prover.all(other, self.prover.implies(untouched, self.same(self.valueof, after, base, other))));
     }
 
     mut method& reshift(before: usize, after: usize, written: usize) {
