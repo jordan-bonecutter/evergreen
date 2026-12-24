@@ -818,7 +818,17 @@ the outside world, and each one returns a slice or states a contract:
   assumed: `std::fs::receive` checks it and aborts.
 - `open` (x86_64-linux): the system reads the path up to its first zero
   byte, which the `where` puts inside the slice.
-- `storage` (all three): the address is 64 words of the program's own.
+- `storage` (all): the address is 64 words of the program's own.
+- `Activity::at` (aarch64-android/shared/activity): a number that is not 0
+  and came from Android as its activity is the address of an
+  `ANativeActivity`.
+- `Activity::callbacks`: the activity's `callbacks` field, when not 0, is
+  the address of its sixteen callbacks.
+- `egl::choose_config`, `egl::context`: EGL reads the attributes up to the
+  first `NONE`, which the `where` puts inside the slice, and writes one
+  config and one count.
+- `log::write`: the system reads the tag and the text up to their first
+  zero bytes, which the `where` puts inside the slices.
 
 `argument`, and wasm32-wasi's `write`, `open`, `raw_read` and `gather`, are
 proven. `std::fs` tests that a path ends in a zero byte before `open`.
@@ -829,6 +839,15 @@ Believed and not greppable, because no call can be checked for them:
   address of that many fresh bytes that are nobody else's.
 - `args_get` (wasm32-wasi) takes two addresses as numbers and writes
   there.
+- A foreign function (`foreign(imported(name), kinds)`) is taken at its
+  word: that the library has the name, that it takes these words and
+  floats, and that it does with them what the declaration's types say. It
+  is declared with numbers only, and a number that is an address is made
+  from a reference by a `trustme` function beside it, as above. A handle
+  the other side gave (a display, a surface, a window) stays a number: it
+  is the other side's to check.
+- What C passes through a door (`machine::foreign::argument`) is a number;
+  that it is the address of something is a `trustme` where it is cast.
 - A platform's functions are callable from any code. So `storage()[0] = 1`
   breaks the allocator: a program that names `platform::` is trusted like
   one that says `trustme`.

@@ -232,8 +232,10 @@ What a register machine must define:
 - `types.evg` with `bool`, `unsigned`, `signed`, `float`, `vector`: the
   types and their operations, `memory.evg` (`copy_bytes`, `move_bytes`,
   `fill_bytes`), `has.evg`, and `lanes.evg` for what `std` does with vectors.
-- The platform: `platform.evg` (`start`, `header`), `system.evg` and the
-  other files `std` names (`sockets`, `epoll`, `epoll_event`, `timespec`).
+- The platform: `platform.evg` (`start`, `header`), `system.evg`,
+  `state.evg` (where the initial stack and the runtime's storage are) and
+  the other files `std` names (`sockets`, `epoll`, `epoll_event`,
+  `timespec`).
 
 What the frame must look like: `enter(frame)` leaves the frame register
 pointing at two saved words with the caller's outgoing arguments 16 bytes
@@ -267,6 +269,91 @@ with edge operands and `encodings.s` is the assembly they must be;
 `verify.sh` assembles it with `llvm-mc` and compares the bytes, compiles
 every test, day and the compiler for aarch64, and runs them when
 `qemu-aarch64` is installed.
+
+### A shared object
+
+`--machine aarch64 --platform aarch64-android/shared/activity` gives
+`libmain.so` for Android's `NativeActivity`, and `--machine x86_64/shared
+--platform x86_64-linux/shared` an object that `dlopen` loads. C calls into
+it, it calls C, and neither side knows the other is not C.
+
+A platform narrows as a machine does: `platform::name` is `name.evg` in the
+platform's directory or else in the one above, up to `platforms/`. So
+`shared/` holds only what a shared object does differently and keeps the
+system calls of the platform around it, and `activity/` only what Android
+adds.
+
+| File | What it says |
+|------|--------------|
+| `core/shared_object.evg` | the file: ELF headers, `.dynsym`, `.dynstr`, `.hash`, `.rela.dyn`, `.dynamic`, the table of imported addresses, section headers, all from an `Object` of names. No PLT: one `GLOB_DAT` relocation per import, bound when loaded |
+| `machines/aarch64/foreign.evg`, `machines/x86_64/shared/foreign.evg` | the C calling convention, both ways |
+| `machines/x86_64/shared/roster.evg` | the registers without `r15`, which a shared object keeps for the platform as aarch64 keeps `x28` |
+| `platforms/*/shared/elf.evg`, `host.evg`, `libc.evg` | the `Object`: its name, the libraries it needs, the names it imports and exports |
+| `platforms/*/shared/platform.evg` | `start` is the doors, `header` the file |
+| `platforms/aarch64-android/shared/activity/` | Android's names and the declarations of what `examples/android` calls |
+
+**Calling C.** A foreign function is a platform operation, as a system call
+is and as `platforms/wasm32-web/dom.evg` declares the browser's:
+
+```evg
+fn ldexp(value: f64, exponent: i32) -> f64
+    = register_op(foreign(imported("ldexp"), "fw"), operands: places("fw"), result: FLOAT, clobbers: CLOBBERED);
+```
+
+The string has one letter per parameter, `f` for a float and anything else
+for a word. `places` pins each to the register the convention gives it, and
+one past the last register (the ninth word or float on aarch64, the seventh
+word on x86_64) to a spare register that `foreign` stores on the stack before
+the call. `foreign` aligns the stack on x86_64, tells a variadic function how
+many floats came in registers, and calls through the table. `imported` fails
+the compile when the platform's list has no such name. A result narrower
+than a word is declared as such; the bytes above it are ignored.
+
+**Being called by C.** A shared object has no `start` to run: `start` is 64
+*doors* of 8 bytes each, and the first ones carry the exported names
+(`ANativeActivity_onCreate` is door 0). A door saves what C expects kept and
+Evergreen does not keep, puts an *entry record* on the stack (which door,
+the eight word and eight float argument registers, where the stack arguments
+are, a result, where the runtime's storage and the doors are), points `x28`
+or `r15` at it and calls `main`. So `main` runs once per call from C:
+
+```evg
+fn main() {
+    let entry = entered();
+    if entry == CREATED {
+        created(argument(0));
+    } else if entry == FRAME {
+        frame(argument(1));
+    }
+}
+```
+
+`machine::foreign` has `entered()`, `argument(i)` (the i-th word, from its
+register or the stack), `float_argument(i)`, `stack_argument(i)`,
+`stack_float_argument(i)`, `answer(word)`, `answer_float(f64)` and
+`door(n)`, the address of door `n`: a C function pointer that enters `main`
+with `entered() == n`. The record is on the caller's stack, so a door may be
+entered while another is open (C calls back during a call to C:
+`tests/shared` sorts with `qsort` and a door) and from any thread. The
+allocator's storage is one per object and has no lock, so memory is only
+safe from one thread at a time.
+
+What the compiler needed: `platform::name` falls back as `machine::name`
+did (`Roots` learns where `platforms/` is and `narrows` asks of either
+root, 9 lines), and an operation whose bytes are fixed may take more than 6
+values, since only bytes that depend on the registers are remembered under
+a key that packs six of them (2 lines in `backend.evg`).
+
+What ran where. `tests/shared/check.sh`, in `verify.sh`: C compiled by the
+system `cc` loads the x86_64 object with `dlopen`, calls its export, is
+handed doors and calls them with words, floats, ten words and twelve mixed
+arguments, while Evergreen calls `abs`, `strlen`, `ldexp`, `qsort` with a
+door, and `snprintf` with twelve words and nine floats. The same test and
+`examples/android` run for arm64 under `qemu-aarch64`, against a loader and
+a stand-in for Android written in C (`tests/shared/loader.c`,
+`examples/android/host.c`) and compiled by `clang` for arm64, when `clang`,
+`lld` and `qemu-aarch64` are there. `examples/android/emulator.sh` runs the
+activity on an x86_64 Android emulator. No arm64 Android has run it.
 
 ### What an operation computes
 
@@ -404,8 +491,8 @@ and exports are untouched.
 
 *Fixed boundaries.* On a register machine there is none between routines:
 every call is direct, to a routine of this program; `start` calls `main`
-with nothing; a system call is an operation whose registers the platform
-pins.
+with nothing; a system call or a call to C is an operation whose registers
+the platform pins, and C enters through a door (A shared object, above).
 
 ## Where the time goes
 
