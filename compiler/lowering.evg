@@ -552,7 +552,8 @@ impl Lowering {
     mut method& adopt(claim: Applied) {
         let declared = self.evaluator.required(claim.of, claim.with).expect("an adopted trait asks for `call`");
         if self.relays.get(&declared).is_none() {
-            self.relays.insert(declared, *self.evaluator.named.get(&claim.with).expect("a function has its own type"));
+            let named = self.evaluator.named.get(&claim.with);
+            self.relays.insert(declared, if named.is_some() { *named.unwrap() } else { self.evaluator.required(self.evaluator.recall(claim.with, claim.of).expect("what is called again has a `call`"), claim.with).unwrap() });
             self.request(declared);
         }
     }
@@ -630,18 +631,19 @@ impl Lowering {
         let target = *self.relays.get(&id).expect("a relay has a target");
         let have = self.evaluator.signature(target);
         let taken = have.parameters.count;
-        let own: usize = if taken != 0 && self.evaluator.parameter(have, 0) == self.evaluator.parameter(signature, 0) { 1 } else { 0 };
+        let own: usize = if taken != 0 && (self.evaluator.parameter(have, 0) == self.evaluator.parameter(signature, 0) || self.pointee(self.evaluator.parameter(have, 0)) == self.evaluator.parameter(signature, 0)) { 1 } else { 0 };
         if taken != 0 && taken == signature.parameters.count && self.veiled(self.evaluator.parameter(signature, 0)) {
             return self.unveiled_relay(target, have, signature.result, at);
         }
         if signature.parameters.count != 2 || taken == own + 1 {
             for i in signature.parameters.count - taken..signature.parameters.count {
-                self.operands.push(self.locals.try_index(i).unwrap().operand);
+                let given = self.locals.try_index(i).unwrap().operand;
+                self.operands.push(if i < own { self.receiver(given, self.evaluator.parameter(have, 0), at) } else { given });
             }
             return self.call(target, taken, at);
         }
         if own == 1 {
-            self.operands.push(self.locals.try_index(0).unwrap().operand);
+            self.operands.push(self.receiver(self.locals.try_index(0).unwrap().operand, self.evaluator.parameter(have, 0), at));
         }
         let whole = self.locals.try_index(1).unwrap().operand;
         for i in 0..taken - own {
@@ -4110,10 +4112,12 @@ impl Lowering {
         let start = self.captures.held.len;
         let fields = Vec(usize)::new();
         let given = Vec(usize)::new();
+        let once = false;
         for i in 0..self.captures.caught.len {
             let capture = *self.captures.caught.try_index(i).unwrap();
             let plain = !self.owning(capture.ty) && !self.writes(capture.ty);
-            capture.borrowed = (!plain || capture.need == Capture::WRITES) && self.reused(capture, node, at);
+            capture.borrowed = capture.need != Capture::MOVES && (!plain || capture.need == Capture::WRITES) && self.reused(capture, node, at);
+            once = once || capture.need == Capture::MOVES;
             let held = self.holding(capture);
             let name = self.evaluator.tree.named(capture.name, at);
             let value = name;
@@ -4126,9 +4130,8 @@ impl Lowering {
             self.captures.held.push(capture);
         }
         let own = self.evaluator.tree.named("Self", at);
-        let lent = self.evaluator.tree.lent(own, true, at);
         let parameters = Vec(usize)::new();
-        parameters.push(self.evaluator.tree.bound("closure", lent, at));
+        parameters.push(self.evaluator.tree.bound("closure", if once { own } else { self.evaluator.tree.lent(own, true, at) }, at));
         for i in 0..self.evaluator.tree.count(declaration.parameters) {
             parameters.push(self.evaluator.tree.item(declaration.parameters, i));
         }
@@ -4295,11 +4298,8 @@ impl Lowering {
             return;
         }
         let ty = held.unwrap().ty;
-        if how == Capture::VALUE && self.owning(ty) {
-            self.fail(at, "this moves `{name}` out of the closure, which may be called again");
-        }
         let writes = how == Capture::WRITE || (how == Capture::VALUE && self.writes(ty));
-        self.captures.catch(name, ty, if writes { Capture::WRITES } else { Capture::READS });
+        self.captures.catch(name, ty, if how == Capture::VALUE && self.owning(ty) { Capture::MOVES } else if writes { Capture::WRITES } else { Capture::READS });
     }
 
     mut method& used(node: usize, how: usize) {
@@ -4422,7 +4422,8 @@ impl Lowering {
             if held.is_some() && self.item(held.unwrap().ty).is_some() {
                 self.catch(name, Capture::READ, callee.at);
             } else if held.is_some() && self.find(held.unwrap().ty, "call", callee.at) != 0 {
-                self.catch(name, Capture::WRITE, callee.at);
+                let taken = self.received(self.find(held.unwrap().ty, "call", callee.at), Capture::VALUE);
+                self.catch(name, if taken == Capture::VALUE { Capture::VALUE } else { Capture::WRITE }, callee.at);
             }
         } else {
             self.captures.later(call.callee, Capture::VALUE);
@@ -4430,7 +4431,10 @@ impl Lowering {
     }
 
     mut method& receives(call: Call, how: usize) -> usize {
-        let method = self.target(call);
+        self.received(self.target(call), how)
+    }
+
+    mut method& received(method: usize, how: usize) -> usize {
         if method == 0 || self.is_ideal(method) {
             return Capture::WRITE;
         }
@@ -4450,7 +4454,7 @@ impl Lowering {
 
     mut method& partly(node: usize) -> usize {
         let ty = self.shape(node);
-        if ty != 0 && !self.writes(ty) { Capture::READ } else { Capture::WRITE }
+        if ty != 0 && self.owning(ty) { Capture::VALUE } else if ty != 0 && !self.writes(ty) { Capture::READ } else { Capture::WRITE }
     }
 
     mut method& target(call: Call) -> usize {
