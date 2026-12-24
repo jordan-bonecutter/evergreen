@@ -1,14 +1,13 @@
 use linear::Linear;
-use std::map::HashMap;
 use term::Term;
 
 type Terms = struct {
     all: Vec(Term);
     children: Vec(usize);
     names: Vec(str);
-    interned: HashMap(Vec(usize), usize);
+    slots: Vec(usize);
+    hashes: Vec(usize);
     argued: Vec(bool);
-    key: Vec(usize);
     linear: Linear;
     stack: Vec(usize);
     opposites: Vec(usize);
@@ -21,7 +20,7 @@ type Terms = struct {
 
 impl Terms {
     fn new() -> Self {
-        let terms = Self { all: Vec(Term)::new(), children: Vec(usize)::new(), names: Vec(str)::new(), interned: HashMap(Vec(usize), usize)::new(), argued: Vec(bool)::new(), key: Vec(usize)::new(), linear: Linear::new(), stack: Vec(usize)::new(), opposites: Vec(usize)::new(), walked: Vec(usize)::new(), walk: 0, truth: 0, falsity: 0, times: 0 };
+        let terms = Self { all: Vec(Term)::new(), children: Vec(usize)::new(), names: Vec(str)::new(), slots: Vec(usize)::filled(0, 64), hashes: Vec(usize)::new(), argued: Vec(bool)::new(), linear: Linear::new(), stack: Vec(usize)::new(), opposites: Vec(usize)::new(), walked: Vec(usize)::new(), walk: 0, truth: 0, falsity: 0, times: 0 };
         terms.unknown("none");
         terms.falsity = terms.leaf(Term::TRUTH, 0);
         terms.truth = terms.leaf(Term::TRUTH, 1);
@@ -29,30 +28,79 @@ impl Terms {
         terms
     }
 
-    mut method& start(kind: usize, value: isize) {
-        self.key.clear();
-        self.key.push(kind);
-        self.key.push(value as usize);
+    method& words(kind: usize, count: usize) -> usize {
+        if kind == Term::SUM { 2 * count } else { count }
     }
 
-    mut method& finish(count: usize) -> usize {
-        let found = self.interned.get(&self.key);
-        if found.is_some() {
-            return *found.unwrap();
+    method& hash(kind: usize, value: isize, start: usize, words: usize) -> usize {
+        let hash = (kind ^ value as usize * 0x9E3779B97F4A7C15) * 0xBF58476D1CE4E5B9;
+        for i in 0..words {
+            hash = (hash ^ *self.children.try_index(start + i).unwrap()) * 0x9E3779B97F4A7C15;
         }
-        let term = Term { kind: *self.key.try_index(0).unwrap(), value: *self.key.try_index(1).unwrap() as isize, start: self.children.len, count: count, applies: *self.key.try_index(0).unwrap() == Term::APPLY };
-        for i in 2..self.key.len {
-            term.applies = term.applies || i < count + 2 && self.all.try_index(*self.key.try_index(i).unwrap()).unwrap().applies;
-            self.children.push(*self.key.try_index(i).unwrap());
+        hash >> 32
+    }
+
+    method& same(term: usize, kind: usize, value: isize, start: usize, count: usize) -> bool {
+        let known = *self.all.try_index(term).unwrap();
+        if known.kind != kind || known.value != value || known.count != count {
+            return false;
+        }
+        for i in 0..self.words(kind, count) {
+            if *self.children.try_index(known.start + i).unwrap() != *self.children.try_index(start + i).unwrap() {
+                return false;
+            }
+        }
+        true
+    }
+
+    method& slot(hash: usize, kind: usize, value: isize, start: usize, count: usize) -> usize {
+        let mask = self.slots.len - 1;
+        let at = hash & mask;
+        while *self.slots.try_index(at).unwrap() != 0 && (*self.hashes.try_index(*self.slots.try_index(at).unwrap() - 1).unwrap() != hash || !self.same(*self.slots.try_index(at).unwrap() - 1, kind, value, start, count)) {
+            at = (at + 1) & mask;
+        }
+        at
+    }
+
+    mut method& grow() {
+        self.slots = Vec(usize)::filled(0, self.slots.len * 2);
+        let mask = self.slots.len - 1;
+        for term in 0..self.all.len {
+            if self.all.try_index(term).unwrap().kind != Term::UNKNOWN {
+                let at = *self.hashes.try_index(term).unwrap() & mask;
+                while *self.slots.try_index(at).unwrap() != 0 {
+                    at = (at + 1) & mask;
+                }
+                *self.slots.try_index(at).unwrap() = term + 1;
+            }
+        }
+    }
+
+    mut method& finish(kind: usize, value: isize, count: usize) -> usize {
+        let start = self.children.len - self.words(kind, count);
+        if self.all.len * 2 >= self.slots.len {
+            self.grow();
+        }
+        let hash = self.hash(kind, value, start, self.words(kind, count));
+        let at = self.slot(hash, kind, value, start, count);
+        let found = *self.slots.try_index(at).unwrap();
+        if found != 0 {
+            self.children.truncate(start);
+            return found - 1;
+        }
+        let term = Term { kind: kind, value: value, start: start, count: count, applies: kind == Term::APPLY };
+        for i in 0..count {
+            term.applies = term.applies || self.all.try_index(*self.children.try_index(start + i).unwrap()).unwrap().applies;
         }
         self.all.push(term);
         self.argued.push(false);
+        self.hashes.push(hash);
         if term.kind == Term::APPLY {
             for i in 0..count {
                 self.argue(*self.children.try_index(term.start + i).unwrap());
             }
         }
-        self.interned.insert(self.key.copy(), self.all.len - 1);
+        *self.slots.try_index(at).unwrap() = self.all.len;
         self.all.len - 1
     }
 
@@ -67,21 +115,18 @@ impl Terms {
     }
 
     mut method& leaf(kind: usize, value: isize) -> usize {
-        self.start(kind, value);
-        self.finish(0)
+        self.finish(kind, value, 0)
     }
 
     mut method& unary(kind: usize, value: isize, child: usize) -> usize {
-        self.start(kind, value);
-        self.key.push(child);
-        self.finish(1)
+        self.children.push(child);
+        self.finish(kind, value, 1)
     }
 
     mut method& binary(kind: usize, left: usize, right: usize) -> usize {
-        self.start(kind, 0);
-        self.key.push(left);
-        self.key.push(right);
-        self.finish(2)
+        self.children.push(left);
+        self.children.push(right);
+        self.finish(kind, 0, 2)
     }
 
     mut method& number(value: isize) -> usize {
@@ -91,15 +136,15 @@ impl Terms {
     mut method& unknown(name: str) -> usize {
         self.all.push(Term { kind: Term::UNKNOWN, value: self.names.len as isize, start: 0, count: 0, applies: false });
         self.argued.push(false);
+        self.hashes.push(0);
         self.names.push(name);
         self.all.len - 1
     }
 
     mut method& apply(function: usize, arguments: &Vec(usize)) -> usize {
-        self.start(Term::APPLY, 0);
-        self.key.push(function);
-        self.key.extend(arguments);
-        self.finish(arguments.len + 1)
+        self.children.push(function);
+        self.children.extend(arguments);
+        self.finish(Term::APPLY, 0, arguments.len + 1)
     }
 
     method& child(term: usize, at: usize) -> usize {
@@ -123,12 +168,11 @@ impl Terms {
     }
 
     mut method& total() -> usize {
-        self.start(Term::SUM, self.linear.constant);
-        self.key.extend(&self.linear.atoms);
+        self.children.extend(&self.linear.atoms);
         for i in 0..self.linear.coefficients.len {
-            self.key.push(*self.linear.coefficients.try_index(i).unwrap() as usize);
+            self.children.push(*self.linear.coefficients.try_index(i).unwrap() as usize);
         }
-        self.finish(self.linear.atoms.len)
+        self.finish(Term::SUM, self.linear.constant, self.linear.atoms.len)
     }
 
     mut method& combination() -> usize {
@@ -183,11 +227,10 @@ impl Terms {
         } else if self.all.try_index(right).unwrap().kind == Term::NUMBER {
             self.scaled(left, self.all.try_index(right).unwrap().value)
         } else {
-            self.start(Term::APPLY, 0);
-            self.key.push(self.times);
-            self.key.push(left.min(right));
-            self.key.push(left.max(right));
-            self.finish(3)
+            self.children.push(self.times);
+            self.children.push(left.min(right));
+            self.children.push(left.max(right));
+            self.finish(Term::APPLY, 0, 3)
         }
     }
 
@@ -306,11 +349,10 @@ impl Terms {
         if info.kind == Term::APPLY && left == self.times {
             self.product(*self.stack.try_index(first + 1).unwrap(), right)
         } else if info.kind == Term::APPLY {
-            self.start(Term::APPLY, 0);
             for i in first..self.stack.len {
-                self.key.push(*self.stack.try_index(i).unwrap());
+                self.children.push(*self.stack.try_index(i).unwrap());
             }
-            self.finish(info.count)
+            self.finish(Term::APPLY, 0, info.count)
         } else if info.kind == Term::SUM {
             self.linear.clear();
             self.linear.shift(1, info.value);
