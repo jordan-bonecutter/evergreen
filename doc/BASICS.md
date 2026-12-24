@@ -961,5 +961,7 @@ platform file other platforms do not have: `std::net` uses
 of a value of 1 byte, or of 2, 4 or 8 where `machine::has::WORD_FILL`; its `where` is
 that size and room for the items, and `*value` refuses a type that is not `Copy`; so
 `Vec::filled` of such a type is one instruction),
-and `String::leak`. The rest of `std` is checked. What the system promises is stated in `platforms/`, not in
+`String::leak`, and two system views on Linux: `mapped_memory::map_readable` (a
+shared mapping as a `str`) and `net::local::receive_message` (`recvmsg` with one
+buffer and room for passed descriptors). The rest of `std` is checked. What the system promises is stated in `platforms/`, not in
 `std`: `doc/LOGIC.md`, "What is trusted".
