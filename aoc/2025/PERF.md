@@ -78,6 +78,10 @@ the day's `evg/main.evg`; "run" is the program on `input.txt`.
 | perf-guard run 16 | the lexer tests bytes instead of slicing and searching strings (991ea253, a02b6934): one lex of the compiler and std 160M -> 111M, every day's compile -4M | 6,081 | -1.0% |
 | perf-guard run 16 | a call forgets only the fields of a `&mut` argument its callee writes, directly or through what they own or borrow (0a64c628), same output on 735 compiles | 6,069 | -0.2% |
 | perf-guard run 16 | `Vec::push` splices as a room test and a store; a full Vec calls `#[no_inline] push_grown` (936c455d) | 5,968 | -1.7% (same source 6,106 -> 5,968) |
+| perf-guard run 17 | base (take5 4243782a) | 5,883 | |
+| perf-guard run 17 | a `&&` value an inlined routine hands to an `if`, directly, as the last operand of another `&&` or under a `!`, is threaded like any chain; the chain pass counts reads only when it threads (74301ba2) | 5,881 | -0.4% on the same source (5,906 -> 5,881) |
+| perf-guard run 17 | an `if` on a value whose arm only leaves is one `jump_unless_zero` (cf3a2693) | 5,884 | 0 on the same source |
+| perf-guard run 17 | a chain value is only flattened when nothing outside the chain reads it (exprc eval 1,641 -> 1,638) | 5,890 | 0 on the same source (5,915 -> 5,890 over run 17's base) |
 
 Where self-compile went on 2026-12-23, from 6,370 (c0112fd0) to 7,226
 (a20a402e), +13%: today's compiler compiles c0112fd0's source in 5,919,
@@ -441,6 +445,65 @@ Run 16, day 9. `frozen-loads-calls.patch` on today's tree: self-compile
 `push` as a test plus a `#[no_inline]` slow path (merged): day 9
 45.5 -> 45.1M; the two cell copies per neighbour were not reached.
 
+Run 17, hello world by phase (73.6M; cut compilers that stop before each
+phase): up to checking 4.6; checking 21.6, which includes the lowering
+and loading it asks for on demand; verifying 23.0; the inline passes 4.5;
+emitting 19.9 (72% of it the evaluator running the machine's encoders). It reads 34 files, 81.8KB, of std, core, the machine
+and the platform; lexing is 6.9M and parsing 7.0M (doubling each in
+`load`). Every file is loaded because a name resolves to it: `use` is
+already lazy, but a lookup that misses searches each `use ...::*` in order
+and so loads every glob target before the one that has the name
+(`machine.evg` loads `float_ops` and `simd` to find `RAX`), and
+`is_float(T)` evaluates `f32`, loading `float.evg`. 28KB of the 62KB of
+function bodies are never evaluated or lowered (`core/integer.evg` 6KB,
+`float_ops` 4.4KB, `str` 4KB, `vec` 4.2KB, `mem` 2.1KB, `decimal` 1.5KB),
+so skipping unused bodies saves at most a third of reading, about 5M a
+compile; not built. Searching `use ...::*` chains is under 1M on hello and
+1.5M on day 9 (the search doubled), so no index was built. What hello
+pays most for is verifying the 33 library routines it reaches, which
+`tests/library.sh` already verified: `library-verify.patch` (pg17), which
+skips verifying a routine from a library file unless it is a member of a
+generic instanced for the program's types, takes hello 73.6 -> 52.5M and
+every day's compile down 15 to 27% (day 9 232.5 -> 188.4, day 1 113.3 ->
+85.2), self-compile -0.6%. It changes what a compile proves, so it waits
+for Jordan. `simd-find.patch` on today's tree: days +4.4 to +6.6M (with the
+library patch too); not merged.
+
+Run 17, booleans. `is_digit` used as `while i < s.len && is_digit(s[i])`,
+`!is_digit(b)` or `a && is_digit(b)` kept `setcc`, `movzbq`, `test` and a
+second jump: the inlined `&&` sat at the end of another `&&`'s arm, or
+under a `!`. `chains` now moves such an inner link out as a sibling link
+of the outer chain, and turns `!x` after a chain into an `if` with the arms
+swapped, when nothing outside the chain reads the value. 1,062 -> 987
+value-then-test sites in the compiler. An inlined routine that returns
+early (`if x > 30 { return true; } x == 1`) still makes a value. Most of
+the pass's cost was its use counts, for every slot and instruction of
+every routine twice; they are now counted only when threading and filled
+in bulk.
+
+Run 17, day 9 against rustc, one neighbour pushed, from `objdump`:
+ours 55 instructions, rustc's 38 (`Vec<Vec<bool>>`, so its index is two
+loads and a `lea` where ours is an `imul`). Ours spends more on:
+the index of `outside[cell]` computed again for the store after the read
+(6: `columns`, `imul`, `add`, pointer, `lea`); the cell copied into
+`reach`'s parameter registers and `&reached` made again (3); `movzbl`,
+`test` where rustc does `cmpb $0, (mem)` (2); `mov $1, r; mov rb, (mem)`
+for `movb $1, (mem)` (1); the Vec length loaded three times in a push
+where rustc keeps it in a register (2); `je` over `jmp` for
+`if wall[cell] { return }` (2, now one `jne`: 45.1 -> 44.8M). Header
+loads: ours loads `wall`'s columns, rows and pointer once per neighbour
+and `outside`'s columns three times; rustc loads `xs.len`, `ys.len`,
+`outside`'s length and pointer from its stack frame each time too, so
+hoisting `&` headers out of the loop would beat rustc's loop, not close
+the gap; the gap is the repeated index and the parameter copies.
+
+Run 17, day 10 (83.6 -> 84.1M at 936c455d): `combos_by_parity` pushes into
+1,024 group Vecs that each start empty, so `push_grown` is called at each
+growth, passing the item. `grow-one.patch` (pg17: `if len == capacity {
+self.grow_one() }` then the store, the slow path taking no item) gives
+84.1 -> 83.6M, but every day's compile +6M, from the join proof in `push`;
+not merged.
+
 ## Days
 
 Compile / run, Evergreen.
@@ -486,6 +549,8 @@ Compile / run, Evergreen.
 | perf-guard run 15 | 118 / 1.2 | 184 / 0.4 | 109 / 1.6 | 125 / 12.9 | 179 / 1.4 | 135 / 1.6 | 117 / 0.5 | 200 / 138 | 240 / 45.5 | 189 / 83.6 | 146 / 2.7 | 234 / 3.3 |
 | take5 02d64933 | 118 / 1.2 | 184 / 0.4 | 109 / 1.6 | 125 / 12.9 | 179 / 1.4 | 135 / 1.6 | 117 / 0.5 | 200 / 138 | 240 / 45.5 | 189 / 83.6 | 146 / 2.7 | 234 / 3.3 |
 | perf-guard run 16 | 114 / 1.2 | 179 / 0.4 | 104 / 1.6 | 121 / 12.6 | 173 / 1.4 | 130 / 1.6 | 113 / 0.5 | 195 / 137 | 233 / 45.1 | 183 / 84.1 | 142 / 2.7 | 228 / 3.3 |
+| take5 4243782a | 113 / 1.2 | 178 / 0.4 | 104 / 1.6 | 120 / 12.6 | 172 / 1.4 | 129 / 1.6 | 112 / 0.5 | 194 / 137 | 231 / 45.1 | 182 / 84.1 | 140 / 2.7 | 226 / 3.3 |
+| perf-guard run 17 | 112 / 1.2 | 176 / 0.4 | 103 / 1.6 | 119 / 12.6 | 171 / 1.4 | 129 / 1.5 | 112 / 0.5 | 192 / 137 | 229 / 44.8 | 181 / 84.1 | 140 / 2.7 | 224 / 3.3 |
 Day 8 went from 342 to 456 at 33d98d0 on purpose: the branch-free merge
 runs more instructions in fewer cycles (193M against 207M). At 2ef4dc75 it
 sorts with `sort_by_key`, a radix sort: 141M instructions and 67M cycles
@@ -531,6 +596,7 @@ the ray tracer renders stairs 32x18.
 | perf-guard run 13 | 2,633 | 773 | 149 | 137 | 2,448 | 1,663 |
 | perf-guard run 14 | 2,633 | 747 | 143 | 131 | 2,413 | 1,661 |
 | perf-guard run 16 | 2,633 | 739 | 143 | 131 | 2,208 | 1,638 |
+| perf-guard run 17 | 2,633 | 726 | 141 | 129 | 2,208 | 1,638 |
 
 ## Day 9 against rustc
 
@@ -647,4 +713,5 @@ Where the frame traffic comes from is in `doc/ARCHITECTURE.md`.
 | perf-guard run 13 | 320.3 | 401.4 | 409.2 |
 | perf-guard run 14 | 320.3 | 401.4 | 409.2 |
 | perf-guard run 16 | 320.1 | 401.2 | 408.8 |
+| perf-guard run 17 | 320.1 | 401.2 | 408.8 |
 | cjpeg | 98.7 | 168.6 | 143.8 |
