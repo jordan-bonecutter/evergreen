@@ -11,6 +11,7 @@ cmp build/stage2 build/stage3
 echo "fixed point"
 ./build/stage2 compiler/language_server.evg -o build/evergreen-lsp.next
 mv build/evergreen-lsp.next build/evergreen-lsp
+node editor/test/lsp.test.mjs build/evergreen-lsp
 EVG=build/stage2 bash tests/run.sh
 EVG=build/stage2 bash tests/library.sh
 EVG=build/stage2 bash tests/folds.sh

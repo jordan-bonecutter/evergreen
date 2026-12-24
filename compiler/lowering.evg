@@ -1,4 +1,5 @@
 use applied::Applied;
+use called_at::CalledAt;
 use builtin;
 use capture::Capture;
 use clause::spoken_at;
@@ -34,8 +35,10 @@ use storage::Storage;
 use suspended::Suspended;
 use tree::Tree;
 use type_info::TypeInfo;
+use typed_at::TypedAt;
 use value::Value;
 use variable::Variable;
+use watch::Watch;
 use well_known::WellKnown;
 
 type Lowering = struct {
@@ -129,6 +132,7 @@ type Lowering = struct {
     early: Vec(Routine);
     earlier: HashMap(usize, usize);
     kin: HashMap(str, usize);
+    watch: Watch;
 };
 
 impl Lowering {
@@ -232,6 +236,7 @@ impl Lowering {
             early: Vec(Routine)::new(),
             earlier: HashMap(usize, usize)::new(),
             kin: HashMap(str, usize)::new(),
+            watch: Watch::new(),
         }
     }
 
@@ -1295,6 +1300,9 @@ impl Lowering {
             self.fail(declaration.at, "a machine operation cannot be called this way");
         }
         if declaration.body == NONE && self.relays.get(&id).is_none() {
+            return Routine::empty();
+        }
+        if signature.result != 0 && self.watch.skips(declaration.at) {
             return Routine::empty();
         }
         self.begin(self.evaluator.functions.try_index(id).unwrap().scope);
@@ -2877,6 +2885,9 @@ impl Lowering {
     }
 
     mut method& dispatch(function: usize, signature: Signature, count: usize, at: usize) -> Operand {
+        if self.watch.on {
+            self.watch.called.push(CalledAt { at: at, function: function });
+        }
         let base = self.operands.len - count;
         let list = self.program.arguments.len;
         let lent = self.nothing;
@@ -4488,6 +4499,9 @@ impl Lowering {
         self.descend(node);
         let value = self.lower(node, expected);
         self.depth -= 1;
+        if self.watch.on {
+            self.watch.typed.push(TypedAt { at: self.evaluator.at(node), ty: value.ty });
+        }
         value
     }
 

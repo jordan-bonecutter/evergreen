@@ -1,13 +1,18 @@
 use platform::system::close;
 use platform::system::dup2;
 use platform::system::fork;
+use platform::system::kill;
 use platform::system::pipe;
 use platform::system::wait4;
-use std::fs::read_all;
+use std::fs::read_more;
+use std::result::Result;
+
+const KILL = 9;
 
 type Child = struct {
     id: isize;
     errors: isize;
+    output: String;
 };
 
 impl Child {
@@ -20,18 +25,38 @@ impl Child {
             close(ends[0] as isize);
         }
         close(ends[1] as isize);
-        Self { id: id, errors: ends[0] as isize }
+        Self { id: id, errors: ends[0] as isize, output: String::new() }
     }
 
     method& is_inside() -> bool {
         self.id == 0
     }
 
-    method finish() -> Option(String) {
-        let errors = read_all(self.errors).or(String::new());
+    method collect() -> Result<String, String> {
+        while !self.gather() {
+        }
+        self.end()
+    }
+
+    mut method& gather() -> bool {
+        let count = read_more(self.errors, &mut self.output);
+        count.is_none() || count.unwrap() == 0
+    }
+
+    mut method& end() -> Result<String, String> {
+        let output = self.output.copy();
+        if self.passed() { Result<String, String>::ok(output) } else { Result<String, String>::err(output) }
+    }
+
+    method& passed() -> bool {
         close(self.errors);
         let status: i32 = 0;
         wait4(self.id, &mut status, 0, 0);
-        if status == 0 { Option(String)::none() } else { Option(String)::some(errors) }
+        status == 0
+    }
+
+    method stop() {
+        kill(self.id, KILL);
+        self.passed();
     }
 }

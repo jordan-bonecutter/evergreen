@@ -90,6 +90,7 @@ type Evaluator = struct {
     constant_scope: usize;
     blame: usize;
     applied: usize;
+    unsaved: HashMap(str, str);
 };
 
 impl Evaluator {
@@ -143,6 +144,7 @@ impl Evaluator {
             constant_scope: 0,
             blame: 0,
             applied: 0,
+            unsaved: HashMap(str, str)::new(),
         };
         evaluator.functions.push(FnInfo::new(0, 0));
         evaluator.ops.push(OpInfo { emit: Value::unit(), operands: Value::unit(), result: Value::unit(), clobbers: Value::unit(), branch: Option(usize)::none(), immediate: Option(usize)::none(), branch_immediate: Option(usize)::none(), fold: 0, within: 0, count: 0, has_result: false, function: 0, opposite: Option(usize)::none(), asked: false, quotient: false, remainder: false, negation: false, rule: Option(usize)::none(), ruled: false, raw: false });
@@ -185,11 +187,7 @@ impl Evaluator {
         if found.is_some() {
             return *found.unwrap();
         }
-        let file = read_file(path);
-        if file.is_none() {
-            self.fail(at, "cannot read {path}");
-        }
-        let text = file.unwrap().leak().as_str();
+        let text = self.text_of(path, at);
         let start = self.sources.add(path, text);
         let lexer = Lexer { sources: &self.sources, text: text, start: start, tokens: Vec(Token)::new() };
         lexer.all();
@@ -205,6 +203,18 @@ impl Evaluator {
             self.own.push(scope);
         }
         scope
+    }
+
+    method& text_of(path: str, at: usize) -> str {
+        let unsaved = self.unsaved.get(&path);
+        if unsaved.is_some() {
+            return *unsaved.unwrap();
+        }
+        let file = read_file(path);
+        if file.is_none() {
+            self.fail(at, "cannot read {path}");
+        }
+        file.unwrap().leak().as_str()
     }
 
     mut method& member(scope: usize, name: str, at: usize) -> Option(Value) {

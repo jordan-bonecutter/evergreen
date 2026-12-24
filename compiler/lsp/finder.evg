@@ -1,17 +1,22 @@
 use evaluator::Evaluator;
 use lexer::Lexer;
+use lsp::analysis::Analysis;
+use lsp::documents::Documents;
+use lsp::frame::Frame;
 use lsp::json::array;
 use lsp::json::quoted;
-use lsp::frame::Frame;
 use lsp::location::Location;
-use parser::Parser;
 use lsp::project::Project;
+use lsp::scan::is_word_byte;
 use lsp::scan::scan;
+use lsp::scan::word_length;
 use lsp::scan::word_position;
+use lsp::spot::Spot;
 use lsp::target::Target;
 use lsp::typed::Typed;
 use node::*;
 use operator::RANGE;
+use parser::Parser;
 use source::Source;
 use span::Span;
 use token::PUNCT;
@@ -37,9 +42,12 @@ type Finder = struct {
 };
 
 impl Finder {
-    fn open(path: str, loaded: str, live: str) -> Self {
-        let project = Project::of(path);
+    fn open(path: str, loaded: str, live: str, documents: &Documents) -> Self {
+        let project = Project::of(path, documents);
         let evaluator = project.evaluator(path);
+        for i in 0..documents.paths.len {
+            evaluator.unsaved.insert(documents.paths[i], documents.texts.try_index(i).unwrap().as_str());
+        }
         let nodes = evaluator.tree.nodes.len;
         let declarations = evaluator.tree.declarations.len;
         let start = evaluator.sources.add(path, loaded);
@@ -91,7 +99,11 @@ impl Finder {
         lexer.tokens
     }
 
-    mut method& definition(at: usize) -> String {
+    mut method& definition(at: usize, analysis: &Analysis) -> String {
+        let called = self.called(at, analysis);
+        if called.is_some() {
+            return "[{self.location(called.unwrap()).json()}]";
+        }
         let targets = self.definitions(at);
         let locations = Vec(String)::new();
         for i in 0..targets.len {
@@ -100,9 +112,11 @@ impl Finder {
         array(&locations)
     }
 
-    mut method& hover(at: usize) -> String {
-        let targets = self.definitions(at);
-        if targets.len == 0 {
+    mut method& hover(at: usize, analysis: &Analysis) -> String {
+        let called = self.called(at, analysis);
+        let targets = if called.is_some() { Vec(Target)::filled(called.unwrap(), 1) } else { self.definitions(at) };
+        let types = self.types(at, analysis);
+        if targets.len == 0 && types.len == 0 {
             return "null";
         }
         let shown = String::new();
@@ -111,7 +125,85 @@ impl Finder {
             shown.push_str(self.declared(targets[i]));
             shown.push_str("\n```\n");
         }
+        if types.len != 0 {
+            shown.push_str(if shown.len() == 0 { "" } else { "---\n" });
+            for i in 0..types.len {
+                shown.push_str("`{types[i]}`\n\n".as_str());
+            }
+        }
         "\{\"contents\":\{\"kind\":\"markdown\",\"value\":{quoted(shown.as_str())}\}\}"
+    }
+
+    method& word_span(at: usize) -> Span {
+        let cursor = at - self.source.start;
+        let start = cursor;
+        while start > 0 && is_word_byte(self.live, start - 1) {
+            start -= 1;
+        }
+        Span { start: start, count: if is_word_byte(self.live, start) { word_length(self.live, start) } else { 0 } }
+    }
+
+    method& probes(at: usize) -> Vec(usize) {
+        let word = self.word_span(at);
+        let probes = Vec(usize)::new();
+        if word.count == 0 {
+            return probes;
+        }
+        let end = word.start + word.count;
+        if end < self.live.len && self.live[end] == '(' {
+            probes.push(end);
+        }
+        if word.start >= 1 && self.live[word.start - 1] == '.' {
+            probes.push(word.start - 1);
+        }
+        if word.start >= 2 && self.live[word.start - 1] == ':' && self.live[word.start - 2] == ':' {
+            probes.push(word.start - 2);
+        }
+        probes.push(word.start);
+        probes
+    }
+
+    method& types(at: usize, analysis: &Analysis) -> Vec(str) {
+        let probes = self.probes(at);
+        for i in 0..probes.len {
+            let mapped = analysis.mapped(self.source.path, self.live, probes[i]);
+            let found: Vec(str) = if mapped.is_some() { analysis.types_at(self.source.path, mapped.unwrap()) } else { Vec(str)::new() };
+            if found.len != 0 {
+                return found;
+            }
+        }
+        Vec(str)::new()
+    }
+
+    mut method& called(at: usize, analysis: &Analysis) -> Option(Target) {
+        let probes = self.probes(at);
+        for i in 0..probes.len {
+            let mapped = analysis.mapped(self.source.path, self.live, probes[i]);
+            let spot: Option(Spot) = if mapped.is_some() { analysis.called_at(self.source.path, mapped.unwrap()) } else { Option(Spot)::none() };
+            if spot.is_some() {
+                let path = String::new();
+                path.push_str(spot.unwrap().path);
+                return self.declared_at(Spot { path: path.leak().as_str(), at: spot.unwrap().at }, analysis);
+            }
+        }
+        Option(Target)::none()
+    }
+
+    mut method& declared_at(spot: Spot, analysis: &Analysis) -> Option(Target) {
+        let live = self.evaluator.unsaved.get(&spot.path);
+        let at: Option(usize) = if live.is_some() { analysis.unmapped(spot.path, *live.unwrap(), spot.at) } else { Option(usize)::some(spot.at) };
+        if at.is_none() {
+            return Option(Target)::none();
+        }
+        let scope = if spot.path == self.source.path { self.module } else { self.evaluator.load(spot.path, 0) };
+        let start = self.module_target(scope).at;
+        for node in 0..self.evaluator.tree.nodes.len {
+            let found = self.evaluator.tree.nodes[node];
+            if found.kind == FUNCTION && self.evaluator.tree.declarations.try_index(Function::of(&found).declaration).unwrap().at == start + at.unwrap() {
+                return Option(Target)::some(self.target(node));
+            }
+        }
+        Option(Target)::none()
     }
 
     mut method& symbols() -> String {

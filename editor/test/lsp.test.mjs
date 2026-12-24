@@ -1,0 +1,138 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Client, position, uri } from './client.mjs';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const root = resolve(here, '../..');
+const server = resolve(process.argv[2] ?? `${root}/build/evergreen-lsp`);
+const main = `${here}/program/main.evg`;
+const helper = `${here}/program/helper.evg`;
+const mainText = readFileSync(main, 'utf8');
+const failures = [];
+
+async function check(name, body) {
+  const start = performance.now();
+  try {
+    await body();
+    console.log(`ok ${name} (${(performance.now() - start).toFixed(0)} ms)`);
+  } catch (error) {
+    failures.push(name);
+    console.log(`FAIL ${name}: ${error.stack}`);
+  }
+}
+
+function settled(client, path, wanted, timeout = 20000) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`diagnostics for ${path} never matched; last ${JSON.stringify(last)}`)), timeout);
+    let last = null;
+    const listener = (message) => {
+      if (message.method !== 'textDocument/publishDiagnostics' || message.params.uri !== uri(path)) return;
+      last = message.params.diagnostics;
+      if (wanted(last)) {
+        clearTimeout(timer);
+        client.listeners = client.listeners.filter((l) => l !== listener);
+        resolve(last);
+      }
+    };
+    client.listeners.push(listener);
+  });
+}
+
+function at(text, needle, offset = 0) {
+  return position(text, needle, offset);
+}
+
+async function request(client, method, path, text, needle, offset, extra) {
+  const p = at(text, needle, offset);
+  return client.at(method, path, p.line, p.character, extra);
+}
+
+const client = new Client(server, root);
+
+await check('initialize lists the capabilities', async () => {
+  const result = await client.initialize();
+  const capabilities = result.capabilities;
+  for (const name of ['hoverProvider', 'definitionProvider', 'completionProvider', 'documentSymbolProvider']) {
+    assert.ok(capabilities[name], name);
+  }
+});
+
+await check('every error of the program is reported, not only the first', async () => {
+  const waiting = settled(client, main, (d) => d.length >= 2);
+  const done = client.checked();
+  client.open(main, mainText);
+  const diagnostics = await waiting;
+  assert.equal(await done, '2 errors');
+  const messages = diagnostics.map((d) => d.message);
+  assert.ok(messages.some((m) => m.includes('expected `bool`, found `usize`')), messages.join('\n'));
+  assert.ok(messages.some((m) => m.includes('cannot prove `at < self.len`')), messages.join('\n'));
+  const proof = diagnostics.find((d) => d.message.includes('cannot prove'));
+  assert.equal(proof.range.start.line, at(mainText, 'v[0]').line);
+});
+
+await check('hover shows the declaration and the type the compiler gave', async () => {
+  const hover = await request(client, 'textDocument/hover', main, mainText, 'double(3)', 1);
+  assert.match(hover.contents.value, /fn double\(x: usize\) -> usize/);
+  assert.match(hover.contents.value, /`usize`/);
+  const local = await request(client, 'textDocument/hover', main, mainText, 'v.push', 0);
+  assert.match(local.contents.value, /`Vec<usize>`/);
+});
+
+await check('definition follows a method call through the receiver type', async () => {
+  const found = await request(client, 'textDocument/definition', main, mainText, 'counter.bump', 9);
+  assert.equal(found.length, 1);
+  assert.equal(found[0].uri, uri(helper));
+  assert.equal(found[0].range.start.line, at(readFileSync(helper, 'utf8'), 'bump').line);
+});
+
+await check('completion after a dot lists the members of the receiver type', async () => {
+  const completion = await request(client, 'textDocument/completion', main, mainText, 'counter.bump', 8);
+  const labels = completion.items.map((item) => item.label);
+  assert.ok(labels.includes('bump'), labels.join(' '));
+  assert.ok(labels.includes('total'), labels.join(' '));
+});
+
+await check('diagnostics follow unsaved edits', async () => {
+  const fixed = mainText.replace('fn wrong(x: usize) -> bool {\n    x + 1', 'fn wrong(x: usize) -> bool {\n    x == 1').replace('    v[0]\n', '    if v.len == 0 { 0 } else { v[0] }\n');
+  const waiting = settled(client, main, (d) => d.length === 0);
+  client.change(main, fixed);
+  await waiting;
+  const broken = fixed.replace('let counter = Counter::new();', 'let counter = Counter::new(');
+  const failing = settled(client, main, (d) => d.length === 1);
+  client.change(main, broken);
+  await failing;
+  const back = settled(client, main, (d) => d.length === 2);
+  client.change(main, mainText);
+  await back;
+});
+
+await check('the server survives truncated and garbled buffers', async () => {
+  for (let cut = 0; cut < mainText.length; cut += 37) {
+    const text = mainText.slice(0, cut);
+    client.change(main, text);
+    const p = position(text + '\n', '\n', 0, Math.max(0, text.split('\n').length - 1));
+    await client.at('textDocument/hover', main, p.line, p.character);
+    await client.at('textDocument/completion', main, p.line, p.character);
+  }
+  client.change(main, mainText.replaceAll('{', '}'));
+  await client.at('textDocument/definition', main, 3, 4);
+  client.change(main, '\u0000ÿþ""""');
+  await client.at('textDocument/hover', main, 0, 2);
+  assert.equal(client.exited, null);
+  const restored = settled(client, main, (d) => d.length === 2);
+  client.change(main, mainText);
+  await restored;
+});
+
+await check('shutdown and exit', async () => {
+  const ended = await client.shutdown();
+  assert.equal(ended.code, 0);
+});
+
+if (failures.length) {
+  console.log(`${failures.length} language server checks failed: ${failures.join(', ')}`);
+  process.exit(1);
+}
+console.log('language server checks pass');

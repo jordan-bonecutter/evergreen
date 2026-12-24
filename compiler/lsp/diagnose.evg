@@ -1,28 +1,121 @@
 use check::Check;
+use evaluator::Evaluator;
 use lowering::Lowering;
+use lsp::documents::Documents;
+use lsp::location::Location;
 use lsp::project::Project;
+use lsp::project::key_of;
+use lsp::scan::scan;
 use main::entered;
 use main::pointer_size;
+use node::BLOCK;
+use source::Source;
+use std::map::HashMap;
 use verifier::Verifier;
 
-fn diagnose(path: str) {
-    let project = Project::of(path);
-    let evaluator = project.evaluator(path);
+fn diagnose(focus: str, documents: &Documents, spots: &Vec(Location)) {
+    let project = Project::of(focus, documents);
+    let evaluator = project.evaluator(focus);
+    for i in 0..documents.paths.len {
+        evaluator.unsaved.insert(documents.paths[i], documents.texts.try_index(i).unwrap().as_str());
+    }
     let machine = evaluator.target_module("machine");
     evaluator.types.pointer_size = pointer_size(&mut evaluator, machine);
-    let opened = evaluator.load(path, 0);
-    if !evaluator.roots.owns(path) {
-        evaluator.own.push(opened);
+    let key = key_of(focus, documents);
+    for i in 0..documents.paths.len {
+        let path = documents.paths[i];
+        if key_of(path, documents) == key {
+            let opened = evaluator.load(path, 0);
+            if !evaluator.roots.owns(path) {
+                evaluator.own.push(opened);
+            }
+        }
     }
     let lowering = Lowering::new(&mut evaluator);
+    lowering.watch.on = true;
+    for i in 0..spots.len {
+        let skipped = enclosing(lowering.evaluator, spots.index(i));
+        if skipped.is_some() {
+            lowering.watch.skipped.push(skipped.unwrap());
+        }
+    }
     if project.main.is_some() {
-        let program = evaluator.load(project.main.unwrap(), 0);
-        let main = evaluator.function_named(program, "main", 0);
+        let program = lowering.evaluator.load(project.main.unwrap(), 0);
+        let main = lowering.evaluator.function_named(program, "main", 0);
         if main.is_some() {
-            lowering.start(entered(&mut evaluator, main.unwrap()));
+            lowering.start(entered(lowering.evaluator, main.unwrap()));
         }
     }
     let check = Check::new(&mut lowering);
     check.all();
     Verifier::new(&mut lowering, &mut check.borrows).all();
+    eprint(findings(&lowering, documents));
+}
+
+fn enclosing(evaluator: &mut Evaluator, spot: &Location) -> Option(usize) {
+    evaluator.load(spot.path, 0);
+    let source = source_of(evaluator, spot.path);
+    if source.is_none() {
+        return Option(usize)::none();
+    }
+    let file = source.unwrap();
+    let at = file.start + spot.offset_in(file.text);
+    let found = Option(usize)::none();
+    for i in 0..evaluator.tree.declarations.len {
+        let declaration = evaluator.tree.declarations[i];
+        let body = *evaluator.tree.nodes.try_index(declaration.body).unwrap();
+        let inside = !declaration.ideal && body.kind == BLOCK && declaration.at >= file.start && declaration.at <= at && at <= block_end(&file, body.at);
+        if inside && (found.is_none() || declaration.at > found.unwrap()) {
+            found = Option(usize)::some(declaration.at);
+        }
+    }
+    found
+}
+
+fn source_of(evaluator: &Evaluator, path: str) -> Option(Source) {
+    for i in 0..evaluator.sources.files.len {
+        if evaluator.sources.files[i].path == path {
+            return Option(Source)::some(evaluator.sources.files[i]);
+        }
+    }
+    Option(Source)::none()
+}
+
+fn block_end(file: &Source, open: usize) -> usize {
+    if open < file.start || open - file.start >= file.text.len {
+        return 0;
+    }
+    file.start + scan(file.text, open - file.start + 1, "")
+}
+
+fn findings(lowering: &Lowering, documents: &Documents) -> String {
+    let lines = String::new();
+    let seen = HashMap(str, bool)::new();
+    for i in 0..lowering.watch.typed.len {
+        let typed = lowering.watch.typed[i];
+        let file = lowering.evaluator.sources.file_at(typed.at);
+        if documents.find(file.path).is_some() {
+            let line = "T\t{file.path}\t{typed.at - file.start}\t{lowering.show(typed.ty)}\n";
+            let key = line.leak().as_str();
+            if !seen.contains(&key) {
+                lines.push_str(key);
+                seen.insert(key, true);
+            }
+        }
+    }
+    for i in 0..lowering.watch.called.len {
+        let called = lowering.watch.called[i];
+        let file = lowering.evaluator.sources.file_at(called.at);
+        let declared = lowering.evaluator.tree.declarations.try_index(lowering.evaluator.functions.try_index(called.function).unwrap().declaration).unwrap().at;
+        if documents.find(file.path).is_some() && declared != 0 {
+            let home = lowering.evaluator.sources.file_at(declared);
+            let line = "C\t{file.path}\t{called.at - file.start}\t{home.path}\t{declared - home.start}\n";
+            let key = line.leak().as_str();
+            if !seen.contains(&key) {
+                lines.push_str(key);
+                seen.insert(key, true);
+            }
+        }
+    }
+    lines
 }

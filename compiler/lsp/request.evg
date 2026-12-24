@@ -1,0 +1,144 @@
+use lsp::analysis::Analysis;
+use lsp::child::Child;
+use lsp::completion::Completion;
+use lsp::documents::Documents;
+use lsp::finder::Finder;
+use lsp::json::Json;
+use lsp::json::array;
+use lsp::json::quoted;
+use lsp::uri::path_of;
+use platform::system::exit;
+use std::fs::read_file;
+
+const TRIGGERS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_.:";
+const SERVED = "\"positionEncoding\":\"utf-8\",\"textDocumentSync\":\{\"openClose\":true,\"change\":1\},\"definitionProvider\":true,\"hoverProvider\":true,\"documentSymbolProvider\":true";
+
+fn answer(method: str, message: &Json, documents: &Documents, analysis: &Analysis) -> String {
+    if method == "initialize" {
+        return "\{\"capabilities\":\{{SERVED},\"completionProvider\":\{\"triggerCharacters\":{triggers()}\}\},\"serverInfo\":\{\"name\":\"evergreen\"\}\}";
+    }
+    if message.at("params.textDocument.uri").is_none() {
+        return "null";
+    }
+    let path = document_path(message);
+    let saved = read_file(path).or(String::new());
+    let live = documents.text(path).or(saved.as_str());
+    let found = attempt(method, message, documents, analysis, live, live);
+    if found.is_some() {
+        return found.unwrap();
+    }
+    let line = message.at("params.position.line");
+    let character = message.at("params.position.character");
+    if line.is_some() && character.is_some() {
+        found = attempt(method, message, documents, analysis, patched(live, line.unwrap().number(), character.unwrap().number()).as_str(), live);
+        if found.is_some() {
+            return found.unwrap();
+        }
+    }
+    if line.is_some() {
+        found = attempt(method, message, documents, analysis, blanked(live, line.unwrap().number()).as_str(), live);
+        if found.is_some() {
+            return found.unwrap();
+        }
+    }
+    attempt(method, message, documents, analysis, saved.as_str(), live).or("null")
+}
+
+fn triggers() -> String {
+    let shown = Vec(String)::new();
+    for i in 0..TRIGGERS.len {
+        shown.push(quoted(TRIGGERS.try_slice(i, i + 1).unwrap()));
+    }
+    array(&shown)
+}
+
+fn attempt(method: str, message: &Json, documents: &Documents, analysis: &Analysis, loaded: str, live: str) -> Option(String) {
+    let child = Child::start();
+    if child.is_inside() {
+        eprint(respond(method, message, documents, analysis, loaded, live));
+        exit(0);
+    }
+    let ended = child.collect();
+    if ended.ok { Option(String)::some(ended.unwrap()) } else { Option(String)::none() }
+}
+
+fn respond(method: str, message: &Json, documents: &Documents, analysis: &Analysis, loaded: str, live: str) -> String {
+    let finder = Finder::open(document_path(message), loaded, live, documents);
+    if method == "textDocument/documentSymbol" {
+        return finder.symbols();
+    }
+    if message.at("params.position.line").is_none() {
+        return "null";
+    }
+    let line = message.at("params.position.line").unwrap().number();
+    let character = message.at("params.position.character").unwrap().number();
+    let at = finder.offset(line, character);
+    if method == "textDocument/definition" {
+        return finder.definition(at, analysis);
+    }
+    if method == "textDocument/hover" {
+        return finder.hover(at, analysis);
+    }
+    if method == "textDocument/completion" {
+        return Completion::list(&mut finder, at);
+    }
+    "null"
+}
+
+fn patched(text: str, line: usize, character: usize) -> String {
+    let start: usize = 0;
+    let row: usize = 0;
+    while row < line && start < text.len {
+        if text[start] == '\n' {
+            row += 1;
+        }
+        start += 1;
+    }
+    let end = start;
+    while end < text.len && text[end] != '\n' {
+        end += 1;
+    }
+    let cursor = usize::min(start + character, end);
+    let before = text.try_slice(start, cursor).unwrap();
+    let result = String::new();
+    result.push_str(text.try_slice(0, cursor).unwrap());
+    if before.ends_with(".") || before.ends_with(":") {
+        result.push('_');
+    }
+    result.push_str(closers(before).as_str());
+    result.push(';');
+    result.push_str(text.try_after(end).unwrap());
+    result
+}
+
+fn closers(line: str) -> String {
+    let open = Vec(u8)::new();
+    for i in 0..line.len {
+        if line[i] == '(' || line[i] == '[' {
+            open.push(line[i]);
+        } else if (line[i] == ')' || line[i] == ']') && open.len != 0 {
+            open.pop();
+        }
+    }
+    let result = String::new();
+    while open.len != 0 {
+        result.push(if open.pop().unwrap() == '(' { ')' } else { ']' });
+    }
+    result
+}
+
+fn blanked(text: str, line: usize) -> String {
+    let result = String::new();
+    let row: usize = 0;
+    for i in 0..text.len {
+        if text[i] == '\n' {
+            row += 1;
+        }
+        result.push(if row == line && text[i] != '\n' { ' ' } else { text[i] });
+    }
+    result
+}
+
+fn document_path(message: &Json) -> str {
+    path_of(message.at("params.textDocument.uri").unwrap().string().as_str())
+}

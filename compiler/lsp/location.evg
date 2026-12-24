@@ -12,15 +12,35 @@ type Location = struct {
 impl Location {
     fn of(sources: &Sources, at: usize, length: usize) -> Self {
         let file = sources.file_at(at);
+        Self::within(file.path, file.text, at - file.start, length)
+    }
+
+    fn within(path: str, text: str, at: usize, length: usize) -> Self {
         let line: usize = 0;
         let line_start: usize = 0;
-        for i in 0..at - file.start {
-            if file.text[i] == '\n' {
+        for i in 0..usize::min(at, text.len) {
+            if text[i] == '\n' {
                 line += 1;
                 line_start = i + 1;
             }
         }
-        Self { path: file.path, line: line, character: at - file.start - line_start, length: length }
+        Self { path: path, line: line, character: at - line_start, length: length }
+    }
+
+    method& offset_in(text: str) -> usize {
+        let at: usize = 0;
+        let row: usize = 0;
+        while row < self.line && at < text.len {
+            if text[at] == '\n' {
+                row += 1;
+            }
+            at += 1;
+        }
+        usize::min(at + self.character, text.len)
+    }
+
+    method& same_place(other: &Location) -> bool {
+        self.path == other.path && self.line == other.line && self.character == other.character
     }
 
     method& range() -> String {
