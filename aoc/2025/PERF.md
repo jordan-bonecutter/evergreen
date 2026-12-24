@@ -99,6 +99,8 @@ the day's `evg/main.evg`; "run" is the program on `input.txt`.
 | perf-guard run 21 | a copy's alias made inside a block outlives the block, and one made before a loop enters it, unless its source is written at or after the start of the outermost loop around it (c05d172a) | 5,875 | -0.5% on the same source (5,894.5 -> 5,867.3) |
 | perf-guard run 21 | x86_64 adds or subtracts a constant into another register with one `lea` instead of `mov` and `add`/`sub`; machine file only (a404e3db) | 5,867 | -0.2% on the same source (5,867.3 -> 5,857.5) |
 | perf-guard run 21 | the backend repeats a learned encoding and fills a shape by copying 8 bytes at a time within the code instead of pushing each byte, same output on 1,254 compiles | 5,861 | -0.3% on the same source (5,857.5 -> 5,839.1); its 35 lines cost about 12M |
+| perf-guard run 22 | base (take5 57838171) | 5,913 | |
+| perf-guard run 22 | the inliner counts a routine's callers among the routines reachable from `main` only, so a routine whose other callers are unreachable trait thunks is spliced into its one caller's loop | 5,920 | +0.05% on the same source (5,912.5 -> 5,915.4) |
 
 Where self-compile went on 2026-12-23, from 6,370 (c0112fd0) to 7,226
 (a20a402e), +13%: today's compiler compiles c0112fd0's source in 5,919,
@@ -745,6 +747,65 @@ encoders (`eval` 1.5M, `run` 0.8M, `slot` 0.7M, `found` 0.6M, `mentioned`
 encoder evaluation is about 37K instructions, almost all first calls; not
 cut.
 
+Run 22, known flags through chains (patch, not merged). A 5-link
+`first(start).and_then(Second {}).map(Scale).map_error(Shift).or_with(Fallback)`
+is 47 instructions with 4 flag tests; the hand ladder is 39 with 2. Each
+link is an inlined `if self.ok { return ... }`, a block whose one branch
+leaves its `if`, followed by the next link's test of the flag the arms
+just stored. `pg22/threading.patch` replaces `joins` with one general
+tail duplication: after an `if` or such a block T, a following test F
+(an `if`, or such a block, within 4 data instructions) whose flag is a
+known literal, a copy of one, a `!` of one, or the condition of an
+enclosing `if` on the path, at the end of each arm of T (recursively into
+an `if` or block that ends an arm) gets F's taken arm copied there (at
+most 12 instructions, 36 a merge, slots local to F renamed so each copy
+writes its own); at most one arm whose flag is unknown takes F whole.
+No arm may be reached by a branch to T's end. An `if` whose one arm
+ends in a call that never returns is then laid out with that arm first,
+so the other is the fall-through. The chain becomes 41 instructions with
+2 tests (the ladder's 39 has three epilogues; what is left is phi copies
+`mov r9,rdi; mov rdi,rsi; mov rsi,rdx` and a dead `mov r8d,0`); `asked`
+(`if o.is_none() { return } o.unwrap()`) loses its second test. The
+jank guard's generated programs agree on all three machines (gu 240,
+go 168, gc 80, gp 76, gc2 300, gc3 300; gm 20 of 21, `m_copy_loop` does
+not compile for wasm32 on take5 either). Cost: the pass is 160M against
+the old 55M on the self-compile (one survey of slot occurrences for the
+renaming, the walk, the layout); same source 5,875.5 -> 5,986.7M (+1.9%),
+day compiles +0.3 to +0.5%. Gains: exprc compile 2,184.7 -> 2,143.9M and
+eval 1,633.1 -> 1,592.3M (-1.9, -2.5%), day 10 run 83.0 -> 82.2M, the
+chain-written HTTP examples 0.1 to 0.8% smaller (server 60,736 -> 60,544
+bytes, async server 137,224 -> 137,128, loopback 27,712 -> 27,496;
+compile +0.1 to +0.7M), everything else unchanged. The compiler's own
+code is no faster (its code is ladders: compiled by the patch it runs
++0.15%). Measured on the way: making every early-return block an
+`if`/`else` first costs +24% (the unwrap shape `jb; call abort` becomes
+`jae; ...; jmp`), and copying a halting arm into an `else` costs +2%
+until it is laid out first. Not merged: compile speed first.
+
+Run 22, pipelines (take5 1406d496, `pipe`). `find` already equalled the
+loop. `filter(f).count()` and `map(f).collect()` left `Filtered::next`
+and `Mapped::next` out of line although each has one caller in a loop:
+the inliner counted three callers, two of them two-instruction trait
+thunks nothing reachable calls. Counting callers from routines reachable
+from `main` (merged above) splices them: `filter.count` goes from 50
+instructions in two routines (20 + 30 with a call per item) to one of 29
+against the loop's 22, `map.collect` from 81 (44 + 37) to 64 against 51.
+What is left per item (count: 14 against 10) is the iterator state kept
+in the frame behind `lea r9,[rbp-0x28]` (`&mut self.items` of a spliced
+`next`): two reloads of `[r9]` and a load and store of `[r9+8]`, and a
+double jump at the exit of the nested loop. Not done.
+
+Run 22, `--check`. On the compiler itself it is flag-free on x86_64 and
+x86_64/v3 and gives the same bytes, but takes 18.3 and 19.0 s against 0.65
+s without it; `tests/*.evg` and the days under `--check` on both machines
+ran over 6 minutes before being stopped (verify is 47 s). Not gated; the
+jank guard's report of a 138-line program (`gc/c0038_i64`) running over 10
+minutes says the check's own walk blows up and needs bounding first.
+
+Run 22, not reached: day 9's leftovers, the python -6 zlib stream and the
+ray tracer differences, the three reverted day conversions (the edit
+script is written against 1406d496 and no longer applies to take5).
+
 ## Days
 
 Compile / run, Evergreen.
@@ -799,6 +860,8 @@ Compile / run, Evergreen.
 | take5 ea8a27d3 | 111 / 1.2 | 171 / 0.4 | 102 / 1.6 | 118 / 12.1 | 166 / 1.4 | 128 / 1.5 | 110 / 0.5 | 188 / 137 | 223 / 42.0 | 179 / 83.4 | 139 / 2.7 | 220 / 3.3 |
 | perf-guard run 20 | 108 / 1.2 | 167 / 0.4 | 99 / 1.6 | 114 / 12.1 | 162 / 1.4 | 124 / 1.5 | 107 / 0.5 | 183 / 137 | 218 / 42.0 | 174 / 83.4 | 135 / 2.7 | 215 / 3.3 |
 | perf-guard run 21 | 106 / 1.2 | 165 / 0.4 | 98 / 1.5 | 113 / 11.7 | 160 / 1.4 | 122 / 1.4 | 106 / 0.5 | 180 / 135 | 214 / 38.3 | 173 / 83.0 | 133 / 2.7 | 212 / 3.2 |
+| take5 57838171 | 109 / 1.2 | 168 / 0.4 | 103 / 1.6 | 116 / 11.7 | 167 / 1.4 | 126 / 1.4 | 109 / 0.5 | 186 / 135 | 220 / 38.3 | 176 / 83.0 | 136 / 2.7 | 216 / 3.2 |
+| perf-guard run 22 | 109 / 1.1 | 168 / 0.4 | 103 / 1.6 | 116 / 11.7 | 167 / 1.4 | 126 / 1.4 | 110 / 0.5 | 186 / 135 | 220 / 38.3 | 176 / 83.0 | 136 / 2.7 | 216 / 3.2 |
 Day 8 went from 342 to 456 at 33d98d0 on purpose: the branch-free merge
 runs more instructions in fewer cycles (193M against 207M). At 2ef4dc75 it
 sorts with `sort_by_key`, a radix sort: 141M instructions and 67M cycles
@@ -849,6 +912,7 @@ the ray tracer renders stairs 32x18.
 | perf-guard run 19 | 2,625 | 730 | 141 | 128 | 2,192 | 1,636 |
 | take5 38c86fa5 | 2,639 | 725 | 142 | 133 | 2,198 | 1,634 |
 | perf-guard run 21 | 2,636 | 719 | 142 | 132 | 2,185 | 1,633 |
+| perf-guard run 22 | 2,636 | 719 | 142 | 132 | 2,185 | 1,633 |
 
 ## Day 9 against rustc
 
@@ -970,4 +1034,5 @@ Where the frame traffic comes from is in `doc/ARCHITECTURE.md`.
 | perf-guard run 19 | 319.7 | 400.8 | 408.1 |
 | take5 38c86fa5 | 320.0 | 401.1 | 408.6 |
 | perf-guard run 21 | 313.9 | 393.2 | 402.0 |
+| perf-guard run 22 | 313.9 | 393.2 | 402.0 |
 | cjpeg | 98.7 | 168.6 | 143.8 |
