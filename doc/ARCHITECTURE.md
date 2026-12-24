@@ -141,6 +141,48 @@ the receiver: `for i in 0..self.items.len { self.inner.poke(self.items[i]) }`
 cannot prove the index, with a bound's member or any other method that
 writes `self.inner`. A `while` that reads `self.items.len` each time can.
 
+## A proof is done once
+
+`proofs` gives every routine the verifier is about to run a 128-bit key, and
+`proven` keeps the keys of the routines that proved in one file. A routine
+whose key is in the file is not run again. The file is read once and written
+once, and only when a key was added. It is `<compiler>.proofs`, next to the
+compiler's own binary; `--proofs FILE` names another and `--no-proofs` turns
+the cache off. `verify.sh` builds the stages with `--no-proofs`, so the fixed
+point never rests on an old proof.
+
+The key covers what the verifier reads and nothing else:
+
+| The verifier reads | The key holds |
+|---|---|
+| itself | a hash of the compiler's binary, taken at every run |
+| the widths of a pointer and of a borrow word | both numbers |
+| the routine's slots and instructions | each one, with every id replaced by what it names |
+| a type | its kind, size, count, flags, ownership, fields with their offsets, members, pointee, `MIN` and `MAX`, where it is declared, and the instructions of its fact |
+| a callee | the instructions of its contract (`where`, `ensures`) and its summary: what it writes, inferred or stated, and what its result borrows. Never its body |
+| an operation | its name and the instructions of its rule |
+| a literal, a data address | the bytes, the length |
+| the borrow ties of the routine's slots | each tie's two areas, as paths from their slots |
+| a position | only where the proof reads one: a marker's file and offset |
+
+Ids are numbers this compile handed out, so a type, a callee or an operation
+is hashed by its content, and a cycle (a struct that points at itself) by how
+far back on the walk it closes. Two types with one digest in one compile make
+every routine that reaches them uncached, so equal keys mean the two routines
+are the same up to a renaming of ids. A struct whose layout is not known, or
+anything else the key cannot name, makes the routine uncached. Nothing is
+kept about a routine that fails: an error is always found again, with the
+same message.
+
+The file is a header (magic, the compiler's hash, the count, a checksum of
+the whole file) and a table of 16-byte keys, open-addressed, a power of two
+of slots from 256 to 2^20. A file that is missing, short, of another
+compiler or with a wrong checksum is an empty cache. Two compilers writing at
+once leave one of their files or a file the checksum refuses.
+
+Borrow checking and lowering are not cached: a hit needs the routine lowered
+to hash it, and the borrow summaries are part of the callers' keys.
+
 ## The compiler knows no machine
 
 There is no x86, wasm, ELF or Linux in `compiler/`. A target is a machine

@@ -5,13 +5,15 @@ cd "$(dirname "${BASH_SOURCE[0]}")"
 cargo build --release --quiet --manifest-path seed/Cargo.toml
 mkdir -p build/wasm
 ./seed/target/release/seed compiler/main.evg -o build/stage1
-./build/stage1 compiler/main.evg -o build/stage2
-./build/stage2 compiler/main.evg -o build/stage3
+./build/stage1 compiler/main.evg --no-proofs -o build/stage2
+./build/stage2 compiler/main.evg --no-proofs -o build/stage3
 cmp build/stage2 build/stage3
 echo "fixed point"
+rm -f build/stage2.proofs
 ./build/stage2 compiler/language_server.evg -o build/evergreen-lsp.next
 mv build/evergreen-lsp.next build/evergreen-lsp
 EVG=build/stage2 bash tests/run.sh
+EVG=build/stage2 bash tests/proofs.sh
 EVG=build/stage2 bash tests/library.sh
 EVG=build/stage2 bash tests/folds.sh
 CHECK=1 EVG=$PWD/build/stage2 bash aoc/2025/check.sh
@@ -57,7 +59,7 @@ for day in aoc/2025/day[0-9][0-9]; do
 done
 ./build/stage2 compiler/main.evg --machine aarch64 --platform aarch64-android -o build/aarch64/evergreen
 if [ -n "$arm" ]; then
-	"$arm" build/aarch64/evergreen compiler/main.evg --root "$PWD" -o build/aarch64/stage2
+	"$arm" build/aarch64/evergreen compiler/main.evg --root "$PWD" --no-proofs -o build/aarch64/stage2
 	cmp build/aarch64/stage2 build/stage2
 	echo "aarch64 tests pass and the aarch64 compiler builds the same x86_64 compiler"
 else

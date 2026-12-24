@@ -20,6 +20,7 @@ use operator::*;
 use origin::Origin;
 use place::Place;
 use pointee::Pointee;
+use proofs::Proofs;
 use prover::Prover;
 use range::Range;
 use settled::Settled;
@@ -36,6 +37,7 @@ use wrap::Wrap;
 type Verifier = struct {
     lowering: &mut Lowering;
     borrows: &mut Borrows;
+    proofs: &mut Proofs;
     prover: Prover;
     cells: Vec(Cell);
     wiped: Vec(Wipe);
@@ -111,10 +113,11 @@ impl Verifier {
     const ENSURES = 2;
     const FACT = 3;
 
-    fn new(lowering: &mut Lowering, borrows: &mut Borrows) -> Self {
+    fn new(lowering: &mut Lowering, borrows: &mut Borrows, proofs: &mut Proofs) -> Self {
         Self {
             lowering: lowering,
             borrows: borrows,
+            proofs: proofs,
             prover: Prover::new(),
             cells: Vec(Cell)::new(),
             wiped: Vec(Wipe)::new(),
@@ -170,9 +173,10 @@ impl Verifier {
 
     mut method& all() {
         for index in 0..self.lowering.program.routines.len {
-            if !self.proven(index) && self.wanted(index) {
+            if !self.proven(index) && self.wanted(index) && !self.proofs.known(self.lowering, self.borrows, index) {
                 self.lowering.serving = index;
                 self.verify(index);
+                self.proofs.learn();
             }
             self.strip(index);
         }
@@ -361,6 +365,7 @@ impl Verifier {
         self.suspended.clear();
         self.settled.clear();
         self.live = true;
+        self.bounds = 0;
         self.current = index;
         self.locals = self.lowering.program.routines.try_index(index).unwrap().slots.len;
         self.lives.measure(self.lowering.program.routines.try_index(index).unwrap(), &self.lowering.program.arguments);
