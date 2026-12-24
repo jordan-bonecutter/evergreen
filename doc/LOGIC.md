@@ -809,9 +809,10 @@ the outside world, and each one returns a slice or states a contract:
 - `arguments` (wasm32-wasi): its two cache words are zero or what `gather`
   put there, the address `reserve` gave and the count `args_sizes_get`
   gave, and `args_get` wrote that many such pointers at that address.
-- `text` (both): the byte is the first of a run that ends in a zero byte
-  and lives as long as the program. Only the scan finds the length, so the
-  scan is trusted. It is true of every item of `arguments()`.
+- `text` (both): each item of `arguments()` is the first byte of a run that
+  ends in a zero byte and lives as long as the program. Only the scan finds
+  the length, so the scan is trusted. It takes an index and tests it
+  itself, so no caller hands it a pointer.
 - `read` (both): the first `result` bytes of the buffer are bytes, and the
   rest are as they were. That `result` is no more than the room is not
   assumed: `std::fs::receive` checks it and aborts.
@@ -826,9 +827,15 @@ Believed and not greppable, because no call can be checked for them:
 
 - `reserve` returns a number; `std::alloc`'s `Global` takes it for the
   address of that many fresh bytes that are nobody else's.
-- `args_get` (wasm32-wasi) and `munmap` (x86_64-linux, unused) take an
-  address as a number and write or unmap there.
-- A platform's functions are callable from any code. So `text(&mine)`
-  scans past a byte the caller owns, and `storage()[0] = 1` breaks the
-  allocator: a program that names `platform::` is trusted like one that
-  says `trustme`.
+- `args_get` (wasm32-wasi) takes two addresses as numbers and writes
+  there.
+- A platform's functions are callable from any code. So `storage()[0] = 1`
+  breaks the allocator: a program that names `platform::` is trusted like
+  one that says `trustme`.
+
+`text` is interim. A `Slice` has open fields, so a `text` that took the
+slice or one of its items would scan bytes the caller made up; that is why
+it takes an index and tests it a second time. The designed form is a slice
+of zero-terminated runs whose lengths exist only in proofs (`ideal` fields,
+board Q40) and a visibility rule for platform internals (board Q43). Then
+the scan is proven and `arguments` is the one trusted function.
