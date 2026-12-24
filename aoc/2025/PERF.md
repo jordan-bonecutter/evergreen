@@ -117,6 +117,22 @@ the day's `evg/main.evg`; "run" is the program on `input.txt`.
 | e7ca0111 | take5 with `shape(T)`, as `option-patterns` branched from it | 6,393 | |
 | option-patterns | payloads and `match` in propositions: +0.02% on the same source with the same output (6,399.8 -> 6,400.9); the rest is 95 compiler lines | 6,461 | +1.1% |
 | option-patterns | `Option` and `Result` are patterns: the new compiler builds the old source in 6,467.8 against 6,464.6, with the same output. A `u8` tag for two variants would cost +22.8% (7,935), `some` as a function that calls `Some` +11.7% (7,216), members that call `take` +0.8% (6,524) | 6,468 | +0.1% |
+| take5 39a71cc1 | perf-guard run 26 base: run 25 merged | 6,235 | |
+| take5 214cc651 | `as` only on owned values (+2M on the same source) | 6,245 | +0.2% |
+| take5 2ef54a96 | refinement types (+2M on the same source, the rest its source) | 6,264 | +0.3% |
+| take5 e7ca0111 | `shape(T)`: 79M is `Vec::truncate`'s `data[len..self.len] = shape(T)`, 48M its compiler lines (see run 26) | 6,396 | +2.1% |
+| take5 1f2216b2 | constant fact checks (0 on the same source) | 6,423 | +0.4% |
+| take5 1de317a8 | `a..b` range values (+4M on the same source) | 6,432 | +0.1% |
+| take5 65869fe5 | ideal fields, view checks per routine (+15M on the same source, +92M its source) | 6,538 | +1.7% |
+| take5 f7e66448 | JNI (std only), prover fix | 6,537 | 0 |
+| take5 a722f2ea | `Option`, `Result` as patterns (+1.5M on the same source) | 6,620 | +1.3% |
+| take5 8f5c4ccc | integer conversions are methods | 6,641 | +0.3% |
+| take5 82c0a7f6 | for-every carry (+19M on the same source: the carry is tried first on every `forall` goal; every day's compile +4 to +7%) | 6,710 | +1.0% |
+| perf-guard run 26 | the carry is tried first only where the goal or a fact it reads looks at a neighbouring position (58946bce) | 6,697 | -2.4M over 8f5c4ccc's compiler on its source (6,659.7 -> 6,643.8, no carry 6,641.0) |
+| perf-guard run 26 | a flag tested through a negation or behind a short arm of copies is threaded; `for i in (a..b)` counts (2e49f0e0) | 6,720 | +4M on the same source |
+| perf-guard run 26 | one-byte tags followed by number (ee77ae71) | 6,750 | +4M on the same source |
+| take5 e00486ed | offsets, language server hooks | 6,859 | |
+| perf-guard run 26 | merged with take5 e00486ed | 6,899 | -0.1% on the same source (6,859.4 -> 6,852.1); its own 200 compiler lines cost 47M |
 
 Where self-compile went on 2026-12-23, from 6,370 (c0112fd0) to 7,226
 (a20a402e), +13%: today's compiler compiles c0112fd0's source in 5,919,
@@ -1051,6 +1067,60 @@ Run 25, not reached: the iterator `Option` flag threading
 (`pg23/threading23.patch`, last measured +7.1M same source, chain 41 per
 item against 39).
 
+Run 26, `shape(T)` (+131M). By phase (cut compilers): lowering and the
+borrow check +109M, verifying +8M, passes +9M, emit +5M. The shape compiler
+on the old compiler source with the new std costs 6,347 (+83M); the
+compiler's own 220 new lines are the other 48M. Of the 83M: `Vec::truncate`
+writing `self.data[len..self.len] = shape(T)` is 79M (the old trusted
+`vacate` call in its place: 6,268). The run assignment's `TAG` kills the
+items through the pointer, so `truncate`'s borrow summary records a free of
+the Vec's items; every `clear`, `truncate` and `drop` of a Vec of items that
+need no drop passes it up the `&mut self` cycle: summary frees 115,235 ->
+125,439, imaged at each call site (`image`, `strike`, `bind`). The kill is
+needed (a `&T` into an item must not outlive its becoming a `shape`), and
+the trusted `vacate` it replaced did not record it, so it stays. `Option`'s
+`T | shape(T)` is 10.6M, the store checks (`VACANT`) 3M, sort's
+`needs_drop` facts 1.4M.
+
+Run 26, ideal fields and view checks (65869fe5, +106M): +15M on the same
+source, the rest its source; lowering and checking +56M, verifying +35M,
+passes +11M, emit +6M. Not split further.
+
+Run 26, the for-every carry (82c0a7f6) cost every day's compile 4 to 7%
+(day 2 168.9 -> 181.4M, hello 70.9 -> 73.5M) for 0.3% of the self-compile:
+`supposed` costs about 380k instructions a goal and was tried before the
+ordinary proof on every `forall` goal (`ranged`, `seamed` likewise). Only
+facts that read a neighbouring position (`a[i - 1]`, `a[i + 2]`) need it
+first: an ordinary proof fails slowly there (utf8_push 1,810M with the
+ordinary proof first). The carry is now tried first when the goal reads
+the array at `index + k`, or a known fact it reads does; otherwise after the
+ordinary proof. Day 2 169.8M, hello 70.9M; utf8 141.3 -> 134.4, utf8_view
+180.4 -> 173.5, utf8_push 211.5 -> 202.4, utf8_append 183.2 -> 176.1.
+
+Run 26, iterator flags (per item, 1M items): `(0..n).map(f).sum()` 15 ->
+8 against the `for` loop's 7. `Range::next`'s tag was tested after its block
+through `is_none`'s negation, and `Mapped::next`'s `none` arm stored its own
+tag before branching out, so neither block was threaded. The flag pass now
+watches the operand of a negation that sits between a block and its test,
+and copies an arm of up to six literals and copies into the branch that
+leaves through it; the outer test is then threaded too, and the `unwrap`'s
+never-taken panic goes. `for i in (a..b)` parses as the counted loop.
+Same source +4M (the pass); 250 test binaries are smaller, `png` (+96 bytes)
+and `time` (+552) larger by copied arms, no run slower.
+
+Run 26, numbered tags: the flag pass followed only 0 and 1. It now keeps a
+one-byte slot's number, threads a block whose exit is tested by `tag ==
+literal` (the comparison decided by the op's `fold:`), and decides such a
+comparison when the tag is known. Three-variant early exits (`if s is End {
+break } if s is Skip { continue }`, `Skip` never made) 11 -> 6 per item, the
+same as two variants. A `match` whose three arms all continue is not
+threaded (14.0 per item against two variants' 14.3), and nor is a loop
+that makes all three variants (15.5): following it would need the rest of
+the loop copied per variant. Same source +4M.
+
+Run 26, not reached: key-type spellings (`compiler/instance_key.evg`),
+perfect-fields and string builders.
+
 ## Days
 
 Compile / run, Evergreen.
@@ -1111,6 +1181,8 @@ Compile / run, Evergreen.
 | perf-guard run 24 | 105 / 1.1 | 162 / 0.4 | 99 / 1.6 | 111 / 11.7 | 160 / 1.4 | 120 / 1.4 | 105 / 0.5 | 179 / 135 | 210 / 38.2 | 167 / 78.8 | 130 / 2.7 | 206 / 3.1 |
 | take5 f231e270 | 108 / 1.1 | 166 / 0.4 | 103 / 1.6 | 116 / 11.7 | 164 / 1.4 | 125 / 1.4 | 109 / 0.5 | 182 / 135 | 217 / 38.2 | 172 / 78.2 | 134 / 2.7 | 210 / 3.1 |
 | perf-guard run 25 | 108 / 1.1 | 166 / 0.4 | 103 / 1.6 | 116 / 11.7 | 164 / 1.4 | 125 / 1.4 | 109 / 0.5 | 182 / 135 | 217 / 38.2 | 172 / 78.2 | 134 / 2.7 | 210 / 3.1 |
+| take5 e00486ed | 117 / 1.1 | 182 / 0.4 | 111 / 1.6 | 124 / 11.7 | 178 / 1.4 | 133 / 1.4 | 117 / 0.5 | 198 / 135 | 233 / 38.2 | 181 / 78.1 | 143 / 2.7 | 225 / 3.1 |
+| perf-guard run 26 | 111 / 1.0 | 170 / 0.4 | 105 / 1.6 | 118 / 11.7 | 168 / 1.4 | 127 / 1.4 | 111 / 0.5 | 188 / 135 | 221 / 38.2 | 175 / 78.0 | 137 / 2.7 | 216 / 3.1 |
 Day 8 went from 342 to 456 at 33d98d0 on purpose: the branch-free merge
 runs more instructions in fewer cycles (193M against 207M). At 2ef4dc75 it
 sorts with `sort_by_key`, a radix sort: 141M instructions and 67M cycles
