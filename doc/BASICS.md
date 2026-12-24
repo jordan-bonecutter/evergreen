@@ -858,7 +858,7 @@ mixing them is a type error and none holds a field it does not use.
 
 | Type | Holds | Notes |
 |------|-------|-------|
-| `Nanoseconds` … `Days` | `count: i64` | `Duration(nanoseconds per unit)`. `+ - * /` and comparisons within one unit; `span as Milliseconds` multiplies or divides by a constant the compiler works out (towards zero). Prints as `90s` |
+| `Nanoseconds` … `Days` | `count: i64` | `Duration(nanoseconds per unit)`. `+ - * /` and comparisons within one unit; `into_nanos()`, `into_micros()`, `into_millis()`, `into_seconds()`, `into_minutes()`, `into_hours()`, `into_days()` multiply or divide by a constant the compiler works out (towards zero); there is no `as` between units. Prints as `90s` |
 | `Instant` | monotonic nanoseconds | `now`, `elapsed`, `later - earlier` is `Nanoseconds` |
 | `Timestamp` | UTC seconds since 1970 and a nanosecond | `now`, `from_unix`, `utc`, `at(offset)`, `+ Nanoseconds`, `try_add`, `-`; prints and parses RFC 3339 |
 | `Date` | a day number | `new(year, month, day)`, `civil`, `weekday`, `epoch_day`, `add_days`, `-` is `Days` |
