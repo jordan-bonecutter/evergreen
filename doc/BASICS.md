@@ -82,6 +82,19 @@ instance: `impl<T> Small for Pair<T, u8>` and `impl<U> Small for Pair<u16,
 U>` are refused at the second, which names `Pair<u16, u8>`. `!Copy` is for
 every instance or none.
 
+An `impl` header may end in `where`, and its members are then for the
+instances where the condition holds. The condition asks `needs_drop` only:
+
+```evg
+impl<T> Option<T> where needs_drop(T) {
+    method drop() { ... }
+}
+```
+
+`Option<u64>` has no `drop` and is `Copy`; `Option<String>` has one.
+`Result` says `where needs_drop(T) || needs_drop(E)`. With a trait, `impl<T>
+Drop for Slot<T> where needs_drop(T)`, another impl of that trait is refused.
+
 A trait is a set of members a type may implement:
 
 ```evg
@@ -379,12 +392,12 @@ its scope's end, an overwrite, a `return` or as a temporary it is an error
 (`` `held` is still `Loud | u64` when its scope ends ``). Say the member
 with `as`, which moves it out (`as ()` too), or move the union on. A struct
 holding one does this in its `drop`, on every path, as `Option` and
-`Result` do. A type needs no drop when it has no `drop` and holds nothing
+`Result` do where their content needs a drop. A type needs no drop when it has no `drop` and holds nothing
 that needs one (numbers, `bool`, `()`, references, `!Copy` types without a
 `drop`, and structs, tuples, arrays and unions of those); a union of such
-members is dropped as nothing. A `drop` that only says what a union field
-holds (`let`s of `self.field as M` under `if self.field`, or a pattern's)
-does nothing then, so `Option<u64>` needs none; any other `drop` is run. An
+members is dropped as nothing. A `drop` you write always runs, whatever the
+fields are, and its type is not `Copy`. The `drop` a pattern generates only
+says the payload, so a pattern whose payloads need no drop needs none. An
 unknown `T` needs one unless it is `Copy` or the generic says `where
 !needs_drop(T)`, which each use proves. A store through a reference to a union
 drops nothing: what the place held is the writer's to know, as in `Vec::pop`.

@@ -51,7 +51,7 @@ fn builtin_call(evaluator: &mut Evaluator, code: usize, arguments: usize, scope:
         return array(evaluator, of, arguments, scope, at);
     }
     let asks = code == builtin::HAS_MEMBER || code == builtin::NEEDS_DROP || code == builtin::SIZE_OF || code == builtin::ALIGN_OF;
-    if asks && evaluator.tainted(of) {
+    if asks && evaluator.tainted(of) && !(evaluator.standing && code == builtin::NEEDS_DROP) {
         if evaluator.tentative {
             return evaluator.actual(at);
         }
@@ -61,7 +61,11 @@ fn builtin_call(evaluator: &mut Evaluator, code: usize, arguments: usize, scope:
         return has_member(evaluator, of, arguments, scope, at);
     }
     if code == builtin::NEEDS_DROP {
-        return Value::boolean(evaluator.needs_drop(of));
+        let standing = evaluator.standing;
+        evaluator.standing = false;
+        let needed = evaluator.needs_drop(of);
+        evaluator.standing = standing;
+        return Value::boolean(needed);
     }
     of_type(evaluator, code, of, at)
 }

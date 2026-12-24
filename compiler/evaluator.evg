@@ -76,6 +76,7 @@ type Evaluator = struct {
     flow: usize;
     returned: Value;
     tentative: bool;
+    standing: bool;
     lending: usize;
     constant: usize;
     constant_scope: usize;
@@ -122,6 +123,7 @@ impl Evaluator {
             flow: flow::NEXT,
             returned: Value::unit(),
             tentative: false,
+            standing: false,
             lending: TypeInfo::PERFECT,
             constant: 0,
             constant_scope: 0,
@@ -1045,6 +1047,10 @@ impl Evaluator {
         if self.unsealed(ty) != 0 {
             return !denied && self.promised(ty, wanted);
         }
+        self.stated(ty, wanted, denied) || (!denied && self.pledges(ty, wanted))
+    }
+
+    mut method& stated(ty: usize, wanted: usize, denied: bool) -> bool {
         let claims = self.types.all.try_index(ty).unwrap().traits;
         let scope = self.types.all.try_index(ty).unwrap().scope;
         for i in 0..self.tree.count(claims) {
@@ -1055,7 +1061,7 @@ impl Evaluator {
                 return true;
             }
         }
-        !denied && self.pledges(ty, wanted)
+        false
     }
 
     method& pledged(fixed: usize) -> usize {
@@ -1147,28 +1153,13 @@ impl Evaluator {
             return false;
         }
         let fields = self.fields(ty, 0);
-        let union = false;
         for i in 0..fields.count {
-            let field = self.types.field(fields, i).ty;
-            if self.dropping(field, moving) {
+            if self.dropping(self.types.field(fields, i).ty, moving) {
                 return true;
             }
-            union = union || self.types.all.try_index(field).unwrap().kind == TypeInfo::UNION;
         }
         let drop = self.type_member(ty, "drop", 0);
-        if drop.is_none() || drop.unwrap().kind != Value::FUNCTION {
-            return false;
-        }
-        if !union || !self.patterned(drop.unwrap()) && !self.tree.resolving(self.tree.declarations.try_index(self.functions.try_index(drop.unwrap().id()).unwrap().declaration).unwrap().body) {
-            return true;
-        }
-        for i in 0..fields.count {
-            let field = self.types.field(fields, i).ty;
-            if self.types.all.try_index(field).unwrap().kind == TypeInfo::STRUCT && self.type_member(field, "cast", 0).is_some() {
-                return true;
-            }
-        }
-        false
+        drop.is_some() && drop.unwrap().kind == Value::FUNCTION && !self.patterned(drop.unwrap())
     }
 
     mut method& instance(of: usize, with: usize) -> usize {
@@ -2385,15 +2376,16 @@ impl Evaluator {
 
     mut method& stands(only: usize, scope: usize) -> bool {
         let next: usize = 1;
-        while next + 1 < self.tree.count(only) {
+        let held = true;
+        self.standing = true;
+        while held && next + 1 < self.tree.count(only) {
             let given = self.eval(self.tree.item(only, next), scope);
             let wanted = self.eval(self.tree.item(only, next + 1), scope);
-            if !same(self, given, wanted) {
-                return false;
-            }
+            held = same(self, given, wanted);
             next += 2;
         }
-        true
+        self.standing = false;
+        held
     }
 
     mut method& eval_call(call: Call, scope: usize, at: usize) -> Value {

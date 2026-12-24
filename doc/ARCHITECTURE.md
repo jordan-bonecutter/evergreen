@@ -83,7 +83,11 @@ the rest are abstract, so `Vec<T>::new` is verified once too.
 A trait such an `impl` claims belongs to the instances where its arguments
 stand, that instance of its own among them and the fully abstract one not;
 when the abstract instance is made, two impls of one trait that fix no
-parameter differently are refused.
+parameter differently are refused. An `impl` header's `where` is one more
+entry of the same list, the condition paired with `true`, so it stands
+where the condition evaluates to `true`; `needs_drop` of an abstract type
+answers there (it needs one unless `Copy` or said `!needs_drop`), so the
+members are swept in the abstract instance.
 
 ### A bound's member
 

@@ -107,6 +107,9 @@ impl Parser {
         if self.eat_word("for") {
             named = self.binary(UNION, false)?;
         }
+        while self.eat_word("where") {
+            self.bare_expr()?;
+        }
         if let ExprKind::Call(callee, _) = named.kind {
             named = *callee;
         }
