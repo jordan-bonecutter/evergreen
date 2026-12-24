@@ -391,7 +391,10 @@ lead back into the struct: it is held through a `&mut`, and a call refuses
 two references that reach it when one can write. So only the named fields
 are forgotten, with the struct's own pointers, which costs knowledge but
 never soundness: `for i in 0..self.left.len { grow(&mut self.right,
-self.left[i]); }` keeps `self.left.len`. A `shared` payload, a union written
+self.left[i]); }` keeps `self.left.len`. A call handed the pointer itself
+forgets only the fields its summary writes, so `for i in 0..self.slots.len
+{ self.note(self.slots[i]); }` keeps `self.slots.len` when `note` writes
+only `self.total`. A `shared` payload, a union written
 in the body, a write through any other pointer, or a second pointer
 variable, and the whole struct is forgotten.
 

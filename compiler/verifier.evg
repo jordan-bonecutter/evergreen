@@ -2817,7 +2817,7 @@ impl Verifier {
         self.borrows.spilled.clear();
     }
 
-    method& confines(start: usize, at: usize, place: Place, offset: usize, size: usize, wipes: &mut Vec(Wipe)) -> bool {
+    method& confines(start: usize, at: usize, place: Place, offset: usize, size: usize, words: usize, wipes: &mut Vec(Wipe)) -> bool {
         let insts = &self.lowering.program.routines.try_index(self.current).unwrap().insts;
         let back = at;
         let open = self.moving();
@@ -2835,8 +2835,18 @@ impl Verifier {
             open = size != FAR && !inst.opens() && inst.kind != Inst::END && inst.kind != Inst::ELSE;
         }
         let fits = !open && size != FAR && place.offset == 0 && self.moving() && !self.exposed.try_index(place.slot).unwrap().shared && (wipes.len == 0 || wipes[0].region == place.slot);
-        if fits {
+        if fits && words == usize::MAX {
             wipes.push(Wipe { region: place.slot, from: offset, to: offset + size });
+        } else if fits {
+            wipes.push(Wipe { region: place.slot, from: offset, to: offset });
+            let step = self.borrows.word_size;
+            for word in 0..64 {
+                let from = word * step;
+                if (words >> word) & 1 != 0 && from < size {
+                    let to = if word == 63 { size } else { (from + step).min(size) };
+                    wipes.push(Wipe { region: place.slot, from: offset + from, to: offset + to });
+                }
+            }
         }
         fits
     }
@@ -2844,7 +2854,7 @@ impl Verifier {
     mut method& reaching(start: usize, at: usize, inst: Inst, wipes: &mut Vec(Wipe)) -> usize {
         if inst.kind == Inst::STORE {
             self.spill(self.spot(inst.pointer), self.lowering.evaluator.types.pointer_size);
-            return if self.confines(start, at, inst.pointer, inst.offset, inst.size, wipes) { STORED } else { SPILLED };
+            return if self.confines(start, at, inst.pointer, inst.offset, inst.size, usize::MAX, wipes) { STORED } else { SPILLED };
         }
         if inst.kind != Inst::CALL && inst.kind != Inst::OP {
             return CALM;
@@ -2862,7 +2872,7 @@ impl Verifier {
             }
             if far && written && pointer {
                 self.spill(self.spot(argument.place), self.lowering.evaluator.types.pointer_size);
-                reached = if reached != SPILLED && self.confines(start, at, argument.place, 0, self.reach(self.lowering.pointee(argument.ty)), wipes) { STORED } else { SPILLED };
+                reached = if reached != SPILLED && self.confines(start, at, argument.place, 0, self.reach(self.lowering.pointee(argument.ty)), self.borrows.words(inst.number, i), wipes) { STORED } else { SPILLED };
             } else if far && written {
                 self.handed(self.spot(argument.place), argument.ty);
                 reached = SPILLED;
