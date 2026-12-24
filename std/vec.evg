@@ -6,6 +6,7 @@ use std::alloc::resize;
 use std::alloc::vacate;
 use std::fnv::BASIS;
 use std::fnv::PRIME;
+use std::leaked::Leaked;
 use std::mem::fill;
 use std::mem::replace;
 use std::radix::radix_sorter;
@@ -309,6 +310,32 @@ impl<T> Vec<T> {
         }
         items
     };
+
+    mut method& part() -> Leaked<T> where self.capacity != 0 ensures result.len == old(self.len) {
+        let capacity = self.capacity;
+        let len = self.len;
+        update self.length_fits with {} by {
+            update self.empty_is_null with {} by {
+                update self.initialized_up_to_length with {} by {
+                    let data = self.data as owned(array_head(T | (), n: ideal capacity));
+                    self.data = ();
+                    self.capacity = 0;
+                    self.len = 0;
+                    Leaked<T> { capacity: capacity, len: len, data: data }
+                }
+            }
+        }
+    }
+
+    method leak() -> Leaked<T> ensures result.len == old(self.len) {
+        let items = self;
+        items.reserve(1);
+        items.part()
+    }
+
+    fn adopt(kept: Leaked<T>) -> Self ensures result.len == kept.len {
+        Self { capacity: kept.capacity, len: kept.len, data: kept.data, alloc: Global {} }
+    }
 
     mut method& take() -> Self {
         replace(Self)(self, Self::new())

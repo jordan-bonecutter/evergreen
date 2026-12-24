@@ -175,7 +175,7 @@ impl Evaluator {
         if file.is_none() {
             self.fail(at, "cannot read {path}");
         }
-        let text = file.unwrap().leak();
+        let text = file.unwrap().leak().as_str();
         let start = self.sources.add(path, text);
         let lexer = Lexer { sources: &self.sources, text: text, start: start, tokens: Vec(Token)::new() };
         lexer.all();
@@ -431,7 +431,7 @@ impl Evaluator {
         let info = *self.types.all.try_index(own.unwrap().id()).unwrap();
         if info.abstract {
             let made = TypeInfo::new(TypeInfo::MADE);
-            made.name = "{info.name}::{name}".leak();
+            made.name = "{info.name}::{name}".leak().as_str();
             made.abstract = true;
             made.scope = info.scope;
             let id = self.types.add(made);
@@ -541,7 +541,7 @@ impl Evaluator {
 
     mut method& enter(directory: str, name: str, at: usize) -> Option(Value) {
         let inner = join(directory, name);
-        let file = "{inner}.evg".leak();
+        let file = "{inner}.evg".leak().as_str();
         if self.modules.contains(&file) || is_file(file) {
             return Option(Value)::some(Value::module(self.load(file, at)));
         }
@@ -665,7 +665,7 @@ impl Evaluator {
         while inner != 0 {
             let next: usize = 0;
             while next < self.bounding.len {
-                let wanted = *self.bounding.try_index(next + 2).unwrap();
+                let wanted = self.backing(id, *self.bounding.try_index(next + 2).unwrap(), name, at);
                 if *self.bounding.try_index(next).unwrap() == inner && *self.bounding.try_index(next + 1).unwrap() == id && wanted != trait && self.sub_member(id, wanted, name, at).is_some() {
                     if trait != 0 {
                         return Option(Value)::none();
@@ -677,6 +677,13 @@ impl Evaluator {
             inner = self.scopes.all.try_index(inner).unwrap().parent;
         }
         if trait == 0 { Option(Value)::none() } else { self.sub_member(id, trait, name, at) }
+    }
+
+    mut method& backing(id: usize, trait: usize, name: str, at: usize) -> usize {
+        if self.sub_member(id, trait, name, at).is_some() {
+            return trait;
+        }
+        self.recall(id, trait).or(trait)
     }
 
     mut method& choose(scope: usize, id: usize, trait: usize) {
@@ -742,7 +749,7 @@ impl Evaluator {
     mut method& elsewhere(id: usize, name: str) -> str {
         let rivals = self.rivals(id, name);
         if rivals.len() != 0 {
-            return ": {rivals} each have one, so it is named through its trait, as in `{self.types.show(id)}::Trait::{name}`".leak();
+            return ": {rivals} each have one, so it is named through its trait, as in `{self.types.show(id)}::Trait::{name}`".leak().as_str();
         }
         let only = self.types.all.try_index(id).unwrap().only;
         for i in 0..self.tree.count(only) {
@@ -1012,7 +1019,7 @@ impl Evaluator {
         }
         let info = TypeInfo::new(TypeInfo::STRUCT);
         let name = self.tree.declarations.try_index(self.functions.try_index(function).unwrap().declaration).unwrap().name;
-        info.name = "fn {name}".leak();
+        info.name = "fn {name}".leak().as_str();
         info.state = TypeInfo::SIZED;
         let id = self.types.add(info);
         self.named.insert(id, function);
@@ -1047,7 +1054,7 @@ impl Evaluator {
         let rest = have.parameters.count - own;
         let packed = if want.parameters.count == 2 && rest != 1 { self.parameter(want, 1) } else { 0 };
         let members = self.types.all.try_index(packed).unwrap().of;
-        let same = want.result == have.result && (if packed == 0 { want.parameters.count == rest + 1 } else { self.packs(packed, rest) });
+        let same = want.result == have.result && (if packed == 0 { want.parameters.count == rest + 1 } else { self.packs(packed, rest) }) && (own == 0 || self.types.all.try_index(self.parameter(want, 0)).unwrap().kind != TypeInfo::REF || (self.named.get(&ty).is_some() && self.types.all.try_index(self.parameter(have, 0)).unwrap().kind == TypeInfo::REF));
         for i in 0..rest {
             same = same && self.takes(self.parameter(have, own + i), if packed == 0 { self.parameter(want, 1 + i) } else { *self.types.members.try_index(members + i).unwrap() });
         }
@@ -1084,10 +1091,10 @@ impl Evaluator {
             if !self.implements(of, wanted) {
                 self.fail(self.tree.declarations.try_index(declaration).unwrap().at, "`{self.tree.declarations.try_index(declaration).unwrap().name}` returns `impl {self.types.show(wanted)}`, and its body gives a `{self.types.show(of)}`, which does not implement it");
             }
-            name = (if i == 0 { "impl {self.types.show(wanted)}" } else { "{name} + {self.types.show(wanted)}" }).leak();
+            name = (if i == 0 { "impl {self.types.show(wanted)}" } else { "{name} + {self.types.show(wanted)}" }).leak().as_str();
             self.seals.push(wanted);
         }
-        self.types.all.try_index(made).unwrap().name = "{name} of {self.tree.declarations.try_index(declaration).unwrap().name}{self.applied_to(scope)}".leak();
+        self.types.all.try_index(made).unwrap().name = "{name} of {self.tree.declarations.try_index(declaration).unwrap().name}{self.applied_to(scope)}".leak().as_str();
         self.seals.push(0);
         self.sealed.insert(made, start);
         made
@@ -1154,7 +1161,48 @@ impl Evaluator {
         if function.is_some() {
             return self.calls(ty, *function.unwrap(), wanted);
         }
-        self.claimed(ty, wanted, false)
+        self.claimed(ty, wanted, false) || self.recalled(ty, wanted)
+    }
+
+    mut method& recalled(ty: usize, wanted: usize) -> bool {
+        let found = self.recall(ty, wanted).is_some();
+        if found {
+            self.adopted.push(Applied { of: wanted, with: ty });
+        }
+        found
+    }
+
+    mut method& lends(function: usize) -> bool {
+        let signature = self.signature(function);
+        signature.parameters.count != 0 && self.types.all.try_index(self.parameter(signature, 0)).unwrap().kind == TypeInfo::REF
+    }
+
+    mut method& recall(ty: usize, wanted: usize) -> Option(usize) {
+        let asked = self.required(wanted, ty);
+        if asked.is_none() || self.lends(asked.unwrap()) {
+            return Option(usize)::none();
+        }
+        let want = self.signature(asked.unwrap());
+        let claims = self.types.all.try_index(ty).unwrap().traits;
+        let scope = self.types.all.try_index(ty).unwrap().scope;
+        for i in 0..self.tree.count(claims) {
+            if self.tree.nodes.try_index(self.tree.item(claims, i)).unwrap().kind == UNARY {
+                continue;
+            }
+            let given = self.required(self.type_at(self.tree.item(claims, i), scope), ty);
+            if given.is_none() || !self.lends(given.unwrap()) {
+                continue;
+            }
+            let have = self.signature(given.unwrap());
+            let same = want.result == have.result && want.parameters.count == have.parameters.count;
+            for at in 1..usize::min(want.parameters.count, have.parameters.count) {
+                same = same && self.parameter(want, at) == self.parameter(have, at);
+            }
+            if same {
+                return Option(usize)::some(self.type_at(self.tree.item(claims, i), scope));
+            }
+        }
+        Option(usize)::none()
     }
 
     mut method& claimed(ty: usize, wanted: usize, denied: bool) -> bool {
@@ -1300,7 +1348,8 @@ impl Evaluator {
         if self.types.all.try_index(wanted).unwrap().kind != TypeInfo::TRAIT {
             self.error(self.at(bound), "`{self.types.show(wanted)}` is not a trait");
         } else if value.kind != Value::TYPE || !self.implements(value.id(), wanted) {
-            self.error(at, "`{self.shown(value)}` does not implement `{self.types.show(wanted)}`");
+            let once = value.kind == Value::TYPE && self.types.all.try_index(value.id()).unwrap().scope != 0 && self.named.get(&value.id()).is_some() && !self.lends(*self.named.get(&value.id()).unwrap());
+            self.error(at, "`{self.shown(value)}` does not implement `{self.types.show(wanted)}`{if once { "; its body moves a local out of the closure, so it is called once" } else { "" }}");
         } else if self.types.all.try_index(value.id()).unwrap().subs != 0 {
             self.choose(scope, value.id(), wanted);
         }
@@ -1401,7 +1450,7 @@ impl Evaluator {
 
     mut method& prelude_scope(at: usize) -> usize {
         if self.prelude == 0 {
-            self.prelude = self.load("{self.roots.core}/prelude.evg".leak(), at);
+            self.prelude = self.load("{self.roots.core}/prelude.evg".leak().as_str(), at);
         }
         self.prelude
     }
@@ -1549,7 +1598,7 @@ impl Evaluator {
     mut method& members(id: usize) -> Span {
         let info = *self.types.all.try_index(id).unwrap();
         for i in 0..info.count {
-            self.types.fields.push(Field { name: "{i}".leak(), ty: *self.types.members.try_index(info.of + i).unwrap(), offset: 0 });
+            self.types.fields.push(Field { name: "{i}".leak().as_str(), ty: *self.types.members.try_index(info.of + i).unwrap(), offset: 0 });
         }
         Span { start: self.types.fields.len - info.count, count: info.count }
     }
@@ -1967,7 +2016,7 @@ impl Evaluator {
             return true;
         }
         if kind == Value::BOOLEAN {
-            self.memo.words.push(value.truth() as usize);
+            self.memo.words.push(value.truth().into_usize());
             return true;
         }
         if kind == Value::LIST {
@@ -2031,7 +2080,7 @@ impl Evaluator {
         let generic = self.tree.declarations.try_index(declaration).unwrap().generic;
         let text = "{self.tree.declarations.try_index(declaration).unwrap().name}";
         if generic && base == end {
-            return text.leak();
+            return text.leak().as_str();
         }
         text.push(if generic { '<' } else { '(' });
         for i in base..end {
@@ -2041,7 +2090,7 @@ impl Evaluator {
             self.show(*self.pending.try_index(i).unwrap(), &mut text);
         }
         text.push(if generic { '>' } else { ')' });
-        text.leak()
+        text.leak().as_str()
     }
 
     mut method& call(id: usize, count: usize, at: usize) -> Value {
@@ -2074,6 +2123,13 @@ impl Evaluator {
         }
         if declaration.is_op {
             return self.error(at, "an ideal function needs a body");
+        }
+        if declaration.generic {
+            for i in base..self.pending.len {
+                if self.pending.try_index(i).unwrap().kind == Value::UNIT {
+                    *self.pending.try_index(i).unwrap() = Value::of_type(self.types.unit);
+                }
+            }
         }
         self.run(id, base, at)
     }
@@ -2749,6 +2805,17 @@ impl Evaluator {
             for j in 0..self.tree.count(claims) {
                 if self.tree.nodes.try_index(self.tree.item(claims, j)).unwrap().kind != UNARY {
                     self.unify(bound, self.type_at(self.tree.item(claims, j), home), scope, parameters);
+                }
+            }
+            let asked = *self.tree.nodes.try_index(bound).unwrap();
+            for j in 0..self.tree.count(claims) {
+                if asked.kind != CALL || !self.unsettled(bound, scope, parameters) || self.tree.nodes.try_index(self.tree.item(claims, j)).unwrap().kind == UNARY {
+                    continue;
+                }
+                let callee = self.eval(Call::of(&asked).callee, scope);
+                let given = self.required(self.type_at(self.tree.item(claims, j), home), ty);
+                if callee.kind == Value::FUNCTION && given.is_some() && self.lends(given.unwrap()) {
+                    self.unify_call(Call::of(&asked), callee.id(), given.unwrap(), 0, scope, parameters);
                 }
             }
         }

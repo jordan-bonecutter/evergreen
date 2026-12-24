@@ -253,6 +253,63 @@ its `String`s out of memory the arena has given back. The `where` that
 `Bump::allocate` would need, "this block dies before the arena", cannot be
 written, so a `trustme` there covers nothing.
 
+## Leaking
+
+`Vec<T>::leak()` consumes the vector and returns a `Leaked<T>`
+(`std/leaked.evg`): its capacity, length and `owned` items, with the
+vector's facts and no `drop`. It is proven: `part()` moves the pointer out
+of `data` and writes `()`, zero and zero in one `update` of the three facts,
+and the emptied vector's `drop` frees nothing. `Vec<T>::adopt(kept)` is the
+struct literal back. A `String`'s owner is `text.bytes.leak()`, and
+`Leaked<u8>::as_str()` lends it.
+
+**It depends on the allocator** by where it is written: `leak`, `part` and
+`adopt` are in `impl<T> Vec<T>`, so they exist for `Global` only, whose
+memory is never given back to the system. `Vec<u8, Scoped>::leak()` is
+refused (`tests/reject/leak_is_global`), and so is adopting into another
+allocator (`leak_adopted_elsewhere`). Nothing ties an owner to an allocator
+that ends: that is "What take5 lacks", 1.
+
+Refused, each with a test in `tests/reject/`: a `str` used after its owner
+was adopted (`leak_used_after_adopt`), returned past it
+(`leak_outlives_owner`) or kept beside it in a struct (`leak_owner_moved`);
+adopting or parting twice (`leak_adopted_twice`, `leak_parted_twice`); an
+owner that claims more written items or more room than it has
+(`leak_longer_than_written`, `leak_length_written`, `leak_room_forged`).
+
+**A `Leaked` cannot be let go.** It holds an `owned`, so a function that
+ends while holding one is refused (`leak_never_released`). It is adopted
+again, or held by a function that never returns. The one way to discard it
+is `std::mem::forget`, which works only because a store through a reference
+to a union drops nothing (board Q54).
+
+**Kept for good: `StaticStr`.** `Global::keep(leaked: Leaked<u8>) ->
+StaticStr` is the one `by {trustme}` of leaking: it consumes the owner and
+states that the global allocator never frees those bytes. A scoped allocator
+has no `keep`. `String::leak()` is `Global::keep(self.bytes.leak())`, proven,
+and exists for `String<Global>` only (`static_str_is_global`). A
+`StaticStr` (`std/static_str.evg`) is a `str`'s two fields with no owner and
+no lifetime: it is `Copy`, `as_str()` lends a `str` that borrows nothing, and
+it compares, hashes and prints as a `str` does. The compiler's made-up names
+and the Android font file use `.leak().as_str()`, because their tables hold
+literals, slices of the source and leaked names in one `str` field.
+
+Its fields are open, and a forged one is harmless: a struct literal borrows
+what its fields borrow, so `StaticStr { data: text.as_str().data, ... }` is
+held to `text` like the `str` it came from. Returning it, storing it through
+an argument or using it after `text` moves is refused
+(`static_str_forged_returned`, `static_str_forged_stored`,
+`static_str_owner_moved`), and so is a longer length
+(`static_str_length_forged`). A literal's fields borrow nothing, so a
+literal is one. What makes a `StaticStr` outlive everything is that nothing
+the checker tracks is behind it, which is also true of a literal `str`.
+
+What `keep` cannot check is that the `Leaked` came from `Global`: an owner
+built from another allocator's `Block` is accepted, as `Vec<u8>::adopt` and
+a `Vec` written as a struct literal accept it ("What take5 lacks", 1).
+
+`examples/ui/docs` needed no leak: its two `main`s hold the `String`s.
+
 ## Questions
 
 1. **The allocator on the pointer type.** Recommended: build README3's
@@ -281,6 +338,10 @@ written, so a `trustme` there covers nothing.
 5. **A trait for some instances.** Ruled and built: `impl<T> Drop for
    Vec<T>`, as README3 writes it, gives `Drop` to the `Global` instances
    only (`doc/BASICS.md`). `Vec` does not use it yet.
+
+6. **A reference that outlives its owner's place** (board Q45). Ruled:
+   the caller keeps an owner (`Leaked<T>`), or the bytes are kept for good
+   as a `StaticStr` by `Global::keep`, above.
 
 ## Not migrated
 

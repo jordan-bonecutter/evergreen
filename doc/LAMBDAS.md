@@ -70,6 +70,7 @@ included, stands for a struct that holds its captures and has the `fn` as its
 | the local | the closure holds |
 |---|---|
 | is never named again in the function after the `fn` | the local itself: it is moved in (a `Copy` one is copied) and the closure owns it |
+| is moved out by the body | the local itself, named again or not; the closure is called once |
 | is named again, is `Copy`, and the body only reads it | a copy, made where the `fn` stands |
 | is named again and the body only reads it | a `&const` to it |
 | is named again and the body assigns it, borrows it `&mut`, or calls a `mut method&` on it | a `&mut` to it |
@@ -130,9 +131,60 @@ When `seen` and `total` are read afterwards, `by` is copied and they are
 borrowed for writing, so after the call `total` is 6 and `seen` holds four
 items.
 
-A closure is called through `mut method& call`, so it may be called again,
-and its body cannot move a local out of it: `consume(values)` in the body is
-refused where it stands, whether the closure owns `values` or borrows it.
+A closure whose body moves nothing out is called through `mut method& call`,
+so it may be called again. One whose body moves a local out is called once:
+see below.
+
+## Called once
+
+```evg
+trait CallOnce<A, R> {
+    method call(argument: A) -> R;
+}
+```
+
+`std::call_once` holds it and the prelude makes it visible. Its `call` takes
+the callee itself, so a generic function that asks for `F: CallOnce<A, R>`
+can call its `f` at most once: a second `f(x)` is `` `f` is used after it was
+moved ``, and one in a loop is `` `f` is moved here, but the loop needs it
+again ``. `Option`'s and `Result`'s `map`, `map_error`, `and_then`, `or_else`
+and `or_with` ask for it, as does `std::async::one_of::choose`. An iterator's
+`map`, `filter` and `fold` call again and ask for `Call`.
+
+A body that uses an owning local by value (returns it, hands it to a
+function, calls a called-once closure) moves it out, and that decides three
+things:
+
+- the closure holds the local itself, named again or not: a later use of the
+  local is `` `listener` is used after it was moved ``, and a `fn` in a loop
+  that moves out a local made before the loop is refused as any move there;
+- its `call` takes the closure by value, so it is a `CallOnce` and not a
+  `Call`: given to a `Call` bound it is `` `fn` does not implement
+  `Call<usize, usize>`; its body moves a local out of the closure, so it is
+  called once ``;
+- as a local it is consumed by `f(x)`, and it cannot be called from behind a
+  reference.
+
+What it holds is dropped once on every path: a capture the body moved out
+belongs to whoever took it, the others are dropped when the body ends, and a
+closure that is never called drops them all when it is dropped. Moving one
+field of a capture out (`pair.first`) moves the capture in whole and drops
+the rest.
+
+```evg
+fn announced(listener: Listener) -> Result<Listener, String> {
+    listener.local_addr()
+        .map(fn(address: SocketAddr) -> Listener { print("listening on {address}\n"); listener })
+        .map_error(fn(error: IoError) -> String { "cannot tell the port: {error}" })
+}
+```
+
+What can be called again can be called once. A named function and a closure
+that moves nothing out implement every trait whose only bodiless member is a
+by-value `call` that fits, and so does a struct with an `impl Call<A, R> for
+It`, or with an `impl` of any trait whose only bodiless member is a `call`
+through a reference with the same argument and result. A struct that can
+only be called once writes `impl CallOnce<A, R> for It { method call(...) }`.
 
 What is a capture and what is not: a name is captured when it is a runtime
 local of the function the `fn` is written in. A parameter of an `ideal fn` is
