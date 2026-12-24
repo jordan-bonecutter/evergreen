@@ -494,7 +494,7 @@ parameters are machine numbers and the `if`s are ordinary conditions.
 
 ```evg
 fact held = typeof(*slot) == T by {trustme};
-fn replace(slot: &mut T, value: T) -> T by {trustme} { ... }
+fn release(memory: owned(array_head(u8 | (), n: ideal bytes)), bytes: usize) by {trustme} { ... }
 ```
 
 `trustme` proves anything, including false things. A trusted fact is
@@ -721,3 +721,26 @@ A proven program is correct if these are:
 - the compiler and its solver.
 
 Nothing else. No test is needed for a property that has a fact.
+
+An op's contract is its `where` and the lengths its parameters name: `to:
+&mut array_head(u8 | (), n: ideal count)` is an obligation at every call, as
+it is for a function. An op has no `ensures`. What an operation of the system
+leaves behind is promised by a `by {trustme}` function beside it in
+`platforms/`, so `grep -rn trustme platforms machines core` is what Evergreen
+assumes about the outside world:
+
+- `platform::system::read` (x86_64-linux, wasm32-wasi): the first `result`
+  bytes of the buffer are bytes, and the rest are as they were. That `result`
+  is no more than the room is not assumed: `std::fs::receive` checks it and
+  aborts.
+- `platform::system::argument` (x86_64-linux, wasm32-wasi): the system left a
+  count and that many pointers to texts that end in a zero byte and live as
+  long as the program.
+- wasm32-wasi only, where a system call takes a pointer in a struct or an
+  address as a number: `arguments` and `gather_arguments` (the words above,
+  fetched once into reserved memory), `write` and `open`.
+
+Not yet stated, so still believed where it is used: `reserve` gives the
+address of that many fresh bytes that are nobody else's (`std::alloc`'s
+`Global` builds on it), `storage` is 64 words of the program's own, and a
+path handed to `open` ends in a zero byte.
