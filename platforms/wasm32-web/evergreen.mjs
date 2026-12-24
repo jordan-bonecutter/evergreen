@@ -5,7 +5,7 @@ export async function run(program, root, host = globalThis) {
     const timers = new Map();
     const events = [];
     const decoder = new TextDecoder();
-    let memory, wake, event, field, line = '';
+    let memory, wake, event, field, body, line = '';
     const bytes = (at, len) => new Uint8Array(memory.buffer, at, len);
     const text = (at, len) => decoder.decode(bytes(at, len));
     const deliver = (happened) => {
@@ -64,6 +64,10 @@ export async function run(program, root, host = globalThis) {
             forget(node);
         },
         listen: (id, name, len) => nodes.get(id).addEventListener(text(name, len), deliver),
+        reveal(id) {
+            const node = nodes.get(id);
+            Promise.resolve().then(() => node.scrollIntoView({ block: 'start' }));
+        },
         timer(id, milliseconds) {
             host.clearInterval(timers.get(id));
             timers.delete(id);
@@ -83,8 +87,29 @@ export async function run(program, root, host = globalThis) {
             return field.length;
         },
         event_read: (at, len) => bytes(at, len).set(field.subarray(0, len)),
+        request: new WebAssembly.Suspending(async (at, len) => {
+            try {
+                const response = await host.fetch(text(at, len));
+                body = new Uint8Array(await response.arrayBuffer());
+                return response.status;
+            } catch {
+                body = new Uint8Array();
+                return 0;
+            }
+        }),
+        body_len: () => body.length,
+        body_read: (at, len) => bytes(at, len).set(body.subarray(0, len)),
     };
-    const { instance } = await WebAssembly.instantiate(program, { web });
+    const { instance } = await instantiate(program, { web });
     memory = instance.exports.memory;
     return WebAssembly.promising(instance.exports._start)();
+}
+
+async function instantiate(program, imports) {
+    if (!(program instanceof Response)) return WebAssembly.instantiate(program, imports);
+    try {
+        return await WebAssembly.instantiateStreaming(program.clone(), imports);
+    } catch {
+        return WebAssembly.instantiate(await program.arrayBuffer(), imports);
+    }
 }

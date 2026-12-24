@@ -1,0 +1,72 @@
+use declaration::is_word;
+use message::Message;
+use std::ui::node::Node;
+
+type Html = Node<Message>;
+
+fn painted(class: str, signature: str, name: str) -> Html {
+    let pre = if class.len == 0 { Html::new("pre") } else { Html::new("pre").attribute("class", "{class}") };
+    let plain = String::new();
+    let named = name.len == 0;
+    let at: usize = 0;
+    while at < signature.len {
+        let end = word_end(signature, at);
+        if end == at {
+            plain.push(signature.data[at]);
+            at += 1;
+        } else {
+            let word = signature.slice(at, end);
+            let colour = if !named && word == name { "n" } else if is_keyword(word) { "k" } else if is_type(word) { "t" } else { "" };
+            named = named || word == name;
+            if colour.len == 0 {
+                plain.push_str(word);
+            } else {
+                pre = flushed(pre, &mut plain).with(Html::span("{word}").attribute("class", "{colour}"));
+            }
+            at = end;
+        }
+    }
+    flushed(pre, &mut plain)
+}
+
+fn flushed(pre: Html, plain: &mut String) -> Html {
+    if plain.len() == 0 {
+        return pre;
+    }
+    let run = Html::span(plain.copy());
+    plain.clear();
+    pre.with(run)
+}
+
+fn word_end(text: str, at: usize) -> usize ensures at <= text.len => at <= result && result <= text.len {
+    if at >= text.len {
+        return at;
+    }
+    let end = at;
+    fact inside = at <= end && end <= text.len;
+    while end < text.len && is_word(text.data[end]) {
+        end += 1;
+    }
+    end
+}
+
+fn is_keyword(word: str) -> bool {
+    for keyword in "fn ideal method mut type struct trait impl pattern where ensures fact prop lemma const use self Self result old forall exists typeof as by trustme owned shared update with if else return never infer for in let match is".split(' ') {
+        if keyword == word {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_type(word: str) -> bool {
+    if word.len > 0 && word.data[0] >= 'A' && word.data[0] <= 'Z' {
+        return true;
+    }
+    for name in "u8 u16 u32 u64 i8 i16 i32 i64 usize isize f32 f64 bool str".split(' ') {
+        if name == word {
+            return true;
+        }
+    }
+    false
+}

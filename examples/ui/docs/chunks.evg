@@ -1,0 +1,64 @@
+use std::iterator::Iterator;
+
+type Chunks = struct {
+    text: str;
+    at: usize;
+    indent: usize;
+};
+
+impl Chunks {
+    fn of(text: str, indent: usize) -> Self {
+        Self { text: text, at: 0, indent: indent }
+    }
+}
+
+impl Iterator for Chunks {
+    type Item = str;
+
+    mut method& next() -> Option(str) {
+        let from = chunk_start(self.text, self.at, self.indent);
+        if from == self.text.len {
+            self.at = from;
+            return Option(str)::none();
+        }
+        let to = chunk_start(self.text, line_after(self.text, from), self.indent);
+        self.at = to;
+        Option(str)::some(self.text.slice(from, to).trim())
+    }
+}
+
+fn line_after(text: str, at: usize) -> usize ensures result <= text.len && (at < text.len => at < result) {
+    if at >= text.len {
+        return text.len;
+    }
+    let found = text.after(at).find('\n');
+    if found.present {
+        return at + found.unwrap() + 1;
+    }
+    text.len
+}
+
+fn chunk_start(text: str, at: usize, indent: usize) -> usize ensures result <= text.len && (at <= text.len => at <= result) {
+    if at >= text.len {
+        return text.len;
+    }
+    let line = at;
+    fact inside = at <= line && line <= text.len;
+    while line < text.len && !starts(text, line, indent) {
+        line = line_after(text, line);
+    }
+    line
+}
+
+fn starts(text: str, line: usize, indent: usize) -> bool {
+    if indent >= text.len || line >= text.len - indent {
+        return false;
+    }
+    for at in line..line + indent {
+        if text.data[at] != ' ' {
+            return false;
+        }
+    }
+    let first = text.data[line + indent];
+    (first >= 'a' && first <= 'z') || (first >= 'A' && first <= 'Z') || first == '&' || first == '#'
+}
