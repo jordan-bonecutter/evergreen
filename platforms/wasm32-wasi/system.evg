@@ -4,6 +4,7 @@ use machine::memory::PAGE;
 use machine::memory::grow_memory;
 use platform::buffer::Buffer;
 use platform::platform::*;
+use std::slice::Slice;
 
 const READ = 0;
 const CREATE = 9;
@@ -18,16 +19,18 @@ const WORD = 4;
 fn args_sizes_get(count: &mut usize, size: &mut usize) -> isize
     = stack_op(call(ARGS_SIZES_GET));
 
-fn args_get(pointers: &mut array_head(usize), text: &mut array_head(u8 | ())) -> isize
+fn args_get(pointers: usize, text: usize) -> isize
     = stack_op(call(ARGS_GET));
 
-fn fd_write(fd: isize, buffers: &Buffer, count: usize, written: &mut usize) -> isize
+fn fd_write(fd: isize, buffers: &str, count: usize, written: &mut usize) -> isize
+    where count == 1
     = stack_op(call(FD_WRITE));
 
 fn fd_read(fd: isize, buffers: &Buffer, count: usize, filled: &mut usize) -> isize
+    where count == 1
     = stack_op(call(FD_READ));
 
-fn path_open(directory: isize, lookup: usize, path: &array_head(u8), len: usize, flags: isize, rights: u64, inherited: u64, status: usize, file: &mut isize) -> isize
+fn path_open(directory: isize, lookup: usize, path: &const array_head(u8, n: ideal len), len: usize, flags: isize, rights: u64, inherited: u64, status: usize, file: &mut isize) -> isize
     = stack_op(call(PATH_OPEN));
 
 fn fd_close(fd: isize) -> isize
@@ -56,10 +59,14 @@ fn monotonic() -> u64 {
     clock(1)
 }
 
-fn storage() -> &mut array(usize, 64)
+fn storage_start() -> usize
     = stack_op(constant(STORAGE, 4));
 
-fn argument_cache() -> &mut array(usize, 1)
+fn storage() -> &mut array(usize, 64) by {trustme} {
+    storage_start() as &mut array(usize, 64)
+}
+
+fn argument_cache_start() -> usize
     = stack_op(constant(ARGUMENTS, 4));
 
 fn reserve(bytes: usize) -> usize {
@@ -67,35 +74,52 @@ fn reserve(bytes: usize) -> usize {
     if before == usize::MAX { 0 } else { before * PAGE }
 }
 
-fn arguments() -> &array_head(usize) by {trustme} {
-    let cache = argument_cache();
-    if cache[0] == 0 {
-        cache[0] = gather_arguments();
-    }
-    cache[0] as &array_head(usize)
-}
-
-fn gather_arguments() -> usize by {trustme} {
+fn gather(cache: &mut array(usize, 2)) {
     let count: usize = 0;
     let size: usize = 0;
     args_sizes_get(&mut count, &mut size);
-    let words = reserve(WORD * (1 + count) + size) as &mut array_head(usize);
-    words[0] = count;
-    args_get(&mut words[1] as &mut array_head(usize), &mut words[1 + count] as &mut array_head(u8 | ()));
-    words as usize
+    let block = reserve(WORD * count + size);
+    if block == 0 {
+        return;
+    }
+    args_get(block, block + WORD * count);
+    cache[0] = block;
+    cache[1] = count;
 }
 
-fn argument(index: usize) -> Option(str) by {trustme} {
-    let words = arguments();
-    if index >= words[0] {
-        return Option(str)::none();
+fn arguments() -> Slice<&const u8> by {trustme} {
+    let cache = argument_cache_start() as &mut array(usize, 2);
+    if cache[0] == 0 {
+        gather(cache);
     }
-    let text = words[1 + index] as &array_head(u8);
+    Slice<&const u8> { data: cache[0] as &const array_head(&const u8), len: cache[1] }
+}
+
+fn text(index: usize) -> str by {trustme} {
+    let all = arguments();
+    if index >= all.len {
+        return "";
+    }
+    let bytes = all.data[index] as &const array_head(u8);
     let len: usize = 0;
-    while text[len] != 0 {
+    while bytes[len] != 0 {
         len += 1;
     }
-    Option(str)::some(str { data: text, len: len })
+    str { data: bytes, len: len }
+}
+
+fn argument(index: usize) -> Option(str) {
+    if index >= arguments().len {
+        return Option(str)::none();
+    }
+    Option(str)::some(text(index))
+}
+
+fn raw_read(fd: isize, buffer: &mut array_head(u8 | (), n: ideal count), count: usize) -> isize {
+    let target = Buffer { data: buffer, len: count };
+    let filled: usize = 0;
+    let error = fd_read(fd, &target, 1, &mut filled);
+    if error != 0 { -error } else { filled as isize }
 }
 
 fn read(fd: isize, buffer: &mut array_head(u8 | (), n: ideal count), count: usize) -> isize
@@ -103,27 +127,20 @@ fn read(fd: isize, buffer: &mut array_head(u8 | (), n: ideal count), count: usiz
     ensures forall(i: Integer) where 0 <= i && result <= i && i < count { typeof(buffer[i]) == old(typeof(buffer[i])) }
     by {trustme}
 {
-    let target = Buffer { address: buffer as usize, len: count };
-    let filled: usize = 0;
-    let error = fd_read(fd, &target, 1, &mut filled);
-    if error != 0 { -error } else { filled as isize }
+    raw_read(fd, buffer, count)
 }
 
-fn write(fd: isize, buffer: &array_head(u8, n: ideal count), count: usize) -> isize by {trustme} {
-    let source = Buffer { address: buffer as usize, len: count };
+fn write(fd: isize, buffer: &array_head(u8, n: ideal count), count: usize) -> isize {
+    let source = str { data: buffer, len: count };
     let written: usize = 0;
     let error = fd_write(fd, &source, 1, &mut written);
     if error != 0 { -error } else { written as isize }
 }
 
-fn open(path: &array_head(u8), flags: isize, mode: isize) -> isize by {trustme} {
-    let len: usize = 0;
-    while path[len] != 0 {
-        len += 1;
-    }
+fn open(path: &const array_head(u8, n: ideal len), len: usize, flags: isize, mode: isize) -> isize where 1 <= len && path[len - 1] == 0 {
     let rights: u64 = if flags == CREATE { MAY_WRITE } else { MAY_READ };
     let file: isize = 0;
-    let error = path_open(PREOPENED, FOLLOW_LINKS, path, len, flags, rights, rights, 0, &mut file);
+    let error = path_open(PREOPENED, FOLLOW_LINKS, &path[0..len - 1], len - 1, flags, rights, rights, 0, &mut file);
     if error != 0 { -error } else { file }
 }
 

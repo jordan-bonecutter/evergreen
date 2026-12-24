@@ -5,6 +5,7 @@ use machine::types::*;
 use platform::elf::INITIAL_STACK;
 use platform::elf::RUNTIME;
 use platform::timespec::Timespec;
+use std::slice::Slice;
 
 ideal fn initial_stack(result: Register) -> list(Byte) {
     mov_ri(result, INITIAL_STACK) ++ load(result, result, 0, 8)
@@ -18,22 +19,38 @@ const READ = 0;
 const CREATE = 0x241;
 const DIRECTORY = 0x10000;
 
-fn arguments() -> &array_head(usize) = register_op(initial_stack);
+fn stack_start() -> usize = register_op(initial_stack);
 
-fn argument(index: usize) -> Option(str) by {trustme} {
-    let words = arguments();
-    if index >= words[0] {
-        return Option(str)::none();
-    }
-    let text = words[1 + index] as &array_head(u8);
-    let len: usize = 0;
-    while text[len] != 0 {
-        len += 1;
-    }
-    Option(str)::some(str { data: text, len: len })
+fn arguments() -> Slice<&const u8> by {trustme} {
+    let words = stack_start() as &const array_head(usize);
+    Slice<&const u8> { data: &words[1] as &const array_head(&const u8), len: words[0] }
 }
 
-fn storage() -> &mut array(usize, 64) = register_op(runtime);
+fn text(index: usize) -> str by {trustme} {
+    let all = arguments();
+    if index >= all.len {
+        return "";
+    }
+    let bytes = all.data[index] as &const array_head(u8);
+    let len: usize = 0;
+    while bytes[len] != 0 {
+        len += 1;
+    }
+    str { data: bytes, len: len }
+}
+
+fn argument(index: usize) -> Option(str) {
+    if index >= arguments().len {
+        return Option(str)::none();
+    }
+    Option(str)::some(text(index))
+}
+
+fn runtime_start() -> usize = register_op(runtime);
+
+fn storage() -> &mut array(usize, 64) by {trustme} {
+    runtime_start() as &mut array(usize, 64)
+}
 
 fn raw_read(fd: isize, buffer: &mut array_head(u8 | (), n: ideal count), count: usize) -> isize
     = register_op(system_call(0), operands: [RDI, RSI, RDX], result: RAX, clobbers: [RCX, R11]);
@@ -49,17 +66,22 @@ fn read(fd: isize, buffer: &mut array_head(u8 | (), n: ideal count), count: usiz
 fn write(fd: isize, buffer: &array_head(u8, n: ideal count), count: usize) -> isize
     = register_op(system_call(1), operands: [RDI, RSI, RDX], result: RAX, clobbers: [RCX, R11]);
 
-fn open(path: &array_head(u8), flags: isize, mode: isize) -> isize
+fn raw_open(path: usize, flags: isize, mode: isize) -> isize
     = register_op(system_call(2), operands: [RDI, RSI, RDX], result: RAX, clobbers: [RCX, R11]);
+
+fn open(path: &const array_head(u8, n: ideal len), len: usize, flags: isize, mode: isize) -> isize
+    where 1 <= len && path[len - 1] == 0
+    by {trustme}
+{
+    raw_open(path as usize, flags, mode)
+}
 
 fn close(fd: isize) -> isize
     = register_op(system_call(3), operands: [RDI], result: RAX, clobbers: [RCX, R11]);
 
 fn mmap(address: usize, length: usize, protection: isize, flags: isize, fd: isize, offset: isize) -> isize
+    where address == 0
     = register_op(system_call(9), operands: [RDI, RSI, RDX, R10, R8, R9], result: RAX, clobbers: [RCX, R11]);
-
-fn munmap(address: usize, length: usize) -> isize
-    = register_op(system_call(11), operands: [RDI, RSI], result: RAX, clobbers: [RCX, R11]);
 
 fn pipe(ends: &mut array(i32, 2)) -> isize
     = register_op(system_call(22), operands: [RDI], result: RAX, clobbers: [RCX, R11]);
@@ -71,6 +93,7 @@ fn fork() -> isize
     = register_op(system_call(57), operands: [], result: RAX, clobbers: [RCX, R11]);
 
 fn wait4(child: isize, status: &mut i32, options: isize, usage: usize) -> isize
+    where usage == 0
     = register_op(system_call(61), operands: [RDI, RSI, RDX, R10], result: RAX, clobbers: [RCX, R11]);
 
 fn getrandom(buffer: &mut array_head(u8, n: ideal count), count: usize, flags: usize) -> isize

@@ -183,8 +183,7 @@ each(fn(value: usize) { seen.push(value); total += value; }, 5);
 | `&T`, `&mut T`, `&const T` | borrows; see Perfect references |
 | `owned(T)` | a pointer that owns what it points at |
 | `shared(T)` | one of several pointers that own it together |
-| `array_head(T)` | the first of an unknown number of `T`s; only useful behind a pointer |
-| `array_head(T, n: ideal E)` | the first of `E` `T`s |
+| `array_head(T, n: ideal E)` | the first of `E` `T`s; only useful behind a pointer |
 | `array(T, n)` | `n` `T`s in place |
 | `()`, `never` | nothing; no value at all |
 
@@ -273,8 +272,10 @@ fn sum(data: &array_head(u8, n: ideal len), len: usize) -> usize
 Building the struct, writing either field and calling the function are
 obligations to keep the length true. Behind a union, as in
 `() | owned(array_head(T, n: ideal self.capacity))`, `a.data[i]` also has to
-prove the pointer is there. An `array_head` with no length is indexed only
-inside `by {trustme}`.
+prove the pointer is there. A parameter, a result and a field always say
+`n`. `as &array_head(T)` takes its length from what is cast; with nothing to
+take it from it is written only inside `by {trustme}`, where alone it is
+indexed.
 
 `&a[low..high]` points at an `array_head` of `high - low` items. The
 obligation is `low <= high` and `high` no more than the length:
@@ -828,6 +829,7 @@ and `abort` take a `str`.
 | `std::alloc` | `Allocator`: `try_allocate(bytes)`, `try_resize(old, wanted)`, `free(old)`, over a `Block` that holds its size; the first two return a `Result`, and `Vec` ends in `out of memory` on a failure. `Global`, the default, has no bytes. `make(T)(value)` puts a value behind an `owned(T)` and `unmake(T)(pointer)` takes it back. See `doc/ALLOCATORS.md` |
 | `std::io` | `print`, `eprint`, `panic` |
 | `std::fs`, `std::env` | `read_file(path)`, `argument(i)` |
+| `std::slice` | `Slice<T>`: a borrowed run and its length, `data` and `len` |
 | `std::zlib::zlib` | `compress(bytes) -> String`, `decompress(stream) -> Option(String)`: zlib streams (RFC 1950/1951) |
 | `std::zeroed` | `zeroed(count) -> Vec(u8)`: `count` zero bytes, written 16 at a time |
 | `std::crc32` | `crc32(bytes) -> u32`: the CRC-32 of zlib and PNG |
