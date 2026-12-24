@@ -1,3 +1,4 @@
+use homes::whole;
 use inst::Inst;
 use local_slot::LocalSlot;
 use place::Place;
@@ -7,13 +8,16 @@ use sized::Sized;
 
 type Locals = struct {
     slots: Vec(LocalSlot);
+    chained: Vec(usize);
+    copied: Vec(usize);
+    pinned: Vec(bool);
 };
 
 impl Locals {
     const NOTHING = usize::MAX;
 
     fn new() -> Self {
-        Self { slots: Vec(LocalSlot)::new() }
+        Self { slots: Vec(LocalSlot)::new(), chained: Vec(usize)::new(), copied: Vec(usize)::new(), pinned: Vec(bool)::new() }
     }
 
     mut method& loosen(slot: usize) {
@@ -26,7 +30,9 @@ impl Locals {
             let incoming = routine.slots.index(slot).incoming.is_some();
             self.slots.push(LocalSlot { written: incoming as usize, loose: incoming, wide: incoming, behind: Place { slot: slot, offset: 0 }, base: NOTHING });
         }
-        let chained = false;
+        self.chained.clear();
+        self.copied.clear();
+        self.pinned = Vec(bool)::filled(false, routine.slots.len);
         for at in 0..routine.insts.len {
             let inst = routine.insts.index(at);
             let kind = inst.kind;
@@ -39,6 +45,9 @@ impl Locals {
             } else if kind == Inst::OP || kind == Inst::CALL {
                 for i in 0..inst.count {
                     self.loosen(arguments.try_index(inst.list + i).unwrap().place.slot);
+                }
+                if inst.size != 0 && !whole(inst.size) {
+                    *self.pinned.try_index(inst.to.slot).unwrap() = true;
                 }
             } else if kind == Inst::LOAD || kind == Inst::STORE {
                 let behind = self.slots.try_index(inst.pointer.slot).unwrap().behind;
@@ -55,7 +64,14 @@ impl Locals {
                 let target = self.slots.try_index(inst.to.slot).unwrap();
                 target.behind = Place { slot: local.slot, offset: local.offset + inst.offset };
                 target.base = inst.pointer.slot;
-                chained = true;
+                self.chained.push(inst.to.slot);
+            } else if kind == Inst::COPY && self.slots.try_index(inst.from.slot).unwrap().behind.slot != inst.from.slot && inst.to.offset == 0 && inst.from.offset == 0 && self.slots.try_index(inst.to.slot).unwrap().written == 1 && inst.size == routine.slots.try_index(inst.from.slot).unwrap().size && inst.size == routine.slots.try_index(inst.to.slot).unwrap().size {
+                let local = self.slots.try_index(inst.from.slot).unwrap().behind;
+                let target = self.slots.try_index(inst.to.slot).unwrap();
+                target.behind = local;
+                target.base = inst.from.slot;
+                self.chained.push(inst.to.slot);
+                self.copied.push(inst.to.slot);
             } else if kind == Inst::ELEMENT || kind == Inst::OFFSET {
                 self.loosen(inst.pointer.slot);
                 self.loosen(inst.from.slot);
@@ -66,17 +82,30 @@ impl Locals {
                 self.loosen(inst.pointer.slot);
             }
         }
-        if !chained {
-            return;
+        for k in 0..self.chained.len {
+            let slot = *self.chained.try_index(k).unwrap();
+            if *self.pinned.try_index(self.slots.try_index(slot).unwrap().behind.slot).unwrap() {
+                self.loosen(slot);
+            }
         }
-        for slot in 0..self.slots.len {
-            if self.slots[slot].base != NOTHING && (self.slots[slot].loose || !self.reaches(slot)) {
-                let at = self.slots[slot].base;
+        for k in 0..self.chained.len {
+            let slot = *self.chained.try_index(k).unwrap();
+            if self.slots.try_index(slot).unwrap().loose || !self.reaches(slot) {
+                let at = self.slots.try_index(slot).unwrap().base;
                 while at != NOTHING {
                     let link = self.slots.try_index(at).unwrap();
                     link.loose = true;
                     at = link.base;
                 }
+            }
+        }
+        for k in 0..self.copied.len {
+            let slot = *self.copied.try_index(k).unwrap();
+            let at = self.slots.try_index(slot).unwrap().base;
+            while at != NOTHING && !self.slots.try_index(slot).unwrap().loose {
+                let link = self.slots.try_index(at).unwrap();
+                self.slots.try_index(slot).unwrap().loose = link.loose;
+                at = link.base;
             }
         }
     }
@@ -100,19 +129,21 @@ impl Locals {
     method& rewrite(routine: &mut Routine) {
         let kept: usize = 0;
         for at in 0..routine.insts.len {
-            let inst = routine.insts[at];
-            if (inst.kind == Inst::ADDRESS || inst.kind == Inst::OFFSET) && self.direct(inst.to) {
+            let inst = routine.insts.index(at);
+            let kind = inst.kind;
+            if (kind == Inst::ADDRESS || kind == Inst::OFFSET || (kind == Inst::COPY && self.slots.try_index(inst.to.slot).unwrap().base != NOTHING)) && self.direct(inst.to) {
                 continue;
             }
-            if (inst.kind == Inst::LOAD || inst.kind == Inst::STORE) && self.direct(inst.pointer) {
+            if (kind == Inst::LOAD || kind == Inst::STORE) && self.direct(inst.pointer) {
                 let local = self.slots.try_index(inst.pointer.slot).unwrap().behind;
                 let place = Place { slot: local.slot, offset: local.offset + inst.offset };
-                let copy = if inst.kind == Inst::LOAD { Inst::copy(inst.to, place, inst.size) } else { Inst::copy(place, inst.from, inst.size) };
+                let copy = if kind == Inst::LOAD { Inst::copy(inst.to, place, inst.size) } else { Inst::copy(place, inst.from, inst.size) };
                 copy.ty = inst.ty;
                 copy.at = inst.at;
-                inst = copy;
+                *routine.insts.try_index(kept).unwrap() = copy;
+            } else if kept != at {
+                *routine.insts.try_index(kept).unwrap() = routine.insts[at];
             }
-            *routine.insts.try_index(kept).unwrap() = inst;
             kept += 1;
         }
         routine.insts.truncate(kept);

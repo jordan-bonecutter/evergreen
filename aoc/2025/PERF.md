@@ -106,6 +106,10 @@ the day's `evg/main.evg`; "run" is the program on `input.txt`.
 | perf-guard run 23 | the sweep reads instructions in place and revisits only the writes it skipped; a routine's returns are found from its end (91c28d40), same output | 5,859 | -0.7% on the same source (5,891.8 -> 5,853.1) |
 | perf-guard run 23 | merged with take5 ee53af5f (jank guard 13) | 5,868 | 0 on the same source (5,853.6) |
 | perf-guard run 23 | a jump landing on an unconditional branch takes the branch's target, and the branch is left out when nothing falls into it (f29c967d) | 5,869 | -0.06% on the same source (5,853.6 -> 5,850.3) |
+| perf-guard run 24 | base (take5 56f240dd) | 5,868 | |
+| perf-guard run 24 | a copy of 16 bytes or more through the frame moves 16 bytes at a time through a spare vector register, 32 on x86_64/v3 (e70e5083) | 5,580 | -4.9% on the same source (5,870.9 -> 5,580.5) |
+| perf-guard run 24 | a whole-width copy of a pointer to a local is followed like an offset of zero, except into a local a call writes whole (ad491f11) | 5,593 | 0 on the same source (5,580.5 -> 5,581.1) |
+| perf-guard run 24 | a once-called routine whose one caller is spliced into a loop is spliced with it (ac6b6254) | 5,593 | -0.05% on the same source (5,581.1 -> 5,578.1) |
 
 Where self-compile went on 2026-12-23, from 6,370 (c0112fd0) to 7,226
 (a20a402e), +13%: today's compiler compiles c0112fd0's source in 5,919,
@@ -892,6 +896,99 @@ Run 23, not reached: the three reverted day conversions and the pipeline
 compile cost against `sum_with`/`count_with`, day 9's leftovers, the python
 -6 zlib stream and the ray tracer.
 
+Run 24, struct copies (e70e5083). A struct that has no register home is
+copied through the frame: `load`, `store` and frame-to-frame `copy` moved it
+8 bytes at a time through a general register, so `v.push(*r)` of a 112-byte
+`Inst` was 14 loads and 14 stores into the temporary and 14 and 14 out of it
+(`copy_all` in the probe: 123 instructions, 56 of them the copy). Pieces of
+16 bytes or more now go through the first spare vector register (`movups`;
+`vmovups` of 32 bytes on x86_64/v3, from the machine's `block_size`), so the
+same copy is 7 + 7 and 7 + 7 (`*to = *from` of 112 bytes: 62 -> 34
+instructions). Sound: the spare float registers are never homes (homes start
+above `SPARE`) and hold nothing between instructions, and the order of the
+pieces is unchanged, so each copy reads and writes the same bytes as before.
+Same source -4.9%, the compiler 198KB smaller, day compiles -3 to -4%, ray
+tracer 2,635.5 -> 2,598.5M (now under run 19's 2,625M), JPEG -2.2 to -3.4%,
+zlib compress -0.4%, every day's run equal or faster (days 10 to 12 -0.4 to
+-0.6%). Cycles fall less than instructions (2,603 -> 2,561M).
+
+Run 24, copying straight from source to destination (patch, not merged:
+`pg24/moves.patch` with `pg24/partb/moves.evg` and `passage.evg`). A late
+pass on register machines turns `t = *(p + o)` whose `t` is written once, not
+address-taken and read only after it, into a `MOVE` at each `STORE` of `t`
+(and a narrower load at each copy out of `t`, at most one other reader keeps
+a load of its own): the move loads every piece into vector registers before
+storing any, so it is a memmove and overlap needs no argument. A reader is
+taken only when the walk from the load reaches it with no store, call or
+impure operation on any path, `p` unwritten, no loop opened after the load
+still open, and without leaving the load's own block or arm; back edges:
+every path to such a reader passes the load after the last entry to the
+construct that holds both, and loops between are walked whole. `copy_all`'s
+push becomes 14 moves; but the compiler has 44 such copies (most structs are
+already split into pieces), the pass costs 13.8M and saves 14.8M, same source
++4M, no run anywhere changes. Not merged.
+
+Run 24, localize (ad491f11). `pg23/locals.patch` made day 9 slower because
+`solve`'s `floor` (64 bytes, written whole by `Floor::around`'s call) cannot
+be split into pieces: once localized, each field read was a frame copy,
+where through the pointer `repeats` shared one load across the loop body.
+Splitting call results into pieces fixed that and made day 8 -4.5%, but cost
+the self-compile +0.7% and day 9 +2.9% (eight more slots fighting for
+registers); sharing repeated copies out of frame slots in `repeats` made day
+9 -0.15% but cost +11M. Merged instead: a pointer chain is not followed into
+a local that a call or operation writes whole with a non-word result (it
+stays behind its pointer). Soundness of the copy rule, back edges included:
+each link of the chain (`ADDRESS`, `OFFSET`, or the whole-width `COPY`) is
+the only write to its slot, so whenever a link has been written it holds the
+same address on every turn of every loop (a local's address is fixed for the
+activation); any other use of a link (a call, a store of it, a partial copy)
+loosens the whole chain; accesses past the local's size mark it `wide`; and
+a loosened copy loosens its bases before the rewrite, so a copy that stays
+never reads a dropped `ADDRESS` (`tests/localize_copied_pointer` crashes when
+that order is wrong). Generated programs: jank guard 12's sets (gu 240, go
+168, gc 80, gp 76, gm 20 of 21 as before) and 240 fresh `gen_alias.py`
+programs (seeds 24001, 24500; two refused by the checker for an untyped
+literal) agree on x86_64, x86_64/v3 and wasm32. Days 1, 5, 12 runs -2.0,
+-0.6, -1.5%, day 9 -0.06%, zlib compress -0.6%.
+
+Run 24, splicing through a closure (ac6b6254). A routine called once whose
+one caller is itself called once and is being spliced into a loop is now
+spliced with it, as if the call had been written in that loop; its own
+routine is then called by nothing. This puts `is_fresh` into day 5's
+`filter(..).count()` loop. Day 10 82.3 -> 78.8M, exprc compile -4.3%, eval
+-0.7%, every day's compile -0.1 to -0.3M, same source -3M.
+
+Run 24, pipelines (instructions per item on 100,000 items, including the
+push that builds the input): `filter(f).count()` 45.3 -> 40.7 against the
+loop's 38.7, `map(f).collect()` 60.1 against 51.1, `map(f).sum()` 48.1
+against 39.1, `find` 39.1 against 38.0. The chain is 47 against the ladder's
+39 (41 with the threading patch).
+
+Run 24, the day conversions against current take5. Day 5's
+`available.filter(closure).count()` runs 1.3984M against the template's
+1.3945M (+0.28%; +2.4% before ac6b6254): the `Filtered` lives in the frame
+because `Split::next` takes `&mut` of its first field, so the captured `&fresh`
+is reloaded each item. Day 6's two `iter().map(closure).sum()` run +1.35%:
+`VecIter::next`'s `Option` flag is stored and tested twice per item (`mov
+$1; test; jne; test; je`), the case the threading patch is for. Neither is
+committed; day 12 was not redone. Compile by phase, day 6 template ->
+pipeline: lowering and checking 42.5 -> 44.6M (the `Mapped` and `sum`
+instances, one per closure type), verifying 32.8 -> 33.0, the inline passes
+13.7 -> 14.1, emit 30.7 -> 31.5; total 119.7 -> 123.2M. Not cut.
+
+Run 24, threading (`pg23/threading23.patch` on run 24): same source +7.1M
+(+0.13%), 794 more lines net, chain 41, `map(f).collect()` still 60.1 per
+item: dropping unread ghost copies does not let it take the `Option` span.
+Not reduced; still a patch.
+
+Run 24, `--check`: on the tests it still nearly doubles the compile (31.2G
+-> 60.7G instructions), on the days +40% (1.75G -> 2.44G). verify now
+compiles the days (x86_64, and again for x86_64/v3) and the rattle examples
+with `--check`; the tests stay unchecked. verify takes 39 s.
+
+Run 24, not reached: day 9 (44 against rustc's 38 per neighbour), the python
+-6 zlib stream (131.8M), `pg23/deadstore.patch`.
+
 ## Days
 
 Compile / run, Evergreen.
@@ -949,6 +1046,7 @@ Compile / run, Evergreen.
 | take5 57838171 | 109 / 1.2 | 168 / 0.4 | 103 / 1.6 | 116 / 11.7 | 167 / 1.4 | 126 / 1.4 | 109 / 0.5 | 186 / 135 | 220 / 38.3 | 176 / 83.0 | 136 / 2.7 | 216 / 3.2 |
 | perf-guard run 22 | 109 / 1.1 | 168 / 0.4 | 103 / 1.6 | 116 / 11.7 | 167 / 1.4 | 126 / 1.4 | 110 / 0.5 | 186 / 135 | 220 / 38.3 | 176 / 83.0 | 136 / 2.7 | 216 / 3.2 |
 | perf-guard run 23 | 108 / 1.1 | 167 / 0.4 | 103 / 1.6 | 116 / 11.7 | 166 / 1.4 | 125 / 1.4 | 109 / 0.5 | 185 / 135 | 218 / 38.2 | 174 / 82.7 | 135 / 2.7 | 214 / 3.2 |
+| perf-guard run 24 | 105 / 1.1 | 162 / 0.4 | 99 / 1.6 | 111 / 11.7 | 160 / 1.4 | 120 / 1.4 | 105 / 0.5 | 179 / 135 | 210 / 38.2 | 167 / 78.8 | 130 / 2.7 | 206 / 3.1 |
 Day 8 went from 342 to 456 at 33d98d0 on purpose: the branch-free merge
 runs more instructions in fewer cycles (193M against 207M). At 2ef4dc75 it
 sorts with `sort_by_key`, a radix sort: 141M instructions and 67M cycles
@@ -1001,6 +1099,7 @@ the ray tracer renders stairs 32x18.
 | perf-guard run 21 | 2,636 | 719 | 142 | 132 | 2,185 | 1,633 |
 | perf-guard run 22 | 2,636 | 719 | 142 | 132 | 2,185 | 1,633 |
 | perf-guard run 23 | 2,636 | 719 | 142 | 132 | 2,180 | 1,631 |
+| perf-guard run 24 | 2,599 | 712 | 142 | 132 | 2,087 | 1,619 |
 
 ## Day 9 against rustc
 
@@ -1124,4 +1223,5 @@ Where the frame traffic comes from is in `doc/ARCHITECTURE.md`.
 | perf-guard run 21 | 313.9 | 393.2 | 402.0 |
 | perf-guard run 22 | 313.9 | 393.2 | 402.0 |
 | perf-guard run 23 | 313.9 | 393.2 | 402.0 |
+| perf-guard run 24 | 307.0 | 386.4 | 388.4 |
 | cjpeg | 98.7 | 168.6 | 143.8 |
