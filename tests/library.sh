@@ -4,7 +4,7 @@ set -o pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 EVG=${EVG:-build/stage2}
 WIDE='/std/jpeg/(colour32|packing|ycc32)\.evg$'
-LINUX='/std/(net|async|http)/'
+LINUX='/std/(net|async|http)/|/std/mapped_memory\.evg$'
 narrowest() {
 	local path=$1
 	while [ -d "$PWD/platforms/$path" ]; do
