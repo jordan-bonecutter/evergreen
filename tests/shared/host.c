@@ -9,7 +9,32 @@ struct table {
 	long (*sort)(int *, long);
 	int (*format)(char *, long);
 	long (*length)(const char *);
+	long (*through)(struct table *);
+	double (*fake)(void);
+	long (*sum)(long, long, long, long, long, long);
+	float (*half)(long, long, long);
+	void (*keep)(long, long, long, double);
+	double (*blend)(long, long, long, long, long, long, long, long, long, double, double, double, double, double, double, double, double, double);
+	double kept;
 };
+
+static struct table *shared;
+
+static long sum(long a, long b, long c, long d, long e, long f) {
+	return a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * f;
+}
+
+static float half(long a, long b, long c) {
+	return (a + b + c) / 2.0f;
+}
+
+static void keep(long a, long b, long c, double value) {
+	shared->kept = value * (a + b + c);
+}
+
+static double blend(long a, long b, long c, long d, long e, long f, long g, long h, long i, double r, double s, double t, double u, double v, double w, double x, double y, double z) {
+	return a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * f + 7 * g + 8 * h + 9 * i + r + 2 * s + 3 * t + 4 * u + 5 * v + 6 * w + 7 * x + 8 * y + 9 * z;
+}
 
 int main(int argc, char **argv) {
 	long (*evergreen)(struct table *) = entry(argc, argv, "evergreen");
@@ -29,5 +54,13 @@ int main(int argc, char **argv) {
 	say("format %d: ", table.format(text, sizeof text));
 	say("%s\n", text);
 	say("length %d\n", (int)table.length("evergreen"));
+	shared = &table;
+	table.sum = sum;
+	table.half = half;
+	table.keep = keep;
+	table.blend = blend;
+	say("through %d", (int)table.through(&table));
+	say(" %.1f\n", table.kept);
+	say("fake %.1f\n", table.fake());
 	return 0;
 }
