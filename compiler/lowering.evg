@@ -1817,9 +1817,10 @@ impl Lowering {
         self.is_member(found, want) || (from.kind == TypeInfo::ARRAY_HEAD && to.kind == TypeInfo::ARRAY_HEAD && self.is_member(from.of, to.of))
     }
 
-    mut method& narrow(value: Operand, member: usize, at: usize) {
+    mut method& narrow(value: Operand, member: usize, cast: bool, at: usize) {
         if self.narrows(value.ty, member) || value.ty != member && self.widens(member, value.ty) {
             let inst = Inst::about(Inst::NARROW, value, member);
+            inst.size = cast.into_usize();
             if self.ghost {
                 self.casts += 1;
                 inst.list = self.casts;
@@ -2311,7 +2312,7 @@ impl Lowering {
         }
         let changed = self.temp(target, at);
         if to == self.sole(from) {
-            self.narrow(self.deref(value, at), to, at);
+            self.narrow(self.deref(value, at), to, false, at);
             self.store(changed, value, at);
             return changed;
         }
@@ -3569,7 +3570,7 @@ impl Lowering {
             let run = if self.kind(current.ty) == TypeInfo::UNION { self.run(current.ty) } else { 0 };
             if run != 0 {
                 if !self.ghost {
-                    self.narrow(current, run, at);
+                    self.narrow(current, run, false, at);
                 }
                 current = current.member(run);
             }
@@ -3747,6 +3748,14 @@ impl Lowering {
         true
     }
 
+    method& borrowing(node: usize) -> bool {
+        let found = *self.evaluator.tree.nodes.try_index(node).unwrap();
+        if found.kind == CAST {
+            return self.borrowing(Cast::of(&found).value);
+        }
+        found.kind == BORROW
+    }
+
     mut method& cast(cast: Cast, at: usize) -> Operand {
         let payload = self.extracted(cast, at);
         if payload.is_some() {
@@ -3757,7 +3766,10 @@ impl Lowering {
         if value.ty == target {
             return value;
         }
-        self.narrow(value, target, at);
+        if self.kind(value.ty) == TypeInfo::REF && !self.trusted && !self.relaxed(value.ty, target) && !self.borrowing(cast.value) {
+            self.fail(at, "a reference is not cast: `as` changes a value you own, and a `{self.show(value.ty)}` only points at one. Cast the value, as in `*item as T`, or say the type where the place is borrowed, as in `&place as &T`");
+        }
+        self.narrow(value, target, true, at);
         let convert = self.member_fn(value.ty, "cast", at);
         if convert != 0 && self.pointee(target) == 0 {
             self.converted(value.ty, target, at);
@@ -3774,7 +3786,7 @@ impl Lowering {
         let lent = self.kind(value.ty) == TypeInfo::OWNED && self.kind(target) == TypeInfo::REF;
         let inward = self.inward(value.ty, target);
         if inward {
-            self.narrow(self.deref(value, at), self.pointee(target), at);
+            self.narrow(self.deref(value, at), self.pointee(target), false, at);
         }
         let same = self.pointee(value.ty) == self.pointee(target);
         let pooled = same && self.kind(value.ty) == TypeInfo::OWNED && self.kind(target) == TypeInfo::SHARED;

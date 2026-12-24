@@ -44,6 +44,7 @@ type Borrows = struct {
     spans: Vec(Span);
     pass: usize;
     deaths: usize;
+    cast: Vec(usize);
     noted: Vec(usize);
     round: usize;
     work: Vec(Freed);
@@ -110,6 +111,7 @@ impl Borrows {
             spans: Vec(Span)::new(),
             pass: 0,
             deaths: 0,
+            cast: Vec(usize)::new(),
             noted: Vec(usize)::new(),
             round: 0,
             work: Vec(Freed)::new(),
@@ -309,6 +311,7 @@ impl Borrows {
         self.state.push(ABSENT);
         self.held.clear();
         self.consulted.clear();
+        self.cast.clear();
         self.shift();
         self.wholes.clear();
         self.holders.clear();
@@ -326,6 +329,7 @@ impl Borrows {
         for i in 0..slots {
             self.held.push(0);
             self.consulted.push(0);
+            self.cast.push(0);
             self.wholes.push(self.areas.none);
             self.into.push(0);
             self.into.push(0);
@@ -849,6 +853,8 @@ impl Borrows {
             self.store(lowering, inst);
         } else if kind == Inst::TAG {
             self.tag(lowering, inst);
+        } else if kind == Inst::NARROW && inst.size != 0 && inst.list == 0 && inst.count == 0 {
+            self.cast(lowering, inst);
         } else if kind == Inst::VIEW {
             self.view(lowering, inst.pointer);
         } else if kind == Inst::GUARD {
@@ -1322,6 +1328,17 @@ impl Borrows {
             self.kill(target, Areas::TAKEN, spare);
         }
         self.found.truncate(mark);
+    }
+
+    mut method& cast(lowering: &mut Lowering, inst: &Inst) {
+        if *self.into.try_index(inst.pointer.slot * 2).unwrap() == 0 {
+            return;
+        }
+        let deaths = self.deaths;
+        self.kill(self.local(lowering, inst.pointer, self.span(lowering, inst.ty)), Areas::MOVED, self.areas.none);
+        if self.deaths != deaths {
+            *self.cast.try_index(inst.pointer.slot).unwrap() = inst.at;
+        }
     }
 
     mut method& operate(lowering: &mut Lowering, inst: &Inst) {
@@ -2025,6 +2042,9 @@ impl Borrows {
     }
 
     method& why(lowering: &mut Lowering, slot: usize) -> String {
+        if slot < self.cast.len && self.cast[slot] != 0 {
+            return "; {self.title(lowering, slot, false)} was cast at {lowering.evaluator.sources.place(self.cast[slot])}, and `as` takes a value no reference points at";
+        }
         let found = lowering.captures.reason(*lowering.queue.try_index(self.current).unwrap(), slot);
         if found.is_none() {
             return "";
