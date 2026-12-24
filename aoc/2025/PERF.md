@@ -101,6 +101,11 @@ the day's `evg/main.evg`; "run" is the program on `input.txt`.
 | perf-guard run 21 | the backend repeats a learned encoding and fills a shape by copying 8 bytes at a time within the code instead of pushing each byte, same output on 1,254 compiles | 5,861 | -0.3% on the same source (5,857.5 -> 5,839.1); its 35 lines cost about 12M |
 | perf-guard run 22 | base (take5 57838171) | 5,913 | |
 | perf-guard run 22 | the inliner counts a routine's callers among the routines reachable from `main` only, so a routine whose other callers are unreachable trait thunks is spliced into its one caller's loop | 5,920 | +0.05% on the same source (5,912.5 -> 5,915.4) |
+| perf-guard run 23 | base (take5 a9094c9b) | 5,920 | |
+| perf-guard run 23 | the sweep drops a zero-sized copy whose destination nothing reads (2435d95c) | 5,892 | -0.5% on the same source (5,920.0 -> 5,891.8) |
+| perf-guard run 23 | the sweep reads instructions in place and revisits only the writes it skipped; a routine's returns are found from its end (91c28d40), same output | 5,859 | -0.7% on the same source (5,891.8 -> 5,853.1) |
+| perf-guard run 23 | merged with take5 ee53af5f (jank guard 13) | 5,868 | 0 on the same source (5,853.6) |
+| perf-guard run 23 | a jump landing on an unconditional branch takes the branch's target, and the branch is left out when nothing falls into it (f29c967d) | 5,869 | -0.06% on the same source (5,853.6 -> 5,850.3) |
 
 Where self-compile went on 2026-12-23, from 6,370 (c0112fd0) to 7,226
 (a20a402e), +13%: today's compiler compiles c0112fd0's source in 5,919,
@@ -806,6 +811,87 @@ Run 22, not reached: day 9's leftovers, the python -6 zlib stream and the
 ray tracer differences, the three reverted day conversions (the edit
 script is written against 1406d496 and no longer applies to take5).
 
+Run 23, ghost copies. A zero-sized copy (`x = y :0`) writes no bytes; it
+only keeps `x` live in register homes. The sweep counted it as neither a
+write it may drop nor a read, so the ghosts of an `Option`'s `none` arm
+before an abort reached the backend: 9,909 of them on the self-compile
+(24,232 with the threading patch, whose layout leaves them in place of
+`forward`'s `guarded`). The sweep now drops one whose destination nothing
+reads, like any other idle write: no read can observe it, and the
+destination's liveness matters only where it is read. -0.5% on the same
+source, every day -0.2 to -0.4%, runs and examples unchanged.
+
+Run 23, the sweep. `unwritten` copied every instruction twice and
+`unread` rescanned every instruction until no slot changed. It now reads
+in place, moves only what shifts, and after one backward pass revisits only
+the skipped writes (the same fixpoint: a slot's read set only grows, and a
+skipped write is reconsidered exactly when its slot becomes read).
+`Routine::returns` looks from the end, where a returning routine has its
+`RETURN`. Same output on the compiler and every day; -0.7% on the same
+source.
+
+Run 23, the threading patch (`pg23/threading23.patch`, not merged). The
+pass went from 142M to 90M on the self-compile (the old `joins` is 55M):
+only routines with a candidate (an `end` followed within 4 data
+instructions by a test of a flag that traces to a copy or a `!`) are copied
+at all, survey slot counts once per routine and the occurrences inside the
+merged span per merge (a slot is local when the two counts agree), the
+region is laid out straight from the rebuilt tail instead of being written
+back and copied out again, `passed` tests whether an arm halts before
+looking for its `if`, a block's branches come from one pairing pass, and
+the second fit after the survey is gone (the survey runs first). The patch
+also makes `forward`'s `guarded` dead (same output without it on the
+compiler and every day), which removes 24M. Same source with the patch:
++3.3M (+0.06%) over its parent; new source +1% (750 more lines). The chain
+is 41 instructions against the ladder's 39: phi copies across the arms of
+the last links (`mov r9,rdi; mov rdi,rsi; mov rsi,rdx`; the ranges of
+copied slots run through every arm, so `inherit` cannot reuse a dying
+source's register) and one dead flag store. A sweep rule that drops a write
+with no read at or after its position, or after the start of its outermost
+loop (`pg23/deadstore.patch`; reads before that position cannot be reached
+from it: without a back edge control only moves forward, and every back edge
+around it stays inside that loop) makes the chain 40 but costs 17 to 26M,
+because `unread` then has to propagate liveness from live readers only.
+Not merged: chain 41 is two from the ladder.
+
+Run 23, pipelines. `filter(f).count()` was 28 against the loop's 21: the
+Filtered iterator stayed in the frame because `next`'s `self` reached the
+spliced code through a copy of `&iter`, which `localize` treated as an
+escape. Treating a whole-width copy of a pointer to a local like an offset
+of zero (`pg23/locals.patch`, rewrites through the copy become direct, and
+the copy is dropped) makes it 22. The double jump out of the nested loop
+was a jump to an unconditional branch; the backend now sends every jump
+landing on such a branch to its target and leaves the branch out when the
+code before it cannot fall into it (f29c967d). Sound: no code runs between
+the landing and the branch, so machine state at the target is the same,
+and a branch whose label is the target of a loop is patched to the loop's
+start exactly as `BR 0` would. Together, `count` is 21 = the loop and `find`
+25 against 26. The localize rule is not merged: day 9 runs 38.34 -> 38.64M
+(+0.8%; a fully localized `Vec` in `solve` is read from the frame twice where
+the pointer form kept one load), while days 1, 4, 5, 10 and 12 gain 0.4 to
+2%. `map(f).collect()` stays 64 against 50: `next` returns an `Option`
+whose flag is tested three times; the threading patch would remove the
+tests but rejects the span because its 5 ghost copies count against the
+12-instruction limit.
+
+Run 23, `--check`. All its cost was `clash`, not the learned shapes (with
+`clash` off the compiler takes 0.64 s with `--check`): for every loop and
+every slot it scanned every slot for a sharer and walked the loop body with
+a dense copy of every slot's state, copied again at every opener. Sharers are
+now counted once per loop per register, the walk keeps only the slots whose
+state is not the default, stops when no slot and no saved state can hold
+the value any more, and once the value is read only looks for a write of the
+slot. Same verdicts (the compiler, tests and days stay flag-free on x86_64
+and x86_64/v3). The compiler: 17.1 s -> 1.3 s; `gc/c0038_i64` from over 60
+s to 1.1 s. The gate (`pg23/check-gate.sh`: tests and days on both
+machines) takes 13 s, 28% of verify, because it compiles every test again
+twice and `--check` still doubles a test's compile (69.3G against 32.8G
+instructions over the tests); not gated.
+
+Run 23, not reached: the three reverted day conversions and the pipeline
+compile cost against `sum_with`/`count_with`, day 9's leftovers, the python
+-6 zlib stream and the ray tracer.
+
 ## Days
 
 Compile / run, Evergreen.
@@ -862,6 +948,7 @@ Compile / run, Evergreen.
 | perf-guard run 21 | 106 / 1.2 | 165 / 0.4 | 98 / 1.5 | 113 / 11.7 | 160 / 1.4 | 122 / 1.4 | 106 / 0.5 | 180 / 135 | 214 / 38.3 | 173 / 83.0 | 133 / 2.7 | 212 / 3.2 |
 | take5 57838171 | 109 / 1.2 | 168 / 0.4 | 103 / 1.6 | 116 / 11.7 | 167 / 1.4 | 126 / 1.4 | 109 / 0.5 | 186 / 135 | 220 / 38.3 | 176 / 83.0 | 136 / 2.7 | 216 / 3.2 |
 | perf-guard run 22 | 109 / 1.1 | 168 / 0.4 | 103 / 1.6 | 116 / 11.7 | 167 / 1.4 | 126 / 1.4 | 110 / 0.5 | 186 / 135 | 220 / 38.3 | 176 / 83.0 | 136 / 2.7 | 216 / 3.2 |
+| perf-guard run 23 | 108 / 1.1 | 167 / 0.4 | 103 / 1.6 | 116 / 11.7 | 166 / 1.4 | 125 / 1.4 | 109 / 0.5 | 185 / 135 | 218 / 38.2 | 174 / 82.7 | 135 / 2.7 | 214 / 3.2 |
 Day 8 went from 342 to 456 at 33d98d0 on purpose: the branch-free merge
 runs more instructions in fewer cycles (193M against 207M). At 2ef4dc75 it
 sorts with `sort_by_key`, a radix sort: 141M instructions and 67M cycles
@@ -913,6 +1000,7 @@ the ray tracer renders stairs 32x18.
 | take5 38c86fa5 | 2,639 | 725 | 142 | 133 | 2,198 | 1,634 |
 | perf-guard run 21 | 2,636 | 719 | 142 | 132 | 2,185 | 1,633 |
 | perf-guard run 22 | 2,636 | 719 | 142 | 132 | 2,185 | 1,633 |
+| perf-guard run 23 | 2,636 | 719 | 142 | 132 | 2,180 | 1,631 |
 
 ## Day 9 against rustc
 
@@ -1035,4 +1123,5 @@ Where the frame traffic comes from is in `doc/ARCHITECTURE.md`.
 | take5 38c86fa5 | 320.0 | 401.1 | 408.6 |
 | perf-guard run 21 | 313.9 | 393.2 | 402.0 |
 | perf-guard run 22 | 313.9 | 393.2 | 402.0 |
+| perf-guard run 23 | 313.9 | 393.2 | 402.0 |
 | cjpeg | 98.7 | 168.6 | 143.8 |

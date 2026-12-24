@@ -5,25 +5,87 @@ use routine::Routine;
 
 type Carry = struct {
     live: bool;
-    slots: Vec(CarrySlot);
+    count: usize;
+    slots: Vec(usize);
+    states: Vec(CarrySlot);
 };
 
 impl Carry {
+    const NOTHING = usize::MAX;
+
     fn dead() -> Self {
-        Self { live: false, slots: Vec(CarrySlot)::new() }
+        Self { live: false, count: 0, slots: Vec(usize)::new(), states: Vec(CarrySlot)::new() }
     }
 
-    fn start(slots: usize, slot: usize) -> Self {
-        let carry = Self { live: true, slots: Vec(CarrySlot)::with_capacity(slots) };
-        for i in 0..slots {
-            carry.slots.push(CarrySlot { maybe: false, guard: 0, zero: false, same: 0 });
-        }
-        carry.slots.try_index(slot).unwrap().maybe = true;
+    fn start(count: usize, slot: usize) -> Self {
+        let carry = Self { live: true, count: count, slots: Vec(usize)::new(), states: Vec(CarrySlot)::new() };
+        carry.set(slot, CarrySlot { maybe: true, guard: 0, zero: false, same: 0 });
         carry
     }
 
     method& copy() -> Self {
-        Self { live: self.live, slots: self.slots.copy() }
+        Self { live: self.live, count: self.count, slots: self.slots.copy(), states: self.states.copy() }
+    }
+
+    method& find(slot: usize) -> usize {
+        for i in 0..self.slots.len {
+            if *self.slots.try_index(i).unwrap() == slot {
+                return i;
+            }
+        }
+        NOTHING
+    }
+
+    method& state(slot: usize) -> CarrySlot {
+        let at = self.find(slot);
+        if at == NOTHING { CarrySlot { maybe: false, guard: 0, zero: false, same: 0 } } else { *self.states.try_index(at).unwrap() }
+    }
+
+    method& maybe(slot: usize) -> bool {
+        let at = self.find(slot);
+        at != NOTHING && self.states.try_index(at).unwrap().maybe
+    }
+
+    method& carries() -> bool {
+        for i in 0..self.states.len {
+            if self.states.try_index(i).unwrap().maybe {
+                return true;
+            }
+        }
+        false
+    }
+
+    mut method& set(slot: usize, state: CarrySlot) {
+        let at = self.find(slot);
+        let plain = !state.maybe && state.guard == 0 && !state.zero && state.same == 0;
+        if at == NOTHING {
+            if !plain {
+                self.slots.push(slot);
+                self.states.push(state);
+            }
+        } else if plain {
+            let last = self.slots.len - 1;
+            *self.slots.try_index(at).unwrap() = *self.slots.try_index(last).unwrap();
+            *self.states.try_index(at).unwrap() = *self.states.try_index(last).unwrap();
+            self.slots.truncate(last);
+            self.states.truncate(last);
+        } else {
+            *self.states.try_index(at).unwrap() = state;
+        }
+    }
+
+    mut method& tidy() {
+        let kept: usize = 0;
+        for i in 0..self.states.len {
+            let state = *self.states.try_index(i).unwrap();
+            if state.maybe || state.guard != 0 || state.zero || state.same != 0 {
+                *self.slots.try_index(kept).unwrap() = *self.slots.try_index(i).unwrap();
+                *self.states.try_index(kept).unwrap() = state;
+                kept += 1;
+            }
+        }
+        self.slots.truncate(kept);
+        self.states.truncate(kept);
     }
 
     mut method& join(other: &Self) {
@@ -34,12 +96,20 @@ impl Carry {
             *self = other.copy();
             return;
         }
-        for i in 0..self.slots.len {
-            let mine = self.slots[i];
-            let theirs = *other.slots.try_index(i).unwrap();
-            let guard = if theirs.maybe && !mine.maybe { theirs.guard } else if mine.maybe && theirs.maybe && mine.guard != theirs.guard { 0 } else { mine.guard };
-            self.slots[i] = CarrySlot { maybe: mine.maybe || theirs.maybe, guard: guard, zero: mine.zero && theirs.zero, same: if mine.same != theirs.same { 0 } else { mine.same } };
+        let mine = self.slots.len;
+        for i in 0..mine {
+            let slot = *self.slots.try_index(i).unwrap();
+            *self.states.try_index(i).unwrap() = merged(*self.states.try_index(i).unwrap(), other.state(slot));
         }
+        for j in 0..other.slots.len {
+            let slot = *other.slots.try_index(j).unwrap();
+            let at = self.find(slot);
+            if at == NOTHING || at >= mine {
+                self.slots.push(slot);
+                self.states.push(merged(CarrySlot { maybe: false, guard: 0, zero: false, same: 0 }, *other.states.try_index(j).unwrap()));
+            }
+        }
+        self.tidy();
     }
 
     mut method& write(inst: &Inst, routine: &Routine, bytes: &Vec(u8), homes: &Vec(HomeSlot)) {
@@ -49,33 +119,37 @@ impl Carry {
         let to = inst.to.slot;
         let from = inst.from.slot;
         if !inst.defines() {
-            let target = self.slots.try_index(to).unwrap();
+            let target = self.state(to);
             target.maybe = false;
             target.guard = 0;
+            self.set(to, target);
             return;
         }
-        let copied = inst.kind == Inst::COPY && from < self.slots.len;
+        let copied = inst.kind == Inst::COPY && from < self.count;
         let source = CarrySlot { maybe: false, guard: 0, zero: false, same: 0 };
         if copied {
-            source = self.slots[from];
+            source = self.state(from);
         }
         let size = routine.slots.try_index(to).unwrap().size;
         let whole = inst.to.offset == 0 && inst.from.offset == 0 && size == (if inst.kind == Inst::LITERAL { inst.count } else { inst.size });
         let zero = whole && ((inst.kind == Inst::LITERAL && inst.count != 0 && blank(bytes, inst.list, inst.count)) || source.zero);
         let flag = size == 1 && !homes.try_index(to).unwrap().exposed;
         let same = if flag && whole && copied && from != to && !homes.try_index(from).unwrap().exposed { if source.same != 0 { source.same } else { from + 1 } } else { 0 };
-        *self.slots.try_index(to).unwrap() = CarrySlot { maybe: source.maybe, guard: if source.maybe { source.guard } else { 0 }, zero: zero, same: 0 };
-        for i in 0..self.slots.len {
-            if self.slots[i].same == to + 1 {
-                self.slots[i].same = 0;
+        self.set(to, CarrySlot { maybe: source.maybe, guard: if source.maybe { source.guard } else { 0 }, zero: zero, same: 0 });
+        for i in 0..self.states.len {
+            let state = self.states.try_index(i).unwrap();
+            if state.same == to + 1 {
+                state.same = 0;
             }
-            if zero && flag && self.slots[i].maybe {
-                self.slots[i].guard = to + 1;
-            } else if self.slots[i].guard == to + 1 {
-                self.slots[i].guard = 0;
+            if zero && flag && state.maybe {
+                state.guard = to + 1;
+            } else if state.guard == to + 1 {
+                state.guard = 0;
             }
         }
-        self.slots.try_index(to).unwrap().same = same;
+        let target = self.state(to);
+        target.same = same;
+        self.set(to, target);
     }
 
     mut method& taken(condition: usize) {
@@ -83,16 +157,23 @@ impl Carry {
             return;
         }
         let flag = condition + 1;
-        let original = self.slots.try_index(condition).unwrap().same;
-        for i in 0..self.slots.len {
-            let guard = self.slots[i].guard;
-            if guard != 0 && (guard == flag || guard == original) {
-                self.slots[i].maybe = false;
-                self.slots[i].guard = 0;
+        let original = self.state(condition).same;
+        for i in 0..self.states.len {
+            let state = self.states.try_index(i).unwrap();
+            if state.guard != 0 && (state.guard == flag || state.guard == original) {
+                state.maybe = false;
+                state.guard = 0;
             }
         }
-        self.slots.try_index(condition).unwrap().zero = false;
+        let target = self.state(condition);
+        target.zero = false;
+        self.set(condition, target);
     }
+}
+
+fn merged(mine: CarrySlot, theirs: CarrySlot) -> CarrySlot {
+    let guard = if theirs.maybe && !mine.maybe { theirs.guard } else if mine.maybe && theirs.maybe && mine.guard != theirs.guard { 0 } else { mine.guard };
+    CarrySlot { maybe: mine.maybe || theirs.maybe, guard: guard, zero: mine.zero && theirs.zero, same: if mine.same != theirs.same { 0 } else { mine.same } }
 }
 
 fn blank(bytes: &Vec(u8), start: usize, count: usize) -> bool {
