@@ -40,7 +40,7 @@ fn largest_difference(image: &Image, steep: bool) -> usize {
 
 fn show(name: str, file: str, steep: bool) {
     let decoded = decode(file);
-    if !decoded.ok {
+    if decoded is Err {
         print("{name}: {decoded.error()}\n");
         return;
     }
@@ -63,11 +63,11 @@ fn yes(holds: bool) -> str {
 
 fn refusal(file: str) -> Error {
     let decoded = decode(file);
-    if decoded.ok { Error { code: 255 } } else { decoded.error() }
+    if decoded is Ok { Error { code: 255 } } else { decoded.error() }
 }
 
 fn failure(encoded: Encoded) -> Error {
-    if encoded.ok { Error { code: 255 } } else { encoded.error() }
+    if encoded is Ok { Error { code: 255 } } else { encoded.error() }
 }
 
 fn changed(file: str, at: usize, byte: u8) -> String {
@@ -89,13 +89,13 @@ fn find(file: str, marker: u8) -> usize {
 fn damaged(file: str, markers: bool) {
     let refused: usize = 0;
     for length in 0..file.len {
-        refused += (!decode(file.slice(0, length)).ok).into_usize();
+        refused += (decode(file.slice(0, length)) is Err).into_usize();
     }
     print("every one of {file.len} shortened files is refused: {yes(refused == file.len)}\n");
     let survived: usize = 0;
     for at in 0..file.len {
         let byte = file[at];
-        survived += decode(changed(file, at, byte ^ 0x55).as_str()).ok.into_usize();
+        survived += (decode(changed(file, at, byte ^ 0x55).as_str()) is Ok).into_usize();
     }
     print("changing any one byte never stops the decoder; {survived} changed files still decode\n");
     if !markers {
@@ -125,12 +125,12 @@ fn main() {
     show("40 wide, quarter chroma", str { data: &wide_halved[0..430], len: 430 }, false);
     show("40 wide, full chroma", str { data: &wide_full[0..427], len: 427 }, false);
     let replicated = decode_replicated(str { data: &wide_halved[0..430], len: 430 });
-    if replicated.ok {
+    if replicated is Ok {
         print("40 wide, quarter chroma replicated: at most {largest_difference(&replicated.unwrap(), false)} from the source\n");
     }
     let cmyk: array(u8, 563) = CMYK;
     let printed = decode(str { data: &cmyk[0..563], len: 563 });
-    if printed.ok {
+    if printed is Ok {
         let image = printed.unwrap();
         print("cmyk: {image.width}x{image.height}, first pixel {image.pixel(0, 0)[0]} {image.pixel(0, 0)[1]} {image.pixel(0, 0)[2]}, last {image.pixel(19, 9)[0]} {image.pixel(19, 9)[1]} {image.pixel(19, 9)[2]}\n");
     }
@@ -149,7 +149,7 @@ fn main() {
     print("encoded 4:4:4 as cjpeg does: {yes(full_file.as_str() == str { data: &wide_full[0..427], len: 427 })}\n");
     let plain = encode(&picture, 75, true, Coding::STANDARD).expect("encodes");
     let back = decode(plain.as_str());
-    if back.ok {
+    if back is Ok {
         print("quality 75 standard tables: {plain.len()} bytes, at most {largest_difference(&back.unwrap(), false)} from the source\n");
     }
     let progressive_halved: array(u8, 600) = PROGRESSIVE_HALVED;
@@ -166,7 +166,7 @@ fn main() {
     damaged(str { data: &deep[0..703], len: 703 }, false);
     let partial: array(u8, 363) = PARTIAL;
     let smoothed = decode(str { data: &partial[0..363], len: 363 });
-    if smoothed.ok {
+    if smoothed is Ok {
         print("three of ten scans, blocks smoothed as djpeg does: {yes(checksum(&smoothed.unwrap()) == 34427415)}\n");
     }
     let progressive: array(u8, 719) = PROGRESSIVE;

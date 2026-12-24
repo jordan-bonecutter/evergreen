@@ -45,7 +45,7 @@ fn refill(words: &mut array(usize, 64), bytes: usize) -> bool {
 
 fn allocate(bytes: usize) -> owned(array_head(u8 | shape(u8), n: ideal bytes)) {
     let got = Global {}.try_allocate(bytes);
-    if !got.ok {
+    if got is Err {
         out_of_memory();
     }
     got.unwrap().data
@@ -61,8 +61,8 @@ fn release(memory: owned(array_head(u8 | shape(u8), n: ideal bytes)), bytes: usi
 }
 
 trait Allocator {
-    mut method& try_allocate(bytes: usize) -> Result<Block, OutOfMemory> ensures result.ok => (result.value as Block).bytes == bytes;
-    mut method& try_resize(old: Block, wanted: usize) -> Result<Block, NotResized> where old.bytes <= wanted ensures result.ok => (result.value as Block).bytes == wanted;
+    mut method& try_allocate(bytes: usize) -> Result<Block, OutOfMemory> ensures result is Ok => (result as Ok).bytes == bytes;
+    mut method& try_resize(old: Block, wanted: usize) -> Result<Block, NotResized> where old.bytes <= wanted ensures result is Ok => (result as Ok).bytes == wanted;
     mut method& free(old: Block);
 }
 
@@ -78,7 +78,7 @@ impl Global {
 }
 
 impl Allocator for Global {
-    mut method& try_allocate(bytes: usize) -> Result<Block, OutOfMemory> ensures result.ok => (result.value as Block).bytes == bytes by {trustme} {
+    mut method& try_allocate(bytes: usize) -> Result<Block, OutOfMemory> ensures result is Ok => (result as Ok).bytes == bytes by {trustme} {
         if bytes > LARGEST {
             return Result<Block, OutOfMemory>::err(OutOfMemory {});
         }
@@ -98,9 +98,9 @@ impl Allocator for Global {
         Result<Block, OutOfMemory>::ok(Block { bytes: bytes, data: block as owned(array_head(u8 | shape(u8))) })
     }
 
-    mut method& try_resize(old: Block, wanted: usize) -> Result<Block, NotResized> where old.bytes <= wanted ensures result.ok => (result.value as Block).bytes == wanted {
+    mut method& try_resize(old: Block, wanted: usize) -> Result<Block, NotResized> where old.bytes <= wanted ensures result is Ok => (result as Ok).bytes == wanted {
         let got = self.try_allocate(wanted);
-        if !got.ok {
+        if got is Err {
             let full = got.error();
             return Result<Block, NotResized>::err(NotResized { block: old });
         }
@@ -137,13 +137,13 @@ ideal fn resize(T: type, A: type) -> fn {
         let bytes = span(count, size_of(T));
         if items.capacity == 0 {
             let got = items.alloc.try_allocate(bytes);
-            if !got.ok {
+            if got is Err {
                 out_of_memory();
             }
             items.data = got.unwrap().data as owned(array_head(T | shape(T), n: ideal count));
         } else {
             let got = items.alloc.try_resize(Block { bytes: items.capacity * size_of(T), data: items.data as owned(array_head(T | shape(T))) as owned(array_head(u8 | shape(u8))) }, bytes);
-            if !got.ok {
+            if got is Err {
                 out_of_memory();
             }
             items.data = got.unwrap().data as owned(array_head(T | shape(T), n: ideal count));

@@ -57,6 +57,39 @@ fn area(figure: Shape) -> usize {
 `match &place` and `match &mut place` bind references instead. A payload
 that is `Copy` is copied, so the place stays whole.
 
+## In a proposition
+
+README3, "Outcomes and panics": `ensures match old(self) { Ok(x) => result
+== x, … }`, "`match` in a proposition takes a pattern value, binds payloads,
+and must be exhaustive".
+
+```evg
+fn some(value: T) -> Self ensures result is Some && (result as Some) == value
+
+method or_panic() -> T
+    ensures match old(self) {
+        Ok(value) => result == value,
+        Err(_) => false,
+    }
+```
+
+- `value is V` is the variant's `active`.
+- `value as V` is the payload: the body of the variant's `take`, read as a
+  proposition about `value`. For the default representation that is
+  `value.payload as P`, so it means something only where `value is V`, by
+  the rule for `as` on a union (`doc/LOGIC.md`, "Equality"): reading the
+  payload of another variant proves nothing. A `take` that is not one
+  expression a proposition can hold is refused at the read.
+- `match` is each arm under its test: `(value is A => a) && (value is A ||
+  ((value is B => b) && …))`, with the payload names bound to `value as A`.
+  The arms are propositions. It must name every variant or end in `_`;
+  this is checked by name, with nothing to prove.
+
+The default representation promises what a hand-written one would: a
+variant's `make` `ensures (result as V) == payload`, its `take` `ensures
+result == (old(self) as V)` and its `get` `ensures plane(result) ==
+plane(self.payload)`.
+
 ## What `match` is
 
 The parser rewrites it, so nothing after the parser knows the word:
@@ -97,18 +130,35 @@ parser as the struct a person would write, the one `std::option` is today:
 
 ```evg
 struct {
-    payload: usize | usize | ();
+    payload: usize | usize | shape(usize | usize);
     tag: u8;
 } where {
     fact tagged = self.tag < 3;
     fact Circle = self.tag == 0 => typeof(self.payload) == usize;
     fact Square = self.tag == 1 => typeof(self.payload) == usize;
+    fact unheld = (self.tag != 0 && self.tag != 1) => typeof(self.payload) == shape(usize | usize);
 }
 ```
 
+The slot of a variant with no payload is room for a payload, empty:
+`shape(P)` of the payloads' union, never `()`. A pattern whose variants all
+carry a payload has no such member (`Result` is `T | E`), and one with no
+payload at all has `payload: ()`.
+
 with, per variant, the members of the contract below (`active` is
 `self.tag == 0`, `take` is `self.payload as usize`, …) and a `drop` that
-drops the payload the tag names. The fields are open: `figure.tag` and
+drops the payload the tag names.
+
+A pattern of two variants has `tag: bool`, true for the first, and no
+`tagged` fact: `Option<T>` is `payload: T | shape(T); tag: bool;` with
+`tag => typeof(payload) == T` and `!tag => typeof(payload) == shape(T)`,
+the struct `std::option` was. The optimiser follows a one-byte flag
+through an `if` and not yet a number compared with a literal, so with a
+`u8` tag `v.try_index(i).unwrap()` is two tests and compiling the compiler
+costs 22.8% more.
+
+On the default representation `value is V` in code is the tag test
+itself, not a call to `is`: the parser wrote both from one expression. The fields are open: `figure.tag` and
 `figure.payload` are ordinary fields, and a write to either is checked
 against the facts like any other. The type is `Copy` when its payloads
 are: the `drop` the parser wrote does not by itself make the type an owner,
@@ -196,8 +246,9 @@ afterwards. A `&mut P` handed to a call was already treated this way.
 | `verifier` | two messages, and the rule above |
 
 The evaluator learns nothing: a pattern is a struct by the time it runs.
-The seed does not read patterns, so the compiler and the parts of `std` it
-uses cannot be written with them yet.
+The seed reads `pattern { … }`, `is`, `as Variant` and `match` in code, and
+skips propositions as it always has, so the compiler and `std` may use
+them.
 
 ## Cost
 
@@ -215,6 +266,13 @@ adds 9.7M to a 114M compile of an empty program, and a `match` over it
 7.1M; the same message type written by hand with an `if` chain adds 8.0M
 for both.
 
+With `Option` and `Result` as patterns the compiler compiles itself in
+6,467.6M instructions against 6,460.9M before (+0.1%), `examples/hello.evg`
+in 69.9M against 70.0M, and AoC days 8, 9 and 10 run in the same 134.8M,
+38.2M and 78.1M. Of the 1,016 programs `verify.sh` builds, 983 are the
+same bytes as before; the rest use `pattern` themselves or `&place as
+Some` where they borrowed the field.
+
 ## Converted
 
 | | Before | After |
@@ -224,10 +282,20 @@ for both.
 | `std/async/step.evg`, `either.evg` | 68 | 2 |
 | `std/async/one_of.evg` | 40 | 20 |
 
-`Option` and `Result` stay as they are. The seed compiles the compiler,
-the compiler uses both, and the seed does not read `pattern`; and their
-contracts speak of the payload (`ensures result.value == value`), which
-question 5 below leaves to the open fields.
+| `std/option.evg` | 117 | 93: `type Option<T> = pattern { Some(T), None };` and its methods |
+| `std/result.evg` | 104 | 83: `type Result<T, E> = pattern { Ok(T), Err(E) };` |
+| every `.present`, `.ok` and `.value as T` on one, about 520 lines | | `is Some`, `is Ok`, `(result as Some)` |
+
+`Option<T>::some` and `none`, `Result::ok` and `err` are the variants'
+`make` under their old names (`const some = Self::Some;`), so both
+spellings are one function. The layout is what it was: `size_of(Option<u64>)`
+is 16, and no payload has a niche.
+
+The members of `Option` and `Result` read their own open field
+(`self.payload as T`) where a user writes `held as Some`. A member that
+called `take` would no longer be a leaf, and the inliner splices only
+leaves into callers that are already large: +0.8% on compiling the
+compiler.
 
 ## Not built, and questions
 
@@ -243,9 +311,15 @@ question 5 below leaves to the open fields.
 3. **`Shape::Empty()`** has the parentheses of the `make` it is.
 4. **One payload.** `Rect(usize, usize)` is `Rect((usize, usize))` and
    `Rect(sides) => …` today.
-5. **`match` in a proposition** (README3, `ensures match old(self) { … }`)
-   and the payload in a proposition (`(result as Some) == value`). `is`
-   works in propositions; the payload is reached through the open fields.
+8. **A `bool` tag for two variants** is a rule of the default
+   representation that a reader of `value.tag` sees. The other way is a
+   `u8` tag everywhere and an optimiser that follows `tag == k` as it
+   follows a flag (`joins`, `flags`).
+5. **The payload promises of a custom representation.** The three
+   `ensures` above are written for the default representation only. A
+   custom one states its own; the compiler could add them to every `impl`
+   whose `take` is one expression. `panic` as an arm (README3's `Err(_) =>
+   panic`) waits for `panic` in propositions.
 6. **A pattern as a bound** (`<O: Option<T>>`): the contract would need
    `active` as an abstract proposition of a trait.
 7. Nested patterns in an arm (`Some(Circle(r))`) and guards.

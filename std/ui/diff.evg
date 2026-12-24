@@ -22,13 +22,13 @@ fn create_alone<M: Copy>(id: usize, node: &Node<M>) {
     for attribute in node.attributes.iter() {
         write_attribute(id, attribute);
     }
-    if node.style.present {
+    if node.style is Some {
         write_attribute(id, &("style", css(node.style)));
     }
     for handler in node.handlers.iter() {
         listen(id, handler.0.data, handler.0.len);
     }
-    if node.period.present {
+    if node.period is Some {
         timer(id, node.period.unwrap());
     }
     if node.revealed {
@@ -54,7 +54,7 @@ fn patch_alone<M: Copy>(id: usize, old: &Node<M>, new: &Node<M>) {
             listen(id, handler.0.data, handler.0.len);
         }
     }
-    if old.period.present != new.period.present || old.period.or(0) != new.period.or(0) {
+    if old.period is Some != new.period is Some || old.period.or(0) != new.period.or(0) {
         timer(id, new.period.or(0));
     }
 }
@@ -71,7 +71,7 @@ fn write_attribute(id: usize, attribute: &(str, String)) {
 
 fn css(style: Option<Style>) -> String {
     let text = String::new();
-    if style.present {
+    if style is Some {
         style.unwrap().css(&mut text);
     }
     text
@@ -82,7 +82,7 @@ fn patch_style(id: usize, old: Option<Style>, new: Option<Style>) {
     if css(old) == after {
         return;
     }
-    if new.present {
+    if new is Some {
         write_attribute(id, &("style", after));
     } else {
         let name = "style";
@@ -114,12 +114,12 @@ fn value_of(attributes: &Vec<(str, String)>, name: str, hint: usize) -> Option<&
 fn patch_attributes(id: usize, old: &Vec<(str, String)>, new: &Vec<(str, String)>) {
     for i in 0..new.len {
         let before = value_of(old, new[i].0, i);
-        if !before.present || !(*before.unwrap() == new[i].1) {
+        if before is None || !(*before.unwrap() == new[i].1) {
             write_attribute(id, &new[i]);
         }
     }
     for i in 0..old.len {
-        if !value_of(new, old[i].0, i).present {
+        if value_of(new, old[i].0, i) is None {
             remove_attribute(id, old[i].0.data, old[i].0.len);
         }
     }
@@ -162,7 +162,7 @@ fn patch_middle<M: Copy>(parent: usize, old: &Vec<Node<M>>, new: &mut Vec<Node<M
 {
     let places = HashMap(usize, usize)::new();
     for at in head..old.len - tail {
-        if old[at].key.present {
+        if old[at].key is Some {
             places.insert(old[at].key.unwrap(), at);
         }
     }
@@ -174,8 +174,8 @@ fn patch_middle<M: Copy>(parent: usize, old: &Vec<Node<M>>, new: &mut Vec<Node<M
     while at > head {
         at -= 1;
         let from = place(&places, old, &new[at], &kept);
-        if from.present {
-            let found = from.value as usize;
+        if from is Some {
+            let found = from as Some;
             patch(&old[found], &mut new[at], made);
             kept[found] = true;
             if found > lowest {
@@ -197,13 +197,13 @@ fn patch_middle<M: Copy>(parent: usize, old: &Vec<Node<M>>, new: &mut Vec<Node<M
 
 fn place<M: Copy>(places: &HashMap(usize, usize), old: &Vec<Node<M>>, new: &Node<M>, kept: &Vec<bool>) -> Option<usize>
     where kept.len == old.len
-    ensures result.present => result.value as usize < old.len
+    ensures result is Some => (result as Some) < old.len
 {
-    if !new.key.present {
+    if new.key is None {
         return Option<usize>::none();
     }
     let found = places.get(&new.key.unwrap());
-    if !found.present {
+    if found is None {
         return Option<usize>::none();
     }
     let at = *found.unwrap();
