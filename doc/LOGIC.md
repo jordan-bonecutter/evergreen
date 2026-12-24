@@ -208,7 +208,9 @@ was proved: a caller pays nothing for the casts in an `ensures`. In an
 function proves from the facts of the struct `x` is read from.
 
 `a[n]` and `a[0]` are the same value once `n == 0` follows from what is
-known, also when only arithmetic says so.
+known, also when only arithmetic says so. An index that is a sum follows
+what is known of its parts: with `j == 0`, `a[k + j]` is `a[k]`; with
+`i == at + 2`, `a[i - 1]` is `a[at + 1]`.
 
 `data[i]` on a run that may be absent (`() | owned(array_head(T))`) is
 still an unspecified value in a proposition, like an index past the end.
@@ -271,6 +273,40 @@ is true for all `i`.
 
 There is no decision procedure here. `forall` is the main way a true fact
 goes unproven.
+
+**A range that grows.** A `forall` over `0..n` is known and one over
+`0..n + c` is wanted: the arbitrary `i` is split where the known range
+ends. Below the end the known fact is taken at `i` itself, and each part
+of the wanted body is read off from it and from what the stores say: no
+search runs, so the old items cost one pass over the body. It fails when a
+store lands inside the old range, when the body reads an item a store
+changed, or when the body needs more of the bound than the old one gave
+(`tests/reject/forall_carry_*.evg`). Past the end, when `c` is at most four,
+`i` is each new index in turn (`i == n`, `i == n + 1`, ...), so the goal is
+about named items. The cost does not depend on `n`, and nothing is written
+for it:
+
+```evg
+fn two_more(to: &mut array_head(u8, n: ideal room), room: usize, at: usize)
+    where at + 2 <= room
+    where forall(i: Integer) where 0 <= i && i < at { to[i] < 10 }
+    ensures forall(i: Integer) where 0 <= i && i < at + 2 { to[i] < 10 }
+{
+    to[at] = 1;
+    to[at + 1] = 2;
+}
+```
+
+A loop fact over `0..done` kept across `done += 1`, a struct fact kept by
+an `update` that writes past `self.len` and adds to it, and a run that
+gains a copy of another (the split is then at the seam, with nothing to
+enumerate) are the same proof. After several stores to one run, an item
+none of them wrote is known equal to what it was before the first, and an
+item one of them wrote keeps its value across the later ones
+(`tests/forall_grows.evg`).
+
+A quantified fact that reads `a[i]` is used at `i == k` for an `a[k]` in
+the goal, and not also at `k - 1` because its body reads `a[i + 1]`.
 
 `data[i]` in a proposition is one value for one `i` when `data` is a run
 behind a pointer (`array_head`, so a `str`'s bytes). `data[k] = x` changes
@@ -455,51 +491,27 @@ through, and calls only lemmas; two lemmas cannot call each other. Each of
 these would let `ensures false` be proven by code that never returns.
 
 A proof by cases returns in every case, one `if` each, which keeps every
-goal small. `std::utf8` is the worked example. The proposition is RFC 3629
-read from the end, one scalar per step:
+goal small. `shorter` in `tests/lemma.evg` cuts a recursive `prop` short:
 
 ```evg
-prop utf8(bytes, len) = len == 0
-    || (1 <= len && bytes[len - 1] < 128 && utf8(bytes, len - 1))
-    || (2 <= len && two(bytes[len - 2], bytes[len - 1]) && utf8(bytes, len - 2))
-    || (3 <= len && three(bytes[len - 3], bytes[len - 2], bytes[len - 1]) && utf8(bytes, len - 3))
-    || (4 <= len && four(bytes[len - 4], bytes[len - 3], bytes[len - 2], bytes[len - 1]) && utf8(bytes, len - 4));
-```
+prop zeros(bytes, count) = count == 0 || (bytes[count - 1] == 0 && zeros(bytes, count - 1));
 
-`cut` says a valid run cut where a scalar starts is valid before the cut,
-and that the bytes after it are valid on their own. Its body is only the
-induction, one case per width of the last scalar:
-
-```evg
-lemma cut(n: usize, a: &array_head(u8, n: ideal room), room: usize, k: usize, b: &array_head(u8, n: ideal held), held: usize)
-    where k <= n && n <= room && n - k <= held && utf8(a, n) && (k == n || !continuation(a[k]))
-    where forall(i: Integer) where 0 <= i && i < n - k { b[i] == a[k + i] }
-    ensures utf8(a, k) && utf8(b, n - k)
+lemma shorter(n: usize, a: &array_head(u8, n: ideal room), room: usize, k: usize)
+    where k <= n && n <= room && zeros(a, n)
+    ensures zeros(a, k)
 {
     if k == n {
         return;
     }
-    if a[n - 1] < 128 {
-        cut(n - 1, a, room, k, b, held);
-        return;
-    }
-    if a[n - 2] >= 192 {
-        cut(n - 2, a, room, k, b, held);
-        return;
-    }
-    if a[n - 3] >= 192 {
-        cut(n - 3, a, room, k, b, held);
-        return;
-    }
-    cut(n - 4, a, room, k, b, held);
+    shorter(n - 1, a, room, k);
 }
 ```
 
-`Utf8View::before` and `after` are one call to it each. `joined` in
-`tests/lemma.evg` (bytes copied after a valid run extend it) has the same
-shape. Neither has a
-`fact` in its body: which case holds, that the cut is not inside the last
-scalar, and that the copy has the same shape all come from the solver.
+Nothing in `std` is a lemma. A fact that holds position by position is
+better said with a `forall`: `std::utf8` says every byte of a valid run is
+right where it stands, so a cut at a scalar's start, a pushed scalar and
+two runs joined are proven from the fact itself (section 4), with no
+induction.
 
 Not there yet: `Integer` parameters, and an `if` on a proposition. The
 parameters are machine numbers and the `if`s are ordinary conditions.
