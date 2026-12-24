@@ -49,6 +49,49 @@ impl<T, E> Result<T, E> {
         fallback
     }
 
+    method map<U, F: Call<T, U>>(f: F) -> Result<U, E> ensures result.ok == self.ok {
+        if self.ok {
+            return Result<U, E>::ok(f(self.value as T));
+        }
+        Result<U, E>::err(self.value as E)
+    }
+
+    method map_error<G, F: Call<E, G>>(f: F) -> Result<T, G> ensures result.ok == self.ok {
+        if self.ok {
+            return Result<T, G>::ok(self.value as T);
+        }
+        Result<T, G>::err(f(self.value as E))
+    }
+
+    method and_then<U, F: Call<T, Result<U, E>>>(f: F) -> Result<U, E> ensures !self.ok => !result.ok {
+        if self.ok {
+            return f(self.value as T);
+        }
+        Result<U, E>::err(self.value as E)
+    }
+
+    method or_else<G, F: Call<E, Result<T, G>>>(f: F) -> Result<T, G> ensures self.ok => result.ok {
+        if self.ok {
+            return Result<T, G>::ok(self.value as T);
+        }
+        f(self.value as E)
+    }
+
+    method or_with<F: Call<E, T>>(f: F) -> T {
+        if self.ok {
+            return self.value as T;
+        }
+        f(self.value as E)
+    }
+
+    method to_option() -> Option<T> ensures result.present == self.ok {
+        if self.ok {
+            return Option<T>::some(self.value as T);
+        }
+        let error = self.value as E;
+        Option<T>::none()
+    }
+
     method drop() {
         if self.ok {
             let value = self.value as T;
