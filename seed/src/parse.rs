@@ -8,6 +8,7 @@ pub struct Parser {
     tokens: Vec<Token>,
     at: usize,
     angled: bool,
+    erased: Vec<String>,
 }
 
 const LEVELS: [&[(&str, Binary)]; 10] = [
@@ -30,9 +31,10 @@ const FACTORS: &[(&str, Binary)] = &[("*", Binary::Mul), ("/", Binary::Div), ("%
 const COMPOUND: [(&str, Binary); 5] = [("+=", Binary::Add), ("-=", Binary::Sub), ("*=", Binary::Mul), ("/=", Binary::Div), ("%=", Binary::Rem)];
 
 pub fn parse(tokens: Vec<Token>) -> Res<Vec<Rc<Item>>> {
-    let mut parser = Parser { tokens, at: 0, angled: false };
+    let mut parser = Parser { tokens, at: 0, angled: false, erased: Vec::new() };
     let mut items = Vec::new();
     while parser.peek() != &Tok::End {
+        parser.erased.clear();
         if parser.word("impl") && (matches!(parser.ahead(1), Tok::Ident(_)) || matches!(parser.ahead(1), Tok::Punct("<") | Tok::Punct("!"))) {
             parser.at += 1;
             parser.attach(&mut items)?;
@@ -155,6 +157,7 @@ impl Parser {
             if self.is(":") && matches!(self.ahead(1), Tok::Ident(found) if found == "ideal") {
                 self.at += 2;
                 self.binary(UNION, false)?;
+                self.erased.push(name);
             } else {
                 names.push((name, Expr { kind: ExprKind::Name("type".to_owned()), span }));
                 if self.eat(":") {
@@ -182,6 +185,8 @@ impl Parser {
             if matches!(self.peek(), Tok::Ident(_)) && matches!(self.ahead(1), Tok::Punct(":")) {
                 self.at += 2;
                 self.binary(UNION, false)?;
+            } else if matches!(self.peek(), Tok::Ident(name) if self.erased.contains(name)) && matches!(self.ahead(1), Tok::Punct("," | ">" | ">>")) {
+                self.at += 1;
             } else {
                 arguments.push(Arg { name: None, value: self.binary(UNION, false)? });
             }
@@ -595,7 +600,10 @@ impl Parser {
             } else if self.eat(".") {
                 value = Expr { kind: ExprKind::Field(Box::new(value), self.ident()?), span };
             } else if self.is("<") && self.applies() {
-                value = Expr { kind: ExprKind::Call(Box::new(value), self.applied()?), span };
+                let arguments = self.applied()?;
+                if !arguments.is_empty() {
+                    value = Expr { kind: ExprKind::Call(Box::new(value), arguments), span };
+                }
             } else if self.is("::") && matches!(self.ahead(1), Tok::Punct("<")) {
                 self.at += 1;
             } else if self.eat("::") {
@@ -650,7 +658,7 @@ impl Parser {
                 let piece = |part| match part {
                     Part::Text(text) => Ok(Piece::Text(Rc::new(text))),
                     Part::Hole(tokens) => {
-                        let mut parser = Parser { tokens, at: 0, angled: false };
+                        let mut parser = Parser { tokens, at: 0, angled: false, erased: Vec::new() };
                         let hole = parser.expr()?;
                         if parser.peek() == &Tok::End { Ok(Piece::Hole(hole)) } else { fail(parser.span(), format!("expected `}}`, found {}", parser.shown())) }
                     }
