@@ -1,0 +1,116 @@
+use evaluator::Evaluator;
+use type_info::TypeInfo;
+use value::Value;
+
+type InstanceKey = struct {
+    text: String;
+    stamps: Vec(String);
+    tied: bool;
+    keyable: bool;
+};
+
+impl InstanceKey {
+    fn of(evaluator: &mut Evaluator, function: usize) -> Option(str) {
+        let key = Self { text: String::new(), stamps: Vec(String)::new(), tied: false, keyable: true };
+        key.text.push_str("{evaluator.functions.try_index(function).unwrap().declaration}".as_str());
+        let inner = evaluator.functions.try_index(function).unwrap().scope;
+        while inner != 0 && key.keyable {
+            let scope = *evaluator.scopes.all.try_index(inner).unwrap();
+            key.text.push_str("/{scope.table}".as_str());
+            let local = scope.locals;
+            while local != 0 && key.keyable {
+                key.text.push(',');
+                key.value(evaluator, evaluator.scopes.locals.try_index(local).unwrap().value);
+                local = evaluator.scopes.locals.try_index(local).unwrap().next;
+            }
+            if scope.instance {
+                key.text.push('i');
+                key.ty(evaluator, evaluator.implementor(inner));
+            }
+            inner = scope.parent;
+        }
+        if key.keyable && key.tied { Option(str)::some(key.text.leak().as_str()) } else { Option(str)::none() }
+    }
+
+    mut method& value(evaluator: &mut Evaluator, value: Value) {
+        if value.kind == Value::TYPE {
+            self.ty(evaluator, value.id());
+        } else if evaluator.is_bytes(value) {
+            self.tied = true;
+            self.text.push('\'');
+            self.spelling(evaluator.spelled(value).as_str());
+            self.text.push('\'');
+        } else if value.kind == Value::INTEGER || value.kind == Value::BOOLEAN || value.kind == Value::UNIT {
+            self.text.push('v');
+            evaluator.show(value, &mut self.text);
+        } else {
+            self.keyable = false;
+        }
+    }
+
+    mut method& ty(evaluator: &mut Evaluator, ty: usize) {
+        if !evaluator.tied(ty) {
+            self.text.push_str("t{ty}".as_str());
+            return;
+        }
+        self.tied = true;
+        let info = *evaluator.types.all.try_index(ty).unwrap();
+        if info.kind == TypeInfo::STRUCT {
+            let home = evaluator.template_of(ty);
+            if home == 0 {
+                self.text.push_str("t{ty}".as_str());
+                return;
+            }
+            self.text.push_str("s{*evaluator.templates.get(&home).unwrap()}(".as_str());
+            let local = evaluator.scopes.all.try_index(home).unwrap().locals;
+            while local != 0 && self.keyable {
+                self.text.push(',');
+                self.value(evaluator, evaluator.scopes.locals.try_index(local).unwrap().value);
+                local = evaluator.scopes.locals.try_index(local).unwrap().next;
+            }
+            self.text.push(')');
+            return;
+        }
+        self.text.push_str("k{info.kind}.{info.count}.{info.mutable}.{info.constant}.{info.grant()}(".as_str());
+        if info.kind == TypeInfo::UNION || info.is_tuple() {
+            for i in 0..info.count {
+                self.text.push(',');
+                self.ty(evaluator, *evaluator.types.members.try_index(info.of + i).unwrap());
+            }
+        } else {
+            self.ty(evaluator, info.of);
+        }
+        self.text.push(')');
+    }
+
+    mut method& spelling(text: str) {
+        let i: usize = 0;
+        while i < text.len {
+            let byte = text[i];
+            if byte != '@' && byte != '~' && byte != '?' {
+                self.text.push(byte);
+                i += 1;
+                continue;
+            }
+            let token = String::new();
+            token.push(byte);
+            i += 1;
+            while i < text.len && (text[i] == '#' || (text[i] >= '0' && text[i] <= '9')) {
+                token.push(text[i]);
+                i += 1;
+            }
+            self.text.push(byte);
+            self.text.push_str("{self.stamp(token.as_str())}".as_str());
+        }
+    }
+
+    mut method& stamp(token: str) -> usize {
+        for i in 0..self.stamps.len {
+            if self.stamps[i].as_str() == token {
+                return i;
+            }
+        }
+        self.stamps.push("{token}");
+        self.stamps.len - 1
+    }
+}
