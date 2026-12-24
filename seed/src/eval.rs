@@ -33,6 +33,7 @@ pub enum Builtin {
     List,
     ArrayHead,
     Array,
+    Shape,
     SizeOf,
     AlignOf,
     Fail,
@@ -52,6 +53,7 @@ pub enum Kind {
     Owned(TypeId),
     ArrayHead(TypeId),
     Array(TypeId, u32),
+    Shape(TypeId),
     Unit,
     Never,
     Integer,
@@ -389,6 +391,7 @@ impl Eval {
             "list" => return Some(Value::Builtin(Builtin::List)),
             "array_head" => return Some(Value::Builtin(Builtin::ArrayHead)),
             "array" => return Some(Value::Builtin(Builtin::Array)),
+            "shape" => return Some(Value::Builtin(Builtin::Shape)),
             "size_of" => return Some(Value::Builtin(Builtin::SizeOf)),
             "align_of" => return Some(Value::Builtin(Builtin::AlignOf)),
             "fail" => return Some(Value::Builtin(Builtin::Fail)),
@@ -454,6 +457,7 @@ impl Eval {
             Kind::Owned(to) => format!("owned({})", self.show(*to)),
             Kind::ArrayHead(of) => format!("array_head({})", self.show(*of)),
             Kind::Array(of, count) => format!("array({}, {count})", self.show(*of)),
+            Kind::Shape(of) => format!("shape({})", self.show(*of)),
             Kind::Unit => "()".to_owned(),
             Kind::Never => "never".to_owned(),
             Kind::Integer => "Integer".to_owned(),
@@ -534,6 +538,7 @@ impl Eval {
                 let (size, alignment) = self.layout(of, span)?;
                 Some((size * count, alignment))
             }
+            Kind::Shape(of) => Some(self.layout(of, span)?),
             _ => None,
         };
         self.types[id as usize].layout = layout;
@@ -914,6 +919,10 @@ impl Eval {
                 let count = arguments.get(1).ok_or_else(|| Fault::new(span, "`array` takes a type and a count".to_owned()))?;
                 let count = self.integer(&count.value, scope)?;
                 Ok(Value::Type(self.intern(Kind::Array(of, count as u32))))
+            }
+            Builtin::Shape => {
+                let of = self.type_argument(arguments, scope, span)?;
+                Ok(Value::Type(if matches!(self.kind(of), Kind::Shape(_)) { of } else { self.intern(Kind::Shape(of)) }))
             }
             Builtin::SizeOf => {
                 let of = self.type_argument(arguments, scope, span)?;
