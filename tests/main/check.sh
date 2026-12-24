@@ -16,7 +16,7 @@ transcript() {
 "$compiler" "$here/count.evg" -o "$out/count"
 "$compiler" "$here/count.evg" --machine wasm32 --platform wasm32-wasi -o "$out/count.wasm"
 "$compiler" "$here/web.evg" --machine wasm32 --platform wasm32-web -o "$out/web.wasm"
-"$compiler" "$here/count.evg" --machine aarch64 --platform aarch64-android -o "$out/count.arm"
+"$compiler" "$here/count.evg" --machine aarch64 --platform android/aarch64 -o "$out/count.arm"
 transcript "$out/count" 3 | cmp - "$here/ok.out"
 transcript "$out/count" 12 | cmp - "$here/err.out"
 transcript node --no-warnings "$root/platforms/wasm32-wasi/run.mjs" "$out/count.wasm" 3 | cmp - "$here/ok.out"

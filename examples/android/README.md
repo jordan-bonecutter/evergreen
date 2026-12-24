@@ -18,8 +18,6 @@ adb logcat -s evergreen
 `~/Android/Sdk`, and signs with the debug keystore. No NDK is used.
 
 `emulator.sh build/stage2 [serial]` runs the same program on an x86_64
-emulator: it puts an `x86_64-android` platform together under `build/` from
-`platforms/x86_64-linux/shared` and the activity's declarations, since no
-such platform is kept in the tree.
+emulator, built for `platforms/android/x86_64`.
 
 The mechanism is in `doc/ARCHITECTURE.md`, "A shared object".

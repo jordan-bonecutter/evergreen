@@ -23,11 +23,11 @@ impl Child {
         pipe(&mut ends);
         let id = fork();
         if id == 0 {
-            dup2(ends[1] as isize, 2);
-            close(ends[0] as isize);
+            dup2(ends[1].into_isize(), 2);
+            close(ends[0].into_isize());
         }
-        close(ends[1] as isize);
-        Self { id: id, errors: ends[0] as isize, output: String::new() }
+        close(ends[1].into_isize());
+        Self { id: id, errors: ends[0].into_isize(), output: String::new() }
     }
 
     method& is_inside() -> bool {
@@ -44,7 +44,7 @@ impl Child {
                 self.stop();
                 return Result<String, String>::err("the request took longer than {milliseconds} ms");
             }
-            let woken = events.wait(((deadline - now) / 1000000 + 1) as isize);
+            let woken = events.wait(waited(deadline - now));
             if woken.len != 0 && self.gather() {
                 return self.end();
             }
@@ -73,4 +73,9 @@ impl Child {
         kill(self.id, KILL);
         self.passed();
     }
+}
+
+fn waited(nanoseconds: u64) -> isize {
+    let milliseconds = nanoseconds / 1000000 + 1;
+    if milliseconds < 1000000 { milliseconds.into_isize() } else { 1000000 }
 }

@@ -1,0 +1,35 @@
+use platform::indirect::*;
+use std::jni::env::*;
+use std::jni::local::Local;
+use std::jni::reference::Reference;
+use std::jni::vm::Vm;
+
+type Global<K> = struct {
+    vm: Vm;
+    reference: Reference<K>;
+};
+
+impl<K> Drop for Global<K> {
+    method drop() by {trustme} {
+        let attachment = self.vm.attach();
+        if attachment is Some {
+            let held = attachment.unwrap();
+            call2(held.env.function(DELETE_GLOBAL), held.env.word(), self.word());
+        }
+    }
+}
+
+impl<K> Global<K> {
+    method& word() -> usize by {trustme} {
+        *(&self.reference as &const usize)
+    }
+
+    method& local(env: &const Env) -> Option<Local<K>> by {trustme} {
+        let word = call2(env.function(NEW_LOCAL), env.word(), self.word());
+        if word == 0 {
+            return Option<Local<K>>::none();
+        }
+        let slot: usize | Reference<K> = word;
+        Option<Local<K>>::some(Local<K> { env: env, thread: env.word(), reference: slot as Reference<K> })
+    }
+}

@@ -2,6 +2,7 @@ use lsp::analysis::Analysis;
 use lsp::channel::Channel;
 use lsp::channel::send;
 use lsp::child::Child;
+use lsp::child::waited;
 use lsp::diagnose::diagnose;
 use lsp::documents::Documents;
 use lsp::events::Events;
@@ -23,7 +24,6 @@ const INPUT = 0;
 const ANALYSIS = 1;
 const DEBOUNCE = 150000000;
 const MOST_REPORTS = 16;
-const MILLISECOND = 1000000;
 const PROGRESS = "evergreen/check";
 
 type Server = struct {
@@ -63,11 +63,11 @@ impl Server {
     }
 
     method& patience() -> isize {
-        if self.running.present || self.queue.len == 0 {
+        if self.running is Some || self.queue.len == 0 {
             return -1;
         }
         let now = monotonic();
-        if now >= self.due { 0 } else { ((self.due - now) / MILLISECOND + 1) as isize }
+        if now >= self.due { 0 } else { waited(self.due - now) }
     }
 
     mut method& read_input() {
@@ -145,7 +145,7 @@ impl Server {
 
     mut method& schedule(path: str, delay: u64) {
         let key = key_of(path, &self.documents);
-        if self.running.present && self.running.get().key == key {
+        if self.running is Some && self.running.get().key == key {
             let run = self.running.take();
             run.child.stop();
         }
@@ -165,7 +165,7 @@ impl Server {
     }
 
     mut method& begin_due() {
-        if self.running.present || self.queue.len == 0 || monotonic() < self.due {
+        if self.running is Some || self.queue.len == 0 || monotonic() < self.due {
             return;
         }
         let focus = self.queue.remove(0);
@@ -188,7 +188,7 @@ impl Server {
     }
 
     mut method& advance() {
-        if !self.running.present {
+        if self.running is None {
             return;
         }
         let run = self.running.take();
@@ -197,7 +197,7 @@ impl Server {
             return;
         }
         let ended = run.child.end();
-        if ended.ok {
+        if ended is Ok {
             self.publish(&run);
             let analysis = Analysis::of(run.key, run.snapshot, ended.unwrap());
             for i in 0..run.reports.len {

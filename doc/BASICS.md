@@ -221,15 +221,21 @@ A number changes type with a member named for the type it becomes:
 
 | On | Members | Gives |
 |---|---|---|
-| integers | `into_u8()` … `into_usize()`, `into_i8()` … `into_isize()` | the same number when it fits, else its low bits; the verifier knows it only when it fits |
+| integers | `into_u8()` … `into_usize()`, `into_i8()` … `into_isize()` | the same number; the caller proves it fits the type (`where T::MIN <= self && self <= T::MAX`), so widening always passes and `n.into_u8()` needs `n <= 255` known |
+| integers | `into_u8_trunc()` … `into_isize_trunc()` | the low bits, on purpose: a hash, a byte of a word, a signed number read as unsigned |
 | integers | `into_f32()`, `into_f64()` | the nearest float |
 | `bool` | `into_u8()` … `into_isize()` | 1 or 0 |
 | floats | `into_f32()`, `into_f64()` | the nearest float of the other width |
-| floats | `truncate_into_u8()` … `truncate_into_isize()` | the whole part, when it fits the type and `i64`; otherwise what the machine gives: on x86_64 the low bits of `i64::MIN`, on aarch64 and wasm32 those of the nearest `i64` (0 for NaN) |
+| floats | `into_u8_trunc()` … `into_isize_trunc()` | the whole part, when it fits the type and `i64`; otherwise what the machine gives: on x86_64 the low bits of `i64::MIN`, on aarch64 and wasm32 those of the nearest `i64` (0 for NaN) |
 
-Each is the machine's `cast(T)` operation. `as` between a float or a `bool`
-and a number is refused and names the member; `as` between integers is still
-the same operation as `into_`. Generic code calls `I::cast(F)(n)`.
+`as` between numbers is refused and names the members; `7 as u8` still says
+a literal's type. The verifier knows `%` by a positive number is below it and
+`&` is at most either side, so `(n % 10).into_u8()` and `(n & 0xFF).into_u8()`
+pass; it knows nothing of `>>` and `|`, so a byte taken with a shift is
+`_trunc`. `u64` and `usize` are one type on x86_64 and aarch64 and two on
+wasm32, where `into_usize()` on a `u64` needs the proof. Generic code calls
+`I::exact(T)(n)` for the proven conversion and `I::cast(T)(n)` for the low
+bits or a float.
 
 A tuple is written as in Rust. Two tuples with the same member types are the
 same type, so a tuple has no `impl`, no facts and no `==`; everything else is
@@ -267,7 +273,8 @@ that needs a drop does not (`` a `Loud` needs its drop before its place is a
 Storage that may hold a `T` is `T | shape(T)`, the size of a `T`. `T | ()`
 is still a union: a `T` or nothing, as in `() | owned(...)` for a pointer
 that may be absent. A tagged value is a struct of a union and a
-tag. `std::option::Option` is the model, and a pattern writes it for you:
+tag, and a pattern writes it for you (`std::option::Option` is `pattern {
+Some(T), None }`):
 
 ```evg
 type Shape = pattern { Circle(usize), Square(usize), Empty };
@@ -360,10 +367,10 @@ way: `let state: Unlocked = 1;`. `state as u8` always holds and knows the
 a `Vec<Unlocked>`, behind a reference. It is the same place seen as its
 base, so a write through it, `(state as u8) += 1` or
 `bump(&mut (state as u8))`, proves the `where` when the statement ends.
-Nothing else makes one: no cast of a reference, of bytes or of owned memory,
-and no constant holds one (`const ONE: Unlocked = 1;` is proven where it is
-used). A proposition reads one, `ensures result as u8 == value`, and cannot
-make one.
+Nothing else makes one: no cast of a reference, of bytes or of owned memory.
+A constant may hold one, alone or inside a struct or array, and its `where`
+is worked out when the program is compiled. A proposition reads one,
+`ensures result as u8 == value`, and cannot make one.
 
 `as` changes a value you own: a local, a by-value parameter, a field or item
 of one, a temporary, the memory behind an `owned` or `shared` pointer, a copy
@@ -394,7 +401,8 @@ there:
 
 ```evg
 } where {
-    fact tagged = (self.present => typeof(self.value) == T) && (!self.present => typeof(self.value) == shape(T));
+    fact Some = self.tag => typeof(self.payload) == T;
+    fact unheld = !self.tag => typeof(self.payload) == shape(T);
 }
 ```
 
@@ -927,7 +935,9 @@ A file is a module. `use std::map::HashMap;` names one item and
 Items are `type Name = ...;`, `const NAME = ...;`, `fn`, `ideal fn` and
 `impl Name { ... }`. A struct holds its fields, then its facts in a `where`.
 Its members go in an `impl`: a separate item for a named type, or straight
-after the type inside an ideal fn.
+after the type inside an ideal fn. A field written `ideal count: Integer;`
+is read only by propositions, takes no memory and makes no code (see
+`doc/LOGIC.md`).
 
 `#[no_inline]` before a `fn` or a method keeps it a call. It is the only
 attribute.
@@ -1033,14 +1043,14 @@ fn main() -> Result<(), String> {
 | `std::string` | `String`, which is `String<Global>`: owned, growable. `push`, `push_str`, `as_str`, `leak` (a `StaticStr`); `String<A>::new_in(alloc)` in another allocator |
 | `std::into_string`, `std::string_builder` | `IntoString`: `into_string() -> String`, implemented by `str`, `String` and `StringBuilder<F>`, what a literal with holes is where an `M: IntoString` is asked for (see Statements). `panic`, `Option::expect` and `Result::expect` take one |
 | `std::static_str` | `StaticStr`: bytes never freed, so it borrows nothing and needs no owner. `String::leak()` and `Global::keep(leaked)` make one, as does a literal's (`StaticStr { data: "main".data, len: 4 }`); `Copy`, `as_str`, `==`, `hash`, prints. See `doc/ALLOCATORS.md`, "Leaking" |
-| `std::option` | `Option<T>`: `some`, `none`, `is_some`, `unwrap`, `expect`, `or`, `map(f)`, `and_then(f)`, `or_else(f)`, `or_with(f)` (each `f` a `CallOnce`), `ok_or(error)` (a `Result`), `take`, and `get()` where `present`: a `&T` to the payload, writable when the `Option` is (`get().push(x)`, `*o.get() += 1`) |
+| `std::option` | `Option<T>`, a pattern of `Some(T)` and `None` (`held is Some`, `held as Some`, `match`): `some`, `none`, `is_some`, `unwrap`, `expect`, `or`, `map(f)`, `and_then(f)`, `or_else(f)`, `or_with(f)` (each `f` a `CallOnce`), `ok_or(error)` (a `Result`), `take`, and `get()` where `self is Some`: a `&T` to the payload, writable when the `Option` is (`get().push(x)`, `*o.get() += 1`) |
 | `std::vec` | `Vec<T>`, which is `Vec<T, Global>`; `Vec<T, A>` for another `Allocator`, made with `new_in(alloc)` or `with_capacity_in(capacity, alloc)`. `filled`, `push`, `pop`, `v[i]`, `last`, `insert`, `remove`, `swap`, `sort`, `sort_descending`, `sort_by(less)`, `sort_by_key(key)` (stable radix sort on a `u64` key, for `Copy` items), `binary_search`, `sum`, `iter` (a `VecIter` as writable as the borrow written: `for item in &mut values`), `copy`, `dedup`, `==`, `hash`. `Vec<T>::leak()` gives up the vector for a `Leaked<T>`, the owner of its items with no `drop`, and `Vec<T>::adopt(kept)` takes one back; `part()` does the same and leaves the vector empty. `Leaked<u8>::as_str()` lends the bytes. See `doc/ALLOCATORS.md`, "Leaking" |
 | `std::arena`, `std::id` | `Arena<T>` and `Id<T, In: arena>`, an index whose type says which arena it belongs to (`In` is a path to the arena: a local, a parameter, `self.field`), so an id of one arena is not accepted by another. `push(value)` returns the id and `ensures` it is in range; `arena[id]` needs `id.at < arena.items.len` proven, as `v[i]` does, and `try_index(id)` tests it; `pop` is allowed and ends what was known. `id(at)`, `len`, `is_empty`, `iter`. A struct that keeps an arena and an id states `fact kept = self.root.at < self.nodes.items.len;`; an id kept in a `Vec` or in an item is read with `try_index`. See `doc/IDEAL.md` |
 | `std::search` | `partition_point(T, Key, before)`: a binary search of a `Vec(T)` for the first item that is not `before` a key; `partition_point_in(T, A, Key, before)` for a `Vec<T, A>` |
-| `std::utf8` | `prop utf8(bytes, len)`: RFC 3629 from the end, the empty run or a valid run and one more scalar of one to four bytes (`two`, `three`, `four`). `valid(text: str) -> bool ensures result => utf8(text.data, text.len)`, proven; a function that needs it says `where utf8(text.data, text.len)`. Lemma `cut` (a run cut where a scalar starts is valid before the cut, and so are the bytes after it), only its induction (see `doc/LOGIC.md`). `Utf8View`: a borrowed run with the fact `utf8(self.data, self.len)`, held until its bytes are written (see `doc/LOGIC.md`). `Utf8View::validate(text: str) -> Result<Utf8View, str>` checks at run time; `starts(at)` says whether a scalar starts there; `before(to)` and `after(from)` need a proven boundary, `try_before` and `try_after` check it; `as_str` |
+| `std::utf8` | `prop utf8(bytes, len)`: RFC 3629 said of each position below `len`: a continuation byte has its lead within the three bytes before it with only continuation bytes between (`led`), and a lead byte is one of 194 to 244 with its continuation bytes after it, inside `len`, and the second in the range its lead allows (`two`, `three`, `four`). `valid(text: str) -> bool ensures result => utf8(text.data, text.len)`, proven; a function that needs it says `where utf8(text.data, text.len)`. A cut where a scalar starts, a pushed scalar and two runs joined are proven from the fact with nothing written about UTF-8 (`tests/utf8_push.evg`, `tests/utf8_append.evg`). `Utf8View`: a borrowed run with the fact `utf8(self.data, self.len)`, held until its bytes are written (see `doc/LOGIC.md`). `Utf8View::validate(text: str) -> Result<Utf8View, str>` checks at run time; `starts(at)` says whether a scalar starts there; `before(to)` and `after(from)` need a proven boundary, `try_before` and `try_after` check it; `as_str` |
 | `std::iter` | `fold(items, start, f)` over any `Iterator` with any `Call<(A, I::Item), A>`; `count(items)`. The rest are still built once from types and a named function: `collect(I, U, f)`, `max_of(I, U, f)`, and `collect_with`, `sum_with`, `count_with`, whose function takes a context first. `const ranges = collect(Split, Range, Range::parse);` |
 | `std::call`, `std::call_once`, `std::bound` | `Call<A, R>`; `CallOnce<A, R>`, for what calls its function at most once; and `bind(f, context)`: `f` with its first argument kept |
-| `std::range` | `range(low, high)`: a `Range`, the `Iterator` of the `usize` from `low` up to `high`, so a count is a chain: `range(0, rows).map(width).sum()`. `for i in low..high` stays the loop |
+| `std::range` | `low..high` in an expression is `Range { low: low, high: high }`, the `Iterator` of the `usize` from `low` up to `high` (none when `low >= high`); `range(low, high)` is the same value. So a count is a chain, `(0..rows).map(width).sum()`, and a range is stored, passed and looped over: `let r = 0..n; for i in r {}`. `..` binds looser than every operator (`0..v.len() + 1`), takes two bounds (`a..b..c` and `a..` are refused) and needs parentheses before a method. `for i in low..high` stays the counted loop, and `x[low..high]` a slice |
 | `std::iterator` | `Iterator`: `type Item;` and `next() -> Option(Item)`, implemented by `Split`, `SplitStr` and `VecIter<T>`. Every iterator has the trait's own methods, which chain: `map(f)`, `filter(f)` and `zip(other)` are lazy (`Mapped`, `Filtered`, `Zipped`, iterators themselves); `find(f)`, `position(f)`, `any(f)`, `all(f)`, `fold(start, f)`, `count()`, `sum()` and `collect()` (a `Vec<Item>`) run it. Each takes any `Call` of the item, so over `values.iter()` a function takes the `&const usize` the iterator gives (over `(&mut values).iter()` a `&mut usize`, which a function of a `&const usize` takes too): `values.iter().filter(fn(item: &const usize) -> bool { *item > 3 }).map(fn(item: &const usize) -> usize { *item * 2 }).sum()`. `filter` and `find` use the item after asking, so theirs is `Copy` (`where Self::Item == T` with `T: Copy`) |
 | `std::pairs` | `Pairs::below(n)`: every `Pair` of indices `first < second < n` |
 | `std::grid`, `std::cell` | `Grid<T>`, or `Grid<T, A>` in another allocator: `filled`, `grid[cell]`. `Cell`: `column`, `row`, `left`, `right`, `above`, `below` |
@@ -1058,7 +1068,7 @@ fn main() -> Result<(), String> {
 | `std::jpeg::jpeg` | `decode(file) -> Decoded`: baseline, extended and progressive Huffman JPEG, grey, YCbCr (chroma subsampled by whole factors), RGB, and CMYK or YCCK (YCCK untested: no tool here writes one) converted to RGB as djpeg does, restarts, one or many scans, 8 or 12 bits a sample. A 12-bit file is decoded at 12 bits (32-bit inverse DCT, 16-bit planes) and each sample is shifted down to 8 bits at the end, matching djpeg's 12-bit output shifted right by 4; 12-bit CMYK, arithmetic and lossless files are refused. Chroma is upsampled smoothly and the pixels match libjpeg-turbo's `djpeg -dct int` byte for byte; `decode_replicated(file)` repeats chroma samples instead and matches `djpeg -dct int -nosmooth`. A progressive file whose scans leave coefficients unknown has its blocks smoothed from their neighbours' DC values, as djpeg does |
 | `std::jpeg::encoder` | `encode(&image, quality, halved, coding) -> Encoded`: baseline JPEG, 4:2:0 (`halved`) or 4:4:4, `Coding::STANDARD` or `OPTIMISED` Huffman tables, or `PROGRESSIVE` (libjpeg's default scan script, optimised tables); the same bytes as libjpeg-turbo's `cjpeg -quality q -sample 2x2/1x1 [-optimize | -progressive]`. `Encoded` (`std::image::encoded`) is `Result<String, Error>`: an empty image, one over 65535 a side, or a quality outside 1 to 100 is an `Error`. File bytes go in as a `str` and come out as a `String`, as in `std::png` |
 | `std::image::decoded` | `Decoded` is `Result<Image, Error>`; a damaged file is an `Error` (`"{error}"` says what is wrong), never a panic |
-| `std::result` | `Result<T, E>`: `ok`, `err`, the field `ok`, `unwrap()` where `ok` is proven, `get()` (a `&T` to the payload, writable when the `Result` is) where it is, `error()` where it is not, `expect(message)`, `or_panic()`, `or`, `map(f)`, `map_error(f)`, `and_then(f)`, `or_else(f)`, `or_with(f)`, `to_option()`; each `f` is a `CallOnce` and the member is the `if` it stands for, with no call left. The payloads may own memory and differ in size |
+| `std::result` | `Result<T, E>`, a pattern of `Ok(T)` and `Err(E)` (`outcome is Ok`, `match`): `ok`, `err`, `unwrap()` where `self is Ok` is proven, `get()` (a `&T` to the payload, writable when the `Result` is) where it is, `error()` where it is not, `expect(message)`, `or_panic()`, `or`, `map(f)`, `map_error(f)`, `and_then(f)`, `or_else(f)`, `or_with(f)`, `to_option()`; each `f` is a `CallOnce` and the member is the `if` it stands for, with no call left. The payloads may own memory and differ in size |
 | `std::read`, `std::write` | traits: `Read::read(into, room)` fills bytes that are already there, `Write::write(bytes)`, `write_all` |
 | `std::buf_reader`, `std::buf_writer` | `BufReader<R>`, or `BufReader<R, A>`: `fill`, `buffered`, `consume`, `read_byte`, `read_until`. `BufWriter<W>`, or `BufWriter<W, A>`: `write`, `flush` |
 | `std::net` | x86_64-linux only. `ipv4::Ipv4`, `socket_addr::SocketAddr` (`parse`), `tcp_listener::TcpListener` (`bind`, `accept`, `local_addr`), `tcp_stream::TcpStream` (`connect`, `Read`, `Write`, `stop_writing`). A socket closes when dropped |
@@ -1072,6 +1082,7 @@ fn main() -> Result<(), String> {
 | `std::ui` | `app::App<M>` (`update(message, event)`, `view() -> Node<M>`), `node::Node<M>`, `style::Style`, `event::Event`; wasm32-web only: `app::run(app)`, `fetch::fetch(path)`. `std::ui::native`: `Layout`, `DisplayList`, `Batch`, `Glyphs`, `software::render`, the GLES2 shaders, `stage::Stage` (an app and its frame, rebuilt only when changed). Android activity only: `gles::renderer::Renderer`, `android::run::run(start)`. See `doc/UI.md` |
 | `std::font` | `font::Font::parse(file)`: TrueType (`cmap` 4 and 12, `glyf`, `hmtx`, `kern`), checked; `glyph(character)`, `advance`, `kerning`, `outline`. `pen::Pen`: the glyphs of a line, left to right. `rasterizer::Rasterizer::render(font, glyph, size)`: anti-aliased coverage |
 | `std::time` | see Time |
+| `std::jni` | Java from an Android activity, with no Java source. `vm::Vm::of(activity)`, `vm.with(fn(env: &const Env) { … })` (the thread is attached for the call); `Env`: `find_class`, `text(str)`, `bytes(str)`, `objects(class, count)`, `activity(activity)`, `frame(capacity, f)`. `Local<K>` is a local reference (`K` is `Any`, `Class`, `Text`, `Bytes` or `Objects`), deleted when dropped and unable to outlive its `Env`: `class`, `is`, `narrow<N>()` (checked), `global()`, `call(method, arguments)`, `get(field)`; a `Local<Class>` has `instance_method`, `static_method`, `constructor`, `field`, `call_static`, `construct`, `get_static`, `register(name, signature, door)`; `Local<Text>::to_string`, `Local<Bytes>::copy`, `Local<Objects>`: `len`, `item`, `put`. `Global<K>` may be kept; `local(env)`. `Arguments::none().int(1).object(&text)` is checked against the signature at each call, every call returns a `Result<_, Thrown>` holding the exception's text, and a `Returned` is read with `int()`, `long()`, `boolean()`, `float()`, `double()`, `object()`. Java calls in through `doors::Doors`: `load(env, loader, run, invoke)` loads a class written by `dex::dex` at compile time, `door(env, id)` is a `Runnable`, `implement(env, interface, id)` any interface; `arrival::Arrival::here()` in the door gives the `Env` and the arguments. `utf16::encode` and `decode` convert leniently. See `examples/android_jni` |
 | `std::terminated` | `terminated(text)`: whether a `str` ends in a zero byte, proven, for what C reads up to one |
 | `core::integer` | `power(T)`, `digit_counter(T)`: `const pow = power(u64);` |
 
@@ -1154,7 +1165,7 @@ program is a loop that owns whatever the tasks share:
 
 ```evg
 let event = executor.next();
-while event.present {
+while event is Some {
     ...
     executor.spawn(...);
     event = executor.next();
@@ -1179,5 +1190,5 @@ that size and room for the items, and `*value` refuses a type that is not `Copy`
 `Vec::filled` of such a type is one instruction),
 `Global::keep` (a `Leaked<u8>` kept for good as a `StaticStr`: `doc/ALLOCATORS.md`, "Leaking"), and two system views on Linux: `mapped_memory::map_readable` (a
 shared mapping as a `str`) and `net::local::receive_message` (`recvmsg` with one
-buffer and room for passed descriptors). The rest of `std` is checked. What the system promises is stated in `platforms/`, not in
-`std`: `doc/LOGIC.md`, "What is trusted".
+buffer and room for passed descriptors), and `std::jni`, whose 47 are the JNI calls themselves. The rest of `std` is checked. What the system promises is stated in `platforms/`, not in
+`std`, except for JNI: `doc/LOGIC.md`, "What is trusted".

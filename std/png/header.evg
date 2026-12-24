@@ -25,8 +25,8 @@ impl Header {
             return Option(Header)::none();
         }
         let header = Header {
-            width: load(data, 0) as usize,
-            height: load(data, 4) as usize,
+            width: load(data, 0).into_usize(),
+            height: load(data, 4).into_usize(),
             depth: data.data[8],
             colour: data.data[9],
             interlaced: data.data[12] == 1,
@@ -41,7 +41,7 @@ impl Header {
         Header { width: image.width, height: image.height, depth: 8, colour: colour, interlaced: false }
     }
 
-    method& is_sized() -> bool {
+    method& is_sized() -> bool ensures result => self.width <= LARGEST && self.height <= LARGEST {
         0 < self.width && self.width <= LARGEST && 0 < self.height && self.height <= LARGEST
     }
 
@@ -78,23 +78,23 @@ impl Header {
     }
 
     method& unit() -> usize ensures result >= 1 {
-        let bytes = self.depth as usize * self.samples() / 8;
+        let bytes = self.depth.into_usize() * self.samples() / 8;
         if bytes == 0 { 1 } else { bytes }
     }
 
     method& line(columns: usize) -> usize {
-        (columns * (self.depth as usize * self.samples()) + 7) / 8
+        (columns * (self.depth.into_usize() * self.samples()) + 7) / 8
     }
 
     method& eight(sample: u16) -> u8 {
         if self.depth == 16 {
-            return (sample >> 8) as u8;
+            return (sample >> 8).into_u8_trunc();
         }
         if self.depth == 8 {
-            return sample as u8;
+            return sample.into_u8_trunc();
         }
         let scale: u8 = if self.depth == 1 { 255 } else if self.depth == 2 { 85 } else { 17 };
-        sample as u8 * scale
+        sample.into_u8_trunc() * scale
     }
 
     method& format(keyed: bool) -> Format {
@@ -109,9 +109,9 @@ impl Header {
         }
     }
 
-    method& write(to: &mut String) {
-        append(to, self.width as u32);
-        append(to, self.height as u32);
+    method& write(to: &mut String) where self.width <= LARGEST && self.height <= LARGEST {
+        append(to, self.width.into_u32());
+        append(to, self.height.into_u32());
         to.push(self.depth);
         to.push(self.colour);
         to.push(0);

@@ -1,5 +1,6 @@
 use classes::Classes;
 use index::Index;
+use integer::signed;
 use inequalities::Inequalities;
 use mark::Mark;
 use term::Term;
@@ -45,12 +46,16 @@ impl Prover {
         self.terms.number(value)
     }
 
+    mut method& natural(value: usize) -> usize {
+        if value < 1 << 62 { self.terms.number(value.into_isize()) } else { self.fresh("giant") }
+    }
+
     mut method& fresh(name: str) -> usize {
         self.terms.unknown(name)
     }
 
     mut method& variable(binder: usize) -> usize {
-        self.terms.leaf(Term::BOUND, binder as isize)
+        self.terms.leaf(Term::BOUND, signed(binder))
     }
 
     mut method& hub(name: str) -> usize {
@@ -212,7 +217,7 @@ impl Prover {
         } else if root == self.terms.falsity {
             let opposite = self.terms.not(member);
             self.accept(opposite);
-        } else {
+        } else if !self.holds(self.terms.falsity) {
             let below = self.terms.compared(member, root, 0);
             let above = self.terms.compared(root, member, 0);
             self.accept(below);
@@ -312,10 +317,36 @@ impl Prover {
         self.terms.applications(self.terms.conclusion(self.terms.child(fact, 1)), &mut self.applications);
         for i in first..self.applications.len {
             let pattern = *self.applications.try_index(i).unwrap();
-            self.matching.add(self.terms.child(pattern, 0), self.triggers.len);
-            self.triggers.push(Trigger { fact: fact, pattern: pattern });
+            if !self.shadowed(pattern, self.terms.child(fact, 0), first) {
+                self.matching.add(self.terms.child(pattern, 0), self.triggers.len);
+                self.triggers.push(Trigger { fact: fact, pattern: pattern });
+            }
         }
         self.applications.truncate(first);
+    }
+
+    method& shadowed(pattern: usize, variable: usize, first: usize) -> bool {
+        for i in first..self.applications.len {
+            let other = *self.applications.try_index(i).unwrap();
+            if other != pattern && self.plainer(other, pattern, variable) {
+                return true;
+            }
+        }
+        false
+    }
+
+    method& plainer(plain: usize, pattern: usize, variable: usize) -> bool {
+        let count = self.terms.all.try_index(plain).unwrap().count;
+        if count != self.terms.all.try_index(pattern).unwrap().count {
+            return false;
+        }
+        for i in 0..count {
+            let part = self.terms.child(plain, i);
+            if part != variable && part != self.terms.child(pattern, i) {
+                return false;
+            }
+        }
+        true
     }
 
     mut method& wake(fact: usize) {
@@ -512,8 +543,297 @@ impl Prover {
         } else {
             let arbitrary = self.terms.unknown("index");
             let body = self.terms.replaced(right, left, arbitrary);
-            self.derive(body)
+            if self.plain || self.terms.all.try_index(body).unwrap().kind != Term::IMPLIES {
+                return self.derive(body);
+            }
+            let guard = self.terms.child(body, 0);
+            let rest = self.terms.child(body, 1);
+            self.supposed(arbitrary, guard, rest) || self.ranged(arbitrary, guard, rest, true, true) || self.seamed(arbitrary, guard, rest) || self.derive(body) || self.ranged(arbitrary, guard, rest, false, true)
         }
+    }
+
+    mut method& ranged(index: usize, guard: usize, rest: usize, near: bool, searched: bool) -> bool {
+        let mark = self.snapshot();
+        self.accept(guard);
+        let ends = Vec(usize)::new();
+        let last: usize = 0;
+        for i in 0..self.triggers.len {
+            let known = self.triggers.try_index(i).unwrap().fact;
+            let body = self.terms.child(known, 1);
+            if known != last && self.terms.all.try_index(body).unwrap().kind == Term::IMPLIES {
+                let range = self.terms.replaced(self.terms.child(body, 0), self.terms.child(known, 0), index);
+                self.limits(range, near, &mut ends);
+            }
+            last = known;
+        }
+        let proved = false;
+        for i in 0..ends.len {
+            proved = proved || (i < FORKS && self.world(index, *ends.try_index(i).unwrap(), rest, searched) && self.outside(index, *ends.try_index(i).unwrap(), rest, searched));
+        }
+        self.restore(mark);
+        proved
+    }
+
+    mut method& limits(guard: usize, near: bool, ends: &mut Vec(usize)) {
+        let kind = self.terms.all.try_index(guard).unwrap().kind;
+        if kind == Term::BOTH {
+            self.limits(self.terms.child(guard, 0), near, ends);
+            self.limits(self.terms.child(guard, 1), near, ends);
+        } else if kind == Term::AT_MOST && !ends.contains(&guard) && self.splits(guard, near) {
+            ends.push(guard);
+        }
+    }
+
+    mut method& splits(end: usize, near: bool) -> bool {
+        if near {
+            let reach = self.terms.all.try_index(end).unwrap().value - GAP as isize - 1;
+            return !self.holds(end) && self.inequalities.covers(self.terms.child(end, 0), reach);
+        }
+        !self.direct(end) && !self.near(end)
+    }
+
+    mut method& near(end: usize) -> bool {
+        let past = self.terms.not(end);
+        let info = *self.terms.all.try_index(past).unwrap();
+        if info.kind != Term::AT_MOST {
+            return false;
+        }
+        let mark = self.snapshot();
+        self.accept(past);
+        let last = self.terms.unary(Term::AT_MOST, -info.value - GAP as isize, self.mirror(self.terms.child(past, 0)));
+        let near = !self.holds(self.terms.falsity) && self.direct(last);
+        self.restore(mark);
+        near
+    }
+
+    mut method& supposed(index: usize, case: usize, rest: usize) -> bool {
+        let mark = self.snapshot();
+        self.accept(case);
+        self.given(index, rest);
+        let proved = self.holds(self.terms.falsity) || self.carried(rest);
+        self.restore(mark);
+        proved
+    }
+
+    mut method& world(index: usize, case: usize, rest: usize, searched: bool) -> bool {
+        if self.supposed(index, case, rest) {
+            return true;
+        }
+        if !searched {
+            return false;
+        }
+        let mark = self.snapshot();
+        self.accept(case);
+        let proved = self.derive(rest);
+        self.restore(mark);
+        proved
+    }
+
+    mut method& given(index: usize, rest: usize) {
+        let reads = Vec(usize)::new();
+        let places = Vec(usize)::new();
+        let facts = Vec(usize)::new();
+        let values = Vec(usize)::new();
+        self.terms.applications(rest, &mut reads);
+        let next: usize = 0;
+        while next < reads.len {
+            let read = *reads.try_index(next).unwrap();
+            let place = if next < places.len { *places.try_index(next).unwrap() } else { 0 };
+            let at = if place != 0 || self.reads(read, index) { self.matching.first(self.terms.child(read, 0)) } else { 0 };
+            while at != 0 {
+                let entry = *self.matching.entries.try_index(at).unwrap();
+                let trigger = *self.triggers.try_index(entry.item).unwrap();
+                let variable = self.terms.child(trigger.fact, 0);
+                let value = self.terms.binding(trigger.pattern, read, variable);
+                if value != 0 && (place == 0 || place == value) && !self.said(&facts, &values, trigger.fact, value) && self.terms.replaced(trigger.pattern, variable, value) == read {
+                    facts.push(trigger.fact);
+                    values.push(value);
+                    let said = self.terms.replaced(self.terms.child(trigger.fact, 1), variable, value);
+                    while places.len < reads.len {
+                        places.push(0);
+                    }
+                    self.terms.applications(said, &mut reads);
+                    while places.len < reads.len {
+                        places.push(value);
+                    }
+                    self.accept(said);
+                }
+                at = entry.next;
+            }
+            next += 1;
+        }
+    }
+
+    mut method& seamed(index: usize, guard: usize, rest: usize) -> bool {
+        let seam = self.seam(index, rest);
+        if seam == 0 {
+            return false;
+        }
+        let mark = self.snapshot();
+        self.accept(guard);
+        let ends = Vec(usize)::new();
+        self.sides(seam, &mut ends);
+        let proved = false;
+        for i in 0..ends.len {
+            let end = *ends.try_index(i).unwrap();
+            proved = proved || (i < FORKS && self.supposed(index, end, rest) && self.supposed(index, self.terms.not(end), rest));
+        }
+        self.restore(mark);
+        proved
+    }
+
+    mut method& sides(range: usize, ends: &mut Vec(usize)) {
+        let kind = self.terms.all.try_index(range).unwrap().kind;
+        if kind == Term::BOTH {
+            self.sides(self.terms.child(range, 0), ends);
+            self.sides(self.terms.child(range, 1), ends);
+        } else if kind == Term::AT_MOST && !self.holds(range) {
+            ends.push(range);
+        }
+    }
+
+    mut method& seam(index: usize, rest: usize) -> usize {
+        let first = self.applications.len;
+        self.terms.applications(rest, &mut self.applications);
+        let seam: usize = 0;
+        for i in first..self.applications.len {
+            let read = *self.applications.try_index(i).unwrap();
+            let at = if self.reads(read, index) { self.matching.first(self.terms.child(read, 0)) } else { 0 };
+            while at != 0 && seam == 0 {
+                let entry = *self.matching.entries.try_index(at).unwrap();
+                let trigger = *self.triggers.try_index(entry.item).unwrap();
+                let variable = self.terms.child(trigger.fact, 0);
+                let body = self.terms.child(trigger.fact, 1);
+                let value = self.terms.binding(trigger.pattern, read, variable);
+                if value != 0 && value != index && self.terms.all.try_index(body).unwrap().kind == Term::IMPLIES {
+                    seam = self.terms.replaced(self.terms.child(body, 0), variable, value);
+                }
+                at = entry.next;
+            }
+        }
+        self.applications.truncate(first);
+        seam
+    }
+
+    method& reads(read: usize, index: usize) -> bool {
+        for i in 1..self.terms.all.try_index(read).unwrap().count {
+            if self.terms.child(read, i) == index {
+                return true;
+            }
+        }
+        false
+    }
+
+    method& said(facts: &Vec(usize), values: &Vec(usize), fact: usize, value: usize) -> bool {
+        for i in 0..facts.len {
+            if *facts.try_index(i).unwrap() == fact && *values.try_index(i).unwrap() == value {
+                return true;
+            }
+        }
+        false
+    }
+
+    mut method& carried(goal: usize) -> bool {
+        let kind = self.terms.all.try_index(goal).unwrap().kind;
+        if self.holds(goal) {
+            return true;
+        }
+        if kind == Term::BOTH {
+            return self.carried(self.terms.child(goal, 0)) && self.carried(self.terms.child(goal, 1));
+        }
+        if kind == Term::IMPLIES {
+            return self.granted(self.terms.child(goal, 0), self.terms.child(goal, 1));
+        }
+        if kind == Term::EITHER {
+            return self.carried(self.terms.child(goal, 0)) || self.granted(self.terms.not(self.terms.child(goal, 0)), self.terms.child(goal, 1));
+        }
+        self.read(goal)
+    }
+
+    mut method& granted(premise: usize, goal: usize) -> bool {
+        if self.direct(self.terms.not(premise)) {
+            return true;
+        }
+        let mark = self.snapshot();
+        self.accept(premise);
+        self.linked(premise);
+        let proved = self.holds(self.terms.falsity) || self.carried(goal);
+        self.restore(mark);
+        proved
+    }
+
+    mut method& read(goal: usize) -> bool {
+        if self.direct(goal) {
+            return true;
+        }
+        let mark = self.snapshot();
+        self.linked(goal);
+        let proved = self.direct(goal) || self.unit(goal) || self.denied(goal);
+        self.restore(mark);
+        proved
+    }
+
+    mut method& linked(about: usize) {
+        let first = self.applications.len;
+        self.terms.applications(about, &mut self.applications);
+        for i in first..self.applications.len {
+            self.instantiate(*self.applications.try_index(i).unwrap());
+        }
+        self.sweep(about);
+        let fired: usize = 0;
+        for i in first..self.applications.len {
+            let read = *self.applications.try_index(i).unwrap();
+            let before = fired + 1;
+            while before != fired && fired < SWEPT {
+                before = fired;
+                let member = self.twin(read);
+                while member != read {
+                    fired += self.pressed(member);
+                    member = self.twin(member);
+                }
+            }
+        }
+        self.applications.truncate(first);
+    }
+
+    mut method& pressed(atom: usize) -> usize {
+        let fired: usize = 0;
+        let at = self.about.first(atom);
+        while at != 0 {
+            let entry = *self.about.entries.try_index(at).unwrap();
+            if self.unseen(entry.item) {
+                self.press(entry.item);
+                fired += 1;
+            }
+            at = entry.next;
+        }
+        fired
+    }
+
+    mut method& outside(index: usize, end: usize, rest: usize, searched: bool) -> bool {
+        let past = self.terms.not(end);
+        let info = *self.terms.all.try_index(past).unwrap();
+        if info.kind != Term::AT_MOST {
+            return false;
+        }
+        if !self.near(end) {
+            return self.world(index, past, rest, searched);
+        }
+        let mark = self.snapshot();
+        let part = self.terms.child(past, 0);
+        let other = self.mirror(part);
+        self.accept(past);
+        let proved = true;
+        let step: isize = 0;
+        while proved && !self.holds(self.terms.falsity) {
+            let here = self.terms.unary(Term::AT_MOST, -info.value - step, other);
+            proved = step <= GAP as isize && self.world(index, here, rest, searched);
+            step += 1;
+            let further = self.terms.unary(Term::AT_MOST, info.value + step, part);
+            self.accept(further);
+        }
+        self.restore(mark);
+        proved
     }
 
     mut method& forked(goal: usize) -> bool {
@@ -656,7 +976,7 @@ impl Prover {
         let refuted = false;
         for step in 0..GAP {
             let slack = GAP - 1 - step;
-            let weaker = if slack != 0 { self.terms.unary(Term::AT_MOST, info.value - slack as isize, self.terms.child(goal, 0)) } else { goal };
+            let weaker = if slack != 0 { self.terms.unary(Term::AT_MOST, info.value - slack.into_isize(), self.terms.child(goal, 0)) } else { goal };
             refuted = self.holds(weaker) || self.against(weaker);
             if refuted {
                 self.accept(weaker);

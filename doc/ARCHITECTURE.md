@@ -224,8 +224,8 @@ and `cpu.evg`, add or replace what it does better, add a constant to every
 
 ### A new machine
 
-`machines/aarch64/` and `platforms/aarch64-android/` were added without a
-change to `compiler/`: `--machine aarch64 --platform aarch64-android` gives a
+`machines/aarch64/` and `platforms/android/aarch64/` were added without a
+change to `compiler/`: `--machine aarch64 --platform android/aarch64` gives a
 static position-independent executable for an arm64 Android or Linux kernel.
 What a register machine must define:
 
@@ -284,7 +284,7 @@ every test, day and the compiler for aarch64, and runs them when
 
 ### A shared object
 
-`--machine aarch64/shared --platform aarch64-android/shared/activity` gives
+`--machine aarch64/shared --platform android/aarch64/shared/native_activity` gives
 `libmain.so` for Android's `NativeActivity`, and `--machine x86_64/shared
 --platform x86_64-linux/shared` an object that `dlopen` loads. C calls into
 it, it calls C, and neither side knows the other is not C.
@@ -292,8 +292,12 @@ it, it calls C, and neither side knows the other is not C.
 A platform narrows as a machine does: `platform::name` is `name.evg` in the
 platform's directory or else in the one above, up to `platforms/`. So
 `shared/` holds only what a shared object does differently and keeps the
-system calls of the platform around it, and `activity/` only what Android
-adds.
+system calls of the platform around it. `platforms/android/` holds what
+Android declares on every machine, `android/aarch64/` and `android/x86_64/`
+the system calls and the ELF of each, and `shared/native_activity/` only says
+that the object is `libmain.so`. `android/x86_64` is what an x86_64 emulator
+runs: its files are links to `x86_64-linux`'s but `shared/libc.evg`, which
+names Android's two libraries.
 
 | File | What it says |
 |------|--------------|
@@ -303,7 +307,7 @@ adds.
 | `platforms/*/shared/elf.evg`, `host.evg`, `libc.evg` | the `Object`: its name, the libraries it needs, the names it imports and exports |
 | `platforms/*/shared/stack.evg` | `stack_argument(i)` and `stack_float_argument(i)`, raw: only C knows how many it passed |
 | `platforms/*/shared/platform.evg` | `start` is the doors, `header` the file |
-| `platforms/aarch64-android/shared/activity/` | Android's names and the declarations of what `examples/android` and `std::ui::android` call: EGL, GLES2, the input queue, the window, each handle its own one-field type (`EglSurface`, `GlTexture`, `InputQueue`, …) |
+| `platforms/android/` | Android's names (`names.evg`) and the declarations of what `examples/android` and `std::ui::android` call: EGL, GLES2, the input queue, the window, each handle its own one-field type (`EglSurface`, `GlTexture`, `InputQueue`, …) |
 
 **Calling C.** A foreign function is a platform operation, as a system call
 is and as `platforms/wasm32-web/dom.evg` declares the browser's:
@@ -326,6 +330,15 @@ the call. `foreign` aligns the stack on x86_64, tells a variadic function how
 many floats came in registers, and calls through the table. `imported` fails
 the compile when the platform's list has no such name. A result narrower
 than a word is declared as such; the bytes above it are ignored.
+
+**Calling a C function pointer.** `platform::indirect` (`platforms/android/`
+and `x86_64-linux/shared/`) has `call0` to `call6`, which call the address in
+their first argument with up to six words and return a word, and the same
+with an `f32` or `f64` result or last argument. `indirect(kinds)` is
+`foreign` with the address taken from a register that the convention leaves
+free (`pointed(kinds)`), so stack arguments, alignment and floats are the
+same code. All are raw. `std::jni` calls Java through them: a `JNIEnv` is a
+pointer to a table of 233 such addresses.
 
 **Being called by C.** A shared object has no `start` to run: `start` is 64
 *doors* of 8 bytes each, and the first ones carry the exported names
@@ -372,6 +385,11 @@ a stand-in for Android written in C (`tests/shared/loader.c`,
 `examples/android/host.c`) and compiled by `clang` for arm64, when `clang`,
 `lld` and `qemu-aarch64` are there. `examples/android/emulator.sh` runs the
 activity on an x86_64 Android emulator. No arm64 Android has run it.
+`tests/shared` also calls C through pointers (six words with one over 32
+bits, a float result, a double argument, nine words and nine doubles) and
+calls its own doors through a table it builds, on both machines.
+`examples/android_jni` ran on the emulator (Android 13); its log is in its
+README.
 
 ### What an operation computes
 
@@ -399,7 +417,7 @@ Folding has no pass of its own: `repeats`, which already knows which slots
 are written once, asks `folds` at each operation that has a `fold:` and
 whose operands are each a slot written once, whole, by a literal, by a copy
 of one or by an earlier fold; the operation becomes a literal of the bytes
-its fold returns. So `(8192 as u16 as u32) | (b << 16)` and
+its fold returns. So `((8192 as u16).into_u32()) | (b << 16)` and
 `u16x8::splat(128)` cost nothing at run time, through calls that were
 inlined too. A `fold:` is not evaluated, and its module not read, before
 the first operation that needs it. What every program pays is the text of

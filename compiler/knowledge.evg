@@ -10,7 +10,7 @@ fn knowledge(verifier: &mut Verifier, at: usize) -> String {
     let slots = verifier.lowering.program.routines.try_index(verifier.current).unwrap().slots.len;
     for slot in 0..slots {
         let storage = *verifier.lowering.program.routines.try_index(verifier.current).unwrap().slots.try_index(slot).unwrap();
-        if storage.name.len != 0 && storage.at <= at && latest(verifier, slot, at) {
+        if storage.name.len != 0 && storage.at <= at && !verifier.lives.over(slot, verifier.step) && latest(verifier, slot, at) {
             gather(verifier, &mut terms, storage.name, Spot { region: slot, offset: 0 }, storage.ty, 0);
         }
     }
@@ -42,12 +42,28 @@ fn gather(verifier: &mut Verifier, terms: &mut Vec(KnownTerm), name: str, spot: 
     } else if info.kind == TypeInfo::STRUCT && depth < 3 {
         for i in 0..info.fields.count {
             let field = verifier.lowering.evaluator.types.field(info.fields, i);
-            gather(verifier, terms, "{name}.{field.name}".leak().as_str(), spot.shifted(field.offset), field.ty, depth + 1);
+            if !made_by_pattern(verifier, info, field.name) {
+                    gather(verifier, terms, "{name}.{field.name}".leak().as_str(), spot.shifted(field.offset), field.ty, depth + 1);
+            }
         }
     } else if info.kind == TypeInfo::REF && depth == 0 && verifier.lowering.evaluator.types.all.try_index(info.of).unwrap().kind == TypeInfo::STRUCT {
         let target = verifier.behind_spot(spot);
         gather(verifier, terms, name, target, info.of, 1);
     }
+}
+
+fn made_by_pattern(verifier: &Verifier, info: TypeInfo, name: str) -> bool {
+    if name != "tag" && name != "payload" {
+        return false;
+    }
+    let tagged = false;
+    let carried = false;
+    for i in 0..info.fields.count {
+        let field = verifier.lowering.evaluator.types.field(info.fields, i);
+        tagged = tagged || field.name == "tag";
+        carried = carried || field.name == "payload";
+    }
+    tagged && carried
 }
 
 fn relations(verifier: &mut Verifier, terms: &Vec(KnownTerm)) -> String {

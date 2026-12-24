@@ -16,7 +16,7 @@ fn read_request<S: Read>(reader: &mut BufReader<S>, limits: Limits) -> Result<Op
     while parser.needs_more() {
         if reader.buffered().len == 0 {
             let filled = reader.fill();
-            if !filled.ok {
+            if filled is Err {
                 return Result<Option(Request), TransferError>::err(TransferError::io(filled.error()));
             }
             if filled.unwrap() == 0 && !parser.has_started() {
@@ -29,7 +29,7 @@ fn read_request<S: Read>(reader: &mut BufReader<S>, limits: Limits) -> Result<Op
         reader.consume(parser.feed(reader.buffered()));
     }
     let parsed = parser.finish();
-    if !parsed.ok {
+    if parsed is Err {
         return Result<Option(Request), TransferError>::err(TransferError::http(parsed.error()));
     }
     Result<Option(Request), TransferError>::ok(Option(Request)::some(parsed.unwrap()))
@@ -40,7 +40,7 @@ fn read_response<S: Read>(reader: &mut BufReader<S>, limits: Limits, to_head: bo
     while parser.needs_more() {
         if reader.buffered().len == 0 {
             let filled = reader.fill();
-            if !filled.ok {
+            if filled is Err {
                 return Result<Response, TransferError>::err(TransferError::io(filled.error()));
             }
             if reader.buffered().len == 0 {
@@ -50,7 +50,7 @@ fn read_response<S: Read>(reader: &mut BufReader<S>, limits: Limits, to_head: bo
         reader.consume(parser.feed(reader.buffered()));
     }
     let parsed = parser.finish();
-    if !parsed.ok {
+    if parsed is Err {
         return Result<Response, TransferError>::err(TransferError::http(parsed.error()));
     }
     Result<Response, TransferError>::ok(parsed.unwrap())
@@ -86,7 +86,7 @@ fn serve_connection<S: Read + Write, H: Handler>(reader: &mut BufReader<S>, hand
     let open = true;
     while open {
         let read = read_request<S>(reader, limits);
-        if !read.ok {
+        if read is Err {
             let error = read.error();
             if error.kind == TransferError::HTTP {
                 answer<S>(reader, &refusal(error), false);
@@ -94,7 +94,7 @@ fn serve_connection<S: Read + Write, H: Handler>(reader: &mut BufReader<S>, hand
             return;
         }
         let asked = read.unwrap();
-        if !asked.present {
+        if asked is None {
             return;
         }
         let request = asked.unwrap();

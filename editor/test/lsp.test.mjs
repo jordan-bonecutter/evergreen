@@ -155,7 +155,7 @@ await check('workspace symbols, type definition, folding and selection ranges', 
 
 await check('code actions fix what the compiler names', async () => {
   const fixes = `${here}/fixes/main.evg`;
-  const waiting = settled(client, fixes, (d) => d.length === 2);
+  const waiting = settled(client, fixes, (d) => d.length === 3);
   client.open(fixes);
   const diagnostics = await waiting;
   const titles = [];
@@ -165,6 +165,7 @@ await check('code actions fix what the compiler names', async () => {
   }
   assert.ok(titles.includes('Import `std::map::HashMap`'), titles.join(' | '));
   assert.ok(titles.includes('Borrow with `&`'), titles.join(' | '));
+  assert.ok(titles.includes('Write `.into_u8()`'), titles.join(' | '));
   const p = at(mainText, 'double(3)');
   const extract = await client.request('textDocument/codeAction', { textDocument: { uri: uri(main) }, range: { start: p, end: { line: p.line, character: p.character + 9 } }, context: { diagnostics: [] } });
   assert.equal(extract[0].title, 'Extract into a `let`');
@@ -217,6 +218,31 @@ await check('call hierarchy lists callers and callees', async () => {
   const doubled = await request(client, 'textDocument/prepareCallHierarchy', helper, helperText, 'fn double', 3);
   const incoming = await client.request('callHierarchy/incomingCalls', { item: doubled[0] });
   assert.deepEqual(incoming.map((call) => call.from.name), ['main']);
+});
+
+await check('patterns, match, ranges, ideal fields and conversions', async () => {
+  const syntax = `${here}/syntax/main.evg`;
+  const text = readFileSync(syntax, 'utf8');
+  const done = client.checked();
+  client.open(syntax, text);
+  assert.equal(await done, 'verified');
+  const hover = await request(client, 'textDocument/hover', syntax, text, 'let small', 5);
+  assert.match(hover.contents.value, /`seven != 0`/);
+  assert.doesNotMatch(hover.contents.value, /tag|payload/);
+  const after = await request(client, 'textDocument/hover', syntax, text, 'let span', 5);
+  assert.doesNotMatch(after.contents.value, /\bi\b/);
+  const hints = await client.request('textDocument/inlayHint', { textDocument: { uri: uri(syntax) }, range: everything });
+  const labels = hints.map((hint) => hint.label);
+  assert.ok(labels.includes(': Range') && labels.includes(': u8') && !labels.includes('payload:'), labels.join(' '));
+  const typed = text.replace('    let small = seven.into_u8();\n', '    let small = seven.into_u8();\n    let q = seven.into_u\n');
+  client.change(syntax, typed);
+  const p = at(typed, 'seven.into_u\n', 12);
+  const completion = await client.at('textDocument/completion', syntax, p.line, p.character);
+  const names = completion.items.map((item) => item.label);
+  assert.ok(names.includes('into_u8') && names.includes('into_u8_trunc'), names.join(' '));
+  client.change(syntax, text);
+  const field = await request(client, 'textDocument/hover', syntax, text, 'exact: Integer', 2);
+  assert.match(field.contents.value, /ideal exact: Integer/);
 });
 
 await check('diagnostics follow unsaved edits', async () => {

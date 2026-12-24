@@ -592,12 +592,26 @@ impl Cx<'_, '_> {
 
     fn cast(&mut self, value: &Expr, target: &Expr, span: Span) -> Res<Operand> {
         let scope = self.scope;
+        let ideal = self.ideal(value)?;
+        let mut lowered = None;
+        if let (None, ExprKind::Name(variant)) = (&ideal, &target.kind) {
+            let subject = self.expr(value, None)?;
+            let lent = self.pointee(subject.ty);
+            let part = format!("{variant}.{}", if lent.is_some() { "get" } else { "take" });
+            if self.member_fn(lent.unwrap_or(subject.ty), &part, span)?.is_some() {
+                return self.send(subject, &part, Vec::new(), span);
+            }
+            lowered = Some(subject);
+        }
         let target = self.eval().eval(target, scope)?;
         let target = self.eval().as_type(&target, span)?;
-        if let Some(value) = self.ideal(value)? {
+        if let Some(value) = ideal {
             return self.materialize(value, Some(target), span);
         }
-        let value = self.expr(value, None)?;
+        let value = match lowered {
+            Some(value) => value,
+            None => self.expr(value, None)?,
+        };
         if value.ty == target {
             return Ok(value);
         }

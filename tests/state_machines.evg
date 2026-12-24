@@ -28,7 +28,7 @@ type Map<A: Future<T>, T, U, F: Call<T, U>> = struct {
 impl<A, T, U, F> Future<U> for Map<A, T, U, F> {
     mut method& poll() -> Option(U) {
         let ready = self.inner.poll();
-        if !ready.present {
+        if ready is None {
             return Option(U)::none();
         }
         Option(U)::some(self.with.call(ready.unwrap()))
@@ -47,9 +47,9 @@ type Then<A: Future<T>, T, F: Call<T, B>, B: Future<U>, U> = struct {
 
 impl<A, T, F, B, U> Future<U> for Then<A, T, F, B, U> {
     mut method& poll() -> Option(U) {
-        if !self.second.present {
+        if self.second is None {
             let ready = self.first.poll();
-            if !ready.present {
+            if ready is None {
                 return Option(U)::none();
             }
             self.second = Option(B)::some(self.next.call(ready.unwrap()));
@@ -79,18 +79,18 @@ type Join<A: Future<T>, T, B: Future<U>, U> = struct {
 
 impl<A, T, B, U> Future<Both<T, U>> for Join<A, T, B, U> {
     mut method& poll() -> Option(Both<T, U>) {
-        if !self.first.present {
+        if self.first is None {
             self.first = self.left.poll();
         }
-        if !self.second.present {
+        if self.second is None {
             self.second = self.right.poll();
         }
-        if !self.first.present || !self.second.present {
+        if self.first is None || self.second is None {
             return Option(Both<T, U>)::none();
         }
         let left = self.first.take();
         let right = self.second.take();
-        Option(Both<T, U>) { value: Both<T, U> { left: left, right: right }, present: true }
+        Option(Both<T, U>) { payload: Both<T, U> { left: left, right: right }, tag: true }
     }
 }
 
@@ -106,7 +106,7 @@ type Select<A: Future<T>, T, B: Future<T>> = struct {
 impl<A, T, B> Future<T> for Select<A, T, B> {
     mut method& poll() -> Option(T) {
         let ready = self.left.poll();
-        if ready.present {
+        if ready is Some {
             return ready;
         }
         self.right.poll()
@@ -128,9 +128,9 @@ type Each<W: Call<usize, B>, B: Future<T>, T, D: Call<(usize, T), ()>> = struct 
 impl<W, B, T, D> Future<usize> for Each<W, B, T, D> {
     mut method& poll() -> Option(usize) {
         while self.at != self.end {
-            let running = if self.running.present { self.running.take() } else { self.wait.call(self.at) };
+            let running = if self.running is Some { self.running.take() } else { self.wait.call(self.at) };
             let ready = running.poll();
-            if !ready.present {
+            if ready is None {
                 self.running = Option(B)::some(running);
                 return Option(usize)::none();
             }
@@ -149,7 +149,7 @@ fn block_on<A: Future<T>, T>(future: A, polls: &mut usize) -> T {
     while true {
         *polls += 1;
         let ready = future.poll();
-        if ready.present {
+        if ready is Some {
             return ready.unwrap();
         }
     }

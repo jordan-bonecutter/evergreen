@@ -32,11 +32,11 @@ impl ResponseParser {
     }
 
     method& is_done() -> bool {
-        self.response.present && self.body.is_done()
+        self.response is Some && self.body.is_done()
     }
 
     method& needs_more() -> bool {
-        !self.error.present && !self.is_done()
+        self.error is None && !self.is_done()
     }
 
     mut method& fail(kind: usize) {
@@ -45,7 +45,7 @@ impl ResponseParser {
 
     mut method& begin() {
         let parsed = parse_response(self.head.text.as_str());
-        if !parsed.ok {
+        if parsed is Err {
             self.fail(parsed.error().kind);
             return;
         }
@@ -55,7 +55,7 @@ impl ResponseParser {
             return;
         }
         let framing = Framing::of(&response.headers);
-        if !framing.ok {
+        if framing is Err {
             self.fail(framing.error().kind);
             return;
         }
@@ -66,7 +66,7 @@ impl ResponseParser {
     }
 
     mut method& feed_body(bytes: str) -> usize ensures result <= bytes.len {
-        if self.error.present || !self.response.present {
+        if self.error is Some || self.response is None {
             return 0;
         }
         let used = self.body.feed(bytes, &mut self.content);
@@ -75,10 +75,10 @@ impl ResponseParser {
     }
 
     mut method& feed(bytes: str) -> usize ensures result <= bytes.len {
-        if self.error.present {
+        if self.error is Some {
             return 0;
         }
-        if self.response.present {
+        if self.response is Some {
             return self.feed_body(bytes);
         }
         let used = self.head.feed(bytes, self.limits.head);
@@ -94,15 +94,15 @@ impl ResponseParser {
 
     mut method& end() {
         self.body.end();
-        if !self.response.present {
+        if self.response is None {
             self.fail(HttpError::ENDED_EARLY);
-        } else if !self.error.present {
+        } else if self.error is None {
             self.error = self.body.error;
         }
     }
 
     method finish() -> Result<Response, HttpError> {
-        if self.error.present {
+        if self.error is Some {
             return refuse<Response>(self.error.unwrap().kind);
         }
         if !self.is_done() {

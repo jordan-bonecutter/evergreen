@@ -2,19 +2,19 @@ use std::result::Result;
 
 prop continuation(b) = 128 <= b && b < 192;
 
-prop two(a, b) = 194 <= a && a < 224 && continuation(b);
+prop led(a, i) = 1 <= i && (192 <= a[i - 1]
+    || (2 <= i && continuation(a[i - 1]) && (224 <= a[i - 2]
+    || (3 <= i && continuation(a[i - 2]) && 240 <= a[i - 3]))));
 
-prop three(a, b, c) = 224 <= a && a < 240 && continuation(b) && continuation(c)
-    && (a != 224 || 160 <= b) && (a != 237 || b < 160);
+prop two(a, i, n) = 194 <= a[i] && a[i] < 245 && i + 2 <= n && continuation(a[i + 1]);
 
-prop four(a, b, c, d) = 240 <= a && a < 245 && continuation(b) && continuation(c) && continuation(d)
-    && (a != 240 || 144 <= b) && (a != 244 || b < 144);
+prop three(a, i, n) = i + 3 <= n && continuation(a[i + 2]) && (a[i] != 224 || 160 <= a[i + 1]) && (a[i] != 237 || a[i + 1] < 160);
 
-prop utf8(bytes, len) = len == 0
-    || (1 <= len && bytes[len - 1] < 128 && utf8(bytes, len - 1))
-    || (2 <= len && two(bytes[len - 2], bytes[len - 1]) && utf8(bytes, len - 2))
-    || (3 <= len && three(bytes[len - 3], bytes[len - 2], bytes[len - 1]) && utf8(bytes, len - 3))
-    || (4 <= len && four(bytes[len - 4], bytes[len - 3], bytes[len - 2], bytes[len - 1]) && utf8(bytes, len - 4));
+prop four(a, i, n) = i + 4 <= n && continuation(a[i + 3]) && (a[i] != 240 || 144 <= a[i + 1]) && (a[i] != 244 || a[i + 1] < 144);
+
+prop utf8(a, n) = forall(i: Integer) where 0 <= i && i < n {
+    (continuation(a[i]) => led(a, i)) && (192 <= a[i] => two(a, i, n)) && (224 <= a[i] => three(a, i, n)) && (240 <= a[i] => four(a, i, n))
+};
 
 type Utf8View = struct {
     data: &const array_head(u8, n: ideal self.len);
@@ -42,7 +42,6 @@ impl Utf8View {
         where to <= self.len && (to == self.len || !continuation(self.data[to]))
         ensures result.len == to
     {
-        cut(self.len, self.data, self.len, to, &self.data[to..self.len], self.len - to);
         Utf8View { data: &self.data[0..to], len: to }
     }
 
@@ -50,9 +49,7 @@ impl Utf8View {
         where from <= self.len && (from == self.len || !continuation(self.data[from]))
         ensures result.len == self.len - from
     {
-        let tail = &self.data[from..self.len];
-        cut(self.len, self.data, self.len, from, tail, self.len - from);
-        Utf8View { data: tail, len: self.len - from }
+        Utf8View { data: &self.data[from..self.len], len: self.len - from }
     }
 
     method& try_before(to: usize) -> Option(Utf8View) {
@@ -109,27 +106,4 @@ fn valid(text: str) -> bool ensures result => utf8(text.data, text.len) {
         at += 4;
     }
     true
-}
-
-lemma cut(n: usize, a: &array_head(u8, n: ideal room), room: usize, k: usize, b: &array_head(u8, n: ideal held), held: usize)
-    where k <= n && n <= room && n - k <= held && utf8(a, n) && (k == n || !continuation(a[k]))
-    where forall(i: Integer) where 0 <= i && i < n - k { b[i] == a[k + i] }
-    ensures utf8(a, k) && utf8(b, n - k)
-{
-    if k == n {
-        return;
-    }
-    if a[n - 1] < 128 {
-        cut(n - 1, a, room, k, b, held);
-        return;
-    }
-    if a[n - 2] >= 192 {
-        cut(n - 2, a, room, k, b, held);
-        return;
-    }
-    if a[n - 3] >= 192 {
-        cut(n - 3, a, room, k, b, held);
-        return;
-    }
-    cut(n - 4, a, room, k, b, held);
 }

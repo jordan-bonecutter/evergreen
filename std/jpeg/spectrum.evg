@@ -30,11 +30,11 @@ fn fitted(block: &Vec(i16), base: usize) ensures base <= block.len && block.len 
 }
 
 fn corrected(value: i16, bits: &mut Bits, low: u32) -> i16 {
-    if value == 0 || bits.raw(1) == 0 || (value as i32 >> (low as i32)) & 1 != 0 {
+    if value == 0 || bits.raw(1) == 0 || (value.into_i32() >> (low.into_i32_trunc())) & 1 != 0 {
         return value;
     }
-    let step: i32 = 1 << (low as i32);
-    if value > 0 { (value as i32 + step) as i16 } else { (value as i32 - step) as i16 }
+    let step: i32 = 1 << (low.into_i32_trunc());
+    if value > 0 { (value.into_i32() + step).into_i16_trunc() } else { (value.into_i32() - step).into_i16_trunc() }
 }
 
 impl Spectrum {
@@ -82,8 +82,8 @@ impl Spectrum {
         if category.is_none() || category.unwrap() > self.largest_dc {
             return false;
         }
-        *prediction = *prediction + bits.take(category.unwrap() as u64);
-        block[base] = (*prediction << (low as i32)) as i16;
+        *prediction = *prediction + bits.take(category.unwrap().into_u64());
+        block[base] = (*prediction << (low.into_i32_trunc())).into_i16_trunc();
         !bits.is_overrun()
     }
 
@@ -93,7 +93,7 @@ impl Spectrum {
         fitted(block, base);
         bits.top_up();
         if bits.raw(1) == 1 {
-            block[base] = (block[base] as i32 | (1 << (low as i32))) as i16;
+            block[base] = (block[base].into_i32() | (1 << (low.into_i32_trunc()))).into_i16_trunc();
         }
         !bits.is_overrun()
     }
@@ -109,14 +109,14 @@ impl Spectrum {
         let at = start;
         while at <= end {
             bits.top_up();
-            let fast = ac.coefficients[(bits.peek(AHEAD) as usize) & MASK];
+            let fast = ac.coefficients[(bits.peek(AHEAD).into_usize_trunc()) & MASK];
             if fast != 0 {
-                bits.skip((fast & 255) as u64);
-                at += ((fast >> 8) & 15) as usize;
+                bits.skip((fast & 255).into_u64());
+                at += ((fast >> 8) & 15).into_usize();
                 if at > end || at >= BLOCK {
                     return false;
                 }
-                block[base + at] = (((fast >> 16) as u16 as i16 as i32) << (low as i32)) as i16;
+                block[base + at] = (((fast >> 16).into_u16_trunc().into_i16_trunc().into_i32()) << (low.into_i32_trunc())).into_i16_trunc();
                 at += 1;
                 continue;
             }
@@ -124,10 +124,10 @@ impl Spectrum {
             if symbol.is_none() {
                 return false;
             }
-            let zeros = (symbol.unwrap() >> 4) as usize;
-            let size = (symbol.unwrap() & 15) as u64;
+            let zeros = (symbol.unwrap() >> 4).into_usize();
+            let size = (symbol.unwrap() & 15).into_u64();
             if size == 0 && zeros < 15 {
-                *run = (1 << (zeros as u32)) + bits.raw(zeros as u64) - 1;
+                *run = (1 << (zeros.into_u32())) + bits.raw(zeros.into_u64()) - 1;
                 break;
             }
             at += zeros;
@@ -135,7 +135,7 @@ impl Spectrum {
                 if at > end || at >= BLOCK {
                     return false;
                 }
-                block[base + at] = (bits.take(size) << (low as i32)) as i16;
+                block[base + at] = (bits.take(size) << (low.into_i32_trunc())).into_i16_trunc();
             }
             at += 1;
         }
@@ -154,16 +154,16 @@ impl Spectrum {
                 if symbol.is_none() {
                     return false;
                 }
-                let zeros = (symbol.unwrap() >> 4) as i32;
+                let zeros = (symbol.unwrap() >> 4).into_i32();
                 let size = symbol.unwrap() & 15;
                 let value: i32 = 0;
                 if size == 1 {
-                    let one: i32 = 1 << (low as i32);
+                    let one: i32 = 1 << (low.into_i32_trunc());
                     value = if bits.raw(1) == 1 { one } else { -one };
                 } else if size != 0 {
                     return false;
                 } else if zeros != 15 {
-                    *run = (1 << (zeros as u32)) + bits.raw(zeros as u64);
+                    *run = (1 << (zeros.into_u32())) + bits.raw(zeros.into_u64());
                     break;
                 }
                 while at <= end && at < BLOCK {
@@ -184,7 +184,7 @@ impl Spectrum {
                     if at > end || at >= BLOCK {
                         return false;
                     }
-                    block[base + at] = value as i16;
+                    block[base + at] = value.into_i16_trunc();
                 }
                 at += 1;
             }
@@ -211,7 +211,7 @@ impl Spectrum {
         }
         let known = slot.unwrap();
         for at in start..(end + 1).min(10) {
-            known[at] = low as i32;
+            known[at] = low.into_i32_trunc();
         }
     }
 
@@ -238,7 +238,7 @@ impl Spectrum {
         let base = self.base(component, column, row);
         let block = self.blocks.try_index(component).unwrap();
         fitted(block, base);
-        block[base] as i64
+        block[base].into_i64()
     }
 }
 
@@ -246,7 +246,7 @@ fn dequantize(block: &array(i16, 64), quant: &Quant, into: &mut array(i16, 64)) 
     let end: usize = 1;
     for at in 0..64 {
         let value = block[at];
-        into[(ZIGZAG[at] & 63) as usize] = (value as i32 * quant.steps[at] as i32) as i16;
+        into[(ZIGZAG[at] & 63).into_usize()] = (value.into_i32() * quant.steps[at].into_i32()).into_i16_trunc();
         if value != 0 {
             end = at + 1;
         }
@@ -256,6 +256,6 @@ fn dequantize(block: &array(i16, 64), quant: &Quant, into: &mut array(i16, 64)) 
 
 fn dequantize_wide(block: &array(i16, 64), quant: &Quant, into: &mut array(i32, 64)) {
     for at in 0..64 {
-        into[(ZIGZAG[at] & 63) as usize] = block[at] as i32 * quant.steps[at] as i16 as i32;
+        into[(ZIGZAG[at] & 63).into_usize()] = block[at].into_i32() * quant.steps[at].into_i16_trunc().into_i32();
     }
 }

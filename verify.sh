@@ -49,15 +49,15 @@ mkdir -p build/aarch64
 arm=$(command -v qemu-aarch64 || command -v qemu-aarch64-static || true)
 for source in tests/*.evg; do
 	name=$(basename "$source" .evg)
-	./build/stage2 "$source" --machine aarch64 --platform aarch64-android -o "build/aarch64/$name"
+	./build/stage2 "$source" --machine aarch64 --platform android/aarch64 -o "build/aarch64/$name"
 	if [ -n "$arm" ]; then
 		"$arm" "build/aarch64/$name" | cmp - "tests/$name.out"
 	fi
 done
 for day in aoc/2025/day[0-9][0-9]; do
-	./build/stage2 "$day/evg/main.evg" --machine aarch64 --platform aarch64-android --check -o "build/aarch64/$(basename "$day")"
+	./build/stage2 "$day/evg/main.evg" --machine aarch64 --platform android/aarch64 --check -o "build/aarch64/$(basename "$day")"
 done
-./build/stage2 compiler/main.evg --machine aarch64 --platform aarch64-android -o build/aarch64/evergreen
+./build/stage2 compiler/main.evg --machine aarch64 --platform android/aarch64 -o build/aarch64/evergreen
 if [ -n "$arm" ]; then
 	"$arm" build/aarch64/evergreen compiler/main.evg --root "$PWD" -o build/aarch64/stage2
 	cmp build/aarch64/stage2 build/stage2

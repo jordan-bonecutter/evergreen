@@ -1,0 +1,61 @@
+use machine::asm::*;
+use machine::register::*;
+use machine::types::*;
+use platform::epoll_event::EpollEvent;
+use platform::kernel_event::KernelEvent;
+
+const WOULD_BLOCK = 11;
+const NON_BLOCKING = 0x800;
+const SET_STATUS = 4;
+const ADD = 1;
+const MODIFY = 3;
+const READABLE = 0x1;
+const WRITABLE = 0x4;
+const PEER_CLOSED = 0x2000;
+const EDGE_TRIGGERED = 0x80000000;
+const TCP_LEVEL = 6;
+const NO_DELAY = 1;
+
+fn fcntl(descriptor: isize, command: isize, argument: isize) -> isize
+    where command == SET_STATUS
+    by {trustme}
+    = register_op(system_call(25), operands: [X0, X1, X2], result: X0);
+
+fn wait_for_one(epoll: isize, event: &mut KernelEvent, room: usize, milliseconds: isize) -> isize
+    where room == 1
+    by {trustme}
+    = register_op(mov_ri(X4, 0) ++ mov_ri(X5, 8) ++ system_call(22), operands: [X0, X1, X2, X3], result: X0, clobbers: [X4, X5]);
+
+fn epoll_wait(epoll: isize, events: &mut array_head(EpollEvent, n: ideal room), room: usize, milliseconds: isize) -> isize {
+    let kernel = KernelEvent { events: 0, unused: 0, task: 0 };
+    let filled: usize = 0;
+    let patience = milliseconds;
+    while filled < room {
+        let count = wait_for_one(epoll, &mut kernel, 1, patience);
+        if count <= 0 {
+            return if filled == 0 { count } else { filled.into_isize_trunc() };
+        }
+        events[filled] = EpollEvent { events: kernel.events, task: kernel.task.into_u32_trunc(), spare: 0 };
+        filled += 1;
+        patience = 0;
+    }
+    filled.into_isize_trunc()
+}
+
+fn control(epoll: isize, operation: isize, descriptor: isize, event: &KernelEvent) -> isize
+    by {trustme}
+    = register_op(system_call(21), operands: [X0, X1, X2, X3], result: X0);
+
+fn epoll_ctl(epoll: isize, operation: isize, descriptor: isize, event: &EpollEvent) -> isize {
+    let kernel = KernelEvent { events: event.events, unused: 0, task: event.task.into_u64() };
+    control(epoll, operation, descriptor, &kernel)
+}
+
+fn accept4(socket: isize, address: &mut array(u8, 16), length: &mut u32, flags: isize) -> isize
+    where *length <= 16
+    by {trustme}
+    = register_op(system_call(242), operands: [X0, X1, X2, X3], result: X0);
+
+fn epoll_create1(flags: isize) -> isize
+    by {trustme}
+    = register_op(system_call(20), operands: [X0], result: X0);

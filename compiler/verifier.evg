@@ -16,6 +16,7 @@ use knowledge::knowledge;
 use inst::little_endian;
 use object::Object;
 use integer::Integer128;
+use integer::signed;
 use lives::Lives;
 use lowering::Lowering;
 use operator::*;
@@ -26,6 +27,7 @@ use prover::Prover;
 use range::Range;
 use settled::Settled;
 use shift::Shift;
+use write::Write;
 use sized::Sized;
 use span::Span;
 use spot::Spot;
@@ -58,6 +60,7 @@ type Verifier = struct {
     giants: Vec(Giant);
     viewers: Vec(usize);
     shifts: Vec(Shift);
+    writes: Vec(Write);
     atoms: Vec(Atom);
     shift: usize;
     leaving: usize;
@@ -88,7 +91,10 @@ type Verifier = struct {
     hulls: Vec(Hull);
     wraps: Vec(Wrap);
     lives: Lives;
+    erased: bool;
+    heeding: bool;
     probe: usize;
+    step: usize;
 };
 
 impl Verifier {
@@ -138,6 +144,7 @@ impl Verifier {
             giants: Vec(Giant)::new(),
             viewers: Vec(usize)::new(),
             shifts: Vec(Shift)::new(),
+            writes: Vec(Write)::new(),
             atoms: Vec(Atom)::new(),
             shift: 0,
             leaving: 0,
@@ -168,7 +175,10 @@ impl Verifier {
             products: Vec(Factored)::new(),
             hulls: Vec(Hull)::new(),
             wraps: Vec(Wrap)::new(),
+            erased: false,
+            heeding: false,
             probe: 0,
+            step: 0,
         }
     }
 
@@ -326,7 +336,7 @@ impl Verifier {
     }
 
     mut method& keeps(index: usize) -> bool {
-        if self.lowering.views.len == 0 {
+        if !self.lowering.heeds(index) {
             return false;
         }
         for slot in 0..self.lowering.program.routines.try_index(index).unwrap().slots.len {
@@ -381,6 +391,7 @@ impl Verifier {
         self.prefix = self.prover.function("prefix");
         self.shift = self.prover.function("shift");
         self.shifts.clear();
+        self.writes.clear();
         self.atoms.clear();
         self.doubts.clear();
         self.asked = Option(usize)::none();
@@ -391,6 +402,7 @@ impl Verifier {
         self.hulls.clear();
         self.wraps.clear();
         self.wiped.clear();
+        self.erased = false;
         self.valued = false;
         self.itemized = false;
         self.naming = false;
@@ -413,13 +425,15 @@ impl Verifier {
         }
         self.viewers.clear();
         self.leaving = 0;
-        if self.lowering.views.len != 0 {
+        self.heeding = self.lowering.heeds(index);
+        if self.heeding {
             self.admit(index);
         }
         let limit: usize = PRUNED;
         let stop: usize = if self.probe != 0 { self.stop(index) } else { usize::MAX };
         for i in 0..self.lowering.program.routines.try_index(index).unwrap().insts.len {
             let inst = *self.lowering.program.routines.try_index(index).unwrap().insts.try_index(i).unwrap();
+            self.step = i;
             if i == stop {
                 if self.live {
                     eprint(knowledge(self, inst.at));
@@ -718,7 +732,7 @@ impl Verifier {
             self.rewrite(origin, self.run(pointer));
         }
         if words == usize::MAX {
-            self.clear(spot.region, spot.offset, spot.offset + size);
+            self.overwrite(spot, 0, size, ty);
             return;
         }
         let open: usize = 64;
@@ -730,7 +744,7 @@ impl Verifier {
             }
             if !set && open != 64 {
                 let to = if word == 64 || word * step > size { size } else { word * step };
-                self.clear(spot.region, spot.offset + open * step, spot.offset + to);
+                self.overwrite(spot, open * step, to, ty);
                 open = 64;
             }
         }
@@ -1030,11 +1044,42 @@ impl Verifier {
                     self.know(self.prover.all(other, self.prover.implies(self.prover.not(self.prover.equal(origin.index, other)), self.same(self.valueof, after, before, other))));
                     self.know(self.prover.all(other, self.prover.implies(self.prover.at_most(other, origin.index), self.same(self.prefix, after, before, other))));
                     self.reshift(before, after, origin.index);
+                    self.since(before, after, origin.index);
                 }
                 return;
             }
             at = origin.array.region;
         }
+    }
+
+    mut method& since(before: usize, after: usize, index: usize) {
+        let earlier: usize = 0;
+        for i in 0..self.writes.len {
+            if self.writes.try_index(i).unwrap().values == before {
+                earlier = i + 1;
+            }
+        }
+        let base = if earlier == 0 { before } else { self.writes.try_index(earlier - 1).unwrap().base };
+        self.writes.push(Write { values: after, base: base, index: index, earlier: earlier });
+        if earlier == 0 {
+            return;
+        }
+        let other = self.bound();
+        let untouched = self.prover.not(self.prover.equal(index, other));
+        let later = Vec(usize)::new();
+        later.push(index);
+        while earlier != 0 {
+            let write = *self.writes.try_index(earlier - 1).unwrap();
+            untouched = self.prover.both(untouched, self.prover.not(self.prover.equal(write.index, other)));
+            let kept = self.prover.truth(true);
+            for i in 0..later.len {
+                kept = self.prover.both(kept, self.prover.not(self.prover.equal(*later.try_index(i).unwrap(), write.index)));
+            }
+            self.know(self.prover.implies(kept, self.same(self.valueof, after, write.values, write.index)));
+            later.push(write.index);
+            earlier = write.earlier;
+        }
+        self.know(self.prover.all(other, self.prover.implies(untouched, self.same(self.valueof, after, base, other))));
     }
 
     mut method& reshift(before: usize, after: usize, written: usize) {
@@ -1359,7 +1404,7 @@ impl Verifier {
 
     mut method& constant(value: Integer128) -> usize {
         if value.magnitude().fits(62) {
-            return self.prover.number(value.low as isize);
+            return self.prover.number(value.low.into_isize_trunc());
         }
         for i in 0..self.giants.len {
             if self.giants[i].value == value {
@@ -1550,8 +1595,8 @@ impl Verifier {
             if cell.kind == Cell::VALUE && cell.region == spot.region && cell.offset <= spot.offset && spot.offset + size <= cell.offset + cell.size && self.lowering.kind(cell.ty) == TypeInfo::UNION {
                 let arguments = Vec(usize)::new();
                 arguments.push(cell.term);
-                arguments.push(self.prover.number((spot.offset - cell.offset) as isize));
-                arguments.push(self.prover.number(ty as isize));
+                arguments.push(self.prover.natural(spot.offset - cell.offset));
+                arguments.push(self.prover.natural(ty));
                 let term = self.prover.apply(self.viewed, &arguments);
                 if model == LOGICAL {
                     return self.prover.not(self.prover.equal(term, self.prover.number(0)));
@@ -1695,13 +1740,13 @@ impl Verifier {
 
     mut method& beneath(origin: Origin, ty: usize, index: usize) -> usize {
         let count = self.extent(self.lowering.sole(ty)) / self.extent(self.lowering.sole(origin.of)).max(1);
-        self.prover.both(self.prover.at_most(origin.index, index), self.prover.less(index, self.prover.sum(origin.index, self.prover.number(count as isize))))
+        self.prover.both(self.prover.at_most(origin.index, index), self.prover.less(index, self.prover.sum(origin.index, self.prover.natural(count))))
     }
 
     mut method& all_beneath(origin: Origin, ty: usize) -> usize {
         let index = self.prover.fresh("index");
         let item = self.tag(self.tags(origin.array, origin.of), index);
-        self.prover.all(index, self.prover.implies(self.beneath(origin, ty, index), self.prover.equal(item, self.prover.number(self.lowering.sole(origin.of) as isize))))
+        self.prover.all(index, self.prover.implies(self.beneath(origin, ty, index), self.prover.equal(item, self.prover.natural(self.lowering.sole(origin.of)))))
     }
 
     mut method& retag_beneath(origin: Origin, ty: usize, member: usize) {
@@ -1711,12 +1756,12 @@ impl Verifier {
         let inside = self.beneath(origin, ty, other);
         let same = self.prover.equal(self.tag(after, other), self.tag(before, other));
         let count = self.extent(self.lowering.sole(ty)) / self.extent(self.lowering.sole(origin.of)).max(1);
-        let wide = self.prover.equal(member, self.prover.number(self.lowering.sole(ty) as isize));
-        let held = self.prover.equal(self.tag(after, other), self.prover.number(self.lowering.sole(origin.of) as isize));
+        let wide = self.prover.equal(member, self.prover.natural(self.lowering.sole(ty)));
+        let held = self.prover.equal(self.tag(after, other), self.prover.natural(self.lowering.sole(origin.of)));
         self.assume(self.prover.all(other, self.prover.either(self.prover.at_most(origin.index, other), same)));
-        self.assume(self.prover.all(other, self.prover.either(self.prover.less(other, self.prover.sum(origin.index, self.prover.number(count as isize))), same)));
+        self.assume(self.prover.all(other, self.prover.either(self.prover.less(other, self.prover.sum(origin.index, self.prover.natural(count))), same)));
         self.assume(self.prover.all(other, self.prover.implies(inside, self.prover.implies(wide, held))));
-        self.assume(self.prover.all(other, self.prover.implies(inside, self.prover.either(wide, self.prover.equal(self.tag(after, other), self.prover.number(self.lowering.evaluator.types.vacancy(origin.of) as isize))))));
+        self.assume(self.prover.all(other, self.prover.implies(inside, self.prover.either(wide, self.prover.equal(self.tag(after, other), self.prover.natural(self.lowering.evaluator.types.vacancy(origin.of)))))));
         self.note(Cell { region: origin.array.region, offset: origin.array.offset, size: 1, term: after, ty: origin.of, kind: Cell::MAP });
     }
 
@@ -1774,7 +1819,7 @@ impl Verifier {
         let info = *self.lowering.evaluator.types.all.try_index(ty).unwrap();
         let any = self.prover.truth(false);
         for i in 0..info.count {
-            any = self.prover.either(any, self.prover.equal(term, self.prover.number(*self.lowering.evaluator.types.members.try_index(info.of + i).unwrap() as isize)));
+            any = self.prover.either(any, self.prover.equal(term, self.prover.natural(*self.lowering.evaluator.types.members.try_index(info.of + i).unwrap())));
         }
         self.know(any);
         term
@@ -1807,7 +1852,7 @@ impl Verifier {
         let info = *self.lowering.evaluator.types.all.try_index(ty).unwrap();
         let any = self.prover.truth(false);
         for i in 0..info.count {
-            let member = self.prover.number(*self.lowering.evaluator.types.members.try_index(info.of + i).unwrap() as isize);
+            let member = self.prover.natural(*self.lowering.evaluator.types.members.try_index(info.of + i).unwrap());
             any = self.prover.either(any, self.prover.equal(term, member));
         }
         self.know(any);
@@ -1844,11 +1889,11 @@ impl Verifier {
         }
         let term = self.member(spot, inst.ty);
         if wanted.kind != TypeInfo::UNION {
-            return self.prover.equal(term, self.prover.number(inst.number as isize));
+            return self.prover.equal(term, self.prover.natural(inst.number));
         }
         let held = self.prover.truth(false);
         for i in 0..wanted.count {
-            held = self.prover.either(held, self.prover.equal(term, self.prover.number(*self.lowering.evaluator.types.members.try_index(wanted.of + i).unwrap() as isize)));
+            held = self.prover.either(held, self.prover.equal(term, self.prover.natural(*self.lowering.evaluator.types.members.try_index(wanted.of + i).unwrap())));
         }
         held
     }
@@ -1915,12 +1960,59 @@ impl Verifier {
         let count = self.run(self.read(self.spot(inst.pointer), self.lowering.raw));
         let inside = self.prover.both(self.prover.at_most(self.prover.number(0), index), self.prover.less(index, count));
         let item = self.tag(self.tags(origin.array, origin.of), self.prover.sum(origin.index, index));
-        self.prover.all(index, self.prover.implies(inside, self.prover.equal(item, self.prover.number(member as isize))))
+        self.prover.all(index, self.prover.implies(inside, self.prover.equal(item, self.prover.natural(member))))
+    }
+
+    mut method& supposed(spot: Spot, ty: usize, field: usize) -> usize {
+        let size = self.extent(ty);
+        let at = self.find(spot, size, Cell::IDEAL + field);
+        if at < self.cells.len {
+            return self.cells.try_index(at).unwrap().term;
+        }
+        let cell = Cell { region: spot.region, offset: spot.offset, size: size, term: self.fresh(self.lowering.integer), ty: self.lowering.integer, kind: Cell::IDEAL + field };
+        if !self.exposed.try_index(spot.region).unwrap().vague {
+            self.erased = true;
+            self.remember(cell);
+            self.outlast(cell);
+        }
+        cell.term
+    }
+
+    mut method& suppose(spot: Spot, ty: usize, field: usize, term: usize) {
+        let size = self.extent(ty);
+        self.wiped.push(Wipe { region: spot.region, from: spot.offset, to: spot.offset + size });
+        self.unsettle(spot.region, spot.offset, spot.offset + size);
+        self.echo(spot.region, spot.offset, spot.offset + size);
+        let at = self.find(spot, size, Cell::IDEAL + field);
+        if at < self.cells.len {
+            self.cells.try_index(at).unwrap().term = term;
+        } else if !self.exposed.try_index(spot.region).unwrap().vague {
+            self.erased = true;
+            self.remember(Cell { region: spot.region, offset: spot.offset, size: size, term: term, ty: self.lowering.integer, kind: Cell::IDEAL + field });
+        }
+    }
+
+    mut method& overwrite(spot: Spot, from: usize, to: usize, ty: usize) {
+        if !self.erased {
+            self.clear(spot.region, spot.offset + from, spot.offset + to);
+            return;
+        }
+        let kept = Vec(Cell)::new();
+        for i in 0..self.cells.len {
+            let cell = self.cells[i];
+            if cell.kind >= Cell::IDEAL && cell.within(spot.region, spot.offset + from, spot.offset + to) && !(cell.offset >= spot.offset && self.lowering.bears(ty, cell.offset - spot.offset, cell.kind - Cell::IDEAL)) {
+                kept.push(cell);
+            }
+        }
+        self.clear(spot.region, spot.offset + from, spot.offset + to);
+        for i in 0..kept.len {
+            self.remember(kept[i]);
+        }
     }
 
     mut method& write(spot: Spot, ty: usize, term: usize) {
         let size = self.extent(ty);
-        self.clear(spot.region, spot.offset, spot.offset + size);
+        self.overwrite(spot, 0, size, ty);
         if !self.exposed.try_index(spot.region).unwrap().vague {
             self.remember(Cell { region: spot.region, offset: spot.offset, size: size, term: term, ty: ty, kind: Cell::VALUE });
         }
@@ -1939,7 +2031,11 @@ impl Verifier {
             let fields = self.lowering.evaluator.fields(ty, 0);
             for i in 0..fields.count {
                 let field = self.lowering.evaluator.types.field(fields, i);
-                self.transfer(from.shifted(field.offset), to.shifted(field.offset), field.ty);
+                if field.ideal {
+                    self.suppose(to, ty, self.lowering.rooted(ty, i), self.supposed(from, ty, self.lowering.rooted(ty, i)));
+                } else {
+                    self.transfer(from.shifted(field.offset), to.shifted(field.offset), field.ty);
+                }
             }
         } else if model == BLOB && (self.is_element(from, ty) || self.is_element(to, ty)) {
             self.whole(from, ty);
@@ -1947,11 +2043,11 @@ impl Verifier {
             if self.is_element(from, ty) {
                 self.prover.consider(tag);
             }
-            self.carry(from, to, self.reach(ty));
+            self.carry(from, to, ty);
             self.label(to, ty, tag);
         } else if model == BLOB {
             self.whole(from, ty);
-            self.carry(from, to, self.reach(ty));
+            self.carry(from, to, ty);
         } else if model != EMPTY {
             let term = self.read(from, ty);
             let moved = if self.moving() && self.lowering.kind(ty) == TypeInfo::OWNED { self.rehome(term, to) } else { term };
@@ -1964,24 +2060,25 @@ impl Verifier {
             return;
         }
         for i in 0..self.cells.len {
-            if self.cells[i].within(spot.region, spot.offset, spot.offset + self.extent(ty)) {
+            if self.cells[i].kind < Cell::IDEAL && self.cells[i].within(spot.region, spot.offset, spot.offset + self.extent(ty)) {
                 return;
             }
         }
         self.read(spot, ty);
     }
 
-    mut method& carry(from: Spot, to: Spot, size: usize) {
+    mut method& carry(from: Spot, to: Spot, ty: usize) {
+        let size = self.reach(ty);
         let moved = Vec(Cell)::new();
         for i in 0..self.cells.len {
             let cell = self.cells[i];
-            if cell.region == from.region && cell.offset >= from.offset && cell.offset + cell.size <= from.offset + size {
+            if cell.region == from.region && cell.offset >= from.offset && cell.offset + cell.size <= from.offset + size && (cell.kind < Cell::IDEAL || self.lowering.bears(ty, cell.offset - from.offset, cell.kind - Cell::IDEAL)) {
                 cell.region = to.region;
                 cell.offset = cell.offset - from.offset + to.offset;
                 moved.push(cell);
             }
         }
-        self.clear(to.region, to.offset, to.offset + size);
+        self.overwrite(to, 0, size, ty);
         for i in 0..moved.len {
             let cell = moved[i];
             if self.moving() && self.homed(cell) {
@@ -1998,7 +2095,7 @@ impl Verifier {
         if self.suspended.len != 0 && self.reaches(from, inst.ty, false, &mut seen) {
             self.lowering.fail(inst.at, "this copies a struct whose fact is being updated, and the copy would be trusted to keep the fact");
         }
-        let viewing = self.lowering.views.len != 0 && self.moving() && self.reach(inst.ty) == inst.size && self.lowering.resident(inst.ty, 0, usize::MAX) != 0;
+        let viewing = self.heeding && self.moving() && self.reach(inst.ty) == inst.size && self.lowering.resident(inst.ty, 0, usize::MAX) != 0;
         let near = viewing && self.framed(from, inst.ty);
         let kept = viewing && self.framed(to, inst.ty);
         if near && !kept {
@@ -2006,7 +2103,7 @@ impl Verifier {
         }
         if self.reach(inst.ty) == inst.size {
             self.transfer(from, to, inst.ty);
-        } else {
+        } else if inst.size != 0 {
             self.clear(to.region, to.offset, to.offset + inst.size);
         }
         if kept && !near && !self.aliased(from.region) {
@@ -2074,7 +2171,7 @@ impl Verifier {
             self.point(inst.to, self.pointer(of));
         } else if kind == Inst::DATA_ADDRESS {
             let data = self.prover.fresh("data");
-            self.know(self.prover.equal(self.run(data), self.prover.number(self.lowering.program.data.try_index(inst.number).unwrap().len as isize)));
+            self.know(self.prover.equal(self.run(data), self.prover.natural(self.lowering.program.data.try_index(inst.number).unwrap().len)));
             self.aim(data, Spot { region: self.region(1, true), offset: 0 });
             self.point(inst.to, data);
         } else if kind == Inst::LOAD {
@@ -2101,7 +2198,7 @@ impl Verifier {
         } else if kind == Inst::CLAIM {
             self.claim(inst);
         } else if kind == Inst::NUMBER {
-            let value = Integer128 { low: inst.number as u64, high: inst.count as u64 };
+            let value = Integer128 { low: inst.number.into_u64(), high: inst.count.into_u64() };
             let term = if inst.ty == self.lowering.known.boolean { self.prover.truth(value.low != 0) } else { self.constant(value) };
             self.write(self.spot(inst.to), inst.ty, term);
         } else if kind == Inst::RELATE {
@@ -2119,9 +2216,9 @@ impl Verifier {
             if self.lowering.kind(inst.ty) == TypeInfo::ARRAY_HEAD {
                 self.vacate(inst);
             } else if self.is_wide(spot, inst.ty) {
-                self.retag_beneath(self.exposed.try_index(spot.region).unwrap().origin, inst.ty, self.prover.number(inst.number as isize));
+                self.retag_beneath(self.exposed.try_index(spot.region).unwrap().origin, inst.ty, self.prover.natural(inst.number));
             } else {
-                self.label(spot, inst.ty, self.prover.number(inst.number as isize));
+                self.label(spot, inst.ty, self.prover.natural(inst.number));
             }
         } else if kind == Inst::TYPEOF {
             let found = self.member(self.instance(inst).spot, inst.ty);
@@ -2156,6 +2253,12 @@ impl Verifier {
             self.ask(inst);
         } else if kind == Inst::REHOUSE {
             self.rehouse(inst);
+        } else if kind == Inst::IDEAL {
+            let whole = self.instance(inst);
+            self.write(self.spot(inst.to), self.lowering.integer, self.supposed(whole.spot, inst.ty, inst.number));
+        } else if kind == Inst::IDEALIZE {
+            let term = self.read(self.spot(inst.from), inst.list);
+            self.suppose(self.instance(inst).spot, inst.ty, inst.number, term);
         } else if kind == Inst::VACANT {
             self.vacant(inst);
         }
@@ -2168,7 +2271,7 @@ impl Verifier {
             let member = *self.lowering.evaluator.types.members.try_index(info.of + i).unwrap();
             let unknown = self.lowering.evaluator.types.all.try_index(member).unwrap().abstract;
             if self.lowering.evaluator.moves(member) && (unknown || self.lowering.evaluator.needs_drop(member)) {
-                let other = self.prover.not(self.prover.equal(held, self.prover.number(member as isize)));
+                let other = self.prover.not(self.prover.equal(held, self.prover.natural(member)));
                 empty = self.prover.both(empty, if unknown { self.prover.either(self.prover.not(self.asking(builtin::NEEDS_DROP, member)), other) } else { other });
             }
         }
@@ -2214,7 +2317,7 @@ impl Verifier {
         self.rewrite(origin, count);
         let index = self.prover.fresh("index");
         let held = self.tag(self.tags(origin.array, origin.of), index);
-        self.assume(self.prover.all(index, self.prover.implies(self.within(origin, count, index), self.prover.equal(held, self.prover.number(inst.number as isize)))));
+        self.assume(self.prover.all(index, self.prover.implies(self.within(origin, count, index), self.prover.equal(held, self.prover.natural(inst.number)))));
     }
 
     mut method& rehouse(inst: Inst) {
@@ -2222,7 +2325,7 @@ impl Verifier {
         self.write(slot, self.lowering.raw, self.prover.fresh("pointer"));
         let memory = self.behind_spot(slot);
         let holds = *self.lowering.evaluator.types.all.try_index(self.lowering.pointee(inst.ty)).unwrap();
-        let empty = self.prover.number(inst.number as isize);
+        let empty = self.prover.natural(inst.number);
         if holds.kind == TypeInfo::ARRAY_HEAD {
             let index = self.prover.fresh("index");
             self.assume(self.prover.all(index, self.prover.equal(self.tag(self.tags(memory, holds.of), index), empty)));
@@ -2233,8 +2336,8 @@ impl Verifier {
 
     mut method& asking(code: usize, of: usize) -> usize {
         let arguments = Vec(usize)::new();
-        arguments.push(self.prover.number(code as isize));
-        arguments.push(self.prover.number(of as isize));
+        arguments.push(self.prover.natural(code));
+        arguments.push(self.prover.natural(of));
         if self.asked.is_none() {
             self.asked = Option(usize)::some(self.prover.function("asked"));
         }
@@ -2329,7 +2432,7 @@ impl Verifier {
         let info = *self.lowering.evaluator.types.all.try_index(inst.ty).unwrap();
         let index = self.read(self.spot(inst.from), inst.offset);
         if inst.count == Inst::INDEXED {
-            let length = if info.kind == TypeInfo::ARRAY { self.prover.number(info.count as isize) } else { self.run(self.read(self.spot(inst.pointer), self.lowering.raw)) };
+            let length = if info.kind == TypeInfo::ARRAY { self.prover.natural(info.count) } else { self.run(self.read(self.spot(inst.pointer), self.lowering.raw)) };
             let inside = self.prover.both(self.prover.at_most(self.prover.number(0), index), self.prover.less(index, length));
             if !self.prover.prove(inside) {
                 self.blame(inst.at, "cannot prove this index is inside the array", inside);
@@ -2429,7 +2532,7 @@ impl Verifier {
             self.assume(self.prover.all(index, self.prover.equal(self.tag(tags, index), found[0].term)));
         } else {
             for i in 0..found.len {
-                let index = self.prover.number(((found[i].offset - array.offset) / self.extent(info.of)) as isize);
+                let index = self.prover.natural((found[i].offset - array.offset) / self.extent(info.of));
                 self.assume(self.prover.equal(self.tag(tags, index), found[i].term));
             }
         }
@@ -2448,8 +2551,8 @@ impl Verifier {
             self.write(to, inst.ty, self.prover.truth(bits != 0));
             return;
         }
-        let spare = 64 - 8 * inst.count as isize;
-        let value = if self.range(inst.ty).signed { Integer128::signed(((bits as isize) << spare) >> spare) } else { Integer128::from(bits) };
+        let spare = 64 - 8 * signed(inst.count);
+        let value = if self.range(inst.ty).signed { Integer128::signed(((bits.into_isize_trunc()) << spare) >> spare) } else { Integer128::from(bits) };
         self.write(to, inst.ty, self.constant(value));
     }
 
@@ -2552,6 +2655,10 @@ impl Verifier {
             let all = self.prover.truth(true);
             for i in 0..fields.count {
                 let field = self.lowering.evaluator.types.field(fields, i);
+                if field.ideal {
+                    all = self.prover.both(all, self.prover.equal(self.supposed(left, ty, self.lowering.rooted(ty, i)), self.supposed(right, ty, self.lowering.rooted(ty, i))));
+                    continue;
+                }
                 all = self.prover.both(all, self.identical(left.shifted(field.offset), right.shifted(field.offset), field.ty));
             }
             return all;
@@ -2696,6 +2803,9 @@ impl Verifier {
         if name == "div" {
             return self.quotient(left, right, inst.ty);
         }
+        if name == "rem" {
+            return self.remainder(left, right, inst.ty);
+        }
         if name == "and" && !self.range(first.ty).signed && !self.range(second.ty).signed {
             return self.masked(left, right, inst.ty);
         }
@@ -2761,6 +2871,18 @@ impl Verifier {
         self.assume(self.prover.at_most(below, left));
         self.assume(self.prover.less(left, self.prover.sum(below, right)));
         quotient
+    }
+
+    mut method& remainder(left: usize, right: usize, ty: usize) -> usize {
+        let zero = self.prover.number(0);
+        if !self.prover.follows(self.prover.less(zero, right)) || !self.prover.follows(self.prover.at_most(zero, left)) {
+            return 0;
+        }
+        let remainder = self.fresh(ty);
+        self.assume(self.prover.at_most(zero, remainder));
+        self.assume(self.prover.less(remainder, right));
+        self.assume(self.prover.at_most(remainder, left));
+        remainder
     }
 
     mut method& counted(truth: usize, ty: usize) -> usize {
@@ -2830,7 +2952,7 @@ impl Verifier {
             self.handing(inst);
         }
         self.returned(inst);
-        if self.live && self.lowering.views.len != 0 {
+        if self.live && self.heeding {
             self.vouch(self.spot(inst.to), inst.ty, true, inst.at);
         }
     }
@@ -2970,12 +3092,12 @@ impl Verifier {
                 depth += 1;
             } else if inst.kind == Inst::END {
                 depth -= 1;
-            } else if inst.writes() || inst.kind == Inst::NUMBER || inst.kind == Inst::RELATE || inst.kind == Inst::TYPEOF || inst.kind == Inst::LENGTH || inst.kind == Inst::BIND || inst.kind == Inst::EVERY || inst.kind == Inst::COUNT {
+            } else if inst.writes() || inst.kind == Inst::NUMBER || inst.kind == Inst::RELATE || inst.kind == Inst::TYPEOF || inst.kind == Inst::LENGTH || inst.kind == Inst::BIND || inst.kind == Inst::EVERY || inst.kind == Inst::COUNT || inst.kind == Inst::IDEAL {
                 self.clear(inst.to.slot, 0, FAR);
                 if inst.kind == Inst::ADDRESS {
                     self.expose(inst.from.slot);
                 }
-            } else if inst.kind == Inst::TAG && inst.count == 0 {
+            } else if (inst.kind == Inst::TAG || inst.kind == Inst::IDEALIZE) && inst.count == 0 {
                 self.clear(inst.pointer.slot, 0, FAR);
             }
             let level: usize = if inst.kind == Inst::TAG || inst.kind == Inst::SHARE || inst.kind == Inst::REHOUSE { STIRRED } else { self.reaching(start, at, inst, &mut wipes) };
@@ -3049,9 +3171,10 @@ impl Verifier {
     }
 
     mut method& reaching(start: usize, at: usize, inst: Inst, wipes: &mut Vec(Wipe)) -> usize {
-        if inst.kind == Inst::STORE {
+        if inst.kind == Inst::STORE || (inst.kind == Inst::IDEALIZE && inst.count == 1) {
             self.spill(self.spot(inst.pointer), self.lowering.evaluator.types.pointer_size);
-            return if self.confines(start, at, inst.pointer, inst.offset, inst.size, usize::MAX, wipes) { STORED } else { SPILLED };
+            let size = if inst.kind == Inst::STORE { inst.size } else { self.extent(inst.ty) };
+            return if self.confines(start, at, inst.pointer, inst.offset, size, usize::MAX, wipes) { STORED } else { SPILLED };
         }
         if inst.kind != Inst::CALL && inst.kind != Inst::OP {
             return CALM;
