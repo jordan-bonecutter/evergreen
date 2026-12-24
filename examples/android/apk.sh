@@ -3,7 +3,7 @@ set -eu
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 compiler=${1:?usage: apk.sh path/to/evergreen-compiler [abi machine platform root]}
 abi=${2:-arm64-v8a}
-machine=${3:-aarch64}
+machine=${3:-aarch64/shared}
 platform=${4:-aarch64-android/shared/activity}
 root=$(cd "$here/../.." && pwd)
 app=${APP:-$here}

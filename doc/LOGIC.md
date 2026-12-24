@@ -505,6 +505,32 @@ struct's own facts cannot be trusted.
 It exists because some truths live outside the language: what a syscall
 does, what the CPU does, what the bytes at an address are.
 
+An operation (`= register_op(...)`, `= stack_op(...)`) is declared only
+under `machines/` and `platforms/`. A machine's operations are the
+language's instructions and any code calls them: `+`, a lane shuffle,
+`copy_bytes`, each total once its `where` and the lengths its parameters
+name are proven. A platform's operation reaches outside the program, so it
+is *raw*: only a `by {trustme}` function calls it. A platform vouches for
+one by declaring it `by {trustme}`; then its types and `where` are its whole
+contract and any code calls it.
+
+```evg
+fn write(fd: isize, buffer: &array_head(u8, n: ideal count), count: usize) -> isize
+    by {trustme}
+    = register_op(system_call(1), operands: [RDI, RSI, RDX], result: RAX, clobbers: [RCX, R11]);
+
+fn raw_open(path: usize, flags: isize, mode: isize) -> isize
+    = register_op(system_call(2), operands: [RDI, RSI, RDX], result: RAX, clobbers: [RCX, R11]);
+
+fn storage() -> &mut array(usize, 64) = register_op(runtime);
+```
+
+`write` is checked at each call like a function. `raw_open` takes a number
+for an address, so `open`, trusted, makes that number from a slice whose last
+byte its `where` says is zero. `storage` is the allocator's own words:
+nothing makes it safe to hand out, so it stays raw and only `std::alloc`'s
+trusted functions reach it.
+
 Every guarantee Evergreen makes is "true, if every `trustme` is true". A
 wrong `trustme` is the only way to get a segfault besides stack overflow. So:
 keep them few, keep them at the bottom of the stack, and `grep trustme` is
@@ -795,14 +821,23 @@ Nothing else. No test is needed for a property that has a fact.
 
 An op's contract is its `where` and the lengths its parameters name: `to:
 &mut array_head(u8 | (), n: ideal count)` is an obligation at every call, as
-it is for a function. An op has no `ensures`, and its types claim only what
-a call is checked for: numbers, and references whose sizes the call proves
-(`n: ideal count`, `where count == 1`, `where *length <= 16`). A number that
-becomes a pointer, and what an operation of the system leaves behind, is
-promised by a `by {trustme}` function beside the op in `platforms/`. So
-`grep -rn trustme platforms machines core` is what Evergreen assumes about
-the outside world, and each one returns a slice or states a contract:
+it is for a function. An op has no `ensures`. A platform op that any code may
+call says `by {trustme}`; one that takes a number for an address, or whose
+safety no `where` can state, is raw, and a `by {trustme}` function beside it
+states the contract. So `grep -rn trustme platforms core` is what Evergreen
+assumes about the outside world:
 
+- A trusted op: the system does what the op's types say and nothing else. It
+  reads or writes only through the references given, within the lengths
+  named, and a number it takes is one it checks itself (a descriptor, a
+  flag, a GL name, an EGL handle). These are the system calls of
+  `x86_64-linux` and `aarch64-android` (`write`, `close`, `mmap` at no
+  chosen address, `pipe`, `dup2`, `fork`, `wait4`, `getrandom`,
+  `clock_gettime`, `exit`, the ten of `sockets`, the five of `epoll` with
+  `fcntl` only setting status flags), wasm32-wasi's imports but `args_get` and `fd_read`,
+  all of wasm32-web's (`system`, `dom`, `fetch`), libc's `abs` and `ldexp`,
+  and in `activity/` `choreographer::instance`, `input::thread_looper`,
+  `egl::error` and the twelve GL calls that take only numbers.
 - `arguments` (x86_64-linux): the stack the program started on holds a
   count and then that many pointers, each to a byte, that live as long as
   the program.
@@ -818,7 +853,8 @@ the outside world, and each one returns a slice or states a contract:
   assumed: `std::fs::receive` checks it and aborts.
 - `open` (x86_64-linux): the system reads the path up to its first zero
   byte, which the `where` puts inside the slice.
-- `storage` (all): the address is 64 words of the program's own.
+- `gather` (wasm32-wasi): `reserve` gave the bytes it asked for and
+  `args_get` writes the pointers and the text inside them.
 - `Activity::at` (aarch64-android/shared/activity): a number that is not 0
   and came from Android as its activity is the address of an
   `ANativeActivity`.
@@ -846,31 +882,32 @@ the outside world, and each one returns a slice or states a contract:
 - `log::write`: the system reads the tag and the text up to their first
   zero bytes, which the `where` puts inside the slices.
 
-`argument`, and wasm32-wasi's `write`, `open`, `raw_read` and `gather`, are
-proven. `std::fs` tests that a path ends in a zero byte before `open`.
+- In `activity/`, each function that hands a handle's number to Android
+  (`Window::width`, `egl::swap_buffers`, `input::finish`,
+  `gles::compile_shader`, ... 30 of them): the number is one Android gave
+  for that kind of thing and still honours. Nothing checks this: see below.
 
-Believed and not greppable, because no call can be checked for them:
+`argument`, and wasm32-wasi's `write` and `open`, are proven.
+`std::fs` tests that a path ends in a zero byte before `open`.
 
-- `reserve` returns a number; `std::alloc`'s `Global` takes it for the
-  address of that many fresh bytes that are nobody else's.
-- `args_get` (wasm32-wasi) takes two addresses as numbers and writes
-  there.
-- A foreign function (`foreign(imported(name), kinds)`) is taken at its
-  word: that the library has the name, that it takes these words and
-  floats, and that it does with them what the declaration's types say. It
-  is declared with numbers only, and a number that is an address is made
-  from a reference by a `trustme` function beside it, as above. A handle
-  the other side gave (a display, a surface, a window) stays a number: it
-  is the other side's to check.
-- What C passes through a door (`machine::foreign::argument`) is a number;
-  that it is the address of something is a `trustme` where it is cast.
-- A platform's functions are callable from any code. So `storage()[0] = 1`
-  breaks the allocator: a program that names `platform::` is trusted like
-  one that says `trustme`.
+Believed and not checked by anything:
+
+- A handle is a struct with an open number (`Window { address: usize }`),
+  so `Window { address: 0x41414141 }.width()` compiles and crashes in C.
+  `Activity::at`, `ContentRect::at`, `instance::held` and `release` take any
+  number that is not 0. `gles::attribute` and `draw_elements` are sound only
+  with buffers bound that hold what the indices reach. What C passes through
+  a door is a number (`machine::foreign::register_argument`), and
+  `std::ui::android` is where it becomes a `Window`. Making these unforgeable
+  needs a decision about handles (board Q55).
+- `std::alloc` takes the number `reserve` returns for the address of that
+  many fresh bytes, inside its trusted functions.
+- The stack arguments of a door (`platform::stack::stack_argument`) are raw:
+  only C knows how many it passed.
 
 `text` is interim. A `Slice` has open fields, so a `text` that took the
 slice or one of its items would scan bytes the caller made up; that is why
 it takes an index and tests it a second time. The designed form is a slice
 of zero-terminated runs whose lengths exist only in proofs (`ideal` fields,
-board Q40) and a visibility rule for platform internals (board Q43). Then
-the scan is proven and `arguments` is the one trusted function.
+board Q40). Then the scan is proven and `arguments` is the one trusted
+function.

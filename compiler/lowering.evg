@@ -1346,12 +1346,18 @@ impl Lowering {
 
     mut method& operation(function: usize, operation: Inst, ty: usize, at: usize) {
         if !self.evaluator.ops.try_index(operation.number).unwrap().ruled {
-            self.rule(function, operation.number);
+            self.rule(function, operation.number, at);
         }
         self.emit(operation, ty, at);
     }
 
-    mut method& rule(function: usize, op: usize) {
+    mut method& rule(function: usize, op: usize, at: usize) {
+        if self.evaluator.ops.try_index(op).unwrap().raw {
+            if !self.trusted {
+                self.fail(at, "`{self.spoken(function, at)}` is a raw operation of the platform, so calling it needs a `by \{trustme\}` function");
+            }
+            return;
+        }
         let declaration = *self.evaluator.tree.declarations.try_index(self.evaluator.functions.try_index(function).unwrap().declaration).unwrap();
         self.evaluator.ops.try_index(op).unwrap().ruled = true;
         if self.evaluator.tree.count(declaration.requires) != 0 || self.measures(declaration.parameters) {
