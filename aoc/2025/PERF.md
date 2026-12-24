@@ -89,6 +89,11 @@ the day's `evg/main.evg`; "run" is the program on `input.txt`.
 | perf-guard run 19 | the prover interns a term in place at the end of its arena with one probe; `HashMap::get_or_insert` (cead0154), same output on 922 compiles | 5,773 | -2.4% on the same source (5,910.0 -> 5,767.5) |
 | perf-guard run 19 | the evaluator's memo hashes a key once and keeps entry hashes; homes evict only busy registers (aa104a35), same output on 922 compiles | 5,752 | -0.5% on the same source (5,780.1 -> 5,751.8) |
 | perf-guard run 19 | a repeated operation is keyed on the once-written slot its instruction named, not the twice-written alias it reads (94d07e1f) | 5,762 | 0 on the same source (5,761.8 -> 5,762.4) |
+| perf-guard run 20 | base (take5 2c8e2de3) | 5,813 | |
+| perf-guard run 20 | a name carries its word's 8-byte code from the lexer and a scope a mask of the codes bound in it; locals are found by code (f2a6184b), same output on 1,006 compiles | 5,791 | -0.5% on the same source (5,822.4 -> 5,791.3) |
+| perf-guard run 20 | the x86_64 machine names its two float encoders instead of reading `float_ops` (c319ea64); machine files only | 5,790 | 0 |
+| perf-guard run 20 | homes count crossed calls once per routine, rounds start from filled vectors (170dc296), same output on 1,014 compiles | 5,823 | -0.3% on the same source (5,837.7 -> 5,823.1) |
+| perf-guard run 20 | merged with take5 ea8a27d3 (jank guard 12) | 5,896 | -0.7% on the same source (take5's compiler 5,939.3); take5 on its own source 5,928.9 |
 
 Where self-compile went on 2026-12-23, from 6,370 (c0112fd0) to 7,226
 (a20a402e), +13%: today's compiler compiles c0112fd0's source in 5,919,
@@ -602,6 +607,55 @@ copied into `reach`'s parameters and `&reached` rebuilt (3), the Vec
 length reloaded after the item store (1). Day 10's `push_grown` regression
 is recovered (83.6M before the split, 83.2M now); closed.
 
+Run 20, names in the evaluator. A mention walked the local scopes
+comparing `str`s before the per-node cache. Scopes are not lexical slots:
+a function call is one scope, a `let` binds by name into it (a second
+`let` of the name replaces the value), and a name is local only once its
+`let` has run, so a mention cannot be bound to a fixed slot without
+changing that model. Instead each word token's `Symbol` (its first 8 bytes,
+0 when longer) travels into `Named`, `Binding` and `Let`; a `Local` keeps
+it, and a scope keeps a 64-bit mask of the codes bound in it. Two names
+are equal exactly when their codes are equal and, for code 0, their bytes
+are, so the walk compares one word and skips a scope whose mask lacks the
+name; nothing invalidates it, since a scope only gains names until it
+closes. Hashing names at each bind instead cost hello +0.4M. A front cache
+of each mention's last resolution on the node (`seen`, a `Vec` of
+sightings) saved 0.5M a day but cost the self-compile +100M: the writes
+from `mentioned` made the evaluator's checking and verifying dearer, not
+the rounds (4,403 vs 4,421 routine analyses). Not kept. Hello's emit
+loaded `float_ops` (124 lines) only for `FLOAT_LOAD`, `FLOAT_STORE` and
+the glob search for `through`: the machine now names `float_copy` and
+`float_constant` and keeps the two opcodes, so `float_ops` is read only by
+programs with float arithmetic (every day -0.8M). `simd` stays: hello's
+16-byte copies are `movups` through `through`, and `vector_ops` is read
+for `u8x16`'s methods. Hello by phase on take5 ea8a27d3: 4.7 / 23.6 /
+21.3 / 4.4 / 18.9 = 72.9M; with run 20: 4.7 / 23.3 / 21.3 / 4.4 / 16.7 =
+70.4M. Emit, sampled: name lookup was 22% of hello's emit (the local walk
+and `str` compares about half, the `Mention` probe a fifth, the rest first
+resolutions that load modules), now 12%, with `found` 5%; the rest of the
+emit is the evaluator running encoders (`run`, `key_value`, `bytes_into`,
+`concat`). The 14M target is not reached.
+
+Run 20, `Homes::settle`. Rounds: of 2,301 settles on the self-compile,
+617 are re-settles after an eviction; they replay 145K instructions
+on top of the first rounds' 190K. Resuming a round from the first instruction where an evicted
+slot was housed would be exact (everything before it is decided the same
+way) but saves only 13% of the replay: 339 of the 617 re-settles are
+caused by evicting a parameter, housed before the first instruction; not
+built. The call counts, the same in every round, are now made once per
+routine, and `heads`, `held` and `lent` are filled in bulk (-14.6M).
+`wanted` walks 171K steps in all, so it is not the cost.
+
+Run 20, day 9 after jank guard 12 (39.6 -> 42.0M, rustc 29.0M): 47
+instructions per pushed neighbour against rustc's 38. Ours spends more on:
+the cell copied into `reach`'s parameter registers (2) and `&reached` made
+again (1), the Vec length loaded again after the capacity test and after
+the item stores (2), `lea` then `cmpb $0, (reg)` where an indexed operand
+would do (1), `mov`, `sub` for `column - 1` (1). The copies are the
+alias rule the jank guard just narrowed in loops; left. zlib decompress:
+take5 ba3a6863 removed `append_near` from the fast loop, so item 5 has
+nothing left to spill.
+
 ## Days
 
 Compile / run, Evergreen.
@@ -653,6 +707,8 @@ Compile / run, Evergreen.
 | perf-guard run 18 | 112 / 1.2 | 176 / 0.4 | 103 / 1.6 | 119 / 12.0 | 171 / 1.4 | 129 / 1.4 | 112 / 0.5 | 192 / 134 | 228 / 40.5 | 181 / 83.4 | 140 / 2.7 | 224 / 3.3 |
 | take5 b4134780 | 112 / 1.2 | 176 / 0.4 | 103 / 1.6 | 119 / 12.0 | 171 / 1.4 | 129 / 1.4 | 112 / 0.5 | 192 / 134 | 228 / 40.5 | 181 / 83.4 | 140 / 2.7 | 224 / 3.3 |
 | perf-guard run 19 | 108 / 1.2 | 167 / 0.4 | 100 / 1.6 | 115 / 12.0 | 163 / 1.4 | 124 / 1.4 | 107 / 0.5 | 183 / 134 | 217 / 39.6 | 175 / 83.2 | 135 / 2.7 | 215 / 3.3 |
+| take5 ea8a27d3 | 111 / 1.2 | 171 / 0.4 | 102 / 1.6 | 118 / 12.1 | 166 / 1.4 | 128 / 1.5 | 110 / 0.5 | 188 / 137 | 223 / 42.0 | 179 / 83.4 | 139 / 2.7 | 220 / 3.3 |
+| perf-guard run 20 | 108 / 1.2 | 167 / 0.4 | 99 / 1.6 | 114 / 12.1 | 162 / 1.4 | 124 / 1.5 | 107 / 0.5 | 183 / 137 | 218 / 42.0 | 174 / 83.4 | 135 / 2.7 | 215 / 3.3 |
 Day 8 went from 342 to 456 at 33d98d0 on purpose: the branch-free merge
 runs more instructions in fewer cycles (193M against 207M). At 2ef4dc75 it
 sorts with `sort_by_key`, a radix sort: 141M instructions and 67M cycles
