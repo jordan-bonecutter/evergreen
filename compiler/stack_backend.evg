@@ -16,7 +16,7 @@ type StackBackend = struct {
     program: &const Program;
     encoders: StackEncoders;
     code: Vec(u8);
-    offsets: Vec(isize);
+    offsets: Vec(usize);
     data: Vec(usize);
     first_routine: usize;
     frame: usize;
@@ -27,7 +27,7 @@ impl StackBackend {
         let machine = evaluator.target_module("machine");
         let platform = evaluator.target_module("platform");
         let encoders = StackEncoders::of(evaluator, machine, platform);
-        Self { evaluator: evaluator, program: program, encoders: encoders, code: Vec(u8)::new(), offsets: Vec(isize)::new(), data: Vec(usize)::new(), first_routine: 0, frame: 0 }
+        Self { evaluator: evaluator, program: program, encoders: encoders, code: Vec(u8)::new(), offsets: Vec(usize)::new(), data: Vec(usize)::new(), first_routine: 0, frame: 0 }
     }
 
     method& fail(message: String) -> never {
@@ -106,7 +106,7 @@ impl StackBackend {
     }
 
     method& at(place: Place) -> usize {
-        (self.frame.into_isize_trunc() + *self.offsets.try_index(place.slot).unwrap()).into_usize_trunc() + place.offset
+        *self.offsets.try_index(place.slot).unwrap() + place.offset
     }
 
     mut method& routine(routine: &Routine) {
@@ -115,10 +115,10 @@ impl StackBackend {
         for i in 0..routine.slots.len {
             let slot = routine.slots[i];
             if slot.incoming.is_some() {
-                self.offsets.push(slot.incoming.unwrap().into_isize_trunc());
+                self.offsets.push(slot.incoming.unwrap());
             } else {
                 locals = round_up(locals + slot.size, usize::max(slot.alignment, 1));
-                self.offsets.push(-(locals.into_isize_trunc()));
+                self.offsets.push(locals);
             }
         }
         let outgoing: usize = 0;
@@ -128,6 +128,10 @@ impl StackBackend {
             }
         }
         self.frame = padded(locals + outgoing);
+        for i in 0..routine.slots.len {
+            let offset = *self.offsets.try_index(i).unwrap();
+            *self.offsets.try_index(i).unwrap() = if routine.slots[i].incoming.is_some() { self.frame + offset } else { self.frame - offset };
+        }
         self.number(self.frame);
         self.put(self.encoders.enter, 1);
         for i in 0..routine.insts.len {
