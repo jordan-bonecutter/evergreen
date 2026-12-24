@@ -56,6 +56,14 @@ there. `Key<u8, Store: a>` and `Key<u8, Store: b>` are different types.
   ghost code, and after it proves the key's facts for an arbitrary key
   given they held against the old value. `push` passes; `pop`,
   `truncate` and a fresh `Vec` do not.
+- **How the facts reach the prover.** A key and the store it names are
+  copied in ghost code into a tuple, and the key's facts are lowered once
+  for that tuple's type as its invariant, with `self` the first member
+  and the parameter's name the second; a read assumes it and a write
+  proves it. For growth the tuple is an arbitrary key, the old store and
+  the new one: the facts against the old are given, against the new
+  proven. Lowering a fact where the key is read made every function
+  that reads a field part of the cycle of calls that lowers expressions.
 - **What is refused because the rule above cannot see it:** a reference
   to a store's fields returned out of a method, a field holding a
   reference that leads to a store being set after the struct is built, a

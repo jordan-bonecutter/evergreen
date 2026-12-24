@@ -11,6 +11,7 @@ use field::Field;
 use flow;
 use head::Head;
 use keyed::Keyed;
+use notes::Notes;
 use fn_info::FnInfo;
 use integer::Integer128;
 use layout::round_up;
@@ -66,7 +67,7 @@ type Evaluator = struct {
     fielding: usize;
     heads: Vec(Head);
     keyed: Vec(Keyed);
-    ties: HashMap(usize, bool);
+    ties: Notes;
     unknowns: usize;
     chosen: Vec(usize);
     functions: Vec(FnInfo);
@@ -114,7 +115,7 @@ impl Evaluator {
             fielding: 0,
             heads: Vec(Head)::new(),
             keyed: Vec(Keyed)::new(),
-            ties: HashMap(usize, bool)::new(),
+            ties: Notes::new(),
             unknowns: 0,
             types: types,
             scopes: Scopes::new(),
@@ -1799,11 +1800,11 @@ impl Evaluator {
 
     mut method& rooted(name: str) -> String {
         for i in 0..self.heads.len {
-            if self.heads[i].name == name {
+            if self.heads[i].hash == name.hash() {
                 return self.stamp(name, self.heads[i].era);
             }
         }
-        self.heads.push(Head { name: name, era: 0 });
+        self.heads.push(Head { hash: name.hash(), era: 0 });
         self.stamp(name, 0)
     }
 
@@ -1813,7 +1814,7 @@ impl Evaluator {
 
     method& peeked(name: str) -> str {
         for i in 0..self.heads.len {
-            if self.heads[i].name == name {
+            if self.heads[i].hash == name.hash() {
                 return self.stamp(name, self.heads[i].era).leak();
             }
         }
@@ -1822,7 +1823,7 @@ impl Evaluator {
 
     mut method& renew(name: str) -> bool {
         for i in 0..self.heads.len {
-            if self.heads[i].name == name {
+            if self.heads[i].hash == name.hash() {
                 self.heads[i].era += 1;
                 return true;
             }
@@ -1847,13 +1848,13 @@ impl Evaluator {
         if self.ideals == 0 {
             return false;
         }
-        let known = self.ties.get(&ty);
+        let known = self.ties.get(ty);
         if known.is_some() {
-            return *known.unwrap();
+            return known.unwrap() != 0;
         }
         let found = Vec(str)::new();
         self.spellings(ty, &mut found);
-        self.ties.insert(ty, found.len != 0);
+        self.ties.set(ty, (found.len != 0) as usize);
         found.len != 0
     }
 
@@ -2267,7 +2268,7 @@ impl Evaluator {
             for i in 0..self.tree.count(parameters) {
                 let wanted = self.binding(parameters, i);
                 if self.is_ideal(wanted) {
-                    self.keyed.push(Keyed { key: value.id(), scope: scope, bound: wanted.value, name: wanted.name });
+                    self.keyed.push(Keyed { key: value.id(), scope: scope, parameters: parameters, index: i });
                 }
             }
         }

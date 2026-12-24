@@ -10,6 +10,7 @@ use evaluator::Evaluator;
 use flow;
 use guard::Guard;
 use keyed::Keyed;
+use notes::Notes;
 use owed::Owed;
 use warden::Warden;
 use inst::Inst;
@@ -103,14 +104,14 @@ type Lowering = struct {
     frames: usize;
     receiving: usize;
     holder: usize;
-    dependent: HashMap(usize, bool);
-    keys: HashMap(usize, usize);
-    stores: HashMap(usize, usize);
+    dependent: Notes;
+    keys: Notes;
+    stores: Notes;
     wardens: Vec(Warden);
     settled: usize;
-    reaching: HashMap(usize, usize);
+    reaching: Notes;
     touched: Vec(usize);
-    marked: HashMap(usize, bool);
+    marked: Notes;
     parents: Vec(usize);
     owing: Vec(Owed);
     calling: usize;
@@ -215,14 +216,14 @@ impl Lowering {
             frames: 0,
             receiving: 0,
             holder: 0,
-            dependent: HashMap(usize, bool)::new(),
-            keys: HashMap(usize, usize)::new(),
-            stores: HashMap(usize, usize)::new(),
+            dependent: Notes::new(),
+            keys: Notes::new(),
+            stores: Notes::new(),
             wardens: Vec(Warden)::new(),
             settled: 0,
-            reaching: HashMap(usize, usize)::new(),
+            reaching: Notes::new(),
             touched: Vec(usize)::new(),
-            marked: HashMap(usize, bool)::new(),
+            marked: Notes::new(),
             parents: Vec(usize)::new(),
             owing: Vec(Owed)::new(),
             calling: 0,
@@ -695,6 +696,9 @@ impl Lowering {
     }
 
     mut method& invariant(ty: usize) -> Routine {
+        if self.evaluator.ideals != 0 && self.keys.get(ty).is_some() {
+            return self.pair_invariant(ty);
+        }
         let claim = self.evaluator.types.all.try_index(ty).unwrap().claim;
         let owner = if claim == 0 { ty } else { claim };
         let info = *self.evaluator.types.all.try_index(owner).unwrap();
@@ -1029,10 +1033,11 @@ impl Lowering {
             let index = self.settled;
             self.settled += 1;
             let keyed = *self.evaluator.keyed.try_index(index).unwrap();
+            let bound = self.evaluator.binding(keyed.parameters, keyed.index).value;
             let frame = replace(usize)(&mut self.evaluator.frame, 0);
-            let store = self.evaluator.type_at(keyed.bound, keyed.scope);
+            let store = self.evaluator.type_at(bound, keyed.scope);
             self.evaluator.frame = frame;
-            self.keys.insert(keyed.key, index);
+            self.keys.set(keyed.key, index);
             let made = *self.evaluator.templates.get(&self.evaluator.template_of(keyed.key)).unwrap();
             let known = false;
             for i in 0..self.wardens.len {
@@ -1041,9 +1046,9 @@ impl Lowering {
             if !known {
                 self.wardens.push(Warden { store: store, key: index, made: made });
             }
-            if !self.stores.contains(&store) {
-                self.stores.insert(store, index);
-                self.reaching = HashMap(usize, usize)::new();
+            if !self.stores.get(store).is_some() {
+                self.stores.set(store, index);
+                self.reaching = Notes::new();
                 while self.factual.len <= store {
                     self.factual.push(Option(bool)::none());
                 }
@@ -1051,7 +1056,7 @@ impl Lowering {
                 for i in 0..self.touched.len {
                     let written = *self.touched.try_index(i).unwrap();
                     if self.reach(written) != 0 {
-                        self.fail(self.evaluator.at(keyed.bound), "`{self.show(written)}` was written before `{self.show(keyed.key)}`, which states a fact about the `{self.show(store)}` in it, was read; name the key type where the store is declared");
+                        self.fail(self.evaluator.at(bound), "`{self.show(written)}` was written before `{self.show(keyed.key)}`, which states a fact about the `{self.show(store)}` in it, was read; name the key type where the store is declared");
                     }
                 }
             }
@@ -1063,21 +1068,21 @@ impl Lowering {
             return false;
         }
         self.enroll();
-        self.stores.contains(&ty)
+        self.stores.get(ty).is_some()
     }
 
     mut method& reach(ty: usize) -> usize {
         if !self.is_store(ty) && self.wardens.len == 0 {
             return 0;
         }
-        let known = self.reaching.get(&ty);
+        let known = self.reaching.get(ty);
         if known.is_some() {
-            return *known.unwrap();
+            return known.unwrap();
         }
-        self.reaching.insert(ty, 0);
+        self.reaching.set(ty, 0);
         let found: usize = 0;
         let info = *self.evaluator.types.all.try_index(ty).unwrap();
-        if self.stores.contains(&ty) {
+        if self.stores.get(ty).is_some() {
             found = 1;
         } else if info.kind == TypeInfo::STRUCT {
             let fields = self.evaluator.fields(ty, 0);
@@ -1087,13 +1092,13 @@ impl Lowering {
         } else if info.is_pointer() && (self.kind(info.of) == TypeInfo::STRUCT || self.pointee(info.of) != 0) && self.reach(info.of) != 0 {
             found = 2;
         }
-        self.reaching.insert(ty, found);
+        self.reaching.set(ty, found);
         found
     }
 
     mut method& touch(ty: usize) {
-        if !self.marked.contains(&ty) {
-            self.marked.insert(ty, true);
+        if !self.marked.get(ty).is_some() {
+            self.marked.set(ty, 1);
             self.touched.push(ty);
         }
     }
@@ -1153,19 +1158,64 @@ impl Lowering {
         }
     }
 
-    mut method& stating_of(keyed: Keyed, this: Operand, store: Operand, how: usize, at: usize) {
-        let info = *self.evaluator.types.all.try_index(keyed.key).unwrap();
-        let scope = replace(usize)(&mut self.scope, info.scope);
-        let hidden = replace(usize)(&mut self.hidden, self.locals.len);
-        self.locals.push(Variable { name: "self", operand: this });
-        self.locals.push(Variable { name: keyed.name, operand: store });
-        for i in 0..self.evaluator.tree.count(info.facts) {
-            let value = self.proposition(self.struct_fact(info.facts, i).value);
-            self.emit(Inst::claim(self.frame(value, at), how), value.ty, at);
+    mut method& tupled(index: usize, key: Operand, before: Option(Operand), store: Operand, how: usize, at: usize) {
+        self.evaluator.types.key.clear();
+        self.evaluator.types.key.push(TypeInfo::STRUCT);
+        self.evaluator.types.key.push(key.ty);
+        if before.is_some() {
+            self.evaluator.types.key.push(store.ty);
         }
-        self.locals.truncate(self.hidden);
-        self.hidden = hidden;
-        self.scope = scope;
+        self.evaluator.types.key.push(store.ty);
+        let ty = self.evaluator.types.tuple();
+        if !self.invariants.contains(&ty) {
+            self.invariants.insert(ty, self.facted.len);
+            self.facted.push(ty);
+            self.keys.set(ty, index);
+        }
+        let fields = self.evaluator.fields(ty, at);
+        let whole = self.temp(ty, at);
+        let first = self.evaluator.types.field(fields, 0);
+        self.store(whole.part(first.ty, first.offset), key, at);
+        if before.is_some() {
+            let second = self.evaluator.types.field(fields, 1);
+            self.store(whole.part(second.ty, second.offset), before.unwrap(), at);
+        }
+        let last = self.evaluator.types.field(fields, fields.count - 1);
+        self.store(whole.part(last.ty, last.offset), store, at);
+        self.emit(Inst::about(Inst::HOLD, whole, how), ty, at);
+    }
+
+    mut method& pair_invariant(ty: usize) -> Routine {
+        let keyed = *self.evaluator.keyed.try_index(self.keys.get(ty).unwrap()).unwrap();
+        let name = self.evaluator.binding(keyed.parameters, keyed.index).name;
+        let info = *self.evaluator.types.all.try_index(keyed.key).unwrap();
+        let fields = self.evaluator.fields(ty, 0);
+        self.begin(info.scope);
+        self.ghost = true;
+        self.stating = true;
+        let this = self.slot(ty, 0);
+        self.owner = this.slot;
+        let whole = Operand::frame(ty, this, false);
+        self.nothing.place = self.slot(self.nothing.ty, 0);
+        self.diverged.place = self.slot(self.diverged.ty, 0);
+        let key = self.evaluator.types.field(fields, 0);
+        self.locals.push(Variable { name: "self", operand: whole.part(key.ty, key.offset) });
+        for part in 1..fields.count {
+            let store = self.evaluator.types.field(fields, part);
+            self.locals.push(Variable { name: name, operand: whole.part(store.ty, store.offset) });
+            let how: usize = Inst::GROWN;
+            if part + 1 != fields.count {
+                how = Inst::GIVEN;
+            } else if part == 1 {
+                how = Inst::KEYED;
+            }
+            for i in 0..self.evaluator.tree.count(info.facts) {
+                self.claim(self.struct_fact(info.facts, i).value, how);
+            }
+        }
+        self.ghost = false;
+        self.stating = false;
+        Routine { slots: self.slots.take(), insts: self.insts.take() }
     }
 
     mut method& grown(place: Operand, before: Operand, at: usize) {
@@ -1179,8 +1229,7 @@ impl Lowering {
                 let keyed = *self.evaluator.keyed.try_index(warden.key).unwrap();
                 let any = self.temp(keyed.key, at);
                 self.keying = true;
-                self.stating_of(keyed, any, before, Inst::GIVEN, at);
-                self.stating_of(keyed, any, place.named(), Inst::GROWN, at);
+                self.tupled(warden.key, any, Option(Operand)::some(before), place.named(), Inst::PROVEN, at);
                 self.keying = false;
             }
         }
@@ -1215,12 +1264,12 @@ impl Lowering {
 
     mut method& keyed(place: Operand, index: usize, how: usize, at: usize) {
         let keyed = *self.evaluator.keyed.try_index(index).unwrap();
-        let named = self.evaluator.scopes.local(keyed.scope, keyed.name);
+        let named = self.evaluator.scopes.local(keyed.scope, self.evaluator.binding(keyed.parameters, keyed.index).name);
         let text = self.evaluator.spelled(self.evaluator.scopes.locals.try_index(named).unwrap().value).leak();
         let ghost = self.ghostly();
         let store = self.resolved(text, at);
         if store.is_some() && self.is_store(store.unwrap().ty) {
-            self.stating_of(keyed, place.named(), store.unwrap().named(), if how == Inst::PROVEN { Inst::KEYED } else { Inst::GIVEN }, at);
+            self.tupled(index, place.named(), Option(Operand)::none(), store.unwrap().named(), if how == Inst::PROVEN { Inst::PROVEN } else { Inst::GIVEN }, at);
         } else if how == Inst::PROVEN {
             self.fail(at, "a `{self.show(place.ty)}` is made or changed here, and the store it names is not a value this function can reach, so its fact cannot be proven");
         }
@@ -1231,13 +1280,13 @@ impl Lowering {
         if self.is_store(place.ty) {
             return !self.finds_facts(place.ty);
         }
-        let key = self.keys.get(&place.ty);
+        let key = self.keys.get(place.ty);
         if key.is_none() {
             return false;
         }
         if kind == Inst::HOLD && !self.stating && !self.keying {
             self.keying = true;
-            self.keyed(place, *key.unwrap(), how, at);
+            self.keyed(place, key.unwrap(), how, at);
             self.keying = false;
         }
         true
@@ -1398,9 +1447,9 @@ impl Lowering {
         if self.evaluator.ideals == 0 {
             return false;
         }
-        let known = self.dependent.get(&function);
+        let known = self.dependent.get(function);
         if known.is_some() {
-            return *known.unwrap();
+            return known.unwrap() != 0;
         }
         let signature = self.evaluator.signature(function);
         let found = Vec(str)::new();
@@ -1414,7 +1463,7 @@ impl Lowering {
         for i in 0..found.len {
             any = any || (found[i].find('@').is_none() && !found[i].starts_with("?"));
         }
-        self.dependent.insert(function, any);
+        self.dependent.set(function, any as usize);
         any
     }
 
@@ -2414,6 +2463,99 @@ impl Lowering {
         true
     }
 
+    method& room(ty: usize) -> usize {
+        let info = self.evaluator.types.all.try_index(ty).unwrap();
+        self.sole(if info.kind == TypeInfo::ARRAY_HEAD { info.of } else { ty })
+    }
+
+    method& rehouses(found: usize, want: usize) -> bool {
+        if self.kind(found) != TypeInfo::OWNED || self.kind(want) != TypeInfo::OWNED {
+            return false;
+        }
+        let from = self.pointee(found);
+        let to = self.pointee(want);
+        from != to && (to == self.sole(from) || (self.room(to) != 0 && (from == self.sole(to) || self.room(from) != 0)))
+    }
+
+    mut method& width(ty: usize, at: usize) -> Operand {
+        if !self.evaluator.tainted(ty) {
+            return self.constant(Value::count(self.size(ty, at)), at);
+        }
+        let answer = self.temp(self.known.word, at);
+        self.emit(Inst::ask(answer.place, builtin::SIZE_OF, ty), answer.ty, at);
+        answer
+    }
+
+    mut method& held(count: Option(Operand), ty: usize, at: usize) -> Operand {
+        let each = self.width(self.room(ty), at);
+        if count.is_some() { self.related(MUL, count.unwrap(), each, at) } else { each }
+    }
+
+    mut method& rehouse(value: Operand, target: usize, annotation: usize, at: usize) -> Operand {
+        let from = self.pointee(value.ty);
+        let to = self.pointee(target);
+        if self.ghost {
+            self.fail(at, "a proof cannot change what memory is owned as");
+        }
+        let changed = self.temp(target, at);
+        if to == self.sole(from) {
+            self.narrow(self.deref(value, at), to, at);
+            self.store(changed, value, at);
+            return changed;
+        }
+        if from == self.sole(to) {
+            self.store(changed, value, at);
+            self.label(self.deref(changed, at), from, at);
+            return changed;
+        }
+        if !self.machine_has("UNALIGNED", at) {
+            self.fail(at, "this machine reads a `{self.show(self.room(to))}` only where it is aligned, and nothing says this memory is");
+        }
+        let run = self.kind(from) == TypeInfo::ARRAY_HEAD;
+        let runs = self.kind(to) == TypeInfo::ARRAY_HEAD;
+        let stated = if runs { self.length(annotation) } else { NONE };
+        let bytes = runs && !self.evaluator.tainted(to) && self.size(self.room(to), at) == 1;
+        if runs && stated == NONE && !bytes && self.trusted {
+            self.store(changed, value, at);
+            return changed;
+        }
+        if runs && stated == NONE && !bytes {
+            self.fail(at, "this cast must say how many `{self.show(self.room(to))}` the memory holds: `owned(array_head({self.show(self.room(to))} | (), n: ideal count))`");
+        }
+        self.insts.push(Inst::mark(Inst::GHOST));
+        self.ghost = true;
+        let had = self.held(if run { Option(Operand)::some(self.measure(value, at)) } else { Option(Operand)::none() }, from, at);
+        let fits = self.related(LE, had, self.constant(Value::count(usize::MAX >> ((size_of(usize) - self.evaluator.types.pointer_size) * 8)), at), at);
+        self.emit(Inst::claim(fits.place, Inst::GIVEN), fits.ty, at);
+        let count = if stated == NONE { Option(Operand)::none() } else { Option(Operand)::some(self.expr(stated, 0)) };
+        if count.is_some() && !self.numeric(count.unwrap().ty, at) {
+            self.fail(at, "a length is a number, not a `{self.show(count.unwrap().ty)}`");
+        }
+        if runs && stated == NONE {
+            count = Option(Operand)::some(had);
+        } else {
+            let exact = self.related(EQ, had, self.held(count, to, at), at);
+            self.emit(Inst::claim(exact.place, Inst::WIDE), exact.ty, at);
+            if count.is_some() {
+                let counted = self.related(LE, self.constant(Value::count(0), at), count.unwrap(), at);
+                self.emit(Inst::claim(counted.place, Inst::WIDE), counted.ty, at);
+            }
+        }
+        self.insts.push(Inst::mark(Inst::REAL));
+        self.ghost = false;
+        self.store(changed, value, at);
+        self.insts.push(Inst::mark(Inst::GHOST));
+        self.ghost = true;
+        self.emit(Inst::about(Inst::REHOUSE, changed, self.evaluator.types.unit), target, at);
+        if runs {
+            let given = self.related(EQ, self.measure(changed, at), count.unwrap(), at);
+            self.emit(Inst::claim(given.place, Inst::GIVEN), given.ty, at);
+        }
+        self.insts.push(Inst::mark(Inst::REAL));
+        self.ghost = false;
+        changed
+    }
+
     method& relaxed(found: usize, want: usize) -> bool {
         let from = self.evaluator.types.all.try_index(found).unwrap();
         let to = self.evaluator.types.all.try_index(want).unwrap();
@@ -3374,7 +3516,7 @@ impl Lowering {
         current
     }
 
-    mut method& held(ty: usize, of: usize, at: usize) -> usize {
+    mut method& housed(ty: usize, of: usize, at: usize) -> usize {
         let holder = if self.holder == 0 || !self.evaluator.tied(ty) { "" } else { self.spelled(self.holder) };
         self.holder = 0;
         if !self.evaluator.tied(ty) {
@@ -3396,7 +3538,7 @@ impl Lowering {
                 let part = current.part(field.ty, field.offset);
                 part.lent = current.lent && self.writes(field.ty);
                 if self.evaluator.ideals != 0 {
-                    part.ty = self.held(field.ty, current.ty, at);
+                    part.ty = self.housed(field.ty, current.ty, at);
                     self.parents.push(current.ty);
                 }
                 self.holder = 0;
@@ -3727,6 +3869,9 @@ impl Lowering {
         let same = self.pointee(value.ty) == self.pointee(target);
         let pooled = same && self.kind(value.ty) == TypeInfo::OWNED && self.kind(target) == TypeInfo::SHARED;
         let united = same && self.kind(value.ty) == TypeInfo::SHARED && self.kind(target) == TypeInfo::OWNED;
+        if self.rehouses(value.ty, target) {
+            return self.rehouse(value, target, cast.target, at);
+        }
         let checked = self.viewed(value, target, at) || inward || self.is_member(value.ty, target) || self.relaxed(value.ty, target) || (lent && same) || pooled || united || self.widens(value.ty, target) || self.widens(target, value.ty);
         if !checked && !self.trusted {
             self.fail(at, "nothing checks a cast from `{self.show(value.ty)}` to `{self.show(target)}`, so it needs a `by \{trustme\}` function");
@@ -5093,7 +5238,7 @@ impl Lowering {
 
     mut method& buries(ty: usize) -> bool {
         let info = *self.evaluator.types.all.try_index(ty).unwrap();
-        if info.kind != TypeInfo::STRUCT || self.stores.contains(&ty) {
+        if info.kind != TypeInfo::STRUCT || self.stores.get(ty).is_some() {
             return false;
         }
         let fields = self.evaluator.fields(ty, 0);
@@ -5201,7 +5346,7 @@ impl Lowering {
     }
 
     mut method& stores_in(place: Operand) {
-        if self.stores.contains(&place.ty) {
+        if self.stores.get(place.ty).is_some() {
             self.owing.push(Owed { place: place, before: self.nothing });
             return;
         }
@@ -5230,7 +5375,7 @@ impl Lowering {
         }
         let tracked = false;
         for i in 0..self.evaluator.heads.len {
-            tracked = tracked || self.evaluator.heads[i].name == name;
+            tracked = tracked || self.evaluator.heads[i].hash == name.hash();
         }
         let i = self.locals.len;
         while tracked && i != self.hidden {

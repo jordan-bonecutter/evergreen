@@ -2101,6 +2101,22 @@ impl Verifier {
             self.share(inst);
         } else if kind == Inst::ASK {
             self.ask(inst);
+        } else if kind == Inst::REHOUSE {
+            self.rehouse(inst);
+        }
+    }
+
+    mut method& rehouse(inst: Inst) {
+        let slot = self.instance(inst).spot;
+        self.write(slot, self.lowering.raw, self.prover.fresh("pointer"));
+        let memory = self.behind_spot(slot);
+        let holds = *self.lowering.evaluator.types.all.try_index(self.lowering.pointee(inst.ty)).unwrap();
+        let empty = self.prover.number(inst.number as isize);
+        if holds.kind == TypeInfo::ARRAY_HEAD {
+            let index = self.prover.fresh("index");
+            self.assume(self.prover.all(index, self.prover.equal(self.tag(self.tags(memory, holds.of), index), empty)));
+        } else {
+            self.label(memory, self.lowering.pointee(inst.ty), empty);
         }
     }
 
@@ -2338,10 +2354,10 @@ impl Verifier {
                 self.blame(inst.at, "cannot prove these items are exactly the bytes of the type they are cast to", fact);
             }
             if inst.number == Inst::GROWN {
-                self.blame(inst.at, "cannot prove every id of this store is still valid after this write", fact);
+                self.blame(self.site, "cannot prove every id of this store is still valid after this write", fact);
             }
             if inst.number == Inst::KEYED {
-                self.blame(inst.at, "cannot prove the fact this value states about the store it names", fact);
+                self.blame(self.site, "cannot prove the fact this value states about the store it names", fact);
             }
             if inst.number == Inst::SMALLER {
                 self.lowering.fail(inst.at, "cannot prove the first argument is smaller than the lemma's own and not negative");
@@ -2847,7 +2863,7 @@ impl Verifier {
             } else if inst.kind == Inst::TAG && inst.count == 0 {
                 self.clear(inst.pointer.slot, 0, FAR);
             }
-            let level: usize = if inst.kind == Inst::TAG || inst.kind == Inst::SHARE { STIRRED } else { self.reaching(start, at, inst, &mut wipes) };
+            let level: usize = if inst.kind == Inst::TAG || inst.kind == Inst::SHARE || inst.kind == Inst::REHOUSE { STIRRED } else { self.reaching(start, at, inst, &mut wipes) };
             reached = if level > reached { level } else { reached };
             at += 1;
         }

@@ -72,20 +72,24 @@ self.bytes))`. It has no `drop`, so a block that is not passed on is refused
 - `free` takes a block back.
 
 It works in bytes, so the trait has no generic method. `resize(T, A)` and
-`free(T, A)` in `std/alloc.evg` are the typed layer `Vec` calls, `by
-{trustme}` as before.
+`free<T, A>` in `std/alloc.evg` are the typed layer `Vec` calls. `free`,
+`make(T)` and `unmake(T)` are proven casts of owned memory
+(`doc/LOGIC.md`, "Owned memory"); `resize` is `by {trustme}`.
 
 ## What is trusted
 
 - `release` and `Global::try_allocate`: `Global`'s free lists. A block is an
   address that came from `reserve` or from a list, and a freed block's first
-  word is the next one. Proving it needs an `owned` array that splits in two
-  and a list head typed as `() | owned(...)` in `storage`.
-- `resize(T, A)`, `free(T, A)`, `make(T)`, `unmake(T)`: one claim, that
-  `count * size_of(T)` bytes from an allocator, aligned for `T`, are an
-  `owned(array_head(T | (), n: ideal count))`, and back. `resize` also claims
-  the first `capacity` items are what they were. `free` asks `n == 0 <=>
-  typeof(data) == ()` of its caller.
+  word is the next one. Proving it needs three things the language lacks: an
+  `owned` array that splits in two (a chunk is carved into blocks), a list
+  head typed as `() | owned(...)` in `storage` (it is 64 plain words), and a
+  block that knows the room of its size class when it comes back (`Block`
+  holds the bytes asked for, and a class holds more).
+- `resize(T, A)`: the first `capacity` items are what they were after
+  `Allocator::try_resize` moved their bytes. The casts either side are the
+  proven ones, and they leave every item `()`; nothing in the logic says that
+  bytes moved by an allocator are still the `T`s they were, and the trait's
+  contract does not say `try_resize` keeps them.
 - `vacate(T)`: items from `kept` up are called `()` without a store each. It
   frees nothing and reads nothing; at worst an item that had a drop is never
   dropped.
