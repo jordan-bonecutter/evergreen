@@ -234,7 +234,7 @@ impl Parser {
     fn template(name: String, (params, defaults): (Vec<(String, Expr)>, Vec<Expr>), value: Expr, makes: &str, span: Span) -> FnDecl {
         let result = Some(Expr { kind: ExprKind::Name(makes.to_owned()), span });
         let body = FnBody::Block(Block { stmts: Vec::new(), tail: Some(Box::new(value)) });
-        FnDecl { name, ideal: true, params, defaults, result, body, span }
+        FnDecl { name, ideal: true, generic: makes == "fn", params, defaults, result, body, span }
     }
 
     fn members(&mut self) -> Res<Vec<Rc<Item>>> {
@@ -361,7 +361,7 @@ impl Parser {
             self.block()?;
         }
         let body = if self.eat("=") { FnBody::Op(self.expr()?) } else { FnBody::Block(self.block()?) };
-        let decl = FnDecl { name: name.clone(), ideal, params, defaults: Vec::new(), result, body, span };
+        let decl = FnDecl { name: name.clone(), ideal, generic: false, params, defaults: Vec::new(), result, body, span };
         if names.0.is_empty() {
             return Ok(decl);
         }

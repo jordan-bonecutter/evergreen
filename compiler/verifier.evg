@@ -247,7 +247,7 @@ impl Verifier {
         let found: usize = 0;
         for i in 0..self.lowering.program.routines.try_index(index).unwrap().insts.len {
             let inst = *self.lowering.program.routines.try_index(index).unwrap().insts.try_index(i).unwrap();
-            found += (inst.kind == Inst::CALL || self.proves(inst)) as usize;
+            found += (inst.kind == Inst::CALL || self.proves(inst)).into_usize();
         }
         found
     }
@@ -1490,7 +1490,7 @@ impl Verifier {
 
     mut method& view(spot: Spot, ty: usize) -> usize {
         let model = self.model(ty);
-        if model == LOGICAL || model == COMPOUND || model == EMPTY || self.exposed.try_index(spot.region).unwrap().held == 0 {
+        if model == COMPOUND || model == EMPTY || self.exposed.try_index(spot.region).unwrap().held == 0 {
             return 0;
         }
         let size = self.extent(ty);
@@ -1502,6 +1502,9 @@ impl Verifier {
                 arguments.push(self.prover.number((spot.offset - cell.offset) as isize));
                 arguments.push(self.prover.number(ty as isize));
                 let term = self.prover.apply(self.viewed, &arguments);
+                if model == LOGICAL {
+                    return self.prover.not(self.prover.equal(term, self.prover.number(0)));
+                }
                 if model == NUMERIC {
                     let range = self.range(ty);
                     self.know(self.prover.at_most(range.low, term));
