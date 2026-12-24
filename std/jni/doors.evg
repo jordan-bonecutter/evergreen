@@ -1,0 +1,159 @@
+use machine::foreign::DOORS;
+use std::jni::any::Any;
+use std::jni::arguments::Arguments;
+use std::jni::class::Class;
+use std::jni::dex::*;
+use std::jni::env::Env;
+use std::jni::field::Field;
+use std::jni::global::Global;
+use std::jni::local::Local;
+use std::jni::method::Method;
+use std::jni::returned::Returned;
+use std::jni::returned::object;
+use std::jni::thrown::Thrown;
+use std::result::Result;
+
+const DOOR = dex(Shape {
+    name: "Ldev/evergreen/Door;",
+    extends: "Ljava/lang/Object;",
+    implements: ["Ljava/lang/Runnable;", "Ljava/lang/reflect/InvocationHandler;"],
+    natives: [
+        Native { name: "run", returns: "V", takes: [] },
+        Native { name: "invoke", returns: "Ljava/lang/Object;", takes: ["Ljava/lang/Object;", "Ljava/lang/reflect/Method;", "[Ljava/lang/Object;"] },
+    ],
+});
+
+type Doors = struct {
+    loader: Global<Any>;
+    make: Method;
+    id: Field;
+    proxy: Method;
+    proxies: Global<Class>;
+    classes: Global<Class>;
+};
+
+fn loaded(env: &const Env, parent: &const Local<Any>) -> Result<Local<Any>, Thrown> {
+    let bytes = env.bytes(DOOR);
+    let buffers = env.find_class("java/nio/ByteBuffer");
+    let loaders = env.find_class("dalvik/system/InMemoryDexClassLoader");
+    if !bytes.ok {
+        return Result<Local<Any>, Thrown>::err(bytes.error());
+    }
+    if !buffers.ok {
+        return Result<Local<Any>, Thrown>::err(buffers.error());
+    }
+    if !loaders.ok {
+        return Result<Local<Any>, Thrown>::err(loaders.error());
+    }
+    let wrap = buffers.get().static_method("wrap", "([B)Ljava/nio/ByteBuffer;");
+    let made = loaders.get().constructor("(Ljava/nio/ByteBuffer;Ljava/lang/ClassLoader;)V");
+    if !wrap.ok {
+        return Result<Local<Any>, Thrown>::err(wrap.error());
+    }
+    if !made.ok {
+        return Result<Local<Any>, Thrown>::err(made.error());
+    }
+    let buffer = object(buffers.get().call_static(wrap.get(), &Arguments::none().object(bytes.get())));
+    if !buffer.ok {
+        return Result<Local<Any>, Thrown>::err(buffer.error());
+    }
+    loaders.get().construct(made.get(), &Arguments::none().object(buffer.get()).object(parent))
+}
+
+fn door_class(env: &const Env, loader: &const Local<Any>) -> Result<Local<Class>, Thrown> {
+    let name = env.text("dev.evergreen.Door");
+    let load = loader.class().instance_method("loadClass", "(Ljava/lang/String;)Ljava/lang/Class;");
+    if !name.ok {
+        return Result<Local<Class>, Thrown>::err(name.error());
+    }
+    if !load.ok {
+        return Result<Local<Class>, Thrown>::err(load.error());
+    }
+    let found = object(loader.call(load.get(), &Arguments::none().object(name.get())));
+    if !found.ok {
+        return Result<Local<Class>, Thrown>::err(found.error());
+    }
+    found.unwrap().narrow<Class>().ok_or(Thrown::because("not a class"))
+}
+
+impl Doors {
+    fn load(env: &const Env, parent: &const Local<Any>, run: usize, invoke: usize) -> Result<Doors, Thrown> where run < DOORS && invoke < DOORS {
+        let loader = loaded(env, parent);
+        if !loader.ok {
+            return Result<Doors, Thrown>::err(loader.error());
+        }
+        let class = door_class(env, loader.get());
+        let proxies = env.find_class("java/lang/reflect/Proxy");
+        let classes = env.find_class("java/lang/Class");
+        if !class.ok {
+            return Result<Doors, Thrown>::err(class.error());
+        }
+        if !proxies.ok {
+            return Result<Doors, Thrown>::err(proxies.error());
+        }
+        if !classes.ok {
+            return Result<Doors, Thrown>::err(classes.error());
+        }
+        let ran = class.get().register("run", "()V", run);
+        if !ran.ok {
+            return Result<Doors, Thrown>::err(ran.error());
+        }
+        let invoked = class.get().register("invoke", "(Ljava/lang/Object;Ljava/lang/reflect/Method;[Ljava/lang/Object;)Ljava/lang/Object;", invoke);
+        if !invoked.ok {
+            return Result<Doors, Thrown>::err(invoked.error());
+        }
+        let make = class.get().constructor("(J)V");
+        let id = class.get().field("id", "J", false);
+        let proxy = proxies.get().static_method("newProxyInstance", "(Ljava/lang/ClassLoader;[Ljava/lang/Class;Ljava/lang/reflect/InvocationHandler;)Ljava/lang/Object;");
+        if !make.ok {
+            return Result<Doors, Thrown>::err(make.error());
+        }
+        if !id.ok {
+            return Result<Doors, Thrown>::err(id.error());
+        }
+        if !proxy.ok {
+            return Result<Doors, Thrown>::err(proxy.error());
+        }
+        let kept = loader.get().global();
+        let proxying = proxies.get().global();
+        let listing = classes.get().global();
+        if !kept.present || !proxying.present || !listing.present {
+            return Result<Doors, Thrown>::err(Thrown::because("no room for a global reference"));
+        }
+        Result<Doors, Thrown>::ok(Doors { loader: kept.unwrap(), make: make.unwrap(), id: id.unwrap(), proxy: proxy.unwrap(), proxies: proxying.unwrap(), classes: listing.unwrap() })
+    }
+
+    method& door(env: &const Env, id: i64) -> Result<Local<Any>, Thrown> {
+        let class = self.make.class.local(env);
+        if !class.present {
+            return Result<Local<Any>, Thrown>::err(Thrown::because("no room for a local reference"));
+        }
+        class.unwrap().construct(&self.make, &Arguments::none().long(id))
+    }
+
+    method& implement(env: &const Env, interface: &const Local<Class>, id: i64) -> Result<Local<Any>, Thrown> {
+        let handler = self.door(env, id);
+        let loader = self.loader.local(env);
+        let proxies = self.proxies.local(env);
+        let classes = self.classes.local(env);
+        if !handler.ok {
+            return Result<Local<Any>, Thrown>::err(handler.error());
+        }
+        if !loader.present || !proxies.present || !classes.present {
+            return Result<Local<Any>, Thrown>::err(Thrown::because("no room for a local reference"));
+        }
+        let interfaces = env.objects(classes.get(), 1);
+        if !interfaces.ok {
+            return Result<Local<Any>, Thrown>::err(interfaces.error());
+        }
+        let listed = interfaces.get().put(0, interface);
+        if !listed.ok {
+            return Result<Local<Any>, Thrown>::err(listed.error());
+        }
+        object(proxies.get().call_static(&self.proxy, &Arguments::none().object(loader.get()).object(interfaces.get()).object(handler.get())))
+    }
+
+    method& id(door: &const Local<Any>) -> Result<i64, Thrown> {
+        door.get(&self.id).map(fn(value: Returned) -> i64 { value.long() })
+    }
+}

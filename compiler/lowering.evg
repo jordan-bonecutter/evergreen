@@ -30,6 +30,7 @@ use signature::Signature;
 use sized::Sized;
 use span::Span;
 use std::map::HashMap;
+use std::mem::replace;
 use storage::Storage;
 use suspended::Suspended;
 use tree::Tree;
@@ -63,6 +64,8 @@ type Lowering = struct {
     integer: usize;
     meta: usize;
     ghost: bool;
+    target: usize;
+    supposing: Option(usize);
     trusted: bool;
     serving: usize;
     late: bool;
@@ -81,6 +84,9 @@ type Lowering = struct {
     lent: bool;
     owner: usize;
     views: Vec(usize);
+    residents: Vec(usize);
+    regarded: Vec(usize);
+    heeded: Vec(usize);
     through: str;
     claimed: usize;
     conformed: usize;
@@ -136,6 +142,9 @@ impl Lowering {
     const FRAMED = 1;
     const STORED = 2;
     const UNSURE = 3;
+    const UNASKED = 0;
+    const VACANT = 1;
+    const DWELT = 2;
     const UNSEEN = 0;
     const LOCAL = 1;
     const FREE = 2;
@@ -165,6 +174,8 @@ impl Lowering {
             mentions: Vec(u8)::new(),
             depth: 0,
             ghost: false,
+            target: 0,
+            supposing: Option(usize)::none(),
             trusted: false,
             serving: 0,
             late: false,
@@ -183,6 +194,9 @@ impl Lowering {
             lent: false,
             owner: 0,
             views: Vec(usize)::new(),
+            residents: Vec(usize)::new(),
+            regarded: Vec(usize)::new(),
+            heeded: Vec(usize)::new(),
             through: "",
             claimed: 0,
             conformed: 0,
@@ -735,6 +749,9 @@ impl Lowering {
         self.stating = false;
         if self.lent {
             self.views.push(ty);
+            self.residents.clear();
+            self.regarded.clear();
+            self.heeded.clear();
         }
         self.lent = false;
         Routine { slots: self.slots.take(), insts: self.insts.take() }
@@ -759,7 +776,7 @@ impl Lowering {
     }
 
     mut method& regards(ty: usize, seen: &mut Vec(usize)) -> bool {
-        if self.views.len == 0 || seen.contains(&ty) {
+        if self.views.len == 0 || seen.contains(&ty) || (ty < self.regarded.len && *self.regarded.try_index(ty).unwrap() == VACANT) {
             return false;
         }
         seen.push(ty);
@@ -787,6 +804,39 @@ impl Lowering {
         false
     }
 
+    mut method& heeds(index: usize) -> bool {
+        if self.views.len == 0 {
+            return false;
+        }
+        while self.heeded.len <= index {
+            self.heeded.push(UNASKED);
+        }
+        if *self.heeded.try_index(index).unwrap() == UNASKED {
+            *self.heeded.try_index(index).unwrap() = if self.regarding(index) { DWELT } else { VACANT };
+        }
+        *self.heeded.try_index(index).unwrap() == DWELT
+    }
+
+    mut method& regarding(index: usize) -> bool {
+        for slot in 0..self.program.routines.try_index(index).unwrap().slots.len {
+            let ty = self.program.routines.try_index(index).unwrap().slots.try_index(slot).unwrap().ty;
+            if ty < self.regarded.len && *self.regarded.try_index(ty).unwrap() == VACANT {
+                continue;
+            }
+            let seen = Vec(usize)::new();
+            if self.regards(ty, &mut seen) {
+                return true;
+            }
+            for i in 0..seen.len {
+                while self.regarded.len <= seen[i] {
+                    self.regarded.push(UNASKED);
+                }
+                *self.regarded.try_index(seen[i]).unwrap() = VACANT;
+            }
+        }
+        false
+    }
+
     method& is_view(ty: usize) -> bool {
         self.views.len != 0 && self.views.contains(&ty)
     }
@@ -795,6 +845,18 @@ impl Lowering {
         if self.views.len == 0 {
             return 0;
         }
+        while self.residents.len <= ty {
+            self.residents.push(UNASKED);
+        }
+        let known = *self.residents.try_index(ty).unwrap();
+        if known == UNASKED {
+            known = if self.dwelling(ty, 0, usize::MAX) == 0 { VACANT } else { DWELT };
+            *self.residents.try_index(ty).unwrap() = known;
+        }
+        if known == VACANT { 0 } else { self.dwelling(ty, offset, size) }
+    }
+
+    mut method& dwelling(ty: usize, offset: usize, size: usize) -> usize {
         let info = *self.evaluator.types.all.try_index(ty).unwrap();
         if info.kind == TypeInfo::UNION {
             for i in 0..info.count {
@@ -3478,11 +3540,17 @@ impl Lowering {
         self.evaluator.rebased(ty, &froms, &tos, at)
     }
 
-    mut method& field(base: Operand, name: str, at: usize) -> Operand {
+    mut method& field(base: Operand, name: str, aimed: bool, at: usize) -> Operand {
         let current = self.instance(base, name, at);
         let fields = self.evaluator.fields(current.ty, at);
         for i in 0..fields.count {
             let field = self.evaluator.types.field(fields, i);
+            if field.name == name && field.ideal {
+                if !aimed && !self.ghost {
+                    self.fail(at, "`{name}` is an `ideal` field, so it is read only in a proposition");
+                }
+                return self.supposed(current, self.rooted(current.ty, i), aimed, at);
+            }
             if field.name == name {
                 let part = current.part(field.ty, field.offset);
                 part.lent = current.lent && self.writes(field.ty);
@@ -3494,6 +3562,82 @@ impl Lowering {
             }
         }
         self.fail(at, "`{self.show(current.ty)}` has no field `{name}`")
+    }
+
+    mut method& supposed(whole: Operand, field: usize, aimed: bool, at: usize) -> Operand {
+        if aimed {
+            self.supposing = Option(usize)::some(field);
+            return whole;
+        }
+        let to = self.temp(self.integer, at);
+        let inst = Inst::about(Inst::IDEAL, whole, field);
+        inst.to = to.place;
+        self.emit(inst, whole.ty, at);
+        to
+    }
+
+    mut method& erased(node: usize, at: usize) -> Operand {
+        self.ghost = true;
+        self.insts.push(Inst::mark(Inst::GHOST));
+        let value = self.expr(node, self.integer);
+        if value.ty != self.integer && !self.numeric(value.ty, at) {
+            self.fail(at, "an `ideal` field holds an `Integer`, found `{self.show(value.ty)}`");
+        }
+        let held = Operand::frame(value.ty, self.frame(value, at), false);
+        self.insts.push(Inst::mark(Inst::REAL));
+        self.ghost = false;
+        held
+    }
+
+    mut method& idealize(whole: Operand, field: usize, value: Operand, at: usize) {
+        let inst = Inst::about(Inst::IDEALIZE, whole, field);
+        inst.from = value.place;
+        inst.list = value.ty;
+        self.emit(inst, whole.ty, at);
+    }
+
+    mut method& suppose(whole: Operand, field: usize, value: usize, at: usize) {
+        if whole.indirect && !whole.mutable {
+            self.fail(at, "this is behind a `&`, so it cannot be assigned");
+        }
+        self.voiced(whole.guard, at);
+        let held = self.erased(value, at);
+        self.idealize(whole, field, held, at);
+        self.hold(whole.guard, at);
+    }
+
+    mut method& rooted(ty: usize, index: usize) -> usize {
+        self.evaluator.binding(self.evaluator.types.all.try_index(ty).unwrap().body, index).value
+    }
+
+    mut method& bears(ty: usize, offset: usize, field: usize) -> bool {
+        let info = *self.evaluator.types.all.try_index(ty).unwrap();
+        if info.kind == TypeInfo::UNION {
+            for i in 0..info.count {
+                if self.bears(*self.evaluator.types.members.try_index(info.of + i).unwrap(), offset, field) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        if info.kind == TypeInfo::ARRAY || info.kind == TypeInfo::ARRAY_HEAD {
+            let step = if self.evaluator.measure(info.of) { self.evaluator.types.all.try_index(info.of).unwrap().size } else { 0 };
+            return step != 0 && self.bears(info.of, offset % step, field);
+        }
+        if info.kind != TypeInfo::STRUCT {
+            return false;
+        }
+        let fields = self.evaluator.fields(ty, 0);
+        for i in 0..fields.count {
+            let part = self.evaluator.types.field(fields, i);
+            if part.ideal && offset == 0 && self.rooted(ty, i) == field {
+                return true;
+            }
+            if !part.ideal && part.offset <= offset && offset - part.offset < self.evaluator.types.all.try_index(part.ty).unwrap().size && self.bears(part.ty, offset - part.offset, field) {
+                return true;
+            }
+        }
+        false
     }
 
     mut method& element(whole: Operand, pointer: Place, index: usize) -> Operand {
@@ -3826,7 +3970,7 @@ impl Lowering {
             return self.refine(value, target, at);
         }
         if self.evaluator.refined(value.ty) == target {
-            return self.field(value, "", at);
+            return self.field(value, "", false, at);
         }
         if self.kind(value.ty) == TypeInfo::REF && !self.trusted && !self.relaxed(value.ty, target) && !self.borrowing(cast.value) {
             self.fail(at, "a reference is not cast: `as` changes a value you own, and a `{self.show(value.ty)}` only points at one. Cast the value, as in `*item as T`, or say the type where the place is borrowed, as in `&place as &T`");
@@ -3924,7 +4068,7 @@ impl Lowering {
         for i in 0..self.evaluator.tree.count(literal.fields) {
             let initializer = self.evaluator.binding(literal.fields, i);
             let field = self.evaluator.types.field(fields, *self.evaluator.chosen.try_index(chosen + i).unwrap());
-            let operand = self.settled(self.expr(initializer.value, field.ty), self.evaluator.at(initializer.value));
+            let operand = if field.ideal { self.erased(initializer.value, self.evaluator.at(initializer.value)) } else { self.settled(self.expr(initializer.value, field.ty), self.evaluator.at(initializer.value)) };
             if self.lendable(operand.ty, field.ty) {
                 grant = usize::min(grant, self.lease(operand.ty, field.ty));
             }
@@ -3937,6 +4081,9 @@ impl Lowering {
             let within = self.evaluator.at(self.evaluator.binding(literal.fields, i).value);
             let field = self.evaluator.types.field(made, *self.evaluator.chosen.try_index(chosen + i).unwrap());
             let operand = *self.operands.try_index(held + i).unwrap();
+            if field.ideal {
+                continue;
+            }
             if self.lendable(operand.ty, field.ty) {
                 operand.ty = field.ty;
             }
@@ -3944,9 +4091,15 @@ impl Lowering {
             self.keeps(operand, field.ty, within);
             self.store(result.part(field.ty, field.offset), operand, within);
         }
+        self.insts.push(Inst::built(result.place, self.slots.try_index(result.place.slot).unwrap().size));
+        for i in 0..self.operands.len - held {
+            let index = *self.evaluator.chosen.try_index(chosen + i).unwrap();
+            if self.evaluator.types.field(made, index).ideal {
+                self.idealize(result, self.rooted(ty, index), *self.operands.try_index(held + i).unwrap(), at);
+            }
+        }
         self.operands.truncate(held);
         self.evaluator.chosen.truncate(chosen);
-        self.insts.push(Inst::built(result.place, self.slots.try_index(result.place.slot).unwrap().size));
         if self.has_facts(ty) {
             self.about(Inst::HOLD, result, Inst::PROVEN, at);
         }
@@ -3981,6 +4134,15 @@ impl Lowering {
         let result = self.temp(ty, at);
         let chosen = self.evaluator.initializers(ty, literal.fields, at);
         let whole = self.owning(ty) && self.member_fn(ty, "drop", at) != 0;
+        let erased = self.operands.len;
+        let supposed: usize = if self.evaluator.types.ideals == 0 { 0 } else { self.evaluator.tree.count(literal.fields) };
+        for i in 0..supposed {
+            let initializer = self.evaluator.binding(literal.fields, i);
+            if self.evaluator.types.field(fields, *self.evaluator.chosen.try_index(chosen + i).unwrap()).ideal {
+                let value = self.erased(initializer.value, self.evaluator.at(initializer.value));
+                self.operands.push(value);
+            }
+        }
         let held = self.operands.len;
         let froms = Vec(str)::new();
         let tos = Vec(str)::new();
@@ -4002,6 +4164,9 @@ impl Lowering {
             let initializer = self.evaluator.binding(literal.fields, i);
             let within = self.evaluator.at(initializer.value);
             let field = self.evaluator.types.field(fields, *self.evaluator.chosen.try_index(chosen + i).unwrap());
+            if field.ideal {
+                continue;
+            }
             if self.evaluator.ideals != 0 && self.evaluator.tied(field.ty) {
                 field.ty = self.evaluator.rebased(field.ty, &froms, &tos, within);
             }
@@ -4016,12 +4181,21 @@ impl Lowering {
                 self.store(target, operand, within);
             }
         }
-        self.evaluator.chosen.truncate(chosen);
         while self.operands.len != held {
             let value = self.operands.pop().unwrap();
             self.store(self.operands.pop().unwrap(), value, at);
         }
         self.insts.push(Inst::built(result.place, self.slots.try_index(result.place.slot).unwrap().size));
+        let last = self.evaluator.tree.count(literal.fields);
+        while self.operands.len != erased {
+            last -= 1;
+            let index = *self.evaluator.chosen.try_index(chosen + last).unwrap();
+            if self.evaluator.types.field(fields, index).ideal {
+                let value = self.operands.pop().unwrap();
+                self.idealize(result, self.rooted(ty, index), value, at);
+            }
+        }
+        self.evaluator.chosen.truncate(chosen);
         if self.has_facts(ty) {
             self.about(Inst::HOLD, result, Inst::PROVEN, at);
         }
@@ -4536,7 +4710,7 @@ impl Lowering {
             }
             let base = self.expr(access.base, 0);
             self.holder = access.base;
-            return self.field(base, access.name, at);
+            return self.field(base, access.name, node == self.target, at);
         }
         if kind == CALL {
             return self.invoke(Call::of(&found), at);
@@ -4629,7 +4803,7 @@ impl Lowering {
             return found;
         }
         let capture = *self.captures.held.try_index(self.captured.start + rank - self.enclosed).unwrap();
-        let held = self.field(self.locals.try_index(0).unwrap().operand, capture.name, at);
+        let held = self.field(self.locals.try_index(0).unwrap().operand, capture.name, false, at);
         Option(Operand)::some(if capture.borrowed { self.deref(held, at) } else { held })
     }
 
@@ -5170,7 +5344,14 @@ impl Lowering {
         }
         if kind == ASSIGN {
             let assign = Assign::of(&found);
+            self.target = assign.target;
             let target = self.expr(assign.target, 0);
+            self.target = 0;
+            let supposing = replace(Option(usize))(&mut self.supposing, Option(usize)::none());
+            if supposing.is_some() {
+                self.suppose(target, supposing.unwrap(), assign.value, at);
+                return false;
+            }
             let onto = *self.evaluator.tree.nodes.try_index(assign.target).unwrap();
             if onto.kind == INDEX && self.range(Index::of(&onto).index).is_some() {
                 self.vacate(target, assign.value, at);
@@ -5251,7 +5432,7 @@ impl Lowering {
         }
         let field = self.evaluator.through(place.ty, fact.unwrap().value);
         if field.is_some() {
-            let pointer = self.field(place, field.unwrap().name, at);
+            let pointer = self.field(place, field.unwrap().name, false, at);
             place = self.deref(pointer, at).retyped(pointer.ty);
         }
         self.insts.push(Inst::mark(Inst::GHOST));

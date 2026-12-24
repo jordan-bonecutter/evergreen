@@ -1,0 +1,66 @@
+use platform::indirect::*;
+use std::result::Result;
+use std::jni::any::Any;
+use std::jni::arguments::Arguments;
+use std::jni::class::Class;
+use std::jni::env::*;
+use std::jni::global::Global;
+use std::jni::local::Local;
+use std::jni::member::Member;
+use std::jni::reference::Reference;
+use std::jni::returned::Returned;
+use std::jni::thrown::Thrown;
+use std::jni::value::double_bits;
+
+const INSTANCE: u8 = 0;
+const STATIC: u8 = 1;
+const CONSTRUCTOR: u8 = 2;
+const RETURNS = "LZBCSIJFDV";
+
+type Method = struct {
+    class: Global<Class>;
+    id: Member;
+    role: u8;
+    kinds: String;
+};
+
+impl Drop for Method {
+    method drop() { }
+}
+
+impl Method {
+    method& word() -> usize by {trustme} {
+        *(&self.id as &const usize)
+    }
+
+    method& invoke(env: &const Env, receiver: Option<&const Local<Any>>, arguments: &const Arguments) -> Result<Returned, Thrown> by {trustme} {
+        let kinds = self.kinds.as_str();
+        if !arguments.fit(kinds) {
+            return Result<Returned, Thrown>::err(Thrown::because("the arguments do not match the method's signature"));
+        }
+        let class = self.class.word();
+        let target = if self.role == INSTANCE && receiver.present { receiver.unwrap().word() } else { class };
+        if self.role == INSTANCE && (!receiver.present || call3(env.function(IS_INSTANCE), env.word(), target, class) & 0xFF == 0) {
+            return Result<Returned, Thrown>::err(Thrown::because("the receiver is not an instance of the method's class"));
+        }
+        let words = arguments.words();
+        let values = &words[0] as usize;
+        let kind = kinds[kinds.len - 1];
+        let returned = Returned { bits: 0, object: Option<Local<Any>>::none() };
+        let function = env.function(if self.role == CONSTRUCTOR { NEW_OBJECT } else { (if self.role == STATIC { CALL_STATIC } else { CALL }) + 3 * RETURNS.find(kind).or(0) });
+        if kind == RETURNS[7] {
+            returned.bits = double_bits(call4_f32(function, env.word(), target, self.word(), values).into_f64());
+        } else if kind == RETURNS[8] {
+            returned.bits = double_bits(call4_f64(function, env.word(), target, self.word(), values));
+        } else {
+            let word = call4(function, env.word(), target, self.word(), values);
+            if (kind == RETURNS[0] || self.role == CONSTRUCTOR) && word != 0 && !env.pending() {
+                let slot: usize | Reference<Any> = word;
+                returned.object = Option<Local<Any>>::some(Local<Any> { env: env, thread: env.word(), reference: slot as Reference<Any> });
+            } else {
+                returned.bits = word as u64;
+            }
+        }
+        env.checked(returned)
+    }
+}

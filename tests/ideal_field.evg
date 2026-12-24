@@ -1,0 +1,158 @@
+use std::mem::replace;
+
+type Sum = struct {
+    low: u32;
+    ideal exact: Integer;
+} where {
+    fact close = self.low <= self.exact;
+};
+
+impl Sum {
+    mut method& bump() ensures self.exact == old(self.exact) + 1 {
+        self.exact += 1;
+    }
+
+    mut method& raise() where self.low < 100 ensures self.exact == old(self.exact) + 1 {
+        update self.close with {} by {
+            self.low += 1;
+            self.exact = self.exact + 1;
+        }
+    }
+}
+
+type Outer = struct {
+    inner: Sum;
+    count: u32;
+    ideal twice: Integer;
+} where {
+    fact double = self.twice == 2 * self.inner.exact;
+};
+
+type Wrap = struct {
+    payload: u64 | ();
+    ideal n: Integer;
+};
+
+type Counted<T> = struct {
+    value: T;
+    ideal seen: Integer;
+};
+
+type Bag = struct {
+    items: Vec(u8);
+    ideal count: Integer;
+} where {
+    fact counted = self.count == self.items.len;
+};
+
+fn add(a: Sum, b: Sum) -> Sum
+    where a.low < 1000 && b.low < 1000
+    ensures result.exact == a.exact + b.exact
+{
+    Sum { low: a.low + b.low, exact: a.exact + b.exact }
+}
+
+fn grow(s: &mut Sum) ensures s.exact == old(s.exact) + 3 {
+    @start;
+    let i: usize = 0;
+    fact steps = s.exact == s.exact@start + i && i <= 3;
+    while i < 3 {
+        s.exact = s.exact + 1;
+        i += 1;
+    }
+}
+
+fn peek(s: &Sum) -> u32 {
+    s.low
+}
+
+fn same<T>(x: T) -> T ensures result == x {
+    x
+}
+
+fn pick(c: bool) -> u32 {
+    let s = Sum { low: 1, exact: 5 };
+    if c {
+        s.exact = 6;
+    } else {
+        s.exact = 7;
+    }
+    fact either = 6 <= s.exact && s.exact <= 7;
+    s.low
+}
+
+lemma held(n: usize, s: Sum) ensures s.low <= s.exact + n {
+    fact close = s.low <= s.exact;
+}
+
+fn calls() -> u32 {
+    let s = Sum { low: 1, exact: 5 };
+    let t = add(s, s);
+    fact ten = t.exact == 10;
+    grow(&mut t);
+    let low = peek(&t);
+    fact kept = t.exact == 13;
+    t.bump();
+    t.raise();
+    fact after = t.exact == 15;
+    held(0, t);
+    low + t.low
+}
+
+fn moves() -> u32 {
+    let s = Sum { low: 1, exact: 5 };
+    let p = &mut s;
+    p.exact = 6;
+    fact through = s.exact == 6;
+    s.low = 3;
+    fact stays = s.exact == 6;
+    @before;
+    s.exact = 9;
+    fact was = s.exact@before == 6 && s.exact == 9;
+    let copy = s;
+    fact alike = copy == s;
+    let old = replace(Sum)(&mut s, Sum { low: 2, exact: 2 });
+    let o = Outer { inner: same(copy), count: 0, twice: 18 };
+    o.count = 4;
+    o.inner.low = 2;
+    fact still = o.inner.exact == 9 && o.twice == 18;
+    let moved = o;
+    fact carried = moved.inner.exact == 9 && moved.twice == 18;
+    old.low + moved.count + moved.inner.low
+}
+
+fn unions() -> u64 {
+    let slot: Sum | () = Sum { low: 1, exact: 5 };
+    let s = slot as Sum;
+    fact five = s.exact == 5;
+    let held = Option(Sum)::some(s);
+    let back = held.unwrap();
+    fact again = back.exact == 5;
+    let number: u64 = 7;
+    let some: u64 | () = number;
+    let none: u64 | () = ();
+    let a = Wrap { payload: some, n: 5 };
+    let b = Wrap { payload: none, n: 6 };
+    b.payload = a.payload;
+    fact own = b.n == 6 && typeof(b.payload) == u64;
+    let c = Counted<u8> { value: 3, seen: 2 };
+    let d = c;
+    fact two = d.seen == 2;
+    b.payload as u64 + d.value as u64 + back.low as u64
+}
+
+fn stored() -> usize {
+    let all = Vec(Sum)::new();
+    all.push(Sum { low: 1, exact: 5 });
+    let first = *all.try_index(0).unwrap();
+    fact close = first.low <= first.exact;
+    let items = Vec(u8)::new();
+    items.push(1);
+    let bag = Bag { items: items, count: items.len };
+    let size: usize = size_of(Sum);
+    bag.items.len + first.low as usize + size
+}
+
+fn main() {
+    print("{calls()} {moves()} {pick(true)} {unions()} {stored()}\n");
+}

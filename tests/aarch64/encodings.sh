@@ -4,7 +4,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 compiler=${EVG:-build/stage2}
 out=build/aarch64
 mkdir -p "$out"
-"$compiler" tests/aarch64/encodings.evg --machine aarch64 --platform aarch64-android -o "$out/encodings" || exit 1
+"$compiler" tests/aarch64/encodings.evg --machine aarch64 --platform android/aarch64 -o "$out/encodings" || exit 1
 start=$(grep -abo "encodings start" "$out/encodings" | head -1 | cut -d: -f1)
 end=$(grep -abo "encodings end" "$out/encodings" | head -1 | cut -d: -f1)
 tail -c +$((start + 17)) "$out/encodings" | head -c $((end - start - 16)) > "$out/encodings.bin"

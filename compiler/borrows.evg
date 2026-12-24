@@ -71,6 +71,7 @@ type Borrows = struct {
     reachable: bool;
     ghost: bool;
     quiet: bool;
+    heedless: bool;
     weak: bool;
     callers: Vec(Vec(Relay));
     relaying: Vec(usize);
@@ -138,6 +139,7 @@ impl Borrows {
             reachable: true,
             ghost: false,
             quiet: false,
+            heedless: true,
             weak: false,
             callers: Vec(Vec(Relay))::new(),
             relaying: Vec(usize)::new(),
@@ -304,6 +306,7 @@ impl Borrows {
     mut method& analyse(lowering: &mut Lowering, index: usize) {
         self.current = index;
         self.quiet = lowering.trusts(index);
+        self.heedless = !lowering.heeds(index);
         self.loans.clear();
         self.loans.push(Loan<Home: self.areas.all> { holder: self.areas.none, origin: self.areas.none, next: 0, also: 0, tied: false, linked: false });
         self.deaths = 0;
@@ -449,7 +452,7 @@ impl Borrows {
     }
 
     mut method& ends(lowering: &mut Lowering, area: AreaId<Home: self.areas.all>) {
-        if lowering.views.len == 0 || self.quiet {
+        if self.heedless || self.quiet {
             return;
         }
         let slot = self.areas.all.try_index(area).unwrap().slot;
@@ -536,7 +539,7 @@ impl Borrows {
     }
 
     mut method& stirs(lowering: &mut Lowering, argument: Sized, words: usize) {
-        if lowering.views.len != 0 && !self.quiet {
+        if !self.heedless && !self.quiet {
             self.spoils(lowering, argument);
         }
         let mark = self.found.len;
@@ -608,6 +611,7 @@ impl Borrows {
 
     mut method& attend(lowering: &mut Lowering, index: usize) {
         self.current = index;
+        self.heedless = !lowering.heeds(index);
         self.wholes = Vec<AreaId<Home: self.areas.all>>::filled(self.areas.none, lowering.program.routines.try_index(index).unwrap().slots.len);
         self.planes.clear();
         self.spilled.clear();
@@ -853,6 +857,8 @@ impl Borrows {
             self.store(lowering, inst);
         } else if kind == Inst::TAG {
             self.tag(lowering, inst);
+        } else if kind == Inst::IDEALIZE {
+            self.idealize(lowering, inst);
         } else if kind == Inst::NARROW && inst.size != 0 && inst.list == 0 && inst.count == 0 {
             self.cast(lowering, inst);
         } else if kind == Inst::VIEW {
@@ -1306,6 +1312,24 @@ impl Borrows {
 
     mut method& settled(lowering: &mut Lowering, holder: AreaId<Home: self.areas.all>, origin: AreaId<Home: self.areas.all>) -> AreaId<Home: self.areas.all> {
         if self.areas.all.try_index(holder).unwrap().inner() || self.areas.frozen(origin) { origin } else { self.beyond(lowering, origin) }
+    }
+
+    mut method& idealize(lowering: &mut Lowering, inst: &Inst) {
+        let size = self.span(lowering, inst.ty);
+        if inst.count == 0 {
+            self.ends(lowering, self.local(lowering, inst.pointer, size));
+            return;
+        }
+        let mark = self.found.len;
+        self.origins(lowering, inst.pointer);
+        self.alive(lowering, mark, inst.pointer.slot, inst.at);
+        for i in mark..self.found.len {
+            let target = self.areas.place(self.areas.narrow(self.found.try_index(i).unwrap().origin, inst.offset, size));
+            self.note(self.areas.hops(target));
+            self.wrote(target);
+            self.ends(lowering, target);
+        }
+        self.found.truncate(mark);
     }
 
     mut method& tag(lowering: &mut Lowering, inst: &Inst) {
