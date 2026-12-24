@@ -1,0 +1,250 @@
+use core::bytes::*;
+
+type Object = struct {
+    machine: Integer;
+    page: Integer;
+    bound: Integer;
+    name: list(Byte);
+    needed: list(list(Byte));
+    imports: list(list(Byte));
+    exports: list(list(Byte));
+    door: Integer;
+    storage: Integer;
+};
+
+const SEGMENTS: Integer = 5;
+const SECTIONS: Integer = 9;
+const SYMBOLS_AT: Integer = 64 + 56 * SEGMENTS;
+const SYMBOL: Integer = 24;
+const RELOCATION: Integer = 24;
+const ENTRY: Integer = 16;
+const SECTION: Integer = 64;
+const FIXED_ENTRIES: Integer = 12;
+
+const LOADED: Integer = 1;
+const HEADERS: Integer = 6;
+const READ: Integer = 4;
+const DYNAMIC: Integer = 2;
+const STACK: Integer = 0x6474E551;
+const READ_WRITE: Integer = 6;
+const READ_EXECUTE: Integer = 5;
+
+const GLOBAL_FUNCTION: Integer = 0x12;
+const TEXT_SECTION: Integer = 7;
+
+ideal fn ended(text: list(Byte)) -> list(Byte) {
+    text ++ zeros(1)
+}
+
+ideal fn section_names() -> list(Byte) {
+    zeros(1) ++ ended(".dynsym") ++ ended(".dynstr") ++ ended(".hash") ++ ended(".rela.dyn") ++ ended(".dynamic") ++ ended(".got") ++ ended(".text") ++ ended(".shstrtab")
+}
+
+ideal fn round_up(value: Integer, to: Integer) -> Integer {
+    (value + to - 1) / to * to
+}
+
+ideal fn names(object: Object) -> list(list(Byte)) {
+    [object.name] ++ object.needed ++ object.imports ++ object.exports
+}
+
+ideal fn strings(object: Object) -> list(Byte) {
+    let all = names(object);
+    let bytes = zeros(1);
+    for i in 0..all.len() {
+        bytes = bytes ++ ended(all[i]);
+    }
+    bytes
+}
+
+ideal fn string_at(object: Object, index: Integer) -> Integer {
+    let all = names(object);
+    let at = 1;
+    for i in 0..index {
+        at = at + all[i].len() + 1;
+    }
+    at
+}
+
+ideal fn symbol_count(object: Object) -> Integer {
+    1 + object.imports.len() + object.exports.len()
+}
+
+ideal fn buckets(object: Object) -> Integer {
+    if object.exports.len() == 0 { 1 } else { object.exports.len() }
+}
+
+ideal fn relocations_at(object: Object) -> Integer {
+    SYMBOLS_AT + SYMBOL * symbol_count(object)
+}
+
+ideal fn storage_at(object: Object) -> Integer {
+    relocations_at(object) + RELOCATION * object.imports.len()
+}
+
+ideal fn table_at(object: Object) -> Integer {
+    storage_at(object) + round_up(object.storage, 8)
+}
+
+ideal fn hash_at(object: Object) -> Integer {
+    table_at(object) + 8 * object.imports.len()
+}
+
+ideal fn hash_size(object: Object) -> Integer {
+    4 * (2 + buckets(object) + symbol_count(object))
+}
+
+ideal fn dynamic_at(object: Object) -> Integer {
+    round_up(hash_at(object) + hash_size(object), 8)
+}
+
+ideal fn dynamic_size(object: Object) -> Integer {
+    ENTRY * (object.needed.len() + FIXED_ENTRIES)
+}
+
+ideal fn sections_at(object: Object) -> Integer {
+    dynamic_at(object) + dynamic_size(object)
+}
+
+ideal fn section_names_at(object: Object) -> Integer {
+    sections_at(object) + SECTION * SECTIONS
+}
+
+ideal fn strings_at(object: Object) -> Integer {
+    section_names_at(object) + section_names().len()
+}
+
+ideal fn code_offset(object: Object) -> Integer {
+    round_up(strings_at(object) + strings(object).len(), 0x1000)
+}
+
+ideal fn code_address(object: Object) -> Integer {
+    code_offset(object) + object.page
+}
+
+ideal fn import_at(object: Object, name: list(Byte)) -> Integer {
+    for i in 0..object.imports.len() {
+        if object.imports[i] == name {
+            return table_at(object) + 8 * i;
+        }
+    }
+    fail("this platform imports no `", name, "`")
+}
+
+ideal fn hash(name: list(Byte)) -> Integer {
+    let value = 0;
+    for i in 0..name.len() {
+        value = ((value << 4) + name[i]) & 0xFFFFFFFF;
+        let high = value & 0xF0000000;
+        value = value ^ (high >> 24) ^ high;
+    }
+    value
+}
+
+ideal fn hashes(object: Object) -> list(Byte) {
+    let first = 1 + object.imports.len();
+    let count = buckets(object);
+    let heads: list(Byte) = [];
+    for bucket in 0..count {
+        let head = 0;
+        for i in 0..object.exports.len() {
+            if hash(object.exports[i]) % count == bucket {
+                head = first + i;
+            }
+        }
+        heads = heads ++ little_endian(head, 4);
+    }
+    let chains = zeros(4 * first);
+    for i in 0..object.exports.len() {
+        let next = 0;
+        for earlier in 0..i {
+            if hash(object.exports[earlier]) % count == hash(object.exports[i]) % count {
+                next = first + earlier;
+            }
+        }
+        chains = chains ++ little_endian(next, 4);
+    }
+    little_endian(count, 4) ++ little_endian(symbol_count(object), 4) ++ heads ++ chains
+}
+
+ideal fn symbol(name: Integer, section: Integer, address: Integer, size: Integer) -> list(Byte) {
+    little_endian(name, 4) ++ [Byte::from(GLOBAL_FUNCTION), 0] ++ little_endian(section, 2) ++ little_endian(address, 8) ++ little_endian(size, 8)
+}
+
+ideal fn symbols(object: Object) -> list(Byte) {
+    let bytes = zeros(SYMBOL);
+    let named = 1 + object.needed.len();
+    for i in 0..object.imports.len() {
+        bytes = bytes ++ symbol(string_at(object, named + i), 0, 0, 0);
+    }
+    named = named + object.imports.len();
+    for i in 0..object.exports.len() {
+        bytes = bytes ++ symbol(string_at(object, named + i), TEXT_SECTION, code_address(object) + object.door * i, object.door);
+    }
+    bytes
+}
+
+ideal fn relocations(object: Object) -> list(Byte) {
+    let bytes: list(Byte) = [];
+    for i in 0..object.imports.len() {
+        bytes = bytes ++ little_endian(table_at(object) + 8 * i, 8) ++ little_endian(((1 + i) << 32) | object.bound, 8) ++ zeros(8);
+    }
+    bytes
+}
+
+ideal fn entry(tag: Integer, value: Integer) -> list(Byte) {
+    little_endian(tag, 8) ++ little_endian(value, 8)
+}
+
+ideal fn dynamic(object: Object) -> list(Byte) {
+    let bytes: list(Byte) = [];
+    for i in 0..object.needed.len() {
+        bytes = bytes ++ entry(1, string_at(object, 1 + i));
+    }
+    bytes ++ entry(14, string_at(object, 0)) ++ entry(4, hash_at(object)) ++ entry(5, strings_at(object)) ++ entry(6, SYMBOLS_AT)
+        ++ entry(10, strings(object).len()) ++ entry(11, SYMBOL) ++ entry(7, relocations_at(object))
+        ++ entry(8, RELOCATION * object.imports.len()) ++ entry(9, RELOCATION) ++ entry(30, 8) ++ entry(0x6FFFFFFB, 1) ++ entry(0, 0)
+}
+
+ideal fn segment(kind: Integer, access: Integer, offset: Integer, address: Integer, size: Integer, alignment: Integer) -> list(Byte) {
+    little_endian(kind, 4) ++ little_endian(access, 4) ++ little_endian(offset, 8) ++ little_endian(address, 8) ++ little_endian(address, 8) ++ little_endian(size, 8) ++ little_endian(size, 8) ++ little_endian(alignment, 8)
+}
+
+ideal fn section(name: Integer, kind: Integer, flags: Integer, address: Integer, offset: Integer, size: Integer, link: Integer, info: Integer, alignment: Integer, each: Integer) -> list(Byte) {
+    little_endian(name, 4) ++ little_endian(kind, 4) ++ little_endian(flags, 8) ++ little_endian(address, 8) ++ little_endian(offset, 8) ++ little_endian(size, 8) ++ little_endian(link, 4) ++ little_endian(info, 4) ++ little_endian(alignment, 8) ++ little_endian(each, 8)
+}
+
+ideal fn mapped(name: Integer, kind: Integer, flags: Integer, at: Integer, size: Integer, link: Integer, info: Integer, each: Integer) -> list(Byte) {
+    section(name, kind, flags, at, at, size, link, info, 8, each)
+}
+
+ideal fn sections(object: Object, code_size: Integer) -> list(Byte) {
+    let imports = object.imports.len();
+    zeros(SECTION)
+        ++ mapped(1, 11, 2, SYMBOLS_AT, SYMBOL * symbol_count(object), 2, 1, SYMBOL)
+        ++ section(9, 3, 2, strings_at(object), strings_at(object), strings(object).len(), 0, 0, 1, 0)
+        ++ mapped(17, 5, 2, hash_at(object), hash_size(object), 1, 0, 4)
+        ++ mapped(23, 4, 2, relocations_at(object), RELOCATION * imports, 1, 0, RELOCATION)
+        ++ mapped(33, 6, 3, dynamic_at(object), dynamic_size(object), 2, 0, ENTRY)
+        ++ mapped(42, 1, 3, table_at(object), 8 * imports, 0, 0, 8)
+        ++ section(47, 1, 6, code_address(object), code_offset(object), code_size, 0, 0, 16, 0)
+        ++ section(53, 3, 0, 0, section_names_at(object), section_names().len(), 0, 0, 1, 0)
+}
+
+ideal fn padded(bytes: list(Byte), to: Integer) -> list(Byte) {
+    bytes ++ zeros(to - bytes.len())
+}
+
+ideal fn image(object: Object, code_size: Integer) -> list(Byte) {
+    let offset = code_offset(object);
+    let identity = [0x7F, 0x45, 0x4C, 0x46, 2, 1, 1, 0] ++ zeros(8);
+    let header = little_endian(3, 2) ++ little_endian(object.machine, 2) ++ little_endian(1, 4) ++ little_endian(0, 8) ++ little_endian(64, 8) ++ little_endian(sections_at(object), 8) ++ little_endian(0, 4) ++ little_endian(64, 2) ++ little_endian(56, 2) ++ little_endian(SEGMENTS, 2) ++ little_endian(SECTION, 2) ++ little_endian(SECTIONS, 2) ++ little_endian(SECTIONS - 1, 2);
+    let segments = segment(HEADERS, READ, 64, 64, 56 * SEGMENTS, 8)
+        ++ segment(LOADED, READ_WRITE, 0, 0, offset, object.page)
+        ++ segment(LOADED, READ_EXECUTE, offset, code_address(object), code_size, object.page)
+        ++ segment(DYNAMIC, READ_WRITE, dynamic_at(object), dynamic_at(object), dynamic_size(object), 8)
+        ++ segment(STACK, READ_WRITE, 0, 0, 0, 16);
+    let tables = identity ++ header ++ segments ++ symbols(object) ++ relocations(object) ++ zeros(hash_at(object) - storage_at(object)) ++ hashes(object);
+    let described = padded(tables, dynamic_at(object)) ++ dynamic(object) ++ sections(object, code_size) ++ section_names() ++ strings(object);
+    padded(described, offset)
+}
