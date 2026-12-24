@@ -1,6 +1,7 @@
 use canon::Canon;
 use evaluator::Evaluator;
 use inst::Inst;
+use inst::little_endian;
 use join::Join;
 use place::Place;
 use program::Program;
@@ -305,7 +306,7 @@ impl Flags {
         if at != NOTHING && argument.place.offset == 0 {
             let def = *insts.try_index(at).unwrap();
             if def.kind == Inst::LITERAL && def.count == argument.size && def.count <= 8 {
-                return Canon { kind: Inst::LITERAL, slot: number(bytes, def.list, def.count), offset: def.count, size: 0, stamp: 0 };
+                return Canon { kind: Inst::LITERAL, slot: little_endian(bytes, def.list, def.count) as usize, offset: def.count, size: 0, stamp: 0 };
             }
             if def.kind == Inst::COPY && def.size == argument.size {
                 return Canon { kind: Inst::COPY, slot: def.from.slot, offset: def.from.offset, size: def.size, stamp: *self.stamp.try_index(slot).unwrap() };
@@ -392,11 +393,7 @@ impl Flags {
         }
     }
 
-    mut method& kill(mark: usize) {
-        self.kill_between(mark, self.log.len);
-    }
-
-    mut method& kill_between(from: usize, to: usize) {
+    mut method& kill(from: usize, to: usize) {
         for at in from..to {
             *self.value.try_index(*self.log.try_index(at).unwrap() / 4).unwrap() = UNKNOWN;
         }
@@ -506,12 +503,12 @@ impl Flags {
             self.assume(join.test, 0);
         } else if open && join.other && halted && join.alive && !merged {
             self.undo(join.mark);
-            self.kill_between(join.mark, join.middle);
+            self.kill(join.mark, join.middle);
             if join.test != NOTHING && !self.rewritten(join) {
                 self.set(join.test, 1);
             }
         } else if merged || join.skipped != 0 || (open && join.alive) {
-            self.kill(join.mark);
+            self.kill(join.mark, self.log.len);
         }
         if join.lone && halted && join.entries == 1 && join.skipped == 0 {
             for at in join.kept..join.kept_end {
@@ -597,16 +594,6 @@ fn meet(agreed: usize, known: usize) -> usize {
 
 fn opposes(opposite: Option(usize), number: usize) -> bool {
     opposite.is_some() && opposite.unwrap() == number
-}
-
-fn number(bytes: &Vec(u8), at: usize, count: usize) -> usize {
-    let value: usize = 0;
-    let i = count;
-    while i > 0 {
-        i -= 1;
-        value = value * 256 + *bytes.try_index(at + i).unwrap() as usize;
-    }
-    value
 }
 
 fn decide(evaluator: &mut Evaluator, program: &mut Program, returns: Vec(bool)) {

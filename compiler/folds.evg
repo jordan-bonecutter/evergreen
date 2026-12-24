@@ -1,5 +1,6 @@
 use evaluator::Evaluator;
 use inst::Inst;
+use inst::little_endian;
 use integer::Integer128;
 use program::Program;
 use span::Span;
@@ -36,7 +37,7 @@ impl Folds {
                 return inst;
             }
             let bytes = Span { start: start.unwrap(), count: argument.size };
-            let operand = if argument.size <= 8 { word(&program.bytes, bytes) } else { listed(evaluator, &program.bytes, bytes) };
+            let operand = if argument.size <= 8 { Value::integer(Integer128::from(little_endian(&program.bytes, bytes.start, bytes.count))) } else { listed(evaluator, &program.bytes, bytes) };
             evaluator.pending.push(operand);
         }
         let result = evaluator.call(folder(evaluator, inst.number), inst.count, 0);
@@ -60,14 +61,6 @@ impl Folds {
         literal.at = inst.at;
         literal
     }
-}
-
-fn word(bytes: &Vec(u8), of: Span) -> Value {
-    let value: u64 = 0;
-    for i in 0..of.count {
-        value = value | (*bytes.try_index(of.start + i).unwrap() as u64 << (8 * i) as u64);
-    }
-    Value::integer(Integer128::from(value))
 }
 
 fn listed(evaluator: &mut Evaluator, bytes: &Vec(u8), of: Span) -> Value {

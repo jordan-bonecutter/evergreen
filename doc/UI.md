@@ -78,6 +78,11 @@ wasm32-web` and loaded by `platforms/wasm32-web/evergreen.mjs`:
 Then `python3 -m http.server` in the repository and
 `http://localhost:8000/examples/ui/counter/`.
 
+`examples/ui/docs/` is a documentation viewer: it fetches the `std/` sources
+as one file (each starts with a form feed and its path), reads their
+declarations in Evergreen and shows them; `doc.evg` is the same reader as a
+command, `doc std::vec`.
+
 | `Node<M>` | |
 |---|---|
 | `new(tag)`, `div()`, `span(text)`, `button(label)`, `input(value)`, `checkbox(checked)` | an element |
@@ -87,6 +92,13 @@ Then `python3 -m http.server` in the repository and
 | `.key(key)` | names it among its siblings, so a list that is reordered or filtered moves its elements and keeps their state |
 | `.on(event, message)`, `.on_click`, `.on_input`, `.on_change`, `.on_keydown` | the message for an event of the browser |
 | `.every(period, message)` | the message again and again while the node is on the page |
+| `.reveal()` | scrolls the element into view when it is made, not when it is kept |
+
+`std::ui::fetch::fetch(path)` waits for a file of the page's own site, as
+`wait` waits for an event, and gives its bytes as an `Option<String>`, empty
+unless the answer was 2xx. `run` takes the `program` as an `ArrayBuffer` or a
+`Response`; a `Response` is compiled with `instantiateStreaming`, falling
+back to `instantiate`.
 
 `Event` is what the browser said: `value`, the text of the element the event
 came from, and `key`, the key of a keyboard event.
@@ -106,7 +118,7 @@ and nothing is re-entered. Without JSPI the same loop would need the browser
 to call into the program for each event, with the model kept in static memory
 behind a `trustme`.
 
-The glue is 90 lines and knows nothing about the framework. A node is a
+The glue is 115 lines and knows nothing about the framework. A node is a
 number the program picks; 0 is the element the page is mounted on.
 
 | Import | Does |
@@ -117,6 +129,8 @@ number the program picks; 0 is the element the page is mounted on.
 | `insert(parent, child, before)` | places or moves a child; `before` 0 is the end |
 | `remove(node)` | takes it off the page and forgets it and what is inside it |
 | `listen(node, event)` | queues that event when it reaches the node |
+| `reveal(node)` | scrolls it into view once the program next waits |
+| `request(path) -> status`, `body_len() -> len`, `body_read(into, len)` | fetches a file, suspending like `wait`; 0 when nothing answered |
 | `timer(node, milliseconds)` | queues a `tick` on the node at that period; 0 stops it |
 | `wait() -> node` | suspends until an event is queued |
 | `event_field(name) -> len`, `event_read(into, len)` | a field of that event, or of its target, as text |
