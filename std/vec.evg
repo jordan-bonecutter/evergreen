@@ -27,6 +27,16 @@ fn past_end(at: usize, len: usize) -> never {
     panic("index {at} is past the end of a Vec of {len}")
 }
 
+fn copies<T: Copy>(items: &mut Vec<T>, value: T, count: usize) where count <= items.capacity && items.len <= count ensures items.len == count {
+    fact room = items.len <= count && count <= items.capacity;
+    while items.len < count {
+        update items.initialized_up_to_length with {} by {
+            items.data[items.len] = value;
+            items.len += 1;
+        }
+    }
+}
+
 type Vec<T, A: Allocator = Global> = struct {
     capacity: usize;
     len: usize;
@@ -279,21 +289,23 @@ impl<T> Vec<T> {
 
     const filled = fn(value: T, count: usize) -> Self ensures result.len == count {
         let items = Self::with_capacity(count);
-        if !has_member(T, "copy") && (size_of(T) == 1 || (WORD_FILL && (size_of(T) == 2 || size_of(T) == 4 || size_of(T) == 8))) {
+        if has_member(T, "copy") {
+            fact room = items.len <= count && count <= items.capacity;
+            while items.len < count {
+                update items.initialized_up_to_length with {} by {
+                    items.data[items.len] = value.copy();
+                    items.len += 1;
+                }
+            }
+        } else if size_of(T) == 1 || (WORD_FILL && (size_of(T) == 2 || size_of(T) == 4 || size_of(T) == 8)) {
             if count > 0 {
                 update items.initialized_up_to_length with {} by {
                     fill(T)(&mut items.data[0..items.capacity], items.capacity, &value, count);
                     items.len = count;
                 }
             }
-            return items;
-        }
-        fact room = items.len <= count && count <= items.capacity;
-        while items.len < count {
-            update items.initialized_up_to_length with {} by {
-                items.data[items.len] = if has_member(T, "copy") { value.copy() } else { value };
-                items.len += 1;
-            }
+        } else {
+            copies<T>(&mut items, value, count);
         }
         items
     };
