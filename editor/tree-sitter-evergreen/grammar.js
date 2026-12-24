@@ -84,6 +84,7 @@ function expressions(bare) {
     [p + 'expression']: ($) => choice(
       formula($),
       node($, 'function_expression'),
+      ...(bare ? [] : [$.range]),
     ),
 
     [p + 'formula']: ($) => choice(
@@ -192,7 +193,7 @@ function expressions(bare) {
     [name('index_expression')]: ($) => seq(
       field('value', postfix($)),
       '[',
-      field('index', choice($._expression, $.range)),
+      field('index', $._expression),
       ']',
     ),
 
@@ -282,17 +283,29 @@ module.exports = grammar({
 
     // `type` and `const` both make a CONST node; they are kept apart here so
     // a type's name can be highlighted as a type.
+    // `type Name = Base where proposition;` is a refinement; with type
+    // parameters each `where` instead constrains them.
     type_declaration: ($) => seq(
       'type',
       field('name', $.identifier),
-      optional(field('type_parameters', $.type_parameters)),
-      optional(seq(':', field('type', $._expression))),
-      '=',
       choice(
-        field('value', choice($._expression, $.pattern_type)),
         seq(
-          field('value', choice(alias($._plain_struct_type, $.struct_type), $.generic_expression)),
-          repeat1(seq('where', field('same', $._bare_expression))),
+          field('type_parameters', $.type_parameters),
+          optional(seq(':', field('type', $._expression))),
+          '=',
+          choice(
+            field('value', choice($._expression, $.pattern_type)),
+            seq(
+              field('value', choice(alias($._plain_struct_type, $.struct_type), $.generic_expression)),
+              repeat1(seq('where', field('same', $._bare_expression))),
+            ),
+          ),
+        ),
+        seq(
+          optional(seq(':', field('type', $._expression))),
+          '=',
+          field('value', choice($._expression, $.pattern_type)),
+          optional(seq('where', field('refinement', $._expression))),
         ),
       ),
       ';',
@@ -667,10 +680,12 @@ module.exports = grammar({
     ...expressions(false),
     ...expressions(true),
 
+    // `Parser::expression`: `low..high` is a `std::range::Range`, and inside
+    // `x[...]` a slice. Never in a bare expression, and never chained.
     range: ($) => seq(
-      field('start', $._expression),
+      field('start', $._formula),
       '..',
-      field('end', $._expression),
+      field('end', $._formula),
     ),
 
     // `Parser::starts_literal`: a name, path or call followed by `{` and
@@ -785,7 +800,9 @@ module.exports = grammar({
 
     field_declaration_list: ($) => seq('{', repeat($.field_declaration), '}'),
 
+    // `ideal exact: Integer;` is a field only propositions read.
     field_declaration: ($) => seq(
+      optional($.ideal),
       field('name', alias($.identifier, $.field_identifier)),
       ':',
       field('type', $._expression),

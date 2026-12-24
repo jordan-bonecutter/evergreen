@@ -906,6 +906,17 @@ impl Parser {
             self.at += 1;
             return self.tree.add(Node { kind: CONST, at: at, payload: Let { name: name, annotation: NONE, value: NONE, code: Symbol::of(name).code } });
         }
+        if self.is("type") && self.ahead_is(2, "=") {
+            self.at += 1;
+            let word = self.word();
+            self.at += 1;
+            let value = self.defined();
+            if self.is("where") {
+                value = self.refined(value, at);
+            }
+            self.expect(";");
+            return self.tree.add(Node { kind: CONST, at: at, payload: Let { name: word.text, annotation: NONE, value: value, code: word.symbol.code } });
+        }
         if self.eat("type") || self.eat("const") {
             return self.tree.add(Node { kind: CONST, at: at, payload: self.binding() });
         }
@@ -931,6 +942,26 @@ impl Parser {
             self.expect(";");
         }
         self.tree.add(Node { kind: FUNCTION, at: at, payload: Function { declaration: declaration } })
+    }
+
+    mut method& refined(base: usize, at: usize) -> usize {
+        self.at += 1;
+        let first = self.tree.nodes.len;
+        let facts = Vec(usize)::new();
+        let value = self.expression();
+        facts.push(self.tree.stated("", value, at));
+        for i in first..self.tree.nodes.len {
+            let found = *self.tree.nodes.try_index(i).unwrap();
+            if found.kind == NAME && Named::of(&found).name == "self" {
+                let whole = self.tree.named("self", found.at);
+                *self.tree.nodes.try_index(i).unwrap() = Node { kind: FIELD, at: found.at, payload: Access { base: whole, name: "" } };
+            }
+        }
+        let fields = Vec(usize)::new();
+        fields.push(self.tree.bound("", base, at));
+        let field_list = self.tree.list(&fields);
+        let fact_list = self.tree.list(&facts);
+        self.tree.add(Node { kind: STRUCT, at: at, payload: Body { fields: field_list, items: Tree::EMPTY, facts: fact_list, traits: Tree::EMPTY, only: Tree::EMPTY } })
     }
 
     mut method& prop(at: usize) -> usize {
@@ -1137,6 +1168,10 @@ impl Parser {
         let names = Vec(str)::new();
         while !self.eat("\}") {
             let at = self.position();
+            let erased = self.is("ideal") && self.ahead(1).kind == WORD;
+            if erased {
+                self.at += 1;
+            }
             let name = self.name();
             if names.contains(&name) {
                 self.sources.fail(at, "the field `{name}` is declared again here; a struct has one field of each name");
@@ -1147,7 +1182,8 @@ impl Parser {
             let annotation = self.expression();
             self.fielding = false;
             self.counted(annotation);
-            fields.push(self.tree.add(Node { kind: BINDING, at: at, payload: Binding { name: name, value: annotation, code: Symbol::of(name).code } }));
+            let stated = if erased { self.tree.add(Node { kind: UNARY, at: at, payload: Unary { operator: ERASED, operand: annotation } }) } else { annotation };
+            fields.push(self.tree.add(Node { kind: BINDING, at: at, payload: Binding { name: name, value: stated, code: Symbol::of(name).code } }));
             self.expect(";");
         }
         if self.is("where") && self.ahead_is(1, "\{") {
@@ -1374,7 +1410,23 @@ impl Parser {
     }
 
     mut method& expression() -> usize {
-        self.binary(LOWEST, true)
+        let low = self.binary(LOWEST, true);
+        let at = self.position();
+        if !self.eat("..") {
+            return low;
+        }
+        let high = self.binary(LOWEST, true);
+        if self.is("..") {
+            self.fail("a range has two bounds, as in `low..high`");
+        }
+        let fields = Vec(usize)::new();
+        fields.push(self.tree.bound("low", low, at));
+        fields.push(self.tree.bound("high", high, at));
+        let ty = self.tree.named("std", at);
+        ty = self.tree.add(Node { kind: PATH, at: at, payload: Access { base: ty, name: "range" } });
+        ty = self.tree.add(Node { kind: PATH, at: at, payload: Access { base: ty, name: "Range" } });
+        let list = self.tree.list(&fields);
+        self.tree.add(Node { kind: LITERAL, at: at, payload: Literal { ty: ty, fields: list } })
     }
 
     mut method& bare() -> usize {
@@ -1485,9 +1537,9 @@ impl Parser {
                 value = self.tree.add(Node { kind: PATH, at: at, payload: Access { base: value, name: name } });
             } else if symbol == "[" {
                 self.at += 1;
-                let index = self.expression();
+                let index = self.binary(LOWEST, true);
                 if self.eat("..") {
-                    let to = self.expression();
+                    let to = self.binary(LOWEST, true);
                     index = self.tree.add(Node { kind: BINARY, at: at, payload: Binary { operator: RANGE, left: index, right: to } });
                 }
                 self.expect("]");

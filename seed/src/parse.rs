@@ -378,6 +378,10 @@ impl Parser {
         self.expect("{")?;
         let mut body = Body::default();
         while !self.eat("}") {
+            if self.starts("ideal") {
+                self.skip_fact();
+                continue;
+            }
             let name = self.ident()?;
             self.expect(":")?;
             body.fields.push((name, self.expr()?));

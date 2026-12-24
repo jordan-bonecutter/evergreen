@@ -1,0 +1,248 @@
+use machine::foreign::*;
+use platform::activity::Activity;
+use std::jni::any::Any;
+use std::jni::arguments::Arguments;
+use std::jni::arrival::Arrival;
+use std::jni::class::Class;
+use std::jni::doors::Doors;
+use std::jni::env::Env;
+use std::jni::local::Local;
+use std::jni::returned::Returned;
+use std::jni::returned::object;
+use std::jni::text::Text;
+use std::jni::thrown::Thrown;
+use std::jni::vm::Vm;
+use std::result::Result;
+use std::ui::android::say::say;
+
+const CREATED: usize = 0;
+const RAN: usize = 1;
+const INVOKED: usize = 2;
+const SHORT: i32 = 0;
+const REQUEST: i32 = 7;
+
+fn told(what: str, outcome: Result<String, Thrown>) {
+    let line = if outcome.ok { "{what} {outcome.unwrap()}\0" } else { "{what} failed: {outcome.error()}\0" };
+    say(line.as_str());
+}
+
+fn string(found: Result<Local<Any>, Thrown>) -> Result<String, Thrown> {
+    if !found.ok {
+        return Result<String, Thrown>::err(found.error());
+    }
+    found.unwrap().narrow<Text>().map(fn(text: Local<Text>) -> String { text.to_string() }).ok_or(Thrown::because("not a string"))
+}
+
+fn model(env: &const Env) -> Result<String, Thrown> {
+    let build = env.find_class("android/os/Build");
+    if !build.ok {
+        return Result<String, Thrown>::err(build.error());
+    }
+    let field = build.get().field("MODEL", "Ljava/lang/String;", true);
+    if !field.ok {
+        return Result<String, Thrown>::err(field.error());
+    }
+    string(object(build.get().get_static(field.get())))
+}
+
+fn missing(env: &const Env) -> Result<String, Thrown> {
+    env.find_class("dev/evergreen/Missing").map(fn(class: Local<Class>) -> String { "found" })
+}
+
+fn package(activity: &const Local<Any>) -> Result<String, Thrown> {
+    let name = activity.class().instance_method("getPackageName", "()Ljava/lang/String;");
+    if !name.ok {
+        return Result<String, Thrown>::err(name.error());
+    }
+    string(object(activity.call(name.get(), &Arguments::none())))
+}
+
+fn toast(env: &const Env, activity: &const Local<Any>, words: str) -> Result<String, Thrown> {
+    let toasts = env.find_class("android/widget/Toast");
+    let text = env.text(words);
+    if !toasts.ok {
+        return Result<String, Thrown>::err(toasts.error());
+    }
+    if !text.ok {
+        return Result<String, Thrown>::err(text.error());
+    }
+    let make = toasts.get().static_method("makeText", "(Landroid/content/Context;Ljava/lang/CharSequence;I)Landroid/widget/Toast;");
+    let show = toasts.get().instance_method("show", "()V");
+    if !make.ok {
+        return Result<String, Thrown>::err(make.error());
+    }
+    if !show.ok {
+        return Result<String, Thrown>::err(show.error());
+    }
+    let made = object(toasts.get().call_static(make.get(), &Arguments::none().object(activity).object(text.get()).int(SHORT)));
+    if !made.ok {
+        return Result<String, Thrown>::err(made.error());
+    }
+    made.get().call(show.get(), &Arguments::none()).map(fn(shown: Returned) -> String { "shown" })
+}
+
+fn permission(env: &const Env, activity: &const Local<Any>, wanted: str) -> Result<String, Thrown> {
+    let strings = env.find_class("java/lang/String");
+    let name = env.text(wanted);
+    let check = activity.class().instance_method("checkSelfPermission", "(Ljava/lang/String;)I");
+    let request = activity.class().instance_method("requestPermissions", "([Ljava/lang/String;I)V");
+    if !strings.ok {
+        return Result<String, Thrown>::err(strings.error());
+    }
+    if !name.ok {
+        return Result<String, Thrown>::err(name.error());
+    }
+    if !check.ok {
+        return Result<String, Thrown>::err(check.error());
+    }
+    if !request.ok {
+        return Result<String, Thrown>::err(request.error());
+    }
+    let names = env.objects(strings.get(), 1);
+    if !names.ok {
+        return Result<String, Thrown>::err(names.error());
+    }
+    let put = names.get().put(0, name.get());
+    if !put.ok {
+        return Result<String, Thrown>::err(put.error());
+    }
+    let held = activity.call(check.get(), &Arguments::none().object(name.get()));
+    if !held.ok {
+        return Result<String, Thrown>::err(held.error());
+    }
+    let state = held.unwrap().int();
+    activity.call(request.get(), &Arguments::none().object(names.get()).int(REQUEST)).map(fn(asked: Returned) -> String { "was {state}, asked" })
+}
+
+fn posted(env: &const Env, activity: &const Local<Any>) -> Result<String, Thrown> {
+    let loader = activity.class().instance_method("getClassLoader", "()Ljava/lang/ClassLoader;");
+    let loopers = env.find_class("android/os/Looper");
+    let handlers = env.find_class("android/os/Handler");
+    let runnables = env.find_class("java/lang/Runnable");
+    if !loader.ok {
+        return Result<String, Thrown>::err(loader.error());
+    }
+    if !loopers.ok {
+        return Result<String, Thrown>::err(loopers.error());
+    }
+    if !handlers.ok {
+        return Result<String, Thrown>::err(handlers.error());
+    }
+    if !runnables.ok {
+        return Result<String, Thrown>::err(runnables.error());
+    }
+    let parent = object(activity.call(loader.get(), &Arguments::none()));
+    if !parent.ok {
+        return Result<String, Thrown>::err(parent.error());
+    }
+    let doors = Doors::load(env, parent.get(), RAN, INVOKED);
+    if !doors.ok {
+        return Result<String, Thrown>::err(doors.error());
+    }
+    let main_looper = loopers.get().static_method("getMainLooper", "()Landroid/os/Looper;");
+    let make = handlers.get().constructor("(Landroid/os/Looper;)V");
+    let post = handlers.get().instance_method("post", "(Ljava/lang/Runnable;)Z");
+    if !main_looper.ok {
+        return Result<String, Thrown>::err(main_looper.error());
+    }
+    if !make.ok {
+        return Result<String, Thrown>::err(make.error());
+    }
+    if !post.ok {
+        return Result<String, Thrown>::err(post.error());
+    }
+    let looper = object(loopers.get().call_static(main_looper.get(), &Arguments::none()));
+    if !looper.ok {
+        return Result<String, Thrown>::err(looper.error());
+    }
+    let handler = handlers.get().construct(make.get(), &Arguments::none().object(looper.get()));
+    let direct = doors.get().door(env, 41);
+    let proxied = doors.get().implement(env, runnables.get(), 42);
+    if !handler.ok {
+        return Result<String, Thrown>::err(handler.error());
+    }
+    if !direct.ok {
+        return Result<String, Thrown>::err(direct.error());
+    }
+    if !proxied.ok {
+        return Result<String, Thrown>::err(proxied.error());
+    }
+    let first = handler.get().call(post.get(), &Arguments::none().object(direct.get()));
+    if !first.ok {
+        return Result<String, Thrown>::err(first.error());
+    }
+    handler.get().call(post.get(), &Arguments::none().object(proxied.get())).map(fn(second: Returned) -> String { "two runnables" })
+}
+
+fn created(address: usize) {
+    if address == 0 {
+        return;
+    }
+    let activity = Activity::at(address);
+    let vm = Vm::of(activity);
+    if !vm.present {
+        return;
+    }
+    vm.unwrap().with(fn(env: &const Env) {
+        let this = env.activity(activity);
+        if this.present {
+            told("model", model(env));
+            told("package", package(this.get()));
+            told("missing", missing(env));
+            told("toast", toast(env, this.get(), "Evergreen says hello"));
+            told("permission", permission(env, this.get(), "android.permission.CAMERA"));
+            told("posted", posted(env, this.get()));
+        }
+    });
+}
+
+fn identity(door: &const Local<Any>) -> Result<String, Thrown> {
+    let id = door.class().field("id", "J", false);
+    if !id.ok {
+        return Result<String, Thrown>::err(id.error());
+    }
+    door.get(id.get()).map(fn(value: Returned) -> String { "{value.long()}" })
+}
+
+fn ran() {
+    let arrival = Arrival::here();
+    if !arrival.present {
+        return;
+    }
+    let door = arrival.get().object(0);
+    if door.present {
+        told("ran", identity(door.get()));
+    }
+}
+
+fn named(method: &const Local<Any>) -> Result<String, Thrown> {
+    let name = method.class().instance_method("getName", "()Ljava/lang/String;");
+    if !name.ok {
+        return Result<String, Thrown>::err(name.error());
+    }
+    string(object(method.call(name.get(), &Arguments::none())))
+}
+
+fn invoked() {
+    let arrival = Arrival::here();
+    if !arrival.present {
+        return;
+    }
+    let door = arrival.get().object(0);
+    let method = arrival.get().object(2);
+    if door.present && method.present {
+        told("invoked", identity(door.get()));
+        told("through", named(method.get()));
+    }
+}
+
+fn main() {
+    let entry = entered();
+    if entry == CREATED {
+        created(register_argument(0));
+    } else if entry == RAN {
+        ran();
+    } else if entry == INVOKED {
+        invoked();
+    }
+}

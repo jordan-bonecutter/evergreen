@@ -1,0 +1,51 @@
+use std::arena::Arena;
+use std::id::Id;
+
+type Node = struct {
+    weight: usize;
+};
+
+type Slot<T, In: ideal Arena<T>> = struct {
+    at: usize;
+    ideal made: Integer;
+} where {
+    fact before = self.at < self.made;
+};
+
+type Tree = struct {
+    nodes: Arena<Node>;
+    root: Slot<Node, In: self.nodes>;
+} where {
+    fact kept = self.root.made <= self.nodes.items.len;
+};
+
+fn slot(nodes: &mut Arena<Node>, weight: usize) -> Slot<Node, In: nodes> ensures result.made == nodes.items.len ensures nodes.items.len == old(nodes.items.len) + 1 {
+    let id = nodes.push(Node { weight: weight });
+    Slot<Node, In: nodes> { at: id.at, made: id.at + 1 }
+}
+
+fn weight(nodes: &Arena<Node>, key: Slot<Node, In: nodes>) -> usize where key.made <= nodes.items.len {
+    nodes[nodes.id(key.at)].weight
+}
+
+impl Tree {
+    fn new(weight: usize) -> Self {
+        let nodes = Arena<Node>::new();
+        let root = slot(&mut nodes, weight);
+        Self { nodes: nodes, root: root }
+    }
+
+    method& top() -> usize {
+        weight(&self.nodes, self.root)
+    }
+}
+
+fn main() {
+    let nodes = Arena<Node>::new();
+    let first = slot(&mut nodes, 3);
+    let second = slot(&mut nodes, 40);
+    fact both = first.made <= nodes.items.len && second.made == nodes.items.len;
+    let copy = second;
+    let tree = Tree::new(7);
+    print("{weight(&nodes, first)} {weight(&nodes, copy)} {tree.top()}\n");
+}

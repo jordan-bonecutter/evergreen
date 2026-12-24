@@ -258,6 +258,9 @@ impl Evaluator {
         let found = *self.tree.nodes.try_index(item).unwrap();
         if found.kind == CONST {
             self.check_annotation(Let::of(&found).annotation, scope, value);
+            if value.kind == Value::STRUCT {
+                self.sound(value, value.instance_of().of, self.at(Let::of(&found).value));
+            }
         }
         self.constant = item;
         self.constant_scope = scope;
@@ -986,7 +989,7 @@ impl Evaluator {
         if info.abstract {
             return true;
         }
-        if info.is_pointer() || info.kind == TypeInfo::ARRAY || info.kind == TypeInfo::ARRAY_HEAD {
+        if info.is_pointer() || info.wraps() {
             return self.tainted(info.of);
         }
         if info.kind == TypeInfo::UNION || info.is_tuple() {
@@ -1518,6 +1521,59 @@ impl Evaluator {
         fields
     }
 
+    mut method& refined(ty: usize) -> usize {
+        let info = *self.types.all.try_index(ty).unwrap();
+        if info.kind != TypeInfo::STRUCT || info.body == 0 || self.unsealed(ty) != 0 {
+            return 0;
+        }
+        let fields = self.fields(ty, 0);
+        if fields.count == 1 && self.types.field(fields, 0).name.len == 0 { self.types.field(fields, 0).ty } else { 0 }
+    }
+
+    mut method& kept(value: Value, ty: usize, at: usize) {
+        let info = *self.types.all.try_index(ty).unwrap();
+        let whole = value;
+        if value.kind != Value::STRUCT || value.instance_of().of != ty {
+            self.values.push(value);
+            whole = Value::instance(ty, self.values.len - 1);
+        }
+        let mark = self.scopes.locals.len;
+        let scope = self.scopes.open(info.scope, 0);
+        self.scopes.bind(scope, "self", whole);
+        let tentative = self.tentative;
+        self.tentative = true;
+        for i in 0..self.tree.count(info.facts) {
+            let fact = Fact::of(&self.tree.expect(self.tree.item(info.facts, i), FACT));
+            let held = self.truth(fact.value, scope);
+            let named = if fact.name.len == 0 { "`where`" } else { "fact `{fact.name}`".leak().as_str() };
+            if self.flow == flow::RUNTIME {
+                self.fail(at, "the {named} of `{self.types.show(ty)}` is not known at compile time, so a constant cannot hold one");
+            }
+            if !held {
+                self.fail(at, "this constant breaks the {named} of `{self.types.show(ty)}`");
+            }
+        }
+        self.tentative = tentative;
+        self.scopes.close(scope, mark);
+    }
+
+    mut method& sound(value: Value, ty: usize, at: usize) {
+        let info = *self.types.all.try_index(ty).unwrap();
+        if info.kind == TypeInfo::ARRAY && value.kind == Value::LIST {
+            for i in 0..value.span().count {
+                self.sound(*self.values.try_index(value.span().start + i).unwrap(), info.of, at);
+            }
+        } else if info.kind == TypeInfo::STRUCT && value.kind == Value::STRUCT && value.instance_of().of == ty {
+            let fields = self.fields(ty, at);
+            for i in 0..fields.count {
+                self.sound(*self.values.try_index(value.instance_of().fields + i).unwrap(), self.types.field(fields, i).ty, at);
+            }
+            self.kept(value, ty, at);
+        } else if self.refined(ty) != 0 {
+            self.kept(value, ty, at);
+        }
+    }
+
     mut method& claims(id: usize) {
         let facts = self.types.all.try_index(id).unwrap().facts;
         if self.types.all.try_index(id).unwrap().state == TypeInfo::UNMEASURED {
@@ -1614,14 +1670,20 @@ impl Evaluator {
         self.lending = if self.types.all.try_index(id).unwrap().root == 0 { TypeInfo::PERFECT } else { self.types.all.try_index(id).unwrap().grant() };
         for i in 0..self.tree.count(body) {
             let member = self.binding(body, i);
+            let stated = *self.tree.nodes.try_index(member.value).unwrap();
+            let ideal = stated.kind == UNARY && Unary::of(&stated).operator == ERASED;
             let frame = self.frame;
             let fielding = self.fielding;
             self.frame = 0;
             self.fielding = id;
-            let ty = self.value_type(member.value, scope);
+            let ty = self.value_type(if ideal { Unary::of(&stated).operand } else { member.value }, scope);
             self.frame = frame;
             self.fielding = fielding;
-            fields.push(Field { name: member.name, ty: ty, offset: 0 });
+            if ideal && self.types.all.try_index(ty).unwrap().kind != TypeInfo::INTEGER {
+                self.fail(self.at(member.value), "an `ideal` field is an `Integer`, found `{self.types.show(ty)}`");
+            }
+            self.types.ideals += ideal.into_usize();
+            fields.push(Field { name: member.name, ty: ty, offset: 0, ideal: ideal });
         }
         self.lending = lending;
         self.types.fields.extend(&fields);
@@ -1631,7 +1693,7 @@ impl Evaluator {
     mut method& members(id: usize) -> Span {
         let info = *self.types.all.try_index(id).unwrap();
         for i in 0..info.count {
-            self.types.fields.push(Field { name: "{i}".leak().as_str(), ty: *self.types.members.try_index(info.of + i).unwrap(), offset: 0 });
+            self.types.fields.push(Field { name: "{i}".leak().as_str(), ty: *self.types.members.try_index(info.of + i).unwrap(), offset: 0, ideal: false });
         }
         Span { start: self.types.fields.len - info.count, count: info.count }
     }
@@ -1654,8 +1716,13 @@ impl Evaluator {
         let size: usize = 0;
         let alignment: usize = 1;
         let sized = true;
+        let erased: usize = 0;
         for i in fields.start..fields.start + fields.count {
             let ty = self.types.fields.try_index(i).unwrap().ty;
+            if self.types.fields.try_index(i).unwrap().ideal {
+                erased += 1;
+                continue;
+            }
             let measured = self.measure(ty);
             let field_size = if measured { self.types.all.try_index(ty).unwrap().size } else { 0 };
             let field_alignment = if measured { self.types.all.try_index(ty).unwrap().alignment } else { 1 };
@@ -1670,6 +1737,9 @@ impl Evaluator {
         }
         self.types.all.try_index(id).unwrap().fields = fields;
         self.types.all.try_index(id).unwrap().state = TypeInfo::UNSIZED;
+        if sized && size == 0 && erased != 0 {
+            self.fail(self.at(self.binding(self.types.all.try_index(id).unwrap().body, 0).value), "`{self.types.show(id)}` has `ideal` fields and nothing stored, so no memory would tell one of them from another");
+        }
         if sized {
             self.types.set_size(id, round_up(size, alignment), alignment);
         }
@@ -1687,6 +1757,14 @@ impl Evaluator {
         }
         if kind == TypeInfo::UNION {
             return self.measure_union(id);
+        }
+        if kind == TypeInfo::SHAPE {
+            let of = self.types.all.try_index(id).unwrap().of;
+            if !self.measure(of) {
+                return false;
+            }
+            self.types.set_size(id, self.types.all.try_index(of).unwrap().size, self.types.all.try_index(of).unwrap().alignment);
+            return true;
         }
         kind == TypeInfo::ARRAY && self.measure_array(id)
     }
@@ -2042,7 +2120,7 @@ impl Evaluator {
 
     mut method& spelt(ty: usize) -> bool {
         let info = *self.types.all.try_index(ty).unwrap();
-        if info.is_pointer() || info.kind == TypeInfo::ARRAY || info.kind == TypeInfo::ARRAY_HEAD {
+        if info.is_pointer() || info.wraps() {
             return self.tied(info.of);
         }
         if info.kind == TypeInfo::UNION || info.is_tuple() {
@@ -2070,7 +2148,7 @@ impl Evaluator {
 
     mut method& touched(ty: usize, froms: &Vec(str)) -> bool {
         let info = *self.types.all.try_index(ty).unwrap();
-        if info.is_pointer() || info.kind == TypeInfo::ARRAY || info.kind == TypeInfo::ARRAY_HEAD {
+        if info.is_pointer() || info.wraps() {
             return self.touched(info.of, froms);
         }
         if info.kind == TypeInfo::UNION || info.is_tuple() {
@@ -2127,7 +2205,7 @@ impl Evaluator {
 
     mut method& spellings(ty: usize, found: &mut Vec(str)) {
         let info = *self.types.all.try_index(ty).unwrap();
-        if info.is_pointer() || info.kind == TypeInfo::ARRAY || info.kind == TypeInfo::ARRAY_HEAD {
+        if info.is_pointer() || info.wraps() {
             self.spellings(info.of, found);
         } else if info.kind == TypeInfo::UNION || info.is_tuple() {
             for i in 0..info.count {
@@ -2176,6 +2254,9 @@ impl Evaluator {
         }
         if info.is_pointer() {
             return self.types.pointer(info.kind, self.rebased(info.of, froms, tos, at), info.mutable);
+        }
+        if info.kind == TypeInfo::SHAPE {
+            return self.types.shape(self.rebased(info.of, froms, tos, at));
         }
         if info.kind == TypeInfo::ARRAY || info.kind == TypeInfo::ARRAY_HEAD {
             return self.types.sequence(info.kind, self.rebased(info.of, froms, tos, at), info.count);
@@ -2784,7 +2865,7 @@ impl Evaluator {
             return Value::function(self.function(Function::of(&found).declaration, scope));
         }
         if kind == FORALL {
-            return Value::boolean(true);
+            return self.actual(at);
         }
         if kind == KNOWN {
             return Value::of_type(Known::of(&found).ty);

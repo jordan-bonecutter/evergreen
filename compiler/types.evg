@@ -11,6 +11,7 @@ type Types = struct {
     interned: HashMap(Vec(usize), usize);
     key: Vec(usize);
     merges: usize;
+    ideals: usize;
     unit: usize;
     never: usize;
     pointer_size: usize;
@@ -18,7 +19,7 @@ type Types = struct {
 
 impl Types {
     fn new() -> Self {
-        let types = Self { all: Vec(TypeInfo)::new(), members: Vec(usize)::new(), fields: Vec(Field)::new(), claimed: Vec(usize)::new(), interned: HashMap(Vec(usize), usize)::new(), key: Vec(usize)::new(), merges: 0, unit: 0, never: 0, pointer_size: 0 };
+        let types = Self { all: Vec(TypeInfo)::new(), members: Vec(usize)::new(), fields: Vec(Field)::new(), claimed: Vec(usize)::new(), interned: HashMap(Vec(usize), usize)::new(), key: Vec(usize)::new(), merges: 0, ideals: 0, unit: 0, never: 0, pointer_size: 0 };
         types.all.push(TypeInfo::new(TypeInfo::NEVER));
         types.unit = types.simple(TypeInfo::UNIT);
         types.never = types.simple(TypeInfo::NEVER);
@@ -110,6 +111,21 @@ impl Types {
         info.of = of;
         info.count = count;
         self.intern(info)
+    }
+
+    mut method& shape(of: usize) -> usize {
+        if self.all.try_index(of).unwrap().kind == TypeInfo::SHAPE { of } else { self.sequence(TypeInfo::SHAPE, of, 0) }
+    }
+
+    method& vacancy(union: usize) -> usize {
+        let info = self.all.try_index(union).unwrap();
+        for i in 0..info.count {
+            let member = *self.members.try_index(info.of + i).unwrap();
+            if self.all.try_index(member).unwrap().kind == TypeInfo::SHAPE {
+                return member;
+            }
+        }
+        if self.has_member(union, self.unit) { self.unit } else { 0 }
     }
 
     mut method& union(left: usize, right: usize) -> usize {
@@ -236,6 +252,9 @@ impl Types {
         }
         if kind == TypeInfo::ARRAY {
             return "array({self.show(info.of)}, {info.count})";
+        }
+        if kind == TypeInfo::SHAPE {
+            return "shape({self.show(info.of)})";
         }
         if kind == TypeInfo::UNIT {
             return "()";

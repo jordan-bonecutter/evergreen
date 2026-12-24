@@ -1,4 +1,5 @@
 use machine::foreign::*;
+use platform::indirect::*;
 use platform::libc::*;
 use platform::stack::*;
 
@@ -11,6 +12,8 @@ const SORT: usize = 5;
 const COMPARE: usize = 6;
 const FORMAT: usize = 7;
 const LENGTH: usize = 8;
+const THROUGH: usize = 9;
+const FAKE: usize = 10;
 const VERSION: usize = 7;
 
 type Table = struct {
@@ -22,7 +25,46 @@ type Table = struct {
     sort: usize;
     format: usize;
     length: usize;
+    through: usize;
+    fake: usize;
+    sum: usize;
+    half: usize;
+    keep: usize;
+    blend: usize;
+    kept: f64;
 };
+
+type Functions = struct {
+    reserved: usize;
+    add: usize;
+    scale: usize;
+};
+
+type Environment = struct {
+    functions: &const Functions;
+};
+
+fn functions(environment: usize) -> &const Functions where environment != 0 by {trustme} {
+    (environment as &const Environment).functions
+}
+
+fn through(table: &mut Table) -> usize by {trustme} {
+    if table.sum == 0 || table.half == 0 || table.keep == 0 || table.blend == 0 {
+        return 0;
+    }
+    call3_with_f64(table.keep, 1, 2, 3, 0.25);
+    let half = call3_f32(table.half, 1, 2, 4);
+    let blend = call_mixed(table.blend, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0.5, 1.5, 2.5, 3.5, 4.5, 5.5, 6.5, 7.5, 8.5);
+    call6(table.sum, 1, 2, 3, 4, 5, 0x100000000) % 1000 + half.into_usize_trunc() * 1000 + blend.into_usize_trunc() * 10000
+}
+
+fn fake() -> f64 by {trustme} {
+    let functions = Functions { reserved: 0, add: door(ADD), scale: door(SCALE) };
+    let environment = Environment { functions: &functions };
+    let found = functions(&environment as usize);
+    let sum = call2(found.add, 40, 2);
+    call1_with_f64_f64(found.scale, sum, 1.5)
+}
 
 fn table(address: usize) -> &mut Table where address != 0 by {trustme} {
     address as &mut Table
@@ -59,6 +101,8 @@ fn open(table: &mut Table) -> usize {
     table.sort = door(SORT);
     table.format = door(FORMAT);
     table.length = door(LENGTH);
+    table.through = door(THROUGH);
+    table.fake = door(FAKE);
     1
 }
 
@@ -122,5 +166,10 @@ fn main() {
         answer(format(argument(0), argument(1)).into_usize_trunc());
     } else if entry == LENGTH {
         answer(length(argument(0)));
+    } else if entry == THROUGH {
+        let address = argument(0);
+        answer(if address == 0 { 0 } else { through(table(address)) });
+    } else if entry == FAKE {
+        answer_float(fake());
     }
 }
