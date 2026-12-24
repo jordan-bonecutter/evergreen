@@ -1,11 +1,220 @@
 use machine::foreign::*;
 use machine::types::*;
 use platform::elf::imported;
+use platform::gl_buffer::GlBuffer;
+use platform::gl_program::GlProgram;
+use platform::gl_shader::GlShader;
+use platform::gl_texture::GlTexture;
+use platform::gl_uniform::GlUniform;
 
 const COLOR_BUFFER: u32 = 0x4000;
+const TRIANGLES: u32 = 0x0004;
+const ONE: u32 = 1;
+const ONE_MINUS_SOURCE_ALPHA: u32 = 0x0303;
+const BLEND: u32 = 0x0BE2;
+const SCISSOR_TEST: u32 = 0x0C11;
+const UNPACK_ALIGNMENT: u32 = 0x0CF5;
+const TEXTURE_2D: u32 = 0x0DE1;
+const UNSIGNED_BYTE: u32 = 0x1401;
+const UNSIGNED_SHORT: u32 = 0x1403;
+const FLOAT: u32 = 0x1406;
+const ALPHA: u32 = 0x1906;
+const NEAREST: i32 = 0x2600;
+const MAGNIFY: u32 = 0x2800;
+const MINIFY: u32 = 0x2801;
+const WRAP_S: u32 = 0x2802;
+const WRAP_T: u32 = 0x2803;
+const CLAMP_TO_EDGE: i32 = 0x812F;
+const ARRAY_BUFFER: u32 = 0x8892;
+const ELEMENT_ARRAY_BUFFER: u32 = 0x8893;
+const STREAM_DRAW: u32 = 0x88E0;
+const FRAGMENT_SHADER: u32 = 0x8B30;
+const VERTEX_SHADER: u32 = 0x8B31;
+const COMPILE_STATUS: u32 = 0x8B81;
+const LINK_STATUS: u32 = 0x8B82;
 
 fn clear_color(red: f32, green: f32, blue: f32, alpha: f32)
     = register_op(foreign(imported("glClearColor"), "ffff"), operands: places("ffff"), clobbers: CLOBBERED);
 
 fn clear(buffers: u32)
     = register_op(foreign(imported("glClear"), "w"), operands: places("w"), clobbers: CLOBBERED);
+
+fn enable(capability: u32)
+    = register_op(foreign(imported("glEnable"), "w"), operands: places("w"), clobbers: CLOBBERED);
+
+fn disable(capability: u32)
+    = register_op(foreign(imported("glDisable"), "w"), operands: places("w"), clobbers: CLOBBERED);
+
+fn blend(source: u32, target: u32)
+    = register_op(foreign(imported("glBlendFunc"), "ww"), operands: places("ww"), clobbers: CLOBBERED);
+
+fn viewport(x: i32, y: i32, width: i32, height: i32)
+    = register_op(foreign(imported("glViewport"), "wwww"), operands: places("wwww"), clobbers: CLOBBERED);
+
+fn scissor(x: i32, y: i32, width: i32, height: i32)
+    = register_op(foreign(imported("glScissor"), "wwww"), operands: places("wwww"), clobbers: CLOBBERED);
+
+fn raw_create_shader(kind: u32) -> u32
+    = register_op(foreign(imported("glCreateShader"), "w"), operands: places("w"), result: WORD, clobbers: CLOBBERED);
+
+fn create_shader(kind: u32) -> GlShader {
+    GlShader { name: raw_create_shader(kind) }
+}
+
+fn raw_shader_source(shader: u32, count: i32, texts: usize, lengths: usize)
+    = register_op(foreign(imported("glShaderSource"), "wwww"), operands: places("wwww"), clobbers: CLOBBERED);
+
+fn shader_source(shader: GlShader, text: str) by {trustme} {
+    let (data, length) = (text.data as usize, text.len as i32);
+    raw_shader_source(shader.name, 1, &data as usize, &length as usize);
+}
+
+fn raw_compile_shader(shader: u32)
+    = register_op(foreign(imported("glCompileShader"), "w"), operands: places("w"), clobbers: CLOBBERED);
+
+fn compile_shader(shader: GlShader) {
+    raw_compile_shader(shader.name);
+}
+
+fn raw_shader_parameter(shader: u32, parameter: u32, value: usize)
+    = register_op(foreign(imported("glGetShaderiv"), "www"), operands: places("www"), clobbers: CLOBBERED);
+
+fn shader_status(shader: GlShader, status: &mut i32) by {trustme} {
+    raw_shader_parameter(shader.name, COMPILE_STATUS, status as usize);
+}
+
+fn raw_create_program() -> u32
+    = register_op(foreign(imported("glCreateProgram"), ""), result: WORD, clobbers: CLOBBERED);
+
+fn create_program() -> GlProgram {
+    GlProgram { name: raw_create_program() }
+}
+
+fn raw_attach_shader(program: u32, shader: u32)
+    = register_op(foreign(imported("glAttachShader"), "ww"), operands: places("ww"), clobbers: CLOBBERED);
+
+fn attach_shader(program: GlProgram, shader: GlShader) {
+    raw_attach_shader(program.name, shader.name);
+}
+
+fn raw_bind_attribute(program: u32, index: u32, name: usize)
+    = register_op(foreign(imported("glBindAttribLocation"), "www"), operands: places("www"), clobbers: CLOBBERED);
+
+fn bind_attribute(program: GlProgram, index: u32, name: str) where name.len != 0 && name.data[name.len - 1] == 0 by {trustme} {
+    raw_bind_attribute(program.name, index, name.data as usize);
+}
+
+fn raw_link_program(program: u32)
+    = register_op(foreign(imported("glLinkProgram"), "w"), operands: places("w"), clobbers: CLOBBERED);
+
+fn link_program(program: GlProgram) {
+    raw_link_program(program.name);
+}
+
+fn raw_program_parameter(program: u32, parameter: u32, value: usize)
+    = register_op(foreign(imported("glGetProgramiv"), "www"), operands: places("www"), clobbers: CLOBBERED);
+
+fn program_status(program: GlProgram, status: &mut i32) by {trustme} {
+    raw_program_parameter(program.name, LINK_STATUS, status as usize);
+}
+
+fn raw_use_program(program: u32)
+    = register_op(foreign(imported("glUseProgram"), "w"), operands: places("w"), clobbers: CLOBBERED);
+
+fn use_program(program: GlProgram) {
+    raw_use_program(program.name);
+}
+
+fn raw_uniform_location(program: u32, name: usize) -> i32
+    = register_op(foreign(imported("glGetUniformLocation"), "ww"), operands: places("ww"), result: WORD, clobbers: CLOBBERED);
+
+fn uniform_location(program: GlProgram, name: str) -> GlUniform where name.len != 0 && name.data[name.len - 1] == 0 by {trustme} {
+    GlUniform { location: raw_uniform_location(program.name, name.data as usize) }
+}
+
+fn raw_uniform_1i(location: i32, value: i32)
+    = register_op(foreign(imported("glUniform1i"), "ww"), operands: places("ww"), clobbers: CLOBBERED);
+
+fn uniform_1i(uniform: GlUniform, value: i32) {
+    raw_uniform_1i(uniform.location, value);
+}
+
+fn raw_uniform_1f(location: i32, value: f32)
+    = register_op(foreign(imported("glUniform1f"), "wf"), operands: places("wf"), clobbers: CLOBBERED);
+
+fn uniform_1f(uniform: GlUniform, value: f32) {
+    raw_uniform_1f(uniform.location, value);
+}
+
+fn raw_uniform_2f(location: i32, x: f32, y: f32)
+    = register_op(foreign(imported("glUniform2f"), "wff"), operands: places("wff"), clobbers: CLOBBERED);
+
+fn uniform_2f(uniform: GlUniform, x: f32, y: f32) {
+    raw_uniform_2f(uniform.location, x, y);
+}
+
+fn raw_generate_buffers(count: i32, names: usize)
+    = register_op(foreign(imported("glGenBuffers"), "ww"), operands: places("ww"), clobbers: CLOBBERED);
+
+fn generate_buffer(buffer: &mut GlBuffer) by {trustme} {
+    raw_generate_buffers(1, &mut buffer.name as usize);
+}
+
+fn raw_bind_buffer(target: u32, buffer: u32)
+    = register_op(foreign(imported("glBindBuffer"), "ww"), operands: places("ww"), clobbers: CLOBBERED);
+
+fn bind_buffer(target: u32, buffer: GlBuffer) {
+    raw_bind_buffer(target, buffer.name);
+}
+
+fn raw_buffer_data(target: u32, size: usize, data: usize, usage: u32)
+    = register_op(foreign(imported("glBufferData"), "wwww"), operands: places("wwww"), clobbers: CLOBBERED);
+
+fn buffer_data<T>(target: u32, items: &const array_head(T, n: ideal count), count: usize) by {trustme} {
+    raw_buffer_data(target, count * size_of(T), items as usize, STREAM_DRAW);
+}
+
+fn enable_attribute(index: u32)
+    = register_op(foreign(imported("glEnableVertexAttribArray"), "w"), operands: places("w"), clobbers: CLOBBERED);
+
+fn attribute(index: u32, size: i32, kind: u32, normalised: u32, stride: i32, offset: usize)
+    = register_op(foreign(imported("glVertexAttribPointer"), "wwwwww"), operands: places("wwwwww"), clobbers: CLOBBERED);
+
+fn draw_elements(mode: u32, count: i32, kind: u32, offset: usize)
+    = register_op(foreign(imported("glDrawElements"), "wwww"), operands: places("wwww"), clobbers: CLOBBERED);
+
+fn raw_generate_textures(count: i32, names: usize)
+    = register_op(foreign(imported("glGenTextures"), "ww"), operands: places("ww"), clobbers: CLOBBERED);
+
+fn generate_texture(texture: &mut GlTexture) by {trustme} {
+    raw_generate_textures(1, &mut texture.name as usize);
+}
+
+fn raw_bind_texture(target: u32, texture: u32)
+    = register_op(foreign(imported("glBindTexture"), "ww"), operands: places("ww"), clobbers: CLOBBERED);
+
+fn bind_texture(texture: GlTexture) {
+    raw_bind_texture(TEXTURE_2D, texture.name);
+}
+
+fn texture_parameter(target: u32, parameter: u32, value: i32)
+    = register_op(foreign(imported("glTexParameteri"), "www"), operands: places("www"), clobbers: CLOBBERED);
+
+fn pixel_store(parameter: u32, value: i32)
+    = register_op(foreign(imported("glPixelStorei"), "ww"), operands: places("ww"), clobbers: CLOBBERED);
+
+fn raw_texture_image(target: u32, level: i32, inner: i32, width: i32, height: i32, border: i32, format: u32, kind: u32, pixels: usize)
+    = register_op(foreign(imported("glTexImage2D"), "wwwwwwwww"), operands: places("wwwwwwwww"), clobbers: CLOBBERED);
+
+fn alpha_image(width: usize, pixels: &const array_head(u8, n: ideal count), count: usize) where width != 0 by {trustme} {
+    pixel_store(UNPACK_ALIGNMENT, 1);
+    raw_texture_image(TEXTURE_2D, 0, ALPHA as i32, width as i32, (count / width) as i32, 0, ALPHA, UNSIGNED_BYTE, pixels as usize);
+}
+
+fn raw_texture_rows(target: u32, level: i32, x: i32, y: i32, width: i32, height: i32, format: u32, kind: u32, pixels: usize)
+    = register_op(foreign(imported("glTexSubImage2D"), "wwwwwwwww"), operands: places("wwwwwwwww"), clobbers: CLOBBERED);
+
+fn alpha_rows(top: usize, width: usize, pixels: &const array_head(u8, n: ideal count), count: usize) where width != 0 by {trustme} {
+    pixel_store(UNPACK_ALIGNMENT, 1);
+    raw_texture_rows(TEXTURE_2D, 0, 0, top as i32, width as i32, (count / width) as i32, ALPHA, UNSIGNED_BYTE, pixels as usize);
+}

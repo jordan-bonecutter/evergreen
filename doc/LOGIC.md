@@ -824,9 +824,25 @@ the outside world, and each one returns a slice or states a contract:
   `ANativeActivity`.
 - `Activity::callbacks`: the activity's `callbacks` field, when not 0, is
   the address of its sixteen callbacks.
-- `egl::choose_config`, `egl::context`: EGL reads the attributes up to the
-  first `NONE`, which the `where` puts inside the slice, and writes one
-  config and one count.
+- `egl::choose_config`, `egl::create_context`: EGL reads the attributes up
+  to the first `NONE`, which the `where` puts inside the slice, and writes
+  one config and one count.
+- `egl::query_surface`, `gles::shader_status`, `gles::program_status`,
+  `gles::generate_buffer`, `gles::generate_texture`, `input::next`: the call
+  writes one value of the type behind the reference and nothing else.
+- `gles::shader_source`: GL reads one pointer and one length, the `str`'s.
+- `gles::bind_attribute`, `gles::uniform_location`: GL reads the name up to
+  its first zero byte, which the `where` puts inside the slice.
+- `gles::buffer_data<T>`: GL copies `count * size_of(T)` bytes, the slice.
+- `gles::alpha_image`, `gles::alpha_rows`: with an unpack alignment of 1,
+  which each sets first, GL reads `width * (count / width)` bytes, no more
+  than the slice.
+- `instance::keep`, `held`, `release`: an activity's `instance` that is not
+  0 is what `keep` made of an `owned(T)`, for the same `T`, not yet
+  released, and used by one door at a time (Android calls them all on the
+  main thread).
+- `ContentRect::at`: a number that is not 0 and came from Android with
+  `onContentRectChanged` is the address of four `i32`s.
 - `log::write`: the system reads the tag and the text up to their first
   zero bytes, which the `where` puts inside the slices.
 

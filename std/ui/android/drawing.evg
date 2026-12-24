@@ -1,0 +1,60 @@
+use platform::egl;
+use platform::egl_context::EglContext;
+use platform::egl_display::EglDisplay;
+use platform::egl_surface::EglSurface;
+use platform::window::Window;
+use std::ui::gles::area::Area;
+use std::ui::gles::renderer::Renderer;
+use std::ui::native::atlas::Atlas;
+use std::ui::native::batch::Batch;
+
+type Drawing = struct {
+    surface: EglSurface;
+    context: EglContext;
+    renderer: Renderer;
+    fresh: bool;
+};
+
+fn abandon(display: EglDisplay, surface: Option<EglSurface>, context: Option<EglContext>) {
+    egl::release_current(display);
+    if surface.present {
+        egl::destroy_surface(display, surface.unwrap());
+    }
+    if context.present {
+        egl::destroy_context(display, context.unwrap());
+    }
+}
+
+impl Drawing {
+    fn open(display: EglDisplay, window: Window, atlas: &mut Atlas) -> Option<Drawing> {
+        if !egl::initialize(display) {
+            return Option<Drawing>::none();
+        }
+        let config = egl::config(display);
+        if !config.present {
+            return Option<Drawing>::none();
+        }
+        let surface = egl::window_surface(display, config.unwrap(), window);
+        let context = egl::context(display, config.unwrap());
+        if !surface.present || !context.present || !egl::make_current(display, surface.unwrap(), context.unwrap()) {
+            abandon(display, surface, context);
+            return Option<Drawing>::none();
+        }
+        let renderer = Renderer::new(atlas);
+        if !renderer.present {
+            abandon(display, surface, context);
+            return Option<Drawing>::none();
+        }
+        Option<Drawing>::some(Drawing { surface: surface.unwrap(), context: context.unwrap(), renderer: renderer.unwrap(), fresh: true })
+    }
+
+    method close(display: EglDisplay) {
+        abandon(display, Option<EglSurface>::some(self.surface), Option<EglContext>::some(self.context));
+    }
+
+    mut method& show(display: EglDisplay, batch: &Batch, atlas: &mut Atlas, area: Area, window_height: usize) -> bool {
+        self.renderer.draw(batch, atlas, area, window_height);
+        self.fresh = false;
+        egl::swap_buffers(display, self.surface)
+    }
+}

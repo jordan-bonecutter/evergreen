@@ -173,10 +173,12 @@ from a call, is built where the result travels. The emitters call the
 machine's ideal functions (`load_frame`, `store_frame`, `call`,
 `jump_if_zero`, …) at compile time and write down the bytes they return.
 Bytes asked for again with the same operands are copied. When two answers
-for operands that differ only in one number of the same sign and bit length
-differ only where that number sits as 1, 2, 4 or 8 little-endian bytes,
-later numbers of that class are written there without asking; `--check`
-asks anyway and stops if the bytes differ. `doc/BASICS.md` shows how a
+for operands that differ only in one number of the same sign and bit length, and both or
+neither a multiple of the access size, differ only where that number sits as
+1, 2, 4 or 8 little-endian bytes, later numbers of that class are written
+there without asking; `--check` asks anyway and stops if the bytes differ.
+(Without the multiple, an aarch64 `str w1, [x0, #1169]` was written as the
+scaled form two aligned offsets had taught.) `doc/BASICS.md` shows how a
 machine defines an operator.
 
 ### A narrower machine
@@ -294,7 +296,7 @@ adds.
 | `machines/x86_64/shared/roster.evg` | the registers without `r15`, which a shared object keeps for the platform as aarch64 keeps `x28` |
 | `platforms/*/shared/elf.evg`, `host.evg`, `libc.evg` | the `Object`: its name, the libraries it needs, the names it imports and exports |
 | `platforms/*/shared/platform.evg` | `start` is the doors, `header` the file |
-| `platforms/aarch64-android/shared/activity/` | Android's names and the declarations of what `examples/android` calls |
+| `platforms/aarch64-android/shared/activity/` | Android's names and the declarations of what `examples/android` and `std::ui::android` call: EGL, GLES2, the input queue, the window, each handle its own one-field type (`EglSurface`, `GlTexture`, `InputQueue`, …) |
 
 **Calling C.** A foreign function is a platform operation, as a system call
 is and as `platforms/wasm32-web/dom.evg` declares the browser's:

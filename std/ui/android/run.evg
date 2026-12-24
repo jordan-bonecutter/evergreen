@@ -1,0 +1,136 @@
+use machine::foreign::*;
+use platform::activity::Activity;
+use platform::content_rect::ContentRect;
+use platform::input_queue::InputQueue;
+use platform::instance::held;
+use platform::instance::keep;
+use platform::instance::release;
+use platform::window::Window;
+use std::alloc::make;
+use std::alloc::unmake;
+use std::font::font::Font;
+use std::fs::read_file;
+use std::ui::android::doors::*;
+use std::ui::android::say::say;
+use std::ui::android::session::Session;
+use std::ui::app::App;
+use std::ui::native::stage::Stage;
+
+const FONTS = "/system/fonts/RobotoStatic-Regular.ttf /system/fonts/Roboto-Regular.ttf /system/fonts/NotoSans-Regular.ttf /system/fonts/DroidSans.ttf";
+
+fn system_font() -> Option<Font> {
+    for path in FONTS.split(' ') {
+        let file = read_file(path);
+        if file.present {
+            let font = Font::parse(file.unwrap().leak());
+            if font.present {
+                return font;
+            }
+        }
+    }
+    Option<Font>::none()
+}
+
+fn created<M: Copy, A: App<M>, F: Call<(), A>>(address: usize, start: F) {
+    if address == 0 {
+        return;
+    }
+    let activity = Activity::at(address);
+    if activity.callbacks == 0 {
+        return;
+    }
+    let font = system_font();
+    if !font.present {
+        say("no font\0");
+        return;
+    }
+    let callbacks = activity.callbacks();
+    callbacks.destroyed = door(DESTROYED);
+    callbacks.window_created = door(WINDOW_CREATED);
+    callbacks.window_resized = door(WINDOW_RESIZED);
+    callbacks.window_redraw_needed = door(REDRAW_NEEDED);
+    callbacks.window_destroyed = door(WINDOW_DESTROYED);
+    callbacks.input_queue_created = door(QUEUE_CREATED);
+    callbacks.input_queue_destroyed = door(QUEUE_DESTROYED);
+    callbacks.content_rectangle_changed = door(CONTENT_CHANGED);
+    let stage = Stage<M, A>::new(start(), font.unwrap());
+    activity.instance = keep<Session<M, A>>(make(Session<M, A>)(Session<M, A>::new(stage)));
+    say("created\0");
+}
+
+fn destroyed<M: Copy, A: App<M>>(address: usize) where address != 0 {
+    let session = held<Session<M, A>>(address);
+    session.deafen();
+    session.window_destroyed();
+    if session.posted {
+        session.ended = true;
+    } else {
+        let gone = unmake(Session<M, A>)(release<Session<M, A>>(address));
+    }
+}
+
+fn frame<M: Copy, A: App<M>>(address: usize) {
+    if address == 0 {
+        return;
+    }
+    let session = held<Session<M, A>>(address);
+    if session.ended {
+        let gone = unmake(Session<M, A>)(release<Session<M, A>>(address));
+        return;
+    }
+    session.frame(address);
+}
+
+fn run<M: Copy, A: App<M>, F: Call<(), A>>(start: F) {
+    let entry = entered();
+    if entry == CREATED {
+        created<M, A, F>(argument(0), start);
+        return;
+    }
+    if entry == FRAME {
+        frame<M, A>(argument(1));
+        return;
+    }
+    if entry == INPUT {
+        let address = argument(2);
+        if address != 0 {
+            held<Session<M, A>>(address).input(address);
+        }
+        answer(1);
+        return;
+    }
+    let activity = argument(0);
+    if activity != 0 {
+        called<M, A>(entry, Activity::at(activity));
+    }
+}
+
+fn called<M: Copy, A: App<M>>(entry: usize, activity: &mut Activity) {
+    let address = activity.instance;
+    if address == 0 {
+        return;
+    }
+    if entry == DESTROYED {
+        activity.instance = 0;
+        destroyed<M, A>(address);
+        return;
+    }
+    let session = held<Session<M, A>>(address);
+    if entry == WINDOW_CREATED {
+        session.open(Window { address: argument(1) }, address);
+    } else if entry == WINDOW_RESIZED || entry == REDRAW_NEEDED {
+        session.redraw(address);
+    } else if entry == WINDOW_DESTROYED {
+        session.window_destroyed();
+    } else if entry == QUEUE_CREATED {
+        session.listen(InputQueue { address: argument(1) }, address);
+    } else if entry == QUEUE_DESTROYED {
+        session.deafen();
+    } else if entry == CONTENT_CHANGED {
+        let rect = argument(1);
+        if rect != 0 {
+            session.content = Option<ContentRect>::some(ContentRect::at(rect));
+            session.ask(address);
+        }
+    }
+}

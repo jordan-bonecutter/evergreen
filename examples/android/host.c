@@ -89,6 +89,10 @@ static int log_write(int priority, const char *tag, const char *text) {
 	return 1;
 }
 
+static void uncalled(void) {
+	say("an import this example never calls was called\n");
+}
+
 const struct import imports[] = {
 	{"AChoreographer_getInstance", get_choreographer},
 	{"AChoreographer_postFrameCallback", post_frame},
@@ -103,6 +107,52 @@ const struct import imports[] = {
 	{"glClearColor", clear_color},
 	{"glClear", clear},
 	{"__android_log_write", log_write},
+	{"eglDestroyContext", uncalled},
+	{"eglGetError", uncalled},
+	{"eglQuerySurface", uncalled},
+	{"ANativeWindow_getWidth", uncalled},
+	{"ANativeWindow_getHeight", uncalled},
+	{"ALooper_forThread", uncalled},
+	{"AInputQueue_attachLooper", uncalled},
+	{"AInputQueue_detachLooper", uncalled},
+	{"AInputQueue_getEvent", uncalled},
+	{"AInputQueue_preDispatchEvent", uncalled},
+	{"AInputQueue_finishEvent", uncalled},
+	{"AInputEvent_getType", uncalled},
+	{"AMotionEvent_getAction", uncalled},
+	{"AMotionEvent_getX", uncalled},
+	{"AMotionEvent_getY", uncalled},
+	{"glEnable", uncalled},
+	{"glDisable", uncalled},
+	{"glBlendFunc", uncalled},
+	{"glViewport", uncalled},
+	{"glScissor", uncalled},
+	{"glCreateShader", uncalled},
+	{"glShaderSource", uncalled},
+	{"glCompileShader", uncalled},
+	{"glGetShaderiv", uncalled},
+	{"glCreateProgram", uncalled},
+	{"glAttachShader", uncalled},
+	{"glBindAttribLocation", uncalled},
+	{"glLinkProgram", uncalled},
+	{"glGetProgramiv", uncalled},
+	{"glUseProgram", uncalled},
+	{"glGetUniformLocation", uncalled},
+	{"glUniform1i", uncalled},
+	{"glUniform1f", uncalled},
+	{"glUniform2f", uncalled},
+	{"glGenBuffers", uncalled},
+	{"glBindBuffer", uncalled},
+	{"glBufferData", uncalled},
+	{"glEnableVertexAttribArray", uncalled},
+	{"glVertexAttribPointer", uncalled},
+	{"glDrawElements", uncalled},
+	{"glGenTextures", uncalled},
+	{"glBindTexture", uncalled},
+	{"glTexParameteri", uncalled},
+	{"glPixelStorei", uncalled},
+	{"glTexImage2D", uncalled},
+	{"glTexSubImage2D", uncalled},
 	{0, 0},
 };
 

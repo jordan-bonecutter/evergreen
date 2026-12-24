@@ -307,6 +307,77 @@ nodes, 669 glyphs, 224 quads, 3 draws.
 | a frame, all four | 840k |
 | rasterizing 100 glyphs at 32px, read out of the cells | 3.48M |
 
+### Android
+
+`examples/android_ui` is the dashboard as an Android app, all Evergreen:
+
+```evg
+fn main() {
+    run(fn() -> Dashboard { Dashboard { chosen: 1, degrees: 21, speed: 88 } });
+}
+```
+
+`std::ui::android::run::run(start)` is the whole of `main`: Android enters
+through doors (`doc/ARCHITECTURE.md`, "A shared object"), so there is no loop
+of ours and the model lives behind the activity's `instance` in a `Session`.
+`start` runs once, when the activity is made; `M` and `A` are told by its
+type. The wasm32-web `run(app)` is untouched. Three layers:
+
+| | |
+|---|---|
+| `std::ui::native::stage::Stage<M, A>` | platform-free: the app, its page, `Layout`, `DisplayList`, `Batch`, `Glyphs`. `frame(width, height)` rebuilds only when the model changed (`view()` again) or the size did (layout again), and says whether it did; `tap(x, y)` is `Layout::hit` then `App::update` |
+| `std::ui::gles::renderer::Renderer` | GLES2: links the shader pair, binds attributes 0 to 4, one vertex and one index buffer streamed each frame, the atlas a `GL_ALPHA` texture uploaded whole when made and then only `take_dirty()`'s rows, a scissor and a `glDrawElements` per `Draw`, premultiplied blending. `Image` draws are skipped |
+| `std::ui::android` | the doors: `Session` (window, EGL surface and context, input queue, content rectangle), `Drawing` (what lives and dies with a GL context) |
+
+**Frames.** A frame is asked of `AChoreographer` only when something changed:
+a tap that hit a handler, a new window or context, a resize, a redraw Android
+asks for. An idle app is asked for nothing and runs nothing. A redraw with
+nothing changed issues the GL calls again and builds nothing.
+
+**Surfaces.** A destroyed window takes its surface and context with it; a new
+one makes both again and uploads the whole atlas, so a lost context and a
+background-and-back are the same path. `eglSwapBuffers` failing with
+`EGL_CONTEXT_LOST` opens a new one on the same window. The drawable is the
+EGL surface's size, which lags the window's after a rotation; a frame drawn
+at the old size asks for another. The page is laid out in the content
+rectangle Android reports (inside the status bar and taskbar), the viewport
+and scissors offset to it, and touches taken back into it.
+
+**Touch.** The input queue is attached to the main thread's looper, so events
+arrive through a door, not by polling. A tap is a down and an up within 24
+pixels of it, hit at the down; `preDispatch` first, every event finished. No
+drag, scroll, fling, long press, multi-touch, pressed state, keys or IME.
+
+**Font.** Read at start from `/system/fonts/RobotoStatic-Regular.ttf`, then
+`Roboto-Regular.ttf` (the variable one: its default outlines are `glyf`),
+`NotoSans-Regular.ttf`, `DroidSans.ttf`; the first that `Font::parse`
+accepts, leaked so the `Font` can live in the session (one per activity
+made). None bundled; with none the app logs `no font` and draws nothing.
+
+**Units.** Layout is in physical pixels: no density scaling.
+
+```sh
+./examples/android_ui/check.sh build/stage2      # the stand-in for Android under qemu: GL calls of frames, taps, a drag, a rotation, a window lost and back
+./examples/android_ui/apk.sh build/stage2        # build/android_ui/apk/evergreen.apk, arm64-v8a
+./examples/android_ui/emulator.sh build/stage2 emulator-5582
+```
+
+`check.sh` records every GL and EGL call with a checksum of the bytes it is
+handed and compares the text; the font there is Liberation Sans, served as
+`/system/fonts/DroidSans.ttf` by `qemu -L`, so the first three paths are
+seen to fail. On the x86_64 emulator (Android 13, SwiftShader GLES) the
+screenshots match `software::render` of the same size and font: mean
+difference 0.011 per channel; 33 pixels in one row, where the song list's clip
+cuts a glyph, differ by up to 226, and every other pixel by at most 8.
+
+| x86_64 `libmain.so` loaded by a C host with no-op GL, 800×480, Roboto; user-space instructions | |
+|---|---:|
+| first frame: view, layout, every glyph rasterized, batch, GL calls | 3.11M |
+| a tap: hit and update | 2.6k |
+| the frame after a tap | 0.87–0.92M |
+| a redraw with nothing changed | 1.7k |
+| an idle vsync | 0 (none is asked for) |
+
 ## Gaps
 
 1. **The examples predate patterns.** A message is a `kind` and whatever any
