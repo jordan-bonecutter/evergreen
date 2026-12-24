@@ -9,6 +9,8 @@ use closure::Closure;
 use encode::encode;
 use field::Field;
 use flow;
+use head::Head;
+use notes::Notes;
 use fn_info::FnInfo;
 use integer::Integer128;
 use layout::round_up;
@@ -41,6 +43,17 @@ use value::Value;
 
 const UNUSUAL = 1;
 
+fn after_root(text: str, root: str) -> Option(str) {
+    if !text.starts_with(root) {
+        return Option(str)::none();
+    }
+    let rest = text.after(root.len);
+    if rest.len != 0 && rest[0] != '.' {
+        return Option(str)::none();
+    }
+    Option(str)::some(rest)
+}
+
 type Evaluator = struct {
     sources: Sources;
     tree: Tree;
@@ -48,6 +61,12 @@ type Evaluator = struct {
     scopes: Scopes;
     values: Vec(Value);
     pending: Vec(Value);
+    ideals: usize;
+    frame: usize;
+    fielding: usize;
+    heads: Vec(Head);
+    ties: Notes;
+    unknowns: usize;
     chosen: Vec(usize);
     functions: Vec(FnInfo);
     parameter_types: Vec(usize);
@@ -91,6 +110,12 @@ impl Evaluator {
         let evaluator = Self {
             sources: Sources::new(),
             tree: Tree::new(),
+            ideals: 0,
+            frame: 0,
+            fielding: 0,
+            heads: Vec(Head)::new(),
+            ties: Notes::new(),
+            unknowns: 0,
             types: types,
             scopes: Scopes::new(),
             values: Vec(Value)::new(),
@@ -179,8 +204,11 @@ impl Evaluator {
         let start = self.sources.add(path, text);
         let lexer = Lexer { sources: &self.sources, text: text, start: start, tokens: Vec(Token)::new() };
         lexer.all();
-        let parser = Parser { sources: &self.sources, tree: &mut self.tree, tokens: lexer.tokens, at: 0, angled: false, bodiless: false, apart: false, origins: Vec(usize)::new() };
+        let parser = Parser { sources: &self.sources, tree: &mut self.tree, tokens: lexer.tokens, at: 0, angled: false, fielding: false, ideal: false, bodiless: false, apart: false, origins: Vec(usize)::new() };
         let items = parser.file();
+        if parser.ideal {
+            self.ideals += 1;
+        }
         let table = self.unrepeated(self.scopes.table(&self.tree, items, false));
         let scope = self.scopes.open(0, table);
         self.modules.insert(path, scope);
@@ -761,6 +789,12 @@ impl Evaluator {
                 self.pending.push(value);
                 continue;
             }
+            if self.is_ideal(self.binding(parameters, i)) {
+                let value = self.list_of(self.binding(parameters, i).name);
+                self.scopes.bind(outer, self.binding(parameters, i).name, value);
+                self.pending.push(value);
+                continue;
+            }
             let info = TypeInfo::new(TypeInfo::MADE);
             info.name = self.binding(parameters, i).name;
             info.abstract = true;
@@ -998,6 +1032,9 @@ impl Evaluator {
             let bound = *self.scopes.locals.try_index(local).unwrap();
             if bound.value.kind == Value::TYPE {
                 shown = "{self.types.show(bound.value.id())}{separator}{shown}";
+                separator = ", ";
+            } else if bound.value.kind == Value::LIST {
+                shown = "{bound.name}: {self.spelled(bound.value)}{separator}{shown}";
                 separator = ", ";
             }
             local = bound.next;
@@ -1472,7 +1509,13 @@ impl Evaluator {
         let fields = Vec(Field)::new();
         for i in 0..self.tree.count(body) {
             let member = self.binding(body, i);
+            let frame = self.frame;
+            let fielding = self.fielding;
+            self.frame = 0;
+            self.fielding = id;
             let ty = self.type_at(member.value, scope);
+            self.frame = frame;
+            self.fielding = fielding;
             if self.types.all.try_index(ty).unwrap().is_perfect() {
                 self.fail(self.at(member.value), "a `&T` is what a parameter, a result or a local is; in a field write `&const T` or `&mut T`");
             }
@@ -1596,6 +1639,8 @@ impl Evaluator {
         let scope = self.functions.try_index(id).unwrap().scope;
         let parameters = self.tree.declarations.try_index(declaration).unwrap().parameters;
         let types = Vec(usize)::new();
+        let frame = self.frame;
+        self.frame = 0;
         for i in 0..self.tree.count(parameters) {
             types.push(self.value_type(self.binding(parameters, i).value, scope));
         }
@@ -1606,6 +1651,7 @@ impl Evaluator {
             constant: self.returned(result, scope, TypeInfo::CONSTANT),
             mutable: self.returned(result, scope, TypeInfo::MUTABLE),
         };
+        self.frame = frame;
         if self.unwritten(declaration) {
             signature = Signature { parameters: signature.parameters, result: 0, constant: 0, mutable: 0 };
         }
@@ -1803,6 +1849,185 @@ impl Evaluator {
         Value::list(start, bytes.len)
     }
 
+    method& spelled(value: Value) -> String {
+        let text = String::new();
+        if self.is_bytes(value) {
+            self.push_bytes(value, &mut text);
+        }
+        text
+    }
+
+    mut method& named(path: str, scope: usize) -> Value {
+        let dot = path.find('.');
+        let first = if dot.is_some() { path.slice(0, dot.unwrap()) } else { path };
+        let rest = if dot.is_some() { path.after(dot.unwrap()) } else { "" };
+        let inner = scope;
+        while inner != 0 {
+            let local = self.scopes.local(inner, first);
+            if local != 0 && self.scopes.locals.try_index(local).unwrap().value.kind == Value::LIST {
+                return self.list_of("{self.spelled(self.scopes.locals.try_index(local).unwrap().value)}{rest}".leak().as_str());
+            }
+            inner = self.scopes.all.try_index(inner).unwrap().parent;
+        }
+        if first == "Self" {
+            return self.list_of("Self~{self.fielding}{rest}".leak().as_str());
+        }
+        if self.frame == 0 {
+            return self.list_of(path);
+        }
+        self.list_of("{self.rooted(first)}{rest}".leak().as_str())
+    }
+
+    mut method& rooted(name: str) -> String {
+        for i in 0..self.heads.len {
+            if self.heads[i].hash == name.hash() {
+                return self.stamp(name, self.heads[i].era);
+            }
+        }
+        self.heads.push(Head { hash: name.hash(), era: 0 });
+        self.stamp(name, 0)
+    }
+
+    method& stamp(name: str, era: usize) -> String {
+        if era == 0 { "{name}@{self.frame}" } else { "{name}@{self.frame}#{era}" }
+    }
+
+    method& peeked(name: str) -> str {
+        for i in 0..self.heads.len {
+            if self.heads[i].hash == name.hash() {
+                return self.stamp(name, self.heads[i].era).leak().as_str();
+            }
+        }
+        ""
+    }
+
+    mut method& renew(name: str) -> bool {
+        for i in 0..self.heads.len {
+            if self.heads[i].hash == name.hash() {
+                self.heads[i].era += 1;
+                return true;
+            }
+        }
+        false
+    }
+
+    mut method& unknown() -> str {
+        self.unknowns += 1;
+        "?{self.unknowns}".leak().as_str()
+    }
+
+    method& template_of(ty: usize) -> usize {
+        let at = self.types.all.try_index(ty).unwrap().scope;
+        while at != 0 && self.templates.get(&at).is_none() {
+            at = self.scopes.all.try_index(at).unwrap().parent;
+        }
+        at
+    }
+
+    mut method& tied(ty: usize) -> bool {
+        if self.ideals == 0 {
+            return false;
+        }
+        let known = self.ties.get(ty);
+        if known.is_some() {
+            return known.unwrap() != 0;
+        }
+        let found = Vec(str)::new();
+        self.spellings(ty, &mut found);
+        self.ties.set(ty, (found.len != 0).into_usize());
+        found.len != 0
+    }
+
+    mut method& spellings(ty: usize, found: &mut Vec(str)) {
+        let info = *self.types.all.try_index(ty).unwrap();
+        if info.is_pointer() || info.kind == TypeInfo::ARRAY || info.kind == TypeInfo::ARRAY_HEAD {
+            self.spellings(info.of, found);
+        } else if info.kind == TypeInfo::UNION || info.is_tuple() {
+            for i in 0..info.count {
+                self.spellings(*self.types.members.try_index(info.of + i).unwrap(), found);
+            }
+        } else if info.kind == TypeInfo::STRUCT {
+            let home = self.template_of(ty);
+            let local = if home == 0 { 0 as usize } else { self.scopes.all.try_index(home).unwrap().locals };
+            while local != 0 {
+                let bound = *self.scopes.locals.try_index(local).unwrap();
+                if bound.value.kind == Value::TYPE && self.tied(bound.value.id()) {
+                    self.spellings(bound.value.id(), found);
+                } else if self.is_bytes(bound.value) {
+                    found.push(self.spelled(bound.value).leak().as_str());
+                }
+                local = bound.next;
+            }
+        }
+    }
+
+    mut method& respelled(value: Value, froms: &Vec(str), tos: &Vec(str)) -> Value {
+        let text = self.spelled(value).leak().as_str();
+        for i in 0..froms.len {
+            let rest = after_root(text, froms[i]);
+            if rest.is_some() {
+                return self.list_of("{*tos.try_index(i).unwrap()}{rest.unwrap()}".leak().as_str());
+            }
+        }
+        value
+    }
+
+    mut method& rebased(ty: usize, froms: &Vec(str), tos: &Vec(str), at: usize) -> usize {
+        if !self.tied(ty) {
+            return ty;
+        }
+        let info = *self.types.all.try_index(ty).unwrap();
+        if info.kind == TypeInfo::REF {
+            return self.types.lent(self.rebased(info.of, froms, tos, at), info.grant());
+        }
+        if info.is_pointer() {
+            return self.types.pointer(info.kind, self.rebased(info.of, froms, tos, at), info.mutable);
+        }
+        if info.kind == TypeInfo::ARRAY || info.kind == TypeInfo::ARRAY_HEAD {
+            return self.types.sequence(info.kind, self.rebased(info.of, froms, tos, at), info.count);
+        }
+        if info.kind == TypeInfo::UNION || info.is_tuple() {
+            let members = Vec(usize)::new();
+            for i in 0..info.count {
+                members.push(self.rebased(*self.types.members.try_index(info.of + i).unwrap(), froms, tos, at));
+            }
+            if info.kind == TypeInfo::UNION {
+                let whole: usize = 0;
+                for i in 0..members.len {
+                    whole = if i == 0 { members[i] } else { self.types.union(whole, members[i]) };
+                }
+                return whole;
+            }
+            self.types.key.clear();
+            self.types.key.push(TypeInfo::STRUCT);
+            self.types.key.extend(&members);
+            return self.types.tuple();
+        }
+        let home = self.template_of(ty);
+        if home == 0 {
+            return ty;
+        }
+        let function = *self.templates.get(&home).unwrap();
+        let bound = Vec(Value)::new();
+        let local = self.scopes.all.try_index(home).unwrap().locals;
+        while local != 0 {
+            bound.push(self.scopes.locals.try_index(local).unwrap().value);
+            local = self.scopes.locals.try_index(local).unwrap().next;
+        }
+        let count = bound.len;
+        while bound.len != 0 {
+            let value = bound.pop().unwrap();
+            if value.kind == Value::TYPE {
+                self.pending.push(Value::of_type(self.rebased(value.id(), froms, tos, at)));
+            } else if self.is_bytes(value) {
+                self.pending.push(self.respelled(value, froms, tos));
+            } else {
+                self.pending.push(value);
+            }
+        }
+        self.call(function, count, at).id()
+    }
+
     method& is_bytes(value: Value) -> bool {
         if value.kind != Value::LIST {
             return false;
@@ -1974,7 +2199,11 @@ impl Evaluator {
             if i != base {
                 text.push_str(", ");
             }
-            self.show(*self.pending.try_index(i).unwrap(), &mut text);
+            if generic && self.pending.try_index(i).unwrap().kind == Value::LIST {
+                text.push_str("{self.binding(self.tree.declarations.try_index(declaration).unwrap().parameters, i - base).name}: {self.spelled(*self.pending.try_index(i).unwrap())}".as_str());
+            } else {
+                self.show(*self.pending.try_index(i).unwrap(), &mut text);
+            }
         }
         text.push(if generic { '>' } else { ')' });
         text.leak().as_str()
@@ -2050,6 +2279,9 @@ impl Evaluator {
             let binding = self.binding(parameters, i - base);
             self.scopes.bind_coded(scope, binding.name, binding.code, *self.pending.try_index(i).unwrap());
         }
+        if self.ideals != 0 {
+            self.kinds(declaration, parameters, base, at);
+        }
         let bounds = self.tree.declarations.try_index(declaration).unwrap().bounds;
         let canonical = self.canonical;
         let merges = self.types.merges;
@@ -2104,6 +2336,22 @@ impl Evaluator {
             self.memo.insert(key, hash, value, self.types.merges != merges);
         }
         value
+    }
+
+    mut method& kinds(declaration: usize, parameters: usize, base: usize, at: usize) {
+        if self.tree.declarations.try_index(declaration).unwrap().generic {
+            for i in base..self.pending.len {
+                let wanted = self.binding(parameters, i - base);
+                if self.is_ideal(wanted) != (self.pending.try_index(i).unwrap().kind == Value::LIST) {
+                    self.fail(at, if self.is_ideal(wanted) { "`{wanted.name}` is an ideal parameter: name the value, as in `{wanted.name}: self.nodes`" } else { "`{wanted.name}` is a type parameter, and this names a value" });
+                }
+            }
+        }
+    }
+
+    method& is_ideal(parameter: Binding) -> bool {
+        let kind = *self.tree.nodes.try_index(parameter.value).unwrap();
+        kind.kind != NAME || Named::of(&kind).name != "type"
     }
 
     mut method& ensure(declaration: usize, scope: usize, value: Value, at: usize) {
@@ -2319,6 +2567,9 @@ impl Evaluator {
         if kind == KNOWN {
             return Value::of_type(Known::of(&found).ty);
         }
+        if kind == IDEAL {
+            return self.named(Marker::of(&found).name, scope);
+        }
         self.fail(at, "this cannot be evaluated")
     }
 
@@ -2495,8 +2746,11 @@ impl Evaluator {
         if self.templated(function).is_none() {
             return false;
         }
-        for i in self.pending.len - count..self.pending.len {
-            if !self.pending.try_index(i).unwrap().is_type() {
+        let declaration = *self.tree.declarations.try_index(self.functions.try_index(function).unwrap().declaration).unwrap();
+        let base = self.pending.len - count;
+        for i in base..self.pending.len {
+            let names = self.ideals != 0 && self.pending.try_index(i).unwrap().kind == Value::LIST && declaration.generic && i - base < self.tree.count(declaration.parameters) && self.is_ideal(self.binding(declaration.parameters, i - base));
+            if !self.pending.try_index(i).unwrap().is_type() && !names {
                 return true;
             }
         }

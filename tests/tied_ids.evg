@@ -1,0 +1,120 @@
+type Pool<T> = struct {
+    items: Vec<T>;
+};
+
+type Key<T, In: ideal Pool<T>> = struct {
+    at: usize;
+};
+
+impl<T> Pool<T> {
+    fn new() -> Self ensures result.items.len == 0 {
+        Self { items: Vec<T>::new() }
+    }
+
+    mut method& add(value: T) -> Key<T, In: self> ensures self.items.len == old(self.items.len) + 1 ensures result.at == old(self.items.len) {
+        self.items.push(value);
+        Key<T, In: self> { at: self.items.len - 1 }
+    }
+
+    method& get(key: Key<T, In: self>) -> &T where key.at < self.items.len {
+        &self.items[key.at]
+    }
+
+    method& try_get(key: Key<T, In: self>) -> Option(&T) {
+        self.items.try_index(key.at)
+    }
+
+    method& key(at: usize) -> Key<T, In: self> ensures result.at == at {
+        Key<T, In: self> { at: at }
+    }
+}
+
+type Area<Home: ideal Pool<Area<Home>>> = struct {
+    parent: Option<Key<Area<Home>, In: Home>>;
+    weight: usize;
+};
+
+type Areas = struct {
+    all: Pool<Area<Home: self.all>>;
+    blurs: Vec<Key<Area<Home: self.all>, In: self.all>>;
+} where {
+    fact beside = self.blurs.len == self.all.items.len;
+};
+
+impl Areas {
+    fn new() -> Self {
+        let all = Pool<Area<Home: all>>::new();
+        Self { all: all, blurs: Vec<Key<Area<Home: all>, In: all>>::new() }
+    }
+
+    mut method& root(weight: usize) -> Key<Area<Home: self.all>, In: self.all> {
+        update self.beside with {} by {
+            let made = self.all.add(Area<Home: self.all> { parent: Option<Key<Area<Home: self.all>, In: self.all>>::none(), weight: weight });
+            self.blurs.push(made);
+            made
+        }
+    }
+
+    mut method& child(of: Key<Area<Home: self.all>, In: self.all>, weight: usize) -> Key<Area<Home: self.all>, In: self.all> {
+        update self.beside with {} by {
+            let made = self.all.add(Area<Home: self.all> { parent: Option<Key<Area<Home: self.all>, In: self.all>>::some(of), weight: weight });
+            self.blurs.push(of);
+            made
+        }
+    }
+
+    method& blur(area: Key<Area<Home: self.all>, In: self.all>) -> Key<Area<Home: self.all>, In: self.all> {
+        *self.blurs.try_index(area.at).unwrap()
+    }
+
+    method& total(from: Key<Area<Home: self.all>, In: self.all>) -> usize {
+        let first = self.all.try_get(from).unwrap();
+        let sum = first.weight;
+        let next = first.parent;
+        while next.is_some() {
+            let area = self.all.try_get(next.unwrap()).unwrap();
+            sum += area.weight;
+            next = area.parent;
+        }
+        sum
+    }
+}
+
+fn graft(from: &Pool<u8>, to: &mut Pool<u8>, at: Key<u8, In: from>) -> Key<u8, In: to> where at.at < from.items.len ensures result.at < to.items.len {
+    to.add(*from.get(at))
+}
+
+fn fresh(first: u8) -> (Pool<u8>, Key<u8, In: result.0>) ensures result.1.at < result.0.items.len {
+    let pool = Pool<u8>::new();
+    let key = pool.add(first);
+    (pool, key)
+}
+
+fn main() {
+    let areas = Areas::new();
+    let root = areas.root(1);
+    let middle = areas.child(root, 10);
+    let leaf = areas.child(middle, 100);
+    print("{areas.total(leaf)} {areas.total(middle)} {areas.blur(leaf).at}\n");
+    let a = Pool<u8>::new();
+    let b = Pool<u8>::new();
+    let keys = Vec<Key<u8, In: a>>::new();
+    for i in 0..5 {
+        keys.push(a.add(i as u8 * 3));
+    }
+    let sum: usize = 0;
+    for i in 0..keys.len {
+        sum += *a.try_get(keys[i]).unwrap() as usize;
+    }
+    let last = a.add(12);
+    let moved = graft(&a, &mut b, last);
+    print("{sum} {*b.get(moved)}\n");
+    for i in 0..a.items.len {
+        sum += *a.get(a.key(i)) as usize;
+    }
+    a = Pool<u8>::new();
+    let again = a.add(9);
+    print("{sum} {*a.get(again)}\n");
+    let pair = fresh(42);
+    print("{*pair.0.get(pair.1)}\n");
+}
