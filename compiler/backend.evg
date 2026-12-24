@@ -37,6 +37,7 @@ type Backend = struct {
     registers: Vec(Value);
     allocatable: usize;
     floats: usize;
+    block: usize;
     code: Vec(u8);
     transfers: HashMap(Transfer, Span);
     forms: HashMap(u64, Span);
@@ -109,6 +110,7 @@ impl Backend {
             header: evaluator.target_function(platform, "header"),
             allocatable: allocatable,
             floats: floats.span().count,
+            block: evaluator.call(evaluator.target_function(machine, "block_size"), 0, 0).number().low as usize,
             kept: Homes::kept(allocatable),
             registers: registers,
             evaluator: evaluator,
@@ -423,11 +425,20 @@ impl Backend {
         }
         let done: usize = 0;
         while done < size {
-            let step = chunk(size - done);
-            self.frame(self.encoders.load_frame, FIRST, from + done as isize, step);
-            self.frame(self.encoders.store_frame, FIRST, to + done as isize, step);
+            let step = self.piece(size - done);
+            let register = self.scratch(step, FIRST);
+            self.frame(self.encoders.load_frame, register, from + done as isize, step);
+            self.frame(self.encoders.store_frame, register, to + done as isize, step);
             done += step;
         }
+    }
+
+    method& piece(left: usize) -> usize {
+        if left >= self.block { self.block } else if left >= 16 { 16 } else { chunk(left) }
+    }
+
+    method& scratch(step: usize, register: usize) -> usize {
+        if step >= 16 { self.allocatable } else { register }
     }
 
     mut method& register(value: Value) -> usize {
@@ -1190,10 +1201,11 @@ impl Backend {
         }
         let done: usize = 0;
         while done < inst.size {
-            let step = chunk(inst.size - done);
+            let step = self.piece(inst.size - done);
+            let register = self.scratch(step, SECOND);
             if self.homes.needed(Place { slot: inst.to.slot, offset: inst.to.offset + done }, step) {
-                self.memory(self.encoders.load, SECOND, pointer, inst.offset + done, step);
-                self.frame(self.encoders.store_frame, SECOND, self.at(inst.to) + done as isize, step);
+                self.memory(self.encoders.load, register, pointer, inst.offset + done, step);
+                self.frame(self.encoders.store_frame, register, self.at(inst.to) + done as isize, step);
             }
             done += step;
         }
@@ -1211,9 +1223,10 @@ impl Backend {
         }
         let done: usize = 0;
         while done < inst.size {
-            let step = chunk(inst.size - done);
-            self.frame(self.encoders.load_frame, SECOND, self.at(inst.from) + done as isize, step);
-            self.memory(self.encoders.store, SECOND, pointer, inst.offset + done, step);
+            let step = self.piece(inst.size - done);
+            let register = self.scratch(step, SECOND);
+            self.frame(self.encoders.load_frame, register, self.at(inst.from) + done as isize, step);
+            self.memory(self.encoders.store, register, pointer, inst.offset + done, step);
             done += step;
         }
     }
