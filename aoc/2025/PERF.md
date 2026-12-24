@@ -705,6 +705,46 @@ path; not built. Nesting now walks only from the first loop to the last
 and collects the slots first written there (83K of 196K instructions,
 3,788 scans); -2.9M on the same source.
 
+Run 21, examples re-measured (run 20 skipped them). On take5 38c86fa5
+against run 19: the ray tracer 2,625 -> 2,639M (+0.5%), `decompress python
+-6` 128 -> 132.6M (+3.4%, already 132.2M when run 20's numbers were
+taken), zlib compress 730 -> 725M (-0.7%); exprc, JPEG and zlib decompress
+within 0.3%. With run 21: the alias rule alone moves zlib compress 724.8 ->
+729.7M (+0.7%) and everything else 0 to -0.4%; the `lea` brings zlib
+compress to 718.6M and JPEG to 313.9 / 393.2 / 402.0M (-1.6 to -1.9%).
+
+Run 21, day 9 (42.0 -> 38.3M; rustc 29.0M): 44 instructions per pushed
+neighbour against rustc's 38 (run 20: 47). The alias rule above gives
+back the cell copied into `reach`'s parameters (now once per popped cell,
+not per neighbour), and `column - 1` is one `lea`. Left: `&reached` made
+again (1), the Vec length loaded again after the capacity test and after
+the item stores (2), `lea` then `cmpb $0, (reg)` where `cmpb $0,
+(base,index)` would do (1). The indexed test needs a fused element, load
+and branch in `Backend::step` with an encoder of base, index, scale,
+offset, size and distance, one more than `encoding` carries; not built.
+
+Run 21, emit on the self-compile. `Shape::fill` and `Backend::repeat`
+pushed a learned encoding back onto the code byte by byte (32M and 13M
+sampled); they now copy 8 bytes at a time within the code (`copy_back`,
+proven, the same loop as zlib's `copy_words`). Using zlib's `repeat_last`
+itself cost the self-compile +23M to read and prove `std::zlib::common::bytes`
+and did not pay. `paste` (encoded bytes into the code, 7M) could use
+`std::mem::initialize`, but its proof would cost about what it saves; left.
+`house` (register homes, 32M sampled), `key_value` (21M, the evaluator's
+memo keys) and `usable` (17M, a shape probe per transfer) remain. The
+largest entry on the self-compile, `known` at 111M sampled, is `areas.evg`
+(the verifier's areas, being changed by the arena agent), not the emit.
+
+Run 21, hello by phase (take5 38c86fa5 -> run 21): 4.7 / 23.3 / 21.3 /
+4.4 / 16.7 = 70.4M -> 4.7 / 23.2 / 21.0 / 4.3 / 16.3 = 69.5M. Hello's emit
+sampled against a compiler stopped before emit: the evaluator running
+encoders (`eval` 1.5M, `run` 0.8M, `slot` 0.7M, `found` 0.6M, `mentioned`
+0.4M, `binary`, `operate`, `bind_coded` 0.3M each), memo keys (`key_value`
+0.6M), turning the result lists into bytes (`bytes_into` 0.5M, `concat`
+0.3M). No single general cost is near the 2.3M the 14M target needs: an
+encoder evaluation is about 37K instructions, almost all first calls; not
+cut.
+
 ## Days
 
 Compile / run, Evergreen.
@@ -758,6 +798,7 @@ Compile / run, Evergreen.
 | perf-guard run 19 | 108 / 1.2 | 167 / 0.4 | 100 / 1.6 | 115 / 12.0 | 163 / 1.4 | 124 / 1.4 | 107 / 0.5 | 183 / 134 | 217 / 39.6 | 175 / 83.2 | 135 / 2.7 | 215 / 3.3 |
 | take5 ea8a27d3 | 111 / 1.2 | 171 / 0.4 | 102 / 1.6 | 118 / 12.1 | 166 / 1.4 | 128 / 1.5 | 110 / 0.5 | 188 / 137 | 223 / 42.0 | 179 / 83.4 | 139 / 2.7 | 220 / 3.3 |
 | perf-guard run 20 | 108 / 1.2 | 167 / 0.4 | 99 / 1.6 | 114 / 12.1 | 162 / 1.4 | 124 / 1.5 | 107 / 0.5 | 183 / 137 | 218 / 42.0 | 174 / 83.4 | 135 / 2.7 | 215 / 3.3 |
+| perf-guard run 21 | 106 / 1.2 | 165 / 0.4 | 98 / 1.5 | 113 / 11.7 | 160 / 1.4 | 122 / 1.4 | 106 / 0.5 | 180 / 135 | 214 / 38.3 | 173 / 83.0 | 133 / 2.7 | 212 / 3.2 |
 Day 8 went from 342 to 456 at 33d98d0 on purpose: the branch-free merge
 runs more instructions in fewer cycles (193M against 207M). At 2ef4dc75 it
 sorts with `sort_by_key`, a radix sort: 141M instructions and 67M cycles
@@ -806,6 +847,8 @@ the ray tracer renders stairs 32x18.
 | perf-guard run 17 | 2,633 | 726 | 141 | 129 | 2,208 | 1,638 |
 | perf-guard run 18 | 2,625 | 730 | 141 | 128 | 2,192 | 1,636 |
 | perf-guard run 19 | 2,625 | 730 | 141 | 128 | 2,192 | 1,636 |
+| take5 38c86fa5 | 2,639 | 725 | 142 | 133 | 2,198 | 1,634 |
+| perf-guard run 21 | 2,636 | 719 | 142 | 132 | 2,185 | 1,633 |
 
 ## Day 9 against rustc
 
@@ -925,4 +968,6 @@ Where the frame traffic comes from is in `doc/ARCHITECTURE.md`.
 | perf-guard run 17 | 320.1 | 401.2 | 408.8 |
 | perf-guard run 18 | 319.7 | 400.8 | 408.1 |
 | perf-guard run 19 | 319.7 | 400.8 | 408.1 |
+| take5 38c86fa5 | 320.0 | 401.1 | 408.6 |
+| perf-guard run 21 | 313.9 | 393.2 | 402.0 |
 | cjpeg | 98.7 | 168.6 | 143.8 |
