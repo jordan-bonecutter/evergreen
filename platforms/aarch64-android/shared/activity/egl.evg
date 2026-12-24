@@ -1,0 +1,51 @@
+use machine::foreign::*;
+use machine::types::*;
+use platform::elf::imported;
+
+const NONE: i32 = 0x3038;
+const BLUE_SIZE: i32 = 0x3022;
+const GREEN_SIZE: i32 = 0x3023;
+const RED_SIZE: i32 = 0x3024;
+const SURFACE_TYPE: i32 = 0x3033;
+const RENDERABLE_TYPE: i32 = 0x3040;
+const CONTEXT_CLIENT_VERSION: i32 = 0x3098;
+const WINDOW: i32 = 4;
+const OPENGL_ES2: i32 = 4;
+
+fn display(native: usize) -> usize where native == 0
+    = register_op(foreign(imported("eglGetDisplay"), "w"), operands: places("w"), result: WORD, clobbers: CLOBBERED);
+
+fn initialize(display: usize, major: usize, minor: usize) -> u32 where major == 0 && minor == 0
+    = register_op(foreign(imported("eglInitialize"), "www"), operands: places("www"), result: WORD, clobbers: CLOBBERED);
+
+fn raw_choose_config(display: usize, attributes: usize, configs: usize, room: i32, found: usize) -> u32
+    = register_op(foreign(imported("eglChooseConfig"), "wwwww"), operands: places("wwwww"), result: WORD, clobbers: CLOBBERED);
+
+fn choose_config(display: usize, attributes: &const array_head(i32, n: ideal count), count: usize, config: &mut usize, found: &mut i32) -> u32
+    where count != 0 && attributes[count - 1] == NONE
+    by {trustme}
+{
+    raw_choose_config(display, attributes as usize, config as usize, 1, found as usize)
+}
+
+fn window_surface(display: usize, config: usize, window: usize, attributes: usize) -> usize where window != 0 && attributes == 0
+    = register_op(foreign(imported("eglCreateWindowSurface"), "wwww"), operands: places("wwww"), result: WORD, clobbers: CLOBBERED);
+
+fn raw_context(display: usize, config: usize, shared: usize, attributes: usize) -> usize
+    = register_op(foreign(imported("eglCreateContext"), "wwww"), operands: places("wwww"), result: WORD, clobbers: CLOBBERED);
+
+fn context(display: usize, config: usize, attributes: &const array_head(i32, n: ideal count), count: usize) -> usize
+    where count != 0 && attributes[count - 1] == NONE
+    by {trustme}
+{
+    raw_context(display, config, 0, attributes as usize)
+}
+
+fn make_current(display: usize, draw: usize, read: usize, context: usize) -> u32
+    = register_op(foreign(imported("eglMakeCurrent"), "wwww"), operands: places("wwww"), result: WORD, clobbers: CLOBBERED);
+
+fn swap_buffers(display: usize, surface: usize) -> u32
+    = register_op(foreign(imported("eglSwapBuffers"), "ww"), operands: places("ww"), result: WORD, clobbers: CLOBBERED);
+
+fn destroy_surface(display: usize, surface: usize) -> u32
+    = register_op(foreign(imported("eglDestroySurface"), "ww"), operands: places("ww"), result: WORD, clobbers: CLOBBERED);

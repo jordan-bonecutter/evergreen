@@ -673,7 +673,9 @@ number with no expected type is an error; write `let n: u64 = 0;`.
 `platforms/x86_64-linux/` holds the system calls, the entry point and the
 executable header, written the same way. The compiler knows nothing of
 either directory beyond the names it looks up in `machine::machine` and
-`platform::platform`.
+`platform::platform`. A directory inside a platform narrows it as one
+inside a machine does: `platforms/x86_64-linux/shared/` is a shared object
+that C loads and calls (`doc/ARCHITECTURE.md`, "A shared object").
 
 ## Vectors
 

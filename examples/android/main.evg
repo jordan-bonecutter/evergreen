@@ -1,0 +1,157 @@
+use app::App;
+use machine::foreign::*;
+use platform::activity::Activity;
+use platform::choreographer;
+use platform::egl;
+use platform::gles;
+use platform::log;
+use std::alloc::make;
+
+const CREATED: usize = 0;
+const WINDOW_CREATED: usize = 1;
+const WINDOW_DESTROYED: usize = 2;
+const FRAME: usize = 3;
+
+fn kept(app: owned(App)) -> usize by {trustme} {
+    app as usize
+}
+
+fn app(address: usize) -> &mut App where address != 0 by {trustme} {
+    address as &mut App
+}
+
+fn terminated(text: str) -> bool ensures result => text.len != 0 && text.data[text.len - 1] == 0 {
+    if text.len == 0 {
+        return false;
+    }
+    text.data[text.len - 1] == 0
+}
+
+fn say(text: str) {
+    let tag = "evergreen\0";
+    if terminated(tag) && terminated(text) {
+        log::write(log::INFO, tag, text);
+    }
+}
+
+fn created(address: usize) {
+    if address == 0 {
+        return;
+    }
+    let activity = Activity::at(address);
+    if activity.callbacks == 0 {
+        return;
+    }
+    let callbacks = activity.callbacks();
+    callbacks.window_created = door(WINDOW_CREATED);
+    callbacks.window_destroyed = door(WINDOW_DESTROYED);
+    activity.instance = kept(make(App)(App { display: egl::display(0), surface: Option(usize)::none(), frames: 0 }));
+    say("created\0");
+}
+
+fn ended(attributes: &const array_head(i32, n: ideal count), count: usize) -> bool ensures result => count != 0 && attributes[count - 1] == egl::NONE {
+    if count == 0 {
+        return false;
+    }
+    attributes[count - 1] == egl::NONE
+}
+
+fn config(display: usize) -> Option(usize) {
+    let wanted: array(i32, 11) = [egl::SURFACE_TYPE, egl::WINDOW, egl::RENDERABLE_TYPE, egl::OPENGL_ES2, egl::RED_SIZE, 8, egl::GREEN_SIZE, 8, egl::BLUE_SIZE, 8, egl::NONE];
+    let config: usize = 0;
+    let found: i32 = 0;
+    if !ended(&wanted[0..11], 11) {
+        return Option(usize)::none();
+    }
+    if egl::choose_config(display, &wanted[0..11], 11, &mut config, &mut found) == 0 || found == 0 {
+        return Option(usize)::none();
+    }
+    Option(usize)::some(config)
+}
+
+fn context(display: usize, config: usize) -> usize {
+    let version: array(i32, 3) = [egl::CONTEXT_CLIENT_VERSION, 2, egl::NONE];
+    if !ended(&version[0..3], 3) {
+        return 0;
+    }
+    egl::context(display, config, &version[0..3], 3)
+}
+
+fn surface(display: usize, window: usize) -> Option(usize) {
+    if window == 0 || egl::initialize(display, 0, 0) == 0 {
+        return Option(usize)::none();
+    }
+    let config = config(display);
+    if config.is_none() {
+        return Option(usize)::none();
+    }
+    let surface = egl::window_surface(display, config.unwrap(), window, 0);
+    let context = context(display, config.unwrap());
+    if surface == 0 || context == 0 || egl::make_current(display, surface, surface, context) == 0 {
+        return Option(usize)::none();
+    }
+    Option(usize)::some(surface)
+}
+
+fn next_frame(state: usize) {
+    let frames = choreographer::instance();
+    if frames != 0 {
+        choreographer::post_frame(frames, FRAME, state);
+    }
+}
+
+fn window_created(state: usize, window: usize) {
+    if state == 0 {
+        return;
+    }
+    let app = app(state);
+    app.surface = surface(app.display, window);
+    say(if app.surface.is_some() { "drawing\0" } else { "no surface\0" });
+    next_frame(state);
+}
+
+fn window_destroyed(state: usize) {
+    if state == 0 {
+        return;
+    }
+    let app = app(state);
+    if app.surface.is_some() {
+        egl::make_current(app.display, 0, 0, 0);
+        egl::destroy_surface(app.display, app.surface.unwrap());
+    }
+    app.surface = Option(usize)::none();
+    say("window gone\0");
+}
+
+fn frame(state: usize) {
+    if state == 0 {
+        return;
+    }
+    let app = app(state);
+    if app.surface.is_none() {
+        return;
+    }
+    let phase = (app.frames % 120) as f32 / 120.0;
+    gles::clear_color(phase, 0.5, 1.0 - phase, 1.0);
+    gles::clear(gles::COLOR_BUFFER);
+    egl::swap_buffers(app.display, app.surface.unwrap());
+    app.frames += 1;
+    next_frame(state);
+}
+
+fn state(address: usize) -> usize {
+    if address == 0 { 0 } else { Activity::at(address).instance }
+}
+
+fn main() {
+    let entry = entered();
+    if entry == CREATED {
+        created(argument(0));
+    } else if entry == WINDOW_CREATED {
+        window_created(state(argument(0)), argument(1));
+    } else if entry == WINDOW_DESTROYED {
+        window_destroyed(state(argument(0)));
+    } else if entry == FRAME {
+        frame(argument(1));
+    }
+}

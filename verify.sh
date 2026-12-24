@@ -24,6 +24,7 @@ for source in tests/*.evg; do
 	node --no-warnings platforms/wasm32-wasi/run.mjs "build/wasm/$name.wasm" | cmp - "tests/$name.out"
 done
 echo "wasm tests pass"
+bash tests/shared/check.sh "$PWD/build/stage2"
 lacking=
 for flag in avx2 bmi1 bmi2 fma movbe abm f16c; do
 	grep -qw "$flag" /proc/cpuinfo || lacking=$flag
