@@ -262,6 +262,9 @@ impl Evaluator {
             return;
         }
         let ty = self.type_at(annotation, scope);
+        while self.refined(ty) != 0 {
+            ty = self.refined(ty);
+        }
         let at = self.at(annotation);
         if (value.kind != Value::STRUCT || self.types.all.try_index(ty).unwrap().kind == TypeInfo::MADE) && !self.types.all.try_index(ty).unwrap().is_ideal() {
             let encoded = Vec(u8)::new();
@@ -1327,6 +1330,15 @@ impl Evaluator {
         self.place_fields(id, fields);
         self.claims(id);
         fields
+    }
+
+    mut method& refined(ty: usize) -> usize {
+        let info = *self.types.all.try_index(ty).unwrap();
+        if info.kind != TypeInfo::STRUCT || info.body == 0 || self.unsealed(ty) != 0 {
+            return 0;
+        }
+        let fields = self.fields(ty, 0);
+        if fields.count == 1 && self.types.field(fields, 0).name.len == 0 { self.types.field(fields, 0).ty } else { 0 }
     }
 
     mut method& claims(id: usize) {
