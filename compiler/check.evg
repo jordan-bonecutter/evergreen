@@ -384,9 +384,27 @@ impl Check {
                     self.dropped(place.slot, i, at);
                 }
                 *self.live.try_index(*self.starts.try_index(place.slot).unwrap() + i).unwrap() = true;
+            } else if leaf.overlaps(place.offset, size) && *self.live.try_index(*self.starts.try_index(place.slot).unwrap() + i).unwrap() {
+                self.replaced(place, size, leaf, at);
             }
         }
         self.attach(index, start);
+    }
+
+    mut method& replaced(place: Place, size: usize, whole: Leaf, at: usize) {
+        let parts = self.lowering.ownership.parts(self.lowering.evaluator, whole.ty, true, at);
+        for i in 0..parts.count {
+            let part = self.leaf(parts, i);
+            let inner = Leaf { offset: whole.offset + part.offset, size: part.size, ty: part.ty };
+            if inner.within(place.offset, size) || (inner.offset == place.offset && self.kind(inner.ty) == TypeInfo::UNION) {
+                if self.kind(inner.ty) == TypeInfo::OWNED {
+                    self.fail(at, "{self.named(place.slot)} holds an `owned` pointer that is never released");
+                }
+                self.ended(Place { slot: place.slot, offset: inner.offset }, inner.size, inner.ty, at, false);
+            } else if inner.overlaps(place.offset, size) {
+                self.replaced(place, size, inner, at);
+            }
+        }
     }
 
     mut method& built(place: Place, size: usize) {
