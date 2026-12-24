@@ -1,6 +1,6 @@
 use std::font::big::long;
 use std::font::big::signed_word;
-use std::font::big::try_word;
+use std::font::big::word;
 
 const NEAR = 256;
 
@@ -15,18 +15,15 @@ type Kerning = struct {
 
 impl Kerning {
     fn of(table: str) -> Option<Kerning> {
-        let version = try_word(table, 0);
-        let coverage = try_word(table, 8);
-        let count = try_word(table, 10);
-        if version.or(1) != 0 || !coverage.present || !count.present || coverage.unwrap() & 0xff07 != 1 {
+        if table.len < 18 || word(table, 0) != 0 || word(table, 8) & 0xff07 != 1 {
             return Option<Kerning>::none();
         }
-        let pairs = table.try_after(18);
-        let found = count.unwrap() as usize;
-        if !pairs.present || found > pairs.unwrap().len / 6 {
+        let found = word(table, 10) as usize;
+        let pairs = table.after(18);
+        if found > pairs.len / 6 {
             return Option<Kerning>::none();
         }
-        let kerning = Kerning { pairs: pairs.unwrap(), count: found, near: Vec<i16>::filled(0, NEAR * NEAR) };
+        let kerning = Kerning { pairs: pairs, count: found, near: Vec<i16>::filled(0, NEAR * NEAR) };
         for at in 0..found {
             let pair = kerning.pair(at);
             let left = (pair >> 16) as usize;

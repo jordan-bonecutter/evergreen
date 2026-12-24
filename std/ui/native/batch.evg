@@ -36,7 +36,7 @@ fn corner(quad: &Quad, x: f32, y: f32, u: f32, v: f32, colour: Colour) -> Vertex
         local_y: y - (quad.shape.y + 0.5 * quad.shape.height),
         half_width: 0.5 * quad.shape.width,
         half_height: 0.5 * quad.shape.height,
-        radius: quad.radius,
+        radius: quad.radius.min(0.5 * quad.shape.width).min(0.5 * quad.shape.height).max(0.0),
     }
 }
 
@@ -87,16 +87,14 @@ impl Batch {
         if !corners.present {
             return;
         }
-        let radius = shape.radius.min(0.5 * shape.rect.width).min(0.5 * shape.rect.height).max(0.0);
         let uv = Rect { x: white, y: white, width: 0.0, height: 0.0 };
-        self.push(Texture::Atlas(), Quad { rect: shape.rect.outset(1.0), uv: uv, corners: corners.unwrap(), shape: shape.rect, radius: radius });
+        self.push(Texture::Atlas(), Quad { rect: shape.rect.outset(1.0), uv: uv, corners: corners.unwrap(), shape: shape.rect, radius: shape.radius });
     }
 
     mut method& picture(picture: Picture) {
-        let radius = picture.radius.min(0.5 * picture.rect.width).min(0.5 * picture.rect.height).max(0.0);
         let uv = Rect { x: 0.0, y: 0.0, width: 1.0, height: 1.0 };
         let corners = Corners::solid(Colour::WHITE);
-        self.push(Texture::Image(picture.image), Quad { rect: picture.rect, uv: uv, corners: corners, shape: picture.rect, radius: radius });
+        self.push(Texture::Image(picture.image), Quad { rect: picture.rect, uv: uv, corners: corners, shape: picture.rect, radius: picture.radius });
     }
 
     mut method& text(run: Run, list: &DisplayList, font: &Font, glyphs: &mut Glyphs) -> bool {
@@ -105,11 +103,7 @@ impl Batch {
         let baseline = floor(run.baseline + 0.5);
         let far = Rect { x: -FAR, y: -FAR, width: 2.0 * FAR, height: 2.0 * FAR };
         for at in run.first..run.first + run.count {
-            let placed = list.glyphs.try_index(at);
-            if !placed.present {
-                return true;
-            }
-            let glyph = *placed.unwrap();
+            let glyph = *list.glyphs.try_index(at).unwrap();
             match glyphs.find(font, glyph.glyph, run.size) {
                 Blank => {}
                 Full => { return false; }
@@ -136,7 +130,7 @@ impl Batch {
         let fresh = self.draws.len == 0;
         if !fresh {
             let last = self.draws.last();
-            fresh = !last.texture.same(texture) || !last.clip.same(&clip) || self.vertices.len - last.base > MOST_VERTICES;
+            fresh = last.texture != texture || last.clip != clip || self.vertices.len - last.base > MOST_VERTICES;
         }
         if fresh {
             self.draws.push(Draw { texture: texture, clip: clip, base: self.vertices.len, first: self.indices.len, count: 0 });
