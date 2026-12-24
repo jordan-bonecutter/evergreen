@@ -232,7 +232,12 @@ ensures (T::MIN <= a + b && a + b <= T::MAX) => result == a + b
 
 So you get the sum only once the solver knows it fits. If it might not fit,
 `result` is just some `usize`, and any fact that needed the sum fails. Inside
-a proposition all arithmetic is exact integer math.
+a proposition all arithmetic is exact integer math. When a proof fails and
+would succeed were such a sum known to fit, the error names it: ``the `+` at
+…:4:10 may not fit in `usize`, and then nothing is known of its result``. So
+`if x + 2 > len { return false; }` does not give `ensures result => x + 2 <=
+len`, and `0..len - w + 1` gives no bound when `w` may be 0: test `x > len
+- 2` after `len >= 2`, or loop `while i + w <= len`.
 
 ### 4. `forall`
 
