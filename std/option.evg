@@ -5,10 +5,10 @@ fn empty() -> never {
 }
 
 type Option<T> = struct {
-    value: T | ();
+    value: T | shape(T);
     present: bool;
 } where {
-    fact tagged = (self.present => typeof(self.value) == T) && (!self.present => typeof(self.value) == ());
+    fact tagged = (self.present => typeof(self.value) == T) && (!self.present => typeof(self.value) == shape(T));
 };
 
 impl<T> Option<T> {
@@ -17,7 +17,7 @@ impl<T> Option<T> {
     }
 
     fn none() -> Self ensures !result.present {
-        Self { value: (), present: false }
+        Self { value: shape(T), present: false }
     }
 
     method& is_some() -> bool {
@@ -39,50 +39,50 @@ impl<T> Option<T> {
         empty()
     }
 
-    method expect(message: str) -> T ensures self.present && result == old(self.value) as T {
+    method expect<M: IntoString>(message: M) -> T ensures self.present && result == old(self.value) as T {
         if self.present {
             return self.value as T;
         }
-        abort(message)
+        panic(message)
     }
 
     method or(fallback: T) -> T {
         if self.present {
             return self.value as T;
         }
-        let empty = self.value as ();
+        let empty = self.value as shape(T);
         fallback
     }
 
-    method map<U, F: Call<T, U>>(f: F) -> Option<U> ensures result.present == self.present {
+    method map<U, F: CallOnce<T, U>>(f: F) -> Option<U> ensures result.present == self.present {
         if self.present {
             return Option<U>::some(f(self.value as T));
         }
-        let empty = self.value as ();
+        let empty = self.value as shape(T);
         Option<U>::none()
     }
 
-    method and_then<U, F: Call<T, Option<U>>>(f: F) -> Option<U> ensures !self.present => !result.present {
+    method and_then<U, F: CallOnce<T, Option<U>>>(f: F) -> Option<U> ensures !self.present => !result.present {
         if self.present {
             return f(self.value as T);
         }
-        let empty = self.value as ();
+        let empty = self.value as shape(T);
         Option<U>::none()
     }
 
-    method or_else<F: Call<(), Option<T>>>(f: F) -> Option<T> ensures self.present => result.present {
+    method or_else<F: CallOnce<(), Option<T>>>(f: F) -> Option<T> ensures self.present => result.present {
         if self.present {
             return self;
         }
-        let empty = self.value as ();
+        let empty = self.value as shape(T);
         f()
     }
 
-    method or_with<F: Call<(), T>>(f: F) -> T {
+    method or_with<F: CallOnce<(), T>>(f: F) -> T {
         if self.present {
             return self.value as T;
         }
-        let empty = self.value as ();
+        let empty = self.value as shape(T);
         f()
     }
 
@@ -90,7 +90,7 @@ impl<T> Option<T> {
         if self.present {
             return Result<T, E>::ok(self.value as T);
         }
-        let empty = self.value as ();
+        let empty = self.value as shape(T);
         Result<T, E>::err(error)
     }
 
@@ -99,7 +99,7 @@ impl<T> Option<T> {
             !self.present;
         } by {
             let value = self.value as T;
-            self.value = ();
+            self.value = shape(T);
             self.present = false;
             value
         }
@@ -111,7 +111,7 @@ impl<T> Option<T> where needs_drop(T) {
         if self.present {
             let dropped = self.value as T;
         } else {
-            let empty = self.value as ();
+            let empty = self.value as shape(T);
         }
     }
 }

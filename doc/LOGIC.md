@@ -69,6 +69,12 @@ attached to data, as we see with the `update` clause calling out
 fields are open: the fact on `Rc` claims the `count` behind every
 `shared(Counted(T))`, so a write through any of them answers to it.
 
+A refinement, `type Unlocked = u8 where self != 0;`, is checked as a struct
+of one unnamed field whose only fact is the `where`, with `self` standing
+for the field. `value as Unlocked` builds it and proves the fact, and
+`state as u8` reads the field, so everything above about a struct's facts
+holds for it: the fact is assumed at a read and proven after a write.
+
 ## Proof
 
 ### The words
@@ -90,6 +96,8 @@ You rarely ask for a proof yourself. Obligations show up on their own:
 | `let x: u8 = 300` | nothing: the type's `from_literal` runs at compile time and refuses it |
 | `x + y` on `f64` | nothing: the result is defined, even when it is infinity or NaN, and unknown to the solver |
 | `data[i]` | `i` is in bounds and the plane is alive |
+| `*slot = x` where `*slot` is a union | the place holds no member that needs a drop (not asked of the function's own locals) |
+| `run[low..high] = shape(T)` | the bounds, and no item of the run holds a member that needs a drop |
 | a `while` loop | the facts stated before it still hold after the body |
 | `update f with {...} by {...}` | `f` holds again after the `by` block |
 
@@ -494,7 +502,7 @@ parameters are machine numbers and the `if`s are ordinary conditions.
 
 ```evg
 fact held = typeof(*slot) == T by {trustme};
-fn release(memory: owned(array_head(u8 | (), n: ideal bytes)), bytes: usize) by {trustme} { ... }
+fn release(memory: owned(array_head(u8 | shape(u8), n: ideal bytes)), bytes: usize) by {trustme} { ... }
 ```
 
 `trustme` proves anything, including false things. A trusted fact is
@@ -539,7 +547,8 @@ the audit.
 ## Facts about what a struct borrows
 
 A struct's fact may read through one of the struct's own `&const` fields,
-one step and no further:
+one step and no further, and never through a `&T` field, which may be a
+`&mut` (`doc/BASICS.md`, "A struct that holds a `&T`"):
 
 ```evg
 prop ascii(bytes, count) = count == 0 || (bytes[count - 1] < 128 && ascii(bytes, count - 1));
@@ -790,10 +799,12 @@ A run of numbers can be read or written as one wider value, with `as` and no
 ```evg
 *(&bytes.data[at..at + 8] as &const u64)
 *(&mut block[at..at + 8] as &mut u16x8) = row;
-*(&mut items.data[items.len..items.len + 8] as &mut (u64 | ())) = word;
+*(&mut items.data[items.len..items.len + 8] as &mut (u64 | shape(u64))) = word;
 ```
 
-`&array_head(T) as &W` is checked when `T` and `W` are both any-bytes types:
+The cast is written on the borrow of the run, `&run[low..high] as &W`; a
+reference that is already held is not cast (`as` changes a value you own:
+`doc/BASICS.md`). `&array_head(T) as &W` is checked when `T` and `W` are both any-bytes types:
 a machine number or vector (its machine file says `const ANY_BYTES: Boolean =
 true;`), an array of them, or a struct of them with no fact and no padding.
 `bool`, references, unions and structs with facts are not, so no cast makes a
@@ -803,11 +814,12 @@ they are cast to`), on top of the slice's own bounds. The reference keeps or
 lowers its grant, so a `&` or `&const` run is never written. Where `W` is
 aligned more strictly than `T` the machine must say `machine::has::UNALIGNED`.
 
-Over items that may be empty, `&mut array_head(T | ()) as &mut (W | ())`: the
+Over items that may be empty, `&mut array_head(T | shape(T)) as &mut (W | shape(W))`: the
 view holds a `W` exactly when every item beneath holds a `T`. Reading it
 `as W` therefore proves all of them initialised; writing a `W` makes them all
-`T`, and writing `()` makes them all `()` and stores nothing, which is how a
-`Vec` gives back the bytes a wide store wrote past its new length.
+`T`, and writing `shape(W)` makes them all `shape(T)` and stores nothing.
+`run[low..high] = shape(T)` does the same for a run of any length, which is
+how a `Vec` gives back the bytes a wide store wrote past its new length.
 
 Why it is sound: every bit pattern is a `T` and a `W`, the bytes are inside
 one array and all initialised when read, and a wide write is a write to the
@@ -824,20 +836,20 @@ exactly its bytes, which is how an allocator's bytes become a `T` and go
 back:
 
 ```evg
-let memory = allocate(size_of(T)) as owned(T | ());
-let items = block.data as owned(array_head(T | (), n: ideal count));
-release(hole as owned(array_head(u8 | ())), size_of(T));
+let memory = allocate(size_of(T)) as owned(T | shape(T));
+let items = block.data as owned(array_head(T | shape(T), n: ideal count));
+release(hole as owned(array_head(u8 | shape(u8))), size_of(T));
 ```
 
-`owned(A | ())` and `owned(array_head(A | ()))` cast to `owned(B | ())` and
-`owned(array_head(B | (), n: ideal count))` for any `A` and `B`. The
+`owned(A | shape(A))` and `owned(array_head(A | shape(A)))` cast to `owned(B | shape(B))` and
+`owned(array_head(B | shape(B), n: ideal count))` for any `A` and `B`. The
 obligation is that the bytes are the same number, `items * size_of(A) ==
 count * size_of(B)`, with a count that is not negative (the same `cannot
 prove these items are exactly the bytes ...`). A run of `B` says its count
 unless `B` is one byte. Everything in the result is `()`: what the memory
 held is forgotten, as `std::mem::forget` forgets, and nothing can be read
 until it is written. Two smaller casts complete it: `owned(T) as owned(T |
-())`, which holds a `T`, and `owned(T | ()) as owned(T)`, which must be proven
+())`, which holds a `T`, and `owned(T | shape(T)) as owned(T)`, which must be proven
 to.
 
 Why it is sound: the cast consumes the only pointer to the memory, so nothing
@@ -881,7 +893,7 @@ A proven program is correct if these are:
 Nothing else. No test is needed for a property that has a fact.
 
 An op's contract is its `where` and the lengths its parameters name: `to:
-&mut array_head(u8 | (), n: ideal count)` is an obligation at every call, as
+&mut array_head(u8 | shape(u8), n: ideal count)` is an obligation at every call, as
 it is for a function. An op has no `ensures`. A platform op that any code may
 call says `by {trustme}`; one that takes a number for an address, or whose
 safety no `where` can state, is raw, and a `by {trustme}` function beside it
@@ -963,6 +975,9 @@ Believed and not checked by anything:
   needs a decision about handles (board Q55).
 - `std::alloc` takes the number `reserve` returns for the address of that
   many fresh bytes, inside its trusted functions.
+- `Global::keep` (`std/alloc.evg`): the global allocator never frees what
+  a `Leaked<u8>` owns, so the `StaticStr` it returns borrows nothing. That
+  the owner came from `Global` is not checked (`doc/ALLOCATORS.md`).
 - The stack arguments of a door (`platform::stack::stack_argument`) are raw:
   only C knows how many it passed.
 

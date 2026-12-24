@@ -33,9 +33,9 @@ fn main() {
         core: join(options.home, "core"),
         std: join(options.home, "std"),
         machines: join(options.home, "machines"),
-        machine: join(options.home, "machines/{options.machine}".leak()),
+        machine: join(options.home, "machines/{options.machine}".leak().as_str()),
         platforms: join(options.home, "platforms"),
-        platform: join(options.home, "platforms/{options.platform}".leak()),
+        platform: join(options.home, "platforms/{options.platform}".leak().as_str()),
         program: parent(options.input),
         library: options.library,
     });
@@ -85,7 +85,16 @@ fn entry(evaluator: &mut Evaluator, input: str) -> usize {
     if main.is_none() {
         stop("the program has no `fn main`");
     }
-    main.unwrap()
+    entered(evaluator, main.unwrap())
+}
+
+fn entered(evaluator: &mut Evaluator, main: usize) -> usize {
+    if evaluator.signature(main).result == evaluator.types.unit {
+        return main;
+    }
+    let finish = evaluator.function_named(evaluator.load(join(evaluator.roots.std, "finish.evg"), 0), "finish", 0);
+    evaluator.pending.push(Value::of_type(evaluator.item_type(main)));
+    evaluator.call(finish.unwrap(), 1, evaluator.tree.declarations.try_index(evaluator.functions.try_index(main).unwrap().declaration).unwrap().at).id()
 }
 
 fn pointer_size(evaluator: &mut Evaluator, machine: usize) -> usize {

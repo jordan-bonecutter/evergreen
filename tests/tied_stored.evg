@@ -1,0 +1,81 @@
+use std::arena::Arena;
+use std::id::Id;
+
+type Node<Home: ideal Arena<Node<Home>>> = struct {
+    parent: Option<Id<Node<Home>, In: Home>>;
+    weight: usize;
+};
+
+type Spot<Home: ideal Arena<Node<Home>>> = Id<Node<Home>, In: Home>;
+
+type Tree = struct {
+    nodes: Arena<Node<Home: self.nodes>>;
+    root: Spot<Home: self.nodes>;
+} where {
+    fact rooted = self.root.at < self.nodes.items.len;
+};
+
+impl Tree {
+    fn new(weight: usize) -> Self {
+        let nodes = Arena<Node<Home: nodes>>::new();
+        let root = nodes.push(Node<Home: nodes> { parent: Option<Spot<Home: nodes>>::none(), weight: weight });
+        Self { nodes: nodes, root: root }
+    }
+
+    mut method& child(of: Spot<Home: self.nodes>, weight: usize) -> Spot<Home: self.nodes> {
+        self.nodes.push(Node<Home: self.nodes> { parent: Option<Spot<Home: self.nodes>>::some(of), weight: weight })
+    }
+
+    mut method& drop_last() {
+        if self.nodes.items.len > self.root.at + 1 {
+            self.nodes.pop();
+        }
+    }
+
+    method& top() -> usize {
+        self.nodes[self.root].weight
+    }
+
+    method& total(from: Spot<Home: self.nodes>) -> usize {
+        let sum: usize = 0;
+        let next = Option<Spot<Home: self.nodes>>::some(from);
+        while next.is_some() {
+            let node = self.nodes.try_index(next.unwrap());
+            if node.is_none() {
+                return sum;
+            }
+            sum += node.unwrap().weight;
+            next = node.unwrap().parent;
+        }
+        sum
+    }
+}
+
+fn main() {
+    let tree = Tree::new(1);
+    let middle = tree.child(tree.root, 10);
+    let leaf = tree.child(middle, 100);
+    print("{tree.top()} {tree.total(leaf)}\n");
+    tree.drop_last();
+    tree.drop_last();
+    tree.drop_last();
+    print("{tree.top()} {tree.total(leaf)} {tree.nodes.len()}\n");
+    let bytes = Arena<u8>::new();
+    let first = bytes.push(7);
+    fact kept = first.at < bytes.items.len;
+    for i in 0..1000 {
+        bytes.push(i as u8);
+    }
+    print("{bytes[first]}\n");
+    let last = bytes.push(9);
+    bytes.pop();
+    print("{bytes.try_index(last).is_some()}\n");
+    bytes.push(5);
+    if last.at < bytes.items.len {
+        print("{bytes[last]}\n");
+    }
+    while bytes.len() > 3 {
+        bytes.pop();
+    }
+    print("{*bytes.try_index(first).unwrap()}\n");
+}

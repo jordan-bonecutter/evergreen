@@ -3,9 +3,9 @@ use std::alloc::Allocator;
 use std::alloc::Global;
 use std::alloc::free;
 use std::alloc::resize;
-use std::alloc::vacate;
 use std::fnv::BASIS;
 use std::fnv::PRIME;
+use std::leaked::Leaked;
 use std::mem::fill;
 use std::mem::replace;
 use std::radix::radix_sorter;
@@ -40,7 +40,7 @@ fn copies<T: Copy>(items: &mut Vec<T>, value: T, count: usize) where count <= it
 type Vec<T, A: Allocator = Global> = struct {
     capacity: usize;
     len: usize;
-    data: () | owned(array_head(T | (), n: ideal self.capacity));
+    data: () | owned(array_head(T | shape(T), n: ideal self.capacity));
     alloc: A;
 } where {
     fact length_fits = self.len <= self.capacity;
@@ -114,7 +114,7 @@ impl<T, A> Vec<T, A> {
         update self.initialized_up_to_length with {} by {
             self.len -= 1;
             let value = self.data[self.len] as T;
-            self.data[self.len] = ();
+            self.data[self.len] = shape(T);
             Option(T)::some(value)
         }
     }
@@ -145,7 +145,7 @@ impl<T, A> Vec<T, A> {
             }
         } else if len < self.len {
             update self.initialized_up_to_length with {} by {
-                vacate(T)(&mut self.data[0..self.capacity], self.capacity, len);
+                self.data[len..self.len] = shape(T);
                 self.len = len;
             }
         }
@@ -309,6 +309,32 @@ impl<T> Vec<T> {
         }
         items
     };
+
+    mut method& part() -> Leaked<T> where self.capacity != 0 ensures result.len == old(self.len) {
+        let capacity = self.capacity;
+        let len = self.len;
+        update self.length_fits with {} by {
+            update self.empty_is_null with {} by {
+                update self.initialized_up_to_length with {} by {
+                    let data = self.data as owned(array_head(T | shape(T), n: ideal capacity));
+                    self.data = ();
+                    self.capacity = 0;
+                    self.len = 0;
+                    Leaked<T> { capacity: capacity, len: len, data: data }
+                }
+            }
+        }
+    }
+
+    method leak() -> Leaked<T> ensures result.len == old(self.len) {
+        let items = self;
+        items.reserve(1);
+        items.part()
+    }
+
+    fn adopt(kept: Leaked<T>) -> Self ensures result.len == kept.len {
+        Self { capacity: kept.capacity, len: kept.len, data: kept.data, alloc: Global {} }
+    }
 
     mut method& take() -> Self {
         replace(Self)(self, Self::new())
