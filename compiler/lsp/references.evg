@@ -1,0 +1,105 @@
+use lexer::Lexer;
+use lsp::analysis::Analysis;
+use lsp::child::Child;
+use lsp::directory::evergreen_files;
+use lsp::documents::Documents;
+use lsp::finder::Finder;
+use lsp::lines::Lines;
+use lsp::location::Location;
+use lsp::project::Project;
+use lsp::project::key_of;
+use lsp::scan::word_position;
+use lsp::target::Target;
+use node::FUNCTION;
+use path::parent;
+use platform::system::exit;
+use token::Token;
+use token::WORD;
+
+const PATIENCE: u64 = 10000;
+
+type References = struct {
+    wanted: Location;
+    name: str;
+    local: bool;
+};
+
+impl References {
+    fn at(finder: &mut Finder, at: usize, analysis: &Analysis) -> Option(References) {
+        let target = finder.target_at(at, analysis);
+        if target.is_none() || target.unwrap().is_module() {
+            return Option(References)::none();
+        }
+        let node = target.unwrap().node;
+        let name = finder.name_of(node);
+        if name.len == 0 {
+            return Option(References)::none();
+        }
+        let kind = finder.evaluator.tree.nodes.try_index(node).unwrap().kind;
+        let local = finder.holds(node) && kind != FUNCTION && finder.declaration_at(target.unwrap().at).is_some();
+        Option(References)::some(Self { wanted: finder.location(target.unwrap()), name: name, local: local })
+    }
+
+    mut method& in_file(finder: &mut Finder, analysis: &Analysis) -> Vec(Location) {
+        let found = Vec(Location)::new();
+        let lexer = Lexer { sources: &finder.evaluator.sources, text: finder.live, start: finder.source.start, tokens: Vec(Token)::new() };
+        lexer.all();
+        let tokens = lexer.tokens;
+        let lines = Lines::of(finder.source.path, finder.live);
+        for i in 0..tokens.len {
+            let token = tokens[i];
+            if token.kind == WORD && token.text == self.name {
+                let target = finder.target_at(token.at, analysis);
+                if target.is_some() && !target.unwrap().is_module() && finder.location(target.unwrap()).same_place(&self.wanted) {
+                    found.push(lines.location(token.at - finder.source.start, self.name.len));
+                }
+            }
+        }
+        found
+    }
+
+    mut method& everywhere(finder: &mut Finder, analysis: &Analysis, documents: &Documents) -> Vec(Location) {
+        let found = self.in_file(finder, analysis);
+        if self.local {
+            return found;
+        }
+        let files = Vec(str)::new();
+        let project = Project::of(finder.source.path, documents);
+        let root = parent(key_of(finder.source.path, documents));
+        let evaluator = project.evaluator(finder.source.path);
+        let shared = !evaluator.roots.owns(self.wanted.path) || !self.wanted.path.starts_with(root);
+        evergreen_files(if shared { project.home } else { root }, &mut files);
+        for i in 0..files.len {
+            if files[i] != finder.source.path {
+                self.search(files[i], analysis, documents, &mut found);
+            }
+        }
+        found
+    }
+
+    mut method& search(path: str, analysis: &Analysis, documents: &Documents, found: &mut Vec(Location)) {
+        let text = documents.contents(path);
+        if word_position(text.as_str(), 0, self.name) == 0 && !text.as_str().starts_with(self.name) {
+            return;
+        }
+        let child = Child::start();
+        if child.is_inside() {
+            let finder = Finder::open(path, text.as_str(), text.as_str(), documents);
+            let places = self.in_file(&mut finder, analysis);
+            for i in 0..places.len {
+                eprint("{places[i].line}\t{places[i].character}\n");
+            }
+            exit(0);
+        }
+        let ended = child.collect(PATIENCE);
+        if ended is Err {
+            return;
+        }
+        for line in ended.unwrap().as_str().lines() {
+            let parts = line.cut('\t');
+            if parts.is_some() {
+                found.push(Location { path: path, line: usize::parse(parts.unwrap().before).or(0), character: usize::parse(parts.unwrap().after).or(0), length: self.name.len });
+            }
+        }
+    }
+}

@@ -17,7 +17,7 @@
   (#any-of? @type.builtin
     "Integer" "Boolean" "Byte" "type" "fn" "never"
     "u8" "u16" "u32" "u64" "usize" "i8" "i16" "i32" "i64" "isize"
-    "bool" "str"))
+    "f32" "f64" "bool" "str"))
 
 ((identifier) @type.builtin
   (#eq? @type.builtin "Self"))
@@ -138,7 +138,7 @@
   (#any-of? @function.builtin
     "owned" "shared" "list" "array" "array_head" "size_of" "align_of"
     "fail" "register_op" "stack_op" "has_member" "needs_drop"
-    "old" "typeof" "share_count" "plane"))
+    "old" "typeof" "share_count" "plane" "shape" "writable"))
 
 (make_type_expression
   function: (identifier) @function.builtin)

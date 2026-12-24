@@ -1,13 +1,20 @@
+use lsp::events::Events;
 use platform::system::close;
 use platform::system::dup2;
 use platform::system::fork;
+use platform::system::kill;
+use platform::system::monotonic;
 use platform::system::pipe;
 use platform::system::wait4;
-use std::fs::read_all;
+use std::fs::read_more;
+use std::result::Result;
+
+const KILL = 9;
 
 type Child = struct {
     id: isize;
     errors: isize;
+    output: String;
 };
 
 impl Child {
@@ -20,18 +27,55 @@ impl Child {
             close(ends[0].into_isize());
         }
         close(ends[1].into_isize());
-        Self { id: id, errors: ends[0].into_isize() }
+        Self { id: id, errors: ends[0].into_isize(), output: String::new() }
     }
 
     method& is_inside() -> bool {
         self.id == 0
     }
 
-    method finish() -> Option(String) {
-        let errors = read_all(self.errors).or(String::new());
+    method collect(milliseconds: u64) -> Result<String, String> {
+        let events = Events::new();
+        events.watch(self.errors, 0);
+        let deadline = monotonic() + milliseconds * 1000000;
+        while true {
+            let now = monotonic();
+            if now >= deadline {
+                self.stop();
+                return Result<String, String>::err("the request took longer than {milliseconds} ms");
+            }
+            let woken = events.wait(waited(deadline - now));
+            if woken.len != 0 && self.gather() {
+                return self.end();
+            }
+        }
+        self.end()
+    }
+
+    mut method& gather() -> bool {
+        let count = read_more(self.errors, &mut self.output);
+        count.is_none() || count.unwrap() == 0
+    }
+
+    mut method& end() -> Result<String, String> {
+        let output = self.output.copy();
+        if self.passed() { Result<String, String>::ok(output) } else { Result<String, String>::err(output) }
+    }
+
+    method& passed() -> bool {
         close(self.errors);
         let status: i32 = 0;
         wait4(self.id, &mut status, 0, 0);
-        if status == 0 { Option(String)::none() } else { Option(String)::some(errors) }
+        status == 0
     }
+
+    method stop() {
+        kill(self.id, KILL);
+        self.passed();
+    }
+}
+
+fn waited(nanoseconds: u64) -> isize {
+    let milliseconds = nanoseconds / 1000000 + 1;
+    if milliseconds < 1000000 { milliseconds.into_isize() } else { 1000000 }
 }
