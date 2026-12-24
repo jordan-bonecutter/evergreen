@@ -844,7 +844,8 @@ and `abort` take a `str`.
 | Module | Holds |
 |--------|-------|
 | `std::str` | `str`: borrowed bytes. `len`, `slice` and `after` (proven bounds), `try_slice`, `try_after`, `find`, `find_str`, `cut`, `trim`, `split`, `split_str`, `lines`, `starts_with`, `==`, `<`, `hash`; `until(text, stops)`, `same_ignoring_case`, `is_digit`, `is_space`, `hex_value` |
-| `std::string` | `String`, which is `String<Global>`: owned, growable. `push`, `push_str`, `as_str`; `String<A>::new_in(alloc)` in another allocator |
+| `std::string` | `String`, which is `String<Global>`: owned, growable. `push`, `push_str`, `as_str`, `leak` (a `StaticStr`); `String<A>::new_in(alloc)` in another allocator |
+| `std::static_str` | `StaticStr`: bytes never freed, so it borrows nothing and needs no owner. `String::leak()` and `Global::keep(leaked)` make one, as does a literal's (`StaticStr { data: "main".data, len: 4 }`); `Copy`, `as_str`, `==`, `hash`, prints. See `doc/ALLOCATORS.md`, "Leaking" |
 | `std::option` | `Option<T>`: `some`, `none`, `is_some`, `unwrap`, `expect`, `or`, `map(f)`, `and_then(f)`, `or_else(f)`, `or_with(f)`, `ok_or(error)` (a `Result`), `take`, and `get()` where `present`: a `&T` to the payload, writable when the `Option` is (`get().push(x)`, `*o.get() += 1`) |
 | `std::vec` | `Vec<T>`, which is `Vec<T, Global>`; `Vec<T, A>` for another `Allocator`, made with `new_in(alloc)` or `with_capacity_in(capacity, alloc)`. `filled`, `push`, `pop`, `v[i]`, `last`, `insert`, `remove`, `swap`, `sort`, `sort_descending`, `sort_by(less)`, `sort_by_key(key)` (stable radix sort on a `u64` key, for `Copy` items), `binary_search`, `sum`, `iter`, `copy`, `dedup`, `==`, `hash`. `Vec<T>::leak()` gives up the vector for a `Leaked<T>`, the owner of its items with no `drop`, and `Vec<T>::adopt(kept)` takes one back; `part()` does the same and leaves the vector empty. `Leaked<u8>::as_str()` lends the bytes. See `doc/ALLOCATORS.md`, "Leaking" |
 | `std::search` | `partition_point(T, Key, before)`: a binary search of a `Vec(T)` for the first item that is not `before` a key; `partition_point_in(T, A, Key, before)` for a `Vec<T, A>` |
@@ -988,7 +989,7 @@ platform file other platforms do not have: `std::net` uses
 of a value of 1 byte, or of 2, 4 or 8 where `machine::has::WORD_FILL`; its `where` is
 that size and room for the items, and `*value` refuses a type that is not `Copy`; so
 `Vec::filled` of such a type is one instruction),
-`String::leak` (a `str` that outlives its owner: `doc/ALLOCATORS.md`, "Leaking"), and two system views on Linux: `mapped_memory::map_readable` (a
+`Global::keep` (a `Leaked<u8>` kept for good as a `StaticStr`: `doc/ALLOCATORS.md`, "Leaking"), and two system views on Linux: `mapped_memory::map_readable` (a
 shared mapping as a `str`) and `net::local::receive_message` (`recvmsg` with one
 buffer and room for passed descriptors). The rest of `std` is checked. What the system promises is stated in `platforms/`, not in
 `std`: `doc/LOGIC.md`, "What is trusted".

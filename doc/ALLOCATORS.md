@@ -283,16 +283,30 @@ again, or held by a function that never returns. The one way to discard it
 is `std::mem::forget`, which works only because a store through a reference
 to a union drops nothing (board Q54).
 
-**`String::leak` is still `by {trustme}`.** It returns a `str` that outlives
-every place its owner could be kept, and its users need exactly that:
+**Kept for good: `StaticStr`.** `Global::keep(leaked: Leaked<u8>) ->
+StaticStr` is the one `by {trustme}` of leaking: it consumes the owner and
+states that the global allocator never frees those bytes. A scoped allocator
+has no `keep`. `String::leak()` is `Global::keep(self.bytes.leak())`, proven,
+and exists for `String<Global>` only (`static_str_is_global`). A
+`StaticStr` (`std/static_str.evg`) is a `str`'s two fields with no owner and
+no lifetime: it is `Copy`, `as_str()` lends a `str` that borrows nothing, and
+it compares, hashes and prints as a `str` does. The compiler's made-up names
+and the Android font file use `.leak().as_str()`, because their tables hold
+literals, slices of the source and leaked names in one `str` field.
 
-- `compiler/`: some thirty sites put a made-up name (`"{name}.is".leak()`)
-  into the tree, the types or the tokens, next to names borrowed from the
-  source text. An owner kept anywhere those tables can reach is a second
-  reference to them in every call.
-- `std/ui/android/run.evg`: the font file must live as long as the `Font`
-  that borrows it, and both go into a `Session` on the heap. Moving the
-  owner in ends the borrow (`leak_owner_moved`).
+Its fields are open, and a forged one is harmless: a struct literal borrows
+what its fields borrow, so `StaticStr { data: text.as_str().data, ... }` is
+held to `text` like the `str` it came from. Returning it, storing it through
+an argument or using it after `text` moves is refused
+(`static_str_forged_returned`, `static_str_forged_stored`,
+`static_str_owner_moved`), and so is a longer length
+(`static_str_length_forged`). A literal's fields borrow nothing, so a
+literal is one. What makes a `StaticStr` outlive everything is that nothing
+the checker tracks is behind it, which is also true of a literal `str`.
+
+What `keep` cannot check is that the `Leaked` came from `Global`: an owner
+built from another allocator's `Block` is accepted, as `Vec<u8>::adopt` and
+a `Vec` written as a struct literal accept it ("What take5 lacks", 1).
 
 `examples/ui/docs` needed no leak: its two `main`s hold the `String`s.
 
@@ -325,18 +339,9 @@ every place its owner could be kept, and its users need exactly that:
    Vec<T>`, as README3 writes it, gives `Drop` to the `Global` instances
    only (`doc/BASICS.md`). `Vec` does not use it yet.
 
-6. **A reference that outlives its owner's place** (board Q45), which is
-   what `String::leak` still trusts. Not decided:
-
-   - the allocator lends it: `fn keep(kept: Leaked<u8>) -> str by {trustme}`
-     in `impl Global`, and `String::leak` is `Global::keep(self.bytes.leak())`,
-     proven. One trusted function per allocator that never gives memory
-     back; a scoped one returns a `str` that borrows the arena. No new form;
-   - the borrow follows the memory: what an `owned` lent ends when it is
-     released, not when the pointer moves, and never when a `Global` owner
-     is forgotten. Needs question 1 and an honest `forget` (Q54);
-   - nobody needs it: the compiler's names become ids into a table it
-     owns, and a `Font` owns its file and keeps offsets.
+6. **A reference that outlives its owner's place** (board Q45). Ruled:
+   the caller keeps an owner (`Leaked<T>`), or the bytes are kept for good
+   as a `StaticStr` by `Global::keep`, above.
 
 ## Not migrated
 
