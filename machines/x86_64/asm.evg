@@ -67,6 +67,16 @@ ideal fn indirect(reg: Register, base: Register) -> list(Byte) {
     [Byte::from(0x80 | ((reg.code & 7) << 3) | (base.code & 7))] ++ index
 }
 
+ideal fn at_memory(narrow: Byte, wide: Byte, reg: Register, base: Register, offset: Integer, size: Integer) -> list(Byte) {
+    let prefix: list(Byte) = if size == 2 { [0x66] } else { [] };
+    let opcode: Byte = if size == 1 { narrow } else { wide };
+    prefix ++ rex(size == 8, RAX, base) ++ [opcode] ++ indirect(reg, base) ++ immediate(offset)
+}
+
+ideal fn store_constant_at(base: Register, offset: Integer, size: Integer, value: Integer) -> list(Byte) {
+    at_memory(0xC6, 0xC7, RAX, base, offset, size) ++ little_endian(value, if size == 8 { 4 } else { size })
+}
+
 ideal fn mov_ri(to: Register, value: Integer) -> list(Byte) {
     let wide = value < 0 || value > 0xFFFFFFFF;
     rex(wide, RAX, to) ++ [Byte::from(0xB8 | (to.code & 7))] ++ little_endian(value, if wide { 8 } else { 4 })

@@ -55,6 +55,17 @@ ideal fn store(from: Register, pointer: Register, offset: Integer, size: Integer
     store_through(pointer, from, size) ++ immediate(offset)
 }
 
+ideal fn store_constant(pointer: Register, offset: Integer, size: Integer, value: Integer) -> list(Byte) {
+    if size == 8 && !is_immediate(value) {
+        return [];
+    }
+    store_constant_at(pointer, offset, size, value)
+}
+
+ideal fn store_frame_constant(offset: Integer, size: Integer, value: Integer) -> list(Byte) {
+    store_constant(RBP, offset, size, value)
+}
+
 ideal fn add_constant(to: Register, from: Register, value: Integer) -> list(Byte) {
     if value == 0 { mov_rr(to, from) } else { lea(to, from, value) }
 }
@@ -100,4 +111,12 @@ ideal fn jump_if_zero(condition: Register, distance: Integer) -> list(Byte) {
 
 ideal fn jump_unless_zero(condition: Register, distance: Integer) -> list(Byte) {
     alu(TEST, condition, condition) ++ jump_on(EQUAL ^ 1, distance)
+}
+
+ideal fn jump_if_zero_at(pointer: Register, offset: Integer, size: Integer, distance: Integer) -> list(Byte) {
+    at_memory(0x80, 0x83, RDI, pointer, offset, size) ++ [0x00] ++ jump_on(EQUAL, distance)
+}
+
+ideal fn jump_unless_zero_at(pointer: Register, offset: Integer, size: Integer, distance: Integer) -> list(Byte) {
+    at_memory(0x80, 0x83, RDI, pointer, offset, size) ++ [0x00] ++ jump_on(EQUAL ^ 1, distance)
 }

@@ -134,6 +134,9 @@ impl Repeats {
             if single && inst.kind == Inst::LOAD && self.stable(inst.pointer.slot) && self.loaded(program.routines.try_index(index).unwrap(), self.reading(inst)) {
                 continue;
             }
+            if single && inst.kind == Inst::COPY && inst.size != 0 && *self.exposed.try_index(inst.from.slot).unwrap() && self.copied(program.routines.try_index(index).unwrap(), inst) {
+                continue;
+            }
             if single && inst.kind == Inst::OP && evaluator.ops.try_index(inst.number).unwrap().fold != 0 {
                 inst = self.folds.folded(evaluator, program, index, inst);
             }
@@ -228,6 +231,24 @@ impl Repeats {
             self.stale += 1;
         }
         self.loads.push(load);
+        false
+    }
+
+    mut method& copied(routine: &Routine, copy: Inst) -> bool {
+        let ty = routine.slots.try_index(copy.to.slot).unwrap().ty;
+        for i in self.stale..self.loads.len {
+            let other = self.loads.index(i);
+            if other.kind == Inst::COPY && other.from.slot == copy.from.slot && other.from.offset == copy.from.offset && other.size == copy.size && routine.slots.try_index(other.to.slot).unwrap().ty == ty {
+                *self.same.try_index(copy.to.slot).unwrap() = other.to.slot;
+                *self.value.try_index(copy.to.slot).unwrap() = other.to.slot;
+                *self.settled.try_index(copy.to.slot).unwrap() = true;
+                return true;
+            }
+        }
+        if self.loads.len - self.stale == RECENT {
+            self.stale += 1;
+        }
+        self.loads.push(copy);
         false
     }
 
