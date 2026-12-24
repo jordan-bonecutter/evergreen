@@ -1,3 +1,4 @@
+use std::zlib::common::bytes::NEAR;
 use std::zlib::common::numbers::Numbers;
 use std::zlib::inflate::step::Step;
 
@@ -6,20 +7,22 @@ const NUMBER = 128;
 type Entry = struct {
     step: Step;
     total: u8;
+} where {
+    fact whole_is_a_step = self.total < NUMBER => self.step.count <= 2 && self.step.run <= 32 && self.step.base >= NEAR;
 };
 
 impl Entry {
     fn numbered(numbers: &Numbers, symbol: usize, before: usize) -> Self {
         let extra = *numbers.extras.try_index(symbol).unwrap();
         let one: u16 = 1;
+        let bits = before as u8 + extra;
+        if bits >= NUMBER {
+            panic("a code of {before} bits has no number of {extra} more");
+        }
         Self {
             step: Step { low: (one << extra as u16) - 1, base: *numbers.bases.try_index(symbol).unwrap(), before: before as u16, count: symbol as u8, run: 0 },
-            total: before as u8 + extra,
+            total: NUMBER + bits,
         }
-    }
-
-    method& numbers_only() -> Self {
-        Self { step: self.step, total: NUMBER + self.total }
     }
 
     fn elsewhere() -> Self {
@@ -46,7 +49,7 @@ impl Entry {
         self.total == 0
     }
 
-    method& is_whole() -> bool {
+    method& is_whole() -> bool ensures result <=> self.total < NUMBER {
         self.total < NUMBER
     }
 

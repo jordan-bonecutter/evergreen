@@ -1,6 +1,6 @@
+use std::zlib::common::bytes::NEAR;
 use std::zlib::common::code::Code;
 use std::zlib::inflate::entry::Entry;
-use std::zlib::inflate::entry::NUMBER;
 use std::zlib::common::numbers::Numbers;
 use std::zlib::inflate::run::Run;
 use std::zlib::inflate::step::Step;
@@ -42,7 +42,7 @@ impl Table {
             for k in *self.code.first.try_index(self.bits).unwrap() as usize..*self.code.first.try_index(self.bits + 1).unwrap() as usize {
                 let symbol = *self.code.sorted.try_index(k).unwrap() as usize;
                 if symbol < numbers.count() {
-                    *self.entries.try_index(*self.code.words.try_index(k).unwrap() as usize).unwrap() = Entry::numbered(numbers, symbol, self.bits).numbers_only();
+                    *self.entries.try_index(*self.code.words.try_index(k).unwrap() as usize).unwrap() = Entry::numbered(numbers, symbol, self.bits);
                 }
             }
         }
@@ -60,7 +60,7 @@ impl Table {
     method& number(numbers: &Numbers, word: u64) -> Option(Entry) {
         let entry = *self.entries.try_index(self.place(word)).unwrap();
         if entry.is_number() {
-            return Option(Entry)::some(Entry { step: entry.step, total: entry.total - NUMBER });
+            return Option(Entry)::some(entry);
         }
         let coded = self.code.find(word);
         if coded.is_none() || coded.symbol >= numbers.count() {
@@ -84,7 +84,7 @@ impl Table {
             if 256 < symbol && symbol < 286 {
                 let at = *self.code.words.try_index(k).unwrap() as usize;
                 let entry = Entry::numbered(lengths, symbol - 257, bits);
-                *self.entries.try_index(at).unwrap() = entry.numbers_only();
+                *self.entries.try_index(at).unwrap() = entry;
                 add_short_runs(runs, &entry, at, bits);
             }
         }
@@ -109,12 +109,12 @@ impl Table {
             let symbol = *back.sorted.try_index(j).unwrap() as usize;
             if symbol < distances.count() {
                 let entry = Entry::numbered(distances, symbol, bits);
-                if entry.step.base < run.bytes as u16 {
+                if entry.step.base < run.bytes as u16 || entry.step.base < NEAR as u16 || run.bytes > 32 {
                     return;
                 }
                 let at = run.word as usize + ((*back.words.try_index(j).unwrap() as usize) << run.bits as usize);
                 let step = Step { low: entry.step.low, base: entry.step.base, before: entry.step.before, count: 0, run: run.bytes };
-                *self.entries.try_index(at).unwrap() = Entry { step: step, total: entry.total };
+                *self.entries.try_index(at).unwrap() = Entry { step: step, total: entry.number_bits() as u8 };
             }
         }
     }
@@ -125,7 +125,7 @@ fn add_short_runs(runs: &mut Vec(Run), entry: &Entry, at: usize, bits: usize) {
     while extra <= entry.step.low && entry.step.base + extra <= SHORT && runs.len() < SHORT {
         runs.push(Run {
             word: at as u32 + ((extra as u32) << bits as u32),
-            bits: entry.total,
+            bits: entry.number_bits() as u8,
             bytes: (entry.step.base + extra) as u8,
         });
         extra += 1;

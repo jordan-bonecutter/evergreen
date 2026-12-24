@@ -1987,6 +1987,99 @@ impl Lowering {
         true
     }
 
+    method& room(ty: usize) -> usize {
+        let info = self.evaluator.types.all.try_index(ty).unwrap();
+        self.sole(if info.kind == TypeInfo::ARRAY_HEAD { info.of } else { ty })
+    }
+
+    method& rehouses(found: usize, want: usize) -> bool {
+        if self.kind(found) != TypeInfo::OWNED || self.kind(want) != TypeInfo::OWNED {
+            return false;
+        }
+        let from = self.pointee(found);
+        let to = self.pointee(want);
+        from != to && (to == self.sole(from) || (self.room(to) != 0 && (from == self.sole(to) || self.room(from) != 0)))
+    }
+
+    mut method& width(ty: usize, at: usize) -> Operand {
+        if !self.evaluator.tainted(ty) {
+            return self.constant(Value::count(self.size(ty, at)), at);
+        }
+        let answer = self.temp(self.known.word, at);
+        self.emit(Inst::ask(answer.place, builtin::SIZE_OF, ty), answer.ty, at);
+        answer
+    }
+
+    mut method& held(count: Option(Operand), ty: usize, at: usize) -> Operand {
+        let each = self.width(self.room(ty), at);
+        if count.is_some() { self.related(MUL, count.unwrap(), each, at) } else { each }
+    }
+
+    mut method& rehouse(value: Operand, target: usize, annotation: usize, at: usize) -> Operand {
+        let from = self.pointee(value.ty);
+        let to = self.pointee(target);
+        if self.ghost {
+            self.fail(at, "a proof cannot change what memory is owned as");
+        }
+        let changed = self.temp(target, at);
+        if to == self.sole(from) {
+            self.narrow(self.deref(value, at), to, at);
+            self.store(changed, value, at);
+            return changed;
+        }
+        if from == self.sole(to) {
+            self.store(changed, value, at);
+            self.label(self.deref(changed, at), from, at);
+            return changed;
+        }
+        if !self.machine_has("UNALIGNED", at) {
+            self.fail(at, "this machine reads a `{self.show(self.room(to))}` only where it is aligned, and nothing says this memory is");
+        }
+        let run = self.kind(from) == TypeInfo::ARRAY_HEAD;
+        let runs = self.kind(to) == TypeInfo::ARRAY_HEAD;
+        let stated = if runs { self.length(annotation) } else { NONE };
+        let bytes = runs && !self.evaluator.tainted(to) && self.size(self.room(to), at) == 1;
+        if runs && stated == NONE && !bytes && self.trusted {
+            self.store(changed, value, at);
+            return changed;
+        }
+        if runs && stated == NONE && !bytes {
+            self.fail(at, "this cast must say how many `{self.show(self.room(to))}` the memory holds: `owned(array_head({self.show(self.room(to))} | (), n: ideal count))`");
+        }
+        self.insts.push(Inst::mark(Inst::GHOST));
+        self.ghost = true;
+        let had = self.held(if run { Option(Operand)::some(self.measure(value, at)) } else { Option(Operand)::none() }, from, at);
+        let fits = self.related(LE, had, self.constant(Value::count(usize::MAX >> ((size_of(usize) - self.evaluator.types.pointer_size) * 8)), at), at);
+        self.emit(Inst::claim(fits.place, Inst::GIVEN), fits.ty, at);
+        let count = if stated == NONE { Option(Operand)::none() } else { Option(Operand)::some(self.expr(stated, 0)) };
+        if count.is_some() && !self.numeric(count.unwrap().ty, at) {
+            self.fail(at, "a length is a number, not a `{self.show(count.unwrap().ty)}`");
+        }
+        if runs && stated == NONE {
+            count = Option(Operand)::some(had);
+        } else {
+            let exact = self.related(EQ, had, self.held(count, to, at), at);
+            self.emit(Inst::claim(exact.place, Inst::WIDE), exact.ty, at);
+            if count.is_some() {
+                let counted = self.related(LE, self.constant(Value::count(0), at), count.unwrap(), at);
+                self.emit(Inst::claim(counted.place, Inst::WIDE), counted.ty, at);
+            }
+        }
+        self.insts.push(Inst::mark(Inst::REAL));
+        self.ghost = false;
+        self.store(changed, value, at);
+        self.insts.push(Inst::mark(Inst::GHOST));
+        self.ghost = true;
+        self.emit(Inst::about(Inst::REHOUSE, changed, self.evaluator.types.unit), target, at);
+        if runs {
+            let given = self.related(EQ, self.measure(changed, at), count.unwrap(), at);
+            self.emit(Inst::claim(given.place, Inst::GIVEN), given.ty, at);
+        }
+        self.insts.push(Inst::mark(Inst::REAL));
+        self.ghost = false;
+        changed
+    }
+
     method& relaxed(found: usize, want: usize) -> bool {
         let from = self.evaluator.types.all.try_index(found).unwrap();
         let to = self.evaluator.types.all.try_index(want).unwrap();
@@ -3226,6 +3319,9 @@ impl Lowering {
         let same = self.pointee(value.ty) == self.pointee(target);
         let pooled = same && self.kind(value.ty) == TypeInfo::OWNED && self.kind(target) == TypeInfo::SHARED;
         let united = same && self.kind(value.ty) == TypeInfo::SHARED && self.kind(target) == TypeInfo::OWNED;
+        if self.rehouses(value.ty, target) {
+            return self.rehouse(value, target, cast.target, at);
+        }
         let checked = self.viewed(value, target, at) || inward || self.is_member(value.ty, target) || self.relaxed(value.ty, target) || (lent && same) || pooled || united || self.widens(value.ty, target) || self.widens(target, value.ty);
         if !checked && !self.trusted {
             self.fail(at, "nothing checks a cast from `{self.show(value.ty)}` to `{self.show(target)}`, so it needs a `by \{trustme\}` function");
