@@ -2859,6 +2859,7 @@ impl Lowering {
 
     mut method& inferred(template: usize, receiver: Operand, first: usize, arguments: usize, at: usize) -> Operand {
         let generics = self.evaluator.tree.declarations.try_index(self.evaluator.functions.try_index(template).unwrap().declaration).unwrap().parameters;
+        let bounds = self.evaluator.tree.declarations.try_index(self.evaluator.functions.try_index(template).unwrap().declaration).unwrap().bounds;
         let parameters = self.evaluator.tree.declarations.try_index(self.evaluator.templated(template).unwrap()).unwrap().parameters;
         let count = self.evaluator.tree.count(arguments);
         let wanted = self.evaluator.tree.count(parameters) - first;
@@ -2886,12 +2887,12 @@ impl Lowering {
         }
         for i in 0..plain {
             let waits = self.evaluator.tree.nodes.try_index(self.evaluator.binding(arguments, i).value).unwrap().kind == NUMBER && self.evaluator.unsettled(self.evaluator.binding(parameters, first + i).value, scope, generics);
-            self.operands.push(if waits { self.nothing } else { self.inferring(arguments, parameters, i, first, scope, generics) });
+            self.operands.push(if waits { self.nothing } else { self.inferring(arguments, parameters, i, first, scope, generics, bounds) });
         }
         self.evaluator.settle(template, scope);
         for i in 0..plain {
             if self.evaluator.tree.nodes.try_index(self.evaluator.binding(arguments, i).value).unwrap().kind == NUMBER && self.operands.try_index(base + i).unwrap().ty == self.nothing.ty {
-                let operand = self.inferring(arguments, parameters, i, first, scope, generics);
+                let operand = self.inferring(arguments, parameters, i, first, scope, generics, bounds);
                 *self.operands.try_index(base + i).unwrap() = operand;
             }
         }
@@ -2903,11 +2904,55 @@ impl Lowering {
         self.call(function, wanted + first, at)
     }
 
-    mut method& inferring(arguments: usize, parameters: usize, index: usize, first: usize, scope: usize, generics: usize) -> Operand {
+    mut method& inferring(arguments: usize, parameters: usize, index: usize, first: usize, scope: usize, generics: usize, bounds: usize) -> Operand {
         let value = self.evaluator.binding(arguments, index).value;
         let annotation = self.evaluator.binding(parameters, first + index).value;
         let want = self.evaluator.hoped(annotation, scope, generics);
-        self.learned(self.expr(value, want), want, annotation, self.evaluator.at(value), scope, generics)
+        let at = self.evaluator.at(value);
+        let lazy = want == 0 && self.evaluator.tree.nodes.try_index(value).unwrap().kind == FORMAT && self.deferred(annotation, bounds, scope, generics);
+        let operand = if lazy { self.builder(value, at) } else { self.expr(value, want) };
+        self.learned(operand, want, annotation, at, scope, generics)
+    }
+
+    mut method& deferred(annotation: usize, bounds: usize, scope: usize, generics: usize) -> bool {
+        let found = *self.evaluator.tree.nodes.try_index(annotation).unwrap();
+        let position = if found.kind == NAME { self.evaluator.position(generics, Named::of(&found).name) } else { Option(usize)::none() };
+        if position.is_none() || position.unwrap() >= self.evaluator.tree.count(bounds) {
+            return false;
+        }
+        let wanted = self.evaluator.as_type(self.prelude("IntoString", found.at), found.at);
+        let own = self.evaluator.tree.item(bounds, position.unwrap());
+        for i in 0..self.evaluator.tree.count(own) {
+            let bound = self.evaluator.tree.item(own, i);
+            if self.evaluator.tree.nodes.try_index(bound).unwrap().kind == NAME && self.evaluator.type_at(bound, scope) == wanted {
+                return true;
+            }
+        }
+        false
+    }
+
+    mut method& prelude(name: str, at: usize) -> Value {
+        let found = self.evaluator.member(self.evaluator.prelude_scope(at), name, at);
+        if found.is_none() {
+            self.fail(at, "the prelude has no `{name}`");
+        }
+        self.evaluator.plain(found.unwrap(), at)
+    }
+
+    mut method& builder(node: usize, at: usize) -> Operand {
+        let format = self.evaluator.tree.expect(node, FORMAT);
+        let pieces = Items::of(&format).items;
+        let string = self.evaluator.tree.known(self.known.string, at);
+        let sink = self.evaluator.tree.lent(string, true, at);
+        let declaration = self.evaluator.tree.writer(pieces, sink, at);
+        let function = Function { declaration: declaration };
+        let write = if self.catches(declaration) { self.closure(function, node, at) } else { self.expr(self.evaluator.tree.add(Node { kind: FUNCTION, at: at, payload: function }), 0) };
+        self.evaluator.pending.push(Value::of_type(write.ty));
+        let ty = self.evaluator.as_type(self.evaluator.call(self.prelude("StringBuilder", at).id(), 1, at), at);
+        let result = self.temp(ty, at);
+        self.store(result.part(write.ty, 0), write, at);
+        self.insts.push(Inst::built(result.place, self.slots.try_index(result.place.slot).unwrap().size));
+        result
     }
 
     mut method& learned(operand: Operand, want: usize, annotation: usize, at: usize, scope: usize, generics: usize) -> Operand {

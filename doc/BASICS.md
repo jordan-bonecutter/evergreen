@@ -835,9 +835,24 @@ receiver as needed.
 String)` on each hole. Write `\{` for a brace. A literal without holes is a
 `str`, and a `String` where one is wanted: a `let` or argument of that type,
 an `if` whose other arm has holes (`if c { "none" } else { "{x}" }`), or
-`"text" as String`. `panic` takes a `String`, so `if !o.present {
-panic("no {x}"); }` before `o.unwrap()` gives a formatted message; `expect`
-and `abort` take a `str`.
+`"text" as String`.
+
+`panic` and `expect` take any `M: IntoString` (`into_string() -> String`): a
+`str`, a `String`, or a literal with holes, which is there a `StringBuilder`
+and not a `String`. A literal with holes is a `StringBuilder` only as the
+argument of a parameter whose type is a type parameter bound by `IntoString`
+that nothing else has told yet; everywhere else it is the `String` it was.
+`o.expect("no user {id}")` formats nothing and allocates nothing unless `o`
+is empty.
+
+A `StringBuilder<F>` holds `fn(to: &mut String)`, the closure that writes the
+pieces, so it is a closure in everything (see `doc/LAMBDAS.md`): a hole is
+evaluated when `into_string` runs, not where the literal stands; a local a
+hole names is moved in when it is not named again, copied when it is `Copy`
+and only read, and borrowed otherwise, and the builder lives no longer than
+what it borrows; a hole cannot move a local out. Its type has no name: a
+function takes one as `M: IntoString` and returns one with `-> infer`.
+`abort` takes a `str`.
 
 ## main
 
@@ -861,6 +876,7 @@ fn main() -> Result<(), String> {
 |--------|-------|
 | `std::str` | `str`: borrowed bytes. `len`, `slice` and `after` (proven bounds), `try_slice`, `try_after`, `find`, `find_str`, `cut`, `trim`, `split`, `split_str`, `lines`, `starts_with`, `==`, `<`, `hash`; `until(text, stops)`, `same_ignoring_case`, `is_digit`, `is_space`, `hex_value` |
 | `std::string` | `String`, which is `String<Global>`: owned, growable. `push`, `push_str`, `as_str`; `String<A>::new_in(alloc)` in another allocator |
+| `std::into_string`, `std::string_builder` | `IntoString`: `into_string() -> String`, implemented by `str`, `String` and `StringBuilder<F>`, what a literal with holes is where an `M: IntoString` is asked for (see Statements). `panic`, `Option::expect` and `Result::expect` take one |
 | `std::option` | `Option<T>`: `some`, `none`, `is_some`, `unwrap`, `expect`, `or`, `map(f)`, `and_then(f)`, `or_else(f)`, `or_with(f)`, `ok_or(error)` (a `Result`), `take`, and `get()` where `present`: a `&T` to the payload, writable when the `Option` is (`get().push(x)`, `*o.get() += 1`) |
 | `std::vec` | `Vec<T>`, which is `Vec<T, Global>`; `Vec<T, A>` for another `Allocator`, made with `new_in(alloc)` or `with_capacity_in(capacity, alloc)`. `filled`, `push`, `pop`, `v[i]`, `last`, `insert`, `remove`, `swap`, `sort`, `sort_descending`, `sort_by(less)`, `sort_by_key(key)` (stable radix sort on a `u64` key, for `Copy` items), `binary_search`, `sum`, `iter`, `copy`, `dedup`, `==`, `hash`. `Vec<T>::leak()` gives up the vector for a `Leaked<T>`, the owner of its items with no `drop`, and `Vec<T>::adopt(kept)` takes one back; `part()` does the same and leaves the vector empty. `Leaked<u8>::as_str()` lends the bytes. See `doc/ALLOCATORS.md`, "Leaking" |
 | `std::search` | `partition_point(T, Key, before)`: a binary search of a `Vec(T)` for the first item that is not `before` a key; `partition_point_in(T, A, Key, before)` for a `Vec<T, A>` |
