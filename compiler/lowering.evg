@@ -372,6 +372,9 @@ impl Lowering {
         if shown == self.result && info.is_perfect() {
             known.constant = self.evaluator.types.lent(info.of, TypeInfo::CONSTANT);
             known.mutable = self.evaluator.types.lent(info.of, TypeInfo::MUTABLE);
+        } else if shown == self.result {
+            known.constant = self.evaluator.variant(shown, TypeInfo::CONSTANT);
+            known.mutable = self.evaluator.variant(shown, TypeInfo::MUTABLE);
         }
         self.evaluator.functions.try_index(id).unwrap().signature = Option(Signature)::some(known);
         let room = padded(self.size(self.result, at));
@@ -410,7 +413,7 @@ impl Lowering {
         for i in 0..self.evaluator.tree.count(only) {
             let fixed = self.evaluator.tree.item(only, i);
             let claim = self.evaluator.pledged(fixed);
-            if claim == 0 || !self.evaluator.stands(fixed, self.evaluator.scopes.all.try_index(scope).unwrap().parent) {
+            if claim == 0 || !self.evaluator.stands(fixed, ty) {
                 continue;
             }
             let wanted = self.evaluator.type_at(claim, scope);
@@ -2025,10 +2028,10 @@ impl Lowering {
             for i in 0..self.evaluator.tree.count(only) {
                 let fixed = self.evaluator.tree.item(only, i);
                 let some = if self.evaluator.tree.nodes.try_index(self.evaluator.tree.item(fixed, 1)).unwrap().kind == NAME { self.evaluator.abstract(declaration, scope, fixed) } else { made };
-                let narrow = if some.kind == Value::TYPE { self.evaluator.narrowed(some.id()) } else { 0 };
                 let table = self.evaluator.scopes.table(&self.evaluator.tree, self.evaluator.tree.item(fixed, 0), false);
-                while narrow != 0 && self.evaluator.scopes.all.try_index(narrow).unwrap().table != table {
-                    narrow = self.evaluator.scopes.all.try_index(narrow).unwrap().parent;
+                let narrow = if some.kind == Value::TYPE { self.tabled(self.evaluator.narrowed(some.id()), table) } else { 0 };
+                if narrow == 0 && some.kind == Value::TYPE {
+                    narrow = self.tabled(self.evaluator.narrowed(self.evaluator.variant(some.id(), TypeInfo::MUTABLE)), table);
                 }
                 if narrow != 0 {
                     self.sweep(narrow);
@@ -2036,6 +2039,14 @@ impl Lowering {
             }
         }
         self.used = used;
+    }
+
+    method& tabled(scope: usize, table: usize) -> usize {
+        let narrow = scope;
+        while narrow != 0 && self.evaluator.scopes.all.try_index(narrow).unwrap().table != table {
+            narrow = self.evaluator.scopes.all.try_index(narrow).unwrap().parent;
+        }
+        narrow
     }
 
     mut method& once(trait: usize) {
@@ -2363,13 +2374,36 @@ impl Lowering {
         if to.kind == TypeInfo::UNION {
             return self.evaluator.types.has_member(want, found);
         }
+        if from.kind == TypeInfo::STRUCT {
+            return from.root != 0 && from.root == self.evaluator.types.root(want) && from.grant() > to.grant();
+        }
         from.kind == TypeInfo::REF && to.kind == TypeInfo::REF && from.grant() > to.grant() && from.of == to.of
     }
 
     method& lendable(found: usize, want: usize) -> bool {
         let from = self.evaluator.types.all.try_index(found).unwrap();
         let to = self.evaluator.types.all.try_index(want).unwrap();
-        from.kind == TypeInfo::REF && to.is_perfect() && from.of == to.of
+        if from.kind == TypeInfo::STRUCT {
+            return from.root == want;
+        }
+        if from.kind != TypeInfo::REF || to.kind != TypeInfo::REF {
+            return false;
+        }
+        if from.of == to.of {
+            return to.is_perfect();
+        }
+        (to.is_perfect() || from.grant() >= to.grant()) && self.evaluator.types.all.try_index(from.of).unwrap().root == to.of
+    }
+
+    mut method& lease(found: usize, want: usize) -> usize {
+        let from = *self.evaluator.types.all.try_index(found).unwrap();
+        let held = if from.kind == TypeInfo::STRUCT { found } else { from.of };
+        let inner = *self.evaluator.types.all.try_index(held).unwrap();
+        let grant: usize = if from.kind == TypeInfo::REF && self.evaluator.types.all.try_index(want).unwrap().is_perfect() { from.grant() } else { TypeInfo::MUTABLE };
+        if inner.root != 0 {
+            grant = usize::min(grant, inner.grant());
+        }
+        if self.evaluator.carries(held) { usize::min(grant, TypeInfo::PERFECT) } else { grant }
     }
 
     mut method& fits(found: usize, want: usize, at: usize) {
@@ -2500,6 +2534,9 @@ impl Lowering {
 
     mut method& store(target: Operand, value: Operand, at: usize) {
         let size = self.size(value.ty, at);
+        if target.indirect && (self.evaluator.types.all.try_index(target.ty).unwrap().is_perfect() || self.evaluator.holds(target.ty)) {
+            self.fail(at, "a `&T` in a field is given when its struct is built; assigned behind a pointer, it could be one that writes less than its holder says");
+        }
         self.voiced(target.guard, at);
         if target.indirect && !target.mutable {
             if !target.shared {
@@ -2557,7 +2594,7 @@ impl Lowering {
         let behind = self.peek(operand, at);
         let info = self.evaluator.types.all.try_index(operand.ty).unwrap();
         if self.stating && info.kind != TypeInfo::OWNED && !claimed {
-            if operand.indirect || info.kind != TypeInfo::REF || info.mutable || operand.place.slot != self.owner {
+            if operand.indirect || info.kind != TypeInfo::REF || info.grant() != TypeInfo::CONSTANT || operand.place.slot != self.owner {
                 self.fail(at, "a struct's fact reads its own fields, what they own, what one `shared` field points at and what a `&const` field borrows, never through another reference");
             }
             self.lent = true;
@@ -2806,7 +2843,9 @@ impl Lowering {
         for i in 0..count {
             let given = self.operands.try_index(base + i).unwrap().ty;
             if self.lendable(given, self.evaluator.parameter(signature, i)) {
-                grant = usize::min(grant, self.evaluator.types.all.try_index(given).unwrap().grant());
+                grant = usize::min(grant, self.lease(given, self.evaluator.parameter(signature, i)));
+            } else if self.evaluator.carries(given) {
+                grant = usize::min(grant, TypeInfo::PERFECT);
             }
         }
         let returned = signature.result;
@@ -2919,7 +2958,7 @@ impl Lowering {
     mut method& receive(operand: Operand, want: usize, at: usize) -> Option(Operand) {
         let target = self.pointee(want);
         let current = self.unveiled(operand, if target == 0 { want } else { target });
-        while target == 0 || target != current.ty {
+        while target == 0 || (target != current.ty && target != self.evaluator.types.all.try_index(current.ty).unwrap().root) {
             if target == 0 && current.ty == want {
                 return Option(Operand)::some(current);
             }
@@ -2947,11 +2986,12 @@ impl Lowering {
     }
 
     mut method& lending(place: Operand, want: usize) -> usize {
-        if !self.evaluator.types.all.try_index(want).unwrap().is_perfect() {
-            return want;
+        let info = *self.evaluator.types.all.try_index(want).unwrap();
+        if !info.is_perfect() {
+            return if info.kind == TypeInfo::REF && info.of != place.ty { self.evaluator.types.lent(place.ty, info.grant()) } else { want };
         }
         let grant: usize = if place.mutable { TypeInfo::MUTABLE } else if place.perfect { TypeInfo::PERFECT } else { TypeInfo::CONSTANT };
-        self.evaluator.types.lent(self.pointee(want), grant)
+        self.evaluator.types.lent(place.ty, grant)
     }
 
     mut method& receiver(operand: Operand, want: usize, at: usize) -> Operand {
@@ -3280,7 +3320,12 @@ impl Lowering {
 
     mut method& aim(method: usize, receiver: Operand, count: usize, at: usize) -> Signature {
         let signature = self.signature(method, count, at);
-        let this = self.receiver(receiver, self.evaluator.parameter(signature, 0), at);
+        let want = self.evaluator.parameter(signature, 0);
+        let this = self.receiver(receiver, want, at);
+        if self.kind(receiver.ty) != TypeInfo::REF && self.evaluator.types.all.try_index(this.ty).unwrap().mutable && self.evaluator.types.all.try_index(want).unwrap().is_perfect() && signature.mutable != signature.result && self.evaluator.wields(signature.mutable) {
+            this.ty = self.evaluator.types.lent(self.pointee(this.ty), TypeInfo::CONSTANT);
+            this.lent = false;
+        }
         self.operands.push(this);
         signature
     }
@@ -3767,6 +3812,43 @@ impl Lowering {
         changed
     }
 
+    mut method& holder(literal: Literal, base: usize, at: usize) -> Operand {
+        let fields = self.evaluator.fields(base, at);
+        let chosen = self.evaluator.initializers(base, literal.fields, at);
+        let held = self.operands.len;
+        let grant: usize = TypeInfo::MUTABLE;
+        for i in 0..self.evaluator.tree.count(literal.fields) {
+            let initializer = self.evaluator.binding(literal.fields, i);
+            let field = self.evaluator.types.field(fields, *self.evaluator.chosen.try_index(chosen + i).unwrap());
+            let operand = self.settled(self.expr(initializer.value, field.ty), self.evaluator.at(initializer.value));
+            if self.lendable(operand.ty, field.ty) {
+                grant = usize::min(grant, self.lease(operand.ty, field.ty));
+            }
+            self.operands.push(operand);
+        }
+        let ty = self.evaluator.variant(base, grant);
+        let made = self.evaluator.fields(ty, at);
+        let result = self.temp(ty, at);
+        for i in 0..self.evaluator.tree.count(literal.fields) {
+            let within = self.evaluator.at(self.evaluator.binding(literal.fields, i).value);
+            let field = self.evaluator.types.field(made, *self.evaluator.chosen.try_index(chosen + i).unwrap());
+            let operand = *self.operands.try_index(held + i).unwrap();
+            if self.lendable(operand.ty, field.ty) {
+                operand.ty = field.ty;
+            }
+            self.fits(operand.ty, field.ty, within);
+            self.keeps(operand, field.ty, within);
+            self.store(result.part(field.ty, field.offset), operand, within);
+        }
+        self.operands.truncate(held);
+        self.evaluator.chosen.truncate(chosen);
+        self.insts.push(Inst::built(result.place, self.slots.try_index(result.place.slot).unwrap().size));
+        if self.has_facts(ty) {
+            self.about(Inst::HOLD, result, Inst::PROVEN, at);
+        }
+        result
+    }
+
     mut method& converted(from: usize, to: usize, at: usize) {
         if self.kind(from) != TypeInfo::MADE || self.kind(to) != TypeInfo::MADE || (self.numeric(from, at) && self.numeric(to, at)) {
             return;
@@ -3784,6 +3866,9 @@ impl Lowering {
         let ty = self.evaluator.type_at(literal.ty, self.scope);
         if self.kind(ty) != TypeInfo::STRUCT {
             self.fail(at, "`{self.show(ty)}` is not a struct");
+        }
+        if self.evaluator.holds(ty) {
+            return self.holder(literal, ty, at);
         }
         let fields = self.evaluator.fields(ty, at);
         let result = self.temp(ty, at);
@@ -5295,6 +5380,9 @@ impl Lowering {
 
     mut method& each(each: Each, at: usize) {
         let iterable = self.expr(each.iterable, 0);
+        if self.find(iterable.ty, "next", at) == 0 && self.find(iterable.ty, "iter", at) != 0 {
+            iterable = self.send(iterable, "iter", at);
+        }
         self.keeps(iterable, iterable.ty, at);
         let items = self.settled(iterable, at);
         let facts = self.enter_loop();

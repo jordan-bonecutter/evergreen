@@ -539,7 +539,8 @@ the audit.
 ## Facts about what a struct borrows
 
 A struct's fact may read through one of the struct's own `&const` fields,
-one step and no further:
+one step and no further, and never through a `&T` field, which may be a
+`&mut` (`doc/BASICS.md`, "A struct that holds a `&T`"):
 
 ```evg
 prop ascii(bytes, count) = count == 0 || (bytes[count - 1] < 128 && ascii(bytes, count - 1));
