@@ -110,6 +110,10 @@ the day's `evg/main.evg`; "run" is the program on `input.txt`.
 | perf-guard run 24 | a copy of 16 bytes or more through the frame moves 16 bytes at a time through a spare vector register, 32 on x86_64/v3 (e70e5083) | 5,580 | -4.9% on the same source (5,870.9 -> 5,580.5) |
 | perf-guard run 24 | a whole-width copy of a pointer to a local is followed like an offset of zero, except into a local a call writes whole (ad491f11) | 5,593 | 0 on the same source (5,580.5 -> 5,581.1) |
 | perf-guard run 24 | a once-called routine whose one caller is spliced into a loop is spliced with it (ac6b6254) | 5,593 | -0.05% on the same source (5,581.1 -> 5,578.1) |
+| take5 15750d0b | string builders (`"{x}"` where an `IntoString` is wanted), main returns `Result`, number conversion methods, `CallOnce` | 5,727 | |
+| take5 15ba4ee4 | ideal generics over values: `Arena`/`Id`, the borrow checker's areas typed by their collection | 6,182 | +7.9% |
+| take5 f231e270 | perfect references in struct fields | 6,302 | +1.9% |
+| perf-guard run 25 | instances whose arguments differ only in the values their ideal parameters name share one routine; spellings compared without building strings (daa9d696) | 6,213 | -2.1% on the same source (6,345.5 -> 6,213.3) |
 
 Where self-compile went on 2026-12-23, from 6,370 (c0112fd0) to 7,226
 (a20a402e), +13%: today's compiler compiles c0112fd0's source in 5,919,
@@ -989,6 +993,61 @@ with `--check`; the tests stay unchecked. verify takes 39 s.
 Run 24, not reached: day 9 (44 against rustc's 38 per neighbour), the python
 -6 zlib stream (131.8M), `pg23/deadstore.patch`.
 
+Run 25, where ideal generics' +8% went. The run-25 base compiler (f231e270)
+compiles the source before the merge (15750d0b) in 5,800.8M and the merge's
+source (15ba4ee4) in 6,211.1M, +410M: lowering and the borrow check +285M,
+verifying +56M, the optimising passes +47M, emit +23M. `compiler/borrows.evg`
+written with key types is not the cost: it lowers to 8,261 instructions in
+117 routines against 8,254 before. The costs were: (1) a type that names a
+value is spelled with the frame of the function naming it (`self@12.areas.all`),
+so every function in `borrows.evg` that touched `self.loans` made its own
+`Vec<Lent<Home: ..>>`, `Option<&Lent<..>>` and so on, each with its own
+routines: 3,923 routines became 4,844, 2,337 types 5,671, run memo entries
+1,452 to 2,845; (2) the spelling machinery in lowering (spellings are lists of
+byte values: `is_byte`, `push_bytes`, `key_value`, string allocation), which
+made lowering alone 640 -> 774M (+21%) while the lowered code grew 5%
+(125,018 -> 131,227 instructions); (3) the feature's own compiler source:
+the evaluator lowers to 1,905 more instructions and lowering to 2,178 more.
+
+Run 25, sharing (daa9d696). A routine is requested under a key of its
+declaration, every scope around it (table, locals, implementor) and, for a
+type that names a value, its template and arguments, with each frame stamp
+(`@12`, `@12#2`, `~123`, `?4`) renamed in order of first appearance. A
+second function with the same key takes the first one's routine. Sound
+because a proposition cannot read an ideal parameter (lowering refuses it),
+so code and proofs do not depend on the value named, and because only stamps
+are renamed: two arguments that name one value keep one name and the rest of
+each spelling (paths, prefixes) is compared as written, so the body's type
+checks see the same text. 728 routines are shared (4,855 -> 4,127, 181
+keys). Also: `rebased` returns a type that names none of the roots it
+replaces without rebuilding it, `tied`, `resulting` and `names` walk the
+type without collecting spellings, and a run's memo key packs a list of
+bytes eight to a word. Same source 6,345.5 -> 6,213.3M (-2.1%); sharing
+alone was -1.5%, the rest -0.6%. Lowering now 766M. Renaming whole spellings
+(not just stamps) shares 2KB more and is -0.3% more, but makes `x.a` and
+`x.a.b` look unrelated to the key, so it was not taken. Every test, day and
+example compiles byte-identical except `tests/tied_ids` (18,984 -> 18,040
+bytes).
+
+Run 25, programs that use no keys, compilers built from each commit and
+compiling its own std (hello / day 8 / 9 / 10 compile): 1d369263 69.2 /
+180.5 / 214.5 / 169.5; CallOnce 862abb58 69.3 / 180.7 / 214.6 / 169.6;
+15750d0b 69.2 / 180.6 / 214.5 / 169.6; ideal generics 15ba4ee4 69.4 / 181.0
+/ 215.0 / 170.1 (+0.2 to +0.3%); perfect fields f231e270 69.9 / 182.4 /
+216.8 / 171.8 (+0.7 to +1.0%; hello's binary is identical, day 9's differs in
+a few bytes, same size). Day 9 by phase, 15ba4ee4 -> f231e270: lowering and
+borrow check 61.9 -> 63.3M, verifying 82.0 -> 82.3, optimising 25.8 ->
+25.8, emit 45.3 -> 45.4: the cost is in lowering and checking, spread thin
+(no new routine above 0.1% of the compile; `carries`, `lendable` and the
+`each` lookups of `next`/`iter` together under 0.2%). Not cut. The string
+builder cost was not re-measured: commits before 1d369263 no longer compile
+with today's compiler (`as` between numbers), and std's own messages use
+builders, so no program is free of it.
+
+Run 25, not reached: the iterator `Option` flag threading
+(`pg23/threading23.patch`, last measured +7.1M same source, chain 41 per
+item against 39).
+
 ## Days
 
 Compile / run, Evergreen.
@@ -1047,6 +1106,8 @@ Compile / run, Evergreen.
 | perf-guard run 22 | 109 / 1.1 | 168 / 0.4 | 103 / 1.6 | 116 / 11.7 | 167 / 1.4 | 126 / 1.4 | 110 / 0.5 | 186 / 135 | 220 / 38.3 | 176 / 83.0 | 136 / 2.7 | 216 / 3.2 |
 | perf-guard run 23 | 108 / 1.1 | 167 / 0.4 | 103 / 1.6 | 116 / 11.7 | 166 / 1.4 | 125 / 1.4 | 109 / 0.5 | 185 / 135 | 218 / 38.2 | 174 / 82.7 | 135 / 2.7 | 214 / 3.2 |
 | perf-guard run 24 | 105 / 1.1 | 162 / 0.4 | 99 / 1.6 | 111 / 11.7 | 160 / 1.4 | 120 / 1.4 | 105 / 0.5 | 179 / 135 | 210 / 38.2 | 167 / 78.8 | 130 / 2.7 | 206 / 3.1 |
+| take5 f231e270 | 108 / 1.1 | 166 / 0.4 | 103 / 1.6 | 116 / 11.7 | 164 / 1.4 | 125 / 1.4 | 109 / 0.5 | 182 / 135 | 217 / 38.2 | 172 / 78.2 | 134 / 2.7 | 210 / 3.1 |
+| perf-guard run 25 | 108 / 1.1 | 166 / 0.4 | 103 / 1.6 | 116 / 11.7 | 164 / 1.4 | 125 / 1.4 | 109 / 0.5 | 182 / 135 | 217 / 38.2 | 172 / 78.2 | 134 / 2.7 | 210 / 3.1 |
 Day 8 went from 342 to 456 at 33d98d0 on purpose: the branch-free merge
 runs more instructions in fewer cycles (193M against 207M). At 2ef4dc75 it
 sorts with `sort_by_key`, a radix sort: 141M instructions and 67M cycles

@@ -12,6 +12,7 @@ use flow;
 use guard::Guard;
 use notes::Notes;
 use inst::Inst;
+use instance_key::InstanceKey;
 use inst::little_endian;
 use integer::Integer128;
 use loop::Loop;
@@ -127,6 +128,7 @@ type Lowering = struct {
     unsettled: Vec(usize);
     early: Vec(Routine);
     earlier: HashMap(usize, usize);
+    kin: HashMap(str, usize);
 };
 
 impl Lowering {
@@ -229,6 +231,7 @@ impl Lowering {
             unsettled: Vec(usize)::new(),
             early: Vec(Routine)::new(),
             earlier: HashMap(usize, usize)::new(),
+            kin: HashMap(str, usize)::new(),
         }
     }
 
@@ -1152,13 +1155,9 @@ impl Lowering {
     }
 
     mut method& resulting(ty: usize) -> bool {
-        let found = Vec(str)::new();
-        self.evaluator.spellings(ty, &mut found);
-        let any = false;
-        for i in 0..found.len {
-            any = any || found[i] == "result" || found[i].starts_with("result.");
-        }
-        any
+        let roots = Vec(str)::new();
+        roots.push("result");
+        self.evaluator.touched(ty, &roots)
     }
 
     mut method& known_as(text: str) -> str {
@@ -1182,21 +1181,16 @@ impl Lowering {
         any
     }
 
-    method& led(path: str, name: str) -> bool {
-        if !path.starts_with(name) {
-            return false;
-        }
-        path.len == name.len || path.after(name.len).starts_with(".")
-    }
-
     mut method& names(function: usize, parameter: usize) -> bool {
-        let found = self.mentioned(function);
-        let name = self.evaluator.binding(self.evaluator.tree.declarations.try_index(self.evaluator.functions.try_index(function).unwrap().declaration).unwrap().parameters, parameter).name;
-        let named = false;
-        for i in 0..found.len {
-            named = named || self.led(found[i], name);
+        let roots = Vec(str)::new();
+        roots.push(self.evaluator.binding(self.evaluator.tree.declarations.try_index(self.evaluator.functions.try_index(function).unwrap().declaration).unwrap().parameters, parameter).name);
+        let signature = self.evaluator.signature(function);
+        for i in 0..signature.parameters.count {
+            if self.evaluator.touched(self.evaluator.parameter(signature, i), &roots) {
+                return true;
+            }
         }
-        named
+        signature.result != 0 && self.evaluator.touched(signature.result, &roots)
     }
 
     mut method& mentioned(function: usize) -> Vec(str) {
@@ -2133,8 +2127,17 @@ impl Lowering {
                 *self.waiting.try_index(declaration).unwrap() = 0;
                 self.request(general);
             }
-            *self.indexes.try_index(id).unwrap() = Option(usize)::some(self.queue.len);
-            self.queue.push(id);
+            let key = if self.evaluator.ideals == 0 { Option(str)::none() } else { InstanceKey::of(self.evaluator, id) };
+            let kin = if key.is_some() { self.kin.get(&key.unwrap()) } else { Option(&const usize)::none() };
+            if kin.is_some() {
+                *self.indexes.try_index(id).unwrap() = Option(usize)::some(*kin.unwrap());
+            } else {
+                if key.is_some() {
+                    self.kin.insert(key.unwrap(), self.queue.len);
+                }
+                *self.indexes.try_index(id).unwrap() = Option(usize)::some(self.queue.len);
+                self.queue.push(id);
+            }
         }
         self.indexes.try_index(id).unwrap().unwrap()
     }
@@ -3423,11 +3426,12 @@ impl Lowering {
     }
 
     mut method& housed(ty: usize, of: usize, at: usize) -> usize {
-        let holder = if self.holder == 0 || !self.evaluator.tied(ty) { "" } else { self.spelled(self.holder) };
-        self.holder = 0;
         if !self.evaluator.tied(ty) {
+            self.holder = 0;
             return ty;
         }
+        let holder = if self.holder == 0 { "" } else { self.spelled(self.holder) };
+        self.holder = 0;
         let froms = Vec(str)::new();
         let tos = Vec(str)::new();
         froms.push("Self~{of}".leak().as_str());

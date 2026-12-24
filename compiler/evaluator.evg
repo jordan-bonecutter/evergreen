@@ -43,17 +43,6 @@ use value::Value;
 
 const UNUSUAL = 1;
 
-fn after_root(text: str, root: str) -> Option(str) {
-    if !text.starts_with(root) {
-        return Option(str)::none();
-    }
-    let rest = text.after(root.len);
-    if rest.len != 0 && rest[0] != '.' {
-        return Option(str)::none();
-    }
-    Option(str)::some(rest)
-}
-
 type Evaluator = struct {
     sources: Sources;
     tree: Tree;
@@ -2046,10 +2035,94 @@ impl Evaluator {
         if known.is_some() {
             return known.unwrap() != 0;
         }
-        let found = Vec(str)::new();
-        self.spellings(ty, &mut found);
-        self.ties.set(ty, (found.len != 0).into_usize());
-        found.len != 0
+        let any = self.spelt(ty);
+        self.ties.set(ty, any.into_usize());
+        any
+    }
+
+    mut method& spelt(ty: usize) -> bool {
+        let info = *self.types.all.try_index(ty).unwrap();
+        if info.is_pointer() || info.kind == TypeInfo::ARRAY || info.kind == TypeInfo::ARRAY_HEAD {
+            return self.tied(info.of);
+        }
+        if info.kind == TypeInfo::UNION || info.is_tuple() {
+            for i in 0..info.count {
+                if self.tied(*self.types.members.try_index(info.of + i).unwrap()) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        if info.kind != TypeInfo::STRUCT {
+            return false;
+        }
+        let home = self.template_of(ty);
+        let local = if home == 0 { 0 as usize } else { self.scopes.all.try_index(home).unwrap().locals };
+        while local != 0 {
+            let bound = *self.scopes.locals.try_index(local).unwrap();
+            if (bound.value.kind == Value::TYPE && self.tied(bound.value.id())) || self.is_bytes(bound.value) {
+                return true;
+            }
+            local = bound.next;
+        }
+        false
+    }
+
+    mut method& touched(ty: usize, froms: &Vec(str)) -> bool {
+        let info = *self.types.all.try_index(ty).unwrap();
+        if info.is_pointer() || info.kind == TypeInfo::ARRAY || info.kind == TypeInfo::ARRAY_HEAD {
+            return self.touched(info.of, froms);
+        }
+        if info.kind == TypeInfo::UNION || info.is_tuple() {
+            for i in 0..info.count {
+                if self.touched(*self.types.members.try_index(info.of + i).unwrap(), froms) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        if info.kind != TypeInfo::STRUCT || !self.tied(ty) {
+            return false;
+        }
+        let home = self.template_of(ty);
+        let local = if home == 0 { 0 as usize } else { self.scopes.all.try_index(home).unwrap().locals };
+        while local != 0 {
+            let bound = *self.scopes.locals.try_index(local).unwrap();
+            if bound.value.kind == Value::TYPE && self.touched(bound.value.id(), froms) {
+                return true;
+            }
+            if bound.value.kind == Value::LIST && self.rooted_in(bound.value.span(), froms) && self.is_bytes(bound.value) {
+                return true;
+            }
+            local = bound.next;
+        }
+        false
+    }
+
+    method& rooted_in(span: Span, froms: &Vec(str)) -> bool {
+        for i in 0..froms.len {
+            if self.roots(span, froms[i]) {
+                return true;
+            }
+        }
+        false
+    }
+
+    method& roots(span: Span, root: str) -> bool {
+        if span.count < root.len {
+            return false;
+        }
+        for i in 0..root.len {
+            let item = *self.values.try_index(span.start + i).unwrap();
+            if !item.is_byte() || item.number().low != root[i] as u64 {
+                return false;
+            }
+        }
+        if span.count == root.len {
+            return true;
+        }
+        let next = *self.values.try_index(span.start + root.len).unwrap();
+        next.is_byte() && next.number().low == '.' as u64
     }
 
     mut method& spellings(ty: usize, found: &mut Vec(str)) {
@@ -2076,18 +2149,25 @@ impl Evaluator {
     }
 
     mut method& respelled(value: Value, froms: &Vec(str), tos: &Vec(str)) -> Value {
-        let text = self.spelled(value).leak().as_str();
+        let span = value.span();
         for i in 0..froms.len {
-            let rest = after_root(text, froms[i]);
-            if rest.is_some() {
-                return self.list_of("{*tos.try_index(i).unwrap()}{rest.unwrap()}".leak().as_str());
+            if self.roots(span, froms[i]) {
+                let to = *tos.try_index(i).unwrap();
+                let start = self.values.len;
+                for j in 0..to.len {
+                    self.values.push(Value::count(to[j] as usize));
+                }
+                for j in froms[i].len..span.count {
+                    self.values.push(*self.values.try_index(span.start + j).unwrap());
+                }
+                return Value::list(start, self.values.len - start);
             }
         }
         value
     }
 
     mut method& rebased(ty: usize, froms: &Vec(str), tos: &Vec(str), at: usize) -> usize {
-        if !self.tied(ty) {
+        if !self.tied(ty) || !self.touched(ty, froms) {
             return ty;
         }
         let info = *self.types.all.try_index(ty).unwrap();
@@ -2227,6 +2307,28 @@ impl Evaluator {
         text
     }
 
+    mut method& key_bytes(span: Span) -> bool {
+        let mark = self.memo.words.len;
+        self.memo.words.push(usize::MAX);
+        let word: usize = 0;
+        for i in 0..span.count {
+            let item = *self.values.try_index(span.start + i).unwrap();
+            if !item.is_byte() {
+                self.memo.words.truncate(mark);
+                return false;
+            }
+            word = (word << 8) | item.number().low as usize;
+            if i % 8 == 7 {
+                self.memo.words.push(word);
+                word = 0;
+            }
+        }
+        if span.count % 8 != 0 {
+            self.memo.words.push(word);
+        }
+        true
+    }
+
     mut method& key_value(value: Value) -> bool {
         let kind = value.kind;
         self.memo.words.push(kind);
@@ -2248,6 +2350,9 @@ impl Evaluator {
         if kind == Value::LIST {
             let span = value.span();
             self.memo.words.push(span.count);
+            if self.key_bytes(span) {
+                return true;
+            }
             for i in 0..span.count {
                 if !self.key_value(*self.values.try_index(span.start + i).unwrap()) {
                     return false;

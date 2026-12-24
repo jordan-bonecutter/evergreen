@@ -74,7 +74,13 @@ routine for that type as before, when:
 - the routine is not in the abstract instance at all: a `const` member, a
   function literal nobody abstract calls, or anything inside an `ideal fn`.
 
-Routines are still lowered, borrow-checked and emitted for each type.
+Routines are still lowered, borrow-checked and emitted for each type, except
+that instances whose arguments differ only in the values their ideal
+parameters name share one routine: a proposition cannot read an ideal
+parameter, so the code and proofs are the same. The values are compared with
+each frame's stamp renamed in order of first appearance, so
+`Vec<Id<T, In: self@3.all>>` and `Vec<Id<T, In: self@9.all>>` share, and two
+arguments that name one value stay apart from two that name different ones.
 
 The members of an `impl` that fixes an argument (`impl<T> Vec<T, Global>`,
 `impl Pair<u8>`) are not in the abstract instance. Each such `impl` is swept
