@@ -49,6 +49,9 @@ fn lex_range(file: u32, text: &str, from: usize, to: usize) -> Res<Vec<Token>> {
             let length = bytes[at..].iter().position(|byte| !byte.is_ascii_alphanumeric() && *byte != b'_').unwrap_or(bytes.len() - at);
             tokens.push(Token { tok: Tok::Int(number(&text[at..at + length], span)?), span });
             at += length;
+            if bytes.get(at) == Some(&b'.') && bytes.get(at + 1).is_some_and(u8::is_ascii_digit) {
+                at += 1 + bytes[at + 1..].iter().position(|byte| !byte.is_ascii_digit()).unwrap_or(bytes.len() - at - 1);
+            }
         } else if byte == b'"' {
             let (tok, end) = string(file, text, at, to)?;
             tokens.push(Token { tok, span });
