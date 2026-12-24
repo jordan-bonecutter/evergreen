@@ -278,7 +278,7 @@ every test, day and the compiler for aarch64, and runs them when
 
 ### A shared object
 
-`--machine aarch64 --platform aarch64-android/shared/activity` gives
+`--machine aarch64/shared --platform aarch64-android/shared/activity` gives
 `libmain.so` for Android's `NativeActivity`, and `--machine x86_64/shared
 --platform x86_64-linux/shared` an object that `dlopen` loads. C calls into
 it, it calls C, and neither side knows the other is not C.
@@ -292,9 +292,10 @@ adds.
 | File | What it says |
 |------|--------------|
 | `core/shared_object.evg` | the file: ELF headers, `.dynsym`, `.dynstr`, `.hash`, `.rela.dyn`, `.dynamic`, the table of imported addresses, section headers, all from an `Object` of names. No PLT: one `GLOB_DAT` relocation per import, bound when loaded |
-| `machines/aarch64/foreign.evg`, `machines/x86_64/shared/foreign.evg` | the C calling convention, both ways |
+| `machines/aarch64/shared/foreign.evg`, `machines/x86_64/shared/foreign.evg` | the C calling convention, both ways; a plain executable has no `machine::foreign` |
 | `machines/x86_64/shared/roster.evg` | the registers without `r15`, which a shared object keeps for the platform as aarch64 keeps `x28` |
 | `platforms/*/shared/elf.evg`, `host.evg`, `libc.evg` | the `Object`: its name, the libraries it needs, the names it imports and exports |
+| `platforms/*/shared/stack.evg` | `stack_argument(i)` and `stack_float_argument(i)`, raw: only C knows how many it passed |
 | `platforms/*/shared/platform.evg` | `start` is the doors, `header` the file |
 | `platforms/aarch64-android/shared/activity/` | Android's names and the declarations of what `examples/android` and `std::ui::android` call: EGL, GLES2, the input queue, the window, each handle its own one-field type (`EglSurface`, `GlTexture`, `InputQueue`, …) |
 
@@ -303,8 +304,13 @@ is and as `platforms/wasm32-web/dom.evg` declares the browser's:
 
 ```evg
 fn ldexp(value: f64, exponent: i32) -> f64
+    by {trustme}
     = register_op(foreign(imported("ldexp"), "fw"), operands: places("fw"), result: FLOAT, clobbers: CLOBBERED);
 ```
+
+`by {trustme}` says any code may call it: `ldexp` takes two numbers and
+touches nothing else. `qsort` and `strlen` take addresses as numbers, so they
+are raw and only a `by {trustme}` function calls them.
 
 The string has one letter per parameter, `f` for a float and anything else
 for a word. `places` pins each to the register the convention gives it, and
@@ -327,16 +333,16 @@ or `r15` at it and calls `main`. So `main` runs once per call from C:
 fn main() {
     let entry = entered();
     if entry == CREATED {
-        created(argument(0));
+        created(register_argument(0));
     } else if entry == FRAME {
-        frame(argument(1));
+        frame(register_argument(1));
     }
 }
 ```
 
-`machine::foreign` has `entered()`, `argument(i)` (the i-th word, from its
-register or the stack), `float_argument(i)`, `stack_argument(i)`,
-`stack_float_argument(i)`, `answer(word)`, `answer_float(f64)` and
+`machine::foreign` has `entered()`, `register_argument(i)` and
+`float_argument(i)` (the i-th word or float that came in a register, `i`
+proven to be one), `answer(word)`, `answer_float(f64)` and
 `door(n)`, the address of door `n`: a C function pointer that enters `main`
 with `entered() == n`. The record is on the caller's stack, so a door may be
 entered while another is open (C calls back during a call to C:
