@@ -130,14 +130,20 @@ parser as the struct a person would write, the one `std::option` is today:
 
 ```evg
 struct {
-    payload: usize | usize | ();
+    payload: usize | usize | shape(usize | usize);
     tag: u8;
 } where {
     fact tagged = self.tag < 3;
     fact Circle = self.tag == 0 => typeof(self.payload) == usize;
     fact Square = self.tag == 1 => typeof(self.payload) == usize;
+    fact unheld = (self.tag != 0 && self.tag != 1) => typeof(self.payload) == shape(usize | usize);
 }
 ```
+
+The slot of a variant with no payload is room for a payload, empty:
+`shape(P)` of the payloads' union, never `()`. A pattern whose variants all
+carry a payload has no such member (`Result` is `T | E`), and one with no
+payload at all has `payload: ()`.
 
 with, per variant, the members of the contract below (`active` is
 `self.tag == 0`, `take` is `self.payload as usize`, …) and a `drop` that

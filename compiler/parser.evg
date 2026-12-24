@@ -714,8 +714,7 @@ impl Parser {
         if bare == NONE { other } else { self.tree.joined(AND, bare, other, at) }
     }
 
-    mut method& unheld(payload: usize, bare: usize, facts: &mut Vec(usize), at: usize) -> usize {
-        let unit = self.tree.add(Node { kind: UNIT, at: at, payload: () });
+    mut method& unheld(payload: usize, bare: usize, unit: usize, facts: &mut Vec(usize), at: usize) -> usize {
         let member = self.asked("typeof", payload, at);
         facts.push(self.tree.stated("unheld", self.tree.joined(IMPLIES, bare, self.tree.joined(EQ, member, unit, at), at), at));
         let gone = Vec(usize)::new();
@@ -747,7 +746,17 @@ impl Parser {
         let own = self.tree.named("self", at);
         let tag = self.tree.part(own, "tag", at);
         let payload = self.tree.part(own, "payload", at);
-        let held = self.tree.add(Node { kind: UNIT, at: at, payload: () });
+        let held: usize = NONE;
+        let lone = false;
+        for i in 0..payloads.len {
+            let carried = *payloads.try_index(i).unwrap();
+            if carried == NONE {
+                lone = true;
+            } else {
+                held = if held == NONE { carried } else { self.tree.joined(BIT_OR, held, carried, at) };
+            }
+        }
+        let empty = if held == NONE { self.tree.add(Node { kind: UNIT, at: at, payload: () }) } else { self.asked("shape", held, at) };
         let facts = Vec(usize)::new();
         let items = Vec(usize)::new();
         let dropped = Vec(usize)::new();
@@ -761,11 +770,10 @@ impl Parser {
             let carried = *payloads.try_index(i).unwrap();
             let active = self.tree.joined(EQ, tag, self.tree.number(i, here), here);
             let parameters = Vec(usize)::new();
-            let given = self.tree.add(Node { kind: UNIT, at: here, payload: () });
+            let given = empty;
             let take: usize = NONE;
             let get: usize = NONE;
             if carried != NONE {
-                held = self.tree.joined(BIT_OR, held, carried, here);
                 parameters.push(self.tree.bound("payload", carried, here));
                 given = self.tree.named("payload", here);
                 let taker = Vec(usize)::new();
@@ -802,7 +810,7 @@ impl Parser {
         if dropped.len != 0 {
             let dropper = Vec(usize)::new();
             dropper.push(self.own(false, at));
-            let chain = self.unheld(payload, bare, &mut facts, at);
+            let chain = if lone { self.unheld(payload, bare, empty, &mut facts, at) } else { owners.pop(); dropped.pop().unwrap() };
             while dropped.len != 0 {
                 chain = self.tree.add(Node { kind: IF, at: at, payload: If { condition: owners.pop().unwrap(), then: dropped.pop().unwrap(), otherwise: chain } });
             }
@@ -812,7 +820,7 @@ impl Parser {
             items.push(drop);
         }
         let fields = Vec(usize)::new();
-        fields.push(self.tree.bound("payload", held, at));
+        fields.push(self.tree.bound("payload", if held == NONE { empty } else if lone { self.tree.joined(BIT_OR, held, empty, at) } else { held }, at));
         fields.push(self.tree.bound("tag", self.tree.named("u8", at), at));
         self.tree.add(Node { kind: STRUCT, at: at, payload: Body { fields: self.tree.list(&fields), items: self.tree.list(&items), facts: self.tree.list(&facts), traits: Tree::EMPTY, only: Tree::EMPTY } })
     }
