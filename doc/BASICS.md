@@ -839,6 +839,22 @@ an `if` whose other arm has holes (`if c { "none" } else { "{x}" }`), or
 panic("no {x}"); }` before `o.unwrap()` gives a formatted message; `expect`
 and `abort` take a `str`.
 
+## main
+
+`fn main()` exits with 0. `fn main() -> Result<(), String>` may fail: an
+`err` is written to stderr with a newline and the program exits with 1 (on
+wasm32-web the page's `run` rejects). The compiler then enters through
+`std::finish::finish(main)`; a `main` returning anything else is refused:
+`` `fn main` does not implement `Call<(), Result<(), String>>` ``.
+
+```evg
+fn main() -> Result<(), String> {
+    TcpListener::bind(SocketAddr::loopback(0))
+        .map(exchanged)
+        .map_error(fn(error: IoError) -> String { "bind: {error}" })
+}
+```
+
 ## The library
 
 | Module | Holds |
