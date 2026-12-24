@@ -435,20 +435,25 @@ impl Parser {
                 None => own(ExprKind::Unit),
             })
         };
+        let pair = variants.len() == 2;
         let mut body = Body::default();
         let mut declare = |called: String, params: Vec<(String, Expr)>, result: Expr, value: Expr| {
             let block = FnBody::Block(Block { stmts: Vec::new(), tail: Some(Box::new(value)) });
             body.items.push(Rc::new(Item::Fn(Rc::new(FnDecl { name: called, ideal: false, generic: false, params, defaults: Vec::new(), result: Some(result), body: block, span }))));
         };
         for (tag, (variant, payload)) in variants.iter().enumerate() {
-            let number = || own(ExprKind::Int(tag as i128));
+            let number = || own(if pair { ExprKind::Bool(tag == 0) } else { ExprKind::Int(tag as i128) });
             let (params, given) = match payload {
                 Some(start) => (vec![("payload".to_owned(), self.reparse(*start)?)], name("payload")),
                 None => (Vec::new(), empty(self)?),
             };
             let made = ExprKind::Literal(Box::new(name("Self")), vec![("payload".to_owned(), given), ("tag".to_owned(), number())]);
             declare(variant.clone(), params, name("Self"), own(made));
-            let active = ExprKind::Binary(Binary::Eq, Box::new(part("tag")), Box::new(number()));
+            let active = match (pair, tag) {
+                (true, 0) => part("tag").kind,
+                (true, _) => ExprKind::Unary(Unary::Not, Box::new(part("tag"))),
+                _ => ExprKind::Binary(Binary::Eq, Box::new(part("tag")), Box::new(number())),
+            };
             declare(format!("{variant}.is"), vec![("self".to_owned(), lent(name("Self")))], name("bool"), own(active));
             if let Some(start) = payload {
                 let taken = ExprKind::As(Box::new(part("payload")), Box::new(self.reparse(*start)?));
@@ -462,7 +467,7 @@ impl Parser {
             Some(held) => own(ExprKind::Binary(Binary::BitOr, Box::new(held), Box::new(slot))),
             None => slot,
         };
-        body.fields = vec![("payload".to_owned(), payload), ("tag".to_owned(), name("u8"))];
+        body.fields = vec![("payload".to_owned(), payload), ("tag".to_owned(), name(if pair { "bool" } else { "u8" }))];
         Ok(own(ExprKind::Struct(Rc::new(body))))
     }
 

@@ -400,4 +400,4 @@ cuts a glyph, differ by up to 226, and every other pixel by at most 8.
    a pointer out of a `Vec` forgets the `Vec`'s length (so each import has a
    two-line wrapper taking a `str`); `Option::some(x)` promised nothing
    about `value` when `place` was written, so it builds the `Option` as a
-   literal (`some` now ensures `result.value as T == x`).
+   literal (`some` now ensures `(result as Some) == x`).
