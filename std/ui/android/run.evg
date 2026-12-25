@@ -11,6 +11,8 @@ use std::async::future::Future;
 use std::box::Box;
 use std::font::font::Font;
 use std::fs::read_file;
+use std::jni::env::Env;
+use std::jni::vm::Vm;
 use std::ui::android::doors::*;
 use std::ui::android::outside::Outside;
 use std::ui::android::say::say;
@@ -64,7 +66,18 @@ fn created<M: Copy, W: Future, A: App<M> + Outside<W>, F: CallOnce<(), A>>(addre
     let address = keep<Session<M, W, A>>(Box<Session<M, W, A>>::new(Session<M, W, A>::new(stage, tasks.unwrap())).leak());
     activity.instance = address;
     if address != 0 {
-        held<Session<M, W, A>>(address).start(address);
+        let session = held<Session<M, W, A>>(address);
+        let found = Vm::of(activity);
+        if found is Some {
+            let vm = found.unwrap();
+            vm.with(fn(env: &const Env) {
+                let this = env.activity(activity);
+                if this is Some {
+                    session.stage.app.created(vm, env, this.get());
+                }
+            });
+        }
+        session.start(address);
     }
     say("created\0");
 }

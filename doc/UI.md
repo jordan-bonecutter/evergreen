@@ -358,6 +358,7 @@ and scissors offset to it, and touches taken back into it.
 
 | `Outside<W>` | |
 |---|---|
+| `created(vm, env, activity)` | once, when the activity is made and before the first work and listens: JNI to set up; Java reaches the app only through a descriptor it listens to, never by calling into Evergreen |
 | `work() -> Option(W)` | work an update started; asked after every update until none, each run to its message |
 | `listens() -> Vec<isize>` | descriptors the model listens to, asked after every update |
 | `heard(descriptor)` | one of them is readable; an update with no message |
