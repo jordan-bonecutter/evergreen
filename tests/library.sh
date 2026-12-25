@@ -23,13 +23,13 @@ library() {
 		find "$PWD/machines/$1" -maxdepth 1 -name '*.evg'
 	} | sort -u | grep -Ev "$3" | xargs "$EVG" --library --root "$PWD" --machine "$1" --platform "$2"
 }
-library x86_64 x86_64-linux "/std/ui/|$JNI|$WIDE"
-library x86_64/v3 x86_64-linux "/std/ui/|$JNI"
-library x86_64/shared x86_64-linux/shared "/std/ui/|$JNI|$WIDE"
-library aarch64 android/aarch64 "/std/ui/|$JNI|$ACTIVITY|$WIDE"
-library aarch64/shared android/aarch64/shared/native_activity "/std/ui/|$WIDE"
-library x86_64/shared android/x86_64/shared/native_activity "/std/ui/|$WIDE"
-library wasm32 wasm32-wasi "/std/ui/|$JNI|$LINUX|$WIDE"
+library x86_64 x86_64-linux "/std/(ui|html)/|$JNI|$WIDE"
+library x86_64/v3 x86_64-linux "/std/(ui|html)/|$JNI"
+library x86_64/shared x86_64-linux/shared "/std/(ui|html)/|$JNI|$WIDE"
+library aarch64 android/aarch64 "/std/(ui|html)/|$JNI|$ACTIVITY|$WIDE"
+library aarch64/shared android/aarch64/shared/native_activity "/std/(ui|html)/|$WIDE"
+library x86_64/shared android/x86_64/shared/native_activity "/std/(ui|html)/|$WIDE"
+library wasm32 wasm32-wasi "/std/(ui|html)/|$JNI|$LINUX|$WIDE"
 library wasm32 wasm32-web "/std/(env|fs)\.evg$|/std/ui/(android|gles)/|$JNI|$LINUX|$WIDE"
 root=build/untyped
 rm -rf "$root"

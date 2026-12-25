@@ -277,7 +277,7 @@ Some` where they borrowed the field.
 
 | | Before | After |
 |---|---|---|
-| `examples/ui/{shuffle,stopwatch,todo}/message.evg` | 54 lines | 11 |
+| `examples/html/{shuffle,stopwatch,todo}/message.evg` | 54 lines | 11 |
 | the three `update`s that read them | 47 | 53, each a `match` that covers every message |
 | `std/async/step.evg`, `either.evg` | 68 | 2 |
 | `std/async/one_of.evg` | 40 | 20 |
