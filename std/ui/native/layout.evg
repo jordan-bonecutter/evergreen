@@ -109,7 +109,7 @@ fn measure<M: Copy>(
 	let bottom = folded<M>(top, &mut folded);
 	boxes.push(Placed {
 		rect: Rect::EMPTY,
-		text: Rect::EMPTY,
+		content: Rect::EMPTY,
 		width: Option<f32>::None(),
 		height: Option<f32>::None(),
 		margin: folded.margin,
@@ -117,7 +117,6 @@ fn measure<M: Copy>(
 		paint: folded.paint,
 		radius: folded.radius,
 		clip: folded.has(CLIP),
-		spills: false,
 		fade: folded.fade,
 		end: 0,
 		first: first,
@@ -129,7 +128,7 @@ fn measure<M: Copy>(
 			let face = FaceSize::of(faces.index(words.style.face), words.style.size);
 			let text = shaped(words, face, faces, advances, glyphs);
 			let slot = boxes.try_index(index).unwrap();
-			slot.text = text;
+			slot.content = text;
 			slot.count = glyphs.len - first;
 			slot.sized = face;
 			text
@@ -137,9 +136,12 @@ fn measure<M: Copy>(
 		Icon(symbol) => sized(symbol.get().size, symbol.get().size),
 		_ => arranged<M>(bottom, faces, advances, boxes, glyphs),
 	};
-	let below = if bottom.inside() is Some && !folded.has(GROW) { index + 1 } else { index };
-	let inner = boxes.try_index(below).unwrap();
-	let (inner_width, inner_height) = (inner.width, inner.height);
+	let (inner_width, inner_height) = if folded.has(GROW) || bottom.inside() is None {
+		(Option<f32>::None(), Option<f32>::None())
+	} else {
+		let inner = boxes.try_index(index + 1).unwrap();
+		(inner.width, inner.height)
+	};
 	let slot = boxes.try_index(index).unwrap();
 	slot.width = if folded.has(WIDTH) {
 		Option<f32>::Some(folded.width)
@@ -218,16 +220,19 @@ fn place<M: Copy>(top: &Node<M>, index: usize, offered: Rect, boxes: &mut Vec<Pl
 	};
 	let inner = rect.inset(slot.margin);
 	slot.rect = rect;
-	slot.text = Rect { x: inner.x, y: inner.y, width: slot.text.width, height: slot.text.height };
+	slot.content = Rect {
+		x: inner.x,
+		y: inner.y,
+		width: slot.content.width,
+		height: slot.content.height,
+	};
 	let bottom = bottom<M>(top);
 	match &bottom.body {
 		Row(row) => {
 			lined<M>(true, row.line, &row.children, index, inner, boxes);
-			spilt(index, boxes);
 		}
 		Column(column) => {
 			lined<M>(false, column.line, &column.children, index, inner, boxes);
-			spilt(index, boxes);
 		}
 		Element(element) => {
 			lined<M>(
@@ -238,19 +243,14 @@ fn place<M: Copy>(top: &Node<M>, index: usize, offered: Rect, boxes: &mut Vec<Pl
 				inner,
 				boxes,
 			);
-			spilt(index, boxes);
 		}
 		Stack(stack) => {
 			stacked<M>(stack.place, &stack.children, index, inner, boxes);
-			spilt(index, boxes);
 		}
-		Text(words) => {
-			let text = boxes.try_index(index).unwrap();
-			text.spills = !rect.holds(&text.text);
-		}
+		Text(words) => {}
 		Icon(symbol) => {
 			let icon = boxes.try_index(index).unwrap();
-			icon.text = Rect {
+			icon.content = Rect {
 				x: inner.x,
 				y: inner.y,
 				width: symbol.get().size,
@@ -261,22 +261,9 @@ fn place<M: Copy>(top: &Node<M>, index: usize, offered: Rect, boxes: &mut Vec<Pl
 			let inside = bottom.inside();
 			if inside is Some {
 				place<M>(inside.unwrap(), index + 1, inner, boxes);
-				spilt(index, boxes);
 			}
 		}
 	}
-}
-
-fn spilt(index: usize, boxes: &mut Vec<Placed>) {
-	let slot = boxes.try_index(index).unwrap();
-	let (spills, rect, end) = (slot.spills, slot.rect, slot.end);
-	let at = index + 1;
-	while !spills && at < end {
-		let child = boxes.try_index(at).unwrap();
-		spills = !rect.holds(&child.rect) || child.spills && !child.clip;
-		at = child.end;
-	}
-	boxes.try_index(index).unwrap().spills = spills;
 }
 
 fn sized_at(boxes: &Vec<Placed>, at: usize) -> (Rect, usize) {

@@ -341,17 +341,17 @@ it needs. `Node<M>`'s `body` is one of:
 
 | Body | Holds | Its box | CSS |
 |---|---|---|---|
-| `Row`, `Column` | `Line { gap, along, across }`, children | the children in a line, `gap` between; `along` places them when none grows, `across` across it (`Stretch` fills a child that is not a `Width` or `Height` that way) | `display:flex`, `flex-direction`, `gap`, `justify-content`, `align-items` |
+| `Row`, `Column` | `Line { gap, along, across }`, children | the children in a line, `gap` between; `along` places them when none grows, `across` across it (`Stretch` stretches a child that does not fix that side and places one that does at the start) | `display:flex`, `flex-direction`, `gap`, `justify-content`, `align-items` |
 | `Stack` | `Place { across, down }`, children | every child on the whole box, later ones on top, placed by `across` and `down` | `display:grid`, `justify-items`, `align-items`; each child `grid-area:1/1` |
 | `Text` | a `String`, `TextStyle { face, size, colour, tracking }` | one line, measured with the face; drawn at the box's top left | `white-space:pre`, `color`, `font-size`, `letter-spacing`, `font-family`, `font-weight` |
 | `Icon` | an `Icon`, its size and colour | size by size | an `svg` of `1em` |
 | `Margin` | `Edges { top, right, bottom, left }` (`Edges::all(8.0)`), one inside | the inside and the edges around it | `padding` |
 | `Width`, `Height` | pixels, one inside | that size on its axis, at the start of the box it is given | `width`, `height` |
-| `Grow` | one inside | an equal share of what a `Row` or `Column` has left over, when it is that line's child; elsewhere nothing | `flex:1 1 0; min-width:0; min-height:0` |
+| `Grow` | one inside | an equal share of what a `Row` or `Column` has left over, when it is that line's child; elsewhere nothing; either way a `Width` or `Height` inside it fixes only what is inside it, not the `Grow` | `flex:1 1 0; min-width:0; min-height:0` |
 | `Background` | a `Paint`, one inside | the box it is given | `background` |
 | `Clip` | a corner radius, one inside | the box it is given; what is inside is cut at it, and a `Background` directly inside has its corners | `overflow:hidden`, `border-radius` |
 | `Offset` | `Shift { x, y }`, one inside | drawn and hit that far away; layout does not move | `transform:translate(x,y)` |
-| `Opacity` | 0 to 1, one inside | drawn at that alpha | `opacity` |
+| `Opacity` | 0 to 1, one inside | drawn at that alpha: natively multiplied into each of its quads, so where two overlap the lower shows through, unlike CSS, which fades the drawn group | `opacity` |
 | `Element` | `Element { tag, attributes, text, children }` | natively the children in a column; its text is drawn only on the web | none: the page's CSS styles it |
 
 There is no padding: space inside a background is a margin inside it,
@@ -406,11 +406,13 @@ is one DOM element with `box-sizing:border-box` and the CSS of what it holds,
 and a fixed side is written as `width` or `height` on every element whose box
 it fixes. One with an `on_click` gets `role="button"` and `tabindex="0"`. An
 `Element` writes no CSS and never joins. `tests/ui_folding.evg` lays out
-every pair of wrappers in both orders and prints the boxes beside the CSS.
+every pair of wrappers in both orders natively and prints each box with its paint, corner radius, clip and fade, then the draws' scissors where a clip cuts an icon, a text or an offset child, where it cuts nothing, and `Grow` outside a line.
 
 `Clip` natively scissors to the box's rectangle and rounds the `Background`
-of its own element; on the web the rounded corners cut everything inside. A batch changes its scissor only for a quad that crosses
-the clip, so a clip that cuts nothing costs no draw.
+of its own element; on the web the rounded corners cut everything inside.
+The batch gives each quad the scissor of only the clips its drawn shape
+crosses (a fill's shape, not its one-pixel anti-aliased edge), so a clip
+that cuts nothing costs no draw.
 
 On the web a `Stack`'s children, and every element inside a stack, are
 written with `pointer-events:auto` when they take a press and
@@ -457,7 +459,7 @@ it: a static file per weight, or one variable file parsed once and varied
 per weight with `font.varied(&axes)` (`wght`), each its own `Loaded`. A file
 that is missing or does not parse is the app's to skip.
 
-- **Resolved once a node.** `Layout::run` turns each styled node's `Face`
+- **Resolved once a node.** `Layout::run` turns each text's `Face`
   into an index into the table (0 is the platform font), comparing weight
   and then family, and keeps it with the size as a `FaceSize` in the node's
   `Placed`; the display list, its `Run`s and the batch use only the index,

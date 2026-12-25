@@ -25,6 +25,8 @@ type Batch = struct {
 	indices: Vec<u16>;
 	draws: Vec<Draw>;
 	clips: Vec<Rect>;
+	cuts: Vec<Rect>;
+	screen: Rect;
 	fades: Vec<f32>;
 };
 
@@ -50,6 +52,8 @@ impl Batch {
 			indices: Vec<u16>::new(),
 			draws: Vec<Draw>::new(),
 			clips: Vec<Rect>::new(),
+			cuts: Vec<Rect>::new(),
+			screen: Rect::EMPTY,
 			fades: Vec<f32>::new(),
 		}
 	}
@@ -85,7 +89,9 @@ impl Batch {
 		self.indices.clear();
 		self.draws.clear();
 		self.clips.clear();
-		self.clips.push(Rect { x: 0.0, y: 0.0, width: width, height: height });
+		self.cuts.clear();
+		self.screen = Rect { x: 0.0, y: 0.0, width: width, height: height };
+		self.clips.push(self.screen);
 		self.fades.clear();
 		self.fades.push(1.0);
 		let fitted = true;
@@ -106,10 +112,12 @@ impl Batch {
 				Clip(rect) => {
 					let inner = self.clips.last().meet(&rect);
 					self.clips.push(inner);
+					self.cuts.push(rect);
 				}
 				Unclip => {
 					if self.clips.len > 1 {
 						self.clips.pop();
+						self.cuts.pop();
 					}
 				}
 				Fade(opacity) => {
@@ -227,17 +235,26 @@ impl Batch {
 		if !quad.rect.meets(&clip) {
 			return;
 		}
+		let scissor = self.screen;
+		if self.cuts.len > 0 {
+			let seen = quad.rect.meet(&quad.shape);
+			for cut in self.cuts.iter() {
+				if !cut.holds(&seen) {
+					scissor = scissor.meet(cut);
+				}
+			}
+		}
 		let fresh = self.draws.len == 0;
 		if !fresh {
 			let last = self.draws.last();
 			fresh = last.texture != texture
-				|| last.clip != clip
+				|| last.clip != scissor
 				|| self.vertices.len - last.base > MOST_VERTICES;
 		}
 		if fresh {
 			self.draws.push(Draw {
 				texture: texture,
-				clip: clip,
+				clip: scissor,
 				base: self.vertices.len,
 				first: self.indices.len,
 				count: 0,

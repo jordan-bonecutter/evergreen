@@ -3,13 +3,20 @@ use std::ui::align::Align;
 use std::ui::colour::Colour;
 use std::ui::css::written;
 use std::ui::edges::Edges;
+use std::ui::face::Face;
 use std::ui::icon::Icon;
 use std::ui::line::Line;
+use std::ui::native::batch::Batch;
+use std::ui::native::display_list::DisplayList;
 use std::ui::native::faces::Faces;
+use std::ui::native::glyphs::Glyphs;
 use std::ui::native::layout::Layout;
 use std::ui::native::loaded::Loaded;
+use std::ui::native::stage::MOST;
 use std::ui::node::Node;
 use std::ui::paint::Paint;
+use std::ui::place::Place;
+use std::ui::text_style::TextStyle;
 
 const NAMES = "margin width height background clip offset opacity grow";
 const DOT = Icon { fill: "M0 0h10v10H0z", line: "", stroke: 0.0, view: 10.0, x: 0.0, y: 0.0 };
@@ -148,6 +155,25 @@ fn rect(to: &mut String, x: f32, y: f32, width: f32, height: f32) {
 	written(to, height);
 }
 
+fn boxes(to: &mut String, layout: &Layout) {
+	for at in 1..layout.boxes.len {
+		let placed = layout.boxes.try_index(at).unwrap();
+		rect(to, placed.rect.x, placed.rect.y, placed.rect.width, placed.rect.height);
+		if !(placed.paint is Clear) {
+			to.push_str(" painted");
+		}
+		if placed.clip {
+			to.push_str(" clip ");
+			written(to, placed.radius);
+		}
+		if placed.fade < 1.0 {
+			to.push_str(" fade ");
+			written(to, placed.fade);
+		}
+		to.push(';');
+	}
+}
+
 fn case(first: usize, second: usize, faces: &mut Faces, layout: &mut Layout) -> String {
 	let item = wrapped(wrapped(Html::icon(DOT, 10.0, Colour::BLACK), first), second);
 	let page = Html::row(
@@ -160,14 +186,36 @@ fn case(first: usize, second: usize, faces: &mut Faces, layout: &mut Layout) -> 
 	text.push_str(" in ");
 	text.push_str(name(second));
 	text.push_str(":");
-	for at in 1..layout.boxes.len {
-		let placed = *layout.boxes.try_index(at).unwrap();
-		rect(&mut text, placed.rect.x, placed.rect.y, placed.rect.width, placed.rect.height);
-	}
+	boxes(&mut text, layout);
 	text.push_str(" icon");
 	let last = *layout.boxes.last();
-	rect(&mut text, last.text.x, last.text.y, last.text.width, last.text.height);
+	rect(&mut text, last.content.x, last.content.y, last.content.width, last.content.height);
 	text
+}
+
+fn scissors(title: str, page: &Html, faces: &mut Faces, layout: &mut Layout) {
+	layout.run<usize>(page, faces, 100.0, 60.0);
+	let list = DisplayList::new();
+	list.build<usize>(page, layout, faces);
+	let batch = Batch::new();
+	let glyphs = Glyphs::new(512);
+	batch.build(&list, faces, &mut glyphs, 100.0, 60.0, MOST);
+	let text = String::new();
+	text.push_str(title);
+	text.push(':');
+	boxes(&mut text, layout);
+	text.push_str(" draws");
+	for draw in batch.draws.iter() {
+		rect(&mut text, draw.clip.x, draw.clip.y, draw.clip.width, draw.clip.height);
+	}
+	print("{text}\n");
+}
+
+fn lined(child: Html) -> Html {
+	Html::row(
+		Line { gap: 0.0, along: Align::Start(), across: Align::Start() },
+		Vec<Html>::new().with(child),
+	)
 }
 
 fn main() {
@@ -180,4 +228,58 @@ fn main() {
 			}
 		}
 	}
+	let dot = Html::icon(DOT, 10.0, Colour::BLACK);
+	let words = TextStyle {
+		face: Face::PLATFORM,
+		size: 16.0,
+		colour: Colour::BLACK,
+		tracking: 0.0,
+	};
+	scissors(
+		"an icon wider than its clip",
+		&lined(Html::icon(DOT, 10.0, Colour::BLACK).width(4.0).clip(0.0)),
+		&mut faces,
+		&mut layout,
+	);
+	scissors(
+		"a text wider than its clip",
+		&lined(Html::text("AAAA", words).width(5.0).clip(0.0)),
+		&mut faces,
+		&mut layout,
+	);
+	scissors(
+		"a child offset out of its clip",
+		&lined(
+			Html::stack(
+				Place { across: Align::Start(), down: Align::Start() },
+				Vec<Html>::new().with(Html::icon(DOT, 10.0, Colour::BLACK).offset(30.0, 0.0)),
+			)
+				.width(10.0)
+				.clip(0.0)
+		),
+		&mut faces,
+		&mut layout,
+	);
+	scissors("a clip that cuts nothing", &lined(dot.clip(0.0)), &mut faces, &mut layout);
+	scissors(
+		"grow in a stack is nothing",
+		&Html::stack(
+			Place { across: Align::Start(), down: Align::Start() },
+			Vec<Html>::new().with(Html::icon(DOT, 10.0, Colour::BLACK).grow()),
+		),
+		&mut faces,
+		&mut layout,
+	);
+	scissors(
+		"grow at the root is nothing",
+		&Html::icon(DOT, 10.0, Colour::BLACK).width(20.0).grow(),
+		&mut faces,
+		&mut layout,
+	);
+	scissors(
+		"grow under opacity is nothing",
+		&lined(Html::icon(DOT, 10.0, Colour::BLACK).width(20.0).grow().opacity(0.5)),
+		&mut faces,
+		&mut layout,
+	);
 }
