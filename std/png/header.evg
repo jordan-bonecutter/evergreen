@@ -2,6 +2,8 @@ use std::image::format::Format;
 use std::image::image::Image;
 use std::png::big::append;
 use std::png::big::load;
+use std::out_of_range::OutOfRange;
+use std::result::Result;
 
 const LARGEST = 0x7fffffff;
 
@@ -97,15 +99,16 @@ impl Header {
 		(columns * (self.depth.into_usize() * self.samples()) + 7) / 8
 	}
 
-	method& eight(sample: u16) -> u8 {
+	method& eight(sample: u16) -> Result<u8, OutOfRange> {
 		if self.depth == 16 {
-			return (sample >> 8).into_u8_trunc();
+			return Result<u8, OutOfRange>::Ok((sample >> 8).into_u8_trunc());
 		}
-		if self.depth == 8 {
-			return sample.into_u8_trunc();
+		let small = sample.try_into_u8();
+		if small is Err || self.depth == 8 {
+			return small;
 		}
 		let scale: u8 = if self.depth == 1 { 255 } else if self.depth == 2 { 85 } else { 17 };
-		sample.into_u8_trunc() * scale
+		Result<u8, OutOfRange>::Ok(small.unwrap() * scale)
 	}
 
 	method& format(keyed: bool) -> Format {

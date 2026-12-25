@@ -1,0 +1,296 @@
+use std::video::bits::Bits;
+use std::video::coding::Coding;
+use std::video::kind::*;
+use std::video::motion::in_halves;
+use std::video::motion::vector;
+use std::video::reach::Reach;
+use std::video::reaches::Reaches;
+use std::video::table::length;
+use std::video::table::value;
+use std::video::coefficients::inter_block;
+use std::video::coefficients::intra_block;
+use std::video::context::Context;
+use std::video::frame::Frame;
+use std::video::plane::Plane;
+use std::video::prediction::predict;
+use std::video::sequence::Sequence;
+use std::video::tables::Tables;
+use std::video::transform::reconstruct;
+use std::video::vector::Vector;
+
+fn compensate(
+	frame: &mut Frame,
+	from: &Frame,
+	column: usize,
+	row: usize,
+	motion: Vector,
+	blend: bool,
+)
+	where column < frame.columns && row < frame.rows
+{
+	predict(&from.luma, &mut frame.luma, column * 16, row * 16, 16, motion, blend);
+	let chroma = motion.halved();
+	predict(&from.cb, &mut frame.cb, column * 8, row * 8, 8, chroma, blend);
+	predict(&from.cr, &mut frame.cr, column * 8, row * 8, 8, chroma, blend);
+}
+
+fn place(
+	frame: &mut Frame,
+	column: usize,
+	row: usize,
+	which: usize,
+	block: &array(i16, 64),
+	last: usize,
+	intra: bool,
+)
+	where column < frame.columns && row < frame.rows
+{
+	let right: usize = if which == 1 || which == 3 { 8 } else { 0 };
+	let lower: usize = if which == 2 || which == 3 { 8 } else { 0 };
+	if which < 4 {
+		reconstruct(&mut frame.luma, column * 16 + right, row * 16 + lower, block, last, intra);
+	} else if which == 4 {
+		reconstruct(&mut frame.cb, column * 8, row * 8, block, last, intra);
+	} else {
+		reconstruct(&mut frame.cr, column * 8, row * 8, block, last, intra);
+	}
+}
+
+fn blocks(
+	bits: &mut Bits,
+	tables: &Tables,
+	sequence: &Sequence,
+	context: &mut Context,
+	frame: &mut Frame,
+	column: usize,
+	row: usize,
+	pattern: u32,
+	intra: bool,
+) -> bool
+	where column < frame.columns && row < frame.rows
+{
+	let block: array(i16, 64) = [0; 64];
+	for which in 0..6 {
+		let mask: u32 = 32;
+		if pattern & (mask >> which.into_u32_trunc()) != 0 {
+			let last = if intra {
+				let dc = if which < 4 { &tables.luma_dc } else { &tables.chroma_dc };
+				let component: usize = if which < 4 { 0 } else { which - 3 };
+				intra_block(
+					bits,
+					tables,
+					dc,
+					&mut context.dc[component],
+					context.quantiser,
+					&sequence.intra,
+					&mut block,
+				)
+			} else {
+				inter_block(bits, tables, context.quantiser, &sequence.non_intra, &mut block)
+			};
+			if last is None {
+				return false;
+			}
+			place(frame, column, row, which, &block, (last as Some), intra);
+		}
+	}
+	true
+}
+
+fn predicted(
+	bits: &mut Bits,
+	tables: &Tables,
+	reach: Reach,
+	context: &mut Context,
+	frame: &mut Frame,
+	from: &Frame,
+	column: usize,
+	row: usize,
+	kind: u32,
+) -> bool
+	where column < frame.columns && row < frame.rows
+{
+	let motion = Vector::ZERO;
+	if kind & FORWARD != 0 {
+		let coded = vector(bits, tables, &reach, context.forward);
+		if coded is None {
+			return false;
+		}
+		context.forward = (coded as Some);
+		motion = in_halves(context.forward, &reach);
+	} else {
+		context.forward = Vector::ZERO;
+	}
+	compensate(frame, from, column, row, motion, false);
+	true
+}
+
+fn bidirectional(
+	bits: &mut Bits,
+	tables: &Tables,
+	reaches: Reaches,
+	context: &mut Context,
+	frame: &mut Frame,
+	past: &Frame,
+	future: &Frame,
+	column: usize,
+	row: usize,
+	kind: u32,
+) -> bool
+	where column < frame.columns && row < frame.rows
+{
+	if kind & FORWARD != 0 {
+		let coded = vector(bits, tables, &reaches.forward, context.forward);
+		if coded is None {
+			return false;
+		}
+		context.forward = (coded as Some);
+	}
+	if kind & BACKWARD != 0 {
+		let coded = vector(bits, tables, &reaches.backward, context.backward);
+		if coded is None {
+			return false;
+		}
+		context.backward = (coded as Some);
+	}
+	interpolate(reaches, context, frame, past, future, column, row, kind)
+}
+
+fn interpolate(
+	reaches: Reaches,
+	context: &Context,
+	frame: &mut Frame,
+	past: &Frame,
+	future: &Frame,
+	column: usize,
+	row: usize,
+	kind: u32,
+) -> bool
+	where column < frame.columns && row < frame.rows
+{
+	let forward = kind & FORWARD != 0;
+	let backward = kind & BACKWARD != 0;
+	if forward {
+		compensate(frame, past, column, row, in_halves(context.forward, &reaches.forward), false);
+	}
+	if backward {
+		compensate(
+			frame,
+			future,
+			column,
+			row,
+			in_halves(context.backward, &reaches.backward),
+			forward,
+		);
+	}
+	forward || backward
+}
+
+fn skipped(
+	coding: Coding,
+	context: &mut Context,
+	frame: &mut Frame,
+	past: &Frame,
+	future: &Frame,
+	column: usize,
+	row: usize,
+) -> bool
+	where column < frame.columns && row < frame.rows
+{
+	context.reset_dc();
+	if coding is Predicted {
+		context.forward = Vector::ZERO;
+		compensate(frame, future, column, row, Vector::ZERO, false);
+		return true;
+	}
+	if coding is Bidirectional && context.kind & INTRA == 0 {
+		return interpolate(
+			coding as Bidirectional,
+			context,
+			frame,
+			past,
+			future,
+			column,
+			row,
+			context.kind,
+		);
+	}
+	false
+}
+
+fn macroblock(
+	bits: &mut Bits,
+	tables: &Tables,
+	sequence: &Sequence,
+	coding: Coding,
+	context: &mut Context,
+	frame: &mut Frame,
+	past: &Frame,
+	future: &Frame,
+	column: usize,
+	row: usize,
+) -> bool
+	where column < frame.columns && row < frame.rows
+{
+	bits.top_up();
+	let types = if coding is Intra {
+		&tables.intra_types
+	} else if coding is Predicted {
+		&tables.predicted_types
+	} else {
+		&tables.bidirectional_types
+	};
+	let entry = types.look(bits);
+	if entry == 0 {
+		return false;
+	}
+	bits.skip(length(entry));
+	let kind = value(entry);
+	if kind & QUANT != 0 {
+		let quantiser = bits.read(5).into_i32_trunc();
+		if quantiser == 0 {
+			return false;
+		}
+		context.quantiser = quantiser;
+	}
+	let intra = kind & INTRA != 0;
+	if intra {
+		context.forward = Vector::ZERO;
+		context.backward = Vector::ZERO;
+	} else {
+		context.reset_dc();
+		let moved = if coding is Predicted {
+			predicted(bits, tables, coding as Predicted, context, frame, future, column, row, kind)
+		} else if coding is Bidirectional {
+			bidirectional(
+				bits,
+				tables,
+				coding as Bidirectional,
+				context,
+				frame,
+				past,
+				future,
+				column,
+				row,
+				kind,
+			)
+		} else {
+			false
+		};
+		if !moved {
+			return false;
+		}
+	}
+	context.kind = kind;
+	let pattern: u32 = if intra { 63 } else { 0 };
+	if kind & PATTERN != 0 {
+		bits.top_up();
+		let coded = tables.pattern.look(bits);
+		if coded == 0 {
+			return false;
+		}
+		bits.skip(length(coded));
+		pattern = value(coded);
+	}
+	blocks(bits, tables, sequence, context, frame, column, row, pattern, intra)
+}

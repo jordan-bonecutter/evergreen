@@ -1,0 +1,162 @@
+use std::jpeg::block::ZIGZAG;
+use std::jpeg::memory::store_row;
+use std::video::bits::Bits;
+use std::video::table::Table;
+use std::video::table::length;
+use std::video::table::value;
+use std::video::tables::Tables;
+
+const END_OF_BLOCK: u32 = 64;
+const ESCAPE: u32 = 65;
+
+fn cleared(block: &mut array(i16, 64)) {
+	let zero = u16x8::splat(0);
+	for row in 0..8 {
+		store_row(block, 8 * row, zero);
+	}
+}
+
+fn reconstructed(level: i32, magnitude: i32) -> i16 {
+	let odd: i32 = if magnitude == 0 { 0 } else { (magnitude - 1) | 1 };
+	if level < 0 { (0 - odd.min(2048)).into_i16_trunc() } else { odd.min(2047).into_i16_trunc() }
+}
+
+fn intra_value(level: i32, quantiser: i32, weight: i32) -> i16 {
+	reconstructed(level, (2 * level.abs() * quantiser * weight) >> 4)
+}
+
+fn inter_value(level: i32, quantiser: i32, weight: i32) -> i16 {
+	if level == 0 {
+		return 0;
+	}
+	reconstructed(level, ((2 * level.abs() + 1) * quantiser * weight) >> 4)
+}
+
+fn bounded(value: i32) -> i16 {
+	value.max(-2048).min(2047).into_i16_trunc()
+}
+
+fn escaped(bits: &mut Bits) -> i32 {
+	let first = bits.read(8).into_i32_trunc();
+	if first == 0 {
+		bits.read(8).into_i32_trunc()
+	} else if first == 128 {
+		bits.read(8).into_i32_trunc() - 256
+	} else if first > 128 {
+		first - 256
+	} else {
+		first
+	}
+}
+
+fn dc_difference(bits: &mut Bits, size: u32) -> i32 {
+	if size == 0 || size > 8 {
+		return 0;
+	}
+	let raw = bits.read(size.into_u64()).into_i32_trunc();
+	if raw < 1 << (size - 1).into_i32() { raw - (1 << size.into_i32()) + 1 } else { raw }
+}
+
+fn coefficient(tables: &Tables, bits: &mut Bits) -> u32 {
+	bits.top_up();
+	let entry = tables.short[bits.peek(11).into_usize() & 2047];
+	if entry == 0 {
+		entry = tables.long[bits.peek(17).into_usize() & 1023];
+	}
+	bits.skip(length(entry));
+	entry
+}
+
+fn intra_block(
+	bits: &mut Bits,
+	tables: &Tables,
+	dc: &Table,
+	predictor: &mut i32,
+	quantiser: i32,
+	matrix: &array(u8, 64),
+	block: &mut array(i16, 64),
+) -> Option(usize) {
+	cleared(block);
+	bits.top_up();
+	let size = dc.look(bits);
+	if size == 0 {
+		return Option(usize)::None();
+	}
+	bits.skip(length(size));
+	*predictor = *predictor + dc_difference(bits, value(size)) * 8;
+	block[0] = bounded(*predictor);
+	let last: usize = 0;
+	let at: usize = 1;
+	while true {
+		let entry = coefficient(tables, bits);
+		if entry == 0 {
+			return Option(usize)::None();
+		}
+		let run = value(entry) & 255;
+		if run == END_OF_BLOCK {
+			break;
+		}
+		let level = (value(entry) >> 8).into_u16_trunc().into_i16_trunc().into_i32();
+		if run == ESCAPE {
+			run = bits.read(6);
+			level = escaped(bits);
+		}
+		at += run.into_usize();
+		if at >= 64 {
+			return Option(usize)::None();
+		}
+		let weight = matrix[at].into_i32();
+		block[(ZIGZAG[at] & 63).into_usize()] = intra_value(level, quantiser, weight);
+		last = at;
+		at += 1;
+	}
+	if bits.is_overrun() { Option(usize)::None() } else { Option(usize)::Some(last) }
+}
+
+fn inter_block(
+	bits: &mut Bits,
+	tables: &Tables,
+	quantiser: i32,
+	matrix: &array(u8, 64),
+	block: &mut array(i16, 64),
+) -> Option(usize) {
+	cleared(block);
+	let last: usize = 0;
+	let at: usize = 0;
+	while true {
+		let run: u32 = 0;
+		let level: i32 = 0;
+		bits.top_up();
+		if at == 0 && bits.peek(1) == 1 {
+			level = if bits.peek(2) == 3 { -1 } else { 1 };
+			bits.skip(2);
+		} else {
+			let entry = tables.short[bits.peek(11).into_usize() & 2047];
+			if entry == 0 {
+				entry = tables.long[bits.peek(17).into_usize() & 1023];
+				if entry == 0 {
+					return Option(usize)::None();
+				}
+			}
+			bits.skip(length(entry));
+			run = value(entry) & 255;
+			if run == END_OF_BLOCK {
+				break;
+			}
+			level = (value(entry) >> 8).into_u16_trunc().into_i16_trunc().into_i32();
+			if run == ESCAPE {
+				run = bits.read(6);
+				level = escaped(bits);
+			}
+		}
+		at += run.into_usize();
+		if at >= 64 {
+			return Option(usize)::None();
+		}
+		let weight = matrix[at].into_i32();
+		block[(ZIGZAG[at] & 63).into_usize()] = inter_value(level, quantiser, weight);
+		last = at;
+		at += 1;
+	}
+	if bits.is_overrun() { Option(usize)::None() } else { Option(usize)::Some(last) }
+}

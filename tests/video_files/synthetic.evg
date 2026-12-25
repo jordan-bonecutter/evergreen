@@ -1,0 +1,34 @@
+use std::video::frame::Frame;
+use std::video::plane::Plane;
+
+fn noise(seed: u64) -> u64 {
+	let state = seed * 0x9E3779B97F4A7C15 + 0x632BE59BD9B4E5;
+	state = state ^ (state >> 29);
+	state = state * 0xBF58476D1CE4E5B9;
+	state ^ (state >> 32)
+}
+
+fn paint(plane: &mut Plane, time: usize, scale: usize, base: usize, grain: u64) where scale >= 1 {
+	let width = plane.width.max(1);
+	let box_x = (time * 3) % width;
+	let box_y = (time * 2) % plane.height.max(1);
+	let size = 24 / scale;
+	for at in 0..plane.samples.len {
+		let x = at % width;
+		let y = at / width;
+		let value = base + (x * 2 + y + time * 2) / scale % 96;
+		if x >= box_x && x < box_x + size && y >= box_y && y < box_y + size {
+			value = 200 + (x + y) % 32;
+		}
+		let speck = (noise((at + 7919 * time).into_u64()) % (grain.min(255) + 1)).into_usize();
+		plane.samples[at] = (value + speck).min(255).into_u8_trunc();
+	}
+}
+
+fn synthetic(width: usize, height: usize, time: usize, grain: u64) -> Frame {
+	let frame = Frame::new(width, height).unwrap();
+	paint(&mut frame.luma, time, 1, 40, grain);
+	paint(&mut frame.cb, time, 2, 90, grain / 2);
+	paint(&mut frame.cr, time, 2, 110, grain / 2);
+	frame
+}

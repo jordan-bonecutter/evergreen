@@ -231,7 +231,9 @@ A number changes type with a member named for the type it becomes:
 | On | Members | Gives |
 |---|---|---|
 | integers | `into_u8()` … `into_usize()`, `into_i8()` … `into_isize()` | the same number; the caller proves it fits the type (`where T::MIN <= self && self <= T::MAX`), so widening always passes and `n.into_u8()` needs `n <= 255` known |
-| integers | `into_u8_trunc()` … `into_isize_trunc()` | the low bits, on purpose: a hash, a byte of a word, a signed number read as unsigned |
+| integers | `try_into_u8()` … `try_into_isize()` | `Result<T, OutOfRange>`: `Ok` with the same number when it fits, else `Err` holding the number and the type it missed (`"{e}"` is `300 does not fit u8`); for a number meant to fit that cannot be proven to |
+| integers | `into_u8_trunc()` … `into_isize_trunc()` | the low bits of a narrower type, on purpose: a hash, a byte of a word |
+| integers | `into_u64_bits()`, `into_i64_bits()` … (the same width, the other sign) | the same bits as the other sign: `n` when it fits, else `n + 2^64` (to unsigned) or `n - 2^64` (to signed) |
 | integers | `into_f32()`, `into_f64()` | the nearest float |
 | `bool` | `into_u8()` … `into_isize()` | 1 or 0 |
 | floats | `into_f32()`, `into_f64()` | the nearest float of the other width |
@@ -973,6 +975,7 @@ unsigned lanes, the lowest first. The machine defines them, like the integers.
 | | |
 |---|---|
 | `byte_sums(u8x16) -> u64x2` | the sum of each eight bytes |
+| `byte_distances(u8x16, u8x16) -> u64x2` | the sum of each eight bytes' absolute differences (`psadbw`) |
 | `widen_low(u8x16) -> u16x8`, `widen_high` | the low or the high eight bytes, one to a lane |
 | `pair_products(u16x8, u16x8) -> u32x4` | lanes multiplied as signed numbers, each two products added |
 | `matching(u8x16, u8x16) -> u16` | bit `i` is set where the bytes `i` are equal |
@@ -1220,6 +1223,7 @@ formatting once did.
 | `std::png::png` | `encode(&image) -> Option(String)`, `decode(file) -> Decoded`. Reads every PNG: 1 to 16 bits, palettes, transparency, interlacing; 16-bit samples keep their high byte |
 | `std::jpeg::jpeg` | `decode(file) -> Decoded`: baseline, extended and progressive Huffman JPEG, grey, YCbCr (chroma subsampled by whole factors), RGB, and CMYK or YCCK (YCCK untested: no tool here writes one) converted to RGB as djpeg does, restarts, one or many scans, 8 or 12 bits a sample. A 12-bit file is decoded at 12 bits (32-bit inverse DCT, 16-bit planes) and each sample is shifted down to 8 bits at the end, matching djpeg's 12-bit output shifted right by 4; 12-bit CMYK, arithmetic and lossless files are refused. Chroma is upsampled smoothly and the pixels match libjpeg-turbo's `djpeg -dct int` byte for byte; `decode_replicated(file)` repeats chroma samples instead and matches `djpeg -dct int -nosmooth`. A progressive file whose scans leave coefficients unknown has its blocks smoothed from their neighbours' DC values, as djpeg does |
 | `std::jpeg::encoder` | `encode(&image, quality, halved, coding) -> Encoded`: baseline JPEG, 4:2:0 (`halved`) or 4:4:4, `Coding::STANDARD` or `OPTIMISED` Huffman tables, or `PROGRESSIVE` (libjpeg's default scan script, optimised tables); the same bytes as libjpeg-turbo's `cjpeg -quality q -sample 2x2/1x1 [-optimize | -progressive]`. `Encoded` (`std::image::encoded`) is `Result<String, Error>`: an empty image, one over 65535 a side, or a quality outside 1 to 100 is an `Error`. File bytes go in as a `str` and come out as a `String`, as in `std::png` |
+| `std::video` | MPEG-1 video (ISO/IEC 11172-2), no `trustme`. `decoder::Decoder::new(stream)`: `next()` gives each frame in display order as a `Result<Frame, Error>`, I, P and B pictures; a damaged stream is an `Error`, never a panic, and pictures are at most 4095 by 2800. `encoder::Encoder::new(width, height, settings)`, `push(&frame)`, `finish()`: an elementary stream (`.m1v`) of I and P pictures with motion search; `settings::Settings::constant(quantiser)` or `targeting(bit_rate)`. `frame::Frame`: `luma`, `cb`, `cr` planes (4:2:0, padded to whole macroblocks), `to_yuv()`; `colour::to_image(&frame)` and `from_image(&image)` convert to and from an RGB `Image` (BT.601). See `examples/video` |
 | `std::image::decoded` | `Decoded` is `Result<Image, Error>`; a damaged file is an `Error` (`"{error}"` says what is wrong), never a panic |
 | `std::result` | `Result<T, E>`, a pattern of `Ok(T)` and `Err(E)` (`outcome is Ok`, `match`): `unwrap()` where `self is Ok` is proven, `get()` (a `&T` to the payload, writable when the `Result` is) where it is, `error()` where it is not, `expect(message)`, `or_panic()`, `or`, `map(f)`, `map_error(f)`, `and_then(f)`, `or_else(f)`, `or_with(f)`, `to_option()`; each `f` is a `CallOnce` and the member is the `if` it stands for, with no call left. The payloads may own memory and differ in size |
 | `std::read`, `std::write` | traits: `Read::read(into, room)` fills bytes that are already there, `Write::write(bytes)`, `write_all` |

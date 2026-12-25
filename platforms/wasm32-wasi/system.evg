@@ -17,6 +17,8 @@ const MAY_READ = 2;
 const MAY_WRITE = 64;
 const WORD = 4;
 
+const OVERFLOW: isize = 61;
+
 fn args_sizes_get(count: &mut usize, size: &mut usize) -> isize
 	by {trustme}
 	= stack_op(call(ARGS_SIZES_GET));
@@ -134,7 +136,11 @@ fn write(fd: isize, buffer: &array_head(u8, n: ideal count), count: usize) -> is
 	let source = str { data: buffer, len: count };
 	let written: usize = 0;
 	let error = fd_write(fd, &source, 1, &mut written);
-	if error != 0 { -error } else { written.into_isize_trunc() }
+	if error != 0 {
+		return -error;
+	}
+	let done = written.try_into_isize();
+	if done is Err { -OVERFLOW } else { done.unwrap() }
 }
 
 fn open(path: &const array_head(u8, n: ideal len), len: usize, flags: isize, mode: isize) -> isize
@@ -162,5 +168,9 @@ fn close(fd: isize) -> isize {
 
 fn random(buffer: &mut array_head(u8, n: ideal count), count: usize) -> isize {
 	let error = random_get(buffer, count);
-	if error != 0 { -error } else { count.into_isize_trunc() }
+	if error != 0 {
+		return -error;
+	}
+	let done = count.try_into_isize();
+	if done is Err { -OVERFLOW } else { done.unwrap() }
 }

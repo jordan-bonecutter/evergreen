@@ -84,7 +84,7 @@ fn opened(
 		env,
 		"android/graphics/SurfaceTexture",
 		"(I)V",
-		&Arguments::none().int(texture.name.into_i32_trunc()),
+		&Arguments::none().int(texture.name.into_i32_bits()),
 	);
 	if images is Err {
 		return Result<Held, Thrown>::Err(images.error());
@@ -99,10 +99,17 @@ fn surfaced(
 	width: usize,
 	height: usize,
 ) -> Result<Held, Thrown> {
+	let wide = width.try_into_i32();
+	let high = height.try_into_i32();
+	if wide is Err || high is Err {
+		return Result<Held, Thrown>::Err(
+			Thrown::because("a picture's side does not fit a Java int")
+		);
+	}
 	let sized = images.call_named(
 		"setDefaultBufferSize",
 		"(II)V",
-		&Arguments::none().int(width.into_i32_trunc()).int(height.into_i32_trunc()),
+		&Arguments::none().int(wide.unwrap()).int(high.unwrap()),
 	);
 	if sized is Err {
 		return Result<Held, Thrown>::Err(sized.error());
@@ -212,7 +219,7 @@ fn attached(env: &const Env, held: &Held) -> Option<GlTexture> {
 		.call_named(
 			"attachToGLContext",
 			"(I)V",
-			&Arguments::none().int(texture.name.into_i32_trunc()),
+			&Arguments::none().int(texture.name.into_i32_bits()),
 		);
 	if attaching is Err {
 		gles::delete_texture(texture);

@@ -26,10 +26,11 @@ fn out_of_calendar() -> never {
 impl Timestamp {
 	fn now() -> Self {
 		let nanoseconds = realtime();
-		let read = Timestamp::from_unix(
-			(nanoseconds / 1000000000).into_i64_trunc(),
-			(nanoseconds % 1000000000).into_usize(),
-		);
+		let seconds = (nanoseconds / 1000000000).try_into_i64();
+		if seconds is Err {
+			out_of_calendar();
+		}
+		let read = Timestamp::from_unix(seconds.unwrap(), (nanoseconds % 1000000000).into_usize());
 		if read.is_none() {
 			out_of_calendar();
 		}
@@ -62,9 +63,13 @@ impl Timestamp {
 
 	method& try_add(span: Nanoseconds) -> Option(Timestamp) {
 		let total = self.nanosecond.into_i64() + span.count % SECOND + SECOND;
+		let nanosecond = (total % SECOND).try_into_usize();
+		if nanosecond is Err {
+			return Option(Timestamp)::None();
+		}
 		Timestamp::from_unix(
 			self.seconds + span.count / SECOND + total / SECOND - 1,
-			(total % SECOND).into_usize_trunc(),
+			nanosecond.unwrap(),
 		)
 	}
 
