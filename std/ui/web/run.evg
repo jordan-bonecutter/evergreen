@@ -1,0 +1,57 @@
+use platform::dom::create;
+use platform::dom::insert;
+use platform::dom::set_text;
+use platform::dom::surface;
+use platform::dom::wait;
+use std::font::font::Font;
+use std::ui::app::App;
+use std::ui::face::Face;
+use std::ui::native::faces::Faces;
+use std::ui::native::loaded::Loaded;
+use std::ui::native::stage::Stage;
+use std::ui::web::screen::Screen;
+
+fn shown(text: str) {
+	let tag = "p";
+	create(1, tag.data, tag.len);
+	set_text(1, text.data, text.len);
+	insert(0, 1, 0);
+}
+
+fn loaded(faces: Vec<(Face, Option<String>)>) -> Vec<Loaded> {
+	let found = Vec<Loaded>::new();
+	while faces.len > 0 {
+		let (face, file) = faces.remove(0);
+		let font = file.and_then(Font::parse);
+		if font is Some {
+			found.push(Loaded { face: face, font: font.unwrap() });
+		} else {
+			print("no font for {face.family} {face.weight}\n");
+		}
+	}
+	found
+}
+
+fn run<M: Copy, A: App<M>>(app: A, font: Option<String>, faces: Vec<(Face, Option<String>)>) {
+	let platform = font.and_then(Font::parse);
+	if platform is None {
+		shown(
+			"This page cannot draw: its font could not be fetched or is not a TrueType or OpenType font."
+		);
+		return;
+	}
+	if surface() == 0 {
+		shown("This page cannot draw: the browser gave it no WebGL2 canvas.");
+		return;
+	}
+	let screen = Screen<M, A>::new(
+		Stage<M, A>::new(app, Faces::new(platform.unwrap(), loaded(faces)))
+	);
+	if !screen.drawable() {
+		shown("This page cannot draw: its shaders did not compile.");
+		return;
+	}
+	while true {
+		screen.take(wait());
+	}
+}

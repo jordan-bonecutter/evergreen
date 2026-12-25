@@ -1,0 +1,191 @@
+use platform::dom::frame;
+use platform::dom::timer;
+use std::event_field::field;
+use std::time::instant::Instant;
+use std::ui::app::App;
+use std::ui::drag::Drag;
+use std::ui::event::Event;
+use std::ui::gles::area::Area;
+use std::ui::gles::renderer::Renderer;
+use std::ui::native::stage::Stage;
+use std::ui::node::LONGEST;
+
+type Screen<M: Copy, A: App<M>> = struct {
+	stage: Stage<M, A>;
+	renderer: Option<Renderer>;
+	width: usize;
+	height: usize;
+	fresh: bool;
+	ticks: Vec<(usize, M)>;
+};
+
+fn period<M: Copy>(ticks: &Vec<(usize, M)>, at: usize) -> usize {
+	ticks.try_index(at).map(fn(tick: &(usize, M)) -> usize { tick.0 }).or(0)
+}
+
+fn number(name: str) -> f32 {
+	f32::parse(field(name).as_str()).or(0.0)
+}
+
+fn whole(name: str) -> usize {
+	usize::parse(field(name).as_str()).or(0)
+}
+
+impl<M, A> Screen<M, A> {
+	fn new(stage: Stage<M, A>) -> Self {
+		let screen = Self {
+			stage: stage,
+			renderer: Option<Renderer>::None(),
+			width: 0,
+			height: 0,
+			fresh: false,
+			ticks: Vec<(usize, M)>::new(),
+		};
+		screen.open();
+		screen
+	}
+
+	method& drawable() -> bool {
+		self.renderer is Some
+	}
+
+	mut method& open() {
+		self.renderer = Renderer::new(&mut self.stage.glyphs.atlas);
+		if self.renderer is Some {
+			self.stage.most = self.stage.most.min(self.renderer.get().most);
+		}
+		self.fresh = true;
+		frame();
+	}
+
+	mut method& take(target: usize) {
+		let kind = field("type");
+		if kind == "frame" {
+			self.frame(Instant { nanoseconds: u64::parse(field("now").as_str()).or(0) });
+		} else if kind == "size" {
+			self.width = whole("width");
+			self.height = whole("height");
+			frame();
+		} else if kind == "tick" {
+			self.tick(target);
+		} else if kind == "lost" {
+			self.renderer = Option<Renderer>::None();
+		} else if kind == "restored" {
+			self.open();
+		} else {
+			self.point(kind.as_str());
+		}
+	}
+
+	mut method& frame(now: Instant) {
+		self.stage.answer(self.stage.gestures.frame());
+		self.stage.tick(now);
+		self.draw();
+		if self.renderer is Some && self.stage.animating() {
+			frame();
+		}
+	}
+
+	mut method& draw() {
+		if self.renderer is None || self.width == 0 || self.height == 0 {
+			return;
+		}
+		let changed = self.stage.frame(self.width, self.height);
+		let missing = self.stage.faces.untold();
+		while missing is Some {
+			let face = missing.unwrap();
+			print("no face {face.family} {face.weight}\n");
+			missing = self.stage.faces.untold();
+		}
+		if changed {
+			self.timed();
+		}
+		if self.renderer is None || !changed && !self.fresh {
+			return;
+		}
+		self.fresh = false;
+		self.renderer
+			.get()
+			.draw(
+				&self.stage.batch,
+				&mut self.stage.glyphs.atlas,
+				&self.stage.list.pictures,
+				Area { x: 0, y: 0, width: self.width, height: self.height },
+				self.height,
+			);
+	}
+
+	mut method& timed() {
+		let found = Vec<(usize, M)>::new();
+		self.stage.page.ticking(&mut found);
+		let most = found.len.max(self.ticks.len);
+		for at in 0..most {
+			let now = period(&found, at);
+			if now != period(&self.ticks, at) {
+				timer(at + 1, now);
+			}
+		}
+		self.ticks = found;
+	}
+
+	mut method& tick(target: usize) {
+		if target == 0 {
+			timer(0, 0);
+			self.answer(self.stage.gestures.hold());
+			return;
+		}
+		let found = self.ticks.try_index(target - 1);
+		if found is Some {
+			let message = found.unwrap().1;
+			self.answer(
+				Option<(M, Event)>::Some((message, Event::of(0, "tick", Option<Drag>::None())))
+			);
+		}
+	}
+
+	mut method& point(kind: str) {
+		let pointer = whole("pointerId");
+		let (x, y) = (number("x"), number("y"));
+		if kind == "pointermove" {
+			self.answer(self.stage.gestures.move(pointer, x, y));
+			if self.stage.gestures.moving() {
+				frame();
+			}
+			return;
+		}
+		if kind == "pointercancel" {
+			self.answer(self.stage.gestures.cancel(pointer));
+			return;
+		}
+		if kind == "pointerup" {
+			self.answer(self.stage.gestures.lift(pointer, x, y));
+			return;
+		}
+		if !(field("button") == "0") {
+			return;
+		}
+		let lost = if self.stage.gestures.presses(pointer) {
+			self.stage.gestures.lose()
+		} else {
+			Option<(M, Event)>::None()
+		};
+		if !self.stage.gestures.first() {
+			self.stage.gestures.another();
+			self.answer(lost);
+			return;
+		}
+		let now = Instant::now();
+		self.stage.press(pointer, x, y, now);
+		let due = self.stage.gestures.deadline();
+		if due is Some {
+			timer(0, ((due.unwrap() - now).count / 1000000).max(1).min(LONGEST).into_usize());
+		}
+		self.answer(lost);
+	}
+
+	mut method& answer(told: Option<(M, Event)>) {
+		if self.stage.answer(told) {
+			frame();
+		}
+	}
+}
