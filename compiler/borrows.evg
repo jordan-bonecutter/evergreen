@@ -10,6 +10,7 @@ use level::Level;
 use loan::Loan;
 use passed::Passed;
 use lowering::Lowering;
+use ownership::Ownership;
 use ownership::destructor;
 use place::Place;
 use reason::Reason;
@@ -86,8 +87,6 @@ impl Borrows {
 	const ABSENT = 0;
 	const ALIVE = 1;
 	const DEAD = 2;
-	const OWNS = 1;
-	const LENT = 2;
 	const LAST = 63;
 	const OPERATION = usize::MAX;
 
@@ -978,13 +977,13 @@ impl Borrows {
 	}
 
 	mut method& pointees(from: AreaId<Home: self.areas.all>, bits: usize) {
-		if bits != OWNS {
+		if bits != Ownership::OWNS {
 			self.shelved(from);
 		}
-		if bits & OWNS != 0 {
+		if bits & Ownership::OWNS != 0 {
 			self.planes.push(self.areas.child(from, Areas::OWNED, 0, Areas::WHOLE));
 		}
-		if bits & LENT != 0 && !self.areas.all.try_index(from).unwrap().inner() {
+		if bits & Ownership::LENT != 0 && !self.areas.all.try_index(from).unwrap().inner() {
 			self.planes.push(self.areas.child(from, Areas::BORROWED, 0, Areas::WHOLE));
 		}
 	}
@@ -1336,47 +1335,6 @@ impl Borrows {
 		}
 	}
 
-	mut method& bits(lowering: &mut Lowering, ty: usize, offset: usize) -> usize {
-		let info = *lowering.evaluator.types.all.try_index(ty).unwrap();
-		if info.kind == TypeInfo::OWNED || info.kind == TypeInfo::SHARED {
-			return OWNS;
-		}
-		if info.kind == TypeInfo::REF {
-			return LENT;
-		}
-		if info.kind == TypeInfo::ARRAY {
-			let stride = lowering.evaluator.types.all.try_index(info.of).unwrap().size;
-			if stride != 0 {
-				return self.bits(lowering, info.of, offset % stride);
-			}
-		}
-		let found: usize = 0;
-		if info.kind == TypeInfo::UNION {
-			for i in 0..info.count {
-				found = found
-					| self.bits(
-						lowering,
-						*lowering.evaluator.types.members.try_index(info.of + i).unwrap(),
-						offset,
-					);
-			}
-		}
-		if info.kind == TypeInfo::STRUCT {
-			let fields = lowering.evaluator.fields(ty, 0);
-			for i in 0..fields.count {
-				let field = lowering.evaluator.types.field(fields, i);
-				if field.offset <= offset
-					&& offset
-						< field.offset
-							+ lowering.evaluator.types.all.try_index(field.ty).unwrap().size
-				{
-					found = self.bits(lowering, field.ty, offset - field.offset);
-				}
-			}
-		}
-		found
-	}
-
 	mut method& write(lowering: &mut Lowering, to: Place, size: usize, ty: usize) {
 		if size == 0 {
 			return;
@@ -1513,9 +1471,13 @@ impl Borrows {
 			.unwrap().slots
 			.try_index(place.slot)
 			.unwrap();
-		let bits = self.bits(lowering, slot.ty, place.offset);
+		let bits = lowering.bits(slot.ty, place.offset);
 		let from = self.local(lowering, place, lowering.evaluator.types.pointer_size);
-		let owner: usize = if bits == OWNS { 0 } else { *self.held.try_index(place.slot).unwrap() };
+		let owner: usize = if bits == Ownership::OWNS {
+			0
+		} else {
+			*self.held.try_index(place.slot).unwrap()
+		};
 		while owner != 0 {
 			let holder = self.holders.try_index(owner).unwrap().area;
 			if self.areas.all.try_index(holder).unwrap().depth == 0
@@ -1525,7 +1487,7 @@ impl Borrows {
 			}
 			owner = self.holders.try_index(owner).unwrap().next;
 		}
-		if bits & OWNS != 0 {
+		if bits == Ownership::OWNS {
 			self.found.push(Lent<Home: self.areas.all> {
 				holder: from,
 				origin: self.areas.child(from, Areas::OWNED, 0, Areas::WHOLE),
@@ -1647,7 +1609,13 @@ impl Borrows {
 		if lowering.owning(inst.ty) {
 			self.kill(source, Areas::MOVED, self.areas.none);
 		}
-		if inst.size != 0 && lowering.lends(inst.ty) {
+		if inst.number == Inst::OWNER {
+			self.found.push(Lent<Home: self.areas.all> {
+				holder: target,
+				origin: self.areas.child(source, Areas::OWNED, 0, Areas::WHOLE),
+				dead: false,
+			});
+		} else if inst.size != 0 && lowering.lends(inst.ty) {
 			self.carry(lowering, inst.from, inst.size, inst.ty);
 			for i in mark..self.found.len {
 				self.found.try_index(i).unwrap().holder = self.areas.rebased(
@@ -1717,7 +1685,7 @@ impl Borrows {
 		self.alive(lowering, mark, inst.pointer.slot, inst.at);
 		let real = if inst.number != 0 { inst.number } else { inst.ty };
 		let target = self.local(lowering, inst.to, inst.size);
-		let owns = inst.number != 0 && self.bits(lowering, real, 0) & OWNS != 0;
+		let owns = inst.number != 0 && lowering.bits(real, 0) & Ownership::OWNS != 0;
 		let lends = !owns && inst.size != 0 && lowering.lends(real);
 		for i in mark..count {
 			let from = self.areas.place(
@@ -2714,7 +2682,7 @@ impl Borrows {
 				.unwrap().slots
 				.try_index(holder.slot)
 				.unwrap();
-			if self.bits(lowering, slot.ty, holder.low) & OWNS != 0 {
+			if lowering.bits(slot.ty, holder.low) == Ownership::OWNS {
 				self.found.push(Lent<Home: self.areas.all> {
 					holder: self.areas.none,
 					origin: self.areas.child(from, Areas::OWNED, 0, Areas::WHOLE),

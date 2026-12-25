@@ -23,6 +23,8 @@ impl Ownership {
 	const ARRAYS = 4;
 	const WRITES = 5;
 	const ALIASES = 6;
+	const OWNS = 1;
+	const LENT = 2;
 
 	fn new() -> Self {
 		Self {
@@ -147,6 +149,45 @@ impl Ownership {
 			}
 		}
 		false
+	}
+
+	mut method& bits(evaluator: &mut Evaluator, ty: usize, offset: usize) -> usize {
+		let info = *evaluator.types.all.try_index(ty).unwrap();
+		if info.kind == TypeInfo::OWNED || info.kind == TypeInfo::SHARED {
+			return OWNS;
+		}
+		if info.kind == TypeInfo::REF {
+			return LENT;
+		}
+		if info.kind == TypeInfo::ARRAY {
+			let stride = evaluator.types.all.try_index(info.of).unwrap().size;
+			if stride != 0 {
+				return self.bits(evaluator, info.of, offset % stride);
+			}
+		}
+		let found: usize = 0;
+		if info.kind == TypeInfo::UNION {
+			for i in 0..info.count {
+				found = found
+					| self.bits(
+						evaluator,
+						*evaluator.types.members.try_index(info.of + i).unwrap(),
+						offset,
+					);
+			}
+		}
+		if info.kind == TypeInfo::STRUCT {
+			let fields = evaluator.fields(ty, 0);
+			for i in 0..fields.count {
+				let field = evaluator.types.field(fields, i);
+				if field.offset <= offset
+					&& offset < field.offset + evaluator.types.all.try_index(field.ty).unwrap().size
+				{
+					found = self.bits(evaluator, field.ty, offset - field.offset);
+				}
+			}
+		}
+		found
 	}
 
 	mut method& parts(evaluator: &mut Evaluator, ty: usize, apart: bool, at: usize) -> Span {
