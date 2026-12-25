@@ -19,9 +19,10 @@ export async function run(program, root, host = globalThis) {
         objects.set(number, object);
         return number;
     };
-    const repeats = (last, type, pointerId) => last?.happened.type === type && (type === 'size' || last.happened.pointerId === pointerId);
     const queue = (id, happened) => {
-        if ((happened.type === 'pointermove' || happened.type === 'size') && repeats(events.at(-1), happened.type, happened.pointerId)) events.pop();
+        const last = events.at(-1)?.happened;
+        const { type, pointerId } = happened;
+        if ((type === 'pointermove' || type === 'size') && last?.type === type && last.pointerId === pointerId) events.pop();
         events.push({ id, happened });
         wake?.();
     };
@@ -118,9 +119,9 @@ export async function run(program, root, host = globalThis) {
         surface() {
             canvas = document.createElement('canvas');
             canvas.setAttribute('style', 'display:block;width:100%;height:100%;touch-action:none;user-select:none;-webkit-user-select:none');
-            root.insertBefore(canvas, null);
             gl = canvas.getContext('webgl2', { alpha: false, depth: false, stencil: false, antialias: false });
             if (!gl) return 0;
+            root.insertBefore(canvas, null);
             ['pointerdown', 'pointermove', 'pointerup', 'pointercancel'].forEach((type) => canvas.addEventListener(type, pointed));
             canvas.addEventListener('webglcontextlost', (lost) => {
                 lost.preventDefault();
@@ -181,14 +182,14 @@ export async function run(program, root, host = globalThis) {
             const location = gl.getUniformLocation(objects.get(program), text(at, len));
             return location === null ? -1 : name(location);
         },
-        glUniform1i: (location, value) => gl.uniform1i(objects.get(location) ?? null, value),
-        glUniform1f: (location, value) => gl.uniform1f(objects.get(location) ?? null, float(value)),
-        glUniform2f: (location, x, y) => gl.uniform2f(objects.get(location) ?? null, float(x), float(y)),
+        glUniform1i: (location, value) => gl.uniform1i(objects.get(location), value),
+        glUniform1f: (location, value) => gl.uniform1f(objects.get(location), float(value)),
+        glUniform2f: (location, x, y) => gl.uniform2f(objects.get(location), float(x), float(y)),
         glGenBuffers: (count, at) => store(at, name(gl.createBuffer())),
         glBindBuffer: (target, buffer) => gl.bindBuffer(target, objects.get(buffer)),
         glBufferData: (target, size, at, usage) => gl.bufferData(target, bytes(at, size), usage),
         glEnableVertexAttribArray: (index) => gl.enableVertexAttribArray(index),
-        glVertexAttribPointer: (index, size, kind, normalised, stride, offset) => gl.vertexAttribPointer(index, size, kind, normalised !== 0, stride, offset),
+        glVertexAttribPointer: (index, size, kind, normalised, stride, offset) => gl.vertexAttribPointer(index, size, kind, normalised, stride, offset),
         glDrawElements: (mode, count, kind, offset) => gl.drawElements(mode, count, kind, offset),
         glGenTextures: (count, at) => store(at, name(gl.createTexture())),
         glDeleteTextures(count, at) {

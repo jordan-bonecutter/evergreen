@@ -1,6 +1,5 @@
-use platform::dom::event_field;
-use platform::dom::event_read;
 use platform::dom::frame;
+use std::event_field::field;
 use platform::dom::timer;
 use std::time::instant::Instant;
 use std::ui::app::App;
@@ -9,8 +8,7 @@ use std::ui::event::Event;
 use std::ui::gles::area::Area;
 use std::ui::gles::renderer::Renderer;
 use std::ui::native::stage::Stage;
-
-const LONGEST: i64 = 0x7FFFFFFF;
+use std::ui::node::LONGEST;
 
 type Screen<M: Copy, A: App<M>> = struct {
 	stage: Stage<M, A>;
@@ -21,13 +19,8 @@ type Screen<M: Copy, A: App<M>> = struct {
 	ticks: Vec<(usize, M)>;
 };
 
-fn field(name: str) -> String {
-	let len = event_field(name.data, name.len);
-	let bytes = Vec<u8>::filled(0, len);
-	if len > 0 {
-		event_read(&mut bytes.data[0..len] as &mut array_head(u8), len);
-	}
-	String { bytes: bytes }
+fn period<M: Copy>(ticks: &Vec<(usize, M)>, at: usize) -> usize {
+	ticks.try_index(at).map(fn(tick: &(usize, M)) -> usize { tick.0 }).or(0)
 }
 
 fn number(name: str) -> f32 {
@@ -88,7 +81,7 @@ impl<M, A> Screen<M, A> {
 		self.stage.answer(self.stage.gestures.frame());
 		self.stage.tick(now);
 		self.draw();
-		if self.stage.animating() {
+		if self.renderer is Some && self.stage.animating() {
 			frame();
 		}
 	}
@@ -127,9 +120,8 @@ impl<M, A> Screen<M, A> {
 		self.stage.page.ticking(&mut found);
 		let most = found.len.max(self.ticks.len);
 		for at in 0..most {
-			let now = found.try_index(at).map(fn(tick: &(usize, M)) -> usize { tick.0 }).or(0);
-			let was = self.ticks.try_index(at).map(fn(tick: &(usize, M)) -> usize { tick.0 }).or(0);
-			if now != was {
+			let now = period(&found, at);
+			if now != period(&self.ticks, at) {
 				timer(at + 1, now);
 			}
 		}
@@ -165,11 +157,11 @@ impl<M, A> Screen<M, A> {
 			self.answer(self.stage.gestures.cancel(pointer));
 			return;
 		}
-		if !(field("button") == "0") {
-			return;
-		}
 		if kind == "pointerup" {
 			self.answer(self.stage.gestures.lift(pointer, x, y));
+			return;
+		}
+		if !(field("button") == "0") {
 			return;
 		}
 		let lost = if self.stage.gestures.presses(pointer) {
@@ -186,14 +178,7 @@ impl<M, A> Screen<M, A> {
 		self.stage.press(pointer, x, y, now);
 		let due = self.stage.gestures.deadline();
 		if due is Some {
-			timer(
-				0,
-				((due.unwrap() - now).count / 1000000)
-					.max(1)
-					.min(LONGEST)
-					.into_u32_trunc()
-					.into_usize(),
-			);
+			timer(0, ((due.unwrap() - now).count / 1000000).max(1).min(LONGEST).into_usize());
 		}
 		self.answer(lost);
 	}

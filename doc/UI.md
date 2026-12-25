@@ -1,10 +1,16 @@
 # UI
 
-`std::ui` draws a web page from an Evergreen program compiled to wasm32.
+`std::ui` draws structural containers and leaves with one engine
+everywhere: the tree is laid out, turned into a display list, batched into
+triangles and drawn by the same GLES renderer, natively on a GLES2 device
+such as a car's head unit and on the web into one WebGL2 `<canvas>`.
 
-A page of documents and forms, whose looks come from the page's CSS and
-whose text, inputs and accessibility are the browser's, is written with
-`std::html` instead; see `doc/HTML.md`.
+A page drawn by `std::ui` on the web is pixels: it has **no selectable
+text** and **no screen reader support**, and nothing in it can be found,
+translated or filled in by the browser. Documents and forms, whose text,
+inputs and accessibility are the browser's, are written with `std::html`
+instead; see `doc/HTML.md`. Text input (through a hidden `<input>`) and an
+accessibility tree are planned, not built.
 
 ```evg
 type Html = Node<isize>;
@@ -28,11 +34,12 @@ impl App<isize> for Counter {
                 .with(Html::text("{self.count}", PLAIN))
                 .with(Html::text("+", PLAIN).on_click(1)),
         )
+            .background(Paint::Solid(Colour::WHITE))
     }
 }
 
 fn main() {
-    run(Counter { count: 0 });
+    run(Counter { count: 0 }, fetch("LiberationSans-Regular.ttf"), Vec<(Face, Option<String>)>::new());
 }
 ```
 
@@ -48,17 +55,17 @@ trait App<M: Copy> {
 ```
 
 `view` is a function of the model and nothing else. It returns the whole
-page as a value. `run` compares that value with the one before and sends the
-browser only the differences. A handler is a message, a plain value stored in
-the tree: `on_click(Message::toggle(todo.id))`. When the browser reports the
-click, `run` finds the message, gives it to `update`, and asks for the view
-again.
+page as a value, which is laid out and drawn; nothing of the page before is
+kept but the glyphs already rasterized and the pictures already uploaded. A
+handler is a message, a plain value stored in the tree:
+`on_click(Message::toggle(todo.id))`. When a press ends as a click on that
+node, the message goes to `update` and the view is asked for again.
 
 Why this and not the others, with the language as it is today:
 
 | | What it needs | Verdict |
 |---|---|---|
-| **Model, message, view** (Elm) | a tree of plain values | Chosen. The view is a pure function, a handler is data, and the page can be tested by comparing patches |
+| **Model, message, view** (Elm) | a tree of plain values | Chosen. The view is a pure function, a handler is data, and a page can be tested by the GL calls it makes |
 | **Signals** (Solid, Svelte) | each binding is a closure that outlives the function that made it, stored next to closures of other types | A closure cannot own what it captures, has no type a struct could name, and there is no function pointer to store many kinds in one list |
 | **Immediate mode** (`if ui.button("+") { count += 1; }`) | nothing the language lacks | The shortest code, but the view writes the model while it draws, so it is not a function, every event draws twice, and a list needs `open`/`close` calls kept in step by hand |
 
@@ -71,61 +78,81 @@ What the language makes awkward is in Gaps below.
 
 ## Using it
 
-A program is built for the browser with `--machine wasm32 --platform
-wasm32-web` and loaded by `platforms/wasm32-web/evergreen.mjs`:
+On the web a program is built with `--machine wasm32 --platform wasm32-web`
+and loaded by `platforms/wasm32-web/evergreen.mjs`. Its `main` fetches its
+fonts and calls `std::ui::web::run::run(app, font, faces)`:
+
+```evg
+fn main() {
+    run(
+        Dashboard { chosen: 1, climate: Climate { degrees: 21 }, speed: 88 },
+        fetch("../../examples/ui_native/LiberationSans-Regular.ttf"),
+        Vec<(Face, Option<String>)>::new().with((DISPLAY, fetch("Inter-Bold.ttf"))),
+    );
+}
+```
+
+`font` is the platform font, `Face::PLATFORM`, as the bytes of a TrueType or
+OpenType file; a browser has no system font a page may read. `faces` are
+the app's own, each a `Face` and its file's bytes. Both are what
+`std::fetch::fetch(path)` gives: it waits for a file of the page's own site
+and gives its bytes as an `Option<String>`, empty unless the answer was 2xx.
+A platform font that is missing or does not parse shows a sentence saying
+so on the page in a `<p>`, as does a browser that gives no WebGL2 context or
+shaders that do not compile; nothing is drawn. A face whose file is missing
+or does not parse is printed to the console (`no font for Inter 700`) and
+drawn in the platform font.
+
+The page gives the program an element to fill; `run` puts a `<canvas>` in
+it at 100% of its width and height, so the element is given a size:
 
 ```html
+<base href="../../../build/ui/">
+<style>html, body, main { margin: 0; height: 100%; background: #000; }</style>
 <main></main>
 <script type="module">
-    import { run } from '../../../platforms/wasm32-web/evergreen.mjs';
-    const program = await fetch('../../../build/ui/dashboard.wasm');
+    import { run } from '../../platforms/wasm32-web/evergreen.mjs';
+    const program = await fetch('dashboard.wasm');
     run(await program.arrayBuffer(), document.querySelector('main'));
 </script>
 ```
 
-`bash examples/ui/check.sh $PWD/build/stage2` builds the examples into `build/ui/`.
-Then `python3 -m http.server` in the repository and
+The `<base>` makes the page's relative paths those of the program, as under
+`run.mjs` (Testing), so a font is fetched by the same path in both.
+`run` takes the `program` as an `ArrayBuffer` or a `Response`; a `Response`
+is compiled with `instantiateStreaming`, falling back to `instantiate`.
+
+`bash examples/ui/check.sh $PWD/build/stage2` builds the examples into
+`build/ui/`. Then `python3 -m http.server` in the repository and
 `http://localhost:8000/examples/ui/dashboard/`.
 
 | `Node<M>` | |
 |---|---|
 | `row(line, children)`, `column(line, children)`, `stack(place, children)` | a container; see Elements |
-| `text(text, style)`, `icon(icon, size, colour)` | a leaf |
-| `element(Element::new(tag).attribute(name, value).flag(name, on).text(text).with(child))` | a page's own HTML element, styled by the page's CSS; a property such as `value`, `checked` or `disabled` is set as one |
+| `text(text, style)`, `icon(icon, size, colour)`, `picture(picture, fit)` | a leaf |
 | `.margin(edges)`, `.width(px)`, `.height(px)`, `.grow()`, `.background(paint)`, `.clip(radius)`, `.offset(x, y)`, `.opacity(o)` | a new element around this one; see Elements |
-| `.key(key)` | names it among its siblings, so a list that is reordered or filtered moves its elements and keeps their state |
-| `.on(kind, message)`, `.on_click`, `.on_input`, `.on_change`, `.on_keydown` | the message for an event, an `On` (below) |
+| `.on(kind, message)`, `.on_click(message)` | the message for an event, an `On` (below) |
 | `.on_drag(axis, message)` | the message for each phase of a drag along `Axis::Row()` or `Axis::Column()`; see Gestures |
 | `.on_hold(after, message)` | the message once a press has stayed still for `after`, a `Milliseconds` |
 | `.every(period, message)` | the message again and again while the node is on the page |
 | `.on_frame(message)` | the message at every frame the page draws while the node is on it; see Frames and motion |
-| `.reveal()` | scrolls the element into view when it is made, not when it is kept |
 | `.map(with)` | the same tree with each message passed through `with`, so a part with messages of its own sits in a page of another |
 
 A handler is an `On` and a message beside it: `handlers: Vec<(On, M)>`.
 
-| `On` | the browser's event | native |
-|---|---|---|
-| `Click` | `click` | a tap |
-| `Input` | `input` | |
-| `Change` | `change` | |
-| `Key` | `keydown` | |
-| `Tick` | `tick`, made by `every` | |
-| `Drag(Axis)` | pointer events at the root | touches |
-| `Hold(Milliseconds)` | pointer events at the root and a timer | touches and the `Driven` timer |
-| `Frame` | `requestAnimationFrame`, made by `on_frame` | `AChoreographer` |
+| `On` | made by | web | native |
+|---|---|---|---|
+| `Click` | a press that ends inside the slop | pointer events on the canvas | touches |
+| `Drag(Axis)` | a press that passes the slop | pointer events on the canvas | touches |
+| `Hold(Milliseconds)` | a press that stays inside the slop | pointer events and a timer | touches and the `Driven` timer |
+| `Tick(Milliseconds)` | `every` | a timer | none yet |
+| `Frame` | `on_frame` | `requestAnimationFrame` | `AChoreographer` |
 
-`std::ui::fetch::fetch(path)` waits for a file of the page's own site, as
-`wait` waits for an event, and gives its bytes as an `Option<String>`, empty
-unless the answer was 2xx. `run` takes the `program` as an `ArrayBuffer` or a
-`Response`; a `Response` is compiled with `instantiateStreaming`, falling
-back to `instantiate`.
-
-`Event` is what the browser said: `value`, the text of the element the event
-came from, and `key`, the key of a keyboard event. `drag` is
-`Option<Drag>`, set for a drag's message. `now` is a
+`Event` is `target`, the number of the node in the tree's order (0 for a
+tick or a frame), `kind`, the `On`'s name (`click`, `drag`, `hold`, `tick`,
+`frame`), `drag`, an `Option<Drag>` set for a drag's message, and `now`, a
 `std::time::instant::Instant`: for a frame's message the frame's time, for
-any other when the event was taken.
+any other when the message was made.
 
 ### Frames and motion
 
@@ -136,14 +163,15 @@ once. Natively `now` is the vsync `AChoreographer` gives its callback; on the
 web the `requestAnimationFrame` timestamp; both are on the clock of
 `Instant::now()`.
 
-**Idle is free.** A frame is asked for only while some node of the page
-drawn last has `on_frame`, and natively only while there is a window and a
-surface to draw on. A page without one asks for nothing, so an app animates
-by putting `on_frame` on a node while something moves and leaving it off
-when it settles; the frame after that is the last. On the web a frame asked
-for just before the page lost its last `on_frame` still comes once and finds
-nothing to tell. `tests/ui_frames.evg` checks the stage, the Android stand-in
-and `examples/ui/slide` the platforms.
+**Idle is free.** A frame is asked for only when something changed (a
+message, a resize, a restored context) or while the page drawn last has an
+`on_frame`, and natively only while there is a window and a surface to draw
+on. So an app animates by putting `on_frame` on a node while something
+moves and leaving it off when it settles; the frame after that is the last.
+The first frame after a message that adds an `on_frame` draws the new page;
+its `on_frame` messages start at the frame after. `tests/ui_frames.evg`
+checks the stage, the Android stand-in and `examples/ui/slide` the
+platforms.
 
 `std::ui::motion` is plain data and functions of time, with no platform in
 it (`tests/ui_motion.evg`). A value is never stepped frame by frame: it is
@@ -186,8 +214,9 @@ mut method& fell(now: Instant) {
 ### Gestures
 
 A press ends as exactly one of a click, a hold or a drag, by one recogniser,
-`std::ui::gesture::Gestures<M>`, that both backends feed: pointer events and
-times in, `(M, Event)` out, with no platform in it (`tests/ui_gestures.evg`).
+`std::ui::gesture::Gestures<M>`, that both backends feed with the same hit
+test, `Layout::under` (Touch, below): pointer events and times in, `(M,
+Event)` out, with no platform in it (`tests/ui_gestures.evg`).
 
 - **Down.** Nothing captures. The nodes under the press and their handlers
   are copied, each with its origin then, as `Target`s.
@@ -210,20 +239,12 @@ times in, `(M, Event)` out, with no platform in it (`tests/ui_gestures.evg`).
 - **One pointer.** The first finger down is the press; another neither
   starts nor ends anything, and a press starts again only when all are up.
 
-On the web the root listens for `pointerdown`, `pointermove`, `pointerup`,
-`pointercancel` and `tick` (its own timer for a hold), and a drag that begins
-captures its pointer on the root (`capture`), so it survives its element
-being replaced and a release outside the page still ends it; the browser
-releases the capture with the pointer. A page scaled by a CSS transform gets
-drags in its own untransformed pixels, as on Android: each `Target` keeps
-its node's `scale_x` and `scale_y` beside `left` and `top`, and a `Drag` is
-divided by them, while the slop stays in screen pixels so a small wobble on
-a shrunken page is still a click. Rotation and skew are not undone. Clicks are still the browser's, so keys and
-disabled buttons behave as before, but a pointer's click (`detail` above
-0) after a press that became a hold or a drag, or passed the slop, is
-dropped. A node with `on_drag` is written with `touch-action:pan-y` (rows),
-`pan-x` (columns) or `none` (both), so the browser scrolls only the other
-way, and `user-select:none` with `on_drag` or `on_hold`.
+On the web the canvas listens for `pointerdown`, `pointermove`, `pointerup`
+and `pointercancel`, and captures each pointer pressed on it
+(`setPointerCapture`), so a release outside the page still ends a press. A
+press counts only with the main button (`button` 0). The canvas is
+`touch-action:none`, so the browser neither scrolls nor zooms it. A hold's
+deadline is a timer on node 0.
 
 `type Html = Node<Message>;` saves writing the message type at every element.
 
@@ -241,81 +262,125 @@ builds it straight into its own message type. `map` builds a second tree, a
 `Box` again for every wrapper, so it is for the exception, a tree made
 elsewhere, not for every frame.
 
-## How it runs
+## How it runs on the web
 
-`main` never returns. `run` is a loop: draw, wait for an event, update.
-Waiting is an import that suspends the wasm stack until the browser has an
-event (JavaScript Promise Integration: on in Chrome since 137, Firefox since
-153 and Safari since 27, and in the node `verify.sh` uses; the counter and
-todo examples were run in Firefox 161, Safari was not tried; a browser
-without it cannot run these programs, and none is supported). So the model
-is a local of `main`, there is no global state,
-and nothing is re-entered. Without JSPI the same loop would need the browser
-to call into the program for each event, with the model kept in static memory
-behind a `trustme`.
+`main` never returns. `run` is a loop: wait for an event, act on it. Waiting
+is an import that suspends the wasm stack until the browser has an event
+(JavaScript Promise Integration: on in Chrome since 137, Firefox since 153
+and Safari since 27, and in the node `verify.sh` uses; a browser without it
+cannot run these programs). So the model is a local of `main`, there is no
+global state, and nothing is re-entered.
 
-The glue is 160 lines and knows nothing about the framework. A node is a
-number the program picks; 0 is the element the page is mounted on.
-Consecutive `pointermove`s still queued for one node and pointer are one, the
-latest. A pointer pressed on an element that is removed while it is down is
-captured by the root as `capture` does, so its moves and release still reach
-the page.
+`std::ui::web::screen::Screen` is the web's counterpart of the Android
+`Session`: the platform-free `Stage` (Android, below), a `Renderer`, the
+canvas's size, and the timers of the page's `every`s. A `size` event sets
+the size and asks for a frame; a pointer event goes to the `Gestures` and
+asks for a frame when it told the app something; a `frame` gives the latest
+drag move, then the `on_frame` messages, then draws if the page or the size
+changed, as Android's frame does, and asks for another while the page has
+an `on_frame` and a context to draw with. After a page is laid out, the
+`every`s are found in the tree's order and the `n`th has timer `n + 1`, so
+an `every` keeps its timer while the page around it changes and restarts it
+only when its period changes or an `every` before it comes or goes.
+
+**Pixels.** The canvas's drawing buffer is its CSS size times
+`devicePixelRatio`, read with a `ResizeObserver` on its device-pixel content
+box, so a resize, a zoom or a move to another screen is one `size` event.
+Layout is in those device pixels, as on Android: there is no density
+scaling, so a 16 px text is 16 device pixels. Pointer positions are taken
+into the same pixels.
+
+**Context lost.** `webglcontextlost` is answered with `preventDefault`, so
+the browser may restore it; until `webglcontextrestored` nothing is drawn.
+Then a new `Renderer` links the shaders, makes its buffers and uploads the
+whole atlas, and each picture is uploaded again when it is drawn, as on
+Android when a surface is made again. The numbers of the lost context's
+objects are forgotten.
+
+The glue is `platforms/wasm32-web/evergreen.mjs`, shared with `std::html`:
 
 | Import | Does |
 |---|---|
-| `create(node, tag)` | makes an element |
-| `set_text(node, text)` | sets its leading text |
-| `set_attribute(node, name, value)`, `remove_attribute(node, name)` | a property if the element has one of that name, else an attribute |
-| `insert(parent, child, before)` | places or moves a child; `before` 0 is the end |
-| `remove(node)` | takes it off the page and forgets it and what is inside it |
-| `listen(node, event)` | queues that event when it reaches the node |
-| `reveal(node)` | scrolls it into view once the program next waits |
-| `capture(pointer)` | the root takes that pointer (`setPointerCapture`), unless it holds it already |
+| `surface() -> made` | puts a `<canvas>` in the root, asks it for a `webgl2` context (no alpha, depth, stencil or antialiasing), listens for pointer events and context loss and observes its size; 0 when there is no context |
+| `gl…` | one import for each GL call the renderer makes, named as in GLES (`glDrawElements`), its arguments as GLES's; see below |
+| `frame()` | queues one `frame` at the next `requestAnimationFrame`, its timestamp in nanoseconds as its `now` field; asked again before it comes, it is still one |
+| `timer(node, milliseconds)` | queues a `tick` for the node at that period; 0 stops it |
+| `wait() -> node` | suspends until an event is queued; consecutive `pointermove`s of one pointer, and consecutive `size`s, are one, the latest |
+| `event_field(name) -> len`, `event_read(into, len)` | a field of that event as text: `type`, `pointerId`, `button`, `x` and `y` in drawing-buffer pixels, `width` and `height`, `now` |
 | `request(path) -> status`, `body_len() -> len`, `body_read(into, len)` | fetches a file, suspending like `wait`; 0 when nothing answered |
-| `timer(node, milliseconds)` | queues a `tick` on the node at that period; 0 stops it |
-| `paint(node, width, height, pixels, len)` | puts RGBA pixels into a `canvas` with `putImageData`, unless `len` is 0 or not `width × height × 4` or the canvas is not that size |
-| `frame()` | queues one `frame` on the root at the next `requestAnimationFrame`, its timestamp in nanoseconds as its `now` field; asked again before it comes, it is still one |
-| `wait() -> node` | suspends until an event is queued |
-| `event_field(name) -> len`, `event_read(into, len)` | a field of that event, or of its target, as text; `path` is the node, left, top (`getBoundingClientRect`) and horizontal and vertical scale of the target and each element above it that is a node; the scale is the drawn size over `offsetWidth` and `offsetHeight`, or the nearest ancestor's when those are 0 or missing (inline, hidden, `svg`), else 1 |
+| `create`, `set_text`, `insert` | the `<p>` that says why a page cannot draw; the other DOM imports are `std::html`'s |
 
 `write`, `exit`, `clock` and `random` make `print`, `panic`, `std::time` and
 `std::random` work; output goes to the console.
 
-## The diff
-
-`patch(old, new)` walks both trees once. A node keeps its element when the
-tag and key match; text, attributes and listeners are compared and only the
-differences sent. Children are matched from the front, then from the back.
-What is left in the middle is matched by key through a `HashMap`, placed
-from the back with one `insert` each, and the old ones nobody took are
-removed. Children without a key match by position.
-
-What a frame costs: the new tree (a `Vec` per element that has children,
-attributes or handlers, and its strings), and nothing else unless a child
-list changed in its middle on both sides, which takes one map and one `bool`
-per old child. An event costs three short strings and one walk to find the
-node. The old tree is freed when the new one has replaced it.
-
-Known limits: moves are not minimal (rotating the first child to the end
-moves the others, not the one); a listener is never removed, its events are
-just ignored; no `preventDefault`; text is one run before the children, so
-mixed text wants a `span`.
+**GL.** `platforms/wasm32-web/gles.evg` has the functions, names and
+signatures of `platforms/android/gles.evg`, so `std::ui::gles::renderer`
+compiles unchanged for both: WebGL2 is GLES3, which takes the renderer's
+GLSL ES 1.00 shaders, its `GL_ALPHA` atlas and its `GL_RGBA` pictures. Each
+wrapper that hands memory to JavaScript says its bounds as the Android one
+does (`rgba_image` where `width × height × 4 <= count`, `alpha_image` and
+`alpha_rows` a whole number of rows, a name `NUL`-terminated and handed
+without its `NUL`), and passes the byte count beside the address, so the
+glue makes a view of exactly those bytes and checks nothing again. A float
+crosses as its bits. The glue keeps a table from numbers to WebGL objects
+(shaders, programs, uniform locations, buffers, textures); a deleted
+texture's number is given to the next object made, as GL gives names, so
+the renderer's forgetting of a deleted bound texture (Pictures) matters on
+the web too.
 
 ## Testing
 
 `platforms/wasm32-web/run.mjs program.wasm script` runs a program under node
-against a small fake DOM, plays a script of events (`click 4`, `click 4 1`
-for a pointer's click, `input 2 milk`, `keydown 2 Enter`, `change 14`,
-`pointerdown 3 10 20`, `pointermove 3 40 20 2` for pointer 2,
-`pointerup 3 40 20`, `pointerup outside 400 20` on an element off the page, `scale 0 0.25` for a transform on an element, `pointercancel 3`, `pass 0 300` for time, `frame 0 1000` to run the frames asked for at 1000 ms, `tap 0 160 10` to click the topmost element at a point), and prints
-every DOM operation and the final page. The numbers are the ones the fake
-DOM gives elements as they are made; element `n` is at left `n`, top `n / 2`, 100 by 50 times its scale and its ancestors'. `examples/ui/check.sh` compares the
-output of each example with its `expected`, and `verify.sh` runs it.
+against a small fake DOM and a fake WebGL2 context that prints each call as
+`examples/android_ui/host.c` does, with an FNV-1a checksum of the bytes of
+each buffer, shader and texture upload. The canvas is 800 by 480 at a ratio
+of 1. A script is lines of `frame 1000` (run the frame asked for at 1000
+ms), `tap x y`, `down x y [pointer]`, `move x y [pointer]`, `up x y
+[pointer]`, `cancel [pointer]`, `pass 0 600` (time for the timers), `size w
+h`, `lose` and `restore` (the context); `std::html`'s scripts also have
+`click n`, `input n text`, `change n` and `keydown n key` on element `n`.
+With `NO_WEBGL` set the canvas gives no context, and with `NO_FILES` every
+fetch is a 404. `examples/ui/check.sh` compares the output of each example
+with its `expected`, and the faces example's with neither (`unsupported`)
+and without its font (`fontless`), and `verify.sh` runs it. The examples print their model after
+each message, so the expected output says what each press did.
+
+- `examples/ui/dashboard`: the dashboard; a tap on a climate button, a drag
+  away from one that is nothing, a tab chosen, a resize, a lost and
+  restored context.
+- `examples/ui/swipe`: a click, a press within the slop, a swipe to the
+  next page with moves coalesced into a frame, a vertical drag of a ruler
+  inside a horizontally swiped column, a hold, a second finger, a cancel
+  and a release outside the canvas.
+- `examples/ui/layers`: a stack's topmost child taking a press, a dialog
+  over everything, an `every` whose timer survives the page changing around
+  it.
+- `examples/ui/reach`: a child drawn outside its parent takes a press there
+  unless the parent clips, and a press before the first frame hits nothing.
+- `examples/ui/slide`: `on_frame` and a `Tween`.
+- `examples/ui/faces`: a face given as bytes and the platform font.
+- `examples/ui/picture`: a picture uploaded, deleted after a frame with an
+  empty batch, and a new one made under the deleted texture's number and
+  bound (the renderer forgets the deleted bound texture).
+
+`examples/android_ui/check.sh` also builds `examples/android_ui/web.evg`,
+the stand-in's page with its picture and faces, for the web, and compares
+the GL calls of its first frame with those of the stand-in's first frame:
+the same, checksums of the vertices, indices and atlas included. Pixels are
+`software::render`'s, the reference both GL backends are compared with
+(Native rendering).
+
+**Cost.** A frame of the dashboard after a tap (the hit test, the update,
+the view, layout, display list, batch and the GL calls into a fake context
+that does nothing), in wasm under node 26: 0.64 ms, against 1.47 ms for a
+click on the DOM `std::ui` this replaced (its update, view and diff and the
+DOM calls into the fake DOM), by the difference between 1100 and 100 of
+them.
 
 ## Native rendering
 
-`std::ui::native` draws the same `Node<M>` tree without a browser, for a
-GLES2 device such as a car's head unit. Everything between the tree and the
+`std::ui::native` draws a `Node<M>` tree, for a GLES2 device such as a
+car's head unit and, through WebGL2, for the web. Everything between the tree and the
 GPU is Evergreen, so the GLES layer only uploads two kinds of texture and
 draws indexed triangles with one shader pair. `examples/ui_native` renders
 the counter, the dashboard of `examples/ui/dashboard` and a text sample to
@@ -339,20 +404,19 @@ and then found in a `HashMap`.
 Style is structural: a page is a tree of elements, and each holds only what
 it needs. `Node<M>`'s `body` is one of:
 
-| Body | Holds | Its box | CSS |
-|---|---|---|---|
-| `Row`, `Column` | `Line { gap, along, across }`, children | the children in a line, `gap` between; `along` places them when none grows, `across` across it (`Stretch` stretches a child that does not fix that side and places one that does at the start) | `display:flex`, `flex-direction`, `gap`, `justify-content`, `align-items` |
-| `Stack` | `Place { across, down }`, children | every child on the whole box, later ones on top, placed by `across` and `down` | `display:grid`, `justify-items`, `align-items`; each child `grid-area:1/1` |
-| `Text` | a `String`, `TextStyle { face, size, colour, tracking }` | one line, measured with the face; drawn at the box's top left | `white-space:pre`, `color`, `font-size`, `letter-spacing`, `font-family`, `font-weight` |
-| `Icon` | an `Icon`, its size and colour | size by size | an `svg` of `1em` |
-| `Margin` | `Edges { top, right, bottom, left }` (`Edges::all(8.0)`), one inside | the inside and the edges around it | `padding` |
-| `Width`, `Height` | pixels, one inside | that size on its axis, at the start of the box it is given | `width`, `height` |
-| `Grow` | one inside | an equal share of what a `Row` or `Column` has left over, when it is that line's child; elsewhere nothing; either way a `Width` or `Height` inside it fixes only what is inside it, not the `Grow` | `flex:1 1 0; min-width:0; min-height:0` |
-| `Background` | a `Paint`, one inside | the box it is given | `background` |
-| `Clip` | a corner radius, one inside | the box it is given; what is inside is cut at it, and a `Background` directly inside has its corners | `overflow:hidden`, `border-radius` |
-| `Offset` | `Shift { x, y }`, one inside | drawn and hit that far away; layout does not move | `transform:translate(x,y)` |
-| `Opacity` | 0 to 1, one inside | drawn at that alpha: natively multiplied into each of its quads, so where two overlap the lower shows through, unlike CSS, which fades the drawn group | `opacity` |
-| `Element` | `Element { tag, attributes, text, children }` | natively the children in a column; its text is drawn only on the web | none: the page's CSS styles it |
+| Body | Holds | Its box |
+|---|---|---|
+| `Row`, `Column` | `Line { gap, along, across }`, children | the children in a line, `gap` between; `along` places them when none grows, `across` across it (`Stretch` stretches a child that does not fix that side and places one that does at the start) |
+| `Stack` | `Place { across, down }`, children | every child on the whole box, later ones on top, placed by `across` and `down` |
+| `Text` | a `String`, `TextStyle { face, size, colour, tracking }` | one line, measured with the face; drawn at the box's top left |
+| `Icon` | an `Icon`, its size and colour | size by size |
+| `Margin` | `Edges { top, right, bottom, left }` (`Edges::all(8.0)`), one inside | the inside and the edges around it |
+| `Width`, `Height` | pixels, one inside | that size on its axis, at the start of the box it is given |
+| `Grow` | one inside | an equal share of what a `Row` or `Column` has left over, when it is that line's child; elsewhere nothing; either way a `Width` or `Height` inside it fixes only what is inside it, not the `Grow` |
+| `Background` | a `Paint`, one inside | the box it is given |
+| `Clip` | a corner radius, one inside | the box it is given; what is inside is cut at it, and a `Background` directly inside has its corners |
+| `Offset` | `Shift { x, y }`, one inside | drawn and hit that far away; layout does not move |
+| `Opacity` | 0 to 1, one inside | drawn at that alpha: natively multiplied into each of its quads, so where two overlap the lower shows through, unlike CSS, which fades the drawn group |
 
 There is no padding: space inside a background is a margin inside it,
 `.margin(..).background(..)`, and outside it a margin around it. A run of
@@ -376,10 +440,9 @@ Html::text(name(at), lettering(18.0, Colour::WHITE))
 	.on_click(Message::Choose(at))
 ```
 
-Handlers and keys belong to the element they are called on:
+Handlers belong to the element they are called on:
 `.on_click(m).margin(..)` leaves the margin unpressable and
-`.margin(..).on_click(m)` takes presses on it. In a list put `.key(k)` last,
-on the element that is the list's child. `Grow` matters only directly under a
+`.margin(..).on_click(m)` takes presses on it. `Grow` matters only directly under a
 `Row` or `Column`, so it is the last wrapper before the handler, as above.
 
 `TextStyle` has no defaults and nothing is inherited: every text says its
@@ -389,38 +452,26 @@ Dropping a tree recurses once per level, which is fine at 10,000 levels and
 overflows the stack near 100,000, so a page is not built from nesting
 someone else chose.
 
-**One box per element.** The DOM and the native layout both see the tree
-as elements: a node and the wrappers around it that fit one CSS box. Going
+**One box per element.** The layout sees the tree as elements: a node and
+the wrappers around it that fit one box (`std::ui::fold`). Going
 inwards from a node, the next wrapper joins its element when it sits no
 further out in the box than what has joined so far, content, `Margin`
 (padding), then `Width`, `Height`, `Background` and `Clip` in any order (but
 a `Clip` not inside a `Background` of the same element, whose corners it
 would round), then `Offset` and `Opacity` in either order, then `Grow`
 (which never joins a `Width` or `Height`), each kind once. A node with
-handlers, a key, a timer or `reveal` starts its own element, so its handlers
-cover exactly its box. Otherwise the wrapper starts an inner element, a
-`display:grid` whose one child fills it. Natively an element is one
-`Placed` (its rect, margin, paint, corner radius, clip and fade), so a
-wrapper costs layout, display list and batch nothing of its own; on the web it
-is one DOM element with `box-sizing:border-box` and the CSS of what it holds,
-and a fixed side is written as `width` or `height` on every element whose box
-it fixes. One with an `on_click` gets `role="button"` and `tabindex="0"`. An
-`Element` writes no CSS and never joins. `tests/ui_folding.evg` lays out
+handlers starts its own element, so its handlers cover exactly its box.
+Otherwise the wrapper starts an inner element whose one child fills it. An
+element is one `Placed` (its rect, margin, paint, corner radius, clip and
+fade), so a wrapper costs layout, display list and batch nothing of its
+own. `tests/ui_folding.evg` lays out
 every pair of wrappers in both orders natively and prints each box with its paint, corner radius, clip and fade, then the draws' scissors where a clip cuts an icon, a text or an offset child, where it cuts nothing, and `Grow` outside a line.
 
-`Clip` natively scissors to the box's rectangle and rounds the `Background`
-of its own element; on the web the rounded corners cut everything inside.
+`Clip` scissors to the box's rectangle and rounds the `Background` of its
+own element; its rounded corners do not cut its children.
 The batch gives each quad the scissor of only the clips its drawn shape
 crosses (a fill's shape, not its one-pixel anti-aliased edge), so a clip
 that cuts nothing costs no draw.
-
-On the web a `Stack`'s children, and every element inside a stack, are
-written with `pointer-events:auto` when they take a press and
-`pointer-events:none` when not, so the browser finds the node the native
-search does: the topmost node under the point with a handler other than
-`every`'s tick or `on_frame`, a later child above an earlier one. A child
-drawn outside its parent still takes a press there, unless the parent is a
-`Clip`, where only the part inside does.
 
 ### Faces
 
@@ -428,30 +479,13 @@ drawn outside its parent still takes a press there, unless the parent is a
 page and the app agree on, given in every `TextStyle`; `Face::PLATFORM` is
 the platform's font.
 
-**Web.** The style attribute gets `font-family:"…";font-weight:700;`. The
-family is a string from the program going into CSS, so it is always quoted,
-and every ASCII byte but letters, digits, space, `-`, `_` and `.` is written
-as a CSS hex escape (`"` is `\22 `, `;` is `\3b `, `<` is `\3c `), so no name
-can end the string, the declaration or the attribute (`tests/ui_face.evg`).
-No generic family follows it. The page provides the face with `@font-face`,
-under the same family and weight:
+**Web.** As natively: the faces are fonts the app hands over, here as bytes
+to `run` (Using it), parsed and given to `Faces` with the platform font. A
+face is drawn only from the file given for it, never from the browser's
+fonts or `@font-face`. `examples/ui/faces` gives Liberation Sans as `Liberation
+Sans 700` and the platform font, and a click takes the heading's face off.
 
-```css
-@font-face { font-family: "Inter"; font-weight: 700; src: url(Inter-Bold.woff2); }
-```
-
-CSS inherits `font-family` and `font-weight`, and nothing in the native
-layout is inherited, so a text in `Face::PLATFORM` writes it explicitly,
-`font-family:var(--evergreen-font,system-ui);font-weight:400;`. A page sets
-its base face with `--evergreen-font` (`main { --evergreen-font: "Inter"; }`),
-which is the web's platform font. `examples/ui/faces` is a heading whose
-face a click takes off, beside a plain text.
-
-The browser sets `opsz` from the font size itself (`font-optical-sizing:
-auto`). The dashboard's gauges ask for `Inter 700`; its page has no
-`@font-face`, so a browser without Inter draws them in its default font.
-
-**Native.** `std::ui` reads no font files. The app parses its fonts and hands
+**Native and web.** `std::ui` reads no font files. The app parses its fonts and hands
 them over as a table, `Vec<Loaded>`, `Loaded { face: Face, font: Font }`,
 beside the platform font, which stays the fallback:
 `Faces::new(platform, loaded)`. A face's weight is whatever the app made of
@@ -570,17 +604,11 @@ not bound already, the atlas before its rows are uploaded, and
 `u_alpha_only` is set only when a draw changes between the atlas and a
 picture.
 
-**Web.** `std::ui::painted::painted(parent, picture, fit, made)` makes a
-`canvas` of the image's size inside `parent`, gives it the pixels once
-through the `paint` import, and stretches it over the parent with `position:
-absolute`, `object-fit` the fit's and `border-radius:inherit`; nothing is
-written as HTML. `paint` copies the pixels into an `ImageData`, and
-refuses rather than throws on a length that is not `width × height × 4` or a
-canvas of another size. `run.mjs` prints each `putImageData` with the bytes;
-`examples/ui/canvas` paints a 2×1 picture through `painted`. Setting a
-canvas's `width` or `height`, even to what it was, clears it, so a
-`Node::picture` kept by the diff must not write them again unless it
-paints again.
+**Web.** The same renderer, so the same textures: a picture is uploaded
+with `glTexImage2D` from its premultiplied pixels on its first draw and
+deleted the frame after it is last drawn. `examples/ui/picture` draws one,
+then an empty page, whose frame deletes its texture, then another, made
+under the deleted texture's number and bound, and the first again.
 
 **Android.** `std::ui::android::bitmap::read(env, bitmap) ->
 Result<Image, Thrown>` reads an `android.graphics.Bitmap` from an update or
@@ -611,15 +639,13 @@ the first and the refusal of the second.
 box: it has no size of its own, so the wrappers around it or its parent give
 it one (`.width` and `.height`, `.grow()`, or a stretching parent). A
 `.clip(radius)` directly around it rounds it, natively as the picture's own
-corners; a clip further out cuts it. On the web its element is written with
-`position:relative` and holds the canvas. Two nodes are the same to the diff only with the same picture
-(`Rc::same`) and fit, so a changed picture makes a new canvas.
+corners; a clip further out cuts it.
 
 Tests: `tests/ui_picture.evg` (fits, refusals, identity, the texture cache,
 BGRA); `examples/ui_native/pictures.evg` (a hand-made display list with a
 clip and an opacity, and a page with a picture rounded by a clip directly around it
 and one cut by its parent's clip, `Clip` directly around a `Picture`: the batch's draws and quads and the
-software renderer's pixels); `examples/ui/canvas`; and the stand-in, whose
+software renderer's pixels); `examples/ui/picture`; and the stand-in, whose
 live app puts `art.png` in a corner of its page except on tab 4: its trace
 shows the picture uploaded once as RGBA, bound with `u_alpha_only` 0 and the
 atlas bound again with 1 in each frame, its texture deleted after the frame
@@ -863,7 +889,8 @@ fn main() {
 through doors (`doc/ARCHITECTURE.md`, "A shared object"), so there is no loop
 of ours and the model lives behind the activity's `instance` in a `Session`.
 `start` runs once, when the activity is made; `M` and `A` are told by its
-type. The wasm32-web `run(app)` is untouched. Three layers:
+type. The web's `run` (How it runs on the web) holds the same `Stage` in a
+`Screen`. Three layers:
 
 | | |
 |---|---|
@@ -997,11 +1024,14 @@ cuts a glyph, differ by up to 226, and every other pixel by at most 8.
 4. **A generic method needs its type arguments**, so a `list.each(items, fn)`
    that maps a closure over an iterator cannot be chained; lists are built
    with a `for`.
-5. Three places where the checker is stricter than it needs to be are noted
-   in the code's shape: a call that writes an `Option` field of a `&mut`
-   argument is taken to free the argument (so `run` builds the page in
-   place rather than in a helper that returns it); a platform import handed
+5. Two places where the checker is stricter than it needs to be are noted
+   in the code's shape: a platform import handed
    a pointer out of a `Vec` forgets the `Vec`'s length (so each import has a
    two-line wrapper taking a `str`); `Option::Some(x)` promised nothing
    about `value` when `place` was written, so it builds the `Option` as a
    literal (`some` now ensures `(result as Some) == x`).
+6. **The web has no density scaling, no text input and no accessibility
+   tree.** Layout is in device pixels, so text is smaller on a screen with a
+   higher `devicePixelRatio` and a browser zoom does not enlarge the page;
+   text input through a hidden `<input>` and an accessibility tree are
+   planned. Natively `every` has no timer yet.

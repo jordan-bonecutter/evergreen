@@ -194,7 +194,6 @@ class Canvas extends Element {
     box = { width: 800, height: 480 };
     width = 300;
     height = 150;
-    lost = false;
     getContext(kind) {
         say(`context ${kind}`);
         return kind === 'webgl2' && !process.env.NO_WEBGL ? new Gl() : null;
@@ -228,15 +227,10 @@ const resized = () => watched.forEach(([seen, canvas]) => {
     seen([{ contentRect: { width, height }, devicePixelContentBoxSize: [{ inlineSize: width, blockSize: height }] }]);
 });
 const host = {
-    fetch: (path) => readFile(new URL(path, pathToFileURL(program))).then(
+    fetch: (path) => readFile(new URL(process.env.NO_FILES ? 'missing' : path, pathToFileURL(program))).then(
         (bytes) => new Response(bytes),
         () => new Response(null, { status: 404 }),
     ),
-    Event: class {
-        constructor(type) {
-            this.type = type;
-        }
-    },
     ResizeObserver: class {
         constructor(seen) {
             this.seen = seen;

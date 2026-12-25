@@ -7,6 +7,7 @@ WIDE='/std/jpeg/(colour32|packing|ycc32)\.evg$'
 JNI='/std/jni/(arguments|arrival|attachment|doors|env|field|frame|global|local|method|returned|value|vm)\.evg$'
 ACTIVITY='/platforms/android/[a-z_]+\.evg$'
 LINUX='/std/(net|async|http)/|/std/mapped_memory\.evg$'
+WEB='/std/(ui|html)/|/std/fetch\.evg$'
 narrowest() {
 	local path=$1
 	while [ -d "$PWD/platforms/$path" ]; do
@@ -23,14 +24,14 @@ library() {
 		find "$PWD/machines/$1" -maxdepth 1 -name '*.evg'
 	} | sort -u | grep -Ev "$3" | xargs "$EVG" --library --root "$PWD" --machine "$1" --platform "$2"
 }
-library x86_64 x86_64-linux "/std/(ui|html)/|$JNI|$WIDE"
-library x86_64/v3 x86_64-linux "/std/(ui|html)/|$JNI"
-library x86_64/shared x86_64-linux/shared "/std/(ui|html)/|$JNI|$WIDE"
-library aarch64 android/aarch64 "/std/(ui|html)/|$JNI|$ACTIVITY|$WIDE"
-library aarch64/shared android/aarch64/shared/native_activity "/std/(ui|html)/|$WIDE"
-library x86_64/shared android/x86_64/shared/native_activity "/std/(ui|html)/|$WIDE"
-library wasm32 wasm32-wasi "/std/(ui|html)/|$JNI|$LINUX|$WIDE"
-library wasm32 wasm32-web "/std/(env|fs)\.evg$|/std/ui/(android|gles)/|$JNI|$LINUX|$WIDE"
+library x86_64 x86_64-linux "$WEB|$JNI|$WIDE"
+library x86_64/v3 x86_64-linux "$WEB|$JNI"
+library x86_64/shared x86_64-linux/shared "$WEB|$JNI|$WIDE"
+library aarch64 android/aarch64 "$WEB|$JNI|$ACTIVITY|$WIDE"
+library aarch64/shared android/aarch64/shared/native_activity "$WEB|$WIDE"
+library x86_64/shared android/x86_64/shared/native_activity "$WEB|$WIDE"
+library wasm32 wasm32-wasi "$WEB|$JNI|$LINUX|$WIDE"
+library wasm32 wasm32-web "/std/(env|fs)\.evg$|/std/ui/android/|$JNI|$LINUX|$WIDE"
 root=build/untyped
 rm -rf "$root"
 mkdir -p "$root"

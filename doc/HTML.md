@@ -37,8 +37,9 @@ as it reads any other. Its looks come from the page's CSS, through `class`
 and other attributes; the program writes no style.
 
 `std::ui` is the other library. It draws structural containers and leaves
-itself, the same on a GLES2 head unit and in a browser, laying out and
-painting from a `Style` written in the program. A dashboard, a gauge or a
+itself with one engine, natively through GLES2 and on the web into one
+WebGL2 canvas, so its pages have no selectable text and no screen reader
+support. A dashboard, a gauge or a
 swiped stage belongs there; a form, a list of todos or a documentation
 viewer belongs here.
 
@@ -87,12 +88,21 @@ command, `doc std::vec`.
 
 `Event` is what the browser said: `value`, the text of the element the event
 came from, and `key`, the key of a keyboard event.
-`std::html::fetch::fetch(path)` waits for a file of the page's own site and
-gives its bytes as an `Option<String>`, empty unless the answer was 2xx.
+`std::fetch::fetch(path)`, shared with `std::ui`, waits for a file of the
+page's own site and gives its bytes as an `Option<String>`, empty unless the
+answer was 2xx.
 
 `run` draws the view, waits for an event on an element with a handler for
 it, gives the message to `update` and draws again; `patch` sends the browser
 only what changed, matching children by position, from both ends, then by
-key. The imports, the wait and the diff are those of `doc/UI.md` (How it
-runs, The diff); `std::html` uses no pointer events, gestures, frames or
-captures, and listens on nothing but its own elements.
+key. The glue, `platforms/wasm32-web/evergreen.mjs`, is shared with `std::ui`
+(`doc/UI.md`, How it runs on the web), which uses only its `create`,
+`set_text` and `insert` of the DOM imports, for a page that cannot draw.
+`std::html` uses `create(node, tag)`, `set_text(node, text)`,
+`set_attribute(node, name, value)` and `remove_attribute(node, name)` (a
+property if the element has one of that name, else an attribute),
+`insert(parent, child, before)` (`before` 0 is the end), `remove(node)`,
+`listen(node, event)`, `reveal(node)`, `timer(node, milliseconds)`, `wait()`
+and `event_field`/`event_read`; a node is a number the program picks, 0 the
+element the page is mounted on. It uses no pointer events, gestures,
+frames or canvas, and listens on nothing but its own elements.
