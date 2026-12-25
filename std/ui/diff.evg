@@ -1,29 +1,110 @@
 use platform::dom::*;
 use std::map::HashMap;
-use std::ui::axis::Axis;
+use std::ui::css::css;
+use std::ui::css::written;
+use std::ui::fit::Fit;
+use std::ui::fold::bottom;
 use std::ui::icon::Icon;
 use std::ui::layer::Layer;
 use std::ui::node::Node;
 use std::ui::on::On;
 use std::ui::painted::painted;
-use std::ui::style::written;
 
-fn build<M: Copy>(node: &mut Node<M>, made: &mut usize, layer: Layer) -> usize {
+fn tag<M: Copy>(top: &Node<M>) -> str {
+	match &top.body {
+		Element(element) => element.get().tag,
+		_ => "div",
+	}
+}
+
+fn kind<M: Copy>(top: &Node<M>) -> u64 {
+	let inner = bottom<M>(top);
+	match &inner.body {
+		Row(row) => 1,
+		Column(column) => 1,
+		Stack(stack) => 1,
+		Text(words) => 2,
+		Icon(symbol) => 3 | symbol.get().icon.hash() << 3,
+		Element(element) => 4,
+		Picture(pictured) => 6
+			| fitting(pictured.fit) << 3
+			| pictured.picture.address().into_u64() << 5,
+		_ => 5,
+	}
+}
+
+fn fitting(fit: Fit) -> u64 {
+	match fit {
+		Fill => 0,
+		Contain => 1,
+		Cover => 2,
+	}
+}
+
+fn same<M: Copy>(old: &Node<M>, new: &Node<M>) -> bool {
+	tag<M>(old) == tag<M>(new)
+		&& old.key_of() is Some == new.key_of() is Some
+		&& old.key_of().or(0) == new.key_of().or(0)
+		&& kind<M>(old) == kind<M>(new)
+}
+
+fn stacks<M: Copy>(node: &Node<M>) -> bool {
+	node.body is Stack
+}
+
+fn lines<M: Copy>(node: &Node<M>) -> bool {
+	node.body is Row || node.body is Column
+}
+
+fn clicked<M: Copy>(top: &Node<M>) -> bool {
+	!(top.body is Element) && top.any_handler(fn(on: On) -> bool { on is Click })
+}
+
+fn text_of<M: Copy>(node: &Node<M>) -> Option<&const String> {
+	match &node.body {
+		Text(words) => Option<&const String>::Some(&words.text),
+		Element(element) => Option<&const String>::Some(&element.get().text),
+		_ => Option<&const String>::None(),
+	}
+}
+
+fn build<M: Copy>(top: &mut Node<M>, made: &mut usize, layer: Layer, lined: bool) -> usize {
 	*made += 1;
 	let id = *made;
-	node.id = Option<usize>::Some(id);
-	create_alone(id, node, layer);
-	if node.icon is Some {
-		vector(id, node.icon.get(), made);
+	top.grown().id = Option<usize>::Some(id);
+	create_alone<M>(id, top, layer, lined);
+	let inner = bottom<M>(top);
+	let below = layer.under(stacks<M>(inner));
+	let lining = lines<M>(inner);
+	if inner.body is Picture {
+		let pictured = &inner.body as Picture;
+		painted(id, &pictured.picture, pictured.fit, made);
 	}
-	if node.picture is Some {
-		painted(id, &node.picture.get().0, node.picture.get().1, made);
+	if inner.body is Icon {
+		vector(id, &(&inner.body as Icon).get().icon, made);
 	}
-	let inner = layer.under(node.styled().flow);
-	for i in 0..node.children.len {
-		insert(id, build(&mut node.children[i], made, inner), 0);
+	let inside = inner.inside();
+	if inside is Some {
+		insert(id, build<M>(inside.unwrap(), made, below, false), 0);
+		return id;
+	}
+	let children = inner.children();
+	if children is Some {
+		build_all<M>(id, children.unwrap(), made, below, lining);
 	}
 	id
+}
+
+fn build_all<M: Copy>(
+	id: usize,
+	children: &mut Vec<Node<M>>,
+	made: &mut usize,
+	layer: Layer,
+	lined: bool,
+) {
+	for i in 0..children.len {
+		insert(id, build<M>(&mut children[i], made, layer, lined), 0);
+	}
 }
 
 fn element(parent: usize, tag: str, made: &mut usize) -> usize {
@@ -64,57 +145,145 @@ fn vector(parent: usize, icon: &Icon, made: &mut usize) {
 	}
 }
 
-fn create_alone<M: Copy>(id: usize, node: &Node<M>, layer: Layer) {
-	create(id, node.tag.data, node.tag.len);
-	if node.text.len() > 0 {
-		write_text(id, &node.text);
+fn create_alone<M: Copy>(id: usize, top: &Node<M>, layer: Layer, lined: bool) {
+	let named = tag<M>(top);
+	create(id, named.data, named.len);
+	let inner = bottom<M>(top);
+	let text = text_of<M>(inner);
+	if text is Some && text.unwrap().len() > 0 {
+		write_text(id, text.unwrap());
 	}
-	for attribute in node.attributes.iter() {
-		write_attribute(id, attribute);
+	if inner.body is Element {
+		for attribute in (&inner.body as Element).get().attributes.iter() {
+			write_attribute(id, attribute);
+		}
 	}
-	let style = css<M>(node, layer);
+	if clicked<M>(top) {
+		attribute(id, "role", "button");
+		attribute(id, "tabindex", "0");
+	}
+	let style = css<M>(top, lined, layer);
 	if style.len() > 0 {
 		write_attribute(id, &("style", style));
 	}
-	for handler in node.handlers.iter() {
-		listen_for(id, handler.0);
+	let extra = top.extra();
+	if extra is Some {
+		for handler in extra.unwrap().handlers.iter() {
+			listen_for(id, handler.0);
+		}
 	}
-	if node.period is Some {
-		timer(id, node.period.unwrap());
+	if period<M>(top) > 0 {
+		timer(id, period<M>(top));
 	}
-	if node.revealed {
+	if top.extra() is Some && top.extra().unwrap().revealed {
 		reveal(id);
 	}
 }
 
-fn patch<M: Copy>(old: &Node<M>, new: &mut Node<M>, made: &mut usize, was: Layer, is: Layer) {
-	let id = shown(old);
-	new.id = Option<usize>::Some(id);
-	patch_alone(id, old, new, was, is);
-	patch_children(
-		id,
-		&old.children,
-		&mut new.children,
-		made,
-		was.under(old.styled().flow),
-		is.under(new.styled().flow),
-	);
+fn patch<M: Copy>(
+	old: &Node<M>,
+	new: &mut Node<M>,
+	made: &mut usize,
+	was: Layer,
+	is: Layer,
+	was_lined: bool,
+	is_lined: bool,
+) {
+	let id = shown<M>(old);
+	new.grown().id = Option<usize>::Some(id);
+	patch_alone<M>(id, old, new, was, is, was_lined, is_lined);
+	let before = bottom<M>(old);
+	let after = bottom<M>(new);
+	let inner_was = was.under(stacks<M>(before));
+	let inner_is = is.under(stacks<M>(after));
+	let lined_was = lines<M>(before);
+	let lined_is = lines<M>(after);
+	let old_inside = before.inside();
+	let new_inside = after.inside();
+	if old_inside is Some && new_inside is Some {
+		let kept = old_inside.unwrap();
+		let fresh = new_inside.unwrap();
+		if same<M>(kept, fresh) {
+			patch<M>(kept, fresh, made, inner_was, inner_is, false, false);
+		} else {
+			insert(id, build<M>(fresh, made, inner_is, false), 0);
+			remove(shown<M>(kept));
+		}
+		return;
+	}
+	let old_children = before.children();
+	let new_children = after.children();
+	if old_children is Some && new_children is Some {
+		patch_children<M>(
+			id,
+			old_children.unwrap(),
+			new_children.unwrap(),
+			made,
+			inner_was,
+			inner_is,
+			lined_was,
+			lined_is,
+		);
+	}
 }
 
-fn patch_alone<M: Copy>(id: usize, old: &Node<M>, new: &Node<M>, was: Layer, is: Layer) {
-	if !(old.text == new.text) {
-		write_text(id, &new.text);
+fn patch_alone<M: Copy>(
+	id: usize,
+	old: &Node<M>,
+	new: &Node<M>,
+	was: Layer,
+	is: Layer,
+	was_lined: bool,
+	is_lined: bool,
+) {
+	let old_text = text_of<M>(bottom<M>(old));
+	let new_text = text_of<M>(bottom<M>(new));
+	if old_text is Some && new_text is Some && !(*old_text.unwrap() == *new_text.unwrap()) {
+		write_text(id, new_text.unwrap());
 	}
-	patch_attributes(id, &old.attributes, &new.attributes);
-	patch_style(id, css<M>(old, was), css<M>(new, is));
-	for handler in new.handlers.iter() {
-		if !handles(old, handler.0) {
-			listen_for(id, handler.0);
+	if old.body is Element && new.body is Element {
+		patch_attributes(
+			id,
+			&(&old.body as Element).get().attributes,
+			&(&new.body as Element).get().attributes,
+		);
+	}
+	if clicked<M>(old) != clicked<M>(new) {
+		if clicked<M>(new) {
+			attribute(id, "role", "button");
+			attribute(id, "tabindex", "0");
+		} else {
+			unset(id, "role");
+			unset(id, "tabindex");
 		}
 	}
-	if old.period is Some != new.period is Some || old.period.or(0) != new.period.or(0) {
-		timer(id, new.period.or(0));
+	patch_style(id, css<M>(old, was_lined, was), css<M>(new, is_lined, is));
+	let extra = new.extra();
+	if extra is Some {
+		for handler in extra.unwrap().handlers.iter() {
+			if !handles<M>(old, handler.0) {
+				listen_for(id, handler.0);
+			}
+		}
 	}
+	if period<M>(old) != period<M>(new) {
+		timer(id, period<M>(new));
+	}
+}
+
+fn period<M: Copy>(node: &Node<M>) -> usize {
+	let extra = node.extra();
+	if extra is Some {
+		for handler in extra.unwrap().handlers.iter() {
+			match handler.0 {
+				Tick(every) => {
+					return every.count.into_usize_trunc();
+				}
+				_ => {}
+			}
+		}
+	}
+	0
 }
 
 fn write_text(id: usize, text: &String) {
@@ -126,59 +295,12 @@ fn attribute(id: usize, name: str, value: str) {
 	set_attribute(id, name.data, name.len, value.data, value.len);
 }
 
+fn unset(id: usize, name: str) {
+	remove_attribute(id, name.data, name.len);
+}
+
 fn write_attribute(id: usize, pair: &(str, String)) {
 	attribute(id, pair.0, pair.1.as_str());
-}
-
-fn css<M: Copy>(node: &Node<M>, layer: Layer) -> String {
-	let text = String::new();
-	if node.style is Some {
-		node.style.unwrap().css(&mut text);
-	}
-	if node.picture is Some {
-		text.push_str("position:relative;");
-	}
-	gestured<M>(&node.handlers, &mut text);
-	layered<M>(node, layer, &mut text);
-	text
-}
-
-fn layered<M: Copy>(node: &Node<M>, layer: Layer, text: &mut String) {
-	let pointer = if node.takes_press() { "pointer-events:auto;" } else { "pointer-events:none;" };
-	match layer {
-		Flat => {}
-		Stacked => {
-			text.push_str("grid-area:1/1;");
-			if node.styled().grow {
-				text.push_str("justify-self:stretch;align-self:stretch;");
-			}
-			text.push_str(pointer);
-		}
-		Inside => {
-			text.push_str(pointer);
-		}
-	}
-}
-
-fn gestured<M: Copy>(handlers: &Vec<(On, M)>, text: &mut String) {
-	let rows = handlers.iter().any(fn(handler: &(On, M)) -> bool { handler.0.drags(Axis::Row()) });
-	let columns = handlers
-		.iter()
-		.any(fn(handler: &(On, M)) -> bool { handler.0.drags(Axis::Column()) });
-	text.push_str(
-		if rows && columns {
-			"touch-action:none;"
-		} else if rows {
-			"touch-action:pan-y;"
-		} else if columns {
-			"touch-action:pan-x;"
-		} else {
-			""
-		}
-	);
-	if handlers.iter().any(fn(handler: &(On, M)) -> bool { handler.0.gestured() }) {
-		text.push_str("user-select:none;-webkit-user-select:none;");
-	}
 }
 
 fn patch_style(id: usize, old: String, new: String) {
@@ -188,8 +310,7 @@ fn patch_style(id: usize, old: String, new: String) {
 	if new.len() > 0 {
 		write_attribute(id, &("style", new));
 	} else {
-		let name = "style";
-		remove_attribute(id, name.data, name.len);
+		unset(id, "style");
 	}
 }
 
@@ -202,12 +323,7 @@ fn listen_for(id: usize, kind: On) {
 }
 
 fn handles<M: Copy>(node: &Node<M>, kind: On) -> bool {
-	for handler in node.handlers.iter() {
-		if handler.0.name() == kind.name() {
-			return true;
-		}
-	}
-	false
+	node.any_handler(fn(on: On) -> bool { on.name() == kind.name() })
 }
 
 fn value_of(attributes: &Vec<(str, String)>, name: str, hint: usize) -> Option<&const String> {
@@ -237,7 +353,7 @@ fn patch_attributes(id: usize, old: &Vec<(str, String)>, new: &Vec<(str, String)
 }
 
 fn shown<M: Copy>(node: &Node<M>) -> usize {
-	node.id.expect("the node was never shown")
+	node.id().expect("the node was never shown")
 }
 
 fn patch_children<M: Copy>(
@@ -247,34 +363,44 @@ fn patch_children<M: Copy>(
 	made: &mut usize,
 	was: Layer,
 	is: Layer,
+	was_lined: bool,
+	is_lined: bool,
 ) {
 	let head: usize = 0;
 	fact head_fits = head <= old.len && head <= new.len;
-	while head < old.len && head < new.len && old[head].same(&new[head]) {
-		patch(&old[head], &mut new[head], made, was, is);
+	while head < old.len && head < new.len && same<M>(&old[head], &new[head]) {
+		patch<M>(&old[head], &mut new[head], made, was, is, was_lined, is_lined);
 		head += 1;
 	}
 	let tail: usize = 0;
 	fact tail_fits = head + tail <= old.len && head + tail <= new.len;
 	while head + tail < old.len
 		&& head + tail < new.len
-		&& old[old.len - 1 - tail].same(&new[new.len - 1 - tail])
+		&& same<M>(&old[old.len - 1 - tail], &new[new.len - 1 - tail])
 	{
-		patch(&old[old.len - 1 - tail], &mut new[new.len - 1 - tail], made, was, is);
+		patch<M>(
+			&old[old.len - 1 - tail],
+			&mut new[new.len - 1 - tail],
+			made,
+			was,
+			is,
+			was_lined,
+			is_lined,
+		);
 		tail += 1;
 	}
 	let old_end = old.len - tail;
 	let new_end = new.len - tail;
-	let before = if new_end < new.len { shown(&new[new_end]) } else { 0 };
+	let before = if new_end < new.len { shown<M>(&new[new_end]) } else { 0 };
 	if head < old_end && head < new_end {
-		patch_middle(parent, old, new, head, tail, before, made, was, is);
+		patch_middle<M>(parent, old, new, head, tail, before, made, was, is, was_lined, is_lined);
 		return;
 	}
 	for at in head..new_end {
-		insert(parent, build(&mut new[at], made, is), before);
+		insert(parent, build<M>(&mut new[at], made, is, is_lined), before);
 	}
 	for at in head..old_end {
-		remove(shown(&old[at]));
+		remove(shown<M>(&old[at]));
 	}
 }
 
@@ -288,13 +414,15 @@ fn patch_middle<M: Copy>(
 	made: &mut usize,
 	was: Layer,
 	is: Layer,
+	was_lined: bool,
+	is_lined: bool,
 )
 	where head + tail <= old.len && head + tail <= new.len
 {
 	let places = HashMap(usize, usize)::new();
 	for at in head..old.len - tail {
-		if old[at].key is Some {
-			places.insert(old[at].key.unwrap(), at);
+		if old[at].key_of() is Some {
+			places.insert(old[at].key_of().unwrap(), at);
 		}
 	}
 	let kept = Vec<bool>::filled(false, old.len);
@@ -307,21 +435,21 @@ fn patch_middle<M: Copy>(
 		let from = place(&places, old, &new[at], &kept);
 		if from is Some {
 			let found = from as Some;
-			patch(&old[found], &mut new[at], made, was, is);
+			patch<M>(&old[found], &mut new[at], made, was, is, was_lined, is_lined);
 			kept[found] = true;
 			if found > lowest {
-				insert(parent, shown(&new[at]), before);
+				insert(parent, shown<M>(&new[at]), before);
 			} else {
 				lowest = found;
 			}
 		} else {
-			insert(parent, build(&mut new[at], made, is), before);
+			insert(parent, build<M>(&mut new[at], made, is, is_lined), before);
 		}
-		before = shown(&new[at]);
+		before = shown<M>(&new[at]);
 	}
 	for at in head..old.len - tail {
 		if !kept[at] {
-			remove(shown(&old[at]));
+			remove(shown<M>(&old[at]));
 		}
 	}
 }
@@ -335,15 +463,15 @@ fn place<M: Copy>(
 	where kept.len == old.len
 	ensures result is Some => (result as Some) < old.len
 {
-	if new.key is None {
+	if new.key_of() is None {
 		return Option<usize>::None();
 	}
-	let found = places.get(&new.key.unwrap());
+	let found = places.get(&new.key_of().unwrap());
 	if found is None {
 		return Option<usize>::None();
 	}
 	let at = *found.unwrap();
-	if at < old.len && !kept[at] && old[at].same(new) {
+	if at < old.len && !kept[at] && same<M>(&old[at], new) {
 		return Option<usize>::Some(at);
 	}
 	Option<usize>::None()

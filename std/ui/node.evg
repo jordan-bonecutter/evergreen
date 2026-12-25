@@ -1,117 +1,227 @@
-use std::mem::replace;
+use std::box::Box;
 use std::time::duration::Milliseconds;
 use std::ui::axis::Axis;
+use std::ui::body::Body;
+use std::ui::colour::Colour;
+use std::ui::edges::Edges;
+use std::ui::element::Element;
 use std::ui::fit::Fit;
+use std::ui::fold::ANIMATES;
+use std::ui::fold::BACKGROUND;
+use std::ui::fold::CLIP;
+use std::ui::fold::CONTENT;
+use std::ui::fold::ELEMENT;
+use std::ui::fold::GROW;
+use std::ui::fold::HEIGHT;
+use std::ui::fold::MARGIN;
+use std::ui::fold::OFFSET;
+use std::ui::fold::OPACITY;
+use std::ui::fold::WIDTH;
+use std::ui::fold::ends;
+use std::ui::fold::joins;
 use std::ui::icon::Icon;
+use std::ui::line::Line;
+use std::ui::lined::Lined;
+use std::ui::more::More;
 use std::ui::on::On;
+use std::ui::paint::Paint;
 use std::ui::picture::Picture;
-use std::ui::style::Style;
+use std::ui::pictured::Pictured;
+use std::ui::place::Place;
+use std::ui::shift::Shift;
+use std::ui::stacked::Stacked;
+use std::ui::symbol::Symbol;
+use std::ui::text_style::TextStyle;
+use std::ui::words::Words;
+use std::ui::wrapped::Wrapped;
 
 type Node<M: Copy> = struct {
-	tag: str;
-	key: Option<usize>;
-	text: String;
-	attributes: Vec<(str, String)>;
-	handlers: Vec<(On, M)>;
-	period: Option<usize>;
-	revealed: bool;
-	children: Vec<Node<M>>;
-	id: Option<usize>;
-	style: Option<Style>;
-	icon: Option<Icon>;
-	picture: Option<(Picture, Fit)>;
+	body: Body<M>;
+	more: Option<Box<More<M>>>;
+	kinds: u16;
+	joined: bool;
 };
 
 impl<M> Node<M> {
-	fn new(tag: str) -> Self {
-		Self {
-			tag: tag,
-			key: Option<usize>::None(),
-			text: String::new(),
-			attributes: Vec<(str, String)>::new(),
-			handlers: Vec<(On, M)>::new(),
-			period: Option<usize>::None(),
-			revealed: false,
-			children: Vec<Node<M>>::new(),
-			id: Option<usize>::None(),
-			style: Option<Style>::None(),
-			icon: Option<Icon>::None(),
-			picture: Option<(Picture, Fit)>::None(),
+	fn of(body: Body<M>) -> Self {
+		let kinds = if body is Element { ELEMENT } else { CONTENT };
+		Self { body: body, more: Option<Box<More<M>>>::None(), kinds: kinds, joined: false }
+	}
+
+	fn holding(body: Body<M>) -> Self {
+		let node = Self::of(body);
+		if moving<M>(&node) {
+			node.kinds = node.kinds | ANIMATES;
 		}
-	}
-
-	fn div() -> Self {
-		Self::new("div")
-	}
-
-	fn span(text: String) -> Self {
-		Self::new("span").text(text)
-	}
-
-	fn button(label: String) -> Self {
-		Self::new("button").text(label)
-	}
-
-	fn icon(icon: Icon) -> Self {
-		let node = Self::new("icon");
-		node.icon = Option<Icon>::Some(icon);
 		node
+	}
+
+	fn around(body: Body<M>, kind: u16, below: u16) -> Self {
+		let node = Self::of(body);
+		node.kinds = below | kind;
+		node.joined = below & ANIMATES != below;
+		node
+	}
+
+	method& under(kind: u16) -> u16 {
+		if ends<M>(self) || !joins(kind, self.kinds) { self.kinds & ANIMATES } else { self.kinds }
+	}
+
+	fn row(line: Line, children: Vec<Node<M>>) -> Self {
+		Self::holding(Body<M>::Row(Lined<M> { line: line, children: children }))
+	}
+
+	fn column(line: Line, children: Vec<Node<M>>) -> Self {
+		Self::holding(Body<M>::Column(Lined<M> { line: line, children: children }))
+	}
+
+	fn stack(place: Place, children: Vec<Node<M>>) -> Self {
+		Self::holding(Body<M>::Stack(Stacked<M> { place: place, children: children }))
+	}
+
+	fn text(text: String, style: TextStyle) -> Self {
+		Self::of(Body<M>::Text(Words { text: text, style: style }))
+	}
+
+	fn icon(icon: Icon, size: f32, colour: Colour) -> Self {
+		Self::of(Body<M>::Icon(Box<Symbol>::new(Symbol { icon: icon, size: size, colour: colour })))
 	}
 
 	fn picture(picture: Picture, fit: Fit) -> Self {
-		let node = Self::new("picture");
-		node.picture = Option<(Picture, Fit)>::Some((picture, fit));
-		node
+		Self::of(Body<M>::Picture(Pictured { picture: picture, fit: fit }))
 	}
 
-	fn input(value: String) -> Self {
-		Self::new("input").attribute("value", value)
+	fn element(element: Element<M>) -> Self {
+		Self::holding(Body<M>::Element(Box<Element<M>>::new(element)))
 	}
 
-	fn checkbox(checked: bool) -> Self {
-		Self::new("input").attribute("type", "checkbox").flag("checked", checked)
+	method margin(edges: Edges) -> Self {
+		let below = self.under(MARGIN);
+		Self::around(
+			Body<M>::Margin(Wrapped<Edges, M> { by: edges, inside: Box<Node<M>>::new(self) }),
+			MARGIN,
+			below,
+		)
 	}
 
-	method text(text: String) -> Self {
-		self.text = text;
-		self
+	method width(width: f32) -> Self {
+		let below = self.under(WIDTH);
+		Self::around(
+			Body<M>::Width(Wrapped<f32, M> { by: width, inside: Box<Node<M>>::new(self) }),
+			WIDTH,
+			below,
+		)
+	}
+
+	method height(height: f32) -> Self {
+		let below = self.under(HEIGHT);
+		Self::around(
+			Body<M>::Height(Wrapped<f32, M> { by: height, inside: Box<Node<M>>::new(self) }),
+			HEIGHT,
+			below,
+		)
+	}
+
+	method grow() -> Self {
+		let below = self.under(GROW);
+		Self::around(Body<M>::Grow(Box<Node<M>>::new(self)), GROW, below)
+	}
+
+	method background(paint: Paint) -> Self {
+		let below = self.under(BACKGROUND);
+		Self::around(
+			Body<M>::Background(Wrapped<Paint, M> { by: paint, inside: Box<Node<M>>::new(self) }),
+			BACKGROUND,
+			below,
+		)
+	}
+
+	method clip(radius: f32) -> Self {
+		let below = self.under(CLIP);
+		Self::around(
+			Body<M>::Clip(Wrapped<f32, M> { by: radius, inside: Box<Node<M>>::new(self) }),
+			CLIP,
+			below,
+		)
+	}
+
+	method offset(x: f32, y: f32) -> Self {
+		let below = self.under(OFFSET);
+		Self::around(
+			Body<M>::Offset(Wrapped<Shift, M> {
+				by: Shift { x: x, y: y },
+				inside: Box<Node<M>>::new(self),
+			}),
+			OFFSET,
+			below,
+		)
+	}
+
+	method opacity(opacity: f32) -> Self {
+		let below = self.under(OPACITY);
+		Self::around(
+			Body<M>::Opacity(Wrapped<f32, M> {
+				by: opacity.max(0.0).min(1.0),
+				inside: Box<Node<M>>::new(self),
+			}),
+			OPACITY,
+			below,
+		)
+	}
+
+	mut method& grown() -> &More<M> {
+		if self.more is Some {
+			return (&mut self.more as Some).get();
+		}
+		self.more = Option<Box<More<M>>>::Some(Box<More<M>>::new(More<M>::new()));
+		(&mut self.more as Some).get()
+	}
+
+	method& extra() -> Option<&More<M>> {
+		match &self.more {
+			Some(more) => Option<&More<M>>::Some(more.get()),
+			None => Option<&More<M>>::None(),
+		}
+	}
+
+	method& key_of() -> Option<usize> {
+		let extra = self.extra();
+		if extra is None { Option<usize>::None() } else { extra.unwrap().key }
+	}
+
+	method& id() -> Option<usize> {
+		let extra = self.extra();
+		if extra is None { Option<usize>::None() } else { extra.unwrap().id }
+	}
+
+	method& any_handler<F: Call<On, bool>>(wanted: F) -> bool {
+		let extra = self.extra();
+		if extra is None {
+			return false;
+		}
+		for handler in extra.unwrap().handlers.iter() {
+			if wanted.call(handler.0) {
+				return true;
+			}
+		}
+		false
 	}
 
 	method key(key: usize) -> Self {
-		self.key = Option<usize>::Some(key);
+		self.grown().key = Option<usize>::Some(key);
 		self
 	}
 
 	method reveal() -> Self {
-		self.revealed = true;
-		self
-	}
-
-	method style(style: Style) -> Self {
-		self.style = Option<Style>::Some(style);
-		self
-	}
-
-	method& styled() -> Style {
-		if self.style is Some { *self.style.get() } else { Style::of(self.tag) }
-	}
-
-	method attribute(name: str, value: String) -> Self {
-		self.attributes.push((name, value));
-		self
-	}
-
-	method flag(name: str, on: bool) -> Self {
-		if on { self.attribute(name, "") } else { self }
-	}
-
-	method with(child: Self) -> Self {
-		self.children.push(child);
+		self.grown().revealed = true;
 		self
 	}
 
 	method on(kind: On, message: M) -> Self {
-		self.handlers.push((kind, message));
+		if kind is Frame {
+			self.kinds = self.kinds | ANIMATES;
+		}
+		self.grown().handlers.push((kind, message));
 		self
 	}
 
@@ -146,28 +256,39 @@ impl<M> Node<M> {
 	method every(period: Milliseconds, message: M) -> Self
 		where period.count > 0 && period.count <= usize::MAX
 	{
-		self.period = Option<usize>::Some(period.count.into_usize());
-		self.on(On::Tick(), message)
+		self.on(On::Tick(period), message)
 	}
 
 	method map<N: Copy, F: Call<M, N>>(with: F) -> Node<N> {
 		mapped<M, N, F>(self, &mut with)
 	}
 
+	method& inside() -> Option<&Node<M>> {
+		match &self.body {
+			Margin(wrapped) => Option<&Node<M>>::Some(wrapped.inside.get()),
+			Width(wrapped) => Option<&Node<M>>::Some(wrapped.inside.get()),
+			Height(wrapped) => Option<&Node<M>>::Some(wrapped.inside.get()),
+			Grow(inside) => Option<&Node<M>>::Some(inside.get()),
+			Background(wrapped) => Option<&Node<M>>::Some(wrapped.inside.get()),
+			Clip(wrapped) => Option<&Node<M>>::Some(wrapped.inside.get()),
+			Offset(wrapped) => Option<&Node<M>>::Some(wrapped.inside.get()),
+			Opacity(wrapped) => Option<&Node<M>>::Some(wrapped.inside.get()),
+			_ => Option<&Node<M>>::None(),
+		}
+	}
+
+	method& children() -> Option<&Vec<Node<M>>> {
+		match &self.body {
+			Row(lined) => Option<&Vec<Node<M>>>::Some(&lined.children),
+			Column(lined) => Option<&Vec<Node<M>>>::Some(&lined.children),
+			Stack(stacked) => Option<&Vec<Node<M>>>::Some(&stacked.children),
+			Element(element) => Option<&Vec<Node<M>>>::Some(&element.get().children),
+			_ => Option<&Vec<Node<M>>>::None(),
+		}
+	}
+
 	method& takes_press() -> bool {
-		self.handlers.iter().any(fn(handler: &(On, M)) -> bool { handler.0.takes_press() })
-	}
-
-	method& shows() -> bool {
-		self.text.len() > 0 || self.icon is Some
-	}
-
-	method& same(other: &Self) -> bool {
-		self.tag == other.tag
-			&& self.key is Some == other.key is Some
-			&& self.key.or(0) == other.key.or(0)
-			&& drawn(self.icon) == drawn(other.icon)
-			&& pictured(&self.picture, &other.picture)
+		self.any_handler(fn(on: On) -> bool { on.takes_press() })
 	}
 
 	method& frames() -> Vec<M> {
@@ -177,74 +298,167 @@ impl<M> Node<M> {
 	}
 
 	method& animates() -> bool {
-		self.handlers.iter().any(fn(handler: &(On, M)) -> bool { handler.0 is Frame })
-			|| self.children.iter().any(fn(child: &Node<M>) -> bool { child.animates() })
+		self.kinds & ANIMATES != 0
 	}
 
 	method& framed(into: &mut Vec<M>) {
-		for handler in self.handlers.iter() {
-			if handler.0 is Frame {
-				into.push(handler.1);
+		if !self.animates() {
+			return;
+		}
+		let extra = self.extra();
+		if extra is Some {
+			for handler in extra.unwrap().handlers.iter() {
+				if handler.0 is Frame {
+					into.push(handler.1);
+				}
 			}
 		}
-		for child in self.children.iter() {
-			child.framed(into);
+		match &self.body {
+			Row(row) => framed_all<M>(&row.children, into),
+			Column(column) => framed_all<M>(&column.children, into),
+			Stack(stack) => framed_all<M>(&stack.children, into),
+			Element(element) => framed_all<M>(&element.get().children, into),
+			Text(words) => {}
+			Icon(symbol) => {}
+			_ => {
+				let inside = self.inside();
+				if inside is Some {
+					inside.unwrap().framed(into);
+				}
+			}
 		}
 	}
 
 	method& message(target: usize, event: str) -> Option<M> {
-		if self.id is Some && self.id.unwrap() == target {
-			for i in 0..self.handlers.len {
-				if self.handlers[i].0.name() == event {
-					return Option<M>::Some(self.handlers[i].1);
+		let extra = self.extra();
+		if extra is Some && extra.unwrap().id is Some && extra.unwrap().id.unwrap() == target {
+			for handler in extra.unwrap().handlers.iter() {
+				if handler.0.name() == event {
+					return Option<M>::Some(handler.1);
 				}
 			}
 			return Option<M>::None();
 		}
-		for i in 0..self.children.len {
-			let found = self.children[i].message(target, event);
-			if found is Some {
-				return found;
+		let inside = self.inside();
+		if inside is Some {
+			return inside.unwrap().message(target, event);
+		}
+		let children = self.children();
+		if children is Some {
+			for child in children.unwrap().iter() {
+				let found = child.message(target, event);
+				if found is Some {
+					return found;
+				}
 			}
 		}
 		Option<M>::None()
 	}
 }
 
-fn mapped<M: Copy, N: Copy, F: Call<M, N>>(node: Node<M>, with: &mut F) -> Node<N> {
-	let handlers = Vec<(On, N)>::new();
-	for i in 0..node.handlers.len {
-		handlers.push((node.handlers[i].0, with.call(node.handlers[i].1)));
+fn moving<M: Copy>(node: &const Node<M>) -> bool {
+	let children = node.children();
+	children is Some
+		&& children.unwrap().iter().any(fn(child: &Node<M>) -> bool { child.animates() })
+}
+
+fn framed_all<M: Copy>(children: &Vec<Node<M>>, into: &mut Vec<M>) {
+	for child in children.iter() {
+		child.framed(into);
 	}
-	let children = Vec<Node<N>>::new();
-	for i in 0..node.children.len {
-		children.push(
-			mapped<M, N, F>(replace(Node<M>)(&mut node.children[i], Node<M>::div()), with)
+}
+
+fn mapped<M: Copy, N: Copy, F: Call<M, N>>(node: Node<M>, with: &mut F) -> Node<N> {
+	let more = Option<Box<More<N>>>::None();
+	if node.more is Some {
+		let kept = (node.more as Some).unwrap();
+		let handlers = Vec<(On, N)>::with_capacity(kept.handlers.len);
+		for handler in kept.handlers.iter() {
+			handlers.push((handler.0, with.call(handler.1)));
+		}
+		more = Option<Box<More<N>>>::Some(
+			Box<More<N>>::new(More<N> {
+				handlers: handlers,
+				key: kept.key,
+				revealed: kept.revealed,
+				id: kept.id,
+			})
 		);
 	}
 	Node<N> {
-		tag: node.tag,
-		key: node.key,
-		text: node.text,
-		attributes: node.attributes,
-		handlers: handlers,
-		period: node.period,
-		revealed: node.revealed,
-		children: children,
-		id: node.id,
-		style: node.style,
-		icon: node.icon,
-		picture: node.picture,
+		body: mapped_body<M, N, F>(node.body, with),
+		more: more,
+		kinds: node.kinds,
+		joined: node.joined,
 	}
 }
 
-fn drawn(icon: Option<Icon>) -> u64 {
-	if icon is Some { icon.get().hash() } else { 0 }
+fn mapped_inside<M: Copy, N: Copy, F: Call<M, N>>(
+	inside: Box<Node<M>>,
+	with: &mut F,
+) -> Box<Node<N>> {
+	Box<Node<N>>::new(mapped<M, N, F>(inside.unwrap(), with))
 }
 
-fn pictured(one: &Option<(Picture, Fit)>, other: &Option<(Picture, Fit)>) -> bool {
-	if one is None || other is None {
-		return one is None && other is None;
+fn mapped_wrap<T, M: Copy, N: Copy, F: Call<M, N>>(
+	wrapped: Wrapped<T, M>,
+	with: &mut F,
+) -> Wrapped<T, N,> {
+	Wrapped<T, N> { by: wrapped.by, inside: mapped_inside<M, N, F>(wrapped.inside, with) }
+}
+
+fn mapped_all<M: Copy, N: Copy, F: Call<M, N>>(
+	children: Vec<Node<M>>,
+	with: &mut F,
+) -> Vec<Node<N>> {
+	let mapped = Vec<Node<N>>::with_capacity(children.len);
+	let child = children.pop();
+	while child is Some {
+		mapped.push(mapped<M, N, F>(child.unwrap(), with));
+		child = children.pop();
 	}
-	one.get().0 == other.get().0 && one.get().1 == other.get().1
+	let count = mapped.len;
+	for at in 0..count / 2 {
+		mapped.swap(at, count - 1 - at);
+	}
+	mapped
+}
+
+fn mapped_body<M: Copy, N: Copy, F: Call<M, N>>(body: Body<M>, with: &mut F) -> Body<N> {
+	match body {
+		Row(lined) => Body<N>::Row(Lined<N> {
+			line: lined.line,
+			children: mapped_all<M, N, F>(lined.children, with),
+		}),
+		Column(lined) => Body<N>::Column(Lined<N> {
+			line: lined.line,
+			children: mapped_all<M, N, F>(lined.children, with),
+		}),
+		Stack(stacked) => Body<N>::Stack(Stacked<N> {
+			place: stacked.place,
+			children: mapped_all<M, N, F>(stacked.children, with),
+		}),
+		Margin(wrapped) => Body<N>::Margin(mapped_wrap<Edges, M, N, F>(wrapped, with)),
+		Width(wrapped) => Body<N>::Width(mapped_wrap<f32, M, N, F>(wrapped, with)),
+		Height(wrapped) => Body<N>::Height(mapped_wrap<f32, M, N, F>(wrapped, with)),
+		Grow(inside) => Body<N>::Grow(mapped_inside<M, N, F>(inside, with)),
+		Background(wrapped) => Body<N>::Background(mapped_wrap<Paint, M, N, F>(wrapped, with)),
+		Clip(wrapped) => Body<N>::Clip(mapped_wrap<f32, M, N, F>(wrapped, with)),
+		Offset(wrapped) => Body<N>::Offset(mapped_wrap<Shift, M, N, F>(wrapped, with)),
+		Opacity(wrapped) => Body<N>::Opacity(mapped_wrap<f32, M, N, F>(wrapped, with)),
+		Text(words) => Body<N>::Text(words),
+		Icon(symbol) => Body<N>::Icon(symbol),
+		Picture(pictured) => Body<N>::Picture(pictured),
+		Element(boxed) => {
+			let element = boxed.unwrap();
+			Body<N>::Element(
+				Box<Element<N>>::new(Element<N> {
+					tag: element.tag,
+					attributes: element.attributes,
+					text: element.text,
+					children: mapped_all<M, N, F>(element.children, with),
+				})
+			)
+		}
+	}
 }

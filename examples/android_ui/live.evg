@@ -33,13 +33,14 @@ use std::ui::native::loaded::Loaded;
 use std::ui::node::Node;
 use std::ui::phase::Phase;
 use std::ui::picture::Picture;
-use std::ui::style::Style;
-use std::ui::style::written;
+use std::ui::css::written;
+use std::ui::place::Place;
 
 const REMOTE: isize = 0;
 const BODY = Face { family: "Inter", weight: 400 };
 const PERIOD = Nanoseconds { count: 2000000000 };
 const HOLD = Milliseconds { count: 300 };
+const GLIDE = Easing { x1: 0.2, y1: 0.9, x2: 0.2, y2: 1.0 };
 const FALL = Milliseconds { count: 300 };
 const TURN: f32 = 100.0;
 const TABS: usize = 6;
@@ -163,7 +164,7 @@ impl Live {
 				to: 0.0,
 				start: now,
 				duration: FALL.into_nanos(),
-				easing: Easing::GLIDE,
+				easing: GLIDE,
 			},
 			Still => {
 				return;
@@ -205,23 +206,29 @@ impl App<Shown> for Live {
 
 	method& view() -> Node<Shown> {
 		let page = self.board
-			.view()
-			.map(fn(inner: Message) -> Shown { Shown::Board(inner) })
+			.page(fn(inner: Message) -> Shown { Shown::Board(inner) })
 			.on_drag(Axis::Row(), Shown::Swiped())
 			.on_hold(HOLD, Shown::Held());
 		let page = if self.fall is Still { page } else { page.on_frame(Shown::Fell()) };
 		if self.art is None || self.board.chosen == 4 {
 			return page;
 		}
-		let grown = page.styled().grow();
-		Node<Shown>::div()
-			.style(Style::new().stack().justify(Align::End()))
-			.with(page.style(grown))
-			.with(
-				Node<Shown>::picture(self.art.get().copy(), Fit::Cover()).style(
-					Style::new().width(48.0).height(32.0).radius(8.0).offset(-200.0, 16.0)
-				)
-			)
+		let art = Node<Shown>::picture(self.art.get().copy(), Fit::Cover())
+			.clip(8.0)
+			.height(32.0)
+			.width(48.0)
+			.offset(-200.0, 16.0);
+		Node<Shown>::stack(
+			Place { across: Align::Stretch(), down: Align::Stretch() },
+			Vec<Node<Shown>>::new()
+				.with(page)
+				.with(
+					Node<Shown>::stack(
+						Place { across: Align::End(), down: Align::Start() },
+						Vec<Node<Shown>>::new().with(art),
+					)
+				),
+		)
 	}
 }
 
