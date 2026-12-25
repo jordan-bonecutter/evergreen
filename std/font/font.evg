@@ -19,7 +19,7 @@ type Font = struct {
 	metrics: Metrics;
 	shapes: Shapes;
 	kerning: Option<Rc(Kerning)>;
-	features: Option<str>;
+	gsub: Option<str>;
 	glyphs: usize;
 	substitution: Option<Rc(Substitution)>;
 	ascii: array(u16, 128);
@@ -60,7 +60,7 @@ impl Font {
 			metrics: metrics.unwrap(),
 			shapes: shapes.unwrap(),
 			kerning: found.find("kern").and_then(Kerning::of).map(Rc(Kerning)::new),
-			features: found.find("GSUB"),
+			gsub: found.find("GSUB"),
 			glyphs: word(limits, 4).into_usize(),
 			substitution: Option<Rc(Substitution)>::none(),
 			ascii: [0; 128],
@@ -70,31 +70,28 @@ impl Font {
 	}
 
 	method& varied(axes: &Vec<Axis>) -> Font {
-		Font {
-			units: self.units,
-			ascent: self.ascent,
-			descent: self.descent,
-			gap: self.gap,
-			characters: self.characters,
-			metrics: self.metrics,
-			shapes: self.shapes.varied(axes),
-			kerning: if self.kerning is Some {
-				Option<Rc(Kerning)>::some(self.kerning.get().copy())
-			} else {
-				Option<Rc(Kerning)>::none()
-			},
-			features: self.features,
-			glyphs: self.glyphs,
-			substitution: if self.substitution is Some {
+		self.with(
+			self.shapes.varied(axes),
+			if self.substitution is Some {
 				Option<Rc(Substitution)>::some(self.substitution.get().copy())
 			} else {
 				Option<Rc(Substitution)>::none()
 			},
-			ascii: self.ascii,
-		}
+		)
 	}
 
 	method& featured(tags: &Vec<str>) -> Font {
+		self.with(
+			self.shapes,
+			self.gsub
+				.and_then(fn(table: str) -> Option<Substitution> {
+					Substitution::of(table, self.glyphs, tags)
+				})
+				.map(Rc(Substitution)::new),
+		)
+	}
+
+	method& with(shapes: Shapes, substitution: Option<Rc(Substitution)>) -> Font {
 		let font = Font {
 			units: self.units,
 			ascent: self.ascent,
@@ -102,19 +99,15 @@ impl Font {
 			gap: self.gap,
 			characters: self.characters,
 			metrics: self.metrics,
-			shapes: self.shapes,
+			shapes: shapes,
 			kerning: if self.kerning is Some {
 				Option<Rc(Kerning)>::some(self.kerning.get().copy())
 			} else {
 				Option<Rc(Kerning)>::none()
 			},
-			features: self.features,
+			gsub: self.gsub,
 			glyphs: self.glyphs,
-			substitution: self.features
-				.and_then(fn(table: str) -> Option<Substitution> {
-					Substitution::of(table, self.glyphs, tags)
-				})
-				.map(Rc(Substitution)::new),
+			substitution: substitution,
 			ascii: self.ascii,
 		};
 		font.tabulate();

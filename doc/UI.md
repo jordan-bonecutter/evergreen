@@ -476,27 +476,33 @@ the test against fontTools' numbers and survives it cut short and damaged.
 and returns a `Font` whose `glyph` sends each character through those
 features' `GSUB` single substitutions (lookup type 1, formats 1 and 2, also
 inside an extension lookup, type 7), found in the default language system
-of the `DFLT` script, else of `latn`. The lookups of all the tags asked run
-once each in lookup-list order, not in the order asked, each on the glyph
-the one before chose; within a lookup the first subtable covering a glyph
-decides. The map, one glyph number per glyph `maxp` counts, is built once in
-`featured` and shared by `varied`, so `featured` and `varied` give the same
-font in either order, for TrueType and CFF outlines alike; the ASCII table
-is rebuilt with it, so `advance`, `kerning` and `outline` see the glyph
-substituted. Each call replaces the features of the font it is called on, so
-no tags give the plain font back. A tag the font lacks is ignored, and a
-lookup of another type in an asked feature (ligatures, alternates,
-contextual substitutions) is skipped, so a feature made only of those changes
-nothing; the required feature, other language systems and lookup flags are
-not read (marks are substituted too). A substitution to a glyph at or past
-`maxp`'s count is dropped. Malformed `GSUB` data reached from the script list
-or an asked feature (an offset or count past its table, an unknown format, a
-lookup index past the list) leaves the font unfeatured, as does more than
-2^24 steps of work: each lookup applied costs the glyph count plus its
+of the `DFLT` script, or of `latn` when there is no `DFLT` or it has no
+default language system. The lookups of all the tags asked run once each in
+lookup-list order, not in the order asked, each on the glyph the one before
+chose. Within a lookup the first subtable covering a glyph decides, even
+when its substitute is dropped; within a subtable a glyph covered twice takes
+the last entry. The map, one glyph number per glyph `maxp` counts, is built
+once in `featured` and shared by `varied`, so `featured` and `varied` give
+the same font in either order, for TrueType and CFF outlines alike; the
+ASCII table is rebuilt with it, so `advance`, `kerning` and `outline` see the
+glyph substituted. Each call replaces the features of the font it is called
+on, unlike `varied`, since lookups must run in list order; no tags give the
+plain font back. A tag the font lacks is ignored, and a lookup of another
+type in an asked feature (ligatures, alternates, contextual substitutions)
+is skipped at no cost, so a feature made only of those changes nothing; the
+required feature, other language systems and lookup flags are not read
+(marks are substituted too). A substitution to a glyph at or past `maxp`'s
+count is dropped. Malformed `GSUB` data reached from the script list or an
+asked feature (a `DFLT` record, offset or count past its table, a format 2
+substitute array past its table, an extension too short for its type, an
+unknown format, a feature or lookup index past its list) leaves the font
+unfeatured, as does more than 2^24 steps of work: each asked feature costs
+its lookup-index count, each lookup applied the glyph count plus its
 subtables, each coverage entry 1 and each coverage range the glyphs it names
 below the count, so overlapping ranges cannot claim millions of glyphs.
 `tests/font_features.evg` checks a font built in the test, as TrueType with
-variations and as CFF, and survives its `GSUB` cut short and damaged.
+variations and as CFF, refuses each malformed case above, and survives its
+`GSUB` cut short and damaged.
 `Rasterizer::render(font, glyph, size)` flattens the quadratic and cubic
 curves, a cubic into as many lines as its bend needs (at most 65), and
 accumulates each line's signed area into a row of cells, as font-rs does,
@@ -511,8 +517,9 @@ Text runs left to right by advances and `kern` pairs (a 256 × 256 table
 for low glyph numbers, a binary search beyond). So scripts that need
 shaping are out: Arabic, Hebrew and every right-to-left script, Indic
 scripts, Thai, Khmer, Myanmar, and combining marks placed by `GPOS`;
-ligatures and every `GSUB` lookup but single substitution, `GPOS` kerning, hinting, subpixel positions, CID-keyed CFF and
-`CFF2` outlines and colour emoji are not read. Latin, Greek and
+ligatures and every `GSUB` lookup but single substitution, `GPOS`
+kerning, hinting, subpixel positions, CID-keyed CFF and `CFF2` outlines
+and colour emoji are not read. Latin, Greek and
 Cyrillic in a TrueType font are drawn as the font says.
 
 `examples/ui_native/LiberationSans-Regular.ttf` is Liberation Sans 2.1.5, unmodified,
