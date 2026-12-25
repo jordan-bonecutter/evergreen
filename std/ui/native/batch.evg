@@ -58,12 +58,18 @@ impl Batch {
 		glyphs: &mut Glyphs,
 		width: f32,
 		height: f32,
+		most: usize,
 	) -> bool {
 		if self.fill(list, font, glyphs, width, height) {
 			return true;
 		}
 		glyphs.clear();
-		self.fill(list, font, glyphs, width, height)
+		while !self.fill(list, font, glyphs, width, height) {
+			if !glyphs.grow(most) {
+				return false;
+			}
+		}
+		true
 	}
 
 	mut method& fill(
@@ -78,20 +84,17 @@ impl Batch {
 		self.draws.clear();
 		self.clips.clear();
 		self.clips.push(Rect { x: 0.0, y: 0.0, width: width, height: height });
+		let fitted = true;
 		for command in list.commands.iter() {
 			match *command {
 				Fill(shape) => {
 					self.shape(shape, glyphs.atlas.white());
 				}
 				Text(run) => {
-					if !self.text(run, list, font, glyphs) {
-						return false;
-					}
+					fitted = self.text(run, list, font, glyphs) && fitted;
 				}
 				Icon(drawn) => {
-					if !self.icon(drawn, glyphs) {
-						return false;
-					}
+					fitted = self.icon(drawn, glyphs) && fitted;
 				}
 				Image(picture) => {
 					self.picture(picture);
@@ -107,7 +110,7 @@ impl Batch {
 				}
 			}
 		}
-		true
+		fitted
 	}
 
 	mut method& shape(shape: Shape, white: f32) {
@@ -164,12 +167,13 @@ impl Batch {
 	mut method& text(run: Run, list: &DisplayList, font: &Font, glyphs: &mut Glyphs) -> bool {
 		let corners = Corners::solid(run.colour);
 		let baseline = floor(run.baseline + 0.5);
+		let fitted = true;
 		for at in run.first..run.first + run.count {
 			let glyph = *list.glyphs.try_index(at).unwrap();
 			match glyphs.find(font, glyph.glyph, run.size) {
 				Blank => {}
 				Full => {
-					return false;
+					fitted = false;
 				}
 				Drawn(tile) => {
 					self.tile(
@@ -182,7 +186,7 @@ impl Batch {
 				}
 			}
 		}
-		true
+		fitted
 	}
 
 	mut method& tile(tile: Tile, x: f32, y: f32, atlas: usize, corners: Corners) {

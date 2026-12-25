@@ -1,0 +1,42 @@
+use std::font::font::Font;
+use std::fs::read_file;
+use std::ui::colour::Colour;
+use std::ui::icon::Icon;
+use std::ui::native::batch::Batch;
+use std::ui::native::command::Command;
+use std::ui::native::display_list::DisplayList;
+use std::ui::native::drawn_icon::DrawnIcon;
+use std::ui::native::glyphs::Glyphs;
+use std::ui::native::rect::Rect;
+
+const SQUARE = "M0,0H256V256H0Z";
+
+fn square(list: &mut DisplayList, size: f32, shift: f32) {
+	list.commands.push(Command::Icon(DrawnIcon {
+		icon: Icon { fill: SQUARE, line: "", stroke: 0.0, view: 256.0, x: shift, y: 0.0 },
+		rect: Rect { x: 0.0, y: 0.0, width: size, height: size },
+		colour: Colour::BLACK,
+	}));
+}
+
+fn drawn(label: str, list: &DisplayList, font: &Font, most: usize) {
+	let glyphs = Glyphs::new(512);
+	let batch = Batch::new();
+	let whole = batch.build(list, font, &mut glyphs, 2000.0, 1200.0, most);
+	print("{label}: {batch.vertices.len / 4} of {list.commands.len} drawn, atlas {glyphs.atlas.size}, whole {whole.into_usize()}\n");
+}
+
+fn main() {
+	let file = read_file("LiberationSans-Regular.ttf").expect("the font is beside the program");
+	let font = Font::parse(file.as_str()).expect("the font parses");
+	let large = DisplayList::new();
+	for at in 0..8 {
+		square(&mut large, 300.0, at.into_f32());
+	}
+	drawn("more than the first atlas", &large, &font, 4096);
+	let impossible = DisplayList::new();
+	square(&mut impossible, 1100.0, 0.0);
+	square(&mut impossible, 40.0, 0.0);
+	square(&mut impossible, 60.0, 0.0);
+	drawn("one too big for any atlas", &impossible, &font, 1024);
+}
