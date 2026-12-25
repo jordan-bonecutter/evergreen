@@ -2,10 +2,14 @@ use std::font::font::Font;
 use std::font::glyph_at::GlyphAt;
 use std::font::pen::Pen;
 use std::ui::align::Align;
+use std::ui::drag::Drag;
 use std::ui::event::Event;
+use std::ui::gesture::deepest;
 use std::ui::native::placed::Placed;
 use std::ui::native::rect::Rect;
 use std::ui::node::Node;
+use std::ui::on::On;
+use std::ui::target::Target;
 
 type Layout = struct {
 	boxes: Vec<Placed>;
@@ -167,35 +171,32 @@ fn place<M: Copy>(node: &Node<M>, index: usize, rect: Rect, boxes: &mut Vec<Plac
 	}
 }
 
-fn found<M: Copy>(
+fn gather<M: Copy>(
 	node: &Node<M>,
 	index: usize,
 	boxes: &Vec<Placed>,
 	x: f32,
 	y: f32,
-	kind: str,
-) -> Option<(usize, M)> {
-	if !boxes.try_index(index).unwrap().rect.contains(x, y) {
-		return Option<(usize, M)>::none();
-	}
-	let best = Option<(usize, M)>::none();
-	let at = index + 1;
-	for child in node.children.iter() {
-		let inside = found<M>(child, at, boxes, x, y, kind);
-		if inside is Some {
-			best = inside;
-		}
-		at = boxes.try_index(at).unwrap().end;
-	}
-	if best is Some {
-		return best;
+	targets: &mut Vec<Target<M>>,
+) {
+	let rect = boxes.try_index(index).unwrap().rect;
+	if !rect.contains(x, y) {
+		return;
 	}
 	for handler in node.handlers.iter() {
-		if handler.0 == kind {
-			return Option<(usize, M)>::some((index, handler.1));
-		}
+		targets.push(Target<M> {
+			on: handler.0,
+			message: handler.1,
+			node: index,
+			left: rect.x,
+			top: rect.y,
+		});
 	}
-	Option<(usize, M)>::none()
+	let at = index + 1;
+	for child in node.children.iter() {
+		gather<M>(child, at, boxes, x, y, targets);
+		at = boxes.try_index(at).unwrap().end;
+	}
 }
 
 impl Layout {
@@ -210,19 +211,16 @@ impl Layout {
 		place<M>(page, 0, Rect { x: 0.0, y: 0.0, width: width, height: height }, &mut self.boxes);
 	}
 
-	method& hit<M: Copy>(page: &Node<M>, x: f32, y: f32, kind: str) -> Option<(M, Event)> {
-		let found = found<M>(page, 0, &self.boxes, x, y, kind);
-		if found is None {
-			return Option<(M, Event)>::none();
-		}
-		let (target, message) = found.unwrap();
-		let named = String::new();
-		named.push_str(kind);
-		Option<(M, Event)>::some(
-			(
-				message,
-				Event { target: target, kind: named, value: String::new(), key: String::new() },
-			)
-		)
+	method& under<M: Copy>(page: &Node<M>, x: f32, y: f32) -> Vec<Target<M>> {
+		let targets = Vec<Target<M>>::new();
+		gather<M>(page, 0, &self.boxes, x, y, &mut targets);
+		targets
+	}
+
+	method& hit<M: Copy>(page: &Node<M>, x: f32, y: f32, kind: On) -> Option<(M, Event)> {
+		let targets = self.under<M>(page, x, y);
+		deepest(&targets, fn(on: On) -> bool { on.name() == kind.name() }).map(fn(
+			target: Target<M>
+		) -> (M, Event) { target.told(kind.name(), Option<Drag>::none()) })
 	}
 }

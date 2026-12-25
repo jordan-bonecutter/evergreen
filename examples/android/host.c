@@ -132,6 +132,7 @@ const struct import imports[] = {
 	{"glCreateShader", uncalled},
 	{"glShaderSource", uncalled},
 	{"glCompileShader", uncalled},
+	{"glGetIntegerv", uncalled},
 	{"glGetShaderiv", uncalled},
 	{"glCreateProgram", uncalled},
 	{"glAttachShader", uncalled},

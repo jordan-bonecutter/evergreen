@@ -1,8 +1,9 @@
 use platform::dom::*;
 use std::map::HashMap;
+use std::ui::axis::Axis;
 use std::ui::icon::Icon;
 use std::ui::node::Node;
-use std::ui::style::Style;
+use std::ui::on::On;
 use std::ui::style::written;
 
 fn build<M: Copy>(node: &mut Node<M>, made: &mut usize) -> usize {
@@ -65,11 +66,12 @@ fn create_alone<M: Copy>(id: usize, node: &Node<M>) {
 	for attribute in node.attributes.iter() {
 		write_attribute(id, attribute);
 	}
-	if node.style is Some {
-		write_attribute(id, &("style", css(node.style)));
+	let style = css<M>(node);
+	if style.len() > 0 {
+		write_attribute(id, &("style", style));
 	}
 	for handler in node.handlers.iter() {
-		listen(id, handler.0.data, handler.0.len);
+		listen_for(id, handler.0);
 	}
 	if node.period is Some {
 		timer(id, node.period.unwrap());
@@ -91,10 +93,10 @@ fn patch_alone<M: Copy>(id: usize, old: &Node<M>, new: &Node<M>) {
 		write_text(id, &new.text);
 	}
 	patch_attributes(id, &old.attributes, &new.attributes);
-	patch_style(id, old.style, new.style);
+	patch_style(id, css<M>(old), css<M>(new));
 	for handler in new.handlers.iter() {
 		if !handles(old, handler.0) {
-			listen(id, handler.0.data, handler.0.len);
+			listen_for(id, handler.0);
 		}
 	}
 	if old.period is Some != new.period is Some || old.period.or(0) != new.period.or(0) {
@@ -115,30 +117,59 @@ fn write_attribute(id: usize, pair: &(str, String)) {
 	attribute(id, pair.0, pair.1.as_str());
 }
 
-fn css(style: Option<Style>) -> String {
+fn css<M: Copy>(node: &Node<M>) -> String {
 	let text = String::new();
-	if style is Some {
-		style.unwrap().css(&mut text);
+	if node.style is Some {
+		node.style.unwrap().css(&mut text);
 	}
+	gestured<M>(&node.handlers, &mut text);
 	text
 }
 
-fn patch_style(id: usize, old: Option<Style>, new: Option<Style>) {
-	let after = css(new);
-	if css(old) == after {
+fn gestured<M: Copy>(handlers: &Vec<(On, M)>, text: &mut String) {
+	let rows = handlers.iter().any(fn(handler: &(On, M)) -> bool { handler.0.drags(Axis::Row()) });
+	let columns = handlers
+		.iter()
+		.any(fn(handler: &(On, M)) -> bool { handler.0.drags(Axis::Column()) });
+	text.push_str(
+		if rows && columns {
+			"touch-action:none;"
+		} else if rows {
+			"touch-action:pan-y;"
+		} else if columns {
+			"touch-action:pan-x;"
+		} else {
+			""
+		}
+	);
+	if handlers.iter().any(fn(handler: &(On, M)) -> bool { !handler.0.listened() }) {
+		text.push_str("user-select:none;-webkit-user-select:none;");
+	}
+}
+
+fn patch_style(id: usize, old: String, new: String) {
+	if old == new {
 		return;
 	}
-	if new is Some {
-		write_attribute(id, &("style", after));
+	if new.len() > 0 {
+		write_attribute(id, &("style", new));
 	} else {
 		let name = "style";
 		remove_attribute(id, name.data, name.len);
 	}
 }
 
-fn handles<M: Copy>(node: &Node<M>, event: str) -> bool {
+fn listen_for(id: usize, kind: On) {
+	if !kind.listened() {
+		return;
+	}
+	let event = kind.name();
+	listen(id, event.data, event.len);
+}
+
+fn handles<M: Copy>(node: &Node<M>, kind: On) -> bool {
 	for handler in node.handlers.iter() {
-		if handler.0 == event {
+		if handler.0.name() == kind.name() {
 			return true;
 		}
 	}

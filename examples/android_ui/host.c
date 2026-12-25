@@ -39,7 +39,7 @@ struct watch {
 };
 static struct watch watches[4];
 static int watch_count;
-static struct motion motions[4];
+static struct motion motions[32];
 static int motion_count, motion_next;
 static char window, display, config, surface, context, choreographer, looper, queue;
 static int window_width = 800, window_height = 480, surface_width = 800, surface_height = 480;
@@ -182,6 +182,7 @@ static void readable(const char *name) {
 }
 
 enum { DUP3 = 24, CLOSE = 57, PIPE2 = 59, WRITE = 64, PPOLL = 73 };
+enum { DOWN = 0, UP = 1, MOVE = 2, CANCEL = 3, SECOND_DOWN = 5 | 1 << 8, SECOND_UP = 6 | 1 << 8 };
 
 static long system_call(long number, long a, long b, long c, long d) {
 	register long x8 __asm__("x8") = number;
@@ -277,6 +278,11 @@ static void shader_source(unsigned shader, int count, const char *const *texts, 
 
 static void compile_shader(unsigned shader) {
 	say("glCompileShader %d\n", (int)shader);
+}
+
+static void get_integer(unsigned parameter, int *value) {
+	say("glGetIntegerv %d\n", (int)parameter);
+	*value = 4096;
 }
 
 static void get_shader(unsigned shader, unsigned parameter, int *value) {
@@ -424,6 +430,7 @@ const struct import imports[] = {
 	{"glCreateShader", create_shader},
 	{"glShaderSource", shader_source},
 	{"glCompileShader", compile_shader},
+	{"glGetIntegerv", get_integer},
 	{"glGetShaderiv", get_shader},
 	{"glCreateProgram", create_program},
 	{"glAttachShader", attach_shader},
@@ -458,6 +465,11 @@ static void frame(long time) {
 		callback(time, posted_data);
 	else
 		say("no frame posted\n");
+}
+
+static void pause(long nanoseconds) {
+	struct { long seconds, nanoseconds; } patience = {nanoseconds / 1000000000, nanoseconds % 1000000000};
+	system_call(PPOLL, 0, 0, (long)&patience, 0);
 }
 
 static void tap(int action, float x, float y) {
@@ -519,11 +531,55 @@ int main(int argc, char **argv) {
 	frame(8);
 	callbacks.window_created(&activity, &window);
 	frame(9);
+	say("-- hold the board: the speed stops, and nothing moves or taps\n");
+	tap(DOWN, 400, 400);
+	listener(0, 1, listener_data);
+	pause(400000000);
+	readable("tasks");
+	tap(MOVE, 300, 400);
+	tap(UP, 300, 400);
+	listener(0, 1, listener_data);
+	frame(10);
+	say("-- swipe the board left: moves within a frame give one update, the latest\n");
+	tap(DOWN, 400, 400);
+	tap(MOVE, 395, 401);
+	tap(MOVE, 380, 402);
+	tap(MOVE, 340, 403);
+	tap(MOVE, 300, 404);
+	listener(0, 1, listener_data);
+	frame(11);
+	frame(12);
+	tap(MOVE, 260, 404);
+	tap(UP, 250, 404);
+	listener(0, 1, listener_data);
+	frame(13);
+	say("-- a second finger neither starts nor ends a swipe\n");
+	tap(DOWN, 400, 400);
+	tap(SECOND_DOWN, 400, 400);
+	tap(SECOND_UP, 400, 400);
+	tap(MOVE, 400, 403);
+	tap(MOVE, 420, 404);
+	tap(UP, 420, 404);
+	listener(0, 1, listener_data);
+	frame(14);
+	say("-- the window goes during a swipe, and a swipe is cancelled\n");
+	tap(DOWN, 400, 400);
+	tap(MOVE, 300, 400);
+	listener(0, 1, listener_data);
+	callbacks.window_destroyed(&activity, &window);
+	callbacks.window_created(&activity, &window);
+	frame(15);
+	tap(DOWN, 400, 400);
+	tap(MOVE, 340, 400);
+	tap(CANCEL, 340, 400);
+	tap(UP, 340, 400);
+	listener(0, 1, listener_data);
+	frame(16);
 	say("-- destroyed\n");
 	callbacks.input_queue_destroyed(&activity, &queue);
 	callbacks.window_destroyed(&activity, &window);
 	callbacks.destroyed(&activity);
 	say("instance %d\n", activity.instance != 0);
-	frame(10);
+	frame(17);
 	return 0;
 }

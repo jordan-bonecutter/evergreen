@@ -20,6 +20,8 @@ type Renderer = struct {
 	indices: GlBuffer;
 	atlas: GlTexture;
 	viewport: GlUniform;
+	size: usize;
+	most: usize;
 };
 
 fn compiled(kind: u32, text: str) -> Option<GlShader> {
@@ -96,6 +98,8 @@ impl Renderer {
 			indices: GlBuffer { name: 0 },
 			atlas: GlTexture { name: 0 },
 			viewport: GlUniform { location: -1 },
+			size: 0,
+			most: gles::integer(gles::MAX_TEXTURE_SIZE).max(0).into_usize(),
 		};
 		gles::use_program(program.unwrap());
 		renderer.viewport = uniform(program.unwrap(), "u_viewport\0");
@@ -114,21 +118,31 @@ impl Renderer {
 		gles::texture_parameter(gles::TEXTURE_2D, gles::MAGNIFY, gles::NEAREST);
 		gles::texture_parameter(gles::TEXTURE_2D, gles::WRAP_S, gles::CLAMP_TO_EDGE);
 		gles::texture_parameter(gles::TEXTURE_2D, gles::WRAP_T, gles::CLAMP_TO_EDGE);
+		renderer.reallocate(atlas);
+		gles::blend(gles::ONE, gles::ONE_MINUS_SOURCE_ALPHA);
+		gles::enable(gles::BLEND);
+		Option<Renderer>::some(renderer)
+	}
+
+	mut method& reallocate(atlas: &mut Atlas) {
 		atlas.take_dirty();
+		self.size = atlas.size;
 		let pixels = atlas.alpha.len;
 		if atlas.size != 0 && pixels != 0 {
+			gles::bind_texture(self.atlas);
 			gles::alpha_image(
 				atlas.size,
 				&atlas.alpha.data[0..pixels] as &const array_head(u8),
 				pixels,
 			);
 		}
-		gles::blend(gles::ONE, gles::ONE_MINUS_SOURCE_ALPHA);
-		gles::enable(gles::BLEND);
-		Option<Renderer>::some(renderer)
 	}
 
-	method& upload(atlas: &mut Atlas) {
+	mut method& upload(atlas: &mut Atlas) {
+		if atlas.size != self.size {
+			self.reallocate(atlas);
+			return;
+		}
 		let dirty = atlas.take_dirty();
 		if dirty is None {
 			return;
@@ -151,7 +165,7 @@ impl Renderer {
 		}
 	}
 
-	method& draw(batch: &Batch, atlas: &mut Atlas, area: Area, window_height: usize) {
+	mut method& draw(batch: &Batch, atlas: &mut Atlas, area: Area, window_height: usize) {
 		self.upload(atlas);
 		gles::viewport(
 			area.x.into_i32_trunc(),

@@ -1,6 +1,10 @@
 use std::ui::diff::patch;
 use std::ui::event::Event;
+use std::ui::gesture::Gestures;
 use std::ui::node::Node;
+use std::ui::pointer::listen_at_root;
+use std::ui::pointer::pointed;
+use std::ui::pointer::swallowed;
 
 trait App<M: Copy> {
 	mut method& update(message: M, event: &Event);
@@ -13,12 +17,19 @@ fn root<M: Copy>() -> Node<M> {
 	page
 }
 
-fn handled<M: Copy>(page: &Node<M>) -> (M, Event) {
+fn handled<M: Copy>(page: &Node<M>, gestures: &mut Gestures<M>) -> (M, Event) {
 	while true {
 		let event = Event::next();
-		let message = page.message(event.target, event.kind.as_str());
+		let message = if event.target == 0 {
+			pointed<M>(page, gestures, &event)
+		} else if swallowed<M>(gestures, &event) {
+			Option<(M, Event)>::none()
+		} else {
+			page.message(event.target, event.kind.as_str())
+				.map(fn(message: M) -> (M, Event) { (message, event) })
+		};
 		if message is Some {
-			return (message.unwrap(), event);
+			return message.unwrap();
 		}
 	}
 	abort("a loop that never ends was left")
@@ -27,11 +38,13 @@ fn handled<M: Copy>(page: &Node<M>) -> (M, Event) {
 fn run<M: Copy, A: App<M>>(app: A) {
 	let made: usize = 0;
 	let page = root<M>();
+	let gestures = Gestures<M>::new();
+	listen_at_root();
 	while true {
 		let next = root<M>().with(app.view());
 		patch(&page, &mut next, &mut made);
 		page = next;
-		let (message, event) = handled(&page);
+		let (message, event) = handled(&page, &mut gestures);
 		app.update(message, &event);
 	}
 }

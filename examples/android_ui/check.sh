@@ -21,7 +21,7 @@ fi
 if freestanding "$out/host" "$here/host.c" "$root/tests/shared/loader.c" "$root/tests/shared/libc.c"; then
 	cp "$root/examples/ui_native/LiberationSans-Regular.ttf" "$out/system/fonts/DroidSans.ttf"
 	qemu-aarch64 -L "$out" "$out/host" "$out/libmain.so" | cmp - "$here/expected"
-	echo "android_ui ok: a stand-in for Android records the GL calls of the dashboard's frames, a tap, a timer, a byte on stdin and a rotation"
+	echo "android_ui ok: a stand-in for Android records the GL calls of the dashboard's frames, a tap, a timer, a byte on stdin, a rotation, a hold, swipes and a cancelled swipe"
 else
 	echo "android_ui compiles; not run: no clang, lld or qemu-aarch64"
 fi
