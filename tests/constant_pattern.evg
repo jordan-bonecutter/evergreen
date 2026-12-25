@@ -1,0 +1,173 @@
+use std::result::Result;
+type NonZero = usize where self != 0;
+type Side = pattern { Left, Right(usize) };
+type Align = pattern { Start, Center, End };
+type Place = struct { across: Align; down: Align; };
+type Word = pattern { Text(str), Small(NonZero), Byte(u8), Empty };
+type Size = pattern { Any, Exact(u16) };
+type Lone = pattern { Only(usize) };
+type Pos = struct { v: usize; w: u8; };
+type Slot = struct { raw: u32; };
+impl Option<u32> for Slot {
+	impl Some {
+		fact active = self.raw != 0;
+		fn make(id: u32) -> Self where id != 0 {
+			Self { raw: id }
+		}
+		method& is() -> bool {
+			self.raw != 0
+		}
+		method take() -> u32 {
+			self.raw
+		}
+	}
+	impl None {
+		fact active = self.raw == 0;
+		fn make() -> Self {
+			Self { raw: 0 }
+		}
+		method& is() -> bool {
+			self.raw == 0
+		}
+	}
+}
+type Many = pattern {
+	Text(str),
+	Real(f64),
+	Small(NonZero),
+	Pair(Place),
+	Byte(u8),
+	Inner(Side),
+	Owned(String),
+	Empty,
+};
+const LEFT = Side::Left();
+const FAR: Side = Side::Right(9);
+const MAYBE = Option<usize>::Some(3);
+const NOTHING = Option<usize>::None();
+const FINE = Result<u8, str>::Ok(200);
+const POOR = Result<u8, str>::Err("poor");
+const PLACE = Place { across: Align::Center(), down: Align::End() };
+const TEXT = Many::Text("hello");
+const REAL = Many::Real(1.5);
+const SMALL = Many::Small(NonZero(4));
+const PAIR = Many::Pair(PLACE);
+const INNER = Many::Inner(Side::Right(77));
+const OWNED = Many::Owned("ada");
+const EMPTY = Many::Empty();
+const SIDES: array(Side, 3) = [LEFT, FAR, Side::Right(11)];
+const WORDS: array(Word, 4) = [
+	Word::Text("sun"),
+	Word::Empty(),
+	Word::Small(NonZero(5)),
+	Word::Byte(7),
+];
+const SIZES: array(Size, 3) = [Size::Exact(3), Size::Any(), Size::Exact(300)];
+const DEEP = Option<Option<usize>>::Some(Option<usize>::Some(5));
+
+const LONE = Lone::Only(6);
+const TAKEN = Slot { raw: 5 };
+const ONE = Pos { v: 1, w: 0 };
+
+ideal fn bytes(size: Size) -> Integer {
+	if size is Exact { size as Exact } else { 1 }
+}
+
+ideal fn width(side: Side) -> Integer {
+	match side {
+		Left => 2,
+		Right(n) => n,
+	}
+}
+
+fn show(many: Many) {
+	match many {
+		Text(text) => {
+			print("text {text}\n");
+		}
+		Real(real) => {
+			print("real {(real * 2.0).into_u64_trunc()}\n");
+		}
+		Small(small) => {
+			print("small {100 / small.into_usize()}\n");
+		}
+		Pair(place) => {
+			print("pair {place.across is Center} {place.down is Center}\n");
+		}
+		Byte(byte) => {
+			print("byte {byte}\n");
+		}
+		Inner(side) => {
+			print("inner {code(side)}\n");
+		}
+		Owned(name) => {
+			print("owned {name}\n");
+		}
+		Empty => {
+			print("empty\n");
+		}
+	}
+}
+fn word(word: Word) -> String {
+	match word {
+		Text(text) => "{text}",
+		Small(small) => "{small.into_usize()}",
+		Byte(byte) => "{byte}",
+		Empty => "-",
+	}
+}
+fn first(pos: Pos) -> usize where pos.v == 1 {
+	pos.v
+}
+fn code(side: Side) -> usize {
+	match side {
+		Left => 0,
+		Right(n) => n,
+	}
+}
+fn sure(side: Side) -> usize where side is Right {
+	side as Right
+}
+
+fn main() {
+	print("{LEFT is Left} {FAR is Right} {MAYBE is Some} {NOTHING is Some}\n");
+	print("{FAR as Right} {sure(FAR)} {MAYBE.unwrap()} {NOTHING.or(8)} {code(LEFT)}\n");
+	let ok = FINE;
+	let poor = POOR;
+	print("{ok.unwrap()} {poor.error()} {DEEP.unwrap().unwrap()}\n");
+	show(TEXT);
+	show(REAL);
+	show(SMALL);
+	show(PAIR);
+	show(INNER);
+	show(OWNED);
+	show(OWNED);
+	show(EMPTY);
+	for i in 0..3 {
+		print("{code(SIDES[i])} ");
+	}
+	for i in 0..4 {
+		print("{word(WORDS[i])} ");
+	}
+	for i in 0..3 {
+		let size = SIZES[i];
+		if size is Exact {
+			print("{size as Exact} ");
+		}
+	}
+	let few: array(u8, width(LEFT)) = [0; width(LEFT)];
+	let more: array(u8, width(FAR)) = [0; width(FAR)];
+	print("{few[1]} {more[8]}\n");
+	let side = FAR;
+	side = LEFT;
+	print("{side is Left} {match FAR { Left => 1, Right(n) => n + 1 }}\n");
+	let table: array(u8, bytes(SIZES[2])) = [4; bytes(SIZES[2])];
+	print("{table[299]} {LONE is Only} {LONE as Only} {TAKEN is Some} {TAKEN as Some}\n");
+	print("{first(ONE)} {PLACE.across is Center} {PLACE.down is Center} {(FAR as Right) + 1}\n");
+	if PLACE.down is End {
+		print("end\n");
+	} else {
+		print("not end\n");
+	}
+	print("{(SIDES[2] as Right) * 2} {(DEEP as Some) is Some} {INNER is Inner}\n");
+}

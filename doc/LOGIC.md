@@ -84,7 +84,9 @@ A constant that holds a `str`, or another type with a `from_string`, is built
 where it is used, since its text has no address before that, so its facts are
 also proven there, like those of a struct literal: `self.name.len > 0` is
 computed at the constant and proven at the use, and a fact about the bytes of
-the text, which the prover does not read, is refused at the use.
+the text, which the prover does not read, is refused at the use. The numbers
+in any other struct constant are known where it is used: `ONE.v == 1`, and
+which variant a pattern holds.
 
 ## Proof
 
