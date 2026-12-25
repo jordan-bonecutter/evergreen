@@ -6275,9 +6275,17 @@ impl Lowering {
 		let whole = self.numeric(to, at);
 		if whole && self.numeric(from, at) {
 			let name = cast_named(&self.evaluator.sources, at, self.show(to));
+			let flipped = from != self.integer
+				&& self.size(from, at) == self.size(to, at)
+				&& (self.member_fn(from, "neg", at) != 0) != (self.member_fn(to, "neg", at) != 0);
+			let last = if flipped {
+				"`.into_{name}_bits()` to read the same bits as the other sign"
+			} else {
+				"`.into_{name}_trunc()` to keep the low bits"
+			};
 			self.fail(
 				at,
-				"`as` does not convert numbers: write `.into_{name}()` where the value is proven to fit, or `.into_{name}_trunc()` to keep its low bits",
+				"`as` does not convert numbers: write `.into_{name}()` when it is proven to fit, `.try_into_{name}()` to check at run time, or {last}",
 			);
 		}
 		if !whole && (to == self.known.boolean || self.member_fn(to, "cast", at) == 0) {
