@@ -296,6 +296,8 @@ fn area(figure: Shape) -> usize {
 ```
 
 `Shape::Circle(3)` and `Shape::Empty()` make one, `figure is Circle` tests it,
+A variant is always made through its type (`Shape::Circle(3)`, `Self::Circle(3)`), so it may
+share its name with its payload: `Press(Press)`.
 `figure as Circle` takes the payload once the variant is proven, and
 `match &mut figure` binds references. A `match` covers every variant or ends
 in `_`. Another type may implement the same variants with

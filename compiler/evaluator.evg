@@ -1080,7 +1080,7 @@ impl Evaluator {
 		}
 		let inner = scope;
 		while inner != 0 {
-			let trait = if self.is_method(inner, name) {
+			let trait = if self.is_qualified(inner, name) {
 				Option(Value)::none()
 			} else {
 				self.member(inner, name, at)
@@ -2012,7 +2012,7 @@ impl Evaluator {
 	mut method& lookup(scope: usize, name: str, at: usize) -> Value {
 		let inner = scope;
 		while inner != 0 {
-			if !self.is_method(inner, name) {
+			if !self.is_qualified(inner, name) {
 				let found = self.member(inner, name, at);
 				if found.is_some() {
 					return found.unwrap();
@@ -2038,7 +2038,7 @@ impl Evaluator {
 		root.unwrap()
 	}
 
-	method& is_method(scope: usize, name: str) -> bool {
+	method& is_qualified(scope: usize, name: str) -> bool {
 		let table = self.scopes.all.try_index(scope).unwrap().table;
 		if table == 0 || self.scopes.local(scope, name) != 0 {
 			return false;
@@ -2052,10 +2052,12 @@ impl Evaluator {
 		if item.kind != FUNCTION {
 			return false;
 		}
-		let parameters = self.tree.declarations
+		let declaration = self.tree.declarations
 			.try_index(Function::of(&item).declaration)
-			.unwrap().parameters;
-		self.tree.count(parameters) > 0 && self.binding(parameters, 0).name == "self"
+			.unwrap();
+		declaration.variant != Tree::EMPTY
+			|| (self.tree.count(declaration.parameters) > 0
+				&& self.binding(declaration.parameters, 0).name == "self")
 	}
 
 	mut method& prelude_scope(at: usize) -> usize {
