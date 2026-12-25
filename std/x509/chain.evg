@@ -1,0 +1,138 @@
+use std::result::Result;
+use std::time::timestamp::Timestamp;
+use std::x509::certificate::Certificate;
+use std::x509::host_name::matches;
+use std::x509::roots::Roots;
+use std::x509::x509_error::X509Error;
+use std::x509::x509_error::reject;
+
+const LONGEST = 8;
+
+fn current(certificate: &Certificate, now: Timestamp) -> Option(X509Error) {
+	if now < certificate.validity.not_before {
+		return Option(X509Error)::Some(X509Error { kind: X509Error::NOT_YET_VALID });
+	}
+	if certificate.validity.not_after < now {
+		return Option(X509Error)::Some(X509Error { kind: X509Error::EXPIRED });
+	}
+	Option(X509Error)::None()
+}
+
+fn signed_by(child: &Certificate, issuer: &Certificate) -> Option(X509Error) {
+	if child.issuer.as_str() != issuer.subject.as_str() {
+		return Option(X509Error)::Some(X509Error { kind: X509Error::UNKNOWN_ISSUER });
+	}
+	if child.algorithm.is_none() || !issuer.key.supported() {
+		return Option(X509Error)::Some(X509Error { kind: X509Error::UNSUPPORTED });
+	}
+	if !issuer.key.verify(
+		child.algorithm.unwrap(),
+		child.signed.as_str(),
+		child.signature.as_str(),
+	) {
+		return Option(X509Error)::Some(X509Error { kind: X509Error::BAD_SIGNATURE });
+	}
+	Option(X509Error)::None()
+}
+
+fn issues(issuer: &Certificate, child: &Certificate, below: usize, now: Timestamp) -> Option(
+	X509Error
+) {
+	if child.issuer.as_str() != issuer.subject.as_str() {
+		return Option(X509Error)::Some(X509Error { kind: X509Error::UNKNOWN_ISSUER });
+	}
+	if !issuer.authority || !issuer.signs_certificates {
+		return Option(X509Error)::Some(X509Error { kind: X509Error::NOT_A_CA });
+	}
+	if issuer.path_length.is_some() && below > issuer.path_length.unwrap() {
+		return Option(X509Error)::Some(X509Error { kind: X509Error::TOO_LONG_A_CHAIN });
+	}
+	let timely = current(issuer, now);
+	if timely.is_some() {
+		return timely;
+	}
+	signed_by(child, issuer)
+}
+
+fn names(certificate: &Certificate, host: str) -> bool {
+	if certificate.alt_names is Some {
+		let listed = certificate.alt_names.get();
+		for at in 0..listed.len {
+			if matches(listed[at].as_str(), host) {
+				return true;
+			}
+		}
+		return false;
+	}
+	certificate.common_name is Some && matches(certificate.common_name.get().as_str(), host)
+}
+
+fn verify_chain(
+	presented: &Vec<Certificate>,
+	roots: &Roots,
+	host: str,
+	now: Timestamp,
+) -> Result<(), X509Error> {
+	if presented.len == 0 {
+		return reject<()>(X509Error::MALFORMED);
+	}
+	let leaf = &presented[0];
+	let timely = current(leaf, now);
+	if timely.is_some() {
+		return Result<(), X509Error>::Err(timely.unwrap());
+	}
+	if !leaf.for_servers {
+		return reject<()>(X509Error::NOT_FOR_SERVERS);
+	}
+	if !names(leaf, host) {
+		return reject<()>(X509Error::WRONG_NAME);
+	}
+	let anchors = &roots.certificates;
+	for at in 0..anchors.len {
+		if anchors[at].der.as_str() == leaf.der.as_str() {
+			return Result<(), X509Error>::Ok(());
+		}
+	}
+	let used = Vec<bool>::filled(false, presented.len);
+	let at: usize = 0;
+	let below: usize = 0;
+	let failure = X509Error { kind: X509Error::UNKNOWN_ISSUER };
+	for step in 0..LONGEST {
+		let child = presented.try_index(at);
+		if child.is_none() {
+			return reject<()>(X509Error::MALFORMED);
+		}
+		let subject = child.unwrap();
+		for root in 0..anchors.len {
+			let found = issues(&anchors[root], subject, below, now);
+			if found.is_none() {
+				return Result<(), X509Error>::Ok(());
+			}
+			if found.unwrap().kind != X509Error::UNKNOWN_ISSUER {
+				failure = found.unwrap();
+			}
+		}
+		let next: Option(usize) = Option(usize)::None();
+		for candidate in 1..presented.len {
+			let taken = used.try_index(candidate);
+			if next.is_none() && taken.is_some() && !*taken.unwrap() {
+				let found = issues(&presented[candidate], subject, below, now);
+				if found.is_none() {
+					next = Option(usize)::Some(candidate);
+				} else if found.unwrap().kind != X509Error::UNKNOWN_ISSUER {
+					failure = found.unwrap();
+				}
+			}
+		}
+		if next.is_none() {
+			return Result<(), X509Error>::Err(failure);
+		}
+		at = next.unwrap();
+		let mark = used.try_index(at);
+		if mark.is_some() {
+			*mark.unwrap() = true;
+		}
+		below += 1;
+	}
+	reject<()>(X509Error::TOO_LONG_A_CHAIN)
+}

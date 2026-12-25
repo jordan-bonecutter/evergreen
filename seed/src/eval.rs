@@ -1021,7 +1021,7 @@ impl Eval {
             Builtin::RegisterOp => {
                 let mut op = OpInfo { emit: Value::Unit, operands: Vec::new(), result: None, clobbers: Vec::new() };
                 for argument in arguments {
-                    if argument.name.as_deref() == Some("fold") {
+                    if matches!(argument.name.as_deref(), Some("fold" | "corners")) {
                         continue;
                     }
                     let value = self.eval(&argument.value, scope)?;

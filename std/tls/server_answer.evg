@@ -1,0 +1,135 @@
+use std::result::Result;
+use std::tls::aead::AES_128_GCM_SHA256;
+use std::tls::aead::CHACHA20_POLY1305_SHA256;
+use std::tls::client_hello::X25519;
+use std::tls::cursor::Cursor;
+use std::tls::retry_request::RetryRequest;
+use std::tls::server_hello::ServerHello;
+use std::tls::tls_error::TlsError;
+use std::tls::tls_error::refuse;
+
+const RETRY_RANDOM: array(u8, 32) = [
+	0xcf, 0x21, 0xad, 0x74, 0xe5, 0x9a, 0x61, 0x11, 0xbe, 0x1d, 0x8c, 0x02, 0x1e, 0x65, 0xb8, 0x91,
+	0xc2, 0xa2, 0x11, 0x16, 0x7a, 0xbb, 0x8c, 0x5e, 0x07, 0x9e, 0x09, 0xe2, 0xc8, 0xa8, 0x33, 0x9c,
+];
+
+type ServerAnswer = pattern {
+	Hello(ServerHello),
+	Retry(RetryRequest),
+};
+
+fn is_retry(random: str) -> bool {
+	let retry = RETRY_RANDOM;
+	str { data: &retry[0..32], len: 32 } == random
+}
+
+impl ServerAnswer {
+	fn read(body: str) -> Result<ServerAnswer, TlsError> {
+		let cursor = Cursor::new(body);
+		let version = cursor.number(2);
+		let random = cursor.take(32);
+		let session = cursor.vector(1);
+		let suite = cursor.number(2);
+		let compression = cursor.number(1);
+		if version.is_none()
+			|| random.is_none()
+			|| session.is_none()
+			|| suite.is_none()
+			|| compression.is_none()
+		{
+			return refuse<ServerAnswer>(TlsError::MALFORMED);
+		}
+		if version.unwrap() != 0x0303 || cursor.done() {
+			return refuse<ServerAnswer>(TlsError::NOT_TLS13);
+		}
+		let chosen = suite.unwrap();
+		if chosen != AES_128_GCM_SHA256.into_usize()
+			&& chosen != CHACHA20_POLY1305_SHA256.into_usize()
+		{
+			return refuse<ServerAnswer>(TlsError::NO_SHARED_SUITE);
+		}
+		if session.unwrap().len != 0 || compression.unwrap() != 0 {
+			return refuse<ServerAnswer>(TlsError::BAD_PARAMETER);
+		}
+		let listed = cursor.vector(2);
+		if listed.is_none() || !cursor.done() {
+			return refuse<ServerAnswer>(TlsError::MALFORMED);
+		}
+		let retry = is_retry(random.unwrap());
+		let extensions = Cursor::new(listed.unwrap());
+		let version_seen = false;
+		let share: Option(str) = Option(str)::None();
+		let group: Option(usize) = Option(usize)::None();
+		let cookie: Option(str) = Option(str)::None();
+		while !extensions.done() {
+			let kind = extensions.number(2);
+			let data = extensions.vector(2);
+			if kind.is_none() || data.is_none() {
+				return refuse<ServerAnswer>(TlsError::MALFORMED);
+			}
+			let inside = Cursor::new(data.unwrap());
+			let code = kind.unwrap();
+			if code == 43 {
+				let selected = inside.number(2);
+				if version_seen || selected.is_none() || !inside.done() {
+					return refuse<ServerAnswer>(TlsError::MALFORMED);
+				}
+				if selected.unwrap() != 0x0304 {
+					return refuse<ServerAnswer>(TlsError::NOT_TLS13);
+				}
+				version_seen = true;
+			} else if code == 51 {
+				let named = inside.number(2);
+				if group.is_some() || named.is_none() {
+					return refuse<ServerAnswer>(TlsError::MALFORMED);
+				}
+				group = named;
+				if !retry {
+					share = inside.vector(2);
+					if share.is_none() {
+						return refuse<ServerAnswer>(TlsError::MALFORMED);
+					}
+				}
+				if !inside.done() {
+					return refuse<ServerAnswer>(TlsError::MALFORMED);
+				}
+			} else if code == 44 && retry {
+				let kept = inside.vector(2);
+				if cookie.is_some() || kept.is_none() || !inside.done() || kept.unwrap().len == 0 {
+					return refuse<ServerAnswer>(TlsError::MALFORMED);
+				}
+				cookie = kept;
+			} else {
+				return refuse<ServerAnswer>(TlsError::UNKNOWN_EXTENSION);
+			}
+		}
+		if !version_seen {
+			return refuse<ServerAnswer>(TlsError::NOT_TLS13);
+		}
+		let suite_code = chosen.into_u16_trunc();
+		if retry {
+			if group.is_some() || cookie.is_none() {
+				return refuse<ServerAnswer>(TlsError::BAD_PARAMETER);
+			}
+			let text = String::new();
+			text.push_str(cookie.unwrap());
+			return Result<ServerAnswer, TlsError>::Ok(
+				Self::Retry(RetryRequest { suite: suite_code, cookie: text })
+			);
+		}
+		if group.is_none() || share.is_none() {
+			return refuse<ServerAnswer>(TlsError::BAD_PARAMETER);
+		}
+		let key = share.unwrap();
+		if group.unwrap() != X25519.into_usize() || key.len != 32 {
+			return refuse<ServerAnswer>(TlsError::NO_SHARED_SUITE);
+		}
+		let bytes: array(u8, 32) = [0; 32];
+		for at in 0..32 {
+			bytes[at] = key.data[at];
+		}
+		Result<ServerAnswer, TlsError>::Ok(
+			Self::Hello(ServerHello { suite: suite_code, share: bytes })
+		)
+	}
+}

@@ -1,6 +1,6 @@
 # Proofs about floats
 
-Status: design, nothing built. `examples/rattle/ray_tracer` proves memory safety only. This says what Rattle proves for the same program, how Evergreen could prove it, in what order, and what Jordan has to rule on first (F1 to F6 at the end).
+Status: order (5) and corner bounds (5b) are built; `examples/rattle/ray_tracer` proves its colours finite and in range (5c). Values (3.1, Q39) are not. This says what Rattle proves for the same program, how Evergreen could prove it, in what order, and what Jordan has to rule on first (F1 to F6 at the end).
 
 ## 1. What Rattle states and how
 
@@ -136,11 +136,20 @@ Float promises, the same on x86_64, x86_64/v3, wasm32 and aarch64 (each holds on
 
 Not promised, because false: `div` and wider `mul` (`inf / inf`, `0 * inf`), `sub`. A promise `p => q` is used only where `p` is already known, so `fn f(a) ensures a >= 0.0 => result >= 0.0 { a.sqrt() }` needs an `if`; assuming the implication instead made a function with many signed divisions overrun the prover.
 
-Stage 1 beyond `nonzero` is not reached: `develop` and `fraction` need corner bounds through `+`, `*`, `/` (the monotone marker, not built) or Q39's values.
+Stage 1 is reached with corner bounds (5b).
 
-## 5a. Why stage 1 was not built
+## 5b. Corner bounds (F2)
 
-It needs three things that are not decided: what float order means in a proposition, which changes a rule LOGIC.md states (F1); that an op's `ensures` is read from the machine file, where today even integer `add` is known to the compiler by name (F2); and a way for a machine to declare an op monotone, without which `p + 0.5 <= 255.5` cannot be reached and `develop`'s byte is not provable (F2). No new syntax is needed for any of it.
+A machine op may say `corners: [d, ...]`, one domain per operand: `ANYWHERE`, `NOT_ZERO`, `NOT_NEGATIVE` (`core::float_fold`). It is `by {trustme}` like an `ensures`. Where every operand is held between two finite literals (an integer: its literal bounds, else its type), the verifier folds the op at the 2^n corners with its own `fold:` and assumes the result lies between the least and the greatest; when they agree on a nonzero number it is that number. Sound because round-to-nearest is monotone and the exact op on such a box is extreme at a corner: `add sub mul min max neg` anywhere, `div` with a divisor box without zero, `sqrt` on a box that is not negative, conversions to a float. A finite box rules out `inf - inf` and `0 * inf`. Bounds are read from the prover's bounds table at the op (direct facts and `if`s, the 62-bit "giant" ranks included), so an op whose operands have no literal bounds costs nothing. Known limits: a relation between two unknowns is not used (`x / (x + c)` stays unbounded; `1 - c / (x + c)` is bounded); a bound does not cross a call unless the callee states it; the `sqrt` fold declines a subnormal corner; an op on literals only whose result is 2 or more in magnitude is skipped, since each new giant rank adds an ordering fact against every other and crowds the prover's newest-mentions window.
+
+## 5c. What the ray tracer proves
+
+- Every colour component is finite: light is in `[0, BRIGHTEST]` (`Light`, 1e240), the 289-sample sum in `[0, BRIGHTEST * 1e17]` (`Total`; a Light is under half an ulp of that bound, so adding one rounds back to it), positions in `[-4, 4]` (`Place`), ray directions have each component in `±[STEEP, 1]` (`Heading`), so every slab division is by a number away from zero and every square root is of a number that is not negative.
+- `develop`'s tone is in `[0, 1]` before it becomes a byte (`fact toned`).
+- The picture is `Grid(Color)`: its shape fact says width times height pixels.
+- Runtime-checked: `std::trig`'s `sin` and `cos` lie in `[-1, 1]` (Q42: trig is proven separately; `within_one` panics otherwise).
+- Two clamps the exact geometry makes no-ops, each a contract: a unit component is in `[-1, 1]` (`share`), and a block hit's coordinate is inside its slab when `t` is between the slab's enter and exit (`Slab::at`). Neither fired at 32x18 or 96x54.
+- Not proven: the hit point is on the shape, the nearest hit, accuracy against exact arithmetic. That needs Q39's values (`x as Rational`) and products of unknowns the solver can multiply out; today `times(a, b)` is opaque.
 
 ## 6. Questions for Jordan
 

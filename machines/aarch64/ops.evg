@@ -1,5 +1,7 @@
+use core::sized_fold;
 use machine::asm::*;
 use machine::register::*;
+use machine::types::is_integer;
 
 ideal fn arithmetic(opcode: Integer) -> fn {
 	ideal fn(result: Register, a: Register, b: Register) -> list(Byte) {
@@ -176,4 +178,34 @@ ideal fn widen_signed(bytes: Integer) -> fn {
 	ideal fn(result: Register, a: Register) -> list(Byte) {
 		sign_extend(result, a, bytes)
 	}
+}
+
+ideal fn rotation(bytes: Integer, left: Boolean) -> fn {
+	ideal fn(result: Register, a: Register, count: Register) -> list(Byte) {
+		if !left {
+			return three(sized(ROTATE_RIGHT, bytes), result, a, count);
+		}
+		three(SUB, X16, ZR, count) ++ three(sized(ROTATE_RIGHT, bytes), result, a, X16)
+	}
+}
+
+ideal fn rotation_constant(bytes: Integer, left: Boolean) -> fn {
+	ideal fn(result: Register, a: Register, count: Integer) -> list(Byte) {
+		let bits = 8 * bytes;
+		let turn = if left { (bits - count % bits) % bits } else { count % bits };
+		let opcode = if bytes == 8 { EXTRACT | WIDE | 0x400000 } else { EXTRACT };
+		three(opcode | (turn << 10), result, a, a)
+	}
+}
+
+ideal fn rotator(T: type, bytes: Integer, left: Boolean) -> fn {
+	if !is_integer(T) || bytes < 4 {
+		fail("only a 32 or 64 bit integer rotates");
+	}
+	fn(value: T, count: T) -> T
+		= register_op(
+			rotation(bytes, left),
+			immediate: rotation_constant(bytes, left),
+			fold: sized_fold::rotated(bytes, left),
+		)
 }

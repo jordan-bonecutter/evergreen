@@ -1,0 +1,79 @@
+use std::str::is_digit;
+use std::time::date::Date;
+use std::time::timestamp::Timestamp;
+use std::x509::der::Der;
+
+const UTC_TIME: u8 = 0x17;
+const GENERALIZED_TIME: u8 = 0x18;
+
+type Validity = struct {
+	not_before: Timestamp;
+	not_after: Timestamp;
+};
+
+fn digits(text: str, from: usize, count: usize) -> Option(usize) {
+	let value: usize = 0;
+	for at in from..from + count {
+		if at >= text.len || !is_digit(text.data[at]) {
+			return Option(usize)::None();
+		}
+		value = value * 10 + (text.data[at] - '0').into_usize();
+	}
+	Option(usize)::Some(value)
+}
+
+fn read_time(tag: u8, text: str) -> Option(Timestamp) {
+	let year_digits: usize = if tag == UTC_TIME { 2 } else { 4 };
+	if (tag != UTC_TIME && tag != GENERALIZED_TIME)
+		|| text.len != year_digits + 11
+		|| text.data[text.len - 1] != 'Z'
+	{
+		return Option(Timestamp)::None();
+	}
+	let year = digits(text, 0, year_digits);
+	let rest = year_digits;
+	let month = digits(text, rest, 2);
+	let day = digits(text, rest + 2, 2);
+	let hour = digits(text, rest + 4, 2);
+	let minute = digits(text, rest + 6, 2);
+	let second = digits(text, rest + 8, 2);
+	if year.is_none()
+		|| month.is_none()
+		|| day.is_none()
+		|| hour.is_none()
+		|| minute.is_none()
+		|| second.is_none()
+	{
+		return Option(Timestamp)::None();
+	}
+	let full = year.unwrap();
+	if tag == UTC_TIME {
+		full = if full >= 50 { 1900 + full } else { 2000 + full };
+	}
+	let date = Date::new(full, month.unwrap(), day.unwrap());
+	let hours = hour.unwrap();
+	let minutes = minute.unwrap();
+	let seconds = second.unwrap();
+	if date.is_none() || hours > 23 || minutes > 59 || seconds > 59 {
+		return Option(Timestamp)::None();
+	}
+	let within = (hours * 3600 + minutes * 60 + seconds).into_i64();
+	Timestamp::from_unix(date.unwrap().epoch_day() * 86400 + within, 0)
+}
+
+impl Validity {
+	fn read(content: str) -> Option(Validity) {
+		let der = Der::new(content);
+		let first = der.next();
+		let second = der.next();
+		if first.is_none() || second.is_none() || !der.done() {
+			return Option(Validity)::None();
+		}
+		let start = read_time(first.unwrap().tag, first.unwrap().content);
+		let end = read_time(second.unwrap().tag, second.unwrap().content);
+		if start.is_none() || end.is_none() {
+			return Option(Validity)::None();
+		}
+		Option(Validity)::Some(Self { not_before: start.unwrap(), not_after: end.unwrap() })
+	}
+}

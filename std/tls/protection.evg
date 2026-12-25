@@ -1,0 +1,104 @@
+use std::crypto::digest::Digest;
+use std::crypto::key_schedule::expand_label;
+use std::crypto::sha256::Sha256;
+use std::result::Result;
+use std::tls::aead::Aead;
+use std::tls::record::APPLICATION_DATA;
+use std::tls::record::PLAIN_MOST;
+use std::tls::record::Record;
+use std::tls::tls_error::TlsError;
+use std::tls::tls_error::refuse;
+
+const TAG = 16;
+
+type Protection = struct {
+	suite: u16;
+	secret: Digest;
+	cipher: Aead;
+	iv: array(u8, 12);
+	sequence: u64;
+};
+
+impl Protection {
+	fn new(suite: u16, secret: Digest) -> Self {
+		let cipher = Aead::from_secret(suite, secret.as_str());
+		let iv_bytes = expand_label<Sha256>(secret.as_str(), "iv", "", 12);
+		let iv: array(u8, 12) = [0; 12];
+		let ivs = iv_bytes.as_str();
+		fact twelve = ivs.len == 12;
+		for at in 0..12 {
+			iv[at] = ivs.data[at];
+		}
+		Self { suite: suite, secret: secret, cipher: cipher, iv: iv, sequence: 0 }
+	}
+
+	method& updated() -> Self {
+		let next = expand_label<Sha256>(self.secret.as_str(), "traffic upd", "", self.secret.len);
+		let text = next.as_str();
+		fact sized = text.len == self.secret.len;
+		Self::new(self.suite, Digest::of(text))
+	}
+
+	mut method& nonce() -> array(u8, 12) {
+		let nonce = self.iv;
+		for at in 0..8 {
+			nonce[4 + at] = nonce[4 + at]
+				^ (self.sequence >> (56 - 8 * at).into_u64()).into_u8_trunc();
+		}
+		self.sequence += 1;
+		nonce
+	}
+
+	mut method& seal(kind: u8, plain: str) -> String where plain.len <= PLAIN_MOST {
+		let inner = String::new();
+		inner.push_str(plain);
+		inner.push(kind);
+		let length = inner.len() + TAG;
+		let header: array(u8, 5) = [
+			APPLICATION_DATA,
+			3,
+			3,
+			(length >> 8).into_u8_trunc(),
+			length.into_u8_trunc(),
+		];
+		let nonce = self.nonce();
+		let sealed = self.cipher.seal(
+			str { data: &nonce[0..12], len: 12 },
+			str { data: &header[0..5], len: 5 },
+			inner.as_str(),
+		);
+		let record = String::new();
+		record.push_str(str { data: &header[0..5], len: 5 });
+		record.push_str(sealed.as_str());
+		record
+	}
+
+	mut method& open(header: &array(u8, 5), body: str) -> Result<Record, TlsError> {
+		let nonce = self.nonce();
+		let opened = self.cipher.open(
+			str { data: &nonce[0..12], len: 12 },
+			str { data: &header[0..5], len: 5 },
+			body,
+		);
+		if opened.is_none() {
+			return refuse<Record>(TlsError::BAD_MAC);
+		}
+		let text = opened.unwrap();
+		let inner = text.as_str();
+		let end = inner.len;
+		fact inside = end <= inner.len;
+		while end > 0 && inner.data[end - 1] == 0 {
+			end -= 1;
+		}
+		if end == 0 {
+			return refuse<Record>(TlsError::UNEXPECTED);
+		}
+		if end - 1 > PLAIN_MOST {
+			return refuse<Record>(TlsError::TOO_LONG);
+		}
+		let kind = inner.data[end - 1];
+		let content = String::new();
+		content.push_str(inner.slice(0, end - 1));
+		Result<Record, TlsError>::Ok(Record { kind: kind, body: content })
+	}
+}

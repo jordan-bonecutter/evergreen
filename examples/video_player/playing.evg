@@ -1,0 +1,122 @@
+use clock::Clock;
+use std::result::Result;
+use std::static_str::StaticStr;
+use std::time::duration::Nanoseconds;
+use std::time::instant::Instant;
+use std::ui::picture::Picture;
+use std::video::colour::to_rgba;
+use std::video::decoder::Decoder;
+use std::video::error::Error;
+
+type Playing = struct {
+	stream: StaticStr;
+	decoder: Decoder;
+	picture: Picture;
+	shown: usize;
+	clock: Clock;
+};
+
+fn next(decoder: &mut Decoder) -> Option(Result<Picture, Error>) {
+	let decoded = decoder.next();
+	if decoded is None {
+		return Option(Result<Picture, Error>)::None();
+	}
+	let frame = decoded.unwrap();
+	if frame is Err {
+		return Option(Result<Picture, Error>)::Some(Result<Picture, Error>::Err(frame.error()));
+	}
+	let image = to_rgba(&frame.unwrap());
+	if image is None {
+		return Option(Result<Picture, Error>)::Some(Result<Picture, Error>::Err(Error::DATA));
+	}
+	Option(Result<Picture, Error>)::Some(Result<Picture, Error>::Ok(Picture::new(image.unwrap())))
+}
+
+fn first(decoder: &mut Decoder) -> Result<Picture, Error> {
+	next(decoder).or(Result<Picture, Error>::Err(Error::NOT_VIDEO))
+}
+
+impl Playing {
+	fn start(video: String) -> Result<Playing, Error> {
+		let stream = video.leak();
+		let decoder = Decoder::new(stream.as_str());
+		let picture = first(&mut decoder);
+		if picture is Err {
+			return Result<Playing, Error>::Err(picture.error());
+		}
+		Result<Playing, Error>::Ok(Playing {
+			stream: stream,
+			decoder: decoder,
+			picture: picture.unwrap(),
+			shown: 1,
+			clock: Clock::Running(Option<Instant>::None()),
+		})
+	}
+
+	method& period() -> Nanoseconds {
+		self.decoder.period().or(Nanoseconds { count: 33366667 })
+	}
+
+	method& seconds() -> String {
+		let tenths = self.shown.into_i64() * self.period().count / 100000000;
+		"{tenths / 10}.{tenths % 10} s"
+	}
+
+	mut method& restart() -> Option(Error) {
+		self.decoder = Decoder::new(self.stream.as_str());
+		let picture = first(&mut self.decoder);
+		if picture is Err {
+			return Option(Error)::Some(picture.error());
+		}
+		self.picture = picture.unwrap();
+		self.shown = 1;
+		self.clock = Clock::Running(Option<Instant>::None());
+		Option(Error)::None()
+	}
+
+	mut method& toggle() -> Option(Error) {
+		match self.clock {
+			Running(due) => {
+				self.clock = Clock::Paused();
+			}
+			Paused => {
+				self.clock = Clock::Running(Option<Instant>::None());
+			}
+			Finished => {
+				return self.restart();
+			}
+		}
+		Option(Error)::None()
+	}
+
+	mut method& tick(now: Instant) -> Option(Error) {
+		if !(self.clock is Running) {
+			return Option(Error)::None();
+		}
+		let due = self.clock as Running;
+		let period = self.period();
+		if due is None {
+			self.clock = Clock::Running(Option<Instant>::Some(now + period));
+			return Option(Error)::None();
+		}
+		if now < due.unwrap() {
+			return Option(Error)::None();
+		}
+		let shown = next(&mut self.decoder);
+		if shown is None {
+			self.clock = Clock::Finished();
+			return Option(Error)::None();
+		}
+		let picture = shown.unwrap();
+		if picture is Err {
+			return Option(Error)::Some(picture.error());
+		}
+		self.picture = picture.unwrap();
+		self.shown += 1;
+		let following = due.unwrap() + period;
+		self.clock = Clock::Running(
+			Option<Instant>::Some(if following < now { now + period } else { following })
+		);
+		Option(Error)::None()
+	}
+}

@@ -1,0 +1,91 @@
+type Codebook = struct {
+	count: usize;
+	codes: array(u32, 512);
+	lengths: array(u8, 512);
+	symbols: array(u16, 512);
+	first: array(u16, 256);
+} where {
+	fact counted = 1 <= self.count && self.count <= 512;
+};
+
+impl Codebook {
+	fn empty() -> Codebook {
+		Codebook {
+			count: 1,
+			codes: [0; 512],
+			lengths: [32; 512],
+			symbols: [0; 512],
+			first: [0; 256],
+		}
+	}
+
+	fn in_order(lengths: str, symbols: str) -> Codebook {
+		let book = Codebook::empty();
+		book.count = lengths.len.min(symbols.len).max(1).min(512);
+		let code: u64 = 0;
+		for at in 0..book.count {
+			if at < lengths.len && at < symbols.len {
+				let length = lengths.data[at].into_u64().max(1).min(32);
+				book.codes[at] = code.into_u32_trunc();
+				book.lengths[at] = length.into_u8();
+				book.symbols[at] = symbols.data[at].into_u16();
+				code += 1 << (32 - length);
+			}
+		}
+		book.index();
+		book
+	}
+
+	fn from_codes(codes: &array(u32, 512), lengths: &array(u8, 512), count: usize) -> Codebook {
+		let book = Codebook::empty();
+		book.count = count.max(1).min(512);
+		for at in 0..book.count {
+			let length = lengths[at].into_u32().max(1).min(32);
+			book.codes[at] = codes[at] << (32 - length);
+			book.lengths[at] = length.into_u8();
+			book.symbols[at] = at.into_u16_trunc();
+		}
+		for at in 0..book.count {
+			for later in at + 1..book.count {
+				if book.codes[later] < book.codes[at] {
+					book.swap(at, later);
+				}
+			}
+		}
+		book.index();
+		book
+	}
+
+	mut method& swap(a: usize, b: usize) where a < 512 && b < 512 {
+		let code = self.codes[a];
+		self.codes[a] = self.codes[b];
+		self.codes[b] = code;
+		let length = self.lengths[a];
+		self.lengths[a] = self.lengths[b];
+		self.lengths[b] = length;
+		let symbol = self.symbols[a];
+		self.symbols[a] = self.symbols[b];
+		self.symbols[b] = symbol;
+	}
+
+	mut method& index() {
+		let at: usize = 0;
+		for top in 0..256 {
+			let wanted = (top << 24).into_u32_trunc();
+			while at < self.count - 1 && self.codes[at + 1] <= wanted {
+				at += 1;
+			}
+			self.first[top] = at.min(511).into_u16();
+		}
+	}
+
+	method& decode(bits: &mut Bits) -> u16 {
+		let word = bits.peek(32);
+		let at = self.first[((word >> 24) & 0xFF).into_usize()].into_usize() & 511;
+		while at < self.count - 1 && self.codes[at + 1] <= word {
+			at += 1;
+		}
+		bits.skip(self.lengths[at & 511].into_u64().min(32));
+		self.symbols[at & 511]
+	}
+}

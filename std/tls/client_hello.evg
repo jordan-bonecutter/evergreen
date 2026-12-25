@@ -1,0 +1,90 @@
+use std::crypto::x25519::x25519_public_key;
+use std::tls::aead::AES_128_GCM_SHA256;
+use std::tls::aead::CHACHA20_POLY1305_SHA256;
+
+const X25519: u16 = 0x001d;
+const SIGNATURE_SCHEMES: array(u16, 9) = [
+	0x0503,
+	0x0403, 0x0807, 0x0804, 0x0805, 0x0806, 0x0401, 0x0501, 0x0601,
+];
+
+type ClientHello = struct {
+	message: String;
+	random: array(u8, 32);
+	secret: array(u8, 32);
+	server_name: String;
+};
+
+fn put16(to: &mut String, value: usize) {
+	to.push((value >> 8).into_u8_trunc());
+	to.push(value.into_u8_trunc());
+}
+
+fn vector16(to: &mut String, body: str) {
+	put16(to, body.len);
+	to.push_str(body);
+}
+
+fn extension(to: &mut String, kind: usize, body: &String) {
+	put16(to, kind);
+	vector16(to, body.as_str());
+}
+
+impl ClientHello {
+	fn new(host: str, random: array(u8, 32), secret: array(u8, 32), cookie: str) -> Self {
+		let public = x25519_public_key(str { data: &secret[0..32], len: 32 });
+		let extensions = String::new();
+		if host.len != 0 {
+			let name = String::new();
+			name.push(0);
+			vector16(&mut name, host);
+			let names = String::new();
+			vector16(&mut names, name.as_str());
+			extension(&mut extensions, 0, &names);
+		}
+		let groups = String::new();
+		put16(&mut groups, 2);
+		put16(&mut groups, X25519.into_usize());
+		extension(&mut extensions, 10, &groups);
+		let schemes = String::new();
+		put16(&mut schemes, 2 * 9);
+		for at in 0..9 {
+			put16(&mut schemes, SIGNATURE_SCHEMES[at].into_usize());
+		}
+		extension(&mut extensions, 13, &schemes);
+		let versions = String::new();
+		versions.push(2);
+		put16(&mut versions, 0x0304);
+		extension(&mut extensions, 43, &versions);
+		let share = String::new();
+		put16(&mut share, 36);
+		put16(&mut share, X25519.into_usize());
+		vector16(&mut share, str { data: &public[0..32], len: 32 });
+		extension(&mut extensions, 51, &share);
+		if cookie.len != 0 {
+			let kept = String::new();
+			vector16(&mut kept, cookie);
+			extension(&mut extensions, 44, &kept);
+		}
+		let body = String::new();
+		put16(&mut body, 0x0303);
+		body.push_str(str { data: &random[0..32], len: 32 });
+		body.push(0);
+		put16(&mut body, 4);
+		put16(&mut body, AES_128_GCM_SHA256.into_usize());
+		put16(&mut body, CHACHA20_POLY1305_SHA256.into_usize());
+		body.push(1);
+		body.push(0);
+		vector16(&mut body, extensions.as_str());
+		let message = String::new();
+		message.push(1);
+		message.push(0);
+		put16(&mut message, body.len());
+		message.push_str(body.as_str());
+		Self { message: message, random: random, secret: secret, server_name: "{host}" }
+	}
+
+	method& retried(cookie: str) -> Self {
+		Self::new(self.server_name.as_str(), self.random, self.secret, cookie)
+	}
+}

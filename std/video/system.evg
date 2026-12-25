@@ -1,0 +1,129 @@
+use std::result::Result;
+use std::video::error::Error;
+
+const PACK: u8 = 0xBA;
+const END: u8 = 0xB9;
+const ELEMENTARY: u8 = 0xB3;
+const FIRST_STREAM: u8 = 0xBB;
+const FIRST_VIDEO: u8 = 0xE0;
+const LAST_VIDEO: u8 = 0xEF;
+const PACK_LEN: usize = 12;
+const MOST_STUFFING: usize = 16;
+const PACKET: usize = 2048;
+const HEADERS: array(u8, 16) = [
+	0x00, 0x00, 0x01, 0xBA, 0x21, 0x00, 0x01, 0x00, 0x01, 0x80, 0x00, 0x01, 0x00, 0x00, 0x01, 0xE0,
+];
+const ENDING: array(u8, 4) = [0x00, 0x00, 0x01, 0xB9];
+
+fn starts(stream: str, at: usize, code: u8) -> bool {
+	at < stream.len
+		&& stream.len - at >= 4
+		&& stream.data[at] == 0
+		&& stream.data[at + 1] == 0
+		&& stream.data[at + 2] == 1
+		&& stream.data[at + 3] == code
+}
+
+fn payload(packet: str) -> Option(str) {
+	let at: usize = 0;
+	while at < packet.len && at < MOST_STUFFING && packet.data[at] == 0xFF {
+		at += 1;
+	}
+	if at < packet.len && packet.data[at] >> 6 == 1 {
+		at += 2;
+	}
+	if at >= packet.len {
+		return Option(str)::None();
+	}
+	let flags = packet.data[at];
+	let skipped: usize = if flags >> 4 == 2 {
+		5
+	} else if flags >> 4 == 3 {
+		10
+	} else if flags == 0x0F {
+		1
+	} else {
+		0
+	};
+	if skipped == 0 || packet.len - at < skipped {
+		return Option(str)::None();
+	}
+	Option(str)::Some(packet.after(at + skipped))
+}
+
+fn elementary(stream: str) -> Result<String, Error> {
+	if starts(stream, 0, ELEMENTARY) {
+		return Result<String, Error>::Ok(stream.into_string());
+	}
+	if !starts(stream, 0, PACK) {
+		return Result<String, Error>::Err(Error::NOT_VIDEO);
+	}
+	let video = String::new();
+	let chosen = Option(u8)::None();
+	let at: usize = 0;
+	while at < stream.len && !starts(stream, at, END) {
+		if stream.len - at < 6 {
+			return Result<String, Error>::Err(Error::TRUNCATED);
+		}
+		let code = stream.data[at + 3];
+		if !(stream.data[at] == 0 && stream.data[at + 1] == 0 && stream.data[at + 2] == 1) {
+			return Result<String, Error>::Err(Error::SYSTEM);
+		}
+		if code == PACK {
+			if stream.data[at + 4] >> 6 == 1 {
+				return Result<String, Error>::Err(Error::UNSUPPORTED);
+			}
+			if stream.data[at + 4] >> 4 != 2 {
+				return Result<String, Error>::Err(Error::SYSTEM);
+			}
+			if stream.len - at < PACK_LEN {
+				return Result<String, Error>::Err(Error::TRUNCATED);
+			}
+			at += PACK_LEN;
+		} else if code < FIRST_STREAM {
+			return Result<String, Error>::Err(Error::SYSTEM);
+		} else {
+			let len = (stream.data[at + 4].into_usize() << 8) | stream.data[at + 5].into_usize();
+			if stream.len - at - 6 < len {
+				return Result<String, Error>::Err(Error::TRUNCATED);
+			}
+			let packet = stream.slice(at + 6, at + 6 + len);
+			if code >= FIRST_VIDEO
+				&& code <= LAST_VIDEO
+				&& (chosen is None || chosen.unwrap() == code)
+			{
+				let carried = payload(packet);
+				if carried is None {
+					return Result<String, Error>::Err(Error::SYSTEM);
+				}
+				chosen = Option(u8)::Some(code);
+				video.push_str(carried.unwrap());
+			}
+			at += 6 + len;
+		}
+	}
+	if chosen is None {
+		return Result<String, Error>::Err(Error::NO_VIDEO_STREAM);
+	}
+	Result<String, Error>::Ok(video)
+}
+
+fn packed(video: str) -> String {
+	let stream = String::new();
+	let at: usize = 0;
+	while at < video.len {
+		let len = (video.len - at).min(PACKET);
+		for byte in 0..16 {
+			stream.push(HEADERS[byte]);
+		}
+		stream.push(((len + 1) >> 8).into_u8_trunc());
+		stream.push((len + 1).into_u8_trunc());
+		stream.push(0x0F);
+		stream.push_str(video.slice(at, at + len));
+		at += len;
+	}
+	for byte in 0..4 {
+		stream.push(ENDING[byte]);
+	}
+	stream
+}

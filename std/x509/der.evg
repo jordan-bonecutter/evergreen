@@ -1,0 +1,135 @@
+use std::x509::element::Element;
+use std::x509::x509_error::X509Error;
+
+const SEQUENCE: u8 = 0x30;
+const SET: u8 = 0x31;
+const INTEGER: u8 = 0x02;
+const BIT_STRING: u8 = 0x03;
+const OCTET_STRING: u8 = 0x04;
+const NULL: u8 = 0x05;
+const OBJECT: u8 = 0x06;
+const BOOLEAN: u8 = 0x01;
+const DEPTH = 32;
+
+type Der = struct {
+	text: str;
+	at: usize;
+} where {
+	fact inside = self.at <= self.text.len;
+};
+
+fn structure(text: str, depth: usize) -> Option(X509Error) {
+	let der = Der::new(text);
+	while !der.done() {
+		let next = der.next();
+		if next.is_none() {
+			return Option(X509Error)::Some(X509Error { kind: X509Error::MALFORMED });
+		}
+		let element = next.unwrap();
+		if element.tag & 0x20 != 0 {
+			if depth == 0 {
+				return Option(X509Error)::Some(X509Error { kind: X509Error::TOO_DEEP });
+			}
+			let inner = structure(element.content, depth - 1);
+			if inner.is_some() {
+				return inner;
+			}
+		}
+	}
+	Option(X509Error)::None()
+}
+
+impl Der {
+	fn new(text: str) -> Self {
+		Self { text: text, at: 0 }
+	}
+
+	method& done() -> bool {
+		self.at == self.text.len
+	}
+
+	method& peek() -> Option(u8) {
+		if self.at < self.text.len {
+			return Option(u8)::Some(self.text.data[self.at]);
+		}
+		Option(u8)::None()
+	}
+
+	mut method& byte() -> Option(u8) ensures self.at >= old(self.at) {
+		if self.at >= self.text.len {
+			return Option(u8)::None();
+		}
+		let byte = self.text.data[self.at];
+		self.at += 1;
+		Option(u8)::Some(byte)
+	}
+
+	mut method& length() -> Option(usize) ensures self.at >= old(self.at) {
+		let first = self.byte();
+		if first.is_none() {
+			return Option(usize)::None();
+		}
+		let lead = first.unwrap();
+		if lead < 0x80 {
+			return Option(usize)::Some(lead.into_usize());
+		}
+		let count = (lead & 0x7f).into_usize();
+		if count == 0 || count > 3 {
+			return Option(usize)::None();
+		}
+		let value: usize = 0;
+		let entry = self.at;
+		fact growing = self.at >= entry;
+		for step in 0..count {
+			let next = self.byte();
+			if next.is_none() || (step == 0 && next.unwrap() == 0) {
+				return Option(usize)::None();
+			}
+			value = (value << 8) | next.unwrap().into_usize();
+		}
+		if value < 0x80 {
+			return Option(usize)::None();
+		}
+		Option(usize)::Some(value)
+	}
+
+	mut method& next() -> Option(Element) {
+		let start = self.at;
+		let tag = self.byte();
+		if tag.is_none() || tag.unwrap() & 0x1f == 0x1f {
+			return Option(Element)::None();
+		}
+		let length = self.length();
+		if length.is_none() || length.unwrap() > self.text.len - self.at {
+			return Option(Element)::None();
+		}
+		let from = self.at;
+		let to = from + length.unwrap();
+		self.at = to;
+		Option(Element)::Some(Element {
+			tag: tag.unwrap(),
+			content: self.text.slice(from, to),
+			whole: self.text.slice(start, to),
+		})
+	}
+
+	mut method& expect(tag: u8) -> Option(str) {
+		let next = self.next();
+		if next.is_none() || next.unwrap().tag != tag {
+			return Option(str)::None();
+		}
+		Option(str)::Some(next.unwrap().content)
+	}
+
+	mut method& optional(tag: u8) -> Option(Option(str)) {
+		let next = self.peek();
+		if next.is_none() || next.unwrap() != tag {
+			return Option(Option(str))::Some(Option(str)::None());
+		}
+		let content = self.expect(tag);
+		if content.is_none() {
+			return Option(Option(str))::None();
+		}
+		Option(Option(str))::Some(content)
+	}
+}

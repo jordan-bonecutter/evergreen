@@ -1,3 +1,5 @@
+use std::audio::Codebook;
+use std::audio::four_thirds;
 use std::exp::power_of_two;
 use std::trig::cos;
 use std::trig::sin;
@@ -29,25 +31,11 @@ type Tables = struct {
 	lsf_intensity: array(f32, 128);
 };
 
-fn cube_root(value: f64) -> f64 {
-	if value <= 0.0 {
-		return 0.0;
-	}
-	let guess: f64 = 1.0;
-	while guess * guess * guess < value {
-		guess = guess * 2.0;
-	}
-	for step in 0..8 {
-		guess = (2.0 * guess + value / (guess * guess)) / 3.0;
-	}
-	guess
-}
-
 fn book(lengths: str, symbols: str) -> Codebook {
 	if lengths.len != symbols.len {
-		return Codebook::new("", "");
+		return Codebook::empty();
 	}
-	Codebook::new(lengths, symbols)
+	Codebook::in_order(lengths, symbols)
 }
 
 impl Tables {
@@ -66,6 +54,17 @@ impl Tables {
 			intensity: [0.0; 14],
 			lsf_intensity: [0.0; 128],
 		};
+		tables.fill_books();
+		tables.fill_powers();
+		tables.fill_cosines();
+		tables.fill_windows();
+		tables.fill_synthesis();
+		tables.fill_aliasing();
+		tables.fill_intensity();
+		tables
+	}
+
+	mut method& fill_books() {
 		let lengths = LENGTHS;
 		let symbols = SYMBOLS;
 		let starts = STARTS;
@@ -75,14 +74,14 @@ impl Tables {
 			let piece = all_lengths.try_slice(starts[table], starts[table + 1]);
 			let named = all_symbols.try_slice(starts[table], starts[table + 1]);
 			if piece is None || named is None {
-				tables.books.push(book("", ""));
+				self.books.push(book("", ""));
 			} else {
-				tables.books.push(book((piece as Some), (named as Some)));
+				self.books.push(book((piece as Some), (named as Some)));
 			}
 		}
 		let quad_lengths = QUAD_LENGTHS;
 		let quad_symbols = QUAD_SYMBOLS;
-		tables.books.push(
+		self.books.push(
 			book(
 				str { data: &quad_lengths[0..16], len: 16 },
 				str { data: &quad_symbols[0..16], len: 16 },
@@ -90,38 +89,47 @@ impl Tables {
 		);
 		let flat_lengths = FLAT_LENGTHS;
 		let flat_symbols = FLAT_SYMBOLS;
-		tables.books.push(
+		self.books.push(
 			book(
 				str { data: &flat_lengths[0..16], len: 16 },
 				str { data: &flat_symbols[0..16], len: 16 },
 			)
 		);
+	}
+
+	mut method& fill_powers() {
 		for value in 0..POWERS {
 			let whole = value.into_f64();
-			tables.powers[value] = (whole * cube_root(whole)).into_f32();
+			self.powers[value] = four_thirds(whole).into_f32();
 		}
 		let quarters = QUARTERS;
 		for at in 0..512 {
 			let exponent = at.into_i64() - GAIN_OFFSET;
 			let floor = if exponent < 0 { (exponent - 3) / 4 } else { exponent / 4 };
 			let rest = (exponent - floor * 4).max(0).min(3).into_usize();
-			tables.gains[at] = (power_of_two(floor) * quarters[rest]).into_f32();
+			self.gains[at] = (power_of_two(floor) * quarters[rest]).into_f32();
 		}
+	}
+
+	mut method& fill_cosines() {
 		for i in 0..36 {
 			for k in 0..18 {
 				let angle = PI / 72.0 * (2 * i + 1 + 18).into_f64() * (2 * k + 1).into_f64();
-				tables.long_cosines[i * 18 + k] = cos(angle).into_f32();
+				self.long_cosines[i * 18 + k] = cos(angle).into_f32();
 			}
 		}
 		for i in 0..12 {
 			for k in 0..6 {
 				let angle = PI / 24.0 * (2 * i + 1 + 6).into_f64() * (2 * k + 1).into_f64();
-				tables.short_cosines[i * 6 + k] = cos(angle).into_f32();
+				self.short_cosines[i * 6 + k] = cos(angle).into_f32();
 			}
 		}
+	}
+
+	mut method& fill_windows() {
 		for i in 0..36 {
 			let long = sin(PI / 36.0 * (i.into_f64() + 0.5));
-			tables.windows[i] = long.into_f32();
+			self.windows[i] = long.into_f32();
 			let start: f64 = if i < 18 {
 				long
 			} else if i < 24 {
@@ -131,9 +139,9 @@ impl Tables {
 			} else {
 				0.0
 			};
-			tables.windows[36 + i] = start.into_f32();
+			self.windows[36 + i] = start.into_f32();
 			if i < 12 {
-				tables.windows[72 + i] = sin(PI / 12.0 * (i.into_f64() + 0.5)).into_f32();
+				self.windows[72 + i] = sin(PI / 12.0 * (i.into_f64() + 0.5)).into_f32();
 			}
 			let stop: f64 = if i < 6 {
 				0.0
@@ -144,34 +152,44 @@ impl Tables {
 			} else {
 				long
 			};
-			tables.windows[108 + i] = stop.into_f32();
+			self.windows[108 + i] = stop.into_f32();
 		}
+	}
+
+	mut method& fill_synthesis() {
 		for i in 0..64 {
 			for k in 0..32 {
 				let angle = PI / 64.0 * (16 + i).into_f64() * (2 * k + 1).into_f64();
-				tables.synthesis[i * 32 + k] = cos(angle).into_f32();
+				self.synthesis[i * 32 + k] = cos(angle).into_f32();
 			}
 		}
 		let half = HALF_WINDOW;
 		for i in 0..257 {
 			let value = half[i].into_f64() / 65536.0;
-			tables.window[i] = value.into_f32();
+			self.window[i] = value.into_f32();
 			if i != 0 && i < 257 {
 				let mirrored = if i % 64 != 0 { value.neg() } else { value };
-				tables.window[(512 - i).min(511)] = mirrored.into_f32();
+				self.window[(512 - i).min(511)] = mirrored.into_f32();
 			}
 		}
+	}
+
+	mut method& fill_aliasing() {
 		let aliasing = ALIASING;
 		for i in 0..8 {
 			let root = (1.0 + aliasing[i] * aliasing[i]).sqrt();
-			tables.cs[i] = (1.0 / root).into_f32();
-			tables.ca[i] = (aliasing[i] / root).into_f32();
+			self.cs[i] = (1.0 / root).into_f32();
+			self.ca[i] = (aliasing[i] / root).into_f32();
 		}
+	}
+
+	mut method& fill_intensity() {
+		let quarters = QUARTERS;
 		for position in 0..7 {
 			let angle = position.into_f64() * PI / 12.0;
 			let total = sin(angle) + cos(angle);
-			tables.intensity[position] = (sin(angle) / total).into_f32();
-			tables.intensity[7 + position] = (cos(angle) / total).into_f32();
+			self.intensity[position] = (sin(angle) / total).into_f32();
+			self.intensity[7 + position] = (cos(angle) / total).into_f32();
 		}
 		for position in 0..32 {
 			for halved in 0..2 {
@@ -182,14 +200,13 @@ impl Tables {
 					/ quarters[(steps % 4).max(0).min(3).into_usize()];
 				let odd = position % 2 == 1;
 				let base = halved * 64;
-				tables.lsf_intensity[base + position] = if odd { factor.into_f32() } else { 1.0 };
-				tables.lsf_intensity[base + 32 + position] = if odd {
+				self.lsf_intensity[base + position] = if odd { factor.into_f32() } else { 1.0 };
+				self.lsf_intensity[base + 32 + position] = if odd {
 					1.0
 				} else {
 					factor.into_f32()
 				};
 			}
 		}
-		tables
 	}
 }
