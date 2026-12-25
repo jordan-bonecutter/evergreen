@@ -41,6 +41,7 @@ static struct watch watches[4];
 static int watch_count;
 static struct motion motions[32];
 static int motion_count, motion_next;
+static int density = 160;
 static char window, display, config, surface, context, choreographer, looper, queue, assets, configuration;
 static long vsync;
 static int window_width = 800, window_height = 480, surface_width = 800, surface_height = 480;
@@ -131,7 +132,7 @@ static void configuration_from_assets(void *into, void *from) {
 }
 
 static int configuration_density(void *of) {
-	return of == &configuration ? 160 : 0;
+	return of == &configuration ? density : 0;
 }
 
 static void delete_configuration(void *of) {
@@ -846,6 +847,9 @@ static void tap(int action, float x, float y) {
 int main(int argc, char **argv) {
 	if (argc < 2)
 		return 1;
+	if (argc > 2)
+		for (density = 0; *argv[2]; argv[2]++)
+			density = density * 10 + *argv[2] - '0';
 	void (*create)(struct activity *, void *, unsigned long) = load(argv[1], "ANativeActivity_onCreate");
 	int remote[2];
 	system_call(PIPE2, (long)remote, 0, 0, 0);

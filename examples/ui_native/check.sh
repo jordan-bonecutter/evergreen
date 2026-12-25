@@ -14,6 +14,7 @@ for scene in counter dashboard text sharp; do
 	"$work/main" "$scene" | cmp - "$here/$scene.png"
 done
 "$work/main" texels | cmp - "$here/texels.out"
+"$work/main" seam | cmp - "$here/seam.out"
 "$work/main" tap | cmp - "$here/tap.out"
 "$work/main" faces | cmp - "$here/faces.out"
 "$work/bench" batch 2 | cmp - "$here/bench.out"

@@ -169,14 +169,19 @@ icon's size, is in **units**: a CSS pixel on the web and 1/160 inch (a `dp`)
 on Android. The platform gives the stage a `scale`, device pixels per unit:
 `devicePixelRatio` on the web, `AConfiguration_getDensity` / 160 on Android.
 Layout and the display list are in units, over the screen's size divided by
-the scale; the batch multiplies every rectangle, radius, clip, glyph position
-and baseline by it, so the GPU and `software::render` get device pixels. Text
-and icons are rasterized at their size times the scale, not drawn small and
-stretched, so they are as sharp as the screen: a glyph's atlas tile is keyed
-by the face, its size in units (which chooses `opsz`) and the size it is drawn
-at in quarter device pixels, and an icon's by the size it is drawn at. A pointer's
-position is divided by the scale before the hit test and the gestures, so a
-drag's `x` and `y` and `SLOP` are units too.
+the scale; the batch multiplies every rectangle, radius, clip, glyph
+position and baseline by it, so the GPU and `software::render` get device
+pixels. At a scale other than 1 the edges of fills, pictures and clips are
+rounded to whole device pixels, each edge on its own (`floor(x·scale +
+0.5)`), as a browser snaps a background, so boxes that meet in units meet in
+pixels with no seam of two half-covered rows; at scale 1 they stay where
+layout put them, as before. Text and icons are rasterized at their size
+times the scale, not drawn small and stretched, so they are as sharp as the
+screen: a glyph's atlas tile is keyed by the face, its size in units (which
+chooses `opsz`) and the size it is drawn at in quarter device pixels, and an
+icon's by the size it is drawn at. A pointer's position is divided by the
+scale before the hit test and the gestures, so a drag's `x` and `y` and
+`SLOP` are units too.
 
 An app that wants its own scale implements `App::scale(platform) -> f32`,
 given the platform's and returning the one used; the default returns it. An
@@ -193,14 +198,22 @@ It is asked at every frame, so an app may also follow the platform's scale
 by a factor of its own (`platform * self.zoom`), which lays the page out
 again when it changes. A runtime change of the web's ratio (a zoom, a move to
 another screen) is a `size` event with the new scale. On Android the density
-is read once, when the activity is made: the manifest does not list
-`density` among its `configChanges`, so Android makes the activity again
-when it changes.
+is read once, when the activity is made. A manifest that does not list
+`density` among its `configChanges` (the example's) has Android make the
+activity again when it changes; one that lists it (CarUI's) keeps the scale
+it started with.
 
-`examples/ui_native/main.evg sharp` draws the counter at scale 2 (`sharp.png`,
-320 by 160), and `texels` prints its glyph quads at scale 1 and 2: each quad
-is as many pixels as the texels it samples, so a glyph at scale 2 is drawn
-from a tile rasterized at twice the size.
+`examples/ui_native/main.evg sharp` draws the counter at scale 2
+(`sharp.png`, 320 by 160), and `texels` prints its glyph quads at scale 1,
+1.5 and 2: each quad is as many pixels as the texels it samples, so a glyph
+at scale 2 is drawn from a tile rasterized at twice the size. `seam` draws
+three 3-unit bars at scale 1.5 and prints a column: black to row 13, with
+no grey row where two bars meet. `tests/ui_frames.evg` gives a stage
+platform scale 2: the default app is laid out at half the size, and an app
+whose `scale` returns 1 is laid out at the whole size, takes a tap at device
+150 as outside its 100-unit box, and is not laid out again on an unchanged
+frame. The Android stand-in's first frame is also run at density 320
+(`examples/android_ui/dense`).
 
 ### Frames and motion
 
@@ -323,14 +336,15 @@ global state, and nothing is re-entered.
 `std::ui::web::screen::Screen` is the web's counterpart of the Android
 `Session`: the platform-free `Stage` (Android, below), a `Renderer`, the
 canvas's size and scale, and the timers of the page's `every`s. A `size`
-event sets the size and the scale and asks for a frame; a pointer event goes to the `Gestures` and
-asks for a frame when it told the app something; a `frame` gives the latest
-drag move, then the `on_frame` messages, then draws if the page or the size
-changed, as Android's frame does, and asks for another while the page has
-an `on_frame` and a context to draw with. After a page is laid out, the
-`every`s are found in the tree's order and the `n`th has timer `n + 1`, so
-an `every` keeps its timer while the page around it changes and restarts it
-only when its period changes or an `every` before it comes or goes.
+event sets the size and the scale and asks for a frame; a pointer event goes
+to the `Gestures` and asks for a frame when it told the app something; a
+`frame` gives the latest drag move, then the `on_frame` messages, then draws
+if the page or the size changed, as Android's frame does, and asks for
+another while the page has an `on_frame` and a context to draw with. After a
+page is laid out, the `every`s are found in the tree's order and the `n`th
+has timer `n + 1`, so an `every` keeps its timer while the page around it
+changes and restarts it only when its period changes or an `every` before it
+comes or goes.
 
 **Pixels.** The canvas's drawing buffer is its CSS size times
 `devicePixelRatio`, read with two `ResizeObserver`s, one on its device-pixel
@@ -385,18 +399,20 @@ the web too.
 against a small fake DOM and a fake WebGL2 context that prints each call as
 `examples/android_ui/host.c` does, with an FNV-1a checksum of the bytes of
 each buffer, shader and texture upload. The canvas is 800 by 480 CSS pixels
-at a ratio of 1. A script is lines of `frame 1000` (run the frame asked for at 1000
-ms), `tap x y`, `down x y [pointer]`, `move x y [pointer]`, `up x y
+at a ratio of 1. A script is lines of `frame 1000` (run the frame asked for
+at 1000 ms), `tap x y`, `down x y [pointer]`, `move x y [pointer]`, `up x y
 [pointer]`, `cancel [pointer]`, `pass 0 600` (time for the timers), `size w
-h [ratio]` (the canvas's CSS size and `devicePixelRatio`, 1 unless given), `lose` and `restore` (the context); `std::html`'s scripts also have
-`click n`, `input n text`, `change n` and `keydown n key` on element `n`.
-With `NO_WEBGL` set the canvas gives no context, with `NO_SHADERS` no
-shader compiles, and with `NO_FILES` every fetch is a 404.
-`examples/ui/check.sh` compares the output of each example with its
-`expected`, and the faces example's with no context (`unsupported`), with
-shaders that do not compile (`uncompiled`: the canvas is removed before the
-sentence is put in) and without its font (`fontless`), and `verify.sh` runs it. The examples print their model after
-each message, so the expected output says what each press did.
+h [ratio]` (the canvas's CSS size and `devicePixelRatio`, 1 unless given),
+`lose` and `restore` (the context); `std::html`'s scripts also have `click
+n`, `input n text`, `change n` and `keydown n key` on element `n`. With
+`NO_WEBGL` set the canvas gives no context, with `NO_SHADERS` no shader
+compiles, and with `NO_FILES` every fetch is a 404. `examples/ui/check.sh`
+compares the output of each example with its `expected`, and the faces
+example's with no context (`unsupported`), with shaders that do not compile
+(`uncompiled`: the canvas is removed before the sentence is put in) and
+without its font (`fontless`), and `verify.sh` runs it. The examples print
+their model after each message, so the expected output says what each press
+did.
 
 - `examples/ui/dashboard`: the dashboard; a tap on a climate button, a drag
   away from one that is nothing, a tab chosen, a resize, a lost and
@@ -539,18 +555,20 @@ overflows the stack near 100,000, so a page is not built from nesting
 someone else chose.
 
 **One box per element.** The layout sees the tree as elements: a node and
-the wrappers around it that fit one box (`std::ui::fold`). Going
-inwards from a node, the next wrapper joins its element when it sits no
-further out in the box than what has joined so far, content, `Margin`
-(padding), then `Width`, `Height`, `Background` and `Clip` in any order,
-then `Offset` and `Opacity` in either order, then `Grow`
-(which never joins a `Width` or `Height`), each kind once. A node with
-handlers starts its own element, so its handlers cover exactly its box.
-Otherwise the wrapper starts an inner element whose one child fills it. An
-element is one `Placed` (its rect, margin, paint and its radius, clip and
-its radius, and fade), so a wrapper costs layout, display list and batch nothing of its
-own. `tests/ui_folding.evg` lays out
-every pair of wrappers in both orders natively and prints each box with its paint and radius, clip and radius, and fade, then the draws' scissors where a clip cuts an icon, a text or an offset child, where it cuts nothing, and `Grow` outside a line.
+the wrappers around it that fit one box (`std::ui::fold`). Going inwards
+from a node, the next wrapper joins its element when it sits no further out
+in the box than what has joined so far, content, `Margin` (padding), then
+`Width`, `Height`, `Background` and `Clip` in any order, then `Offset` and
+`Opacity` in either order, then `Grow` (which never joins a `Width` or
+`Height`), each kind once. A node with handlers starts its own element, so
+its handlers cover exactly its box. Otherwise the wrapper starts an inner
+element whose one child fills it. An element is one `Placed` (its rect,
+margin, paint and its radius, clip and its radius, and fade), so a wrapper
+costs layout, display list and batch nothing of its own.
+`tests/ui_folding.evg` lays out every pair of wrappers in both orders
+natively and prints each box with its paint and radius, clip and radius, and
+fade, then the draws' scissors where a clip cuts an icon, a text or an
+offset child, where it cuts nothing, and `Grow` outside a line.
 
 `Clip` scissors to the box's rectangle; its rounded corners cut only a
 `Picture` directly inside it, not its other children, whose quads have one
@@ -588,11 +606,12 @@ that is missing or does not parse is the app's to skip.
 - **Fallback.** An unknown face is drawn in the platform font and kept in
   `faces.missing`; `faces.untold()` gives each one once. On Android the
   session logs `no face Inter 700` after the frame that first met it.
-- **Glyphs.** `GlyphKey` is the face, the size in quarter units
-  (`FaceSize`) and the glyph, all three in its hash, so the same glyph of
-  two faces is two tiles; the atlas keys a tile by a `TileKey`, the
-  `GlyphKey` and the size drawn in quarter device pixels. A node's text is one run in one face, and kerning
-  is applied only between glyphs of one run, so it never crosses two faces.
+- **Glyphs.** `GlyphKey` is the face, the size in quarter units (`FaceSize`)
+  and the glyph, all three in its hash, so the same glyph of two faces is
+  two tiles; the atlas keys a tile by a `TileKey`, the `GlyphKey` and the
+  size drawn in quarter device pixels. A node's text is one run in one face,
+  and kerning is applied only between glyphs of one run, so it never crosses
+  two faces.
 - **Optical size.** As a browser does, a face whose font has an `opsz` axis
   is drawn and measured at `opsz` equal to the font size in units (CSS
   pixels on the web, `dp` on Android; Density), clamped to the axis's range by
