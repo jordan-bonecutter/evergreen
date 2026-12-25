@@ -3353,7 +3353,11 @@ impl Verifier {
 			let model = self.model(cell.ty);
 			let number = cell.kind == Cell::VALUE && (model == NUMERIC || model == LOGICAL);
 			let wanted = if counts { cell.kind == Cell::SHARES } else { number };
-			if wanted && cell.region != own && self.exposed.try_index(cell.region).unwrap().remote {
+			if wanted
+				&& cell.region != own
+				&& self.exposed.try_index(cell.region).unwrap().remote
+				&& (counts || !self.unshared(cell.region))
+			{
 				self.wiped.push(Wipe {
 					region: cell.region,
 					from: cell.offset,
@@ -3366,6 +3370,17 @@ impl Verifier {
 			}
 		}
 		self.cells.truncate(kept);
+	}
+
+	mut method& unshared(region: usize) -> bool {
+		let held = self.exposed.try_index(region).unwrap().planes;
+		for i in 0..held.count {
+			let plane = *self.borrows.planes.try_index(held.start + i).unwrap();
+			if !self.borrows.unshared(self.lowering, plane) {
+				return false;
+			}
+		}
+		held.count != 0
 	}
 
 	mut method& run(pointer: usize) -> usize {
@@ -4616,10 +4631,14 @@ impl Verifier {
 				&& ((inst.kind != Inst::CALL
 					&& kind != TypeInfo::MADE
 					&& (!pointer || self.lowering.writes(argument.ty)))
-					|| (written && model == OPAQUE && !pointer)
-					|| self.lowering.sharing(argument.ty))
+					|| (written && model == OPAQUE && !pointer))
 			{
 				return STIRRED;
+			}
+			if far && self.lowering.sharing(argument.ty) {
+				self.stale(FAR, true);
+				self.stale(FAR, false);
+				self.settled.clear();
 			}
 			if far && written && pointer {
 				let words = self.borrows.words(inst.number, i);

@@ -1,0 +1,45 @@
+use std::box::Box;
+use std::io::print;
+
+type Tally = struct { n: usize; };
+type Sh = struct { p: shared(Tally); };
+
+fn share(n: usize) -> Sh {
+	Sh { p: Box<Tally>::new(Tally { n: n }).leak() as shared(Tally) }
+}
+fn twin(s: &Sh) -> Sh {
+	Sh { p: s.p }
+}
+fn over() -> never {
+	abort("done")
+}
+
+trait Act { mut method& act(); }
+type Plain = struct { n: usize; };
+impl Act for Plain {
+	mut method& act() {
+		self.n = 7;
+	}
+}
+type Sharer = struct { rc: Sh; };
+impl Act for Sharer {
+	mut method& act() {
+		self.rc.p.n = 7;
+	}
+}
+type Session<T: Act> = struct { stage: T; size: usize; other: Sh; };
+fn run<T: Act>(s: &mut Session<T>) {
+	s.size = 1;
+	s.other.p.n = 1;
+	s.stage.act();
+	fact held = s.other.p.n == 1;
+	print("{s.size} {s.other.p.n}\n");
+}
+fn main() {
+	let one = share(3);
+	let p = Session<Plain> { stage: Plain { n: 1 }, size: 3, other: twin(&one) };
+	run<Plain>(&mut p);
+	let s = Session<Sharer> { stage: Sharer { rc: twin(&one) }, size: 3, other: one };
+	run<Sharer>(&mut s);
+	over();
+}
