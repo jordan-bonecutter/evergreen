@@ -420,12 +420,88 @@ impl Evaluator {
         if index.is_none() { 0 } else { self.types.field(self.fields(ty, self.at(node)), index.unwrap()).ty }
     }
 
+    mut method& settled(node: usize, scope: usize) -> Option(usize) {
+        let found = *self.tree.nodes.try_index(node).unwrap();
+        if found.kind == BINARY {
+            return self.settled_binary(Binary::of(&found), scope, self.at(node));
+        }
+        if found.kind == UNARY {
+            let unary = Unary::of(&found);
+            let of = self.settled(unary.operand, scope);
+            if unary.operator != NEG || of.or(0) == 0 {
+                return of;
+            }
+            if !self.computes(of.unwrap()) || self.method_named(of.unwrap(), "neg", self.at(node)).is_none() {
+                return Option(usize)::none();
+            }
+            let value = self.eval(node, scope);
+            self.within(value, of.unwrap(), self.at(node));
+            return of;
+        }
+        if found.kind == LIST || found.kind == FORMAT {
+            let items = Items::of(&found).items;
+            for i in 0..self.tree.count(items) {
+                let item = self.settled(self.tree.item(items, i), scope);
+                if item.is_none() || (found.kind == LIST && item.unwrap() != 0) {
+                    return Option(usize)::none();
+                }
+            }
+            return Option(usize)::some(0);
+        }
+        let ty = self.told(node, scope);
+        Option(usize)::some(if self.types.all.try_index(ty).unwrap().is_ideal() { 0 } else { ty })
+    }
+
+    mut method& settled_binary(binary: Binary, scope: usize, at: usize) -> Option(usize) {
+        let first = self.settled(binary.left, scope);
+        if first.is_none() {
+            return first;
+        }
+        if binary.operator == AND || binary.operator == OR {
+            return if self.truth(binary.left, scope) == (binary.operator == OR) { Option(usize)::some(0) } else { self.settled(binary.right, scope) };
+        }
+        let second = self.settled(binary.right, scope);
+        if second.is_none() || (first.unwrap() == 0 && second.unwrap() == 0) {
+            return second;
+        }
+        let left = self.eval(binary.left, scope);
+        let right = self.eval(binary.right, scope);
+        if left.kind != Value::INTEGER || right.kind != Value::INTEGER {
+            return Option(usize)::some(0);
+        }
+        let ty = if first.unwrap() == 0 { second.unwrap() } else { first.unwrap() };
+        if (second.unwrap() != 0 && second.unwrap() != ty) || !self.computes(ty) {
+            return Option(usize)::none();
+        }
+        self.within(left, ty, at);
+        self.within(right, ty, at);
+        if is_comparison(binary.operator) {
+            return Option(usize)::some(0);
+        }
+        let made = operate(self, binary.operator, left, right, at);
+        self.within(made, ty, at);
+        Option(usize)::some(ty)
+    }
+
+    mut method& within(value: Value, ty: usize, at: usize) {
+        let low = self.type_member(ty, "MIN", at);
+        let high = self.type_member(ty, "MAX", at);
+        if low.is_some() && high.is_some() && (value.number() < low.unwrap().number() || high.unwrap().number() < value.number()) {
+            self.error(at, "{value.number()} does not fit `{self.types.show(ty)}`");
+        }
+    }
+
+    method& computes(ty: usize) -> bool {
+        let info = self.types.all.try_index(ty).unwrap();
+        info.kind == TypeInfo::MADE && !info.float
+    }
+
     mut method& keeps_type(value: Value, node: usize, scope: usize) -> bool {
         if !self.tentative || (value.kind != Value::INTEGER && value.kind != Value::BOOLEAN && value.kind != Value::LIST && !self.fractional(value)) {
             return false;
         }
-        let ty = self.told(node, scope);
-        ty != 0 && self.types.all.try_index(ty).unwrap().kind != TypeInfo::ARRAY && !self.types.all.try_index(ty).unwrap().is_ideal()
+        let ty = self.settled(node, scope);
+        ty.is_none() || (ty.unwrap() != 0 && self.types.all.try_index(ty.unwrap()).unwrap().kind != TypeInfo::ARRAY)
     }
 
     mut method& check_annotation(annotation: usize, scope: usize, value: Value) {
