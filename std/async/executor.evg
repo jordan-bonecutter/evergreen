@@ -4,6 +4,7 @@ use std::async::reactor::Reactor;
 use std::async::slab::Slab;
 use std::async::task::Task;
 use std::async::timers::Timers;
+use std::time::duration::Nanoseconds;
 
 type Executor<F: Future, R: Reactor> = struct {
     reactor: R;
@@ -68,10 +69,10 @@ impl<F, R> Executor<F, R> {
         }
     }
 
-    mut method& gather() {
+    mut method& gather(patience: Option(Nanoseconds)) {
         self.woken.clear();
         self.next = 0;
-        self.reactor.wait(self.context.until(self.timers.first()), &mut self.woken);
+        self.reactor.wait(patience, &mut self.woken);
         self.context.now = self.reactor.now();
         self.expire();
     }
@@ -79,7 +80,24 @@ impl<F, R> Executor<F, R> {
     mut method& next() -> Option(F::Out) {
         while self.tasks.len() != 0 {
             if self.next >= self.woken.len {
-                self.gather();
+                self.gather(self.context.until(self.timers.first()));
+            } else {
+                self.next += 1;
+                let ready = self.poll(self.woken[self.next - 1]);
+                if ready is Some {
+                    return ready;
+                }
+            }
+        }
+        Option(F::Out)::none()
+    }
+
+    mut method& ready() -> Option(F::Out) {
+        let gathered = false;
+        while !gathered || self.next < self.woken.len {
+            if self.next >= self.woken.len {
+                self.gather(Option(Nanoseconds)::some(Nanoseconds { count: 0 }));
+                gathered = true;
             } else {
                 self.next += 1;
                 let ready = self.poll(self.woken[self.next - 1]);

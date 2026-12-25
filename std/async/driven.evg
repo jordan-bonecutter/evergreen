@@ -1,0 +1,69 @@
+use platform::epoll::ADD;
+use platform::epoll::EDGE_TRIGGERED;
+use platform::epoll::READABLE;
+use platform::epoll::epoll_ctl;
+use platform::epoll_event::EpollEvent;
+use platform::system::close;
+use platform::timer::*;
+use platform::timespec::Timespec;
+use std::async::epoll::Epoll;
+use std::async::executor::Executor;
+use std::async::future::Future;
+use std::io_error::IoError;
+use std::result::Result;
+
+const TIMER_TASK: u32 = 0xFFFFFFFF;
+const SECOND: u64 = 1000000000;
+
+type Driven<F: Future> = struct {
+    executor: Executor<F, Epoll>;
+    timer: isize;
+};
+
+impl<F> Driven<F> {
+    fn new() -> Result<Driven<F>, IoError> {
+        let made = Epoll::new();
+        if made is Err {
+            return Result<Driven<F>, IoError>::err(made.error());
+        }
+        let epoll = made.unwrap();
+        let timer = timerfd_create(MONOTONIC, 0);
+        if timer < 0 {
+            return Result<Driven<F>, IoError>::err(IoError::of(timer));
+        }
+        let event = EpollEvent { events: READABLE | EDGE_TRIGGERED, task: TIMER_TASK, spare: 0 };
+        let added = epoll_ctl(epoll.descriptor, ADD, timer, &event);
+        if added < 0 {
+            close(timer);
+            return Result<Driven<F>, IoError>::err(IoError::of(added));
+        }
+        Result<Driven<F>, IoError>::ok(Self { executor: Executor<F, Epoll>::new(epoll), timer: timer })
+    }
+
+    method& descriptor() -> isize {
+        self.executor.reactor.descriptor
+    }
+
+    mut method& spawn(future: F) {
+        self.executor.spawn(future);
+    }
+
+    mut method& ready() -> Option(F::Out) {
+        let ready = self.executor.ready();
+        if ready is None {
+            self.arm();
+        }
+        ready
+    }
+
+    method& arm() {
+        let deadline = self.executor.timers.first();
+        let at = if deadline is Some { deadline.unwrap().nanoseconds.max(1) } else { 0 };
+        let wanted = TimerSpec { interval: Timespec { seconds: 0, nanoseconds: 0 }, value: Timespec { seconds: at / SECOND, nanoseconds: at % SECOND } };
+        timerfd_settime(self.timer, ABSOLUTE, &wanted, 0);
+    }
+
+    method drop() {
+        close(self.timer);
+    }
+}

@@ -353,6 +353,25 @@ at the old size asks for another. The page is laid out in the content
 rectangle Android reports (inside the status bar and taskbar), the viewport
 and scissors offset to it, and touches taken back into it.
 
+**Outside.** `run` takes an app that is also `Outside<W>`, where `W` is a
+`Future` whose `Out` is the app's message. Its methods all have defaults:
+
+| `Outside<W>` | |
+|---|---|
+| `work() -> Option(W)` | work an update started; asked after every update until none, each run to its message |
+| `listens() -> Vec<isize>` | descriptors the model listens to, asked after every update |
+| `heard(descriptor)` | one of them is readable; an update with no message |
+
+Work runs in a `std::async::driven::Driven`: an `Executor` over an `Epoll`
+with a timer descriptor kept armed for its earliest deadline, so the whole of
+it is one descriptor. That descriptor and the ones `listens` gives are on the
+main thread's looper (`ALooper_addFd`); a door wakes the session, which
+polls only what woke and never waits. After every update the session takes
+new work, runs what is ready to its messages, and adds and removes listened
+descriptors to match. An app with no work names `std::async::pending::Pending<M>`.
+`examples/android_ui/live.evg` ticks a gauge with `sleep`, reads a tab from
+stdin and stops listening when stdin ends.
+
 **Touch.** The input queue is attached to the main thread's looper, so events
 arrive through a door, not by polling. A tap is a down and an up within 24
 pixels of it, hit at the down; `preDispatch` first, every event finished. No
