@@ -79,6 +79,11 @@ a struct or refinement in a constant, however deeply it sits, and a false one
 is an error at the constant. A fact the compiler cannot compute (a `forall`,
 a `prop`, a call that runs at runtime) keeps its type out of constants, and
 so does a `from_literal` on a struct with facts, whose bytes nothing checks.
+A constant that holds a `str`, or another type with a `from_string`, is built
+where it is used, since its text has no address before that, so its facts are
+also proven there, like those of a struct literal: `self.name.len > 0` is
+computed at the constant and proven at the use, and a fact about the bytes of
+the text, which the prover does not read, is refused at the use.
 
 ## Proof
 
