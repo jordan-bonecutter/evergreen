@@ -1,5 +1,6 @@
 use std::json::member::Member;
 use std::json::shape_error::ShapeError;
+use std::json::to_json::ToJson;
 use std::result::Result;
 
 type Value = pattern {
@@ -196,6 +197,32 @@ impl Value {
 		Result<bool, ShapeError>::Ok(flag.unwrap())
 	}
 
+	method& copy() -> Self {
+		match self {
+			Null => Self::Null(),
+			Bool(flag) => Self::Bool(*flag),
+			Number(digits) => Self::Number(digits.copy()),
+			Text(text) => Self::Text(text.copy()),
+			List(items) => {
+				let copied = Vec<Value>::new();
+				for at in 0..items.len {
+					copied.push(items[at].copy());
+				}
+				Self::List(copied)
+			}
+			Object(members) => {
+				let copied = Vec<Member>::new();
+				for at in 0..members.len {
+					copied.push(Member {
+						name: members[at].name.copy(),
+						value: members[at].value.copy(),
+					});
+				}
+				Self::Object(copied)
+			}
+		}
+	}
+
 	method& format(to: &mut String) {
 		match self {
 			Null => to.push_str("null"),
@@ -225,5 +252,11 @@ impl Value {
 				to.push('}');
 			}
 		}
+	}
+}
+
+impl ToJson for Value {
+	method& to_json() -> Value {
+		self.copy()
 	}
 }

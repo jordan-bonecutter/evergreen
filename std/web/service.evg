@@ -1,0 +1,40 @@
+use std::http::handler::Handler;
+use std::http::request::Request;
+use std::http::response::Response;
+use std::str::until;
+use std::url::parameter::Parameter;
+use std::web::routes::Routes;
+use std::web::segments::Segments;
+use std::web::target::Target;
+
+type Service<S, R: Routes<S>> = struct {
+	routes: R;
+	state: S;
+};
+
+impl<S, R> Handler for Service<S, R> {
+	mut method& handle(request: &Request) -> Response {
+		let whole = request.target.as_str();
+		let path = whole.slice(0, until(whole, "?"));
+		if !path.starts_with("/") {
+			return Response::text(404, "no route for {whole}\n".as_str());
+		}
+		let segments = Segments::parse(path);
+		if segments is None {
+			return Response::text(400, "the path has a malformed escape\n");
+		}
+		let target = Target {
+			request: request,
+			segments: segments.unwrap(),
+			query: whole.after((path.len + 1).min(whole.len)),
+		};
+		let best = self.routes.best(&target, 0);
+		if best is None {
+			return Response::text(404, "no route for {path}\n".as_str());
+		}
+		let params = Vec<Parameter>::new();
+		self.routes
+			.answer(best.unwrap().id, &target, 0, &mut self.state, &mut params)
+			.or_with(fn() -> Response { Response::text(404, "no route for {path}\n".as_str()) })
+	}
+}

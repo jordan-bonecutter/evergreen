@@ -1,0 +1,108 @@
+use std::url::parameter::Parameter;
+use std::web::piece::Piece;
+use std::web::segments::Segments;
+
+const DEEPEST = 31;
+
+type Template = struct {
+	pieces: Vec<Piece>;
+};
+
+fn weight(position: usize, kind: u64) -> u64 {
+	if position >= DEEPEST {
+		return 0;
+	}
+	kind << (62 - 2 * position).into_u64()
+}
+
+fn piece(raw: str) -> Piece {
+	if raw.len > 1 && raw.data[0] == '*' {
+		return Piece::Rest("{raw.after(1)}");
+	}
+	if raw.len > 1 && raw.data[0] == ':' {
+		return Piece::Param("{raw.after(1)}");
+	}
+	Piece::Literal("{raw}")
+}
+
+impl Template {
+	fn parse(text: str) -> Self {
+		if !text.starts_with("/") {
+			panic("a route starts with `/`, and `{text}` does not");
+		}
+		let template = Self { pieces: Vec<Piece>::new() };
+		if text == "/" {
+			return template;
+		}
+		for raw in text.after(1).split('/') {
+			if !template.is_prefix() {
+				panic("`*name` ends a route, and `{text}` goes on after it");
+			}
+			template.pieces.push(piece(raw));
+		}
+		template
+	}
+
+	method& is_prefix() -> bool {
+		let count = self.pieces.len;
+		count == 0 || !(self.pieces[count - 1] is Rest)
+	}
+
+	method& prefixed(segments: &Segments, from: usize) -> Option(u64) {
+		let score: u64 = 0;
+		for at in 0..self.pieces.len {
+			let position = from + at;
+			if position >= segments.items.len {
+				return Option(u64)::None();
+			}
+			let segment = segments.items[position].text();
+			match &self.pieces[at] {
+				Literal(text) => {
+					if segment != text.as_str() {
+						return Option(u64)::None();
+					}
+					score = score | weight(position, 3);
+				}
+				Param(name) => {
+					if segment.len == 0 {
+						return Option(u64)::None();
+					}
+					score = score | weight(position, 2);
+				}
+				Rest(name) => {
+					return Option(u64)::Some(score | weight(position, 1));
+				}
+			}
+		}
+		Option(u64)::Some(score)
+	}
+
+	method& matched(segments: &Segments, from: usize) -> Option(u64) {
+		let score = self.prefixed(segments, from);
+		if score is None {
+			return score;
+		}
+		if self.is_prefix() && from + self.pieces.len != segments.items.len {
+			return Option(u64)::None();
+		}
+		Option(u64)::Some(score.unwrap() | 1)
+	}
+
+	method& capture(segments: &Segments, from: usize, into: &mut Vec<Parameter>) {
+		for at in 0..self.pieces.len {
+			let position = from + at;
+			match &self.pieces[at] {
+				Literal(text) => {}
+				Param(name) => {
+					let value = segments.items.try_index(position);
+					if value is Some {
+						into.push(Parameter { name: "{name}", value: "{value.unwrap().text()}" });
+					}
+				}
+				Rest(name) => {
+					into.push(Parameter { name: "{name}", value: segments.joined(position) });
+				}
+			}
+		}
+	}
+}

@@ -1,0 +1,43 @@
+use std::http::response::Response;
+use std::mem::replace;
+use std::url::parameter::Parameter;
+use std::web::endpoint::Endpoint;
+use std::web::found::Found;
+use std::web::parts::Parts;
+use std::web::routes::Routes;
+use std::web::routes::better;
+use std::web::target::Target;
+
+type Fallback<S, R: Routes<S>, E: Endpoint<S>> = struct {
+	endpoint: E;
+	id: usize;
+	rest: R;
+};
+
+impl<S, R, E> Routes<S> for Fallback<S, R, E> {
+	method& size() -> usize {
+		self.id + 1
+	}
+
+	method& best(target: &Target, from: usize) -> Option(Found) {
+		better(self.rest.best(target, from), Option(Found)::Some(Found { score: 0, id: self.id }))
+	}
+
+	mut method& answer(
+		id: usize,
+		target: &Target,
+		from: usize,
+		state: &mut S,
+		params: &mut Vec<Parameter>,
+	) -> Option(Response) {
+		if id != self.id {
+			return self.rest.answer(id, target, from, state, params);
+		}
+		let parts = Parts {
+			request: target.request,
+			query: target.query,
+			params: replace(Vec<Parameter>)(params, Vec<Parameter>::new()),
+		};
+		Option(Response)::Some(self.endpoint.answer(state, &parts))
+	}
+}
