@@ -595,7 +595,12 @@ static void pixel_store(unsigned parameter, int value) {
 }
 
 static void texture_image(unsigned target, int level, int inner, int width, int height, int border, unsigned format, unsigned kind, const void *pixels) {
-	say("glTexImage2D %d %d %d %d %d %d %d %d %d\n", (int)target, level, inner, width, height, border, (int)format, (int)kind, (int)sum(pixels, (long)width * height));
+	long channels = format == 0x1908 ? 4 : 1;
+	say("glTexImage2D %d %d %d %d %d %d %d %d %d\n", (int)target, level, inner, width, height, border, (int)format, (int)kind, (int)sum(pixels, (long)width * height * channels));
+}
+
+static void delete_textures(int count, const unsigned *names) {
+	say("glDeleteTextures %d %d\n", count, (int)names[0]);
 }
 
 static void texture_rows(unsigned target, int level, int x, int y, int width, int height, unsigned format, unsigned kind, const void *pixels) {
@@ -665,6 +670,7 @@ const struct import imports[] = {
 	{"glPixelStorei", pixel_store},
 	{"glTexImage2D", texture_image},
 	{"glTexSubImage2D", texture_rows},
+	{"glDeleteTextures", delete_textures},
 	{0, 0},
 };
 

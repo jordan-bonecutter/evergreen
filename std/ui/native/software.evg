@@ -8,8 +8,9 @@ use std::ui::native::rect::Rect;
 use std::ui::native::texel::Texel;
 use std::ui::native::texture::Texture;
 use std::ui::native::vertex::Vertex;
+use std::ui::picture::Picture;
 
-fn render(target: &mut Image, batch: &Batch, atlas: &Atlas, images: &Vec<Image>) {
+fn render(target: &mut Image, batch: &Batch, atlas: &Atlas, pictures: &Vec<Picture>) {
 	for draw in batch.draws.iter() {
 		for triangle in 0..draw.count / 3 {
 			let at = draw.first + 3 * triangle;
@@ -25,7 +26,7 @@ fn render(target: &mut Image, batch: &Batch, atlas: &Atlas, images: &Vec<Image>)
 					&draw.clip,
 					draw.texture,
 					atlas,
-					images,
+					pictures,
 				);
 			}
 		}
@@ -72,7 +73,7 @@ fn fill(
 	clip: &Rect,
 	texture: Texture,
 	atlas: &Atlas,
-	images: &Vec<Image>,
+	pictures: &Vec<Picture>,
 ) {
 	let area = edge(&a, &b, c.x, c.y);
 	if area == 0.0 {
@@ -150,7 +151,7 @@ fn fill(
 					1.0,
 				);
 				let source = colour
-					.times(sample(texture, u, v, atlas, images))
+					.times(sample(texture, u, v, atlas, pictures))
 					.times(Texel::grey(coverage));
 				blend(target, x, y, source);
 			}
@@ -166,7 +167,7 @@ fn distance(x: f32, y: f32, half_width: f32, half_height: f32, radius: f32) -> f
 	(outside_x * outside_x + outside_y * outside_y).sqrt() + qx.max(qy).min(0.0) - radius
 }
 
-fn sample(texture: Texture, u: f32, v: f32, atlas: &Atlas, images: &Vec<Image>) -> Texel {
+fn sample(texture: Texture, u: f32, v: f32, atlas: &Atlas, pictures: &Vec<Picture>) -> Texel {
 	match texture {
 		Atlas => {
 			let x = clamp(
@@ -183,35 +184,27 @@ fn sample(texture: Texture, u: f32, v: f32, atlas: &Atlas, images: &Vec<Image>) 
 			Texel::grey(if alpha is Some { (*alpha.unwrap()).into_f32() / 255.0 } else { 0.0 })
 		}
 		Image(index) => {
-			let found = images.try_index(index);
+			let found = pictures.try_index(index);
 			if found is None {
 				return Texel::grey(0.0);
 			}
-			let image = found.unwrap();
-			if image.width == 0 || image.height == 0 {
+			let image = found.unwrap().image();
+			let width = image.width.into_f32();
+			let height = image.height.into_f32();
+			let x = clamp(floor(u * width), 0.0, width - 1.0).into_usize_trunc();
+			let y = clamp(floor(v * height), 0.0, height - 1.0).into_usize_trunc();
+			let colour = image.colour(x, y);
+			if colour is None {
 				return Texel::grey(0.0);
 			}
-			let x = clamp(
-				floor(u * image.width.into_f32()),
-				0.0,
-				image.width.into_f32() - 1.0,
-			).into_usize_trunc();
-			let y = clamp(
-				floor(v * image.height.into_f32()),
-				0.0,
-				image.height.into_f32() - 1.0,
-			).into_usize_trunc();
-			let pixel = image.pixel(x, y);
-			let channels = pixel.len;
-			let alpha = if channels == 4 || channels == 2 {
-				pixel[channels - 1].into_f32() / 255.0
-			} else {
-				1.0
-			};
-			let red = pixel[0].into_f32() / 255.0;
-			let green = if channels >= 3 { pixel[1].into_f32() / 255.0 } else { red };
-			let blue = if channels >= 3 { pixel[2].into_f32() / 255.0 } else { red };
-			Texel { red: red * alpha, green: green * alpha, blue: blue * alpha, alpha: alpha }
+			let pixel = colour.unwrap();
+			let alpha = pixel.alpha.into_f32() / 255.0;
+			Texel {
+				red: pixel.red.into_f32() / 255.0 * alpha,
+				green: pixel.green.into_f32() / 255.0 * alpha,
+				blue: pixel.blue.into_f32() / 255.0 * alpha,
+				alpha: alpha,
+			}
 		}
 	}
 }
