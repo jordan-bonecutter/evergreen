@@ -10,6 +10,8 @@ const READ = 0;
 const READ_WRITE = 2;
 const CREATE = 0x241;
 const DIRECTORY = 0x10000;
+const HERE: Integer = -100;
+const CHILD_ENDED: Integer = 17;
 
 fn stack_start() -> usize = register_op(initial_stack);
 
@@ -50,7 +52,12 @@ fn write(fd: isize, buffer: &array_head(u8, n: ideal count), count: usize) -> is
 	= register_op(system_call(1), operands: [RDI, RSI, RDX], result: RAX, clobbers: [RCX, R11]);
 
 fn raw_open(path: usize, flags: isize, mode: isize) -> isize
-	= register_op(system_call(2), operands: [RDI, RSI, RDX], result: RAX, clobbers: [RCX, R11]);
+	= register_op(
+		mov_ri(RDI, HERE) ++ system_call(257),
+		operands: [RSI, RDX, R10],
+		result: RAX,
+		clobbers: [RCX, R11, RDI],
+	);
 
 fn open(path: &const array_head(u8, n: ideal len), len: usize, flags: isize, mode: isize) -> isize
 	where 1 <= len && path[len - 1] == 0
@@ -91,15 +98,35 @@ fn pwrite(fd: isize, buffer: &array_head(u8, n: ideal count), count: usize, offs
 
 fn pipe(ends: &mut array(i32, 2)) -> isize
 	by {trustme}
-	= register_op(system_call(22), operands: [RDI], result: RAX, clobbers: [RCX, R11]);
+	= register_op(
+		mov_ri(RSI, 0) ++ system_call(293),
+		operands: [RDI],
+		result: RAX,
+		clobbers: [RCX, R11, RSI],
+	);
 
 fn dup2(from: isize, to: isize) -> isize
 	by {trustme}
-	= register_op(system_call(33), operands: [RDI, RSI], result: RAX, clobbers: [RCX, R11]);
+	= register_op(
+		mov_ri(RDX, 0) ++ system_call(292),
+		operands: [RDI, RSI],
+		result: RAX,
+		clobbers: [RCX, R11, RDX],
+	);
 
 fn fork() -> isize
 	by {trustme}
-	= register_op(system_call(57), operands: [], result: RAX, clobbers: [RCX, R11]);
+	= register_op(
+		mov_ri(RDI, CHILD_ENDED)
+			++ mov_ri(RSI, 0)
+			++ mov_ri(RDX, 0)
+			++ mov_ri(R10, 0)
+			++ mov_ri(R8, 0)
+			++ system_call(56),
+		operands: [],
+		result: RAX,
+		clobbers: [RCX, R11, RDI, RSI, RDX, R10, R8],
+	);
 
 fn kill(process: isize, signal: isize) -> isize
 	by {trustme}
