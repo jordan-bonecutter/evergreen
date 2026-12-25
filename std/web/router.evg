@@ -1,0 +1,70 @@
+use std::web::endpoint::Endpoint;
+use std::web::endpoints::Endpoints;
+use std::web::fallback::Fallback;
+use std::web::layer::Layer;
+use std::web::layered::Layered;
+use std::web::nest::Nest;
+use std::web::not_found::NotFound;
+use std::web::route::Route;
+use std::web::routes::Routes;
+use std::web::service::Service;
+use std::web::template::Template;
+
+type Router<S, R: Routes<S> = NotFound<S>> = struct {
+	routes: R;
+};
+
+impl<S> Router<S, NotFound<S>> {
+	fn new() -> Self {
+		Self { routes: NotFound<S> {} }
+	}
+}
+
+impl<S, R> Router<S, R> {
+	method route<M: Endpoints<S>>(template: str, methods: M) -> Router<S, Route<S, R, M>> {
+		Router<S, Route<S, R, M>> {
+			routes: Route<S, R, M> {
+				template: Template::parse(template),
+				id: self.routes.size(),
+				methods: methods,
+				rest: self.routes,
+			}
+		}
+	}
+
+	method nest<N: Routes<S>>(prefix: str, inner: Router<S, N>) -> Router<S, Nest<S, R, N>> {
+		let template = Template::parse(prefix);
+		if !template.is_prefix() {
+			panic("`{prefix}` ends in `*name`, so nothing can be nested under it");
+		}
+		Router<S, Nest<S, R, N>> {
+			routes: Nest<S, R, N> {
+				prefix: template,
+				base: self.routes.size(),
+				size: self.routes.size() + inner.routes.size(),
+				inner: inner.routes,
+				rest: self.routes,
+			}
+		}
+	}
+
+	method fallback<E: Endpoint<S>>(endpoint: E) -> Router<S, Fallback<S, R, E>> {
+		Router<S, Fallback<S, R, E>> {
+			routes: Fallback<S, R, E> {
+				endpoint: endpoint,
+				id: self.routes.size(),
+				rest: self.routes,
+			}
+		}
+	}
+
+	method layer<L: Layer>(layer: L) -> Router<S, Layered<S, R, L>> {
+		Router<S, Layered<S, R, L>> {
+			routes: Layered<S, R, L> { layer: layer, inner: self.routes }
+		}
+	}
+
+	method with_state(state: S) -> Service<S, R> {
+		Service<S, R> { routes: self.routes, state: state }
+	}
+}

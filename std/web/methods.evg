@@ -1,0 +1,87 @@
+use std::http::response::Response;
+use std::web::endpoint::Endpoint;
+use std::web::endpoints::Endpoints;
+use std::web::no_methods::NoMethods;
+use std::web::parts::Parts;
+
+type Methods<S, R: Endpoints<S>, E: Endpoint<S>> = struct {
+	method: str;
+	endpoint: E;
+	rest: R;
+};
+
+fn on<S, E: Endpoint<S>>(method: str, endpoint: E) -> Methods<S, NoMethods<S>, E> {
+	Methods<S, NoMethods<S>, E> { method: method, endpoint: endpoint, rest: NoMethods<S> {} }
+}
+
+fn get<S, E: Endpoint<S>>(endpoint: E) -> Methods<S, NoMethods<S>, E> {
+	on("GET", endpoint)
+}
+
+fn post<S, E: Endpoint<S>>(endpoint: E) -> Methods<S, NoMethods<S>, E> {
+	on("POST", endpoint)
+}
+
+fn put<S, E: Endpoint<S>>(endpoint: E) -> Methods<S, NoMethods<S>, E> {
+	on("PUT", endpoint)
+}
+
+fn delete<S, E: Endpoint<S>>(endpoint: E) -> Methods<S, NoMethods<S>, E> {
+	on("DELETE", endpoint)
+}
+
+fn patch<S, E: Endpoint<S>>(endpoint: E) -> Methods<S, NoMethods<S>, E> {
+	on("PATCH", endpoint)
+}
+
+impl<S, R, E> Methods<S, R, E> {
+	method on<F: Endpoint<S>>(method: str, endpoint: F) -> Methods<S, Self, F> {
+		Methods<S, Self, F> { method: method, endpoint: endpoint, rest: self }
+	}
+
+	method get<F: Endpoint<S>>(endpoint: F) -> Methods<S, Self, F> {
+		self.on("GET", endpoint)
+	}
+
+	method post<F: Endpoint<S>>(endpoint: F) -> Methods<S, Self, F> {
+		self.on("POST", endpoint)
+	}
+
+	method put<F: Endpoint<S>>(endpoint: F) -> Methods<S, Self, F> {
+		self.on("PUT", endpoint)
+	}
+
+	method delete<F: Endpoint<S>>(endpoint: F) -> Methods<S, Self, F> {
+		self.on("DELETE", endpoint)
+	}
+
+	method patch<F: Endpoint<S>>(endpoint: F) -> Methods<S, Self, F> {
+		self.on("PATCH", endpoint)
+	}
+}
+
+impl<S, R, E> Endpoints<S> for Methods<S, R, E> {
+	method& allows(method: str) -> bool {
+		self.method == method
+			|| (method == "HEAD" && self.method == "GET")
+			|| self.rest.allows(method)
+	}
+
+	method& list(to: &mut String) {
+		self.rest.list(to);
+		if to.len() != 0 {
+			to.push_str(", ");
+		}
+		to.push_str(self.method);
+	}
+
+	mut method& answer(state: &mut S, parts: &Parts) -> Option(Response) {
+		let method = parts.request.method.as_str();
+		if self.method == method
+			|| (method == "HEAD" && self.method == "GET" && !self.rest.allows("HEAD"))
+		{
+			return Option(Response)::Some(self.endpoint.answer(state, parts));
+		}
+		self.rest.answer(state, parts)
+	}
+}
