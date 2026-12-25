@@ -24,6 +24,17 @@ impl Descriptors {
 	fn none() -> Self {
 		Self { count: 0, items: [0; 16] }
 	}
+
+	mut method& push(descriptor: i32) -> bool {
+		if self.count >= MOST_DESCRIPTORS {
+			return false;
+		}
+		update self.fits with {} by {
+			self.items[self.count] = descriptor;
+			self.count += 1;
+		}
+		true
+	}
 }
 
 fn connect(path: str) -> Result<Socket, IoError> {
@@ -103,6 +114,54 @@ fn receive_message(
 	let count = recvmsg(socket, &mut header, 0);
 	*control_length = header.control_length;
 	count
+}
+
+fn send_with_descriptors(
+	socket: &Socket,
+	bytes: str,
+	descriptors: &Descriptors,
+) -> Result<usize, IoError> {
+	let control: array(u8, 80) = [0; 80];
+	let control_length: usize = 0;
+	if descriptors.count > 0 {
+		let length = CONTROL_HEAD + 4 * descriptors.count;
+		put(&mut control, 0, length.into_u32());
+		put(&mut control, 8, SOCKET_LEVEL);
+		put(&mut control, 12, RIGHTS);
+		for at in 0..descriptors.count {
+			put(&mut control, CONTROL_HEAD + 4 * at, descriptors.items[at].into_u32_bits());
+		}
+		control_length = (length + 7) / 8 * 8;
+	}
+	let count = send_message(socket.descriptor, bytes, &control, control_length);
+	if count < 0 {
+		return Result<usize, IoError>::Err(IoError::of(count));
+	}
+	Result<usize, IoError>::Ok(count.into_usize())
+}
+
+fn send_message(socket: isize, bytes: str, control: &array(u8, 80), control_length: usize) -> isize
+	where control_length <= CONTROL_ROOM
+	by {trustme}
+{
+	let part = Part { base: bytes.data as usize, length: bytes.len };
+	let header = MessageHeader {
+		name: 0,
+		name_length: 0,
+		parts: &part as usize,
+		part_count: 1,
+		control: if control_length == 0 { 0 } else { control as usize },
+		control_length: control_length,
+		flags: 0,
+	};
+	sendmsg(socket, &header, NO_SIGNAL)
+}
+
+fn put(bytes: &mut array(u8, 80), at: usize, value: u32) where at + 4 <= 80 {
+	bytes[at] = value.into_u8_trunc();
+	bytes[at + 1] = (value >> 8).into_u8_trunc();
+	bytes[at + 2] = (value >> 16).into_u8_trunc();
+	bytes[at + 3] = (value >> 24).into_u8_trunc();
 }
 
 fn little_endian(bytes: &array(u8, 80), at: usize) -> u32 where at + 4 <= 80 {

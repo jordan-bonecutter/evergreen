@@ -1,0 +1,320 @@
+use std::result::Result;
+use std::wayland::arguments::Arguments;
+use std::wayland::callback::Callback;
+use std::wayland::display::Display;
+use std::wayland::inbox::Inbox;
+use std::wayland::keyboard::Keyboard;
+use std::wayland::message::Message;
+use std::wayland::output::Output;
+use std::wayland::pointer::Pointer;
+use std::wayland::reader::Reader;
+use std::wayland::registry::Registry;
+use std::wayland::seat::Seat;
+use std::wayland::surface::Surface;
+use std::wayland::toplevel::Toplevel;
+use std::wayland::touch::Touch;
+use std::wayland::wayland_error::WaylandError;
+use std::wayland::wm_base::WmBase;
+use std::wayland::xdg_surface::XdgSurface;
+
+fn framed(object: u32, opcode: u32, arguments: Arguments) -> String {
+	let size = (8 + arguments.bytes.len()).into_u32_trunc();
+	let header = Arguments::new().uint(object).uint(size << 16 | opcode);
+	let bytes = String::new();
+	bytes.push_str(header.bytes.as_str());
+	bytes.push_str(arguments.bytes.as_str());
+	bytes
+}
+
+fn raw(object: u32, word: u32, body: Arguments) -> String {
+	let header = Arguments::new().uint(object).uint(word);
+	let bytes = String::new();
+	bytes.push_str(header.bytes.as_str());
+	bytes.push_str(body.bytes.as_str());
+	bytes
+}
+
+fn message(object: u32, opcode: u16, arguments: Arguments) -> Message {
+	Message { object: object, opcode: opcode, body: arguments.bytes }
+}
+
+fn show(message: &Message) -> String {
+	let object = message.object;
+	if object == 1 {
+		return Display::event(message)
+			.map(fn(event: std::wayland::display_event::DisplayEvent) -> String {
+				match event {
+					Refused(refusal) => "error on {refusal.0} code {refusal.1}: {refusal.2}",
+					Deleted(id) => "deleted {id}",
+				}
+			})
+			.or("malformed display event");
+	}
+	if object == 2 {
+		return Registry::event(message)
+			.map(fn(event: std::wayland::registry_event::RegistryEvent) -> String {
+				match event {
+					Global(global) => "global {global.0} {global.1} v{global.2}",
+					Removed(name) => "removed {name}",
+				}
+			})
+			.or("malformed registry event");
+	}
+	if object == 3 {
+		return Callback::done(message)
+			.map(fn(data: u32) -> String { "done {data}" })
+			.or("malformed callback event");
+	}
+	if object == 4 {
+		return WmBase::ping(message)
+			.map(fn(serial: u32) -> String { "ping {serial}" })
+			.or("malformed ping");
+	}
+	if object == 5 {
+		return XdgSurface::configure(message)
+			.map(fn(serial: u32) -> String { "configure {serial}" })
+			.or("malformed configure");
+	}
+	if object == 6 {
+		return Toplevel::event(message)
+			.map(fn(event: std::wayland::toplevel_event::ToplevelEvent) -> String {
+				match event {
+					Configured(size) => "toplevel {size.0}x{size.1}",
+					Closed => "close",
+					Ignored => "toplevel ignored",
+				}
+			})
+			.or("malformed toplevel event");
+	}
+	if object == 7 {
+		return Pointer::event(message)
+			.map(fn(event: std::wayland::pointer_event::PointerEvent) -> String {
+				match event {
+					Entered(entered) => "enter {entered.0} at {entered.1},{entered.2}",
+					Left => "leave",
+					Moved(moved) => "motion {moved.0},{moved.1}",
+					Button(button) => "button {button.0} pressed {button.1}",
+					Axis(axis) => "axis {axis.0} by {axis.1}",
+					Ignored => "pointer ignored",
+				}
+			})
+			.or("malformed pointer event");
+	}
+	if object == 8 {
+		return Keyboard::event(message)
+			.map(fn(event: std::wayland::keyboard_event::KeyboardEvent) -> String {
+				match event {
+					Keymap => "keymap",
+					Key(key) => "key {key.0} pressed {key.1}",
+					Ignored => "keyboard ignored",
+				}
+			})
+			.or("malformed keyboard event");
+	}
+	if object == 9 {
+		return Touch::event(message)
+			.map(fn(event: std::wayland::touch_event::TouchEvent) -> String {
+				match event {
+					Down(down) => "touch {down.0} down at {down.1},{down.2}",
+					Up(point) => "touch {point} up",
+					Moved(moved) => "touch {moved.0} to {moved.1},{moved.2}",
+					Cancelled => "touch cancelled",
+					Ignored => "touch ignored",
+				}
+			})
+			.or("malformed touch event");
+	}
+	if object == 10 {
+		return Output::event(message)
+			.map(fn(event: std::wayland::output_event::OutputEvent) -> String {
+				match event {
+					Scaled(scale) => "output scale {scale}",
+					Ignored => "output ignored",
+				}
+			})
+			.or("malformed output event");
+	}
+	if object == 11 {
+		return Seat::event(message).map(fn(event: std::wayland::seat_event::SeatEvent) -> String {
+			match event {
+				Capabilities(capabilities) => "seat capabilities {capabilities}",
+				Ignored => "seat ignored",
+			}
+		}).or("malformed seat event");
+	}
+	if object == 12 {
+		return Surface::event(message)
+			.map(fn(event: std::wayland::surface_event::SurfaceEvent) -> String {
+				match event {
+					Entered(output) => "surface entered {output}",
+					Left(output) => "surface left {output}",
+					Ignored => "surface ignored",
+				}
+			})
+			.or("malformed surface event");
+	}
+	"object {object}"
+}
+
+fn drain(inbox: &mut Inbox) {
+	let next = inbox.next();
+	while next is Some {
+		let got = next.unwrap();
+		if got is Err {
+			print("refused: {got.error()}\n");
+			return;
+		}
+		print("{show(&got.unwrap())}\n");
+		next = inbox.next();
+	}
+}
+
+fn transcript() -> String {
+	let bytes = String::new();
+	let parts = Vec<String>::new()
+		.with(framed(2, 0, Arguments::new().uint(1).string("wl_compositor").uint(6)))
+		.with(framed(2, 0, Arguments::new().uint(2).string("wl_shm").uint(2)))
+		.with(framed(2, 0, Arguments::new().uint(13).string("xdg_wm_base").uint(5)))
+		.with(framed(2, 1, Arguments::new().uint(13)))
+		.with(framed(3, 0, Arguments::new().uint(77)))
+		.with(framed(4, 0, Arguments::new().uint(9001)))
+		.with(framed(6, 0, Arguments::new().int(1280).int(720).uint(8).uint(1).uint(4)))
+		.with(framed(6, 0, Arguments::new().int(0).int(0).uint(0)))
+		.with(framed(5, 0, Arguments::new().uint(41)))
+		.with(framed(6, 3, Arguments::new().uint(0)))
+		.with(framed(6, 1, Arguments::new()))
+		.with(framed(7, 0, Arguments::new().uint(5).uint(12).int(2560).int(-384)))
+		.with(framed(7, 2, Arguments::new().uint(100).int(2688).int(1536)))
+		.with(framed(7, 3, Arguments::new().uint(6).uint(101).uint(0x110).uint(1)))
+		.with(framed(7, 3, Arguments::new().uint(7).uint(102).uint(0x110).uint(0)))
+		.with(framed(7, 4, Arguments::new().uint(103).uint(0).int(2560)))
+		.with(framed(7, 5, Arguments::new()))
+		.with(framed(7, 1, Arguments::new().uint(8).uint(12)))
+		.with(framed(8, 0, Arguments::new().uint(1).uint(48000)))
+		.with(framed(8, 3, Arguments::new().uint(9).uint(104).uint(1).uint(1)))
+		.with(framed(9, 0, Arguments::new().uint(10).uint(105).uint(12).int(-1).int(256).int(512)))
+		.with(framed(9, 2, Arguments::new().uint(106).int(-1).int(384).int(640)))
+		.with(framed(9, 1, Arguments::new().uint(11).uint(107).int(-1)))
+		.with(framed(9, 4, Arguments::new()))
+		.with(framed(10, 3, Arguments::new().int(2)))
+		.with(framed(10, 2, Arguments::new()))
+		.with(framed(11, 0, Arguments::new().uint(7)))
+		.with(framed(12, 0, Arguments::new().uint(10)))
+		.with(framed(12, 1, Arguments::new().uint(10)))
+		.with(framed(1, 1, Arguments::new().uint(30)))
+		.with(framed(1, 0, Arguments::new().uint(12).uint(2).string("invalid arguments")));
+	for part in parts.iter() {
+		bytes.push_str(part.as_str());
+	}
+	bytes
+}
+
+fn split_anywhere(whole: str) {
+	let inbox = Inbox::new();
+	let count: usize = 0;
+	let at: usize = 0;
+	fact inside = at <= whole.len;
+	while at < whole.len {
+		inbox.push(whole.slice(at, at + 1));
+		at += 1;
+		let next = inbox.next();
+		while next is Some {
+			if next.unwrap() is Ok {
+				count += 1;
+			}
+			next = inbox.next();
+		}
+	}
+	print("byte by byte: {count} messages\n");
+}
+
+fn lying(label: str, bytes: String) {
+	print("{label}: ");
+	let inbox = Inbox::new();
+	inbox.push(bytes.as_str());
+	let next = inbox.next();
+	if next is None {
+		print("waits for more\n");
+		return;
+	}
+	let got = next.unwrap();
+	if got is Err {
+		print("refused: {got.error()}\n");
+		return;
+	}
+	print("{show(&got.unwrap())}\n");
+}
+
+fn decoded(label: str, message: Message) {
+	print("{label}: {show(&message)}\n");
+}
+
+fn main() {
+	let whole = transcript();
+	let inbox = Inbox::new();
+	inbox.push(whole.as_str());
+	drain(&mut inbox);
+	split_anywhere(whole.as_str());
+	lying("size below the header", raw(2, 4 << 16, Arguments::new()));
+	lying("size zero", raw(2, 0, Arguments::new()));
+	lying("size not a multiple of 4", raw(2, 13 << 16, Arguments::new().uint(1).uint(2)));
+	lying("size past the most", raw(2, 0xFFFF << 16, Arguments::new().uint(1)));
+	lying("size past what came", raw(2, 64 << 16, Arguments::new().uint(1)));
+	let short = Arguments::new().uint(2).bytes;
+	short.push(0);
+	short.push(0);
+	lying("header cut short", short);
+	decoded(
+		"string longer than the body",
+		message(2, 0, Arguments::new().uint(1).uint(200).uint(0)),
+	);
+	decoded(
+		"string length 0xFFFFFFFF",
+		message(2, 0, Arguments::new().uint(1).uint(0xFFFFFFFF).uint(0)),
+	);
+	decoded(
+		"string without its zero",
+		message(2, 0, Arguments::new().uint(1).uint(4).uint(0x41414141).uint(1)),
+	);
+	decoded("null string", message(2, 0, Arguments::new().uint(1).uint(0).uint(1)));
+	decoded(
+		"global cut before its version",
+		message(2, 0, Arguments::new().uint(1).string("wl_shm")),
+	);
+	decoded("registry opcode 9", message(2, 9, Arguments::new()));
+	decoded("error cut short", message(1, 0, Arguments::new().uint(3)));
+	decoded("display opcode 7", message(1, 7, Arguments::new()));
+	decoded("callback without data", message(3, 0, Arguments::new()));
+	decoded("callback opcode 1", message(3, 1, Arguments::new().uint(1)));
+	decoded("ping opcode 1", message(4, 1, Arguments::new().uint(1)));
+	decoded("configure without serial", message(5, 0, Arguments::new()));
+	decoded(
+		"toplevel states longer than the body",
+		message(6, 0, Arguments::new().int(10).int(10).uint(64)),
+	);
+	decoded(
+		"toplevel states array 0xFFFFFFFD",
+		message(6, 0, Arguments::new().int(10).int(10).uint(0xFFFFFFFD)),
+	);
+	decoded("enter cut short", message(7, 0, Arguments::new().uint(1).uint(2).int(3)));
+	decoded("button cut short", message(7, 3, Arguments::new().uint(1).uint(2).uint(3)));
+	decoded("axis cut short", message(7, 4, Arguments::new().uint(1)));
+	decoded("motion cut short", message(7, 2, Arguments::new()));
+	decoded("pointer opcode 200", message(7, 200, Arguments::new()));
+	decoded("key cut short", message(8, 3, Arguments::new().uint(1).uint(2).uint(3)));
+	decoded("keymap cut short", message(8, 0, Arguments::new().uint(1)));
+	decoded(
+		"touch down cut short",
+		message(9, 0, Arguments::new().uint(1).uint(2).uint(3).int(4).int(5)),
+	);
+	decoded("touch up cut short", message(9, 1, Arguments::new().uint(1).uint(2)));
+	decoded("touch motion cut short", message(9, 2, Arguments::new().uint(1).int(2).int(3)));
+	decoded("output scale cut short", message(10, 3, Arguments::new()));
+	decoded("seat capabilities cut short", message(11, 0, Arguments::new()));
+	decoded("surface enter cut short", message(12, 0, Arguments::new()));
+	let reader = Reader::of(&message(2, 0, Arguments::new().uint(3).string("ab")));
+	let first = reader.uint();
+	let text = reader.string();
+	let after = reader.uint();
+	print("reader: {first.or(0)} {text.or("none")} then {after is None}\n");
+}

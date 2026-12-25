@@ -1,0 +1,29 @@
+use std::wayland::arguments::Arguments;
+use std::wayland::connection::Connection;
+use std::wayland::message::Message;
+use std::wayland::reader::Reader;
+use std::wayland::surface::Surface;
+use std::wayland::xdg_surface::XdgSurface;
+
+type WmBase = struct {
+	id: u32;
+};
+
+impl WmBase {
+	method& get_xdg_surface(surface: &Surface, wire: &mut Connection) -> XdgSurface {
+		let shell = XdgSurface { id: wire.new_id() };
+		wire.send(self.id, 2, Arguments::new().uint(shell.id).uint(surface.id));
+		shell
+	}
+
+	method& pong(serial: u32, wire: &mut Connection) {
+		wire.send(self.id, 3, Arguments::new().uint(serial));
+	}
+
+	fn ping(message: &Message) -> Option<u32> {
+		if message.opcode != 0 {
+			return Option<u32>::None();
+		}
+		Reader::of(message).uint()
+	}
+}

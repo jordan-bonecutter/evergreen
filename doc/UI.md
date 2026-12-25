@@ -1217,6 +1217,30 @@ cuts a glyph, differ by up to 226, and every other pixel by at most 8.
 | a redraw with nothing changed | 1.7k |
 | an idle vsync | 0 (none is asked for) |
 
+### Wayland
+
+`examples/wayland` is the counter as a Linux desktop window, all Evergreen
+and no libwayland: `std::ui::wayland::run::run(app, title, font)` connects
+to `$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY`, speaks the wire protocol
+(`std::wayland`, one type per interface) and loops until the window closes
+or Escape is pressed. `system_font()` finds Liberation Sans, DejaVu Sans or
+Noto Sans.
+
+| | |
+|---|---|
+| Window | `xdg_wm_base` → `xdg_surface` → `xdg_toplevel`, server-side decorations when offered; the size the compositor configures, 800×480 when it leaves it to us |
+| Pixels | `software::render` into an RGBA `Image`, copied into one of two `wl_shm` XRGB buffers in a sealed memfd (`std::shared_memory`), the memfd passed with `SCM_RIGHTS`; a buffer is reused only after `wl_buffer.release` |
+| Frames | a frame is drawn after a change, and the next only when the compositor's frame callback is done, so an idle window does nothing and an `on_frame` page runs at its pace |
+| Input | `wl_pointer` left button and motion, and `wl_touch`, go to `Stage::press`, `move`, `lift` in buffer pixels; a hold's deadline is the wait's timeout; Escape closes. The cursor is the compositor's arrow (`wp_cursor_shape_v1`) |
+| Scale | the largest `wl_output` scale among the outputs the surface is on is the buffer scale and the platform scale given to `App::scale` |
+
+The compositor is another process: every message is length-checked, a size
+below 8, not a multiple of 4 or above 4096 ends the connection, and a short
+or lying argument makes that message `Malformed` (`examples/wayland/wire.evg`).
+At 1280×720 the counter renders in 4 ms a frame (2 ms of it clearing and
+copying), the dashboard in 166 ms: the software renderer, not the protocol,
+is the cost.
+
 ## Gaps
 
 1. **The examples predate patterns.** A message is a `kind` and whatever any

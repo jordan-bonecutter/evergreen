@@ -1,0 +1,38 @@
+use std::wayland::arguments::Arguments;
+use std::wayland::connection::Connection;
+use std::wayland::message::Message;
+use std::wayland::reader::Reader;
+use std::wayland::registry_event::RegistryEvent;
+
+type Registry = struct {
+	id: u32;
+};
+
+impl Registry {
+	method& bind(name: u32, interface: str, version: u32, wire: &mut Connection) -> u32 {
+		let id = wire.new_id();
+		wire.send(self.id, 0, Arguments::new().uint(name).string(interface).uint(version).uint(id));
+		id
+	}
+
+	fn event(message: &Message) -> Option<RegistryEvent> {
+		let reader = Reader::of(message);
+		if message.opcode == 0 {
+			let name = reader.uint();
+			let interface = reader.string();
+			let version = reader.uint();
+			if name is None || interface is None || version is None {
+				return Option<RegistryEvent>::None();
+			}
+			return Option<RegistryEvent>::Some(
+				RegistryEvent::Global((name.unwrap(), "{interface.unwrap()}", version.unwrap()))
+			);
+		}
+		if message.opcode == 1 {
+			return reader
+				.uint()
+				.map(fn(name: u32) -> RegistryEvent { RegistryEvent::Removed(name) });
+		}
+		Option<RegistryEvent>::None()
+	}
+}

@@ -51,7 +51,6 @@ fn variable(name: str) -> Option(str) {
 	Option(str)::None()
 }
 
-
 fn storage() -> &mut array(usize, 64) = register_op(runtime);
 
 fn raw_read(
@@ -239,3 +238,30 @@ fn exit(code: isize) -> never
 fn random(buffer: &mut array_head(u8, n: ideal count), count: usize) -> isize {
 	getrandom(buffer, count, 0)
 }
+
+fn raw_memfd_create(name: usize, flags: isize) -> isize
+	= register_op(system_call(319), operands: [RDI, RSI], result: RAX, clobbers: [RCX, R11]);
+
+fn memfd_create(name: &const array_head(u8, n: ideal len), len: usize, flags: isize) -> isize
+	where 1 <= len && name[len - 1] == 0
+	by {trustme}
+{
+	raw_memfd_create(name as usize, flags)
+}
+
+fn ftruncate(fd: isize, length: isize) -> isize
+	by {trustme}
+	= register_op(system_call(77), operands: [RDI, RSI], result: RAX, clobbers: [RCX, R11]);
+
+fn add_seals(fd: isize, seals: isize) -> isize
+	by {trustme}
+	= register_op(
+		mov_ri(RSI, 1033) ++ system_call(72),
+		operands: [RDI, RDX],
+		result: RAX,
+		clobbers: [RCX, R11, RSI],
+	);
+
+fn munmap(address: usize, length: usize) -> isize
+	by {trustme}
+	= register_op(system_call(11), operands: [RDI, RSI], result: RAX, clobbers: [RCX, R11]);
