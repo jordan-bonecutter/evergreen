@@ -22,6 +22,7 @@ type Html = Node<Light>;
 
 type Raw = struct {
 	taps: isize;
+	wanted: f32;
 };
 
 impl App<isize> for Raw {
@@ -37,7 +38,7 @@ impl App<isize> for Raw {
 	}
 
 	method& scale(platform: f32) -> f32 {
-		1.0
+		self.wanted
 	}
 }
 
@@ -45,6 +46,15 @@ fn tapped(stage: &mut Stage<isize, Raw>, x: f32) -> isize {
 	stage.press(0, x, 20.0, Instant { nanoseconds: 0 });
 	stage.answer(stage.lift(0, x, 20.0));
 	stage.app.taps
+}
+
+fn asking(platform: f32, wanted: f32) -> String {
+	let stage = Stage<isize, Raw>::new(
+		Raw { taps: 0, wanted: wanted },
+		Faces::new(Font::parse(tiny()).expect("the tiny font parses"), Vec<Loaded>::new()),
+	);
+	stage.frame(320, 80, platform);
+	"scale {stage.scale}, laid out {laid(&stage.layout)}"
 }
 
 fn laid(layout: &Layout) -> String {
@@ -220,7 +230,7 @@ fn main() {
 		"at platform scale 2: drawn {stage.frame(320, 80, 2.0)}, laid out {laid(&stage.layout)}, again {stage.frame(320, 80, 2.0)}\n"
 	);
 	let raw = Stage<isize, Raw>::new(
-		Raw { taps: 0 },
+		Raw { taps: 0, wanted: 1.0 },
 		Faces::new(Font::parse(tiny()).expect("the tiny font parses"), Vec<Loaded>::new()),
 	);
 	print(
@@ -228,4 +238,11 @@ fn main() {
 	);
 	print("a tap at device 150 misses the 100 wide box: taps {tapped(&mut raw, 150.0)}\n");
 	print("a tap at device 90 hits it: taps {tapped(&mut raw, 90.0)}\n");
+	let zero: f32 = 0.0;
+	print(
+		"at platform scale 2 an app asking 0 gets {asking(2.0, zero)}, -1 {asking(2.0, -1.0)}, NaN {asking(2.0, zero / zero)}\n"
+	);
+	print(
+		"at platform scale 0 an app asking 0 gets {asking(zero, zero)}, at -1 {asking(-1.0, zero)}, at NaN {asking(zero / zero, zero)}\n"
+	);
 }

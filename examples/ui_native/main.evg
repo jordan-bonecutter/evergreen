@@ -20,6 +20,9 @@ use std::ui::face::Face;
 use std::ui::line::Line;
 use std::ui::paint::Paint;
 use std::ui::text_style::TextStyle;
+use std::ui::align::Align;
+use std::ui::native::rect::Rect;
+use std::ui::place::Place;
 
 const SAMPLE = "The quick brown fox jumps over the lazy dog. AVAWAY Ta To Wo 0123456789 é à ü ß ½";
 
@@ -85,6 +88,65 @@ fn seam(faces: &mut Faces) {
 	}
 }
 
+fn clipped(left: f32, top: f32) -> Node<isize> {
+	let black = Node<isize>::empty()
+		.width(40.0)
+		.height(40.0)
+		.background(Paint::Solid(Colour::BLACK))
+		.offset(-3.3, -2.2);
+	Node<isize>::stack(
+		Place { across: Align::Start(), down: Align::Start() },
+		Vec<Node<isize>>::new().with(black),
+	)
+		.clip()
+		.width(20.6)
+		.height(9.7)
+		.offset(left, top)
+}
+
+fn painted(screen: &Screen) -> Rect {
+	let image = screen.picture();
+	let (left, top) = (screen.width, screen.height);
+	let (right, bottom): (usize, usize) = (0, 0);
+	for y in 0..screen.height {
+		for x in 0..screen.width {
+			if *image.bytes.try_index((y * screen.width + x) * 4).unwrap() < 128 {
+				left = left.min(x);
+				top = top.min(y);
+				right = right.max(x + 1);
+				bottom = bottom.max(y + 1);
+			}
+		}
+	}
+	Rect {
+		x: left.into_f32(),
+		y: top.into_f32(),
+		width: right.into_f32() - left.into_f32(),
+		height: bottom.into_f32() - top.into_f32(),
+	}
+}
+
+fn span(rect: Rect) -> String {
+	"{rect.x}..{rect.right()} by {rect.y}..{rect.bottom()}"
+}
+
+fn clip(faces: &mut Faces) {
+	let scales: array(f32, 2) = [1.0, 1.5];
+	let lefts: array(f32, 3) = [7.6, 7.3, 8.5];
+	let tops: array(f32, 3) = [10.3, 10.7, 10.5];
+	for scale in 0..2 {
+		for at in 0..3 {
+			let screen = Screen::scaled(60, 60, scales[scale]);
+			screen.frame<isize>(&clipped(lefts[at], tops[at]), faces);
+			let software = painted(&screen);
+			let scissor = screen.batch.draws.last().clip.rounded_out();
+			print(
+				"scale {scales[scale]}, clip at {lefts[at]},{tops[at]}: software {span(software)}, scissor {span(scissor)}, agree {software.eq(scissor)}\n"
+			);
+		}
+	}
+}
+
 fn show(screen: &Screen) {
 	write_all(1, encode(&screen.picture()).expect("a PNG").as_str());
 }
@@ -94,7 +156,7 @@ fn main() {
 	let font = Font::parse(file).expect("the font parses");
 	let faces = Faces::new(font.copy(), Vec<Loaded>::new());
 	let wanted = argument(1).expect(
-		"usage: main counter|sharp|texels|seam|tap|dashboard|text|faces"
+		"usage: main counter|sharp|texels|seam|clip|tap|dashboard|text|faces"
 	);
 	if wanted == "counter" {
 		let screen = Screen::new(160, 80);
@@ -110,6 +172,8 @@ fn main() {
 		texels(2.0, &mut faces);
 	} else if wanted == "seam" {
 		seam(&mut faces);
+	} else if wanted == "clip" {
+		clip(&mut faces);
 	} else if wanted == "tap" {
 		let app = Counter { count: 0 };
 		let screen = Screen::new(160, 80);

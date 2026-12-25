@@ -31,6 +31,8 @@ type Layout = struct {
 	boxes: Vec<Placed>;
 	glyphs: Vec<GlyphAt>;
 	advances: HashMap(GlyphKey, f32);
+	stacked_grow: bool;
+	told: bool;
 };
 
 fn advance(font: &Font, key: GlyphKey, advances: &mut HashMap(GlyphKey, f32)) -> f32 {
@@ -211,7 +213,13 @@ fn spot(inner: Rect, width: f32, height: f32, across: Align, down: Align) -> Rec
 	}
 }
 
-fn place<M: Copy>(top: &Node<M>, index: usize, offered: Rect, boxes: &mut Vec<Placed>) {
+fn place<M: Copy>(
+	top: &Node<M>,
+	index: usize,
+	offered: Rect,
+	boxes: &mut Vec<Placed>,
+	stacked_grow: &mut bool,
+) {
 	let slot = boxes.try_index(index).unwrap();
 	let rect = Rect {
 		x: offered.x + slot.shift.x,
@@ -230,13 +238,13 @@ fn place<M: Copy>(top: &Node<M>, index: usize, offered: Rect, boxes: &mut Vec<Pl
 	let bottom = bottom<M>(top);
 	match &bottom.body {
 		Row(row) => {
-			lined<M>(true, row.line, &row.children, index, inner, boxes);
+			lined<M>(true, row.line, &row.children, index, inner, boxes, stacked_grow);
 		}
 		Column(column) => {
-			lined<M>(false, column.line, &column.children, index, inner, boxes);
+			lined<M>(false, column.line, &column.children, index, inner, boxes, stacked_grow);
 		}
 		Stack(stack) => {
-			stacked<M>(stack.place, &stack.children, index, inner, boxes);
+			stacked<M>(stack.place, &stack.children, index, inner, boxes, stacked_grow);
 		}
 		Text(words) => {}
 		Icon(symbol) => {
@@ -251,7 +259,7 @@ fn place<M: Copy>(top: &Node<M>, index: usize, offered: Rect, boxes: &mut Vec<Pl
 		_ => {
 			let inside = bottom.inside();
 			if inside is Some {
-				place<M>(inside.unwrap(), index + 1, inner, boxes);
+				place<M>(inside.unwrap(), index + 1, inner, boxes, stacked_grow);
 			}
 		}
 	}
@@ -268,13 +276,21 @@ fn stacked<M: Copy>(
 	index: usize,
 	rect: Rect,
 	boxes: &mut Vec<Placed>,
+	stacked_grow: &mut bool,
 ) {
 	let at = index + 1;
 	for child in children.iter() {
+		*stacked_grow = *stacked_grow || child.body is Grow;
 		let (wanted, end) = sized_at(boxes, at);
 		let width = if place.across is Stretch { rect.width } else { wanted.width };
 		let height = if place.down is Stretch { rect.height } else { wanted.height };
-		place<M>(child, at, spot(rect, width, height, place.across, place.down), boxes);
+		place<M>(
+			child,
+			at,
+			spot(rect, width, height, place.across, place.down),
+			boxes,
+			stacked_grow,
+		);
 		at = end;
 	}
 }
@@ -286,6 +302,7 @@ fn lined<M: Copy>(
 	index: usize,
 	rect: Rect,
 	boxes: &mut Vec<Placed>,
+	stacked_grow: &mut bool,
 ) {
 	let room = along(row, rect.width, rect.height);
 	let depth = along(!row, rect.width, rect.height);
@@ -322,6 +339,7 @@ fn lined<M: Copy>(
 			at,
 			oriented(row, cursor, side + slack(line.across, depth - cross), main, cross),
 			boxes,
+			stacked_grow,
 		);
 		cursor += main + line.gap;
 		at = end;
@@ -389,6 +407,8 @@ impl Layout {
 			boxes: Vec<Placed>::new(),
 			glyphs: Vec<GlyphAt>::new(),
 			advances: HashMap(GlyphKey, f32)::new(),
+			stacked_grow: false,
+			told: false,
 		}
 	}
 
@@ -399,7 +419,19 @@ impl Layout {
 			self.advances = HashMap(GlyphKey, f32)::new();
 		}
 		measure<M>(page, faces, &mut self.advances, &mut self.boxes, &mut self.glyphs);
-		place<M>(page, 0, Rect { x: 0.0, y: 0.0, width: width, height: height }, &mut self.boxes);
+		place<M>(
+			page,
+			0,
+			Rect { x: 0.0, y: 0.0, width: width, height: height },
+			&mut self.boxes,
+			&mut self.stacked_grow,
+		);
+	}
+
+	mut method& untold() -> bool {
+		let untold = self.stacked_grow && !self.told;
+		self.told = self.stacked_grow;
+		untold
 	}
 
 	method& under<M: Copy>(page: &Node<M>, x: f32, y: f32) -> Vec<Target<M>> {
