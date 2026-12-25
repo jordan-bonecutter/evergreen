@@ -17,6 +17,7 @@ done
 "$work/main" seam | cmp - "$here/seam.out"
 "$work/main" clip | cmp - "$here/clip.out"
 "$work/main" hairline | cmp - "$here/hairline.out"
+"$work/main" shaded | cmp - "$here/shaded.out"
 "$work/main" tap | cmp - "$here/tap.out"
 "$work/main" faces | cmp - "$here/faces.out"
 "$work/bench" batch 2 | cmp - "$here/bench.out"
