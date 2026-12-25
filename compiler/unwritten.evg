@@ -1,0 +1,330 @@
+use evaluator::Evaluator;
+use homes::whole;
+use inst::Inst;
+use inst::little_endian;
+use program::Program;
+use routine::Routine;
+use sized::Sized;
+use written::Written;
+
+type Unwritten = struct {
+	evaluator: &const Evaluator;
+	program: &const Program;
+	returns: &const Vec(bool);
+	now: Written;
+	kinds: Vec(usize);
+	entries: Vec(Written);
+	exits: Vec(Written);
+	exposed: Vec(bool);
+	asked: Vec(bool);
+	seen: Vec(bool);
+	last: Vec(usize);
+	strict: bool;
+	found: Option(usize);
+};
+
+impl Unwritten {
+	fn new(
+		evaluator: &Evaluator,
+		program: &Program,
+		routine: &Routine,
+		returns: &Vec(bool),
+		now: Written,
+	) -> Self {
+		let exposed = Vec(bool)::filled(false, routine.slots.len);
+		let last = Vec(usize)::filled(0, routine.slots.len);
+		for at in 0..routine.insts.len {
+			let inst = &routine.insts[at];
+			if inst.kind == Inst::ADDRESS {
+				*exposed.try_index(inst.from.slot).unwrap() = true;
+			}
+			if inst.kind == Inst::OP || inst.kind == Inst::CALL {
+				for i in 0..inst.count {
+					let argument = program.arguments.try_index(inst.list + i).unwrap();
+					*last.try_index(argument.place.slot).unwrap() = at;
+				}
+			}
+			*last.try_index(inst.from.slot).unwrap() = at;
+			*last.try_index(inst.pointer.slot).unwrap() = at;
+		}
+		Self {
+			evaluator: evaluator,
+			program: program,
+			returns: returns,
+			now: now,
+			kinds: Vec(usize)::new(),
+			entries: Vec(Written)::new(),
+			exits: Vec(Written)::new(),
+			exposed: exposed,
+			asked: asked(evaluator, program, routine),
+			seen: Vec(bool)::filled(false, routine.slots.len),
+			last: last,
+			strict: false,
+			found: Option(usize)::none(),
+		}
+	}
+
+	mut method& read(slot: usize, routine: &Routine) {
+		if self.found.is_none()
+			&& self.now.live
+			&& !self.now.has(slot)
+			&& (self.strict
+				|| !routine.slots.try_index(slot).unwrap().vague
+				|| !*self.seen.try_index(slot).unwrap())
+		{
+			self.found = Option(usize)::some(slot);
+		}
+	}
+
+	mut method& leave(depth: usize) {
+		if depth < self.kinds.len {
+			self.exits.try_index(self.kinds.len - 1 - depth).unwrap().join(&self.now);
+		}
+		self.now.live = false;
+	}
+
+	mut method& open(inst: &Inst, slots: usize) {
+		self.kinds.push(inst.kind);
+		self.exits.push(Written::dead(slots));
+		self.entries.push(self.now.copy());
+		if inst.kind == Inst::IF {
+			self.entries.try_index(self.entries.len - 1).unwrap().learn(inst.from.slot, 0, true);
+			self.now.learn(inst.from.slot, 0, false);
+		}
+	}
+
+	mut method& close() {
+		let kind = self.kinds.pop().unwrap();
+		let entry = self.entries.pop().unwrap();
+		let exit = self.exits.pop().unwrap();
+		if kind == Inst::IF {
+			self.now.join(&entry);
+		}
+		if kind != Inst::LOOP {
+			self.now.join(&exit);
+		}
+	}
+
+	mut method& given(slot: usize, routine: &Routine) {
+		if self.strict || !routine.slots.try_index(slot).unwrap().vague {
+			self.read(slot, routine);
+		}
+	}
+
+	mut method& reads(inst: &Inst, routine: &Routine) {
+		let kind = inst.kind;
+		if kind == Inst::OP {
+			for i in 0..inst.count {
+				self.read(
+					self.program.arguments.try_index(inst.list + i).unwrap().place.slot,
+					routine,
+				);
+			}
+		} else if kind == Inst::CALL {
+			for i in 0..inst.count {
+				self.given(
+					self.program.arguments.try_index(inst.list + i).unwrap().place.slot,
+					routine,
+				);
+			}
+		} else if kind == Inst::STORE
+			|| (kind == Inst::RETURN && inst.size != 0)
+			|| (kind == Inst::COPY
+				&& inst.size != 0
+				&& inst.size != routine.slots.try_index(inst.to.slot).unwrap().size)
+		{
+			self.given(inst.from.slot, routine);
+		} else if kind == Inst::ELEMENT || kind == Inst::IF || kind == Inst::SELECT {
+			self.read(inst.from.slot, routine);
+		}
+		if kind == Inst::LOAD
+			|| kind == Inst::STORE
+			|| kind == Inst::ELEMENT
+			|| kind == Inst::OFFSET
+			|| kind == Inst::SELECT
+		{
+			self.read(inst.pointer.slot, routine);
+		}
+	}
+
+	mut method& writes(inst: &Inst, routine: &Routine) {
+		let slot = inst.to.slot;
+		let size = routine.slots.try_index(slot).unwrap().size;
+		let from = inst.from.slot;
+		if !self.now.live {
+			return;
+		}
+		if whole(size) {
+			self.now.forget(slot);
+		}
+		if inst.kind != Inst::COPY || inst.size == 0 {
+			self.now.write(slot);
+			*self.seen.try_index(slot).unwrap() = true;
+		} else {
+			self.now.follow(slot, from, inst.size == size);
+			let seen = *self.seen.try_index(slot).unwrap() || *self.seen.try_index(from).unwrap();
+			*self.seen.try_index(slot).unwrap() = seen;
+		}
+		if !self.tracked(slot, routine) {
+			return;
+		}
+		if inst.kind == Inst::LITERAL && inst.count == size {
+			self.now.learn(slot, little_endian(&self.program.bytes, inst.list, size), true);
+		} else if inst.kind == Inst::COPY && inst.size == size && from != slot {
+			if self.tracked(from, routine) && routine.slots.try_index(from).unwrap().size == size {
+				self.now.same(slot, from);
+				self.outlive(from, slot);
+			}
+		} else if inst.kind == Inst::OP {
+			self.tests(inst, routine);
+		}
+	}
+
+	mut method& outlive(slot: usize, reader: usize) {
+		let last = *self.last.try_index(reader).unwrap();
+		*self.last.try_index(slot).unwrap() = self.last.try_index(slot).unwrap().max(last);
+	}
+
+	method& tracked(slot: usize, routine: &Routine) -> bool {
+		*self.asked.try_index(slot).unwrap()
+			&& whole(routine.slots.try_index(slot).unwrap().size)
+			&& !*self.exposed.try_index(slot).unwrap()
+	}
+
+	mut method& tests(inst: &Inst, routine: &Routine) {
+		if inst.count == 0 {
+			return;
+		}
+		let left = self.program.arguments.try_index(inst.list).unwrap().place.slot;
+		if left == inst.to.slot || !self.tracked(left, routine) {
+			return;
+		}
+		self.outlive(left, inst.to.slot);
+		if self.evaluator.ops.try_index(inst.number).unwrap().negation {
+			self.now.asks(inst.to.slot, left, 0, true);
+		}
+		if inst.count != 2 {
+			return;
+		}
+		let value = self.now.known(
+			self.program.arguments.try_index(inst.list + 1).unwrap().place.slot
+		);
+		let name = named(self.evaluator, inst.number);
+		if value.is_some() && (name == "eq" || name == "ne") {
+			self.now.asks(inst.to.slot, left, value.unwrap(), name == "eq");
+		}
+	}
+
+	mut method& walk(routine: &Routine, from: usize, to: usize) {
+		let slots = routine.slots.len;
+		for at in from..to {
+			let inst = routine.insts.try_index(at).unwrap();
+			let kind = inst.kind;
+			self.reads(inst, routine);
+			if kind == Inst::ADDRESS {
+				self.now.write(inst.from.slot);
+				*self.seen.try_index(inst.from.slot).unwrap() = true;
+			}
+			if kind == Inst::CALL && !*self.returns.try_index(inst.number).unwrap() {
+				self.now.live = false;
+			} else if inst.writes()
+				&& ((kind != Inst::OP && kind != Inst::CALL) || inst.size != 0)
+			{
+				self.writes(inst, routine);
+			} else if kind == Inst::SELECT {
+				self.now.forget(inst.to.slot);
+			} else if inst.opens() {
+				self.now.tidy(&self.last, at);
+				self.open(inst, slots);
+			} else if kind == Inst::ELSE && self.kinds.len != 0 {
+				self.leave(0);
+				*self.kinds.last() = kind;
+				self.now = self.entries.try_index(self.entries.len - 1).unwrap().copy();
+			} else if kind == Inst::END && self.kinds.len != 0 {
+				self.now.tidy(&self.last, at);
+				self.close();
+			} else if kind == Inst::BRANCH {
+				self.now.tidy(&self.last, at);
+				self.leave(inst.number);
+			} else if kind == Inst::RETURN {
+				self.now.live = false;
+			}
+		}
+	}
+}
+
+fn named(evaluator: &Evaluator, op: usize) -> str {
+	evaluator.tree.declarations
+		.try_index(
+			evaluator.functions
+				.try_index(evaluator.ops.try_index(op).unwrap().function)
+				.unwrap().declaration
+		)
+		.unwrap().name
+}
+
+fn asked(evaluator: &Evaluator, program: &Program, routine: &Routine) -> Vec(bool) {
+	let asked = Vec(bool)::filled(false, routine.slots.len);
+	let at = routine.insts.len;
+	while at > 0 {
+		at -= 1;
+		let inst = routine.insts.try_index(at).unwrap();
+		if inst.kind == Inst::IF {
+			*asked.try_index(inst.from.slot).unwrap() = true;
+		} else if !*asked.try_index(inst.to.slot).unwrap() {
+			continue;
+		} else if inst.kind == Inst::COPY && inst.size != 0 {
+			*asked.try_index(inst.from.slot).unwrap() = true;
+		} else if inst.kind == Inst::OP {
+			let name = named(evaluator, inst.number);
+			let test = name == "eq"
+				|| name == "ne"
+				|| evaluator.ops.try_index(inst.number).unwrap().negation;
+			for i in 0..if test { inst.count } else { 0 } {
+				let read = program.arguments.try_index(inst.list + i).unwrap().place.slot;
+				*asked.try_index(read).unwrap() = true;
+			}
+		}
+	}
+	asked
+}
+
+fn unwritten(
+	evaluator: &Evaluator,
+	program: &Program,
+	routine: &Routine,
+	returns: &Vec(bool),
+) -> Option(usize) {
+	let slots = routine.slots.len;
+	let walk = Unwritten::new(evaluator, program, routine, returns, Written::none(slots));
+	for slot in 0..slots {
+		let storage = &routine.slots[slot];
+		if storage.incoming.is_some() || storage.size == 0 {
+			walk.now.write(slot);
+			*walk.seen.try_index(slot).unwrap() = true;
+		}
+	}
+	walk.walk(routine, 0, routine.insts.len);
+	walk.found
+}
+
+fn stale(
+	evaluator: &Evaluator,
+	program: &Program,
+	routine: &Routine,
+	returns: &Vec(bool),
+	slot: usize,
+	from: usize,
+	to: usize,
+) -> bool {
+	let walk = Unwritten::new(
+		evaluator,
+		program,
+		routine,
+		returns,
+		Written::all_but(slot, routine.slots.len),
+	);
+	walk.strict = true;
+	walk.walk(routine, from, to);
+	walk.found.is_some()
+}

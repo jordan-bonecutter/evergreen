@@ -7,10 +7,10 @@ mkdir -p build/wasm
 ./seed/target/release/seed compiler/main.evg -o build/stage1
 rm -f build/*.proofs build/aarch64/*.proofs
 ./build/stage1 compiler/main.evg --stamp -o build/stage2
-./build/stage2 compiler/main.evg --stamp -o build/stage3
+./build/stage2 compiler/main.evg --stamp --check -o build/stage3
 cmp build/stage2 build/stage3
 echo "fixed point"
-./build/stage2 compiler/language_server.evg -o build/evergreen-lsp.next
+./build/stage2 compiler/language_server.evg --check -o build/evergreen-lsp.next
 mv build/evergreen-lsp.next build/evergreen-lsp
 node editor/test/lsp.test.mjs build/evergreen-lsp
 ./build/stage2 compiler/fmt_check.evg -o build/fmt-check
@@ -26,7 +26,7 @@ for example in examples/rattle/*/check.sh examples/*/check.sh; do
 done
 for source in tests/*.evg; do
 	name=$(basename "$source" .evg)
-	./build/stage2 "$source" --machine wasm32 --platform wasm32-wasi -o "build/wasm/$name.wasm"
+	./build/stage2 "$source" --machine wasm32 --platform wasm32-wasi --check -o "build/wasm/$name.wasm"
 	node --no-warnings platforms/wasm32-wasi/run.mjs "build/wasm/$name.wasm" | cmp - "tests/$name.out"
 done
 echo "wasm tests pass"
@@ -40,7 +40,7 @@ if [ -z "$lacking" ]; then
 	mkdir -p build/x86_64-v3
 	for source in tests/*.evg; do
 		name=$(basename "$source" .evg)
-		./build/stage2 "$source" --machine x86_64/v3 -o "build/x86_64-v3/$name"
+		./build/stage2 "$source" --machine x86_64/v3 --check -o "build/x86_64-v3/$name"
 		"build/x86_64-v3/$name" | cmp - "tests/$name.out"
 	done
 	for day in aoc/2025/day*/evg; do
@@ -54,7 +54,7 @@ mkdir -p build/aarch64
 arm=$(command -v qemu-aarch64 || command -v qemu-aarch64-static || true)
 for source in tests/*.evg; do
 	name=$(basename "$source" .evg)
-	./build/stage2 "$source" --machine aarch64 --platform android/aarch64 -o "build/aarch64/$name"
+	./build/stage2 "$source" --machine aarch64 --platform android/aarch64 --check -o "build/aarch64/$name"
 	if [ -n "$arm" ]; then
 		"$arm" "build/aarch64/$name" | cmp - "tests/$name.out"
 	fi
@@ -62,7 +62,7 @@ done
 for day in aoc/2025/day[0-9][0-9]; do
 	./build/stage2 "$day/evg/main.evg" --machine aarch64 --platform android/aarch64 --check -o "build/aarch64/$(basename "$day")"
 done
-./build/stage2 compiler/main.evg --machine aarch64 --platform android/aarch64 -o build/aarch64/evergreen
+./build/stage2 compiler/main.evg --machine aarch64 --platform android/aarch64 --check -o build/aarch64/evergreen
 if [ -n "$arm" ]; then
 	"$arm" build/aarch64/evergreen compiler/main.evg --root "$PWD" --stamp -o build/aarch64/stage2
 	cmp build/aarch64/stage2 build/stage2

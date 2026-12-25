@@ -4,7 +4,7 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 compiler=${1:?usage: check.sh path/to/evergreen-compiler}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-(cd "$here" && "$compiler" main.evg -o "$work/main") || exit 1
+(cd "$here" && "$compiler" main.evg ${CHECK:+--check} -o "$work/main") || exit 1
 for mode in limited global; do
 	"$work/main" "$mode" > "$work/$mode.out" 2> "$work/$mode.err"
 	status=$?

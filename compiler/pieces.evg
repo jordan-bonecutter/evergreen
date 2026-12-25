@@ -1,3 +1,4 @@
+use evaluator::Evaluator;
 use homes::bit;
 use homes::whole;
 use inst::Inst;
@@ -6,6 +7,7 @@ use program::Program;
 use routine::Routine;
 use sized::Sized;
 use storage::Storage;
+use type_info::TypeInfo;
 
 type Pieces = struct {
 	sizes: Vec(usize);
@@ -17,10 +19,12 @@ type Pieces = struct {
 	typed: Vec(bool);
 	kinds: Vec(usize);
 	output: Vec(Inst);
+	solid: Vec(u64);
 };
 
 impl Pieces {
 	const LARGEST = 64;
+	const UNKNOWN = 0xAAAAAAAAAAAAAAAA;
 	const WHOLE = usize::MAX;
 
 	fn new() -> Self {
@@ -34,6 +38,7 @@ impl Pieces {
 			typed: Vec(bool)::new(),
 			kinds: Vec(usize)::new(),
 			output: Vec(Inst)::new(),
+			solid: Vec(u64)::new(),
 		}
 	}
 
@@ -200,7 +205,17 @@ impl Pieces {
 		found
 	}
 
-	mut method& lay(routine: &mut Routine) {
+	mut method& firm(evaluator: &mut Evaluator, ty: usize) -> u64 {
+		while self.solid.len <= ty {
+			self.solid.push(UNKNOWN);
+		}
+		if self.solid[ty] == UNKNOWN {
+			self.solid[ty] = solid(evaluator, ty, 0);
+		}
+		self.solid[ty]
+	}
+
+	mut method& lay(evaluator: &mut Evaluator, routine: &mut Routine) {
 		self.first.clear();
 		self.moved.clear();
 		self.typed = Vec(bool)::filled(true, routine.slots.len);
@@ -226,6 +241,7 @@ impl Pieces {
 				continue;
 			}
 			let old = *routine.slots.try_index(slot).unwrap();
+			let firm = self.firm(evaluator, old.ty);
 			let start: usize = 0;
 			while start < old.size {
 				let length = self.length(slot, start);
@@ -233,6 +249,7 @@ impl Pieces {
 				self.typed.push(ty != 0);
 				routine.slots.push(Storage {
 					size: length,
+					vague: firm & span(start, length) != span(start, length),
 					alignment: usize::min(length, old.alignment),
 					incoming: Option(usize)::none(),
 					ty: if ty == 0 { old.ty } else { ty },
@@ -300,8 +317,12 @@ impl Pieces {
 		}
 	}
 
-	mut method& rewrite(routine: &mut Routine, arguments: &mut Vec(Sized)) {
-		self.lay(routine);
+	mut method& rewrite(
+		evaluator: &mut Evaluator,
+		routine: &mut Routine,
+		arguments: &mut Vec(Sized),
+	) {
+		self.lay(evaluator, routine);
 		let insts = routine.insts.take();
 		for at in 0..insts.len {
 			self.emit(insts[at], routine, arguments);
@@ -393,6 +414,7 @@ impl Pieces {
 		let old = *routine.slots.try_index(pointer.slot).unwrap();
 		routine.slots.push(Storage {
 			size: 8,
+			vague: false,
 			alignment: 8,
 			incoming: Option(usize)::none(),
 			ty: old.ty,
@@ -460,13 +482,38 @@ fn largest_whole(length: usize) -> usize {
 	if length >= 2 { 2 } else { 1 }
 }
 
-fn spread(program: &mut Program) {
+fn span(start: usize, length: usize) -> u64 {
+	let bytes: u64 = if length == 64 { u64::MAX } else { bit(length) - 1 };
+	bytes << start.into_u64()
+}
+
+fn solid(evaluator: &mut Evaluator, ty: usize, base: usize) -> u64 {
+	let info = *evaluator.types.all.try_index(ty).unwrap();
+	if info.kind == TypeInfo::UNION
+		|| info.kind == TypeInfo::SHAPE
+		|| info.kind == TypeInfo::ARRAY
+	{
+		return 0;
+	}
+	if info.kind != TypeInfo::STRUCT {
+		return span(base, info.size);
+	}
+	let fields = evaluator.fields(ty, 0);
+	let bytes: u64 = 0;
+	for i in 0..fields.count {
+		let field = evaluator.types.field(fields, i);
+		bytes = bytes | solid(evaluator, field.ty, base + field.offset);
+	}
+	bytes
+}
+
+fn spread(evaluator: &mut Evaluator, program: &mut Program) {
 	let pieces = Pieces::new();
 	let count = program.routines.len;
 	fact kept = program.routines.len == count;
 	for index in 0..count {
 		if pieces.plan(&program.routines[index], &program.arguments) {
-			pieces.rewrite(&mut program.routines[index], &mut program.arguments);
+			pieces.rewrite(evaluator, &mut program.routines[index], &mut program.arguments);
 		}
 	}
 }
