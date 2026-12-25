@@ -391,6 +391,38 @@ impl Evaluator {
         self.type_at(Let::of(&found).annotation, self.constant_scope)
     }
 
+    mut method& told(node: usize, scope: usize) -> usize {
+        let found = *self.tree.nodes.try_index(node).unwrap();
+        if found.kind == NAME || found.kind == PATH {
+            self.constant = 0;
+            let value = self.eval(node, scope);
+            let ty = self.declared();
+            return if ty == 0 && value.kind == Value::STRUCT && !self.fractional(value) { value.instance_of().of } else { ty };
+        }
+        if found.kind == INDEX {
+            let of = *self.types.all.try_index(self.told(Index::of(&found).base, scope)).unwrap();
+            return if of.kind == TypeInfo::ARRAY { of.of } else { 0 };
+        }
+        if found.kind != FIELD {
+            return 0;
+        }
+        let access = Access::of(&found);
+        let ty = self.told(access.base, scope);
+        if self.types.all.try_index(ty).unwrap().kind != TypeInfo::STRUCT {
+            return 0;
+        }
+        let index = self.field_index(ty, access.name);
+        if index.is_none() { 0 } else { self.types.field(self.fields(ty, self.at(node)), index.unwrap()).ty }
+    }
+
+    mut method& keeps_type(value: Value, node: usize, scope: usize) -> bool {
+        if !self.tentative || (value.kind != Value::INTEGER && value.kind != Value::BOOLEAN && value.kind != Value::LIST && !self.fractional(value)) {
+            return false;
+        }
+        let ty = self.told(node, scope);
+        ty != 0 && self.types.all.try_index(ty).unwrap().kind != TypeInfo::ARRAY && !self.types.all.try_index(ty).unwrap().is_ideal()
+    }
+
     mut method& check_annotation(annotation: usize, scope: usize, value: Value) {
         if annotation == NONE {
             return;
@@ -3474,6 +3506,9 @@ impl Evaluator {
 
     mut method& method(access: Access, arguments: usize, scope: usize, at: usize) -> Value {
         let receiver = self.eval(access.base, scope);
+        if self.flow != flow::RUNTIME && self.keeps_type(receiver, access.base, scope) {
+            return self.actual(at);
+        }
         if receiver.kind == Value::LIST && access.name == "len" {
             return Value::count(receiver.span().count);
         }

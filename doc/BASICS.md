@@ -952,7 +952,9 @@ A file is a module. `use std::map::HashMap;` names one item and
 `core/prelude.evg` is visible everywhere.
 
 Items are `type Name = ...;`, `const NAME = ...;`, `fn`, `ideal fn` and
-`impl Name { ... }`. A struct holds its fields, then its facts in a `where`.
+`impl Name { ... }`. `const PIECES: usize = 8;` has the methods of a `usize`,
+`PIECES.into_f32()`, as has a field or an item of a constant; `const PIECES =
+8;` is an `Integer` and takes the type wanted where it is used. A struct holds its fields, then its facts in a `where`.
 Its members go in an `impl`: a separate item for a named type, or straight
 after the type inside an ideal fn. A field written `ideal count: Integer;`
 is read only by propositions, takes no memory and makes no code (see
