@@ -1,0 +1,54 @@
+use std::font::cursor::Cursor;
+use std::font::operand::ESCAPE;
+use std::font::operand::MOST_OPERANDS;
+use std::font::operand::small;
+
+fn skip_real(cursor: &mut Cursor) {
+	let byte = cursor.byte();
+	while !cursor.failed && byte & 0x0f != 0x0f && byte >> 4 != 0x0f {
+		byte = cursor.byte();
+	}
+}
+
+fn operand(cursor: &mut Cursor, byte: u8) -> i32 {
+	if byte == 28 {
+		return cursor.signed_word().into_i32();
+	}
+	if byte == 29 {
+		return cursor.signed_long();
+	}
+	if byte == 30 {
+		skip_real(cursor);
+		return 0;
+	}
+	if byte < 32 || byte == 255 {
+		cursor.failed = true;
+		return 0;
+	}
+	small(cursor, byte)
+}
+
+fn operands(dict: str, wanted: u16) -> Option<Vec<i32>> {
+	let cursor = Cursor::new(dict);
+	let values = Vec<i32>::new();
+	let real = false;
+	while cursor.rest.len > 0 && !cursor.failed && values.len <= MOST_OPERANDS {
+		let byte = cursor.byte();
+		if byte > 21 {
+			real = real || byte == 30;
+			values.push(operand(&mut cursor, byte));
+		} else {
+			let operator = if byte == 12 {
+				ESCAPE | cursor.byte().into_u16()
+			} else {
+				byte.into_u16()
+			};
+			if operator == wanted && !cursor.failed && !real {
+				return Option<Vec<i32>>::some(values);
+			}
+			values.clear();
+			real = false;
+		}
+	}
+	Option<Vec<i32>>::none()
+}

@@ -1,27 +1,43 @@
 use std::font::axis::Axis;
+use std::font::big::long;
+use std::font::compact::Compact;
 use std::font::outline::Outline;
+use std::font::tables::Tables;
 use std::font::true_type::TrueType;
 
+const OTTO: u32 = 0x4f54544f;
+
 type Shapes = pattern {
-	TrueType(TrueType)
+	TrueType(TrueType),
+	Compact(Compact),
 };
 
 impl Shapes {
+	fn of(found: &Tables, long_offsets: bool, glyphs: usize) -> Option<Shapes> {
+		if long(found.file, 0) == OTTO {
+			return found.find("CFF ").and_then(Compact::of).map(Shapes::Compact);
+		}
+		TrueType::of(found, long_offsets, glyphs).map(Shapes::TrueType)
+	}
+
 	method& varied(axes: &Vec<Axis>) -> Shapes {
 		match self {
 			TrueType(glyphs) => Shapes::TrueType(glyphs.varied(axes)),
+			Compact(glyphs) => Shapes::Compact(*glyphs),
 		}
 	}
 
 	method& outline(glyph: u16, into: &mut Outline) -> bool {
 		match self {
 			TrueType(glyphs) => glyphs.outline(glyph, into),
+			Compact(glyphs) => glyphs.outline(glyph, into),
 		}
 	}
 
 	method& advance_change(glyph: u16) -> f64 {
 		match self {
 			TrueType(glyphs) => glyphs.advance_change(glyph),
+			Compact(_) => 0.0,
 		}
 	}
 }

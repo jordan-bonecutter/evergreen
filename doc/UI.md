@@ -420,6 +420,27 @@ a compound glyph may nest 8 deep and have 256 parts in all.
 `examples/ui_native/damage.evg` parses the font cut short at every 4093rd
 byte and with random bytes overwritten, and draws from each what it can.
 
+An OpenType font with CFF outlines (`OTTO` with a version 1 `CFF ` table)
+parses too: its `Shapes` is `Compact`, holding the CharStrings,
+global and local subroutine `INDEX`es; advances still come from `hmtx` and
+`varied` returns it unchanged. A glyph's Type 2 charstring is run for every
+path operator (the line, curve and flex families), `callsubr` and
+`callgsubr` with the spec's bias, `return`, `endchar`, the stem hints and
+`hintmask`/`cntrmask`, whose mask bytes are skipped by the stems counted so
+far, and a width before the first operator. Each point is `On`,
+`Quadratic` (TrueType) or `Cubic` (CFF, always in pairs between on-curve
+points); the rasterizer refuses a contour with a lone `Cubic` control or
+quadratic and cubic controls mixed. A charstring may run 2^16 steps,
+subroutines nest 10 deep, its operand stack holds 48 and a glyph has at most
+2^14 points, else the glyph is refused; so is one drawing before a moveto,
+ending without `endchar`, using the deprecated `seac` form of
+`endchar` (four arguments) or the arithmetic and storage operators. A
+CID-keyed font (`ROS`), a charstring type other than 2 and `CFF2` do not
+parse. `tests/font_compact.evg` checks a font built in the test against
+outlines worked out by hand, refuses each parse-time case above, and
+outlines and rasterizes it with every glyph's charstring cut at each byte
+and with random bytes of its `CFF ` table overwritten.
+
 A variable TrueType font (`fvar` and `gvar`, with `avar` if present) parses
 as its default instance. `font.varied(&axes)` takes a `Vec<Axis>` of tags
 and user values (`Axis { tag: "wght", value: 600.0 }`) and returns a `Font`
@@ -440,18 +461,22 @@ refuses the glyph (whose advance stays the default one) or, when its record
 cannot be found, leaves it unvaried.
 `tests/font_variations.evg` checks a small font built in
 the test against fontTools' numbers and survives it cut short and damaged.
-`Rasterizer::render(font, glyph, size)` flattens the quadratic curves and
+`Rasterizer::render(font, glyph, size)` flattens the quadratic and cubic
+curves, a cubic into as many lines as its bend needs (at most 65), and
 accumulates each line's signed area into a row of cells, as font-rs does,
 for exact anti-aliased coverage, which `Glyphs` copies into an 8-bit alpha
 atlas, packed in shelves. A full atlas is cleared and the frame batched
-again.
+again. Glyphs and icons share the cubic's point formula,
+`std::font::cubic`, but not its loop: an icon's cubic is always 12 points
+fed to its fill or stroke polygon, so icons draw as they did, while a
+glyph's is cut by its bend and drawn line by line into the cells.
 
 Text runs left to right by advances and `kern` pairs (a 256 × 256 table
 for low glyph numbers, a binary search beyond). So scripts that need
 shaping are out: Arabic, Hebrew and every right-to-left script, Indic
 scripts, Thai, Khmer, Myanmar, and combining marks placed by `GPOS`;
-ligatures, `GPOS` kerning, hinting, subpixel positions, CFF (`.otf`)
-outlines and colour emoji are not read. Latin, Greek and
+ligatures, `GPOS` kerning, hinting, subpixel positions, CID-keyed CFF and
+`CFF2` outlines and colour emoji are not read. Latin, Greek and
 Cyrillic in a TrueType font are drawn as the font says.
 
 `examples/ui_native/LiberationSans-Regular.ttf` is Liberation Sans 2.1.5, unmodified,

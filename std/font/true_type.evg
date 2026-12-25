@@ -8,6 +8,8 @@ use std::font::delta::Delta;
 use std::font::locations::Locations;
 use std::font::outline::Outline;
 use std::font::outline_point::OutlinePoint;
+use std::font::point_kind::PointKind;
+use std::font::tables::Tables;
 use std::font::variations::Variations;
 
 const ON_CURVE: u8 = 1;
@@ -28,6 +30,23 @@ type TrueType = struct {
 };
 
 impl TrueType {
+	fn of(found: &Tables, long_offsets: bool, glyphs: usize) -> Option<TrueType> {
+		let places = found.find("loca");
+		let outlines = found.find("glyf");
+		if places is None || outlines is None {
+			return Option<TrueType>::none();
+		}
+		let locations = Locations::of(places.unwrap(), long_offsets, glyphs);
+		if locations is None {
+			return Option<TrueType>::none();
+		}
+		Option<TrueType>::some(TrueType {
+			locations: locations.unwrap(),
+			glyphs: outlines.unwrap(),
+			variations: Variations::of(found),
+		})
+	}
+
 	method& varied(axes: &Vec<Axis>) -> TrueType {
 		TrueType {
 			locations: self.locations,
@@ -194,7 +213,7 @@ impl TrueType {
 				into.points[point_at] = OutlinePoint {
 					x: part.xx * point.x + part.yx * point.y + part.dx + change.x,
 					y: part.xy * point.x + part.yy * point.y + part.dy + change.y,
-					on: point.on,
+					kind: point.kind,
 				};
 			}
 		}
@@ -242,7 +261,8 @@ fn simple(cursor: &mut Cursor, contours: usize, into: &mut Outline, budget: &mut
 	let x: i32 = 0;
 	for flag in flags.iter() {
 		x += delta(cursor, *flag, X_SHORT, X_SAME);
-		into.points.push(OutlinePoint { x: x.into_f32(), y: 0.0, on: *flag & ON_CURVE != 0 });
+		let kind = if *flag & ON_CURVE != 0 { PointKind::On() } else { PointKind::Quadratic() };
+		into.points.push(OutlinePoint { x: x.into_f32(), y: 0.0, kind: kind });
 	}
 	let y: i32 = 0;
 	for at in 0..flags.len {
