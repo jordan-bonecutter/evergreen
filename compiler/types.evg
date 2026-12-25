@@ -176,6 +176,21 @@ impl Types {
 		self.add_keyed(info)
 	}
 
+	mut method& volatile(of: usize) -> usize {
+		let union = self.union(of, self.shape(of));
+		self.key.clear();
+		self.key.push(TypeInfo::UNION);
+		self.key.push(union);
+		self.key.push(usize::MAX);
+		let found = self.interned.get(&self.key);
+		if found.is_some() {
+			return *found.unwrap();
+		}
+		let info = *self.all.try_index(union).unwrap();
+		info.volatile = true;
+		self.add_keyed(info)
+	}
+
 	mut method& tuple() -> usize {
 		let found = self.interned.get(&self.key);
 		if found.is_some() {
@@ -256,6 +271,15 @@ impl Types {
 		}
 		if kind == TypeInfo::STRUCT {
 			return "struct";
+		}
+		if kind == TypeInfo::UNION && info.volatile {
+			let first = *self.members.try_index(info.of).unwrap();
+			let held = if self.all.try_index(first).unwrap().kind == TypeInfo::SHAPE {
+				*self.members.try_index(info.of + 1).unwrap()
+			} else {
+				first
+			};
+			return "Volatile({self.show(held)})";
 		}
 		if kind == TypeInfo::UNION {
 			let shown = self.show(*self.members.try_index(info.of).unwrap());

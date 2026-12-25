@@ -14,7 +14,7 @@ if command -v ffmpeg > /dev/null && ffmpeg -hide_banner -encoders 2> /dev/null |
 		-c:v libx264 -profile:v baseline -pix_fmt yuv420p baseline.mp4
 	for movie in high baseline; do
 		./h264 "$movie.mp4" mine.yuv > /dev/null
-		ffmpeg -loglevel error -y -i "$movie.mp4" -f rawvideo -pix_fmt yuv420p reference.yuv
+		ffmpeg -loglevel error -y -i "$movie.mp4" -fps_mode passthrough -f rawvideo -pix_fmt yuv420p reference.yuv
 		cmp mine.yuv reference.yuv
 	done
 	echo "h264 ok: a High profile movie with B pictures and audio and a Baseline one decode to ffmpeg's bytes"

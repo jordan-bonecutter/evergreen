@@ -14,6 +14,8 @@ export async function run(program, root, host = globalThis) {
     const float = (word) => (bits.setInt32(0, word), bits.getFloat32(0));
     const store = (at, value) => new DataView(memory.buffer).setInt32(at, value, true);
     const freed = [];
+    const downloads = new Map();
+    let downloaded = 0;
     const name = (object) => {
         const number = freed.pop() ?? ++named;
         objects.set(number, object);
@@ -166,6 +168,41 @@ export async function run(program, root, host = globalThis) {
         }),
         body_len: () => body.length,
         body_read: (at, len) => bytes(at, len).set(body.subarray(0, len)),
+        download(at, len) {
+            const id = ++downloaded;
+            const held = { chunks: [], loaded: 0, total: -1, end: 0 };
+            const woke = () => queue(0, { type: 'woke', source: id });
+            const ended = (end) => ((held.end = end), woke());
+            downloads.set(id, held);
+            host.fetch(text(at, len)).then(async (response) => {
+                if (!response.ok) return ended(response.status);
+                const length = Number(response.headers.get('content-length') ?? NaN);
+                held.total = Number.isSafeInteger(length) && length < 2 ** 31 ? length : -1;
+                held.reader = response.body.getReader();
+                for (let read = await held.reader.read(); !read.done; read = await held.reader.read()) {
+                    held.chunks.push(read.value);
+                    held.loaded += read.value.length;
+                    woke();
+                }
+                ended(response.status);
+            }).catch(() => ended(1));
+            return id;
+        },
+        download_loaded: (id) => downloads.get(id)?.loaded ?? 0,
+        download_total: (id) => downloads.get(id)?.total ?? -1,
+        download_end: (id) => downloads.get(id)?.end ?? 1,
+        download_read(id, at, len) {
+            let into = at;
+            for (const chunk of downloads.get(id)?.chunks ?? []) {
+                const part = chunk.subarray(0, at + len - into);
+                bytes(into, part.length).set(part);
+                into += part.length;
+            }
+        },
+        download_drop(id) {
+            downloads.get(id)?.reader?.cancel().catch(() => {});
+            downloads.delete(id);
+        },
         glClearColor: (red, green, blue, alpha) => gl.clearColor(float(red), float(green), float(blue), float(alpha)),
         glClear: (buffers) => gl.clear(buffers),
         glEnable: (capability) => gl.enable(capability),
