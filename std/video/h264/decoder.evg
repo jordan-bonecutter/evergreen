@@ -1,8 +1,9 @@
+use std::video::h264::slice::Done;
 use std::mem::replace;
 use std::result::Result;
 use std::video::error::Error;
 use std::video::frame::Frame;
-use std::video::h264::arithmetic;
+use std::video::h264::arithmetic::decode_cabac;
 use std::video::h264::deblock::deblock;
 use std::video::h264::dequant::Dequant;
 use std::video::h264::dpb::Dpb;
@@ -24,8 +25,6 @@ use std::video::mp4::nals::Nals;
 
 const REORDER: usize = 16;
 
-type Done = Result<(), Error>;
-
 type Decoder = struct {
 	sets: Sets;
 	length_size: usize;
@@ -34,7 +33,6 @@ type Decoder = struct {
 	spare: Option(Picture);
 	waiting: Vec(Waiting);
 	epoch: u64;
-	filtering: bool;
 };
 
 type Started = struct {
@@ -54,7 +52,6 @@ impl Decoder {
 			spare: Option(Picture)::None(),
 			waiting: Vec(Waiting)::new(),
 			epoch: 0,
-			filtering: true,
 		};
 		for set in &config.sequences {
 			let done = decoder.parameters(*set);
@@ -160,7 +157,7 @@ impl Decoder {
 				references: &references,
 			};
 			if pps.cabac {
-				return arithmetic::decode(stream, &mut current.picture, current.slices, &shared);
+				return decode_cabac(stream, &mut current.picture, current.slices, &shared);
 			}
 			return decode(&mut stream, &mut current.picture, current.slices, &shared);
 		}
@@ -188,7 +185,7 @@ impl Decoder {
 			references: &references,
 		};
 		if pps.cabac {
-			return arithmetic::decode(stream, &mut current.picture, 1, &shared);
+			return decode_cabac(stream, &mut current.picture, 1, &shared);
 		}
 		decode(&mut stream, &mut current.picture, 1, &shared)
 	}
@@ -226,9 +223,7 @@ impl Decoder {
 
 	mut method& finish(started: Started) {
 		let picture = started.picture;
-		if self.filtering {
-			deblock(&mut picture);
-		}
+		deblock(&mut picture);
 		self.waiting.push(Waiting {
 			frame: picture.frame.copy(),
 			epoch: self.epoch,

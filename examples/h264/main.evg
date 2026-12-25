@@ -1,0 +1,42 @@
+use std::env::argument;
+use std::fs::read_file;
+use std::fs::write_file;
+use std::result::Result;
+use std::video::mp4::decoder::Decoder;
+
+fn play(from: str, to: str) -> Result<(), String> {
+	let file = read_file(from);
+	if file.is_none() {
+		return Result<(), String>::Err("cannot read {from}");
+	}
+	let bytes = file.unwrap();
+	let made = Decoder::new(bytes.as_str());
+	if made is Err {
+		return Result<(), String>::Err("{from}: {made.error()}");
+	}
+	let decoder = made.unwrap();
+	let out = String::new();
+	let count: usize = 0;
+	let next = decoder.next();
+	while next.is_some() {
+		let decoded = next.unwrap();
+		if decoded is Err {
+			return Result<(), String>::Err("frame {count}: {decoded.error()}");
+		}
+		out.push_str(decoded.unwrap().to_yuv().as_str());
+		count += 1;
+		next = decoder.next();
+	}
+	write_file(to, out.as_str());
+	print("{count} frames\n");
+	Result<(), String>::Ok(())
+}
+
+fn main() -> Result<(), String> {
+	let from = argument(1);
+	let to = argument(2);
+	if from.is_none() || to.is_none() {
+		return Result<(), String>::Err("usage: h264 movie.mp4 frames.yuv");
+	}
+	play(from.unwrap(), to.unwrap())
+}

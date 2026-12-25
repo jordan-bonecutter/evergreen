@@ -39,7 +39,7 @@ type Header = struct {
 	fact valid = 0 <= self.qp && self.qp <= 51 && self.cabac_init < 3 && self.kind < 3;
 };
 
-type Parsed = Result<Header, Error>;
+type ParsedHeader = Result<Header, Error>;
 
 fn changes(stream: &mut Stream, present: bool) -> Vec(Change) {
 	let found = Vec(Change)::new();
@@ -79,20 +79,20 @@ fn operations(stream: &mut Stream) -> Vec(Operation) {
 }
 
 impl Header {
-	fn parse(stream: &mut Stream, unit: u8, reference: bool, sets: &Sets) -> Parsed {
+	fn parse(stream: &mut Stream, unit: u8, reference: bool, sets: &Sets) -> ParsedHeader {
 		let first = stream.ue();
 		let kind = stream.ue_below(10) % 5;
 		let found_pps = sets.picture(stream.ue_below(256).into_usize());
 		if kind > 2 {
-			return Parsed::Err(Error::UNSUPPORTED);
+			return ParsedHeader::Err(Error::UNSUPPORTED);
 		}
 		if found_pps is None {
-			return Parsed::Err(Error::ORDER);
+			return ParsedHeader::Err(Error::ORDER);
 		}
 		let pps = (found_pps as Some);
 		let found_sps = sets.sequence(pps.sequence);
 		if found_sps is None {
-			return Parsed::Err(Error::ORDER);
+			return ParsedHeader::Err(Error::ORDER);
 		}
 		let sps = (found_sps as Some);
 		let frame = stream.read(sps.frame_bits);
@@ -117,7 +117,7 @@ impl Header {
 			}
 		}
 		if pps.redundant && stream.ue() != 0 {
-			return Parsed::Err(Error::UNSUPPORTED);
+			return ParsedHeader::Err(Error::UNSUPPORTED);
 		}
 		let direct_spatial = kind == B && stream.flag();
 		let counts: array(usize, 2) = [0, 0];
@@ -169,9 +169,9 @@ impl Header {
 			}
 		}
 		if stream.failed() || qp < 0 || qp > 51 {
-			return Parsed::Err(Error::HEADER);
+			return ParsedHeader::Err(Error::HEADER);
 		}
-		Parsed::Ok(Header {
+		ParsedHeader::Ok(Header {
 			first: first.into_usize(),
 			kind: kind,
 			picture: pps.id,

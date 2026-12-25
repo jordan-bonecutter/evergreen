@@ -73,7 +73,7 @@ fn motion_strength(p: &Info, pr: usize, q: &Info, qr: usize) -> u32 {
 	(straight && crossed).into_u32()
 }
 
-fn coefficients(info: &Info, r: usize) -> bool {
+fn has_coefficients(info: &Info, r: usize) -> bool {
 	if info.transform_8x8 {
 		let base = (r / 8) * 8 + ((r % 4) / 2) * 2;
 		return info.counts[base % 16] != 0
@@ -88,38 +88,34 @@ fn strength(p: &Info, pr: usize, q: &Info, qr: usize, edge: bool) -> u32 {
 	if p.intra() || q.intra() {
 		return if edge { 4 } else { 3 };
 	}
-	if coefficients(p, pr) || coefficients(q, qr) {
+	if has_coefficients(p, pr) || has_coefficients(q, qr) {
 		return 2;
 	}
 	motion_strength(p, pr, q, qr)
 }
 
-fn line(
-	plane: &mut Plane,
-	x: usize,
-	y: usize,
-	across: bool,
+fn filter_samples(
+	samples: &mut Vec(u8),
+	at: usize,
+	step: usize,
 	strength: u32,
 	limits: &Limits,
 	chroma: bool,
-) {
-	let dx: usize = if across { 1 } else { 0 };
-	let dy: usize = if across { 0 } else { 1 };
-	if strength == 0 || x < 3 * dx || y < 3 * dy {
-		return;
-	}
-	let p0 = sample(plane, x - dx, y - dy);
-	let q0 = sample(plane, x, y);
-	let p1 = sample(plane, x - 2 * dx, y - 2 * dy);
-	let q1 = sample(plane, x + dx, y + dy);
+)
+	where step <= 65536 && at >= 4 * step && at < samples.len && samples.len - at > 3 * step
+{
+	let p0 = samples[at - step].into_i32();
+	let q0 = samples[at].into_i32();
+	let p1 = samples[at - 2 * step].into_i32();
+	let q1 = samples[at + step].into_i32();
 	if (p0 - q0).abs() >= limits.alpha
 		|| (p1 - p0).abs() >= limits.beta
 		|| (q1 - q0).abs() >= limits.beta
 	{
 		return;
 	}
-	let p2 = sample(plane, x - 3 * dx, y - 3 * dy);
-	let q2 = sample(plane, x + 2 * dx, y + 2 * dy);
+	let p2 = samples[at - 3 * step].into_i32();
+	let q2 = samples[at + 2 * step].into_i32();
 	if strength < 4 {
 		let clips = CLIPS;
 		let clip = clips[(limits.index * 3 + (strength.max(1) - 1).into_usize()) % 156].into_i32();
@@ -131,52 +127,78 @@ fn line(
 			clip + (ap < limits.beta).into_i32() + (aq < limits.beta).into_i32()
 		};
 		let delta = ((((q0 - p0) << 2) + (p1 - q1) + 4) >> 3).max(0 - range).min(range);
-		store(plane, x - dx, y - dy, p0 + delta);
-		store(plane, x, y, q0 - delta);
+		samples[at - step] = (p0 + delta).max(0).min(255).into_u8_trunc();
+		samples[at] = (q0 - delta).max(0).min(255).into_u8_trunc();
 		if !chroma {
 			if ap < limits.beta {
-				store(
-					plane,
-					x - 2 * dx,
-					y - 2 * dy,
-					p1 + ((p2 + ((p0 + q0 + 1) >> 1) - (p1 << 1)) >> 1).max(0 - clip).min(clip),
-				);
+				samples[at - 2 * step] = (p1
+					+ ((p2 + ((p0 + q0 + 1) >> 1) - (p1 << 1)) >> 1).max(0 - clip).min(clip))
+					.max(0)
+					.min(255)
+					.into_u8_trunc();
 			}
 			if aq < limits.beta {
-				store(
-					plane,
-					x + dx,
-					y + dy,
-					q1 + ((q2 + ((p0 + q0 + 1) >> 1) - (q1 << 1)) >> 1).max(0 - clip).min(clip),
-				);
+				samples[at + step] = (q1
+					+ ((q2 + ((p0 + q0 + 1) >> 1) - (q1 << 1)) >> 1).max(0 - clip).min(clip))
+					.max(0)
+					.min(255)
+					.into_u8_trunc();
 			}
 		}
 		return;
 	}
 	let strong = (p0 - q0).abs() < (limits.alpha >> 2) + 2;
 	if !chroma && strong && (p2 - p0).abs() < limits.beta {
-		let p3 = if x >= 4 * dx && y >= 4 * dy {
-			sample(plane, x - 4 * dx, y - 4 * dy)
-		} else {
-			p2
-		};
-		store(plane, x - dx, y - dy, (p2 + 2 * p1 + 2 * p0 + 2 * q0 + q1 + 4) >> 3);
-		store(plane, x - 2 * dx, y - 2 * dy, (p2 + p1 + p0 + q0 + 2) >> 2);
-		store(plane, x - 3 * dx, y - 3 * dy, (2 * p3 + 3 * p2 + p1 + p0 + q0 + 4) >> 3);
+		let p3 = samples[at - 4 * step].into_i32();
+		samples[at - step] = ((p2 + 2 * p1 + 2 * p0 + 2 * q0 + q1 + 4) >> 3)
+			.max(0)
+			.min(255)
+			.into_u8_trunc();
+		samples[at - 2 * step] = ((p2 + p1 + p0 + q0 + 2) >> 2).max(0).min(255).into_u8_trunc();
+		samples[at - 3 * step] = ((2 * p3 + 3 * p2 + p1 + p0 + q0 + 4) >> 3)
+			.max(0)
+			.min(255)
+			.into_u8_trunc();
 	} else {
-		store(plane, x - dx, y - dy, (2 * p1 + p0 + q1 + 2) >> 2);
+		samples[at - step] = ((2 * p1 + p0 + q1 + 2) >> 2).max(0).min(255).into_u8_trunc();
 	}
 	if !chroma && strong && (q2 - q0).abs() < limits.beta {
-		let q3 = sample(plane, x + 3 * dx, y + 3 * dy);
-		store(plane, x, y, (p1 + 2 * p0 + 2 * q0 + 2 * q1 + q2 + 4) >> 3);
-		store(plane, x + dx, y + dy, (p0 + q0 + q1 + q2 + 2) >> 2);
-		store(plane, x + 2 * dx, y + 2 * dy, (2 * q3 + 3 * q2 + q1 + q0 + p0 + 4) >> 3);
+		let q3 = samples[at + 3 * step].into_i32();
+		samples[at] = ((p1 + 2 * p0 + 2 * q0 + 2 * q1 + q2 + 4) >> 3)
+			.max(0)
+			.min(255)
+			.into_u8_trunc();
+		samples[at + step] = ((p0 + q0 + q1 + q2 + 2) >> 2).max(0).min(255).into_u8_trunc();
+		samples[at + 2 * step] = ((2 * q3 + 3 * q2 + q1 + q0 + p0 + 4) >> 3)
+			.max(0)
+			.min(255)
+			.into_u8_trunc();
 	} else {
-		store(plane, x, y, (2 * q1 + q0 + p1 + 2) >> 2);
+		samples[at] = ((2 * q1 + q0 + p1 + 2) >> 2).max(0).min(255).into_u8_trunc();
 	}
 }
 
-fn edge(
+fn line(
+	plane: &mut Plane,
+	x: usize,
+	y: usize,
+	across: bool,
+	strength: u32,
+	limits: &Limits,
+	chroma: bool,
+) {
+	if strength == 0 || x >= plane.width || y >= plane.height {
+		return;
+	}
+	let step: usize = if across { 1 } else { plane.width };
+	let at = plane.at(x, y);
+	if step > 65536 || at < 4 * step || plane.samples.len - at <= 3 * step {
+		return;
+	}
+	filter_samples(&mut plane.samples, at, step, strength, limits, chroma);
+}
+
+fn filter_edge(
 	picture: &mut Picture,
 	column: usize,
 	row: usize,
@@ -241,13 +263,13 @@ fn deblock(picture: &mut Picture) {
 					if found is Some {
 						let p = *(found as Some);
 						if q.filter == 0 || p.slice == q.slice {
-							edge(picture, column, row, &q, &p, 0, across);
+							filter_edge(picture, column, row, &q, &p, 0, across);
 						}
 					}
 				}
 				for offset in 1..4 {
 					if !q.transform_8x8 || offset == 2 {
-						edge(picture, column, row, &q, &q, offset, across);
+						filter_edge(picture, column, row, &q, &q, offset, across);
 					}
 				}
 			}

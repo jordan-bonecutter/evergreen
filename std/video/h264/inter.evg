@@ -3,12 +3,12 @@ use std::video::h264::around::Around;
 use std::video::h264::around::raster;
 use std::video::h264::coded::Coded;
 use std::video::h264::info::Info;
-use std::video::h264::interpolate::chroma;
+use std::video::h264::interpolate::chroma_block;
 use std::video::h264::interpolate::luma;
 use std::video::h264::motion::eighth;
 use std::video::h264::motion::fill;
 use std::video::h264::motion::finished;
-use std::video::h264::motion::predict;
+use std::video::h264::motion::predict_motion;
 use std::video::h264::partitions::Partitions;
 use std::video::h264::region::Region;
 use std::video::h264::regions::regions;
@@ -38,7 +38,7 @@ fn te(stream: &mut Stream, count: usize) -> i8 {
 	value.min(31).into_i8_trunc()
 }
 
-fn mvd(stream: &mut Stream, parts: &mut Partitions, list: usize, region: &Region) {
+fn read_mvd(stream: &mut Stream, parts: &mut Partitions, list: usize, region: &Region) {
 	let x = stream.se_within(-32768, 32767);
 	let y = stream.se_within(-32768, 32767);
 	for row in region.y..(region.y + region.height).min(4) {
@@ -79,7 +79,7 @@ fn parse_p(stream: &mut Stream, kind: u32, count: usize, parts: &mut Partitions)
 		}
 	}
 	for region in &regions(parts) {
-		mvd(stream, parts, 0, region);
+		read_mvd(stream, parts, 0, region);
 	}
 }
 
@@ -91,7 +91,7 @@ fn derive(parts: &Partitions, info: &mut Info, around: &Around) {
 		for list in 0..2 {
 			if parts.uses[list * 4 + sub] && !region.direct {
 				let reference = parts.refs[list * 4 + sub].into_i32();
-				let predicted = predict(
+				let predicted = predict_motion(
 					info,
 					&done,
 					around,
@@ -123,7 +123,7 @@ fn weigh(value: i32, weight: i32, offset: i32, shift: u32) -> i32 {
 	(value * weight + offset).max(0).min(255)
 }
 
-fn block(
+fn predict_block(
 	frame: &Frame,
 	slots: &Vec(Slot),
 	slot: usize,
@@ -152,8 +152,8 @@ fn block(
 	);
 	let cx = x / 2 + (mvx >> 3).into_i64();
 	let cy = y / 2 + (mvy >> 3).into_i64();
-	chroma(&reference.cb, cx, cy, mvx & 7, mvy & 7, width / 2, height / 2, &mut into.cb);
-	chroma(&reference.cr, cx, cy, mvx & 7, mvy & 7, width / 2, height / 2, &mut into.cr);
+	chroma_block(&reference.cb, cx, cy, mvx & 7, mvy & 7, width / 2, height / 2, &mut into.cb);
+	chroma_block(&reference.cr, cx, cy, mvx & 7, mvy & 7, width / 2, height / 2, &mut into.cr);
 	true
 }
 
@@ -216,6 +216,64 @@ fn implicit(current: i64, first: &Choice, second: &Choice) -> (i32, i32) {
 	((64 - second_weight).into_i32_trunc(), second_weight.into_i32_trunc())
 }
 
+fn mix(
+	into: &mut array(i32, 256),
+	a: &array(i32, 256),
+	b: &array(i32, 256),
+	used: array(bool, 2),
+	choices: &array(Choice, 2),
+	part: usize,
+	shift: i32,
+	mode: u32,
+	pair: (i32, i32),
+	left: usize,
+	top: usize,
+	width: usize,
+	height: usize,
+) {
+	let both = used[0] && used[1];
+	let list: usize = if used[0] { 0 } else { 1 };
+	let w0 = choices[0].weight[part % 3];
+	let w1 = choices[1].weight[part % 3];
+	let o0 = choices[0].offset[part % 3];
+	let o1 = choices[1].offset[part % 3];
+	let single_weight = if list == 0 { w0 } else { w1 };
+	let single_offset = if list == 0 { o0 } else { o1 };
+	let round = 1 << shift.max(0).min(8);
+	let average = (o0 + o1 + 1) >> 1;
+	for j in 0..height.min(16) {
+		let target = ((top + j) * 16 + left) & 255;
+		let source = j * 16;
+		for i in 0..width.min(16) {
+			let x = a[(source + i) & 255];
+			let y = b[(source + i) & 255];
+			let value = if both {
+				if mode == 1 {
+					(((x * w0 + y * w1 + round) >> (shift + 1).max(0).min(9)) + average)
+						.max(0)
+						.min(255)
+				} else if mode == 2 {
+					((x * pair.0 + y * pair.1 + 32) >> 6).max(0).min(255)
+				} else {
+					(x + y + 1) >> 1
+				}
+			} else if mode == 1 {
+				weigh(
+					if list == 0 { x } else { y },
+					single_weight,
+					single_offset,
+					shift.max(0).into_u32(),
+				)
+			} else if list == 0 {
+				x
+			} else {
+				y
+			};
+			into[(target + i) & 255] = value;
+		}
+	}
+}
+
 fn combine(
 	into: &mut Predicted,
 	single: &array(Predicted, 2),
@@ -226,68 +284,53 @@ fn combine(
 	pair: (i32, i32),
 	region: &Region,
 ) {
-	for part in 0..3 {
-		let scale: usize = if part == 0 { 1 } else { 2 };
-		let shift = (if part == 0 { weights.luma_shift } else { weights.chroma_shift })
-			.min(8)
-			.into_i32();
-		let width = region.width * 4 / scale;
-		let height = region.height * 4 / scale;
-		let left = region.x * 4 / scale;
-		let top = region.y * 4 / scale;
-		for j in 0..height.min(16) {
-			for i in 0..width.min(16) {
-				let at = j * 16 + i;
-				let a = if part == 0 {
-					single[0].luma[at]
-				} else if part == 1 {
-					single[0].cb[at]
-				} else {
-					single[0].cr[at]
-				};
-				let b = if part == 0 {
-					single[1].luma[at]
-				} else if part == 1 {
-					single[1].cb[at]
-				} else {
-					single[1].cr[at]
-				};
-				let value = if used[0] && used[1] {
-					if mode == 1 {
-						let w0 = choices[0].weight[part];
-						let w1 = choices[1].weight[part];
-						let o = (choices[0].offset[part] + choices[1].offset[part] + 1) >> 1;
-						(((a * w0 + b * w1 + (1 << shift)) >> (shift + 1)) + o).max(0).min(255)
-					} else if mode == 2 {
-						((a * pair.0 + b * pair.1 + 32) >> 6).max(0).min(255)
-					} else {
-						(a + b + 1) >> 1
-					}
-				} else {
-					let list: usize = if used[0] { 0 } else { 1 };
-					let value = if list == 0 { a } else { b };
-					if mode == 1 {
-						weigh(
-							value,
-							choices[list].weight[part],
-							choices[list].offset[part],
-							shift.into_u32(),
-						)
-					} else {
-						value
-					}
-				};
-				let target = ((top + j) * 16 + left + i) & 255;
-				if part == 0 {
-					into.luma[target] = value;
-				} else if part == 1 {
-					into.cb[target] = value;
-				} else {
-					into.cr[target] = value;
-				}
-			}
-		}
-	}
+	let luma_shift = weights.luma_shift.min(8).into_i32();
+	let chroma_shift = weights.chroma_shift.min(8).into_i32();
+	mix(
+		&mut into.luma,
+		&single[0].luma,
+		&single[1].luma,
+		used,
+		choices,
+		0,
+		luma_shift,
+		mode,
+		pair,
+		region.x * 4,
+		region.y * 4,
+		region.width * 4,
+		region.height * 4,
+	);
+	mix(
+		&mut into.cb,
+		&single[0].cb,
+		&single[1].cb,
+		used,
+		choices,
+		1,
+		chroma_shift,
+		mode,
+		pair,
+		region.x * 2,
+		region.y * 2,
+		region.width * 2,
+		region.height * 2,
+	);
+	mix(
+		&mut into.cr,
+		&single[0].cr,
+		&single[1].cr,
+		used,
+		choices,
+		2,
+		chroma_shift,
+		mode,
+		pair,
+		region.x * 2,
+		region.y * 2,
+		region.width * 2,
+		region.height * 2,
+	);
 }
 
 fn predict_inter(
@@ -320,7 +363,7 @@ fn predict_inter(
 				let at = (list * 32 + raster(region.x, region.y) * 2) % 64;
 				let x = (column * 16 + region.x * 4).min(65536).into_i64();
 				let y = (row * 16 + region.y * 4).min(65536).into_i64();
-				if !block(
+				if !predict_block(
 					frame,
 					slots,
 					chosen.slot,
@@ -360,16 +403,6 @@ fn predict_inter(
 	Option(Predicted)::Some(made)
 }
 
-fn small_residual(coded: &Coded, block: usize) -> array(i32, 64) {
-	let small = coded.small(block);
-	inverse_4x4(&mut small);
-	let made: array(i32, 64) = [0; 64];
-	for at in 0..16 {
-		made[at] = small[at];
-	}
-	made
-}
-
 fn residual_blocks(
 	plane: &mut Plane,
 	left: usize,
@@ -398,7 +431,7 @@ fn residual_blocks(
 	}
 }
 
-fn reconstruct(
+fn reconstruct_inter(
 	frame: &mut Frame,
 	column: usize,
 	row: usize,
@@ -518,7 +551,7 @@ fn parse_b(stream: &mut Stream, kind: u32, counts: array(usize, 2), parts: &mut 
 	for list in 0..2 {
 		for region in &regions(parts) {
 			if !region.direct && parts.uses[list * 4 + eighth(region.x, region.y)] {
-				mvd(stream, parts, list, region);
+				read_mvd(stream, parts, list, region);
 			}
 		}
 	}

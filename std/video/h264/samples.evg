@@ -59,15 +59,29 @@ fn place(
 	residual: &array(i32, 64),
 	coded: bool,
 ) {
-	for row in 0..size.min(8) {
-		for column in 0..size.min(8) {
-			let predicted = prediction[(from + row * stride + column) & 255];
-			let value = if coded {
-				predicted + residual[(row * size + column) & 63]
+	let wide = size.min(8);
+	if x >= plane.width || plane.width - x < wide || y >= plane.height {
+		return;
+	}
+	for row in 0..wide {
+		if row < plane.height - y {
+			let at = plane.at(x, y + row);
+			let source = from + row * stride;
+			if coded {
+				let line = row * size;
+				for column in 0..wide {
+					let value = prediction[(source + column) & 255]
+						+ residual[(line + column) & 63];
+					plane.samples[at + column] = value.max(0).min(255).into_u8_trunc();
+				}
 			} else {
-				predicted
-			};
-			store(plane, x + column, y + row, value);
+				for column in 0..wide {
+					plane.samples[at + column] = prediction[(source + column) & 255]
+						.max(0)
+						.min(255)
+						.into_u8_trunc();
+				}
+			}
 		}
 	}
 }

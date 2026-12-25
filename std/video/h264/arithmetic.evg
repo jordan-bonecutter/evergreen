@@ -1,3 +1,4 @@
+use std::video::h264::slice::Done;
 use std::result::Result;
 use std::video::error::Error;
 use std::video::h264::around::Around;
@@ -18,8 +19,8 @@ use std::video::h264::inter::b_shape;
 use std::video::h264::inter::b_sub;
 use std::video::h264::inter::derive;
 use std::video::h264::inter::predict_inter;
-use std::video::h264::intra::reconstruct;
-use std::video::h264::levels::residual;
+use std::video::h264::intra::reconstruct_intra;
+use std::video::h264::levels::residual_cabac;
 use std::video::h264::motion::eighth;
 use std::video::h264::partitions::Partitions;
 use std::video::h264::picture::Picture;
@@ -37,7 +38,7 @@ use std::video::h264::syntax::b_sub_type;
 use std::video::h264::syntax::b_type;
 use std::video::h264::syntax::chroma_mode;
 use std::video::h264::syntax::intra_type;
-use std::video::h264::syntax::mvd;
+use std::video::h264::syntax::motion_difference;
 use std::video::h264::syntax::p_sub_type;
 use std::video::h264::syntax::p_type;
 use std::video::h264::syntax::pattern;
@@ -46,9 +47,7 @@ use std::video::h264::syntax::reference;
 use std::video::h264::syntax::skip_flag;
 use std::video::h264::syntax::transform_flag;
 
-type Done = Result<(), Error>;
-
-fn pcm(
+fn pcm_cabac(
 	engine: &mut Engine,
 	picture: &mut Picture,
 	column: usize,
@@ -139,7 +138,7 @@ fn intra(
 	let around = Around::of(&picture.infos, address, column, columns, info.slice);
 	info.mb_type = kind.min(255).into_u8_trunc();
 	if kind == 25 {
-		pcm(engine, picture, column, row, info, shared);
+		pcm_cabac(engine, picture, column, row, info, shared);
 		*previous = false;
 		return Done::Ok(());
 	}
@@ -168,11 +167,11 @@ fn intra(
 		*qp = (*qp + delta.max(-26).min(25) + 52) % 52;
 	}
 	set_qp(info, *qp, shared.pps);
-	let coded = residual(engine, &around, info, shared.dequant);
+	let coded = residual_cabac(engine, &around, info, shared.dequant);
 	if engine.failed() {
 		return Done::Err(Error::DATA);
 	}
-	reconstruct(
+	reconstruct_intra(
 		&mut picture.frame,
 		column,
 		row,
@@ -198,8 +197,8 @@ fn motion_differences(
 ) {
 	for region in &regions(parts) {
 		if parts.uses[(list * 4 + eighth(region.x, region.y)) % 8] {
-			let x = mvd(engine, info, around, list, region.x, region.y, 0);
-			let y = mvd(engine, info, around, list, region.x, region.y, 1);
+			let x = motion_difference(engine, info, around, list, region.x, region.y, 0);
+			let y = motion_difference(engine, info, around, list, region.x, region.y, 1);
 			for row in region.y..(region.y + region.height).min(4) {
 				for column in region.x..(region.x + region.width).min(4) {
 					let at = (list.min(1) * 32 + raster(column, row) * 2) % 64;
@@ -357,7 +356,7 @@ fn predicted(
 		*qp = (*qp + delta.max(-26).min(25) + 52) % 52;
 	}
 	set_qp(info, *qp, shared.pps);
-	let coded = residual(engine, &around, info, shared.dequant);
+	let coded = residual_cabac(engine, &around, info, shared.dequant);
 	if engine.failed() {
 		return Done::Err(Error::DATA);
 	}
@@ -377,11 +376,11 @@ fn predicted(
 	if made is None {
 		return Done::Err(Error::DATA);
 	}
-	inter::reconstruct(&mut picture.frame, column, row, info, &coded, &(made as Some));
+	inter::reconstruct_inter(&mut picture.frame, column, row, info, &coded, &(made as Some));
 	Done::Ok(())
 }
 
-fn decode(stream: Stream, picture: &mut Picture, slice: u32, shared: &Shared) -> Done {
+fn decode_cabac(stream: Stream, picture: &mut Picture, slice: u32, shared: &Shared) -> Done {
 	let header = shared.header;
 	let model: usize = if header.kind == I { 0 } else { header.cabac_init.into_usize() + 1 };
 	let engine = Engine::start(stream, header.qp, model);

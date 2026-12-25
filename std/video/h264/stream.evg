@@ -6,6 +6,8 @@ type Stream = struct {
 	bits: Bits;
 	end: u64;
 	bad: bool;
+	codes: array(u32, 448);
+	starts: array(u16, 31);
 };
 
 fn stop_bit(data: str) -> u64 {
@@ -23,7 +25,13 @@ fn stop_bit(data: str) -> u64 {
 
 impl Stream {
 	fn over(data: str) -> Stream {
-		Stream { bits: Bits::over(data), end: stop_bit(data), bad: false }
+		Stream {
+			bits: Bits::over(data),
+			end: stop_bit(data),
+			bad: false,
+			codes: CODES,
+			starts: STARTS,
+		}
 	}
 
 	method& position() -> u64 {
@@ -98,13 +106,11 @@ impl Stream {
 	}
 
 	mut method& code(table: usize) -> u32 {
-		let codes = CODES;
-		let starts = STARTS;
 		let window = self.peek(16);
-		let from = starts[table.min(29)].into_usize();
-		let to = starts[table.min(29) + 1].into_usize();
+		let from = self.starts[table.min(29)].into_usize();
+		let to = self.starts[table.min(29) + 1].into_usize();
 		for at in from..to.min(448) {
-			let entry = codes[at];
+			let entry = self.codes[at];
 			let length = (entry >> 24) & 31;
 			if length >= 1 && length <= 16 && (window >> (16 - length)) == ((entry >> 8) & 0xFFFF) {
 				self.skip(length.into_u64());

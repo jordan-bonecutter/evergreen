@@ -11,10 +11,9 @@ use std::video::h264::info::Info;
 use std::video::h264::samples::gather;
 use std::video::h264::samples::place;
 use std::video::h264::square::filtered;
-use std::video::h264::square::predict;
+use std::video::h264::square::predict_square;
 use std::video::h264::transform::inverse_4x4;
 use std::video::h264::transform::inverse_8x8;
-use std::video::h264::whole;
 use std::video::plane::Plane;
 
 type Usable = struct {
@@ -29,9 +28,12 @@ fn usable(found: Option(&const Info), constrained: bool) -> bool {
 }
 
 fn small_residual(coded: &Coded, block: usize) -> array(i32, 64) {
+	let made: array(i32, 64) = [0; 64];
+	if !coded.nonzero[block.min(23)] {
+		return made;
+	}
 	let small = coded.small(block);
 	inverse_4x4(&mut small);
-	let made: array(i32, 64) = [0; 64];
 	for at in 0..16 {
 		made[at] = small[at];
 	}
@@ -72,7 +74,7 @@ fn luma_4x4(plane: &mut Plane, left: usize, top: usize, info: &Info, coded: &Cod
 				near.corner
 			},
 		);
-		let predicted = predict(&edges, info.modes[r].into_u32(), 4);
+		let predicted = predict_square(&edges, info.modes[r].into_u32(), 4);
 		let prediction: array(i32, 256) = [0; 256];
 		for at in 0..16 {
 			prediction[at] = predicted[(at / 4) * 8 + at % 4];
@@ -107,7 +109,7 @@ fn luma_8x8(plane: &mut Plane, left: usize, top: usize, info: &Info, coded: &Cod
 			},
 		);
 		let smoothed = filtered(&edges);
-		let predicted = predict(&smoothed, info.modes[raster(x * 2, y * 2)].into_u32(), 8);
+		let predicted = predict_square(&smoothed, info.modes[raster(x * 2, y * 2)].into_u32(), 8);
 		let prediction: array(i32, 256) = [0; 256];
 		for at in 0..64 {
 			prediction[at] = predicted[at];
@@ -159,7 +161,7 @@ fn add_blocks(
 	}
 }
 
-fn reconstruct(
+fn reconstruct_intra(
 	frame: &mut Frame,
 	column: usize,
 	row: usize,
@@ -178,7 +180,7 @@ fn reconstruct(
 	let top = row * 16;
 	if info.kind == INTRA_16X16 {
 		let edges = gather(&frame.luma, left, top, 16, 16, near.left, near.top, false, near.corner);
-		let prediction = whole::predict(&edges, (info.mb_type.into_u32() + 3) % 4, false);
+		let prediction = predict_whole(&edges, (info.mb_type.into_u32() + 3) % 4, false);
 		add_blocks(&mut frame.luma, left, top, &prediction, coded, 0, 4, 16);
 	} else if info.kind == INTRA_8X8 {
 		luma_8x8(&mut frame.luma, left, top, info, coded, near);
@@ -192,9 +194,9 @@ fn chroma(frame: &mut Frame, column: usize, row: usize, info: &Info, coded: &Cod
 	let left = column * 8;
 	let top = row * 8;
 	let blue = gather(&frame.cb, left, top, 8, 8, near.left, near.top, false, near.corner);
-	let prediction = whole::predict(&blue, info.chroma_mode.into_u32(), true);
+	let prediction = predict_whole(&blue, info.chroma_mode.into_u32(), true);
 	add_blocks(&mut frame.cb, left, top, &prediction, coded, 16, 2, 16);
 	let red = gather(&frame.cr, left, top, 8, 8, near.left, near.top, false, near.corner);
-	let prediction_red = whole::predict(&red, info.chroma_mode.into_u32(), true);
+	let prediction_red = predict_whole(&red, info.chroma_mode.into_u32(), true);
 	add_blocks(&mut frame.cr, left, top, &prediction_red, coded, 20, 2, 16);
 }

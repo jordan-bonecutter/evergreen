@@ -8,24 +8,24 @@ fn mean(a: i32, b: i32) -> i32 {
 	(a + b + 1) >> 1
 }
 
-fn top(edges: &Edges, at: i64) -> i32 {
+fn square_top(edges: &Edges, at: i64) -> i32 {
 	edges.samples[(17 + at).into_usize_trunc() & 63]
 }
 
-fn left(edges: &Edges, at: i64) -> i32 {
+fn square_left(edges: &Edges, at: i64) -> i32 {
 	edges.samples[(15 - at).into_usize_trunc() & 63]
 }
 
-fn edge(edges: &Edges, at: i64) -> i32 {
+fn square_edge(edges: &Edges, at: i64) -> i32 {
 	edges.samples[at.into_usize_trunc() & 63]
 }
 
-fn dc(edges: &Edges, size: usize, shift: i32) -> i32 {
+fn square_dc(edges: &Edges, size: usize, shift: i32) -> i32 {
 	let above: i32 = 0;
 	let beside: i32 = 0;
 	for at in 0..size.min(16) {
-		above += top(edges, at.into_i64());
-		beside += left(edges, at.into_i64());
+		above += square_top(edges, at.into_i64());
+		beside += square_left(edges, at.into_i64());
 	}
 	let half = (size & 15).into_i32();
 	if edges.left && edges.top {
@@ -41,71 +41,95 @@ fn dc(edges: &Edges, size: usize, shift: i32) -> i32 {
 
 fn directed(edges: &Edges, mode: u32, size: i64, x: i64, y: i64) -> i32 {
 	if mode == 0 {
-		return top(edges, x);
+		return square_top(edges, x);
 	}
 	if mode == 1 {
-		return left(edges, y);
+		return square_left(edges, y);
 	}
 	if mode == 3 {
 		if x == size - 1 && y == size - 1 {
-			return (top(edges, 2 * size - 2) + 3 * top(edges, 2 * size - 1) + 2) >> 2;
+			return (square_top(edges, 2 * size - 2) + 3 * square_top(edges, 2 * size - 1) + 2) >> 2;
 		}
-		return smooth(top(edges, x + y), top(edges, x + y + 1), top(edges, x + y + 2));
+		return smooth(
+			square_top(edges, x + y),
+			square_top(edges, x + y + 1),
+			square_top(edges, x + y + 2),
+		);
 	}
 	if mode == 4 {
 		let d = x - y;
-		return smooth(edge(edges, 15 + d), edge(edges, 16 + d), edge(edges, 17 + d));
+		return smooth(
+			square_edge(edges, 15 + d),
+			square_edge(edges, 16 + d),
+			square_edge(edges, 17 + d),
+		);
 	}
 	if mode == 5 {
 		let z = 2 * x - y;
 		let k = x - (y >> 1);
 		if z < 0 {
-			return smooth(edge(edges, 16 + z), edge(edges, 17 + z), edge(edges, 18 + z));
+			return smooth(
+				square_edge(edges, 16 + z),
+				square_edge(edges, 17 + z),
+				square_edge(edges, 18 + z),
+			);
 		}
 		if z & 1 == 0 {
-			return mean(edge(edges, 16 + k), edge(edges, 17 + k));
+			return mean(square_edge(edges, 16 + k), square_edge(edges, 17 + k));
 		}
-		return smooth(edge(edges, 15 + k), edge(edges, 16 + k), edge(edges, 17 + k));
+		return smooth(
+			square_edge(edges, 15 + k),
+			square_edge(edges, 16 + k),
+			square_edge(edges, 17 + k),
+		);
 	}
 	if mode == 6 {
 		let z = 2 * y - x;
 		let k = y - (x >> 1);
 		if z < 0 {
 			let w = x - 2 * y;
-			return smooth(edge(edges, 16 + w), edge(edges, 15 + w), edge(edges, 14 + w));
+			return smooth(
+				square_edge(edges, 16 + w),
+				square_edge(edges, 15 + w),
+				square_edge(edges, 14 + w),
+			);
 		}
 		if z & 1 == 0 {
-			return mean(edge(edges, 16 - k), edge(edges, 15 - k));
+			return mean(square_edge(edges, 16 - k), square_edge(edges, 15 - k));
 		}
-		return smooth(edge(edges, 17 - k), edge(edges, 16 - k), edge(edges, 15 - k));
+		return smooth(
+			square_edge(edges, 17 - k),
+			square_edge(edges, 16 - k),
+			square_edge(edges, 15 - k),
+		);
 	}
 	if mode == 7 {
 		let k = x + (y >> 1);
 		if y & 1 == 0 {
-			return mean(top(edges, k), top(edges, k + 1));
+			return mean(square_top(edges, k), square_top(edges, k + 1));
 		}
-		return smooth(top(edges, k), top(edges, k + 1), top(edges, k + 2));
+		return smooth(square_top(edges, k), square_top(edges, k + 1), square_top(edges, k + 2));
 	}
 	let z = x + 2 * y;
 	let k = y + (x >> 1);
 	let limit = 2 * size - 3;
 	if z > limit {
-		return left(edges, size - 1);
+		return square_left(edges, size - 1);
 	}
 	if z == limit {
-		return (left(edges, size - 2) + 3 * left(edges, size - 1) + 2) >> 2;
+		return (square_left(edges, size - 2) + 3 * square_left(edges, size - 1) + 2) >> 2;
 	}
 	if z & 1 == 0 {
-		return mean(left(edges, k), left(edges, k + 1));
+		return mean(square_left(edges, k), square_left(edges, k + 1));
 	}
-	smooth(left(edges, k), left(edges, k + 1), left(edges, k + 2))
+	smooth(square_left(edges, k), square_left(edges, k + 1), square_left(edges, k + 2))
 }
 
-fn predict(edges: &Edges, mode: u32, size: usize) -> array(i32, 64) {
+fn predict_square(edges: &Edges, mode: u32, size: usize) -> array(i32, 64) {
 	let made: array(i32, 64) = [0; 64];
 	let shift: i32 = if size == 8 { 3 } else { 2 };
 	if mode == 2 {
-		let value = dc(edges, size, shift);
+		let value = square_dc(edges, size, shift);
 		return [value; 64];
 	}
 	let wide = size.min(8);

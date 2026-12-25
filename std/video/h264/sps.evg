@@ -32,7 +32,7 @@ type Sps = struct {
 		&& self.order_bits <= 16;
 };
 
-type Parsed = Result<Sps, Error>;
+type ParsedSps = Result<Sps, Error>;
 
 fn high(profile: u8) -> bool {
 	profile == 100
@@ -51,7 +51,7 @@ fn high(profile: u8) -> bool {
 }
 
 impl Sps {
-	fn parse(payload: str) -> Parsed {
+	fn parse(payload: str) -> ParsedSps {
 		let stream = Stream::over(payload);
 		let profile = stream.read(8).into_u8_trunc();
 		stream.skip(16);
@@ -60,13 +60,13 @@ impl Sps {
 		if high(profile) {
 			let chroma = stream.ue();
 			if chroma != 1 {
-				return Parsed::Err(Error::UNSUPPORTED);
+				return ParsedSps::Err(Error::UNSUPPORTED);
 			}
 			let luma_depth = stream.ue();
 			let chroma_depth = stream.ue();
 			let bypass = stream.flag();
 			if luma_depth != 0 || chroma_depth != 0 || bypass {
-				return Parsed::Err(Error::UNSUPPORTED);
+				return ParsedSps::Err(Error::UNSUPPORTED);
 			}
 			if stream.flag() {
 				let flat = Scaling::flat();
@@ -97,7 +97,7 @@ impl Sps {
 		let rows = stream.ue_below(256).into_usize() + 1;
 		let frames_only = stream.flag();
 		if !frames_only {
-			return Parsed::Err(Error::UNSUPPORTED);
+			return ParsedSps::Err(Error::UNSUPPORTED);
 		}
 		let direct_inference = stream.flag();
 		let width = columns * 16;
@@ -108,15 +108,15 @@ impl Sps {
 			let top = stream.ue();
 			let bottom = stream.ue_below(8).into_usize() * 2;
 			if left != 0 || top != 0 {
-				return Parsed::Err(Error::UNSUPPORTED);
+				return ParsedSps::Err(Error::UNSUPPORTED);
 			}
 			width -= right;
 			height -= bottom;
 		}
 		if stream.failed() {
-			return Parsed::Err(Error::HEADER);
+			return ParsedSps::Err(Error::HEADER);
 		}
-		Parsed::Ok(Sps {
+		ParsedSps::Ok(Sps {
 			id: id,
 			profile: profile,
 			frame_bits: frame_bits,

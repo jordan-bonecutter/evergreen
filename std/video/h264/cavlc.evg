@@ -7,7 +7,7 @@ use std::video::h264::dequant::scale_large;
 use std::video::h264::dequant::scale_small;
 use std::video::h264::info::INTRA_16X16;
 use std::video::h264::info::Info;
-use std::video::h264::residual::block;
+use std::video::h264::residual::residual_block;
 use std::video::h264::scans::ZIGZAG_4X4;
 use std::video::h264::scans::ZIGZAG_8X8;
 use std::video::h264::stream::Stream;
@@ -88,7 +88,7 @@ fn residual(stream: &mut Stream, around: &Around, info: &mut Info, dequant: &Deq
 			around.luma_count(&info.counts, 0, 0, false),
 		);
 		levels = [0; 16];
-		block(stream, nc, 0, 15, &mut levels);
+		residual_block(stream, nc, 0, 15, &mut levels);
 		luma_dc(&levels, dequant, qp, &mut coded);
 	}
 	let list: usize = if intra { 0 } else { 3 };
@@ -104,7 +104,7 @@ fn residual(stream: &mut Stream, around: &Around, info: &mut Info, dequant: &Deq
 			);
 			levels = [0; 16];
 			let start: usize = if whole { 1 } else { 0 };
-			let count = block(stream, nc, start, 15, &mut levels);
+			let count = residual_block(stream, nc, start, 15, &mut levels);
 			info.counts[r] = count;
 			if count > 0 {
 				if info.transform_8x8 {
@@ -142,7 +142,7 @@ fn residual(stream: &mut Stream, around: &Around, info: &mut Info, dequant: &Deq
 	if chroma != 0 {
 		for component in 0..2 {
 			levels = [0; 16];
-			block(stream, -1, 0, 3, &mut levels);
+			residual_block(stream, -1, 0, 3, &mut levels);
 			chroma_dc(
 				&levels,
 				dequant,
@@ -168,7 +168,7 @@ fn residual(stream: &mut Stream, around: &Around, info: &mut Info, dequant: &Deq
 					around.chroma_count(&info.counts, base, k & 1, k / 2, false),
 				);
 				levels = [0; 16];
-				let count = block(stream, nc, 1, 15, &mut levels);
+				let count = residual_block(stream, nc, 1, 15, &mut levels);
 				info.counts[base + k] = count;
 				if count > 0 {
 					for scan in 1..16 {

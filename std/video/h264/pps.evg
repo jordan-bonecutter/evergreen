@@ -23,17 +23,17 @@ type Pps = struct {
 	fact sized = self.sequence < 32 && self.id < 256 && 0 <= self.qp && self.qp <= 51;
 };
 
-type Parsed = Result<Pps, Error>;
+type ParsedPps = Result<Pps, Error>;
 
 impl Pps {
-	fn parse(payload: str, sets: &Sets) -> Parsed {
+	fn parse(payload: str, sets: &Sets) -> ParsedPps {
 		let stream = Stream::over(payload);
 		let id = stream.ue_below(256).into_usize();
 		let sequence = stream.ue_below(32).into_usize();
 		let cabac = stream.flag();
 		let field_order = stream.flag();
 		if stream.ue() != 0 {
-			return Parsed::Err(Error::UNSUPPORTED);
+			return ParsedPps::Err(Error::UNSUPPORTED);
 		}
 		let first = stream.ue_below(32).into_usize() + 1;
 		let second = stream.ue_below(32).into_usize() + 1;
@@ -47,7 +47,7 @@ impl Pps {
 		let redundant = stream.flag();
 		let found = sets.sequence(sequence);
 		if found is None || bipred == 3 {
-			return Parsed::Err(Error::HEADER);
+			return ParsedPps::Err(Error::HEADER);
 		}
 		let scaling = (found as Some).scaling;
 		let transform_8x8 = false;
@@ -66,9 +66,9 @@ impl Pps {
 			cr_offset = stream.se_within(-12, 12);
 		}
 		if stream.failed() {
-			return Parsed::Err(Error::HEADER);
+			return ParsedPps::Err(Error::HEADER);
 		}
-		Parsed::Ok(Pps {
+		ParsedPps::Ok(Pps {
 			id: id,
 			sequence: sequence,
 			cabac: cabac,
