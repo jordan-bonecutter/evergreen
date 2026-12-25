@@ -782,6 +782,7 @@ impl Eval {
             ExprKind::Bool(value) => Ok(Value::Bool(*value)),
             ExprKind::Unit => Ok(Value::Unit),
             ExprKind::Name(name) => self.lookup(scope, name, span),
+            ExprKind::Path(base, name) if name == "uninit" => self.eval(base, scope),
             ExprKind::Path(base, name) => {
                 let base = self.eval(base, scope)?;
                 self.step(base, name, span)
@@ -791,6 +792,7 @@ impl Eval {
                 Value::List(_) => Err(Fault::actual(span)),
                 other => fail(span, format!("`{}` has no field `{name}`", self.show_value(&other))),
             },
+            ExprKind::Call(callee, _) if matches!(&callee.kind, ExprKind::Path(_, name) if name == "uninit") => self.eval(callee, scope),
             ExprKind::Call(callee, arguments) => self.eval_call(callee, arguments, scope, span),
             ExprKind::Index(base, index) => {
                 let Value::List(items) = self.eval(base, scope)? else { return fail(span, "only a list can be indexed here") };

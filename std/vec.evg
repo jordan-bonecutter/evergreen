@@ -49,7 +49,8 @@ type Vec<T, A: Allocator = Global> = struct {
 	fact length_fits = self.len <= self.capacity;
 	fact empty_is_null = self.capacity == 0 <=> typeof(self.data) == ();
 	fact initialized_up_to_length = forall(i: Integer) where 0 <= i && i < self.capacity {
-		typeof(self.data[i]) == T <=> i < self.len
+		(i < self.len => typeof(self.data[i]) == T)
+			&& (needs_drop(T) && self.len <= i => typeof(self.data[i]) != T)
 	};
 };
 
@@ -126,9 +127,7 @@ impl<T, A> Vec<T, A> {
 	mut method& pop_last() -> T where self.len > 0 ensures self.len == old(self.len) - 1 {
 		update self.initialized_up_to_length with {} by {
 			self.len -= 1;
-			let value = self.data[self.len] as T;
-			self.data[self.len] = shape(T);
-			value
+			self.data[self.len] as T
 		}
 	}
 
@@ -160,10 +159,7 @@ impl<T, A> Vec<T, A> {
 				self.pop();
 			}
 		} else if len < self.len {
-			update self.initialized_up_to_length with {} by {
-				self.data[len..self.len] = shape(T);
-				self.len = len;
-			}
+			self.len = len;
 		}
 	}
 
@@ -186,7 +182,8 @@ impl<T, A> Vec<T, A> {
 			let held = self.data[a];
 			self.data[a] = self.data[b];
 			fact rest = forall(i: Integer) where 0 <= i && i < self.capacity && i != b {
-				typeof(self.data[i]) == T <=> i < self.len
+				(i < self.len => typeof(self.data[i]) == T)
+					&& (needs_drop(T) && self.len <= i => typeof(self.data[i]) != T)
 			};
 			self.data[b] = held;
 		}

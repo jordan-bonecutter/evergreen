@@ -110,7 +110,9 @@ impl Check {
 				.unwrap();
 			if inst.kind == Inst::CHANGED {
 				self.formed.push(inst.pointer.slot);
-				self.formed.push(inst.to.slot);
+				if inst.number != Inst::UNSET {
+					self.formed.push(inst.to.slot);
+				}
 			}
 			self.firsts.push(0);
 			self.lasts.push(0);
@@ -370,8 +372,11 @@ impl Check {
 			}
 			*self.live.try_index(live).unwrap() = false;
 		}
-		*self.moves.try_index(slot).unwrap() = inst.at;
-		self.became.push(slot);
+		let unset = inst.number == Inst::UNSET;
+		*self.moves.try_index(slot).unwrap() = if unset { 0 } else { inst.at };
+		if !unset {
+			self.became.push(slot);
+		}
 		self.attach(index, start);
 	}
 
@@ -621,10 +626,10 @@ impl Check {
 	mut method& gone(slot: usize, offset: usize, at: usize) -> never {
 		let here = if at == 0 { self.slot(slot).at } else { at };
 		let moved = *self.moves.try_index(slot).unwrap();
-		if self.formed.contains(&slot) && (moved == 0 || self.became.contains(&slot)) {
+		if self.became.contains(&slot) {
 			self.fail(
 				here,
-				"{self.named(slot)} is not a `{self.lowering.show(self.slot(slot).ty)}` on every path here, because of an `as`{if moved == 0 { "" } else { " at {self.lowering.evaluator.sources.place(moved)}".leak().as_str() }}",
+				"{self.named(slot)} is not a `{self.lowering.show(self.slot(slot).ty)}` on every path here, because of the `as` at {self.lowering.evaluator.sources.place(moved)}",
 			);
 		}
 		if moved == 0 {
@@ -639,9 +644,17 @@ impl Check {
 	mut method& write(place: Place, size: usize, ty: usize, index: usize, at: usize) {
 		let parts = *self.parts.try_index(place.slot).unwrap();
 		let start = self.extra.len;
+		let first = self.formed.contains(&place.slot)
+			&& *self.moves.try_index(place.slot).unwrap() == 0
+			&& size < self.slot(place.slot).size;
 		let filled = self.filled(place, ty, at);
 		for i in 0..parts.count {
 			let leaf = self.leaf(parts, i);
+			if first
+				&& !*self.live.try_index(*self.starts.try_index(place.slot).unwrap() + i).unwrap()
+			{
+				self.gone(place.slot, leaf.offset, at);
+			}
 			if leaf.size == 0 {
 				if !filled
 					&& leaf.offset == place.offset
