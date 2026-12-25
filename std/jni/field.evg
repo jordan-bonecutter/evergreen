@@ -1,6 +1,7 @@
 use platform::indirect::*;
 use std::result::Result;
 use std::jni::any::Any;
+use std::jni::arguments::Arguments;
 use std::jni::class::Class;
 use std::jni::env::*;
 use std::jni::global::Global;
@@ -52,10 +53,31 @@ impl Field {
         env.checked(returned)
     }
 
+    method& declared(env: &const Env) -> Result<Local<Any>, Thrown> by {trustme} {
+        let word = call4(env.function(TO_REFLECTED_FIELD), env.word(), self.class.word(), self.word(), self.shared.into_usize());
+        if word == 0 {
+            return env.checked(()).and_then(fn(nothing: ()) -> Result<Local<Any>, Thrown> { Result<Local<Any>, Thrown>::err(Thrown::because("the field has no reflection")) });
+        }
+        let slot: usize | Reference<Any> = word;
+        let reflected = Local<Any> { env: env, thread: env.word(), reference: slot as Reference<Any> };
+        let kind = reflected.class().instance_method("getType", "()Ljava/lang/Class;");
+        if kind is Err {
+            return Result<Local<Any>, Thrown>::err(kind.error());
+        }
+        reflected.call(kind.get(), &Arguments::none()).and_then(fn(returned: Returned) -> Result<Local<Any>, Thrown> { returned.object.ok_or(Thrown::because("the field has no type")) })
+    }
+
     method& set_object<K>(env: &const Env, receiver: &const Local<Any>, value: &const Local<K>) -> Result<(), Thrown> by {trustme} {
         let class = self.class.word();
         if self.shared || self.kind != RETURNS[0] || call3(env.function(IS_INSTANCE), env.word(), receiver.word(), class) & 0xFF == 0 {
             return Result<(), Thrown>::err(Thrown::because("not an object field of the receiver"));
+        }
+        let kind = self.declared(env);
+        if kind is Err {
+            return Result<(), Thrown>::err(kind.error());
+        }
+        if call3(env.function(IS_INSTANCE), env.word(), value.word(), kind.get().word()) & 0xFF == 0 {
+            return Result<(), Thrown>::err(Thrown::because("the value is not an instance of the field's type"));
         }
         call4(env.function(SET_OBJECT_FIELD), env.word(), receiver.word(), self.word(), value.word());
         env.checked(())
