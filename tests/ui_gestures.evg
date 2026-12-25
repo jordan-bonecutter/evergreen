@@ -12,6 +12,7 @@ const STAGE: usize = 1;
 const RULER: usize = 2;
 const BUTTON: usize = 3;
 const HELD: usize = 4;
+const TOUCHED: usize = 5;
 
 fn phase(phase: Phase) -> str {
 	match phase {
@@ -39,6 +40,12 @@ fn show(label: str, told: Option<(usize, Event)>) {
 			" {phase(drag.phase)} at {number(drag.x)} {number(drag.y)} from {number(drag.from_x)} {number(drag.from_y)}"
 		);
 	}
+	if event.touch is Some {
+		let touch = *event.touch.get();
+		print(
+			" of pointer {touch.pointer} {phase(touch.phase)} at {number(touch.x)} {number(touch.y)}"
+		);
+	}
 	print("\n");
 }
 
@@ -63,6 +70,10 @@ fn page(ruler: bool) -> Vec<Target<usize>> {
 	}
 	targets.push(target(On::Click(), BUTTON, 7, 110.0, 30.0, 1.0));
 	targets
+}
+
+fn touchable() -> Vec<Target<usize>> {
+	page(true).with(target(On::Touch(), TOUCHED, 9, 100.0, 20.0, 0.5))
 }
 
 fn after(start: Instant, milliseconds: i64) -> Instant {
@@ -171,4 +182,40 @@ fn main() {
 	gestures.press(0, 110.0, 30.0, start, wobbled);
 	show("right 5", gestures.move(0, 115.0, 30.0));
 	show("lift", gestures.lift(0, 114.0, 31.0));
+
+	print(
+		"-- a touch target takes each pointer that goes down in it, apart, in its own units, with no click, hold or drag\n"
+	);
+	show("first down", gestures.down(0, 110.0, 30.0, start, touchable()));
+	show("second down", gestures.down(1, 130.0, 40.0, start, touchable()));
+	show("first moves", gestures.move(0, 140.0, 30.0));
+	show("second moves", gestures.move(1, 131.0, 41.0));
+	show("at 900 ms", gestures.tick(after(start, 900)));
+	show("frame", gestures.frame());
+	show("first lifts", gestures.lift(0, 141.0, 31.0));
+	show("first moves after", gestures.move(0, 150.0, 30.0));
+	show("second cancelled", gestures.cancel(1));
+	print("-- beside no touch, a press on the button still clicks\n");
+	show("down", gestures.down(2, 120.0, 40.0, start, page(true)));
+	show("lift", gestures.lift(2, 120.0, 40.0));
+	print("-- a touch held while the press is lost is cancelled where it last was\n");
+	show("down", gestures.down(3, 120.0, 40.0, start, touchable()));
+	show("moves", gestures.move(3, 122.0, 44.0));
+	show("lost", gestures.lose());
+	show("untouched", gestures.untouch());
+	show("untouched again", gestures.untouch());
+	print(
+		"-- a touch beside a held press: the press still clicks or drags, and lifting the touch first leaves it one finger\n"
+	);
+	show("press", gestures.down(0, 120.0, 40.0, start, page(true)));
+	show("touch", gestures.down(1, 110.0, 30.0, start, touchable()));
+	show("touch lifts", gestures.lift(1, 110.0, 30.0));
+	show("press lifts", gestures.lift(0, 120.0, 40.0));
+	print("first {gestures.first()}\n");
+	show("press", gestures.down(0, 120.0, 40.0, start, page(true)));
+	show("touch", gestures.down(1, 110.0, 30.0, start, touchable()));
+	show("press moves right 20", gestures.move(0, 140.0, 40.0));
+	show("touch lifts", gestures.lift(1, 110.0, 30.0));
+	show("press lifts", gestures.lift(0, 141.0, 40.0));
+	print("first {gestures.first()}\n");
 }

@@ -136,12 +136,13 @@ is compiled with `instantiateStreaming`, falling back to `instantiate`.
 | `Node<M>` | |
 |---|---|
 | `row(line, children)`, `column(line, children)`, `stack(place, children)` | a container; see Elements |
-| `text(text, style)`, `icon(icon, size, colour)`, `picture(picture, fit)` | a leaf |
+| `text(text, style)`, `icon(icon, size, colour)`, `picture(picture, fit)`, `live(live, fit)` | a leaf; `live` draws a picture Android keeps changing, see Live pictures |
 | `empty()` | an empty stack: nothing drawn, no size of its own, for a spacer (`.width(8.0)`, `.grow()`) or a box that is only its background |
 | `.margin(edges)`, `.width(units)`, `.height(units)`, `.grow()`, `.background(paint)`, `.rounded(paint, radius)`, `.clip()`, `.clip_rounded(radius)`, `.offset(x, y)`, `.opacity(o)` | a new element around this one; see Elements |
 | `.on(kind, message)`, `.on_click(message)` | the message for an event, an `On` (below) |
 | `.on_drag(axis, message)` | the message for each phase of a drag along `Axis::Row()` or `Axis::Column()`; see Gestures |
 | `.on_hold(after, message)` | the message once a press has stayed still for `after`, a `Milliseconds` |
+| `.on_touch(message)` | the message for every down, move, up and cancel of each pointer that went down in the node, with `event.touch`; see Gestures |
 | `.every(period, message)` | the message again and again while the node is on the page |
 | `.on_frame(message)` | the message at every frame the page draws while the node is on it; see Frames and motion |
 | `.map(with)` | the same tree with each message passed through `with`, so a part with messages of its own sits in a page of another |
@@ -314,6 +315,16 @@ Event)` out, with no platform in it (`tests/ui_gestures.evg`).
   before it is nothing.
 - **One pointer.** The first finger down is the press; another neither
   starts nor ends anything, and a press starts again only when all are up.
+  Both backends feed every pointer by its id, so only touch targets (below)
+  hear more than one.
+- **Touch.** A pointer that goes down where an `on_touch` node is under it
+  belongs to the deepest such node until it is up: no click, hold or drag,
+  and it is not counted as a finger of the press. Its down, every move, its
+  up and a cancel each send that node's message with `event.touch`, `Touch
+  { pointer, phase, x, y }` in the node's space as it was at the down, the
+  phases a drag's. Each pointer is its own; moves are not held for the
+  frame. A lost window or input queue cancels every touch where it last was
+  (`Stage::lose`).
 
 On the web the canvas listens for `pointerdown`, `pointermove`, `pointerup`
 and `pointercancel`, and captures each pointer pressed on it
@@ -775,6 +786,57 @@ atlas bound again with 1 in each frame, its texture deleted after the frame
 that chose tab 4, uploaded again when a swipe leaves it, and once more in
 each new context.
 
+### Live pictures
+
+A live picture is a texture another process draws into, as CarPlay's
+helper draws a `VirtualDisplay`: Android only. `std::ui::live::Live` is
+`struct { index, generation, width, height }`, a Copy handle to a slot of
+a `std::ui::android::lives::Lives`. The app owns its `Lives`: it makes
+`Lives::new(Option<Vm>::Some(vm))` in `Outside::created`, gives it to the
+session from `Outside::lives()`, and calls these from `update`:
+
+| `Lives` | |
+|---|---|
+| `live(width, height) -> Option<Live>` | a `GL_TEXTURE_EXTERNAL_OES` texture, a `SurfaceTexture(texture)` with `setDefaultBufferSize(width, height)` and a `Surface` of it, kept as JNI globals; `None` with no GL context, no VM, a side of 0 or past 4096, or an exception (logged) |
+| `surface(live) -> Option<Global<Any>>` | a new global reference to the `Surface`, to hand to whatever draws |
+| `drop_live(live)` | releases the `Surface` and the `SurfaceTexture` and deletes the texture; a dropped or stale handle is ignored |
+
+A slot's `generation` goes up when it is dropped, and a handle is
+answered only while its generation is the slot's, so a dropped handle, also
+after its slot holds a new picture, has no surface and draws nothing.
+
+The session uses `Outside::lives()` only at context changes and draws: it
+attaches the `Lives` when it makes a context, detaches it before it
+destroys one, asks it for the frame's textures, and ends it when the
+activity is destroyed. `Lives::current` is set by those alone, so `live`
+answers only while a context is current; make the `Lives` before the first
+window. Each slot's texture is `attached: Option<GlTexture>`, and it is
+`Some` only while `current`: `live` and `attach` set it in the current
+context, `detach` clears it before the context goes, so no texture name
+outlives its context. A failed setup releases the `SurfaceTexture` and the
+`Surface` it made; a failed reattach is logged and leaves the picture
+drawing nothing until it is dropped. An app that lets go of its `Lives`
+without `end()` leaves each `SurfaceTexture` to the garbage collector.
+`Node::live(live, fit)` places it as `Node::picture` does, by the handle's
+size, and animates, so frames keep coming while one is on the page and the
+frame draws even when nothing changed. Before drawing, each live picture
+of the display list (`DisplayList::lives`) has `updateTexImage()` and
+`getTransformMatrix`, whose 2D part goes to the second program,
+`LIVE_FRAGMENT_SHADER`, as `u_s`, `u_t` and `u_offset`: a `samplerExternalOES`
+with the first program's rounding and colour. It is linked at the first
+live draw, and a switch between the programs ends a draw. A context going
+away detaches each `SurfaceTexture` (`detachFromGLContext`); a new one
+attaches it to a new texture, so the `Surface` lives on. The web and the
+software renderer draw nothing for one. Tests: the stand-in's trace from
+`-- tap Lights` on (`examples/android_ui/expected`): the external texture
+and its Java objects made, the second program linked and drawn with the
+stand-in's flipped matrix, touches on the picture, the picture detached and
+attached across a new context, and dropped with its slot made again while
+the page still shows the old handle, which draws nothing and whose second
+drop leaves the new picture's surface, and two fingers on it by their ids.
+Touches alone: `tests/ui_gestures.evg`; the software renderer:
+`examples/ui_native/pictures.evg`.
+
 ### What the GPU gets
 
 `Batch` is `vertices: Vec<Vertex>`, `indices: Vec<u16>` (two triangles a
@@ -1049,6 +1111,7 @@ and scissors offset to it, and touches taken back into it.
 | `listens() -> Vec<isize>` | descriptors the model listens to, asked after every update |
 | `faces(vm, env, activity) -> Vec<Loaded>` | the app's fonts, parsed, by `Face`; asked once, when the activity is made, before the session exists |
 | `heard(descriptor)` | one of them is readable; an update with no message |
+| `lives() -> Option<&mut Lives>` | the app's live pictures (Live pictures), or `None`, the default |
 | `destroyed()` | once, when the activity is destroyed, after the looper stops listening to its descriptors: undo what `created` set up (unregister, unbind, close) |
 
 Work runs in a `std::async::driven::Driven`: an `Executor` over an `Epoll`
@@ -1067,8 +1130,17 @@ frames, and the vsync after it finds no frame asked for.
 **Touch.** The input queue is attached to the main thread's looper, so events
 arrive through a door, not by polling; `preDispatch` first, every event
 finished. `DOWN`, `MOVE`, `UP`, `CANCEL`, and `POINTER_DOWN` and `POINTER_UP`
-with the pointer's index from the action, go to the stage's `Gestures`
-(Gestures, above); the first finger is index 0 while it is down. A hold's
+go to the stage's `Gestures` (Gestures, above) by pointer id
+(`AMotionEvent_getPointerId`), with the position of the action's index
+(`getAction() >> 8 & 0xff`) for a down or an up, and of every pointer for
+a move (`AMotionEvent_getPointerCount`). A second finger counts as one only
+for the press of the first; a touch target takes each finger on it. The
+platform's `input::pointers`, `input::pointer` and `input::x` and `y` check
+the index against the count, so a stale index is no pointer; like
+`input::action`, they are for motion events only, and the session checks
+`input::kind(event) == input::MOTION` before any of them. A hold's alarm is
+set for whichever finger's press is the first press, also a second finger
+beside a touch. A hold's
 deadline is an alarm in the `Driven` timer (`Driven::alarm`), and the session
 asks the recogniser for it whenever that wakes it. A drag's moves are kept
 until the frame, which sends the latest. A lost window or input queue cancels

@@ -20,6 +20,7 @@ use std::ui::native::software::render;
 use std::ui::paint::Paint;
 use std::ui::picture::Picture;
 use std::ui::line::Line;
+use std::ui::live::Live;
 
 type Html = Node<u8>;
 
@@ -68,6 +69,7 @@ fn traced(batch: &Batch, target: &Image) {
 		let texture = match draw.texture {
 			Atlas => "atlas".into_string(),
 			Picture(index) => "picture {index}",
+			Live(index) => "live {index}",
 		};
 		print(
 			"  {texture} clip {shown(draw.clip)} base {draw.base} first {draw.first} count {draw.count}\n"
@@ -167,4 +169,19 @@ fn main() {
 	screen.frame<u8>(&page, &mut faces);
 	print("a picture rounded by a clip directly around it, and one cut by its parent's clip\n");
 	traced(&screen.batch, &screen.picture());
+	let live = Html::live(Live { index: 0, generation: 0, width: 4, height: 4 }, Fit::Fill())
+		.height(8.0)
+		.width(8.0)
+		.background(Paint::Solid(Colour::BLACK));
+	let streamed = Screen::new(WIDTH, HEIGHT);
+	streamed.frame<u8>(&live, &mut faces);
+	let pixels = streamed.picture();
+	let lit = false;
+	for at in 0..8 * WIDTH * 4 {
+		lit = lit
+			|| at % (WIDTH * 4) < 32 && at % 4 != 3 && *pixels.bytes.try_index(at).unwrap() != 0;
+	}
+	print(
+		"a live leaf: {streamed.batch.draws.len} draws, the last live {streamed.batch.draws.last().texture is Live}, and the software renderer draws nothing for it: {!lit}\n"
+	);
 }

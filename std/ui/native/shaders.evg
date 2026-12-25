@@ -17,22 +17,46 @@ void main() \{
 }
 ";
 
-const FRAGMENT_SHADER = "#ifdef GL_FRAGMENT_PRECISION_HIGH
+const PRECISION = "#ifdef GL_FRAGMENT_PRECISION_HIGH
 precision highp float;
 #else
 precision mediump float;
 #endif
-uniform sampler2D u_texture;
-uniform float u_alpha_only;
-varying vec2 v_uv;
+";
+
+const MAIN = "varying vec2 v_uv;
 varying vec4 v_colour;
 varying vec2 v_local;
 varying vec3 v_shape;
 void main() \{
-    vec4 texel = texture2D(u_texture, v_uv);
-    texel = mix(texel, vec4(texel.a), u_alpha_only);
-    vec2 q = abs(v_local) - v_shape.xy + v_shape.z;
+";
+
+const SHAPED = "    vec2 q = abs(v_local) - v_shape.xy + v_shape.z;
     float distance = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - v_shape.z;
     gl_FragColor = v_colour * texel * clamp(0.5 - distance, 0.0, 1.0);
 }
 ";
+
+const FRAGMENT_SHADER = PRECISION
+	++ "uniform sampler2D u_texture;
+uniform float u_alpha_only;
+"
+	++ MAIN
+	++ "    vec4 texel = texture2D(u_texture, v_uv);
+    texel = mix(texel, vec4(texel.a), u_alpha_only);
+"
+	++ SHAPED;
+
+const LIVE_FRAGMENT_SHADER = "#extension GL_OES_EGL_image_external : require
+"
+	++ PRECISION
+	++ "uniform samplerExternalOES u_texture;
+uniform vec2 u_s;
+uniform vec2 u_t;
+uniform vec2 u_offset;
+"
+	++ MAIN
+	++ "    vec2 st = vec2(v_uv.x, 1.0 - v_uv.y);
+    vec4 texel = texture2D(u_texture, vec2(dot(u_s, st), dot(u_t, st)) + u_offset);
+"
+	++ SHAPED;

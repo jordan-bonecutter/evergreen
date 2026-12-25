@@ -19,16 +19,19 @@ use std::time::duration::Nanoseconds;
 use std::time::instant::Instant;
 use std::ui::android::asset::read;
 use std::ui::android::bitmap::decoded;
+use std::ui::android::lives::Lives;
 use std::ui::android::outside::Outside;
 use std::ui::android::say::say;
 use std::ui::align::Align;
 use std::ui::app::App;
 use std::ui::axis::Axis;
 use std::ui::drag::Drag;
+use std::ui::edges::Edges;
 use std::ui::event::Event;
 use std::ui::face::Face;
 use std::ui::fit::Fit;
 use std::ui::hex::hex;
+use std::ui::live::Live;
 use std::ui::motion::easing::Easing;
 use std::ui::motion::tween::Tween;
 use std::ui::native::loaded::Loaded;
@@ -51,13 +54,16 @@ type Fall = pattern {
 	Falling(Tween),
 };
 
-type Live = struct {
+type Running = struct {
 	board: Dashboard;
 	ticking: bool;
 	remote: bool;
 	stopped: bool;
 	fall: Fall;
 	art: Option<Picture>;
+	lives: Option<Lives>;
+	screen: Option<Live>;
+	reused: Option<Live>;
 };
 
 type Tick = struct {
@@ -132,11 +138,42 @@ fn phase(phase: Phase) -> str {
 	}
 }
 
+fn said(live: &Option<Live>) -> String {
+	if live is None {
+		return "none".into_string();
+	}
+	let made = *live.get();
+	"{made.index} of generation {made.generation}, {made.width} by {made.height}"
+}
+
+fn surfaced(lives: &Lives, live: &Option<Live>) -> bool {
+	live is Some && lives.surface(*live.get()) is Some
+}
+
 fn shown(value: f32) -> String {
 	"{value}"
 }
 
-impl Live {
+impl Running {
+	mut method& chose(tab: usize) {
+		if self.lives is None {
+			return;
+		}
+		let lives = &mut self.lives as Some;
+		if tab == 5 && self.screen is None {
+			self.screen = lives.live(64, 32);
+			print("live {said(&self.screen)}, a surface {surfaced(lives, &self.screen)}\n");
+		} else if tab != 5 && self.screen is Some && self.reused is None {
+			let dropped = *self.screen.get();
+			lives.drop_live(dropped);
+			self.reused = lives.live(64, 32);
+			lives.drop_live(dropped);
+			print(
+				"dropped; its surface {lives.surface(dropped) is Some}; then live {said(&self.reused)}, a surface {surfaced(lives, &self.reused)}, kept when the old handle is dropped again\n"
+			);
+		}
+	}
+
 	mut method& swiped(drag: Drag) {
 		print(
 			"swipe {phase(drag.phase)} at {shown(drag.x)} {shown(drag.y)} from {shown(drag.from_x)} {shown(drag.from_y)}\n"
@@ -166,10 +203,13 @@ impl Live {
 	}
 }
 
-impl App<Shown> for Live {
+impl App<Shown> for Running {
 	mut method& update(message: Shown, event: &Event) {
 		match message {
 			Board(inner) => {
+				if inner is Choose {
+					self.chose(inner as Choose);
+				}
 				self.board.update(inner, event);
 			}
 			Ticked => {
@@ -191,16 +231,48 @@ impl App<Shown> for Live {
 			Fell => {
 				self.fell(event.now);
 			}
+			Touched => {
+				if event.touch is Some {
+					let touch = *event.touch.get();
+					print(
+						"touch {phase(touch.phase)} of pointer {touch.pointer} at {shown(touch.x)} {shown(touch.y)}\n"
+					);
+				}
+			}
+			Clicked => {
+				print("clicked\n");
+			}
 		}
 	}
 
 	method& view() -> Node<Shown> {
-		page(&self.board, self.fall is Still, &self.art)
+		let board = page(&self.board, self.fall is Still, &self.art);
+		if self.screen is None {
+			return board;
+		}
+		let screen = Node<Shown>::live(*self.screen.get(), Fit::Fill())
+			.width(64.0)
+			.height(32.0)
+			.on_touch(Shown::Touched())
+			.on_click(Shown::Clicked())
+			.margin(Edges { top: 100.0, right: 0.0, bottom: 0.0, left: 100.0 });
+		Node<Shown>::stack(
+			Place { across: Align::Stretch(), down: Align::Stretch() },
+			Vec<Node<Shown>>::new()
+				.with(board)
+				.with(
+					Node<Shown>::stack(
+						Place { across: Align::Start(), down: Align::Start() },
+						Vec<Node<Shown>>::new().with(screen),
+					)
+				),
+		)
 	}
 }
 
-impl Outside<Tick> for Live {
+impl Outside<Tick> for Running {
 	mut method& created(vm: Vm, env: &const Env, activity: &const Local<Any>) {
+		self.lives = Option<Lives>::Some(Lives::new(Option<Vm>::Some(vm)));
 		self.art = art(env, activity, "art.png").map(Picture::new);
 		art(env, activity, "huge.png");
 	}
@@ -211,6 +283,13 @@ impl Outside<Tick> for Live {
 		}
 		self.ticking = true;
 		Option(Tick)::Some(Tick { wait: sleep(PERIOD) })
+	}
+
+	mut method& lives() -> Option<&mut Lives> {
+		match &mut self.lives {
+			Some(lives) => Option<&mut Lives>::Some(lives),
+			None => Option<&mut Lives>::None(),
+		}
 	}
 
 	method& listens() -> Vec<isize> {

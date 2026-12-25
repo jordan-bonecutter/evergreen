@@ -128,6 +128,8 @@ const struct import imports[] = {
 	{"AMotionEvent_getAction", uncalled},
 	{"AMotionEvent_getX", uncalled},
 	{"AMotionEvent_getY", uncalled},
+	{"AMotionEvent_getPointerCount", uncalled},
+	{"AMotionEvent_getPointerId", uncalled},
 	{"glEnable", uncalled},
 	{"glDisable", uncalled},
 	{"glBlendFunc", uncalled},

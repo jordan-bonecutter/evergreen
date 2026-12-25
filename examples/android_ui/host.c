@@ -24,8 +24,8 @@ struct activity {
 };
 
 struct motion {
-	int action;
-	float x, y;
+	int action, count, ids[2];
+	float x[2], y[2];
 };
 
 static void (*posted)(long, void *);
@@ -39,7 +39,7 @@ struct watch {
 };
 static struct watch watches[4];
 static int watch_count;
-static struct motion motions[32];
+static struct motion motions[64];
 static int motion_count, motion_next;
 static int density = 160;
 static char window, display, config, surface, context, choreographer, looper, queue, assets, configuration;
@@ -88,7 +88,10 @@ static void *create_window_surface(void *of, void *with, void *on, const int *at
 	return &surface;
 }
 
+static unsigned programs;
+
 static void *create_context(void *of, void *with, void *shared, const int *attributes) {
+	programs = 10;
 	say("context %d %d %d %d=%d\n", of == &display, with == &config, shared == 0, attributes[0], attributes[1]);
 	return &context;
 }
@@ -237,6 +240,16 @@ static const struct object class_class = {0, "java/lang/Class"};
 static const struct object options_class = {&class_class, "android/graphics/BitmapFactory$Options"};
 static const struct object field_class = {0, "java/lang/reflect/Field"};
 static const struct object ints_class = {0, "[I"};
+static const struct object images_class = {0, "android/graphics/SurfaceTexture"};
+static const struct object surface_class = {0, "android/view/Surface"};
+static const struct object float_buffer_class = {0, "java/nio/FloatBuffer"};
+static const struct object floats_class = {0, "[F"};
+static const struct object images_object = {&images_class};
+static const struct object surface_object = {&surface_class};
+static const struct object float_buffer_object = {&float_buffer_class};
+static const struct object floats_object = {&floats_class};
+static const float flipped[16] = {1, 0, 0, 0, 0, -1, 0, 0, 0, 0, 1, 0, 0, 1, 0, 1};
+static float matrix[16];
 static const struct object activity_object = {&activity_class};
 static const struct object assets_object = {&assets_class};
 static const struct object missing_object = {&missing_class, "java.io.FileNotFoundException: Inter-Regular.ttf"};
@@ -255,6 +268,18 @@ static const struct method methods[] = {
 	{&options_class, "<init>"},
 	{&class_class, "getField"},
 	{&field_class, "setBoolean"},
+	{&images_class, "<init>"},
+	{&images_class, "setDefaultBufferSize"},
+	{&images_class, "updateTexImage"},
+	{&images_class, "getTransformMatrix"},
+	{&images_class, "attachToGLContext"},
+	{&images_class, "detachFromGLContext"},
+	{&images_class, "release"},
+	{&surface_class, "<init>"},
+	{&surface_class, "release"},
+	{&float_buffer_class, "allocate"},
+	{&float_buffer_class, "array"},
+	{&float_buffer_class, "get"},
 };
 static const unsigned art[6] = {0xFFFF0000, 0xFF00FF00, 0xFF0000FF, 0x80FFFFFF, 0x00000000, 0xFF102030};
 static const unsigned char png[8] = {0x89, 'P', 'N', 'G', 13, 10, 26, 10};
@@ -320,7 +345,7 @@ static void no_reference(void *of, void *object) {
 }
 
 static const struct object *find_class(void *of, const char *name) {
-	const struct object *classes[] = {&bytes_class, &int_buffer_class, &factory_class, &options_class, &ints_class};
+	const struct object *classes[] = {&bytes_class, &int_buffer_class, &factory_class, &options_class, &ints_class, &images_class, &surface_class, &float_buffer_class};
 	for (unsigned i = 0; i < sizeof classes / sizeof classes[0]; i++)
 		if (same(name, classes[i]->text))
 			return classes[i];
@@ -385,6 +410,23 @@ static const struct object *call(void *of, const struct object *object, const st
 		out_height = length > (int)sizeof png ? 30000 : 2;
 		return bounds_only ? 0 : &bitmap_object;
 	}
+	if (method->class == &float_buffer_class) {
+		say("jni FloatBuffer.%s\n", method->name);
+		return same(method->name, "allocate") ? &float_buffer_object : &floats_object;
+	}
+	if (method->class == &images_class || method->class == &surface_class) {
+		if (same(method->name, "getTransformMatrix")) {
+			say("jni getTransformMatrix into %s\n", ((const struct object *)arguments[0])->class->text);
+			for (int at = 0; at < 16; at++)
+				matrix[at] = flipped[at];
+		} else if (same(method->name, "setDefaultBufferSize"))
+			say("jni setDefaultBufferSize %d %d\n", (int)arguments[0], (int)arguments[1]);
+		else if (same(method->name, "attachToGLContext"))
+			say("jni attachToGLContext %d\n", (int)arguments[0]);
+		else
+			say("jni %s.%s\n", method->class->text, method->name);
+		return 0;
+	}
 	if (same(method->name, "allocate")) {
 		int_buffer_object.length = (int)arguments[0];
 		say("jni %s.allocate %d\n", method->class->text, (int)int_buffer_object.length);
@@ -415,6 +457,11 @@ static const struct object *call(void *of, const struct object *object, const st
 	return 0;
 }
 
+static float call_float(void *of, const struct object *object, const struct method *method, const long *arguments) {
+	int at = (int)arguments[0];
+	return at >= 0 && at < 16 ? matrix[at] : -1;
+}
+
 static long call_int(void *of, const struct object *object, const struct method *method, const long *arguments) {
 	int value = same(method->name, "getWidth") ? 3 : same(method->name, "getHeight") ? 2 : 0;
 	say("jni %s %d\n", method->name, value);
@@ -422,6 +469,14 @@ static long call_int(void *of, const struct object *object, const struct method 
 }
 
 static const struct object *new_object(void *of, const struct object *class, const struct method *method, const long *arguments) {
+	if (class == &images_class) {
+		say("jni new %s %d\n", class->text, (int)arguments[0]);
+		return &images_object;
+	}
+	if (class == &surface_class) {
+		say("jni new %s of %s\n", class->text, ((const struct object *)arguments[0])->class->text);
+		return &surface_object;
+	}
 	say("jni new %s\n", class->text);
 	return &options_object;
 }
@@ -533,6 +588,7 @@ static void java(struct activity *activity) {
 	env_table[100] = int_field;
 	env_table[203] = int_region;
 	env_table[51] = call_int;
+	env_table[57] = call_float;
 	env_table[63] = call;
 	env_table[113] = method_id;
 	env_table[116] = call;
@@ -586,12 +642,20 @@ static int motion_action(struct motion *event) {
 	return event->action;
 }
 
-static float motion_x(struct motion *event, unsigned long pointer) {
-	return pointer == 0 ? event->x : -1;
+static unsigned long pointer_count(struct motion *event) {
+	return event->count;
 }
 
-static float motion_y(struct motion *event, unsigned long pointer) {
-	return pointer == 0 ? event->y : -1;
+static int pointer_id(struct motion *event, unsigned long index) {
+	return index < (unsigned long)event->count ? event->ids[index] : -1;
+}
+
+static float motion_x(struct motion *event, unsigned long index) {
+	return index < (unsigned long)event->count ? event->x[index] : -1;
+}
+
+static float motion_y(struct motion *event, unsigned long index) {
+	return index < (unsigned long)event->count ? event->y[index] : -1;
 }
 
 static void clear_color(float red, float green, float blue, float alpha) {
@@ -649,7 +713,7 @@ static void get_shader(unsigned shader, unsigned parameter, int *value) {
 
 static unsigned create_program(void) {
 	say("glCreateProgram\n");
-	return 10;
+	return programs++;
 }
 
 static void attach_shader(unsigned program, unsigned shader) {
@@ -784,6 +848,8 @@ const struct import imports[] = {
 	{"AMotionEvent_getAction", motion_action},
 	{"AMotionEvent_getX", motion_x},
 	{"AMotionEvent_getY", motion_y},
+	{"AMotionEvent_getPointerCount", pointer_count},
+	{"AMotionEvent_getPointerId", pointer_id},
 	{"glEnable", enable},
 	{"glDisable", disable},
 	{"glBlendFunc", blend_func},
@@ -840,8 +906,17 @@ static void pause(long nanoseconds) {
 	system_call(PPOLL, 0, 0, (long)&patience, 0);
 }
 
+static void fingers(int action, int count, int first, float first_x, float first_y, int second, float second_x, float second_y) {
+	if (motion_count < 64)
+		motions[motion_count++] = (struct motion){action, count, {first, second}, {first_x, second_x}, {first_y, second_y}};
+}
+
+static void finger(int action, int id, float x, float y) {
+	fingers(action, 1, id, x, y, 0, 0, 0);
+}
+
 static void tap(int action, float x, float y) {
-	motions[motion_count++] = (struct motion){action, x, y};
+	finger(action, 0, x, y);
 }
 
 int main(int argc, char **argv) {
@@ -934,8 +1009,8 @@ int main(int argc, char **argv) {
 	frame();
 	say("-- a second finger neither starts nor ends a swipe\n");
 	tap(DOWN, 400, 400);
-	tap(SECOND_DOWN, 400, 400);
-	tap(SECOND_UP, 400, 400);
+	fingers(SECOND_DOWN, 2, 0, 400, 400, 1, 400, 400);
+	fingers(SECOND_UP, 2, 0, 400, 400, 1, 400, 400);
 	tap(MOVE, 400, 403);
 	tap(MOVE, 420, 404);
 	tap(UP, 420, 404);
@@ -952,6 +1027,49 @@ int main(int argc, char **argv) {
 	tap(MOVE, 340, 400);
 	tap(CANCEL, 340, 400);
 	tap(UP, 340, 400);
+	listener(0, 1, listener_data);
+	frame();
+	say("-- tap Lights: a live picture of 64 by 32 on an external texture, drawn by the external program\n");
+	tap(DOWN, 430, 763);
+	tap(UP, 430, 763);
+	listener(0, 1, listener_data);
+	frame();
+	frame();
+	say("-- touch the live picture: a press, a move and a lift in its own units, and a tap that clicks nothing\n");
+	tap(DOWN, 110, 150);
+	tap(MOVE, 130, 160);
+	tap(UP, 131, 161);
+	tap(DOWN, 120, 150);
+	tap(UP, 120, 150);
+	listener(0, 1, listener_data);
+	frame();
+	say("-- a touch the window takes away is cancelled; the live picture comes back on the new context\n");
+	tap(DOWN, 110, 150);
+	listener(0, 1, listener_data);
+	callbacks.window_destroyed(&activity, &window);
+	callbacks.window_created(&activity, &window);
+	frame();
+	say("-- tap Maps: the live picture is dropped and its slot made again; the old handle draws nothing\n");
+	tap(DOWN, 50, 763);
+	tap(UP, 50, 763);
+	listener(0, 1, listener_data);
+	frame();
+	say("-- two fingers on the old picture, its handle dead but its node still touched: each pointer by its id in the node's units\n");
+	finger(DOWN, 2, 105, 145);
+	fingers(SECOND_DOWN, 2, 2, 105, 145, 5, 150, 165);
+	fingers(MOVE, 2, 2, 108, 148, 5, 152, 166);
+	fingers(SECOND_UP, 2, 2, 108, 148, 5, 153, 167);
+	finger(UP, 2, 109, 149);
+	listener(0, 1, listener_data);
+	frame();
+	say("-- a finger on the old picture, then a second one held on the board: that second finger's press is the first press, so it holds\n");
+	finger(DOWN, 0, 105, 145);
+	fingers(SECOND_DOWN, 2, 0, 105, 145, 1, 400, 400);
+	listener(0, 1, listener_data);
+	pause(400000000);
+	readable("tasks");
+	fingers(SECOND_UP, 2, 0, 105, 145, 1, 400, 400);
+	finger(UP, 0, 105, 145);
 	listener(0, 1, listener_data);
 	frame();
 	say("-- destroyed\n");

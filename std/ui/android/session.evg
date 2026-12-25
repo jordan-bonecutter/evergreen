@@ -20,6 +20,7 @@ use std::ui::android::say::say;
 use std::ui::app::App;
 use std::ui::event::Event;
 use std::ui::gles::area::Area;
+use std::ui::gles::external::External;
 use std::ui::native::stage::Stage;
 
 type Session<M: Copy, W: Future, A: App<M> + Outside<W>> = struct {
@@ -69,20 +70,35 @@ impl<M, W, A> Session<M, W, A> {
 			say("no surface\0");
 		} else {
 			self.stage.most = self.stage.most.min(self.drawing.get().renderer.most);
+			let lives = self.stage.app.lives();
+			if lives is Some {
+				lives.unwrap().attach();
+			}
 		}
 		self.ask(address);
 	}
 
 	mut method& close() {
 		if self.drawing is Some {
-			self.drawing.take().close(self.display);
+			let drawing = self.drawing.take();
+			let lives = self.stage.app.lives();
+			if lives is Some {
+				lives.unwrap().detach();
+			}
+			drawing.close(self.display);
 		}
 	}
 
 	mut method& window_destroyed(address: usize) {
 		self.close();
 		self.window = Option<Window>::None();
-		self.answer(self.stage.gestures.lose(), address);
+		self.lose(address);
+	}
+
+	mut method& lose(address: usize) {
+		if self.stage.lose() {
+			self.settle(address);
+		}
 	}
 
 	mut method& redraw(address: usize) {
@@ -125,8 +141,9 @@ impl<M, W, A> Session<M, W, A> {
 		if self.stage.layout.untold() {
 			say("no grow in a stack\0");
 		}
+		let externals = self.externals();
 		let drawing = self.drawing.get();
-		if !changed && !drawing.fresh {
+		if !changed && !drawing.fresh && self.stage.list.lives.len == 0 {
 			return;
 		}
 		if !drawing.show(
@@ -134,6 +151,7 @@ impl<M, W, A> Session<M, W, A> {
 			&self.stage.batch,
 			&mut self.stage.glyphs.atlas,
 			&self.stage.list.pictures,
+			&externals,
 			area,
 			height,
 		)
@@ -143,6 +161,14 @@ impl<M, W, A> Session<M, W, A> {
 		} else if width != window.width() || height != window.height() {
 			self.redraw(address);
 		}
+	}
+
+	mut method& externals() -> Vec<Option<External>> {
+		let lives = self.stage.app.lives();
+		if lives is None {
+			return Vec<Option<External>>::new();
+		}
+		lives.unwrap().externals(&self.stage.list.lives)
 	}
 
 	method& origin() -> (f32, f32) {
@@ -178,7 +204,7 @@ impl<M, W, A> Session<M, W, A> {
 		if self.queue is Some {
 			input::detach(self.queue.take());
 		}
-		self.answer(self.stage.gestures.lose(), address);
+		self.lose(address);
 	}
 
 	mut method& input(address: usize) {
@@ -202,26 +228,42 @@ impl<M, W, A> Session<M, W, A> {
 		let motion = input::motion(action);
 		let index = input::index(action);
 		let origin = self.origin();
-		let x = input::x(event) - origin.0;
-		let y = input::y(event) - origin.1;
-		if motion == input::DOWN {
-			self.answer(self.stage.gestures.lose(), address);
-			self.stage.press(0, x, y, Instant::now());
-			let due = self.stage.gestures.deadline();
-			if due is Some {
-				self.tasks.alarm(due.unwrap());
+		if motion == input::CANCEL {
+			self.lose(address);
+			return true;
+		}
+		if motion == input::MOVE {
+			for at in 0..input::pointers(event) {
+				let pointer = input::pointer(event, at);
+				if pointer is Some {
+					let x = input::x(event, at) - origin.0;
+					let y = input::y(event, at) - origin.1;
+					self.answer(self.stage.move(pointer.unwrap(), x, y), address);
+				}
 			}
-		} else if motion == input::POINTER_DOWN {
-			self.stage.gestures.another();
-		} else if motion == input::MOVE {
-			self.answer(self.stage.move(0, x, y), address);
 			if self.stage.gestures.moving() {
 				self.ask(address);
 			}
+			return true;
+		}
+		let pointer = input::pointer(event, index);
+		let x = input::x(event, index) - origin.0;
+		let y = input::y(event, index) - origin.1;
+		if pointer is None {
+			return true;
+		}
+		if motion == input::DOWN || motion == input::POINTER_DOWN {
+			if motion == input::DOWN {
+				self.lose(address);
+			}
+			let first = self.stage.gestures.first();
+			self.answer(self.stage.press(pointer.unwrap(), x, y, Instant::now()), address);
+			let due = self.stage.gestures.deadline();
+			if first && due is Some {
+				self.tasks.alarm(due.unwrap());
+			}
 		} else if motion == input::UP || motion == input::POINTER_UP {
-			self.answer(self.stage.lift(index, x, y), address);
-		} else if motion == input::CANCEL {
-			self.answer(self.stage.gestures.lose(), address);
+			self.answer(self.stage.lift(pointer.unwrap(), x, y), address);
 		}
 		true
 	}

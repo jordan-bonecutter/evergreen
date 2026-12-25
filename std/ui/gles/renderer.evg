@@ -6,10 +6,12 @@ use platform::gl_uniform::GlUniform;
 use platform::gles;
 use std::terminated::terminated;
 use std::ui::gles::area::Area;
+use std::ui::gles::external::External;
 use std::ui::native::atlas::Atlas;
 use std::ui::native::batch::Batch;
 use std::ui::native::draw::Draw;
 use std::ui::native::shaders::FRAGMENT_SHADER;
+use std::ui::native::shaders::LIVE_FRAGMENT_SHADER;
 use std::ui::native::shaders::VERTEX_SHADER;
 use std::ui::native::texture::Texture;
 use std::ui::native::textures::Textures;
@@ -20,7 +22,19 @@ use std::ui::picture::Picture;
 
 const STRIDE = 40;
 
+type Streaming = struct {
+	program: GlProgram;
+	viewport: GlUniform;
+	s: GlUniform;
+	t: GlUniform;
+	offset: GlUniform;
+};
+
 type Renderer = struct {
+	program: GlProgram;
+	streaming: Option<Streaming>;
+	tried: bool;
+	live_in_use: bool;
 	vertices: GlBuffer;
 	indices: GlBuffer;
 	atlas: GlTexture;
@@ -43,9 +57,9 @@ fn compiled(kind: u32, text: str) -> Option<GlShader> {
 	if status == 0 { Option<GlShader>::None() } else { Option<GlShader>::Some(shader) }
 }
 
-fn linked() -> Option<GlProgram> {
+fn linked(text: str) -> Option<GlProgram> {
 	let vertex = compiled(gles::VERTEX_SHADER, VERTEX_SHADER);
-	let fragment = compiled(gles::FRAGMENT_SHADER, FRAGMENT_SHADER);
+	let fragment = compiled(gles::FRAGMENT_SHADER, text);
 	if vertex is None || fragment is None {
 		return Option<GlProgram>::None();
 	}
@@ -93,7 +107,7 @@ fn sampled(filter: i32) {
 	gles::texture_parameter(gles::TEXTURE_2D, gles::WRAP_T, gles::CLAMP_TO_EDGE);
 }
 
-fn clipped(draw: &Draw, area: Area, window_height: usize) {
+fn drawn(draw: &Draw, area: Area, window_height: usize) {
 	let clip = draw.clip.rounded_out();
 	let bottom = area.y.into_i32_trunc() + clip.bottom().into_i32_trunc();
 	gles::scissor(
@@ -102,15 +116,41 @@ fn clipped(draw: &Draw, area: Area, window_height: usize) {
 		clip.width.into_i32_trunc(),
 		clip.height.into_i32_trunc(),
 	);
+	pointers(draw.base);
+	gles::draw_elements(
+		gles::TRIANGLES,
+		draw.count.into_i32_trunc(),
+		gles::UNSIGNED_SHORT,
+		2 * draw.first,
+	);
+}
+
+fn streaming() -> Option<Streaming> {
+	let program = linked(LIVE_FRAGMENT_SHADER);
+	if program is None {
+		return Option<Streaming>::None();
+	}
+	let made = program.unwrap();
+	Option<Streaming>::Some(Streaming {
+		program: made,
+		viewport: uniform(made, "u_viewport\0"),
+		s: uniform(made, "u_s\0"),
+		t: uniform(made, "u_t\0"),
+		offset: uniform(made, "u_offset\0"),
+	})
 }
 
 impl Renderer {
 	fn new(atlas: &mut Atlas) -> Option<Renderer> {
-		let program = linked();
+		let program = linked(FRAGMENT_SHADER);
 		if program is None {
 			return Option<Renderer>::None();
 		}
 		let renderer = Renderer {
+			program: program.unwrap(),
+			streaming: Option<Streaming>::None(),
+			tried: false,
+			live_in_use: false,
 			vertices: GlBuffer { name: 0 },
 			indices: GlBuffer { name: 0 },
 			atlas: GlTexture { name: 0 },
@@ -188,7 +228,7 @@ impl Renderer {
 
 	mut method& bind(texture: GlTexture) {
 		if texture.name != self.bound.name {
-			gles::bind_texture(texture);
+			gles::bind_texture(gles::TEXTURE_2D, texture);
 			self.bound = texture;
 		}
 	}
@@ -208,6 +248,9 @@ impl Renderer {
 				return Option<GlTexture>::Some(self.atlas);
 			}
 			Picture(index) => index,
+			Live(index) => {
+				return Option<GlTexture>::None();
+			}
 		};
 		let found = pictures.try_index(index);
 		if found is None {
@@ -242,6 +285,47 @@ impl Renderer {
 		Option<GlTexture>::Some(made)
 	}
 
+	mut method& plain() {
+		if self.live_in_use {
+			gles::use_program(self.program);
+			self.live_in_use = false;
+		}
+	}
+
+	mut method& stream(
+		draw: &Draw,
+		found: Option<&Option<External>>,
+		area: Area,
+		window_height: usize,
+	) {
+		if found is None {
+			return;
+		}
+		let shown = *found.unwrap();
+		if shown is None {
+			return;
+		}
+		if !self.tried {
+			self.streaming = streaming();
+			self.tried = true;
+		}
+		if self.streaming is None {
+			return;
+		}
+		let external = shown.unwrap();
+		let streaming = *self.streaming.get();
+		if !self.live_in_use {
+			gles::use_program(streaming.program);
+			gles::uniform_2f(streaming.viewport, area.width.into_f32(), area.height.into_f32());
+			self.live_in_use = true;
+		}
+		gles::uniform_2f(streaming.s, external.s.0, external.s.1);
+		gles::uniform_2f(streaming.t, external.t.0, external.t.1);
+		gles::uniform_2f(streaming.offset, external.offset.0, external.offset.1);
+		gles::bind_texture(gles::TEXTURE_EXTERNAL, external.texture);
+		drawn(draw, area, window_height);
+	}
+
 	mut method& sweep() {
 		self.textures.sweep(&mut self.gone);
 		for texture in self.gone.iter() {
@@ -257,10 +341,12 @@ impl Renderer {
 		batch: &Batch,
 		atlas: &mut Atlas,
 		pictures: &Vec<Picture>,
+		externals: &Vec<Option<External>>,
 		area: Area,
 		window_height: usize,
 	) {
 		self.upload(atlas);
+		self.plain();
 		gles::viewport(
 			area.x.into_i32_trunc(),
 			window_height.into_i32_trunc() - (area.y + area.height).into_i32_trunc(),
@@ -287,17 +373,15 @@ impl Renderer {
 		);
 		gles::enable(gles::SCISSOR_TEST);
 		for draw in batch.draws.iter() {
-			let texture = self.texture(draw.texture, pictures);
-			if texture is Some {
-				self.show(texture.unwrap());
-				clipped(draw, area, window_height);
-				pointers(draw.base);
-				gles::draw_elements(
-					gles::TRIANGLES,
-					draw.count.into_i32_trunc(),
-					gles::UNSIGNED_SHORT,
-					2 * draw.first,
-				);
+			if draw.texture is Live {
+				self.stream(draw, externals.try_index(draw.texture as Live), area, window_height);
+			} else {
+				let texture = self.texture(draw.texture, pictures);
+				if texture is Some {
+					self.plain();
+					self.show(texture.unwrap());
+					drawn(draw, area, window_height);
+				}
 			}
 		}
 		self.sweep();

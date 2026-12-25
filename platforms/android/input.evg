@@ -14,6 +14,7 @@ const MOVE: i32 = 2;
 const CANCEL: i32 = 3;
 const POINTER_DOWN: i32 = 5;
 const POINTER_UP: i32 = 6;
+const MOST_POINTERS: usize = 16;
 
 fn thread_looper() -> usize
 	by {trustme}
@@ -128,8 +129,8 @@ fn raw_x(event: usize, pointer: usize) -> f32
 		clobbers: CLOBBERED,
 	);
 
-fn x(event: InputEvent) -> f32 by {trustme} {
-	raw_x(event.address, 0)
+fn x(event: InputEvent, index: usize) -> f32 by {trustme} {
+	if index < pointers(event) { raw_x(event.address, index) } else { 0.0 }
 }
 
 fn raw_y(event: usize, pointer: usize) -> f32
@@ -140,6 +141,33 @@ fn raw_y(event: usize, pointer: usize) -> f32
 		clobbers: CLOBBERED,
 	);
 
-fn y(event: InputEvent) -> f32 by {trustme} {
-	raw_y(event.address, 0)
+fn y(event: InputEvent, index: usize) -> f32 by {trustme} {
+	if index < pointers(event) { raw_y(event.address, index) } else { 0.0 }
+}
+
+fn raw_pointers(event: usize) -> usize
+	= register_op(
+		foreign(imported("AMotionEvent_getPointerCount"), "w"),
+		operands: places("w"),
+		result: WORD,
+		clobbers: CLOBBERED,
+	);
+
+fn pointers(event: InputEvent) -> usize ensures result <= MOST_POINTERS by {trustme} {
+	raw_pointers(event.address).min(MOST_POINTERS)
+}
+
+fn raw_pointer(event: usize, index: usize) -> i32
+	= register_op(
+		foreign(imported("AMotionEvent_getPointerId"), "ww"),
+		operands: places("ww"),
+		result: WORD,
+		clobbers: CLOBBERED,
+	);
+
+fn pointer(event: InputEvent, index: usize) -> Option<usize> by {trustme} {
+	if index >= pointers(event) {
+		return Option<usize>::None();
+	}
+	Option<usize>::Some(raw_pointer(event.address, index).max(0).into_usize())
 }
