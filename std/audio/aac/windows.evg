@@ -1,0 +1,80 @@
+use std::trig::sin;
+
+const PI: f64 = 3.14159265358979324;
+
+fn bessel(x: f64) -> f64 {
+	let sum: f64 = 1.0;
+	let term: f64 = 1.0;
+	let half = x / 2.0;
+	for k in 1..60 {
+		let step = half / k.into_f64();
+		term = term * step * step;
+		sum = sum + term;
+	}
+	sum
+}
+
+type Windows = struct {
+	sine_long: Vec<f32>;
+	sine_short: Vec<f32>;
+	kbd_long: Vec<f32>;
+	kbd_short: Vec<f32>;
+} where {
+	fact sized = self.sine_long.len == 1024
+		&& self.sine_short.len == 128
+		&& self.kbd_long.len == 1024
+		&& self.kbd_short.len == 128;
+};
+
+fn kbd(alpha: f64, half: usize, out: &mut array(f32, 1024)) where half <= 1024 {
+	let weights: array(f64, 1025) = [0.0; 1025];
+	let total: f64 = 0.0;
+	let quarter = half.into_f64() / 2.0;
+	for n in 0..half + 1 {
+		let ratio = (n.into_f64() - quarter) / quarter;
+		let weight = bessel(PI * alpha * (1.0 - ratio * ratio).max(0.0).sqrt());
+		weights[n] = weight;
+		total = total + weight;
+	}
+	let running: f64 = 0.0;
+	for n in 0..half {
+		running = running + weights[n];
+		out[n] = (running / total).sqrt().into_f32();
+	}
+}
+
+impl Windows {
+	fn new() -> Windows {
+		let windows = Windows {
+			sine_long: Vec<f32>::filled(0.0, 1024),
+			sine_short: Vec<f32>::filled(0.0, 128),
+			kbd_long: Vec<f32>::filled(0.0, 1024),
+			kbd_short: Vec<f32>::filled(0.0, 128),
+		};
+		for n in 0..1024 {
+			windows.sine_long[n] = sin(PI / 2048.0 * (n.into_f64() + 0.5)).into_f32();
+		}
+		for n in 0..128 {
+			windows.sine_short[n] = sin(PI / 256.0 * (n.into_f64() + 0.5)).into_f32();
+		}
+		let long: array(f32, 1024) = [0.0; 1024];
+		kbd(4.0, 1024, &mut long);
+		for n in 0..1024 {
+			windows.kbd_long[n] = long[n];
+		}
+		let short: array(f32, 1024) = [0.0; 1024];
+		kbd(6.0, 128, &mut short);
+		for n in 0..128 {
+			windows.kbd_short[n] = short[n];
+		}
+		windows
+	}
+
+	method& long(kbd: bool, at: usize) -> f32 where at < 1024 {
+		if kbd { self.kbd_long[at] } else { self.sine_long[at] }
+	}
+
+	method& short(kbd: bool, at: usize) -> f32 where at < 128 {
+		if kbd { self.kbd_short[at] } else { self.sine_short[at] }
+	}
+}

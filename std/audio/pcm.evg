@@ -1,0 +1,37 @@
+type Pcm = struct {
+	bits: u64;
+	frames: Frames<i32>;
+} where {
+	fact deep = 1 <= self.bits && self.bits <= 32;
+};
+
+impl Pcm {
+	method& to_f32() -> Frames<f32> {
+		let one: u64 = 1;
+		let full: f64 = 1.0;
+		let scale = (full / (one << (self.bits - 1)).into_f64()).into_f32();
+		let samples = Vec<f32>::new();
+		for at in 0..self.frames.samples.len {
+			samples.push(self.frames.samples[at].into_f32() * scale);
+		}
+		Frames<f32>::interleaved(samples, self.frames.channels, self.frames.rate).expect(
+			"a conversion gives whole frames"
+		)
+	}
+
+	method& to_i16() -> Frames<i16> {
+		let samples = Vec<i16>::new();
+		for at in 0..self.frames.samples.len {
+			let sample = self.frames.samples[at];
+			let moved = if self.bits >= 16 {
+				sample >> (self.bits - 16).into_i32()
+			} else {
+				sample << (16 - self.bits).into_i32()
+			};
+			samples.push(moved.max(-32768).min(32767).into_i16());
+		}
+		Frames<i16>::interleaved(samples, self.frames.channels, self.frames.rate).expect(
+			"a conversion gives whole frames"
+		)
+	}
+}

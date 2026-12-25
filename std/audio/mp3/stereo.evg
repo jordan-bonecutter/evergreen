@@ -1,0 +1,168 @@
+const HALF_ROOT: f32 = 0.70710678118654752;
+
+fn mid_side(left: &mut Lines, right: &mut Lines, from: usize, to: usize, scaled: bool) {
+	for at in from..to.min(576) {
+		let a = left.values[at];
+		let b = right.values[at];
+		if scaled {
+			left.values[at] = (a + b) * HALF_ROOT;
+			right.values[at] = (a - b) * HALF_ROOT;
+		} else {
+			left.values[at] = a + b;
+			right.values[at] = a - b;
+		}
+	}
+}
+
+fn silent(right: &Lines, from: usize, to: usize) -> bool {
+	for at in from..to.min(576) {
+		if right.values[at] != 0.0 {
+			return false;
+		}
+	}
+	true
+}
+
+fn intensity_band(
+	left: &mut Lines,
+	right: &mut Lines,
+	from: usize,
+	to: usize,
+	toward_left: f32,
+	toward_right: f32,
+) {
+	for at in from..to.min(576) {
+		let value = left.values[at];
+		left.values[at] = value * toward_left;
+		right.values[at] = value * toward_right;
+	}
+}
+
+type Stereo = struct {
+	mid_side: bool;
+	lsf: bool;
+	rate: usize;
+} where {
+	fact rated = self.rate < 9;
+};
+
+impl Stereo {
+	method& band(
+		left: &mut Lines,
+		right: &mut Lines,
+		from: usize,
+		to: usize,
+		factor: i32,
+		illegal: bool,
+		tables: &Tables,
+		compress: usize,
+	) {
+		let most: i32 = if self.lsf { 32 } else { 7 };
+		if factor < 0 || factor >= most || illegal {
+			if self.mid_side {
+				mid_side(left, right, from, to, true);
+			}
+			return;
+		}
+		let position = factor.into_usize().min(31);
+		if self.lsf {
+			let base = (compress & 1) * 64;
+			intensity_band(
+				left,
+				right,
+				from,
+				to,
+				tables.lsf_intensity[base + position],
+				tables.lsf_intensity[base + 32 + position],
+			);
+		} else {
+			let place = position.min(6);
+			intensity_band(
+				left,
+				right,
+				from,
+				to,
+				tables.intensity[place],
+				tables.intensity[7 + place],
+			);
+		}
+	}
+
+	method& apply(
+		left: &mut Lines,
+		right: &mut Lines,
+		granule: &Granule,
+		scales: &Scales,
+		tables: &Tables,
+	) {
+		let position: usize = 576;
+		let short_start = granule.short_start();
+		let long_end = granule.long_end(self.rate).min(22);
+		let found: array(bool, 3) = [false; 3];
+		let whole = (13 - short_start.min(13)) * 3 + long_end;
+		let factor = whole - whole.min(3);
+		let band: usize = 13;
+		while band > short_start {
+			band -= 1;
+			if band != 11 {
+				factor = factor - factor.min(3);
+			}
+			let length = short_band(self.rate, band.min(12));
+			for turn in 0..3 {
+				let window = 2 - turn;
+				let from = position - position.min(length);
+				position = from;
+				let to = from + length;
+				let index = factor + window;
+				if !found[window] && silent(right, from, to) {
+					self.band(
+						left,
+						right,
+						from,
+						to,
+						scales.factors[index.min(39)],
+						illegal(scales, index),
+						tables,
+						granule.compress,
+					);
+				} else {
+					found[window] = true;
+					if self.mid_side {
+						mid_side(left, right, from, to, true);
+					}
+				}
+			}
+		}
+		let seen = found[0] || found[1] || found[2];
+		let long = long_end;
+		while long > 0 {
+			long -= 1;
+			let length = long_band(self.rate, long.min(21));
+			let from = position - position.min(length);
+			position = from;
+			let to = from + length;
+			if !seen && silent(right, from, to) {
+				let index: usize = if long == 21 { 20 } else { long };
+				self.band(
+					left,
+					right,
+					from,
+					to,
+					scales.factors[index.min(39)],
+					illegal(scales, index),
+					tables,
+					granule.compress,
+				);
+			} else {
+				seen = true;
+				if self.mid_side {
+					mid_side(left, right, from, to, true);
+				}
+			}
+		}
+	}
+}
+
+fn illegal(scales: &Scales, index: usize) -> bool {
+	index < 64 && (scales.illegal >> index.into_u64()) & 1 == 1
+}

@@ -1,0 +1,144 @@
+use std::audio::Bits;
+
+const COEFFICIENTS: array(f32, 36) = [
+	0.0, -0.43388373, 0.64278758, 0.34202015,
+	0.0, -0.43388373, -0.78183150, -0.97492790, 0.98480773, 0.86602539, 0.64278758, 0.34202015,
+	0.0, -0.20791170, -0.40673664, -0.58778524, 0.67369562, 0.52643216, 0.36124167, 0.18374951,
+	0.0, -0.20791170, -0.40673664, -0.58778524, -0.74314481, -0.86602539, -0.95105654, -0.99452192,
+	0.99573416, 0.96182561, 0.89516330, 0.79801720, 0.67369562, 0.52643216, 0.36124167, 0.18374951,
+];
+
+type Tns = struct {
+	filters: array(usize, 8);
+	lengths: array(usize, 32);
+	orders: array(usize, 32);
+	downward: array(bool, 32);
+	coefficients: Vec<f32>;
+} where {
+	fact sized = self.coefficients.len == 1024;
+};
+
+fn coefficient(compress: bool, resolution: bool, index: u32) -> f32 {
+	let table = COEFFICIENTS;
+	let at = index.into_usize();
+	if compress && !resolution {
+		table[at.min(3)]
+	} else if compress {
+		table[12 + at.min(7)]
+	} else if !resolution {
+		table[4 + at.min(7)]
+	} else {
+		table[20 + at.min(15)]
+	}
+}
+
+impl Tns {
+	fn empty() -> Tns {
+		Tns {
+			filters: [0; 8],
+			lengths: [0; 32],
+			orders: [0; 32],
+			downward: [false; 32],
+			coefficients: Vec<f32>::filled(0.0, 1024),
+		}
+	}
+
+	fn parse(bits: &mut Bits, short: bool) -> Option(Tns) {
+		let tns = Tns::empty();
+		let windows: usize = if short { 8 } else { 1 };
+		let most: usize = if short { 7 } else { 12 };
+		for window in 0..windows {
+			let count = bits.read(if short { 1 } else { 2 }).into_usize().min(3);
+			tns.filters[window.min(7)] = count;
+			if count > 0 {
+				let resolution = bits.flag();
+				for filter in 0..count {
+					let slot = window.min(7) * 4 + filter;
+					tns.lengths[slot] = bits.read(if short { 4 } else { 6 }).into_usize();
+					let order = bits.read(if short { 3 } else { 5 }).into_usize();
+					if order > most {
+						return Option(Tns)::None();
+					}
+					tns.orders[slot] = order;
+					if order > 0 {
+						tns.downward[slot] = bits.flag();
+						let compress = bits.flag();
+						let width: u64 = (if resolution { 4 } else { 3 })
+							- if compress { 1 } else { 0 };
+						for at in 0..order {
+							tns.coefficients[slot * 32 + at.min(31)] = coefficient(
+								compress,
+								resolution,
+								bits.read(width.min(4)),
+							);
+						}
+					}
+				}
+			}
+		}
+		Option(Tns)::Some(tns)
+	}
+
+	method& apply(spectrum: &mut Coefficients, info: &Info, rate: usize) where rate < 13 {
+		let limit = tns_bands(rate, info.short()).min(info.bands);
+		for window in 0..info.windows() {
+			let bottom = info.total;
+			for filter in 0..self.filters[window].min(3) {
+				let slot = window * 4 + filter;
+				let top = bottom;
+				bottom = top - top.min(self.lengths[slot]);
+				let order = self.orders[slot].min(31);
+				if order > 0 {
+					let lpc: array(f32, 32) = [0.0; 32];
+					for i in 0..order {
+						let reflection = 0.0 - self.coefficients[slot * 32 + i];
+						lpc[i] = reflection;
+						for j in 0..(i + 1) / 2 {
+							let f = lpc[j];
+							let b = lpc[i - 1 - j];
+							lpc[j] = f + reflection * b;
+							lpc[i - 1 - j] = b + reflection * f;
+						}
+					}
+					let start = info.offsets[bottom.min(limit).min(63)];
+					let end = info.offsets[top.min(limit).min(63)];
+					if end > start {
+						filter_run(
+							spectrum,
+							window * 128,
+							start,
+							end,
+							order,
+							&lpc,
+							self.downward[slot],
+						);
+					}
+				}
+			}
+		}
+	}
+}
+
+fn filter_run(
+	spectrum: &mut Coefficients,
+	base: usize,
+	start: usize,
+	end: usize,
+	order: usize,
+	lpc: &array(f32, 32),
+	downward: bool,
+) {
+	if base > 1024 || end > 1024 - base || start >= end {
+		return;
+	}
+	let size = end - start;
+	for m in 0..size {
+		let at = if downward { base + end - 1 - m } else { base + start + m };
+		let value = spectrum.values[at & 1023];
+		for i in 1..m.min(order).min(32) + 1 {
+			let other = if downward { at + i } else { at - at.min(i) };
+			value = value - spectrum.values[other & 1023] * lpc[i - 1];
+		}
+		spectrum.values[at & 1023] = value;
+	}
+}

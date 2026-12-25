@@ -1,0 +1,44 @@
+type Crc = struct {
+	eight: Vec<u8>;
+	sixteen: Vec<u16>;
+} where {
+	fact tabled = self.eight.len == 256 && self.sixteen.len == 256;
+};
+
+impl Crc {
+	fn new() -> Crc {
+		let eight = Vec<u8>::new();
+		let sixteen = Vec<u16>::new();
+		for value in 0..256 {
+			let small = value.into_u8_trunc();
+			let wide = (value << 8).into_u16_trunc();
+			for step in 0..8 {
+				small = if small & 0x80 != 0 { (small << 1) ^ 0x07 } else { small << 1 };
+				wide = if wide & 0x8000 != 0 { (wide << 1) ^ 0x8005 } else { wide << 1 };
+			}
+			eight.push(small);
+			sixteen.push(wide);
+		}
+		if eight.len != 256 || sixteen.len != 256 {
+			panic("a CRC table has 256 entries");
+		}
+		Crc { eight: eight, sixteen: sixteen }
+	}
+
+	method& eight_of(bytes: str) -> u8 {
+		let crc: u8 = 0;
+		for at in 0..bytes.len {
+			crc = self.eight[(crc ^ bytes.data[at]).into_usize()];
+		}
+		crc
+	}
+
+	method& sixteen_of(bytes: str) -> u16 {
+		let crc: u16 = 0;
+		for at in 0..bytes.len {
+			let top = ((crc >> 8) ^ bytes.data[at].into_u16()) & 0xFF;
+			crc = (crc << 8) ^ self.sixteen[top.into_usize()];
+		}
+		crc
+	}
+}

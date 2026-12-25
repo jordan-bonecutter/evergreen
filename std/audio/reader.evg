@@ -1,0 +1,76 @@
+type Reader = struct {
+	data: str;
+	at: usize;
+	short: bool;
+} where {
+	fact inside = self.at <= self.data.len;
+};
+
+impl Reader {
+	fn over(data: str) -> Reader {
+		Reader { data: data, at: 0, short: false }
+	}
+
+	mut method& byte() -> u8 {
+		if self.at >= self.data.len {
+			self.short = true;
+			return 0;
+		}
+		let value = self.data.data[self.at];
+		self.at += 1;
+		value
+	}
+
+	mut method& u16_le() -> u16 {
+		let low = self.byte().into_u16();
+		low | (self.byte().into_u16() << 8)
+	}
+
+	mut method& u32_le() -> u32 {
+		let low = self.u16_le().into_u32();
+		low | (self.u16_le().into_u32() << 16)
+	}
+
+	mut method& u16_be() -> u16 {
+		let high = self.byte().into_u16();
+		(high << 8) | self.byte().into_u16()
+	}
+
+	mut method& u32_be() -> u32 {
+		let high = self.u16_be().into_u32();
+		(high << 16) | self.u16_be().into_u32()
+	}
+
+	mut method& u64_be() -> u64 {
+		let high = self.u32_be().into_u64();
+		(high << 32) | self.u32_be().into_u64()
+	}
+
+	mut method& skip(count: usize) {
+		if count > self.data.len - self.at {
+			self.short = true;
+			self.at = self.data.len;
+			return;
+		}
+		self.at += count;
+	}
+
+	mut method& take(count: usize) -> str ensures result.len <= count {
+		if count > self.data.len - self.at {
+			self.short = true;
+			self.at = self.data.len;
+			return "";
+		}
+		let from = self.at;
+		self.at += count;
+		self.data.slice(from, from + count)
+	}
+
+	method& rest() -> str ensures result.len == self.data.len - self.at {
+		self.data.after(self.at)
+	}
+
+	method& left() -> usize ensures result == self.data.len - self.at {
+		self.data.len - self.at
+	}
+}

@@ -1,0 +1,46 @@
+use std::audio::Bits;
+
+type Pulses = struct {
+	count: usize;
+	positions: array(usize, 4);
+	amplitudes: array(i32, 4);
+};
+
+impl Pulses {
+	fn parse(bits: &mut Bits, info: &Info) -> Option(Pulses) {
+		let pulses = Pulses { count: 0, positions: [0; 4], amplitudes: [0; 4] };
+		if !bits.flag() {
+			return Option(Pulses)::Some(pulses);
+		}
+		if info.short() {
+			return Option(Pulses)::None();
+		}
+		pulses.count = (bits.read(2) & 3).into_usize() + 1;
+		let start = bits.read(6).into_usize();
+		if start >= info.total {
+			return Option(Pulses)::None();
+		}
+		let position = info.offsets[start.min(63)];
+		for at in 0..pulses.count {
+			position += bits.read(5).into_usize();
+			if position > 1023 {
+				return Option(Pulses)::None();
+			}
+			pulses.positions[at] = position;
+			pulses.amplitudes[at] = bits.read(4).into_i32_bits();
+		}
+		Option(Pulses)::Some(pulses)
+	}
+
+	method& apply(quantized: &mut Quantized) {
+		for at in 0..self.count.min(4) {
+			let place = self.positions[at].min(1023);
+			let value = quantized.values[place];
+			quantized.values[place] = if value > 0 {
+				value + self.amplitudes[at]
+			} else {
+				value - self.amplitudes[at]
+			};
+		}
+	}
+}

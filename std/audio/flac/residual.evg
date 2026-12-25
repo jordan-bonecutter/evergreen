@@ -1,0 +1,39 @@
+use std::audio::Bits;
+
+fn residual(bits: &mut Bits, planes: &mut Planes, channel: usize, order: usize) -> bool
+	where channel < planes.count
+{
+	let method = bits.read(2);
+	if method > 1 {
+		return false;
+	}
+	let width: u64 = if method == 0 { 4 } else { 5 };
+	let escape: u32 = if method == 0 { 15 } else { 31 };
+	let partition_order = bits.read(4);
+	let size = planes.size;
+	let per = size >> partition_order.into_usize();
+	if per << partition_order.into_usize() != size || per < order {
+		return false;
+	}
+	let start = order;
+	for partition in 0..(1 << partition_order.into_usize()) {
+		let end = ((partition + 1) * per).min(size);
+		let parameter = bits.read(width);
+		if parameter == escape {
+			let raw = bits.read(5).into_u64().min(31);
+			for index in start..end {
+				planes.samples[planes.at(channel, index)] = bits.signed(raw).into_i64();
+			}
+		} else {
+			let shift = parameter.into_u64().min(31);
+			for index in start..end {
+				let high = bits.unary().into_u64();
+				let folded = (high << shift) | bits.read(shift).into_u64();
+				planes.samples[planes.at(channel, index)] = (folded >> 1).into_i64_bits()
+					^ (0 - (folded & 1).into_i64());
+			}
+		}
+		start = end;
+	}
+	true
+}

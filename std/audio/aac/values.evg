@@ -1,0 +1,89 @@
+use std::audio::Bits;
+use std::audio::Codebook;
+
+fn signed_value(bits: &mut Bits, magnitude: i32) -> i32 {
+	if magnitude == 0 {
+		return 0;
+	}
+	if bits.flag() { 0 - magnitude } else { magnitude }
+}
+
+fn escaped(bits: &mut Bits, value: i32) -> Option(i32) {
+	if value != 16 {
+		return Option(i32)::Some(value);
+	}
+	let ones: u64 = 0;
+	while bits.flag() {
+		ones += 1;
+		if ones > 8 {
+			return Option(i32)::None();
+		}
+	}
+	let width = ones.min(8) + 4;
+	let extra = bits.read(width).into_i32_bits();
+	Option(i32)::Some((1 << width.into_i32()) + extra)
+}
+
+fn values(
+	bits: &mut Bits,
+	book: &Codebook,
+	kind: u8,
+	out: &mut Quantized,
+	start: usize,
+	width: usize,
+) -> bool
+	where start <= 1024 && width <= 1024 - start
+{
+	let line = start;
+	let end = start + width;
+	if kind <= 4 {
+		while line < end && end - line >= 4 {
+			let index = book.decode(bits).into_i32();
+			let digits: array(i32, 4) = [index / 27, (index / 9) % 3, (index / 3) % 3, index % 3];
+			for k in 0..4 {
+				out.values[line + k] = if kind <= 2 { digits[k] - 1 } else { digits[k] };
+			}
+			if kind > 2 {
+				for k in 0..4 {
+					out.values[line + k] = signed_value(bits, out.values[line + k]);
+				}
+			}
+			line += 4;
+		}
+		return true;
+	}
+	let modulus: i32 = if kind <= 6 {
+		9
+	} else if kind <= 8 {
+		8
+	} else if kind <= 10 {
+		13
+	} else {
+		17
+	};
+	while line < end && end - line >= 2 {
+		let index = book.decode(bits).into_i32();
+		let first = index / modulus;
+		let second = index % modulus;
+		if kind <= 6 {
+			out.values[line] = first - 4;
+			out.values[line + 1] = second - 4;
+		} else {
+			let a = signed_value(bits, first);
+			let b = signed_value(bits, second);
+			if kind == ESCAPE {
+				let x = escaped(bits, first);
+				let y = escaped(bits, second);
+				if x is None || y is None {
+					return false;
+				}
+				a = if a < 0 { 0 - (x as Some) } else { (x as Some) };
+				b = if b < 0 { 0 - (y as Some) } else { (y as Some) };
+			}
+			out.values[line] = a;
+			out.values[line + 1] = b;
+		}
+		line += 2;
+	}
+	true
+}

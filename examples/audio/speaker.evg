@@ -1,0 +1,58 @@
+use std::audio::Channels;
+use std::audio::Frames;
+use std::audio::Rate;
+use std::audio::pulse::playback::Playback;
+use std::result::Result;
+use std::trig::sin;
+
+fn tone(seconds: usize, hertz: f64) -> Frames<f32> {
+	let rate = Rate::DVD;
+	let count = seconds * 48000;
+	let tone = Frames<f32>::silent(Channels::STEREO, rate, count);
+	for frame in 0..tone.count {
+		let value = (0.2
+			* sin(6.28318530717958648 * hertz * frame.into_f64() / 48000.0)).into_f32();
+		tone.put(frame, 0, value);
+		tone.put(frame, 1, value);
+	}
+	tone
+}
+
+fn play(name: str, audio: Frames<f32>, muted: bool) -> Result<(), String> {
+	let channels = audio.channels;
+	let rate = audio.rate;
+	let opened = Playback::open(name, channels, rate, muted);
+	if opened is Err {
+		return Result<(), String>::Err(opened.error());
+	}
+	let stream = opened.unwrap();
+	let pcm = audio.to_i16();
+	let step = rate.hertz.into_usize() / 10;
+	let at: usize = 0;
+	let measured = false;
+	while at < pcm.count {
+		let end = (at + step).min(pcm.count);
+		let piece = Vec<i16>::new();
+		for frame in at..end {
+			for channel in 0..pcm.channels.count {
+				piece.push(*pcm.sample(frame, channel));
+			}
+		}
+		let chunk = Frames<i16>::interleaved(piece, channels, rate).expect("whole frames");
+		let written = stream.write(&chunk);
+		if written is Err {
+			return written;
+		}
+		at = end;
+		if !measured && at >= rate.hertz.into_usize() / 2 {
+			let latency = stream.latency();
+			if latency is Ok {
+				print(
+					"latency with the server's default buffering: {latency.unwrap() / 1000} ms\n"
+				);
+			}
+			measured = true;
+		}
+	}
+	stream.drain()
+}

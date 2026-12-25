@@ -1,0 +1,121 @@
+type Bits = struct {
+	data: str;
+	next: usize;
+	word: u64;
+	count: u64;
+	padding: u64;
+};
+
+impl Bits {
+	fn over(data: str) -> Bits {
+		Bits { data: data, next: 0, word: 0, count: 0, padding: 0 }
+	}
+
+	mut method& fill() ensures self.count >= 57 {
+		while self.count <= 56 {
+			let byte: u64 = 0;
+			let at = self.next;
+			if at < self.data.len {
+				byte = self.data.data[at].into_u64();
+				self.next = at + 1;
+			} else {
+				self.padding += 8;
+			}
+			self.word = self.word | (byte << (56 - self.count));
+			self.count += 8;
+		}
+	}
+
+	mut method& read(count: u64) -> u32 where count <= 32 {
+		if count == 0 {
+			return 0;
+		}
+		if self.count < count {
+			self.fill();
+		}
+		let value = (self.word >> (64 - count)).into_u32_trunc();
+		self.word = self.word << count;
+		self.count -= count;
+		value
+	}
+
+	mut method& peek(count: u64) -> u32 where 1 <= count && count <= 32 {
+		if self.count < count {
+			self.fill();
+		}
+		(self.word >> (64 - count)).into_u32_trunc()
+	}
+
+	mut method& skip(count: u64) where count <= 32 {
+		if self.count < count {
+			self.fill();
+		}
+		self.word = self.word << count;
+		self.count -= count;
+	}
+
+	mut method& read_long(count: u64) -> u64 where count <= 64 {
+		if count <= 32 {
+			return self.read(count).into_u64();
+		}
+		let high = self.read(count - 32).into_u64();
+		(high << 32) | self.read(32).into_u64()
+	}
+
+	mut method& signed(count: u64) -> i32 where count <= 32 {
+		if count == 0 {
+			return 0;
+		}
+		let unused = (32 - count).into_i32();
+		(self.read(count) << unused.into_u32()).into_i32_bits() >> unused
+	}
+
+	mut method& flag() -> bool {
+		self.read(1) == 1
+	}
+
+	mut method& unary() -> u32 {
+		let zeros: u32 = 0;
+		while zeros < 0x100000 {
+			if self.count < 64 {
+				self.fill();
+			}
+			if self.word != 0 {
+				let leading = self.word.leading_zeros();
+				self.word = self.word << leading << 1;
+				self.count -= leading + 1;
+				return zeros + leading.into_u32_trunc();
+			}
+			if self.is_overrun() {
+				return zeros;
+			}
+			zeros += self.count.into_u32_trunc();
+			self.word = 0;
+			self.count = 0;
+		}
+		zeros
+	}
+
+	mut method& align() {
+		self.read(self.count % 8);
+	}
+
+	method& consumed() -> u64 {
+		self.next.into_u64() * 8 + self.padding - self.count
+	}
+
+	fn from_bit(data: str, bit: u64) -> Bits {
+		let byte = (bit / 8).into_usize_trunc().min(data.len);
+		let bits = Bits::over(data.after(byte));
+		bits.read(bit % 8);
+		bits
+	}
+
+	method& position() -> usize {
+		((self.next.into_u64() * 8 + self.padding - self.count) / 8).into_usize_trunc()
+	}
+
+	method& is_overrun() -> bool {
+		self.count < self.padding
+	}
+}

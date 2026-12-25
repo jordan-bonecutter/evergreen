@@ -1,0 +1,132 @@
+use std::audio::Bits;
+
+const BOOKS: array(u8, 32) = [
+	0, 1, 2, 3, 0, 4, 5, 6, 7, 8, 9, 10, 11, 12, 0, 13,
+	14, 14, 14, 14, 14, 14, 14, 14, 15, 15, 15, 15, 15, 15, 15, 15,
+];
+const LINBITS: array(u64, 32) = [
+	0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+	1, 2, 3, 4, 6, 8, 10, 13, 4, 5, 6, 7, 8, 9, 11, 13,
+];
+const PRETAB: array(i32, 22) = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 3, 3, 3, 2, 0];
+
+fn exponents(granule: &Granule, scales: &Scales, rate: usize) -> array(i32, 576) where rate < 9 {
+	let out: array(i32, 576) = [0; 576];
+	let gain = granule.gain - 210;
+	let shift: i32 = if granule.scale { 2 } else { 1 };
+	let pretab = PRETAB;
+	let line: usize = 0;
+	let long_end = granule.long_end(rate).min(22);
+	for band in 0..long_end {
+		let pre = if scales.preflag { pretab[band] } else { 0 };
+		let value = gain - ((scales.factors[band] + pre) << shift);
+		for step in 0..long_band(rate, band) {
+			if line < 576 {
+				out[line] = value;
+			}
+			line += 1;
+		}
+	}
+	let factor = long_end;
+	for band in granule.short_start()..13 {
+		for window in 0..3 {
+			let gained = gain - (granule.subblock[window] << 3);
+			let value = gained - ((scales.factors[factor.min(39)]) << shift);
+			factor += 1;
+			for step in 0..short_band(rate, band) {
+				if line < 576 {
+					out[line] = value;
+				}
+				line += 1;
+			}
+		}
+	}
+	out
+}
+
+fn magnitude(tables: &Tables, value: u32, exponent: i32) -> f32 {
+	let power = tables.powers[value.into_usize().min(POWERS - 1)];
+	let at = (exponent.into_i64() + GAIN_OFFSET).max(0).min(511).into_usize();
+	power * tables.gains[at]
+}
+
+fn signed(bits: &mut Bits, value: f32) -> f32 {
+	if bits.flag() { value.neg() } else { value }
+}
+
+fn spectrum(
+	bits: &mut Bits,
+	limit: u64,
+	granule: &Granule,
+	exponents: &array(i32, 576),
+	tables: &Tables,
+	out: &mut Lines,
+) -> usize {
+	let books = BOOKS;
+	let linbits = LINBITS;
+	let line: usize = 0;
+	let start: usize = 0;
+	for region in 0..3 {
+		let end = granule.regions[region].min(576);
+		let select = granule.tables[region].min(31);
+		let index = books[select].into_usize();
+		let extra = linbits[select];
+		let found = tables.books.try_index(index.max(1) - 1);
+		if index == 0 || found is None {
+			while line < end && end - line >= 2 {
+				out.values[line] = 0.0;
+				out.values[line + 1] = 0.0;
+				line += 2;
+			}
+		} else {
+			let book = (found as Some);
+			while line < end && end - line >= 2 && bits.consumed() < limit {
+				let symbol = book.decode(bits);
+				let x = (symbol >> 4).into_u32();
+				let y = (symbol & 15).into_u32();
+				let exponent = exponents[line];
+				out.values[line] = pair_value(bits, tables, x, extra, exponent);
+				out.values[line + 1] = pair_value(bits, tables, y, extra, exponent);
+				line += 2;
+			}
+		}
+		start = end;
+	}
+	let quad = tables.books.try_index(if granule.quads { 16 } else { 15 });
+	if quad is Some {
+		let book = (quad as Some);
+		while line < 573 && bits.consumed() < limit {
+			let code = book.decode(bits).into_u32();
+			for k in 0..4 {
+				let place = line + k;
+				let set = code & (8 >> k.into_u32()) != 0;
+				out.values[place] = if set {
+					signed(bits, magnitude(tables, 1, exponents[place]))
+				} else {
+					0.0
+				};
+			}
+			if bits.consumed() > limit {
+				for k in 0..4 {
+					out.values[line + k] = 0.0;
+				}
+				break;
+			}
+			line += 4;
+		}
+	}
+	let filled = line;
+	while line < 576 {
+		out.values[line] = 0.0;
+		line += 1;
+	}
+	filled
+}
+
+fn pair_value(bits: &mut Bits, tables: &Tables, value: u32, extra: u64, exponent: i32) -> f32 {
+	if value == 0 {
+		return 0.0;
+	}
+	let whole = if value == 15 && extra > 0 { value + bits.read(extra.min(32)) } else { value };
+	signed(bits, magnitude(tables, whole, exponent))
+}

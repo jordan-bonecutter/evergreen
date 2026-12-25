@@ -1,0 +1,60 @@
+use std::audio::Channels;
+use std::audio::Error;
+use std::audio::Rate;
+use std::audio::Reader;
+use std::result::Result;
+
+const INTEGER: u16 = 1;
+const FLOAT: u16 = 3;
+const EXTENSIBLE: u16 = 0xFFFE;
+
+type Format = struct {
+	float: bool;
+	channels: Channels;
+	rate: Rate;
+	bytes: usize;
+} where {
+	fact sized = 1 <= self.bytes && self.bytes <= 4 && (self.float => self.bytes == 4);
+};
+
+impl Format {
+	fn parse(body: str) -> Result<Format, Error> {
+		let reader = Reader::over(body);
+		let tag = reader.u16_le();
+		let count = reader.u16_le().into_usize();
+		let hertz = reader.u32_le();
+		reader.skip(6);
+		let bits = reader.u16_le().into_usize();
+		if tag == EXTENSIBLE {
+			reader.skip(8);
+			tag = reader.u16_le();
+		}
+		if reader.short {
+			return Result<Format, Error>::Err(Error::TRUNCATED);
+		}
+		let channels = Channels::new(count);
+		let rate = Rate::new(hertz);
+		if channels is None || rate is None {
+			return Result<Format, Error>::Err(Error::HEADER);
+		}
+		let float = tag == FLOAT;
+		if (tag != INTEGER && !float)
+			|| bits % 8 != 0
+			|| bits < 8
+			|| bits > 32
+			|| (float && bits != 32)
+		{
+			return Result<Format, Error>::Err(Error::UNSUPPORTED);
+		}
+		Result<Format, Error>::Ok(Format {
+			float: float,
+			channels: (channels as Some),
+			rate: (rate as Some),
+			bytes: bits / 8,
+		})
+	}
+
+	method& block() -> usize {
+		self.bytes * self.channels.count
+	}
+}

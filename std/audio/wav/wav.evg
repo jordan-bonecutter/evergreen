@@ -1,0 +1,105 @@
+use std::audio::Audio;
+use std::audio::Error;
+use std::audio::Frames;
+use std::audio::Pcm;
+use std::audio::Reader;
+use std::result::Result;
+
+const RIFF: u32 = 0x46464952;
+const WAVE: u32 = 0x45564157;
+const FMT: u32 = 0x20746D66;
+const DATA: u32 = 0x61746164;
+
+type Decoded = Result<Audio, Error>;
+
+fn decode_wav(file: str) -> Decoded {
+	let reader = Reader::over(file);
+	if reader.u32_le() != RIFF {
+		return Decoded::Err(Error::UNKNOWN_FORMAT);
+	}
+	reader.skip(4);
+	if reader.u32_le() != WAVE {
+		return Decoded::Err(Error::UNKNOWN_FORMAT);
+	}
+	let format = Option(Format)::None();
+	while !reader.short {
+		let kind = reader.u32_le();
+		let size = reader.u32_le().into_usize();
+		if reader.short {
+			return Decoded::Err(Error::TRUNCATED);
+		}
+		if kind == DATA {
+			if format is None {
+				return Decoded::Err(Error::HEADER);
+			}
+			return Decoded::Ok(samples((format as Some), reader.rest(), size));
+		}
+		let body = reader.take(size);
+		if reader.short {
+			return Decoded::Err(Error::TRUNCATED);
+		}
+		if kind == FMT {
+			let parsed = Format::parse(body);
+			if parsed is Err {
+				return Decoded::Err(parsed.error());
+			}
+			format = Option(Format)::Some(parsed.unwrap());
+		}
+		if size % 2 == 1 {
+			reader.skip(1);
+		}
+	}
+	Decoded::Err(Error::TRUNCATED)
+}
+
+fn samples(format: Format, rest: str, size: usize) -> Audio {
+	let length = size.min(rest.len);
+	let block = format.block();
+	let count = length / block.max(1);
+	if format.float {
+		let floats = Vec<f32>::new();
+		for frame in 0..count {
+			for channel in 0..format.channels.count {
+				floats.push(float_at(rest, (frame * format.channels.count + channel) * 4));
+			}
+		}
+		return Audio::Float(
+			Frames<f32>::interleaved(floats, format.channels, format.rate).expect(
+				"whole frames were read"
+			)
+		);
+	}
+	let integers = Vec<i32>::new();
+	let width = format.bytes;
+	for at in 0..count * format.channels.count {
+		integers.push(integer_at(rest, at * width, width));
+	}
+	Audio::Integer(Pcm {
+		bits: (width * 8).into_u64(),
+		frames: Frames<i32>::interleaved(integers, format.channels, format.rate).expect(
+			"whole frames were read"
+		),
+	})
+}
+
+fn float_at(bytes: str, at: usize) -> f32 {
+	if at > bytes.len || bytes.len - at < 4 || !machine::has::LITTLE_ENDIAN {
+		return 0.0;
+	}
+	*(&bytes.data[at..at + 4] as &const f32)
+}
+
+fn integer_at(bytes: str, at: usize, width: usize) -> i32 where 1 <= width && width <= 4 {
+	if at > bytes.len || bytes.len - at < width {
+		return 0;
+	}
+	let word: u32 = 0;
+	for step in 0..width {
+		word = word | (bytes.data[at + step].into_u32() << (8 * step).into_u32_trunc());
+	}
+	if width == 1 {
+		return word.into_i32_bits() - 128;
+	}
+	let unused = 32 - 8 * width;
+	(word << unused.into_u32()).into_i32_bits() >> unused.into_i32()
+}

@@ -1,0 +1,606 @@
+use std::audio::Channels;
+use std::audio::Error;
+use std::audio::Frames;
+use std::audio::Rate;
+use std::audio::flac::crc::Crc;
+use std::audio::flac::flac::decode_flac;
+use std::audio::wav::wav::decode_wav;
+use audio_files::fixtures::SMALL_AAC;
+use audio_files::fixtures::SMALL_MP3;
+use std::audio::aac::aac::decode_aac;
+use audio_files::fixtures::TINY_ALAC;
+use audio_files::fixtures::TINY_FLAC;
+use audio_files::fixtures::TINY_M4A;
+use std::audio::mp4::mp4::decode_mp4;
+use std::audio::tagstruct::packet::Packet;
+use std::audio::tagstruct::reader::Reader;
+use std::audio::tagstruct::writer::Writer;
+use std::audio::mp3::mp3::decode_mp3;
+
+fn push_u16(to: &mut String, value: usize) {
+	to.push((value & 0xFF).into_u8());
+	to.push(((value >> 8) & 0xFF).into_u8());
+}
+
+fn push_u32(to: &mut String, value: usize) {
+	push_u16(to, value & 0xFFFF);
+	push_u16(to, (value >> 16) & 0xFFFF);
+}
+
+fn wave(channels: usize, bits: usize, count: usize) -> String {
+	let file = String::new();
+	let block = channels * bits / 8;
+	file.push_str("RIFF");
+	push_u32(&mut file, 36 + block * count);
+	file.push_str("WAVEfmt ");
+	push_u32(&mut file, 16);
+	push_u16(&mut file, 1);
+	push_u16(&mut file, channels);
+	push_u32(&mut file, 8000);
+	push_u32(&mut file, 8000 * block);
+	push_u16(&mut file, block);
+	push_u16(&mut file, bits);
+	file.push_str("LIST");
+	push_u32(&mut file, 3);
+	file.push_str("abc");
+	file.push(0);
+	file.push_str("data");
+	push_u32(&mut file, block * count);
+	for at in 0..count * channels * bits / 8 {
+		file.push((at * 37 % 256).into_u8());
+	}
+	file
+}
+
+fn changed(stream: str, at: usize, byte: u8) -> String {
+	let copy = String::new();
+	copy.push_str(stream);
+	let place = copy.bytes.try_index(at);
+	if place is Some {
+		*(place as Some) = byte;
+	}
+	copy
+}
+
+fn summary(file: str) -> String {
+	let decoded = decode_wav(file);
+	if decoded is Err {
+		return "{decoded.error()}";
+	}
+	let audio = decoded.unwrap();
+	let pcm = audio.to_i16();
+	let total: i64 = 0;
+	for at in 0..pcm.samples.len {
+		total += pcm.samples[at].into_i64() * (at % 7 + 1).into_i64();
+	}
+	"{audio.count()} frames, {audio.channels()}, {audio.rate()}, weighted sum {total}"
+}
+
+fn core() {
+	let tone = Frames<f32>::silent(Channels::STEREO, Rate::CD, 8);
+	for frame in 0..tone.count {
+		tone.put(frame, 0, frame.into_f32() * 0.125);
+		tone.put(frame, 1, 0.0 - frame.into_f32() * 0.0625);
+	}
+	let up = tone.resampled(Rate::DVD);
+	print("resampled: {up.count} frames at {up.rate}\n");
+	let down = tone.resampled(Rate { hertz: 22050 });
+	print("halved:");
+	let halved = down.to_i16();
+	for at in 0..halved.samples.len {
+		print(" {halved.samples[at]}");
+	}
+	print("\n");
+	let mono = tone.mixed(Channels::MONO).to_i16();
+	print("mono:");
+	for at in 0..mono.samples.len {
+		print(" {mono.samples[at]}");
+	}
+	print("\n");
+	let wide = tone.mixed(Channels::new(6).unwrap());
+	let back = wide.mixed(Channels::STEREO).to_i16();
+	print("5.1 and back: {wide.channels}, then {back.channels}:");
+	for at in 0..back.samples.len {
+		print(" {back.samples[at]}");
+	}
+	print("\n");
+	let loud = Frames<f32>::interleaved(
+		Vec<f32>::filled(1.5, 4),
+		Channels::MONO,
+		Rate::CD,
+	).unwrap();
+	let clipped = loud.to_i16();
+	print("clipped: {*clipped.samples.try_index(0).unwrap()}\n");
+	let odd = Frames<f32>::interleaved(Vec<f32>::filled(0.0, 3), Channels::STEREO, Rate::CD);
+	print("three samples in stereo: {odd.is_some()}\n");
+}
+
+fn wav() {
+	let file = wave(2, 16, 10);
+	let text = file.as_str();
+	print("wav 16: {summary(text)}\n");
+	print("wav 24: {summary(wave(1, 24, 9).as_str())}\n");
+	print("wav 8: {summary(wave(3, 8, 5).as_str())}\n");
+	print("wav 32: {summary(wave(2, 32, 4).as_str())}\n");
+	print("empty: {summary("")}\n");
+	print("not riff: {summary("hello there, not a wave file at all")}\n");
+	print("12 bits: {summary(changed(text, 34, 12).as_str())}\n");
+	print("no channels: {summary(changed(text, 22, 0).as_str())}\n");
+	print("adpcm: {summary(changed(text, 20, 2).as_str())}\n");
+	print("lying data length: {summary(changed(text, 55, 0x7F).as_str())}\n");
+	print("lying chunk length: {summary(changed(text, 43, 0x7F).as_str())}\n");
+	let decoded: usize = 0;
+	let refused: usize = 0;
+	for length in 0..text.len {
+		if decode_wav(text.slice(0, length)) is Err {
+			refused += 1;
+		} else {
+			decoded += 1;
+		}
+	}
+	print("wav truncated at every length: {decoded} decode, {refused} refused\n");
+	let codes: array(usize, 8) = [0; 8];
+	let state: u64 = 0x9E3779B97F4A7C15;
+	let clean: usize = 0;
+	for round in 0..2000 {
+		state = state ^ (state << 13);
+		state = state ^ (state >> 7);
+		state = state ^ (state << 17);
+		let at = (state % 70).into_usize_trunc();
+		let decoded = decode_wav(changed(text, at, (state >> 32).into_u8_trunc()).as_str());
+		if decoded is Err {
+			let code = decoded.error().code.into_usize();
+			if code < 8 {
+				codes[code] += 1;
+			}
+		} else {
+			clean += 1;
+		}
+	}
+	print("2000 mutated wav files: {clean} decode");
+	for code in 0..8 {
+		if codes[code] > 0 {
+			print(", {codes[code]} \"{Error { code: code.into_u8() }}\"");
+		}
+	}
+	print("\n");
+}
+
+fn tiny_flac() -> String {
+	let data = TINY_FLAC;
+	let copy = String::new();
+	copy.push_str(str { data: &data[0..1359], len: 1359 });
+	copy
+}
+
+fn flac_summary(file: str) -> String {
+	let decoded = decode_flac(file);
+	if decoded is Err {
+		return "{decoded.error()}";
+	}
+	let pcm = decoded.unwrap();
+	let total: i64 = 0;
+	for at in 0..pcm.frames.samples.len {
+		total += pcm.frames.samples[at].into_i64() * (at % 7 + 1).into_i64();
+	}
+	"{pcm.frames.count} frames, {pcm.frames.channels}, {pcm.frames.rate}, {pcm.bits} bits, weighted sum {total}"
+}
+
+fn frame_starts(file: str) -> Vec<usize> {
+	let starts = Vec<usize>::new();
+	for at in 42..file.len {
+		if file.data[at] == 0xFF && at + 1 < file.len && file.data[at + 1] == 0xF8 {
+			starts.push(at);
+		}
+	}
+	starts.push(file.len);
+	starts
+}
+
+fn repaired(file: &mut String, starts: &Vec<usize>, crc: &Crc, at: usize) {
+	for k in 1..starts.len {
+		let from = starts[k - 1];
+		let to = starts[k];
+		let body = file.as_str().try_slice(from, to - 2);
+		if from <= at && at < to && to - from > 8 && body is Some {
+			let sum = crc.sixteen_of((body as Some));
+			let high = file.bytes.try_index(to - 2);
+			if high is Some {
+				*(high as Some) = (sum >> 8).into_u8_trunc();
+			}
+			let low = file.bytes.try_index(to - 1);
+			if low is Some {
+				*(low as Some) = sum.into_u8_trunc();
+			}
+		}
+	}
+}
+
+fn flac() {
+	let file = tiny_flac();
+	let text = file.as_str();
+	print("flac: {flac_summary(text)}\n");
+	print("flac md5 changed: {flac_summary(changed(text, 30, 0).as_str())}\n");
+	print("flac total changed: {flac_summary(changed(text, 25, 0x81).as_str())}\n");
+	print("flac metadata length lies: {flac_summary(changed(text, 6, 0x7F).as_str())}\n");
+	print("flac no stream info: {flac_summary(changed(text, 4, 0x84).as_str())}\n");
+	print("flac channels changed: {flac_summary(changed(text, 20, 0x00).as_str())}\n");
+	print("flac not flac: {flac_summary("fLaX and more")}\n");
+	let decoded: usize = 0;
+	let refused: usize = 0;
+	for length in 0..text.len {
+		if decode_flac(text.slice(0, length)) is Err {
+			refused += 1;
+		} else {
+			decoded += 1;
+		}
+	}
+	print("flac truncated at every length: {decoded} decode, {refused} refused\n");
+	let starts = frame_starts(text);
+	let crc = Crc::new();
+	let codes: array(usize, 8) = [0; 8];
+	let state: u64 = 0x2545F4914F6CDD1D;
+	let clean: usize = 0;
+	for round in 0..3000 {
+		state = state ^ (state << 13);
+		state = state ^ (state >> 7);
+		state = state ^ (state << 17);
+		let at = 42 + (state % 1317).into_usize_trunc();
+		let mutated = changed(text, at, (state >> 32).into_u8_trunc());
+		if round % 2 == 1 {
+			repaired(&mut mutated, &starts, &crc, at);
+		}
+		let decoded = decode_flac(mutated.as_str());
+		if decoded is Err {
+			let code = decoded.error().code.into_usize();
+			if code < 8 {
+				codes[code] += 1;
+			}
+		} else {
+			clean += 1;
+		}
+	}
+	print("3000 mutated flac files, half with their CRCs repaired: {clean} decode");
+	for code in 0..8 {
+		if codes[code] > 0 {
+			print(", {codes[code]} \"{Error { code: code.into_u8() }}\"");
+		}
+	}
+	print("\n");
+}
+
+fn small_mp3() -> String {
+	let data = SMALL_MP3;
+	let copy = String::new();
+	copy.push_str(str { data: &data[0..1881], len: 1881 });
+	copy
+}
+
+fn mp3_summary(file: str) -> String {
+	let decoded = decode_mp3(file);
+	if decoded is Err {
+		return "{decoded.error()}";
+	}
+	let found = decoded.unwrap();
+	let pcm = found.audio.to_i16();
+	let total: i64 = 0;
+	for at in 0..pcm.samples.len {
+		total += pcm.samples[at].into_i64() * (at % 7 + 1).into_i64();
+	}
+	"{pcm.count} frames, {pcm.channels}, {pcm.rate}, {found.damaged} damaged, weighted sum {total}"
+}
+
+fn mp3() {
+	let file = small_mp3();
+	let text = file.as_str();
+	print("mp3: {mp3_summary(text)}\n");
+	print("mp3 empty: {mp3_summary("")}\n");
+	print("mp3 text: {mp3_summary("no frames here, only words")}\n");
+	print("mp3 cut in half: {mp3_summary(text.slice(0, text.len / 2))}\n");
+	print("mp3 layer II header: {mp3_summary(changed(text, 1, 0xF5).as_str())}\n");
+	let tagged = String::new();
+	tagged.push_str("ID3");
+	tagged.push(4);
+	tagged.push(0);
+	tagged.push(0);
+	tagged.push(0x7F);
+	tagged.push(0x7F);
+	tagged.push(0x7F);
+	tagged.push(0x7F);
+	tagged.push_str(text);
+	print("mp3 tag length lies: {mp3_summary(tagged.as_str())}\n");
+	let decoded: usize = 0;
+	let refused: usize = 0;
+	let samples: usize = 0;
+	for step in 0..text.len / 11 {
+		let outcome = decode_mp3(text.slice(0, step * 11));
+		if outcome is Err {
+			refused += 1;
+		} else {
+			decoded += 1;
+			samples += outcome.get().audio.count;
+		}
+	}
+	print(
+		"mp3 truncated at every eleventh length: {decoded} decode, {refused} refused, {samples} frames in all\n"
+	);
+	let state: u64 = 0x5DEECE66D;
+	let clean: usize = 0;
+	let damaged: usize = 0;
+	let refusals: usize = 0;
+	for round in 0..300 {
+		state = state ^ (state << 13);
+		state = state ^ (state >> 7);
+		state = state ^ (state << 17);
+		let mutated = changed(
+			text,
+			(state % 1881).into_usize_trunc(),
+			(state >> 32).into_u8_trunc(),
+		);
+		let again = changed(
+			mutated.as_str(),
+			((state >> 16) % 1881).into_usize_trunc(),
+			(state >> 40).into_u8_trunc(),
+		);
+		let outcome = decode_mp3(again.as_str());
+		if outcome is Err {
+			refusals += 1;
+		} else if outcome.get().damaged > 0 {
+			damaged += 1;
+		} else {
+			clean += 1;
+		}
+	}
+	print(
+		"300 mp3 files with two bytes changed: {clean} decode cleanly, {damaged} with damaged frames silenced, {refusals} refused\n"
+	);
+}
+
+fn small_aac() -> String {
+	let data = SMALL_AAC;
+	let copy = String::new();
+	copy.push_str(str { data: &data[0..1508], len: 1508 });
+	copy
+}
+
+fn aac_summary(file: str) -> String {
+	let decoded = decode_aac(file);
+	if decoded is Err {
+		return "{decoded.error()}";
+	}
+	let pcm = decoded.unwrap().to_i16();
+	let total: i64 = 0;
+	for at in 0..pcm.samples.len {
+		total += pcm.samples[at].into_i64() * (at % 7 + 1).into_i64();
+	}
+	"{pcm.count} frames, {pcm.channels}, {pcm.rate}, weighted sum {total}"
+}
+
+fn aac() {
+	let file = small_aac();
+	let text = file.as_str();
+	print("aac: {aac_summary(text)}\n");
+	print("aac empty: {aac_summary("")}\n");
+	print("aac text: {aac_summary("plain words, no frames")}\n");
+	print("aac main profile: {aac_summary(changed(text, 2, 0x10).as_str())}\n");
+	print("aac seven channels: {aac_summary(changed(text, 3, 0xC0).as_str())}\n");
+	print("aac frame length lies: {aac_summary(changed(text, 4, 0xFF).as_str())}\n");
+	print("aac cut in half: {aac_summary(text.slice(0, text.len / 2))}\n");
+	let codes: array(usize, 8) = [0; 8];
+	let decoded: usize = 0;
+	for step in 0..text.len / 13 {
+		let outcome = decode_aac(text.slice(0, step * 13));
+		if outcome is Err {
+			let code = outcome.error().code.into_usize();
+			if code < 8 {
+				codes[code] += 1;
+			}
+		} else {
+			decoded += 1;
+		}
+	}
+	print("aac truncated at every thirteenth length: {decoded} decode");
+	for code in 0..8 {
+		if codes[code] > 0 {
+			print(", {codes[code]} \"{Error { code: code.into_u8() }}\"");
+		}
+	}
+	print("\n");
+	let mutated_codes: array(usize, 8) = [0; 8];
+	let clean: usize = 0;
+	let state: u64 = 0x853C49E6748FEA9B;
+	for round in 0..200 {
+		state = state ^ (state << 13);
+		state = state ^ (state >> 7);
+		state = state ^ (state << 17);
+		let mutated = changed(
+			text,
+			(state % 1508).into_usize_trunc(),
+			(state >> 32).into_u8_trunc(),
+		);
+		let outcome = decode_aac(mutated.as_str());
+		if outcome is Err {
+			let code = outcome.error().code.into_usize();
+			if code < 8 {
+				mutated_codes[code] += 1;
+			}
+		} else {
+			clean += 1;
+		}
+	}
+	print("200 mutated aac streams: {clean} decode");
+	for code in 0..8 {
+		if mutated_codes[code] > 0 {
+			print(", {mutated_codes[code]} \"{Error { code: code.into_u8() }}\"");
+		}
+	}
+	print("\n");
+}
+
+fn tiny_alac() -> String {
+	let data = TINY_ALAC;
+	let copy = String::new();
+	copy.push_str(str { data: &data[0..2069], len: 2069 });
+	copy
+}
+
+fn tiny_m4a() -> String {
+	let data = TINY_M4A;
+	let copy = String::new();
+	copy.push_str(str { data: &data[0..1496], len: 1496 });
+	copy
+}
+
+fn mp4_summary(file: str) -> String {
+	let decoded = decode_mp4(file);
+	if decoded is Err {
+		return "{decoded.error()}";
+	}
+	let audio = decoded.unwrap();
+	let pcm = audio.to_i16();
+	let total: i64 = 0;
+	for at in 0..pcm.samples.len {
+		total += pcm.samples[at].into_i64() * (at % 7 + 1).into_i64();
+	}
+	let kind = if audio is Integer { "integer" } else { "float" };
+	"{pcm.count} {kind} frames, {pcm.channels}, {pcm.rate}, weighted sum {total}"
+}
+
+fn mp4_attacks(name: str, text: str, rounds: usize) {
+	let codes: array(usize, 8) = [0; 8];
+	let decoded: usize = 0;
+	for step in 0..text.len / 17 {
+		let outcome = decode_mp4(text.slice(0, step * 17));
+		if outcome is Err {
+			let code = outcome.error().code.into_usize();
+			if code < 8 {
+				codes[code] += 1;
+			}
+		} else {
+			decoded += 1;
+		}
+	}
+	print("{name} truncated at every seventeenth length: {decoded} decode");
+	for code in 0..8 {
+		if codes[code] > 0 {
+			print(", {codes[code]} \"{Error { code: code.into_u8() }}\"");
+		}
+	}
+	print("\n");
+	let mutated_codes: array(usize, 8) = [0; 8];
+	let clean: usize = 0;
+	let state: u64 = 0xDA942042E4DD58B5;
+	for round in 0..rounds {
+		state = state ^ (state << 13);
+		state = state ^ (state >> 7);
+		state = state ^ (state << 17);
+		let at = (state % text.len.max(1).into_u64()).into_usize_trunc();
+		let outcome = decode_mp4(changed(text, at, (state >> 32).into_u8_trunc()).as_str());
+		if outcome is Err {
+			let code = outcome.error().code.into_usize();
+			if code < 8 {
+				mutated_codes[code] += 1;
+			}
+		} else {
+			clean += 1;
+		}
+	}
+	print("{rounds} mutated {name} files: {clean} decode");
+	for code in 0..8 {
+		if mutated_codes[code] > 0 {
+			print(", {mutated_codes[code]} \"{Error { code: code.into_u8() }}\"");
+		}
+	}
+	print("\n");
+}
+
+fn mp4() {
+	let alac = tiny_alac();
+	let lossless = alac.as_str();
+	print("alac: {mp4_summary(lossless)}\n");
+	print("alac sample count lies: {mp4_summary(changed(lossless, 1984, 0x7F).as_str())}\n");
+	print("alac chunk offset lies: {mp4_summary(changed(lossless, 2004, 0xFF).as_str())}\n");
+	print("mp4 without a movie: {mp4_summary(changed(lossless, 1427, 0x58).as_str())}\n");
+	print("mp4 movie header damaged: {mp4_summary(changed(lossless, 1431, 0x58).as_str())}\n");
+	print("mp4 text: {mp4_summary("....ftyp but nothing else")}\n");
+	mp4_attacks("alac", lossless, 300);
+	let m4a = tiny_m4a();
+	let lossy = m4a.as_str();
+	print("m4a: {mp4_summary(lossy)}\n");
+	mp4_attacks("m4a", lossy, 150);
+}
+
+fn read_everything(bytes: str) -> String {
+	let reader = Reader::over(bytes);
+	let command = reader.u32();
+	let tag = reader.u32();
+	let name = reader.text();
+	let flag = reader.boolean();
+	let wide = reader.u64();
+	let signed = reader.s64();
+	let time = reader.usec();
+	reader.sample_spec();
+	reader.channel_map();
+	reader.timeval();
+	"{command} {tag} {name} {flag} {wide} {signed} {time} failed {reader.failed} at {reader.at}"
+}
+
+fn pulse() {
+	let request = Writer::command(3, 7);
+	request.text("Evergreen");
+	request.boolean(true);
+	let framed = request.packet();
+	let parsed = Packet::parse(framed.as_str());
+	if parsed is Some {
+		let found = (parsed as Some);
+		print(
+			"packet: channel {found.channel}, {found.payload.len} bytes: {read_everything(found.payload)}\n"
+		);
+	}
+	let whole = framed.as_str();
+	print("short packet: {Packet::parse(whole.slice(0, whole.len / 2)).is_some()}\n");
+	print("lying length: {Packet::parse(changed(framed.as_str(), 0, 0x7F).as_str()).is_some()}\n");
+	let unterminated = Writer::command(2, 1);
+	unterminated.bytes.push_str("tabc");
+	print("unterminated text: {read_everything(unterminated.bytes.as_str())}\n");
+	print("empty: {read_everything("")}\n");
+	let state: u64 = 0x1234567890ABCDEF;
+	let failures: usize = 0;
+	for round in 0..500 {
+		let noise = String::new();
+		let length = (round % 40).into_u64();
+		for step in 0..length {
+			state = state ^ (state << 13);
+			state = state ^ (state >> 7);
+			state = state ^ (state << 17);
+			let pick = state % 8;
+			let byte: u8 = if pick == 0 {
+				'L'
+			} else if pick == 1 {
+				't'
+			} else if pick == 2 {
+				'R'
+			} else {
+				(state >> 24).into_u8_trunc()
+			};
+			noise.push(byte);
+		}
+		let reader = Reader::over(noise.as_str());
+		read_everything(noise.as_str());
+		reader.text();
+		if reader.failed || Packet::parse(noise.as_str()).is_none() {
+			failures += 1;
+		}
+	}
+	print("500 random tag streams read without a panic, {failures} of them refused somewhere\n");
+}
+
+fn main() {
+	core();
+	wav();
+	flac();
+	mp3();
+	aac();
+	mp4();
+	pulse();
+}

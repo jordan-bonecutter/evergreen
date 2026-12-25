@@ -1,0 +1,97 @@
+use std::audio::Bits;
+use std::audio::Channels;
+use std::audio::Error;
+use std::audio::Frames;
+use std::audio::Rate;
+use std::result::Result;
+
+type Mp3 = struct {
+	audio: Frames<f32>;
+	damaged: usize;
+};
+
+type Decoded = Result<Mp3, Error>;
+
+fn word_at(file: str, at: usize) -> u32 {
+	let bytes = file.try_slice(at, at + 4);
+	if bytes is None {
+		return 0;
+	}
+	let four = (bytes as Some);
+	(four[0].into_u32() << 24)
+		| (four[1].into_u32() << 16)
+		| (four[2].into_u32() << 8)
+		| four[3].into_u32()
+}
+
+fn tag_length(file: str) -> usize {
+	if file.len < 10 || !file.starts_with("ID3") {
+		return 0;
+	}
+	let size: usize = 0;
+	for at in 6..10 {
+		size = (size << 7) | (file[at] & 0x7F).into_usize();
+	}
+	let footer: usize = if file[5] & 0x10 != 0 { 10 } else { 0 };
+	10 + size + footer
+}
+
+fn frame_at(file: str, at: usize) -> Option(Frame) {
+	let parsed = Header::parse(word_at(file, at));
+	if parsed is None {
+		return Option(Frame)::None();
+	}
+	let header = (parsed as Some);
+	let body = file.try_slice(at, at + header.length);
+	if body is None {
+		return Option(Frame)::None();
+	}
+	Option(Frame)::Some(Frame { header: header, body: (body as Some) })
+}
+
+fn decode_mp3(file: str) -> Decoded {
+	let at = tag_length(file).min(file.len);
+	let first = Option(Frame)::None();
+	while at < file.len && first is None {
+		first = frame_at(file, at);
+		if first is None {
+			at += 1;
+		}
+	}
+	if first is None {
+		return Decoded::Err(Error::UNKNOWN_FORMAT);
+	}
+	let opening = (first as Some).header;
+	let channels = Channels::new(opening.channels).expect("a frame has one or two channels");
+	let rate = Rate::new(opening.hertz()).expect("a frame's rate is audible");
+	let gapless = Gapless::read((first as Some));
+	if gapless is Some {
+		at += (first as Some).header.length;
+	}
+	let decoder = Layer3::new();
+	let samples = Vec<f32>::new();
+	let frames: usize = 0;
+	while at < file.len {
+		let found = frame_at(file, at);
+		if found is None {
+			at += 1;
+		} else {
+			let frame = (found as Some);
+			if frame.header.channels == opening.channels && frame.header.rate == opening.rate {
+				decoder.frame(frame, &mut samples);
+				frames += 1;
+			}
+			at += frame.header.length;
+		}
+	}
+	let trimmed = if gapless is Some {
+		(gapless as Some).trim(samples, opening.channels, frames * opening.granules() * 576)
+	} else {
+		samples
+	};
+	let audio = Frames<f32>::interleaved(trimmed, channels, rate);
+	if audio is None {
+		return Decoded::Err(Error::DATA);
+	}
+	Decoded::Ok(Mp3 { audio: (audio as Some), damaged: decoder.damaged })
+}

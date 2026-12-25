@@ -1,0 +1,54 @@
+use std::trig::cos;
+
+type Dct = struct {
+	factors: array(f32, 32);
+};
+
+fn level(n: usize) -> usize {
+	if n == 32 { 0 } else if n == 16 { 16 } else if n == 8 { 24 } else if n == 4 { 28 } else { 30 }
+}
+
+impl Dct {
+	fn new() -> Dct {
+		let dct = Dct { factors: [0.0; 32] };
+		let n: usize = 32;
+		while n >= 2 {
+			let base = level(n);
+			for i in 0..n / 2 {
+				let angle = PI * (2 * i + 1).into_f64() / (2 * n).into_f64();
+				dct.factors[(base + i) & 31] = (0.5 / cos(angle)).into_f32();
+			}
+			n = n / 2;
+		}
+		dct
+	}
+
+	method& run(values: &mut array(f32, 32), scratch: &mut array(f32, 32), start: usize, n: usize)
+		where start <= 32 && n <= 32 - start
+	{
+		if n < 2 {
+			return;
+		}
+		let half = n / 2;
+		let base = level(n);
+		for i in 0..half {
+			let a = values[start + i];
+			let b = values[start + n - 1 - i];
+			scratch[start + i] = a + b;
+			scratch[start + half + i] = (a - b) * self.factors[(base + i) & 31];
+		}
+		for i in 0..n {
+			values[start + i] = scratch[start + i];
+		}
+		self.run(values, scratch, start, half);
+		self.run(values, scratch, start + half, half);
+		for k in 0..half {
+			let next = if k + 1 < half { values[start + half + k + 1] } else { 0.0 };
+			scratch[start + 2 * k] = values[start + k];
+			scratch[start + 2 * k + 1] = values[start + half + k] + next;
+		}
+		for i in 0..n {
+			values[start + i] = scratch[start + i];
+		}
+	}
+}
