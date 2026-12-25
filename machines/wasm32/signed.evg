@@ -20,19 +20,19 @@ ideal fn Signed(bytes: Integer) -> type {
 
         ideal fn cast(T: type) -> fn {
             if is_float(T) {
-                return fn(self: Self) -> T = stack_op(integer_to_float(bytes, true, size_of(T)), fold: float_fold::floated(bytes, true, size_of(T)));
+                return fn(self: Self) -> T ensures result <= result ensures self >= 0 => result >= 0.0 ensures self <= 0 => result <= 0.0 by {trustme} = stack_op(integer_to_float(bytes, true, size_of(T)), fold: float_fold::floated(bytes, true, size_of(T)));
             }
             if !is_integer(T) {
                 fail("a signed integer casts to an integer or a float");
             }
-            fn(self: Self) -> T = stack_op(resize_signed(bytes, size_of(T)), fold: sized_fold::widened(bytes))
+            fn(self: Self) -> T ensures (T::MIN <= self && self <= T::MAX) => result == self by {trustme} = stack_op(resize_signed(bytes, size_of(T)), fold: sized_fold::widened(bytes))
         }
 
         ideal fn exact(T: type) -> fn {
             if T == Self {
                 return Self::cast(T);
             }
-            fn(self: Self) -> T where T::MIN <= self && self <= T::MAX = stack_op(resize_signed(bytes, size_of(T)), fold: sized_fold::widened(bytes))
+            fn(self: Self) -> T where T::MIN <= self && self <= T::MAX ensures result == self by {trustme} = stack_op(resize_signed(bytes, size_of(T)), fold: sized_fold::widened(bytes))
         }
 
         const into_u8 = Self::exact(u8);
@@ -68,11 +68,11 @@ ideal fn Signed(bytes: Integer) -> type {
         const max = larger(Self);
         const count_ones = bit_counter(Self);
 
-        method add(other: Self) -> Self = stack_op(arithmetic(ADD, bytes), fold: fold::sum);
-        method sub(other: Self) -> Self = stack_op(arithmetic(SUB, bytes), fold: fold::difference);
-        method mul(other: Self) -> Self = stack_op(arithmetic(MULTIPLY, bytes), fold: fold::product);
-        method div(other: Self) -> Self where other != 0 && !(other == -1 && self == MIN) = stack_op(arithmetic_signed(DIVIDE_SIGNED, bytes), fold: sized_fold::divided_signed(bytes, false));
-        method rem(other: Self) -> Self where other != 0 && !(other == -1 && self == MIN) = stack_op(arithmetic_signed(REMAINDER_SIGNED, bytes), fold: sized_fold::divided_signed(bytes, true));
+        method add(other: Self) -> Self ensures (MIN <= self + other && self + other <= MAX) => result == self + other by {trustme} = stack_op(arithmetic(ADD, bytes), fold: fold::sum);
+        method sub(other: Self) -> Self ensures (MIN <= self - other && self - other <= MAX) => result == self - other by {trustme} = stack_op(arithmetic(SUB, bytes), fold: fold::difference);
+        method mul(other: Self) -> Self ensures (MIN <= self * other && self * other <= MAX) => result == self * other by {trustme} = stack_op(arithmetic(MULTIPLY, bytes), fold: fold::product);
+        method div(other: Self) -> Self where other != 0 && !(other == -1 && self == MIN) ensures (0 <= self && 0 < other) => (0 <= result && result * other <= self && self < result * other + other) by {trustme} = stack_op(arithmetic_signed(DIVIDE_SIGNED, bytes), fold: sized_fold::divided_signed(bytes, false));
+        method rem(other: Self) -> Self where other != 0 && !(other == -1 && self == MIN) ensures (0 <= self && 0 < other) => (0 <= result && result < other && result <= self) by {trustme} = stack_op(arithmetic_signed(REMAINDER_SIGNED, bytes), fold: sized_fold::divided_signed(bytes, true));
         method and(other: Self) -> Self = stack_op(arithmetic(AND, bytes), fold: fold::both);
         method or(other: Self) -> Self = stack_op(arithmetic(OR, bytes), fold: fold::either);
         method xor(other: Self) -> Self = stack_op(arithmetic(XOR, bytes), fold: fold::unlike);
@@ -84,11 +84,11 @@ ideal fn Signed(bytes: Integer) -> type {
             if self < 0 { -self } else { self }
         }
 
-        method eq(other: Self) -> bool = stack_op(comparison(EQUAL, bytes), fold: sized_fold::asked(bool, sized_fold::equal));
-        method ne(other: Self) -> bool = stack_op(comparison(UNEQUAL, bytes), fold: sized_fold::asked(bool, sized_fold::unequal));
-        method lt(other: Self) -> bool = stack_op(comparison_signed(LESS, bytes), fold: sized_fold::asked_signed(bool, bytes, sized_fold::less));
-        method le(other: Self) -> bool = stack_op(comparison_signed(LESS_OR_EQUAL, bytes), fold: sized_fold::asked_signed(bool, bytes, sized_fold::at_most));
-        method gt(other: Self) -> bool = stack_op(comparison_signed(GREATER, bytes), fold: sized_fold::asked_signed(bool, bytes, sized_fold::greater));
-        method ge(other: Self) -> bool = stack_op(comparison_signed(GREATER_OR_EQUAL, bytes), fold: sized_fold::asked_signed(bool, bytes, sized_fold::at_least));
+        method eq(other: Self) -> bool ensures result <=> self == other by {trustme} = stack_op(comparison(EQUAL, bytes), fold: sized_fold::asked(bool, sized_fold::equal));
+        method ne(other: Self) -> bool ensures result <=> self != other by {trustme} = stack_op(comparison(UNEQUAL, bytes), fold: sized_fold::asked(bool, sized_fold::unequal));
+        method lt(other: Self) -> bool ensures result <=> self < other by {trustme} = stack_op(comparison_signed(LESS, bytes), fold: sized_fold::asked_signed(bool, bytes, sized_fold::less));
+        method le(other: Self) -> bool ensures result <=> self <= other by {trustme} = stack_op(comparison_signed(LESS_OR_EQUAL, bytes), fold: sized_fold::asked_signed(bool, bytes, sized_fold::at_most));
+        method gt(other: Self) -> bool ensures result <=> self > other by {trustme} = stack_op(comparison_signed(GREATER, bytes), fold: sized_fold::asked_signed(bool, bytes, sized_fold::greater));
+        method ge(other: Self) -> bool ensures result <=> self >= other by {trustme} = stack_op(comparison_signed(GREATER_OR_EQUAL, bytes), fold: sized_fold::asked_signed(bool, bytes, sized_fold::at_least));
     }
 }
