@@ -62,7 +62,7 @@ fn cornered(verifier: &mut Verifier, inst: Inst) -> Option(Interval) {
 				)
 			);
 		}
-		let found = folded(verifier, inst.number, inst.count, size);
+		let found = fold_corner(verifier, inst.number, inst.count, size);
 		if found.is_none() {
 			return Option(Interval)::None();
 		}
@@ -108,7 +108,7 @@ fn counted(verifier: &mut Verifier, value: usize, ty: usize) -> Option(Interval)
 }
 
 fn reached(verifier: &mut Verifier, atom: usize, start: Interval) -> Interval {
-	let known = level(verifier, atom);
+	let known = rank_level(verifier, atom);
 	if known.is_some() {
 		return Interval { low: known.unwrap(), high: known.unwrap() };
 	}
@@ -148,7 +148,7 @@ fn limit(verifier: &mut Verifier, part: usize, member: usize, sign: isize) -> Op
 	for i in 0..verifier.prover.terms.all.try_index(part).unwrap().count {
 		let atom = verifier.prover.terms.child(part, i);
 		let factor = verifier.prover.terms.factor(part, i);
-		let known = level(verifier, atom);
+		let known = rank_level(verifier, atom);
 		if atom == member && factor == sign && !found {
 			found = true;
 		} else if known.is_some() {
@@ -163,7 +163,7 @@ fn limit(verifier: &mut Verifier, part: usize, member: usize, sign: isize) -> Op
 	Option(Integer128)::Some(if sign == 1 { rest.neg() } else { rest })
 }
 
-fn level(verifier: &Verifier, atom: usize) -> Option(Integer128) {
+fn rank_level(verifier: &Verifier, atom: usize) -> Option(Integer128) {
 	let known = verifier.prover.constant(atom);
 	if known.is_some() {
 		return Option(Integer128)::Some(Integer128::signed(known.unwrap()));
@@ -190,7 +190,9 @@ fn allowed(reach: Interval, domain: usize) -> bool {
 	domain != NOT_NEGATIVE || !reach.low.is_negative()
 }
 
-fn folded(verifier: &mut Verifier, op: usize, count: usize, size: usize) -> Option(Integer128) {
+fn fold_corner(verifier: &mut Verifier, op: usize, count: usize, size: usize) -> Option(
+	Integer128
+) {
 	let evaluator = verifier.lowering.evaluator;
 	let result = evaluator.call(folder(evaluator, op), count, 0);
 	if result.kind == Value::INTEGER {
