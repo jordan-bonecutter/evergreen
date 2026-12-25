@@ -566,34 +566,54 @@ Inside `by` nobody may assume the fact. The struct cannot be copied, and a
 call cannot take an argument through which the callee could reach it, under
 any name. A read through another name for it learns nothing.
 
-**A transition.** An `update` of a place behind a `&volatile` is a
+**A transition.** Inconsistent reads are allowed; inconsistent writes are
+not. A read through a `&volatile` is allowed and assumes nothing, a plain
+write through one is refused, and an atomic transition is how a write earns
+a consistent view. An `update` of a place behind a `&volatile` is a
 transition: other threads see the place, so nothing in it is written but
-one atomic operation, and what a thread learns is which member of a
-`T | shape(T)` field it holds.
+one atomic operation, and what a thread learns is whether it is the one
+thread that may use a `Volatile(T)`.
 
 ```evg
-fn take(mutex: &volatile Self) -> usize ensures result == 0 => typeof(mutex.value) == T {
-    update mutex.unlocked_holds_t with { typeof(mutex.value) == T; } by {
+type Mutex<T> = struct {
+    data: Volatile(T);
+    word: usize;
+} where {
+    fact unlocked = self.word == 0 <=> inconsistent(self.data);
+};
+
+fn take(mutex: &volatile Self) -> usize ensures result == 0 => consistent(mutex.data) {
+    update mutex.unlocked with { consistent(mutex.data); } by {
         compare_and_swap(&mutex.word, 0, 1)
     }
 }
 ```
 
-The one line names the field and the member this thread will hold, and the
-`by` is one call of an operation whose `ensures` is `atomic(...)`. The field
-holds one member for every thread together (the T, or a `shape(T)` while
-some thread holds the T), and a transition swaps it with this thread's: to
-take the T the place must hold it, and to give it back the thread must be
-proven to hold it. The compiler assumes the facts of the struct just before
-the instant, with the word and the place's member unknown, and proves they
-hold just after whether or not the operation took effect. The thread holds
-its new member only where the facts force that it did (a failed swap gives
-nothing), and nothing is known of the word afterwards. A transition is
-refused when the thread already holds what it takes, and `&mut place as
-&mut T` behind a `&volatile` is allowed exactly when the thread holds the
-T. A `&volatile` into a struct with facts is taken only in such a `by`; a
-call given a `&volatile` forgets what it pointed at, and also which member
-the thread holds when the callee may make a transition.
+A `Volatile(T)` always holds a whole `T`; what changes is whether a thread's
+view of it is consistent, a whole `T` that keeps its facts. It is made from a
+`T`, with no thread's view consistent. In a contract `consistent(x)` says this
+thread's view is, and `inconsistent(x)` that it is not; in a struct's fact,
+which speaks for every thread, `inconsistent(x)` says no thread's view is.
+Reached other than through a `&volatile`, no other thread can reach it, so it
+is used as the `T` it is (`self.data as T` in a `drop` or `into_inner`). The
+one line of a transition is `consistent(place)` or `inconsistent(place)`, and
+the `by` is one call of an operation whose `ensures` is `atomic(...)`. The
+compiler assumes the facts of the struct just before the instant, with the
+word and the views unknown, and proves they hold just after whether or not the
+operation took effect. This thread's view is consistent only where the facts
+force that the operation took effect (a failed swap gives nothing), and
+nothing is known of the word afterwards. Taking a view is refused when this
+thread's is already consistent, and giving it up unless it is; `&mut place as
+&mut T` behind a `&volatile` is allowed exactly when it is. A `&volatile` into
+a struct with facts is taken only in such a `by`; a call given a `&volatile`
+forgets what it pointed at, and also this thread's view when the callee may
+make a transition. The words admit more than one consistent view at once, as
+a reader-writer lock or a word-sized atomic could grant while no thread
+writes; today one view at a time is all a transition grants, which is what
+`Mutex` needs, since it lends a `&mut T`.
+A field of `T | shape(T)` may be transitioned the same way, with
+the line `typeof(place) == T`: the place holds the `T` while no thread does,
+and a `shape(T)` while one does.
 
 **`lemma`.** Induction over a number with no loop to carry it.
 

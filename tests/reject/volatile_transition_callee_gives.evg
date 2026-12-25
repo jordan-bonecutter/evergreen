@@ -1,0 +1,43 @@
+use platform::atomic::atomic_store;
+use platform::atomic::compare_and_swap;
+
+type Slot = struct {
+	word: usize;
+	value: Volatile(usize);
+} where {
+	fact free = self.word == 0 <=> inconsistent(self.value);
+};
+
+fn take(shared: &volatile Slot) -> usize ensures result == 0 => consistent(shared.value) {
+	update shared.free with {
+		consistent(shared.value);
+	} by {
+		compare_and_swap(&shared.word, 0, 1)
+	}
+}
+
+fn give(shared: &volatile Slot) where consistent(shared.value) {
+	update shared.free with {
+		inconsistent(shared.value);
+	} by {
+		atomic_store(&shared.word, 0)
+	}
+}
+
+fn read(shared: &volatile Slot) -> usize where consistent(shared.value) {
+	*(&mut shared.value as &mut usize)
+}
+
+fn release(shared: &volatile Slot) where consistent(shared.value) {
+	give(shared);
+}
+
+fn main() {
+	let five: usize = 5;
+	let slot = Slot { word: 0, value: five };
+	let shared = &volatile slot;
+	if take(shared) == 0 {
+		release(shared);
+		print("{read(shared)}\n");
+	}
+}
