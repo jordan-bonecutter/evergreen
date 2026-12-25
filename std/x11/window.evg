@@ -1,0 +1,194 @@
+use std::image::image::Image;
+use std::result::Result;
+use std::x11::connection::Connection;
+use std::x11::request::Request;
+use std::x11::told::Told;
+use std::x11::visual::Visual;
+use std::x11::wire::card32;
+
+const CREATE_WINDOW: u8 = 1;
+const MAP_WINDOW: u8 = 8;
+const INTERN_ATOM: u8 = 16;
+const CHANGE_PROPERTY: u8 = 18;
+const CREATE_GC: u8 = 55;
+const CREATE_COLORMAP: u8 = 78;
+const PUT_IMAGE: u8 = 72;
+const Z_PIXMAP: u8 = 2;
+const PUT_HEAD = 24;
+const INPUT_OUTPUT: u16 = 1;
+const ATOM: u32 = 4;
+const WM_NAME: u32 = 39;
+const NORTH_WEST: u32 = 1;
+const VALUES: u32 = 0x1 | 0x8 | 0x10 | 0x800 | 0x2000;
+const EVENTS: u32 = 0x1 | 0x4 | 0x8 | 0x40 | 0x8000 | 0x20000;
+const NO_EXPOSURES: u32 = 0x10000;
+
+type Window = struct {
+	id: u32;
+	gc: u32;
+	depth: u8;
+	protocols: u32;
+	delete: u32;
+};
+
+fn atom(connection: &mut Connection, name: str) -> Result<u32, String> {
+	let asked = connection.ask(
+		Request::new(INTERN_ATOM, 0).card16(name.len.into_u16_trunc()).card16(0).text(name)
+	);
+	if asked is Err {
+		return Result<u32, String>::Err(asked.error());
+	}
+	let reply = asked.unwrap().bytes;
+	let bytes = reply.as_str();
+	if bytes.len < 12 {
+		return Result<u32, String>::Err("an atom's answer cut short".into_string());
+	}
+	Result<u32, String>::Ok(card32(bytes, 8))
+}
+
+fn property(window: u32, name: u32, kind: u32, format: u8, count: usize, data: str) -> Request {
+	Request::new(CHANGE_PROPERTY, 0)
+		.card32(window)
+		.card32(name)
+		.card32(kind)
+		.card8(format)
+		.card8(0)
+		.card16(0)
+		.card32(count.into_u32_trunc())
+		.text(data)
+}
+
+fn word(value: u32) -> String {
+	Request { bytes: String::new() }.card32(value).bytes
+}
+
+impl Window {
+	fn open(
+		connection: &mut Connection,
+		title: str,
+		width: u16,
+		height: u16,
+	) -> Result<Window, String> {
+		let named = Vec<u32>::new();
+		for wanted in Vec<str>::new()
+			.with("WM_PROTOCOLS")
+			.with("WM_DELETE_WINDOW")
+			.with("_NET_WM_NAME")
+			.with("UTF8_STRING")
+			.iter() {
+			let found = atom(connection, *wanted);
+			if found is Err {
+				return Result<Window, String>::Err(found.error());
+			}
+			named.push(found.unwrap());
+		}
+		if named.len != 4 {
+			return Result<Window, String>::Err("the X server named too few atoms".into_string());
+		}
+		let (protocols, delete, name, utf8) = (named[0], named[1], named[2], named[3]);
+		let root = connection.setup.screen.root;
+		let visual = connection.setup.screen.visual.id;
+		let depth = connection.setup.screen.visual.depth;
+		let requests = Vec<Request>::new();
+		let colormap: u32 = 0;
+		if visual != connection.setup.screen.root_visual {
+			colormap = connection.id();
+			requests.push(
+				Request::new(CREATE_COLORMAP, 0).card32(colormap).card32(root).card32(visual)
+			);
+		}
+		let id = connection.id();
+		let gc = connection.id();
+		requests.push(
+			Request::new(CREATE_WINDOW, depth)
+				.card32(id)
+				.card32(root)
+				.int16(0)
+				.int16(0)
+				.card16(width)
+				.card16(height)
+				.card16(0)
+				.card16(INPUT_OUTPUT)
+				.card32(visual)
+				.card32(VALUES)
+				.card32(0)
+				.card32(0)
+				.card32(NORTH_WEST)
+				.card32(EVENTS)
+				.card32(colormap)
+		);
+		let closing = word(delete);
+		requests.push(property(id, protocols, ATOM, 32, 1, closing.as_str()));
+		requests.push(property(id, name, utf8, 8, title.len, title));
+		requests.push(property(id, WM_NAME, utf8, 8, title.len, title));
+		requests.push(
+			Request::new(CREATE_GC, 0).card32(gc).card32(id).card32(NO_EXPOSURES).card32(0)
+		);
+		requests.push(Request::new(MAP_WINDOW, 0).card32(id));
+		while requests.len > 0 {
+			let sent = connection.send(requests.remove(0));
+			if sent is Err {
+				return Result<Window, String>::Err(sent.error());
+			}
+		}
+		Result<Window, String>::Ok(Window {
+			id: id,
+			gc: gc,
+			depth: depth,
+			protocols: protocols,
+			delete: delete,
+		})
+	}
+
+	method& put(
+		connection: &mut Connection,
+		image: &Image,
+		visual: &Visual,
+		pixels: &mut String,
+	) -> Result<(), String> {
+		pixels.clear();
+		for pixel in 0..image.bytes.len / 4 {
+			let at = 4 * pixel;
+			let out: array(u8, 4) = [255; 4];
+			out[visual.red] = image.bytes[at];
+			out[visual.green] = image.bytes[at + 1];
+			out[visual.blue] = image.bytes[at + 2];
+			pixels.push_str(str { data: &out[0..4], len: 4 });
+		}
+		let stride = image.width * 4;
+		let room = (connection.setup.longest * 4).max(PUT_HEAD) - PUT_HEAD;
+		if stride == 0 || stride > room {
+			return Result<(), String>::Err(
+				"a window too wide to send without MIT-SHM".into_string()
+			);
+		}
+		let rows = room / stride;
+		let top: usize = 0;
+		while top < image.height {
+			let count = rows.min(image.height - top);
+			let chunk = pixels.as_str().try_slice(top * stride, (top + count) * stride).or("");
+			let sent = connection.send(
+				Request::new(PUT_IMAGE, Z_PIXMAP)
+					.card32(self.id)
+					.card32(self.gc)
+					.card16(image.width.into_u16_trunc())
+					.card16(count.into_u16_trunc())
+					.int16(0)
+					.int16(top.into_i16_trunc())
+					.card8(0)
+					.card8(self.depth)
+					.card16(0)
+					.text(chunk)
+			);
+			if sent is Err {
+				return Result<(), String>::Err(sent.error());
+			}
+			top += count;
+		}
+		Result<(), String>::Ok(())
+	}
+
+	method& closes(told: &Told) -> bool {
+		told.kind == self.protocols && told.value == self.delete
+	}
+}

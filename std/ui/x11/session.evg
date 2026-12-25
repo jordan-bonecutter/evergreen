@@ -1,0 +1,266 @@
+use std::image::format::Format;
+use std::image::image::Image;
+use std::result::Result;
+use std::time::duration::Nanoseconds;
+use std::time::instant::Instant;
+use std::ui::app::App;
+use std::ui::native::software::render;
+use std::ui::native::stage::Stage;
+use std::x11::connection::Connection;
+use std::x11::event::Event;
+use std::x11::pointer::Pointer;
+use std::x11::shm::Shm;
+use std::x11::shm::painted;
+use std::x11::window::Window;
+
+const PERIOD = 16666667;
+const MAIN_BUTTON: u8 = 1;
+const CONTROL: u16 = 0x4;
+const MOUSE = 0;
+const MOST_SIDE: usize = 8192;
+
+type Session<M: Copy, A: App<M>> = struct {
+	stage: Stage<M, A>;
+	connection: Connection;
+	window: Window;
+	shm: Option<Shm>;
+	image: Image;
+	pixels: String;
+	quits: Vec<u8>;
+	scale: f32;
+	due: Option<Instant>;
+	last: Instant;
+	presenting: bool;
+	exposed: bool;
+	open: bool;
+};
+
+fn period() -> Nanoseconds {
+	Nanoseconds { count: PERIOD }
+}
+
+fn cleared(image: &mut Image) {
+	for pixel in 0..image.bytes.len / 4 {
+		let at = 4 * pixel;
+		image.bytes[at] = 0;
+		image.bytes[at + 1] = 0;
+		image.bytes[at + 2] = 0;
+		image.bytes[at + 3] = 255;
+	}
+}
+
+fn blank(width: usize, height: usize) -> Image {
+	Image::new(width, height, Format::RGBA).expect("a window's pixels fit in memory")
+}
+
+impl<M, A> Session<M, A> {
+	fn new(
+		stage: Stage<M, A>,
+		connection: Connection,
+		window: Window,
+		quits: Vec<u8>,
+		scale: f32,
+		width: usize,
+		height: usize,
+	) -> Self {
+		Self {
+			stage: stage,
+			connection: connection,
+			window: window,
+			shm: Option<Shm>::None(),
+			image: blank(width, height),
+			pixels: String::new(),
+			quits: quits,
+			scale: scale,
+			due: Option<Instant>::None(),
+			last: Instant::now(),
+			presenting: false,
+			exposed: false,
+			open: true,
+		}
+	}
+
+	mut method& patience(now: Instant) -> Option<Nanoseconds> {
+		let wake = if self.presenting { Option<Instant>::None() } else { self.due };
+		let hold = self.stage.gestures.deadline();
+		if hold is Some && (wake is None || hold.unwrap() < wake.unwrap()) {
+			wake = hold;
+		}
+		if wake is None {
+			return Option<Nanoseconds>::None();
+		}
+		let left = wake.unwrap() - now;
+		Option<Nanoseconds>::Some(if left.count < 0 { Nanoseconds { count: 0 } } else { left })
+	}
+
+	mut method& want() {
+		if self.due is Some {
+			return;
+		}
+		let now = Instant::now();
+		let next = self.last + period();
+		self.due = Option<Instant>::Some(if next < now { now } else { next });
+	}
+
+	mut method& heard() -> Result<(), String> {
+		while self.open {
+			let next = self.connection.event();
+			if next is Err {
+				return Result<(), String>::Err(next.error());
+			}
+			let found = next.unwrap();
+			if found is None {
+				return Result<(), String>::Ok(());
+			}
+			self.take(found.unwrap());
+		}
+		Result<(), String>::Ok(())
+	}
+
+	mut method& take(event: Event) {
+		match event {
+			Failed(failure) => {
+				print("X error {failure.code} on request {failure.major}.{failure.minor}\n");
+				if self.shm is Some && failure.major == self.shm.get().opcode {
+					print("MIT-SHM refused; sending pixels with PutImage\n");
+					self.shm = Option<Shm>::None();
+					self.presenting = false;
+					self.exposed = true;
+					self.want();
+				}
+			}
+			Answered(reply) => {}
+			Key(key) => {
+				if key.state & CONTROL != 0
+					&& self.quits.iter().any(fn(code: &u8) -> bool { *code == key.code })
+				{
+					self.open = false;
+				}
+			}
+			Pressed(at) => self.pressed(at),
+			Released(at) => {
+				if at.button == MAIN_BUTTON {
+					self.told(
+						self.stage.answer(self.stage.lift(MOUSE, at.x.into_f32(), at.y.into_f32()))
+					);
+				}
+			}
+			Moved(at) => {
+				self.told(
+					self.stage.answer(self.stage.move(MOUSE, at.x.into_f32(), at.y.into_f32()))
+				);
+				if self.stage.gestures.moving() {
+					self.want();
+				}
+			}
+			Exposed => {
+				self.exposed = true;
+				self.want();
+			}
+			Resized(size) => self.resized(
+				size.width.into_usize().min(MOST_SIDE),
+				size.height.into_usize().min(MOST_SIDE),
+			),
+			Message(told) => {
+				if self.window.closes(&told) {
+					self.open = false;
+				}
+			}
+			Shown => {
+				self.presenting = false;
+			}
+			Other => {}
+		}
+	}
+
+	mut method& pressed(at: Pointer) {
+		if at.button != MAIN_BUTTON {
+			return;
+		}
+		let (x, y, now) = (at.x.into_f32(), at.y.into_f32(), Instant::now());
+		if self.stage.gestures.presses(MOUSE) {
+			let lost = self.stage.gestures.lose();
+			let touched = self.stage.press(MOUSE, x, y, now);
+			self.told(self.stage.answer(lost));
+			self.told(self.stage.answer(touched));
+			return;
+		}
+		self.told(self.stage.answer(self.stage.press(MOUSE, x, y, now)));
+	}
+
+	mut method& told(changed: bool) {
+		if changed {
+			self.want();
+		}
+	}
+
+	mut method& resized(width: usize, height: usize) {
+		if width == self.image.width && height == self.image.height {
+			return;
+		}
+		self.image = blank(width, height);
+		self.exposed = true;
+		if self.shm is Some && self.shm.get().memory.len < self.image.bytes.len {
+			let opcode = self.shm.get().opcode;
+			self.shm.take().close(&mut self.connection);
+			self.presenting = false;
+			self.shm = Shm::open(&mut self.connection, opcode, self.image.bytes.len);
+		}
+		self.want();
+	}
+
+	mut method& tick(now: Instant) -> Result<(), String> {
+		self.told(self.stage.answer(self.stage.gestures.tick(now)));
+		if self.due is None || self.presenting || now < self.due.unwrap() {
+			return Result<(), String>::Ok(());
+		}
+		let due = self.due.unwrap();
+		self.due = Option<Instant>::None();
+		self.last = due;
+		self.stage.answer(self.stage.gestures.frame());
+		self.stage.tick(now);
+		let drawn = self.draw();
+		if self.stage.animating() {
+			self.want();
+		}
+		drawn
+	}
+
+	mut method& draw() -> Result<(), String> {
+		let changed = self.stage.frame(self.image.width, self.image.height, self.scale);
+		if !changed && !self.exposed {
+			return Result<(), String>::Ok(());
+		}
+		self.exposed = false;
+		if changed {
+			cleared(&mut self.image);
+			render(
+				&mut self.image,
+				&self.stage.batch,
+				&self.stage.glyphs.atlas,
+				&self.stage.list.pictures,
+			);
+		}
+		if self.image.width == 0 || self.image.height == 0 {
+			return Result<(), String>::Ok(());
+		}
+		let visual = self.connection.setup.screen.visual;
+		if self.shm is Some {
+			painted(&self.image, &mut self.shm.get().memory, &visual);
+			let put = self.shm
+				.get()
+				.put(
+					&mut self.connection,
+					&self.window,
+					self.image.width.into_u16_trunc(),
+					self.image.height.into_u16_trunc(),
+				);
+			if put is Err {
+				return Result<(), String>::Err(put.error());
+			}
+			self.presenting = true;
+			return Result<(), String>::Ok(());
+		}
+		self.window.put(&mut self.connection, &self.image, &visual, &mut self.pixels)
+	}
+}

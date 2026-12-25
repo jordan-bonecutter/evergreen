@@ -1241,6 +1241,65 @@ At 1280×720 the counter renders in 4 ms a frame (2 ms of it clearing and
 copying), the dashboard in 166 ms: the software renderer, not the protocol,
 is the cost.
 
+### X11
+
+`std::ui::x11::run::run(title, start)` is the whole of `main` on an
+x86_64 Linux desktop with an X server (Xorg, or Xwayland under a Wayland
+compositor), and returns a `Result` for `main` to return:
+
+```evg
+fn main() -> Result<(), String> {
+    run("Evergreen counter", fn() -> Counter { Counter { count: 0 } })
+}
+```
+
+There is no libX11 or libxcb: `std::x11` speaks the core protocol over the
+unix socket `DISPLAY` names (`:0` is `/tmp/.X11-unix/X0`; `/path:0` is that
+socket), little-endian. The cookie is the `MIT-MAGIC-COOKIE-1` of
+`$XAUTHORITY` (else `~/.Xauthority`) for this host's name and display, or a
+wild one; with none it asks with no authorization. Everything the server
+sends is decoded totally: the setup, every reply and event is length-checked
+before it is read, and an answer claiming more than 16 MB ends the program
+with an error rather than waiting for it (`tests/x11_wire.evg` cuts the
+setup and an Xauthority file at every byte and lies about lengths).
+
+The window is made on the screen's root visual when it is 24 or 32 bit
+TrueColor with 32-bit pixels (another such visual gets its own colormap),
+with `WM_PROTOCOLS` holding `WM_DELETE_WINDOW`, and `_NET_WM_NAME` and
+`WM_NAME` the title in UTF-8. Frames are `software::render`'s, on black,
+copied into the visual's byte order. With MIT-SHM they go through one
+System V segment (`ShmPutImage`, the next frame drawn after its
+`ShmCompletion`); without it, or when the server refuses the segment, by
+`PutImage` in pieces under the maximum request length. The window is drawn
+only when the page changed, on `Expose` and after a resize
+(`ConfigureNotify`). X11's core protocol has no vsync, so a frame waits for
+a steady 60 Hz tick (16.67 ms after the last); the Present extension is the
+upgrade. Waiting is one `Epoll` on the socket with the tick or a hold's
+deadline as its patience: idle is free.
+
+Button 1 is the one pointer of the stage's `Gestures` (press, motion,
+release), as a finger is on Android; buttons 2 to 7, the wheel among them,
+are ignored, as std::ui has no scroll. Control-Q (the keycodes that
+`GetKeyboardMapping` maps to `q`) and the window manager's close end `run`
+with `Ok`. The scale is the screen's dots per inch, its pixels over its
+millimetres, over 96, to the nearest quarter, from 1 to 4. The platform font
+is the first of Liberation Sans, DejaVu Sans, Noto Sans and Adwaita Sans
+found under `/usr/share/fonts`.
+
+`examples/x11/check.sh` runs the counter against a stand-in server
+(`stand_in.py`): the handshake with a cookie, the window and its
+properties, two frames in `PutImage` pieces, a click counted, a scroll
+ignored and Control-Q; a server refusing a client with no cookie, and one
+lying about a reply's length, each end it with an error. With `DISPLAY`
+set it also opens the real window and `examples/x11/poke.evg` clicks it
+with `SendEvent` and closes it. `build/x11/main` is the counter.
+
+Cost: `examples/x11/bench.evg` draws a page of 48 rounded cards of text
+on a gradient at 1280 by 720 through MIT-SHM, Xwayland on this desktop:
+7 fps. Medians: the stage 0.3 ms, `software::render` 140 ms, the copy
+into the segment 3.8 ms, `ShmPutImage` to its completion 0.4 ms. The
+software renderer, a per-pixel reference, is the whole cost.
+
 ## Gaps
 
 1. **The examples predate patterns.** A message is a `kind` and whatever any

@@ -1,0 +1,76 @@
+use std::result::Result;
+use std::x11::event::Event;
+use std::x11::event::PACKET;
+use std::x11::event::REPLY;
+use std::x11::event::SENT;
+use std::x11::event::decode;
+use std::x11::wire::card32;
+
+const GENERIC: u8 = 35;
+const ANSWER_UNITS: u32 = 1 << 22;
+
+type Inbox = struct {
+	bytes: String;
+	start: usize;
+};
+
+fn measured(head: str) -> Result<usize, String>
+	where head.len >= PACKET
+	ensures result is Ok => (result as Ok) >= PACKET
+{
+	if head.data[0] != REPLY && head.data[0] & SENT != GENERIC {
+		return Result<usize, String>::Ok(PACKET);
+	}
+	let units = card32(head, 4);
+	if units > ANSWER_UNITS {
+		return Result<usize, String>::Err(
+			"the X server sent an answer of {units} words".into_string()
+		);
+	}
+	Result<usize, String>::Ok(PACKET + 4 * units.into_usize())
+}
+
+impl Inbox {
+	fn new() -> Self {
+		Self { bytes: String::new(), start: 0 }
+	}
+
+	mut method& push(received: str) {
+		if self.start > 0 {
+			let kept = self.waiting().into_string();
+			self.bytes = kept;
+			self.start = 0;
+		}
+		self.bytes.push_str(received);
+	}
+
+	method& waiting() -> str {
+		self.bytes.as_str().try_after(self.start).or("")
+	}
+
+	mut method& consume(count: usize) {
+		self.start = (self.start + count).min(self.bytes.len());
+	}
+
+	mut method& next(completion: u8) -> Result<Option<Event>, String> {
+		let rest = self.waiting();
+		if rest.len < PACKET {
+			return Result<Option<Event>, String>::Ok(Option<Event>::None());
+		}
+		let length = measured(rest);
+		if length is Err {
+			return Result<Option<Event>, String>::Err(length.error());
+		}
+		let whole = length.unwrap();
+		if rest.len < whole {
+			return Result<Option<Event>, String>::Ok(Option<Event>::None());
+		}
+		let event = decode(rest.slice(0, whole), completion);
+		self.start += whole;
+		if self.start >= self.bytes.len() {
+			self.bytes.clear();
+			self.start = 0;
+		}
+		Result<Option<Event>, String>::Ok(Option<Event>::Some(event))
+	}
+}

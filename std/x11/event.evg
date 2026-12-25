@@ -1,0 +1,75 @@
+use std::x11::failure::Failure;
+use std::x11::keystroke::Keystroke;
+use std::x11::pointer::Pointer;
+use std::x11::reply::Reply;
+use std::x11::size::Size;
+use std::x11::told::Told;
+use std::x11::wire::card16;
+use std::x11::wire::card32;
+use std::x11::wire::int16;
+
+const PACKET = 32;
+const ERROR: u8 = 0;
+const REPLY: u8 = 1;
+const KEY_PRESS: u8 = 2;
+const BUTTON_PRESS: u8 = 4;
+const BUTTON_RELEASE: u8 = 5;
+const MOTION: u8 = 6;
+const EXPOSE: u8 = 12;
+const CONFIGURE: u8 = 22;
+const CLIENT_MESSAGE: u8 = 33;
+const SENT: u8 = 0x7f;
+
+type Event = pattern {
+	Failed(Failure),
+	Answered(Reply),
+	Key(Keystroke),
+	Pressed(Pointer),
+	Released(Pointer),
+	Moved(Pointer),
+	Exposed,
+	Resized(Size),
+	Message(Told),
+	Shown,
+	Other,
+};
+
+fn pointer(packet: str) -> Pointer where packet.len >= PACKET {
+	Pointer { button: packet.data[1], x: int16(packet, 24), y: int16(packet, 26) }
+}
+
+fn decode(packet: str, completion: u8) -> Event where packet.len >= PACKET {
+	let kind = packet.data[0];
+	if kind == ERROR {
+		return Event::Failed(Failure {
+			code: packet.data[1],
+			sequence: card16(packet, 2),
+			value: card32(packet, 4),
+			major: packet.data[10],
+			minor: card16(packet, 8),
+		});
+	}
+	if kind == REPLY {
+		return Event::Answered(Reply { sequence: card16(packet, 2), bytes: packet.into_string() });
+	}
+	let code = kind & SENT;
+	if code == KEY_PRESS {
+		Event::Key(Keystroke { code: packet.data[1], state: card16(packet, 28) })
+	} else if code == BUTTON_PRESS {
+		Event::Pressed(pointer(packet))
+	} else if code == BUTTON_RELEASE {
+		Event::Released(pointer(packet))
+	} else if code == MOTION {
+		Event::Moved(pointer(packet))
+	} else if code == EXPOSE && card16(packet, 16) == 0 {
+		Event::Exposed()
+	} else if code == CONFIGURE {
+		Event::Resized(Size { width: card16(packet, 20), height: card16(packet, 22) })
+	} else if code == CLIENT_MESSAGE && packet.data[1] == 32 {
+		Event::Message(Told { kind: card32(packet, 8), value: card32(packet, 12) })
+	} else if completion != 0 && code == completion {
+		Event::Shown()
+	} else {
+		Event::Other()
+	}
+}
