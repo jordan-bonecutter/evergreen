@@ -1,0 +1,44 @@
+const SMALLEST = 16;
+const WORDS = SMALLEST / size_of(usize);
+const LARGEST = if size_of(usize) == 8 { 1 << 59 } else { usize::MAX / 2 + 1 };
+
+prop raised(index, units, from) = (index == 0 && units == from)
+	|| (1 <= index && 2 * from <= units && raised(index - 1, units, 2 * from));
+
+lemma raise(index: usize, units: usize, from: usize)
+	where 2 * units <= LARGEST && raised(index, units, from)
+	ensures raised(index, 2 * units, 2 * from)
+{
+	if index == 0 {
+		return;
+	}
+	raise(index - 1, units, 2 * from);
+}
+
+type Class = struct {
+	index: usize;
+	units: usize;
+} where {
+	fact power = raised(self.index, self.units, 1);
+	fact held = 1 <= self.units && SMALLEST * self.units <= usize::MAX;
+};
+
+impl Class {
+	fn of(bytes: usize) -> Self
+		where bytes <= LARGEST
+		ensures bytes <= SMALLEST * result.units
+		ensures result.units == 1 || SMALLEST * result.units < 2 * bytes
+	{
+		let index: usize = 0;
+		let units: usize = 1;
+		fact power = raised(index, units, 1) && index < units;
+		fact held = SMALLEST * units <= usize::MAX;
+		fact tight = units == 1 || SMALLEST * units < 2 * bytes;
+		while units * SMALLEST < bytes {
+			raise(index, units, 1);
+			units *= 2;
+			index += 1;
+		}
+		Self { index: index, units: units }
+	}
+}

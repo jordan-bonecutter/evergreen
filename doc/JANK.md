@@ -36,6 +36,7 @@ leave after one run.
 - x86_64: a signed 1- or 2-byte argument to C arrives zero-extended (`i8` -101 is 155 in `%edi`). A clang-built callee reads `%edi` as sign-extended to 32 bits (what GCC does as a caller too); a GCC-built one extends again itself, and aarch64 callees always do. No declaration in the tree passes `i8` or `i16`, and the kinds string has no letter that would say so. wrong ABI, latent. open.
 - `[x; N]` is N stores and copying an N-byte value is N/16 loads and stores, with no loop: `[3; 160000]` of `u8` compiles in 17 s (quadratic in N) to 1.3MB, and `let c = *h` of a 17MB struct is 17MB of code, which aarch64 then refuses (`data … beyond the reach of an address`). code size. open.
 - `let a = [P { x: 5 }; 3];` (or `[P { x: 5 }, P { x: 6 }]`) with no type written is refused with `expected a list of bytes`; `let a: array(P, 3) = …` works. wrong-message. open.
+- `--check` refuses a sound routine: `if got is Err { return ..got.error(); } use(got as Ok)`, where `got` is an inlined call's `Result` of a struct that owns, ends in ``compiler error: routine N reads slot M before anything writes it`` once `sweep` has dropped the copy of the empty payload. Testing `is Ok` first and returning from that arm passes (`Global::try_allocate`). `compiler/unwritten.evg`. wrong-message. open.
 
 ## Fixed in run 14
 

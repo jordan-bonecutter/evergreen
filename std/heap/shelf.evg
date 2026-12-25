@@ -1,0 +1,69 @@
+use std::heap::class::WORDS;
+use std::heap::freed::Freed;
+use std::heap::null::Null;
+use std::heap::popped::Popped;
+use std::heap::slab::Slab;
+use std::mem::forget;
+use std::out_of_memory::OutOfMemory;
+use std::result::Result;
+
+type Shelf = struct {
+	ideal units: Integer;
+	top: Null | owned(array_head(Freed | shape(Freed), n: ideal WORDS * self.units));
+} where {
+	fact one_size = typeof(self.top) != Null
+		=> 1 <= self.units
+			&& typeof(self.top[0]) == Freed
+			&& (self.top[0] as Freed).next.units == self.units;
+};
+
+impl Shelf {
+	method& is_empty() -> bool
+		ensures result <=> typeof(self.top) == Null
+		by {trustme}
+	{
+		*(self as &const usize) == 0
+	}
+
+	mut method& pop() -> Result<Slab, OutOfMemory>
+		ensures result is Ok => (result as Ok).units == old(self.units)
+		ensures self.units == old(self.units)
+	{
+		if self.is_empty() {
+			return Result<Slab, OutOfMemory>::Err(OutOfMemory {});
+		}
+		let run = self.lifted().opened();
+		*self = (run[0] as Freed).next;
+		Result<Slab, OutOfMemory>::Ok(Slab { units: self.units, run: run })
+	}
+
+	method opened() -> owned(array_head(Freed | shape(Freed), n: ideal WORDS * self.units))
+		where typeof(self.top) != Null
+		ensures 1 <= self.units
+		ensures typeof(result[0]) == Freed && (result[0] as Freed).next.units == self.units
+	{
+		self.top as owned(array_head(Freed | shape(Freed)))
+	}
+
+	mut method& push(slab: Slab)
+		where slab.units == self.units && typeof(slab.run[0]) == shape(Freed)
+		ensures self.units == old(self.units)
+	{
+		slab.run[0] = Freed { next: self.lifted() };
+		*self = Self { units: slab.units, top: slab.run };
+	}
+
+	mut method& lifted() -> Self
+		ensures result.units == old(self.units) && self.units == old(self.units)
+		ensures typeof(result.top) == old(typeof(self.top))
+	{
+		let bare = Self { units: self.units, top: Null { word: 0 } };
+		let held = *self;
+		*self = bare;
+		held
+	}
+
+	method drop() {
+		forget(Null | owned(array_head(Freed | shape(Freed))))(self.top);
+	}
+}

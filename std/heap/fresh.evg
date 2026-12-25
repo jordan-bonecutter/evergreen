@@ -1,0 +1,29 @@
+use platform::system::reserve;
+
+const CHUNK = 1 << 26;
+
+type Fresh = struct {
+	start: usize;
+	room: usize;
+};
+
+impl Fresh {
+	fn chunk(size: usize) -> Self ensures result.room == 0 || result.room == size {
+		let start = reserve(size);
+		Self { start: start, room: if start == 0 { 0 } else { size } }
+	}
+
+	mut method& refill(size: usize) -> bool where 1 <= size ensures result <=> size <= self.room {
+		if size > self.room {
+			*self = Self::chunk(if size > CHUNK { size } else { CHUNK });
+		}
+		size <= self.room
+	}
+
+	mut method& cut(size: usize)
+		where size <= self.room
+		ensures self.room == old(self.room) - size && self.start == old(self.start)
+	{
+		self.room -= size;
+	}
+}
