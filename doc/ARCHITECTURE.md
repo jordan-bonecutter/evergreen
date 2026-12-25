@@ -526,11 +526,14 @@ has a `fold:` to be among them, so a fold without a row fails `verify.sh`.
 
 Float arithmetic, `sqrt`, `min`, `max`, comparisons and the casts between
 floats and integers fold through `core/float_fold.evg`, which rounds to
-nearest even as the instructions do. It declines where machines differ or
-the value is not a number: a NaN or infinite operand of arithmetic, a result
-that overflows, `min` or `max` of equals (the zeros), a float outside
-`0 ..< 2^(bits - 1)` cast to an integer, and a `u64` of 2^63 or more cast
-to a float.
+nearest even as the instructions do, overflows to an infinity and gives the
+machine's own NaN (`NAN_IS_NEGATIVE` in its `float_ops.evg`). It declines
+where machines differ: a signaling NaN, `min` or `max` of equals (the zeros)
+or of a NaN, `sqrt` or a cast of an infinity or a NaN, a float outside
+`0 ..< 2^(bits - 1)` cast to an integer, and a `u64` of 2^63 or more cast to
+a float. The evaluator asks the same folds for arithmetic on constants
+declared `f32` or `f64` (`computed` in `folds`), so a constant has the bits
+the program would compute; it holds such a value as the type and its bits.
 
 The compiler had no folding of operations to hand over. What it still knows
 about operations stays, because moving it would cost lines or compile time:

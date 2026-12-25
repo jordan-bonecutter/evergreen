@@ -1,4 +1,5 @@
 use core::bytes::little_endian;
+use machine::float_ops::NAN_IS_NEGATIVE;
 
 ideal fn fraction_bits(bytes: Integer) -> Integer {
 	if bytes == 8 { 52 } else { 23 }
@@ -46,6 +47,33 @@ ideal fn zero(minus: Boolean, bytes: Integer) -> list(Byte) {
 	little_endian(if minus { top(bytes) } else { 0 }, bytes)
 }
 
+ideal fn infinite(minus: Boolean, bytes: Integer) -> list(Byte) {
+	little_endian(
+		(if minus { top(bytes) } else { 0 }) | (highest(bytes) << fraction_bits(bytes)),
+		bytes,
+	)
+}
+
+ideal fn quiet(bytes: Integer) -> Integer {
+	1 << (fraction_bits(bytes) - 1)
+}
+
+ideal fn undefined(bytes: Integer) -> list(Byte) {
+	little_endian(
+		(if NAN_IS_NEGATIVE { top(bytes) } else { 0 })
+			| (highest(bytes) << fraction_bits(bytes))
+			| quiet(bytes),
+		bytes,
+	)
+}
+
+ideal fn inherited(a: Integer, b: Integer, bytes: Integer) -> list(Byte) {
+	let from = if missing(a, bytes) { a } else { b };
+	let known = (!missing(a, bytes) || (a & quiet(bytes)) != 0)
+		&& (!missing(b, bytes) || (b & quiet(bytes)) != 0);
+	if known { little_endian(from, bytes) } else { [] }
+}
+
 ideal fn rounded(
 	minus: Boolean,
 	value: Integer,
@@ -78,7 +106,7 @@ ideal fn rounded(
 	}
 	let stored = if (kept >> wide) == 0 { 0 } else { last + wide + highest(bytes) / 2 };
 	if stored >= highest(bytes) {
-		return [];
+		return infinite(minus, bytes);
 	}
 	little_endian(
 		(if minus { top(bytes) } else { 0 }) | (stored << wide) | (kept & ((1 << wide) - 1)),
@@ -95,8 +123,14 @@ ideal fn magnitude(value: Integer) -> Integer {
 }
 
 ideal fn added(a: Integer, b: Integer, bytes: Integer) -> list(Byte) {
-	if !finite(a, bytes) || !finite(b, bytes) {
-		return [];
+	if !finite(a, bytes) && !finite(b, bytes) && a != b {
+		return undefined(bytes);
+	}
+	if !finite(a, bytes) {
+		return little_endian(a, bytes);
+	}
+	if !finite(b, bytes) {
+		return little_endian(b, bytes);
 	}
 	if mantissa(a, bytes) == 0 && mantissa(b, bytes) == 0 {
 		return zero(negative(a, bytes) && negative(b, bytes), bytes);
@@ -131,22 +165,35 @@ ideal fn far(large: Integer, small: Integer, bytes: Integer) -> list(Byte) {
 
 ideal fn sum(bytes: Integer) -> fn {
 	ideal fn(a: Integer, b: Integer) -> list(Byte) {
+		if missing(a, bytes) || missing(b, bytes) {
+			return inherited(a, b, bytes);
+		}
 		added(a, b, bytes)
 	}
 }
 
 ideal fn difference(bytes: Integer) -> fn {
 	ideal fn(a: Integer, b: Integer) -> list(Byte) {
+		if missing(a, bytes) || missing(b, bytes) {
+			return inherited(a, b, bytes);
+		}
 		added(a, b ^ top(bytes), bytes)
 	}
 }
 
 ideal fn product(bytes: Integer) -> fn {
 	ideal fn(a: Integer, b: Integer) -> list(Byte) {
-		if !finite(a, bytes) || !finite(b, bytes) {
-			return [];
+		if missing(a, bytes) || missing(b, bytes) {
+			return inherited(a, b, bytes);
 		}
 		let minus = negative(a, bytes) != negative(b, bytes);
+		if !finite(a, bytes) || !finite(b, bytes) {
+			return if place(a, bytes) == 0 || place(b, bytes) == 0 {
+				undefined(bytes)
+			} else {
+				infinite(minus, bytes)
+			};
+		}
 		let value = mantissa(a, bytes) * mantissa(b, bytes);
 		if value == 0 {
 			return zero(minus, bytes);
@@ -157,11 +204,19 @@ ideal fn product(bytes: Integer) -> fn {
 
 ideal fn quotient(bytes: Integer) -> fn {
 	ideal fn(a: Integer, b: Integer) -> list(Byte) {
-		if !finite(a, bytes) || !finite(b, bytes) || mantissa(b, bytes) == 0 {
-			return [];
+		if missing(a, bytes) || missing(b, bytes) {
+			return inherited(a, b, bytes);
 		}
 		let minus = negative(a, bytes) != negative(b, bytes);
-		if mantissa(a, bytes) == 0 {
+		if (!finite(a, bytes) && !finite(b, bytes))
+			|| (place(a, bytes) == 0 && place(b, bytes) == 0)
+		{
+			return undefined(bytes);
+		}
+		if !finite(a, bytes) || place(b, bytes) == 0 {
+			return infinite(minus, bytes);
+		}
+		if !finite(b, bytes) || place(a, bytes) == 0 {
 			return zero(minus, bytes);
 		}
 		let above = fraction_bits(bytes) + 1 - length(mantissa(a, bytes));
@@ -202,7 +257,7 @@ ideal fn place(bits: Integer, bytes: Integer) -> Integer {
 ideal fn ordered(B: type, bytes: Integer, below: Boolean, level: Boolean, above: Boolean) -> fn {
 	ideal fn(a: Integer, b: Integer) -> list(Byte) {
 		if missing(a, bytes) || missing(b, bytes) {
-			return [];
+			return B::from_literal(below && above);
 		}
 		let left = place(a, bytes);
 		let right = place(b, bytes);
