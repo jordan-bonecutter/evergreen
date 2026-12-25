@@ -5,8 +5,8 @@ use std::video::blocks::samples;
 use std::video::codebook::Codebook;
 use std::video::codebook::put;
 use std::video::context::Context;
-use std::video::entropy::inter_block;
-use std::video::entropy::intra_block;
+use std::video::entropy::write_inter_block;
+use std::video::entropy::write_intra_block;
 use std::video::error::Error;
 use std::video::forward::forward;
 use std::video::frame::Frame;
@@ -78,7 +78,7 @@ fn motion_component(writer: &mut Writer, book: &Codebook, wanted: i32, previous:
 	writer.put((steps % REACH_SIZE).into_u32_trunc(), (REACH_CODE - 1).into_u64());
 }
 
-fn increment(writer: &mut Writer, book: &Codebook, step: usize) {
+fn write_increment(writer: &mut Writer, book: &Codebook, step: usize) {
 	let left = step;
 	while left > 33 {
 		put(writer, book.address[35]);
@@ -128,7 +128,7 @@ fn intra_part(
 	let levels: array(i16, 64) = [0; 64];
 	forward(samples(source, x, y), &mut coefficients);
 	let last = steps.intra_levels(&coefficients, &mut levels);
-	intra_block(writer, book, luma, predictor, &levels, last);
+	write_intra_block(writer, book, luma, predictor, &levels, last);
 	steps.rebuild(&levels, last, true, &mut coefficients);
 	reconstruct(recon, x, y, &coefficients, last, true);
 }
@@ -292,7 +292,7 @@ fn coded(
 	let mask: u32 = 32;
 	for which in 0..6 {
 		if pattern & (mask >> which.into_u32_trunc()) != 0 {
-			inter_block(writer, book, &levels[which], lasts[which]);
+			write_inter_block(writer, book, &levels[which], lasts[which]);
 			let right: usize = if which == 1 || which == 3 { 8 } else { 0 };
 			let lower: usize = if which == 2 || which == 3 { 8 } else { 0 };
 			if which < 4 {
@@ -404,7 +404,7 @@ impl Encoder {
 		if frame.columns != self.frames[target].columns || frame.rows != self.frames[target].rows {
 			return Result<(), Error>::Err(Error::SIZE);
 		}
-		picture(
+		encode_picture(
 			&mut self.writer,
 			&self.book,
 			&steps,
@@ -442,7 +442,7 @@ impl Encoder {
 	}
 }
 
-fn picture(
+fn encode_picture(
 	writer: &mut Writer,
 	book: &Codebook,
 	steps: &Steps,
@@ -479,7 +479,7 @@ fn picture_row(
 	let lasts: array(usize, 6) = [0; 6];
 	for column in 0..recon.columns {
 		if intra {
-			increment(writer, book, pending);
+			write_increment(writer, book, pending);
 			put(writer, book.intra_types[INTRA.into_usize()]);
 			intra_macroblock(writer, book, steps, &mut context, source, recon, column, row);
 			pending = 1;
@@ -490,7 +490,7 @@ fn picture_row(
 		let found = search(&source.luma, &reference.luma, x, y, context.forward);
 		let flat = flatness(&source.luma, x, y);
 		if found.distortion > flat + 512 {
-			increment(writer, book, pending);
+			write_increment(writer, book, pending);
 			put(writer, book.predicted_types[INTRA.into_usize()]);
 			intra_macroblock(writer, book, steps, &mut context, source, recon, column, row);
 			pending = 1;
@@ -507,7 +507,7 @@ fn picture_row(
 			pending += 1;
 			continue;
 		}
-		increment(writer, book, pending);
+		write_increment(writer, book, pending);
 		pending = 1;
 		if still && pattern != 0 {
 			put(writer, book.predicted_types[PATTERN.into_usize()]);

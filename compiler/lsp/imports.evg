@@ -1,8 +1,12 @@
+use directory::evergreen_files_in;
 use lsp::documents::Documents;
+use lsp::mentions::word_end;
 use lsp::mentions::mentions_in;
 use lsp::pairing::Pairing;
 use lsp::reached::Reached;
+use lsp::scan::is_word_byte;
 use lsp::scan::word_position;
+use packages::defines_main;
 use path::join;
 use path::parent;
 use std::fs::is_directory;
@@ -17,6 +21,8 @@ type Imports = struct {
 	texts: HashMap(str, str);
 	mentions: HashMap(str, Vec(str));
 	entries: HashMap(str, Option(str));
+	indexed: HashMap(str, bool);
+	items: HashMap(str, str);
 };
 
 impl Imports {
@@ -27,6 +33,8 @@ impl Imports {
 			texts: HashMap(str, str)::new(),
 			mentions: HashMap(str, Vec(str))::new(),
 			entries: HashMap(str, Option(str))::new(),
+			indexed: HashMap(str, bool)::new(),
+			items: HashMap(str, str)::new(),
 		}
 	}
 
@@ -43,6 +51,10 @@ impl Imports {
 	mut method& program_files(path: str) -> Vec(str) {
 		let reached = Reached::new();
 		reached.reach(path);
+		let siblings = self.package_files(parent(path));
+		for i in 0..siblings.len {
+			reached.reach(siblings[i]);
+		}
 		let at: usize = 0;
 		while at < reached.files.len {
 			self.follow(reached.files[at], parent(path), Pairing::LINUX, false, &mut reached);
@@ -194,6 +206,11 @@ impl Imports {
 		while rest.len != 0 && rest != "*" {
 			let found = self.entered(directory, head(rest), top);
 			if found.is_none() {
+				let item = self.item_file(directory, head(rest), top);
+				if item.is_some() {
+					reached.reach(item.unwrap());
+					return;
+				}
 				if top.len != 0 {
 					reached.lack("{first}::{head(rest)}".leak().as_str());
 				}
@@ -213,6 +230,57 @@ impl Imports {
 					reached.lack("{first}::{module}".leak().as_str());
 				}
 				return;
+			}
+		}
+	}
+
+	mut method& package_files(directory: str) -> Vec(str) {
+		let listed = Vec(str)::new();
+		evergreen_files_in(directory, &mut listed);
+		for i in 0..self.documents.paths.len {
+			if parent(self.documents.paths[i]) == directory {
+				listed.push(self.documents.paths[i]);
+			}
+		}
+		listed.sort();
+		listed.dedup();
+		let files = Vec(str)::new();
+		for i in 0..listed.len {
+			if !defines_main(self.text(listed[i])) {
+				files.push(listed[i]);
+			}
+		}
+		files
+	}
+
+	mut method& item_file(directory: str, name: str, top: str) -> Option(str) {
+		self.index(directory);
+		let found = self.items.get(&join(directory, name));
+		if found.is_some() {
+			return Option(str)::Some(*found.unwrap());
+		}
+		if top.len != 0 && parent(directory) != top && directory.len > top.len {
+			return self.item_file(parent(directory), name, top);
+		}
+		Option(str)::None()
+	}
+
+	mut method& index(directory: str) {
+		if self.indexed.contains(&directory) {
+			return;
+		}
+		self.indexed.insert(directory, true);
+		let files = self.package_files(directory);
+		for i in 0..files.len {
+			for line in self.text(files[i]).lines() {
+				let rest = declared_name(
+					if line.starts_with("ideal ") { line.try_after(6).or("") } else { line }
+				);
+				let name = rest.slice(0, usize::min(word_end(rest, 0), rest.len));
+				let key = join(directory, name);
+				if name.len != 0 && !self.items.contains(&key) {
+					self.items.insert(key, files[i]);
+				}
 			}
 		}
 	}
@@ -246,6 +314,16 @@ fn named(lacking: &Vec(str), prefix: str) -> usize {
 		}
 	}
 	count
+}
+
+fn declared_name(line: str) -> str {
+	if line.starts_with("fn ") || line.starts_with("type ") || line.starts_with("prop ") {
+		return line.try_after(line.find_str(" ").or(0) + 1).or("");
+	}
+	if line.starts_with("const ") || line.starts_with("trait ") || line.starts_with("pattern ") {
+		return line.try_after(line.find_str(" ").or(0) + 1).or("");
+	}
+	""
 }
 
 fn is_shared(name: str) -> bool {

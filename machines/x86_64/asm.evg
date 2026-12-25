@@ -67,7 +67,7 @@ ideal fn is_immediate(value: Integer) -> Boolean {
 	value < 0x80000000 || value >= 0xFFFFFFFF80000000
 }
 
-ideal fn indirect(reg: Register, base: Register) -> list(Byte) {
+ideal fn memory_operand(reg: Register, base: Register) -> list(Byte) {
 	let index: list(Byte) = if base.code & 7 == 4 { [0x24] } else { [] };
 	[Byte::from(0x80 | ((reg.code & 7) << 3) | (base.code & 7))] ++ index
 }
@@ -82,7 +82,11 @@ ideal fn at_memory(
 ) -> list(Byte) {
 	let prefix: list(Byte) = if size == 2 { [0x66] } else { [] };
 	let opcode: Byte = if size == 1 { narrow } else { wide };
-	prefix ++ rex(size == 8, RAX, base) ++ [opcode] ++ indirect(reg, base) ++ immediate(offset)
+	prefix
+		++ rex(size == 8, RAX, base)
+		++ [opcode]
+		++ memory_operand(reg, base)
+		++ immediate(offset)
 }
 
 ideal fn store_constant_at(base: Register, offset: Integer, size: Integer, value: Integer) -> list(
@@ -116,7 +120,7 @@ ideal fn load_through(to: Register, base: Register, size: Integer) -> list(Byte)
 	} else {
 		[0x0F, 0xB6]
 	};
-	rex(size == 8, to, base) ++ opcode ++ indirect(to, base)
+	rex(size == 8, to, base) ++ opcode ++ memory_operand(to, base)
 }
 
 ideal fn store_through(base: Register, from: Register, size: Integer) -> list(Byte)
@@ -124,7 +128,7 @@ ideal fn store_through(base: Register, from: Register, size: Integer) -> list(By
 {
 	let prefix: list(Byte) = if size == 2 { [0x66] } else { [] };
 	let opcode: list(Byte) = if size == 1 { [0x88] } else { [0x89] };
-	prefix ++ rex(size == 8, from, base) ++ opcode ++ indirect(from, base)
+	prefix ++ rex(size == 8, from, base) ++ opcode ++ memory_operand(from, base)
 }
 
 ideal fn sign_extend(to: Register, from: Register, size: Integer) -> list(Byte)
@@ -157,7 +161,7 @@ ideal fn zero_extend(to: Register, from: Register, size: Integer) -> list(Byte)
 }
 
 ideal fn lea(to: Register, base: Register, offset: Integer) -> list(Byte) {
-	rex(true, to, base) ++ [0x8D] ++ indirect(to, base) ++ immediate(offset)
+	rex(true, to, base) ++ [0x8D] ++ memory_operand(to, base) ++ immediate(offset)
 }
 
 ideal fn lea_scaled(to: Register, base: Register, index: Register, scale: Integer) -> list(Byte)
