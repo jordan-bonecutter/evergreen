@@ -34,6 +34,10 @@ const APIC_ENABLED: Integer = 0x800;
 const SPURIOUS: Integer = 0xFEE000F0;
 const APIC_AWAKE: Integer = 0x100;
 const SPURIOUS_VECTOR: Integer = 0x2F;
+const IOAPIC: Integer = 0xFEC00000;
+const WINDOW: Integer = 0x10;
+const KEYBOARD_LOW: Integer = 0x12;
+const KEYBOARD_HIGH: Integer = 0x13;
 
 const READ_MSR: list(Byte) = [0x0F, 0x32];
 const WRITE_MSR: list(Byte) = [0x0F, 0x30];
@@ -131,6 +135,15 @@ ideal fn interrupt_controllers() -> list(Byte) {
 		++ set32(RAX, SPURIOUS)
 		++ [0xC7, 0x00]
 		++ word(APIC_AWAKE | SPURIOUS_VECTOR);
+	let keyboard = set32(RAX, IOAPIC)
+		++ [0xC7, 0x00]
+		++ word(KEYBOARD_LOW)
+		++ [0xC7, 0x40, Byte::from(WINDOW)]
+		++ word(LINE_VECTORS + 1)
+		++ [0xC7, 0x00]
+		++ word(KEYBOARD_HIGH)
+		++ [0xC7, 0x40, Byte::from(WINDOW)]
+		++ word(0);
 	port_write(MASTER, START_LINES)
 		++ port_write(SLAVE, START_LINES)
 		++ port_write(MASTER + 1, LINE_VECTORS)
@@ -142,6 +155,7 @@ ideal fn interrupt_controllers() -> list(Byte) {
 		++ port_write(MASTER + 1, ALL_MASKED)
 		++ port_write(SLAVE + 1, ALL_MASKED)
 		++ apic
+		++ keyboard
 }
 
 ideal fn serial() -> list(Byte) {
