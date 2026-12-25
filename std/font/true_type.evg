@@ -40,6 +40,10 @@ impl TrueType {
 		}
 	}
 
+	method& moved() -> bool ensures result => self.variations is Some {
+		self.variations is Some && self.variations.get().moved
+	}
+
 	method& outline(glyph: u16, into: &mut Outline) -> bool {
 		into.clear();
 		let budget = Budget { parts: MOST_PARTS, work: MOST_WORK };
@@ -47,7 +51,7 @@ impl TrueType {
 	}
 
 	method& advance_change(glyph: u16) -> f64 {
-		if self.variations is None {
+		if !self.moved() {
 			return 0.0;
 		}
 		let points = self.points_or_parts(glyph);
@@ -104,7 +108,7 @@ impl TrueType {
 		contours: usize,
 		budget: &mut Budget,
 	) -> Option<Vec<Delta>> {
-		if self.variations is None {
+		if !self.moved() {
 			return Option<Vec<Delta>>::some(Vec<Delta>::new());
 		}
 		self.variations.get().deltas(glyph, count, outline, first, contours, budget)
@@ -130,7 +134,7 @@ impl TrueType {
 		if !simple(&mut cursor, contours.into_usize(), into, budget) {
 			return false;
 		}
-		if self.variations is None {
+		if !self.moved() {
 			return true;
 		}
 		let count = into.points.len - first;

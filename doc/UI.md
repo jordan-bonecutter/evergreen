@@ -349,10 +349,12 @@ tuple's deltas scaled by its region (intermediate regions too), inferring
 untouched points of a contour as the spec's IUP does, moving a compound
 glyph's parts by their offsets and the whole glyph back by its left phantom
 point's delta, and `advance` adds the phantom points' delta, rounded, as
-FreeType does without `HVAR`. A static font pays nothing for this. An
-outline or advance may cost 2^20 points of work in all, decoded glyph points
-included, else the glyph is refused; malformed variation data refuses the
-glyph or, when its record cannot be found, leaves it unvaried.
+FreeType does without `HVAR`. A static font, and a variable one whose
+coordinates are all at the default, pays nothing for this and never reads
+`gvar`. An outline or advance may cost 2^20 points of work in all, decoded
+glyph points included, else the glyph is refused; malformed variation data
+refuses the glyph (whose advance stays the default one) or, when its record
+cannot be found, leaves it unvaried.
 `tests/font_variations.evg` checks a small font built in
 the test against fontTools' numbers and survives it cut short and damaged.
 `Rasterizer::render(font, glyph, size)` flattens the quadratic curves and
