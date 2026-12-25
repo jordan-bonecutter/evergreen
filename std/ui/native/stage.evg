@@ -1,5 +1,4 @@
 use std::time::instant::Instant;
-use std::ui::align::Align;
 use std::ui::app::App;
 use std::ui::drag::Drag;
 use std::ui::event::Event;
@@ -10,7 +9,6 @@ use std::ui::native::faces::Faces;
 use std::ui::native::glyphs::Glyphs;
 use std::ui::native::layout::Layout;
 use std::ui::node::Node;
-use std::ui::place::Place;
 
 const ATLAS = 512;
 const MOST = 4096;
@@ -26,6 +24,7 @@ type Stage<M: Copy, A: App<M>> = struct {
 	most: usize;
 	width: usize;
 	height: usize;
+	scale: f32;
 	changed: bool;
 	gestures: Gestures<M>;
 };
@@ -35,10 +34,7 @@ impl<M, A> Stage<M, A> {
 		Self {
 			app: app,
 			faces: faces,
-			page: Node<M>::stack(
-				Place { across: Align::Start(), down: Align::Start() },
-				Vec<Node<M>>::new(),
-			),
+			page: Node<M>::empty(),
 			layout: Layout::new(),
 			list: DisplayList::new(),
 			batch: Batch::new(),
@@ -46,13 +42,15 @@ impl<M, A> Stage<M, A> {
 			most: MOST,
 			width: 0,
 			height: 0,
+			scale: 1.0,
 			changed: true,
 			gestures: Gestures<M>::new(),
 		}
 	}
 
-	mut method& frame(width: usize, height: usize) -> bool {
-		if !self.changed && width == self.width && height == self.height {
+	mut method& frame(width: usize, height: usize, platform: f32) -> bool {
+		let scale = self.app.scale(platform);
+		if !self.changed && width == self.width && height == self.height && scale == self.scale {
 			return false;
 		}
 		if self.changed {
@@ -61,7 +59,13 @@ impl<M, A> Stage<M, A> {
 		}
 		self.width = width;
 		self.height = height;
-		self.layout.run<M>(&self.page, &mut self.faces, width.into_f32(), height.into_f32());
+		self.scale = scale;
+		self.layout.run<M>(
+			&self.page,
+			&mut self.faces,
+			width.into_f32() / scale,
+			height.into_f32() / scale,
+		);
 		self.list.build<M>(&self.page, &self.layout, &self.faces);
 		self.batch.build(
 			&self.list,
@@ -69,13 +73,29 @@ impl<M, A> Stage<M, A> {
 			&mut self.glyphs,
 			width.into_f32(),
 			height.into_f32(),
+			scale,
 			self.most,
 		);
 		true
 	}
 
 	mut method& press(pointer: usize, x: f32, y: f32, at: Instant) {
-		self.gestures.press(pointer, x, y, at, self.layout.under<M>(&self.page, x, y));
+		let (across, down) = (x / self.scale, y / self.scale);
+		self.gestures.press(
+			pointer,
+			across,
+			down,
+			at,
+			self.layout.under<M>(&self.page, across, down),
+		);
+	}
+
+	mut method& move(pointer: usize, x: f32, y: f32) -> Option<(M, Event)> {
+		self.gestures.move(pointer, x / self.scale, y / self.scale)
+	}
+
+	mut method& lift(pointer: usize, x: f32, y: f32) -> Option<(M, Event)> {
+		self.gestures.lift(pointer, x / self.scale, y / self.scale)
 	}
 
 	mut method& answer(told: Option<(M, Event)>) -> bool {

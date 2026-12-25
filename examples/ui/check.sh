@@ -11,5 +11,6 @@ for example in dashboard swipe faces layers slide reach picture; do
 	node --no-warnings "$root/platforms/wasm32-web/run.mjs" "$program" "$here/$example/script" | cmp - "$here/$example/expected"
 done
 NO_WEBGL=1 node --no-warnings "$root/platforms/wasm32-web/run.mjs" "$root/build/ui/faces.wasm" | cmp - "$here/faces/unsupported"
+NO_SHADERS=1 node --no-warnings "$root/platforms/wasm32-web/run.mjs" "$root/build/ui/faces.wasm" | cmp - "$here/faces/uncompiled"
 NO_FILES=1 node --no-warnings "$root/platforms/wasm32-web/run.mjs" "$root/build/ui/faces.wasm" | cmp - "$here/faces/fontless"
 echo "ui ok"

@@ -28,6 +28,7 @@ type Batch = struct {
 	cuts: Vec<Rect>;
 	screen: Rect;
 	fades: Vec<f32>;
+	scale: f32;
 };
 
 fn corner(quad: &Quad, x: f32, y: f32, u: f32, v: f32, colour: Colour) -> Vertex {
@@ -55,6 +56,7 @@ impl Batch {
 			cuts: Vec<Rect>::new(),
 			screen: Rect::EMPTY,
 			fades: Vec<f32>::new(),
+			scale: 1.0,
 		}
 	}
 
@@ -64,13 +66,14 @@ impl Batch {
 		glyphs: &mut Glyphs,
 		width: f32,
 		height: f32,
+		scale: f32,
 		most: usize,
 	) -> bool {
-		if self.fill(list, faces, glyphs, width, height) {
+		if self.fill(list, faces, glyphs, width, height, scale) {
 			return true;
 		}
 		glyphs.clear();
-		while !self.fill(list, faces, glyphs, width, height) {
+		while !self.fill(list, faces, glyphs, width, height, scale) {
 			if !glyphs.grow(most) {
 				return false;
 			}
@@ -84,7 +87,9 @@ impl Batch {
 		glyphs: &mut Glyphs,
 		width: f32,
 		height: f32,
+		scale: f32,
 	) -> bool {
+		self.scale = scale;
 		self.vertices.clear();
 		self.indices.clear();
 		self.draws.clear();
@@ -110,9 +115,10 @@ impl Batch {
 					self.picture(drawn);
 				}
 				Clip(rect) => {
-					let inner = self.clips.last().meet(&rect);
+					let cut = self.device(rect);
+					let inner = self.clips.last().meet(&cut);
 					self.clips.push(inner);
-					self.cuts.push(rect);
+					self.cuts.push(cut);
 				}
 				Unclip => {
 					if self.clips.len > 1 {
@@ -134,34 +140,39 @@ impl Batch {
 		fitted
 	}
 
+	method& device(rect: Rect) -> Rect {
+		if self.scale == 1.0 { rect } else { rect.snapped(self.scale) }
+	}
+
 	mut method& shape(shape: Shape, white: f32) {
 		let corners = Corners::of(shape.paint);
 		if corners is None {
 			return;
 		}
 		let uv = Rect { x: white, y: white, width: 0.0, height: 0.0 };
+		let rect = self.device(shape.rect);
 		self.push(
 			Texture::Atlas(),
 			Quad {
-				rect: shape.rect.outset(1.0),
+				rect: rect.outset(1.0),
 				uv: uv,
 				corners: corners.unwrap(),
-				shape: shape.rect,
-				radius: shape.radius,
+				shape: rect,
+				radius: shape.radius * self.scale,
 			},
 		);
 	}
 
 	mut method& icon(drawn: DrawnIcon, glyphs: &mut Glyphs) -> bool {
-		let size = drawn.rect.width.min(drawn.rect.height);
-		match glyphs.find_icon(&drawn.icon, size) {
+		let rect = drawn.rect.scaled(self.scale);
+		match glyphs.find_icon(&drawn.icon, rect.width.min(rect.height)) {
 			Blank => { true }
 			Full => { false }
 			Drawn(tile) => {
 				self.tile(
 					tile,
-					floor(drawn.rect.x + 0.5),
-					floor(drawn.rect.y + 0.5),
+					floor(rect.x + 0.5),
+					floor(rect.y + 0.5),
 					glyphs.atlas.size,
 					Corners::solid(drawn.colour),
 				);
@@ -174,11 +185,11 @@ impl Batch {
 		self.push(
 			Texture::Picture(drawn.index),
 			Quad {
-				rect: drawn.rect,
+				rect: self.device(drawn.rect),
 				uv: drawn.uv,
 				corners: Corners::solid(Colour::WHITE),
-				shape: drawn.shape,
-				radius: drawn.radius,
+				shape: self.device(drawn.shape),
+				radius: drawn.radius * self.scale,
 			},
 		);
 	}
@@ -186,11 +197,11 @@ impl Batch {
 	mut method& text(run: Run, list: &DisplayList, faces: &mut Faces, glyphs: &mut Glyphs) -> bool {
 		let font = faces.sized(run.sized);
 		let corners = Corners::solid(run.colour);
-		let baseline = floor(run.baseline + 0.5);
+		let baseline = floor(run.baseline * self.scale + 0.5);
 		let fitted = true;
 		for at in run.first..run.first + run.count {
 			let glyph = *list.glyphs.try_index(at).unwrap();
-			match glyphs.find(font, run.sized, glyph.glyph) {
+			match glyphs.find(font, run.sized, glyph.glyph, self.scale) {
 				Blank => {}
 				Full => {
 					fitted = false;
@@ -198,7 +209,7 @@ impl Batch {
 				Drawn(tile) => {
 					self.tile(
 						tile,
-						floor(glyph.x + 0.5) + tile.left.into_f32(),
+						floor(glyph.x * self.scale + 0.5) + tile.left.into_f32(),
 						baseline - tile.top.into_f32(),
 						glyphs.atlas.size,
 						corners,

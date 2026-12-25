@@ -1,0 +1,42 @@
+use machine::foreign::*;
+use machine::types::*;
+use platform::elf::imported;
+
+const MEDIUM: i32 = 160;
+const ANY: i32 = 0xfffe;
+
+fn raw_new() -> usize
+	= register_op(foreign(imported("AConfiguration_new"), ""), result: WORD, clobbers: CLOBBERED);
+
+fn raw_from_assets(configuration: usize, assets: usize)
+	= register_op(
+		foreign(imported("AConfiguration_fromAssetManager"), "ww"),
+		operands: places("ww"),
+		clobbers: CLOBBERED,
+	);
+
+fn raw_density(configuration: usize) -> i32
+	= register_op(
+		foreign(imported("AConfiguration_getDensity"), "w"),
+		operands: places("w"),
+		result: WORD,
+		clobbers: CLOBBERED,
+	);
+
+fn raw_delete(configuration: usize)
+	= register_op(
+		foreign(imported("AConfiguration_delete"), "w"),
+		operands: places("w"),
+		clobbers: CLOBBERED,
+	);
+
+fn density(assets: usize) -> i32 where assets != 0 by {trustme} {
+	let configuration = raw_new();
+	if configuration == 0 {
+		return MEDIUM;
+	}
+	raw_from_assets(configuration, assets);
+	let found = raw_density(configuration);
+	raw_delete(configuration);
+	if found > 0 && found < ANY { found } else { MEDIUM }
+}

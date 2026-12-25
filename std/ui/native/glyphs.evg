@@ -7,12 +7,13 @@ use std::ui::native::face_size::FaceSize;
 use std::ui::native::glyph_key::GlyphKey;
 use std::ui::native::icon_key::IconKey;
 use std::ui::native::lookup::Lookup;
+use std::ui::native::tile_key::TileKey;
 use std::ui::native::tile::Tile;
 use std::ui::native::vector::draw;
 
 type Glyphs = struct {
 	atlas: Atlas;
-	tiles: HashMap(GlyphKey, Option<Tile>);
+	tiles: HashMap(TileKey, Option<Tile>);
 	icons: HashMap(IconKey, Option<Tile>);
 	rasterizer: Rasterizer;
 };
@@ -21,7 +22,7 @@ impl Glyphs {
 	fn new(size: usize) -> Self {
 		Self {
 			atlas: Atlas::new(size),
-			tiles: HashMap(GlyphKey, Option<Tile>)::new(),
+			tiles: HashMap(TileKey, Option<Tile>)::new(),
 			icons: HashMap(IconKey, Option<Tile>)::new(),
 			rasterizer: Rasterizer::new(),
 		}
@@ -33,25 +34,25 @@ impl Glyphs {
 			return false;
 		}
 		self.atlas = Atlas::new(size);
-		self.tiles = HashMap(GlyphKey, Option<Tile>)::new();
+		self.tiles = HashMap(TileKey, Option<Tile>)::new();
 		self.icons = HashMap(IconKey, Option<Tile>)::new();
 		true
 	}
 
 	mut method& clear() {
 		self.atlas.clear();
-		self.tiles = HashMap(GlyphKey, Option<Tile>)::new();
+		self.tiles = HashMap(TileKey, Option<Tile>)::new();
 		self.icons = HashMap(IconKey, Option<Tile>)::new();
 	}
 
-	mut method& find(font: &Font, sized: FaceSize, glyph: u16) -> Lookup {
-		let key = GlyphKey { sized: sized, glyph: glyph };
+	mut method& find(font: &Font, sized: FaceSize, glyph: u16, scale: f32) -> Lookup {
+		let key = TileKey::of(GlyphKey { sized: sized, glyph: glyph }, sized.size() * scale);
 		let known = self.tiles.get(&key);
 		if known is Some {
 			let tile = *known.unwrap();
 			return if tile is Some { Lookup::Drawn(tile.unwrap()) } else { Lookup::Blank() };
 		}
-		let placed = self.rasterizer.render(font, glyph, sized.size());
+		let placed = self.rasterizer.render(font, glyph, key.size());
 		if placed is None {
 			self.tiles.insert(key, Option<Tile>::None());
 			return Lookup::Blank();

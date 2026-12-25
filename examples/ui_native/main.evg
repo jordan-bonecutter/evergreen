@@ -15,10 +15,10 @@ use std::ui::native::faces::Faces;
 use std::ui::native::loaded::Loaded;
 use std::ui::node::Node;
 use std::ui::on::On;
-use std::ui::align::Align;
 use std::ui::edges::Edges;
 use std::ui::face::Face;
 use std::ui::line::Line;
+use std::ui::paint::Paint;
 use std::ui::text_style::TextStyle;
 
 const SAMPLE = "The quick brown fox jumps over the lazy dog. AVAWAY Ta To Wo 0123456789 é à ü ß ½";
@@ -39,10 +39,50 @@ fn sample() -> Node<isize> {
 			)
 		);
 	}
-	Node<isize>::column(
-		Line { gap: 2.0, along: Align::Start(), across: Align::Start() },
-		lines,
-	).margin(Edges::all(8.0))
+	Node<isize>::column(Line::start(2.0), lines).margin(Edges::all(8.0))
+}
+
+fn texels(scale: f32, faces: &mut Faces) {
+	let screen = Screen::scaled(
+		(160.0 * scale).into_usize_trunc(),
+		(80.0 * scale).into_usize_trunc(),
+		scale,
+	);
+	screen.frame<isize>(&Counter { count: 0 }.view(), faces);
+	let atlas = screen.glyphs.atlas.size.into_f32();
+	let corners = &screen.batch.vertices;
+	for at in 0..corners.len / 4 {
+		let (top_left, bottom_right) = (corners[4 * at], corners[4 * at + 3]);
+		let texels = (bottom_right.u - top_left.u) * atlas;
+		if texels > 0.0 {
+			print(
+				"scale {scale}: a glyph {bottom_right.x - top_left.x} by {bottom_right.y - top_left.y} pixels at {top_left.x},{top_left.y} from {texels} by {(bottom_right.v - top_left.v) * atlas} texels\n"
+			);
+		}
+	}
+}
+
+fn bar() -> Node<isize> {
+	Node<isize>::empty().height(3.0).width(10.0).background(Paint::Solid(Colour::BLACK))
+}
+
+fn seam(faces: &mut Faces) {
+	let page = Node<isize>::column(
+		Line::start(0.0),
+		Vec<Node<isize>>::new().with(bar()).with(bar()).with(bar()),
+	)
+		.clip()
+		.width(10.0)
+		.height(9.0);
+	let screen = Screen::scaled(30, 30, 1.5);
+	screen.frame<isize>(&page, faces);
+	let image = screen.picture();
+	for y in 0..16 {
+		print("row {y}: {*image.bytes.try_index((y * 30 + 5) * 4).unwrap()}\n");
+	}
+	for draw in screen.batch.draws.iter() {
+		print("scissor {draw.clip.x},{draw.clip.y} {draw.clip.width}x{draw.clip.height}\n");
+	}
 }
 
 fn show(screen: &Screen) {
@@ -53,11 +93,23 @@ fn main() {
 	let file = read_file("LiberationSans-Regular.ttf").expect("the font is beside the program");
 	let font = Font::parse(file).expect("the font parses");
 	let faces = Faces::new(font.copy(), Vec<Loaded>::new());
-	let wanted = argument(1).expect("usage: main counter|tap|dashboard|text|faces");
+	let wanted = argument(1).expect(
+		"usage: main counter|sharp|texels|seam|tap|dashboard|text|faces"
+	);
 	if wanted == "counter" {
 		let screen = Screen::new(160, 80);
 		screen.frame<isize>(&Counter { count: 0 }.view(), &mut faces);
 		show(&screen);
+	} else if wanted == "sharp" {
+		let screen = Screen::scaled(320, 160, 2.0);
+		screen.frame<isize>(&Counter { count: 0 }.view(), &mut faces);
+		show(&screen);
+	} else if wanted == "texels" {
+		texels(1.0, &mut faces);
+		texels(1.5, &mut faces);
+		texels(2.0, &mut faces);
+	} else if wanted == "seam" {
+		seam(&mut faces);
 	} else if wanted == "tap" {
 		let app = Counter { count: 0 };
 		let screen = Screen::new(160, 80);

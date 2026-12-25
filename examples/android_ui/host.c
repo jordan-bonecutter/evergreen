@@ -41,7 +41,8 @@ static struct watch watches[4];
 static int watch_count;
 static struct motion motions[32];
 static int motion_count, motion_next;
-static char window, display, config, surface, context, choreographer, looper, queue;
+static int density = 160;
+static char window, display, config, surface, context, choreographer, looper, queue, assets, configuration;
 static long vsync;
 static int window_width = 800, window_height = 480, surface_width = 800, surface_height = 480;
 
@@ -121,6 +122,20 @@ static int get_error(void) {
 static unsigned query_surface(void *of, void *which, int attribute, int *value) {
 	*value = attribute == 0x3057 ? surface_width : surface_height;
 	return of == &display && which == &surface;
+}
+
+static void *new_configuration(void) {
+	return &configuration;
+}
+
+static void configuration_from_assets(void *into, void *from) {
+}
+
+static int configuration_density(void *of) {
+	return of == &configuration ? density : 0;
+}
+
+static void delete_configuration(void *of) {
 }
 
 static int window_get_width(void *of) {
@@ -802,6 +817,10 @@ const struct import imports[] = {
 	{"glTexImage2D", texture_image},
 	{"glTexSubImage2D", texture_rows},
 	{"glDeleteTextures", delete_textures},
+	{"AConfiguration_new", new_configuration},
+	{"AConfiguration_fromAssetManager", configuration_from_assets},
+	{"AConfiguration_getDensity", configuration_density},
+	{"AConfiguration_delete", delete_configuration},
 	{0, 0},
 };
 
@@ -828,12 +847,15 @@ static void tap(int action, float x, float y) {
 int main(int argc, char **argv) {
 	if (argc < 2)
 		return 1;
+	if (argc > 2)
+		for (density = 0; *argv[2]; argv[2]++)
+			density = density * 10 + *argv[2] - '0';
 	void (*create)(struct activity *, void *, unsigned long) = load(argv[1], "ANativeActivity_onCreate");
 	int remote[2];
 	system_call(PIPE2, (long)remote, 0, 0, 0);
 	system_call(DUP3, remote[0], 0, 0, 0);
 	struct callbacks callbacks = {0};
-	struct activity activity = {&callbacks};
+	struct activity activity = {&callbacks, .assets = &assets};
 	java(&activity);
 	create(&activity, 0, 0);
 	say("instance %d content %d destroyed %d window %d %d %d %d queue %d %d\n", activity.instance != 0, callbacks.content_rectangle_changed != 0, callbacks.destroyed != 0, callbacks.window_created != 0, callbacks.window_resized != 0, callbacks.window_redraw_needed != 0, callbacks.window_destroyed != 0, callbacks.input_queue_created != 0, callbacks.input_queue_destroyed != 0);

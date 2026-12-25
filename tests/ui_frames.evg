@@ -3,9 +3,11 @@ use std::time::instant::Instant;
 use std::ui::app::App;
 use std::ui::event::Event;
 use std::ui::native::faces::Faces;
+use std::ui::native::layout::Layout;
 use std::ui::native::loaded::Loaded;
+use std::ui::native::placed::Placed;
+use std::ui::native::rect::Rect;
 use std::ui::native::stage::Stage;
-use std::ui::align::Align;
 use std::ui::colour::Colour;
 use std::ui::face::Face;
 use std::ui::line::Line;
@@ -17,6 +19,41 @@ const FRAMES: usize = 3;
 type Light = pattern { Start, Left, Right };
 
 type Html = Node<Light>;
+
+type Raw = struct {
+	taps: isize;
+};
+
+impl App<isize> for Raw {
+	mut method& update(step: isize, event: &Event) {
+		self.taps += step;
+	}
+
+	method& view() -> Node<isize> {
+		Node<isize>::row(
+			Line::start(0.0),
+			Vec<Node<isize>>::new().with(Node<isize>::empty().height(40.0).width(100.0).on_click(1)),
+		)
+	}
+
+	method& scale(platform: f32) -> f32 {
+		1.0
+	}
+}
+
+fn tapped(stage: &mut Stage<isize, Raw>, x: f32) -> isize {
+	stage.press(0, x, 20.0, Instant { nanoseconds: 0 });
+	stage.answer(stage.lift(0, x, 20.0));
+	stage.app.taps
+}
+
+fn laid(layout: &Layout) -> String {
+	let root = layout.boxes
+		.try_index(0)
+		.map(fn(placed: &Placed) -> Rect { placed.rect })
+		.or(Rect::EMPTY);
+	"{root.width} by {root.height}"
+}
 
 fn plain() -> TextStyle {
 	TextStyle { face: Face::PLATFORM, size: 16.0, colour: Colour::BLACK, tracking: 0.0 }
@@ -52,7 +89,7 @@ impl App<Light> for Lights {
 			right = right.on_frame(Light::Right());
 		}
 		Html::row(
-			Line { gap: 4.0, along: Align::Start(), across: Align::Start() },
+			Line::start(4.0),
 			Vec<Html>::new()
 				.with(left)
 				.with(right)
@@ -161,22 +198,34 @@ fn main() {
 		Lights { frames: 0, left: Option<Instant>::None(), right: Option<Instant>::None() },
 		Faces::new(font, Vec<Loaded>::new()),
 	);
-	print("first frame drawn {stage.frame(320, 80)}, again {stage.frame(320, 80)}\n");
+	print("first frame drawn {stage.frame(320, 80, 1.0)}, again {stage.frame(320, 80, 1.0)}\n");
 	print(
-		"idle: animating {stage.animating()}, a vsync updates {stage.tick(Instant { nanoseconds: 1 })}, draws {stage.frame(320, 80)}\n"
+		"idle: animating {stage.animating()}, a vsync updates {stage.tick(Instant { nanoseconds: 1 })}, draws {stage.frame(320, 80, 1.0)}\n"
 	);
 	stage.tell(Light::Start());
 	print("started: animating before the frame {stage.animating()}, ");
-	print("drawn {stage.frame(320, 80)}, animating {stage.animating()}\n");
+	print("drawn {stage.frame(320, 80, 1.0)}, animating {stage.animating()}\n");
 	let vsync: u64 = 16000000;
 	while stage.animating() {
 		let ticked = stage.tick(Instant { nanoseconds: vsync });
 		print(
-			"vsync {vsync}: updated {ticked}, left {shown(stage.app.left)} right {shown(stage.app.right)}, drawn {stage.frame(320, 80)} then {stage.frame(320, 80)}, animating {stage.animating()}\n"
+			"vsync {vsync}: updated {ticked}, left {shown(stage.app.left)} right {shown(stage.app.right)}, drawn {stage.frame(320, 80, 1.0)} then {stage.frame(320, 80, 1.0)}, animating {stage.animating()}\n"
 		);
 		vsync += 16000000;
 	}
 	print(
-		"settled: a vsync updates {stage.tick(Instant { nanoseconds: vsync })}, draws {stage.frame(320, 80)}\n"
+		"settled: a vsync updates {stage.tick(Instant { nanoseconds: vsync })}, draws {stage.frame(320, 80, 1.0)}\n"
 	);
+	print(
+		"at platform scale 2: drawn {stage.frame(320, 80, 2.0)}, laid out {laid(&stage.layout)}, again {stage.frame(320, 80, 2.0)}\n"
+	);
+	let raw = Stage<isize, Raw>::new(
+		Raw { taps: 0 },
+		Faces::new(Font::parse(tiny()).expect("the tiny font parses"), Vec<Loaded>::new()),
+	);
+	print(
+		"an app whose scale is 1 at platform scale 2: drawn {raw.frame(320, 80, 2.0)}, scale {raw.scale}, laid out {laid(&raw.layout)}, again {raw.frame(320, 80, 2.0)}\n"
+	);
+	print("a tap at device 150 misses the 100 wide box: taps {tapped(&mut raw, 150.0)}\n");
+	print("a tap at device 90 hits it: taps {tapped(&mut raw, 90.0)}\n");
 }

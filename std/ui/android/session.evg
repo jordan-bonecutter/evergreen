@@ -29,6 +29,7 @@ type Session<M: Copy, W: Future, A: App<M> + Outside<W>> = struct {
 	drawing: Option<Drawing>;
 	queue: Option<InputQueue>;
 	content: Option<ContentRect>;
+	scale: f32;
 	tasks: Driven<W>;
 	listening: Vec<isize>;
 	posted: bool;
@@ -36,7 +37,7 @@ type Session<M: Copy, W: Future, A: App<M> + Outside<W>> = struct {
 } where W::Out == M;
 
 impl<M, W, A> Session<M, W, A> {
-	fn new(stage: Stage<M, A>, tasks: Driven<W>) -> Self {
+	fn new(stage: Stage<M, A>, tasks: Driven<W>, scale: f32) -> Self {
 		Self {
 			stage: stage,
 			display: egl::display(),
@@ -44,6 +45,7 @@ impl<M, W, A> Session<M, W, A> {
 			drawing: Option<Drawing>::None(),
 			queue: Option<InputQueue>::None(),
 			content: Option<ContentRect>::None(),
+			scale: scale,
 			tasks: tasks,
 			listening: Vec<isize>::new(),
 			posted: false,
@@ -112,7 +114,7 @@ impl<M, W, A> Session<M, W, A> {
 		let width = egl::width(self.display, surface);
 		let height = egl::height(self.display, surface);
 		let area = self.area(width, height);
-		let changed = self.stage.frame(area.width, area.height);
+		let changed = self.stage.frame(area.width, area.height, self.scale);
 		let missing = self.stage.faces.untold();
 		while missing is Some {
 			let face = missing.unwrap();
@@ -209,12 +211,12 @@ impl<M, W, A> Session<M, W, A> {
 		} else if motion == input::POINTER_DOWN {
 			self.stage.gestures.another();
 		} else if motion == input::MOVE {
-			self.answer(self.stage.gestures.move(0, x, y), address);
+			self.answer(self.stage.move(0, x, y), address);
 			if self.stage.gestures.moving() {
 				self.ask(address);
 			}
 		} else if motion == input::UP || motion == input::POINTER_UP {
-			self.answer(self.stage.gestures.lift(index, x, y), address);
+			self.answer(self.stage.lift(index, x, y), address);
 		} else if motion == input::CANCEL {
 			self.answer(self.stage.gestures.lose(), address);
 		}
