@@ -1,0 +1,100 @@
+use std::font::nonzero::Nonzero;
+use std::ui::icon::Icon;
+use std::ui::native::vector::draw;
+
+const SIDE: usize = 16;
+
+fn icon(fill: str, line: str, stroke: f32) -> Icon {
+	Icon { fill: fill, line: line, stroke: stroke, view: 32.0, x: 0.0, y: 0.0 }
+}
+
+fn pixels(icon: Icon) -> array(u8, 256) {
+	let nonzero = Nonzero::new();
+	let all: array(u8, 256) = [0; 256];
+	if !draw(&icon, SIDE.into_f32(), &mut nonzero) {
+		return all;
+	}
+	let row: array(u8, 16) = [0; 16];
+	for y in 0..SIDE {
+		nonzero.alpha(y, &mut row[0..16], 16);
+		for x in 0..SIDE {
+			all[y * SIDE + x] = row[x];
+		}
+	}
+	all
+}
+
+fn show(label: str, all: &array(u8, 256)) {
+	print("{label}\n");
+	for y in 0..SIDE {
+		let line = String::new();
+		for x in 0..SIDE {
+			let alpha = all[y * SIDE + x];
+			line.push_str(
+				if alpha == 255 {
+					"#"
+				} else if alpha > 127 {
+					"+"
+				} else if alpha > 0 {
+					"-"
+				} else {
+					"."
+				}
+			);
+		}
+		print("{line}\n");
+	}
+}
+
+fn compare(
+	label: str,
+	stroke: &array(u8, 256),
+	fill: &array(u8, 256),
+	columns: usize,
+	rows: usize,
+) {
+	let most: u8 = 0;
+	let partial: usize = 0;
+	let full: usize = 0;
+	for y in 0..rows.min(SIDE) {
+		for x in 3..columns.min(SIDE) {
+			let a = stroke[y * SIDE + x];
+			let b = fill[y * SIDE + x];
+			most = most.max(if a > b { a - b } else { b - a });
+			if a > 0 && a < 255 {
+				partial += 1;
+			}
+			if a == 255 {
+				full += 1;
+			}
+		}
+	}
+	print(
+		"{label}: {partial} partial, {full} full, differs from the filled outline by at most {most}\n"
+	);
+}
+
+fn main() {
+	let steps = "M2,6 l.8,.6 l.8,.6 l.8,.6 l.8,.6 l.8,.6 l.8,.6 l.8,.6 l.8,.6 l.8,.6 l.8,.6 l.8,.6 l.8,.6 l.8,.6 l.8,.6 l.8,.6 l.8,.6 l.8,.6 l.8,.6 l.8,.6 l.8,.6 l.8,.6 l.8,.6 l.8,.6 l.8,.6 l.8,.6 l.8,.6 l.8,.6 l.8,.6 l.8,.6 l.8,.6";
+	let stroked = pixels(icon("", steps, 5.0));
+	let outline = pixels(icon("M3.5,4 L27.5,22 L24.5,26 L.5,8 Z", "", 0.0));
+	show("thirty short segments, stroked", &stroked);
+	show("the same band, filled", &outline);
+	compare("segments", &stroked, &outline, 12, SIDE);
+	let arc = pixels(icon("", "M4,16 A12,12 0 0 1 28,16", 4.0));
+	let ring = pixels(icon("M2,16 A14,14 0 0 1 30,16 L26,16 A10,10 0 0 0 6,16 Z", "", 0.0));
+	show("a flattened arc, stroked", &arc);
+	show("the same arc, filled", &ring);
+	compare("arc", &arc, &ring, SIDE - 3, 7);
+	let eight = pixels(icon("M4,4 H20 V20 H12 V12 H28 V28 H12 V20 H4 Z", "", 0.0));
+	show("a figure-eight whose loops overlap", &eight);
+	let overlap: usize = 0;
+	for y in 6..10 {
+		for x in 6..10 {
+			if eight[y * SIDE + x] == 255 {
+				overlap += 1;
+			}
+		}
+	}
+	print("{overlap} of 16 overlapped pixels are covered\n");
+}
