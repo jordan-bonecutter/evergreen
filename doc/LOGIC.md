@@ -181,8 +181,8 @@ branchy code in small functions.
 ### 2. Equality
 
 `a == b` in a proposition is "the same value", for values of any one type:
-numbers, booleans, pointers, structs (field by field), unions and a generic
-`T`. It never calls `eq`, so two `String`s that hold the same text in
+numbers, booleans, pointers, structs and tuples (field by field), unions and a
+generic `T`. A tuple may be written out on the right: `result == (a, b)`. It never calls `eq`, so two `String`s that hold the same text in
 different places are not `==` here. This is how `Option::some(value)`
 promises `(result as Some) == value` and `unwrap` promises it back.
 

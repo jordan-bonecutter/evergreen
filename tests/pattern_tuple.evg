@@ -1,0 +1,107 @@
+use std::box::Box;
+
+type Loud = struct {
+	number: u32;
+};
+
+impl !Copy for Loud {}
+
+impl Loud {
+	method drop() {
+		print("dropped {self.number}\n");
+	}
+}
+
+type Step = pattern {
+	Moved((f32, u32)),
+	Held((Box<Loud>, (String, u8))),
+	Still(u32),
+};
+
+fn moved(x: f32, count: u32) -> Step
+	ensures result is Moved && (result as Moved) == (x, count)
+	ensures typeof(result.payload) == (f32, u32)
+{
+	Step::Moved((x, count))
+}
+
+fn taken(step: Step) -> (f32, u32)
+	where step is Moved
+	ensures result == (old(step) as Moved) && result.1 == (old(step) as Moved).1
+{
+	step as Moved
+}
+
+fn held(number: u32) -> Step {
+	Step::Held((Box<Loud>::new(Loud { number: number }), ("name".into_string(), 1)))
+}
+
+fn count(step: &Step) -> u32
+	ensures match step {
+		Moved(pair) => result == pair.1,
+		Held(_) => true,
+		Still(count) => result == count,
+	}
+{
+	match step {
+		Moved(pair) => pair.1,
+		Held(both) => both.0.get().number,
+		Still(count) => *count,
+	}
+}
+
+fn grow(step: &mut Step) {
+	match step {
+		Moved(pair) => {
+			pair.1 = 9;
+		}
+		Held(both) => {
+			both.0.get().number = 8;
+			both.1.0.push_str("!");
+		}
+		_ => {}
+	}
+}
+
+fn spend(step: Step) -> usize {
+	match step {
+		Held(both) => {
+			let (loud, name) = both;
+			name.0.len()
+		}
+		_ => 0,
+	}
+}
+
+fn paired<A, B>(a: A, b: B) -> (A, B)
+	ensures result == (a, b)
+	ensures result.0 == a && result.1 == b
+{
+	(a, b)
+}
+
+fn swapped(pair: (u32, bool)) -> (bool, u32)
+	where pair.0 < 5 && pair != (0, false)
+	ensures result == (pair.1, pair.0)
+{
+	fact small = pair.0 < 6;
+	(pair.1, pair.0)
+}
+
+fn main() {
+	let step = moved(1.0, 2);
+	print("{step is Moved} {count(&step)}\n");
+	grow(&mut step);
+	print("count {count(&step)}\n");
+	print("taken {taken(moved(1.0, 3)).1}\n");
+	step = held(4);
+	grow(&mut step);
+	print("held {count(&step)}\n");
+	step = held(5);
+	print("spend {spend(step)}\n");
+	let nested = paired(1 as u32, (2 as u8, 1.0 as f32));
+	fact known = nested == (1, (2, 1.0)) && nested != (1, (3, 1.0));
+	print("swapped {swapped((3, true)).1} {nested.1.0}\n");
+	let last = held(6);
+	print("end\n");
+}
