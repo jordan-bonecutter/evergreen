@@ -11,6 +11,9 @@ use lowering::Lowering;
 use op_info::OpInfo;
 use program::Program;
 use place::Place;
+use path::name;
+use platform::system::make_directory;
+use platform::system::variable;
 use proven::Proven;
 use proven::word;
 use roster::Roster;
@@ -23,6 +26,7 @@ use tie::Tie;
 use std::fs::read_file;
 use std::map::HashMap;
 use std::mem::replace;
+use std::str::hex_value;
 use type_info::TypeInfo;
 use value::Value;
 
@@ -47,6 +51,7 @@ impl Proofs {
 	const KINDS = 3;
 
 	const STAMP = 0x504D415453475645;
+	const COMMIT = 0x54494D4D4F435645;
 
 	const PLAIN = (1 << Inst::COPY)
 		| (1 << Inst::ADDRESS)
@@ -115,7 +120,12 @@ impl Proofs {
 		if binary.is_none() {
 			return Self::closed();
 		}
-		let salt = identity(&binary.unwrap().bytes);
+		let bytes = binary.unwrap().bytes;
+		let salt = identity(&bytes);
+		let cached = cache_file(compiler, salt, committed(&bytes));
+		if cached.is_some() {
+			return Self::over(Proven::open(cached.unwrap(), salt), salt);
+		}
 		Self::over(Proven::open("{compiler}.proofs".leak().as_str(), salt), salt)
 	}
 
@@ -815,18 +825,110 @@ impl Proofs {
 	}
 }
 
+fn make_directory_path(path: str) {
+	let terminated = "{path}\0";
+	let full = terminated.as_str();
+	if full.len == 0 {
+		return;
+	}
+	if full.data[full.len - 1] != 0 {
+		return;
+	}
+	make_directory(full.data, full.len, 0x1ED);
+}
+
+fn cache_root() -> Option(String) {
+	let chosen = variable("EVG_CACHE");
+	if chosen.is_some() {
+		let dir = chosen.unwrap();
+		if dir.len != 0 {
+			return Option(String)::Some("{dir}");
+		}
+	}
+	let xdg = variable("XDG_CACHE_HOME");
+	if xdg.is_some() {
+		let dir = xdg.unwrap();
+		if dir.len != 0 {
+			return Option(String)::Some("{dir}/evg");
+		}
+	}
+	let home = variable("HOME");
+	if home.is_some() {
+		let dir = home.unwrap();
+		if dir.len != 0 {
+			let parent = "{dir}/.cache";
+			make_directory_path(parent.as_str());
+			return Option(String)::Some("{dir}/.cache/evg");
+		}
+	}
+	Option(String)::None()
+}
+
+fn cache_file(compiler: str, salt: Digest, committed: bool) -> Option(str) {
+	let root = cache_root();
+	if root.is_none() {
+		return Option(str)::None();
+	}
+	let dir = root.unwrap();
+	make_directory_path(dir.as_str());
+	if committed {
+		let low = salt.low.into_usize_trunc();
+		let high = salt.high.into_usize_trunc();
+		return Option(str)::Some("{dir}/commit-{low}-{high}.proofs".leak().as_str());
+	}
+	let full = "{compiler}";
+	let key = Digest::of(&full.bytes).low.into_usize_trunc();
+	let file = name(compiler);
+	Option(str)::Some("{dir}/{file}-{key}.proofs".leak().as_str())
+}
+
 fn identity(binary: &Vec(u8)) -> Digest {
-	if binary.len >= 24 && word(binary, binary.len - 8) == Proofs::STAMP {
-		return Digest { low: word(binary, binary.len - 24), high: word(binary, binary.len - 16) };
+	if binary.len >= 24 {
+		let magic = word(binary, binary.len - 8);
+		if magic == Proofs::STAMP || magic == Proofs::COMMIT {
+			return Digest {
+				low: word(binary, binary.len - 24),
+				high: word(binary, binary.len - 16),
+			};
+		}
 	}
 	Digest::of(binary)
 }
 
-fn stamp(image: &mut Vec(u8)) {
+fn committed(binary: &Vec(u8)) -> bool {
+	binary.len >= 24 && word(binary, binary.len - 8) == Proofs::COMMIT
+}
+
+fn stamp(image: &mut Vec(u8), commit: str) {
+	if commit.len == 32 {
+		let low = hex_word(commit, 0);
+		let high = hex_word(commit, 16);
+		if low.is_some() && high.is_some() {
+			spell(image, low.unwrap());
+			spell(image, high.unwrap());
+			spell(image, Proofs::COMMIT);
+			return;
+		}
+	}
 	let sum = Digest::of(image);
 	spell(image, sum.low);
 	spell(image, sum.high);
 	spell(image, Proofs::STAMP);
+}
+
+fn hex_word(text: str, from: usize) -> Option(u64) {
+	if text.len < from + 16 {
+		return Option(u64)::None();
+	}
+	let made: u64 = 0;
+	for i in from..from + 16 {
+		let digit = hex_value(text[i]);
+		if digit.is_none() {
+			return Option(u64)::None();
+		}
+		made = made * 16 + digit.unwrap().into_u64();
+	}
+	Option(u64)::Some(made)
 }
 
 fn spell(image: &mut Vec(u8), word: u64) {
