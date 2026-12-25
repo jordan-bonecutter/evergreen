@@ -1,0 +1,105 @@
+use core::bytes::little_endian;
+use machine::asm::*;
+use machine::machine::load;
+use machine::machine::store;
+use machine::register::*;
+use platform::image::*;
+
+const PHYSICAL_ADDRESS_EXTENSION: Integer = 0x20;
+const SAVES_VECTOR_STATE: Integer = 0x200;
+const VECTOR_EXCEPTIONS: Integer = 0x400;
+const EXTENDED_FEATURES: Integer = 0xC0000080;
+const LONG_MODE: Integer = 0x100;
+const FS_BASE: Integer = 0xC0000100;
+const PAGING: Integer = 0x80000000;
+const MONITORS_COPROCESSOR: Integer = 0x2;
+const PROTECTED: Integer = 0x1;
+const EMULATES_COPROCESSOR: Integer = 0x4;
+const TASK_SWITCHED: Integer = 0x8;
+const FAR_JUMP_SIZE: Integer = 7;
+
+const COM1: Integer = 0x3F8;
+const DEBUG_EXIT: Integer = 0xF4;
+
+const READ_MSR: list(Byte) = [0x0F, 0x32];
+const WRITE_MSR: list(Byte) = [0x0F, 0x30];
+const OR_EAX: list(Byte) = [0x0D];
+const AND_EAX: list(Byte) = [0x25];
+const OUT_DX_AL: list(Byte) = [0xEE];
+const IN_AL_DX: list(Byte) = [0xEC];
+const HALT_FOREVER: list(Byte) = [0xFA, 0xF4, 0xEB, 0xFD];
+
+ideal fn set32(to: Register, value: Integer) -> list(Byte) {
+	[Byte::from(0xB8 | to.code)] ++ word(value)
+}
+
+ideal fn keep32(from: Register, address: Integer) -> list(Byte) {
+	[0x89, Byte::from((from.code << 3) | 5)] ++ word(address)
+}
+
+ideal fn from_control(to: Register, control: Integer) -> list(Byte) {
+	[0x0F, 0x20, Byte::from(0xC0 | (control << 3) | to.code)]
+}
+
+ideal fn to_control(control: Integer, from: Register) -> list(Byte) {
+	[0x0F, 0x22, Byte::from(0xC0 | (control << 3) | from.code)]
+}
+
+ideal fn load_descriptors(address: Integer) -> list(Byte) {
+	[0x0F, 0x01, 0x15] ++ word(address)
+}
+
+ideal fn far_jump(selector: Integer, address: Integer) -> list(Byte) {
+	[0xEA] ++ word(address) ++ little_endian(selector, 2)
+}
+
+ideal fn segments(selector: Integer) -> list(Byte) {
+	set32(RAX, selector) ++ [0x8E, 0xD8, 0x8E, 0xC0, 0x8E, 0xD0]
+}
+
+ideal fn port_write(port: Integer, value: Integer) -> list(Byte) {
+	[0x66, 0xBA] ++ little_endian(port, 2) ++ [0xB0, Byte::from(value)] ++ OUT_DX_AL
+}
+
+ideal fn protected_mode() -> list(Byte) {
+	let handoff = keep32(RAX, HANDOFF) ++ keep32(RBX, HANDOFF + 8);
+	let vectors = PHYSICAL_ADDRESS_EXTENSION | SAVES_VECTOR_STATE | VECTOR_EXCEPTIONS;
+	let features = from_control(RAX, 4) ++ OR_EAX ++ word(vectors) ++ to_control(4, RAX);
+	let tables = set32(RAX, TABLES) ++ to_control(3, RAX);
+	let long = set32(RCX, EXTENDED_FEATURES) ++ READ_MSR ++ OR_EAX ++ word(LONG_MODE) ++ WRITE_MSR;
+	let kept = 0xFFFFFFFF - EMULATES_COPROCESSOR - TASK_SWITCHED;
+	let paging = from_control(RAX, 0)
+		++ AND_EAX
+		++ word(kept)
+		++ OR_EAX
+		++ word(PAGING | MONITORS_COPROCESSOR | PROTECTED)
+		++ to_control(0, RAX);
+	handoff ++ load_descriptors(DESCRIPTOR_POINTER) ++ features ++ tables ++ long ++ paging
+}
+
+ideal fn long_mode_entry() -> list(Byte) {
+	let protected = protected_mode();
+	protected ++ far_jump(CODE_SELECTOR, CODE_ADDRESS + protected.len() + FAR_JUMP_SIZE)
+}
+
+ideal fn long_mode() -> list(Byte) {
+	let unused = alu(XOR, RAX, RAX) ++ [0x8E, 0xE0, 0x8E, 0xE8];
+	let stack = mov_ri(RAX, MULTIBOOT) ++ load(RSP, RAX, 24, 4);
+	let end = mov_ri(RAX, HANDOFF) ++ store(RSP, RAX, 16, 8);
+	let heap = set32(RCX, FS_BASE) ++ set32(RAX, HEAP) ++ ZERO_RDX ++ WRITE_MSR;
+	segments(DATA_SELECTOR) ++ unused ++ stack ++ end ++ heap
+}
+
+ideal fn serial() -> list(Byte) {
+	port_write(COM1 + 1, 0x00)
+		++ port_write(COM1 + 3, 0x80)
+		++ port_write(COM1 + 0, 0x01)
+		++ port_write(COM1 + 1, 0x00)
+		++ port_write(COM1 + 3, 0x03)
+		++ port_write(COM1 + 2, 0xC7)
+		++ port_write(COM1 + 4, 0x03)
+}
+
+ideal fn stop() -> list(Byte) {
+	set32(RDX, DEBUG_EXIT) ++ OUT_DX_AL ++ HALT_FOREVER
+}

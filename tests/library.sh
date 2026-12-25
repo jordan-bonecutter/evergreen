@@ -8,6 +8,7 @@ JNI='/std/jni/(arguments|arrival|attachment|doors|env|field|frame|global|local|m
 ACTIVITY='/platforms/android/[a-z_]+\.evg$'
 LINUX='/std/(net|async|http)/|/std/mapped_memory\.evg$'
 WEB='/std/(ui|html)/|/std/(fetch|event_field)\.evg$'
+METAL='/std/(env|fs|random|uuid)\.evg$|/std/time/(instant|timestamp|offset_date_time)\.evg$'
 narrowest() {
 	local path=$1
 	while [ -d "$PWD/platforms/$path" ]; do
@@ -30,6 +31,7 @@ library x86_64/shared x86_64-linux/shared "$WEB|$JNI|$WIDE"
 library aarch64 android/aarch64 "$WEB|$JNI|$ACTIVITY|$WIDE"
 library aarch64/shared android/aarch64/shared/native_activity "$WEB|$WIDE"
 library x86_64/shared android/x86_64/shared/native_activity "$WEB|$WIDE"
+library x86_64 x86_64-pc "$WEB|$JNI|$LINUX|$WIDE|$METAL"
 library wasm32 wasm32-wasi "$WEB|$JNI|$LINUX|$WIDE"
 library wasm32 wasm32-web "/std/(env|fs)\.evg$|/std/ui/android/|$JNI|$LINUX|$WIDE"
 root=build/untyped

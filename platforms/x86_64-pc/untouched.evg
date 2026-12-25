@@ -1,0 +1,38 @@
+const PAGE: usize = 0x1000;
+
+type Untouched = struct {
+	next: usize;
+	end: usize;
+	ready: bool;
+} where {
+	fact ordered = self.next <= self.end;
+};
+
+impl Untouched {
+	fn between(start: usize, end: usize) -> Self {
+		let first = start + (PAGE - start % PAGE) % PAGE;
+		let past = end - end % PAGE;
+		if first >= past {
+			return Self { next: 0, end: 0, ready: true };
+		}
+		Self { next: first, end: past, ready: true }
+	}
+
+	method& room() -> usize {
+		self.end - self.next
+	}
+
+	mut method& take(bytes: usize) -> usize {
+		let room = self.end - self.next;
+		if bytes > room {
+			return 0;
+		}
+		let spare = (PAGE - bytes % PAGE) % PAGE;
+		if spare > room - bytes {
+			return 0;
+		}
+		let start = self.next;
+		self.next += bytes + spare;
+		start
+	}
+}

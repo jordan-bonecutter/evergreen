@@ -919,7 +919,12 @@ fn close(fd: isize) -> isize
     by {trustme}
     = register_op(system_call(3), operands: [RDI], result: RAX, clobbers: [RCX, R11]);
 ```
- A directory inside a platform narrows it as one
+ `--platform x86_64-pc` is a PC with no operating
+system: the program is a multiboot image (`qemu-system-x86_64 -kernel`, or
+GRUB) whose start enters long mode with the first 4 GiB mapped one to one,
+`print` writes to the COM1 serial port, `exit` writes the QEMU
+`isa-debug-exit` port and halts, and the heap comes from the largest free
+range in the boot loader's memory map (`examples/os`). A directory inside a platform narrows it as one
 inside a machine does: `platforms/x86_64-linux/shared/` is a shared object
 that C loads and calls (`doc/ARCHITECTURE.md`, "A shared object").
 
