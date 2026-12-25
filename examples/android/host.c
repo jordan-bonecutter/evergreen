@@ -156,6 +156,7 @@ const struct import imports[] = {
 	{"glPixelStorei", uncalled},
 	{"glTexImage2D", uncalled},
 	{"glTexSubImage2D", uncalled},
+	{"glDeleteTextures", uncalled},
 	{0, 0},
 };
 
