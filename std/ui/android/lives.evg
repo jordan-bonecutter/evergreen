@@ -1,0 +1,385 @@
+use platform::gl_texture::GlTexture;
+use platform::gles;
+use std::jni::any::Any;
+use std::jni::arguments::Arguments;
+use std::jni::attachment::Attachment;
+use std::jni::env::Env;
+use std::jni::global::Global;
+use std::jni::local::Local;
+use std::jni::returned::object;
+use std::jni::thrown::Thrown;
+use std::jni::vm::Vm;
+use std::result::Result;
+use std::ui::android::say::say;
+use std::ui::gles::external::External;
+use std::ui::image::MOST_SIDE;
+use std::ui::live::Live;
+
+type Held = struct {
+	attached: Option<GlTexture>;
+	images: Global<Any>;
+	surface: Global<Any>;
+	matrix: Global<Any>;
+	floats: Global<Any>;
+};
+
+type Slot = struct {
+	generation: usize;
+	held: Option<Held>;
+};
+
+type Lives = struct {
+	vm: Option<Vm>;
+	current: bool;
+	slots: Vec<Slot>;
+};
+
+fn made(
+	env: &const Env,
+	name: str,
+	signature: str,
+	arguments: &Arguments,
+) -> Result<Local<Any>, Thrown,> {
+	let class = env.find_class(name);
+	if class is Err {
+		return Result<Local<Any>, Thrown>::Err(class.error());
+	}
+	let constructor = class.get().constructor(signature);
+	if constructor is Err {
+		return Result<Local<Any>, Thrown>::Err(constructor.error());
+	}
+	class.get().construct(constructor.get(), arguments)
+}
+
+fn matrix(env: &const Env) -> Result<Local<Any>, Thrown> {
+	let class = env.find_class("java/nio/FloatBuffer");
+	if class is Err {
+		return Result<Local<Any>, Thrown>::Err(class.error());
+	}
+	let allocate = class.get().static_method("allocate", "(I)Ljava/nio/FloatBuffer;");
+	if allocate is Err {
+		return Result<Local<Any>, Thrown>::Err(allocate.error());
+	}
+	object(class.get().call_static(allocate.get(), &Arguments::none().int(16)))
+}
+
+fn kept(local: &const Local<Any>) -> Result<Global<Any>, Thrown> {
+	local.global().ok_or(Thrown::because("no global reference"))
+}
+
+fn releasing(object: &const Local<Any>, made: Result<Held, Thrown>) -> Result<Held, Thrown> {
+	if made is Err {
+		object.call_named("release", "()V", &Arguments::none());
+	}
+	made
+}
+
+fn opened(
+	env: &const Env,
+	texture: GlTexture,
+	width: usize,
+	height: usize,
+) -> Result<Held, Thrown> {
+	let images = made(
+		env,
+		"android/graphics/SurfaceTexture",
+		"(I)V",
+		&Arguments::none().int(texture.name.into_i32_trunc()),
+	);
+	if images is Err {
+		return Result<Held, Thrown>::Err(images.error());
+	}
+	releasing(images.get(), surfaced(env, images.get(), texture, width, height))
+}
+
+fn surfaced(
+	env: &const Env,
+	images: &const Local<Any>,
+	texture: GlTexture,
+	width: usize,
+	height: usize,
+) -> Result<Held, Thrown> {
+	let sized = images.call_named(
+		"setDefaultBufferSize",
+		"(II)V",
+		&Arguments::none().int(width.into_i32_trunc()).int(height.into_i32_trunc()),
+	);
+	if sized is Err {
+		return Result<Held, Thrown>::Err(sized.error());
+	}
+	let surface = made(
+		env,
+		"android/view/Surface",
+		"(Landroid/graphics/SurfaceTexture;)V",
+		&Arguments::none().object(images),
+	);
+	if surface is Err {
+		return Result<Held, Thrown>::Err(surface.error());
+	}
+	releasing(surface.get(), held(env, images, surface.get(), texture))
+}
+
+fn held(
+	env: &const Env,
+	images: &const Local<Any>,
+	surface: &const Local<Any>,
+	texture: GlTexture,
+) -> Result<Held, Thrown> {
+	let buffer = matrix(env);
+	if buffer is Err {
+		return Result<Held, Thrown>::Err(buffer.error());
+	}
+	let floats = object(buffer.get().call_named("array", "()[F", &Arguments::none()));
+	if floats is Err {
+		return Result<Held, Thrown>::Err(floats.error());
+	}
+	let (kept_images, kept_surface, kept_matrix, kept_floats) = (
+		kept(images),
+		kept(surface),
+		kept(buffer.get()),
+		kept(floats.get()),
+	);
+	if kept_images is Err || kept_surface is Err || kept_matrix is Err || kept_floats is Err {
+		return Result<Held, Thrown>::Err(Thrown::because("no global reference"));
+	}
+	Result<Held, Thrown>::Ok(Held {
+		attached: Option<GlTexture>::Some(texture),
+		images: kept_images.unwrap(),
+		surface: kept_surface.unwrap(),
+		matrix: kept_matrix.unwrap(),
+		floats: kept_floats.unwrap(),
+	})
+}
+
+fn entry(matrix: &const Local<Any>, at: i32) -> f32 {
+	let got = matrix.call_named("get", "(I)F", &Arguments::none().int(at));
+	if got is Err { 0.0 } else { got.get().float() }
+}
+
+fn external(env: &const Env, held: &Held) -> Option<External> {
+	let (images, matrix, floats) = (
+		held.images.local(env),
+		held.matrix.local(env),
+		held.floats.local(env),
+	);
+	if held.attached is None || images is None || matrix is None || floats is None {
+		return Option<External>::None();
+	}
+	if images.get().call_named("updateTexImage", "()V", &Arguments::none()) is Err
+		|| images
+			.get()
+			.call_named(
+				"getTransformMatrix",
+				"([F)V",
+				&Arguments::none().object(floats.get()),
+			) is Err
+	{
+		return Option<External>::None();
+	}
+	let m = matrix.get();
+	Option<External>::Some(External {
+		texture: *held.attached.get(),
+		s: (entry(m, 0), entry(m, 4)),
+		t: (entry(m, 1), entry(m, 5)),
+		offset: (entry(m, 12), entry(m, 13)),
+	})
+}
+
+fn release(env: &const Env, kept: &Global<Any>) {
+	let local = kept.local(env);
+	if local is Some {
+		local.get().call_named("release", "()V", &Arguments::none());
+	}
+}
+
+fn released(env: &const Env, held: Held) {
+	release(env, &held.surface);
+	release(env, &held.images);
+	if held.attached is Some {
+		gles::delete_texture(*held.attached.get());
+	}
+}
+
+fn attached(env: &const Env, held: &Held) -> Option<GlTexture> {
+	let images = held.images.local(env);
+	if images is None {
+		return Option<GlTexture>::None();
+	}
+	let texture = GlTexture { name: 0 };
+	gles::generate_texture(&mut texture);
+	let attaching = images
+		.get()
+		.call_named(
+			"attachToGLContext",
+			"(I)V",
+			&Arguments::none().int(texture.name.into_i32_trunc()),
+		);
+	if attaching is Err {
+		gles::delete_texture(texture);
+		let line = "no live picture on the new context: {attaching.error().message}\0";
+		say(line.as_str());
+		return Option<GlTexture>::None();
+	}
+	Option<GlTexture>::Some(texture)
+}
+
+fn detached(env: &const Env, held: &Held) {
+	let images = held.images.local(env);
+	if images is Some {
+		images.get().call_named("detachFromGLContext", "()V", &Arguments::none());
+	}
+}
+
+impl Lives {
+	fn new(vm: Option<Vm>) -> Self {
+		Self { vm: vm, current: false, slots: Vec<Slot>::new() }
+	}
+
+	method& java() -> Option<Attachment> {
+		self.vm.and_then(fn(vm: Vm) -> Option<Attachment> { vm.attach() })
+	}
+
+	method& held(live: Live) -> Option<&Held> {
+		let slot = self.slots.try_index(live.index);
+		if slot is None || slot.unwrap().generation != live.generation {
+			return Option<&Held>::None();
+		}
+		match &slot.unwrap().held {
+			Some(held) => Option<&Held>::Some(held),
+			None => Option<&Held>::None(),
+		}
+	}
+
+	mut method& live(width: usize, height: usize) -> Option<Live> {
+		let attachment = self.java();
+		if !self.current
+			|| attachment is None
+			|| width == 0
+			|| height == 0
+			|| width > MOST_SIDE
+			|| height > MOST_SIDE
+		{
+			return Option<Live>::None();
+		}
+		let texture = GlTexture { name: 0 };
+		gles::generate_texture(&mut texture);
+		gles::bind_texture(gles::TEXTURE_EXTERNAL, texture);
+		let made = opened(&attachment.get().env, texture, width, height);
+		if made is Err {
+			gles::delete_texture(texture);
+			let line = "no live picture: {made.error().message}\0";
+			say(line.as_str());
+			return Option<Live>::None();
+		}
+		let at = self.free();
+		let slot = self.slots.try_index(at).unwrap();
+		slot.held = Option<Held>::Some(made.unwrap());
+		Option<Live>::Some(Live {
+			index: at,
+			generation: slot.generation,
+			width: width,
+			height: height,
+		})
+	}
+
+	mut method& free() -> usize {
+		for at in 0..self.slots.len {
+			if self.slots[at].held is None {
+				return at;
+			}
+		}
+		self.slots.push(Slot { generation: 0, held: Option<Held>::None() });
+		self.slots.len - 1
+	}
+
+	method& surface(live: Live) -> Option<Global<Any>> {
+		let held = self.held(live);
+		let attachment = self.java();
+		if held is None || attachment is None {
+			return Option<Global<Any>>::None();
+		}
+		let local = held.unwrap().surface.local(&attachment.get().env);
+		if local is None {
+			return Option<Global<Any>>::None();
+		}
+		local.get().global()
+	}
+
+	mut method& drop_live(live: Live) {
+		if self.held(live) is Some {
+			self.dropped(live.index);
+		}
+	}
+
+	mut method& dropped(at: usize) {
+		let found = self.slots.try_index(at);
+		if found is None {
+			return;
+		}
+		let slot = found.unwrap();
+		if slot.held is None {
+			return;
+		}
+		slot.generation += 1;
+		let gone = slot.held.take();
+		let attachment = self.java();
+		if attachment is Some {
+			released(&attachment.get().env, gone);
+		}
+	}
+
+	mut method& end() {
+		for at in 0..self.slots.len {
+			self.dropped(at);
+		}
+	}
+
+	method& externals(lives: &Vec<Live>) -> Vec<Option<External>> {
+		let found = Vec<Option<External>>::new();
+		if lives.len == 0 {
+			return found;
+		}
+		let attachment = self.java();
+		for live in lives.iter() {
+			let held = self.held(*live);
+			found.push(
+				if held is None || attachment is None {
+					Option<External>::None()
+				} else {
+					external(&attachment.get().env, held.unwrap())
+				}
+			);
+		}
+		found
+	}
+
+	mut method& attach() {
+		self.current = true;
+		let attachment = self.java();
+		if attachment is None {
+			return;
+		}
+		for at in 0..self.slots.len {
+			let slot = self.slots.try_index(at).unwrap();
+			if slot.held is Some && slot.held.get().attached is None {
+				let held = slot.held.get();
+				held.attached = attached(&attachment.get().env, held);
+			}
+		}
+	}
+
+	mut method& detach() {
+		self.current = false;
+		let attachment = self.java();
+		for at in 0..self.slots.len {
+			let slot = self.slots.try_index(at).unwrap();
+			if slot.held is Some && slot.held.get().attached is Some {
+				let held = slot.held.get();
+				held.attached = Option<GlTexture>::None();
+				if attachment is Some {
+					detached(&attachment.get().env, held);
+				}
+			}
+		}
+	}
+}

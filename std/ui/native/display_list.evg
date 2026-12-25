@@ -8,6 +8,7 @@ use std::ui::native::fitted::Fitted;
 use std::ui::native::layout::Layout;
 use std::ui::native::run::Run;
 use std::ui::native::shape::Shape;
+use std::ui::live::Live;
 use std::ui::node::Node;
 use std::ui::picture::Picture;
 
@@ -15,6 +16,7 @@ type DisplayList = struct {
 	commands: Vec<Command>;
 	glyphs: Vec<GlyphAt>;
 	pictures: Vec<Picture>;
+	lives: Vec<Live>;
 };
 
 fn paint<M: Copy>(
@@ -66,6 +68,21 @@ fn paint<M: Copy>(
 			);
 			list.pictures.push(pictured.picture.copy());
 		}
+		Live(streamed) => {
+			let inner = placed.rect.inset(placed.margin);
+			let live = streamed.live;
+			let fitted = Fitted::of(streamed.fit, inner, live.width, live.height);
+			list.commands.push(
+				Command::Live(DrawnPicture {
+					index: list.lives.len,
+					rect: fitted.rect,
+					uv: fitted.uv,
+					shape: inner,
+					radius: placed.clip_radius,
+				})
+			);
+			list.lives.push(live);
+		}
 		Text(words) => {
 			let first = list.glyphs.len;
 			for at in placed.first..placed.first + placed.count {
@@ -112,6 +129,7 @@ impl DisplayList {
 			commands: Vec<Command>::new(),
 			glyphs: Vec<GlyphAt>::new(),
 			pictures: Vec<Picture>::new(),
+			lives: Vec<Live>::new(),
 		}
 	}
 
@@ -119,6 +137,7 @@ impl DisplayList {
 		self.commands.clear();
 		self.glyphs.clear();
 		self.pictures.clear();
+		self.lives.clear();
 		paint<M>(self, page, 0, layout, faces);
 	}
 }

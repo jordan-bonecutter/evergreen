@@ -6,6 +6,7 @@ use std::ui::app::App;
 use std::ui::drag::Drag;
 use std::ui::event::Event;
 use std::ui::gles::area::Area;
+use std::ui::gles::external::External;
 use std::ui::gles::renderer::Renderer;
 use std::ui::native::stage::Stage;
 use std::ui::node::LONGEST;
@@ -116,6 +117,7 @@ impl<M, A> Screen<M, A> {
 				&self.stage.batch,
 				&mut self.stage.glyphs.atlas,
 				&self.stage.list.pictures,
+				&Vec<Option<External>>::new(),
 				Area { x: 0, y: 0, width: self.width, height: self.height },
 				self.height,
 			);
@@ -175,18 +177,15 @@ impl<M, A> Screen<M, A> {
 		} else {
 			Option<(M, Event)>::None()
 		};
-		if !self.stage.gestures.first() {
-			self.stage.gestures.another();
-			self.answer(lost);
-			return;
-		}
 		let now = Instant::now();
-		self.stage.press(pointer, x, y, now);
+		let first = self.stage.gestures.first();
+		let touched = self.stage.press(pointer, x, y, now);
 		let due = self.stage.gestures.deadline();
-		if due is Some {
+		if first && due is Some {
 			timer(0, ((due.unwrap() - now).count / 1000000).max(1).min(LONGEST).into_usize());
 		}
 		self.answer(lost);
+		self.answer(touched);
 	}
 
 	mut method& answer(told: Option<(M, Event)>) {

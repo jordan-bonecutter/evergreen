@@ -23,7 +23,7 @@ if freestanding "$out/host" "$here/host.c" "$root/tests/shared/loader.c" "$root/
 	qemu-aarch64 -L "$out" "$out/host" "$out/libmain.so" | cmp - "$here/expected"
 	qemu-aarch64 -L "$out" "$out/host" "$out/libmain.so" 320 > "$out/dense.trace"
 	awk '/^-- vsync$/ { vsyncs++; next } /^swap/ && vsyncs == 1 { exit } vsyncs == 1' "$out/dense.trace" | cmp - "$here/dense"
-	echo "android_ui ok: a stand-in for Android records the GL calls of the first frame at density 320 and of the dashboard's frames, a tap, a timer, a byte on stdin, a rotation, a hold and the fall it animates, swipes and a cancelled swipe"
+	echo "android_ui ok: a stand-in for Android records the GL calls of the first frame at density 320 and of the dashboard's frames, a tap, a timer, a byte on stdin, a rotation, a hold and the fall it animates, swipes and a cancelled swipe, a live picture on an external texture drawn by its own program, touches on it in its units, the picture dropped and its slot made again, two fingers on it reported apart by their ids, and a hold by a second finger beside a touch"
 else
 	echo "android_ui compiles; not run: no clang, lld or qemu-aarch64"
 fi
