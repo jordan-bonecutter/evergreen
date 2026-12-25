@@ -284,7 +284,7 @@ a browser.
 | `background(paint)` | `Paint::Clear`, `Solid(colour)`, `Shade(Gradient { from, to, axis })` | `background` |
 | `radius(px)` | rounded corners | `border-radius` |
 | `colour(c)`, `font_size(px)` | the node's own text; nothing is inherited | `color`, `font-size` |
-| `face(Face { family, weight })` | the node's own text in that face; without one, the platform's font | `font-family` (quoted), `font-weight` |
+| `face(Face { family, weight })` | the node's own text in that face; without one, the platform's font | `font-family` (quoted), `font-weight`; without one, `var(--evergreen-font,system-ui)` and 400 |
 | `clip()` | children are cut at the edge | `overflow:hidden` |
 
 A node's text is one line before its children, measured with the font. No
@@ -308,6 +308,16 @@ under the same family and weight:
 ```css
 @font-face { font-family: "Inter"; font-weight: 700; src: url(Inter-Bold.woff2); }
 ```
+
+CSS inherits `font-family` and `font-weight`, and nothing in the native
+layout is inherited, so a styled node without a face writes the default
+explicitly, `font-family:var(--evergreen-font,system-ui);font-weight:400;`:
+a plain child of a faced node is in the default face in both. A page sets
+its base face with `--evergreen-font` (`main { --evergreen-font: "Inter"; }`),
+which is the web's platform font. A node without `.style(...)` writes no
+CSS at all and is still the browser's, inherited face included.
+`examples/ui/faces` is a faced column holding a plain child, whose face is
+taken off by a click.
 
 The browser sets `opsz` from the font size itself (`font-optical-sizing:
 auto`). The dashboard's gauges ask for `Inter 700`; its page has no
