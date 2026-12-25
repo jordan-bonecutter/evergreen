@@ -38,7 +38,7 @@ override them):
 
 | Capture | For | Default link |
 |---|---|---|
-| `@keyword.contract` | `where` `ensures` `fact` `forall` `update` `with` `by` | `PreProc` |
+| `@keyword.contract` | `where` `ensures` `modifies` `fact` `forall` `update` `with` `by` | `PreProc` |
 | `@keyword.trustme` | `trustme` | `Todo` |
 
 Types are values in Evergreen, so a name is highlighted as a type by its

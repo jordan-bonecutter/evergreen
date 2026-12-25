@@ -207,6 +207,7 @@
 [
   "where"
   "ensures"
+  "modifies"
   "fact"
   "prop"
   "lemma"

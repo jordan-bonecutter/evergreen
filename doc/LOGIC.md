@@ -319,18 +319,19 @@ call or a write through another pointer that can reach the run leaves
 nothing known of any element.
 
 A `Vec`'s items are followed the same way inside one function.
-`v.data[i] as u8` in a proposition is the item at `i`, and it means
-something only below `v.len`:
+`v[i]` in a proposition is the item at `i`, and it means something only below
+`v.len`. It is short for `v.data[i] as u8`: what the `plane(...)` in the
+`ensures` of a type's `index` names, so it works for any type that has one:
 
 ```evg
-fact first = v.data[0] as u8 == 7;
+fact first = v[0] == 7;
 v[1] = 3;
-fact still = v.data[0] as u8 == 7;
+fact still = v[0] == 7;
 ```
 
-A call keeps what its `ensures` says and nothing else, and every `ensures`
-is proven where it is written, also in a generic function no proposition
-reads from (`tests/vec_items.evg`):
+A call keeps the items it did not write ("Values move", below) and what its
+`ensures` says. Every `ensures` is proven where it is written, also in a
+generic function no proposition reads from (`tests/vec_items.evg`):
 
 ```evg
 fn set<T>(v: &mut Vec<T>, value: T)
@@ -342,13 +343,55 @@ fn set<T>(v: &mut Vec<T>, value: T)
 }
 ```
 
-- `push`, `reserve` and the other members of `Vec` promise nothing about
-  items, so a fact about an item ends at such a call.
+- `push` and `reserve` keep every item; `pop`, `swap`, `insert`, `truncate`
+  and the others that write an item below the length end what is known of
+  all of them. A pushed item is not known equal to the value pushed.
 - A caller that has stated nothing about items skips an item `ensures` at
   its calls. That skips a use, never a proof.
 - A chain of about three calls is followed; after that, state it again.
 - The item is a number (`u8`, `usize`, ...). In a generic body the items of
   a `Vec<T>` may only be compared with each other.
+
+**Values move.** When a `Vec` reallocates, its items move to a new block. A
+reference into the old block is dead; what was known of an item still is:
+
+```evg
+if v[0] == 7 {
+    v.push(1);
+    fact still = v[0] == 7;
+}
+```
+
+One clause says so, `modifies run[old(n)..]`:
+
+```evg
+mut method& push(value: T)
+    ensures self.len == old(self.len) + 1
+    modifies self.data[old(self.len)..]
+```
+
+It promises two things: the items of the run below the entry `n` are the
+values they were, wherever the run now is, and `n` is at least what it was.
+`n` is any `usize` behind the same `&mut` parameter. The clause says nothing
+of other fields; what is written of them is inferred, as always. It is an
+obligation like an `ensures`: on every path each store into the run must
+start at or past the entry `n`, each call that writes the run must keep it
+too, and `n` must not have shrunk at the `return`. A `by {trustme}` function
+is believed, and `std::alloc::resize`, the one that reallocates, says it.
+
+A function that states nothing keeps the items when nothing in it writes the
+run or its `n` except calls that keep them. So your own function built on
+`push` needs no text, however often it pushes. One that stores into a run
+itself states the clause or keeps nothing. Pushing and popping keeps
+nothing, and neither does writing one run from two different `n`.
+
+The caller keeps what it knows of `v[i]` when it can prove `i` below the
+length at the call: the value, its fields, which variant it is, and a
+`forall` over the items. It does not keep what an item points at (the items
+of a `Vec` in a `Vec`, the count behind an `Rc`). When one branch reallocates
+and the other does not, both agree on the items afterwards
+(`tests/values_move.evg`). A store through a slice `&mut run[low..high]` keeps
+the items below `low` in the same way.
 
 ### 5. Named propositions
 

@@ -2,6 +2,7 @@ use borrows::Borrows;
 use digest::Digest;
 use area::Area;
 use field::Field;
+use floor::Floor;
 use freed::Freed;
 use inst::Inst;
 use lent::Lent;
@@ -78,7 +79,8 @@ impl Proofs {
 		| (1 << Inst::PLANE)
 		| (1 << Inst::SELECT)
 		| (1 << Inst::ITEMS)
-		| (1 << Inst::VACANT);
+		| (1 << Inst::VACANT)
+		| (1 << Inst::FRAME);
 	const ODD = (1 << Inst::LITERAL)
 		| (1 << Inst::DATA_ADDRESS)
 		| (1 << Inst::LOAD)
@@ -656,6 +658,8 @@ impl Proofs {
 			seen: 0,
 			words: Vec(usize)::new(),
 			through: Vec(usize)::new(),
+			rough: Vec(usize)::new(),
+			floors: Vec(Floor)::new(),
 			frees: Vec(Freed)::new(),
 			ties: Vec(Tie)::new(),
 			slots: Vec(usize)::new(),
@@ -674,6 +678,15 @@ impl Proofs {
 		into.take(through);
 		for i in 0..through {
 			into.take(borrows.through(index, i));
+			let floors = borrows.floors(index, i);
+			into.take(floors.len);
+			for j in 0..floors.len {
+				let seen = Floor {
+					slot: i,
+					pointer: into.word(floors[j].pointer),
+					length: into.word(floors[j].length),
+				};
+			}
 		}
 		self.code(lowering, borrows, CONTRACT, index, into);
 	}

@@ -1,3 +1,4 @@
+use floor::Floor;
 use freed::Freed;
 use roster::Roster;
 use tie::Tie;
@@ -12,6 +13,8 @@ type Summary = struct {
 	seen: usize;
 	words: Vec(usize);
 	through: Vec(usize);
+	rough: Vec(usize);
+	floors: Vec(Floor);
 	frees: Vec(Freed);
 	ties: Vec(Tie);
 	slots: Vec(usize);
@@ -35,11 +38,35 @@ impl Summary {
 			seen: 0,
 			words: Vec(usize)::new(),
 			through: Vec(usize)::new(),
+			rough: Vec(usize)::new(),
+			floors: Vec(Floor)::new(),
 			frees: Vec(Freed)::new(),
 			ties: Vec(Tie)::new(),
 			slots: Vec(usize)::filled(0, 8),
 			roster: Roster::new(),
 		}
+	}
+
+	method& holds(floor: Floor) -> bool {
+		let rough = *self.rough.try_index(floor.slot).unwrap();
+		((rough >> floor.pointer) | (rough >> floor.length)) & 1 == 0
+	}
+
+	mut method& roughen(slot: usize, words: usize) -> bool {
+		let known = *self.rough.try_index(slot).unwrap();
+		*self.rough.try_index(slot).unwrap() = known | words;
+		known | words != known && self.floors.len != 0
+	}
+
+	mut method& lay(floor: Floor) -> bool {
+		for i in 0..self.floors.len {
+			let known = self.floors[i];
+			if known.slot == floor.slot && known.pointer == floor.pointer {
+				return known.length != floor.length && self.roughen(floor.slot, 1 << floor.pointer);
+			}
+		}
+		self.floors.push(floor);
+		true
 	}
 
 	mut method& tie(tie: Tie) -> bool {

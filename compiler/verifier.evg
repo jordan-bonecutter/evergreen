@@ -92,6 +92,7 @@ type Verifier = struct {
 	products: Vec(Factored);
 	hulls: Vec(Hull);
 	wraps: Vec(Wrap);
+	vows: Vec(usize);
 	lives: Lives;
 	terms: Vec(usize);
 	floats: Vec(Giant);
@@ -181,6 +182,7 @@ impl Verifier {
 			products: Vec(Factored)::new(),
 			hulls: Vec(Hull)::new(),
 			wraps: Vec(Wrap)::new(),
+			vows: Vec(usize)::new(),
 			terms: Vec(usize)::new(),
 			floats: Vec(Giant)::new(),
 			rank: 0,
@@ -490,6 +492,7 @@ impl Verifier {
 		self.products.clear();
 		self.hulls.clear();
 		self.wraps.clear();
+		self.vows.clear();
 		self.wiped.clear();
 		self.erased = false;
 		self.valued = false;
@@ -995,7 +998,7 @@ impl Verifier {
 		}
 	}
 
-	mut method& handed_within(spot: Spot, ty: usize, words: usize) {
+	mut method& handed_within(spot: Spot, ty: usize, words: usize, base: usize) {
 		if words == usize::MAX || self.model(ty) != COMPOUND {
 			self.handed(spot, ty);
 			return;
@@ -1003,8 +1006,12 @@ impl Verifier {
 		let fields = self.lowering.evaluator.fields(ty, 0);
 		for i in 0..fields.count {
 			let field = self.lowering.evaluator.types.field(fields, i);
-			if self.borrows.mask(field.offset, field.offset + self.reach(field.ty)) & words != 0 {
+			let from = base + field.offset;
+			let part = self.borrows.mask(from, from + self.reach(field.ty));
+			if part & words == part {
 				self.handed(spot.shifted(field.offset), field.ty);
+			} else if part & words != 0 {
+				self.handed_within(spot.shifted(field.offset), field.ty, words, from);
 			}
 		}
 	}
@@ -1022,10 +1029,88 @@ impl Verifier {
 		}
 		let pointer = self.cells[at].term;
 		let target = self.target(pointer);
-		self.handed_within(target, info.of, words | self.borrows.through(callee, slot));
-		if words != 0 {
-			self.surrender(target, info.of, pointer, words);
+		let lanes = self.tails(target, callee, slot);
+		self.handed_within(
+			target,
+			info.of,
+			(words | self.borrows.through(callee, slot)) & !lanes,
+			0,
+		);
+		if words & !lanes != 0 {
+			self.surrender(target, info.of, pointer, words & !lanes);
 		}
+	}
+
+	mut method& tails(whole: Spot, callee: usize, slot: usize) -> usize {
+		let size = self.borrows.word_size;
+		let word = self.lowering.known.word;
+		let words = self.borrows.words(callee, slot);
+		let floors = self.borrows.floors(callee, slot);
+		let lanes: usize = 0;
+		for i in 0..floors.len {
+			let length = whole.shifted(floors[i].length * size);
+			if self.tailed(whole.shifted(floors[i].pointer * size), length) {
+				lanes = lanes | (1 << floors[i].pointer) | (1 << floors[i].length);
+			}
+		}
+		for i in 0..floors.len {
+			let holder = whole.shifted(floors[i].pointer * size);
+			let length = whole.shifted(floors[i].length * size);
+			if ((lanes & words) >> floors[i].pointer) & 1 != 0 {
+				let moved = self.prover.fresh("pointer");
+				self.aim(moved, self.behind_spot(holder));
+				self.write(holder, self.lowering.raw, moved);
+			}
+			if ((lanes & words) >> floors[i].length) & 1 != 0 {
+				let count = self.read(length, word);
+				let grown = self.fresh(word);
+				self.know(self.prover.at_most(count, grown));
+				self.write(length, word, grown);
+			}
+		}
+		lanes
+	}
+
+	mut method& tailed(holder: Spot, length: Spot) -> bool {
+		if self.find(holder, self.borrows.word_size, Cell::VALUE) == self.cells.len {
+			return false;
+		}
+		let run = self.behind_spot(holder);
+		let exposure = *self.exposed.try_index(run.region).unwrap();
+		if run.offset != 0 || exposure.vague || exposure.origin.of != 0 || !self.dwells(run) {
+			return false;
+		}
+		let tags = self.found(run, 1, Cell::MAP);
+		let origin = Origin {
+			array: run,
+			index: self.read(length, self.lowering.known.word),
+			of: if tags is Some { tags.unwrap().ty } else { self.lowering.raw },
+			slice: true,
+			size: FAR,
+			run: true,
+		};
+		if tags is Some {
+			self.rewrite(origin, self.prover.number(FAR));
+		}
+		let planes = self.zone(run, FAR);
+		let tail = self.region(1, true);
+		self.exposed.try_index(tail).unwrap().origin = origin;
+		self.exposed.try_index(tail).unwrap().planes = planes;
+		self.spill(run, FAR);
+		self.clear(tail, 0, FAR);
+		true
+	}
+
+	mut method& dwells(run: Spot) -> bool {
+		for i in 0..self.cells.len {
+			let cell = *self.cells.try_index(i).unwrap();
+			let within = cell.region == run.region
+				&& (cell.kind != Cell::MAP || self.lowering.sole(cell.ty) == 0);
+			if within || self.exposed.try_index(cell.region).unwrap().origin.array == run {
+				return true;
+			}
+		}
+		false
 	}
 
 	mut method& sealed(inst: Inst) {
@@ -1148,6 +1233,7 @@ impl Verifier {
 			);
 			i += 1;
 		}
+		self.frame(0);
 		self.promise(self.current, false, true);
 		self.base = 0;
 	}
@@ -1352,13 +1438,16 @@ impl Verifier {
 		false
 	}
 
-	method& spared(written: usize, cell: Cell) -> bool {
+	mut method& spared(written: usize, cell: Cell) -> bool {
 		let at = written;
 		while self.exposed.try_index(at).unwrap().origin.of != 0 {
 			let origin = self.exposed.try_index(at).unwrap().origin;
 			if cell.region == origin.array.region {
+				if cell.kind == Cell::FLOOR {
+					return self.prover.prove(self.prover.at_most(cell.term, origin.index));
+				}
 				if cell.kind == Cell::VALUES {
-					return origin.run && !origin.slice;
+					return origin.run;
 				}
 				return cell.kind == Cell::MAP
 					|| !cell.within(
@@ -1376,7 +1465,7 @@ impl Verifier {
 		let at = written;
 		while self.exposed.try_index(at).unwrap().origin.of != 0 {
 			let origin = self.exposed.try_index(at).unwrap().origin;
-			if origin.run && !origin.slice {
+			if origin.run {
 				let held = self.find(origin.array, FAR, Cell::VALUES);
 				if held < self.cells.len {
 					let after = self.prover.fresh("values");
@@ -1388,7 +1477,11 @@ impl Verifier {
 						self.prover.all(
 							other,
 							self.prover.implies(
-								self.prover.not(self.prover.equal(origin.index, other)),
+								if origin.slice {
+									self.prover.less(other, origin.index)
+								} else {
+									self.prover.not(self.prover.equal(origin.index, other))
+								},
 								self.same(self.valueof, after, before, other),
 							),
 						)
@@ -1402,8 +1495,10 @@ impl Verifier {
 							),
 						)
 					);
-					self.reshift(before, after, origin.index);
-					self.since(before, after, origin.index);
+					if !origin.slice {
+						self.reshift(before, after, origin.index);
+						self.since(before, after, origin.index);
+					}
 				}
 				return;
 			}
@@ -1606,16 +1701,18 @@ impl Verifier {
 	mut method& distinct(one: usize, other: usize) -> bool {
 		let left = self.exposed.try_index(one).unwrap().origin;
 		let right = self.exposed.try_index(other).unwrap().origin;
-		if left.of == 0
-			|| left.of != right.of
-			|| left.slice
-			|| right.slice
-			|| left.array != right.array
-			|| left.index == right.index
-		{
+		if left.of == 0 || right.of == 0 || left.array != right.array || left.slice && right.slice {
 			return false;
 		}
-		self.prover.prove(self.prover.not(self.prover.equal(left.index, right.index)))
+		if left.slice || right.slice {
+			let item = if left.slice { right.index } else { left.index };
+			return self.prover.prove(
+				self.prover.less(item, if left.slice { left.index } else { right.index })
+			);
+		}
+		left.of == right.of
+			&& left.index != right.index
+			&& self.prover.prove(self.prover.not(self.prover.equal(left.index, right.index)))
 	}
 
 	method& placed(origin: Origin) -> usize {
@@ -3273,6 +3370,7 @@ impl Verifier {
 		let stated = inst.count == Inst::STATED || inst.count == Inst::FLOORED;
 		if !stated {
 			let tags = self.found(whole, 1, Cell::MAP);
+			let floor = self.found(whole, FAR, Cell::FLOOR);
 			let values = if self.valued {
 				self.found(whole, FAR, Cell::VALUES)
 			} else {
@@ -3281,6 +3379,9 @@ impl Verifier {
 			self.forget(whole.region, whole.offset, whole.offset + self.reach(inst.ty));
 			if tags.is_some() {
 				self.remember(tags.unwrap());
+			}
+			if floor.is_some() {
+				self.remember(floor.unwrap());
 			}
 			if values.is_some() {
 				self.remember(values.unwrap());
@@ -3617,6 +3718,41 @@ impl Verifier {
 		self.assume(fact);
 	}
 
+	mut method& frame(at: usize) {
+		let i: usize = 0;
+		while self.lowering.frames(self.current, i) {
+			let inst = *self.stream(self.current, true).try_index(i).unwrap();
+			let whole = self.behind(inst.pointer);
+			let run = self.behind_spot(whole.shifted(inst.offset));
+			let count = self.read(whole.shifted(inst.number), self.lowering.known.word);
+			if i == self.vows.len {
+				let floor = self.prover.fresh("floor");
+				self.know(self.prover.equal(floor, count));
+				self.vows.push(floor);
+				self.remember(Cell {
+					region: run.region,
+					offset: run.offset,
+					size: FAR,
+					term: floor,
+					ty: self.lowering.integer,
+					kind: Cell::FLOOR,
+				});
+			}
+			let floor = *self.vows.try_index(i).unwrap();
+			let held = self.found(run, FAR, Cell::FLOOR);
+			if held is None
+				|| held.unwrap().term != floor
+				|| !self.prover.prove(self.prover.at_most(floor, count))
+			{
+				self.lowering.fail(
+					at,
+					"cannot prove the `modifies` at {self.lowering.evaluator.sources.place(inst.at)}: an item below its start may be written, or the length may shrink",
+				);
+			}
+			i += 1;
+		}
+	}
+
 	mut method& leave(inst: Inst) {
 		if self.viewers.len != 0 {
 			self.vouch(self.spot(inst.from), inst.ty, false, inst.at);
@@ -3626,6 +3762,7 @@ impl Verifier {
 			self.windows.push(returned);
 			self.base = self.entry;
 			self.site = inst.at;
+			self.frame(inst.at);
 			self.promise(self.current, true, false);
 			self.base = 0;
 			self.windows.clear();
@@ -4549,9 +4686,16 @@ impl Verifier {
 				)
 			};
 		}
-		self.blur(then.term);
-		self.blur(other);
 		let term = self.fresh(then.ty);
+		if self.aimed(then.term)
+			&& self.aimed(other)
+			&& self.target(then.term) == self.target(other)
+		{
+			self.aim(term, self.target(other));
+		} else {
+			self.blur(then.term);
+			self.blur(other);
+		}
 		self.assume(self.prover.implies(condition, self.prover.equal(term, then.term)));
 		self.assume(self.prover.implies(no, self.prover.equal(term, other)));
 		if self.model(then.ty) == NUMERIC {
