@@ -7,6 +7,8 @@ struct import {
 
 extern const struct import system_imports[];
 extern const struct import objc_imports[];
+extern const struct import uikit_imports[];
+extern const struct import gles_imports[];
 extern const struct import *const tables[];
 
 long system(long number, long a, long b, long c, long d, long e, long f);

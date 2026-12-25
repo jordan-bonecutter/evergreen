@@ -10,6 +10,8 @@ rm -rf "$out"
 mkdir -p "$bundle"
 (cd "$app" && "$compiler" main.evg --root "${2:-$root}" --machine aarch64/shared --platform ios/aarch64 ${CHECK:+--check} -o "$bundle/Evergreen")
 cp "$app/Info.plist" "$bundle/Info.plist"
+cp "$root/examples/ui_native/LiberationSans-Regular.ttf" "$bundle/font.ttf"
+cp "$root/examples/ui_native/LICENSE-LiberationSans" "$bundle/LICENSE-font"
 printf 'APPL????' > "$bundle/PkgInfo"
 (cd "$out" && python3 -I -m zipfile -c evergreen.ipa Payload)
 echo "$out/evergreen.ipa"

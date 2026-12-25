@@ -42,7 +42,10 @@ writes.
 
 `platforms/ios/aarch64/`: `image.evg` (the `Executable`, `imported`),
 `names.evg` (libraries and their names), `platform.evg` (`start`, `header`,
-`trailer`), `system.evg`, `variadic.evg`. Nothing is a system call: every
+`trailer`), `system.evg`, `variadic.evg`, `instance.evg` (the one session's address, kept in
+`__DATA`). The executable loads libSystem, libobjc, Foundation, UIKit,
+QuartzCore and OpenGLES, whether or not a program uses them. Nothing is a
+system call: every
 function is a libSystem import, with the contract the Android platform states
 for the same POSIX call. `open` is variadic, and on Apple arm64 variadic
 arguments go on the stack, so `variadic(function, kinds, fixed)` stores those
@@ -75,6 +78,40 @@ UIKit calling a delegate enters `main` with `entered()` naming the method,
 as Android's callbacks do; `UIApplicationMain` never returns, so those
 doors open inside door 0.
 
+## std::ui on iOS
+
+`std::ui::ios::run::run(start)` is `main` for a `std::ui` app on iOS, as
+`std::ui::android::run::run` is on Android. Door 0 defines three classes and
+calls `UIApplicationMain`, which never returns: `EvergreenDelegate` (a
+`UIResponder` and `UIApplicationDelegate`), `EvergreenView` (a `UIView` whose
+`+layerClass` is `CAEAGLLayer`, with the four touch methods and
+`layoutSubviews`) and `EvergreenTicker` (the target of a `CADisplayLink`).
+Every other door is one of their methods.
+
+| Door | What it does |
+|------|--------------|
+| `application:didFinishLaunchingWithOptions:` | the `UIWindow` over `UIScreen.mainScreen.bounds`, the view at `nativeScale`, its controller, the app from `start`, the font, the session (kept in `__DATA`), the display link on the main run loop |
+| `layoutSubviews` | the first time, the EAGL context, framebuffer and renderbuffer on the layer and the GLES2 renderer of `std::ui::gles`; after, the renderbuffer is stored again for the new size |
+| `frame:` | as Android's `FRAME`: drags, holds that are due, `Event::frame`, layout, and a draw when something changed, then `presentRenderbuffer:` |
+| `touches…:withEvent:` | each `UITouch` is a pointer, its address the pointer's id, located in the view and scaled to pixels: press, move, lift; cancel loses them |
+| `applicationDidEnterBackground:` / `WillEnterForeground:` | no frames are drawn in the background, where iOS kills an app that draws with GL |
+
+The font is `font.ttf` beside the executable; `examples/ios/ipa.sh` puts
+Liberation Sans there. The session has no `Driven` tasks yet (those wait on
+`epoll`; iOS has `kqueue`), so an app's `work` and `listens` are not run.
+
+`std::ui::gles` is shared with Android as is: `platforms/ios/gles.evg` and
+the `gl_*` handles are links to Android's, which take `imported` from
+`platform::imports` (a one-line module on each platform).
+`platforms/ios/framebuffer.evg` adds what EAGL needs and EGL did not: a
+framebuffer and a renderbuffer. Metal is the next backend: the same `Batch`,
+its shaders as Metal source compiled on the device by `newLibraryWithSource:`.
+
+`examples/ios/check.sh` runs the app under the stand-ins of `tests/ios`
+plus `uikit.c` (the classes above as UIKit would answer, and a
+`UIApplicationMain` that launches the delegate, lays out, sends frames, a tap
+on `+` and the background) and `gles.c` (GL calls logged): `expected`.
+
 ## Tested on Linux
 
 `tests/ios/check.sh` (in `verify.sh`): `hello.evg` is compiled for iOS;
@@ -94,9 +131,10 @@ through it during a message (`objc.out`).
 
 ## An app
 
-`examples/ios/ipa.sh COMPILER` builds `build/ios/ipa/evergreen.ipa`, an
-unsigned `Payload/Evergreen.app` holding `Info.plist` and the executable.
-`examples/ios/check.sh` checks its layout.
+`examples/ios/ipa.sh COMPILER` builds `build/ios/ipa/evergreen.ipa` from
+`examples/ios/main.evg` (a counter): an unsigned `Payload/Evergreen.app`
+holding `Info.plist`, the executable and `font.ttf`. `examples/ios/check.sh`
+checks its layout and runs it under the stand-ins.
 
 Signing and installing from Linux, with an Apple ID (free: 7 days) or a paid
 account, one of:

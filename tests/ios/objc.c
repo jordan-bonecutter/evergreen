@@ -76,7 +76,7 @@ static int class_addMethod(struct class *class, const char *selector, void *func
 }
 
 static const char *objc_getProtocol(const char *name) {
-	return same(name, "Listening") ? name : 0;
+	return same(name, "Listening") || same(name, "UIApplicationDelegate") ? name : 0;
 }
 
 static int class_addProtocol(struct class *class, const char *protocol) {
@@ -188,6 +188,7 @@ void objc_start(void) {
 	class_addMethod(counter, sel_registerName("fire"), fire, "v16@0:8");
 	named.isa = object;
 	named.count = 1;
+	uikit_start();
 	starting = 0;
 }
 
@@ -234,4 +235,12 @@ const struct import objc_imports[] = {
 
 struct class *stand_in_named(const char *name) {
 	return objc_getClass(name);
+}
+
+int stand_in_answers(struct class *class, const char *selector) {
+	return class_getInstanceMethod(class, sel_registerName(selector)) != 0;
+}
+
+void *stand_in_retain(void *object) {
+	return objc_retain(object);
 }

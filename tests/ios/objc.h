@@ -31,3 +31,6 @@ struct object *stand_in_object(struct class *class);
 struct object *make(struct object *class, const char *selector);
 void send(void);
 struct class *stand_in_named(const char *name);
+void uikit_start(void);
+int stand_in_answers(struct class *class, const char *selector);
+void *stand_in_retain(void *object);

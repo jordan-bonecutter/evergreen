@@ -1,6 +1,6 @@
 #include "dyld.h"
 
-const struct import *const tables[] = {system_imports, objc_imports, 0};
+const struct import *const tables[] = {system_imports, objc_imports, uikit_imports, gles_imports, 0};
 
 int main(int argc, char **argv, char **envp) {
 	if (argc < 3)

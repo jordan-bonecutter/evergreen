@@ -15,7 +15,7 @@ if command -v llvm-objdump > /dev/null; then
 		grep -Eq -- "$wanted" "$out/hello.txt" || { echo "FAIL ios: hello has no line like: $wanted"; exit 1; }
 	done < "$here/wanted"
 fi
-if freestanding "$out/dyld" "$here/host.c" "$here/dyld.c" "$here/libsystem.c" "$here/objc.c"; then
+if freestanding "$out/dyld" "$here/host.c" "$here/dyld.c" "$here/libsystem.c" "$here/objc.c" "$here/uikit.c" "$here/gles.c"; then
 	qemu-aarch64 "$out/dyld" summary "$out/hello" | cmp - "$here/summary"
 	qemu-aarch64 "$out/dyld" run "$out/hello" given "$out/kept" | cmp - "$here/expected"
 	qemu-aarch64 "$out/dyld" run "$out/objc" | cmp - "$here/objc.out"
