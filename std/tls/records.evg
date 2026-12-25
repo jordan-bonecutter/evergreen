@@ -1,0 +1,190 @@
+use std::buf_reader::BufReader;
+use std::read::Read;
+use std::result::Result;
+use std::tls::message::Message;
+use std::tls::protection::Protection;
+use std::tls::record::ALERT;
+use std::tls::record::CHANGE_CIPHER_SPEC;
+use std::tls::record::HANDSHAKE;
+use std::tls::record::PLAIN_MOST;
+use std::tls::record::Record;
+use std::tls::record::SEALED_MOST;
+use std::tls::tls_error::TlsError;
+use std::tls::tls_error::refuse;
+use std::write::Write;
+
+const MESSAGE_MOST = 1 << 17;
+
+type Records<S: Read + Write> = struct {
+	reader: BufReader<S>;
+	incoming: Option(Protection);
+	outgoing: Option(Protection);
+	messages: String;
+};
+
+fn closing(body: str) -> TlsError {
+	if body.len != 2 {
+		return TlsError { kind: TlsError::MALFORMED, code: 0 };
+	}
+	if body.data[1] == 0 {
+		return TlsError { kind: TlsError::CLOSED_EARLY, code: 0 };
+	}
+	TlsError::alerted(body.data[1])
+}
+
+impl<S> Records<S> {
+	fn new(stream: S) -> Self {
+		Self {
+			reader: BufReader<S>::new(stream, 5 + SEALED_MOST),
+			incoming: Option(Protection)::None(),
+			outgoing: Option(Protection)::None(),
+			messages: String::new(),
+		}
+	}
+
+	mut method& fill_to(count: usize) -> Result<(), TlsError> {
+		while self.reader.buffered().len < count {
+			let got = self.reader.fill();
+			if got is Err {
+				return Result<(), TlsError>::Err(TlsError::io(got.error()));
+			}
+			if got.unwrap() == 0 {
+				return refuse<()>(TlsError::CLOSED_EARLY);
+			}
+		}
+		Result<(), TlsError>::Ok(())
+	}
+
+	mut method& record() -> Result<Record, TlsError> {
+		let filled = self.fill_to(5);
+		if filled is Err {
+			return Result<Record, TlsError>::Err(filled.error());
+		}
+		let start = self.reader.buffered();
+		if start.len < 5 {
+			return refuse<Record>(TlsError::CLOSED_EARLY);
+		}
+		let header: array(u8, 5) = [
+			start.data[0],
+			start.data[1],
+			start.data[2],
+			start.data[3],
+			start.data[4],
+		];
+		let kind = header[0];
+		let length = (header[3].into_usize() << 8) | header[4].into_usize();
+		if header[1] != 3 || kind < CHANGE_CIPHER_SPEC || kind > 23 {
+			return refuse<Record>(TlsError::MALFORMED);
+		}
+		let sealed = self.incoming is Some && kind != CHANGE_CIPHER_SPEC;
+		if length > SEALED_MOST || (!sealed && length > PLAIN_MOST) {
+			return refuse<Record>(TlsError::TOO_LONG);
+		}
+		filled = self.fill_to(5 + length);
+		if filled is Err {
+			return Result<Record, TlsError>::Err(filled.error());
+		}
+		let whole = self.reader.buffered();
+		if whole.len < 5 + length {
+			return refuse<Record>(TlsError::CLOSED_EARLY);
+		}
+		let body = whole.slice(5, 5 + length);
+		let record = if sealed {
+			if kind != 23 {
+				return refuse<Record>(TlsError::UNEXPECTED);
+			}
+			self.incoming.get().open(&header, body)
+		} else {
+			let copied = String::new();
+			copied.push_str(body);
+			Result<Record, TlsError>::Ok(Record { kind: kind, body: copied })
+		};
+		self.reader.consume((5 + length).min(self.reader.buffered().len));
+		record
+	}
+
+	mut method& message() -> Result<Message, TlsError> {
+		while true {
+			let waiting = self.messages.as_str();
+			if waiting.len >= 4 {
+				let length = (waiting.data[1].into_usize() << 16)
+					| (waiting.data[2].into_usize() << 8)
+					| waiting.data[3].into_usize();
+				if length > MESSAGE_MOST {
+					return refuse<Message>(TlsError::TOO_LONG);
+				}
+				if waiting.len >= 4 + length {
+					let kind = waiting.data[0];
+					let bytes = String::new();
+					bytes.push_str(waiting.slice(0, 4 + length));
+					let rest = String::new();
+					rest.push_str(waiting.after(4 + length));
+					self.messages = rest;
+					return Result<Message, TlsError>::Ok(Message { kind: kind, bytes: bytes });
+				}
+			}
+			let next = self.record();
+			if next is Err {
+				return Result<Message, TlsError>::Err(next.error());
+			}
+			let record = next.unwrap();
+			let body = record.body.as_str();
+			if record.kind == CHANGE_CIPHER_SPEC {
+				if body.len != 1 || body.data[0] != 1 {
+					return refuse<Message>(TlsError::UNEXPECTED);
+				}
+			} else if record.kind == ALERT {
+				return Result<Message, TlsError>::Err(closing(body));
+			} else if record.kind != HANDSHAKE || body.len == 0 {
+				return refuse<Message>(TlsError::UNEXPECTED);
+			} else {
+				self.messages.push_str(body);
+			}
+		}
+		abort("a loop that never ends was left")
+	}
+
+	method& between_messages() -> bool {
+		self.messages.len() == 0
+	}
+
+	mut method& send(kind: u8, bytes: str) -> Result<(), TlsError> {
+		let rest = bytes;
+		let first = true;
+		while first || rest.len != 0 {
+			first = false;
+			let piece = rest.slice(0, rest.len.min(PLAIN_MOST));
+			let record = if self.outgoing is Some {
+				self.outgoing.get().seal(kind, piece)
+			} else {
+				let plain = String::new();
+				plain.push(kind);
+				plain.push(3);
+				plain.push(if kind == HANDSHAKE { 1 } else { 3 });
+				plain.push((piece.len >> 8).into_u8_trunc());
+				plain.push(piece.len.into_u8_trunc());
+				plain.push_str(piece);
+				plain
+			};
+			let failed = self.reader.source.write_all(record.as_str());
+			if failed.is_some() {
+				return Result<(), TlsError>::Err(TlsError::io(failed.unwrap()));
+			}
+			rest = rest.after(piece.len);
+		}
+		Result<(), TlsError>::Ok(())
+	}
+
+	mut method& alert(description: u8) {
+		let body: array(u8, 2) = [if description == 0 { 1 } else { 2 }, description];
+		let ignored = self.send(ALERT, str { data: &body[0..2], len: 2 });
+	}
+
+	mut method& fail<T>(error: TlsError) -> Result<T, TlsError> ensures result is Err {
+		let alert = error.alert();
+		if alert.is_some() {
+			self.alert(alert.unwrap());
+		}
+		Result<T, TlsError>::Err(error)
+	}
+}
