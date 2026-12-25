@@ -23,6 +23,7 @@ use std::ui::lined::Lined;
 use std::ui::more::More;
 use std::ui::on::On;
 use std::ui::paint::Paint;
+use std::ui::painted::Painted;
 use std::ui::picture::Picture;
 use std::ui::pictured::Pictured;
 use std::ui::place::Place;
@@ -64,6 +65,10 @@ impl<M> Node<M> {
 
 	method& under(kind: u16) -> u16 {
 		if ends<M>(self) || !joins(kind, self.kinds) { self.kinds & ANIMATES } else { self.kinds }
+	}
+
+	fn empty() -> Self {
+		Self::stack(Place::centre(), Vec<Node<M>>::new())
 	}
 
 	fn row(line: Line, children: Vec<Node<M>>) -> Self {
@@ -123,15 +128,26 @@ impl<M> Node<M> {
 	}
 
 	method background(paint: Paint) -> Self {
+		self.rounded(paint, 0.0)
+	}
+
+	method rounded(paint: Paint, radius: f32) -> Self {
 		let below = self.under(BACKGROUND);
 		Self::around(
-			Body<M>::Background(Wrapped<Paint, M> { by: paint, inside: Box<Node<M>>::new(self) }),
+			Body<M>::Background(Wrapped<Painted, M> {
+				by: Painted { paint: paint, radius: radius },
+				inside: Box<Node<M>>::new(self),
+			}),
 			BACKGROUND,
 			below,
 		)
 	}
 
-	method clip(radius: f32) -> Self {
+	method clip() -> Self {
+		self.clip_rounded(0.0)
+	}
+
+	method clip_rounded(radius: f32) -> Self {
 		let below = self.under(CLIP);
 		Self::around(
 			Body<M>::Clip(Wrapped<f32, M> { by: radius, inside: Box<Node<M>>::new(self) }),
@@ -386,7 +402,7 @@ fn mapped_body<M: Copy, N: Copy, F: Call<M, N>>(body: Body<M>, with: &mut F) -> 
 		Width(wrapped) => Body<N>::Width(mapped_wrap<f32, M, N, F>(wrapped, with)),
 		Height(wrapped) => Body<N>::Height(mapped_wrap<f32, M, N, F>(wrapped, with)),
 		Grow(inside) => Body<N>::Grow(mapped_inside<M, N, F>(inside, with)),
-		Background(wrapped) => Body<N>::Background(mapped_wrap<Paint, M, N, F>(wrapped, with)),
+		Background(wrapped) => Body<N>::Background(mapped_wrap<Painted, M, N, F>(wrapped, with)),
 		Clip(wrapped) => Body<N>::Clip(mapped_wrap<f32, M, N, F>(wrapped, with)),
 		Offset(wrapped) => Body<N>::Offset(mapped_wrap<Shift, M, N, F>(wrapped, with)),
 		Opacity(wrapped) => Body<N>::Opacity(mapped_wrap<f32, M, N, F>(wrapped, with)),

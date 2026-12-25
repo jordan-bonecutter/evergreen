@@ -134,7 +134,8 @@ is compiled with `instantiateStreaming`, falling back to `instantiate`.
 |---|---|
 | `row(line, children)`, `column(line, children)`, `stack(place, children)` | a container; see Elements |
 | `text(text, style)`, `icon(icon, size, colour)`, `picture(picture, fit)` | a leaf |
-| `.margin(edges)`, `.width(px)`, `.height(px)`, `.grow()`, `.background(paint)`, `.clip(radius)`, `.offset(x, y)`, `.opacity(o)` | a new element around this one; see Elements |
+| `empty()` | an empty stack: nothing drawn, no size of its own, for a spacer (`.width(8.0)`, `.grow()`) or a box that is only its background |
+| `.margin(edges)`, `.width(units)`, `.height(units)`, `.grow()`, `.background(paint)`, `.rounded(paint, radius)`, `.clip()`, `.clip_rounded(radius)`, `.offset(x, y)`, `.opacity(o)` | a new element around this one; see Elements |
 | `.on(kind, message)`, `.on_click(message)` | the message for an event, an `On` (below) |
 | `.on_drag(axis, message)` | the message for each phase of a drag along `Axis::Row()` or `Axis::Column()`; see Gestures |
 | `.on_hold(after, message)` | the message once a press has stayed still for `after`, a `Milliseconds` |
@@ -462,13 +463,21 @@ it needs. `Node<M>`'s `body` is one of:
 | `Stack` | `Place { across, down }`, children | every child on the whole box, later ones on top, placed by `across` and `down` |
 | `Text` | a `String`, `TextStyle { face, size, colour, tracking }` | one line, measured with the face; drawn at the box's top left |
 | `Icon` | an `Icon`, its size and colour | size by size |
-| `Margin` | `Edges { top, right, bottom, left }` (`Edges::all(8.0)`), one inside | the inside and the edges around it |
+| `Margin` | `Edges { top, right, bottom, left }`, one inside | the inside and the edges around it |
 | `Width`, `Height` | units, one inside | that size on its axis, at the start of the box it is given |
 | `Grow` | one inside | an equal share of what a `Row` or `Column` has left over, when it is that line's child; elsewhere nothing; either way a `Width` or `Height` inside it fixes only what is inside it, not the `Grow` |
-| `Background` | a `Paint`, one inside | the box it is given |
-| `Clip` | a corner radius, one inside | the box it is given; what is inside is cut at it, and a `Background` directly inside has its corners |
+| `Background` | `Painted { paint, radius }`, one inside | the box it is given, painted with its corners rounded by `radius`: `.background(paint)` is square, `.rounded(paint, radius)` rounded |
+| `Clip` | a corner radius, one inside | the box it is given; what is inside is cut at its rectangle, and a `Picture` directly inside at its rounded corners: `.clip()` is square, `.clip_rounded(radius)` rounded |
 | `Offset` | `Shift { x, y }`, one inside | drawn and hit that far away; layout does not move |
 | `Opacity` | 0 to 1, one inside | drawn at that alpha: natively multiplied into each of its quads, so where two overlap the lower shows through, unlike CSS, which fades the drawn group |
+
+The shorthands are `Edges::all(x)`, `top(x)`, `bottom(x)`, `left(x)`,
+`right(x)`, `vertical(x)` (top and bottom) and `horizontal(x)` (left and
+right); `Line::start(gap)`, whose `along` and `across` are `Start`; and
+`Place::centre()`, both `Center`. Any other edges, line or place is a
+literal. (`Place::centre()` is a function, not a constant, because a
+constant cannot hold a pattern's value yet: `const C = Align::Center();` is
+refused as running at runtime.)
 
 There is no padding: space inside a background is a margin inside it,
 `.margin(..).background(..)`, and outside it a margin around it. A run of
@@ -480,14 +489,36 @@ the same 40 units. A `Row` or `Column` across `Stretch` stretches a child
 that does not fix that side, and places one that does at the start. `Grow`
 takes its share and fixes nothing.
 
+`Grow` has two traps. A `Width` inside a `Grow` does not fix the `Grow`: the
+grown box still takes its share, and only what is inside it is that wide.
+
+```evg
+Html::row(Line::start(0.0), Vec<Html>::new()
+	.with(label.width(80.0).grow())
+	.with(button))
+```
+
+gives the label's element all the room the button leaves, with the label
+80 units wide at its start; a fixed 80 is `label.width(80.0)`, without the
+`grow`. And a `Grow` directly in a `Stack` does nothing: a stack gives every
+child the whole box, so there is nothing left over to share.
+
+```evg
+Html::stack(Place::centre(), Vec<Html>::new().with(dot.grow()))
+```
+
+draws the dot as `Html::stack(Place::centre(), Vec<Html>::new().with(dot))`
+does. It is not reported: noticing it when the stack is made costs a look
+at each child, but saying it once needs state outside the tree, and there is
+no development build to say it only in.
+
 A wrapper is a method returning a new element around the one it is called
 on, so a chain reads inside out, one per line:
 
 ```evg
 Html::text(name(at), lettering(18.0, Colour::WHITE))
 	.margin(Edges::all(10.0))
-	.background(fill)
-	.clip(10.0)
+	.rounded(fill, 10.0)
 	.grow()
 	.on_click(Message::Choose(at))
 ```
@@ -508,19 +539,20 @@ someone else chose.
 the wrappers around it that fit one box (`std::ui::fold`). Going
 inwards from a node, the next wrapper joins its element when it sits no
 further out in the box than what has joined so far, content, `Margin`
-(padding), then `Width`, `Height`, `Background` and `Clip` in any order (but
-a `Clip` not inside a `Background` of the same element, whose corners it
-would round), then `Offset` and `Opacity` in either order, then `Grow`
+(padding), then `Width`, `Height`, `Background` and `Clip` in any order,
+then `Offset` and `Opacity` in either order, then `Grow`
 (which never joins a `Width` or `Height`), each kind once. A node with
 handlers starts its own element, so its handlers cover exactly its box.
 Otherwise the wrapper starts an inner element whose one child fills it. An
-element is one `Placed` (its rect, margin, paint, corner radius, clip and
-fade), so a wrapper costs layout, display list and batch nothing of its
+element is one `Placed` (its rect, margin, paint and its radius, clip and
+its radius, and fade), so a wrapper costs layout, display list and batch nothing of its
 own. `tests/ui_folding.evg` lays out
-every pair of wrappers in both orders natively and prints each box with its paint, corner radius, clip and fade, then the draws' scissors where a clip cuts an icon, a text or an offset child, where it cuts nothing, and `Grow` outside a line.
+every pair of wrappers in both orders natively and prints each box with its paint and radius, clip and radius, and fade, then the draws' scissors where a clip cuts an icon, a text or an offset child, where it cuts nothing, and `Grow` outside a line.
 
-`Clip` scissors to the box's rectangle and rounds the `Background` of its
-own element; its rounded corners do not cut its children.
+`Clip` scissors to the box's rectangle; its rounded corners cut only a
+`Picture` directly inside it, not its other children, whose quads have one
+rounded shape each, their own. A `Background` is drawn before the clip of
+its element, so it is the same inside or outside it.
 The batch gives each quad the scissor of only the clips its drawn shape
 crosses (a fill's shape, not its one-pixel anti-aliased edge), so a clip
 that cuts nothing costs no draw.
@@ -691,8 +723,8 @@ the first and the refusal of the second.
 **`Node::picture(picture, fit)`** is a node that draws the picture over its
 box: it has no size of its own, so the wrappers around it or its parent give
 it one (`.width` and `.height`, `.grow()`, or a stretching parent). A
-`.clip(radius)` directly around it rounds it, natively as the picture's own
-corners; a clip further out cuts it.
+`.clip_rounded(radius)` directly around it rounds it, natively as the picture's own
+corners; a clip further out cuts it at its rectangle.
 
 Tests: `tests/ui_picture.evg` (fits, refusals, identity, the texture cache,
 BGRA); `examples/ui_native/pictures.evg` (a hand-made display list with a
