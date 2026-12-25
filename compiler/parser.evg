@@ -1438,10 +1438,31 @@ impl Parser {
         self.tree.add(Node { kind: WHILE, at: at, payload: While { condition: condition, body: body } })
     }
 
+    mut method& bracketed(name: str, at: usize) -> Option(usize) {
+        let start = self.at;
+        if !self.eat("(") {
+            return Option(usize)::none();
+        }
+        let from = self.binary(LOWEST, true);
+        if self.eat("..") {
+            let to = self.binary(LOWEST, true);
+            if self.eat(")") && self.is("\{") {
+                let body = self.block();
+                return Option(usize)::some(self.tree.add(Node { kind: FOR, at: at, payload: For { name: name, from: from, to: to, body: body } }));
+            }
+        }
+        self.at = start;
+        Option(usize)::none()
+    }
+
     mut method& loop_over(at: usize) -> usize {
         let name = self.name();
         if !self.eat("in") {
             self.fail("expected `in`");
+        }
+        let counted = self.bracketed(name, at);
+        if counted.is_some() {
+            return counted.unwrap();
         }
         let from = self.bare();
         if !self.eat("..") {

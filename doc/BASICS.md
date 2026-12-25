@@ -776,7 +776,15 @@ method div(other: Self) -> Self where other != 0
 ```
 
 An operation's `where` is proven at every use, as a call's is; it is how the
-machine says when the operation traps. An operation has no `ensures`.
+machine says when the operation traps. An operation's `ensures` is what the
+verifier knows of its result; nothing proves it, so the declaration says
+`by {trustme}`:
+
+```
+method add(other: Self) -> Self
+    ensures (MIN <= self + other && self + other <= MAX) => result == self + other by {trustme}
+    = register_op(arithmetic(ADD), fold: fold::sum);
+```
 
 `register_op` takes the bytes, or an ideal function from the chosen registers
 to the bytes. `()` means any register. Each operand arrives zero-extended to

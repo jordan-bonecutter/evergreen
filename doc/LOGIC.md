@@ -885,11 +885,23 @@ to prove it.
 
 ## Floats
 
-In a proposition two floats may only be the same value (`==`, the same bits,
-so a NaN is `==` itself and `0.0` is not `-0.0`); ordering them or mentioning
-a literal with a fraction is refused. So the solver knows nothing about float
-arithmetic. In code that runs, `==` and `<` are the machine's: NaN is not
-equal to itself and `0.0 == -0.0`.
+In a proposition `<`, `<=`, `>`, `>=` between floats are IEEE 754's: false
+when either side is NaN, and `-0.0 < 0.0` is false. So `!(a < b)` does not
+give `a >= b`, `x <= x` says "`x` is a number", and an `if x <= 1.0` teaches
+exactly that. A literal with a fraction may stand on one side.
+
+`==` in a proposition stays "the same value" (the same bits: a NaN is `==`
+itself, `0.0` is not `-0.0`), as for every other type, because that is what a
+move, a copy and a generic `ensures result == value` promise. IEEE equality is
+written `a <= b && b <= a`, and that is what the `==` of code that runs is
+known to compute; so `x == x` in code is not known true, and `a == b` in a
+proposition gives no order (both may be NaN).
+
+The solver gives each float an integer `rank` (its bits as sign and magnitude,
+both zeros at 0, every NaN above the infinity); `a < b` is `rank(a) < rank(b)
+&& rank(b) <= rank(infinity)`. It knows no float arithmetic beyond what the
+machine's ops promise (below): two literals are not compared, and a bound on
+`a + b` does not follow from bounds on `a` and `b`.
 
 ## Ideal code is checked by running it
 
@@ -912,7 +924,16 @@ Nothing else. No test is needed for a property that has a fact.
 
 An op's contract is its `where` and the lengths its parameters name: `to:
 &mut array_head(u8 | shape(u8), n: ideal count)` is an obligation at every call, as
-it is for a function. An op has no `ensures`. A platform op that any code may
+it is for a function. An op that states an `ensures` must say `by {trustme}`,
+since nothing proves it; the verifier assumes it at each use. It may relate
+only the operands, `result` and literals. A clause `p => q` at the top is
+decided where the op stands: `q` is learned if `p` is known there, and nothing
+otherwise (an `if` on `p` before the op is how to get it). `result == v`
+makes the result that value. What `+` or `<` means is these lines in
+`machines/*/`, not the compiler: `grep -rn "ensures" machines` lists them (51
+on each machine: integer `add sub mul div rem and`, comparisons, conversions,
+`bool`'s ops, and for floats the comparisons, `min max abs neg sqrt`, sign
+facts of `add` and `mul`, and the conversions). A platform op that any code may
 call says `by {trustme}`; one that takes a number for an address, or whose
 safety no `where` can state, is raw, and a `by {trustme}` function beside it
 states the contract. So `grep -rn trustme platforms core` is what Evergreen

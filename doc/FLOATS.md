@@ -121,7 +121,24 @@ Stages 1 to 7 are about 80 lines against 900 of program, under 10%. Stage 8 is w
 
 Cost rule for every stage: a function that orders no float and holds no `Near` makes no new term. Measured against `take5` on hello, days 01 05 08 09 10 12 and self-compile before each merge; over 0.05% is a defect.
 
-## 5. Why stage 1 is not built
+## 5. What is built (Q37, Q38)
+
+Order in propositions is IEEE (3.1, with `rank(NaN)` above the infinity in place of a separate `nan(x)`), and `==` stays the same value: read as IEEE it would make every generic `ensures result == value` false at a NaN. Ops' `ensures` are read from the machine files and are `by {trustme}`; integer and `bool` promises moved there and `Verifier::computed` is gone.
+
+Float promises, the same on x86_64, x86_64/v3, wasm32 and aarch64 (each holds on every machine whatever it does with a NaN; `tests/float_promises.evg` runs every one on NaNs, zeros and infinities on all four):
+
+- `lt le gt ge`: the proposition of the same name. `eq`: `self <= other && other <= self`; `ne`: its negation.
+- `abs`: a number gives `result >= 0.0`; `self >= 0.0` gives the same value. `neg`: positive to negative, negative to positive, zero to zero.
+- `sqrt`: `self >= 0.0` gives `result >= 0.0`; `self >= 1.0` gives `1.0 <= result <= self`; `self` in `[0, 1]` gives `self <= result <= 1.0`.
+- `min`, `max`: the smaller (larger) operand itself when they differ; equal to both when they are equal; below (above) both when both are numbers. Nothing when one is NaN: x86 gives the second operand, wasm NaN.
+- `add`: two `>= 0.0` give a result `>=` each; mirrored for two `<= 0.0`. `mul`: two in `[0, 1]` give a result in `[0, 1]` and `<=` each.
+- to an integer: `-1.0 < self < 1.0` gives 0, nothing else (out of range differs by machine). From an integer: a number, with the integer's sign. `f32`/`f64`: a number stays a number and keeps its sign.
+
+Not promised, because false: `div` and wider `mul` (`inf / inf`, `0 * inf`), `sub`. A promise `p => q` is used only where `p` is already known, so `fn f(a) ensures a >= 0.0 => result >= 0.0 { a.sqrt() }` needs an `if`; assuming the implication instead made a function with many signed divisions overrun the prover.
+
+Stage 1 beyond `nonzero` is not reached: `develop` and `fraction` need corner bounds through `+`, `*`, `/` (the monotone marker, not built) or Q39's values.
+
+## 5a. Why stage 1 was not built
 
 It needs three things that are not decided: what float order means in a proposition, which changes a rule LOGIC.md states (F1); that an op's `ensures` is read from the machine file, where today even integer `add` is known to the compiler by name (F2); and a way for a machine to declare an op monotone, without which `p + 0.5 <= 255.5` cannot be reached and `develop`'s byte is not provable (F2). No new syntax is needed for any of it.
 

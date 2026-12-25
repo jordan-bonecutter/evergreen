@@ -1,3 +1,4 @@
+use std::mem::replace;
 use std::time::duration::Milliseconds;
 use std::ui::style::Style;
 
@@ -114,6 +115,10 @@ impl<M> Node<M> {
         self.on("tick", message)
     }
 
+    method map<N: Copy, F: Call<M, N>>(with: F) -> Node<N> {
+        mapped<M, N, F>(self, &mut with)
+    }
+
     method& same(other: &Self) -> bool {
         self.tag == other.tag && self.key is Some == other.key is Some && self.key.or(0) == other.key.or(0)
     }
@@ -134,5 +139,28 @@ impl<M> Node<M> {
             }
         }
         Option<M>::none()
+    }
+}
+
+fn mapped<M: Copy, N: Copy, F: Call<M, N>>(node: Node<M>, with: &mut F) -> Node<N> {
+    let handlers = Vec<(str, N)>::new();
+    for i in 0..node.handlers.len {
+        handlers.push((node.handlers[i].0, with.call(node.handlers[i].1)));
+    }
+    let children = Vec<Node<N>>::new();
+    for i in 0..node.children.len {
+        children.push(mapped<M, N, F>(replace(Node<M>)(&mut node.children[i], Node<M>::div()), with));
+    }
+    Node<N> {
+        tag: node.tag,
+        key: node.key,
+        text: node.text,
+        attributes: node.attributes,
+        handlers: handlers,
+        period: node.period,
+        revealed: node.revealed,
+        children: children,
+        id: node.id,
+        style: node.style,
     }
 }
