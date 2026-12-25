@@ -100,6 +100,7 @@ type Lowering = struct {
     used: bool;
     granted: bool;
     invariants: HashMap(usize, usize);
+    forms: HashMap(str, usize);
     facted: Vec(usize);
     ruling: Vec(usize);
     markers: usize;
@@ -211,6 +212,7 @@ impl Lowering {
             used: false,
             granted: false,
             invariants: HashMap(usize, usize)::new(),
+            forms: HashMap(str, usize)::new(),
             facted: Vec(usize)::new(),
             ruling: Vec(usize)::new(),
             markers: 0,
@@ -285,8 +287,7 @@ impl Lowering {
                 let invariant = self.invariant(self.facted[self.program.facts.len]);
                 self.program.facts.push(invariant);
             } else if self.claimed < self.evaluator.types.claimed.len {
-                self.invariants.insert(self.evaluator.types.claimed[self.claimed], self.facted.len);
-                self.facted.push(self.evaluator.types.claimed[self.claimed]);
+                self.state(self.evaluator.types.claimed[self.claimed]);
                 self.claimed += 1;
             } else {
                 self.sweep(self.evaluator.own[self.swept]);
@@ -821,7 +822,7 @@ impl Lowering {
         self.ghost = false;
         self.stating = false;
         if self.lent {
-            self.views.push(ty);
+            self.views.push(self.evaluator.erased(ty));
             self.residents.clear();
             self.regarded.clear();
             self.heeded.clear();
@@ -831,7 +832,7 @@ impl Lowering {
     }
 
     mut method& buried(ty: usize, offset: usize, wanted: usize) -> bool {
-        if ty == wanted && offset == 0 {
+        if offset == 0 && self.alike(ty, wanted) {
             return false;
         }
         let info = *self.evaluator.types.all.try_index(ty).unwrap();
@@ -865,7 +866,7 @@ impl Lowering {
         if info.kind != TypeInfo::STRUCT {
             return false;
         }
-        if self.views.contains(&ty) {
+        if self.is_view(ty) {
             return true;
         }
         let fields = self.evaluator.fields(ty, 0);
@@ -910,8 +911,26 @@ impl Lowering {
         false
     }
 
-    method& is_view(ty: usize) -> bool {
-        self.views.len != 0 && self.views.contains(&ty)
+    mut method& is_view(ty: usize) -> bool {
+        self.views.len != 0 && self.views.contains(&self.evaluator.erased(ty))
+    }
+
+    mut method& alike(one: usize, other: usize) -> bool {
+        one == other || self.evaluator.erased(one) == self.evaluator.erased(other)
+    }
+
+    mut method& state(ty: usize) {
+        self.invariants.insert(ty, self.facted.len);
+        if self.evaluator.tied(ty) {
+            self.forms.insert(InstanceKey::form(self.evaluator, ty), self.facted.len);
+        }
+        self.facted.push(ty);
+    }
+
+    mut method& stated_of(ty: usize) -> Option(usize) {
+        let own = self.invariants.get(&ty);
+        let found = if own.is_some() || !self.evaluator.tied(ty) { own } else { self.forms.get(&InstanceKey::form(self.evaluator, ty)) };
+        if found.is_some() { Option(usize)::some(*found.unwrap()) } else { Option(usize)::none() }
     }
 
     mut method& resident(ty: usize, offset: usize, size: usize) -> usize {
@@ -944,7 +963,7 @@ impl Lowering {
         if info.kind != TypeInfo::STRUCT {
             return 0;
         }
-        if self.views.contains(&ty) {
+        if self.is_view(ty) {
             return FRAMED;
         }
         let found: usize = 0;
@@ -1166,8 +1185,7 @@ impl Lowering {
 
     mut method& about(kind: usize, place: Operand, how: usize, at: usize) {
         if self.kind(place.ty) != TypeInfo::SHARED && !self.invariants.contains(&place.ty) {
-            self.invariants.insert(place.ty, self.facted.len);
-            self.facted.push(place.ty);
+            self.state(place.ty);
         }
         self.emit(Inst::about(kind, place, how), place.ty, at);
     }
@@ -1775,7 +1793,7 @@ impl Lowering {
         if value.kind == Value::STRUCT && value.instance_of().of == self.known.decimal {
             return Operand::frame(self.known.decimal, Place::none(), false);
         }
-        if self.evaluator.ideals != 0 && self.evaluator.is_bytes(value) && (self.evaluator.spelled(value).as_str().find('@').is_some() || self.evaluator.spelled(value).as_str().find('~').is_some()) {
+        if value.kind == Value::NAMED {
             self.fail(at, "an ideal parameter says which value a type belongs to, and a proposition cannot read it; what must hold of that value is a `where` on the function that uses both");
         }
         if value.kind != Value::BOOLEAN && value.kind != Value::INTEGER {
@@ -2076,8 +2094,33 @@ impl Lowering {
         if !related {
             self.fail(at, "this operator cannot relate `{self.show(left.ty)}` and `{self.show(right.ty)}` in a proposition");
         }
+        if left.ty == self.meta && self.evaluator.ideals != 0 {
+            self.settle_rank(left, right);
+            self.settle_rank(right, left);
+        }
         let made = self.related(operator, left, right, at);
         self.settle(made, at)
+    }
+
+    method& maker(value: Operand) -> usize {
+        let i = self.insts.len;
+        while i > 0 {
+            i -= 1;
+            let kind = self.insts.try_index(i).unwrap().kind;
+            if (kind == Inst::TYPEOF || kind == Inst::NUMBER) && self.insts.try_index(i).unwrap().to == value.place {
+                return i;
+            }
+        }
+        self.insts.len
+    }
+
+    mut method& settle_rank(named: Operand, found: Operand) {
+        let number = self.maker(named);
+        let tag = self.maker(found);
+        if number == self.insts.len || tag == self.insts.len || self.insts.try_index(number).unwrap().kind != Inst::NUMBER || self.insts.try_index(tag).unwrap().kind != Inst::TYPEOF {
+            return;
+        }
+        self.insts.try_index(number).unwrap().count = self.evaluator.rank(self.insts.try_index(tag).unwrap().ty, self.insts.try_index(number).unwrap().number);
     }
 
     mut method& shield(node: usize) {
@@ -2632,7 +2675,7 @@ impl Lowering {
         }
     }
 
-    method& unfit(found: usize, want: usize, at: usize) -> never {
+    mut method& unfit(found: usize, want: usize, at: usize) -> never {
         if self.widens(found, want) {
             self.fail(at, "expected `{self.show(want)}`, found `{self.show(found)}`: a union is widened only by `as ({self.show(want)})`");
         }
@@ -2642,8 +2685,8 @@ impl Lowering {
         self.fail(at, "expected `{self.show(want)}`, found `{self.show(found)}`")
     }
 
-    method& widens(found: usize, want: usize) -> bool {
-        if self.kind(found) != TypeInfo::UNION || self.kind(want) != TypeInfo::UNION {
+    mut method& widens(found: usize, want: usize) -> bool {
+        if self.kind(found) != TypeInfo::UNION || self.kind(want) != TypeInfo::UNION || (found != want && (self.evaluator.blurred(found) || self.evaluator.blurred(want))) {
             return false;
         }
         let info = self.evaluator.types.all.try_index(found).unwrap();

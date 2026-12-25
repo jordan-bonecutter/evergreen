@@ -8,20 +8,27 @@ fn operate(evaluator: &mut Evaluator, operator: usize, left: Value, right: Value
     if evaluator.tentative && (evaluator.fractional(left) || evaluator.fractional(right)) {
         return evaluator.actual(at);
     }
+    if left.kind == Value::NAMED || right.kind == Value::NAMED {
+        return evaluator.error(at, "an ideal parameter says which value a type belongs to, and is erased, so nothing can read it");
+    }
     if (operator == EQ || operator == NE) && (unknown(evaluator, left) || unknown(evaluator, right)) {
         return evaluator.error(at, "a generic knows its type parameters only by their bounds, so it cannot compare them");
     }
     if operator == EQ || operator == IFF {
-        return Value::boolean(same(evaluator, left, right));
+        return Value::boolean(same(evaluator, left, right, at));
     }
     if operator == NE {
-        return Value::boolean(!same(evaluator, left, right));
+        return Value::boolean(!same(evaluator, left, right, at));
     }
     if operator == CONCAT && left.kind == Value::LIST && right.kind == Value::LIST {
         return concat(evaluator, left.span(), right.span());
     }
-    if operator == BIT_OR && left.is_type() && right.is_type() {
-        return Value::of_type(evaluator.types.union(evaluator.as_type(left, at), evaluator.as_type(right, at)));
+    if (operator == BIT_OR || operator == CARRIED) && left.is_type() && right.is_type() {
+        let whole = evaluator.types.union(evaluator.as_type(left, at), evaluator.as_type(right, at));
+        if operator == BIT_OR && evaluator.blurred(whole) {
+            return evaluator.error(at, "two members of this union differ only in the value they name, and nothing at run time tells which one it holds; a `pattern` with a variant for each does");
+        }
+        return Value::of_type(whole);
     }
     if left.kind == Value::INTEGER && right.kind == Value::INTEGER {
         return integers(evaluator, operator, left.number(), right.number(), at);
@@ -116,7 +123,7 @@ fn unknown(evaluator: &Evaluator, value: Value) -> bool {
     false
 }
 
-fn same(evaluator: &Evaluator, left: Value, right: Value) -> bool {
+fn same(evaluator: &mut Evaluator, left: Value, right: Value, at: usize) -> bool {
     let kind = left.kind;
     if kind != right.kind {
         return false;
@@ -132,22 +139,27 @@ fn same(evaluator: &Evaluator, left: Value, right: Value) -> bool {
     }
     if kind == Value::LIST {
         let span = left.span();
-        return span.count == right.span().count && same_run(evaluator, span.start, right.span().start, span.count);
+        return span.count == right.span().count && same_run(evaluator, span.start, right.span().start, span.count, at);
     }
     if kind == Value::STRUCT {
         let instance = left.instance_of();
         let count = evaluator.tree.count(evaluator.types.all.try_index(instance.of).unwrap().body);
-        return instance.of == right.instance_of().of && same_run(evaluator, instance.fields, right.instance_of().fields, count);
+        return instance.of == right.instance_of().of && same_run(evaluator, instance.fields, right.instance_of().fields, count, at);
     }
     if kind == Value::DIRECTORY {
         return left.path() == right.path();
     }
+    if kind == Value::TYPE {
+        if left.id() != right.id() && evaluator.erased(left.id()) == evaluator.erased(right.id()) {
+            evaluator.fail(at, "these types differ only in the value they name, which is erased, so nothing can compare them");
+        }
+    }
     left.id() == right.id()
 }
 
-fn same_run(evaluator: &Evaluator, left: usize, right: usize, count: usize) -> bool {
+fn same_run(evaluator: &mut Evaluator, left: usize, right: usize, count: usize, at: usize) -> bool {
     for i in 0..count {
-        if !same(evaluator, *evaluator.values.try_index(left + i).unwrap(), *evaluator.values.try_index(right + i).unwrap()) {
+        if !same(evaluator, *evaluator.values.try_index(left + i).unwrap(), *evaluator.values.try_index(right + i).unwrap(), at) {
             return false;
         }
     }
