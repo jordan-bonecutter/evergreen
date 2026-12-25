@@ -1,20 +1,37 @@
 use std::font::font::Font;
 use std::font::glyph_at::GlyphAt;
-use std::font::pen::Pen;
+use std::font::scalars::Scalars;
+use std::map::HashMap;
 use std::ui::align::Align;
 use std::ui::drag::Drag;
 use std::ui::event::Event;
 use std::ui::gesture::deepest;
+use std::ui::native::face_size::FaceSize;
+use std::ui::native::faces::Faces;
+use std::ui::native::glyph_key::GlyphKey;
 use std::ui::native::placed::Placed;
 use std::ui::native::rect::Rect;
 use std::ui::node::Node;
 use std::ui::on::On;
 use std::ui::target::Target;
 
+const MOST_ADVANCES = 65536;
+
 type Layout = struct {
 	boxes: Vec<Placed>;
 	glyphs: Vec<GlyphAt>;
+	advances: HashMap(GlyphKey, f32);
 };
+
+fn advance(font: &Font, key: GlyphKey, advances: &mut HashMap(GlyphKey, f32)) -> f32 {
+	let known = advances.get(&key);
+	if known is Some {
+		return *known.unwrap();
+	}
+	let found = font.advance(key.glyph);
+	advances.insert(key, found);
+	found
+}
 
 fn along(row: bool, width: f32, height: f32) -> f32 {
 	if row { width } else { height }
@@ -39,9 +56,11 @@ fn offset(align: Align, free: f32) -> f32 {
 
 fn shaped<M: Copy>(
 	node: &Node<M>,
+	sized: FaceSize,
 	size: f32,
 	tracking: f32,
-	font: &Font,
+	faces: &mut Faces,
+	advances: &mut HashMap(GlyphKey, f32),
 	glyphs: &mut Vec<GlyphAt>,
 ) -> Rect {
 	if node.icon is Some {
@@ -50,31 +69,50 @@ fn shaped<M: Copy>(
 	if node.text.len() == 0 {
 		return Rect::EMPTY;
 	}
-	let pen = Pen::new(font, node.text.as_str(), size, 0.0).spaced(tracking);
-	for glyph in &mut pen {
-		glyphs.push(glyph);
+	let font = faces.sized(sized);
+	let scale = size / font.units;
+	let x: f32 = 0.0;
+	let previous = Option<u16>::none();
+	let characters = Scalars::of(node.text.as_str());
+	for character in &mut characters {
+		let glyph = font.glyph(character);
+		if previous is Some {
+			x += font.kerning(previous.unwrap(), glyph) * scale;
+		}
+		glyphs.push(GlyphAt { glyph: glyph, x: x });
+		x += advance(font, GlyphKey { sized: sized, glyph: glyph }, advances) * scale + tracking;
+		previous = Option<u16>::some(glyph);
 	}
-	Rect { x: 0.0, y: 0.0, width: pen.x, height: font.line_height(size) }
+	Rect { x: 0.0, y: 0.0, width: x, height: font.line_height(size) }
 }
 
 fn measure<M: Copy>(
 	node: &Node<M>,
-	font: &Font,
+	faces: &mut Faces,
+	advances: &mut HashMap(GlyphKey, f32),
 	boxes: &mut Vec<Placed>,
 	glyphs: &mut Vec<GlyphAt>,
 ) -> Rect {
 	let index = boxes.len;
 	let first = glyphs.len;
-	boxes.push(Placed { rect: Rect::EMPTY, text: Rect::EMPTY, end: 0, first: first, count: 0 });
+	boxes.push(Placed {
+		rect: Rect::EMPTY,
+		text: Rect::EMPTY,
+		end: 0,
+		first: first,
+		count: 0,
+		sized: FaceSize::of(0, 0.0),
+	});
 	let style = node.styled();
 	let row = style.axis is Row;
-	let text = shaped<M>(node, style.font_size, style.tracking, font, glyphs);
+	let sized = FaceSize::of(faces.index(style.face), style.font_size);
+	let text = shaped<M>(node, sized, style.font_size, style.tracking, faces, advances, glyphs);
 	let count = glyphs.len - first;
 	let main = along(row, text.width, text.height);
 	let cross = along(!row, text.width, text.height);
 	let items: usize = if node.shows() { 1 } else { 0 };
 	for child in node.children.iter() {
-		let wanted = measure<M>(child, font, boxes, glyphs);
+		let wanted = measure<M>(child, faces, advances, boxes, glyphs);
 		main += along(row, wanted.width, wanted.height);
 		cross = cross.max(along(!row, wanted.width, wanted.height));
 		items += 1;
@@ -92,6 +130,7 @@ fn measure<M: Copy>(
 		end: boxes.len,
 		first: first,
 		count: count,
+		sized: sized,
 	};
 	size
 }
@@ -144,6 +183,7 @@ fn place<M: Copy>(node: &Node<M>, index: usize, rect: Rect, boxes: &mut Vec<Plac
 		end: slot.end,
 		first: slot.first,
 		count: slot.count,
+		sized: slot.sized,
 	};
 	at = index + 1;
 	for child in node.children.iter() {
@@ -203,13 +243,20 @@ fn gather<M: Copy>(
 
 impl Layout {
 	fn new() -> Self {
-		Self { boxes: Vec<Placed>::new(), glyphs: Vec<GlyphAt>::new() }
+		Self {
+			boxes: Vec<Placed>::new(),
+			glyphs: Vec<GlyphAt>::new(),
+			advances: HashMap(GlyphKey, f32)::new(),
+		}
 	}
 
-	mut method& run<M: Copy>(page: &Node<M>, font: &Font, width: f32, height: f32) {
+	mut method& run<M: Copy>(page: &Node<M>, faces: &mut Faces, width: f32, height: f32) {
 		self.boxes.clear();
 		self.glyphs.clear();
-		measure<M>(page, font, &mut self.boxes, &mut self.glyphs);
+		if self.advances.len() > MOST_ADVANCES {
+			self.advances = HashMap(GlyphKey, f32)::new();
+		}
+		measure<M>(page, faces, &mut self.advances, &mut self.boxes, &mut self.glyphs);
 		place<M>(page, 0, Rect { x: 0.0, y: 0.0, width: width, height: height }, &mut self.boxes);
 	}
 

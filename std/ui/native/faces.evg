@@ -1,0 +1,84 @@
+use std::font::axis::Axis;
+use std::font::font::Font;
+use std::map::HashMap;
+use std::ui::face::Face;
+use std::ui::native::face_size::FaceSize;
+use std::ui::native::loaded::Loaded;
+
+const MOST_FACES = 65535;
+const MOST_INSTANCES = 256;
+
+type Faces = struct {
+	platform: Font;
+	loaded: Vec<Loaded>;
+	at: HashMap(FaceSize, usize);
+	instances: Vec<Font>;
+	missing: Vec<Face>;
+	told: usize;
+};
+
+fn optical(font: &Font, size: f32) -> Font {
+	let axes = Vec<Axis>::new();
+	axes.push(Axis { tag: "opsz", value: size });
+	font.varied(&axes)
+}
+
+impl Faces {
+	fn new(platform: Font, loaded: Vec<Loaded>) -> Self {
+		loaded.truncate(MOST_FACES);
+		Self {
+			platform: platform,
+			loaded: loaded,
+			at: HashMap(FaceSize, usize)::new(),
+			instances: Vec<Font>::new(),
+			missing: Vec<Face>::new(),
+			told: 0,
+		}
+	}
+
+	mut method& index(face: Option<Face>) -> u16 {
+		if face is None {
+			return 0;
+		}
+		let wanted = face.unwrap();
+		let found = self.loaded
+			.iter()
+			.position(fn(entry: &Loaded) -> bool { entry.face == wanted });
+		if found is Some {
+			return (found.unwrap() + 1).into_u16_trunc();
+		}
+		if !self.missing.iter().any(fn(known: &Face) -> bool { *known == wanted }) {
+			self.missing.push(wanted);
+		}
+		0
+	}
+
+	method& font(index: u16) -> &const Font {
+		if index == 0 {
+			&self.platform
+		} else {
+			&self.loaded.try_index(index.into_usize() - 1).unwrap().font
+		}
+	}
+
+	mut method& sized(key: FaceSize) -> &const Font {
+		if !self.at.contains(&key) {
+			if self.instances.len >= MOST_INSTANCES {
+				self.instances.clear();
+				self.at = HashMap(FaceSize, usize)::new();
+			}
+			let instance = optical(self.font(key.index), key.size());
+			self.instances.push(instance);
+			self.at.insert(key, self.instances.len - 1);
+		}
+		self.instances.try_index(*self.at.index(&key)).unwrap()
+	}
+
+	mut method& untold() -> Option<Face> {
+		if self.told >= self.missing.len {
+			return Option<Face>::none();
+		}
+		self.told += 1;
+		Option<Face>::some(*self.missing.try_index(self.told - 1).unwrap())
+	}
+}

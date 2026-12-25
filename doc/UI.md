@@ -253,15 +253,16 @@ PNG with the software backend and compares them byte for byte;
 `check.sh` there runs in `verify.sh`, and also compares an android/aarch64 build under qemu: the same bytes.
 
 ```evg
-layout.run<M>(&page, &font, width, height);
-list.build<M>(&page, &layout, &font);
-batch.build(&list, &font, &mut glyphs, width, height);
+let faces = Faces::new(font, loaded);
+layout.run<M>(&page, &mut faces, width, height);
+list.build<M>(&page, &layout, &faces);
+batch.build(&list, &mut faces, &mut glyphs, width, height, most);
 software::render(&mut image, &batch, &glyphs.atlas, &images);
 ```
 
 Each holds `Vec`s that are cleared, not freed, so once they have grown a
-frame allocates nothing: glyphs are rasterized once per (glyph, size) and
-then found in a `HashMap`.
+frame allocates nothing: glyphs are rasterized once per (face, glyph, size)
+and then found in a `HashMap`.
 
 ### Style
 
@@ -283,11 +284,86 @@ a browser.
 | `background(paint)` | `Paint::Clear`, `Solid(colour)`, `Shade(Gradient { from, to, axis })` | `background` |
 | `radius(px)` | rounded corners | `border-radius` |
 | `colour(c)`, `font_size(px)` | the node's own text; nothing is inherited | `color`, `font-size` |
+| `face(Face { family, weight })` | the node's own text in that face; without one, the platform's font | `font-family` (quoted), `font-weight` |
 | `clip()` | children are cut at the edge | `overflow:hidden` |
 
 A node's text is one line before its children, measured with the font. No
 wrapping, margins, borders, min/max sizes, absolute positions or wrapping
 rows; the DOM's font is the browser's, so text widths differ there.
+
+### Faces
+
+`std::ui::face::Face` is `struct { family: str; weight: u16; }`, a name the
+page and the app agree on. `Style::face(face)` sets it for a node's own text;
+a node without one uses the platform's font.
+
+**Web.** The style attribute gets `font-family:"…";font-weight:700;`. The
+family is a string from the program going into CSS, so it is always quoted,
+and every ASCII byte but letters, digits, space, `-`, `_` and `.` is written
+as a CSS hex escape (`"` is `\22 `, `;` is `\3b `, `<` is `\3c `), so no name
+can end the string, the declaration or the attribute (`tests/ui_face.evg`).
+No generic family follows it. The page provides the face with `@font-face`,
+under the same family and weight:
+
+```css
+@font-face { font-family: "Inter"; font-weight: 700; src: url(Inter-Bold.woff2); }
+```
+
+The browser sets `opsz` from the font size itself (`font-optical-sizing:
+auto`). The dashboard's gauges ask for `Inter 700`; its page has no
+`@font-face`, so a browser without Inter draws them in its default font.
+
+**Native.** `std::ui` reads no font files. The app parses its fonts and hands
+them over as a table, `Vec<Loaded>`, `Loaded { face: Face, font: Font }`,
+beside the platform font, which stays the fallback:
+`Faces::new(platform, loaded)`. A face's weight is whatever the app made of
+it: a static file per weight, or one variable file parsed once and varied
+per weight with `font.varied(&axes)` (`wght`), each its own `Loaded`. A file
+that is missing or does not parse is the app's to skip.
+
+- **Resolved once a node.** `Layout::run` turns each styled node's `Face`
+  into an index into the table (0 is the platform font), comparing weight
+  and then family, and keeps it with the size as a `FaceSize` in the node's
+  `Placed`; the display list, its `Run`s and the batch use only the index,
+  so no family is compared per glyph or per frame of a kept layout.
+- **Fallback.** An unknown face is drawn in the platform font and kept in
+  `faces.missing`; `faces.untold()` gives each one once. On Android the
+  session logs `no face Inter 700` after the frame that first met it.
+- **Glyphs.** `GlyphKey` is the face, the size in quarter pixels
+  (`FaceSize`) and the glyph, all three in its hash, so the same glyph of
+  two faces is two tiles. A node's text is one run in one face, and kerning
+  is applied only between glyphs of one run, so it never crosses two faces.
+- **Optical size.** As a browser does, a face whose font has an `opsz` axis
+  is drawn and measured at `opsz` equal to the font size in pixels (the
+  layout's pixels, physical on Android), clamped to the axis's range by
+  `varied`: `faces.sized(FaceSize)` gives the font varied to that size, made
+  once per (face, quarter pixel) and kept (once there are 256, all are
+  dropped and made again as needed); a font without the axis comes back
+  unchanged. The platform font is treated the same.
+- **Advances.** A varied font's advance reads `gvar` each time, so the
+  layout keeps each advance per (face, glyph, quarter pixel) in a `HashMap`,
+  cleared at the start of a layout once it holds more than 65536, and lays
+  text out by itself rather than with `Pen`: the same advances, kerning and
+  tracking.
+
+Measured with the counter of Cost, below: ten lines of 48 glyphs at 16px,
+half in SF Pro (variable, `opsz` 17–28, so 16px is varied to 17) and half in
+Liberation Sans, laid out again and again:
+
+| per `Layout::run`, 480 glyphs | instructions |
+|---|---:|
+| SF Pro and Liberation Sans, advances not kept | 5.10M |
+| SF Pro and Liberation Sans, advances kept | 106k |
+| Liberation Sans only, before faces | 104k |
+| Liberation Sans only, advances kept | 105k |
+
+About 21k instructions a glyph for a `gvar` advance of SF Pro, so the cache
+is kept. The dashboard, all in the platform font, costs 8% more to lay out
+(254k to 276k) and 7% more for a whole frame of layout, display list and
+batch (695k to 743k), by the same count; its pixels are unchanged.
+`examples/ui_native/faced.evg` registers Liberation Sans a second time as
+`Liberation Sans 700`, so one page has two faces of the same glyphs and one
+missing face, and prints the faces, positions and tiles.
 
 ### What the GPU gets
 
@@ -422,7 +498,7 @@ type. The wasm32-web `run(app)` is untouched. Three layers:
 
 | | |
 |---|---|
-| `std::ui::native::stage::Stage<M, A>` | platform-free: the app, its page, `Layout`, `DisplayList`, `Batch`, `Glyphs`. `frame(width, height)` rebuilds only when the model changed (`view()` again) or the size did (layout again), and says whether it did; `press(pointer, x, y, at)` gives `Layout::under` to its `Gestures`, and `answer` hands what they told to `App::update` |
+| `std::ui::native::stage::Stage<M, A>` | platform-free: the app, its `Faces`, its page, `Layout`, `DisplayList`, `Batch`, `Glyphs`. `frame(width, height)` rebuilds only when the model changed (`view()` again) or the size did (layout again), and says whether it did; `press(pointer, x, y, at)` gives `Layout::under` to its `Gestures`, and `answer` hands what they told to `App::update` |
 | `std::ui::gles::renderer::Renderer` | GLES2: links the shader pair, binds attributes 0 to 4, one vertex and one index buffer streamed each frame, the atlas a `GL_ALPHA` texture uploaded whole when made and then only `take_dirty()`'s rows, a scissor and a `glDrawElements` per `Draw`, premultiplied blending. `Image` draws are skipped |
 | `std::ui::android` | the doors: `Session` (window, EGL surface and context, input queue, content rectangle), `Drawing` (what lives and dies with a GL context) |
 
@@ -448,6 +524,7 @@ and scissors offset to it, and touches taken back into it.
 | `created(vm, env, activity)` | once, when the activity is made and before the first work and listens: JNI to set up; Java reaches the app only through a descriptor it listens to, never by calling into Evergreen |
 | `work() -> Option(W)` | work an update started; asked after every update until none, each run to its message |
 | `listens() -> Vec<isize>` | descriptors the model listens to, asked after every update |
+| `faces() -> Vec<Loaded>` | the app's fonts, parsed, by `Face`; asked once, when the activity is made |
 | `heard(descriptor)` | one of them is readable; an update with no message |
 | `destroyed()` | once, when the activity is destroyed, after the looper stops listening to its descriptors: undo what `created` set up (unregister, unbind, close) |
 
@@ -477,6 +554,12 @@ a drag. No scroll, fling, pressed state, keys or IME.
 `NotoSans-Regular.ttf`, `DroidSans.ttf`; the first that `Font::parse`
 accepts, leaked so the `Font` can live in the session (one per activity
 made). None bundled; with none the app logs `no font` and draws nothing.
+That is the platform font of Faces; the app's own faces come from
+`Outside::faces()`, asked once when the activity is made, right after
+`start`. `examples/android_ui/live.evg` looks for
+`/system/fonts/Inter-Bold.ttf` for the gauges' `Inter 700`; there is none, so
+its log shows `no face Inter 700` once and the gauges are drawn in the
+platform font.
 
 **Units.** Layout is in physical pixels: no density scaling.
 

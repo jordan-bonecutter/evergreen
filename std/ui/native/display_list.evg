@@ -1,7 +1,7 @@
-use std::font::font::Font;
 use std::font::glyph_at::GlyphAt;
 use std::ui::native::command::Command;
 use std::ui::native::drawn_icon::DrawnIcon;
+use std::ui::native::faces::Faces;
 use std::ui::native::layout::Layout;
 use std::ui::native::run::Run;
 use std::ui::native::shape::Shape;
@@ -17,7 +17,7 @@ fn paint<M: Copy>(
 	node: &Node<M>,
 	index: usize,
 	layout: &Layout,
-	font: &Font,
+	faces: &Faces,
 ) {
 	let placed = *layout.boxes.try_index(index).unwrap();
 	let style = node.styled();
@@ -48,9 +48,9 @@ fn paint<M: Copy>(
 		let run = Run {
 			first: first,
 			count: list.glyphs.len - first,
-			size: style.font_size,
+			sized: placed.sized,
 			colour: style.colour,
-			baseline: placed.text.y + font.baseline(style.font_size),
+			baseline: placed.text.y + faces.font(placed.sized.index).baseline(style.font_size),
 		};
 		list.commands.push(Command::Text(run));
 	}
@@ -59,7 +59,7 @@ fn paint<M: Copy>(
 	}
 	let at = index + 1;
 	for child in node.children.iter() {
-		paint<M>(list, child, at, layout, font);
+		paint<M>(list, child, at, layout, faces);
 		at = layout.boxes.try_index(at).unwrap().end;
 	}
 	if style.clip {
@@ -72,9 +72,9 @@ impl DisplayList {
 		Self { commands: Vec<Command>::new(), glyphs: Vec<GlyphAt>::new() }
 	}
 
-	mut method& build<M: Copy>(page: &Node<M>, layout: &Layout, font: &Font) {
+	mut method& build<M: Copy>(page: &Node<M>, layout: &Layout, faces: &Faces) {
 		self.commands.clear();
 		self.glyphs.clear();
-		paint<M>(self, page, 0, layout, font);
+		paint<M>(self, page, 0, layout, faces);
 	}
 }
