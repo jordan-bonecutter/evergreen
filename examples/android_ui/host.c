@@ -279,6 +279,11 @@ static void compile_shader(unsigned shader) {
 	say("glCompileShader %d\n", (int)shader);
 }
 
+static void get_integer(unsigned parameter, int *value) {
+	say("glGetIntegerv %d\n", (int)parameter);
+	*value = 4096;
+}
+
 static void get_shader(unsigned shader, unsigned parameter, int *value) {
 	say("glGetShaderiv %d %d\n", (int)shader, (int)parameter);
 	*value = 1;
@@ -424,6 +429,7 @@ const struct import imports[] = {
 	{"glCreateShader", create_shader},
 	{"glShaderSource", shader_source},
 	{"glCompileShader", compile_shader},
+	{"glGetIntegerv", get_integer},
 	{"glGetShaderiv", get_shader},
 	{"glCreateProgram", create_program},
 	{"glAttachShader", attach_shader},
