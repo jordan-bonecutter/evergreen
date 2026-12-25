@@ -16,7 +16,7 @@ inside `libmain.so`), and `Doors::load` hands it to `InMemoryDexClassLoader`,
 so Android 8 (API 26) is the oldest that runs this.
 
 ```sh
-./examples/android_jni/check.sh build/stage2                    # compile for arm64, read the dex file back with dexdump
+./examples/android_jni/check.sh build/stage2                    # compile for arm64, read the dex files back with dexdump
 ./examples/android_jni/apk.sh build/stage2                      # build/android_jni/apk/evergreen.apk for arm64-v8a
 ./examples/android_jni/emulator.sh build/stage2 emulator-5554   # run on an x86_64 emulator and print its log
 ```
@@ -32,5 +32,8 @@ I evergreen: ran 41
 I evergreen: invoked 42
 I evergreen: through run
 ```
+
+`listener.evg` writes a `NotificationListenerService` with its own `<init>`, and
+`started.evg` a class with a `<clinit>`; `check.sh` reads both back too.
 
 `doc/BASICS.md` lists `std::jni`.
