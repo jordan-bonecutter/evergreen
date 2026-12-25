@@ -1,0 +1,132 @@
+use machine::asm::*;
+use machine::register::*;
+use platform::started::Started;
+use platform::system::mmap;
+use platform::system::storage;
+use std::alloc::SHELVES;
+use std::alloc::out_of_memory;
+use std::call_once::CallOnce;
+use std::heap::shelf::Shelf;
+use std::io::abort;
+use std::mem::replace;
+use std::option::Option;
+
+const STACK = 1 << 23;
+const PAGE = 4096;
+const HEAP = 8 * 64;
+const THREAD = 0x3D0F00;
+
+const SPAWN: list(Byte) = [
+	0x48, 0x89, 0xE8,
+	0x48, 0x05, 0x10, 0x02, 0x00, 0x00,
+	0x48, 0x29, 0xE0,
+	0x49, 0x89, 0xF1,
+	0x49, 0x29, 0xC1,
+	0x49, 0x8D, 0x9C, 0x01, 0xF0, 0xFD, 0xFF, 0xFF,
+	0x49, 0x89, 0xFB,
+	0x48, 0x89, 0xC1,
+	0x48, 0x89, 0xE6,
+	0x4C, 0x89, 0xCF,
+	0xF3, 0xA4,
+	0x4C, 0x89, 0xDF,
+	0x4C, 0x89, 0xCE,
+	0xB8, 0x38, 0x00, 0x00, 0x00,
+	0x0F, 0x05,
+	0x48, 0x85, 0xC0,
+	0x75, 0x03,
+	0x48, 0x89, 0xDD,
+];
+
+fn raw_clone(flags: usize, stack: usize, parent: usize, child: usize, heap: usize) -> isize
+	= register_op(
+		SPAWN,
+		operands: [RDI, RSI, RDX, R10, R8],
+		result: RAX,
+		clobbers: [RCX, R11, R9, RBX, RSI, RDI],
+	);
+
+fn raw_leave() -> never = register_op(mov_ri(RDI, 0) ++ system_call(60), operands: []);
+
+fn raw_wait(word: usize, seen: usize) -> isize
+	= register_op(
+		mov_ri(RSI, 0) ++ mov_ri(R10, 0) ++ system_call(202),
+		operands: [RDI, RDX],
+		result: RAX,
+		clobbers: [RCX, R11, RSI, R10],
+	);
+
+fn raw_protect(address: usize, length: usize, protection: isize) -> isize
+	= register_op(system_call(10), operands: [RDI, RSI, RDX], result: RAX, clobbers: [RCX, R11]);
+
+fn raw_unmap(address: usize, length: usize) -> isize
+	= register_op(system_call(11), operands: [RDI, RSI], result: RAX, clobbers: [RCX, R11]);
+
+fn both<RA, RB, A: CallOnce<(), RA>, B: CallOnce<(), RB>>(task: A, here: B) -> (RA, RB)
+	where !shares(A) && !shares(B)
+	by {trustme}
+{
+	let mapped = mmap(0, STACK, 3, 0x20022, -1, 0);
+	if mapped < 0 {
+		out_of_memory();
+	}
+	let low = mapped.into_usize();
+	raw_protect(low, PAGE, 0);
+	let heap = low + STACK - 8;
+	*(heap as &mut usize) = heap - HEAP;
+	let started = Started<RA, A> {
+		tid: 0,
+		task: Option<A>::Some(task),
+		result: Option<RA>::None(),
+	};
+	let home = &mut started as usize;
+	let tid = raw_clone(THREAD, heap - HEAP - 8, home, home, heap);
+	if tid == 0 {
+		run<RA, A>(home as &mut Started<RA, A>);
+		raw_leave();
+	}
+	if tid < 0 {
+		abort("cannot start a thread\n");
+	}
+	let mine = here.call(());
+	wait(home as &volatile u32);
+	let other = (heap - HEAP) as &mut array(usize, 64);
+	for index in SHELVES..64 {
+		let from = &mut other[index] as &mut Shelf;
+		let into = &mut storage()[index] as &mut Shelf;
+		while !from.is_empty() {
+			into.push(from.pop() as Ok);
+		}
+	}
+	raw_unmap(low, STACK);
+	(finished<RA, A>(home as &mut Started<RA, A>), mine)
+}
+
+#[no_inline]
+fn finished<RA, A>(started: &mut Started<RA, A>) -> RA {
+	replace(Option<RA>)(&mut started.result, Option<RA>::None()).expect(
+		"a thread ended without its result"
+	)
+}
+
+#[no_inline]
+fn run<RA, A: CallOnce<(), RA>>(started: &mut Started<RA, A>) {
+	let task = replace(Option<A>)(&mut started.task, Option<A>::None());
+	if task is Some {
+		started.result = Option<RA>::Some(task.unwrap().call(()));
+	}
+}
+
+#[no_inline]
+fn wait(word: &volatile u32) {
+	while true {
+		let seen = *word;
+		if seen == 0 {
+			return;
+		}
+		futex_wait(word, seen);
+	}
+}
+
+fn futex_wait(word: &volatile u32, seen: u32) by {trustme} {
+	raw_wait(word as usize, seen.into_usize());
+}
