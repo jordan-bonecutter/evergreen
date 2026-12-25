@@ -37,6 +37,12 @@ on Linux's KVM, so `verify.sh` boots it on every run.
   once against the PIT and set in hertz, and it only counts: `tick_every`,
   `ticks`, `wait_for_interrupt`. No Evergreen code runs inside an interrupt.
   The two old interrupt controllers stay remapped and fully masked.
+- **The screen.** Under UEFI the boot stub asks the firmware for its
+  graphics output and records the framebuffer in the image; `screen()` gives
+  it back as an `Option<Screen>` whose fact bounds every pixel, `paint`
+  (proven) draws a `std::image` onto it through one trusted `pixel`, and
+  without firmware there is honestly no screen. `check.sh` paints under
+  OVMF and compares the serial transcript.
 - **Threads.** `std::thread::both` runs a pair. The task gets a new stack
   with its own heap at the top, begun by copying the caller's frame as
   Linux's clone does; switching is one operation that saves six registers,
@@ -85,9 +91,10 @@ Plus the boot bytes, as on Linux.
    network (`std::net`), GPU (`std::ui`'s software renderer straight to a
    screen). One trusted rule per device: a buffer given to the device belongs
    to it until the device hands it back.
-6. **The laptop.** The UEFI image already boots real firmware; a screen wants
-   the GOP framebuffer recorded before boot services end, and the timer wants
-   CPUID's crystal clock where firmware gates the PIT.
+6. **The laptop.** The UEFI image boots real firmware and paints its screen;
+   what remains is text on that screen (a console over `paint`), the timer
+   calibrated from CPUID's crystal clock where firmware gates the PIT, and
+   the keyboard.
 
 ## What "proven" means at each layer
 
