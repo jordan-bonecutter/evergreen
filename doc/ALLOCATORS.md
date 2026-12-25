@@ -72,13 +72,13 @@ self.bytes))`. It has no `drop`, so a block that is not passed on is refused
 - `free` takes a block back.
 
 It works in bytes, so the trait has no generic method. `resize(T, A)` and
-`free<T, A>` in `std/alloc.evg` are the typed layer `Vec` calls. `free`,
-`make(T)` and `unmake(T)` are proven casts of owned memory
+`free<T, A>` in `std/alloc.evg` are the typed layer `Vec` calls. `free`
+and `Box` are proven casts of owned memory
 (`doc/LOGIC.md`, "Owned memory"); `resize` is `by {trustme}`.
 
 ## What is trusted
 
-- `release` and `Global::try_allocate`: `Global`'s free lists. A block is an
+- `Global::free` and `Global::try_allocate`: `Global`'s free lists. A block is an
   address that came from `reserve` or from a list, and a freed block's first
   word is the next one. Proving it needs three things the language lacks: an
   `owned` array that splits in two (a chunk is carved into blocks), a list
@@ -101,7 +101,7 @@ fact gives.
 
 `Global::try_resize` is checked: it allocates, moves `old.bytes` bytes with
 `machine::memory::move_bytes`, whose parameters name that length for both
-blocks, and releases the old block.
+blocks, and frees the old block.
 
 **Failure is a `Result`**, as README3 has it. `Vec` does not survive it:
 `resize(T, A)` tests the result and ends in `out_of_memory()`, the same
@@ -110,8 +110,20 @@ message and exit status for every allocator (`examples/out_of_memory`).
 `try_reserve` are not built.
 
 **`Global` is zero-sized**, so `Vec<T>` is three words and `Global {}` costs
-nothing to make or pass. `std::alloc::allocate`, `release`, `make` and
-`unmake` are still there.
+nothing to make or pass. There is no other way to get memory: the trait's
+three methods are the whole interface, and `Box` holds one value.
+
+## Box
+
+`Box<T, A>` (`std/box.evg`) owns one `T` in a block of `size_of(T)` bytes
+from its `alloc: A`. `Box<T>::new(value)` and `Box<T, A>::new_in(value,
+alloc)` make one, `get()` lends the `T` in its three forms, and `unwrap()`
+gives the `T` back and frees the block. Its `drop` drops the `T`, then frees
+the block. Its field is `data: owned(T) | ()` with `fact full = typeof(self.data)
+== owned(T)`: `unwrap` moves the member out with `as`, so the `drop` it
+wrote does not run again, and `alloc` drops on its own. No `trustme`.
+`Box<T>::leak()` gives up the `owned(T)` and `Box<T>::adopt(kept)` takes
+one back, as `Vec`'s do; `Rc` and Android's activity instance use them.
 
 ## Holding the allocator
 
@@ -143,7 +155,7 @@ is, for day 12, 1.6 more in lowering and the borrow check (each `Vec` type
 has one more parameter and field, and reaches memory through `Global`'s
 methods), 1.1 more in verifying (`impl Allocator for Global` and the proof
 that it keeps the trait's contract, once per program) and 0.5 less after:
-`release` is `#[no_inline]`, because the thin methods of `Global` hid its
+`Global::free` is `#[no_inline]`, because the thin methods of `Global` hid its
 callers from the inliner's count and it was copied into every `resize`.
 
 `impl<T> Vec<T>` against the `const` members and `ideal fn` it replaced
@@ -208,14 +220,14 @@ to a bound's member (`doc/ARCHITECTURE.md`).
 allocator instance it came from, so only that instance can free it and it
 cannot be used once that instance is gone. take5 has no allocator on a
 pointer type: `owned(array_head(u8 | shape(u8)))` is the same type whoever made it.
-So `release` cannot ask that the block came from `self`. `Vec` keeps them
+So `free` cannot ask that the block came from `self`. `Vec` keeps them
 together only by never separating `data` from `alloc`; its fields are open,
 so other code can. `Global` has one instance, so it cannot be hurt by a
 block of the right size from elsewhere; a pool with a free list per instance
 could.
 
 **2. A `drop` cannot use the references its value holds.** So an allocator
-whose `release` must reach its state through a reference cannot back a
+whose `free` must reach its state through a reference cannot back a
 collection (`tests/reject/allocator_drop_uses_reference`).
 
 **3. No `impl` for a reference type**, so a shared allocator needs a handle
@@ -322,7 +334,7 @@ a `Vec` written as a struct literal accept it ("What take5 lacks", 1).
    argument that names a field, `Id<Node, Store: self.nodes>`, and does not
    check it yet; this is the same tie), with two rules: a value whose pointer
    names `self.alloc` is used and dropped only while what `alloc` lends is
-   alive, and `release` takes only a pointer that names its receiver. That
+   alive, and `free` takes only a pointer that names its receiver. That
    makes an arena sound and lifts 2 for such types.
 
    A smaller rule: a value with a `drop` that holds references is dropped
@@ -357,7 +369,7 @@ allocator as `Vec` does; `String` is `String<Global>` by its bare name. Not:
   `==` on a `K` no bound describes; a generic cannot. It also holds three
   vectors, so it needs `A: Copy`, which only an `impl` that asks more than
   the type could say.
-- `Rc(T)`. `shared` has no allocator and `make` and `unmake` are `Global`'s;
+- `Rc(T)`. `shared` has no allocator and `Box::leak` and `Box::adopt` are `Global`'s;
   this is question 1.
 - `std::iter`'s collectors, and `sort_by_key`, whose radix sort swaps the
   vector with its scratch. `sort` works in any allocator with a `Global`

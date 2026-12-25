@@ -19,8 +19,7 @@ ideal fn Counted(T: type) -> type {
 ```
 
 ```evg
-use std::alloc::make;
-use std::alloc::unmake;
+use std::box::Box;
 use std::counted::Counted;
 
 ideal fn Rc(T: type) -> type {
@@ -30,7 +29,7 @@ ideal fn Rc(T: type) -> type {
         fact count_is_accurate = self.payload.count == share_count(self.payload);
     } impl {
         fn new(value: T) -> Self {
-            let fresh = make(Counted(T))(Counted(T) { data: value, count: 1 });
+            let fresh = Box<Counted(T)>::new(Counted(T) { data: value, count: 1 }).leak();
             fresh.count = 1;
             Self { payload: fresh as shared(Counted(T)) }
         }
@@ -56,7 +55,7 @@ ideal fn Rc(T: type) -> type {
                     let gone = self.payload;
                 }
             } else {
-                unmake(Counted(T))(self.payload as owned(Counted(T)));
+                let last = Box<Counted(T)>::adopt(self.payload as owned(Counted(T)));
             }
         }
     }
@@ -520,7 +519,7 @@ parameters are machine numbers and the `if`s are ordinary conditions.
 
 ```evg
 fact held = typeof(*slot) == T by {trustme};
-fn release(memory: owned(array_head(u8 | shape(u8), n: ideal bytes)), bytes: usize) by {trustme} { ... }
+mut method& free(old: Block) by {trustme} { ... }
 ```
 
 `trustme` proves anything, including false things. A trusted fact is
@@ -854,9 +853,9 @@ exactly its bytes, which is how an allocator's bytes become a `T` and go
 back:
 
 ```evg
-let memory = allocate(size_of(T)) as owned(T | shape(T));
+let memory = got.unwrap().data as owned(T | shape(T));
 let items = block.data as owned(array_head(T | shape(T), n: ideal count));
-release(hole as owned(array_head(u8 | shape(u8))), size_of(T));
+self.alloc.free(block(hole as owned(array_head(u8 | shape(u8))), size_of(T)));
 ```
 
 `owned(A | shape(A))` and `owned(array_head(A | shape(A)))` cast to `owned(B | shape(B))` and
@@ -881,7 +880,7 @@ of the allocator: the cast is refused unless the machine says
 read would need the allocator's alignment as a fact of `Block`, and the cast
 to prove it.
 
-`std::alloc::make`, `unmake` and `free` are these casts and nothing else.
+`std::box::Box` and `std::alloc::free` are these casts and nothing else.
 
 ## Floats
 

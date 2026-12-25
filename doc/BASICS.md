@@ -571,7 +571,7 @@ if self.payload.count > 1 {
         let gone = self.payload;
     }
 } else {
-    unmake(Counted(T))(self.payload as owned(Counted(T)));
+    let last = Box<Counted(T)>::adopt(self.payload as owned(Counted(T)));
 }
 ```
 
@@ -1063,8 +1063,9 @@ fn main() -> Result<(), String> {
 | `std::pairs` | `Pairs::below(n)`: every `Pair` of indices `first < second < n` |
 | `std::grid`, `std::cell` | `Grid<T>`, or `Grid<T, A>` in another allocator: `filled`, `grid[cell]`. `Cell`: `column`, `row`, `left`, `right`, `above`, `below` |
 | `std::map` | `HashMap(K, V)`: `insert`, `get`, `contains`, `map[&key]`; `get_or_insert(key, value)` probes once, returning the value already there or none after inserting. `K` needs `hash` and `eq` |
+| `std::box` | `Box<T>`, which is `Box<T, Global>`: one `T` on the heap. `new(value)`, `new_in(value, alloc)`, `get()` (the `T`, as writable as the `Box`), `unwrap()` (the `T`, and the memory freed), `leak()` (the `owned(T)`) and `adopt(kept)`. Dropping it drops the `T` and frees the memory. See `doc/ALLOCATORS.md`, "Box" |
 | `std::rc` | `Rc(T)`: `new`, `copy`, `get`. The value is dropped with the last copy |
-| `std::alloc` | `Allocator`: `try_allocate(bytes)`, `try_resize(old, wanted)`, `free(old)`, over a `Block` that holds its size; the first two return a `Result`, and `Vec` ends in `out of memory` on a failure. `Global`, the default, has no bytes. `make(T)(value)` puts a value behind an `owned(T)` and `unmake(T)(pointer)` takes it back. See `doc/ALLOCATORS.md` |
+| `std::alloc` | `Allocator`: `try_allocate(bytes)`, `try_resize(old, wanted)`, `free(old)`, over a `Block` that holds its size; the first two return a `Result`, and `Vec` ends in `out of memory` on a failure. `Global`, the default, has no bytes; the trait is the only way to get and return memory. See `doc/ALLOCATORS.md` |
 | `std::io` | `print`, `eprint`, `panic` |
 | `std::fs`, `std::env` | `read_file(path)`, `argument(i)` |
 | `std::slice` | `Slice<T>`: a borrowed run and its length, `data` and `len` |
@@ -1190,8 +1191,8 @@ A library that needs a system call the platform lacks imports it from a
 platform file other platforms do not have: `std::net` uses
 `platform::sockets`, so a wasm32-wasi program that names it does not compile.
 
-`grep trustme std` is short: the allocator (`std::alloc`: `release`, `Global::try_allocate`, `resize`;
-`free`, `make` and `unmake` are proven casts of owned memory; `mem::block`, a 16-byte load, and the 16-byte stores of
+`grep trustme std` is short: the allocator (`std::alloc`: `Global::try_allocate`, `Global::free`, `resize`;
+`free` and `std::box` are proven casts of owned memory; `mem::block`, a 16-byte load, and the 16-byte stores of
 `mem::initialize` and `zeroed` are proven wide views), `mem::fill` (one `rep stos`
 of a value of 1 byte, or of 2, 4 or 8 where `machine::has::WORD_FILL`; its `where` is
 that size and room for the items, and `*value` refuses a type that is not `Copy`; so

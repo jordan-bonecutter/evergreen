@@ -6,10 +6,9 @@ use platform::instance::held;
 use platform::instance::keep;
 use platform::instance::release;
 use platform::window::Window;
-use std::alloc::make;
-use std::alloc::unmake;
 use std::async::driven::Driven;
 use std::async::future::Future;
+use std::box::Box;
 use std::font::font::Font;
 use std::fs::read_file;
 use std::ui::android::doors::*;
@@ -62,7 +61,7 @@ fn created<M: Copy, W: Future, A: App<M> + Outside<W>, F: CallOnce<(), A>>(addre
         return;
     }
     let stage = Stage<M, A>::new(start(), font.unwrap());
-    let address = keep<Session<M, W, A>>(make(Session<M, W, A>)(Session<M, W, A>::new(stage, tasks.unwrap())));
+    let address = keep<Session<M, W, A>>(Box<Session<M, W, A>>::new(Session<M, W, A>::new(stage, tasks.unwrap())).leak());
     activity.instance = address;
     if address != 0 {
         held<Session<M, W, A>>(address).start(address);
@@ -81,7 +80,7 @@ fn destroyed<M: Copy, W: Future, A: App<M> + Outside<W>>(address: usize) where W
     if session.posted {
         session.ended = true;
     } else {
-        let gone = unmake(Session<M, W, A>)(release<Session<M, W, A>>(address));
+        let gone = Box<Session<M, W, A>>::adopt(release<Session<M, W, A>>(address));
     }
 }
 
@@ -91,7 +90,7 @@ fn frame<M: Copy, W: Future, A: App<M> + Outside<W>>(address: usize) where W::Ou
     }
     let session = held<Session<M, W, A>>(address);
     if session.ended {
-        let gone = unmake(Session<M, W, A>)(release<Session<M, W, A>>(address));
+        let gone = Box<Session<M, W, A>>::adopt(release<Session<M, W, A>>(address));
         return;
     }
     session.frame(address);

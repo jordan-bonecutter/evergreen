@@ -43,23 +43,6 @@ fn refill(words: &mut array(usize, 64), bytes: usize) -> bool {
     true
 }
 
-fn allocate(bytes: usize) -> owned(array_head(u8 | shape(u8), n: ideal bytes)) {
-    let got = Global {}.try_allocate(bytes);
-    if got is Err {
-        out_of_memory();
-    }
-    got.unwrap().data
-}
-
-#[no_inline]
-fn release(memory: owned(array_head(u8 | shape(u8), n: ideal bytes)), bytes: usize) by {trustme} {
-    let block = memory as usize;
-    let words = storage();
-    let class = class_of(bytes);
-    (block as &mut array_head(usize))[0] = words[FREE + class];
-    words[FREE + class] = block;
-}
-
 trait Allocator {
     mut method& try_allocate(bytes: usize) -> Result<Block, OutOfMemory> ensures result is Ok => (result as Ok).bytes == bytes;
     mut method& try_resize(old: Block, wanted: usize) -> Result<Block, NotResized> where old.bytes <= wanted ensures result is Ok => (result as Ok).bytes == wanted;
@@ -106,12 +89,17 @@ impl Allocator for Global {
         }
         let grown = got.unwrap();
         move_bytes(&mut grown.data[0..old.bytes], &old.data[0..old.bytes], old.bytes);
-        std::alloc::release(old.data, old.bytes);
+        self.free(old);
         Result<Block, NotResized>::ok(grown)
     }
 
-    mut method& free(old: Block) {
-        std::alloc::release(old.data, old.bytes)
+    #[no_inline]
+    mut method& free(old: Block) by {trustme} {
+        let block = old.data as usize;
+        let words = storage();
+        let class = class_of(old.bytes);
+        (block as &mut array_head(usize))[0] = words[FREE + class];
+        words[FREE + class] = block;
     }
 }
 
@@ -158,21 +146,4 @@ fn free<T, A: Allocator>(alloc: A, data: () | owned(array_head(T | shape(T), n: 
         return;
     }
     let nothing = data as ();
-}
-
-ideal fn make(T: type) -> fn {
-    fn(value: T) -> owned(T) {
-        let memory = allocate(size_of(T)) as owned(T | shape(T));
-        *memory = value;
-        memory as owned(T)
-    }
-}
-
-ideal fn unmake(T: type) -> fn {
-    fn(memory: owned(T)) -> T {
-        let hole = memory as owned(T | shape(T));
-        let value = *hole as T;
-        release(hole as owned(array_head(u8 | shape(u8))), size_of(T));
-        value
-    }
 }

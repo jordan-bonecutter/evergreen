@@ -1,0 +1,59 @@
+use std::alloc::Allocator;
+use std::alloc::Global;
+use std::alloc::block;
+use std::alloc::out_of_memory;
+
+fn emptied<T>(full: owned(T)) -> owned(T | shape(T)) {
+    let hole = full as owned(T | shape(T));
+    let value = *hole as T;
+    hole
+}
+
+type Box<T, A: Allocator = Global> = struct {
+    data: owned(T) | ();
+    alloc: A;
+} where {
+    fact full = typeof(self.data) == owned(T);
+};
+
+impl<T, A> Box<T, A> {
+    fn new_in(value: T, alloc: A) -> Self {
+        let got = alloc.try_allocate(size_of(T));
+        if got is Err {
+            out_of_memory();
+        }
+        let memory = got.unwrap().data as owned(T | shape(T));
+        *memory = value;
+        Self { data: memory as owned(T), alloc: alloc }
+    }
+
+    method& get() -> &T {
+        &**(&self.data as &owned(T))
+    }
+
+    method unwrap() -> T {
+        let hole = self.data as owned(T) as owned(T | shape(T));
+        let value = *hole as T;
+        self.alloc.free(block(hole as owned(array_head(u8 | shape(u8))), size_of(T)));
+        value
+    }
+
+    method drop() {
+        let hole = emptied<T>(self.data as owned(T));
+        self.alloc.free(block(hole as owned(array_head(u8 | shape(u8))), size_of(T)));
+    }
+}
+
+impl<T> Box<T> {
+    fn new(value: T) -> Self {
+        Self::new_in(value, Global {})
+    }
+
+    method leak() -> owned(T) {
+        self.data as owned(T)
+    }
+
+    fn adopt(kept: owned(T)) -> Self {
+        Self { data: kept, alloc: Global {} }
+    }
+}
