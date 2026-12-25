@@ -1,0 +1,217 @@
+use std::font::big::try_long;
+use std::font::big::try_word;
+use std::font::budget::Budget;
+use std::font::cursor::Cursor;
+
+const SINGLE: u16 = 1;
+const EXTENSION: u16 = 7;
+const MOST_WORK = 1 << 24;
+
+type Substitution = struct {
+	chosen: Vec<u16>;
+};
+
+fn offset(table: str, at: usize) -> Option<str> {
+	let found = try_word(table, at);
+	if found is None {
+		return Option<str>::none();
+	}
+	table.try_after(found.unwrap().into_usize())
+}
+
+fn tagged(list: str, wanted: str) -> Option<str> {
+	let records = Cursor::new(list);
+	for record in 0..records.word().into_usize() {
+		let tag = records.take(4);
+		let at = records.word().into_usize();
+		if !records.failed && tag == wanted {
+			return list.try_after(at);
+		}
+	}
+	Option<str>::none()
+}
+
+fn language(scripts: str) -> Option<str> {
+	let script = tagged(scripts, "DFLT").or_else(fn() -> Option<str> { tagged(scripts, "latn") });
+	if script is None || try_word(script.unwrap(), 0).or(0) == 0 {
+		return Option<str>::none();
+	}
+	offset(script.unwrap(), 0)
+}
+
+fn wanted(
+	features: str,
+	system: str,
+	tags: &Vec<str>,
+	lookups: usize,
+	budget: &mut Budget,
+) -> Option<Vec<bool>> {
+	let chosen = Vec<bool>::filled(false, lookups);
+	let listed = try_word(features, 0).or(0).into_usize();
+	let indices = Cursor::new(system);
+	indices.skip(4);
+	let failed = false;
+	for at in 0..indices.word().into_usize() {
+		let index = indices.word().into_usize();
+		let record = Cursor::new(features);
+		record.skip(2 + 6 * index);
+		let tag = record.take(4);
+		let feature = features.try_after(record.word().into_usize());
+		failed = failed || index >= listed || record.failed || feature is None;
+		if !failed && tags.iter().any(fn(asked: &str) -> bool { *asked == tag }) {
+			let lookup = Cursor::new(feature.unwrap());
+			lookup.skip(2);
+			let count = lookup.word().into_usize();
+			failed = failed || !budget.spend(count);
+			for time in 0..count {
+				let found = chosen.try_index(lookup.word().into_usize());
+				failed = failed || found is None;
+				if found is Some {
+					*found.unwrap() = true;
+				}
+			}
+			failed = failed || lookup.failed;
+		}
+	}
+	if failed || indices.failed {
+		return Option<Vec<bool>>::none();
+	}
+	Option<Vec<bool>>::some(chosen)
+}
+
+fn substitute(table: str, glyph: usize, index: usize) -> Option<u16> {
+	let value = try_word(table, 4).or(0);
+	if try_word(table, 0).or(0) == 1 {
+		return Option<u16>::some((glyph + value.into_usize()).into_u16_trunc());
+	}
+	if index >= value.into_usize() {
+		return Option<u16>::none();
+	}
+	try_word(table, 6 + 2 * index)
+}
+
+fn put(step: &mut Vec<u16>, glyph: usize, table: str, index: usize) {
+	let replaced = substitute(table, glyph, index);
+	let place = step.try_index(glyph);
+	if place is Some && replaced is Some && replaced.get().into_usize() < step.len {
+		*place.unwrap() = replaced.unwrap();
+	}
+}
+
+fn single(table: str, step: &mut Vec<u16>, budget: &mut Budget) -> bool {
+	let format = try_word(table, 0).or(0);
+	let coverage = offset(table, 2);
+	if coverage is None || try_word(table, 4) is None || (format != 1 && format != 2) {
+		return false;
+	}
+	let covered = Cursor::new(coverage.unwrap());
+	let kind = covered.word();
+	let count = covered.word().into_usize();
+	if (kind != 1 && kind != 2) || !budget.spend(count) {
+		return false;
+	}
+	for at in 0..count {
+		if kind == 1 {
+			put(step, covered.word().into_usize(), table, at);
+		} else {
+			let start = covered.word().into_usize();
+			let past = (covered.word().into_usize() + 1).min(step.len);
+			let first = covered.word().into_usize();
+			if start < past && !budget.spend(past - start) {
+				return false;
+			}
+			for glyph in start..past {
+				put(step, glyph, table, first + glyph - start);
+			}
+		}
+	}
+	!covered.failed
+}
+
+fn extended(wrapper: str) -> Option<str> {
+	let at = try_long(wrapper, 4);
+	if try_word(wrapper, 0).or(0) != 1 || at is None {
+		return Option<str>::none();
+	}
+	wrapper.try_after(at.unwrap().into_usize())
+}
+
+fn applied(lookup: str, step: &mut Vec<u16>, budget: &mut Budget) -> bool {
+	let kind = try_word(lookup, 0).or(0);
+	let count = try_word(lookup, 4).or(0).into_usize();
+	if lookup.len < 6 || !budget.spend(step.len + count) {
+		return false;
+	}
+	for glyph in 0..step.len {
+		step[glyph] = glyph.into_u16_trunc();
+	}
+	if kind != SINGLE && kind != EXTENSION {
+		return true;
+	}
+	for back in 0..count {
+		let table = offset(lookup, 6 + 2 * (count - 1 - back));
+		if table is Some && kind == EXTENSION {
+			if try_word(*table.get(), 2).or(0) != SINGLE {
+				continue;
+			}
+			table = extended(table.unwrap());
+		}
+		if table is None || !single(table.unwrap(), step, budget) {
+			return false;
+		}
+	}
+	true
+}
+
+impl Substitution {
+	fn of(table: str, glyphs: usize, tags: &Vec<str>) -> Option<Substitution> {
+		let scripts = offset(table, 4);
+		let features = offset(table, 6);
+		let lookups = offset(table, 8);
+		if try_word(table, 0).or(0) != 1 || scripts is None || features is None || lookups is None {
+			return Option<Substitution>::none();
+		}
+		let system = language(scripts.unwrap());
+		if system is None {
+			return Option<Substitution>::none();
+		}
+		let list = lookups.unwrap();
+		let budget = Budget { parts: 0, work: MOST_WORK };
+		let found = wanted(
+			features.unwrap(),
+			system.unwrap(),
+			tags,
+			try_word(list, 0).or(0).into_usize(),
+			&mut budget,
+		);
+		if found is None || !found.get().iter().any(fn(used: &bool) -> bool { *used }) {
+			return Option<Substitution>::none();
+		}
+		let chosen = Vec<u16>::with_capacity(glyphs);
+		let step = Vec<u16>::filled(0, glyphs);
+		for glyph in 0..glyphs {
+			chosen.push(glyph.into_u16_trunc());
+		}
+		let used = found.unwrap();
+		for lookup in 0..used.len {
+			if used[lookup] {
+				let read = offset(list, 2 + 2 * lookup);
+				if read is None || !applied(read.unwrap(), &mut step, &mut budget) {
+					return Option<Substitution>::none();
+				}
+				for glyph in 0..chosen.len {
+					let next = step.try_index(chosen[glyph].into_usize());
+					if next is Some {
+						chosen[glyph] = *next.unwrap();
+					}
+				}
+			}
+		}
+		Option<Substitution>::some(Substitution { chosen: chosen })
+	}
+
+	method& glyph(glyph: u16) -> u16 {
+		let found = self.chosen.try_index(glyph.into_usize());
+		if found is None { glyph } else { *found.unwrap() }
+	}
+}

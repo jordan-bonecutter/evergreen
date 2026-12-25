@@ -6,6 +6,7 @@ use std::font::kerning::Kerning;
 use std::font::metrics::Metrics;
 use std::font::outline::Outline;
 use std::font::shapes::Shapes;
+use std::font::substitution::Substitution;
 use std::font::tables::Tables;
 use std::rc::Rc;
 
@@ -18,6 +19,9 @@ type Font = struct {
 	metrics: Metrics;
 	shapes: Shapes;
 	kerning: Option<Rc(Kerning)>;
+	features: Option<str>;
+	glyphs: usize;
+	substitution: Option<Rc(Substitution)>;
 	ascii: array(u16, 128);
 };
 
@@ -56,11 +60,12 @@ impl Font {
 			metrics: metrics.unwrap(),
 			shapes: shapes.unwrap(),
 			kerning: found.find("kern").and_then(Kerning::of).map(Rc(Kerning)::new),
+			features: found.find("GSUB"),
+			glyphs: word(limits, 4).into_usize(),
+			substitution: Option<Rc(Substitution)>::none(),
 			ascii: [0; 128],
 		};
-		for character in 0..128 {
-			font.ascii[character] = font.characters.glyph(character.into_u32());
-		}
+		font.tabulate();
 		Option<Font>::some(font)
 	}
 
@@ -78,15 +83,63 @@ impl Font {
 			} else {
 				Option<Rc(Kerning)>::none()
 			},
+			features: self.features,
+			glyphs: self.glyphs,
+			substitution: if self.substitution is Some {
+				Option<Rc(Substitution)>::some(self.substitution.get().copy())
+			} else {
+				Option<Rc(Substitution)>::none()
+			},
 			ascii: self.ascii,
 		}
+	}
+
+	method& featured(tags: &Vec<str>) -> Font {
+		let font = Font {
+			units: self.units,
+			ascent: self.ascent,
+			descent: self.descent,
+			gap: self.gap,
+			characters: self.characters,
+			metrics: self.metrics,
+			shapes: self.shapes,
+			kerning: if self.kerning is Some {
+				Option<Rc(Kerning)>::some(self.kerning.get().copy())
+			} else {
+				Option<Rc(Kerning)>::none()
+			},
+			features: self.features,
+			glyphs: self.glyphs,
+			substitution: self.features
+				.and_then(fn(table: str) -> Option<Substitution> {
+					Substitution::of(table, self.glyphs, tags)
+				})
+				.map(Rc(Substitution)::new),
+			ascii: self.ascii,
+		};
+		font.tabulate();
+		font
+	}
+
+	mut method& tabulate() {
+		for character in 0..128 {
+			self.ascii[character] = self.mapped(character.into_u32());
+		}
+	}
+
+	method& mapped(character: u32) -> u16 {
+		let glyph = self.characters.glyph(character);
+		if self.substitution is None {
+			return glyph;
+		}
+		self.substitution.get().get().glyph(glyph)
 	}
 
 	method& glyph(character: u32) -> u16 {
 		if character < 128 {
 			return self.ascii[character.into_usize()];
 		}
-		self.characters.glyph(character)
+		self.mapped(character)
 	}
 
 	method& line_height(size: f32) -> f32 {
