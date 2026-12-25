@@ -9,7 +9,7 @@ use std::jpeg::sink::Sink;
 use std::jpeg::spread::Spread;
 
 const LONGEST_RUN: u64 = 0x7FFF;
-const MOST_HELD: usize = 937;
+const MOST_HELD: u64 = 937;
 const CHUNK: u64 = 0x00FFFFFFFFFFFFFF;
 
 type Coder = struct {
@@ -20,7 +20,7 @@ type Coder = struct {
 	tables: Vec(Codes);
 	run: u64;
 	held: Vec(u64);
-	held_size: usize;
+	held_size: u64;
 	spread: Spread;
 };
 
@@ -52,8 +52,8 @@ impl Coder {
 		}
 	}
 
-	mut method& symbol(table: usize, ac: bool, symbol: usize) {
-		let at = symbol & 255;
+	mut method& symbol(table: usize, ac: bool, symbol: u64) {
+		let at = (symbol & 255).into_usize();
 		if self.counting {
 			let counts = if table == 0 { &mut self.luma } else { &mut self.chroma };
 			if ac {
@@ -80,8 +80,8 @@ impl Coder {
 		if self.run == 0 {
 			return;
 		}
-		let size = magnitude(self.run.into_i64_trunc()) - 1;
-		self.symbol(table, true, (size << 4).into_usize_trunc());
+		let size = 63 - self.run.leading_zeros();
+		self.symbol(table, true, size << 4);
 		self.bits(self.run, size);
 		self.run = 0;
 		let held = self.held.take();
@@ -101,23 +101,25 @@ impl Coder {
 		} else if count > 0 {
 			self.held.push((corrections & CHUNK) | (count << 56));
 		}
-		self.held_size += count.into_usize_trunc();
+		self.held_size += count;
 	}
 
-	mut method& dc_first(coded: &Coded, table: usize, last: &mut i64, low: u64) {
-		let value = (coded.block[0].into_i64()) >> low.into_i64_trunc();
+	mut method& dc_first(coded: &Coded, table: usize, last: &mut i64, low: u64) where low <= 13 {
+		let value = (coded.block[0].into_i64()) >> low.into_i64();
 		let difference = value - *last;
 		*last = value;
 		let size = magnitude(difference);
-		self.symbol(table, false, size.into_usize_trunc());
+		self.symbol(table, false, size);
 		self.bits(low_bits(difference, size), size);
 	}
 
-	mut method& dc_refine(coded: &Coded, low: u64) {
-		self.bits(((coded.block[0].into_i64()) >> low.into_i64_trunc()).into_u64_trunc(), 1);
+	mut method& dc_refine(coded: &Coded, low: u64) where low <= 13 {
+		self.bits(((coded.block[0].into_i64()) >> low.into_i64()).into_u64_bits(), 1);
 	}
 
-	mut method& ac_first(coded: &Coded, table: usize, start: usize, end: usize, low: u64) {
+	mut method& ac_first(coded: &Coded, table: usize, start: usize, end: usize, low: u64)
+		where low <= 13
+	{
 		let (nonzero, ones) = shifted_masks(&coded.block, low);
 		let rest = self.spread.zigzag(nonzero) & span(start, end);
 		let previous = start.into_u64() - 1;
@@ -125,7 +127,7 @@ impl Coder {
 			let at = rest.trailing_zeros();
 			rest = rest & (rest - 1);
 			let value = value_at(coded, at);
-			let shifted = (if value < 0 { -value } else { value }) >> low.into_i64_trunc();
+			let shifted = (if value < 0 { -value } else { value }) >> low.into_i64();
 			self.flush_run(table);
 			let run = at - previous - 1;
 			while run > 15 {
@@ -133,9 +135,9 @@ impl Coder {
 				run -= 16;
 			}
 			let bits = magnitude(shifted);
-			self.symbol(table, true, ((run << 4) | bits).into_usize_trunc());
+			self.symbol(table, true, (run << 4) | bits);
 			self.bits(
-				if value < 0 { !(shifted.into_u64_trunc()) } else { shifted.into_u64_trunc() },
+				if value < 0 { !(shifted.into_u64_bits()) } else { shifted.into_u64_bits() },
 				bits,
 			);
 			previous = at;
@@ -148,7 +150,9 @@ impl Coder {
 		}
 	}
 
-	mut method& ac_refine(coded: &Coded, table: usize, start: usize, end: usize, low: u64) {
+	mut method& ac_refine(coded: &Coded, table: usize, start: usize, end: usize, low: u64)
+		where low <= 13
+	{
 		let range = span(start, end);
 		let (nonzero, ones) = shifted_masks(&coded.block, low);
 		let fresh = self.spread.zigzag(ones) & range;
@@ -174,14 +178,13 @@ impl Coder {
 			let value = value_at(coded, at);
 			if fresh & bit == 0 {
 				corrections = (corrections << 1)
-					| (((if value < 0 { -value } else { value })
-						>> low.into_i64_trunc()).into_u64_trunc()
+					| (((if value < 0 { -value } else { value }) >> low.into_i64()).into_u64_bits()
 						& 1);
 				count += 1;
 				continue;
 			}
 			self.flush_run(table);
-			self.symbol(table, true, ((run << 4) | 1).into_usize_trunc());
+			self.symbol(table, true, (run << 4) | 1);
 			self.bits(if value < 0 { 0 } else { 1 }, 1);
 			self.bits(corrections, count);
 			count = 0;

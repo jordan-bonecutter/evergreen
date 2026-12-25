@@ -1,4 +1,6 @@
 use core::bytes::little_endian;
+use std::out_of_range::OutOfRange;
+use std::result::Result;
 
 ideal fn unsigned_literal(value: Integer, bytes: Integer) -> list(Byte) {
 	if value < 0 || value >= (1 << (8 * bytes)) {
@@ -19,7 +21,7 @@ ideal fn formatter(T: type) -> fn {
 	fn(value: T, to: &mut String) {
 		let digits: array(u8, 20) = [0; 20];
 		let negative = value < 0;
-		let rest = if negative { 0 - value.into_u64_trunc() } else { value.into_u64_trunc() };
+		let rest = magnitude(T)(value);
 		let at: usize = 20;
 		fact inside = at <= 20;
 		while at != 0 && (at == 20 || rest != 0) {
@@ -168,5 +170,70 @@ ideal fn multiplied_signed(T: type) -> fn {
 			return Option(T)::None();
 		}
 		Option(T)::Some(value * by)
+	}
+}
+
+ideal fn magnitude(T: type) -> fn {
+	if T::MIN < 0 {
+		return fn(value: T) -> u64 {
+			if value < 0 {
+				return T::exact(u64)(-(value + 1)) + 1;
+			}
+			T::exact(u64)(value)
+		};
+	}
+	fn(value: T) -> u64 {
+		T::exact(u64)(value)
+	}
+}
+
+ideal fn unfit(S: type, T: type) -> fn {
+	fn(value: S) -> OutOfRange {
+		OutOfRange {
+			negative: value < 0,
+			magnitude: magnitude(S)(value),
+			signed: T::MIN < 0,
+			bits: 8 * size_of(T),
+		}
+	}
+}
+ideal fn attempted(S: type, T: type) -> fn {
+	if T::MIN <= S::MIN && S::MAX <= T::MAX {
+		return fn(value: S) -> Result<T, OutOfRange>
+			ensures result is Ok && (result as Ok) == value
+		{
+			Result<T, OutOfRange>::Ok(S::exact(T)(value))
+		};
+	}
+	if T::MIN <= S::MIN {
+		return fn(value: S) -> Result<T, OutOfRange>
+			ensures result is Ok <=> value <= T::MAX
+			ensures result is Ok => (result as Ok) == value
+		{
+			if value > T::exact(S)(T::MAX) {
+				return Result<T, OutOfRange>::Err(unfit(S, T)(value));
+			}
+			Result<T, OutOfRange>::Ok(S::exact(T)(value))
+		};
+	}
+	if S::MAX <= T::MAX {
+		return fn(value: S) -> Result<T, OutOfRange>
+			ensures result is Ok <=> T::MIN <= value
+			ensures result is Ok => (result as Ok) == value
+		{
+			if value < T::exact(S)(T::MIN) {
+				return Result<T, OutOfRange>::Err(unfit(S, T)(value));
+			}
+			Result<T, OutOfRange>::Ok(S::exact(T)(value))
+		};
+	}
+	fn(value: S) -> Result<T, OutOfRange>
+		ensures result is Ok <=> (T::MIN <= value && value <= T::MAX)
+		ensures result is Ok => (result as Ok) == value
+	{
+		if value < T::exact(S)(T::MIN) || value > T::exact(S)(T::MAX) {
+			return Result<T, OutOfRange>::Err(unfit(S, T)(value));
+		}
+		Result<T, OutOfRange>::Ok(S::exact(T)(value))
 	}
 }
