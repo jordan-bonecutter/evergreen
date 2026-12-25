@@ -43,6 +43,10 @@ on Linux's KVM, so `verify.sh` boots it on every run.
   (proven) draws a `std::image` onto it through one trusted `pixel`, and
   without firmware there is honestly no screen. `check.sh` paints under
   OVMF and compares the serial transcript.
+- **The console.** Every byte of `print` also lands on the screen: a console
+  in proven code draws it with a public-domain 8 by 8 font carried in the
+  image as data, two screen pixels per font dot, wrapping to the top when
+  the bottom is reached. Without a screen it costs one flag.
 - **Threads.** `std::thread::both` runs a pair. The task gets a new stack
   with its own heap at the top, begun by copying the caller's frame as
   Linux's clone does; switching is one operation that saves six registers,
@@ -91,10 +95,9 @@ Plus the boot bytes, as on Linux.
    network (`std::net`), GPU (`std::ui`'s software renderer straight to a
    screen). One trusted rule per device: a buffer given to the device belongs
    to it until the device hands it back.
-6. **The laptop.** The UEFI image boots real firmware and paints its screen;
-   what remains is text on that screen (a console over `paint`), the timer
-   calibrated from CPUID's crystal clock where firmware gates the PIT, and
-   the keyboard.
+6. **The laptop.** The UEFI image boots real firmware, paints its screen and
+   prints on it; what remains is the timer calibrated from CPUID's crystal
+   clock where firmware gates the PIT, and the keyboard.
 
 ## What "proven" means at each layer
 
