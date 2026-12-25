@@ -317,12 +317,18 @@ Event)` out, with no platform in it (`tests/ui_gestures.evg`).
   starts nor ends anything, and a press starts again only when all are up.
   Both backends feed every pointer by its id, so only touch targets (below)
   hear more than one.
-- **Touch.** A pointer that goes down where an `on_touch` node is under it
-  belongs to the deepest such node until it is up: no click, hold or drag,
-  and it is not counted as a finger of the press. Its down, every move, its
-  up and a cancel each send that node's message with `event.touch`, `Touch
-  { pointer, phase, x, y }` in the node's space as it was at the down, the
-  phases a drag's. Each pointer is its own; moves are not held for the
+- **Touch.** The topmost interactive target under the pointer takes the
+  press, whatever its kind. If that target is a touch target, it owns the
+  pointer from then on. Otherwise the existing press logic (click/hold/drag
+  selection) runs as today. The topmost target is the last `Layout::under`
+  gives, and a node with both `on_touch` and another handler is a touch
+  target, so a click inside a touch surface clicks, a touch inside a click
+  touches, and of two stacked siblings the later one takes the press. A
+  pointer a touch target owns belongs to it until it is up: no click, hold
+  or drag, and it is not counted as a finger of the press. Its down, every
+  move, its up and a cancel each send that node's message with
+  `event.touch`, `Touch { pointer, phase, x, y }` in the node's space as it
+  was at the down, the phases a drag's. Each pointer is its own; moves are not held for the
   frame. A lost window or input queue cancels every touch where it last was
   (`Stage::lose`).
 
