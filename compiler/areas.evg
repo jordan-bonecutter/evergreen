@@ -1,6 +1,7 @@
 use area::Area;
 use area::mix;
 use area_id::AreaId;
+use rooted::Rooted;
 use std::arena::Arena;
 
 type Areas = struct {
@@ -9,6 +10,7 @@ type Areas = struct {
 	table: Vec<AreaId<Home: self.all>>;
 	blurs: Vec<AreaId<Home: self.all>>;
 	rooted: Vec(usize);
+	bearings: Vec<Rooted<Home: self.all>>;
 };
 
 impl Areas {
@@ -44,6 +46,7 @@ impl Areas {
 			table: Vec<AreaId<Home: all>>::filled(none, 1024),
 			blurs: Vec<AreaId<Home: all>>::filled(none, 1),
 			rooted: Vec(usize)::filled(0, 1),
+			bearings: Vec<Rooted<Home: all>>::filled(Rooted<Home: all> { ty: 0, area: none }, 1),
 		}
 	}
 
@@ -98,6 +101,7 @@ impl Areas {
 		let made = self.all.push(area);
 		self.blurs.push(self.none);
 		self.rooted.push(0);
+		self.bearings.push(Rooted<Home: self.all> { ty: 0, area: self.none });
 		*self.table.try_index(at).unwrap() = made;
 		if self.all.len() * 2 >= self.table.len {
 			self.grow();
@@ -308,6 +312,20 @@ impl Areas {
 		*self.blurs.try_index(area.at).unwrap() = blurred;
 		*self.rooted.try_index(area.at).unwrap() = ty;
 		blurred
+	}
+
+	method& bearing(area: AreaId<Home: self.all>, ty: usize) -> AreaId<Home: self.all> {
+		let known = *self.bearings.try_index(area.at).unwrap();
+		if known.ty == ty { known.area } else { self.none }
+	}
+
+	mut method& bears(
+		area: AreaId<Home: self.all>,
+		ty: usize,
+		to: AreaId<Home: self.all>,
+	) -> AreaId<Home: self.all> {
+		*self.bearings.try_index(area.at).unwrap() = Rooted<Home: self.all> { ty: ty, area: to };
+		to
 	}
 
 	method& covers(base: AreaId<Home: self.all>, area: AreaId<Home: self.all>) -> bool {
