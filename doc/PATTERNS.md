@@ -149,13 +149,12 @@ with, per variant, the members of the contract below (`active` is
 `self.tag == 0`, `take` is `self.payload as usize`, …) and a `drop` that
 drops the payload the tag names.
 
-A pattern of two variants has `tag: bool`, true for the first, and no
-`tagged` fact: `Option<T>` is `payload: T | shape(T); tag: bool;` with
-`tag => typeof(payload) == T` and `!tag => typeof(payload) == shape(T)`,
-the struct `std::option` was. The optimiser follows a one-byte flag
-through an `if` and not yet a number compared with a literal, so with a
-`u8` tag `v.try_index(i).unwrap()` is two tests and compiling the compiler
-costs 22.8% more.
+A pattern of two variants is laid out the same way. Its second variant is
+the one that is not the first, so its test is `tag != 0` and it needs no
+`tagged` fact: `Option<T>` is `payload: T | shape(T); tag: u8;` with
+`tag == 0 => typeof(payload) == T` and `tag != 0 => typeof(payload) ==
+shape(T)`. A test of a byte against 0 is a test of the byte itself, so it
+costs what a test of a `bool` does.
 
 On the default representation `value is V` in code is the tag test
 itself, not a call to `is`: the parser wrote both from one expression. The fields are open: `figure.tag` and
@@ -310,10 +309,6 @@ compiler.
 3. **`Shape::Empty()`** has the parentheses of the `make` it is.
 4. **One payload.** `Rect(usize, usize)` is `Rect((usize, usize))` and
    `Rect(sides) => …` today.
-8. **A `bool` tag for two variants** is a rule of the default
-   representation that a reader of `value.tag` sees. The other way is a
-   `u8` tag everywhere and an optimiser that follows `tag == k` as it
-   follows a flag (`joins`, `flags`).
 5. **The payload promises of a custom representation.** The three
    `ensures` above are written for the default representation only. A
    custom one states its own; the compiler could add them to every `impl`

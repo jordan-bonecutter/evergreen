@@ -453,8 +453,8 @@ there:
 
 ```evg
 } where {
-    fact Some = self.tag => typeof(self.payload) == T;
-    fact unheld = !self.tag => typeof(self.payload) == shape(T);
+    fact Some = self.tag == 0 => typeof(self.payload) == T;
+    fact unheld = self.tag != 0 => typeof(self.payload) == shape(T);
 }
 ```
 
