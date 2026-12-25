@@ -14,6 +14,8 @@ use std::ui::native::shaders::VERTEX_SHADER;
 use std::ui::native::texture::Texture;
 use std::ui::native::textures::Textures;
 use std::ui::native::vertex::Vertex;
+use std::ui::image::drawable;
+use std::ui::image::premultiplied;
 use std::ui::picture::Picture;
 
 const STRIDE = 40;
@@ -217,22 +219,25 @@ impl Renderer {
 			return kept;
 		}
 		let image = picture.image();
-		let width = image.width.into_usize();
-		let premultiplied = image.premultiplied();
-		let count = premultiplied.len;
-		if image.checked_len() is None
-			|| width == 0
-			|| width > self.most.min(65536)
-			|| image.height.into_usize() > self.most
-			|| count == 0
-		{
+		let (width, height) = (image.width, image.height);
+		if drawable(image) is None || width > self.most || height > self.most {
+			return Option<GlTexture>::none();
+		}
+		let pixels = premultiplied(image);
+		let count = pixels.len;
+		let area = width.checked_mul(height);
+		if width == 0 || height == 0 || width > 65536 || height > 65536 || area is None {
+			return Option<GlTexture>::none();
+		}
+		let needed = area.unwrap().checked_mul(4);
+		if needed is None || needed.unwrap() > count || count == 0 {
 			return Option<GlTexture>::none();
 		}
 		let made = GlTexture { name: 0 };
 		gles::generate_texture(&mut made);
 		self.bind(made);
 		sampled(gles::LINEAR);
-		gles::rgba_image(width, &premultiplied.data[0..count] as &const array_head(u8), count);
+		gles::rgba_image(width, height, &pixels.data[0..count] as &const array_head(u8), count);
 		self.textures.keep(picture.id, made);
 		Option<GlTexture>::some(made)
 	}

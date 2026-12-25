@@ -1,6 +1,10 @@
 use std::ui::fit::Fit;
 use std::ui::hex::hex;
-use std::ui::image::Image;
+use std::image::format::Format;
+use std::image::image::Image;
+use std::ui::image::argb;
+use std::ui::image::drawable;
+use std::ui::image::rgba;
 use std::ui::native::fitted::Fitted;
 use std::ui::native::rect::Rect;
 use std::ui::native::textures::Textures;
@@ -22,15 +26,15 @@ fn shown(rect: Rect) -> String {
 	"{number(rect.x)},{number(rect.y)} {number(rect.width)}x{number(rect.height)}"
 }
 
-fn placed(fit: Fit, within: Rect, width: u32, height: u32) {
+fn placed(fit: Fit, within: Rect, width: usize, height: usize) {
 	let fitted = Fitted::of(fit, within, width, height);
 	print(
 		"  {fit.css()} {width}x{height} in {shown(within)}: {shown(fitted.rect)} uv {shown(fitted.uv)}\n"
 	);
 }
 
-fn refused(what: str, width: u32, height: u32, bytes: usize) {
-	let made = Image::new(width, height, Vec<u8>::filled(0, bytes));
+fn refused(what: str, width: usize, height: usize, bytes: usize) {
+	let made = rgba(width, height, Vec<u8>::filled(0, bytes));
 	print("  {what}: {if made is Some { "made" } else { "refused" }}\n");
 }
 
@@ -71,28 +75,33 @@ fn main() {
 	refused("4097x1", 4097, 1, 16388);
 	refused("1x4097", 1, 4097, 16388);
 	refused("4294967295x4294967295", 4294967295, 4294967295, 4);
+	let grey = Image::from_bytes(2, 1, Format::GREY, Vec<u8>::filled(7, 2)).unwrap();
+	print("  a grey image is drawn: {drawable(&grey) is Some}\n");
+	print(
+		"  a 2x1 RGBA image is drawn as {drawable(&rgba(2, 1, Vec<u8>::filled(7, 8)).unwrap()).or(0)} bytes\n"
+	);
 
 	let words = Vec<u8>::new();
 	let argb: array(u8, 8) = [0x80, 1, 2, 3, 0xff, 4, 5, 6];
 	for at in 0..8 {
 		words.push(argb[at]);
 	}
-	let turned = Image::argb(2, 1, words).unwrap();
+	let turned = argb(2, 1, words).unwrap();
 	let line = String::new();
-	for at in 0..turned.pixels.len {
-		hex(&mut line, turned.pixels[at]);
+	for at in 0..turned.bytes.len {
+		hex(&mut line, turned.bytes[at]);
 	}
 	print("  ARGB words 80010203 ff040506 as RGBA: {line}\n");
-	print("  ARGB words of the wrong length: {Image::argb(2, 1, Vec<u8>::filled(0, 7)) is Some}\n");
+	print("  ARGB words of the wrong length: {argb(2, 1, Vec<u8>::filled(0, 7)) is Some}\n");
 
 	print("picture\n");
-	let first = Picture::new(Image::new(1, 1, Vec<u8>::filled(9, 4)).unwrap());
+	let first = Picture::new(rgba(1, 1, Vec<u8>::filled(9, 4)).unwrap());
 	let copied = first.copy();
-	let second = Picture::new(Image::new(1, 1, Vec<u8>::filled(9, 4)).unwrap());
+	let second = Picture::new(rgba(1, 1, Vec<u8>::filled(9, 4)).unwrap());
 	print("  a copy is the same picture: {first == copied}\n");
 	print("  the same pixels made again are not: {first == second}\n");
 	print(
-		"  a copy has the pixels: {*copied.image().pixels.try_index(0).unwrap()} {copied.image().width}x{copied.image().height}\n"
+		"  a copy has the pixels: {*copied.image().bytes.try_index(0).unwrap()} {copied.image().width}x{copied.image().height}\n"
 	);
 
 	print("textures\n");
@@ -108,7 +117,7 @@ fn main() {
 	print(
 		"  frame 2: first {textures.drawn(first.id).or(0)}, copy {textures.drawn(copied.id).or(0)}\n"
 	);
-	let third = Picture::new(Image::new(1, 1, Vec<u8>::filled(1, 4)).unwrap());
+	let third = Picture::new(rgba(1, 1, Vec<u8>::filled(1, 4)).unwrap());
 	print("  frame 2: a changed picture {textures.drawn(third.id) is Some}, uploaded as 33\n");
 	textures.keep(third.id, 33);
 	textures.sweep(&mut gone);

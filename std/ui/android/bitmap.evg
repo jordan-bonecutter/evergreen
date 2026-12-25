@@ -8,8 +8,9 @@ use std::jni::returned::Returned;
 use std::jni::returned::object;
 use std::jni::thrown::Thrown;
 use std::result::Result;
-use std::ui::image::Image;
+use std::image::image::Image;
 use std::ui::image::MOST_SIDE;
+use std::ui::image::argb;
 
 fn called(
 	on: &const Local<Any>,
@@ -24,20 +25,20 @@ fn called(
 	on.call(method.get(), &arguments)
 }
 
-fn side(bitmap: &const Local<Any>, name: str) -> Result<u32, Thrown>
+fn side(bitmap: &const Local<Any>, name: str) -> Result<usize, Thrown>
 	ensures result is Ok => (result as Ok) <= MOST_SIDE
 {
 	let returned = called(bitmap, name, "()I", Arguments::none());
 	if returned is Err {
-		return Result<u32, Thrown>::err(returned.error());
+		return Result<usize, Thrown>::err(returned.error());
 	}
 	let value = returned.get().int();
-	if value <= 0 || value > MOST_SIDE.into_i32() {
-		return Result<u32, Thrown>::err(Thrown {
+	if value <= 0 || value.into_isize() > MOST_SIDE.into_isize() {
+		return Result<usize, Thrown>::err(Thrown {
 			message: "a bitmap {value} pixels wide or high is not 1 to {MOST_SIDE}"
 		});
 	}
-	Result<u32, Thrown>::ok(value.into_u32())
+	Result<usize, Thrown>::ok(value.into_usize())
 }
 
 fn allocated(
@@ -120,7 +121,7 @@ fn read(env: &const Env, bitmap: &const Local<Any>) -> Result<Image, Thrown> {
 	if words is None {
 		return Result<Image, Thrown>::err(Thrown::because("ByteBuffer.array gave no byte array"));
 	}
-	Image::argb(across, down, words.get().copy().bytes).ok_or(
+	argb(across, down, words.get().copy().bytes).ok_or(
 		Thrown::because("the bitmap's pixels are not width by height")
 	)
 }
