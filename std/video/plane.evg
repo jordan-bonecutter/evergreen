@@ -1,0 +1,94 @@
+use std::jpeg::memory::store_sixteen;
+use std::jpeg::memory::store_word;
+use std::mem::block_at;
+use std::zlib::common::bytes::word;
+
+type Plane = struct {
+	width: usize;
+	height: usize;
+	samples: Vec(u8);
+} where {
+	fact shaped = self.samples.len == self.width * self.height
+		&& self.samples.len >= 1
+		&& self.width <= 65536
+		&& self.height <= 65536;
+};
+
+impl Plane {
+	fn new(width: usize, height: usize) -> Option(Plane)
+		ensures result is Some
+			=> (result as Some).width == width && (result as Some).height == height
+	{
+		let count = width.checked_mul(height);
+		if count is None || width > 65536 || height > 65536 || (count as Some) == 0 {
+			return Option(Plane)::None();
+		}
+		Option(Plane)::Some(Plane {
+			width: width,
+			height: height,
+			samples: Vec(u8)::filled(128, (count as Some)),
+		})
+	}
+
+	method& copy() -> Plane ensures result.width == self.width && result.height == self.height {
+		let copied = String { bytes: Vec(u8)::new() };
+		copied.push_str(self.bytes());
+		Plane { width: self.width, height: self.height, samples: copied.bytes }
+	}
+
+	method& bytes() -> str ensures result.len == self.samples.len {
+		str {
+			data: &self.samples.data[0..self.samples.len] as &array_head(u8),
+			len: self.samples.len,
+		}
+	}
+
+	method& at(x: usize, y: usize) -> usize
+		where x < self.width && y < self.height
+		ensures result < self.samples.len && self.samples.len - result >= self.width - x
+	{
+		y * self.width + x
+	}
+
+	method& row(y: usize, count: usize) -> str where y < self.height && count <= self.width {
+		if count == 0 {
+			return "";
+		}
+		let at = self.at(0, y);
+		self.bytes().slice(at, at + count)
+	}
+
+	mut method& put_row(y: usize, row: str) where y < self.height && row.len <= self.width {
+		if row.len == 0 {
+			return;
+		}
+		let at = self.at(0, y);
+		for x in 0..row.len {
+			self.samples[at + x] = row.data[x];
+		}
+	}
+
+	method& eight(x: usize, y: usize) -> u64
+		where x <= self.width && self.width - x >= 8 && y < self.height
+	{
+		word(self.bytes(), self.at(x, y))
+	}
+
+	method& sixteen(x: usize, y: usize) -> u8x16
+		where x <= self.width && self.width - x >= 16 && y < self.height
+	{
+		block_at(self.bytes(), self.at(x, y))
+	}
+
+	mut method& put_eight(x: usize, y: usize, value: u64)
+		where x <= self.width && self.width - x >= 8 && y < self.height
+	{
+		store_word(&mut self.samples, self.at(x, y), value);
+	}
+
+	mut method& put_sixteen(x: usize, y: usize, value: u8x16)
+		where x <= self.width && self.width - x >= 16 && y < self.height
+	{
+		store_sixteen(&mut self.samples, self.at(x, y), value);
+	}
+}

@@ -1,0 +1,186 @@
+use std::font::coverage::LARGEST;
+use std::font::floor::clamp;
+use std::font::floor::floor;
+use std::font::refill::refill;
+
+const SAMPLES: usize = 16;
+
+type Edge = struct {
+	top: f32;
+	bottom: f32;
+	x: f32;
+	slope: f32;
+	rise: i32;
+	shape: usize;
+};
+
+type Crossing = struct {
+	x: f32;
+	rise: i32;
+	shape: usize;
+};
+
+type Nonzero = struct {
+	width: usize;
+	height: usize;
+	shapes: usize;
+	edges: Vec<Edge>;
+	near: Vec<Edge>;
+	crossings: Vec<Crossing>;
+	windings: Vec<i32>;
+	cells: Vec<f32>;
+} where {
+	fact held = self.width <= LARGEST && self.height <= LARGEST;
+};
+
+impl Nonzero {
+	fn new() -> Self {
+		Self {
+			width: 0,
+			height: 0,
+			shapes: 0,
+			edges: Vec<Edge>::new(),
+			near: Vec<Edge>::new(),
+			crossings: Vec<Crossing>::new(),
+			windings: Vec<i32>::new(),
+			cells: Vec<f32>::new(),
+		}
+	}
+
+	mut method& reset(width: usize, height: usize) -> bool {
+		if width > LARGEST || height > LARGEST {
+			return false;
+		}
+		update self.held with {} by {
+			self.width = width;
+			self.height = height;
+		}
+		self.shapes = 0;
+		self.edges.clear();
+		refill<f32>(&mut self.cells, 0.0, width * height);
+		true
+	}
+
+	mut method& shape() {
+		self.shapes += 1;
+	}
+
+	mut method& edge(x0: f32, y0: f32, x1: f32, y1: f32) {
+		if y0 == y1 {
+			return;
+		}
+		let downward = y0 < y1;
+		self.edges.push(Edge {
+			top: y0.min(y1),
+			bottom: y0.max(y1),
+			x: if downward { x0 } else { x1 },
+			slope: (x1 - x0) / (y1 - y0),
+			rise: if downward { 1 } else { -1 },
+			shape: self.shapes,
+		});
+	}
+
+	mut method& fill() {
+		refill<f32>(&mut self.cells, 0.0, self.width * self.height);
+		refill<i32>(&mut self.windings, 0, self.shapes + 1);
+		for row in 0..self.height {
+			let low = row.into_f32();
+			self.near.clear();
+			for edge in self.edges.iter() {
+				if edge.top < low + 1.0 && edge.bottom > low {
+					self.near.push(*edge);
+				}
+			}
+			for sample in 0..SAMPLES {
+				self.sweep(row, low + (sample.into_f32() + 0.5) / SAMPLES.into_f32());
+			}
+		}
+	}
+
+	mut method& sweep(row: usize, y: f32) {
+		self.crossings.clear();
+		for edge in self.near.iter() {
+			if edge.top <= y && y < edge.bottom {
+				let crossing = Crossing {
+					x: edge.x + (y - edge.top) * edge.slope,
+					rise: edge.rise,
+					shape: edge.shape,
+				};
+				let at = self.crossings.len;
+				self.crossings.push(crossing);
+				while at > 0 && at < self.crossings.len && self.crossings[at - 1].x > crossing.x {
+					self.crossings[at] = self.crossings[at - 1];
+					at -= 1;
+				}
+				if at < self.crossings.len {
+					self.crossings[at] = crossing;
+				}
+			}
+		}
+		let inside: usize = 0;
+		let start: f32 = 0.0;
+		for at in 0..self.crossings.len {
+			let crossing = self.crossings[at];
+			if crossing.shape >= self.windings.len {
+				continue;
+			}
+			let was = self.windings[crossing.shape];
+			let now = was + crossing.rise;
+			self.windings[crossing.shape] = now;
+			if was == 0 && now != 0 {
+				if inside == 0 {
+					start = crossing.x;
+				}
+				inside += 1;
+			} else if was != 0 && now == 0 && inside > 0 {
+				inside -= 1;
+				if inside == 0 {
+					self.span(row, start, crossing.x);
+				}
+			}
+		}
+		for at in 0..self.crossings.len {
+			let shape = self.crossings[at].shape;
+			if shape < self.windings.len {
+				self.windings[shape] = 0;
+			}
+		}
+	}
+
+	mut method& span(row: usize, from: f32, to: f32) {
+		let wide = self.width.into_f32();
+		let left = clamp(from, 0.0, wide);
+		let right = clamp(to, 0.0, wide);
+		if right <= left {
+			return;
+		}
+		let weight = 1.0 / SAMPLES.into_f32();
+		let first = floor(left).into_usize_trunc();
+		let last = floor(right).into_usize_trunc();
+		let base = row * self.width;
+		if base > self.cells.len || self.cells.len - base < self.width || first >= self.width {
+			return;
+		}
+		if first == last {
+			self.cells[base + first] += (right - left) * weight;
+			return;
+		}
+		self.cells[base + first] += (first.into_f32() + 1.0 - left) * weight;
+		for column in first + 1..last.min(self.width) {
+			self.cells[base + column] += weight;
+		}
+		if last < self.width {
+			self.cells[base + last] += (right - last.into_f32()) * weight;
+		}
+	}
+
+	method& alpha(y: usize, into: &mut array_head(u8, n: ideal count), count: usize) {
+		let row = y * self.width;
+		if y >= self.height || row > self.cells.len || self.cells.len - row < self.width {
+			return;
+		}
+		for x in 0..count.min(self.width) {
+			into[x] = (self.cells[row + x].min(1.0) * 255.0 + 0.5).into_u8_trunc();
+		}
+	}
+}

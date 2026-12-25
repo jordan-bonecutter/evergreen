@@ -90,6 +90,38 @@ ideal fn integers(T: type, a: Integer, b: Integer) -> fn {
 		} else {
 			tally.row("into", x.into_u64(), p.into_u64());
 		}
+		flipped(T, other_sign(T))(tally, x, p);
+	}
+}
+
+ideal fn other_sign(T: type) -> type {
+	if T::MIN < 0 {
+		if size_of(T) == 1 {
+			return u8;
+		}
+		if size_of(T) == 2 {
+			return u16;
+		}
+		if size_of(T) == 4 {
+			return u32;
+		}
+		return u64;
+	}
+	if size_of(T) == 1 {
+		return i8;
+	}
+	if size_of(T) == 2 {
+		return i16;
+	}
+	if size_of(T) == 4 {
+		return i32;
+	}
+	i64
+}
+
+ideal fn flipped(T: type, F: type) -> fn {
+	fn(tally: &mut Tally, x: T, p: T) {
+		tally.row("bits", F::cast(u64)(T::bits(F)(x)), F::cast(u64)(T::bits(F)(p)));
 	}
 }
 
@@ -201,6 +233,7 @@ ideal fn vectors(xl: Integer, xh: Integer, yl: Integer, yh: Integer) -> fn {
 		halves(tally, "or", ah | bh, ph | qh);
 		halves(tally, "xor", ah ^ bh, ph ^ qh);
 		halves(tally, "byte_sums", byte_sums(a), byte_sums(p));
+		halves(tally, "byte_distances", byte_distances(a, b), byte_distances(p, q));
 		words(tally, "widen_low", widen_low(a), widen_low(p));
 		words(tally, "widen_high", widen_high(a), widen_high(p));
 		pairs(tally, "pair_products", pair_products(aw, bw), pair_products(pw, qw));
@@ -413,6 +446,18 @@ fn wide(tally: &mut Tally) {
 			"byte_sums",
 			wide_lanes::wide_byte_sums(a).high_half(),
 			wide_lanes::wide_byte_sums(p).high_half(),
+		);
+		halves(
+			tally,
+			"byte_distances",
+			wide_lanes::wide_byte_distances(a, b).low_half(),
+			wide_lanes::wide_byte_distances(p, q).low_half(),
+		);
+		halves(
+			tally,
+			"byte_distances",
+			wide_lanes::wide_byte_distances(a, b).high_half(),
+			wide_lanes::wide_byte_distances(p, q).high_half(),
 		);
 		words(
 			tally,

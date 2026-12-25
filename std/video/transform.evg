@@ -1,0 +1,85 @@
+use machine::lanes::*;
+use std::jpeg::idct::Rows;
+use std::jpeg::idct::joined;
+use std::jpeg::idct::pass;
+use std::jpeg::idct::transposed;
+use std::jpeg::memory::load_row;
+use std::video::plane::Plane;
+
+fn inverse(coefficients: &array(i16, 64)) -> Rows {
+	let input = Rows {
+		r0: load_row(coefficients, 0),
+		r1: load_row(coefficients, 8),
+		r2: load_row(coefficients, 16),
+		r3: load_row(coefficients, 24),
+		r4: load_row(coefficients, 32),
+		r5: load_row(coefficients, 40),
+		r6: load_row(coefficients, 48),
+		r7: load_row(coefficients, 56),
+	};
+	let column_half = u32x4::splat(1024);
+	let work = transposed(
+		joined(pass(input, column_half, 11, true), pass(input, column_half, 11, false))
+	);
+	let row_half = u32x4::splat(131072);
+	transposed(joined(pass(work, row_half, 18, true), pass(work, row_half, 18, false)))
+}
+
+fn clamped(row: u16x8) -> u64 {
+	narrow_words_unsigned(row, row).low_half()
+}
+
+fn added(plane: &Plane, x: usize, y: usize, row: u16x8) -> u64
+	where x <= plane.width && plane.width - x >= 8 && y < plane.height
+{
+	clamped(widen_low(u8x16::halves(plane.eight(x, y), 0)) + row)
+}
+
+fn put_rows(plane: &mut Plane, x: usize, y: usize, rows: &Rows)
+	where x <= plane.width && plane.width - x >= 8 && y <= plane.height && plane.height - y >= 8
+{
+	plane.put_eight(x, y, clamped(rows.r0));
+	plane.put_eight(x, y + 1, clamped(rows.r1));
+	plane.put_eight(x, y + 2, clamped(rows.r2));
+	plane.put_eight(x, y + 3, clamped(rows.r3));
+	plane.put_eight(x, y + 4, clamped(rows.r4));
+	plane.put_eight(x, y + 5, clamped(rows.r5));
+	plane.put_eight(x, y + 6, clamped(rows.r6));
+	plane.put_eight(x, y + 7, clamped(rows.r7));
+}
+
+fn add_rows(plane: &mut Plane, x: usize, y: usize, rows: &Rows)
+	where x <= plane.width && plane.width - x >= 8 && y <= plane.height && plane.height - y >= 8
+{
+	plane.put_eight(x, y, added(plane, x, y, rows.r0));
+	plane.put_eight(x, y + 1, added(plane, x, y + 1, rows.r1));
+	plane.put_eight(x, y + 2, added(plane, x, y + 2, rows.r2));
+	plane.put_eight(x, y + 3, added(plane, x, y + 3, rows.r3));
+	plane.put_eight(x, y + 4, added(plane, x, y + 4, rows.r4));
+	plane.put_eight(x, y + 5, added(plane, x, y + 5, rows.r5));
+	plane.put_eight(x, y + 6, added(plane, x, y + 6, rows.r6));
+	plane.put_eight(x, y + 7, added(plane, x, y + 7, rows.r7));
+}
+
+fn flat(dc: i16) -> Rows {
+	let value = u16x8::splat(((dc.into_i32() + 4) >> 3).into_u16_trunc());
+	Rows { r0: value, r1: value, r2: value, r3: value, r4: value, r5: value, r6: value, r7: value }
+}
+
+fn reconstruct(
+	plane: &mut Plane,
+	x: usize,
+	y: usize,
+	coefficients: &array(i16, 64),
+	last: usize,
+	intra: bool,
+)
+	where x <= plane.width && plane.width - x >= 8 && y <= plane.height && plane.height - y >= 8
+{
+	let rows = if last == 0 { flat(coefficients[0]) } else { inverse(coefficients) };
+	if intra {
+		put_rows(plane, x, y, &rows);
+	} else {
+		add_rows(plane, x, y, &rows);
+	}
+}

@@ -1,0 +1,259 @@
+use std::mem::block_at;
+use std::video::mean::half;
+use std::video::mean::mean4;
+use std::video::plane::Plane;
+use std::video::vector::Vector;
+
+fn wide(from: &Plane, x: usize, y: usize, across: bool, down: bool) -> u8x16
+	where x < from.width
+		&& from.width - x >= 16 + across.into_usize()
+		&& y < from.height
+		&& from.height - y >= 1 + down.into_usize()
+{
+	let here = from.sixteen(x, y);
+	if across && down {
+		mean4(here, from.sixteen(x + 1, y), from.sixteen(x, y + 1), from.sixteen(x + 1, y + 1))
+	} else if across {
+		half(here, from.sixteen(x + 1, y))
+	} else if down {
+		half(here, from.sixteen(x, y + 1))
+	} else {
+		here
+	}
+}
+
+fn eight(from: &Plane, x: usize, y: usize) -> u8x16
+	where x < from.width && from.width - x >= 8 && y < from.height
+{
+	u8x16::halves(from.eight(x, y), 0)
+}
+
+fn narrow(from: &Plane, x: usize, y: usize, across: bool, down: bool) -> u64
+	where x < from.width
+		&& from.width - x >= 8 + across.into_usize()
+		&& y < from.height
+		&& from.height - y >= 1 + down.into_usize()
+{
+	let here = eight(from, x, y);
+	let mixed = if across && down {
+		mean4(here, eight(from, x + 1, y), eight(from, x, y + 1), eight(from, x + 1, y + 1))
+	} else if across {
+		half(here, eight(from, x + 1, y))
+	} else if down {
+		half(here, eight(from, x, y + 1))
+	} else {
+		here
+	};
+	mixed.low_half()
+}
+
+fn clamped_index(at: i64, size: usize) -> usize where 1 <= size && size <= 65536 ensures result < size {
+	if at < 0 {
+		return 0;
+	}
+	if at >= size.into_i64() {
+		return size - 1;
+	}
+	at.into_usize()
+}
+
+fn sample(from: &Plane, x: i64, y: i64) -> u32 {
+	if from.width == 0 || from.height == 0 {
+		return 128;
+	}
+	let column = clamped_index(x, from.width);
+	let row = clamped_index(y, from.height);
+	from.samples[from.at(column, row)].into_u32()
+}
+
+fn predict_edge(
+	from: &Plane,
+	to: &mut Plane,
+	x: usize,
+	y: usize,
+	size: usize,
+	left: i64,
+	top: i64,
+	across: bool,
+	down: bool,
+	blend: bool,
+)
+	where x <= to.width
+		&& to.width - x >= size
+		&& y <= to.height
+		&& to.height - y >= size
+		&& size <= 16
+{
+	let right = across.into_i64();
+	let lower = down.into_i64();
+	for row in 0..size {
+		let line = top + row.into_i64();
+		for column in 0..size {
+			let place = left + column.into_i64();
+			let total = sample(from, place, line)
+				+ sample(from, place + right, line)
+				+ sample(from, place, line + lower)
+				+ sample(from, place + right, line + lower);
+			let made = (total + 2) >> 2;
+			let at = to.at(x + column, y + row);
+			if blend {
+				made = (made + to.samples[at].into_u32() + 1) >> 1;
+			}
+			to.samples[at] = made.into_u8_trunc();
+		}
+	}
+}
+
+fn predict(
+	from: &Plane,
+	to: &mut Plane,
+	x: usize,
+	y: usize,
+	size: usize,
+	motion: Vector,
+	blend: bool,
+)
+	where (size == 8 || size == 16)
+		&& x <= to.width
+		&& to.width - x >= size
+		&& y <= to.height
+		&& to.height - y >= size
+{
+	let across = motion.x & 1 == 1;
+	let down = motion.y & 1 == 1;
+	let left = x.into_i64() + (motion.x >> 1).into_i64();
+	let top = y.into_i64() + (motion.y >> 1).into_i64();
+	let wanted = size + across.into_usize();
+	let tall = 1 + down.into_usize();
+	if left < 0 || top < 0 || left > from.width.into_i64() || top > from.height.into_i64() {
+		predict_edge(from, to, x, y, size, left, top, across, down, blend);
+		return;
+	}
+	let column = left.into_usize();
+	let row = top.into_usize();
+	if column >= from.width
+		|| from.width - column < wanted
+		|| row >= from.height
+		|| from.height - row < size - 1 + tall
+	{
+		predict_edge(from, to, x, y, size, left, top, across, down, blend);
+	} else if size == 16 {
+		predict_wide(from, to, x, y, column, row, across, down, blend);
+	} else {
+		predict_narrow(from, to, x, y, column, row, across, down, blend);
+	}
+}
+
+fn predict_wide(
+	from: &Plane,
+	to: &mut Plane,
+	x: usize,
+	y: usize,
+	left: usize,
+	top: usize,
+	across: bool,
+	down: bool,
+	blend: bool,
+)
+	where x <= to.width
+		&& to.width - x >= 16
+		&& y <= to.height
+		&& to.height - y >= 16
+		&& left < from.width
+		&& from.width - left >= 16 + across.into_usize()
+		&& top < from.height
+		&& from.height - top >= 16 + down.into_usize()
+{
+	if blend {
+		for row in 0..16 {
+			to.put_sixteen(
+				x,
+				y + row,
+				half(wide(from, left, top + row, across, down), to.sixteen(x, y + row)),
+			);
+		}
+	} else if across && down {
+		for row in 0..16 {
+			to.put_sixteen(x, y + row, wide(from, left, top + row, true, true));
+		}
+	} else if across {
+		let source = from.bytes();
+		for row in 0..16 {
+			let at = from.at(left, top + row);
+			to.put_sixteen(x, y + row, half(block_at(source, at), block_at(source, at + 1)));
+		}
+	} else if down {
+		let source = from.bytes();
+		let above = block_at(source, from.at(left, top));
+		for row in 0..16 {
+			let below = block_at(source, from.at(left, top + row + 1));
+			to.put_sixteen(x, y + row, half(above, below));
+			above = below;
+		}
+	} else {
+		let source = from.bytes();
+		for row in 0..16 {
+			to.put_sixteen(x, y + row, block_at(source, from.at(left, top + row)));
+		}
+	}
+}
+
+fn predict_narrow(
+	from: &Plane,
+	to: &mut Plane,
+	x: usize,
+	y: usize,
+	left: usize,
+	top: usize,
+	across: bool,
+	down: bool,
+	blend: bool,
+)
+	where x <= to.width
+		&& to.width - x >= 8
+		&& y <= to.height
+		&& to.height - y >= 8
+		&& left < from.width
+		&& from.width - left >= 8 + across.into_usize()
+		&& top < from.height
+		&& from.height - top >= 8 + down.into_usize()
+{
+	if blend || (across && down) {
+		for row in 0..8 {
+			let made = narrow(from, left, top + row, across, down);
+			if blend {
+				made = half(
+					u8x16::halves(made, 0),
+					u8x16::halves(to.eight(x, y + row), 0),
+				).low_half();
+			}
+			to.put_eight(x, y + row, made);
+		}
+	} else if across {
+		for row in 0..8 {
+			to.put_eight(
+				x,
+				y + row,
+				half(
+					u8x16::halves(from.eight(left, top + row), 0),
+					u8x16::halves(from.eight(left + 1, top + row), 0),
+				).low_half(),
+			);
+		}
+	} else if down {
+		for row in 0..8 {
+			to.put_eight(
+				x,
+				y + row,
+				half(
+					u8x16::halves(from.eight(left, top + row), 0),
+					u8x16::halves(from.eight(left, top + row + 1), 0),
+				).low_half(),
+			);
+		}
+	} else {
+		for row in 0..8 {
+			to.put_eight(x, y + row, from.eight(left, top + row));
+		}
+	}
+}

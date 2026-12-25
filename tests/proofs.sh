@@ -4,8 +4,11 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 out=build/proofs
 rm -rf "$out"
 mkdir -p "$out"
+export EVG_CACHE="$PWD/$out/cache"
 cp "${EVG:-build/stage2}" "$out/fresh"
 cp "${EVG:-build/stage2}" "$out/shared"
+printf f >> "$out/fresh"
+printf s >> "$out/shared"
 fresh() {
 	"$out/fresh" --root . "$@"
 }
@@ -15,7 +18,7 @@ shared() {
 failed=0
 for source in tests/*.evg; do
 	name=$(basename "$source" .evg)
-	rm -f "$out/fresh.proofs"
+	rm -f "$out"/cache/fresh-*.proofs
 	fresh "$source" -o "$out/cold"
 	fresh "$source" -o "$out/warm"
 	shared "$source" -o "$out/mixed"
@@ -33,7 +36,7 @@ for source in tests/reject/*.evg; do
 done
 for case in tests/proofs/*/; do
 	name=$(basename "$case")
-	rm -f "$out/fresh.proofs"
+	rm -f "$out"/cache/fresh-*.proofs
 	cp "$case/a.evg" "$out/case.evg"
 	if ! fresh "$out/case.evg" -o "$out/case" || [ "$("$out/case")" != ok ]; then
 		echo "FAIL proofs/$name: the first program is refused"
@@ -44,14 +47,14 @@ for case in tests/proofs/*/; do
 		echo "FAIL proofs/$name: a stale proof accepted the changed program"
 		failed=1
 	fi
-	rm -f "$out/fresh.proofs"
+	rm -f "$out"/cache/fresh-*.proofs
 	fresh "$out/case.evg" -o "$out/case" > "$out/cold.err" 2>&1
 	if ! cmp -s "$out/warm.err" "$out/cold.err"; then
 		echo "FAIL proofs/$name: a remembered proof changed the error"
 		failed=1
 	fi
 done
-rm -f "$out/fresh.proofs"
+rm -f "$out"/cache/fresh-*.proofs
 for part in first second first; do
 	cp "tests/proofs/tied_instance_$part.evg" "$out/case.evg"
 	if fresh "$out/case.evg" -o "$out/case" > "$out/warm.err" 2>&1; then
@@ -60,34 +63,35 @@ for part in first second first; do
 	fi
 done
 held() {
-	od -An -t u8 -j 24 -N 8 "$out/fresh.proofs" | tr -d ' '
+	od -An -t u8 -j 24 -N 8 "$out"/cache/fresh-*.proofs | tr -d ' '
 }
 for first in first second; do
 	second=$([ "$first" = first ] && echo second || echo first)
-	rm -f "$out/fresh.proofs"
+	rm -f "$out"/cache/fresh-*.proofs
 	cp "tests/proofs/order_$first.evg" "$out/case.evg"
 	fresh "$out/case.evg" -o "$out/case" && "$out/case" > "$out/first.out"
 	before=$(held)
 	cp "tests/proofs/order_$second.evg" "$out/case.evg"
 	fresh "$out/case.evg" -o "$out/case" && "$out/case" > "$out/warm.out"
 	after=$(held)
-	rm -f "$out/fresh.proofs"
+	rm -f "$out"/cache/fresh-*.proofs
 	fresh "$out/case.evg" -o "$out/case" && "$out/case" > "$out/cold.out"
 	if [ "$before" != "$after" ] || [ "$(held)" != "$before" ] || ! cmp -s "$out/first.out" "$out/warm.out" || ! cmp -s "$out/first.out" "$out/cold.out"; then
 		echo "FAIL proofs/order: verifying the same routines in another order changed a key or an outcome ($before $after $(held))"
 		failed=1
 	fi
 done
-rm -f "$out/fresh.proofs"
+rm -f "$out"/cache/fresh-*.proofs
 fresh examples/hello.evg -o "$out/cold"
 for damage in empty short noise flipped; do
-	rm -f "$out/fresh.proofs"
+	rm -f "$out"/cache/fresh-*.proofs
 	fresh examples/hello.evg -o "$out/warm"
+	pf=$(echo "$out"/cache/fresh-*.proofs)
 	case $damage in
-	empty) : > "$out/fresh.proofs" ;;
-	short) head -c 100 "$out/fresh.proofs" > "$out/cut" && mv "$out/cut" "$out/fresh.proofs" ;;
-	noise) head -c 4128 /dev/urandom > "$out/fresh.proofs" ;;
-	flipped) printf '\377' | dd of="$out/fresh.proofs" bs=1 seek=1000 conv=notrunc status=none ;;
+	empty) : > "$pf" ;;
+	short) head -c 100 "$pf" > "$out/cut" && mv "$out/cut" "$pf" ;;
+	noise) head -c 4128 /dev/urandom > "$pf" ;;
+	flipped) printf '\377' | dd of="$pf" bs=1 seek=1000 conv=notrunc status=none ;;
 	esac
 	fresh examples/hello.evg -o "$out/damaged"
 	fresh examples/hello.evg -o "$out/warm"
@@ -97,7 +101,7 @@ for damage in empty short noise flipped; do
 	fi
 done
 fresh examples/hello.evg --machine wasm32 --platform wasm32-wasi -o "$out/warm"
-rm -f "$out/fresh.proofs"
+rm -f "$out"/cache/fresh-*.proofs
 fresh examples/hello.evg --machine wasm32 --platform wasm32-wasi -o "$out/cold"
 if ! cmp -s "$out/cold" "$out/warm"; then
 	echo "FAIL proofs/machine: another machine's proofs changed the output"
@@ -110,7 +114,7 @@ library() {
 	cp -r core std machines platforms "$out/root"
 	sed -i "$before" "$out/root/$file"
 	cp "$out/root/$file" "$out/stated"
-	rm -f "$out/fresh.proofs"
+	rm -f "$out"/cache/fresh-*.proofs
 	if ! "$out/fresh" --root "$out/root" "tests/proofs/$name.evg" -o "$out/case" || [ "$("$out/case")" != ok ]; then
 		echo "FAIL proofs/$name: the program is refused"
 		failed=1
@@ -120,7 +124,7 @@ library() {
 		echo "FAIL proofs/$name: a stale proof outlived a change to $file"
 		failed=1
 	fi
-	rm -f "$out/fresh.proofs"
+	rm -f "$out"/cache/fresh-*.proofs
 	"$out/fresh" --root "$out/root" "tests/proofs/$name.evg" -o "$out/case" > "$out/cold.err" 2>&1
 	if ! cmp -s "$out/warm.err" "$out/cold.err"; then
 		echo "FAIL proofs/$name: a remembered proof changed the error"
@@ -131,12 +135,12 @@ library op machines/x86_64/unsigned.evg 's/=> result == self + other$/=> result 
 library op_where machines/x86_64/unsigned.evg '/method div(/,/= register_op(/s/where other != 0/where other > 1/' '/method div(/,/= register_op(/{/ensures /d;/by {trustme}/d}'
 library float machines/x86_64/float.evg '/method sqrt()/,/= register_op(/s/self >= 1.0 => (result >= 1.0 \&\& result <= self)/self >= 1.0 => (result >= 0.0 \&\& result <= self)/'
 library option std/option.evg '/method unwrap()/s/ensures self is Some \&\& result == (old(self) as Some)/ensures self is Some/'
-rm -f "$out/fresh.proofs"
+rm -f "$out"/cache/fresh-*.proofs
 fresh examples/hello.evg -o "$out/cold"
-head -c 24 "$out/fresh.proofs" > "$out/before"
+head -c 24 "$out"/cache/fresh-*.proofs > "$out/before"
 printf x >> "$out/fresh"
 fresh examples/hello.evg -o "$out/warm"
-head -c 24 "$out/fresh.proofs" > "$out/after"
+head -c 24 "$out"/cache/fresh-*.proofs > "$out/after"
 if cmp -s "$out/before" "$out/after" || ! cmp -s "$out/cold" "$out/warm"; then
 	echo "FAIL proofs/compiler: another compiler trusted this one's proofs"
 	failed=1

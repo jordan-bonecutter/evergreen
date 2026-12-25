@@ -28,6 +28,30 @@ fn argument(index: usize) -> Option(str) {
 	Option(str)::Some(all.data[index].text())
 }
 
+fn environment() -> Slice<Ended> by {trustme} {
+	let words = stack_start() as &const array_head(usize);
+	let start = words[0] + 2;
+	let count: usize = 0;
+	while words[start + count] != 0 {
+		count += 1;
+	}
+	Slice<Ended> { data: &words[start] as &const array_head(Ended), len: count }
+}
+
+fn variable(name: str) -> Option(str) {
+	let prefix = "{name}=";
+	let wanted = prefix.as_str();
+	let all = environment();
+	for i in 0..all.len {
+		let entry = all.data[i].text();
+		if entry.starts_with(wanted) {
+			return Option(str)::Some(entry.after(wanted.len));
+		}
+	}
+	Option(str)::None()
+}
+
+
 fn storage() -> &mut array(usize, 64) = register_op(runtime);
 
 fn raw_read(
@@ -64,6 +88,21 @@ fn open(path: &const array_head(u8, n: ideal len), len: usize, flags: isize, mod
 	by {trustme}
 {
 	raw_open(path as usize, flags, mode)
+}
+
+fn raw_make_directory(path: usize, mode: isize) -> isize
+	= register_op(
+		mov_ri(RDI, HERE) ++ system_call(258),
+		operands: [RSI, RDX],
+		result: RAX,
+		clobbers: [RCX, R11, RDI],
+	);
+
+fn make_directory(path: &const array_head(u8, n: ideal len), len: usize, mode: isize) -> isize
+	where 1 <= len && path[len - 1] == 0
+	by {trustme}
+{
+	raw_make_directory(path as usize, mode)
 }
 
 fn raw_read_link(path: usize, buffer: usize, count: usize) -> isize

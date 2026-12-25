@@ -104,15 +104,20 @@ fn replacement(delta: Option<u16>, substitutes: str, glyph: usize, index: usize)
 	try_word(substitutes, 2 * index)
 }
 
-fn put(step: &mut Vec<u16>, glyph: usize, replaced: Option<u16>) {
+fn put(step: &mut Vec<u16>, glyph: usize, replaced: Option<u16>)
+	where step.len <= 65536
+	ensures step.len == old(step.len)
+{
 	let kept = replaced is Some && replaced.get().into_usize() < step.len;
-	let place = step.try_index(glyph);
-	if place is Some {
-		*place.unwrap() = if kept { replaced.unwrap() } else { glyph.into_u16_trunc() };
+	if glyph < step.len {
+		step[glyph] = if kept { replaced.unwrap() } else { glyph.into_u16() };
 	}
 }
 
-fn single(table: str, step: &mut Vec<u16>, budget: &mut Budget) -> bool {
+fn single(table: str, step: &mut Vec<u16>, budget: &mut Budget) -> bool
+	where step.len <= 65536
+	ensures step.len == old(step.len)
+{
 	let format = try_word(table, 0).or(0);
 	let coverage = offset(table, 2);
 	let value = try_word(table, 4);
@@ -159,13 +164,16 @@ fn extended(wrapper: str) -> Option<str> {
 	wrapper.try_after(at.unwrap().into_usize())
 }
 
-fn applied(lookup: str, kind: u16, step: &mut Vec<u16>, budget: &mut Budget) -> bool {
+fn applied(lookup: str, kind: u16, step: &mut Vec<u16>, budget: &mut Budget) -> bool
+	where step.len <= 65536
+	ensures step.len == old(step.len)
+{
 	let count = try_word(lookup, 4).or(0).into_usize();
 	if lookup.len < 6 || !budget.spend(step.len + count) {
 		return false;
 	}
 	for glyph in 0..step.len {
-		step[glyph] = glyph.into_u16_trunc();
+		step[glyph] = glyph.into_u16();
 	}
 	for back in 0..count {
 		let table = offset(lookup, 6 + 2 * (count - 1 - back));
@@ -215,12 +223,16 @@ impl Substitution {
 		if found is None || !found.get().iter().any(fn(used: &bool) -> bool { *used }) {
 			return Option<Substitution>::None();
 		}
+		if glyphs > 65536 {
+			return Option<Substitution>::None();
+		}
 		let chosen = Vec<u16>::with_capacity(glyphs);
 		let step = Vec<u16>::filled(0, glyphs);
 		for glyph in 0..glyphs {
-			chosen.push(glyph.into_u16_trunc());
+			chosen.push(glyph.into_u16());
 		}
 		let used = found.unwrap();
+		fact sized = step.len <= 65536;
 		for lookup in 0..used.len {
 			if !used[lookup] {
 				continue;

@@ -4,6 +4,7 @@ use platform::system::exit;
 use std::env::argument;
 use std::fs::is_directory;
 use std::fs::is_file;
+use std::str::hex_value;
 
 type Options = struct {
 	input: str;
@@ -16,6 +17,7 @@ type Options = struct {
 	inputs: Vec(str);
 	check: bool;
 	stamp: bool;
+	stamp_id: str;
 	compiler: str;
 };
 
@@ -32,6 +34,7 @@ impl Options {
 			inputs: Vec(str)::new(),
 			check: false,
 			stamp: false,
+			stamp_id: "",
 			compiler: argument(0).unwrap(),
 		};
 		let index: usize = 1;
@@ -40,7 +43,7 @@ impl Options {
 		}
 		if options.input.len == 0 {
 			stop(
-				"usage: evergreen <file.evg | directory> [-o out] [--machine m] [--platform p] [--root dir] [--folds] [--library] [--check] [--stamp]\n       evergreen fmt [--check] [file.evg...]\n       evergreen mod init"
+				"usage: evergreen <file.evg | directory> [-o out] [--machine m] [--platform p] [--root dir] [--folds] [--library] [--check] [--stamp [commit]]\n       evergreen fmt [--check] [file.evg...]\n       evergreen mod init"
 			);
 		}
 		if is_directory(options.input) {
@@ -65,6 +68,11 @@ impl Options {
 		}
 		if word == "--stamp" {
 			self.stamp = true;
+			let given = argument(index + 1);
+			if given.is_some() && is_commit(given.unwrap()) {
+				self.stamp_id = given.unwrap();
+				return 2;
+			}
 			return 1;
 		}
 		if word == "-o" {
@@ -113,4 +121,16 @@ fn default_home() -> str {
 		directory = parent(directory);
 	}
 	if directory.len == 0 { "." } else { directory }
+}
+
+fn is_commit(word: str) -> bool {
+	if word.len != 32 {
+		return false;
+	}
+	for i in 0..word.len {
+		if hex_value(word[i]).is_none() {
+			return false;
+		}
+	}
+	true
 }

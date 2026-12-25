@@ -31,6 +31,8 @@ type Encoder = struct {
 	steps: Vec(Vec(u16));
 	luma: Quantizer;
 	chroma: Quantizer;
+} where {
+	fact few = 1 <= self.components && self.components <= 3;
 };
 
 fn scaled_table(base: str, quality: usize) -> Vec(u16) where quality >= 1 && quality <= 100 {
@@ -67,7 +69,7 @@ fn standard(which: usize) -> Codes {
 }
 
 impl Encoder {
-	method& components() -> usize {
+	method& components() -> usize ensures 1 <= result && result <= 3 {
 		self.components
 	}
 
@@ -241,49 +243,54 @@ impl Encoder {
 		coder.flush_run(table);
 	}
 
-	method& tables(coder: &mut Coder, stage: &Stage) -> String {
+	method& tables(coder: &mut Coder, stage: &Stage) -> Option(String) {
 		let markers = String::new();
 		if stage.is_dc() && stage.refines() {
-			return markers;
+			return Option(String)::Some(markers);
 		}
 		let first: usize = if stage.all { 0 } else { stage.component.min(1) };
 		let last = if stage.all { self.components().min(2) - 1 } else { first };
 		let ac = !stage.is_dc();
+		fact paired = last <= 1;
 		for table in first..last + 1 {
 			let counts = if table == 0 { &coder.luma } else { &coder.chroma };
-			let spec = optimal(&counts.of(!ac));
+			let optimised = optimal(&counts.of(!ac));
+			if optimised.is_none() {
+				return Option(String)::None();
+			}
+			let spec = optimised.unwrap();
 			*coder.tables.try_index((2 * table + ac.into_usize()) & 3).unwrap() = Codes::of(
 				spec.as_str()
 			);
 			let payload = String::new();
-			payload.push((ac.into_usize() << 4 | table).into_u8_trunc());
+			payload.push((ac.into_usize() * 16 + table).into_u8());
 			payload.push_str(spec.as_str());
 			put_marker(&mut markers, 0xc4, payload.as_str());
 		}
-		markers
+		Option(String)::Some(markers)
 	}
 
 	method& start_of_scan(stage: &Stage) -> String {
 		let scan = String::new();
 		let count = if stage.all { self.components() } else { 1 };
-		scan.push(count.into_u8_trunc());
+		scan.push(count.into_u8());
 		for at in 0..count {
 			let component = if stage.all { at } else { stage.component };
 			let table = component.min(1).into_u8();
-			scan.push(component.into_u8_trunc() + 1);
+			scan.push(component.into_u8() + 1);
 			scan.push(
 				if !stage.is_dc() { table } else if stage.refines() { 0 } else { table << 4 }
 			);
 		}
-		scan.push(stage.start.into_u8_trunc());
-		scan.push(stage.end.into_u8_trunc());
-		scan.push(((stage.high << 4) | stage.low).into_u8_trunc());
+		scan.push(stage.start.into_u8());
+		scan.push(stage.end.into_u8());
+		scan.push((stage.high * 16 + stage.low).into_u8());
 		let marker = String::new();
 		put_marker(&mut marker, 0xda, scan.as_str());
 		marker
 	}
 
-	method& progressive(blocks: &Vec(Coded), room: usize) -> String {
+	method& progressive(blocks: &Vec(Coded), room: usize) -> Option(String) {
 		let coder = Coder::new(Sink::after(self.frame(true), room));
 		let stages = script(self.components());
 		for at in 0..stages.len {
@@ -293,13 +300,16 @@ impl Encoder {
 			coder.chroma = Counts::new();
 			self.scan(&mut coder, blocks, stage);
 			let markers = self.tables(&mut coder, stage);
-			coder.sink.segment(markers.as_str());
+			if markers.is_none() {
+				return Option(String)::None();
+			}
+			coder.sink.segment(markers.unwrap().as_str());
 			coder.sink.segment(self.start_of_scan(stage).as_str());
 			coder.counting = false;
 			self.scan(&mut coder, blocks, stage);
 			coder.sink.align();
 		}
-		coder.sink.finish()
+		Option(String)::Some(coder.sink.finish())
 	}
 
 	method& slots() -> array(usize, 8) {
@@ -310,7 +320,7 @@ impl Encoder {
 		if self.halved { 6 } else { self.components() }
 	}
 
-	method& count(blocks: &Vec(Coded)) -> Vec(Codes) {
+	method& count(blocks: &Vec(Coded)) -> Option(Vec(Codes)) {
 		let luma = Counts::new();
 		let chroma = Counts::new();
 		let predictions: array(i64, 4) = [0; 4];
@@ -332,11 +342,15 @@ impl Encoder {
 			}
 		}
 		let codes = Vec(Codes)::new();
-		codes.push(Codes::of(optimal(&luma.of(true)).as_str()));
-		codes.push(Codes::of(optimal(&luma.of(false)).as_str()));
-		codes.push(Codes::of(optimal(&chroma.of(true)).as_str()));
-		codes.push(Codes::of(optimal(&chroma.of(false)).as_str()));
-		codes
+		for at in 0..4 {
+			let counts = if at < 2 { &luma } else { &chroma };
+			let spec = optimal(&counts.of(at % 2 == 0));
+			if spec.is_none() {
+				return Option(Vec(Codes))::None();
+			}
+			codes.push(Codes::of(spec.unwrap().as_str()));
+		}
+		Option(Vec(Codes))::Some(codes)
 	}
 
 	method& put(
@@ -379,15 +393,15 @@ impl Encoder {
 		for table in 0..self.components().min(2) {
 			for class in 0..2 {
 				let payload = String::new();
-				payload.push(((class << 4) | table).into_u8_trunc());
+				payload.push((class * 16 + table).into_u8());
 				payload.push_str(codes.try_index(2 * table + class).unwrap().spec.as_str());
 				put_marker(&mut out, 0xc4, payload.as_str());
 			}
 		}
 		let scan = String::new();
-		scan.push(self.components().into_u8_trunc());
+		scan.push(self.components().into_u8());
 		for component in 0..self.components() {
-			scan.push(component.into_u8_trunc() + 1);
+			scan.push(component.into_u8() + 1);
 			scan.push(if component == 0 { 0x00 } else { 0x11 });
 		}
 		scan.push(0);
@@ -412,7 +426,7 @@ impl Encoder {
 			}
 			extended = extended || wide;
 			let payload = String::new();
-			payload.push((table | if wide { 16 } else { 0 }).into_u8_trunc());
+			payload.push((table + if wide { 16 } else { 0 }).into_u8());
 			for at in 0..steps.len {
 				let step = steps[at];
 				if wide {
@@ -428,9 +442,9 @@ impl Encoder {
 		frame.push(self.height.into_u8_trunc());
 		frame.push((self.width >> 8).into_u8_trunc());
 		frame.push(self.width.into_u8_trunc());
-		frame.push(self.components().into_u8_trunc());
+		frame.push(self.components().into_u8());
 		for component in 0..self.components() {
-			frame.push(component.into_u8_trunc() + 1);
+			frame.push(component.into_u8() + 1);
 			frame.push(if self.halved && component == 0 { 0x22 } else { 0x11 });
 			frame.push(if component == 0 { 0 } else { 1 });
 		}
@@ -496,10 +510,18 @@ fn encode(image: &Image, quality: usize, halved: bool, coding: Coding) -> Encode
 	};
 	let blocks = encoder.walk();
 	if coding == Coding::PROGRESSIVE {
-		return Encoded::Ok(encoder.progressive(&blocks, width * height / 2));
+		let made = encoder.progressive(&blocks, width * height / 2);
+		if made.is_none() {
+			return Encoded::Err(Error::TABLE);
+		}
+		return Encoded::Ok(made.unwrap());
 	}
 	let codes = if coding == Coding::OPTIMISED {
-		encoder.count(&blocks)
+		let counted = encoder.count(&blocks);
+		if counted.is_none() {
+			return Encoded::Err(Error::TABLE);
+		}
+		counted.unwrap()
 	} else {
 		let these = Vec(Codes)::new();
 		for table in 0..4 {
