@@ -147,6 +147,58 @@ the receiver: `for i in 0..self.items.len { self.inner.poke(self.items[i]) }`
 cannot prove the index, with a bound's member or any other method that
 writes `self.inner`. A `while` that reads `self.items.len` each time can.
 
+## A proof is done once
+
+`proofs` gives every routine the verifier is about to run a 128-bit key, and
+`proven` keeps the keys of the routines that proved in `<compiler>.proofs`,
+next to the compiler's own binary. A routine whose key is there is not run
+again. The file is read once and written once, and only when a key was
+added. Nothing turns this off: a proof is remembered, never skipped.
+`verify.sh` deletes the files before it builds the stages, so the fixed point
+proves everything.
+
+The key covers what the verifier reads and nothing else:
+
+| The verifier reads | The key holds |
+|---|---|
+| itself | the compiler's identity (below) |
+| the widths of a pointer and of a borrow word, whether the program has views and the routine heeds them | each |
+| the routine's slots and instructions | each one, with every id replaced by what it names |
+| a type | its whole record: kind, size, alignment, count, flags, what it is a form of, ownership, whether it moves or needs a drop, fields with their offsets (an ideal field by where it is declared), members, pointee, `MIN` and `MAX`, where it is declared, and the instructions of its fact (a refinement's `where` and a pattern case's fact are facts) |
+| a callee | the instructions of its contract (`where`, `ensures`) and its summary: what it writes, inferred or stated, and what its result borrows. Never its body |
+| an operation | its name and the instructions of its `ensures` |
+| a literal, a data address | the bytes, the length |
+| the borrow ties of the routine's slots | each tie's two areas, as paths from their slots |
+| a position | only where the proof reads one: a marker's file and offset |
+
+Ids are numbers this compile handed out, so a type, a callee or an operation
+is hashed by its content, and a cycle (a struct that points at itself) by how
+far back on the walk it closes. Two types with one digest in one compile make
+every routine that reaches them unremembered, so equal keys mean the two
+routines are the same up to a renaming of ids. Nothing is kept about a
+routine that fails: an error is always found again, with the same message.
+
+A record cannot grow unseen. `proofs` rebuilds each record it hashes
+(`TypeInfo`, `Field`, `Inst`, `Storage`, `Sized`) as a literal that names
+every field, each one either passed through the digest or set to nothing
+because what the id names is hashed beside it. A new field is a compile
+error there until someone decides which. An instruction kind is either
+listed as holding only numbers of its own routine (`PLAIN`), handled by name
+(`ODD`), or it makes the routine unremembered.
+
+The compiler's identity is a hash of its whole binary. `--stamp` appends
+that hash to the executable being written, and a compiler that finds the
+stamp at its own end reads it instead of hashing itself; `verify.sh` stamps
+the stages.
+
+The file is a header (magic, the compiler's identity, the count) and a table
+of 16-byte keys, open-addressed, a power of two of slots from 256 to 2^20. A
+file that is missing, short or of another compiler is an empty one. A damaged
+key is a key no routine has, at the odds of the hash itself.
+
+Borrow checking and lowering are not remembered: a routine is hashed from its
+lowered form, and the borrow summaries are part of its callers' keys.
+
 ## The compiler knows no machine
 
 There is no x86, wasm, ELF or Linux in `compiler/`. A target is a machine

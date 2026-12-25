@@ -909,6 +909,21 @@ execution: the `where` before the body and the `ensures` after it, on every
 application. A broken one is a compile error at the application, and so is a
 `fail(...)` the body reaches.
 
+## A proof is remembered
+
+The compiler keeps a file of the routines it has proven
+([architecture](ARCHITECTURE.md#a-proof-is-done-once)) and does not prove
+one again. A hit means: this same compiler binary once proved a routine with
+the same instructions, the same types down to their facts, the same callee
+contracts and write summaries, the same operations and the same borrow ties.
+The verifier reads nothing else, so it would prove this one too.
+
+What that rests on beyond the verifier itself is one hash: 128 bits, not
+cryptographic. Among n routines ever proven by one compiler binary a false
+hit has odds near n^2 / 2^129, under 10^-26 for a million, and a damaged
+file adds nothing to them. A compiler stamped when it was built trusts the
+stamp to be the hash of its own bytes.
+
 ## What is trusted
 
 A proven program is correct if these are:

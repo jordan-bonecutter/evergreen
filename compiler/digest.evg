@@ -1,0 +1,108 @@
+type Digest = struct {
+    low: u64;
+    high: u64;
+};
+
+impl Digest {
+    fn seed() -> Self {
+        Self { low: 0x243F6A8885A308D3, high: 0x13198A2E03707344 }
+    }
+
+    fn none() -> Self {
+        Self { low: 0, high: 0 }
+    }
+
+    fn unsound() -> Self {
+        Self { low: 0, high: 1 }
+    }
+
+    fn back(distance: usize) -> Self {
+        Self { low: 0xA4093822299F31D1, high: distance.into_u64() }
+    }
+
+    fn of(bytes: &Vec(u8)) -> Self {
+        let made = Self::seed();
+        let at: usize = 0;
+        if bytes.len >= 32 {
+            let last = bytes.len - 32;
+            while at <= last {
+                let low = (((made.low ^ lane(bytes, at)) * 0x9E3779B97F4A7C15) ^ lane(bytes, at + 8)) * 0xBF58476D1CE4E5B9;
+                let high = (((made.high ^ lane(bytes, at + 16)) * 0xC2B2AE3D27D4EB4F) ^ lane(bytes, at + 24)) * 0x94D049BB133111EB;
+                made.low = low ^ (low >> 32);
+                made.high = high ^ (high >> 29);
+                at += 32;
+            }
+        }
+        for i in at..bytes.len {
+            made.take(bytes[i].into_usize());
+        }
+        made.take(bytes.len);
+        made.stir();
+        made.sealed()
+    }
+
+    method& is_none() -> bool {
+        self.low == 0 && self.high == 0
+    }
+
+    method eq(other: Self) -> bool {
+        self.low == other.low && self.high == other.high
+    }
+
+    mut method& take(word: usize) {
+        self.low = self.low * 0x9E3779B97F4A7C15 + word.into_u64();
+        self.high = (self.high ^ word.into_u64()) * 0xC2B2AE3D27D4EB4F;
+    }
+
+    mut method& word(word: usize) -> usize {
+        self.take(word);
+        word
+    }
+
+    mut method& flag(flag: bool) -> bool {
+        self.take(flag.into_usize());
+        flag
+    }
+
+    mut method& some(id: usize) -> usize {
+        self.take((id != 0).into_usize());
+        0
+    }
+
+    mut method& maybe(found: Option(usize)) -> Option(usize) {
+        self.take(if found.is_some() { found.unwrap() + 1 } else { 0 });
+        found
+    }
+
+    mut method& stir() {
+        self.low = self.low ^ (self.low >> 32);
+        self.high = self.high ^ (self.high >> 29);
+    }
+
+    mut method& join(other: Self) {
+        self.take(other.low.into_usize_trunc());
+        self.take(other.high.into_usize_trunc());
+        self.stir();
+    }
+
+    mut method& text(text: str) {
+        self.take(text.len);
+        for i in 0..text.len {
+            self.take(text.data[i].into_usize());
+        }
+        self.stir();
+    }
+
+    method& sealed() -> Self {
+        let first = (self.low ^ (self.high >> 31)) * 0xBF58476D1CE4E5B9;
+        let second = (self.high ^ (first >> 29)) * 0x94D049BB133111EB;
+        let low = first ^ (second >> 32);
+        Self { low: if low == 0 { 1 } else { low }, high: second ^ (second >> 31) }
+    }
+}
+
+fn lane(bytes: &Vec(u8), at: usize) -> u64
+    where at <= bytes.len && bytes.len - at >= 8
+{
+    *(&bytes.data[at..at + 8] as &array_head(u8) as &u64)
+}

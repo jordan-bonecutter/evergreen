@@ -23,6 +23,7 @@ use operator::*;
 use origin::Origin;
 use place::Place;
 use pointee::Pointee;
+use proofs::Proofs;
 use prover::Prover;
 use range::Range;
 use settled::Settled;
@@ -40,6 +41,7 @@ use wrap::Wrap;
 type Verifier = struct {
     lowering: &mut Lowering;
     borrows: &mut Borrows;
+    proofs: &mut Proofs;
     prover: Prover;
     cells: Vec(Cell);
     wiped: Vec(Wipe);
@@ -92,7 +94,6 @@ type Verifier = struct {
     wraps: Vec(Wrap);
     lives: Lives;
     terms: Vec(usize);
-    pledges: Vec(usize);
     floats: Vec(Giant);
     rank: usize;
     erased: bool;
@@ -124,10 +125,11 @@ impl Verifier {
     const ENSURES = 2;
     const FACT = 3;
 
-    fn new(lowering: &mut Lowering, borrows: &mut Borrows) -> Self {
+    fn new(lowering: &mut Lowering, borrows: &mut Borrows, proofs: &mut Proofs) -> Self {
         Self {
             lowering: lowering,
             borrows: borrows,
+            proofs: proofs,
             prover: Prover::new(),
             cells: Vec(Cell)::new(),
             wiped: Vec(Wipe)::new(),
@@ -180,7 +182,6 @@ impl Verifier {
             hulls: Vec(Hull)::new(),
             wraps: Vec(Wrap)::new(),
             terms: Vec(usize)::new(),
-            pledges: Vec(usize)::new(),
             floats: Vec(Giant)::new(),
             rank: 0,
             erased: false,
@@ -199,9 +200,10 @@ impl Verifier {
             return;
         }
         for index in 0..self.lowering.program.routines.len {
-            if !self.proven(index) && self.wanted(index) {
+            if !self.proven(index) && self.wanted(index) && !self.proofs.known(self.lowering, self.borrows, index) {
                 self.lowering.serving = index;
                 self.verify(index);
+                self.proofs.learn();
             }
             self.strip(index);
         }
@@ -425,6 +427,22 @@ impl Verifier {
         self.suspended.clear();
         self.settled.clear();
         self.live = true;
+        self.bounds = 0;
+        self.loose.clear();
+        self.models.clear();
+        self.windows.clear();
+        self.holding.clear();
+        self.deferred.clear();
+        self.terms.clear();
+        self.viewers.clear();
+        self.base = 0;
+        self.entry = 0;
+        self.site = 0;
+        self.leaving = 0;
+        self.checking = BODY;
+        self.trusting = false;
+        self.eager = false;
+        self.heeding = false;
         self.current = index;
         self.locals = self.lowering.program.routines.try_index(index).unwrap().slots.len;
         self.lives.measure(self.lowering.program.routines.try_index(index).unwrap(), &self.lowering.program.arguments);
@@ -2814,15 +2832,7 @@ impl Verifier {
     }
 
     mut method& pledge(op: usize) -> usize {
-        while self.pledges.len <= op {
-            self.pledges.push(0);
-        }
-        if self.pledges[op] == 0 {
-            let info = *self.lowering.evaluator.ops.try_index(op).unwrap();
-            let stated = self.lowering.evaluator.tree.count(self.lowering.evaluator.tree.declarations.try_index(self.lowering.evaluator.functions.try_index(info.function).unwrap().declaration).unwrap().ensures) != 0;
-            self.pledges[op] = if !stated { 1 } else if info.rule.is_some() { 2 + info.rule.unwrap() } else { 2 + self.lowering.pledge(info.function) };
-        }
-        self.pledges[op] - 1
+        self.proofs.pledge(self.lowering, op)
     }
 
     mut method& granted(inst: Inst, rule: usize) -> usize {

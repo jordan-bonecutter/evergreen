@@ -18,6 +18,8 @@ use options::stop;
 use path::join;
 use path::parent;
 use program::Program;
+use proofs::Proofs;
+use proofs::stamp;
 use joins::settle;
 use roots::Roots;
 use selects::choose;
@@ -52,7 +54,9 @@ fn main() {
     }
     let check = Check::new(&mut lowering);
     check.all();
-    Verifier::new(&mut lowering, &mut check.borrows).all();
+    let proofs = Proofs::open(options.compiler);
+    Verifier::new(&mut lowering, &mut check.borrows, &mut proofs).all();
+    proofs.proven.save();
     if options.library {
         return;
     }
@@ -73,7 +77,11 @@ fn main() {
     if registers {
         choose(lowering.evaluator, &mut lowering.program);
     }
-    let image = String { bytes: emit(&mut evaluator, &lowering.program, machine, options.check) };
+    let bytes = emit(&mut evaluator, &lowering.program, machine, options.check);
+    if options.stamp {
+        stamp(&mut bytes);
+    }
+    let image = String { bytes: bytes };
     if !write_executable(options.output, image.as_str()) {
         stop("cannot write {options.output}");
     }
