@@ -33,7 +33,8 @@ false is an error there: `ideal fn Small(T: type) -> type where size_of(T) <= 8`
 An actual expression that mentions no local variable is evaluated by the
 compiler. `if` on such a condition compiles only the branch taken, which is
 how a template asks about its type: `if has_member(T, "copy") { ... }`,
-`if needs_drop(T) { ... }`.
+`if needs_drop(T) { ... }`. `shares(T)` asks whether a `T` holds a `shared`
+pointer anywhere, behind references and owners too.
 
 ## Generics and traits
 
@@ -1217,6 +1218,7 @@ formatting once did.
 | `std::url` | `url::Url::parse`, `query::Query` (`parse`, `get`), `escape::escape`, `unescape` |
 | `std::http` | no I/O: `Request`, `Response`, `Headers`, `RequestParser` and `ResponseParser` (`feed(bytes)` returns how many it used, `needs_more`, `end`, `finish`), `Limits`. Over any `Read + Write`: `exchange::send`, `serve_connection` with a `Handler`. Over TCP: `server::serve(listener, handler, limits)`, `client::get(url)`, `post(url, kind, body)` |
 | `std::sync` | x86_64-linux only. `mutex::Mutex<T>`: `new(value)`, then through a `&volatile Mutex<T>`: `lock(m)` spins, `try_lock(m)`, `get(m)` gives the `&mut T` while this thread holds it, `unlock(m)`, `with(m, f)` runs `f` on the `&mut T` between the two. A function may return with it locked: nobody can lock it again, and what it holds is not dropped |
+| `std::thread` | x86_64-linux only. `both(task, here)` runs `task` on a new thread and `here` on this one, waits for both and gives `(task's result, here's result)`; nothing can outlive the call. Neither may hold a `shared` pointer anywhere (`shares(T)` asks), and the borrow check refuses a writer one of them shares with the other. Each thread allocates from its own lists |
 | `std::async` | waiting without threads; see Async. `future::Future`, `map`, `then`, `join`, `select`, `timeout`, `repeat` with `step::Step`, `one_of::OneOf` with `either::Either`, `sleep`, `executor::Executor`, `block_on`, `virtual_time::VirtualTime`. x86_64-linux only: `epoll::Epoll`, `listener::Listener`, `stream::Stream`, `accept`, `fill`, `write_all` |
 | `std::http::async_server` | x86_64-linux only. `serve(listener, handler, limits, idle, most)`: the same `Handler` as `server::serve`, any number of connections on one thread, each closed after `idle` without progress, at most `most` at once |
 | `std::random` | `fill(bytes, count)`: random bytes from the system (`getrandom`, `random_get`); false when it has none |

@@ -1101,6 +1101,12 @@ assumes about the outside world:
   `Ended` as above.
 - `compare_and_swap`, `atomic_store` (x86_64-linux, `platform::atomic`):
   `lock cmpxchg` and `xchg` do what their `atomic(...)` says, at one instant.
+- `platform::thread::both` (x86_64-linux): `clone` with a copy of the
+  caller's frame starts a thread on a fresh stack with its own allocator words
+  behind `FS`; it runs only `task` through a pointer to the parent's record,
+  and leaves; the parent waits on the cleared thread id before it reads the
+  result, moves the thread's free lists into its own and unmaps the stack.
+  `futex_wait`: the kernel only reads the word.
 - `read` (both): the first `result` bytes of the buffer are bytes, and the
   rest are as they were. That `result` is no more than the room is not
   assumed: `std::fs::receive` checks it and aborts.

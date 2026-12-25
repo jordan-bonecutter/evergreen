@@ -90,7 +90,9 @@ claim each:
 - `take`, `put`: word `SHELVES + class.index` of `storage` is that class's
   `Shelf`, and nobody else holds it during the call. Nothing they call drops a
   value or asks `Global` for memory, so a `drop` that frees cannot come back in.
-  A lock would go here.
+  On x86_64-linux each thread has its own `storage` (read through `FS`), so no
+  lock is needed; `std::thread::both` moves a finished thread's lists into its
+  own.
 - `carve`: the first two words of `storage` are the `Fresh`; the bytes from
   `start` to `start + room` came from `reserve` and nobody owns them. What
   `Fresh::chunk` writes there (`reserve`'s answer for the size it was asked) is
