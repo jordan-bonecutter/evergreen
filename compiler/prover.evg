@@ -548,8 +548,47 @@ impl Prover {
             }
             let guard = self.terms.child(body, 0);
             let rest = self.terms.child(body, 1);
-            self.supposed(arbitrary, guard, rest) || self.ranged(arbitrary, guard, rest, true, true) || self.seamed(arbitrary, guard, rest) || self.derive(body) || self.ranged(arbitrary, guard, rest, false, true)
+            let shifted = self.shifted(arbitrary, rest);
+            let close = shifted || self.neighbouring(arbitrary, rest);
+            (close && self.ranged(arbitrary, guard, rest, true, true)) || (shifted && self.carries(arbitrary, guard, rest)) || self.derive(body) || self.ranged(arbitrary, guard, rest, false, true) || (!close && self.ranged(arbitrary, guard, rest, true, true)) || (!shifted && self.carries(arbitrary, guard, rest))
         }
+    }
+
+    mut method& carries(index: usize, guard: usize, rest: usize) -> bool {
+        self.supposed(index, guard, rest) || self.seamed(index, guard, rest)
+    }
+
+    mut method& shifted(index: usize, rest: usize) -> bool {
+        let first = self.applications.len;
+        self.terms.applications(rest, &mut self.applications);
+        let found = false;
+        for i in first..self.applications.len {
+            let read = *self.applications.try_index(i).unwrap();
+            for k in 1..self.terms.all.try_index(read).unwrap().count {
+                let part = self.terms.child(read, k);
+                found = found || (self.terms.all.try_index(part).unwrap().kind == Term::SUM && self.terms.offsets(part, index));
+            }
+        }
+        self.applications.truncate(first);
+        found
+    }
+
+    mut method& neighbouring(index: usize, rest: usize) -> bool {
+        let first = self.applications.len;
+        self.terms.applications(rest, &mut self.applications);
+        let found = false;
+        for i in first..self.applications.len {
+            let read = *self.applications.try_index(i).unwrap();
+            let at: usize = if found || !self.reads(read, index) { 0 } else { self.matching.first(self.terms.child(read, 0)) };
+            while at != 0 && !found {
+                let entry = *self.matching.entries.try_index(at).unwrap();
+                let fact = self.triggers.try_index(entry.item).unwrap().fact;
+                found = self.shifted(self.terms.child(fact, 0), self.terms.child(fact, 1));
+                at = entry.next;
+            }
+        }
+        self.applications.truncate(first);
+        found
     }
 
     mut method& ranged(index: usize, guard: usize, rest: usize, near: bool, searched: bool) -> bool {

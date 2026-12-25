@@ -94,6 +94,7 @@ command, `doc std::vec`.
 | `.every(period, message)` | the message again and again while the node is on the page |
 | `.reveal()` | scrolls the element into view when it is made, not when it is kept |
 | `.style(style)` | a `Style`, the layout and paint both backends understand; see Native rendering |
+| `.map(with)` | the same tree with each message passed through `with`, so a part with messages of its own sits in a page of another |
 
 `std::ui::fetch::fetch(path)` waits for a file of the page's own site, as
 `wait` waits for an event, and gives its bytes as an `Option<String>`, empty
@@ -105,6 +106,15 @@ back to `instantiate`.
 came from, and `key`, the key of a keyboard event.
 
 `type Html = Node<Message>;` saves writing the message type at every element.
+
+**Parts.** A part of a page is a function that gives a `Node`. One that has no
+messages of its own is generic over them: the dashboard's
+`round<M: Copy>(label, message: M) -> Node<M>` is a round button in any page.
+One that does has its own model, message type, `update` and `view`, as an app
+does, and the page holding it maps its messages into its own: the dashboard
+keeps a `Climate` whose `view()` is a `Node<Change>`, shown as
+`self.climate.view().map(fn(change: Change) -> Message { Message::Climate(change) })`,
+and its `update` hands `Climate(change)` to `self.climate.update(change)`.
 
 ## How it runs
 
