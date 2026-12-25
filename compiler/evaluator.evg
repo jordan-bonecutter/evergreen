@@ -2225,6 +2225,9 @@ impl Evaluator {
 		self.types.all.try_index(id).unwrap().state = TypeInfo::BUSY;
 		let fields = if tuple { self.members(id) } else { self.resolve_fields(id) };
 		self.place_fields(id, fields);
+		if self.types.all.try_index(id).unwrap().size > TypeInfo::MOST {
+			self.oversized(id, at);
+		}
 		self.claims(id);
 		fields
 	}
@@ -2590,11 +2593,23 @@ impl Evaluator {
 		true
 	}
 
+	method& oversized(id: usize, at: usize) -> never {
+		let body = self.types.all.try_index(id).unwrap().body;
+		self.fail(
+			if body == 0 { at } else { self.at(self.binding(body, 0).value) },
+			"a `{self.types.show(id)}` takes 2 GiB or more",
+		)
+	}
+
 	mut method& layout(id: usize, at: usize) -> usize {
 		if !self.measure(id) {
 			self.error(at, "`{self.types.show(id)}` has no size");
 		}
-		self.types.all.try_index(id).unwrap().size
+		let size = self.types.all.try_index(id).unwrap().size;
+		if size > TypeInfo::MOST {
+			self.oversized(id, at);
+		}
+		size
 	}
 
 	mut method& function(declaration: usize, scope: usize) -> usize {
@@ -2824,6 +2839,15 @@ impl Evaluator {
 		}
 		self.error(self.at(node), "expected an Integer, found `{self.shown(value)}`");
 		0
+	}
+
+	mut method& count(node: usize, scope: usize) -> usize {
+		let count = self.integer(node, scope);
+		if count.high != 0 || count.low > TypeInfo::MOST as u64 {
+			self.error(self.at(node), "expected a count between 0 and 2^31 - 1, found {count}");
+			return 0;
+		}
+		count.low.into_usize()
 	}
 
 	mut method& arguments(list: usize, scope: usize) -> usize {
@@ -3959,21 +3983,13 @@ impl Evaluator {
 
 	mut method& repeat(repeat: Repeat, scope: usize) -> Value {
 		let value = self.eval(repeat.value, scope);
-		let count = self.integer(repeat.count, scope);
+		let count = self.count(repeat.count, scope);
 		let start = self.values.len;
-		if count.high == 0 && count.low <= usize::MAX as u64 {
-			self.values.reserve(count.low.into_usize());
-			for i in 0..count.low.into_usize() {
-				self.values.push(value);
-			}
-			return Value::list(start, self.values.len - start);
-		}
-		let index: Integer128 = 0;
-		while index < count {
+		self.values.reserve(count);
+		for i in 0..count {
 			self.values.push(value);
-			index = index + 1;
 		}
-		Value::list(start, self.values.len - start)
+		Value::list(start, count)
 	}
 
 	mut method& implementing(id: usize, traits: usize) {
@@ -4799,9 +4815,9 @@ impl Evaluator {
 			if argument.name == "float" {
 				float = self.eval(argument.value, scope).truth();
 			} else if argument.name == "size" {
-				size = self.integer(argument.value, scope).low.into_usize();
+				size = self.count(argument.value, scope);
 			} else if argument.name == "alignment" {
-				alignment = self.integer(argument.value, scope).low.into_usize();
+				alignment = self.count(argument.value, scope);
 			} else {
 				self.error(at, "`make_type` takes `size:`, `alignment:` and `float:`");
 			}
