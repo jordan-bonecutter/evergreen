@@ -27,6 +27,7 @@ use operator::*;
 use parser::Parser;
 use path::join;
 use path::parent;
+use path::real;
 use remembered::Remembered;
 use roots::Roots;
 use scopes::Scopes;
@@ -305,6 +306,18 @@ impl Evaluator {
 		if found.is_some() {
 			return *found.unwrap();
 		}
+		let place = real(path);
+		let known = self.modules.get(&place);
+		let scope = if known.is_some() { *known.unwrap() } else { self.parsed(path, at) };
+		self.modules.insert(path, scope);
+		self.modules.insert(place, scope);
+		if self.roots.owns(path) && !self.own.contains(&scope) {
+			self.own.push(scope);
+		}
+		scope
+	}
+
+	mut method& parsed(path: str, at: usize) -> usize {
 		let text = self.text_of(path, at);
 		let start = self.sources.add(path, text);
 		let lexer = Lexer {
@@ -332,12 +345,7 @@ impl Evaluator {
 			self.ideals += 1;
 		}
 		let table = self.unrepeated(self.scopes.table(&self.tree, items, false));
-		let scope = self.scopes.open(0, table);
-		self.modules.insert(path, scope);
-		if self.roots.owns(path) {
-			self.own.push(scope);
-		}
-		scope
+		self.scopes.open(0, table)
 	}
 
 	method& text_of(path: str, at: usize) -> str {
@@ -2221,6 +2229,26 @@ impl Evaluator {
 		fields
 	}
 
+	mut method& parts(ty: usize) -> usize {
+		let info = *self.types.all.try_index(ty).unwrap();
+		if info.kind == TypeInfo::UNION {
+			info.count
+		} else if info.kind == TypeInfo::STRUCT {
+			self.fields(ty, 0).count
+		} else {
+			0
+		}
+	}
+
+	mut method& part(ty: usize, at: usize) -> usize {
+		let info = *self.types.all.try_index(ty).unwrap();
+		if info.kind == TypeInfo::UNION {
+			*self.types.members.try_index(info.of + at).unwrap()
+		} else {
+			self.types.field(self.fields(ty, 0), at).ty
+		}
+	}
+
 	mut method& refined(ty: usize) -> usize {
 		let info = *self.types.all.try_index(ty).unwrap();
 		if info.kind != TypeInfo::STRUCT || info.body == 0 || self.unsealed(ty) != 0 {
@@ -2673,7 +2701,7 @@ impl Evaluator {
 					"nothing proves an operation's `ensures`, so the operation says `by \{trustme\}`",
 				);
 			}
-			let home = self.sources.file_at(self.at(body)).path;
+			let home = self.roots.homed(self.sources.file_at(self.at(body)).path);
 			if !self.roots.targets(home) {
 				self.fail(
 					self.at(body),
@@ -3387,7 +3415,7 @@ impl Evaluator {
 		if kind == Value::STRUCT {
 			let instance = value.instance_of();
 			self.memo.words.push(instance.of);
-			for i in 0..self.parts(instance.of) {
+			for i in 0..self.held(instance.of) {
 				if !self.key_value(*self.values.try_index(instance.fields + i).unwrap()) {
 					return false;
 				}
@@ -3398,7 +3426,7 @@ impl Evaluator {
 		true
 	}
 
-	method& parts(ty: usize) -> usize {
+	method& held(ty: usize) -> usize {
 		let info = self.types.all.try_index(ty).unwrap();
 		if info.kind == TypeInfo::MADE { 1 } else { self.tree.count(info.body) }
 	}

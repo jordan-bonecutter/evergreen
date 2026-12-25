@@ -2,6 +2,10 @@
 
 `std::ui` draws a web page from an Evergreen program compiled to wasm32.
 
+A page of documents and forms, whose looks come from the page's CSS and
+whose text, inputs and accessibility are the browser's, is written with
+`std::html` instead; see `doc/HTML.md`.
+
 ```evg
 type Html = Node<isize>;
 
@@ -69,19 +73,14 @@ wasm32-web` and loaded by `platforms/wasm32-web/evergreen.mjs`:
 <main></main>
 <script type="module">
     import { run } from '../../../platforms/wasm32-web/evergreen.mjs';
-    const program = await fetch('../../../build/ui/counter.wasm');
+    const program = await fetch('../../../build/ui/dashboard.wasm');
     run(await program.arrayBuffer(), document.querySelector('main'));
 </script>
 ```
 
 `bash examples/ui/check.sh $PWD/build/stage2` builds the examples into `build/ui/`.
 Then `python3 -m http.server` in the repository and
-`http://localhost:8000/examples/ui/counter/`.
-
-`examples/ui/docs/` is a documentation viewer: it fetches the `std/` sources
-as one file (each starts with a form feed and its path), reads their
-declarations in Evergreen and shows them; `doc.evg` is the same reader as a
-command, `doc std::vec`.
+`http://localhost:8000/examples/ui/dashboard/`.
 
 | `Node<M>` | |
 |---|---|

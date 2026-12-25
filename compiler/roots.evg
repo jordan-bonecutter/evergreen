@@ -1,4 +1,6 @@
+use path::join;
 use path::parent;
+use path::real;
 
 type Roots = struct {
 	core: str;
@@ -20,6 +22,19 @@ impl Roots {
 				|| under(self.platforms, path))
 	}
 
+	method& homed(path: str) -> str {
+		if self.targets(path) {
+			return path;
+		}
+		let home = parent(self.machines);
+		let root = real(home);
+		let found = real(path);
+		if !under(root, found) {
+			return path;
+		}
+		join(home, found.slice(root.len + 1, found.len))
+	}
+
 	method& targets(path: str) -> bool {
 		under(self.machines, path) || under(self.platforms, path)
 	}
@@ -38,6 +53,8 @@ fn between(root: str, directory: str, narrowest: str) -> bool {
 	(directory == narrowest || under(directory, narrowest)) && under(root, parent(directory))
 }
 
-fn under(directory: str, path: str) -> bool {
+fn under(directory: str, path: str) -> bool
+	ensures result => path.len > directory.len
+{
 	path.len > directory.len && path.starts_with(directory) && path[directory.len] == '/'
 }

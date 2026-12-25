@@ -1,3 +1,10 @@
+use platform::system::READ;
+use platform::system::close;
+use platform::system::read_link;
+use std::fs::open_path;
+
+const LONGEST = 4096;
+
 fn join(directory: str, name: str) -> str {
 	if directory.len == 0 { name } else { "{directory}/{name}".leak().as_str() }
 }
@@ -8,4 +15,30 @@ fn parent(path: str) -> str {
 		end -= 1;
 	}
 	path.slice(0, if end == 0 { 0 } else { end - 1 })
+}
+
+fn real(path: str) -> str {
+	let file = open_path(path, READ, 0);
+	if file < 0 {
+		return path;
+	}
+	let found = target("/proc/self/fd/{file}\0".as_str());
+	close(file);
+	found.or(path)
+}
+
+fn target(link: str) -> Option(str) {
+	let buffer: array(u8, LONGEST) = [0; LONGEST];
+	if link.len == 0 {
+		return Option(str)::none();
+	}
+	if link.data[link.len - 1] != 0 {
+		return Option(str)::none();
+	}
+	let count = read_link(link.data, link.len, &mut buffer[0..LONGEST], LONGEST);
+	if count <= 0 || count.into_usize() >= LONGEST {
+		return Option(str)::none();
+	}
+	let found = str { data: &buffer[0..count.into_usize()], len: count.into_usize() };
+	Option(str)::some("{found}".leak().as_str())
 }
