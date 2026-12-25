@@ -271,7 +271,8 @@ column, `button` padded, grey and rounded, the rest a row with a gap of 4),
 and the DOM backend leaves it to the browser. A node with one is laid out by
 these rules in both: the DOM backend writes the same rules as inline CSS
 (`display:flex; box-sizing:border-box`, …), so a styled page looks alike in
-a browser.
+a browser. So a node without `.style(...)` takes its look from the page; style
+every node of an app that should look the same natively.
 
 | `Style` | | CSS |
 |---|---|---|
@@ -559,7 +560,7 @@ and scissors offset to it, and touches taken back into it.
 | `created(vm, env, activity)` | once, when the activity is made and before the first work and listens: JNI to set up; Java reaches the app only through a descriptor it listens to, never by calling into Evergreen |
 | `work() -> Option(W)` | work an update started; asked after every update until none, each run to its message |
 | `listens() -> Vec<isize>` | descriptors the model listens to, asked after every update |
-| `faces() -> Vec<Loaded>` | the app's fonts, parsed, by `Face`; asked once, when the activity is made |
+| `faces(vm, env, activity) -> Vec<Loaded>` | the app's fonts, parsed, by `Face`; asked once, when the activity is made, before the session exists |
 | `heard(descriptor)` | one of them is readable; an update with no message |
 | `destroyed()` | once, when the activity is destroyed, after the looper stops listening to its descriptors: undo what `created` set up (unregister, unbind, close) |
 
@@ -590,11 +591,33 @@ a drag. No scroll, fling, pressed state, keys or IME.
 accepts, leaked so the `Font` can live in the session (one per activity
 made). None bundled; with none the app logs `no font` and draws nothing.
 That is the platform font of Faces; the app's own faces come from
-`Outside::faces()`, asked once when the activity is made, right after
-`start`. `examples/android_ui/live.evg` looks for
-`/system/fonts/Inter-Bold.ttf` for the gauges' `Inter 700`; there is none, so
-its log shows `no face Inter 700` once and the gauges are drawn in the
-platform font.
+`Outside::faces(vm, env, activity)`, asked once when the activity is made:
+`run` attaches to the Java VM once, asks `start`, then `faces`, makes the
+session with them, and calls `created` in the same attachment. With no VM,
+or no attachment, the app starts with no faces of its own and logs `no Java
+VM: no faces`; a missing font never stops it.
+
+`std::ui::android::asset::read(env, activity, name) -> Result<String,
+Thrown>` reads a file of the APK's `assets/` through JNI:
+`getAssets().open(name)`, then `readAllBytes()` (API 33, the level of the
+head unit and Waydroid; older Android has no such method and reads fail
+with `no such method`), and `close()` whenever `open` gave a stream, also
+after a failed read. An exception, a missing asset among them, comes back
+as the `Thrown` with its `toString`.
+
+The bytes must outlive the `Font`, which holds slices of them, and the
+language will not let a struct hold a `String` beside a `Font` made from it,
+so an app leaks each file it parses (`file.leak()`), as `run` leaks the
+platform font. Nothing is kept per process: an activity made again in the
+same process (a rotation that restarts it, a relaunch) reads and leaks every
+face again, the size of its files each time (SF Pro, variable, is 21.6 MB),
+and the platform font again too.
+
+`examples/android_ui/live.evg` reads `Inter-Bold.ttf` (the gauges' `Inter
+700`) and `Inter-Regular.ttf` from its assets and logs any that fails:
+`no asset Inter-Regular.ttf: java.io.FileNotFoundException: …`. The APK
+bundles neither, so on a device both are logged and the gauges are drawn in
+the platform font.
 
 **Units.** Layout is in physical pixels: no density scaling.
 
@@ -607,7 +630,10 @@ platform font.
 `check.sh` records every GL and EGL call with a checksum of the bytes it is
 handed and compares the text; the font there is Liberation Sans, served as
 `/system/fonts/DroidSans.ttf` by `qemu -L`, so the first three paths are
-seen to fail. On the x86_64 emulator (Android 13, SwiftShader GLES) the
+seen to fail. `host.c` also stands in for the Java VM: enough JNI for
+`asset::read`, an asset manager that serves that same file as
+`Inter-Bold.ttf` and throws `FileNotFoundException` for any other name, and
+it logs each `open`, `readAllBytes` and `close`. On the x86_64 emulator (Android 13, SwiftShader GLES) the
 screenshots match `software::render` of the same size and font: mean
 difference 0.011 per channel; 33 pixels in one row, where the song list's clip
 cuts a glyph, differ by up to 226, and every other pixel by at most 8.

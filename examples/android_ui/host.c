@@ -194,6 +194,216 @@ static long system_call(long number, long a, long b, long c, long d) {
 	return x0;
 }
 
+enum { OPENAT = 56, READ = 63, AT_HERE = -100 };
+
+struct object {
+	const struct object *class;
+	const char *text;
+	const unsigned char *bytes;
+	long length;
+};
+
+struct method {
+	const struct object *class;
+	const char *name;
+};
+
+static const struct object activity_class = {0, "android/app/NativeActivity"};
+static const struct object assets_class = {0, "android/content/res/AssetManager"};
+static const struct object stream_class = {0, "java/io/InputStream"};
+static const struct object bytes_class = {0, "[B"};
+static const struct object string_class = {0, "java/lang/String"};
+static const struct object missing_class = {0, "java/io/FileNotFoundException"};
+static const struct object activity_object = {&activity_class};
+static const struct object assets_object = {&assets_class};
+static const struct object missing_object = {&missing_class, "java.io.FileNotFoundException: Inter-Regular.ttf"};
+static const struct method methods[] = {
+	{&activity_class, "getAssets"},
+	{&assets_class, "open"},
+	{&stream_class, "readAllBytes"},
+	{&stream_class, "close"},
+	{&missing_class, "toString"},
+};
+static unsigned char asset[1 << 20];
+static struct object stream_object = {&stream_class};
+static struct object array_object = {&bytes_class};
+static struct object strings[16];
+static char string_text[16][64];
+static int string_count;
+static const struct object *pending;
+static void *env_table[233], *vm_table[8];
+static void *const *env = env_table, *const *vm = vm_table;
+
+static int same(const char *a, const char *b) {
+	while (*a && *a == *b)
+		a++, b++;
+	return *a == *b;
+}
+
+static long read_asset(const char *path) {
+	long file = system_call(OPENAT, AT_HERE, (long)path, 0, 0), length = 0, count;
+	if (file < 0)
+		return 0;
+	while ((count = system_call(READ, file, (long)(asset + length), sizeof asset - length, 0)) > 0)
+		length += count;
+	system_call(CLOSE, file, 0, 0, 0);
+	return length;
+}
+
+static const struct object *new_string(const char *text) {
+	struct object *made = &strings[string_count++ % 16];
+	char *into = string_text[(made - strings)];
+	int at = 0;
+	for (; text[at] && at < 63; at++)
+		into[at] = text[at];
+	into[at] = 0;
+	*made = (struct object){&string_class, into};
+	return made;
+}
+
+static void unexpected(void) {
+	say("jni: an unexpected call\n");
+}
+
+static void *same_reference(void *of, void *object) {
+	return object;
+}
+
+static void no_reference(void *of, void *object) {
+}
+
+static const struct object *find_class(void *of, const char *name) {
+	return same(name, "[B") ? &bytes_class : 0;
+}
+
+static const struct object *object_class(void *of, const struct object *object) {
+	return object->class;
+}
+
+static unsigned char is_instance(void *of, const struct object *object, const struct object *class) {
+	return object->class == class;
+}
+
+static const struct method *method_id(void *of, const struct object *class, const char *name, const char *signature) {
+	for (unsigned i = 0; i < sizeof methods / sizeof methods[0]; i++)
+		if (methods[i].class == class && same(methods[i].name, name))
+			return &methods[i];
+	say("jni: no method %s %s\n", name, signature);
+	return 0;
+}
+
+static const struct object *call(void *of, const struct object *object, const struct method *method, const long *arguments) {
+	if (same(method->name, "getAssets"))
+		return &assets_object;
+	if (same(method->name, "open")) {
+		const char *name = ((const struct object *)arguments[0])->text;
+		if (!same(name, "Inter-Bold.ttf")) {
+			say("jni open %s: not found\n", name);
+			pending = &missing_object;
+			return 0;
+		}
+		stream_object.length = read_asset("/system/fonts/DroidSans.ttf");
+		say("jni open %s: %d bytes\n", name, (int)stream_object.length);
+		return &stream_object;
+	}
+	if (same(method->name, "readAllBytes")) {
+		say("jni readAllBytes\n");
+		array_object.bytes = asset;
+		array_object.length = object->length;
+		return &array_object;
+	}
+	if (same(method->name, "toString"))
+		return new_string(object->text);
+	say("jni close\n");
+	return 0;
+}
+
+static unsigned char exception_check(void *of) {
+	return pending != 0;
+}
+
+static const struct object *exception_occurred(void *of) {
+	return pending;
+}
+
+static void exception_describe(void *of) {
+}
+
+static void exception_clear(void *of) {
+	pending = 0;
+}
+
+static const struct object *new_text(void *of, const unsigned short *units, int length) {
+	char text[64];
+	int at = 0;
+	for (; at < length && at < 63; at++)
+		text[at] = (char)units[at];
+	text[at] = 0;
+	return new_string(text);
+}
+
+static int text_length(void *of, const struct object *text) {
+	int length = 0;
+	while (text->text[length])
+		length++;
+	return length;
+}
+
+static void text_region(void *of, const struct object *text, int start, int length, unsigned short *into) {
+	for (int at = 0; at < length; at++)
+		into[at] = (unsigned char)text->text[start + at];
+}
+
+static int array_length(void *of, const struct object *array) {
+	return (int)array->length;
+}
+
+static void byte_region(void *of, const struct object *array, int start, int length, unsigned char *into) {
+	for (int at = 0; at < length; at++)
+		into[at] = array->bytes[start + at];
+}
+
+static int java_vm(void *of, void **into) {
+	*into = (void *)&vm;
+	return 0;
+}
+
+static int get_env(void *of, void **into, int version) {
+	*into = (void *)&env;
+	return 0;
+}
+
+static void java(struct activity *activity) {
+	for (int at = 0; at < 233; at++)
+		env_table[at] = unexpected;
+	for (int at = 0; at < 8; at++)
+		vm_table[at] = unexpected;
+	env_table[6] = find_class;
+	env_table[15] = exception_occurred;
+	env_table[16] = exception_describe;
+	env_table[17] = exception_clear;
+	env_table[21] = same_reference;
+	env_table[22] = no_reference;
+	env_table[23] = no_reference;
+	env_table[25] = same_reference;
+	env_table[31] = object_class;
+	env_table[32] = is_instance;
+	env_table[33] = method_id;
+	env_table[36] = call;
+	env_table[63] = call;
+	env_table[163] = new_text;
+	env_table[164] = text_length;
+	env_table[171] = array_length;
+	env_table[200] = byte_region;
+	env_table[219] = java_vm;
+	env_table[220] = text_region;
+	env_table[228] = exception_check;
+	vm_table[4] = get_env;
+	vm_table[6] = get_env;
+	activity->machine = (void *)&vm;
+	activity->object = (void *)&activity_object;
+}
+
 static int wait_readable(const char *name, long nanoseconds) {
 	struct watch *found = find(name);
 	struct { int descriptor; short events, returned; } poll = {found ? found->descriptor : -1, 1, 0};
@@ -485,6 +695,7 @@ int main(int argc, char **argv) {
 	system_call(DUP3, remote[0], 0, 0, 0);
 	struct callbacks callbacks = {0};
 	struct activity activity = {&callbacks};
+	java(&activity);
 	create(&activity, 0, 0);
 	say("instance %d content %d destroyed %d window %d %d %d %d queue %d %d\n", activity.instance != 0, callbacks.content_rectangle_changed != 0, callbacks.destroyed != 0, callbacks.window_created != 0, callbacks.window_resized != 0, callbacks.window_redraw_needed != 0, callbacks.window_destroyed != 0, callbacks.input_queue_created != 0, callbacks.input_queue_destroyed != 0);
 	say("-- input queue\n");
