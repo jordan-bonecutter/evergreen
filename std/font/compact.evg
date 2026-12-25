@@ -4,6 +4,8 @@ use std::font::dict::operands;
 use std::font::index::Index;
 use std::font::operand::ESCAPE;
 use std::font::outline::Outline;
+use std::font::part::Part;
+use std::font::spot::Spot;
 
 const CHARSTRINGS: u16 = 17;
 const PRIVATE: u16 = 18;
@@ -12,9 +14,10 @@ const CHARSTRING_TYPE: u16 = ESCAPE | 6;
 const ROS: u16 = ESCAPE | 30;
 
 type Compact = struct {
-	glyphs: Index;
-	global: Index;
-	local: Index;
+	table: Part;
+	glyphs: Spot;
+	global: Spot;
+	local: Spot;
 };
 
 fn lone(dict: str, operator: u16) -> Option<usize> {
@@ -25,35 +28,36 @@ fn lone(dict: str, operator: u16) -> Option<usize> {
 	Option<usize>::some(found.get()[0].into_usize())
 }
 
-fn index_at(table: str, at: usize) -> Option<Index> {
+fn spot_at(table: str, at: usize) -> Option<Spot> {
 	let rest = table.try_after(at);
 	if rest is None {
-		return Option<Index>::none();
+		return Option<Spot>::none();
 	}
 	let cursor = Cursor::new(rest.unwrap());
 	let index = Index::read(&mut cursor);
-	if cursor.failed { Option<Index>::none() } else { Option<Index>::some(index) }
+	if cursor.failed { Option<Spot>::none() } else { Option<Spot>::some(index.spot(at)) }
 }
 
-fn local(table: str, private: Option<Vec<i32>>) -> Option<Index> {
+fn local(table: str, private: Option<Vec<i32>>) -> Option<Spot> {
 	if private is None || private.get().len != 2 || private.get()[0] < 0 || private.get()[1] < 0 {
-		return Option<Index>::none();
+		return Option<Spot>::none();
 	}
 	let size = private.get()[0].into_usize();
 	let at = private.get()[1].into_usize();
 	let settings = table.try_slice(at, at + size);
 	if settings is None {
-		return Option<Index>::none();
+		return Option<Spot>::none();
 	}
 	let subrs = lone(settings.unwrap(), SUBRS);
 	if subrs is None {
-		return Option<Index>::some(Index::empty());
+		return Option<Spot>::some(Index::empty().spot(0));
 	}
-	index_at(table, at + subrs.unwrap())
+	spot_at(table, at + subrs.unwrap())
 }
 
 impl Compact {
-	fn of(table: str) -> Option<Compact> {
+	fn of(file: Part) -> Option<Compact> {
+		let table = file.bytes();
 		let cursor = Cursor::new(table);
 		let major = cursor.byte();
 		cursor.skip(1);
@@ -62,6 +66,7 @@ impl Compact {
 		Index::read(&mut cursor);
 		let tops = Index::read(&mut cursor);
 		Index::read(&mut cursor);
+		let start_global = table.len - cursor.rest.len;
 		let global = Index::read(&mut cursor);
 		let top = tops.item(0);
 		if major != 1 || header < 4 || cursor.failed || top is None {
@@ -76,24 +81,41 @@ impl Compact {
 		{
 			return Option<Compact>::none();
 		}
-		let glyphs = index_at(table, start.unwrap());
+		let glyphs = spot_at(table, start.unwrap());
 		let subrs = local(table, operands(dict, PRIVATE));
 		if glyphs is None || glyphs.get().count == 0 || subrs is None {
 			return Option<Compact>::none();
 		}
 		Option<Compact>::some(Compact {
+			table: file,
 			glyphs: glyphs.unwrap(),
-			global: global,
+			global: global.spot(start_global),
 			local: subrs.unwrap(),
 		})
 	}
 
+	method& copy() -> Compact {
+		Compact {
+			table: self.table.copy(),
+			glyphs: self.glyphs,
+			global: self.global,
+			local: self.local,
+		}
+	}
+
 	method& outline(glyph: u16, into: &mut Outline) -> bool {
 		into.clear();
-		let code = self.glyphs.item(glyph.into_usize());
+		let table = self.table.bytes();
+		let glyphs = Index::placed(table, self.glyphs);
+		let global = Index::placed(table, self.global);
+		let local = Index::placed(table, self.local);
+		if glyphs is None || global is None || local is None {
+			return false;
+		}
+		let code = glyphs.get().item(glyph.into_usize());
 		if code is None {
 			return false;
 		}
-		Charstring::new(self.global, self.local).run(code.unwrap(), 0, into)
+		Charstring::new(global.unwrap(), local.unwrap()).run(code.unwrap(), 0, into)
 	}
 }

@@ -2538,6 +2538,50 @@ impl Lowering {
 				&& self.evaluator.type_member(ty, "MAX", at).is_some())
 	}
 
+	method& listed(node: usize) -> usize {
+		let found = *self.evaluator.tree.nodes.try_index(node).unwrap();
+		if found.kind == LITERAL && Literal::of(&found).ty == NONE {
+			Literal::of(&found).fields
+		} else {
+			NONE
+		}
+	}
+
+	mut method& matched(whole: Operand, node: usize, at: usize) -> Operand {
+		let members = self.listed(node);
+		if members == NONE {
+			let hint: usize = if self.float(whole.ty) { whole.ty } else { 0 };
+			let value = self.settle(self.expr(node, hint), at);
+			let numbers = self.numeric(whole.ty, at) && self.numeric(value.ty, at);
+			if !numbers && whole.ty != value.ty {
+				self.unrelated(whole.ty, value.ty, at);
+			}
+			return self.related(EQ, whole, value, at);
+		}
+		let count = self.evaluator.tree.count(members);
+		if !self.evaluator.packs(whole.ty, count) {
+			self.fail(at, "a tuple of {count} is not compared with a `{self.show(whole.ty)}`");
+		}
+		let all = self.constant(Value::boolean(true), at);
+		for i in 0..count {
+			let field = self.evaluator.types.field(self.evaluator.fields(whole.ty, at), i);
+			let same = self.matched(
+				whole.part(field.ty, field.offset),
+				self.evaluator.binding(members, i).value,
+				at,
+			);
+			all = self.related(AND, all, same, at);
+		}
+		all
+	}
+
+	method& unrelated(left: usize, right: usize, at: usize) -> never {
+		self.fail(
+			at,
+			"this operator cannot relate `{self.show(left)}` and `{self.show(right)}` in a proposition",
+		)
+	}
+
 	mut method& relate(binary: Binary, at: usize) -> Operand {
 		let operator = binary.operator;
 		let both = operator == IFF || operator == EQ || operator == NE;
@@ -2552,6 +2596,15 @@ impl Lowering {
 		let left = self.settle(self.expr(binary.left, 0), at);
 		self.odd = self.odd != (operator == IMPLIES);
 		self.flipped -= (operator == IMPLIES).into_usize();
+		if (operator == EQ || operator == NE)
+			&& self.listed(binary.right) != NONE
+			&& left.ty != self.meta
+		{
+			let same = self.matched(left, binary.right, at);
+			self.mixed -= 1;
+			self.flipped -= 1;
+			return self.settle(if operator == EQ { same } else { self.negate(same, at) }, at);
+		}
 		let right = self.settle(
 			self.expr(binary.right, if self.float(left.ty) { left.ty } else { 0 }),
 			at,
@@ -2583,10 +2636,7 @@ impl Lowering {
 				|| (alike && is_ordering(operator) && self.float(left.ty))
 		};
 		if !related {
-			self.fail(
-				at,
-				"this operator cannot relate `{self.show(left.ty)}` and `{self.show(right.ty)}` in a proposition",
-			);
+			self.unrelated(left.ty, right.ty, at);
 		}
 		if left.ty == self.meta && self.evaluator.ideals != 0 {
 			self.settle_rank(left, right);
@@ -6385,6 +6435,12 @@ impl Lowering {
 		if self.ghost && kind == BLOCK {
 			let covered = Vec(str)::new();
 			return self.armed(Block::of(&found), &covered, at);
+		}
+		if self.ghost && self.listed(node) != NONE {
+			let known = self.ideal(node);
+			if known is Some && known.unwrap().kind == Value::TYPE {
+				return self.constant(known.unwrap(), at);
+			}
 		}
 		if self.ghost && (kind == FORMAT || kind == LITERAL || kind == LIST || kind == REPEAT) {
 			self.fail(at, "this cannot appear in a proposition yet");

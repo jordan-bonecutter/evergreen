@@ -5,6 +5,7 @@ use std::font::character_map::CharacterMap;
 use std::font::kerning::Kerning;
 use std::font::metrics::Metrics;
 use std::font::outline::Outline;
+use std::font::part::Part;
 use std::font::shapes::Shapes;
 use std::font::substitution::Substitution;
 use std::font::tables::Tables;
@@ -19,15 +20,15 @@ type Font = struct {
 	metrics: Metrics;
 	shapes: Shapes;
 	kerning: Option<Rc(Kerning)>;
-	gsub: Option<str>;
+	gsub: Option<Part>;
 	glyphs: usize;
 	substitution: Option<Rc(Substitution)>;
 	ascii: array(u16, 128);
 };
 
 impl Font {
-	fn parse(file: str) -> Option<Font> {
-		let tables = Tables::of(file);
+	fn parse(file: String) -> Option<Font> {
+		let tables = Tables::of(Part::of(file));
 		if tables is None {
 			return Option<Font>::none();
 		}
@@ -40,9 +41,9 @@ impl Font {
 		if head is None || shape is None || most is None || advances is None || characters is None {
 			return Option<Font>::none();
 		}
-		let header = head.unwrap();
-		let line = shape.unwrap();
-		let limits = most.unwrap();
+		let header = head.get().bytes();
+		let line = shape.get().bytes();
+		let limits = most.get().bytes();
 		if header.len < 54 || line.len < 36 || limits.len < 6 || word(header, 18) == 0 {
 			return Option<Font>::none();
 		}
@@ -69,25 +70,32 @@ impl Font {
 		Option<Font>::some(font)
 	}
 
+	method& copy() -> Font {
+		self.with(self.shapes.copy(), self.shared_substitution())
+	}
+
 	method& varied(axes: &Vec<Axis>) -> Font {
-		self.with(
-			self.shapes.varied(axes),
-			if self.substitution is Some {
-				Option<Rc(Substitution)>::some(self.substitution.get().copy())
-			} else {
-				Option<Rc(Substitution)>::none()
-			},
-		)
+		self.with(self.shapes.varied(axes), self.shared_substitution())
+	}
+
+	method& shared_substitution() -> Option<Rc(Substitution)> {
+		if self.substitution is Some {
+			Option<Rc(Substitution)>::some(self.substitution.get().copy())
+		} else {
+			Option<Rc(Substitution)>::none()
+		}
 	}
 
 	method& featured(tags: &Vec<str>) -> Font {
 		self.with(
-			self.shapes,
-			self.gsub
-				.and_then(fn(table: str) -> Option<Substitution> {
-					Substitution::of(table, self.glyphs, tags)
-				})
-				.map(Rc(Substitution)::new),
+			self.shapes.copy(),
+			if self.gsub is Some {
+				Substitution::of(self.gsub.get().bytes(), self.glyphs, tags).map(
+					Rc(Substitution)::new
+				)
+			} else {
+				Option<Rc(Substitution)>::none()
+			},
 		)
 	}
 
@@ -97,15 +105,19 @@ impl Font {
 			ascent: self.ascent,
 			descent: self.descent,
 			gap: self.gap,
-			characters: self.characters,
-			metrics: self.metrics,
+			characters: self.characters.copy(),
+			metrics: self.metrics.copy(),
 			shapes: shapes,
 			kerning: if self.kerning is Some {
 				Option<Rc(Kerning)>::some(self.kerning.get().copy())
 			} else {
 				Option<Rc(Kerning)>::none()
 			},
-			gsub: self.gsub,
+			gsub: if self.gsub is Some {
+				Option<Part>::some(self.gsub.get().copy())
+			} else {
+				Option<Part>::none()
+			},
 			glyphs: self.glyphs,
 			substitution: substitution,
 			ascii: self.ascii,

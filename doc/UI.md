@@ -637,20 +637,35 @@ a compound glyph may nest 8 deep and have 256 parts in all.
 `examples/ui_native/damage.evg` parses the font cut short at every 4093rd
 byte and with random bytes overwritten, and draws from each what it can.
 
+**The `Font` owns its file.** `parse` takes the `String` and keeps it in an
+`Rc`; each table holds a `Part` (`std/font/part.evg`): that `Rc`, a start
+and a length. A `Part` is made only by `Part::of(file)` and
+`part.slice(start, len)` (or `after(start)`), which refuse a range outside
+the part they cut, so a table pointing past the file is refused where the
+file says it. `bytes()` lends the part as a `str`, once per call of each
+reader (per component of a compound glyph); it checks the range against the
+file again, a second line of defence that panics with the range and the
+file's size, because the fields are open and the fact cannot be stated (a
+struct's fact does not read through the `Rc`). The advances of `hmtx` are
+copied once into an `Rc(Vec<u16>)`, so `advance` reads no `Part`.
+`varied`, `featured` and `copy` share the file and the advances through
+their `Rc`s; dropping the last `Font` frees them. Nothing borrows the file
+and nothing leaks it.
+
 An OpenType font with CFF outlines (`OTTO` with a version 1 `CFF ` table)
-parses too: its `Shapes` is `Compact`, holding the CharStrings,
-global and local subroutine `INDEX`es; advances still come from `hmtx` and
-`varied` returns it unchanged. A glyph's Type 2 charstring is run for every
-path operator (the line, curve and flex families), `callsubr` and
-`callgsubr` with the spec's bias, `return`, `endchar`, the stem hints and
-`hintmask`/`cntrmask`, whose mask bytes are skipped by the stems counted so
-far, and a width before the first operator. Each point is `On`,
-`Quadratic` (TrueType) or `Cubic` (CFF, always in pairs between on-curve
-points); the rasterizer refuses a contour with a lone `Cubic` control or
-quadratic and cubic controls mixed. A charstring may run 2^16 steps,
-subroutines nest 10 deep, its operand stack holds 48 and a glyph has at most
-2^14 points, else the glyph is refused; so is one drawing before a moveto,
-ending without `endchar`, using the deprecated `seac` form of
+parses too: its `Shapes` is `Compact`, holding the `CFF ` table and where
+its CharStrings, global and local subroutine `INDEX`es are; advances still
+come from `hmtx` and `varied` returns it unchanged. A glyph's Type 2
+charstring is run for every path operator (the line, curve and flex
+families), `callsubr` and `callgsubr` with the spec's bias, `return`,
+`endchar`, the stem hints and `hintmask`/`cntrmask`, whose mask bytes are
+skipped by the stems counted so far, and a width before the first operator.
+Each point is `On`, `Quadratic` (TrueType) or `Cubic` (CFF, always in pairs
+between on-curve points); the rasterizer refuses a contour with a lone
+`Cubic` control or quadratic and cubic controls mixed. A charstring may run
+2^16 steps, subroutines nest 10 deep, its operand stack holds 48 and a glyph
+has at most 2^14 points, else the glyph is refused; so is one drawing before
+a moveto, ending without `endchar`, using the deprecated `seac` form of
 `endchar` (four arguments) or the arithmetic and storage operators. A
 CID-keyed font (`ROS`), a charstring type other than 2 and `CFF2` do not
 parse. `tests/font_compact.evg` checks a font built in the test against
@@ -851,8 +866,8 @@ a drag. No scroll, fling, pressed state, keys or IME.
 **Font.** Read at start from `/system/fonts/RobotoStatic-Regular.ttf`, then
 `Roboto-Regular.ttf` (the variable one: its default outlines are `glyf`),
 `NotoSans-Regular.ttf`, `DroidSans.ttf`; the first that `Font::parse`
-accepts, leaked so the `Font` can live in the session (one per activity
-made). None bundled; with none the app logs `no font` and draws nothing.
+accepts, owned by the `Font` in the session and freed with it. None
+bundled; with none the app logs `no font` and draws nothing.
 That is the platform font of Faces; the app's own faces come from
 `Outside::faces(vm, env, activity)`, asked once when the activity is made:
 `run` attaches to the Java VM once, asks `start`, then `faces`, makes the
@@ -868,13 +883,12 @@ with `no such method`), and `close()` whenever `open` gave a stream, also
 after a failed read. An exception, a missing asset among them, comes back
 as the `Thrown` with its `toString`.
 
-The bytes must outlive the `Font`, which holds slices of them, and the
-language will not let a struct hold a `String` beside a `Font` made from it,
-so an app leaks each file it parses (`file.leak()`), as `run` leaks the
-platform font. Nothing is kept per process: an activity made again in the
-same process (a rotation that restarts it, a relaunch) reads and leaks every
-face again, the size of its files each time (SF Pro, variable, is 21.6 MB),
-and the platform font again too.
+`Font::parse(file)` takes the `String` it read, so an app hands each file
+over and keeps nothing: the `Loaded` faces own their files and free them
+with the `Faces`. An activity made again in the same process (a rotation
+that restarts it, a relaunch) reads every face again, the size of its files
+each time (SF Pro, variable, is 21.6 MB), and the old activity's are freed
+with its session.
 
 `examples/android_ui/live.evg` reads `Inter-Bold.ttf` (the gauges' `Inter
 700`) and `Inter-Regular.ttf` from its assets and logs any that fails:

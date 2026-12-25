@@ -2185,7 +2185,8 @@ impl Verifier {
 				&& cell.region == spot.region
 				&& cell.offset <= spot.offset
 				&& spot.offset + size <= cell.offset + cell.size
-				&& self.lowering.kind(cell.ty) == TypeInfo::UNION
+				&& (self.lowering.kind(cell.ty) == TypeInfo::UNION
+					|| (cell.size == size && self.model(cell.ty) != LOGICAL))
 			{
 				let arguments = Vec(usize)::new();
 				arguments.push(cell.term);
@@ -2882,17 +2883,18 @@ impl Verifier {
 	}
 
 	mut method& whole(spot: Spot, ty: usize) {
-		if self.reach(ty) == FAR {
+		let size = self.extent(ty);
+		if self.reach(ty) == FAR || self.found(spot, size, Cell::VALUE) is Some {
 			return;
 		}
-		for i in 0..self.cells.len {
-			if self.cells[i].kind < Cell::IDEAL
-				&& self.cells[i].within(spot.region, spot.offset, spot.offset + self.extent(ty))
-			{
-				return;
-			}
-		}
-		self.read(spot, ty);
+		self.note(Cell {
+			region: spot.region,
+			offset: spot.offset,
+			size: size,
+			term: self.read(spot, ty),
+			ty: ty,
+			kind: Cell::VALUE,
+		});
 	}
 
 	mut method& carry(from: Spot, to: Spot, ty: usize) {
@@ -3133,7 +3135,7 @@ impl Verifier {
 		let empty = self.prover.truth(true);
 		for i in 0..info.count {
 			let member = *self.lowering.evaluator.types.members.try_index(info.of + i).unwrap();
-			let unknown = self.lowering.evaluator.types.all.try_index(member).unwrap().abstract;
+			let unknown = self.lowering.evaluator.tainted(member);
 			if self.lowering.evaluator.moves(member)
 				&& (unknown || self.lowering.evaluator.needs_drop(member))
 			{
