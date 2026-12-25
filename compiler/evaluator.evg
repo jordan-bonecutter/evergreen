@@ -6,6 +6,7 @@ use builtins::builtin_call;
 use builtins::builtin_table;
 use builtins::writes;
 use closure::Closure;
+use declaration::Declaration;
 use encode::encode;
 use field::Field;
 use flow;
@@ -46,6 +47,7 @@ use tree::Tree;
 use type_info::TypeInfo;
 use types::Types;
 use value::Value;
+use variants;
 
 const UNUSUAL = 1;
 
@@ -92,6 +94,7 @@ type Evaluator = struct {
 	flow: usize;
 	returned: Value;
 	tentative: bool;
+	carrying: usize;
 	keeping: bool;
 	expected: usize;
 	standing: bool;
@@ -152,6 +155,7 @@ impl Evaluator {
 			flow: flow::NEXT,
 			returned: Value::unit(),
 			tentative: false,
+			carrying: 0,
 			keeping: false,
 			expected: 0,
 			standing: false,
@@ -295,6 +299,12 @@ impl Evaluator {
 
 	mut method& actual(at: usize) -> Value {
 		if !self.tentative {
+			if self.carrying != 0 {
+				self.fail(
+					at,
+					"the payload of `{self.titled(self.carrying)}`, a `{self.types.show(self.parameter(self.signature(self.carrying), 0))}`, is made at runtime, so a constant cannot hold it",
+				);
+			}
 			self.fail(at, "this runs at runtime, so it cannot be used at compile time");
 		}
 		self.flow = flow::RUNTIME;
@@ -417,12 +427,14 @@ impl Evaluator {
 		let applied = self.applied;
 		let lending = self.lending;
 		let tentative = self.tentative;
+		let carrying = replace(usize)(&mut self.carrying, 0);
 		self.applied = 0;
 		self.lending = TypeInfo::PERFECT;
 		self.tentative = tentative && self.flow == flow::RUNTIME;
 		let value = self.item(item, scope, name);
 		self.applied = applied;
 		self.lending = lending;
+		self.carrying = carrying;
 		if self.flow == flow::RUNTIME {
 			self.tentative = tentative;
 			self.scopes.slots.try_index(slot).unwrap().state = Slot::UNEVALUATED;
@@ -591,6 +603,15 @@ impl Evaluator {
 				ty
 			};
 		}
+		if found.kind == CAST {
+			let cast = Cast::of(&found);
+			let make = variants::named(self, self.eval(cast.value, scope), cast.target);
+			return if make == 0 {
+				self.type_at(cast.target, scope)
+			} else {
+				self.parameter(self.signature(make), 0)
+			};
+		}
 		if found.kind == INDEX {
 			let of = *self.types.all.try_index(self.told(Index::of(&found).base, scope)).unwrap();
 			return if of.kind == TypeInfo::ARRAY { of.of } else { 0 };
@@ -646,6 +667,9 @@ impl Evaluator {
 	}
 
 	mut method& settled_binary(binary: Binary, scope: usize, at: usize) -> Option(usize) {
+		if binary.operator == IS {
+			return Option(usize)::Some(0);
+		}
 		let first = self.settled(binary.left, scope);
 		if first.is_none() {
 			return first;
@@ -722,8 +746,10 @@ impl Evaluator {
 		if annotation == NONE {
 			return;
 		}
-		let ty = self.type_at(annotation, scope);
-		let at = self.at(annotation);
+		self.conforms(value, self.type_at(annotation, scope), self.at(annotation));
+	}
+
+	mut method& conforms(value: Value, ty: usize, at: usize) {
 		if (value.kind != Value::STRUCT
 			|| self.float_of(value) != 0
 			|| self.types.all.try_index(ty).unwrap().kind == TypeInfo::MADE)
@@ -770,7 +796,9 @@ impl Evaluator {
 	}
 
 	mut method& spells(value: Value, ty: usize, at: usize) -> bool {
-		(value.kind == Value::LIST || value.kind == Value::STRUCT) && self.textual(ty, at)
+		let union = self.types.all.try_index(ty).unwrap().kind == TypeInfo::UNION;
+		(value.kind == Value::STRUCT || (value.kind == Value::LIST && !union))
+			&& self.textual(ty, at)
 	}
 
 	mut method& textual(ty: usize, at: usize) -> bool {
@@ -778,16 +806,14 @@ impl Evaluator {
 		if info.kind == TypeInfo::ARRAY {
 			return self.textual(info.of, at);
 		}
-		if info.kind != TypeInfo::STRUCT || info.body == 0 {
+		if info.kind != TypeInfo::UNION && (info.kind != TypeInfo::STRUCT || info.body == 0) {
 			return false;
 		}
 		if self.is_text(ty, at) {
 			return true;
 		}
-		let fields = self.fields(ty, at);
-		for i in 0..fields.count {
-			let field = self.types.field(fields, i);
-			if !field.ideal && self.textual(field.ty, at) {
+		for i in 0..self.parts(ty) {
+			if self.textual(self.part(ty, i), at) {
 				return true;
 			}
 		}
@@ -2340,6 +2366,8 @@ impl Evaluator {
 				);
 			}
 			self.kept(value, ty, at);
+		} else if self.member_of(value) != 0 {
+			self.sound(self.first(value), self.member_of(value), at);
 		} else if self.refined(ty) != 0 {
 			self.kept(value, ty, at);
 		}
@@ -3467,7 +3495,13 @@ impl Evaluator {
 
 	method& held(ty: usize) -> usize {
 		let info = self.types.all.try_index(ty).unwrap();
-		if info.kind == TypeInfo::MADE { 1 } else { self.tree.count(info.body) }
+		if info.kind == TypeInfo::MADE {
+			1
+		} else if info.kind == TypeInfo::UNION {
+			2
+		} else {
+			self.tree.count(info.body)
+		}
 	}
 
 	mut method& usual(id: usize, base: usize, index: usize) -> Value {
@@ -3784,6 +3818,8 @@ impl Evaluator {
 			self.block(Update::of(&found).body, scope);
 		} else if kind != FACT {
 			self.fail(self.at(node), "this cannot be evaluated");
+		} else if Fact::of(&found).name == "match" && !self.truth(Fact::of(&found).value, scope) {
+			self.error(self.at(node), "this `match` does not cover every variant");
 		}
 	}
 
@@ -4119,6 +4155,31 @@ impl Evaluator {
 		value
 	}
 
+	method& member_of(value: Value) -> usize {
+		if value.kind == Value::STRUCT
+			&& self.types.all.try_index(value.instance_of().of).unwrap().kind == TypeInfo::UNION
+		{
+			self.values.try_index(value.instance_of().fields + 1).unwrap().id()
+		} else {
+			0
+		}
+	}
+
+	mut method& typeof(value: Value, place: usize, scope: usize) -> usize {
+		let member = self.member_of(value);
+		if member == 0 { self.told(place, scope) } else { member }
+	}
+
+	method& first(value: Value) -> Value {
+		*self.values.try_index(value.instance_of().fields).unwrap()
+	}
+
+	method& titled(function: usize) -> str {
+		self.tree.declarations
+			.try_index(self.functions.try_index(function).unwrap().declaration)
+			.unwrap().name
+	}
+
 	mut method& hollow(call: Call, scope: usize) -> usize {
 		let target = *self.tree.nodes.try_index(call.callee).unwrap();
 		if target.kind != PATH
@@ -4145,6 +4206,14 @@ impl Evaluator {
 		if self.hollow(call, scope) != 0 {
 			return self.actual(at);
 		}
+		if self.keeping
+			&& target.kind == NAME
+			&& Named::of(&target).name == "typeof"
+			&& self.tree.count(call.arguments) == 1
+		{
+			let place = self.binding(call.arguments, 0).value;
+			return Value::of_type(self.typeof(self.eval(place, scope), place, scope));
+		}
 		let callee = self.eval(call.callee, scope);
 		if callee.kind == Value::BUILTIN {
 			return builtin_call(self, callee.id(), call.arguments, scope, at);
@@ -4164,7 +4233,11 @@ impl Evaluator {
 		if !self.tree.declarations
 			.try_index(self.functions.try_index(callee.id()).unwrap().declaration)
 			.unwrap().ideal {
-			return self.actual(at);
+			return if self.tentative || variants::literal(self, callee.id()).is_none() {
+				self.actual(at)
+			} else {
+				variants::made(self, callee.id(), call.arguments, scope, at)
+			};
 		}
 		let count = self.arguments(call.arguments, scope);
 		if self.flow != flow::RUNTIME && self.infers(callee.id(), count) {
@@ -4708,6 +4781,15 @@ impl Evaluator {
 	}
 
 	mut method& binary(binary: Binary, scope: usize, at: usize) -> Value {
+		if binary.operator == IS {
+			let value = self.eval(binary.left, scope);
+			let make = variants::named(self, value, binary.right);
+			return if make == 0 {
+				self.actual(at)
+			} else {
+				variants::read(self, value, make, Declaration::ACTIVE, at)
+			};
+		}
 		if binary.operator == AND {
 			return Value::boolean(
 				self.truth(binary.left, scope) && self.truth(binary.right, scope)
@@ -4761,8 +4843,19 @@ impl Evaluator {
 	}
 
 	mut method& cast(cast: Cast, scope: usize, at: usize) -> Value {
-		let target = self.type_at(cast.target, scope);
 		let value = self.eval(cast.value, scope);
+		let make = variants::named(self, value, cast.target);
+		if make != 0 {
+			let active = variants::read(self, value, make, Declaration::ACTIVE, at);
+			if self.flow != flow::RUNTIME && !active.truth() {
+				return self.error(at, "this constant is not `{self.name_of(cast.target)}`");
+			}
+			return variants::read(self, value, make, Declaration::PAYLOAD, at);
+		}
+		let target = self.type_at(cast.target, scope);
+		if self.flow != flow::RUNTIME && self.typeof(value, cast.value, scope) == target {
+			return if self.member_of(value) == 0 { value } else { self.first(value) };
+		}
 		let kind = self.types.all.try_index(target).unwrap().kind;
 		if kind == TypeInfo::BYTE && value.kind == Value::INTEGER && !value.is_byte() {
 			return self.error(at, "{value.number()} is not a Byte");

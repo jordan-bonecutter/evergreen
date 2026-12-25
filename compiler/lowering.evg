@@ -673,6 +673,17 @@ impl Lowering {
 		self.call(method, 1, at)
 	}
 
+	method& root(place: usize) -> usize {
+		let found = self.evaluator.tree.nodes.try_index(place).unwrap();
+		if found.kind == FIELD {
+			self.root(Access::of(found).base)
+		} else if found.kind == INDEX {
+			self.root(Index::of(found).base)
+		} else {
+			place
+		}
+	}
+
 	mut method& extracted(cast: Cast, at: usize) -> Option(Operand) {
 		let target = *self.evaluator.tree.nodes.try_index(cast.target).unwrap();
 		if target.kind != NAME {
@@ -685,6 +696,9 @@ impl Lowering {
 			found = *self.evaluator.tree.nodes.try_index(place).unwrap();
 		}
 		let ty = self.bare(self.shape(place));
+		if ty == 0 && self.ideal(self.root(place)).is_some() {
+			ty = self.evaluator.told(place, self.scope);
+		}
 		let make: usize = if ty == 0 { 0 } else { self.variant(ty, Named::of(&target).name, at) };
 		if make == 0 {
 			return Option(Operand)::None();
@@ -4239,6 +4253,14 @@ impl Lowering {
 				);
 			}
 			return self.temp(self.evaluator.item_type(value.id()), at);
+		}
+		let member = self.evaluator.member_of(value);
+		if member != 0 {
+			return if self.kind(member) == TypeInfo::SHAPE {
+				self.temp(member, at)
+			} else {
+				self.materialize(self.evaluator.first(value), member, at)
+			};
 		}
 		let base: usize = if expected == 0 { 0 } else { self.evaluator.refined(expected) };
 		if base != 0 {
