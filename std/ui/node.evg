@@ -22,7 +22,7 @@ use std::ui::icon::Icon;
 use std::ui::line::Line;
 use std::ui::live::Live;
 use std::ui::lined::Lined;
-use std::ui::more::More;
+use std::ui::handlers::Handlers;
 use std::ui::on::On;
 use std::ui::paint::Paint;
 use std::ui::painted::Painted;
@@ -41,14 +41,19 @@ const LONGEST: i64 = 0x7FFFFFFF;
 
 type Node<M: Copy> = struct {
 	body: Body<M>;
-	more: Option<Box<More<M>>>;
+	handlers: Option<Box<Handlers<M>>>;
 	kinds: u16;
 	joined: bool;
 };
 
 impl<M> Node<M> {
 	fn of(body: Body<M>) -> Self {
-		Self { body: body, more: Option<Box<More<M>>>::None(), kinds: CONTENT, joined: false }
+		Self {
+			body: body,
+			handlers: Option<Box<Handlers<M>>>::None(),
+			kinds: CONTENT,
+			joined: false,
+		}
 	}
 
 	fn holding(body: Body<M>) -> Self {
@@ -201,18 +206,18 @@ impl<M> Node<M> {
 		)
 	}
 
-	mut method& grown() -> &More<M> {
-		if self.more is Some {
-			return (&mut self.more as Some).get();
+	mut method& grown() -> &Handlers<M> {
+		if self.handlers is Some {
+			return (&mut self.handlers as Some).get();
 		}
-		self.more = Option<Box<More<M>>>::Some(Box<More<M>>::new(More<M>::new()));
-		(&mut self.more as Some).get()
+		self.handlers = Option<Box<Handlers<M>>>::Some(Box<Handlers<M>>::new(Handlers<M>::new()));
+		(&mut self.handlers as Some).get()
 	}
 
-	method& extra() -> Option<&More<M>> {
-		match &self.more {
-			Some(more) => Option<&More<M>>::Some(more.get()),
-			None => Option<&More<M>>::None(),
+	method& extra() -> Option<&Handlers<M>> {
+		match &self.handlers {
+			Some(held) => Option<&Handlers<M>>::Some(held.get()),
+			None => Option<&Handlers<M>>::None(),
 		}
 	}
 
@@ -361,18 +366,20 @@ fn moving<M: Copy>(node: &const Node<M>) -> bool {
 }
 
 fn mapped<M: Copy, N: Copy, F: Call<M, N>>(node: Node<M>, with: &mut F) -> Node<N> {
-	let more = Option<Box<More<N>>>::None();
-	if node.more is Some {
-		let kept = (node.more as Some).unwrap();
-		let handlers = Vec<(On, N)>::with_capacity(kept.handlers.len);
+	let handlers = Option<Box<Handlers<N>>>::None();
+	if node.handlers is Some {
+		let kept = (node.handlers as Some).unwrap();
+		let inner = Vec<(On, N)>::with_capacity(kept.handlers.len);
 		for handler in kept.handlers.iter() {
-			handlers.push((handler.0, with.call(handler.1)));
+			inner.push((handler.0, with.call(handler.1)));
 		}
-		more = Option<Box<More<N>>>::Some(Box<More<N>>::new(More<N> { handlers: handlers }));
+		handlers = Option<Box<Handlers<N>>>::Some(
+			Box<Handlers<N>>::new(Handlers<N> { handlers: inner })
+		);
 	}
 	Node<N> {
 		body: mapped_body<M, N, F>(node.body, with),
-		more: more,
+		handlers: handlers,
 		kinds: node.kinds,
 		joined: node.joined,
 	}

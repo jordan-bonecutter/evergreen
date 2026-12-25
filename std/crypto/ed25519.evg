@@ -1,0 +1,74 @@
+use std::crypto::digest::Digest;
+use std::crypto::edwards25519::Edwards25519;
+use std::crypto::hash::Hash;
+use std::crypto::scalar25519::Scalar25519;
+use std::crypto::sha512::Sha512;
+
+fn public_key(secret: str) -> array(u8, 32) where secret.len == 32 {
+	Edwards25519::base().times(&secret_scalar(&expanded(secret))).encode()
+}
+
+fn sign(secret: str, message: str) -> array(u8, 64) where secret.len == 32 {
+	let halves = expanded(secret);
+	let scalar = secret_scalar(&halves);
+	let public = Edwards25519::base().times(&scalar).encode();
+	let nonce_hash = Sha512::new();
+	nonce_hash.update(halves.as_str().slice(32, 64));
+	nonce_hash.update(message);
+	let nonce = Scalar25519::reduced(nonce_hash.finish().as_str());
+	let commitment = Edwards25519::base().times(&nonce).encode();
+	let challenge = challenge(&commitment, str { data: &public[0..32], len: 32 }, message);
+	let answer = (nonce + challenge * scalar).to_bytes();
+	let signature: array(u8, 64) = [0; 64];
+	for at in 0..32 {
+		signature[at] = commitment[at];
+		signature[32 + at] = answer[at];
+	}
+	signature
+}
+
+fn verify(public: str, message: str, signature: str) -> bool
+	where public.len == 32 && signature.len == 64
+{
+	let key = Edwards25519::decode(public);
+	let answer = Scalar25519::canonical(signature.slice(32, 64));
+	if key.is_none() || answer.is_none() {
+		return false;
+	}
+	let commitment: array(u8, 32) = [0; 32];
+	for at in 0..32 {
+		commitment[at] = signature.data[at];
+	}
+	let challenge = challenge(&commitment, public, message);
+	let seen = Edwards25519::base().times(&answer.unwrap()) + (-key.unwrap()).times(&challenge);
+	let encoded = seen.encode();
+	let difference: u8 = 0;
+	for at in 0..32 {
+		difference = difference | (encoded[at] ^ commitment[at]);
+	}
+	difference == 0
+}
+
+fn expanded(secret: str) -> Digest ensures result.len == 64 {
+	let hash = Sha512::new();
+	hash.update(secret);
+	hash.finish()
+}
+
+fn secret_scalar(halves: &Digest) -> Scalar25519 {
+	let clamped: array(u8, 32) = [0; 32];
+	for at in 0..32 {
+		clamped[at] = halves.bytes[at];
+	}
+	clamped[0] = clamped[0] & 248;
+	clamped[31] = (clamped[31] & 127) | 64;
+	Scalar25519::reduced(str { data: &clamped[0..32], len: 32 })
+}
+
+fn challenge(commitment: &array(u8, 32), public: str, message: str) -> Scalar25519 {
+	let hash = Sha512::new();
+	hash.update(str { data: &commitment[0..32], len: 32 });
+	hash.update(public);
+	hash.update(message);
+	Scalar25519::reduced(hash.finish().as_str())
+}

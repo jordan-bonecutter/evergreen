@@ -19,6 +19,7 @@ struct Options {
     machine: String,
     platform: String,
     home: PathBuf,
+    stamp: Option<(u64, u64)>,
 }
 
 fn default_home() -> PathBuf {
@@ -29,8 +30,8 @@ fn default_home() -> PathBuf {
 }
 
 fn options() -> Result<Options, String> {
-    let mut options = Options { input: PathBuf::new(), output: PathBuf::from("a.out"), machine: "x86_64".to_owned(), platform: "x86_64-linux".to_owned(), home: default_home() };
-    let mut arguments = std::env::args().skip(1);
+    let mut options = Options { input: PathBuf::new(), output: PathBuf::from("a.out"), machine: "x86_64".to_owned(), platform: "x86_64-linux".to_owned(), home: default_home(), stamp: None };
+    let mut arguments = std::env::args().skip(1).peekable();
     while let Some(argument) = arguments.next() {
         let mut value = || arguments.next().ok_or_else(|| format!("`{argument}` needs a value"));
         match argument.as_str() {
@@ -38,6 +39,12 @@ fn options() -> Result<Options, String> {
             "--machine" => options.machine = value()?,
             "--platform" => options.platform = value()?,
             "--root" => options.home = value()?.into(),
+            "--stamp" => {
+                if let Some(commit) = arguments.peek().filter(|c| c.len() == 32 && c.bytes().all(|b| b.is_ascii_hexdigit())) {
+                    options.stamp = Some((u64::from_str_radix(&commit[..16], 16).unwrap(), u64::from_str_radix(&commit[16..], 16).unwrap()));
+                    arguments.next();
+                }
+            }
             _ => options.input = argument.into(),
         }
     }
@@ -63,6 +70,12 @@ fn run() -> Result<(), String> {
         Some((path, text)) => format!("{}: {}", locate(path, text, fault.span.at), fault.message),
         None => fault.message,
     })?;
+    let mut image = image;
+    if let Some((low, high)) = options.stamp {
+        image.extend_from_slice(&low.to_le_bytes());
+        image.extend_from_slice(&high.to_le_bytes());
+        image.extend_from_slice(&0x54494D4D4F435645u64.to_le_bytes());
+    }
     std::fs::write(&options.output, image).map_err(|error| format!("cannot write {}: {error}", options.output.display()))?;
     std::fs::set_permissions(&options.output, std::fs::Permissions::from_mode(0o755)).map_err(|error| error.to_string())
 }

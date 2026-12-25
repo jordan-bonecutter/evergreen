@@ -1,0 +1,323 @@
+use std::json::json_error::JsonError;
+use std::json::json_error::refuse;
+use std::json::member::Member;
+use std::json::value::Value;
+use std::result::Result;
+use std::str::hex_value;
+use std::str::is_digit;
+use std::utf8::valid;
+
+const DEPTH = 64;
+
+type Parser = struct {
+	text: str;
+	at: usize;
+};
+
+fn parse(text: str) -> Result<Value, JsonError> {
+	parse_within(text, DEPTH)
+}
+
+fn parse_within(text: str, depth: usize) -> Result<Value, JsonError> {
+	if !valid(text) {
+		return refuse<Value>(JsonError::NOT_UTF8, 0);
+	}
+	let parser = Parser { text: text, at: 0 };
+	let value = parser.value(depth);
+	if value is Err {
+		return value;
+	}
+	parser.skip_space();
+	if parser.at < text.len {
+		return refuse<Value>(JsonError::TRAILING, parser.at);
+	}
+	value
+}
+
+fn push_scalar(scalar: u32, to: &mut String) {
+	if scalar < 0x80 {
+		to.push(scalar.into_u8_trunc());
+	} else if scalar < 0x800 {
+		to.push((0xC0 | (scalar >> 6)).into_u8_trunc());
+		to.push((0x80 | (scalar & 0x3F)).into_u8_trunc());
+	} else if scalar < 0x10000 {
+		to.push((0xE0 | (scalar >> 12)).into_u8_trunc());
+		to.push((0x80 | ((scalar >> 6) & 0x3F)).into_u8_trunc());
+		to.push((0x80 | (scalar & 0x3F)).into_u8_trunc());
+	} else {
+		to.push((0xF0 | (scalar >> 18)).into_u8_trunc());
+		to.push((0x80 | ((scalar >> 12) & 0x3F)).into_u8_trunc());
+		to.push((0x80 | ((scalar >> 6) & 0x3F)).into_u8_trunc());
+		to.push((0x80 | (scalar & 0x3F)).into_u8_trunc());
+	}
+}
+
+fn meaning(escape: u8) -> Option(u8) {
+	if escape == '"' || escape == '\\' || escape == '/' {
+		return Option(u8)::Some(escape);
+	}
+	if escape == 'b' {
+		return Option(u8)::Some(8);
+	}
+	if escape == 'f' {
+		return Option(u8)::Some(12);
+	}
+	if escape == 'n' {
+		return Option(u8)::Some('\n');
+	}
+	if escape == 'r' {
+		return Option(u8)::Some('\r');
+	}
+	if escape == 't' {
+		return Option(u8)::Some('\t');
+	}
+	Option(u8)::None()
+}
+
+impl Parser {
+	method& peek() -> Option(u8) {
+		if self.at < self.text.len {
+			return Option(u8)::Some(self.text.data[self.at]);
+		}
+		Option(u8)::None()
+	}
+
+	mut method& eat(byte: u8) -> bool {
+		if self.peek().or(0) == byte && self.at < self.text.len {
+			self.at += 1;
+			return true;
+		}
+		false
+	}
+
+	mut method& skip_space() {
+		let byte = self.peek().or(0);
+		while byte == ' ' || byte == '\n' || byte == '\r' || byte == '\t' {
+			self.at += 1;
+			byte = self.peek().or(0);
+		}
+	}
+
+	mut method& digits() -> usize {
+		let from = self.at;
+		while is_digit(self.peek().or(0)) {
+			self.at += 1;
+		}
+		self.at - from
+	}
+
+	method& failed<T>(kind: usize) -> Result<T, JsonError> {
+		if self.at >= self.text.len {
+			return refuse<T>(JsonError::ENDED_EARLY, self.at);
+		}
+		refuse<T>(kind, self.at)
+	}
+
+	mut method& word(word: str, made: Value) -> Result<Value, JsonError> {
+		for at in 0..word.len {
+			if !self.eat(word.data[at]) {
+				return self.failed<Value>(JsonError::UNEXPECTED);
+			}
+		}
+		Result<Value, JsonError>::Ok(made)
+	}
+
+	mut method& number() -> Result<Value, JsonError> {
+		let from = self.at;
+		self.eat('-');
+		let leading = self.peek().or(0);
+		let count = self.digits();
+		if count == 0 || (leading == '0' && count > 1) {
+			return refuse<Value>(JsonError::BAD_NUMBER, from);
+		}
+		if self.eat('.') && self.digits() == 0 {
+			return refuse<Value>(JsonError::BAD_NUMBER, from);
+		}
+		if self.eat('e') || self.eat('E') {
+			if !self.eat('+') {
+				self.eat('-');
+			}
+			if self.digits() == 0 {
+				return refuse<Value>(JsonError::BAD_NUMBER, from);
+			}
+		}
+		let digits = self.text.try_slice(from, self.at).or("");
+		Result<Value, JsonError>::Ok(Value::Number("{digits}"))
+	}
+
+	mut method& hex() -> Option(u32) {
+		let scalar: u32 = 0;
+		for count in 0..4 {
+			let digit = hex_value(self.peek().or(0));
+			if digit is None {
+				return Option(u32)::None();
+			}
+			self.at += 1;
+			scalar = (scalar << 4) | digit.unwrap().into_u32();
+		}
+		Option(u32)::Some(scalar)
+	}
+
+	mut method& escaped() -> Option(u32) {
+		let first = self.hex();
+		if first is None {
+			return first;
+		}
+		let high = first.unwrap();
+		if high < 0xD800 || high > 0xDFFF {
+			return first;
+		}
+		if high > 0xDBFF || !self.eat('\\') || !self.eat('u') {
+			return Option(u32)::None();
+		}
+		let second = self.hex();
+		if second is None {
+			return second;
+		}
+		let low = second.unwrap();
+		if low < 0xDC00 || low > 0xDFFF {
+			return Option(u32)::None();
+		}
+		Option(u32)::Some(0x10000 + ((high & 0x3FF) << 10) + (low & 0x3FF))
+	}
+
+	mut method& escape(to: &mut String) -> bool {
+		let byte = self.peek().or(0);
+		self.at += 1;
+		let meant = meaning(byte);
+		if meant is Some {
+			to.push(meant.unwrap());
+			return true;
+		}
+		if byte != 'u' {
+			return false;
+		}
+		let scalar = self.escaped();
+		if scalar is None {
+			return false;
+		}
+		push_scalar(scalar.unwrap(), to);
+		true
+	}
+
+	mut method& string() -> Result<String, JsonError> {
+		self.at += 1;
+		let text = String::new();
+		while true {
+			let next = self.peek();
+			if next is None {
+				return self.failed<String>(JsonError::ENDED_EARLY);
+			}
+			let byte = next.unwrap();
+			if byte == '"' {
+				self.at += 1;
+				return Result<String, JsonError>::Ok(text);
+			}
+			if byte < ' ' {
+				return self.failed<String>(JsonError::CONTROL_IN_TEXT);
+			}
+			if byte == '\\' {
+				self.at += 1;
+				let at = self.at;
+				if !self.escape(&mut text) {
+					self.at = at;
+					return self.failed<String>(JsonError::BAD_ESCAPE);
+				}
+			} else {
+				text.push(byte);
+				self.at += 1;
+			}
+		}
+		abort("a loop that never ends was left")
+	}
+
+	mut method& list(room: usize) -> Result<Value, JsonError> {
+		self.at += 1;
+		let items = Vec<Value>::new();
+		self.skip_space();
+		if self.eat(']') {
+			return Result<Value, JsonError>::Ok(Value::List(items));
+		}
+		while true {
+			let item = self.value(room);
+			if item is Err {
+				return item;
+			}
+			items.push(item.unwrap());
+			self.skip_space();
+			if self.eat(']') {
+				return Result<Value, JsonError>::Ok(Value::List(items));
+			}
+			if !self.eat(',') {
+				return self.failed<Value>(JsonError::UNEXPECTED);
+			}
+		}
+		abort("a loop that never ends was left")
+	}
+
+	mut method& object(room: usize) -> Result<Value, JsonError> {
+		self.at += 1;
+		let members = Vec<Member>::new();
+		self.skip_space();
+		if self.eat('}') {
+			return Result<Value, JsonError>::Ok(Value::Object(members));
+		}
+		while true {
+			self.skip_space();
+			if self.peek().or(0) != '"' {
+				return self.failed<Value>(JsonError::UNEXPECTED);
+			}
+			let name = self.string();
+			if name is Err {
+				return Result<Value, JsonError>::Err(name.error());
+			}
+			self.skip_space();
+			if !self.eat(':') {
+				return self.failed<Value>(JsonError::UNEXPECTED);
+			}
+			let value = self.value(room);
+			if value is Err {
+				return value;
+			}
+			members.push(Member { name: name.unwrap(), value: value.unwrap() });
+			self.skip_space();
+			if self.eat('}') {
+				return Result<Value, JsonError>::Ok(Value::Object(members));
+			}
+			if !self.eat(',') {
+				return self.failed<Value>(JsonError::UNEXPECTED);
+			}
+		}
+		abort("a loop that never ends was left")
+	}
+
+	mut method& value(room: usize) -> Result<Value, JsonError> {
+		self.skip_space();
+		let byte = self.peek().or(0);
+		if (byte == '[' || byte == '{') && room == 0 {
+			return refuse<Value>(JsonError::TOO_DEEP, self.at);
+		}
+		if byte == '[' {
+			return self.list(room - 1);
+		}
+		if byte == '{' {
+			return self.object(room - 1);
+		}
+		if byte == '"' {
+			return self.string().map(fn(text: String) -> Value { Value::Text(text) });
+		}
+		if byte == 't' {
+			return self.word("true", Value::Bool(true));
+		}
+		if byte == 'f' {
+			return self.word("false", Value::Bool(false));
+		}
+		if byte == 'n' {
+			return self.word("null", Value::Null());
+		}
+		if byte == '-' || is_digit(byte) {
+			return self.number();
+		}
+		self.failed<Value>(JsonError::UNEXPECTED)
+	}
+}

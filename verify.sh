@@ -4,10 +4,11 @@ set -o pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
 cargo build --release --quiet --manifest-path seed/Cargo.toml
 mkdir -p build/wasm
-./seed/target/release/seed compiler/main.evg -o build/stage1
+commit=$(git diff --quiet 2>/dev/null && git diff --cached --quiet 2>/dev/null && git rev-parse HEAD 2>/dev/null | cut -c1-32 || true)
+./seed/target/release/seed compiler/main.evg --stamp $commit -o build/stage1
 rm -f build/*.proofs build/aarch64/*.proofs
-./build/stage1 compiler/main.evg --stamp -o build/stage2
-./build/stage2 compiler/main.evg --stamp --check -o build/stage3
+./build/stage1 compiler/main.evg --stamp $commit -o build/stage2
+./build/stage2 compiler/main.evg --stamp $commit --check -o build/stage3
 cmp build/stage2 build/stage3
 echo "fixed point"
 ./build/stage2 compiler/language_server.evg --check -o build/evergreen-lsp.next
@@ -40,6 +41,7 @@ echo "wasm tests pass"
 bash tests/shared/check.sh "$PWD/build/stage2"
 bash tests/main/check.sh "$PWD/build/stage2"
 bash tests/twice/check.sh "$PWD/build/stage2"
+bash tests/ios/check.sh "$PWD/build/stage2"
 lacking=
 for flag in avx2 bmi1 bmi2 fma movbe abm f16c; do
 	grep -qw "$flag" /proc/cpuinfo || lacking=$flag
@@ -72,7 +74,7 @@ for day in aoc/2025/day[0-9][0-9]; do
 done
 ./build/stage2 compiler/main.evg --machine aarch64 --platform android/aarch64 --check -o build/aarch64/evergreen
 if [ -n "$arm" ]; then
-	"$arm" build/aarch64/evergreen compiler/main.evg --root "$PWD" --stamp -o build/aarch64/stage2
+	"$arm" build/aarch64/evergreen compiler/main.evg --root "$PWD" --stamp $commit -o build/aarch64/stage2
 	cmp build/aarch64/stage2 build/stage2
 	echo "aarch64 tests pass and the aarch64 compiler builds the same x86_64 compiler"
 else

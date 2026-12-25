@@ -1,0 +1,60 @@
+use std::result::Result;
+use std::video::bits::Bits;
+use std::video::coding::Coding;
+use std::video::error::Error;
+use std::video::reach::Reach;
+use std::video::reaches::Reaches;
+
+type Header = struct {
+	temporal: u32;
+	coding: Coding;
+};
+
+fn reach(bits: &mut Bits) -> Option(Reach) {
+	let full = bits.flag();
+	let code = bits.read(3);
+	if code == 0 || code > 7 {
+		return Option(Reach)::None();
+	}
+	Option(Reach)::Some(Reach { code: code.into_u8(), full: full })
+}
+
+impl Header {
+	fn parse(payload: str) -> Result<Header, Error> {
+		if payload.len < 4 {
+			return Result<Header, Error>::Err(Error::TRUNCATED);
+		}
+		let bits = Bits::over(payload);
+		let temporal = bits.read(10);
+		let kind = bits.read(3);
+		let delay = bits.read(16);
+		if kind == 4 {
+			return Result<Header, Error>::Err(Error::UNSUPPORTED);
+		}
+		if kind == 0 || kind > 3 {
+			return Result<Header, Error>::Err(Error::HEADER);
+		}
+		let coding = Coding::Intra();
+		if kind >= 2 {
+			let forward = reach(&mut bits);
+			if forward is None {
+				return Result<Header, Error>::Err(Error::HEADER);
+			}
+			coding = Coding::Predicted((forward as Some));
+			if kind == 3 {
+				let backward = reach(&mut bits);
+				if backward is None {
+					return Result<Header, Error>::Err(Error::HEADER);
+				}
+				coding = Coding::Bidirectional(Reaches {
+					forward: (forward as Some),
+					backward: (backward as Some),
+				});
+			}
+		}
+		if bits.is_overrun() {
+			return Result<Header, Error>::Err(Error::TRUNCATED);
+		}
+		Result<Header, Error>::Ok(Header { temporal: temporal, coding: coding })
+	}
+}

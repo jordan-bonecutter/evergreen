@@ -1,6 +1,7 @@
 use std::font::font::Font;
 use std::font::rasterizer::Rasterizer;
 use std::map::HashMap;
+use std::font::nonzero::Nonzero;
 use std::ui::icon::Icon;
 use std::ui::native::atlas::Atlas;
 use std::ui::native::face_size::FaceSize;
@@ -16,6 +17,7 @@ type Glyphs = struct {
 	tiles: HashMap(TileKey, Option<Tile>);
 	icons: HashMap(IconKey, Option<Tile>);
 	rasterizer: Rasterizer;
+	nonzero: Nonzero;
 };
 
 impl Glyphs {
@@ -25,6 +27,7 @@ impl Glyphs {
 			tiles: HashMap(TileKey, Option<Tile>)::new(),
 			icons: HashMap(IconKey, Option<Tile>)::new(),
 			rasterizer: Rasterizer::new(),
+			nonzero: Nonzero::new(),
 		}
 	}
 
@@ -83,18 +86,18 @@ impl Glyphs {
 			let tile = *known.unwrap();
 			return if tile is Some { Lookup::Drawn(tile.unwrap()) } else { Lookup::Blank() };
 		}
-		if !draw(icon, key.size(), &mut self.rasterizer.coverage) {
+		if !draw(icon, key.size(), &mut self.nonzero) {
 			self.icons.insert(key, Option<Tile>::None());
 			return Lookup::Blank();
 		}
-		let width = self.rasterizer.coverage.width;
-		let height = self.rasterizer.coverage.height;
+		let width = self.nonzero.width;
+		let height = self.nonzero.height;
 		let spot = self.atlas.place(width, height);
 		if spot is None {
 			return Lookup::Full();
 		}
 		let (x, y) = spot.unwrap();
-		self.atlas.copy(&self.rasterizer.coverage, x, y);
+		self.atlas.copy_nonzero(&self.nonzero, x, y);
 		let tile = Tile { x: x, y: y, width: width, height: height, left: 0, top: 0 };
 		self.icons.insert(key, Option<Tile>::Some(tile));
 		Lookup::Drawn(tile)

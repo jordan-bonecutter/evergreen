@@ -1,0 +1,74 @@
+use std::video::codes::*;
+use std::video::writer::Writer;
+
+type Codebook = struct {
+	address: Vec(u32);
+	intra_types: Vec(u32);
+	predicted_types: Vec(u32);
+	pattern: Vec(u32);
+	motion: Vec(u32);
+	luma_dc: Vec(u32);
+	chroma_dc: Vec(u32);
+	coefficients: Vec(u32);
+} where {
+	fact sized = self.address.len == 36
+		&& self.intra_types.len == 32
+		&& self.predicted_types.len == 32
+		&& self.pattern.len == 64
+		&& self.motion.len == 33
+		&& self.luma_dc.len == 9
+		&& self.chroma_dc.len == 9
+		&& self.coefficients.len == 2048;
+};
+
+fn book(codes: &array_head(u32, n: ideal count), count: usize, size: usize, signed: bool) -> Vec(
+	u32
+)
+	ensures result.len == size
+{
+	let entries = Vec(u32)::filled(0, size);
+	let at: usize = 0;
+	while at < count && count - at >= 3 {
+		let code = codes[at];
+		let length = codes[at + 1];
+		let value = codes[at + 2];
+		at += 3;
+		let slot = if signed {
+			((value & 255) * 64 + ((value >> 8) & 0xFFFF)).into_usize()
+		} else {
+			value.into_usize()
+		};
+		let negative = signed && (value >> 8) & 0x8000 != 0;
+		if !negative && slot < entries.len {
+			entries[slot] = (code << 8) | length;
+		}
+	}
+	entries
+}
+
+fn put(writer: &mut Writer, entry: u32) {
+	writer.put(entry >> 8, (entry & 31).into_u64());
+}
+
+impl Codebook {
+	fn new() -> Codebook {
+		let address = ADDRESS;
+		let intra_types = INTRA_TYPES;
+		let predicted_types = PREDICTED_TYPES;
+		let pattern = PATTERN;
+		let motion = MOTION;
+		let luma_dc = LUMA_DC;
+		let chroma_dc = CHROMA_DC;
+		let coefficients = COEFFICIENTS;
+		Codebook {
+			address: book(&address[0..105], 105, 36, false),
+			intra_types: book(&intra_types[0..6], 6, 32, false),
+			predicted_types: book(&predicted_types[0..21], 21, 32, false),
+			pattern: book(&pattern[0..189], 189, 64, false),
+			motion: book(&motion[0..99], 99, 33, false),
+			luma_dc: book(&luma_dc[0..27], 27, 9, false),
+			chroma_dc: book(&chroma_dc[0..27], 27, 9, false),
+			coefficients: book(&coefficients[0..672], 672, 2048, true),
+		}
+	}
+}

@@ -672,6 +672,15 @@ impl Backend {
 		self.put(self.start, 1);
 	}
 
+	mut method& trail(size: usize) {
+		let platform = self.evaluator.target_module("platform");
+		let trailer = self.evaluator.function_named(platform, "trailer", 0);
+		if trailer.is_some() {
+			self.count(size);
+			self.put(trailer.unwrap(), 1);
+		}
+	}
+
 	mut method& routines() {
 		let starts = Vec(usize)::new();
 		for i in 0..self.program.routines.len {
@@ -1156,7 +1165,7 @@ impl Backend {
 		let key = Transfer {
 			encoder: encoder,
 			register: result * MOST_REGISTERS + from,
-			offset: value.into_isize_trunc(),
+			offset: value.into_isize_bits(),
 			size: 0,
 		};
 		let known = self.encodings.get(&key);
@@ -1165,7 +1174,7 @@ impl Backend {
 		}
 		let shape = usable(&self.encoded_shapes, key, self.checking);
 		if shape.is_some() {
-			return shape.unwrap().fill(&mut self.encoded_bytes, value.into_isize_trunc());
+			return shape.unwrap().fill(&mut self.encoded_bytes, value.into_isize_bits());
 		}
 		self.pass(*self.registers.try_index(result).unwrap());
 		self.pass(*self.registers.try_index(from).unwrap());
@@ -1455,7 +1464,7 @@ impl Backend {
 		let transfer = Transfer {
 			encoder: self.encoders.constant,
 			register: register,
-			offset: bits.into_isize_trunc(),
+			offset: bits.into_isize_bits(),
 			size: 0,
 		};
 		if self.known(transfer) {
@@ -1954,9 +1963,11 @@ fn emit(evaluator: &mut Evaluator, program: &Program, checking: bool) -> Vec(u8)
 		Option(usize)::None(),
 		0,
 	);
+	let begun = backend.code.len;
 	backend.entry();
 	backend.routines();
 	backend.data();
 	backend.land(header, backend.code.len);
+	backend.trail(backend.code.len - begun);
 	backend.code.take()
 }

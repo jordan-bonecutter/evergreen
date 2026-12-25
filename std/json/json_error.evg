@@ -1,0 +1,50 @@
+use std::result::Result;
+
+type JsonError = struct {
+	kind: usize;
+	at: usize;
+};
+
+fn refuse<T>(kind: usize, at: usize) -> Result<T, JsonError> ensures result is Err {
+	Result<T, JsonError>::Err(JsonError { kind: kind, at: at })
+}
+
+impl JsonError {
+	const NOT_UTF8 = 0;
+	const ENDED_EARLY = 1;
+	const UNEXPECTED = 2;
+	const BAD_NUMBER = 3;
+	const BAD_ESCAPE = 4;
+	const CONTROL_IN_TEXT = 5;
+	const TOO_DEEP = 6;
+	const TRAILING = 7;
+
+	method& describe() -> str {
+		if self.kind == Self::NOT_UTF8 {
+			return "the text is not UTF-8";
+		}
+		if self.kind == Self::ENDED_EARLY {
+			return "the text ended early";
+		}
+		if self.kind == Self::UNEXPECTED {
+			return "an unexpected byte";
+		}
+		if self.kind == Self::BAD_NUMBER {
+			return "a malformed number";
+		}
+		if self.kind == Self::BAD_ESCAPE {
+			return "a malformed escape";
+		}
+		if self.kind == Self::CONTROL_IN_TEXT {
+			return "a control byte inside a string";
+		}
+		if self.kind == Self::TOO_DEEP {
+			return "nested deeper than the limit";
+		}
+		"more after the value"
+	}
+
+	method& format(to: &mut String) {
+		to.push_str("{self.describe()} at byte {self.at}".as_str());
+	}
+}
