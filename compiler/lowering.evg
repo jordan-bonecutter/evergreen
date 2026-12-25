@@ -4168,7 +4168,8 @@ impl Lowering {
 			return self.nothing;
 		}
 		if value.kind == Value::TYPE && self.kind(value.id()) == TypeInfo::SHAPE {
-			return self.temp(value.id(), at);
+			let name = self.show(value.id());
+			self.fail(at, "`{name}` is a type; a value of it is `{name}::uninit()`");
 		}
 		if value.kind == Value::FUNCTION
 			&& !self.is_ideal(value.id())
@@ -6095,6 +6096,7 @@ impl Lowering {
 			}
 		}
 		self.operands.truncate(held);
+		self.omitted(result, made, chosen, at);
 		self.evaluator.chosen.truncate(chosen);
 		if self.has_facts(ty) {
 			self.about(Inst::HOLD, result, Inst::PROVEN, at);
@@ -6122,6 +6124,16 @@ impl Lowering {
 			at,
 			"`as` does not convert numbers: write `.into_{cast_named(&self.evaluator.sources, at, self.show(to))}{ending}()`",
 		);
+	}
+
+	mut method& omitted(result: Operand, fields: Span, chosen: usize, at: usize) {
+		for i in 0..fields.count {
+			let field = self.evaluator.types.field(fields, i);
+			if !self.evaluator.is_chosen(chosen, i) {
+				let hole = self.temp(self.evaluator.types.spare(field.ty), at);
+				self.store(result.part(field.ty, field.offset), hole, at);
+			}
+		}
 	}
 
 	mut method& literal(literal: Literal, at: usize) -> Operand {
@@ -6208,6 +6220,7 @@ impl Lowering {
 			let value = self.operands.pop().unwrap();
 			self.store(self.operands.pop().unwrap(), value, at);
 		}
+		self.omitted(result, fields, chosen, at);
 		self.insts.push(
 			Inst::built(result.place, self.slots.try_index(result.place.slot).unwrap().size)
 		);
@@ -6387,6 +6400,13 @@ impl Lowering {
 		self.close();
 		if self.is_never(otherwise.ty) {
 			self.typed = ours;
+		} else {
+			for i in 0..self.typed.len.min(ours.len) {
+				let form = self.typed.try_index(i).unwrap();
+				if form.slot != ours.try_index(i).unwrap().slot {
+					form.slot = form.declared;
+				}
+			}
 		}
 		result
 	}
@@ -6487,6 +6507,10 @@ impl Lowering {
 			if stated.is_some() {
 				return stated.unwrap();
 			}
+		}
+		let hollow = self.evaluator.hollow(call, self.scope);
+		if hollow != 0 {
+			return self.temp(hollow, at);
 		}
 		let held = if target.kind == NAME {
 			self.local(Named::of(&target).name)
@@ -7926,6 +7950,10 @@ impl Lowering {
 		}
 		let value = self.expr(binding.value, annotation);
 		let ty = if annotation == 0 { value.ty } else { annotation };
+		let unset = value.fresh && self.shapes(value.ty, ty);
+		if unset {
+			value = self.temp(ty, at);
+		}
 		self.fits(value.ty, ty, at);
 		self.keeps(value, ty, at);
 		let fore = if self.evaluator.heads.len != 0 && self.local(binding.name).is_none() {
@@ -7957,6 +7985,9 @@ impl Lowering {
 		}
 		self.slots.try_index(local.place.slot).unwrap().name = binding.name;
 		self.locals.push(Variable { name: binding.name, operand: local.named() });
+		if unset {
+			self.emit(Inst::about(Inst::CHANGED, local, Inst::UNSET), ty, at);
+		}
 		self.formed(binding.name, local, at);
 		self.is_never(value.ty)
 	}

@@ -108,7 +108,7 @@ You rarely ask for a proof yourself. Obligations show up on their own:
 | `x + y` on `f64` | nothing: the result is defined, even when it is infinity or NaN, and unknown to the solver |
 | `data[i]` | `i` is in bounds and the plane is alive |
 | `*slot = x` where `*slot` is a union | the place holds no member that needs a drop (not asked of the function's own locals) |
-| `run[low..high] = shape(T)` | the bounds, and no item of the run holds a member that needs a drop |
+| `run[low..high] = shape(T)::uninit()` | the bounds, and no item of the run holds a member that needs a drop |
 | a `while` loop | the facts stated before it still hold after the body |
 | `update f with {...} by {...}` | `f` holds again after the `by` block |
 
@@ -929,9 +929,9 @@ aligned more strictly than `T` the machine must say `machine::has::UNALIGNED`.
 Over items that may be empty, `&mut array_head(T | shape(T)) as &mut (W | shape(W))`: the
 view holds a `W` exactly when every item beneath holds a `T`. Reading it
 `as W` therefore proves all of them initialised; writing a `W` makes them all
-`T`, and writing `shape(W)` makes them all `shape(T)` and stores nothing.
-`run[low..high] = shape(T)` does the same for a run of any length, which is
-how a `Vec` gives back the bytes a wide store wrote past its new length.
+`T`, and writing `shape(W)::uninit()` makes them all `shape(T)` and stores nothing.
+`run[low..high] = shape(T)::uninit()` does the same for a run of any
+length.
 
 Why it is sound: every bit pattern is a `T` and a `W`, the bytes are inside
 one array and all initialised when read, and a wide write is a write to the

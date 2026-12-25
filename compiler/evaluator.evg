@@ -4103,10 +4103,31 @@ impl Evaluator {
 		value
 	}
 
+	mut method& hollow(call: Call, scope: usize) -> usize {
+		let target = *self.tree.nodes.try_index(call.callee).unwrap();
+		if target.kind != PATH
+			|| Access::of(&target).name != "uninit"
+			|| self.tree.count(call.arguments) != 0
+		{
+			return 0;
+		}
+		let base = self.eval(Access::of(&target).base, scope);
+		if base.kind == Value::TYPE
+			&& self.types.all.try_index(base.id()).unwrap().kind == TypeInfo::SHAPE
+		{
+			base.id()
+		} else {
+			0
+		}
+	}
+
 	mut method& called(call: Call, scope: usize, at: usize) -> Value {
 		let target = *self.tree.nodes.try_index(call.callee).unwrap();
 		if target.kind == FIELD {
 			return self.method(Access::of(&target), call.arguments, scope, at);
+		}
+		if self.hollow(call, scope) != 0 {
+			return self.actual(at);
 		}
 		let callee = self.eval(call.callee, scope);
 		if callee.kind == Value::BUILTIN {
@@ -4754,6 +4775,11 @@ impl Evaluator {
 			return self.error(at, "`{self.types.show(ty)}` is not a struct");
 		}
 		let chosen = self.initializers(ty, literal.fields, at);
+		if self.tree.count(literal.fields)
+			!= self.tree.count(self.types.all.try_index(ty).unwrap().body)
+		{
+			return self.actual(at);
+		}
 		let start = self.values.len;
 		for i in chosen..self.chosen.len {
 			self.values.push(Value::unit());
@@ -4792,7 +4818,8 @@ impl Evaluator {
 		}
 		let body = self.types.all.try_index(ty).unwrap().body;
 		for field in 0..self.tree.count(body) {
-			if !self.is_chosen(base, field) {
+			let ty = self.types.field(self.fields(ty, at), field).ty;
+			if !self.is_chosen(base, field) && self.types.spare(ty) == 0 {
 				self.fail(at, "the field `{self.binding(body, field).name}` is missing");
 			}
 		}
