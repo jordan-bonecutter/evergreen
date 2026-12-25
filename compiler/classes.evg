@@ -11,11 +11,15 @@ type Classes = struct {
     pending: Vec(usize);
     moved: Vec(usize);
     parts: Vec(usize);
+    joins: Vec(usize);
+    depth: usize;
 };
 
 impl Classes {
+    const DEPTH = 256;
+
     fn new() -> Self {
-        Self { members: Vec(Member)::new(), users: Index::new(), trail: Vec(Step)::new(), pending: Vec(usize)::new(), moved: Vec(usize)::new(), parts: Vec(usize)::new() }
+        Self { members: Vec(Member)::new(), users: Index::new(), trail: Vec(Step)::new(), pending: Vec(usize)::new(), moved: Vec(usize)::new(), parts: Vec(usize)::new(), joins: Vec(usize)::new(), depth: 0 }
     }
 
     method& find(term: usize) -> usize {
@@ -123,30 +127,41 @@ impl Classes {
     }
 
     mut method& merge(terms: &mut Terms, left: usize, right: usize) {
+        if self.depth == Self::DEPTH {
+            self.joins.push(left);
+            self.joins.push(right);
+            return;
+        }
+        self.depth += 1;
         self.enlist(terms, left);
         self.enlist(terms, right);
         let kept = self.find(left);
         let absorbed = self.find(right);
-        if kept == absorbed {
-            return;
+        if kept != absorbed {
+            let smaller = self.members.try_index(kept).unwrap().size < self.members.try_index(absorbed).unwrap().size;
+            let above = Self::rank(terms.all.try_index(absorbed).unwrap().kind);
+            let below = Self::rank(terms.all.try_index(kept).unwrap().kind);
+            if above > below || smaller && above == below {
+                kept = absorbed;
+                absorbed = self.find(left);
+            }
+            let first = self.pending.len;
+            self.uproot(absorbed);
+            self.members.try_index(absorbed).unwrap().parent = kept;
+            self.members.try_index(kept).unwrap().size += self.members.try_index(absorbed).unwrap().size;
+            self.splice(kept, absorbed);
+            self.trail.push(Step { term: absorbed, joined: true });
+            while self.pending.len > first {
+                let user = self.pending.pop().unwrap();
+                self.settle(terms, user);
+            }
         }
-        let smaller = self.members.try_index(kept).unwrap().size < self.members.try_index(absorbed).unwrap().size;
-        let above = Self::rank(terms.all.try_index(absorbed).unwrap().kind);
-        let below = Self::rank(terms.all.try_index(kept).unwrap().kind);
-        if above > below || smaller && above == below {
-            kept = absorbed;
-            absorbed = self.find(left);
+        while self.depth == 1 && self.joins.len > 1 {
+            let second = self.joins.pop().unwrap();
+            let first = self.joins.pop().unwrap();
+            self.merge(terms, first, second);
         }
-        let first = self.pending.len;
-        self.uproot(absorbed);
-        self.members.try_index(absorbed).unwrap().parent = kept;
-        self.members.try_index(kept).unwrap().size += self.members.try_index(absorbed).unwrap().size;
-        self.splice(kept, absorbed);
-        self.trail.push(Step { term: absorbed, joined: true });
-        while self.pending.len > first {
-            let user = self.pending.pop().unwrap();
-            self.settle(terms, user);
-        }
+        self.depth -= 1;
     }
 
     mut method& uproot(root: usize) {

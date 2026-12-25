@@ -15,6 +15,7 @@ node editor/test/lsp.test.mjs build/evergreen-lsp
 EVG=build/stage2 bash tests/run.sh
 EVG=build/stage2 bash tests/library.sh
 EVG=build/stage2 bash tests/folds.sh
+EVG=build/stage2 bash tests/deep.sh
 CHECK=1 EVG=$PWD/build/stage2 bash aoc/2025/check.sh
 for example in examples/rattle/*/check.sh examples/*/check.sh; do
 	CHECK=1 bash "$example" "$PWD/build/stage2"

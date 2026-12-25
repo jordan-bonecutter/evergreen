@@ -26,6 +26,7 @@ type Prover = struct {
     blocker: usize;
     mirrors: Vec(usize);
     plain: bool;
+    depth: usize;
 };
 
 impl Prover {
@@ -35,9 +36,10 @@ impl Prover {
     const GAP = 3;
     const LINKED = 4;
     const FORKS = 2;
+    const DEPTH = 256;
 
     fn new() -> Self {
-        let prover = Self { terms: Terms::new(), classes: Classes::new(), inequalities: Inequalities::new(), watching: Index::new(), triggers: Vec(Trigger)::new(), matching: Index::new(), about: Index::new(), marks: Vec(Mark)::new(), literals: Vec(usize)::new(), applications: Vec(usize)::new(), frontier: Vec(usize)::new(), leaves: Vec(usize)::new(), open: Vec(usize)::new(), seen: Vec(usize)::new(), stamp: 0, blocker: 0, mirrors: Vec(usize)::new(), plain: false };
+        let prover = Self { terms: Terms::new(), classes: Classes::new(), inequalities: Inequalities::new(), watching: Index::new(), triggers: Vec(Trigger)::new(), matching: Index::new(), about: Index::new(), marks: Vec(Mark)::new(), literals: Vec(usize)::new(), applications: Vec(usize)::new(), frontier: Vec(usize)::new(), leaves: Vec(usize)::new(), open: Vec(usize)::new(), seen: Vec(usize)::new(), stamp: 0, blocker: 0, mirrors: Vec(usize)::new(), plain: false, depth: 0 };
         prover.marks.push(prover.snapshot());
         prover
     }
@@ -204,10 +206,15 @@ impl Prover {
     }
 
     mut method& propagate() {
+        if self.depth == Self::DEPTH {
+            return;
+        }
+        self.depth += 1;
         while self.classes.moved.len > 0 {
             let member = self.classes.moved.pop().unwrap();
             self.follow(member);
         }
+        self.depth -= 1;
     }
 
     mut method& follow(member: usize) {
