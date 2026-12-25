@@ -1,0 +1,29 @@
+use std::env::argument;
+use std::fs::write_file;
+use std::video::encoder::Encoder;
+use std::video::frame::Frame;
+use std::video::settings::Settings;
+use std::video::system::packed;
+
+const WIDTH = 64;
+const HEIGHT = 48;
+const FRAMES = 6;
+
+fn painted(time: usize) -> Frame {
+	let frame = Frame::new(WIDTH, HEIGHT).expect("64 by 48 is a frame");
+	for at in 0..frame.luma.samples.len {
+		let x = at % WIDTH;
+		let y = at / WIDTH;
+		frame.luma.samples[at] = (16 + (x * 3 + y + time * 12) % 200).into_u8_trunc();
+	}
+	frame
+}
+
+fn main() {
+	let encoder = Encoder::new(WIDTH, HEIGHT, Settings::constant(4)).expect("a small encoder");
+	for time in 0..FRAMES {
+		encoder.push(&painted(time)).expect("a frame of the encoder's size");
+	}
+	let video = encoder.finish();
+	write_file(argument(1).expect("a path to write"), packed(video.as_str()).as_str());
+}
