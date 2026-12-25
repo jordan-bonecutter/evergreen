@@ -1,0 +1,63 @@
+use platform::zone::SOURCE;
+use std::time::offset::Offset;
+use std::time::tz::source::BROWSER_ZONE;
+use std::time::tz::table::Table;
+use std::time::tz::zone_info::ZoneInfo;
+
+const REACH: i64 = 25 * 3600;
+
+type Rules = pattern { Tabled(Table), Fallback, Browser };
+
+type Zone = struct {
+	name: Option<String>;
+	rules: Rules;
+};
+
+fn browser_info(seconds: i64) -> ZoneInfo {
+	let minutes: i64 = 0;
+	if SOURCE == BROWSER_ZONE {
+		minutes = platform::zone::local_offset(seconds).into_i64();
+	}
+	ZoneInfo::fixed(Offset::new(minutes).or(Offset::utc()))
+}
+
+fn add_offset(offsets: &mut Vec<Offset>, offset: Offset) {
+	for i in 0..offsets.len {
+		if offsets[i] == offset {
+			return;
+		}
+	}
+	offsets.push(offset);
+}
+
+impl Zone {
+	method& info_at(seconds: i64) -> ZoneInfo {
+		match &self.rules {
+			Tabled(table) => table.info_at(seconds),
+			Fallback => ZoneInfo::fixed(Offset::utc()),
+			Browser => browser_info(seconds),
+		}
+	}
+
+	method& offset_at(seconds: i64) -> Offset {
+		self.info_at(seconds).offset
+	}
+
+	method& fits(local: i64, offset: Offset) -> bool {
+		self.offset_at(local - offset.seconds()) == offset
+	}
+
+	method& candidates(local: i64) -> Vec<Offset> {
+		let found = Vec<Offset>::new();
+		add_offset(&mut found, self.offset_at(local - REACH));
+		match &self.rules {
+			Tabled(table) => table.offsets_between(local - REACH, local + REACH, &mut found),
+			Fallback => {}
+			Browser => {
+				add_offset(&mut found, self.offset_at(local));
+				add_offset(&mut found, self.offset_at(local + REACH));
+			}
+		}
+		found
+	}
+}

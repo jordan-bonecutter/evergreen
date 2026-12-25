@@ -166,6 +166,12 @@ export async function run(program, root, host = globalThis) {
                 return 0;
             }
         }),
+        tz_name(at, len) {
+            const name = new TextEncoder().encode(new host.Intl.DateTimeFormat().resolvedOptions().timeZone ?? '');
+            bytes(at, Math.min(len, name.length)).set(name.subarray(0, len));
+            return name.length;
+        },
+        local_offset: (seconds) => -new host.Date(Number(seconds) * 1000).getTimezoneOffset(),
         body_len: () => body.length,
         body_read: (at, len) => bytes(at, len).set(body.subarray(0, len)),
         download(at, len) {

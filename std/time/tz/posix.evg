@@ -1,0 +1,296 @@
+use std::str::is_digit;
+use std::time::offset::Offset;
+use std::time::tz::abbreviation::Abbreviation;
+use std::time::tz::civil::DAY;
+use std::time::tz::civil::epoch_day;
+use std::time::tz::civil::floor_div;
+use std::time::tz::civil::is_leap;
+use std::time::tz::civil::month_days;
+use std::time::tz::civil::weekday;
+use std::time::tz::civil::year_of;
+use std::time::tz::zone_info::ZoneInfo;
+
+const JULIAN: u8 = 0;
+const ZERO_BASED: u8 = 1;
+const WEEKDAY: u8 = 2;
+const HOUR: i64 = 3600;
+const RULE_REACH: i64 = 1 << 40;
+const YEAR_REACH: i64 = 40000;
+
+type Moment = struct {
+	form: u8;
+	day: i64;
+	month: i64;
+	week: i64;
+	weekday: i64;
+	time: i64;
+};
+
+type Daylight = struct {
+	info: ZoneInfo;
+	start: Moment;
+	end: Moment;
+};
+
+type Posix = struct {
+	standard: ZoneInfo;
+	daylight: Option<Daylight>;
+};
+
+type Reader = struct {
+	text: str;
+	at: usize;
+} where {
+	fact inside = self.at <= self.text.len;
+};
+
+fn is_letter(byte: u8) -> bool {
+	(byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z')
+}
+
+fn is_quoted(byte: u8) -> bool {
+	is_digit(byte) || byte == '+' || byte == '-'
+}
+
+fn offset_of(seconds: i64) -> Option<Offset> {
+	Offset::new(floor_div(seconds + 30, 60))
+}
+
+impl Reader {
+	method& peek() -> u8 {
+		if self.at < self.text.len { self.text.data[self.at] } else { 0 }
+	}
+
+	method& ended() -> bool {
+		self.at == self.text.len
+	}
+
+	mut method& eat(byte: u8) -> bool {
+		if self.at < self.text.len && self.text.data[self.at] == byte {
+			self.at += 1;
+			return true;
+		}
+		false
+	}
+
+	mut method& number(most_digits: usize) -> Option<i64> {
+		let value: i64 = 0;
+		let digits: usize = 0;
+		while digits < most_digits && self.at < self.text.len && is_digit(self.text.data[self.at]) {
+			value = value * 10 + (self.text.data[self.at] - '0').into_i64();
+			self.at += 1;
+			digits += 1;
+		}
+		if digits == 0 { Option<i64>::None() } else { Option<i64>::Some(value) }
+	}
+
+	mut method& name() -> Option<Abbreviation> {
+		let quoted = self.eat('<');
+		let text = self.text;
+		let from = self.at;
+		let at = from;
+		fact inside = from <= at && at <= text.len;
+		while at < text.len && (is_letter(text.data[at]) || (quoted && is_quoted(text.data[at]))) {
+			at += 1;
+		}
+		self.at = at;
+		let named = text.slice(from, at);
+		if named.len < 3 || (quoted && !self.eat('>')) {
+			return Option<Abbreviation>::None();
+		}
+		Abbreviation::of(named)
+	}
+
+	mut method& clock(most_hours: i64) -> Option<i64> {
+		let sign: i64 = if self.eat('-') { -1 } else { 1 };
+		if sign == 1 {
+			self.eat('+');
+		}
+		let hours = self.number(if most_hours > 99 { 3 } else { 2 });
+		if hours is None || hours.unwrap() > most_hours {
+			return Option<i64>::None();
+		}
+		let seconds = hours.unwrap() * HOUR;
+		if self.eat(':') {
+			let minutes = self.number(2);
+			if minutes is None || minutes.unwrap() > 59 {
+				return Option<i64>::None();
+			}
+			seconds += minutes.unwrap() * 60;
+			if self.eat(':') {
+				let rest = self.number(2);
+				if rest is None || rest.unwrap() > 59 {
+					return Option<i64>::None();
+				}
+				seconds += rest.unwrap();
+			}
+		}
+		Option<i64>::Some(sign * seconds)
+	}
+
+	mut method& moment() -> Option<Moment> {
+		let found = Moment {
+			form: ZERO_BASED,
+			day: 0,
+			month: 0,
+			week: 0,
+			weekday: 0,
+			time: 2 * HOUR,
+		};
+		if self.eat('J') {
+			let day = self.number(3);
+			if day is None || day.unwrap() < 1 || day.unwrap() > 365 {
+				return Option<Moment>::None();
+			}
+			found.form = JULIAN;
+			found.day = day.unwrap();
+		} else if self.eat('M') {
+			let month = self.number(2);
+			let dotted = self.eat('.');
+			let week = self.number(1);
+			let dotted_again = self.eat('.');
+			let day = self.number(1);
+			if month is None || week is None || day is None || !dotted || !dotted_again {
+				return Option<Moment>::None();
+			}
+			if month.unwrap() < 1
+				|| month.unwrap() > 12
+				|| week.unwrap() < 1
+				|| week.unwrap() > 5
+				|| day.unwrap() > 6
+			{
+				return Option<Moment>::None();
+			}
+			found.form = WEEKDAY;
+			found.month = month.unwrap();
+			found.week = week.unwrap();
+			found.weekday = day.unwrap();
+		} else {
+			let day = self.number(3);
+			if day is None || day.unwrap() > 365 {
+				return Option<Moment>::None();
+			}
+			found.day = day.unwrap();
+		}
+		if self.eat('/') {
+			let time = self.clock(167);
+			if time is None {
+				return Option<Moment>::None();
+			}
+			found.time = time.unwrap();
+		}
+		Option<Moment>::Some(found)
+	}
+}
+
+impl Moment {
+	method& day_of(any_year: i64) -> i64 {
+		let year = any_year.max(-YEAR_REACH).min(YEAR_REACH);
+		let first = epoch_day(year, 1, 1);
+		if self.form == JULIAN {
+			let leap_day: i64 = if is_leap(year) && self.day >= 60 { 1 } else { 0 };
+			return first + self.day - 1 + leap_day;
+		}
+		if self.form == ZERO_BASED {
+			return first + self.day;
+		}
+		let start = epoch_day(year, self.month, 1);
+		let day = start + (self.weekday - weekday(start) + 7) % 7 + 7 * (self.week - 1);
+		if day - start >= month_days(year, self.month) { day - 7 } else { day }
+	}
+
+	method& instant(year: i64, offset: Offset) -> i64 {
+		self.day_of(year) * DAY + self.time - offset.seconds()
+	}
+}
+
+impl Posix {
+	fn parse(text: str) -> Option<Posix> {
+		let reader = Reader { text: text, at: 0 };
+		let standard_name = reader.name();
+		let standard_clock = reader.clock(24);
+		if standard_name is None || standard_clock is None {
+			return Option<Posix>::None();
+		}
+		let standard_offset = offset_of(-standard_clock.unwrap());
+		if standard_offset is None {
+			return Option<Posix>::None();
+		}
+		let standard = ZoneInfo {
+			offset: standard_offset.unwrap(),
+			dst: false,
+			abbreviation: standard_name.unwrap(),
+		};
+		if reader.ended() {
+			return Option<Posix>::Some(Posix {
+				standard: standard,
+				daylight: Option<Daylight>::None(),
+			});
+		}
+		let daylight_name = reader.name();
+		if daylight_name is None {
+			return Option<Posix>::None();
+		}
+		let next = reader.peek();
+		let daylight_seconds = standard.offset.seconds() + HOUR;
+		if is_digit(next) || next == '+' || next == '-' {
+			let daylight_clock = reader.clock(24);
+			if daylight_clock is None {
+				return Option<Posix>::None();
+			}
+			daylight_seconds = -daylight_clock.unwrap();
+		}
+		let daylight_offset = offset_of(daylight_seconds);
+		if daylight_offset is None {
+			return Option<Posix>::None();
+		}
+		let rules = if reader.ended() { Reader { text: ",M3.2.0,M11.1.0", at: 0 } } else { reader };
+		let comma = rules.eat(',');
+		let start = rules.moment();
+		let comma_again = rules.eat(',');
+		let end = rules.moment();
+		if !comma || !comma_again || start is None || end is None || !rules.ended() {
+			return Option<Posix>::None();
+		}
+		Option<Posix>::Some(Posix {
+			standard: standard,
+			daylight: Option<Daylight>::Some(Daylight {
+				info: ZoneInfo {
+					offset: daylight_offset.unwrap(),
+					dst: true,
+					abbreviation: daylight_name.unwrap(),
+				},
+				start: start.unwrap(),
+				end: end.unwrap(),
+			}),
+		})
+	}
+
+	method& info_at(at: i64) -> ZoneInfo {
+		if self.daylight is None {
+			return self.standard;
+		}
+		let rule = *self.daylight.get();
+		let seconds = at.max(-RULE_REACH).min(RULE_REACH);
+		let year = year_of(seconds + self.standard.offset.seconds());
+		let latest: i64 = 0;
+		let found = false;
+		let daylight = false;
+		for back in 0..3 {
+			let each = year + 1 - back.into_i64();
+			let ended = rule.end.instant(each, rule.info.offset);
+			let started = rule.start.instant(each, self.standard.offset);
+			if ended <= seconds && (!found || ended > latest) {
+				latest = ended;
+				found = true;
+				daylight = false;
+			}
+			if started <= seconds && (!found || started >= latest) {
+				latest = started;
+				found = true;
+				daylight = true;
+			}
+		}
+		if daylight { rule.info } else { self.standard }
+	}
+}

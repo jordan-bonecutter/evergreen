@@ -1,0 +1,142 @@
+use platform::zone::SOURCE;
+use std::fs::read_file;
+use std::result::Result;
+use std::time::tz::database::Database;
+use std::time::tz::name::is_valid_name;
+use std::time::tz::source::ANDROID_PACKED;
+use std::time::tz::source::BROWSER_ZONE;
+use std::time::tz::source::ZONEINFO_FILES;
+use std::time::tz::time_zone::TimeZone;
+use std::time::tz::zone_error::ZoneError;
+
+const LOCALTIME = "/etc/localtime";
+const LINK_LONGEST = 4096;
+
+fn local_zone() -> TimeZone {
+	if SOURCE == ZONEINFO_FILES {
+		return unix_zone();
+	}
+	if SOURCE == ANDROID_PACKED {
+		return android_zone();
+	}
+	if SOURCE == BROWSER_ZONE {
+		return browser_zone();
+	}
+	TimeZone::fallback()
+}
+
+fn zone_name(path: str) -> Option<str> {
+	let at = path.find_str("zoneinfo/");
+	if at is None {
+		return Option<str>::None();
+	}
+	let rest = path.try_after(at.unwrap() + 9);
+	if rest is None {
+		return Option<str>::None();
+	}
+	let name = rest.unwrap();
+	let deeper = zone_name(name);
+	if deeper is Some {
+		return deeper;
+	}
+	if is_valid_name(name) { Option<str>::Some(name) } else { Option<str>::None() }
+}
+
+fn link_target(path: str) -> Option<String> {
+	let link = "{path}\0";
+	let terminated = link.as_str();
+	let buffer: array(u8, LINK_LONGEST) = [0; LINK_LONGEST];
+	if terminated.len == 0 || terminated.data[terminated.len - 1] != 0 {
+		return Option<String>::None();
+	}
+	let count: isize = 0;
+	if SOURCE == ZONEINFO_FILES || SOURCE == ANDROID_PACKED {
+		count = platform::system::read_link(
+			terminated.data,
+			terminated.len,
+			&mut buffer[0..LINK_LONGEST],
+			LINK_LONGEST,
+		);
+	}
+	if count <= 0 || count.into_usize() >= LINK_LONGEST {
+		return Option<String>::None();
+	}
+	let target = String::new();
+	target.push_str(str { data: &buffer[0..count.into_usize()], len: count.into_usize() });
+	Option<String>::Some(target)
+}
+
+fn file_zone(path: str) -> Result<TimeZone, ZoneError> {
+	let bytes = Option<String>::None();
+	if SOURCE == ZONEINFO_FILES || SOURCE == ANDROID_PACKED {
+		bytes = read_file(path);
+	}
+	if bytes is None {
+		return Result<TimeZone, ZoneError>::Err(ZoneError::MISSING);
+	}
+	let target = link_target(path);
+	let named = if target is Some { zone_name(target.get().as_str()) } else { zone_name(path) };
+	TimeZone::tzif(named, bytes.unwrap().as_str())
+}
+
+fn from_variable(database: &mut Database, value: str) -> Result<TimeZone, ZoneError> {
+	if value.len == 0 {
+		return Result<TimeZone, ZoneError>::Ok(TimeZone::utc());
+	}
+	let colon = value.data[0] == ':';
+	let spec = if colon { value.after(1) } else { value };
+	if spec.starts_with("/") {
+		return file_zone(spec);
+	}
+	let named = database.get(spec);
+	if named is Ok || colon {
+		return named;
+	}
+	TimeZone::posix(spec)
+}
+
+fn variable(name: str) -> Option<str> {
+	if SOURCE == ZONEINFO_FILES || SOURCE == ANDROID_PACKED {
+		return platform::system::variable(name);
+	}
+	Option<str>::None()
+}
+
+fn unix_zone() -> TimeZone {
+	let database = Database::system();
+	let given = variable("TZ");
+	if given is Some {
+		return from_variable(&mut database, given.unwrap()).or(TimeZone::fallback());
+	}
+	file_zone(LOCALTIME).or(TimeZone::fallback())
+}
+
+fn android_zone() -> TimeZone {
+	let database = Database::system();
+	let given = variable("TZ");
+	if given is Some {
+		return from_variable(&mut database, given.unwrap()).or(TimeZone::fallback());
+	}
+	let value: array(u8, 92) = [0; 92];
+	let length: usize = 0;
+	if SOURCE == ANDROID_PACKED {
+		length = platform::zone::timezone_property(&mut value);
+	}
+	database.get(str { data: &value[0..length], len: length }).or(TimeZone::fallback())
+}
+
+fn browser_zone() -> TimeZone {
+	let buffer: array(u8, 256) = [0; 256];
+	let length: usize = 257;
+	if SOURCE == BROWSER_ZONE {
+		length = platform::zone::tz_name(&mut buffer[0..256], 256);
+	}
+	if length <= 256 {
+		let database = Database::system();
+		let found = database.get(str { data: &buffer[0..length], len: length });
+		if found is Ok {
+			return found.unwrap();
+		}
+	}
+	TimeZone::browser()
+}

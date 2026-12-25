@@ -240,8 +240,27 @@ const resized = () => watched.forEach(([seen, canvas]) => {
     const device = { inlineSize: width * host.devicePixelRatio, blockSize: height * host.devicePixelRatio };
     seen([{ contentRect: { width, height }, devicePixelContentBoxSize: [device] }]);
 });
+const summer = (milliseconds) => {
+    const month = new globalThis.Date(milliseconds).getUTCMonth();
+    return month >= 3 && month <= 8;
+};
 const host = {
     devicePixelRatio: 1,
+    Intl: {
+        DateTimeFormat: class {
+            resolvedOptions() {
+                return { timeZone: process.env.FAKE_ZONE ?? 'UTC' };
+            }
+        },
+    },
+    Date: class {
+        constructor(milliseconds) {
+            this.milliseconds = milliseconds;
+        }
+        getTimezoneOffset() {
+            return Number(process.env.FAKE_OFFSET ?? 0) - (summer(this.milliseconds) ? 60 : 0);
+        }
+    },
     fetch(path) {
         const found = readFile(new URL(process.env.NO_FILES ? 'missing' : path, pathToFileURL(program))).then(
             (bytes) => streamed(bytes),
@@ -323,19 +342,26 @@ const acts = {
 const targeted = new Set(['click', 'input', 'change', 'keydown', 'pass']);
 
 console.log('start');
-run(await readFile(program), root, host).catch((error) => {
-    console.error(error.message);
-    process.exit(1);
-});
-while (root.childNodes.length === 0) await settled();
-await settled();
-console.log(root.html);
-for (const line of script ? (await readFile(script, 'utf8')).split('\n').filter(Boolean) : []) {
-    const [act, ...rest] = line.split(' ');
-    console.log(line);
-    if (targeted.has(act)) acts[act](elements[Number(rest[0])], rest.slice(1).join(' '));
-    else await acts[act](rest.join(' '));
+let ended = false;
+run(await readFile(program), root, host).then(
+    () => (ended = true),
+    (error) => {
+        console.error(error.message);
+        process.exit(1);
+    },
+);
+while (!ended && root.childNodes.length === 0) await settled();
+if (root.childNodes.length === 0) process.stdout.write('', () => process.exit(0));
+else {
     await settled();
+    console.log(root.html);
+    for (const line of script ? (await readFile(script, 'utf8')).split('\n').filter(Boolean) : []) {
+        const [act, ...rest] = line.split(' ');
+        console.log(line);
+        if (targeted.has(act)) acts[act](elements[Number(rest[0])], rest.slice(1).join(' '));
+        else await acts[act](rest.join(' '));
+        await settled();
+    }
+    console.log(root.html);
+    process.stdout.write('', () => process.exit(0));
 }
-console.log(root.html);
-process.stdout.write('', () => process.exit(0));

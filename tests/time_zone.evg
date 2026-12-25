@@ -1,0 +1,193 @@
+use std::time::date_time::DateTime;
+use std::time::offset::Offset;
+use std::time::timestamp::Timestamp;
+use std::time::tz::time_zone::TimeZone;
+use tz_files::build::short_lived;
+use tz_files::fixtures::APIA;
+use tz_files::fixtures::LONDON;
+use tz_files::fixtures::LORD_HOWE;
+use tz_files::fixtures::NEW_YORK;
+use tz_files::fixtures::NEW_YORK_V1;
+
+fn zone(name: str, bytes: str) -> TimeZone {
+	let parsed = TimeZone::tzif(Option<str>::Some(name), bytes);
+	if parsed is Err {
+		let error = parsed.error();
+		panic("{name}: {error}");
+	}
+	parsed.unwrap()
+}
+
+fn rule(spec: str) -> TimeZone {
+	let parsed = TimeZone::posix(spec);
+	if parsed is Err {
+		let error = parsed.error();
+		panic("{spec}: {error}");
+	}
+	parsed.unwrap()
+}
+
+fn at(text: str) -> Timestamp {
+	Timestamp::parse(text).expect("a timestamp")
+}
+
+fn info(label: str, zone: &TimeZone, moment: str) {
+	let found = zone.info(at(moment));
+	print("{label} at {moment}: {found}\n");
+}
+
+fn local(label: str, zone: &TimeZone, moment: str) {
+	let found = zone.to_ambiguous(DateTime::parse(moment).expect("a local time"));
+	print("{label} local {moment}: {found}\n");
+}
+
+fn tzif() {
+	let york = zone("America/New_York", NEW_YORK);
+	let name = york.name().or("none");
+	print("name {name}, fallback {york.is_fallback()}\n");
+	info("New York", &york, "1880-01-01T00:00:00Z");
+	info("New York", &york, "1918-04-01T00:00:00Z");
+	info("New York", &york, "2024-01-15T12:00:00Z");
+	info("New York", &york, "2024-07-01T12:00:00Z");
+	info("New York", &york, "2024-03-10T06:59:59Z");
+	info("New York", &york, "2024-03-10T07:00:00Z");
+	info("New York", &york, "2100-01-15T12:00:00Z");
+	info("New York", &york, "2100-07-01T12:00:00Z");
+	info("New York", &york, "9999-07-01T12:00:00Z");
+	let offset = york.to_offset(at("2024-07-01T12:00:00Z"));
+	print("New York offset {offset}\n");
+	local("New York", &york, "2024-03-10T02:30:00");
+	local("New York", &york, "2024-11-03T01:30:00");
+	local("New York", &york, "2024-06-01T12:00:00");
+	local("New York", &york, "2024-03-10T03:00:00");
+	local("New York", &york, "2024-11-03T02:00:00");
+	local("New York", &york, "2100-03-14T02:30:00");
+	local("New York", &york, "2100-11-07T01:30:00");
+	let london = zone("Europe/London", LONDON);
+	info("London", &london, "1970-01-01T00:00:00Z");
+	info("London", &london, "2024-01-15T12:00:00Z");
+	info("London", &london, "2024-07-01T12:00:00Z");
+	info("London", &london, "2200-07-01T12:00:00Z");
+	local("London", &london, "2024-03-31T01:30:00");
+	local("London", &london, "2024-10-27T01:30:00");
+	let howe = zone("Australia/Lord_Howe", LORD_HOWE);
+	info("Lord Howe", &howe, "2024-01-15T12:00:00Z");
+	info("Lord Howe", &howe, "2024-07-01T12:00:00Z");
+	info("Lord Howe", &howe, "2300-01-15T12:00:00Z");
+	local("Lord Howe", &howe, "2024-04-07T01:45:00");
+	local("Lord Howe", &howe, "2024-10-06T02:15:00");
+	let old = zone("America/New_York", NEW_YORK_V1);
+	info("New York v1", &old, "1880-01-01T00:00:00Z");
+	info("New York v1", &old, "2024-07-01T12:00:00Z");
+	info("New York v1", &old, "2037-07-01T12:00:00Z");
+	info("New York v1", &old, "2100-07-01T12:00:00Z");
+	local("New York v1", &old, "2024-03-10T02:30:00");
+	let apia = zone("Pacific/Apia", APIA);
+	info("Apia", &apia, "2011-12-30T09:59:59Z");
+	info("Apia", &apia, "2011-12-30T10:00:00Z");
+	local("Apia", &apia, "2011-12-29T23:30:00");
+	local("Apia", &apia, "2011-12-30T12:00:00");
+	local("Apia", &apia, "2011-12-31T00:30:00");
+	let brief_file = short_lived();
+	let brief = zone("Brief", brief_file.as_str());
+	info("Brief", &brief, "2024-06-01T00:59:59Z");
+	info("Brief", &brief, "2024-06-01T01:00:00Z");
+	info("Brief", &brief, "2024-06-01T11:00:00Z");
+	local("Brief", &brief, "2024-06-01T01:30:00");
+	local("Brief", &brief, "2024-06-01T06:00:00");
+	local("Brief", &brief, "2024-06-01T11:30:00");
+	local("Brief", &brief, "2024-06-01T12:30:00");
+	let shared = york.copy();
+	let name_again = shared.name().or("none");
+	print("a copy shares {name_again}\n");
+}
+
+fn posix() {
+	let pacific = rule("PST8PDT,M3.2.0,M11.1.0");
+	info("PST8PDT", &pacific, "2024-01-15T12:00:00Z");
+	info("PST8PDT", &pacific, "2024-07-01T12:00:00Z");
+	local("PST8PDT", &pacific, "2024-03-10T02:30:00");
+	local("PST8PDT", &pacific, "2024-11-03T01:30:00");
+	let unnamed = pacific.name().or("none");
+	print("a POSIX zone is named {unnamed}\n");
+	let central = rule("CET-1CEST,M3.5.0,M10.5.0/3");
+	local("CET last Sunday", &central, "2024-03-31T02:30:00");
+	local("CET last Sunday", &central, "2024-03-24T02:30:00");
+	local("CET last Sunday", &central, "2024-10-27T02:30:00");
+	local("CET last Sunday", &central, "2026-03-29T02:30:00");
+	let february = rule("AAA3BBB,M2.5.0,M11.1.0");
+	local("M2.5.0 in 2024", &february, "2024-02-25T02:30:00");
+	local("M2.5.0 in 2024", &february, "2024-02-18T02:30:00");
+	let julian = rule("AAA3BBB,J60,J300");
+	let zero = rule("AAA3BBB,59,299");
+	info("J60", &julian, "2024-02-29T12:00:00Z");
+	info("J60", &julian, "2024-03-01T12:00:00Z");
+	info("59", &zero, "2024-02-29T12:00:00Z");
+	info("59", &zero, "2023-02-28T12:00:00Z");
+	info("59", &zero, "2023-03-01T12:00:00Z");
+	info("J60", &julian, "2023-03-01T12:00:00Z");
+	info("<+0330>-3:30", &rule("<+0330>-3:30"), "2024-01-15T12:00:00Z");
+	info("<-0330>3:30", &rule("<-0330>3:30"), "2024-01-15T12:00:00Z");
+	info("XXX-14", &rule("XXX-14"), "2024-01-15T12:00:00Z");
+	info(
+		"<+1245>-12:45<+1345>,M9.5.0/2:45,M4.1.0/3:45",
+		&rule("<+1245>-12:45<+1345>,M9.5.0/2:45,M4.1.0/3:45"),
+		"2024-01-15T12:00:00Z",
+	);
+	let always = rule("EST5EDT,0/0,J365/25");
+	info("EST5EDT,0/0,J365/25", &always, "2024-01-01T05:00:00Z");
+	info("EST5EDT,0/0,J365/25", &always, "2024-07-01T12:00:00Z");
+	info("EST5EDT,0/0,J365/25", &always, "2024-12-31T23:59:59Z");
+	local("EST5EDT,0/0,J365/25", &always, "2025-01-01T00:30:00");
+	let israel = rule("IST-2IDT,M3.4.4/26,M10.5.0");
+	local("IST-2IDT,M3.4.4/26", &israel, "2024-03-29T02:30:00");
+	local("IST-2IDT,M3.4.4/26", &israel, "2024-03-28T02:30:00");
+	let greenland = rule("<-03>3<-02>,M3.5.0/-2,M10.5.0/-1");
+	local("<-03>3<-02>,M3.5.0/-2", &greenland, "2024-03-30T22:30:00");
+	local("<-03>3<-02>,M3.5.0/-2", &greenland, "2024-10-26T22:30:00");
+	info("EST5EDT", &rule("EST5EDT"), "2024-07-01T12:00:00Z");
+	let refused: array(str, 16) = [
+		"",
+		"EST",
+		"ES5",
+		"EST5EDT,M13.1.0,M11.1.0",
+		"EST5EDT,M3.6.0,M11.1.0",
+		"EST5EDT,M3.2.7,M11.1.0",
+		"EST5EDT,M3.2.0",
+		"<+03",
+		"<+3>-3",
+		"EST25",
+		"EST5EDT,J0,J365",
+		"EST5EDT,366,0",
+		"EST5EDT,M3.2.0/168,M11.1.0",
+		"EST5:60",
+		"EST5EDT,M3.2.0,M11.1.0x",
+		"EST5EDT4,M3.2.0,M11.1.0,",
+	];
+	for i in 0..16 {
+		let parsed = TimeZone::posix(refused[i]);
+		if parsed is Err {
+			let error = parsed.error();
+			print("\"{refused[i]}\": {error}\n");
+		} else {
+			print("\"{refused[i]}\": accepted\n");
+		}
+	}
+}
+
+fn fixed() {
+	let utc = TimeZone::utc();
+	let utc_name = utc.name().or("none");
+	print("UTC is named {utc_name}\n");
+	info("UTC", &utc, "2024-07-01T12:00:00Z");
+	local("UTC", &utc, "2024-07-01T12:00:00");
+	let india = TimeZone::fixed(Offset::parse("+05:30").expect("an offset"));
+	info("fixed", &india, "2024-07-01T12:00:00Z");
+	local("fixed", &india, "2024-07-01T12:00:00");
+}
+
+fn main() {
+	tzif();
+	posix();
+	fixed();
+}

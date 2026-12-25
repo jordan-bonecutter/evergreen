@@ -1,0 +1,122 @@
+use std::time::timestamp::Timestamp;
+use std::time::tz::bundled::tzdata;
+use std::time::tz::database::Database;
+use std::time::tz::name::is_valid_name;
+use std::time::tz::packed::Packed;
+use std::time::tz::time_zone::TimeZone;
+use tz_files::build::synthetic_packed;
+use tz_files::fixtures::NEW_YORK;
+
+fn show(database: &mut Database, name: str, moment: str) {
+	let found = database.get(name);
+	if found is Err {
+		let error = found.error();
+		print("{name}: {error}\n");
+		return;
+	}
+	let zone = found.unwrap();
+	let info = zone.info(Timestamp::parse(moment).unwrap());
+	let named = zone.name().or("none");
+	print("{name} is {named} at {moment}: {info}\n");
+}
+
+fn synthetic() {
+	let file = synthetic_packed();
+	let parsed = Packed::parse(file.as_str());
+	if parsed is Err {
+		let error = parsed.error();
+		print("synthetic: {error}\n");
+		return;
+	}
+	let packed = parsed.unwrap();
+	print("synthetic version {packed.version()}, {packed.len()} zones:");
+	for at in 0..packed.len() {
+		print(" {packed.name(at).or("?")}");
+	}
+	print("\n");
+	let london = packed.find("Europe/London");
+	let shared = packed.find("Etc/Shared");
+	if london is Ok && shared is Ok {
+		print("Etc/Shared shares London's bytes: {london.unwrap() == shared.unwrap()}\n");
+	}
+	let missing = packed.find("Europe/Lond");
+	if missing is Err {
+		let error = missing.error();
+		print("Europe/Lond: {error}\n");
+	}
+	let database = Database::packed(synthetic_packed());
+	show(&mut database, "Europe/London", "2024-07-01T12:00:00Z");
+	show(&mut database, "Australia/Lord_Howe", "2024-07-01T12:00:00Z");
+	show(&mut database, "Etc/Shared", "2024-01-15T12:00:00Z");
+	show(&mut database, "America/New_York", "2024-01-15T12:00:00Z");
+	show(&mut database, "Europe/London", "2024-01-15T12:00:00Z");
+	show(&mut database, "Etc/A_Name_Of_Exactly_Forty_Bytes_Abcdef", "2024-01-15T12:00:00Z");
+	show(&mut database, "Etc/A_Name_Of_Exactly_Forty_Bytes_Abcde", "2024-01-15T12:00:00Z");
+	show(&mut database, "Etc/A_Name_Of_Exactly_Forty_Bytes_Abcdefg", "2024-01-15T12:00:00Z");
+}
+
+fn bundled() {
+	let parsed = Packed::parse(tzdata().as_str());
+	if parsed is Err {
+		let error = parsed.error();
+		print("bundled: {error}\n");
+		return;
+	}
+	let packed = parsed.unwrap();
+	let readable: usize = 0;
+	let york: str = NEW_YORK;
+	print("bundled version {packed.version()}, {packed.len()} names; the same bytes as New York:");
+	for at in 0..packed.len() {
+		let name = packed.name(at);
+		let zone = packed.zone(at);
+		if name is Some && zone is Ok {
+			let blob = zone.unwrap();
+			if TimeZone::tzif(name, blob) is Ok {
+				readable += 1;
+			}
+			if blob == york {
+				print(" {name.unwrap()}");
+			}
+		}
+	}
+	print("\n{readable} of them read as TZif\n");
+	let database = Database::bundled();
+	show(&mut database, "America/New_York", "2024-07-01T12:00:00Z");
+	show(&mut database, "US/Eastern", "2024-01-15T12:00:00Z");
+	show(&mut database, "Asia/Kolkata", "2024-01-15T12:00:00Z");
+	show(&mut database, "Australia/Lord_Howe", "2024-01-15T12:00:00Z");
+	show(&mut database, "Pacific/Chatham", "2024-01-15T12:00:00Z");
+	show(&mut database, "Africa/Casablanca", "2024-01-15T12:00:00Z");
+	show(&mut database, "Etc/GMT+5", "2024-01-15T12:00:00Z");
+	show(&mut database, "America/New_York", "2024-01-15T12:00:00Z");
+	show(&mut database, "Nowhere/Special", "2024-01-15T12:00:00Z");
+	let first = database.get("Europe/Paris");
+	let again = database.get("Europe/Paris");
+	if first is Ok && again is Ok {
+		print("a cached lookup shares its zone: {first.get().zone.same(&again.get().zone)}\n");
+	}
+}
+
+fn names() {
+	let checked: array(str, 10) = [
+		"America/New_York",
+		"America/Argentina/ComodRivadavia",
+		"Etc/GMT-14",
+		"UTC",
+		"..",
+		"America/..",
+		"/UTC",
+		"UTC/",
+		"Europe/.hidden/../Paris",
+		"Etc\\GMT",
+	];
+	for i in 0..10 {
+		print("{checked[i]}: {is_valid_name(checked[i])}\n");
+	}
+}
+
+fn main() {
+	synthetic();
+	bundled();
+	names();
+}
