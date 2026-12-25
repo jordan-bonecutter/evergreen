@@ -1,0 +1,166 @@
+use std::video::plane::Plane;
+
+fn clip(value: i32) -> i32 {
+	value.max(0).min(255)
+}
+
+fn clamped(plane: &Plane, x: i64, y: i64) -> i32 {
+	if plane.width == 0 || plane.height == 0 {
+		return 128;
+	}
+	let column = x.max(0).min(plane.width.min(65536).into_i64() - 1).into_usize_trunc();
+	let row = y.max(0).min(plane.height.min(65536).into_i64() - 1).into_usize_trunc();
+	if column >= plane.width || row >= plane.height {
+		return 128;
+	}
+	plane.samples[plane.at(column, row)].into_i32()
+}
+
+type Window = struct {
+	samples: array(i32, 512);
+};
+
+impl Window {
+	fn fetch(plane: &Plane, x: i64, y: i64, width: usize, height: usize) -> Window {
+		let made = Window { samples: [0; 512] };
+		for row in 0..(height + 5).min(21) {
+			for column in 0..(width + 5).min(21) {
+				made.samples[row * 21 + column] = clamped(
+					plane,
+					x - 2 + column.into_i64(),
+					y - 2 + row.into_i64(),
+				);
+			}
+		}
+		made
+	}
+
+	method& at(column: usize, row: usize) -> i32 {
+		self.samples[(row * 21 + column) & 511]
+	}
+
+	method& across(column: usize, row: usize) -> i32 {
+		self.at(column, row)
+			- 5 * self.at(column + 1, row)
+			+ 20 * self.at(column + 2, row)
+			+ 20 * self.at(column + 3, row)
+			- 5 * self.at(column + 4, row)
+			+ self.at(column + 5, row)
+	}
+
+	method& down(column: usize, row: usize) -> i32 {
+		self.at(column, row)
+			- 5 * self.at(column, row + 1)
+			+ 20 * self.at(column, row + 2)
+			+ 20 * self.at(column, row + 3)
+			- 5 * self.at(column, row + 4)
+			+ self.at(column, row + 5)
+	}
+
+	method& full(i: usize, j: usize) -> i32 {
+		self.at(i + 2, j + 2)
+	}
+
+	method& half_across(i: usize, j: usize) -> i32 {
+		clip((self.across(i, j + 2) + 16) >> 5)
+	}
+
+	method& half_down(i: usize, j: usize) -> i32 {
+		clip((self.down(i + 2, j) + 16) >> 5)
+	}
+
+	method& centre(i: usize, j: usize) -> i32 {
+		let total = self.across(i, j)
+			- 5 * self.across(i, j + 1)
+			+ 20 * self.across(i, j + 2)
+			+ 20 * self.across(i, j + 3)
+			- 5 * self.across(i, j + 4)
+			+ self.across(i, j + 5);
+		clip((total + 512) >> 10)
+	}
+
+	method& quarter(i: usize, j: usize, fx: i32, fy: i32) -> i32 {
+		if fy == 0 {
+			if fx == 0 {
+				return self.full(i, j);
+			}
+			let b = self.half_across(i, j);
+			if fx == 2 {
+				return b;
+			}
+			let near = if fx == 1 { self.full(i, j) } else { self.full(i + 1, j) };
+			return (near + b + 1) >> 1;
+		}
+		if fx == 0 {
+			let h = self.half_down(i, j);
+			if fy == 2 {
+				return h;
+			}
+			let near = if fy == 1 { self.full(i, j) } else { self.full(i, j + 1) };
+			return (near + h + 1) >> 1;
+		}
+		if fx == 2 || fy == 2 {
+			let middle = self.centre(i, j);
+			if fx == 2 && fy == 2 {
+				return middle;
+			}
+			let other = if fx == 2 {
+				if fy == 1 { self.half_across(i, j) } else { self.half_across(i, j + 1) }
+			} else if fx == 1 {
+				self.half_down(i, j)
+			} else {
+				self.half_down(i + 1, j)
+			};
+			return (middle + other + 1) >> 1;
+		}
+		let across = if fy == 1 { self.half_across(i, j) } else { self.half_across(i, j + 1) };
+		let down = if fx == 1 { self.half_down(i, j) } else { self.half_down(i + 1, j) };
+		(across + down + 1) >> 1
+	}
+}
+
+fn luma(
+	plane: &Plane,
+	x: i64,
+	y: i64,
+	fx: i32,
+	fy: i32,
+	width: usize,
+	height: usize,
+	out: &mut array(i32, 256),
+) {
+	let window = Window::fetch(plane, x, y, width, height);
+	for j in 0..height.min(16) {
+		for i in 0..width.min(16) {
+			out[j * 16 + i] = window.quarter(i, j, fx, fy);
+		}
+	}
+}
+
+fn chroma(
+	plane: &Plane,
+	x: i64,
+	y: i64,
+	fx: i32,
+	fy: i32,
+	width: usize,
+	height: usize,
+	out: &mut array(i32, 256),
+) {
+	for j in 0..height.min(8) {
+		for i in 0..width.min(8) {
+			let left = x + i.into_i64();
+			let top = y + j.into_i64();
+			let a = clamped(plane, left, top);
+			let b = clamped(plane, left + 1, top);
+			let c = clamped(plane, left, top + 1);
+			let d = clamped(plane, left + 1, top + 1);
+			out[j * 16 + i] = ((8 - fx) * (8 - fy) * a
+				+ fx * (8 - fy) * b
+				+ (8 - fx) * fy * c
+				+ fx * fy * d
+				+ 32)
+				>> 6;
+		}
+	}
+}

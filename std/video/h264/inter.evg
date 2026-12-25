@@ -1,0 +1,436 @@
+use std::video::frame::Frame;
+use std::video::h264::around::Around;
+use std::video::h264::around::raster;
+use std::video::h264::coded::Coded;
+use std::video::h264::info::Info;
+use std::video::h264::interpolate::chroma;
+use std::video::h264::interpolate::luma;
+use std::video::h264::motion::eighth;
+use std::video::h264::motion::fill;
+use std::video::h264::motion::finished;
+use std::video::h264::motion::predict;
+use std::video::h264::partitions::Partitions;
+use std::video::h264::region::Region;
+use std::video::h264::regions::regions;
+use std::video::h264::samples::place;
+use std::video::h264::slot::Slot;
+use std::video::h264::stream::Stream;
+use std::video::h264::transform::inverse_4x4;
+use std::video::h264::transform::inverse_8x8;
+use std::video::h264::weights::Weights;
+use std::video::plane::Plane;
+
+type Predicted = struct {
+	luma: array(i32, 256);
+	cb: array(i32, 256);
+	cr: array(i32, 256);
+};
+
+fn te(stream: &mut Stream, count: usize) -> i8 {
+	if count <= 1 {
+		return 0;
+	}
+	let value = if count == 2 { (!stream.flag()).into_u32() } else { stream.ue() };
+	if value.into_usize() >= count {
+		stream.bad = true;
+		return 0;
+	}
+	value.min(31).into_i8_trunc()
+}
+
+fn mvd(stream: &mut Stream, parts: &mut Partitions, list: usize, region: &Region) {
+	let x = stream.se_within(-32768, 32767);
+	let y = stream.se_within(-32768, 32767);
+	for row in region.y..(region.y + region.height).min(4) {
+		for column in region.x..(region.x + region.width).min(4) {
+			let at = (list.min(1) * 32 + raster(column, row) * 2) % 64;
+			parts.mvds[at] = x.into_i16();
+			parts.mvds[at + 1] = y.into_i16();
+		}
+	}
+}
+
+fn parse_p(stream: &mut Stream, kind: u32, count: usize, parts: &mut Partitions) {
+	parts.shape = if kind >= 3 { 3 } else { kind.into_u8_trunc() };
+	if parts.shape == 3 {
+		for sub in 0..4 {
+			parts.sub[sub] = stream.ue_below(4).into_u8_trunc();
+		}
+		for sub in 0..4 {
+			parts.refs[sub] = if kind == 3 { te(stream, count) } else { 0 };
+			parts.uses[sub] = true;
+		}
+	} else {
+		let refs: array(i8, 2) = [0, 0];
+		let pieces: usize = if parts.shape == 0 { 1 } else { 2 };
+		for part in 0..pieces {
+			refs[part & 1] = te(stream, count);
+		}
+		for sub in 0..4 {
+			let part = if parts.shape == 1 {
+				sub / 2
+			} else if parts.shape == 2 {
+				sub % 2
+			} else {
+				0
+			};
+			parts.refs[sub] = refs[part & 1];
+			parts.uses[sub] = true;
+		}
+	}
+	for region in &regions(parts) {
+		mvd(stream, parts, 0, region);
+	}
+}
+
+fn derive(parts: &Partitions, info: &mut Info, around: &Around) {
+	let done: array(bool, 16) = [false; 16];
+	let shape = if parts.shape == 1 || parts.shape == 2 { parts.shape } else { 0 };
+	for region in &regions(parts) {
+		let sub = eighth(region.x, region.y);
+		for list in 0..2 {
+			if parts.uses[list * 4 + sub] {
+				let reference = parts.refs[list * 4 + sub].into_i32();
+				let predicted = predict(
+					info,
+					&done,
+					around,
+					list,
+					region.x,
+					region.y,
+					region.width,
+					reference,
+					shape,
+					region.part,
+				);
+				let at = (list * 32 + raster(region.x, region.y) * 2) % 64;
+				let mv = (
+					predicted.0 + parts.mvds[at].into_i32(),
+					predicted.1 + parts.mvds[at + 1].into_i32(),
+				);
+				fill(info, list, region.x, region.y, region.width, region.height, reference, mv);
+			}
+		}
+		finished(&mut done, region.x, region.y, region.width, region.height);
+	}
+}
+
+fn weigh(value: i32, weight: i32, offset: i32, shift: u32) -> i32 {
+	let amount = shift.min(8).into_i32();
+	if amount >= 1 {
+		return (((value * weight + (1 << (amount - 1))) >> amount) + offset).max(0).min(255);
+	}
+	(value * weight + offset).max(0).min(255)
+}
+
+fn block(
+	frame: &Frame,
+	slots: &Vec(Slot),
+	slot: usize,
+	x: i64,
+	y: i64,
+	mvx: i32,
+	mvy: i32,
+	width: usize,
+	height: usize,
+	into: &mut Predicted,
+) -> bool {
+	let found = slots.try_index(slot);
+	if found is None {
+		return false;
+	}
+	let reference = &(found as Some).picture.frame;
+	luma(
+		&reference.luma,
+		x + (mvx >> 2).into_i64(),
+		y + (mvy >> 2).into_i64(),
+		mvx & 3,
+		mvy & 3,
+		width,
+		height,
+		&mut into.luma,
+	);
+	let cx = x / 2 + (mvx >> 3).into_i64();
+	let cy = y / 2 + (mvy >> 3).into_i64();
+	chroma(&reference.cb, cx, cy, mvx & 7, mvy & 7, width / 2, height / 2, &mut into.cb);
+	chroma(&reference.cr, cx, cy, mvx & 7, mvy & 7, width / 2, height / 2, &mut into.cr);
+	true
+}
+
+type Choice = struct {
+	slot: usize;
+	weight: array(i32, 3);
+	offset: array(i32, 3);
+	poc: i64;
+};
+
+fn choice(
+	slots: &Vec(Slot),
+	list: &Vec(usize),
+	reference: i32,
+	weights: &Weights,
+	which: usize,
+) -> Option(Choice) {
+	if reference < 0 {
+		return Option(Choice)::None();
+	}
+	let index = reference.into_usize_trunc();
+	let found = list.try_index(index);
+	if found is None {
+		return Option(Choice)::None();
+	}
+	let slot = *(found as Some);
+	let entry = slots.try_index(slot);
+	if entry is None {
+		return Option(Choice)::None();
+	}
+	let made = Choice {
+		slot: slot,
+		weight: [1, 1, 1],
+		offset: [0, 0, 0],
+		poc: (entry as Some).poc,
+	};
+	if weights.explicit {
+		for part in 0..3 {
+			let at = weights.at(which, index, part);
+			made.weight[part] = weights.values[at];
+			made.offset[part] = weights.values[at + 1];
+		}
+	}
+	Option(Choice)::Some(made)
+}
+
+fn implicit(current: i64, first: &Choice, second: &Choice) -> (i32, i32) {
+	let tb = (current - first.poc).max(-128).min(127);
+	let td = (second.poc - first.poc).max(-128).min(127);
+	if td == 0 {
+		return (32, 32);
+	}
+	let half = if td < 0 { (0 - td) / 2 } else { td / 2 };
+	let tx = (16384 + half.min(64)).checked_div(td).or(0);
+	let scale = ((tb * tx + 32) >> 6).max(-1024).min(1023);
+	let second_weight = scale >> 2;
+	if second_weight < -64 || second_weight > 128 {
+		return (32, 32);
+	}
+	((64 - second_weight).into_i32_trunc(), second_weight.into_i32_trunc())
+}
+
+fn combine(
+	into: &mut Predicted,
+	single: &array(Predicted, 2),
+	used: array(bool, 2),
+	choices: &array(Choice, 2),
+	weights: &Weights,
+	mode: u32,
+	pair: (i32, i32),
+	region: &Region,
+) {
+	for part in 0..3 {
+		let scale: usize = if part == 0 { 1 } else { 2 };
+		let shift = (if part == 0 { weights.luma_shift } else { weights.chroma_shift })
+			.min(8)
+			.into_i32();
+		let width = region.width * 4 / scale;
+		let height = region.height * 4 / scale;
+		let left = region.x * 4 / scale;
+		let top = region.y * 4 / scale;
+		for j in 0..height.min(16) {
+			for i in 0..width.min(16) {
+				let at = j * 16 + i;
+				let a = if part == 0 {
+					single[0].luma[at]
+				} else if part == 1 {
+					single[0].cb[at]
+				} else {
+					single[0].cr[at]
+				};
+				let b = if part == 0 {
+					single[1].luma[at]
+				} else if part == 1 {
+					single[1].cb[at]
+				} else {
+					single[1].cr[at]
+				};
+				let value = if used[0] && used[1] {
+					if mode == 1 {
+						let w0 = choices[0].weight[part];
+						let w1 = choices[1].weight[part];
+						let o = (choices[0].offset[part] + choices[1].offset[part] + 1) >> 1;
+						(((a * w0 + b * w1 + (1 << shift)) >> (shift + 1)) + o).max(0).min(255)
+					} else if mode == 2 {
+						((a * pair.0 + b * pair.1 + 32) >> 6).max(0).min(255)
+					} else {
+						(a + b + 1) >> 1
+					}
+				} else {
+					let list: usize = if used[0] { 0 } else { 1 };
+					let value = if list == 0 { a } else { b };
+					if mode == 1 {
+						weigh(
+							value,
+							choices[list].weight[part],
+							choices[list].offset[part],
+							shift.into_u32(),
+						)
+					} else {
+						value
+					}
+				};
+				let target = ((top + j) * 16 + left + i) & 255;
+				if part == 0 {
+					into.luma[target] = value;
+				} else if part == 1 {
+					into.cb[target] = value;
+				} else {
+					into.cr[target] = value;
+				}
+			}
+		}
+	}
+}
+
+fn predict_inter(
+	frame: &Frame,
+	slots: &Vec(Slot),
+	lists: &array(Vec(usize), 2),
+	weights: &Weights,
+	mode: u32,
+	poc: i64,
+	info: &mut Info,
+	parts: &Partitions,
+	column: usize,
+	row: usize,
+) -> Option(Predicted) {
+	let made = Predicted { luma: [0; 256], cb: [0; 256], cr: [0; 256] };
+	let single: array(Predicted, 2) = [made, made];
+	for region in &regions(parts) {
+		let sub = eighth(region.x, region.y);
+		let used: array(bool, 2) = [false, false];
+		let blank = Choice { slot: 0, weight: [1, 1, 1], offset: [0, 0, 0], poc: 0 };
+		let choices: array(Choice, 2) = [blank, blank];
+		for list in 0..2 {
+			let reference = info.refs[list * 4 + sub].into_i32();
+			if reference >= 0 {
+				let found = choice(slots, &lists[list], reference, weights, list);
+				if found is None {
+					return Option(Predicted)::None();
+				}
+				let chosen = (found as Some);
+				let at = (list * 32 + raster(region.x, region.y) * 2) % 64;
+				let x = (column * 16 + region.x * 4).min(65536).into_i64();
+				let y = (row * 16 + region.y * 4).min(65536).into_i64();
+				if !block(
+					frame,
+					slots,
+					chosen.slot,
+					x,
+					y,
+					info.mvs[at].into_i32(),
+					info.mvs[at + 1].into_i32(),
+					region.width * 4,
+					region.height * 4,
+					&mut single[list],
+				) {
+					return Option(Predicted)::None();
+				}
+				let entry = slots.try_index(chosen.slot);
+				if entry is Some {
+					let id = (entry as Some).id;
+					for row in region.y..(region.y + region.height).min(4) {
+						for column in region.x..(region.x + region.width).min(4) {
+							info.pictures[list * 4 + eighth(column, row)] = id;
+						}
+					}
+				}
+				used[list] = true;
+				choices[list] = chosen;
+			}
+		}
+		if !used[0] && !used[1] {
+			return Option(Predicted)::None();
+		}
+		let pair = if mode == 2 && used[0] && used[1] {
+			implicit(poc, &choices[0], &choices[1])
+		} else {
+			(32, 32)
+		};
+		combine(&mut made, &single, used, &choices, weights, mode, pair, region);
+	}
+	Option(Predicted)::Some(made)
+}
+
+fn small_residual(coded: &Coded, block: usize) -> array(i32, 64) {
+	let small = coded.small(block);
+	inverse_4x4(&mut small);
+	let made: array(i32, 64) = [0; 64];
+	for at in 0..16 {
+		made[at] = small[at];
+	}
+	made
+}
+
+fn residual_blocks(
+	plane: &mut Plane,
+	left: usize,
+	top: usize,
+	prediction: &array(i32, 256),
+	coded: &Coded,
+	base: usize,
+	across: usize,
+) {
+	for y in 0..across.min(4) {
+		for x in 0..across.min(4) {
+			let block = if base == 0 { raster(x, y) } else { base + y * 2 + x };
+			let residual = small_residual(coded, block);
+			place(
+				plane,
+				left + x * 4,
+				top + y * 4,
+				4,
+				16,
+				prediction,
+				y * 64 + x * 4,
+				&residual,
+				coded.nonzero[block.min(23)],
+			);
+		}
+	}
+}
+
+fn reconstruct(
+	frame: &mut Frame,
+	column: usize,
+	row: usize,
+	info: &Info,
+	coded: &Coded,
+	predicted: &Predicted,
+) {
+	let left = column * 16;
+	let top = row * 16;
+	if info.transform_8x8 {
+		for index in 0..4 {
+			let x = index & 1;
+			let y = index / 2;
+			let residual = coded.large(index);
+			if coded.nonzero[index] {
+				inverse_8x8(&mut residual);
+			}
+			place(
+				&mut frame.luma,
+				left + x * 8,
+				top + y * 8,
+				8,
+				16,
+				&predicted.luma,
+				y * 128 + x * 8,
+				&residual,
+				coded.nonzero[index],
+			);
+		}
+	} else {
+		residual_blocks(&mut frame.luma, left, top, &predicted.luma, coded, 0, 4);
+	}
+	residual_blocks(&mut frame.cb, column * 8, row * 8, &predicted.cb, coded, 16, 2);
+	residual_blocks(&mut frame.cr, column * 8, row * 8, &predicted.cr, coded, 20, 2);
+}

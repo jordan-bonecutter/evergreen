@@ -189,4 +189,57 @@ impl Dpb {
 		}
 		made
 	}
+
+	method& modified(header: &Header, sps: &Sps, list: usize, initial: Vec(usize)) -> Vec(usize) {
+		let made = initial;
+		let count = header.counts[list.min(1)].min(32);
+		let most = 1 << sps.frame_bits.into_i64();
+		let current = header.frame.into_i64();
+		let predicted = current;
+		let index: usize = 0;
+		for change in &header.changes[list.min(1)] {
+			let wanted: Option(usize) = Option(usize)::None();
+			if change.idc < 2 {
+				let step = change.value.into_i64() + 1;
+				let unwrapped = if change.idc == 0 { predicted - step } else { predicted + step };
+				if unwrapped < 0 {
+					unwrapped += most;
+				} else if unwrapped >= most {
+					unwrapped -= most;
+				}
+				predicted = unwrapped;
+				let number = if unwrapped > current { unwrapped - most } else { unwrapped };
+				for at in 0..self.slots.len {
+					let slot = &self.slots[at];
+					if slot.marking == SHORT && self.wrap(slot, header.frame, sps) == number {
+						wanted = Option(usize)::Some(at);
+					}
+				}
+			} else if change.idc == 2 {
+				for at in 0..self.slots.len {
+					let slot = &self.slots[at];
+					if slot.marking == LONG && slot.long_index == change.value {
+						wanted = Option(usize)::Some(at);
+					}
+				}
+			}
+			if wanted is Some && index <= made.len {
+				let chosen = (wanted as Some);
+				made.insert(index, chosen);
+				let at = index + 1;
+				while at < made.len {
+					if made[at] == chosen {
+						made.remove(at);
+					} else {
+						at += 1;
+					}
+				}
+				index += 1;
+			}
+		}
+		while made.len > count {
+			made.pop();
+		}
+		made
+	}
 }
