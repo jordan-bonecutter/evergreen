@@ -1289,6 +1289,7 @@ mixing them is a type error and none holds a field it does not use.
 | `DateTime` | a `Date` and a `TimeOfDay`, no zone | |
 | `Offset` | minutes east of UTC | `new`, `utc`, `parse` |
 | `OffsetDateTime` | a `DateTime` and its `Offset` | `timestamp`; prints and parses RFC 3339 |
+| `tz::time_zone::TimeZone` | an `Rc` of a zone, cheap to `copy` | `utc`, `fixed(offset)`, `tzif(name, bytes)`, `posix(spec)`, `get(name)`, `system`; `to_offset(at)`, `info(at)` (a `ZoneInfo`: offset, `dst`, abbreviation), `to_ambiguous(local)` (`Unique`, `Gap` or `Fold`), `name`, `is_fallback` |
 
 Facts keep every value valid: a `Date` is any day of the years 0000 to 9999,
 so its only fact is `number <= 3652424`, and `civil()` is proven to give a
@@ -1296,6 +1297,41 @@ year of four digits, a `Month` of 1 to 12 and a day of 1 to 31. A `Timestamp`
 lies between 0000-01-02 and 9999-12-30, so it has a civil date at every
 offset. Whatever takes outside input returns an `Option`. The package has no
 `trustme`.
+
+`std::time::tz` keeps instants and zones apart, as Jiff does. `TimeZone::tzif`
+reads TZif versions 1 to 4 (RFC 8536) from untrusted bytes: a version 2 or
+later file is read from its 64-bit block, its 32-bit header only checked for
+its magic, version and length, and its POSIX footer gives the times past the
+last transition. A file with leap second records (the `right/` zones) is
+refused, since nothing here counts leap seconds. `posix` reads a TZ string with
+the RFC's extensions (`<+0330>-3:30`, `Jn`, `n`, `Mm.w.d/time` with hours from
+-167 to 167). Both refuse what does not add up with a `ZoneError` and never
+panic. An offset keeps whole minutes, so a TZif offset with seconds, such as
+New York's LMT of -4:56:02, is rounded to the nearest minute. `to_ambiguous`
+tests every offset in effect within 25 hours of the local time: two that fit
+are a `Fold`, one is `Unique`, none is a `Gap`.
+
+`database::Database` looks a name up, after checking it is a relative ASCII
+path of at most 255 bytes with no `.` or `..` part. `Database::system()` uses
+the system's own zones where it has them, as Jiff does: `$TZDIR`,
+`/usr/share/zoneinfo` and `/etc/zoneinfo` on Linux and iOS, Android's packed
+`tzdata` file (read at the first lookup that needs it), and the bundled copy
+only on the web and WASI. A file that does not parse is passed over for the
+next place. `Database::bundled()` asks for the bundled copy anywhere. A
+database keeps each zone it finds, so a second `get` of a name shares the
+first one's `Rc`; `TimeZone::get` uses a new `Database` each call.
+`bundled.evg` holds every IANA zone packed as Android packs them, written by
+`tools/tzdata.py` from the host's zoneinfo, with the release and zic's fat or
+slim form in `TZDATA_VERSION` and `TZDATA_FORM`. The compiler decodes it
+(about half a second) only for a program that reaches it, which adds about
+455 KB.
+
+`TimeZone::system()` never fails: `TZ` (a path, a `:name`, a name or a POSIX
+string), then `/etc/localtime`, the `persist.sys.timezone` property in an
+Android shared object, or the browser's zone through the bundled copy and
+otherwise its offset at each instant. When none of these gives a zone it is
+UTC with no name and `is_fallback()` true. `platform::zone::SOURCE` says which
+of these a platform has.
 
 A layout is read by the compiler. `formatter` and `parser` return a function
 that knows the width of its text and where each digit sits:

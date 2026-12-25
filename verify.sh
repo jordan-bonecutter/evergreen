@@ -40,6 +40,7 @@ done
 echo "wasm tests pass"
 bash tests/shared/check.sh "$PWD/build/stage2"
 bash tests/main/check.sh "$PWD/build/stage2"
+bash tests/zone/check.sh "$PWD/build/stage2"
 bash tests/twice/check.sh "$PWD/build/stage2"
 bash tests/ios/check.sh "$PWD/build/stage2"
 bash tests/returnof_std/check.sh "$PWD/build/stage2"

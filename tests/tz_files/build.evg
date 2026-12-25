@@ -1,0 +1,125 @@
+use tz_files::fixtures::LONDON;
+use tz_files::fixtures::LORD_HOWE;
+
+fn copied(bytes: str) -> String {
+	let copy = String::new();
+	copy.push_str(bytes);
+	copy
+}
+
+fn changed(bytes: str, at: usize, byte: u8) -> String {
+	let copy = copied(bytes);
+	let place = copy.bytes.try_index(at);
+	if place is Some {
+		*place.unwrap() = byte;
+	}
+	copy
+}
+
+fn long_changed(bytes: str, at: usize, value: u32) -> String {
+	let copy = copied(bytes);
+	for i in 0..4 {
+		let place = copy.bytes.try_index(at + i);
+		if place is Some {
+			*place.unwrap() = (value >> (24 - 8 * i.into_u32())).into_u8_trunc();
+		}
+	}
+	copy
+}
+
+fn push_long(to: &mut String, value: u32) {
+	to.push((value >> 24).into_u8_trunc());
+	to.push((value >> 16).into_u8_trunc());
+	to.push((value >> 8).into_u8_trunc());
+	to.push(value.into_u8_trunc());
+}
+
+fn push_name(to: &mut String, name: str) {
+	to.push_str(name);
+	for i in name.len..40 {
+		to.push(0);
+	}
+}
+
+fn synthetic_packed() -> String {
+	let london: str = LONDON;
+	let howe: str = LORD_HOWE;
+	let names: array(str, 4) = [
+		"Europe/London",
+		"Australia/Lord_Howe",
+		"Etc/Shared",
+		"Etc/A_Name_Of_Exactly_Forty_Bytes_Abcdef",
+	];
+	let offsets: array(u32, 4) = [0, london.len.into_u32_trunc(), 0, london.len.into_u32_trunc()];
+	let lengths: array(u32, 4) = [
+		london.len.into_u32_trunc(),
+		howe.len.into_u32_trunc(),
+		london.len.into_u32_trunc(),
+		howe.len.into_u32_trunc(),
+	];
+	let data_at: u32 = 24 + 4 * 52;
+	let file = String::new();
+	file.push_str("tzdata2099z");
+	file.push(0);
+	push_long(&mut file, 24);
+	push_long(&mut file, data_at);
+	push_long(&mut file, data_at + london.len.into_u32_trunc() + howe.len.into_u32_trunc());
+	for i in 0..4 {
+		let offset = offsets[i];
+		let length = lengths[i];
+		push_name(&mut file, names[i]);
+		push_long(&mut file, offset);
+		push_long(&mut file, length);
+		push_long(&mut file, 0);
+	}
+	file.push_str(london);
+	file.push_str(howe);
+	file
+}
+
+fn next_random(state: u64) -> u64 {
+	let next = state ^ (state << 13);
+	next = next ^ (next >> 7);
+	next ^ (next << 17)
+}
+
+fn push_header(to: &mut String, version: u8, counts: array(u32, 6)) {
+	to.push_str("TZif");
+	to.push(version);
+	for i in 0..15 {
+		to.push(0);
+	}
+	for i in 0..6 {
+		push_long(to, counts[i]);
+	}
+}
+
+fn short_lived() -> String {
+	let file = String::new();
+	push_header(&mut file, 0, [0, 0, 0, 2, 2, 8]);
+	push_long(&mut file, 1717203600);
+	push_long(&mut file, 1717239600);
+	file.push(1);
+	file.push(0);
+	push_long(&mut file, 0);
+	file.push(0);
+	file.push(0);
+	push_long(&mut file, 3600);
+	file.push(1);
+	file.push(4);
+	file.push_str("AAA");
+	file.push(0);
+	file.push_str("BBB");
+	file.push(0);
+	file
+}
+
+fn slim(fat: str) -> String {
+	let file = String::new();
+	if fat.len < 1292 {
+		return file;
+	}
+	push_header(&mut file, fat.data[4], [0, 0, 0, 0, 0, 0]);
+	file.push_str(fat.after(1292));
+	file
+}

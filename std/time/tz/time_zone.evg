@@ -1,0 +1,137 @@
+use std::rc::Rc;
+use std::result::Result;
+use std::time::date_time::DateTime;
+use std::time::offset::Offset;
+use std::time::timestamp::Timestamp;
+use std::time::tz::ambiguous::Ambiguous;
+use std::time::tz::civil::DAY;
+use std::time::tz::database::Database;
+use std::time::tz::posix::Posix;
+use std::time::tz::shift::Shift;
+use std::time::tz::system::local_zone;
+use std::time::tz::table::Table;
+use std::time::tz::zone::REACH;
+use std::time::tz::zone::Rules;
+use std::time::tz::zone::Zone;
+use std::time::tz::zone_error::ZoneError;
+use std::time::tz::zone_info::ZoneInfo;
+
+type TimeZone = struct {
+	zone: Rc(Zone);
+};
+
+fn named(name: Option<str>) -> Option<String> {
+	if name is None {
+		return Option<String>::None();
+	}
+	let text = String::new();
+	text.push_str(name.unwrap());
+	Option<String>::Some(text)
+}
+
+impl TimeZone {
+	fn made(name: Option<String>, rules: Rules) -> TimeZone {
+		TimeZone { zone: Rc(Zone)::new(Zone { name: name, rules: rules }) }
+	}
+
+	fn of(name: Option<str>, table: Table) -> TimeZone {
+		TimeZone::made(named(name), Rules::Tabled(table))
+	}
+
+	fn utc() -> TimeZone {
+		TimeZone::of(Option<str>::Some("UTC"), Table::fixed(ZoneInfo::fixed(Offset::utc())))
+	}
+
+	fn fixed(offset: Offset) -> TimeZone {
+		TimeZone::of(Option<str>::None(), Table::fixed(ZoneInfo::fixed(offset)))
+	}
+
+	fn fallback() -> TimeZone {
+		TimeZone::made(Option<String>::None(), Rules::Fallback())
+	}
+
+	fn browser() -> TimeZone {
+		TimeZone::made(Option<String>::None(), Rules::Browser())
+	}
+
+	fn tzif(name: Option<str>, bytes: str) -> Result<TimeZone, ZoneError> {
+		let table = Table::parse(bytes);
+		if table is Err {
+			return Result<TimeZone, ZoneError>::Err(table.error());
+		}
+		Result<TimeZone, ZoneError>::Ok(TimeZone::of(name, table.unwrap()))
+	}
+
+	fn posix(spec: str) -> Result<TimeZone, ZoneError> {
+		let rule = Posix::parse(spec);
+		if rule is None {
+			return Result<TimeZone, ZoneError>::Err(ZoneError::POSIX);
+		}
+		Result<TimeZone, ZoneError>::Ok(
+			TimeZone::of(Option<str>::None(), Table::ruled(rule.unwrap()))
+		)
+	}
+
+	fn get(name: str) -> Result<TimeZone, ZoneError> {
+		let database = Database::system();
+		database.get(name)
+	}
+
+	fn system() -> TimeZone {
+		local_zone()
+	}
+
+	method& copy() -> TimeZone {
+		TimeZone { zone: self.zone.copy() }
+	}
+
+	method& name() -> Option<str> {
+		let zone = self.zone.get();
+		if zone.name is None {
+			return Option<str>::None();
+		}
+		Option<str>::Some(zone.name.get().as_str())
+	}
+
+	method& is_fallback() -> bool {
+		self.zone.get().rules is Fallback
+	}
+
+	method& info(at: Timestamp) -> ZoneInfo {
+		self.zone.get().info_at(at.seconds)
+	}
+
+	method& to_offset(at: Timestamp) -> Offset {
+		self.info(at).offset
+	}
+
+	method& to_ambiguous(local: DateTime) -> Ambiguous {
+		let zone = self.zone.get();
+		let seconds = local.date.epoch_day() * DAY + local.time.second_of_day().into_i64();
+		let candidates = zone.candidates(seconds);
+		let earliest = Option<Offset>::None();
+		let latest = Option<Offset>::None();
+		for i in 0..candidates.len {
+			let offset = candidates[i];
+			if zone.fits(seconds, offset) {
+				if earliest is None || offset.minutes > earliest.unwrap().minutes {
+					earliest = Option<Offset>::Some(offset);
+				}
+				if latest is None || offset.minutes < latest.unwrap().minutes {
+					latest = Option<Offset>::Some(offset);
+				}
+			}
+		}
+		if earliest is Some && latest is Some {
+			let before = earliest.unwrap();
+			let after = latest.unwrap();
+			if before == after {
+				return Ambiguous::Unique(before);
+			}
+			return Ambiguous::Fold(Shift { before: before, after: after });
+		}
+		let after = zone.offset_at(seconds - zone.offset_at(seconds - REACH).seconds());
+		let before = zone.offset_at(seconds - after.seconds());
+		Ambiguous::Gap(Shift { before: before, after: after })
+	}
+}
