@@ -82,6 +82,8 @@ type Lowering = struct {
 	tagged: Vec(Option(bool));
 	revisited: Vec(Operand);
 	promising: bool;
+	claiming: usize;
+	transiting: bool;
 	itemizing: bool;
 	held: Vec(Inst);
 	facts: Vec(usize);
@@ -196,6 +198,8 @@ impl Lowering {
 			tagged: Vec(Option(bool))::new(),
 			revisited: Vec(Operand)::new(),
 			promising: false,
+			claiming: 0,
+			transiting: false,
 			itemizing: false,
 			held: Vec(Inst)::new(),
 			facts: Vec(usize)::new(),
@@ -3240,6 +3244,28 @@ impl Lowering {
 		}
 	}
 
+	mut method& spare(union: usize) -> usize {
+		let kept = self.sole(union);
+		let info = *self.evaluator.types.all.try_index(union).unwrap();
+		let first = *self.evaluator.types.members.try_index(info.of).unwrap();
+		if first == kept {
+			*self.evaluator.types.members.try_index(info.of + 1).unwrap()
+		} else {
+			first
+		}
+	}
+
+	mut method& field_at(ty: usize, offset: usize) -> usize {
+		let fields = self.evaluator.fields(ty, 0);
+		for i in 0..fields.count {
+			let field = self.evaluator.types.field(fields, i);
+			if field.offset == offset && !field.ideal {
+				return field.ty;
+			}
+		}
+		0
+	}
+
 	mut method& shapes(shape: usize, of: usize) -> bool {
 		let info = *self.evaluator.types.all.try_index(shape).unwrap();
 		info.kind == TypeInfo::SHAPE && self.alike(info.of, of)
@@ -3486,6 +3512,7 @@ impl Lowering {
 		from.kind == TypeInfo::REF
 			&& to.kind == TypeInfo::REF
 			&& from.grant() > to.grant()
+			&& (!to.volatile || from.mutable)
 			&& from.of == to.of
 	}
 
@@ -3683,6 +3710,23 @@ impl Lowering {
 
 	mut method& writes(ty: usize) -> bool {
 		self.ownership.writes(self.evaluator, ty)
+	}
+
+	mut method& claimable(place: Operand) -> bool {
+		self.claiming != 0
+			&& place.volatile
+			&& !self.ghost
+			&& self.sole(place.ty) == self.pointee(self.claiming)
+			&& self.evaluator.types.all.try_index(self.claiming).unwrap().mutable
+	}
+
+	mut method& unfenced(place: Operand, at: usize) {
+		if place.fenced && !self.transiting {
+			self.fail(
+				at,
+				"a `&volatile` into a struct with facts is taken only in the `by` of a transition, which proves the facts again",
+			);
+		}
 	}
 
 	method& unassignable(place: Operand) -> String {
@@ -4668,7 +4712,7 @@ impl Lowering {
 		}
 		let grant: usize = if place.mutable {
 			TypeInfo::MUTABLE
-		} else if place.volatile {
+		} else if place.volatile && !place.fenced {
 			TypeInfo::VOLATILE
 		} else if place.perfect {
 			TypeInfo::PERFECT
@@ -5323,6 +5367,7 @@ impl Lowering {
 			}
 			if field.name == name {
 				let part = current.part(field.ty, field.offset);
+				part.fenced = current.fenced || self.has_facts(current.ty);
 				part.lent = current.lent && self.writes(field.ty);
 				if self.evaluator.ideals != 0 {
 					part.ty = self.housed(field.ty, current.ty, at);
@@ -5906,10 +5951,15 @@ impl Lowering {
 		}
 		let target = self.evaluator.value_type(cast.target, self.scope);
 		let base = self.evaluator.refined(target);
+		let claiming = replace(usize)(
+			&mut self.claiming,
+			if self.borrowing(cast.value) { target } else { 0 },
+		);
 		let value = self.expr(
 			cast.value,
 			if self.kind(target) == TypeInfo::UNION { 0 } else if base != 0 { base } else { target },
 		);
+		self.claiming = claiming;
 		if value.ty == target {
 			return value;
 		}
@@ -7111,7 +7161,8 @@ impl Lowering {
 				self.fail(at, "`&const T` is a type; a value is borrowed with `&` or `&mut`");
 			}
 			let inner = self.expr(borrow.operand, self.pointee(expected));
-			if borrow.mutable && !inner.mutable {
+			let claimed = borrow.mutable && self.claimable(inner);
+			if borrow.mutable && !inner.mutable && !claimed {
 				self.fail(at, "this is behind a `&`, so it cannot be borrowed as `&mut`");
 			}
 			if borrow.mutable {
@@ -7127,6 +7178,9 @@ impl Lowering {
 			} else {
 				TypeInfo::CONSTANT
 			};
+			if grant == TypeInfo::VOLATILE {
+				self.unfenced(inner, at);
+			}
 			let lent = Operand::frame(self.evaluator.types.lent(inner.ty, grant), pointer, false);
 			lent.guard = inner.guard;
 			lent.lent = borrow.mutable;
@@ -7942,6 +7996,9 @@ impl Lowering {
 		if fact.is_none() {
 			self.fail(at, "`{self.show(place.ty)}` has no fact `{access.name}`");
 		}
+		if place.volatile {
+			return self.transition(update, place, at);
+		}
 		let field = self.evaluator.through(place.ty, fact.unwrap().value);
 		if field.is_some() {
 			let pointer = self.field(place, field.unwrap().name, false, at);
@@ -7971,6 +8028,85 @@ impl Lowering {
 		self.about(Inst::RESUME, place, 0, at);
 		self.about(Inst::HOLD, place, Inst::PROVEN, at);
 		value
+	}
+
+	mut method& transition(update: Update, place: Operand, at: usize) -> Operand {
+		let lines = update.lines;
+		let line = if self.evaluator.tree.count(lines) == 1 {
+			*self.evaluator.tree.nodes.try_index(self.evaluator.tree.item(lines, 0)).unwrap()
+		} else {
+			*self.evaluator.tree.nodes.try_index(update.target).unwrap()
+		};
+		let held = if line.kind == BINARY && Binary::of(&line).operator == EQ {
+			self.wrapped(Binary::of(&line).left, "typeof")
+		} else {
+			NONE
+		};
+		let named = if held == NONE {
+			line
+		} else {
+			*self.evaluator.tree.nodes.try_index(held).unwrap()
+		};
+		if held == NONE || named.kind != FIELD {
+			self.fail(
+				at,
+				"an `update` of a place behind a `&volatile` is a transition, and its one line is `typeof(place.field) == T`",
+			);
+		}
+		let access = Access::of(&named);
+		let base = self.expr(access.base, 0);
+		let whole = self.instance(base, access.name, at);
+		let union = self.field(whole, access.name, false, at);
+		let kept = self.sole(union.ty);
+		if whole.place != place.place || whole.offset != place.offset || kept == 0 {
+			self.fail(
+				at,
+				"a transition changes a field of the struct it names that holds `T | shape(T)`",
+			);
+		}
+		let claim = self.evaluator.value_type(Binary::of(&line).right, self.scope);
+		if !self.is_member(union.ty, claim) {
+			self.fail(at, "`{self.show(union.ty)}` does not hold a `{self.show(claim)}`");
+		}
+		let body = Block::of(&self.evaluator.tree.expect(update.body, BLOCK));
+		let call = if self.evaluator.tree.count(body.statements) == 0 && body.tail != NONE {
+			*self.evaluator.tree.nodes.try_index(body.tail).unwrap()
+		} else {
+			line
+		};
+		if call.kind != CALL || !self.atomic(Call::of(&call).callee) {
+			self.fail(
+				at,
+				"the `by` of a transition is one call of an atomic operation, one whose `ensures` is `atomic(...)`",
+			);
+		}
+		self.insts.push(Inst::mark(Inst::GHOST));
+		let poised = Inst::about(Inst::HOLD, place, Inst::POISED);
+		poised.list = union.offset - place.offset;
+		self.emit(poised, place.ty, at);
+		self.insts.push(Inst::mark(Inst::REAL));
+		self.transiting = true;
+		let value = self.expr(update.body, 0);
+		self.transiting = false;
+		let tag = Inst::about(Inst::TAG, union, claim);
+		tag.list = 1;
+		self.emit(tag, union.ty, at);
+		value
+	}
+
+	mut method& atomic(callee: usize) -> bool {
+		let found = self.evaluator.eval(callee, self.scope);
+		if found.kind != Value::FUNCTION {
+			return false;
+		}
+		let declaration = self.evaluator.functions.try_index(found.id()).unwrap().declaration;
+		let ensures = self.evaluator.tree.declarations.try_index(declaration).unwrap().ensures;
+		for i in 0..self.evaluator.tree.count(ensures) {
+			if self.wrapped(self.evaluator.tree.item(ensures, i), "atomic") != NONE {
+				return true;
+			}
+		}
+		false
 	}
 
 	method& abstractly(function: usize, node: usize) -> bool {
