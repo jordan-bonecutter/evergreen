@@ -101,11 +101,15 @@ static unsigned make_current(void *of, void *draw, void *read, void *with) {
 	return 1;
 }
 
+static int lose, lost;
+
 static unsigned swap_buffers(void *of, void *on) {
 	say("swap %d %d\n", of == &display, on == &surface);
 	surface_width = window_width;
 	surface_height = window_height;
-	return 1;
+	lost = lose;
+	lose = 0;
+	return !lost;
 }
 
 static unsigned destroy_surface(void *of, void *which) {
@@ -119,7 +123,7 @@ static unsigned destroy_context(void *of, void *which) {
 }
 
 static int get_error(void) {
-	return 0x3000;
+	return lost ? 0x300E : 0x3000;
 }
 
 static unsigned query_surface(void *of, void *which, int attribute, int *value) {
@@ -701,9 +705,11 @@ static void compile_shader(unsigned shader) {
 	say("glCompileShader %d\n", (int)shader);
 }
 
+static int bound_framebuffer;
+
 static void get_integer(unsigned parameter, int *value) {
 	say("glGetIntegerv %d\n", (int)parameter);
-	*value = parameter == 0x8CA6 ? 0 : 4096;
+	*value = parameter == 0x8CA6 ? bound_framebuffer : 4096;
 }
 
 static void get_shader(unsigned shader, unsigned parameter, int *value) {
@@ -830,6 +836,7 @@ static void delete_framebuffers(int count, const unsigned *names) {
 
 static void bind_framebuffer(unsigned target, unsigned framebuffer) {
 	say("glBindFramebuffer %d %d\n", (int)target, (int)framebuffer);
+	bound_framebuffer = (int)framebuffer;
 }
 
 static void framebuffer_texture(unsigned target, unsigned attachment, unsigned kind, unsigned texture, int level) {
@@ -843,6 +850,12 @@ static unsigned framebuffer_status(unsigned target) {
 
 static void active_texture(unsigned unit) {
 	say("glActiveTexture %d\n", (int)unit);
+}
+
+static void read_pixels(int x, int y, int width, int height, unsigned format, unsigned kind, unsigned char *pixels) {
+	say("glReadPixels %d %d %d %d %d %d\n", x, y, width, height, (int)format, (int)kind);
+	for (long at = 0; at < (long)width * height * 4; at++)
+		pixels[at] = (unsigned char)at;
 }
 
 const struct import imports[] = {
@@ -917,6 +930,7 @@ const struct import imports[] = {
 	{"glFramebufferTexture2D", framebuffer_texture},
 	{"glCheckFramebufferStatus", framebuffer_status},
 	{"glActiveTexture", active_texture},
+	{"glReadPixels", read_pixels},
 	{"AConfiguration_new", new_configuration},
 	{"AConfiguration_fromAssetManager", configuration_from_assets},
 	{"AConfiguration_getDensity", configuration_density},
@@ -1064,12 +1078,15 @@ int main(int argc, char **argv) {
 	listener(0, 1, listener_data);
 	frame();
 	say("-- tap Lights: a live picture of 64 by 32 on an external texture and a box beside it under one fade, drawn by the masked external and masked plain programs, each sent the fade once a frame\n");
+	say("-- and a sample of it asked before its first frame, read after that frame's draw by the plain external program into a pooled 4 by 2 target\n");
 	tap(DOWN, 430, 763);
 	tap(UP, 430, 763);
 	listener(0, 1, listener_data);
 	frame();
 	frame();
 	say("-- touch the live picture: a press, a move and a lift in its own units, and a tap that clicks nothing\n");
+	say("-- the first lift takes the first sample's bytes, then none, sees samples refused and asks 4 by 2, replaced by the second lift's 2 by 4\n");
+	say("-- which is read after the next draw into a new target once the old one is swept; the frame after is the frame before\n");
 	tap(DOWN, 110, 150);
 	tap(MOVE, 130, 160);
 	tap(UP, 131, 161);
@@ -1077,12 +1094,23 @@ int main(int argc, char **argv) {
 	tap(UP, 120, 150);
 	listener(0, 1, listener_data);
 	frame();
-	say("-- a touch the window takes away is cancelled; the live picture comes back on the new context\n");
+	frame();
+	say("-- a touch the window takes away is cancelled, its sample's bytes taken and a new sample refused with no context; the live picture comes back on the new context\n");
 	tap(DOWN, 110, 150);
 	listener(0, 1, listener_data);
 	callbacks.window_destroyed(&activity, &window);
 	callbacks.window_created(&activity, &window);
 	frame();
+	say("-- a lift asks a sample, and the context is lost at the swap of the frame that reads it: the request is dropped and a new context made\n");
+	tap(DOWN, 110, 150);
+	tap(UP, 110, 150);
+	listener(0, 1, listener_data);
+	lose = 1;
+	frame();
+	say("-- a lift finds no bytes from the lost frame\n");
+	tap(DOWN, 110, 150);
+	tap(UP, 110, 150);
+	listener(0, 1, listener_data);
 	say("-- tap Maps: the live picture is dropped and its slot made again; the old handle draws nothing\n");
 	tap(DOWN, 50, 763);
 	tap(UP, 50, 763);
@@ -1096,7 +1124,7 @@ int main(int argc, char **argv) {
 	finger(UP, 2, 109, 149);
 	listener(0, 1, listener_data);
 	frame();
-	say("-- a finger on the old picture, then a second one held on the board: that second finger's press is the first press, so it holds\n");
+	say("-- a finger on the old picture, then a second one held on the board: that second finger's press is the first press, so it holds; the lift's samples by the dead handle are refused\n");
 	finger(DOWN, 0, 105, 145);
 	fingers(SECOND_DOWN, 2, 0, 105, 145, 1, 400, 400);
 	listener(0, 1, listener_data);

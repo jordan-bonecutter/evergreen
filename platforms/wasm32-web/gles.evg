@@ -14,6 +14,7 @@ const ONE_MINUS_SOURCE_ALPHA: u32 = 0x0303;
 const BLEND: u32 = 0x0BE2;
 const SCISSOR_TEST: u32 = 0x0C11;
 const UNPACK_ALIGNMENT: u32 = 0x0CF5;
+const PACK_ALIGNMENT: u32 = 0x0D05;
 const TEXTURE_2D: u32 = 0x0DE1;
 const UNSIGNED_BYTE: u32 = 0x1401;
 const UNSIGNED_SHORT: u32 = 0x1403;
@@ -245,6 +246,7 @@ fn texture_parameter(target: u32, parameter: u32, value: i32)
 	= stack_op(call(GL_TEX_PARAMETERI));
 
 fn pixel_store(parameter: u32, value: i32)
+	where parameter == UNPACK_ALIGNMENT || parameter == PACK_ALIGNMENT
 	by {trustme}
 	= stack_op(call(GL_PIXEL_STOREI));
 
@@ -403,5 +405,43 @@ fn empty_rgba_image(width: usize, height: usize)
 		UNSIGNED_BYTE,
 		0,
 		0,
+	);
+}
+
+fn raw_read_pixels(
+	x: i32,
+	y: i32,
+	width: i32,
+	height: i32,
+	format: u32,
+	kind: u32,
+	pixels: usize,
+	count: usize,
+)
+	= stack_op(call(GL_READ_PIXELS));
+
+fn read_pixels(
+	width: usize,
+	height: usize,
+	pixels: &mut array_head(u8, n: ideal count),
+	count: usize,
+)
+	where width != 0
+		&& height != 0
+		&& width <= 65536
+		&& height <= 65536
+		&& width * height * 4 <= count
+	by {trustme}
+{
+	pixel_store(PACK_ALIGNMENT, 4);
+	raw_read_pixels(
+		0,
+		0,
+		width.into_i32(),
+		height.into_i32(),
+		RGBA,
+		UNSIGNED_BYTE,
+		pixels as usize,
+		count,
 	);
 }

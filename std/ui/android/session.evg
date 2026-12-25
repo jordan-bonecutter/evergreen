@@ -21,6 +21,7 @@ use std::ui::app::App;
 use std::ui::event::Event;
 use std::ui::gles::area::Area;
 use std::ui::gles::external::External;
+use std::ui::gles::sample::Sample;
 use std::ui::native::stage::Stage;
 
 type Session<M: Copy, A: App<M> + Outside> = struct {
@@ -142,23 +143,27 @@ impl<M, A> Session<M, A> {
 			say("no grow in a stack\0");
 		}
 		let externals = self.externals();
-		let drawing = self.drawing.get();
-		if !changed && !drawing.fresh && self.stage.list.lives.len == 0 {
+		if !changed && !self.drawing.get().fresh && self.stage.list.lives.len == 0 {
 			return;
 		}
-		if !drawing.show(
+		let samples = self.samples();
+		let drawing = self.drawing.get();
+		let shown = drawing.show(
 			self.display,
 			&self.stage.batch,
 			&mut self.stage.glyphs.atlas,
 			&self.stage.list.pictures,
 			&externals,
+			&mut samples,
 			area,
 			height,
-		)
-			&& egl::error() == egl::CONTEXT_LOST
-		{
+		);
+		if !shown && egl::error() == egl::CONTEXT_LOST {
 			self.open(window, address);
-		} else if width != window.width() || height != window.height() {
+			return;
+		}
+		self.answered(samples);
+		if width != window.width() || height != window.height() {
 			self.redraw(address);
 		}
 	}
@@ -169,6 +174,21 @@ impl<M, A> Session<M, A> {
 			return Vec<Option<External>>::new();
 		}
 		lives.unwrap().externals(&self.stage.list.lives)
+	}
+
+	mut method& samples() -> Vec<Sample> {
+		let lives = self.stage.app.lives();
+		if lives is None {
+			return Vec<Sample>::new();
+		}
+		lives.unwrap().samples()
+	}
+
+	mut method& answered(samples: Vec<Sample>) {
+		let lives = self.stage.app.lives();
+		if lives is Some {
+			lives.unwrap().answered(samples);
+		}
 	}
 
 	method& origin() -> (f32, f32) {
