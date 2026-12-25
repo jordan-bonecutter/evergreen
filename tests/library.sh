@@ -7,6 +7,7 @@ WIDE='/std/jpeg/(colour32|packing|ycc32)\.evg$'
 JNI='/std/jni/(arguments|arrival|attachment|doors|env|field|frame|global|local|method|returned|value|vm)\.evg$'
 ACTIVITY='/platforms/android/[a-z_]+\.evg$'
 LINUX='/std/(net|async|http)/|/std/mapped_memory\.evg$'
+STATIC='/std/sync/|/std/thread\.evg$'
 WEB='/std/(ui|html)/|/std/(fetch|event_field)\.evg$'
 OBJC='/std/objc/'
 narrowest() {
@@ -27,13 +28,13 @@ library() {
 }
 library x86_64 x86_64-linux "$WEB|$JNI|$WIDE|$OBJC"
 library x86_64/v3 x86_64-linux "$WEB|$JNI|$OBJC"
-library x86_64/shared x86_64-linux/shared "$WEB|$JNI|$WIDE|$OBJC"
-library aarch64 android/aarch64 "$WEB|$JNI|$ACTIVITY|$WIDE|$OBJC"
-library aarch64/shared android/aarch64/shared/native_activity "$WEB|$WIDE|$OBJC"
-library x86_64/shared android/x86_64/shared/native_activity "$WEB|$WIDE|$OBJC"
-library wasm32 wasm32-wasi "$WEB|$JNI|$LINUX|$WIDE|$OBJC"
-library wasm32 wasm32-web "/std/(env|fs)\.evg$|/std/ui/android/|$JNI|$LINUX|$WIDE|$OBJC"
-library aarch64/shared ios/aarch64 "$WEB|$JNI|$LINUX|$WIDE"
+library x86_64/shared x86_64-linux/shared "$WEB|$JNI|$WIDE|$STATIC|$OBJC"
+library aarch64 android/aarch64 "$WEB|$JNI|$ACTIVITY|$WIDE|$STATIC|$OBJC"
+library aarch64/shared android/aarch64/shared/native_activity "$WEB|$WIDE|$STATIC|$OBJC"
+library x86_64/shared android/x86_64/shared/native_activity "$WEB|$WIDE|$STATIC|$OBJC"
+library wasm32 wasm32-wasi "$WEB|$JNI|$LINUX|$WIDE|$STATIC|$OBJC"
+library wasm32 wasm32-web "/std/(env|fs)\.evg$|/std/ui/android/|$JNI|$LINUX|$WIDE|$STATIC|$OBJC"
+library aarch64/shared ios/aarch64 "$WEB|$JNI|$LINUX|$WIDE|$STATIC"
 root=build/untyped
 rm -rf "$root"
 mkdir -p "$root"
