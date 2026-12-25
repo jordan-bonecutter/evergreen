@@ -63,6 +63,26 @@ ideal fn tick() -> list(Byte) {
 		++ RETURN_FROM_INTERRUPT
 }
 
+ideal fn key() -> list(Byte) {
+	SAVE_RAX
+		++ [0x52]
+		++ [0xE4, 0x60]
+		++ [0x48, 0x8B, 0x14, 0x25]
+		++ word(KEYS)
+		++ [0x48, 0x81, 0xE2, 0xFF, 0x00, 0x00, 0x00]
+		++ [0x88, 0x82]
+		++ word(KEYS + 16)
+		++ [0xF0, 0x48, 0xFF, 0x04, 0x25]
+		++ word(KEYS)
+		++ [0xB8]
+		++ word(END_OF_INTERRUPT)
+		++ [0xC7, 0x00]
+		++ word(0)
+		++ [0x5A]
+		++ RESTORE_RAX
+		++ RETURN_FROM_INTERRUPT
+}
+
 ideal fn exception_gates() -> list(Byte) {
 	let bytes: list(Byte) = [];
 	for vector in 0..EXCEPTIONS {
@@ -83,12 +103,22 @@ ideal fn tick_at() -> Integer {
 	message_at() + MESSAGE.len() + 1
 }
 
-ideal fn ignore_at() -> Integer {
+ideal fn key_at() -> Integer {
 	tick_at() + tick().len()
 }
 
+ideal fn ignore_at() -> Integer {
+	key_at() + key().len()
+}
+
 ideal fn gates() -> list(Byte) {
-	exception_gates() ++ fault(message_at()) ++ MESSAGE ++ [0] ++ tick() ++ RETURN_FROM_INTERRUPT
+	exception_gates()
+		++ fault(message_at())
+		++ MESSAGE
+		++ [0]
+		++ tick()
+		++ key()
+		++ RETURN_FROM_INTERRUPT
 }
 
 ideal fn descriptor(handler: Integer, stack: Integer) -> list(Byte) {
@@ -106,7 +136,8 @@ ideal fn interrupt_table() -> list(Byte) {
 		bytes = bytes ++ descriptor(GATES + GATE_SIZE * vector, FAULT_STACK_INDEX);
 	}
 	bytes = bytes ++ descriptor(tick_at(), INTERRUPTED_STACK);
-	for line in 1..LINES {
+	bytes = bytes ++ descriptor(key_at(), INTERRUPTED_STACK);
+	for line in 2..LINES {
 		bytes = bytes ++ descriptor(ignore_at(), INTERRUPTED_STACK);
 	}
 	bytes ++ zeros(PAGE - bytes.len())

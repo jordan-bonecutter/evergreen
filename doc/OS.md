@@ -34,9 +34,14 @@ on Linux's KVM, so `verify.sh` boots it on every run.
   forgetting one is a compile error.
 - **Interrupts.** A CPU exception prints its number and exits with 2, on its
   own stack. The timer is the processor's own (the local APIC's), measured
-  once against the PIT and set in hertz, and it only counts: `tick_every`,
-  `ticks`, `wait_for_interrupt`. No Evergreen code runs inside an interrupt.
-  The two old interrupt controllers stay remapped and fully masked.
+  against the PIT with bounded patience or taken from CPUID's crystal, set
+  in hertz, and it only counts: `tick_every`, `ticks`, `wait_for_interrupt`.
+  No Evergreen code runs inside an interrupt. The two old interrupt
+  controllers stay remapped and fully masked; devices come in by the IOAPIC.
+- **The keyboard.** Its interrupt only queues: the gate reads the scancode
+  into a ring of 256 and counts it, and `read_key()` in proven code drains
+  the ring and gives ASCII. `check.sh` types h e l l o through QEMU's
+  monitor and reads the word back over serial.
 - **The screen.** Under UEFI the boot stub asks the firmware for its
   graphics output and records the framebuffer in the image; `screen()` gives
   it back as an `Option<Screen>` whose fact bounds every pixel, `paint`
@@ -95,9 +100,9 @@ Plus the boot bytes, as on Linux.
    network (`std::net`), GPU (`std::ui`'s software renderer straight to a
    screen). One trusted rule per device: a buffer given to the device belongs
    to it until the device hands it back.
-6. **The laptop.** The UEFI image boots real firmware, paints its screen and
-   prints on it; what remains is the timer calibrated from CPUID's crystal
-   clock where firmware gates the PIT, and the keyboard.
+6. **The laptop.** Everything it needs is in: UEFI boot, the painted screen,
+   the console, the crystal clock, the keyboard. What remains is carrying
+   the image there and watching.
 
 ## What "proven" means at each layer
 
