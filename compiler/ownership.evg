@@ -131,6 +131,21 @@ impl Ownership {
 		found
 	}
 
+	mut method& stored(evaluator: &mut Evaluator, ty: usize, within: bool, seen: &mut Vec(usize)) {
+		let key = ty * 2 + within.into_usize();
+		if seen.contains(&key) {
+			return;
+		}
+		seen.push(key);
+		let info = *evaluator.types.all.try_index(ty).unwrap();
+		if info.is_pointer() || info.wraps() {
+			self.stored(evaluator, info.of, within || info.kind == TypeInfo::SHARED, seen);
+		}
+		for i in 0..evaluator.parts(ty) {
+			self.stored(evaluator, evaluator.part(ty, i), within, seen);
+		}
+	}
+
 	mut method& any(evaluator: &mut Evaluator, ty: usize, seeks: usize) -> bool {
 		let info = *evaluator.types.all.try_index(ty).unwrap();
 		let through = (seeks == SHARES
@@ -140,23 +155,9 @@ impl Ownership {
 		if info.kind == TypeInfo::ARRAY || info.kind == TypeInfo::ARRAY_HEAD || through {
 			return self.reaches(evaluator, info.of, seeks);
 		}
-		if info.kind == TypeInfo::UNION {
-			for i in 0..info.count {
-				if self.reaches(
-					evaluator,
-					*evaluator.types.members.try_index(info.of + i).unwrap(),
-					seeks,
-				) {
-					return true;
-				}
-			}
-		}
-		if info.kind == TypeInfo::STRUCT {
-			let fields = evaluator.fields(ty, 0);
-			for i in 0..fields.count {
-				if self.reaches(evaluator, evaluator.types.field(fields, i).ty, seeks) {
-					return true;
-				}
+		for i in 0..evaluator.parts(ty) {
+			if self.reaches(evaluator, evaluator.part(ty, i), seeks) {
+				return true;
 			}
 		}
 		false

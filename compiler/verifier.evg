@@ -3298,7 +3298,7 @@ impl Verifier {
 		let spot = self.instance(inst).spot;
 		let how = inst.number;
 		if how == Inst::STORED {
-			self.stale(spot.region, false);
+			self.stale(spot.region, false, 0);
 			return;
 		}
 		let count = self.shares(spot);
@@ -3336,7 +3336,7 @@ impl Verifier {
 			ty: self.lowering.integer,
 			kind: Cell::SHARES,
 		});
-		self.stale(spot.region, true);
+		self.stale(spot.region, true, 0);
 		self.claimed(inst);
 	}
 
@@ -3346,7 +3346,7 @@ impl Verifier {
 		self.hold(kept);
 	}
 
-	mut method& stale(own: usize, counts: bool) {
+	mut method& stale(own: usize, counts: bool, handed: usize) {
 		let kept: usize = 0;
 		for i in 0..self.cells.len {
 			let cell = *self.cells.try_index(i).unwrap();
@@ -3356,7 +3356,7 @@ impl Verifier {
 			if wanted
 				&& cell.region != own
 				&& self.exposed.try_index(cell.region).unwrap().remote
-				&& (counts || !self.unshared(cell.region))
+				&& (counts || !self.unshared(cell.region, handed))
 			{
 				self.wiped.push(Wipe {
 					region: cell.region,
@@ -3372,11 +3372,11 @@ impl Verifier {
 		self.cells.truncate(kept);
 	}
 
-	mut method& unshared(region: usize) -> bool {
+	mut method& unshared(region: usize, handed: usize) -> bool {
 		let held = self.exposed.try_index(region).unwrap().planes;
 		for i in 0..held.count {
 			let plane = *self.borrows.planes.try_index(held.start + i).unwrap();
-			if !self.borrows.unshared(self.lowering, plane) {
+			if !self.borrows.unshared(self.lowering, plane, handed) {
 				return false;
 			}
 		}
@@ -4318,7 +4318,6 @@ impl Verifier {
 	}
 
 	mut method& stir(inst: Inst) {
-		let sharing = false;
 		for i in 0..inst.count {
 			let argument = *self.lowering.program.arguments.try_index(inst.list + i).unwrap();
 			if inst.kind != Inst::CALL {
@@ -4336,11 +4335,10 @@ impl Verifier {
 					i,
 				);
 			}
-			sharing = sharing || self.lowering.sharing(argument.ty);
-		}
-		if sharing {
-			self.stale(FAR, true);
-			self.stale(FAR, false);
+			if self.lowering.sharing(argument.ty) {
+				self.stale(FAR, true, 0);
+				self.stale(FAR, false, argument.ty);
+			}
 		}
 		self.release();
 		self.sweep();
@@ -4638,8 +4636,8 @@ impl Verifier {
 				return STIRRED;
 			}
 			if far && self.lowering.sharing(argument.ty) {
-				self.stale(FAR, true);
-				self.stale(FAR, false);
+				self.stale(FAR, true, 0);
+				self.stale(FAR, false, argument.ty);
 				self.settled.clear();
 			}
 			if far && written && pointer {

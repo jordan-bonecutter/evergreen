@@ -1,0 +1,52 @@
+use std::box::Box;
+use std::io::print;
+
+type Deep = struct { n: usize; name: String; };
+type Far = struct { n: usize; name: String; };
+fn deep(n: usize) -> Deep {
+	Deep { n: n, name: "deep" }
+}
+fn far(n: usize) -> Far {
+	Far { n: n, name: "far" }
+}
+fn over() -> never {
+	abort("done")
+}
+
+type One = struct { n: usize; name: String; next: Option<TwoSh>; };
+type Two = struct { n: usize; name: String; next: Option<OneSh>; };
+type OneSh = struct { p: shared(One); };
+type TwoSh = struct { p: shared(Two); };
+fn twin_of(s: &const TwoSh) -> TwoSh {
+	TwoSh { p: s.p }
+}
+fn poke(rc: &const OneSh) {
+	if rc.p.next is Some {
+		rc.p.next.get().p.n = 9;
+	}
+}
+
+fn run(seen: &const Two, rc: &const OneSh) {
+	let before = seen.n;
+	poke(rc);
+	fact held = seen.n == before;
+	print("{before} {seen.n}\n");
+}
+
+fn main() {
+	let two = TwoSh {
+		p: Box<Two>::new(Two { n: 3, name: "two", next: Option<OneSh>::none() }).leak() as shared(
+			Two
+		)
+	};
+	let one = OneSh {
+		p: Box<One>::new(One {
+			n: 1,
+			name: "one",
+			next: Option<TwoSh>::some(twin_of(&two)),
+		}).leak() as shared(One)
+	};
+	let other = far(4);
+	run(&*two.p, &one);
+	over();
+}

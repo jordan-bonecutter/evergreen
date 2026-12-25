@@ -593,7 +593,11 @@ if self.payload.count > 1 {
 Two `shared` pointers may have one target, so a write through one forgets
 the numbers behind the others, and a call that is handed one forgets them
 all. A `&T` or `&const T` may point into a shared target, so what it points
-at is forgotten too. What is reached through an `owned` pointer or a `&mut`
+at is forgotten too, when a `T` can be stored in the target of a `shared` the
+call can reach: as the target, or as a field or an item of it at any depth.
+Beside an `Rc(Image)`, `items.len` of an `items: &Vec<Node>` is kept, because
+no `Image` holds a `Vec<Node>`. A generic's unknown `T` could be anything, on
+either side, and is forgotten. What is reached through an `owned` pointer or a `&mut`
 is not shared and is kept: after `self.stage.frame()`, where `stage` holds an
 `Rc`, `self.drawing is Some` still holds. The claimed fact is given again at
 the next use of the pointer.
