@@ -1,0 +1,199 @@
+use platform::epoll::NON_BLOCKING;
+use platform::epoll::SET_STATUS;
+use platform::epoll::WOULD_BLOCK;
+use platform::epoll::fcntl;
+use platform::system::close;
+use platform::system::variable;
+use std::io_error::IoError;
+use std::net::local::Descriptors;
+use std::net::local::connect;
+use std::net::local::receive_with_descriptors;
+use std::net::local::send_with_descriptors;
+use std::net::socket::Socket;
+use std::result::Result;
+use std::wayland::arguments::Arguments;
+use std::wayland::inbox::Inbox;
+use std::wayland::inbox::LONGEST;
+use std::wayland::message::Message;
+use std::wayland::wayland_error::WaylandError;
+
+const FIRST_ID: u32 = 2;
+const LAST_ID: u32 = 0xFEFFFFFF;
+const MOST_HELD = 16;
+const ROOM = 4096;
+const HELD_BYTES = 65536;
+
+type Connection = struct {
+	socket: Socket;
+	inbox: Inbox;
+	outgoing: String;
+	passing: Descriptors;
+	received: Vec<i32>;
+	next_id: u32;
+	oversized: bool;
+};
+
+fn path() -> Option<String> {
+	let display = variable("WAYLAND_DISPLAY").or("wayland-0");
+	if display.starts_with("/") {
+		return Option<String>::Some("{display}");
+	}
+	variable("XDG_RUNTIME_DIR").map(fn(directory: str) -> String { "{directory}/{display}" })
+}
+
+fn would_block(error: &IoError) -> bool {
+	error.code == WOULD_BLOCK
+}
+
+impl Connection {
+	fn open() -> Result<Connection, WaylandError> {
+		let found = path();
+		if found is None {
+			return Result<Connection, WaylandError>::Err(WaylandError::NoDisplay());
+		}
+		let connected = connect(found.unwrap().as_str());
+		if connected is Err {
+			return Result<Connection, WaylandError>::Err(WaylandError::NoDisplay());
+		}
+		Result<Connection, WaylandError>::Ok(Self::over(connected.unwrap()))
+	}
+
+	fn over(socket: Socket) -> Self {
+		fcntl(socket.descriptor, SET_STATUS, NON_BLOCKING);
+		Self {
+			socket: socket,
+			inbox: Inbox::new(),
+			outgoing: String::new(),
+			passing: Descriptors::none(),
+			received: Vec<i32>::new(),
+			next_id: FIRST_ID,
+			oversized: false,
+		}
+	}
+
+	method& descriptor() -> isize {
+		self.socket.descriptor
+	}
+
+	mut method& new_id() -> u32 {
+		let id = self.next_id;
+		if self.next_id < LAST_ID {
+			self.next_id += 1;
+		} else {
+			self.oversized = true;
+		}
+		id
+	}
+
+	mut method& send(object: u32, opcode: u16, arguments: Arguments) {
+		let size = 8 + arguments.bytes.len();
+		if size > LONGEST {
+			self.oversized = true;
+			return;
+		}
+		let header = Arguments::new()
+			.uint(object)
+			.uint((size << 16).into_u32_trunc() | opcode.into_u32());
+		self.outgoing.push_str(header.bytes.as_str());
+		self.outgoing.push_str(arguments.bytes.as_str());
+	}
+
+	mut method& pass(object: u32, opcode: u16, arguments: Arguments, descriptor: i32) {
+		if !self.passing.push(descriptor) {
+			self.oversized = true;
+			return;
+		}
+		self.send(object, opcode, arguments);
+	}
+
+	mut method& flush() -> Result<(), WaylandError> {
+		if self.oversized {
+			return Result<(), WaylandError>::Err(WaylandError::TooLong());
+		}
+		while self.outgoing.len() > 0 {
+			let sent = send_with_descriptors(&self.socket, self.outgoing.as_str(), &self.passing);
+			if sent is Err {
+				let error = sent.error();
+				if would_block(&error) {
+					return Result<(), WaylandError>::Ok(());
+				}
+				return Result<(), WaylandError>::Err(WaylandError::Io(error));
+			}
+			self.passing = Descriptors::none();
+			let rest = String::new();
+			let count = sent.unwrap();
+			let text = self.outgoing.as_str();
+			if count < text.len {
+				rest.push_str(text.after(count));
+			}
+			self.outgoing = rest;
+		}
+		Result<(), WaylandError>::Ok(())
+	}
+
+	mut method& fill() -> Result<bool, WaylandError> {
+		let more = true;
+		while more && self.inbox.bytes.len() < HELD_BYTES {
+			let got = self.receive();
+			if got is Err {
+				return Result<bool, WaylandError>::Err(got.error());
+			}
+			more = got.unwrap();
+		}
+		Result<bool, WaylandError>::Ok(!more)
+	}
+
+	mut method& receive() -> Result<bool, WaylandError> {
+		let room: array(u8, 4096) = [0; 4096];
+		let descriptors = Descriptors::none();
+		let got = receive_with_descriptors(
+			&self.socket,
+			&mut room[0..ROOM],
+			ROOM,
+			&mut descriptors,
+		);
+		if got is Err {
+			let error = got.error();
+			if would_block(&error) {
+				return Result<bool, WaylandError>::Ok(false);
+			}
+			return Result<bool, WaylandError>::Err(WaylandError::Io(error));
+		}
+		let count = got.unwrap();
+		for at in 0..descriptors.count {
+			self.hold(descriptors.items[at]);
+		}
+		if count == 0 {
+			return Result<bool, WaylandError>::Err(WaylandError::Closed());
+		}
+		if count <= ROOM {
+			self.inbox.push(str { data: &room[0..count], len: count });
+		}
+		Result<bool, WaylandError>::Ok(true)
+	}
+
+	mut method& hold(descriptor: i32) {
+		if self.received.len >= MOST_HELD {
+			close(descriptor.into_isize());
+			return;
+		}
+		self.received.push(descriptor);
+	}
+
+	mut method& next() -> Option<Result<Message, WaylandError>> {
+		self.inbox.next()
+	}
+
+	mut method& take_descriptor() -> Option<i32> {
+		if self.received.len == 0 {
+			return Option<i32>::None();
+		}
+		Option<i32>::Some(self.received.remove(0))
+	}
+
+	method drop() {
+		for descriptor in self.received.iter() {
+			close((*descriptor).into_isize());
+		}
+	}
+}

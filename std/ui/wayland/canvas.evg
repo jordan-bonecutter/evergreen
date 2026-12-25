@@ -1,0 +1,64 @@
+use std::image::image::Image;
+use std::io_error::IoError;
+use std::result::Result;
+use std::shared_memory::SharedMemory;
+use std::wayland::buffer::Buffer;
+use std::wayland::connection::Connection;
+use std::wayland::shm::Shm;
+use std::wayland::shm_pool::ShmPool;
+
+const LARGEST = 8192;
+const EMPTY = 22;
+
+type Canvas = struct {
+	memory: SharedMemory;
+	pool: ShmPool;
+	buffer: Buffer;
+	width: usize;
+	height: usize;
+	busy: bool;
+};
+
+impl Canvas {
+	fn new(width: usize, height: usize, shm: &Shm, wire: &mut Connection) -> Result<Canvas, IoError>
+		where width <= LARGEST && height <= LARGEST
+	{
+		let len = width * height * 4;
+		if len == 0 {
+			return Result<Canvas, IoError>::Err(IoError { code: EMPTY });
+		}
+		let made = SharedMemory::new(len);
+		if made is Err {
+			return Result<Canvas, IoError>::Err(made.error());
+		}
+		let memory = made.unwrap();
+		let pool = shm.create_pool(&memory, wire);
+		let buffer = pool.create_buffer(width.into_i32(), height.into_i32(), wire);
+		Result<Canvas, IoError>::Ok(Self {
+			memory: memory,
+			pool: pool,
+			buffer: buffer,
+			width: width,
+			height: height,
+			busy: false,
+		})
+	}
+
+	mut method& paint(image: &Image) {
+		let count = image.bytes.len.min(self.memory.len);
+		let at: usize = 0;
+		fact inside = at <= count;
+		while count - at >= 4 {
+			self.memory.bytes[at] = image.bytes[at + 2];
+			self.memory.bytes[at + 1] = image.bytes[at + 1];
+			self.memory.bytes[at + 2] = image.bytes[at];
+			self.memory.bytes[at + 3] = 255;
+			at += 4;
+		}
+	}
+
+	method destroy(wire: &mut Connection) {
+		self.buffer.destroy(wire);
+		self.pool.destroy(wire);
+	}
+}

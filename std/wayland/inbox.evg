@@ -1,0 +1,62 @@
+use std::result::Result;
+use std::wayland::message::Message;
+use std::wayland::reader::word;
+use std::wayland::wayland_error::WaylandError;
+
+const HEADER = 8;
+const LONGEST = 4096;
+
+type Inbox = struct {
+	bytes: String;
+	start: usize;
+} where {
+	fact inside = self.start <= self.bytes.bytes.len;
+};
+
+impl Inbox {
+	fn new() -> Self {
+		Self { bytes: String::new(), start: 0 }
+	}
+
+	mut method& push(more: str) {
+		if self.start > 0 {
+			let rest = String::new();
+			rest.push_str(self.bytes.as_str().after(self.start));
+			update self.inside with {} by {
+				self.bytes = rest;
+				self.start = 0;
+			}
+		}
+		self.bytes.push_str(more);
+	}
+
+	mut method& next() -> Option<Result<Message, WaylandError>> {
+		let text = self.bytes.as_str();
+		if text.len - self.start < HEADER {
+			return Option<Result<Message, WaylandError>>::None();
+		}
+		let object = word(text, self.start);
+		let sized = word(text, self.start + 4);
+		let size = (sized >> 16).into_usize();
+		if size < HEADER || size % 4 != 0 || size > LONGEST {
+			return Option<Result<Message, WaylandError>>::Some(
+				Result<Message, WaylandError>::Err(WaylandError::Malformed(object))
+			);
+		}
+		if text.len - self.start < size {
+			return Option<Result<Message, WaylandError>>::None();
+		}
+		let body = String::new();
+		body.push_str(text.slice(self.start + HEADER, self.start + size));
+		update self.inside with {} by {
+			self.start += size;
+		}
+		Option<Result<Message, WaylandError>>::Some(
+			Result<Message, WaylandError>::Ok(Message {
+				object: object,
+				opcode: (sized & 0xFFFF).into_u16(),
+				body: body,
+			})
+		)
+	}
+}

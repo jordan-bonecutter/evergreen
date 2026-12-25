@@ -1,0 +1,70 @@
+use std::wayland::message::Message;
+
+type Reader = struct {
+	body: str;
+	at: usize;
+} where {
+	fact inside = self.at <= self.body.len;
+};
+
+fn word(bytes: str, at: usize) -> u32 where at + 4 <= bytes.len {
+	bytes[at].into_u32()
+		| bytes[at + 1].into_u32() << 8
+		| bytes[at + 2].into_u32() << 16
+		| bytes[at + 3].into_u32() << 24
+}
+
+impl Reader {
+	fn of(message: &Message) -> Self {
+		Self { body: message.body.as_str(), at: 0 }
+	}
+
+	mut method& uint() -> Option<u32> {
+		if self.body.len - self.at < 4 {
+			return Option<u32>::None();
+		}
+		let value = word(self.body, self.at);
+		update self.inside with {} by {
+			self.at += 4;
+		}
+		Option<u32>::Some(value)
+	}
+
+	mut method& int() -> Option<i32> {
+		self.uint().map(fn(value: u32) -> i32 { value.into_i32_bits() })
+	}
+
+	mut method& fixed() -> Option<f32> {
+		self.int().map(fn(value: i32) -> f32 { value.into_f32() / 256.0 })
+	}
+
+	mut method& array() -> Option<str> {
+		let length = self.uint();
+		if length is None {
+			return Option<str>::None();
+		}
+		let count = length.unwrap().into_usize();
+		let gap = (4 - count % 4) % 4;
+		let rest = self.body.len - self.at;
+		if count > rest || gap > rest - count {
+			return Option<str>::None();
+		}
+		let found = self.body.slice(self.at, self.at + count);
+		update self.inside with {} by {
+			self.at += count + gap;
+		}
+		Option<str>::Some(found)
+	}
+
+	mut method& string() -> Option<str> {
+		let found = self.array();
+		if found is None {
+			return Option<str>::None();
+		}
+		let text = found.unwrap();
+		if text.len == 0 || text[text.len - 1] != 0 {
+			return Option<str>::None();
+		}
+		Option<str>::Some(text.slice(0, text.len - 1))
+	}
+}
