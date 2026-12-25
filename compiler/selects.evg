@@ -4,12 +4,12 @@ use homes::whole;
 use inst::Inst;
 use place::Place;
 use program::Program;
-use repeats::alike;
+use repeats::same_bytes;
 use routine::Routine;
 use sized::Sized;
 use storage::Storage;
 
-const MOST = 16;
+const LONGEST_RUN = 16;
 
 type Selects = struct {
 	homes: Homes;
@@ -80,7 +80,8 @@ impl Selects {
 			let ours = *insts.try_index(at + i).unwrap();
 			let theirs = *insts.try_index(other + i).unwrap();
 			if !matching(ours, theirs)
-				|| (ours.kind == Inst::LITERAL && !alike(bytes, ours.list, theirs.list, ours.count))
+				|| (ours.kind == Inst::LITERAL
+					&& !same_bytes(bytes, ours.list, theirs.list, ours.count))
 			{
 				return false;
 			}
@@ -106,7 +107,7 @@ impl Selects {
 		for i in 1..count + 1 {
 			let ours = *insts.try_index(at + i).unwrap();
 			let theirs = *insts.try_index(other + i).unwrap();
-			for k in 0..reads(ours) {
+			for k in 0..operand_count(ours) {
 				let one = operand(ours, arguments, k);
 				let two = operand(theirs, arguments, k);
 				if one.is_some()
@@ -181,7 +182,7 @@ impl Selects {
 		for i in 1..count + 1 {
 			let ours = *insts.try_index(at + i).unwrap();
 			let theirs = *insts.try_index(at + 1 + count + i).unwrap();
-			for k in 0..reads(ours) {
+			for k in 0..operand_count(ours) {
 				let one = operand(ours, arguments, k);
 				let two = operand(theirs, arguments, k);
 				if one.is_none() || self.same(one.unwrap(), two.unwrap()) {
@@ -252,7 +253,7 @@ fn arms(insts: &Vec(Inst), at: usize) -> usize {
 	let works = false;
 	while at + 1 + count < insts.len
 		&& insts.try_index(at + 1 + count).unwrap().kind <= Inst::CALL
-		&& count <= MOST
+		&& count <= LONGEST_RUN
 	{
 		works = works || insts.try_index(at + 1 + count).unwrap().kind > Inst::COPY;
 		count += 1;
@@ -279,7 +280,7 @@ fn matching(ours: Inst, theirs: Inst) -> bool {
 		&& (ours.kind == Inst::STORE || ours.to.offset == theirs.to.offset)
 }
 
-fn reads(inst: Inst) -> usize {
+fn operand_count(inst: Inst) -> usize {
 	if inst.kind == Inst::OP || inst.kind == Inst::CALL { inst.count } else { 2 }
 }
 

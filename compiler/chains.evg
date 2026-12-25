@@ -262,7 +262,8 @@ impl Chains {
 			last = next;
 		}
 		let slot = insts.try_index(at).unwrap().from.slot;
-		reads(insts, arguments, at, close(insts, last), slot) == *self.uses.try_index(slot).unwrap()
+		read_count(insts, arguments, at, close(insts, last), slot)
+			== *self.uses.try_index(slot).unwrap()
 	}
 
 	method& negated(
@@ -615,14 +616,20 @@ fn nested(insts: &Vec(Inst), arguments: &Vec(Sized), at: usize) -> usize {
 	}
 	for i in inner + 1..end - 2 {
 		let inst = insts.try_index(i).unwrap();
-		if inst.kind == Inst::BRANCH || touches(inst, arguments, tested.slot) {
+		if inst.kind == Inst::BRANCH || uses_slot(inst, arguments, tested.slot) {
 			return 0;
 		}
 	}
 	inner
 }
 
-fn reads(insts: &Vec(Inst), arguments: &Vec(Sized), from: usize, to: usize, slot: usize) -> usize {
+fn read_count(
+	insts: &Vec(Inst),
+	arguments: &Vec(Sized),
+	from: usize,
+	to: usize,
+	slot: usize,
+) -> usize {
 	let found: usize = 0;
 	for at in from..usize::min(to, insts.len) {
 		let inst = insts.index(at);
@@ -643,7 +650,7 @@ fn reads(insts: &Vec(Inst), arguments: &Vec(Sized), from: usize, to: usize, slot
 	found
 }
 
-fn touches(inst: &Inst, arguments: &Vec(Sized), slot: usize) -> bool {
+fn uses_slot(inst: &Inst, arguments: &Vec(Sized), slot: usize) -> bool {
 	if inst.kind == Inst::OP || inst.kind == Inst::CALL {
 		for i in 0..inst.count {
 			if arguments.try_index(inst.list + i).unwrap().place.slot == slot {

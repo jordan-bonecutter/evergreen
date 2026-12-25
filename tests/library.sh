@@ -37,7 +37,7 @@ rm -rf "$root"
 mkdir -p "$root"
 cp -r core std machines platforms "$root"
 sed -i 's/^\tlet filled: usize = 0;/\tlet filled = 0;/' "$root/std/random.evg"
-wanted="$root/std/random.evg:4:15: this number needs a type, as in \`let x: u64 = 1;\`, needed by \`fill\` called at tests/library/untyped.evg:5:6"
+wanted="$root/std/random.evg:4:15: this number needs a type, as in \`let x: u64 = 1;\`, needed by \`fill_random\` called at tests/library/untyped.evg:5:13"
 if [ "$("$EVG" --root "$root" tests/library/untyped.evg -o build/untyped/out 2>&1)" != "$wanted" ]; then
 	echo "FAIL library/untyped: a number without a type in the library is not reported where it stands"
 	exit 1
