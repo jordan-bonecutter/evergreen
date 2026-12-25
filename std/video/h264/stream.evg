@@ -1,0 +1,124 @@
+use std::video::bits::Bits;
+use std::video::h264::codes::CODES;
+use std::video::h264::codes::STARTS;
+
+type Stream = struct {
+	bits: Bits;
+	end: u64;
+	bad: bool;
+};
+
+fn stop_bit(data: str) -> u64 {
+	let at = data.len;
+	fact inside = at <= data.len;
+	while at > 0 {
+		let byte = data.data[at - 1];
+		if byte != 0 {
+			return (at - 1).into_u64() * 8 + 7 - byte.into_u32().trailing_zeros().into_u64();
+		}
+		at -= 1;
+	}
+	0
+}
+
+impl Stream {
+	fn over(data: str) -> Stream {
+		Stream { bits: Bits::over(data), end: stop_bit(data), bad: false }
+	}
+
+	method& position() -> u64 {
+		self.bits.next.into_u64() * 8 + self.bits.padding - self.bits.count
+	}
+
+	method& more() -> bool {
+		self.position() < self.end
+	}
+
+	method& failed() -> bool {
+		self.bad || self.bits.is_overrun()
+	}
+
+	mut method& read(count: u64) -> u32 where count <= 32 {
+		self.bits.read(count)
+	}
+
+	mut method& flag() -> bool {
+		self.bits.read(1) == 1
+	}
+
+	mut method& peek(count: u64) -> u32 where 1 <= count && count <= 32 {
+		self.bits.top_up();
+		self.bits.peek(count)
+	}
+
+	mut method& skip(count: u64) where count <= 32 {
+		self.bits.top_up();
+		if count <= self.bits.count {
+			self.bits.skip(count);
+		}
+	}
+
+	mut method& ue() -> u32 {
+		self.bits.top_up();
+		let zeros = self.bits.peek(32).leading_zeros().into_u64();
+		if zeros >= 32 {
+			self.bad = true;
+			return 0;
+		}
+		self.skip(zeros + 1);
+		let tail = self.bits.read(zeros);
+		((1 << zeros.into_u32()) - 1) + tail
+	}
+
+	mut method& se() -> i32 {
+		let code = self.ue();
+		let half = ((code >> 1) + (code & 1)).into_i32_bits();
+		if code & 1 == 1 { half } else { 0 - half }
+	}
+
+	mut method& ue_below(limit: u32) -> u32 ensures result < limit || limit == 0 {
+		let value = self.ue();
+		if value >= limit {
+			self.bad = true;
+			return 0;
+		}
+		value
+	}
+
+	mut method& se_within(low: i32, high: i32) -> i32
+		where low <= high
+		ensures low <= result && result <= high
+	{
+		let value = self.se();
+		if value < low || value > high {
+			self.bad = true;
+			return low;
+		}
+		value
+	}
+
+	mut method& code(table: usize) -> u32 {
+		let codes = CODES;
+		let starts = STARTS;
+		let window = self.peek(16);
+		let from = starts[table.min(29)].into_usize();
+		let to = starts[table.min(29) + 1].into_usize();
+		for at in from..to.min(448) {
+			let entry = codes[at];
+			let length = (entry >> 24) & 31;
+			if length >= 1 && length <= 16 && (window >> (16 - length)) == ((entry >> 8) & 0xFFFF) {
+				self.skip(length.into_u64());
+				return entry & 255;
+			}
+		}
+		self.bad = true;
+		0
+	}
+
+	mut method& align() {
+		let extra = self.position() & 7;
+		if extra != 0 {
+			self.skip(8 - extra);
+		}
+	}
+}

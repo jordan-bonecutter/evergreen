@@ -1,0 +1,99 @@
+use std::video::h264::header::Header;
+use std::video::h264::sps::Sps;
+
+type Order = struct {
+	previous_msb: i64;
+	previous_lsb: i64;
+	previous_frame: u32;
+	previous_offset: i64;
+};
+
+impl Order {
+	fn new() -> Order {
+		Order { previous_msb: 0, previous_lsb: 0, previous_frame: 0, previous_offset: 0 }
+	}
+
+	method& frame_offset(header: &Header, sps: &Sps) -> i64 {
+		if header.idr {
+			return 0;
+		}
+		if self.previous_frame > header.frame {
+			return self.previous_offset + (1 << sps.frame_bits.into_i64());
+		}
+		self.previous_offset
+	}
+
+	mut method& count(header: &Header, sps: &Sps) -> i64 {
+		let offset = self.frame_offset(header, sps);
+		let found = if sps.order_type == 0 {
+			self.lsb_count(header, sps)
+		} else if sps.order_type == 1 {
+			cycle_count(header, sps, offset)
+		} else if header.idr {
+			0
+		} else if header.reference {
+			2 * (offset + header.frame.into_i64())
+		} else {
+			2 * (offset + header.frame.into_i64()) - 1
+		};
+		self.previous_frame = header.frame;
+		self.previous_offset = offset;
+		found
+	}
+
+	mut method& lsb_count(header: &Header, sps: &Sps) -> i64 {
+		if header.idr {
+			self.previous_msb = 0;
+			self.previous_lsb = 0;
+		}
+		let most = 1 << sps.order_bits.into_i64();
+		let lsb = header.order_lsb.into_i64();
+		let msb = if lsb < self.previous_lsb && self.previous_lsb - lsb >= most / 2 {
+			self.previous_msb + most
+		} else if lsb > self.previous_lsb && lsb - self.previous_lsb > most / 2 {
+			self.previous_msb - most
+		} else {
+			self.previous_msb
+		};
+		if header.reference {
+			self.previous_msb = msb;
+			self.previous_lsb = lsb;
+		}
+		let top = msb + lsb;
+		top.min(top + header.bottom_delta.into_i64())
+	}
+
+	mut method& reset(count: i64) {
+		self.previous_msb = 0;
+		self.previous_lsb = count;
+		self.previous_frame = 0;
+		self.previous_offset = 0;
+	}
+}
+
+fn cycle_count(header: &Header, sps: &Sps, offset: i64) -> i64 {
+	let length = sps.cycle.len.min(255).into_i64();
+	let absolute = if length != 0 { offset + header.frame.into_i64() } else { 0 };
+	if !header.reference && absolute > 0 {
+		absolute -= 1;
+	}
+	let expected: i64 = 0;
+	if absolute > 0 && length > 0 {
+		let per_cycle: i64 = 0;
+		for at in 0..sps.cycle.len {
+			per_cycle += sps.cycle[at].into_i64();
+		}
+		let cycles = (absolute - 1) / length;
+		let inside = ((absolute - 1) % length).into_usize_trunc();
+		expected = cycles * per_cycle;
+		for at in 0..(inside + 1).min(sps.cycle.len) {
+			expected += sps.cycle[at].into_i64();
+		}
+	}
+	if !header.reference {
+		expected += sps.non_reference_offset.into_i64();
+	}
+	let top = expected + header.deltas[0].into_i64();
+	let bottom = top + sps.bottom_offset.into_i64() + header.deltas[1].into_i64();
+	top.min(bottom)
+}

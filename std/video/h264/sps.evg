@@ -1,0 +1,138 @@
+use std::result::Result;
+use std::video::error::Error;
+use std::video::h264::scaling::Scaling;
+use std::video::h264::stream::Stream;
+
+type Sps = struct {
+	id: usize;
+	profile: u8;
+	frame_bits: u64;
+	order_type: u32;
+	order_bits: u64;
+	always_zero: bool;
+	non_reference_offset: i32;
+	bottom_offset: i32;
+	cycle: Vec(i32);
+	references: usize;
+	columns: usize;
+	rows: usize;
+	direct_inference: bool;
+	width: usize;
+	height: usize;
+	scaling: Scaling;
+} where {
+	fact sized = 1 <= self.columns
+		&& self.columns <= 256
+		&& 1 <= self.rows
+		&& self.rows <= 256
+		&& self.id < 32
+		&& 4 <= self.frame_bits
+		&& self.frame_bits <= 16
+		&& 4 <= self.order_bits
+		&& self.order_bits <= 16;
+};
+
+type Parsed = Result<Sps, Error>;
+
+fn high(profile: u8) -> bool {
+	profile == 100
+		|| profile == 110
+		|| profile == 122
+		|| profile == 244
+		|| profile == 44
+		|| profile == 83
+		|| profile == 86
+		|| profile == 118
+		|| profile == 128
+		|| profile == 138
+		|| profile == 139
+		|| profile == 134
+		|| profile == 135
+}
+
+impl Sps {
+	fn parse(payload: str) -> Parsed {
+		let stream = Stream::over(payload);
+		let profile = stream.read(8).into_u8_trunc();
+		stream.skip(16);
+		let id = stream.ue_below(32).into_usize();
+		let scaling = Scaling::flat();
+		if high(profile) {
+			let chroma = stream.ue();
+			if chroma != 1 {
+				return Parsed::Err(Error::UNSUPPORTED);
+			}
+			let luma_depth = stream.ue();
+			let chroma_depth = stream.ue();
+			let bypass = stream.flag();
+			if luma_depth != 0 || chroma_depth != 0 || bypass {
+				return Parsed::Err(Error::UNSUPPORTED);
+			}
+			if stream.flag() {
+				let flat = Scaling::flat();
+				scaling = Scaling::parse(&mut stream, &flat, true, 2);
+			}
+		}
+		let frame_bits = stream.ue_below(13).into_u64() + 4;
+		let order_type = stream.ue_below(3);
+		let order_bits: u64 = 4;
+		let always_zero = false;
+		let non_reference_offset: i32 = 0;
+		let bottom_offset: i32 = 0;
+		let cycle = Vec(i32)::new();
+		if order_type == 0 {
+			order_bits = stream.ue_below(13).into_u64() + 4;
+		} else if order_type == 1 {
+			always_zero = stream.flag();
+			non_reference_offset = stream.se();
+			bottom_offset = stream.se();
+			let count = stream.ue_below(256);
+			for step in 0..count {
+				cycle.push(stream.se());
+			}
+		}
+		let references = stream.ue_below(17).into_usize();
+		stream.skip(1);
+		let columns = stream.ue_below(256).into_usize() + 1;
+		let rows = stream.ue_below(256).into_usize() + 1;
+		let frames_only = stream.flag();
+		if !frames_only {
+			return Parsed::Err(Error::UNSUPPORTED);
+		}
+		let direct_inference = stream.flag();
+		let width = columns * 16;
+		let height = rows * 16;
+		if stream.flag() {
+			let left = stream.ue();
+			let right = stream.ue_below(8).into_usize() * 2;
+			let top = stream.ue();
+			let bottom = stream.ue_below(8).into_usize() * 2;
+			if left != 0 || top != 0 {
+				return Parsed::Err(Error::UNSUPPORTED);
+			}
+			width -= right;
+			height -= bottom;
+		}
+		if stream.failed() {
+			return Parsed::Err(Error::HEADER);
+		}
+		Parsed::Ok(Sps {
+			id: id,
+			profile: profile,
+			frame_bits: frame_bits,
+			order_type: order_type,
+			order_bits: order_bits,
+			always_zero: always_zero,
+			non_reference_offset: non_reference_offset,
+			bottom_offset: bottom_offset,
+			cycle: cycle,
+			references: references,
+			columns: columns,
+			rows: rows,
+			direct_inference: direct_inference,
+			width: width,
+			height: height,
+			scaling: scaling,
+		})
+	}
+}

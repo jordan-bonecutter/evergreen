@@ -1,0 +1,88 @@
+use std::result::Result;
+use std::video::error::Error;
+use std::video::h264::scaling::Scaling;
+use std::video::h264::sets::Sets;
+use std::video::h264::stream::Stream;
+
+type Pps = struct {
+	id: usize;
+	sequence: usize;
+	cabac: bool;
+	field_order: bool;
+	references: array(usize, 2);
+	weighted: bool;
+	bipred: u32;
+	qp: i32;
+	chroma_offsets: array(i32, 2);
+	deblocking_control: bool;
+	constrained_intra: bool;
+	redundant: bool;
+	transform_8x8: bool;
+	scaling: Scaling;
+} where {
+	fact sized = self.sequence < 32 && self.id < 256 && 0 <= self.qp && self.qp <= 51;
+};
+
+type Parsed = Result<Pps, Error>;
+
+impl Pps {
+	fn parse(payload: str, sets: &Sets) -> Parsed {
+		let stream = Stream::over(payload);
+		let id = stream.ue_below(256).into_usize();
+		let sequence = stream.ue_below(32).into_usize();
+		let cabac = stream.flag();
+		let field_order = stream.flag();
+		if stream.ue() != 0 {
+			return Parsed::Err(Error::UNSUPPORTED);
+		}
+		let first = stream.ue_below(32).into_usize() + 1;
+		let second = stream.ue_below(32).into_usize() + 1;
+		let weighted = stream.flag();
+		let bipred = stream.read(2);
+		let qp = stream.se_within(-26, 25) + 26;
+		stream.se();
+		let cb_offset = stream.se_within(-12, 12);
+		let deblocking_control = stream.flag();
+		let constrained_intra = stream.flag();
+		let redundant = stream.flag();
+		let found = sets.sequence(sequence);
+		if found is None || bipred == 3 {
+			return Parsed::Err(Error::HEADER);
+		}
+		let scaling = (found as Some).scaling;
+		let transform_8x8 = false;
+		let cr_offset = cb_offset;
+		if stream.more() {
+			transform_8x8 = stream.flag();
+			if stream.flag() {
+				let base = scaling;
+				scaling = Scaling::parse(
+					&mut stream,
+					&base,
+					false,
+					if transform_8x8 { 2 } else { 0 },
+				);
+			}
+			cr_offset = stream.se_within(-12, 12);
+		}
+		if stream.failed() {
+			return Parsed::Err(Error::HEADER);
+		}
+		Parsed::Ok(Pps {
+			id: id,
+			sequence: sequence,
+			cabac: cabac,
+			field_order: field_order,
+			references: [first, second],
+			weighted: weighted,
+			bipred: bipred,
+			qp: qp,
+			chroma_offsets: [cb_offset, cr_offset],
+			deblocking_control: deblocking_control,
+			constrained_intra: constrained_intra,
+			redundant: redundant,
+			transform_8x8: transform_8x8,
+			scaling: scaling,
+		})
+	}
+}
