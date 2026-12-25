@@ -1,0 +1,31 @@
+use std::sync::volatile_mutex::Mutex;
+use std::vec::Vec;
+
+fn keep_locked(shared: &volatile Mutex<Vec<usize>>) {
+	Mutex<Vec<usize>>::lock(shared);
+	Mutex<Vec<usize>>::get(shared).push(9);
+}
+
+fn main() {
+	let m = Mutex<usize>::new(5);
+	let shared = &volatile m;
+	Mutex<usize>::lock(shared);
+	let inner = Mutex<usize>::get(shared);
+	*inner += 1;
+	print("{*inner}\n");
+	Mutex<usize>::unlock(shared);
+	let seen = Mutex<usize>::with(shared, fn(value: &mut usize) -> usize {
+		*value *= 7;
+		*value
+	});
+	print("{seen}\n");
+	if Mutex<usize>::try_lock(shared) {
+		print("free\n");
+		if !Mutex<usize>::try_lock(shared) {
+			print("held\n");
+		}
+	}
+	let items = Mutex<Vec<usize>>::new(Vec<usize>::new());
+	keep_locked(&volatile items);
+	print("{Mutex<Vec<usize>>::try_lock(&volatile items)}\n");
+}

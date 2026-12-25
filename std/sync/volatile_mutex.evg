@@ -1,0 +1,63 @@
+use platform::atomic::atomic_store;
+use platform::atomic::compare_and_swap;
+use std::call_once::CallOnce;
+use std::sync::volatile::Volatile;
+
+type Mutex<T> = struct {
+	data: Volatile(T);
+	word: usize;
+} where {
+	fact seat_empty_holds_t = self.word == 0 <=> typeof(self.data) == T;
+};
+
+impl<T> Mutex<T> {
+	fn new(value: T) -> Self {
+		Self { word: 0, data: value }
+	}
+
+	fn try_lock(mutex: &volatile Self) -> bool ensures result => typeof(mutex.data) == T {
+		Self::take(mutex) == 0
+	}
+
+	fn take(mutex: &volatile Self) -> usize ensures result == 0 => typeof(mutex.data) == T {
+		update mutex.seat_empty_holds_t with {
+			typeof(mutex.data) == T;
+		} by {
+			compare_and_swap(&mutex.word, 0, 1)
+		}
+	}
+
+	fn lock(mutex: &volatile Self) ensures typeof(mutex.data) == T {
+		while !Self::try_lock(mutex) {}
+	}
+
+	fn get(mutex: &volatile Self) -> &mut T
+		where typeof(mutex.data) == T
+		ensures plane(result) == plane(mutex.data)
+	{
+		&mut mutex.data as &mut T
+	}
+
+	fn unlock(mutex: &volatile Self) where typeof(mutex.data) == T {
+		update mutex.seat_empty_holds_t with {
+			typeof(mutex.data) == shape(T);
+		} by {
+			atomic_store(&mutex.word, 0)
+		}
+	}
+
+	fn with<R, F: CallOnce<&mut T, R>>(mutex: &volatile Self, f: F) -> R {
+		Self::lock(mutex);
+		let result = f(Self::get(mutex));
+		Self::unlock(mutex);
+		result
+	}
+
+	method drop() {
+		if self.word == 0 {
+			let held = self.data as T;
+		} else {
+			let lent = self.data as shape(T);
+		}
+	}
+}
