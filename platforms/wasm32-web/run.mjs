@@ -219,6 +219,19 @@ const document = {
 const root = new Element(document, 'main', 'main#0');
 elements.push(root);
 
+const fetches = [];
+const streams = [];
+const streamed = (bytes) => {
+    const stream = { bytes, at: 0, reads: [] };
+    streams.push(stream);
+    return {
+        ok: true,
+        status: 200,
+        headers: new Headers({ 'content-length': String(bytes.length) }),
+        arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.length),
+        body: { getReader: () => ({ read: () => new Promise((resolve) => stream.reads.push(resolve)), cancel: async () => {} }) },
+    };
+};
 const intervals = new Map();
 const frames = [];
 const watched = [];
@@ -229,10 +242,14 @@ const resized = () => watched.forEach(([seen, canvas]) => {
 });
 const host = {
     devicePixelRatio: 1,
-    fetch: (path) => readFile(new URL(process.env.NO_FILES ? 'missing' : path, pathToFileURL(program))).then(
-        (bytes) => new Response(bytes),
-        () => new Response(null, { status: 404 }),
-    ),
+    fetch(path) {
+        const found = readFile(new URL(process.env.NO_FILES ? 'missing' : path, pathToFileURL(program))).then(
+            (bytes) => streamed(bytes),
+            () => new Response(null, { status: 404 }),
+        );
+        fetches.push(found);
+        return found;
+    },
     ResizeObserver: class {
         constructor(seen) {
             this.seen = seen;
@@ -289,6 +306,15 @@ const acts = {
     },
     lose: () => canvas().dispatchEvent({ type: 'webglcontextlost', preventDefault: () => say('lost, kept for restoring') }),
     restore: () => canvas().dispatchEvent({ type: 'webglcontextrestored' }),
+    async deliver(count) {
+        await Promise.all(fetches);
+        await settled();
+        streams.forEach((stream) => stream.reads.splice(0).forEach((resolve) => {
+            const value = stream.bytes.subarray(stream.at, stream.at + Number(count));
+            stream.at += value.length;
+            resolve(value.length > 0 ? { done: false, value } : { done: true });
+        }));
+    },
     frame: (milliseconds) => frames.splice(0).forEach((callback) => callback(Number(milliseconds))),
     pass: (_, milliseconds) => intervals.forEach((every, tick) => {
         for (let passed = every; passed <= Number(milliseconds); passed += every) tick();
@@ -308,7 +334,7 @@ for (const line of script ? (await readFile(script, 'utf8')).split('\n').filter(
     const [act, ...rest] = line.split(' ');
     console.log(line);
     if (targeted.has(act)) acts[act](elements[Number(rest[0])], rest.slice(1).join(' '));
-    else acts[act](rest.join(' '));
+    else await acts[act](rest.join(' '));
     await settled();
 }
 console.log(root.html);

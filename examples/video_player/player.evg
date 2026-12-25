@@ -1,0 +1,208 @@
+use fetched::Fetched;
+use fetching::Fetching;
+use message::Message;
+use playing::Playing;
+use state::State;
+use std::download::download::Download;
+use std::download::end::End;
+use std::download::progress::Progress;
+use std::ui::align::Align;
+use std::ui::app::App;
+use std::ui::colour::Colour;
+use std::ui::edges::Edges;
+use std::ui::event::Event;
+use std::ui::face::Face;
+use std::ui::fit::Fit;
+use std::ui::line::Line;
+use std::ui::node::Node;
+use std::ui::paint::Paint;
+use std::ui::place::Place;
+use std::ui::text_style::TextStyle;
+use std::ui::web::outside::Outside;
+use std::video::error::Error;
+use std::video::system::elementary;
+
+type View = Node<Message>;
+
+const BAR: f32 = 320.0;
+const KIBIBYTE: usize = 1024;
+
+type Player = struct {
+	title: str;
+	state: State;
+};
+
+fn lettering(size: f32) -> TextStyle {
+	TextStyle { face: Face::PLATFORM, size: size, colour: Colour::WHITE, tracking: 0.0 }
+}
+
+fn words(text: String, size: f32) -> View {
+	View::text(text, lettering(size))
+}
+
+fn centred(children: Vec<View>) -> View {
+	View::stack(
+		Place::CENTRE,
+		Vec<View>::new().with(
+			View::column(
+				Line { gap: 16.0, along: Align::Center(), across: Align::Center() },
+				children,
+			)
+		),
+	)
+}
+
+fn bar(fraction: f32) -> View {
+	View::row(
+		Line::start(0.0),
+		Vec<View>::new().with(
+			View::empty()
+				.width(BAR * fraction)
+				.height(8.0)
+				.rounded(Paint::Solid(Colour::rgb(64, 160, 255)), 4.0)
+		),
+	)
+		.width(BAR)
+		.height(8.0)
+		.rounded(Paint::Solid(Colour::rgba(255, 255, 255, 40)), 4.0)
+}
+
+fn counted(progress: &Progress) -> String {
+	let loaded = progress.loaded / KIBIBYTE;
+	if progress.total is None {
+		return "{loaded} KiB";
+	}
+	"{loaded} of {progress.total.unwrap() / KIBIBYTE} KiB"
+}
+
+fn button(label: str, message: Message) -> View {
+	View::stack(Place::CENTRE, Vec<View>::new().with(words(label.into_string(), 16.0)))
+		.margin(Edges { top: 8.0, right: 16.0, bottom: 8.0, left: 16.0 })
+		.rounded(Paint::Solid(Colour::rgba(255, 255, 255, 40)), 8.0)
+		.on_click(message)
+}
+
+fn played(bytes: String) -> State {
+	let video = elementary(bytes.as_str());
+	if video is Err {
+		return State::Failed("This file cannot be played: {video.error()}.");
+	}
+	let started = Playing::start(video.unwrap());
+	if started is Err {
+		return State::Failed("This video cannot be played: {started.error()}.");
+	}
+	State::Playing(started.unwrap())
+}
+
+fn arrived(fetching: &mut Fetching, progress: Progress) -> Option<State> {
+	fetching.progress = progress;
+	fetching.asked = false;
+	if progress.end is None {
+		return Option<State>::None();
+	}
+	Option<State>::Some(match progress.end.unwrap() {
+		Complete => played(fetching.download.bytes()),
+		Refused(status) => State::Failed("The server answered {status}."),
+		Unreachable => State::Failed(
+			"The download failed: no network, or the server does not let this page read the file."
+		),
+	})
+}
+
+impl Player {
+	fn new(url: str, title: str) -> Self {
+		let download = Download::start(url);
+		let progress = download.progress();
+		Self {
+			title: title,
+			state: State::Fetching(Fetching {
+				download: download,
+				progress: progress,
+				asked: false,
+			}),
+		}
+	}
+
+	mut method& failed(error: Option(Error)) {
+		if error is Some {
+			self.state = State::Failed("The video broke off: {error.unwrap()}.");
+		}
+	}
+
+	method& fetching(fetching: &Fetching) -> View {
+		centred(
+			Vec<View>::new()
+				.with(words(self.title.into_string(), 20.0))
+				.with(bar(fetching.progress.fraction().or(0.0)))
+				.with(words(counted(&fetching.progress), 14.0))
+		)
+	}
+
+	method& playing(playing: &Playing) -> View {
+		let label = if playing.clock is Running { "Pause" } else { "Play" };
+		let controls = View::row(
+			Line { gap: 12.0, along: Align::Center(), across: Align::Center() },
+			Vec<View>::new()
+				.with(button(label, Message::Toggle()))
+				.with(button("Restart", Message::Restart()))
+				.with(words("frame {playing.shown}, {playing.seconds()}", 14.0)),
+		);
+		let screen = View::picture(playing.picture.copy(), Fit::Contain()).grow();
+		let page = View::column(
+			Line { gap: 12.0, along: Align::Start(), across: Align::Stretch() },
+			Vec<View>::new().with(screen).with(controls),
+		).margin(Edges::all(16.0));
+		if playing.clock is Running { page.on_frame(Message::Frame()) } else { page }
+	}
+}
+
+impl App<Message> for Player {
+	mut method& update(message: Message, event: &Event) {
+		if self.state is Fetching && message is Arrived {
+			let next = arrived(&mut self.state as Fetching, message as Arrived);
+			if next is Some {
+				self.state = next.unwrap();
+			}
+			return;
+		}
+		if !(self.state is Playing) {
+			return;
+		}
+		let playing = &mut self.state as Playing;
+		let error = match message {
+			Frame => playing.tick(event.now),
+			Toggle => playing.toggle(),
+			Restart => playing.restart(),
+			Arrived(progress) => Option(Error)::None(),
+		};
+		self.failed(error);
+	}
+
+	method& view() -> View {
+		match &self.state {
+			Fetching(fetching) => self.fetching(fetching),
+			Playing(playing) => self.playing(playing),
+			Failed(reason) => centred(
+				Vec<View>::new()
+					.with(words(self.title.into_string(), 20.0))
+					.with(words(reason.copy(), 14.0))
+			),
+		}
+	}
+}
+
+impl Outside<Fetched> for Player {
+	mut method& work() -> Option(Fetched) {
+		if !(self.state is Fetching) {
+			return Option(Fetched)::None();
+		}
+		let fetching = &mut self.state as Fetching;
+		if fetching.asked {
+			return Option(Fetched)::None();
+		}
+		fetching.asked = true;
+		Option(Fetched)::Some(Fetched {
+			arrival: fetching.download.after(fetching.progress.loaded)
+		})
+	}
+}

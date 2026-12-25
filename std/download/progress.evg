@@ -1,0 +1,45 @@
+use platform::download::download_end;
+use platform::download::download_loaded;
+use platform::download::download_total;
+use std::download::end::End;
+
+type Progress = struct {
+	loaded: usize;
+	total: Option<usize>;
+	end: Option<End>;
+};
+
+fn ended(status: usize) -> Option<End> {
+	if status == 0 {
+		return Option<End>::None();
+	}
+	if status == 1 {
+		return Option<End>::Some(End::Unreachable());
+	}
+	if status >= 200 && status < 300 {
+		return Option<End>::Some(End::Complete());
+	}
+	Option<End>::Some(End::Refused(status))
+}
+
+impl Progress {
+	fn of(id: isize) -> Self {
+		let total = download_total(id);
+		Self {
+			loaded: download_loaded(id),
+			total: if total < 0 {
+				Option<usize>::None()
+			} else {
+				Option<usize>::Some(total.into_usize())
+			},
+			end: ended(download_end(id)),
+		}
+	}
+
+	method& fraction() -> Option<f32> {
+		if self.total is None || self.total.unwrap() == 0 {
+			return Option<f32>::None();
+		}
+		Option<f32>::Some((self.loaded.into_f32() / self.total.unwrap().into_f32()).min(1.0))
+	}
+}
