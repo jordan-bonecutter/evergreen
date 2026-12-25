@@ -10,6 +10,7 @@ use declaration::Declaration;
 use encode::encode;
 use evaluator::Evaluator;
 use flow;
+use form::Form;
 use guard::Guard;
 use notes::Notes;
 use inst::Inst;
@@ -54,6 +55,7 @@ type Lowering = struct {
 	slots: Vec(Storage);
 	insts: Vec(Inst);
 	locals: Vec(Variable);
+	typed: Vec(Form);
 	operands: Vec(Operand);
 	labels: usize;
 	loops: Vec(Loop);
@@ -176,6 +178,7 @@ impl Lowering {
 			slots: Vec(Storage)::new(),
 			insts: Vec(Inst)::new(),
 			locals: Vec(Variable)::new(),
+			typed: Vec(Form)::new(),
 			operands: Vec(Operand)::new(),
 			labels: 0,
 			loops: Vec(Loop)::new(),
@@ -352,6 +355,7 @@ impl Lowering {
 			slots: self.slots.take(),
 			insts: self.insts.take(),
 			locals: self.locals.copy(),
+			typed: self.typed.take(),
 			loops: self.loops.take(),
 			guards: self.guards.take(),
 			updating: self.updating.take(),
@@ -385,6 +389,7 @@ impl Lowering {
 		self.insts = paused.insts;
 		self.locals.clear();
 		self.locals.extend(&paused.locals);
+		self.typed = paused.typed;
 		self.loops = paused.loops;
 		self.guards = paused.guards;
 		self.updating = paused.updating;
@@ -987,6 +992,7 @@ impl Lowering {
 		self.evaluator.heads.clear();
 		self.scope = scope;
 		self.locals.clear();
+		self.typed.clear();
 		self.captured.count = 0;
 		self.guards.clear();
 		self.guards.push(Guard { place: self.nothing, next: 0, quiet: false });
@@ -1843,6 +1849,10 @@ impl Lowering {
 			self.slots.try_index(place.slot).unwrap().name = name;
 			self.locals.push(Variable { name: name, operand: Operand::frame(ty, place, false) });
 			incoming += padded(self.slots.try_index(place.slot).unwrap().size);
+		}
+		for i in 0..signature.parameters.count {
+			let held = *self.locals.try_index(i).unwrap();
+			self.formed(held.name, held.operand, declaration.at);
 		}
 		self.routine = id;
 		if self.captures.held.len != 0 {
@@ -3471,7 +3481,17 @@ impl Lowering {
 				"expected `{self.show(want)}`, found `{self.show(found)}`: the two name different values, because the one named was replaced or declared again",
 			);
 		}
-		self.fail(at, "expected `{self.show(want)}`, found `{self.show(found)}`")
+		self.fail(at, "expected `{self.show(want)}`, found `{self.show(found)}`{self.since(found)}")
+	}
+
+	method& since(ty: usize) -> String {
+		for i in 0..self.typed.len {
+			let form = self.typed[i];
+			if form.slot != form.declared && self.whole(form.slot).ty == ty {
+				return "; `{self.slots.try_index(form.slot).unwrap().name}` became one at {self.evaluator.sources.place(form.at)}";
+			}
+		}
+		""
 	}
 
 	mut method& widens(found: usize, want: usize) -> bool {
@@ -3779,7 +3799,8 @@ impl Lowering {
 			if !target.shared {
 				self.fail(at, "this is behind a `&`, so it cannot be assigned");
 			}
-			if !self.numeric(target.ty, at) && target.ty != self.known.boolean {
+			let kept = self.innermost(target.ty);
+			if !self.numeric(kept, at) && kept != self.known.boolean {
 				self.fail(
 					at,
 					"this is behind a `shared` pointer, so only a number or a boolean can be assigned",
@@ -3913,10 +3934,82 @@ impl Lowering {
 		while i != self.hidden {
 			i -= 1;
 			if self.locals.try_index(i).unwrap().name == name {
-				return Option(Operand)::Some(self.locals.try_index(i).unwrap().operand);
+				return Option(Operand)::Some(
+					self.present(self.locals.try_index(i).unwrap().operand)
+				);
 			}
 		}
 		Option(Operand)::None()
+	}
+
+	method& present(place: Operand) -> Operand {
+		for i in 0..self.typed.len {
+			let form = self.typed[i];
+			if form.declared == place.place.slot && form.slot != form.declared && !place.indirect {
+				return self.whole(form.slot);
+			}
+		}
+		place
+	}
+
+	method& whole(slot: usize) -> Operand {
+		let ty = self.slots.try_index(slot).unwrap().ty;
+		Operand::frame(ty, Place { slot: slot, offset: 0 }, false)
+	}
+
+	mut method& formed(name: str, place: Operand, at: usize) {
+		let first = self.slots.len;
+		let base: usize = if place.indirect { 0 } else { self.evaluator.refined(place.ty) };
+		while base != 0 {
+			let slot = self.slot(base, at).slot;
+			self.slots.try_index(slot).unwrap().name = name;
+			base = self.evaluator.refined(base);
+		}
+		if self.slots.len != first {
+			self.typed.push(Form {
+				declared: place.place.slot,
+				first: first,
+				last: self.slots.len - 1,
+				slot: place.place.slot,
+				at: at,
+			});
+		}
+	}
+
+	method& form(place: Operand) -> usize {
+		for i in 0..self.typed.len {
+			if self.typed[i].has(place.place.slot)
+				&& !place.indirect
+				&& !place.view
+				&& place.place.offset == 0
+				&& self.whole(place.place.slot).ty == place.ty
+			{
+				return i;
+			}
+		}
+		self.typed.len
+	}
+
+	mut method& become(form: usize, slot: usize, how: usize, at: usize) -> Operand {
+		let held = self.typed.try_index(form).unwrap();
+		let inst = Inst::about(Inst::CHANGED, self.whole(held.slot), how);
+		inst.to = Place { slot: slot, offset: 0 };
+		held.slot = slot;
+		held.at = at;
+		self.emit(inst, self.whole(inst.pointer.slot).ty, at);
+		self.whole(slot)
+	}
+
+	mut method& retarget(target: Operand, given: usize, at: usize) -> Operand {
+		let index = self.form(target);
+		if index == self.typed.len {
+			return target;
+		}
+		let form = *self.typed.try_index(index).unwrap();
+		if form.slot != form.declared && self.whole(form.declared).ty == given {
+			return self.become(index, form.declared, Inst::GIVEN, at);
+		}
+		self.whole(form.slot)
 	}
 
 	mut method& any_local(list: usize) -> bool {
@@ -4413,7 +4506,7 @@ impl Lowering {
 			}
 			self.fail(
 				at,
-				"`{self.show(ty)}` has no method `{name}`{self.evaluator.elsewhere(inner, name)}",
+				"`{self.show(ty)}` has no method `{name}`{self.evaluator.elsewhere(inner, name)}{self.since(inner)}",
 			);
 		}
 		method
@@ -4848,6 +4941,10 @@ impl Lowering {
 			let whole = self.expr(self.evaluator.binding(arguments, 0).value, 0);
 			self.spread(whole, self.signature(item.unwrap(), wanted, at), 0, at);
 			return self.call(item.unwrap(), wanted, at);
+		}
+		let read = self.based(receiver, name, arguments, at);
+		if read is Some {
+			return read.unwrap();
 		}
 		let method = self.find_method(receiver.ty, name, at);
 		if !self.is_ideal(method) {
@@ -5608,6 +5705,7 @@ impl Lowering {
 		let result = self.temp(self.known.boolean, at);
 		let first = self.condition(binary.left);
 		self.store(result, first, at);
+		let forms = self.typed.copy();
 		self.open(Inst::test(result.place, 1, self.slots.len));
 		if binary.operator == OR {
 			self.insts.push(Inst::mark(Inst::ELSE));
@@ -5615,6 +5713,7 @@ impl Lowering {
 		let second = self.condition(binary.right);
 		self.store(result, second, at);
 		self.close();
+		self.typed = forms;
 		result
 	}
 
@@ -5702,11 +5801,18 @@ impl Lowering {
 		if value.ty == target {
 			return value;
 		}
+		if base == value.ty && !self.ghost {
+			let name = self.show(target);
+			self.fail(
+				at,
+				"`as` does not make a `{name}`: write `{name}(...)`, which proves its `where`",
+			);
+		}
 		if base == value.ty {
 			return self.refine(value, target, at);
 		}
 		if self.evaluator.refined(value.ty) == target {
-			return self.field(value, "", false, at);
+			return self.unrefined(value, target, at);
 		}
 		if self.kind(value.ty) == TypeInfo::REF
 			&& !self.trusted
@@ -5840,6 +5946,79 @@ impl Lowering {
 		changed
 	}
 
+	mut method& unrefined(value: Operand, target: usize, at: usize) -> Operand {
+		if self.ghost || (value.fresh && !value.indirect) {
+			return self.field(value, "", false, at);
+		}
+		let index = self.form(value);
+		if index != self.typed.len {
+			let form = *self.typed.try_index(index).unwrap();
+			let next = if form.slot == form.declared { form.first } else { form.slot + 1 };
+			self.store(self.whole(next), self.field(value, "", false, at), at);
+			return self.become(index, next, Inst::PROVEN, at);
+		}
+		let name = self.show(value.ty);
+		self.fail(
+			at,
+			if self.numeric(self.innermost(target), at) {
+				"`as` changes the type of a variable, and this `{name}` is not one: read it with `.into_{self.show(target)}()`, and store a new one with `= {name}(...)`"
+			} else {
+				"`as` changes the type of a variable, and this `{name}` is not one: read it with `.base()`, or take it with `std::mem::replace` and put a `{name}` back"
+			},
+		)
+	}
+
+	mut method& innermost(ty: usize) -> usize {
+		let inner = ty;
+		while self.evaluator.refined(inner) != 0 {
+			inner = self.evaluator.refined(inner);
+		}
+		inner
+	}
+
+	mut method& unwraps(ty: usize, name: str) -> bool {
+		(name == Evaluator::BASE || name.starts_with("into_"))
+			&& self.evaluator.refined(self.bare(ty)) != 0
+			&& (name == Evaluator::BASE || self.numeric(self.innermost(self.bare(ty)), 0))
+	}
+
+	mut method& based(receiver: Operand, name: str, given: usize, at: usize) -> Option(Operand) {
+		if !self.unwraps(receiver.ty, name) || self.find(receiver.ty, name, at) != 0 {
+			return Option(Operand)::None();
+		}
+		self.receiving = 0;
+		let place = receiver;
+		while self.pointee(place.ty) != 0 {
+			place = self.deref(place, at);
+		}
+		place = self.field(place, "", false, at);
+		if name == Evaluator::BASE {
+			if self.evaluator.tree.count(given) != 0 {
+				self.fail(at, "`{name}` takes no arguments");
+			}
+			let ty = self.evaluator.types.lent(place.ty, TypeInfo::CONSTANT);
+			let lent = Operand::frame(ty, self.address(place, at), false);
+			lent.guard = place.guard;
+			return Option(Operand)::Some(lent);
+		}
+		while self.evaluator.refined(place.ty) != 0 && self.find(place.ty, name, at) == 0 {
+			place = self.field(place, "", false, at);
+		}
+		let method = self.find(place.ty, name, at);
+		if method == 0
+			|| self.evaluator.tree.count(given) != 0
+			|| self.evaluator.signature(method).result != place.ty
+		{
+			return Option(Operand)::Some(self.method(place, name, given, at));
+		}
+		if self.ghost {
+			return Option(Operand)::Some(place);
+		}
+		let copy = self.temp(place.ty, at);
+		self.store(copy, place, at);
+		Option(Operand)::Some(copy)
+	}
+
 	mut method& refine(value: Operand, target: usize, at: usize) -> Operand {
 		if self.ghost {
 			self.fail(
@@ -5951,7 +6130,10 @@ impl Lowering {
 			self.fail(at, "`{self.show(ty)}` is not a struct");
 		}
 		if self.evaluator.refined(ty) != 0 {
-			self.fail(at, "a `{self.show(ty)}` is made with `as`, which proves its `where`");
+			self.fail(
+				at,
+				"a `{self.show(ty)}` is made with `{self.show(ty)}(...)`, which proves its `where`",
+			);
 		}
 		if self.evaluator.holds(ty) {
 			return self.holder(literal, ty, at);
@@ -6170,6 +6352,7 @@ impl Lowering {
 		}
 		let condition = self.condition(branch.condition);
 		let place = self.frame(condition, at);
+		let before = self.typed.copy();
 		self.open(Inst::test(place, 1, self.slots.len));
 		let then = self.block(
 			branch.then,
@@ -6179,6 +6362,7 @@ impl Lowering {
 				expected
 			},
 		);
+		let ours = replace(Vec(Form))(&mut self.typed, before);
 		if branch.otherwise == 0 {
 			self.close();
 			return self.nothing;
@@ -6201,6 +6385,9 @@ impl Lowering {
 		self.keeps(otherwise, result.ty, at);
 		self.store(result, otherwise, at);
 		self.close();
+		if self.is_never(otherwise.ty) {
+			self.typed = ours;
+		}
 		result
 	}
 
@@ -6237,8 +6424,10 @@ impl Lowering {
 	mut method& forked(branch: If, at: usize) -> Operand {
 		let condition = self.condition(branch.condition);
 		let place = self.frame(condition, at);
+		let before = self.typed.copy();
 		self.open(Inst::test(place, 1, self.slots.len));
 		self.ended(branch.then);
+		self.typed = before;
 		self.insts.push(Inst::mark(Inst::ELSE));
 		self.ended(branch.otherwise);
 		self.close();
@@ -6330,6 +6519,16 @@ impl Lowering {
 				self.emit(Inst::ask(answer.place, callee.id(), of), answer.ty, at);
 			}
 			return answer;
+		}
+		if callee.kind == Value::TYPE && self.evaluator.refined(callee.id()) != 0 {
+			let base = self.evaluator.refined(callee.id());
+			if self.evaluator.tree.count(call.arguments) != 1 {
+				self.fail(at, "a `{self.show(callee.id())}` is made of one `{self.show(base)}`");
+			}
+			let given = self.evaluator.binding(call.arguments, 0).value;
+			let value = self.expr(given, base);
+			self.fits(value.ty, base, self.evaluator.at(given));
+			return self.refine(value, callee.id(), self.evaluator.at(call.callee));
 		}
 		if callee.kind != Value::FUNCTION {
 			self.fail(at, "this cannot be called");
@@ -7251,7 +7450,10 @@ impl Lowering {
 	}
 
 	mut method& receives(call: Call, how: usize) -> usize {
-		self.received(self.target(call), how)
+		let access = Access::of(&self.evaluator.tree.expect(call.callee, FIELD));
+		let method = self.target(call);
+		let reads = method == 0 && self.unwraps(self.shape(access.base), access.name);
+		if reads { Capture::READ } else { self.received(method, how) }
 	}
 
 	mut method& received(method: usize, how: usize) -> usize {
@@ -7410,6 +7612,9 @@ impl Lowering {
 			self.leaving(mark);
 		}
 		self.locals.truncate(mark);
+		while self.typed.len != 0 && self.typed.last().declared >= first {
+			self.typed.pop();
+		}
 		if value.indirect || (!value.fresh && value.place.slot >= first) {
 			let kept = self.temp(value.ty, at).guarded(value);
 			self.store(kept, value, at);
@@ -7428,12 +7633,13 @@ impl Lowering {
 		first
 	}
 
-	mut method& exit_unless(more: Operand, at: usize) {
+	mut method& exit_unless(more: Operand, at: usize) -> Vec(Form) {
 		let place = self.frame(more, at);
 		self.open(Inst::test(place, 1, self.slots.len));
 		self.insts.push(Inst::mark(Inst::ELSE));
 		self.insts.push(Inst::branch(2));
 		self.close();
+		self.typed.copy()
 	}
 
 	mut method& loop_body(node: usize, restated: Option(usize)) {
@@ -7450,7 +7656,8 @@ impl Lowering {
 		self.loops.pop();
 	}
 
-	mut method& again(first: usize) {
+	mut method& again(first: usize, forms: Vec(Form)) {
+		self.typed = forms;
 		self.loop_facts(first, Inst::KEPT);
 		self.facts.truncate(first);
 		self.insts.push(Inst::branch(0));
@@ -7504,6 +7711,9 @@ impl Lowering {
 				self.replacing(assign.target, at);
 			}
 			let value = self.assigned(assign, target);
+			if self.typed.len != 0 {
+				target = self.retarget(target, value.ty, at);
+			}
 			self.fits(value.ty, target.ty, at);
 			self.keeps(value, target.ty, at);
 			self.store(target, value, at);
@@ -7747,6 +7957,7 @@ impl Lowering {
 		}
 		self.slots.try_index(local.place.slot).unwrap().name = binding.name;
 		self.locals.push(Variable { name: binding.name, operand: local.named() });
+		self.formed(binding.name, local, at);
 		self.is_never(value.ty)
 	}
 
@@ -7767,9 +7978,9 @@ impl Lowering {
 	mut method& repeat(repeat: While, at: usize) {
 		let facts = self.enter_loop();
 		let condition = self.condition(repeat.condition);
-		self.exit_unless(condition, at);
+		let forms = self.exit_unless(condition, at);
 		self.loop_body(repeat.body, Option(usize)::Some(facts));
-		self.again(facts);
+		self.again(facts, forms);
 	}
 
 	mut method& bounds(range: For) -> Pair {
@@ -7805,7 +8016,7 @@ impl Lowering {
 		let facts = self.enter_loop();
 		let past: usize = if risen { 0 } else { self.past(start, index, at) };
 		let more = self.operate(LT, index, limit, at);
-		self.exit_unless(more, at);
+		let forms = self.exit_unless(more, at);
 		self.renewed(range.name, at);
 		self.slots.try_index(index.place.slot).unwrap().name = range.name;
 		self.locals.push(Variable { name: range.name, operand: index.named() });
@@ -7820,7 +8031,7 @@ impl Lowering {
 		let one = self.materialize(Value::count(1), index.ty, at);
 		let next = self.operate(ADD, index, one, at);
 		self.store(index, next, at);
-		self.again(facts);
+		self.again(facts, forms);
 	}
 
 	method& touched(slot: usize, from: usize) -> bool {
@@ -7867,16 +8078,18 @@ impl Lowering {
 		let facts = self.enter_loop();
 		let next = self.send(items, "next", at);
 		let more = self.send(next, "is_some", at);
-		self.exit_unless(more, at);
+		let forms = self.exit_unless(more, at);
 		let item = self.send(next, "unwrap", at);
 		self.renewed(each.name, at);
-		self.locals.push(Variable { name: each.name, operand: self.settled(item, at) });
+		let given = self.settled(item, at);
+		self.locals.push(Variable { name: each.name, operand: given });
+		self.formed(each.name, given, at);
 		self.loop_body(each.body, Option(usize)::None());
 		if self.evaluator.heads.len != 0 {
 			self.leaving(self.locals.len - 1);
 		}
 		self.locals.pop();
-		self.again(facts);
+		self.again(facts, forms);
 	}
 }
 

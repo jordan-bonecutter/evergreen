@@ -368,18 +368,42 @@ type Utf8 = str where utf8(self.data, self.len);
 
 It is its base's bytes and no more: the same size, alignment, `Copy` and
 drop, and no code. It is a type of its own, with none of the base's
-operators, methods or traits (`impl Unlocked { }` gives it its own), and
-`as` is the only way in or out. `value as Unlocked` proves the `where`. A
-literal where an `Unlocked` is wanted is the base's literal, proven the same
-way: `let state: Unlocked = 1;`. `state as u8` always holds and knows the
-`where`, wherever the `Unlocked` came from: a parameter, a field, an item of
-a `Vec<Unlocked>`, behind a reference. It is the same place seen as its
-base, so a write through it, `(state as u8) += 1` or
-`bump(&mut (state as u8))`, proves the `where` when the statement ends.
-Nothing else makes one: no cast of a reference, of bytes or of owned memory.
-A constant may hold one, alone or inside a struct or array, and its `where`
-is worked out when the program is compiled. A proposition reads one,
-`ensures result as u8 == value`, and cannot make one.
+operators, methods or traits (`impl Unlocked { }` gives it its own).
+`Unlocked(n)` makes one from its base and proves the `where`; a `String` given
+to `Name(text)` moves in. A literal where an `Unlocked` is wanted is the base's
+literal, proven the same way: `let state: Unlocked = 1;`. Nothing else makes
+one: no `as`, no cast of a reference, of bytes or of owned memory.
+
+Reading one changes nothing. Over a number, `state.into_u8()` gives the base and
+`state.into_usize()` any other number the `where` proves it fits. Over any base,
+`name.base()` is a `&const` to the base. Both work through a reference, for an
+item of a `Vec` and in a proposition, and the `where` is known of what is read.
+A method of your own with that name is used instead.
+
+`x as u8` changes `x` itself: from there on it is a `u8`. Assigning a value of
+the type it was declared with makes it that again:
+
+```evg
+let x: Unlocked = 3;
+(x as u8) += 1;
+x -= 4;
+x = 5;
+x = Unlocked(x);
+```
+
+Only a local or a by-value parameter is changed so, and every reference to it
+is dead afterwards. A field, an item or what a reference points at keeps its
+type and takes a new value: `lock.state = Unlocked(lock.state.into_u8() + 1)`.
+Where the base is not a number, take the value out with `std::mem::replace`,
+change it and put it back. The type belongs to the path: where an `if`, a `&&`
+or a `break` leaves two types the variable is not used until it is assigned, and
+a loop's body ends with the type it began with. A type with a `drop` of its own
+is not changed, since the `drop` relies on it.
+
+A constant may hold one, alone or inside a struct or array, and its `where` is
+worked out when the program is compiled. A proposition reads one, `ensures
+result.into_u8() == value` or `result as u8 == value`, and neither makes nor
+changes one.
 
 A constant may hold a `str` too: `const DAYS: array(str, 2) = ["mon",
 "tue"];`. It is built whole at each use, so a loop over a long table of them
