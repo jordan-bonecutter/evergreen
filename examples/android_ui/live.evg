@@ -6,21 +6,28 @@ use std::async::future::Future;
 use std::async::sleep::Sleep;
 use std::async::sleep::sleep;
 use std::font::font::Font;
-use std::fs::read_file;
+use std::jni::any::Any;
+use std::jni::env::Env;
+use std::jni::local::Local;
+use std::jni::vm::Vm;
 use std::fs::read_more;
 use std::time::duration::Milliseconds;
 use std::time::duration::Nanoseconds;
+use std::ui::android::asset::read;
 use std::ui::android::outside::Outside;
+use std::ui::android::say::say;
 use std::ui::app::App;
 use std::ui::axis::Axis;
 use std::ui::drag::Drag;
 use std::ui::event::Event;
+use std::ui::face::Face;
 use std::ui::native::loaded::Loaded;
 use std::ui::node::Node;
 use std::ui::phase::Phase;
 use std::ui::style::written;
 
 const REMOTE: isize = 0;
+const BODY = Face { family: "Inter", weight: 400 };
 const PERIOD = Nanoseconds { count: 100000000 };
 const HOLD = Milliseconds { count: 300 };
 const TURN: f32 = 100.0;
@@ -53,6 +60,28 @@ impl Future for Tick {
 		}
 		Option(Shown)::some(Shown::Ticked())
 	}
+}
+
+fn bundled(
+	env: &const Env,
+	activity: &const Local<Any>,
+	face: Face,
+	name: str,
+	into: &mut Vec<Loaded>,
+) {
+	let file = read(env, activity, name);
+	if file is Err {
+		let line = "no asset {name}: {file.error().message}\0";
+		say(line.as_str());
+		return;
+	}
+	let font = Font::parse(file.unwrap().leak().as_str());
+	if font is None {
+		let line = "asset {name} is not a font\0";
+		say(line.as_str());
+		return;
+	}
+	into.push(Loaded { face: face, font: font.unwrap() });
 }
 
 fn phase(phase: Phase) -> str {
@@ -145,15 +174,10 @@ impl Outside<Tick> for Live {
 		}
 	}
 
-	method& faces() -> Vec<Loaded> {
+	method& faces(vm: Vm, env: &const Env, activity: &const Local<Any>) -> Vec<Loaded> {
 		let loaded = Vec<Loaded>::new();
-		let file = read_file("/system/fonts/Inter-Bold.ttf");
-		if file is Some {
-			let font = Font::parse(file.unwrap().leak().as_str());
-			if font is Some {
-				loaded.push(Loaded { face: DISPLAY, font: font.unwrap() });
-			}
-		}
+		bundled(env, activity, DISPLAY, "Inter-Bold.ttf", &mut loaded);
+		bundled(env, activity, BODY, "Inter-Regular.ttf", &mut loaded);
 		loaded
 	}
 }
