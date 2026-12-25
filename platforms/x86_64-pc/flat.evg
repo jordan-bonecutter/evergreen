@@ -1,0 +1,64 @@
+use core::bytes::*;
+use platform::gates::*;
+use platform::layout::*;
+use platform::tables::*;
+
+const BOOT_MAGIC: Integer = 0x1BADB002;
+const WANTS_MEMORY_MAP: Integer = 0x2;
+const GIVES_ADDRESSES: Integer = 0x10000;
+
+const CODE_DESCRIPTOR: Integer = 0x00AF9B000000FFFF;
+const DATA_DESCRIPTOR: Integer = 0x00CF93000000FFFF;
+const TASK_STATE_SIZE: Integer = 104;
+const AVAILABLE_TASK: Integer = 0x89;
+const FAULT_STACK_SLOT: Integer = 36;
+
+ideal fn until(bytes: list(Byte), address: Integer) -> list(Byte) {
+	bytes ++ zeros(address - LOAD_ADDRESS - bytes.len())
+}
+
+ideal fn multiboot(loaded: Integer, end: Integer) -> list(Byte) {
+	let flags = WANTS_MEMORY_MAP | GIVES_ADDRESSES;
+	word(BOOT_MAGIC)
+		++ word(flags)
+		++ word((0x200000000 - BOOT_MAGIC - flags) & 0xFFFFFFFF)
+		++ word(MULTIBOOT)
+		++ word(LOAD_ADDRESS)
+		++ word(loaded)
+		++ word(end)
+		++ word(CODE_ADDRESS)
+}
+
+ideal fn task_descriptor() -> list(Byte) {
+	little_endian(TASK_STATE_SIZE - 1, 2)
+		++ little_endian(TASK_STATE & 0xFFFFFF, 3)
+		++ [Byte::from(AVAILABLE_TASK), 0, Byte::from((TASK_STATE >> 24) & 0xFF)]
+		++ word(TASK_STATE >> 32)
+		++ word(0)
+}
+
+ideal fn descriptors() -> list(Byte) {
+	entry(0) ++ entry(CODE_DESCRIPTOR) ++ entry(DATA_DESCRIPTOR) ++ task_descriptor()
+}
+
+ideal fn task_state() -> list(Byte) {
+	zeros(FAULT_STACK_SLOT)
+		++ entry(FAULT_STACK + PAGE)
+		++ zeros(TASK_STATE_SIZE - 2 - FAULT_STACK_SLOT - 8)
+		++ little_endian(TASK_STATE_SIZE, 2)
+}
+
+ideal fn pointer(size: Integer, address: Integer) -> list(Byte) {
+	little_endian(size - 1, 2) ++ entry(address)
+}
+
+ideal fn flat(code_size: Integer) -> list(Byte) {
+	let loaded = CODE_ADDRESS + code_size;
+	let boot = until([], MULTIBOOT) ++ multiboot(loaded, stack_end(loaded));
+	let segment_pointer = until(boot, DESCRIPTOR_POINTER) ++ pointer(5 * 8, DESCRIPTORS);
+	let pointers = until(segment_pointer, INTERRUPT_POINTER) ++ pointer(PAGE, INTERRUPTS);
+	let heap = until(until(pointers, GATES) ++ gates(), HEAP) ++ entry(RUNTIME);
+	let segments = until(heap, DESCRIPTORS) ++ descriptors();
+	let task = until(segments, TASK_STATE) ++ task_state();
+	until(until(task, INTERRUPTS) ++ interrupt_table(), TABLES) ++ tables(loaded)
+}

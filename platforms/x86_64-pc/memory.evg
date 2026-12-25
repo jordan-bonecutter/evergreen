@@ -1,0 +1,39 @@
+use platform::boot_record::BootRecord;
+use platform::layout::MAPPED;
+use platform::map_entry::MapEntry;
+use platform::system::handed;
+use platform::untouched::Untouched;
+
+const LOADED_BY_MULTIBOOT: usize = 0x2BADB002;
+const HAS_MEMORY_MAP: u32 = 0x40;
+const AVAILABLE: u32 = 1;
+
+fn wide(low: u32, high: u32) -> usize {
+	low.into_usize() | (high.into_usize() << 32)
+}
+
+fn free_memory() -> Untouched by {trustme} {
+	let handoff = handed();
+	let best = Untouched::between(0, 0);
+	if handoff.magic != LOADED_BY_MULTIBOOT {
+		return best;
+	}
+	let record = handoff.record as &const BootRecord;
+	if record.flags & HAS_MEMORY_MAP == 0 {
+		return best;
+	}
+	let at = record.map_at.into_usize();
+	let past = at + record.map_length.into_usize();
+	while at < past {
+		let entry = at as &const MapEntry;
+		let base = wide(entry.base_low, entry.base_high);
+		let end = base + wide(entry.length_low, entry.length_high);
+		let start = if base < handoff.end { handoff.end } else { base };
+		let found = Untouched::between(start, if end > MAPPED { MAPPED } else { end });
+		if entry.kind == AVAILABLE && found.room() > best.room() {
+			best = found;
+		}
+		at += entry.size.into_usize() + 4;
+	}
+	best
+}

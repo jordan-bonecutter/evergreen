@@ -1,0 +1,62 @@
+use platform::frame::Frame;
+use platform::interrupts::*;
+use platform::system::take_frame;
+use std::mem::forget;
+use std::sync::mutex::Mutex;
+use std::thread::both;
+
+const HUNDRED_HERTZ: u16 = 100;
+
+fn main() {
+	print("hello from evergreen on bare metal\n");
+	let squares = Vec<u64>::new();
+	for i in 0..3000000 {
+		squares.push(i * i);
+	}
+	let sum: u64 = 0;
+	for i in 0..squares.len {
+		sum += squares[i];
+	}
+	let half: f64 = 0.5;
+	print("{squares.len} squares sum to {sum}, and half of three is {half * 3.0}\n");
+	let page = take_frame().expect("no frame left").zeroed();
+	for i in 0..512 {
+		page.memory[i] = i;
+	}
+	let total: u64 = 0;
+	for i in 0..512 {
+		total += page.memory[i];
+	}
+	print("a frame of 512 words holds {total}\n");
+	forget(Frame)(page.emptied());
+	tick_every(HUNDRED_HERTZ);
+	for i in 0..10 {
+		while ticks() <= i {
+			wait_for_interrupt();
+		}
+		print(".");
+	}
+	print(" ten timer ticks\n");
+	let total = Mutex<usize>::new(0);
+	let shared = &volatile total;
+	let counted = both(fn() -> usize {
+		let mine = Vec<usize>::new();
+		for i in 0..1000 {
+			mine.push(i);
+			Mutex<usize>::with(shared, fn(sum: &mut usize) {
+				*sum += 1;
+			});
+		}
+		mine.len
+	}, fn() -> usize {
+		for i in 0..1000 {
+			Mutex<usize>::with(shared, fn(sum: &mut usize) {
+				*sum += 1;
+			});
+		}
+		1000
+	});
+	Mutex<usize>::lock(shared);
+	print("two threads counted to {*Mutex<usize>::get(shared)} of {counted.0 + counted.1}\n");
+	Mutex<usize>::unlock(shared);
+}

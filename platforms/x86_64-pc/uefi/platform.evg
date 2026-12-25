@@ -1,0 +1,80 @@
+use machine::asm::*;
+use machine::cpu::*;
+use machine::machine::call;
+use machine::machine::load;
+use machine::machine::store;
+use machine::register::*;
+use platform::boot::*;
+use platform::image::image;
+use platform::layout::*;
+
+const FIRMWARE_MAGIC: Integer = 0x0EF1B007;
+
+ideal fn store32(address: Integer, value: Integer) -> list(Byte) {
+	[0xC7, 0x04, 0x25] ++ word(address) ++ word(value)
+}
+
+ideal fn load_segments(address: Integer) -> list(Byte) {
+	[0x0F, 0x01, 0x14, 0x25] ++ word(address)
+}
+
+ideal fn reload_code(selector: Integer) -> list(Byte) {
+	[0x6A, Byte::from(selector), 0x48, 0x8D, 0x05] ++ word(3) ++ [0x50, 0x48, 0xCB]
+}
+
+ideal fn refusal() -> list(Byte) {
+	let test = unfit();
+	if test.len() == 0 {
+		return [];
+	}
+	let leave = mov_ri(RAX, 1) ++ stop();
+	test ++ alu(TEST, RAX, RAX) ++ jump_on(EQUAL, leave.len()) ++ leave
+}
+
+ideal fn start(main: Integer) -> list(Byte) {
+	let handoff = store32(HANDOFF, FIRMWARE_MAGIC) ++ store32(HANDOFF + 8, MEMORY_MAP);
+	let vectors = PHYSICAL_ADDRESS_EXTENSION | SAVES_VECTOR_STATE | VECTOR_EXCEPTIONS;
+	let features = from_control(RAX, 4) ++ OR_EAX ++ word(vectors) ++ to_control(4, RAX);
+	let long = set32(RCX, EXTENDED_FEATURES)
+		++ READ_MSR
+		++ OR_EAX
+		++ word(LONG_MODE | NO_EXECUTE_ENABLE)
+		++ WRITE_MSR;
+	let tables = set32(RAX, TABLES) ++ to_control(3, RAX);
+	let kept = 0xFFFFFFFF - EMULATES_COPROCESSOR - TASK_SWITCHED;
+	let paging = from_control(RAX, 0)
+		++ AND_EAX
+		++ word(kept)
+		++ OR_EAX
+		++ word(PAGING | WRITE_PROTECT | MONITORS_COPROCESSOR | PROTECTED)
+		++ to_control(0, RAX);
+	let unused = alu(XOR, RAX, RAX) ++ [0x8E, 0xE0, 0x8E, 0xE8];
+	let stack = mov_ri(RAX, MULTIBOOT) ++ load(RSP, RAX, 24, 4);
+	let end = mov_ri(RAX, HANDOFF) ++ store(RSP, RAX, 16, 8);
+	let heap = set32(RCX, FS_BASE) ++ set32(RAX, HEAP) ++ ZERO_RDX ++ WRITE_MSR;
+	let zero_result = alu_ri(SUB, RSP, 16) ++ alu(XOR, RAX, RAX) ++ store(RAX, RSP, 0, 8);
+	let prepare = handoff
+		++ features
+		++ long
+		++ tables
+		++ paging
+		++ load_segments(DESCRIPTOR_POINTER)
+		++ reload_code(CODE_SELECTOR)
+		++ segments(DATA_SELECTOR)
+		++ unused
+		++ stack
+		++ end
+		++ heap
+		++ load_interrupts(INTERRUPT_POINTER)
+		++ load_task(TASK_SELECTOR)
+		++ serial()
+		++ interrupt_controllers()
+		++ refusal()
+		++ zero_result;
+	let finish = load(RAX, RSP, 0, 8) ++ stop();
+	prepare ++ call(main - prepare.len() - call(0).len()) ++ finish
+}
+
+ideal fn header(code_size: Integer) -> list(Byte) {
+	image(code_size)
+}

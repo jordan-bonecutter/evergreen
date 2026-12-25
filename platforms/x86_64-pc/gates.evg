@@ -1,0 +1,113 @@
+use core::bytes::*;
+use platform::boot::*;
+use platform::layout::*;
+
+const EXCEPTIONS: Integer = 32;
+const LINES: Integer = 16;
+const GATE_SIZE: Integer = 7;
+const INTERRUPT_GATE: Integer = 0x8E;
+const FAULT_STACK_INDEX: Integer = 1;
+const INTERRUPTED_STACK: Integer = 0;
+
+const SAVE_RAX: list(Byte) = [0x50];
+const RESTORE_RAX: list(Byte) = [0x58];
+const RETURN_FROM_INTERRUPT: list(Byte) = [0x48, 0xCF];
+const POP_RBX: list(Byte) = [0x5B];
+const NEXT_BYTE: list(Byte) = [0xAC];
+const END_OF_INTERRUPT: Integer = 0xFEE000B0;
+
+const MESSAGE: list(Byte) = "cpu exception 0x";
+
+ideal fn exception_gate(vector: Integer) -> list(Byte) {
+	let distance = GATE_SIZE * (EXCEPTIONS - vector) - GATE_SIZE;
+	[0x6A, Byte::from(vector), 0xE9] ++ word(distance)
+}
+
+ideal fn hex_digit(shift: Integer) -> list(Byte) {
+	[
+		0x88,
+		0xD8,
+		0xC0,
+		0xE8,
+		Byte::from(shift),
+		0x24,
+		0x0F,
+		0x04,
+		0x30,
+		0x3C,
+		0x39,
+		0x76,
+		0x02,
+		0x04,
+		0x07,
+	]
+		++ OUT_DX_AL
+}
+
+ideal fn fault(message: Integer) -> list(Byte) {
+	let text = [0xBE] ++ word(message) ++ [0x66, 0xBA] ++ little_endian(COM1, 2);
+	let echo = NEXT_BYTE ++ [0x84, 0xC0, 0x74, 0x03] ++ OUT_DX_AL ++ [0xEB, 0xF8];
+	let vector = hex_digit(4) ++ hex_digit(0) ++ [0xB0, 0x0A] ++ OUT_DX_AL;
+	POP_RBX ++ text ++ echo ++ vector ++ [0xB0, 0x02] ++ stop()
+}
+
+ideal fn tick() -> list(Byte) {
+	SAVE_RAX
+		++ [0xF0, 0x48, 0xFF, 0x04, 0x25]
+		++ word(TICKS)
+		++ [0xB8]
+		++ word(END_OF_INTERRUPT)
+		++ [0xC7, 0x00]
+		++ word(0)
+		++ RESTORE_RAX
+		++ RETURN_FROM_INTERRUPT
+}
+
+ideal fn exception_gates() -> list(Byte) {
+	let bytes: list(Byte) = [];
+	for vector in 0..EXCEPTIONS {
+		bytes = bytes ++ exception_gate(vector);
+	}
+	bytes
+}
+
+ideal fn fault_at() -> Integer {
+	GATES + GATE_SIZE * EXCEPTIONS
+}
+
+ideal fn message_at() -> Integer {
+	fault_at() + fault(0).len()
+}
+
+ideal fn tick_at() -> Integer {
+	message_at() + MESSAGE.len() + 1
+}
+
+ideal fn ignore_at() -> Integer {
+	tick_at() + tick().len()
+}
+
+ideal fn gates() -> list(Byte) {
+	exception_gates() ++ fault(message_at()) ++ MESSAGE ++ [0] ++ tick() ++ RETURN_FROM_INTERRUPT
+}
+
+ideal fn descriptor(handler: Integer, stack: Integer) -> list(Byte) {
+	little_endian(handler & 0xFFFF, 2)
+		++ little_endian(CODE_SELECTOR, 2)
+		++ [Byte::from(stack), Byte::from(INTERRUPT_GATE)]
+		++ little_endian((handler >> 16) & 0xFFFF, 2)
+		++ word(handler >> 32)
+		++ word(0)
+}
+
+ideal fn interrupt_table() -> list(Byte) {
+	let bytes: list(Byte) = [];
+	for vector in 0..EXCEPTIONS {
+		bytes = bytes ++ descriptor(GATES + GATE_SIZE * vector, FAULT_STACK_INDEX);
+	}
+	bytes = bytes ++ descriptor(tick_at(), INTERRUPTED_STACK);
+	for line in 1..LINES {
+		bytes = bytes ++ descriptor(ignore_at(), INTERRUPTED_STACK);
+	}
+	bytes ++ zeros(PAGE - bytes.len())
+}

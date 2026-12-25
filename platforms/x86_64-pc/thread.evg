@@ -1,0 +1,182 @@
+use machine::register::*;
+use platform::context::Context;
+use platform::pair::Pair;
+use platform::started::Started;
+use platform::system::reserve;
+use platform::system::storage;
+use std::alloc::SHELVES;
+use std::alloc::out_of_memory;
+use std::box::Box;
+use std::call_once::CallOnce;
+use std::heap::shelf::Shelf;
+use std::mem::replace;
+use std::option::Option;
+
+const THREAD_STACK = 1 << 23;
+const THREAD_HEAP = 8 * 64;
+
+const BEGIN: list(Byte) = [
+	0x48, 0x8D, 0x85, 0x10, 0x02, 0x00, 0x00,
+	0x48, 0x29, 0xE0,
+	0x4D, 0x89, 0xCB,
+	0x49, 0x29, 0xC3,
+	0x48, 0x89, 0xE6,
+	0x4C, 0x89, 0xDF,
+	0x48, 0x89, 0xC1,
+	0xF3, 0xA4,
+	0x49, 0x8D, 0x94, 0x03, 0xF0, 0xFD, 0xFF, 0xFF,
+	0x49, 0x89, 0x53, 0xF8,
+	0x48, 0x8D, 0x05, 0x13, 0x00, 0x00, 0x00,
+	0x49, 0x89, 0x43, 0xF0,
+	0x49, 0x8D, 0x43, 0xF0,
+	0x49, 0x89, 0x00,
+	0x4D, 0x89, 0x50, 0x08,
+	0x31, 0xC0,
+	0xEB, 0x06,
+	0x5D,
+	0xB8, 0x01, 0x00, 0x00, 0x00,
+];
+
+const SWITCH: list(Byte) = [
+	0x55,
+	0x53,
+	0x41, 0x54,
+	0x41, 0x55,
+	0x41, 0x56,
+	0x41, 0x57,
+	0x48, 0x8D, 0x05, 0x1A, 0x00, 0x00, 0x00,
+	0x50,
+	0x48, 0x89, 0x27,
+	0x48, 0x8B, 0x26,
+	0x48, 0x8B, 0x46, 0x08,
+	0x48, 0x89, 0xC2,
+	0x48, 0xC1, 0xEA, 0x20,
+	0xB9, 0x00, 0x01, 0x00, 0xC0,
+	0x0F, 0x30,
+	0xC3,
+	0x41, 0x5F,
+	0x41, 0x5E,
+	0x41, 0x5D,
+	0x41, 0x5C,
+	0x5B,
+	0x5D,
+];
+
+const RESUME: list(Byte) = [
+	0x48, 0x8B, 0x26,
+	0x48, 0x8B, 0x46, 0x08,
+	0x48, 0x89, 0xC2,
+	0x48, 0xC1, 0xEA, 0x20,
+	0xB9, 0x00, 0x01, 0x00, 0xC0,
+	0x0F, 0x30,
+	0xC3,
+];
+
+const READ_BASE: list(Byte) = [
+	0xB9, 0x00, 0x01, 0x00, 0xC0,
+	0x0F, 0x32,
+	0x48, 0xC1, 0xE2, 0x20,
+	0x48, 0x09, 0xD0,
+];
+
+fn raw_begin(context: usize, below: usize, heap: usize) -> usize
+	= register_op(
+		BEGIN,
+		operands: [R8, R9, R10],
+		result: RAX,
+		clobbers: [RCX, RDX, RSI, RDI, R8, R9, R10, R11, RBX, R12, R13, R14, R15],
+	);
+
+fn raw_switch(from: usize, to: usize)
+	= register_op(
+		SWITCH,
+		operands: [RDI, RSI],
+		clobbers: [RAX, RCX, RDX, RSI, RDI, R8, R9, R10, R11],
+	);
+
+fn raw_resume(to: usize) -> never = register_op(RESUME, operands: [RSI]);
+
+fn raw_base() -> usize = register_op(READ_BASE, result: RAX, clobbers: [RCX, RDX]);
+
+fn thread_heap() -> usize by {trustme} {
+	let low = reserve(THREAD_STACK);
+	if low == 0 {
+		return 0;
+	}
+	let fs = low + THREAD_STACK - 8;
+	*(fs as &mut usize) = fs - THREAD_HEAP;
+	let shelves = (fs - THREAD_HEAP) as &mut array(usize, 64);
+	for i in 0..64 {
+		shelves[i] = 0;
+	}
+	fs
+}
+
+fn heap_base() -> usize by {trustme} {
+	raw_base()
+}
+
+fn begin(child: &mut Context, heap: usize) -> bool by {trustme} {
+	raw_begin(child as usize, heap - THREAD_HEAP - 8, heap) == 1
+}
+
+fn switch_to(from: &mut Context, to: &const Context) by {trustme} {
+	raw_switch(from as usize, to as usize);
+}
+
+fn leave(to: &const Context) -> never by {trustme} {
+	raw_resume(to as usize)
+}
+
+fn merge_shelves(heap: usize) by {trustme} {
+	let other = (heap - THREAD_HEAP) as &mut array(usize, 64);
+	for index in SHELVES..64 {
+		let from = &mut other[index] as &mut Shelf;
+		let into = &mut storage()[index] as &mut Shelf;
+		while !from.is_empty() {
+			into.push(from.pop() as Ok);
+		}
+	}
+}
+
+fn both<RA, RB, A: CallOnce<(), RA>, B: CallOnce<(), RB>>(task: A, here: B) -> (RA, RB)
+	where !shares(A) && !shares(B)
+{
+	let heap = thread_heap();
+	if heap == 0 {
+		out_of_memory();
+	}
+	let shared = Box<Pair<RA, A>>::new(Pair<RA, A> {
+		parent: Context { stack: 0, heap: heap_base() },
+		child: Context { stack: 0, heap: heap },
+		started: Started<RA, A> { tid: 1, task: Option<A>::Some(task), result: Option<RA>::None() },
+	}).leak();
+	if begin(&mut (*shared).child, heap) {
+		run<RA, A>(&mut (*shared).started);
+		(*shared).started.tid = 0;
+		leave(&(*shared).parent);
+	}
+	let mine = here.call(());
+	while (*shared).started.tid != 0 {
+		switch_to(&mut (*shared).parent, &(*shared).child);
+	}
+	merge_shelves(heap);
+	let done = finished<RA, A>(&mut (*shared).started);
+	Box<Pair<RA, A>>::adopt(shared);
+	(done, mine)
+}
+
+#[no_inline]
+fn finished<RA, A>(started: &mut Started<RA, A>) -> RA {
+	replace(Option<RA>)(&mut started.result, Option<RA>::None()).expect(
+		"a thread ended without its result"
+	)
+}
+
+#[no_inline]
+fn run<RA, A: CallOnce<(), RA>>(started: &mut Started<RA, A>) {
+	let task = replace(Option<A>)(&mut started.task, Option<A>::None());
+	if task is Some {
+		started.result = Option<RA>::Some(task.unwrap().call(()));
+	}
+}

@@ -1,0 +1,103 @@
+# Evergreen on bare metal
+
+`--platform x86_64-pc` is a PC with no operating system under it. `examples/os`
+boots it: `check.sh` runs it under `qemu-system-x86_64 -kernel` when QEMU is
+installed, otherwise under `examples/os/pc.c`, a stand-in PC written in C
+on Linux's KVM, so `verify.sh` boots it on every run.
+
+## What exists
+
+- **Boot.** The image is a multiboot file (QEMU's `-kernel`, or GRUB). The boot
+  loader leaves the processor in 32-bit mode; `start` enters 64-bit mode itself,
+  then sets up the serial port and the interrupt controllers and calls `main`.
+  Everything the processor reads is data the compiler built when it wrote the
+  image: the segment table, the interrupt table, the page tables. Nothing is
+  filled in by a loop at boot.
+- **UEFI.** `--platform x86_64-pc/uefi` wraps the same bytes in a PE file that
+  firmware loads wherever it likes: a position-independent stub takes the
+  firmware's memory map, refuses a machine whose map keeps something lasting
+  under our fixed addresses, leaves boot services, copies the image to its
+  place and jumps in; `start` then swaps the firmware's tables for ours
+  without leaving 64-bit mode. `check.sh` boots it under OVMF when the
+  firmware file is found.
+- **Memory protection.** The page tables map the first 4 GiB one to one. Our
+  image is mapped page by page: code can run but not be written, everything
+  that can be written cannot run, address 0 is not mapped, and the page under
+  the stack is not mapped, so a stack overflow stops with
+  `cpu exception 0x0E` instead of overwriting the program.
+- **Output and exit.** `print` writes to COM1. `exit` writes QEMU's debug-exit
+  port and then halts for good.
+- **Memory.** The heap (`std::heap`, unchanged) and the frames come from one
+  place: the largest free range in the boot loader's memory map, above the
+  image and under 4 GiB. `take_frame()` gives a `Frame`, which owns 4 KiB.
+  A frame cannot be copied or dropped without being given somewhere:
+  forgetting one is a compile error.
+- **Interrupts.** A CPU exception prints its number and exits with 2, on its
+  own stack. The timer is the processor's own (the local APIC's), measured
+  once against the PIT and set in hertz, and it only counts: `tick_every`,
+  `ticks`, `wait_for_interrupt`. No Evergreen code runs inside an interrupt.
+  The two old interrupt controllers stay remapped and fully masked.
+- **Threads.** `std::thread::both` runs a pair. The task gets a new stack
+  with its own heap at the top, begun by copying the caller's frame as
+  Linux's clone does; switching is one operation that saves six registers,
+  moves the stack and the heap base, and returns where the other left off.
+  The one processor runs the pair in turn: the caller's own work first, then
+  the task until it finishes. `std::sync::Mutex` works unchanged.
+
+## What is trusted
+
+`grep trustme platforms/x86_64-pc` is the list, twelve functions:
+`serial_out`, `serial_in` (COM1's eight registers, which touch no memory),
+`exit`, `free_memory` (the boot loader's map is true), `reserve` and
+`take_frame` (hand out memory nobody else holds), `ticks`,
+`wait_for_interrupt` and `tick_every` (the timer only increments a counter),
+`both` (a fresh stack and heap handed to one task, merged back when it ends),
+and `compare_and_swap` and `atomic_store` (one instruction each, atomic), the
+same two words as on Linux.
+Below them are raw operations no other code may call: port and memory-mapped
+in and out, the platform's own words, and, waiting for their first caller,
+loading the page tables (`mov cr3`) and forgetting one translation (`invlpg`).
+Plus the boot bytes, as on Linux.
+
+## What comes next
+
+1. **Page tables in Evergreen** (waiting on board Q92). A table is the
+   hardware's page of 512 entries beside the frames it holds, and each entry
+   says it maps nothing or exactly the frame it holds. Mapping a frame moves
+   it into the table, so mapping one frame twice is a move error, and each
+   change is proven for that entry alone. Then loading the tables and
+   forgetting a translation are the only trusted operations for memory,
+   trusted to do what the tables say. This needs one language answer: may a
+   program read the address a pointer holds and reason about it (Q92). Without
+   that, mapping itself would have to be trusted, and the count would double.
+2. **Frames that come back.** Unmapping gives a frame back; a free list of
+   frames needs the same answer as 1.
+3. **More processors.** The IOAPIC for device lines, the other processors
+   started by their own startup messages, one heap per processor through FS
+   as on Linux. `std::sync::Mutex` already works on plain memory; waiting
+   becomes a pause instead of a futex.
+4. **A scheduler.** The pair of `std::thread::both` exists and switching is
+   already one operation; what remains is taking turns before a task ends: a
+   run queue, a yield the locks and waits call, and the timer tick asking the
+   running thread to step aside. The timer interrupt still only records that
+   time passed; the scheduler, in Evergreen, decides who runs next.
+5. **Devices.** virtio over PCI, as QEMU offers them: block (a file system),
+   network (`std::net`), GPU (`std::ui`'s software renderer straight to a
+   screen). One trusted rule per device: a buffer given to the device belongs
+   to it until the device hands it back.
+6. **The laptop.** The UEFI image already boots real firmware; a screen wants
+   the GOP framebuffer recorded before boot services end, and the timer wants
+   CPUID's crystal clock where firmware gates the PIT.
+
+## What "proven" means at each layer
+
+| Layer | Status |
+|---|---|
+| Boot bytes, port contracts, `mov cr3` | trusted, listed above |
+| Page tables, frames, device queues | proven facts, each write proving only its change |
+| Heap, scheduler, locks | proven, as on Linux |
+| Drivers | proven against their device's one trusted rule |
+| Programs | the same Evergreen as on Linux |
+
+The measure of the whole project is that the trusted list stays about this
+short as the system grows.

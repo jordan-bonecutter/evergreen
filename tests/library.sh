@@ -11,6 +11,7 @@ STATIC='/std/sync/|/std/thread\.evg$'
 WEB='/std/(ui|html|download)/|/std/(fetch|event_field)\.evg$'
 OBJC='/std/objc/'
 X11='/std/(ui/)?x11/|/std/segment\.evg$'
+METAL='/std/(env|fs)\.evg$|/std/(tls|x509)/|/std/time/(timestamp|offset_date_time)\.evg$'
 narrowest() {
 	local path=$1
 	while [ -d "$PWD/platforms/$path" ]; do
@@ -33,6 +34,8 @@ library x86_64/shared x86_64-linux/shared "$WEB|$JNI|$WIDE|$STATIC|$OBJC"
 library aarch64 android/aarch64 "$X11|$WEB|$JNI|$ACTIVITY|$WIDE|$STATIC|$OBJC"
 library aarch64/shared android/aarch64/shared/native_activity "$X11|$WEB|$WIDE|$STATIC|$OBJC"
 library x86_64/shared android/x86_64/shared/native_activity "$X11|$WEB|$WIDE|$STATIC|$OBJC"
+library x86_64 x86_64-pc "$X11|$WEB|$JNI|$LINUX|$WIDE|$METAL|$OBJC"
+library x86_64 x86_64-pc/uefi "$X11|$WEB|$JNI|$LINUX|$WIDE|$METAL|$OBJC"
 library wasm32 wasm32-wasi "$X11|$WEB|$JNI|$LINUX|$WIDE|$STATIC|$OBJC"
 library wasm32 wasm32-web "$X11|/std/(env|fs)\.evg$|/std/x509/system_roots\.evg$|/std/ui/(android|ios|wayland)/|$JNI|$LINUX|$WIDE|$STATIC|$OBJC"
 library aarch64/shared ios/aarch64 "$X11|$WEB|$JNI|$LINUX|$WIDE|$STATIC"
