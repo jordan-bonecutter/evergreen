@@ -221,7 +221,7 @@ each(fn(value: usize) { seen.push(value); total += value; }, 5);
 | `A \| B` | raw union: storage for either, no tag; at least one byte, so what is known about each union has its own place. The members are a set: `A \| B \| A` is `A \| B` and `T \| T` is `T` |
 | `&T`, `&mut T`, `&const T` | borrows; see Perfect references |
 | `&volatile T` | a read-only view another thread may change; see Volatile views |
-| `Volatile(T)` | a whole `T` that one thread at a time may use; `claimed(x)`, `unclaimed(x)`; see `doc/LOGIC.md`, A transition |
+| `Volatile(T)` | a whole `T` that one thread at a time sees consistent; `consistent(x)`, `inconsistent(x)`; see `doc/LOGIC.md`, A transition |
 | `owned(T)` | a pointer that owns what it points at |
 | `shared(T)` | one of several pointers that own it together |
 | `array_head(T, n: ideal E)` | the first of `E` `T`s; only useful behind a pointer |
@@ -741,6 +741,7 @@ returned, which is why `Rc::get` returns `&const T`.
 
 ### Volatile views
 
+Inconsistent reads are allowed; inconsistent writes are not.
 `&volatile T` is a view of bytes another thread may change: `&volatile x`
 takes one, and a `&mut` is given where one is asked. It is
 read-only and assumes nothing: each read is a fresh number, no fact of the
@@ -1242,7 +1243,7 @@ formatting once did.
 | `std::json` | `parser::parse(text)`: a `Result<Value, JsonError>` (RFC 8259, UTF-8 checked, nesting at most 64 deep, `parse_within(text, depth)` for another limit); never panics. `value::Value` is a pattern of `Null`, `Bool`, `Number` (its text, so `as_u64`, `as_i64` and `as_f64` read it exactly), `Text`, `List`, `Object`: `get(name)`, `at(i)`, `read_text(name)`, `read_u64`, `read_i64`, `read_f64`, `read_bool` (a `ShapeError` naming the member), and `Value::object().with(name, value)` to build; `"{value}"` writes it. Traits `FromJson` and `ToJson` |
 | `std::url` | `url::Url::parse`, `query::Query` (`parse`, `get`), `escape::escape`, `unescape` |
 | `std::http` | no I/O: `Request`, `Response`, `Headers`, `RequestParser` and `ResponseParser` (`feed(bytes)` returns how many it used, `needs_more`, `end`, `finish`), `Limits`. Over any `Read + Write`: `exchange::send`, `serve_connection` with a `Handler`. Over TCP: `server::serve(listener, handler, limits)`, `client::get(url)`, `post(url, kind, body)` |
-| `std::sync` | x86_64-linux only. `mutex::Mutex<T>` holds a `Volatile(T)`: `new(value)`, then through a `&volatile Mutex<T>`: `lock(m)` spins and claims it, `try_lock(m)`, `get(m)` gives the `&mut T` while this thread has claimed it, `unlock(m)`, `with(m, f)` runs `f` on the `&mut T` between the two; by value, `into_inner()` gives the `T` back and a drop drops it, locked or not. A function may return with it locked: nobody can lock it again |
+| `std::sync` | x86_64-linux only. `mutex::Mutex<T>` holds a `Volatile(T)`: `new(value)`, then through a `&volatile Mutex<T>`: `lock(m)` spins until this thread's view is consistent, `try_lock(m)`, `get(m)` gives the `&mut T` while it is, `unlock(m)`, `with(m, f)` runs `f` on the `&mut T` between the two; by value, `into_inner()` gives the `T` back and a drop drops it, locked or not. A function may return with it locked: nobody can lock it again |
 | `std::thread` | x86_64-linux only. `both(task, here)` runs `task` on a new thread and `here` on this one, waits for both and gives `(task's result, here's result)`; nothing can outlive the call. Neither may hold a `shared` pointer anywhere (`shares(T)` asks), and the borrow check refuses a writer one of them shares with the other. Each thread allocates from its own lists |
 | `std::async` | waiting without threads; see Async. `future::Future`, `map`, `then`, `join`, `select`, `timeout`, `repeat` with `step::Step`, `one_of::OneOf` with `either::Either`, `sleep`, `executor::Executor`, `block_on`, `virtual_time::VirtualTime`. x86_64-linux only: `epoll::Epoll`, `listener::Listener`, `stream::Stream`, `accept`, `fill`, `write_all` |
 | `std::http::async_server` | x86_64-linux only. `serve_async(listener, handler, limits, idle, most)`: the same `Handler` as `server::serve`, any number of connections on one thread, each closed after `idle` without progress, at most `most` at once |

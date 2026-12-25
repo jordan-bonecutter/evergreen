@@ -5,26 +5,26 @@ type Slot = struct {
 	word: usize;
 	value: Volatile(usize);
 } where {
-	fact free = self.word == 0 <=> unclaimed(self.value);
+	fact free = self.word == 0 <=> inconsistent(self.value);
 };
 
-fn take(shared: &volatile Slot) -> usize ensures result == 0 => claimed(shared.value) {
+fn take(shared: &volatile Slot) -> usize ensures result == 0 => consistent(shared.value) {
 	update shared.free with {
-		claimed(shared.value);
+		consistent(shared.value);
 	} by {
 		compare_and_swap(&shared.word, 0, 1)
 	}
 }
 
-fn give(shared: &volatile Slot) where claimed(shared.value) {
+fn give(shared: &volatile Slot) where consistent(shared.value) {
 	update shared.free with {
-		unclaimed(shared.value);
+		inconsistent(shared.value);
 	} by {
 		atomic_store(&shared.word, 0)
 	}
 }
 
-fn read(shared: &volatile Slot) -> usize where claimed(shared.value) {
+fn read(shared: &volatile Slot) -> usize where consistent(shared.value) {
 	*(&mut shared.value as &mut usize)
 }
 

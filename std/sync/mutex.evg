@@ -6,7 +6,7 @@ type Mutex<T> = struct {
 	data: Volatile(T);
 	word: usize;
 } where {
-	fact unlocked = self.word == 0 <=> unclaimed(self.data);
+	fact unlocked = self.word == 0 <=> inconsistent(self.data);
 };
 
 impl<T> Mutex<T> {
@@ -14,32 +14,32 @@ impl<T> Mutex<T> {
 		Self { data: value, word: 0 }
 	}
 
-	fn try_lock(mutex: &volatile Self) -> bool ensures result => claimed(mutex.data) {
+	fn try_lock(mutex: &volatile Self) -> bool ensures result => consistent(mutex.data) {
 		Self::take(mutex) == 0
 	}
 
-	fn take(mutex: &volatile Self) -> usize ensures result == 0 => claimed(mutex.data) {
+	fn take(mutex: &volatile Self) -> usize ensures result == 0 => consistent(mutex.data) {
 		update mutex.unlocked with {
-			claimed(mutex.data);
+			consistent(mutex.data);
 		} by {
 			compare_and_swap(&mutex.word, 0, 1)
 		}
 	}
 
-	fn lock(mutex: &volatile Self) ensures claimed(mutex.data) {
+	fn lock(mutex: &volatile Self) ensures consistent(mutex.data) {
 		while !Self::try_lock(mutex) {}
 	}
 
 	fn get(mutex: &volatile Self) -> &mut T
-		where claimed(mutex.data)
+		where consistent(mutex.data)
 		ensures plane(result) == plane(mutex.data)
 	{
 		&mut mutex.data as &mut T
 	}
 
-	fn unlock(mutex: &volatile Self) where claimed(mutex.data) {
+	fn unlock(mutex: &volatile Self) where consistent(mutex.data) {
 		update mutex.unlocked with {
-			unclaimed(mutex.data);
+			inconsistent(mutex.data);
 		} by {
 			atomic_store(&mutex.word, 0)
 		}
