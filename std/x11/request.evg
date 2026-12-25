@@ -1,0 +1,62 @@
+const MOST_UNITS = 0xffff;
+
+type Request = struct {
+	bytes: String;
+};
+
+impl Request {
+	fn new(opcode: u8, data: u8) -> Self {
+		let bytes = String::new();
+		bytes.push(opcode);
+		bytes.push(data);
+		bytes.push(0);
+		bytes.push(0);
+		Self { bytes: bytes }
+	}
+
+	method card8(value: u8) -> Self {
+		self.bytes.push(value);
+		self
+	}
+
+	method card16(value: u16) -> Self {
+		self.bytes.push(value.into_u8_trunc());
+		self.bytes.push((value >> 8).into_u8_trunc());
+		self
+	}
+
+	method card32(value: u32) -> Self {
+		self.bytes.push(value.into_u8_trunc());
+		self.bytes.push((value >> 8).into_u8_trunc());
+		self.bytes.push((value >> 16).into_u8_trunc());
+		self.bytes.push((value >> 24).into_u8_trunc());
+		self
+	}
+
+	method int16(value: i16) -> Self {
+		self.card16(value.into_u16_bits())
+	}
+
+	method text(value: str) -> Self {
+		self.bytes.push_str(value);
+		self.pad()
+	}
+
+	method pad() -> Self {
+		while self.bytes.len() % 4 != 0 {
+			self.bytes.push(0);
+		}
+		self
+	}
+
+	method sealed(most: usize) -> Option<String> {
+		let length = self.bytes.len();
+		let units = length / 4;
+		if length < 4 || length % 4 != 0 || units > most.min(MOST_UNITS) {
+			return Option<String>::None();
+		}
+		self.bytes.bytes[2] = units.into_u8_trunc();
+		self.bytes.bytes[3] = (units >> 8).into_u8_trunc();
+		Option<String>::Some(self.bytes)
+	}
+}

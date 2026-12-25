@@ -1,0 +1,59 @@
+use std::str::is_digit;
+
+type Address = struct {
+	path: String;
+	number: String;
+	screen: usize;
+};
+
+fn digits(text: str) -> bool {
+	for at in 0..text.len {
+		if !is_digit(text.data[at]) {
+			return false;
+		}
+	}
+	text.len > 0
+}
+
+fn last_colon(text: str) -> Option<usize> ensures result is Some => (result as Some) < text.len {
+	for back in 0..text.len {
+		let at = text.len - 1 - back;
+		if text.data[at] == ':' {
+			return Option<usize>::Some(at);
+		}
+	}
+	Option<usize>::None()
+}
+
+impl Address {
+	fn parse(display: str) -> Option<Address> {
+		let colon = last_colon(display);
+		if colon is None {
+			return Option<Address>::None();
+		}
+		let host = display.slice(0, colon.unwrap());
+		let rest = display.after(colon.unwrap() + 1);
+		let dot = rest.find('.');
+		let number = if dot is Some { rest.slice(0, dot.unwrap()) } else { rest };
+		let screen = if dot is Some {
+			usize::parse(rest.after(dot.unwrap() + 1))
+		} else {
+			Option<usize>::Some(0)
+		};
+		if !digits(number) || screen is None {
+			return Option<Address>::None();
+		}
+		let path = if host.len == 0 || host == "unix" {
+			"/tmp/.X11-unix/X{number}".into_string()
+		} else if host.data[0] == '/' {
+			host.into_string()
+		} else {
+			return Option<Address>::None();
+		};
+		Option<Address>::Some(Address {
+			path: path,
+			number: number.into_string(),
+			screen: screen.unwrap(),
+		})
+	}
+}

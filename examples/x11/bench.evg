@@ -1,0 +1,196 @@
+use std::async::epoll::Epoll;
+use std::async::reactor::Reactor;
+use std::env::argument;
+use std::font::font::Font;
+use std::fs::read_file;
+use std::image::format::Format;
+use std::image::image::Image;
+use std::result::Result;
+use std::time::duration::Nanoseconds;
+use std::time::instant::Instant;
+use std::ui::app::App;
+use std::ui::axis::Axis;
+use std::ui::colour::Colour;
+use std::ui::edges::Edges;
+use std::ui::event::Event;
+use std::ui::face::Face;
+use std::ui::gradient::Gradient;
+use std::ui::line::Line;
+use std::ui::node::Node;
+use std::ui::paint::Paint;
+use std::ui::text_style::TextStyle;
+use std::ui::native::faces::Faces;
+use std::ui::native::loaded::Loaded;
+use std::ui::native::software::render;
+use std::ui::native::stage::Stage;
+use std::ui::x11::session::cleared;
+use std::x11::connection::Connection;
+use std::x11::shm::Shm;
+use std::x11::shm::extension;
+use std::x11::shm::painted;
+use std::x11::window::Window;
+
+const WIDTH: usize = 1280;
+const HEIGHT: usize = 720;
+const ROWS = 6;
+const CARDS = 8;
+
+type Page = Node<usize>;
+
+type Board = struct {
+	frame: usize;
+};
+
+fn lettering(size: f32) -> TextStyle {
+	TextStyle { face: Face::PLATFORM, size: size, colour: Colour::WHITE, tracking: 0.0 }
+}
+
+fn card(row: usize, at: usize, frame: usize) -> Page {
+	Page::column(
+		Line::start(4.0),
+		Vec<Page>::new()
+			.with(Page::text("Gauge {row}.{at}", lettering(14.0)))
+			.with(Page::text("{(frame + 7 * row + at) % 240} km/h", lettering(24.0))),
+	)
+		.margin(Edges::all(12.0))
+		.rounded(Paint::Solid(Colour::rgba(255, 255, 255, 40)), 12.0)
+		.grow()
+		.on_click(at)
+}
+
+impl App<usize> for Board {
+	mut method& update(message: usize, event: &Event) {}
+
+	method& view() -> Page {
+		let rows = Vec<Page>::new();
+		for row in 0..ROWS {
+			let cards = Vec<Page>::new();
+			for at in 0..CARDS {
+				cards.push(card(row, at, self.frame));
+			}
+			rows.push(Page::row(Line::start(12.0), cards).grow());
+		}
+		Page::column(Line::start(12.0), rows)
+			.margin(Edges::all(16.0))
+			.background(
+				Paint::Shade(Gradient {
+					from: Colour::rgb(20, 40, 80),
+					to: Colour::rgb(80, 20, 60),
+					axis: Axis::Column(),
+				})
+			)
+	}
+}
+
+fn median(spans: Vec<i64>) -> String {
+	if spans.len == 0 {
+		return "-".into_string();
+	}
+	spans.sort();
+	let middle = spans.try_index(spans.len / 2).map(fn(span: &i64) -> i64 { *span }).or(0);
+	"{middle / 1000000}.{(middle % 1000000) / 100000}"
+}
+
+fn shown(connection: &mut Connection, epoll: &mut Epoll) -> Result<(), String> {
+	let woken = Vec<usize>::new();
+	while true {
+		let next = connection.event();
+		if next is Err {
+			return Result<(), String>::Err(next.error());
+		}
+		let found = next.unwrap();
+		if found is None {
+			epoll.wait(Option<Nanoseconds>::None(), &mut woken);
+		} else if found.unwrap() is Shown {
+			return Result<(), String>::Ok(());
+		}
+	}
+	Result<(), String>::Ok(())
+}
+
+fn main() -> Result<(), String> {
+	let frames = usize::parse(argument(1).or("300")).or(300);
+	let file = read_file(argument(2).or("examples/ui_native/LiberationSans-Regular.ttf"));
+	let font = file.and_then(Font::parse);
+	if font is None {
+		return Result<(), String>::Err("usage: bench [frames] [font.ttf]");
+	}
+	let opened = Connection::open();
+	if opened is Err {
+		return Result<(), String>::Err(opened.error());
+	}
+	let connection = opened.unwrap();
+	let made = Window::open(
+		&mut connection,
+		"Evergreen bench",
+		WIDTH.into_u16_trunc(),
+		HEIGHT.into_u16_trunc(),
+	);
+	if made is Err {
+		return Result<(), String>::Err(made.error());
+	}
+	let window = made.unwrap();
+	let shared = extension(&mut connection);
+	if shared is None {
+		return Result<(), String>::Err("the X server has no MIT-SHM");
+	}
+	let (opcode, first_event) = shared.unwrap();
+	connection.completion = first_event;
+	let shm = Shm::open(&mut connection, opcode, WIDTH * HEIGHT * 4);
+	let reactor = Epoll::new();
+	if shm is None || reactor is Err {
+		return Result<(), String>::Err("MIT-SHM refused a segment");
+	}
+	let segment = shm.unwrap();
+	let epoll = reactor.unwrap();
+	epoll.watch(connection.descriptor(), 0);
+	let image = Image::new(WIDTH, HEIGHT, Format::RGBA).expect("a frame fits in memory");
+	let stage = Stage<usize, Board>::new(
+		Board { frame: 0 },
+		Faces::new(font.unwrap(), Vec<Loaded>::new()),
+	);
+	let visual = connection.setup.screen.visual;
+	let (built, drawn, copied, put) = (
+		Vec<i64>::new(),
+		Vec<i64>::new(),
+		Vec<i64>::new(),
+		Vec<i64>::new(),
+	);
+	let start = Instant::now();
+	for frame in 0..frames {
+		let began = Instant::now();
+		stage.app.frame = frame;
+		stage.changed = true;
+		stage.frame(WIDTH, HEIGHT, 1.0);
+		let framed = Instant::now();
+		cleared(&mut image);
+		render(&mut image, &stage.batch, &stage.glyphs.atlas, &stage.list.pictures);
+		let rendered = Instant::now();
+		painted(&image, &mut segment.memory, &visual);
+		let painting = Instant::now();
+		let sent = segment.put(
+			&mut connection,
+			&window,
+			WIDTH.into_u16_trunc(),
+			HEIGHT.into_u16_trunc(),
+		);
+		if sent is Err {
+			return Result<(), String>::Err(sent.error());
+		}
+		let done = shown(&mut connection, &mut epoll);
+		if done is Err {
+			return done;
+		}
+		let ended = Instant::now();
+		built.push((framed - began).count);
+		drawn.push((rendered - framed).count);
+		copied.push((painting - rendered).count);
+		put.push((ended - painting).count);
+	}
+	let seconds = (Instant::now() - start).count.into_f64() / 1000000000.0;
+	let rate = frames.into_f64() / seconds;
+	print(
+		"{frames} frames of {WIDTH}x{HEIGHT} through MIT-SHM: {(rate * 10.0).into_i64_trunc() / 10} fps; medians in ms: stage {median(built)}, software render {median(drawn)}, copy into the segment {median(copied)}, ShmPutImage to completion {median(put)}\n"
+	);
+	Result<(), String>::Ok(())
+}

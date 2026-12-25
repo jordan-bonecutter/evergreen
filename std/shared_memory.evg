@@ -1,0 +1,34 @@
+use platform::shared_memory::*;
+
+type SharedMemory = struct {
+	id: isize;
+	len: usize;
+	data: owned(array_head(u8, n: ideal self.len));
+};
+
+impl SharedMemory {
+	fn make(len: usize) -> Option<SharedMemory> by {trustme} {
+		let id = shmget(PRIVATE, len, CREATE_OWNED);
+		if id < 0 {
+			return Option<SharedMemory>::None();
+		}
+		let address = raw_shmat(id, 0, 0);
+		if address < 0 {
+			shmctl(id, REMOVE, 0);
+			return Option<SharedMemory>::None();
+		}
+		Option<SharedMemory>::Some(SharedMemory {
+			id: id,
+			len: len,
+			data: address.into_usize() as owned(array_head(u8)),
+		})
+	}
+
+	method& remove() {
+		shmctl(self.id, REMOVE, 0);
+	}
+
+	method drop() by {trustme} {
+		raw_shmdt(self.data as usize);
+	}
+}
