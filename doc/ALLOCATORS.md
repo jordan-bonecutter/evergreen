@@ -113,10 +113,9 @@ hand out memory that was still owned.
   contract does not say `try_resize` keeps them.
 
 Nothing is trusted about spare room. `Vec`'s fact says the items below `len`
-hold a `T` and the rest are `shape(T)`. `clear` and `truncate` of items that
-need no drop say `self.data[len..self.len] = shape(T)`, which stores nothing,
-and the length; items that need one are popped, and each pop leaves a
-`shape(T)`. `push` stores into item `len`, and a store through a reference
+hold a `T` and, where a `T` needs a drop, that the rest hold none. `clear` and
+`truncate` of items that need no drop set the length; items that need one are
+popped, and each pop leaves a `shape(T)`. `push` stores into item `len`, and a store through a reference
 proves the place holds nothing that needs a drop (`doc/BASICS.md`), which the
 fact gives.
 

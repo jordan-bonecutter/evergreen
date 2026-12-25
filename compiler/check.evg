@@ -110,7 +110,9 @@ impl Check {
 				.unwrap();
 			if inst.kind == Inst::CHANGED {
 				self.formed.push(inst.pointer.slot);
-				self.formed.push(inst.to.slot);
+				if inst.number != Inst::UNSET {
+					self.formed.push(inst.to.slot);
+				}
 			}
 			self.firsts.push(0);
 			self.lasts.push(0);
@@ -370,8 +372,11 @@ impl Check {
 			}
 			*self.live.try_index(live).unwrap() = false;
 		}
-		*self.moves.try_index(slot).unwrap() = inst.at;
-		self.became.push(slot);
+		let unset = inst.number == Inst::UNSET;
+		*self.moves.try_index(slot).unwrap() = if unset { 0 } else { inst.at };
+		if !unset {
+			self.became.push(slot);
+		}
 		self.attach(index, start);
 	}
 
@@ -621,10 +626,10 @@ impl Check {
 	mut method& gone(slot: usize, offset: usize, at: usize) -> never {
 		let here = if at == 0 { self.slot(slot).at } else { at };
 		let moved = *self.moves.try_index(slot).unwrap();
-		if self.formed.contains(&slot) && (moved == 0 || self.became.contains(&slot)) {
+		if self.became.contains(&slot) {
 			self.fail(
 				here,
-				"{self.named(slot)} is not a `{self.lowering.show(self.slot(slot).ty)}` on every path here, because of an `as`{if moved == 0 { "" } else { " at {self.lowering.evaluator.sources.place(moved)}".leak().as_str() }}",
+				"{self.named(slot)} is not a `{self.lowering.show(self.slot(slot).ty)}` on every path here, because of the `as` at {self.lowering.evaluator.sources.place(moved)}",
 			);
 		}
 		if moved == 0 {
@@ -639,9 +644,17 @@ impl Check {
 	mut method& write(place: Place, size: usize, ty: usize, index: usize, at: usize) {
 		let parts = *self.parts.try_index(place.slot).unwrap();
 		let start = self.extra.len;
+		let first = self.formed.contains(&place.slot)
+			&& *self.moves.try_index(place.slot).unwrap() == 0
+			&& size < self.slot(place.slot).size;
 		let filled = self.filled(place, ty, at);
 		for i in 0..parts.count {
 			let leaf = self.leaf(parts, i);
+			if first
+				&& !*self.live.try_index(*self.starts.try_index(place.slot).unwrap() + i).unwrap()
+			{
+				self.gone(place.slot, leaf.offset, at);
+			}
 			if leaf.size == 0 {
 				if !filled
 					&& leaf.offset == place.offset
@@ -651,7 +664,7 @@ impl Check {
 				{
 					self.replaced(place, size, ty, leaf, at);
 				}
-			} else if leaf.within(place.offset, size)
+			} else if self.covers(place, size, ty, leaf)
 				|| (!filled && leaf.offset == place.offset && self.kind(leaf.ty) == TypeInfo::UNION)
 			{
 				if *self.live.try_index(*self.starts.try_index(place.slot).unwrap() + i).unwrap() {
@@ -664,9 +677,44 @@ impl Check {
 				&& *self.live.try_index(*self.starts.try_index(place.slot).unwrap() + i).unwrap()
 			{
 				self.replaced(place, size, ty, leaf, at);
+			} else if leaf.overlaps(place.offset, size)
+				&& *self.moves.try_index(place.slot).unwrap() != 0
+			{
+				self.gone(place.slot, leaf.offset, at);
 			}
 		}
 		self.attach(index, start);
+	}
+
+	mut method& fills(ty: usize, whole: usize) -> bool {
+		self.lowering.alike(ty, whole)
+			|| self.lowering.relaxed(ty, whole)
+			|| self.lowering.is_member(ty, whole)
+	}
+
+	mut method& inside(ty: usize, size: usize, offset: usize, whole: usize) -> bool {
+		if self.kind(whole) != TypeInfo::STRUCT {
+			return false;
+		}
+		let fields = self.lowering.evaluator.fields(whole, 0);
+		for i in 0..fields.count {
+			let field = self.lowering.evaluator.types.field(fields, i);
+			let room = self.lowering.evaluator.types.all.try_index(field.ty).unwrap().size;
+			if field.offset == offset && room == size && self.fills(ty, field.ty)
+				|| field.offset <= offset && self.inside(ty, size, offset - field.offset, field.ty)
+			{
+				return true;
+			}
+		}
+		false
+	}
+
+	mut method& covers(place: Place, size: usize, ty: usize, leaf: Leaf) -> bool {
+		leaf.within(place.offset, size)
+			&& (ty == leaf.ty
+				|| place.offset != leaf.offset
+				|| self.fills(ty, leaf.ty)
+				|| !self.inside(ty, size, 0, leaf.ty))
 	}
 
 	mut method& replaced(place: Place, size: usize, ty: usize, whole: Leaf, at: usize) {
@@ -689,7 +737,7 @@ impl Check {
 				} else if inner.offset == place.offset {
 					self.replaced(place, size, ty, inner, at);
 				}
-			} else if inner.within(place.offset, size)
+			} else if self.covers(place, size, ty, inner)
 				|| (inner.offset == place.offset && self.kind(inner.ty) == TypeInfo::UNION)
 			{
 				if self.kind(inner.ty) == TypeInfo::OWNED {

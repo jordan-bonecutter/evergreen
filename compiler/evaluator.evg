@@ -2238,6 +2238,9 @@ impl Evaluator {
 		self.types.all.try_index(id).unwrap().state = TypeInfo::BUSY;
 		let fields = if tuple { self.members(id) } else { self.resolve_fields(id) };
 		self.place_fields(id, fields);
+		if self.types.all.try_index(id).unwrap().size > TypeInfo::MOST {
+			self.oversized(id, at);
+		}
 		self.claims(id);
 		fields
 	}
@@ -2605,11 +2608,23 @@ impl Evaluator {
 		true
 	}
 
+	method& oversized(id: usize, at: usize) -> never {
+		let body = self.types.all.try_index(id).unwrap().body;
+		self.fail(
+			if body == 0 { at } else { self.at(self.binding(body, 0).value) },
+			"a `{self.types.show(id)}` takes 2 GiB or more",
+		)
+	}
+
 	mut method& layout(id: usize, at: usize) -> usize {
 		if !self.measure(id) {
 			self.error(at, "`{self.types.show(id)}` has no size");
 		}
-		self.types.all.try_index(id).unwrap().size
+		let size = self.types.all.try_index(id).unwrap().size;
+		if size > TypeInfo::MOST {
+			self.oversized(id, at);
+		}
+		size
 	}
 
 	mut method& function(declaration: usize, scope: usize) -> usize {
@@ -2839,6 +2854,15 @@ impl Evaluator {
 		}
 		self.error(self.at(node), "expected an Integer, found `{self.shown(value)}`");
 		0
+	}
+
+	mut method& count(node: usize, scope: usize) -> usize {
+		let count = self.integer(node, scope);
+		if count.high != 0 || count.low > TypeInfo::MOST as u64 {
+			self.error(self.at(node), "expected a count between 0 and 2^31 - 1, found {count}");
+			return 0;
+		}
+		count.low.into_usize()
 	}
 
 	mut method& arguments(list: usize, scope: usize) -> usize {
@@ -3974,21 +3998,13 @@ impl Evaluator {
 
 	mut method& repeat(repeat: Repeat, scope: usize) -> Value {
 		let value = self.eval(repeat.value, scope);
-		let count = self.integer(repeat.count, scope);
+		let count = self.count(repeat.count, scope);
 		let start = self.values.len;
-		if count.high == 0 && count.low <= usize::MAX as u64 {
-			self.values.reserve(count.low.into_usize());
-			for i in 0..count.low.into_usize() {
-				self.values.push(value);
-			}
-			return Value::list(start, self.values.len - start);
-		}
-		let index: Integer128 = 0;
-		while index < count {
+		self.values.reserve(count);
+		for i in 0..count {
 			self.values.push(value);
-			index = index + 1;
 		}
-		Value::list(start, self.values.len - start)
+		Value::list(start, count)
 	}
 
 	mut method& implementing(id: usize, traits: usize) {
@@ -4103,10 +4119,31 @@ impl Evaluator {
 		value
 	}
 
+	mut method& hollow(call: Call, scope: usize) -> usize {
+		let target = *self.tree.nodes.try_index(call.callee).unwrap();
+		if target.kind != PATH
+			|| Access::of(&target).name != "uninit"
+			|| self.tree.count(call.arguments) != 0
+		{
+			return 0;
+		}
+		let base = self.eval(Access::of(&target).base, scope);
+		if base.kind == Value::TYPE
+			&& self.types.all.try_index(base.id()).unwrap().kind == TypeInfo::SHAPE
+		{
+			base.id()
+		} else {
+			0
+		}
+	}
+
 	mut method& called(call: Call, scope: usize, at: usize) -> Value {
 		let target = *self.tree.nodes.try_index(call.callee).unwrap();
 		if target.kind == FIELD {
 			return self.method(Access::of(&target), call.arguments, scope, at);
+		}
+		if self.hollow(call, scope) != 0 {
+			return self.actual(at);
 		}
 		let callee = self.eval(call.callee, scope);
 		if callee.kind == Value::BUILTIN {
@@ -4754,6 +4791,11 @@ impl Evaluator {
 			return self.error(at, "`{self.types.show(ty)}` is not a struct");
 		}
 		let chosen = self.initializers(ty, literal.fields, at);
+		if self.tree.count(literal.fields)
+			!= self.tree.count(self.types.all.try_index(ty).unwrap().body)
+		{
+			return self.actual(at);
+		}
 		let start = self.values.len;
 		for i in chosen..self.chosen.len {
 			self.values.push(Value::unit());
@@ -4792,7 +4834,8 @@ impl Evaluator {
 		}
 		let body = self.types.all.try_index(ty).unwrap().body;
 		for field in 0..self.tree.count(body) {
-			if !self.is_chosen(base, field) {
+			let ty = self.types.field(self.fields(ty, at), field).ty;
+			if !self.is_chosen(base, field) && self.types.spare(ty) == 0 {
 				self.fail(at, "the field `{self.binding(body, field).name}` is missing");
 			}
 		}
@@ -4841,9 +4884,9 @@ impl Evaluator {
 			if argument.name == "float" {
 				float = self.eval(argument.value, scope).truth();
 			} else if argument.name == "size" {
-				size = self.integer(argument.value, scope).low.into_usize();
+				size = self.count(argument.value, scope);
 			} else if argument.name == "alignment" {
-				alignment = self.integer(argument.value, scope).low.into_usize();
+				alignment = self.count(argument.value, scope);
 			} else {
 				self.error(at, "`make_type` takes `size:`, `alignment:` and `float:`");
 			}

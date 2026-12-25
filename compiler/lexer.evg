@@ -125,7 +125,14 @@ impl Lexer {
 			if digit >= radix {
 				self.fail(from, "`{digits}` is not a number");
 			}
-			value = value * Integer128::from(radix) + Integer128::from(digit);
+			let next = value.checked_mul(Integer128::from(radix));
+			if next.is_some() {
+				next = next.unwrap().checked_add(Integer128::from(digit));
+			}
+			if next.is_none() {
+				self.fail(from, "`{digits}` does not fit: {Integer128::RANGE}");
+			}
+			value = next.unwrap();
 		}
 		self.tokens.push(Token::numeral(self.start + from, value));
 	}

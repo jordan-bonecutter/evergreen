@@ -1778,7 +1778,7 @@ impl Verifier {
 		if self.borrows.spilled.len == 0 {
 			return;
 		}
-		self.wiped.push(Wipe { region: FAR, from: 0, to: FAR });
+		self.wiped.push(Wipe { region: FAR, from: 0, to: FAR, aimed: false });
 		let last: usize = FAR;
 		let hit = false;
 		let kept: usize = 0;
@@ -2082,7 +2082,7 @@ impl Verifier {
 	}
 
 	mut method& forget(region: usize, from: usize, to: usize) {
-		self.wiped.push(Wipe { region: region, from: from, to: to });
+		self.wiped.push(Wipe { region: region, from: from, to: to, aimed: false });
 		self.unsettle(region, from, to);
 		let held = self.exposed.try_index(region).unwrap().held;
 		let left = held;
@@ -2334,9 +2334,13 @@ impl Verifier {
 			return;
 		}
 		let top = self.forks.len - 1;
+		let item = self.exposed.try_index(cell.region).unwrap().origin.of != 0;
 		for i in self.forks[top].wiped..self.wiped.len {
 			let wipe = *self.wiped.try_index(i).unwrap();
-			if cell.within(wipe.region, wipe.from, wipe.to) || self.rippled(wipe, cell) {
+			let pointed = wipe.aimed && cell.kind == Cell::VALUE && item;
+			if !pointed
+				&& (cell.within(wipe.region, wipe.from, wipe.to) || self.rippled(wipe, cell))
+			{
 				return;
 			}
 		}
@@ -2779,7 +2783,7 @@ impl Verifier {
 
 	mut method& suppose(spot: Spot, ty: usize, field: usize, term: usize) {
 		let size = self.extent(ty);
-		self.wiped.push(Wipe { region: spot.region, from: spot.offset, to: spot.offset + size });
+		self.wiped.push(Wipe { region: spot.region, from: spot.offset, to: spot.offset + size, aimed: false });
 		self.unsettle(spot.region, spot.offset, spot.offset + size);
 		self.echo(spot.region, spot.offset, spot.offset + size);
 		let at = self.find(spot, size, Cell::IDEAL + field);
@@ -3363,6 +3367,7 @@ impl Verifier {
 					region: cell.region,
 					from: cell.offset,
 					to: cell.offset + cell.size,
+					aimed: false,
 				});
 				self.unsettle(cell.region, 0, FAR);
 			} else {
@@ -3420,7 +3425,9 @@ impl Verifier {
 			} else {
 				Option(Cell)::None()
 			};
+			let wiped = self.wiped.len;
 			self.forget(whole.region, whole.offset, whole.offset + self.reach(inst.ty));
+			self.wiped.try_index(wiped).unwrap().aimed = true;
 			if tags.is_some() {
 				self.remember(tags.unwrap());
 			}

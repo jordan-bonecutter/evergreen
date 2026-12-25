@@ -7,8 +7,8 @@ them in Evergreen code, and the compiler runs that code at compile time.
 
 Ideal code runs in the compiler. Actual code runs in the program.
 
-Ideal values: `Integer` (unbounded), `Boolean`, `Byte`, `list(T)`, structs,
-types and functions. A string literal is a `list(Byte)`. Ideal values are
+Ideal values: `Integer` (from `-(2^127 - 1)` to `2^127 - 1`; past that is a
+compile error), `Boolean`, `Byte`, `list(T)`, structs, types and functions. A string literal is a `list(Byte)`. Ideal values are
 immutable and are never borrowed.
 
 An `ideal fn` takes ideal arguments and returns an ideal value, which may be a
@@ -215,7 +215,7 @@ each(fn(value: usize) { seen.push(value); total += value; }, 5);
 | `owned(T)` | a pointer that owns what it points at |
 | `shared(T)` | one of several pointers that own it together |
 | `array_head(T, n: ideal E)` | the first of `E` `T`s; only useful behind a pointer |
-| `array(T, n)` | `n` `T`s in place |
+| `array(T, n)` | `n` `T`s in place; a type, and the locals of one function, are smaller than 2 GiB |
 | `shape(T)` | storage with `T`'s size and alignment and no promise about its bytes; see below |
 | `()`, `never` | nothing; no value at all |
 
@@ -275,13 +275,16 @@ tuple, as in `fn first<A, B>(both: (A, B)) -> A`. A member is a `&const T` or
 a `&mut T`, never a `&T`. Tuples are values at runtime only:
 ideal code has tuple types, not tuples.
 
+`let x: usize;` declares a variable without a value. It is used, lent or read in
+a `fact` only where every path has assigned it (`` `x` is used before it holds a
+value ``), and the first assignment gives all of it, not one field.
+
 `shape(T)` is what a place is before it holds a `T` and after its `T` has
 left: the same bytes, nothing known of them. It has no facts, no members and
 no drop, `shape(shape(T))` is `shape(T)`, and it is not `()`, which is
 nothing at all and has no size. Nothing reads a `shape(T)` as a `T` (`` a
 `shape(u64)` promises nothing about its bytes, so it is not read as a `u64` ``).
-Written where a value is wanted, `shape(T)` is one, and storing it stores
-nothing. A `T` that needs no drop becomes one freely, `x as shape(T)`; one
+`shape(T)::uninit()` is one, and storing it stores nothing. A `T` that needs no drop becomes one freely, `x as shape(T)`; one
 that needs a drop does not (`` a `Loud` needs its drop before its place is a
 `shape(Loud)` ``).
 
@@ -289,7 +292,9 @@ Storage that may hold a `T` is `T | shape(T)`, the size of a `T`. `T | ()`
 is still a union: a `T` or nothing, as in `() | owned(...)` for a pointer
 that may be absent. A tagged value is a struct of a union and a
 tag, and a pattern writes it for you (`std::option::Option` is `pattern {
-Some(T), None }`):
+Some(T), None }`). A struct literal may leave out a field that may be a
+`shape`, `Slot { full: false }`, and it is one; a field of any other type is
+always given. A pattern in use:
 
 ```evg
 type Shape = pattern { Circle(usize), Square(usize), Empty };
@@ -380,7 +385,9 @@ operators, methods or traits (`impl Unlocked { }` gives it its own).
 `Unlocked(n)` makes one from its base and proves the `where`; a `String` given
 to `Name(text)` moves in. A literal where an `Unlocked` is wanted is the base's
 literal, proven the same way: `let state: Unlocked = 1;`. Nothing else makes
-one: no `as`, no cast of a reference, of bytes or of owned memory.
+one: no `as`, no cast of a reference, of bytes or of owned memory. A generic
+refinement, `type Few<T> = Vec<T> where self.len != 0;`, has a `where` that says
+`self`; one that does not is a bound on its parameters.
 
 Reading one changes nothing. Over a number, `state.into_u8()` gives the base and
 `state.into_usize()` any other number the `where` proves it fits. Over any base,
@@ -475,15 +482,18 @@ hold what. This is `Vec`:
 data: () | owned(array_head(T | shape(T), n: ideal self.capacity));
 ...
 fact initialized_up_to_length = forall(i: Integer) where 0 <= i && i < self.capacity {
-    typeof(self.data[i]) == T <=> i < self.len
+    (i < self.len => typeof(self.data[i]) == T)
+        && (needs_drop(T) && self.len <= i => typeof(self.data[i]) != T)
 };
 ```
 
-Items below `len` hold a `T` and the rest are `shape(T)`, which is what lets
-`push` store into one. `run[low..high] = shape(T)` makes every item of the
-run a `shape(T)` and stores nothing; it proves no item holds a `T` that
-needs a drop, so `clear` and `truncate` of items that need none are that
-line and the new length, and items that need one are popped.
+Items below `len` hold a `T`. Nothing is said of the rest, since nothing reads
+them, unless a `T` needs a drop: then none is left there, which is what lets
+`push` store into one. So `self.len = len` is all of `truncate` where items need
+no drop, and items that need one are popped. A reference to an item past the new
+length still reads it until `push` stores there, which ends it.
+`run[low..high] = shape(T)::uninit()` makes every item of a run a `shape(T)` and
+stores nothing; it proves no item holds a `T` that needs a drop.
 
 `self.data[at] as T` and `&self.data[at] as &T` are then obligations the
 `forall` meets at `i == at`. `&mut place as &mut T` is checked the same
@@ -513,15 +523,12 @@ update self.initialized_up_to_length with {
     self.len == old(self.len) - 1;
 } by {
     self.len -= 1;
-    let value = self.data[self.len] as T;
-    self.data[self.len] = shape(T);
-    Option(T)::Some(value)
+    Option(T)::Some(self.data[self.len] as T)
 }
 ```
 
-A union of plain members is copied and keeps its tag, so `pop` writes the
-`shape(T)` itself. The write makes no code, and it ends every reference to
-the item.
+A union of plain members is copied and keeps its tag. `place = shape(T)::uninit()`
+changes the tag; it makes no code, and it ends every reference to the item.
 
 A union cannot go out of scope while one of its members needs a drop: at
 its scope's end, an overwrite, a `return` or as a temporary it is an error
@@ -543,11 +550,11 @@ drops nothing, so it must prove the place holds no member that needs a drop
 through a reference drops nothing`): move the old value out first, as
 `Vec::pop` does, or know the place is a `shape(T)`, as `Vec::push` does. So a
 `T` that needs a drop never becomes a `shape(T)` without it, and one that
-needs none does with `place = shape(T)`. For an
+needs none does with `place = shape(T)::uninit()`. For an
 unknown `T` the proof is asked only if `needs_drop(T)`. A store into the
 function's own locals is not asked for it (board Q54), and
 `std::mem::forget` is that and no more: it widens the value to `T | shape(T)`,
-stores `shape(T)` through a reference to it and says `as shape(T)`.
+stores `shape(T)::uninit()` through a reference to it and says `as shape(T)`.
 
 A `&mut` slice lent to a call forgets the items inside it and no others. The
 callee's `ensures` says what they hold afterwards:

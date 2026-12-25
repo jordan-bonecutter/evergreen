@@ -37,7 +37,6 @@ fn append_pair(bytes: &mut Vec(u8), pair: u16, count: usize)
 	let kept = bytes.len + count.min(2);
 	update bytes.initialized_up_to_length with {} by {
 		*(&mut bytes.data[bytes.len..bytes.len + 2] as &mut (u16 | shape(u16))) = pair;
-		bytes.data[kept..kept + 2] = shape(u8);
 		bytes.len = kept;
 	}
 }
@@ -48,7 +47,6 @@ fn append_word(bytes: &mut Vec(u8), word: u64, count: usize)
 	let kept = bytes.len + count.min(8);
 	update bytes.initialized_up_to_length with {} by {
 		*(&mut bytes.data[bytes.len..bytes.len + 8] as &mut (u64 | shape(u64))) = word;
-		bytes.data[kept..kept + 8] = shape(u8);
 		bytes.len = kept;
 	}
 }
@@ -76,20 +74,18 @@ fn copy_words(
 	distance: usize,
 )
 	where 8 <= distance && distance <= to && to <= end && end + 16 <= n
-	where forall(i: Integer) where 0 <= i && i < n { typeof(data[i]) == u8 <=> i < to }
-	ensures forall(i: Integer) where 0 <= i && i < n { typeof(data[i]) == u8 <=> i < end }
+	where forall(i: Integer) where 0 <= i && i < n { i < to => typeof(data[i]) == u8 }
+	ensures forall(i: Integer) where 0 <= i && i < n { i < end => typeof(data[i]) == u8 }
 {
 	let from = to - distance;
 	fact behind = from + distance == to && to < end + 8;
 	fact copied = forall(i: Integer) where 0 <= i && i < to { typeof(data[i]) == u8 };
-	fact ahead = forall(i: Integer) where end + 8 <= i && i < n { typeof(data[i]) != u8 };
 	while to < end {
 		*(&mut data[to..to + 8] as &mut (u64 | shape(u64))) = *(&data[from..from + 8] as &const (u64
 			| shape(u64))) as u64;
 		to += 8;
 		from += 8;
 	}
-	data[end..end + 8] = shape(u8);
 }
 
 fn fill_words(
@@ -101,16 +97,14 @@ fn fill_words(
 	step: usize,
 )
 	where 1 <= step && step <= 8 && to <= end && end + 16 <= n
-	where forall(i: Integer) where 0 <= i && i < n { typeof(data[i]) == u8 <=> i < to }
-	ensures forall(i: Integer) where 0 <= i && i < n { typeof(data[i]) == u8 <=> i < end }
+	where forall(i: Integer) where 0 <= i && i < n { i < to => typeof(data[i]) == u8 }
+	ensures forall(i: Integer) where 0 <= i && i < n { i < end => typeof(data[i]) == u8 }
 {
 	fact filled = forall(i: Integer) where 0 <= i && i < to { typeof(data[i]) == u8 };
-	fact ahead = forall(i: Integer) where end + 8 <= i && i < n { typeof(data[i]) != u8 };
 	while to < end {
 		*(&mut data[to..to + 8] as &mut (u64 | shape(u64))) = word;
 		to += step;
 	}
-	data[end..end + 8] = shape(u8);
 }
 
 fn repeat_last(bytes: &mut Vec(u8), run: usize, distance: usize)
@@ -160,15 +154,15 @@ fn copy_step(
 	distance: usize,
 )
 	where count <= 2 && run <= 32 && NEAR <= distance && distance <= start && start + 66 <= n
-	where forall(i: Integer) where 0 <= i && i < n { typeof(data[i]) == u8 <=> i < start }
+	where forall(i: Integer) where 0 <= i && i < n { i < start => typeof(data[i]) == u8 }
 	ensures forall(i: Integer) where 0 <= i && i < n {
-		typeof(data[i]) == u8 <=> i < start + count + run
+		i < start + count + run => typeof(data[i]) == u8
 	}
 {
 	let to = start + count;
 	*(&mut data[start..start + 2] as &mut (u16 | shape(u16))) = pair;
 	fact paired = forall(i: Integer) where 0 <= i && i < n {
-		typeof(data[i]) == u8 <=> i < start + 2
+		i < start + 2 => typeof(data[i]) == u8
 	};
 	*(&mut data[to..to + 32] as &mut (array(u64, 4) | shape(array(u64, 4)))) = *(&data[to
 		- distance..to - distance + 32] as &const (array(u64, 4) | shape(array(u64, 4)))) as array(
@@ -176,9 +170,8 @@ fn copy_step(
 		4,
 	);
 	fact copied = forall(i: Integer) where 0 <= i && i < n {
-		typeof(data[i]) == u8 <=> i < to + 32
+		i < to + 32 => typeof(data[i]) == u8
 	};
-	data[to + run..to + run + 32] = shape(u8);
 }
 
 fn append_step(bytes: &mut Vec(u8), pair: u16, count: usize, run: usize, distance: usize)

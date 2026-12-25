@@ -608,12 +608,18 @@ module.exports = grammar({
     tuple_pattern: ($) => seq('(', sepTrailing($.identifier, ','), ')'),
 
     // `let (a, b) = pair;` takes a tuple apart; the names are not nested.
+    // `let x: usize;` has no value until it is assigned.
     let_declaration: ($) => seq(
       'let',
       field('name', choice($.identifier, $.tuple_pattern)),
-      optional(seq(':', field('type', $._expression))),
-      '=',
-      field('value', $._expression),
+      choice(
+        seq(':', field('type', $._expression)),
+        seq(
+          optional(seq(':', field('type', $._expression))),
+          '=',
+          field('value', $._expression),
+        ),
+      ),
       ';',
     ),
 

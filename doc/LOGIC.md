@@ -108,7 +108,7 @@ You rarely ask for a proof yourself. Obligations show up on their own:
 | `x + y` on `f64` | nothing: the result is defined, even when it is infinity or NaN, and unknown to the solver |
 | `data[i]` | `i` is in bounds and the plane is alive |
 | `*slot = x` where `*slot` is a union | the place holds no member that needs a drop (not asked of the function's own locals) |
-| `run[low..high] = shape(T)` | the bounds, and no item of the run holds a member that needs a drop |
+| `run[low..high] = shape(T)::uninit()` | the bounds, and no item of the run holds a member that needs a drop |
 | a `while` loop | the facts stated before it still hold after the body |
 | `update f with {...} by {...}` | `f` holds again after the `by` block |
 
@@ -253,7 +253,8 @@ ensures (T::MIN <= a + b && a + b <= T::MAX) => result == a + b
 
 So you get the sum only once the solver knows it fits. If it might not fit,
 `result` is just some `usize`, and any fact that needed the sum fails. Inside
-a proposition all arithmetic is exact integer math. When a proof fails and
+a proposition all arithmetic is exact integer math: a step whose numbers pass
+the solver's 63 bits is left out, so it proves less, never something false. When a proof fails and
 would succeed were such a sum known to fit, the error names it: ``the operation at
 …:4:10 may not fit in `usize`, and then nothing is known of its result``. So
 `if x + 2 > len { return false; }` does not give `ensures result => x + 2 <=
@@ -929,9 +930,9 @@ aligned more strictly than `T` the machine must say `machine::has::UNALIGNED`.
 Over items that may be empty, `&mut array_head(T | shape(T)) as &mut (W | shape(W))`: the
 view holds a `W` exactly when every item beneath holds a `T`. Reading it
 `as W` therefore proves all of them initialised; writing a `W` makes them all
-`T`, and writing `shape(W)` makes them all `shape(T)` and stores nothing.
-`run[low..high] = shape(T)` does the same for a run of any length, which is
-how a `Vec` gives back the bytes a wide store wrote past its new length.
+`T`, and writing `shape(W)::uninit()` makes them all `shape(T)` and stores nothing.
+`run[low..high] = shape(T)::uninit()` does the same for a run of any
+length.
 
 Why it is sound: every bit pattern is a `T` and a `W`, the bytes are inside
 one array and all initialised when read, and a wide write is a write to the

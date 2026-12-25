@@ -722,8 +722,14 @@ impl Parser {
 		while self.is("where") {
 			let clause = self.at;
 			self.at += 1;
-			let rest = self.lifted(self.bare(), &names, &mut same);
+			let first = self.tree.nodes.len;
+			let stated = self.bare();
 			self.marks.mark(marks::CLAUSE, clause, self.at, 0);
+			if self.selves(first) {
+				value = self.confined(value, stated, at);
+				continue;
+			}
+			let rest = self.lifted(stated, &names, &mut same);
 			if rest != NONE {
 				same.push(rest);
 			}
@@ -914,6 +920,19 @@ impl Parser {
 			kind: CALL,
 			at: at,
 			payload: Call { callee: self.tree.named(name, at), arguments: self.tree.list(&asked) },
+		})
+	}
+
+	mut method& unset(shape: usize, at: usize) -> usize {
+		let made = self.tree.add(Node {
+			kind: PATH,
+			at: at,
+			payload: Access { base: shape, name: "uninit" },
+		});
+		self.tree.add(Node {
+			kind: CALL,
+			at: at,
+			payload: Call { callee: made, arguments: Tree::EMPTY },
 		})
 	}
 
@@ -1115,7 +1134,7 @@ impl Parser {
 			let carried = *payloads.try_index(i).unwrap();
 			let active = self.tagged(tag, i, pair, true, here);
 			let parameters = Vec(usize)::new();
-			let given = empty;
+			let given = if held == NONE { empty } else { self.unset(empty, here) };
 			let take: usize = NONE;
 			let get: usize = NONE;
 			if carried != NONE {
@@ -1525,7 +1544,7 @@ impl Parser {
 			});
 		}
 		if self.eat("type") || self.eat("const") {
-			return self.tree.add(Node { kind: CONST, at: at, payload: self.binding() });
+			return self.tree.add(Node { kind: CONST, at: at, payload: self.binding(false) });
 		}
 		if self.eat("#") {
 			self.expect("[");
@@ -1563,11 +1582,15 @@ impl Parser {
 		let clause = self.at;
 		self.at += 1;
 		let first = self.tree.nodes.len;
-		let facts = Vec(usize)::new();
 		let value = self.expression();
 		self.marks.mark(marks::CLAUSE, clause, self.at, 0);
 		self.marks.mark(marks::CLAUSES, clause, self.at, 0);
-		facts.push(self.tree.stated("", value, at));
+		self.selves(first);
+		self.confined(base, value, at)
+	}
+
+	mut method& selves(first: usize) -> bool {
+		let named = false;
 		for i in first..self.tree.nodes.len {
 			let found = *self.tree.nodes.try_index(i).unwrap();
 			if found.kind == NAME && Named::of(&found).name == "self" {
@@ -1577,8 +1600,15 @@ impl Parser {
 					at: found.at,
 					payload: Access { base: whole, name: "" },
 				};
+				named = true;
 			}
 		}
+		named
+	}
+
+	mut method& confined(base: usize, value: usize, at: usize) -> usize {
+		let facts = Vec(usize)::new();
+		facts.push(self.tree.stated("", value, at));
 		let fields = Vec(usize)::new();
 		fields.push(self.tree.bound("", base, at));
 		let field_list = self.tree.list(&fields);
@@ -1666,13 +1696,19 @@ impl Parser {
 		self.tree.add(Node { kind: USE, at: at, payload: Use { path: path, glob: glob } })
 	}
 
-	mut method& binding() -> Let {
+	mut method& binding(unset: bool) -> Let {
 		let word = self.word();
-		self.bound(word.text, word.symbol.code)
+		self.bound(word.text, word.symbol.code, unset)
 	}
 
-	mut method& bound(name: str, code: u64) -> Let {
+	mut method& bound(name: str, code: u64, unset: bool) -> Let {
 		let annotation: usize = if self.eat(":") { self.expression() } else { NONE };
+		if unset && annotation != NONE && self.is(";") {
+			let at = self.position();
+			self.at += 1;
+			let value = self.unset(self.asked("core::shape", annotation, at), at);
+			return Let { name: name, annotation: annotation, value: value, code: code };
+		}
 		self.expect("=");
 		let value = self.defined();
 		self.expect(";");
@@ -2137,7 +2173,7 @@ impl Parser {
 			if self.eat("(") {
 				return self.unpack(at);
 			}
-			return self.tree.add(Node { kind: LET, at: at, payload: self.binding() });
+			return self.tree.add(Node { kind: LET, at: at, payload: self.binding(true) });
 		}
 		if symbol == "while" {
 			self.at += 1;
@@ -2192,7 +2228,7 @@ impl Parser {
 			}
 		}
 		self.marks.mark(marks::TUPLE, open, self.at, 0);
-		let whole = self.tree.add(Node { kind: LET, at: at, payload: self.bound("", 0) });
+		let whole = self.tree.add(Node { kind: LET, at: at, payload: self.bound("", 0, false) });
 		let tuple = self.tree.add(Node {
 			kind: NAME,
 			at: self.position(),
