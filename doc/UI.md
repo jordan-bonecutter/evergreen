@@ -362,6 +362,7 @@ and scissors offset to it, and touches taken back into it.
 | `work() -> Option(W)` | work an update started; asked after every update until none, each run to its message |
 | `listens() -> Vec<isize>` | descriptors the model listens to, asked after every update |
 | `heard(descriptor)` | one of them is readable; an update with no message |
+| `destroyed()` | once, when the activity is destroyed, after the looper stops listening to its descriptors: undo what `created` set up (unregister, unbind, close) |
 
 Work runs in a `std::async::driven::Driven`: an `Executor` over an `Epoll`
 with a timer descriptor kept armed for its earliest deadline, so the whole of
