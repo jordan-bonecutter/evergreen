@@ -1,4 +1,5 @@
 export async function run(program, root, host = globalThis) {
+    const svg = 'http://www.w3.org/2000/svg';
     const document = root.ownerDocument;
     const nodes = new Map([[0, root]]);
     const ids = new WeakMap([[root, 0]]);
@@ -35,7 +36,8 @@ export async function run(program, root, host = globalThis) {
             return len;
         },
         create(id, tag, len) {
-            const node = document.createElement(text(tag, len));
+            const name = text(tag, len);
+            const node = name === 'svg' || name === 'path' ? document.createElementNS(svg, name) : document.createElement(name);
             nodes.set(id, node);
             ids.set(node, id);
         },
@@ -47,7 +49,7 @@ export async function run(program, root, host = globalThis) {
         set_attribute(id, name, name_len, at, len) {
             const node = nodes.get(id);
             const key = text(name, name_len);
-            if (!(key in node)) return node.setAttribute(key, text(at, len));
+            if (node.namespaceURI === svg || !(key in node)) return node.setAttribute(key, text(at, len));
             const value = typeof node[key] === 'boolean' || text(at, len);
             if (node[key] !== value) node[key] = value;
         },

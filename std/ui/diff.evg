@@ -1,17 +1,60 @@
 use platform::dom::*;
 use std::map::HashMap;
+use std::ui::icon::Icon;
 use std::ui::node::Node;
 use std::ui::style::Style;
+use std::ui::style::written;
 
 fn build<M: Copy>(node: &mut Node<M>, made: &mut usize) -> usize {
     *made += 1;
     let id = *made;
     node.id = Option<usize>::some(id);
     create_alone(id, node);
+    if node.icon is Some {
+        vector(id, node.icon.get(), made);
+    }
     for i in 0..node.children.len {
         insert(id, build(&mut node.children[i], made), 0);
     }
     id
+}
+
+fn element(parent: usize, tag: str, made: &mut usize) -> usize {
+    *made += 1;
+    create(*made, tag.data, tag.len);
+    insert(parent, *made, 0);
+    *made
+}
+
+fn vector(parent: usize, icon: &Icon, made: &mut usize) {
+    let svg = element(parent, "svg", made);
+    let view = String::new();
+    written(&mut view, -icon.x);
+    view.push(' ');
+    written(&mut view, -icon.y);
+    view.push(' ');
+    written(&mut view, icon.view);
+    view.push(' ');
+    written(&mut view, icon.view);
+    attribute(svg, "viewBox", view.as_str());
+    attribute(svg, "width", "1em");
+    attribute(svg, "height", "1em");
+    attribute(svg, "fill", "currentColor");
+    attribute(svg, "style", "display:block");
+    if icon.fill.len > 0 {
+        attribute(element(svg, "path", made), "d", icon.fill);
+    }
+    if icon.line.len > 0 {
+        let width = String::new();
+        written(&mut width, icon.stroke);
+        let path = element(svg, "path", made);
+        attribute(path, "fill", "none");
+        attribute(path, "stroke", "currentColor");
+        attribute(path, "stroke-linecap", "round");
+        attribute(path, "stroke-linejoin", "round");
+        attribute(path, "stroke-width", width.as_str());
+        attribute(path, "d", icon.line);
+    }
 }
 
 fn create_alone<M: Copy>(id: usize, node: &Node<M>) {
@@ -64,9 +107,12 @@ fn write_text(id: usize, text: &String) {
     set_text(id, bytes.data, bytes.len);
 }
 
-fn write_attribute(id: usize, attribute: &(str, String)) {
-    let value = attribute.1.as_str();
-    set_attribute(id, attribute.0.data, attribute.0.len, value.data, value.len);
+fn attribute(id: usize, name: str, value: str) {
+    set_attribute(id, name.data, name.len, value.data, value.len);
+}
+
+fn write_attribute(id: usize, pair: &(str, String)) {
+    attribute(id, pair.0, pair.1.as_str());
 }
 
 fn css(style: Option<Style>) -> String {
