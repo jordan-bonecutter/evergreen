@@ -32,23 +32,23 @@ fn deepest<M: Copy, F: Call<On, bool>>(targets: &Vec<Target<M>>, wanted: F) -> O
 	while at > 0 {
 		at -= 1;
 		if wanted.call(targets[at].on) {
-			return Option<Target<M>>::some(targets[at]);
+			return Option<Target<M>>::Some(targets[at]);
 		}
 	}
-	Option<Target<M>>::none()
+	Option<Target<M>>::None()
 }
 
 fn held<M: Copy>(targets: &Vec<Target<M>>, at: Instant) -> Option<(Instant, Target<M>)> {
 	let hold = deepest(targets, fn(on: On) -> bool { on is Hold });
 	if hold is None {
-		return Option<(Instant, Target<M>)>::none();
+		return Option<(Instant, Target<M>)>::None();
 	}
 	let target = hold.unwrap();
 	let after = target.on.held();
 	if after is None {
-		return Option<(Instant, Target<M>)>::none();
+		return Option<(Instant, Target<M>)>::None();
 	}
-	Option<(Instant, Target<M>)>::some((at.add(after.unwrap().into_nanos()), target))
+	Option<(Instant, Target<M>)>::Some((at.add(after.unwrap().into_nanos()), target))
 }
 
 impl<M> Press<M> {
@@ -57,7 +57,7 @@ impl<M> Press<M> {
 		self.dragging.map(fn(target: Target<M>) -> (M, Event) {
 			target.told(
 				"drag",
-				Option<Drag>::some(Drag {
+				Option<Drag>::Some(Drag {
 					phase: phase,
 					x: (x - target.left) / target.scale_x,
 					y: (y - target.top) / target.scale_y,
@@ -75,7 +75,7 @@ impl<M> Press<M> {
 
 impl<M> Gestures<M> {
 	fn new() -> Self {
-		Self { pressed: 0, press: Option<Press<M>>::none(), spoilt: false }
+		Self { pressed: 0, press: Option<Press<M>>::None(), spoilt: false }
 	}
 
 	method& presses(pointer: usize) -> bool ensures result => self.press is Some {
@@ -84,9 +84,9 @@ impl<M> Gestures<M> {
 
 	method& deadline() -> Option<Instant> {
 		if self.press is None || self.press.get().hold is None {
-			return Option<Instant>::none();
+			return Option<Instant>::None();
 		}
-		Option<Instant>::some(self.press.get().hold.get().0)
+		Option<Instant>::Some(self.press.get().hold.get().0)
 	}
 
 	method& moving() -> bool {
@@ -96,7 +96,7 @@ impl<M> Gestures<M> {
 	mut method& press(pointer: usize, x: f32, y: f32, at: Instant, targets: Vec<Target<M>>) {
 		self.another();
 		self.spoilt = false;
-		self.press = Option<Press<M>>::some(Press<M> {
+		self.press = Option<Press<M>>::Some(Press<M> {
 			pointer: pointer,
 			from_x: x,
 			from_y: y,
@@ -104,7 +104,7 @@ impl<M> Gestures<M> {
 			y: y,
 			hold: held(&targets, at),
 			targets: targets,
-			dragging: Option<Target<M>>::none(),
+			dragging: Option<Target<M>>::None(),
 			moved: false,
 		});
 	}
@@ -119,20 +119,20 @@ impl<M> Gestures<M> {
 
 	mut method& move(pointer: usize, x: f32, y: f32) -> Option<(M, Event)> {
 		if !self.presses(pointer) {
-			return Option<(M, Event)>::none();
+			return Option<(M, Event)>::None();
 		}
 		let press = self.press.get();
 		press.x = x;
 		press.y = y;
 		if press.dragging is Some {
 			press.moved = true;
-			return Option<(M, Event)>::none();
+			return Option<(M, Event)>::None();
 		}
 		if self.spoilt || !press.slipped(x, y) {
-			return Option<(M, Event)>::none();
+			return Option<(M, Event)>::None();
 		}
 		self.spoilt = true;
-		press.hold = Option<(Instant, Target<M>)>::none();
+		press.hold = Option<(Instant, Target<M>)>::None();
 		let axis = if (x - press.from_x).abs() > (y - press.from_y).abs() {
 			Axis::Row()
 		} else {
@@ -144,7 +144,7 @@ impl<M> Gestures<M> {
 
 	mut method& frame() -> Option<(M, Event)> {
 		if self.press is None || !self.press.get().moved {
-			return Option<(M, Event)>::none();
+			return Option<(M, Event)>::None();
 		}
 		let press = self.press.get();
 		press.moved = false;
@@ -154,24 +154,24 @@ impl<M> Gestures<M> {
 	mut method& tick(now: Instant) -> Option<(M, Event)> {
 		let due = self.deadline();
 		if due is None || now < due.unwrap() {
-			return Option<(M, Event)>::none();
+			return Option<(M, Event)>::None();
 		}
 		self.hold()
 	}
 
 	mut method& hold() -> Option<(M, Event)> {
 		if self.press is None || self.press.get().hold is None {
-			return Option<(M, Event)>::none();
+			return Option<(M, Event)>::None();
 		}
 		self.spoilt = true;
 		let (due, target) = self.press.get().hold.take();
-		Option<(M, Event)>::some(target.told("hold", Option<Drag>::none()))
+		Option<(M, Event)>::Some(target.told("hold", Option<Drag>::None()))
 	}
 
 	mut method& lift(pointer: usize, x: f32, y: f32) -> Option<(M, Event)> {
 		self.release();
 		if !self.presses(pointer) {
-			return Option<(M, Event)>::none();
+			return Option<(M, Event)>::None();
 		}
 		let press = self.press.take();
 		press.x = x;
@@ -181,19 +181,19 @@ impl<M> Gestures<M> {
 		}
 		if self.spoilt || press.slipped(x, y) {
 			self.spoilt = true;
-			return Option<(M, Event)>::none();
+			return Option<(M, Event)>::None();
 		}
 		deepest(&press.targets, fn(on: On) -> bool { on is Click }).map(fn(target: Target<M>) -> (
 			M,
 			Event,
-		) { target.told("click", Option<Drag>::none()) })
+		) { target.told("click", Option<Drag>::None()) })
 	}
 
 	mut method& cancel(pointer: usize) -> Option<(M, Event)> {
 		let ours = self.presses(pointer);
 		self.release();
 		if !ours {
-			return Option<(M, Event)>::none();
+			return Option<(M, Event)>::None();
 		}
 		self.end()
 	}
@@ -211,7 +211,7 @@ impl<M> Gestures<M> {
 
 	mut method& end() -> Option<(M, Event)> {
 		if self.press is None {
-			return Option<(M, Event)>::none();
+			return Option<(M, Event)>::None();
 		}
 		self.spoilt = true;
 		self.press.take().dragged(Phase::Cancelled())

@@ -286,9 +286,8 @@ Some` where they borrowed the field.
 | `std/result.evg` | 104 | 83: `type Result<T, E> = pattern { Ok(T), Err(E) };` |
 | every `.present`, `.ok` and `.value as T` on one, about 520 lines | | `is Some`, `is Ok`, `(result as Some)` |
 
-`Option<T>::some` and `none`, `Result::ok` and `err` are the variants'
-`make` under their old names (`const some = Self::Some;`), so both
-spellings are one function. The layout is what it was: `size_of(Option<u64>)`
+`Option<T>::Some(x)` and `Result<T, E>::Err(e)` are the variants' `make`.
+The layout is what it was: `size_of(Option<u64>)`
 is 16, and no payload has a niche.
 
 The members of `Option` and `Result` read their own open field

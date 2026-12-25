@@ -113,7 +113,7 @@
   function: (field_expression
     field: (field_identifier) @function.method.call))
 
-; `swapped<usize>(x)`, `Result<T, E>::ok(x)`, `good.replaced<u8>(7)`.
+; `swapped<usize>(x)`, `Result<T, E>::Ok(x)`, `good.replaced<u8>(7)`.
 (call_expression
   function: (generic_expression
     function: (identifier) @function.call))

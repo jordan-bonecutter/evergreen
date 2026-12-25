@@ -21,21 +21,21 @@ fn index_of(frame: &Frame, id: u8) -> Option(usize)
 {
 	for at in 0..frame.components.len {
 		if frame.components[at].id == id {
-			return Option(usize)::some(at);
+			return Option(usize)::Some(at);
 		}
 	}
-	Option(usize)::none()
+	Option(usize)::None()
 }
 
 impl Scan {
 	fn parse(data: str, frame: &Frame, tables: &Tables, progressive: bool) -> Result<Scan, Error> {
 		if data.len < 4 {
-			return Result<Scan, Error>::err(Error::HEADER);
+			return Result<Scan, Error>::Err(Error::HEADER);
 		}
 		let count = data.data[0].into_usize();
 		let end = data.len;
 		if count < 1 || count > frame.components.len || end != 4 + 2 * count {
-			return Result<Scan, Error>::err(Error::HEADER);
+			return Result<Scan, Error>::Err(Error::HEADER);
 		}
 		let scan = Scan {
 			parts: Vec(Part)::new(),
@@ -45,29 +45,29 @@ impl Scan {
 			low: (data.data[end - 1] & 15).into_u32(),
 		};
 		if !scan.is_valid(progressive, count) {
-			return Result<Scan, Error>::err(Error::HEADER);
+			return Result<Scan, Error>::Err(Error::HEADER);
 		}
 		let rest = data.slice(1, data.len - 3);
 		while rest.len >= 2 {
 			let found = index_of(frame, rest.data[0]);
 			if found.is_none() || scan.covers(found.unwrap()) {
-				return Result<Scan, Error>::err(Error::HEADER);
+				return Result<Scan, Error>::Err(Error::HEADER);
 			}
 			let component = frame.components[found.unwrap()];
 			let selectors = rest.data[1];
 			let dc = if scan.start == 0 && scan.high == 0 {
 				tables.huffman(0, (selectors >> 4).into_usize())
 			} else {
-				Option(Huffman)::some(Huffman::empty())
+				Option(Huffman)::Some(Huffman::empty())
 			};
 			let ac = if scan.end > 0 {
 				tables.huffman(AC, (selectors & 15).into_usize())
 			} else {
-				Option(Huffman)::some(Huffman::empty())
+				Option(Huffman)::Some(Huffman::empty())
 			};
 			let quant = tables.quant(component.quant);
 			if dc.is_none() || ac.is_none() || quant.is_none() {
-				return Result<Scan, Error>::err(Error::TABLE);
+				return Result<Scan, Error>::Err(Error::TABLE);
 			}
 			scan.parts.push(Part {
 				component: found.unwrap(),
@@ -77,7 +77,7 @@ impl Scan {
 			});
 			rest = rest.after(2);
 		}
-		Result<Scan, Error>::ok(scan)
+		Result<Scan, Error>::Ok(scan)
 	}
 
 	method& is_valid(progressive: bool, count: usize) -> bool {

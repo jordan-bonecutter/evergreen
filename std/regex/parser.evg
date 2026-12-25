@@ -20,7 +20,7 @@ type Parser = struct {
 
 impl Parser {
 	fn new(pattern: str) -> Self {
-		Self { pattern: pattern, at: 0, groups: 1, error: Option(Error)::none() }
+		Self { pattern: pattern, at: 0, groups: 1, error: Option(Error)::None() }
 	}
 
 	mut method& parse() -> Node {
@@ -36,16 +36,16 @@ impl Parser {
 
 	mut method& fail(kind: u8) {
 		if self.error.is_none() {
-			self.error = Option(Error)::some(Error { kind: kind, at: self.at });
+			self.error = Option(Error)::Some(Error { kind: kind, at: self.at });
 		}
 		self.at = self.pattern.len;
 	}
 
 	method& byte_at(at: usize) -> Option(u8) {
 		if at >= self.pattern.len {
-			return Option(u8)::none();
+			return Option(u8)::None();
 		}
-		Option(u8)::some(self.pattern.data[at])
+		Option(u8)::Some(self.pattern.data[at])
 	}
 
 	method& sees(byte: u8) -> bool {
@@ -95,21 +95,21 @@ impl Parser {
 
 	mut method& repeat() -> Option(Repeat) {
 		let repeat = if self.takes('*') {
-			Option(Repeat)::some(Repeat { min: 0, more: Option(usize)::none(), greedy: true })
+			Option(Repeat)::Some(Repeat { min: 0, more: Option(usize)::None(), greedy: true })
 		} else if self.takes('+') {
-			Option(Repeat)::some(Repeat { min: 1, more: Option(usize)::none(), greedy: true })
+			Option(Repeat)::Some(Repeat { min: 1, more: Option(usize)::None(), greedy: true })
 		} else if self.takes('?') {
-			Option(Repeat)::some(Repeat { min: 0, more: Option(usize)::some(1), greedy: true })
+			Option(Repeat)::Some(Repeat { min: 0, more: Option(usize)::Some(1), greedy: true })
 		} else if self.sees('{') {
 			self.counted()
 		} else {
-			Option(Repeat)::none()
+			Option(Repeat)::None()
 		};
 		if repeat.is_none() || !self.takes('?') {
 			return repeat;
 		}
 		let eager = repeat.unwrap();
-		Option(Repeat)::some(Repeat { min: eager.min, more: eager.more, greedy: false })
+		Option(Repeat)::Some(Repeat { min: eager.min, more: eager.more, greedy: false })
 	}
 
 	mut method& counts() -> bool {
@@ -132,22 +132,22 @@ impl Parser {
 		}
 		if min.is_none() || max.is_none() != endless || !self.takes('}') {
 			self.at = open;
-			return Option(Repeat)::none();
+			return Option(Repeat)::None();
 		}
 		if endless {
-			return Option(Repeat)::some(Repeat {
+			return Option(Repeat)::Some(Repeat {
 				min: min.unwrap(),
-				more: Option(usize)::none(),
+				more: Option(usize)::None(),
 				greedy: true,
 			});
 		}
 		if max.unwrap() < min.unwrap() {
 			self.fail(BAD_REPEAT);
-			return Option(Repeat)::none();
+			return Option(Repeat)::None();
 		}
-		Option(Repeat)::some(Repeat {
+		Option(Repeat)::Some(Repeat {
 			min: min.unwrap(),
-			more: Option(usize)::some(max.unwrap() - min.unwrap()),
+			more: Option(usize)::Some(max.unwrap() - min.unwrap()),
 			greedy: true,
 		})
 	}
@@ -162,7 +162,7 @@ impl Parser {
 				self.fail(BAD_REPEAT);
 			}
 		}
-		if self.at == from { Option(usize)::none() } else { Option(usize)::some(value) }
+		if self.at == from { Option(usize)::None() } else { Option(usize)::Some(value) }
 	}
 
 	mut method& atom(depth: usize) -> Node {
@@ -211,7 +211,7 @@ impl Parser {
 			self.fail(TOO_DEEP);
 			return Node::empty();
 		}
-		let group = Option(Group)::none();
+		let group = Option(Group)::None();
 		if self.takes('?') {
 			if !self.takes(':') {
 				self.fail(BAD_GROUP);
@@ -269,10 +269,10 @@ impl Parser {
 		}
 		let control = control_byte(byte);
 		if control.is_some() || (byte < 0x80 && !is_word(byte)) {
-			return Option(u8)::some(control.or(byte));
+			return Option(u8)::Some(control.or(byte));
 		}
 		self.fail(BAD_ESCAPE);
-		Option(u8)::none()
+		Option(u8)::None()
 	}
 
 	mut method& hex_pair() -> Option(u8) {
@@ -280,15 +280,15 @@ impl Parser {
 		let low = self.hex();
 		if high.is_none() || low.is_none() {
 			self.fail(BAD_ESCAPE);
-			return Option(u8)::none();
+			return Option(u8)::None();
 		}
-		Option(u8)::some((high.unwrap() << 4) | low.unwrap())
+		Option(u8)::Some((high.unwrap() << 4) | low.unwrap())
 	}
 
 	mut method& hex() -> Option(u8) {
 		let digit = self.byte_at(self.at);
 		if digit.is_none() {
-			return Option(u8)::none();
+			return Option(u8)::None();
 		}
 		self.at += 1;
 		hex_value(digit.unwrap())
@@ -335,10 +335,10 @@ impl Parser {
 		self.at += 1;
 		if byte.unwrap() >= 0x80 {
 			self.fail(NOT_ASCII);
-			return Option(u8)::none();
+			return Option(u8)::None();
 		}
 		if byte.unwrap() == '[' && self.sees(':') && self.named_class(set) {
-			return Option(u8)::none();
+			return Option(u8)::None();
 		}
 		if byte.unwrap() != '\\' {
 			return byte;
@@ -352,7 +352,7 @@ impl Parser {
 		let named = named_set(escaped.unwrap());
 		if named.is_some() {
 			set.include(&named.unwrap());
-			return Option(u8)::none();
+			return Option(u8)::None();
 		}
 		self.escaped(escaped.unwrap())
 	}
@@ -381,36 +381,36 @@ impl Parser {
 
 fn named_set(letter: u8) -> Option(ByteSet) {
 	if letter == 'd' {
-		Option(ByteSet)::some(ByteSet::digits())
+		Option(ByteSet)::Some(ByteSet::digits())
 	} else if letter == 'D' {
-		Option(ByteSet)::some(ByteSet::digits().inverted())
+		Option(ByteSet)::Some(ByteSet::digits().inverted())
 	} else if letter == 'w' {
-		Option(ByteSet)::some(ByteSet::word())
+		Option(ByteSet)::Some(ByteSet::word())
 	} else if letter == 'W' {
-		Option(ByteSet)::some(ByteSet::word().inverted())
+		Option(ByteSet)::Some(ByteSet::word().inverted())
 	} else if letter == 's' {
-		Option(ByteSet)::some(ByteSet::space())
+		Option(ByteSet)::Some(ByteSet::space())
 	} else if letter == 'S' {
-		Option(ByteSet)::some(ByteSet::space().inverted())
+		Option(ByteSet)::Some(ByteSet::space().inverted())
 	} else {
-		Option(ByteSet)::none()
+		Option(ByteSet)::None()
 	}
 }
 
 fn control_byte(letter: u8) -> Option(u8) {
 	if letter == 'n' {
-		Option(u8)::some('\n')
+		Option(u8)::Some('\n')
 	} else if letter == 't' {
-		Option(u8)::some('\t')
+		Option(u8)::Some('\t')
 	} else if letter == 'r' {
-		Option(u8)::some('\r')
+		Option(u8)::Some('\r')
 	} else if letter == 'f' {
-		Option(u8)::some(0x0C)
+		Option(u8)::Some(0x0C)
 	} else if letter == 'v' {
-		Option(u8)::some(0x0B)
+		Option(u8)::Some(0x0B)
 	} else if letter == 'a' {
-		Option(u8)::some(0x07)
+		Option(u8)::Some(0x07)
 	} else {
-		Option(u8)::none()
+		Option(u8)::None()
 	}
 }

@@ -68,12 +68,12 @@ impl<K> Local<K> {
 		let env = self.env;
 		let name = N::class_name();
 		if !terminated(name) {
-			return Option<Local<N>>::none();
+			return Option<Local<N>>::None();
 		}
 		let class = call2(env.function(FIND_CLASS), env.word(), name.data as usize);
 		if class == 0 {
 			call1(env.function(CLEAR), env.word());
-			return Option<Local<N>>::none();
+			return Option<Local<N>>::None();
 		}
 		let fits = call3(env.function(IS_INSTANCE), env.word(), self.word(), class) & 0xFF != 0;
 		call2(env.function(DELETE_LOCAL), env.word(), class);
@@ -83,10 +83,10 @@ impl<K> Local<K> {
 			0
 		};
 		if word == 0 {
-			return Option<Local<N>>::none();
+			return Option<Local<N>>::None();
 		}
 		let slot: usize | Reference<N> = word;
-		Option<Local<N>>::some(Local<N> {
+		Option<Local<N>>::Some(Local<N> {
 			env: env,
 			thread: env.word(),
 			reference: slot as Reference<N>,
@@ -104,18 +104,18 @@ impl<K> Local<K> {
 		};
 		if word == 0 {
 			call1(env.function(CLEAR), env.word());
-			return Option<Global<K>>::none();
+			return Option<Global<K>>::None();
 		}
 		let slot: usize | Reference<K> = word;
 		let found: usize | Machine = machine;
-		Option<Global<K>>::some(Global<K> {
+		Option<Global<K>>::Some(Global<K> {
 			vm: Vm { machine: found as Machine },
 			reference: slot as Reference<K>,
 		})
 	}
 
 	method& call(method: &const Method, arguments: &const Arguments) -> Result<Returned, Thrown> {
-		method.invoke(self.env, Option<&const Local<Any>>::some(self.any()), arguments)
+		method.invoke(self.env, Option<&const Local<Any>>::Some(self.any()), arguments)
 	}
 
 	method& call_named(
@@ -125,13 +125,13 @@ impl<K> Local<K> {
 	) -> Result<Returned, Thrown> {
 		let method = self.class().instance_method(name, signature);
 		if method is Err {
-			return Result<Returned, Thrown>::err(method.error());
+			return Result<Returned, Thrown>::Err(method.error());
 		}
 		self.call(method.get(), arguments)
 	}
 
 	method& get(field: &const Field) -> Result<Returned, Thrown> {
-		field.get(self.env, Option<&const Local<Any>>::some(self.any()))
+		field.get(self.env, Option<&const Local<Any>>::Some(self.any()))
 	}
 
 	method& set<V>(field: &const Field, value: &const Local<V>) -> Result<(), Thrown> {
@@ -147,7 +147,7 @@ impl Local<Class> {
 		let signed = signature::name(signature);
 		let class = self.global();
 		if kinds is None || named is None || signed is None || class is None {
-			return Result<Method, Thrown>::err(Thrown::because("not a method name and signature"));
+			return Result<Method, Thrown>::Err(Thrown::because("not a method name and signature"));
 		}
 		let lookup = env.function(if role == STATIC { STATIC_METHOD_ID } else { METHOD_ID });
 		let word = call4(
@@ -160,11 +160,11 @@ impl Local<Class> {
 		if word == 0 {
 			return env.checked(())
 				.and_then(fn(nothing: ()) -> Result<Method, Thrown> {
-					Result<Method, Thrown>::err(Thrown::because("no such method"))
+					Result<Method, Thrown>::Err(Thrown::because("no such method"))
 				});
 		}
 		let slot: usize | Member = word;
-		Result<Method, Thrown>::ok(Method {
+		Result<Method, Thrown>::Ok(Method {
 			class: class.unwrap(),
 			id: slot as Member,
 			role: role,
@@ -182,7 +182,7 @@ impl Local<Class> {
 
 	method& constructor(signature: str) -> Result<Method, Thrown> {
 		if !signature.ends_with(")V") {
-			return Result<Method, Thrown>::err(Thrown::because("a constructor returns nothing"));
+			return Result<Method, Thrown>::Err(Thrown::because("a constructor returns nothing"));
 		}
 		self.member("<init>", signature, CONSTRUCTOR)
 	}
@@ -194,7 +194,7 @@ impl Local<Class> {
 		let signed = signature::name(signature);
 		let class = self.global();
 		if kind is None || named is None || signed is None || class is None {
-			return Result<Field, Thrown>::err(Thrown::because("not a field name and signature"));
+			return Result<Field, Thrown>::Err(Thrown::because("not a field name and signature"));
 		}
 		let lookup = env.function(if shared { STATIC_FIELD_ID } else { FIELD_ID });
 		let word = call4(
@@ -207,11 +207,11 @@ impl Local<Class> {
 		if word == 0 {
 			return env.checked(())
 				.and_then(fn(nothing: ()) -> Result<Field, Thrown> {
-					Result<Field, Thrown>::err(Thrown::because("no such field"))
+					Result<Field, Thrown>::Err(Thrown::because("no such field"))
 				});
 		}
 		let slot: usize | Member = word;
-		Result<Field, Thrown>::ok(Field {
+		Result<Field, Thrown>::Ok(Field {
 			class: class.unwrap(),
 			id: slot as Member,
 			shared: shared,
@@ -223,22 +223,22 @@ impl Local<Class> {
 		method: &const Method,
 		arguments: &const Arguments,
 	) -> Result<Returned, Thrown> {
-		method.invoke(self.env, Option<&const Local<Any>>::none(), arguments)
+		method.invoke(self.env, Option<&const Local<Any>>::None(), arguments)
 	}
 
 	method& construct(
 		constructor: &const Method,
 		arguments: &const Arguments,
 	) -> Result<Local<Any>, Thrown> {
-		let made = constructor.invoke(self.env, Option<&const Local<Any>>::none(), arguments);
+		let made = constructor.invoke(self.env, Option<&const Local<Any>>::None(), arguments);
 		if made is Err {
-			return Result<Local<Any>, Thrown>::err(made.error());
+			return Result<Local<Any>, Thrown>::Err(made.error());
 		}
 		made.unwrap().object().ok_or(Thrown::because("not a constructor"))
 	}
 
 	method& get_static(field: &const Field) -> Result<Returned, Thrown> {
-		field.get(self.env, Option<&const Local<Any>>::none())
+		field.get(self.env, Option<&const Local<Any>>::None())
 	}
 
 	method& register(name: str, signature: str, entry: usize) -> Result<(), Thrown>
@@ -249,7 +249,7 @@ impl Local<Class> {
 		let named = signature::name(name);
 		let signed = signature::name(signature);
 		if signature::method_kinds(signature) is None || named is None || signed is None {
-			return Result<(), Thrown>::err(Thrown::because("not a method name and signature"));
+			return Result<(), Thrown>::Err(Thrown::because("not a method name and signature"));
 		}
 		let native = (
 			named.unwrap().as_str().data as usize,
@@ -320,16 +320,16 @@ impl Local<Objects> {
 			0
 		};
 		if at >= self.len() {
-			return Result<Option<Local<Any>>, Thrown>::err(
+			return Result<Option<Local<Any>>, Thrown>::Err(
 				Thrown::because("past the end of the array")
 			);
 		}
 		if word == 0 {
-			return env.checked(Option<Local<Any>>::none());
+			return env.checked(Option<Local<Any>>::None());
 		}
 		let slot: usize | Reference<Any> = word;
 		env.checked(
-			Option<Local<Any>>::some(Local<Any> {
+			Option<Local<Any>>::Some(Local<Any> {
 				env: env,
 				thread: env.word(),
 				reference: slot as Reference<Any>,
@@ -339,7 +339,7 @@ impl Local<Objects> {
 
 	method& put<K>(at: usize, value: &const Local<K>) -> Result<(), Thrown> by {trustme} {
 		if at >= self.len() {
-			return Result<(), Thrown>::err(Thrown::because("past the end of the array"));
+			return Result<(), Thrown>::Err(Thrown::because("past the end of the array"));
 		}
 		call4(self.env.function(SET_ELEMENT), self.env.word(), self.word(), at, value.word());
 		self.env.checked(())

@@ -23,34 +23,34 @@ type Compact = struct {
 fn lone(dict: str, operator: u16) -> Option<usize> {
 	let found = operands(dict, operator);
 	if found is None || found.get().len != 1 || found.get()[0] < 0 {
-		return Option<usize>::none();
+		return Option<usize>::None();
 	}
-	Option<usize>::some(found.get()[0].into_usize())
+	Option<usize>::Some(found.get()[0].into_usize())
 }
 
 fn spot_at(table: str, at: usize) -> Option<Spot> {
 	let rest = table.try_after(at);
 	if rest is None {
-		return Option<Spot>::none();
+		return Option<Spot>::None();
 	}
 	let cursor = Cursor::new(rest.unwrap());
 	let index = Index::read(&mut cursor);
-	if cursor.failed { Option<Spot>::none() } else { Option<Spot>::some(index.spot(at)) }
+	if cursor.failed { Option<Spot>::None() } else { Option<Spot>::Some(index.spot(at)) }
 }
 
 fn local(table: str, private: Option<Vec<i32>>) -> Option<Spot> {
 	if private is None || private.get().len != 2 || private.get()[0] < 0 || private.get()[1] < 0 {
-		return Option<Spot>::none();
+		return Option<Spot>::None();
 	}
 	let size = private.get()[0].into_usize();
 	let at = private.get()[1].into_usize();
 	let settings = table.try_slice(at, at + size);
 	if settings is None {
-		return Option<Spot>::none();
+		return Option<Spot>::None();
 	}
 	let subrs = lone(settings.unwrap(), SUBRS);
 	if subrs is None {
-		return Option<Spot>::some(Index::empty().spot(0));
+		return Option<Spot>::Some(Index::empty().spot(0));
 	}
 	spot_at(table, at + subrs.unwrap())
 }
@@ -70,7 +70,7 @@ impl Compact {
 		let global = Index::read(&mut cursor);
 		let top = tops.item(0);
 		if major != 1 || header < 4 || cursor.failed || top is None {
-			return Option<Compact>::none();
+			return Option<Compact>::None();
 		}
 		let dict = top.unwrap();
 		let kind = operands(dict, CHARSTRING_TYPE);
@@ -79,14 +79,14 @@ impl Compact {
 			|| (kind is Some && (kind.get().len != 1 || kind.get()[0] != 2))
 			|| start is None
 		{
-			return Option<Compact>::none();
+			return Option<Compact>::None();
 		}
 		let glyphs = spot_at(table, start.unwrap());
 		let subrs = local(table, operands(dict, PRIVATE));
 		if glyphs is None || glyphs.get().count == 0 || subrs is None {
-			return Option<Compact>::none();
+			return Option<Compact>::None();
 		}
-		Option<Compact>::some(Compact {
+		Option<Compact>::Some(Compact {
 			table: file,
 			glyphs: glyphs.unwrap(),
 			global: global.spot(start_global),

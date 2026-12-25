@@ -46,25 +46,25 @@ fn lowered(text: str) -> String {
 
 fn parse_host(text: str) -> Result<String, UrlError> {
 	if text.len == 0 {
-		return Result<String, UrlError>::err(UrlError::of(UrlError::NO_HOST));
+		return Result<String, UrlError>::Err(UrlError::of(UrlError::NO_HOST));
 	}
 	for at in 0..text.len {
 		if !in_host(text.data[at]) {
-			return Result<String, UrlError>::err(UrlError::of(UrlError::BAD_HOST));
+			return Result<String, UrlError>::Err(UrlError::of(UrlError::BAD_HOST));
 		}
 	}
-	Result<String, UrlError>::ok(lowered(text))
+	Result<String, UrlError>::Ok(lowered(text))
 }
 
 fn parse_port(text: str) -> Result<Option(u16), UrlError> {
 	if text.len <= 1 {
-		return Result<Option(u16), UrlError>::ok(Option(u16)::none());
+		return Result<Option(u16), UrlError>::Ok(Option(u16)::None());
 	}
 	let port = u16::parse(text.after(1));
 	if port.is_none() || !is_digit(text.data[1]) {
-		return Result<Option(u16), UrlError>::err(UrlError::of(UrlError::BAD_PORT));
+		return Result<Option(u16), UrlError>::Err(UrlError::of(UrlError::BAD_PORT));
 	}
-	Result<Option(u16), UrlError>::ok(port)
+	Result<Option(u16), UrlError>::Ok(port)
 }
 
 fn marked(text: str, mark: u8) -> bool ensures result => text.len > 0 {
@@ -72,47 +72,47 @@ fn marked(text: str, mark: u8) -> bool ensures result => text.len > 0 {
 }
 
 fn optional(text: str, present: bool) -> Option(String) {
-	if present { Option(String)::some("{text}") } else { Option(String)::none() }
+	if present { Option(String)::Some("{text}") } else { Option(String)::None() }
 }
 
 fn borrowed(text: &Option(String)) -> Option(str) {
 	if text is None {
-		return Option(str)::none();
+		return Option(str)::None();
 	}
-	Option(str)::some((&text as Some).as_str())
+	Option(str)::Some((&text as Some).as_str())
 }
 
 impl Url {
 	fn parse(text: str) -> Result<Url, UrlError> {
 		for at in 0..text.len {
 			if is_forbidden(text.data[at]) {
-				return Result<Url, UrlError>::err(UrlError::of(UrlError::FORBIDDEN_BYTE));
+				return Result<Url, UrlError>::Err(UrlError::of(UrlError::FORBIDDEN_BYTE));
 			}
 		}
 		if !escapes_are_whole(text) {
-			return Result<Url, UrlError>::err(UrlError::of(UrlError::BAD_ESCAPE));
+			return Result<Url, UrlError>::Err(UrlError::of(UrlError::BAD_ESCAPE));
 		}
 		let colon = scheme_length(text);
 		if colon == 0 || colon == text.len || text.data[colon] != ':' {
-			return Result<Url, UrlError>::err(UrlError::of(UrlError::NO_SCHEME));
+			return Result<Url, UrlError>::Err(UrlError::of(UrlError::NO_SCHEME));
 		}
 		let rest = text.after(colon + 1);
 		if rest.len < 2 || rest.data[0] != '/' || rest.data[1] != '/' {
-			return Result<Url, UrlError>::err(UrlError::of(UrlError::NO_HOST));
+			return Result<Url, UrlError>::Err(UrlError::of(UrlError::NO_HOST));
 		}
 		let rest = rest.after(2);
 		let authority = rest.slice(0, until(rest, "/?#"));
 		if authority.find('@').is_some() {
-			return Result<Url, UrlError>::err(UrlError::of(UrlError::CREDENTIALS));
+			return Result<Url, UrlError>::Err(UrlError::of(UrlError::CREDENTIALS));
 		}
 		let name = authority.slice(0, until(authority, ":"));
 		let host = parse_host(name);
 		if host is Err {
-			return Result<Url, UrlError>::err(host.error());
+			return Result<Url, UrlError>::Err(host.error());
 		}
 		let port = parse_port(authority.after(name.len));
 		if port is Err {
-			return Result<Url, UrlError>::err(port.error());
+			return Result<Url, UrlError>::Err(port.error());
 		}
 		let rest = rest.after(authority.len);
 		let path = rest.slice(0, until(rest, "?#"));
@@ -122,7 +122,7 @@ impl Url {
 		let query = rest.slice(0, until(rest, "#"));
 		let rest = rest.after(query.len);
 		let fragment = if marked(rest, '#') { rest.after(1) } else { rest };
-		Result<Url, UrlError>::ok(Self {
+		Result<Url, UrlError>::Ok(Self {
 			scheme: lowered(text.slice(0, colon)),
 			host: host.unwrap(),
 			port: port.unwrap(),
@@ -136,7 +136,7 @@ impl Url {
 		if self.port.is_some() || self.scheme.as_str() != "http" {
 			return self.port;
 		}
-		Option(u16)::some(80)
+		Option(u16)::Some(80)
 	}
 
 	method& authority() -> String {

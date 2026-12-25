@@ -68,25 +68,25 @@ impl Allocator for Global {
 		by {trustme}
 	{
 		if bytes > LARGEST {
-			return Result<Block, OutOfMemory>::err(OutOfMemory {});
+			return Result<Block, OutOfMemory>::Err(OutOfMemory {});
 		}
 		let words = storage();
 		let class = class_of(bytes);
 		let free = words[FREE + class];
 		if free != 0 {
 			words[FREE + class] = (free as &array_head(usize))[0];
-			return Result<Block, OutOfMemory>::ok(Block {
+			return Result<Block, OutOfMemory>::Ok(Block {
 				bytes: bytes,
 				data: free as owned(array_head(u8 | shape(u8))),
 			});
 		}
 		let size = SMALLEST << class;
 		if size > words[LIMIT] - words[CURSOR] && !refill(words, size) {
-			return Result<Block, OutOfMemory>::err(OutOfMemory {});
+			return Result<Block, OutOfMemory>::Err(OutOfMemory {});
 		}
 		let block = words[CURSOR];
 		words[CURSOR] = block + size;
-		Result<Block, OutOfMemory>::ok(Block {
+		Result<Block, OutOfMemory>::Ok(Block {
 			bytes: bytes,
 			data: block as owned(array_head(u8 | shape(u8))),
 		})
@@ -99,12 +99,12 @@ impl Allocator for Global {
 		let got = self.try_allocate(wanted);
 		if got is Err {
 			let full = got.error();
-			return Result<Block, NotResized>::err(NotResized { block: old });
+			return Result<Block, NotResized>::Err(NotResized { block: old });
 		}
 		let grown = got.unwrap();
 		move_bytes(&mut grown.data[0..old.bytes], &old.data[0..old.bytes], old.bytes);
 		self.free(old);
-		Result<Block, NotResized>::ok(grown)
+		Result<Block, NotResized>::Ok(grown)
 	}
 
 	#[no_inline]

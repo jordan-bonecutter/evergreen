@@ -965,6 +965,6 @@ cuts a glyph, differ by up to 226, and every other pixel by at most 8.
    argument is taken to free the argument (so `run` builds the page in
    place rather than in a helper that returns it); a platform import handed
    a pointer out of a `Vec` forgets the `Vec`'s length (so each import has a
-   two-line wrapper taking a `str`); `Option::some(x)` promised nothing
+   two-line wrapper taking a `str`); `Option::Some(x)` promised nothing
    about `value` when `place` was written, so it builds the `Option` as a
    literal (`some` now ensures `(result as Some) == x`).
