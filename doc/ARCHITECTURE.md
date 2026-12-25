@@ -166,15 +166,21 @@ The key covers what the verifier reads and nothing else:
 | the routine's slots and instructions | each one, with every id replaced by what it names |
 | a type | its whole record: kind, size, alignment, count, flags, what it is a form of, ownership, whether it moves or needs a drop, fields with their offsets (an ideal field by where it is declared), members, pointee, `MIN` and `MAX`, where it is declared, and the instructions of its fact (a refinement's `where` and a pattern case's fact are facts) |
 | a callee | the instructions of its contract (`where`, `ensures`) and its summary: what it writes, inferred or stated, and what its result borrows. Never its body |
-| an operation | its name and the instructions of its `ensures` |
+| an operation | its name and the instructions of its `where` and `ensures` |
+| which member of a union an instruction names, when two differ only in an ideal argument | how many alike members stand before it |
 | a literal, a data address | the bytes, the length |
 | the borrow ties of the routine's slots | each tie's two areas, as paths from their slots |
 | a position | only where the proof reads one: a marker's file and offset |
 
+The verifier compares types only with their ideal arguments erased
+(`doc/IDEAL.md`, "What the prover sees"), so the key does not hold which value
+an argument names: there is nothing the verifier could do differently.
+
 Ids are numbers this compile handed out, so a type, a callee or an operation
 is hashed by its content, and a cycle (a struct that points at itself) by how
-far back on the walk it closes. Two types with one digest in one compile make
-every routine that reaches them unremembered, so equal keys mean the two
+far back on the walk it closes. Two types with one digest in one compile,
+unless erasure makes them one, make every routine that reaches them
+unremembered, so equal keys mean the two
 routines are the same up to a renaming of ids. Nothing is kept about a
 routine that fails: an error is always found again, with the same message.
 
