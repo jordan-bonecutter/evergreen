@@ -202,6 +202,51 @@ impl Ownership {
 		found
 	}
 
+	mut method& led(
+		evaluator: &mut Evaluator,
+		ty: usize,
+		low: usize,
+		high: usize,
+		found: &mut Vec(usize),
+	) {
+		if !self.owning(evaluator, ty) && !self.lends(evaluator, ty) {
+			return;
+		}
+		let info = *evaluator.types.all.try_index(ty).unwrap();
+		if info.is_pointer() {
+			let item = info.of;
+			while evaluator.types.all.try_index(item).unwrap().wraps() {
+				item = evaluator.types.all.try_index(item).unwrap().of;
+			}
+			if low == 0 && !found.contains(&item) {
+				found.push(item);
+			}
+		} else if info.kind == TypeInfo::ARRAY || info.kind == TypeInfo::ARRAY_HEAD {
+			let stride = evaluator.types.all.try_index(info.of).unwrap().size;
+			let within = stride != 0 && high != 0 && low / stride == (high - 1) / stride;
+			if within {
+				self.led(evaluator, info.of, low % stride, (high - 1) % stride + 1, found);
+			} else {
+				self.led(evaluator, info.of, 0, stride, found);
+			}
+		} else if info.kind == TypeInfo::UNION {
+			for i in 0..info.count {
+				let member = *evaluator.types.members.try_index(info.of + i).unwrap();
+				self.led(evaluator, member, low, high, found);
+			}
+		} else if info.kind == TypeInfo::STRUCT {
+			let fields = evaluator.fields(ty, 0);
+			for i in 0..fields.count {
+				let field = evaluator.types.field(fields, i);
+				let end = field.offset + evaluator.types.all.try_index(field.ty).unwrap().size;
+				if field.offset < high && low < end {
+					let from = if low > field.offset { low - field.offset } else { 0 };
+					self.led(evaluator, field.ty, from, high.min(end) - field.offset, found);
+				}
+			}
+		}
+	}
+
 	mut method& parts(evaluator: &mut Evaluator, ty: usize, apart: bool, at: usize) -> Span {
 		let key = ty * 2 + apart.into_usize();
 		while self.spans.len <= key {
