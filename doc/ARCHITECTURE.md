@@ -35,6 +35,12 @@ what it calls, never their bodies. Routines with nothing to prove are not
 verified; a fact the compiler hands out, such as the one a `for` gives its
 counter, is not something to prove.
 
+A name the parser writes for the program (`core::decimal` for a float literal,
+`core::std` for a range, `core::shape`, `core::bool` and `core::u8` in a
+pattern) starts with `core::`, which no program can spell as one name. `lookup`
+finds it among the builtins, the prelude and the roots only, whatever the
+program declares.
+
 ## A generic is verified once
 
 Before the first `Vec<usize>` is lowered, `Vec` is applied to an abstract
