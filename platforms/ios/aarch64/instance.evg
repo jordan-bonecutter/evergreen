@@ -1,0 +1,27 @@
+use machine::asm::*;
+use machine::foreign::runtime;
+use machine::register::*;
+use machine::types::*;
+use platform::image::INSTANCE_AT;
+
+ideal fn loaded(result: Register) -> list(Byte) {
+	runtime(result) ++ access(true, result, result, INSTANCE_AT, 8)
+}
+
+ideal fn stored(value: Register) -> list(Byte) {
+	runtime(X16) ++ access(false, value, X16, INSTANCE_AT, 8)
+}
+
+fn saved() -> usize by {trustme} = register_op(loaded);
+
+fn save(address: usize) = register_op(stored);
+
+fn keep<T>(value: owned(T)) -> usize by {trustme} {
+	let address = value as usize;
+	save(address);
+	address
+}
+
+fn held<T>(address: usize) -> &mut T where address != 0 by {trustme} {
+	address as &mut T
+}
