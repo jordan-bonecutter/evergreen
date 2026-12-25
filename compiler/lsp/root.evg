@@ -1,0 +1,154 @@
+use evaluator::Evaluator;
+use lsp::directory::evergreen_files;
+use lsp::pairing::Pairing;
+use path::join;
+use roots::Roots;
+
+type Root = struct {
+	path: str;
+	kind: u8;
+	home: str;
+	program: str;
+	pairing: Pairing;
+	files: Vec(str);
+	leads: Vec(str);
+};
+
+impl Root {
+	const PROGRAM: u8 = 'P';
+	const ALONE: u8 = 'A';
+	const LIBRARY: u8 = 'L';
+
+	method& copy() -> Self {
+		Self {
+			path: self.path,
+			kind: self.kind,
+			home: self.home,
+			program: self.program,
+			pairing: self.pairing,
+			files: self.files.copy(),
+			leads: self.leads.copy(),
+		}
+	}
+
+	method& evaluator() -> Evaluator {
+		Evaluator::new(Roots {
+			core: join(self.home, "core"),
+			std: join(self.home, "std"),
+			machines: join(self.home, "machines"),
+			machine: join(self.home, "machines/{self.pairing.machine}".leak().as_str()),
+			platforms: join(self.home, "platforms"),
+			platform: join(self.home, "platforms/{self.pairing.platform}".leak().as_str()),
+			program: self.program,
+			library: self.kind == LIBRARY,
+			alone: self.path,
+		})
+	}
+
+	method& includes(path: str) -> bool {
+		if self.kind == LIBRARY {
+			return in_library(self.home, path);
+		}
+		self.files.contains(&path)
+	}
+
+	method& is_same(other: &Self) -> bool {
+		self.path == other.path
+			&& self.kind == other.kind
+			&& self.pairing.machine == other.pairing.machine
+			&& self.pairing.platform == other.pairing.platform
+	}
+
+	mut method& lead(paths: &Vec(str)) {
+		for i in 0..paths.len {
+			if !self.leads.contains(&paths[i]) {
+				self.leads.push(paths[i]);
+			}
+		}
+	}
+
+	method& includes_any(paths: &Vec(str)) -> bool {
+		for i in 0..paths.len {
+			if self.includes(paths[i]) {
+				return true;
+			}
+		}
+		false
+	}
+
+	method& line() -> String {
+		let kind = if self.kind == PROGRAM { "P" } else if self.kind == ALONE { "A" } else { "L" };
+		let line = "{kind}\t{self.path}\t{self.home}\t{self.program}\t{self.pairing.machine}\t{self.pairing.platform}\n";
+		for i in 0..self.files.len {
+			line.push_str("I\t{self.files[i]}\n".as_str());
+		}
+		for i in 0..self.leads.len {
+			line.push_str("F\t{self.leads[i]}\n".as_str());
+		}
+		line
+	}
+
+	fn all_in(text: str) -> Vec(Self) {
+		let found = Vec(Self)::new();
+		for line in text.lines() {
+			let parts = Vec(str)::new();
+			for part in line.split('\t') {
+				parts.push(part);
+			}
+			if parts.len == 2 && found.len != 0 {
+				let root = found.last();
+				if parts[0] == "I" {
+					root.files.push(parts[1]);
+				} else {
+					root.leads.push(parts[1]);
+				}
+			}
+			if parts.len == 6 {
+				found.push(Self {
+					path: parts[1],
+					kind: if parts[0] == "P" {
+						PROGRAM
+					} else if parts[0] == "A" {
+						ALONE
+					} else {
+						LIBRARY
+					},
+					home: parts[2],
+					program: parts[3],
+					pairing: Pairing { machine: parts[4], platform: parts[5] },
+					files: Vec(str)::new(),
+					leads: Vec(str)::new(),
+				});
+			}
+		}
+		found
+	}
+
+	method& searched() -> Vec(str) {
+		let files = Vec(str)::new();
+		evergreen_files(self.home, &mut files);
+		if !self.program.starts_with(self.home) {
+			evergreen_files(self.program, &mut files);
+		}
+		files
+	}
+
+	method& title() -> String {
+		if self.kind == LIBRARY {
+			return "the whole library for {self.pairing.platform} on {self.pairing.machine}";
+		}
+		let named = if self.path.starts_with("{self.home}/".as_str()) {
+			self.path.try_after(self.home.len + 1).unwrap()
+		} else {
+			self.path
+		};
+		"{named} for {self.pairing.platform} on {self.pairing.machine}"
+	}
+}
+
+fn in_library(home: str, path: str) -> bool {
+	path.starts_with("{home}/core/".as_str())
+		|| path.starts_with("{home}/std/".as_str())
+		|| path.starts_with("{home}/platforms/".as_str())
+		|| path.starts_with("{home}/machines/".as_str())
+}

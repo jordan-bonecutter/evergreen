@@ -18,6 +18,9 @@ What it gives (status and timings in `editor/LSP_STATUS.md`):
   with that function's body left out, up to 16 times. A failed proof lists
   what the prover knew there (`known here: i <= v.len`); `at path:line:col` in
   a message is related information. Progress is reported while a check runs.
+- Every program that includes the file is checked, the nearest `main.evg`
+  first, each for the platform its imports ask for; `std` files alone, then
+  with the whole library (`editor/LSP_STATUS.md`).
 - Hover: the declaration with its `where`/`ensures`, what a function writes
   (`writes self.total`, the inferred `modifies`), the type the compiler gave
   the expression, and, inside a function, what the prover knows at that
@@ -42,6 +45,9 @@ What it gives (status and timings in `editor/LSP_STATUS.md`):
 `textDocument/formatting` runs `evergreen fmt` on the buffer (see
 `doc/BASICS.md`): tabs, one call of a broken chain per line, at most 100
 columns. A buffer that does not parse is left alone.
+
+After a new build, `:lsp restart evergreen` in Neovim starts it; a running
+editor keeps the old one until then.
 
 ## Neovim 0.12
 

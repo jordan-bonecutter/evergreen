@@ -1,0 +1,305 @@
+use lsp::directory::evergreen_files;
+use lsp::directory::evergreen_files_in;
+use lsp::documents::Documents;
+use lsp::imports::Imports;
+use lsp::imports::named;
+use lsp::pairing::Pairing;
+use lsp::root::Root;
+use lsp::root::in_library;
+use options::default_home;
+use path::join;
+use path::parent;
+use std::fs::is_directory;
+use std::fs::is_file;
+use std::map::HashMap;
+
+type Discovery = struct {
+	imports: Imports;
+	programs: HashMap(str, Vec(str));
+	roots: Vec(Root);
+};
+
+impl Discovery {
+	fn new(home: str, documents: &Documents) -> Self {
+		Self {
+			imports: Imports::new(home, documents),
+			programs: HashMap(str, Vec(str))::new(),
+			roots: Vec(Root)::new(),
+		}
+	}
+
+	mut method& lead(path: str) {
+		let root = self.first(path);
+		root.leads.push(path);
+		self.add(root);
+	}
+
+	method& tell() {
+		for i in 0..self.roots.len {
+			eprint(self.roots.try_index(i).unwrap().line());
+		}
+	}
+
+	mut method& first(path: str) -> Root {
+		if in_library(self.imports.home, path) {
+			return self.alone(path);
+		}
+		if self.is_program(path) && self.reaches(path, path) {
+			return self.program(path);
+		}
+		let directories = above(path);
+		for i in 0..directories.len {
+			let usual = join(directories[i], "main.evg");
+			if self.is_program(usual) && self.reaches(usual, path) {
+				return self.program(usual);
+			}
+			let programs = self.programs_in(directories[i]);
+			for j in 0..programs.len {
+				if self.reaches(programs[j], path) {
+					return self.program(programs[j]);
+				}
+			}
+		}
+		self.alone(path)
+	}
+
+	mut method& follow(path: str) {
+		if in_library(self.imports.home, path) {
+			self.add(Root {
+				path: join(self.imports.home, "std"),
+				kind: Root::LIBRARY,
+				home: self.imports.home,
+				program: "",
+				pairing: self.alone(path).pairing,
+				files: Vec(str)::new(),
+				leads: Vec(str)::new(),
+			});
+			return;
+		}
+		let directories = above(path);
+		for i in 0..directories.len {
+			let programs = self.programs_in(directories[i]);
+			for j in 0..programs.len {
+				if self.reaches(programs[j], path) {
+					self.add(self.program(programs[j]));
+				}
+			}
+		}
+	}
+
+	mut method& is_program(path: str) -> bool {
+		defines_main(self.imports.text(path))
+	}
+
+	mut method& programs_in(directory: str) -> Vec(str) {
+		let files = Vec(str)::new();
+		evergreen_files_in(directory, &mut files);
+		for i in 0..self.imports.documents.paths.len {
+			let open = self.imports.documents.paths[i];
+			if parent(open) == directory {
+				files.push(open);
+			}
+		}
+		files.sort();
+		files.dedup();
+		let programs = Vec(str)::new();
+		for i in 0..files.len {
+			if self.is_program(files[i]) {
+				programs.push(files[i]);
+			}
+		}
+		programs
+	}
+
+	mut method& reaches(program: str, path: str) -> bool {
+		if !self.programs.contains(&program) {
+			let files = self.imports.program_files(program);
+			self.programs.insert(program, files);
+		}
+		self.programs.index(&program).contains(&path)
+	}
+
+	mut method& add(root: Root) {
+		for i in 0..self.roots.len {
+			let known = self.roots.try_index(i).unwrap();
+			if known.is_same(&root) {
+				known.lead(&root.leads);
+				return;
+			}
+		}
+		self.roots.push(root);
+	}
+
+	method& shared_files() -> Vec(str) {
+		let files = Vec(str)::new();
+		for i in 0..self.roots.len {
+			let root = self.roots.try_index(i).unwrap();
+			evergreen_files(root.program, &mut files);
+			for j in 0..root.files.len {
+				files.push(*root.files.try_index(j).unwrap());
+			}
+		}
+		files.sort();
+		files.dedup();
+		files
+	}
+
+	mut method& including(path: str) -> Root {
+		for i in 0..self.roots.len {
+			let known = self.roots.try_index(i).unwrap();
+			if known.kind == Root::PROGRAM && known.includes(path) {
+				return known.copy();
+			}
+		}
+		if defines_main(self.imports.text(path)) {
+			self.reaches(path, path);
+			return self.program(path);
+		}
+		self.alone(path)
+	}
+
+	mut method& program(path: str) -> Root {
+		for i in 0..self.roots.len {
+			let known = self.roots.try_index(i).unwrap();
+			if known.path == path && known.kind == Root::PROGRAM {
+				return known.copy();
+			}
+		}
+		let files = self.programs.index(&path).copy();
+		Root {
+			path: path,
+			kind: Root::PROGRAM,
+			home: self.imports.home,
+			program: parent(path),
+			pairing: self.pairing(&files, parent(path)),
+			files: files,
+			leads: Vec(str)::new(),
+		}
+	}
+
+	mut method& alone(path: str) -> Root {
+		let program = self.program_of(path);
+		let files = Vec(str)::new();
+		files.push(path);
+		Root {
+			path: path,
+			kind: Root::ALONE,
+			home: self.imports.home,
+			program: program,
+			pairing: self.pairing(&files, program),
+			files: files,
+			leads: Vec(str)::new(),
+		}
+	}
+
+	mut method& program_of(path: str) -> str {
+		let best = parent(path);
+		if in_library(self.imports.home, path) {
+			return best;
+		}
+		let fewest = self.imports.unknown_in(path, best);
+		let directories = above(path);
+		for i in 0..directories.len {
+			let unknown = self.imports.unknown_in(path, directories[i]);
+			if unknown < fewest {
+				best = directories[i];
+				fewest = unknown;
+			}
+		}
+		best
+	}
+
+	mut method& pairing(files: &Vec(str), program: str) -> Pairing {
+		let best = Pairing::LINUX;
+		let fewest = usize::MAX;
+		for i in 0..Pairing::COUNT {
+			let pairing = Pairing::ALL[i];
+			if fewest != 0 && self.suits(files, pairing) {
+				let lacking = named(&self.imports.lacking(files, program, pairing), "platform::");
+				if lacking < fewest {
+					best = pairing;
+					fewest = lacking;
+				}
+			}
+		}
+		best
+	}
+
+	mut method& suits(files: &Vec(str), pairing: Pairing) -> bool {
+		let home = self.imports.home;
+		if files.len == 0 || !in_library(home, files[0]) {
+			return pairing.machine != Pairing::V3;
+		}
+		let path = files[0];
+		let directory = "{parent(path)}/";
+		if path.starts_with("{home}/machines/".as_str()) {
+			return "{home}/machines/{pairing.machine}/".as_str().starts_with(directory.as_str());
+		}
+		if path.starts_with("{home}/platforms/".as_str()) {
+			return "{home}/platforms/{pairing.platform}/".as_str().starts_with(directory.as_str());
+		}
+		named(&self.imports.directly_lacking(path, pairing), "machine::") == 0
+	}
+}
+
+fn first_root(path: str, documents: &Documents) -> Root {
+	Discovery::new(home_of(path), documents).first(path)
+}
+
+fn tell_roots(paths: &Vec(str), documents: &Documents, further: bool) {
+	let homes = Vec(str)::new();
+	for i in 0..paths.len {
+		homes.push(home_of(paths[i]));
+	}
+	homes.sort();
+	homes.dedup();
+	for i in 0..homes.len {
+		let discovery = Discovery::new(homes[i], documents);
+		for j in 0..paths.len {
+			if home_of(paths[j]) == homes[i] {
+				discovery.lead(paths[j]);
+			}
+		}
+		for j in 0..paths.len {
+			if further && home_of(paths[j]) == homes[i] {
+				discovery.follow(paths[j]);
+			}
+		}
+		discovery.tell();
+	}
+}
+
+fn above(path: str) -> Vec(str) {
+	let found = Vec(str)::new();
+	let top = top_of(path);
+	let directory = parent(path);
+	while directory.len != 0 && directory.len >= top.len {
+		found.push(directory);
+		directory = parent(directory);
+	}
+	found
+}
+
+fn top_of(path: str) -> str {
+	let directory = parent(path);
+	while directory.len != 0
+		&& !is_file(join(directory, "core/prelude.evg"))
+		&& !is_file(join(directory, ".git"))
+		&& !is_directory(join(directory, ".git"))
+	{
+		directory = parent(directory);
+	}
+	directory
+}
+
+fn home_of(path: str) -> str {
+	let directory = parent(path);
+	while directory.len != 0 && !is_file(join(directory, "core/prelude.evg")) {
+		directory = parent(directory);
+	}
+	if directory.len == 0 { default_home() } else { directory }
+}
+
+fn defines_main(text: str) -> bool {
+	text.starts_with("fn main(") || text.find_str("\nfn main(").is_some()
+}
