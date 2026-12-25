@@ -39,3 +39,35 @@ booted() {
 booted main 1 "$here/expected"
 booted overflow 5 "$here/overflow.expected"
 echo "os ok: $by boots evergreen, main prints over serial, and a stack overflow stops at the guard page"
+ovmf=
+for firmware in /usr/share/edk2/x64/OVMF_CODE.4m.fd "$HOME/.cache/evgos-tools/root/usr/share/edk2/x64/OVMF_CODE.4m.fd"; do
+	if [ -r "$firmware" ]; then
+		ovmf=$firmware
+		break
+	fi
+done
+if [ -n "$ovmf" ] && command -v qemu-system-x86_64 > /dev/null; then
+	for name in main overflow; do
+		"$compiler" "$here/$name.evg" --root "$root" --platform x86_64-pc/uefi ${CHECK:+--check} -o "$out/$name.efi"
+	done
+	mkdir -p "$out/esp/EFI/BOOT"
+	cp "$(dirname "$ovmf")/OVMF_VARS.4m.fd" "$out/vars.fd"
+	through_firmware() {
+		local name=$1 wanted=$2 marker=$3 expected=$4 status=0
+		cp "$out/$name.efi" "$out/esp/EFI/BOOT/BOOTX64.EFI"
+		rm -f "$out/serial"
+		timeout 120 qemu-system-x86_64 -nodefaults -display none -no-reboot -m 256M \
+			-device isa-debug-exit,iobase=0xf4,iosize=0x04 -serial "file:$out/serial" \
+			-drive if=pflash,format=raw,readonly=on,file="$ovmf" \
+			-drive if=pflash,format=raw,file="$out/vars.fd" \
+			-drive format=raw,file="fat:rw:$out/esp" || status=$?
+		if [ "$status" -ne "$wanted" ]; then
+			echo "FAIL os: $name ended with status $status under OVMF"
+			exit 1
+		fi
+		sed -n "/$marker/,\$p" "$out/serial" | cmp - "$expected"
+	}
+	through_firmware main 1 'hello from evergreen' "$here/expected"
+	through_firmware overflow 5 'going down' "$here/overflow.expected"
+	echo "os ok: OVMF boots the UEFI image too"
+fi

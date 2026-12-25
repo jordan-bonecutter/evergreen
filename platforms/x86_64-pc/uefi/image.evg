@@ -1,0 +1,273 @@
+use core::bytes::*;
+use platform::flat::flat;
+use platform::layout::*;
+use platform::tables::stack_end;
+
+const HEADERS: Integer = 0x1000;
+const STUB: Integer = 0x1000;
+const PAYLOAD: Integer = 0x2000;
+const MACHINE_X86_64: Integer = 0x8664;
+const EXECUTABLE: Integer = 0x0222;
+const PLUS: Integer = 0x20B;
+const EFI_APPLICATION: Integer = 10;
+const DIRECTORIES_COUNTED: Integer = 16;
+const CODE_READ_WRITE: Integer = 0xE0000020;
+const ALLOCATE_AT: Integer = 2;
+const LOADER_DATA: Integer = 2;
+const ALLOCATE_PAGES: Integer = 0x28;
+const GET_MEMORY_MAP: Integer = 0x38;
+const EXIT_BOOT_SERVICES: Integer = 0xE8;
+const BOOT_SERVICES: Integer = 0x60;
+const JUMP_IF_NOT_ZERO: Integer = 6;
+const RELOCATIONS: Integer = 0x1FF0;
+
+ideal fn dos() -> list(Byte) {
+	[0x4D, 0x5A] ++ zeros(0x3A) ++ word(0x40)
+}
+
+ideal fn rounded(size: Integer) -> Integer {
+	(size + HEADERS - 1) / HEADERS * HEADERS
+}
+
+ideal fn coff() -> list(Byte) {
+	little_endian(MACHINE_X86_64, 2)
+		++ little_endian(1, 2)
+		++ word(0)
+		++ word(0)
+		++ word(0)
+		++ little_endian(0xF0, 2)
+		++ little_endian(EXECUTABLE, 2)
+}
+
+ideal fn optional(content: Integer) -> list(Byte) {
+	little_endian(PLUS, 2)
+		++ [0, 0]
+		++ word(content - STUB)
+		++ word(0)
+		++ word(0)
+		++ word(STUB)
+		++ word(STUB)
+		++ entry(0)
+		++ word(HEADERS)
+		++ word(HEADERS)
+		++ word(0)
+		++ word(0)
+		++ word(0)
+		++ word(0)
+		++ word(rounded(content))
+		++ word(HEADERS)
+		++ word(0)
+		++ little_endian(EFI_APPLICATION, 2)
+		++ little_endian(0, 2)
+		++ entry(0)
+		++ entry(0)
+		++ entry(0)
+		++ entry(0)
+		++ word(0)
+		++ word(DIRECTORIES_COUNTED)
+		++ zeros(5 * 8)
+		++ word(RELOCATIONS)
+		++ word(10)
+		++ zeros(10 * 8)
+}
+
+ideal fn section(content: Integer) -> list(Byte) {
+	".text"
+		++ zeros(3)
+		++ word(content - STUB)
+		++ word(STUB)
+		++ word(content - STUB)
+		++ word(STUB)
+		++ word(0)
+		++ word(0)
+		++ little_endian(0, 2)
+		++ little_endian(0, 2)
+		++ word(CODE_READ_WRITE)
+}
+
+ideal fn call_service(offset: Integer) -> list(Byte) {
+	if offset < 0x80 {
+		[0x41, 0xFF, 0x57, Byte::from(offset)]
+	} else {
+		[0x41, 0xFF, 0x97] ++ word(offset)
+	}
+}
+
+ideal fn keep_slot(offset: Integer, value: Integer) -> list(Byte) {
+	[0x48, 0xC7, 0x44, 0x24, Byte::from(offset)] ++ word(value)
+}
+
+ideal fn jump_back(past: Integer) -> list(Byte) {
+	[0x0F, 0x85] ++ word(0x100000000 - past - JUMP_IF_NOT_ZERO)
+}
+
+ideal fn jump_ahead(past: Integer) -> list(Byte) {
+	[0x0F, 0x85] ++ word(past)
+}
+
+ideal fn counted(bytes: list(Byte), expected: Integer) -> list(Byte) {
+	if bytes.len() != expected {
+		fail("a stub piece is miscounted");
+	}
+	bytes
+}
+
+ideal fn stub(copy: Integer, bss_end: Integer) -> list(Byte) {
+	let map_slot = PAYLOAD - STUB + MEMORY_MAP - LOAD_ADDRESS;
+	let content = PAYLOAD + copy;
+	let again_at = 11;
+	let getmap_len = 50;
+	let myself_len = 42;
+	let prologue_len = 29;
+	let sweep_len = 62;
+	let leave_len = 18;
+	let finish_len = 43;
+	let to_again = getmap_len
+		+ JUMP_IF_NOT_ZERO
+		+ myself_len
+		+ prologue_len
+		+ sweep_len
+		+ leave_len;
+	let fail_one = again_at + to_again + JUMP_IF_NOT_ZERO + finish_len;
+	let fail_two = fail_one + 11;
+	let enter = counted(
+		[0x48, 0x83, 0xEC, 0x58]
+			++ [0x49, 0x89, 0xCE]
+			++ [0x4C, 0x8B, 0x7A, Byte::from(BOOT_SERVICES)],
+		again_at,
+	);
+	let buffer_lea = again_at + 9 + 5;
+	let sizes_lea = buffer_lea + 7 + 5;
+	let getmap = counted(
+		keep_slot(0x40, MAP_PAGES * PAGE - 16)
+			++ [0x48, 0x8D, 0x4C, 0x24, 0x40]
+			++ [0x48, 0x8D, 0x15]
+			++ word(map_slot + 16 - buffer_lea - 7)
+			++ [0x4C, 0x8D, 0x44, 0x24, 0x48]
+			++ [0x4C, 0x8D, 0x0D]
+			++ word(map_slot + 8 - sizes_lea - 7)
+			++ [0x48, 0x8D, 0x44, 0x24, 0x50]
+			++ [0x48, 0x89, 0x44, 0x24, 0x20]
+			++ call_service(GET_MEMORY_MAP)
+			++ [0x48, 0x85, 0xC0],
+		getmap_len,
+	);
+	let anchor = again_at + getmap_len + JUMP_IF_NOT_ZERO + 7;
+	let myself = counted(
+		[0x48, 0x8D, 0x05]
+			++ word(0)
+			++ [0x48, 0x2D]
+			++ word(STUB + anchor)
+			++ [0x48, 0x8D, 0x90]
+			++ word(content)
+			++ [0x48, 0x81, 0xFA]
+			++ word(LOAD_ADDRESS)
+			++ [0x76, 0x0D]
+			++ [0x48, 0x3D]
+			++ word(bss_end)
+			++ [0x73, 0x05]
+			++ [0xE9]
+			++ word(fail_two - anchor - myself_len + 7),
+		myself_len,
+	);
+	let header_lea = anchor - 7 + myself_len;
+	let prologue = counted(
+		[0x4C, 0x8D, 0x05]
+			++ word(map_slot - header_lea - 7)
+			++ [0x48, 0x8B, 0x44, 0x24, 0x40]
+			++ [0x49, 0x89, 0x00]
+			++ [0x49, 0x8B, 0x08]
+			++ [0x4D, 0x8B, 0x50, 0x08]
+			++ [0x49, 0x8D, 0x70, 0x10]
+			++ [0x48, 0x01, 0xF1],
+		prologue_len,
+	);
+	let sweep_at = header_lea + 7 + prologue_len - 7;
+	let sweep = counted(
+		[0x48, 0x39, 0xCE]
+			++ [0x73, 0x39]
+			++ [0x8B, 0x06]
+			++ [0x8D, 0x50, 0xFF]
+			++ [0x83, 0xFA, 0x03]
+			++ [0x76, 0x2A]
+			++ [0x83, 0xF8, 0x07]
+			++ [0x74, 0x25]
+			++ [0x48, 0x8B, 0x46, 0x08]
+			++ [0x48, 0x8B, 0x56, 0x18]
+			++ [0x48, 0xC1, 0xE2, 0x0C]
+			++ [0x48, 0x01, 0xC2]
+			++ [0x48, 0x81, 0xFA]
+			++ word(LOAD_ADDRESS)
+			++ [0x76, 0x0D]
+			++ [0x48, 0x3D]
+			++ word(bss_end)
+			++ [0x73, 0x05]
+			++ [0xE9]
+			++ word(fail_two - sweep_at - 57)
+			++ [0x4C, 0x01, 0xD6]
+			++ [0xEB, 0xC2],
+		sweep_len,
+	);
+	let leave = counted(
+		[0x4C, 0x89, 0xF1]
+			++ [0x48, 0x8B, 0x54, 0x24, 0x48]
+			++ call_service(EXIT_BOOT_SERVICES)
+			++ [0x48, 0x85, 0xC0],
+		leave_len,
+	);
+	let payload_lea = again_at + to_again + JUMP_IF_NOT_ZERO + 1;
+	let finish = counted(
+		[0xFA]
+			++ [0x48, 0x8D, 0x35]
+			++ word(PAYLOAD - STUB - payload_lea - 7)
+			++ [0xBF]
+			++ word(LOAD_ADDRESS)
+			++ [0xB9]
+			++ word(copy)
+			++ [0xF3, 0xA4]
+			++ [0x31, 0xC0]
+			++ [0xB9]
+			++ word(bss_end - LOAD_ADDRESS - copy)
+			++ [0xF3, 0xAA]
+			++ [0xBC]
+			++ word(bss_end)
+			++ [0x41, 0xBB]
+			++ word(CODE_ADDRESS)
+			++ [0x41, 0xFF, 0xE3],
+		finish_len,
+	);
+	let fail = [0x66, 0xBA, 0xF4, 0x00, 0xEE, 0xFA, 0xF4, 0xEB, 0xFD];
+	counted(
+		enter
+			++ getmap
+			++ jump_ahead(fail_one - again_at - getmap_len - JUMP_IF_NOT_ZERO)
+			++ myself
+			++ prologue
+			++ sweep
+			++ leave
+			++ jump_back(to_again)
+			++ finish
+			++ [0xB0, 0x01]
+			++ fail
+			++ [0xB0, 0x02]
+			++ fail,
+		fail_two + 11,
+	)
+}
+
+ideal fn relocations() -> list(Byte) {
+	word(STUB) ++ word(10) ++ little_endian(0, 2)
+}
+
+ideal fn image(code_size: Integer) -> list(Byte) {
+	let loaded = CODE_ADDRESS + code_size;
+	let copy = loaded - LOAD_ADDRESS;
+	let content = PAYLOAD + copy;
+	let head = dos() ++ "PE" ++ [0, 0] ++ coff() ++ optional(content) ++ section(content);
+	let bytes = head ++ zeros(STUB - head.len()) ++ stub(copy, stack_end(loaded));
+	bytes
+		++ zeros(RELOCATIONS - bytes.len())
+		++ relocations()
+		++ zeros(PAYLOAD - RELOCATIONS - 10)
+		++ flat(code_size)
+}

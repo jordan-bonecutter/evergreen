@@ -1,0 +1,36 @@
+use platform::layout::MAPPED;
+use platform::system::handed;
+use platform::untouched::Untouched;
+
+const LOADED_BY_UEFI: usize = 0x0EF1B007;
+const CONVENTIONAL: u32 = 7;
+const PAGE: usize = 0x1000;
+
+fn free_memory() -> Untouched by {trustme} {
+	let handoff = handed();
+	let best = Untouched::between(0, 0);
+	if handoff.magic != LOADED_BY_UEFI {
+		return best;
+	}
+	let record = handoff.record;
+	let bytes = *(record as &const usize);
+	let stride = *((record + 8) as &const usize);
+	if stride == 0 {
+		return best;
+	}
+	let at = record + 16;
+	let past = at + bytes;
+	while at + stride <= past {
+		let kind = *(at as &const u32);
+		let base = *((at + 8) as &const usize);
+		let pages = *((at + 24) as &const usize);
+		let end = base + pages * PAGE;
+		let start = if base < handoff.end { handoff.end } else { base };
+		let found = Untouched::between(start, if end > MAPPED { MAPPED } else { end });
+		if kind == CONVENTIONAL && found.room() > best.room() {
+			best = found;
+		}
+		at += stride;
+	}
+	best
+}

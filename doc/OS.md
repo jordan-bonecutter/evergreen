@@ -13,6 +13,13 @@ on Linux's KVM, so `verify.sh` boots it on every run.
   Everything the processor reads is data the compiler built when it wrote the
   image: the segment table, the interrupt table, the page tables. Nothing is
   filled in by a loop at boot.
+- **UEFI.** `--platform x86_64-pc/uefi` wraps the same bytes in a PE file that
+  firmware loads wherever it likes: a position-independent stub takes the
+  firmware's memory map, refuses a machine whose map keeps something lasting
+  under our fixed addresses, leaves boot services, copies the image to its
+  place and jumps in; `start` then swaps the firmware's tables for ours
+  without leaving 64-bit mode. `check.sh` boots it under OVMF when the
+  firmware file is found.
 - **Memory protection.** The page tables map the first 4 GiB one to one. Our
   image is mapped page by page: code can run but not be written, everything
   that can be written cannot run, address 0 is not mapped, and the page under
@@ -78,9 +85,9 @@ Plus the boot bytes, as on Linux.
    network (`std::net`), GPU (`std::ui`'s software renderer straight to a
    screen). One trusted rule per device: a buffer given to the device belongs
    to it until the device hands it back.
-6. **UEFI**, for real machines without GRUB: `platforms/x86_64-pc/uefi/`,
-   replacing only how the image is written and where the memory map comes
-   from.
+6. **The laptop.** The UEFI image already boots real firmware; a screen wants
+   the GOP framebuffer recorded before boot services end, and the timer wants
+   CPUID's crystal clock where firmware gates the PIT.
 
 ## What "proven" means at each layer
 
