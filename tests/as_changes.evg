@@ -1,0 +1,751 @@
+use std::box::Box;
+
+type Unlocked = u8 where self != 0;
+type Digit = Unlocked where self.into_u8() < 10;
+type Lock = struct { state: Unlocked; other: Unlocked; };
+type Pair = struct { low: Unlocked; high: Unlocked; } where {
+	fact ordered = self.low as u8 <= self.high as u8;
+};
+type Name = String where self.bytes.len != 0;
+fn use(x: Unlocked) -> u8 {
+	100 / x.into_u8()
+}
+fn whole(s: Lock) -> u8 {
+	100 / s.state.into_u8()
+}
+fn seen(s: &Lock) -> u8 {
+	100 / s.state.into_u8()
+}
+fn named(s: String) -> Name {
+	if s.bytes.len == 0 {
+		panic("none");
+	}
+	Name(s)
+}
+fn coin(n: u8) -> bool {
+	n > 3
+}
+fn on_branch() {
+	let x: Unlocked = 3;
+	if coin(4) {
+		(x as u8) += 3;
+		x = Unlocked(x);
+	}
+	print("{use(x)}");
+}
+fn on_branch_read() {
+	let x: Unlocked = 3;
+	if coin(4) {
+		let y = 100 / (x as u8);
+	} else {
+		x as u8;
+	}
+	x = 0;
+	print("{x}");
+}
+fn on_branch_mixed_assign() {
+	let x: Unlocked = 3;
+	if coin(4) {
+		x as u8;
+	}
+	x = Unlocked(5);
+	print("{use(x)}");
+}
+fn on_early() {
+	let x: Unlocked = 3;
+	if coin(4) {
+		x as u8;
+		x = 0;
+		return;
+	}
+	print("{use(x)}");
+}
+fn on_loop() {
+	let x: Unlocked = 3;
+	for i in 0..4 {
+		print("{use(x)}");
+		(x as u8) = 5;
+		x = Unlocked(x);
+	}
+	print("{use(x)}");
+}
+fn on_loop_read() {
+	let x: Unlocked = 3;
+	x as u8;
+	for i in 0..4 {
+		print("{100 / (x.max(1))}");
+	}
+}
+fn on_loop_break() {
+	let x: Unlocked = 3;
+	while true {
+		if coin(4) {
+			(x as u8) = 4;
+			x = Unlocked(x);
+			break;
+		}
+	}
+	print("{use(x)}");
+}
+fn on_loop_continue() {
+	let x: Unlocked = 3;
+	for i in 0..4 {
+		print("{use(x)}");
+		if i == 2 {
+			(x as u8) = 1;
+			x = Unlocked(x);
+			continue;
+		}
+	}
+}
+fn on_while_cond() {
+	let x: Unlocked = 3;
+	let i: usize = 0;
+	while x.into_u8() > 200 {
+		i += 1;
+	}
+	print("{use(x)}");
+}
+fn on_and() {
+	let x: Unlocked = 3;
+	let b = (x as u8) > 3 && coin(1);
+	x = 0;
+	print("{x}");
+}
+fn on_or() {
+	let x: Unlocked = 3;
+	let b = coin(1) || x.into_u8() > 3;
+	print("{use(x)}");
+}
+fn on_closure() {
+	let x: Unlocked = 3;
+	let f = fn() {
+		if x.into_u8() < 9 {
+			x = Unlocked(x.into_u8() + 1);
+		}
+	};
+	f();
+	print("{use(x)}");
+}
+fn on_closure_held() {
+	let x: Unlocked = 3;
+	let f = fn() -> u8 { 100 / x.into_u8() };
+	print("{f()}");
+	x as u8;
+	x = 0;
+	print("{x}");
+}
+fn on_field() {
+	let s = Lock { state: 3, other: 2 };
+	print("{use(s.other)}");
+	s.state = Unlocked(s.state.into_u8() + 1);
+	print("{whole(s)}");
+}
+fn on_lent() {
+	let x: Unlocked = 3;
+	let r = &x;
+	print("{r.into_u8()}");
+	(x as u8) = 0;
+	print("{x}");
+}
+fn on_marker() {
+	let x: Unlocked = 1;
+	@low;
+	x = 5;
+	fact f = x.into_u8()@low != 0;
+	print("{use(x)}");
+}
+fn on_marker_past() {
+	let x: Unlocked = 1;
+	@low;
+	(x as u8) = 0;
+	x = 4;
+	x = Unlocked(x);
+	fact f = x.into_u8()@low == 1;
+	print("{use(x)}");
+}
+fn on_update() {
+	let p = Pair { low: 2, high: 9 };
+	let x: Unlocked = 3;
+	update p.ordered with {
+		x.into_u8() == 4;
+	} by {
+		(x as u8) = 4;
+		x = Unlocked(x);
+		p.high = 10;
+	}
+	print("{use(x)}");
+}
+fn on_loop_back() {
+	let x: Unlocked = 3;
+	x as u8;
+	for i in 0..3 {
+		x = 4;
+		x = Unlocked(x);
+		print("{use(x)}");
+		x as u8;
+	}
+	print("{x}");
+}
+type Loud = struct { n: usize; };
+impl Drop for Loud {
+	method drop() {
+		print("drop {self.n} ");
+	}
+}
+type Kept = Loud where self.n != 0;
+fn on_loud() {
+	let l = Kept(Loud { n: 3 });
+	(l as Loud).n = 4;
+	l = Kept(Loud { n: 5 });
+	print("mid ");
+	if coin(4) {
+		l as Loud;
+	} else {
+		l as Loud;
+	}
+	print("{l.n} ");
+	l.n = 6;
+	for i in 0..2 {
+		let k = Kept(Loud { n: 7 });
+		if i == 1 {
+			k as Loud;
+			k.n = 8;
+		}
+	}
+}
+type Own = Vec<u8> where self.len == 0;
+impl Drop for Own {
+	method drop() {
+		print("own ");
+	}
+}
+fn on_loud_own() {
+	let l = Own(Vec<u8>::new());
+	print("{l.base().len}");
+}
+fn on_shadow() {
+	let x: Unlocked = 3;
+	{
+		let x: Unlocked = 4;
+		x as u8;
+		x = 0;
+	}
+	print("{use(x)}");
+}
+fn on_put_other() {
+	let x: Unlocked = 3;
+	let y: u8 = 0;
+	x as u8;
+	x = y;
+	print("{x}");
+}
+fn on_evaluated() {
+	let x: Unlocked = 3;
+	x = {
+		x as u8;
+		x = 0;
+		Unlocked(9)
+	};
+	print("{use(x)}");
+}
+type Ticket = usize where self != 0;
+impl Drop for Ticket {
+	method drop() {
+		print("{100 / self.into_usize()}");
+	}
+}
+fn on_drop() {
+	let t = Ticket(4);
+	print("{t.into_usize()}");
+}
+type Held = struct { it: Unlocked; };
+impl Drop for Held {
+	method drop() {
+		print("{100 / self.it.into_u8()}");
+	}
+}
+fn on_drop_field() {
+	let t = Held { it: 4 };
+	print("{use(t.it)}");
+}
+fn on_array() {
+	let a: array(Unlocked, 2) = [1, 2];
+	a[0] = Unlocked(4);
+	print("{use(a[0])}");
+}
+fn on_vec() {
+	let a = Vec<Unlocked>::new();
+	a.push(1);
+	*a.try_index(0).unwrap() = Unlocked(4);
+	print("{use(a[0])}");
+}
+fn on_deref() {
+	let x: Unlocked = 1;
+	let r = &mut x;
+	*r = Unlocked(r.into_u8() + 1);
+	print("{use(x)}");
+}
+fn on_deref_read() {
+	let x: Unlocked = 1;
+	let r = &x;
+	print("{r.into_u8()} {r.into_usize()}");
+}
+fn on_ref_out() {
+	let x: Unlocked = 1;
+	let r = &mut (x as u8);
+	*r = 0;
+	print("{x}");
+}
+fn on_ref_then_back() {
+	let x: Unlocked = 1;
+	let r = &mut (x as u8);
+	*r = 2;
+	x = Unlocked(x);
+	print("{use(x)}");
+}
+fn on_ref_const_back() {
+	let x: Unlocked = 1;
+	let r = &mut (x as u8);
+	*r = 0;
+	x = Unlocked(7);
+	print("{use(x)}");
+}
+fn two(x: Unlocked, y: u8) -> u8 {
+	100 / x.into_u8() + y
+}
+fn on_pending() {
+	let x: Unlocked = 1;
+	print("{two(x, { let y = x.into_u8(); y })}");
+}
+impl Unlocked {
+	method add(o: u8) -> u8 {
+		100 / self.into_u8()
+	}
+}
+fn on_pending_op() {
+	let x: Unlocked = 1;
+	print("{x + 1}");
+}
+fn on_pending_tuple() {
+	let x: Unlocked = 1;
+	let p = (x, {
+		x.into_u8()
+	});
+	print("{use(p.0)}");
+}
+impl Unlocked {
+	method two(o: u8) -> u8 {
+		100 / self.into_u8()
+	}
+}
+fn on_pending_method() {
+	let x: Unlocked = 1;
+	print("{x.two(1)}");
+}
+fn on_pending_literal() {
+	let x: Unlocked = 1;
+	let p = Lock { state: x, other: {
+		(x as u8) = 0;
+		1
+	} };
+	print("{whole(p)}");
+}
+fn first(n: Name) -> u8 {
+	n.base().bytes[0]
+}
+fn on_string() {
+	let n = named("abc" as String);
+	(n as String).push('d');
+	n = Name(n);
+	print("{first(n)}");
+}
+fn on_string_move() {
+	let n = named("abc" as String);
+	let s = n as String;
+	s.push('d');
+	n = named(s);
+	print("{*n.base()}");
+}
+fn on_string_branch() {
+	let n = named("abc" as String);
+	if coin(4) {
+		let s = n as String;
+		print("{s}");
+	}
+	print("done");
+}
+fn on_string_ref() {
+	let n = named("abc" as String);
+	let r = n.base();
+	print("{r.bytes[0]}");
+	(n as String).clear();
+}
+fn on_base_mut() {
+	let n = named("abc" as String);
+	print("{n.base().bytes.len}");
+}
+fn digit(d: Digit) -> u8 {
+	d.into_u8()
+}
+fn on_digit() {
+	let d: Digit = 7;
+	d as Unlocked;
+	d = Unlocked(5);
+	d = Digit(d);
+	print("{digit(d)}");
+	(d as Unlocked as u8) = 0;
+	print("{d}");
+}
+fn on_digit_mid() {
+	let d: Digit = 7;
+	(d as Unlocked as u8) = 0;
+	d = Digit(Unlocked(3));
+	print("{d.into_u8()}");
+}
+fn on_match() {
+	let o = Option<Unlocked>::Some(3);
+	match o {
+		Some(x) => {
+			(x as u8) = 0;
+			print("{x}");
+		}
+		None => {}
+	}
+}
+fn on_match_arm() {
+	let x: Unlocked = 3;
+	let o = Option<u8>::Some(3);
+	match o {
+		Some(y) => {
+			x as u8;
+		}
+		None => {
+			x as u8;
+		}
+	}
+	print("{x}");
+}
+fn on_param() {
+	spend(3);
+}
+fn spend(x: Unlocked) -> Unlocked {
+	(x as u8) = 2;
+	x = Unlocked(x);
+	x
+}
+fn on_if_value() {
+	let x: Unlocked = 3;
+	let y: u8 = if coin(1) {
+		(x as u8) = 0;
+		x
+	} else {
+		x as u8
+	};
+	print("{x} {y}");
+}
+type Big = usize where self >= 30;
+type Tiny = usize where self < 200;
+fn small(x: Tiny) -> u8 {
+	x.into_u8()
+}
+fn on_into_wide() {
+	let x = Big(30);
+	print("{x.into_u8()}");
+}
+const U = Unlocked(4);
+const V: Unlocked = Unlocked(5);
+fn on_const() {
+	print("{use(U)} {use(V)}");
+	U as u8;
+}
+const T = Digit(4);
+fn on_const_type() {
+	print("{T.into_u8()}");
+	let d: Digit = T;
+}
+fn on_shape() {
+	let x: Unlocked = 3;
+	let y = x as shape(Unlocked);
+	print("{use(x)}");
+}
+fn on_union() {
+	let e: u8 | Unlocked = Unlocked(3);
+	let x = e as Unlocked;
+	print("{use(x)}");
+}
+type Close = Lock where self.state.into_u8() == self.other.into_u8();
+fn close(s: Close) -> u8 {
+	s.base().state.into_u8()
+}
+fn on_refined_struct() {
+	let s = Close(Lock { state: 3, other: 3 });
+	(s as Lock).state = 4;
+	s.other = 4;
+	s = Close(s);
+	print("{close(s)}");
+}
+fn on_switch_loop() {
+	let x: Unlocked = 3;
+	while coin(1) {
+		x as u8;
+		x = Unlocked(1);
+	}
+	print("{use(x)}");
+}
+fn on_nested_break() {
+	let x: Unlocked = 3;
+	for i in 0..3 {
+		for j in 0..3 {
+			if j == 1 {
+				x as u8;
+				x = 0;
+				break;
+			}
+		}
+		x = Unlocked(2);
+		print("{use(x)}");
+	}
+}
+fn on_box() {
+	let b = Box<Unlocked>::new(3);
+	print("{use(b.unwrap())}");
+}
+fn on_make_as() {
+	let n: u8 = 3;
+	let x = Unlocked(n);
+	print("{use(x)}");
+}
+fn on_make_args() {
+	let x = Unlocked(Unlocked(3).into_u8());
+	print("{use(x)}");
+}
+fn on_make_prop() {
+	print("{f(1)}");
+}
+fn f(x: Unlocked) -> u8 where x.into_u8() < 5 {
+	fact a = x.into_usize() < 5;
+	100 / x.into_u8()
+}
+fn on_raise() {
+	let x: Unlocked = 3;
+	raise(&mut x);
+	print("{use(x)}");
+}
+fn raise(r: &mut Unlocked) {
+	if r.into_u8() < 200 {
+		*r = Unlocked(r.into_u8() + 1);
+	}
+}
+fn make() -> Lock {
+	Lock { state: 3, other: 4 }
+}
+fn on_temp() {
+	print("{make().state.into_u8()} {make().other.into_u8()} {Unlocked(4) as u8}");
+}
+fn on_union_view() {
+	let e: u8 | Unlocked = Unlocked(3);
+	print("{(e as Unlocked).into_u8()}");
+	let z = e as Unlocked;
+	(z as u8) = 0;
+	print("{z} {use(e as Unlocked)}");
+}
+type Utf8 = str where self.len != 0 && self.data[0] != 0;
+fn checked(s: str) -> Utf8 {
+	if s.len == 0 {
+		panic("no");
+	}
+	if s.data[0] == 0 {
+		panic("no");
+	}
+	Utf8(s)
+}
+fn show(u: &Utf8) {
+	let b = u.base();
+	print("{100 / b.data[0]}");
+}
+fn on_view() {
+	let u = checked("abc");
+	show(&u);
+	(u as str) = "";
+	print("{u.len}");
+}
+type Full = (u8 | ()) where typeof(self) == u8;
+fn full_of(n: u8) -> Full {
+	let w: u8 | () = n;
+	Full(w)
+}
+fn full(f: Full) -> u8 {
+	let g = f as (u8 | ());
+	g as u8
+}
+fn on_refined_union() {
+	let f = full_of(4);
+	(f as (u8 | ())) = 9 as u8;
+	f = Full(f);
+	print("{full(f)}");
+}
+fn on_tuple() {
+	let p = (Unlocked(3), 4 as u8);
+	let (a, b) = p;
+	a as u8;
+	a = 0;
+	print("{a}");
+}
+fn on_assert_in_loop_fact() {
+	let x: Unlocked = 9;
+	let i: u8 = 0;
+	fact keeps = x.into_u8() == 9;
+	while i < 4 {
+		(x as u8) = 9;
+		x = Unlocked(x);
+		i += 1;
+	}
+	print("{use(x)}");
+}
+fn on_compound_back() {
+	let x: Unlocked = 9;
+	(x as u8) -= 8;
+	x = Unlocked(x);
+	print("{use(x)}");
+}
+fn main() {
+	on_branch();
+	print("\n");
+	on_branch_read();
+	print("\n");
+	on_branch_mixed_assign();
+	print("\n");
+	on_early();
+	print("\n");
+	on_loop();
+	print("\n");
+	on_loop_read();
+	print("\n");
+	on_loop_break();
+	print("\n");
+	on_loop_continue();
+	print("\n");
+	on_while_cond();
+	print("\n");
+	on_and();
+	print("\n");
+	on_or();
+	print("\n");
+	on_closure();
+	print("\n");
+	on_closure_held();
+	print("\n");
+	on_field();
+	print("\n");
+	on_lent();
+	print("\n");
+	on_marker();
+	print("\n");
+	on_marker_past();
+	print("\n");
+	on_update();
+	print("\n");
+	on_loop_back();
+	print("\n");
+	on_loud();
+	print("\n");
+	on_loud_own();
+	print("\n");
+	on_shadow();
+	print("\n");
+	on_put_other();
+	print("\n");
+	on_evaluated();
+	print("\n");
+	on_drop();
+	print("\n");
+	on_drop_field();
+	print("\n");
+	on_array();
+	print("\n");
+	on_vec();
+	print("\n");
+	on_deref();
+	print("\n");
+	on_deref_read();
+	print("\n");
+	on_ref_out();
+	print("\n");
+	on_ref_then_back();
+	print("\n");
+	on_ref_const_back();
+	print("\n");
+	on_pending();
+	print("\n");
+	on_pending_op();
+	print("\n");
+	on_pending_tuple();
+	print("\n");
+	on_pending_method();
+	print("\n");
+	on_pending_literal();
+	print("\n");
+	on_string();
+	print("\n");
+	on_string_move();
+	print("\n");
+	on_string_branch();
+	print("\n");
+	on_string_ref();
+	print("\n");
+	on_base_mut();
+	print("\n");
+	on_digit();
+	print("\n");
+	on_digit_mid();
+	print("\n");
+	on_match();
+	print("\n");
+	on_match_arm();
+	print("\n");
+	on_param();
+	print("\n");
+	on_if_value();
+	print("\n");
+	on_into_wide();
+	print("\n");
+	on_const();
+	print("\n");
+	on_const_type();
+	print("\n");
+	on_shape();
+	print("\n");
+	on_union();
+	print("\n");
+	on_refined_struct();
+	print("\n");
+	on_switch_loop();
+	print("\n");
+	on_nested_break();
+	print("\n");
+	on_box();
+	print("\n");
+	on_make_as();
+	print("\n");
+	on_make_args();
+	print("\n");
+	on_make_prop();
+	print("\n");
+	on_raise();
+	print("\n");
+	on_temp();
+	print("\n");
+	on_union_view();
+	print("\n");
+	on_view();
+	print("\n");
+	on_refined_union();
+	print("\n");
+	on_tuple();
+	print("\n");
+	on_assert_in_loop_fact();
+	print("\n");
+	on_compound_back();
+	print("\n");
+}

@@ -70,9 +70,10 @@ fields are open: the fact on `Rc` claims the `count` behind every
 
 A refinement, `type Unlocked = u8 where self != 0;`, is checked as a struct
 of one unnamed field whose only fact is the `where`, with `self` standing
-for the field. `value as Unlocked` builds it and proves the fact, and
-`state as u8` reads the field, so everything above about a struct's facts
-holds for it: the fact is assumed at a read and proven after a write.
+for the field. `Unlocked(value)` builds it and proves the fact, and
+`state.into_u8()` reads the field and assumes it. `state as u8` moves a
+variable's value to a second place of the base type, which has no fact, and the
+first is dead until an `Unlocked` is assigned.
 
 A constant is not proven, it is computed: the compiler works out each fact of
 a struct or refinement in a constant, however deeply it sits, and a false one

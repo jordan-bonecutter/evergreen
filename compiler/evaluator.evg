@@ -40,6 +40,7 @@ use std::fs::is_directory;
 use std::fs::is_file;
 use std::fs::read_file;
 use std::map::HashMap;
+use std::mem::replace;
 use token::Token;
 use tree::Tree;
 use type_info::TypeInfo;
@@ -91,6 +92,7 @@ type Evaluator = struct {
 	flow: usize;
 	returned: Value;
 	tentative: bool;
+	keeping: bool;
 	expected: usize;
 	standing: bool;
 	lending: usize;
@@ -103,6 +105,7 @@ type Evaluator = struct {
 
 impl Evaluator {
 	const CORE = "core::";
+	const BASE = "base";
 	fn new(roots: Roots) -> Self {
 		let types = Types::new();
 		let builtins = builtin_table(&mut types);
@@ -149,6 +152,7 @@ impl Evaluator {
 			flow: flow::NEXT,
 			returned: Value::unit(),
 			tentative: false,
+			keeping: false,
 			expected: 0,
 			standing: false,
 			lending: TypeInfo::PERFECT,
@@ -560,8 +564,17 @@ impl Evaluator {
 			found = *self.tree.nodes.try_index(self.constant).unwrap();
 			hops += 1;
 		}
-		if found.kind != CONST || Let::of(&found).annotation == NONE {
+		if found.kind != CONST {
 			return 0;
+		}
+		if Let::of(&found).annotation == NONE {
+			let made = *self.tree.nodes.try_index(Let::of(&found).value).unwrap();
+			let callee = if made.kind == CALL { Call::of(&made).callee } else { 0 };
+			if callee == 0 || self.tree.nodes.try_index(callee).unwrap().kind == FIELD {
+				return 0;
+			}
+			let ty = self.eval(callee, self.constant_scope);
+			return if ty.kind == Value::TYPE && self.refined(ty.id()) != 0 { ty.id() } else { 0 };
 		}
 		self.type_at(Let::of(&found).annotation, self.constant_scope)
 	}
@@ -2250,7 +2263,7 @@ impl Evaluator {
 	}
 
 	mut method& refined(ty: usize) -> usize {
-		let info = *self.types.all.try_index(ty).unwrap();
+		let info = self.types.all.try_index(ty).unwrap();
 		if info.kind != TypeInfo::STRUCT || info.body == 0 || self.unsealed(ty) != 0 {
 			return 0;
 		}
@@ -2275,6 +2288,7 @@ impl Evaluator {
 		let scope = self.scopes.open(info.scope, 0);
 		self.scopes.bind(scope, "self", if textual { self.measured(whole, ty, at) } else { whole });
 		let tentative = self.tentative;
+		let keeping = replace(bool)(&mut self.keeping, true);
 		self.tentative = true;
 		for i in 0..self.tree.count(info.facts) {
 			let fact = Fact::of(&self.tree.expect(self.tree.item(info.facts, i), FACT));
@@ -2300,6 +2314,7 @@ impl Evaluator {
 			}
 		}
 		self.tentative = tentative;
+		self.keeping = keeping;
 		self.scopes.close(scope, mark);
 	}
 
@@ -4097,6 +4112,15 @@ impl Evaluator {
 		if callee.kind == Value::BUILTIN {
 			return builtin_call(self, callee.id(), call.arguments, scope, at);
 		}
+		let base: usize = if callee.kind == Value::TYPE { self.refined(callee.id()) } else { 0 };
+		if base != 0 && self.tentative {
+			return self.actual(at);
+		}
+		if base != 0 && self.tree.count(call.arguments) == 1 {
+			let value = self.wanted(self.binding(call.arguments, 0).value, scope, base);
+			self.kept(value, callee.id(), at);
+			return value;
+		}
 		if callee.kind != Value::FUNCTION {
 			return self.error(at, "`{self.shown(callee)}` cannot be called");
 		}
@@ -4528,6 +4552,24 @@ impl Evaluator {
 
 	mut method& method(access: Access, arguments: usize, scope: usize, at: usize) -> Value {
 		let receiver = self.eval(access.base, scope);
+		let read = if self.keeping { access.name } else { "" };
+		if read == BASE
+			&& self.method_named(
+				if receiver.kind == Value::STRUCT { receiver.instance_of().of } else { 0 },
+				read,
+				at,
+			)
+				.is_none()
+		{
+			return receiver;
+		}
+		if read.starts_with("into_") && receiver.kind == Value::INTEGER {
+			let into = self.member(self.prelude_scope(at), read.try_after(5).or(""), at);
+			if into is Some && into.unwrap().kind == Value::TYPE {
+				self.within(receiver, into.unwrap().id(), at);
+				return receiver;
+			}
+		}
 		if self.flow != flow::RUNTIME && self.keeps_type(receiver, access.base, scope) {
 			return self.actual(at);
 		}

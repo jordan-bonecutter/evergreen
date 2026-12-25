@@ -24,6 +24,8 @@ type Check = struct {
 	live: Vec(bool);
 	reachable: bool;
 	moves: Vec(usize);
+	formed: Vec(usize);
+	became: Vec(usize);
 	regions: Vec(Region);
 	jumps: Vec(Jump);
 	firsts: Vec(usize);
@@ -46,6 +48,8 @@ impl Check {
 			live: Vec(bool)::new(),
 			reachable: true,
 			moves: Vec(usize)::new(),
+			formed: Vec(usize)::new(),
+			became: Vec(usize)::new(),
 			regions: Vec(Region)::new(),
 			jumps: Vec(Jump)::new(),
 			firsts: Vec(usize)::new(),
@@ -94,6 +98,23 @@ impl Check {
 		self.owners.clear();
 		self.live.clear();
 		self.moves.clear();
+		self.formed.clear();
+		self.became.clear();
+		self.firsts.clear();
+		self.lasts.clear();
+		for i in 0..self.lowering.program.routines.try_index(index).unwrap().insts.len {
+			let inst = self.lowering.program.routines
+				.try_index(index)
+				.unwrap().insts
+				.try_index(i)
+				.unwrap();
+			if inst.kind == Inst::CHANGED {
+				self.formed.push(inst.pointer.slot);
+				self.formed.push(inst.to.slot);
+			}
+			self.firsts.push(0);
+			self.lasts.push(0);
+		}
 		for i in 0..self.lowering.program.routines.try_index(index).unwrap().slots.len {
 			let slot = *self.lowering.program.routines
 				.try_index(index)
@@ -107,6 +128,11 @@ impl Check {
 				own,
 				slot.at,
 			);
+			if parts.count == 0 && self.formed.contains(&i) {
+				let leaves = &mut self.lowering.ownership.leaves;
+				leaves.push(Leaf { offset: 0, size: slot.size, ty: self.lowering.known.word });
+				parts = Span { start: leaves.len - 1, count: 1 };
+			}
 			if parts.count != 0 {
 				self.owners.push(i);
 			}
@@ -123,12 +149,6 @@ impl Check {
 		self.jumps.clear();
 		self.patches.clear();
 		self.extra.clear();
-		self.firsts.clear();
-		self.lasts.clear();
-		for i in 0..self.lowering.program.routines.try_index(index).unwrap().insts.len {
-			self.firsts.push(0);
-			self.lasts.push(0);
-		}
 	}
 
 	mut method& member_of(function: usize, ty: usize) -> bool {
@@ -326,7 +346,33 @@ impl Check {
 		} else if kind == Inst::DROP {
 			self.used(inst.pointer, pointer, inst.at);
 			self.destroy(inst, index);
+		} else if kind == Inst::CHANGED {
+			self.changed(inst, index);
 		}
+	}
+
+	mut method& changed(inst: Inst, index: usize) {
+		let slot = inst.pointer.slot;
+		let parts = *self.parts.try_index(slot).unwrap();
+		let start = self.extra.len;
+		for i in 0..parts.count {
+			let live = *self.starts.try_index(slot).unwrap() + i;
+			let leaf = self.leaf(parts, i);
+			if *self.live.try_index(live).unwrap() && inst.number == Inst::GIVEN {
+				self.dropped(slot, i, inst.at);
+			} else if *self.live.try_index(live).unwrap()
+				&& destructor(self.lowering.evaluator, leaf.ty) != 0
+			{
+				self.fail(
+					inst.at,
+					"the `drop` of a `{self.lowering.show(leaf.ty)}` relies on its type, so `as` cannot change it",
+				);
+			}
+			*self.live.try_index(live).unwrap() = false;
+		}
+		*self.moves.try_index(slot).unwrap() = inst.at;
+		self.became.push(slot);
+		self.attach(index, start);
 	}
 
 	mut method& refill(taken: Inst, inst: Inst, index: usize) {
@@ -575,6 +621,12 @@ impl Check {
 	mut method& gone(slot: usize, offset: usize, at: usize) -> never {
 		let here = if at == 0 { self.slot(slot).at } else { at };
 		let moved = *self.moves.try_index(slot).unwrap();
+		if self.formed.contains(&slot) && (moved == 0 || self.became.contains(&slot)) {
+			self.fail(
+				here,
+				"{self.named(slot)} is not a `{self.lowering.show(self.slot(slot).ty)}` on every path here, because of an `as`{if moved == 0 { "" } else { " at {self.lowering.evaluator.sources.place(moved)}".leak().as_str() }}",
+			);
+		}
 		if moved == 0 {
 			self.fail(here, "{self.named(slot)} is used before it holds a value");
 		}
@@ -847,6 +899,12 @@ impl Check {
 			for part in 0..self.parts.try_index(slot).unwrap().count {
 				let live = *self.starts.try_index(slot).unwrap() + part;
 				let entry = *self.regions.try_index(target).unwrap().saved.try_index(live).unwrap();
+				if entry && !*self.live.try_index(live).unwrap() && self.became.contains(&slot) {
+					self.fail(
+						*self.moves.try_index(slot).unwrap(),
+						"`as` changes {self.named(slot)} here, but the loop needs it as it was where the loop began",
+					);
+				}
 				if entry && !*self.live.try_index(live).unwrap() {
 					self.fail(
 						*self.moves.try_index(slot).unwrap(),

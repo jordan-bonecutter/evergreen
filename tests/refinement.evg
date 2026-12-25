@@ -6,11 +6,11 @@ type Unlocked = u8 where self != 0;
 
 impl Unlocked {
 	fn new(value: u8) -> Self where value != 0 ensures result as u8 == value {
-		value as Self
+		Self(value)
 	}
 
 	method get() -> u8 ensures result != 0 {
-		self as u8
+		self.into_u8()
 	}
 }
 
@@ -20,7 +20,7 @@ trait Weigh {
 
 impl Weigh for Unlocked {
 	method& weight() -> usize {
-		(*self as u8).into_usize()
+		self.into_usize()
 	}
 }
 
@@ -38,11 +38,11 @@ type Utf8 = str where utf8(self.data, self.len);
 
 impl Utf8 {
 	fn validate(text: str) -> Option<Utf8> {
-		if valid(text) { Option<Utf8>::Some(text as Utf8) } else { Option<Utf8>::None() }
+		if valid(text) { Option<Utf8>::Some(Utf8(text)) } else { Option<Utf8>::None() }
 	}
 
 	method len() -> usize {
-		(self as str).len
+		self.base().len
 	}
 }
 
@@ -53,11 +53,11 @@ impl Name {
 		if text.bytes.len == 0 {
 			return Option<Name>::None();
 		}
-		Option<Name>::Some(text as Name)
+		Option<Name>::Some(Name(text))
 	}
 
 	method& first() -> u8 {
-		(*self as String).bytes[0]
+		self.base().bytes[0]
 	}
 }
 
@@ -73,7 +73,7 @@ fn ratio(of: u8, by: Unlocked) -> u8 {
 }
 
 fn through(by: &Unlocked) -> u8 {
-	100 / (*by as u8)
+	100 / by.into_u8()
 }
 
 fn bump(value: &mut u8) where *value < 100 ensures *value == old(*value) + 1 {
@@ -81,10 +81,8 @@ fn bump(value: &mut u8) where *value < 100 ensures *value == old(*value) + 1 {
 }
 
 fn raise(slot: &mut Unlocked) ensures *slot as u8 >= old(*slot as u8) {
-	if *slot as u8 < 100 {
-		bump(&mut (*slot as u8));
-	} else if *slot as u8 < 200 {
-		*slot = (*slot as u8 + 1) as Unlocked;
+	if slot.into_u8() < 200 {
+		*slot = Unlocked(slot.into_u8() + 1);
 	}
 }
 
@@ -95,7 +93,7 @@ fn id<T>(value: T) -> T {
 fn total(items: &Vec<Unlocked>) -> usize {
 	let sum: usize = 0;
 	for i in 0..items.len {
-		sum += 1000 / (items[i] as u8).into_usize();
+		sum += 1000 / items[i].into_usize();
 	}
 	sum
 }
@@ -109,19 +107,19 @@ fn heaviest<T: Weigh>(items: &Vec<T>) -> usize {
 }
 
 fn spread(pair: &Pair) -> u8 {
-	(pair.high as u8 - pair.low as u8) / (pair.low as u8)
+	(pair.high.into_u8() - pair.low.into_u8()) / pair.low.into_u8()
 }
 
 fn found(wanted: u8) -> Option<Unlocked> {
-	if wanted == 0 { Option<Unlocked>::None() } else { Option<Unlocked>::Some(wanted as Unlocked) }
+	if wanted == 0 { Option<Unlocked>::None() } else { Option<Unlocked>::Some(Unlocked(wanted)) }
 }
 
 fn doubled(half: usize) -> Percent where half <= 50 {
-	(half * 2) as Percent
+	Percent(half * 2)
 }
 
 fn pick(items: &array(u8, 4), at: Below) -> u8 {
-	items[at as usize]
+	items[at.into_usize()]
 }
 
 fn spend(ticket: Ticket) -> usize {
@@ -131,20 +129,24 @@ fn spend(ticket: Ticket) -> usize {
 fn main() {
 	let x: Unlocked = 3;
 	let y = Unlocked::new(5);
-	let z = 7 as Unlocked;
-	let next = (1 + z as u8) as Unlocked;
-	print("{ratio(100, x)} {y.get()} {z as u8} {through(&z)} {ratio(9, ONE)} {next as u8}\n");
+	let z = Unlocked(7);
+	let next = Unlocked(1 + z.into_u8());
+	print("{ratio(100, x)} {y.get()} {z.into_u8()} {through(&z)} {ratio(9, ONE)} {next as u8}\n");
 	raise(&mut x);
-	if x as u8 < 200 {
+	if x as u8 < 90 {
 		(x as u8) += 1;
+		bump(&mut x);
+		x -= 1;
 	}
-	print("{x as u8}\n");
+	print("{x}\n");
+	x = if x == 0 { 1 } else { x };
+	x = Unlocked(x);
 	let old = mem::replace(Unlocked)(&mut x, 9);
-	print("{old as u8} {id<Unlocked>(x) as u8}\n");
+	print("{old as u8} {id<Unlocked>(x).into_u8()}\n");
 	let items = Vec<Unlocked>::new();
 	items.push(1);
 	items.push(y);
-	items.push(250 as Unlocked);
+	items.push(Unlocked(250));
 	print("{total(&items)} {heaviest(&items)}\n");
 	let pair = Pair { low: 2, high: 9 };
 	print("{spread(&pair)}\n");
@@ -160,7 +162,7 @@ fn main() {
 	print("{found(0).is_none()} {narrow} {wide == word} {doubled(21) as usize}\n");
 	let digit: Digit = 7;
 	let table: array(u8, 4) = [10, 20, 30, 40];
-	print("{100 / (digit as Unlocked as u8)} {pick(&table, 2)} {spend(8)}\n");
+	print("{100 / (digit.into_u8())} {pick(&table, 2)} {spend(8)}\n");
 	let checked = Utf8::validate("héllo");
 	if checked.is_some() {
 		print("{checked.unwrap().len()}\n");
