@@ -500,7 +500,9 @@ holding one does this in its `drop`, on every path, as `Option` and
 that needs one (numbers, `bool`, `()`, references, `!Copy` types without a
 `drop`, and structs, tuples, arrays and unions of those); a union of such
 members is dropped as nothing. A `drop` you write always runs, whatever the
-fields are, and its type is not `Copy`. The `drop` a pattern generates only
+fields are, and its type is not `Copy`. It has no `where`,
+because it also runs where nobody can prove it: say it as a `fact` of the type.
+The `drop` a pattern generates only
 says the payload, so a pattern whose payloads need no drop needs none. An
 unknown `T` needs one unless it is `Copy` or the generic says `where
 !needs_drop(T)`, which each use proves. A store through a reference to a union
