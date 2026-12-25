@@ -1043,6 +1043,34 @@ fn main() -> Result<(), String> {
 }
 ```
 
+## Formatting
+
+`evergreen fmt FILE...` rewrites the files in place; `evergreen fmt --check
+FILE...` names the files it would change and exits 1 if there are any;
+`evergreen fmt` alone reads stdin and writes stdout. The language server
+answers `textDocument/formatting` the same way. It lays out the compiler's
+own parse and never changes the tree, and formatting twice gives what
+formatting once did.
+
+- One tab per level; a line holds 100 columns, a tab counting 4.
+- What fits stays on one line. A method chain that does not fit breaks
+  before every `.call` (a head of one short word keeps its first call); an
+  argument, parameter or list that does not fit puts each item on its own
+  line, with a trailing comma when there are two or more; an operator chain
+  breaks before each operator.
+- A block holding a statement always breaks; a block holding only a value
+  (`if c { a } else { b }`, a closure's `{ x + 1 }`, a `forall` body) stays
+  on one line when it fits. A closure argument, or a lone struct literal
+  argument, keeps `fn(...) {` / `Name {` on the call's line.
+- `where`, `ensures`, `by {trustme}` and an operation's `= ...` go one per
+  line when they do not fit, with the body's `{` on its own line. Clauses,
+  struct fields and facts, `impl` members and patterns the author already
+  broke stay broken.
+- A `match` puts one arm per line, `,` after an arm that is not a block.
+  Lists of plain numbers fill each line and keep the author's line breaks.
+- At most one blank line is kept where the author left one; none is added.
+  Comments are kept.
+
 ## The library
 
 | Module | Holds |
