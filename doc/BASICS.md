@@ -1001,10 +1001,22 @@ Files open inside that directory. `usize` is 4 bytes there.
 
 ## Modules
 
-A file is a module. `use std::map::HashMap;` names one item and
-`use std::map::*;` all of them. Paths start at `core`, `std`, `machine`,
-`platform`, or else at the program's own directory. Everything in
-`core/prelude.evg` is visible everywhere.
+A directory is a module, as a Go package is: the items of its `.evg` files
+share one namespace, so a file uses its neighbours' items without a `use`, and
+two files declaring one name are refused. A file holding `fn main` stays out of
+its directory's module; it is a program made of itself and every other file
+there. `use` lines belong to their own file. `use std::time::Date;` names an
+item of a directory's module; while the tree moves over, a file is also still a
+module, so `use std::time::date::Date;` names the same item. Paths start at
+`core`, `std`, `machine`, `platform`, or else at the program's own directory;
+under `machine` and `platform` a narrower directory's file replaces the broader
+one of the same name before the module forms. Everything in
+`core/prelude.evg` is visible everywhere; a name declared in the file comes
+first, then the directory's module, then the prelude.
+
+`evergreen DIRECTORY` compiles `DIRECTORY/main.evg`. `evergreen mod init` starts
+a program in the current directory: it writes a `main.evg` whose `main` returns
+`Result<(), String>`, and refuses when one is already there.
 
 Items are `type Name = ...;`, `const NAME = ...;`, `fn`, `ideal fn` and
 `impl Name { ... }`. In running code `const PIECES: u8 = 200;` is a `u8`, as is

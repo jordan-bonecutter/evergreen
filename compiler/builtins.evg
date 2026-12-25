@@ -39,13 +39,13 @@ fn builtin_call(
 	at: usize,
 ) -> Value {
 	if code == builtin::FAIL {
-		return fail(evaluator, arguments, scope, at);
+		return builtin_fail(evaluator, arguments, scope, at);
 	}
 	if code == builtin::REGISTER_OP {
-		return register_op(evaluator, arguments, scope, at);
+		return builtin_register_op(evaluator, arguments, scope, at);
 	}
 	if code == builtin::STACK_OP {
-		return stack_op(evaluator, arguments, scope, at);
+		return builtin_stack_op(evaluator, arguments, scope, at);
 	}
 	if code == builtin::BYTE_FROM || code == builtin::INTEGER_FROM {
 		return from(evaluator, code, arguments, scope, at);
@@ -56,7 +56,7 @@ fn builtin_call(
 	let first = evaluator.binding(arguments, 0).value;
 	let of = evaluator.type_at(first, scope);
 	if code == builtin::ARRAY {
-		return array(evaluator, of, arguments, scope, at);
+		return builtin_array(evaluator, of, arguments, scope, at);
 	}
 	let asks = code == builtin::HAS_MEMBER
 		|| code == builtin::NEEDS_DROP
@@ -79,7 +79,7 @@ fn builtin_call(
 		return Value::boolean(info.mutable && (info.kind == TypeInfo::REF || info.root != 0));
 	}
 	if code == builtin::HAS_MEMBER {
-		return has_member(evaluator, of, arguments, scope, at);
+		return builtin_has_member(evaluator, of, arguments, scope, at);
 	}
 	if code == builtin::NEEDS_DROP {
 		let standing = evaluator.standing;
@@ -117,7 +117,13 @@ fn of_type(evaluator: &mut Evaluator, code: usize, of: usize, at: usize) -> Valu
 	evaluator.fail(at, "unknown builtin")
 }
 
-fn array(evaluator: &mut Evaluator, of: usize, arguments: usize, scope: usize, at: usize) -> Value {
+fn builtin_array(
+	evaluator: &mut Evaluator,
+	of: usize,
+	arguments: usize,
+	scope: usize,
+	at: usize,
+) -> Value {
 	if evaluator.tree.count(arguments) == 1 {
 		return evaluator.error(at, "`array` takes a type and a count");
 	}
@@ -125,7 +131,7 @@ fn array(evaluator: &mut Evaluator, of: usize, arguments: usize, scope: usize, a
 	Value::of_type(evaluator.types.sequence(TypeInfo::ARRAY, of, count))
 }
 
-fn has_member(
+fn builtin_has_member(
 	evaluator: &mut Evaluator,
 	of: usize,
 	arguments: usize,
@@ -143,7 +149,7 @@ fn has_member(
 	Value::boolean(evaluator.type_member(of, text.leak().as_str(), at).is_some())
 }
 
-fn fail(evaluator: &mut Evaluator, arguments: usize, scope: usize, at: usize) -> Value {
+fn builtin_fail(evaluator: &mut Evaluator, arguments: usize, scope: usize, at: usize) -> Value {
 	let base = evaluator.pending.len;
 	evaluator.arguments(arguments, scope);
 	let message = String::new();
@@ -174,7 +180,12 @@ fn from(
 	value
 }
 
-fn register_op(evaluator: &mut Evaluator, arguments: usize, scope: usize, at: usize) -> Value {
+fn builtin_register_op(
+	evaluator: &mut Evaluator,
+	arguments: usize,
+	scope: usize,
+	at: usize,
+) -> Value {
 	let op = OpInfo {
 		emit: Value::unit(),
 		operands: Value::list(0, 0),
@@ -234,7 +245,7 @@ fn later(evaluator: &mut Evaluator, op: &mut OpInfo, fold: usize, scope: usize) 
 	op.within = scope;
 }
 
-fn stack_op(evaluator: &mut Evaluator, arguments: usize, scope: usize, at: usize) -> Value {
+fn builtin_stack_op(evaluator: &mut Evaluator, arguments: usize, scope: usize, at: usize) -> Value {
 	let op = OpInfo {
 		emit: Value::unit(),
 		operands: Value::list(0, 0),

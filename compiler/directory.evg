@@ -2,11 +2,13 @@ use path::join;
 use platform::system::DIRECTORY;
 use platform::system::close;
 use platform::system::getdents64;
+use std::fs::is_file;
 use std::fs::open_path;
 
 const LISTING_BYTES = 16384;
 const FOLDER = 4;
 const FILE = 8;
+const LINK = 10;
 
 fn evergreen_files(root: str, found: &mut Vec(str)) {
 	walk(root, found, true);
@@ -21,29 +23,37 @@ fn walk(root: str, found: &mut Vec(str), deep: bool) {
 	if folder < 0 {
 		return;
 	}
-	let buffer: array(u8, LISTING_BYTES) = [0; LISTING_BYTES];
-	let count = getdents64(folder, &mut buffer[0..LISTING_BYTES], LISTING_BYTES);
+	let buffer = Vec(u8)::filled(0, LISTING_BYTES);
+	let count = read_entries(folder, &mut buffer);
 	while count > 0 && count.into_usize() <= LISTING_BYTES {
 		let at: usize = 0;
 		while at < count.into_usize() {
-			let length = byte(&buffer, at, 16).into_usize()
-				+ byte(&buffer, at, 17).into_usize() * 256;
+			let length = entry_byte(&buffer, at, 16).into_usize()
+				+ entry_byte(&buffer, at, 17).into_usize() * 256;
 			let name = String::new();
 			let offset: usize = 19;
-			while byte(&buffer, at, offset) != 0 {
-				name.push(byte(&buffer, at, offset));
+			while entry_byte(&buffer, at, offset) != 0 {
+				name.push(entry_byte(&buffer, at, offset));
 				offset += 1;
 			}
-			visit(root, name.leak().as_str(), byte(&buffer, at, 18), found, deep);
+			visit(root, name.leak().as_str(), entry_byte(&buffer, at, 18), found, deep);
 			at = if length == 0 || length > LISTING_BYTES {
 				count.into_usize()
 			} else {
 				at + length
 			};
 		}
-		count = getdents64(folder, &mut buffer[0..LISTING_BYTES], LISTING_BYTES);
+		count = read_entries(folder, &mut buffer);
 	}
 	close(folder);
+}
+
+fn read_entries(folder: isize, buffer: &mut Vec(u8)) -> isize where buffer.len == LISTING_BYTES {
+	getdents64(
+		folder,
+		&mut buffer.data[0..LISTING_BYTES] as &mut array_head(u8, n: ideal LISTING_BYTES),
+		LISTING_BYTES,
+	)
 }
 
 fn visit(root: str, name: str, kind: u8, found: &mut Vec(str), deep: bool) {
@@ -58,11 +68,11 @@ fn visit(root: str, name: str, kind: u8, found: &mut Vec(str), deep: bool) {
 	let path = join(root, name);
 	if kind == FOLDER && deep {
 		walk(path, found, true);
-	} else if kind == FILE && name.ends_with(".evg") {
+	} else if name.ends_with(".evg") && (kind == FILE || (kind == LINK && !deep && is_file(path))) {
 		found.push(path);
 	}
 }
 
-fn byte(buffer: &array(u8, LISTING_BYTES), at: usize, offset: usize) -> u8 {
-	if at < LISTING_BYTES && offset < LISTING_BYTES - at { buffer[at + offset] } else { 0 }
+fn entry_byte(buffer: &Vec(u8), at: usize, offset: usize) -> u8 {
+	if at < buffer.len && offset < buffer.len - at { buffer[at + offset] } else { 0 }
 }
