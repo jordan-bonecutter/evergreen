@@ -5126,6 +5126,10 @@ impl Lowering {
 			self.fail(at, "a `{self.show(base.ty)}` cannot be sliced");
 		}
 		let method = self.find_method(base.ty, "index", at);
+		let item = if self.ghost { self.indexed(method) } else { NONE };
+		if item != NONE {
+			return self.item_at(base, method, item, index, at);
+		}
 		let signature = self.aim(method, base, 2, at);
 		if self.depends(method) {
 			let texts = Vec(str)::new();
@@ -5138,6 +5142,57 @@ impl Lowering {
 		self.operands.push(position);
 		let found = self.dispatch(method, signature, 2, at);
 		self.deref(found, at)
+	}
+
+	method& indexed(method: usize) -> usize {
+		let declaration = self.evaluator.functions.try_index(method).unwrap().declaration;
+		let ensures = self.evaluator.tree.declarations.try_index(declaration).unwrap().ensures;
+		for i in 0..self.evaluator.tree.count(ensures) {
+			let clause = *self.evaluator.tree.nodes
+				.try_index(self.evaluator.tree.item(ensures, i))
+				.unwrap();
+			if clause.kind == BINARY && Binary::of(&clause).operator == EQ {
+				let item = self.wrapped(Binary::of(&clause).right, "plane");
+				if item != NONE {
+					return item;
+				}
+			}
+		}
+		NONE
+	}
+
+	mut method& item_at(
+		base: Operand,
+		method: usize,
+		item: usize,
+		index: usize,
+		at: usize,
+	) -> Operand {
+		let position = self.expr(index, 0);
+		let info = *self.evaluator.functions.try_index(method).unwrap();
+		let names = self.evaluator.tree.declarations
+			.try_index(info.declaration)
+			.unwrap().parameters;
+		let first = self.locals.len;
+		self.locals.push(Variable { name: self.evaluator.binding(names, 0).name, operand: base });
+		self.locals.push(Variable {
+			name: self.evaluator.binding(names, 1).name,
+			operand: position,
+		});
+		let hidden = replace(usize)(&mut self.hidden, first);
+		let scope = replace(usize)(&mut self.scope, info.scope);
+		let through = replace(str)(&mut self.through, "");
+		let place = self.expr(item, 0);
+		self.locals.truncate(first);
+		self.hidden = hidden;
+		self.scope = scope;
+		self.through = through;
+		let of = self.pointee(self.evaluator.signature(method).result);
+		if place.ty == of {
+			return place;
+		}
+		self.narrow(place, of, false, at);
+		place.member(of)
 	}
 
 	mut method& operate(operator: usize, left: Operand, right: Operand, at: usize) -> Operand {

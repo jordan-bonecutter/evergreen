@@ -319,13 +319,14 @@ call or a write through another pointer that can reach the run leaves
 nothing known of any element.
 
 A `Vec`'s items are followed the same way inside one function.
-`v.data[i] as u8` in a proposition is the item at `i`, and it means
-something only below `v.len`:
+`v[i]` in a proposition is the item at `i`, and it means something only below
+`v.len`. It is short for `v.data[i] as u8`: what the `plane(...)` in the
+`ensures` of a type's `index` names, so it works for any type that has one:
 
 ```evg
-fact first = v.data[0] as u8 == 7;
+fact first = v[0] == 7;
 v[1] = 3;
-fact still = v.data[0] as u8 == 7;
+fact still = v[0] == 7;
 ```
 
 A call keeps the items it did not write ("Values move", below) and what its
@@ -357,7 +358,7 @@ reference into the old block is dead; what was known of an item still is:
 ```evg
 if v[0] == 7 {
     v.push(1);
-    fact still = v.data[0] as usize == 7;
+    fact still = v[0] == 7;
 }
 ```
 
@@ -384,7 +385,7 @@ run or its `n` except calls that keep them. So your own function built on
 itself states the clause or keeps nothing. Pushing and popping keeps
 nothing, and neither does writing one run from two different `n`.
 
-The caller keeps what it knows of `v.data[i]` when it can prove `i` below the
+The caller keeps what it knows of `v[i]` when it can prove `i` below the
 length at the call: the value, its fields, which variant it is, and a
 `forall` over the items. It does not keep what an item points at (the items
 of a `Vec` in a `Vec`, the count behind an `Rc`). When one branch reallocates
