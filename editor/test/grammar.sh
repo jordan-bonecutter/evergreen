@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+set -eu
+set -o pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")/../tree-sitter-evergreen"
+root=$(cd ../.. && pwd)
+make --silent
+tree-sitter test > /dev/null 2>&1
+files=$root/build/grammar.files
+git -C "$root" ls-files '*.evg' | grep -v '^tests/reject/\|^tests/fmt/\|/refused/' | sed "s|^|$root/|" > "$files"
+if ! tree-sitter parse --quiet --paths "$files" > "$files.out" 2>&1; then
+	grep 'ERROR\|MISSING' "$files.out" || cat "$files.out"
+	echo "FAIL the editor grammar does not parse these files"
+	exit 1
+fi
+tree-sitter query --quiet queries/evergreen/highlights.scm "$root/std/vec.evg" > /dev/null 2>&1
+echo "the editor grammar parses every file"
