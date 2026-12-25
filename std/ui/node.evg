@@ -1,6 +1,7 @@
 use std::mem::replace;
 use std::time::duration::Milliseconds;
 use std::ui::icon::Icon;
+use std::ui::on::On;
 use std::ui::style::Style;
 
 type Node<M: Copy> = struct {
@@ -8,7 +9,7 @@ type Node<M: Copy> = struct {
 	key: Option<usize>;
 	text: String;
 	attributes: Vec<(str, String)>;
-	handlers: Vec<(str, M)>;
+	handlers: Vec<(On, M)>;
 	period: Option<usize>;
 	revealed: bool;
 	children: Vec<Node<M>>;
@@ -24,7 +25,7 @@ impl<M> Node<M> {
 			key: Option<usize>::none(),
 			text: String::new(),
 			attributes: Vec<(str, String)>::new(),
-			handlers: Vec<(str, M)>::new(),
+			handlers: Vec<(On, M)>::new(),
 			period: Option<usize>::none(),
 			revealed: false,
 			children: Vec<Node<M>>::new(),
@@ -98,32 +99,32 @@ impl<M> Node<M> {
 		self
 	}
 
-	method on(event: str, message: M) -> Self {
-		self.handlers.push((event, message));
+	method on(kind: On, message: M) -> Self {
+		self.handlers.push((kind, message));
 		self
 	}
 
 	method on_click(message: M) -> Self {
-		self.on("click", message)
+		self.on(On::Click(), message)
 	}
 
 	method on_input(message: M) -> Self {
-		self.on("input", message)
+		self.on(On::Input(), message)
 	}
 
 	method on_change(message: M) -> Self {
-		self.on("change", message)
+		self.on(On::Change(), message)
 	}
 
 	method on_keydown(message: M) -> Self {
-		self.on("keydown", message)
+		self.on(On::Key(), message)
 	}
 
 	method every(period: Milliseconds, message: M) -> Self
 		where period.count > 0 && period.count <= usize::MAX
 	{
 		self.period = Option<usize>::some(period.count.into_usize());
-		self.on("tick", message)
+		self.on(On::Tick(), message)
 	}
 
 	method map<N: Copy, F: Call<M, N>>(with: F) -> Node<N> {
@@ -144,7 +145,7 @@ impl<M> Node<M> {
 	method& message(target: usize, event: str) -> Option<M> {
 		if self.id is Some && self.id.unwrap() == target {
 			for i in 0..self.handlers.len {
-				if self.handlers[i].0 == event {
+				if self.handlers[i].0.name() == event {
 					return Option<M>::some(self.handlers[i].1);
 				}
 			}
@@ -161,7 +162,7 @@ impl<M> Node<M> {
 }
 
 fn mapped<M: Copy, N: Copy, F: Call<M, N>>(node: Node<M>, with: &mut F) -> Node<N> {
-	let handlers = Vec<(str, N)>::new();
+	let handlers = Vec<(On, N)>::new();
 	for i in 0..node.handlers.len {
 		handlers.push((node.handlers[i].0, with.call(node.handlers[i].1)));
 	}

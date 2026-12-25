@@ -90,11 +90,21 @@ command, `doc std::vec`.
 | `.attribute(name, value)`, `.flag(name, on)` | an attribute; a property such as `value`, `checked` or `disabled` is set as one |
 | `.with(child)` | adds a child |
 | `.key(key)` | names it among its siblings, so a list that is reordered or filtered moves its elements and keeps their state |
-| `.on(event, message)`, `.on_click`, `.on_input`, `.on_change`, `.on_keydown` | the message for an event of the browser |
+| `.on(kind, message)`, `.on_click`, `.on_input`, `.on_change`, `.on_keydown` | the message for an event, an `On` (below) |
 | `.every(period, message)` | the message again and again while the node is on the page |
 | `.reveal()` | scrolls the element into view when it is made, not when it is kept |
 | `.style(style)` | a `Style`, the layout and paint both backends understand; see Native rendering |
 | `.map(with)` | the same tree with each message passed through `with`, so a part with messages of its own sits in a page of another |
+
+A handler is an `On` and a message beside it: `handlers: Vec<(On, M)>`.
+
+| `On` | the browser's event | native |
+|---|---|---|
+| `Click` | `click` | a tap |
+| `Input` | `input` | |
+| `Change` | `change` | |
+| `Key` | `keydown` | |
+| `Tick` | `tick`, made by `every` | |
 
 `std::ui::fetch::fetch(path)` waits for a file of the page's own site, as
 `wait` waits for an event, and gives its bytes as an `Option<String>`, empty
@@ -298,7 +308,7 @@ SIL Open Font License 1.1 (`LICENSE-LiberationSans`).
 
 ### Touch
 
-`layout.hit<M>(&page, x, y, "click")` finds the deepest box under the point
+`layout.hit<M>(&page, x, y, On::Click())` finds the deepest box under the point
 whose node handles the event, or the nearest ancestor that does, and
 returns its message with an `Event` whose `target` is the node's number in
 the tree's order, ready for `App::update`. Later siblings are on top.
