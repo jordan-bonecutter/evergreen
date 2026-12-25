@@ -81,8 +81,8 @@ command, `doc std::vec`.
 | `.attribute(name, value)`, `.flag(name, on)` | an attribute; a property such as `value`, `checked` or `disabled` is set as one |
 | `.with(child)` | adds a child |
 | `.key(key)` | names it among its siblings, so a list that is reordered or filtered moves its elements and keeps their state |
-| `.on(kind, message)`, `.on_click`, `.on_input`, `.on_change`, `.on_keydown` | the message for an event, an `On`: `Click`, `Input`, `Change`, `Key` (`keydown`) or `Tick` |
-| `.every(period, message)` | the message again and again while the element is on the page |
+| `.on(kind, message)`, `.on_click`, `.on_input`, `.on_change`, `.on_keydown` | the message for an event, an `On`: `Click`, `Input`, `Change`, `Key` (`keydown`) or `Tick(period)`, a `Milliseconds` |
+| `.every(period, message)` | `.on(On::Tick(period), message)`: the message again and again while the element is on the page |
 | `.reveal()` | scrolls the element into view when it is made, not when it is kept |
 
 `Event` is what the browser said: `value`, the text of the element the event
