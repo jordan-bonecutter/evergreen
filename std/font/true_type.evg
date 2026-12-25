@@ -1,6 +1,8 @@
 use std::font::axis::Axis;
 use std::font::budget::Budget;
 use std::font::component::Component;
+use std::font::component::MORE;
+use std::font::component::OFFSETS;
 use std::font::cursor::Cursor;
 use std::font::delta::Delta;
 use std::font::locations::Locations;
@@ -14,9 +16,6 @@ const Y_SHORT: u8 = 4;
 const REPEAT: u8 = 8;
 const X_SAME: u8 = 16;
 const Y_SAME: u8 = 32;
-
-const OFFSETS: u16 = 2;
-const MORE: u16 = 32;
 
 const DEEPEST = 8;
 const MOST_PARTS = 256;
@@ -47,11 +46,11 @@ impl TrueType {
 		self.append(glyph, into, 0, &mut budget)
 	}
 
-	method& advance(glyph: u16) -> f32 {
+	method& advance_change(glyph: u16) -> f64 {
 		if self.variations is None {
 			return 0.0;
 		}
-		let points = self.points(glyph);
+		let points = self.points_or_parts(glyph);
 		if points is None {
 			return 0.0;
 		}
@@ -61,21 +60,21 @@ impl TrueType {
 		if tuples is None {
 			return 0.0;
 		}
-		let moved: f32 = 0.0;
+		let moved: f64 = 0.0;
 		for tuple in tuples.get().iter() {
 			for at in 0..tuple.deltas.len {
 				let entry = tuple.deltas[at];
 				if entry.0 == count + 1 {
-					moved += tuple.scalar * entry.1.x;
+					moved += tuple.scalar * entry.1.x.into_f64();
 				} else if entry.0 == count {
-					moved -= tuple.scalar * entry.1.x;
+					moved -= tuple.scalar * entry.1.x.into_f64();
 				}
 			}
 		}
 		moved
 	}
 
-	method& points(glyph: u16) -> Option<usize> {
+	method& points_or_parts(glyph: u16) -> Option<usize> {
 		let found = self.locations.find(glyph, self.glyphs);
 		if found is None || found.get().len == 0 {
 			return found.map(fn(data: str) -> usize { 0 });
@@ -106,7 +105,7 @@ impl TrueType {
 		budget: &mut Budget,
 	) -> Option<Vec<Delta>> {
 		if self.variations is None {
-			return Option<Vec<Delta>>::some(Vec<Delta>::filled(Delta { x: 0.0, y: 0.0 }, count));
+			return Option<Vec<Delta>>::some(Vec<Delta>::new());
 		}
 		self.variations.get().deltas(glyph, count, outline, first, contours, budget)
 	}
@@ -128,19 +127,25 @@ impl TrueType {
 		}
 		let first = into.points.len;
 		let ends = into.ends.len;
-		if !simple(&mut cursor, contours.into_usize(), into) {
+		if !simple(&mut cursor, contours.into_usize(), into, budget) {
 			return false;
 		}
-		let moves = self.moves(glyph, into.points.len - first, into, first, ends, budget);
+		if self.variations is None {
+			return true;
+		}
+		let count = into.points.len - first;
+		let moves = self.moves(glyph, count, into, first, ends, budget);
 		if moves is None {
 			return false;
 		}
 		let moved = moves.unwrap();
-		for at in 0..moved.len {
+		let left = if depth == 0 { shift(&moved, count).x } else { 0.0 };
+		for at in 0..count {
 			let point = into.points.try_index(first + at);
+			let change = shift(&moved, at);
 			if point is Some {
-				point.unwrap().x += moved[at].x;
-				point.unwrap().y += moved[at].y;
+				point.unwrap().x += change.x - left;
+				point.unwrap().y += change.y;
 			}
 		}
 		true
@@ -172,8 +177,10 @@ impl TrueType {
 			return false;
 		}
 		let moved = moves.unwrap();
-		for at in 0..parts.len.min(moved.len) {
+		let start = into.points.len;
+		for at in 0..parts.len {
 			let part = parts[at];
+			let change = shift(&moved, at);
 			let first = into.points.len;
 			if !self.append(part.glyph, into, depth + 1, budget) {
 				return false;
@@ -181,17 +188,28 @@ impl TrueType {
 			for point_at in first..into.points.len {
 				let point = into.points[point_at];
 				into.points[point_at] = OutlinePoint {
-					x: part.xx * point.x + part.yx * point.y + part.dx + moved[at].x,
-					y: part.xy * point.x + part.yy * point.y + part.dy + moved[at].y,
+					x: part.xx * point.x + part.yx * point.y + part.dx + change.x,
+					y: part.xy * point.x + part.yy * point.y + part.dy + change.y,
 					on: point.on,
 				};
+			}
+		}
+		if depth == 0 {
+			let left = shift(&moved, parts.len).x;
+			for at in start..into.points.len {
+				into.points[at].x -= left;
 			}
 		}
 		true
 	}
 }
 
-fn simple(cursor: &mut Cursor, contours: usize, into: &mut Outline) -> bool {
+fn shift(moved: &Vec<Delta>, at: usize) -> Delta {
+	let found = moved.try_index(at);
+	if found is None { Delta { x: 0.0, y: 0.0 } } else { *found.unwrap() }
+}
+
+fn simple(cursor: &mut Cursor, contours: usize, into: &mut Outline, budget: &mut Budget) -> bool {
 	let first = into.points.len;
 	let count: usize = 0;
 	for contour in 0..contours {
@@ -201,6 +219,9 @@ fn simple(cursor: &mut Cursor, contours: usize, into: &mut Outline) -> bool {
 		}
 		count = end;
 		into.ends.push(first + end - 1);
+	}
+	if !budget.spend(count) {
+		return false;
 	}
 	cursor.skip(cursor.word().into_usize());
 	let flags = Vec<u8>::with_capacity(count);

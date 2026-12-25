@@ -1,10 +1,7 @@
-use std::font::axes::Axes;
-use std::font::axes::MOST_AXES;
 use std::font::axis::Axis;
 use std::font::big::signed_word;
 use std::font::big::word;
 use std::font::character_map::CharacterMap;
-use std::font::glyph_variations::GlyphVariations;
 use std::font::kerning::Kerning;
 use std::font::locations::Locations;
 use std::font::metrics::Metrics;
@@ -13,6 +10,7 @@ use std::font::shapes::Shapes;
 use std::font::tables::Tables;
 use std::font::true_type::TrueType;
 use std::font::variations::Variations;
+use std::rc::Rc;
 
 type Font = struct {
 	units: f32;
@@ -22,25 +20,9 @@ type Font = struct {
 	characters: CharacterMap;
 	metrics: Metrics;
 	shapes: Shapes;
-	kerning: Option<Kerning>;
+	kerning: Option<Rc(Kerning)>;
 	ascii: array(u16, 128);
 };
-
-fn variations(found: &Tables) -> Option<Variations> {
-	let axes = found
-		.find("fvar")
-		.and_then(fn(table: str) -> Option<Axes> { Axes::of(table, found.find("avar")) });
-	if axes is None {
-		return Option<Variations>::none();
-	}
-	let count = axes.get().count;
-	found
-		.find("gvar")
-		.and_then(fn(table: str) -> Option<GlyphVariations> { GlyphVariations::of(table, count) })
-		.map(fn(glyphs: GlyphVariations) -> Variations {
-			Variations { axes: axes.unwrap(), glyphs: glyphs, coordinates: [0; MOST_AXES] }
-		})
-}
 
 impl Font {
 	fn parse(file: str) -> Option<Font> {
@@ -91,9 +73,9 @@ impl Font {
 			shapes: Shapes::TrueType(TrueType {
 				locations: locations.unwrap(),
 				glyphs: glyphs.unwrap(),
-				variations: variations(&found),
+				variations: Variations::of(&found),
 			}),
-			kerning: found.find("kern").and_then(Kerning::of),
+			kerning: found.find("kern").and_then(Kerning::of).map(Rc(Kerning)::new),
 			ascii: [0; 128],
 		};
 		for character in 0..128 {
@@ -112,9 +94,9 @@ impl Font {
 			metrics: self.metrics,
 			shapes: self.shapes.varied(axes),
 			kerning: if self.kerning is Some {
-				Option<Kerning>::some(self.kerning.get().copy())
+				Option<Rc(Kerning)>::some(self.kerning.get().copy())
 			} else {
-				Option<Kerning>::none()
+				Option<Rc(Kerning)>::none()
 			},
 			ascii: self.ascii,
 		}
@@ -137,14 +119,17 @@ impl Font {
 
 	#[no_inline]
 	method& advance(glyph: u16) -> f32 {
-		self.metrics.advance(glyph).into_f32() + self.shapes.advance(glyph)
+		let total = self.metrics.advance(glyph).into_f64()
+			+ self.shapes.advance_change(glyph)
+			+ 0.5;
+		if total < 1.0 { 0.0 } else { total.into_i64_trunc().into_f32() }
 	}
 
 	method& kerning(left: u16, right: u16) -> f32 {
 		if self.kerning is None {
 			return 0.0;
 		}
-		self.kerning.get().between(left, right).into_f32()
+		self.kerning.get().get().between(left, right).into_f32()
 	}
 
 	method& outline(glyph: u16, into: &mut Outline) -> bool {

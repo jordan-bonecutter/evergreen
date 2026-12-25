@@ -283,17 +283,20 @@ byte and with random bytes overwritten, and draws from each what it can.
 A variable TrueType font (`fvar` and `gvar`, with `avar` if present) parses
 as its default instance. `font.varied(&axes)` takes a `Vec<Axis>` of tags
 and user values (`Axis { tag: "wght", value: 600.0 }`) and returns a `Font`
-sharing the file, with only its normalised coordinates new (and a copy of
-the `kern` cache, if the font has one): each value is
-clamped to the axis's range, normalised, mapped through `avar` and rounded
-to 2.14 as other engines do; unknown tags are ignored and a static font comes
-back unchanged. An outline adds each `gvar` tuple's deltas scaled by its
-region (intermediate regions too), inferring untouched points of a contour
-as the spec's IUP does, moving a compound glyph's parts by their offsets,
-and `advance` adds the phantom points' delta (no `HVAR`). A glyph's tuples
-may cost 2^20 points of work in all, else the glyph is refused; malformed
-variation data refuses the glyph or, when its record cannot be found,
-leaves it unvaried. `tests/font_variations.evg` checks a small font built in
+sharing the file and the `kern` cache, with only its normalised coordinates
+new: each value is clamped to the axis's range, normalised, mapped through
+`avar` and rounded to 2.14 as other engines do; unknown tags are ignored, a
+static font comes back unchanged, and axes not named keep the coordinates
+of the font varied, so `varied` calls add up. An outline adds each `gvar`
+tuple's deltas scaled by its region (intermediate regions too), inferring
+untouched points of a contour as the spec's IUP does, moving a compound
+glyph's parts by their offsets and the whole glyph back by its left phantom
+point's delta, and `advance` adds the phantom points' delta, rounded, as
+FreeType does without `HVAR`. A static font pays nothing for this. An
+outline or advance may cost 2^20 points of work in all, decoded glyph points
+included, else the glyph is refused; malformed variation data refuses the
+glyph or, when its record cannot be found, leaves it unvaried.
+`tests/font_variations.evg` checks a small font built in
 the test against fontTools' numbers and survives it cut short and damaged.
 `Rasterizer::render(font, glyph, size)` flattens the quadratic curves and
 accumulates each line's signed area into a row of cells, as font-rs does,

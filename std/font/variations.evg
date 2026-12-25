@@ -8,6 +8,7 @@ use std::font::glyph_variations::GlyphVariations;
 use std::font::outline::Outline;
 use std::font::outline_point::OutlinePoint;
 use std::font::refill::refill;
+use std::font::tables::Tables;
 use std::font::tuple::Tuple;
 
 const SHARED_POINTS: u16 = 0x8000;
@@ -77,6 +78,30 @@ fn packed(cursor: &mut Cursor, count: usize, into: &mut Vec<f32>) {
 	}
 }
 
+fn paired(
+	listed: &Vec<usize>,
+	chunk: &mut Cursor,
+	total: usize,
+	budget: &mut Budget,
+) -> Option<Vec<(usize, Delta)>> {
+	let x = Vec<f32>::new();
+	let y = Vec<f32>::new();
+	packed(chunk, listed.len, &mut x);
+	packed(chunk, listed.len, &mut y);
+	if chunk.failed
+		|| x.len != listed.len
+		|| y.len != listed.len
+		|| !budget.spend(total + listed.len)
+	{
+		return Option<Vec<(usize, Delta)>>::none();
+	}
+	let deltas = Vec<(usize, Delta)>::with_capacity(listed.len);
+	for at in 0..listed.len {
+		deltas.push((listed[at], Delta { x: x[at], y: y[at] }));
+	}
+	Option<Vec<(usize, Delta)>>::some(deltas)
+}
+
 fn region(
 	coordinates: &array(i16, MOST_AXES),
 	count: usize,
@@ -84,11 +109,11 @@ fn region(
 	start: str,
 	end: str,
 	intermediate: bool,
-) -> f32 {
+) -> f64 {
 	let peaks = Cursor::new(peak);
 	let starts = Cursor::new(start);
 	let ends = Cursor::new(end);
-	let scalar: f32 = 1.0;
+	let scalar: f64 = 1.0;
 	for axis in 0..count.min(MOST_AXES) {
 		let top = peaks.signed_word().into_i32();
 		let low = if intermediate { starts.signed_word().into_i32() } else { top.min(0) };
@@ -101,9 +126,9 @@ fn region(
 			return 0.0;
 		}
 		if at < top {
-			scalar *= (at - low).into_f32() / (top - low).into_f32();
+			scalar *= (at - low).into_f64() / (top - low).into_f64();
 		} else {
-			scalar *= (high - at).into_f32() / (high - top).into_f32();
+			scalar *= (high - at).into_f64() / (high - top).into_f64();
 		}
 	}
 	if peaks.failed || starts.failed || ends.failed { 0.0 } else { scalar }
@@ -193,6 +218,24 @@ fn interpolate(
 }
 
 impl Variations {
+	fn of(found: &Tables) -> Option<Variations> {
+		let axes = found
+			.find("fvar")
+			.and_then(fn(table: str) -> Option<Axes> { Axes::of(table, found.find("avar")) });
+		if axes is None {
+			return Option<Variations>::none();
+		}
+		let count = axes.get().count;
+		found
+			.find("gvar")
+			.and_then(fn(table: str) -> Option<GlyphVariations> {
+				GlyphVariations::of(table, count)
+			})
+			.map(fn(glyphs: GlyphVariations) -> Variations {
+				Variations { axes: axes.unwrap(), glyphs: glyphs, coordinates: [0; MOST_AXES] }
+			})
+	}
+
 	method& varied(axes: &Vec<Axis>) -> Variations {
 		let coordinates = self.coordinates;
 		for axis in axes.iter() {
@@ -224,8 +267,6 @@ impl Variations {
 			numbers(&mut body, total, &mut shared);
 		}
 		let listed = Vec<usize>::new();
-		let x = Vec<f32>::new();
-		let y = Vec<f32>::new();
 		let size = 2 * self.glyphs.axes;
 		for index in 0..(counted & COUNT).into_usize() {
 			let bytes = header.word().into_usize();
@@ -253,28 +294,15 @@ impl Variations {
 			if scalar == 0.0 {
 				continue;
 			}
-			if flags & PRIVATE_POINTS != 0 {
+			let private = flags & PRIVATE_POINTS != 0;
+			if private {
 				numbers(&mut chunk, total, &mut listed);
-			} else {
-				listed = shared.copy();
 			}
-			packed(&mut chunk, listed.len, &mut x);
-			packed(&mut chunk, listed.len, &mut y);
-			if chunk.failed
-				|| x.len != listed.len
-				|| y.len != listed.len
-				|| !budget.spend(total + listed.len)
-			{
+			let deltas = paired(if private { &listed } else { &shared }, &mut chunk, total, budget);
+			if deltas is None {
 				return Option<Vec<Tuple>>::none();
 			}
-			let tuple = Tuple {
-				scalar: scalar,
-				deltas: Vec<(usize, Delta)>::with_capacity(listed.len),
-			};
-			for at in 0..listed.len {
-				tuple.deltas.push((listed[at], Delta { x: x[at], y: y[at] }));
-			}
-			tuples.push(tuple);
+			tuples.push(Tuple { scalar: scalar, deltas: deltas.unwrap() });
 		}
 		Option<Vec<Tuple>>::some(tuples)
 	}
@@ -289,8 +317,8 @@ impl Variations {
 	) -> Option<Vec<Delta>> {
 		let total = count + 4;
 		let tuples = self.tuples(glyph, total, budget);
-		if tuples is None {
-			return Option<Vec<Delta>>::none();
+		if tuples is None || tuples.get().len == 0 {
+			return tuples.map(fn(none: Vec<Tuple>) -> Vec<Delta> { Vec<Delta>::new() });
 		}
 		let still = Delta { x: 0.0, y: 0.0 };
 		let sum = Vec<Delta>::filled(still, total);
@@ -321,10 +349,11 @@ impl Variations {
 				}
 				start = end + 1;
 			}
+			let scale = tuple.scalar.into_f32();
 			for at in 0..total.min(local.len).min(sum.len) {
 				sum[at] = Delta {
-					x: sum[at].x + tuple.scalar * local[at].x,
-					y: sum[at].y + tuple.scalar * local[at].y,
+					x: sum[at].x + scale * local[at].x,
+					y: sum[at].y + scale * local[at].y,
 				};
 			}
 		}
