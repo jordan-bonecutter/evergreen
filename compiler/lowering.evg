@@ -1486,21 +1486,32 @@ impl Lowering {
 
 	method& blamed(at: usize, message: String) -> never {
 		if at != 0 && !self.evaluator.roots.owns(self.evaluator.sources.file_at(at).path) {
-			self.needed(message.as_str());
+			self.needed(0, message.as_str());
 		}
 		self.evaluator.fail(at, message)
 	}
 
-	method& needed(message: str) {
+	method& typeless(at: usize, message: str) -> never {
+		if !self.evaluator.roots.owns(self.evaluator.sources.file_at(at).path) {
+			self.needed(at, message);
+		}
+		self.evaluator.fail(at, "{message}")
+	}
+
+	method& needed(at: usize, message: str) {
 		let routine = self.serving;
 		let caller: usize = 0;
 		while caller < routine {
 			let site = self.call_site(caller, routine);
 			if site != 0 && self.evaluator.roots.owns(self.evaluator.sources.file_at(site).path) {
-				self.evaluator.fail(
-					site,
-					"{message}, needed by `{self.spoken(*self.queue.try_index(routine).unwrap(), site)}` called here",
-				);
+				let callee = self.spoken(*self.queue.try_index(routine).unwrap(), site);
+				if at != 0 {
+					self.evaluator.fail(
+						at,
+						"{message}, needed by `{callee}` called at {self.evaluator.sources.place(site)}",
+					);
+				}
+				self.evaluator.fail(site, "{message}, needed by `{callee}` called here");
 			}
 			caller += 1;
 			if site != 0 {
@@ -3836,11 +3847,11 @@ impl Lowering {
 			&& value.kind == Value::STRUCT
 			&& value.instance_of().of == self.known.decimal
 		{
-			self.fail(at, "this number needs a type, as in `let x: f64 = 1.5;`");
+			self.typeless(at, "this number needs a type, as in `let x: f64 = 1.5;`");
 		} else if ty == 0 && value.kind == Value::STRUCT {
 			ty = value.instance_of().of;
 		} else if ty == 0 && value.kind == Value::INTEGER {
-			self.fail(at, "this number needs a type, as in `let x: u64 = 1;`");
+			self.typeless(at, "this number needs a type, as in `let x: u64 = 1;`");
 		} else if ty == 0 {
 			self.fail(at, "`{self.evaluator.shown(value)}` exists only at compile time");
 		}
