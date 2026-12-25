@@ -22,6 +22,7 @@ use sized::Sized;
 use span::Span;
 use storage::Storage;
 use summary::Summary;
+use writing::Writing;
 use tie::Tie;
 use std::fs::read_file;
 use std::map::HashMap;
@@ -672,8 +673,8 @@ impl Proofs {
 			blind: into.flag(summary.blind),
 			version: 0,
 			seen: 0,
-			words: Vec(usize)::new(),
-			through: Vec(usize)::new(),
+			counted: into.word(summary.counted),
+			places: Vec(Writing)::new(),
 			rough: Vec(usize)::new(),
 			floors: Vec(Floor)::new(),
 			frees: Vec(Freed)::new(),
@@ -685,15 +686,15 @@ impl Proofs {
 				slots: Vec(usize)::new(),
 			},
 		};
-		let words = borrows.summaries.try_index(index).unwrap().words.len;
-		into.take(words);
-		for i in 0..words {
-			into.take(borrows.words(index, i));
+		let places = borrows.summaries.try_index(index).unwrap().places.len;
+		into.take(places);
+		for i in 0..places {
+			let place = *borrows.summaries.try_index(index).unwrap().places.try_index(i).unwrap();
+			into.join(self.area(borrows, place.area));
+			let seen = Writing { area: place.area, guard: into.word(place.guard) };
 		}
-		let through = borrows.summaries.try_index(index).unwrap().through.len;
-		into.take(through);
-		for i in 0..through {
-			into.take(borrows.through(index, i));
+		let counted = borrows.summaries.try_index(index).unwrap().counted;
+		for i in 0..counted {
 			let floors = borrows.floors(index, i);
 			into.take(floors.len);
 			for j in 0..floors.len {

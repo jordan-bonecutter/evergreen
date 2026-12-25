@@ -1,0 +1,38 @@
+use borrows::Borrows;
+use lowering::Lowering;
+use spelled::spelled;
+
+fn trace(lowering: &mut Lowering, borrows: &mut Borrows) {
+	for index in 0..borrows.summaries.len.min(lowering.program.routines.len) {
+		if borrows.summaries.try_index(index).unwrap().written == 0 {
+			continue;
+		}
+		let text = "{lowering.name(*lowering.queue.try_index(index).unwrap())} writes";
+		if borrows.summaries.try_index(index).unwrap().counted == 0 {
+			text.push_str(" everything it is handed");
+		}
+		let count = borrows.summaries.try_index(index).unwrap().places.len;
+		for i in 0..count {
+			let place = *borrows.summaries.try_index(index).unwrap().places.try_index(i).unwrap();
+			let slot = borrows.areas.all.try_index(borrows.areas.at(place.area)).unwrap().slot;
+			let storage = *lowering.program.routines
+				.try_index(index)
+				.unwrap().slots
+				.try_index(slot)
+				.unwrap();
+			let shown = spelled(
+				&lowering.evaluator.types,
+				&borrows.areas,
+				place.area,
+				storage.name,
+				storage.ty,
+			);
+			text.push_str(if i == 0 { " " } else { ", " });
+			text.push_str(shown.as_str());
+			if place.guard != 0 {
+				text.push_str(" if {place.guard}".as_str());
+			}
+		}
+		eprint("{text}\n");
+	}
+}

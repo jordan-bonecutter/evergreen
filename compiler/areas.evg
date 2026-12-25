@@ -432,6 +432,80 @@ impl Areas {
 		whole.low <= top.low && top.high <= whole.high
 	}
 
+	method& chain(area: AreaId<Home: self.all>) -> Vec(usize) {
+		let found = Vec(usize)::filled(0, self.all.try_index(area).unwrap().depth);
+		let at = area;
+		while self.all.try_index(at).unwrap().depth != 0 {
+			*found.try_index(self.all.try_index(at).unwrap().depth - 1).unwrap() = at.at;
+			at = self.all.try_index(at).unwrap().parent.unwrap();
+		}
+		let end: usize = 0;
+		while end < found.len
+			&& (end == 0 || self.all.try_index(self.at(found[end - 1])).unwrap().how != DEEP)
+		{
+			end += 1;
+		}
+		found.truncate(end);
+		found
+	}
+
+	method& encloses(outer: AreaId<Home: self.all>, inner: AreaId<Home: self.all>) -> bool {
+		let wide = *self.all.try_index(outer).unwrap();
+		let beneath = wide.how == DEEP;
+		let base = if beneath { *self.all.try_index(wide.parent.unwrap()).unwrap() } else { wide };
+		let narrow = *self.all.try_index(inner).unwrap();
+		let held = if narrow.under.is_some() { self.plain(inner) } else { inner };
+		let depth = self.all.try_index(held).unwrap().depth;
+		if depth < base.depth || (beneath && depth == base.depth && narrow.under.is_none()) {
+			return false;
+		}
+		let top = *self.all.try_index(self.above(held, base.depth)).unwrap();
+		top.how == base.how
+			&& top.slot == base.slot
+			&& self.number(top.parent) == self.number(base.parent)
+			&& base.low <= top.low
+			&& top.high <= base.high
+	}
+
+	mut method& widened(area: AreaId<Home: self.all>) -> AreaId<Home: self.all> {
+		let found = *self.all.try_index(area).unwrap();
+		if found.depth == 0 {
+			return self.root(found.slot, 0, WHOLE);
+		}
+		if found.how != DEEP && found.under.is_some() {
+			return found.under.unwrap();
+		}
+		if found.how != DEEP && (found.low != 0 || found.high != WHOLE) {
+			return self.make(found.parent.unwrap(), found.how, 0, WHOLE);
+		}
+		found.parent.unwrap()
+	}
+
+	mut method& hull(
+		one: AreaId<Home: self.all>,
+		other: AreaId<Home: self.all>,
+	) -> Option<AreaId<Home: self.all>> {
+		let left = *self.all.try_index(one).unwrap();
+		let right = *self.all.try_index(other).unwrap();
+		if left.depth == 0
+			|| left.how == DEEP
+			|| right.how != left.how
+			|| left.under.is_some()
+			|| right.under.is_some()
+			|| self.number(left.parent) != self.number(right.parent)
+		{
+			return Option<AreaId<Home: self.all>>::None();
+		}
+		Option<AreaId<Home: self.all>>::Some(
+			self.make(
+				left.parent.unwrap(),
+				left.how,
+				left.low.min(right.low),
+				left.high.max(right.high),
+			)
+		)
+	}
+
 	method& plain(area: AreaId<Home: self.all>) -> AreaId<Home: self.all> {
 		let under = self.all.try_index(area).unwrap().under;
 		if under.is_none() {

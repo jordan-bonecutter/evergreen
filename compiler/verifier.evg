@@ -1,3 +1,4 @@
+use areas::Areas;
 use atom::Atom;
 use borrows::Borrows;
 use builtin;
@@ -6,6 +7,7 @@ use doubt::Doubt;
 use clause::cast_named;
 use clause::fact_named;
 use clause::unmet;
+use cut::Cut;
 use exposure::Exposure;
 use factored::Factored;
 use fork::Fork;
@@ -36,6 +38,7 @@ use write::Write;
 use sized::Sized;
 use span::Span;
 use spot::Spot;
+use stretch::Stretch;
 use std::map::HashMap;
 use std::mem::replace;
 use term::Term;
@@ -924,7 +927,7 @@ impl Verifier {
 		self.handed(spot, of);
 		self.release();
 		self.sweep();
-		self.surrender(spot, of, self.read(self.spot(inst.pointer), self.lowering.raw), usize::MAX);
+		self.surrender(spot, of, self.read(self.spot(inst.pointer), self.lowering.raw));
 		for i in 0..members.len {
 			self.label(members[i].spot(), members[i].ty, members[i].term);
 		}
@@ -959,10 +962,14 @@ impl Verifier {
 		false
 	}
 
-	mut method& surrender(spot: Spot, ty: usize, pointer: usize, words: usize) {
+	mut method& surrender(spot: Spot, ty: usize, pointer: usize) {
+		self.yielded(spot, ty, pointer);
+		self.overwrite(spot, 0, self.reach(ty), ty);
+	}
+
+	mut method& yielded(spot: Spot, ty: usize, pointer: usize) {
 		let origin = self.exposed.try_index(spot.region).unwrap().origin;
 		let info = *self.lowering.evaluator.types.all.try_index(ty).unwrap();
-		let size = self.reach(ty);
 		if self.is_element(spot, ty) {
 			self.retag(origin, self.prover.fresh("member"));
 		} else if origin.slice
@@ -972,47 +979,36 @@ impl Verifier {
 		{
 			self.rewrite(origin, self.run(pointer));
 		}
-		if words == usize::MAX {
-			self.overwrite(spot, 0, size, ty);
-			return;
-		}
-		let open: usize = 64;
-		let step = self.borrows.word_size;
-		for word in 0..65 {
-			let set = word < 64 && (words >> word) & 1 != 0 && word * step < size;
-			if set && open == 64 {
-				open = word;
-			}
-			if !set && open != 64 {
-				let to = if word == 64 || word * step > size { size } else { word * step };
-				self.overwrite(spot, open * step, to, ty);
-				open = 64;
-			}
-		}
 	}
 
-	mut method& handed_within(spot: Spot, ty: usize, words: usize, base: usize) {
-		if words == usize::MAX || self.model(ty) != COMPOUND {
+	mut method& handed_range(spot: Spot, ty: usize, low: usize, high: usize) {
+		if low == 0 && high >= self.reach(ty) || self.model(ty) != COMPOUND {
 			self.handed(spot, ty);
 			return;
 		}
 		let fields = self.lowering.evaluator.fields(ty, 0);
 		for i in 0..fields.count {
 			let field = self.lowering.evaluator.types.field(fields, i);
-			let from = base + field.offset;
-			let part = self.borrows.mask(from, from + self.reach(field.ty));
-			if part & words == part {
-				self.handed(spot.shifted(field.offset), field.ty);
-			} else if part & words != 0 {
-				self.handed_within(spot.shifted(field.offset), field.ty, words, from);
+			let end = field.offset + self.reach(field.ty);
+			if field.offset < high && low < end {
+				if low <= field.offset && end <= high {
+					self.handed(spot.shifted(field.offset), field.ty);
+				} else {
+					self.handed_range(
+						spot.shifted(field.offset),
+						field.ty,
+						if low > field.offset { low - field.offset } else { 0 },
+						high - field.offset,
+					);
+				}
 			}
 		}
 	}
 
-	mut method& passed(spot: Spot, ty: usize, words: usize, callee: usize, slot: usize) {
+	mut method& passed(spot: Spot, ty: usize, callee: usize, slot: usize) {
 		let info = *self.lowering.evaluator.types.all.try_index(ty).unwrap();
 		let at = self.find(spot, info.size, Cell::VALUE);
-		let whole = words == usize::MAX
+		let whole = self.borrows.whole(callee, slot)
 			|| info.kind != TypeInfo::REF
 			|| !info.mutable
 			|| self.lowering.is_never(info.of);
@@ -1023,21 +1019,126 @@ impl Verifier {
 		let pointer = self.cells[at].term;
 		let target = self.target(pointer);
 		let lanes = self.tails(target, callee, slot);
-		self.handed_within(
-			target,
-			info.of,
-			(words | self.borrows.through(callee, slot)) & !lanes,
-			0,
-		);
-		if words & !lanes != 0 {
-			self.surrender(target, info.of, pointer, words & !lanes);
+		let places = self.borrows.places(callee, slot);
+		let cuts = Vec(Cut)::new();
+		for i in 0..places.len {
+			let chain = self.borrows.chain(self.borrows.areas.at(places[i].area));
+			if chain.len == 0 {
+				self.handed(spot, ty);
+				return;
+			}
+			let level = *self.borrows.areas.all.try_index(self.borrows.areas.at(chain[0])).unwrap();
+			let deep = level.how == Areas::DEEP;
+			let pieces = self.unlaned(
+				if deep { 0 } else { level.low },
+				if deep { FAR } else { level.high.min(self.reach(info.of)) },
+				lanes,
+			);
+			for j in 0..pieces.len {
+				if deep || chain.len < 2 {
+					self.handed_range(target, info.of, pieces[j].low, pieces[j].high);
+					cuts.push(Cut {
+						spot: target,
+						from: pieces[j].low,
+						to: pieces[j].high,
+						ty: info.of,
+					});
+				} else {
+					self.walk(target, info.of, &chain, 0, pieces[j], &mut cuts);
+				}
+			}
 		}
+		let surrendered = false;
+		for i in 0..cuts.len {
+			if cuts[i].spot == target && !surrendered {
+				self.yielded(target, info.of, pointer);
+				surrendered = true;
+			}
+			self.overwrite(cuts[i].spot, cuts[i].from, cuts[i].to, cuts[i].ty);
+		}
+	}
+
+	mut method& walk(
+		spot: Spot,
+		ty: usize,
+		chain: &Vec(usize),
+		i: usize,
+		piece: Stretch,
+		cuts: &mut Vec(Cut),
+	) where i + 1 < chain.len {
+		let next = *self.borrows.areas.all.try_index(self.borrows.areas.at(chain[i + 1])).unwrap();
+		let inner = self.pointed(ty, piece.low);
+		let size = self.lowering.evaluator.types.pointer_size;
+		let at = self.find(spot.shifted(piece.low), size, Cell::VALUE);
+		if next.how == Areas::DEEP
+			|| inner == 0
+			|| piece.high - piece.low != size
+			|| at >= self.cells.len
+			|| !self.aimed(self.cells[at].term)
+		{
+			self.handed_range(spot, ty, piece.low, piece.high);
+			return;
+		}
+		let target = self.target(self.cells[at].term);
+		let of = self.lowering.pointee(inner);
+		let low = next.low;
+		let high = next.high.min(self.reach(of));
+		if high <= low {
+			return;
+		}
+		if i + 2 == chain.len {
+			self.handed_range(target, of, low, high);
+			cuts.push(Cut { spot: target, from: low, to: high, ty: of });
+			return;
+		}
+		self.walk(target, of, chain, i + 1, Stretch { low: low, high: high }, cuts);
+	}
+
+	mut method& pointed(ty: usize, offset: usize) -> usize {
+		let info = *self.lowering.evaluator.types.all.try_index(ty).unwrap();
+		if offset == 0 && info.is_pointer() {
+			return ty;
+		}
+		if info.kind != TypeInfo::STRUCT {
+			return 0;
+		}
+		let fields = self.lowering.evaluator.fields(ty, 0);
+		for i in 0..fields.count {
+			let field = self.lowering.evaluator.types.field(fields, i);
+			let size = self.lowering.evaluator.types.all.try_index(field.ty).unwrap().size;
+			if field.offset <= offset && offset < field.offset + size {
+				return self.pointed(field.ty, offset - field.offset);
+			}
+		}
+		0
+	}
+
+	method& unlaned(low: usize, high: usize, lanes: usize) -> Vec(Stretch) {
+		let pieces = Vec(Stretch)::new();
+		let step = self.borrows.word_size;
+		let from = low;
+		let at = low;
+		while lanes != 0 && step != 0 && at < high && at / step < 64 {
+			let word = at / step;
+			let next = (word + 1) * step;
+			if (lanes >> word) & 1 != 0 {
+				if from < at {
+					pieces.push(Stretch { low: from, high: at });
+				}
+				from = next.min(high);
+			}
+			at = next;
+		}
+		if from < high {
+			pieces.push(Stretch { low: from, high: high });
+		}
+		pieces
 	}
 
 	mut method& tails(whole: Spot, callee: usize, slot: usize) -> usize {
 		let size = self.borrows.word_size;
 		let word = self.lowering.known.word;
-		let words = self.borrows.words(callee, slot);
+		let words = self.borrows.straight(callee, slot);
 		let floors = self.borrows.floors(callee, slot);
 		let lanes: usize = 0;
 		for i in 0..floors.len {
@@ -4351,13 +4452,7 @@ impl Verifier {
 					self.handed(self.spot(argument.place), argument.ty);
 				}
 			} else if self.borrows.written(inst.number, i) {
-				self.passed(
-					self.spot(argument.place),
-					argument.ty,
-					self.borrows.words(inst.number, i),
-					inst.number,
-					i,
-				);
+				self.passed(self.spot(argument.place), argument.ty, inst.number, i);
 			}
 			if self.lowering.sharing(argument.ty) {
 				self.stale(FAR, true, 0);
@@ -4375,7 +4470,7 @@ impl Verifier {
 		while self.loose.len != 0 {
 			let memory = self.loose.pop().unwrap();
 			self.handed(memory.spot(), memory.ty);
-			self.surrender(memory.spot(), memory.ty, memory.term, usize::MAX);
+			self.surrender(memory.spot(), memory.ty, memory.term);
 		}
 	}
 
@@ -4677,7 +4772,7 @@ impl Verifier {
 			}
 			if far && written && pointer {
 				let to = self.landing(start, at, argument.place, 0);
-				to.words = self.borrows.words(inst.number, i);
+				to.words = self.borrows.straight(inst.number, i);
 				to.size = self.reach(self.lowering.pointee(argument.ty));
 				if to.size == FAR || self.erased {
 					to.base = FAR;
