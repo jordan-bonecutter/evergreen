@@ -229,7 +229,9 @@ A number changes type with a member named for the type it becomes:
 | On | Members | Gives |
 |---|---|---|
 | integers | `into_u8()` … `into_usize()`, `into_i8()` … `into_isize()` | the same number; the caller proves it fits the type (`where T::MIN <= self && self <= T::MAX`), so widening always passes and `n.into_u8()` needs `n <= 255` known |
-| integers | `into_u8_trunc()` … `into_isize_trunc()` | the low bits, on purpose: a hash, a byte of a word, a signed number read as unsigned |
+| integers | `try_into_u8()` … `try_into_isize()` | `Result<T, OutOfRange>`: `Ok` with the same number when it fits, else `Err` holding the number and the type it missed (`"{e}"` is `300 does not fit u8`); for a number meant to fit that cannot be proven to |
+| integers | `into_u8_trunc()` … `into_isize_trunc()` | the low bits of a narrower type, on purpose: a hash, a byte of a word |
+| integers | `into_u64_bits()`, `into_i64_bits()` … (the same width, the other sign) | the same bits as the other sign: `n` when it fits, else `n + 2^64` (to unsigned) or `n - 2^64` (to signed) |
 | integers | `into_f32()`, `into_f64()` | the nearest float |
 | `bool` | `into_u8()` … `into_isize()` | 1 or 0 |
 | floats | `into_f32()`, `into_f64()` | the nearest float of the other width |
