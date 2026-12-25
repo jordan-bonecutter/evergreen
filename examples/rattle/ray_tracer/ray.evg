@@ -1,32 +1,36 @@
+use numbers::unit;
+use numbers::aimable;
 use ball::Ball;
 use block::Block;
 use chord::Chord;
+use crossing::Crossing;
+use heading::Heading;
 use hit::Hit;
-use numbers::EPSILON;
 use numbers::HALFWAY;
-use numbers::TINY;
+use numbers::REACH;
+use numbers::TINY_SQUARE;
 use numbers::fixed;
-use numbers::nonzero;
+use place::Place;
 use shape::Shape;
 use slab::Slab;
 use vec3::Vec3;
 
 type Ray = struct {
-	from: Vec3;
-	toward: Vec3;
+	from: Place;
+	toward: Heading;
 };
 
 impl Ray {
-	fn aim(from: Vec3, toward: Vec3) -> Ray {
-		let skew = Vec3 { x: nonzero(toward.x), y: nonzero(toward.y), z: nonzero(toward.z) };
-		Ray { from: from, toward: skew.unit() }
+	fn aim(from: Place, toward: Vec3) -> Ray where aimable(toward) {
+		Ray { from: from, toward: Heading::of(toward) }
 	}
 
-	method& hit(shape: Shape) -> Option(Hit) {
-		if shape.round {
-			return self.hit_ball(shape.form as Ball);
+	method& meets_ball(ball: Ball) -> Option(f64) {
+		let chord = self.chord(ball);
+		if chord.is_none() || chord.unwrap().exit <= 0.0 {
+			return Option(f64)::None();
 		}
-		self.hit_block(shape.form as Block)
+		Option(f64)::Some(chord.unwrap().enter)
 	}
 
 	method& hit_ball(ball: Ball) -> Option(Hit) {
@@ -35,13 +39,8 @@ impl Ray {
 			return Option(Hit)::None();
 		}
 		let t = chord.unwrap().enter;
-		let center = ball.center.place();
-		let normal = (self.from + self.toward.scaled(t) - center).unit();
-		Option(Hit)::Some(Hit {
-			t: t,
-			point: center + normal.scaled(fixed(ball.radius) + EPSILON),
-			normal: normal,
-		})
+		let normal = Heading::of(self.off(t, ball.center.place()));
+		Option(Hit)::Some(Hit { t: t, point: ball.surface(normal), normal: normal.vector() })
 	}
 
 	method& chord(ball: Ball) -> Option(Chord) {
@@ -50,36 +49,91 @@ impl Ray {
 		if reach < 0.0 {
 			return Option(Chord)::None();
 		}
-		let middle = (center - self.from).dot(self.toward);
-		let closest = self.from + self.toward.scaled(middle) - center;
-		let square = reach * reach - closest.dot(closest);
-		if square < TINY * TINY {
-			return Option(Chord)::None();
+		let middle = self.nearest(center);
+		let square = reach * reach - self.miss(middle, center);
+		if square >= TINY_SQUARE {
+			let half = square.sqrt();
+			return Option(Chord)::Some(Chord { enter: middle - half, exit: middle + half });
 		}
-		let half = square.sqrt();
-		Option(Chord)::Some(Chord { enter: middle - half, exit: middle + half })
+		Option(Chord)::None()
 	}
 
-	method& hit_block(block: Block) -> Option(Hit) {
+	method& nearest(center: Place) -> f64
+		where unit(center)
+		ensures result >= -15.0 && result <= 15.0
+	{
+		(center.x - self.from.x) * self.toward.x
+			+ (center.y - self.from.y) * self.toward.y
+			+ (center.z - self.from.z) * self.toward.z
+	}
+
+	method& miss(middle: f64, center: Place) -> f64
+		where middle >= -15.0 && middle <= 15.0 && unit(center)
+		ensures result >= -1200.0 && result <= 1200.0
+	{
+		let x = self.from.x + self.toward.x * middle - center.x;
+		let y = self.from.y + self.toward.y * middle - center.y;
+		let z = self.from.z + self.toward.z * middle - center.z;
+		x * x + y * y + z * z
+	}
+
+	method& off(t: f64, center: Place) -> Vec3
+		where t >= -REACH && t <= REACH && unit(center)
+		ensures aimable(result)
+	{
+		Vec3 {
+			x: self.from.x + self.toward.x * t - center.x,
+			y: self.from.y + self.toward.y * t - center.y,
+			z: self.from.z + self.toward.z * t - center.z,
+		}
+	}
+
+	method& crossing(block: Block) -> Option(Crossing) {
 		let x = Slab::between(block.low.x, block.high.x, self.from.x, self.toward.x);
 		let y = Slab::between(block.low.y, block.high.y, self.from.y, self.toward.y);
 		let z = Slab::between(block.low.z, block.high.z, self.from.z, self.toward.z);
 		let t = x.enter.max(y.enter.max(z.enter));
-		let exit = x.exit.min(y.exit.min(z.exit));
-		if exit <= t.max(0.0) {
-			return Option(Hit)::None();
+		if x.exit.min(y.exit.min(z.exit)) <= t.max(0.0) {
+			return Option(Crossing)::None();
 		}
-		let hit = Hit { t: t, point: self.from + self.toward.scaled(t), normal: Vec3::ZERO };
+		Option(Crossing)::Some(Crossing { x: x, y: y, z: z, t: t })
+	}
+
+	method& struck(block: Block, crossing: Crossing) -> Hit {
+		let x = crossing.x;
+		let y = crossing.y;
+		let z = crossing.z;
+		let t = crossing.t;
 		if t == x.enter {
-			hit.point.x = Slab::face(block.low.x, block.high.x, self.toward.x);
-			hit.normal.x = Slab::normal(self.toward.x);
-		} else if t == y.enter {
-			hit.point.y = Slab::face(block.low.y, block.high.y, self.toward.y);
-			hit.normal.y = Slab::normal(self.toward.y);
-		} else {
-			hit.point.z = Slab::face(block.low.z, block.high.z, self.toward.z);
-			hit.normal.z = Slab::normal(self.toward.z);
+			return Hit {
+				t: t,
+				point: Place {
+					x: Slab::face(block.low.x, block.high.x, self.toward.x),
+					y: y.at(t, self.from.y, self.toward.y, block.low.y, block.high.y),
+					z: z.at(t, self.from.z, self.toward.z, block.low.z, block.high.z),
+				},
+				normal: Vec3 { x: Slab::normal(self.toward.x), y: 0.0, z: 0.0 },
+			};
 		}
-		Option(Hit)::Some(hit)
+		if t == y.enter {
+			return Hit {
+				t: t,
+				point: Place {
+					x: x.at(t, self.from.x, self.toward.x, block.low.x, block.high.x),
+					y: Slab::face(block.low.y, block.high.y, self.toward.y),
+					z: z.at(t, self.from.z, self.toward.z, block.low.z, block.high.z),
+				},
+				normal: Vec3 { x: 0.0, y: Slab::normal(self.toward.y), z: 0.0 },
+			};
+		}
+		Hit {
+			t: t,
+			point: Place {
+				x: x.at(t, self.from.x, self.toward.x, block.low.x, block.high.x),
+				y: y.at(t, self.from.y, self.toward.y, block.low.y, block.high.y),
+				z: Slab::face(block.low.z, block.high.z, self.toward.z),
+			},
+			normal: Vec3 { x: 0.0, y: 0.0, z: Slab::normal(self.toward.z) },
+		}
 	}
 }

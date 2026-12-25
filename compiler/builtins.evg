@@ -1,5 +1,6 @@
 use builtin;
 use evaluator::Evaluator;
+use integer::Integer128;
 use op_info::OpInfo;
 use span::Span;
 use std::map::HashMap;
@@ -242,6 +243,7 @@ fn builtin_register_op(
 		immediate: Option(usize)::None(),
 		branch_immediate: Option(usize)::None(),
 		fold: 0,
+		corners: 0,
 		within: 0,
 		count: 0,
 		has_result: false,
@@ -276,10 +278,10 @@ fn builtin_register_op(
 			op.immediate = Option(usize)::Some(value.id());
 		} else if argument.name == "branch_immediate" && value.kind == Value::FUNCTION {
 			op.branch_immediate = Option(usize)::Some(value.id());
-		} else {
+		} else if argument.name == "corners" && corner_domains(evaluator, value, &mut op) {} else {
 			return evaluator.error(
 				at,
-				"`register_op` takes an emitter or bytes, `operands:`, `result:`, `clobbers:`, `branch:`, `immediate:`, `branch_immediate:` and `fold:`",
+				"`register_op` takes an emitter or bytes, `operands:`, `result:`, `clobbers:`, `branch:`, `immediate:`, `branch_immediate:`, `fold:` and `corners:`",
 			);
 		}
 	}
@@ -292,6 +294,24 @@ fn later(evaluator: &mut Evaluator, op: &mut OpInfo, fold: usize, scope: usize) 
 	op.within = scope;
 }
 
+fn corner_domains(evaluator: &mut Evaluator, value: Value, op: &mut OpInfo) -> bool {
+	if value.kind != Value::LIST || value.span().count == 0 || value.span().count > 2 {
+		return false;
+	}
+	let code: usize = 0;
+	let scale: usize = 1;
+	for i in 0..value.span().count {
+		let domain = *evaluator.values.try_index(value.span().start + i).unwrap();
+		if domain.kind != Value::INTEGER || !(domain.number() < Integer128::from(3)) {
+			return false;
+		}
+		code += domain.number().low.into_usize() * scale;
+		scale *= 3;
+	}
+	op.corners = code + 1;
+	true
+}
+
 fn builtin_stack_op(evaluator: &mut Evaluator, arguments: usize, scope: usize, at: usize) -> Value {
 	let op = OpInfo {
 		emit: Value::unit(),
@@ -302,6 +322,7 @@ fn builtin_stack_op(evaluator: &mut Evaluator, arguments: usize, scope: usize, a
 		immediate: Option(usize)::None(),
 		branch_immediate: Option(usize)::None(),
 		fold: 0,
+		corners: 0,
 		within: 0,
 		count: 0,
 		has_result: false,
@@ -324,8 +345,11 @@ fn builtin_stack_op(evaluator: &mut Evaluator, arguments: usize, scope: usize, a
 		let value = evaluator.eval(argument.value, scope);
 		if argument.name.len == 0 && i == 0 && evaluator.is_bytes(value) {
 			op.emit = value;
-		} else {
-			return evaluator.error(at, "`stack_op` takes the bytes of the operation and `fold:`");
+		} else if argument.name == "corners" && corner_domains(evaluator, value, &mut op) {} else {
+			return evaluator.error(
+				at,
+				"`stack_op` takes the bytes of the operation, `fold:` and `corners:`",
+			);
 		}
 	}
 	if op.emit.kind != Value::LIST {
