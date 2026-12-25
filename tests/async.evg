@@ -88,6 +88,19 @@ fn race<B: Future, F: Copy + Call<usize, B>>(built: F) where B::Out == u64 {
 	}
 }
 
+fn idle() {
+	let executor = Executor<Sleep, VirtualTime>::new(VirtualTime::new());
+	executor.spawn(pause(0));
+	let first = executor.next();
+	executor.reactor.now = executor.reactor.now + Nanoseconds { count: 1000 };
+	executor.spawn(pause(0));
+	let early = executor.ready();
+	let woke = executor.next();
+	print(
+		"spawned after idling: ready at once {(early is Some).into_usize()}, woke at {woke.unwrap().nanoseconds}\n"
+	);
+}
+
 fn main() {
 	let clock = VirtualTime::new();
 	let by_builders = block_on(built(4), &mut clock);
@@ -119,4 +132,5 @@ fn main() {
 		"timeout: {(late is Some).into_usize()} then {(soon is Some).into_usize()} at {clock.now.nanoseconds}\n"
 	);
 	race(built);
+	idle();
 }
