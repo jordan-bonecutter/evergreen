@@ -1,0 +1,110 @@
+use std::result::Result;
+use std::video::error::Error;
+use std::video::mp4::atom::Atom;
+use std::video::mp4::atoms::Atoms;
+use std::video::mp4::config::Config;
+use std::video::mp4::kinds::AVC1;
+use std::video::mp4::kinds::AVC3;
+use std::video::mp4::kinds::AVCC;
+use std::video::mp4::kinds::HDLR;
+use std::video::mp4::kinds::MDHD;
+use std::video::mp4::kinds::MDIA;
+use std::video::mp4::kinds::MINF;
+use std::video::mp4::kinds::STBL;
+use std::video::mp4::kinds::STSD;
+use std::video::mp4::kinds::VIDE;
+use std::video::mp4::reader::Reader;
+use std::video::mp4::sample::Sample;
+use std::video::mp4::samples::samples;
+
+type Track = struct {
+	timescale: u32;
+	width: usize;
+	height: usize;
+	config: Config;
+	samples: Vec(Sample);
+};
+
+fn inside(parent: Option(Atom), kind: u32) -> Option(Atom) {
+	if parent is None {
+		return Option(Atom)::None();
+	}
+	Atoms::of_kind((parent as Some).body, kind)
+}
+
+fn handler(mdia: Option(Atom)) -> u32 {
+	let found = inside(mdia, HDLR);
+	if found is None {
+		return 0;
+	}
+	let reader = Reader::over((found as Some).body);
+	reader.skip(8);
+	reader.u32()
+}
+
+fn timescale(mdia: Option(Atom)) -> u32 {
+	let found = inside(mdia, MDHD);
+	if found is None {
+		return 0;
+	}
+	let reader = Reader::over((found as Some).body);
+	let version = reader.byte();
+	reader.skip(if version == 1 { 19 } else { 11 });
+	reader.u32()
+}
+
+fn entry(stbl: Option(Atom)) -> Option(Atom) {
+	let found = inside(stbl, STSD);
+	if found is None {
+		return Option(Atom)::None();
+	}
+	let reader = Reader::over((found as Some).body);
+	reader.skip(8);
+	let first = Atoms::over(reader.rest()).next();
+	if first is None || ((first as Some).kind != AVC1 && (first as Some).kind != AVC3) {
+		return Option(Atom)::None();
+	}
+	first
+}
+
+type Found = Result<Option(Track), Error>;
+
+impl Track {
+	fn parse(trak: str, file: str) -> Found {
+		let mdia = Atoms::of_kind(trak, MDIA);
+		if handler(mdia) != VIDE {
+			return Found::Ok(Option(Track)::None());
+		}
+		let stbl = inside(inside(mdia, MINF), STBL);
+		let avc = entry(stbl);
+		if stbl is None || avc is None {
+			return Found::Ok(Option(Track)::None());
+		}
+		let reader = Reader::over((avc as Some).body);
+		reader.skip(24);
+		let width = reader.u16().into_usize();
+		let height = reader.u16().into_usize();
+		reader.skip(50);
+		let avcc = Atoms::of_kind(reader.rest(), AVCC);
+		if reader.short || avcc is None {
+			return Found::Err(Error::HEADER);
+		}
+		let config = Config::parse((avcc as Some).body);
+		if config is None {
+			return Found::Err(Error::HEADER);
+		}
+		let found = samples((stbl as Some).body, file);
+		if found is None {
+			return Found::Err(Error::SAMPLES);
+		}
+		Found::Ok(
+			Option(Track)::Some(Track {
+				timescale: timescale(mdia),
+				width: width,
+				height: height,
+				config: (config as Some),
+				samples: (found as Some),
+			})
+		)
+	}
+}

@@ -1,0 +1,87 @@
+use std::video::h264::edges::Edges;
+use std::video::plane::Plane;
+
+fn sample(plane: &Plane, x: usize, y: usize) -> i32 {
+	if x >= plane.width || y >= plane.height {
+		return 128;
+	}
+	plane.samples[plane.at(x, y)].into_i32()
+}
+
+fn store(plane: &mut Plane, x: usize, y: usize, value: i32) {
+	if x >= plane.width || y >= plane.height {
+		return;
+	}
+	let at = plane.at(x, y);
+	plane.samples[at] = value.max(0).min(255).into_u8_trunc();
+}
+
+fn gather(
+	plane: &Plane,
+	x: usize,
+	y: usize,
+	size: usize,
+	wide: usize,
+	left: bool,
+	top: bool,
+	right: bool,
+	corner: bool,
+) -> Edges {
+	let made = Edges { samples: [128; 64], left: left, top: top, corner: corner };
+	if top && y > 0 {
+		for at in 0..size.min(16) {
+			made.samples[17 + at] = sample(plane, x + at, y - 1);
+		}
+		let last = made.samples[(16 + size.min(16)) & 63];
+		for at in size.min(16)..wide.min(16) {
+			made.samples[17 + at] = if right { sample(plane, x + at, y - 1) } else { last };
+		}
+	}
+	if left && x > 0 {
+		for at in 0..size.min(16) {
+			made.samples[15 - at] = sample(plane, x - 1, y + at);
+		}
+	}
+	if corner && x > 0 && y > 0 {
+		made.samples[16] = sample(plane, x - 1, y - 1);
+	}
+	made
+}
+
+fn place(
+	plane: &mut Plane,
+	x: usize,
+	y: usize,
+	size: usize,
+	stride: usize,
+	prediction: &array(i32, 256),
+	from: usize,
+	residual: &array(i32, 64),
+	coded: bool,
+) {
+	let wide = size.min(8);
+	if x >= plane.width || plane.width - x < wide || y >= plane.height {
+		return;
+	}
+	for row in 0..wide {
+		if row < plane.height - y {
+			let at = plane.at(x, y + row);
+			let source = from + row * stride;
+			if coded {
+				let line = row * size;
+				for column in 0..wide {
+					let value = prediction[(source + column) & 255]
+						+ residual[(line + column) & 63];
+					plane.samples[at + column] = value.max(0).min(255).into_u8_trunc();
+				}
+			} else {
+				for column in 0..wide {
+					plane.samples[at + column] = prediction[(source + column) & 255]
+						.max(0)
+						.min(255)
+						.into_u8_trunc();
+				}
+			}
+		}
+	}
+}

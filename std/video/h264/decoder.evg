@@ -1,0 +1,267 @@
+use std::video::h264::slice::Done;
+use std::mem::replace;
+use std::result::Result;
+use std::video::error::Error;
+use std::video::frame::Frame;
+use std::video::h264::arithmetic::decode_cabac;
+use std::video::h264::deblock::deblock;
+use std::video::h264::dequant::Dequant;
+use std::video::h264::dpb::Dpb;
+use std::video::h264::header::Header;
+use std::video::h264::order::Order;
+use std::video::h264::picture::Picture;
+use std::video::h264::pps::Pps;
+use std::video::h264::rbsp::rbsp;
+use std::video::h264::sets::Sets;
+use std::video::h264::slice::Shared;
+use std::video::h264::slice::decode;
+use std::video::h264::references::References;
+use std::video::h264::header::B;
+use std::video::h264::sps::Sps;
+use std::video::h264::stream::Stream;
+use std::video::h264::waiting::Waiting;
+use std::video::mp4::config::Config;
+use std::video::mp4::nals::Nals;
+
+const REORDER: usize = 16;
+
+type Decoder = struct {
+	sets: Sets;
+	length_size: usize;
+	dpb: Dpb;
+	order: Order;
+	spare: Option(Picture);
+	waiting: Vec(Waiting);
+	epoch: u64;
+};
+
+type Started = struct {
+	picture: Picture;
+	header: Header;
+	poc: i64;
+	slices: u32;
+};
+
+impl Decoder {
+	fn new(config: &Config) -> Result<Decoder, Error> {
+		let decoder = Decoder {
+			sets: Sets::new(),
+			length_size: config.length_size,
+			dpb: Dpb::new(),
+			order: Order::new(),
+			spare: Option(Picture)::None(),
+			waiting: Vec(Waiting)::new(),
+			epoch: 0,
+		};
+		for set in &config.sequences {
+			let done = decoder.parameters(*set);
+			if done is Err {
+				return Result<Decoder, Error>::Err(done.error());
+			}
+		}
+		for set in &config.pictures {
+			let done = decoder.parameters(*set);
+			if done is Err {
+				return Result<Decoder, Error>::Err(done.error());
+			}
+		}
+		Result<Decoder, Error>::Ok(decoder)
+	}
+
+	mut method& parameters(nal: str) -> Done {
+		if nal.len == 0 {
+			return Done::Ok(());
+		}
+		let unit = nal.data[0] & 31;
+		let payload = rbsp(nal);
+		if unit == 7 {
+			let parsed = Sps::parse(payload.as_str());
+			if parsed is Err {
+				return Done::Err(parsed.error());
+			}
+			self.sets.keep_sequence(parsed.unwrap());
+		} else if unit == 8 {
+			let parsed = Pps::parse(payload.as_str(), &self.sets);
+			if parsed is Err {
+				return Done::Err(parsed.error());
+			}
+			self.sets.keep_picture(parsed.unwrap());
+		}
+		Done::Ok(())
+	}
+
+	mut method& fresh(width: usize, height: usize) -> Option(Picture) {
+		let spare = replace(Option(Picture))(&mut self.spare, Option(Picture)::None());
+		if spare is Some {
+			let picture = (spare as Some);
+			if picture.frame.width == width && picture.frame.height == height {
+				picture.clear();
+				return Option(Picture)::Some(picture);
+			}
+		}
+		Picture::new(width, height)
+	}
+
+	mut method& sample(data: str) -> Done {
+		let started: Option(Started) = Option(Started)::None();
+		for nal in Nals::over(data, self.length_size) {
+			if nal.len > 0 {
+				let unit = nal.data[0] & 31;
+				if unit == 7 || unit == 8 {
+					let done = self.parameters(nal);
+					if done is Err {
+						return done;
+					}
+				} else if unit == 1 || unit == 5 {
+					let done = self.slice(nal, unit, (nal.data[0] >> 5) & 3 != 0, &mut started);
+					if done is Err {
+						return done;
+					}
+				}
+			}
+		}
+		if started is Some {
+			self.finish((started as Some));
+		}
+		Done::Ok(())
+	}
+
+	mut method& slice(nal: str, unit: u8, reference: bool, started: &mut Option(Started)) -> Done {
+		let payload = rbsp(nal);
+		let stream = Stream::over(payload.as_str());
+		let parsed = Header::parse(&mut stream, unit, reference, &self.sets);
+		if parsed is Err {
+			return Done::Err(parsed.error());
+		}
+		let header = parsed.unwrap();
+		let found_pps = self.sets.picture(header.picture);
+		if found_pps is None {
+			return Done::Err(Error::ORDER);
+		}
+		let pps = (found_pps as Some);
+		let found_sps = self.sets.sequence(pps.sequence);
+		if found_sps is None {
+			return Done::Err(Error::ORDER);
+		}
+		let sps = (found_sps as Some);
+		let dequant = Dequant::new(&pps.scaling);
+		if *started is Some {
+			let current = started.get();
+			current.slices += 1;
+			let references = self.references(&header, sps, pps, current.poc);
+			let shared = Shared {
+				header: &header,
+				pps: pps,
+				dequant: &dequant,
+				slots: &self.dpb.slots,
+				references: &references,
+			};
+			if pps.cabac {
+				return decode_cabac(stream, &mut current.picture, current.slices, &shared);
+			}
+			return decode(&mut stream, &mut current.picture, current.slices, &shared);
+		}
+		if header.idr {
+			self.epoch += 1;
+		}
+		let made = self.fresh(sps.width, sps.height);
+		if made is None {
+			return Done::Err(Error::TOO_LARGE);
+		}
+		let poc = self.order.count(&header, sps);
+		*started = Option(Started)::Some(Started {
+			picture: (made as Some),
+			header: header,
+			poc: poc,
+			slices: 1,
+		});
+		let current = started.get();
+		let references = self.references(&current.header, sps, pps, poc);
+		let shared = Shared {
+			header: &current.header,
+			pps: pps,
+			dequant: &dequant,
+			slots: &self.dpb.slots,
+			references: &references,
+		};
+		if pps.cabac {
+			return decode_cabac(stream, &mut current.picture, 1, &shared);
+		}
+		decode(&mut stream, &mut current.picture, 1, &shared)
+	}
+
+	method& references(header: &Header, sps: &Sps, pps: &Pps, poc: i64) -> References {
+		let first = self.dpb.initial(header, sps, poc, 0);
+		let second = self.dpb.initial(header, sps, poc, 1);
+		if header.kind == B && second.len > 1 && first == second {
+			second.swap(0, 1);
+		}
+		while first.len > header.counts[0] {
+			first.pop();
+		}
+		while second.len > header.counts[1] {
+			second.pop();
+		}
+		first = self.dpb.modified(header, sps, 0, first);
+		second = self.dpb.modified(header, sps, 1, second);
+		let mode: u32 = if header.weights.explicit {
+			1
+		} else if header.kind == B && pps.bipred == 2 {
+			2
+		} else {
+			0
+		};
+		References {
+			lists: [first, second],
+			weights: header.weights,
+			mode: mode,
+			poc: poc,
+			spatial: header.direct_spatial,
+			inference: sps.direct_inference,
+		}
+	}
+
+	mut method& finish(started: Started) {
+		let picture = started.picture;
+		deblock(&mut picture);
+		self.waiting.push(Waiting {
+			frame: picture.frame.copy(),
+			epoch: self.epoch,
+			poc: started.poc,
+		});
+		let header = &started.header;
+		if !header.reference {
+			self.spare = Option(Picture)::Some(picture);
+			return;
+		}
+		let found_pps = self.sets.picture(header.picture);
+		if found_pps is None {
+			return;
+		}
+		let found_sps = self.sets.sequence((found_pps as Some).sequence);
+		if found_sps is None {
+			return;
+		}
+		let long = self.dpb.mark(header, (found_sps as Some));
+		self.spare = self.dpb.keep(picture, header.frame, started.poc, long);
+	}
+
+	mut method& take(finishing: bool) -> Option(Frame) {
+		if self.waiting.len == 0 || (!finishing && self.waiting.len <= REORDER) {
+			return Option(Frame)::None();
+		}
+		let best: usize = 0;
+		for at in 1..self.waiting.len {
+			let here = &self.waiting[at];
+			let chosen = &self.waiting[best.min(at)];
+			if here.epoch < chosen.epoch || (here.epoch == chosen.epoch && here.poc < chosen.poc) {
+				best = at;
+			}
+		}
+		if best >= self.waiting.len {
+			return Option(Frame)::None();
+		}
+		let shown = self.waiting.remove(best);
+		Option(Frame)::Some(shown.frame)
+	}
+}

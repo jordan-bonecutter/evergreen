@@ -1,0 +1,154 @@
+use std::video::mp4::atoms::Atoms;
+use std::video::mp4::kinds::CO64;
+use std::video::mp4::kinds::CTTS;
+use std::video::mp4::kinds::STCO;
+use std::video::mp4::kinds::STSC;
+use std::video::mp4::kinds::STSS;
+use std::video::mp4::kinds::STSZ;
+use std::video::mp4::kinds::STTS;
+use std::video::mp4::reader::Reader;
+use std::video::mp4::sample::Sample;
+use std::video::mp4::table::Table;
+
+fn table(stbl: str, kind: u32, width: usize) -> Option(Table) {
+	let found = Atoms::of_kind(stbl, kind);
+	if found is None {
+		return Option(Table)::None();
+	}
+	Table::parse((found as Some).body, width)
+}
+
+fn sizes(stbl: str) -> Option(Vec(usize)) {
+	let found = Atoms::of_kind(stbl, STSZ);
+	if found is None {
+		return Option(Vec(usize))::None();
+	}
+	let reader = Reader::over((found as Some).body);
+	reader.skip(4);
+	let fixed = reader.u32().into_usize();
+	let count = reader.u32().into_usize();
+	let room = count.checked_mul(4);
+	if reader.short || (fixed == 0 && (room is None || (room as Some) > reader.left())) {
+		return Option(Vec(usize))::None();
+	}
+	if fixed != 0 && count > reader.data.len {
+		return Option(Vec(usize))::None();
+	}
+	let found_sizes = Vec(usize)::new();
+	for step in 0..count {
+		found_sizes.push(if fixed == 0 { reader.u32().into_usize() } else { fixed });
+	}
+	Option(Vec(usize))::Some(found_sizes)
+}
+
+fn placed(stbl: str, file: str, sizes: &Vec(usize)) -> Option(Vec(str)) {
+	let wide = table(stbl, CO64, 8);
+	let chunks = if wide is Some { wide } else { table(stbl, STCO, 4) };
+	let runs = table(stbl, STSC, 12);
+	if chunks is None || runs is None {
+		return Option(Vec(str))::None();
+	}
+	let offsets = (chunks as Some);
+	let width: usize = if wide is Some { 8 } else { 4 };
+	let stsc = (runs as Some);
+	let found = Vec(str)::new();
+	let first = stsc.entries.u32().into_usize();
+	let per_chunk = stsc.entries.u32().into_usize();
+	stsc.entries.skip(4);
+	let run: usize = 1;
+	let next_first = if stsc.count > 1 { stsc.entries.u32().into_usize() } else { 0 };
+	if first != 1 {
+		return Option(Vec(str))::None();
+	}
+	for chunk in 1..offsets.count + 1 {
+		if run < stsc.count && chunk == next_first {
+			per_chunk = stsc.entries.u32().into_usize();
+			stsc.entries.skip(4);
+			run += 1;
+			next_first = if run < stsc.count { stsc.entries.u32().into_usize() } else { 0 };
+		}
+		let at = offsets.entries.sized(width);
+		for step in 0..per_chunk.min(sizes.len - found.len.min(sizes.len)) {
+			let index = found.len;
+			if index >= sizes.len {
+				return Option(Vec(str))::None();
+			}
+			let size = sizes[index].into_u64();
+			if at > file.len.into_u64() || size > file.len.into_u64() - at {
+				return Option(Vec(str))::None();
+			}
+			let from = at.into_usize();
+			found.push(file.slice(from, from + size.into_usize()));
+			at += size;
+		}
+	}
+	if found.len != sizes.len || stsc.entries.short || offsets.entries.short {
+		return Option(Vec(str))::None();
+	}
+	Option(Vec(str))::Some(found)
+}
+
+fn samples(stbl: str, file: str) -> Option(Vec(Sample)) {
+	let measured = sizes(stbl);
+	if measured is None {
+		return Option(Vec(Sample))::None();
+	}
+	let lengths = (measured as Some);
+	let located = placed(stbl, file, &lengths);
+	let timed = table(stbl, STTS, 8);
+	if located is None || timed is None {
+		return Option(Vec(Sample))::None();
+	}
+	let pieces = (located as Some);
+	let stts = (timed as Some);
+	let shifted = table(stbl, CTTS, 8);
+	let keys = table(stbl, STSS, 4);
+	let found = Vec(Sample)::new();
+	let time: u64 = 0;
+	let left: u32 = 0;
+	let delta: u64 = 0;
+	let runs: usize = 0;
+	let shift_left: u32 = 0;
+	let shift: i64 = 0;
+	let next_key: u64 = 0;
+	if keys is Some {
+		next_key = keys.get().entries.u32().into_u64();
+	}
+	for index in 0..pieces.len {
+		while left == 0 && runs < stts.count {
+			left = stts.entries.u32();
+			delta = stts.entries.u32().into_u64();
+			runs += 1;
+		}
+		if left == 0 {
+			return Option(Vec(Sample))::None();
+		}
+		left -= 1;
+		if shifted is Some {
+			let ctts = shifted.get();
+			while shift_left == 0 && !ctts.entries.short && ctts.entries.left() >= 8 {
+				shift_left = ctts.entries.u32();
+				shift = ctts.entries.u32().into_i32_bits().into_i64();
+			}
+			if shift_left > 0 {
+				shift_left -= 1;
+			}
+		}
+		let number = index.into_u64() + 1;
+		let key = keys is None || number == next_key;
+		if keys is Some && number == next_key {
+			let stss = keys.get();
+			if stss.entries.left() >= 4 {
+				next_key = stss.entries.u32().into_u64();
+			}
+		}
+		found.push(Sample {
+			data: pieces[index],
+			decode: time,
+			present: time.into_i64_bits() + shift,
+			key: key,
+		});
+		time += delta;
+	}
+	Option(Vec(Sample))::Some(found)
+}

@@ -1,0 +1,129 @@
+use std::video::h264::contexts::FALLS;
+use std::video::h264::contexts::INITIAL;
+use std::video::h264::contexts::LAST_8X8;
+use std::video::h264::contexts::RANGES;
+use std::video::h264::contexts::SIGNIFICANT_8X8;
+use std::video::h264::stream::Stream;
+
+type Engine = struct {
+	stream: Stream;
+	range: u32;
+	offset: u32;
+	states: array(u8, 464);
+	ranges: array(u8, 256);
+	falls: array(u8, 64);
+	significant: array(u8, 64);
+	last: array(u8, 64);
+};
+
+impl Engine {
+	fn start(stream: Stream, qp: i32, model: usize) -> Engine {
+		let made = Engine {
+			stream: stream,
+			range: 510,
+			offset: 0,
+			states: [0; 464],
+			ranges: RANGES,
+			falls: FALLS,
+			significant: SIGNIFICANT_8X8,
+			last: LAST_8X8,
+		};
+		made.stream.align();
+		made.offset = made.stream.read(9);
+		let initial = INITIAL;
+		let clipped = qp.max(0).min(51);
+		let column = model.min(3);
+		for context in 0..460 {
+			let at = (context * 4 + column) * 2;
+			let m = initial[at].into_i32();
+			let n = initial[at + 1].into_i32();
+			let state = (((m * clipped) >> 4) + n).max(1).min(126);
+			made.states[context] = if state <= 63 {
+				((63 - state) * 2).into_u8_trunc()
+			} else {
+				((state - 64) * 2 + 1).into_u8_trunc()
+			};
+		}
+		made
+	}
+
+	mut method& restart() {
+		self.range = 510;
+		self.offset = self.stream.read(9);
+	}
+
+	mut method& refill() {
+		if self.range < 256 {
+			let shift = (self.range.leading_zeros() - 23).min(8).into_u64();
+			self.range = self.range << shift.into_u32();
+			self.offset = (self.offset << shift.into_u32()) | self.stream.read(shift);
+		}
+	}
+
+	mut method& decision(context: usize) -> bool {
+		let index = context % 464;
+		let state = self.states[index];
+		let probability = (state >> 1).into_usize() & 63;
+		let most = state & 1;
+		let lps = self.ranges[(probability * 4 + ((self.range >> 6) & 3).into_usize())
+			& 255].into_u32();
+		self.range = self.range - lps;
+		let bin = most == 1;
+		if self.offset >= self.range {
+			bin = most == 0;
+			self.offset -= self.range;
+			self.range = lps;
+			if probability == 0 {
+				most = 1 - most;
+			}
+			probability = self.falls[probability].into_usize() & 63;
+		} else if probability < 62 {
+			probability += 1;
+		}
+		self.states[index] = (probability * 2).into_u8_trunc() | most;
+		self.refill();
+		bin
+	}
+
+	mut method& bypass() -> bool {
+		self.offset = (self.offset << 1) | self.stream.read(1);
+		if self.offset >= self.range {
+			self.offset -= self.range;
+			return true;
+		}
+		false
+	}
+
+	mut method& terminate() -> bool {
+		self.range = self.range - 2;
+		if self.offset >= self.range {
+			return true;
+		}
+		self.refill();
+		false
+	}
+
+	mut method& golomb(order: u32) -> u32 {
+		let value: u32 = 0;
+		let k = order;
+		while self.bypass() {
+			if k >= 24 {
+				self.stream.bad = true;
+				return 0;
+			}
+			value += 1 << k;
+			k += 1;
+		}
+		while k > 0 {
+			k -= 1;
+			if self.bypass() {
+				value += 1 << k;
+			}
+		}
+		value
+	}
+
+	method& failed() -> bool {
+		self.stream.failed()
+	}
+}

@@ -1,0 +1,139 @@
+use h264_files::movies::TINY_MP4;
+use h264_files::movies::WIDE_MP4;
+use std::video::mp4::movie::Movie;
+use std::video::mp4::nals::Nals;
+
+fn bytes(text: str) -> String {
+	let copy = String::new();
+	copy.push_str(text);
+	copy
+}
+
+fn tiny() -> String {
+	let data = TINY_MP4;
+	bytes(str { data: &data[0..3016], len: 3016 })
+}
+
+fn wide() -> String {
+	let data = WIDE_MP4;
+	bytes(str { data: &data[0..3052], len: 3052 })
+}
+
+fn changed(file: str, at: usize, byte: u8) -> String {
+	let copy = bytes(file);
+	let place = copy.bytes.try_index(at);
+	if place is Some {
+		*(place as Some) = byte;
+	}
+	copy
+}
+
+fn find(file: str, name: str) -> usize {
+	let found = file.find_str(name);
+	if found is Some { (found as Some) } else { 0 }
+}
+
+fn summary(file: str) -> String {
+	let parsed = Movie::parse(file);
+	if parsed is Err {
+		return "{parsed.error()}";
+	}
+	let movie = parsed.unwrap();
+	let track = &movie.video;
+	let text = String::new();
+	text.push_str(
+		"{track.width}x{track.height}, timescale {track.timescale}, profile {track.config.profile}, level {track.config.level}, {track.config.length_size}-byte lengths, {track.config.sequences.len} SPS, {track.config.pictures.len} PPS, {track.samples.len} samples, {movie.others} other track".as_str()
+	);
+	for sample in &track.samples {
+		text.push_str(
+			"\n  at {sample.decode} shown {sample.present}, {sample.data.len} bytes".as_str()
+		);
+		if sample.key {
+			text.push_str(", key");
+		}
+		for nal in Nals::over(sample.data, track.config.length_size) {
+			if nal.len > 0 {
+				text.push_str(", NAL {nal.data[0] & 31} of {nal.len}".as_str());
+			}
+		}
+	}
+	text
+}
+
+fn same_samples(a: str, b: str) -> bool {
+	let first = Movie::parse(a);
+	let second = Movie::parse(b);
+	if first is Err || second is Err {
+		return false;
+	}
+	let left = first.unwrap().video.samples;
+	let right = second.unwrap().video.samples;
+	if left.len != right.len {
+		return false;
+	}
+	for at in 0..left.len {
+		if !(left[at].data == right[at].data) {
+			return false;
+		}
+	}
+	true
+}
+
+fn attacks() {
+	let file = tiny();
+	let text = file.as_str();
+	print("empty: {summary("")}\n");
+	print("text: {summary("not a movie at all")}\n");
+	let moov = find(text, "moov");
+	print("moov longer than the file: {summary(changed(text, moov - 3, 0x7F).as_str())}\n");
+	let short = changed(changed(text, moov - 3, 0).as_str(), moov - 2, 0);
+	print("moov of size 7: {summary(changed(short.as_str(), moov - 1, 7).as_str())}\n");
+	let stco = find(text, "stco");
+	print("chunk past the end: {summary(changed(text, stco + 12, 0x7F).as_str())}\n");
+	let stsz = find(text, "stsz");
+	print("a sample of 2 GB: {summary(changed(text, stsz + 16, 0x7F).as_str())}\n");
+	print("4 billion samples: {summary(changed(text, stsz + 12, 0xFF).as_str())}\n");
+	let stts = find(text, "stts");
+	print("too few times: {summary(changed(text, stts + 15, 2).as_str())}\n");
+	let avcc = find(text, "avcC");
+	print("avcC version 2: {summary(changed(text, avcc + 4, 2).as_str())}\n");
+	print("SPS longer than avcC: {summary(changed(text, avcc + 10, 0x40).as_str())}\n");
+	let decoded: usize = 0;
+	let refused: usize = 0;
+	for length in 0..text.len {
+		if Movie::parse(text.slice(0, length)) is Ok {
+			decoded += 1;
+		} else {
+			refused += 1;
+		}
+	}
+	print("truncated at every length: {decoded} parse, {refused} refused\n");
+	let state: u64 = 0x9E3779B97F4A7C15;
+	let parsed: usize = 0;
+	let nals: usize = 0;
+	for round in 0..3000 {
+		state = state ^ (state << 13);
+		state = state ^ (state >> 7);
+		state = state ^ (state << 17);
+		let at = (state % 3016).into_usize();
+		let mutated = changed(text, at, (state >> 32).into_u8_trunc());
+		let outcome = Movie::parse(mutated.as_str());
+		if outcome is Ok {
+			parsed += 1;
+			let movie = outcome.unwrap();
+			for sample in &movie.video.samples {
+				for nal in Nals::over(sample.data, movie.video.config.length_size) {
+					nals += 1;
+				}
+			}
+		}
+	}
+	print("3000 random byte changes: {parsed} parse, {nals} NALs framed\n");
+}
+
+fn main() {
+	print("tiny: {summary(tiny().as_str())}\n");
+	print("64-bit sizes and co64: {summary(wide().as_str())}\n");
+	print("same sample bytes: {same_samples(tiny().as_str(), wide().as_str())}\n");
+	attacks();
+}

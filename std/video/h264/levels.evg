@@ -1,0 +1,325 @@
+use std::video::h264::around::Around;
+use std::video::h264::around::raster;
+use std::video::h264::cavlc::block_x;
+use std::video::h264::cavlc::block_y;
+use std::video::h264::cavlc::chroma_dc;
+use std::video::h264::cavlc::luma_dc;
+use std::video::h264::coded::Coded;
+use std::video::h264::dequant::Dequant;
+use std::video::h264::dequant::scale_large;
+use std::video::h264::dequant::scale_small;
+use std::video::h264::engine::Engine;
+use std::video::h264::info::INTRA_16X16;
+use std::video::h264::info::Info;
+use std::video::h264::scans::ZIGZAG_4X4;
+use std::video::h264::scans::ZIGZAG_8X8;
+
+const FLAG_OFFSETS: array(u8, 6) = [0, 4, 8, 12, 16, 0];
+const SIGNIFICANT_OFFSETS: array(u16, 6) = [105, 120, 134, 149, 152, 402];
+const LAST_OFFSETS: array(u16, 6) = [166, 181, 195, 210, 213, 417];
+const LEVEL_OFFSETS: array(u16, 6) = [227, 237, 247, 257, 266, 426];
+
+fn coefficients(
+	engine: &mut Engine,
+	category: usize,
+	count: usize,
+	flag: Option(u32),
+	into: &mut array(i32, 64),
+) -> usize {
+	let kind = category.min(5);
+	if flag is Some {
+		let flags = FLAG_OFFSETS;
+		if !engine.decision(85 + flags[kind].into_usize() + (flag as Some).into_usize()) {
+			return 0;
+		}
+	}
+	let significant_offsets = SIGNIFICANT_OFFSETS;
+	let last_offsets = LAST_OFFSETS;
+	let level_offsets = LEVEL_OFFSETS;
+	let significant_base = significant_offsets[kind].into_usize();
+	let last_base = last_offsets[kind].into_usize();
+	let level_base = level_offsets[kind].into_usize();
+	let most = count.min(64).max(1);
+	let marks: array(bool, 64) = [false; 64];
+	let found: usize = 0;
+	let end = most;
+	let at: usize = 0;
+	while at + 1 < most {
+		let increment = if kind == 3 {
+			at.min(2)
+		} else if kind == 5 {
+			engine.significant[at & 63].into_usize()
+		} else {
+			at
+		};
+		if engine.decision(significant_base + increment) {
+			marks[at & 63] = true;
+			found += 1;
+			let last = if kind == 3 {
+				at.min(2)
+			} else if kind == 5 {
+				engine.last[at & 63].into_usize()
+			} else {
+				at
+			};
+			if engine.decision(last_base + last) {
+				end = at + 1;
+				break;
+			}
+		}
+		at += 1;
+	}
+	if at + 1 >= most {
+		marks[(most - 1) & 63] = true;
+		found += 1;
+	}
+	let ones: usize = 0;
+	let larger: usize = 0;
+	let index = end;
+	while index > 0 {
+		index -= 1;
+		if marks[index & 63] {
+			let first: usize = if larger != 0 { 0 } else { (1 + ones).min(4) };
+			let magnitude: u32 = 1;
+			if engine.decision(level_base + first) {
+				let cap: usize = if kind == 3 { 3 } else { 4 };
+				let next = 5 + larger.min(cap);
+				magnitude = 2;
+				while magnitude < 15 && engine.decision(level_base + next) {
+					magnitude += 1;
+				}
+				if magnitude == 15 {
+					magnitude += engine.golomb(0);
+				}
+			}
+			if magnitude == 1 {
+				ones += 1;
+			} else {
+				larger += 1;
+			}
+			let value = magnitude.min(1 << 20).into_i32();
+			into[index & 63] = if engine.bypass() { 0 - value } else { value };
+		}
+	}
+	found
+}
+
+fn flag_term(found: Option((&const Info, usize)), intra: bool, base: usize) -> u32 {
+	if found is None {
+		return intra.into_u32();
+	}
+	let pair = (found as Some);
+	(pair.0.counts[(base + pair.1) % 24] != 0).into_u32()
+}
+
+fn neighbour_counts(here: &const Info, around: &Around, x: i64, y: i64) -> Option(
+	(&const Info, usize)
+) {
+	if x >= 0 && y >= 0 {
+		return Option((&const Info, usize))::Some(
+			(here, raster(x.into_usize_trunc(), y.into_usize_trunc()))
+		);
+	}
+	if x < 0 {
+		if around.left is None {
+			return Option((&const Info, usize))::None();
+		}
+		return Option((&const Info, usize))::Some(
+			((around.left as Some), raster(3, y.into_usize_trunc()))
+		);
+	}
+	if around.top is None {
+		return Option((&const Info, usize))::None();
+	}
+	Option((&const Info, usize))::Some(((around.top as Some), raster(x.into_usize_trunc(), 3)))
+}
+
+fn chroma_neighbour(here: &const Info, around: &Around, x: i64, y: i64) -> Option(
+	(&const Info, usize)
+) {
+	if x >= 0 && y >= 0 {
+		return Option((&const Info, usize))::Some(
+			(here, (y.into_usize_trunc() & 1) * 2 + (x.into_usize_trunc() & 1))
+		);
+	}
+	if x < 0 {
+		if around.left is None {
+			return Option((&const Info, usize))::None();
+		}
+		return Option((&const Info, usize))::Some(
+			((around.left as Some), (y.into_usize_trunc() & 1) * 2 + 1)
+		);
+	}
+	if around.top is None {
+		return Option((&const Info, usize))::None();
+	}
+	Option((&const Info, usize))::Some(((around.top as Some), 2 + (x.into_usize_trunc() & 1)))
+}
+
+fn dc_term(found: Option(&const Info), intra: bool, which: usize) -> u32 {
+	if found is None {
+		return intra.into_u32();
+	}
+	(found as Some).dc_coded[which.min(2)].into_u32()
+}
+
+fn residual_cabac(
+	engine: &mut Engine,
+	around: &Around,
+	info: &mut Info,
+	dequant: &Dequant,
+) -> Coded {
+	let coded = Coded::new();
+	let intra = info.intra();
+	let whole = info.kind == INTRA_16X16;
+	let qp = info.qp;
+	let zigzag = ZIGZAG_4X4;
+	let zigzag_large = ZIGZAG_8X8;
+	let levels: array(i32, 64) = [0; 64];
+	if whole {
+		let flag = dc_term(around.left, intra, 0) + 2 * dc_term(around.top, intra, 0);
+		levels = [0; 64];
+		let count = coefficients(engine, 0, 16, Option(u32)::Some(flag), &mut levels);
+		info.dc_coded[0] = count > 0;
+		let small: array(i32, 16) = [0; 16];
+		for at in 0..16 {
+			small[at] = levels[at];
+		}
+		luma_dc(&small, dequant, qp, &mut coded);
+	}
+	let list: usize = if intra { 0 } else { 3 };
+	for index in 0..16 {
+		info.counts[raster(block_x(index), block_y(index))] = 0;
+	}
+	if info.transform_8x8 {
+		let large: usize = if intra { 0 } else { 1 };
+		for block in 0..4 {
+			if info.cbp & (1 << block.into_u8_trunc()) != 0 {
+				levels = [0; 64];
+				let count = coefficients(engine, 5, 64, Option(u32)::None(), &mut levels);
+				let x = (block & 1) * 2;
+				let y = (block / 2) * 2;
+				let stored = count.min(64).into_u8_trunc();
+				info.counts[raster(x, y)] = stored;
+				info.counts[raster(x + 1, y)] = stored;
+				info.counts[raster(x, y + 1)] = stored;
+				info.counts[raster(x + 1, y + 1)] = stored;
+				if count > 0 {
+					for scan in 0..64 {
+						if levels[scan] != 0 {
+							let position = zigzag_large[scan].into_usize() & 63;
+							coded.coefficients[(block * 64 + position) % 384] = scale_large(
+								levels[scan],
+								dequant.large_at(large, qp, position),
+								qp,
+							);
+						}
+					}
+					coded.nonzero[block] = true;
+				}
+			}
+		}
+	} else {
+		for index in 0..16 {
+			let x = block_x(index);
+			let y = block_y(index);
+			let r = raster(x, y);
+			if info.cbp & (1 << (index / 4).into_u8_trunc()) != 0 {
+				let left = flag_term(
+					neighbour_counts(info, around, x.min(4).into_i64() - 1, y.min(4).into_i64()),
+					intra,
+					0,
+				);
+				let top = flag_term(
+					neighbour_counts(info, around, x.min(4).into_i64(), y.min(4).into_i64() - 1),
+					intra,
+					0,
+				);
+				levels = [0; 64];
+				let category: usize = if whole { 1 } else { 2 };
+				let start: usize = if whole { 1 } else { 0 };
+				let count = coefficients(
+					engine,
+					category,
+					16 - start,
+					Option(u32)::Some(left + 2 * top),
+					&mut levels,
+				);
+				info.counts[r] = count.min(16).into_u8_trunc();
+				if count > 0 {
+					for scan in 0..16 - start {
+						if levels[scan] != 0 {
+							let position = zigzag[(scan + start) & 15].into_usize() & 15;
+							coded.coefficients[r * 16 + position] = scale_small(
+								levels[scan],
+								dequant.small_at(list, qp, position),
+								qp,
+							);
+						}
+					}
+					coded.nonzero[r] = true;
+				}
+			}
+		}
+	}
+	for at in 16..24 {
+		info.counts[at] = 0;
+	}
+	let chroma = info.cbp >> 4;
+	if chroma != 0 {
+		for component in 0..2 {
+			let flag = dc_term(around.left, intra, 1 + component)
+				+ 2 * dc_term(around.top, intra, 1 + component);
+			levels = [0; 64];
+			let count = coefficients(engine, 3, 4, Option(u32)::Some(flag), &mut levels);
+			info.dc_coded[1 + component] = count > 0;
+			let small: array(i32, 16) = [0; 16];
+			for at in 0..4 {
+				small[at] = levels[at];
+			}
+			chroma_dc(
+				&small,
+				dequant,
+				list + 1 + component,
+				info.chroma_qp[component],
+				component,
+				&mut coded,
+			);
+		}
+	}
+	if chroma == 2 {
+		for component in 0..2 {
+			let qpc = info.chroma_qp[component];
+			let base = 16 + component * 4;
+			for k in 0..4 {
+				let x = (k & 1).into_i64();
+				let y = (k / 2).min(1).into_i64();
+				let left = flag_term(chroma_neighbour(info, around, x - 1, y), intra, base);
+				let top = flag_term(chroma_neighbour(info, around, x, y - 1), intra, base);
+				levels = [0; 64];
+				let count = coefficients(
+					engine,
+					4,
+					15,
+					Option(u32)::Some(left + 2 * top),
+					&mut levels,
+				);
+				info.counts[base + k] = count.min(16).into_u8_trunc();
+				if count > 0 {
+					for scan in 0..15 {
+						if levels[scan] != 0 {
+							let position = zigzag[(scan + 1) & 15].into_usize() & 15;
+							coded.coefficients[(base + k) * 16 + position] = scale_small(
+								levels[scan],
+								dequant.small_at(list + 1 + component, qpc, position),
+								qpc,
+							);
+						}
+					}
+					coded.nonzero[base + k] = true;
+				}
+			}
+		}
+	}
+	coded
+}

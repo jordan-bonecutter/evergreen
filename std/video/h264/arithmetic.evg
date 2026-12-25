@@ -1,0 +1,464 @@
+use std::video::h264::slice::Done;
+use std::result::Result;
+use std::video::error::Error;
+use std::video::h264::around::Around;
+use std::video::h264::around::raster;
+use std::video::h264::cavlc::block_x;
+use std::video::h264::cavlc::block_y;
+use std::video::h264::engine::Engine;
+use std::video::h264::header::I;
+use std::video::h264::header::P;
+use std::video::h264::info::INTER;
+use std::video::h264::info::INTRA_16X16;
+use std::video::h264::info::INTRA_4X4;
+use std::video::h264::info::INTRA_8X8;
+use std::video::h264::info::Info;
+use std::video::h264::info::PCM;
+use std::video::h264::inter;
+use std::video::h264::inter::b_shape;
+use std::video::h264::inter::b_sub;
+use std::video::h264::inter::derive;
+use std::video::h264::inter::predict_inter;
+use std::video::h264::intra::reconstruct_intra;
+use std::video::h264::levels::residual_cabac;
+use std::video::h264::motion::eighth;
+use std::video::h264::partitions::Partitions;
+use std::video::h264::picture::Picture;
+use std::video::h264::regions::regions;
+use std::video::h264::samples::store;
+use std::video::h264::slice::Shared;
+use std::video::h264::slice::directs;
+use std::video::h264::slice::fresh_info;
+use std::video::h264::slice::small_parts;
+use std::video::h264::slice::keep;
+use std::video::h264::slice::set_qp;
+use std::video::h264::slice::skip_macroblock;
+use std::video::h264::stream::Stream;
+use std::video::h264::syntax::b_sub_type;
+use std::video::h264::syntax::b_type;
+use std::video::h264::syntax::chroma_mode;
+use std::video::h264::syntax::intra_type;
+use std::video::h264::syntax::motion_difference;
+use std::video::h264::syntax::p_sub_type;
+use std::video::h264::syntax::p_type;
+use std::video::h264::syntax::pattern;
+use std::video::h264::syntax::qp_delta;
+use std::video::h264::syntax::reference;
+use std::video::h264::syntax::skip_flag;
+use std::video::h264::syntax::transform_flag;
+
+fn pcm_cabac(
+	engine: &mut Engine,
+	picture: &mut Picture,
+	column: usize,
+	row: usize,
+	info: &mut Info,
+	shared: &Shared,
+) {
+	engine.stream.align();
+	for y in 0..16 {
+		for x in 0..16 {
+			store(
+				&mut picture.frame.luma,
+				column * 16 + x,
+				row * 16 + y,
+				(engine.stream.read(8) & 255).into_i32(),
+			);
+		}
+	}
+	for y in 0..8 {
+		for x in 0..8 {
+			store(
+				&mut picture.frame.cb,
+				column * 8 + x,
+				row * 8 + y,
+				(engine.stream.read(8) & 255).into_i32(),
+			);
+		}
+	}
+	for y in 0..8 {
+		for x in 0..8 {
+			store(
+				&mut picture.frame.cr,
+				column * 8 + x,
+				row * 8 + y,
+				(engine.stream.read(8) & 255).into_i32(),
+			);
+		}
+	}
+	engine.restart();
+	info.kind = PCM;
+	info.counts = [16; 24];
+	info.cbp = 47;
+	info.dc_coded = [true, true, true];
+	set_qp(info, 0, shared.pps);
+}
+
+fn modes(engine: &mut Engine, info: &mut Info, around: &Around, constrained: bool) {
+	let large = info.kind == INTRA_8X8;
+	let count: usize = if large { 4 } else { 16 };
+	for index in 0..count {
+		let x = if large { (index & 1) * 2 } else { block_x(index) };
+		let y = if large { (index / 2) * 2 } else { block_y(index) };
+		let a = around.mode(&info.modes, x, y, true, constrained);
+		let b = around.mode(&info.modes, x, y, false, constrained);
+		let predicted: i32 = if a < 0 || b < 0 { 2 } else { a.min(b) };
+		let mode = predicted;
+		if !engine.decision(68) {
+			let rest = engine.decision(69).into_i32()
+				+ 2 * engine.decision(69).into_i32()
+				+ 4 * engine.decision(69).into_i32();
+			mode = if rest < predicted { rest } else { rest + 1 };
+		}
+		let value = mode.max(0).min(8).into_u8_trunc();
+		if large {
+			info.modes[raster(x, y)] = value;
+			info.modes[raster(x + 1, y)] = value;
+			info.modes[raster(x, y + 1)] = value;
+			info.modes[raster(x + 1, y + 1)] = value;
+		} else {
+			info.modes[raster(x, y)] = value;
+		}
+	}
+}
+
+fn intra(
+	engine: &mut Engine,
+	picture: &mut Picture,
+	address: usize,
+	kind: u32,
+	info: &mut Info,
+	qp: &mut i32,
+	previous: &mut bool,
+	shared: &Shared,
+) -> Done {
+	let columns = picture.frame.columns.max(1);
+	let column = address % columns;
+	let row = address / columns;
+	let around = Around::of(&picture.infos, address, column, columns, info.slice);
+	info.mb_type = kind.min(255).into_u8_trunc();
+	if kind == 25 {
+		pcm_cabac(engine, picture, column, row, info, shared);
+		*previous = false;
+		return Done::Ok(());
+	}
+	if kind == 0 {
+		info.kind = INTRA_4X4;
+		if shared.pps.transform_8x8 && transform_flag(engine, &around) {
+			info.kind = INTRA_8X8;
+			info.transform_8x8 = true;
+		}
+		modes(engine, info, &around, shared.pps.constrained_intra);
+	} else {
+		info.kind = INTRA_16X16;
+		let chroma = ((kind - 1) / 4) % 3;
+		let luma: u32 = if kind >= 13 { 15 } else { 0 };
+		info.cbp = ((chroma << 4) | luma).into_u8_trunc();
+	}
+	info.chroma_mode = chroma_mode(engine, &around);
+	if info.kind != INTRA_16X16 {
+		info.cbp = pattern(engine, &around);
+	}
+	let before = *previous;
+	*previous = false;
+	if info.cbp != 0 || info.kind == INTRA_16X16 {
+		let delta = qp_delta(engine, before);
+		*previous = delta != 0;
+		*qp = (*qp + delta.max(-26).min(25) + 52) % 52;
+	}
+	set_qp(info, *qp, shared.pps);
+	let coded = residual_cabac(engine, &around, info, shared.dequant);
+	if engine.failed() {
+		return Done::Err(Error::DATA);
+	}
+	reconstruct_intra(
+		&mut picture.frame,
+		column,
+		row,
+		info,
+		&coded,
+		&around,
+		shared.pps.constrained_intra,
+	);
+	Done::Ok(())
+}
+
+fn store_reference(info: &mut Info, parts: &mut Partitions, list: usize, sub: usize, value: i8) {
+	parts.refs[(list * 4 + sub) % 8] = value;
+	info.refs[(list * 4 + sub) % 8] = value;
+}
+
+fn motion_differences(
+	engine: &mut Engine,
+	info: &mut Info,
+	around: &Around,
+	parts: &mut Partitions,
+	list: usize,
+) {
+	for region in &regions(parts) {
+		if parts.uses[(list * 4 + eighth(region.x, region.y)) % 8] {
+			let x = motion_difference(engine, info, around, list, region.x, region.y, 0);
+			let y = motion_difference(engine, info, around, list, region.x, region.y, 1);
+			for row in region.y..(region.y + region.height).min(4) {
+				for column in region.x..(region.x + region.width).min(4) {
+					let at = (list.min(1) * 32 + raster(column, row) * 2) % 64;
+					parts.mvds[at] = x.into_i16_trunc();
+					parts.mvds[at + 1] = y.into_i16_trunc();
+					info.mvd[at] = x.abs().min(255).into_u8_trunc();
+					info.mvd[at + 1] = y.abs().min(255).into_u8_trunc();
+				}
+			}
+		}
+	}
+}
+
+fn part_references(
+	engine: &mut Engine,
+	info: &mut Info,
+	around: &Around,
+	parts: &mut Partitions,
+	counts: array(usize, 2),
+) {
+	for list in 0..2 {
+		if parts.shape == 3 {
+			for sub in 0..4 {
+				if parts.uses[list * 4 + sub] && !parts.direct[sub] {
+					let value = if counts[list] > 1 {
+						reference(
+							engine,
+							info,
+							around,
+							list,
+							(sub & 1) * 2,
+							(sub / 2) * 2,
+							counts[list],
+						)
+					} else {
+						0
+					};
+					store_reference(info, parts, list, sub, value);
+				}
+			}
+		} else {
+			let pieces: usize = if parts.shape == 0 { 1 } else { 2 };
+			for part in 0..pieces {
+				let x = if parts.shape == 2 { part * 2 } else { 0 };
+				let y = if parts.shape == 1 { part * 2 } else { 0 };
+				if parts.uses[(list * 4 + eighth(x, y)) % 8] {
+					let value = if counts[list] > 1 {
+						reference(engine, info, around, list, x, y, counts[list])
+					} else {
+						0
+					};
+					for sub in 0..4 {
+						let inside = if parts.shape == 1 {
+							sub / 2 == part
+						} else if parts.shape == 2 {
+							sub % 2 == part
+						} else {
+							true
+						};
+						if inside {
+							store_reference(info, parts, list, sub, value);
+						}
+					}
+				}
+			}
+		}
+	}
+	for list in 0..2 {
+		motion_differences(engine, info, around, parts, list);
+	}
+}
+
+fn predicted_parts(
+	engine: &mut Engine,
+	info: &mut Info,
+	around: &Around,
+	kind: u32,
+	counts: array(usize, 2),
+	parts: &mut Partitions,
+) {
+	parts.shape = kind.min(3).into_u8_trunc();
+	if parts.shape == 3 {
+		for sub in 0..4 {
+			parts.sub[sub] = p_sub_type(engine);
+			parts.uses[sub] = true;
+		}
+	} else {
+		for sub in 0..4 {
+			parts.uses[sub] = true;
+		}
+	}
+	part_references(engine, info, around, parts, counts);
+}
+
+fn bidirectional_parts(
+	engine: &mut Engine,
+	info: &mut Info,
+	around: &Around,
+	kind: u32,
+	counts: array(usize, 2),
+	parts: &mut Partitions,
+) {
+	if kind == 22 {
+		parts.shape = 3;
+		for sub in 0..4 {
+			b_sub(parts, sub, b_sub_type(engine));
+		}
+	} else {
+		b_shape(kind, parts);
+	}
+	info.direct = parts.direct;
+	if kind != 0 {
+		part_references(engine, info, around, parts, counts);
+	}
+}
+
+fn predicted(
+	engine: &mut Engine,
+	picture: &mut Picture,
+	address: usize,
+	kind: u32,
+	info: &mut Info,
+	qp: &mut i32,
+	previous: &mut bool,
+	shared: &Shared,
+) -> Done {
+	let columns = picture.frame.columns.max(1);
+	let column = address % columns;
+	let row = address / columns;
+	let around = Around::of(&picture.infos, address, column, columns, info.slice);
+	let parts = Partitions::new();
+	info.kind = INTER;
+	info.mb_type = kind.min(255).into_u8_trunc();
+	parts.inference = shared.references.inference;
+	if shared.header.kind == P {
+		predicted_parts(engine, info, &around, kind, shared.header.counts, &mut parts);
+	} else {
+		info.direct16 = kind == 0;
+		bidirectional_parts(engine, info, &around, kind, shared.header.counts, &mut parts);
+	}
+	directs(info, &around, &parts, shared, address);
+	derive(&parts, info, &around);
+	info.cbp = pattern(engine, &around);
+	if info.cbp & 15 != 0
+		&& shared.pps.transform_8x8
+		&& !small_parts(&parts, shared.references.inference)
+	{
+		info.transform_8x8 = transform_flag(engine, &around);
+	}
+	let before = *previous;
+	*previous = false;
+	if info.cbp != 0 {
+		let delta = qp_delta(engine, before);
+		*previous = delta != 0;
+		*qp = (*qp + delta.max(-26).min(25) + 52) % 52;
+	}
+	set_qp(info, *qp, shared.pps);
+	let coded = residual_cabac(engine, &around, info, shared.dequant);
+	if engine.failed() {
+		return Done::Err(Error::DATA);
+	}
+	let references = shared.references;
+	let made = predict_inter(
+		&picture.frame,
+		shared.slots,
+		&references.lists,
+		&references.weights,
+		references.mode,
+		references.poc,
+		info,
+		&parts,
+		column,
+		row,
+	);
+	if made is None {
+		return Done::Err(Error::DATA);
+	}
+	inter::reconstruct_inter(&mut picture.frame, column, row, info, &coded, &(made as Some));
+	Done::Ok(())
+}
+
+fn decode_cabac(stream: Stream, picture: &mut Picture, slice: u32, shared: &Shared) -> Done {
+	let header = shared.header;
+	let model: usize = if header.kind == I { 0 } else { header.cabac_init.into_usize() + 1 };
+	let engine = Engine::start(stream, header.qp, model);
+	let columns = picture.frame.columns.max(1);
+	let total = picture.infos.len;
+	let address = header.first;
+	let qp = header.qp;
+	let previous = false;
+	while true {
+		if address >= total {
+			return Done::Err(Error::MACROBLOCK);
+		}
+		let info = fresh_info(slice, header);
+		let skipped = false;
+		if header.kind != I {
+			let around = Around::of(&picture.infos, address, address % columns, columns, slice);
+			skipped = skip_flag(&mut engine, &around, if header.kind == P { 11 } else { 24 });
+		}
+		let done = if skipped {
+			previous = false;
+			skip_macroblock(picture, address, &mut info, qp, shared)
+		} else if header.kind == I {
+			let kind = intra_type(
+				&mut engine,
+				&Around::of(&picture.infos, address, address % columns, columns, slice),
+				true,
+				3,
+			);
+			intra(&mut engine, picture, address, kind, &mut info, &mut qp, &mut previous, shared)
+		} else {
+			let around = Around::of(&picture.infos, address, address % columns, columns, slice);
+			let kind = if header.kind == P {
+				p_type(&mut engine)
+			} else {
+				b_type(&mut engine, &around)
+			};
+			let intra_marker: u32 = if header.kind == P { 5 } else { 23 };
+			if kind == intra_marker {
+				let suffix = intra_type(
+					&mut engine,
+					&around,
+					false,
+					if header.kind == P { 17 } else { 32 },
+				);
+				intra(
+					&mut engine,
+					picture,
+					address,
+					suffix,
+					&mut info,
+					&mut qp,
+					&mut previous,
+					shared,
+				)
+			} else {
+				predicted(
+					&mut engine,
+					picture,
+					address,
+					kind,
+					&mut info,
+					&mut qp,
+					&mut previous,
+					shared,
+				)
+			}
+		};
+		if done is Err {
+			return done;
+		}
+		if engine.failed() {
+			return Done::Err(Error::DATA);
+		}
+		keep(picture, address, info);
+		address += 1;
+		if engine.terminate() {
+			return Done::Ok(());
+		}
+	}
+	Done::Ok(())
+}

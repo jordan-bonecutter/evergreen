@@ -1,0 +1,278 @@
+use std::video::h264::around::raster;
+use std::video::h264::info::Info;
+use std::video::h264::picture::Picture;
+use std::video::h264::samples::sample;
+use std::video::h264::samples::store;
+use std::video::h264::thresholds::ALPHA;
+use std::video::h264::thresholds::BETA;
+use std::video::h264::thresholds::CLIPS;
+use std::video::plane::Plane;
+
+type Limits = struct {
+	alpha: i32;
+	beta: i32;
+	index: usize;
+};
+
+fn limits(qp_p: i32, qp_q: i32, info: &Info) -> Limits {
+	let alpha = ALPHA;
+	let beta = BETA;
+	let average = (qp_p + qp_q + 1) >> 1;
+	let a = (average + info.alpha).max(0).min(51).into_usize_trunc() % 52;
+	let b = (average + info.beta).max(0).min(51).into_usize_trunc() % 52;
+	Limits { alpha: alpha[a].into_i32(), beta: beta[b].into_i32(), index: a }
+}
+
+fn far(a: i32, b: i32) -> bool {
+	(a - b).abs() >= 4
+}
+
+fn moved(p: &Info, pr: usize, q: &Info, qr: usize, pl: usize, ql: usize) -> bool {
+	let pa = (pl.min(1) * 32 + pr.min(15) * 2) % 64;
+	let qa = (ql.min(1) * 32 + qr.min(15) * 2) % 64;
+	far(p.mvs[pa].into_i32(), q.mvs[qa].into_i32())
+		|| far(p.mvs[pa + 1].into_i32(), q.mvs[qa + 1].into_i32())
+}
+
+fn motion_strength(p: &Info, pr: usize, q: &Info, qr: usize) -> u32 {
+	let p8 = (pr / 8) * 2 + (pr % 4) / 2;
+	let q8 = (qr / 8) * 2 + (qr % 4) / 2;
+	let p0 = p.pictures[p8 % 4];
+	let p1 = p.pictures[4 + p8 % 4];
+	let q0 = q.pictures[q8 % 4];
+	let q1 = q.pictures[4 + q8 % 4];
+	let p_count = (p0 >= 0).into_u32() + (p1 >= 0).into_u32();
+	let q_count = (q0 >= 0).into_u32() + (q1 >= 0).into_u32();
+	if p_count != q_count {
+		return 1;
+	}
+	if p_count == 1 {
+		let pp = if p0 >= 0 { p0 } else { p1 };
+		let qq = if q0 >= 0 { q0 } else { q1 };
+		let pl: usize = if p0 >= 0 { 0 } else { 1 };
+		let ql: usize = if q0 >= 0 { 0 } else { 1 };
+		if pp != qq || moved(p, pr, q, qr, pl, ql) {
+			return 1;
+		}
+		return 0;
+	}
+	if p_count == 0 {
+		return 0;
+	}
+	if !((p0 == q0 && p1 == q1) || (p0 == q1 && p1 == q0)) {
+		return 1;
+	}
+	let straight = moved(p, pr, q, qr, 0, 0) || moved(p, pr, q, qr, 1, 1);
+	let crossed = moved(p, pr, q, qr, 0, 1) || moved(p, pr, q, qr, 1, 0);
+	if p0 != p1 {
+		if p0 == q0 {
+			return straight.into_u32();
+		}
+		return crossed.into_u32();
+	}
+	(straight && crossed).into_u32()
+}
+
+fn has_coefficients(info: &Info, r: usize) -> bool {
+	if info.transform_8x8 {
+		let base = (r / 8) * 8 + ((r % 4) / 2) * 2;
+		return info.counts[base % 16] != 0
+			|| info.counts[(base + 1) % 16] != 0
+			|| info.counts[(base + 4) % 16] != 0
+			|| info.counts[(base + 5) % 16] != 0;
+	}
+	info.counts[r % 16] != 0
+}
+
+fn strength(p: &Info, pr: usize, q: &Info, qr: usize, edge: bool) -> u32 {
+	if p.intra() || q.intra() {
+		return if edge { 4 } else { 3 };
+	}
+	if has_coefficients(p, pr) || has_coefficients(q, qr) {
+		return 2;
+	}
+	motion_strength(p, pr, q, qr)
+}
+
+fn filter_samples(
+	samples: &mut Vec(u8),
+	at: usize,
+	step: usize,
+	strength: u32,
+	limits: &Limits,
+	chroma: bool,
+)
+	where step <= 65536 && at >= 4 * step && at < samples.len && samples.len - at > 3 * step
+{
+	let p0 = samples[at - step].into_i32();
+	let q0 = samples[at].into_i32();
+	let p1 = samples[at - 2 * step].into_i32();
+	let q1 = samples[at + step].into_i32();
+	if (p0 - q0).abs() >= limits.alpha
+		|| (p1 - p0).abs() >= limits.beta
+		|| (q1 - q0).abs() >= limits.beta
+	{
+		return;
+	}
+	let p2 = samples[at - 3 * step].into_i32();
+	let q2 = samples[at + 2 * step].into_i32();
+	if strength < 4 {
+		let clips = CLIPS;
+		let clip = clips[(limits.index * 3 + (strength.max(1) - 1).into_usize()) % 156].into_i32();
+		let ap = (p2 - p0).abs();
+		let aq = (q2 - q0).abs();
+		let range = if chroma {
+			clip + 1
+		} else {
+			clip + (ap < limits.beta).into_i32() + (aq < limits.beta).into_i32()
+		};
+		let delta = ((((q0 - p0) << 2) + (p1 - q1) + 4) >> 3).max(0 - range).min(range);
+		samples[at - step] = (p0 + delta).max(0).min(255).into_u8_trunc();
+		samples[at] = (q0 - delta).max(0).min(255).into_u8_trunc();
+		if !chroma {
+			if ap < limits.beta {
+				samples[at - 2 * step] = (p1
+					+ ((p2 + ((p0 + q0 + 1) >> 1) - (p1 << 1)) >> 1).max(0 - clip).min(clip))
+					.max(0)
+					.min(255)
+					.into_u8_trunc();
+			}
+			if aq < limits.beta {
+				samples[at + step] = (q1
+					+ ((q2 + ((p0 + q0 + 1) >> 1) - (q1 << 1)) >> 1).max(0 - clip).min(clip))
+					.max(0)
+					.min(255)
+					.into_u8_trunc();
+			}
+		}
+		return;
+	}
+	let strong = (p0 - q0).abs() < (limits.alpha >> 2) + 2;
+	if !chroma && strong && (p2 - p0).abs() < limits.beta {
+		let p3 = samples[at - 4 * step].into_i32();
+		samples[at - step] = ((p2 + 2 * p1 + 2 * p0 + 2 * q0 + q1 + 4) >> 3)
+			.max(0)
+			.min(255)
+			.into_u8_trunc();
+		samples[at - 2 * step] = ((p2 + p1 + p0 + q0 + 2) >> 2).max(0).min(255).into_u8_trunc();
+		samples[at - 3 * step] = ((2 * p3 + 3 * p2 + p1 + p0 + q0 + 4) >> 3)
+			.max(0)
+			.min(255)
+			.into_u8_trunc();
+	} else {
+		samples[at - step] = ((2 * p1 + p0 + q1 + 2) >> 2).max(0).min(255).into_u8_trunc();
+	}
+	if !chroma && strong && (q2 - q0).abs() < limits.beta {
+		let q3 = samples[at + 3 * step].into_i32();
+		samples[at] = ((p1 + 2 * p0 + 2 * q0 + 2 * q1 + q2 + 4) >> 3)
+			.max(0)
+			.min(255)
+			.into_u8_trunc();
+		samples[at + step] = ((p0 + q0 + q1 + q2 + 2) >> 2).max(0).min(255).into_u8_trunc();
+		samples[at + 2 * step] = ((2 * q3 + 3 * q2 + q1 + q0 + p0 + 4) >> 3)
+			.max(0)
+			.min(255)
+			.into_u8_trunc();
+	} else {
+		samples[at] = ((2 * q1 + q0 + p1 + 2) >> 2).max(0).min(255).into_u8_trunc();
+	}
+}
+
+fn line(
+	plane: &mut Plane,
+	x: usize,
+	y: usize,
+	across: bool,
+	strength: u32,
+	limits: &Limits,
+	chroma: bool,
+) {
+	if strength == 0 || x >= plane.width || y >= plane.height {
+		return;
+	}
+	let step: usize = if across { 1 } else { plane.width };
+	let at = plane.at(x, y);
+	if step > 65536 || at < 4 * step || plane.samples.len - at <= 3 * step {
+		return;
+	}
+	filter_samples(&mut plane.samples, at, step, strength, limits, chroma);
+}
+
+fn filter_edge(
+	picture: &mut Picture,
+	column: usize,
+	row: usize,
+	q: &Info,
+	p: &Info,
+	offset: usize,
+	across: bool,
+) {
+	let strengths: array(u32, 4) = [0; 4];
+	let any = false;
+	for k in 0..4 {
+		let qr = if across { raster(offset, k) } else { raster(k, offset) };
+		let pr = if offset > 0 {
+			if across { raster(offset - 1, k) } else { raster(k, offset - 1) }
+		} else if across {
+			raster(3, k)
+		} else {
+			raster(k, 3)
+		};
+		strengths[k] = strength(p, pr, q, qr, offset == 0);
+		any = any || strengths[k] != 0;
+	}
+	if !any {
+		return;
+	}
+	let luma = limits(p.qp, q.qp, q);
+	for i in 0..16 {
+		let x = column * 16 + if across { offset * 4 } else { i };
+		let y = row * 16 + if across { i } else { offset * 4 };
+		line(&mut picture.frame.luma, x, y, across, strengths[i / 4], &luma, false);
+	}
+	if offset % 2 != 0 {
+		return;
+	}
+	for component in 0..2 {
+		let chroma = limits(p.chroma_qp[component], q.chroma_qp[component], q);
+		for i in 0..8 {
+			let x = column * 8 + if across { offset * 2 } else { i };
+			let y = row * 8 + if across { i } else { offset * 2 };
+			if component == 0 {
+				line(&mut picture.frame.cb, x, y, across, strengths[i / 2], &chroma, true);
+			} else {
+				line(&mut picture.frame.cr, x, y, across, strengths[i / 2], &chroma, true);
+			}
+		}
+	}
+}
+
+fn deblock(picture: &mut Picture) {
+	let columns = picture.frame.columns;
+	for address in 0..picture.infos.len {
+		let q = picture.infos[address];
+		if q.filter != 1 && columns > 0 {
+			let column = address % columns;
+			let row = address / columns;
+			for pass in 0..2 {
+				let across = pass == 0;
+				let neighbour = if across { column > 0 } else { row > 0 };
+				if neighbour {
+					let other = if across { address - 1 } else { address - columns };
+					let found = picture.infos.try_index(other);
+					if found is Some {
+						let p = *(found as Some);
+						if q.filter == 0 || p.slice == q.slice {
+							filter_edge(picture, column, row, &q, &p, 0, across);
+						}
+					}
+				}
+				for offset in 1..4 {
+					if !q.transform_8x8 || offset == 2 {
+						filter_edge(picture, column, row, &q, &q, offset, across);
+					}
+				}
+			}
+		}
+	}
+}

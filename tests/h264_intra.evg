@@ -1,0 +1,127 @@
+use h264_files::intra::INTRA_MP4;
+use h264_files::intra::INTRA_YUV;
+use std::video::error::Error;
+use std::video::mp4::decoder::Decoder;
+use std::video::mp4::movie::Movie;
+
+type Outcome = struct {
+	frames: usize;
+	yuv: String;
+	error: Option(Error);
+};
+
+fn bytes(text: str) -> String {
+	let copy = String::new();
+	copy.push_str(text);
+	copy
+}
+
+fn movie() -> String {
+	let data = INTRA_MP4;
+	bytes(str { data: &data[0..2651], len: 2651 })
+}
+
+fn outcome(file: str) -> Outcome {
+	let made = Decoder::new(file);
+	if made is Err {
+		return Outcome { frames: 0, yuv: String::new(), error: Option(Error)::Some(made.error()) };
+	}
+	let decoder = made.unwrap();
+	let yuv = String::new();
+	let frames: usize = 0;
+	let next = decoder.next();
+	while next.is_some() {
+		let decoded = next.unwrap();
+		if decoded is Err {
+			return Outcome {
+				frames: frames,
+				yuv: yuv,
+				error: Option(Error)::Some(decoded.error()),
+			};
+		}
+		yuv.push_str(decoded.unwrap().to_yuv().as_str());
+		frames += 1;
+		next = decoder.next();
+	}
+	Outcome { frames: frames, yuv: yuv, error: Option(Error)::None() }
+}
+
+fn changed(file: str, at: usize, byte: u8) -> String {
+	let copy = bytes(file);
+	let place = copy.bytes.try_index(at);
+	if place is Some {
+		*(place as Some) = byte;
+	}
+	copy
+}
+
+fn main() {
+	let file = movie();
+	let decoded = outcome(file.as_str());
+	let reference = INTRA_YUV;
+	let wanted = str { data: &reference[0..4608], len: 4608 };
+	print(
+		"intra 48x32: {decoded.frames} frames, the same bytes as ffmpeg: {decoded.yuv.as_str() == wanted}\n"
+	);
+	let mdat = file.as_str().find_str("mdat");
+	let start = if mdat is Some { (mdat as Some) + 4 } else { 0 };
+	let errors: array(usize, 16) = [0; 16];
+	let whole: usize = 0;
+	let state: u64 = 0x9E3779B97F4A7C15;
+	for round in 0..400 {
+		state = state ^ (state << 13);
+		state = state ^ (state >> 7);
+		state = state ^ (state << 17);
+		let at = start + (state % 1700).into_usize();
+		let mutated = changed(file.as_str(), at, (state >> 32).into_u8_trunc());
+		let seen = outcome(mutated.as_str());
+		if seen.error is Some {
+			errors[seen.error.unwrap().code.into_usize() % 16] += 1;
+		} else {
+			whole += 1;
+		}
+	}
+	print("400 changed bytes in the coded pictures: {whole} decode");
+	for code in 0..16 {
+		if errors[code] > 0 {
+			print(", {errors[code]} {Error { code: code.into_u8_trunc() }}");
+		}
+	}
+	print("\n");
+	let parsed = Movie::parse(file.as_str());
+	if parsed is Err {
+		return;
+	}
+	let movie = parsed.unwrap();
+	let sample = movie.video.samples.try_index(0);
+	if sample is None {
+		return;
+	}
+	let whole_sample = (sample as Some).data;
+	if whole_sample.len < 4 {
+		return;
+	}
+	let nal = whole_sample.after(4);
+	let refused: usize = 0;
+	let pictured: usize = 0;
+	for length in 1..nal.len {
+		let data = String::new();
+		data.push(0);
+		data.push(0);
+		data.push((length >> 8).into_u8_trunc());
+		data.push(length.into_u8_trunc());
+		data.push_str(nal.slice(0, length));
+		let made = std::video::h264::decoder::Decoder::new(&movie.video.config);
+		if made is Ok {
+			let pictures = made.unwrap();
+			if pictures.sample(data.as_str()) is Err {
+				refused += 1;
+			} else if pictures.take(true) is Some {
+				pictured += 1;
+			}
+		}
+	}
+	print(
+		"the first picture cut at each of its {nal.len} lengths: {refused} refused, {pictured} give a picture\n"
+	);
+}

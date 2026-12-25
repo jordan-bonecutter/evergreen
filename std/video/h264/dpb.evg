@@ -1,0 +1,245 @@
+use std::mem::replace;
+use std::video::h264::change::Change;
+use std::video::h264::header::B;
+use std::video::h264::header::Header;
+use std::video::h264::operation::Operation;
+use std::video::h264::picture::Picture;
+use std::video::h264::ranked::Ranked;
+use std::video::h264::slot::LONG;
+use std::video::h264::slot::SHORT;
+use std::video::h264::slot::Slot;
+use std::video::h264::slot::UNUSED;
+use std::video::h264::sps::Sps;
+
+type Dpb = struct {
+	slots: Vec(Slot);
+	max_long: i64;
+	next_id: i32;
+};
+
+impl Dpb {
+	fn new() -> Dpb {
+		Dpb { slots: Vec(Slot)::new(), max_long: -1, next_id: 0 }
+	}
+
+	mut method& forget() {
+		for slot in &mut self.slots {
+			slot.marking = UNUSED;
+		}
+		self.max_long = -1;
+	}
+
+	method& wrap(slot: &Slot, frame: u32, sps: &Sps) -> i64 {
+		let number = slot.frame_num.into_i64();
+		if slot.frame_num > frame { number - (1 << sps.frame_bits.into_i64()) } else { number }
+	}
+
+	method& short_count() -> usize {
+		let count: usize = 0;
+		for slot in &self.slots {
+			if slot.marking != UNUSED {
+				count += 1;
+			}
+		}
+		count
+	}
+
+	mut method& slide(header: &Header, sps: &Sps) {
+		if self.short_count() < sps.references.max(1) {
+			return;
+		}
+		let oldest: Option(usize) = Option(usize)::None();
+		let lowest: i64 = 0;
+		for at in 0..self.slots.len {
+			let slot = &self.slots[at];
+			if slot.marking == SHORT {
+				let wrapped = self.wrap(slot, header.frame, sps);
+				if oldest is None || wrapped < lowest {
+					oldest = Option(usize)::Some(at);
+					lowest = wrapped;
+				}
+			}
+		}
+		if oldest is Some {
+			let found = self.slots.try_index((oldest as Some));
+			if found is Some {
+				(found as Some).marking = UNUSED;
+			}
+		}
+	}
+
+	mut method& drop_long_index(index: u32) {
+		for slot in &mut self.slots {
+			if slot.marking == LONG && slot.long_index == index {
+				slot.marking = UNUSED;
+			}
+		}
+	}
+
+	mut method& operate(operation: &Operation, header: &Header, sps: &Sps) -> bool {
+		let wanted = header.frame.into_i64() - operation.difference.into_i64() - 1;
+		if operation.kind == 1 || operation.kind == 3 {
+			for at in 0..self.slots.len {
+				let matched = self.slots[at].marking == SHORT
+					&& self.wrap(&self.slots[at], header.frame, sps) == wanted;
+				if matched {
+					if operation.kind == 3 {
+						self.drop_long_index(operation.index);
+						self.slots[at].marking = LONG;
+						self.slots[at].long_index = operation.index;
+					} else {
+						self.slots[at].marking = UNUSED;
+					}
+				}
+			}
+		} else if operation.kind == 2 {
+			self.drop_long_index(operation.index);
+		} else if operation.kind == 4 {
+			self.max_long = operation.index.into_i64() - 1;
+			for slot in &mut self.slots {
+				if slot.marking == LONG && slot.long_index.into_i64() > self.max_long {
+					slot.marking = UNUSED;
+				}
+			}
+		} else if operation.kind == 5 {
+			self.forget();
+			return true;
+		}
+		false
+	}
+
+	mut method& mark(header: &Header, sps: &Sps) -> Option(u32) {
+		if header.idr {
+			self.forget();
+			if header.long_term {
+				self.max_long = 0;
+				return Option(u32)::Some(0);
+			}
+			return Option(u32)::None();
+		}
+		if !header.adaptive {
+			self.slide(header, sps);
+			return Option(u32)::None();
+		}
+		let long: Option(u32) = Option(u32)::None();
+		for operation in &header.operations {
+			if operation.kind == 6 {
+				self.drop_long_index(operation.index);
+				long = Option(u32)::Some(operation.index);
+			} else {
+				self.operate(operation, header, sps);
+			}
+		}
+		long
+	}
+
+	mut method& keep(picture: Picture, frame_num: u32, poc: i64, long: Option(u32)) -> Option(
+		Picture
+	) {
+		let id = self.next_id;
+		self.next_id += 1;
+		let marking = if long is Some { LONG } else { SHORT };
+		let index = if long is Some { (long as Some) } else { 0 };
+		for at in 0..self.slots.len {
+			if self.slots[at].marking == UNUSED {
+				let slot = &mut self.slots[at];
+				slot.frame_num = frame_num;
+				slot.poc = poc;
+				slot.marking = marking;
+				slot.long_index = index;
+				slot.id = id;
+				return Option(Picture)::Some(replace(Picture)(&mut slot.picture, picture));
+			}
+		}
+		self.slots.push(Slot {
+			picture: picture,
+			frame_num: frame_num,
+			poc: poc,
+			marking: marking,
+			long_index: index,
+			id: id,
+		});
+		Option(Picture)::None()
+	}
+
+	method& initial(header: &Header, sps: &Sps, poc: i64, list: usize) -> Vec(usize) {
+		let first = Ranked::new();
+		let second = Ranked::new();
+		let longs = Ranked::new();
+		for at in 0..self.slots.len {
+			let slot = &self.slots[at];
+			if slot.marking == LONG {
+				longs.insert(at, slot.long_index.into_i64());
+			} else if slot.marking == SHORT {
+				if header.kind != B {
+					first.insert(at, 0 - self.wrap(slot, header.frame, sps));
+				} else if (slot.poc < poc) == (list == 0) {
+					first.insert(at, if slot.poc < poc { 0 - slot.poc } else { slot.poc });
+				} else {
+					second.insert(at, if slot.poc < poc { 0 - slot.poc } else { slot.poc });
+				}
+			}
+		}
+		let made = first.slots;
+		for at in &second.slots {
+			made.push(*at);
+		}
+		for at in &longs.slots {
+			made.push(*at);
+		}
+		made
+	}
+
+	method& modified(header: &Header, sps: &Sps, list: usize, initial: Vec(usize)) -> Vec(usize) {
+		let made = initial;
+		let count = header.counts[list.min(1)].min(32);
+		let most = 1 << sps.frame_bits.into_i64();
+		let current = header.frame.into_i64();
+		let predicted = current;
+		let index: usize = 0;
+		for change in &header.changes[list.min(1)] {
+			let wanted: Option(usize) = Option(usize)::None();
+			if change.idc < 2 {
+				let step = change.value.into_i64() + 1;
+				let unwrapped = if change.idc == 0 { predicted - step } else { predicted + step };
+				if unwrapped < 0 {
+					unwrapped += most;
+				} else if unwrapped >= most {
+					unwrapped -= most;
+				}
+				predicted = unwrapped;
+				let number = if unwrapped > current { unwrapped - most } else { unwrapped };
+				for at in 0..self.slots.len {
+					let slot = &self.slots[at];
+					if slot.marking == SHORT && self.wrap(slot, header.frame, sps) == number {
+						wanted = Option(usize)::Some(at);
+					}
+				}
+			} else if change.idc == 2 {
+				for at in 0..self.slots.len {
+					let slot = &self.slots[at];
+					if slot.marking == LONG && slot.long_index == change.value {
+						wanted = Option(usize)::Some(at);
+					}
+				}
+			}
+			if wanted is Some && index <= made.len {
+				let chosen = (wanted as Some);
+				made.insert(index, chosen);
+				let at = index + 1;
+				while at < made.len {
+					if made[at] == chosen {
+						made.remove(at);
+					} else {
+						at += 1;
+					}
+				}
+				index += 1;
+			}
+		}
+		while made.len > count {
+			made.pop();
+		}
+		made
+	}
+}

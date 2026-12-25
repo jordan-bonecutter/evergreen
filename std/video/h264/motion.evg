@@ -1,0 +1,164 @@
+use std::video::h264::around::Around;
+use std::video::h264::around::raster;
+use std::video::h264::info::Info;
+use std::video::h264::neighbour::Neighbour;
+
+fn eighth(x: usize, y: usize) -> usize ensures result < 4 {
+	(y & 2) + (x & 2) / 2
+}
+
+fn read(info: &const Info, list: usize, x: usize, y: usize) -> Neighbour {
+	let r = raster(x, y);
+	let reference = info.refs[(list.min(1) * 4 + eighth(x, y)) % 8].into_i32();
+	if reference < 0 {
+		return Neighbour { available: true, reference: -1, x: 0, y: 0 };
+	}
+	let at = (list.min(1) * 32 + r * 2) % 64;
+	Neighbour {
+		available: true,
+		reference: reference,
+		x: info.mvs[at].into_i32(),
+		y: info.mvs[at + 1].into_i32(),
+	}
+}
+
+fn outside(found: Option(&const Info), list: usize, x: usize, y: usize) -> Neighbour {
+	if found is None {
+		return Neighbour::absent();
+	}
+	read((found as Some), list, x, y)
+}
+
+fn neighbour(
+	here: &Info,
+	done: &array(bool, 16),
+	around: &Around,
+	list: usize,
+	x: i64,
+	y: i64,
+) -> Neighbour {
+	if x >= 4 {
+		if y < 0 {
+			return outside(around.right, list, 0, 3);
+		}
+		return Neighbour::absent();
+	}
+	if x < 0 && y < 0 {
+		return outside(around.corner, list, 3, 3);
+	}
+	if x < 0 {
+		return outside(around.left, list, 3, y.into_usize_trunc() & 3);
+	}
+	if y < 0 {
+		return outside(around.top, list, x.into_usize_trunc() & 3, 3);
+	}
+	let column = x.into_usize_trunc() & 3;
+	let row = y.into_usize_trunc() & 3;
+	if !done[raster(column, row)] {
+		return Neighbour::absent();
+	}
+	read(here, list, column, row)
+}
+
+fn median(a: i32, b: i32, c: i32) -> i32 {
+	a.min(b).max(a.max(b).min(c))
+}
+
+fn predict_motion(
+	here: &Info,
+	done: &array(bool, 16),
+	around: &Around,
+	list: usize,
+	x: usize,
+	y: usize,
+	width: usize,
+	reference: i32,
+	shape: u8,
+	part: usize,
+) -> (i32, i32) {
+	let left = x.min(4).into_i64();
+	let top = y.min(4).into_i64();
+	let a = neighbour(here, done, around, list, left - 1, top);
+	let b = neighbour(here, done, around, list, left, top - 1);
+	let c = neighbour(here, done, around, list, left + width.min(4).into_i64(), top - 1);
+	if !c.available {
+		c = neighbour(here, done, around, list, left - 1, top - 1);
+	}
+	if !b.available && !c.available && a.available {
+		b = a;
+		c = a;
+	}
+	if shape == 1 {
+		if part == 0 && b.reference == reference {
+			return (b.x, b.y);
+		}
+		if part == 1 && a.reference == reference {
+			return (a.x, a.y);
+		}
+	} else if shape == 2 {
+		if part == 0 && a.reference == reference {
+			return (a.x, a.y);
+		}
+		if part == 1 && c.reference == reference {
+			return (c.x, c.y);
+		}
+	}
+	let matches = (a.reference == reference).into_u32()
+		+ (b.reference == reference).into_u32()
+		+ (c.reference == reference).into_u32();
+	if matches == 1 {
+		if a.reference == reference {
+			return (a.x, a.y);
+		}
+		if b.reference == reference {
+			return (b.x, b.y);
+		}
+		return (c.x, c.y);
+	}
+	(median(a.x, b.x, c.x), median(a.y, b.y, c.y))
+}
+
+fn skipped(here: &Info, around: &Around) -> (i32, i32) {
+	let done: array(bool, 16) = [false; 16];
+	let a = neighbour(here, &done, around, 0, -1, 0);
+	let b = neighbour(here, &done, around, 0, 0, -1);
+	if !a.available || !b.available {
+		return (0, 0);
+	}
+	if (a.reference == 0 && a.x == 0 && a.y == 0) || (b.reference == 0 && b.x == 0 && b.y == 0) {
+		return (0, 0);
+	}
+	predict_motion(here, &done, around, 0, 0, 0, 4, 0, 0, 0)
+}
+
+fn finished(done: &mut array(bool, 16), x: usize, y: usize, width: usize, height: usize) {
+	for row in y..(y + height).min(4) {
+		for column in x..(x + width).min(4) {
+			done[raster(column, row)] = true;
+		}
+	}
+}
+
+fn fill(
+	info: &mut Info,
+	list: usize,
+	x: usize,
+	y: usize,
+	width: usize,
+	height: usize,
+	reference: i32,
+	mv: (i32, i32),
+) {
+	for row in y..(y + height).min(4) {
+		for column in x..(x + width).min(4) {
+			let r = raster(column, row);
+			let at = (list.min(1) * 32 + r * 2) % 64;
+			info.mvs[at] = mv.0.max(-32768).min(32767).into_i16();
+			info.mvs[at + 1] = mv.1.max(-32768).min(32767).into_i16();
+			info.refs[(list.min(1) * 4 + eighth(column, row)) % 8] = reference
+				.max(-1)
+				.min(127)
+				.into_i8();
+		}
+	}
+}

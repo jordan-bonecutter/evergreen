@@ -1,0 +1,97 @@
+use std::video::h264::scaling::Scaling;
+use std::video::h264::scans::ZIGZAG_4X4;
+use std::video::h264::scans::ZIGZAG_8X8;
+
+const SMALL: array(i32, 18) = [
+	10, 16, 13, 11, 18, 14, 13, 20, 16, 14, 23, 18, 16, 25, 20, 18, 29, 23,
+];
+const LARGE: array(i32, 36) = [
+	20, 18, 32, 19, 25, 24, 22, 19, 35, 21, 28, 26, 26, 23, 42, 24, 33, 31,
+	28, 25, 45, 26, 35, 33, 32, 28, 51, 30, 40, 38, 36, 32, 58, 34, 46, 43,
+];
+
+type Dequant = struct {
+	small: array(i32, 576);
+	large: array(i32, 768);
+};
+
+fn small_class(position: usize) -> usize ensures result < 3 {
+	let row = position / 4 % 2;
+	let column = position % 2;
+	if row == 0 && column == 0 { 0 } else if row == 1 && column == 1 { 1 } else { 2 }
+}
+
+fn large_class(position: usize) -> usize ensures result < 6 {
+	let i = position / 8;
+	let j = position % 8;
+	if i % 4 == 0 && j % 4 == 0 {
+		0
+	} else if i % 2 == 1 && j % 2 == 1 {
+		1
+	} else if i % 4 == 2 && j % 4 == 2 {
+		2
+	} else if (i % 4 == 0 && j % 2 == 1) || (i % 2 == 1 && j % 4 == 0) {
+		3
+	} else if (i % 4 == 0 && j % 4 == 2) || (i % 4 == 2 && j % 4 == 0) {
+		4
+	} else {
+		5
+	}
+}
+
+impl Dequant {
+	fn new(scaling: &Scaling) -> Dequant {
+		let made = Dequant { small: [0; 576], large: [0; 768] };
+		let zigzag_small = ZIGZAG_4X4;
+		let zigzag_large = ZIGZAG_8X8;
+		let small = SMALL;
+		let large = LARGE;
+		for list in 0..6 {
+			for scan in 0..16 {
+				let position = zigzag_small[scan].into_usize() & 15;
+				let weight = scaling.small[list * 16 + scan].into_i32();
+				for remainder in 0..6 {
+					made.small[(list * 6 + remainder) * 16 + position] = weight
+						* small[remainder * 3 + small_class(position)];
+				}
+			}
+		}
+		for list in 0..2 {
+			for scan in 0..64 {
+				let position = zigzag_large[scan].into_usize() & 63;
+				let weight = scaling.large[list * 64 + scan].into_i32();
+				for remainder in 0..6 {
+					made.large[(list * 6 + remainder) * 64 + position] = weight
+						* large[remainder * 6 + large_class(position)];
+				}
+			}
+		}
+		made
+	}
+
+	method& small_at(list: usize, qp: i32, position: usize) -> i32 {
+		self.small[((list.min(5) * 6 + (qp.max(0) % 6).into_usize_trunc()) * 16 + position % 16)
+			% 576]
+	}
+
+	method& large_at(list: usize, qp: i32, position: usize) -> i32 {
+		self.large[((list.min(1) * 6 + (qp.max(0) % 6).into_usize_trunc()) * 64 + position % 64)
+			% 768]
+	}
+}
+
+fn scale_small(level: i32, factor: i32, qp: i32) -> i32 {
+	let shift = qp / 6;
+	if shift >= 4 {
+		return (level * factor) << (shift - 4);
+	}
+	(level * factor + (1 << (3 - shift))) >> (4 - shift)
+}
+
+fn scale_large(level: i32, factor: i32, qp: i32) -> i32 {
+	let shift = qp / 6;
+	if shift >= 6 {
+		return (level * factor) << (shift - 6);
+	}
+	(level * factor + (1 << (5 - shift))) >> (6 - shift)
+}

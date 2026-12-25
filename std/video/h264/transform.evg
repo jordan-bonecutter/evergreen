@@ -1,0 +1,99 @@
+fn inverse_4x4(block: &mut array(i32, 16)) {
+	for row in 0..4 {
+		let at = row * 4;
+		let d0 = block[at];
+		let d1 = block[at + 1];
+		let d2 = block[at + 2];
+		let d3 = block[at + 3];
+		let e0 = d0 + d2;
+		let e1 = d0 - d2;
+		let e2 = (d1 >> 1) - d3;
+		let e3 = d1 + (d3 >> 1);
+		block[at] = e0 + e3;
+		block[at + 1] = e1 + e2;
+		block[at + 2] = e1 - e2;
+		block[at + 3] = e0 - e3;
+	}
+	for column in 0..4 {
+		let d0 = block[column];
+		let d1 = block[column + 4];
+		let d2 = block[column + 8];
+		let d3 = block[column + 12];
+		let e0 = d0 + d2;
+		let e1 = d0 - d2;
+		let e2 = (d1 >> 1) - d3;
+		let e3 = d1 + (d3 >> 1);
+		block[column] = (e0 + e3 + 32) >> 6;
+		block[column + 4] = (e1 + e2 + 32) >> 6;
+		block[column + 8] = (e1 - e2 + 32) >> 6;
+		block[column + 12] = (e0 - e3 + 32) >> 6;
+	}
+}
+
+fn line_8(d: array(i32, 8)) -> array(i32, 8) {
+	let a0 = d[0] + d[4];
+	let a4 = d[0] - d[4];
+	let a2 = (d[2] >> 1) - d[6];
+	let a6 = d[2] + (d[6] >> 1);
+	let b0 = a0 + a6;
+	let b2 = a4 + a2;
+	let b4 = a4 - a2;
+	let b6 = a0 - a6;
+	let a1 = 0 - d[3] + d[5] - d[7] - (d[7] >> 1);
+	let a3 = d[1] + d[7] - d[3] - (d[3] >> 1);
+	let a5 = 0 - d[1] + d[7] + d[5] + (d[5] >> 1);
+	let a7 = d[3] + d[5] + d[1] + (d[1] >> 1);
+	let b1 = a1 + (a7 >> 2);
+	let b7 = a7 - (a1 >> 2);
+	let b3 = a3 + (a5 >> 2);
+	let b5 = (a3 >> 2) - a5;
+	[b0 + b7, b2 + b5, b4 + b3, b6 + b1, b6 - b1, b4 - b3, b2 - b5, b0 - b7]
+}
+
+fn inverse_8x8(block: &mut array(i32, 64)) {
+	for row in 0..8 {
+		let at = row * 8;
+		let line: array(i32, 8) = [0; 8];
+		for k in 0..8 {
+			line[k] = block[at + k];
+		}
+		let done = line_8(line);
+		for k in 0..8 {
+			block[at + k] = done[k];
+		}
+	}
+	for column in 0..8 {
+		let line: array(i32, 8) = [0; 8];
+		for k in 0..8 {
+			line[k] = block[k * 8 + column];
+		}
+		let done = line_8(line);
+		for k in 0..8 {
+			block[k * 8 + column] = (done[k] + 32) >> 6;
+		}
+	}
+}
+
+fn hadamard_4x4(block: &mut array(i32, 16)) {
+	for row in 0..4 {
+		let at = row * 4;
+		let e0 = block[at] + block[at + 1];
+		let e1 = block[at] - block[at + 1];
+		let e2 = block[at + 2] + block[at + 3];
+		let e3 = block[at + 2] - block[at + 3];
+		block[at] = e0 + e2;
+		block[at + 1] = e0 - e2;
+		block[at + 2] = e1 - e3;
+		block[at + 3] = e1 + e3;
+	}
+	for column in 0..4 {
+		let e0 = block[column] + block[column + 4];
+		let e1 = block[column] - block[column + 4];
+		let e2 = block[column + 8] + block[column + 12];
+		let e3 = block[column + 8] - block[column + 12];
+		block[column] = e0 + e2;
+		block[column + 4] = e0 - e2;
+		block[column + 8] = e1 - e3;
+		block[column + 12] = e1 + e3;
+	}
+}

@@ -1,0 +1,337 @@
+use std::video::h264::around::Around;
+use std::video::h264::around::raster;
+use std::video::h264::engine::Engine;
+use std::video::h264::info::INTRA_4X4;
+use std::video::h264::info::INTRA_8X8;
+use std::video::h264::info::Info;
+use std::video::h264::info::PCM;
+use std::video::h264::motion::eighth;
+
+fn located(here: &const Info, around: &Around, x: i64, y: i64) -> Option((&const Info, usize)) {
+	if x >= 0 && y >= 0 {
+		return Option((&const Info, usize))::Some(
+			(here, raster(x.into_usize_trunc(), y.into_usize_trunc()))
+		);
+	}
+	if x < 0 && y >= 0 {
+		if around.left is None {
+			return Option((&const Info, usize))::None();
+		}
+		return Option((&const Info, usize))::Some(
+			((around.left as Some), raster(3, y.into_usize_trunc()))
+		);
+	}
+	if y < 0 && x >= 0 {
+		if around.top is None {
+			return Option((&const Info, usize))::None();
+		}
+		return Option((&const Info, usize))::Some(
+			((around.top as Some), raster(x.into_usize_trunc(), 3))
+		);
+	}
+	Option((&const Info, usize))::None()
+}
+
+fn available(found: Option(&const Info)) -> bool {
+	found is Some
+}
+
+fn not_skipped(found: Option(&const Info)) -> u32 {
+	(found is Some && !(found as Some).skip).into_u32()
+}
+
+fn skip_flag(engine: &mut Engine, around: &Around, offset: usize) -> bool {
+	let increment = not_skipped(around.left) + not_skipped(around.top);
+	engine.decision(offset + increment.into_usize())
+}
+
+fn not_nxn(found: Option(&const Info)) -> u32 {
+	if found is None {
+		return 0;
+	}
+	let info = (found as Some);
+	(info.kind != INTRA_4X4 && info.kind != INTRA_8X8).into_u32()
+}
+
+fn pick(prefix: bool, first: usize, second: usize) -> usize {
+	if prefix { first } else { second }
+}
+
+fn intra_type(engine: &mut Engine, around: &Around, prefix: bool, offset: usize) -> u32 {
+	let first = if prefix {
+		engine.decision(3 + (not_nxn(around.left) + not_nxn(around.top)).into_usize())
+	} else {
+		engine.decision(offset)
+	};
+	if !first {
+		return 0;
+	}
+	if engine.terminate() {
+		return 25;
+	}
+	let base: usize = if prefix { 3 } else { offset };
+	let luma = engine.decision(base + pick(prefix, 3, 1));
+	let chroma: u32 = 0;
+	if engine.decision(base + pick(prefix, 4, 2)) {
+		chroma = if engine.decision(base + pick(prefix, 5, 2)) { 2 } else { 1 };
+	}
+	let high = engine.decision(base + pick(prefix, 6, 3));
+	let low = engine.decision(base + pick(prefix, 7, 3));
+	1 + high.into_u32() * 2 + low.into_u32() + chroma * 4 + luma.into_u32() * 12
+}
+
+fn p_type(engine: &mut Engine) -> u32 {
+	if engine.decision(14) {
+		return 5;
+	}
+	if engine.decision(15) {
+		return if engine.decision(17) { 1 } else { 2 };
+	}
+	if engine.decision(16) { 3 } else { 0 }
+}
+
+fn p_sub_type(engine: &mut Engine) -> u8 {
+	if engine.decision(21) {
+		return 0;
+	}
+	if !engine.decision(22) {
+		return 1;
+	}
+	if engine.decision(23) { 2 } else { 3 }
+}
+
+fn not_direct(found: Option(&const Info)) -> u32 {
+	(found is Some && !(found as Some).direct16).into_u32()
+}
+
+fn b_type(engine: &mut Engine, around: &Around) -> u32 {
+	if !engine.decision(27 + (not_direct(around.left) + not_direct(around.top)).into_usize()) {
+		return 0;
+	}
+	if !engine.decision(27 + 3) {
+		return 1 + engine.decision(27 + 5).into_u32();
+	}
+	let b2 = engine.decision(27 + 4).into_u32();
+	let b3 = engine.decision(27 + 5).into_u32();
+	let b4 = engine.decision(27 + 5).into_u32();
+	let b5 = engine.decision(27 + 5).into_u32();
+	let bits = b2 * 8 + b3 * 4 + b4 * 2 + b5;
+	if bits == 13 {
+		return 23;
+	}
+	if bits == 14 {
+		return 11;
+	}
+	if bits == 15 {
+		return 22;
+	}
+	if b2 == 0 {
+		return 3 + bits;
+	}
+	let b6 = engine.decision(27 + 5).into_u32();
+	12 + (bits & 7) * 2 + b6
+}
+
+fn b_sub_type(engine: &mut Engine) -> u8 {
+	if !engine.decision(36) {
+		return 0;
+	}
+	if !engine.decision(37) {
+		return 1 + engine.decision(39).into_u8();
+	}
+	let b2 = engine.decision(38).into_u8();
+	let b3 = engine.decision(39).into_u8();
+	if b2 == 1 {
+		if b3 == 1 {
+			return 11 + engine.decision(39).into_u8();
+		}
+		let b4 = engine.decision(39).into_u8();
+		let b5 = engine.decision(39).into_u8();
+		return 7 + b4 * 2 + b5;
+	}
+	let b4 = engine.decision(39).into_u8();
+	3 + b3 * 2 + b4
+}
+
+fn reference_term(found: Option((&const Info, usize)), list: usize) -> u32 {
+	if found is None {
+		return 0;
+	}
+	let pair = (found as Some);
+	let info = pair.0;
+	let sub = eighth(pair.1 % 4, pair.1 / 4);
+	if info.skip || info.intra() || info.direct16 || info.direct[sub] {
+		return 0;
+	}
+	(info.refs[(list.min(1) * 4 + sub) % 8] > 0).into_u32()
+}
+
+fn reference(
+	engine: &mut Engine,
+	here: &const Info,
+	around: &Around,
+	list: usize,
+	x: usize,
+	y: usize,
+	count: usize,
+) -> i8 {
+	let left = reference_term(
+		located(here, around, x.min(4).into_i64() - 1, y.min(4).into_i64()),
+		list,
+	);
+	let top = reference_term(
+		located(here, around, x.min(4).into_i64(), y.min(4).into_i64() - 1),
+		list,
+	);
+	if !engine.decision(54 + (left + 2 * top).into_usize()) {
+		return 0;
+	}
+	let value: usize = 1;
+	let context: usize = 54 + 4;
+	while value < 32 && engine.decision(context) {
+		value += 1;
+		context = 54 + 5;
+	}
+	if value >= count {
+		engine.stream.bad = true;
+		return 0;
+	}
+	value.into_i8_trunc()
+}
+
+fn mvd_term(found: Option((&const Info, usize)), list: usize, component: usize) -> u32 {
+	if found is None {
+		return 0;
+	}
+	let pair = (found as Some);
+	let info = pair.0;
+	if info.skip || info.intra() || info.direct16 {
+		return 0;
+	}
+	info.mvd[(list.min(1) * 32 + pair.1 * 2 + component.min(1)) % 64].into_u32()
+}
+
+fn motion_difference(
+	engine: &mut Engine,
+	here: &const Info,
+	around: &Around,
+	list: usize,
+	x: usize,
+	y: usize,
+	component: usize,
+) -> i32 {
+	let base: usize = if component == 0 { 40 } else { 47 };
+	let sum = mvd_term(
+		located(here, around, x.min(4).into_i64() - 1, y.min(4).into_i64()),
+		list,
+		component,
+	)
+		+ mvd_term(
+			located(here, around, x.min(4).into_i64(), y.min(4).into_i64() - 1),
+			list,
+			component,
+		);
+	let increment: usize = if sum < 3 { 0 } else if sum > 32 { 2 } else { 1 };
+	if !engine.decision(base + increment) {
+		return 0;
+	}
+	let value: u32 = 1;
+	let context: usize = base + 3;
+	while value < 9 && engine.decision(context) {
+		value += 1;
+		if context < base + 6 {
+			context += 1;
+		}
+	}
+	if value >= 9 {
+		value += engine.golomb(3);
+	}
+	let signed = value.min(65535).into_i32();
+	if engine.bypass() { 0 - signed } else { signed }
+}
+
+fn qp_delta(engine: &mut Engine, previous: bool) -> i32 {
+	if !engine.decision(60 + previous.into_usize()) {
+		return 0;
+	}
+	let mapped: i32 = 1;
+	let context: usize = 62;
+	while mapped < 104 && engine.decision(context) {
+		mapped += 1;
+		context = 63;
+	}
+	let magnitude = (mapped + 1) / 2;
+	if mapped % 2 == 1 { magnitude } else { 0 - magnitude }
+}
+
+fn chroma_term(found: Option(&const Info)) -> u32 {
+	if found is None {
+		return 0;
+	}
+	let info = (found as Some);
+	(info.intra() && info.kind != PCM && info.chroma_mode != 0).into_u32()
+}
+
+fn chroma_mode(engine: &mut Engine, around: &Around) -> u8 {
+	if !engine.decision(64 + (chroma_term(around.left) + chroma_term(around.top)).into_usize()) {
+		return 0;
+	}
+	if !engine.decision(67) {
+		return 1;
+	}
+	if engine.decision(67) { 3 } else { 2 }
+}
+
+fn luma_term(found: Option(&const Info), bit: usize) -> u32 {
+	if found is None {
+		return 0;
+	}
+	(((found as Some).cbp >> bit.min(7).into_u8_trunc()) & 1 == 0).into_u32()
+}
+
+fn chroma_pattern_term(found: Option(&const Info), second: bool) -> u32 {
+	if found is None {
+		return 0;
+	}
+	let chroma = (found as Some).cbp >> 4;
+	if second { (chroma == 2).into_u32() } else { (chroma != 0).into_u32() }
+}
+
+fn pattern(engine: &mut Engine, around: &Around) -> u8 {
+	let luma: u8 = 0;
+	for block in 0..4 {
+		let left = if block & 1 == 1 {
+			((luma >> (block - 1).into_u8_trunc()) & 1 == 0).into_u32()
+		} else {
+			luma_term(around.left, block + 1)
+		};
+		let top = if block >= 2 {
+			((luma >> (block - 2).into_u8_trunc()) & 1 == 0).into_u32()
+		} else {
+			luma_term(around.top, block + 2)
+		};
+		if engine.decision(73 + (left + 2 * top).into_usize()) {
+			luma = luma | (1 << block.into_u8_trunc());
+		}
+	}
+	let chroma: u8 = 0;
+	let a = chroma_pattern_term(around.left, false);
+	let b = chroma_pattern_term(around.top, false);
+	if engine.decision(77 + (a + 2 * b).into_usize()) {
+		chroma = 1;
+		let c = chroma_pattern_term(around.left, true);
+		let d = chroma_pattern_term(around.top, true);
+		if engine.decision(77 + 4 + (c + 2 * d).into_usize()) {
+			chroma = 2;
+		}
+	}
+	luma | (chroma << 4)
+}
+
+fn transform_term(found: Option(&const Info)) -> u32 {
+	(found is Some && (found as Some).transform_8x8).into_u32()
+}
+
+fn transform_flag(engine: &mut Engine, around: &Around) -> bool {
+	engine.decision(399 + (transform_term(around.left) + transform_term(around.top)).into_usize())
+}
