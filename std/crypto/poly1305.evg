@@ -1,0 +1,187 @@
+const LIMB: u64 = 0x3ffffff;
+
+type Poly1305 = struct {
+	r: array(u64, 5);
+	pad: array(u32, 4);
+	sum: array(u64, 5);
+	block: array(u8, 16);
+	filled: usize;
+} where {
+	fact partial = self.filled < 16;
+};
+
+impl Poly1305 {
+	fn new(key: str) -> Self where key.len == 32 {
+		let t0 = little_word(key, 0);
+		let t1 = little_word(key, 4);
+		let t2 = little_word(key, 8);
+		let t3 = little_word(key, 12);
+		let r: array(u64, 5) = [
+			(t0 & 0x3ffffff).into_u64(),
+			(((t0 >> 26) | (t1 << 6)) & 0x3ffff03).into_u64(),
+			(((t1 >> 20) | (t2 << 12)) & 0x3ffc0ff).into_u64(),
+			(((t2 >> 14) | (t3 << 18)) & 0x3f03fff).into_u64(),
+			((t3 >> 8) & 0x00fffff).into_u64(),
+		];
+		let pad: array(u32, 4) = [
+			little_word(key, 16),
+			little_word(key, 20),
+			little_word(key, 24),
+			little_word(key, 28),
+		];
+		Self { r: r, pad: pad, sum: [0; 5], block: [0; 16], filled: 0 }
+	}
+
+	fn mac(key: str, bytes: str) -> array(u8, 16) where key.len == 32 {
+		let poly = Self::new(key);
+		poly.update(bytes);
+		poly.finish()
+	}
+
+	mut method& update(bytes: str) {
+		let at: usize = 0;
+		let filled = self.filled;
+		if filled != 0 {
+			fact taking = at <= bytes.len && filled <= 16;
+			while at < bytes.len && filled < 16 {
+				self.block[filled] = bytes.data[at];
+				filled += 1;
+				at += 1;
+			}
+			if filled < 16 {
+				self.filled = filled;
+				return;
+			}
+			self.sum = absorb(
+				self.sum,
+				self.r,
+				str { data: &self.block[0..16], len: 16 },
+				0,
+				1,
+				1 << 24,
+			);
+		}
+		fact inside = at <= bytes.len;
+		let blocks = (bytes.len - at) / 16;
+		self.sum = absorb(self.sum, self.r, bytes, at, blocks, 1 << 24);
+		at += 16 * blocks;
+		let rest = bytes.len - at;
+		for k in 0..rest {
+			self.block[k] = bytes.data[at + k];
+		}
+		self.filled = rest;
+	}
+
+	mut method& pad_to_block() {
+		if self.filled != 0 {
+			let block = self.block;
+			for at in self.filled..16 {
+				block[at] = 0;
+			}
+			self.sum = absorb(
+				self.sum,
+				self.r,
+				str { data: &block[0..16], len: 16 },
+				0,
+				1,
+				1 << 24,
+			);
+			self.filled = 0;
+		}
+	}
+
+	method finish() -> array(u8, 16) {
+		let h = self.sum;
+		if self.filled != 0 {
+			let block = self.block;
+			block[self.filled] = 1;
+			for at in self.filled + 1..16 {
+				block[at] = 0;
+			}
+			h = absorb(h, self.r, str { data: &block[0..16], len: 16 }, 0, 1, 0);
+		}
+		let g: array(u64, 5) = [0; 5];
+		let carry: u64 = 5;
+		for at in 0..5 {
+			let total = h[at] + carry;
+			g[at] = total & LIMB;
+			carry = total >> 26;
+		}
+		let keep_g = 0 - (carry & 1);
+		for at in 0..5 {
+			h[at] = (h[at] & !keep_g) | (g[at] & keep_g);
+		}
+		let first = h[0] + (h[1] << 26);
+		let second = (first >> 32) + (h[2] << 20);
+		let third = (second >> 32) + (h[3] << 14);
+		let fourth = (third >> 32) + (h[4] << 8);
+		let words: array(u64, 4) = [
+			first & 0xffffffff,
+			second & 0xffffffff,
+			third & 0xffffffff,
+			fourth & 0xffffffff,
+		];
+		let tag: array(u8, 16) = [0; 16];
+		let total: u64 = 0;
+		for word in 0..4 {
+			total = (total >> 32) + words[word] + self.pad[word].into_u64();
+			for k in 0..4 {
+				tag[4 * word + k] = (total >> (8 * k).into_u64()).into_u8_trunc();
+			}
+		}
+		tag
+	}
+}
+
+fn little_word(bytes: str, at: usize) -> u32 where at + 4 <= bytes.len {
+	bytes.data[at].into_u32()
+		| (bytes.data[at + 1].into_u32() << 8)
+		| (bytes.data[at + 2].into_u32() << 16)
+		| (bytes.data[at + 3].into_u32() << 24)
+}
+
+fn absorb(
+	h: array(u64, 5),
+	r: array(u64, 5),
+	bytes: str,
+	from: usize,
+	count: usize,
+	high: u32,
+) -> array(u64, 5)
+	where from + 16 * count <= bytes.len
+{
+	let r0 = r[0];
+	let r1 = r[1];
+	let r2 = r[2];
+	let r3 = r[3];
+	let r4 = r[4];
+	let s1 = 5 * r1;
+	let s2 = 5 * r2;
+	let s3 = 5 * r3;
+	let s4 = 5 * r4;
+	let h0 = h[0];
+	let h1 = h[1];
+	let h2 = h[2];
+	let h3 = h[3];
+	let h4 = h[4];
+	for block in 0..count {
+		let at = from + 16 * block;
+		h0 += (little_word(bytes, at) & 0x3ffffff).into_u64();
+		h1 += ((little_word(bytes, at + 3) >> 2) & 0x3ffffff).into_u64();
+		h2 += ((little_word(bytes, at + 6) >> 4) & 0x3ffffff).into_u64();
+		h3 += ((little_word(bytes, at + 9) >> 6) & 0x3ffffff).into_u64();
+		h4 += ((little_word(bytes, at + 12) >> 8) | high).into_u64();
+		let d0 = h0 * r0 + h1 * s4 + h2 * s3 + h3 * s2 + h4 * s1;
+		let d1 = h0 * r1 + h1 * r0 + h2 * s4 + h3 * s3 + h4 * s2 + (d0 >> 26);
+		let d2 = h0 * r2 + h1 * r1 + h2 * r0 + h3 * s4 + h4 * s3 + (d1 >> 26);
+		let d3 = h0 * r3 + h1 * r2 + h2 * r1 + h3 * r0 + h4 * s4 + (d2 >> 26);
+		let d4 = h0 * r4 + h1 * r3 + h2 * r2 + h3 * r1 + h4 * r0 + (d3 >> 26);
+		let folded = (d0 & LIMB) + 5 * (d4 >> 26);
+		h0 = folded & LIMB;
+		h1 = (d1 & LIMB) + (folded >> 26);
+		h2 = d2 & LIMB;
+		h3 = d3 & LIMB;
+		h4 = d4 & LIMB;
+	}
+	[h0, h1, h2, h3, h4]
+}
