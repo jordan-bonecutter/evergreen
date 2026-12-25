@@ -1,0 +1,288 @@
+use std::box::Box;
+use std::mem::replace;
+type Loud = struct { n: usize; };
+impl Drop for Loud {
+	method drop() {
+		print("L{self.n} ");
+	}
+}
+type Outer = struct { a: Loud; };
+impl Drop for Outer {
+	method drop() {
+		print("O{self.a.n} ");
+	}
+}
+type Plain = struct { a: Loud; };
+type Two = struct { a: Loud; n: usize; };
+impl Drop for Two {
+	method drop() {
+		print("T{self.n} ");
+	}
+}
+type Kept = Loud where self.n != 0;
+type Word = struct { s: String; };
+impl Drop for Word {
+	method drop() {
+		print("W{self.s} ");
+	}
+}
+type Figure = pattern { One(Loud), None };
+type Ticket = struct { n: usize; };
+impl !Copy for Ticket {}
+type Zero = struct { a: (); };
+impl Drop for Zero {
+	method drop() {
+		print("Z ");
+	}
+}
+fn set(l: &mut Loud) {
+	l.n = 9;
+}
+fn loud(n: usize) -> Loud {
+	Loud { n: n }
+}
+fn eat(l: Loud) {}
+fn use_box() {
+	let b = Box<Loud>::new(loud(3));
+	let l = b.unwrap();
+	l.n = 4;
+}
+fn on_one() {
+	let l = loud(3);
+	l.n = 4;
+}
+fn on_twice() {
+	let l = loud(3);
+	l.n = 4;
+	l.n = 5;
+}
+fn on_compound() {
+	let l = loud(3);
+	l.n += 4;
+}
+fn on_loop() {
+	let l = loud(3);
+	for i in 0..3 {
+		l.n += i;
+	}
+}
+fn on_param() {
+	eat(loud(1));
+	let l = loud(2);
+	set(&mut l);
+}
+fn on_whole() {
+	let l = loud(3);
+	l = loud(4);
+}
+fn on_outer_field() {
+	let o = Outer { a: loud(3) };
+	o.a = loud(4);
+}
+fn on_outer_deep() {
+	let o = Outer { a: loud(3) };
+	o.a.n = 4;
+}
+fn on_plain_deep() {
+	let o = Plain { a: loud(3) };
+	o.a.n = 4;
+}
+fn on_plain_field() {
+	let o = Plain { a: loud(3) };
+	o.a = loud(4);
+}
+fn on_two() {
+	let o = Two { a: loud(3), n: 1 };
+	o.n = 2;
+	o.a.n = 5;
+	o.a = loud(6);
+}
+fn on_tuple() {
+	let o = (loud(3),);
+	o.0.n = 4;
+}
+fn on_pair() {
+	let o = (loud(3), 1 as u8);
+	o.0.n = 4;
+	o.0 = loud(5);
+}
+fn on_array() {
+	let o: array(Loud, 1) = [loud(3)];
+	o[0].n = 4;
+}
+fn on_kept() {
+	let k = Kept(Loud { n: 3 });
+	k as Loud;
+	k.n = 4;
+}
+fn on_kept_back() {
+	let k = Kept(Loud { n: 3 });
+	k as Loud;
+	k.n = 4;
+	k = Kept(k);
+}
+fn on_pattern() {
+	let f = Figure::One(loud(3));
+	match &mut f {
+		One(l) => {
+			l.n = 4;
+		}
+		None => {}
+	}
+}
+fn on_pattern_own() {
+	let f = Figure::One(loud(3));
+	match f {
+		One(l) => {
+			l.n = 4;
+		}
+		None => {}
+	}
+}
+fn on_word() {
+	let w = Word { s: "a".into_string() };
+	w.s = "b".into_string();
+}
+fn on_word_in() {
+	let w = Word { s: "a".into_string() };
+	w.s.push('c');
+}
+fn on_ref() {
+	let l = loud(3);
+	let r = &mut l;
+	r.n = 4;
+}
+fn on_ref_n() {
+	let l = loud(3);
+	let r = &mut l.n;
+	*r = 4;
+}
+fn on_replace() {
+	let l = loud(3);
+	let old = replace(usize)(&mut l.n, 4);
+}
+fn on_replace_all() {
+	let l = loud(3);
+	let old = replace(Loud)(&mut l, loud(4));
+	old.n = 7;
+}
+fn on_unpack() {
+	let (a, b) = (loud(3), loud(4));
+	a.n = 5;
+}
+fn on_moved_then() {
+	let l = loud(3);
+	eat(l);
+	l = loud(5);
+}
+fn on_ticket() {
+	let t = Ticket { n: 1 };
+	t.n = 5;
+	let v = t;
+	print("{v.n}");
+}
+fn on_branch() {
+	let l = loud(3);
+	if l.n == 3 {
+		l.n = 4;
+	} else {
+		eat(l);
+	}
+}
+fn on_box() {
+	use_box();
+}
+fn on_closure() {
+	let l = loud(3);
+	let f = fn() {
+		l.n = 4;
+	};
+	f();
+	f();
+}
+fn on_closure_moves() {
+	let l = loud(3);
+	let f = fn() {
+		let k = l;
+		k.n = 4;
+	};
+	f();
+}
+fn on_zero() {
+	let z = Zero { a: () };
+	z.a = ();
+}
+fn on_load() {
+	let l = loud(3);
+	let v = Vec<usize>::new();
+	v.push(8);
+	l.n = v[0];
+}
+fn main() {
+	on_one();
+	print("\n");
+	on_twice();
+	print("\n");
+	on_compound();
+	print("\n");
+	on_loop();
+	print("\n");
+	on_param();
+	print("\n");
+	on_whole();
+	print("\n");
+	on_outer_field();
+	print("\n");
+	on_outer_deep();
+	print("\n");
+	on_plain_deep();
+	print("\n");
+	on_plain_field();
+	print("\n");
+	on_two();
+	print("\n");
+	on_tuple();
+	print("\n");
+	on_pair();
+	print("\n");
+	on_array();
+	print("\n");
+	on_kept();
+	print("\n");
+	on_kept_back();
+	print("\n");
+	on_pattern();
+	print("\n");
+	on_pattern_own();
+	print("\n");
+	on_word();
+	print("\n");
+	on_word_in();
+	print("\n");
+	on_ref();
+	print("\n");
+	on_ref_n();
+	print("\n");
+	on_replace();
+	print("\n");
+	on_replace_all();
+	print("\n");
+	on_unpack();
+	print("\n");
+	on_moved_then();
+	print("\n");
+	on_ticket();
+	print("\n");
+	on_branch();
+	print("\n");
+	on_box();
+	print("\n");
+	on_closure();
+	print("\n");
+	on_closure_moves();
+	print("\n");
+	on_zero();
+	print("\n");
+	on_load();
+	print("\n");
+}
