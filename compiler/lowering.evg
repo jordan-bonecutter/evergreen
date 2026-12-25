@@ -3013,6 +3013,17 @@ impl Lowering {
         Option(Value)::none()
     }
 
+    mut method& decidable(node: usize) -> Option(Value) {
+        let known = self.ideal(node);
+        if known.is_none() || self.ghost || self.evaluator.settled(node, self.scope).is_some() { known } else { Option(Value)::none() }
+    }
+
+    mut method& untyped(node: usize) -> Option(Value) {
+        let known = self.ideal(node);
+        let own = if known.is_none() { Option(usize)::none() } else { self.evaluator.settled(node, self.scope) };
+        if own.is_some() && own.unwrap() == 0 { known } else { Option(Value)::none() }
+    }
+
     mut method& member_fn(ty: usize, name: str, at: usize) -> usize {
         let found = self.evaluator.method_named(ty, name, at);
         if found.is_some() { found.unwrap() } else { 0 }
@@ -4103,18 +4114,19 @@ impl Lowering {
 
     mut method& pair(left: usize, right: usize, operator: usize, expected: usize) -> Pair {
         let known = self.ideal(left);
-        if known.is_some() {
-            let second = self.expr(right, expected);
-            let first = self.materialize(known.unwrap(), second.ty, self.evaluator.at(left));
+        let own = if known.is_none() { Option(usize)::none() } else { self.evaluator.settled(left, self.scope) };
+        if own.is_some() {
+            let second = if own.unwrap() == 0 { self.expr(right, expected) } else { self.partner(own.unwrap(), right, operator) };
+            let first = self.materialize(known.unwrap(), if own.unwrap() == 0 { second.ty } else { own.unwrap() }, self.evaluator.at(left));
             return Pair { left: first, right: second };
         }
         let first = self.expr(left, expected);
-        Pair { left: first, right: self.partner(first, right, operator) }
+        Pair { left: first, right: self.partner(first.ty, right, operator) }
     }
 
-    mut method& partner(first: Operand, right: usize, operator: usize) -> Operand {
-        let want = first.ty;
-        let method = self.member_fn(first.ty, member_name(operator), self.evaluator.at(right));
+    mut method& partner(ty: usize, right: usize, operator: usize) -> Operand {
+        let want = ty;
+        let method = self.member_fn(ty, member_name(operator), self.evaluator.at(right));
         if method != 0 && self.evaluator.signature(method).parameters.count > 1 {
             want = self.evaluator.parameter(self.evaluator.signature(method), 1);
         }
@@ -4542,7 +4554,7 @@ impl Lowering {
     }
 
     mut method& branch(branch: If, expected: usize, at: usize) -> Operand {
-        let known = self.ideal(branch.condition);
+        let known = self.decidable(branch.condition);
         if known.is_some() && known.unwrap().kind == Value::BOOLEAN {
             return self.decided(branch, known.unwrap().truth(), expected);
         }
@@ -4952,8 +4964,9 @@ impl Lowering {
                 }
                 return if self.float(expected) { self.materialize(known.unwrap(), expected, at) } else { self.constant(known.unwrap(), at) };
             }
-            if known.is_some() {
-                return self.materialize(known.unwrap(), if expected == 0 { self.evaluator.told(node, self.scope) } else { expected }, at);
+            let own = if known.is_none() { Option(usize)::none() } else { self.evaluator.settled(node, self.scope) };
+            if own.is_some() {
+                return self.materialize(known.unwrap(), if own.unwrap() == 0 { expected } else { own.unwrap() }, at);
             }
         }
         if kind == NAME {
@@ -5032,7 +5045,7 @@ impl Lowering {
             return self.list(found, expected, at);
         }
         if kind == IF {
-            return if node == self.last && self.ideal(If::of(&found).condition).is_none() { self.forked(If::of(&found), at) } else { self.branch(If::of(&found), expected, at) };
+            return if node == self.last && self.decidable(If::of(&found).condition).is_none() { self.forked(If::of(&found), at) } else { self.branch(If::of(&found), expected, at) };
         }
         if kind == FORMAT {
             return self.format(Items::of(&found).items, at);
@@ -5802,7 +5815,7 @@ impl Lowering {
             return self.expr(assign.value, target.ty);
         }
         let binary = Binary::of(&value);
-        let operand = self.partner(target, binary.right, binary.operator);
+        let operand = self.partner(target.ty, binary.right, binary.operator);
         self.operate(binary.operator, target, operand, self.evaluator.at(assign.value))
     }
 
@@ -5864,8 +5877,8 @@ impl Lowering {
     }
 
     mut method& bounds(range: For) -> Pair {
-        let from = self.ideal(range.from);
-        let to = self.ideal(range.to);
+        let from = self.untyped(range.from);
+        let to = self.untyped(range.to);
         if from.is_none() || to.is_none() {
             return self.pair(range.from, range.to, LT, 0);
         }
