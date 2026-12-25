@@ -24,6 +24,47 @@ fn decode(from: str, to: str) -> Result<(), String> {
 	Result<(), String>::Ok(())
 }
 
+fn wide(from: str, to: str) -> Result<(), String> {
+	let file = read_file(from);
+	if file is None {
+		return Result<(), String>::Err("cannot read {from}");
+	}
+	let bytes = file.unwrap();
+	let decoded = sniff(bytes.as_str());
+	if decoded is Err {
+		return Result<(), String>::Err("{from}: {decoded.error()}");
+	}
+	let audio = decoded.unwrap();
+	if audio is Float {
+		return Result<(), String>::Err("{from} is not integer audio");
+	}
+	let pcm = audio as Integer;
+	let out = String::new();
+	let lift = (32 - pcm.bits).into_i32();
+	for at in 0..pcm.frames.samples.len {
+		let word = (pcm.frames.samples[at] << lift).into_u32_bits();
+		for step in 0..4 {
+			out.push((word >> (8 * step).into_u32()).into_u8_trunc());
+		}
+	}
+	write_file(to, out.as_str());
+	print("{pcm.frames.count} frames at {pcm.bits} bits\n");
+	Result<(), String>::Ok(())
+}
+
+fn compare_wide(first: str, second: str) -> Result<(), String> {
+	let a = read_file(first);
+	let b = read_file(second);
+	if a is None || b is None {
+		return Result<(), String>::Err("cannot read both files");
+	}
+	let left = a.unwrap();
+	let right = b.unwrap();
+	let differing: usize = if left.as_str() == right.as_str() { 0 } else { 1 };
+	print("{differing} {left.bytes.len / 4} {right.bytes.len / 4}\n");
+	Result<(), String>::Ok(())
+}
+
 fn compare(first: str, second: str) -> Result<(), String> {
 	let a = read_file(first);
 	let b = read_file(second);
@@ -63,11 +104,19 @@ fn main() -> Result<(), String> {
 	let first = argument(2);
 	let second = argument(3);
 	if command is None || first is None || second is None {
-		return Result<(), String>::Err("usage: audio decode FILE OUT.s16 | compare A.s16 B.s16");
+		return Result<(), String>::Err(
+			"usage: audio decode FILE OUT.s16 | wide FILE OUT.s32 | compare A.s16 B.s16 | compare_wide A.s32 B.s32"
+		);
 	}
 	let name = command.unwrap();
 	if name == "decode" {
 		return decode(first.unwrap(), second.unwrap());
+	}
+	if name == "wide" {
+		return wide(first.unwrap(), second.unwrap());
+	}
+	if name == "compare_wide" {
+		return compare_wide(first.unwrap(), second.unwrap());
 	}
 	if name == "compare" {
 		return compare(first.unwrap(), second.unwrap());

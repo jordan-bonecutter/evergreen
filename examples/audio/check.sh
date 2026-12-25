@@ -74,4 +74,25 @@ ffmpeg -loglevel error -y -i s16.wav -ar 48000 -c:a aac -b:a 256k -aac_ms 0 -f a
 for file in plain.aac tools.aac noise.aac split.aac; do
 	same "$file" 1
 done
-echo "audio ok: WAV and FLAC decode sample for sample like ffmpeg, every FLAC's MD5 matches, and MP3 and AAC are within 1 of ffmpeg's samples"
+wide() {
+	local file=$1
+	./audio wide "$file" "$file.s32" > /dev/null
+	ffmpeg -loglevel error -y -i "$file" -f s32le "$file.ref.s32"
+	read -r differing mine theirs < <(./audio compare_wide "$file.s32" "$file.ref.s32")
+	if [ "$differing" -ne 0 ] || [ "$mine" -ne "$theirs" ]; then
+		echo "audio: $file differs from ffmpeg at full depth ($mine against $theirs samples)"
+		exit 1
+	fi
+}
+ffmpeg -loglevel error -y -i s16.wav -c:a aac -b:a 128k movie.m4a
+same movie.m4a 1
+make -ac 6 -c:a pcm_s24le six24.wav
+ffmpeg -loglevel error -y -i s16.wav -c:a alac alac16.m4a
+ffmpeg -loglevel error -y -i s24.wav -c:a alac alac24.m4a
+ffmpeg -loglevel error -y -i six24.wav -c:a alac alac6.m4a
+ffmpeg -loglevel error -y -i clicks.wav -c:a alac -frame_size 1024 -max_prediction_order 30 alac30.m4a
+ffmpeg -loglevel error -y -i s16.wav -c:a alac -compression_level 0 alacraw.m4a
+for file in alac16.m4a alac24.m4a alac6.m4a alac30.m4a alacraw.m4a; do
+	wide "$file"
+done
+echo "audio ok: WAV and FLAC decode sample for sample like ffmpeg, every FLAC's MD5 matches, ALAC matches ffmpeg bit for bit at full depth, and MP3 and AAC (ADTS and MP4) are within 1 of ffmpeg's samples"

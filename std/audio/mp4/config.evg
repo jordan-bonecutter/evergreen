@@ -1,0 +1,76 @@
+use std::audio::Bits;
+
+const FREQUENCIES: array(u32, 13) = [
+	96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350,
+];
+
+type AacConfig = struct {
+	rate: usize;
+	channels: usize;
+};
+
+fn descriptor_length(bits: &mut Bits) -> usize {
+	let length: usize = 0;
+	for step in 0..4 {
+		let byte = bits.read(8);
+		length = (length << 7) | (byte & 0x7F).into_usize();
+		if byte & 0x80 == 0 {
+			return length;
+		}
+	}
+	length
+}
+
+impl AacConfig {
+	fn from_esds(body: str) -> Option(AacConfig) {
+		let bits = Bits::over(body);
+		bits.read(32);
+		if bits.read(8) != 3 {
+			return Option(AacConfig)::None();
+		}
+		descriptor_length(&mut bits);
+		bits.read(16);
+		let flags = bits.read(8);
+		if flags & 0x80 != 0 {
+			bits.read(16);
+		}
+		if flags & 0x40 != 0 {
+			let skip = bits.read(8);
+			for step in 0..skip {
+				bits.read(8);
+			}
+		}
+		if flags & 0x20 != 0 {
+			bits.read(16);
+		}
+		if bits.read(8) != 4 {
+			return Option(AacConfig)::None();
+		}
+		descriptor_length(&mut bits);
+		bits.read(32);
+		bits.read(32);
+		bits.read(32);
+		bits.read(8);
+		if bits.read(8) != 5 {
+			return Option(AacConfig)::None();
+		}
+		descriptor_length(&mut bits);
+		let kind = bits.read(5);
+		let index = bits.read(4).into_usize();
+		if index == 15 {
+			let hertz = bits.read(24);
+			let frequencies = FREQUENCIES;
+			index = 15;
+			for at in 0..13 {
+				if frequencies[at] == hertz {
+					index = at;
+				}
+			}
+		}
+		let channels = bits.read(4).into_usize();
+		if kind != 2 || index >= 13 || channels < 1 || channels > 2 || bits.is_overrun() {
+			return Option(AacConfig)::None();
+		}
+		Option(AacConfig)::Some(AacConfig { rate: index, channels: channels })
+	}
+}

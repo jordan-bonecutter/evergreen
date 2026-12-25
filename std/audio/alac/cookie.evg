@@ -1,0 +1,52 @@
+use std::audio::Reader;
+
+type Cookie = struct {
+	frame: usize;
+	depth: u64;
+	history_mult: u32;
+	initial_history: u32;
+	limit: u32;
+	channels: usize;
+	hertz: u32;
+} where {
+	fact sane = 1 <= self.frame
+		&& self.frame <= 65536
+		&& 8 <= self.depth
+		&& self.depth <= 32
+		&& 1 <= self.channels
+		&& self.channels <= 8;
+};
+
+impl Cookie {
+	fn parse(body: str) -> Option(Cookie) {
+		let reader = Reader::over(body);
+		let frame = reader.u32_be().into_usize();
+		reader.byte();
+		let depth = reader.byte().into_u64();
+		let history_mult = reader.byte().into_u32();
+		let initial_history = reader.byte().into_u32();
+		let limit = reader.byte().into_u32();
+		let channels = reader.byte().into_usize();
+		reader.skip(10);
+		let hertz = reader.u32_be();
+		if reader.short
+			|| frame < 1
+			|| frame > 65536
+			|| depth < 8
+			|| depth > 32
+			|| channels < 1
+			|| channels > 8
+		{
+			return Option(Cookie)::None();
+		}
+		Option(Cookie)::Some(Cookie {
+			frame: frame,
+			depth: depth,
+			history_mult: history_mult,
+			initial_history: initial_history,
+			limit: limit,
+			channels: channels,
+			hertz: hertz,
+		})
+	}
+}

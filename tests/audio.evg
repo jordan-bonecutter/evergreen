@@ -8,7 +8,10 @@ use std::audio::wav::wav::decode_wav;
 use audio_files::fixtures::SMALL_AAC;
 use audio_files::fixtures::SMALL_MP3;
 use std::audio::aac::aac::decode_aac;
+use audio_files::fixtures::TINY_ALAC;
 use audio_files::fixtures::TINY_FLAC;
+use audio_files::fixtures::TINY_M4A;
+use std::audio::mp4::mp4::decode_mp4;
 use std::audio::mp3::mp3::decode_mp3;
 
 fn push_u16(to: &mut String, value: usize) {
@@ -431,10 +434,104 @@ fn aac() {
 	print("\n");
 }
 
+fn tiny_alac() -> String {
+	let data = TINY_ALAC;
+	let copy = String::new();
+	copy.push_str(str { data: &data[0..2069], len: 2069 });
+	copy
+}
+
+fn tiny_m4a() -> String {
+	let data = TINY_M4A;
+	let copy = String::new();
+	copy.push_str(str { data: &data[0..1496], len: 1496 });
+	copy
+}
+
+fn mp4_summary(file: str) -> String {
+	let decoded = decode_mp4(file);
+	if decoded is Err {
+		return "{decoded.error()}";
+	}
+	let audio = decoded.unwrap();
+	let pcm = audio.to_i16();
+	let total: i64 = 0;
+	for at in 0..pcm.samples.len {
+		total += pcm.samples[at].into_i64() * (at % 7 + 1).into_i64();
+	}
+	let kind = if audio is Integer { "integer" } else { "float" };
+	"{pcm.count} {kind} frames, {pcm.channels}, {pcm.rate}, weighted sum {total}"
+}
+
+fn mp4_attacks(name: str, text: str, rounds: usize) {
+	let codes: array(usize, 8) = [0; 8];
+	let decoded: usize = 0;
+	for step in 0..text.len / 17 {
+		let outcome = decode_mp4(text.slice(0, step * 17));
+		if outcome is Err {
+			let code = outcome.error().code.into_usize();
+			if code < 8 {
+				codes[code] += 1;
+			}
+		} else {
+			decoded += 1;
+		}
+	}
+	print("{name} truncated at every seventeenth length: {decoded} decode");
+	for code in 0..8 {
+		if codes[code] > 0 {
+			print(", {codes[code]} \"{Error { code: code.into_u8() }}\"");
+		}
+	}
+	print("\n");
+	let mutated_codes: array(usize, 8) = [0; 8];
+	let clean: usize = 0;
+	let state: u64 = 0xDA942042E4DD58B5;
+	for round in 0..rounds {
+		state = state ^ (state << 13);
+		state = state ^ (state >> 7);
+		state = state ^ (state << 17);
+		let at = (state % text.len.max(1).into_u64()).into_usize_trunc();
+		let outcome = decode_mp4(changed(text, at, (state >> 32).into_u8_trunc()).as_str());
+		if outcome is Err {
+			let code = outcome.error().code.into_usize();
+			if code < 8 {
+				mutated_codes[code] += 1;
+			}
+		} else {
+			clean += 1;
+		}
+	}
+	print("{rounds} mutated {name} files: {clean} decode");
+	for code in 0..8 {
+		if mutated_codes[code] > 0 {
+			print(", {mutated_codes[code]} \"{Error { code: code.into_u8() }}\"");
+		}
+	}
+	print("\n");
+}
+
+fn mp4() {
+	let alac = tiny_alac();
+	let lossless = alac.as_str();
+	print("alac: {mp4_summary(lossless)}\n");
+	print("alac sample count lies: {mp4_summary(changed(lossless, 1984, 0x7F).as_str())}\n");
+	print("alac chunk offset lies: {mp4_summary(changed(lossless, 2004, 0xFF).as_str())}\n");
+	print("mp4 without a movie: {mp4_summary(changed(lossless, 1427, 0x58).as_str())}\n");
+	print("mp4 movie header damaged: {mp4_summary(changed(lossless, 1431, 0x58).as_str())}\n");
+	print("mp4 text: {mp4_summary("....ftyp but nothing else")}\n");
+	mp4_attacks("alac", lossless, 300);
+	let m4a = tiny_m4a();
+	let lossy = m4a.as_str();
+	print("m4a: {mp4_summary(lossy)}\n");
+	mp4_attacks("m4a", lossy, 150);
+}
+
 fn main() {
 	core();
 	wav();
 	flac();
 	mp3();
 	aac();
+	mp4();
 }
