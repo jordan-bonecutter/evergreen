@@ -79,6 +79,7 @@ type Verifier = struct {
 	shift: usize;
 	operations: Vec(usize);
 	preset: usize;
+	modeling: bool;
 	contracted: usize;
 	stated: Vec(usize);
 	leaving: usize;
@@ -173,6 +174,7 @@ impl Verifier {
 			shift: 0,
 			operations: Vec(usize)::new(),
 			preset: 0,
+			modeling: false,
 			contracted: 0,
 			stated: Vec(usize)::new(),
 			leaving: 0,
@@ -539,6 +541,7 @@ impl Verifier {
 		self.heeding = false;
 		self.current = index;
 		self.stated.clear();
+		self.modeling = self.guarding(index);
 		self.locals = self.lowering.program.routines.try_index(index).unwrap().slots.len;
 		self.lives.measure(
 			self.lowering.program.routines.try_index(index).unwrap(),
@@ -1170,7 +1173,11 @@ impl Verifier {
 				self.handed(spot, ty);
 				return;
 			}
-			let guard = self.guarded(places[i].guard, tests);
+			let guard: usize = if chain.len < 2 && !self.holds_cells(target.region) {
+				0
+			} else {
+				self.guarded(places[i].guard, tests)
+			};
 			if guard != 0 && self.prover.prove(self.prover.not(guard)) {
 				continue;
 			}
@@ -4398,9 +4405,31 @@ impl Verifier {
 		}
 	}
 
+	method& guarding(index: usize) -> bool {
+		let insts = &self.lowering.program.routines.try_index(index).unwrap().insts;
+		for i in 0..insts.len {
+			if insts[i].kind == Inst::CALL {
+				let places = &self.borrows.summaries.try_index(insts[i].number).unwrap().places;
+				for j in 0..places.len {
+					if places[j].guard != 0 {
+						return true;
+					}
+				}
+			}
+		}
+		false
+	}
+
+	method& holds_cells(region: usize) -> bool {
+		self.exposed.try_index(region).unwrap().held != 0
+	}
+
 	mut method& modeled(inst: Inst) -> usize {
 		let op = *self.lowering.evaluator.ops.try_index(inst.number).unwrap();
-		if op.raw
+		let name = self.lowering.name(op.function);
+		if !self.modeling
+			|| (name != "and" && name != "or" && name != "xor")
+			|| op.raw
 			|| self.model(inst.ty) != NUMERIC
 			|| inst.count == 0
 			|| self.lowering.evaluator.type_member(inst.ty, "MIN", 0).is_none()
@@ -4898,15 +4927,20 @@ impl Verifier {
 				}
 				let info = *self.lowering.evaluator.types.all.try_index(pointer).unwrap();
 				ty = info.of;
+				let high = level.high.min(self.reach(ty));
+				if j + 1 == chain.len
+					&& (high <= level.low
+						|| self.lowering.sharing(
+							self.borrows.reference(self.lowering, ty, level.low, high - level.low)
+						))
+				{
+					return false;
+				}
 				if info.kind == TypeInfo::SHARED {
 					if j + 1 != chain.len {
 						return false;
 					}
-					touched.push(Touched {
-						ty: ty,
-						low: level.low,
-						high: level.high.min(self.reach(ty)),
-					});
+					touched.push(Touched { ty: ty, low: level.low, high: high });
 				}
 				at = level.low;
 			}

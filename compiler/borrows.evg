@@ -1256,10 +1256,18 @@ impl Borrows {
 		}
 		let mark = self.found.len;
 		self.carry(lowering, argument.place, argument.size, argument.ty);
-		if callee == OPERATION
-			|| lowering.kind(argument.ty) != TypeInfo::REF
-			|| self.whole(callee, slot)
-		{
+		let places = if callee == OPERATION {
+			Vec(Writing)::new()
+		} else {
+			self.places(callee, slot)
+		};
+		let whole = callee == OPERATION
+			|| slot >= self.summaries.try_index(callee).unwrap().counted;
+		for i in 0..places.len {
+			whole = whole
+				|| self.areas.all.try_index(self.areas.at(places[i].area)).unwrap().depth == 0;
+		}
+		if whole || lowering.kind(argument.ty) != TypeInfo::REF {
 			self.reach(lowering, mark);
 			for i in mark..self.found.len {
 				self.wrote(lowering, self.areas.place(self.found.try_index(i).unwrap().origin));
@@ -1267,7 +1275,9 @@ impl Borrows {
 			self.found.truncate(mark);
 			return;
 		}
-		if self.found.len == mark + 1 {
+		if self.found.len == mark + 1
+			&& (self.flooring || !self.summaries.try_index(callee).unwrap().floors.is_empty())
+		{
 			let whole = *self.areas.all
 				.try_index(self.areas.place(self.found.try_index(mark).unwrap().origin))
 				.unwrap();
@@ -1287,7 +1297,6 @@ impl Borrows {
 		self.found.truncate(mark);
 		let base = self.images.len;
 		self.pass += 1;
-		let places = self.places(callee, slot);
 		for i in 0..places.len {
 			self.calling = places[i].guard;
 			let place = *self.areas.all.try_index(self.areas.at(places[i].area)).unwrap();
