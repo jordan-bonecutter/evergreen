@@ -380,7 +380,9 @@ operators, methods or traits (`impl Unlocked { }` gives it its own).
 `Unlocked(n)` makes one from its base and proves the `where`; a `String` given
 to `Name(text)` moves in. A literal where an `Unlocked` is wanted is the base's
 literal, proven the same way: `let state: Unlocked = 1;`. Nothing else makes
-one: no `as`, no cast of a reference, of bytes or of owned memory.
+one: no `as`, no cast of a reference, of bytes or of owned memory. A generic
+refinement, `type Few<T> = Vec<T> where self.len != 0;`, has a `where` that says
+`self`; one that does not is a bound on its parameters.
 
 Reading one changes nothing. Over a number, `state.into_u8()` gives the base and
 `state.into_usize()` any other number the `where` proves it fits. Over any base,

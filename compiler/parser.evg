@@ -722,8 +722,14 @@ impl Parser {
 		while self.is("where") {
 			let clause = self.at;
 			self.at += 1;
-			let rest = self.lifted(self.bare(), &names, &mut same);
+			let first = self.tree.nodes.len;
+			let stated = self.bare();
 			self.marks.mark(marks::CLAUSE, clause, self.at, 0);
+			if self.selves(first) {
+				value = self.confined(value, stated, at);
+				continue;
+			}
+			let rest = self.lifted(stated, &names, &mut same);
 			if rest != NONE {
 				same.push(rest);
 			}
@@ -1563,11 +1569,15 @@ impl Parser {
 		let clause = self.at;
 		self.at += 1;
 		let first = self.tree.nodes.len;
-		let facts = Vec(usize)::new();
 		let value = self.expression();
 		self.marks.mark(marks::CLAUSE, clause, self.at, 0);
 		self.marks.mark(marks::CLAUSES, clause, self.at, 0);
-		facts.push(self.tree.stated("", value, at));
+		self.selves(first);
+		self.confined(base, value, at)
+	}
+
+	mut method& selves(first: usize) -> bool {
+		let named = false;
 		for i in first..self.tree.nodes.len {
 			let found = *self.tree.nodes.try_index(i).unwrap();
 			if found.kind == NAME && Named::of(&found).name == "self" {
@@ -1577,8 +1587,15 @@ impl Parser {
 					at: found.at,
 					payload: Access { base: whole, name: "" },
 				};
+				named = true;
 			}
 		}
+		named
+	}
+
+	mut method& confined(base: usize, value: usize, at: usize) -> usize {
+		let facts = Vec(usize)::new();
+		facts.push(self.tree.stated("", value, at));
 		let fields = Vec(usize)::new();
 		fields.push(self.tree.bound("", base, at));
 		let field_list = self.tree.list(&fields);
