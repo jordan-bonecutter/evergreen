@@ -116,6 +116,12 @@ export async function run(program, root, host = globalThis) {
                 wake?.();
             });
         },
+        paint(id, width, height, at, len) {
+            const node = nodes.get(id);
+            if (len === 0 || len !== width * height * 4 || node?.width !== width || node.height !== height) return;
+            const pixels = new Uint8ClampedArray(bytes(at, len));
+            node.getContext('2d')?.putImageData(new host.ImageData(pixels, width, height), 0, 0);
+        },
         wait: new WebAssembly.Suspending(async () => {
             while (events.length === 0) await new Promise((resolve) => (wake = resolve));
             const next = events.shift();
