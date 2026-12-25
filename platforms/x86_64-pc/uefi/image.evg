@@ -18,8 +18,17 @@ const ALLOCATE_PAGES: Integer = 0x28;
 const GET_MEMORY_MAP: Integer = 0x38;
 const EXIT_BOOT_SERVICES: Integer = 0xE8;
 const BOOT_SERVICES: Integer = 0x60;
+const LOCATE_PROTOCOL: Integer = 0x140;
 const JUMP_IF_NOT_ZERO: Integer = 6;
+const GRAPHICS: Integer = 0x1FD0;
 const RELOCATIONS: Integer = 0x1FF0;
+
+const GRAPHICS_GUID: list(Byte) = [
+	0xDE, 0xA9, 0x42, 0x90,
+	0xDC, 0x23,
+	0x38, 0x4A,
+	0x96, 0xFB, 0x7A, 0xDE, 0xD0, 0x80, 0x51, 0x6A,
+];
 
 ideal fn dos() -> list(Byte) {
 	[0x4D, 0x5A] ++ zeros(0x3A) ++ word(0x40)
@@ -114,8 +123,11 @@ ideal fn measured(bytes: list(Byte), expected: Integer) -> list(Byte) {
 
 ideal fn stub(copy: Integer, bss_end: Integer) -> list(Byte) {
 	let map_slot = PAYLOAD - STUB + MEMORY_MAP - LOAD_ADDRESS;
+	let screen_slot = PAYLOAD - STUB + SCREEN - LOAD_ADDRESS;
 	let content = PAYLOAD + copy;
-	let again_at = 11;
+	let enter_len = 11;
+	let gop_len = 85;
+	let again_at = enter_len + gop_len;
 	let getmap_len = 50;
 	let myself_len = 42;
 	let prologue_len = 29;
@@ -134,7 +146,36 @@ ideal fn stub(copy: Integer, bss_end: Integer) -> list(Byte) {
 		[0x48, 0x83, 0xEC, 0x58]
 			++ [0x49, 0x89, 0xCE]
 			++ [0x4C, 0x8B, 0x7A, Byte::from(BOOT_SERVICES)],
-		again_at,
+		enter_len,
+	);
+	let guid_lea = enter_len + 2;
+	let screen_lea = enter_len + 26 + 21;
+	let gop = measured(
+		[0x31, 0xD2]
+			++ [0x48, 0x8D, 0x0D]
+			++ word(GRAPHICS - STUB - guid_lea - 7)
+			++ [0x4C, 0x8D, 0x44, 0x24, 0x50]
+			++ call_service(LOCATE_PROTOCOL)
+			++ [0x48, 0x85, 0xC0]
+			++ [0x75, 0x3B]
+			++ [0x48, 0x8B, 0x44, 0x24, 0x50]
+			++ [0x48, 0x8B, 0x40, 0x18]
+			++ [0x48, 0x8B, 0x48, 0x08]
+			++ [0x48, 0x8B, 0x50, 0x18]
+			++ [0x4C, 0x8B, 0x48, 0x20]
+			++ [0x48, 0x8D, 0x3D]
+			++ word(screen_slot - screen_lea - 7)
+			++ [0x48, 0x89, 0x17]
+			++ [0x4C, 0x89, 0x4F, 0x08]
+			++ [0x8B, 0x41, 0x04]
+			++ [0x89, 0x47, 0x10]
+			++ [0x8B, 0x41, 0x08]
+			++ [0x89, 0x47, 0x14]
+			++ [0x8B, 0x41, 0x20]
+			++ [0x89, 0x47, 0x18]
+			++ [0x8B, 0x41, 0x0C]
+			++ [0x89, 0x47, 0x1C],
+		gop_len,
 	);
 	let buffer_lea = again_at + 9 + 5;
 	let sizes_lea = buffer_lea + 7 + 5;
@@ -239,6 +280,7 @@ ideal fn stub(copy: Integer, bss_end: Integer) -> list(Byte) {
 	let fail = [0x66, 0xBA, 0xF4, 0x00, 0xEE, 0xFA, 0xF4, 0xEB, 0xFD];
 	measured(
 		enter
+			++ gop
 			++ getmap
 			++ jump_ahead(fail_one - again_at - getmap_len - JUMP_IF_NOT_ZERO)
 			++ myself
@@ -266,7 +308,9 @@ ideal fn image(code_size: Integer) -> list(Byte) {
 	let head = dos() ++ "PE" ++ [0, 0] ++ coff() ++ optional(content) ++ section(content);
 	let bytes = head ++ zeros(STUB - head.len()) ++ stub(copy, stack_end(loaded));
 	bytes
-		++ zeros(RELOCATIONS - bytes.len())
+		++ zeros(GRAPHICS - bytes.len())
+		++ GRAPHICS_GUID
+		++ zeros(RELOCATIONS - GRAPHICS - 16)
 		++ relocations()
 		++ zeros(PAYLOAD - RELOCATIONS - 10)
 		++ flat(code_size)

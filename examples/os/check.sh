@@ -6,7 +6,7 @@ compiler=${1:?usage: check.sh path/to/evergreen-compiler}
 root=$(cd "$here/../.." && pwd)
 out=$root/build/os
 mkdir -p "$out"
-for name in main overflow; do
+for name in main overflow screen; do
 	"$compiler" "$here/$name.evg" --root "$root" --platform x86_64-pc ${CHECK:+--check} -o "$out/$name.img"
 done
 if command -v qemu-system-x86_64 > /dev/null; then
@@ -38,6 +38,7 @@ booted() {
 }
 booted main 1 "$here/expected"
 booted overflow 5 "$here/overflow.expected"
+booted screen 1 "$here/screen.expected"
 echo "os ok: $by boots evergreen, main prints over serial, and a stack overflow stops at the guard page"
 ovmf=
 for firmware in /usr/share/edk2/x64/OVMF_CODE.4m.fd "$HOME/.cache/evgos-tools/root/usr/share/edk2/x64/OVMF_CODE.4m.fd"; do
@@ -47,7 +48,7 @@ for firmware in /usr/share/edk2/x64/OVMF_CODE.4m.fd "$HOME/.cache/evgos-tools/ro
 	fi
 done
 if [ -n "$ovmf" ] && command -v qemu-system-x86_64 > /dev/null; then
-	for name in main overflow; do
+	for name in main overflow screen; do
 		"$compiler" "$here/$name.evg" --root "$root" --platform x86_64-pc/uefi ${CHECK:+--check} -o "$out/$name.efi"
 	done
 	mkdir -p "$out/esp/EFI/BOOT"
@@ -57,7 +58,7 @@ if [ -n "$ovmf" ] && command -v qemu-system-x86_64 > /dev/null; then
 		cp "$out/$name.efi" "$out/esp/EFI/BOOT/BOOTX64.EFI"
 		rm -f "$out/serial"
 		timeout 120 qemu-system-x86_64 -nodefaults -display none -no-reboot -m 256M \
-			-device isa-debug-exit,iobase=0xf4,iosize=0x04 -serial "file:$out/serial" \
+			-device VGA -device isa-debug-exit,iobase=0xf4,iosize=0x04 -serial "file:$out/serial" \
 			-drive if=pflash,format=raw,readonly=on,file="$ovmf" \
 			-drive if=pflash,format=raw,file="$out/vars.fd" \
 			-drive format=raw,file="fat:rw:$out/esp" || status=$?
@@ -69,5 +70,6 @@ if [ -n "$ovmf" ] && command -v qemu-system-x86_64 > /dev/null; then
 	}
 	through_firmware main 1 'hello from evergreen' "$here/expected"
 	through_firmware overflow 5 'going down' "$here/overflow.expected"
-	echo "os ok: OVMF boots the UEFI image too"
+	through_firmware screen 1 'the screen is painted' "$here/painted.expected"
+	echo "os ok: OVMF boots the UEFI image too, and paints the screen"
 fi
