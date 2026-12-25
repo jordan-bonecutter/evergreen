@@ -1,0 +1,37 @@
+use std::box::Box;
+use std::io::print;
+
+type Deep = struct { n: usize; name: String; };
+type Far = struct { n: usize; name: String; };
+fn deep(n: usize) -> Deep {
+	Deep { n: n, name: "deep" }
+}
+fn far(n: usize) -> Far {
+	Far { n: n, name: "far" }
+}
+fn over() -> never {
+	abort("done")
+}
+
+type Sh = struct { p: shared(Deep); };
+type FarSh = struct { p: shared(Far); };
+type DeepSh = struct { p: shared(Deep); };
+fn twin_of(s: &const Sh) -> DeepSh {
+	DeepSh { p: s.p }
+}
+fn poke(rc: &const Sh) {
+	rc.p.n = 9;
+}
+fn run(seen: &const DeepSh, rc: &const Sh) {
+	let before = seen.p.n;
+	poke(rc);
+	fact held = seen.p.n == before;
+	print("{before} {seen.p.n}\n");
+}
+fn main() {
+	let rc = Sh { p: Box<Deep>::new(deep(3)).leak() as shared(Deep) };
+	let twin = twin_of(&rc);
+	let other = FarSh { p: Box<Far>::new(far(4)).leak() as shared(Far) };
+	run(&twin, &rc);
+	over();
+}

@@ -1,0 +1,69 @@
+use std::io::print;
+use std::rc::Rc;
+
+type Image = struct { width: usize; height: usize; bytes: Vec(u8); };
+
+type Node<M: Copy> = struct {
+	id: usize;
+	click: Option<M>;
+	children: Vec<Node<M>>;
+	picture: Option<Rc(Image)>;
+};
+
+impl<M> Node<M> {
+	method& message(target: usize) -> Option<M> {
+		if self.id == target {
+			return self.click;
+		}
+		for i in 0..self.children.len {
+			let found = self.children[i].message(target);
+			if found is Some {
+				return found;
+			}
+		}
+		Option<M>::none()
+	}
+
+	method& same(other: &Self) -> bool {
+		self.id == other.id && self.children.len == other.children.len
+	}
+}
+
+fn patch<M: Copy>(old: &Vec<Node<M>>, new: &mut Vec<Node<M>>, made: &mut usize) {
+	let head: usize = 0;
+	fact head_fits = head <= old.len && head <= new.len;
+	while head < old.len && head < new.len && old[head].same(&new[head]) {
+		patch(&old[head].children, &mut new[head].children, made);
+		head += 1;
+	}
+	*made += head;
+	for i in head..new.len {
+		*made += new[i].id;
+	}
+}
+
+fn node<M: Copy>(id: usize, click: M, children: Vec<Node<M>>) -> Node<M> {
+	let image = Rc(Image)::new(Image { width: 1, height: 1, bytes: Vec(u8)::filled(0, 4) });
+	Node<M> {
+		id: id,
+		click: Option<M>::some(click),
+		children: children,
+		picture: Option<Rc(Image)>::some(image),
+	}
+}
+
+fn tree(count: usize) -> Node<u8> {
+	let children = Vec<Node<u8>>::new();
+	for i in 0..count {
+		children.push(node<u8>(i + 1, 7, Vec<Node<u8>>::new()));
+	}
+	node<u8>(9, 1, children)
+}
+
+fn main() {
+	let old = tree(2);
+	let new = tree(3);
+	let made: usize = 0;
+	patch(&old.children, &mut new.children, &mut made);
+	print("{made} {new.message(3).or(0)} {new.message(5).or(0)}\n");
+}

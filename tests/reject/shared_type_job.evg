@@ -1,0 +1,42 @@
+use std::box::Box;
+use std::io::print;
+
+type Deep = struct { n: usize; name: String; };
+type Far = struct { n: usize; name: String; };
+fn deep(n: usize) -> Deep {
+	Deep { n: n, name: "deep" }
+}
+fn far(n: usize) -> Far {
+	Far { n: n, name: "far" }
+}
+fn over() -> never {
+	abort("done")
+}
+
+type Sh = struct { p: shared(Deep); };
+fn twin_of(s: &const Sh) -> Sh {
+	Sh { p: s.p }
+}
+trait Act { method& act(); }
+impl Act for Sh {
+	method& act() {
+		self.p.n = 9;
+	}
+}
+type Job<T: Act> = struct { n: usize; act: T; };
+type Jobs<T: Act> = struct { p: shared(Job<T>); };
+fn run<T: Act>(seen: &const Deep, rc: &const Jobs<T>) {
+	let before = seen.n;
+	rc.p.act.act();
+	fact held = seen.n == before;
+	print("{before} {seen.n}\n");
+}
+fn main() {
+	let rc = Sh { p: Box<Deep>::new(deep(3)).leak() as shared(Deep) };
+	let other = far(4);
+	let jobs = Jobs<Sh> {
+		p: Box<Job<Sh>>::new(Job<Sh> { n: 1, act: twin_of(&rc) }).leak() as shared(Job<Sh>)
+	};
+	run<Sh>(&*rc.p, &jobs);
+	over();
+}

@@ -1,0 +1,29 @@
+use std::box::Box;
+use std::io::print;
+
+type Seen = struct { n: usize; name: String; };
+type Inner = struct { m: usize; name: String; seen: Option<Seen>; };
+type Payload = struct { inner: Inner; more: Vec<Inner>; };
+type Sh = struct { p: shared(Payload); };
+
+fn poke(rc: &const Sh) {
+	rc.p.inner.m = 9;
+}
+
+fn run(seen: &const Seen, rc: &const Sh) {
+	let before = seen.n;
+	poke(rc);
+	fact held = seen.n == before;
+}
+
+fn main() {
+	let inner = Inner { m: 1, name: "in", seen: Option<Seen>::none() };
+	let rc = Sh {
+		p: Box<Payload>::new(Payload { inner: inner, more: Vec<Inner>::new() }).leak() as shared(
+			Payload
+		)
+	};
+	run(&Seen { n: 1, name: "seen" }, &rc);
+	print("ok\n");
+	platform::system::exit(0);
+}

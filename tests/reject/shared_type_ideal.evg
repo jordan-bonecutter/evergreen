@@ -1,0 +1,37 @@
+use std::box::Box;
+use std::io::print;
+
+type Deep = struct { n: usize; name: String; };
+type Far = struct { n: usize; name: String; };
+fn deep(n: usize) -> Deep {
+	Deep { n: n, name: "deep" }
+}
+fn far(n: usize) -> Far {
+	Far { n: n, name: "far" }
+}
+fn over() -> never {
+	abort("done")
+}
+
+type Stamp<In: ideal Far> = struct { n: usize; name: String; };
+type Sh<In: ideal Far> = struct { p: shared(Stamp<In>); };
+fn poke<In: ideal Far>(rc: &const Sh<In>) {
+	rc.p.n = 9;
+}
+fn run(one: &const Far, two: &const Far, seen: &const Stamp<In: one>, rc: &const Sh<In: two>) {
+	let before = seen.n;
+	poke<In: two>(rc);
+	fact held = seen.n == before;
+	print("{before} {seen.n}\n");
+}
+fn main() {
+	let one = far(1);
+	let other = far(4);
+	let rc = Sh<In: one> {
+		p: Box<Stamp<In: one>>::new(Stamp<In: one> { n: 3, name: "s" }).leak() as shared(
+			Stamp<In: one>
+		)
+	};
+	run(&one, &one, &*rc.p, &rc);
+	over();
+}

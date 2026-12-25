@@ -1,0 +1,45 @@
+use std::box::Box;
+use std::io::print;
+
+type Deep = struct { n: usize; name: String; };
+type Far = struct { n: usize; name: String; };
+fn deep(n: usize) -> Deep {
+	Deep { n: n, name: "deep" }
+}
+fn far(n: usize) -> Far {
+	Far { n: n, name: "far" }
+}
+fn over() -> never {
+	abort("done")
+}
+
+trait Sized { method& size() -> usize; fn peek(at: &const Self) -> &const usize; }
+impl Sized for Deep {
+	method& size() -> usize {
+		self.n
+	}
+	fn peek(at: &const Self) -> &const usize {
+		&at.n
+	}
+}
+type Sh = struct { p: shared(Deep); };
+type Pair<T> = struct { n: usize; more: T; };
+type PairSh = struct { p: shared(Pair<u8>); name: String; };
+fn poke(rc: &const PairSh) {
+	rc.p.n = 9;
+}
+fn run<T: Copy>(seen: &const Pair<T>, rc: &const PairSh) {
+	let before = seen.n;
+	poke(rc);
+	fact held = seen.n == before;
+	print("{before} {seen.n}\n");
+}
+fn main() {
+	let rc = PairSh {
+		p: Box<Pair<u8>>::new(Pair<u8> { n: 3, more: 1 }).leak() as shared(Pair<u8>),
+		name: "a",
+	};
+	let other = far(4);
+	run<u8>(&*rc.p, &rc);
+	over();
+}
