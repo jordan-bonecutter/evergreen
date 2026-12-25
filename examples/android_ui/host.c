@@ -536,10 +536,10 @@ static void java(struct activity *activity) {
 	activity->object = (void *)&activity_object;
 }
 
-static int wait_readable(const char *name, long nanoseconds) {
+static int wait_readable(const char *name, long seconds) {
 	struct watch *found = find(name);
 	struct { int descriptor; short events, returned; } poll = {found ? found->descriptor : -1, 1, 0};
-	const long patience[2] = {0, nanoseconds};
+	const long patience[2] = {seconds, 0};
 	return system_call(PPOLL, (long)&poll, 1, (long)patience, 0) == 1;
 }
 
@@ -856,9 +856,11 @@ int main(int argc, char **argv) {
 	tap(1, 147, 379);
 	listener(0, 1, listener_data);
 	frame();
-	say("-- the speed ticks after 100 ms\n");
-	say("tasks readable within a second %d\n", wait_readable("tasks", 999999999));
-	readable("tasks");
+	say("-- the speed ticks after 2 s\n");
+	struct watch *tasks = find("tasks");
+	while (!posted && wait_readable("tasks", 20))
+		tasks->callback(tasks->descriptor, 1, tasks->data);
+	say("frame asked %d\n", posted != 0);
 	frame();
 	say("-- stdin chooses tab 4\n");
 	system_call(WRITE, remote[1], (long)"4", 1, 0);
