@@ -298,7 +298,7 @@ mixed text wants a `span`.
 against a small fake DOM, plays a script of events (`click 4`, `click 4 1`
 for a pointer's click, `input 2 milk`, `keydown 2 Enter`, `change 14`,
 `pointerdown 3 10 20`, `pointermove 3 40 20 2` for pointer 2,
-`pointerup 3 40 20`, `pointerup outside 400 20` on an element off the page, `scale 0 0.25` for a transform on an element, `pointercancel 3`, `pass 0 300` for time, `frame 0 1000` to run the frames asked for at 1000 ms), and prints
+`pointerup 3 40 20`, `pointerup outside 400 20` on an element off the page, `scale 0 0.25` for a transform on an element, `pointercancel 3`, `pass 0 300` for time, `frame 0 1000` to run the frames asked for at 1000 ms, `tap 0 160 10` to click the topmost element at a point), and prints
 every DOM operation and the final page. The numbers are the ones the fake
 DOM gives elements as they are made; element `n` is at left `n`, top `n / 2`, 100 by 50 times its scale and its ancestors'. `examples/ui/check.sh` compares the
 output of each example with its `expected`, and `verify.sh` runs it.
@@ -337,7 +337,7 @@ every node of an app that should look the same natively.
 
 | `Style` | | CSS |
 |---|---|---|
-| `row()`, `column()` | the main axis | `flex-direction` |
+| `row()`, `column()`, `stack()` | the flow, `Flow::Row`, `Column` or `Stack`: items along the main axis, or all on one another (see Stacks) | `flex-direction`; a stack `display:grid`, each child `grid-area:1/1` |
 | `gap(px)`, `padding(px)` | between items, inside the edge | `gap`, `padding` |
 | `width(px)`, `height(px)` | fixed; otherwise the content's size | `width`, `height` |
 | `grow()` | an equal share of the main axis left over | `flex:1 1 0; min-width:0` |
@@ -348,10 +348,55 @@ every node of an app that should look the same natively.
 | `colour(c)`, `font_size(px)` | the node's own text; nothing is inherited | `color`, `font-size` |
 | `face(Face { family, weight })` | the node's own text in that face; without one, the platform's font | `font-family` (quoted), `font-weight`; without one, `var(--evergreen-font,system-ui)` and 400 |
 | `clip()` | children are cut at the edge | `overflow:hidden` |
+| `offset(x, y)` | the node and its children drawn and hit that far away; layout does not move | `transform:translate(x,y)` |
+| `opacity(o)` | the node and its children drawn at `o`, 0 to 1 (see Stacks) | `opacity` |
 
 A node's text is one line before its children, measured with the font. No
 wrapping, margins, borders, min/max sizes, absolute positions or wrapping
 rows; the DOM's font is the browser's, so text widths differ there.
+
+### Stacks
+
+In a `stack()` every child, and the node's text, gets the whole content box,
+and later children are drawn on top. The stack's own `justify` places each
+of them across (`Start` left) and its `align` down (`Start` top); `Stretch`
+fills a child without a fixed size that way. A child's own `justify` and
+`align` place only its content, so a child that wants its own corner takes
+`grow()`, which fills the box, and places its content with them. Unless
+fixed, a stack is as big as its biggest child, plus padding. On the web the
+stack writes `justify-items` and `align-items`, and a growing child
+`justify-self:stretch; align-self:stretch`.
+
+`offset(x, y)` moves where a node and its children are drawn and hit, and
+so the origin a drag is measured from, but not where its siblings go or how
+big its parent is.
+
+`opacity(o)` multiplies `o` into the alpha of every quad of the node and its
+children: fills, text, icons and images, each on its own, and nested
+opacities multiply. That is not CSS `opacity`, which draws the subtree and
+then fades the picture: where a subtree's quads overlap, a card's background
+shows through the edges of its text natively but not on the web.
+
+A press goes to the topmost node under it that has a handler other than
+`every`'s tick or `on_frame`, and to the nodes holding it; a later child is above an
+earlier one, so in a stack the topmost child with such a handler under the
+point takes the press, and the children below it get nothing. A toast with
+no handler lets a press through to the button below; a dialog over a page
+takes every press by giving a full backdrop an `on_click`. Drags and holds
+are found the same way. On the web every node inside a stack is written
+with `pointer-events:auto` if it has such a handler and `pointer-events:none`
+if not, so the browser finds the same node (`examples/ui/layers`, where
+`run.mjs` passes a press on a node without pointer events to the one
+beneath it, an earlier stacked sibling itself or a parent, never a sibling's
+child; `examples/ui_native/layers.evg`).
+
+A child drawn outside its parent, by `offset` or by overflowing it, still
+takes a press there, as in a browser, unless the parent clips: then only
+the part inside the parent's box does, as with `overflow:hidden`. Natively
+the search looks into the children of a node the point misses, and stops
+only at a clipping one (`examples/ui_native/layers.evg`; `examples/ui/reach`,
+where `run.mjs`'s `tap` finds the element at a point, moved by its and its
+ancestors' `translate` and cut by an ancestor's `overflow:hidden`).
 
 ### Faces
 
@@ -533,6 +578,37 @@ refuses the glyph (whose advance stays the default one) or, when its record
 cannot be found, leaves it unvaried.
 `tests/font_variations.evg` checks a small font built in
 the test against fontTools' numbers and survives it cut short and damaged.
+`font.featured(&tags)` takes OpenType feature tags (`"ss03"`, `"zero"`)
+and returns a `Font` whose `glyph` sends each character through those
+features' `GSUB` single substitutions (lookup type 1, formats 1 and 2, also
+inside an extension lookup, type 7), found in the default language system
+of the `DFLT` script, or of `latn` when there is no `DFLT` or it has no
+default language system. The lookups of all the tags asked run once each in
+lookup-list order, not in the order asked, each on the glyph the one before
+chose. Within a lookup the first subtable covering a glyph decides, even
+when its substitute is dropped; within a subtable a glyph covered twice takes
+the last entry. The map, one glyph number per glyph `maxp` counts, is built
+once in `featured` and shared by `varied`, so `featured` and `varied` give
+the same font in either order, for TrueType and CFF outlines alike; the
+ASCII table is rebuilt with it, so `advance`, `kerning` and `outline` see the
+glyph substituted. Each call replaces the features of the font it is called
+on, unlike `varied`, since lookups must run in list order; no tags give the
+plain font back. A tag the font lacks is ignored, and a lookup of another
+type in an asked feature (ligatures, alternates, contextual substitutions)
+is skipped at no cost, so a feature made only of those changes nothing; the
+required feature, other language systems and lookup flags are not read
+(marks are substituted too). A substitution to a glyph at or past `maxp`'s
+count is dropped. Malformed `GSUB` data reached from the script list or an
+asked feature (a `DFLT` record, offset or count past its table, a format 2
+substitute array past its table, an extension too short for its type, an
+unknown format, a feature or lookup index past its list) leaves the font
+unfeatured, as does more than 2^24 steps of work: each asked feature costs
+its lookup-index count, each lookup applied the glyph count plus its
+subtables, each coverage entry 1 and each coverage range the glyphs it names
+below the count, so overlapping ranges cannot claim millions of glyphs.
+`tests/font_features.evg` checks a font built in the test, as TrueType with
+variations and as CFF, refuses each malformed case above, and survives its
+`GSUB` cut short and damaged.
 `Rasterizer::render(font, glyph, size)` flattens the quadratic and cubic
 curves, a cubic into as many lines as its bend needs (at most 65), and
 accumulates each line's signed area into a row of cells, as font-rs does,
@@ -547,8 +623,9 @@ Text runs left to right by advances and `kern` pairs (a 256 × 256 table
 for low glyph numbers, a binary search beyond). So scripts that need
 shaping are out: Arabic, Hebrew and every right-to-left script, Indic
 scripts, Thai, Khmer, Myanmar, and combining marks placed by `GPOS`;
-ligatures, `GPOS` kerning, hinting, subpixel positions, CID-keyed CFF and
-`CFF2` outlines and colour emoji are not read. Latin, Greek and
+ligatures and every `GSUB` lookup but single substitution, `GPOS`
+kerning, hinting, subpixel positions, CID-keyed CFF and `CFF2` outlines
+and colour emoji are not read. Latin, Greek and
 Cyrillic in a TrueType font are drawn as the font says.
 
 `examples/ui_native/LiberationSans-Regular.ttf` is Liberation Sans 2.1.5, unmodified,
@@ -558,7 +635,10 @@ SIL Open Font License 1.1 (`LICENSE-LiberationSans`).
 
 `layout.under<M>(&page, x, y)` gives the handlers of every box under the
 point, outermost first, each a `Target` with its message, its node's
-number in the tree's order and its box's origin; later siblings are on top.
+number in the tree's order and its box's origin; children are looked into
+even where their parent's box misses the point, unless it clips; later siblings are on top,
+and only the topmost child with a handler under the point is looked into
+(see Stacks).
 `layout.hit<M>(&page, x, y, On::Click())` is the last of them that handles
 the event, with an `Event` whose `target` is that number, ready for
 `App::update`.
@@ -588,12 +668,12 @@ default, after 10 not counted; built for a device with `--machine aarch64
 
 | 600 frames, 210 boxes, 670 glyphs | median | mean | max |
 |---|---:|---:|---:|
-| the `on_frame` update | 1.8 | 1.8 | 3.8 |
-| `view()` | 41.6 | 41.6 | 92.3 |
-| `Layout::run` | 23.5 | 23.7 | 49.1 |
-| `DisplayList::build` | 6.7 | 6.8 | 10.4 |
-| `Batch::build` | 30.1 | 30.5 | 51.0 |
-| a frame | 103.8 | 104.3 | 157.4 |
+| the `on_frame` update | 1.8 | 1.8 | 5.0 |
+| `view()` | 45.5 | 45.0 | 70.6 |
+| `Layout::run` | 25.7 | 25.5 | 48.8 |
+| `DisplayList::build` | 6.9 | 6.8 | 11.7 |
+| `Batch::build` | 32.8 | 32.7 | 51.2 |
+| a frame | 112.7 | 111.8 | 159.6 |
 
 ### Android
 

@@ -13,6 +13,7 @@ use std::ui::native::placed::Placed;
 use std::ui::native::rect::Rect;
 use std::ui::node::Node;
 use std::ui::on::On;
+use std::ui::style::Style;
 use std::ui::target::Target;
 
 const MOST_ADVANCES = 65536;
@@ -45,7 +46,7 @@ fn oriented(row: bool, main_at: f32, cross_at: f32, main: f32, cross: f32) -> Re
 	}
 }
 
-fn offset(align: Align, free: f32) -> f32 {
+fn slack(align: Align, free: f32) -> f32 {
 	match align {
 		Start => 0.0,
 		Center => 0.5 * free,
@@ -104,7 +105,8 @@ fn measure<M: Copy>(
 		sized: FaceSize::of(0, 0.0),
 	});
 	let style = node.styled();
-	let row = style.axis is Row;
+	let row = style.flow is Row;
+	let stack = style.flow is Stack;
 	let sized = FaceSize::of(faces.index(style.face), style.font_size);
 	let text = shaped<M>(node, sized, style.font_size, style.tracking, faces, advances, glyphs);
 	let count = glyphs.len - first;
@@ -113,11 +115,12 @@ fn measure<M: Copy>(
 	let items: usize = if node.shows() { 1 } else { 0 };
 	for child in node.children.iter() {
 		let wanted = measure<M>(child, faces, advances, boxes, glyphs);
-		main += along(row, wanted.width, wanted.height);
+		let length = along(row, wanted.width, wanted.height);
+		main = if stack { main.max(length) } else { main + length };
 		cross = cross.max(along(!row, wanted.width, wanted.height));
 		items += 1;
 	}
-	if items > 1 {
+	if items > 1 && !stack {
 		main += style.gap * (items - 1).into_f32();
 	}
 	let padding = 2.0 * style.padding;
@@ -135,9 +138,61 @@ fn measure<M: Copy>(
 	size
 }
 
+fn fitted(align: Align, fixed: Option<f32>, room: f32, wanted: f32) -> f32 {
+	if align is Stretch && fixed is None { room } else { wanted }
+}
+
+fn spot(inner: Rect, width: f32, height: f32, across: Align, down: Align) -> Rect {
+	Rect {
+		x: inner.x + slack(across, inner.width - width),
+		y: inner.y + slack(down, inner.height - height),
+		width: width,
+		height: height,
+	}
+}
+
 fn place<M: Copy>(node: &Node<M>, index: usize, rect: Rect, boxes: &mut Vec<Placed>) {
 	let style = node.styled();
-	let row = style.axis is Row;
+	let moved = rect.moved(style.offset_x, style.offset_y);
+	if style.flow is Stack {
+		stacked<M>(node, style, index, moved, boxes);
+	} else {
+		lined<M>(node, style, index, moved, boxes);
+	}
+}
+
+fn stacked<M: Copy>(
+	node: &Node<M>,
+	style: Style,
+	index: usize,
+	rect: Rect,
+	boxes: &mut Vec<Placed>,
+) {
+	let inner = rect.inset(style.padding);
+	let slot = *boxes.try_index(index).unwrap();
+	*boxes.try_index(index).unwrap() = slot.settled(
+		rect,
+		if node.shows() {
+			spot(inner, slot.text.width, slot.text.height, style.justify, style.align)
+		} else {
+			Rect::EMPTY
+		},
+	);
+	let at = index + 1;
+	for child in node.children.iter() {
+		let wanted = *boxes.try_index(at).unwrap();
+		let child_style = child.styled();
+		let across = if child_style.grow { Align::Stretch() } else { style.justify };
+		let down = if child_style.grow { Align::Stretch() } else { style.align };
+		let width = fitted(across, child_style.width, inner.width, wanted.rect.width);
+		let height = fitted(down, child_style.height, inner.height, wanted.rect.height);
+		place<M>(child, at, spot(inner, width, height, across, down), boxes);
+		at = wanted.end;
+	}
+}
+
+fn lined<M: Copy>(node: &Node<M>, style: Style, index: usize, rect: Rect, boxes: &mut Vec<Placed>) {
+	let row = style.flow is Row;
 	let inner = rect.inset(style.padding);
 	let slot = *boxes.try_index(index).unwrap();
 	let room = along(row, inner.width, inner.height);
@@ -162,7 +217,7 @@ fn place<M: Copy>(node: &Node<M>, index: usize, rect: Rect, boxes: &mut Vec<Plac
 	let free = room - used;
 	let share = if grows > 0 { free.max(0.0) / grows.into_f32() } else { 0.0 };
 	let cursor = along(row, inner.x, inner.y)
-		+ if grows > 0 { 0.0 } else { offset(style.justify, free) };
+		+ if grows > 0 { 0.0 } else { slack(style.justify, free) };
 	let side = along(!row, inner.x, inner.y);
 	let text = Rect::EMPTY;
 	if node.shows() {
@@ -171,20 +226,13 @@ fn place<M: Copy>(node: &Node<M>, index: usize, rect: Rect, boxes: &mut Vec<Plac
 		text = oriented(
 			row,
 			cursor,
-			side + offset(style.align, depth - thickness),
+			side + slack(style.align, depth - thickness),
 			length,
 			thickness,
 		);
 		cursor += length + style.gap;
 	}
-	*boxes.try_index(index).unwrap() = Placed {
-		rect: rect,
-		text: text,
-		end: slot.end,
-		first: slot.first,
-		count: slot.count,
-		sized: slot.sized,
-	};
+	*boxes.try_index(index).unwrap() = slot.settled(rect, text);
 	at = index + 1;
 	for child in node.children.iter() {
 		let wanted = *boxes.try_index(at).unwrap();
@@ -194,16 +242,16 @@ fn place<M: Copy>(node: &Node<M>, index: usize, rect: Rect, boxes: &mut Vec<Plac
 		} else {
 			along(row, wanted.rect.width, wanted.rect.height)
 		};
-		let fixed = if row { child_style.height } else { child_style.width };
-		let cross = if style.align is Stretch && fixed is None {
-			depth
-		} else {
-			along(!row, wanted.rect.width, wanted.rect.height)
-		};
+		let cross = fitted(
+			style.align,
+			if row { child_style.height } else { child_style.width },
+			depth,
+			along(!row, wanted.rect.width, wanted.rect.height),
+		);
 		place<M>(
 			child,
 			at,
-			oriented(row, cursor, side + offset(style.align, depth - cross), main, cross),
+			oriented(row, cursor, side + slack(style.align, depth - cross), main, cross),
 			boxes,
 		);
 		cursor += main + style.gap;
@@ -220,24 +268,35 @@ fn gather<M: Copy>(
 	targets: &mut Vec<Target<M>>,
 ) {
 	let rect = boxes.try_index(index).unwrap().rect;
-	if !rect.contains(x, y) {
+	let inside = rect.contains(x, y);
+	if !inside && node.styled().clip {
 		return;
 	}
 	for handler in node.handlers.iter() {
-		targets.push(Target<M> {
-			on: handler.0,
-			message: handler.1,
-			node: index,
-			left: rect.x,
-			top: rect.y,
-			scale_x: 1.0,
-			scale_y: 1.0,
-		});
+		if inside && handler.0.takes_press() {
+			targets.push(Target<M> {
+				on: handler.0,
+				message: handler.1,
+				node: index,
+				left: rect.x,
+				top: rect.y,
+				scale_x: 1.0,
+				scale_y: 1.0,
+			});
+		}
 	}
+	let topmost = Vec<Target<M>>::new();
 	let at = index + 1;
 	for child in node.children.iter() {
-		gather<M>(child, at, boxes, x, y, targets);
+		let found = Vec<Target<M>>::new();
+		gather<M>(child, at, boxes, x, y, &mut found);
+		if found.len > 0 {
+			topmost = found;
+		}
 		at = boxes.try_index(at).unwrap().end;
+	}
+	for target in topmost.iter() {
+		targets.push(*target);
 	}
 }
 

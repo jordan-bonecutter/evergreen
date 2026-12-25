@@ -1,0 +1,88 @@
+use message::Message;
+use std::time::duration::Milliseconds;
+use std::ui::align::Align;
+use std::ui::app::App;
+use std::ui::colour::Colour;
+use std::ui::event::Event;
+use std::ui::node::Node;
+use std::ui::paint::Paint;
+use std::ui::style::Style;
+
+type Html = Node<Message>;
+
+type Layers = struct {
+	unders: usize;
+	undos: usize;
+	closes: usize;
+	moves: usize;
+	open: bool;
+	stacked: bool;
+};
+
+impl Layers {
+	method& dialog() -> Html {
+		Html::div()
+			.style(Style::new().grow().justify(Align::Center()).align(Align::Center()))
+			.on_click(Message::Close())
+			.with(
+				Html::div()
+					.style(
+						Style::new()
+							.padding(16.0)
+							.opacity(0.5)
+							.background(Paint::Solid(Colour::WHITE))
+					)
+					.with(Html::span("dialog"))
+			)
+	}
+}
+
+impl App<Message> for Layers {
+	mut method& update(message: Message, event: &Event) {
+		match message {
+			Under => {
+				self.unders += 1;
+				self.open = true;
+			}
+			Undo => {
+				self.undos += 1;
+			}
+			Close => {
+				self.closes += 1;
+				self.open = false;
+			}
+			Moved => {
+				self.moves += 1;
+			}
+			Flip => {
+				self.stacked = !self.stacked;
+			}
+		}
+	}
+
+	method& view() -> Html {
+		let flow = if self.stacked { Style::new().stack() } else { Style::new().column() };
+		let layers = Html::div()
+			.style(flow.width(300.0).height(200.0).justify(Align::Center()).align(Align::End()))
+			.with(Html::button("under {self.unders}").on_click(Message::Under()))
+			.with(
+				Html::div()
+					.style(Style::new().column())
+					.every(Milliseconds { count: 3000 }, Message::Undo())
+					.with(Html::span("saved"))
+					.with(Html::button("undo {self.undos}").on_click(Message::Undo()))
+			)
+			.with(
+				Html::button("moved {self.moves}")
+					.style(Style::new().offset(10.0, -4.0))
+					.on_click(Message::Moved())
+			);
+		if self.open {
+			layers = layers.with(self.dialog());
+		}
+		Html::div()
+			.with(Html::span("closes {self.closes}"))
+			.with(Html::button("flip").on_click(Message::Flip()))
+			.with(layers)
+	}
+}

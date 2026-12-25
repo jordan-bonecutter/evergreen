@@ -1,0 +1,504 @@
+use std::font::axis::Axis;
+use std::font::floor::floor;
+use std::font::font::Font;
+use std::font::outline::Outline;
+
+fn hex(to: &mut String, digits: str) {
+	let value: u8 = 0;
+	let half = false;
+	for at in 0..digits.len {
+		let digit = digits.data[at];
+		let nibble: u8 = if digit >= '0' as u8 && digit <= '9' as u8 {
+			digit - '0' as u8
+		} else if digit >= 'a' as u8 && digit <= 'f' as u8 {
+			digit - 'a' as u8 + 10
+		} else {
+			16
+		};
+		if nibble < 16 {
+			value = (value << 4) | nibble;
+			if half {
+				to.push(value);
+				value = 0;
+			}
+			half = !half;
+		}
+	}
+}
+
+fn hexed(digits: str) -> String {
+	let out = String::new();
+	hex(&mut out, digits);
+	out
+}
+
+fn digits(value: usize) -> String {
+	let out = String::new();
+	for at in 0..4 {
+		out.push("0123456789abcdef".data[(value >> (12 - 4 * at)) & 15]);
+	}
+	out
+}
+
+fn word(to: &mut String, value: usize) {
+	to.push((value >> 8).into_u8_trunc());
+	to.push(value.into_u8_trunc());
+}
+
+fn long(to: &mut String, value: usize) {
+	word(to, value >> 16);
+	word(to, value & 0xffff);
+}
+
+fn assembled(magic: usize, tables: &Vec<(str, String)>) -> String {
+	let file = String::new();
+	long(&mut file, magic);
+	word(&mut file, tables.len);
+	hex(&mut file, "0000 0000 0000");
+	let offset = 12 + 16 * tables.len;
+	for entry in tables.iter() {
+		file.push_str(entry.0);
+		long(&mut file, 0);
+		long(&mut file, offset);
+		long(&mut file, entry.1.len());
+		offset += (entry.1.len() + 3) / 4 * 4;
+	}
+	for entry in tables.iter() {
+		file.push_str(entry.1.as_str());
+		while file.len() % 4 != 0 {
+			file.push(0);
+		}
+	}
+	file
+}
+
+fn add(tables: &mut Vec<(str, String)>, tag: str, digits: str) {
+	tables.push((tag, hexed(digits)));
+}
+
+fn shared(tables: &mut Vec<(str, String)>, glyphs: str, gsub: str) {
+	add(
+		tables,
+		"cmap",
+		"0000 0001 0003 0001 0000000c 0004 0020 0000 0004 0004 0001 0000 0044 ffff 0000 0041 ffff ffc0 0001 0000 0000",
+	);
+	add(
+		tables,
+		"head",
+		"00010000 00000000 00000000 5f0f3cf5 0000 03e8 0000000000000000 0000000000000000 0000 0000 044c 02bc 0000 0008 0002 0000 0000",
+	);
+	add(
+		tables,
+		"hhea",
+		"00010000 0320 ff38 0000 04b0 0000 0000 044c 0001 0000 0000 0000 0000 0000 0000 0000 0005",
+	);
+	add(tables, "hmtx", "01f4 0000 0258 0000 04b0 0000 0190 0000 0190 0000");
+	add(tables, "maxp", glyphs);
+	tables.push(("GSUB", gsub.into_string()));
+}
+
+fn true_type(gsub: str) -> String {
+	let tables = Vec<(str, String)>::new();
+	shared(&mut tables, "00005000 0005", gsub);
+	add(
+		&mut tables,
+		"glyf",
+		"0002 0000 0000 01f4 02bc 0003 0006 0000 01 01 01 01 01 00 01 0000 0000 01f4 0000 fe70 0096 0096 0000 02bc 0000 fd44 0064 012c fed4 00 ffff 0000 0000 044c 02bc 0023 0001 0000 0000 0003 0001 0258 0000 0001 0000 0000 012c 01f4 0003 0000 01 01 01 01 0000 0000 012c 0000 0000 01f4 0000 fe0c 0001 0000 0000 012c 01f4 0003 0000 01 01 01 01 0000 0000 012c 0000 0000 01f4 0000 fe0c",
+	);
+	add(&mut tables, "loca", "0000 0000 001a 0027 0038 0049");
+	add(
+		&mut tables,
+		"fvar",
+		"0001 0000 0010 0002 0002 0014 0000 000c 77676874 00640000 01900000 03840000 0000 0100 77647468 00320000 00640000 00c80000 0000 0101",
+	);
+	add(
+		&mut tables,
+		"gvar",
+		"0001 0000 0002 0002 00000020 0005 0000 00000028 0000 0000 0030 0039 0061 0066 4000 0000 c000 0000 8004 0024 0010 2000 0012 0001 0006 e000 2000 0000 0000 0000 4000 0000 0013 a000 0000 4000 00 04 03 00 02 02 04 03 14 28 0a 64 80 01 1e f6 80 03 f6 f6 e2 e2 40 fffb 80 00 05 00 ec 40 ffce 81 8a 01 00 05 80 00 64 04 83 0001 0002 0001 0002 41 012c fed4 80 00 3c 83 0001 0008 000a 2000 02 01 01 02 01 32 64 01 14 00 0003 0028 001a 2000 0007 e000 4000 2000 0000 e000 4000 4000 0007 e000 2000 4000 3000 0000 4000 4000 80 03 82 0000 0001 0004 c2 0000000a 0000001e 00000028 80 00 32 80 01 00 03 00 05 00 05 01 00 02 00 07 00 f9 0001 0008 0002 0005 00 00",
+	);
+	assembled(0x10000, &tables)
+}
+
+fn compact(glyphs: str, gsub: str) -> String {
+	let tables = Vec<(str, String)>::new();
+	shared(&mut tables, glyphs, gsub);
+	add(
+		&mut tables,
+		"CFF ",
+		"01000401 0001 01 01 02 54 0001 01 01 08 1c 001a 11 8b 8b 12 0000 0000 0005 01 01 02 03 0c 0d 0e 0e 0e 8b 8b 15 95 8b 8b 95 05 0e 0e 0e",
+	);
+	assembled(0x4f54544f, &tables)
+}
+
+fn offsets(head: String, children: &Vec<String>) -> String {
+	let out = head;
+	let at = out.len() + 2 * children.len;
+	for child in children.iter() {
+		word(&mut out, at);
+		at += child.len();
+	}
+	for child in children.iter() {
+		out.push_str(child.as_str());
+	}
+	out
+}
+
+fn records(children: &Vec<(str, String)>) -> String {
+	let out = String::new();
+	word(&mut out, children.len);
+	let at = 2 + 6 * children.len;
+	for child in children.iter() {
+		out.push_str(child.0);
+		word(&mut out, at);
+		at += child.1.len();
+	}
+	for child in children.iter() {
+		out.push_str(child.1.as_str());
+	}
+	out
+}
+
+fn one(item: String) -> Vec<String> {
+	let all = Vec<String>::new();
+	all.push(item);
+	all
+}
+
+fn two(first: String, second: String) -> Vec<String> {
+	let all = one(first);
+	all.push(second);
+	all
+}
+
+fn delta(coverage: str, change: str) -> String {
+	hexed("0001 0006 {change} {coverage}".as_str())
+}
+
+fn counted(head: str, count: usize) -> String {
+	let out = hexed(head);
+	word(&mut out, count);
+	out
+}
+
+fn listed(coverage: str, count: usize, substitutes: str) -> String {
+	let out = counted("0002", 6 + 2 * count);
+	word(&mut out, count);
+	hex(&mut out, substitutes);
+	hex(&mut out, coverage);
+	out
+}
+
+fn extension(kind: str, inner: String) -> String {
+	let out = hexed("0001 {kind} 00000008".as_str());
+	out.push_str(inner.as_str());
+	out
+}
+
+fn lookup(kind: str, subtables: &Vec<String>) -> String {
+	offsets(counted("{kind} 0000".as_str(), subtables.len), subtables)
+}
+
+fn multiple() -> String {
+	hexed("0001 0008 0001 000e 0001 0001 0001 0002 0002 0003")
+}
+
+fn script(features: str) -> String {
+	hexed("0004 0000 0000 ffff {features}".as_str())
+}
+
+fn feature(lookups: str) -> String {
+	hexed("0000 {lookups}".as_str())
+}
+
+fn lookups() -> Vec<String> {
+	let all = Vec<String>::new();
+	all.push(lookup("0001", &one(delta("0001 0001 0001", "0001"))));
+	all.push(
+		lookup(
+			"0001",
+			&two(
+				listed("0002 0001 0002 0003 0000", 2, "0004 0001"),
+				delta("0001 0002 0002 0004", "ffff"),
+			),
+		)
+	);
+	all.push(lookup("0007", &one(extension("0001", delta("0001 0001 0004", "fffe")))));
+	all.push(lookup("0001", &one(delta("0001 0001 0001", "0001"))));
+	all.push(lookup("0001", &one(delta("0001 0001 0002", "0001"))));
+	all.push(lookup("0002", &one(multiple())));
+	all.push(lookup("0001", &one(delta("0001 0001 0003", "0001"))));
+	all.push(lookup("0007", &one(extension("0002", multiple()))));
+	all.push(
+		lookup(
+			"0001",
+			&two(listed("0001 0002 0001 0002", 2, "0009 0004"), delta("0001 0001 0003", "0005")),
+		)
+	);
+	all.push(lookup("0001", &one(listed("0002 0001 0001 0004 0000", 4, "0004 0003 0002 0001"))));
+	all.push(
+		lookup("0001", &one(listed("0002 0002 0001 0001 0000 0003 0004 0001", 3, "0004 0002 0001")))
+	);
+	all.push(
+		lookup("0001", &two(listed("0001 0001 0001", 1, "0009"), delta("0001 0001 0001", "0001")))
+	);
+	all.push(lookup("0001", &one(hexed("0002 0008 ffff 0002 0001 0001 0001"))));
+	all
+}
+
+fn gsub(default: str, last: String) -> String {
+	let features = Vec<(str, String)>::new();
+	features.push(("ss01", feature("0001 0000")));
+	features.push(("ss02", feature("0001 0001")));
+	features.push(("ss03", feature("0001 0002")));
+	features.push(("ss04", feature("0001 0003")));
+	features.push(("ss05", feature("0001 0004")));
+	features.push(("ss06", feature("0003 0005 0006 0007")));
+	features.push(("ss07", feature("0001 0008")));
+	features.push(("ss08", feature("0001 0009")));
+	features.push(("ss09", feature("0001 000a")));
+	features.push(("ss10", feature("0001 000b")));
+	features.push(("zz01", feature("0002 0000 0063")));
+	features.push(("zz02", feature("0001 000c")));
+	features.push(("zz03", feature("0001 000d")));
+	let scripts = Vec<(str, String)>::new();
+	if default.len > 0 {
+		scripts.push(("DFLT", hexed(default)));
+	}
+	scripts.push(("cyrl", script("0001 0000")));
+	scripts.push(("latn", script("0001 0007")));
+	let all = lookups();
+	all.push(last);
+	let lists = Vec<String>::new();
+	lists.push(records(&scripts));
+	lists.push(records(&features));
+	lists.push(offsets(counted("", all.len), &all));
+	offsets(hexed("00010000"), &lists)
+}
+
+fn usual(last: String) -> String {
+	gsub(
+		"0004 0000 0000 ffff 000c 0000 0001 0002 0003 0004 0005 0006 0008 0009 000a 000b 000c",
+		last,
+	)
+}
+
+fn benign() -> String {
+	lookup("0001", &one(delta("0001 0001 0001", "0001")))
+}
+
+fn variant(label: str, table: String, names: str) {
+	let parsed = Font::parse(true_type(table.as_str()).as_str());
+	if parsed is Some {
+		show(&parsed.unwrap(), label, names);
+	}
+}
+
+fn wide(count: usize, ranges: usize) -> String {
+	let languages = Vec<(str, String)>::new();
+	languages.push(("DFLT", script("0001 0000")));
+	let order = counted("0000", count);
+	for at in 0..count {
+		word(&mut order, at);
+	}
+	let features = Vec<(str, String)>::new();
+	features.push(("wide", order));
+	let coverage = "0002 {digits(ranges)}".into_string();
+	for range in 0..ranges {
+		coverage.push_str(" 0000 fffe 0000");
+	}
+	let body = lookup("0001", &one(delta(coverage.as_str(), "0001")));
+	let table = String::new();
+	word(&mut table, count);
+	for at in 0..count {
+		word(&mut table, 2 + 2 * count);
+	}
+	table.push_str(body.as_str());
+	let lists = Vec<String>::new();
+	lists.push(records(&languages));
+	lists.push(records(&features));
+	lists.push(table);
+	offsets(hexed("00010000"), &lists)
+}
+
+fn tags(names: str) -> Vec<str> {
+	let all = Vec<str>::new();
+	for name in names.split(' ' as u8) {
+		if name.len > 0 {
+			all.push(name);
+		}
+	}
+	all
+}
+
+fn letters(font: &Font) -> String {
+	"{font.glyph('A' as u32)} {font.glyph('B' as u32)} {font.glyph('C' as u32)} {font.glyph('D' as u32)} {font.glyph(0x416)}".into_string()
+}
+
+fn show(font: &Font, label: str, names: str) {
+	print("{label} [{names}]: {letters(&font.featured(&tags(names)))}\n");
+}
+
+fn hundredths(value: f32) -> String {
+	let rounded = floor(value * 100.0 + 0.5).into_i64_trunc();
+	let size = if rounded < 0 { -rounded } else { rounded };
+	let sign = if rounded < 0 { "-" } else { "" };
+	let part = size % 100;
+	if part == 0 {
+		return "{sign}{size / 100}";
+	}
+	let digits = if part % 10 == 0 { part / 10 } else { part };
+	let padding = if part < 10 { "0" } else { "" };
+	"{sign}{size / 100}.{padding}{digits}"
+}
+
+fn drawn(font: &Font, character: u32) -> String {
+	let glyph = font.glyph(character);
+	let outline = Outline::new();
+	let line = "{glyph} advance {hundredths(font.advance(glyph))}".into_string();
+	if !font.outline(glyph, &mut outline) {
+		line.push_str(" refused");
+		outline.clear();
+	}
+	for point in outline.points.iter() {
+		line.push_str(" {hundredths(point.x)},{hundredths(point.y)}".as_str());
+	}
+	line
+}
+
+fn instance() -> Vec<Axis> {
+	let all = Vec<Axis>::new();
+	all.push(Axis { tag: "wght", value: 650.0 });
+	all.push(Axis { tag: "wdth", value: 150.0 });
+	all
+}
+
+fn exercised(file: str, outline: &mut Outline) -> usize {
+	let parsed = Font::parse(file);
+	if parsed is None {
+		return 0;
+	}
+	let font = parsed
+		.unwrap()
+		.featured(&tags("ss01 ss02 ss03 ss04 ss05 ss06 ss07 ss08 ss09 ss10"))
+		.varied(&instance());
+	let seen: usize = 1;
+	for character in 'A' as u32..'E' as u32 {
+		let glyph = font.glyph(character);
+		seen += (glyph.into_u32() != character - 64).into_usize();
+		seen += font.outline(glyph, outline).into_usize();
+		seen += (font.advance(glyph) > 550.0).into_usize();
+	}
+	seen
+}
+
+fn widely(count: usize, ranges: usize) {
+	let many = Font::parse(compact("00005000 ffff", wide(count, ranges).as_str()).as_str());
+	if many is Some {
+		print(
+			"{count} lookups, {ranges} ranges over 65535 glyphs: {letters(&many.unwrap().featured(&tags("wide")))}\n"
+		);
+	}
+}
+
+fn main() {
+	let table = usual(benign());
+	let file = true_type(table.as_str());
+	let parsed = Font::parse(file.as_str());
+	let alone = Font::parse(true_type(gsub("", benign()).as_str()).as_str());
+	let outlined = Font::parse(compact("00005000 0005", table.as_str()).as_str());
+	if parsed is None || alone is None || outlined is None {
+		print("not parsed\n");
+		return;
+	}
+	let font = parsed.unwrap();
+	show(&font, "plain", "");
+	show(&font, "delta", "ss01");
+	show(&font, "array", "ss02");
+	show(&font, "extension", "ss03");
+	show(&font, "first", "ss04");
+	show(&font, "second", "ss05");
+	show(&font, "chained", "ss05 ss04");
+	show(&font, "chained", "ss04 ss05");
+	show(&font, "both", "ss02 ss01");
+	show(&font, "other types", "ss06");
+	show(&font, "past the glyphs", "ss07");
+	show(&font, "latn only", "ss08");
+	show(&font, "absent", "liga zero");
+	show(&font, "repeated", "ss01 ss01 liga");
+	show(&font, "two ranges", "ss09");
+	show(&font, "first covers, dropped", "ss10");
+	show(&font, "lookup past the list", "ss01 zz01");
+	show(&font, "substitutes past the table", "ss01 zz02");
+	show(&font, "benign last", "zz03");
+	variant("extension too short", usual(lookup("0007", &one(hexed("0001")))), "ss01 zz03");
+	variant("feature past the list", gsub("0004 0000 0000 ffff 0002 0000 0063", benign()), "ss01");
+	variant("DFLT without default", gsub("0000 0000", benign()), "ss01");
+	variant("DFLT without default", gsub("0000 0000", benign()), "ss08");
+	variant("DFLT default past the table", gsub("ff00 0000", benign()), "ss08");
+	let outside = table.copy();
+	for at in 16..18 {
+		let place = outside.bytes.try_index(at);
+		if place is Some {
+			*place.unwrap() = 0xff;
+		}
+	}
+	variant("DFLT past the table", outside, "ss08");
+	print("then none: {letters(&font.featured(&tags("ss01")).featured(&tags("")))}\n");
+	let latin = alone.unwrap();
+	show(&latin, "no DFLT", "ss08");
+	show(&latin, "no DFLT", "ss01");
+	print("again: {letters(&font.featured(&tags("ss01")).featured(&tags("ss03")))}\n");
+	let styled = font.featured(&tags("ss02"));
+	let first = styled.varied(&instance());
+	let second = font.varied(&instance()).featured(&tags("ss02"));
+	for character in 'A' as u32..'E' as u32 {
+		let line = drawn(&first, character);
+		print("varied {character - 64}: {line} {line == drawn(&second, character)}\n");
+	}
+	let compacted = outlined.unwrap();
+	show(&compacted, "compact", "ss01 ss03");
+	print("compact A: {drawn(&compacted, 'A' as u32)}\n");
+	print("compact A featured: {drawn(&compacted.featured(&tags("ss01")), 'A' as u32)}\n");
+	widely(100, 1);
+	widely(200, 1);
+	widely(1, 200);
+	widely(1, 300);
+	let outline = Outline::new();
+	let whole = file.as_str();
+	let parses: usize = 0;
+	let seen: usize = 0;
+	for cut in 0..whole.len {
+		let found = exercised(whole.slice(0, cut), &mut outline);
+		parses += (found > 0).into_usize();
+		seen += found;
+	}
+	print("cut: {parses} parsed, {seen} seen\n");
+	parses = 0;
+	seen = 0;
+	let data = table.as_str();
+	for cut in 0..data.len {
+		let found = exercised(true_type(data.slice(0, cut)).as_str(), &mut outline);
+		parses += (found > 0).into_usize();
+		seen += found;
+	}
+	print("cut GSUB: {parses} parsed, {seen} seen\n");
+	let state: u64 = 12345;
+	parses = 0;
+	seen = 0;
+	for round in 0..3000 {
+		let damaged = table.copy();
+		for time in 0..1 + round % 4 {
+			state = state * 6364136223846793005 + 1442695040888963407;
+			let at = ((state >> 33) % data.len.into_u64().max(1)).into_usize_trunc();
+			let byte = (state >> 13).into_u8_trunc();
+			let place = damaged.bytes.try_index(at);
+			if place is Some {
+				*place.unwrap() = byte;
+			}
+		}
+		let found = exercised(true_type(damaged.as_str()).as_str(), &mut outline);
+		parses += (found > 0).into_usize();
+		seen += found;
+	}
+	print("damaged: {parses} parsed, {seen} seen\n");
+}

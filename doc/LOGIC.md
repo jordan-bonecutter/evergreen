@@ -508,27 +508,38 @@ its arms is known to lie between the smallest and largest of them, so
 
 **What a loop forgets.** At the top of a loop the compiler forgets what it
 knew of every byte the body may write, so what it keeps holds on every pass.
-A struct reached through a parameter is forgotten whole, unless every write
-the body makes through a pointer (a store, or a call that writes through an
-argument) goes through one pointer variable the loop never writes and whose
-address is never taken, or through a field address taken from it earlier on
-the same straight path, as `&mut self.right`. Then each write lands in the
-field it names or in what that field's references reach, and those cannot
-lead back into the struct: it is held through a `&mut`, and a call refuses
-two references that reach it when one can write. So only the named fields
-are forgotten, with the struct's own pointers, which costs knowledge but
-never soundness: `for i in 0..self.left.len { grow(&mut self.right,
-self.left[i]); }` keeps `self.left.len`. A call handed the pointer itself
-forgets only the fields its summary writes, so `for i in 0..self.slots.len
-{ self.note(self.slots[i]); }` keeps `self.slots.len` when `note` writes
-only `self.total`. A `shared` payload, a union written
-in the body, a write through any other pointer, or a second pointer
-variable, and the whole struct is forgotten.
+It takes the writes one by one:
 
-A local struct handed to a call as `&mut local` also loses only the fields the
-call's summary writes, and a store to `local.count` only `count`. It is
-forgotten whole when it has an `ideal` field, or for a store when it holds an
-array.
+- A write through a pointer variable the loop never writes and whose address
+  is never taken, or through a field address taken from it earlier on the same
+  straight path, as `&mut self.right`, or into a local, forgets the bytes it
+  names. A call forgets only the words the callee's summary writes. A union
+  counts as any other field.
+- What the written bytes point to is forgotten too, and so is everything a
+  write through any other pointer (one loaded, taken from an item, or changed
+  in the loop) may reach. A struct such a pointer may reach is forgotten
+  whole, under every name.
+
+```evg
+for at in start..end + 1 {
+    trace.add(self.outline.points[at], &mut self.coverage);
+}
+```
+
+keeps `self.outline.points.len`: `add` writes the local `trace` and
+`self.coverage`. With `trace` holding a `&mut self.outline` it is forgotten.
+
+A store through a `shared` pointer forgets every struct behind a pointer. A
+struct with an `ideal` field handed to a call is forgotten whole, and so is a
+local whose field is assigned by name when it holds an array or an `ideal`
+field or the field is a union. The pointers beside a written field are
+forgotten, which costs knowledge but never soundness.
+
+Where paths meet after a `continue` or a `break`, each value is known by the
+path that was taken, exactly as after an `if` and its `else`: with
+`if skip { continue; } v.push(i); count += 1;` the loop keeps
+`v.len == count`. Two such jumps in one body are a branch inside a branch,
+which the prover's depth may not reach.
 
 **`update`.** An invariant has to break for a moment: in `Rc::clone` the
 count is bumped before the new share exists. `update` marks that window.

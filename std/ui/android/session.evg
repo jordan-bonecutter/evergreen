@@ -20,7 +20,6 @@ use std::ui::android::say::say;
 use std::ui::app::App;
 use std::ui::event::Event;
 use std::ui::gles::area::Area;
-use std::ui::native::faces::Faces;
 use std::ui::native::stage::Stage;
 
 type Session<M: Copy, W: Future, A: App<M> + Outside<W>> = struct {
@@ -35,16 +34,6 @@ type Session<M: Copy, W: Future, A: App<M> + Outside<W>> = struct {
 	posted: bool;
 	ended: bool;
 } where W::Out == M;
-
-fn tell_missing(faces: &mut Faces) {
-	let missing = faces.untold();
-	while missing is Some {
-		let face = missing.unwrap();
-		let line = "no face {face.family} {face.weight}\0";
-		say(line.as_str());
-		missing = faces.untold();
-	}
-}
 
 impl<M, W, A> Session<M, W, A> {
 	fn new(stage: Stage<M, A>, tasks: Driven<W>) -> Self {
@@ -124,7 +113,13 @@ impl<M, W, A> Session<M, W, A> {
 		let height = egl::height(self.display, surface);
 		let area = self.area(width, height);
 		let changed = self.stage.frame(area.width, area.height);
-		tell_missing(&mut self.stage.faces);
+		let missing = self.stage.faces.untold();
+		while missing is Some {
+			let face = missing.unwrap();
+			let line = "no face {face.family} {face.weight}\0";
+			say(line.as_str());
+			missing = self.stage.faces.untold();
+		}
 		let drawing = self.drawing.get();
 		if !changed && !drawing.fresh {
 			return;
