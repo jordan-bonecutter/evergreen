@@ -1,0 +1,109 @@
+use std::ui::fit::Fit;
+use std::ui::image::Image;
+use std::ui::native::rect::Rect;
+use std::ui::native::textures::Textures;
+use std::ui::picture::Picture;
+
+fn number(value: f32) -> String {
+	let thousandths = (value * 1000.0 + 0.5).into_u64_trunc();
+	let whole = thousandths / 1000;
+	let part = thousandths % 1000;
+	if part == 0 {
+		return "{whole}";
+	}
+	let tenths = part / 100;
+	let hundredths = part / 10 % 10;
+	"{whole}.{tenths}{hundredths}{part % 10}"
+}
+
+fn shown(rect: Rect) -> String {
+	"{number(rect.x)},{number(rect.y)} {number(rect.width)}x{number(rect.height)}"
+}
+
+fn placed(fit: Fit, within: Rect, width: u32, height: u32) {
+	let fitted = fit.place(within, width, height);
+	print(
+		"  {fit.css()} {width}x{height} in {shown(within)}: {shown(fitted.rect)} uv {shown(fitted.uv)}\n"
+	);
+}
+
+fn refused(what: str, width: u32, height: u32, bytes: usize) {
+	let made = Image::new(width, height, Vec<u8>::filled(0, bytes));
+	print("  {what}: {if made is Some { "made" } else { "refused" }}\n");
+}
+
+fn listed(gone: &Vec<u32>) -> String {
+	let text = String::new();
+	for texture in gone.iter() {
+		text.push_str(" {*texture}".as_str());
+	}
+	text
+}
+
+fn main() {
+	print("fit\n");
+	let wide = Rect { x: 10.0, y: 20.0, width: 200.0, height: 100.0 };
+	let tall = Rect { x: 0.0, y: 0.0, width: 100.0, height: 200.0 };
+	let square = Rect { x: 5.0, y: 5.0, width: 100.0, height: 100.0 };
+	let fits: array(Fit, 3) = [Fit::Fill(), Fit::Contain(), Fit::Cover()];
+	for at in 0..3 {
+		placed(fits[at], wide, 400, 400);
+		placed(fits[at], wide, 400, 100);
+		placed(fits[at], wide, 100, 400);
+		placed(fits[at], tall, 400, 400);
+		placed(fits[at], tall, 300, 100);
+		placed(fits[at], tall, 100, 300);
+		placed(fits[at], square, 64, 64);
+		placed(fits[at], square, 200, 100);
+		placed(fits[at], square, 100, 200);
+	}
+	placed(Fit::Cover(), Rect { x: 0.0, y: 0.0, width: 0.0, height: 50.0 }, 10, 10);
+
+	print("image\n");
+	refused("2x3 with 24 bytes", 2, 3, 24);
+	refused("2x3 with 23 bytes", 2, 3, 23);
+	refused("2x3 with 25 bytes", 2, 3, 25);
+	refused("0x3", 0, 3, 0);
+	refused("3x0", 3, 0, 0);
+	refused("4096x1", 4096, 1, 16384);
+	refused("4097x1", 4097, 1, 16388);
+	refused("1x4097", 1, 4097, 16388);
+	refused("4294967295x4294967295", 4294967295, 4294967295, 4);
+	refused("65536x65536 with 0 bytes, which wraps a 32-bit size", 65536, 65536, 0);
+
+	print("picture\n");
+	let first = Picture::new(Image::new(1, 1, Vec<u8>::filled(9, 4)).unwrap());
+	let copied = first.copy();
+	let second = Picture::new(Image::new(1, 1, Vec<u8>::filled(9, 4)).unwrap());
+	print("  a copy is the same picture: {first == copied}\n");
+	print("  the same pixels made again are not: {first == second}\n");
+	print(
+		"  a copy shares the pixels: {*copied.image().pixels.try_index(0).unwrap()} {copied.image().width}x{copied.image().height}\n"
+	);
+
+	print("textures\n");
+	let textures = Textures<u32>::new();
+	let gone = Vec<u32>::new();
+	print("  frame 1: first {textures.find(first.id) is Some}, uploaded as 31\n");
+	textures.keep(first.id, 31);
+	print("  frame 1: second {textures.find(second.id) is Some}, uploaded as 32\n");
+	textures.keep(second.id, 32);
+	textures.sweep(&mut gone);
+	print("  after frame 1 deleted:{listed(&gone)}\n");
+	gone.clear();
+	print(
+		"  frame 2: first {textures.find(first.id).or(0)}, copy {textures.find(copied.id).or(0)}\n"
+	);
+	let third = Picture::new(Image::new(1, 1, Vec<u8>::filled(1, 4)).unwrap());
+	print("  frame 2: a changed picture {textures.find(third.id) is Some}, uploaded as 33\n");
+	textures.keep(third.id, 33);
+	textures.sweep(&mut gone);
+	print("  after frame 2 deleted:{listed(&gone)}\n");
+	gone.clear();
+	print("  frame 3: second {textures.find(second.id) is Some}\n");
+	textures.sweep(&mut gone);
+	print("  after frame 3, drawing nothing, deleted:{listed(&gone)}\n");
+	gone.clear();
+	textures.sweep(&mut gone);
+	print("  after frame 4 deleted:{listed(&gone)}, kept {textures.kept.len}\n");
+}

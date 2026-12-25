@@ -1,0 +1,70 @@
+use std::ui::colour::Colour;
+
+const MOST_SIDE: u32 = 4096;
+
+type Image = struct {
+	width: u32;
+	height: u32;
+	pixels: Vec<u8>;
+};
+
+fn bytes(width: u32, height: u32) -> Option<usize> {
+	width
+		.into_usize()
+		.checked_mul(height.into_usize())
+		.and_then(fn(count: usize) -> Option<usize> {
+			count.checked_mul(4)
+		})
+}
+
+impl Image {
+	fn new(width: u32, height: u32, pixels: Vec<u8>) -> Option<Image> {
+		let wanted = bytes(width, height);
+		if width == 0
+			|| height == 0
+			|| width > MOST_SIDE
+			|| height > MOST_SIDE
+			|| wanted is None
+			|| wanted.unwrap() != pixels.len
+		{
+			return Option<Image>::none();
+		}
+		Option<Image>::some(Image { width: width, height: height, pixels: pixels })
+	}
+
+	method& size() -> Option<usize> {
+		let wanted = bytes(self.width, self.height);
+		if wanted is None || wanted.unwrap() != self.pixels.len {
+			return Option<usize>::none();
+		}
+		wanted
+	}
+
+	method& colour(x: usize, y: usize) -> Option<Colour> {
+		let width = self.width.into_usize();
+		let row = y.checked_mul(width);
+		if x >= width
+			|| y >= self.height.into_usize()
+			|| row is None
+			|| row.unwrap() > usize::MAX - x
+		{
+			return Option<Colour>::none();
+		}
+		let found = (row.unwrap() + x).checked_mul(4);
+		if found is None {
+			return Option<Colour>::none();
+		}
+		let at = found.unwrap();
+		if at > self.pixels.len || self.pixels.len - at < 4 {
+			return Option<Colour>::none();
+		}
+		Option<Colour>::some(
+			Colour::rgba(
+				self.pixels[at],
+				self.pixels[at + 1],
+				self.pixels[at + 2],
+				self.pixels[at + 3],
+			)
+		)
+	}
+}
