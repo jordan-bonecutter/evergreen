@@ -1,10 +1,12 @@
 use machine::register::*;
 use platform::context::Context;
+use platform::pair::Pair;
 use platform::started::Started;
 use platform::system::reserve;
 use platform::system::storage;
 use std::alloc::SHELVES;
 use std::alloc::out_of_memory;
+use std::box::Box;
 use std::call_once::CallOnce;
 use std::heap::shelf::Shelf;
 use std::mem::replace;
@@ -96,13 +98,10 @@ fn raw_resume(to: usize) -> never = register_op(RESUME, operands: [RSI]);
 
 fn raw_base() -> usize = register_op(READ_BASE, result: RAX, clobbers: [RCX, RDX]);
 
-fn both<RA, RB, A: CallOnce<(), RA>, B: CallOnce<(), RB>>(task: A, here: B) -> (RA, RB)
-	where !shares(A) && !shares(B)
-	by {trustme}
-{
+fn thread_heap() -> usize by {trustme} {
 	let low = reserve(THREAD_STACK);
 	if low == 0 {
-		out_of_memory();
+		return 0;
 	}
 	let fs = low + THREAD_STACK - 8;
 	*(fs as &mut usize) = fs - THREAD_HEAP;
@@ -110,26 +109,27 @@ fn both<RA, RB, A: CallOnce<(), RA>, B: CallOnce<(), RB>>(task: A, here: B) -> (
 	for i in 0..64 {
 		shelves[i] = 0;
 	}
-	let started = Started<RA, A> {
-		tid: 1,
-		task: Option<A>::Some(task),
-		result: Option<RA>::None(),
-	};
-	let home = &mut started as usize;
-	let parent = Context { stack: 0, heap: raw_base() };
-	let child = Context { stack: 0, heap: fs };
-	let parent_at = &mut parent as usize;
-	let child_at = &mut child as usize;
-	if raw_begin(child_at, fs - THREAD_HEAP - 8, fs) == 1 {
-		run<RA, A>(home as &mut Started<RA, A>);
-		(home as &mut Started<RA, A>).tid = 0;
-		raw_resume(parent_at);
-	}
-	let mine = here.call(());
-	while *(home as &volatile u32) != 0 {
-		raw_switch(parent_at, child_at);
-	}
-	let other = (fs - THREAD_HEAP) as &mut array(usize, 64);
+	fs
+}
+
+fn heap_base() -> usize by {trustme} {
+	raw_base()
+}
+
+fn begin(child: &mut Context, heap: usize) -> bool by {trustme} {
+	raw_begin(child as usize, heap - THREAD_HEAP - 8, heap) == 1
+}
+
+fn switch_to(from: &mut Context, to: &const Context) by {trustme} {
+	raw_switch(from as usize, to as usize);
+}
+
+fn leave(to: &const Context) -> never by {trustme} {
+	raw_resume(to as usize)
+}
+
+fn merge_shelves(heap: usize) by {trustme} {
+	let other = (heap - THREAD_HEAP) as &mut array(usize, 64);
 	for index in SHELVES..64 {
 		let from = &mut other[index] as &mut Shelf;
 		let into = &mut storage()[index] as &mut Shelf;
@@ -137,7 +137,33 @@ fn both<RA, RB, A: CallOnce<(), RA>, B: CallOnce<(), RB>>(task: A, here: B) -> (
 			into.push(from.pop() as Ok);
 		}
 	}
-	(finished<RA, A>(home as &mut Started<RA, A>), mine)
+}
+
+fn both<RA, RB, A: CallOnce<(), RA>, B: CallOnce<(), RB>>(task: A, here: B) -> (RA, RB)
+	where !shares(A) && !shares(B)
+{
+	let heap = thread_heap();
+	if heap == 0 {
+		out_of_memory();
+	}
+	let shared = Box<Pair<RA, A>>::new(Pair<RA, A> {
+		parent: Context { stack: 0, heap: heap_base() },
+		child: Context { stack: 0, heap: heap },
+		started: Started<RA, A> { tid: 1, task: Option<A>::Some(task), result: Option<RA>::None() },
+	}).leak();
+	if begin(&mut (*shared).child, heap) {
+		run<RA, A>(&mut (*shared).started);
+		(*shared).started.tid = 0;
+		leave(&(*shared).parent);
+	}
+	let mine = here.call(());
+	while (*shared).started.tid != 0 {
+		switch_to(&mut (*shared).parent, &(*shared).child);
+	}
+	merge_shelves(heap);
+	let done = finished<RA, A>(&mut (*shared).started);
+	Box<Pair<RA, A>>::adopt(shared);
+	(done, mine)
 }
 
 #[no_inline]
