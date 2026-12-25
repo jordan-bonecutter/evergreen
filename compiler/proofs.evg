@@ -11,6 +11,9 @@ use lowering::Lowering;
 use op_info::OpInfo;
 use program::Program;
 use place::Place;
+use path::name;
+use platform::system::make_directory;
+use platform::system::variable;
 use proven::Proven;
 use proven::word;
 use roster::Roster;
@@ -116,6 +119,10 @@ impl Proofs {
 			return Self::closed();
 		}
 		let salt = identity(&binary.unwrap().bytes);
+		let cached = cache_file(compiler);
+		if cached.is_some() {
+			return Self::over(Proven::open(cached.unwrap(), salt), salt);
+		}
 		Self::over(Proven::open("{compiler}.proofs".leak().as_str(), salt), salt)
 	}
 
@@ -813,6 +820,58 @@ impl Proofs {
 		*self.areas.try_index(id).unwrap() = done;
 		done
 	}
+}
+
+fn make_directory_path(path: str) {
+	let terminated = "{path}\0";
+	let full = terminated.as_str();
+	if full.len == 0 {
+		return;
+	}
+	if full.data[full.len - 1] != 0 {
+		return;
+	}
+	make_directory(full.data, full.len, 0x1ED);
+}
+
+fn cache_root() -> Option(String) {
+	let chosen = variable("EVG_CACHE");
+	if chosen.is_some() {
+		let dir = chosen.unwrap();
+		if dir.len != 0 {
+			return Option(String)::Some("{dir}");
+		}
+	}
+	let xdg = variable("XDG_CACHE_HOME");
+	if xdg.is_some() {
+		let dir = xdg.unwrap();
+		if dir.len != 0 {
+			return Option(String)::Some("{dir}/evg");
+		}
+	}
+	let home = variable("HOME");
+	if home.is_some() {
+		let dir = home.unwrap();
+		if dir.len != 0 {
+			let parent = "{dir}/.cache";
+			make_directory_path(parent.as_str());
+			return Option(String)::Some("{dir}/.cache/evg");
+		}
+	}
+	Option(String)::None()
+}
+
+fn cache_file(compiler: str) -> Option(str) {
+	let root = cache_root();
+	if root.is_none() {
+		return Option(str)::None();
+	}
+	let dir = root.unwrap();
+	make_directory_path(dir.as_str());
+	let full = "{compiler}";
+	let key = Digest::of(&full.bytes).low.into_usize_trunc();
+	let file = name(compiler);
+	Option(str)::Some("{dir}/{file}-{key}.proofs".leak().as_str())
 }
 
 fn identity(binary: &Vec(u8)) -> Digest {
