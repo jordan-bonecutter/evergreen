@@ -1,4 +1,6 @@
+use core::sized_fold;
 use machine::machine::constant;
+use machine::types::is_integer;
 use machine::wasm::*;
 
 ideal fn arithmetic(opcode: Integer, bytes: Integer) -> list(Byte) {
@@ -75,4 +77,15 @@ ideal fn resize_signed(from: Integer, to: Integer) -> list(Byte) {
 	} else {
 		sign_extend(from)
 	}
+}
+
+ideal fn rotator(T: type, bytes: Integer, left: Boolean) -> fn {
+	if !is_integer(T) || bytes < 4 {
+		fail("only a 32 or 64 bit integer rotates");
+	}
+	fn(value: T, count: T) -> T
+		= stack_op(
+			arithmetic(if left { ROTATE_LEFT } else { ROTATE_RIGHT }, bytes),
+			fold: sized_fold::rotated(bytes, left),
+		)
 }

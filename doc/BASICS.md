@@ -925,6 +925,10 @@ gives the type's width. They are `bsf` and `bsr` on x86_64 (with a
 conditional move for 0), `tzcnt` and `lzcnt` on `x86_64/v3`, and `ctz` and
 `clz` on wasm32.
 
+A `u32` or `u64` has `rotate_left(n)` and `rotate_right(n)`, the count taken
+modulo the width: `rol`/`ror` on x86_64, `ror`/`extr` on aarch64 (left is
+right by `-n`), `rotl`/`rotr` on wasm32.
+
 A literal takes the type its context expects. The type turns it into bytes
 with `ideal fn from_literal(value: Integer) -> list(Byte)`, and a string
 literal goes through
