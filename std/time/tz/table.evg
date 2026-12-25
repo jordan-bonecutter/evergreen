@@ -1,0 +1,305 @@
+use std::result::Result;
+use std::time::offset::Offset;
+use std::time::tz::abbreviation::Abbreviation;
+use std::time::tz::cursor::Cursor;
+use std::time::tz::posix::Posix;
+use std::time::tz::posix::offset_of;
+use std::time::tz::zone_error::ZoneError;
+use std::time::tz::zone::add_offset;
+use std::time::tz::zone_info::ZoneInfo;
+
+const HEADER = 44;
+const MOST_TYPES = 256;
+
+type Counts = struct {
+	version: u8;
+	universal: u64;
+	standard: u64;
+	leaps: u64;
+	times: u64;
+	types: u64;
+	characters: u64;
+};
+
+type Table = struct {
+	times: Vec<i64>;
+	kinds: Vec<u8>;
+	types: Vec<ZoneInfo>;
+	rule: Option<Posix>;
+};
+
+fn counts(cursor: &mut Cursor) -> Result<Counts, ZoneError> {
+	let magic = cursor.take(4);
+	let version = cursor.byte();
+	cursor.skip(15);
+	let found = Counts {
+		version: version,
+		universal: cursor.long().into_u64(),
+		standard: cursor.long().into_u64(),
+		leaps: cursor.long().into_u64(),
+		times: cursor.long().into_u64(),
+		types: cursor.long().into_u64(),
+		characters: cursor.long().into_u64(),
+	};
+	if cursor.failed {
+		return Result<Counts, ZoneError>::Err(ZoneError::TRUNCATED);
+	}
+	if magic != "TZif" || (version != 0 && (version < '2' || version > '4')) {
+		return Result<Counts, ZoneError>::Err(ZoneError::MAGIC);
+	}
+	Result<Counts, ZoneError>::Ok(found)
+}
+
+fn agreed(counts: &Counts) -> Option<ZoneError> {
+	if counts.leaps != 0 {
+		return Option<ZoneError>::Some(ZoneError::LEAP);
+	}
+	if counts.types == 0
+		|| counts.types > MOST_TYPES
+		|| counts.characters == 0
+		|| (counts.universal != 0 && counts.universal != counts.types)
+		|| (counts.standard != 0 && counts.standard != counts.types)
+	{
+		return Option<ZoneError>::Some(ZoneError::COUNTS);
+	}
+	Option<ZoneError>::None()
+}
+
+fn block_size(counts: &Counts, time: u64) -> u64 {
+	counts.times * (time + 1)
+		+ counts.types * 6
+		+ counts.characters
+		+ counts.leaps * (time + 4)
+		+ counts.standard
+		+ counts.universal
+}
+
+fn abbreviation(characters: str, at: u8) -> Result<Abbreviation, ZoneError> {
+	let rest = characters.try_after(at.into_usize());
+	if rest is None {
+		return Result<Abbreviation, ZoneError>::Err(ZoneError::INDEX);
+	}
+	let text = rest.unwrap();
+	let end = text.find(0);
+	if end is None {
+		return Result<Abbreviation, ZoneError>::Err(ZoneError::ABBREVIATION);
+	}
+	let found = Abbreviation::of(text.slice(0, end.unwrap()));
+	if found is None {
+		return Result<Abbreviation, ZoneError>::Err(ZoneError::ABBREVIATION);
+	}
+	Result<Abbreviation, ZoneError>::Ok(found.unwrap())
+}
+
+fn time(cursor: &mut Cursor, wide: bool) -> i64 {
+	if wide { cursor.signed_quad() } else { cursor.signed_long().into_i64() }
+}
+
+fn footer(rest: str) -> Result<Option<Posix>, ZoneError> {
+	if rest.len == 0 {
+		return Result<Option<Posix>, ZoneError>::Err(ZoneError::TRUNCATED);
+	}
+	if rest.data[0] != '\n' {
+		return Result<Option<Posix>, ZoneError>::Err(ZoneError::FOOTER);
+	}
+	let text = rest.after(1);
+	let end = text.find('\n');
+	if end is None {
+		return Result<Option<Posix>, ZoneError>::Err(ZoneError::FOOTER);
+	}
+	let spec = text.slice(0, end.unwrap());
+	if spec.len == 0 {
+		return Result<Option<Posix>, ZoneError>::Ok(Option<Posix>::None());
+	}
+	let rule = Posix::parse(spec);
+	if rule is None {
+		return Result<Option<Posix>, ZoneError>::Err(ZoneError::FOOTER);
+	}
+	Result<Option<Posix>, ZoneError>::Ok(Option<Posix>::Some(rule.unwrap()))
+}
+
+fn block(cursor: &mut Cursor, counts: &Counts, wide: bool) -> Result<Table, ZoneError> {
+	let disagreement = agreed(counts);
+	if disagreement is Some {
+		return Result<Table, ZoneError>::Err(disagreement.unwrap());
+	}
+	let size = block_size(counts, if wide { 8 } else { 4 });
+	if size > cursor.rest.len.into_u64() {
+		return Result<Table, ZoneError>::Err(ZoneError::TRUNCATED);
+	}
+	let times = Vec<i64>::new();
+	for i in 0..counts.times.into_usize_trunc() {
+		let at = time(cursor, wide);
+		if times.len != 0 && *times.last() >= at {
+			return Result<Table, ZoneError>::Err(ZoneError::ORDER);
+		}
+		times.push(at);
+	}
+	let kinds = Vec<u8>::new();
+	for i in 0..counts.times.into_usize_trunc() {
+		let kind = cursor.byte();
+		if kind.into_u64() >= counts.types {
+			return Result<Table, ZoneError>::Err(ZoneError::INDEX);
+		}
+		kinds.push(kind);
+	}
+	let records = cursor.take((counts.types * 6).into_usize_trunc());
+	let characters = cursor.take(counts.characters.into_usize_trunc());
+	let standard = cursor.take(counts.standard.into_usize_trunc());
+	let universal = cursor.take(counts.universal.into_usize_trunc());
+	if cursor.failed {
+		return Result<Table, ZoneError>::Err(ZoneError::TRUNCATED);
+	}
+	let types = Vec<ZoneInfo>::new();
+	let record = Cursor::new(records);
+	for i in 0..counts.types.into_usize_trunc() {
+		let seconds = record.signed_long();
+		let dst = record.byte();
+		let named = record.byte();
+		let wall = if i < standard.len { standard.data[i] } else { 0 };
+		let utc = if i < universal.len { universal.data[i] } else { 0 };
+		if dst > 1 || wall > 1 || utc > 1 || (utc == 1 && wall == 0) {
+			return Result<Table, ZoneError>::Err(ZoneError::TYPE);
+		}
+		let offset = offset_of(seconds.into_i64());
+		if offset is None || seconds == i32::MIN {
+			return Result<Table, ZoneError>::Err(ZoneError::OFFSET);
+		}
+		let named_as = abbreviation(characters, named);
+		if named_as is Err {
+			return Result<Table, ZoneError>::Err(named_as.error());
+		}
+		types.push(ZoneInfo {
+			offset: offset.unwrap(),
+			dst: dst == 1,
+			abbreviation: named_as.unwrap(),
+		});
+	}
+	Result<Table, ZoneError>::Ok(Table {
+		times: times,
+		kinds: kinds,
+		types: types,
+		rule: Option<Posix>::None(),
+	})
+}
+
+impl Table {
+	fn parse(bytes: str) -> Result<Table, ZoneError> {
+		let cursor = Cursor::new(bytes);
+		let first = counts(&mut cursor);
+		if first is Err {
+			return Result<Table, ZoneError>::Err(first.error());
+		}
+		let header = first.unwrap();
+		if header.version == 0 {
+			return block(&mut cursor, &header, false);
+		}
+		let skipped = block_size(&header, 4);
+		if skipped > cursor.rest.len.into_u64() {
+			return Result<Table, ZoneError>::Err(ZoneError::TRUNCATED);
+		}
+		cursor.skip(skipped.into_usize_trunc());
+		let second = counts(&mut cursor);
+		if second is Err {
+			return Result<Table, ZoneError>::Err(second.error());
+		}
+		let wide = second.unwrap();
+		if wide.version != header.version {
+			return Result<Table, ZoneError>::Err(ZoneError::MAGIC);
+		}
+		let table = block(&mut cursor, &wide, true);
+		if table is Err {
+			return table;
+		}
+		let rule = footer(cursor.rest);
+		if rule is Err {
+			return Result<Table, ZoneError>::Err(rule.error());
+		}
+		let found = table.unwrap();
+		found.rule = rule.unwrap();
+		Result<Table, ZoneError>::Ok(found)
+	}
+
+	fn fixed(info: ZoneInfo) -> Table {
+		Table {
+			times: Vec<i64>::new(),
+			kinds: Vec<u8>::new(),
+			types: Vec<ZoneInfo>::new().with(info),
+			rule: Option<Posix>::None(),
+		}
+	}
+
+	fn ruled(rule: Posix) -> Table {
+		Table {
+			times: Vec<i64>::new(),
+			kinds: Vec<u8>::new(),
+			types: Vec<ZoneInfo>::new().with(rule.standard),
+			rule: Option<Posix>::Some(rule),
+		}
+	}
+
+	method& first() -> ZoneInfo {
+		let found = self.types.try_index(0);
+		if found is Some {
+			return *found.unwrap();
+		}
+		ZoneInfo {
+			offset: Offset::utc(),
+			dst: false,
+			abbreviation: Abbreviation::of_offset(Offset::utc()),
+		}
+	}
+
+	method& after(seconds: i64) -> usize ensures result <= self.times.len {
+		let low: usize = 0;
+		let high = self.times.len;
+		fact inside = low <= high && high <= self.times.len;
+		while low < high {
+			let middle = low + (high - low) / 2;
+			if self.times[middle] <= seconds {
+				low = middle + 1;
+			} else {
+				high = middle;
+			}
+		}
+		low
+	}
+
+	method& offsets_between(from: i64, to: i64, into: &mut Vec<Offset>) {
+		for at in self.after(from)..self.after(to) {
+			let kind = self.kinds.try_index(at);
+			if kind is Some {
+				let found = self.types.try_index(kind.unwrap().into_usize());
+				if found is Some {
+					add_offset(into, found.unwrap().offset);
+				}
+			}
+		}
+		if self.rule is Some {
+			let rule = self.rule.get();
+			add_offset(into, rule.standard.offset);
+			if rule.daylight is Some {
+				add_offset(into, rule.daylight.get().info.offset);
+			}
+		}
+	}
+
+	method& info_at(seconds: i64) -> ZoneInfo {
+		let passed = self.after(seconds);
+		if passed == self.times.len && self.rule is Some {
+			return self.rule.get().info_at(seconds);
+		}
+		if passed == 0 {
+			return self.first();
+		}
+		let kind = self.kinds.try_index(passed - 1);
+		if kind is None {
+			return self.first();
+		}
+		let found = self.types.try_index(kind.unwrap().into_usize());
+		if found is None {
+			return self.first();
+		}
+		*found.unwrap()
+	}
+}

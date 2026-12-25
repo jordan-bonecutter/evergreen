@@ -5,6 +5,7 @@ use std::image::image::Image;
 use std::ui::image::colour;
 use std::ui::native::atlas::Atlas;
 use std::ui::native::batch::Batch;
+use std::ui::native::masks::Masks;
 use std::ui::native::rect::Rect;
 use std::ui::native::texel::Texel;
 use std::ui::native::texture::Texture;
@@ -28,6 +29,8 @@ fn render(target: &mut Image, batch: &Batch, atlas: &Atlas, pictures: &Vec<Pictu
 					draw.texture,
 					atlas,
 					pictures,
+					batch,
+					draw.masks,
 				);
 			}
 		}
@@ -75,6 +78,8 @@ fn fill(
 	texture: Texture,
 	atlas: &Atlas,
 	pictures: &Vec<Picture>,
+	batch: &Batch,
+	masks: Masks,
 ) {
 	let area = edge(&a, &b, c.x, c.y);
 	if area == 0.0 {
@@ -154,10 +159,27 @@ fn fill(
 				let source = colour
 					.times(sample(texture, u, v, atlas, pictures))
 					.times(Texel::grey(coverage));
+				if masks.count > 0 {
+					source = source.times(Texel::grey(masked(batch, masks, middle_x, middle_y)));
+				}
 				blend(target, x, y, source);
 			}
 		}
 	}
+}
+
+fn masked(batch: &Batch, masks: Masks, x: f32, y: f32) -> f32 {
+	let alpha: f32 = 1.0;
+	for at in masks.from..masks.from + masks.count {
+		let index = batch.sets.try_index(at);
+		if index is Some {
+			let mask = batch.masks.try_index(*index.unwrap());
+			if mask is Some {
+				alpha = alpha * mask.unwrap().alpha(x, y, &batch.stops);
+			}
+		}
+	}
+	alpha
 }
 
 fn distance(x: f32, y: f32, half_width: f32, half_height: f32, radius: f32) -> f32 {

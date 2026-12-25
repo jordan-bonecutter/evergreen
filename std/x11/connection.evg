@@ -1,0 +1,263 @@
+use platform::sockets::recvfrom;
+use platform::system::variable;
+use std::fs::read_file;
+use std::net::local::connect;
+use std::net::socket::Socket;
+use std::result::Result;
+use std::x11::address::Address;
+use std::x11::cookie::COOKIE_NAME;
+use std::x11::cookie::Cookie;
+use std::x11::event::Event;
+use std::x11::inbox::Inbox;
+use std::x11::reply::Reply;
+use std::x11::request::Request;
+use std::x11::setup::HEAD;
+use std::x11::setup::Setup;
+use std::x11::setup::parse;
+use std::x11::wire::card16;
+
+const ROOM = 4096;
+const WAITING = 0;
+const NOW = 0x40;
+const WOULD_BLOCK = -11;
+const LITTLE: u8 = 0x6c;
+
+type Connection = struct {
+	socket: Socket;
+	setup: Setup;
+	inbox: Inbox;
+	queued: Vec<Event>;
+	sent: u16;
+	made: u32;
+	completion: u8;
+};
+
+fn cookie(address: &Address) -> Option<Cookie> {
+	let named = variable("XAUTHORITY");
+	let home = variable("HOME");
+	let path = if named is Some {
+		named.unwrap().into_string()
+	} else if home is Some {
+		"{home.unwrap()}/.Xauthority".into_string()
+	} else {
+		return Option<Cookie>::None();
+	};
+	let file = read_file(path.as_str());
+	if file is None {
+		return Option<Cookie>::None();
+	}
+	let host = read_file("/proc/sys/kernel/hostname").or(String::new());
+	Cookie::find(file.unwrap().as_str(), host.as_str().trim(), address.number.as_str())
+}
+
+fn greeting(cookie: &Option<Cookie>) -> String {
+	let name = if cookie is Some { COOKIE_NAME } else { "" };
+	let data = if cookie is Some { cookie.get().data.as_str() } else { "" };
+	Request { bytes: String::new() }
+		.card8(LITTLE)
+		.card8(0)
+		.card16(11)
+		.card16(0)
+		.card16(name.len.into_u16_trunc())
+		.card16(data.len.into_u16_trunc())
+		.card16(0)
+		.text(name)
+		.text(data).bytes
+}
+
+fn written(socket: &Socket, bytes: str) -> Result<(), String> {
+	let rest = bytes;
+	while rest.len > 0 {
+		let count = socket.send(rest);
+		if count is Err {
+			return Result<(), String>::Err(
+				"cannot write to the X server: {count.error()}".into_string()
+			);
+		}
+		let done = count.unwrap();
+		if done == 0 || done > rest.len {
+			return Result<(), String>::Err("the X server stopped reading".into_string());
+		}
+		rest = rest.after(done);
+	}
+	Result<(), String>::Ok(())
+}
+
+impl Connection {
+	fn open() -> Result<Connection, String> {
+		let display = variable("DISPLAY");
+		if display is None {
+			return Result<Connection, String>::Err("DISPLAY is not set".into_string());
+		}
+		let found = Address::parse(display.unwrap());
+		if found is None {
+			return Result<Connection, String>::Err(
+				"DISPLAY {display.unwrap()} names no local X server".into_string()
+			);
+		}
+		let address = found.unwrap();
+		let opened = connect(address.path.as_str());
+		if opened is Err {
+			return Result<Connection, String>::Err(
+				"cannot reach the X server at {address.path}: {opened.error()}".into_string()
+			);
+		}
+		let socket = opened.unwrap();
+		let hello = written(&socket, greeting(&cookie(&address)).as_str());
+		if hello is Err {
+			return Result<Connection, String>::Err(hello.error());
+		}
+		let inbox = Inbox::new();
+		let length: usize = HEAD;
+		while inbox.waiting().len < length {
+			let read = Self::read(&socket, &mut inbox, WAITING);
+			if read is Err {
+				return Result<Connection, String>::Err(read.error());
+			}
+			let head = inbox.waiting();
+			if head.len >= HEAD {
+				length = HEAD + 4 * card16(head, 6).into_usize();
+			}
+		}
+		let answer = inbox.waiting().try_slice(0, length).or("");
+		let setup = parse(answer, address.screen);
+		if setup is Err {
+			return Result<Connection, String>::Err(setup.error());
+		}
+		inbox.consume(length);
+		Result<Connection, String>::Ok(Self {
+			socket: socket,
+			setup: setup.unwrap(),
+			inbox: inbox,
+			queued: Vec<Event>::new(),
+			sent: 0,
+			made: 0,
+			completion: 0,
+		})
+	}
+
+	fn read(socket: &Socket, inbox: &mut Inbox, flags: isize) -> Result<bool, String> {
+		let buffer: array(u8, 4096) = [0; 4096];
+		let count = recvfrom(
+			socket.descriptor,
+			&mut buffer[0..ROOM] as &mut array_head(u8),
+			ROOM,
+			flags,
+			0,
+			0,
+		);
+		if count == WOULD_BLOCK {
+			return Result<bool, String>::Ok(false);
+		}
+		if count <= 0 || count.into_usize() > ROOM {
+			return Result<bool, String>::Err("the X server closed the connection".into_string());
+		}
+		let got = count.into_usize();
+		inbox.push(str { data: &buffer[0..got], len: got });
+		Result<bool, String>::Ok(true)
+	}
+
+	method& descriptor() -> isize {
+		self.socket.descriptor
+	}
+
+	mut method& id() -> u32 {
+		let mask = self.setup.mask;
+		let step = mask & (!mask + 1);
+		self.made += 1;
+		self.setup.base | (self.made * step & mask)
+	}
+
+	mut method& send(request: Request) -> Result<u16, String> {
+		let sealed = request.sealed(self.setup.longest);
+		if sealed is None {
+			return Result<u16, String>::Err(
+				"a request longer than the X server takes".into_string()
+			);
+		}
+		let done = written(&self.socket, sealed.unwrap().as_str());
+		if done is Err {
+			return Result<u16, String>::Err(done.error());
+		}
+		self.sent = self.sent + 1;
+		Result<u16, String>::Ok(self.sent)
+	}
+
+	mut method& ask(request: Request) -> Result<Reply, String> {
+		let sent = self.send(request);
+		if sent is Err {
+			return Result<Reply, String>::Err(sent.error());
+		}
+		let sequence = sent.unwrap();
+		let answer = Option<Result<Reply, String>>::None();
+		while answer is None {
+			answer = self.awaited(sequence);
+		}
+		answer.unwrap()
+	}
+
+	mut method& awaited(sequence: u16) -> Option<Result<Reply, String>> {
+		let next = self.inbox.next(self.completion);
+		if next is Err {
+			return Option<Result<Reply, String>>::Some(Result<Reply, String>::Err(next.error()));
+		}
+		let found = next.unwrap();
+		if found is None {
+			let read = Self::read(&self.socket, &mut self.inbox, WAITING);
+			if read is Err {
+				return Option<Result<Reply, String>>::Some(
+					Result<Reply, String>::Err(read.error())
+				);
+			}
+			return Option<Result<Reply, String>>::None();
+		}
+		let event = found.unwrap();
+		if event is Answered && (&event as Answered).sequence == sequence {
+			return Option<Result<Reply, String>>::Some(
+				Result<Reply, String>::Ok(event as Answered)
+			);
+		}
+		if event is Failed && (&event as Failed).sequence == sequence {
+			let failure = event as Failed;
+			return Option<Result<Reply, String>>::Some(
+				Result<Reply, String>::Err(
+					"the X server refused request {failure.major}: error {failure.code}".into_string()
+				)
+			);
+		}
+		self.queued.push(event);
+		Option<Result<Reply, String>>::None()
+	}
+
+	mut method& refused(sequence: u16) -> bool {
+		let found = Option<usize>::None();
+		for at in 0..self.queued.len {
+			if self.queued[at] is Failed && (&self.queued[at] as Failed).sequence == sequence {
+				found = Option<usize>::Some(at);
+			}
+		}
+		if found is None {
+			return false;
+		}
+		self.queued.remove(found.unwrap());
+		true
+	}
+
+	mut method& event() -> Result<Option<Event>, String> {
+		if self.queued.len > 0 {
+			return Result<Option<Event>, String>::Ok(Option<Event>::Some(self.queued.remove(0)));
+		}
+		let next = self.inbox.next(self.completion);
+		while next is Ok && next.get() is None {
+			let read = Self::read(&self.socket, &mut self.inbox, NOW);
+			if read is Err {
+				return Result<Option<Event>, String>::Err(read.error());
+			}
+			if !read.unwrap() {
+				return next;
+			}
+			next = self.inbox.next(self.completion);
+		}
+		next
+	}
+}

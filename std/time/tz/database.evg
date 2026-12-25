@@ -1,0 +1,169 @@
+use platform::zone::SOURCE;
+use std::fs::read_file;
+use std::map::HashMap;
+use std::result::Result;
+use std::static_str::StaticStr;
+use std::time::tz::bundled::tzdata;
+use std::time::tz::name::is_valid_name;
+use std::time::tz::packed::Packed;
+use std::time::tz::source::ANDROID_PACKED;
+use std::time::tz::source::BROWSER_ZONE;
+use std::time::tz::source::NO_SYSTEM_ZONE;
+use std::time::tz::source::ZONEINFO_FILES;
+use std::time::tz::time_zone::TimeZone;
+use std::time::tz::zone_error::ZoneError;
+
+const ANDROID_FILES: array(str, 2) = [
+	"/apex/com.android.tzdata/current/etc/tz/tzdata",
+	"/system/usr/share/zoneinfo/tzdata",
+];
+
+type Database = struct {
+	directories: Vec<String>;
+	packed_paths: Vec<String>;
+	packed: Option<String>;
+	bundled: Option<StaticStr>;
+	cache: HashMap(String, TimeZone);
+};
+
+fn text(from: str) -> String {
+	let copy = String::new();
+	copy.push_str(from);
+	copy
+}
+
+fn found_in(packed: str, name: str) -> Result<TimeZone, ZoneError> {
+	let parsed = Packed::parse(packed);
+	if parsed is Err {
+		return Result<TimeZone, ZoneError>::Err(parsed.error());
+	}
+	let zone = parsed.unwrap().find(name);
+	if zone is Err {
+		return Result<TimeZone, ZoneError>::Err(zone.error());
+	}
+	TimeZone::tzif(Option<str>::Some(name), zone.unwrap())
+}
+
+fn worse(kept: ZoneError, found: ZoneError) -> ZoneError {
+	if kept == ZoneError::MISSING { found } else { kept }
+}
+
+impl Database {
+	fn of(
+		directories: Vec<String>,
+		packed_paths: Vec<String>,
+		packed: Option<String>,
+		bundled: Option<StaticStr>,
+	) -> Database {
+		Database {
+			directories: directories,
+			packed_paths: packed_paths,
+			packed: packed,
+			bundled: bundled,
+			cache: HashMap(String, TimeZone)::new(),
+		}
+	}
+
+	fn system() -> Database {
+		let directories = Vec<String>::new();
+		let packed_paths = Vec<String>::new();
+		let bundled = Option<StaticStr>::None();
+		if SOURCE == ZONEINFO_FILES {
+			let chosen = platform::system::variable("TZDIR");
+			if chosen is Some && chosen.unwrap().len != 0 {
+				directories.push(text(chosen.unwrap()));
+			}
+			directories.push(text("/usr/share/zoneinfo"));
+			directories.push(text("/etc/zoneinfo"));
+		}
+		if SOURCE == ANDROID_PACKED {
+			let files = ANDROID_FILES;
+			for at in 0..2 {
+				packed_paths.push(text(files[at]));
+			}
+		}
+		if SOURCE == BROWSER_ZONE || SOURCE == NO_SYSTEM_ZONE {
+			bundled = Option<StaticStr>::Some(tzdata());
+		}
+		Database::of(directories, packed_paths, Option<String>::None(), bundled)
+	}
+
+	fn bundled() -> Database {
+		Database::of(
+			Vec<String>::new(),
+			Vec<String>::new(),
+			Option<String>::None(),
+			Option<StaticStr>::Some(tzdata()),
+		)
+	}
+
+	fn packed(bytes: String) -> Database {
+		Database::of(
+			Vec<String>::new(),
+			Vec<String>::new(),
+			Option<String>::Some(bytes),
+			Option<StaticStr>::None(),
+		)
+	}
+
+	mut method& load_packed() {
+		if SOURCE == ZONEINFO_FILES || SOURCE == ANDROID_PACKED {
+			if self.packed is None {
+				for path in self.packed_paths.iter() {
+					if self.packed is None {
+						self.packed = read_file(path.as_str());
+					}
+				}
+			}
+		}
+		self.packed_paths.clear();
+	}
+
+	mut method& uncached(name: str) -> Result<TimeZone, ZoneError> {
+		let error = ZoneError::MISSING;
+		if SOURCE == ZONEINFO_FILES || SOURCE == ANDROID_PACKED {
+			for directory in self.directories.iter() {
+				let read = read_file("{directory}/{name}".as_str());
+				if read is Some {
+					let found = TimeZone::tzif(Option<str>::Some(name), read.unwrap().as_str());
+					if found is Ok {
+						return found;
+					}
+					error = worse(error, found.error());
+				}
+			}
+		}
+		self.load_packed();
+		if self.packed is Some {
+			let found = found_in(self.packed.get().as_str(), name);
+			if found is Ok {
+				return found;
+			}
+			error = worse(error, found.error());
+		}
+		if self.bundled is Some {
+			let found = found_in(self.bundled.get().as_str(), name);
+			if found is Ok {
+				return found;
+			}
+			error = worse(error, found.error());
+		}
+		Result<TimeZone, ZoneError>::Err(error)
+	}
+
+	mut method& get(name: str) -> Result<TimeZone, ZoneError> {
+		if !is_valid_name(name) {
+			return Result<TimeZone, ZoneError>::Err(ZoneError::NAME);
+		}
+		let key = text(name);
+		let cached = self.cache.get(&key);
+		if cached is Some {
+			return Result<TimeZone, ZoneError>::Ok(cached.unwrap().copy());
+		}
+		let found = self.uncached(name);
+		if found is Ok {
+			self.cache.insert(key, found.get().copy());
+		}
+		found
+	}
+}

@@ -1,0 +1,49 @@
+use std::x11::cursor::Cursor;
+
+const LOCAL = 256;
+const WILD = 65535;
+const COOKIE_NAME = "MIT-MAGIC-COOKIE-1";
+
+type Cookie = struct {
+	data: String;
+};
+
+fn big16(bytes: str) -> usize where bytes.len == 2 {
+	(bytes.data[0].into_usize()) << 8 | bytes.data[1].into_usize()
+}
+
+fn counted(cursor: &mut Cursor) -> Option<str> {
+	let length = cursor.take(2);
+	if length is None {
+		return Option<str>::None();
+	}
+	cursor.take(big16(length.unwrap()))
+}
+
+impl Cookie {
+	fn find(file: str, host: str, number: str) -> Option<Cookie> {
+		let cursor = Cursor { rest: file };
+		while cursor.rest.len > 0 {
+			let family = cursor.take(2);
+			let address = counted(&mut cursor);
+			let display = counted(&mut cursor);
+			let name = counted(&mut cursor);
+			let data = counted(&mut cursor);
+			if family is None
+				|| address is None
+				|| display is None
+				|| name is None
+				|| data is None
+			{
+				return Option<Cookie>::None();
+			}
+			let kind = big16(family.unwrap());
+			let here = kind == WILD || kind == LOCAL && address.unwrap() == host;
+			let shown = display.unwrap();
+			if here && (shown.len == 0 || shown == number) && name.unwrap() == COOKIE_NAME {
+				return Option<Cookie>::Some(Cookie { data: data.unwrap().into_string() });
+			}
+		}
+		Option<Cookie>::None()
+	}
+}

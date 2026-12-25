@@ -1,0 +1,121 @@
+use std::font::floor::clamp;
+use std::ui::axis::Axis;
+use std::ui::edges::Edges;
+use std::ui::mask::MOST_STOPS;
+use std::ui::mask::Mask;
+use std::ui::native::rect::Rect;
+use std::ui::stop::Stop;
+
+const NARROWEST: f32 = 0.001;
+
+type MaskBox = struct {
+	rect: Rect;
+	edges: Edges;
+	ramp: Option<Axis>;
+	first: usize;
+	count: usize;
+};
+
+fn edged(distance: f32, width: f32) -> f32 {
+	if width > 0.0 { clamp(distance / width, 0.0, 1.0) } else { 1.0 }
+}
+
+fn ramped(stops: &Vec<Stop>, first: usize, count: usize, t: f32) -> f32 {
+	let found = stops.try_index(first);
+	if found is None {
+		return 1.0;
+	}
+	let last = *found.unwrap();
+	let alpha = last.alpha;
+	for at in first + 1..first + count {
+		let next = stops.try_index(at);
+		if next is None {
+			return clamp(alpha, 0.0, 1.0);
+		}
+		let stop = *next.unwrap();
+		let span = stop.at - last.at;
+		let along = if span > 0.0 {
+			clamp((t - last.at) / span, 0.0, 1.0)
+		} else if t < stop.at {
+			0.0
+		} else {
+			1.0
+		};
+		alpha = alpha + (stop.alpha - last.alpha) * along;
+		last = stop;
+	}
+	clamp(alpha, 0.0, 1.0)
+}
+
+impl MaskBox {
+	fn of(mask: &Mask, rect: Rect, stops: &mut Vec<Stop>) -> Self {
+		let first = stops.len;
+		match mask {
+			Fade(edges) => Self {
+				rect: rect,
+				edges: *edges,
+				ramp: Option<Axis>::None(),
+				first: first,
+				count: 0,
+			},
+			Linear(ramp) => {
+				let last = Stop { at: 0.0, alpha: 1.0 };
+				for at in 0..MOST_STOPS {
+					let stop = ramp.stops.try_index(at);
+					if stop is Some {
+						last = *stop.unwrap();
+					}
+					stops.push(last);
+				}
+				Self {
+					rect: rect,
+					edges: Edges::all(0.0),
+					ramp: Option<Axis>::Some(ramp.axis),
+					first: first,
+					count: MOST_STOPS,
+				}
+			}
+		}
+	}
+
+	method& scaled(by: f32) -> MaskBox {
+		MaskBox {
+			rect: self.rect.snapped(by),
+			edges: Edges {
+				top: self.edges.top * by,
+				right: self.edges.right * by,
+				bottom: self.edges.bottom * by,
+				left: self.edges.left * by,
+			},
+			ramp: self.ramp,
+			first: self.first,
+			count: self.count,
+		}
+	}
+
+	method& kind() -> f32 {
+		match self.ramp {
+			None => 0.0,
+			Some(axis) => if axis is Row { 1.0 } else { 2.0 },
+		}
+	}
+
+	method& alpha(x: f32, y: f32, stops: &Vec<Stop>) -> f32 {
+		let across = x - self.rect.x;
+		let down = y - self.rect.y;
+		match self.ramp {
+			None => edged(down, self.edges.top)
+				.min(edged(self.rect.width - across, self.edges.right))
+				.min(edged(self.rect.height - down, self.edges.bottom))
+				.min(edged(across, self.edges.left)),
+			Some(axis) => {
+				let t = if axis is Row {
+					across / self.rect.width.max(NARROWEST)
+				} else {
+					down / self.rect.height.max(NARROWEST)
+				};
+				ramped(stops, self.first, self.count, t)
+			}
+		}
+	}
+}

@@ -1,0 +1,47 @@
+use std::wayland::arguments::Arguments;
+use std::wayland::connection::Connection;
+use std::wayland::keyboard::Keyboard;
+use std::wayland::message::Message;
+use std::wayland::pointer::Pointer;
+use std::wayland::reader::Reader;
+use std::wayland::seat_event::SeatEvent;
+use std::wayland::touch::Touch;
+
+const POINTER: u32 = 1;
+const KEYBOARD: u32 = 2;
+const TOUCH: u32 = 4;
+
+type Seat = struct {
+	id: u32;
+};
+
+impl Seat {
+	method& get_pointer(wire: &mut Connection) -> Pointer {
+		let pointer = Pointer { id: wire.new_id() };
+		wire.send(self.id, 0, Arguments::new().uint(pointer.id));
+		pointer
+	}
+
+	method& get_keyboard(wire: &mut Connection) -> Keyboard {
+		let keyboard = Keyboard { id: wire.new_id() };
+		wire.send(self.id, 1, Arguments::new().uint(keyboard.id));
+		keyboard
+	}
+
+	method& get_touch(wire: &mut Connection) -> Touch {
+		let touch = Touch { id: wire.new_id() };
+		wire.send(self.id, 2, Arguments::new().uint(touch.id));
+		touch
+	}
+
+	fn event(message: &Message) -> Option<SeatEvent> {
+		if message.opcode == 0 {
+			return Reader::of(message)
+				.uint()
+				.map(fn(capabilities: u32) -> SeatEvent {
+					SeatEvent::Capabilities(capabilities)
+				});
+		}
+		Option<SeatEvent>::Some(SeatEvent::Ignored())
+	}
+}

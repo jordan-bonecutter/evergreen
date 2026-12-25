@@ -28,7 +28,6 @@ fn argument(index: usize) -> Option(str) {
 	Option(str)::Some(all.data[index].text())
 }
 
-
 fn environment() -> Slice<Ended> by {trustme} {
 	let words = stack_start() as &const array_head(usize);
 	let start = words[0] + 2;
@@ -195,3 +194,30 @@ fn exit(code: isize) -> never
 fn random(buffer: &mut array_head(u8, n: ideal count), count: usize) -> isize {
 	getrandom(buffer, count, 0)
 }
+
+fn raw_memfd_create(name: usize, flags: isize) -> isize
+	= register_op(system_call(279), operands: [X0, X1], result: X0);
+
+fn memfd_create(name: &const array_head(u8, n: ideal len), len: usize, flags: isize) -> isize
+	where 1 <= len && name[len - 1] == 0
+	by {trustme}
+{
+	raw_memfd_create(name as usize, flags)
+}
+
+fn ftruncate(fd: isize, length: isize) -> isize
+	by {trustme}
+	= register_op(system_call(46), operands: [X0, X1], result: X0);
+
+fn add_seals(fd: isize, seals: isize) -> isize
+	by {trustme}
+	= register_op(
+		mov_ri(X1, 1033) ++ system_call(25),
+		operands: [X0, X2],
+		result: X0,
+		clobbers: [X1],
+	);
+
+fn munmap(address: usize, length: usize) -> isize
+	by {trustme}
+	= register_op(system_call(215), operands: [X0, X1], result: X0);

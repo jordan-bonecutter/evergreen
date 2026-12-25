@@ -1,0 +1,130 @@
+use std::async::epoll::Epoll;
+use std::async::reactor::Reactor;
+use std::call_once::CallOnce;
+use std::font::floor::floor;
+use std::font::font::Font;
+use std::fs::read_file;
+use std::result::Result;
+use std::time::instant::Instant;
+use std::ui::app::App;
+use std::ui::native::faces::Faces;
+use std::ui::native::loaded::Loaded;
+use std::ui::native::stage::Stage;
+use std::ui::x11::session::Session;
+use std::x11::connection::Connection;
+use std::x11::keymap::keycodes;
+use std::x11::request::Request;
+use std::x11::screen::Screen;
+use std::x11::shm::Shm;
+use std::x11::shm::extension;
+use std::x11::window::Window;
+
+const WIDTH: f32 = 800.0;
+const HEIGHT: f32 = 600.0;
+const GET_KEYBOARD_MAPPING: u8 = 101;
+const Q: u32 = 0x71;
+const INCH_MM: f32 = 25.4;
+const PLAIN_DPI: f32 = 96.0;
+
+fn font() -> Option<Font> {
+	let paths = Vec<str>::new()
+		.with("/usr/share/fonts/liberation/LiberationSans-Regular.ttf")
+		.with("/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf")
+		.with("/usr/share/fonts/TTF/DejaVuSans.ttf")
+		.with("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")
+		.with("/usr/share/fonts/noto/NotoSans-Regular.ttf")
+		.with("/usr/share/fonts/Adwaita/AdwaitaSans-Regular.ttf");
+	for path in paths.iter() {
+		let file = read_file(*path);
+		if file is Some {
+			let parsed = Font::parse(file.unwrap());
+			if parsed is Some {
+				return parsed;
+			}
+		}
+	}
+	Option<Font>::None()
+}
+
+fn scale(screen: &Screen) -> f32 {
+	if screen.width_mm == 0 || screen.width == 0 {
+		return 1.0;
+	}
+	let dpi = screen.width.into_f32() * INCH_MM / screen.width_mm.into_f32();
+	(floor(dpi / PLAIN_DPI * 4.0 + 0.5) / 4.0).max(1.0).min(4.0)
+}
+
+fn quits(connection: &mut Connection) -> Vec<u8> {
+	let first = connection.setup.first_key;
+	let last = connection.setup.last_key;
+	if last < first {
+		return Vec<u8>::new();
+	}
+	let asked = connection.ask(
+		Request::new(GET_KEYBOARD_MAPPING, 0).card8(first).card8(last - first + 1).card16(0)
+	);
+	if asked is Err {
+		return Vec<u8>::new();
+	}
+	keycodes(asked.unwrap().bytes.as_str(), first, Q)
+}
+
+fn run<M: Copy, A: App<M>, F: CallOnce<(), A>>(title: str, start: F) -> Result<(), String> {
+	let opened = Connection::open();
+	if opened is Err {
+		return Result<(), String>::Err(opened.error());
+	}
+	let connection = opened.unwrap();
+	let face = font();
+	if face is None {
+		return Result<(), String>::Err("no font: none of the usual TrueType paths parses");
+	}
+	let scaled = scale(&connection.setup.screen);
+	let width = (WIDTH * scaled).into_usize_trunc();
+	let height = (HEIGHT * scaled).into_usize_trunc();
+	let made = Window::open(
+		&mut connection,
+		title,
+		width.into_u16_trunc(),
+		height.into_u16_trunc(),
+	);
+	if made is Err {
+		return Result<(), String>::Err(made.error());
+	}
+	let shared = extension(&mut connection);
+	let shm = Option<Shm>::None();
+	if shared is Some {
+		let (opcode, first_event) = shared.unwrap();
+		connection.completion = first_event;
+		shm = Shm::open(&mut connection, opcode, width * height * 4);
+	}
+	if shm is None {
+		print("no MIT-SHM: sending pixels with PutImage\n");
+	}
+	let keys = quits(&mut connection);
+	let reactor = Epoll::new();
+	if reactor is Err {
+		return Result<(), String>::Err("cannot wait for the X server: {reactor.error()}");
+	}
+	let epoll = reactor.unwrap();
+	epoll.watch(connection.descriptor(), 0);
+	let stage = Stage<M, A>::new(start(), Faces::new(face.unwrap(), Vec<Loaded>::new()));
+	let session = Session<M, A>::new(stage, connection, made.unwrap(), keys, scaled, width, height);
+	session.shm = shm;
+	let woken = Vec<usize>::new();
+	while session.open {
+		let heard = session.heard();
+		if heard is Err {
+			return heard;
+		}
+		let ticked = session.tick(Instant::now());
+		if ticked is Err {
+			return ticked;
+		}
+		if session.open {
+			epoll.wait(session.patience(Instant::now()), &mut woken);
+			woken.clear();
+		}
+	}
+	Result<(), String>::Ok(())
+}

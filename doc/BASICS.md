@@ -1247,7 +1247,9 @@ formatting once did.
 | `std::result` | `Result<T, E>`, a pattern of `Ok(T)` and `Err(E)` (`outcome is Ok`, `match`): `unwrap()` where `self is Ok` is proven, `get()` (a `&T` to the payload, writable when the `Result` is) where it is, `error()` where it is not, `expect(message)`, `or_panic()`, `or`, `map(f)`, `map_error(f)`, `and_then(f)`, `or_else(f)`, `or_with(f)`, `to_option()`; each `f` is a `CallOnce` and the member is the `if` it stands for, with no call left. The payloads may own memory and differ in size |
 | `std::read`, `std::write` | traits: `Read::read(into, room)` fills bytes that are already there, `Write::write(bytes)`, `write_all` |
 | `std::buf_reader`, `std::buf_writer` | `BufReader<R>`, or `BufReader<R, A>`: `fill`, `buffered`, `consume`, `read_byte`, `read_until`. `BufWriter<W>`, or `BufWriter<W, A>`: `write`, `flush` |
-| `std::net` | x86_64-linux only. `ipv4::Ipv4`, `socket_addr::SocketAddr` (`parse`), `tcp_listener::TcpListener` (`bind`, `accept`, `local_addr`), `tcp_stream::TcpStream` (`connect`, `Read`, `Write`, `stop_writing`). A socket closes when dropped |
+| `std::net` | x86_64-linux only. `ipv4::Ipv4`, `socket_addr::SocketAddr` (`parse`), `tcp_listener::TcpListener` (`bind`, `accept`, `local_addr`), `tcp_stream::TcpStream` (`connect`, `Read`, `Write`, `stop_writing`). A socket closes when dropped. `local::connect(path)`, `receive_with_descriptors`, `send_with_descriptors` (a Unix socket, descriptors passed beside the bytes) |
+| `std::shared_memory` | Linux only. `SharedMemory::new(len)`: `len` zero bytes (an error for 0) in a sealed memfd mapped for writing, `bytes` (an `owned(array_head(u8))` of `len`) and `descriptor` to pass to another process; unmapped and closed when dropped |
+| `std::wayland` | Linux only. The Wayland wire protocol over the socket, no libwayland: `connection::Connection` (`open()` from `WAYLAND_DISPLAY`, `new_id`, `send`, `pass` with a descriptor, `flush`, `fill`, `next`), `inbox::Inbox` (a byte stream into `Message`s, a lying size refused), `reader::Reader` (`uint`, `int`, `fixed`, `string`, `array`, each an `Option`), and one type per interface used (`Display`, `Registry`, `Compositor`, `Surface`, `Shm`, `ShmPool`, `Buffer`, `WmBase`, `XdgSurface`, `Toplevel`, `Seat`, `Pointer`, `Keyboard`, `Touch`, `Output`, `CursorShapes`, `Decorations`): requests are methods, `X::event(message)` decodes, `None` when malformed. Errors are `WaylandError` |
 | `std::json` | `parser::parse(text)`: a `Result<Value, JsonError>` (RFC 8259, UTF-8 checked, nesting at most 64 deep, `parse_within(text, depth)` for another limit); never panics. `value::Value` is a pattern of `Null`, `Bool`, `Number` (its text, so `as_u64`, `as_i64` and `as_f64` read it exactly), `Text`, `List`, `Object`: `get(name)`, `at(i)`, `read_text(name)`, `read_u64`, `read_i64`, `read_f64`, `read_bool` (a `ShapeError` naming the member), and `Value::object().with(name, value)` to build; `"{value}"` writes it. Traits `FromJson` and `ToJson` |
 | `std::url` | `url::Url::parse`, `query::Query` (`parse`, `get`), `escape::escape`, `unescape` |
 | `std::http` | no I/O: `Request`, `Response`, `Headers`, `RequestParser` and `ResponseParser` (`feed(bytes)` returns how many it used, `needs_more`, `end`, `finish`), `Limits`. Over any `Read + Write`: `exchange::send`, `serve_connection` with a `Handler`. Over TCP: `server::serve(listener, handler, limits)`, `client::get(url)`, `post(url, kind, body)` |
@@ -1259,7 +1261,8 @@ formatting once did.
 | `std::random` | `fill_random(bytes, count)`: random bytes from the system (`getrandom`, `random_get`); false when it has none |
 | `std::uuid` | `Uuid`: 16 bytes. `parse` (an `Option`; the 8-4-4-4-12 text only), `"{id}"`, `text` (an `array(u8, 36)`), `version`, `variant`, `v4()`, `v7(unix_milliseconds)`, both an `Option`, and `v4_from(random)`, `v7_from(unix_milliseconds, random)`, `unix_milliseconds`, `==`, `<`, `hash` |
 | `std::regex` | `Regex::compile(pattern)`: RE2 syntax on bytes, matched in time linear in the text (Pike VM, leftmost-first). Gives a `Result<Regex, Error>` (`"{error}"` names the fault and its byte). `is_match`, `find` (a `Span`, `span.of(text)`), `captures` (`get(group)`, an `Option(Span)`), `matches` (`for` every match). Literals, `.`, `[a-z]`, `[^…]`, `[[:alpha:]]`, `\d \w \s` and capitals, `\xHH`, `^ $ \A \z \b \B`, `\|`, `( )`, `(?: )`, `* + ? {n} {n,} {n,m}` and lazy `?`. At most 15 groups and 2048 instructions. No Unicode classes, flags or named groups; `.` and classes match one byte, `\xHH` is a byte |
-| `std::ui` | `app::App<M>` (`update(message, event)`, `view() -> Node<M>`), `node::Node<M>`, `style::Style`, `event::Event`; wasm32-web only: `app::run(app)`, `fetch::fetch(path)`, `web::run::run_working(app, font, faces)` for an app that is also a `web::outside::Outside<W>`: each `work()` future runs on the page's `web::browser::Browser` reactor and its result reaches `update`. `std::ui::native`: `Layout`, `DisplayList`, `Batch`, `Glyphs`, `software::render`, the GLES2 shaders, `stage::Stage` (an app and its frame, rebuilt only when changed). Android activity only: `gles::renderer::Renderer`, `android::run::run(start)`. iOS only: `ios::run::run(start)`. See `doc/UI.md` |
+| `std::ui` | `app::App<M>` (`update(message, event)`, `view() -> Node<M>`), `node::Node<M>`, `style::Style`, `event::Event`; wasm32-web only: `app::run(app)`, `fetch::fetch(path)`, `web::run::run_working(app, font, faces)` for an app that is also a `web::outside::Outside<W>`: each `work()` future runs on the page's `web::browser::Browser` reactor and its result reaches `update`. `std::ui::native`: `Layout`, `DisplayList`, `Batch`, `Glyphs`, `software::render`, the GLES2 shaders, `stage::Stage` (an app and its frame, rebuilt only when changed). Android activity only: `gles::renderer::Renderer`, `android::run::run(start)`. iOS only: `ios::run::run(start)`. x86_64-linux under X11: `x11::run::run(title, start)`, a `Result`. Linux under Wayland: `wayland::run::run(app, title, font)` and `system_font()`. See `doc/UI.md` |
+| `std::x11` | the X11 core protocol over the local socket, with no libX11 or libxcb, every answer decoded totally. `connection::Connection::open()` (from `DISPLAY` and `XAUTHORITY`'s `MIT-MAGIC-COOKIE-1`, else no auth): `setup` (`screen`, its chosen 24 or 32 bit TrueColor `visual`), `send(request)`, `ask(request)` (a `Reply`, events read meanwhile kept), `event()` (an `event::Event`, `None` when nothing is waiting), `id()`. `request::Request::new(opcode, data).card8(…).card16(…).card32(…).text(…)`; `window::Window::open(connection, title, width, height)`, `put(…)` (PutImage in pieces under the request limit); `shm::Shm::open(connection, opcode, bytes)` and `put` (MIT-SHM). `std::shared_memory::SharedMemory::make(len)`: a System V segment |
 | `std::html` | wasm32-web only. `app::App<M>` (`update(message, event)`, `view() -> Element<M>`), `app::run(app)`, `element::Element<M>`: tags, attributes, text and handlers diffed onto the page's DOM, looked after by the page's CSS; `event::Event`, `fetch::fetch(path)`. See `doc/HTML.md` |
 | `std::font` | `font::Font::parse(file)`, which owns the `String`: TrueType (`cmap` 4 and 12, `glyf`, `hmtx`, `kern`), checked; `glyph(character)`, `advance`, `kerning`, `outline`. `pen::Pen`: the glyphs of a line, left to right. `rasterizer::Rasterizer::render(font, glyph, size)`: anti-aliased coverage |
 | `std::time` | see Time |
@@ -1287,6 +1290,7 @@ mixing them is a type error and none holds a field it does not use.
 | `DateTime` | a `Date` and a `TimeOfDay`, no zone | |
 | `Offset` | minutes east of UTC | `new`, `utc`, `parse` |
 | `OffsetDateTime` | a `DateTime` and its `Offset` | `timestamp`; prints and parses RFC 3339 |
+| `tz::time_zone::TimeZone` | an `Rc` of a zone, cheap to `copy` | `utc`, `fixed(offset)`, `tzif(name, bytes)`, `posix(spec)`, `get(name)`, `system`; `to_offset(at)`, `info(at)` (a `ZoneInfo`: offset, `dst`, abbreviation), `to_ambiguous(local)` (`Unique`, `Gap` or `Fold`), `name`, `is_fallback` |
 
 Facts keep every value valid: a `Date` is any day of the years 0000 to 9999,
 so its only fact is `number <= 3652424`, and `civil()` is proven to give a
@@ -1294,6 +1298,41 @@ year of four digits, a `Month` of 1 to 12 and a day of 1 to 31. A `Timestamp`
 lies between 0000-01-02 and 9999-12-30, so it has a civil date at every
 offset. Whatever takes outside input returns an `Option`. The package has no
 `trustme`.
+
+`std::time::tz` keeps instants and zones apart, as Jiff does. `TimeZone::tzif`
+reads TZif versions 1 to 4 (RFC 8536) from untrusted bytes: a version 2 or
+later file is read from its 64-bit block, its 32-bit header only checked for
+its magic, version and length, and its POSIX footer gives the times past the
+last transition. A file with leap second records (the `right/` zones) is
+refused, since nothing here counts leap seconds. `posix` reads a TZ string with
+the RFC's extensions (`<+0330>-3:30`, `Jn`, `n`, `Mm.w.d/time` with hours from
+-167 to 167). Both refuse what does not add up with a `ZoneError` and never
+panic. An offset keeps whole minutes, so a TZif offset with seconds, such as
+New York's LMT of -4:56:02, is rounded to the nearest minute. `to_ambiguous`
+tests every offset in effect within 25 hours of the local time: two that fit
+are a `Fold`, one is `Unique`, none is a `Gap`.
+
+`database::Database` looks a name up, after checking it is a relative ASCII
+path of at most 255 bytes with no `.` or `..` part. `Database::system()` uses
+the system's own zones where it has them, as Jiff does: `$TZDIR`,
+`/usr/share/zoneinfo` and `/etc/zoneinfo` on Linux and iOS, Android's packed
+`tzdata` file (read at the first lookup that needs it), and the bundled copy
+only on the web and WASI. A file that does not parse is passed over for the
+next place. `Database::bundled()` asks for the bundled copy anywhere. A
+database keeps each zone it finds, so a second `get` of a name shares the
+first one's `Rc`; `TimeZone::get` uses a new `Database` each call.
+`bundled.evg` holds every IANA zone packed as Android packs them, written by
+`tools/tzdata.py` from the host's zoneinfo, with the release and zic's fat or
+slim form in `TZDATA_VERSION` and `TZDATA_FORM`. The compiler decodes it
+(about half a second) only for a program that reaches it, which adds about
+455 KB.
+
+`TimeZone::system()` never fails: `TZ` (a path, a `:name`, a name or a POSIX
+string), then `/etc/localtime`, the `persist.sys.timezone` property in an
+Android shared object, or the browser's zone through the bundled copy and
+otherwise its offset at each instant. When none of these gives a zone it is
+UTC with no name and `is_fallback()` true. `platform::zone::SOURCE` says which
+of these a platform has.
 
 A layout is read by the compiler. `formatter` and `parser` return a function
 that knows the width of its text and where each digit sits:
@@ -1375,7 +1414,9 @@ platform file other platforms do not have: `std::net` uses
 of a value of 1 byte, or of 2, 4 or 8 where `machine::has::WORD_FILL`; its `where` is
 that size and room for the items, and `*value` refuses a type that is not `Copy`; so
 `Vec::filled` of such a type is one instruction),
-`Global::keep` (a `Leaked<u8>` kept for good as a `StaticStr`: `doc/ALLOCATORS.md`, "Leaking"), and two system views on Linux: `mapped_memory::map_readable` (a
-shared mapping as a `str`) and `net::local::receive_message` (`recvmsg` with one
-buffer and room for passed descriptors), and `std::jni`, whose 49 are the JNI calls themselves. The rest of `std` is checked. What the system promises is stated in `platforms/`, not in
+`Global::keep` (a `Leaked<u8>` kept for good as a `StaticStr`: `doc/ALLOCATORS.md`, "Leaking"), and the system views on Linux: `mapped_memory::map_readable` (a
+shared mapping as a `str`), `net::local::receive_message` (`recvmsg` with one
+buffer and room for passed descriptors), `net::local::send_message` (`sendmsg` of
+one buffer and those descriptors) and `SharedMemory::new` and its `drop` (a sealed
+memfd mapped as `len` zero bytes, and `munmap`), and `std::jni`, whose 49 are the JNI calls themselves. The rest of `std` is checked. What the system promises is stated in `platforms/`, not in
 `std`, except for JNI: `doc/LOGIC.md`, "What is trusted".

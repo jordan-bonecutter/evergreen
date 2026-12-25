@@ -1,0 +1,34 @@
+use std::wayland::keyboard_event::KeyboardEvent;
+use std::wayland::message::Message;
+use std::wayland::reader::Reader;
+
+type Keyboard = struct {
+	id: u32;
+};
+
+impl Keyboard {
+	fn event(message: &Message) -> Option<KeyboardEvent> {
+		let reader = Reader::of(message);
+		if message.opcode == 0 {
+			let format = reader.uint();
+			let size = reader.uint();
+			if format is None || size is None {
+				return Option<KeyboardEvent>::None();
+			}
+			return Option<KeyboardEvent>::Some(KeyboardEvent::Keymap());
+		}
+		if message.opcode == 3 {
+			let serial = reader.uint();
+			let time = reader.uint();
+			let key = reader.uint();
+			let state = reader.uint();
+			if serial is None || time is None || key is None || state is None {
+				return Option<KeyboardEvent>::None();
+			}
+			return Option<KeyboardEvent>::Some(
+				KeyboardEvent::Key((key.unwrap(), state.unwrap() == 1))
+			);
+		}
+		Option<KeyboardEvent>::Some(KeyboardEvent::Ignored())
+	}
+}

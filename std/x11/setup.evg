@@ -1,0 +1,204 @@
+use std::result::Result;
+use std::x11::cursor::Cursor;
+use std::x11::screen::Screen;
+use std::x11::visual::Visual;
+use std::x11::wire::card16;
+use std::x11::wire::card32;
+use std::x11::wire::padded;
+
+const HEAD = 8;
+const FIXED = 32;
+const SCREEN = 40;
+const DEPTH = 8;
+const VISUAL = 24;
+const FORMAT = 8;
+const SUCCESS: u8 = 1;
+const FAILED: u8 = 0;
+const TRUE_COLOR: u8 = 4;
+const WIDE: u8 = 32;
+
+type Setup = struct {
+	base: u32;
+	mask: u32;
+	longest: usize;
+	first_key: u8;
+	last_key: u8;
+	screen: Screen;
+};
+
+fn refused(why: str) -> Result<Setup, String> {
+	Result<Setup, String>::Err(why.into_string())
+}
+
+fn printable(text: str) -> String {
+	let shown = String::new();
+	for at in 0..text.len {
+		let byte = text.data[at];
+		shown.push(if byte >= ' ' && byte <= '~' { byte } else { '?' });
+	}
+	shown
+}
+
+fn placed(byte: usize, order: u8) -> Option<usize>
+	where byte < 4
+	ensures result is Some => (result as Some) < 4
+{
+	if order == 0 {
+		return Option<usize>::Some(byte);
+	}
+	Option<usize>::Some(3 - byte)
+}
+
+fn offset(mask: u32, order: u8) -> Option<usize> ensures result is Some => (result as Some) < 4 {
+	for byte in 0..4 {
+		if mask == 0xff << (8 * byte).into_u32() {
+			return placed(byte, order);
+		}
+	}
+	Option<usize>::None()
+}
+
+fn spare(red: usize, green: usize, blue: usize) -> usize ensures result < 4 {
+	for byte in 0..4 {
+		if byte != red && byte != green && byte != blue {
+			return byte;
+		}
+	}
+	3
+}
+
+fn visual(bytes: str, depth: u8, order: u8) -> Option<Visual> where bytes.len == VISUAL {
+	if bytes.data[4] != TRUE_COLOR {
+		return Option<Visual>::None();
+	}
+	let red = offset(card32(bytes, 8), order);
+	let green = offset(card32(bytes, 12), order);
+	let blue = offset(card32(bytes, 16), order);
+	if red is None || green is None || blue is None {
+		return Option<Visual>::None();
+	}
+	let (r, g, b) = (red.unwrap(), green.unwrap(), blue.unwrap());
+	Option<Visual>::Some(Visual {
+		id: card32(bytes, 0),
+		depth: depth,
+		red: r,
+		green: g,
+		blue: b,
+		spare: spare(r, g, b),
+	})
+}
+
+fn rank(found: &Visual, root: u32) -> usize {
+	if found.id == root {
+		3
+	} else if found.depth == 24 {
+		2
+	} else {
+		1
+	}
+}
+
+fn screen(cursor: &mut Cursor, order: u8, wide: &Vec<u8>) -> Result<Option<Screen>, String> {
+	let fixed = cursor.take(SCREEN);
+	if fixed is None {
+		return Result<Option<Screen>, String>::Err("a screen cut short".into_string());
+	}
+	let block = fixed.unwrap();
+	let root_visual = card32(block, 32);
+	let best = Option<Visual>::None();
+	for at in 0..block.data[39].into_usize() {
+		let head = cursor.take(DEPTH);
+		if head is None {
+			return Result<Option<Screen>, String>::Err("a depth cut short".into_string());
+		}
+		let depth = head.unwrap().data[0];
+		let usable = wide.iter().any(fn(item: &u8) -> bool { *item == depth });
+		for index in 0..card16(head.unwrap(), 2).into_usize() {
+			let entry = cursor.take(VISUAL);
+			if entry is None {
+				return Result<Option<Screen>, String>::Err("a visual cut short".into_string());
+			}
+			let found = visual(entry.unwrap(), depth, order);
+			if usable && found is Some && (depth == 24 || depth == 32) {
+				let candidate = found.unwrap();
+				if best is None || rank(&candidate, root_visual) > rank(best.get(), root_visual) {
+					best = Option<Visual>::Some(candidate);
+				}
+			}
+		}
+	}
+	if best is None {
+		return Result<Option<Screen>, String>::Ok(Option<Screen>::None());
+	}
+	Result<Option<Screen>, String>::Ok(
+		Option<Screen>::Some(Screen {
+			root: card32(block, 0),
+			root_visual: root_visual,
+			width: card16(block, 20),
+			height: card16(block, 22),
+			width_mm: card16(block, 24),
+			height_mm: card16(block, 26),
+			visual: best.unwrap(),
+		})
+	)
+}
+
+fn parse(reply: str, wanted: usize) -> Result<Setup, String> {
+	let cursor = Cursor { rest: reply };
+	let head = cursor.take(HEAD);
+	if head is None {
+		return refused("a setup answer shorter than 8 bytes");
+	}
+	let top = head.unwrap();
+	if top.data[0] != SUCCESS {
+		let told = if top.data[0] == FAILED {
+			cursor.take(top.data[1].into_usize()).or(cursor.rest)
+		} else {
+			cursor.rest
+		};
+		return Result<Setup, String>::Err("the X server refused: {printable(told)}".into_string());
+	}
+	let fixed = cursor.take(FIXED);
+	if fixed is None {
+		return refused("a setup answer cut short");
+	}
+	let block = fixed.unwrap();
+	if cursor.take(padded(card16(block, 16).into_usize())) is None {
+		return refused("a vendor name cut short");
+	}
+	let order = block.data[22];
+	let wide = Vec<u8>::new();
+	for at in 0..block.data[21].into_usize() {
+		let format = cursor.take(FORMAT);
+		if format is None {
+			return refused("a pixel format cut short");
+		}
+		if format.unwrap().data[1] == WIDE {
+			wide.push(format.unwrap().data[0]);
+		}
+	}
+	let chosen = Option<Screen>::None();
+	for index in 0..block.data[20].into_usize() {
+		let read = screen(&mut cursor, order, &wide);
+		if read is Err {
+			return Result<Setup, String>::Err(read.error());
+		}
+		if index == wanted {
+			chosen = read.unwrap();
+			if chosen is None {
+				return refused("the screen has no 24 or 32 bit TrueColor visual of 32 bit pixels");
+			}
+		}
+	}
+	if chosen is None {
+		return refused("the display names a screen the server does not have");
+	}
+	Result<Setup, String>::Ok(Setup {
+		base: card32(block, 4),
+		mask: card32(block, 8),
+		longest: card16(block, 18).into_usize(),
+		first_key: block.data[26],
+		last_key: block.data[27],
+		screen: chosen.unwrap(),
+	})
+}
