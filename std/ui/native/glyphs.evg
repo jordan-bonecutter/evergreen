@@ -1,25 +1,30 @@
 use std::font::font::Font;
 use std::font::rasterizer::Rasterizer;
 use std::map::HashMap;
+use std::ui::icon::Icon;
 use std::ui::native::atlas::Atlas;
 use std::ui::native::glyph_key::GlyphKey;
+use std::ui::native::icon_key::IconKey;
 use std::ui::native::lookup::Lookup;
 use std::ui::native::tile::Tile;
+use std::ui::native::vector::draw;
 
 type Glyphs = struct {
     atlas: Atlas;
     tiles: HashMap(GlyphKey, Option<Tile>);
+    icons: HashMap(IconKey, Option<Tile>);
     rasterizer: Rasterizer;
 };
 
 impl Glyphs {
     fn new(size: usize) -> Self {
-        Self { atlas: Atlas::new(size), tiles: HashMap(GlyphKey, Option<Tile>)::new(), rasterizer: Rasterizer::new() }
+        Self { atlas: Atlas::new(size), tiles: HashMap(GlyphKey, Option<Tile>)::new(), icons: HashMap(IconKey, Option<Tile>)::new(), rasterizer: Rasterizer::new() }
     }
 
     mut method& clear() {
         self.atlas.clear();
         self.tiles = HashMap(GlyphKey, Option<Tile>)::new();
+        self.icons = HashMap(IconKey, Option<Tile>)::new();
     }
 
     mut method& find(font: &Font, glyph: u16, size: f32) -> Lookup {
@@ -43,6 +48,30 @@ impl Glyphs {
         self.atlas.copy(&self.rasterizer.coverage, x, y);
         let tile = Tile { x: x, y: y, width: shape.width, height: shape.height, left: shape.left, top: shape.top };
         self.tiles.insert(key, Option<Tile>::some(tile));
+        Lookup::Drawn(tile)
+    }
+
+    mut method& find_icon(icon: &Icon, size: f32) -> Lookup {
+        let key = IconKey::of(icon, size);
+        let known = self.icons.get(&key);
+        if known is Some {
+            let tile = *known.unwrap();
+            return if tile is Some { Lookup::Drawn(tile.unwrap()) } else { Lookup::Blank() };
+        }
+        if !draw(icon, key.size(), &mut self.rasterizer.coverage) {
+            self.icons.insert(key, Option<Tile>::none());
+            return Lookup::Blank();
+        }
+        let width = self.rasterizer.coverage.width;
+        let height = self.rasterizer.coverage.height;
+        let spot = self.atlas.place(width, height);
+        if spot is None {
+            return Lookup::Full();
+        }
+        let (x, y) = spot.unwrap();
+        self.atlas.copy(&self.rasterizer.coverage, x, y);
+        let tile = Tile { x: x, y: y, width: width, height: height, left: 0, top: 0 };
+        self.icons.insert(key, Option<Tile>::some(tile));
         Lookup::Drawn(tile)
     }
 }

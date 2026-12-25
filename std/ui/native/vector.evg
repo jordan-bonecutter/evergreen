@@ -1,0 +1,364 @@
+use std::font::coverage::Coverage;
+use std::trig::atan2;
+use std::trig::cos;
+use std::trig::TAU;
+use std::trig::sin;
+use std::ui::icon::Icon;
+
+const PIECES: usize = 12;
+const ROUND: usize = 16;
+
+type Scanner = struct {
+    text: str;
+    at: usize;
+};
+
+fn separator(byte: u8) -> bool {
+    byte == 32 || byte == 44 || byte == 9 || byte == 10 || byte == 13
+}
+
+fn digit(byte: u8) -> bool {
+    byte >= 48 && byte <= 57
+}
+
+fn letter(byte: u8) -> bool {
+    (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122)
+}
+
+impl Scanner {
+    mut method& skip() {
+        while self.at < self.text.len && separator(self.text.data[self.at]) {
+            self.at += 1;
+        }
+    }
+
+    mut method& command() -> Option<u8> {
+        self.skip();
+        if self.at < self.text.len && letter(self.text.data[self.at]) && self.text.data[self.at] != 101 && self.text.data[self.at] != 69 {
+            self.at += 1;
+            return Option<u8>::some(self.text.data[self.at - 1]);
+        }
+        Option<u8>::none()
+    }
+
+    mut method& more() -> bool {
+        self.skip();
+        if self.at >= self.text.len {
+            return false;
+        }
+        let byte = self.text.data[self.at];
+        digit(byte) || byte == 45 || byte == 43 || byte == 46
+    }
+
+    mut method& digits(value: &mut f32) -> f32 {
+        let scale: f32 = 1.0;
+        while self.at < self.text.len && digit(self.text.data[self.at]) {
+            *value = *value * 10.0 + (self.text.data[self.at] - 48).into_f32();
+            scale *= 10.0;
+            self.at += 1;
+        }
+        scale
+    }
+
+    mut method& number() -> f32 {
+        self.skip();
+        let negative = false;
+        if self.at < self.text.len && (self.text.data[self.at] == 45 || self.text.data[self.at] == 43) {
+            negative = self.text.data[self.at] == 45;
+            self.at += 1;
+        }
+        let value: f32 = 0.0;
+        self.digits(&mut value);
+        if self.at < self.text.len && self.text.data[self.at] == 46 {
+            self.at += 1;
+            let fraction: f32 = 0.0;
+            let scale = self.digits(&mut fraction);
+            value += fraction / scale;
+        }
+        if self.at < self.text.len && (self.text.data[self.at] == 101 || self.text.data[self.at] == 69) {
+            self.at += 1;
+            let down = self.at < self.text.len && self.text.data[self.at] == 45;
+            if self.at < self.text.len && (self.text.data[self.at] == 45 || self.text.data[self.at] == 43) {
+                self.at += 1;
+            }
+            let power: f32 = 0.0;
+            self.digits(&mut power);
+            let times: f32 = 1.0;
+            for step in 0..power.min(30.0).into_usize_trunc() {
+                times *= 10.0;
+            }
+            value = if down { value / times } else { value * times };
+        }
+        if negative { -value } else { value }
+    }
+
+    mut method& flag() -> bool {
+        self.skip();
+        if self.at < self.text.len && (self.text.data[self.at] == 48 || self.text.data[self.at] == 49) {
+            self.at += 1;
+            return self.text.data[self.at - 1] == 49;
+        }
+        self.number() != 0.0
+    }
+}
+
+type Tracer = struct {
+    scale: f32;
+    shift_x: f32;
+    shift_y: f32;
+    half: f32;
+    wind: f32;
+    area: f32;
+    x: f32;
+    y: f32;
+    start_x: f32;
+    start_y: f32;
+    points: Vec<(f32, f32)>;
+};
+
+fn polygon(coverage: &mut Coverage, points: &Vec<(f32, f32)>) {
+    if points.len < 3 {
+        return;
+    }
+    for at in 0..points.len {
+        let from = points[at];
+        let to = points[(at + 1) % points.len];
+        coverage.line(from.0, from.1, to.0, to.1);
+    }
+}
+
+fn signed_area(points: &Vec<(f32, f32)>) -> f32 {
+    let sum: f32 = 0.0;
+    for at in 0..points.len {
+        let from = points[at];
+        let to = points[(at + 1) % points.len];
+        sum += from.0 * to.1 - to.0 * from.1;
+    }
+    sum
+}
+
+fn disc(coverage: &mut Coverage, x: f32, y: f32, radius: f32, wind: f32) {
+    let ring = Vec<(f32, f32)>::new();
+    let count: usize = ROUND;
+    for step in 0..count {
+        let angle = wind.into_f64() * TAU * step.into_f64() / count.into_f64();
+        ring.push((x + radius * cos(angle).into_f32(), y + radius * sin(angle).into_f32()));
+    }
+    polygon(coverage, &ring);
+}
+
+fn band(coverage: &mut Coverage, a: (f32, f32), b: (f32, f32), half: f32) {
+    let dx = b.0 - a.0;
+    let dy = b.1 - a.1;
+    let length = (dx * dx + dy * dy).sqrt();
+    if length == 0.0 {
+        return;
+    }
+    let nx = -dy / length * half;
+    let ny = dx / length * half;
+    let quad = Vec<(f32, f32)>::new();
+    quad.push((a.0 + nx, a.1 + ny));
+    quad.push((b.0 + nx, b.1 + ny));
+    quad.push((b.0 - nx, b.1 - ny));
+    quad.push((a.0 - nx, a.1 - ny));
+    polygon(coverage, &quad);
+}
+
+impl Tracer {
+    fn new(scale: f32, shift_x: f32, shift_y: f32, half: f32, wind: f32) -> Self {
+        Self { scale: scale, shift_x: shift_x, shift_y: shift_y, half: half, wind: wind, area: 0.0, x: 0.0, y: 0.0, start_x: 0.0, start_y: 0.0, points: Vec<(f32, f32)>::new() }
+    }
+
+    mut method& to(x: f32, y: f32) {
+        self.points.push(((x + self.shift_x) * self.scale, (y + self.shift_y) * self.scale));
+        self.x = x;
+        self.y = y;
+    }
+
+    mut method& finish(coverage: &mut Coverage, closed: bool) {
+        if self.half == 0.0 {
+            self.area += signed_area(&self.points);
+            polygon(coverage, &self.points);
+        } else if self.points.len > 1 {
+            for at in 0..self.points.len {
+                let point = self.points[at];
+                disc(coverage, point.0, point.1, self.half, self.wind);
+                if at + 1 < self.points.len {
+                    band(coverage, point, self.points[at + 1], -self.wind * self.half);
+                }
+            }
+            if closed {
+                band(coverage, *self.points.last(), self.points[0], -self.wind * self.half);
+            }
+        }
+        self.points.clear();
+    }
+
+    mut method& cubic(x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
+        let x0 = self.x;
+        let y0 = self.y;
+        let count: usize = PIECES;
+        for step in 1..count + 1 {
+            let t = step.into_f32() / count.into_f32();
+            let u = 1.0 - t;
+            let a = u * u * u;
+            let b = 3.0 * u * u * t;
+            let c = 3.0 * u * t * t;
+            let d = t * t * t;
+            self.to(a * x0 + b * x1 + c * x2 + d * x, a * y0 + b * y1 + c * y2 + d * y);
+        }
+    }
+
+    mut method& quadratic(x1: f32, y1: f32, x: f32, y: f32) {
+        let x0 = self.x;
+        let y0 = self.y;
+        self.cubic(x0 + (x1 - x0) * 2.0 / 3.0, y0 + (y1 - y0) * 2.0 / 3.0, x + (x1 - x) * 2.0 / 3.0, y + (y1 - y) * 2.0 / 3.0, x, y);
+    }
+
+    mut method& arc(rx: f32, ry: f32, degrees: f32, large: bool, sweep: bool, x: f32, y: f32) {
+        let x1 = self.x.into_f64();
+        let y1 = self.y.into_f64();
+        let x2 = x.into_f64();
+        let y2 = y.into_f64();
+        let radius_x = rx.abs().into_f64();
+        let radius_y = ry.abs().into_f64();
+        if radius_x == 0.0 || radius_y == 0.0 || (x1 == x2 && y1 == y2) {
+            self.to(x, y);
+            return;
+        }
+        let phi = degrees.into_f64() * TAU / 360.0;
+        let c = cos(phi);
+        let s = sin(phi);
+        let dx = 0.5 * (x1 - x2);
+        let dy = 0.5 * (y1 - y2);
+        let px = c * dx + s * dy;
+        let py = c * dy - s * dx;
+        let stretch = px * px / (radius_x * radius_x) + py * py / (radius_y * radius_y);
+        if stretch > 1.0 {
+            radius_x *= stretch.sqrt();
+            radius_y *= stretch.sqrt();
+        }
+        let top = radius_x * radius_x * radius_y * radius_y - radius_x * radius_x * py * py - radius_y * radius_y * px * px;
+        let bottom = radius_x * radius_x * py * py + radius_y * radius_y * px * px;
+        let root = (top / bottom).max(0.0).sqrt();
+        let sign: f64 = if large == sweep { -1.0 } else { 1.0 };
+        let cx = sign * root * radius_x * py / radius_y;
+        let cy = sign * root * radius_y * px.neg() / radius_x;
+        let centre_x = c * cx - s * cy + 0.5 * (x1 + x2);
+        let centre_y = s * cx + c * cy + 0.5 * (y1 + y2);
+        let start = atan2((py - cy) / radius_y, (px - cx) / radius_x);
+        let end = atan2((py.neg() - cy) / radius_y, (px.neg() - cx) / radius_x);
+        let span = end - start;
+        if !sweep && span > 0.0 {
+            span -= TAU;
+        } else if sweep && span < 0.0 {
+            span += TAU;
+        }
+        let pieces: usize = PIECES;
+        let steps = (span.abs() / TAU * 4.0 * pieces.into_f64()).into_usize_trunc().max(2);
+        for step in 1..steps + 1 {
+            let angle = start + span * step.into_f64() / steps.into_f64();
+            let ex = radius_x * cos(angle);
+            let ey = radius_y * sin(angle);
+            self.to((centre_x + c * ex - s * ey).into_f32(), (centre_y + s * ex + c * ey).into_f32());
+        }
+        self.x = x;
+        self.y = y;
+    }
+
+    mut method& trace(path: str, coverage: &mut Coverage) {
+        let scanner = Scanner { text: path, at: 0 };
+        let command: u8 = 77;
+        let previous: u8 = 77;
+        let control_x: f32 = 0.0;
+        let control_y: f32 = 0.0;
+        while scanner.at < scanner.text.len {
+            let next = scanner.command();
+            if next is Some {
+                command = next.unwrap();
+            } else if !scanner.more() {
+                scanner.at += 1;
+                continue;
+            }
+            let relative = command >= 97;
+            let base_x = if relative { self.x } else { 0.0 };
+            let base_y = if relative { self.y } else { 0.0 };
+            let upper = if relative { command - 32 } else { command };
+            let smooth = (upper == 83 && (previous == 67 || previous == 83)) || (upper == 84 && (previous == 81 || previous == 84));
+            let mirror_x = if smooth { 2.0 * self.x - control_x } else { self.x };
+            let mirror_y = if smooth { 2.0 * self.y - control_y } else { self.y };
+            previous = upper;
+            if upper == 90 {
+                self.finish(coverage, true);
+                let x = self.start_x;
+                let y = self.start_y;
+                self.to(x, y);
+                continue;
+            }
+            if !scanner.more() {
+                continue;
+            }
+            if upper == 77 {
+                self.finish(coverage, false);
+                let x = base_x + scanner.number();
+                let y = base_y + scanner.number();
+                self.to(x, y);
+                self.start_x = x;
+                self.start_y = y;
+                command = if relative { 108 } else { 76 };
+            } else if upper == 76 {
+                let x = base_x + scanner.number();
+                let y = base_y + scanner.number();
+                self.to(x, y);
+            } else if upper == 72 {
+                let x = base_x + scanner.number();
+                let y = self.y;
+                self.to(x, y);
+            } else if upper == 86 {
+                let x = self.x;
+                let y = base_y + scanner.number();
+                self.to(x, y);
+            } else if upper == 67 || upper == 83 {
+                let x1 = if upper == 67 { base_x + scanner.number() } else { mirror_x };
+                let y1 = if upper == 67 { base_y + scanner.number() } else { mirror_y };
+                control_x = base_x + scanner.number();
+                control_y = base_y + scanner.number();
+                let x = base_x + scanner.number();
+                let y = base_y + scanner.number();
+                self.cubic(x1, y1, control_x, control_y, x, y);
+            } else if upper == 81 || upper == 84 {
+                control_x = if upper == 81 { base_x + scanner.number() } else { mirror_x };
+                control_y = if upper == 81 { base_y + scanner.number() } else { mirror_y };
+                let x = base_x + scanner.number();
+                let y = base_y + scanner.number();
+                self.quadratic(control_x, control_y, x, y);
+            } else if upper == 65 {
+                let rx = scanner.number();
+                let ry = scanner.number();
+                let degrees = scanner.number();
+                let large = scanner.flag();
+                let sweep = scanner.flag();
+                let x = base_x + scanner.number();
+                let y = base_y + scanner.number();
+                self.arc(rx, ry, degrees, large, sweep, x, y);
+            } else {
+                scanner.number();
+            }
+        }
+        self.finish(coverage, false);
+    }
+}
+
+fn draw(icon: &Icon, size: f32, coverage: &mut Coverage) -> bool {
+    let pixels = (size + 0.999).into_usize_trunc();
+    if icon.view <= 0.0 || pixels == 0 || !coverage.reset(pixels, pixels) {
+        return false;
+    }
+    let scale = size / icon.view;
+    let filler = Tracer::new(scale, icon.x, icon.y, 0.0, -1.0);
+    filler.trace(icon.fill, coverage);
+    let wind: f32 = if filler.area > 0.0 { 1.0 } else { -1.0 };
+    let liner = Tracer::new(scale, icon.x, icon.y, 0.5 * icon.stroke * scale, wind);
+    liner.trace(icon.line, coverage);
+    true
+}
