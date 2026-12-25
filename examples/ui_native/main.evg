@@ -17,6 +17,9 @@ use std::ui::node::Node;
 use std::ui::on::On;
 use std::ui::edges::Edges;
 use std::ui::face::Face;
+use std::ui::gradient::Gradient;
+use std::ui::icon::Icon;
+use std::ui::axis::Axis;
 use std::ui::line::Line;
 use std::ui::paint::Paint;
 use std::ui::text_style::TextStyle;
@@ -177,6 +180,29 @@ fn hairline(faces: &mut Faces) {
 	}
 }
 
+fn shaded(faces: &mut Faces) {
+	let square = Icon { fill: "M0,0H32V32H0Z", line: "", stroke: 0.0, view: 32.0, x: 0.0, y: 0.0 };
+	let page = Node<isize>::shaded_icon(
+		square,
+		16.0,
+		Gradient { from: Colour::rgb(255, 0, 0), to: Colour::rgb(0, 0, 255), axis: Axis::Column() },
+	);
+	let screen = Screen::new(16, 16);
+	screen.frame<isize>(&page, faces);
+	let image = screen.picture();
+	let rows: array(usize, 2) = [0, 15];
+	for at in 0..2 {
+		let line = "row {rows[at]}:";
+		for x in 0..16 {
+			let pixel = (rows[at] * 16 + x) * 4;
+			let red = *image.bytes.try_index(pixel).unwrap();
+			let blue = *image.bytes.try_index(pixel + 2).unwrap();
+			line.push_str(" {red},{blue}".as_str());
+		}
+		print("{line}\n");
+	}
+}
+
 fn painted_bar(height: f32, colour: Colour) -> Node<isize> {
 	Node<isize>::empty().height(height).width(10.0).background(Paint::Solid(colour))
 }
@@ -190,7 +216,7 @@ fn main() {
 	let font = Font::parse(file).expect("the font parses");
 	let faces = Faces::new(font.copy(), Vec<Loaded>::new());
 	let wanted = argument(1).expect(
-		"usage: main counter|sharp|texels|seam|clip|hairline|tap|dashboard|text|faces"
+		"usage: main counter|sharp|texels|seam|clip|hairline|shaded|tap|dashboard|text|faces"
 	);
 	if wanted == "counter" {
 		let screen = Screen::new(160, 80);
@@ -210,6 +236,8 @@ fn main() {
 		clip(&mut faces);
 	} else if wanted == "hairline" {
 		hairline(&mut faces);
+	} else if wanted == "shaded" {
+		shaded(&mut faces);
 	} else if wanted == "tap" {
 		let app = Counter { count: 0 };
 		let screen = Screen::new(160, 80);
