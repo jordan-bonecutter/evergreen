@@ -1,8 +1,9 @@
 use std::font::big::long;
 use std::font::big::word;
+use std::font::part::Part;
 
 type Locations = struct {
-	data: str;
+	data: Part;
 	long: bool;
 	glyphs: usize;
 } where {
@@ -10,8 +11,18 @@ type Locations = struct {
 		&& (!self.long => 2 * self.glyphs + 2 <= self.data.len);
 };
 
+fn start(data: str, long: bool, glyph: usize) -> usize
+	where (long => 4 * glyph + 4 <= data.len) && (!long => 2 * glyph + 2 <= data.len)
+{
+	if long {
+		long(data, 4 * glyph).into_usize()
+	} else {
+		2 * word(data, 2 * glyph).into_usize()
+	}
+}
+
 impl Locations {
-	fn of(data: str, long: bool, glyphs: usize) -> Option<Locations> {
+	fn of(data: Part, long: bool, glyphs: usize) -> Option<Locations> {
 		if long && glyphs >= data.len / 4 {
 			return Option<Locations>::none();
 		}
@@ -21,19 +32,18 @@ impl Locations {
 		Option<Locations>::some(Locations { data: data, long: long, glyphs: glyphs })
 	}
 
-	method& start(glyph: usize) -> usize where glyph <= self.glyphs {
-		if self.long {
-			long(self.data, 4 * glyph).into_usize()
-		} else {
-			2 * word(self.data, 2 * glyph).into_usize()
-		}
+	method& copy() -> Locations {
+		let data = self.data.copy();
+		Locations { data: data, long: self.long, glyphs: self.glyphs }
 	}
 
 	method& find(glyph: u16, glyphs: str) -> Option<str> {
+		let data = self.data.bytes();
+		let long = self.long;
 		let at = glyph.into_usize();
 		if at >= self.glyphs {
 			return Option<str>::none();
 		}
-		glyphs.try_slice(self.start(at), self.start(at + 1))
+		glyphs.try_slice(start(data, long, at), start(data, long, at + 1))
 	}
 }

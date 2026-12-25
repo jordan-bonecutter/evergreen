@@ -1,11 +1,12 @@
 use std::font::big::long;
 use std::font::big::signed_word;
 use std::font::big::word;
+use std::font::part::Part;
 
 const NEAR = 256;
 
 type Kerning = struct {
-	pairs: str;
+	pairs: Part;
 	count: usize;
 	near: Vec<i16>;
 } where {
@@ -13,30 +14,36 @@ type Kerning = struct {
 	fact square = self.near.len == NEAR * NEAR;
 };
 
+fn pair(pairs: str, count: usize, at: usize) -> u32 where at < count && 6 * count <= pairs.len {
+	long(pairs, 6 * at)
+}
+
+fn value(pairs: str, count: usize, at: usize) -> i16 where at < count && 6 * count <= pairs.len {
+	signed_word(pairs, 6 * at + 4)
+}
+
 impl Kerning {
-	fn of(table: str) -> Option<Kerning> {
-		if table.len < 18 || word(table, 0) != 0 || word(table, 8) & 0xff07 != 1 {
+	fn of(table: Part) -> Option<Kerning> {
+		let bytes = table.bytes();
+		if bytes.len < 18 || word(bytes, 0) != 0 || word(bytes, 8) & 0xff07 != 1 {
 			return Option<Kerning>::none();
 		}
-		let found = word(table, 10).into_usize();
-		let pairs = table.after(18);
-		if found > pairs.len / 6 {
+		let found = word(bytes, 10).into_usize();
+		let listed = table.after(18);
+		if listed is None || found > listed.get().len / 6 {
 			return Option<Kerning>::none();
 		}
-		let kerning = Kerning {
-			pairs: pairs,
-			count: found,
-			near: Vec<i16>::filled(0, NEAR * NEAR),
-		};
+		let pairs = listed.get().bytes();
+		let near = Vec<i16>::filled(0, NEAR * NEAR);
 		for at in 0..found {
-			let pair = kerning.pair(at);
-			let left = (pair >> 16).into_usize();
-			let right = (pair & 0xffff).into_usize();
+			let both = pair(pairs, found, at);
+			let left = (both >> 16).into_usize();
+			let right = (both & 0xffff).into_usize();
 			if left < NEAR && right < NEAR {
-				kerning.near[left * NEAR + right] = kerning.value(at);
+				near[left * NEAR + right] = value(pairs, found, at);
 			}
 		}
-		Option<Kerning>::some(kerning)
+		Option<Kerning>::some(Kerning { pairs: listed.unwrap(), count: found, near: near })
 	}
 
 	method& between(left: u16, right: u16) -> i16 {
@@ -47,30 +54,24 @@ impl Kerning {
 	}
 
 	method& search(left: u16, right: u16) -> i16 {
+		let pairs = self.pairs.bytes();
+		let count = self.count;
 		let wanted = ((left.into_u32()) << 16) | right.into_u32();
 		let low: usize = 0;
-		let high = self.count;
-		fact inside = high <= self.count;
+		let high = count;
+		fact inside = high <= count;
 		while low < high {
 			let middle = low + (high - low) / 2;
-			let pair = self.pair(middle);
-			if pair == wanted {
-				return self.value(middle);
+			let found = pair(pairs, count, middle);
+			if found == wanted {
+				return value(pairs, count, middle);
 			}
-			if pair < wanted {
+			if found < wanted {
 				low = middle + 1;
 			} else {
 				high = middle;
 			}
 		}
 		0
-	}
-
-	method& pair(at: usize) -> u32 where at < self.count {
-		long(self.pairs, 6 * at)
-	}
-
-	method& value(at: usize) -> i16 where at < self.count {
-		signed_word(self.pairs, 6 * at + 4)
 	}
 }

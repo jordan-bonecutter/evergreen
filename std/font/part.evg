@@ -1,0 +1,44 @@
+use std::rc::Rc;
+
+type Part = struct {
+	file: Rc(String);
+	start: usize;
+	len: usize;
+};
+
+fn outside(start: usize, len: usize, file: usize) -> never {
+	panic("a font part claims bytes {start}..{start + len} of a {file}-byte file")
+}
+
+impl Part {
+	fn of(file: String) -> Part {
+		let len = file.len();
+		Part { file: Rc(String)::new(file), start: 0, len: len }
+	}
+
+	method& slice(start: usize, len: usize) -> Option<Part> {
+		if start > self.len || len > self.len - start {
+			return Option<Part>::none();
+		}
+		Option<Part>::some(Part { file: self.file.copy(), start: self.start + start, len: len })
+	}
+
+	method& after(start: usize) -> Option<Part> {
+		if start > self.len {
+			return Option<Part>::none();
+		}
+		self.slice(start, self.len - start)
+	}
+
+	method& copy() -> Part ensures result.len == self.len {
+		Part { file: self.file.copy(), start: self.start, len: self.len }
+	}
+
+	method& bytes() -> str ensures result.len == self.len {
+		let file = self.file.get().as_str();
+		if self.start > file.len || self.len > file.len - self.start {
+			outside(self.start, self.len, file.len);
+		}
+		file.slice(self.start, self.start + self.len)
+	}
+}
