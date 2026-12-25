@@ -8,7 +8,7 @@ JNI='/std/jni/(arguments|arrival|attachment|doors|env|field|frame|global|local|m
 ACTIVITY='/platforms/android/[a-z_]+\.evg$'
 LINUX='/std/(net|async|http)/|/std/tls/connect\.evg$|/std/mapped_memory\.evg$|/std/web/serve\.evg$'
 STATIC='/std/sync/|/std/thread\.evg$'
-WEB='/std/(ui|html)/|/std/(fetch|event_field)\.evg$'
+WEB='/std/(ui|html|download)/|/std/(fetch|event_field)\.evg$'
 OBJC='/std/objc/'
 narrowest() {
 	local path=$1

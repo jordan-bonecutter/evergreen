@@ -1,15 +1,21 @@
 use platform::dom::create;
+use platform::dom::frame;
 use platform::dom::insert;
 use platform::dom::remove;
 use platform::dom::set_text;
 use platform::dom::surface;
 use platform::dom::wait;
+use std::async::executor::Executor;
+use std::async::future::Future;
+use std::event_field::field;
 use std::font::font::Font;
 use std::ui::app::App;
 use std::ui::face::Face;
 use std::ui::native::faces::Faces;
 use std::ui::native::loaded::Loaded;
 use std::ui::native::stage::Stage;
+use std::ui::web::browser::Browser;
+use std::ui::web::outside::Outside;
 use std::ui::web::screen::Screen;
 
 const SHOWN = 1;
@@ -36,24 +42,81 @@ fn parsed(files: Vec<(Face, Option<String>)>) -> Vec<Loaded> {
 	found
 }
 
-fn run<M: Copy, A: App<M>>(app: A, font: Option<Font>, faces: Vec<Loaded>) {
+fn opened<M: Copy, A: App<M>>(
+	app: A,
+	font: Option<Font>,
+	faces: Vec<Loaded>,
+) -> Option<Screen<M, A>> {
 	if font is None {
 		shown(
 			"This page cannot draw: its font could not be fetched or is not a TrueType or OpenType font."
 		);
-		return;
+		return Option<Screen<M, A>>::None();
 	}
 	if surface(CANVAS) == 0 {
 		shown("This page cannot draw: the browser gave it no WebGL2 canvas.");
-		return;
+		return Option<Screen<M, A>>::None();
 	}
 	let screen = Screen<M, A>::new(Stage<M, A>::new(app, Faces::new(font.unwrap(), faces)));
 	if !screen.drawable() {
 		remove(CANVAS);
 		shown("This page cannot draw: its shaders did not compile.");
+		return Option<Screen<M, A>>::None();
+	}
+	Option<Screen<M, A>>::Some(screen)
+}
+
+fn run<M: Copy, A: App<M>>(app: A, font: Option<Font>, faces: Vec<Loaded>) {
+	let opened = opened<M, A>(app, font, faces);
+	if opened is None {
 		return;
 	}
+	let screen = opened.unwrap();
 	while true {
 		screen.take(wait());
+	}
+}
+
+fn settled<M: Copy, W: Future, A: App<M> + Outside<W>>(
+	screen: &mut Screen<M, A>,
+	tasks: &mut Executor<W, Browser>,
+) where W::Out == M {
+	while true {
+		let work = screen.stage.app.work();
+		while work is Some {
+			tasks.spawn(work.unwrap());
+			work = screen.stage.app.work();
+		}
+		let done = tasks.ready();
+		if done is None {
+			break;
+		}
+		screen.stage.tell(done.unwrap());
+	}
+	if screen.stage.changed {
+		frame();
+	}
+}
+
+fn run_working<M: Copy, W: Future, A: App<M> + Outside<W>>(
+	app: A,
+	font: Option<Font>,
+	faces: Vec<Loaded>,
+) where W::Out == M {
+	let opened = opened<M, A>(app, font, faces);
+	if opened is None {
+		return;
+	}
+	let screen = opened.unwrap();
+	let tasks = Executor<W, Browser>::new(Browser::new());
+	settled<M, W, A>(&mut screen, &mut tasks);
+	while true {
+		let target = wait();
+		if field("type") == "woke" {
+			tasks.reactor.wake(isize::parse(field("source").as_str()).or(0));
+		} else {
+			screen.take(target);
+		}
+		settled<M, W, A>(&mut screen, &mut tasks);
 	}
 }

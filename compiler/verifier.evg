@@ -777,7 +777,9 @@ impl Verifier {
 		let before = self.gather(object);
 		let global = self.member(spot, union);
 		self.assume(before);
-		if held {
+		if held && self.lowering.seated(union) {
+			self.assume(self.prover.equal(global, kept));
+		} else if held {
 			self.assume(self.prover.not(self.prover.equal(global, kept)));
 		}
 		self.transits.push(Transit { object: object, global: global, held: held });
@@ -789,22 +791,34 @@ impl Verifier {
 		let spot = self.instance(inst).spot;
 		let kept = self.lowering.sole(inst.ty);
 		let taking = self.lowering.alike(inst.number, kept);
+		let seated = self.lowering.seated(inst.ty);
 		if taking && transit.held {
 			self.lowering.fail(
 				inst.at,
-				"this thread already holds the `{self.lowering.show(kept)}`, so it cannot take it again",
+				if seated {
+					"this thread's view of this `{self.lowering.show(inst.ty)}` is already consistent, so it cannot take it again"
+				} else {
+					"this thread already holds the `{self.lowering.show(kept)}`, so it cannot take it again"
+				},
 			);
 		}
 		if !taking && !transit.held {
 			self.lowering.fail(
 				inst.at,
-				"cannot prove this thread holds the `{self.lowering.show(kept)}` it would give back",
+				if seated {
+					"cannot prove this thread's view of the `{self.lowering.show(inst.ty)}` it would give up is consistent"
+				} else {
+					"cannot prove this thread holds the `{self.lowering.show(kept)}` it would give back"
+				},
 			);
 		}
 		let claim = self.code(inst.ty, inst.number);
-		let left = self.code(inst.ty, if taking { self.lowering.spare(inst.ty) } else { kept });
-		self.label(spot, inst.ty, left);
-		let moved = self.prover.both(self.prover.equal(transit.global, claim), self.gather(object));
+		let other = self.code(inst.ty, if taking { self.lowering.spare(inst.ty) } else { kept });
+		self.label(spot, inst.ty, if seated { claim } else { other });
+		let moved = self.prover.both(
+			self.prover.equal(transit.global, if seated { other } else { claim }),
+			self.gather(object),
+		);
 		self.label(spot, inst.ty, transit.global);
 		let stayed = self.gather(object);
 		if !self.prover.prove(self.prover.either(moved, stayed)) {
