@@ -1,0 +1,274 @@
+use core::bytes::*;
+use core::mach_o::library::Library;
+
+type Executable = struct {
+	libraries: list(Library);
+	storage: Integer;
+	code_offset: Integer;
+};
+
+const PAGE: Integer = 0x4000;
+const BASE: Integer = 0x100000000;
+const HEADER: Integer = 32;
+const SEGMENT: Integer = 72;
+const SECTION: Integer = 80;
+const SYMBOL: Integer = 16;
+const READ: Integer = 1;
+const READ_WRITE: Integer = 3;
+const READ_EXECUTE: Integer = 5;
+const DATA_SEGMENT: Integer = 2;
+const INSTRUCTIONS: Integer = 0x80000400;
+const DYLINKER: list(Byte) = "/usr/lib/dyld";
+const IOS: Integer = 2;
+const MINIMUM: Integer = 0xE0000;
+const SDK: Integer = 0x110000;
+
+ideal fn round_up(value: Integer, to: Integer) -> Integer {
+	(value + to - 1) / to * to
+}
+
+ideal fn padded(bytes: list(Byte), to: Integer) -> list(Byte) {
+	bytes ++ zeros(to - bytes.len())
+}
+
+ideal fn word(value: Integer) -> list(Byte) {
+	little_endian(value, 4)
+}
+
+ideal fn long(value: Integer) -> list(Byte) {
+	little_endian(value, 8)
+}
+
+ideal fn name16(text: list(Byte)) -> list(Byte) {
+	padded(text, 16)
+}
+
+ideal fn uleb(value: Integer) -> list(Byte) {
+	let bytes: list(Byte) = [];
+	let rest = value;
+	while rest >= 0x80 {
+		bytes = bytes ++ [Byte::from((rest & 0x7F) | 0x80)];
+		rest = rest >> 7;
+	}
+	bytes ++ [Byte::from(rest)]
+}
+
+ideal fn imports(image: Executable) -> list(list(Byte)) {
+	let all: list(list(Byte)) = [];
+	for i in 0..image.libraries.len() {
+		all = all ++ image.libraries[i].names;
+	}
+	all
+}
+
+ideal fn ordinals(image: Executable) -> list(Integer) {
+	let all: list(Integer) = [];
+	for i in 0..image.libraries.len() {
+		all = all ++ [i + 1; image.libraries[i].names.len()];
+	}
+	all
+}
+
+ideal fn import_at(image: Executable, name: list(Byte)) -> Integer {
+	let all = imports(image);
+	for i in 0..all.len() {
+		if all[i] == name {
+			return image.storage + 8 * i;
+		}
+	}
+	fail("this platform imports no `", name, "`")
+}
+
+ideal fn slot(image: Executable) -> Integer {
+	image.code_offset - 8
+}
+
+ideal fn text_size(image: Executable, code_size: Integer) -> Integer {
+	round_up(image.code_offset + code_size, PAGE)
+}
+
+ideal fn used(image: Executable) -> Integer {
+	image.storage + 8 * imports(image).len()
+}
+
+ideal fn data_size(image: Executable) -> Integer {
+	round_up(used(image), PAGE)
+}
+
+ideal fn linkedit_at(image: Executable, code_size: Integer) -> Integer {
+	text_size(image, code_size) + data_size(image)
+}
+
+ideal fn binds(image: Executable) -> list(Byte) {
+	let all = imports(image);
+	let owners = ordinals(image);
+	let bytes: list(Byte) = [];
+	for i in 0..all.len() {
+		if owners[i] >= 16 {
+			fail("a Mach-O image binds at most 15 libraries");
+		}
+		bytes = bytes
+			++ [Byte::from(0x10 | owners[i]), 0x40]
+			++ "_"
+			++ all[i]
+			++ zeros(1)
+			++ [0x51, Byte::from(0x70 | DATA_SEGMENT)]
+			++ uleb(image.storage + 8 * i)
+			++ [0x90];
+	}
+	padded(bytes ++ zeros(1), round_up(bytes.len() + 1, 8))
+}
+
+ideal fn strings(image: Executable) -> list(Byte) {
+	let all = imports(image);
+	let bytes: list(Byte) = [0x20, 0];
+	for i in 0..all.len() {
+		bytes = bytes ++ "_" ++ all[i] ++ zeros(1);
+	}
+	padded(bytes, round_up(bytes.len(), 8))
+}
+
+ideal fn symbols(image: Executable) -> list(Byte) {
+	let all = imports(image);
+	let owners = ordinals(image);
+	let bytes: list(Byte) = [];
+	let at = 2;
+	for i in 0..all.len() {
+		bytes = bytes ++ word(at) ++ [1, 0] ++ little_endian(owners[i] << 8, 2) ++ long(0);
+		at = at + all[i].len() + 2;
+	}
+	bytes
+}
+
+ideal fn linkedit(image: Executable) -> list(Byte) {
+	binds(image) ++ symbols(image) ++ strings(image)
+}
+
+ideal fn section(
+	name: list(Byte),
+	owner: list(Byte),
+	address: Integer,
+	size: Integer,
+	offset: Integer,
+	alignment: Integer,
+	flags: Integer,
+) -> list(Byte) {
+	name16(name)
+		++ name16(owner)
+		++ long(BASE + address)
+		++ long(size)
+		++ word(offset)
+		++ word(alignment)
+		++ word(0)
+		++ word(0)
+		++ word(flags)
+		++ zeros(12)
+}
+
+ideal fn segment(
+	name: list(Byte),
+	address: Integer,
+	memory: Integer,
+	offset: Integer,
+	size: Integer,
+	access: Integer,
+	sections: list(Byte),
+) -> list(Byte) {
+	word(0x19)
+		++ word(SEGMENT + sections.len())
+		++ name16(name)
+		++ long(address)
+		++ long(memory)
+		++ long(offset)
+		++ long(size)
+		++ word(access)
+		++ word(access)
+		++ word(sections.len() / SECTION)
+		++ word(0)
+		++ sections
+}
+
+ideal fn named(command: Integer, fixed: list(Byte), text: list(Byte)) -> list(Byte) {
+	let size = round_up(8 + fixed.len() + text.len() + 1, 8);
+	word(command) ++ word(size) ++ padded(fixed ++ text ++ zeros(1), size - 8)
+}
+
+ideal fn dylib(path: list(Byte)) -> list(Byte) {
+	named(0xC, word(24) ++ word(2) ++ word(0x10000) ++ word(0x10000), path)
+}
+
+ideal fn commands(image: Executable, code_size: Integer) -> list(list(Byte)) {
+	let text = text_size(image, code_size);
+	let data = data_size(image);
+	let at = linkedit_at(image, code_size);
+	let binding = binds(image).len();
+	let symbols_at = at + binding;
+	let count = imports(image).len();
+	let strings_at = symbols_at + SYMBOL * count;
+	let size = linkedit(image).len();
+	let sections = section("__const", "__TEXT", slot(image), 8, slot(image), 3, 0)
+		++ section(
+			"__text",
+			"__TEXT",
+			image.code_offset,
+			code_size,
+			image.code_offset,
+			2,
+			INSTRUCTIONS,
+		);
+	let tables = section("__data", "__DATA", text, used(image), text, 3, 0);
+	let all = [
+		segment("__PAGEZERO", 0, BASE, 0, 0, 0, []),
+		segment("__TEXT", BASE, text, 0, text, READ_EXECUTE, sections),
+		segment("__DATA", BASE + text, data, text, data, READ_WRITE, tables),
+		segment("__LINKEDIT", BASE + at, round_up(size, PAGE), at, size, READ, []),
+		word(0x80000022) ++ word(48) ++ zeros(8) ++ word(at) ++ word(binding) ++ zeros(24),
+		word(2)
+			++ word(24)
+			++ word(symbols_at)
+			++ word(count)
+			++ word(strings_at)
+			++ word(strings(image).len()),
+		word(0xB) ++ word(80) ++ zeros(16) ++ word(0) ++ word(count) ++ zeros(48),
+		named(0xE, word(12), DYLINKER),
+		word(0x1B)
+			++ word(24)
+			++ [
+				0x45, 0x56, 0x47, 0x52, 0x45, 0x45, 0x4E, 0x49, 0x4F, 0x53, 0x41, 0x52, 0x4D, 0x36,
+				0x34,
+				0x21,
+			],
+		word(0x32) ++ word(24) ++ word(IOS) ++ word(MINIMUM) ++ word(SDK) ++ word(0),
+		word(0x80000028) ++ word(24) ++ long(image.code_offset) ++ long(0),
+	];
+	for i in 0..image.libraries.len() {
+		all = all ++ [dylib(image.libraries[i].path)];
+	}
+	all
+}
+
+ideal fn header(image: Executable, code_size: Integer) -> list(Byte) {
+	let all = commands(image, code_size);
+	let bytes: list(Byte) = [];
+	for i in 0..all.len() {
+		bytes = bytes ++ all[i];
+	}
+	let described = word(0xFEEDFACF)
+		++ word(0x100000C)
+		++ word(0)
+		++ word(2)
+		++ word(all.len())
+		++ word(bytes.len())
+		++ word(0x200085)
+		++ word(0)
+		++ bytes;
+	if described.len() > slot(image) {
+		fail("the Mach-O load commands do not fit before the code");
+	}
+	padded(described, slot(image)) ++ long(text_size(image, code_size) - slot(image))
+}
+
+ideal fn trailer(image: Executable, code_size: Integer) -> list(Byte) {
+	zeros(text_size(image, code_size) - image.code_offset - code_size + data_size(image))
+		++ linkedit(image)
+}

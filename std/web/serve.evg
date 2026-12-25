@@ -1,0 +1,29 @@
+use std::async::listener::Listener;
+use std::http::handler::Handler;
+use std::http::limits::Limits;
+use std::io_error::IoError;
+use std::net::socket_addr::SocketAddr;
+use std::result::Result;
+use std::time::duration::Seconds;
+
+fn serve<H: Handler>(address: SocketAddr, handler: &mut H) -> Result<(), String> {
+	let bound = Listener::bind(address);
+	if bound is Err {
+		return Result<(), String>::Err("cannot listen: {bound.error()}");
+	}
+	let listener = bound.unwrap();
+	let local = listener.local_addr();
+	if local is Err {
+		return Result<(), String>::Err("cannot tell the port: {local.error()}");
+	}
+	print("listening on {local.unwrap()}\n");
+	let limits = Limits { head: 1 << 14, body: 1 << 20 };
+	let failed = std::http::async_server::serve<H>(
+		listener,
+		handler,
+		limits,
+		Seconds { count: 30 }.into_nanos(),
+		4096,
+	);
+	Result<(), String>::Err("cannot accept: {failed}")
+}

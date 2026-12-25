@@ -1,0 +1,91 @@
+use std::objc::class::Class;
+use std::objc::id::Id;
+use std::objc::point::Point;
+use std::objc::rect::Rect;
+use std::objc::selector::Selector;
+use std::objc::value::*;
+use std::terminated::terminated;
+
+type Arguments = struct {
+	values: Vec<Value>;
+};
+
+impl Arguments {
+	fn none() -> Self {
+		Self { values: Vec<Value>::new() }
+	}
+
+	method with(kind: u8, bits: u64) -> Self {
+		self.values.push(Value {
+			kind: kind,
+			bits: bits,
+			object: Option<&const Id>::None(),
+			text: Option<str>::None(),
+		});
+		self
+	}
+
+	method boolean(value: bool) -> Self {
+		self.with('i', value.into_u64())
+	}
+
+	method int(value: i32) -> Self {
+		self.with('i', value.into_i64().into_u64_trunc())
+	}
+
+	method long(value: i64) -> Self {
+		self.with('i', value.into_u64_trunc())
+	}
+
+	method word(value: u64) -> Self {
+		self.with('i', value)
+	}
+
+	method float(value: f32) -> Self {
+		self.with('f', float_bits(value).into_u64())
+	}
+
+	method double(value: f64) -> Self {
+		self.with('d', double_bits(value))
+	}
+
+	method point(value: Point) -> Self {
+		self.double(value.x).double(value.y)
+	}
+
+	method rect(value: Rect) -> Self {
+		self.double(value.x).double(value.y).double(value.width).double(value.height)
+	}
+
+	method object(value: &const Id) -> Self {
+		self.values.push(Value {
+			kind: '@',
+			bits: 0,
+			object: Option<&const Id>::Some(value),
+			text: Option<str>::None(),
+		});
+		self
+	}
+
+	method text(value: str) -> Self {
+		self.values.push(Value {
+			kind: if terminated(value) { 't' } else { '?' },
+			bits: 0,
+			object: Option<&const Id>::None(),
+			text: Option<str>::Some(value),
+		});
+		self
+	}
+
+	method class(value: Class) -> Self {
+		self.with('@', value.word().into_u64())
+	}
+
+	method nil() -> Self {
+		self.with('@', 0)
+	}
+
+	method selector(value: Selector) -> Self {
+		self.with(':', value.word().into_u64())
+	}
+}

@@ -1,0 +1,262 @@
+use std::json::member::Member;
+use std::json::shape_error::ShapeError;
+use std::json::to_json::ToJson;
+use std::result::Result;
+
+type Value = pattern {
+	Null,
+	Bool(bool),
+	Number(String),
+	Text(String),
+	List(Vec<Value>),
+	Object(Vec<Member>),
+};
+
+fn hex_digit(nibble: u8) -> u8 {
+	if nibble < 10 { '0' + nibble } else { 'a' + (nibble & 15) - 10 }
+}
+
+fn quote(text: str, to: &mut String) {
+	to.push('"');
+	for at in 0..text.len {
+		let byte = text.data[at];
+		if byte == '"' || byte == '\\' {
+			to.push('\\');
+			to.push(byte);
+		} else if byte == '\n' {
+			to.push_str("\\n");
+		} else if byte == '\r' {
+			to.push_str("\\r");
+		} else if byte == '\t' {
+			to.push_str("\\t");
+		} else if byte < ' ' {
+			to.push_str("\\u00");
+			to.push(hex_digit(byte >> 4));
+			to.push(hex_digit(byte & 15));
+		} else {
+			to.push(byte);
+		}
+	}
+	to.push('"');
+}
+
+fn wrong<T>(name: str, wanted: str) -> Result<T, ShapeError> {
+	Result<T, ShapeError>::Err(ShapeError { name: "{name}", wanted: wanted })
+}
+
+impl Value {
+	fn int(number: i64) -> Self {
+		Self::Number("{number}")
+	}
+
+	fn uint(number: u64) -> Self {
+		Self::Number("{number}")
+	}
+
+	fn float(number: f64) -> Self {
+		if number - number != 0.0 {
+			return Self::Null();
+		}
+		Self::Number("{number}")
+	}
+
+	fn text(text: str) -> Self {
+		Self::Text("{text}")
+	}
+
+	fn list() -> Self ensures result is List {
+		Self::List(Vec<Value>::new())
+	}
+
+	fn object() -> Self ensures result is Object {
+		Self::Object(Vec<Member>::new())
+	}
+
+	method with(name: str, value: Value) -> Self where self is Object ensures result is Object {
+		let members = self as Object;
+		members.push(Member { name: "{name}", value: value });
+		Self::Object(members)
+	}
+
+	method pushed(value: Value) -> Self where self is List ensures result is List {
+		let items = self as List;
+		items.push(value);
+		Self::List(items)
+	}
+
+	method& get(name: str) -> Option(&Value) {
+		if self is Object {
+			let members = &self as Object;
+			for at in 0..members.len {
+				if members[at].name.as_str() == name {
+					return Option(&Value)::Some(&members[at].value);
+				}
+			}
+		}
+		Option(&Value)::None()
+	}
+
+	method& at(index: usize) -> Option(&Value) {
+		if self is List {
+			let items = &self as List;
+			if index < items.len {
+				return Option(&Value)::Some(&items[index]);
+			}
+		}
+		Option(&Value)::None()
+	}
+
+	method& len() -> usize {
+		match self {
+			List(items) => items.len,
+			Object(members) => members.len,
+			_ => 0,
+		}
+	}
+
+	method& as_str() -> Option(str) {
+		if self is Text {
+			return Option(str)::Some((&self as Text).as_str());
+		}
+		Option(str)::None()
+	}
+
+	method& as_bool() -> Option(bool) {
+		if self is Bool {
+			return Option(bool)::Some(*(&self as Bool));
+		}
+		Option(bool)::None()
+	}
+
+	method& as_u64() -> Option(u64) {
+		if self is Number {
+			let text = (&self as Number).as_str();
+			if text.len != 0 && text.data[0] != '-' {
+				return u64::parse(text);
+			}
+		}
+		Option(u64)::None()
+	}
+
+	method& as_i64() -> Option(i64) {
+		if self is Number {
+			return i64::parse((&self as Number).as_str());
+		}
+		Option(i64)::None()
+	}
+
+	method& as_f64() -> Option(f64) {
+		if self is Number {
+			return f64::parse((&self as Number).as_str());
+		}
+		Option(f64)::None()
+	}
+
+	method& read_text(name: str) -> Result<String, ShapeError> {
+		let text = self.get(name)
+			.and_then(fn(value: &const Value) -> Option(str) { value.as_str() });
+		if text is None {
+			return wrong<String>(name, "a string");
+		}
+		Result<String, ShapeError>::Ok("{text.unwrap()}")
+	}
+
+	method& read_u64(name: str) -> Result<u64, ShapeError> {
+		let number = self.get(name)
+			.and_then(fn(value: &const Value) -> Option(u64) { value.as_u64() });
+		if number is None {
+			return wrong<u64>(name, "a whole number from 0 to 2^64 - 1");
+		}
+		Result<u64, ShapeError>::Ok(number.unwrap())
+	}
+
+	method& read_i64(name: str) -> Result<i64, ShapeError> {
+		let number = self.get(name)
+			.and_then(fn(value: &const Value) -> Option(i64) { value.as_i64() });
+		if number is None {
+			return wrong<i64>(name, "a whole number that fits 64 bits");
+		}
+		Result<i64, ShapeError>::Ok(number.unwrap())
+	}
+
+	method& read_f64(name: str) -> Result<f64, ShapeError> {
+		let number = self.get(name)
+			.and_then(fn(value: &const Value) -> Option(f64) { value.as_f64() });
+		if number is None {
+			return wrong<f64>(name, "a number");
+		}
+		Result<f64, ShapeError>::Ok(number.unwrap())
+	}
+
+	method& read_bool(name: str) -> Result<bool, ShapeError> {
+		let flag = self.get(name)
+			.and_then(fn(value: &const Value) -> Option(bool) { value.as_bool() });
+		if flag is None {
+			return wrong<bool>(name, "true or false");
+		}
+		Result<bool, ShapeError>::Ok(flag.unwrap())
+	}
+
+	method& copy() -> Self {
+		match self {
+			Null => Self::Null(),
+			Bool(flag) => Self::Bool(*flag),
+			Number(digits) => Self::Number(digits.copy()),
+			Text(text) => Self::Text(text.copy()),
+			List(items) => {
+				let copied = Vec<Value>::new();
+				for at in 0..items.len {
+					copied.push(items[at].copy());
+				}
+				Self::List(copied)
+			}
+			Object(members) => {
+				let copied = Vec<Member>::new();
+				for at in 0..members.len {
+					copied.push(Member {
+						name: members[at].name.copy(),
+						value: members[at].value.copy(),
+					});
+				}
+				Self::Object(copied)
+			}
+		}
+	}
+
+	method& format(to: &mut String) {
+		match self {
+			Null => to.push_str("null"),
+			Bool(flag) => to.push_str(if *flag { "true" } else { "false" }),
+			Number(digits) => to.push_str(digits.as_str()),
+			Text(text) => quote(text.as_str(), to),
+			List(items) => {
+				to.push('[');
+				for at in 0..items.len {
+					if at != 0 {
+						to.push(',');
+					}
+					items[at].format(to);
+				}
+				to.push(']');
+			}
+			Object(members) => {
+				to.push('{');
+				for at in 0..members.len {
+					if at != 0 {
+						to.push(',');
+					}
+					quote(members[at].name.as_str(), to);
+					to.push(':');
+					members[at].value.format(to);
+				}
+				to.push('}');
+			}
+		}
+	}
+}
+
+impl ToJson for Value {
+	method& to_json() -> Value {
+		self.copy()
+	}
+}
