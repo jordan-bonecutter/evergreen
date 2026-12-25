@@ -105,23 +105,9 @@ impl<S> Records<S> {
 
 	mut method& message() -> Result<Message, TlsError> {
 		while true {
-			let waiting = self.messages.as_str();
-			if waiting.len >= 4 {
-				let length = (waiting.data[1].into_usize() << 16)
-					| (waiting.data[2].into_usize() << 8)
-					| waiting.data[3].into_usize();
-				if length > MESSAGE_MOST {
-					return refuse<Message>(TlsError::TOO_LONG);
-				}
-				if waiting.len >= 4 + length {
-					let kind = waiting.data[0];
-					let bytes = String::new();
-					bytes.push_str(waiting.slice(0, 4 + length));
-					let rest = String::new();
-					rest.push_str(waiting.after(4 + length));
-					self.messages = rest;
-					return Result<Message, TlsError>::Ok(Message { kind: kind, bytes: bytes });
-				}
+			let ready = self.take_message();
+			if ready is Some {
+				return ready.unwrap();
 			}
 			let next = self.record();
 			if next is Err {
@@ -142,6 +128,31 @@ impl<S> Records<S> {
 			}
 		}
 		abort("a loop that never ends was left")
+	}
+
+	mut method& take_message() -> Option(Result<Message, TlsError>) {
+		let waiting = self.messages.as_str();
+		if waiting.len < 4 {
+			return Option(Result<Message, TlsError>)::None();
+		}
+		let length = (waiting.data[1].into_usize() << 16)
+			| (waiting.data[2].into_usize() << 8)
+			| waiting.data[3].into_usize();
+		if length > MESSAGE_MOST {
+			return Option(Result<Message, TlsError>)::Some(refuse<Message>(TlsError::TOO_LONG));
+		}
+		if waiting.len < 4 + length {
+			return Option(Result<Message, TlsError>)::None();
+		}
+		let kind = waiting.data[0];
+		let bytes = String::new();
+		bytes.push_str(waiting.slice(0, 4 + length));
+		let rest = String::new();
+		rest.push_str(waiting.after(4 + length));
+		self.messages = rest;
+		Option(Result<Message, TlsError>)::Some(
+			Result<Message, TlsError>::Ok(Message { kind: kind, bytes: bytes })
+		)
 	}
 
 	method& between_messages() -> bool {

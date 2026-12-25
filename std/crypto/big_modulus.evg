@@ -33,6 +33,14 @@ fn to_big_endian(limbs: &array(u64, LIMBS), length: usize) -> String {
 	bytes
 }
 
+fn is_zero(value: &array(u64, LIMBS)) -> bool {
+	let any: u64 = 0;
+	for at in 0..LIMBS {
+		any = any | value[at];
+	}
+	any == 0
+}
+
 fn negated_inverse(odd: u64) -> u64 {
 	let inverse: u64 = 1;
 	for step in 0..5 {
@@ -146,5 +154,67 @@ impl BigModulus {
 		let one: array(u64, LIMBS) = [0; LIMBS];
 		one[0] = 1;
 		self.mul(&result, &one)
+	}
+
+	method& add(a: &array(u64, LIMBS), b: &array(u64, LIMBS)) -> array(u64, LIMBS) {
+		let sum: array(u64, LIMBS) = [0; LIMBS];
+		let carry: u64 = 0;
+		for at in 0..self.count {
+			let total = a[at] + b[at] + carry;
+			sum[at] = total & LOW;
+			carry = total >> 32;
+		}
+		self.lowered(sum, carry)
+	}
+
+	method& sub(a: &array(u64, LIMBS), b: &array(u64, LIMBS)) -> array(u64, LIMBS) {
+		let difference: array(u64, LIMBS) = [0; LIMBS];
+		let borrow: u64 = 0;
+		for at in 0..self.count {
+			let total = a[at] - b[at] - borrow;
+			difference[at] = total & LOW;
+			borrow = total >> 63;
+		}
+		if borrow == 0 {
+			return difference;
+		}
+		let carry: u64 = 0;
+		for at in 0..self.count {
+			let total = difference[at] + self.limbs[at] + carry;
+			difference[at] = total & LOW;
+			carry = total >> 32;
+		}
+		difference
+	}
+
+	method& into(value: &array(u64, LIMBS)) -> array(u64, LIMBS) {
+		self.mul(value, &self.square)
+	}
+
+	method& out(value: &array(u64, LIMBS)) -> array(u64, LIMBS) {
+		let one: array(u64, LIMBS) = [0; LIMBS];
+		one[0] = 1;
+		self.mul(value, &one)
+	}
+
+	method& one() -> array(u64, LIMBS) {
+		let one: array(u64, LIMBS) = [0; LIMBS];
+		one[0] = 1;
+		self.into(&one)
+	}
+
+	method& inverse_of(value: &array(u64, LIMBS)) -> array(u64, LIMBS) {
+		let exponent = self.limbs;
+		exponent[0] -= 2;
+		let result = self.one();
+		for step in 0..32 * self.count {
+			let at = 32 * self.count - 1 - step;
+			result = self.mul(&result, &result);
+			let limb = at / 32;
+			if limb < LIMBS && (exponent[limb] >> (at % 32).into_u64()) & 1 == 1 {
+				result = self.mul(&result, value);
+			}
+		}
+		result
 	}
 }

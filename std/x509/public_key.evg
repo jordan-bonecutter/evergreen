@@ -1,5 +1,6 @@
-use std::crypto::ecdsa_p256::verify;
-use std::crypto::ed25519;
+use std::crypto::ecdsa_p256;
+use std::crypto::ecdsa_p384;
+use std::crypto::digest::Digest;
 use std::crypto::hash::Hash;
 use std::crypto::rsa::RsaPublicKey;
 use std::crypto::sha256::Sha256;
@@ -16,6 +17,7 @@ use std::x509::der::SEQUENCE;
 type PublicKey = pattern {
 	Rsa(RsaPublicKey),
 	P256(array(u8, 65)),
+	P384(array(u8, 97)),
 	Ed25519(array(u8, 32)),
 	Unsupported,
 };
@@ -40,49 +42,72 @@ fn unsigned(content: str) -> Option(str) {
 	Option(str)::Some(content)
 }
 
-fn halves(signature: str) -> Option(array(u8, 64)) {
+fn halves(signature: str, size: usize) -> Option(array(u8, 96)) where size <= 48 {
 	let outer = Der::new(signature);
 	let inside = outer.expect(SEQUENCE);
 	if inside.is_none() || !outer.done() {
-		return Option(array(u8, 64))::None();
+		return Option(array(u8, 96))::None();
 	}
 	let der = Der::new(inside.unwrap());
-	let joined: array(u8, 64) = [0; 64];
+	let joined: array(u8, 96) = [0; 96];
 	for half in 0..2 {
 		let read = der.expect(INTEGER);
 		if read.is_none() {
-			return Option(array(u8, 64))::None();
+			return Option(array(u8, 96))::None();
 		}
 		let number = unsigned(read.unwrap());
-		if number.is_none() || number.unwrap().len > 32 {
-			return Option(array(u8, 64))::None();
+		if number.is_none() {
+			return Option(array(u8, 96))::None();
 		}
 		let digits = number.unwrap();
-		let start = 32 * half + 32 - digits.len;
+		if digits.len > size {
+			return Option(array(u8, 96))::None();
+		}
+		let end = if half == 0 { size } else { 2 * size };
+		let start = end - digits.len;
 		for at in 0..digits.len {
 			joined[start + at] = digits.data[at];
 		}
 	}
 	if !der.done() {
-		return Option(array(u8, 64))::None();
+		return Option(array(u8, 96))::None();
 	}
-	Option(array(u8, 64))::Some(joined)
+	Option(array(u8, 96))::Some(joined)
 }
 
-fn ecdsa<H: Hash>(key: &array(u8, 65), message: str, signature: str) -> bool {
-	let split = halves(signature);
+fn digest_of<H: Hash>(message: str) -> Digest ensures 32 <= result.len {
+	let hash = H::new();
+	hash.update(message);
+	hash.finish()
+}
+
+fn ecdsa256<H: Hash>(key: &array(u8, 65), message: str, signature: str) -> bool {
+	let split = halves(signature, 32);
 	if split.is_none() {
 		return false;
 	}
 	let both = split.unwrap();
-	let hash = H::new();
-	hash.update(message);
-	let digest = hash.finish();
-	verify(
+	let digest = digest_of<H>(message);
+	ecdsa_p256::verify(
 		str { data: &key[0..65], len: 65 },
 		digest.as_str(),
 		str { data: &both[0..32], len: 32 },
 		str { data: &both[32..64], len: 32 },
+	)
+}
+
+fn ecdsa384<H: Hash>(key: &array(u8, 97), message: str, signature: str) -> bool {
+	let split = halves(signature, 48);
+	if split.is_none() {
+		return false;
+	}
+	let both = split.unwrap();
+	let digest = digest_of<H>(message);
+	ecdsa_p384::verify(
+		str { data: &key[0..97], len: 97 },
+		digest.as_str(),
+		str { data: &both[0..48], len: 48 },
+		str { data: &both[48..96], len: 48 },
 	)
 }
 
@@ -139,6 +164,16 @@ impl PublicKey {
 			}
 			return Option(PublicKey)::Some(Self::P256(point));
 		}
+		if is(name, "2a8648ce3d0201") && is(parameters, "06052b81040022") {
+			if bytes.len != 97 || bytes.data[0] != 4 {
+				return Option(PublicKey)::None();
+			}
+			let point: array(u8, 97) = [0; 97];
+			for at in 0..97 {
+				point[at] = bytes.data[at];
+			}
+			return Option(PublicKey)::Some(Self::P384(point));
+		}
 		if is(name, "2b6570") && parameters.len == 0 {
 			if bytes.len != 32 {
 				return Option(PublicKey)::None();
@@ -178,16 +213,29 @@ impl PublicKey {
 			}
 			P256(key) => {
 				if code == Algorithm::ECDSA_SHA256 {
-					return ecdsa<Sha256>(key, message, signature);
+					return ecdsa256<Sha256>(key, message, signature);
 				}
 				if code == Algorithm::ECDSA_SHA384 {
-					return ecdsa<Sha384>(key, message, signature);
+					return ecdsa256<Sha384>(key, message, signature);
+				}
+				false
+			}
+			P384(key) => {
+				if code == Algorithm::ECDSA_SHA256 {
+					return ecdsa384<Sha256>(key, message, signature);
+				}
+				if code == Algorithm::ECDSA_SHA384 {
+					return ecdsa384<Sha384>(key, message, signature);
 				}
 				false
 			}
 			Ed25519(key) => code == Algorithm::ED25519
 				&& signature.len == 64
-				&& ed25519::verify(str { data: &key[0..32], len: 32 }, message, signature),
+				&& std::crypto::ed25519::verify(
+					str { data: &key[0..32], len: 32 },
+					message,
+					signature,
+				),
 			Unsupported => false,
 		}
 	}

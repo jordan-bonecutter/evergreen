@@ -1,0 +1,116 @@
+use std::crypto::big_modulus::BigModulus;
+use std::crypto::big_modulus::LIMBS;
+use std::crypto::big_modulus::from_big_endian;
+use std::crypto::big_modulus::is_zero;
+use std::crypto::hex::decode;
+
+const PRIME = "fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffeffffffff0000000000000000ffffffff";
+const ORDER = "ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973";
+const B = "b3312fa7e23ee7e4988e056be3f82d19181d9c6efe8141120314088f5013875ac656398d8a2ed19d2a85c8edd3ec2aef";
+const BASE_X = "aa87ca22be8b05378eb1c71ef320ad746e1d3b628ba79b9859f741e082542a385502f25dbf55296c3a545e3872760ab7";
+const BASE_Y = "3617de4a96262c6f5d9e98bf9292dc29f8f41dbd289a147ce9da3113b5f0b8c00a60b1ce1d7e819d7a431d7c90ea0e5f";
+
+type P384Point = struct {
+	x: array(u64, LIMBS);
+	y: array(u64, LIMBS);
+	z: array(u64, LIMBS);
+};
+
+fn number(hex: str) -> array(u64, LIMBS) {
+	from_big_endian(decode(hex).or(String::new()).as_str())
+}
+
+fn modulus(hex: str) -> BigModulus {
+	BigModulus::new(decode(hex).or(String::new()).as_str()).expect(
+		"a P-384 constant is an odd modulus"
+	)
+}
+
+impl P384Point {
+	fn infinity(f: &BigModulus) -> Self {
+		Self { x: f.one(), y: f.one(), z: [0; LIMBS] }
+	}
+
+	fn base(f: &BigModulus) -> Self {
+		Self { x: f.into(&number(BASE_X)), y: f.into(&number(BASE_Y)), z: f.one() }
+	}
+
+	fn on_curve(f: &BigModulus, x: &array(u64, LIMBS), y: &array(u64, LIMBS)) -> Option(Self) {
+		if !f.below(x) || !f.below(y) {
+			return Option(Self)::None();
+		}
+		let mx = f.into(x);
+		let my = f.into(y);
+		let three_x = f.add(&f.add(&mx, &mx), &mx);
+		let cube = f.mul(&f.mul(&mx, &mx), &mx);
+		let right = f.add(&f.sub(&cube, &three_x), &f.into(&number(B)));
+		if !is_zero(&f.sub(&f.mul(&my, &my), &right)) {
+			return Option(Self)::None();
+		}
+		Option(Self)::Some(Self { x: mx, y: my, z: f.one() })
+	}
+
+	method& is_infinity() -> bool {
+		is_zero(&self.z)
+	}
+
+	method& affine_x(f: &BigModulus) -> array(u64, LIMBS) {
+		let inverse = f.inverse_of(&self.z);
+		f.out(&f.mul(&self.x, &f.mul(&inverse, &inverse)))
+	}
+
+	method& doubled(f: &BigModulus) -> Self {
+		if self.is_infinity() || is_zero(&self.y) {
+			return Self::infinity(f);
+		}
+		let delta = f.mul(&self.z, &self.z);
+		let gamma = f.mul(&self.y, &self.y);
+		let beta = f.mul(&self.x, &gamma);
+		let product = f.mul(&f.sub(&self.x, &delta), &f.add(&self.x, &delta));
+		let alpha = f.add(&f.add(&product, &product), &product);
+		let beta2 = f.add(&beta, &beta);
+		let beta4 = f.add(&beta2, &beta2);
+		let x = f.sub(&f.mul(&alpha, &alpha), &f.add(&beta4, &beta4));
+		let yz = f.add(&self.y, &self.z);
+		let z = f.sub(&f.sub(&f.mul(&yz, &yz), &gamma), &delta);
+		let gamma_squared = f.mul(&gamma, &gamma);
+		let gamma2 = f.add(&gamma_squared, &gamma_squared);
+		let gamma4 = f.add(&gamma2, &gamma2);
+		let y = f.sub(&f.mul(&alpha, &f.sub(&beta4, &x)), &f.add(&gamma4, &gamma4));
+		Self { x: x, y: y, z: z }
+	}
+
+	method& plus(f: &BigModulus, other: &Self) -> Self {
+		if self.is_infinity() {
+			return *other;
+		}
+		if other.is_infinity() {
+			return *self;
+		}
+		let z1z1 = f.mul(&self.z, &self.z);
+		let z2z2 = f.mul(&other.z, &other.z);
+		let u1 = f.mul(&self.x, &z2z2);
+		let u2 = f.mul(&other.x, &z1z1);
+		let s1 = f.mul(&f.mul(&self.y, &other.z), &z2z2);
+		let s2 = f.mul(&f.mul(&other.y, &self.z), &z1z1);
+		let h = f.sub(&u2, &u1);
+		let lean = f.sub(&s2, &s1);
+		if is_zero(&h) {
+			if is_zero(&lean) {
+				return self.doubled(f);
+			}
+			return Self::infinity(f);
+		}
+		let h2 = f.add(&h, &h);
+		let i = f.mul(&h2, &h2);
+		let j = f.mul(&h, &i);
+		let r = f.add(&lean, &lean);
+		let v = f.mul(&u1, &i);
+		let x = f.sub(&f.sub(&f.mul(&r, &r), &j), &f.add(&v, &v));
+		let s1j = f.mul(&s1, &j);
+		let y = f.sub(&f.mul(&r, &f.sub(&v, &x)), &f.add(&s1j, &s1j));
+		let zz = f.add(&self.z, &other.z);
+		let z = f.mul(&f.sub(&f.sub(&f.mul(&zz, &zz), &z1z1), &z2z2), &h);
+		Self { x: x, y: y, z: z }
+	}
+}
