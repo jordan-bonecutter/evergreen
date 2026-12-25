@@ -1007,28 +1007,15 @@ impl Parser {
 		read
 	}
 
-	mut method& tagged(tag: usize, variant: usize, pair: bool, holds: bool, at: usize) -> usize {
-		if !pair {
-			return self.tree.joined(
-				if holds { EQ } else { NE },
-				tag,
-				self.tree.number(variant, at),
-				at,
-			);
+	mut method& tagged(tag: usize, variant: usize, count: usize, holds: bool, at: usize) -> usize {
+		if variant == 1 && count == 2 {
+			return self.tagged(tag, 0, count, !holds, at);
 		}
-		if (variant == 0) == holds {
-			tag
-		} else {
-			self.tree.add(Node {
-				kind: UNARY,
-				at: at,
-				payload: Unary { operator: NOT, operand: tag },
-			})
-		}
+		self.tree.joined(if holds { EQ } else { NE }, tag, self.tree.number(variant, at), at)
 	}
 
-	mut method& unlike(bare: usize, tag: usize, variant: usize, pair: bool, at: usize) -> usize {
-		let other = self.tagged(tag, variant, pair, false, at);
+	mut method& unlike(bare: usize, tag: usize, variant: usize, count: usize, at: usize) -> usize {
+		let other = self.tagged(tag, variant, count, false, at);
 		if bare == NONE { other } else { self.tree.joined(AND, bare, other, at) }
 	}
 
@@ -1118,8 +1105,7 @@ impl Parser {
 		let owners = Vec(usize)::new();
 		let none = Vec(usize)::new();
 		let bare: usize = NONE;
-		let pair = names.len == 2;
-		if !pair {
+		if names.len > 2 {
 			facts.push(
 				self.tree.stated(
 					"tagged",
@@ -1132,7 +1118,7 @@ impl Parser {
 			let name = names.try_index(i).unwrap().text;
 			let here = names.try_index(i).unwrap().at;
 			let carried = *payloads.try_index(i).unwrap();
-			let active = self.tagged(tag, i, pair, true, here);
+			let active = self.tagged(tag, i, names.len, true, here);
 			let parameters = Vec(usize)::new();
 			let given = if held == NONE { empty } else { self.unset(empty, here) };
 			let take: usize = NONE;
@@ -1214,25 +1200,11 @@ impl Parser {
 				);
 				owners.push(active);
 				dropped.push(self.tree.block(&gone, NONE, here));
-				bare = self.unlike(bare, tag, i, pair, here);
+				bare = self.unlike(bare, tag, i, names.len, here);
 			}
 			let initializers = Vec(usize)::new();
 			initializers.push(self.tree.bound("payload", given, here));
-			initializers.push(
-				self.tree.bound(
-					"tag",
-					if pair {
-						self.tree.add(Node {
-							kind: BOOLEAN,
-							at: here,
-							payload: Flag { value: i == 0 },
-						})
-					} else {
-						self.tree.number(i, here)
-					},
-					here,
-				)
-			);
+			initializers.push(self.tree.bound("tag", self.tree.number(i, here), here));
 			let literal = self.tree.add(Node {
 				kind: LITERAL,
 				at: here,
@@ -1321,13 +1293,7 @@ impl Parser {
 				at,
 			)
 		);
-		fields.push(
-			self.tree.bound(
-				"tag",
-				self.tree.named(if pair { "core::bool" } else { "core::u8" }, at),
-				at,
-			)
-		);
+		fields.push(self.tree.bound("tag", self.tree.named("core::u8", at), at));
 		self.tree.add(Node {
 			kind: STRUCT,
 			at: at,

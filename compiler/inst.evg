@@ -109,6 +109,9 @@ impl Inst {
 
 	const OWNER = 1;
 
+	const ZERO = 1;
+	const NONZERO = 2;
+
 	fn open(kind: usize, slots: usize) -> Self {
 		let inst = Self::mark(kind);
 		inst.number = slots;
@@ -364,6 +367,36 @@ fn little_endian(bytes: &Vec(u8), start: usize, count: usize) -> u64 {
 		value = value | ((*bytes.try_index(start + i).unwrap()).into_u64()) << (i.into_u64() * 8);
 	}
 	value
+}
+
+fn otherwise(insts: &Vec(Inst), at: usize, end: usize) -> usize {
+	let depth: usize = 0;
+	for i in at + 1..end {
+		let inst = insts.try_index(i).unwrap();
+		if inst.opens() {
+			depth += 1;
+		} else if inst.kind == Inst::END {
+			depth -= 1;
+		} else if inst.kind == Inst::ELSE && depth == 0 {
+			return i;
+		}
+	}
+	0
+}
+
+fn leaves(insts: &Vec(Inst), at: usize, end: usize) -> bool {
+	let depth: usize = 0;
+	for i in at + 1..end {
+		let inst = insts.try_index(i).unwrap();
+		if inst.opens() {
+			depth += 1;
+		} else if inst.kind == Inst::END {
+			depth -= 1;
+		} else if inst.kind == Inst::BRANCH && inst.number == depth {
+			return true;
+		}
+	}
+	false
 }
 
 fn close(insts: &Vec(Inst), at: usize) -> usize {

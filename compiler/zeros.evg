@@ -1,0 +1,56 @@
+use evaluator::Evaluator;
+use inst::Inst;
+use place::Place;
+use sized::Sized;
+use unwritten::named;
+
+type Zeros = struct {
+	evaluator: &const Evaluator;
+	arguments: &const Vec(Sized);
+	bytes: &const Vec(u8);
+	uses: &const Vec(usize);
+};
+
+impl Zeros {
+	method& once(slot: usize) -> bool {
+		*self.uses.try_index(slot).unwrap() == 1
+	}
+
+	method& asked(output: &mut Vec(Inst), test: &mut Inst, alone: bool) -> bool {
+		let at = output.len;
+		let read = test.from;
+		while at > 0
+			&& output.try_index(at - 1).unwrap().kind == Inst::COPY
+			&& output.try_index(at - 1).unwrap().to == read
+			&& (alone || self.once(read.slot))
+		{
+			at -= 1;
+			read = output.try_index(at).unwrap().from;
+			alone = false;
+		}
+		if at < 2 {
+			return false;
+		}
+		let op = *output.try_index(at - 1).unwrap();
+		let literal = *output.try_index(at - 2).unwrap();
+		if op.kind != Inst::OP
+			|| op.count != 2
+			|| op.to != read
+			|| !(alone || self.once(read.slot))
+			|| literal.kind != Inst::LITERAL
+			|| literal.count != 1
+			|| *self.bytes.try_index(literal.list).unwrap() != 0
+			|| self.arguments.try_index(op.list + 1).unwrap().place != literal.to
+			|| !self.once(literal.to.slot)
+		{
+			return false;
+		}
+		let name = named(self.evaluator, op.number);
+		if name != "eq" && name != "ne" {
+			return false;
+		}
+		output.truncate(at - 2);
+		test.from = self.arguments.try_index(op.list).unwrap().place;
+		name == "eq"
+	}
+}

@@ -1,18 +1,19 @@
 use evaluator::Evaluator;
 use inst::Inst;
 use inst::close;
+use inst::leaves;
+use inst::otherwise;
 use place::Place;
 use program::Program;
 use routine::Routine;
 use sized::Sized;
+use zeros::Zeros;
 
 type Chains = struct {
 	uses: Vec(usize);
 	seen: Vec(usize);
 	labels: Vec(usize);
 	depth: usize;
-	failed: bool;
-	threading: bool;
 	links: Vec(usize);
 	left: Vec(bool);
 	marked: Vec(usize);
@@ -33,8 +34,6 @@ impl Chains {
 			seen: Vec(usize)::new(),
 			labels: Vec(usize)::new(),
 			depth: 0,
-			failed: false,
-			threading: false,
 			links: Vec(usize)::new(),
 			left: Vec(bool)::new(),
 			marked: Vec(usize)::new(),
@@ -45,9 +44,7 @@ impl Chains {
 	}
 
 	mut method& count(evaluator: &Evaluator, routine: &Routine, arguments: &Vec(Sized)) {
-		if self.threading {
-			self.uses = Vec(usize)::filled(0, routine.slots.len);
-		}
+		self.uses = Vec(usize)::filled(0, routine.slots.len);
 		while self.seen.len < routine.slots.len {
 			self.seen.push(0);
 		}
@@ -65,7 +62,6 @@ impl Chains {
 			} else if kind == Inst::END {
 				let open = self.labels.pop().unwrap();
 				if ended
-					&& self.threading
 					&& routine.insts.try_index(open).unwrap().kind == Inst::IF
 					&& routine.insts.try_index(shut).unwrap().kind == Inst::IF
 				{
@@ -79,7 +75,6 @@ impl Chains {
 			}
 			if kind == Inst::OP
 				&& before == Inst::END
-				&& self.threading
 				&& routine.insts.try_index(shut).unwrap().kind == Inst::IF
 				&& evaluator.ops.try_index(inst.number).unwrap().negation
 			{
@@ -87,31 +82,74 @@ impl Chains {
 			}
 			ended = before == Inst::END && kind == Inst::COPY && inst.size == 1;
 			before = kind;
-			if self.threading {
-				if kind == Inst::OP || kind == Inst::CALL {
-					for i in 0..inst.count {
-						*self.uses
-							.try_index(arguments.try_index(inst.list + i).unwrap().place.slot)
-							.unwrap() += 1;
-					}
-				} else if kind != Inst::LITERAL
-					&& kind != Inst::DATA_ADDRESS
-					&& (kind < Inst::BLOCK || kind > Inst::BRANCH || kind == Inst::IF)
-				{
-					*self.uses.try_index(inst.from.slot).unwrap() += 1;
-					*self.uses.try_index(inst.pointer.slot).unwrap() += 1;
+			if kind == Inst::OP || kind == Inst::CALL {
+				for i in 0..inst.count {
+					*self.uses
+						.try_index(arguments.try_index(inst.list + i).unwrap().place.slot)
+						.unwrap() += 1;
 				}
+			} else if kind != Inst::LITERAL
+				&& kind != Inst::DATA_ADDRESS
+				&& (kind < Inst::BLOCK || kind > Inst::BRANCH || kind == Inst::IF)
+			{
+				*self.uses.try_index(inst.from.slot).unwrap() += 1;
+				*self.uses.try_index(inst.pointer.slot).unwrap() += 1;
 			}
 		}
 	}
 
-	mut method& rewrite(
-		evaluator: &Evaluator,
-		program: &mut Program,
-		index: usize,
-		threading: bool,
-	) {
-		self.threading = threading;
+	mut method& loosen(insts: &mut Vec(Inst)) {
+		self.left = Vec(bool)::filled(false, insts.len);
+		let spare: usize = 0;
+		for at in 0..insts.len {
+			let kind = insts[at].kind;
+			if insts[at].opens() {
+				self.labels.push(at);
+			} else if kind == Inst::BRANCH {
+				*self.left
+					.try_index(
+						*self.labels.try_index(self.labels.len - 1 - insts[at].number).unwrap()
+					)
+					.unwrap() = true;
+			} else if kind == Inst::END {
+				let open = self.labels.pop().unwrap();
+				spare += (insts.try_index(open).unwrap().kind == Inst::BLOCK
+					&& !*self.left.try_index(open).unwrap()).into_usize();
+			}
+		}
+		if spare == 0 {
+			return;
+		}
+		let kept: usize = 0;
+		for at in 0..insts.len {
+			let kind = insts[at].kind;
+			if insts[at].opens() {
+				if kind == Inst::BLOCK && !*self.left.try_index(at).unwrap() {
+					self.labels.push(GONE);
+					continue;
+				}
+				self.labels.push(self.depth);
+				self.depth += 1;
+			} else if kind == Inst::END {
+				if self.labels.pop().unwrap() == GONE {
+					continue;
+				}
+				self.depth -= 1;
+			} else if kind == Inst::BRANCH {
+				insts[at].number = self.depth
+					- 1
+					- *self.labels.try_index(self.labels.len - 1 - insts[at].number).unwrap();
+			}
+			if kept != at {
+				*insts.try_index(kept).unwrap() = insts[at];
+			}
+			kept += 1;
+		}
+		insts.truncate(kept);
+	}
+
+	mut method& rewrite(evaluator: &Evaluator, program: &mut Program, index: usize) {
+		self.loosen(&mut program.routines.try_index(index).unwrap().insts);
 		self.count(evaluator, program.routines.try_index(index).unwrap(), &program.arguments);
 		if self.marked.len != 0 || self.flips.len != 0 {
 			self.confirm(
@@ -133,7 +171,14 @@ impl Chains {
 			self.count(evaluator, program.routines.try_index(index).unwrap(), &program.arguments);
 		}
 		let insts = program.routines.try_index(index).unwrap().insts.take();
-		self.walk(&insts, 0, insts.len);
+		let uses = self.uses.take();
+		let zeros = Zeros {
+			evaluator: evaluator,
+			arguments: &program.arguments,
+			bytes: &program.bytes,
+			uses: &uses,
+		};
+		self.walk(&zeros, &insts, 0, insts.len);
 		program.routines.try_index(index).unwrap().insts = self.output.take();
 	}
 
@@ -253,11 +298,11 @@ impl Chains {
 			&& *self.uses.try_index(tested.place.slot).unwrap() == 2
 	}
 
-	mut method& walk(insts: &Vec(Inst), from: usize, to: usize) {
+	mut method& walk(zeros: &Zeros, insts: &Vec(Inst), from: usize, to: usize) {
 		let at = from;
 		while at < to {
-			let next = if insts.try_index(at).unwrap().kind == Inst::IF && self.threading {
-				self.chain(insts, at)
+			let next = if insts.try_index(at).unwrap().kind == Inst::IF {
+				self.tested(zeros, insts, at)
 			} else {
 				0
 			};
@@ -270,12 +315,41 @@ impl Chains {
 		}
 	}
 
+	mut method& tested(zeros: &Zeros, insts: &Vec(Inst), at: usize) -> usize {
+		let next = self.chain(zeros, insts, at);
+		let test = *insts.try_index(at).unwrap();
+		if next != 0 {
+			return next;
+		}
+		if zeros.asked(&mut self.output, &mut test, false) {
+			return self.turned(zeros, insts, test, at);
+		}
+		self.plain(test, false);
+		at + 1
+	}
+
+	mut method& turned(zeros: &Zeros, insts: &Vec(Inst), test: Inst, at: usize) -> usize {
+		let end = close(insts, at);
+		let other = otherwise(insts, at, end);
+		let then = if other != 0 { other } else { end };
+		self.plain(test, false);
+		if other != 0 {
+			self.walk(zeros, insts, other + 1, end);
+		}
+		if then != at + 1 {
+			self.output.push(Inst::mark(Inst::ELSE));
+			self.walk(zeros, insts, at + 1, then);
+		}
+		self.plain(Inst::mark(Inst::END), false);
+		end + 1
+	}
+
 	mut method& plain(inst: Inst, left: bool) {
 		if inst.kind == Inst::BLOCK && !left {
 			self.labels.push(GONE);
 			return;
 		}
-		if inst.kind == Inst::IF && self.threading {
+		if inst.kind == Inst::IF {
 			inst.from = self.source(inst.from);
 		}
 		if inst.opens() {
@@ -287,44 +361,35 @@ impl Chains {
 			}
 			self.depth -= 1;
 		} else if inst.kind == Inst::BRANCH {
-			let target = *self.labels.try_index(self.labels.len - 1 - inst.number).unwrap();
-			if target == GONE {
-				self.failed = true;
-			} else {
-				inst.number = self.depth - 1 - target;
-			}
+			inst.number = self.depth
+				- 1
+				- *self.labels.try_index(self.labels.len - 1 - inst.number).unwrap();
 		}
 		self.output.push(inst);
 	}
 
-	mut method& chain(insts: &Vec(Inst), at: usize) -> usize {
+	mut method& chain(zeros: &Zeros, insts: &Vec(Inst), at: usize) -> usize {
 		let kind = link(insts, at);
 		let base = self.links.len;
 		let last = at;
-		while kind != NEITHER && link(insts, last) == kind && after(insts, last) != 0 {
+		while kind != NEITHER
+			&& link(insts, last) == kind
+			&& after(insts, last) != 0
+			&& !leaves(insts, last, close(insts, last))
+		{
 			self.links.push(last);
 			last = after(insts, last);
 		}
-		if self.links.len == base || !self.alone(insts, base, last) {
+		if self.links.len == base || !self.alone(zeros, insts, base, last) {
 			self.links.truncate(base);
 			return 0;
 		}
-		let mark = self.output.len;
-		let depth = self.depth;
-		let labels = self.labels.len;
-		let end = self.thread(insts, kind, base, last);
+		let next = self.thread(zeros, insts, kind, base, last);
 		self.links.truncate(base);
-		if !self.failed {
-			return end + 1;
-		}
-		self.failed = false;
-		self.output.truncate(mark);
-		self.labels.truncate(labels);
-		self.depth = depth;
-		0
+		next
 	}
 
-	mut method& alone(insts: &Vec(Inst), base: usize, last: usize) -> bool {
+	mut method& alone(zeros: &Zeros, insts: &Vec(Inst), base: usize, last: usize) -> bool {
 		*self.seen.try_index(insts.try_index(last).unwrap().from.slot).unwrap() += 1;
 		for i in base..self.links.len {
 			let test = *insts.try_index(self.links[i]).unwrap();
@@ -333,20 +398,26 @@ impl Chains {
 				*self.seen.try_index(test.from.slot).unwrap() += 1;
 			}
 		}
-		let alone = *self.uses.try_index(insts.try_index(last).unwrap().from.slot).unwrap()
+		let alone = *zeros.uses.try_index(insts.try_index(last).unwrap().from.slot).unwrap()
 			== *self.seen.try_index(insts.try_index(last).unwrap().from.slot).unwrap();
 		*self.seen.try_index(insts.try_index(last).unwrap().from.slot).unwrap() = 0;
 		for i in base..self.links.len {
 			let slot = insts.try_index(self.links[i]).unwrap().from.slot;
 			alone = alone
 				&& (*self.seen.try_index(slot).unwrap() == 0
-					|| *self.uses.try_index(slot).unwrap() == *self.seen.try_index(slot).unwrap());
+					|| *zeros.uses.try_index(slot).unwrap() == *self.seen.try_index(slot).unwrap());
 			*self.seen.try_index(slot).unwrap() = 0;
 		}
 		alone
 	}
 
-	mut method& thread(insts: &Vec(Inst), kind: usize, base: usize, last: usize) -> usize {
+	mut method& thread(
+		zeros: &Zeros,
+		insts: &Vec(Inst),
+		kind: usize,
+		base: usize,
+		last: usize,
+	) -> usize {
 		let end = close(insts, last);
 		let other = otherwise(insts, last, end);
 		if kind == EITHER
@@ -355,6 +426,7 @@ impl Chains {
 			&& insts.try_index(last + 1).unwrap().kind == Inst::BRANCH
 		{
 			return self.leave(
+				zeros,
 				insts,
 				base,
 				last,
@@ -367,6 +439,9 @@ impl Chains {
 			&& end == other + 2
 			&& insts.try_index(other + 1).unwrap().kind == Inst::BRANCH
 			&& insts.try_index(other + 1).unwrap().number != 0;
+		if single && leaves(insts, last, end) {
+			return 0;
+		}
 		let outer = self.depth;
 		let blocks: usize = if single { 0 } else if other != 0 { 2 } else { 1 };
 		let exit = if single {
@@ -386,50 +461,53 @@ impl Chains {
 			let next = after(insts, step);
 			let inner = close(insts, step);
 			self.test(
+				zeros,
 				*insts.try_index(step).unwrap(),
 				if kind == EITHER { self.depth - 1 } else { exit },
 				kind == BOTH,
 			);
-			self.inside(insts, step + kind, inner, GONE);
-			self.walk(insts, inner + 1, next);
+			self.inside(zeros, insts, step + kind, inner, GONE);
+			self.walk(zeros, insts, inner + 1, next);
 		}
-		self.test(*insts.try_index(last).unwrap(), exit, true);
+		self.test(zeros, *insts.try_index(last).unwrap(), exit, true);
 		if kind == EITHER {
 			self.shut();
 		}
-		self.inside(insts, last + 1, if other != 0 { other } else { end }, whole);
+		self.inside(zeros, insts, last + 1, if other != 0 { other } else { end }, whole);
 		if single || other == 0 {
 			if !single {
 				self.shut();
 			}
-			return end;
+			return end + 1;
 		}
 		self.output.push(Inst::branch(self.depth - 1 - outer));
 		self.shut();
-		self.inside(insts, other + 1, end, whole);
+		self.inside(zeros, insts, other + 1, end, whole);
 		self.shut();
-		end
+		end + 1
 	}
 
-	mut method& leave(insts: &Vec(Inst), base: usize, last: usize, exit: usize) -> usize {
-		if exit == GONE {
-			self.failed = true;
-			return last;
-		}
+	mut method& leave(
+		zeros: &Zeros,
+		insts: &Vec(Inst),
+		base: usize,
+		last: usize,
+		exit: usize,
+	) -> usize {
 		for i in base..self.links.len {
 			let step = *self.links.try_index(i).unwrap();
 			let inner = close(insts, step);
-			self.test(*insts.try_index(step).unwrap(), exit, false);
-			self.inside(insts, step + EITHER, inner, GONE);
-			self.walk(insts, inner + 1, after(insts, step));
+			self.test(zeros, *insts.try_index(step).unwrap(), exit, false);
+			self.inside(zeros, insts, step + EITHER, inner, GONE);
+			self.walk(zeros, insts, inner + 1, after(insts, step));
 		}
-		self.test(*insts.try_index(last).unwrap(), exit, false);
-		last + 2
+		self.test(zeros, *insts.try_index(last).unwrap(), exit, false);
+		last + 3
 	}
 
-	mut method& inside(insts: &Vec(Inst), from: usize, to: usize, label: usize) {
+	mut method& inside(zeros: &Zeros, insts: &Vec(Inst), from: usize, to: usize, label: usize) {
 		self.labels.push(label);
-		self.walk(insts, from, to);
+		self.walk(zeros, insts, from, to);
 		self.labels.pop();
 	}
 
@@ -465,7 +543,10 @@ impl Chains {
 		self.depth -= 1;
 	}
 
-	mut method& test(asked: Inst, target: usize, unless: bool) {
+	mut method& test(zeros: &Zeros, asked: Inst, target: usize, unless: bool) {
+		if zeros.asked(&mut self.output, &mut asked, true) {
+			unless = !unless;
+		}
 		asked.from = self.source(asked.from);
 		self.output.push(asked);
 		if unless {
@@ -487,21 +568,6 @@ impl Chains {
 		}
 		place
 	}
-}
-
-fn otherwise(insts: &Vec(Inst), at: usize, end: usize) -> usize {
-	let depth: usize = 0;
-	for i in at + 1..end {
-		let inst = insts.try_index(i).unwrap();
-		if inst.opens() {
-			depth += 1;
-		} else if inst.kind == Inst::END {
-			depth -= 1;
-		} else if inst.kind == Inst::ELSE && depth == 0 {
-			return i;
-		}
-	}
-	0
 }
 
 fn opener(insts: &Vec(Inst), end: usize) -> usize {
@@ -626,7 +692,6 @@ fn after(insts: &Vec(Inst), at: usize) -> usize {
 fn thread(evaluator: &Evaluator, program: &mut Program) {
 	let chains = Chains::new();
 	for index in 0..program.routines.len {
-		chains.rewrite(evaluator, program, index, false);
-		chains.rewrite(evaluator, program, index, true);
+		chains.rewrite(evaluator, program, index);
 	}
 }

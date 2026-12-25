@@ -12,6 +12,8 @@ use fork::Fork;
 use giant::Giant;
 use hull::Hull;
 use inst::Inst;
+use inst::close;
+use inst::otherwise;
 use knowledge::knowledge;
 use inst::little_endian;
 use landing::Landing;
@@ -36,6 +38,7 @@ use span::Span;
 use spot::Spot;
 use std::map::HashMap;
 use std::mem::replace;
+use term::Term;
 use type_info::TypeInfo;
 use wipe::Wipe;
 use wrap::Wrap;
@@ -59,7 +62,7 @@ type Verifier = struct {
 	suspended: Vec(Object);
 	holding: Vec(Object);
 	settled: Vec(Settled);
-	ranges: HashMap(usize, Range);
+	ranges: Vec(Range);
 	models: Vec(usize);
 	giants: Vec(Giant);
 	viewers: Vec(usize);
@@ -147,7 +150,7 @@ impl Verifier {
 			suspended: Vec(Object)::new(),
 			holding: Vec(Object)::new(),
 			settled: Vec(Settled)::new(),
-			ranges: HashMap(usize, Range)::new(),
+			ranges: Vec(Range)::new(),
 			models: Vec(usize)::new(),
 			giants: Vec(Giant)::new(),
 			viewers: Vec(usize)::new(),
@@ -455,19 +458,9 @@ impl Verifier {
 
 	mut method& strip(index: usize) {
 		let insts = self.lowering.program.routines.try_index(index).unwrap().insts.take();
-		let kept: usize = 0;
-		let ghost = false;
-		for i in 0..insts.len {
-			let kind = insts[i].kind;
-			if kind == Inst::GHOST || kind == Inst::REAL {
-				ghost = kind == Inst::GHOST;
-			} else if !ghost && kind < Inst::BUILT {
-				*insts.try_index(kept).unwrap() = insts[i];
-				kept += 1;
-			}
-		}
-		insts.truncate(kept);
-		self.lowering.program.routines.try_index(index).unwrap().insts = insts;
+		let output = Vec(Inst)::with_capacity(insts.len);
+		real(&insts, 0, insts.len, &mut output);
+		self.lowering.program.routines.try_index(index).unwrap().insts = output;
 	}
 
 	mut method& verify(index: usize) {
@@ -488,7 +481,7 @@ impl Verifier {
 		self.giants.clear();
 		self.floats.clear();
 		self.rank = 0;
-		self.ranges = HashMap(usize, Range)::new();
+		self.ranges.clear();
 		self.cells.clear();
 		self.products.clear();
 		self.hulls.clear();
@@ -510,7 +503,6 @@ impl Verifier {
 		self.live = true;
 		self.bounds = 0;
 		self.loose.clear();
-		self.models.clear();
 		self.windows.clear();
 		self.holding.clear();
 		self.deferred.clear();
@@ -1949,18 +1941,20 @@ impl Verifier {
 	}
 
 	mut method& range(ty: usize) -> Range {
-		let found = self.ranges.get(&ty);
-		if found.is_some() {
-			return *found.unwrap();
+		for i in 0..self.ranges.len {
+			if self.ranges[i].ty == ty {
+				return self.ranges[i];
+			}
 		}
 		let low = self.lowering.evaluator.type_member(ty, "MIN", 0).unwrap().number();
 		let high = self.lowering.evaluator.type_member(ty, "MAX", 0).unwrap().number();
 		let range = Range {
+			ty: ty,
 			low: self.constant(low),
 			high: self.constant(high),
 			signed: low.is_negative(),
 		};
-		self.ranges.insert(ty, range);
+		self.ranges.push(range);
 		range
 	}
 
@@ -2783,7 +2777,12 @@ impl Verifier {
 
 	mut method& suppose(spot: Spot, ty: usize, field: usize, term: usize) {
 		let size = self.extent(ty);
-		self.wiped.push(Wipe { region: spot.region, from: spot.offset, to: spot.offset + size, aimed: false });
+		self.wiped.push(Wipe {
+			region: spot.region,
+			from: spot.offset,
+			to: spot.offset + size,
+			aimed: false,
+		});
 		self.unsettle(spot.region, spot.offset, spot.offset + size);
 		self.echo(spot.region, spot.offset, spot.offset + size);
 		let at = self.find(spot, size, Cell::IDEAL + field);
@@ -4406,6 +4405,17 @@ impl Verifier {
 		}
 	}
 
+	mut method& decided_by(inst: Inst) -> usize {
+		if inst.offset == 0 {
+			return self.read(self.spot(inst.from), self.lowering.known.boolean);
+		}
+		let empty = self.prover.equal(
+			self.read(self.spot(inst.from), inst.ty),
+			self.prover.number(0),
+		);
+		if inst.offset == Inst::ZERO { empty } else { self.prover.not(empty) }
+	}
+
 	mut method& open(inst: Inst, at: usize) {
 		let fork = Fork::new(
 			inst.kind,
@@ -4416,7 +4426,7 @@ impl Verifier {
 			self.wiped.len,
 		);
 		if self.live && inst.kind == Inst::IF {
-			fork.condition = self.read(self.spot(inst.from), self.lowering.known.boolean);
+			fork.condition = self.decided_by(inst);
 			fork.cells = self.cells.copy();
 			self.assume(fork.condition);
 		} else if self.live && inst.kind == Inst::LOOP {
@@ -4789,7 +4799,7 @@ impl Verifier {
 				} else if cell.kind != Cell::VALUES
 					&& (fork.kind == Inst::IF || !(self.aimed(cell.term) || self.aimed(other)))
 				{
-					cell.term = self.blend(fork.condition, no, cell, other);
+					cell.term = self.blend(fork, no, cell, other);
 					merged.push(cell);
 				}
 			}
@@ -4802,7 +4812,35 @@ impl Verifier {
 		}
 	}
 
-	mut method& blend(condition: usize, no: usize, then: Cell, other: usize) -> usize {
+	method& level(fork: &Fork, then: usize, other: usize) -> usize {
+		if self.is_number(then) {
+			return then;
+		}
+		if self.is_number(other) {
+			return other;
+		}
+		for i in 0..fork.kept.len {
+			let fact = fork.kept[i];
+			if self.prover.terms.all.try_index(fact).unwrap().kind == Term::EQUAL {
+				let left = self.prover.terms.child(fact, 0);
+				let right = self.prover.terms.child(fact, 1);
+				if left == then && self.is_number(right) {
+					return right;
+				}
+				if right == then && self.is_number(left) {
+					return left;
+				}
+			}
+		}
+		0
+	}
+
+	method& is_number(term: usize) -> bool {
+		self.prover.terms.all.try_index(term).unwrap().kind == Term::NUMBER
+	}
+
+	mut method& blend(fork: &Fork, no: usize, then: Cell, other: usize) -> usize {
+		let condition = fork.condition;
 		if self.model(then.ty) == LOGICAL {
 			return if other == condition {
 				self.prover.both(condition, then.term)
@@ -4814,6 +4852,15 @@ impl Verifier {
 					self.prover.both(no, other),
 				)
 			};
+		}
+		let level: usize = if then.size == 1 { self.level(fork, then.term, other) } else { 0 };
+		if level != 0
+			&& self.prover.follows(
+				self.prover.implies(condition, self.prover.equal(then.term, level))
+			)
+			&& self.prover.follows(self.prover.implies(no, self.prover.equal(other, level)))
+		{
+			return level;
 		}
 		let term = self.fresh(then.ty);
 		if self.aimed(then.term)
@@ -4889,4 +4936,53 @@ fn spoken(checking: usize) -> str {
 	} else {
 		"fact"
 	}
+}
+
+fn real(insts: &Vec(Inst), from: usize, to: usize, output: &mut Vec(Inst)) {
+	let ghost = false;
+	let at = from;
+	while at < to {
+		let inst = insts.try_index(at).unwrap();
+		let kind = inst.kind;
+		at += 1;
+		if kind == Inst::GHOST || kind == Inst::REAL {
+			ghost = kind == Inst::GHOST;
+		} else if !ghost && kind < Inst::BUILT {
+			if kind == Inst::OP && output.len > 1 && waits(output, output.len - 2) {
+				let load = output.pop().unwrap();
+				let literal = output.pop().unwrap();
+				output.push(load);
+				output.push(literal);
+			}
+			output.push(*inst);
+			if kind != Inst::IF {
+				continue;
+			}
+			output.last().offset = 0;
+			if inst.offset == Inst::ZERO {
+				let end = close(insts, at - 1);
+				let other = otherwise(insts, at - 1, end);
+				let then = if other != 0 { other } else { end };
+				if other != 0 {
+					real(insts, other + 1, end, output);
+				}
+				output.push(Inst::mark(Inst::ELSE));
+				let bare = output.len;
+				real(insts, at, then, output);
+				if output.len == bare {
+					output.pop();
+				}
+				at = end;
+			}
+		}
+	}
+}
+
+fn waits(insts: &Vec(Inst), at: usize) -> bool {
+	let literal = insts.try_index(at).unwrap();
+	let load = insts.try_index(at + 1).unwrap();
+	literal.kind == Inst::LITERAL
+		&& load.kind == Inst::LOAD
+		&& load.pointer.slot != literal.to.slot
+		&& load.to.slot != literal.to.slot
 }

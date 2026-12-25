@@ -133,6 +133,8 @@ the day's `evg/main.evg`; "run" is the program on `input.txt`.
 | perf-guard run 26 | one-byte tags followed by number (ee77ae71) | 6,750 | +4M on the same source |
 | take5 e00486ed | offsets, language server hooks | 6,859 | |
 | perf-guard run 26 | merged with take5 e00486ed | 6,899 | -0.1% on the same source (6,859.4 -> 6,852.1); its own 200 compiler lines cost 47M |
+| take5 da0a5ce9 | base of `numbered-tags` | 8,664 | |
+| numbered-tags | every pattern's tag is a `u8`, `Option`'s and `Result`'s too. Before the optimiser learned it: 10,630 (+22.7%) | 8,694 | +0.4%; +0.2% on the same source |
 
 Where self-compile went on 2026-12-23, from 6,370 (c0112fd0) to 7,226
 (a20a402e), +13%: today's compiler compiles c0112fd0's source in 5,919,
@@ -1121,6 +1123,23 @@ the loop copied per variant. Same source +4M.
 Run 26, not reached: key-type spellings (`compiler/instance_key.evg`),
 perfect-fields and string builders.
 
+`numbered-tags`, a `u8` tag for two variants. What the `bool` had: its test
+is an `if` on the byte, where `tag == 0` was a literal, a comparison and an
+`if`. `joins` saw no flag before its test and left `try_index(i).unwrap()` as
+two tests: letting it take the `else` arm of the test brought self-compile
+from +22.5% to +2.0%. The rest: the comparison is not made at all where an
+`if` asks it (lowering; `zeros` after inlining and in `&&` chains), a literal
+no longer waits before the load it is compared with, and `flags` knows a byte
+that is only known not to be 0, leaves through an `else`, and skips an `if`
+whose only arm is its `else`. Day 7 runs 4.2% fewer instructions, day 6 1.1%,
+no day, zlib or the ray tracer more; binaries are 0.1 to 1.1% smaller on all
+three machines, the compiler 0.3% larger. Compiling a day costs +0.7 to +1.0%
+(1.2 to 2.0M): verifying a number costs more than verifying a truth (its
+bounds, and `!= 0` as `< 0 || > 0`), about 1.6M of day 5's 79M, and 0.6M is
+lowering. Paid back in part by unused blocks dropped in place (`loosen`, -3M
+of `fmt_check`'s 869M) and by the verifier keeping its table of type models
+between routines. A three-variant loop is as it was.
+
 ## Days
 
 Compile / run, Evergreen.
@@ -1183,6 +1202,8 @@ Compile / run, Evergreen.
 | perf-guard run 25 | 108 / 1.1 | 166 / 0.4 | 103 / 1.6 | 116 / 11.7 | 164 / 1.4 | 125 / 1.4 | 109 / 0.5 | 182 / 135 | 217 / 38.2 | 172 / 78.2 | 134 / 2.7 | 210 / 3.1 |
 | take5 e00486ed | 117 / 1.1 | 182 / 0.4 | 111 / 1.6 | 124 / 11.7 | 178 / 1.4 | 133 / 1.4 | 117 / 0.5 | 198 / 135 | 233 / 38.2 | 181 / 78.1 | 143 / 2.7 | 225 / 3.1 |
 | perf-guard run 26 | 111 / 1.0 | 170 / 0.4 | 105 / 1.6 | 118 / 11.7 | 168 / 1.4 | 127 / 1.4 | 111 / 0.5 | 188 / 135 | 221 / 38.2 | 175 / 78.0 | 137 / 2.7 | 216 / 3.1 |
+| take5 da0a5ce9 | 131 / 1.0 | 190 / 0.4 | 124 / 1.6 | 138 / 11.7 | 190 / 1.4 | 148 / 1.4 | 130 / 0.5 | 210 / 135 | 243 / 38.2 | 198 / 77.9 | 158 / 2.7 | 240 / 3.1 |
+| numbered-tags | 132 / 1.0 | 192 / 0.4 | 125 / 1.5 | 139 / 11.6 | 192 / 1.4 | 150 / 1.3 | 132 / 0.5 | 211 / 135 | 245 / 38.1 | 200 / 77.3 | 160 / 2.7 | 241 / 3.1 |
 Day 8 went from 342 to 456 at 33d98d0 on purpose: the branch-free merge
 runs more instructions in fewer cycles (193M against 207M). At 2ef4dc75 it
 sorts with `sort_by_key`, a radix sort: 141M instructions and 67M cycles
