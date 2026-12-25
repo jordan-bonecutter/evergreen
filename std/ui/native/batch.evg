@@ -5,6 +5,7 @@ use std::ui::native::command::Command;
 use std::ui::native::corners::Corners;
 use std::ui::native::display_list::DisplayList;
 use std::ui::native::draw::Draw;
+use std::ui::native::drawn_icon::DrawnIcon;
 use std::ui::native::glyphs::Glyphs;
 use std::ui::native::lookup::Lookup;
 use std::ui::native::picture::Picture;
@@ -13,6 +14,7 @@ use std::ui::native::rect::Rect;
 use std::ui::native::run::Run;
 use std::ui::native::shape::Shape;
 use std::ui::native::texture::Texture;
+use std::ui::native::tile::Tile;
 use std::ui::native::vertex::Vertex;
 
 const FAR: f32 = 16384.0;
@@ -67,6 +69,11 @@ impl Batch {
                         return false;
                     }
                 }
+                Icon(drawn) => {
+                    if !self.icon(drawn, glyphs) {
+                        return false;
+                    }
+                }
                 Image(picture) => { self.picture(picture); }
                 Clip(rect) => {
                     let inner = self.clips.last().meet(&rect);
@@ -91,6 +98,18 @@ impl Batch {
         self.push(Texture::Atlas(), Quad { rect: shape.rect.outset(1.0), uv: uv, corners: corners.unwrap(), shape: shape.rect, radius: shape.radius });
     }
 
+    mut method& icon(drawn: DrawnIcon, glyphs: &mut Glyphs) -> bool {
+        let size = drawn.rect.width.min(drawn.rect.height);
+        match glyphs.find_icon(&drawn.icon, size) {
+            Blank => { true }
+            Full => { false }
+            Drawn(tile) => {
+                self.tile(tile, floor(drawn.rect.x + 0.5), floor(drawn.rect.y + 0.5), glyphs.atlas.size, Corners::solid(drawn.colour));
+                true
+            }
+        }
+    }
+
     mut method& picture(picture: Picture) {
         let uv = Rect { x: 0.0, y: 0.0, width: 1.0, height: 1.0 };
         let corners = Corners::solid(Colour::WHITE);
@@ -99,27 +118,26 @@ impl Batch {
 
     mut method& text(run: Run, list: &DisplayList, font: &Font, glyphs: &mut Glyphs) -> bool {
         let corners = Corners::solid(run.colour);
-        let scale = 1.0 / glyphs.atlas.size.into_f32();
         let baseline = floor(run.baseline + 0.5);
-        let far = Rect { x: -FAR, y: -FAR, width: 2.0 * FAR, height: 2.0 * FAR };
         for at in run.first..run.first + run.count {
             let glyph = *list.glyphs.try_index(at).unwrap();
             match glyphs.find(font, glyph.glyph, run.size) {
                 Blank => {}
                 Full => { return false; }
                 Drawn(tile) => {
-                    let rect = Rect {
-                        x: floor(glyph.x + 0.5) + tile.left.into_f32(),
-                        y: baseline - tile.top.into_f32(),
-                        width: tile.width.into_f32(),
-                        height: tile.height.into_f32(),
-                    };
-                    let uv = Rect { x: tile.x.into_f32() * scale, y: tile.y.into_f32() * scale, width: tile.width.into_f32() * scale, height: tile.height.into_f32() * scale };
-                    self.push(Texture::Atlas(), Quad { rect: rect, uv: uv, corners: corners, shape: far, radius: 0.0 });
+                    self.tile(tile, floor(glyph.x + 0.5) + tile.left.into_f32(), baseline - tile.top.into_f32(), glyphs.atlas.size, corners);
                 }
             }
         }
         true
+    }
+
+    mut method& tile(tile: Tile, x: f32, y: f32, atlas: usize, corners: Corners) {
+        let scale = 1.0 / atlas.into_f32();
+        let rect = Rect { x: x, y: y, width: tile.width.into_f32(), height: tile.height.into_f32() };
+        let uv = Rect { x: tile.x.into_f32() * scale, y: tile.y.into_f32() * scale, width: tile.width.into_f32() * scale, height: tile.height.into_f32() * scale };
+        let far = Rect { x: -FAR, y: -FAR, width: 2.0 * FAR, height: 2.0 * FAR };
+        self.push(Texture::Atlas(), Quad { rect: rect, uv: uv, corners: corners, shape: far, radius: 0.0 });
     }
 
     mut method& push(texture: Texture, quad: Quad) {
