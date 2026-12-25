@@ -308,8 +308,8 @@ and exists for `String<Global>` only (`static_str_is_global`). A
 `StaticStr` (`std/static_str.evg`) is a `str`'s two fields with no owner and
 no lifetime: it is `Copy`, `as_str()` lends a `str` that borrows nothing, and
 it compares, hashes and prints as a `str` does. The compiler's made-up names
-and the Android font file use `.leak().as_str()`, because their tables hold
-literals, slices of the source and leaked names in one `str` field.
+use `.leak().as_str()`, because their tables hold literals, slices of the
+source and leaked names in one `str` field.
 
 Its fields are open, and a forged one is harmless: a struct literal borrows
 what its fields borrow, so `StaticStr { data: text.as_str().data, ... }` is

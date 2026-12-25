@@ -1,29 +1,33 @@
 use std::font::big::long;
 use std::font::big::word;
 use std::font::locations::Locations;
+use std::font::part::Part;
 
 type GlyphVariations = struct {
 	axes: usize;
-	shared: str;
+	shared: Part;
 	places: Locations;
-	data: str;
+	data: Part;
 };
 
 impl GlyphVariations {
-	fn of(table: str, axes: usize) -> Option<GlyphVariations> {
-		if table.len < 20 || word(table, 0) != 1 || word(table, 4).into_usize() != axes {
+	fn of(table: Part, axes: usize) -> Option<GlyphVariations> {
+		let bytes = table.bytes();
+		if bytes.len < 20 || word(bytes, 0) != 1 || word(bytes, 4).into_usize() != axes {
 			return Option<GlyphVariations>::none();
 		}
-		let size = 2 * axes * word(table, 6).into_usize();
-		let shared = table
-			.try_after(long(table, 8).into_usize())
-			.and_then(fn(rest: str) -> Option<str> { rest.try_slice(0, size) });
-		let places = Locations::of(
-			table.after(20),
-			word(table, 14) & 1 != 0,
-			word(table, 12).into_usize(),
+		let shared = table.slice(
+			long(bytes, 8).into_usize(),
+			2 * axes * word(bytes, 6).into_usize(),
 		);
-		let data = table.try_after(long(table, 16).into_usize());
+		let long_offsets = word(bytes, 14) & 1 != 0;
+		let count = word(bytes, 12).into_usize();
+		let places = table
+			.after(20)
+			.and_then(fn(rest: Part) -> Option<Locations> {
+				Locations::of(rest, long_offsets, count)
+			});
+		let data = table.after(long(bytes, 16).into_usize());
 		if shared is None || places is None || data is None {
 			return Option<GlyphVariations>::none();
 		}
@@ -35,12 +39,21 @@ impl GlyphVariations {
 		})
 	}
 
+	method& copy() -> GlyphVariations {
+		GlyphVariations {
+			axes: self.axes,
+			shared: self.shared.copy(),
+			places: self.places.copy(),
+			data: self.data.copy(),
+		}
+	}
+
 	method& find(glyph: u16) -> Option<str> {
-		self.places.find(glyph, self.data)
+		self.places.find(glyph, self.data.bytes())
 	}
 
 	method& peak(index: usize) -> Option<str> {
 		let size = 2 * self.axes;
-		self.shared.try_slice(index * size, index * size + size)
+		self.shared.bytes().try_slice(index * size, index * size + size)
 	}
 }

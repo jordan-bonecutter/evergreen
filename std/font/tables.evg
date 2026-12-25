@@ -1,38 +1,45 @@
 use std::font::big::long;
 use std::font::big::word;
+use std::font::part::Part;
 
 type Tables = struct {
-	file: str;
+	file: Part;
 	count: usize;
 } where {
 	fact held = 12 + 16 * self.count <= self.file.len;
 };
 
 impl Tables {
-	fn of(file: str) -> Option<Tables> {
-		if file.len < 12 {
+	fn of(file: Part) -> Option<Tables> {
+		let bytes = file.bytes();
+		if bytes.len < 12 {
 			return Option<Tables>::none();
 		}
-		let count = word(file, 4).into_usize();
-		if count > (file.len - 12) / 16 {
+		let count = word(bytes, 4).into_usize();
+		if count > (bytes.len - 12) / 16 {
 			return Option<Tables>::none();
 		}
 		Option<Tables>::some(Tables { file: file, count: count })
 	}
 
-	method& find(tag: str) -> Option<str> where tag.len == 4 {
+	method& version() -> u32 {
+		let file = self.file.bytes();
+		fact sized = 12 <= self.file.len;
+		long(file, 0)
+	}
+
+	method& find(tag: str) -> Option<Part> where tag.len == 4 {
+		let file = self.file.bytes();
 		let wanted = long(tag, 0);
 		for record in 0..self.count {
 			let at = 12 + 16 * record;
-			if long(self.file, at) == wanted {
-				let start = long(self.file, at + 8).into_usize();
-				let size = long(self.file, at + 12).into_usize();
-				if size > self.file.len || start > self.file.len - size {
-					return Option<str>::none();
-				}
-				return Option<str>::some(self.file.slice(start, start + size));
+			if long(file, at) == wanted {
+				return self.file.slice(
+					long(file, at + 8).into_usize(),
+					long(file, at + 12).into_usize(),
+				);
 			}
 		}
-		Option<str>::none()
+		Option<Part>::none()
 	}
 }

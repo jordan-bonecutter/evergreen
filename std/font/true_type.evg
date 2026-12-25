@@ -8,6 +8,7 @@ use std::font::delta::Delta;
 use std::font::locations::Locations;
 use std::font::outline::Outline;
 use std::font::outline_point::OutlinePoint;
+use std::font::part::Part;
 use std::font::point_kind::PointKind;
 use std::font::tables::Tables;
 use std::font::variations::Variations;
@@ -25,7 +26,7 @@ const MOST_WORK = 1 << 20;
 
 type TrueType = struct {
 	locations: Locations;
-	glyphs: str;
+	glyphs: Part;
 	variations: Option<Variations>;
 };
 
@@ -48,18 +49,34 @@ impl TrueType {
 	}
 
 	method& varied(axes: &Vec<Axis>) -> TrueType {
-		TrueType {
-			locations: self.locations,
-			glyphs: self.glyphs,
-			variations: if self.variations is Some {
+		self.with(
+			if self.variations is Some {
 				Option<Variations>::some(self.variations.get().varied(axes))
 			} else {
 				Option<Variations>::none()
-			},
+			}
+		)
+	}
+
+	method& copy() -> TrueType {
+		self.with(
+			if self.variations is Some {
+				Option<Variations>::some(self.variations.get().copy())
+			} else {
+				Option<Variations>::none()
+			}
+		)
+	}
+
+	method& with(variations: Option<Variations>) -> TrueType {
+		TrueType {
+			locations: self.locations.copy(),
+			glyphs: self.glyphs.copy(),
+			variations: variations,
 		}
 	}
 
-	method& moved() -> bool ensures result => self.variations is Some {
+	method& moved() -> bool {
 		self.variations is Some && self.variations.get().moved
 	}
 
@@ -70,7 +87,11 @@ impl TrueType {
 	}
 
 	method& advance_change(glyph: u16) -> f64 {
-		if !self.moved() {
+		if self.variations is None {
+			return 0.0;
+		}
+		let variations = self.variations.get();
+		if !variations.moved {
 			return 0.0;
 		}
 		let points = self.points_or_parts(glyph);
@@ -79,7 +100,7 @@ impl TrueType {
 		}
 		let count = points.unwrap();
 		let budget = Budget { parts: MOST_PARTS, work: MOST_WORK };
-		let tuples = self.variations.get().tuples(glyph, count + 4, &mut budget);
+		let tuples = variations.tuples(glyph, count + 4, &mut budget);
 		if tuples is None {
 			return 0.0;
 		}
@@ -98,7 +119,7 @@ impl TrueType {
 	}
 
 	method& points_or_parts(glyph: u16) -> Option<usize> {
-		let found = self.locations.find(glyph, self.glyphs);
+		let found = self.locations.find(glyph, self.glyphs.bytes());
 		if found is None || found.get().len == 0 {
 			return found.map(fn(data: str) -> usize { 0 });
 		}
@@ -127,14 +148,18 @@ impl TrueType {
 		contours: usize,
 		budget: &mut Budget,
 	) -> Option<Vec<Delta>> {
-		if !self.moved() {
+		if self.variations is None {
 			return Option<Vec<Delta>>::some(Vec<Delta>::new());
 		}
-		self.variations.get().deltas(glyph, count, outline, first, contours, budget)
+		let variations = self.variations.get();
+		if !variations.moved {
+			return Option<Vec<Delta>>::some(Vec<Delta>::new());
+		}
+		variations.deltas(glyph, count, outline, first, contours, budget)
 	}
 
 	method& append(glyph: u16, into: &mut Outline, depth: usize, budget: &mut Budget) -> bool {
-		let found = self.locations.find(glyph, self.glyphs);
+		let found = self.locations.find(glyph, self.glyphs.bytes());
 		if found is None || depth > DEEPEST {
 			return false;
 		}

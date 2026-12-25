@@ -2,6 +2,7 @@ use std::font::big::long;
 use std::font::big::try_word;
 use std::font::big::word;
 use std::font::groups::Groups;
+use std::font::part::Part;
 use std::font::segments::Segments;
 
 type CharacterMap = pattern {
@@ -9,43 +10,51 @@ type CharacterMap = pattern {
 	Full(Groups),
 };
 
-fn subtable(table: str, platform: u16, encoding: u16) -> Option<str> {
-	if table.len < 4 {
-		return Option<str>::none();
+fn subtable(table: &Part, platform: u16, encoding: u16) -> Option<Part> {
+	let bytes = table.bytes();
+	if bytes.len < 4 {
+		return Option<Part>::none();
 	}
-	let count = word(table, 2).into_usize();
-	if count > (table.len - 4) / 8 {
-		return Option<str>::none();
+	let count = word(bytes, 2).into_usize();
+	if count > (bytes.len - 4) / 8 {
+		return Option<Part>::none();
 	}
 	for record in 0..count {
 		let at = 4 + 8 * record;
-		if word(table, at) == platform && word(table, at + 2) == encoding {
-			return table.try_after(long(table, at + 4).into_usize());
+		if word(bytes, at) == platform && word(bytes, at + 2) == encoding {
+			return table.after(long(bytes, at + 4).into_usize());
 		}
 	}
-	Option<str>::none()
+	Option<Part>::none()
 }
 
-fn either(table: str, platform: u16, encoding: u16, format: u16) -> Option<str> {
+fn either(table: &Part, platform: u16, encoding: u16, format: u16) -> Option<Part> {
 	let found = subtable(table, platform, encoding);
-	if found is Some && try_word(found.unwrap(), 0).or(0) == format {
+	if found is Some && try_word(found.get().bytes(), 0).or(0) == format {
 		return found;
 	}
-	Option<str>::none()
+	Option<Part>::none()
 }
 
 impl CharacterMap {
-	fn of(table: str) -> Option<CharacterMap> {
-		let groups = either(table, 3, 10, 12)
-			.or_else(fn() -> Option<str> { either(table, 0, 4, 12) })
+	fn of(table: Part) -> Option<CharacterMap> {
+		let groups = either(&table, 3, 10, 12)
+			.or_else(fn() -> Option<Part> { either(&table, 0, 4, 12) })
 			.and_then(Groups::of);
 		if groups is Some {
 			return Option<CharacterMap>::some(CharacterMap::Full(groups.unwrap()));
 		}
-		either(table, 3, 1, 4)
-			.or_else(fn() -> Option<str> { either(table, 0, 3, 4) })
+		either(&table, 3, 1, 4)
+			.or_else(fn() -> Option<Part> { either(&table, 0, 3, 4) })
 			.and_then(Segments::of)
 			.map(CharacterMap::Short)
+	}
+
+	method& copy() -> CharacterMap {
+		match self {
+			Short(segments) => CharacterMap::Short(segments.copy()),
+			Full(groups) => CharacterMap::Full(groups.copy()),
+		}
 	}
 
 	method& glyph(character: u32) -> u16 {
