@@ -393,6 +393,36 @@ and the other does not, both agree on the items afterwards
 (`tests/values_move.evg`). A store through a slice `&mut run[low..high]` keeps
 the items below `low` in the same way.
 
+A loop knows by itself that the length does not fall when every write to it in
+the body is a call that promises so. The items still need their loop fact,
+nothing else (`tests/loop_grows.evg`):
+
+```evg
+fact start = v[0] == 7;
+for i in 0..100 {
+    v.push(i);
+}
+fact still = v[0] == 7;
+```
+
+A `pop`, a store to the length or a new `Vec` anywhere in the body, also in a
+branch, ends that. When an item is not known to be below the length where the
+loop writes past it, the error names the item.
+
+Moving the whole `Vec` keeps what is known of its items, with no text: into
+another variable, a struct field, an argument or the result
+(`tests/moved_vec.evg`):
+
+```evg
+if v[0] == 7 {
+    let held = Held { run: v };
+    fact still = held.run[0] == 7;
+}
+```
+
+What an item points at is forgotten here too, and `std::mem::replace` promises
+nothing of what it returns.
+
 ### 5. Named propositions
 
 ```evg
@@ -494,6 +524,11 @@ forgets only the fields its summary writes, so `for i in 0..self.slots.len
 only `self.total`. A `shared` payload, a union written
 in the body, a write through any other pointer, or a second pointer
 variable, and the whole struct is forgotten.
+
+A local struct handed to a call as `&mut local` also loses only the fields the
+call's summary writes, and a store to `local.count` only `count`. It is
+forgotten whole when it has an `ideal` field, or for a store when it holds an
+array.
 
 **`update`.** An invariant has to break for a moment: in `Rc::clone` the
 count is bumped before the new share exists. `update` marks that window.

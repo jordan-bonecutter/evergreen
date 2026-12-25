@@ -14,6 +14,7 @@ use hull::Hull;
 use inst::Inst;
 use knowledge::knowledge;
 use inst::little_endian;
+use landing::Landing;
 use object::Object;
 use integer::Integer128;
 use integer::signed;
@@ -1398,18 +1399,45 @@ impl Verifier {
 		self.aim(moved, Spot { region: region, offset: old.offset });
 		let kept: usize = 0;
 		for i in 0..self.cells.len {
-			let cell = self.cells[i];
-			if cell.region == old.region {
-				cell.region = region;
-				self.exposed.try_index(region).unwrap().held += 1;
+			let cell = *self.cells.try_index(i).unwrap();
+			let lives = self.followed(cell.region, old.region, region);
+			let moves = lives != cell.region;
+			if moves {
+				cell.region = lives;
+				self.exposed.try_index(lives).unwrap().held += 1;
 			}
-			if cell.region != region || !self.homed(cell) {
+			if !moves || !self.homed(cell) {
 				*self.cells.try_index(kept).unwrap() = cell;
 				kept += 1;
 			}
 		}
 		self.cells.truncate(kept);
 		moved
+	}
+
+	mut method& followed(region: usize, from: usize, to: usize) -> usize {
+		if region == from {
+			return to;
+		}
+		let exposure = *self.exposed.try_index(region).unwrap();
+		if exposure.origin.of == 0 {
+			return region;
+		}
+		let home = self.followed(exposure.origin.array.region, from, to);
+		if home == exposure.origin.array.region {
+			return region;
+		}
+		exposure.origin.array.region = home;
+		for i in to + 1..self.exposed.len {
+			if self.exposed.try_index(i).unwrap().origin == exposure.origin {
+				return i;
+			}
+		}
+		exposure.held = 0;
+		exposure.planes = self.zone(exposure.origin.array, exposure.origin.size);
+		self.exposed.push(exposure);
+		self.aim(self.prover.fresh("element"), Spot { region: self.exposed.len - 1, offset: 0 });
+		self.exposed.len - 1
 	}
 
 	method& homed(cell: Cell) -> bool {
@@ -3615,6 +3643,13 @@ impl Verifier {
 				);
 			}
 			if inst.number == Inst::KEPT {
+				let item = self.unplaced();
+				if item is Some {
+					self.lowering.fail(
+						inst.at,
+						"the loop does not keep this fact: the item at {self.lowering.evaluator.sources.place(item.unwrap())} is not known to be below the length where the loop writes past it",
+					);
+				}
 				self.blame(inst.at, "the loop does not keep this fact", fact);
 			}
 			if inst.number == Inst::INSIDE {
@@ -3716,6 +3751,32 @@ impl Verifier {
 			);
 		}
 		self.assume(fact);
+	}
+
+	mut method& unplaced() -> Option(usize) {
+		let at = self.step;
+		while at != 0 {
+			at -= 1;
+			let inst = *self.stream(self.current, false).try_index(at).unwrap();
+			if inst.kind == Inst::CLAIM || inst.kind == Inst::LOOP {
+				break;
+			}
+			if inst.kind != Inst::ELEMENT {
+				continue;
+			}
+			let item = self.behind(inst.to);
+			let origin = self.exposed.try_index(item.region).unwrap().origin;
+			for i in 0..self.exposed.len {
+				let tail = self.exposed.try_index(i).unwrap().origin;
+				if tail.slice
+					&& tail.array == origin.array
+					&& !self.prover.prove(self.prover.less(origin.index, tail.index))
+				{
+					return Option(usize)::some(inst.at);
+				}
+			}
+		}
+		Option(usize)::none()
 	}
 
 	mut method& frame(at: usize) {
@@ -4345,6 +4406,7 @@ impl Verifier {
 		let at = start + 1;
 		let reached: usize = CALM;
 		let wipes = Vec(Wipe)::new();
+		let grown = Vec(Landing)::new();
 		while depth != 0 {
 			let inst = *self.lowering.program.routines
 				.try_index(self.current)
@@ -4365,7 +4427,17 @@ impl Verifier {
 				|| inst.kind == Inst::COUNT
 				|| inst.kind == Inst::IDEAL
 			{
-				self.clear(inst.to.slot, 0, FAR);
+				let to = self.spot(inst.to);
+				let slots = &self.lowering.program.routines.try_index(self.current).unwrap().slots;
+				if (inst.kind == Inst::COPY || inst.kind == Inst::OP)
+					&& !self.erased
+					&& !self.lowering.arrayed(slots.try_index(inst.to.slot).unwrap().ty)
+				{
+					let size = self.reach(inst.ty).max(inst.size);
+					self.clear(to.region, to.offset, to.offset + size);
+				} else {
+					self.clear(to.region, 0, FAR);
+				}
 				if inst.kind == Inst::ADDRESS {
 					self.expose(inst.from.slot);
 				}
@@ -4378,7 +4450,7 @@ impl Verifier {
 			{
 				STIRRED
 			} else {
-				self.reaching(start, at, inst, &mut wipes)
+				self.reaching(start, at, inst, &mut wipes, &mut grown)
 			};
 			reached = if level > reached { level } else { reached };
 			at += 1;
@@ -4428,72 +4500,103 @@ impl Verifier {
 			}
 		}
 		self.borrows.spilled.clear();
+		for i in 0..grown.len {
+			if !grown[i].behind {
+				self.rise(Spot { region: grown[i].base, offset: grown[i].offset });
+			} else if into.region != FAR {
+				self.rise(into.shifted(grown[i].offset));
+			}
+		}
 	}
 
-	method& confines(
-		start: usize,
-		at: usize,
-		place: Place,
-		offset: usize,
-		size: usize,
-		words: usize,
-		wipes: &mut Vec(Wipe),
-	) -> bool {
+	mut method& rise(length: Spot) {
+		let known = self.found(length, self.borrows.word_size, Cell::VALUE);
+		if known is None {
+			self.clear(length.region, length.offset, length.offset + self.borrows.word_size);
+			return;
+		}
+		let after = self.fresh(self.lowering.known.word);
+		self.know(self.prover.at_most(known.unwrap().term, after));
+		self.write(length, self.lowering.known.word, after);
+	}
+
+	method& landing(start: usize, at: usize, place: Place, offset: usize) -> Option(Landing) {
 		let insts = &self.lowering.program.routines.try_index(self.current).unwrap().insts;
-		let back = at;
 		let open = self.moving();
-		while open && back > start {
-			back -= 1;
-			let inst = *insts.try_index(back).unwrap();
-			let defines = (inst.writes() || inst.kind >= Inst::NUMBER)
-				&& inst.to.slot == place.slot;
-			if defines
-				&& (inst.kind != Inst::OFFSET
-					|| inst.to != place
-					|| self.exposed.try_index(place.slot).unwrap().shared)
-			{
-				size = FAR;
-			}
-			if defines {
+		while open && at > start {
+			at -= 1;
+			let inst = *insts.try_index(at).unwrap();
+			if (inst.writes() || inst.kind >= Inst::NUMBER) && inst.to.slot == place.slot {
+				let plain = inst.to == place && !self.exposed.try_index(place.slot).unwrap().shared;
+				if plain && inst.kind == Inst::ADDRESS {
+					return Option(Landing)::some(Landing {
+						base: inst.from.slot,
+						offset: inst.from.offset + offset,
+						behind: false,
+					});
+				}
+				if !plain || inst.kind != Inst::OFFSET {
+					return Option(Landing)::none();
+				}
 				offset += inst.offset;
 				place = inst.pointer;
 			}
-			open = size != FAR
-				&& !inst.opens()
-				&& inst.kind != Inst::END
-				&& inst.kind != Inst::ELSE;
+			open = !inst.opens() && inst.kind != Inst::END && inst.kind != Inst::ELSE;
 		}
-		let fits = !open
-			&& size != FAR
-			&& place.offset == 0
-			&& self.moving()
-			&& !self.exposed.try_index(place.slot).unwrap().shared
-			&& (wipes.len == 0 || wipes[0].region == place.slot);
-		if fits && words == usize::MAX {
-			wipes.push(Wipe { region: place.slot, from: offset, to: offset + size });
-		} else if fits {
-			wipes.push(Wipe { region: place.slot, from: offset, to: offset });
-			let step = self.borrows.word_size;
-			for word in 0..64 {
-				let from = word * step;
-				if (words >> word) & 1 != 0 && from < size {
-					let to = if word == 63 { size } else { (from + step).min(size) };
-					wipes.push(Wipe { region: place.slot, from: offset + from, to: offset + to });
-				}
-			}
+		if open
+			|| place.offset != 0
+			|| !self.moving()
+			|| self.exposed.try_index(place.slot).unwrap().shared
+		{
+			return Option(Landing)::none();
 		}
-		fits
+		Option(Landing)::some(Landing { base: place.slot, offset: offset, behind: true })
 	}
 
-	mut method& reaching(start: usize, at: usize, inst: Inst, wipes: &mut Vec(Wipe)) -> usize {
+	method& confines(to: Landing, size: usize, words: usize, wipes: &mut Vec(Wipe)) -> bool {
+		if size == FAR || (wipes.len != 0 && wipes[0].region != to.base) {
+			return false;
+		}
+		let step = self.borrows.word_size;
+		wipes.push(Wipe { region: to.base, from: to.offset, to: to.offset });
+		if words == usize::MAX {
+			wipes.push(Wipe { region: to.base, from: to.offset, to: to.offset + size });
+			return true;
+		}
+		for word in 0..64 {
+			let from = word * step;
+			if (words >> word) & 1 != 0 && from < size {
+				let end = if word == 63 { size } else { (from + step).min(size) };
+				wipes.push(Wipe { region: to.base, from: to.offset + from, to: to.offset + end });
+			}
+		}
+		true
+	}
+
+	mut method& brush(to: Landing, size: usize, words: usize) {
+		let wipes = Vec(Wipe)::new();
+		self.confines(to, size, words, &mut wipes);
+		for i in 1..wipes.len {
+			self.clear(to.base, wipes[i].from, wipes[i].to);
+		}
+		self.spill(Spot { region: to.base, offset: to.offset }, size);
+	}
+
+	mut method& reaching(
+		start: usize,
+		at: usize,
+		inst: Inst,
+		wipes: &mut Vec(Wipe),
+		grown: &mut Vec(Landing),
+	) -> usize {
 		if inst.kind == Inst::STORE || (inst.kind == Inst::IDEALIZE && inst.count == 1) {
 			self.spill(self.spot(inst.pointer), self.lowering.evaluator.types.pointer_size);
 			let size = if inst.kind == Inst::STORE { inst.size } else { self.extent(inst.ty) };
-			return if self.confines(start, at, inst.pointer, inst.offset, size, usize::MAX, wipes) {
-				STORED
-			} else {
-				SPILLED
-			};
+			let to = self.landing(start, at, inst.pointer, inst.offset);
+			let fits = to is Some
+				&& to.unwrap().behind
+				&& self.confines(to.unwrap(), size, usize::MAX, wipes);
+			return if fits { STORED } else { SPILLED };
 		}
 		if inst.kind != Inst::CALL && inst.kind != Inst::OP {
 			return CALM;
@@ -4516,22 +4619,27 @@ impl Verifier {
 				return STIRRED;
 			}
 			if far && written && pointer {
-				self.spill(self.spot(argument.place), self.lowering.evaluator.types.pointer_size);
-				reached = if reached != SPILLED
-					&& self.confines(
-						start,
-						at,
-						argument.place,
-						0,
-						self.reach(self.lowering.pointee(argument.ty)),
-						self.borrows.words(inst.number, i),
-						wipes,
-					)
-				{
-					STORED
+				let words = self.borrows.words(inst.number, i);
+				let size = self.reach(self.lowering.pointee(argument.ty));
+				let to = self.landing(start, at, argument.place, 0);
+				let within = to is Some && words != usize::MAX && size != FAR && !self.erased;
+				let floors = self.borrows.floors(inst.number, i);
+				for j in 0..(if within { floors.len } else { 0 }) {
+					let length = to.unwrap();
+					length.offset += floors[j].length * self.borrows.word_size;
+					grown.push(length);
+					words = words & !(1 << floors[j].length);
+				}
+				if within && !to.unwrap().behind {
+					self.brush(to.unwrap(), size, words);
 				} else {
-					SPILLED
-				};
+					self.spill(self.spot(argument.place), self.borrows.word_size);
+				}
+				let fits = reached != SPILLED
+					&& to is Some
+					&& to.unwrap().behind
+					&& self.confines(to.unwrap(), size, words, wipes);
+				reached = if fits { STORED } else { SPILLED };
 			} else if far && written {
 				self.handed(self.spot(argument.place), argument.ty);
 				reached = SPILLED;
