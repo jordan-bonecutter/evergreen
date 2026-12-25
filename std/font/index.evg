@@ -1,0 +1,57 @@
+use std::font::cursor::Cursor;
+
+type Index = struct {
+	offsets: str;
+	items: str;
+	size: usize;
+	count: usize;
+};
+
+impl Index {
+	fn empty() -> Index {
+		Index { offsets: "", items: "", size: 1, count: 0 }
+	}
+
+	fn read(cursor: &mut Cursor) -> Index {
+		let count = cursor.word().into_usize();
+		if count == 0 {
+			return Index::empty();
+		}
+		let size = cursor.byte().into_usize();
+		if size < 1 || size > 4 {
+			cursor.failed = true;
+			return Index::empty();
+		}
+		let index = Index {
+			offsets: cursor.take((count + 1) * size),
+			items: "",
+			size: size,
+			count: count,
+		};
+		let end = index.offset(count);
+		cursor.failed = cursor.failed || end == 0;
+		index.items = cursor.take(end.max(1) - 1);
+		index
+	}
+
+	method& offset(at: usize) -> usize {
+		let cursor = Cursor::new(self.offsets);
+		cursor.skip(at * self.size);
+		let value: usize = 0;
+		for byte in 0..self.size {
+			value = (value << 8) | cursor.byte().into_usize();
+		}
+		value
+	}
+
+	method& item(at: usize) -> Option<str> {
+		if at >= self.count {
+			return Option<str>::none();
+		}
+		let start = self.offset(at);
+		if start == 0 {
+			return Option<str>::none();
+		}
+		self.items.try_slice(start - 1, self.offset(at + 1).max(1) - 1)
+	}
+}

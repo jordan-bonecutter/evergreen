@@ -1,0 +1,65 @@
+use std::font::outline::Outline;
+use std::font::outline_point::OutlinePoint;
+use std::font::point_kind::PointKind;
+
+const MOST_POINTS = 1 << 14;
+
+type Path = struct {
+	x: f32;
+	y: f32;
+	open: bool;
+};
+
+impl Path {
+	fn new() -> Self {
+		Self { x: 0.0, y: 0.0, open: false }
+	}
+
+	mut method& point(kind: PointKind, dx: f32, dy: f32, into: &mut Outline) -> bool {
+		if into.points.len >= MOST_POINTS {
+			return false;
+		}
+		self.x += dx;
+		self.y += dy;
+		into.points.push(OutlinePoint { x: self.x, y: self.y, kind: kind });
+		true
+	}
+
+	mut method& line(dx: f32, dy: f32, into: &mut Outline) -> bool {
+		self.open && self.point(PointKind::On(), dx, dy, into)
+	}
+
+	mut method& curve(
+		dx1: f32,
+		dy1: f32,
+		dx2: f32,
+		dy2: f32,
+		dx3: f32,
+		dy3: f32,
+		into: &mut Outline,
+	) -> bool {
+		self.open
+			&& self.point(PointKind::Cubic(), dx1, dy1, into)
+			&& self.point(PointKind::Cubic(), dx2, dy2, into)
+			&& self.point(PointKind::On(), dx3, dy3, into)
+	}
+
+	mut method& move(dx: f32, dy: f32, into: &mut Outline) -> bool {
+		self.close(into);
+		self.open = true;
+		self.point(PointKind::On(), dx, dy, into)
+	}
+
+	mut method& close(into: &mut Outline) {
+		if !self.open {
+			return;
+		}
+		self.open = false;
+		let start: usize = if into.ends.len == 0 { 0 } else { *into.ends.last() + 1 };
+		if into.points.len == start + 1 {
+			into.points.pop();
+		} else {
+			into.ends.push(into.points.len - 1);
+		}
+	}
+}

@@ -1,9 +1,11 @@
+use std::font::contour::Contour;
 use std::font::coverage::Coverage;
 use std::font::floor::ceil;
 use std::font::floor::floor;
 use std::font::font::Font;
 use std::font::outline::Outline;
 use std::font::placement::Placement;
+use std::font::point_kind::PointKind;
 
 type Rasterizer = struct {
 	outline: Outline;
@@ -43,7 +45,9 @@ impl Rasterizer {
 			if *end < start || *end >= self.outline.points.len {
 				return Option<Placement>::none();
 			}
-			self.contour(start, *end, scale, left, top);
+			if !self.contour(start, *end, scale, left, top) {
+				return Option<Placement>::none();
+			}
 			start = *end + 1;
 		}
 		Option<Placement>::some(Placement {
@@ -54,51 +58,32 @@ impl Rasterizer {
 		})
 	}
 
-	mut method& contour(start: usize, end: usize, scale: f32, left: f32, top: f32)
+	mut method& contour(start: usize, end: usize, scale: f32, left: f32, top: f32) -> bool
 		where start <= end && end < self.outline.points.len
 	{
 		let first = self.outline.points[start];
 		let last = self.outline.points[end];
 		let begin_x = first.x;
 		let begin_y = first.y;
-		if !first.on {
-			begin_x = if last.on { last.x } else { 0.5 * (first.x + last.x) };
-			begin_y = if last.on { last.y } else { 0.5 * (first.y + last.y) };
+		if !(first.kind is On) {
+			begin_x = if last.kind is On { last.x } else { 0.5 * (first.x + last.x) };
+			begin_y = if last.kind is On { last.y } else { 0.5 * (first.y + last.y) };
 		}
-		let x = begin_x * scale - left;
-		let y = top - begin_y * scale;
-		let opened = x;
-		let closed = y;
-		let bent = false;
-		let control_x: f32 = 0.0;
-		let control_y: f32 = 0.0;
+		let opened = begin_x * scale - left;
+		let closed = top - begin_y * scale;
+		let trace = Contour::from(opened, closed);
 		for at in start..end + 1 {
-			let point = self.outline.points[at];
-			let next_x = point.x * scale - left;
-			let next_y = top - point.y * scale;
-			if point.on && bent {
-				self.coverage.curve(x, y, control_x, control_y, next_x, next_y);
-			} else if point.on {
-				self.coverage.line(x, y, next_x, next_y);
-			} else if bent {
-				let middle_x = 0.5 * (control_x + next_x);
-				let middle_y = 0.5 * (control_y + next_y);
-				self.coverage.curve(x, y, control_x, control_y, middle_x, middle_y);
-				x = middle_x;
-				y = middle_y;
+			let found = self.outline.points.try_index(at);
+			if found is None {
+				return false;
 			}
-			if point.on {
-				x = next_x;
-				y = next_y;
+			let point = *found.unwrap();
+			let x = point.x * scale - left;
+			let y = top - point.y * scale;
+			if !trace.add(point.kind, x, y, &mut self.coverage) {
+				return false;
 			}
-			bent = !point.on;
-			control_x = next_x;
-			control_y = next_y;
 		}
-		if bent {
-			self.coverage.curve(x, y, control_x, control_y, opened, closed);
-		} else {
-			self.coverage.line(x, y, opened, closed);
-		}
+		trace.add(PointKind::On(), opened, closed, &mut self.coverage)
 	}
 }

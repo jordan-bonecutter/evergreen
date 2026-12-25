@@ -1,3 +1,4 @@
+use std::font::cubic::cubic;
 use std::font::floor::ceil;
 use std::font::floor::clamp;
 use std::font::floor::floor;
@@ -119,6 +120,27 @@ impl Coverage {
 			y = next_y;
 		}
 		self.line(x, y, x2, y2);
+	}
+
+	mut method& cubic(x0: f32, y0: f32, x1: f32, y1: f32, x2: f32, y2: f32, x3: f32, y3: f32) {
+		let early_x = x0 - 2.0 * x1 + x2;
+		let early_y = y0 - 2.0 * y1 + y2;
+		let late_x = x1 - 2.0 * x2 + x3;
+		let late_y = y1 - 2.0 * y2 + y3;
+		let bend = (early_x * early_x + early_y * early_y).max(late_x * late_x + late_y * late_y);
+		let pieces = 1 + (bend.sqrt() * 9.0).sqrt().min(64.0).into_usize_trunc();
+		let step = 1.0 / pieces.into_f32();
+		let x = x0;
+		let y = y0;
+		for piece in 1..pieces {
+			let t = piece.into_f32() * step;
+			let next_x = cubic(t, x0, x1, x2, x3);
+			let next_y = cubic(t, y0, y1, y2, y3);
+			self.line(x, y, next_x, next_y);
+			x = next_x;
+			y = next_y;
+		}
+		self.line(x, y, x3, y3);
 	}
 
 	method& alpha(y: usize, into: &mut array_head(u8, n: ideal count), count: usize) {

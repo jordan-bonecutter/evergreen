@@ -3,13 +3,10 @@ use std::font::big::signed_word;
 use std::font::big::word;
 use std::font::character_map::CharacterMap;
 use std::font::kerning::Kerning;
-use std::font::locations::Locations;
 use std::font::metrics::Metrics;
 use std::font::outline::Outline;
 use std::font::shapes::Shapes;
 use std::font::tables::Tables;
-use std::font::true_type::TrueType;
-use std::font::variations::Variations;
 use std::rc::Rc;
 
 type Font = struct {
@@ -35,17 +32,8 @@ impl Font {
 		let shape = found.find("hhea");
 		let most = found.find("maxp");
 		let advances = found.find("hmtx");
-		let places = found.find("loca");
-		let glyphs = found.find("glyf");
 		let characters = found.find("cmap").and_then(CharacterMap::of);
-		if head is None
-			|| shape is None
-			|| most is None
-			|| advances is None
-			|| places is None
-			|| glyphs is None
-			|| characters is None
-		{
+		if head is None || shape is None || most is None || advances is None || characters is None {
 			return Option<Font>::none();
 		}
 		let header = head.unwrap();
@@ -55,12 +43,8 @@ impl Font {
 			return Option<Font>::none();
 		}
 		let metrics = Metrics::of(advances.unwrap(), word(line, 34).into_usize());
-		let locations = Locations::of(
-			places.unwrap(),
-			signed_word(header, 50) == 1,
-			word(limits, 4).into_usize(),
-		);
-		if metrics is None || locations is None {
+		let shapes = Shapes::of(&found, signed_word(header, 50) == 1, word(limits, 4).into_usize());
+		if metrics is None || shapes is None {
 			return Option<Font>::none();
 		}
 		let font = Font {
@@ -70,11 +54,7 @@ impl Font {
 			gap: signed_word(line, 8).into_f32(),
 			characters: characters.unwrap(),
 			metrics: metrics.unwrap(),
-			shapes: Shapes::TrueType(TrueType {
-				locations: locations.unwrap(),
-				glyphs: glyphs.unwrap(),
-				variations: Variations::of(&found),
-			}),
+			shapes: shapes.unwrap(),
 			kerning: found.find("kern").and_then(Kerning::of).map(Rc(Kerning)::new),
 			ascii: [0; 128],
 		};

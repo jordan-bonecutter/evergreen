@@ -1,0 +1,339 @@
+use std::font::cursor::Cursor;
+use std::font::index::Index;
+use std::font::operand::ESCAPE;
+use std::font::operand::MOST_OPERANDS;
+use std::font::operand::small;
+use std::font::outline::Outline;
+use std::font::path::Path;
+
+const HSTEM: u16 = 1;
+const VSTEM: u16 = 3;
+const VMOVETO: u16 = 4;
+const RLINETO: u16 = 5;
+const HLINETO: u16 = 6;
+const VLINETO: u16 = 7;
+const RRCURVETO: u16 = 8;
+const CALLSUBR: u16 = 10;
+const RETURN: u16 = 11;
+const ENDCHAR: u16 = 14;
+const HSTEMHM: u16 = 18;
+const HINTMASK: u16 = 19;
+const CNTRMASK: u16 = 20;
+const RMOVETO: u16 = 21;
+const HMOVETO: u16 = 22;
+const VSTEMHM: u16 = 23;
+const RCURVELINE: u16 = 24;
+const RLINECURVE: u16 = 25;
+const VVCURVETO: u16 = 26;
+const HHCURVETO: u16 = 27;
+const CALLGSUBR: u16 = 29;
+const VHCURVETO: u16 = 30;
+const HVCURVETO: u16 = 31;
+const DOTSECTION: u16 = ESCAPE | 0;
+const HFLEX: u16 = ESCAPE | 34;
+const FLEX: u16 = ESCAPE | 35;
+const HFLEX1: u16 = ESCAPE | 36;
+const FLEX1: u16 = ESCAPE | 37;
+
+const DEEPEST = 10;
+const MOST_STEPS = 1 << 16;
+
+type Charstring = struct {
+	global: Index;
+	local: Index;
+	stack: Vec<f32>;
+	stems: usize;
+	width_read: bool;
+	ended: bool;
+	path: Path;
+	budget: usize;
+};
+
+fn number(cursor: &mut Cursor, byte: u8) -> f32 {
+	if byte == 28 {
+		return cursor.signed_word().into_f32();
+	}
+	if byte == 255 {
+		return cursor.signed_long().into_f32() / 65536.0;
+	}
+	small(cursor, byte).into_f32()
+}
+
+fn bias(subrs: &Index) -> i32 {
+	if subrs.count < 1240 {
+		107
+	} else if subrs.count < 33900 {
+		1131
+	} else {
+		32768
+	}
+}
+
+impl Charstring {
+	fn new(global: Index, local: Index) -> Self {
+		Self {
+			global: global,
+			local: local,
+			stack: Vec<f32>::new(),
+			stems: 0,
+			width_read: false,
+			ended: false,
+			path: Path::new(),
+			budget: MOST_STEPS,
+		}
+	}
+
+	mut method& run(code: str, depth: usize, into: &mut Outline) -> bool {
+		let cursor = Cursor::new(code);
+		while cursor.rest.len > 0 && !cursor.failed && !self.ended {
+			if self.budget == 0 {
+				return false;
+			}
+			self.budget -= 1;
+			let byte = cursor.byte();
+			if byte >= 32 || byte == 28 {
+				if self.stack.len == MOST_OPERANDS {
+					return false;
+				}
+				self.stack.push(number(&mut cursor, byte));
+			} else if byte.into_u16() == RETURN {
+				return depth > 0;
+			} else if byte.into_u16() == CALLSUBR || byte.into_u16() == CALLGSUBR {
+				if depth == DEEPEST || !self.call(byte.into_u16() == CALLGSUBR, depth, into) {
+					return false;
+				}
+			} else {
+				let operator = if byte == 12 {
+					ESCAPE | cursor.byte().into_u16()
+				} else {
+					byte.into_u16()
+				};
+				if !self.operate(operator, &mut cursor, into) {
+					return false;
+				}
+				self.stack.clear();
+			}
+		}
+		!cursor.failed && (self.ended || depth > 0)
+	}
+
+	mut method& call(global: bool, depth: usize, into: &mut Outline) -> bool {
+		let subrs = if global { self.global } else { self.local };
+		let chosen = self.stack.pop();
+		if chosen is None {
+			return false;
+		}
+		let at = chosen.unwrap().into_i32_trunc() + bias(&subrs);
+		if at < 0 {
+			return false;
+		}
+		let code = subrs.item(at.into_usize());
+		code is Some && self.run(code.unwrap(), depth + 1, into)
+	}
+
+	method& arg(at: usize) -> f32 {
+		let found = self.stack.try_index(at);
+		if found is None { 0.0 } else { *found.unwrap() }
+	}
+
+	mut method& width(parity: usize) {
+		if !self.width_read && self.stack.len % 2 != parity && self.stack.len > 0 {
+			self.stack.remove(0);
+		}
+		self.width_read = true;
+	}
+
+	mut method& stem() -> bool {
+		self.width(0);
+		self.stems += self.stack.len / 2;
+		self.stack.len % 2 == 0
+	}
+
+	mut method& operate(operator: u16, cursor: &mut Cursor, into: &mut Outline) -> bool {
+		let count = self.stack.len;
+		if operator == HSTEM || operator == VSTEM || operator == HSTEMHM || operator == VSTEMHM {
+			return self.stem();
+		}
+		if operator == HINTMASK || operator == CNTRMASK {
+			let even = self.stem();
+			cursor.skip((self.stems + 7) / 8);
+			return even;
+		}
+		if operator == RMOVETO {
+			self.width(0);
+			return self.stack.len == 2 && self.path.move(self.arg(0), self.arg(1), into);
+		}
+		if operator == HMOVETO || operator == VMOVETO {
+			self.width(1);
+			let along = self.arg(0);
+			let flat = operator == HMOVETO;
+			return self.stack.len == 1
+				&& self.path.move(
+					if flat { along } else { 0.0 },
+					if flat { 0.0 } else { along },
+					into,
+				);
+		}
+		if operator == ENDCHAR {
+			self.width(0);
+			self.path.close(into);
+			self.ended = true;
+			return self.stack.len == 0;
+		}
+		if operator == RLINETO {
+			return count >= 2 && count % 2 == 0 && self.lines(0, count, into);
+		}
+		if operator == HLINETO || operator == VLINETO {
+			return count >= 1 && self.turns(operator == HLINETO, into);
+		}
+		if operator == RRCURVETO {
+			return count >= 6 && count % 6 == 0 && self.curves(0, count, into);
+		}
+		if operator == RCURVELINE {
+			return count >= 8
+				&& (count - 2) % 6 == 0
+				&& self.curves(0, count - 2, into)
+				&& self.lines(count - 2, count, into);
+		}
+		if operator == RLINECURVE {
+			return count >= 8
+				&& count % 2 == 0
+				&& self.lines(0, count - 6, into)
+				&& self.curves(count - 6, count, into);
+		}
+		if operator == HHCURVETO || operator == VVCURVETO {
+			return count >= 4 && count % 4 <= 1 && self.parallel(operator == HHCURVETO, into);
+		}
+		if operator == HVCURVETO || operator == VHCURVETO {
+			return count >= 4 && count % 4 <= 1 && self.crossing(operator == HVCURVETO, into);
+		}
+		if operator == FLEX {
+			return count == 13 && self.curves(0, 12, into);
+		}
+		if operator == HFLEX {
+			return count == 7 && self.hflex(into);
+		}
+		if operator == HFLEX1 {
+			return count == 9 && self.hflex1(into);
+		}
+		if operator == FLEX1 {
+			return count == 11 && self.flex1(into);
+		}
+		operator == DOTSECTION
+	}
+
+	mut method& hflex(into: &mut Outline) -> bool {
+		let rise = self.arg(2);
+		self.path.curve(self.arg(0), 0.0, self.arg(1), rise, self.arg(3), 0.0, into)
+			&& self.path.curve(self.arg(4), 0.0, self.arg(5), -rise, self.arg(6), 0.0, into)
+	}
+
+	mut method& hflex1(into: &mut Outline) -> bool {
+		let fall = -(self.arg(1) + self.arg(3) + self.arg(7));
+		self.path.curve(self.arg(0), self.arg(1), self.arg(2), self.arg(3), self.arg(4), 0.0, into)
+			&& self.path.curve(self.arg(5), 0.0, self.arg(6), self.arg(7), self.arg(8), fall, into)
+	}
+
+	mut method& flex1(into: &mut Outline) -> bool {
+		let across = self.arg(0) + self.arg(2) + self.arg(4) + self.arg(6) + self.arg(8);
+		let rise = self.arg(1) + self.arg(3) + self.arg(5) + self.arg(7) + self.arg(9);
+		let flat = across.abs() > rise.abs();
+		let last = self.arg(10);
+		self.curves(0, 6, into)
+			&& self.path.curve(
+				self.arg(6),
+				self.arg(7),
+				self.arg(8),
+				self.arg(9),
+				if flat { last } else { -across },
+				if flat { -rise } else { last },
+				into,
+			)
+	}
+
+	mut method& lines(from: usize, to: usize, into: &mut Outline) -> bool {
+		let at = from;
+		while at + 2 <= to {
+			if !self.path.line(self.arg(at), self.arg(at + 1), into) {
+				return false;
+			}
+			at += 2;
+		}
+		true
+	}
+
+	mut method& turns(horizontal: bool, into: &mut Outline) -> bool {
+		for at in 0..self.stack.len {
+			let along = self.arg(at);
+			let flat = (at % 2 == 0) == horizontal;
+			if !self.path.line(
+				if flat { along } else { 0.0 },
+				if flat { 0.0 } else { along },
+				into,
+			) {
+				return false;
+			}
+		}
+		true
+	}
+
+	mut method& curves(from: usize, to: usize, into: &mut Outline) -> bool {
+		let at = from;
+		while at + 6 <= to {
+			if !self.path.curve(
+				self.arg(at),
+				self.arg(at + 1),
+				self.arg(at + 2),
+				self.arg(at + 3),
+				self.arg(at + 4),
+				self.arg(at + 5),
+				into,
+			) {
+				return false;
+			}
+			at += 6;
+		}
+		true
+	}
+
+	mut method& parallel(horizontal: bool, into: &mut Outline) -> bool {
+		let at = self.stack.len % 4;
+		let skew = if at == 1 { self.arg(0) } else { 0.0 };
+		while at + 4 <= self.stack.len {
+			let near = self.arg(at);
+			let far = self.arg(at + 3);
+			let drawn = if horizontal {
+				self.path.curve(near, skew, self.arg(at + 1), self.arg(at + 2), far, 0.0, into)
+			} else {
+				self.path.curve(skew, near, self.arg(at + 1), self.arg(at + 2), 0.0, far, into)
+			};
+			if !drawn {
+				return false;
+			}
+			skew = 0.0;
+			at += 4;
+		}
+		true
+	}
+
+	mut method& crossing(horizontal: bool, into: &mut Outline) -> bool {
+		let flat = horizontal;
+		let at: usize = 0;
+		while at + 4 <= self.stack.len {
+			let near = self.arg(at);
+			let far = self.arg(at + 3);
+			let last = if at + 5 == self.stack.len { self.arg(at + 4) } else { 0.0 };
+			let drawn = if flat {
+				self.path.curve(near, 0.0, self.arg(at + 1), self.arg(at + 2), last, far, into)
+			} else {
+				self.path.curve(0.0, near, self.arg(at + 1), self.arg(at + 2), far, last, into)
+			};
+			if !drawn {
+				return false;
+			}
+			flat = !flat;
+			at += 4;
+		}
+		true
+	}
+}

@@ -1,0 +1,542 @@
+use std::font::contour::Contour;
+use std::font::coverage::Coverage;
+use std::font::floor::floor;
+use std::font::font::Font;
+use std::font::outline::Outline;
+use std::font::point_kind::PointKind;
+use std::font::rasterizer::Rasterizer;
+
+fn hex(to: &mut String, digits: str) {
+	let value: u8 = 0;
+	let half = false;
+	for at in 0..digits.len {
+		let digit = digits.data[at];
+		let nibble: u8 = if digit >= '0' as u8 && digit <= '9' as u8 {
+			digit - '0' as u8
+		} else if digit >= 'a' as u8 && digit <= 'f' as u8 {
+			digit - 'a' as u8 + 10
+		} else {
+			16
+		};
+		if nibble < 16 {
+			value = (value << 4) | nibble;
+			if half {
+				to.push(value);
+				value = 0;
+			}
+			half = !half;
+		}
+	}
+}
+
+fn bytes(to: &mut String, value: usize, size: usize) {
+	for at in 0..size {
+		to.push((value >> (8 * (size - 1 - at))).into_u8_trunc());
+	}
+}
+
+fn word(to: &mut String, value: usize) {
+	bytes(to, value, 2);
+}
+
+fn operator(name: str) -> Option<str> {
+	let names: array((str, str), 28) = [
+		("hstem", "01"),
+		("vstem", "03"),
+		("vmoveto", "04"),
+		("rlineto", "05"),
+		("hlineto", "06"),
+		("vlineto", "07"),
+		("rrcurveto", "08"),
+		("callsubr", "0a"),
+		("return", "0b"),
+		("endchar", "0e"),
+		("hstemhm", "12"),
+		("hintmask", "13"),
+		("cntrmask", "14"),
+		("rmoveto", "15"),
+		("hmoveto", "16"),
+		("vstemhm", "17"),
+		("rcurveline", "18"),
+		("rlinecurve", "19"),
+		("vvcurveto", "1a"),
+		("hhcurveto", "1b"),
+		("callgsubr", "1d"),
+		("vhcurveto", "1e"),
+		("hvcurveto", "1f"),
+		("hflex", "0c22"),
+		("flex", "0c23"),
+		("hflex1", "0c24"),
+		("flex1", "0c25"),
+		("abs", "0c09"),
+	];
+	for at in 0..28 {
+		if names[at].0 == name {
+			return Option<str>::some(names[at].1);
+		}
+	}
+	Option<str>::none()
+}
+
+fn number(to: &mut String, token: str) {
+	let negative = token.starts_with("-");
+	let value: usize = 0;
+	for at in negative.into_usize()..token.len {
+		value = value * 10 + (token.data[at] - '0' as u8).into_usize();
+	}
+	if value <= 107 {
+		to.push(if negative { 139 - value } else { 139 + value }.into_u8_trunc());
+		return;
+	}
+	to.push(28);
+	word(to, if negative { 65536 - value } else { value });
+}
+
+fn assembled(text: str) -> String {
+	let code = String::new();
+	for token in text.split(' ' as u8) {
+		let named = operator(token);
+		if named is Some {
+			hex(&mut code, named.unwrap());
+		} else if token.starts_with("x") {
+			hex(&mut code, token.after(1));
+		} else if token.len > 0 {
+			number(&mut code, token);
+		}
+	}
+	code
+}
+
+fn index(items: &Vec<String>, size: usize) -> String {
+	let out = String::new();
+	word(&mut out, items.len);
+	if items.len == 0 {
+		return out;
+	}
+	out.push(size.into_u8_trunc());
+	let at: usize = 1;
+	bytes(&mut out, at, size);
+	for item in items.iter() {
+		at += item.len();
+		bytes(&mut out, at, size);
+	}
+	for item in items.iter() {
+		out.push_str(item.as_str());
+	}
+	out
+}
+
+fn programs(texts: &Vec<String>) -> Vec<String> {
+	let all = Vec<String>::new();
+	for text in texts.iter() {
+		all.push(assembled(text.as_str()));
+	}
+	all
+}
+
+fn tree(locals: &mut Vec<String>, leaf: str) {
+	for level in 0..9 {
+		let next = 106 - locals.len;
+		locals.push("-{next} callsubr -{next} callsubr return".into_string());
+	}
+	locals.push(leaf.into_string());
+}
+
+fn repeated(text: str, times: usize) -> String {
+	let all = String::new();
+	for time in 0..times {
+		all.push_str(text);
+		all.push_str(" ");
+	}
+	all
+}
+
+fn glyphs() -> Vec<String> {
+	let texts = Vec<String>::new();
+	texts.push("100 endchar".into_string());
+	texts.push(
+		"50 10 20 rmoveto 30 0 0 40 rlineto -10 -5 -20 hlineto -15 vlineto endchar".into_string()
+	);
+	texts.push(
+		"70 0 10 20 30 hstemhm 1 2 3 4 5 6 7 8 9 10 11 12 vstemhm 100 10 hintmask xff0e cntrmask xff0e 40 hmoveto 10 0 20 10 0 20 rrcurveto 0 10 -10 10 -20 0 -10 -10 rcurveline endchar".into_string()
+	);
+	texts.push(
+		"5 20 -107 callgsubr -10 0 0 -10 -10 -10 -20 0 -10 10 rlinecurve -106 callgsubr".into_string()
+	);
+	texts.push(
+		"0 0 rmoveto 10 20 30 40 hvcurveto 10 20 30 40 50 60 70 80 5 hvcurveto 10 20 30 40 7 vhcurveto 10 0 10 5 10 5 10 -5 10 -5 10 0 50 flex 10 10 5 10 10 10 10 hflex 10 2 10 3 10 10 10 -1 10 hflex1 10 1 10 1 10 1 10 -1 10 -1 5 flex1 -200 -200 rmoveto 10 10 rmoveto 5 0 0 5 rlineto endchar".into_string()
+	);
+	texts.push("0 0 65 66 endchar".into_string());
+	texts.push("10 10 rlineto endchar".into_string());
+	texts.push(
+		"xff00018000 xfffffdc000 rmoveto 256 0 rlineto xf888 0 rlineto 0 xfb88 rlineto endchar".into_string()
+	);
+	texts.push("-106 callsubr endchar".into_string());
+	texts.push("0 0 rmoveto 10 10 rlineto".into_string());
+	texts.push("0 0 rmoveto 5 abs endchar".into_string());
+	texts.push(repeated("0", 49));
+	texts.push(
+		"0 0 rmoveto 90 0 rlineto 0 30 0 30 0 30 rrcurveto -90 0 rlineto endchar".into_string()
+	);
+	texts.push("0 0 rmoveto 100 0 rlineto 0 55 -45 45 -55 0 rrcurveto endchar".into_string());
+	texts.push("0 0 rmoveto -105 callsubr -105 callsubr endchar".into_string());
+	texts.push("-95 callsubr -95 callsubr endchar".into_string());
+	texts.push("55 0 10 hintmask x0e 5 5 rmoveto 10 0 rlineto endchar".into_string());
+	texts.push(
+		"0 0 rmoveto 1 10 1 10 1 10 1 -10 1 -10 5 flex1 10 0 0 10 10 0 0 10 0 0 7 flex1 endchar".into_string()
+	);
+	texts.push("0 0 rmoveto -1131 callsubr endchar".into_string());
+	texts.push("0 0 rmoveto -84 callsubr endchar".into_string());
+	texts.push("0 0 rmoveto -85 callsubr endchar".into_string());
+	let most = "0 0 rmoveto ".into_string();
+	most.push_str(repeated("1", 48).as_str());
+	most.push_str("rlineto endchar");
+	texts.push(most);
+	let over = "0 0 rmoveto ".into_string();
+	over.push_str(repeated("1", 49).as_str());
+	over.push_str("rlineto endchar");
+	texts.push(over);
+	programs(&texts)
+}
+
+fn chain(locals: &mut Vec<String>) {
+	for level in 0..10 {
+		locals.push("-{84 - level} callsubr return".into_string());
+	}
+	locals.push("5 0 rlineto return".into_string());
+}
+
+fn locals() -> Vec<String> {
+	let all = Vec<String>::new();
+	all.push(
+		"10 20 30 40 hhcurveto 5 10 20 30 40 hhcurveto 10 20 30 40 vvcurveto -5 -10 -20 -30 -40 vvcurveto return".into_string()
+	);
+	all.push("-106 callsubr".into_string());
+	let curves = repeated("0", 48);
+	curves.push_str("rrcurveto return");
+	tree(&mut all, curves.as_str());
+	let stems = repeated("0", 48);
+	stems.push_str("hstem ");
+	stems.push_str(stems.copy().as_str());
+	stems.push_str("return");
+	tree(&mut all, stems.as_str());
+	chain(&mut all);
+	programs(&all)
+}
+
+fn top(starts: usize, private: usize, extra: str, settings: bool) -> String {
+	let dict = String::new();
+	hex(&mut dict, "1e 1a5f 0c03 1e e100a5ff 0c04 1c");
+	word(&mut dict, starts);
+	dict.push(17);
+	if settings {
+		hex(&mut dict, "1c 0009 1d");
+		bytes(&mut dict, private, 4);
+		dict.push(18);
+	}
+	hex(&mut dict, extra);
+	let tops = Vec<String>::new();
+	tops.push(dict);
+	index(&tops, 1)
+}
+
+fn compact(
+	charstrings: &Vec<String>,
+	subrs: &Vec<String>,
+	version: str,
+	extra: str,
+	settings: bool,
+) -> String {
+	let globals = Vec<String>::new();
+	globals.push("vmoveto -107 callsubr return".into_string());
+	globals.push("endchar".into_string());
+	let names = Vec<String>::new();
+	names.push("T".into_string());
+	let head = String::new();
+	hex(&mut head, version);
+	hex(&mut head, "000401");
+	head.push_str(index(&names, 1).as_str());
+	let global = index(&programs(&globals), 4);
+	let glyphs = index(charstrings, 2);
+	let starts = head.len() + top(0, 0, extra, settings).len() + 2 + global.len();
+	let table = head;
+	table.push_str(top(starts, starts + glyphs.len(), extra, settings).as_str());
+	hex(&mut table, "0000");
+	table.push_str(global.as_str());
+	table.push_str(glyphs.as_str());
+	hex(&mut table, "f888 14 8b 15 1c0009 13");
+	table.push_str(index(subrs, 2).as_str());
+	table
+}
+
+fn usual() -> String {
+	compact(&glyphs(), &locals(), "01", "", true)
+}
+
+fn add(tables: &mut Vec<(str, String)>, tag: str, digits: str) {
+	let data = String::new();
+	hex(&mut data, digits);
+	tables.push((tag, data));
+}
+
+fn file(table: str) -> String {
+	let tables = Vec<(str, String)>::new();
+	tables.push(("CFF ", table.into_string()));
+	add(
+		&mut tables,
+		"cmap",
+		"0000 0001 0003 0001 0000000c 0004 0020 0000 0004 0004 0001 0000 0044 ffff 0000 0041 ffff ffc0 0001 0000 0000",
+	);
+	add(
+		&mut tables,
+		"head",
+		"00010000 00000000 00000000 5f0f3cf5 0000 03e8 0000000000000000 0000000000000000 0000 0000 044c 02bc 0000 0008 0002 0000 0000",
+	);
+	add(
+		&mut tables,
+		"hhea",
+		"00010000 0320 ff38 0000 04b0 0000 0000 044c 0001 0000 0000 0000 0000 0000 0000 0000 0002",
+	);
+	add(&mut tables, "hmtx", "01f4 0000 0258 0000");
+	add(&mut tables, "maxp", "00005000 0017");
+	let whole = String::new();
+	hex(&mut whole, "4f54544f");
+	word(&mut whole, tables.len);
+	hex(&mut whole, "0000 0000 0000");
+	let offset = 12 + 16 * tables.len;
+	for entry in tables.iter() {
+		whole.push_str(entry.0);
+		bytes(&mut whole, 0, 4);
+		bytes(&mut whole, offset, 4);
+		bytes(&mut whole, entry.1.len(), 4);
+		offset += (entry.1.len() + 3) / 4 * 4;
+	}
+	for entry in tables.iter() {
+		whole.push_str(entry.1.as_str());
+		while whole.len() % 4 != 0 {
+			whole.push(0);
+		}
+	}
+	whole
+}
+
+fn hundredths(value: f32) -> String {
+	let rounded = floor(value * 100.0 + 0.5).into_i64_trunc();
+	let size = if rounded < 0 { -rounded } else { rounded };
+	let sign = if rounded < 0 { "-" } else { "" };
+	let part = size % 100;
+	if part == 0 {
+		return "{sign}{size / 100}";
+	}
+	let digits = if part % 10 == 0 { part / 10 } else { part };
+	let padding = if part < 10 { "0" } else { "" };
+	"{sign}{size / 100}.{padding}{digits}"
+}
+
+fn show(font: &Font, glyph: u16, outline: &mut Outline) {
+	let line = "{glyph} advance {hundredths(font.advance(glyph))}";
+	if !font.outline(glyph, outline) {
+		print("{line} refused\n");
+		return;
+	}
+	for point in outline.points.iter() {
+		line.push_str(" {hundredths(point.x)},{hundredths(point.y)}".as_str());
+		if point.kind is Cubic {
+			line.push_str("c");
+		}
+	}
+	line.push_str(" ends");
+	for end in outline.ends.iter() {
+		line.push_str(" {*end}".as_str());
+	}
+	print("{line}\n");
+}
+
+fn cell(coverage: &Coverage, at: usize) -> f32 {
+	let found = coverage.cells.try_index(at);
+	if found is None { 0.0 } else { *found.unwrap() }
+}
+
+fn covered(font: &Font, glyph: u16, size: f32, raster: &mut Rasterizer) {
+	let placed = raster.render(font, glyph, size);
+	if placed is None {
+		print("{glyph} not rendered\n");
+		return;
+	}
+	let place = placed.unwrap();
+	let stride = place.width + 2;
+	let total: f32 = 0.0;
+	for y in 0..place.height {
+		let sum: f32 = 0.0;
+		for x in 0..place.width {
+			sum += cell(&raster.coverage, y * stride + x);
+			total += sum.abs();
+		}
+	}
+	print(
+		"{glyph} at {place.left},{place.top} {place.width}x{place.height} covers {hundredths(total)}\n"
+	);
+}
+
+fn traced(kinds: &Vec<PointKind>) -> bool {
+	let coverage = Coverage::new();
+	coverage.reset(4, 4);
+	let trace = Contour::from(0.0, 0.0);
+	let step: f32 = 0.0;
+	for kind in kinds.iter() {
+		step += 1.0;
+		if !trace.add(*kind, step, step, &mut coverage) {
+			return false;
+		}
+	}
+	true
+}
+
+fn contours() {
+	let lone = Vec<PointKind>::new();
+	lone.push(PointKind::Cubic());
+	lone.push(PointKind::On());
+	let pair = Vec<PointKind>::new();
+	pair.push(PointKind::Cubic());
+	pair.push(PointKind::Cubic());
+	pair.push(PointKind::On());
+	let three = Vec<PointKind>::new();
+	three.push(PointKind::Cubic());
+	three.push(PointKind::Cubic());
+	three.push(PointKind::Cubic());
+	let mixed = Vec<PointKind>::new();
+	mixed.push(PointKind::Quadratic());
+	mixed.push(PointKind::Cubic());
+	let quadratics = Vec<PointKind>::new();
+	quadratics.push(PointKind::Quadratic());
+	quadratics.push(PointKind::Quadratic());
+	quadratics.push(PointKind::On());
+	print(
+		"contours: lone cubic {traced(&lone)}, pair {traced(&pair)}, three {traced(&three)}, quadratic then cubic {traced(&mixed)}, quadratics {traced(&quadratics)}\n"
+	);
+}
+
+fn exercised(
+	file: str,
+	glyphs: &Vec<u16>,
+	outline: &mut Outline,
+	raster: &mut Rasterizer,
+) -> usize {
+	let parsed = Font::parse(file);
+	if parsed is None {
+		return 0;
+	}
+	let font = parsed.unwrap().varied(&Vec<std::font::axis::Axis>::new());
+	let seen: usize = 1;
+	for glyph in glyphs.iter() {
+		seen += font.outline(*glyph, outline).into_usize();
+		seen += (font.advance(*glyph) > 550.0).into_usize();
+		seen += (raster.render(&font, *glyph, 20.0) is Some).into_usize();
+	}
+	seen
+}
+
+fn parses(label: str, table: String) {
+	print("{label} parses {Font::parse(file(table.as_str()).as_str()) is Some}\n");
+}
+
+fn main() {
+	let table = usual();
+	let whole = file(table.as_str());
+	let parsed = Font::parse(whole.as_str());
+	if parsed is None {
+		print("not parsed\n");
+		return;
+	}
+	let font = parsed.unwrap();
+	let outline = Outline::new();
+	for glyph in 0..24 {
+		show(&font, glyph.into_u16_trunc(), &mut outline);
+	}
+	show(&font, font.glyph('C' as u32), &mut outline);
+	let raster = Rasterizer::new();
+	covered(&font, 1, 100.0, &mut raster);
+	covered(&font, 12, 100.0, &mut raster);
+	covered(&font, 13, 100.0, &mut raster);
+	contours();
+	let biased = locals();
+	while biased.len < 1240 {
+		biased.push(String::new());
+	}
+	let many = Font::parse(file(compact(&glyphs(), &biased, "01", "", true).as_str()).as_str());
+	if many is Some {
+		show(&many.unwrap(), 18, &mut outline);
+	}
+	parses("usual", usual());
+	parses("version 2", compact(&glyphs(), &locals(), "02", "", true));
+	parses("ROS", compact(&glyphs(), &locals(), "01", "8b 8b 8b 0c1e", true));
+	parses("charstring type 1", compact(&glyphs(), &locals(), "01", "8c 0c06", true));
+	parses("charstring type 2", compact(&glyphs(), &locals(), "01", "8d 0c06", true));
+	parses("no private", compact(&glyphs(), &locals(), "01", "", false));
+	let all = Vec<u16>::new();
+	for glyph in 0..24 {
+		if glyph != 14 && glyph != 15 {
+			all.push(glyph.into_u16_trunc());
+		}
+	}
+	let found: usize = 0;
+	let seen: usize = 0;
+	for cut in 0..whole.len() {
+		let got = exercised(whole.as_str().slice(0, cut), &all, &mut outline, &mut raster);
+		found += (got > 0).into_usize();
+		seen += got;
+	}
+	print("cut: {found} parsed, {seen} seen\n");
+	found = 0;
+	seen = 0;
+	let data = table.as_str();
+	for cut in 0..data.len {
+		let got = exercised(file(data.slice(0, cut)).as_str(), &all, &mut outline, &mut raster);
+		found += (got > 0).into_usize();
+		seen += got;
+	}
+	print("cut compact: {found} parsed, {seen} seen\n");
+	let codes = glyphs();
+	let subrs = locals();
+	let fonts: usize = 0;
+	seen = 0;
+	for glyph in 0..codes.len {
+		let alone = Vec<u16>::new();
+		alone.push(glyph.into_u16_trunc());
+		for cut in 0..codes[glyph].len() {
+			let shortened = codes.copy();
+			let code = shortened.try_index(glyph);
+			if code is Some {
+				code.unwrap().bytes.truncate(cut);
+			}
+			let got = exercised(
+				file(compact(&shortened, &subrs, "01", "", true).as_str()).as_str(),
+				&alone,
+				&mut outline,
+				&mut raster,
+			);
+			fonts += (got > 0).into_usize();
+			seen += got;
+		}
+	}
+	print("cut glyphs: {fonts} parsed, {seen} seen\n");
+	let state: u64 = 12345;
+	found = 0;
+	seen = 0;
+	for round in 0..3000 {
+		let damaged = table.copy();
+		for time in 0..1 + round % 4 {
+			state = state * 6364136223846793005 + 1442695040888963407;
+			let at = ((state >> 33) % data.len.into_u64().max(1)).into_usize_trunc();
+			let byte = (state >> 13).into_u8_trunc();
+			let place = damaged.bytes.try_index(at);
+			if place is Some {
+				*place.unwrap() = byte;
+			}
+		}
+		let got = exercised(file(damaged.as_str()).as_str(), &all, &mut outline, &mut raster);
+		found += (got > 0).into_usize();
+		seen += got;
+	}
+	print("damaged: {found} parsed, {seen} seen\n");
+}
