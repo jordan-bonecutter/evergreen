@@ -1,0 +1,39 @@
+use std::time::offset::Offset;
+use std::time::tz::shift::Shift;
+use std::time::tz::zone_error::ZoneError;
+
+type ZonedError = pattern {
+	Gap(Shift),
+	Fold(Shift),
+	Range,
+	Syntax,
+	Zone(ZoneError),
+	Conflict(Offset),
+};
+
+impl ZonedError {
+	method& format(to: &mut String) {
+		match self {
+			Gap(shift) => {
+				to.push_str("the local time is skipped between ");
+				shift.before.format(to);
+				to.push_str(" and ");
+				shift.after.format(to);
+			}
+			Fold(shift) => {
+				to.push_str("the local time happens at both ");
+				shift.before.format(to);
+				to.push_str(" and ");
+				shift.after.format(to);
+			}
+			Range => to.push_str("the instant is outside a Timestamp's range"),
+			Syntax => to.push_str("not an RFC 9557 date and time"),
+			Zone(error) => error.format(to),
+			Conflict(offset) => {
+				to.push_str("the offset ");
+				offset.format(to);
+				to.push_str(" does not agree with the time zone");
+			}
+		}
+	}
+}

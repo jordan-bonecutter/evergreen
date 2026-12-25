@@ -1,0 +1,381 @@
+use std::result::Result;
+use std::time::date_time::DateTime;
+use std::time::disambiguation::Disambiguation;
+use std::time::duration::Hours;
+use std::time::duration::Minutes;
+use std::time::duration::Nanoseconds;
+use std::time::offset::Offset;
+use std::time::timestamp::Timestamp;
+use std::time::tz::database::Database;
+use std::time::tz::time_zone::TimeZone;
+use std::time::zoned::Zoned;
+use std::time::zoned_error::ZonedError;
+use tz_files::build::fixtures_packed;
+
+fn at(text: str) -> Timestamp {
+	Timestamp::parse(text).expect("a timestamp")
+}
+
+fn zone(database: &mut Database, name: str) -> TimeZone {
+	let found = database.get(name);
+	if found is Err {
+		let error = found.error();
+		panic("{name}: {error}");
+	}
+	found.unwrap()
+}
+
+fn coherent(zoned: &Zoned) -> bool {
+	let offset = zoned.zone().to_offset(zoned.timestamp());
+	zoned.offset() == offset && zoned.datetime() == zoned.timestamp().local(offset)
+}
+
+fn shown(found: Result<Zoned, ZonedError>) -> String {
+	if found is Err {
+		let error = found.error();
+		return "error: {error}";
+	}
+	let text = String::new();
+	let zoned = found.unwrap();
+	if !coherent(&zoned) {
+		text.push_str("incoherent ");
+	}
+	zoned.format(&mut text);
+	text
+}
+
+fn offsets() {
+	let edges: array(i64, 6) = [93599, -93599, 93600, -93600, 19815, -2670];
+	for i in 0..6 {
+		let found = Offset::from_seconds(edges[i]);
+		if found is None {
+			print("{edges[i]}s is no offset\n");
+		} else {
+			let offset = found.unwrap();
+			let rounded = String::new();
+			offset.format_minutes(&mut rounded);
+			print("{edges[i]}s is {offset}, {rounded} to the minute\n");
+		}
+	}
+	print(
+		"new(1559) {Offset::new(1559).is_some()}, new(-1559) {Offset::new(-1559).is_some()}, new(1560) {Offset::new(1560).is_some()}\n"
+	);
+	let texts: array(str, 12) = [
+		"+25:59:59",
+		"-25:59:59",
+		"+26:00",
+		"-26:00:00",
+		"+05:30:15",
+		"-00:44:30",
+		"+05:30:00",
+		"Z",
+		"+05:30:60",
+		"+05:30:1",
+		"+05:30-15",
+		"+05:30:150",
+	];
+	for i in 0..12 {
+		let found = Offset::parse(texts[i]);
+		if found is None {
+			print("\"{texts[i]}\" is no offset\n");
+		} else {
+			let offset = found.unwrap();
+			print("\"{texts[i]}\" is {offset.seconds()}s, {offset}\n");
+		}
+	}
+	let wrong: usize = 0;
+	let seconds: i64 = -93599;
+	while seconds <= 93599 {
+		let offset = Offset::from_seconds(seconds).expect("an offset");
+		let text = String::new();
+		offset.format(&mut text);
+		let back = Offset::parse(text.as_str());
+		if back.is_none() || back.unwrap() != offset {
+			wrong += 1;
+		}
+		seconds += 7;
+	}
+	print("{wrong} offsets do not round-trip\n");
+}
+
+fn exact(database: &mut Database) {
+	let york = zone(database, "America/New_York");
+	let monrovia = zone(database, "Africa/Monrovia");
+	let lmt = york.to_offset(at("1880-01-01T00:00:00Z"));
+	let mmt = monrovia.to_offset(at("1960-01-01T00:00:00Z"));
+	print("New York LMT {lmt} ({lmt.seconds()}s), Monrovia MMT {mmt} ({mmt.seconds()}s)\n");
+	print("{Zoned::new(at("1880-01-01T00:00:00Z"), york.copy())}\n");
+	print("{Zoned::new(at("1960-01-01T00:00:00Z"), monrovia.copy())}\n");
+	print("{shown(Zoned::parse_with(database, "1880-01-01T00:00:00-04:56[America/New_York]"))}\n");
+	print(
+		"{shown(Zoned::parse_with(database, "1880-01-01T00:00:00-04:56:02[America/New_York]"))}\n"
+	);
+	print("{shown(Zoned::parse_with(database, "1880-01-01T00:00:00-04:57[America/New_York]"))}\n");
+	print(
+		"{shown(Zoned::parse_with(database, "1880-01-01T00:00:00-04:56:00[America/New_York]"))}\n"
+	);
+	print("{shown(Zoned::parse_with(database, "1960-01-01T00:00:00-00:45[Africa/Monrovia]"))}\n");
+	print(
+		"{shown(Zoned::parse_with(database, "1960-01-01T00:00:00-00:44:30[Africa/Monrovia]"))}\n"
+	);
+	let rule = TimeZone::posix("<-004430>0:44:30").expect("a rule");
+	print("POSIX <-004430>0:44:30 is {rule.to_offset(at("2024-01-01T00:00:00Z"))}\n");
+}
+
+fn round_trips(database: &mut Database) {
+	let names: array(str, 3) = ["America/New_York", "Europe/London", "Australia/Lord_Howe"];
+	let moments: array(array(str, 2), 3) = [
+		["2024-03-10T07:00:00Z", "2024-11-03T06:00:00Z"],
+		["2024-03-31T01:00:00Z", "2024-10-27T01:00:00Z"],
+		["2024-04-06T15:00:00Z", "2024-10-05T15:30:00Z"],
+	];
+	let steps: array(i64, 5) = [-3600, -1, 0, 1800, 3600];
+	for i in 0..3 {
+		let place = zone(database, names[i]);
+		for change in 0..2 {
+			let moment = moments[i];
+			let shift = at(moment[change]);
+			for step in 0..5 {
+				let zoned = Zoned::new(
+					shift + Nanoseconds { count: steps[step] * 1000000000 + 250000000 },
+					place.copy(),
+				);
+				let text = String::new();
+				zoned.format(&mut text);
+				let back = Zoned::parse_with(database, text.as_str());
+				let again = shown(back);
+				let same = Zoned::parse_with(database, text.as_str());
+				let kept = same is Ok && same.get().timestamp() == zoned.timestamp();
+				print("{text} -> {again} same instant {kept}\n");
+			}
+		}
+	}
+}
+
+fn choices(label: str, place: &TimeZone, local: str) {
+	let time = DateTime::parse(local).expect("a local time");
+	let chosen: array(Disambiguation, 4) = [
+		Disambiguation::Compatible(),
+		Disambiguation::Earlier(),
+		Disambiguation::Later(),
+		Disambiguation::Reject(),
+	];
+	let named: array(str, 4) = ["compatible", "earlier", "later", "reject"];
+	for i in 0..4 {
+		print("{label} {local} {named[i]}: {shown(time.to_zoned(place.copy(), chosen[i]))}\n");
+	}
+}
+
+fn disambiguation(database: &mut Database) {
+	let york = zone(database, "America/New_York");
+	let howe = zone(database, "Australia/Lord_Howe");
+	choices("New York gap", &york, "2024-03-10T02:30:00");
+	choices("New York fold", &york, "2024-11-03T01:30:00");
+	choices("New York", &york, "2024-07-01T12:00:00");
+	choices("Lord Howe fold", &howe, "2024-04-07T01:45:00");
+	choices("Lord Howe gap", &howe, "2024-10-06T02:15:00");
+	choices("UTC", &TimeZone::utc(), "0000-01-01T00:00:00");
+	choices("UTC", &TimeZone::utc(), "9999-12-31T23:59:59");
+}
+
+fn instants(database: &mut Database) {
+	let york = zone(database, "America/New_York");
+	let london = zone(database, "Europe/London");
+	let howe = zone(database, "Australia/Lord_Howe");
+	let here = DateTime::parse("2024-03-09T12:00:00")
+		.expect("a local time")
+		.to_zoned(york.copy(), Disambiguation::Reject())
+		.or_panic();
+	let day = here.checked_add(Hours { count: 24 }.into_nanos()).expect("in range");
+	let back = here.checked_add(Hours { count: -24 }.into_nanos()).expect("in range");
+	print("{here} + 24h = {day}, - 24h = {back}, coherent {coherent(&day)}\n");
+	let fall = Zoned::parse_with(
+		database,
+		"2024-11-03T00:30:00-04:00[America/New_York]",
+	).or_panic();
+	let hour = Minutes { count: 60 }.into_nanos();
+	let one = fall.checked_add(hour).expect("in range");
+	let two = one.checked_add(hour).expect("in range");
+	print("{fall} + 1h = {one} + 1h = {two}\n");
+	let there = day.with_zone(london.copy());
+	let far = there.with_zone(howe.copy());
+	print(
+		"{day} is {there} is {far}, same instant {there.timestamp() == day.timestamp() && far.timestamp() == day.timestamp()}\n"
+	);
+	print(
+		"{far.year()}-{far.month()}-{far.day()} {far.hour()}:{far.minute()}:{far.second()} weekday {far.weekday()} date {far.date()} time {far.time()} offset {far.offset()} zone {far.zone().name().or("none")}\n"
+	);
+	let utc = Zoned::new(at("2024-07-01T12:00:00.5Z"), TimeZone::utc());
+	let fixed = utc.with_zone(TimeZone::fixed(Offset::parse("-03:30").expect("an offset")));
+	print("{utc} {fixed} {utc.with_zone(TimeZone::posix("PST8PDT,M3.2.0,M11.1.0").or_panic())}\n");
+	let last = Zoned::new(at("9999-12-30T22:00:00Z"), howe.copy());
+	print(
+		"{last} + 1s is {last.checked_add(Nanoseconds { count: 1000000000 }).is_some()}, + 999999999ns is {last.checked_add(Nanoseconds { count: 999999999 }).is_some()}\n"
+	);
+}
+
+fn parsing(database: &mut Database) {
+	let texts: array(str, 39) = [
+		"2024-03-10T03:30:00-04:00[America/New_York]",
+		"2024-03-10T03:30:00-05:00[America/New_York]",
+		"2024-03-10T02:30:00-05:00[America/New_York]",
+		"2024-11-03T01:30:00-04:00[America/New_York]",
+		"2024-11-03T01:30:00-05:00[America/New_York]",
+		"2024-03-10T07:30:00Z[America/New_York]",
+		"2024-03-10T07:30:00-00:00[America/New_York]",
+		"2024-03-10T03:30:00-04:00[!America/New_York]",
+		"2024-03-10T03:30:00.25-04:00[!America/New_York][u-ca=iso8601]",
+		"2024-03-10T03:30:00-04:00[America/New_York][u-ca=iso8601][x-y=z]",
+		"2024-03-10T03:30:00-04:00[America/New_York][!u-ca=iso8601]",
+		"2024-03-10T03:30:00-04:00[America/New_York][Europe/London]",
+		"2024-03-10T03:30:00-04:00[America/New_York][u-ca=]",
+		"2024-03-10T03:30:00-04:00[America/New_York][=iso8601]",
+		"2024-03-10T03:30:00-04:00[America/New_York]x",
+		"2024-03-10T03:30:00-04:00[u-ca=iso8601][America/New_York]",
+		"2024-03-10T03:30:00-04:00[America/New_York=x]",
+		"2024-03-10T03:30:00-04:00[]",
+		"2024-03-10T03:30:00-04:00[!]",
+		"2024-03-10T03:30:00-04:00]America/New_York[",
+		"]2024-03-10T03:30:00-04:00[America/New_York]",
+		"2024-03-10T03:30:00-04:00[America/[New_York]]",
+		"2024-03-10T03:30:00-04:00[[America/New_York]]",
+		"2024-03-10T03:30:00-04:00[America/New_York",
+		"2024-03-10T03:30:00+05:30",
+		"2024-03-10T03:30:00Z",
+		"2024-03-10T03:30:00+05:30[+05:30]",
+		"2024-03-10T03:30:15+05:30:15[+05:30:15]",
+		"2024-03-10T03:30:00+05:30[+05:30:15]",
+		"2024-03-10T03:30:00+05:30[+05:00]",
+		"2024-03-10T03:30:00Z[+05:30]",
+		"2024-03-10T03:30:00-00:00[+05:30]",
+		"2024-03-10T03:30:00+05:30[Z]",
+		"2024-03-10T03:30:00+05:30[+05:3]",
+		"2024-03-10T03:30:00+05:30[Mars/Olympus_Mons]",
+		"2024-03-10T03:30:00[America/New_York]",
+		"2024-03-10T03:30:00Z[UTC]",
+		"2024-03-10T03:30:00+00:00[!UTC]",
+		"2024-03-10T03:30:00+01:00[UTC]",
+	];
+	for i in 0..39 {
+		print("{texts[i]}: {shown(Zoned::parse_with(database, texts[i]))}\n");
+	}
+	print("UTC prints {Zoned::new(at("2024-03-10T03:30:00Z"), TimeZone::utc())}\n");
+}
+
+fn unnamed(database: &mut Database) {
+	let zones: array(TimeZone, 4) = [
+		TimeZone::fixed(Offset::from_seconds(19815).expect("an offset")),
+		TimeZone::fixed(Offset::from_seconds(-20).expect("an offset")),
+		TimeZone::posix("<-004430>0:44:30").or_panic(),
+		TimeZone::posix("PST8PDT,M3.2.0,M11.1.0").or_panic(),
+	];
+	let moments: array(str, 3) = [
+		"2024-01-15T12:00:00.123456789Z",
+		"2024-03-10T10:30:00Z",
+		"2024-07-01T00:00:00Z",
+	];
+	for i in 0..4 {
+		for j in 0..3 {
+			let zoned = Zoned::new(at(moments[j]), zones[i].copy());
+			let text = String::new();
+			zoned.format(&mut text);
+			let back = Zoned::parse_with(database, text.as_str());
+			let kept = back is Ok && back.get().timestamp() == zoned.timestamp();
+			print(
+				"{text} -> {shown(Zoned::parse_with(database, text.as_str()))} same instant {kept}\n"
+			);
+		}
+	}
+	let near = Offset::from_seconds(-20).expect("an offset");
+	print(
+		"{at("2024-01-15T12:00:00Z").at(near)} {at("2024-01-15T12:00:00Z").at(Offset::from_seconds(31).expect("an offset"))}\n"
+	);
+}
+
+fn hostile(database: &mut Database) {
+	let whole = "2024-03-10T03:30:00.25-04:00[!America/New_York][u-ca=iso8601]";
+	let bytes: array(u8, 16) = [
+		'[', ']', '!', '=', '+', '-', ':', '.', '0', '9', 'Z', 'x', '/', ' ', 0, 255,
+	];
+	let parsed: usize = 0;
+	let refused: usize = 0;
+	for end in 0..whole.len + 1 {
+		if Zoned::parse_with(database, whole.slice(0, end)) is Ok {
+			parsed += 1;
+		} else {
+			refused += 1;
+		}
+	}
+	print("prefixes: {parsed} parse, {refused} refused\n");
+	parsed = 0;
+	refused = 0;
+	for at in 0..whole.len {
+		for i in 0..16 {
+			let changed = String::new();
+			changed.push_str(whole);
+			let place = changed.bytes.try_index(at);
+			if place is Some {
+				*place.unwrap() = bytes[i];
+			}
+			if Zoned::parse_with(database, changed.as_str()) is Ok {
+				parsed += 1;
+			} else {
+				refused += 1;
+			}
+		}
+	}
+	print("one-byte changes: {parsed} parse, {refused} refused\n");
+}
+
+fn invariant(database: &mut Database) {
+	let names: array(str, 4) = [
+		"America/New_York",
+		"Europe/London",
+		"Australia/Lord_Howe",
+		"Africa/Monrovia",
+	];
+	let checked: usize = 0;
+	let broken: usize = 0;
+	for i in 0..4 {
+		let place = zone(database, names[i]);
+		let moment = at("1850-01-01T00:00:00Z");
+		let last = at("2400-01-01T00:00:00Z");
+		let step = Hours { count: 1777 }.into_nanos();
+		while moment < last {
+			let zoned = Zoned::new(moment, place.copy());
+			let local = zoned
+				.datetime()
+				.to_zoned(place.copy(), Disambiguation::Compatible())
+				.or_panic();
+			let text = String::new();
+			zoned.format(&mut text);
+			let parsed = Zoned::parse_with(database, text.as_str()).or_panic();
+			checked += 3;
+			if !coherent(&zoned) {
+				broken += 1;
+			}
+			if !coherent(&local) {
+				broken += 1;
+			}
+			if !coherent(&parsed) || parsed.timestamp() != moment {
+				broken += 1;
+			}
+			moment = moment + step;
+		}
+	}
+	print("{broken} of {checked} zoned values break the cache invariant\n");
+	print("now is coherent {coherent(&Zoned::now())}\n");
+}
+
+fn main() {
+	let database = Database::packed(fixtures_packed());
+	offsets();
+	exact(&mut database);
+	round_trips(&mut database);
+	disambiguation(&mut database);
+	instants(&mut database);
+	parsing(&mut database);
+	unnamed(&mut database);
+	hostile(&mut database);
+	invariant(&mut database);
+}

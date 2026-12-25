@@ -1,9 +1,12 @@
 use std::str::is_digit;
 
+const MOST_EAST: i64 = 93599;
+const MOST_MINUTES: i64 = 1559;
+
 type Offset = struct {
-	minutes: i16;
+	east: i32;
 } where {
-	fact within_a_day = -1440 < self.minutes && self.minutes < 1440;
+	fact within_26_hours = -MOST_EAST <= self.east && self.east <= MOST_EAST;
 };
 
 fn two_digits(tens: u8, ones: u8) -> Option(usize)
@@ -15,56 +18,112 @@ fn two_digits(tens: u8, ones: u8) -> Option(usize)
 	Option(usize)::Some((tens - '0').into_usize() * 10 + (ones - '0').into_usize())
 }
 
+fn push_clock(east: i64, to: &mut String) where -MOST_EAST <= east && east <= MOST_EAST {
+	let whole = if east < 0 { -east } else { east };
+	fact unsigned = 0 <= whole && whole <= MOST_EAST;
+	let hours = whole / 3600;
+	fact few_hours = hours <= 25;
+	let minute = whole / 60 % 60;
+	let second = whole % 60;
+	let text: array(u8, 9) = [
+		if east < 0 { '-' } else { '+' },
+		'0' + (hours / 10).into_u8(),
+		'0' + (hours % 10).into_u8(),
+		':',
+		'0' + (minute / 10).into_u8(),
+		'0' + (minute % 10).into_u8(),
+		':',
+		'0' + (second / 10).into_u8(),
+		'0' + (second % 10).into_u8(),
+	];
+	let shown: usize = if second == 0 { 6 } else { 9 };
+	to.push_str(str { data: &text[0..shown], len: shown });
+}
+
 impl Offset {
 	fn utc() -> Self {
-		Self { minutes: 0 }
+		Self { east: 0 }
 	}
 
 	fn new(minutes: i64) -> Option(Offset) {
-		if minutes <= -1440 || minutes >= 1440 {
+		if minutes < -MOST_MINUTES || minutes > MOST_MINUTES {
 			return Option(Offset)::None();
 		}
-		Option(Offset)::Some(Offset { minutes: minutes.into_i16() })
+		Offset::from_seconds(minutes * 60)
+	}
+
+	fn from_seconds(seconds: i64) -> Option(Offset) {
+		if seconds < -MOST_EAST || seconds > MOST_EAST {
+			return Option(Offset)::None();
+		}
+		Option(Offset)::Some(Offset { east: seconds.into_i32() })
 	}
 
 	fn parse(text: str) -> Option(Offset) {
 		if text == "Z" {
 			return Option(Offset)::Some(Offset::utc());
 		}
-		if text.len != 6 || (text.data[0] != '+' && text.data[0] != '-') || text.data[3] != ':' {
+		if text.len < 6
+			|| (text.len != 6 && text.len != 9)
+			|| (text.data[0] != '+' && text.data[0] != '-')
+			|| text.data[3] != ':'
+		{
 			return Option(Offset)::None();
 		}
 		let hours = two_digits(text.data[1], text.data[2]);
 		let minutes = two_digits(text.data[4], text.data[5]);
-		if hours.is_none() || minutes.is_none() || minutes.unwrap() > 59 {
+		let seconds = if text.len == 6 {
+			Option(usize)::Some(0)
+		} else if text.data[6] == ':' {
+			two_digits(text.data[7], text.data[8])
+		} else {
+			Option(usize)::None()
+		};
+		if hours.is_none()
+			|| minutes.is_none()
+			|| seconds.is_none()
+			|| minutes.unwrap() > 59
+			|| seconds.unwrap() > 59
+		{
 			return Option(Offset)::None();
 		}
-		let east = (hours.unwrap() * 60 + minutes.unwrap()).into_i64();
-		Offset::new(if text.data[0] == '-' { -east } else { east })
+		let east = (hours.unwrap() * 3600 + minutes.unwrap() * 60 + seconds.unwrap()).into_i64();
+		Offset::from_seconds(if text.data[0] == '-' { -east } else { east })
 	}
 
-	method& seconds() -> i64 ensures -86400 < result && result < 86400 {
-		self.minutes.into_i64() * 60
+	method& seconds() -> i64 ensures -MOST_EAST <= result && result <= MOST_EAST {
+		self.east.into_i64()
+	}
+
+	method& rounded() -> Offset {
+		let east = self.seconds();
+		let whole = if east < 0 { -east } else { east };
+		fact unsigned = 0 <= whole && whole <= MOST_EAST;
+		let minutes = (whole + 30) / 60;
+		fact few = 0 <= minutes && minutes <= 1560;
+		let nearest = minutes * 60;
+		let kept = if nearest > MOST_EAST { nearest - 60 } else { nearest };
+		fact fits = 0 <= kept && kept <= MOST_EAST;
+		Offset { east: (if east < 0 { -kept } else { kept }).into_i32() }
 	}
 
 	method& eq(other: Self) -> bool {
-		self.minutes == other.minutes
+		self.east == other.east
 	}
 
 	method& format(to: &mut String) {
-		if self.minutes == 0 {
+		if self.east == 0 {
 			to.push('Z');
 			return;
 		}
-		let east = (if self.minutes < 0 { -self.minutes } else { self.minutes }).into_usize();
-		let text: array(u8, 6) = [
-			if self.minutes < 0 { '-' } else { '+' },
-			'0' + (east / 600).into_u8(),
-			'0' + (east / 60 % 10).into_u8(),
-			':',
-			'0' + (east % 60 / 10).into_u8(),
-			'0' + (east % 10).into_u8(),
-		];
-		to.push_str(str { data: &text[0..6], len: 6 });
+		self.format_clock(to);
+	}
+
+	method& format_minutes(to: &mut String) {
+		self.rounded().format_clock(to);
+	}
+
+	method& format_clock(to: &mut String) {
+		push_clock(self.seconds(), to);
 	}
 }

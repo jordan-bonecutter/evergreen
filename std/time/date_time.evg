@@ -1,8 +1,13 @@
+use std::result::Result;
 use std::time::date::Date;
+use std::time::disambiguation::Disambiguation;
 use std::time::fields::Fields;
 use std::time::layout::formatter;
 use std::time::layout::parser;
 use std::time::time_of_day::TimeOfDay;
+use std::time::tz::time_zone::TimeZone;
+use std::time::zoned::Zoned;
+use std::time::zoned_error::ZonedError;
 
 type DateTime = struct {
 	date: Date;
@@ -38,6 +43,25 @@ impl DateTime {
 
 	method& lt(other: Self) -> bool {
 		self.date < other.date || (self.date == other.date && self.time < other.time)
+	}
+
+	method& to_zoned(zone: TimeZone, choose: Disambiguation) -> Result<Zoned, ZonedError> {
+		let offset = match zone.to_ambiguous(*self) {
+			Unique(offset) => offset,
+			Gap(shift) => {
+				if choose is Reject {
+					return Result<Zoned, ZonedError>::Err(ZonedError::Gap(shift));
+				}
+				if choose is Earlier { shift.after } else { shift.before }
+			}
+			Fold(shift) => {
+				if choose is Reject {
+					return Result<Zoned, ZonedError>::Err(ZonedError::Fold(shift));
+				}
+				if choose is Later { shift.after } else { shift.before }
+			}
+		};
+		Zoned::from_local(*self, offset, zone)
 	}
 
 	const format = formatter(Self, "%Y-%m-%dT%H:%M:%S");
