@@ -35,6 +35,7 @@ use scopes::Scopes;
 use scopes::item_name;
 use signature::Signature;
 use slot::Slot;
+use spelling::Spelling;
 use sources::Sources;
 use span::Span;
 use std::fs::is_directory;
@@ -79,6 +80,7 @@ type Evaluator = struct {
 	implementers: Vec(usize);
 	items: HashMap(usize, usize);
 	named: HashMap(usize, usize);
+	spellings: HashMap(usize, Spelling);
 	adopted: Vec(Applied);
 	marks: HashMap(usize, bool);
 	templates: HashMap(usize, usize);
@@ -140,6 +142,7 @@ impl Evaluator {
 			implementers: Vec(usize)::new(),
 			items: HashMap(usize, usize)::new(),
 			named: HashMap(usize, usize)::new(),
+			spellings: HashMap(usize, Spelling)::new(),
 			adopted: Vec(Applied)::new(),
 			marks: HashMap(usize, bool)::new(),
 			templates: HashMap(usize, usize)::new(),
@@ -3575,6 +3578,123 @@ impl Evaluator {
 		text.leak().as_str()
 	}
 
+	method& contrast(ty: usize, other: usize) -> String {
+		let shown = self.types.show(ty);
+		if ty == other || shown != self.types.show(other) {
+			return shown;
+		}
+		let mine = self.spellings.get(&ty);
+		let theirs = self.spellings.get(&other);
+		if mine.is_some()
+			&& theirs.is_some()
+			&& mine.unwrap().declaration == theirs.unwrap().declaration
+			&& mine.unwrap().arguments.count == theirs.unwrap().arguments.count
+		{
+			return self.contrast_arguments(*mine.unwrap(), *theirs.unwrap());
+		}
+		let info = *self.types.all.try_index(ty).unwrap();
+		let against = *self.types.all.try_index(other).unwrap();
+		let unnamed = info.name.len == 0
+			&& against.name.len == 0
+			&& info.root == 0
+			&& against.root == 0;
+		if unnamed
+			&& info.kind == against.kind
+			&& info.count == against.count
+			&& (info.is_tuple() || info.kind == TypeInfo::UNION)
+		{
+			let text = String::new();
+			text.push_str(if info.is_tuple() { "(" } else { "" });
+			for i in 0..info.count {
+				if i != 0 {
+					text.push_str(if info.kind == TypeInfo::UNION { " | " } else { ", " });
+				}
+				text.push_str(
+					self.contrast(
+						*self.types.members.try_index(info.of + i).unwrap(),
+						*self.types.members.try_index(against.of + i).unwrap(),
+					)
+						.as_str()
+				);
+			}
+			text.push_str(
+				if info.is_tuple() { if info.count == 1 { ",)" } else { ")" } } else { "" }
+			);
+			return text;
+		}
+		if unnamed
+			&& info.kind == TypeInfo::REF
+			&& against.kind == TypeInfo::REF
+			&& info.mutable == against.mutable
+			&& info.volatile == against.volatile
+			&& info.constant == against.constant
+		{
+			let held = self.contrast(info.of, against.of);
+			return if info.mutable {
+				"&mut {held}"
+			} else if info.volatile {
+				"&volatile {held}"
+			} else if info.constant {
+				"&const {held}"
+			} else {
+				"&{held}"
+			};
+		}
+		let home = self.home(ty);
+		if home.len() == 0 { shown } else { "{home}::{shown}" }
+	}
+
+	method& contrast_arguments(mine: Spelling, theirs: Spelling) -> String {
+		let end = usize::max(mine.written, theirs.written);
+		for i in end..mine.arguments.count {
+			let one = *self.values.try_index(mine.arguments.start + i).unwrap();
+			let two = *self.values.try_index(theirs.arguments.start + i).unwrap();
+			if one.kind != two.kind || (one.kind == Value::TYPE && one.id() != two.id()) {
+				end = i + 1;
+			}
+		}
+		let declaration = self.tree.declarations.try_index(mine.declaration).unwrap();
+		let text = "{declaration.name}";
+		if declaration.generic && end == 0 {
+			return text;
+		}
+		text.push(if declaration.generic { '<' } else { '(' });
+		for i in 0..end {
+			if i != 0 {
+				text.push_str(", ");
+			}
+			let one = *self.values.try_index(mine.arguments.start + i).unwrap();
+			let two = *self.values.try_index(theirs.arguments.start + i).unwrap();
+			if one.kind == Value::TYPE && two.kind == Value::TYPE {
+				text.push_str(self.contrast(one.id(), two.id()).as_str());
+			} else if declaration.generic && one.kind == Value::NAMED {
+				text.push_str(
+					"{self.binding(declaration.parameters, i).name}: {self.spelled(one)}".as_str()
+				);
+			} else {
+				self.show(one, &mut text);
+			}
+		}
+		text.push(if declaration.generic { '>' } else { ')' });
+		text
+	}
+
+	method& home(ty: usize) -> String {
+		let scope = self.types.all.try_index(ty).unwrap().scope;
+		while scope != 0 {
+			let list = self.scopes.tables
+				.try_index(self.scopes.all.try_index(scope).unwrap().table)
+				.unwrap().list;
+			if self.tree.count(list) != 0 {
+				return self.roots.spoken(
+					self.sources.file_at(self.at(self.tree.item(list, 0))).path
+				);
+			}
+			scope = self.scopes.all.try_index(scope).unwrap().parent;
+		}
+		""
+	}
+
 	mut method& call(id: usize, count: usize, at: usize) -> Value {
 		let base = self.pending.len - count;
 		let value = self.checked(id, base, at);
@@ -3721,7 +3841,22 @@ impl Evaluator {
 			self.fail(at, "`break` outside of a loop");
 		}
 		if value.kind == Value::TYPE {
-			self.name_type(value, self.call_name(declaration, base, self.written(id, base)));
+			let written = self.written(id, base);
+			let name = self.call_name(declaration, base, written);
+			self.name_type(value, name);
+			if self.types.all.try_index(value.id()).unwrap().name == name {
+				self.spellings.insert(
+					value.id(),
+					Spelling {
+						declaration: declaration,
+						arguments: Span { start: self.values.len, count: self.pending.len - base },
+						written: written - base,
+					},
+				);
+				for i in base..self.pending.len {
+					self.values.push(*self.pending.try_index(i).unwrap());
+				}
+			}
 		}
 		if memoizable {
 			self.memo.insert(key, hash, value, self.types.merges != merges);
