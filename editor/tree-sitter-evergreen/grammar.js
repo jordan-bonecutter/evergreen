@@ -157,7 +157,7 @@ function expressions(bare) {
 
     [name('borrow_expression')]: ($) => seq(
       '&',
-      optional(choice($.mutable_specifier, 'const')),
+      optional(choice($.mutable_specifier, 'const', 'volatile')),
       field('value', operand($)),
     ),
 
@@ -534,7 +534,7 @@ module.exports = grammar({
 
     _type_borrow: ($) => seq(
       '&',
-      optional(choice($.mutable_specifier, 'const')),
+      optional(choice($.mutable_specifier, 'const', 'volatile')),
       field('value', $._type_operand),
     ),
 

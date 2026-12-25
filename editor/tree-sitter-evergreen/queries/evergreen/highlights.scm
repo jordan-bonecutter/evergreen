@@ -158,6 +158,7 @@
 [
   "const"
   "let"
+  "volatile"
 ] @keyword
 
 [

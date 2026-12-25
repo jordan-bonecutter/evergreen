@@ -1922,7 +1922,7 @@ impl Evaluator {
 		parameter == given
 			|| (from.kind == TypeInfo::REF
 				&& to.kind == TypeInfo::REF
-				&& (to.is_perfect() || from.grant() >= to.grant())
+				&& ((to.is_perfect() && !from.volatile) || from.grant() >= to.grant())
 				&& from.of == to.of)
 	}
 
@@ -3078,7 +3078,11 @@ impl Evaluator {
 
 	mut method& value_type(node: usize, scope: usize) -> usize {
 		let found = *self.tree.nodes.try_index(node).unwrap();
-		if found.kind == BORROW && !Borrow::of(&found).mutable && !Borrow::of(&found).constant {
+		if found.kind == BORROW
+			&& !Borrow::of(&found).mutable
+			&& !Borrow::of(&found).constant
+			&& !Borrow::of(&found).volatile
+		{
 			let to = self.eval(Borrow::of(&found).operand, scope);
 			if to.kind == Value::FUNCTION {
 				to = self.plain(to, found.at);
@@ -4290,7 +4294,7 @@ impl Evaluator {
 		if !value.is_type() {
 			return self.actual(at);
 		}
-		if !borrow.mutable && !borrow.constant && self.tentative {
+		if !borrow.mutable && !borrow.constant && !borrow.volatile && self.tentative {
 			return self.actual(at);
 		}
 		Value::of_type(
@@ -4298,6 +4302,8 @@ impl Evaluator {
 				self.as_type(value, 0),
 				if borrow.mutable {
 					TypeInfo::MUTABLE
+				} else if borrow.volatile {
+					TypeInfo::VOLATILE
 				} else if borrow.constant {
 					TypeInfo::CONSTANT
 				} else {

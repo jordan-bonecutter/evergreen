@@ -115,61 +115,78 @@ impl Number {
 		value
 	}
 
-	method& past_middle(below: u64, half: i64) -> bool {
-		let extra = if self.digits > MOST_DIGITS {
-			self.digits.into_i64_trunc() - MOST_DIGITS.into_i64() - 1
-		} else {
-			0
-		};
-		let tens = self.tens + extra;
+	method& past_middle(below: u64, half: i64) -> Option<bool> {
+		let tens = self.tens;
+		if self.digits > MOST_DIGITS {
+			let digits = self.digits.try_into_i64();
+			if digits is Err {
+				return Option<bool>::None();
+			}
+			tens += digits.unwrap() - MOST_DIGITS.into_i64() - 1;
+		}
 		let value = self.whole();
 		let middle = Natural::of(2 * below + 1);
 		if tens >= 0 {
-			value.raise(5, tens.into_u64_trunc());
+			value.raise(5, tens.into_u64());
 		} else {
-			middle.raise(5, (-tens).into_u64_trunc());
+			middle.raise(5, (-(tens + 1)).into_u64() + 1);
 		}
 		if tens >= half {
-			value.raise(2, (tens - half).into_u64_trunc());
+			value.raise(2, tens.into_u64_bits() - half.into_u64_bits());
 		} else {
-			middle.raise(2, (half - tens).into_u64_trunc());
+			middle.raise(2, half.into_u64_bits() - tens.into_u64_bits());
 		}
-		if below % 2 == 1 { !middle.above(&value) } else { value.above(&middle) }
+		Option<bool>::Some(
+			if below % 2 == 1 { !middle.above(&value) } else { value.above(&middle) }
+		)
 	}
 
-	method& nearest(width: Width) -> u64 {
+	method& nearest(width: Width) -> Option<u64> {
 		let cut = self.digits > FIRST_DIGITS;
-		let tens = self.tens + if cut { (self.digits - FIRST_DIGITS).into_i64_trunc() } else { 0 };
+		let tens = self.tens;
+		if cut {
+			let beyond = (self.digits - FIRST_DIGITS).try_into_i64();
+			if beyond is Err {
+				return Option<u64>::None();
+			}
+			tens += beyond.unwrap();
+		}
 		if self.first == 0 || tens < -342 {
-			return 0;
+			return Option<u64>::Some(0);
 		}
 		if tens > 308 {
-			return width.infinity();
+			return Option<u64>::Some(width.infinity());
 		}
 		let empty = self.first.leading_zeros();
 		let product = power(tens).times(self.first << empty);
-		let top = twos(tens) + 64 - empty.into_i64_trunc() - (product.high < TOP_BIT).into_i64();
+		let top = twos(tens) + 64 - empty.into_i64() - (product.high < TOP_BIT).into_i64();
 		let stored = top + 1 - width.fraction.into_i64() - width.lowest;
 		if stored >= width.highest.into_i64() {
-			return width.infinity();
+			return Option<u64>::Some(width.infinity());
 		}
 		let least = 63 - width.fraction.into_i64();
-		let lost = if stored < 1 { least + 1 - stored } else { least };
-		if lost > 65 {
-			return 0;
+		if stored < least - 64 {
+			return Option<u64>::Some(0);
 		}
+		let lost = if stored < 1 { least + 1 - stored } else { least };
 		let bits = product.lifted().high >> 1;
-		let half: u64 = 1 << (lost - 2).into_u64_trunc();
-		let below = (bits >> 1) >> (lost - 2).into_u64_trunc();
+		let half: u64 = 1 << (lost - 2).into_u64();
+		let below = (bits >> 1) >> (lost - 2).into_u64();
 		let rest = bits & (2 * half - 1);
 		let up = if rest > half {
 			true
 		} else if rest < half - if cut { 32 } else { 1 } {
 			false
 		} else {
-			self.past_middle(below, top - 64 + lost)
+			let middle = self.past_middle(below, top - 64 + lost);
+			if middle.is_none() {
+				return Option<u64>::None();
+			}
+			middle.unwrap()
 		};
-		((stored.max(1) - 1).into_u64_trunc() << width.fraction) + below + up.into_u64()
+		Option<u64>::Some(
+			((stored.max(1) - 1).into_u64() << width.fraction) + below + up.into_u64()
+		)
 	}
 }
 
@@ -186,5 +203,9 @@ fn parse(text: str, width: Width) -> Option<u64> {
 	if number is None {
 		return Option<u64>::None();
 	}
-	Option<u64>::Some(sign + number.unwrap().nearest(width))
+	let nearest = number.unwrap().nearest(width);
+	if nearest.is_none() {
+		return Option<u64>::None();
+	}
+	Option<u64>::Some(sign + nearest.unwrap())
 }

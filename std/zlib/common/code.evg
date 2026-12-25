@@ -10,12 +10,18 @@ type Code = struct {
 	words: Vec(u16);
 };
 
-fn coded_symbols(lengths: &Vec(u8)) -> Vec(u16) {
+fn coded_symbols(lengths: &Vec(u8)) -> Vec(u16)
+	where lengths.len <= 288
+	ensures result.len <= lengths.len
+{
 	let coded = Vec(u16)::new();
-	for symbol in 0..lengths.len() {
-		if *lengths.try_index(symbol).unwrap() != 0 {
-			coded.push(symbol.into_u16_trunc());
+	let symbol: usize = 0;
+	fact few = coded.len <= symbol && symbol <= lengths.len;
+	while symbol < lengths.len {
+		if lengths[symbol] != 0 {
+			coded.push(symbol.into_u16());
 		}
+		symbol += 1;
 	}
 	coded
 }
@@ -44,10 +50,10 @@ impl Code {
 		}
 	}
 
-	mut method& set(lengths: &Vec(u8)) {
+	mut method& set(lengths: &Vec(u8)) where lengths.len <= 288 {
 		let coded = coded_symbols(lengths);
 		let next = counted(lengths, &coded);
-		self.measure(&mut next, (lengths.len() - coded.len()).into_u16_trunc());
+		self.measure(&mut next, (lengths.len() - coded.len()).into_u16());
 		if *self.used.try_index(15).unwrap() <= WHOLE {
 			self.sort(lengths, &coded, &mut next);
 		}
@@ -76,7 +82,7 @@ impl Code {
 			*self.sorted.try_index(k.into_usize()).unwrap() = symbol;
 			*self.words.try_index(k.into_usize()).unwrap() = reversed15(
 				*self.used.try_index(length - 1).unwrap() + (rank << (15 - length.into_u32()))
-			).into_u16_trunc();
+			).into_u16();
 			*next.try_index(length).unwrap() = k + 1;
 		}
 	}
@@ -100,11 +106,11 @@ impl Code {
 			return Coded::none();
 		}
 		let length: usize = 15;
-		while code < *self.used.try_index(length - 1).unwrap() {
+		fact short = 1 <= length && length <= 15;
+		while length > 1 && code < *self.used.try_index(length - 1).unwrap() {
 			length -= 1;
 		}
-		let rank = (code - *self.used.try_index(length - 1).unwrap())
-			>> (15 - length.into_u32_trunc());
+		let rank = (code - *self.used.try_index(length - 1).unwrap()) >> (15 - length.into_u32());
 		Coded {
 			symbol: (*self.sorted
 				.try_index(

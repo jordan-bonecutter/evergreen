@@ -1,6 +1,7 @@
 use builtin;
 use evaluator::Evaluator;
 use op_info::OpInfo;
+use span::Span;
 use std::map::HashMap;
 use type_info::TypeInfo;
 use types::Types;
@@ -28,6 +29,7 @@ fn builtin_table(types: &mut Types) -> HashMap(str, Value) {
 	table.insert("has_member", Value::builtin(builtin::HAS_MEMBER));
 	table.insert("needs_drop", Value::builtin(builtin::NEEDS_DROP));
 	table.insert("writable", Value::builtin(builtin::WRITABLE));
+	table.insert("shares", Value::builtin(builtin::SHARES));
 	table.insert("returnof", Value::builtin(builtin::RESULT));
 	table
 }
@@ -66,6 +68,10 @@ fn builtin_call(
 		|| code == builtin::NEEDS_DROP
 		|| code == builtin::SIZE_OF
 		|| code == builtin::ALIGN_OF;
+	if code == builtin::SHARES {
+		let seen = Vec(usize)::new();
+		return Value::boolean(shares(evaluator, of, &mut seen));
+	}
 	if code == builtin::NEEDS_DROP && !evaluator.moves(of) {
 		return Value::boolean(false);
 	}
@@ -127,6 +133,43 @@ fn array(evaluator: &mut Evaluator, of: usize, arguments: usize, scope: usize, a
 	}
 	let count = evaluator.count(evaluator.binding(arguments, 1).value, scope);
 	Value::of_type(evaluator.types.sequence(TypeInfo::ARRAY, of, count))
+}
+
+fn shares(evaluator: &mut Evaluator, ty: usize, seen: &mut Vec(usize)) -> bool {
+	if seen.contains(&ty) {
+		return false;
+	}
+	seen.push(ty);
+	let info = *evaluator.types.all.try_index(ty).unwrap();
+	if info.kind == TypeInfo::SHARED {
+		return true;
+	}
+	if info.abstract {
+		return false;
+	}
+	let hidden = evaluator.unsealed(ty);
+	if hidden != 0 {
+		return shares(evaluator, hidden, seen);
+	}
+	if info.is_pointer() || info.wraps() {
+		return shares(evaluator, info.of, seen);
+	}
+	let fields = if info.kind == TypeInfo::STRUCT {
+		evaluator.fields(ty, 0)
+	} else {
+		Span { start: 0, count: 0 }
+	};
+	for i in 0..fields.count {
+		if shares(evaluator, evaluator.types.field(fields, i).ty, seen) {
+			return true;
+		}
+	}
+	for i in 0..(if info.kind == TypeInfo::UNION { info.count } else { 0 }) {
+		if shares(evaluator, *evaluator.types.members.try_index(info.of + i).unwrap(), seen) {
+			return true;
+		}
+	}
+	false
 }
 
 fn has_member(
