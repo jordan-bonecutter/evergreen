@@ -13,7 +13,7 @@ type Proven = struct {
 
 impl Proven {
     const MAGIC = 0x464F4F5250475645;
-    const HEADER = 48;
+    const HEADER = 32;
     const ENTRY = 16;
     const SMALLEST = 256;
     const LARGEST = 1 << 20;
@@ -29,9 +29,8 @@ impl Proven {
             let text = found.unwrap();
             table.bytes = text.bytes.take();
         }
-        table.held = word(&table.bytes, 24) as usize;
-        let stated = Digest { low: word(&table.bytes, 32), high: word(&table.bytes, 40) };
-        if !table.fits(salt) || table.sum() != stated {
+        table.held = word(&table.bytes, 24).into_usize_trunc();
+        if !table.fits(salt) {
             table.reset(salt, SMALLEST);
         }
         table
@@ -48,12 +47,6 @@ impl Proven {
     method& fits(salt: Digest) -> bool {
         let slots = self.slots();
         slots >= SMALLEST && slots <= LARGEST && slots & (slots - 1) == 0 && self.bytes.len == HEADER + ENTRY * slots && word(&self.bytes, 0) == MAGIC && self.salt() == salt && self.held <= slots / 2
-    }
-
-    mut method& sum() -> Digest {
-        store(&mut self.bytes, 32, 0);
-        store(&mut self.bytes, 40, 0);
-        Digest::of(&self.bytes)
     }
 
     mut method& reset(salt: Digest, slots: usize) {
@@ -73,7 +66,7 @@ impl Proven {
         if slots == 0 {
             return Option(usize)::none();
         }
-        let slot = key.low as usize & (slots - 1);
+        let slot = key.low.into_usize_trunc() & (slots - 1);
         for tries in 0..slots {
             let found = self.at(slot);
             if found == key || found.is_none() {
@@ -136,10 +129,7 @@ impl Proven {
         if !self.fresh {
             return;
         }
-        store(&mut self.bytes, 24, self.held as u64);
-        let sum = self.sum();
-        store(&mut self.bytes, 32, sum.low);
-        store(&mut self.bytes, 40, sum.high);
+        store(&mut self.bytes, 24, self.held.into_u64());
         let file = open_path(self.path, CREATE, 0x1A4);
         if file < 0 {
             return;

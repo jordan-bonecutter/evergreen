@@ -1,0 +1,67 @@
+use std::arena::Arena;
+use std::id::Id;
+
+type Area<Home: ideal Arena<Area<Home>>> = struct {
+    parent: Option<Id<Area<Home>, In: Home>>;
+    weight: usize;
+};
+
+type Spot<Home: ideal Arena<Area<Home>>> = Id<Area<Home>, In: Home>;
+
+type Loan<Home: ideal Arena<Area<Home>>> = struct {
+    area: Spot<Home: Home>;
+    at: usize;
+};
+
+type Areas = struct {
+    all: Arena<Area<Home: self.all>>;
+    none: Spot<Home: self.all>;
+    table: Vec<Spot<Home: self.all>>;
+};
+
+impl Areas {
+    fn new() -> Self {
+        let all = Arena<Area<Home: all>>::new();
+        let none = all.push(Area<Home: all> { parent: Option<Spot<Home: all>>::none(), weight: 0 });
+        Self { all: all, none: none, table: Vec<Spot<Home: all>>::filled(none, 4) }
+    }
+
+    mut method& make(parent: Spot<Home: self.all>, weight: usize) -> Spot<Home: self.all> {
+        let made = self.all.push(Area<Home: self.all> { parent: Option<Spot<Home: self.all>>::some(parent), weight: weight });
+        *self.table.try_index(weight & 3).unwrap() = made;
+        made
+    }
+
+    method& above(area: Spot<Home: self.all>, weight: usize) -> Spot<Home: self.all> {
+        let at = area;
+        while self.all.try_index(at).unwrap().weight > weight {
+            at = self.all.try_index(at).unwrap().parent.unwrap();
+        }
+        at
+    }
+}
+
+type Borrows = struct {
+    areas: Areas;
+    loans: Vec<Loan<Home: self.areas.all>>;
+};
+
+impl Borrows {
+    fn new() -> Self {
+        let areas = Areas::new();
+        Self { areas: areas, loans: Vec<Loan<Home: areas.all>>::new() }
+    }
+
+    mut method& lend(weight: usize) -> Spot<Home: self.areas.all> {
+        let made = self.areas.make(self.areas.none, weight);
+        self.loans.push(Loan<Home: self.areas.all> { area: made, at: 1 });
+        made
+    }
+}
+
+fn main() {
+    let borrows = Borrows::new();
+    let one = borrows.lend(5);
+    let two = borrows.areas.make(one, 9);
+    print("{borrows.areas.above(two, 6).at} {borrows.loans.try_index(0).unwrap().area.at}\n");
+}

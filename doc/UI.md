@@ -176,7 +176,7 @@ GPU is Evergreen, so the GLES layer only uploads two kinds of texture and
 draws indexed triangles with one shader pair. `examples/ui_native` renders
 the counter, the dashboard of `examples/ui/dashboard` and a text sample to
 PNG with the software backend and compares them byte for byte;
-`check.sh` there runs in `verify.sh`, and also compares an aarch64-android build under qemu: the same bytes.
+`check.sh` there runs in `verify.sh`, and also compares an android/aarch64 build under qemu: the same bytes.
 
 ```evg
 layout.run<M>(&page, &font, width, height);
@@ -400,4 +400,4 @@ cuts a glyph, differ by up to 226, and every other pixel by at most 8.
    a pointer out of a `Vec` forgets the `Vec`'s length (so each import has a
    two-line wrapper taking a `str`); `Option::some(x)` promised nothing
    about `value` when `place` was written, so it builds the `Option` as a
-   literal (`some` now ensures `result.value as T == x`).
+   literal (`some` now ensures `(result as Some) == x`).

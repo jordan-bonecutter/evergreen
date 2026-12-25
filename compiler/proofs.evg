@@ -1,11 +1,16 @@
 use borrows::Borrows;
 use digest::Digest;
+use field::Field;
 use inst::Inst;
 use lowering::Lowering;
 use program::Program;
+use place::Place;
 use proven::Proven;
+use proven::word;
 use routine::Routine;
+use sized::Sized;
 use span::Span;
+use storage::Storage;
 use std::fs::read_file;
 use std::map::HashMap;
 use std::mem::replace;
@@ -30,6 +35,11 @@ impl Proofs {
     const OP = 2;
     const KINDS = 3;
 
+    const STAMP = 0x504D415453475645;
+
+    const PLAIN = (1 << Inst::COPY) | (1 << Inst::ADDRESS) | (1 << Inst::STORE) | (1 << Inst::OFFSET) | (1 << Inst::BLOCK) | (1 << Inst::LOOP) | (1 << Inst::IF) | (1 << Inst::ELSE) | (1 << Inst::END) | (1 << Inst::BRANCH) | (1 << Inst::RETURN) | (1 << Inst::LEAVE) | (1 << Inst::DROP) | (1 << Inst::BUILT) | (1 << Inst::GHOST) | (1 << Inst::REAL) | (1 << Inst::SPLIT) | (1 << Inst::CLAIM) | (1 << Inst::HOLD) | (1 << Inst::SUSPEND) | (1 << Inst::RESUME) | (1 << Inst::LEND) | (1 << Inst::TYPEOF) | (1 << Inst::LENGTH) | (1 << Inst::EVERY) | (1 << Inst::SHARE) | (1 << Inst::COUNT) | (1 << Inst::VIEW) | (1 << Inst::GUARD) | (1 << Inst::PLANE) | (1 << Inst::SELECT) | (1 << Inst::ITEMS) | (1 << Inst::VACANT);
+    const ODD = (1 << Inst::LITERAL) | (1 << Inst::DATA_ADDRESS) | (1 << Inst::LOAD) | (1 << Inst::ELEMENT) | (1 << Inst::OP) | (1 << Inst::CALL) | (1 << Inst::NUMBER) | (1 << Inst::RELATE) | (1 << Inst::TAG) | (1 << Inst::NARROW) | (1 << Inst::BIND) | (1 << Inst::ASK) | (1 << Inst::MARKER) | (1 << Inst::SURE) | (1 << Inst::REHOUSE) | (1 << Inst::IDEAL) | (1 << Inst::IDEALIZE);
+
     const BODY = 0;
     const CONTRACT = 1;
     const FACT = 2;
@@ -39,13 +49,13 @@ impl Proofs {
         Self::over(Proven::closed(), Digest::none())
     }
 
-    fn open(path: str, compiler: str) -> Self {
+    fn open(compiler: str) -> Self {
         let binary = read_file(compiler);
         if binary.is_none() {
             return Self::closed();
         }
-        let salt = Digest::of(&binary.unwrap().bytes);
-        Self::over(Proven::open(if path.len == 0 { "{compiler}.proofs".leak() } else { path }, salt), salt)
+        let salt = identity(&binary.unwrap().bytes);
+        Self::over(Proven::open("{compiler}.proofs".leak().as_str(), salt), salt)
     }
 
     fn over(proven: Proven, salt: Digest) -> Self {
@@ -60,6 +70,8 @@ impl Proofs {
         let made = self.salt;
         made.take(lowering.evaluator.types.pointer_size);
         made.take(borrows.word_size);
+        made.take((lowering.views.len != 0).into_usize());
+        made.take(lowering.heeds(index).into_usize());
         self.code(lowering, borrows, BODY, index, &mut made);
         made.join(self.node(lowering, borrows, index * KINDS + CALLEE));
         self.ledger(borrows, index, &mut made);
@@ -75,90 +87,125 @@ impl Proofs {
 
     mut method& code(lowering: &mut Lowering, borrows: &mut Borrows, which: usize, index: usize, into: &mut Digest) {
         let casts = replace(usize)(&mut self.casts, usize::MAX);
-        let slots = stream(&lowering.program, which, index).slots.copy();
+        let slots = stream(&mut lowering.program, which, index).slots.take();
         into.take(slots.len);
         for i in 0..slots.len {
-            into.take(slots[i].size);
-            into.take(if slots[i].incoming.is_some() { slots[i].incoming.unwrap() + 1 } else { 0 });
+            let seen = Storage { size: into.word(slots[i].size), alignment: into.word(slots[i].alignment), incoming: into.maybe(slots[i].incoming), ty: 0, name: "", at: 0 };
             self.ty(lowering, borrows, slots[i].ty, into);
         }
-        let insts = copied(&stream(&lowering.program, which, index).insts);
+        stream(&mut lowering.program, which, index).slots = slots;
+        let insts = stream(&mut lowering.program, which, index).insts.take();
         into.take(insts.len);
         for i in 0..insts.len {
-            self.inst(lowering, borrows, insts[i], into);
-            into.stir();
+            self.inst(lowering, borrows, &insts[i], into);
         }
+        stream(&mut lowering.program, which, index).insts = insts;
         self.casts = casts;
     }
 
-    mut method& inst(lowering: &mut Lowering, borrows: &mut Borrows, inst: Inst, into: &mut Digest) {
+    mut method& inst(lowering: &mut Lowering, borrows: &mut Borrows, inst: &Inst, into: &mut Digest) {
         let kind = inst.kind;
-        into.take(kind);
-        into.take(inst.to.slot);
-        into.take(inst.to.offset);
-        into.take(inst.from.slot);
-        into.take(inst.from.offset);
-        into.take(inst.pointer.slot);
-        into.take(inst.pointer.offset);
+        if kind >= 64 || ((PLAIN | ODD) >> kind) & 1 == 0 {
+            self.sound = false;
+            return;
+        }
+        if (ODD >> kind) & 1 != 0 {
+            self.odd(lowering, borrows, inst, into);
+            return;
+        }
+        let made = *into;
+        let seen = Inst {
+            kind: made.word(kind),
+            to: Place { slot: made.word(inst.to.slot), offset: made.word(inst.to.offset) },
+            from: Place { slot: made.word(inst.from.slot), offset: made.word(inst.from.offset) },
+            pointer: Place { slot: made.word(inst.pointer.slot), offset: made.word(inst.pointer.offset) },
+            size: made.word(inst.size),
+            offset: made.word(inst.offset),
+            number: made.word(inst.number),
+            list: made.word(inst.list),
+            count: made.word(inst.count),
+            ty: 0,
+            at: 0,
+        };
+        made.stir();
+        let key = inst.ty * KINDS;
+        if key < self.memo.len && self.memo[key].low != 0 {
+            made.join(self.memo[key]);
+            *into = made;
+            return;
+        }
+        *into = made;
         self.ty(lowering, borrows, inst.ty, into);
-        if kind == Inst::RELATE {
-            self.ty(lowering, borrows, inst.size, into);
-        } else {
-            into.take(inst.size);
-        }
-        if kind == Inst::RELATE || kind == Inst::ELEMENT {
-            self.ty(lowering, borrows, inst.offset, into);
-        } else {
-            into.take(inst.offset);
-        }
-        if kind == Inst::CALL || kind == Inst::OP {
-            into.join(self.node(lowering, borrows, inst.number * KINDS + (if kind == Inst::CALL { CALLEE } else { OP })));
-            self.arguments(lowering, borrows, inst, into);
-        } else if kind == Inst::LITERAL {
-            into.take(inst.count);
-            for i in 0..inst.count {
-                into.take(*lowering.program.bytes.try_index(inst.list + i).unwrap() as usize);
-            }
-        } else {
-            self.rest(lowering, borrows, inst, into);
-        }
     }
 
-    mut method& rest(lowering: &mut Lowering, borrows: &mut Borrows, inst: Inst, into: &mut Digest) {
+    mut method& odd(lowering: &mut Lowering, borrows: &mut Borrows, inst: &Inst, into: &mut Digest) {
         let kind = inst.kind;
-        let meta = kind == Inst::NUMBER && inst.ty == lowering.meta;
-        if meta || kind == Inst::TAG || kind == Inst::NARROW || kind == Inst::REHOUSE || kind == Inst::LOAD {
-            self.ty(lowering, borrows, inst.number, into);
-        } else if kind == Inst::DATA_ADDRESS {
-            into.take(lowering.program.data.try_index(inst.number).unwrap().len);
-        } else if kind != Inst::MARKER {
-            into.take(inst.number);
-        }
-        if kind == Inst::ASK {
-            self.ty(lowering, borrows, inst.count, into);
-        } else {
-            into.take(inst.count);
-        }
+        let call = kind == Inst::CALL || kind == Inst::OP;
+        let typed = (kind == Inst::NUMBER && inst.ty == lowering.meta) || kind == Inst::TAG || kind == Inst::NARROW || kind == Inst::REHOUSE || kind == Inst::LOAD;
+        let supposed = kind == Inst::IDEAL || kind == Inst::IDEALIZE;
         let cast = kind == Inst::SURE || (kind == Inst::NARROW && inst.list != 0);
         if cast && self.casts == usize::MAX {
             self.casts = inst.list;
         }
-        into.take(cast as usize);
-        into.take(if cast { inst.list - self.casts } else { inst.list });
-        if kind == Inst::BIND {
-            self.spot(lowering, inst.at, into);
+        let made = *into;
+        let seen = Inst {
+            kind: made.word(kind),
+            to: Place { slot: made.word(inst.to.slot), offset: made.word(inst.to.offset) },
+            from: Place { slot: made.word(inst.from.slot), offset: made.word(inst.from.offset) },
+            pointer: Place { slot: made.word(inst.pointer.slot), offset: made.word(inst.pointer.offset) },
+            size: if kind == Inst::RELATE { 0 } else { made.word(inst.size) },
+            offset: if kind == Inst::RELATE || kind == Inst::ELEMENT { 0 } else { made.word(inst.offset) },
+            number: if call || typed || supposed || kind == Inst::DATA_ADDRESS || kind == Inst::MARKER { 0 } else { made.word(inst.number) },
+            list: if call || kind == Inst::LITERAL || kind == Inst::IDEALIZE { 0 } else { made.word(if cast { inst.list - self.casts } else { inst.list }) },
+            count: if kind == Inst::ASK { 0 } else { made.word(inst.count) },
+            ty: 0,
+            at: 0,
+        };
+        made.take(cast.into_usize());
+        made.stir();
+        *into = made;
+        self.ty(lowering, borrows, inst.ty, into);
+        if kind == Inst::RELATE {
+            self.ty(lowering, borrows, inst.size, into);
+        }
+        if kind == Inst::RELATE || kind == Inst::ELEMENT {
+            self.ty(lowering, borrows, inst.offset, into);
+        }
+        if typed {
+            self.ty(lowering, borrows, inst.number, into);
+        }
+        if kind == Inst::ASK {
+            self.ty(lowering, borrows, inst.count, into);
+        }
+        if kind == Inst::IDEALIZE {
+            self.ty(lowering, borrows, inst.list, into);
+        }
+        if supposed {
+            self.spot(lowering, lowering.evaluator.at(inst.number), into);
+        }
+        if call || kind == Inst::LITERAL || kind == Inst::DATA_ADDRESS || kind == Inst::BIND {
+            self.rest(lowering, borrows, inst, into);
         }
     }
 
-    mut method& arguments(lowering: &mut Lowering, borrows: &mut Borrows, inst: Inst, into: &mut Digest) {
-        into.take(inst.count);
-        for i in 0..inst.count {
-            let argument = *lowering.program.arguments.try_index(inst.list + i).unwrap();
-            into.take(argument.place.slot);
-            into.take(argument.place.offset);
-            into.take(argument.size);
-            self.ty(lowering, borrows, argument.ty, into);
-            into.take(borrows.doubt(inst.list + i));
+    mut method& rest(lowering: &mut Lowering, borrows: &mut Borrows, inst: &Inst, into: &mut Digest) {
+        let kind = inst.kind;
+        if kind == Inst::CALL || kind == Inst::OP {
+            into.join(self.node(lowering, borrows, inst.number * KINDS + (if kind == Inst::CALL { CALLEE } else { OP })));
+            for i in 0..inst.count {
+                let argument = *lowering.program.arguments.try_index(inst.list + i).unwrap();
+                let seen = Sized { place: Place { slot: into.word(argument.place.slot), offset: into.word(argument.place.offset) }, size: into.word(argument.size), ty: 0 };
+                self.ty(lowering, borrows, argument.ty, into);
+                into.take(borrows.doubt(inst.list + i));
+            }
+        } else if kind == Inst::LITERAL {
+            for i in 0..inst.count {
+                into.take(lowering.program.bytes.try_index(inst.list + i).unwrap().into_usize());
+            }
+        } else if kind == Inst::DATA_ADDRESS {
+            into.take(lowering.program.data.try_index(inst.number).unwrap().len);
+        } else {
+            self.spot(lowering, inst.at, into);
         }
     }
 
@@ -224,9 +271,9 @@ impl Proofs {
     }
 
     mut method& alone(key: usize, digest: Digest) {
-        let twin = self.twins.get(&(digest.low as usize));
+        let twin = self.twins.get(&(digest.low.into_usize_trunc()));
         if twin.is_none() {
-            self.twins.insert(digest.low as usize, key);
+            self.twins.insert(digest.low.into_usize_trunc(), key);
             return;
         }
         let other = *twin.unwrap();
@@ -241,30 +288,58 @@ impl Proofs {
         let kind = info.kind;
         let laid = info.state == TypeInfo::SIZED || info.state == TypeInfo::UNSIZED;
         let valued = !info.is_ideal() && kind != TypeInfo::TRAIT && (kind != TypeInfo::STRUCT || laid);
-        if kind == TypeInfo::STRUCT && !laid {
+        if kind == TypeInfo::STRUCT && !laid && info.root == 0 {
             self.sound = false;
         }
-        into.take(kind);
-        into.take((id == 0) as usize);
-        into.take(info.size);
-        into.take(info.count);
-        into.take(info.mutable as usize);
-        into.take(info.constant as usize);
-        into.take(info.abstract as usize);
-        into.take((id == lowering.known.boolean) as usize);
-        into.take((id == lowering.raw) as usize);
-        into.take((id == lowering.meta) as usize);
-        into.take((id == lowering.integer) as usize);
-        into.take((id == lowering.evaluator.types.unit) as usize);
-        into.take(lowering.is_view(id) as usize);
-        if valued {
-            into.take(lowering.owning(id) as usize);
-            into.take(lowering.lends(id) as usize);
-            into.take(lowering.writes(id) as usize);
-            into.take(lowering.sharing(id) as usize);
-            into.take(lowering.arrayed(id) as usize);
+        let seen = TypeInfo {
+            kind: into.word(kind),
+            name: "",
+            of: 0,
+            count: into.word(info.count),
+            mutable: into.flag(info.mutable),
+            constant: into.flag(info.constant),
+            scope: 0,
+            body: 0,
+            facts: into.some(info.facts),
+            size: into.word(info.size),
+            alignment: into.word(info.alignment),
+            fields: Span { start: 0, count: 0 },
+            state: into.word(info.state),
+            claim: into.some(info.claim),
+            traits: into.some(info.traits),
+            only: into.some(info.only),
+            subs: into.some(info.subs),
+            usual: into.some(info.usual),
+            abstract: into.flag(info.abstract),
+            dropless: into.flag(info.dropless),
+            float: into.flag(info.float),
+            root: 0,
+            asked: false,
+            holder: false,
+            sifted: false,
+            carrier: false,
+        };
+        into.take((info.root != 0).into_usize());
+        if info.root != 0 {
+            self.ty(lowering, borrows, info.root, into);
         }
-        if info.is_pointer() || kind == TypeInfo::ARRAY || kind == TypeInfo::ARRAY_HEAD {
+        into.take((id == 0).into_usize());
+        into.take((id == lowering.known.boolean).into_usize());
+        into.take((id == lowering.raw).into_usize());
+        into.take((id == lowering.meta).into_usize());
+        into.take((id == lowering.integer).into_usize());
+        into.take((id == lowering.evaluator.types.unit).into_usize());
+        into.take(lowering.is_view(id).into_usize());
+        if valued {
+            into.take(lowering.owning(id).into_usize());
+            into.take(lowering.lends(id).into_usize());
+            into.take(lowering.writes(id).into_usize());
+            into.take(lowering.sharing(id).into_usize());
+            into.take(lowering.arrayed(id).into_usize());
+            into.take(lowering.evaluator.moves(id).into_usize());
+            into.take(lowering.evaluator.needs_drop(id).into_usize());
+        }
+        if info.is_pointer() || info.wraps() {
             self.ty(lowering, borrows, info.of, into);
         }
         for i in 0..(if kind == TypeInfo::UNION { info.count } else { 0 }) {
@@ -279,16 +354,17 @@ impl Proofs {
             into.take(fields.count);
             for i in 0..fields.count {
                 let field = lowering.evaluator.types.field(fields, i);
-                into.take(field.offset);
+                let seen = Field { name: "", ty: 0, offset: into.word(field.offset), ideal: into.flag(field.ideal) };
+                self.spot(lowering, if field.ideal { lowering.evaluator.at(lowering.rooted(id, i)) } else { 0 }, into);
                 self.ty(lowering, borrows, field.ty, into);
             }
         }
-        if kind == TypeInfo::MADE && info.size != 0 && info.size <= 8 && !info.abstract && id != lowering.known.boolean {
+        if kind == TypeInfo::MADE && !info.abstract {
             self.bounds(lowering, id, "MIN", into);
             self.bounds(lowering, id, "MAX", into);
         }
         let fact = lowering.invariants.get(&id);
-        into.take(fact.is_some() as usize);
+        into.take(fact.is_some().into_usize());
         if fact.is_some() {
             let routine = *fact.unwrap();
             self.code(lowering, borrows, FACT, routine, into);
@@ -317,11 +393,11 @@ impl Proofs {
 
     method& bounds(lowering: &mut Lowering, id: usize, name: str, into: &mut Digest) {
         let bound = lowering.evaluator.type_member(id, name, 0);
-        into.take(bound.is_some() as usize);
+        into.take(bound.is_some().into_usize());
         if bound.is_some() {
             let value = bound.unwrap().number();
-            into.take(value.low as usize);
-            into.take(value.high as usize);
+            into.take(value.low.into_usize_trunc());
+            into.take(value.high.into_usize_trunc());
         }
     }
 
@@ -343,7 +419,7 @@ impl Proofs {
     mut method& rule(lowering: &mut Lowering, borrows: &mut Borrows, index: usize, into: &mut Digest) {
         let op = *lowering.evaluator.ops.try_index(index).unwrap();
         into.text(lowering.name(op.function));
-        into.take(op.rule.is_some() as usize);
+        into.take(op.rule.is_some().into_usize());
         if op.rule.is_some() {
             self.code(lowering, borrows, RULE, op.rule.unwrap(), into);
         }
@@ -357,8 +433,9 @@ impl Proofs {
             into.take(shelf.count);
             for i in 0..shelf.count {
                 let tie = *borrows.ledger.try_index(shelf.start + i).unwrap();
-                into.join(self.area(borrows, tie.holder));
-                into.join(self.area(borrows, tie.origin));
+                into.join(self.area(borrows, tie.holder.at));
+                into.join(self.area(borrows, tie.origin.at));
+                into.take(tie.dead.into_usize());
             }
         }
     }
@@ -371,27 +448,42 @@ impl Proofs {
         if id == 0 || !known.is_none() {
             return known;
         }
-        let area = *borrows.areas.all.try_index(id).unwrap();
-        let made = self.area(borrows, area.parent);
+        let area = *borrows.areas.all.try_index(borrows.areas.at(id)).unwrap();
+        let made = self.area(borrows, borrows.areas.number(area.parent));
         made.take(area.how);
         made.take(area.low);
         made.take(area.high);
         made.take(area.slot);
+        made.take(area.depth);
+        made.take(area.borrowed);
+        made.take((borrows.areas.number(area.under) != 0).into_usize());
         let done = made.sealed();
         *self.areas.try_index(id).unwrap() = done;
         done
     }
 }
 
-fn copied(insts: &Vec(Inst)) -> Vec(Inst) {
-    let all = Vec(Inst)::with_capacity(insts.len);
-    for i in 0..insts.len {
-        all.push(insts[i]);
+fn identity(binary: &Vec(u8)) -> Digest {
+    if binary.len >= 24 && word(binary, binary.len - 8) == Proofs::STAMP {
+        return Digest { low: word(binary, binary.len - 24), high: word(binary, binary.len - 16) };
     }
-    all
+    Digest::of(binary)
 }
 
-fn stream(program: &Program, which: usize, index: usize) -> &Routine {
+fn stamp(image: &mut Vec(u8)) {
+    let sum = Digest::of(image);
+    spell(image, sum.low);
+    spell(image, sum.high);
+    spell(image, Proofs::STAMP);
+}
+
+fn spell(image: &mut Vec(u8), word: u64) {
+    for i in 0..8 {
+        image.push((word >> (8 * i).into_u64()).into_u8_trunc());
+    }
+}
+
+fn stream(program: &mut Program, which: usize, index: usize) -> &mut Routine {
     if which == Proofs::BODY {
         program.routines.try_index(index).unwrap()
     } else if which == Proofs::CONTRACT {

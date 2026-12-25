@@ -1,23 +1,27 @@
 use std::async::context::Context;
 use std::async::future::Future;
 
-type Map<A: Future, U, F: Call<A::Out, U>> = struct {
+type Map<A: Future, U, F: CallOnce<A::Out, U>> = struct {
     inner: A;
-    with: F;
+    with: Option(F);
 };
 
 impl<A, U, F> Future for Map<A, U, F> {
     type Out = U;
 
     mut method& poll(context: &mut Context) -> Option(U) {
-        let ready = self.inner.poll(context);
-        if !ready.present {
+        if self.with is None {
             return Option(U)::none();
         }
-        Option(U)::some(self.with.call(ready.unwrap()))
+        let ready = self.inner.poll(context);
+        if ready is None {
+            return Option(U)::none();
+        }
+        let with = self.with.take();
+        Option(U)::some(with.call(ready.unwrap()))
     }
 }
 
-fn map<A: Future, U, F: Call<A::Out, U>>(inner: A, with: F) -> Map<A, U, F> {
-    Map<A, U, F> { inner: inner, with: with }
+fn map<A: Future, U, F: CallOnce<A::Out, U>>(inner: A, with: F) -> Map<A, U, F> {
+    Map<A, U, F> { inner: inner, with: Option(F)::some(with) }
 }

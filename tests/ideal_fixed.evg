@@ -1,0 +1,50 @@
+const LIMIT = 1 << 40;
+
+type Fixed = struct {
+    raw: u64;
+    ideal exact: Integer;
+    ideal error: Integer;
+} where {
+    fact small = self.raw <= LIMIT;
+    fact close = self.raw * 256 - self.exact <= self.error && self.exact - self.raw * 256 <= self.error;
+};
+
+impl Fixed {
+    fn whole(units: u64) -> Self
+        where units * 256 <= LIMIT
+        ensures result.exact == units * 65536 && result.error == 0
+    {
+        Self { raw: units * 256, exact: units * 65536, error: 0 }
+    }
+
+    fn rounded(fine: u64) -> Self
+        where fine <= LIMIT
+        ensures result.exact == fine && result.error == 255
+    {
+        Self { raw: fine / 256, exact: fine, error: 255 }
+    }
+
+    method add(other: Self) -> Self
+        where self.raw + other.raw <= LIMIT
+        ensures result.exact == self.exact + other.exact && result.error == self.error + other.error
+    {
+        Self { raw: self.raw + other.raw, exact: self.exact + other.exact, error: self.error + other.error }
+    }
+
+    method tripled() -> Self
+        where self.raw * 3 <= LIMIT
+        ensures result.exact == self.exact * 3 && result.error == self.error * 3
+    {
+        Self { raw: self.raw * 3, exact: self.exact * 3, error: self.error * 3 }
+    }
+}
+
+fn main() {
+    let third = Fixed::rounded(21845);
+    let one = third.tripled();
+    fact near = one.exact == 65535 && one.error == 765;
+    fact bounded = 64770 <= one.raw * 256 && one.raw * 256 <= 66300;
+    let total = one.add(Fixed::whole(2));
+    fact summed = total.exact == 196607 && total.error == 765;
+    print("{third.raw} {one.raw} {total.raw}\n");
+}

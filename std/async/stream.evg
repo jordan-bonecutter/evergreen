@@ -1,8 +1,8 @@
 use platform::epoll::NO_DELAY;
 use platform::epoll::TCP_LEVEL;
-use platform::epoll::WOULD_BLOCK;
 use platform::sockets::setsockopt;
 use std::async::context::Context;
+use std::async::watched::Watched;
 use std::buf_reader::BufReader;
 use std::io_error::IoError;
 use std::net::socket::Socket;
@@ -11,55 +11,33 @@ use std::read::Read;
 use std::result::Result;
 
 type Stream = struct {
-    socket: Socket;
+    watched: Watched;
     peer: SocketAddr;
-    watcher: Option(usize);
 };
 
 impl Stream {
     fn new(socket: Socket, peer: SocketAddr) -> Self {
         let on: i32 = 1;
         setsockopt(socket.descriptor, TCP_LEVEL, NO_DELAY, &on, 4);
-        Self { socket: socket, peer: peer, watcher: Option(usize)::none() }
-    }
-
-    mut method& wait(context: &mut Context) {
-        context.wake_on(self.socket.descriptor, &mut self.watcher);
+        Self { watched: Watched::of(socket), peer: peer }
     }
 
     mut method& send(context: &mut Context, bytes: str) -> Option(Result<usize, IoError>) {
-        let sent = self.socket.send(bytes);
-        if sent.ok {
-            return Option(Result<usize, IoError>)::some(sent);
-        }
-        let error = sent.error();
-        if error.code != WOULD_BLOCK {
-            return Option(Result<usize, IoError>)::some(Result<usize, IoError>::err(error));
-        }
-        self.wait(context);
-        Option(Result<usize, IoError>)::none()
+        self.watched.send(context, bytes)
     }
 
     method& stop_writing() -> Option(IoError) {
-        self.socket.stop_writing()
+        self.watched.socket.stop_writing()
     }
 }
 
 impl Read for Stream {
     mut method& read(into: &mut array_head(u8, n: ideal room), room: usize) -> Result<usize, IoError> {
-        self.socket.receive(into, room)
+        self.watched.socket.receive(into, room)
     }
 }
 
 fn poll_fill(reader: &mut BufReader<Stream>, context: &mut Context) -> Option(Result<usize, IoError>) {
     let filled = reader.fill();
-    if filled.ok {
-        return Option(Result<usize, IoError>)::some(filled);
-    }
-    let error = filled.error();
-    if error.code != WOULD_BLOCK {
-        return Option(Result<usize, IoError>)::some(Result<usize, IoError>::err(error));
-    }
-    reader.source.wait(context);
-    Option(Result<usize, IoError>)::none()
+    reader.source.watched.settle(context, filled)
 }

@@ -1,41 +1,33 @@
-type Area = struct {
-    parent: usize;
+use area_id::AreaId;
+use areas::Areas;
+use std::arena::Arena;
+
+fn mix(parent: usize, how: usize, low: usize, high: usize, slot: usize) -> usize {
+    let mixed = ((parent * 31 + how + slot * 0x51ED27) * 0x9E3779B97F4A7C15 + low) * 0xBF58476D1CE4E5B9 + high;
+    mixed ^ (mixed >> 32)
+}
+
+type Area<Home: ideal Arena<Area<Home>>> = struct {
+    parent: Option<AreaId<Home: Home>>;
     how: usize;
     low: usize;
     high: usize;
     slot: usize;
     depth: usize;
     borrowed: usize;
-    under: usize;
+    under: Option<AreaId<Home: Home>>;
 };
 
-impl Area {
-    const ROOT = 0;
-    const OWNED = 1;
-    const BORROWED = 2;
-    const DEEP = 3;
-    const VIEW = 4;
-    const FROZEN = 5;
-    const WHOLE = usize::MAX;
-
+impl<Home: ideal Arena<Area<Home>>> Area<Home> {
     method& inner() -> bool {
         self.borrowed == 0
     }
 
     method& lent() -> bool {
-        self.how == BORROWED || self.how == FROZEN
+        self.how == Areas::BORROWED || self.how == Areas::FROZEN
     }
 
     method& sturdy() -> usize {
         self.lent().into_usize()
-    }
-
-    method& hash() -> usize {
-        mix(self.parent, self.how, self.low, self.high, self.slot)
-    }
-
-    fn mix(parent: usize, how: usize, low: usize, high: usize, slot: usize) -> usize {
-        let mixed = ((parent * 31 + how + slot * 0x51ED27) * 0x9E3779B97F4A7C15 + low) * 0xBF58476D1CE4E5B9 + high;
-        mixed ^ (mixed >> 32)
     }
 }

@@ -1,9 +1,9 @@
 use std::async::context::Context;
 use std::async::future::Future;
 
-type Then<A: Future, F: Call<A::Out, B>, B: Future> = struct {
+type Then<A: Future, F: CallOnce<A::Out, B>, B: Future> = struct {
     first: A;
-    next: F;
+    next: Option(F);
     second: Option(B);
 };
 
@@ -11,17 +11,21 @@ impl<A, F, B> Future for Then<A, F, B> {
     type Out = B::Out;
 
     mut method& poll(context: &mut Context) -> Option(B::Out) {
-        if !self.second.present {
-            let ready = self.first.poll(context);
-            if !ready.present {
+        if self.second is None {
+            if self.next is None {
                 return Option(B::Out)::none();
             }
-            self.second = Option(B)::some(self.next.call(ready.unwrap()));
+            let ready = self.first.poll(context);
+            if ready is None {
+                return Option(B::Out)::none();
+            }
+            let next = self.next.take();
+            self.second = Option(B)::some(next.call(ready.unwrap()));
         }
-        (&mut self.second.value as &mut B).poll(context)
+        (&mut self.second as Some).poll(context)
     }
 }
 
-fn then<A: Future, F: Call<A::Out, B>, B: Future>(first: A, next: F) -> Then<A, F, B> {
-    Then<A, F, B> { first: first, next: next, second: Option(B)::none() }
+fn then<A: Future, F: CallOnce<A::Out, B>, B: Future>(first: A, next: F) -> Then<A, F, B> {
+    Then<A, F, B> { first: first, next: Option(F)::some(next), second: Option(B)::none() }
 }

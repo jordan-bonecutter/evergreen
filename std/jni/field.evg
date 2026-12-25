@@ -1,0 +1,54 @@
+use platform::indirect::*;
+use std::result::Result;
+use std::jni::any::Any;
+use std::jni::class::Class;
+use std::jni::env::*;
+use std::jni::global::Global;
+use std::jni::local::Local;
+use std::jni::member::Member;
+use std::jni::method::RETURNS;
+use std::jni::reference::Reference;
+use std::jni::returned::Returned;
+use std::jni::thrown::Thrown;
+use std::jni::value::double_bits;
+
+type Field = struct {
+    class: Global<Class>;
+    id: Member;
+    shared: bool;
+    kind: u8;
+};
+
+impl Drop for Field {
+    method drop() { }
+}
+
+impl Field {
+    method& word() -> usize by {trustme} {
+        *(&self.id as &const usize)
+    }
+
+    method& get(env: &const Env, receiver: Option<&const Local<Any>>) -> Result<Returned, Thrown> by {trustme} {
+        let class = self.class.word();
+        let target = if !self.shared && receiver is Some { receiver.unwrap().word() } else { class };
+        if !self.shared && (receiver is None || call3(env.function(IS_INSTANCE), env.word(), target, class) & 0xFF == 0) {
+            return Result<Returned, Thrown>::err(Thrown::because("the receiver is not an instance of the field's class"));
+        }
+        let returned = Returned { bits: 0, object: Option<Local<Any>>::none() };
+        let function = env.function((if self.shared { GET_STATIC_FIELD } else { GET_FIELD }) + RETURNS.find(self.kind).or(0));
+        if self.kind == RETURNS[7] {
+            returned.bits = double_bits(call3_f32(function, env.word(), target, self.word()).into_f64());
+        } else if self.kind == RETURNS[8] {
+            returned.bits = double_bits(call3_f64(function, env.word(), target, self.word()));
+        } else {
+            let word = call3(function, env.word(), target, self.word());
+            if self.kind == RETURNS[0] && word != 0 {
+                let slot: usize | Reference<Any> = word;
+                returned.object = Option<Local<Any>>::some(Local<Any> { env: env, thread: env.word(), reference: slot as Reference<Any> });
+            } else {
+                returned.bits = word as u64;
+            }
+        }
+        env.checked(returned)
+    }
+}

@@ -48,8 +48,8 @@ Jordan's ruling since: the defaulted parameter goes last, `Vec<T, A = Global>`.
 
 ```evg
 trait Allocator {
-    mut method& try_allocate(bytes: usize) -> Result<Block, OutOfMemory> ensures result.ok => (result.value as Block).bytes == bytes;
-    mut method& try_resize(old: Block, wanted: usize) -> Result<Block, NotResized> where old.bytes <= wanted ensures result.ok => (result.value as Block).bytes == wanted;
+    mut method& try_allocate(bytes: usize) -> Result<Block, OutOfMemory> ensures result is Ok => (result as Ok).bytes == bytes;
+    mut method& try_resize(old: Block, wanted: usize) -> Result<Block, NotResized> where old.bytes <= wanted ensures result is Ok => (result as Ok).bytes == wanted;
     mut method& free(old: Block);
 }
 
@@ -58,7 +58,7 @@ type Global = struct {
 ```
 
 A `Block` (`std/block.evg`) is a pointer and the number of bytes behind it,
-and the type ties them: `data: owned(array_head(u8 | (), n: ideal
+and the type ties them: `data: owned(array_head(u8 | shape(u8), n: ideal
 self.bytes))`. It has no `drop`, so a block that is not passed on is refused
 (`tests/reject/allocator_block_dropped`).
 
@@ -90,9 +90,14 @@ It works in bytes, so the trait has no generic method. `resize(T, A)` and
   proven ones, and they leave every item `()`; nothing in the logic says that
   bytes moved by an allocator are still the `T`s they were, and the trait's
   contract does not say `try_resize` keeps them.
-- `vacate(T)`: items from `kept` up are called `()` without a store each. It
-  frees nothing and reads nothing; at worst an item that had a drop is never
-  dropped.
+
+Nothing is trusted about spare room. `Vec`'s fact says the items below `len`
+hold a `T` and the rest are `shape(T)`. `clear` and `truncate` of items that
+need no drop say `self.data[len..self.len] = shape(T)`, which stores nothing,
+and the length; items that need one are popped, and each pop leaves a
+`shape(T)`. `push` stores into item `len`, and a store through a reference
+proves the place holds nothing that needs a drop (`doc/BASICS.md`), which the
+fact gives.
 
 `Global::try_resize` is checked: it allocates, moves `old.bytes` bytes with
 `machine::memory::move_bytes`, whose parameters name that length for both
@@ -202,7 +207,7 @@ to a bound's member (`doc/ARCHITECTURE.md`).
 `unique(..., allocator: ideal self.alloc)`: the pointer's type names the
 allocator instance it came from, so only that instance can free it and it
 cannot be used once that instance is gone. take5 has no allocator on a
-pointer type: `owned(array_head(u8 | ()))` is the same type whoever made it.
+pointer type: `owned(array_head(u8 | shape(u8)))` is the same type whoever made it.
 So `release` cannot ask that the block came from `self`. `Vec` keeps them
 together only by never separating `data` from `alloc`; its fields are open,
 so other code can. `Global` has one instance, so it cannot be hurt by a
@@ -358,5 +363,5 @@ allocator as `Vec` does; `String` is `String<Global>` by its bare name. Not:
   vector with its scratch. `sort` works in any allocator with a `Global`
   scratch vector: a scratch `Vec<T, A>` needs a second `A`, so `A: Copy`,
   and scratch memory taken straight from `items.alloc` needs a new `trustme`
-  to call its bytes `T | ()`.
+  to call its bytes `T | shape(T)`.
 - `take` and `copy` on a `Vec` that is not in `Global`.

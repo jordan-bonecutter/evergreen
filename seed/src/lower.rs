@@ -261,6 +261,11 @@ impl Cx<'_, '_> {
         if value == Value::Unit {
             return self.unit(span);
         }
+        if let Value::Type(ty) = value
+            && matches!(self.low.eval.kind(ty), Kind::Shape(_))
+        {
+            return self.temp(ty, span);
+        }
         if let (Value::List(_), None) = (&value, expected) {
             let text = self.low.well_known("str", span)?;
             return self.string(&value, text, span);
@@ -587,12 +592,26 @@ impl Cx<'_, '_> {
 
     fn cast(&mut self, value: &Expr, target: &Expr, span: Span) -> Res<Operand> {
         let scope = self.scope;
+        let ideal = self.ideal(value)?;
+        let mut lowered = None;
+        if let (None, ExprKind::Name(variant)) = (&ideal, &target.kind) {
+            let subject = self.expr(value, None)?;
+            let lent = self.pointee(subject.ty);
+            let part = format!("{variant}.{}", if lent.is_some() { "get" } else { "take" });
+            if self.member_fn(lent.unwrap_or(subject.ty), &part, span)?.is_some() {
+                return self.send(subject, &part, Vec::new(), span);
+            }
+            lowered = Some(subject);
+        }
         let target = self.eval().eval(target, scope)?;
         let target = self.eval().as_type(&target, span)?;
-        if let Some(value) = self.ideal(value)? {
+        if let Some(value) = ideal {
             return self.materialize(value, Some(target), span);
         }
-        let value = self.expr(value, None)?;
+        let value = match lowered {
+            Some(value) => value,
+            None => self.expr(value, None)?,
+        };
         if value.ty == target {
             return Ok(value);
         }
@@ -822,6 +841,10 @@ impl Cx<'_, '_> {
                 };
                 self.locals.push((name.clone(), Operand { fresh: false, ..local }));
                 Ok(self.is_never(value.ty))
+            }
+            StmtKind::Assign(target, value) if matches!(target.kind, ExprKind::Slice(..)) => {
+                self.expr(value, None)?;
+                Ok(false)
             }
             StmtKind::Assign(target, value) => {
                 let target = self.expr(target, None)?;

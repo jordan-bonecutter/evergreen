@@ -3,7 +3,6 @@ use std::alloc::Allocator;
 use std::alloc::Global;
 use std::alloc::free;
 use std::alloc::resize;
-use std::alloc::vacate;
 use std::fnv::BASIS;
 use std::fnv::PRIME;
 use std::leaked::Leaked;
@@ -41,7 +40,7 @@ fn copies<T: Copy>(items: &mut Vec<T>, value: T, count: usize) where count <= it
 type Vec<T, A: Allocator = Global> = struct {
     capacity: usize;
     len: usize;
-    data: () | owned(array_head(T | (), n: ideal self.capacity));
+    data: () | owned(array_head(T | shape(T), n: ideal self.capacity));
     alloc: A;
 } where {
     fact length_fits = self.len <= self.capacity;
@@ -106,7 +105,7 @@ impl<T, A> Vec<T, A> {
     }
 
     mut method& pop() -> Option(T)
-        ensures result.present <=> old(self.len) != 0
+        ensures result is Some <=> old(self.len) != 0
         ensures self.len == old(self.len) - 1 || (self.len == 0 && old(self.len) == 0)
     {
         if self.len == 0 {
@@ -115,7 +114,7 @@ impl<T, A> Vec<T, A> {
         update self.initialized_up_to_length with {} by {
             self.len -= 1;
             let value = self.data[self.len] as T;
-            self.data[self.len] = ();
+            self.data[self.len] = shape(T);
             Option(T)::some(value)
         }
     }
@@ -146,7 +145,7 @@ impl<T, A> Vec<T, A> {
             }
         } else if len < self.len {
             update self.initialized_up_to_length with {} by {
-                vacate(T)(&mut self.data[0..self.capacity], self.capacity, len);
+                self.data[len..self.len] = shape(T);
                 self.len = len;
             }
         }
@@ -317,7 +316,7 @@ impl<T> Vec<T> {
         update self.length_fits with {} by {
             update self.empty_is_null with {} by {
                 update self.initialized_up_to_length with {} by {
-                    let data = self.data as owned(array_head(T | (), n: ideal capacity));
+                    let data = self.data as owned(array_head(T | shape(T), n: ideal capacity));
                     self.data = ();
                     self.capacity = 0;
                     self.len = 0;
