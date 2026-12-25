@@ -2832,6 +2832,7 @@ impl Verifier {
         }
         let result: usize = 0;
         let doubted = false;
+        let premise: usize = 0;
         while self.terms.len < self.lowering.program.rules.try_index(rule).unwrap().slots.len {
             self.terms.push(0);
         }
@@ -2853,10 +2854,12 @@ impl Verifier {
                 *self.terms.try_index(step.to.slot).unwrap() = self.related(step.number, step.size, self.operand(inst, step.from.slot), self.operand(inst, step.pointer.slot));
             } else if step.number == Inst::SUPPOSED {
                 doubted = !self.prover.follows(self.operand(inst, step.from.slot));
-                i += if doubted { step.count } else { 0 };
+                premise = if doubted && step.count != 0 { self.operand(inst, step.from.slot) } else { 0 };
                 doubted = doubted && step.count == 0;
             } else if step.number != Inst::DEFINED {
-                self.assume(self.operand(inst, step.from.slot));
+                let claim = self.operand(inst, step.from.slot);
+                self.assume(if premise != 0 { self.prover.implies(premise, claim) } else { claim });
+                premise = 0;
             } else if result != 0 && !doubted {
                 self.assume(if self.model(inst.ty) == LOGICAL { self.iff(result, self.operand(inst, step.from.slot)) } else { self.prover.equal(result, self.operand(inst, step.from.slot)) });
             } else if result == 0 && !doubted {
