@@ -40,13 +40,15 @@ fn defaulted(script: str) -> Option<str> {
 
 fn language(scripts: str) -> Option<str> {
 	let preferred = tagged(scripts, "DFLT");
-	let script = scripts.try_after(preferred.or(0));
-	if preferred is Some && script is None {
-		return Option<str>::none();
-	}
-	let found = if preferred is Some { defaulted(script.unwrap()) } else { Option<str>::none() };
-	if found is Some {
-		return found;
+	if preferred is Some {
+		let script = scripts.try_after(preferred.unwrap());
+		let start = try_word(script.or(""), 0);
+		if start is None {
+			return Option<str>::none();
+		}
+		if start.unwrap() != 0 {
+			return offset(script.unwrap(), 0);
+		}
 	}
 	let latin = tagged(scripts, "latn");
 	if latin is None {
@@ -115,8 +117,12 @@ fn single(table: str, step: &mut Vec<u16>, budget: &mut Budget) -> bool {
 	let coverage = offset(table, 2);
 	let value = try_word(table, 4);
 	let delta = if format == 1 { value } else { Option<u16>::none() };
-	let substitutes = table.try_slice(6, 6 + 2 * value.or(0).into_usize());
-	if coverage is None || value is None || (format != 1 && (format != 2 || substitutes is None)) {
+	let substitutes = if format == 2 {
+		table.try_slice(6, 6 + 2 * value.or(0).into_usize())
+	} else {
+		Option<str>::some("")
+	};
+	if coverage is None || value is None || substitutes is None || (format != 1 && format != 2) {
 		return false;
 	}
 	let listed = substitutes.or("");
@@ -153,8 +159,7 @@ fn extended(wrapper: str) -> Option<str> {
 	wrapper.try_after(at.unwrap().into_usize())
 }
 
-fn applied(lookup: str, step: &mut Vec<u16>, budget: &mut Budget) -> bool {
-	let kind = try_word(lookup, 0).or(0);
+fn applied(lookup: str, kind: u16, step: &mut Vec<u16>, budget: &mut Budget) -> bool {
 	let count = try_word(lookup, 4).or(0).into_usize();
 	if lookup.len < 6 || !budget.spend(step.len + count) {
 		return false;
@@ -228,7 +233,7 @@ impl Substitution {
 			if kind.unwrap() != SINGLE && kind.unwrap() != EXTENSION {
 				continue;
 			}
-			if !applied(read.unwrap(), &mut step, &mut budget) {
+			if !applied(read.unwrap(), kind.unwrap(), &mut step, &mut budget) {
 				return Option<Substitution>::none();
 			}
 			for glyph in 0..chosen.len {
