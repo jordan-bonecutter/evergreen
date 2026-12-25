@@ -89,3 +89,39 @@ ideal fn rotator(T: type, bytes: Integer, left: Boolean) -> fn {
 			fold: sized_fold::rotated(bytes, left),
 		)
 }
+
+ideal fn half(local: Integer, high: Boolean) -> list(Byte) {
+	if high {
+		return local_get(local) ++ constant(32, 8) ++ arithmetic(SHIFT_RIGHT, 8);
+	}
+	local_get(local) ++ constant(0xFFFFFFFF, 8) ++ arithmetic(AND, 8)
+}
+
+ideal fn halves_product(high_left: Boolean, high_right: Boolean) -> list(Byte) {
+	half(WIDE_LEFT, high_left) ++ half(WIDE_RIGHT, high_right) ++ arithmetic(MULTIPLY, 8)
+}
+
+ideal fn multiply_high(bytes: Integer) -> list(Byte) {
+	if bytes < 8 {
+		return DROP ++ DROP ++ constant(0, bytes);
+	}
+	let upper = constant(32, 8) ++ arithmetic(SHIFT_RIGHT, 8);
+	let add = arithmetic(ADD, 8);
+	local_set(WIDE_RIGHT)
+		++ local_set(WIDE_LEFT)
+		++ halves_product(true, false)
+		++ halves_product(false, false)
+		++ upper
+		++ add
+		++ local_tee(WIDE_SCRATCH)
+		++ constant(0xFFFFFFFF, 8)
+		++ arithmetic(AND, 8)
+		++ halves_product(false, true)
+		++ add
+		++ upper
+		++ halves_product(true, true)
+		++ add
+		++ local_get(WIDE_SCRATCH)
+		++ upper
+		++ add
+}

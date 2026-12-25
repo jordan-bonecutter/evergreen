@@ -928,6 +928,8 @@ conditional move for 0), `tzcnt` and `lzcnt` on `x86_64/v3`, and `ctz` and
 A `u32` or `u64` has `rotate_left(n)` and `rotate_right(n)`, the count taken
 modulo the width: `rol`/`ror` on x86_64, `ror`/`extr` on aarch64 (left is
 right by `-n`), `rotl`/`rotr` on wasm32.
+`a.mul_high(b)` on a `u64` is the high 64 bits of the product: one `mul` or
+`umulh`, and on wasm32 four multiplies of 32-bit halves.
 
 A literal takes the type its context expects. The type turns it into bytes
 with `ideal fn from_literal(value: Integer) -> list(Byte)`, and a string
