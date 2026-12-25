@@ -7,6 +7,7 @@ WIDE='/std/jpeg/(colour32|packing|ycc32)\.evg$'
 JNI='/std/jni/(arguments|arrival|attachment|doors|env|field|frame|global|local|method|returned|value|vm)\.evg$'
 ACTIVITY='/platforms/android/[a-z_]+\.evg$'
 LINUX='/std/(net|async|http)/|/std/mapped_memory\.evg$'
+STATIC='/std/(sync|thread)/'
 WEB='/std/(ui|html)/|/std/(fetch|event_field)\.evg$'
 narrowest() {
 	local path=$1
@@ -26,12 +27,12 @@ library() {
 }
 library x86_64 x86_64-linux "$WEB|$JNI|$WIDE"
 library x86_64/v3 x86_64-linux "$WEB|$JNI"
-library x86_64/shared x86_64-linux/shared "$WEB|$JNI|$WIDE"
-library aarch64 android/aarch64 "$WEB|$JNI|$ACTIVITY|$WIDE"
-library aarch64/shared android/aarch64/shared/native_activity "$WEB|$WIDE"
-library x86_64/shared android/x86_64/shared/native_activity "$WEB|$WIDE"
-library wasm32 wasm32-wasi "$WEB|$JNI|$LINUX|$WIDE"
-library wasm32 wasm32-web "/std/(env|fs)\.evg$|/std/ui/android/|$JNI|$LINUX|$WIDE"
+library x86_64/shared x86_64-linux/shared "$WEB|$JNI|$WIDE|$STATIC"
+library aarch64 android/aarch64 "$WEB|$JNI|$ACTIVITY|$WIDE|$STATIC"
+library aarch64/shared android/aarch64/shared/native_activity "$WEB|$WIDE|$STATIC"
+library x86_64/shared android/x86_64/shared/native_activity "$WEB|$WIDE|$STATIC"
+library wasm32 wasm32-wasi "$WEB|$JNI|$LINUX|$WIDE|$STATIC"
+library wasm32 wasm32-web "/std/(env|fs)\.evg$|/std/ui/android/|$JNI|$LINUX|$WIDE|$STATIC"
 root=build/untyped
 rm -rf "$root"
 mkdir -p "$root"
