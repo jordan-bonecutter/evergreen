@@ -52,7 +52,7 @@ const BINARY = [
   ['%', PREC.multiplicative],
 ];
 
-const COMPOUND = ['+=', '-=', '*=', '/=', '%='];
+const COMPOUND = ['+=', '-=', '*=', '/=', '%=', '&=', '|=', '^=', '<<=', '>>='];
 
 /**
  * The compiler parses an expression in one of two modes: the full one, and a

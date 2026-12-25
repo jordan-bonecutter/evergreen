@@ -914,7 +914,7 @@ read-only data, so there is no need to keep them in a struct.
 Operators are members by name: `add sub mul div rem and or xor shl shr eq ne
 lt le gt ge neg not`. `a + b` is `a.add(b)` on any type that has `add`.
 `!=`, `>`, `<=` and `>=` fall back to `eq` and `lt`. `a[i]` is `*a.index(i)`.
-`&&` and `||` are built in.
+`&&` and `||` are built in. `x op= y` is `x = x op y` for `+ - * / % & | ^ << >>`.
 
 A shift count is taken modulo 32 for an integer of up to 4 bytes and modulo
 64 for one of 8, on every machine: a `u32` or a `u8` 1 shifted left by 33 is 2, as
