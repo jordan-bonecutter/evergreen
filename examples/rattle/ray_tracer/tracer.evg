@@ -1,7 +1,10 @@
 use numbers::aimable;
 use numbers::up_to;
 use numbers::SUNNY;
+use ball::Ball;
+use block::Block;
 use color::Color;
+use crossing::Crossing;
 use dice::Dice;
 use light::Light;
 use hit::Hit;
@@ -12,6 +15,7 @@ use ray::Ray;
 use scene::Scene;
 use std::grid::Grid;
 use struck::Struck;
+use thing::Thing;
 use total::Total;
 use vec3::Vec3;
 
@@ -100,14 +104,41 @@ impl Tracer {
 	}
 
 	method& first_hit(ray: Ray) -> Option(Struck) {
-		let first = Option(Struck)::None();
+		let nearest = Option(Thing)::None();
+		let crossed = Option(Crossing)::None();
+		let before = Option(f64)::None();
 		for i in 0..self.scene.things.len() {
 			let thing = *self.scene.things.try_index(i).unwrap();
-			let hit = ray.hit(thing.shape);
-			if hit.is_some() && (first.is_none() || hit.unwrap().t < first.unwrap().hit.t) {
-				first = Option(Struck)::Some(Struck { thing: thing, hit: hit.unwrap() });
+			if thing.shape.round {
+				let t = ray.meets_ball(thing.shape.form as Ball);
+				if t.is_some() && (before.is_none() || t.unwrap() < before.unwrap()) {
+					nearest = Option(Thing)::Some(thing);
+					crossed = Option(Crossing)::None();
+					before = t;
+				}
+			} else {
+				let crossing = ray.crossing(thing.shape.form as Block);
+				if crossing.is_some()
+					&& (before.is_none() || crossing.unwrap().t < before.unwrap())
+				{
+					nearest = Option(Thing)::Some(thing);
+					crossed = crossing;
+					before = Option(f64)::Some(crossing.unwrap().t);
+				}
 			}
 		}
-		first
+		if nearest.is_none() {
+			return Option(Struck)::None();
+		}
+		let thing = nearest.unwrap();
+		if thing.shape.round {
+			let hit = ray.hit_ball(thing.shape.form as Ball);
+			if hit.is_none() {
+				return Option(Struck)::None();
+			}
+			return Option(Struck)::Some(Struck { thing: thing, hit: hit.unwrap() });
+		}
+		let hit = ray.struck(thing.shape.form as Block, crossed.unwrap());
+		Option(Struck)::Some(Struck { thing: thing, hit: hit })
 	}
 }
