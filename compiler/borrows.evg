@@ -1,6 +1,7 @@
 use area::Area;
 use area_id::AreaId;
 use areas::Areas;
+use floor::Floor;
 use freed::Freed;
 use holder::Holder;
 use inst::Inst;
@@ -75,6 +76,10 @@ type Borrows = struct {
 	weak: bool;
 	callers: Vec(Vec(Relay));
 	relaying: Vec(usize);
+	kept: Vec(usize);
+	passing: usize;
+	exempt: usize;
+	flooring: bool;
 };
 
 impl Borrows {
@@ -84,6 +89,7 @@ impl Borrows {
 	const OWNS = 1;
 	const LENT = 2;
 	const LAST = 63;
+	const OPERATION = usize::MAX;
 
 	fn new(word_size: usize) -> Self {
 		let areas = Areas::new();
@@ -143,6 +149,10 @@ impl Borrows {
 			weak: false,
 			callers: Vec(Vec(Relay))::new(),
 			relaying: Vec(usize)::new(),
+			kept: Vec(usize)::new(),
+			passing: 0,
+			exempt: 0,
+			flooring: false,
 		}
 	}
 
@@ -286,8 +296,9 @@ impl Borrows {
 		}
 	}
 
-	method& inputs(lowering: &Lowering, index: usize) -> usize {
+	mut method& inputs(lowering: &Lowering, index: usize) -> usize {
 		let total = self.summaries.try_index(index).unwrap().version;
+		self.flooring = lowering.frames(index, 0);
 		let ghost = false;
 		let insts = &lowering.program.routines.try_index(index).unwrap().insts;
 		for next in 0..insts.len {
@@ -295,7 +306,9 @@ impl Borrows {
 			if inst.kind == Inst::GHOST || inst.kind == Inst::REAL {
 				ghost = inst.kind == Inst::GHOST;
 			} else if !ghost && inst.kind == Inst::CALL {
-				total += self.summaries.try_index(inst.number).unwrap().version;
+				let callee = self.summaries.try_index(inst.number).unwrap();
+				total += callee.version;
+				self.flooring = self.flooring || callee.floors.len != 0;
 			}
 		}
 		total
@@ -372,6 +385,8 @@ impl Borrows {
 			self.into.push(0);
 		}
 		self.writable = 0;
+		self.kept.clear();
+		let framed = lowering.frames(index, 0);
 		for i in 0..slots {
 			let slot = *lowering.program.routines
 				.try_index(index)
@@ -385,13 +400,21 @@ impl Borrows {
 			if slot.incoming.is_some() && lowering.writes(slot.ty) {
 				self.writable = self.writable | Self::flag(i);
 			}
-			while !self.quiet
+			if slot.incoming.is_some() {
+				self.kept.push(0);
+			}
+			let unknown: usize = if self.quiet { usize::MAX } else { 0 };
+			while (!self.quiet || framed)
 				&& slot.incoming.is_some()
 				&& self.summaries.try_index(index).unwrap().words.len <= i
 			{
-				self.summaries.try_index(index).unwrap().words.push(0);
-				self.summaries.try_index(index).unwrap().through.push(0);
+				self.summaries.try_index(index).unwrap().rough.push(0);
+				self.summaries.try_index(index).unwrap().words.push(unknown);
+				self.summaries.try_index(index).unwrap().through.push(unknown);
 			}
+		}
+		if framed {
+			self.declare(lowering);
 		}
 		if self.quiet || (slots == 0 && !self.destructs(lowering, index)) {
 			self.summaries.try_index(index).unwrap().written = usize::MAX;
@@ -429,6 +452,59 @@ impl Borrows {
 			);
 		}
 		self.record(index);
+	}
+
+	mut method& declare(lowering: &mut Lowering) {
+		let i: usize = 0;
+		while lowering.frames(self.current, i) {
+			let inst = *lowering.program.contracts
+				.try_index(self.current)
+				.unwrap().insts
+				.try_index(i)
+				.unwrap();
+			let slot = inst.pointer.slot - 1;
+			let floor = Floor {
+				slot: slot,
+				pointer: self.word(inst.offset),
+				length: self.word(inst.number),
+			};
+			let ty = lowering.program.routines
+				.try_index(self.current)
+				.unwrap().slots
+				.try_index(slot)
+				.unwrap().ty;
+			let whole = self.mask(0, self.span(lowering, lowering.pointee(ty)));
+			let summary = self.summaries.try_index(self.current).unwrap();
+			if floor.pointer < LAST && floor.length < LAST {
+				summary.lay(floor);
+				*self.kept.try_index(slot).unwrap() = *self.kept.try_index(slot).unwrap()
+					| (1 << floor.pointer)
+					| (1 << floor.length);
+			}
+			if self.quiet {
+				*summary.words.try_index(slot).unwrap() = whole;
+			}
+			i += 1;
+		}
+	}
+
+	method& floors(callee: usize, slot: usize) -> Vec(Floor) {
+		let found = Vec(Floor)::new();
+		let summary = self.summaries.try_index(callee).unwrap();
+		for i in 0..summary.floors.len {
+			if summary.floors[i].slot == slot && summary.holds(summary.floors[i]) {
+				found.push(summary.floors[i]);
+			}
+		}
+		found
+	}
+
+	method& word(offset: usize) -> usize {
+		if self.word_size == 0 || offset % self.word_size != 0 {
+			LAST
+		} else {
+			(offset / self.word_size).min(LAST)
+		}
 	}
 
 	fn flag(slot: usize) -> usize {
@@ -502,58 +578,82 @@ impl Borrows {
 				| Self::flag(found.slot);
 			self.growth += 1;
 		}
-		self.dirty(area, words);
+		self.roughen(found.slot, self.dirty(area, words));
 	}
 
-	mut method& dirty(area: AreaId<Home: self.areas.all>, words: usize) {
-		let found = *self.areas.all.try_index(area).unwrap();
-		if found.depth > 1
-			&& found.slot < self.summaries.try_index(self.current).unwrap().through.len
-		{
-			self.deepen(area);
+	mut method& roughen(slot: usize, words: usize) {
+		if self.flooring && words != 0 && slot < self.kept.len {
+			self.growth += self.summaries
+				.try_index(self.current)
+				.unwrap()
+				.roughen(slot, words & !*self.kept.try_index(slot).unwrap())
+				.into_usize();
 		}
-		if found.under.is_some()
-			|| found.depth != 1
-			|| found.borrowed != 1
-			|| found.slot >= self.summaries.try_index(self.current).unwrap().words.len
-		{
-			return;
+	}
+
+	mut method& convey(whole: Area<Home: self.areas.all>, callee: usize, slot: usize) {
+		let base = self.word(whole.low);
+		self.passing = whole.slot;
+		self.exempt = self.mask(whole.low, whole.high);
+		let written = self.words(callee, slot) | self.through(callee, slot);
+		let floors = self.floors(callee, slot);
+		for i in 0..floors.len {
+			let pointer = base + floors[i].pointer;
+			let length = base + floors[i].length;
+			if pointer < LAST && length < LAST {
+				written = written & !((1 << floors[i].pointer) | (1 << floors[i].length));
+				self.growth += self.summaries
+					.try_index(self.current)
+					.unwrap()
+					.lay(Floor { slot: whole.slot, pointer: pointer, length: length })
+					.into_usize();
+			}
 		}
-		let known = *self.summaries
+		self.roughen(whole.slot, self.shifted(written, base));
+		self.pierce(whole.slot, self.shifted(self.through(callee, slot), base));
+	}
+
+	method& shifted(words: usize, base: usize) -> usize {
+		let past: usize = if words >> (LAST - base) != 0 { 1 << LAST } else { 0 };
+		((words << base) | past) & self.exempt
+	}
+
+	mut method& pierce(slot: usize, words: usize) {
+		let through = self.summaries
 			.try_index(self.current)
-			.unwrap().words
-			.try_index(found.slot)
+			.unwrap().through
+			.try_index(slot)
 			.unwrap();
-		if known | words != known {
-			*self.summaries
+		self.growth += (*through | words != *through).into_usize();
+		*through = *through | words;
+	}
+
+	mut method& dirty(area: AreaId<Home: self.areas.all>, words: usize) -> usize {
+		let found = *self.areas.all.try_index(area).unwrap();
+		if self.quiet || found.slot >= self.summaries.try_index(self.current).unwrap().words.len {
+			return 0;
+		}
+		let spared: usize = if found.slot == self.passing { self.exempt } else { 0 };
+		if found.under.is_none() && found.depth == 1 && found.borrowed == 1 {
+			let written = self.summaries
 				.try_index(self.current)
 				.unwrap().words
 				.try_index(found.slot)
-				.unwrap() = known | words;
-			self.growth += 1;
+				.unwrap();
+			self.growth += (*written | words != *written).into_usize();
+			*written = *written | words;
+			return words & !spared;
 		}
-	}
-
-	mut method& deepen(area: AreaId<Home: self.areas.all>) {
 		let top = *self.areas.all.try_index(self.areas.above(area, 1)).unwrap();
-		let reached = if top.borrowed == 1 && top.how == Areas::BORROWED && top.depth == 1 {
-			self.mask(top.low, top.high)
+		let reached = if top.how == Areas::BORROWED && top.depth == 1 {
+			self.mask(top.low, top.high) & !spared
 		} else {
 			usize::MAX
 		};
-		let known = *self.summaries
-			.try_index(self.current)
-			.unwrap().through
-			.try_index(top.slot)
-			.unwrap();
-		if known | reached != known {
-			*self.summaries
-				.try_index(self.current)
-				.unwrap().through
-				.try_index(top.slot)
-				.unwrap() = known | reached;
-			self.growth += 1;
+		if found.depth > 1 {
+			self.pierce(found.slot, reached);
 		}
+		reached
 	}
 
 	mut method& ends(lowering: &mut Lowering, area: AreaId<Home: self.areas.all>) {
@@ -678,18 +778,40 @@ impl Borrows {
 		self.found.truncate(mark);
 	}
 
-	mut method& stirs(lowering: &mut Lowering, argument: Sized, words: usize) {
-		if !self.heedless && !self.quiet {
+	mut method& stirs(lowering: &mut Lowering, argument: Sized, callee: usize, slot: usize) {
+		if self.quiet {
+			return;
+		}
+		if !self.heedless {
 			self.spoils(lowering, argument);
 		}
 		let mark = self.found.len;
 		self.carry(lowering, argument.place, argument.size, argument.ty);
+		let words: usize = if callee == OPERATION { usize::MAX } else { self.words(callee, slot) };
 		let direct = if words != usize::MAX && lowering.kind(argument.ty) == TypeInfo::REF {
 			self.found.len
 		} else {
 			mark
 		};
-		self.reach(lowering, mark);
+		let far = direct == mark || self.through(callee, slot) != 0;
+		let whole = if far && direct == mark + 1 {
+			*self.areas.all
+				.try_index(self.areas.place(self.found.try_index(mark).unwrap().origin))
+				.unwrap()
+		} else {
+			*self.areas.all.try_index(self.areas.none).unwrap()
+		};
+		let passes = whole.how == Areas::BORROWED
+			&& whole.depth == 1
+			&& whole.under.is_none()
+			&& whole.slot < self.kept.len
+			&& self.word(whole.low) < LAST;
+		if passes {
+			self.convey(whole, callee, slot);
+		}
+		if far {
+			self.reach(lowering, mark);
+		}
 		for i in mark..self.found.len {
 			let origin = self.areas.place(self.found.try_index(i).unwrap().origin);
 			if i < direct {
@@ -698,6 +820,7 @@ impl Borrows {
 				self.wrote(origin);
 			}
 		}
+		self.exempt = 0;
 		self.found.truncate(mark);
 	}
 
@@ -1763,7 +1886,7 @@ impl Borrows {
 		for k in 0..inst.count {
 			let argument = *lowering.program.arguments.try_index(inst.list + k).unwrap();
 			if argument.size != 0 && lowering.writes(argument.ty) {
-				self.stirs(lowering, argument, usize::MAX);
+				self.stirs(lowering, argument, OPERATION, 0);
 			}
 			if argument.size != 0 && lowering.lends(argument.ty) {
 				let from = self.found.len;
@@ -1804,7 +1927,7 @@ impl Borrows {
 				self.checked(lowering, argument, hops, inst.at);
 			}
 			if argument.size != 0 && self.written(callee, k) && lowering.writes(argument.ty) {
-				self.stirs(lowering, argument, self.words(callee, k));
+				self.stirs(lowering, argument, callee, k);
 			}
 		}
 		self.apart(lowering, inst);

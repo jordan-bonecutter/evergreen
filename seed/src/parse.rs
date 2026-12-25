@@ -218,12 +218,12 @@ impl Parser {
                     if depth == 0 {
                         return match self.tokens.get(at + 1).map(|next| &next.tok) {
                             Some(Tok::Punct(next)) => ["(", "::", "{", ")", ",", ";", "=", ">", ">>", "]", "}", "|"].contains(next),
-                            Some(Tok::Ident(next)) => ["where", "ensures", "by", "as", "for"].contains(&next.as_str()),
+                            Some(Tok::Ident(next)) => ["where", "ensures", "modifies", "by", "as", "for"].contains(&next.as_str()),
                             _ => false,
                         };
                     }
                 }
-                Tok::Ident(word) if !["where", "ensures", "as", "by", "if", "else"].contains(&word.as_str()) => {}
+                Tok::Ident(word) if !["where", "ensures", "modifies", "as", "by", "if", "else"].contains(&word.as_str()) => {}
                 Tok::Int(_) | Tok::Punct("::" | "," | "&" | "|" | "(" | ")" | ":") => {}
                 _ => return false,
             }
@@ -354,8 +354,15 @@ impl Parser {
             }
         }
         let result = if self.eat("->") { Some(self.bare_expr()?) } else { None };
-        while self.eat_word("where") || self.eat_word("ensures") {
+        loop {
+            let listed = self.eat_word("modifies");
+            if !listed && !self.eat_word("where") && !self.eat_word("ensures") {
+                break;
+            }
             self.bare_expr()?;
+            while listed && self.eat(",") {
+                self.bare_expr()?;
+            }
         }
         if self.eat_word("by") {
             self.block()?;
@@ -754,7 +761,7 @@ impl Parser {
             } else if self.eat("[") {
                 let index = self.expr()?;
                 let slice = self.eat("..");
-                if slice {
+                if slice && !self.is("]") {
                     self.expr()?;
                 }
                 self.expect("]")?;

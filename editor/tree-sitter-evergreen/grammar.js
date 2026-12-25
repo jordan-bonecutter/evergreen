@@ -193,7 +193,7 @@ function expressions(bare) {
     [name('index_expression')]: ($) => seq(
       field('value', postfix($)),
       '[',
-      field('index', $._expression),
+      field('index', choice($._expression, $.open_range)),
       ']',
     ),
 
@@ -376,7 +376,7 @@ module.exports = grammar({
     _signature: ($) => seq(
       field('parameters', $.parameters),
       optional(seq('->', field('result', choice($.inferred_type, $.opaque_type, $._bare_expression)))),
-      repeat(choice($.requires_clause, $.ensures_clause)),
+      repeat(choice($.requires_clause, $.ensures_clause, $.modifies_clause)),
       optional($.trustme_clause),
     ),
 
@@ -397,6 +397,8 @@ module.exports = grammar({
     requires_clause: ($) => seq('where', field('condition', $._bare_expression)),
 
     ensures_clause: ($) => seq('ensures', field('condition', $._bare_expression)),
+
+    modifies_clause: ($) => seq('modifies', $._bare_expression, repeat(seq(',', $._bare_expression))),
 
     trustme_clause: ($) => seq('by', '{', $.trustme, '}'),
 
@@ -687,6 +689,9 @@ module.exports = grammar({
       '..',
       field('end', $._formula),
     ),
+
+    // `x[low..]`, only in a `modifies`.
+    open_range: ($) => seq(field('start', $._formula), '..'),
 
     // `Parser::starts_literal`: a name, path or call followed by `{` and
     // then `}` or `field:`. Never in a bare expression.

@@ -1,0 +1,270 @@
+type Point = struct { x: u32; y: u32; };
+
+type Bag = struct { count: usize; items: Vec<u8>; };
+
+impl Bag {
+	mut method& add(value: u8) ensures self.items.len == old(self.items.len) + 1 {
+		self.items.push(value);
+		self.count = self.items.len;
+	}
+}
+
+fn bytes() -> u8 {
+	let v = Vec<u8>::new();
+	v.push(7);
+	if v[0] != 7 {
+		return 0;
+	}
+	fact a = v.data[0] as u8 == 7;
+	v.push(9);
+	v.reserve(100);
+	v.push(11);
+	fact b = v.data[0] as u8 == 7;
+	v[0]
+}
+
+fn points() -> u32 {
+	let v = Vec<Point>::new();
+	v.push(Point { x: 1, y: 2 });
+	if v[0].x != 1 {
+		return 0;
+	}
+	fact a = (v.data[0] as Point).x == 1;
+	v.push(Point { x: 3, y: 4 });
+	fact b = (v.data[0] as Point).x == 1;
+	v[0].x
+}
+
+fn bagged() -> u8 {
+	let bag = Bag { count: 0, items: Vec<u8>::new() };
+	bag.add(5);
+	if bag.items[0] != 5 {
+		return 0;
+	}
+	fact a = bag.items.data[0] as u8 == 5;
+	bag.add(6);
+	fact b = bag.items.data[0] as u8 == 5;
+	bag.items[0]
+}
+
+fn twice<T>(v: &mut Vec<T>, value: T, other: T)
+	where v.len > 0
+	ensures v.len == old(v.len) + 2
+	ensures forall(i: Integer) where 0 <= i && i < old(v.len) {
+		v.data[i] as T == old(v.data[i] as T)
+	}
+{
+	v.push(value);
+	v.push(other);
+}
+
+fn generic() -> usize {
+	let v = Vec<usize>::new();
+	v.push(4);
+	if v[0] != 4 {
+		return 0;
+	}
+	fact a = v.data[0] as usize == 4;
+	twice(&mut v, 8, 9);
+	fact b = v.data[0] as usize == 4;
+	v[0] + v.len
+}
+
+fn nested() -> usize {
+	let v = Vec<Vec<u8>>::new();
+	let inner = Vec<u8>::new();
+	inner.push(3);
+	v.push(inner);
+	if v[0].len != 1 {
+		return 0;
+	}
+	fact a = (v.data[0] as Vec<u8>).len == 1;
+	v.push(Vec<u8>::new());
+	v.reserve(40);
+	fact b = typeof(v.data[0]) == Vec<u8>;
+	fact c = (v.data[0] as Vec<u8>).len == 1;
+	v.len + v[0].len
+}
+
+fn optional() -> u8 {
+	let v = Vec<Option<u8>>::new();
+	v.push(Option<u8>::some(6));
+	if v[0] is None {
+		return 0;
+	}
+	fact a = (v.data[0] as Option<u8>) is Some;
+	v.push(Option<u8>::none());
+	fact b = (v.data[0] as Option<u8>) is Some;
+	v[0].unwrap()
+}
+
+fn named() -> usize {
+	let v = Vec<String>::new();
+	let first = String::new();
+	first.push_str("moved");
+	v.push(first);
+	if v[0].bytes.len != 5 {
+		return 0;
+	}
+	fact a = (v.data[0] as String).bytes.len == 5;
+	v.push(String::new());
+	fact b = (v.data[0] as String).bytes.len == 5;
+	v[0].bytes.len
+}
+
+fn direct() -> usize {
+	let v = Vec<usize>::filled(7, 3);
+	if v[0] != 7 {
+		return 0;
+	}
+	fact known = v.data[0] as usize == 7;
+	v.push(1);
+	fact still = v.data[0] as usize == 7;
+	v[0]
+}
+
+fn sometimes(more: bool) -> usize {
+	let v = Vec<usize>::filled(7, 3);
+	if v[2] != 7 {
+		return 0;
+	}
+	if more {
+		v.push(1);
+	}
+	fact still = v.data[2] as usize == 7;
+	v[2]
+}
+
+fn repeated(count: usize) -> usize {
+	let v = Vec<usize>::filled(7, 3);
+	if v[0] != 7 {
+		return 0;
+	}
+	fact held = v.len >= 3 && v.data[0] as usize == 7;
+	for i in 0..count {
+		v.push(i);
+	}
+	fact still = v.data[0] as usize == 7;
+	v[0]
+}
+
+fn fill(v: &mut Vec<usize>, count: usize) {
+	for i in 0..count {
+		v.push(i);
+	}
+	v.push(count);
+}
+
+fn filled() -> usize {
+	let v = Vec<usize>::filled(7, 3);
+	if v[0] != 7 {
+		return 0;
+	}
+	fact known = v.data[0] as usize == 7;
+	fill(&mut v, 20);
+	fact kept = v.len > 0;
+	fact still = v.data[0] as usize == 7;
+	v[0]
+}
+
+fn text() -> u8 {
+	let t = String::new();
+	t.push_str("moved");
+	if t.bytes[1] != 111 {
+		return 0;
+	}
+	t.push_str(" and grown well past its first block");
+	t.push(33);
+	fact still = t.bytes.data[1] as u8 == 111;
+	t.bytes[1]
+}
+
+fn small(v: &mut Vec<usize>, value: usize)
+	where value < 10
+	where forall(i: Integer) where 0 <= i && i < v.len { v.data[i] as usize < 10 }
+	ensures v.len == old(v.len) + 1
+	ensures forall(i: Integer) where 0 <= i && i < old(v.len) { v.data[i] as usize < 10 }
+{
+	v.push(value);
+}
+
+type Twin = struct {
+	left: Vec<usize>;
+	right: Vec<usize>;
+	mark: usize;
+};
+
+fn both(twin: &mut Twin, value: usize) {
+	twin.left.push(value);
+	twin.right.push(value);
+	twin.mark = 0;
+}
+
+fn twin() -> usize {
+	let twin = Twin { left: Vec<usize>::filled(7, 3), right: Vec<usize>::filled(8, 3), mark: 1 };
+	if twin.left[1] != 7 || twin.right[2] != 8 {
+		return 0;
+	}
+	both(&mut twin, 1);
+	both(&mut twin, 2);
+	fact still = twin.left.data[1] as usize == 7 && twin.right.data[2] as usize == 8;
+	twin.left[1] + twin.right[2]
+}
+
+fn after_mark(twin: &mut Twin)
+	where twin.mark < twin.left.len
+	modifies twin.left.data[old(twin.mark)..]
+{
+	let value: usize = 9;
+	twin.left.data[twin.mark] = value;
+}
+
+fn marked() -> usize {
+	let twin = Twin { left: Vec<usize>::filled(7, 3), right: Vec<usize>::new(), mark: 1 };
+	if twin.left[0] != 7 {
+		return 0;
+	}
+	after_mark(&mut twin);
+	fact still = twin.left.data[0] as usize == 7;
+	twin.left[0]
+}
+
+type Ledger = struct {
+	count: usize;
+	items: Vec<usize>;
+	log: Vec<usize>;
+};
+
+impl Ledger {
+	mut method& bump() {
+		self.count += 1;
+	}
+
+	mut method& note(value: usize) {
+		self.log.push(value);
+		self.bump();
+	}
+
+	mut method& add(value: usize) {
+		self.note(value);
+		self.items.push(value);
+		self.bump();
+	}
+}
+
+fn helpers() -> usize {
+	let bag = Ledger { count: 0, items: Vec<usize>::filled(7, 3), log: Vec<usize>::filled(8, 3) };
+	if bag.items[1] != 7 || bag.log[2] != 8 {
+		return 0;
+	}
+	bag.add(1);
+	bag.add(2);
+	fact still = bag.items.data[1] as usize == 7 && bag.log.data[2] as usize == 8;
+	bag.items[1] + bag.log[2] + bag.count
+}
+
+fn main() {
+	print(
+		"{bytes()} {points()} {bagged()} {generic()} {nested()} {optional()} {named()}\n{direct()} {sometimes(true)} {repeated(9)} {filled()} {text()} {twin()} {marked()} {helpers()}\n"
+	);
+}

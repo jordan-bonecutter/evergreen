@@ -692,6 +692,7 @@ impl Parser {
 			result: result,
 			requires: if same.len == 0 { Tree::EMPTY } else { self.tree.list(same) },
 			ensures: Tree::EMPTY,
+			modifies: Tree::EMPTY,
 			body: body,
 			is_op: false,
 			trusted: false,
@@ -870,6 +871,7 @@ impl Parser {
 			defaults: Tree::EMPTY,
 			requires: Tree::EMPTY,
 			ensures: Tree::EMPTY,
+			modifies: Tree::EMPTY,
 			body: body,
 			is_op: false,
 			trusted: false,
@@ -1622,6 +1624,7 @@ impl Parser {
 			result: NONE,
 			requires: Tree::EMPTY,
 			ensures: Tree::EMPTY,
+			modifies: Tree::EMPTY,
 			body: body,
 			is_op: false,
 			trusted: false,
@@ -1723,12 +1726,19 @@ impl Parser {
 		let requires = Vec(usize)::new();
 		let ensures = Vec(usize)::new();
 		let same = Vec(usize)::new();
+		let modified = Vec(usize)::new();
 		let clauses = self.at;
-		while self.is("where") || self.is("ensures") {
+		while self.is("where") || self.is("ensures") || self.is("modifies") {
 			let promised = self.is("ensures");
+			let listing = self.is("modifies");
 			let clause = self.at;
 			self.at += 1;
-			if promised {
+			if listing {
+				modified.push(self.bare());
+				while self.eat(",") {
+					modified.push(self.bare());
+				}
+			} else if promised {
 				ensures.push(self.oriented(self.bare()));
 			} else {
 				let rest = self.lifted(self.bare(), &names, &mut same);
@@ -1773,6 +1783,7 @@ impl Parser {
 			result: result,
 			requires: required,
 			ensures: ensured,
+			modifies: self.tree.list(&modified),
 			body: body,
 			is_op: is_op,
 			trusted: trusted,
@@ -2541,7 +2552,7 @@ impl Parser {
 				self.at += 1;
 				let index = self.binary(LOWEST, true);
 				if self.eat("..") {
-					let to = self.binary(LOWEST, true);
+					let to: usize = if self.is("]") { NONE } else { self.binary(LOWEST, true) };
 					index = self.tree.add(Node {
 						kind: BINARY,
 						at: at,
@@ -2831,6 +2842,7 @@ fn in_arguments(token: &Token) -> bool {
 	if token.kind == WORD {
 		return symbol != "where"
 			&& symbol != "ensures"
+			&& symbol != "modifies"
 			&& symbol != "as"
 			&& symbol != "by"
 			&& symbol != "if"
@@ -2861,6 +2873,7 @@ fn follows_arguments(symbol: Symbol) -> bool {
 		|| symbol == "|"
 		|| symbol == "where"
 		|| symbol == "ensures"
+		|| symbol == "modifies"
 		|| symbol == "by"
 		|| symbol == "as"
 		|| symbol == "for"

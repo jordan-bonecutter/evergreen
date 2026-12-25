@@ -1846,12 +1846,19 @@ impl Lowering {
 			.unwrap().trusted
 	}
 
+	method& frames(index: usize, at: usize) -> bool {
+		let stated = &self.program.contracts.try_index(index).unwrap().insts;
+		at < stated.len && stated.try_index(at).unwrap().kind == Inst::FRAME
+	}
+
 	mut method& contract(id: usize) -> Routine {
 		let declaration = *self.evaluator.tree.declarations
 			.try_index(self.evaluator.functions.try_index(id).unwrap().declaration)
 			.unwrap();
 		let signature = self.evaluator.signature(id);
-		let stated = self.evaluator.tree.count(declaration.requires)
+		let modified = self.evaluator.tree.count(declaration.modifies);
+		let stated = modified
+			+ self.evaluator.tree.count(declaration.requires)
 			+ self.evaluator.tree.count(declaration.ensures)
 			!= 0;
 		if !stated
@@ -1877,6 +1884,9 @@ impl Lowering {
 		}
 		self.nothing.place = self.slot(self.nothing.ty, declaration.at);
 		self.diverged.place = self.slot(self.diverged.ty, declaration.at);
+		for i in 0..modified {
+			self.modified(self.evaluator.tree.item(declaration.modifies, i), signature);
+		}
 		for i in 0..signature.parameters.count {
 			self.measured(
 				self.locals.try_index(i).unwrap().operand,
@@ -1921,6 +1931,42 @@ impl Lowering {
 			insts.push(promised[i]);
 		}
 		Routine { slots: self.slots.take(), insts: insts }
+	}
+
+	mut method& modified(node: usize, signature: Signature) {
+		let at = self.evaluator.at(node);
+		let found = *self.evaluator.tree.nodes.try_index(node).unwrap();
+		let range = if found.kind == INDEX {
+			self.range(Index::of(&found).index)
+		} else {
+			Option(Binary)::none()
+		};
+		let count = if range is Some { self.wrapped(range.unwrap().left, "old") } else { NONE };
+		if found.kind != INDEX || count == NONE || range.unwrap().right != NONE {
+			self.fail(
+				at,
+				"a `modifies` is written `x.items[old(x.len)..]`, the items a function may write",
+			);
+		}
+		let insts = self.insts.len;
+		let run = self.expr(Index::of(&found).base, 0);
+		let length = self.expr(count, 0);
+		let slot = run.place.slot;
+		if !run.indirect
+			|| run.place != length.place
+			|| length.ty != self.known.word
+			|| slot == 0
+			|| slot > signature.parameters.count
+			|| !self.writes(self.evaluator.parameter(signature, slot - 1))
+		{
+			self.fail(
+				at,
+				"a `modifies` names items and a `usize` length behind one `&mut` parameter",
+			);
+		}
+		self.insts.truncate(insts);
+		let inst = Inst::about(Inst::FRAME, run, length.offset);
+		self.emit(inst, run.ty, at);
 	}
 
 	mut method& pledge(id: usize) -> usize {
@@ -2047,7 +2093,7 @@ impl Lowering {
 		self.casts += 1;
 	}
 
-	method& planed(node: usize) -> usize {
+	method& wrapped(node: usize, name: str) -> usize {
 		let found = *self.evaluator.tree.nodes.try_index(node).unwrap();
 		if found.kind != CALL {
 			return NONE;
@@ -2055,7 +2101,7 @@ impl Lowering {
 		let call = Call::of(&found);
 		let target = *self.evaluator.tree.nodes.try_index(call.callee).unwrap();
 		if target.kind != NAME
-			|| Named::of(&target).name != "plane"
+			|| Named::of(&target).name != name
 			|| self.evaluator.tree.count(call.arguments) != 1
 		{
 			return NONE;
@@ -2077,8 +2123,8 @@ impl Lowering {
 		if found.kind != BINARY || Binary::of(&found).operator != EQ {
 			return false;
 		}
-		let left = self.planed(Binary::of(&found).left);
-		let right = self.planed(Binary::of(&found).right);
+		let left = self.wrapped(Binary::of(&found).left, "plane");
+		let right = self.wrapped(Binary::of(&found).right, "plane");
 		if left == NONE || right == NONE {
 			return false;
 		}
@@ -4957,6 +5003,9 @@ impl Lowering {
 	}
 
 	mut method& slice(whole: Operand, pointer: Place, range: Binary, at: usize) -> Operand {
+		if range.right == NONE {
+			self.fail(at, "a slice says where it ends, `a[low..high]`");
+		}
 		let info = *self.evaluator.types.all.try_index(whole.ty).unwrap();
 		let low = self.bound(range.left, at);
 		let high = self.bound(range.right, at);
