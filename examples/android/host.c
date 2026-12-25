@@ -169,6 +169,7 @@ const struct import imports[] = {
 	{"glFramebufferTexture2D", uncalled},
 	{"glCheckFramebufferStatus", uncalled},
 	{"glActiveTexture", uncalled},
+	{"glReadPixels", uncalled},
 	{0, 0},
 };
 

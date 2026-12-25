@@ -811,6 +811,7 @@ contract:
 | `framebuffer_complete() -> bool` | `glCheckFramebufferStatus(GL_FRAMEBUFFER)` | true only for `GL_FRAMEBUFFER_COMPLETE` |
 | `active_texture(unit)` | `glActiveTexture(GL_TEXTURE0 + unit)` | `where unit < 8`, the units GLES2 promises a fragment shader |
 | `empty_rgba_image(width, height)` | `glTexImage2D(…, GL_RGBA, …, NULL)` | `where` each side is 1 to 65536; hands GL no memory to read |
+| `read_pixels(width, height, &mut pixels, count)` | `glPixelStorei(GL_PACK_ALIGNMENT, 4)`, then `glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, …)` | `where` each side is 1 to 65536 and `width × height × 4 <= count`; writes `width × height × 4` bytes, rows of `width × 4` that alignment 4 never pads, into `pixels`, lent mutably; `pixel_store` takes only the two alignments, so an ES3 context's `GL_PACK_ROW_LENGTH` and `GL_PACK_SKIP_*` stay 0; the web glue hands `readPixels` a view of `count` bytes |
 
 `bound_framebuffer()` reads `GL_FRAMEBUFFER_BINDING` through the existing
 `integer` and needs no `trustme`. On the web the glue passes a null
@@ -1032,6 +1033,8 @@ session from `Outside::lives()`, and calls these from `update`:
 | `live(width, height) -> Option<Live>` | a `GL_TEXTURE_EXTERNAL_OES` texture, a `SurfaceTexture(texture)` with `setDefaultBufferSize(width, height)` and a `Surface` of it, kept as JNI globals; `None` with no GL context, no VM, a side of 0 or past 4096, or an exception (logged) |
 | `surface(live) -> Option<Global<Any>>` | a new global reference to the `Surface`, to hand to whatever draws |
 | `drop_live(live)` | releases the `Surface` and the `SurfaceTexture` and deletes the texture; a dropped or stale handle is ignored |
+| `sample(live, region, width, height) -> bool` | asks for `region` (a `std::ui::native::rect::Rect` in the picture's own pixels) scaled to `width` by `height`, read after the next frame's draw; `true` when asked, replacing any request of that picture not yet read; `false`, with no GL call, for a dropped or stale handle, no GL context, a side of 0, more than `MOST_SAMPLED` (24000, 200 by 120) pixels, or a region that is empty or not wholly inside the picture (refused, not clamped) |
+| `sampled(live) -> Option<Vec<u8>>` | the `width * height` RGBA bytes of the last request read, rows top to bottom, handed over once: `None` until another is read |
 
 A slot's `generation` goes up when it is dropped, and a handle is
 answered only while its generation is the slot's, so a dropped handle, also
@@ -1059,14 +1062,53 @@ with the first program's rounding and colour. It is linked at the first
 live draw, and a switch between the programs ends a draw. A context going
 away detaches each `SurfaceTexture` (`detachFromGLContext`); a new one
 attaches it to a new texture, so the `Surface` lives on. The web and the
-software renderer draw nothing for one. Tests: the stand-in's trace from
-`-- tap Lights` on (`examples/android_ui/expected`): the external texture
+software renderer draw nothing for one.
+
+`sample` reads a few pixels of a live picture, as an app picks dark or light
+ink by what is behind it, off the frame path: `update` asks, and the
+session reads it in the same frame as the next draw. Each slot holds one
+request and one answer. After `externals`, which keeps each picture's
+`External` (texture and 2D transform) as its `latest`, the session takes
+from `Lives::samples()` each request whose picture has been drawn, as
+`std::ui::gles::sample::Sample`s; a request made before the picture's
+first frame, or for a picture never drawn on the page, waits until it is
+drawn. `Drawing::show` hands each to `Renderer::sample` after `draw` and
+before the swap, and the session gives them back with `Lives::answered`,
+unless the context was lost at the swap, which drops them. `update` always
+redraws the next frame, so the frame after a request reads it.
+`Renderer::sample` draws the region with the `latest`
+`External`, so no second `updateTexImage`, by the renderer's own plain
+live program (linked at its first use) into a `width` by `height` target
+of its own pool, cleared, through its vertex and index buffers (each frame
+fills them again before drawing), reads it with `gles::read_pixels` and
+swaps the rows in place, GL's being bottom to top. It keeps the
+renderer's caches true as its draws do: the program switches through
+`switch`, `bound` is forgotten as a layer's targets forget it, since a new
+target binds its texture, and the framebuffer goes back to the one bound before. The
+target is released at once and swept by the frame after next, as a
+layer's is. A request GL cannot read (no program or target) is dropped,
+and `sampled` stays `None`. The viewport, scissor and attribute pointers
+it leaves are set by the renderer before each frame's first use.
+
+Tests: the stand-in's trace from `-- tap Lights` on (`examples/android_ui/expected`): the external texture
 and its Java objects made, the second program linked and drawn with the
 stand-in's flipped matrix, touches on the picture, the picture detached and
 attached across a new context, and dropped with its slot made again while
 the page still shows the old handle, which draws nothing and whose second
 drop leaves the new picture's surface, and two fingers on it by their ids.
-Touches alone: `tests/ui_gestures.evg`; the software renderer:
+Samples: one of 4 by 2 asked with the picture and read after its first
+draw, the stand-in giving each byte its index, so the rows come back
+swapped; the first lift takes those bytes, then `None`, and asks 4 by 2,
+which the second lift's 2 by 4 replaces, read after the next draw into a
+new target once the first is swept; the cancelled touch takes those bytes.
+Each lift also asks 201 by 120, 0 by 8, and empty, negative and outside
+regions, refused with no GL call, as is every sample with no context and
+by the dead handle. A sample read in a frame whose swap loses the context
+(the stand-in's `eglSwapBuffers` fails once with `EGL_CONTEXT_LOST`) is
+dropped, so the next lift finds none; one asked of the new picture, never
+on the page, is still unread at the end. `check.sh` checks that the frame
+after the second frame that samples is the frame before it. Touches alone:
+`tests/ui_gestures.evg`; the software renderer:
 `examples/ui_native/pictures.evg`.
 
 ### What the GPU gets
