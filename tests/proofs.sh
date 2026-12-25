@@ -7,6 +7,8 @@ mkdir -p "$out"
 export EVG_CACHE="$PWD/$out/cache"
 cp "${EVG:-build/stage2}" "$out/fresh"
 cp "${EVG:-build/stage2}" "$out/shared"
+printf f >> "$out/fresh"
+printf s >> "$out/shared"
 fresh() {
 	"$out/fresh" --root . "$@"
 }
