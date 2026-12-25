@@ -51,6 +51,14 @@ for case in tests/proofs/*/; do
 		failed=1
 	fi
 done
+rm -f "$out/fresh.proofs"
+for part in first second first; do
+	cp "tests/proofs/tied_instance_$part.evg" "$out/case.evg"
+	if fresh "$out/case.evg" -o "$out/case" > "$out/warm.err" 2>&1; then
+		echo "FAIL proofs/tied_instance: a false claim about a key was proven or remembered ($part)"
+		failed=1
+	fi
+done
 held() {
 	od -An -t u8 -j 24 -N 8 "$out/fresh.proofs" | tr -d ' '
 }
@@ -96,17 +104,19 @@ if ! cmp -s "$out/cold" "$out/warm"; then
 	failed=1
 fi
 library() {
-	local name=$1 file=$2 change=$3
+	local name=$1 file=$2 change=$3 before=${4:-}
 	rm -rf "$out/root"
 	mkdir "$out/root"
 	cp -r core std machines platforms "$out/root"
+	sed -i "$before" "$out/root/$file"
+	cp "$out/root/$file" "$out/stated"
 	rm -f "$out/fresh.proofs"
 	if ! "$out/fresh" --root "$out/root" "tests/proofs/$name.evg" -o "$out/case" || [ "$("$out/case")" != ok ]; then
 		echo "FAIL proofs/$name: the program is refused"
 		failed=1
 	fi
 	sed -i "$change" "$out/root/$file"
-	if cmp -s "$file" "$out/root/$file" || "$out/fresh" --root "$out/root" "tests/proofs/$name.evg" -o "$out/case" > "$out/warm.err" 2>&1; then
+	if cmp -s "$out/stated" "$out/root/$file" || "$out/fresh" --root "$out/root" "tests/proofs/$name.evg" -o "$out/case" > "$out/warm.err" 2>&1; then
 		echo "FAIL proofs/$name: a stale proof outlived a change to $file"
 		failed=1
 	fi
@@ -118,6 +128,7 @@ library() {
 	fi
 }
 library op machines/x86_64/unsigned.evg 's/=> result == self + other by {trustme}/=> result >= self by {trustme}/'
+library op_where machines/x86_64/unsigned.evg '/method div(/s/where other != 0/where other > 1/' '/method div(/s/ensures .* by {trustme} =/=/'
 library float machines/x86_64/float.evg '/method sqrt()/s/self >= 1.0 => (result >= 1.0 \&\& result <= self)/self >= 1.0 => (result >= 0.0 \&\& result <= self)/'
 library option std/option.evg '/method unwrap()/s/ensures self is Some \&\& result == (old(self) as Some)/ensures self is Some/'
 rm -f "$out/fresh.proofs"
