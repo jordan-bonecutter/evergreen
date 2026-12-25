@@ -1,0 +1,159 @@
+use std::audio::Channels;
+use std::audio::Error;
+use std::audio::Frames;
+use std::audio::Rate;
+use std::audio::wav::wav::decode;
+
+fn push_u16(to: &mut String, value: usize) {
+	to.push((value & 0xFF).into_u8());
+	to.push(((value >> 8) & 0xFF).into_u8());
+}
+
+fn push_u32(to: &mut String, value: usize) {
+	push_u16(to, value & 0xFFFF);
+	push_u16(to, (value >> 16) & 0xFFFF);
+}
+
+fn wave(channels: usize, bits: usize, count: usize) -> String {
+	let file = String::new();
+	let block = channels * bits / 8;
+	file.push_str("RIFF");
+	push_u32(&mut file, 36 + block * count);
+	file.push_str("WAVEfmt ");
+	push_u32(&mut file, 16);
+	push_u16(&mut file, 1);
+	push_u16(&mut file, channels);
+	push_u32(&mut file, 8000);
+	push_u32(&mut file, 8000 * block);
+	push_u16(&mut file, block);
+	push_u16(&mut file, bits);
+	file.push_str("LIST");
+	push_u32(&mut file, 3);
+	file.push_str("abc");
+	file.push(0);
+	file.push_str("data");
+	push_u32(&mut file, block * count);
+	for at in 0..count * channels * bits / 8 {
+		file.push((at * 37 % 256).into_u8());
+	}
+	file
+}
+
+fn changed(stream: str, at: usize, byte: u8) -> String {
+	let copy = String::new();
+	copy.push_str(stream);
+	let place = copy.bytes.try_index(at);
+	if place is Some {
+		*(place as Some) = byte;
+	}
+	copy
+}
+
+fn summary(file: str) -> String {
+	let decoded = decode(file);
+	if decoded is Err {
+		return "{decoded.error()}";
+	}
+	let audio = decoded.unwrap();
+	let pcm = audio.to_i16();
+	let total: i64 = 0;
+	for at in 0..pcm.samples.len {
+		total += pcm.samples[at].into_i64() * (at % 7 + 1).into_i64();
+	}
+	"{audio.count()} frames, {audio.channels()}, {audio.rate()}, weighted sum {total}"
+}
+
+fn core() {
+	let tone = Frames<f32>::silent(Channels::STEREO, Rate::CD, 8);
+	for frame in 0..tone.count {
+		tone.put(frame, 0, frame.into_f32() * 0.125);
+		tone.put(frame, 1, 0.0 - frame.into_f32() * 0.0625);
+	}
+	let up = tone.resampled(Rate::DVD);
+	print("resampled: {up.count} frames at {up.rate}\n");
+	let down = tone.resampled(Rate { hertz: 22050 });
+	print("halved:");
+	let halved = down.to_i16();
+	for at in 0..halved.samples.len {
+		print(" {halved.samples[at]}");
+	}
+	print("\n");
+	let mono = tone.mixed(Channels::MONO).to_i16();
+	print("mono:");
+	for at in 0..mono.samples.len {
+		print(" {mono.samples[at]}");
+	}
+	print("\n");
+	let wide = tone.mixed(Channels::new(6).unwrap());
+	let back = wide.mixed(Channels::STEREO).to_i16();
+	print("5.1 and back: {wide.channels}, then {back.channels}:");
+	for at in 0..back.samples.len {
+		print(" {back.samples[at]}");
+	}
+	print("\n");
+	let loud = Frames<f32>::interleaved(
+		Vec<f32>::filled(1.5, 4),
+		Channels::MONO,
+		Rate::CD,
+	).unwrap();
+	let clipped = loud.to_i16();
+	print("clipped: {*clipped.samples.try_index(0).unwrap()}\n");
+	let odd = Frames<f32>::interleaved(Vec<f32>::filled(0.0, 3), Channels::STEREO, Rate::CD);
+	print("three samples in stereo: {odd.is_some()}\n");
+}
+
+fn wav() {
+	let file = wave(2, 16, 10);
+	let text = file.as_str();
+	print("wav 16: {summary(text)}\n");
+	print("wav 24: {summary(wave(1, 24, 9).as_str())}\n");
+	print("wav 8: {summary(wave(3, 8, 5).as_str())}\n");
+	print("wav 32: {summary(wave(2, 32, 4).as_str())}\n");
+	print("empty: {summary("")}\n");
+	print("not riff: {summary("hello there, not a wave file at all")}\n");
+	print("12 bits: {summary(changed(text, 34, 12).as_str())}\n");
+	print("no channels: {summary(changed(text, 22, 0).as_str())}\n");
+	print("adpcm: {summary(changed(text, 20, 2).as_str())}\n");
+	print("lying data length: {summary(changed(text, 55, 0x7F).as_str())}\n");
+	print("lying chunk length: {summary(changed(text, 43, 0x7F).as_str())}\n");
+	let decoded: usize = 0;
+	let refused: usize = 0;
+	for length in 0..text.len {
+		if decode(text.slice(0, length)) is Err {
+			refused += 1;
+		} else {
+			decoded += 1;
+		}
+	}
+	print("wav truncated at every length: {decoded} decode, {refused} refused\n");
+	let codes: array(usize, 8) = [0; 8];
+	let state: u64 = 0x9E3779B97F4A7C15;
+	let clean: usize = 0;
+	for round in 0..2000 {
+		state = state ^ (state << 13);
+		state = state ^ (state >> 7);
+		state = state ^ (state << 17);
+		let at = (state % 70).into_usize_trunc();
+		let decoded = decode(changed(text, at, (state >> 32).into_u8_trunc()).as_str());
+		if decoded is Err {
+			let code = decoded.error().code.into_usize();
+			if code < 8 {
+				codes[code] += 1;
+			}
+		} else {
+			clean += 1;
+		}
+	}
+	print("2000 mutated wav files: {clean} decode");
+	for code in 0..8 {
+		if codes[code] > 0 {
+			print(", {codes[code]} \"{Error { code: code.into_u8() }}\"");
+		}
+	}
+	print("\n");
+}
+
+fn main() {
+	core();
+	wav();
+}

@@ -1,0 +1,141 @@
+type Frames<T> = struct {
+	channels: Channels;
+	rate: Rate;
+	count: usize;
+	samples: Vec<T>;
+} where {
+	fact shaped = self.samples.len == self.count * self.channels.count;
+};
+
+impl<T> Frames<T> {
+	method& at(frame: usize, channel: usize) -> usize
+		where frame < self.count && channel < self.channels.count
+		ensures result < self.samples.len
+	{
+		frame * self.channels.count + channel
+	}
+
+	method& sample(frame: usize, channel: usize) -> &T
+		where frame < self.count && channel < self.channels.count
+	{
+		&self.samples[self.at(frame, channel)]
+	}
+
+	mut method& put(frame: usize, channel: usize, value: T)
+		where frame < self.count && channel < self.channels.count
+		ensures self.count == old(self.count) && self.channels.count == old(self.channels.count)
+	{
+		let at = self.at(frame, channel);
+		self.samples[at] = value;
+	}
+}
+
+impl<T> Frames<T> {
+	const interleaved = fn(samples: Vec<T>, channels: Channels, rate: Rate) -> Option(Self) {
+		let count = samples.len / channels.count;
+		if count * channels.count != samples.len {
+			return Option(Self)::None();
+		}
+		Option(Self)::Some(Self { channels: channels, rate: rate, count: count, samples: samples })
+	};
+}
+
+impl Frames<f32> {
+	fn silent(channels: Channels, rate: Rate, count: usize) -> Self
+		ensures result.count == count && result.channels.count == channels.count
+	{
+		let total = count
+			.checked_mul(channels.count)
+			.expect("more audio samples than a usize can count");
+		Self { channels: channels, rate: rate, count: count, samples: Vec<f32>::filled(0.0, total) }
+	}
+
+	method& seconds() -> f64 {
+		self.count.into_f64() / self.rate.hertz.into_f64()
+	}
+
+	method& mixed(to: Channels) -> Self {
+		let weights = mixing(self.channels, to);
+		let samples = Vec<f32>::new();
+		for frame in 0..self.count {
+			for out in 0..to.count {
+				let total: f32 = 0.0;
+				for input in 0..self.channels.count {
+					let weight = weights.try_index(out * self.channels.count + input);
+					if weight is Some {
+						total = total + *(weight as Some) * *self.sample(frame, input);
+					}
+				}
+				samples.push(total);
+			}
+		}
+		Self::interleaved(samples, to, self.rate).expect("a mix gives whole frames")
+	}
+
+	method& resampled(to: Rate) -> Self {
+		if self.count == 0 || to.hertz == self.rate.hertz {
+			return self.copied(to);
+		}
+		let from = self.rate.hertz.into_u64();
+		let into = to.hertz.into_u64();
+		let count = self.count.into_u64();
+		let produced = count / from * into + (count % from * into + from - 1) / from;
+		let last = self.count - 1;
+		let one: f32 = 1.0;
+		let scale = one / into.into_f32();
+		let samples = Vec<f32>::new();
+		for step in 0..produced.into_usize_trunc() {
+			let position = step.into_u64() * from;
+			let before = (position / into).into_usize_trunc().min(last);
+			let after = (before + 1).min(last);
+			let fraction = (position % into).into_f32() * scale;
+			for channel in 0..self.channels.count {
+				let low = *self.sample(before, channel);
+				let high = *self.sample(after, channel);
+				samples.push(low + (high - low) * fraction);
+			}
+		}
+		Self::interleaved(samples, self.channels, to).expect("resampling gives whole frames")
+	}
+
+	method& copied(rate: Rate) -> Self {
+		let samples = Vec<f32>::new();
+		for at in 0..self.samples.len {
+			samples.push(self.samples[at]);
+		}
+		Self::interleaved(samples, self.channels, rate).expect("a copy gives whole frames")
+	}
+
+	method& to_i16() -> Frames<i16> {
+		let samples = Vec<i16>::new();
+		for at in 0..self.samples.len {
+			samples.push(to_i16(self.samples[at]));
+		}
+		Frames<i16>::interleaved(samples, self.channels, self.rate).expect(
+			"a conversion gives whole frames"
+		)
+	}
+}
+
+impl Frames<i16> {
+	method& to_f32() -> Frames<f32> {
+		let scale: f32 = 1.0 / 32768.0;
+		let samples = Vec<f32>::new();
+		for at in 0..self.samples.len {
+			samples.push(self.samples[at].into_f32() * scale);
+		}
+		Frames<f32>::interleaved(samples, self.channels, self.rate).expect(
+			"a conversion gives whole frames"
+		)
+	}
+
+	method& little_endian() -> String {
+		let out = String::new();
+		for at in 0..self.samples.len {
+			let bits = self.samples[at].into_u16_bits();
+			out.push(bits.into_u8_trunc());
+			out.push((bits >> 8).into_u8_trunc());
+		}
+		out
+	}
+}

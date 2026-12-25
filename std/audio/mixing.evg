@@ -1,0 +1,82 @@
+const LEFT: u8 = 0;
+const RIGHT: u8 = 1;
+const CENTRE: u8 = 2;
+const LOW: u8 = 3;
+const LEFT_SURROUND: u8 = 4;
+const RIGHT_SURROUND: u8 = 5;
+const BACK: u8 = 6;
+
+const ROLES: array(u8, 72) = [
+	0, 0, 0, 0, 0, 0, 0, 0,
+	2, 0, 0, 0, 0, 0, 0, 0,
+	0, 1, 0, 0, 0, 0, 0, 0,
+	0, 1, 2, 0, 0, 0, 0, 0,
+	0, 1, 4, 5, 0, 0, 0, 0,
+	0, 1, 2, 4, 5, 0, 0, 0,
+	0, 1, 2, 3, 4, 5, 0, 0,
+	0, 1, 2, 3, 6, 4, 5, 0,
+	0, 1, 2, 3, 4, 5, 4, 5,
+];
+
+fn role(channels: Channels, index: usize) -> u8 where index < channels.count {
+	let roles = ROLES;
+	roles[channels.count * 8 + index]
+}
+
+fn toward_left(kind: u8) -> f32 {
+	if kind == LEFT {
+		1.0
+	} else if kind == CENTRE || kind == LEFT_SURROUND {
+		0.70710678
+	} else if kind == BACK {
+		0.5
+	} else {
+		0.0
+	}
+}
+
+fn toward_right(kind: u8) -> f32 {
+	if kind == RIGHT {
+		1.0
+	} else if kind == CENTRE || kind == RIGHT_SURROUND {
+		0.70710678
+	} else if kind == BACK {
+		0.5
+	} else {
+		0.0
+	}
+}
+
+fn spread(from: Channels, kind: u8, input: usize) -> f32 where input < from.count {
+	let source = role(from, input);
+	if from.count == 1 {
+		return if kind == LEFT || kind == RIGHT || kind == CENTRE { 1.0 } else { 0.0 };
+	}
+	if source == kind { 1.0 } else { 0.0 }
+}
+
+fn mixing(from: Channels, to: Channels) -> Vec<f32> {
+	let weights = Vec<f32>::new();
+	let lefts: f32 = 0.0;
+	let rights: f32 = 0.0;
+	for input in 0..from.count {
+		lefts = lefts + toward_left(role(from, input));
+		rights = rights + toward_right(role(from, input));
+	}
+	for out in 0..to.count {
+		for input in 0..from.count {
+			let kind = role(from, input);
+			let weight: f32 = if from.count == to.count {
+				if out == input { 1.0 } else { 0.0 }
+			} else if to.count == 1 {
+				(toward_left(kind) / lefts + toward_right(kind) / rights) * 0.5
+			} else if to.count == 2 && from.count > 2 {
+				if out == 0 { toward_left(kind) / lefts } else { toward_right(kind) / rights }
+			} else {
+				spread(from, role(to, out), input)
+			};
+			weights.push(weight);
+		}
+	}
+	weights
+}
