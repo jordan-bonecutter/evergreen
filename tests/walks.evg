@@ -1,0 +1,115 @@
+use std::box::Box;
+
+type Node = struct {
+	left: Option<Box<Node>>;
+	right: Option<Box<Node>>;
+	name: String;
+	notes: String;
+	count: usize;
+	size: usize;
+};
+
+fn edit(of: &mut Box<Node>) -> &mut Node {
+	&mut **(&mut of.data as &mut owned(Node))
+}
+
+fn l(node: &Node) -> &Node {
+	match &node.left {
+		Some(of) => of.get(),
+		None => panic("no left"),
+	}
+}
+
+fn lm(node: &mut Node) -> &mut Node {
+	match &mut node.left {
+		Some(of) => edit(of),
+		None => panic("no left"),
+	}
+}
+
+fn rm(node: &mut Node) -> &mut Node {
+	match &mut node.right {
+		Some(of) => edit(of),
+		None => panic("no right"),
+	}
+}
+
+fn leaf(count: usize) -> Node {
+	Node {
+		left: Option<Box<Node>>::None(),
+		right: Option<Box<Node>>::None(),
+		name: "name",
+		notes: "notes",
+		count: count,
+		size: 0,
+	}
+}
+
+fn over(node: Node) -> Node {
+	let top = leaf(1);
+	top.left = Option<Box<Node>>::Some(Box<Node>::new(node));
+	top
+}
+
+fn deepest(node: &Node) -> &Node {
+	if node.left is None { node } else { deepest(l(node)) }
+}
+
+fn descended(node: &Node) -> &Node {
+	let at = node;
+	while at.left is Some {
+		at = l(at);
+	}
+	at
+}
+
+fn renote(node: &mut Node) {
+	node.notes = "new notes";
+	if node.left is Some {
+		renote(lm(node));
+	}
+	if node.right is Some {
+		renote(rm(node));
+	}
+}
+
+fn rename(node: &mut Node) {
+	node.name = "new name";
+	if node.left is Some {
+		rename(lm(node));
+	}
+	if node.right is Some {
+		rename(rm(node));
+	}
+}
+
+fn restamp(node: &mut Node) {
+	let at = node;
+	at.notes = "stamped";
+	while at.left is Some {
+		at = lm(at);
+		at.notes = "stamped";
+	}
+}
+
+fn main() {
+	let tree = leaf(2);
+	for i in 0..9 {
+		tree = over(tree);
+	}
+	let near = l(&tree).name.as_str();
+	let lower = l(l(l(&tree)));
+	let name = lower.name.as_str();
+	let last = deepest(&tree).name.as_str();
+	let walked = descended(&tree).name.as_str();
+	renote(&mut tree);
+	restamp(&mut tree);
+	print("{near} {name} {last} {walked} {lower.notes}\n");
+	let node = l(l(&tree));
+	let found = deepest(&tree);
+	rename(&mut tree);
+	print("{node.name} {node.count} {found.name} {found.count}\n");
+	let below = descended(&tree);
+	lm(lm(&mut tree)).name = "direct";
+	print("{below.count} {node.name}\n");
+}
