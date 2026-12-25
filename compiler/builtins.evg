@@ -1,5 +1,6 @@
 use builtin;
 use evaluator::Evaluator;
+use integer::Integer128;
 use op_info::OpInfo;
 use span::Span;
 use std::map::HashMap;
@@ -17,7 +18,7 @@ fn builtin_table(types: &mut Types) -> HashMap(str, Value) {
 	table.insert("never", Value::of_type(types.never));
 	table.insert("owned", Value::builtin(builtin::OWNED));
 	table.insert("shared", Value::builtin(builtin::SHARED));
-	table.insert("list", Value::builtin(builtin::LIST));
+	table.insert("list", Value::builtin(builtin::LIST_TYPE));
 	table.insert("array_head", Value::builtin(builtin::ARRAY_HEAD));
 	table.insert("array", Value::builtin(builtin::ARRAY));
 	table.insert("shape", Value::builtin(builtin::SHAPE));
@@ -30,6 +31,7 @@ fn builtin_table(types: &mut Types) -> HashMap(str, Value) {
 	table.insert("needs_drop", Value::builtin(builtin::NEEDS_DROP));
 	table.insert("writable", Value::builtin(builtin::WRITABLE));
 	table.insert("shares", Value::builtin(builtin::SHARES));
+	table.insert("returnof", Value::builtin(builtin::RESULT));
 	table
 }
 
@@ -41,13 +43,13 @@ fn builtin_call(
 	at: usize,
 ) -> Value {
 	if code == builtin::FAIL {
-		return fail(evaluator, arguments, scope, at);
+		return builtin_fail(evaluator, arguments, scope, at);
 	}
 	if code == builtin::REGISTER_OP {
-		return register_op(evaluator, arguments, scope, at);
+		return builtin_register_op(evaluator, arguments, scope, at);
 	}
 	if code == builtin::STACK_OP {
-		return stack_op(evaluator, arguments, scope, at);
+		return builtin_stack_op(evaluator, arguments, scope, at);
 	}
 	if code == builtin::BYTE_FROM || code == builtin::INTEGER_FROM {
 		return from(evaluator, code, arguments, scope, at);
@@ -55,10 +57,13 @@ fn builtin_call(
 	if evaluator.tree.count(arguments) == 0 {
 		return evaluator.error(at, "expected a type argument");
 	}
+	if code == builtin::RESULT {
+		return evaluator.returnof(arguments, scope, at);
+	}
 	let first = evaluator.binding(arguments, 0).value;
 	let of = evaluator.type_at(first, scope);
 	if code == builtin::ARRAY {
-		return array(evaluator, of, arguments, scope, at);
+		return builtin_array(evaluator, of, arguments, scope, at);
 	}
 	let asks = code == builtin::HAS_MEMBER
 		|| code == builtin::NEEDS_DROP
@@ -85,7 +90,7 @@ fn builtin_call(
 		return Value::boolean(info.mutable && (info.kind == TypeInfo::REF || info.root != 0));
 	}
 	if code == builtin::HAS_MEMBER {
-		return has_member(evaluator, of, arguments, scope, at);
+		return builtin_has_member(evaluator, of, arguments, scope, at);
 	}
 	if code == builtin::NEEDS_DROP {
 		let standing = evaluator.standing;
@@ -104,7 +109,7 @@ fn of_type(evaluator: &mut Evaluator, code: usize, of: usize, at: usize) -> Valu
 	if code == builtin::SHARED {
 		return Value::of_type(evaluator.types.pointer(TypeInfo::SHARED, of, false));
 	}
-	if code == builtin::LIST {
+	if code == builtin::LIST_TYPE {
 		return Value::of_type(evaluator.types.sequence(TypeInfo::LIST, of, 0));
 	}
 	if code == builtin::ARRAY_HEAD {
@@ -123,7 +128,13 @@ fn of_type(evaluator: &mut Evaluator, code: usize, of: usize, at: usize) -> Valu
 	evaluator.fail(at, "unknown builtin")
 }
 
-fn array(evaluator: &mut Evaluator, of: usize, arguments: usize, scope: usize, at: usize) -> Value {
+fn builtin_array(
+	evaluator: &mut Evaluator,
+	of: usize,
+	arguments: usize,
+	scope: usize,
+	at: usize,
+) -> Value {
 	if evaluator.tree.count(arguments) == 1 {
 		return evaluator.error(at, "`array` takes a type and a count");
 	}
@@ -168,7 +179,7 @@ fn shares(evaluator: &mut Evaluator, ty: usize, seen: &mut Vec(usize)) -> bool {
 	false
 }
 
-fn has_member(
+fn builtin_has_member(
 	evaluator: &mut Evaluator,
 	of: usize,
 	arguments: usize,
@@ -186,7 +197,7 @@ fn has_member(
 	Value::boolean(evaluator.type_member(of, text.leak().as_str(), at).is_some())
 }
 
-fn fail(evaluator: &mut Evaluator, arguments: usize, scope: usize, at: usize) -> Value {
+fn builtin_fail(evaluator: &mut Evaluator, arguments: usize, scope: usize, at: usize) -> Value {
 	let base = evaluator.pending.len;
 	evaluator.arguments(arguments, scope);
 	let message = String::new();
@@ -217,7 +228,12 @@ fn from(
 	value
 }
 
-fn register_op(evaluator: &mut Evaluator, arguments: usize, scope: usize, at: usize) -> Value {
+fn builtin_register_op(
+	evaluator: &mut Evaluator,
+	arguments: usize,
+	scope: usize,
+	at: usize,
+) -> Value {
 	let op = OpInfo {
 		emit: Value::unit(),
 		operands: Value::list(0, 0),
@@ -227,6 +243,7 @@ fn register_op(evaluator: &mut Evaluator, arguments: usize, scope: usize, at: us
 		immediate: Option(usize)::None(),
 		branch_immediate: Option(usize)::None(),
 		fold: 0,
+		corners: 0,
 		within: 0,
 		count: 0,
 		has_result: false,
@@ -261,10 +278,10 @@ fn register_op(evaluator: &mut Evaluator, arguments: usize, scope: usize, at: us
 			op.immediate = Option(usize)::Some(value.id());
 		} else if argument.name == "branch_immediate" && value.kind == Value::FUNCTION {
 			op.branch_immediate = Option(usize)::Some(value.id());
-		} else {
+		} else if argument.name == "corners" && corner_domains(evaluator, value, &mut op) {} else {
 			return evaluator.error(
 				at,
-				"`register_op` takes an emitter or bytes, `operands:`, `result:`, `clobbers:`, `branch:`, `immediate:`, `branch_immediate:` and `fold:`",
+				"`register_op` takes an emitter or bytes, `operands:`, `result:`, `clobbers:`, `branch:`, `immediate:`, `branch_immediate:`, `fold:` and `corners:`",
 			);
 		}
 	}
@@ -277,7 +294,25 @@ fn later(evaluator: &mut Evaluator, op: &mut OpInfo, fold: usize, scope: usize) 
 	op.within = scope;
 }
 
-fn stack_op(evaluator: &mut Evaluator, arguments: usize, scope: usize, at: usize) -> Value {
+fn corner_domains(evaluator: &mut Evaluator, value: Value, op: &mut OpInfo) -> bool {
+	if value.kind != Value::LIST || value.span().count == 0 || value.span().count > 2 {
+		return false;
+	}
+	let code: usize = 0;
+	let scale: usize = 1;
+	for i in 0..value.span().count {
+		let domain = *evaluator.values.try_index(value.span().start + i).unwrap();
+		if domain.kind != Value::INTEGER || !(domain.number() < Integer128::from(3)) {
+			return false;
+		}
+		code += domain.number().low.into_usize() * scale;
+		scale *= 3;
+	}
+	op.corners = code + 1;
+	true
+}
+
+fn builtin_stack_op(evaluator: &mut Evaluator, arguments: usize, scope: usize, at: usize) -> Value {
 	let op = OpInfo {
 		emit: Value::unit(),
 		operands: Value::list(0, 0),
@@ -287,6 +322,7 @@ fn stack_op(evaluator: &mut Evaluator, arguments: usize, scope: usize, at: usize
 		immediate: Option(usize)::None(),
 		branch_immediate: Option(usize)::None(),
 		fold: 0,
+		corners: 0,
 		within: 0,
 		count: 0,
 		has_result: false,
@@ -309,8 +345,11 @@ fn stack_op(evaluator: &mut Evaluator, arguments: usize, scope: usize, at: usize
 		let value = evaluator.eval(argument.value, scope);
 		if argument.name.len == 0 && i == 0 && evaluator.is_bytes(value) {
 			op.emit = value;
-		} else {
-			return evaluator.error(at, "`stack_op` takes the bytes of the operation and `fold:`");
+		} else if argument.name == "corners" && corner_domains(evaluator, value, &mut op) {} else {
+			return evaluator.error(
+				at,
+				"`stack_op` takes the bytes of the operation, `fold:` and `corners:`",
+			);
 		}
 	}
 	if op.emit.kind != Value::LIST {

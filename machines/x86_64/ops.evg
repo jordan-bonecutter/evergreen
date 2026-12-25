@@ -1,5 +1,7 @@
+use core::sized_fold;
 use machine::asm::*;
 use machine::register::*;
+use machine::types::is_integer;
 
 ideal fn arithmetic(opcode: Byte) -> fn {
 	ideal fn(result: Register, a: Register, b: Register) -> list(Byte) {
@@ -31,7 +33,7 @@ ideal fn multiply_constant(result: Register, a: Register, value: Integer) -> lis
 	imul_ri(result, a, value)
 }
 
-ideal fn multiply_high(result: Register, a: Register, b: Register) -> list(Byte) {
+ideal fn high_product(result: Register, a: Register, b: Register) -> list(Byte) {
 	unary(MULTIPLY_WIDE, b)
 }
 
@@ -130,4 +132,30 @@ ideal fn widen_signed(bytes: Integer) -> fn {
 	ideal fn(result: Register, a: Register) -> list(Byte) {
 		sign_extend(result, a, bytes)
 	}
+}
+
+ideal fn rotation(kind: Integer, bytes: Integer) -> fn {
+	ideal fn(result: Register, a: Register, count: Register) -> list(Byte) {
+		mov_rr(result, a) ++ shift(kind, result, bytes)
+	}
+}
+
+ideal fn rotation_constant(kind: Integer, bytes: Integer) -> fn {
+	ideal fn(result: Register, a: Register, count: Integer) -> list(Byte) {
+		mov_rr(result, a) ++ shift_ri(kind, result, count % (8 * bytes), bytes)
+	}
+}
+
+ideal fn rotator(T: type, bytes: Integer, left: Boolean) -> fn {
+	if !is_integer(T) || bytes < 4 {
+		fail("only a 32 or 64 bit integer rotates");
+	}
+	let kind = if left { ROTATE_LEFT } else { ROTATE_RIGHT };
+	fn(value: T, count: T) -> T
+		= register_op(
+			rotation(kind, bytes),
+			operands: [(), RCX],
+			immediate: rotation_constant(kind, bytes),
+			fold: sized_fold::rotated(bytes, left),
+		)
 }

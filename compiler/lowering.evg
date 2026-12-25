@@ -48,6 +48,7 @@ use well_known::WellKnown;
 type Lowering = struct {
 	evaluator: &mut Evaluator;
 	program: Program;
+	defining: bool;
 	indexes: Vec(Option(usize));
 	queue: Vec(usize);
 	data_ids: HashMap(str, usize);
@@ -142,7 +143,6 @@ type Lowering = struct {
 	captured: Span;
 	enclosed: usize;
 	routine: usize;
-	unsettled: Vec(usize);
 	early: Vec(Routine);
 	earlier: HashMap(usize, usize);
 	kin: HashMap(str, usize);
@@ -173,6 +173,7 @@ impl Lowering {
 			meta: evaluator.types.simple(TypeInfo::TYPE),
 			evaluator: evaluator,
 			program: Program::new(),
+			defining: false,
 			indexes: Vec(Option(usize))::new(),
 			queue: Vec(usize)::new(),
 			data_ids: HashMap(str, usize)::new(),
@@ -259,7 +260,6 @@ impl Lowering {
 			enclosed: 0,
 			routine: 0,
 			last: 0,
-			unsettled: Vec(usize)::new(),
 			early: Vec(Routine)::new(),
 			earlier: HashMap(usize, usize)::new(),
 			kin: HashMap(str, usize)::new(),
@@ -335,7 +335,7 @@ impl Lowering {
 				mutable: self.result,
 			};
 		}
-		if self.unsettled.contains(&function) {
+		if self.evaluator.working.contains(&function) {
 			self.fail(
 				at,
 				"`{self.name(function)}` returns `infer`, and what its body gives is not known yet here; write its type",
@@ -345,6 +345,41 @@ impl Lowering {
 		self.evaluator.signature(function)
 	}
 
+	mut method& await_definers(id: usize, at: usize) {
+		if self.defining {
+			return;
+		}
+		self.defining = true;
+		while self.evaluator.awaited.len != 0 {
+			let waiting = self.evaluator.awaited.pop_last();
+			self.define(waiting, at);
+		}
+		self.defining = false;
+	}
+
+	mut method& define(function: usize, at: usize) {
+		if self.evaluator.signature(function).result != 0 {
+			return;
+		}
+		if self.evaluator.working.contains(&function) {
+			self.fail(
+				self.evaluator.tree.declarations
+					.try_index(self.evaluator.functions.try_index(function).unwrap().declaration)
+					.unwrap().at,
+				"the result of `{self.name(function)}` names itself through `returnof`, so it has no type",
+			);
+		}
+		self.evaluator.working.push(function);
+		let i: usize = 0;
+		while i + 1 < self.evaluator.needs.len {
+			if *self.evaluator.needs.try_index(i).unwrap() == function {
+				self.define(*self.evaluator.needs.try_index(i + 1).unwrap(), at);
+			}
+			i += 2;
+		}
+		self.evaluator.working.pop();
+		self.signed(function, at);
+	}
 	mut method& ahead(function: usize) {
 		self.request(function);
 		let paused = self.pause();
@@ -838,6 +873,9 @@ impl Lowering {
 			.try_index(self.evaluator.scopes.all.try_index(instance).unwrap().table)
 			.unwrap().list;
 		let apart = self.evaluator.types.all.try_index(ty).unwrap().subs != 0;
+		if !apart {
+			self.evaluator.bounds_met(ty, wanted, at);
+		}
 		for index in 0..self.evaluator.tree.count(list) {
 			let node = *self.evaluator.tree.nodes
 				.try_index(self.evaluator.tree.item(list, index))
@@ -1824,11 +1862,16 @@ impl Lowering {
 	}
 
 	mut method& function(id: usize) -> Routine {
+		self.lower_once(id)
+	}
+
+	mut method& lower_once(id: usize) -> Routine {
 		let marked = self.markers;
 		let declaration = *self.evaluator.tree.declarations
 			.try_index(self.evaluator.functions.try_index(id).unwrap().declaration)
 			.unwrap();
 		let signature = self.evaluator.signature(id);
+		self.await_definers(id, declaration.at);
 		if declaration.is_op {
 			self.fail(declaration.at, "a machine operation cannot be called this way");
 		}
@@ -1845,7 +1888,7 @@ impl Lowering {
 		self.trusted = declaration.trusted;
 		let open = signature.result == 0;
 		if open {
-			self.unsettled.push(id);
+			self.evaluator.working.push(id);
 		}
 		let incoming: usize = if open {
 			0
@@ -1910,7 +1953,7 @@ impl Lowering {
 		}
 		if open {
 			self.result = if self.result == 0 { value.ty } else { self.result };
-			self.unsettled.pop();
+			self.evaluator.working.pop();
 			self.decide(id, signature, declaration.at);
 		}
 		if self.markers != marked {
@@ -3568,6 +3611,12 @@ impl Lowering {
 				"expected `{self.show(want)}`, found `{self.show(found)}`: the two name different values, because the one named was replaced or declared again",
 			);
 		}
+		if self.show(want) == self.show(found) {
+			self.fail(
+				at,
+				"expected `{self.evaluator.contrast(want, found)}`, found `{self.evaluator.contrast(found, want)}`{self.since(found)}",
+			);
+		}
 		self.fail(at, "expected `{self.show(want)}`, found `{self.show(found)}`{self.since(found)}")
 	}
 
@@ -3618,8 +3667,8 @@ impl Lowering {
 		}
 		if self.result == 0 || self.unbound(value.ty) {
 			self.result = value.ty;
-		} else if self.unsettled.len != 0
-			&& *self.unsettled.last() == self.routine
+		} else if self.evaluator.working.len != 0
+			&& *self.evaluator.working.last() == self.routine
 			&& value.ty != self.result
 			&& !self.relaxed(value.ty, self.result)
 		{
@@ -7343,8 +7392,8 @@ impl Lowering {
 
 	method& unbound(ty: usize) -> bool {
 		self.is_never(self.result)
-			&& self.unsettled.len != 0
-			&& *self.unsettled.last() == self.routine
+			&& self.evaluator.working.len != 0
+			&& *self.evaluator.working.last() == self.routine
 	}
 
 	mut method& reused(capture: Capture, node: usize, at: usize) -> bool {

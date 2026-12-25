@@ -52,7 +52,7 @@ const BINARY = [
   ['%', PREC.multiplicative],
 ];
 
-const COMPOUND = ['+=', '-=', '*=', '/=', '%='];
+const COMPOUND = ['+=', '-=', '*=', '/=', '%=', '&=', '|=', '^=', '<<=', '>>='];
 
 /**
  * The compiler parses an expression in one of two modes: the full one, and a
@@ -257,6 +257,7 @@ module.exports = grammar({
     [$._operand, $.generic_expression],
     [$._bare_operand, $._bare_generic_expression],
     [$.struct_type, $._plain_struct_type],
+    [$._type_postfix, $._primary],
   ],
 
   rules: {
@@ -466,7 +467,17 @@ module.exports = grammar({
     ),
 
     // `type Out;` in a trait: each `impl` gives it with `type Out = ...;`.
-    _associated_type: ($) => seq('type', field('name', $.identifier), ';'),
+    // `type Work: Task;` bounds it as a type parameter is bounded.
+    _associated_type: ($) => seq(
+      'type',
+      field('name', $.identifier),
+      optional(seq(
+        ':',
+        field('bound', $._type_postfix),
+        repeat(seq('+', field('bound', $._type_postfix))),
+      )),
+      ';',
+    ),
 
     // ------------------------------------------------------------ generics
 

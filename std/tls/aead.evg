@@ -1,0 +1,41 @@
+use std::crypto::aes_gcm::AesGcm;
+use std::crypto::chacha20_poly1305::ChaCha20Poly1305;
+use std::crypto::key_schedule::expand_label;
+use std::crypto::sha256::Sha256;
+
+const AES_128_GCM_SHA256: u16 = 0x1301;
+const CHACHA20_POLY1305_SHA256: u16 = 0x1303;
+
+type Aead = pattern {
+	Gcm(AesGcm),
+	ChaCha(ChaCha20Poly1305),
+};
+
+impl Aead {
+	fn from_secret(suite: u16, secret: str) -> Self {
+		if suite == AES_128_GCM_SHA256 {
+			let key = expand_label<Sha256>(secret, "key", "", 16);
+			let bytes = key.as_str();
+			fact sized = bytes.len == 16;
+			return Self::Gcm(AesGcm::new(bytes));
+		}
+		let key = expand_label<Sha256>(secret, "key", "", 32);
+		let bytes = key.as_str();
+		fact sized = bytes.len == 32;
+		Self::ChaCha(ChaCha20Poly1305::new(bytes))
+	}
+
+	method& seal(nonce: str, extra: str, plain: str) -> String where nonce.len == 12 {
+		match self {
+			Gcm(cipher) => cipher.seal(nonce, extra, plain),
+			ChaCha(cipher) => cipher.seal(nonce, extra, plain),
+		}
+	}
+
+	method& open(nonce: str, extra: str, sealed: str) -> Option(String) where nonce.len == 12 {
+		match self {
+			Gcm(cipher) => cipher.open(nonce, extra, sealed),
+			ChaCha(cipher) => cipher.open(nonce, extra, sealed),
+		}
+	}
+}

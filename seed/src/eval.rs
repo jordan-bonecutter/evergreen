@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use crate::ast::{Arg, Binary, Block, Body, Expr, ExprKind, FnBody, FnDecl, Item, Piece, Stmt, StmtKind, Unary};
@@ -142,6 +142,8 @@ pub struct Eval {
     pub ops: Vec<OpInfo>,
     scopes: Vec<Scope>,
     modules: HashMap<PathBuf, ScopeId>,
+    files_of: HashMap<ScopeId, (PathBuf, Vec<String>, bool)>,
+    packages: HashMap<PathBuf, HashMap<String, ScopeId>>,
     interned: HashMap<Kind, TypeId>,
     fn_ids: HashMap<(usize, ScopeId), FnId>,
     memo: HashMap<(FnId, Vec<Value>), Value>,
@@ -181,6 +183,8 @@ impl Eval {
             ops: Vec::new(),
             scopes: Vec::new(),
             modules: HashMap::new(),
+            files_of: HashMap::new(),
+            packages: HashMap::new(),
             interned: HashMap::new(),
             fn_ids: HashMap::new(),
             memo: HashMap::new(),
@@ -198,8 +202,54 @@ impl Eval {
         self.files.push((path.display().to_string(), text));
         let items = parse(lex(file, &self.files[file as usize].1)?)?;
         let scope = self.scope(None, &items);
+        let declared = items.iter().filter(|item| !matches!(&***item, Item::Use { .. })).filter_map(|item| item.name().map(str::to_owned)).collect();
+        let program = items.iter().any(|item| matches!(&**item, Item::Fn(decl) if decl.name == "main"));
+        self.files_of.insert(scope, (path.clone(), declared, program));
         self.modules.insert(path, scope);
         Ok(scope)
+    }
+
+    pub fn package(&mut self, dir: &Path, span: Span) -> Res<()> {
+        if self.packages.contains_key(dir) {
+            return Ok(());
+        }
+        self.packages.insert(dir.to_owned(), HashMap::new());
+        let listed = if dir.as_os_str().is_empty() { Path::new(".") } else { dir };
+        let mut files: Vec<PathBuf> = match std::fs::read_dir(listed) {
+            Ok(entries) => entries.filter_map(|entry| entry.ok().map(|entry| dir.join(entry.file_name()))).filter(|path| path.extension().is_some_and(|ending| ending == "evg") && listed.join(path.file_name().unwrap_or_default()).is_file()).collect(),
+            Err(_) => Vec::new(),
+        };
+        files.sort();
+        let mut names: HashMap<String, ScopeId> = HashMap::new();
+        for file in files {
+            let Ok(scope) = self.load(file.clone(), span) else { continue };
+            let (_, declared, program) = &self.files_of[&scope];
+            if *program {
+                continue;
+            }
+            for name in declared.clone() {
+                if let Some(earlier) = names.get(&name) {
+                    let first = self.files_of[earlier].0.display().to_string();
+                    let here = Span { file: self.files.iter().position(|(path, _)| *path == file.display().to_string()).unwrap_or(0) as u32, at: 0 };
+                    return fail(here, format!("`{name}` is declared in {first} and again here; the files of a directory are one module, with one item of each name"));
+                }
+                names.insert(name, scope);
+            }
+        }
+        self.packages.insert(dir.to_owned(), names);
+        Ok(())
+    }
+
+    fn package_member(&mut self, dir: &Path, name: &str, besides: Option<ScopeId>, span: Span) -> Res<Option<Value>> {
+        self.package(dir, span)?;
+        match self.packages[dir].get(name).copied() {
+            Some(scope) if Some(scope) != besides && !self.is_method(scope, name) => self.member(scope, name, span),
+            _ => Ok(None),
+        }
+    }
+
+    pub fn home(&self, scope: ScopeId) -> Option<PathBuf> {
+        self.files_of.get(&scope).and_then(|(path, _, _)| path.parent().map(Path::to_owned))
     }
 
     fn scope(&mut self, parent: Option<ScopeId>, items: &[Rc<Item>]) -> ScopeId {
@@ -320,7 +370,10 @@ impl Eval {
     fn step(&mut self, value: Value, name: &str, span: Span) -> Res<Value> {
         let missing = || Fault::new(span, format!("there is no `{name}` here"));
         match value {
-            Value::Dir(dir) => self.enter(&dir, name, span)?.ok_or_else(missing),
+            Value::Dir(dir) => match self.enter(&dir, name, span)? {
+                Some(value) => Ok(value),
+                None => self.package_member(&dir, name, None, span)?.ok_or_else(missing),
+            },
             Value::Module(scope) => self.member(scope, name, span)?.ok_or_else(missing),
             Value::Type(id) => self.type_member(id, name, span)?.ok_or_else(|| Fault::new(span, format!("`{}` has no member `{name}`", self.show(id)))),
             Value::Fn(id) if self.bare(id) => {
@@ -345,13 +398,20 @@ impl Eval {
 
     pub fn lookup(&mut self, scope: ScopeId, name: &str, span: Span) -> Res<Value> {
         let mut at = Some(scope);
+        let mut file = scope;
         while let Some(id) = at {
             if !self.is_method(id, name) {
                 if let Some(value) = self.member(id, name, span)? {
                     return Ok(value);
                 }
             }
+            file = id;
             at = self.scopes[id as usize].parent;
+        }
+        if let Some(dir) = self.home(file) {
+            if let Some(value) = self.package_member(&dir, name, Some(file), span)? {
+                return Ok(value);
+            }
         }
         if let Some(value) = self.builtin(name) {
             return Ok(value);
@@ -961,7 +1021,7 @@ impl Eval {
             Builtin::RegisterOp => {
                 let mut op = OpInfo { emit: Value::Unit, operands: Vec::new(), result: None, clobbers: Vec::new() };
                 for argument in arguments {
-                    if argument.name.as_deref() == Some("fold") {
+                    if matches!(argument.name.as_deref(), Some("fold" | "corners")) {
                         continue;
                     }
                     let value = self.eval(&argument.value, scope)?;
