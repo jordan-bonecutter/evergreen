@@ -84,7 +84,8 @@ every instance or none.
 
 An `impl` header may end in `where`, and its members are then for the
 instances where the condition holds. The condition asks `needs_drop` or
-`writable`:
+`writable`, or says which type an associated type is (`where I::Item ==
+usize`):
 
 ```evg
 impl<T> Option<T> where needs_drop(T) {
@@ -154,6 +155,12 @@ What is proven for the body holds for every type, so the proofs are not
 repeated for `Vec<usize>`, `Vec<Token>` and the rest. They are repeated for a
 type that holds a `shared` pointer or is itself a union, and for a body that
 calls a bound's member, because those proofs do depend on the type.
+
+On a function, a struct or an `impl`, `where A::Item == B::Item` tells the
+body that the two are one type, and each application is refused where they are
+not. It may be joined with anything else the `where` says by `&&`, in any
+order: `where by != 0 && A::Item == usize`. Under `||`, `=>`, `<=>` or `!` it
+is an error.
 
 A member that only works for some types, such as `sum` or `sort`, is a
 `const` holding a function. It is checked for each type that uses it, and

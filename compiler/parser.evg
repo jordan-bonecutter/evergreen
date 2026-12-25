@@ -144,8 +144,15 @@ impl Parser {
             self.sources.fail(self.tree.nodes.try_index(named).unwrap().at, "`impl {name}` needs `type {name} = struct` above it in this file");
         }
         let fixed = self.fixed(&names, self.declared(items, name, false), self.declared(items, name, true), given, name);
+        let same = Vec(usize)::new();
         while self.eat("where") {
-            fixed.push(self.bare());
+            let rest = self.lifted(self.bare(), &names, &mut same);
+            if rest != NONE {
+                same.push(rest);
+            }
+        }
+        for i in 0..same.len {
+            fixed.push(*same.try_index(i).unwrap());
             fixed.push(self.tree.add(Node { kind: BOOLEAN, at: node.at, payload: Flag { value: true } }));
         }
         if fixed.len > 1 {
@@ -532,7 +539,10 @@ impl Parser {
         let value = self.defined();
         let same = Vec(usize)::new();
         while self.eat("where") {
-            same.push(self.bare());
+            let rest = self.lifted(self.bare(), &names, &mut same);
+            if rest != NONE {
+                same.push(rest);
+            }
         }
         self.expect(";");
         let declaration = self.template(name, &names, &bounds, &defaults, &same, value, "type", at);
@@ -1104,13 +1114,13 @@ impl Parser {
         while self.is("where") || self.is("ensures") {
             let promised = self.is("ensures");
             self.at += 1;
-            let condition = self.oriented(self.bare());
             if promised {
-                ensures.push(condition);
-            } else if self.equates(condition, &names) {
-                same.push(condition);
-            } else {
-                requires.push(condition);
+                ensures.push(self.oriented(self.bare()));
+                continue;
+            }
+            let rest = self.lifted(self.bare(), &names, &mut same);
+            if rest != NONE {
+                requires.push(rest);
             }
         }
         let trusted = self.eat("by");
@@ -1136,6 +1146,41 @@ impl Parser {
         self.template(name, &names, &bounds, &defaults, &same, made, "fn", at)
     }
 
+    mut method& lifted(condition: usize, names: &Vec(usize), same: &mut Vec(usize)) -> usize {
+        let equation = self.oriented(condition);
+        if self.equates(equation, names) {
+            same.push(equation);
+            return NONE;
+        }
+        let node = *self.tree.nodes.try_index(condition).unwrap();
+        if node.kind != BINARY || Binary::of(&node).operator != AND {
+            self.unconditional(condition, names);
+            return equation;
+        }
+        let left = self.lifted(Binary::of(&node).left, names, same);
+        let right = self.lifted(Binary::of(&node).right, names, same);
+        if left == NONE {
+            return right;
+        }
+        if right == NONE {
+            return left;
+        }
+        self.tree.joined(AND, left, right, node.at)
+    }
+
+    mut method& unconditional(condition: usize, names: &Vec(usize)) {
+        if self.equates(self.oriented(condition), names) {
+            self.sources.fail(self.tree.nodes.try_index(condition).unwrap().at, "two types said to be equal under `||`, `=>`, `<=>` or `!` tell the body nothing: a `where` says it alone or joined with `&&`");
+        }
+        let node = *self.tree.nodes.try_index(condition).unwrap();
+        if node.kind == UNARY && Unary::of(&node).operator == NOT {
+            self.unconditional(Unary::of(&node).operand, names);
+        } else if node.kind == BINARY && (Binary::of(&node).operator == AND || Binary::of(&node).operator == OR || Binary::of(&node).operator == IMPLIES || Binary::of(&node).operator == IFF) {
+            self.unconditional(Binary::of(&node).left, names);
+            self.unconditional(Binary::of(&node).right, names);
+        }
+    }
+
     mut method& oriented(condition: usize) -> usize {
         let node = *self.tree.nodes.try_index(condition).unwrap();
         if node.kind != BINARY || Binary::of(&node).operator != EQ || self.tree.nodes.try_index(Binary::of(&node).right).unwrap().kind != PATH || self.tree.nodes.try_index(Binary::of(&node).left).unwrap().kind == PATH {
@@ -1150,11 +1195,20 @@ impl Parser {
             return false;
         }
         let left = self.tree.nodes.try_index(Binary::of(node).left).unwrap();
-        if left.kind != PATH {
+        if left.kind != PATH || self.calls(Binary::of(node).right, "typeof") {
             return false;
         }
         let base = self.tree.nodes.try_index(Access::of(left).base).unwrap();
         self.names(Access::of(left).base, names) || (base.kind == NAME && Named::of(base).name == "Self" && self.names(Binary::of(node).right, names))
+    }
+
+    method& calls(node: usize, name: str) -> bool {
+        let found = self.tree.nodes.try_index(node).unwrap();
+        if found.kind != CALL {
+            return false;
+        }
+        let callee = self.tree.nodes.try_index(Call::of(found).callee).unwrap();
+        callee.kind == NAME && Named::of(callee).name == name
     }
 
     method& names(node: usize, names: &Vec(usize)) -> bool {

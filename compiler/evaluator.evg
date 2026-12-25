@@ -923,10 +923,10 @@ impl Evaluator {
             self.scopes.bind(outer, info.name, Value::of_type(ty));
             self.pending.push(Value::of_type(ty));
         }
-        let required = self.tree.declarations.try_index(declaration).unwrap().requires;
-        for i in 0..self.tree.count(required) {
-            self.equate(self.tree.item(required, i), outer);
-        }
+        let equal = Vec(usize)::new();
+        self.equations(self.tree.declarations.try_index(declaration).unwrap().requires, outer, &mut equal);
+        self.equations(fixed, outer, &mut equal);
+        self.equate(&equal, outer);
         self.canonical = true;
         let made = self.call(id, count, self.tree.declarations.try_index(declaration).unwrap().at);
         self.canonical = false;
@@ -941,6 +941,10 @@ impl Evaluator {
 
     mut method& dropless(condition: usize, scope: usize) -> bool {
         let node = *self.tree.nodes.try_index(condition).unwrap();
+        if node.kind == BINARY && Binary::of(&node).operator == AND {
+            let left = self.dropless(Binary::of(&node).left, scope);
+            return self.dropless(Binary::of(&node).right, scope) || left;
+        }
         if node.kind != UNARY || Unary::of(&node).operator != NOT {
             return false;
         }
@@ -966,30 +970,82 @@ impl Evaluator {
         Binary::of(node).operator == EQ && self.tree.nodes.try_index(Binary::of(node).left).unwrap().kind == PATH
     }
 
-    mut method& equate(condition: usize, scope: usize) {
-        if !self.equating(condition) {
+    mut method& equations(conditions: usize, scope: usize, found: &mut Vec(usize)) {
+        for i in 0..self.tree.count(conditions) {
+            let condition = self.tree.item(conditions, i);
+            if self.equation(condition, scope) {
+                found.push(condition);
+            }
+        }
+    }
+
+    mut method& equation(condition: usize, scope: usize) -> bool {
+        self.equating(condition) && self.eval(Binary::of(&self.tree.expect(condition, BINARY)).left, scope).is_type()
+    }
+
+    method& settling(fixed: usize) -> bool {
+        for i in 1..self.tree.count(fixed) {
+            if i % 2 == 1 && (self.tree.nodes.try_index(self.tree.item(fixed, i)).unwrap().kind == NAME || self.equating(self.tree.item(fixed, i))) {
+                return true;
+            }
+        }
+        false
+    }
+
+    mut method& equate(equations: &Vec(usize), scope: usize) {
+        for i in 0..equations.len {
+            let equation = self.tree.expect(equations[i], BINARY);
+            let from = self.type_at(Binary::of(&equation).left, scope);
+            let to = self.type_at(Binary::of(&equation).right, scope);
+            if !self.settles(from, scope) {
+                let given = from;
+                from = to;
+                to = given;
+            }
+            if from == to || !self.settles(from, scope) {
+                continue;
+            }
+            for j in 0..equations.len {
+                let other = self.tree.expect(equations[j], BINARY);
+                self.becomes(Binary::of(&other).left, from, to, scope);
+                self.becomes(Binary::of(&other).right, from, to, scope);
+            }
+        }
+    }
+
+    method& settles(ty: usize, scope: usize) -> bool {
+        let local = self.scopes.all.try_index(scope).unwrap().locals;
+        while local != 0 {
+            let known = self.scopes.locals.try_index(local).unwrap();
+            if known.value.kind == Value::TYPE && known.value.id() == ty {
+                return false;
+            }
+            local = known.next;
+        }
+        self.introduced(ty, scope)
+    }
+
+    method& introduced(ty: usize, scope: usize) -> bool {
+        let info = self.types.all.try_index(ty).unwrap();
+        info.abstract && (info.scope == scope || self.scopes.local(info.scope, "trait") != 0)
+    }
+
+    mut method& becomes(path: usize, from: usize, to: usize, scope: usize) {
+        let named = *self.tree.nodes.try_index(path).unwrap();
+        if named.kind != PATH || self.type_at(path, scope) != from {
             return;
         }
-        let node = *self.tree.nodes.try_index(condition).unwrap();
-        if node.kind != BINARY {
+        let base = self.eval(Access::of(&named).base, scope);
+        if base.kind != Value::TYPE || !self.introduced(base.id(), scope) {
             return;
         }
-        let left = *self.tree.nodes.try_index(Binary::of(&node).left).unwrap();
-        if left.kind != PATH {
-            return;
-        }
-        let base = self.eval(Access::of(&left).base, scope);
-        if base.kind != Value::TYPE || !self.types.all.try_index(base.id()).unwrap().abstract {
-            return;
-        }
-        let to = self.type_at(Binary::of(&node).right, scope);
         let claims = self.types.all.try_index(base.id()).unwrap().traits;
         for i in 0..self.tree.count(claims) {
             if self.tree.nodes.try_index(self.tree.item(claims, i)).unwrap().kind == UNARY {
                 continue;
             }
             let instance = self.instance(self.type_at(self.tree.item(claims, i), self.types.all.try_index(base.id()).unwrap().scope), base.id());
-            let index = self.scopes.tables.try_index(self.scopes.all.try_index(instance).unwrap().table).unwrap().names.get(&Access::of(&left).name);
+            let index = self.scopes.tables.try_index(self.scopes.all.try_index(instance).unwrap().table).unwrap().names.get(&Access::of(&named).name);
             if index.is_some() {
                 *self.scopes.slots.try_index(self.scopes.all.try_index(instance).unwrap().slots + *index.unwrap()).unwrap() = Slot { state: Slot::DONE, value: Value::of_type(to) };
             }
@@ -3025,7 +3081,7 @@ impl Evaluator {
         let mark = self.scopes.locals.len;
         let scope = self.scopes.open(outer, 0);
         self.scopes.bind(scope, "Self", Value::of_type(id));
-        let given = self.eval(condition, scope);
+        let given = if self.equation(condition, scope) { Value::boolean(self.met(condition, scope)) } else { self.eval(condition, scope) };
         self.scopes.close(scope, mark);
         given.kind == Value::BOOLEAN && given.truth()
     }
