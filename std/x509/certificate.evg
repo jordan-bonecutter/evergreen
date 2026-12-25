@@ -1,0 +1,308 @@
+use std::result::Result;
+use std::x509::algorithm::Algorithm;
+use std::x509::algorithm::is;
+use std::x509::der::BIT_STRING;
+use std::x509::der::BOOLEAN;
+use std::x509::der::DEPTH;
+use std::x509::der::Der;
+use std::x509::der::INTEGER;
+use std::x509::der::OBJECT;
+use std::x509::der::OCTET_STRING;
+use std::x509::der::SEQUENCE;
+use std::x509::der::SET;
+use std::x509::der::structure;
+use std::x509::public_key::PublicKey;
+use std::x509::public_key::bits;
+use std::x509::validity::Validity;
+use std::x509::x509_error::X509Error;
+use std::x509::x509_error::reject;
+
+const COMMON_NAME = "550403";
+const BASIC_CONSTRAINTS = "551d13";
+const KEY_USAGE = "551d0f";
+const EXTENDED_KEY_USAGE = "551d25";
+const ALT_NAMES = "551d11";
+const SERVER_AUTH = "2b06010505070301";
+const ANY_PURPOSE = "551d2500";
+const DNS_NAME: u8 = 0x82;
+
+type Certificate = struct {
+	der: String;
+	signed: String;
+	algorithm: Option(Algorithm);
+	signature: String;
+	issuer: String;
+	subject: String;
+	validity: Validity;
+	key: PublicKey;
+	alt_names: Option(Vec<String>);
+	common_name: Option(String);
+	authority: bool;
+	path_length: Option(usize);
+	signs_certificates: bool;
+	for_servers: bool;
+};
+
+fn owned(text: str) -> String {
+	let copy = String::new();
+	copy.push_str(text);
+	copy
+}
+
+fn common_name(name: str) -> Option(Option(String)) {
+	let found: Option(String) = Option(String)::None();
+	let names = Der::new(name);
+	while !names.done() {
+		let set = names.expect(SET);
+		if set.is_none() {
+			return Option(Option(String))::None();
+		}
+		let pairs = Der::new(set.unwrap());
+		while !pairs.done() {
+			let pair = pairs.expect(SEQUENCE);
+			if pair.is_none() {
+				return Option(Option(String))::None();
+			}
+			let inside = Der::new(pair.unwrap());
+			let kind = inside.expect(OBJECT);
+			let value = inside.next();
+			if kind.is_none() || value.is_none() || !inside.done() {
+				return Option(Option(String))::None();
+			}
+			let tag = value.unwrap().tag;
+			if is(kind.unwrap(), COMMON_NAME) && (tag == 0x0c || tag == 0x13 || tag == 0x16) {
+				found = Option(String)::Some(owned(value.unwrap().content));
+			}
+		}
+	}
+	Option(Option(String))::Some(found)
+}
+
+fn truth(content: str) -> bool {
+	content.len == 1 && content.data[0] == 0xff
+}
+
+fn small_number(content: str) -> Option(usize) {
+	if content.len == 0 || content.len > 2 || content.data[0] & 0x80 != 0 {
+		return Option(usize)::None();
+	}
+	let value: usize = 0;
+	for at in 0..content.len {
+		value = (value << 8) | content.data[at].into_usize();
+	}
+	Option(usize)::Some(value)
+}
+
+impl Certificate {
+	fn parse(bytes: str) -> Result<Certificate, X509Error> {
+		let shape = structure(bytes, DEPTH);
+		if shape.is_some() {
+			return Result<Certificate, X509Error>::Err(shape.unwrap());
+		}
+		let outer = Der::new(bytes);
+		let whole = outer.expect(SEQUENCE);
+		if whole.is_none() || !outer.done() {
+			return reject<Certificate>(X509Error::MALFORMED);
+		}
+		let parts = Der::new(whole.unwrap());
+		let signed = parts.next();
+		let outer_algorithm = parts.expect(SEQUENCE);
+		let signature_bits = parts.expect(BIT_STRING);
+		if signed.is_none()
+			|| signed.unwrap().tag != SEQUENCE
+			|| outer_algorithm.is_none()
+			|| signature_bits.is_none()
+			|| !parts.done()
+		{
+			return reject<Certificate>(X509Error::MALFORMED);
+		}
+		let signature = bits(signature_bits.unwrap());
+		if signature.is_none() {
+			return reject<Certificate>(X509Error::MALFORMED);
+		}
+		let fields = Der::new(signed.unwrap().content);
+		let version: usize = 0;
+		let explicit = fields.optional(0xa0);
+		if explicit.is_none() {
+			return reject<Certificate>(X509Error::MALFORMED);
+		}
+		if explicit.unwrap().is_some() {
+			let inner = Der::new(explicit.unwrap().unwrap());
+			let number = inner.expect(INTEGER);
+			if number.is_none() || !inner.done() || small_number(number.unwrap()).is_none() {
+				return reject<Certificate>(X509Error::MALFORMED);
+			}
+			version = small_number(number.unwrap()).unwrap();
+		}
+		let serial = fields.expect(INTEGER);
+		let inner_algorithm = fields.expect(SEQUENCE);
+		let issuer = fields.next();
+		let validity = fields.expect(SEQUENCE);
+		let subject = fields.next();
+		let info = fields.expect(SEQUENCE);
+		if version > 2
+			|| serial.is_none()
+			|| inner_algorithm.is_none()
+			|| issuer.is_none()
+			|| issuer.unwrap().tag != SEQUENCE
+			|| validity.is_none()
+			|| subject.is_none()
+			|| subject.unwrap().tag != SEQUENCE
+			|| info.is_none()
+		{
+			return reject<Certificate>(X509Error::MALFORMED);
+		}
+		if inner_algorithm.unwrap() != outer_algorithm.unwrap() {
+			return reject<Certificate>(X509Error::MALFORMED);
+		}
+		let algorithm = Algorithm::read(outer_algorithm.unwrap());
+		let key = PublicKey::read(info.unwrap());
+		let times = Validity::read(validity.unwrap());
+		let named = common_name(subject.unwrap().content);
+		if key.is_none() || times.is_none() || named.is_none() {
+			return reject<Certificate>(X509Error::MALFORMED);
+		}
+		let certificate = Self {
+			der: owned(bytes),
+			signed: owned(signed.unwrap().whole),
+			algorithm: algorithm,
+			signature: owned(signature.unwrap()),
+			issuer: owned(issuer.unwrap().whole),
+			subject: owned(subject.unwrap().whole),
+			validity: times.unwrap(),
+			key: key.unwrap(),
+			alt_names: Option(Vec<String>)::None(),
+			common_name: named.unwrap(),
+			authority: false,
+			path_length: Option(usize)::None(),
+			signs_certificates: true,
+			for_servers: true,
+		};
+		let unique = fields.optional(0x81);
+		let subject_unique = fields.optional(0x82);
+		let extensions = fields.optional(0xa3);
+		if unique.is_none() || subject_unique.is_none() || extensions.is_none() || !fields.done() {
+			return reject<Certificate>(X509Error::MALFORMED);
+		}
+		if extensions.unwrap().is_some() {
+			let read = certificate.read_extensions(extensions.unwrap().unwrap());
+			if read.is_some() {
+				return Result<Certificate, X509Error>::Err(read.unwrap());
+			}
+		}
+		Result<Certificate, X509Error>::Ok(certificate)
+	}
+
+	mut method& read_extensions(content: str) -> Option(X509Error) {
+		let outer = Der::new(content);
+		let list = outer.expect(SEQUENCE);
+		if list.is_none() || !outer.done() {
+			return Option(X509Error)::Some(X509Error { kind: X509Error::MALFORMED });
+		}
+		let seen = Vec<String>::new();
+		let entries = Der::new(list.unwrap());
+		while !entries.done() {
+			let entry = entries.expect(SEQUENCE);
+			if entry.is_none() {
+				return Option(X509Error)::Some(X509Error { kind: X509Error::MALFORMED });
+			}
+			let fields = Der::new(entry.unwrap());
+			let name = fields.expect(OBJECT);
+			let flag = fields.optional(BOOLEAN);
+			let value = fields.expect(OCTET_STRING);
+			if name.is_none() || flag.is_none() || value.is_none() || !fields.done() {
+				return Option(X509Error)::Some(X509Error { kind: X509Error::MALFORMED });
+			}
+			let oid = name.unwrap();
+			for at in 0..seen.len {
+				if seen[at].as_str() == oid {
+					return Option(X509Error)::Some(X509Error { kind: X509Error::MALFORMED });
+				}
+			}
+			seen.push(owned(oid));
+			let critical = flag.unwrap().is_some() && truth(flag.unwrap().unwrap());
+			let understood = self.read_extension(oid, value.unwrap());
+			if understood.is_none() {
+				return Option(X509Error)::Some(X509Error { kind: X509Error::MALFORMED });
+			}
+			if critical && !understood.unwrap() {
+				return Option(X509Error)::Some(X509Error { kind: X509Error::UNKNOWN_CRITICAL });
+			}
+		}
+		Option(X509Error)::None()
+	}
+
+	mut method& read_extension(oid: str, value: str) -> Option(bool) {
+		let der = Der::new(value);
+		if is(oid, BASIC_CONSTRAINTS) {
+			let body = der.expect(SEQUENCE);
+			if body.is_none() || !der.done() {
+				return Option(bool)::None();
+			}
+			let fields = Der::new(body.unwrap());
+			let flag = fields.optional(BOOLEAN);
+			let length = fields.optional(INTEGER);
+			if flag.is_none() || length.is_none() || !fields.done() {
+				return Option(bool)::None();
+			}
+			if flag.unwrap().is_some() {
+				self.authority = truth(flag.unwrap().unwrap());
+			}
+			if length.unwrap().is_some() {
+				let number = small_number(length.unwrap().unwrap());
+				if number.is_none() {
+					return Option(bool)::None();
+				}
+				self.path_length = number;
+			}
+			return Option(bool)::Some(true);
+		}
+		if is(oid, KEY_USAGE) {
+			let body = der.expect(BIT_STRING);
+			if body.is_none() || !der.done() || body.unwrap().len < 2 {
+				return Option(bool)::None();
+			}
+			self.signs_certificates = body.unwrap().data[1] & 0x04 != 0;
+			return Option(bool)::Some(true);
+		}
+		if is(oid, EXTENDED_KEY_USAGE) {
+			let body = der.expect(SEQUENCE);
+			if body.is_none() || !der.done() {
+				return Option(bool)::None();
+			}
+			let purposes = Der::new(body.unwrap());
+			let servers = false;
+			while !purposes.done() {
+				let purpose = purposes.expect(OBJECT);
+				if purpose.is_none() {
+					return Option(bool)::None();
+				}
+				servers = servers
+					|| is(purpose.unwrap(), SERVER_AUTH)
+					|| is(purpose.unwrap(), ANY_PURPOSE);
+			}
+			self.for_servers = servers;
+			return Option(bool)::Some(true);
+		}
+		if is(oid, ALT_NAMES) {
+			let body = der.expect(SEQUENCE);
+			if body.is_none() || !der.done() {
+				return Option(bool)::None();
+			}
+			let names = Vec<String>::new();
+			let general = Der::new(body.unwrap());
+			while !general.done() {
+				let name = general.next();
+				if name.is_none() {
+					return Option(bool)::None();
+				}
+				if name.unwrap().tag == DNS_NAME {
+					names.push(owned(name.unwrap().content));
+				}
+			}
+			self.alt_names = Option(Vec<String>)::Some(names);
+			return Option(bool)::Some(true);
+		}
+		Option(bool)::Some(false)
+	}
+}

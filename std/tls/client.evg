@@ -1,0 +1,539 @@
+use std::crypto::digest::Digest;
+use std::crypto::x25519::x25519;
+use std::tls::aead::AES_128_GCM_SHA256;
+use std::io_error::IoError;
+use std::random::fill_random;
+use std::read::Read;
+use std::result::Result;
+use std::time::timestamp::Timestamp;
+use std::tls::client_hello::ClientHello;
+use std::tls::cursor::Cursor;
+use std::tls::key_schedule::KeySchedule;
+use std::tls::key_schedule::finished;
+use std::tls::message::Message;
+use std::tls::protection::Protection;
+use std::tls::record::ALERT;
+use std::tls::record::APPLICATION_DATA;
+use std::tls::record::HANDSHAKE;
+use std::tls::record::PLAIN_MOST;
+use std::tls::records::Records;
+use std::tls::server_answer::ServerAnswer;
+use std::tls::server_hello::ServerHello;
+use std::tls::tls_error::TlsError;
+use std::tls::tls_error::refuse;
+use std::tls::transcript::Transcript;
+use std::write::Write;
+use std::x509::algorithm::Algorithm;
+use std::x509::certificate::Certificate;
+use std::x509::chain::verify_chain;
+use std::x509::roots::Roots;
+
+const PROTOCOL_ERROR = 71;
+const CERTIFICATES_MOST = 16;
+const CONTEXT = "                                                                TLS 1.3, server CertificateVerify";
+
+type Client<S: Read + Write> = struct {
+	records: Records<S>;
+	plain: String;
+	taken: usize;
+	closed: bool;
+	failure: Option(TlsError);
+};
+
+fn same(a: str, b: str) -> bool {
+	if a.len != b.len {
+		return false;
+	}
+	let difference: u8 = 0;
+	for at in 0..a.len {
+		difference = difference | (a.data[at] ^ b.data[at]);
+	}
+	difference == 0
+}
+
+fn header(kind: u8, length: usize) -> String {
+	let bytes = String::new();
+	bytes.push(kind);
+	bytes.push((length >> 16).into_u8_trunc());
+	bytes.push((length >> 8).into_u8_trunc());
+	bytes.push(length.into_u8_trunc());
+	bytes
+}
+
+fn offered(hello: str) -> Vec<usize> {
+	let kinds = Vec<usize>::new();
+	let cursor = Cursor::new(hello);
+	let header = cursor.take(38);
+	let session = cursor.vector(1);
+	let suites = cursor.vector(2);
+	let compression = cursor.vector(1);
+	let listed = cursor.vector(2);
+	if header.is_none()
+		|| session.is_none()
+		|| suites.is_none()
+		|| compression.is_none()
+		|| listed.is_none()
+	{
+		return kinds;
+	}
+	let entries = Cursor::new(listed.unwrap());
+	while !entries.done() {
+		let kind = entries.number(2);
+		let data = entries.vector(2);
+		if kind.is_none() || data.is_none() {
+			return kinds;
+		}
+		kinds.push(kind.unwrap());
+	}
+	kinds
+}
+
+fn extensions_offered(body: str, hello: str) -> Result<(), TlsError> {
+	let asked = offered(hello);
+	let cursor = Cursor::new(body);
+	let listed = cursor.vector(2);
+	if listed.is_none() || !cursor.done() {
+		return refuse<()>(TlsError::MALFORMED);
+	}
+	let entries = Cursor::new(listed.unwrap());
+	while !entries.done() {
+		let kind = entries.number(2);
+		let data = entries.vector(2);
+		if kind.is_none() || data.is_none() {
+			return refuse<()>(TlsError::MALFORMED);
+		}
+		let code = kind.unwrap();
+		let known = false;
+		for at in 0..asked.len {
+			known = known || asked[at] == code;
+		}
+		if !known || code == 13 || code == 41 || code == 43 || code == 44 || code == 51 {
+			return refuse<()>(TlsError::UNKNOWN_EXTENSION);
+		}
+		if code == 0 && data.unwrap().len != 0 {
+			return refuse<()>(TlsError::MALFORMED);
+		}
+	}
+	Result<(), TlsError>::Ok(())
+}
+
+fn certificates(body: str) -> Result<Vec<Certificate>, TlsError> {
+	let cursor = Cursor::new(body);
+	let context = cursor.vector(1);
+	let listed = cursor.vector(3);
+	if context.is_none() || listed.is_none() || !cursor.done() || context.unwrap().len != 0 {
+		return refuse<Vec<Certificate>>(TlsError::MALFORMED);
+	}
+	let found = Vec<Certificate>::new();
+	let entries = Cursor::new(listed.unwrap());
+	while !entries.done() {
+		let data = entries.vector(3);
+		let extensions = entries.vector(2);
+		if data.is_none() || extensions.is_none() {
+			return refuse<Vec<Certificate>>(TlsError::MALFORMED);
+		}
+		if found.len == CERTIFICATES_MOST {
+			return refuse<Vec<Certificate>>(TlsError::TOO_LONG);
+		}
+		let parsed = Certificate::parse(data.unwrap());
+		if parsed is Err {
+			return Result<Vec<Certificate>, TlsError>::Err(TlsError::certificate(parsed.error()));
+		}
+		found.push(parsed.unwrap());
+	}
+	if found.len == 0 {
+		return refuse<Vec<Certificate>>(TlsError::NO_CERTIFICATE);
+	}
+	Result<Vec<Certificate>, TlsError>::Ok(found)
+}
+
+fn signature_holds(leaf: &Certificate, body: str, transcript: &Digest) -> Result<(), TlsError> {
+	let cursor = Cursor::new(body);
+	let scheme = cursor.number(2);
+	let signature = cursor.vector(2);
+	if scheme.is_none() || signature.is_none() || !cursor.done() {
+		return refuse<()>(TlsError::MALFORMED);
+	}
+	let algorithm = Algorithm::of_scheme(scheme.unwrap());
+	if algorithm.is_none() {
+		return refuse<()>(TlsError::BAD_PARAMETER);
+	}
+	let content = String::new();
+	content.push_str(CONTEXT);
+	content.push(0);
+	content.push_str(transcript.as_str());
+	if !leaf.key.verify(algorithm.unwrap(), content.as_str(), signature.unwrap()) {
+		return refuse<()>(TlsError::BAD_SIGNATURE);
+	}
+	Result<(), TlsError>::Ok(())
+}
+
+fn expect<S: Read + Write>(records: &mut Records<S>, kind: u8) -> Result<Message, TlsError> {
+	let next = records.message();
+	if next is Err {
+		return next;
+	}
+	if next.get().kind != kind {
+		return refuse<Message>(TlsError::UNEXPECTED);
+	}
+	next
+}
+
+impl<S> Client<S> {
+	fn over(stream: S, host: str, roots: &Roots) -> Result<Client<S>, TlsError> {
+		let random: array(u8, 32) = [0; 32];
+		let secret: array(u8, 32) = [0; 32];
+		if !fill_random(&mut random[0..32], 32) || !fill_random(&mut secret[0..32], 32) {
+			return refuse<Client<S>>(TlsError::NO_RANDOMNESS);
+		}
+		Self::handshake(
+			stream,
+			ClientHello::new(host, random, secret, ""),
+			host,
+			roots,
+			Timestamp::now(),
+		)
+	}
+
+	fn handshake(
+		stream: S,
+		hello: ClientHello,
+		host: str,
+		roots: &Roots,
+		now: Timestamp,
+	) -> Result<Client<S>, TlsError> {
+		let records = Records<S>::new(stream);
+		let done = Self::exchange(&mut records, hello, host, roots, now);
+		if done is Err {
+			return records.fail<Client<S>>(done.error());
+		}
+		Result<Client<S>, TlsError>::Ok(Self {
+			records: records,
+			plain: String::new(),
+			taken: 0,
+			closed: false,
+			failure: Option(TlsError)::None(),
+		})
+	}
+
+	fn exchange(
+		records: &mut Records<S>,
+		hello: ClientHello,
+		host: str,
+		roots: &Roots,
+		now: Timestamp,
+	) -> Result<(), TlsError> {
+		let transcript = Transcript::new();
+		let sent = records.send(HANDSHAKE, hello.message.as_str());
+		if sent is Err {
+			return sent;
+		}
+		transcript.add(hello.message.as_str());
+		let first = expect(records, 2);
+		if first is Err {
+			return Result<(), TlsError>::Err(first.error());
+		}
+		let reply = first.unwrap();
+		let answer = ServerAnswer::read(reply.body());
+		if answer is Err {
+			return Result<(), TlsError>::Err(answer.error());
+		}
+		let read = answer.unwrap();
+		let server: ServerHello;
+		if read is Retry {
+			let retry = read as Retry;
+			transcript.restart_for_retry();
+			transcript.add(reply.bytes.as_str());
+			let again = hello.retried(retry.cookie.as_str());
+			let resent = records.send(HANDSHAKE, again.message.as_str());
+			if resent is Err {
+				return resent;
+			}
+			transcript.add(again.message.as_str());
+			let second = expect(records, 2);
+			if second is Err {
+				return Result<(), TlsError>::Err(second.error());
+			}
+			let answered = second.unwrap();
+			let second_answer = ServerAnswer::read(answered.body());
+			if second_answer is Err {
+				return Result<(), TlsError>::Err(second_answer.error());
+			}
+			let hello_again = second_answer.unwrap();
+			if !(hello_again is Hello) {
+				return refuse<()>(TlsError::UNEXPECTED);
+			}
+			server = hello_again as Hello;
+			if server.suite != retry.suite {
+				return refuse<()>(TlsError::BAD_PARAMETER);
+			}
+			transcript.add(answered.bytes.as_str());
+		} else {
+			server = read as Hello;
+			transcript.add(reply.bytes.as_str());
+		}
+		if !records.between_messages() {
+			return refuse<()>(TlsError::UNEXPECTED);
+		}
+		let shared = x25519(
+			str { data: &hello.secret[0..32], len: 32 },
+			str { data: &server.share[0..32], len: 32 },
+		);
+		let any: u8 = 0;
+		for at in 0..32 {
+			any = any | shared[at];
+		}
+		if any == 0 {
+			return refuse<()>(TlsError::BAD_PARAMETER);
+		}
+		let schedule = KeySchedule::handshake(str { data: &shared[0..32], len: 32 });
+		let at_hello = transcript.current();
+		let client_traffic = schedule.derive("c hs traffic", &at_hello);
+		let server_traffic = schedule.derive("s hs traffic", &at_hello);
+		records.incoming = Option(Protection)::Some(Protection::new(server.suite, server_traffic));
+		let encrypted = expect(records, 8);
+		if encrypted is Err {
+			return Result<(), TlsError>::Err(encrypted.error());
+		}
+		let extensions = encrypted.unwrap();
+		let offered = extensions_offered(extensions.body(), hello.message.as_str());
+		if offered is Err {
+			return offered;
+		}
+		transcript.add(extensions.bytes.as_str());
+		let next = records.message();
+		if next is Err {
+			return Result<(), TlsError>::Err(next.error());
+		}
+		let message = next.unwrap();
+		let request: Option(String) = Option(String)::None();
+		if message.kind == 13 {
+			let cursor = Cursor::new(message.body());
+			let context = cursor.vector(1);
+			if context.is_none() {
+				return refuse<()>(TlsError::MALFORMED);
+			}
+			let kept = String::new();
+			kept.push_str(context.unwrap());
+			request = Option(String)::Some(kept);
+			transcript.add(message.bytes.as_str());
+			next = records.message();
+			if next is Err {
+				return Result<(), TlsError>::Err(next.error());
+			}
+			message = next.unwrap();
+		}
+		if message.kind != 11 {
+			return refuse<()>(TlsError::UNEXPECTED);
+		}
+		let chain = certificates(message.body());
+		if chain is Err {
+			return Result<(), TlsError>::Err(chain.error());
+		}
+		let presented = chain.unwrap();
+		let trusted = verify_chain(&presented, roots, host, now);
+		if trusted is Err {
+			return Result<(), TlsError>::Err(TlsError::certificate(trusted.error()));
+		}
+		transcript.add(message.bytes.as_str());
+		let at_certificate = transcript.current();
+		let verify = expect(records, 15);
+		if verify is Err {
+			return Result<(), TlsError>::Err(verify.error());
+		}
+		let proof = verify.unwrap();
+		let leaf = presented.try_index(0);
+		if leaf.is_none() {
+			return refuse<()>(TlsError::NO_CERTIFICATE);
+		}
+		let holds = signature_holds(leaf.unwrap(), proof.body(), &at_certificate);
+		if holds is Err {
+			return holds;
+		}
+		transcript.add(proof.bytes.as_str());
+		let at_verify = transcript.current();
+		let server_finished = expect(records, 20);
+		if server_finished is Err {
+			return Result<(), TlsError>::Err(server_finished.error());
+		}
+		let finish = server_finished.unwrap();
+		if !same(finish.body(), finished(&server_traffic, &at_verify).as_str()) {
+			return refuse<()>(TlsError::BAD_FINISHED);
+		}
+		transcript.add(finish.bytes.as_str());
+		if !records.between_messages() {
+			return refuse<()>(TlsError::UNEXPECTED);
+		}
+		let at_finished = transcript.current();
+		let master = schedule.master();
+		records.incoming = Option(Protection)::Some(
+			Protection::new(server.suite, master.derive("s ap traffic", &at_finished))
+		);
+		records.outgoing = Option(Protection)::Some(Protection::new(server.suite, client_traffic));
+		if request is Some {
+			let context = request.get().as_str();
+			let empty = header(11, context.len + 4);
+			empty.push(context.len.into_u8_trunc());
+			empty.push_str(context);
+			empty.push(0);
+			empty.push(0);
+			empty.push(0);
+			let answered = records.send(HANDSHAKE, empty.as_str());
+			if answered is Err {
+				return answered;
+			}
+			transcript.add(empty.as_str());
+		}
+		let verify_data = finished(&client_traffic, &transcript.current());
+		let ours = header(20, verify_data.len);
+		ours.push_str(verify_data.as_str());
+		let sent_finished = records.send(HANDSHAKE, ours.as_str());
+		if sent_finished is Err {
+			return sent_finished;
+		}
+		records.outgoing = Option(Protection)::Some(
+			Protection::new(server.suite, master.derive("c ap traffic", &at_finished))
+		);
+		Result<(), TlsError>::Ok(())
+	}
+
+	mut method& fill() -> Result<bool, TlsError> {
+		while true {
+			let next = self.records.record();
+			if next is Err {
+				return Result<bool, TlsError>::Err(next.error());
+			}
+			let record = next.unwrap();
+			if record.kind == APPLICATION_DATA {
+				if record.body.len() != 0 {
+					self.plain = record.body;
+					self.taken = 0;
+					return Result<bool, TlsError>::Ok(true);
+				}
+			} else if record.kind == ALERT {
+				let body = record.body.as_str();
+				if body.len == 2 && body.data[1] == 0 {
+					self.closed = true;
+					return Result<bool, TlsError>::Ok(false);
+				}
+				return Result<bool, TlsError>::Err(
+					TlsError::alerted(if body.len == 2 { body.data[1] } else { 0 })
+				);
+			} else if record.kind == HANDSHAKE && record.body.len() != 0 {
+				self.records.messages.push_str(record.body.as_str());
+				let handled = self.after_handshake();
+				if handled is Err {
+					return Result<bool, TlsError>::Err(handled.error());
+				}
+			} else {
+				return refuse<bool>(TlsError::UNEXPECTED);
+			}
+		}
+		abort("a loop that never ends was left")
+	}
+
+	mut method& after_handshake() -> Result<(), TlsError> {
+		let taken = self.records.take_message();
+		while taken is Some {
+			let message = taken.unwrap();
+			if message is Err {
+				return Result<(), TlsError>::Err(message.error());
+			}
+			let whole = message.unwrap();
+			if whole.kind == 24 {
+				let body = whole.body();
+				if body.len != 1 || body.data[0] > 1 || !self.records.between_messages() {
+					return refuse<()>(TlsError::MALFORMED);
+				}
+				if self.records.incoming is Some {
+					self.records.incoming = Option(Protection)::Some(
+						self.records.incoming.get().updated()
+					);
+				}
+				if body.data[0] == 1 {
+					let update: array(u8, 5) = [24, 0, 0, 1, 0];
+					let sent = self.records.send(HANDSHAKE, str { data: &update[0..5], len: 5 });
+					if sent is Err {
+						return sent;
+					}
+					if self.records.outgoing is Some {
+						self.records.outgoing = Option(Protection)::Some(
+							self.records.outgoing.get().updated()
+						);
+					}
+				}
+			} else if whole.kind != 4 {
+				return refuse<()>(TlsError::UNEXPECTED);
+			}
+			taken = self.records.take_message();
+		}
+		Result<(), TlsError>::Ok(())
+	}
+
+	mut method& failed(error: TlsError) -> Result<usize, IoError> {
+		let sent = self.records.fail<()>(error);
+		self.failure = Option(TlsError)::Some(error);
+		Result<usize, IoError>::Err(IoError { code: PROTOCOL_ERROR })
+	}
+
+	method& suite() -> str {
+		if self.records.incoming is Some
+			&& self.records.incoming.get().suite == AES_128_GCM_SHA256
+		{
+			return "TLS_AES_128_GCM_SHA256";
+		}
+		"TLS_CHACHA20_POLY1305_SHA256"
+	}
+
+	mut method& close() -> Result<(), TlsError> {
+		if self.failure.is_some() {
+			return refuse<()>(TlsError::FAILED_BEFORE);
+		}
+		let body: array(u8, 2) = [1, 0];
+		self.records.send(ALERT, str { data: &body[0..2], len: 2 })
+	}
+}
+
+impl<S> Read for Client<S> {
+	mut method& read(
+		into: &mut array_head(u8, n: ideal room),
+		room: usize,
+	) -> Result<usize, IoError> {
+		if self.failure.is_some() {
+			return Result<usize, IoError>::Err(IoError { code: PROTOCOL_ERROR });
+		}
+		if self.taken >= self.plain.len() {
+			if self.closed {
+				return Result<usize, IoError>::Ok(0);
+			}
+			let more = self.fill();
+			if more is Err {
+				return self.failed(more.error());
+			}
+			if !more.unwrap() {
+				return Result<usize, IoError>::Ok(0);
+			}
+		}
+		let rest = self.plain.as_str().try_after(self.taken).or("");
+		let count = rest.len.min(room);
+		for at in 0..count {
+			into[at] = rest.data[at];
+		}
+		self.taken += count;
+		Result<usize, IoError>::Ok(count)
+	}
+}
+
+impl<S> Write for Client<S> {
+	mut method& write(bytes: str) -> Result<usize, IoError> {
+		if self.failure.is_some() {
+			return Result<usize, IoError>::Err(IoError { code: PROTOCOL_ERROR });
+		}
+		let piece = bytes.slice(0, bytes.len.min(PLAIN_MOST));
+		let sent = self.records.send(APPLICATION_DATA, piece);
+		if sent is Err {
+			return self.failed(sent.error());
+		}
+		Result<usize, IoError>::Ok(piece.len)
+	}
+}

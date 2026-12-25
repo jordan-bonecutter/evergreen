@@ -6,7 +6,7 @@ EVG=${EVG:-build/stage2}
 WIDE='/std/jpeg/(colour32|packing|ycc32)\.evg$'
 JNI='/std/jni/(arguments|arrival|attachment|doors|env|field|frame|global|local|method|returned|value|vm)\.evg$'
 ACTIVITY='/platforms/android/[a-z_]+\.evg$'
-LINUX='/std/(net|async|http)/|/std/mapped_memory\.evg$|/std/web/serve\.evg$'
+LINUX='/std/(net|async|http)/|/std/tls/connect\.evg$|/std/mapped_memory\.evg$|/std/web/serve\.evg$'
 STATIC='/std/sync/|/std/thread\.evg$'
 WEB='/std/(ui|html)/|/std/(fetch|event_field)\.evg$'
 OBJC='/std/objc/'
@@ -33,7 +33,7 @@ library aarch64 android/aarch64 "$WEB|$JNI|$ACTIVITY|$WIDE|$STATIC|$OBJC"
 library aarch64/shared android/aarch64/shared/native_activity "$WEB|$WIDE|$STATIC|$OBJC"
 library x86_64/shared android/x86_64/shared/native_activity "$WEB|$WIDE|$STATIC|$OBJC"
 library wasm32 wasm32-wasi "$WEB|$JNI|$LINUX|$WIDE|$STATIC|$OBJC"
-library wasm32 wasm32-web "/std/(env|fs)\.evg$|/std/ui/(android|ios)/|$JNI|$LINUX|$WIDE|$STATIC|$OBJC"
+library wasm32 wasm32-web "/std/(env|fs)\.evg$|/std/x509/system_roots\.evg$|/std/ui/(android|ios)/|$JNI|$LINUX|$WIDE|$STATIC|$OBJC"
 library aarch64/shared ios/aarch64 "$WEB|$JNI|$LINUX|$WIDE|$STATIC"
 root=build/untyped
 rm -rf "$root"

@@ -1,0 +1,85 @@
+use std::crypto::hex::decode;
+use std::x509::der::Der;
+use std::x509::der::OBJECT;
+
+const PSS_SHA256 = "3034a00f300d06096086480165030402010500a11c301a06092a864886f70d010108300d06096086480165030402010500a203020120";
+const PSS_SHA384 = "3034a00f300d06096086480165030402020500a11c301a06092a864886f70d010108300d06096086480165030402020500a203020130";
+const PSS_SHA512 = "3034a00f300d06096086480165030402030500a11c301a06092a864886f70d010108300d06096086480165030402030500a203020140";
+
+type Algorithm = struct {
+	code: usize;
+};
+
+fn is(content: str, hex: str) -> bool {
+	let bytes = decode(hex);
+	bytes.is_some() && bytes.unwrap().as_str() == content
+}
+
+impl Algorithm {
+	const RSA_PKCS1_SHA256 = 1;
+	const RSA_PKCS1_SHA384 = 2;
+	const RSA_PKCS1_SHA512 = 3;
+	const RSA_PSS_SHA256 = 4;
+	const RSA_PSS_SHA384 = 5;
+	const RSA_PSS_SHA512 = 6;
+	const ECDSA_SHA256 = 7;
+	const ECDSA_SHA384 = 8;
+	const ED25519 = 9;
+
+	fn read(identifier: str) -> Option(Algorithm) {
+		let der = Der::new(identifier);
+		let named = der.expect(OBJECT);
+		if named.is_none() {
+			return Option(Algorithm)::None();
+		}
+		let name = named.unwrap();
+		let parameters = der.text.after(der.at);
+		let none = parameters.len == 0;
+		let null = is(parameters, "0500");
+		let code: usize = 0;
+		if is(name, "2a864886f70d01010b") && (none || null) {
+			code = Self::RSA_PKCS1_SHA256;
+		} else if is(name, "2a864886f70d01010c") && (none || null) {
+			code = Self::RSA_PKCS1_SHA384;
+		} else if is(name, "2a864886f70d01010d") && (none || null) {
+			code = Self::RSA_PKCS1_SHA512;
+		} else if is(name, "2a864886f70d01010a") && is(parameters, PSS_SHA256) {
+			code = Self::RSA_PSS_SHA256;
+		} else if is(name, "2a864886f70d01010a") && is(parameters, PSS_SHA384) {
+			code = Self::RSA_PSS_SHA384;
+		} else if is(name, "2a864886f70d01010a") && is(parameters, PSS_SHA512) {
+			code = Self::RSA_PSS_SHA512;
+		} else if is(name, "2a8648ce3d040302") && none {
+			code = Self::ECDSA_SHA256;
+		} else if is(name, "2a8648ce3d040303") && none {
+			code = Self::ECDSA_SHA384;
+		} else if is(name, "2b6570") && none {
+			code = Self::ED25519;
+		} else {
+			return Option(Algorithm)::None();
+		}
+		Option(Algorithm)::Some(Self { code: code })
+	}
+
+	fn of_scheme(scheme: usize) -> Option(Algorithm) {
+		if scheme == 0x0403 {
+			return Option(Algorithm)::Some(Self { code: Self::ECDSA_SHA256 });
+		}
+		if scheme == 0x0503 {
+			return Option(Algorithm)::Some(Self { code: Self::ECDSA_SHA384 });
+		}
+		if scheme == 0x0807 {
+			return Option(Algorithm)::Some(Self { code: Self::ED25519 });
+		}
+		if scheme == 0x0804 {
+			return Option(Algorithm)::Some(Self { code: Self::RSA_PSS_SHA256 });
+		}
+		if scheme == 0x0805 {
+			return Option(Algorithm)::Some(Self { code: Self::RSA_PSS_SHA384 });
+		}
+		if scheme == 0x0806 {
+			return Option(Algorithm)::Some(Self { code: Self::RSA_PSS_SHA512 });
+		}
+		Option(Algorithm)::None()
+	}
+}
