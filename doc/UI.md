@@ -39,7 +39,7 @@ impl App<isize> for Counter {
 }
 
 fn main() {
-    run(Counter { count: 0 }, fetch("LiberationSans-Regular.ttf"), Vec<(Face, Option<String>)>::new());
+    run(Counter { count: 0 }, fetch("LiberationSans-Regular.ttf").and_then(Font::parse), Vec<Loaded>::new());
 }
 ```
 
@@ -82,30 +82,33 @@ What the language makes awkward is in Gaps below.
 ## Using it
 
 On the web a program is built with `--machine wasm32 --platform wasm32-web`
-and loaded by `platforms/wasm32-web/evergreen.mjs`. Its `main` fetches its
-fonts and calls `std::ui::web::run::run(app, font, faces)`:
+and loaded by `platforms/wasm32-web/evergreen.mjs`. Its `main` fetches and
+parses its fonts and calls `std::ui::web::run::run(app, font, faces)`:
 
 ```evg
 fn main() {
     run(
         Dashboard { chosen: 1, climate: Climate { degrees: 21 }, speed: 88 },
-        fetch("../../examples/ui_native/LiberationSans-Regular.ttf"),
-        Vec<(Face, Option<String>)>::new().with((DISPLAY, fetch("Inter-Bold.ttf"))),
+        fetch("../../examples/ui_native/LiberationSans-Regular.ttf").and_then(Font::parse),
+        parsed(Vec<(Face, Option<String>)>::new().with((DISPLAY, fetch("Inter-Bold.ttf")))),
     );
 }
 ```
 
-`font` is the platform font, `Face::PLATFORM`, as the bytes of a TrueType or
-OpenType file; a browser has no system font a page may read. `faces` are
-the app's own, each a `Face` and its file's bytes. Both are what
-`std::fetch::fetch(path)` gives: it waits for a file of the page's own site
-and gives its bytes as an `Option<String>`, empty unless the answer was 2xx.
-A platform font that is missing or does not parse shows a sentence saying
-so on the page in a `<p>`, as does a browser that gives no WebGL2 context or
-shaders that do not compile, whose canvas is taken off the page so the
-sentence is seen; nothing is drawn. A face whose file is missing
-or does not parse is printed to the console (`no font for Inter 700`) and
-drawn in the platform font.
+`font` is the platform font, `Face::PLATFORM`, an `Option<Font>`; a browser
+has no system font a page may read. `faces` are the app's own, a
+`Vec<Loaded>` as Android's `Outside::faces` gives (Faces), so one function
+of the app's can build the same faces, varied or featured, for both.
+`std::fetch::fetch(path)` waits for a file of the page's own site and gives
+its bytes as an `Option<String>`, empty unless the answer was 2xx, which
+`and_then(Font::parse)` turns into a font. An app that only fetches and
+parses its faces hands `parsed(files)`, beside `run`, a `Face` and its
+file's bytes each: a face whose file is missing or does not parse is
+printed to the console (`no font for Inter 700`) and left out, so it is
+drawn in the platform font. A platform font that is missing (or did not
+parse) shows a sentence saying so on the page in a `<p>`, as does a browser
+that gives no WebGL2 context or shaders that do not compile, whose canvas
+is taken off the page so the sentence is seen; nothing is drawn.
 
 The page gives the program an element to fill; `run` puts a `<canvas>` in
 it at 100% of its width and height, so the element is given a size:
@@ -563,8 +566,8 @@ that cuts nothing costs no draw.
 page and the app agree on, given in every `TextStyle`; `Face::PLATFORM` is
 the platform's font.
 
-**Web.** As natively: the faces are fonts the app hands over, here as bytes
-to `run` (Using it), parsed and given to `Faces` with the platform font. A
+**Web.** As natively: the faces are fonts the app hands over, parsed, to
+`run` (Using it), given to `Faces` with the platform font. A
 face is drawn only from the file given for it, never from the browser's
 fonts or `@font-face`. `examples/ui/faces` gives Liberation Sans as `Liberation
 Sans 700` and the platform font, and a click takes the heading's face off.
